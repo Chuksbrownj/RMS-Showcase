@@ -1,0 +1,109 @@
+package orders
+
+import (
+	"fmt"
+	"math"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/officialmsc/rms/internal/models"
+)
+
+const defaultTaxRate = 0.10
+
+type PriceCatalog interface {
+	GetUnitPrice(itemID string, entityID models.EntityID) (float64, error)
+}
+
+type OrderService struct {
+	catalog PriceCatalog
+	taxRate float64
+}
+
+func NewOrderService(catalog PriceCatalog) *OrderService {
+	return &OrderService{catalog: catalog, taxRate: defaultTaxRate}
+}
+
+func (s *OrderService) CreateOrder(req models.CreateOrderRequest) (*models.MasterOrder, error) {
+	if len(req.Items) == 0 {
+		return nil, fmt.Errorf("order must contain at least one item")
+	}
+
+	orderID := uuid.New().String()
+	now := time.Now().UTC()
+
+	resolvedItems, subtotal, err := s.resolveItems(req.Items)
+	if err != nil {
+		return nil, err
+	}
+
+	tax := round2(subtotal * s.taxRate)
+	total := round2(subtotal + tax)
+
+	order := &models.MasterOrder{
+		OrderID:    orderID,
+		Source:     req.Source,
+		TableID:    req.TableID,
+		Items:      resolvedItems,
+		SubTickets: s.splitIntoSubTickets(orderID, resolvedItems, now),
+		Subtotal:   subtotal,
+		Tax:        tax,
+		Total:      total,
+		Status:     models.OrderStatusPending,
+		CreatedAt:  now,
+	}
+
+	return order, nil
+}
+
+func (s *OrderService) resolveItems(reqItems []models.OrderItemRequest) ([]models.OrderItem, float64, error) {
+	items := make([]models.OrderItem, 0, len(reqItems))
+	var subtotal float64
+
+	for _, r := range reqItems {
+		if r.Quantity <= 0 {
+			return nil, 0, fmt.Errorf("item %q has invalid quantity", r.ItemID)
+		}
+
+		price, err := s.catalog.GetUnitPrice(r.ItemID, r.EntityID)
+		if err != nil {
+			return nil, 0, err
+		}
+
+		items = append(items, models.OrderItem{
+			ItemID:    r.ItemID,
+			EntityID:  r.EntityID,
+			UnitPrice: price,
+			Quantity:  r.Quantity,
+			Notes:     r.Notes,
+		})
+		subtotal += price * float64(r.Quantity)
+	}
+
+	return items, round2(subtotal), nil
+}
+
+func (s *OrderService) splitIntoSubTickets(orderID string, items []models.OrderItem, now time.Time) []models.SubTicket {
+	grouped := make(map[models.EntityID][]models.OrderItem)
+	for _, item := range items {
+		grouped[item.EntityID] = append(grouped[item.EntityID], item)
+	}
+
+	tickets := make([]models.SubTicket, 0, len(grouped))
+	for entityID, entityItems := range grouped {
+		tickets = append(tickets, models.SubTicket{
+			SubTicketID:   uuid.New().String(),
+			ParentOrderID: orderID,
+			EntityID:      entityID,
+			Items:         entityItems,
+			Status:        models.SubTicketPending,
+			CreatedAt:     now,
+		})
+	}
+	return tickets
+}
+
+func round2(v float64) float64 {
+	return math.Round(v*100) / 100
+}

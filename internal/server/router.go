@@ -1,0 +1,48 @@
+package server
+
+import (
+	"time"
+
+	fws "github.com/gofiber/contrib/websocket"
+	"github.com/gofiber/fiber/v2"
+
+	"github.com/officialmsc/rms/internal/middleware"
+	"github.com/officialmsc/rms/internal/models"
+	"github.com/officialmsc/rms/internal/orders"
+	"github.com/officialmsc/rms/internal/security"
+	wshub "github.com/officialmsc/rms/internal/websocket"
+)
+
+func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler *orders.Handler, wsHandler *wshub.Handler) {
+	app.Get("/health", healthCheck)
+
+	app.Use("/ws", wsHandler.Upgrade)
+	app.Get("/ws", fws.New(wsHandler.Handle))
+
+	api := app.Group("/api/v1", middleware.Auth(sec))
+
+	api.Post("/orders",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter),
+		orderHandler.CreateOrder,
+	)
+	api.Get("/orders",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
+		orderHandler.ListOrders,
+	)
+	api.Patch("/orders/:orderID/subtickets/:subTicketID/status",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleChefBartender),
+		orderHandler.UpdateSubTicketStatus,
+	)
+}
+
+type healthResponse struct {
+	Status    string `json:"status"`
+	Timestamp string `json:"timestamp"`
+}
+
+func healthCheck(c *fiber.Ctx) error {
+	return c.Status(fiber.StatusOK).JSON(healthResponse{
+		Status:    "ok",
+		Timestamp: time.Now().UTC().Format(time.RFC3339),
+	})
+}
