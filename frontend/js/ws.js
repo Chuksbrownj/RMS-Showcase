@@ -1,0 +1,196 @@
+/**
+ * ws.js — WebSocket singleton with exponential backoff reconnect,
+ *          offline queuing, and a typed event bus.
+ *
+ * Backend WS endpoint: ws://localhost:8080/ws
+ *
+ * Client types (sent as query params on connect):
+ *   ?type=KDS&entity_id=BAR|GRILL|RESTAURANT
+ *   ?type=CFD&table_id=<id>
+ *   ?type=TABLET
+ *   ?type=DASHBOARD
+ *
+ * Server events:
+ *   CFD_CART_UPDATE        → filtered by table_id
+ *   KDS_NEW_SUBTICKET      → filtered by entity_id
+ *   ORDER_STATUS_CHANGED   → to TABLET + DASHBOARD clients
+ */
+
+const WS_BASE_URL = 'ws://localhost:8080/ws';
+
+/* Reconnect backoff: 2s → 4s → 8s → 16s … max 60s */
+const BACKOFF_BASE  = 2000;
+const BACKOFF_MAX   = 60000;
+
+class WSClient {
+  constructor() {
+    this._socket       = null;
+    this._listeners    = {};       // { eventType: [fn, ...] }
+    this._pendingQueue = [];       // messages queued while offline
+    this._retries      = 0;
+    this._params       = {};
+    this._intentional  = false;
+    this._retryTimer   = null;
+  }
+
+  /**
+   * Open the WebSocket connection.
+   * @param {{ type: string, entity_id?: string, table_id?: string }} params
+   */
+  connect(params = {}) {
+    this._params     = params;
+    this._intentional = false;
+    this._retries    = 0;
+    this._open();
+  }
+
+  /** Cleanly close the connection (no auto-reconnect). */
+  disconnect() {
+    this._intentional = true;
+    clearTimeout(this._retryTimer);
+    if (this._socket) this._socket.close();
+  }
+
+  /**
+   * Register an event handler.
+   * @param {string} eventType
+   * @param {Function} handler
+   */
+  on(eventType, handler) {
+    if (!this._listeners[eventType]) this._listeners[eventType] = [];
+    this._listeners[eventType].push(handler);
+  }
+
+  /** Remove a specific handler. */
+  off(eventType, handler) {
+    if (!this._listeners[eventType]) return;
+    this._listeners[eventType] = this._listeners[eventType].filter(h => h !== handler);
+  }
+
+  /** Send a message. Queues it if offline. */
+  send(data) {
+    const payload = JSON.stringify(data);
+    if (this._socket && this._socket.readyState === WebSocket.OPEN) {
+      this._socket.send(payload);
+    } else {
+      this._pendingQueue.push(payload);
+    }
+  }
+
+  get isConnected() {
+    return this._socket && this._socket.readyState === WebSocket.OPEN;
+  }
+
+  /* ── Private ────────────────────────────────────────────────────────── */
+
+  _buildUrl() {
+    const qs = new URLSearchParams(this._params).toString();
+    return qs ? `${WS_BASE_URL}?${qs}` : WS_BASE_URL;
+  }
+
+  _open() {
+    try {
+      this._socket = new WebSocket(this._buildUrl());
+    } catch (e) {
+      this._scheduleReconnect();
+      return;
+    }
+
+    this._socket.addEventListener('open', () => {
+      this._retries = 0;
+      this._emit('__connected', {});
+      this._flushQueue();
+      hideBanner();
+    });
+
+    this._socket.addEventListener('message', (evt) => {
+      try {
+        const msg = JSON.parse(evt.data);
+        this._emit(msg.type, msg.payload);
+        this._emit('__any', msg);           // wildcard for debugging
+      } catch { /* ignore malformed */ }
+    });
+
+    this._socket.addEventListener('close', () => {
+      this._emit('__disconnected', {});
+      showBanner();
+      if (!this._intentional) this._scheduleReconnect();
+    });
+
+    this._socket.addEventListener('error', () => {
+      this._socket.close();
+    });
+  }
+
+  _scheduleReconnect() {
+    const delay = Math.min(BACKOFF_BASE * Math.pow(2, this._retries), BACKOFF_MAX);
+    this._retries++;
+    this._retryTimer = setTimeout(() => this._open(), delay);
+  }
+
+  _flushQueue() {
+    while (this._pendingQueue.length) {
+      const msg = this._pendingQueue.shift();
+      if (this._socket.readyState === WebSocket.OPEN) this._socket.send(msg);
+    }
+  }
+
+  _emit(type, payload) {
+    const handlers = this._listeners[type] || [];
+    handlers.forEach(h => { try { h(payload); } catch (e) { console.error(e); } });
+  }
+}
+
+/* ── Singleton Export ────────────────────────────────────────────────────── */
+export const ws = new WSClient();
+
+/* ── Offline Banner Helpers ──────────────────────────────────────────────── */
+function showBanner() {
+  const el = document.getElementById('offline-banner');
+  if (el) el.classList.add('visible');
+}
+function hideBanner() {
+  const el = document.getElementById('offline-banner');
+  if (el) el.classList.remove('visible');
+}
+
+/* ── Convenience: IndexedDB pending queue (offline-first) ─────────────────── */
+export async function queueOrderOffline(order) {
+  const db = await openIDB();
+  const tx = db.transaction('pendingOrders', 'readwrite');
+  tx.objectStore('pendingOrders').add({ ...order, _queuedAt: Date.now() });
+}
+
+export async function flushOfflineOrders(createOrderFn) {
+  const db = await openIDB();
+  const tx = db.transaction('pendingOrders', 'readwrite');
+  const store = tx.objectStore('pendingOrders');
+  const all = await idbRequest(store.getAll());
+  for (const order of all) {
+    try {
+      await createOrderFn(order);
+      store.delete(order.id);
+    } catch { /* leave in queue to retry */ }
+  }
+}
+
+function openIDB() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open('rms_offline', 1);
+    req.onupgradeneeded = (e) => {
+      const db = e.target.result;
+      if (!db.objectStoreNames.contains('pendingOrders')) {
+        db.createObjectStore('pendingOrders', { keyPath: 'id', autoIncrement: true });
+      }
+    };
+    req.onsuccess = (e) => resolve(e.target.result);
+    req.onerror   = (e) => reject(e.target.error);
+  });
+}
+
+function idbRequest(req) {
+  return new Promise((resolve, reject) => {
+    req.onsuccess = (e) => resolve(e.target.result);
+    req.onerror   = (e) => reject(e.target.error);
+  });
+}

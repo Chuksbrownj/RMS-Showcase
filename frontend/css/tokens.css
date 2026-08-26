@@ -1,0 +1,117 @@
+/* ==========================================================================
+   Design Tokens — Midnight Service Design System
+   ========================================================================== */
+
+:root {
+  /* --- Surface Palette --- */
+  --color-background:               #131313;
+  --color-surface:                  #131313;
+  --color-surface-dim:              #131313;
+  --color-surface-container-lowest: #0e0e0e;
+  --color-surface-container-low:    #1c1b1b;
+  --color-surface-container:        #201f1f;
+  --color-surface-container-high:   #2a2a2a;
+  --color-surface-container-highest:#353534;
+  --color-surface-bright:           #393939;
+  --color-surface-variant:          #353534;
+  --color-surface-tint:             #ffba20;
+
+  /* --- On-Surface --- */
+  --color-on-background:            #e5e2e1;
+  --color-on-surface:               #e5e2e1;
+  --color-on-surface-variant:       #d5c4ab;
+  --color-inverse-surface:          #e5e2e1;
+  --color-inverse-on-surface:       #313030;
+
+  /* --- Outline --- */
+  --color-outline:                  #9e8f78;
+  --color-outline-variant:          #514532;
+
+  /* --- Primary (Amber/Gold) --- */
+  --color-primary:                  #ffdca1;
+  --color-on-primary:               #412d00;
+  --color-primary-container:        #ffb800;
+  --color-on-primary-container:     #6b4c00;
+  --color-primary-fixed:            #ffdea8;
+  --color-primary-fixed-dim:        #ffba20;
+  --color-on-primary-fixed:         #271900;
+  --color-on-primary-fixed-variant: #5e4200;
+  --color-inverse-primary:          #7c5800;
+
+  /* --- Secondary (Blue) --- */
+  --color-secondary:                #b7c4ff;
+  --color-on-secondary:             #002682;
+  --color-secondary-container:      #0040cb;
+  --color-on-secondary-container:   #b2c0ff;
+  --color-secondary-fixed:          #dce1ff;
+  --color-secondary-fixed-dim:      #b7c4ff;
+  --color-on-secondary-fixed:       #001551;
+  --color-on-secondary-fixed-variant:#0039b5;
+
+  /* --- Tertiary (Emerald) --- */
+  --color-tertiary:                 #6cf9bb;
+  --color-on-tertiary:              #003824;
+  --color-tertiary-container:       #4bdca1;
+  --color-on-tertiary-container:    #005d3f;
+  --color-tertiary-fixed:           #6ffbbe;
+  --color-tertiary-fixed-dim:       #4edea3;
+  --color-on-tertiary-fixed:        #002113;
+  --color-on-tertiary-fixed-variant:#005236;
+
+  /* --- Error --- */
+  --color-error:                    #ffb4ab;
+  --color-on-error:                 #690005;
+  --color-error-container:          #93000a;
+  --color-on-error-container:       #ffdad6;
+
+  /* --- Entity Accents --- */
+  --color-entity-bar:         #ffb800;
+  --color-entity-grill:       #ff6b35;
+  --color-entity-restaurant:  #4bdca1;
+
+  /* --- Typography --- */
+  --font-primary: 'Hanken Grotesk', sans-serif;
+  --font-mono:    'JetBrains Mono', monospace;
+
+  --text-headline-xl-size:   32px; --text-headline-xl-lh: 40px; --text-headline-xl-weight: 700;
+  --text-headline-lg-size:   24px; --text-headline-lg-lh: 32px; --text-headline-lg-weight: 600;
+  --text-headline-sm-size:   18px; --text-headline-sm-lh: 24px; --text-headline-sm-weight: 600;
+  --text-body-md-size:       16px; --text-body-md-lh:     24px; --text-body-md-weight:     400;
+  --text-body-sm-size:       14px; --text-body-sm-lh:     20px; --text-body-sm-weight:     400;
+  --text-label-md-size:      12px; --text-label-md-lh:    16px; --text-label-md-weight:    500; --text-label-md-tracking: 0.05em;
+  --text-price-size:         20px; --text-price-lh:       24px; --text-price-weight:       700;
+
+  /* --- Spacing --- */
+  --sp-container-margin: 24px;
+  --sp-gutter:           16px;
+  --sp-card-padding:     16px;
+  --sp-gap-sm:           8px;
+  --sp-gap-md:           16px;
+  --sp-gap-lg:           24px;
+
+  /* --- Border Radius --- */
+  --radius-sm:   4px;
+  --radius-md:   8px;
+  --radius-lg:   12px;
+  --radius-xl:   16px;
+  --radius-2xl:  24px;
+  --radius-full: 9999px;
+
+  /* --- Shadows --- */
+  --shadow-card:    0 2px 8px rgba(0,0,0,0.4);
+  --shadow-modal:   0 8px 32px rgba(0,0,0,0.6);
+  --shadow-gold:    0 4px 14px rgba(255,184,0,0.25);
+  --shadow-sidebar: -8px 0 24px rgba(0,0,0,0.5);
+
+  /* --- Transitions --- */
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --duration-fast: 100ms;
+  --duration-base: 200ms;
+  --duration-slow: 350ms;
+
+  /* --- Z-Index --- */
+  --z-base: 0; --z-raised: 10; --z-header: 50; --z-sidebar: 60; --z-modal: 100; --z-toast: 200;
+
+  /* --- Touch Targets --- */
+  --hit-target: 44px;
+}
