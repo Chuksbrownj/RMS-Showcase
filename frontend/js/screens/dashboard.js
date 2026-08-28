@@ -18,6 +18,7 @@ import { transactionStore } from '../transactionStore.js';
 import { staffStore } from '../staffStore.js';
 import { showToast } from '../main.js';
 import { formatCurrency } from '../formatCurrency.js';
+import { getInitials } from '../utils/helpers.js';
 
 let unsubscribeDash = null;
 let unsubscribeInv = null;

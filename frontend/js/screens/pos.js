@@ -20,6 +20,7 @@ import { printReceipt }   from '../receiptPrinter.js';
 import { formatCurrency } from '../formatCurrency.js';
 import { biometricStore } from '../biometricStore.js';
 import { navigate }       from '../router.js';
+import { getInitials }   from '../utils/helpers.js';
 
 let activeCategory = 'All Items';
 let orderType = 'DINE_IN'; // 'WALK_IN' | 'DINE_IN'
