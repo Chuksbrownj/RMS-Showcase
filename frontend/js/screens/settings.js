@@ -430,7 +430,7 @@ function renderCFDTab() {
               <span style="font-size:11px; font-weight:600; color:var(--color-on-surface-variant); min-width:20px; text-align:center; user-select:none;">${idx + 1}</span>
               <img src="${escapeHtml(img.url)}" alt="${escapeHtml(img.alt || '')}"
                 style="width:80px; height:48px; object-fit:cover; border-radius:6px; border:1px solid var(--color-surface-container-high); background:#222; flex-shrink:0;"
-                onerror="this.src='data:image/svg+xml,<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"80\" height=\"48\"><rect width=\"80\" height=\"48\" fill=\"%23333\"/><text x=\"40\" y=\"28\" text-anchor=\"middle\" fill=\"%23888\" font-size=\"10\">Error</text></svg>'">
+                onerror="this.onerror=null; this.style.opacity='0.4';">
               <div style="flex:1; min-width:0;">
                 <input type="text" class="settings-input cfd-image-alt" data-image-id="${img.id}" value="${escapeHtml(img.alt || '')}" placeholder="Alt text"
                   style="padding:6px 10px; font-size:12px; border:none; background:transparent; width:100%;">
