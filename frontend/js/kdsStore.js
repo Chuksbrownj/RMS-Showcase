@@ -190,6 +190,60 @@ class KdsStore {
 
     this._notify();
   }
+
+  /* ── Backend Sync ────────────────────────────────────────────────────── */
+
+  /**
+   * Sync KDS tickets from backend orders.
+   * Extracts sub-tickets from persisted orders and populates the kanban columns.
+   */
+  async syncFromBackend() {
+    try {
+      const { listOrders } = await import('./api.js');
+      const response = await listOrders();
+      const orders = response.orders || [];
+
+      if (orders.length === 0) return;
+
+      for (const order of orders) {
+        for (const st of (order.sub_tickets || [])) {
+          const ticketId = st.sub_ticket_id;
+          if (this.getTicketById(ticketId)) continue; // already tracked
+
+          const newTicket = {
+            id: ticketId,
+            orderId: order.order_id,
+            table: order.table_id || '12',
+            orderType: order.source === 'WAITSTAFF_TABLET' ? 'DINE_IN' : 'WALK_IN',
+            items: (st.items || []).map(i => ({
+              name: i.name || i.item_id || 'Item',
+              qty: i.quantity || 1,
+              notes: i.notes || '',
+              price: i.unit_price || 0,
+            })),
+            time: 'Just now',
+            status: st.status || 'PENDING',
+            prepStartTime: st.status === 'PREPARING' ? Date.now() : null,
+            arrivedAt: st.created_at ? new Date(st.created_at).getTime() || Date.now() : Date.now(),
+          };
+
+          if (newTicket.status === 'FULFILLED') continue; // skip completed
+
+          if (newTicket.status === 'PREPARING') {
+            this.state.preparing.unshift(newTicket);
+          } else if (newTicket.status === 'READY') {
+            this.state.ready.unshift(newTicket);
+          } else {
+            this.state.pending.unshift(newTicket);
+          }
+        }
+      }
+
+      this._notify();
+    } catch (err) {
+      console.warn('[KdsStore] Backend sync unavailable:', err);
+    }
+  }
 }
 
 export const kdsStore = new KdsStore();

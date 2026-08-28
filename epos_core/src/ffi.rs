@@ -245,18 +245,111 @@ pub extern "C" fn create_order_ffi(
     }
 }
 
-/// Update order status.
+/// List persisted master orders as a JSON array.
 #[unsafe(no_mangle)]
-pub extern "C" fn update_order_status_ffi(
+pub extern "C" fn list_orders_ffi(db_ptr: *mut Db) -> *mut c_char {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<String, CoreError> {
+        let db = db_from_ptr(db_ptr)?;
+        Ok(serde_json::to_string(&crud::list_master_orders(db)?)?)
+    }));
+
+    match result {
+        Ok(Ok(orders)) => rust_string_to_c(orders),
+        _ => std::ptr::null_mut(),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn list_inventory_ffi(db_ptr: *mut Db) -> *mut c_char {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<String, CoreError> {
+        let db = db_from_ptr(db_ptr)?;
+        Ok(serde_json::to_string(&crud::list_inventory(db)?)?)
+    }));
+
+    match result {
+        Ok(Ok(items)) => rust_string_to_c(items),
+        _ => std::ptr::null_mut(),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn upsert_inventory_ffi(
+    db_ptr: *mut Db,
+    json_input: *const c_char,
+) -> FFIResult {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), CoreError> {
+        let input = c_string_to_rust(json_input)?;
+        let item: crate::models::InventoryRecord = serde_json::from_str(&input)?;
+        let db = db_from_ptr(db_ptr)?;
+        crud::upsert_inventory(db, &item)
+    }));
+
+    match result {
+        Ok(Ok(())) => FFIResult { success: true, error_code: 0, error_message: std::ptr::null_mut() },
+        Ok(Err(e)) => FFIResult { success: false, error_code: 1, error_message: rust_string_to_c(e.to_string()) },
+        Err(_) => FFIResult { success: false, error_code: 2, error_message: rust_string_to_c("Panic in FFI".to_string()) },
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn delete_inventory_ffi(
+    db_ptr: *mut Db,
+    item_id: *const c_char,
+) -> FFIResult {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), CoreError> {
+        let item_id = c_string_to_rust(item_id)?;
+        let db = db_from_ptr(db_ptr)?;
+        crud::delete_inventory(db, &item_id)
+    }));
+
+    match result {
+        Ok(Ok(())) => FFIResult { success: true, error_code: 0, error_message: std::ptr::null_mut() },
+        Ok(Err(e)) => FFIResult { success: false, error_code: 1, error_message: rust_string_to_c(e.to_string()) },
+        Err(_) => FFIResult { success: false, error_code: 2, error_message: rust_string_to_c("Panic in FFI".to_string()) },
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn deduct_inventory_ffi(
+    db_ptr: *mut Db,
+    json_input: *const c_char,
+) -> FFIResult {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), CoreError> {
+        let input = c_string_to_rust(json_input)?;
+        let payload: serde_json::Value = serde_json::from_str(&input)?;
+        let item_id = payload
+            .get("item_id")
+            .and_then(|value| value.as_str())
+            .ok_or_else(|| CoreError::General("missing inventory item ID".into()))?;
+        let quantity = payload
+            .get("quantity")
+            .and_then(|value| value.as_f64())
+            .ok_or_else(|| CoreError::General("missing inventory quantity".into()))?;
+        let db = db_from_ptr(db_ptr)?;
+        crud::deduct_inventory(db, item_id, quantity)
+    }));
+
+    match result {
+        Ok(Ok(())) => FFIResult { success: true, error_code: 0, error_message: std::ptr::null_mut() },
+        Ok(Err(e)) => FFIResult { success: false, error_code: 1, error_message: rust_string_to_c(e.to_string()) },
+        Err(_) => FFIResult { success: false, error_code: 2, error_message: rust_string_to_c("Panic in FFI".to_string()) },
+    }
+}
+
+/// Update a sub-ticket status.
+#[unsafe(no_mangle)]
+pub extern "C" fn update_subticket_status_ffi(
     db_ptr: *mut Db,
     order_id: *const c_char,
+    sub_ticket_id: *const c_char,
     new_status: *const c_char,
 ) -> FFIResult {
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), CoreError> {
         let order_id = c_string_to_rust(order_id)?;
+        let sub_ticket_id = c_string_to_rust(sub_ticket_id)?;
         let new_status = c_string_to_rust(new_status)?;
         let db = db_from_ptr(db_ptr)?;
-        crud::update_order_status(db, &order_id, &new_status)?;
+        crud::update_subticket_status(db, &order_id, &sub_ticket_id, &new_status)?;
         Ok(())
     }));
 
@@ -335,5 +428,97 @@ pub extern "C" fn open_database_ffi(path: *const c_char, passphrase: *const c_ch
 pub extern "C" fn close_database_ffi(db_ptr: *mut Db) {
     if !db_ptr.is_null() {
         unsafe { drop(Box::from_raw(db_ptr)) };
+    }
+}
+
+// ==================== Staff FFI ====================
+
+/// List all staff members as a JSON array.
+#[unsafe(no_mangle)]
+pub extern "C" fn list_staff_ffi(db_ptr: *mut Db) -> *mut c_char {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<String, CoreError> {
+        let db = db_from_ptr(db_ptr)?;
+        Ok(serde_json::to_string(&crud::list_staff(db)?)?)
+    }));
+    match result {
+        Ok(Ok(json)) => rust_string_to_c(json),
+        _ => std::ptr::null_mut(),
+    }
+}
+
+/// Create a new staff member. Input is JSON matching CreateStaffPayload.
+/// Returns FFIResult with success=true and the new user ID as the token field.
+#[unsafe(no_mangle)]
+pub extern "C" fn create_staff_ffi(
+    db_ptr: *mut Db,
+    json_input: *const c_char,
+) -> AuthResult {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<String, CoreError> {
+        let input = c_string_to_rust(json_input)?;
+        let payload: crate::models::CreateStaffPayload = serde_json::from_str(&input)?;
+        let db = db_from_ptr(db_ptr)?;
+        crud::create_staff(db, &payload)
+    }));
+    match result {
+        Ok(Ok(user_id)) => AuthResult {
+            success: true,
+            token: rust_string_to_c(user_id),
+            error_message: std::ptr::null_mut(),
+        },
+        Ok(Err(e)) => AuthResult {
+            success: false,
+            token: std::ptr::null_mut(),
+            error_message: rust_string_to_c(e.to_string()),
+        },
+        Err(_) => AuthResult {
+            success: false,
+            token: std::ptr::null_mut(),
+            error_message: rust_string_to_c("Panic in FFI".to_string()),
+        },
+    }
+}
+
+/// Update an existing staff member. Input is JSON with user_id + UpdateStaffPayload fields.
+#[unsafe(no_mangle)]
+pub extern "C" fn update_staff_ffi(
+    db_ptr: *mut Db,
+    json_input: *const c_char,
+) -> FFIResult {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), CoreError> {
+        let input = c_string_to_rust(json_input)?;
+        let parsed: serde_json::Value = serde_json::from_str(&input)?;
+        let user_id = parsed
+            .get("user_id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| CoreError::General("missing user_id".into()))?;
+        let payload: crate::models::UpdateStaffPayload =
+            serde_json::from_value(parsed.get("payload")
+                .cloned()
+                .unwrap_or(serde_json::Value::Object(serde_json::Map::new())))?;
+        let db = db_from_ptr(db_ptr)?;
+        crud::update_staff(db, user_id, &payload)
+    }));
+    match result {
+        Ok(Ok(())) => FFIResult { success: true, error_code: 0, error_message: std::ptr::null_mut() },
+        Ok(Err(e)) => FFIResult { success: false, error_code: 1, error_message: rust_string_to_c(e.to_string()) },
+        Err(_) => FFIResult { success: false, error_code: 2, error_message: rust_string_to_c("Panic in FFI".to_string()) },
+    }
+}
+
+/// Soft-delete a staff member (sets is_active = 0).
+#[unsafe(no_mangle)]
+pub extern "C" fn delete_staff_ffi(
+    db_ptr: *mut Db,
+    user_id: *const c_char,
+) -> FFIResult {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), CoreError> {
+        let uid = c_string_to_rust(user_id)?;
+        let db = db_from_ptr(db_ptr)?;
+        crud::delete_staff(db, &uid)
+    }));
+    match result {
+        Ok(Ok(())) => FFIResult { success: true, error_code: 0, error_message: std::ptr::null_mut() },
+        Ok(Err(e)) => FFIResult { success: false, error_code: 1, error_message: rust_string_to_c(e.to_string()) },
+        Err(_) => FFIResult { success: false, error_code: 2, error_message: rust_string_to_c("Panic in FFI".to_string()) },
     }
 }

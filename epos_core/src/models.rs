@@ -65,6 +65,22 @@ pub struct SyncQueueEntry {
     pub created_at: i64,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+pub struct InventoryRecord {
+    pub item_id: String,
+    pub entity_id: String,
+    pub name: String,
+    pub quantity: f64,
+    pub unit: String,
+    pub low_stock_threshold: f64,
+    pub sku: String,
+    pub cost_price_cents: i64,
+    pub selling_price_cents: i64,
+    pub image: String,
+    pub is_raw_ingredient: bool,
+    pub recipe_json: String,
+}
+
 /// JSON payload received from the Go order service through the FFI boundary.
 #[derive(Debug, Deserialize)]
 pub struct MasterOrderPayload {
@@ -104,4 +120,60 @@ pub struct SubTicketRecord {
     pub items: Vec<MasterOrderItemRecord>,
     pub status: String,
     pub created_at: String,
+}
+
+/// Staff/Employee record combining users table + staff_metadata table.
+/// This is the JSON shape returned by the Go API.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct StaffEmployee {
+    pub id: String,
+    pub name: String,
+    pub role: String,
+    pub pin: String,
+    pub email: String,
+    pub phone: String,
+    pub pay_type: String,
+    pub hourly_wage: f64,
+    pub start_date: String,
+    pub date_of_birth: String,
+    pub address: String,
+    pub emergency_contact_name: String,
+    pub emergency_contact_phone: String,
+    pub avatar: String,
+    pub status: String,
+}
+
+/// Payload for creating a new staff member.
+#[derive(Debug, Deserialize)]
+pub struct CreateStaffPayload {
+    pub name: String,
+    pub role: String,
+    pub pin: String,
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    pub pay_type: Option<String>,
+    pub hourly_wage: Option<f64>,
+    pub start_date: Option<String>,
+    pub date_of_birth: Option<String>,
+    pub address: Option<String>,
+    pub emergency_contact_name: Option<String>,
+    pub emergency_contact_phone: Option<String>,
+}
+
+/// Payload for updating a staff member.
+#[derive(Debug, Deserialize)]
+pub struct UpdateStaffPayload {
+    pub name: Option<String>,
+    pub role: Option<String>,
+    pub pin: Option<String>,
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    pub pay_type: Option<String>,
+    pub hourly_wage: Option<f64>,
+    pub start_date: Option<String>,
+    pub date_of_birth: Option<String>,
+    pub address: Option<String>,
+    pub emergency_contact_name: Option<String>,
+    pub emergency_contact_phone: Option<String>,
+    pub status: Option<String>,
 }

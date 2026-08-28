@@ -104,6 +104,54 @@ class DashboardStore {
 
     this._notify();
   }
+
+  /* ── Backend Sync ────────────────────────────────────────────────────── */
+
+  /**
+   * Recalculate dashboard analytics from real transaction data.
+   * Called after transactionStore syncs from backend.
+   * @param {Array} transactions - Array of transaction objects
+   */
+  refreshFromTransactions(transactions) {
+    if (!Array.isArray(transactions) || transactions.length === 0) return;
+
+    let totalRevenue = 0;
+    let totalOrders = transactions.length;
+    const sellersMap = {};
+
+    for (const tx of transactions) {
+      totalRevenue += tx.total || 0;
+
+      for (const item of tx.items || []) {
+        const id = item.item?.id || item.item?.name || 'unknown';
+        const name = item.item?.name || item.name || 'Unknown Item';
+        const qty = item.qty || 1;
+        const price = item.price || item.item?.sellingPrice || item.item?.price || 0;
+        const rev = price * qty;
+
+        if (!sellersMap[id]) {
+          sellersMap[id] = {
+            id,
+            name,
+            qty: 0,
+            revenue: 0,
+            img: item.item?.image || item.item?.img || '',
+          };
+        }
+        sellersMap[id].qty += qty;
+        sellersMap[id].revenue += rev;
+      }
+    }
+
+    const topSellers = Object.values(sellersMap)
+      .sort((a, b) => b.revenue - a.revenue)
+      .slice(0, 10);
+
+    this.state.totalRevenue = Number(totalRevenue.toFixed(2));
+    this.state.totalOrders = totalOrders;
+    this.state.topSellers = topSellers;
+    this._notify();
+  }
 }
 
 export const dashboardStore = new DashboardStore();

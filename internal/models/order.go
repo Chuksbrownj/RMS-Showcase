@@ -80,3 +80,69 @@ type OrderItemRequest struct {
 	Quantity int      `json:"quantity"`
 	Notes    string   `json:"notes,omitempty"`
 }
+
+type InventoryRecord struct {
+	ItemID            string  `json:"item_id"`
+	EntityID          string  `json:"entity_id"`
+	Name              string  `json:"name"`
+	Quantity          float64 `json:"quantity"`
+	Unit              string  `json:"unit"`
+	LowStockThreshold float64 `json:"low_stock_threshold"`
+	SKU               string  `json:"sku"`
+	CostPriceCents    int64   `json:"cost_price_cents"`
+	SellingPriceCents int64   `json:"selling_price_cents"`
+	Image             string  `json:"image"`
+	IsRawIngredient   bool    `json:"is_raw_ingredient"`
+	RecipeJSON        string  `json:"recipe_json"`
+}
+
+// Staff / Employee models
+
+type StaffEmployee struct {
+	ID                     string  `json:"id"`
+	Name                   string  `json:"name"`
+	Role                   string  `json:"role"`
+	Pin                    string  `json:"pin,omitempty"`
+	Email                  string  `json:"email"`
+	Phone                  string  `json:"phone"`
+	PayType                string  `json:"payType"`
+	HourlyWage             float64 `json:"hourlyWage"`
+	StartDate              string  `json:"startDate"`
+	DateOfBirth            string  `json:"dateOfBirth"`
+	Address                string  `json:"address"`
+	EmergencyContactName   string  `json:"emergencyContactName"`
+	EmergencyContactPhone  string  `json:"emergencyContactPhone"`
+	Avatar                 string  `json:"avatar"`
+	Status                 string  `json:"status"`
+}
+
+type CreateStaffPayload struct {
+	Name                   string  `json:"name"`
+	Role                   string  `json:"role"`
+	Pin                    string  `json:"pin"`
+	Email                  string  `json:"email"`
+	Phone                  string  `json:"phone"`
+	PayType                string  `json:"payType"`
+	HourlyWage             float64 `json:"hourlyWage"`
+	StartDate              string  `json:"startDate"`
+	DateOfBirth            string  `json:"dateOfBirth"`
+	Address                string  `json:"address"`
+	EmergencyContactName   string  `json:"emergencyContactName"`
+	EmergencyContactPhone  string  `json:"emergencyContactPhone"`
+}
+
+type UpdateStaffPayload struct {
+	Name                   string  `json:"name,omitempty"`
+	Role                   string  `json:"role,omitempty"`
+	Pin                    string  `json:"pin,omitempty"`
+	Email                  string  `json:"email,omitempty"`
+	Phone                  string  `json:"phone,omitempty"`
+	PayType                string  `json:"payType,omitempty"`
+	HourlyWage             float64 `json:"hourlyWage,omitempty"`
+	StartDate              string  `json:"startDate,omitempty"`
+	DateOfBirth            string  `json:"dateOfBirth,omitempty"`
+	Address                string  `json:"address,omitempty"`
+	EmergencyContactName   string  `json:"emergencyContactName,omitempty"`
+	EmergencyContactPhone  string  `json:"emergencyContactPhone,omitempty"`
+	Status                 string  `json:"status,omitempty"`
+}

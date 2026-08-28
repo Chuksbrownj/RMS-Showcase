@@ -16,7 +16,9 @@
  *   ORDER_STATUS_CHANGED   → to TABLET + DASHBOARD clients
  */
 
-const WS_BASE_URL = 'ws://localhost:8080/ws';
+// Derive WebSocket URL from current origin (ws/wss based on page protocol)
+const WS_PROTOCOL = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+const WS_BASE_URL = `${WS_PROTOCOL}//${window.location.host}/ws`; 
 
 /* Reconnect backoff: 2s → 4s → 8s → 16s … max 60s */
 const BACKOFF_BASE  = 2000;
@@ -122,7 +124,12 @@ class WSClient {
   /* ── Private ────────────────────────────────────────────────────────── */
 
   _buildUrl() {
-    const qs = new URLSearchParams(this._params).toString();
+    // Include JWT token for server-side auth during WS upgrade
+    let token = '';
+    try { token = sessionStorage.getItem('rms_token') || ''; } catch {}
+    const params = { ...this._params };
+    if (token) params.token = token;
+    const qs = new URLSearchParams(params).toString();
     return qs ? `${WS_BASE_URL}?${qs}` : WS_BASE_URL;
   }
 

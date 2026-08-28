@@ -4,7 +4,8 @@
  * All protected endpoints send Authorization: Bearer <token>
  */
 
-const BASE_URL = 'http://localhost:8080';
+// Derive API base URL from current origin (works in dev and production)
+const BASE_URL = window.location.origin;
 
 /** Retrieve the stored JWT token */
 function getToken() {
@@ -70,4 +71,52 @@ export async function updateSubTicketStatus(orderID, subTicketID, status) {
     `/api/v1/orders/${orderID}/subtickets/${subTicketID}/status`,
     { status }
   );
+}
+
+export async function listInventory() {
+  return request('GET', '/api/v1/inventory');
+}
+
+export async function saveInventoryItem(item) {
+  return request('PUT', `/api/v1/inventory/${encodeURIComponent(item.item_id)}`, item);
+}
+
+export async function deleteInventoryItem(itemID) {
+  return request('DELETE', `/api/v1/inventory/${encodeURIComponent(itemID)}`);
+}
+
+/* ── Staff ─────────────────────────────────────────────────────────────── */
+
+/**
+ * GET /api/v1/staff
+ * @returns {Promise<{ staff: StaffEmployee[] }>}
+ */
+export async function listStaff() {
+  return request('GET', '/api/v1/staff');
+}
+
+/**
+ * POST /api/v1/staff
+ * @param {Object} payload - Staff creation data
+ * @returns {Promise<{ id: string, name: string, role: string }>}
+ */
+export async function createStaff(payload) {
+  return request('POST', '/api/v1/staff', payload);
+}
+
+/**
+ * PUT /api/v1/staff/:userID
+ * @param {string} userID
+ * @param {Object} payload - Staff update data
+ */
+export async function updateStaff(userID, payload) {
+  return request('PUT', `/api/v1/staff/${encodeURIComponent(userID)}`, payload);
+}
+
+/**
+ * DELETE /api/v1/staff/:userID
+ * @param {string} userID
+ */
+export async function deleteStaff(userID) {
+  return request('DELETE', `/api/v1/staff/${encodeURIComponent(userID)}`);
 }

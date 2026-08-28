@@ -1036,6 +1036,125 @@ class StaffStore {
 
     return { active, inactive, scheduledToday, totalHoursThisWeek };
   }
+
+  /* ── Backend Sync ────────────────────────────────────────────────────── */
+
+  /**
+   * Sync employees from the backend API.
+   * Merges server data with local state, preserving local-only fields
+   * like schedule and rolePermissions.
+   */
+  async syncFromBackend() {
+    try {
+      const { listStaff, createStaff, updateStaff, deleteStaff } = await import('./api.js');
+      const response = await listStaff();
+      const serverStaff = response.staff || [];
+
+      if (serverStaff.length > 0) {
+        // Merge server employees into local state
+        for (const emp of serverStaff) {
+          const local = this.state.employees.find(e => e.id === emp.id);
+          if (local) {
+            // Update local record with server data
+            local.name = emp.name || local.name;
+            local.role = emp.role || local.role;
+            local.email = emp.email || local.email;
+            local.phone = emp.phone || local.phone;
+            local.payType = emp.payType || local.payType;
+            local.hourlyWage = emp.hourlyWage || local.hourlyWage;
+            local.startDate = emp.startDate || local.startDate;
+            local.dateOfBirth = emp.dateOfBirth || local.dateOfBirth;
+            local.address = emp.address || local.address;
+            local.emergencyContactName = emp.emergencyContactName || local.emergencyContactName;
+            local.emergencyContactPhone = emp.emergencyContactPhone || local.emergencyContactPhone;
+            local.status = emp.status || local.status;
+          } else {
+            // New employee from server
+            this.state.employees.push({
+              id: emp.id,
+              name: emp.name,
+              role: emp.role,
+              pin: '', // never stored locally from server
+              email: emp.email || '',
+              phone: emp.phone || '',
+              payType: emp.payType || 'Hourly',
+              hourlyWage: emp.hourlyWage || 14.50,
+              startDate: emp.startDate || '',
+              dateOfBirth: emp.dateOfBirth || '',
+              address: emp.address || '',
+              emergencyContactName: emp.emergencyContactName || '',
+              emergencyContactPhone: emp.emergencyContactPhone || '',
+              status: emp.status || 'active',
+              avatar: null,
+            });
+          }
+        }
+        this._notify();
+      }
+    } catch (err) {
+      console.warn('[StaffStore] Backend sync unavailable:', err);
+    }
+  }
+
+  /**
+   * Persist a new employee to the backend.
+   */
+  async _persistCreate(emp) {
+    try {
+      const { createStaff } = await import('./api.js');
+      await createStaff({
+        name: emp.name,
+        role: emp.role,
+        pin: emp.pin || '0000',
+        email: emp.email || '',
+        phone: emp.phone || '',
+        payType: emp.payType || 'Hourly',
+        hourlyWage: emp.hourlyWage || 14.50,
+        startDate: emp.startDate || '',
+        dateOfBirth: emp.dateOfBirth || '',
+        address: emp.address || '',
+        emergencyContactName: emp.emergencyContactName || '',
+        emergencyContactPhone: emp.emergencyContactPhone || '',
+      });
+    } catch (err) {
+      console.warn('[StaffStore] Backend create failed:', err);
+    }
+  }
+
+  /**
+   * Persist an employee update to the backend.
+   */
+  async _persistUpdate(emp) {
+    try {
+      const { updateStaff } = await import('./api.js');
+      const payload = {};
+      if (emp.name) payload.name = emp.name;
+      if (emp.role) payload.role = emp.role;
+      if (emp.email !== undefined) payload.email = emp.email;
+      if (emp.phone !== undefined) payload.phone = emp.phone;
+      if (emp.payType) payload.payType = emp.payType;
+      if (emp.hourlyWage !== undefined) payload.hourlyWage = emp.hourlyWage;
+      if (emp.startDate !== undefined) payload.startDate = emp.startDate;
+      if (emp.dateOfBirth !== undefined) payload.dateOfBirth = emp.dateOfBirth;
+      if (emp.address !== undefined) payload.address = emp.address;
+      if (emp.status) payload.status = emp.status;
+      await updateStaff(emp.id, payload);
+    } catch (err) {
+      console.warn('[StaffStore] Backend update failed:', err);
+    }
+  }
+
+  /**
+   * Soft-delete an employee on the backend.
+   */
+  async _persistDelete(empID) {
+    try {
+      const { deleteStaff } = await import('./api.js');
+      await deleteStaff(empID);
+    } catch (err) {
+      console.warn('[StaffStore] Backend delete failed:', err);
+    }
+  }
 }
 
 export const staffStore = new StaffStore();

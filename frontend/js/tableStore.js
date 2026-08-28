@@ -301,6 +301,63 @@ class TableStore {
       totalSeats: tables.reduce((sum, t) => sum + (t.seats || 0), 0),
     };
   }
+
+  /* ── Backend Sync ────────────────────────────────────────────────────── */
+
+  /**
+   * Update table occupancy based on active orders from the backend.
+   * Tables with non-fulfilled orders are marked OCCUPIED.
+   * @param {Array} orders - Array of MasterOrder objects from the backend
+   */
+  syncFromOrders(orders) {
+    if (!Array.isArray(orders)) return;
+
+    // Collect table IDs with active (non-fulfilled, non-cancelled) orders
+    const activeTables = new Map();
+    for (const order of orders) {
+      if (!order.table_id) continue;
+      const orderStatus = (order.status || '').toUpperCase();
+      if (orderStatus === 'FULFILLED' || orderStatus === 'CANCELLED') continue;
+
+      // Check if any sub-ticket is still active
+      const hasActiveSubticket = (order.sub_tickets || []).some(st => {
+        const s = (st.status || '').toUpperCase();
+        return s !== 'FULFILLED' && s !== 'CANCELLED';
+      });
+      if (!hasActiveSubticket && orderStatus !== 'PENDING' && orderStatus !== 'PROCESSING') continue;
+
+      activeTables.set(order.table_id, {
+        orderId: order.order_id,
+        total: order.total || 0,
+        createdAt: order.created_at,
+      });
+    }
+
+    // Update table statuses
+    let changed = false;
+    for (const table of this.state.tables) {
+      const tableNum = String(table.tableNumber);
+      const active = activeTables.get(tableNum);
+
+      if (active && table.status !== 'OCCUPIED') {
+        table.status = 'OCCUPIED';
+        table.currentOrderId = active.orderId;
+        table.occupiedAt = active.createdAt || new Date().toISOString();
+        table.orderTotal = active.total;
+        changed = true;
+      } else if (!active && table.status === 'OCCUPIED' && table.currentOrderId) {
+        // Order was fulfilled — mark as AVAILABLE
+        table.status = 'AVAILABLE';
+        table.currentOrderId = null;
+        table.waiter = null;
+        table.occupiedAt = null;
+        table.orderTotal = 0;
+        changed = true;
+      }
+    }
+
+    if (changed) this._notify();
+  }
 }
 
 export const tableStore = new TableStore();

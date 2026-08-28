@@ -320,6 +320,72 @@ class TransactionStore {
     if (rounded < 0) return { change: rounded, label: `${rounded}%`, direction: 'down' };
     return { change: 0, label: '0%', direction: 'flat' };
   }
+
+  /* ── Backend Sync ──────────────────────────────────────────────────────── */
+
+  /**
+   * Sync transactions from the backend orders API.
+   * Converts MasterOrder records into the local transaction format.
+   */
+  async syncFromBackend() {
+    try {
+      const { listOrders } = await import('./api.js');
+      const response = await listOrders();
+      const orders = response.orders || [];
+
+      if (orders.length === 0) return;
+
+      // Merge server orders into local transactions
+      for (const order of orders) {
+        const txId = `tx_${order.order_id.replace(/[^a-zA-Z0-9]/g, '').slice(-8)}`;
+        const exists = this.state.transactions.find(t => t.id === txId || t.orderId === order.order_id);
+        if (exists) continue;
+
+        // Parse created_at (could be ISO string or unix timestamp)
+        let timestamp = Date.now();
+        if (order.created_at) {
+          const parsed = new Date(order.created_at);
+          if (!isNaN(parsed.getTime())) {
+            timestamp = parsed.getTime();
+          }
+        }
+
+        // Convert items to transaction item format
+        const items = (order.items || []).map(item => ({
+          item: {
+            id: item.item_id,
+            name: item.name,
+            sellingPrice: item.unit_price,
+            entity: item.entity_id,
+          },
+          qty: item.quantity,
+          price: item.unit_price,
+          notes: item.notes || '',
+        }));
+
+        this.state.transactions.unshift({
+          id: txId,
+          orderId: order.order_id,
+          timestamp,
+          items,
+          subtotal: order.subtotal || 0,
+          tax: order.tax || 0,
+          total: order.total || 0,
+          paymentMethod: 'Cash',
+          orderType: order.source === 'WAITSTAFF_TABLET' ? 'DINE_IN' : 'WALK_IN',
+          table: order.table_id || 'Walk-in',
+          receiptPrinted: false,
+          waiter: 'Staff',
+          serverStaffId: null,
+          serverRole: null,
+        });
+      }
+
+      this._notify();
+    } catch (err) {
+      console.warn('[TransactionStore] Backend sync unavailable:', err);
+    }
+  }
 }
 
 export const transactionStore = new TransactionStore();

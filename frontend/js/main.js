@@ -10,6 +10,8 @@ import { inventoryStore }      from './inventoryStore.js';
 import { posStore }            from './posStore.js';
 import { kdsStore }            from './kdsStore.js';
 import { transactionStore }    from './transactionStore.js';
+import { dashboardStore }      from './dashboardStore.js';
+import { tableStore }          from './tableStore.js';
 import { addItemToActiveCart } from './screens/pos.js';
 import { staffStore }          from './staffStore.js';
 import { formatCurrency }     from './formatCurrency.js';
@@ -28,12 +30,10 @@ import { mountTables }    from './screens/tables.js';
 import { mountSettings }  from './screens/settings.js';
 import { mountTransactions } from './screens/transactions.js';
 
-/* ── Bootstrap ──────────────────────────────────────────────────────────── */
+/* ── Bootstrap ──────────────────────────────────────────────────────────── */  // Initialize error boundary before anything else
+  setupGlobalErrorBoundary();
 
-// Initialize error boundary before anything else
-setupGlobalErrorBoundary();
-
-document.addEventListener('DOMContentLoaded', () => {
+  document.addEventListener('DOMContentLoaded', () => {
   // 1. Setup Routes
   route('login',     mountLogin);
   route('pos',       mountPos,       [Roles.WAITER, Roles.MANAGER, Roles.SUPERADMIN]);
@@ -52,6 +52,8 @@ document.addEventListener('DOMContentLoaded', () => {
   // 3. Connect WS if logged in
   if (isAuthenticated()) {
     initRealtime();
+    // Sync all stores from backend on startup
+    hydrateFromBackend();
   }
   
   // 4. Bind Global UI
@@ -338,6 +340,16 @@ function initRealtime() {
   ws.on('KDS_NEW_SUBTICKET', (payload) => {
     if (payload) {
       kdsStore.ingestSubTicket(payload);
+      // Update table occupancy when new order arrives
+      try {
+        const tableId = payload.table_id || payload.tableId;
+        if (tableId) {
+          tableStore.updateTableStatus(String(tableId), 'OCCUPIED', {
+            currentOrderId: payload.order_id || payload.orderId || null,
+            occupiedAt: new Date().toISOString(),
+          });
+        }
+      } catch (_) {}
       if (user.role === Roles.CHEF_BARTENDER) {
         showToast(`🔥 New order ticket arrived!`, 'info');
       }
@@ -347,15 +359,80 @@ function initRealtime() {
   // Handle live order status notifications (e.g. ticket ready to serve)
   ws.on('ORDER_STATUS_CHANGED', (payload) => {
     if (payload) {
-      const orderId = (payload.order_id || payload.orderId || '').slice(-4);
+      const orderId = payload.order_id || payload.orderId || '';
+      const subTicketId = payload.sub_ticket_id || payload.subTicketId || '';
       const status = payload.status || 'UPDATED';
+      const orderIdShort = orderId.slice(-4);
+
+      // Update KDS store
+      if (subTicketId) {
+        kdsStore.updateStatus(subTicketId, status);
+      }
+
+      // Update table occupancy when order is fulfilled/cancelled
+      if (status === 'FULFILLED' || status === 'CANCELLED') {
+        const tables = tableStore.getTables();
+        for (const tbl of tables) {
+          if (tbl.currentOrderId === orderId) {
+            tableStore.updateTableStatus(tbl.id, 'AVAILABLE');
+            break;
+          }
+        }
+        // Background re-sync transactions and dashboard
+        if (status === 'FULFILLED') {
+          transactionStore.syncFromBackend().then(() => {
+            dashboardStore.refreshFromTransactions(transactionStore.getAll());
+          }).catch(() => {});
+        }
+      }
+
       if (status === 'READY') {
-        showToast(`🔔 Order #${orderId} is READY to serve!`, 'success');
+        showToast(`🔔 Order #${orderIdShort} is READY to serve!`, 'success');
       } else if (status === 'FULFILLED') {
-        showToast(`✅ Order #${orderId} fulfilled!`, 'info');
+        showToast(`✅ Order #${orderIdShort} fulfilled!`, 'info');
       }
     }
   });
+}
+
+/* ── Backend Data Hydration ────────────────────────────────────────────── */
+
+/**
+ * Hydrate all frontend stores from the backend on startup.
+ * Runs in parallel — failures are non-blocking (offline-first).
+ */
+export async function hydrateFromBackend() {
+  try {
+    // 1. Sync inventory (prices, stock levels)
+    await inventoryStore.syncFromBackend().catch(() => {});
+
+    // 2. Sync staff (employee roster)
+    await staffStore.syncFromBackend().catch(() => {});
+
+    // 3. Sync transactions from orders
+    await transactionStore.syncFromBackend().catch(() => {});
+
+    // 4. Refresh dashboard analytics from real transactions
+    const txs = transactionStore.getAll();
+    if (txs.length > 0) {
+      dashboardStore.refreshFromTransactions(txs);
+    }
+
+    // 5. Sync KDS tickets from order sub-tickets
+    await kdsStore.syncFromBackend().catch(() => {});
+
+    // 6. Update table occupancy from active orders
+    try {
+      const { listOrders } = await import('./api.js');
+      const response = await listOrders();
+      if (response.orders) {
+        tableStore.syncFromOrders(response.orders);
+      }
+    } catch {}
+
+  } catch (err) {
+    console.warn('[Main] Partial backend hydration:', err);
+  }
 }
 
 /* ── Toasts ─────────────────────────────────────────────────────────────── */
@@ -364,6 +441,7 @@ export function showToast(message, type = 'info') {
   const container = document.getElementById('toast-container');
   const el = document.createElement('div');
   el.className = `toast toast--${type}`;
+  el.setAttribute('role', 'status');
   
   let icon = 'info';
   if (type === 'success') icon = 'check_circle';

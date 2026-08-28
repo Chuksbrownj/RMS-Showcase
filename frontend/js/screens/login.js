@@ -11,7 +11,7 @@
 
 import { login, defaultScreenForRole } from '../auth.js';
 import { navigate }                     from '../router.js';
-import { showToast }                    from '../main.js';
+import { showToast, hydrateFromBackend } from '../main.js';
 import { staffStore }                   from '../staffStore.js';
 import { biometricStore }               from '../biometricStore.js';
 import { posStore }                     from '../posStore.js';
@@ -362,6 +362,7 @@ async function triggerBiometricAuth(el) {
       if (bioModal) bioModal.style.display = 'none';
       showToast(`Clocked in! Welcome, ${selectedStaff.name}!`, 'success');
       navigate(defaultScreenForRole(role));
+      hydrateFromBackend();
     }, 400);
 
   } catch (err) {
@@ -424,6 +425,7 @@ async function submitPin() {
     const { role } = await login(selectedStaff.name, pin);
     showToast(`Clocked in! Welcome, ${selectedStaff.name}!`, 'success');
     navigate(defaultScreenForRole(role));
+    hydrateFromBackend();
   } catch (err) {
     showToast(err.message || 'Invalid PIN', 'error');
     pin = '';

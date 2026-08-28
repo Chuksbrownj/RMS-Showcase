@@ -8,6 +8,7 @@ import (
 	"github.com/gofiber/fiber/v2"
 
 	"github.com/officialmsc/rms/internal/models"
+	"github.com/officialmsc/rms/internal/security"
 )
 
 const (
@@ -19,17 +20,32 @@ const (
 
 type Handler struct {
 	hub *Hub
+	sec *security.SecurityService
 }
 
-func NewHandler(hub *Hub) *Handler {
-	return &Handler{hub: hub}
+func NewHandler(hub *Hub, sec *security.SecurityService) *Handler {
+	return &Handler{hub: hub, sec: sec}
 }
 
 func (h *Handler) Upgrade(c *fiber.Ctx) error {
-	if fws.IsWebSocketUpgrade(c) {
-		return c.Next()
+	if !fws.IsWebSocketUpgrade(c) {
+		return fiber.ErrUpgradeRequired
 	}
-	return fiber.ErrUpgradeRequired
+
+	// Authenticate via token query parameter
+	token := c.Query("token", "")
+	if token == "" {
+		return fiber.NewError(fiber.StatusUnauthorized, "missing auth token")
+	}
+
+	// Build Authorization header and validate
+	role, err := h.sec.ValidateAndExtractRole("Bearer " + token)
+	if err != nil {
+		return fiber.NewError(fiber.StatusUnauthorized, "invalid or expired token")
+	}
+	c.Locals("user_role", role)
+
+	return c.Next()
 }
 
 func (h *Handler) Handle(c *fws.Conn) {

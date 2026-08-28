@@ -13,7 +13,7 @@ import (
 	wshub "github.com/officialmsc/rms/internal/websocket"
 )
 
-func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler *orders.Handler, wsHandler *wshub.Handler, authHandler *AuthHandler) {
+func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler *orders.Handler, wsHandler *wshub.Handler, authHandler *AuthHandler, inventoryHandler *InventoryHandler, staffHandler *StaffHandler) {
 	app.Get("/health", healthCheck)
 
 	// Serve the frontend UI
@@ -35,9 +35,39 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
 		orderHandler.ListOrders,
 	)
+	api.Get("/inventory",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
+		inventoryHandler.List,
+	)
+	api.Put("/inventory/:itemID",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
+		inventoryHandler.Upsert,
+	)
+	api.Delete("/inventory/:itemID",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
+		inventoryHandler.Delete,
+	)
 	api.Patch("/orders/:orderID/subtickets/:subTicketID/status",
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleChefBartender),
 		orderHandler.UpdateSubTicketStatus,
+	)
+
+	// Staff CRUD (Admin/Manager only)
+	api.Get("/staff",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
+		staffHandler.List,
+	)
+	api.Post("/staff",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
+		staffHandler.Create,
+	)
+	api.Put("/staff/:userID",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
+		staffHandler.Update,
+	)
+	api.Delete("/staff/:userID",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
+		staffHandler.Delete,
 	)
 }
 

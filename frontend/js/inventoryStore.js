@@ -3,6 +3,8 @@
  * Manages items, raw ingredients, recipes, barcode/SKU mapping, and real-time stock depletion.
  */
 
+import { deleteInventoryItem, listInventory, saveInventoryItem } from './api.js';
+
 const STORAGE_KEY = 'rms_inventory_items';
 
 const SEED_INVENTORY = [
@@ -280,10 +282,69 @@ class InventoryStore {
     return this.items.find(i => i.sku && i.sku.toUpperCase() === clean);
   }
 
+  async syncFromBackend() {
+    const response = await listInventory();
+    for (const record of response.items || []) {
+      const item = this.getById(record.item_id);
+      if (item) {
+        item.name = record.name;
+        item.entity = record.entity_id;
+        item.quantity = record.quantity;
+        item.minThreshold = record.low_stock_threshold;
+        item.uom = record.unit;
+        item.sku = record.sku || item.sku;
+        item.costPrice = Number(record.cost_price_cents || 0) / 100;
+        item.sellingPrice = Number(record.selling_price_cents || 0) / 100;
+        item.image = record.image || item.image;
+        item.isRawIngredient = Boolean(record.is_raw_ingredient);
+        try {
+          item.recipe = JSON.parse(record.recipe_json || '[]');
+        } catch (_) {
+          item.recipe = [];
+        }
+      } else {
+        this.items.push({
+          id: record.item_id,
+          name: record.name,
+          entity: record.entity_id,
+          quantity: record.quantity,
+          minThreshold: record.low_stock_threshold,
+          uom: record.unit,
+          costPrice: Number(record.cost_price_cents || 0) / 100,
+          sellingPrice: Number(record.selling_price_cents || 0) / 100,
+          sku: record.sku || record.item_id,
+          isRawIngredient: record.entity_id === 'RAW',
+          recipe: JSON.parse(record.recipe_json || '[]'),
+          image: record.image || ''
+        });
+      }
+    }
+    this._notify();
+  }
+
+  _persist(item) {
+    saveInventoryItem({
+      item_id: item.id,
+      entity_id: item.entity || 'RESTAURANT',
+      name: item.name,
+      quantity: Number(item.quantity) || 0,
+      unit: item.uom || 'pcs',
+      low_stock_threshold: Number(item.minThreshold) || 0,
+      sku: item.sku || item.id,
+      cost_price_cents: Math.round((Number(item.costPrice) || 0) * 100),
+      selling_price_cents: Math.round((Number(item.sellingPrice) || 0) * 100),
+      image: item.image || '',
+      is_raw_ingredient: Boolean(item.isRawIngredient),
+      recipe_json: JSON.stringify(Array.isArray(item.recipe) ? item.recipe : [])
+    }).catch(err => console.warn('[InventoryStore] Backend save failed:', err));
+  }
+
   saveItem(itemData) {
     const existingIndex = this.items.findIndex(i => i.id === itemData.id);
+    let savedItem;
     if (existingIndex >= 0) {
       this.items[existingIndex] = { ...this.items[existingIndex], ...itemData };
+      savedItem = this.items[existingIndex];
     } else {
       const newItem = {
         id: itemData.id || `inv_${Date.now()}`,
@@ -300,8 +361,10 @@ class InventoryStore {
         recipe: Array.isArray(itemData.recipe) ? itemData.recipe : []
       };
       this.items.unshift(newItem);
+      savedItem = newItem;
     }
     this._notify();
+    this._persist(savedItem);
   }
 
   restock(id, amount) {
@@ -309,12 +372,14 @@ class InventoryStore {
     if (!item) return false;
     item.quantity = Math.max(0, item.quantity + Number(amount));
     this._notify();
+    this._persist(item);
     return true;
   }
 
   deleteItem(id) {
     this.items = this.items.filter(i => i.id !== id);
     this._notify();
+    deleteInventoryItem(id).catch(err => console.warn('[InventoryStore] Backend delete failed:', err));
   }
 
   /**
@@ -348,6 +413,7 @@ class InventoryStore {
     }
 
     this._notify();
+    for (const item of this.items) this._persist(item);
   }
 
   /** Calculate summary KPIs */
