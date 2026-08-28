@@ -104,7 +104,7 @@ export async function printReceipt(orderData) {
 
     // Totals
     lines.push(`Subtotal${''.padStart(20)}${fmt(orderData.subtotal || 0).padStart(7)}`);
-    lines.push(`Tax (${taxRate}%)${''.padStart(17)}${fmt(orderData.tax || 0).padStart(7)}`);
+    lines.push(`VAT (${taxRate}%)${''.padStart(17)}${fmt(orderData.tax || 0).padStart(7)}`);
     lines.push(doubleDivider);
     lines.push(`TOTAL${''.padStart(22)}${fmt(orderData.total || 0).padStart(7)}`);
     lines.push(doubleDivider);

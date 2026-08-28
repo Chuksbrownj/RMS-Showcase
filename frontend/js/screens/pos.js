@@ -809,7 +809,7 @@ function renderCart(el) {
         <span style="color:var(--color-error);">-${formatCurrency(discountAmount)}</span>
       </div>` : ''}
       <div style="display:flex;justify-content:space-between;margin-bottom:10px;" class="text-body-sm text-on-surface-variant">
-        <span>Tax ${taxInclusive ? '(Inclusive)' : `(${taxRate}%)`}</span><span>${formatCurrency(tax)}</span>
+        <span>VAT ${taxInclusive ? '(Inclusive)' : `(${taxRate}%)`}</span><span>${formatCurrency(tax)}</span>
       </div>
       <div style="display:flex;justify-content:space-between;padding-top:10px;border-top:1px dashed var(--color-surface-container-high);" class="text-headline-sm">
         <span>Total</span><span class="text-primary font-bold">${formatCurrency(total)}</span>

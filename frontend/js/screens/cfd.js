@@ -418,7 +418,7 @@ function renderActiveOrderState() {
           ` : ''}
 
           <div style="display:flex;justify-content:space-between;margin-bottom:6px;" class="text-body-sm text-on-surface-variant">
-            <span>Tax ${taxInclusive ? '(Inclusive)' : `(${taxRate}%)`}</span>
+            <span>VAT ${taxInclusive ? '(Inclusive)' : `(${taxRate}%)`}</span>
             <span style="font-family:var(--font-mono);font-size:13px;">${formatCurrency(tax)}</span>
           </div>
           

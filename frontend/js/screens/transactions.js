@@ -309,7 +309,7 @@ function renderTransactionCard(tx) {
           <span>Subtotal</span><span style="font-family:var(--font-mono);">${formatCurrency(tx.subtotal || 0)}</span>
         </div>
         <div style="display:flex; justify-content:space-between; margin-bottom:8px; font-size:12px; color:var(--color-on-surface-variant);">
-          <span>Tax</span><span style="font-family:var(--font-mono);">${formatCurrency(tx.tax || 0)}</span>
+          <span>VAT</span><span style="font-family:var(--font-mono);">${formatCurrency(tx.tax || 0)}</span>
         </div>
         <div style="display:flex; justify-content:space-between; padding-top:8px; border-top:1px solid var(--color-surface-container-high); font-size:14px; font-weight:700;">
           <span style="color:var(--color-on-surface);">Total</span>
