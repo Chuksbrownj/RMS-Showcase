@@ -138,14 +138,24 @@
   border-right: 1px solid var(--color-outline-variant);
   display: flex;
   flex-direction: column;
-  padding: var(--sp-gap-lg) 0;
+  padding: 16px 0;
   z-index: 50;
   transition: width var(--duration-base) var(--ease-out-expo);
   overflow: hidden;
+  user-select: none;
+}
+[data-theme="light"] .sidebar,
+.light .sidebar {
+  background: #F8FAFC;
+  border-right: 1px solid #E2E8F0;
 }
 .sidebar:hover {
   width: 256px;
   box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.7);
+}
+[data-theme="light"] .sidebar:hover,
+.light .sidebar:hover {
+  box-shadow: 0 20px 30px -10px rgba(0, 0, 0, 0.12);
 }
 
 /* Hide text in sidebar until hover */
@@ -163,38 +173,163 @@
   opacity: 1;
 }
 
-/* Adjust logo gap since text handles margin */
-.sidebar__logo { display: flex; align-items: center; }
-.sidebar__header { padding: 0 var(--sp-container-margin) var(--sp-gap-lg); }
-.sidebar__logo   { display: flex; align-items: center; gap: 10px; }
-.sidebar__cta    { padding: 0 var(--sp-container-margin) var(--sp-gap-lg); }
+/* Header & Brand Area */
+.sidebar__header {
+  padding: 0 16px 14px 16px;
+  border-bottom: 1px solid var(--color-surface-container-high);
+}
+[data-theme="light"] .sidebar__header,
+.light .sidebar__header {
+  border-bottom: 1px solid #E2E8F0;
+}
+.sidebar__logo {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.sidebar__logo .sidebar-brand {
+  font-size: 18px;
+  font-weight: 900;
+  letter-spacing: 0.05em;
+  color: var(--color-on-surface);
+}
+[data-theme="light"] .sidebar__logo .sidebar-brand,
+.light .sidebar__logo .sidebar-brand {
+  color: #0F172A !important;
+}
 
-.sidebar__nav { flex: 1; overflow-y: auto; }
+/* Primary New Order CTA */
+.sidebar__cta {
+  padding: 14px 12px 10px 12px;
+}
+.sidebar__cta #btn-new-order {
+  width: 100%;
+  background: #FBAC03;
+  color: #020617;
+  font-weight: 800;
+  border-radius: 12px;
+  box-shadow: 0 2px 6px rgba(251, 172, 3, 0.3);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 14px;
+  transition: all 0.15s;
+}
+.sidebar__cta #btn-new-order:hover {
+  background: #FFC433;
+  box-shadow: 0 4px 10px rgba(251, 172, 3, 0.4);
+}
+
+/* Navigation Links List */
+.sidebar__nav {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
 .sidebar__nav-link {
   display: flex;
   align-items: center;
-  gap: var(--sp-gap-md);
-  padding: 12px var(--sp-container-margin);
+  gap: 12px;
+  padding: 10px 14px;
   color: var(--color-on-surface-variant);
-  font-family: var(--font-mono);
-  font-size: var(--text-label-md-size);
-  font-weight: var(--text-label-md-weight);
-  letter-spacing: var(--text-label-md-tracking);
-  transition: background var(--duration-base), color var(--duration-base);
+  font-family: var(--font-primary);
+  font-size: 13px;
+  font-weight: 600;
+  border-radius: 12px;
+  text-decoration: none;
+  transition: background var(--duration-fast), color var(--duration-fast), border-color var(--duration-fast);
 }
-.sidebar__nav-link:hover { background: var(--color-surface-container-high); color: var(--color-on-surface); }
+.sidebar__nav-link .material-symbols-outlined {
+  font-size: 20px;
+  color: var(--color-on-surface-variant);
+  flex-shrink: 0;
+  transition: color var(--duration-fast);
+}
+
+/* Inactive Light Mode High-Contrast (WCAG AAA) */
+[data-theme="light"] .sidebar__nav-link,
+.light .sidebar__nav-link {
+  color: #334155;
+  font-weight: 600;
+}
+[data-theme="light"] .sidebar__nav-link .material-symbols-outlined,
+.light .sidebar__nav-link .material-symbols-outlined {
+  color: #64748B;
+}
+.sidebar__nav-link:hover {
+  background: var(--color-surface-container-high);
+  color: var(--color-on-surface);
+}
+[data-theme="light"] .sidebar__nav-link:hover,
+.light .sidebar__nav-link:hover {
+  background: rgba(226, 232, 240, 0.7);
+  color: #0F172A;
+}
+[data-theme="light"] .sidebar__nav-link:hover .material-symbols-outlined,
+.light .sidebar__nav-link:hover .material-symbols-outlined {
+  color: #0F172A;
+}
+
+/* Active Link State */
 .sidebar__nav-link--active {
-  color: var(--color-primary-container);
-  border-right: 2px solid var(--color-primary-container);
-  background: var(--color-surface-container-highest);
+  color: #FBAC03 !important;
+  background: var(--color-surface-container-highest) !important;
+  font-weight: 800 !important;
 }
 .sidebar__nav-link--active .material-symbols-outlined {
-  font-variation-settings: 'FILL' 1, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+  font-variation-settings: 'FILL' 1, 'wght' 600, 'GRAD' 0, 'opsz' 24;
+  color: #FBAC03 !important;
 }
+[data-theme="light"] .sidebar__nav-link--active,
+.light .sidebar__nav-link--active {
+  background: #FEF3C7 !important;
+  border: 1px solid #FCD34D !important;
+  color: #78350F !important;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+}
+[data-theme="light"] .sidebar__nav-link--active .material-symbols-outlined,
+.light .sidebar__nav-link--active .material-symbols-outlined {
+  color: #B45309 !important;
+}
+
+/* Footer / End Shift */
 .sidebar__footer {
-  padding-top: var(--sp-gap-md);
-  border-top: 1px solid rgba(81,69,50,0.3);
+  padding: 10px 10px 0 10px;
+  border-top: 1px solid var(--color-surface-container-high);
   margin-top: auto;
+}
+[data-theme="light"] .sidebar__footer,
+.light .sidebar__footer {
+  border-top: 1px solid #E2E8F0;
+}
+.sidebar__footer #logout-btn {
+  color: #FB7185;
+  font-weight: 700;
+  border-radius: 12px;
+}
+.sidebar__footer #logout-btn .material-symbols-outlined {
+  color: #F43F5E;
+}
+.sidebar__footer #logout-btn:hover {
+  background: rgba(244, 63, 94, 0.15);
+  color: #FDA4AF;
+}
+[data-theme="light"] .sidebar__footer #logout-btn,
+.light .sidebar__footer #logout-btn {
+  color: #BE123C;
+}
+[data-theme="light"] .sidebar__footer #logout-btn .material-symbols-outlined,
+.light .sidebar__footer #logout-btn .material-symbols-outlined {
+  color: #E11D48;
+}
+[data-theme="light"] .sidebar__footer #logout-btn:hover,
+.light .sidebar__footer #logout-btn:hover {
+  background: #FFE4E6;
+  color: #9F1239;
 }
 
 /* Content canvas when sidebar is present */
