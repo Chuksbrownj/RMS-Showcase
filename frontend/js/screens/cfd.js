@@ -260,13 +260,13 @@ function renderCfd() {
   const businessName = settingsStore.getBusinessName();
 
   return `
-  <div class="cfd-layout" style="height:100vh;margin-top:-64px;padding-top:64px;">
+  <div class="cfd-layout" style="height:100vh;margin-top:-64px;padding-top:64px;gap:0;">
     
     <!-- Left Hero & Media Carousel (50%) -->
-    <div class="cfd-layout__hero" style="background:var(--color-surface-container-lowest);padding:48px;display:flex;flex-direction:column;justify-content:flex-end;position:relative;overflow:hidden;">
+    <div class="cfd-layout__hero" style="background:var(--color-surface-container-lowest);padding:48px;display:flex;flex-direction:column;justify-content:flex-end;position:relative;overflow:hidden;border:none;">
       <div style="position:absolute;inset:0;z-index:0;">
         <img id="cfd-hero-image" src="${currentImg.url}" style="width:100%;height:100%;object-fit:cover;opacity:1;filter:brightness(0.90);transition:opacity 0.4s ease-in-out;">
-        <!-- Soft horizontal edge blend into the right cart pane -->
+        <!-- Soft horizontal edge blend into the right cart pane (seamless flush transition) -->
         <div class="cfd-hero-edge-blend"></div>
         <!-- Targeted bottom gradient to ensure text legibility while keeping images bright, vivid, and colorful -->
         <div style="position:absolute;inset:0;background:linear-gradient(to top, rgba(0, 0, 0, 0.90) 0%, rgba(0, 0, 0, 0.45) 40%, rgba(0, 0, 0, 0.10) 65%, transparent 100%); pointer-events:none;z-index:1;"></div>
@@ -285,7 +285,7 @@ function renderCfd() {
     </div>
     
     <!-- Right Dynamic Order & Payment Area (50%) -->
-    <div class="cfd-layout__order" id="cfd-order-area">
+    <div class="cfd-layout__order" id="cfd-order-area" style="border:none;border-left:none;">
       ${renderOrderArea()}
     </div>
   </div>`;
