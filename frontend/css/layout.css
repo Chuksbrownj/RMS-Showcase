@@ -179,16 +179,89 @@
 }
 
 /* ---- Split Pane Layout (POS) ---- */
-.split-pane { display: flex; height: 100%; overflow: hidden; }
-.split-pane__left  { flex: 1; overflow-y: auto; padding: var(--sp-container-margin); }
+.split-pane { display: flex; height: 100%; overflow: hidden; position: relative; }
+.split-pane__left  { flex: 1; min-width: 320px; overflow-y: auto; padding: var(--sp-container-margin); }
 .split-pane__right {
-  width: 400px;
+  width: var(--pos-cart-width, 400px);
+  min-width: 300px;
+  max-width: 650px;
   flex-shrink: 0;
   background: var(--color-surface-container-low);
   border-left: 1px solid var(--color-surface-container-high);
   display: flex; flex-direction: column;
   box-shadow: var(--shadow-sidebar);
   z-index: var(--z-raised);
+  position: relative;
+}
+
+/* ---- POS Cart Resizer (Draggable Edge) ---- */
+.pos-cart-resizer {
+  width: 12px;
+  margin-left: -6px;
+  margin-right: -6px;
+  cursor: col-resize;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  transition: background-color 0.15s ease;
+  user-select: none;
+  touch-action: none;
+  flex-shrink: 0;
+  position: relative;
+}
+
+.pos-cart-resizer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  left: 5px;
+  background: var(--color-surface-container-high);
+  transition: background-color 0.15s ease, box-shadow 0.15s ease, width 0.15s ease;
+}
+
+.pos-cart-resizer:hover::after,
+.pos-cart-resizer--dragging::after {
+  background: #FFB703;
+  box-shadow: 0 0 8px rgba(255, 183, 3, 0.7);
+  width: 3px;
+  left: 4.5px;
+}
+
+.pos-cart-resizer:hover,
+.pos-cart-resizer--dragging {
+  background: rgba(255, 183, 3, 0.08);
+}
+
+.pos-cart-resizer__handle {
+  width: 4px;
+  height: 36px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.25);
+  z-index: 2;
+  transition: all 0.2s ease;
+  pointer-events: none;
+}
+
+.pos-cart-resizer:hover .pos-cart-resizer__handle,
+.pos-cart-resizer--dragging .pos-cart-resizer__handle {
+  background: #FFB703;
+  height: 52px;
+  width: 6px;
+  box-shadow: 0 0 10px rgba(255, 183, 3, 0.8);
+}
+
+body.pos-resizing {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+
+body.pos-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
 }
 
 /* ---- Kanban Board (KDS) ---- */
