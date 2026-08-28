@@ -909,3 +909,85 @@
   0%, 100% { opacity: 1; }
   50% { opacity: 0.6; }
 }
+
+/* ════════════════════════════════════════════════════════════════════════════
+   BIOMETRIC FINGERPRINT SENSOR & SCANNER STYLES
+   ════════════════════════════════════════════════════════════════════════════ */
+
+.fingerprint-sensor-pad {
+  transition: transform var(--duration-fast), box-shadow var(--duration-fast), border-color var(--duration-fast);
+  cursor: pointer;
+  user-select: none;
+}
+
+.fingerprint-sensor-pad:hover {
+  transform: scale(1.05);
+  box-shadow: 0 0 35px rgba(255, 183, 3, 0.35);
+  border-color: var(--color-primary);
+}
+
+.fingerprint-sensor-pad:active {
+  transform: scale(0.96);
+}
+
+.fingerprint-laser-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: linear-gradient(90deg, transparent 0%, #FFB703 50%, transparent 100%);
+  box-shadow: 0 0 10px #FFB703, 0 0 20px #FFB703;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.fingerprint-sensor-pad--scanning {
+  animation: sensorPulse 1.2s infinite alternate ease-in-out;
+  border-color: #4BDCA1 !important;
+}
+
+.fingerprint-sensor-pad--scanning .fingerprint-laser-line {
+  opacity: 1;
+  animation: laserSweep 1.2s infinite ease-in-out;
+}
+
+.fingerprint-sensor-pad--scanning .fingerprint-icon {
+  animation: iconGlow 1.2s infinite alternate ease-in-out;
+  color: #4BDCA1 !important;
+}
+
+@keyframes laserSweep {
+  0% {
+    top: 10%;
+    opacity: 0.2;
+  }
+  50% {
+    top: 85%;
+    opacity: 1;
+  }
+  100% {
+    top: 10%;
+    opacity: 0.2;
+  }
+}
+
+@keyframes sensorPulse {
+  0% {
+    box-shadow: 0 0 15px rgba(255, 183, 3, 0.2);
+  }
+  100% {
+    box-shadow: 0 0 40px rgba(75, 220, 161, 0.6), inset 0 0 20px rgba(75, 220, 161, 0.3);
+  }
+}
+
+@keyframes iconGlow {
+  0% {
+    transform: scale(0.95);
+    filter: drop-shadow(0 0 4px rgba(255, 183, 3, 0.4));
+  }
+  100% {
+    transform: scale(1.05);
+    filter: drop-shadow(0 0 12px rgba(75, 220, 161, 0.8));
+  }
+}
+

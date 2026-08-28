@@ -633,32 +633,41 @@ class StaffStore {
     this._notify();
   }
 
-  /* ── Clock-In Validation ──────────────────────────────────────────────── */
+  /* ── Clock-In & Shift Lifecycle ────────────────────────────────────────── */
 
   /**
-   * Validates whether an employee can clock in right now.
+   * Validates whether an employee can clock in right now using their 4-digit PIN.
    *
-   * @param {string} pin        The employee's 4-digit PIN
-   * @param {string|Date} currentTime  Current time (ISO string or Date)
-   * @returns {{ allowed: boolean, reason: string, employee?: object }}
+   * @param {string} pin
+   * @param {string|Date} currentTime
+   * @returns {{ allowed: boolean, reason: string, employee?: object, shift?: object }}
    */
   validateClockIn(pin, currentTime = new Date()) {
-    const now = currentTime instanceof Date ? currentTime : new Date(currentTime);
-    const todayStr = toISODate(now);
-    const currentMinutes = now.getHours() * 60 + now.getMinutes();
-
-    // 1. Find employee by PIN
     const employee = this.getEmployeeByPin(pin);
     if (!employee) {
       return { allowed: false, reason: 'Employee not found for this PIN.' };
     }
+    return this.validateClockInByEmployeeId(employee.id, currentTime);
+  }
 
-    // 2. Check employment status
+  /**
+   * Validates whether an employee can clock in right now (by employee ID, e.g. from fingerprint scan).
+   *
+   * @param {string} employeeId  The employee ID
+   * @param {string|Date} currentTime Current time
+   * @returns {{ allowed: boolean, reason: string, employee?: object, shift?: object }}
+   */
+  validateClockInByEmployeeId(employeeId, currentTime = new Date()) {
+    const employee = this.getEmployeeById(employeeId);
+    if (!employee) {
+      return { allowed: false, reason: 'Employee record not found.' };
+    }
+
     if (employee.status !== 'active') {
       return { allowed: false, reason: `${employee.name}'s account is inactive.`, employee };
     }
 
-    // 3. Superadmin bypass — always allowed
+    // Superadmin bypass — always allowed
     if (employee.role === 'SUPERADMIN') {
       return {
         allowed: true,
@@ -667,7 +676,10 @@ class StaffStore {
       };
     }
 
-    // 4. Find today's scheduled shift for this employee
+    const now = currentTime instanceof Date ? currentTime : new Date(currentTime);
+    const todayStr = toISODate(now);
+    const currentMinutes = now.getHours() * 60 + now.getMinutes();
+
     const todayShifts = this.state.schedule.filter(
       s => s.employeeId === employee.id && s.date === todayStr
     );
@@ -680,15 +692,14 @@ class StaffStore {
       };
     }
 
-    // 4. Check if within any shift window (with 15-min grace period)
     for (const shift of todayShifts) {
       const [startH, startM] = shift.startTime.split(':').map(Number);
       const [endH, endM] = shift.endTime.split(':').map(Number);
 
       const shiftStartMin = startH * 60 + startM;
       const shiftEndMin = endH * 60 + endM;
-      const graceStart = shiftStartMin - 15; // 15 min early grace
-      const graceEnd = shiftEndMin + 15;     // 15 min late grace
+      const graceStart = shiftStartMin - 30; // 30 min early grace for biometrics
+      const graceEnd = shiftEndMin + 30;     // 30 min late grace
 
       if (currentMinutes >= graceStart && currentMinutes <= graceEnd) {
         return {
@@ -700,13 +711,113 @@ class StaffStore {
       }
     }
 
-    // 5. Has a shift today, but outside shift window
     const shiftTimes = todayShifts.map(s => `${s.startTime}–${s.endTime}`).join(', ');
     return {
       allowed: false,
-      reason: `${employee.name} has a shift today (${shiftTimes}), but it's outside the allowed clock-in window.`,
+      reason: `${employee.name} has a shift today (${shiftTimes}), but it's outside the clock-in window.`,
       employee,
     };
+  }
+
+  /**
+   * Clock in an employee for their active shift.
+   * @param {string} employeeId 
+   * @param {string} method - 'FINGERPRINT' | 'PIN'
+   * @param {object} shift - optional shift info
+   */
+  clockIn(employeeId, method = 'FINGERPRINT', shift = null) {
+    if (!this.state.clockedInStaff) {
+      this.state.clockedInStaff = {};
+    }
+
+    const existing = this.state.clockedInStaff[employeeId];
+    const clockInTime = new Date().toISOString();
+
+    this.state.clockedInStaff[employeeId] = {
+      employeeId,
+      clockInTime: existing ? existing.clockInTime : clockInTime,
+      lastActiveTime: clockInTime,
+      method,
+      shiftId: shift ? shift.id : null,
+      shiftSales: existing ? existing.shiftSales : 0,
+      orderCount: existing ? existing.orderCount : 0,
+    };
+
+    this._save();
+    return this.state.clockedInStaff[employeeId];
+  }
+
+  /**
+   * Clock out an active employee.
+   * @param {string} employeeId
+   */
+  clockOut(employeeId) {
+    if (!this.state.clockedInStaff || !this.state.clockedInStaff[employeeId]) {
+      return null;
+    }
+
+    const shiftSummary = { ...this.state.clockedInStaff[employeeId], clockOutTime: new Date().toISOString() };
+    delete this.state.clockedInStaff[employeeId];
+
+    if (!this.state.completedShifts) {
+      this.state.completedShifts = [];
+    }
+    this.state.completedShifts.push(shiftSummary);
+
+    this._save();
+    return shiftSummary;
+  }
+
+  /**
+   * Check if employee is currently clocked in.
+   * @param {string} employeeId
+   */
+  isClockedIn(employeeId) {
+    return !!(this.state.clockedInStaff && this.state.clockedInStaff[employeeId]);
+  }
+
+  /**
+   * Get all currently clocked-in staff records.
+   */
+  getClockedInStaff() {
+    return Object.values(this.state.clockedInStaff || {});
+  }
+
+  /**
+   * Get active shift sales for an employee.
+   * @param {string} employeeId
+   */
+  getStaffShiftSales(employeeId) {
+    if (!this.state.clockedInStaff || !this.state.clockedInStaff[employeeId]) {
+      return 0;
+    }
+    return this.state.clockedInStaff[employeeId].shiftSales || 0;
+  }
+
+  /**
+   * Record a sale amount under the active employee.
+   * @param {string} employeeId
+   * @param {number} amount
+   */
+  recordStaffSale(employeeId, amount) {
+    if (!employeeId || amount <= 0) return;
+
+    if (!this.state.clockedInStaff) {
+      this.state.clockedInStaff = {};
+    }
+
+    // Auto-clock in if not already clocked in
+    if (!this.state.clockedInStaff[employeeId]) {
+      this.clockIn(employeeId, 'AUTO');
+    }
+
+    this.state.clockedInStaff[employeeId].shiftSales = 
+      (this.state.clockedInStaff[employeeId].shiftSales || 0) + Number(amount);
+    this.state.clockedInStaff[employeeId].orderCount = 
+      (this.state.clockedInStaff[employeeId].orderCount || 0) + 1;
+    this.state.clockedInStaff[employeeId].lastActiveTime = new Date().toISOString();
+
+    this._save();
   }
 
   /* ── Permissions ──────────────────────────────────────────────────────── */

@@ -78,6 +78,7 @@ export async function printReceipt(orderData) {
     const ordId = String(orderData.orderId || '0000');
     lines.push(`Order:  #${ordId.slice(-4)}`);
     lines.push(`Table:  ${orderData.table || 'Walk-in'}`);
+    lines.push(`Server: ${orderData.waiter || 'Staff'}`);
     lines.push(`Type:   ${orderData.orderType === 'WALK_IN' ? 'Walk-in' : 'Dine-in'}`);
     lines.push(`Date:   ${dateStr}  ${timeStr}`);
     lines.push(divider);

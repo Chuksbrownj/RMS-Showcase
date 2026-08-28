@@ -373,15 +373,37 @@ class PosStore {
     return Array.isArray(tab.cart) ? tab : { cart: Array.isArray(tab) ? tab : [] };
   }
 
+  setServer(employee) {
+    if (!employee) return;
+    this.state.activeServer = {
+      id: employee.id,
+      name: employee.name,
+      role: employee.role,
+    };
+    this.state._serverName = employee.name;
+    this._notify();
+  }
+
+  getServer() {
+    return this.state.activeServer || {
+      id: 'emp_001',
+      name: this.state._serverName || 'Jenny Wilson',
+      role: 'WAITER'
+    };
+  }
+
   saveOpenTab(table, cart, metadata = {}) {
     if (!this.state.openTabs) this.state.openTabs = {};
     const existing = this.state.openTabs[table] || {};
+    const currentServer = this.getServer();
     
     this.state.openTabs[table] = {
       table: String(table),
       tableName: metadata.tableName || `Table ${table}`,
       guests: metadata.guests || this.getGuests(),
-      waiter: metadata.waiter || this.state._serverName || 'Staff',
+      waiter: metadata.waiter || currentServer.name,
+      serverStaffId: metadata.serverStaffId || currentServer.id,
+      serverRole: metadata.serverRole || currentServer.role,
       orderNumber: metadata.orderNumber || this.getCurrentOrderNumber(),
       orderId: metadata.orderId || `ord_${Date.now().toString().slice(-6)}`,
       openedAt: existing.openedAt || Date.now(),
