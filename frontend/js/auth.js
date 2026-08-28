@@ -13,24 +13,29 @@ const USER_KEY     = 'rms_user';
 /* ── Token Storage ─────────────────────────────────────────────────────── */
 
 export function setToken(token) {
-  sessionStorage.setItem(TOKEN_KEY, token);
-  const payload = decodeToken(token);
-  if (payload) sessionStorage.setItem(USER_KEY, JSON.stringify(payload));
+  if (typeof sessionStorage !== 'undefined') {
+    sessionStorage.setItem(TOKEN_KEY, token);
+    const payload = decodeToken(token);
+    if (payload) sessionStorage.setItem(USER_KEY, JSON.stringify(payload));
+  }
 }
 
 export function getToken() {
-  return sessionStorage.getItem(TOKEN_KEY);
+  return typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(TOKEN_KEY) : null;
 }
 
 export function clearSession() {
-  sessionStorage.removeItem(TOKEN_KEY);
-  sessionStorage.removeItem(USER_KEY);
+  if (typeof sessionStorage !== 'undefined') {
+    sessionStorage.removeItem(TOKEN_KEY);
+    sessionStorage.removeItem(USER_KEY);
+  }
 }
 
 /* ── Current User ──────────────────────────────────────────────────────── */
 
 /** Returns the decoded JWT payload or null */
 export function getCurrentUser() {
+  if (typeof sessionStorage === 'undefined') return null;
   const raw = sessionStorage.getItem(USER_KEY);
   if (!raw) return null;
   try { return JSON.parse(raw); } catch { return null; }

@@ -10,6 +10,8 @@
  *   - generateRoster(startDate, endDate, staffList) → schedule[]
  */
 
+import { auditLogStore } from './utils/auditLogStore.js';
+
 const STORAGE_KEY = 'rms_staff_data';
 
 /* ── Seed Data ──────────────────────────────────────────────────────────── */
@@ -408,20 +410,61 @@ class StaffStore {
     };
     this.state.employees.push(emp);
     this._notify();
+
+    try {
+      auditLogStore.logMutation({
+        action: 'CREATE',
+        module: 'DIRECTORY',
+        target: { id: emp.id, name: emp.name, entityType: 'EMPLOYEE' },
+        details: `Created new employee profile '${emp.name}' (Role: ${emp.role}, Rate: ₦${emp.hourlyWage}/hr)`
+      });
+    } catch (_) {}
+
     return emp;
   }
 
   updateEmployee(id, updates) {
     const idx = this.state.employees.findIndex(e => e.id === id);
     if (idx === -1) return null;
+    const oldEmp = { ...this.state.employees[idx] };
     this.state.employees[idx] = { ...this.state.employees[idx], ...updates };
     this._notify();
+
+    try {
+      const changedKeys = Object.keys(updates).filter(k => oldEmp[k] !== updates[k]);
+      let diffDetails = `Updated employee '${oldEmp.name}'`;
+      if (updates.hourlyWage && updates.hourlyWage !== oldEmp.hourlyWage) {
+        diffDetails = `Updated hourly rate from ₦${oldEmp.hourlyWage}/hr to ₦${updates.hourlyWage}/hr`;
+      } else if (updates.role && updates.role !== oldEmp.role) {
+        diffDetails = `Changed role from ${oldEmp.role} to ${updates.role}`;
+      } else if (changedKeys.length > 0) {
+        diffDetails = `Updated fields: ${changedKeys.join(', ')}`;
+      }
+
+      auditLogStore.logMutation({
+        action: 'UPDATE',
+        module: 'DIRECTORY',
+        target: { id, name: oldEmp.name, entityType: 'EMPLOYEE' },
+        details: diffDetails
+      });
+    } catch (_) {}
+
     return this.state.employees[idx];
   }
 
   deleteEmployee(id) {
+    const targetEmp = this.getEmployeeById(id);
     this.state.employees = this.state.employees.filter(e => e.id !== id);
     this._notify();
+
+    try {
+      auditLogStore.logMutation({
+        action: 'DELETE',
+        module: 'DIRECTORY',
+        target: { id, name: targetEmp ? targetEmp.name : id, entityType: 'EMPLOYEE' },
+        details: `Deleted employee profile '${targetEmp ? targetEmp.name : id}'`
+      });
+    } catch (_) {}
   }
 
   toggleEmployeeStatus(id) {
@@ -429,6 +472,16 @@ class StaffStore {
     if (!emp) return null;
     emp.status = emp.status === 'active' ? 'inactive' : 'active';
     this._notify();
+
+    try {
+      auditLogStore.logMutation({
+        action: 'UPDATE',
+        module: 'DIRECTORY',
+        target: { id, name: emp.name, entityType: 'EMPLOYEE' },
+        details: `Changed status to '${emp.status}'`
+      });
+    } catch (_) {}
+
     return emp;
   }
 
@@ -502,12 +555,32 @@ class StaffStore {
     };
     this.state.schedule.push(newShift);
     this._notify();
+
+    try {
+      auditLogStore.logMutation({
+        action: 'CREATE',
+        module: 'ROSTER',
+        target: { id: newShift.id, name: newShift.employeeName, entityType: 'SHIFT' },
+        details: `Scheduled ${newShift.shiftLabel} shift on ${newShift.date} (${newShift.startTime}-${newShift.endTime}) for ${newShift.employeeName}`
+      });
+    } catch (_) {}
+
     return newShift;
   }
 
   removeShift(shiftId) {
+    const targetShift = this.state.schedule.find(s => s.id === shiftId);
     this.state.schedule = this.state.schedule.filter(s => s.id !== shiftId);
     this._notify();
+
+    try {
+      auditLogStore.logMutation({
+        action: 'DELETE',
+        module: 'ROSTER',
+        target: { id: shiftId, name: targetShift ? targetShift.employeeName : 'Shift', entityType: 'SHIFT' },
+        details: `Removed scheduled shift on ${targetShift ? targetShift.date : ''} for ${targetShift ? targetShift.employeeName : 'Staff'}`
+      });
+    } catch (_) {}
   }
 
   /**
@@ -530,6 +603,16 @@ class StaffStore {
 
     Object.assign(shift, updates);
     this._notify();
+
+    try {
+      auditLogStore.logMutation({
+        action: 'UPDATE',
+        module: 'ROSTER',
+        target: { id: shiftId, name: shift.employeeName || 'Staff', entityType: 'SHIFT' },
+        details: `Updated shift block on ${shift.date} (${shift.shiftLabel} ${shift.startTime}-${shift.endTime}, ${shift.hours}h)`
+      });
+    } catch (_) {}
+
     return shift;
   }
 
@@ -561,10 +644,20 @@ class StaffStore {
     this.state.rosterPublishStatus = {
       status: 'PUBLISHED',
       publishedAt: new Date().toISOString(),
-      publishedBy: managerName || 'Manager',
+      publishedBy: managerName || 'Superadmin Root',
       publishedById: managerId || 'emp_004',
     };
     this._notify();
+
+    try {
+      auditLogStore.logMutation({
+        action: 'PUBLISH',
+        module: 'ROSTER',
+        target: { id: 'roster_schedule', name: 'Weekly Staff Roster', entityType: 'SHIFT' },
+        details: `Published official weekly roster schedule (${this.state.schedule.length} scheduled shifts)`
+      });
+    } catch (_) {}
+
     return this.state.rosterPublishStatus;
   }
 
@@ -576,6 +669,15 @@ class StaffStore {
       publishedById: null,
     };
     this._notify();
+
+    try {
+      auditLogStore.logMutation({
+        action: 'REVERT',
+        module: 'ROSTER',
+        target: { id: 'roster_schedule', name: 'Weekly Staff Roster', entityType: 'SHIFT' },
+        details: 'Reverted roster schedule from Published to Draft state'
+      });
+    } catch (_) {}
   }
 
   getRosterPublishStatus() {
@@ -1002,6 +1104,16 @@ class StaffStore {
     }
     this.state.rolePermissions[roleName][permissionKey] = !!isGranted;
     this._notify();
+
+    try {
+      auditLogStore.logMutation({
+        action: 'UPDATE',
+        module: 'PERMISSIONS',
+        target: { id: `role_${roleName.toLowerCase()}`, name: roleName, entityType: 'ROLE' },
+        details: `${isGranted ? 'Granted' : 'Revoked'} permission '${permissionKey}' for role ${roleName}`
+      });
+    } catch (_) {}
+
     return { success: true };
   }
 
