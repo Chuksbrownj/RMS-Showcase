@@ -133,6 +133,7 @@ export function renderScreenCrashFallback(screenEl, screenName, error) {
  * Initialize global window-level unhandled exception and rejection handlers.
  */
 export function setupGlobalErrorBoundary() {
+  if (typeof window === 'undefined') return;
   window.clearAppCacheAndReload = clearAppCacheAndReload;
 
   window.addEventListener('error', (event) => {
