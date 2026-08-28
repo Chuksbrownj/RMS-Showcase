@@ -1821,7 +1821,9 @@ async function submitOrder(el) {
       posStore.setCartStatus(currentTable, 'new');
       
       // Notify CFD of Payment Success
-      ws.send({ type: 'CFD_PAYMENT_SUCCESS', payload: { tableId: 'Walk-in', orderNumber, total, subtotal, tax, paymentMethod, change: 0 } });
+      const paymentPayload = { tableId: 'Walk-in', orderNumber, total, subtotal, tax, paymentMethod, change: 0 };
+      ws.send({ type: 'CFD_PAYMENT_SUCCESS', payload: paymentPayload });
+      posStore.broadcastPaymentSuccess(paymentPayload);
       ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: currentTable, orderNumber, items: [] } });
 
       // Non-blocking Background Receipt Print
@@ -1879,7 +1881,9 @@ async function submitOrder(el) {
       }
 
       // Notify CFD of Payment Success
-      ws.send({ type: 'CFD_PAYMENT_SUCCESS', payload: { tableId: currentTable, orderNumber, total, subtotal, tax, paymentMethod, change: 0 } });
+      const paymentPayload = { tableId: currentTable, orderNumber, total, subtotal, tax, paymentMethod, change: 0 };
+      ws.send({ type: 'CFD_PAYMENT_SUCCESS', payload: paymentPayload });
+      posStore.broadcastPaymentSuccess(paymentPayload);
       ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: currentTable, orderNumber, items: [] } });
 
       // Non-blocking Background Receipt Print

@@ -16,6 +16,9 @@ let activeDiscount = { type: 'percent', value: 0 };
 let currentSlideIndex = 0;
 let carouselTimer = null;
 let unsubscribeSettings = null;
+let unsubscribePos = null;
+let broadcastChannel = null;
+let storageListener = null;
 
 // Screen states: 'IDLE' | 'ACTIVE' | 'SUCCESS'
 let cfdState = 'IDLE';
@@ -23,54 +26,108 @@ let paymentSuccessData = null;
 let successCountdownRemaining = 8;
 let successCountdownTimer = null;
 
+/* ── Centralized Cart & Order Synchronizer ───────────────────────────────── */
+
+function applyCartUpdate(el, payload) {
+  if (!payload) return;
+  if (payload.tableId !== undefined) activeTableId = String(payload.tableId);
+  if (payload.orderNumber !== undefined) activeOrderNumber = String(payload.orderNumber);
+  if (payload.discount !== undefined) activeDiscount = payload.discount;
+  cartItems = Array.isArray(payload.items) ? payload.items : (payload.cart || []);
+
+  // If order items were added/modified, exit success state and go to active/idle
+  if (cfdState === 'SUCCESS' && cartItems.length > 0) {
+    if (successCountdownTimer) clearInterval(successCountdownTimer);
+  }
+
+  cfdState = (cartItems.length > 0) ? 'ACTIVE' : 'IDLE';
+
+  const orderArea = el?.querySelector ? el.querySelector('#cfd-order-area') : document.querySelector('#cfd-order-area');
+  if (orderArea) {
+    orderArea.innerHTML = renderOrderArea();
+    bindCfdEvents(el);
+  }
+}
+
+function syncFromPosStore(el) {
+  const currentCart = posStore.getCurrentCart() || [];
+  const currentTable = posStore.getCurrentTable() || '12';
+  const currentOrderNumber = posStore.getCurrentOrderNumber() || 101;
+  applyCartUpdate(el, {
+    tableId: currentTable,
+    orderNumber: currentOrderNumber,
+    items: currentCart
+  });
+}
+
 /* ── Mount ───────────────────────────────────────────────────────────────── */
 
 export function mountCfd(el) {
   if (unsubscribeSettings) unsubscribeSettings();
+  if (unsubscribePos) unsubscribePos();
   if (carouselTimer) clearInterval(carouselTimer);
   if (successCountdownTimer) clearInterval(successCountdownTimer);
+  if (broadcastChannel) {
+    try { broadcastChannel.close(); } catch (_) {}
+    broadcastChannel = null;
+  }
+  if (storageListener && typeof window !== 'undefined') {
+    window.removeEventListener('storage', storageListener);
+    storageListener = null;
+  }
 
-  // Initialize with posStore current cart if available
-  const existingCart = posStore.getCurrentCart() || [];
-  cartItems = existingCart;
-  activeTableId = posStore.getCurrentTable() || '12';
-  activeOrderNumber = String(posStore.getCurrentOrderNumber() || 101);
-  cfdState = (cartItems.length > 0) ? 'ACTIVE' : 'IDLE';
+  // Initial Sync from posStore state
+  syncFromPosStore(el);
 
   el.innerHTML = renderCfd();
   startCarousel(el);
   bindCfdEvents(el);
 
-  // Subscribe to settings store updates
+  // 1. Reactive in-memory subscription (same-SPA session)
+  unsubscribePos = posStore.subscribe(() => {
+    syncFromPosStore(el);
+  });
+
+  // 2. BroadcastChannel for instant same-browser multi-window / multi-tab synchronization
+  if (typeof BroadcastChannel !== 'undefined') {
+    try {
+      broadcastChannel = new BroadcastChannel('rms_cfd_sync');
+      broadcastChannel.onmessage = (event) => {
+        const { type, payload } = event.data || {};
+        if (type === 'CFD_CART_UPDATE' || type === 'CART_UPDATED') {
+          applyCartUpdate(el, payload);
+        } else if (type === 'CFD_PAYMENT_SUCCESS' || type === 'PAYMENT_COMPLETED') {
+          triggerPaymentSuccess(el, payload);
+        }
+      };
+    } catch (e) {
+      console.warn('[CFD] BroadcastChannel error:', e);
+    }
+  }
+
+  // 3. Storage event fallback for cross-window localStorage updates
+  if (typeof window !== 'undefined') {
+    storageListener = (e) => {
+      if (e.key === 'rms_pos_state') {
+        syncFromPosStore(el);
+      }
+    };
+    window.addEventListener('storage', storageListener);
+  }
+
+  // 4. Subscribe to settings store updates
   unsubscribeSettings = settingsStore.subscribe(() => {
     el.innerHTML = renderCfd();
     startCarousel(el);
     bindCfdEvents(el);
   });
 
-  // Listen for real-time WebSocket cart updates
+  // 5. Remote WebSocket cart updates
   ws.on('CFD_CART_UPDATE', (payload) => {
-    if (!payload) return;
-    if (payload.tableId) activeTableId = String(payload.tableId);
-    if (payload.orderNumber) activeOrderNumber = String(payload.orderNumber);
-    if (payload.discount) activeDiscount = payload.discount;
-    cartItems = Array.isArray(payload.items) ? payload.items : (payload.cart || []);
-
-    // If order items were added/modified, exit success state and go to active/idle
-    if (cfdState === 'SUCCESS' && cartItems.length > 0) {
-      if (successCountdownTimer) clearInterval(successCountdownTimer);
-    }
-
-    cfdState = (cartItems.length > 0) ? 'ACTIVE' : 'IDLE';
-
-    const orderArea = el.querySelector('#cfd-order-area');
-    if (orderArea) {
-      orderArea.innerHTML = renderOrderArea();
-      bindCfdEvents(el);
-    }
+    applyCartUpdate(el, payload);
   });
 
-  // Listen for real-time Payment Confirmation
+  // 6. Remote WebSocket Payment Confirmation
   ws.on('CFD_PAYMENT_SUCCESS', (payload) => {
     triggerPaymentSuccess(el, payload);
   });

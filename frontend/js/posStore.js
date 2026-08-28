@@ -4,6 +4,16 @@
  */
 
 const STORAGE_KEY = 'rms_pos_state';
+const CFD_BROADCAST_CHANNEL = 'rms_cfd_sync';
+
+let cfdBroadcastChannel = null;
+try {
+  if (typeof BroadcastChannel !== 'undefined') {
+    cfdBroadcastChannel = new BroadcastChannel(CFD_BROADCAST_CHANNEL);
+  }
+} catch (e) {
+  console.warn('[PosStore] BroadcastChannel not supported:', e);
+}
 
 const DEFAULT_POS_STATE = {
   currentOrderNumber: 104,
@@ -127,8 +137,46 @@ class PosStore {
     }
   }
 
-  _notify() {
+  _broadcastCFDUpdate(eventType = 'CFD_CART_UPDATE', extra = {}) {
+    const tableId = this.getCurrentTable();
+    const items = this.getCurrentCart();
+    const orderNumber = this.getCurrentOrderNumber();
+    const orderType = this.getOrderType();
+    const server = this.getServer();
+    
+    const payload = {
+      tableId,
+      orderNumber,
+      items,
+      orderType,
+      serverName: server?.name,
+      cartStatus: this.getCartStatus(tableId),
+      timestamp: Date.now(),
+      ...extra
+    };
+
+    if (cfdBroadcastChannel) {
+      try {
+        cfdBroadcastChannel.postMessage({ type: eventType, payload });
+      } catch (e) {
+        console.warn('[PosStore] Broadcast postMessage error:', e);
+      }
+    }
+  }
+
+  broadcastPaymentSuccess(payload) {
+    if (cfdBroadcastChannel) {
+      try {
+        cfdBroadcastChannel.postMessage({ type: 'CFD_PAYMENT_SUCCESS', payload });
+      } catch (e) {
+        console.warn('[PosStore] Broadcast payment success error:', e);
+      }
+    }
+  }
+
+  _notify(eventType = 'CFD_CART_UPDATE', extra = {}) {
     this._save(this.state);
+    this._broadcastCFDUpdate(eventType, extra);
     this.listeners.forEach(cb => {
       try { cb(this.state); } catch (err) { console.error(err); }
     });
