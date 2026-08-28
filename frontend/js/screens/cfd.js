@@ -185,7 +185,7 @@ function startCarousel(el) {
         if (heroTitle && images[currentSlideIndex].alt) {
           heroTitle.textContent = images[currentSlideIndex].alt;
         }
-        heroImg.style.opacity = '0.85';
+        heroImg.style.opacity = '1';
       }, 300);
     }
   }, speed);
@@ -208,20 +208,20 @@ function renderCfd() {
     <!-- Left Hero & Media Carousel (50%) -->
     <div class="cfd-layout__hero" style="background:var(--color-surface-container-lowest);padding:48px;display:flex;flex-direction:column;justify-content:flex-end;position:relative;overflow:hidden;">
       <div style="position:absolute;inset:0;z-index:0;">
-        <img id="cfd-hero-image" src="${currentImg.url}" style="width:100%;height:100%;object-fit:cover;opacity:0.85;mix-blend-mode:luminosity;transition:opacity 0.4s ease-in-out;">
-        <div style="position:absolute;inset:0;background:linear-gradient(to top,var(--color-background) 0%,rgba(19,19,19,0.65) 50%,transparent 100%);"></div>
-        <div style="position:absolute;inset:0;background:linear-gradient(to right,rgba(19,19,19,0.3) 0%,rgba(19,19,19,0.92) 100%);"></div>
+        <img id="cfd-hero-image" src="${currentImg.url}" style="width:100%;height:100%;object-fit:cover;opacity:1;transition:opacity 0.4s ease-in-out;">
+        <!-- Targeted bottom gradient to ensure text legibility while keeping images bright, vivid, and colorful -->
+        <div style="position:absolute;inset:0;background:linear-gradient(to top, rgba(0, 0, 0, 0.90) 0%, rgba(0, 0, 0, 0.45) 40%, rgba(0, 0, 0, 0.10) 65%, transparent 100%); pointer-events:none;"></div>
       </div>
       
       <div style="position:relative;z-index:1;max-width:540px;margin-bottom:32px;">
         <div style="display:flex;align-items:center;gap:10px;margin-bottom:12px;">
-          <div style="width:36px;height:36px;border-radius:10px;background:rgba(255,183,3,0.15);display:flex;align-items:center;justify-content:center;border:1px solid rgba(255,183,3,0.3);">
+          <div style="width:36px;height:36px;border-radius:10px;background:rgba(255,183,3,0.2);display:flex;align-items:center;justify-content:center;border:1px solid rgba(255,183,3,0.4);backdrop-filter:blur(6px);">
             <span class="material-symbols-outlined text-primary" style="font-size:22px;">restaurant</span>
           </div>
-          <span class="text-label-md text-primary" style="letter-spacing:0.12em;text-transform:uppercase;font-weight:700;">${businessName}</span>
+          <span class="text-label-md text-primary" style="letter-spacing:0.12em;text-transform:uppercase;font-weight:700;text-shadow:0 1px 4px rgba(0,0,0,0.8);">${businessName}</span>
         </div>
-        <h2 id="cfd-hero-title" class="text-headline-xl text-primary mb-3 drop-shadow-md" style="font-size:40px;line-height:1.15;letter-spacing:-0.02em;">${currentImg.alt || welcomeMsg}</h2>
-        <p class="text-body-md text-on-surface-variant" style="font-size:15px;line-height:1.5;">${welcomeMsg}</p>
+        <h2 id="cfd-hero-title" class="text-headline-xl text-primary mb-3" style="font-size:40px;line-height:1.15;letter-spacing:-0.02em;text-shadow:0 2px 8px rgba(0,0,0,0.85);">${currentImg.alt || welcomeMsg}</h2>
+        <p class="text-body-md" style="font-size:15px;line-height:1.5;color:rgba(255,255,255,0.85);text-shadow:0 1px 4px rgba(0,0,0,0.8);">${welcomeMsg}</p>
       </div>
     </div>
     
