@@ -138,9 +138,28 @@ function renderGeneralTab() {
 
       ${renderField('Address', 'settings-address', g.address, 'text', '123 Main St, City, State', 'full')}
 
+      <div style="height:1px; background:var(--color-surface-container-high); margin:4px 0;"></div>
+
+      <div>
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+          <h4 class="text-headline-sm text-on-surface" style="font-size:16px;">Bank Transfer Details (Customer-Facing Display)</h4>
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+            <input type="checkbox" id="settings-show-bank-cfd" ${g.showBankDetailsOnCFD !== false ? 'checked' : ''} style="accent-color:#FFB703;">
+            <span style="font-size:12px; color:var(--color-on-surface-variant); font-weight:600;">Show on CFD</span>
+          </label>
+        </div>
+        <p class="text-body-sm text-on-surface-variant">Bank payment details displayed alongside the scan-to-pay QR code on the customer's second screen.</p>
+      </div>
+
+      <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:16px;">
+        ${renderField('Bank Name', 'settings-bank-name', g.bankName || '', 'text', 'e.g. First City Monument Bank / Chase')}
+        ${renderField('Account Number', 'settings-account-number', g.accountNumber || '', 'text', 'e.g. 1029384756')}
+        ${renderField('Account Name', 'settings-account-name', g.accountName || '', 'text', 'e.g. Midnight Lounge Ltd')}
+      </div>
+
       <div style="display:flex; align-items:center; gap:12px; padding:14px 16px; background:rgba(255,184,0,0.06); border:1px solid rgba(255,184,0,0.15); border-radius:12px;">
         <span class="material-symbols-outlined" style="font-size:20px; color:#FFB703;">info</span>
-        <span style="font-size:12px; color:var(--color-on-surface-variant);">Selecting a currency updates all prices, totals, reports, CFD screens, and receipts dynamically across the entire app.</span>
+        <span style="font-size:12px; color:var(--color-on-surface-variant);">Selecting a currency and configuring bank details updates all prices, totals, reports, CFD screens, and receipts dynamically across the entire app.</span>
       </div>
     </div>`;
 }
@@ -820,13 +839,23 @@ function collectFormData(el) {
   const phone = el.querySelector('#settings-phone')?.value;
   const email = el.querySelector('#settings-email')?.value;
   const addr = el.querySelector('#settings-address')?.value;
-  if (bName !== undefined || curr !== undefined || phone !== undefined || email !== undefined || addr !== undefined) {
+  const bankName = el.querySelector('#settings-bank-name')?.value;
+  const accNum = el.querySelector('#settings-account-number')?.value;
+  const accName = el.querySelector('#settings-account-name')?.value;
+  const showBankCFD = el.querySelector('#settings-show-bank-cfd')?.checked;
+
+  if (bName !== undefined || curr !== undefined || phone !== undefined || email !== undefined || addr !== undefined ||
+      bankName !== undefined || accNum !== undefined || accName !== undefined || showBankCFD !== undefined) {
     settingsStore.updateGeneral({
       ...(bName !== undefined && { businessName: bName.trim() }),
       ...(curr !== undefined && { currencySymbol: curr.trim() }),
       ...(phone !== undefined && { phone: phone.trim() }),
       ...(email !== undefined && { email: email.trim() }),
       ...(addr !== undefined && { address: addr.trim() }),
+      ...(bankName !== undefined && { bankName: bankName.trim() }),
+      ...(accNum !== undefined && { accountNumber: accNum.trim() }),
+      ...(accName !== undefined && { accountName: accName.trim() }),
+      ...(showBankCFD !== undefined && { showBankDetailsOnCFD: !!showBankCFD }),
     });
   }
 

@@ -403,9 +403,42 @@ body.pos-resizing * {
 .cfd-layout__hero { flex: 1; position: relative; overflow: hidden; }
 .cfd-layout__order {
   width: 50%;
+  min-width: 480px;
   display: flex;
   flex-direction: column;
   border-left: 1px solid rgba(81,69,50,0.3);
+  background: var(--color-surface-container);
+  position: relative;
+}
+
+/* ---- CFD Animations & Celebration Effects ---- */
+@keyframes cfd-pulse-glow {
+  0% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(75, 220, 161, 0.7); }
+  70% { transform: scale(1); box-shadow: 0 0 0 24px rgba(75, 220, 161, 0); }
+  100% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(75, 220, 161, 0); }
+}
+
+@keyframes cfd-check-draw {
+  0% { transform: scale(0); opacity: 0; }
+  60% { transform: scale(1.15); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+@keyframes cfd-slide-up {
+  from { opacity: 0; transform: translateY(16px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.cfd-success-badge {
+  animation: cfd-pulse-glow 2s infinite;
+}
+
+.cfd-success-icon {
+  animation: cfd-check-draw 0.6s cubic-bezier(0.175, 0.885, 0.32, 1.275) forwards;
+}
+
+.cfd-fade-in {
+  animation: cfd-slide-up 0.4s ease-out forwards;
 }
 
 /* ---- Login Layout ---- */

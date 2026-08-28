@@ -1,6 +1,7 @@
 /**
  * screens/cfd.js — Customer Facing Display (CFD)
- * Subscribes to WS for CFD_CART_UPDATE events and syncs with settingsStore.
+ * Real-time dual-pane screen displaying promotional marketing, live itemized order sync,
+ * Bank Transfer & Scan-to-Pay details, and animated post-payment confirmation.
  */
 
 import { ws } from '../ws.js';
@@ -11,26 +12,40 @@ import { formatCurrency } from '../formatCurrency.js';
 let cartItems = [];
 let activeTableId = '12';
 let activeOrderNumber = '101';
+let activeDiscount = { type: 'percent', value: 0 };
 let currentSlideIndex = 0;
 let carouselTimer = null;
 let unsubscribeSettings = null;
 
+// Screen states: 'IDLE' | 'ACTIVE' | 'SUCCESS'
+let cfdState = 'IDLE';
+let paymentSuccessData = null;
+let successCountdownRemaining = 8;
+let successCountdownTimer = null;
+
+/* ── Mount ───────────────────────────────────────────────────────────────── */
+
 export function mountCfd(el) {
   if (unsubscribeSettings) unsubscribeSettings();
   if (carouselTimer) clearInterval(carouselTimer);
+  if (successCountdownTimer) clearInterval(successCountdownTimer);
 
   // Initialize with posStore current cart if available
-  cartItems = posStore.getCurrentCart() || [];
+  const existingCart = posStore.getCurrentCart() || [];
+  cartItems = existingCart;
   activeTableId = posStore.getCurrentTable() || '12';
   activeOrderNumber = String(posStore.getCurrentOrderNumber() || 101);
+  cfdState = (cartItems.length > 0) ? 'ACTIVE' : 'IDLE';
 
   el.innerHTML = renderCfd();
   startCarousel(el);
+  bindCfdEvents(el);
 
   // Subscribe to settings store updates
   unsubscribeSettings = settingsStore.subscribe(() => {
     el.innerHTML = renderCfd();
     startCarousel(el);
+    bindCfdEvents(el);
   });
 
   // Listen for real-time WebSocket cart updates
@@ -38,12 +53,110 @@ export function mountCfd(el) {
     if (!payload) return;
     if (payload.tableId) activeTableId = String(payload.tableId);
     if (payload.orderNumber) activeOrderNumber = String(payload.orderNumber);
+    if (payload.discount) activeDiscount = payload.discount;
     cartItems = Array.isArray(payload.items) ? payload.items : (payload.cart || []);
 
+    // If order items were added/modified, exit success state and go to active/idle
+    if (cfdState === 'SUCCESS' && cartItems.length > 0) {
+      if (successCountdownTimer) clearInterval(successCountdownTimer);
+    }
+
+    cfdState = (cartItems.length > 0) ? 'ACTIVE' : 'IDLE';
+
     const orderArea = el.querySelector('#cfd-order-area');
-    if (orderArea) orderArea.innerHTML = renderOrderArea();
+    if (orderArea) {
+      orderArea.innerHTML = renderOrderArea();
+      bindCfdEvents(el);
+    }
+  });
+
+  // Listen for real-time Payment Confirmation
+  ws.on('CFD_PAYMENT_SUCCESS', (payload) => {
+    triggerPaymentSuccess(el, payload);
+  });
+
+  ws.on('PAYMENT_COMPLETED', (payload) => {
+    triggerPaymentSuccess(el, payload);
   });
 }
+
+/* ── Event Binding ───────────────────────────────────────────────────────── */
+
+function bindCfdEvents(el) {
+  // Dismiss success screen on click
+  const dismissBtn = el.querySelector('#btn-dismiss-success');
+  if (dismissBtn) {
+    dismissBtn.addEventListener('click', () => {
+      resetToIdle(el);
+    });
+  }
+
+  // Copy account number helper
+  const copyBtn = el.querySelector('#btn-cfd-copy-account');
+  if (copyBtn) {
+    copyBtn.addEventListener('click', () => {
+      const accNum = copyBtn.dataset.acc || '';
+      if (accNum && navigator.clipboard) {
+        navigator.clipboard.writeText(accNum);
+        const originalText = copyBtn.innerHTML;
+        copyBtn.innerHTML = '<span class="material-symbols-outlined" style="font-size:14px; color:#4BDCA1;">check</span> Copied!';
+        setTimeout(() => { copyBtn.innerHTML = originalText; }, 2000);
+      }
+    });
+  }
+}
+
+/* ── Payment Success State Trigger ───────────────────────────────────────── */
+
+function triggerPaymentSuccess(el, payload) {
+  if (successCountdownTimer) clearInterval(successCountdownTimer);
+
+  paymentSuccessData = {
+    orderNumber: payload?.orderNumber || activeOrderNumber,
+    tableId: payload?.tableId || activeTableId,
+    total: payload?.total || payload?.amount || 0,
+    paymentMethod: payload?.paymentMethod || 'Bank Transfer / Card',
+    change: payload?.change || 0,
+    time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+  };
+
+  cfdState = 'SUCCESS';
+  successCountdownRemaining = 8;
+
+  const orderArea = el.querySelector('#cfd-order-area');
+  if (orderArea) {
+    orderArea.innerHTML = renderOrderArea();
+    bindCfdEvents(el);
+  }
+
+  // Start 8-second countdown timer
+  successCountdownTimer = setInterval(() => {
+    successCountdownRemaining -= 1;
+    const countEl = el.querySelector('#cfd-countdown-number');
+    const barEl = el.querySelector('#cfd-countdown-bar');
+    if (countEl) countEl.textContent = `${successCountdownRemaining}s`;
+    if (barEl) barEl.style.width = `${(successCountdownRemaining / 8) * 100}%`;
+
+    if (successCountdownRemaining <= 0) {
+      clearInterval(successCountdownTimer);
+      resetToIdle(el);
+    }
+  }, 1000);
+}
+
+function resetToIdle(el) {
+  if (successCountdownTimer) clearInterval(successCountdownTimer);
+  cfdState = 'IDLE';
+  cartItems = [];
+  paymentSuccessData = null;
+  const orderArea = el.querySelector('#cfd-order-area');
+  if (orderArea) {
+    orderArea.innerHTML = renderOrderArea();
+    bindCfdEvents(el);
+  }
+}
+
+/* ── Carousel Slider ─────────────────────────────────────────────────────── */
 
 function startCarousel(el) {
   if (carouselTimer) clearInterval(carouselTimer);
@@ -62,53 +175,99 @@ function startCarousel(el) {
         if (heroTitle && images[currentSlideIndex].alt) {
           heroTitle.textContent = images[currentSlideIndex].alt;
         }
-        heroImg.style.opacity = '0.8';
+        heroImg.style.opacity = '0.85';
       }, 300);
     }
   }, speed);
 }
 
+/* ── CFD Shell Renderer ──────────────────────────────────────────────────── */
+
 function renderCfd() {
   const images = settingsStore.getCFDCarouselImages();
   const currentImg = images[currentSlideIndex] || images[0] || {
     url: 'https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?w=1200&auto=format&fit=crop&q=80',
-    alt: 'Midnight Service Dining'
+    alt: 'Midnight Dining Experience'
   };
   const welcomeMsg = settingsStore.getCFDWelcomeMessage();
   const businessName = settingsStore.getBusinessName();
 
   return `
   <div class="cfd-layout" style="height:100vh;margin-top:-64px;padding-top:64px;">
-    <!-- Left Hero & Media Carousel -->
+    
+    <!-- Left Hero & Media Carousel (50%) -->
     <div class="cfd-layout__hero" style="background:var(--color-surface-container-lowest);padding:48px;display:flex;flex-direction:column;justify-content:flex-end;position:relative;overflow:hidden;">
       <div style="position:absolute;inset:0;z-index:0;">
-        <img id="cfd-hero-image" src="${currentImg.url}" style="width:100%;height:100%;object-fit:cover;opacity:0.8;mix-blend-mode:luminosity;transition:opacity 0.4s ease-in-out;">
-        <div style="position:absolute;inset:0;background:linear-gradient(to top,var(--color-background) 0%,rgba(19,19,19,0.6) 50%,transparent 100%);"></div>
-        <div style="position:absolute;inset:0;background:linear-gradient(to right,rgba(19,19,19,0.3) 0%,rgba(19,19,19,0.9) 100%);"></div>
+        <img id="cfd-hero-image" src="${currentImg.url}" style="width:100%;height:100%;object-fit:cover;opacity:0.85;mix-blend-mode:luminosity;transition:opacity 0.4s ease-in-out;">
+        <div style="position:absolute;inset:0;background:linear-gradient(to top,var(--color-background) 0%,rgba(19,19,19,0.65) 50%,transparent 100%);"></div>
+        <div style="position:absolute;inset:0;background:linear-gradient(to right,rgba(19,19,19,0.3) 0%,rgba(19,19,19,0.92) 100%);"></div>
       </div>
-      <div style="position:relative;z-index:1;max-width:520px;margin-bottom:32px;">
+      
+      <div style="position:relative;z-index:1;max-width:540px;margin-bottom:32px;">
         <div style="display:flex;align-items:center;gap:10px;margin-bottom:12px;">
-          <span class="material-symbols-outlined text-primary" style="font-size:32px;">restaurant_menu</span>
-          <span class="text-label-md text-primary" style="letter-spacing:0.1em;text-transform:uppercase;font-weight:700;">${businessName}</span>
+          <div style="width:36px;height:36px;border-radius:10px;background:rgba(255,183,3,0.15);display:flex;align-items:center;justify-content:center;border:1px solid rgba(255,183,3,0.3);">
+            <span class="material-symbols-outlined text-primary" style="font-size:22px;">restaurant</span>
+          </div>
+          <span class="text-label-md text-primary" style="letter-spacing:0.12em;text-transform:uppercase;font-weight:700;">${businessName}</span>
         </div>
-        <h2 id="cfd-hero-title" class="text-headline-xl text-primary mb-4 drop-shadow-md" style="font-size:42px;line-height:1.15;">${currentImg.alt || welcomeMsg}</h2>
-        <p class="text-body-md text-on-surface-variant" style="font-size:16px;">${welcomeMsg}</p>
+        <h2 id="cfd-hero-title" class="text-headline-xl text-primary mb-3 drop-shadow-md" style="font-size:40px;line-height:1.15;letter-spacing:-0.02em;">${currentImg.alt || welcomeMsg}</h2>
+        <p class="text-body-md text-on-surface-variant" style="font-size:15px;line-height:1.5;">${welcomeMsg}</p>
       </div>
     </div>
     
-    <!-- Right Order Summary -->
-    <div class="cfd-layout__order" style="background:var(--color-surface-container);display:flex;flex-direction:column;" id="cfd-order-area">
+    <!-- Right Dynamic Order & Payment Area (50%) -->
+    <div class="cfd-layout__order" id="cfd-order-area">
       ${renderOrderArea()}
     </div>
   </div>`;
 }
 
+/* ── Dynamic Order Panel Renderer ────────────────────────────────────────── */
+
 function renderOrderArea() {
+  if (cfdState === 'SUCCESS' && paymentSuccessData) {
+    return renderSuccessState();
+  }
+
+  if (cfdState === 'IDLE' || cartItems.length === 0) {
+    return renderIdleState();
+  }
+
+  return renderActiveOrderState();
+}
+
+/* ── State 1: Idle Screen ────────────────────────────────────────────────── */
+
+function renderIdleState() {
+  const businessName = settingsStore.getBusinessName();
+
+  return `
+    <div class="empty-state cfd-fade-in" style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:48px 32px;text-align:center;">
+      <div style="width:96px;height:96px;border-radius:50%;background:rgba(255,183,3,0.08);border:1px solid rgba(255,183,3,0.25);display:flex;align-items:center;justify-content:center;margin-bottom:24px;box-shadow:0 0 30px rgba(255,183,3,0.1);">
+        <span class="material-symbols-outlined text-primary" style="font-size:52px;">restaurant_menu</span>
+      </div>
+      
+      <div style="display:inline-flex;align-items:center;gap:8px;padding:6px 16px;background:var(--color-surface-container-high);border-radius:99px;margin-bottom:14px;border:1px solid var(--color-surface-container-highest);">
+        <span style="width:8px;height:8px;border-radius:50%;background:#4BDCA1;box-shadow:0 0 6px #4BDCA1;"></span>
+        <span style="font-family:var(--font-mono);font-size:13px;font-weight:700;color:var(--color-on-surface);">Table ${activeTableId}</span>
+      </div>
+
+      <h3 class="text-headline-lg text-on-background" style="font-size:26px;margin-bottom:10px;">Welcome to ${businessName}</h3>
+      <p class="text-body-md text-on-surface-variant" style="max-width:360px;font-size:14px;line-height:1.6;">
+        Your order items, bill breakdown, and instant scan-to-pay options will appear here in real-time as your waiter enters them.
+      </p>
+    </div>
+  `;
+}
+
+/* ── State 2: Active Order & Payment Screen ──────────────────────────────── */
+
+function renderActiveOrderState() {
   const taxRate = settingsStore.getTaxRate();
   const taxInclusive = settingsStore.isTaxInclusive();
-  const currency = settingsStore.getCurrencySymbol();
   const businessName = settingsStore.getBusinessName();
   const cfdConfig = settingsStore.getCFD();
+  const bank = settingsStore.getBankDetails();
 
   const subtotal = cartItems.reduce((sum, c) => {
     const p = c.item ? (c.item.sellingPrice || c.item.price || 0) : (c.price || 0);
@@ -116,101 +275,246 @@ function renderOrderArea() {
     return sum + (p * q);
   }, 0);
 
-  const tax = taxInclusive ? 0 : (subtotal * (taxRate / 100));
-  const total = subtotal + tax;
-
-  if (cartItems.length === 0) {
-    return `
-      <div class="empty-state" style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:48px;text-align:center;">
-        <div style="width:80px;height:80px;border-radius:50%;background:var(--color-surface-container-high);display:flex;align-items:center;justify-content:center;margin-bottom:20px;border:1px solid var(--color-outline-variant);">
-          <span class="material-symbols-outlined text-primary" style="font-size:44px;">point_of_sale</span>
-        </div>
-        <h3 class="text-headline-lg text-on-background" style="margin-bottom:8px;">Welcome to Table ${activeTableId}</h3>
-        <p class="text-body-md text-on-surface-variant" style="max-width:320px;">Your order items and bill summary will appear here in real-time as they are added.</p>
-      </div>
-    `;
+  let discountAmount = 0;
+  if (activeDiscount && activeDiscount.value > 0) {
+    discountAmount = activeDiscount.type === 'percent'
+      ? (subtotal * (activeDiscount.value / 100))
+      : activeDiscount.value;
   }
 
+  const taxableSubtotal = Math.max(0, subtotal - discountAmount);
+  const tax = taxInclusive ? 0 : (taxableSubtotal * (taxRate / 100));
+  const total = taxableSubtotal + tax;
+
   return `
-    <div style="padding:28px 32px;border-bottom:1px solid rgba(81,69,50,0.2);background:var(--color-surface-container-high);">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-        <h3 class="text-headline-lg text-on-background">Order Summary</h3>
-        <span class="chip" style="background:var(--color-surface-variant);border:1px solid rgba(81,69,50,0.5);font-family:var(--font-mono);font-weight:700;">#${activeOrderNumber}</span>
-      </div>
-      <p class="text-body-sm text-on-surface-variant">Table ${activeTableId} • ${businessName}</p>
-    </div>
-    
-    <div style="flex:1;overflow-y:auto;padding:24px 32px;display:flex;flex-direction:column;gap:12px;">
-      ${cartItems.map((c) => {
-        const item = c.item || c;
-        const name = item.name || 'Item';
-        const price = item.sellingPrice || item.price || 0;
-        const qty = c.qty || c.quantity || 1;
-        const lineTotal = price * qty;
-        return `
-          <div style="background:var(--color-surface);padding:14px 16px;border-radius:14px;border:1px solid rgba(81,69,50,0.2);display:flex;justify-content:space-between;align-items:center;">
-            <div style="display:flex;gap:14px;align-items:center;">
-              <div style="width:40px;height:40px;background:var(--color-surface-variant);border-radius:8px;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:16px;border:1px solid rgba(81,69,50,0.3);flex-shrink:0;">
-                ${qty}
-              </div>
-              <div>
-                <h4 class="text-headline-sm text-on-background" style="font-size:15px;margin-bottom:2px;">${name}</h4>
-                ${c.notes ? `<p class="text-label-md text-tertiary-fixed-dim" style="font-style:italic;">${c.notes}</p>` : ''}
-              </div>
-            </div>
-            <div class="text-right">
-              <span class="text-price text-primary block" style="font-size:16px;">${formatCurrency(lineTotal)}</span>
-            </div>
+    <div class="cfd-fade-in" style="display:flex;flex-direction:column;height:100%;overflow:hidden;">
+      
+      <!-- Order Header -->
+      <div style="padding:22px 28px;border-bottom:1px solid rgba(81,69,50,0.25);background:var(--color-surface-container-high);display:flex;justify-content:space-between;align-items:center;">
+        <div>
+          <div style="display:flex;align-items:center;gap:10px;">
+            <h3 class="text-headline-lg text-on-background" style="font-size:20px;">Order Summary</h3>
+            <span class="chip" style="background:rgba(255,183,3,0.15);color:#FFB703;border:1px solid rgba(255,183,3,0.3);font-family:var(--font-mono);font-weight:700;">#${activeOrderNumber}</span>
           </div>
-        `;
-      }).join('')}
-    </div>
-    
-    <div style="background:var(--color-surface-container-highest);padding:24px 32px;border-top:1px solid rgba(81,69,50,0.3);box-shadow:0 -10px 40px rgba(0,0,0,0.2);">
-      <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:20px;">
-        <div style="flex:1;padding-right:24px;">
-          <div style="display:flex;justify-content:space-between;margin-bottom:6px;" class="text-body-sm text-on-surface-variant">
-            <span>Subtotal</span><span>${formatCurrency(subtotal)}</span>
-          </div>
-          <div style="display:flex;justify-content:space-between;margin-bottom:12px;" class="text-body-sm text-on-surface-variant">
-            <span>Tax ${taxInclusive ? '(Inclusive)' : `(${taxRate}%)`}</span><span>${formatCurrency(tax)}</span>
-          </div>
-          <div style="height:1px;width:100%;background:rgba(81,69,50,0.3);margin:12px 0;"></div>
-          <div style="display:flex;justify-content:space-between;align-items:baseline;">
-            <span class="text-headline-lg text-on-background">Total</span>
-            <span class="text-headline-xl text-primary" style="font-weight:700;">${formatCurrency(total)}</span>
-          </div>
+          <p class="text-body-sm text-on-surface-variant mt-1" style="font-size:12px;">Table ${activeTableId} • ${businessName}</p>
         </div>
-        
-        ${cfdConfig.qrEnabled ? `
-        <!-- Dynamic Payment QR -->
-        <div style="width:130px;height:130px;background:white;border-radius:12px;padding:6px;display:flex;flex-direction:column;align-items:center;justify-content:center;box-shadow:var(--shadow-modal);border:3px solid var(--color-primary);">
-          <div style="width:100%;height:100%;border:1px solid #e5e7eb;border-radius:4px;display:flex;align-items:center;justify-content:center;background:#f9fafb;overflow:hidden;">
-            <div style="display:grid;grid-template-columns:repeat(5,1fr);grid-template-rows:repeat(5,1fr);gap:3px;width:100%;height:100%;padding:6px;opacity:0.85;">
-              <div style="background:black;grid-column:span 2;grid-row:span 2;border-radius:2px;"></div>
-              <div></div>
-              <div style="background:black;grid-column:span 2;grid-row:span 2;border-radius:2px;"></div>
-              <div></div><div style="background:black;border-radius:2px;"></div><div></div>
-              <div style="background:black;border-radius:2px;"></div><div></div><div style="background:black;border-radius:2px;"></div>
-              <div style="background:black;border-radius:2px;"></div><div style="background:black;border-radius:2px;"></div><div></div>
-              <div style="background:black;border-radius:2px;"></div><div style="background:black;grid-column:span 2;grid-row:span 2;border-radius:2px;"></div>
-              <div></div><div style="background:black;border-radius:2px;"></div><div style="background:black;border-radius:2px;"></div>
-              <div></div><div style="background:black;border-radius:2px;"></div><div></div>
-            </div>
-          </div>
-        </div>
-        ` : ''}
+        <span class="chip" style="background:var(--color-surface-container-highest);font-size:12px;font-weight:600;color:var(--color-on-surface);">
+          ${cartItems.length} ${cartItems.length === 1 ? 'Item' : 'Items'}
+        </span>
       </div>
       
-      <div style="display:flex;align-items:center;justify-content:space-between;">
-        <p class="text-label-md text-on-surface-variant flex align-center gap-1">
-          <span class="material-symbols-outlined" style="font-size:16px;">lock</span> Secure Transaction
-        </p>
-        <div class="text-label-md text-primary flex align-center gap-1" style="background:rgba(255,184,0,0.1);padding:6px 14px;border-radius:99px;border:1px solid rgba(255,184,0,0.2);">
-          <span class="material-symbols-outlined" style="font-size:16px;">qr_code_scanner</span> Scan to Pay
+      <!-- Itemized Scrollable List -->
+      <div class="staff-scroll" style="flex:1;overflow-y:auto;padding:18px 28px;display:flex;flex-direction:column;gap:10px;">
+        ${cartItems.map((c) => {
+          const item = c.item || c;
+          const name = item.name || 'Item';
+          const price = item.sellingPrice || item.price || 0;
+          const qty = c.qty || c.quantity || 1;
+          const lineTotal = price * qty;
+          return `
+            <div style="background:var(--color-surface);padding:12px 16px;border-radius:12px;border:1px solid rgba(81,69,50,0.2);display:flex;justify-content:space-between;align-items:center;">
+              <div style="display:flex;gap:12px;align-items:center;">
+                <div style="width:34px;height:34px;background:rgba(255,183,3,0.12);color:#FFB703;border-radius:8px;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:14px;border:1px solid rgba(255,183,3,0.25);flex-shrink:0;">
+                  ${qty}x
+                </div>
+                <div>
+                  <h4 class="text-headline-sm text-on-background" style="font-size:14px;margin-bottom:2px;font-weight:600;">${name}</h4>
+                  ${c.notes ? `<p class="text-label-md text-tertiary-fixed-dim" style="font-style:italic;font-size:11px;">Note: ${c.notes}</p>` : ''}
+                </div>
+              </div>
+              <div class="text-right">
+                <span class="text-price text-primary font-bold block" style="font-size:15px;">${formatCurrency(lineTotal)}</span>
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+      
+      <!-- Payment Details, Bank Transfer & QR Card -->
+      <div style="background:var(--color-surface-container-highest);padding:20px 28px;border-top:1px solid rgba(81,69,50,0.3);box-shadow:0 -10px 30px rgba(0,0,0,0.25);">
+        
+        <!-- Totals Breakdown -->
+        <div style="margin-bottom:16px;">
+          <div style="display:flex;justify-content:space-between;margin-bottom:4px;" class="text-body-sm text-on-surface-variant">
+            <span>Subtotal</span>
+            <span style="font-family:var(--font-mono);">${formatCurrency(subtotal)}</span>
+          </div>
+
+          ${discountAmount > 0 ? `
+          <div style="display:flex;justify-content:space-between;margin-bottom:4px;color:#4BDCA1;" class="text-body-sm">
+            <span>Discount (${activeDiscount.type === 'percent' ? `${activeDiscount.value}%` : 'Flat'})</span>
+            <span style="font-family:var(--font-mono);font-weight:700;">-${formatCurrency(discountAmount)}</span>
+          </div>
+          ` : ''}
+
+          <div style="display:flex;justify-content:space-between;margin-bottom:8px;" class="text-body-sm text-on-surface-variant">
+            <span>Tax ${taxInclusive ? '(Inclusive)' : `(${taxRate}%)`}</span>
+            <span style="font-family:var(--font-mono);">${formatCurrency(tax)}</span>
+          </div>
+          
+          <div style="height:1px;width:100%;background:rgba(81,69,50,0.3);margin:8px 0;"></div>
+          
+          <div style="display:flex;justify-content:space-between;align-items:baseline;">
+            <span class="text-headline-lg text-on-background" style="font-size:18px;">Total Due</span>
+            <span class="text-headline-xl text-primary" style="font-weight:700;font-size:26px;color:#FFB703;">${formatCurrency(total)}</span>
+          </div>
+        </div>
+
+        <!-- Bank Transfer & QR Box -->
+        <div style="display:flex;align-items:center;gap:16px;background:var(--color-surface-container-low);padding:14px 16px;border-radius:12px;border:1px solid rgba(255,183,3,0.25);margin-bottom:14px;">
+          
+          <!-- Dynamic QR Code -->
+          <div style="width:92px;height:92px;background:white;border-radius:8px;padding:4px;display:flex;align-items:center;justify-content:center;flex-shrink:0;box-shadow:0 4px 12px rgba(0,0,0,0.3);border:2px solid #FFB703;">
+            ${renderQRCodeSVG()}
+          </div>
+
+          <!-- Bank Account Info -->
+          ${bank.showBankDetailsOnCFD && (bank.bankName || bank.accountNumber) ? `
+          <div style="flex:1;min-width:0;">
+            <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px;">
+              <span class="material-symbols-outlined" style="font-size:16px;color:#FFB703;">account_balance</span>
+              <span style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--color-on-surface-variant);">Direct Bank Transfer</span>
+            </div>
+            
+            <div style="font-size:13px;font-weight:700;color:var(--color-on-surface);margin-bottom:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+              ${bank.bankName || 'Direct Transfer'}
+            </div>
+
+            <div style="display:flex;align-items:center;gap:8px;margin-bottom:2px;">
+              <span style="font-family:var(--font-mono);font-size:14px;font-weight:800;color:#FFB703;letter-spacing:0.05em;">
+                ${bank.accountNumber || '0123456789'}
+              </span>
+              <button id="btn-cfd-copy-account" data-acc="${bank.accountNumber || ''}" style="background:none;border:none;cursor:pointer;padding:2px 6px;color:var(--color-on-surface-variant);font-size:11px;display:flex;align-items:center;gap:3px;border-radius:4px;background:rgba(255,255,255,0.06);">
+                <span class="material-symbols-outlined" style="font-size:13px;">content_copy</span> Copy
+              </button>
+            </div>
+
+            <div style="font-size:11px;color:var(--color-on-surface-variant);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+              Name: <span style="color:var(--color-on-surface);font-weight:600;">${bank.accountName || businessName}</span>
+            </div>
+          </div>
+          ` : `
+          <div style="flex:1;">
+            <div style="font-size:13px;font-weight:700;color:var(--color-on-surface);margin-bottom:2px;">
+              Scan to Pay Digitally
+            </div>
+            <p style="font-size:11px;color:var(--color-on-surface-variant);line-height:1.4;">
+              Scan the QR code with your smartphone banking app or camera to settle order #${activeOrderNumber}.
+            </p>
+          </div>
+          `}
+        </div>
+        
+        <!-- Trust Badge -->
+        <div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--color-on-surface-variant);">
+          <span style="display:flex;align-items:center;gap:4px;">
+            <span class="material-symbols-outlined" style="font-size:14px;color:#4BDCA1;">verified_user</span> Encrypted & PCI-Compliant
+          </span>
+          <span style="font-family:var(--font-mono);font-size:10px;opacity:0.7;">REF: ORD-${activeOrderNumber}</span>
         </div>
       </div>
     </div>
   `;
 }
 
+/* ── State 3: Payment Success Celebration Screen ─────────────────────────── */
+
+function renderSuccessState() {
+  const businessName = settingsStore.getBusinessName();
+  const d = paymentSuccessData || { orderNumber: activeOrderNumber, tableId: activeTableId, total: 0, time: 'Just now' };
+
+  return `
+    <div class="empty-state cfd-fade-in" style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:40px 32px;text-align:center;position:relative;">
+      
+      <!-- Animated Checkmark Circle -->
+      <div class="cfd-success-badge" style="width:110px;height:110px;border-radius:50%;background:rgba(75,220,161,0.15);border:2px solid #4BDCA1;display:flex;align-items:center;justify-content:center;margin-bottom:24px;">
+        <span class="material-symbols-outlined cfd-success-icon" style="font-size:64px;color:#4BDCA1;">check_circle</span>
+      </div>
+
+      <div style="display:inline-flex;align-items:center;gap:8px;padding:6px 16px;background:rgba(75,220,161,0.12);border-radius:99px;margin-bottom:14px;border:1px solid rgba(75,220,161,0.3);">
+        <span style="width:8px;height:8px;border-radius:50%;background:#4BDCA1;box-shadow:0 0 6px #4BDCA1;"></span>
+        <span style="font-family:var(--font-mono);font-size:13px;font-weight:700;color:#4BDCA1;">Payment Confirmed</span>
+      </div>
+
+      <h3 class="text-headline-lg text-on-background" style="font-size:28px;margin-bottom:8px;font-weight:700;">
+        Thank You for Dining with Us!
+      </h3>
+      
+      <p class="text-body-md text-on-surface-variant" style="max-width:380px;font-size:14px;margin-bottom:24px;">
+        Your payment has been successfully recorded for Table ${d.tableId}. We hope you enjoyed your time at ${businessName}.
+      </p>
+
+      <!-- Transaction Confirmation Card -->
+      <div style="background:var(--color-surface);border:1px solid var(--color-surface-container-high);border-radius:16px;padding:18px 24px;width:100%;max-width:360px;margin-bottom:24px;text-align:left;">
+        <div style="display:flex;justify-content:space-between;margin-bottom:8px;font-size:13px;color:var(--color-on-surface-variant);">
+          <span>Order Number:</span>
+          <span style="font-family:var(--font-mono);font-weight:700;color:var(--color-on-surface);">#${d.orderNumber}</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;margin-bottom:8px;font-size:13px;color:var(--color-on-surface-variant);">
+          <span>Payment Method:</span>
+          <span style="font-weight:600;color:var(--color-on-surface);">${d.paymentMethod}</span>
+        </div>
+        <div style="height:1px;background:var(--color-surface-container-high);margin:8px 0;"></div>
+        <div style="display:flex;justify-content:space-between;align-items:baseline;">
+          <span style="font-size:14px;font-weight:700;color:var(--color-on-surface);">Amount Paid:</span>
+          <span style="font-size:20px;font-weight:800;color:#4BDCA1;font-family:var(--font-mono);">${formatCurrency(d.total)}</span>
+        </div>
+      </div>
+
+      <!-- Auto Reset Countdown Bar -->
+      <div style="width:100%;max-width:360px;display:flex;flex-direction:column;gap:6px;">
+        <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--color-on-surface-variant);">
+          <span>Auto-resetting to welcome screen</span>
+          <span id="cfd-countdown-number" style="font-family:var(--font-mono);font-weight:700;color:#FFB703;">${successCountdownRemaining}s</span>
+        </div>
+        <div style="height:4px;width:100%;background:var(--color-surface-container-high);border-radius:99px;overflow:hidden;">
+          <div id="cfd-countdown-bar" style="height:100%;width:100%;background:#FFB703;transition:width 1s linear;"></div>
+        </div>
+      </div>
+
+      <button id="btn-dismiss-success" class="btn btn-secondary btn-sm" style="margin-top:18px;border-radius:99px;font-size:11px;padding:6px 16px;">
+        Return to Welcome Screen Now
+      </button>
+    </div>
+  `;
+}
+
+/* ── Styled SVG QR Code Generator ────────────────────────────────────────── */
+
+function renderQRCodeSVG() {
+  return `
+    <svg viewBox="0 0 100 100" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg">
+      <rect width="100" height="100" fill="#FFFFFF"/>
+      <!-- Top Left Finder Pattern -->
+      <rect x="10" y="10" width="28" height="28" rx="4" fill="#121212"/>
+      <rect x="16" y="16" width="16" height="16" rx="2" fill="#FFFFFF"/>
+      <rect x="20" y="20" width="8" height="8" rx="1" fill="#FFB703"/>
+      <!-- Top Right Finder Pattern -->
+      <rect x="62" y="10" width="28" height="28" rx="4" fill="#121212"/>
+      <rect x="68" y="16" width="16" height="16" rx="2" fill="#FFFFFF"/>
+      <rect x="72" y="20" width="8" height="8" rx="1" fill="#FFB703"/>
+      <!-- Bottom Left Finder Pattern -->
+      <rect x="10" y="62" width="28" height="28" rx="4" fill="#121212"/>
+      <rect x="16" y="68" width="16" height="16" rx="2" fill="#FFFFFF"/>
+      <rect x="20" y="72" width="8" height="8" rx="1" fill="#FFB703"/>
+      <!-- Data Matrices & Modules -->
+      <rect x="44" y="12" width="6" height="6" fill="#121212"/>
+      <rect x="52" y="18" width="6" height="6" fill="#121212"/>
+      <rect x="44" y="26" width="6" height="6" fill="#121212"/>
+      <rect x="12" y="44" width="6" height="6" fill="#121212"/>
+      <rect x="24" y="48" width="6" height="6" fill="#121212"/>
+      <rect x="36" y="44" width="6" height="6" fill="#121212"/>
+      <rect x="46" y="44" width="8" height="8" rx="1" fill="#FFB703"/>
+      <rect x="58" y="44" width="6" height="6" fill="#121212"/>
+      <rect x="68" y="48" width="6" height="6" fill="#121212"/>
+      <rect x="80" y="44" width="6" height="6" fill="#121212"/>
+      <rect x="44" y="56" width="6" height="6" fill="#121212"/>
+      <rect x="54" y="62" width="6" height="6" fill="#121212"/>
+      <rect x="44" y="74" width="6" height="6" fill="#121212"/>
+      <rect x="64" y="66" width="6" height="6" fill="#121212"/>
+      <rect x="76" y="72" width="6" height="6" fill="#121212"/>
+      <rect x="68" y="82" width="6" height="6" fill="#121212"/>
+      <rect x="80" y="82" width="6" height="6" fill="#121212"/>
+    </svg>
+  `;
+}

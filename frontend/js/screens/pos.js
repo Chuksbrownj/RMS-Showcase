@@ -1620,6 +1620,9 @@ async function submitOrder(el) {
       showToast(`Order #${orderId.slice(-4)} paid & sent to kitchen!`, 'success');
       posStore.updateCurrentCart([]);
       posStore.setCartStatus(currentTable, 'new');
+      
+      // Notify CFD of Payment Success
+      ws.send({ type: 'CFD_PAYMENT_SUCCESS', payload: { tableId: 'Walk-in', orderNumber, total, subtotal, tax, paymentMethod, change: 0 } });
       ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: currentTable, orderNumber, items: [] } });
 
       // Non-blocking Background Receipt Print
@@ -1663,6 +1666,8 @@ async function submitOrder(el) {
         tableStore.updateTableStatus(tbl.id, 'AVAILABLE');
       }
 
+      // Notify CFD of Payment Success
+      ws.send({ type: 'CFD_PAYMENT_SUCCESS', payload: { tableId: currentTable, orderNumber, total, subtotal, tax, paymentMethod, change: 0 } });
       ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: currentTable, orderNumber, items: [] } });
 
       // Non-blocking Background Receipt Print

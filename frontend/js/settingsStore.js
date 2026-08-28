@@ -14,6 +14,10 @@ const DEFAULT_SETTINGS = {
     phone: '+1 555-0100',
     email: 'info@midnightservice.com',
     currencySymbol: '$',
+    bankName: 'First City Monument Bank',
+    accountNumber: '1029384756',
+    accountName: 'Midnight Lounge & Dining Ltd',
+    showBankDetailsOnCFD: true,
   },
 
   // ── Tax Configuration ──
@@ -261,6 +265,15 @@ class SettingsStore {
 
   isCFDQREnabled() {
     return !!this.state.cfd.qrEnabled;
+  }
+
+  getBankDetails() {
+    return {
+      bankName: this.state.general.bankName || '',
+      accountNumber: this.state.general.accountNumber || '',
+      accountName: this.state.general.accountName || '',
+      showBankDetailsOnCFD: this.state.general.showBankDetailsOnCFD !== false,
+    };
   }
 
   /* ── Reset to Defaults ─────────────────────────────────────────────────── */
