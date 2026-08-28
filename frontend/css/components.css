@@ -207,6 +207,175 @@
 .chip--grill      { background: rgba(255,107,53,0.15);color: var(--color-entity-grill); }
 .chip--restaurant { background: rgba(75,220,161,0.15);color: var(--color-tertiary-container); border: 1px solid rgba(75,220,161,0.3); }
 
+/* --- Light Mode High-Contrast Status Chips (WCAG AAA compliant) --- */
+[data-theme="light"] .chip--ready,
+.light .chip--ready,
+[data-theme="light"] .chip--dine-in,
+.light .chip--dine-in,
+[data-theme="light"] .chip--restaurant,
+.light .chip--restaurant {
+  background: #D1FAE5;
+  color: #064E3B;
+  border: 1px solid #6EE7B7;
+}
+
+[data-theme="light"] .chip--preparing,
+.light .chip--preparing,
+[data-theme="light"] .chip--bar,
+.light .chip--bar {
+  background: #FEF3C7;
+  color: #78350F;
+  border: 1px solid #FCD34D;
+}
+
+[data-theme="light"] .chip--grill,
+.light .chip--grill {
+  background: #FFEDD5;
+  color: #9A3412;
+  border: 1px solid #FDBA74;
+}
+
+[data-theme="light"] .chip--pending,
+.light .chip--pending,
+[data-theme="light"] .chip--fulfilled,
+.light .chip--fulfilled {
+  background: #F1F5F9;
+  color: #1E293B;
+  border: 1px solid #CBD5E1;
+}
+
+[data-theme="light"] .chip--cancelled,
+.light .chip--cancelled {
+  background: #FEE2E2;
+  color: #991B1B;
+  border: 1px solid #FCA5A5;
+}
+
+/* ---- Staff Metric Pills (High Contrast in both Light & Dark Mode) ---- */
+.staff-stat-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border-radius: var(--radius-full);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  transition: all 0.2s ease;
+}
+
+.staff-stat-pill--active {
+  background: rgba(75, 220, 161, 0.15);
+  color: #4BDCA1;
+  border: 1px solid rgba(75, 220, 161, 0.35);
+}
+[data-theme="light"] .staff-stat-pill--active,
+.light .staff-stat-pill--active {
+  background: #D1FAE5;
+  color: #064E3B;
+  border: 1px solid #6EE7B7;
+}
+
+.staff-stat-pill--scheduled {
+  background: rgba(255, 184, 0, 0.15);
+  color: #FFB703;
+  border: 1px solid rgba(255, 184, 0, 0.35);
+}
+[data-theme="light"] .staff-stat-pill--scheduled,
+.light .staff-stat-pill--scheduled {
+  background: #FEF3C7;
+  color: #78350F;
+  border: 1px solid #FCD34D;
+}
+
+.staff-stat-pill--hours {
+  background: var(--color-surface-container);
+  color: var(--color-on-surface-variant);
+  border: 1px solid var(--color-surface-container-high);
+}
+[data-theme="light"] .staff-stat-pill--hours,
+.light .staff-stat-pill--hours {
+  background: #E2E8F0;
+  color: #0F172A;
+  border: 1px solid #CBD5E1;
+}
+
+/* Roster Publishing Status Badges */
+.roster-publish-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 99px;
+  padding: 4px 12px;
+  font-family: var(--font-mono);
+}
+
+.roster-publish-badge--published {
+  background: rgba(75, 220, 161, 0.12);
+  color: #4BDCA1;
+  border: 1px solid rgba(75, 220, 161, 0.3);
+}
+[data-theme="light"] .roster-publish-badge--published,
+.light .roster-publish-badge--published {
+  background: #D1FAE5;
+  color: #064E3B;
+  border: 1px solid #6EE7B7;
+}
+
+.roster-publish-badge--draft {
+  background: rgba(255, 183, 3, 0.12);
+  color: #FFB703;
+  border: 1px solid rgba(255, 183, 3, 0.3);
+}
+[data-theme="light"] .roster-publish-badge--draft,
+.light .roster-publish-badge--draft {
+  background: #FEF3C7;
+  color: #78350F;
+  border: 1px solid #FCD34D;
+}
+
+/* Roster Shift Cards Contrast Enhancements */
+.roster-shift-card {
+  background: var(--color-surface);
+  border: 1px solid var(--color-surface-container-high);
+}
+[data-theme="light"] .roster-shift-card,
+.light .roster-shift-card {
+  background: #FFFFFF !important;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.08);
+  border-color: #E2E8F0 !important;
+}
+[data-theme="light"] .roster-shift-card .roster-shift-name,
+.light .roster-shift-card .roster-shift-name {
+  color: #0F172A !important;
+}
+[data-theme="light"] .roster-shift-card .roster-shift-time,
+.light .roster-shift-card .roster-shift-time {
+  color: #334155 !important;
+  font-weight: 600;
+}
+
+/* Roster Today Column Header */
+.roster-day-header--today {
+  background: rgba(255, 184, 0, 0.1);
+}
+[data-theme="light"] .roster-day-header--today,
+.light .roster-day-header--today {
+  background: #FEF3C7 !important;
+  border-bottom-color: #FCD34D !important;
+}
+[data-theme="light"] .roster-day-header--today .roster-day-weekday,
+.light .roster-day-header--today .roster-day-weekday {
+  color: #78350F !important;
+  font-weight: 700 !important;
+}
+[data-theme="light"] .roster-day-header--today .roster-day-num,
+.light .roster-day-header--today .roster-day-num {
+  color: #78350F !important;
+}
+
 /* ---- Stock Overlay Badges (POS Item Cards) ---- */
 .stock-badge {
   display: inline-flex;

@@ -62,17 +62,15 @@ function renderShell() {
         <p class="text-body-sm text-on-surface-variant mt-1">Employee directory, shift roster, role permissions, and timecards.</p>
       </div>
       <div style="display:flex; gap:12px; align-items:center;">
-        <div id="staff-stats-bar" style="display:flex; gap:16px; align-items:center;">
-          <span class="chip" style="background:rgba(75,220,161,0.15); color:var(--color-tertiary-container); font-size:11px;">
-            <span class="material-symbols-outlined" style="font-size:14px;">person</span>
-            ${stats.active} Active
+        <div id="staff-stats-bar" style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+          <span class="staff-stat-pill staff-stat-pill--active">
+            ● ${stats.active} ACTIVE
           </span>
-          <span class="chip" style="background:rgba(255,184,0,0.15); color:var(--color-primary-container); font-size:11px;">
-            <span class="material-symbols-outlined" style="font-size:14px;">calendar_today</span>
-            ${stats.scheduledToday} Scheduled Today
+          <span class="staff-stat-pill staff-stat-pill--scheduled">
+            ● ${stats.scheduledToday} SCHEDULED TODAY
           </span>
-          <span class="chip" style="background:var(--color-surface-container); color:var(--color-on-surface-variant); font-size:11px;">
-            ${stats.totalHoursThisWeek}h This Week
+          <span class="staff-stat-pill staff-stat-pill--hours">
+            ● ${stats.totalHoursThisWeek}H THIS WEEK
           </span>
         </div>
         <button id="btn-add-staff" class="btn btn-primary" style="background:#FFB703; color:#412d00; font-weight:700;">
@@ -235,13 +233,13 @@ function renderDirectory(container) {
                 </span>
               </td>
               <td style="padding:14px 12px;">
-                <span class="chip" style="background:${isBio ? 'rgba(75,220,161,0.15)' : 'rgba(255,255,255,0.05)'}; color:${isBio ? 'var(--color-tertiary)' : 'var(--color-on-surface-variant)'}; border:1px solid ${isBio ? 'rgba(75,220,161,0.3)' : 'var(--color-surface-container-high)'}; font-size:10px;">
+                <span class="chip ${isBio ? 'chip--ready' : 'chip--pending'}" style="font-size:10px;">
                   <span class="material-symbols-outlined" style="font-size:12px;">${isBio ? 'fingerprint' : 'lock'}</span>
                   ${isBio ? 'ENROLLED' : 'NO BIO'}
                 </span>
               </td>
               <td style="padding:14px 12px;">
-                <span class="chip" style="background:var(--color-surface-container); color:var(--color-on-surface-variant); font-size:10px;">
+                <span class="chip chip--pending" style="font-size:10px;">
                   ${emp.payType || 'Hourly'}
                 </span>
               </td>
@@ -249,10 +247,10 @@ function renderDirectory(container) {
                 <span style="font-family:var(--font-mono); font-size:14px; font-weight:500; color:var(--color-on-surface);">$${Number(emp.payRate || emp.hourlyWage).toFixed(2)}</span>
               </td>
               <td style="padding:14px 12px;">
-                <span style="font-size:13px; color:var(--color-on-surface-variant);">${emp.dateOfBirth || '—'}${emp.dateOfBirth ? ` <span style="font-family:var(--font-mono); font-size:11px; color:var(--color-primary-container);">(${calcAge(emp.dateOfBirth)} yrs)</span>` : ''}</span>
+                <span style="font-size:13px; color:var(--color-on-surface-variant);">${emp.dateOfBirth || '—'}${emp.dateOfBirth ? ` <span style="font-family:var(--font-mono); font-size:11px; font-weight:600; color:var(--color-primary); margin-left:4px;">(${calcAge(emp.dateOfBirth)} yrs)</span>` : ''}</span>
               </td>
               <td style="padding:14px 12px;">
-                <span class="chip" style="background:${isActive ? 'rgba(75,220,161,0.15)' : 'rgba(147,0,10,0.2)'}; color:${isActive ? 'var(--color-tertiary-container)' : 'var(--color-error)'}; border:1px solid ${isActive ? 'rgba(75,220,161,0.3)' : 'rgba(255,180,171,0.3)'}; font-size:10px;">
+                <span class="chip ${isActive ? 'chip--ready' : 'chip--cancelled'}" style="font-size:10px;">
                   ${isActive ? 'ACTIVE' : 'INACTIVE'}
                 </span>
               </td>
@@ -368,16 +366,16 @@ function renderRoster(container) {
       <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
         <!-- Publishing Status Badge -->
         ${isPublished ? `
-          <div style="display:flex; align-items:center; gap:8px; background:rgba(75,220,161,0.12); border:1px solid rgba(75,220,161,0.3); border-radius:99px; padding:4px 12px;">
-            <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:#4BDCA1; box-shadow:0 0 6px #4BDCA1;"></span>
-            <span style="font-size:11px; font-weight:700; color:#4BDCA1;">PUBLISHED</span>
-            <span style="font-size:11px; color:var(--color-on-surface-variant); opacity:0.8;">· ${publishInfo.publishedBy}</span>
-            <button id="btn-unpublish-roster" class="btn btn-ghost btn-sm" style="height:22px; padding:0 6px; font-size:10px; color:var(--color-on-surface-variant); text-decoration:underline; cursor:pointer;" title="Revert back to editable draft">Revert to Draft</button>
+          <div class="roster-publish-badge roster-publish-badge--published">
+            <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:currentColor; box-shadow:0 0 6px currentColor;"></span>
+            <span style="font-size:11px; font-weight:700;">PUBLISHED</span>
+            <span style="font-size:11px; opacity:0.85;">· ${publishInfo.publishedBy}</span>
+            <button id="btn-unpublish-roster" class="btn btn-ghost btn-sm" style="height:22px; padding:0 6px; font-size:10px; text-decoration:underline; cursor:pointer;" title="Revert back to editable draft">Revert</button>
           </div>
         ` : `
-          <div style="display:flex; align-items:center; gap:8px; background:rgba(255,183,3,0.12); border:1px solid rgba(255,183,3,0.3); border-radius:99px; padding:4px 12px;">
-            <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:#FFB703;"></span>
-            <span style="font-size:11px; font-weight:700; color:#FFB703;">DRAFT (Unpublished)</span>
+          <div class="roster-publish-badge roster-publish-badge--draft">
+            <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:currentColor;"></span>
+            <span style="font-size:11px; font-weight:700;">DRAFT (Unpublished)</span>
           </div>
         `}
 
@@ -430,11 +428,11 @@ function renderRoster(container) {
           return `
           <div class="roster-day-col ${isEmpty ? 'roster-day-col--empty' : 'roster-day-col--active'}" data-date="${dateStr}" style="border-right:1px solid var(--color-surface-container-high); display:flex; flex-direction:column; ${i === 6 ? 'border-right:none;' : ''}">
             <!-- Day Header -->
-            <div style="padding:${isEmpty ? '10px 8px' : '12px 14px'}; border-bottom:1px solid var(--color-surface-container-high); text-align:center; ${isToday ? 'background:rgba(255,184,0,0.1);' : ''} position:relative;">
-              <div class="text-label-md" style="color:${isToday ? 'var(--color-primary-container)' : 'var(--color-on-surface-variant)'}; font-weight:${isToday ? '700' : '500'}; font-size:${isEmpty ? '10px' : '11px'};">
+            <div class="roster-day-header ${isToday ? 'roster-day-header--today' : ''}" style="padding:${isEmpty ? '10px 8px' : '12px 14px'}; border-bottom:1px solid var(--color-surface-container-high); text-align:center; position:relative;">
+              <div class="text-label-md roster-day-weekday" style="color:${isToday ? 'var(--color-primary)' : 'var(--color-on-surface-variant)'}; font-weight:${isToday ? '700' : '500'}; font-size:${isEmpty ? '10px' : '11px'};">
                 ${isToday ? 'TODAY (' + weekday.toUpperCase() + ')' : weekday.toUpperCase()}
               </div>
-              <div style="font-size:${isEmpty ? '16px' : '20px'}; font-weight:700; color:${isToday ? 'var(--color-primary-container)' : 'var(--color-on-surface)'}; ${isEmpty ? 'opacity:0.5;' : ''}">
+              <div class="roster-day-num" style="font-size:${isEmpty ? '16px' : '20px'}; font-weight:700; color:${isToday ? 'var(--color-primary)' : 'var(--color-on-surface)'}; ${isEmpty ? 'opacity:0.5;' : ''}">
                 ${day.getDate()}
               </div>
               <div style="display:flex; justify-content:space-between; align-items:center; margin-top:4px;">
@@ -453,14 +451,14 @@ function renderRoster(container) {
                 const roleInfo = staffStore.getRoleByName(role);
                 const roleColor = roleInfo ? roleInfo.color : '#9e8f78';
                 return shifts.map(s => `
-                  <div class="roster-shift-card" draggable="true" data-shift-id="${s.id}" data-date="${dateStr}" data-role="${s.role}" style="background:${roleColor}15; border:1px solid ${roleColor}33; border-radius:8px; padding:8px 10px; font-size:12px; position:relative; cursor:pointer; transition:opacity 0.15s, transform 0.15s, box-shadow 0.15s;" title="Click to edit shift details">
+                  <div class="roster-shift-card" draggable="true" data-shift-id="${s.id}" data-date="${dateStr}" data-role="${s.role}" style="border-left:4px solid ${roleColor}; border-radius:8px; padding:8px 10px; font-size:12px; position:relative; cursor:pointer; transition:opacity 0.15s, transform 0.15s, box-shadow 0.15s;" title="Click to edit shift details">
                     <div style="display:flex; justify-content:space-between; align-items:flex-start;">
                       <div>
-                        <div style="font-weight:600; color:var(--color-on-surface); line-height:1.3; display:flex; align-items:center; gap:4px;">
+                        <div class="roster-shift-name" style="font-weight:600; color:var(--color-on-surface); line-height:1.3; display:flex; align-items:center; gap:4px;">
                           <span>${s.employeeName.split(' ')[0]}</span>
-                          ${s.shiftLabel ? `<span class="chip" style="font-size:9px; padding:0 4px; background:${roleColor}22; color:${roleColor};">${s.shiftLabel.split(' ')[0]}</span>` : ''}
+                          ${s.shiftLabel ? `<span class="chip" style="font-size:9px; padding:0 4px; border:none; background:${roleColor}22; color:${roleColor};">${s.shiftLabel.split(' ')[0]}</span>` : ''}
                         </div>
-                        <div style="color:${roleColor}; font-family:var(--font-mono); font-size:10px; margin-top:2px;">${s.startTime}–${s.endTime} (${s.hours || 8}h)</div>
+                        <div class="roster-shift-time" style="font-family:var(--font-mono); font-size:10px; margin-top:2px;">${s.startTime}–${s.endTime} (${s.hours || 8}h)</div>
                       </div>
                       <button class="roster-remove-shift btn-icon" data-shift-id="${s.id}" style="width:20px; height:20px; min-height:unset; margin:-4px -4px 0 0; cursor:pointer;" title="Remove shift">
                         <span class="material-symbols-outlined" style="font-size:14px; color:var(--color-on-surface-variant);">close</span>
@@ -659,12 +657,12 @@ function renderPermissions(container) {
         </p>
       </div>
       ${!canEdit ? `
-        <div class="chip" style="background:var(--color-surface-container); color:var(--color-on-surface-variant); font-size:11px; gap:4px;">
+        <div class="chip chip--pending" style="font-size:11px; gap:4px;">
           <span class="material-symbols-outlined" style="font-size:14px;">lock</span>
           Read Only
         </div>
       ` : `
-        <div class="chip" style="background:rgba(75,220,161,0.15); color:var(--color-tertiary-container); font-size:11px; gap:4px;">
+        <div class="chip chip--ready" style="font-size:11px; gap:4px;">
           <span class="material-symbols-outlined" style="font-size:14px;">edit</span>
           Editing Enabled
         </div>
@@ -840,10 +838,10 @@ function renderTimecards(container) {
                   ${tc.shifts.map(s => {
                     const isToday = s.date === today;
                     return `
-                    <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 12px; border-radius:8px; ${isToday ? 'background:rgba(255,184,0,0.1); border:1px solid rgba(255,184,0,0.25);' : 'background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high);'}">
+                    <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 12px; border-radius:8px; ${isToday ? 'background:var(--color-surface-container); border:1px solid var(--color-primary);' : 'background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high);'}">
                       <div style="display:flex; align-items:center; gap:10px;">
                         <div style="text-align:center; min-width:36px;">
-                          <div class="text-label-md" style="color:${isToday ? 'var(--color-primary-container)' : 'var(--color-on-surface-variant)'}; font-weight:600;">
+                          <div class="text-label-md" style="color:${isToday ? 'var(--color-primary)' : 'var(--color-on-surface-variant)'}; font-weight:700;">
                             ${s.dayOfWeek}
                           </div>
                           <div style="font-size:11px; color:var(--color-on-surface-variant);">${s.date.slice(5)}</div>
