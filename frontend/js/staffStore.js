@@ -159,26 +159,53 @@ const SHIFTS_REQUIRED = {
   Sun: { WAITER: 2, CHEF_BARTENDER: 1, MANAGER: 0 },
 };
 
+export const DEFAULT_SHIFT_CONFIGS = [
+  { id: 'morning', label: 'Morning Shift', enabled: true, startTime: '08:00', endTime: '16:00' },
+  { id: 'afternoon', label: 'Afternoon Shift', enabled: true, startTime: '14:00', endTime: '22:00' },
+  { id: 'night', label: 'Night Shift', enabled: false, startTime: '22:00', endTime: '06:00' },
+];
+
+export function calculateShiftHours(start, end) {
+  if (!start || !end) return 8;
+  const [sh, sm] = start.split(':').map(Number);
+  const [eh, em] = end.split(':').map(Number);
+  let durationMinutes = (eh * 60 + em) - (sh * 60 + sm);
+  if (durationMinutes < 0) durationMinutes += 24 * 60; // overnight shift crossing midnight
+  return Number((durationMinutes / 60).toFixed(1)) || 8;
+}
+
 /**
- * Standard shift time blocks.
+ * Standard shift time blocks fallback.
  */
 const SHIFT_BLOCKS = [
-  { id: 'morning', label: 'Morning', start: '06:00', end: '14:00', hours: 8 },
-  { id: 'afternoon', label: 'Afternoon', start: '12:00', end: '20:00', hours: 8 },
-  { id: 'evening', label: 'Evening', start: '16:00', end: '00:00', hours: 8 },
-  { id: 'full', label: 'Full Day', start: '08:00', end: '17:00', hours: 9 },
+  { id: 'morning', label: 'Morning', start: '08:00', end: '16:00', hours: 8 },
+  { id: 'afternoon', label: 'Afternoon', start: '14:00', end: '22:00', hours: 8 },
+  { id: 'night', label: 'Night', start: '22:00', end: '06:00', hours: 8 },
 ];
 
 /**
- * Generates a roster for the given date range.
+ * Generates a roster for the given date range with customizable shift times and role targets.
  * @param {string} startDate ISO date string (YYYY-MM-DD)
  * @param {string} endDate   ISO date string (YYYY-MM-DD)
- * @param {Array}  staffList Array of employee objects (or uses seed data)
+ * @param {Array}  [staffList] Array of employee objects (or uses seed data)
+ * @param {Array}  [targetRoles] Array of role names to include
+ * @param {Array}  [customShiftConfigs] Configurable shift blocks [{id, label, enabled, startTime, endTime}]
  * @returns {Array} Array of shift objects
  */
-export function generateRoster(startDate, endDate, staffList = null) {
+export function generateRoster(startDate, endDate, staffList = null, targetRoles = null, customShiftConfigs = null) {
   const employees = (staffList || SEED_EMPLOYEES).filter(e => e.status === 'active');
   const schedule = [];
+
+  // Filter custom shift blocks (only enabled ones)
+  const activeBlocks = (customShiftConfigs && customShiftConfigs.filter(b => b.enabled).length > 0)
+    ? customShiftConfigs.filter(b => b.enabled).map(b => ({
+        id: b.id,
+        label: b.label || b.id.toUpperCase(),
+        start: b.startTime || b.start || '08:00',
+        end: b.endTime || b.end || '16:00',
+        hours: calculateShiftHours(b.startTime || b.start, b.endTime || b.end)
+      }))
+    : SHIFT_BLOCKS;
 
   const start = new Date(startDate + 'T00:00:00');
   const end = new Date(endDate + 'T23:59:59');
@@ -200,6 +227,7 @@ export function generateRoster(startDate, endDate, staffList = null) {
 
     for (const [roleName, count] of Object.entries(required)) {
       if (count === 0) continue;
+      if (targetRoles && Array.isArray(targetRoles) && !targetRoles.includes(roleName)) continue;
 
       const eligible = employees.filter(e =>
         e.role === roleName &&
@@ -213,8 +241,8 @@ export function generateRoster(startDate, endDate, staffList = null) {
 
       for (let i = 0; i < assigned.length; i++) {
         const emp = assigned[i];
-        // Rotate through shift blocks based on index
-        const block = SHIFT_BLOCKS[i % SHIFT_BLOCKS.length];
+        // Rotate through active shift blocks based on index
+        const block = activeBlocks[i % activeBlocks.length];
 
         schedule.push({
           id: generateId('shift'),
@@ -480,6 +508,83 @@ class StaffStore {
   removeShift(shiftId) {
     this.state.schedule = this.state.schedule.filter(s => s.id !== shiftId);
     this._notify();
+  }
+
+  /**
+   * Update shift properties (e.g. times, staff, role, shiftBlock).
+   */
+  updateShift(shiftId, updates) {
+    const shift = this.state.schedule.find(s => s.id === shiftId);
+    if (!shift) return null;
+    
+    if (updates.startTime && updates.endTime) {
+      updates.hours = calculateShiftHours(updates.startTime, updates.endTime);
+    }
+    if (updates.employeeId) {
+      const emp = this.getEmployeeById(updates.employeeId);
+      if (emp) {
+        updates.employeeName = emp.name;
+        updates.role = emp.role;
+      }
+    }
+
+    Object.assign(shift, updates);
+    this._notify();
+    return shift;
+  }
+
+  /**
+   * Cycle a shift between standard shift blocks (Morning -> Afternoon -> Night).
+   */
+  cycleShift(shiftId, availableBlocks = DEFAULT_SHIFT_CONFIGS) {
+    const shift = this.state.schedule.find(s => s.id === shiftId);
+    if (!shift) return null;
+
+    const blocks = availableBlocks.filter(b => b.enabled !== false);
+    const currentIndex = blocks.findIndex(b => b.id === shift.shiftBlock);
+    const nextBlock = blocks[(currentIndex + 1) % blocks.length];
+
+    if (nextBlock) {
+      return this.updateShift(shiftId, {
+        shiftBlock: nextBlock.id,
+        shiftLabel: nextBlock.label,
+        startTime: nextBlock.startTime || nextBlock.start || '08:00',
+        endTime: nextBlock.endTime || nextBlock.end || '16:00',
+      });
+    }
+    return shift;
+  }
+
+  /* ── Roster Publishing Workflow ────────────────────────────────────────── */
+
+  publishRoster({ managerId, managerName } = {}) {
+    this.state.rosterPublishStatus = {
+      status: 'PUBLISHED',
+      publishedAt: new Date().toISOString(),
+      publishedBy: managerName || 'Manager',
+      publishedById: managerId || 'emp_004',
+    };
+    this._notify();
+    return this.state.rosterPublishStatus;
+  }
+
+  unpublishRoster() {
+    this.state.rosterPublishStatus = {
+      status: 'DRAFT',
+      publishedAt: null,
+      publishedBy: null,
+      publishedById: null,
+    };
+    this._notify();
+  }
+
+  getRosterPublishStatus() {
+    return this.state.rosterPublishStatus || {
+      status: 'DRAFT',
+      publishedAt: null,
+      publishedBy: null,
+      publishedById: null,
+    };
   }
 
   /**
