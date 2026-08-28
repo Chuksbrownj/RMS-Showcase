@@ -64,7 +64,8 @@ function renderShell() {
       <div style="display:flex; gap:12px; align-items:center;">
         <div id="staff-stats-bar" style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
           <span class="staff-stat-pill staff-stat-pill--active">
-            ● ${stats.active} ACTIVE
+            <span style="display:inline-block; width:6px; height:6px; border-radius:50%; background:#4ACF8E;"></span>
+            ${stats.active} ACTIVE
           </span>
           <span class="staff-stat-pill staff-stat-pill--scheduled">
             ● ${stats.scheduledToday} SCHEDULED TODAY
@@ -381,7 +382,7 @@ function renderRoster(container) {
 
         <!-- Publish Action Button -->
         ${schedule.length > 0 && !isPublished ? `
-          <button id="btn-publish-roster" class="btn btn-sm" style="background:#4BDCA1; color:#0c2217; font-weight:700; border-radius:var(--radius-md); display:flex; align-items:center; gap:6px; box-shadow:0 2px 10px rgba(75,220,161,0.25);">
+          <button id="btn-publish-roster" class="btn btn-sm" style="background:#4ACF8E; color:#052E16; font-weight:700; border-radius:var(--radius-md); display:flex; align-items:center; gap:6px; box-shadow:0 2px 10px rgba(74,207,142,0.3);">
             <span class="material-symbols-outlined" style="font-size:16px;">send</span>
             <span>Publish & Notify Staff</span>
           </button>
@@ -641,7 +642,7 @@ function renderPermissions(container) {
   const ROLE_COLORS = {
     SUPERADMIN: '#B7C4FF',
     MANAGER: '#FFB703',
-    WAITER: '#4BDCA1',
+    WAITER: '#4ACF8E',
     CHEF_BARTENDER: '#FF6B35',
   };
 

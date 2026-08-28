@@ -199,13 +199,13 @@
 }
 .chip--pending    { background: rgba(53,53,52,0.5);  color: var(--color-on-surface-variant); }
 .chip--preparing  { background: rgba(255,184,0,0.15); color: var(--color-primary-container); border: 1px solid rgba(255,184,0,0.3); }
-.chip--ready      { background: rgba(75,220,161,0.15);color: var(--color-tertiary-container); border: 1px solid rgba(75,220,161,0.3); }
+.chip--ready      { background: rgba(74,207,142,0.18);color: #4ACF8E; border: 1px solid rgba(74,207,142,0.4); }
 .chip--fulfilled  { background: rgba(53,53,52,0.3);  color: var(--color-surface-bright); }
 .chip--cancelled  { background: rgba(147,0,10,0.2);  color: var(--color-error); border: 1px solid rgba(255,180,171,0.3); }
-.chip--dine-in    { background: rgba(75,220,161,0.15);color: var(--color-tertiary-container); border: 1px solid rgba(75,220,161,0.3); }
+.chip--dine-in    { background: rgba(74,207,142,0.18);color: #4ACF8E; border: 1px solid rgba(74,207,142,0.4); }
 .chip--bar        { background: rgba(255,184,0,0.15); color: var(--color-entity-bar); }
 .chip--grill      { background: rgba(255,107,53,0.15);color: var(--color-entity-grill); }
-.chip--restaurant { background: rgba(75,220,161,0.15);color: var(--color-tertiary-container); border: 1px solid rgba(75,220,161,0.3); }
+.chip--restaurant { background: rgba(74,207,142,0.18);color: #4ACF8E; border: 1px solid rgba(74,207,142,0.4); }
 
 /* --- Light Mode High-Contrast Status Chips (WCAG AAA compliant) --- */
 [data-theme="light"] .chip--ready,
@@ -214,9 +214,9 @@
 .light .chip--dine-in,
 [data-theme="light"] .chip--restaurant,
 .light .chip--restaurant {
-  background: #D1FAE5;
-  color: #064E3B;
-  border: 1px solid #6EE7B7;
+  background: rgba(74, 207, 142, 0.18);
+  color: #052E16;
+  border: 1px solid #4ACF8E;
 }
 
 [data-theme="light"] .chip--preparing,
@@ -267,15 +267,15 @@
 }
 
 .staff-stat-pill--active {
-  background: rgba(75, 220, 161, 0.15);
-  color: #4BDCA1;
-  border: 1px solid rgba(75, 220, 161, 0.35);
+  background: rgba(74, 207, 142, 0.18);
+  color: #4ACF8E;
+  border: 1px solid rgba(74, 207, 142, 0.4);
 }
 [data-theme="light"] .staff-stat-pill--active,
 .light .staff-stat-pill--active {
-  background: #D1FAE5;
-  color: #064E3B;
-  border: 1px solid #6EE7B7;
+  background: rgba(74, 207, 142, 0.18);
+  color: #052E16;
+  border: 1px solid #4ACF8E;
 }
 
 .staff-stat-pill--scheduled {
@@ -313,15 +313,15 @@
 }
 
 .roster-publish-badge--published {
-  background: rgba(75, 220, 161, 0.12);
-  color: #4BDCA1;
-  border: 1px solid rgba(75, 220, 161, 0.3);
+  background: rgba(74, 207, 142, 0.18);
+  color: #4ACF8E;
+  border: 1px solid rgba(74, 207, 142, 0.4);
 }
 [data-theme="light"] .roster-publish-badge--published,
 .light .roster-publish-badge--published {
-  background: #D1FAE5;
-  color: #064E3B;
-  border: 1px solid #6EE7B7;
+  background: rgba(74, 207, 142, 0.18);
+  color: #052E16;
+  border: 1px solid #4ACF8E;
 }
 
 .roster-publish-badge--draft {
@@ -1009,12 +1009,12 @@
   transition: transform 0.2s ease, background 0.2s ease;
 }
 .perm-toggle__input:checked + .perm-toggle__track {
-  background: var(--color-tertiary-container);
-  border-color: var(--color-tertiary-container);
+  background: #4ACF8E;
+  border-color: #4ACF8E;
 }
 .perm-toggle__input:checked + .perm-toggle__track .perm-toggle__thumb {
   transform: translateX(18px);
-  background: #fff;
+  background: #FFFFFF;
 }
 .perm-toggle__input:focus-visible + .perm-toggle__track {
   outline: 2px solid var(--color-primary);

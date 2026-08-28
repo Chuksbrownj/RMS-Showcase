@@ -15,7 +15,7 @@ const STORAGE_KEY = 'rms_staff_data';
 /* ── Seed Data ──────────────────────────────────────────────────────────── */
 
 const SEED_ROLES = [
-  { id: 'role_waiter',        name: 'WAITER',          label: 'Waitstaff',   color: '#4BDCA1', hourlyWage: 14.50 },
+  { id: 'role_waiter',        name: 'WAITER',          label: 'Waitstaff',   color: '#4ACF8E', hourlyWage: 14.50 },
   { id: 'role_chef_bartender', name: 'CHEF_BARTENDER', label: 'Chef/Bartender', color: '#FF6B35', hourlyWage: 18.00 },
   { id: 'role_manager',       name: 'MANAGER',         label: 'Manager',     color: '#FFB703', hourlyWage: 22.00 },
   { id: 'role_superadmin',    name: 'SUPERADMIN',      label: 'Superadmin',  color: '#B7C4FF', hourlyWage: 25.00 },
