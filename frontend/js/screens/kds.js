@@ -9,6 +9,7 @@ import { updateSubTicketStatus } from '../api.js';
 import { ws }                  from '../ws.js';
 import { staffStore }          from '../staffStore.js';
 import { getRole }             from '../auth.js';
+import { formatCurrency }      from '../formatCurrency.js';
 
 let unsubscribe = null;
 let timerInterval = null;
@@ -236,7 +237,7 @@ function renderTicketCard(ticket) {
         <!-- Total & Action Row -->
         <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:8px;">
           <div class="text-price text-on-surface" style="font-size:14px;">
-            Total: <span style="font-weight:800; color:var(--color-primary);">$${total.toFixed(2)}</span>
+            Total: <span style="font-weight:800; color:var(--color-primary);">${formatCurrency(total)}</span>
           </div>
           <div style="display:flex; align-items:center; gap:4px; color:var(--color-on-surface-variant); font-size:11px;">
             <span class="material-symbols-outlined" style="font-size:14px;">open_in_full</span> View details
@@ -307,7 +308,7 @@ function renderTicketModal(ticket) {
             </div>
           </div>
           <div class="text-price text-primary" style="font-size:14px; white-space:nowrap; font-weight:700;">
-            $${((item.price || 0) * (item.qty || 1)).toFixed(2)}
+            ${formatCurrency((item.price || 0) * (item.qty || 1))}
           </div>
         </div>
       `).join('')}
@@ -317,7 +318,7 @@ function renderTicketModal(ticket) {
     <div style="border-top:1px dashed var(--color-surface-container-high); padding-top:14px; margin-bottom:16px;">
       <div style="display:flex; justify-content:space-between;" class="text-headline-sm">
         <span>Order Total</span>
-        <span class="text-primary font-bold">$${total.toFixed(2)}</span>
+        <span class="text-primary font-bold">${formatCurrency(total)}</span>
       </div>
     </div>
 

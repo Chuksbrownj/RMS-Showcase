@@ -17,6 +17,7 @@ import { dashboardStore } from '../dashboardStore.js';
 import { transactionStore } from '../transactionStore.js';
 import { staffStore } from '../staffStore.js';
 import { showToast } from '../main.js';
+import { formatCurrency } from '../formatCurrency.js';
 
 let unsubscribeDash = null;
 let unsubscribeInv = null;
@@ -65,10 +66,6 @@ function getFilterLabel() {
   const labels = { today: 'Today', yesterday: 'Yesterday', week: 'This Week', month: 'This Month', all: 'All Time' };
   if (dashDateFilter === 'custom') return dashCustomStart && dashCustomEnd ? `${dashCustomStart} — ${dashCustomEnd}` : 'Custom';
   return labels[dashDateFilter] || 'All';
-}
-
-function formatCurrency(n) {
-  return Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
 function getInitials(name) {
@@ -233,7 +230,7 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
           <span class="stat-card__label">Revenue</span>
           <span class="material-symbols-outlined" style="background:rgba(255,184,0,0.1);padding:6px;border-radius:6px;font-size:20px;color:var(--color-primary-container);">account_balance_wallet</span>
         </div>
-        <div class="stat-card__value">$${formatCurrency(filterStats.revenue)}</div>
+        <div class="stat-card__value">${formatCurrency(filterStats.revenue)}</div>
       </div>
       <div class="stat-card">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px;">
@@ -247,7 +244,7 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
           <span class="stat-card__label">Avg Order</span>
           <span class="material-symbols-outlined" style="background:var(--color-surface-bright);padding:6px;border-radius:6px;font-size:20px;color:var(--color-on-surface-variant);">point_of_sale</span>
         </div>
-        <div class="stat-card__value">$${formatCurrency(aov)}</div>
+        <div class="stat-card__value">${formatCurrency(aov)}</div>
       </div>
       <div class="stat-card">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px;">
@@ -349,7 +346,7 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
                     <div class="text-label-md text-on-surface-variant">${item.qty} sold</div>
                   </div>
                 </div>
-                <div style="font-family:var(--font-mono); font-size:14px; font-weight:600; color:var(--color-primary-container);">$${formatCurrency(item.revenue)}</div>
+                <div style="font-family:var(--font-mono); font-size:14px; font-weight:600; color:var(--color-primary-container);">${formatCurrency(item.revenue)}</div>
               </div>
             `).join('')}
           </div>
@@ -387,7 +384,7 @@ function renderDoughnutChart(categorySales) {
     <div style="display:flex; align-items:center; gap:24px;">
       <div style="width:140px; height:140px; border-radius:50%; background:conic-gradient(${gradientParts.join(', ')}); position:relative; flex-shrink:0;">
         <div style="position:absolute; inset:30px; border-radius:50%; background:#1E1E1E; display:flex; align-items:center; justify-content:center; flex-direction:column;">
-          <span style="font-family:var(--font-mono); font-size:16px; font-weight:700; color:var(--color-on-surface);">$${formatCurrency(total)}</span>
+          <span style="font-family:var(--font-mono); font-size:16px; font-weight:700; color:var(--color-on-surface);">${formatCurrency(total)}</span>
           <span class="text-label-md text-on-surface-variant" style="font-size:10px;">Total</span>
         </div>
       </div>
@@ -403,7 +400,7 @@ function renderDoughnutChart(categorySales) {
             </div>
             <div style="display:flex; align-items:center; gap:8px;">
               <span class="text-label-md text-on-surface-variant">${data.qty} items</span>
-              <span style="font-family:var(--font-mono); font-size:12px; font-weight:600; color:var(--color-on-surface); min-width:50px; text-align:right;">$${formatCurrency(data.revenue)}</span>
+              <span style="font-family:var(--font-mono); font-size:12px; font-weight:600; color:var(--color-on-surface); min-width:50px; text-align:right;">${formatCurrency(data.revenue)}</span>
               <span class="text-label-md text-on-surface-variant" style="min-width:36px; text-align:right;">${pct}%</span>
             </div>
           </div>`;
@@ -616,12 +613,12 @@ function renderReportsTab(container, dashData, filterStats, invMetrics, filtered
         </div>
         <div style="background:var(--color-surface-container-low); border-radius:12px; padding:14px; border:1px solid var(--color-surface-container-high);">
           <div class="text-label-md text-on-surface-variant" style="margin-bottom:4px;">Est. Labor Cost</div>
-          <div style="font-family:var(--font-mono); font-size:20px; font-weight:700; color:var(--color-primary-container);">$${formatCurrency(laborCost)}</div>
+          <div style="font-family:var(--font-mono); font-size:20px; font-weight:700; color:var(--color-primary-container);">${formatCurrency(laborCost)}</div>
           <div class="text-label-md text-on-surface-variant">today</div>
         </div>
         <div style="background:var(--color-surface-container-low); border-radius:12px; padding:14px; border:1px solid var(--color-surface-container-high);">
           <div class="text-label-md text-on-surface-variant" style="margin-bottom:4px;">Revenue / Staff</div>
-          <div style="font-family:var(--font-mono); font-size:20px; font-weight:700; color:var(--color-on-surface);">$${todayShifts.length > 0 ? formatCurrency(filterStats.revenue / todayShifts.length) : '0.00'}</div>
+          <div style="font-family:var(--font-mono); font-size:20px; font-weight:700; color:var(--color-on-surface);">${todayShifts.length > 0 ? formatCurrency(filterStats.revenue / todayShifts.length) : formatCurrency(0)}</div>
           <div class="text-label-md text-on-surface-variant">per head</div>
         </div>
       </div>
@@ -645,9 +642,9 @@ function renderReportsTab(container, dashData, filterStats, invMetrics, filtered
                 return `
                 <tr style="border-bottom:1px solid var(--color-surface-container-high);">
                   <td style="padding:8px 12px; font-weight:500;">${h.hour}:00</td>
-                  <td style="padding:8px 12px; text-align:center; font-family:var(--font-mono);">$${formatCurrency(h.revenue)}</td>
+                  <td style="padding:8px 12px; text-align:center; font-family:var(--font-mono);">${formatCurrency(h.revenue)}</td>
                   <td style="padding:8px 12px; text-align:center;">${h.staff}</td>
-                  <td style="padding:8px 12px; text-align:center; font-family:var(--font-mono);">$${formatCurrency(perHead)}</td>
+                  <td style="padding:8px 12px; text-align:center; font-family:var(--font-mono);">${formatCurrency(perHead)}</td>
                   <td style="padding:8px 12px; text-align:center;"><span class="chip" style="background:${sColor}22; color:${sColor}; font-size:9px;">${status}</span></td>
                 </tr>`;
               }).join('')}
@@ -691,7 +688,7 @@ function renderReportsTab(container, dashData, filterStats, invMetrics, filtered
                 <tr style="border-bottom:1px solid var(--color-surface-container-high);">
                   <td style="padding:10px 12px; font-weight:500; color:var(--color-on-surface);">${item.name}</td>
                   <td style="padding:10px 12px; text-align:center; font-family:var(--font-mono);">${item.qty}</td>
-                  <td style="padding:10px 12px; text-align:center; font-family:var(--font-mono);">$${formatCurrency(item.revenue)}</td>
+                  <td style="padding:10px 12px; text-align:center; font-family:var(--font-mono);">${formatCurrency(item.revenue)}</td>
                   <td style="padding:10px 12px; text-align:center; font-family:var(--font-mono); color:${item.margin >= 40 ? '#4BDCA1' : '#FF6B35'};">${item.margin.toFixed(1)}%</td>
                   <td style="padding:10px 12px; text-align:center;"><span style="display:inline-flex; align-items:center; gap:4px; padding:3px 8px; border-radius:99px; font-size:10px; font-weight:600; background:${q.color}18; color:${q.color}; border:1px solid ${q.color}33;"><span style="font-size:11px;">${q.icon}</span> ${q.label}</span></td>
                 </tr>`;

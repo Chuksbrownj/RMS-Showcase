@@ -23,11 +23,26 @@ class DashboardStore {
   }
 
   _load() {
+    if (typeof localStorage === 'undefined') {
+      return JSON.parse(JSON.stringify(SEED_ANALYTICS));
+    }
     try {
       const data = localStorage.getItem(STORAGE_KEY);
-      if (data) return JSON.parse(data);
+      if (data) {
+        const parsed = JSON.parse(data);
+        if (parsed && typeof parsed === 'object' && Array.isArray(parsed.topSellers)) {
+          return {
+            totalRevenue: Number(parsed.totalRevenue) || SEED_ANALYTICS.totalRevenue,
+            totalOrders: Number(parsed.totalOrders) || SEED_ANALYTICS.totalOrders,
+            activeTables: Number(parsed.activeTables) || SEED_ANALYTICS.activeTables,
+            maxTables: Number(parsed.maxTables) || SEED_ANALYTICS.maxTables,
+            topSellers: parsed.topSellers,
+          };
+        }
+      }
     } catch (e) {
-      console.warn('Error loading dashboard store', e);
+      console.warn('[DashboardStore] Corrupted dashboard state detected, resetting to seed defaults:', e);
+      try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
     }
     this._save(SEED_ANALYTICS);
     return JSON.parse(JSON.stringify(SEED_ANALYTICS));
@@ -35,9 +50,11 @@ class DashboardStore {
 
   _save(state) {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      }
     } catch (e) {
-      console.error('Error saving dashboard store', e);
+      console.error('[DashboardStore] Error saving dashboard store', e);
     }
   }
 

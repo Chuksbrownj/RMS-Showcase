@@ -24,5 +24,7 @@ Thumbs.db
 # Rust build artifacts
 epos_core/target/
 
-# Local-only directories
-prompts/
+# Local scratch
+scratch/
+
+

@@ -14,6 +14,41 @@
   <!-- Preload fonts -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+
+  <!-- Root Boot Error Boundary -->
+  <script>
+    window.clearAppCacheAndReload = function() {
+      try { localStorage.clear(); } catch(e) {}
+      try { sessionStorage.clear(); } catch(e) {}
+      window.location.hash = '#/login';
+      window.location.reload();
+    };
+
+    window.__showBootCrash = function(err) {
+      if (document.getElementById('rms-crash-overlay')) return;
+      var msg = (err && err.message) || String(err || 'Unknown startup error');
+      var div = document.createElement('div');
+      div.id = 'rms-crash-overlay';
+      div.style.cssText = 'position:fixed;inset:0;z-index:999999;background:#121212;display:flex;align-items:center;justify-content:center;padding:24px;font-family:sans-serif;color:#fff;';
+      div.innerHTML = '<div style="background:#1E1E1E;border:1px solid rgba(255,107,53,0.4);border-radius:20px;padding:36px 32px;max-width:520px;width:100%;text-align:center;box-shadow:0 20px 60px rgba(0,0,0,0.8);">' +
+        '<div style="width:64px;height:64px;border-radius:50%;background:rgba(255,107,53,0.15);display:flex;align-items:center;justify-content:center;margin:0 auto 16px;font-size:32px;color:#FF6B35;">⚠️</div>' +
+        '<h2 style="font-size:20px;margin-bottom:8px;">Application Startup Error</h2>' +
+        '<p style="font-size:13px;color:#a1a1aa;line-height:1.6;margin-bottom:16px;">The application encountered an error while hydrating state. Clear the local cache to restore standard operation.</p>' +
+        '<div style="background:#141414;border:1px solid rgba(255,255,255,0.08);border-radius:10px;padding:12px;font-family:monospace;font-size:11px;color:#ffb4ab;margin-bottom:20px;text-align:left;word-break:break-all;">' + msg + '</div>' +
+        '<button onclick="window.clearAppCacheAndReload()" style="background:#FFB703;color:#412d00;border:none;border-radius:12px;padding:14px 24px;font-size:14px;font-weight:700;cursor:pointer;width:100%;">Clear App Cache &amp; Reload</button>' +
+        '</div>';
+      document.body ? document.body.appendChild(div) : document.documentElement.appendChild(div);
+    };
+
+    window.addEventListener('error', function(e) {
+      if (e.target && e.target.tagName && e.target.tagName !== 'SCRIPT') return;
+      window.__showBootCrash(e.error || e.message);
+    });
+    window.addEventListener('unhandledrejection', function(e) {
+      if (e.reason && String(e.reason).includes('Failed to fetch')) return;
+      window.__showBootCrash(e.reason);
+    });
+  </script>
 </head>
 <body>
 

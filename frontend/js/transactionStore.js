@@ -12,20 +12,31 @@ class TransactionStore {
   }
 
   _load() {
+    if (typeof localStorage === 'undefined') {
+      return { transactions: [] };
+    }
     try {
       const data = localStorage.getItem(STORAGE_KEY);
-      if (data) return JSON.parse(data);
+      if (data) {
+        const parsed = JSON.parse(data);
+        if (parsed && Array.isArray(parsed.transactions)) {
+          return { transactions: parsed.transactions };
+        }
+      }
     } catch (e) {
-      console.warn('Error loading transaction store', e);
+      console.warn('[TransactionStore] Corrupted transactions state detected, resetting:', e);
+      try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
     }
     return { transactions: [] };
   }
 
   _save(state) {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      }
     } catch (e) {
-      console.error('Error saving transaction store', e);
+      console.error('[TransactionStore] Error saving transaction store', e);
     }
   }
 

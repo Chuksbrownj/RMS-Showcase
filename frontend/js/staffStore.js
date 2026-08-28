@@ -282,27 +282,43 @@ class StaffStore {
   }
 
   _load() {
-    try {
-      const data = localStorage.getItem(STORAGE_KEY);
-      if (data) return JSON.parse(data);
-    } catch (e) {
-      console.warn('Error loading staff store', e);
-    }
     const initial = {
       employees: JSON.parse(JSON.stringify(SEED_EMPLOYEES)),
       roles: JSON.parse(JSON.stringify(SEED_ROLES)),
       schedule: [],
       rolePermissions: JSON.parse(JSON.stringify(SEED_PERMISSIONS)),
     };
+    if (typeof localStorage === 'undefined') {
+      return initial;
+    }
+    try {
+      const data = localStorage.getItem(STORAGE_KEY);
+      if (data) {
+        const parsed = JSON.parse(data);
+        if (parsed && Array.isArray(parsed.employees) && Array.isArray(parsed.roles)) {
+          return {
+            employees: parsed.employees,
+            roles: parsed.roles,
+            schedule: Array.isArray(parsed.schedule) ? parsed.schedule : [],
+            rolePermissions: (parsed.rolePermissions && typeof parsed.rolePermissions === 'object') ? parsed.rolePermissions : initial.rolePermissions,
+          };
+        }
+      }
+    } catch (e) {
+      console.warn('[StaffStore] Corrupted staff state detected, resetting to seed defaults:', e);
+      try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
+    }
     this._save(initial);
     return initial;
   }
 
   _save(state) {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      }
     } catch (e) {
-      console.error('Error saving staff store', e);
+      console.error('[StaffStore] Error saving staff store', e);
     }
   }
 

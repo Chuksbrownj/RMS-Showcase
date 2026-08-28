@@ -210,9 +210,12 @@ class ESCPOSClient {
     try {
       // Import settings inline to avoid circular deps
       let settingsStore;
+      let formatCurrency;
       try {
         const mod = await import('./settingsStore.js');
         settingsStore = mod.settingsStore;
+        const fmtMod = await import('./formatCurrency.js');
+        formatCurrency = fmtMod.formatCurrency;
       } catch {
         // Fallback defaults if settings store unavailable
         settingsStore = {
@@ -224,6 +227,7 @@ class ESCPOSClient {
           getReceiptHeader: () => '',
           getReceiptFooter: () => 'Thank you!',
         };
+        formatCurrency = (n) => `$${Number(n || 0).toFixed(2)}`;
       }
 
       const general = settingsStore.getGeneral();
@@ -238,7 +242,7 @@ class ESCPOSClient {
       const now = new Date();
       const dateStr = now.toLocaleDateString();
       const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-      const fmt = (n) => `${currency}${n.toFixed(2)}`;
+      const fmt = (n) => formatCurrency(n);
       const divider = '─'.repeat(32);
       const doubleDivider = '═'.repeat(32);
 

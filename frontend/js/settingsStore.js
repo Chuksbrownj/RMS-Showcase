@@ -65,6 +65,8 @@ const DEFAULT_SETTINGS = {
   },
 };
 
+export { CURRENCY_OPTIONS } from './constants.js';
+
 /* ── Printer Options ────────────────────────────────────────────────────── */
 
 export const PRINTER_OPTIONS = [
@@ -84,29 +86,36 @@ class SettingsStore {
   }
 
   _load() {
+    if (typeof localStorage === 'undefined') {
+      return JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
+    }
     try {
       const data = localStorage.getItem(STORAGE_KEY);
       if (data) {
         const parsed = JSON.parse(data);
-        // Merge with defaults to handle new fields added in updates
-        return {
-          general: { ...DEFAULT_SETTINGS.general, ...(parsed.general || {}) },
-          taxes: { ...DEFAULT_SETTINGS.taxes, ...(parsed.taxes || {}) },
-          receipts: { ...DEFAULT_SETTINGS.receipts, ...(parsed.receipts || {}) },
-          hardware: { ...DEFAULT_SETTINGS.hardware, ...(parsed.hardware || {}) },
-          cfd: { ...DEFAULT_SETTINGS.cfd, ...(parsed.cfd || {}),
-            carouselImages: (parsed.cfd && parsed.cfd.carouselImages) || DEFAULT_SETTINGS.cfd.carouselImages,
-          },
-        };
+        if (parsed && typeof parsed === 'object') {
+          // Merge with defaults to handle new fields added in updates
+          return {
+            general: { ...DEFAULT_SETTINGS.general, ...(parsed.general || {}) },
+            taxes: { ...DEFAULT_SETTINGS.taxes, ...(parsed.taxes || {}) },
+            receipts: { ...DEFAULT_SETTINGS.receipts, ...(parsed.receipts || {}) },
+            hardware: { ...DEFAULT_SETTINGS.hardware, ...(parsed.hardware || {}) },
+            cfd: { ...DEFAULT_SETTINGS.cfd, ...(parsed.cfd || {}),
+              carouselImages: Array.isArray(parsed.cfd?.carouselImages) ? parsed.cfd.carouselImages : DEFAULT_SETTINGS.cfd.carouselImages,
+            },
+          };
+        }
       }
     } catch (e) {
-      console.warn('Error loading settings store', e);
+      console.warn('[SettingsStore] Corrupted settings state detected, resetting:', e);
+      try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
     }
     this._save(DEFAULT_SETTINGS);
     return JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
   }
 
   _save(state) {
+    if (typeof localStorage === 'undefined') return;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     } catch (e) {
