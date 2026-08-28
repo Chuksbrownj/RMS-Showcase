@@ -226,8 +226,8 @@ function renderPos() {
           </button>
 
           <!-- Held Orders Pill Trigger -->
-          <button id="btn-open-held-orders" class="btn btn-secondary btn-sm" style="border-radius:99px; height:36px; padding:0 14px; background:rgba(255,184,0,0.12); color:#FFB703; border:1px solid rgba(255,184,0,0.4); font-weight:600; display:flex; align-items:center; gap:6px;">
-            <span class="material-symbols-outlined" style="font-size:18px;">pause_circle</span>
+          <button id="btn-open-held-orders" class="btn btn-secondary btn-sm" style="border-radius:99px; height:36px; padding:0 14px; background:rgba(26,26,26,0.85); color:#FBAC03; border:1.5px solid #FBAC03; font-weight:700; display:flex; align-items:center; gap:6px; cursor:pointer;">
+            <span class="material-symbols-outlined" style="font-size:18px; color:#FBAC03;">pause_circle</span>
             <span id="pos-held-count-label">Held Orders (${heldCount})</span>
           </button>
           
@@ -283,7 +283,7 @@ function renderPos() {
               <h2 style="font-size:18px; font-weight:900; color:#FFFFFF; letter-spacing:-0.02em; margin:0;">
                 Order <span id="pos-order-number-display">#${posStore.getCurrentOrderNumber()}</span>
               </h2>
-              <span id="pos-order-type-badge" class="chip chip--dine-in" style="font-size:10px; font-weight:800; border:none;">● Dine-in</span>
+              <span id="pos-order-type-badge" class="chip chip--dine-in" style="font-size:10px; font-weight:900;">DINE-IN</span>
             </div>
             <!-- Options Button -->
             <div style="position:relative;">
@@ -325,8 +325,8 @@ function renderPos() {
 
           <!-- Row 3: Action bar -->
           <div style="display:grid; grid-template-columns:1fr auto auto; gap:8px;">
-            <button id="btn-hold-active-order" class="btn btn--hold-order" style="height:38px; font-weight:700; font-size:12px; border-radius:10px; display:flex; align-items:center; justify-content:center; gap:6px; cursor:pointer;">
-              <span class="material-symbols-outlined" style="font-size:16px;">pause</span> Hold Order
+            <button id="btn-hold-active-order" class="btn btn--hold-order" style="height:38px; font-weight:700; font-size:12px; border-radius:99px; display:flex; align-items:center; justify-content:center; gap:6px; cursor:pointer;">
+              <span class="material-symbols-outlined" style="font-size:16px; color:#FBAC03;">pause_circle</span> Hold Order
             </button>
             <button id="btn-cart-calculator" class="btn" style="height:38px; width:38px; padding:0; font-weight:700; background:var(--color-surface-container-high); border:none; border-radius:10px; color:#FFB703; display:flex; align-items:center; justify-content:center; cursor:pointer;" title="Quick Change Calculator">
               <span class="material-symbols-outlined" style="font-size:18px;">calculate</span>
@@ -875,9 +875,9 @@ function renderOrderTypeToggle() {
         <span class="material-symbols-outlined" style="font-size:16px;">directions_walk</span> Walk-in
       </button>
       <button class="pos-order-type-btn" data-type="DINE_IN"
-        style="height:36px; border-radius:10px; border:none; cursor:pointer; font-weight:800; font-size:12px; transition:all 0.15s; display:flex; align-items:center; justify-content:center; gap:6px;
-               background:${!isWalkIn ? '#4ACF8E' : 'transparent'};
-               color:${!isWalkIn ? '#043A2B' : 'var(--color-on-surface-variant)'};
+        style="height:36px; border-radius:10px; border:none; cursor:pointer; font-weight:900; font-size:12px; transition:all 0.15s; display:flex; align-items:center; justify-content:center; gap:6px;
+               background:${!isWalkIn ? '#FBAC03' : 'transparent'};
+               color:${!isWalkIn ? '#020617' : 'var(--color-on-surface-variant)'};
                box-shadow:${!isWalkIn ? '0 2px 6px rgba(0,0,0,0.2)' : 'none'};">
         <span class="material-symbols-outlined" style="font-size:16px;">restaurant</span> Dine-in
       </button>

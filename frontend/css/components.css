@@ -202,8 +202,9 @@
 .chip--ready      { background: rgba(74,207,142,0.18);color: #4ACF8E; border: 1px solid rgba(74,207,142,0.4); }
 .chip--fulfilled  { background: rgba(53,53,52,0.3);  color: var(--color-surface-bright); }
 .chip--cancelled  { background: rgba(147,0,10,0.2);  color: var(--color-error); border: 1px solid rgba(255,180,171,0.3); }
-.chip--dine-in,
-.chip--walk-in    { background: rgba(251,172,3,0.15); color: #FBAC03; border: 1px solid rgba(251,172,3,0.4); }
+.chip--dine-in    { background: #FBAC03 !important; color: #020617 !important; border: none !important; font-weight: 900 !important; letter-spacing: 0.04em !important; box-shadow: 0 1px 3px rgba(0,0,0,0.15) !important; }
+.chip--dine-in::before { background: #020617 !important; }
+.chip--walk-in    { background: rgba(251,172,3,0.15); color: #FBAC03; border: 1px solid rgba(251,172,3,0.4); font-weight: 800; }
 .chip--bar        { background: rgba(255,184,0,0.15); color: var(--color-entity-bar); }
 .chip--grill      { background: rgba(255,107,53,0.15);color: var(--color-entity-grill); }
 .chip--restaurant { background: rgba(74,207,142,0.18);color: #4ACF8E; border: 1px solid rgba(74,207,142,0.4); }
@@ -220,10 +221,21 @@
 
 [data-theme="light"] .chip--dine-in,
 .light .chip--dine-in,
+[data-theme="light"] #pos-order-type-badge.chip--dine-in,
+.light #pos-order-type-badge.chip--dine-in {
+  background: #FBAC03 !important;
+  color: #020617 !important;
+  border: none !important;
+}
+[data-theme="light"] .chip--dine-in::before,
+.light .chip--dine-in::before {
+  background: #020617 !important;
+}
+
 [data-theme="light"] .chip--walk-in,
 .light .chip--walk-in,
-[data-theme="light"] #pos-order-type-badge,
-.light #pos-order-type-badge {
+[data-theme="light"] #pos-order-type-badge.chip--walk-in,
+.light #pos-order-type-badge.chip--walk-in {
   background: rgba(251, 172, 3, 0.15) !important;
   color: #523500 !important;
   border: 1px solid #FBAC03 !important;
@@ -1423,25 +1435,41 @@
   color: #FFB703;
 }
 
-/* --- Hold Order Action Button (#49C27D) --- */
+/* --- Held Orders & Hold Order Standardized Capsule (#FBAC03) --- */
 #btn-hold-active-order,
-.btn--hold-order {
-  background: rgba(73, 194, 125, 0.18);
-  color: #49C27D;
-  border: 1px solid rgba(73, 194, 125, 0.4);
-  transition: all 0.15s ease;
+.btn--hold-order,
+#btn-open-held-orders {
+  background: rgba(26, 26, 26, 0.85) !important;
+  color: #FBAC03 !important;
+  border: 1.5px solid #FBAC03 !important;
+  border-radius: 99px !important;
+  font-weight: 700 !important;
+  transition: all 0.15s ease !important;
 }
 #btn-hold-active-order:hover,
-.btn--hold-order:hover {
-  background: rgba(73, 194, 125, 0.28);
+.btn--hold-order:hover,
+#btn-open-held-orders:hover {
+  background: rgba(251, 172, 3, 0.15) !important;
+  border-color: #FBAC03 !important;
 }
+
 [data-theme="light"] #btn-hold-active-order,
 .light #btn-hold-active-order,
 [data-theme="light"] .btn--hold-order,
-.light .btn--hold-order {
-  background: rgba(73, 194, 125, 0.18) !important;
-  color: #033B1E !important;
-  border: 1px solid #49C27D !important;
+.light .btn--hold-order,
+[data-theme="light"] #btn-open-held-orders,
+.light #btn-open-held-orders {
+  background: #FFFBEB !important;
+  color: #92400E !important;
+  border: 1.5px solid #FBAC03 !important;
+}
+[data-theme="light"] #btn-hold-active-order:hover,
+.light #btn-hold-active-order:hover,
+[data-theme="light"] .btn--hold-order:hover,
+.light .btn--hold-order:hover,
+[data-theme="light"] #btn-open-held-orders:hover,
+.light #btn-open-held-orders:hover {
+  background: #FEF3C7 !important;
 }
 
 
