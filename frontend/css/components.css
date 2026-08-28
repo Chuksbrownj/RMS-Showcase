@@ -648,6 +648,41 @@
   color: #141210 !important;
 }
 
+/* ---- POS Change Calculator Modal & Keys ---- */
+.pos-calc-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.75);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  z-index: 1050;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  animation: fadeIn 0.15s ease-out;
+}
+.pos-calc-card {
+  animation: popIn 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.pos-calc-key {
+  transition: all 0.12s ease;
+  user-select: none;
+}
+.pos-calc-key:hover {
+  filter: brightness(1.2);
+  transform: translateY(-1px);
+}
+.pos-calc-key:active {
+  transform: translateY(1px);
+  filter: brightness(0.9);
+}
+
+@keyframes popIn {
+  0% { transform: scale(0.92); opacity: 0; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
 /* ---- Staff Tab Buttons ---- */
 .staff-tab-btn {
   display: inline-flex;

@@ -21,6 +21,7 @@ import { formatCurrency } from '../formatCurrency.js';
 import { biometricStore } from '../biometricStore.js';
 import { navigate }       from '../router.js';
 import { getInitials }   from '../utils/helpers.js';
+import { openChangeCalculator } from '../components/changeCalculator.js';
 
 let activeCategory = 'All Items';
 let orderType = 'DINE_IN'; // 'WALK_IN' | 'DINE_IN'
@@ -227,6 +228,12 @@ function renderPos() {
             <span id="pos-held-count-label">Held Orders (${heldCount})</span>
           </button>
 
+          <!-- Quick-Access Change Calculator Trigger -->
+          <button id="btn-open-change-calculator" class="btn btn-secondary btn-sm" style="border-radius:99px; height:36px; padding:0 14px; background:var(--color-surface-container); border:1px solid var(--color-surface-container-high); font-weight:600; display:flex; align-items:center; gap:6px; cursor:pointer;" title="Quick Change Calculator">
+            <span class="material-symbols-outlined" style="font-size:18px; color:#FFB703;">calculate</span>
+            <span>Calculator</span>
+          </button>
+
           <!-- Scanner Ready Indicator Badge -->
           <div id="pos-scanner-ready-badge" class="text-label-md flex align-center gap-1" style="font-family:var(--font-mono); font-size:12px; background:var(--color-surface-container); padding:6px 12px; border-radius:99px; border:1px solid var(--color-surface-container-high); transition:all 0.3s;">
             <span id="pos-scanner-dot" style="display:inline-block; width:8px; height:8px; border-radius:50%; background:#4BDCA1; box-shadow:0 0 6px #4BDCA1;"></span>
@@ -300,6 +307,9 @@ function renderPos() {
             <button id="btn-hold-active-order" class="btn btn-secondary btn-sm" style="flex:1; font-weight:600; background:rgba(255,184,0,0.12); border:1px solid rgba(255,184,0,0.3); color:#FFB703;">
               <span class="material-symbols-outlined" style="font-size:16px;">pause</span> Hold Order
             </button>
+            <button id="btn-cart-calculator" class="btn btn-secondary btn-sm" style="font-weight:600; display:flex; align-items:center; gap:4px;" title="Quick Change Calculator">
+              <span class="material-symbols-outlined" style="font-size:16px; color:#FFB703;">calculate</span>
+            </button>
             <button id="btn-clear-cart" class="btn btn-secondary btn-sm" style="font-weight:600;" title="Clear Cart">
               <span class="material-symbols-outlined" style="font-size:16px;">delete_sweep</span> Clear
             </button>
@@ -316,6 +326,10 @@ function renderPos() {
                 <div style="height:1px; background:var(--color-surface-container-high); margin:0 12px;"></div>
                 <button class="pos-options-action" data-action="customer" style="display:flex; align-items:center; gap:10px; width:100%; padding:12px 16px; background:none; border:none; cursor:pointer; color:var(--color-on-surface); font-size:13px; font-weight:500; text-align:left; transition:background 0.15s;" onmouseover="this.style.background='rgba(255,255,255,0.05)'" onmouseout="this.style.background='none'">
                   <span class="material-symbols-outlined" style="font-size:18px; color:var(--color-on-surface-variant);">person_add</span> Add Customer Info
+                </button>
+                <div style="height:1px; background:var(--color-surface-container-high); margin:0 12px;"></div>
+                <button class="pos-options-action" data-action="calculator" style="display:flex; align-items:center; gap:10px; width:100%; padding:12px 16px; background:none; border:none; cursor:pointer; color:var(--color-on-surface); font-size:13px; font-weight:500; text-align:left; transition:background 0.15s;" onmouseover="this.style.background='rgba(255,255,255,0.05)'" onmouseout="this.style.background='none'">
+                  <span class="material-symbols-outlined" style="font-size:18px; color:#FFB703;">calculate</span> Change Calculator
                 </button>
                 ${canOverridePrices ? `
                 <div style="height:1px; background:var(--color-surface-container-high); margin:0 12px;"></div>
@@ -1188,6 +1202,8 @@ function bindEvents(el) {
         const discountInput = el.querySelector('#pos-discount-value');
         if (discountInput) discountInput.value = activeDiscount.value || '';
         if (discountModal) discountModal.style.display = 'flex';
+      } else if (action === 'calculator') {
+        openChangeCalculator();
       }
     });
   });
@@ -1310,13 +1326,21 @@ function bindEvents(el) {
 
   // Held Orders Modal Drawer Handlers
   const heldModal = el.querySelector('#pos-held-modal-overlay');
-  el.querySelector('#btn-open-held-orders').addEventListener('click', () => {
+  el.querySelector('#btn-open-held-orders')?.addEventListener('click', () => {
     renderHeldOrdersModal(el);
     heldModal.style.display = 'flex';
   });
 
-  el.querySelector('#btn-close-held-modal').addEventListener('click', () => {
+  el.querySelector('#btn-close-held-modal')?.addEventListener('click', () => {
     heldModal.style.display = 'none';
+  });
+
+  // Quick-Access Change Calculator Handlers
+  el.querySelector('#btn-open-change-calculator')?.addEventListener('click', () => {
+    openChangeCalculator();
+  });
+  el.querySelector('#btn-cart-calculator')?.addEventListener('click', () => {
+    openChangeCalculator();
   });
 
   // Resume or Delete Held Order
