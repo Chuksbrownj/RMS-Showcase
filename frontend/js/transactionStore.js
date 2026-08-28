@@ -5,6 +5,85 @@
 
 const STORAGE_KEY = 'rms_transactions';
 
+const SEED_TRANSACTIONS = [
+  {
+    id: 'tx_984120',
+    orderId: 'ord_1001',
+    timestamp: Date.now() - 1000 * 60 * 18,
+    items: [
+      { id: '1', name: 'Jollof Rice with Smoked Goat Meat', price: 4500, qty: 2, subtotal: 9000 },
+      { id: '4', name: 'Chapman Cocktail', price: 1800, qty: 2, subtotal: 3600 }
+    ],
+    subtotal: 12600,
+    tax: 630,
+    total: 13230,
+    paymentMethod: 'Card',
+    orderType: 'DINE_IN',
+    table: 'Table 4',
+    receiptPrinted: true,
+    waiter: 'Jenny Wilson',
+    serverStaffId: 'emp_001',
+    serverRole: 'WAITER'
+  },
+  {
+    id: 'tx_984119',
+    orderId: 'ord_1002',
+    timestamp: Date.now() - 1000 * 60 * 52,
+    items: [
+      { id: '2', name: 'Egusi Soup with Pounded Yam', price: 5200, qty: 1, subtotal: 5200 },
+      { id: '5', name: 'Fresh Palm Wine', price: 1500, qty: 1, subtotal: 1500 }
+    ],
+    subtotal: 6700,
+    tax: 335,
+    total: 7035,
+    paymentMethod: 'Cash',
+    orderType: 'DINE_IN',
+    table: 'Table 7',
+    receiptPrinted: false,
+    waiter: 'Jenny Wilson',
+    serverStaffId: 'emp_001',
+    serverRole: 'WAITER'
+  },
+  {
+    id: 'tx_984118',
+    orderId: 'ord_1003',
+    timestamp: Date.now() - 1000 * 60 * 140,
+    items: [
+      { id: '3', name: 'Suya Spiced Grilled Ribeye', price: 8500, qty: 2, subtotal: 17000 },
+      { id: '6', name: 'Midnight Negroni', price: 2500, qty: 2, subtotal: 5000 }
+    ],
+    subtotal: 22000,
+    tax: 1100,
+    total: 23100,
+    paymentMethod: 'Card',
+    orderType: 'DINE_IN',
+    table: 'Table 2',
+    receiptPrinted: true,
+    waiter: 'Jenny Wilson',
+    serverStaffId: 'emp_001',
+    serverRole: 'WAITER'
+  },
+  {
+    id: 'tx_984117',
+    orderId: 'ord_1004',
+    timestamp: Date.now() - 1000 * 60 * 60 * 25,
+    items: [
+      { id: '1', name: 'Jollof Rice with Smoked Goat Meat', price: 4500, qty: 3, subtotal: 13500 },
+      { id: '4', name: 'Chapman Cocktail', price: 1800, qty: 3, subtotal: 5400 }
+    ],
+    subtotal: 18900,
+    tax: 945,
+    total: 19845,
+    paymentMethod: 'Mobile',
+    orderType: 'WALK_IN',
+    table: 'Walk-In',
+    receiptPrinted: true,
+    waiter: 'Jenny Wilson',
+    serverStaffId: 'emp_001',
+    serverRole: 'WAITER'
+  }
+];
+
 class TransactionStore {
   constructor() {
     this.listeners = new Set();
@@ -13,13 +92,13 @@ class TransactionStore {
 
   _load() {
     if (typeof localStorage === 'undefined') {
-      return { transactions: [] };
+      return { transactions: [...SEED_TRANSACTIONS] };
     }
     try {
       const data = localStorage.getItem(STORAGE_KEY);
       if (data) {
         const parsed = JSON.parse(data);
-        if (parsed && Array.isArray(parsed.transactions)) {
+        if (parsed && Array.isArray(parsed.transactions) && parsed.transactions.length > 0) {
           return { transactions: parsed.transactions };
         }
       }
@@ -27,7 +106,9 @@ class TransactionStore {
       console.warn('[TransactionStore] Corrupted transactions state detected, resetting:', e);
       try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
     }
-    return { transactions: [] };
+    const initial = { transactions: [...SEED_TRANSACTIONS] };
+    this._save(initial);
+    return initial;
   }
 
   _save(state) {
