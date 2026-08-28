@@ -1,0 +1,11 @@
+[package]
+name = "rust_biometrics_mock"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+# For parsing the JSON output from termux-fingerprint safely
+# serde = { version = "1.0", features = ["derive"] }
+# serde_json = "1.0"
+# tiny_http = "0.12"
+serialport = "4.3"
