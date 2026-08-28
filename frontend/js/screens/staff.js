@@ -10,6 +10,7 @@ import { getRole, Roles } from '../auth.js';
 import { biometricStore } from '../biometricStore.js';
 import { formatCurrency } from '../formatCurrency.js';
 import { getInitials }   from '../utils/helpers.js';
+import { getRoleTokens, ROLE_THEME_TOKENS } from '../utils/themeTokens.js';
 
 let activeTab = 'directory';
 let unsubscribe = null;
@@ -204,16 +205,16 @@ function renderDirectory(container) {
               </div>
             </td></tr>
           ` : filtered.map(emp => {
-            const roleInfo = staffStore.getRoleByName(emp.role);
-            const roleColor = roleInfo ? roleInfo.color : '#9e8f78';
-            const roleLabel = roleInfo ? roleInfo.label : emp.role;
+            const roleTokens = getRoleTokens(emp.role);
+            const roleColor = roleTokens.accent;
+            const roleLabel = roleTokens.label;
             const isActive = emp.status === 'active';
             const isBio = biometricStore.isEnrolled(emp.id);
             return `
             <tr style="border-bottom:1px solid var(--color-surface-container-high); transition:background 0.15s;" onmouseover="this.style.background='var(--color-surface-container)'" onmouseout="this.style.background=''">
               <td style="padding:14px 20px;">
                 <div style="display:flex; align-items:center; gap:12px;">
-                  <div class="avatar avatar--sm avatar--initials" style="background:${roleColor}22; color:${roleColor}; border-color:${roleColor}44;">
+                  <div class="avatar avatar--sm avatar--initials" style="background:${roleTokens.light.avatarBg}; color:${roleTokens.light.avatarText}; border:1px solid ${roleTokens.light.badgeBorder}; font-weight:700;">
                     ${getInitials(emp.name)}
                   </div>
                   <div>
@@ -223,8 +224,8 @@ function renderDirectory(container) {
                 </div>
               </td>
               <td style="padding:14px 12px;">
-                <span class="chip" style="background:${roleColor}22; color:${roleColor}; border:1px solid ${roleColor}44; font-size:11px;">
-                  <span style="width:6px; height:6px; border-radius:50%; background:currentColor;"></span>
+                <span class="chip" style="background:${roleTokens.light.badgeBg}; color:${roleTokens.light.text}; border:1px solid ${roleTokens.light.badgeBorder}; font-size:11px; font-weight:700;">
+                  <span style="width:6px; height:6px; border-radius:50%; background:${roleTokens.light.dotColor};"></span>
                   ${roleLabel}
                 </span>
               </td>
@@ -691,7 +692,8 @@ function renderPermissions(container) {
           <tr style="background:var(--color-surface-container-high); color:var(--color-on-surface-variant); font-family:var(--font-mono); text-transform:uppercase; font-size:11px; letter-spacing:0.05em; border-bottom:1px solid var(--color-outline-variant);">
             <th style="padding:14px 20px; text-align:left;">Permission</th>
             ${roleDefs.map(r => {
-              const col = ROLE_COLORS[r.name] || '#9e8f78';
+              const rTokens = getRoleTokens(r.name);
+              const col = rTokens.accent;
               return `
               <th style="padding:14px 16px; min-width:120px;">
                 <div style="display:flex; flex-direction:column; align-items:center; gap:4px;">
@@ -825,16 +827,16 @@ function renderTimecards(container) {
     ` : `
       <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(360px, 1fr)); gap:20px; width:100%;">
         ${timecards.map(tc => {
-          const isWaitstaff = tc.employee.role === 'WAITER' || tc.employee.role === 'Waitstaff';
-          const roleInfo = staffStore.getRoleByName(tc.employee.role);
-          const roleColor = isWaitstaff ? '#4ACF8E' : (roleInfo ? roleInfo.color : '#9e8f78');
-          const roleLabel = roleInfo ? roleInfo.label : tc.employee.role;
+          const roleTokens = getRoleTokens(tc.employee.role);
+          const isWaitstaff = roleTokens.name === 'WAITER';
+          const roleColor = roleTokens.accent;
+          const roleLabel = roleTokens.label;
           return `
           <div class="card" style="background:var(--color-surface); border-radius:16px; overflow:hidden; border-top:3px solid ${roleColor}; box-shadow:var(--shadow-card);">
             <!-- Employee Header -->
             <div style="display:flex; justify-content:space-between; align-items:center; padding:16px 20px; border-bottom:1px solid var(--color-surface-container-high);">
               <div style="display:flex; align-items:center; gap:12px;">
-                <div class="avatar avatar--sm avatar--initials" style="background:${isWaitstaff ? 'rgba(74, 207, 142, 0.18)' : roleColor + '22'}; color:${roleColor}; border:${isWaitstaff ? '1px solid rgba(74, 207, 142, 0.4)' : '1px solid ' + roleColor + '44'}; font-weight:700;">
+                <div class="avatar avatar--sm avatar--initials" style="background:${roleTokens.light.avatarBg}; color:${roleTokens.light.avatarText}; border:1px solid ${roleTokens.light.badgeBorder}; font-weight:700;">
                   ${getInitials(tc.employee.name)}
                 </div>
                 <div>

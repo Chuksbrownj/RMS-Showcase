@@ -50,13 +50,13 @@
   --color-on-secondary-fixed:       #001551;
   --color-on-secondary-fixed-variant:#0039b5;
 
-  /* --- Tertiary (Emerald) --- */
-  --color-tertiary:                 #6cf9bb;
-  --color-on-tertiary:              #003824;
-  --color-tertiary-container:       #4bdca1;
-  --color-on-tertiary-container:    #005d3f;
+  /* --- Tertiary (Emerald / #4ACF8E) --- */
+  --color-tertiary:                 #4ACF8E;
+  --color-on-tertiary:              #043A2B;
+  --color-tertiary-container:       #4ACF8E;
+  --color-on-tertiary-container:    #043A2B;
   --color-tertiary-fixed:           #6ffbbe;
-  --color-tertiary-fixed-dim:       #4edea3;
+  --color-tertiary-fixed-dim:       #4ACF8E;
   --color-on-tertiary-fixed:        #002113;
   --color-on-tertiary-fixed-variant:#005236;
 
@@ -69,7 +69,7 @@
   /* --- Entity Accents --- */
   --color-entity-bar:         #ffb800;
   --color-entity-grill:       #ff6b35;
-  --color-entity-restaurant:  #4bdca1;
+  --color-entity-restaurant:  #4ACF8E;
 
   /* --- Shadows (Dark Mode) --- */
   --shadow-card:    0 2px 8px rgba(0,0,0,0.4);
@@ -125,14 +125,14 @@
   --color-on-secondary-fixed:       #1E3A8A;
   --color-on-secondary-fixed-variant:#1D4ED8;
 
-  /* --- Tertiary (Emerald Light) --- */
-  --color-tertiary:                 #059669;
+  /* --- Tertiary (Emerald Light / #4ACF8E) --- */
+  --color-tertiary:                 #043A2B;
   --color-on-tertiary:              #FFFFFF;
-  --color-tertiary-container:       #D1FAE5;
-  --color-on-tertiary-container:    #065F46;
+  --color-tertiary-container:       rgba(74, 207, 142, 0.18);
+  --color-on-tertiary-container:    #043A2B;
   --color-tertiary-fixed:           #ECFDF5;
   --color-tertiary-fixed-dim:       #A7F3D0;
-  --color-on-tertiary-fixed:        #064E3B;
+  --color-on-tertiary-fixed:        #043A2B;
   --color-on-tertiary-fixed-variant:#047857;
 
   /* --- Error (Light) --- */
@@ -144,7 +144,7 @@
   /* --- Entity Accents (Light) --- */
   --color-entity-bar:         #D97706;
   --color-entity-grill:       #EA580C;
-  --color-entity-restaurant:  #059669;
+  --color-entity-restaurant:  #4ACF8E;
 
   /* --- Shadows (Light Mode) --- */
   --shadow-card:    0 1px 3px rgba(0,0,0,0.06), 0 1px 2px rgba(0,0,0,0.04);
