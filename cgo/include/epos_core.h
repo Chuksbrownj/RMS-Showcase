@@ -52,6 +52,7 @@ char* sanitize_input_ffi(const char* raw);
 SessionResult verify_session_token_ffi(const char* token);
 char* sign_transaction_ffi(const char* payload);
 bool check_permission_ffi(int32_t role, int32_t action);
+DbHandle* open_database_ffi(const char* path, const char* passphrase);
 FFIResult create_order_ffi(DbHandle* db, const char* json_input);
 FFIResult update_order_status_ffi(DbHandle* db, const char* order_id, const char* new_status);
 FFIResult start_sync_worker_ffi(DbHandle* db, const char* supabase_url, const char* api_key);
