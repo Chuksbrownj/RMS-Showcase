@@ -320,11 +320,10 @@ let rosterWeekOffset = 0;
 
 function getRosterWeekStart() {
   const now = new Date();
-  const day = now.getDay();
-  const monday = new Date(now);
-  monday.setDate(now.getDate() - day + 1 + (rosterWeekOffset * 7));
-  monday.setHours(0, 0, 0, 0);
-  return monday;
+  const start = new Date(now);
+  start.setDate(now.getDate() + (rosterWeekOffset * 7));
+  start.setHours(0, 0, 0, 0);
+  return start;
 }
 
 function renderRoster(container) {
@@ -340,7 +339,6 @@ function renderRoster(container) {
   }
 
   const schedule = staffStore.getSchedule();
-  const dayNames = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
   container.innerHTML = `
   <div style="display:flex; flex-direction:column; gap:20px;">
@@ -355,7 +353,7 @@ function renderRoster(container) {
           <div class="text-headline-sm" style="color:var(--color-on-surface);">
             ${weekStart.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} — ${weekEnd.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
           </div>
-          <div class="text-label-md text-on-surface-variant">Week ${Math.ceil(((weekStart - new Date(weekStart.getFullYear(), 0, 1)) / 86400000 + 1) / 7)}</div>
+          <div class="text-label-md text-on-surface-variant">${rosterWeekOffset === 0 ? 'Next 7 Days (Starting Today)' : `Week ${Math.ceil(((weekStart - new Date(weekStart.getFullYear(), 0, 1)) / 86400000 + 1) / 7)}`}</div>
         </div>
         <button id="roster-next" class="btn btn-secondary btn-sm" style="border-radius:99px;">
           <span class="material-symbols-outlined" style="font-size:18px;">chevron_right</span>
@@ -387,10 +385,11 @@ function renderRoster(container) {
     <div class="card" style="background:var(--color-surface); border-radius:16px; overflow:hidden; box-shadow:var(--shadow-card); width:100%;">
       <div class="roster-grid" style="display:grid; grid-template-columns:repeat(7, 1fr); width:100%;">
         ${days.map((day, i) => {
-          const dateStr = day.toISOString().slice(0, 10);
-          const isToday = toISODate(day) === toISODate(new Date());
+          const dateStr = toISODate(day);
+          const isToday = dateStr === toISODate(new Date());
           const daySchedule = schedule.filter(s => s.date === dateStr);
           const isEmpty = daySchedule.length === 0;
+          const weekday = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][day.getDay()];
 
           // Group by role
           const roleGroups = {};
@@ -404,7 +403,7 @@ function renderRoster(container) {
             <!-- Day Header -->
             <div style="padding:${isEmpty ? '10px 8px' : '12px 14px'}; border-bottom:1px solid var(--color-surface-container-high); text-align:center; ${isToday ? 'background:rgba(255,184,0,0.1);' : ''}">
               <div class="text-label-md" style="color:${isToday ? 'var(--color-primary-container)' : 'var(--color-on-surface-variant)'}; font-weight:${isToday ? '700' : '500'}; font-size:${isEmpty ? '10px' : '11px'};">
-                ${dayNames[i].toUpperCase()}
+                ${isToday ? 'TODAY (' + weekday.toUpperCase() + ')' : weekday.toUpperCase()}
               </div>
               <div style="font-size:${isEmpty ? '16px' : '20px'}; font-weight:700; color:${isToday ? 'var(--color-primary-container)' : 'var(--color-on-surface)'}; ${isEmpty ? 'opacity:0.5;' : ''}">
                 ${day.getDate()}
@@ -1345,7 +1344,10 @@ function bindModalEvents(card, type, data) {
 /* ── Helpers ─────────────────────────────────────────────────────────────── */
 
 function toISODate(d) {
-  return d.toISOString().slice(0, 10);
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
 }
 
 function calcAge(dob) {
