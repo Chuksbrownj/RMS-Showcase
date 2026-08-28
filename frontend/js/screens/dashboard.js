@@ -17,13 +17,16 @@ import { dashboardStore } from '../dashboardStore.js';
 import { transactionStore } from '../transactionStore.js';
 import { staffStore } from '../staffStore.js';
 import { showToast } from '../main.js';
-import { formatCurrency } from '../formatCurrency.js';
+import { formatCurrency, formatCompactCurrency } from '../formatCurrency.js';
 import { getInitials } from '../utils/helpers.js';
 import { CATEGORIES, resolveItemCategory, filterTransactionsByCategory, calculateCategoryMetrics } from '../utils/categoryHelper.js';
 import { openCashDrawerAuditModal } from '../components/cashDrawerAuditModal.js';
+import { calculateRevenueExpenseMetrics, generateRevenueExpenseChartSVG } from '../utils/dashboardMetrics.js';
 
 let unsubscribeDash = null;
 let unsubscribeInv = null;
+let unsubscribeTx = null;
+let unsubscribeStaff = null;
 
 // Local state
 let activeDashTab = 'overview';
@@ -36,9 +39,13 @@ let shiftDrawerOpen = false;
 export function mountDashboard(el) {
   if (unsubscribeDash) unsubscribeDash();
   if (unsubscribeInv) unsubscribeInv();
+  if (unsubscribeTx) unsubscribeTx();
+  if (unsubscribeStaff) unsubscribeStaff();
 
   unsubscribeDash = dashboardStore.subscribe(() => renderDashboard(el));
   unsubscribeInv = inventoryStore.subscribe(() => renderDashboard(el));
+  unsubscribeTx = transactionStore.subscribe(() => renderDashboard(el));
+  unsubscribeStaff = staffStore.subscribe(() => renderDashboard(el));
 
   renderDashboard(el);
 }
@@ -230,6 +237,15 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
     topSellers = Object.values(itemMap).sort((a, b) => b.qty - a.qty);
   }
 
+  // 30-Day Dynamic Revenue vs Expenses aggregation
+  const allOrders = transactionStore.getAll();
+  const allInvItems = inventoryStore.getAll();
+  const allShifts = staffStore.getSchedule();
+  const allEmployees = staffStore.getEmployees();
+
+  const revExpMetrics = calculateRevenueExpenseMetrics(allOrders, allInvItems, allShifts, allEmployees, 30);
+  const chartData = generateRevenueExpenseChartSVG(revExpMetrics);
+
   container.innerHTML = `
   <div style="display:flex; flex-direction:column; gap:24px;">
 
@@ -333,50 +349,45 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-shrink:0;">
           <div>
             <h3 class="text-headline-sm text-on-surface">Revenue vs Expenses</h3>
-            <p class="text-body-sm text-on-surface-variant">Last 30 days trend</p>
+            <p class="text-body-sm text-on-surface-variant">Last 30 days trend (${formatCurrency(chartData.totalRevenue)} rev • ${formatCurrency(chartData.totalExpenses)} exp)</p>
           </div>
           <div style="display:flex;gap:16px;">
-            <div style="display:flex;align-items:center;gap:6px;"><span style="width:10px;height:10px;border-radius:50%;background:var(--color-primary-container);"></span><span class="text-label-md text-on-surface-variant">Revenue</span></div>
+            <div style="display:flex;align-items:center;gap:6px;"><span style="width:10px;height:10px;border-radius:50%;background:#FFB703;"></span><span class="text-label-md text-on-surface-variant">Revenue</span></div>
             <div style="display:flex;align-items:center;gap:6px;"><span style="width:10px;height:10px;border-radius:50%;background:var(--color-outline-variant);"></span><span class="text-label-md text-on-surface-variant">Expenses</span></div>
           </div>
         </div>
         <!-- Inner chart wrapper — tall, fills card -->
         <div style="flex:1; min-height:420px; margin-top:4px; position:relative; overflow:hidden; border-radius:8px; border:1px solid var(--color-surface-container-high); background:var(--color-surface-container-low); background-size:100% 40px; background-image:linear-gradient(to bottom,var(--color-surface-container-high) 1px,transparent 1px); padding-bottom:4px;">
-          <!-- Y-axis labels -->
-          <div style="position:absolute; left:4px; top:6px; bottom:28px; width:45px; display:flex; flex-direction:column; justify-content:space-between; color:var(--color-on-surface-variant); pointer-events:none; z-index:2; text-align:right; padding-right:8px;" class="text-label-md">
-            <span>$3k</span><span>$2k</span><span>$1k</span><span>$0</span>
+          <!-- Y-axis labels with Naira currency -->
+          <div style="position:absolute; left:4px; top:6px; bottom:28px; width:55px; display:flex; flex-direction:column; justify-content:space-between; color:var(--color-on-surface-variant); pointer-events:none; z-index:2; text-align:right; padding-right:8px;" class="text-label-md">
+            ${chartData.yLabels.map(l => `<span>${l}</span>`).join('')}
           </div>
           <!-- SVG chart area -->
-          <svg style="position:absolute; top:0; left:45px; right:0; bottom:0; width:calc(100% - 45px); height:100%;" preserveAspectRatio="none" viewBox="0 0 100 100">
+          <svg style="position:absolute; top:0; left:55px; right:0; bottom:0; width:calc(100% - 55px); height:100%;" preserveAspectRatio="none" viewBox="0 0 100 100">
             <defs>
               <linearGradient id="revGrad2" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="#ffb800" stop-opacity="0.18"/>
-                <stop offset="100%" stop-color="#ffb800" stop-opacity="0"/>
+                <stop offset="0%" stop-color="#FFB703" stop-opacity="0.22"/>
+                <stop offset="100%" stop-color="#FFB703" stop-opacity="0"/>
               </linearGradient>
             </defs>
             <!-- Grid lines -->
-            <line x1="0" y1="8" x2="100" y2="8" stroke="var(--color-surface-container-high)" stroke-width="0.3"/>
-            <line x1="0" y1="30" x2="100" y2="30" stroke="var(--color-surface-container-high)" stroke-width="0.3"/>
-            <line x1="0" y1="52" x2="100" y2="52" stroke="var(--color-surface-container-high)" stroke-width="0.3"/>
-            <line x1="0" y1="74" x2="100" y2="74" stroke="var(--color-surface-container-high)" stroke-width="0.3"/>
+            <line x1="0" y1="10" x2="100" y2="10" stroke="var(--color-surface-container-high)" stroke-width="0.3"/>
+            <line x1="0" y1="37" x2="100" y2="37" stroke="var(--color-surface-container-high)" stroke-width="0.3"/>
+            <line x1="0" y1="64" x2="100" y2="64" stroke="var(--color-surface-container-high)" stroke-width="0.3"/>
             <line x1="0" y1="92" x2="100" y2="92" stroke="var(--color-surface-container-high)" stroke-width="0.3"/>
-            <!-- Expense line -->
-            <path d="M 3,68 C 12,65 20,72 30,70 C 40,68 48,73 58,69 C 68,65 78,72 88,67 C 94,64 97,66 98,65" fill="none" stroke="var(--color-outline-variant)" stroke-width="0.75" stroke-dasharray="2 1.5"/>
-            <!-- Revenue line -->
-            <path d="M 3,62 C 12,55 20,48 30,42 C 40,36 48,50 58,46 C 68,38 78,18 88,12 C 94,9 97,14 98,12" fill="none" stroke="#ffb800" stroke-width="0.9" stroke-linecap="round" stroke-linejoin="round" style="filter:drop-shadow(0 0 3px rgba(255,184,0,0.35));"/>
-            <!-- Revenue area fill -->
-            <path d="M 3,62 C 12,55 20,48 30,42 C 40,36 48,50 58,46 C 68,38 78,18 88,12 C 94,9 97,14 98,12 L 98,92 L 3,92 Z" fill="url(#revGrad2)"/>
-            <!-- Data points -->
-            <circle cx="30" cy="42" r="1.2" fill="var(--color-surface)" stroke="#ffb800" stroke-width="0.6"/>
-            <circle cx="58" cy="46" r="1.2" fill="var(--color-surface)" stroke="#ffb800" stroke-width="0.6"/>
-            <circle cx="78" cy="18" r="1.7" fill="#ffb800" stroke="var(--color-surface)" stroke-width="0.6" style="filter:drop-shadow(0 0 3px rgba(255,184,0,0.6));"/>
-            <circle cx="98" cy="12" r="1.2" fill="var(--color-surface)" stroke="#ffb800" stroke-width="0.6"/>
-            <!-- Reference line -->
-            <line x1="78" y1="18" x2="78" y2="92" stroke="#ffb800" stroke-width="0.4" stroke-dasharray="1.5 1.5" opacity="0.4"/>
+            <!-- Dynamic Expense line (dashed) -->
+            <path d="${chartData.expLinePath}" fill="none" stroke="var(--color-outline-variant)" stroke-width="0.75" stroke-dasharray="2 1.5"/>
+            <!-- Dynamic Revenue area fill -->
+            <path d="${chartData.revAreaPath}" fill="url(#revGrad2)"/>
+            <!-- Dynamic Revenue line -->
+            <path d="${chartData.revLinePath}" fill="none" stroke="#FFB703" stroke-width="0.95" stroke-linecap="round" stroke-linejoin="round" style="filter:drop-shadow(0 0 3px rgba(255,183,3,0.4));"/>
+            <!-- Dynamic Data points and Peak guideline -->
+            ${chartData.markerCircles}
+            ${chartData.peakGuideline}
           </svg>
           <!-- X-axis date labels -->
-          <div style="position:absolute; left:45px; right:4px; bottom:6px; display:flex; justify-content:space-between; color:var(--color-on-surface-variant); pointer-events:none; z-index:2;" class="text-label-md">
-            <span>1st</span><span>8th</span><span>15th</span><span>22nd</span><span>30th</span>
+          <div style="position:absolute; left:55px; right:4px; bottom:6px; display:flex; justify-content:space-between; color:var(--color-on-surface-variant); pointer-events:none; z-index:2;" class="text-label-md">
+            ${chartData.xLabels.map(xl => `<span>${xl}</span>`).join('')}
           </div>
         </div>
       </div>
