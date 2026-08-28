@@ -51,7 +51,7 @@ function renderShell() {
           <span class="material-symbols-outlined text-primary" style="font-size:32px;">settings</span>
           <h1 class="text-headline-xl text-on-surface">System Settings</h1>
         </div>
-        <p class="text-body-sm text-on-surface-variant mt-1">Configure store preferences, taxes, receipts, and hardware.</p>
+        <p class="text-body-sm text-on-surface-variant mt-1">Configure store preferences, VAT, receipts, and hardware.</p>
       </div>
       <div style="display:flex; align-items:center; gap:10px;">
         <button id="btn-reset-settings" class="btn btn-ghost btn-sm" style="font-size:12px; color:var(--color-on-surface-variant);">
@@ -69,7 +69,7 @@ function renderShell() {
       <!-- Left Tab Rail (Sidebar) -->
       <div class="card" style="background:var(--color-surface); border-radius:16px; padding:16px; display:flex; flex-direction:column; gap:6px; min-width:240px; width:240px; flex-shrink:0; box-shadow:var(--shadow-card);">
         ${renderTabButton('general', 'store', 'General')}
-        ${renderTabButton('taxes', 'receipt_long', 'Taxes')}
+        ${renderTabButton('taxes', 'receipt_long', 'VAT')}
         ${renderTabButton('receipts', 'confirmation_number', 'Receipts')}
         ${renderTabButton('hardware', 'print', 'Hardware')}
         ${renderTabButton('cfd', 'tv', 'CFD Display')}
@@ -176,7 +176,7 @@ function renderGeneralTab() {
 }
 
 /* ════════════════════════════════════════════════════════════════════════════
-   TAB 2 — TAXES
+   TAB 2 — VAT
    ════════════════════════════════════════════════════════════════════════════ */
 
 function renderTaxesTab() {
@@ -188,26 +188,26 @@ function renderTaxesTab() {
   return `
     <div style="display:flex; flex-direction:column; gap:24px;">
       <div>
-        <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px;">Tax Configuration</h3>
-        <p class="text-body-sm text-on-surface-variant">Set global tax rate and pricing behavior.</p>
+        <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px;">VAT Configuration</h3>
+        <p class="text-body-sm text-on-surface-variant">Set global VAT rate and pricing behavior.</p>
       </div>
 
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px;">
-        ${renderField('Global Tax Rate (%)', 'settings-tax-rate', t.globalTaxRate, 'number', '5.0', '', '0.1', '0')}
+        ${renderField('GLOBAL VAT RATE (%)', 'settings-tax-rate', t.globalTaxRate, 'number', '5.0', '', '0.1', '0')}
         <div>
           <label class="settings-label">Pricing Mode</label>
           <div style="display:flex; gap:8px; margin-top:8px;">
             <button class="settings-segment-btn ${!t.taxInclusive ? 'settings-segment-btn--active' : ''}" data-tax-mode="exclusive" style="flex:1;">
-              <span class="material-symbols-outlined" style="font-size:16px;">add</span> Tax Exclusive
+              <span class="material-symbols-outlined" style="font-size:16px;">add</span> + VAT Exclusive
             </button>
             <button class="settings-segment-btn ${t.taxInclusive ? 'settings-segment-btn--active' : ''}" data-tax-mode="inclusive" style="flex:1;">
-              <span class="material-symbols-outlined" style="font-size:16px;">percent</span> Tax Inclusive
+              <span class="material-symbols-outlined" style="font-size:16px;">percent</span> % VAT Inclusive
             </button>
           </div>
         </div>
       </div>
 
-      <!-- Tax Preview -->
+      <!-- VAT Preview -->
       <div style="padding:16px; background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px;">
         <h4 class="text-label-md text-on-surface-variant" style="margin-bottom:10px;">PREVIEW</h4>
         <div style="display:flex; flex-direction:column; gap:6px; font-size:13px;">
@@ -216,12 +216,12 @@ function renderTaxesTab() {
             <span style="color:var(--color-on-surface); font-family:var(--font-mono);">${formatCurrency(samplePrice)}</span>
           </div>
           <div style="display:flex; justify-content:space-between;">
-            <span style="color:var(--color-on-surface-variant);">Tax (${t.globalTaxRate}%)</span>
+            <span style="color:var(--color-on-surface-variant);">VAT (${t.globalTaxRate}%)</span>
             <span style="color:#FFB703; font-family:var(--font-mono);">${formatCurrency(sampleTax)}</span>
           </div>
           <div style="height:1px; background:var(--color-surface-container-high); margin:4px 0;"></div>
           <div style="display:flex; justify-content:space-between; font-weight:700;">
-            <span style="color:var(--color-on-surface);">${t.taxInclusive ? 'Total (tax included)' : 'Total'}</span>
+            <span style="color:var(--color-on-surface);">${t.taxInclusive ? 'Total (VAT included)' : 'Total'}</span>
             <span style="color:var(--color-on-surface); font-family:var(--font-mono);">${formatCurrency(sampleTotal)}</span>
           </div>
         </div>
@@ -229,7 +229,7 @@ function renderTaxesTab() {
 
       <div style="display:flex; align-items:center; gap:12px; padding:14px 16px; background:rgba(255,107,53,0.06); border:1px solid rgba(255,107,53,0.15); border-radius:12px;">
         <span class="material-symbols-outlined" style="font-size:20px; color:#FF6B35;">warning</span>
-        <span style="font-size:12px; color:var(--color-on-surface-variant);">Changing tax settings affects all new orders. Existing orders retain their original tax amounts.</span>
+        <span style="font-size:12px; color:var(--color-on-surface-variant);">Changing VAT settings affects all new orders. Existing orders retain their original VAT amounts.</span>
       </div>
     </div>`;
 }
