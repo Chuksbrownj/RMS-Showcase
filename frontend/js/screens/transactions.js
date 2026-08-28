@@ -11,11 +11,13 @@ import { transactionStore } from '../transactionStore.js';
 import { showToast } from '../main.js';
 import { printReceipt } from '../receiptPrinter.js';
 import { formatCurrency } from '../formatCurrency.js';
+import { CATEGORIES, resolveItemCategory, calculateCategoryMetrics } from '../utils/categoryHelper.js';
 
 let unsubscribe = null;
 
 // Filter state
 let activeFilter = 'today';
+let selectedCategory = 'ALL';
 let customStart = '';
 let customEnd = '';
 
@@ -27,7 +29,7 @@ export function mountTransactions(el) {
 
 /* ── Filter Helpers ──────────────────────────────────────────────────────── */
 
-function getFilteredTransactions() {
+function getDateFilteredTransactions() {
   switch (activeFilter) {
     case 'today':     return transactionStore.getToday();
     case 'yesterday': return transactionStore.getYesterday();
@@ -55,9 +57,9 @@ function getFilterLabel() {
 /* ── Render ──────────────────────────────────────────────────────────────── */
 
 function renderTransactions(el) {
-  const filtered = getFilteredTransactions();
-  const stats = transactionStore.getStats(filtered);
-  stats.unprinted = filtered.filter(tx => !tx.receiptPrinted).length;
+  const dateFiltered = getDateFilteredTransactions();
+  const metrics = calculateCategoryMetrics(dateFiltered, selectedCategory);
+  const filtered = metrics.filteredTxs;
 
   el.innerHTML = `
   <div class="staff-scroll" style="width:100%; padding:20px 28px; display:flex; flex-direction:column; gap:24px; overflow-y:auto; min-height:0;">
@@ -71,61 +73,75 @@ function renderTransactions(el) {
         </div>
         <p class="text-body-sm text-on-surface-variant mt-1">Completed orders ledger and payment history.</p>
       </div>
-      <div style="display:flex; gap:12px; align-items:center;">
-        ${stats.unprinted > 0 ? `
+      <div style="display:flex; gap:12px; align-items:center; flex-wrap:wrap;">
+        ${metrics.unprinted > 0 ? `
         <div class="chip" style="background:rgba(255,107,53,0.2); color:#FF6B35; font-size:11px;">
           <span class="material-symbols-outlined" style="font-size:14px;">warning</span>
-          ${stats.unprinted} Unprinted
+          ${metrics.unprinted} Unprinted
         </div>
         ` : ''}
         <div class="chip" style="background:var(--color-surface-container); color:var(--color-on-surface-variant); font-size:11px;">
           <span class="material-symbols-outlined" style="font-size:14px;">receipt</span>
-          ${stats.count} Total
+          ${metrics.count} Total
         </div>
         <div class="chip" style="background:rgba(75,220,161,0.15); color:var(--color-tertiary-container); font-size:11px;">
           <span class="material-symbols-outlined" style="font-size:14px;">payments</span>
-          ${formatCurrency(stats.revenue)} Revenue
+          ${formatCurrency(metrics.revenue)} Revenue
         </div>
-        ${stats.count > 0 ? `
+        ${metrics.count > 0 ? `
         <div class="chip" style="background:rgba(255,184,0,0.15); color:var(--color-primary-container); font-size:11px;">
           <span class="material-symbols-outlined" style="font-size:14px;">analytics</span>
-          ${formatCurrency(stats.avgOrder)} Avg
+          ${formatCurrency(metrics.avgOrder)} Avg
         </div>
         ` : ''}
       </div>
     </header>
 
-    <!-- Filter Bar -->
-    <div class="card" style="background:var(--color-surface); border-radius:16px; padding:16px 20px; display:flex; align-items:center; gap:12px; flex-wrap:wrap; box-shadow:var(--shadow-card);">
-      <div style="display:flex; align-items:center; gap:6px;">
-        <span class="material-symbols-outlined" style="font-size:18px; color:var(--color-on-surface-variant);">filter_list</span>
-        <span class="text-label-md text-on-surface-variant" style="font-weight:600;">Filter:</span>
-      </div>
-
-      <!-- Preset Buttons -->
-      <div style="display:flex; gap:4px; background:var(--color-surface-container-low); padding:3px; border-radius:var(--radius-xl); border:1px solid var(--color-surface-container-high);">
-        <button class="tx-filter-btn ${activeFilter === 'today' ? 'tx-filter-btn--active' : ''}" data-filter="today">Today</button>
-        <button class="tx-filter-btn ${activeFilter === 'yesterday' ? 'tx-filter-btn--active' : ''}" data-filter="yesterday">Yesterday</button>
-        <button class="tx-filter-btn ${activeFilter === 'week' ? 'tx-filter-btn--active' : ''}" data-filter="week">This Week</button>
-        <button class="tx-filter-btn ${activeFilter === 'all' ? 'tx-filter-btn--active' : ''}" data-filter="all">All Time</button>
-        <button class="tx-filter-btn ${activeFilter === 'custom' ? 'tx-filter-btn--active' : ''}" data-filter="custom">Custom</button>
+    <!-- Filter Bar (Date Presets + Station / Category Pill Group) -->
+    <div class="card" style="background:var(--color-surface); border-radius:16px; padding:16px 20px; display:flex; align-items:center; gap:16px; flex-wrap:wrap; box-shadow:var(--shadow-card);">
+      
+      <!-- Date Presets -->
+      <div style="display:flex; align-items:center; gap:8px;">
+        <span class="material-symbols-outlined" style="font-size:18px; color:var(--color-on-surface-variant);">date_range</span>
+        <div style="display:flex; gap:4px; background:var(--color-surface-container-low); padding:3px; border-radius:var(--radius-xl); border:1px solid var(--color-surface-container-high);">
+          <button class="tx-filter-btn ${activeFilter === 'today' ? 'tx-filter-btn--active' : ''}" data-filter="today">Today</button>
+          <button class="tx-filter-btn ${activeFilter === 'yesterday' ? 'tx-filter-btn--active' : ''}" data-filter="yesterday">Yesterday</button>
+          <button class="tx-filter-btn ${activeFilter === 'week' ? 'tx-filter-btn--active' : ''}" data-filter="week">This Week</button>
+          <button class="tx-filter-btn ${activeFilter === 'all' ? 'tx-filter-btn--active' : ''}" data-filter="all">All Time</button>
+          <button class="tx-filter-btn ${activeFilter === 'custom' ? 'tx-filter-btn--active' : ''}" data-filter="custom">Custom</button>
+        </div>
       </div>
 
       <!-- Custom Date Range (shown when Custom is active) -->
-      <div id="tx-custom-range" style="display:${activeFilter === 'custom' ? 'flex' : 'none'}; align-items:center; gap:8px; margin-left:8px;">
-        <input type="date" id="tx-date-start" class="input" value="${customStart}" style="width:150px; padding:6px 10px; font-size:12px;">
+      <div id="tx-custom-range" style="display:${activeFilter === 'custom' ? 'flex' : 'none'}; align-items:center; gap:8px;">
+        <input type="date" id="tx-date-start" class="input" value="${customStart}" style="width:145px; padding:6px 10px; font-size:12px;">
         <span style="color:var(--color-on-surface-variant); font-size:12px;">to</span>
-        <input type="date" id="tx-date-end" class="input" value="${customEnd}" style="width:150px; padding:6px 10px; font-size:12px;">
+        <input type="date" id="tx-date-end" class="input" value="${customEnd}" style="width:145px; padding:6px 10px; font-size:12px;">
         <button id="tx-apply-range" class="btn btn-primary btn-sm" style="font-size:11px; padding:4px 12px; background:#FFB703; color:#412d00; font-weight:700;">
           <span class="material-symbols-outlined" style="font-size:14px;">check</span> Apply
         </button>
       </div>
 
-      <!-- Active Filter Label -->
+      <div style="height:24px; width:1px; background:var(--color-surface-container-high);" class="desktop-only"></div>
+
+      <!-- Category Filter Pill Group (Kitchen, Bar, Grill) -->
+      <div style="display:flex; align-items:center; gap:8px;">
+        <span class="material-symbols-outlined" style="font-size:18px; color:var(--color-on-surface-variant);">restaurant</span>
+        <div class="category-filter-bar">
+          ${CATEGORIES.map(cat => `
+            <button class="category-pill ${selectedCategory === cat.id ? 'category-pill--active' : ''}" data-cat="${cat.id}">
+              <span class="material-symbols-outlined" style="font-size:14px;">${cat.icon}</span>
+              ${cat.label}
+            </button>
+          `).join('')}
+        </div>
+      </div>
+
+      <!-- Active Filter Summary Chip -->
       <div style="margin-left:auto;">
-        <span class="chip" style="background:rgba(255,184,0,0.12); color:var(--color-primary-container); font-size:10px; padding:3px 10px;">
+        <span class="chip" style="background:rgba(255,184,0,0.12); color:var(--color-primary-container); font-size:10px; padding:4px 10px;">
           <span class="material-symbols-outlined" style="font-size:12px;">schedule</span>
-          ${getFilterLabel()}
+          ${getFilterLabel()} • ${CATEGORIES.find(c => c.id === selectedCategory)?.label || 'All'}
         </span>
       </div>
     </div>
@@ -135,8 +151,8 @@ function renderTransactions(el) {
       ${filtered.length === 0 ? `
         <div class="card" style="background:var(--color-surface); border-radius:16px; padding:60px 0; text-align:center; box-shadow:var(--shadow-card);">
           <span class="material-symbols-outlined" style="font-size:56px; opacity:0.2; display:block; margin-bottom:16px;">receipt_long</span>
-          <p class="text-body-md text-on-surface-variant">No transactions for this period.</p>
-          <p class="text-label-md text-on-surface-variant" style="opacity:0.6; margin-top:4px;">Try selecting a different date range.</p>
+          <p class="text-body-md text-on-surface-variant">No transactions found for this selection.</p>
+          <p class="text-label-md text-on-surface-variant" style="opacity:0.6; margin-top:4px;">Try switching category (${CATEGORIES.find(c => c.id === selectedCategory)?.label}) or selecting a different date range.</p>
         </div>
       ` : filtered.map(tx => renderTransactionCard(tx)).join('')}
     </div>
@@ -149,7 +165,7 @@ function renderTransactions(el) {
 /* ── Filter Event Binding ────────────────────────────────────────────────── */
 
 function bindFilterEvents(el) {
-  // Preset filter buttons
+  // Preset date filter buttons
   el.querySelectorAll('.tx-filter-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       activeFilter = btn.dataset.filter;
@@ -157,6 +173,14 @@ function bindFilterEvents(el) {
       if (customRange) {
         customRange.style.display = activeFilter === 'custom' ? 'flex' : 'none';
       }
+      renderTransactions(el);
+    });
+  });
+
+  // Station / Category Filter Pills
+  el.querySelectorAll('.category-pill').forEach(btn => {
+    btn.addEventListener('click', () => {
+      selectedCategory = btn.dataset.cat;
       renderTransactions(el);
     });
   });
@@ -192,7 +216,9 @@ function bindFilterEvents(el) {
         if (icon) icon.style.transform = isOpen ? '' : 'rotate(180deg)';
       }
     });
-  });      // Print / Reprint receipt
+  });
+
+  // Print / Reprint receipt
   el.querySelectorAll('.tx-print-btn').forEach(btn => {
     btn.addEventListener('click', async () => {
       const txId = btn.dataset.txId;
@@ -236,6 +262,9 @@ function renderTransactionCard(tx) {
 
   const itemCount = tx.items ? tx.items.length : 0;
 
+  // Station badges in order
+  const stationsPresent = [...new Set((tx.items || []).map(i => resolveItemCategory(i.item || i)))];
+
   return `
   <div class="card tx-card" style="background:var(--color-surface); border-radius:16px; overflow:hidden; box-shadow:var(--shadow-card);">
     <!-- Card Header -->
@@ -245,9 +274,16 @@ function renderTransactionCard(tx) {
           <span class="material-symbols-outlined" style="color:#4BDCA1; font-size:20px;">check_circle</span>
         </div>
         <div>
-          <div style="display:flex; align-items:center; gap:8px;">
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
             <span class="text-headline-sm" style="color:var(--color-on-surface);">#${tx.orderId ? tx.orderId.split('_').pop() : tx.id.split('_').pop()}</span>
             <span class="chip" style="background:rgba(75,220,161,0.2); color:#4BDCA1; font-size:10px; padding:2px 8px;">PAID</span>
+            
+            ${stationsPresent.map(st => {
+              const bg = st === 'BAR' ? 'rgba(255,183,3,0.15)' : st === 'GRILL' ? 'rgba(255,107,53,0.15)' : 'rgba(75,220,161,0.15)';
+              const col = st === 'BAR' ? '#FFB703' : st === 'GRILL' ? '#FF6B35' : '#4BDCA1';
+              return `<span class="chip" style="background:${bg}; color:${col}; font-size:9px; font-weight:700; padding:2px 6px;">${st}</span>`;
+            }).join('')}
+
             ${!tx.receiptPrinted ? `
             <span class="chip tx-unprinted-badge" style="background:rgba(255,107,53,0.2); color:#FF6B35; font-size:10px; padding:2px 8px; display:flex; align-items:center; gap:3px;">
               <span class="material-symbols-outlined" style="font-size:12px;">warning</span> Unprinted
@@ -259,7 +295,7 @@ function renderTransactionCard(tx) {
             `}
           </div>
           <div class="text-label-md text-on-surface-variant" style="margin-top:2px;">
-            ${dateStr} • ${timeStr} • ${orderTypeLabel}
+            ${dateStr} • ${timeStr} • ${orderTypeLabel} • Server: ${tx.waiter || 'Staff'}
           </div>
         </div>
       </div>
@@ -289,14 +325,18 @@ function renderTransactionCard(tx) {
         const itemName = i.name || i.item?.name || i.itemName || i.item?.itemName || 'Unknown Item';
         const itemPrice = i.price || i.item?.sellingPrice || i.item?.price || 0;
         const itemQty = i.qty || 1;
+        const cat = resolveItemCategory(i.item || i);
+        const catColor = cat === 'BAR' ? '#FFB703' : cat === 'GRILL' ? '#FF6B35' : '#4BDCA1';
+        const isCatMatch = selectedCategory === 'ALL' || cat === selectedCategory;
 
         return `
-        <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 0; border-bottom:1px dashed var(--color-surface-container-high);">
+        <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 0; border-bottom:1px dashed var(--color-surface-container-high); opacity:${isCatMatch ? '1' : '0.45'};">
           <div style="display:flex; align-items:center; gap:10px;">
             <div style="width:28px; height:28px; border-radius:6px; background:var(--color-surface-container-high); display:flex; align-items:center; justify-content:center; font-size:11px; font-weight:600; color:var(--color-on-surface-variant);">
               ${itemQty}×
             </div>
-            <span class="text-body-sm" style="color:var(--color-on-surface);">${itemName}</span>
+            <span class="text-body-sm" style="color:var(--color-on-surface); font-weight:${isCatMatch ? '600' : '400'};">${itemName}</span>
+            <span class="chip" style="background:${catColor}1A; color:${catColor}; font-size:9px; padding:1px 6px; font-weight:700;">${cat}</span>
           </div>
           <span class="text-body-sm" style="font-family:var(--font-mono); color:var(--color-on-surface-variant);">${formatCurrency(itemPrice * itemQty)}</span>
         </div>

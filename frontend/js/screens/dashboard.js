@@ -19,6 +19,7 @@ import { staffStore } from '../staffStore.js';
 import { showToast } from '../main.js';
 import { formatCurrency } from '../formatCurrency.js';
 import { getInitials } from '../utils/helpers.js';
+import { CATEGORIES, resolveItemCategory, filterTransactionsByCategory, calculateCategoryMetrics } from '../utils/categoryHelper.js';
 
 let unsubscribeDash = null;
 let unsubscribeInv = null;
@@ -26,6 +27,7 @@ let unsubscribeInv = null;
 // Local state
 let activeDashTab = 'overview';
 let dashDateFilter = 'today';
+let dashCategory = 'ALL';
 let dashCustomStart = '';
 let dashCustomEnd = '';
 let shiftDrawerOpen = false;
@@ -167,47 +169,81 @@ function renderDashboard(el) {
 function renderOverviewTab(container, dashData, filterStats, invMetrics, filteredTx) {
   // Defensive defaults
   dashData = dashData || {};
-  filterStats = filterStats || { count: 0, revenue: 0, avgOrder: 0 };
   invMetrics = invMetrics || { lowStockCount: 0 };
   filteredTx = filteredTx || [];
   dashData.topSellers = dashData.topSellers || [];
 
-  const aov = filterStats.count > 0 ? filterStats.revenue / filterStats.count : 0;
+  // Calculate category-specific metrics and filtered transactions
+  const catMetrics = calculateCategoryMetrics(filteredTx, dashCategory);
+  const activeTxList = catMetrics.filteredTxs;
+  const aov = catMetrics.avgOrder;
 
   // Category sales from filtered transactions
   const categorySales = {};
   filteredTx.forEach(tx => {
     (tx.items || []).forEach(i => {
-      const cat = i.item?.entity || i.entity || 'Other';
-      const price = i.price || i.item?.sellingPrice || i.item?.price || 0;
-      const qty = i.qty || 1;
-      if (!categorySales[cat]) categorySales[cat] = { qty: 0, revenue: 0 };
-      categorySales[cat].qty += qty;
-      categorySales[cat].revenue += price * qty;
+      const itemObj = i.item || i;
+      const cat = resolveItemCategory(itemObj);
+      if (dashCategory === 'ALL' || cat === dashCategory) {
+        const price = i.price || itemObj.sellingPrice || itemObj.price || 0;
+        const qty = i.qty || 1;
+        if (!categorySales[cat]) categorySales[cat] = { qty: 0, revenue: 0 };
+        categorySales[cat].qty += qty;
+        categorySales[cat].revenue += price * qty;
+      }
     });
   });
 
-  // Hourly traffic from filtered transactions
+  // Hourly traffic from filtered transactions matching selected category
   const hourlyTraffic = Array(24).fill(0);
-  filteredTx.forEach(tx => {
+  activeTxList.forEach(tx => {
     const h = new Date(tx.timestamp).getHours();
-    hourlyTraffic[h] += (tx.items || []).reduce((s, i) => s + (i.qty || 1), 0);
+    const itemsInCat = (tx.items || []).filter(i => dashCategory === 'ALL' || resolveItemCategory(i.item || i) === dashCategory);
+    hourlyTraffic[h] += itemsInCat.reduce((s, i) => s + (i.qty || 1), 0);
   });
   const maxHourly = Math.max(...hourlyTraffic, 1);
+
+  // Filter low stock count by category
+  const lowStockCount = dashCategory === 'ALL'
+    ? invMetrics.lowStockCount
+    : (inventoryStore.getItems() || []).filter(item => resolveItemCategory(item) === dashCategory && Number(item.quantity || 0) <= Number(item.minThreshold || 0)).length;
+
+  // Top selling items filtered by category
+  let topSellers = (dashData.topSellers || []).filter(item => dashCategory === 'ALL' || resolveItemCategory(item) === dashCategory);
+  if (topSellers.length === 0) {
+    const itemMap = {};
+    filteredTx.forEach(tx => {
+      (tx.items || []).forEach(i => {
+        const itemObj = i.item || i;
+        if (dashCategory === 'ALL' || resolveItemCategory(itemObj) === dashCategory) {
+          const id = itemObj.id || itemObj.name;
+          const name = itemObj.name || itemObj.itemName || 'Item';
+          const price = i.price || itemObj.sellingPrice || itemObj.price || 0;
+          const qty = i.qty || 1;
+          if (!itemMap[id]) itemMap[id] = { id, name, qty: 0, revenue: 0, img: itemObj.image || itemObj.img || '' };
+          itemMap[id].qty += qty;
+          itemMap[id].revenue += price * qty;
+        }
+      });
+    });
+    topSellers = Object.values(itemMap).sort((a, b) => b.qty - a.qty);
+  }
 
   container.innerHTML = `
   <div style="display:flex; flex-direction:column; gap:24px;">
 
-    <!-- Date Filter Bar -->
-    <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-      <span class="material-symbols-outlined" style="font-size:18px; color:var(--color-on-surface-variant);">filter_list</span>
-      <div style="display:flex; gap:4px; background:var(--color-surface-container-low); padding:3px; border-radius:var(--radius-xl); border:1px solid var(--color-surface-container-high);">
-        <button class="tx-filter-btn ${dashDateFilter === 'today' ? 'tx-filter-btn--active' : ''}" data-dash-date="today">Today</button>
-        <button class="tx-filter-btn ${dashDateFilter === 'yesterday' ? 'tx-filter-btn--active' : ''}" data-dash-date="yesterday">Yesterday</button>
-        <button class="tx-filter-btn ${dashDateFilter === 'week' ? 'tx-filter-btn--active' : ''}" data-dash-date="week">This Week</button>
-        <button class="tx-filter-btn ${dashDateFilter === 'month' ? 'tx-filter-btn--active' : ''}" data-dash-date="month">This Month</button>
-        <button class="tx-filter-btn ${dashDateFilter === 'all' ? 'tx-filter-btn--active' : ''}" data-dash-date="all">All Time</button>
-        <button class="tx-filter-btn ${dashDateFilter === 'custom' ? 'tx-filter-btn--active' : ''}" data-dash-date="custom">Custom</button>
+    <!-- Filter Bar (Date Presets + Station / Category Pill Group) -->
+    <div style="display:flex; align-items:center; gap:16px; flex-wrap:wrap;">
+      <div style="display:flex; align-items:center; gap:8px;">
+        <span class="material-symbols-outlined" style="font-size:18px; color:var(--color-on-surface-variant);">date_range</span>
+        <div style="display:flex; gap:4px; background:var(--color-surface-container-low); padding:3px; border-radius:var(--radius-xl); border:1px solid var(--color-surface-container-high);">
+          <button class="tx-filter-btn ${dashDateFilter === 'today' ? 'tx-filter-btn--active' : ''}" data-dash-date="today">Today</button>
+          <button class="tx-filter-btn ${dashDateFilter === 'yesterday' ? 'tx-filter-btn--active' : ''}" data-dash-date="yesterday">Yesterday</button>
+          <button class="tx-filter-btn ${dashDateFilter === 'week' ? 'tx-filter-btn--active' : ''}" data-dash-date="week">This Week</button>
+          <button class="tx-filter-btn ${dashDateFilter === 'month' ? 'tx-filter-btn--active' : ''}" data-dash-date="month">This Month</button>
+          <button class="tx-filter-btn ${dashDateFilter === 'all' ? 'tx-filter-btn--active' : ''}" data-dash-date="all">All Time</button>
+          <button class="tx-filter-btn ${dashDateFilter === 'custom' ? 'tx-filter-btn--active' : ''}" data-dash-date="custom">Custom</button>
+        </div>
       </div>
       <div id="dash-custom-range" style="display:${dashDateFilter === 'custom' ? 'flex' : 'none'}; align-items:center; gap:8px;">
         <input type="date" id="dash-date-start" class="input" value="${dashCustomStart}" style="width:140px; padding:6px 10px; font-size:12px; color-scheme:dark;">
@@ -215,8 +251,24 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
         <input type="date" id="dash-date-end" class="input" value="${dashCustomEnd}" style="width:140px; padding:6px 10px; font-size:12px; color-scheme:dark;">
         <button id="dash-apply-range" class="btn btn-primary btn-sm" style="font-size:11px; padding:4px 12px; background:#FFB703; color:#412d00; font-weight:700;">Apply</button>
       </div>
-      <span class="chip" style="background:rgba(255,184,0,0.12); color:var(--color-primary-container); font-size:10px; padding:3px 10px; margin-left:auto;">
-        <span class="material-symbols-outlined" style="font-size:12px;">schedule</span> ${getFilterLabel()}
+
+      <div style="height:24px; width:1px; background:var(--color-surface-container-high);" class="desktop-only"></div>
+
+      <!-- Station / Category Filter Pill Group -->
+      <div style="display:flex; align-items:center; gap:8px;">
+        <span class="material-symbols-outlined" style="font-size:18px; color:var(--color-on-surface-variant);">restaurant</span>
+        <div class="category-filter-bar">
+          ${CATEGORIES.map(cat => `
+            <button class="category-pill ${dashCategory === cat.id ? 'category-pill--active' : ''}" data-dash-cat="${cat.id}">
+              <span class="material-symbols-outlined" style="font-size:14px;">${cat.icon}</span>
+              ${cat.label}
+            </button>
+          `).join('')}
+        </div>
+      </div>
+
+      <span class="chip" style="background:rgba(255,184,0,0.12); color:var(--color-primary-container); font-size:10px; padding:4px 10px; margin-left:auto;">
+        <span class="material-symbols-outlined" style="font-size:12px;">schedule</span> ${getFilterLabel()} • ${CATEGORIES.find(c => c.id === dashCategory)?.label || 'All'}
       </span>
     </div>
 
@@ -227,14 +279,14 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
           <span class="stat-card__label">Revenue</span>
           <span class="material-symbols-outlined" style="background:rgba(255,184,0,0.1);padding:6px;border-radius:6px;font-size:20px;color:var(--color-primary-container);">account_balance_wallet</span>
         </div>
-        <div class="stat-card__value">${formatCurrency(filterStats.revenue)}</div>
+        <div class="stat-card__value">${formatCurrency(catMetrics.revenue)}</div>
       </div>
       <div class="stat-card">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px;">
           <span class="stat-card__label">Orders</span>
           <span class="material-symbols-outlined" style="background:var(--color-surface-bright);padding:6px;border-radius:6px;font-size:20px;color:var(--color-on-surface-variant);">receipt_long</span>
         </div>
-        <div class="stat-card__value">${filterStats.count}</div>
+        <div class="stat-card__value">${catMetrics.count}</div>
       </div>
       <div class="stat-card">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px;">
@@ -246,9 +298,9 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
       <div class="stat-card">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px;">
           <span class="stat-card__label">Low Stock</span>
-          <span class="material-symbols-outlined" style="background:${invMetrics.lowStockCount > 0 ? 'rgba(255,107,53,0.15)' : 'var(--color-surface-bright)'};padding:6px;border-radius:6px;font-size:20px;color:${invMetrics.lowStockCount > 0 ? '#FF6B35' : 'var(--color-on-surface-variant)'};">inventory_2</span>
+          <span class="material-symbols-outlined" style="background:${lowStockCount > 0 ? 'rgba(255,107,53,0.15)' : 'var(--color-surface-bright)'};padding:6px;border-radius:6px;font-size:20px;color:${lowStockCount > 0 ? '#FF6B35' : 'var(--color-on-surface-variant)'};">inventory_2</span>
         </div>
-        <div class="stat-card__value" style="color:${invMetrics.lowStockCount > 0 ? '#FF6B35' : ''}">${invMetrics.lowStockCount}</div>
+        <div class="stat-card__value" style="color:${lowStockCount > 0 ? '#FF6B35' : ''}">${lowStockCount}</div>
       </div>
     </section>
 
@@ -256,18 +308,18 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
     <section style="display:grid; grid-template-columns:1fr 1fr; gap:20px;">
       <!-- Sales by Category (Doughnut) -->
       <div class="card" style="background:var(--color-surface); border-radius:16px; padding:24px; box-shadow:0 10px 30px rgba(0,0,0,0.2);">
-        <h3 class="text-headline-sm text-on-surface" style="margin-bottom:16px;">Sales by Category</h3>
+        <h3 class="text-headline-sm text-on-surface" style="margin-bottom:16px;">Sales by Category ${dashCategory !== 'ALL' ? `(${CATEGORIES.find(c => c.id === dashCategory)?.label})` : ''}</h3>
         ${Object.keys(categorySales).length === 0 ? `
           <div style="text-align:center; padding:40px 0; color:var(--color-on-surface-variant); font-size:13px;">
             <span class="material-symbols-outlined" style="font-size:40px; opacity:0.3; display:block; margin-bottom:8px;">donut_large</span>
-            No sales data for this period
+            No sales data for this selection
           </div>
         ` : renderDoughnutChart(categorySales)}
       </div>
 
       <!-- Hourly Peak Traffic (Bar) -->
       <div class="card" style="background:var(--color-surface); border-radius:16px; padding:24px; box-shadow:0 10px 30px rgba(0,0,0,0.2);">
-        <h3 class="text-headline-sm text-on-surface" style="margin-bottom:16px;">Hourly Peak Traffic</h3>
+        <h3 class="text-headline-sm text-on-surface" style="margin-bottom:16px;">Hourly Peak Traffic ${dashCategory !== 'ALL' ? `(${CATEGORIES.find(c => c.id === dashCategory)?.label})` : ''}</h3>
         ${renderBarChart(hourlyTraffic, maxHourly)}
       </div>
     </section>
@@ -332,9 +384,11 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
       <div style="display:flex; flex-direction:column; gap:20px;">
         <!-- Top Selling Items -->
         <div class="card" style="background:var(--color-surface); border-radius:16px; padding:20px; box-shadow:0 10px 30px rgba(0,0,0,0.2); flex:1; display:flex; flex-direction:column;">
-          <h3 class="text-headline-sm text-on-surface" style="margin-bottom:16px;">Top Selling Items</h3>
+          <h3 class="text-headline-sm text-on-surface" style="margin-bottom:16px;">Top Selling Items ${dashCategory !== 'ALL' ? `(${CATEGORIES.find(c => c.id === dashCategory)?.label})` : ''}</h3>
           <div style="display:flex;flex-direction:column;gap:14px; flex:1;">
-            ${dashData.topSellers.slice(0, 4).map(item => `
+            ${topSellers.length === 0 ? `
+              <div style="text-align:center; padding:24px 0; color:var(--color-on-surface-variant); font-size:12px;">No items sold in this category</div>
+            ` : topSellers.slice(0, 4).map(item => `
               <div style="display:flex;justify-content:space-between;align-items:center;">
                 <div style="display:flex;align-items:center;gap:12px;">
                   <img src="${item.img || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=400'}" style="width:44px;height:44px;border-radius:8px;object-fit:cover;border:1px solid rgba(81,69,50,0.5);">
@@ -880,6 +934,14 @@ function bindDashboardEvents(el) {
       dashDateFilter = btn.dataset.dashDate;
       const customRange = el.querySelector('#dash-custom-range');
       if (customRange) customRange.style.display = dashDateFilter === 'custom' ? 'flex' : 'none';
+      renderDashboard(el);
+    });
+  });
+
+  // Station / Category Filter Pills (Kitchen, Bar, Grill)
+  el.querySelectorAll('[data-dash-cat]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      dashCategory = btn.dataset.dashCat;
       renderDashboard(el);
     });
   });
