@@ -9,6 +9,7 @@ import { showToast } from '../main.js';
 import { getRole, Roles } from '../auth.js';
 import { biometricStore } from '../biometricStore.js';
 import { formatCurrency } from '../formatCurrency.js';
+import { getInitials }   from '../utils/helpers.js';
 
 let activeTab = 'directory';
 let unsubscribe = null;

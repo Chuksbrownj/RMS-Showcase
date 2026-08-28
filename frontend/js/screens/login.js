@@ -15,6 +15,7 @@ import { showToast }                    from '../main.js';
 import { staffStore }                   from '../staffStore.js';
 import { biometricStore }               from '../biometricStore.js';
 import { posStore }                     from '../posStore.js';
+import { getInitials }                 from '../utils/helpers.js';
 
 let pin = '';
 const PIN_LENGTH = 4;
