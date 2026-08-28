@@ -17,6 +17,7 @@ import { transactionStore } from '../transactionStore.js';
 import { tableStore }     from '../tableStore.js';
 import { settingsStore }  from '../settingsStore.js';
 import { printReceipt }   from '../receiptPrinter.js';
+import { formatCurrency } from '../formatCurrency.js';
 
 let activeCategory = 'All Items';
 let orderType = 'DINE_IN'; // 'WALK_IN' | 'DINE_IN'
@@ -583,7 +584,7 @@ function renderGrid(el) {
         <!-- Details -->
         <div>
           <div class="text-body-sm" style="font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${item.name}</div>
-          <div class="text-price text-primary mt-1">$${(item.sellingPrice || item.price || 0).toFixed(2)}</div>
+          <div class="text-price text-primary mt-1">${formatCurrency(item.sellingPrice || item.price || 0)}</div>
         </div>
 
         <!-- Add Button / Qty Stepper -->
@@ -637,7 +638,7 @@ function renderCart(el) {
             ${c.notes ? `<div class="text-label-md text-on-surface-variant">${c.notes}</div>` : ''}
           </div>
         </div>
-        <div class="text-body-md text-primary" style="font-weight:600;">$${(itemPrice * c.qty).toFixed(2)}</div>
+        <div class="text-body-md text-primary" style="font-weight:600;">${formatCurrency(itemPrice * c.qty)}</div>
       </div>
     `;
   }).join('');
@@ -663,7 +664,7 @@ function renderCart(el) {
   const metaBadges = [
     orderNote ? `<span class="chip" style="background:rgba(255,184,0,0.15); color:#FFB703; font-size:10px; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${orderNote}">📝 ${orderNote.slice(0, 24)}${orderNote.length > 24 ? '…' : ''}</span>` : '',
     customerInfo.name ? `<span class="chip" style="background:rgba(75,220,161,0.15); color:#4BDCA1; font-size:10px;">👤 ${customerInfo.name}</span>` : '',
-    discountAmount > 0 ? `<span class="chip" style="background:rgba(147,0,10,0.2); color:var(--color-error); font-size:10px;">🏷 -$${discountAmount.toFixed(2)}</span>` : '',
+    discountAmount > 0 ? `<span class="chip" style="background:rgba(147,0,10,0.2); color:var(--color-error); font-size:10px;">🏷 -${formatCurrency(discountAmount)}</span>` : '',
   ].filter(Boolean).join('');
 
   let primaryCta = '';
@@ -673,7 +674,7 @@ function renderCart(el) {
          </button>`;
   } else if (cartStatus === 'dispatched') {
     primaryCta = `<button class="btn btn-primary btn-full" id="pos-place-order" style="height:52px;font-size:16px;background:#4BDCA1;color:#0d1f17;font-weight:700;">
-           <span class="material-symbols-outlined" style="font-size:20px;">payments</span> Process Payment $${total.toFixed(2)}
+           <span class="material-symbols-outlined" style="font-size:20px;">payments</span> Process Payment ${formatCurrency(total)}
          </button>`;
   } else if (cartStatus === 'dirty') {
     primaryCta = `<button class="btn btn-primary btn-full" id="pos-place-order" style="height:52px;font-size:16px;background:#FFB703;color:#412d00;font-weight:700;">
@@ -695,18 +696,18 @@ function renderCart(el) {
     <!-- Totals -->
     <div style="margin-bottom:14px;">
       <div style="display:flex;justify-content:space-between;margin-bottom:6px;" class="text-body-sm text-on-surface-variant">
-        <span>Subtotal</span><span>$${subtotal.toFixed(2)}</span>
+        <span>Subtotal</span><span>${formatCurrency(subtotal)}</span>
       </div>
       ${discountAmount > 0 ? `
       <div style="display:flex;justify-content:space-between;margin-bottom:6px;" class="text-body-sm" style="color:var(--color-error);">
         <span style="color:var(--color-error);">Discount (${activeDiscount.type === 'percent' ? activeDiscount.value + '%' : 'Flat'})</span>
-        <span style="color:var(--color-error);">-$${discountAmount.toFixed(2)}</span>
+        <span style="color:var(--color-error);">-${formatCurrency(discountAmount)}</span>
       </div>` : ''}
       <div style="display:flex;justify-content:space-between;margin-bottom:10px;" class="text-body-sm text-on-surface-variant">
-        <span>Tax ${taxInclusive ? '(Inclusive)' : `(${taxRate}%)`}</span><span>$${tax.toFixed(2)}</span>
+        <span>Tax ${taxInclusive ? '(Inclusive)' : `(${taxRate}%)`}</span><span>${formatCurrency(tax)}</span>
       </div>
       <div style="display:flex;justify-content:space-between;padding-top:10px;border-top:1px dashed var(--color-surface-container-high);" class="text-headline-sm">
-        <span>Total</span><span class="text-primary font-bold">$${total.toFixed(2)}</span>
+        <span>Total</span><span class="text-primary font-bold">${formatCurrency(total)}</span>
       </div>
     </div>
 
@@ -826,7 +827,7 @@ function renderPendingBillsModal(el) {
             ${preview || 'Dispatched kitchen items'}
           </div>
           <div class="text-price text-on-surface mt-2" style="font-size:15px;">
-            Total: <span class="text-primary font-bold">$${Number(tab.total).toFixed(2)}</span>
+            Total: <span class="text-primary font-bold">${formatCurrency(tab.total)}</span>
             <span class="text-label-md text-on-surface-variant"> (${tab.totalItems} items)</span>
           </div>
         </div>
@@ -875,7 +876,7 @@ function renderHeldOrdersModal(el) {
             ${preview}
           </div>
           <div class="text-price text-on-surface mt-1" style="font-size:14px;">
-            Total: <span class="text-primary font-bold">$${Number(h.total).toFixed(2)}</span> (${totalItems} items)
+            Total: <span class="text-primary font-bold">${formatCurrency(h.total)}</span> (${totalItems} items)
           </div>
         </div>
 
@@ -1189,7 +1190,7 @@ function bindEvents(el) {
         const table = loadBtn.dataset.table;
         const tab = posStore.loadOpenTabIntoCart(table);
         if (tab) {
-          showToast(`Loaded Table ${table} bill ($${Number(tab.total || 0).toFixed(2)}) — ready to settle`, 'success');
+          showToast(`Loaded Table ${table} bill (${formatCurrency(tab.total || 0)}) — ready to settle`, 'success');
           pendingModal.style.display = 'none';
           renderGrid(el);
           renderCart(el);
@@ -1500,54 +1501,44 @@ async function submitOrder(el) {
     const paymentMethod = payMethodEl ? payMethodEl.textContent.trim().split(' ').pop() : 'Cash';
 
     if (isWalkIn) {
-      // Walk-in: Payment taken now
+      // Walk-in: Payment taken now & State Committed FIRST
       dashboardStore.recordTransaction(cart, total);
-      transactionStore.recordTransaction({
+      const tx = transactionStore.recordTransaction({
         orderId, items: cart, subtotal, tax, total, paymentMethod, orderType: 'WALK_IN', table: 'Walk-in'
       });
 
-      // Auto-print receipt after successful Walk-in payment
-      const printSent = await printReceipt({
+      showToast(`Order #${orderId.slice(-4)} paid & sent to kitchen!`, 'success');
+      posStore.updateCurrentCart([]);
+      posStore.setCartStatus(currentTable, 'new');
+      ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: currentTable, orderNumber, items: [] } });
+
+      // Non-blocking Background Receipt Print
+      const printPayload = {
         orderId,
-        items: cart,
+        items: JSON.parse(JSON.stringify(cart)),
         subtotal,
         tax,
         total,
         paymentMethod,
         table: 'Walk-in',
         orderType: 'WALK_IN'
-      });
-      if (printSent) {
-        const lastTx = transactionStore.getAll()[0];
-        if (lastTx) transactionStore.markReceiptPrinted(lastTx.id);
-      }
-
-      showToast(`Order #${orderId.slice(-4)} paid & sent to kitchen!`, 'success');
-      posStore.updateCurrentCart([]);
-      posStore.setCartStatus(currentTable, 'new');
-      ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: currentTable, orderNumber, items: [] } });
+      };
+      setTimeout(async () => {
+        try {
+          const printSent = await printReceipt(printPayload);
+          if (printSent && tx) {
+            transactionStore.markReceiptPrinted(tx.id);
+          }
+        } catch (printErr) {
+          console.warn('[POS] Background Walk-in receipt print error:', printErr);
+        }
+      }, 100);
     } else if (cartStatus === 'dispatched') {
-      // Dine-in Payment
+      // Dine-in Payment: State Committed FIRST
       dashboardStore.recordTransaction(cart, total);
-      transactionStore.recordTransaction({
+      const tx = transactionStore.recordTransaction({
         orderId, items: cart, subtotal, tax, total, paymentMethod, orderType: 'DINE_IN', table: currentTable
       });
-
-      // Auto-print receipt after successful Dine-in payment
-      const printSent = await printReceipt({
-        orderId,
-        items: cart,
-        subtotal,
-        tax,
-        total,
-        paymentMethod,
-        table: currentTable,
-        orderType: 'DINE_IN'
-      });
-      if (printSent) {
-        const lastTx = transactionStore.getAll()[0];
-        if (lastTx) transactionStore.markReceiptPrinted(lastTx.id);
-      }
 
       showToast(`Payment processed for Table ${currentTable}!`, 'success');
       posStore.clearOpenTab(currentTable);
@@ -1563,6 +1554,28 @@ async function submitOrder(el) {
       }
 
       ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: currentTable, orderNumber, items: [] } });
+
+      // Non-blocking Background Receipt Print
+      const printPayload = {
+        orderId,
+        items: JSON.parse(JSON.stringify(cart)),
+        subtotal,
+        tax,
+        total,
+        paymentMethod,
+        table: currentTable,
+        orderType: 'DINE_IN'
+      };
+      setTimeout(async () => {
+        try {
+          const printSent = await printReceipt(printPayload);
+          if (printSent && tx) {
+            transactionStore.markReceiptPrinted(tx.id);
+          }
+        } catch (printErr) {
+          console.warn('[POS] Background Dine-in receipt print error:', printErr);
+        }
+      }, 100);
     } else {
       // Dine-in: Save as open tab (new or dirty)
       const ctx = posStore.getTableContext();

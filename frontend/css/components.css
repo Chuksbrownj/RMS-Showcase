@@ -689,6 +689,15 @@
 
 .settings-tab-btn {
   position: relative;
+  transition: all 0.15s ease;
+}
+.settings-tab-btn:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--color-on-surface);
+}
+.settings-tab-btn--active {
+  background: rgba(255, 184, 0, 0.12) !important;
+  color: #FFB703 !important;
 }
 .settings-tab-btn--active::before {
   content: '';

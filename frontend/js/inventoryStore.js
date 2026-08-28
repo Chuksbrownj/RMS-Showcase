@@ -209,23 +209,32 @@ class InventoryStore {
   }
 
   _load() {
+    if (typeof localStorage === 'undefined') {
+      return JSON.parse(JSON.stringify(SEED_INVENTORY));
+    }
     try {
       const data = localStorage.getItem(STORAGE_KEY);
       if (data) {
-        return JSON.parse(data);
+        const parsed = JSON.parse(data);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed;
+        }
       }
     } catch (err) {
-      console.warn('Error loading inventory from storage', err);
+      console.warn('[InventoryStore] Corrupted inventory state detected, resetting to seed defaults:', err);
+      try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
     }
     this._save(SEED_INVENTORY);
-    return [...SEED_INVENTORY];
+    return JSON.parse(JSON.stringify(SEED_INVENTORY));
   }
 
   _save(items) {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+      }
     } catch (err) {
-      console.error('Error saving inventory to localStorage', err);
+      console.error('[InventoryStore] Error saving inventory to localStorage', err);
     }
   }
 

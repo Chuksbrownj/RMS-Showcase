@@ -6,6 +6,7 @@
 import { ws } from '../ws.js';
 import { settingsStore } from '../settingsStore.js';
 import { posStore } from '../posStore.js';
+import { formatCurrency } from '../formatCurrency.js';
 
 let cartItems = [];
 let activeTableId = '12';
@@ -158,7 +159,7 @@ function renderOrderArea() {
               </div>
             </div>
             <div class="text-right">
-              <span class="text-price text-primary block" style="font-size:16px;">${currency}${lineTotal.toFixed(2)}</span>
+              <span class="text-price text-primary block" style="font-size:16px;">${formatCurrency(lineTotal)}</span>
             </div>
           </div>
         `;
@@ -169,15 +170,15 @@ function renderOrderArea() {
       <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:20px;">
         <div style="flex:1;padding-right:24px;">
           <div style="display:flex;justify-content:space-between;margin-bottom:6px;" class="text-body-sm text-on-surface-variant">
-            <span>Subtotal</span><span>${currency}${subtotal.toFixed(2)}</span>
+            <span>Subtotal</span><span>${formatCurrency(subtotal)}</span>
           </div>
           <div style="display:flex;justify-content:space-between;margin-bottom:12px;" class="text-body-sm text-on-surface-variant">
-            <span>Tax ${taxInclusive ? '(Inclusive)' : `(${taxRate}%)`}</span><span>${currency}${tax.toFixed(2)}</span>
+            <span>Tax ${taxInclusive ? '(Inclusive)' : `(${taxRate}%)`}</span><span>${formatCurrency(tax)}</span>
           </div>
           <div style="height:1px;width:100%;background:rgba(81,69,50,0.3);margin:12px 0;"></div>
           <div style="display:flex;justify-content:space-between;align-items:baseline;">
             <span class="text-headline-lg text-on-background">Total</span>
-            <span class="text-headline-xl text-primary" style="font-weight:700;">${currency}${total.toFixed(2)}</span>
+            <span class="text-headline-xl text-primary" style="font-weight:700;">${formatCurrency(total)}</span>
           </div>
         </div>
         

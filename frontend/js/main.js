@@ -12,6 +12,8 @@ import { kdsStore }            from './kdsStore.js';
 import { transactionStore }    from './transactionStore.js';
 import { addItemToActiveCart } from './screens/pos.js';
 import { staffStore }          from './staffStore.js';
+import { formatCurrency }     from './formatCurrency.js';
+import { setupGlobalErrorBoundary } from './errorBoundary.js';
 
 // Screens
 import { mountLogin }     from './screens/login.js';
@@ -26,6 +28,9 @@ import { mountSettings }  from './screens/settings.js';
 import { mountTransactions } from './screens/transactions.js';
 
 /* ── Bootstrap ──────────────────────────────────────────────────────────── */
+
+// Initialize error boundary before anything else
+setupGlobalErrorBoundary();
 
 document.addEventListener('DOMContentLoaded', () => {
   // 1. Setup Routes
@@ -168,7 +173,7 @@ function bindGlobalEvents() {
               </div>
             </div>
             <div style="text-align:right;">
-              <div class="text-price text-primary" style="font-size:13px;">$${(item.sellingPrice || item.price || 0).toFixed(2)}</div>
+              <div class="text-price text-primary" style="font-size:13px;">${formatCurrency(item.sellingPrice || item.price || 0)}</div>
               <div class="mt-1">${badge}</div>
             </div>
           </div>

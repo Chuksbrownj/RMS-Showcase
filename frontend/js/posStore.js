@@ -89,11 +89,29 @@ class PosStore {
   }
 
   _load() {
+    if (typeof localStorage === 'undefined') {
+      return JSON.parse(JSON.stringify(DEFAULT_POS_STATE));
+    }
     try {
       const data = localStorage.getItem(STORAGE_KEY);
-      if (data) return JSON.parse(data);
+      if (data) {
+        const parsed = JSON.parse(data);
+        if (parsed && typeof parsed === 'object') {
+          return {
+            currentOrderNumber: Number(parsed.currentOrderNumber) || DEFAULT_POS_STATE.currentOrderNumber,
+            currentTable: String(parsed.currentTable || DEFAULT_POS_STATE.currentTable),
+            orderType: parsed.orderType || DEFAULT_POS_STATE.orderType,
+            guests: Number(parsed.guests) || DEFAULT_POS_STATE.guests,
+            tableDrafts: (parsed.tableDrafts && typeof parsed.tableDrafts === 'object') ? parsed.tableDrafts : DEFAULT_POS_STATE.tableDrafts,
+            cartStatus: (parsed.cartStatus && typeof parsed.cartStatus === 'object') ? parsed.cartStatus : DEFAULT_POS_STATE.cartStatus,
+            openTabs: (parsed.openTabs && typeof parsed.openTabs === 'object') ? parsed.openTabs : DEFAULT_POS_STATE.openTabs,
+            heldOrders: Array.isArray(parsed.heldOrders) ? parsed.heldOrders : DEFAULT_POS_STATE.heldOrders,
+          };
+        }
+      }
     } catch (e) {
-      console.warn('Error loading pos store', e);
+      console.warn('[PosStore] Corrupted state detected, resetting to defaults:', e);
+      try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
     }
     this._save(DEFAULT_POS_STATE);
     return JSON.parse(JSON.stringify(DEFAULT_POS_STATE));
@@ -101,9 +119,11 @@ class PosStore {
 
   _save(state) {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      }
     } catch (e) {
-      console.error('Error saving pos store', e);
+      console.error('[PosStore] Error saving pos store', e);
     }
   }
 

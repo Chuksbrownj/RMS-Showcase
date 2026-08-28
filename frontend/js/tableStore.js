@@ -41,26 +41,41 @@ class TableStore {
   }
 
   _load() {
-    try {
-      const data = localStorage.getItem(STORAGE_KEY);
-      if (data) return JSON.parse(data);
-    } catch (e) {
-      console.warn('Error loading table store', e);
-    }
     const initial = {
       tables: JSON.parse(JSON.stringify(SEED_TABLES)),
       zones: JSON.parse(JSON.stringify(SEED_ZONES)),
       activeZone: null, // null = show all
     };
+    if (typeof localStorage === 'undefined') {
+      return initial;
+    }
+    try {
+      const data = localStorage.getItem(STORAGE_KEY);
+      if (data) {
+        const parsed = JSON.parse(data);
+        if (parsed && Array.isArray(parsed.tables) && Array.isArray(parsed.zones)) {
+          return {
+            tables: parsed.tables,
+            zones: parsed.zones,
+            activeZone: parsed.activeZone || null,
+          };
+        }
+      }
+    } catch (e) {
+      console.warn('[TableStore] Corrupted tables state detected, resetting to seed defaults:', e);
+      try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
+    }
     this._save(initial);
     return initial;
   }
 
   _save(state) {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      }
     } catch (e) {
-      console.error('Error saving table store', e);
+      console.error('[TableStore] Error saving table store', e);
     }
   }
 

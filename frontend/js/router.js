@@ -1,10 +1,5 @@
-/**
- * router.js — Hash-based SPA router.
- * Routes: #/login  #/pos  #/kds  #/cfd  #/dashboard  #/inventory
- * Works without a server (file://) and with Go serving static files.
- */
-
 import { isAuthenticated, defaultScreenForRole, getRole, hasRole, Roles } from './auth.js';
+import { renderScreenCrashFallback } from './errorBoundary.js';
 
 const routes = {};
 
@@ -62,8 +57,13 @@ function _handleRoute() {
   const screenEl = document.getElementById(`screen-${hash}`);
   if (screenEl) screenEl.classList.add('screen--active');
 
-  // Mount the screen
-  matched.mountFn(screenEl);
+  // Mount the screen safely
+  try {
+    matched.mountFn(screenEl);
+  } catch (err) {
+    console.error(`[Router] Error mounting screen #${hash}:`, err);
+    renderScreenCrashFallback(screenEl, hash, err);
+  }
 
   // Update sidebar nav active state
   document.querySelectorAll('.sidebar__nav-link').forEach(link => {

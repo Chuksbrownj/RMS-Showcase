@@ -10,6 +10,7 @@
 import { transactionStore } from '../transactionStore.js';
 import { showToast } from '../main.js';
 import { printReceipt } from '../receiptPrinter.js';
+import { formatCurrency } from '../formatCurrency.js';
 
 let unsubscribe = null;
 
@@ -83,12 +84,12 @@ function renderTransactions(el) {
         </div>
         <div class="chip" style="background:rgba(75,220,161,0.15); color:var(--color-tertiary-container); font-size:11px;">
           <span class="material-symbols-outlined" style="font-size:14px;">payments</span>
-          $${stats.revenue.toFixed(2)} Revenue
+          ${formatCurrency(stats.revenue)} Revenue
         </div>
         ${stats.count > 0 ? `
         <div class="chip" style="background:rgba(255,184,0,0.15); color:var(--color-primary-container); font-size:11px;">
           <span class="material-symbols-outlined" style="font-size:14px;">analytics</span>
-          $${stats.avgOrder.toFixed(2)} Avg
+          ${formatCurrency(stats.avgOrder)} Avg
         </div>
         ` : ''}
       </div>
@@ -263,7 +264,7 @@ function renderTransactionCard(tx) {
         </div>
       </div>
       <div style="text-align:right;">
-        <div class="text-headline-sm" style="color:var(--color-primary-container);">$${(tx.total || 0).toFixed(2)}</div>
+        <div class="text-headline-sm" style="color:var(--color-primary-container);">${formatCurrency(tx.total || 0)}</div>
         <div class="text-label-md text-on-surface-variant" style="margin-top:2px; display:flex; align-items:center; justify-content:flex-end; gap:4px;">
           <span class="material-symbols-outlined" style="font-size:12px;">${payIcon}</span> ${tx.paymentMethod || 'Cash'}
         </div>
@@ -297,7 +298,7 @@ function renderTransactionCard(tx) {
             </div>
             <span class="text-body-sm" style="color:var(--color-on-surface);">${itemName}</span>
           </div>
-          <span class="text-body-sm" style="font-family:var(--font-mono); color:var(--color-on-surface-variant);">$${(itemPrice * itemQty).toFixed(2)}</span>
+          <span class="text-body-sm" style="font-family:var(--font-mono); color:var(--color-on-surface-variant);">${formatCurrency(itemPrice * itemQty)}</span>
         </div>
         `;
       }).join('') : '<div style="text-align:center; padding:12px; color:var(--color-on-surface-variant); font-size:12px;">No item details available</div>'}
@@ -305,14 +306,14 @@ function renderTransactionCard(tx) {
       <!-- Totals -->
       <div style="margin-top:12px; padding-top:12px; border-top:1px solid var(--color-surface-container-high);">
         <div style="display:flex; justify-content:space-between; margin-bottom:6px; font-size:12px; color:var(--color-on-surface-variant);">
-          <span>Subtotal</span><span style="font-family:var(--font-mono);">$${(tx.subtotal || 0).toFixed(2)}</span>
+          <span>Subtotal</span><span style="font-family:var(--font-mono);">${formatCurrency(tx.subtotal || 0)}</span>
         </div>
         <div style="display:flex; justify-content:space-between; margin-bottom:8px; font-size:12px; color:var(--color-on-surface-variant);">
-          <span>Tax</span><span style="font-family:var(--font-mono);">$${(tx.tax || 0).toFixed(2)}</span>
+          <span>Tax</span><span style="font-family:var(--font-mono);">${formatCurrency(tx.tax || 0)}</span>
         </div>
         <div style="display:flex; justify-content:space-between; padding-top:8px; border-top:1px solid var(--color-surface-container-high); font-size:14px; font-weight:700;">
           <span style="color:var(--color-on-surface);">Total</span>
-          <span style="color:var(--color-primary-container); font-family:var(--font-mono);">$${(tx.total || 0).toFixed(2)}</span>
+          <span style="color:var(--color-primary-container); font-family:var(--font-mono);">${formatCurrency(tx.total || 0)}</span>
         </div>
       </div>
     </div>

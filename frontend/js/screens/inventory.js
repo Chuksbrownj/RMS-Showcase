@@ -6,6 +6,7 @@
 
 import { inventoryStore } from '../inventoryStore.js';
 import { showToast }      from '../main.js';
+import { formatCurrency } from '../formatCurrency.js';
 
 let activeTab = 'ALL'; // 'ALL' | 'BAR' | 'GRILL' | 'RESTAURANT' | 'RAW'
 let searchQuery = '';
@@ -310,7 +311,7 @@ function renderMetrics(el) {
         <span class="stat-card__label">Total Stock Value</span>
         <span class="material-symbols-outlined text-tertiary-container" style="background:rgba(75,220,161,0.1); padding:6px; border-radius:6px;">payments</span>
       </div>
-      <div class="stat-card__value text-tertiary-container">$${Number(m.totalValuation).toLocaleString('en-US', { minimumFractionDigits: 2 })}</div>
+      <div class="stat-card__value text-tertiary-container">${formatCurrency(m.totalValuation)}</div>
       <p class="text-label-md text-on-surface-variant mt-2">Based on cost prices</p>
     </div>
   `;
@@ -400,13 +401,13 @@ function renderTableBody(el) {
 
         <!-- Cost Price -->
         <td style="padding:14px 12px; font-family:var(--font-mono); color:var(--color-on-surface-variant);">
-          $${Number(item.costPrice || 0).toFixed(2)}
+          ${formatCurrency(item.costPrice || 0)}
         </td>
 
         <!-- Selling Price & Margin -->
         <td style="padding:14px 12px;">
           ${item.isRawIngredient ? '<span class="text-label-md text-on-surface-variant">—</span>' : `
-            <div style="font-family:var(--font-mono); font-weight:600; color:var(--color-primary);">$${Number(item.sellingPrice || 0).toFixed(2)}</div>
+            <div style="font-family:var(--font-mono); font-weight:600; color:var(--color-primary);">${formatCurrency(item.sellingPrice || 0)}</div>
             ${marginPct !== null ? `<span class="text-label-md text-tertiary-container">${marginPct}% margin</span>` : ''}
           `}
         </td>

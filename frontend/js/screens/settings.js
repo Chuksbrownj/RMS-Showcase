@@ -4,10 +4,12 @@
  * Dark mode aesthetic with amber accents.
  */
 
-import { settingsStore, PRINTER_OPTIONS } from '../settingsStore.js';
+import { settingsStore, PRINTER_OPTIONS, CURRENCY_OPTIONS } from '../settingsStore.js';
+import { CURRENCY_OPTIONS as CONST_CURRENCY_OPTIONS } from '../constants.js';
 import { showToast } from '../main.js';
 import { ws } from '../ws.js';
 import { escpos, isWebSerialSupported } from '../escpos.js';
+import { formatCurrency } from '../formatCurrency.js';
 
 let unsubscribe = null;
 let activeTab = 'general';
@@ -50,11 +52,11 @@ function renderShell() {
       </div>
     </header>
 
-    <!-- Tab Navigation + Content -->
-    <div style="display:flex; gap:24px; flex:1; min-height:0;">
+    <!-- Side-by-Side Two-Column Layout -->
+    <div style="display:flex; flex-direction:row; align-items:flex-start; gap:28px; width:100%; flex:1; min-height:0;">
 
-      <!-- Left Tab Rail -->
-      <div style="display:flex; flex-direction:column; gap:4px; min-width:200px;">
+      <!-- Left Tab Rail (Sidebar) -->
+      <div class="card" style="background:#1E1E1E; border-radius:16px; padding:16px; display:flex; flex-direction:column; gap:6px; min-width:240px; width:240px; flex-shrink:0; box-shadow:0 4px 20px rgba(0,0,0,0.15);">
         ${renderTabButton('general', 'store', 'General')}
         ${renderTabButton('taxes', 'receipt_long', 'Taxes')}
         ${renderTabButton('receipts', 'confirmation_number', 'Receipts')}
@@ -63,19 +65,27 @@ function renderShell() {
         ${renderTabButton('diagnostics', 'monitoring', 'Diagnostics')}
       </div>
 
-      <!-- Content Panel -->
-      <div style="flex:1; min-width:0;">
-        <div style="background:#1E1E1E; border:1px solid var(--color-surface-container-high); border-radius:16px; padding:28px; min-height:400px;">
-          ${activeTab === 'general' ? renderGeneralTab() : ''}
-          ${activeTab === 'taxes' ? renderTaxesTab() : ''}
-          ${activeTab === 'receipts' ? renderReceiptsTab() : ''}
-          ${activeTab === 'hardware' ? renderHardwareTab() : ''}
-          ${activeTab === 'cfd' ? renderCFDTab() : ''}
-          ${activeTab === 'diagnostics' ? renderDiagnosticsTab() : ''}
+      <!-- Right Main Content Area -->
+      <div class="card" style="flex:1; min-width:0; background:#1E1E1E; border-radius:16px; padding:28px 32px; box-shadow:0 4px 20px rgba(0,0,0,0.15); display:flex; flex-direction:column;">
+        <div style="max-width:900px; width:100%;">
+          ${renderTabContent()}
         </div>
       </div>
+
     </div>
   </div>`;
+}
+
+function renderTabContent() {
+  switch (activeTab) {
+    case 'general':     return renderGeneralTab();
+    case 'taxes':       return renderTaxesTab();
+    case 'receipts':    return renderReceiptsTab();
+    case 'hardware':    return renderHardwareTab();
+    case 'cfd':         return renderCFDTab();
+    case 'diagnostics': return renderDiagnosticsTab();
+    default:            return renderGeneralTab();
+  }
 }
 
 function renderTabButton(tabId, icon, label) {
@@ -97,16 +107,31 @@ function renderTabButton(tabId, icon, label) {
 
 function renderGeneralTab() {
   const g = settingsStore.getGeneral();
+  const curSymbol = g.currencySymbol || '$';
   return `
     <div style="display:flex; flex-direction:column; gap:24px;">
       <div>
-        <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px;">Store Details</h3>
-        <p class="text-body-sm text-on-surface-variant">Business information displayed on receipts and reports.</p>
+        <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px;">Store Details & Currency</h3>
+        <p class="text-body-sm text-on-surface-variant">Business information and global currency symbol displayed on receipts, POS, CFD, and reports.</p>
       </div>
 
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px;">
         ${renderField('Business Name', 'settings-business-name', g.businessName, 'text', 'Midnight Service')}
-        ${renderField('Currency Symbol', 'settings-currency', g.currencySymbol, 'text', '$')}
+        
+        <div>
+          <label class="settings-label" style="display:flex; align-items:center; gap:6px;">
+            <span>Currency Symbol & Code</span>
+            <span class="chip" style="font-size:10px; padding:1px 6px; background:rgba(255,184,0,0.15); color:#FFB703; font-weight:700;">Global</span>
+          </label>
+          <select id="settings-currency" class="settings-input" style="height:44px; margin-top:6px; cursor:pointer; font-weight:600;">
+            ${(CURRENCY_OPTIONS || CONST_CURRENCY_OPTIONS || []).map(c => `
+              <option value="${c.symbol}" ${curSymbol === c.symbol ? 'selected' : ''}>
+                ${c.label || `${c.symbol} (${c.code} - ${c.name})`}
+              </option>
+            `).join('')}
+          </select>
+        </div>
+
         ${renderField('Phone', 'settings-phone', g.phone, 'tel', '+1 555-0100')}
         ${renderField('Email', 'settings-email', g.email, 'email', 'info@example.com')}
       </div>
@@ -115,7 +140,7 @@ function renderGeneralTab() {
 
       <div style="display:flex; align-items:center; gap:12px; padding:14px 16px; background:rgba(255,184,0,0.06); border:1px solid rgba(255,184,0,0.15); border-radius:12px;">
         <span class="material-symbols-outlined" style="font-size:20px; color:#FFB703;">info</span>
-        <span style="font-size:12px; color:var(--color-on-surface-variant);">Store details appear on printed receipts and the management dashboard.</span>
+        <span style="font-size:12px; color:var(--color-on-surface-variant);">Selecting a currency updates all prices, totals, reports, CFD screens, and receipts dynamically across the entire app.</span>
       </div>
     </div>`;
 }
@@ -126,6 +151,10 @@ function renderGeneralTab() {
 
 function renderTaxesTab() {
   const t = settingsStore.getTaxes();
+  const samplePrice = 25.00;
+  const sampleTax = samplePrice * (t.globalTaxRate / 100);
+  const sampleTotal = t.taxInclusive ? samplePrice : (samplePrice + sampleTax);
+
   return `
     <div style="display:flex; flex-direction:column; gap:24px;">
       <div>
@@ -154,16 +183,16 @@ function renderTaxesTab() {
         <div style="display:flex; flex-direction:column; gap:6px; font-size:13px;">
           <div style="display:flex; justify-content:space-between;">
             <span style="color:var(--color-on-surface-variant);">Item Price</span>
-            <span style="color:var(--color-on-surface); font-family:var(--font-mono);">$25.00</span>
+            <span style="color:var(--color-on-surface); font-family:var(--font-mono);">${formatCurrency(samplePrice)}</span>
           </div>
           <div style="display:flex; justify-content:space-between;">
             <span style="color:var(--color-on-surface-variant);">Tax (${t.globalTaxRate}%)</span>
-            <span style="color:#FFB703; font-family:var(--font-mono);">$${(25 * t.globalTaxRate / 100).toFixed(2)}</span>
+            <span style="color:#FFB703; font-family:var(--font-mono);">${formatCurrency(sampleTax)}</span>
           </div>
           <div style="height:1px; background:var(--color-surface-container-high); margin:4px 0;"></div>
           <div style="display:flex; justify-content:space-between; font-weight:700;">
             <span style="color:var(--color-on-surface);">${t.taxInclusive ? 'Total (tax included)' : 'Total'}</span>
-            <span style="color:var(--color-on-surface); font-family:var(--font-mono);">$${t.taxInclusive ? '25.00' : (25 + 25 * t.globalTaxRate / 100).toFixed(2)}</span>
+            <span style="color:var(--color-on-surface); font-family:var(--font-mono);">${formatCurrency(sampleTotal)}</span>
           </div>
         </div>
       </div>
@@ -202,11 +231,11 @@ function renderReceiptsTab() {
         <div style="text-align:center; white-space:pre-wrap;">${r.headerMessage || '*** Your Header ***'}</div>
         <div style="text-align:center; font-size:10px; color:#666; margin:8px 0;">${settingsStore.getBusinessName()}</div>
         <div style="border-top:1px dashed #ccc; margin:8px 0; padding-top:8px;">
-          <div style="display:flex; justify-content:space-between;"><span>1x Burger</span><span>$12.00</span></div>
-          <div style="display:flex; justify-content:space-between;"><span>2x Cocktail</span><span>$24.00</span></div>
+          <div style="display:flex; justify-content:space-between;"><span>1x Burger</span><span>${formatCurrency(12.00)}</span></div>
+          <div style="display:flex; justify-content:space-between;"><span>2x Cocktail</span><span>${formatCurrency(24.00)}</span></div>
         </div>
         <div style="border-top:1px dashed #ccc; margin:8px 0; padding-top:8px;">
-          <div style="display:flex; justify-content:space-between; font-weight:bold;"><span>TOTAL</span><span>$37.80</span></div>
+          <div style="display:flex; justify-content:space-between; font-weight:bold;"><span>TOTAL</span><span>${formatCurrency(37.80)}</span></div>
         </div>
         <div style="border-top:1px dashed #ccc; margin:8px 0; padding-top:8px; text-align:center; white-space:pre-wrap; font-size:10px;">${r.footerMessage || 'Thank you!'}</div>
         ${r.showWifiPassword ? `<div style="text-align:center; margin-top:8px; font-size:10px;">Wi-Fi: ${r.wifiPassword || 'N/A'}</div>` : ''}
@@ -769,6 +798,12 @@ function bindEvents(el) {
     showToast('Settings saved successfully', 'success');
   });
 
+  // Currency select instant update
+  el.querySelector('#settings-currency')?.addEventListener('change', (e) => {
+    settingsStore.updateGeneral({ currencySymbol: e.target.value });
+    showToast(`Global currency updated to ${e.target.value}`, 'info');
+  });
+
   // Reset button
   el.querySelector('#btn-reset-settings')?.addEventListener('click', () => {
     if (confirm('Reset all settings to defaults? This cannot be undone.')) {
@@ -777,6 +812,62 @@ function bindEvents(el) {
       renderCurrentView(el);
     }
   });
+
+function collectFormData(el) {
+  // General Tab
+  const bName = el.querySelector('#settings-business-name')?.value;
+  const curr = el.querySelector('#settings-currency')?.value;
+  const phone = el.querySelector('#settings-phone')?.value;
+  const email = el.querySelector('#settings-email')?.value;
+  const addr = el.querySelector('#settings-address')?.value;
+  if (bName !== undefined || curr !== undefined || phone !== undefined || email !== undefined || addr !== undefined) {
+    settingsStore.updateGeneral({
+      ...(bName !== undefined && { businessName: bName.trim() }),
+      ...(curr !== undefined && { currencySymbol: curr.trim() }),
+      ...(phone !== undefined && { phone: phone.trim() }),
+      ...(email !== undefined && { email: email.trim() }),
+      ...(addr !== undefined && { address: addr.trim() }),
+    });
+  }
+
+  // Taxes Tab
+  const taxRate = el.querySelector('#settings-tax-rate')?.value;
+  if (taxRate !== undefined && taxRate !== '') {
+    settingsStore.updateTaxes({ globalTaxRate: parseFloat(taxRate) || 0 });
+  }
+
+  // Receipts Tab
+  const headerMsg = el.querySelector('#settings-receipt-header')?.value;
+  const footerMsg = el.querySelector('#settings-receipt-footer')?.value;
+  const wifiPass = el.querySelector('#settings-wifi-pass')?.value;
+  if (headerMsg !== undefined || footerMsg !== undefined || wifiPass !== undefined) {
+    settingsStore.updateReceipts({
+      ...(headerMsg !== undefined && { headerMessage: headerMsg }),
+      ...(footerMsg !== undefined && { footerMessage: footerMsg }),
+      ...(wifiPass !== undefined && { wifiPassword: wifiPass }),
+    });
+  }
+
+  // Hardware Tab
+  const posPrinter = el.querySelector('#settings-pos-printer')?.value;
+  const kdsPrinter = el.querySelector('#settings-kds-printer')?.value;
+  if (posPrinter !== undefined || kdsPrinter !== undefined) {
+    settingsStore.updateHardware({
+      ...(posPrinter !== undefined && { posPrinter }),
+      ...(kdsPrinter !== undefined && { kdsPrinter }),
+    });
+  }
+
+  // CFD Tab
+  const welcomeMsg = el.querySelector('#cfd-welcome-msg')?.value;
+  const qrUrl = el.querySelector('#cfd-qr-url')?.value;
+  if (welcomeMsg !== undefined || qrUrl !== undefined) {
+    settingsStore.updateCFD({
+      ...(welcomeMsg !== undefined && { welcomeMessage: welcomeMsg.trim() }),
+      ...(qrUrl !== undefined && { qrPaymentUrl: qrUrl.trim() }),
+    });
+  }
+}
 
   // ── CFD Carousel Events ─────────────────────────────────────────────────
 

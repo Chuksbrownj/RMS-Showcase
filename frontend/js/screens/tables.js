@@ -12,6 +12,7 @@ import { tableStore } from '../tableStore.js';
 import { posStore } from '../posStore.js';
 import { navigate } from '../router.js';
 import { showToast } from '../main.js';
+import { formatCurrency } from '../formatCurrency.js';
 
 let unsubscribe = null;
 let isEditorMode = false;
@@ -332,7 +333,7 @@ function renderTablesOnCanvas() {
       elapsedStr = elapsed >= 60 ? `${Math.floor(elapsed/60)}h ${elapsed%60}m` : `${elapsed}m`;
     }
     if (t.status === 'OCCUPIED' && t.orderTotal > 0) {
-      orderTotalStr = `$${t.orderTotal.toFixed(2)}`;
+      orderTotalStr = formatCurrency(t.orderTotal);
     }
 
     return `
@@ -457,7 +458,7 @@ function renderTableDrawer(tableId) {
       ${t.status === 'OCCUPIED' && t.orderTotal > 0 ? `
         <div style="display:flex; justify-content:space-between; align-items:center; margin-top:8px; padding-top:8px; border-top:1px solid var(--color-surface-container-high);">
           <span class="text-label-md text-on-surface-variant">Order Total</span>
-          <span style="font-family:var(--font-mono); font-size:16px; font-weight:700; color:#FFB703;">$${t.orderTotal.toFixed(2)}</span>
+          <span style="font-family:var(--font-mono); font-size:16px; font-weight:700; color:#FFB703;">${formatCurrency(t.orderTotal)}</span>
         </div>
         ${elapsedStr ? `
           <div style="display:flex; justify-content:space-between; align-items:center; margin-top:4px;">
