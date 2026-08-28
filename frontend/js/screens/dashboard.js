@@ -69,10 +69,6 @@ function getFilterLabel() {
   return labels[dashDateFilter] || 'All';
 }
 
-function getInitials(name) {
-  return name.split(' ').map(w => w[0]).slice(0, 2).join('').toUpperCase();
-}
-
 function calcShiftElapsed(startTime) {
   const now = new Date();
   const [h, m] = startTime.split(':').map(Number);

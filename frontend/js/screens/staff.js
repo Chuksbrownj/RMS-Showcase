@@ -1344,10 +1344,6 @@ function bindModalEvents(card, type, data) {
 
 /* ── Helpers ─────────────────────────────────────────────────────────────── */
 
-function getInitials(name) {
-  return name.split(' ').map(w => w[0]).slice(0, 2).join('').toUpperCase();
-}
-
 function toISODate(d) {
   return d.toISOString().slice(0, 10);
 }
