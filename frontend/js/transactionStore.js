@@ -56,7 +56,7 @@ class TransactionStore {
     return this.state;
   }
 
-  recordTransaction({ orderId, items, subtotal, tax, total, paymentMethod, orderType, table, receiptPrinted }) {
+  recordTransaction({ orderId, items, subtotal, tax, total, paymentMethod, orderType, table, receiptPrinted, waiter, serverStaffId, serverRole }) {
     const transaction = {
       id: `tx_${Date.now().toString().slice(-6)}`,
       orderId,
@@ -68,7 +68,10 @@ class TransactionStore {
       paymentMethod,
       orderType,
       table,
-      receiptPrinted: !!receiptPrinted // defaults to false
+      receiptPrinted: !!receiptPrinted, // defaults to false
+      waiter: waiter || 'Staff',
+      serverStaffId: serverStaffId || null,
+      serverRole: serverRole || null,
     };
 
     if (!Array.isArray(this.state.transactions)) {

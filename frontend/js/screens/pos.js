@@ -18,6 +18,8 @@ import { tableStore }     from '../tableStore.js';
 import { settingsStore }  from '../settingsStore.js';
 import { printReceipt }   from '../receiptPrinter.js';
 import { formatCurrency } from '../formatCurrency.js';
+import { biometricStore } from '../biometricStore.js';
+import { navigate }       from '../router.js';
 
 let activeCategory = 'All Items';
 let orderType = 'DINE_IN'; // 'WALK_IN' | 'DINE_IN'
@@ -191,6 +193,9 @@ function renderPos() {
   const pendingCount = posStore.getPendingBillsCount();
   const canOverridePrices = staffStore.hasPermission(getRole(), 'Override Prices');
   const cartWidth = getSavedCartWidth();
+  const activeServer = posStore.getServer();
+  const shiftSales = staffStore.getStaffShiftSales(activeServer.id);
+  const isBioEnrolled = biometricStore.isEnrolled(activeServer.id);
 
   return `
   <div class="split-pane" id="pos-split-pane">
@@ -201,6 +206,14 @@ function renderPos() {
         <h2 class="text-headline-sm">Categories</h2>
         
         <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+          <!-- Active Server & Live Shift Sales Pill -->
+          <button id="btn-pos-server-switcher" class="btn btn-secondary btn-sm" style="border-radius:99px; height:36px; padding:0 12px; background:var(--color-surface-container); border:1px solid var(--color-surface-container-high); font-weight:600; display:flex; align-items:center; gap:8px; cursor:pointer;" title="Tap to switch server or clock out">
+            <span class="avatar avatar--sm avatar--initials" style="width:24px; height:24px; font-size:10px; background:rgba(255,183,3,0.18); color:var(--color-primary);">${getInitials(activeServer.name)}</span>
+            <span style="font-size:12px; color:var(--color-on-surface); font-weight:600;">${activeServer.name.split(' ')[0]}</span>
+            <span class="chip" style="font-size:10px; padding:1px 6px; background:rgba(75,220,161,0.12); color:#4BDCA1; font-weight:700;">${formatCurrency(shiftSales)}</span>
+            <span class="material-symbols-outlined" style="font-size:15px; color:${isBioEnrolled ? 'var(--color-primary)' : 'var(--color-on-surface-variant)'};">${isBioEnrolled ? 'fingerprint' : 'badge'}</span>
+          </button>
+
           <!-- Pending Bills Pill Trigger -->
           <button id="btn-open-pending-bills" class="btn btn-secondary btn-sm" style="border-radius:99px; height:36px; padding:0 14px; background:rgba(75,220,161,0.12); color:#4BDCA1; border:1px solid rgba(75,220,161,0.4); font-weight:600; display:flex; align-items:center; gap:6px;">
             <span class="material-symbols-outlined" style="font-size:18px;">receipt_long</span>
@@ -498,6 +511,69 @@ function renderPos() {
       </div>
     </div>
   </div>
+
+  <!-- Fast Server Switcher & Shift Clock-Out Modal -->
+  <div id="pos-server-switcher-modal" class="modal-overlay" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.8); backdrop-filter:blur(8px); z-index:999; align-items:center; justify-content:center; padding:16px;">
+    <div class="modal-card" style="max-width:440px; width:95%; background:var(--color-surface); border-radius:20px; padding:24px; border:1px solid var(--color-surface-container-high); box-shadow:0 20px 50px rgba(0,0,0,0.5);">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; border-bottom:1px solid var(--color-surface-container-high); padding-bottom:12px;">
+        <div style="display:flex; align-items:center; gap:10px;">
+          <span class="material-symbols-outlined text-primary" style="font-size:24px;">fingerprint</span>
+          <div>
+            <h3 class="text-headline-sm" style="font-size:18px;">Active Server & Shift</h3>
+            <p class="text-body-sm text-on-surface-variant" style="font-size:12px;">Switch active cashier or clock out</p>
+          </div>
+        </div>
+        <button class="btn-icon" id="btn-close-server-modal"><span class="material-symbols-outlined">close</span></button>
+      </div>
+
+      <!-- Current Active Server Card -->
+      <div id="pos-active-server-card" style="background:var(--color-surface-container); border-radius:12px; padding:14px 16px; margin-bottom:18px; border:1px solid var(--color-primary); display:flex; align-items:center; justify-content:space-between;">
+        <div style="display:flex; align-items:center; gap:12px;">
+          <div class="avatar avatar--md avatar--initials" style="background:rgba(255,183,3,0.18); color:var(--color-primary);" id="pos-current-server-avatar">${getInitials(activeServer.name)}</div>
+          <div>
+            <div style="font-weight:700; color:var(--color-on-surface); font-size:14px;" id="pos-current-server-name">${activeServer.name} <span class="chip chip--ready" style="font-size:9px; padding:1px 5px;">Active</span></div>
+            <div class="text-label-md text-on-surface-variant" style="font-size:11px;" id="pos-current-server-sales">Role: ${activeServer.role} · Shift Sales: <strong class="text-primary">${formatCurrency(shiftSales)}</strong></div>
+          </div>
+        </div>
+        <button id="btn-server-clockout" class="btn btn-secondary btn-sm" style="border-radius:8px; font-size:11px; background:rgba(220,38,38,0.15); color:var(--color-error); border:1px solid rgba(220,38,38,0.3); font-weight:600;">
+          Clock Out
+        </button>
+      </div>
+
+      <div style="margin-bottom:10px;">
+        <span class="text-label-md text-on-surface-variant" style="text-transform:uppercase; letter-spacing:0.05em; font-size:11px;">Switch Active Staff Member</span>
+      </div>
+
+      <!-- Staff List -->
+      <div id="pos-server-switcher-list" style="display:flex; flex-direction:column; gap:8px; max-height:220px; overflow-y:auto; margin-bottom:18px;">
+        <!-- Populated dynamically -->
+      </div>
+
+      <!-- Fast Biometric Sensor Pad inside modal -->
+      <div style="border-top:1px solid var(--color-surface-container-high); padding-top:14px; text-align:center;">
+        <button id="btn-touch-switch-sensor" class="btn btn-full" style="background:rgba(255,183,3,0.12); border:1px dashed var(--color-primary); color:var(--color-primary); font-size:13px; font-weight:600; height:42px; border-radius:10px; display:flex; align-items:center; justify-content:center; gap:8px;">
+          <span class="material-symbols-outlined" style="font-size:20px;">fingerprint</span>
+          <span>Touch Sensor to Instant-Switch</span>
+        </button>
+      </div>
+
+    </div>
+  </div>
+  `;
+}
+
+function updateServerPill(el) {
+  const pill = el.querySelector('#btn-pos-server-switcher');
+  if (!pill) return;
+  const activeServer = posStore.getServer();
+  const shiftSales = staffStore.getStaffShiftSales(activeServer.id);
+  const isBioEnrolled = biometricStore.isEnrolled(activeServer.id);
+
+  pill.innerHTML = `
+    <span class="avatar avatar--sm avatar--initials" style="width:24px; height:24px; font-size:10px; background:rgba(255,183,3,0.18); color:var(--color-primary);">${getInitials(activeServer.name)}</span>
+    <span style="font-size:12px; color:var(--color-on-surface); font-weight:600;">${activeServer.name.split(' ')[0]}</span>
+    <span class="chip" style="font-size:10px; padding:1px 6px; background:rgba(75,220,161,0.12); color:#4BDCA1; font-weight:700;">${formatCurrency(shiftSales)}</span>
+    <span class="material-symbols-outlined" style="font-size:15px; color:${isBioEnrolled ? 'var(--color-primary)' : 'var(--color-on-surface-variant)'};">${isBioEnrolled ? 'fingerprint' : 'badge'}</span>
   `;
 }
 
@@ -506,15 +582,13 @@ function updateTableInfo(el) {
   const guests = posStore.getGuests();
   const infoEl = el.querySelector('#pos-header-table-info');
   const isWalkInTable = curTable === 'Walk-in';
-  const ctx = posStore.getTableContext();
+  const activeServer = posStore.getServer();
 
   if (infoEl) {
     if (isWalkInTable) {
-      infoEl.textContent = `Walk-in • ${guests} Guest${guests !== 1 ? 's' : ''}`;
-    } else if (ctx.serverName && ctx.serverName !== 'Staff') {
-      infoEl.textContent = `Table ${curTable} • Dine-in • Server: ${ctx.serverName}`;
+      infoEl.textContent = `Walk-in • ${guests} Guest${guests !== 1 ? 's' : ''} • Server: ${activeServer.name}`;
     } else {
-      infoEl.textContent = `Table ${curTable} • ${guests} Guests`;
+      infoEl.textContent = `Table ${curTable} • ${guests} Guests • Server: ${activeServer.name}`;
     }
   }
 }
@@ -1367,6 +1441,112 @@ function bindEvents(el) {
     }
   };
 
+  // Server Switcher Modal Triggers & Event Handlers
+  const serverSwitcherBtn = el.querySelector('#btn-pos-server-switcher');
+  const serverModal = el.querySelector('#pos-server-switcher-modal');
+  const closeServerModalBtn = el.querySelector('#btn-close-server-modal');
+  const serverList = el.querySelector('#pos-server-switcher-list');
+
+  const populateServerList = () => {
+    if (!serverList) return;
+    const currentServer = posStore.getServer();
+    const employees = staffStore.getActiveEmployees();
+
+    serverList.innerHTML = employees.map(emp => {
+      const isCurrent = emp.id === currentServer.id;
+      const empBio = biometricStore.isEnrolled(emp.id);
+      const empSales = staffStore.getStaffShiftSales(emp.id);
+      return `
+        <button class="btn-swap-server" data-id="${emp.id}" style="width:100%; display:flex; align-items:center; justify-content:space-between; padding:10px 14px; background:${isCurrent ? 'rgba(255,183,3,0.08)' : 'var(--color-surface-container-low)'}; border:1px solid ${isCurrent ? 'var(--color-primary)' : 'var(--color-surface-container-high)'}; border-radius:10px; cursor:pointer; text-align:left; transition:all 0.2s;">
+          <div style="display:flex; align-items:center; gap:10px;">
+            <div class="avatar avatar--sm avatar--initials">${getInitials(emp.name)}</div>
+            <div>
+              <div style="font-size:13px; font-weight:600; color:var(--color-on-surface);">${emp.name}</div>
+              <div class="text-label-md text-on-surface-variant" style="font-size:10px;">${emp.role} · ${formatCurrency(empSales)} sales today</div>
+            </div>
+          </div>
+          <div style="display:flex; align-items:center; gap:6px;">
+            ${empBio ? '<span class="material-symbols-outlined" style="font-size:16px; color:var(--color-tertiary);" title="Fingerprint Verified">fingerprint</span>' : ''}
+            <span class="btn btn-secondary btn-sm" style="font-size:11px; padding:2px 8px; border-radius:6px; pointer-events:none;">${isCurrent ? 'Active' : 'Switch'}</span>
+          </div>
+        </button>
+      `;
+    }).join('');
+  };
+
+  if (serverSwitcherBtn && serverModal) {
+    serverSwitcherBtn.addEventListener('click', () => {
+      populateServerList();
+      serverModal.style.display = 'flex';
+    });
+  }
+
+  if (closeServerModalBtn && serverModal) {
+    closeServerModalBtn.addEventListener('click', () => {
+      serverModal.style.display = 'none';
+    });
+  }
+
+  if (serverList) {
+    serverList.addEventListener('click', (e) => {
+      const swapBtn = e.target.closest('.btn-swap-server');
+      if (!swapBtn) return;
+      const empId = swapBtn.dataset.id;
+      const targetEmp = staffStore.getEmployeeById(empId);
+      if (targetEmp) {
+        posStore.setServer(targetEmp);
+        if (!staffStore.isClockedIn(targetEmp.id)) {
+          staffStore.clockIn(targetEmp.id, 'MANUAL');
+        }
+        biometricStore.playBiometricBeep(true);
+        showToast(`Active server switched to ${targetEmp.name}`, 'success');
+        updateServerPill(el);
+        updateTableInfo(el);
+        serverModal.style.display = 'none';
+      }
+    });
+  }
+
+  const sensorBtn = el.querySelector('#btn-touch-switch-sensor');
+  if (sensorBtn) {
+    sensorBtn.addEventListener('click', async () => {
+      try {
+        const result = await biometricStore.verifyBiometric();
+        if (result.success) {
+          const emp = staffStore.getEmployeeById(result.employeeId) || staffStore.getActiveEmployees()[0];
+          if (emp) {
+            posStore.setServer(emp);
+            if (!staffStore.isClockedIn(emp.id)) {
+              staffStore.clockIn(emp.id, 'FINGERPRINT');
+            }
+            showToast(`Biometric match! Active server: ${emp.name}`, 'success');
+            updateServerPill(el);
+            updateTableInfo(el);
+            serverModal.style.display = 'none';
+          }
+        } else {
+          showToast('Fingerprint verification failed', 'error');
+        }
+      } catch (err) {
+        showToast('Sensor verification error', 'error');
+      }
+    });
+  }
+
+  const clockoutBtn = el.querySelector('#btn-server-clockout');
+  if (clockoutBtn) {
+    clockoutBtn.addEventListener('click', () => {
+      const activeServer = posStore.getServer();
+      if (confirm(`Clock out ${activeServer.name} for the day?`)) {
+        const summary = staffStore.clockOut(activeServer.id);
+        const earnedSales = summary ? summary.shiftSales : 0;
+        showToast(`${activeServer.name} clocked out (${formatCurrency(earnedSales)} total sales)`, 'info');
+        serverModal.style.display = 'none';
+        navigate('login');
+      }
+    });
+  }
+
   // Initialize Draggable Resizer Edge
   initCartResizer(el);
 }
@@ -1591,6 +1771,8 @@ async function submitOrder(el) {
   };
 
   try {
+    const currentServer = posStore.getServer();
+
     // Only dispatch to API and KDS if it's new or dirty (not just a payment action on a dispatched tab)
     if (isWalkIn || cartStatus === 'new' || cartStatus === 'dirty') {
       createOrder(req).catch(() => {});
@@ -1600,6 +1782,8 @@ async function submitOrder(el) {
         orderId,
         table: isWalkIn ? 'Walk-in' : currentTable,
         orderType: isWalkIn ? 'WALK_IN' : 'DINE_IN',
+        waiter: currentServer.name,
+        serverStaffId: currentServer.id,
         items: cart.map(c => ({
           name: c.item.name,
           qty: c.qty,
@@ -1616,10 +1800,22 @@ async function submitOrder(el) {
       // Walk-in: Payment taken now & State Committed FIRST
       dashboardStore.recordTransaction(cart, total);
       const tx = transactionStore.recordTransaction({
-        orderId, items: cart, subtotal, tax, total, paymentMethod, orderType: 'WALK_IN', table: 'Walk-in'
+        orderId, 
+        items: cart, 
+        subtotal, 
+        tax, 
+        total, 
+        paymentMethod, 
+        orderType: 'WALK_IN', 
+        table: 'Walk-in',
+        waiter: currentServer.name,
+        serverStaffId: currentServer.id,
+        serverRole: currentServer.role
       });
+      staffStore.recordStaffSale(currentServer.id, total);
+      updateServerPill(el);
 
-      showToast(`Order #${orderId.slice(-4)} paid & sent to kitchen!`, 'success');
+      showToast(`Order #${orderId.slice(-4)} paid & sent to kitchen! (Server: ${currentServer.name})`, 'success');
       posStore.updateCurrentCart([]);
       posStore.setCartStatus(currentTable, 'new');
       
@@ -1636,7 +1832,8 @@ async function submitOrder(el) {
         total,
         paymentMethod,
         table: 'Walk-in',
-        orderType: 'WALK_IN'
+        orderType: 'WALK_IN',
+        waiter: currentServer.name
       };
       setTimeout(async () => {
         try {
@@ -1652,10 +1849,22 @@ async function submitOrder(el) {
       // Dine-in Payment: State Committed FIRST
       dashboardStore.recordTransaction(cart, total);
       const tx = transactionStore.recordTransaction({
-        orderId, items: cart, subtotal, tax, total, paymentMethod, orderType: 'DINE_IN', table: currentTable
+        orderId, 
+        items: cart, 
+        subtotal, 
+        tax, 
+        total, 
+        paymentMethod, 
+        orderType: 'DINE_IN', 
+        table: currentTable,
+        waiter: currentServer.name,
+        serverStaffId: currentServer.id,
+        serverRole: currentServer.role
       });
+      staffStore.recordStaffSale(currentServer.id, total);
+      updateServerPill(el);
 
-      showToast(`Payment processed for Table ${currentTable}!`, 'success');
+      showToast(`Payment processed for Table ${currentTable}! (Server: ${currentServer.name})`, 'success');
       posStore.clearOpenTab(currentTable);
       posStore.updateCurrentCart([]);
       posStore.setCartStatus(currentTable, 'new');
@@ -1681,7 +1890,8 @@ async function submitOrder(el) {
         total,
         paymentMethod,
         table: currentTable,
-        orderType: 'DINE_IN'
+        orderType: 'DINE_IN',
+        waiter: currentServer.name
       };
       setTimeout(async () => {
         try {

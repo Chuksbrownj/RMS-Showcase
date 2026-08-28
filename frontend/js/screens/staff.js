@@ -7,6 +7,8 @@
 import { staffStore, generateRoster } from '../staffStore.js';
 import { showToast } from '../main.js';
 import { getRole, Roles } from '../auth.js';
+import { biometricStore } from '../biometricStore.js';
+import { formatCurrency } from '../formatCurrency.js';
 
 let activeTab = 'directory';
 let unsubscribe = null;
@@ -185,6 +187,7 @@ function renderDirectory(container) {
             <th style="padding:14px 20px;">Employee</th>
             <th style="padding:14px 12px;">Role</th>
             <th style="padding:14px 12px;">PIN</th>
+            <th style="padding:14px 12px;">Biometrics</th>
             <th style="padding:14px 12px;">Pay</th>
             <th style="padding:14px 12px;">Rate</th>
             <th style="padding:14px 12px;">DOB</th>
@@ -194,7 +197,7 @@ function renderDirectory(container) {
         </thead>
         <tbody>
           ${filtered.length === 0 ? `
-            <tr>              <td colspan="8">
+            <tr><td colspan="9">
               <div class="empty-state" style="padding:48px 0;">
                 <span class="material-symbols-outlined">person_off</span>
                 <p>No employees match your filter.</p>
@@ -205,6 +208,7 @@ function renderDirectory(container) {
             const roleColor = roleInfo ? roleInfo.color : '#9e8f78';
             const roleLabel = roleInfo ? roleInfo.label : emp.role;
             const isActive = emp.status === 'active';
+            const isBio = biometricStore.isEnrolled(emp.id);
             return `
             <tr style="border-bottom:1px solid var(--color-surface-container-high); transition:background 0.15s;" onmouseover="this.style.background='var(--color-surface-container)'" onmouseout="this.style.background=''">
               <td style="padding:14px 20px;">
@@ -227,6 +231,12 @@ function renderDirectory(container) {
               <td style="padding:14px 12px;">
                 <span style="font-family:var(--font-mono); font-size:14px; font-weight:600; letter-spacing:0.1em; color:var(--color-on-surface); background:var(--color-surface-container-high); padding:4px 10px; border-radius:6px;">
                   ${emp.pin}
+                </span>
+              </td>
+              <td style="padding:14px 12px;">
+                <span class="chip" style="background:${isBio ? 'rgba(75,220,161,0.15)' : 'rgba(255,255,255,0.05)'}; color:${isBio ? 'var(--color-tertiary)' : 'var(--color-on-surface-variant)'}; border:1px solid ${isBio ? 'rgba(75,220,161,0.3)' : 'var(--color-surface-container-high)'}; font-size:10px;">
+                  <span class="material-symbols-outlined" style="font-size:12px;">${isBio ? 'fingerprint' : 'lock'}</span>
+                  ${isBio ? 'ENROLLED' : 'NO BIO'}
                 </span>
               </td>
               <td style="padding:14px 12px;">
@@ -1045,6 +1055,32 @@ function renderEditEmployeeModal(emp) {
         </div>
       </div>
 
+      <!-- Row 8: Biometric Fingerprint Management -->
+      <div style="background:var(--color-surface-container-low); border-radius:12px; padding:14px 16px; border:1px solid var(--color-surface-container-high); display:flex; justify-content:space-between; align-items:center;">
+        <div style="display:flex; align-items:center; gap:12px;">
+          <div style="width:38px; height:38px; border-radius:50%; background:rgba(255,183,3,0.15); color:var(--color-primary); display:flex; align-items:center; justify-content:center;">
+            <span class="material-symbols-outlined" style="font-size:22px;">fingerprint</span>
+          </div>
+          <div>
+            <div style="font-weight:600; font-size:13px; color:var(--color-on-surface);">Biometric Authentication</div>
+            <div class="text-label-md" style="font-size:11px; color:var(--color-on-surface-variant);" id="edit-emp-bio-status">
+              ${biometricStore.isEnrolled(emp.id) ? '<span class="text-primary" style="font-weight:600;">● Fingerprint Registered</span>' : '<span style="opacity:0.7;">○ No Fingerprint Registered</span>'}
+            </div>
+          </div>
+        </div>
+        <div>
+          ${biometricStore.isEnrolled(emp.id) ? `
+            <button type="button" id="btn-remove-bio" data-id="${emp.id}" class="btn btn-secondary btn-sm" style="font-size:11px; color:var(--color-error); border-color:rgba(220,38,38,0.3);">
+              Remove
+            </button>
+          ` : `
+            <button type="button" id="btn-enroll-bio" data-id="${emp.id}" data-name="${emp.name}" class="btn btn-primary btn-sm" style="font-size:11px; background:#FFB703; color:#412d00; font-weight:700;">
+              Enroll Fingerprint
+            </button>
+          `}
+        </div>
+      </div>
+
       <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:8px; position:sticky; bottom:0; background:var(--color-surface-container); padding-top:12px; border-top:1px solid var(--color-surface-container-high);">
         <button type="button" class="btn btn-secondary modal-close-btn">Cancel</button>
         <button type="submit" class="btn btn-primary" style="background:#FFB703; color:#412d00; font-weight:700;">
@@ -1247,6 +1283,36 @@ function bindModalEvents(card, type, data) {
       });
       showToast(`${name} updated`, 'success');
       closeModal();
+    });
+
+    // Biometric Enrollment Button
+    card.querySelector('#btn-enroll-bio')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      const empId = btn.dataset.id;
+      const empName = btn.dataset.name;
+      btn.disabled = true;
+      btn.textContent = 'Scanning...';
+
+      const result = await biometricStore.enrollEmployee(empId, empName);
+      if (result.success) {
+        showToast(`Fingerprint enrolled for ${empName}!`, 'success');
+        openModal('editEmployee', staffStore.getEmployeeById(empId));
+      } else {
+        showToast(result.error || 'Enrollment failed', 'error');
+        btn.disabled = false;
+        btn.textContent = 'Enroll Fingerprint';
+      }
+    });
+
+    // Biometric Removal Button
+    card.querySelector('#btn-remove-bio')?.addEventListener('click', (e) => {
+      const btn = e.currentTarget;
+      const empId = btn.dataset.id;
+      if (confirm('Remove enrolled fingerprint for this employee?')) {
+        biometricStore.removeEnrollment(empId);
+        showToast('Fingerprint removed', 'info');
+        openModal('editEmployee', staffStore.getEmployeeById(empId));
+      }
     });
   }
 
