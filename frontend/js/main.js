@@ -284,8 +284,9 @@ function updateGlobalUI() {
   // Update Header User Info
   const user = getCurrentUser();
   if (user) {
-    document.getElementById('header-user-name').textContent = user.name;
-    document.getElementById('header-user-role').textContent = user.role.replace('_', ' ');
+    document.getElementById('header-user-name').textContent = user.name || user.sub || 'Staff';
+    const roleLabel = (user.role || '').replace(/_/g, ' ');
+    document.getElementById('header-user-role').textContent = roleLabel;
   }
 
   // Enforce sidebar permissions from live state

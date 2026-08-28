@@ -35,7 +35,7 @@ func (f *Formatter) FormatSubTicket(ticket models.SubTicket) []byte {
 	buf.Write(escUnbold)
 	buf.WriteString(fmt.Sprintf("Ticket: %s\n", ticket.SubTicketID[:8]))
 	buf.WriteString(fmt.Sprintf("Order:  %s\n", ticket.ParentOrderID[:8]))
-	buf.WriteString(time.Now().Format("02 Jan 2006  15:04:05") + "\n")
+	buf.WriteString(time.Now().Format("02 Jan 2006  15:04:05\n"))
 	buf.Write(escLeft)
 	buf.Write(divider)
 

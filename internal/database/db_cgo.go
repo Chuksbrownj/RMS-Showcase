@@ -111,3 +111,24 @@ func (d *cgoDatabase) StartSyncWorker(supabaseURL, apiKey string) error {
 func (d *cgoDatabase) Close() {
 	log.Println("[DB] database handle released")
 }
+
+func (d *cgoDatabase) AuthenticateByPin(username, pin string) (string, error) {
+	cUsername := C.CString(username)
+	defer C.free(unsafe.Pointer(cUsername))
+	cPin := C.CString(pin)
+	defer C.free(unsafe.Pointer(cPin))
+
+	result := C.authenticate_by_pin_ffi(d.handle, cUsername, cPin)
+	if !bool(result.success) {
+		msg := ""
+		if result.error_message != nil {
+			msg = C.GoString(result.error_message)
+			C.free_string(result.error_message)
+		}
+		return "", fmt.Errorf("authentication failed: %s", msg)
+	}
+
+	token := C.GoString(result.token)
+	C.free_string(result.token)
+	return token, nil
+}

@@ -31,3 +31,8 @@ func (s *stubDB) StartSyncWorker(supabaseURL, apiKey string) error {
 }
 
 func (s *stubDB) Close() {}
+
+func (s *stubDB) AuthenticateByPin(username, pin string) (string, error) {
+	log.Printf("[DB] stub: would authenticate user %s", username)
+	return "dummy_token_123", nil
+}

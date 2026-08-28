@@ -13,11 +13,17 @@ import (
 	wshub "github.com/officialmsc/rms/internal/websocket"
 )
 
-func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler *orders.Handler, wsHandler *wshub.Handler) {
+func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler *orders.Handler, wsHandler *wshub.Handler, authHandler *AuthHandler) {
 	app.Get("/health", healthCheck)
+
+	// Serve the frontend UI
+	app.Static("/", "./frontend")
 
 	app.Use("/ws", wsHandler.Upgrade)
 	app.Get("/ws", fws.New(wsHandler.Handle))
+
+	authGroup := app.Group("/api/v1/auth")
+	authGroup.Post("/login", authHandler.Login)
 
 	api := app.Group("/api/v1", middleware.Auth(sec))
 

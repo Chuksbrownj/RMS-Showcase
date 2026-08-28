@@ -47,11 +47,27 @@ export function isAuthenticated() {
 
 /* ── JWT Decode ────────────────────────────────────────────────────────── */
 
+// Maps DB role names to frontend Roles constants
+const ROLE_MAP = {
+  'administrator': 'SUPERADMIN',
+  'superadmin':    'SUPERADMIN',
+  'manager':       'MANAGER',
+  'waiter':        'WAITER',
+  'chef':          'CHEF_BARTENDER',
+  'bartender':     'CHEF_BARTENDER',
+  'chef_bartender':'CHEF_BARTENDER',
+};
+
 function decodeToken(token) {
   try {
     const [, payload] = token.split('.');
     const json = atob(payload.replace(/-/g, '+').replace(/_/g, '/'));
-    return JSON.parse(json);
+    const claims = JSON.parse(json);
+    // Normalise role: map DB lowercase → uppercase frontend constant
+    if (claims.role) {
+      claims.role = ROLE_MAP[claims.role.toLowerCase()] || claims.role.toUpperCase();
+    }
+    return claims;
   } catch { return null; }
 }
 
@@ -98,26 +114,22 @@ export function defaultScreenForRole(role) {
  * @returns {Promise<{ token: string, role: string }>}
  */
 export async function login(username, pin) {
-  // Dev stub — map well-known PINs to roles
-  const devUsers = {
-    '1234': { role: Roles.WAITER,         name: 'Jenny W.',       user_id: 'u-001' },
-    '5678': { role: Roles.CHEF_BARTENDER, name: 'Chef Marco',     user_id: 'u-002' },
-    '9999': { role: Roles.MANAGER,        name: 'Manager Sam',    user_id: 'u-003' },
-    '0000': { role: Roles.SUPERADMIN,     name: 'Superadmin Root', user_id: 'u-004' },
-  };
+  const response = await fetch('/api/v1/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, pin })
+  });
 
-  const match = devUsers[pin];
-  if (!match) throw new Error('Invalid PIN');
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({}));
+    throw new Error(err.error || 'Authentication failed');
+  }
 
-  // Fabricate a signed-looking JWT (header.payload.signature — not cryptographically valid)
-  const header  = btoa(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
-  const payload = btoa(JSON.stringify({
-    ...match,
-    exp: Math.floor(Date.now() / 1000) + 8 * 3600, // 8 hour shift
-    iat: Math.floor(Date.now() / 1000),
-  }));
-  const token = `${header}.${payload}.dev-signature`;
+  const data = await response.json();
+  if (!data.token) {
+    throw new Error('No token returned');
+  }
 
-  setToken(token);
-  return { token, role: match.role };
+  setToken(data.token);
+  return { token: data.token, role: getRole() };
 }
