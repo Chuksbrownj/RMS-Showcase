@@ -11,6 +11,10 @@ type Config struct {
 	ShutdownTimeout   time.Duration
 	Env               string
 	RustBridgeEnabled bool
+	DBPath            string
+	DBPassphrase      string
+	SupabaseURL       string
+	SupabaseKey       string
 }
 
 func Load() *Config {
@@ -19,6 +23,10 @@ func Load() *Config {
 		ShutdownTimeout:   getDurationEnv("SHUTDOWN_TIMEOUT_SECONDS", 10) * time.Second,
 		Env:               getEnv("APP_ENV", "development"),
 		RustBridgeEnabled: getBoolEnv("RUST_BRIDGE_ENABLED", false),
+		DBPath:            getEnv("DB_PATH", "./rms_local.db"),
+		DBPassphrase:      getEnv("DB_PASSPHRASE", ""),
+		SupabaseURL:       getEnv("SUPABASE_URL", ""),
+		SupabaseKey:       getEnv("SUPABASE_API_KEY", ""),
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 
 	"github.com/gofiber/fiber/v2"
 
+	"github.com/officialmsc/rms/internal/database"
 	"github.com/officialmsc/rms/internal/inventory"
 	"github.com/officialmsc/rms/internal/models"
 	"github.com/officialmsc/rms/internal/printer"
@@ -21,6 +22,7 @@ type Handler struct {
 	printer   *printer.Router
 	inventory *inventory.InventoryService
 	sync      *dbsync.Worker
+	db        database.DB
 }
 
 func NewHandler(
@@ -30,6 +32,7 @@ func NewHandler(
 	pr *printer.Router,
 	inv *inventory.InventoryService,
 	sw *dbsync.Worker,
+	db database.DB,
 ) *Handler {
 	return &Handler{
 		service:   svc,
@@ -38,6 +41,7 @@ func NewHandler(
 		printer:   pr,
 		inventory: inv,
 		sync:      sw,
+		db:        db,
 	}
 }
 
@@ -55,6 +59,10 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 	order, err := h.service.CreateOrder(req)
 	if err != nil {
 		return fiber.NewError(fiber.StatusUnprocessableEntity, err.Error())
+	}
+
+	if err := h.db.PersistOrder(order); err != nil {
+		log.Printf("[ORDER] db persist failed for %s: %v", order.OrderID, err)
 	}
 
 	for _, st := range order.SubTickets {
@@ -81,7 +89,7 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 func (h *Handler) ListOrders(c *fiber.Ctx) error {
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
 		"orders": []interface{}{},
-		"note":   "DB integration pending",
+		"note":   "DB query integration pending",
 	})
 }
 
@@ -97,6 +105,10 @@ func (h *Handler) UpdateSubTicketStatus(c *fiber.Ctx) error {
 
 	orderID := c.Params("orderID")
 	subTicketID := c.Params("subTicketID")
+
+	if err := h.db.UpdateOrderStatus(orderID, string(req.Status)); err != nil {
+		log.Printf("[ORDER] db status update failed for %s: %v", orderID, err)
+	}
 
 	payload := fiber.Map{
 		"order_id":      orderID,

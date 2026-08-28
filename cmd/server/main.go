@@ -10,6 +10,7 @@ import (
 	"github.com/gofiber/fiber/v2"
 
 	"github.com/officialmsc/rms/internal/config"
+	"github.com/officialmsc/rms/internal/database"
 	"github.com/officialmsc/rms/internal/inventory"
 	"github.com/officialmsc/rms/internal/middleware"
 	"github.com/officialmsc/rms/internal/orders"
@@ -26,11 +27,21 @@ func main() {
 	bridge := security.NewBridge()
 	secService := security.NewSecurityService(bridge)
 
+	db, err := database.Open(cfg.DBPath, cfg.DBPassphrase)
+	if err != nil {
+		log.Fatalf("[RMS] Failed to open database: %v", err)
+	}
+	defer db.Close()
+
+	if err := db.StartSyncWorker(cfg.SupabaseURL, cfg.SupabaseKey); err != nil {
+		log.Printf("[RMS] Sync worker warning: %v", err)
+	}
+
 	hub := wshub.NewHub()
 	go hub.Run()
 
 	localStore := dbsync.NewInMemoryLocalStore()
-	cloudStore := dbsync.NewNoopCloudStore(false)
+	cloudStore := dbsync.NewNoopCloudStore(cfg.SupabaseURL != "")
 	syncWorker := dbsync.NewWorker(localStore, cloudStore)
 	go syncWorker.Run()
 
@@ -42,7 +53,7 @@ func main() {
 
 	catalog := orders.NewInMemoryCatalog()
 	orderService := orders.NewOrderService(catalog)
-	orderHandler := orders.NewHandler(orderService, secService, hub, pRouter, invService, syncWorker)
+	orderHandler := orders.NewHandler(orderService, secService, hub, pRouter, invService, syncWorker, db)
 	wsHandler := wshub.NewHandler(hub)
 
 	app := fiber.New(fiber.Config{
