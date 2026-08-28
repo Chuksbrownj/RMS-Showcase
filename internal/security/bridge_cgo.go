@@ -22,6 +22,9 @@ func NewBridge() Bridge {
 type cgoBridge struct{}
 
 func (b *cgoBridge) ValidateJWT(token string) (string, bool, error) {
+	if token == "" {
+		return "", false, nil
+	}
 	cToken := C.CString(token)
 	defer C.free(unsafe.Pointer(cToken))
 
@@ -43,7 +46,11 @@ func (b *cgoBridge) SanitizeInput(input string) (string, error) {
 	if !bool(result.ok) {
 		return "", fmt.Errorf("security: sanitization failed")
 	}
-	return C.GoStringN(&result.output[0], C.int(result.output_len)), nil
+	outLen := C.int(result.output_len)
+	if outLen > 4096 {
+		outLen = 4096
+	}
+	return C.GoStringN(&result.output[0], outLen), nil
 }
 
 func (b *cgoBridge) SignTransaction(payload []byte) (string, error) {
@@ -57,5 +64,9 @@ func (b *cgoBridge) SignTransaction(payload []byte) (string, error) {
 	if !bool(result.ok) {
 		return "", fmt.Errorf("security: signing failed")
 	}
-	return C.GoStringN(&result.signature[0], C.int(result.sig_len)), nil
+	sigLen := C.int(result.sig_len)
+	if sigLen > 256 {
+		sigLen = 256
+	}
+	return C.GoStringN(&result.signature[0], sigLen), nil
 }
