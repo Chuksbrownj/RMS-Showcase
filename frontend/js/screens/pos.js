@@ -584,18 +584,18 @@ function renderGrid(el) {
           
           <!-- Out of Stock Badge Overlay -->
           ${isOutOfStock ? `
-            <div style="position:absolute; inset:0; background:rgba(0,0,0,0.7); display:flex; align-items:center; justify-content:center;">
-              <span class="chip" style="background:var(--color-error); color:white; font-weight:700; font-size:11px; letter-spacing:0.05em;">OUT OF STOCK</span>
+            <div style="position:absolute; inset:0; background:rgba(0,0,0,0.65); backdrop-filter:blur(3px); -webkit-backdrop-filter:blur(3px); display:flex; align-items:center; justify-content:center; z-index:2;">
+              <span class="stock-badge stock-badge--out" style="font-size:11px; letter-spacing:0.05em; padding:4px 12px;">OUT OF STOCK</span>
             </div>
           ` : isLowStock ? `
-            <div style="position:absolute; top:8px; left:8px;">
-              <span class="chip" style="background:rgba(255,184,0,0.92); color:#412d00; font-weight:700; font-size:10px;">
+            <div style="position:absolute; top:8px; left:8px; z-index:2;">
+              <span class="stock-badge stock-badge--low">
                 LOW: ${item.quantity} ${uomDisplay}
               </span>
             </div>
           ` : `
-            <div style="position:absolute; top:8px; left:8px;">
-              <span class="chip" style="background:rgba(0,0,0,0.65); color:var(--color-on-surface); font-size:10px; font-weight:600;">
+            <div style="position:absolute; top:8px; left:8px; z-index:2;">
+              <span class="stock-badge stock-badge--standard">
                 ${item.quantity} ${uomDisplay}
               </span>
             </div>
@@ -603,8 +603,10 @@ function renderGrid(el) {
           
           <!-- SKU Badge -->
           ${item.sku ? `
-            <div style="position:absolute; bottom:6px; right:6px; background:rgba(0,0,0,0.75); padding:2px 6px; border-radius:4px; font-family:var(--font-mono); font-size:9px; color:var(--color-on-surface-variant);">
-              ${item.sku}
+            <div style="position:absolute; bottom:6px; right:6px; z-index:2;">
+              <span class="stock-badge stock-badge--sku">
+                ${item.sku}
+              </span>
             </div>
           ` : ''}
         </div>
