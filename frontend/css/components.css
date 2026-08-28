@@ -202,7 +202,8 @@
 .chip--ready      { background: rgba(74,207,142,0.18);color: #4ACF8E; border: 1px solid rgba(74,207,142,0.4); }
 .chip--fulfilled  { background: rgba(53,53,52,0.3);  color: var(--color-surface-bright); }
 .chip--cancelled  { background: rgba(147,0,10,0.2);  color: var(--color-error); border: 1px solid rgba(255,180,171,0.3); }
-.chip--dine-in    { background: rgba(74,207,142,0.18);color: #4ACF8E; border: 1px solid rgba(74,207,142,0.4); }
+.chip--dine-in,
+.chip--walk-in    { background: rgba(251,172,3,0.15); color: #FBAC03; border: 1px solid rgba(251,172,3,0.4); }
 .chip--bar        { background: rgba(255,184,0,0.15); color: var(--color-entity-bar); }
 .chip--grill      { background: rgba(255,107,53,0.15);color: var(--color-entity-grill); }
 .chip--restaurant { background: rgba(74,207,142,0.18);color: #4ACF8E; border: 1px solid rgba(74,207,142,0.4); }
@@ -210,13 +211,22 @@
 /* --- Light Mode High-Contrast Status Chips (WCAG AAA compliant) --- */
 [data-theme="light"] .chip--ready,
 .light .chip--ready,
-[data-theme="light"] .chip--dine-in,
-.light .chip--dine-in,
 [data-theme="light"] .chip--restaurant,
 .light .chip--restaurant {
   background: rgba(74, 207, 142, 0.18);
   color: #052E16;
   border: 1px solid #4ACF8E;
+}
+
+[data-theme="light"] .chip--dine-in,
+.light .chip--dine-in,
+[data-theme="light"] .chip--walk-in,
+.light .chip--walk-in,
+[data-theme="light"] #pos-order-type-badge,
+.light #pos-order-type-badge {
+  background: rgba(251, 172, 3, 0.15) !important;
+  color: #523500 !important;
+  border: 1px solid #FBAC03 !important;
 }
 
 [data-theme="light"] .chip--preparing,
@@ -1412,5 +1422,27 @@
   font-weight: 900;
   color: #FFB703;
 }
+
+/* --- Hold Order Action Button (#49C27D) --- */
+#btn-hold-active-order,
+.btn--hold-order {
+  background: rgba(73, 194, 125, 0.18);
+  color: #49C27D;
+  border: 1px solid rgba(73, 194, 125, 0.4);
+  transition: all 0.15s ease;
+}
+#btn-hold-active-order:hover,
+.btn--hold-order:hover {
+  background: rgba(73, 194, 125, 0.28);
+}
+[data-theme="light"] #btn-hold-active-order,
+.light #btn-hold-active-order,
+[data-theme="light"] .btn--hold-order,
+.light .btn--hold-order {
+  background: rgba(73, 194, 125, 0.18) !important;
+  color: #033B1E !important;
+  border: 1px solid #49C27D !important;
+}
+
 
 

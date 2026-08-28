@@ -325,7 +325,7 @@ function renderPos() {
 
           <!-- Row 3: Action bar -->
           <div style="display:grid; grid-template-columns:1fr auto auto; gap:8px;">
-            <button id="btn-hold-active-order" class="btn" style="height:38px; font-weight:700; font-size:12px; background:rgba(255,183,3,0.15); border:none; border-radius:10px; color:#FFB703; display:flex; align-items:center; justify-content:center; gap:6px; cursor:pointer;">
+            <button id="btn-hold-active-order" class="btn btn--hold-order" style="height:38px; font-weight:700; font-size:12px; border-radius:10px; display:flex; align-items:center; justify-content:center; gap:6px; cursor:pointer;">
               <span class="material-symbols-outlined" style="font-size:16px;">pause</span> Hold Order
             </button>
             <button id="btn-cart-calculator" class="btn" style="height:38px; width:38px; padding:0; font-weight:700; background:var(--color-surface-container-high); border:none; border-radius:10px; color:#FFB703; display:flex; align-items:center; justify-content:center; cursor:pointer;" title="Quick Change Calculator">
@@ -617,21 +617,16 @@ function updateOrderTypeBadge(el) {
   const currentOrderType = posStore.getOrderType();
   if (currentOrderType === 'WALK_IN') {
     badge.textContent = '● Walk-in';
-    badge.style.background = 'rgba(255,183,3,0.2)';
-    badge.style.color = '#FFB703';
-    badge.style.border = 'none';
-    badge.style.fontWeight = '800';
-    badge.style.fontSize = '10px';
-    badge.className = 'chip';
+    badge.className = 'chip chip--walk-in';
   } else {
     badge.textContent = '● Dine-in';
-    badge.style.background = 'rgba(74,207,142,0.18)';
-    badge.style.color = '#4ACF8E';
-    badge.style.border = 'none';
-    badge.style.fontWeight = '800';
-    badge.style.fontSize = '10px';
-    badge.className = 'chip';
+    badge.className = 'chip chip--dine-in';
   }
+  badge.style.background = '';
+  badge.style.color = '';
+  badge.style.border = '';
+  badge.style.fontWeight = '800';
+  badge.style.fontSize = '10px';
 }
 
 function updateOrderNumberDisplay(el) {
