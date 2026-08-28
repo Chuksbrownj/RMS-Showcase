@@ -60,9 +60,11 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 	for _, st := range order.SubTickets {
 		h.hub.BroadcastKDSNewSubticket(st.EntityID, st)
 
-		if err := h.printer.PrintSubTicket(st); err != nil {
-			log.Printf("[ORDER] print failed for sub-ticket %s: %v", st.SubTicketID, err)
-		}
+		go func(ticket models.SubTicket) {
+			if err := h.printer.PrintSubTicket(ticket); err != nil {
+				log.Printf("[ORDER] print failed for sub-ticket %s: %v", ticket.SubTicketID, err)
+			}
+		}(st)
 	}
 
 	h.sync.Enqueue(order)

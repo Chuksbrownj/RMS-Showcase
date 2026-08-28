@@ -2,6 +2,8 @@ package websocket
 
 import (
 	"encoding/json"
+	"log"
+	"time"
 
 	"github.com/officialmsc/rms/internal/models"
 )
@@ -21,20 +23,121 @@ type Event struct {
 
 func (h *Hub) BroadcastCFDCartUpdate(tableID string, payload interface{}) {
 	h.dispatchEvent(EventCFDCartUpdate, payload, func(c *Client) bool {
-		return c.Type == ClientCFD && c.TargetID == tableID
+		return c.Type == ClientCFD && (c.TargetID == tableID || c.TargetID == "" || tableID == "")
 	})
 }
 
 func (h *Hub) BroadcastKDSNewSubticket(entityID models.EntityID, payload interface{}) {
 	h.dispatchEvent(EventKDSNewSubticket, payload, func(c *Client) bool {
-		return c.Type == ClientKDS && c.EntityID == entityID
+		return c.Type == ClientKDS && (c.EntityID == entityID || c.EntityID == "")
 	})
 }
 
 func (h *Hub) BroadcastOrderStatusChanged(payload interface{}) {
 	h.dispatchEvent(EventOrderStatusChanged, payload, func(c *Client) bool {
-		return c.Type == ClientTablet || c.Type == ClientDashboard
+		return c.Type == ClientTablet || c.Type == ClientDashboard || c.Type == ClientCFD || c.Type == ClientKDS
 	})
+}
+
+type InboundMessage struct {
+	Type      string          `json:"type"`
+	Timestamp int64           `json:"timestamp,omitempty"`
+	TableID   string          `json:"table_id,omitempty"`
+	Payload   json.RawMessage `json:"payload,omitempty"`
+}
+
+func (h *Hub) HandleClientMessage(c *Client, raw []byte) {
+	var in InboundMessage
+	if err := json.Unmarshal(raw, &in); err != nil {
+		log.Printf("[WS] unmarshal error from client (%s): %v", c.Type, err)
+		return
+	}
+
+	switch in.Type {
+	case "__ping":
+		ts := in.Timestamp
+		if ts == 0 && len(in.Payload) > 0 {
+			var p struct {
+				Timestamp int64 `json:"timestamp"`
+			}
+			_ = json.Unmarshal(in.Payload, &p)
+			ts = p.Timestamp
+		}
+		if ts == 0 {
+			ts = time.Now().UnixMilli()
+		}
+
+		// Reply directly to the sender with round-trip timestamp for latency calculation
+		pongMsg, err := json.Marshal(map[string]interface{}{
+			"type": "__pong",
+			"timestamp": ts,
+			"payload": map[string]interface{}{
+				"timestamp":   ts,
+				"server_time": time.Now().UnixMilli(),
+			},
+		})
+		if err == nil {
+			select {
+			case c.send <- pongMsg:
+			default:
+			}
+		}
+
+	case string(EventCFDCartUpdate):
+		var payloadData interface{}
+		if len(in.Payload) > 0 {
+			_ = json.Unmarshal(in.Payload, &payloadData)
+		} else {
+			var rawMap map[string]interface{}
+			_ = json.Unmarshal(raw, &rawMap)
+			payloadData = rawMap
+		}
+		tableID := in.TableID
+		if m, ok := payloadData.(map[string]interface{}); ok {
+			if t, ok := m["tableId"].(string); ok && t != "" {
+				tableID = t
+			} else if t, ok := m["table_id"].(string); ok && t != "" {
+				tableID = t
+			}
+		}
+		if tableID == "" {
+			tableID = c.TargetID
+		}
+		h.BroadcastCFDCartUpdate(tableID, payloadData)
+
+	case string(EventOrderStatusChanged):
+		var payloadData interface{}
+		if len(in.Payload) > 0 {
+			_ = json.Unmarshal(in.Payload, &payloadData)
+		}
+		h.BroadcastOrderStatusChanged(payloadData)
+
+	case string(EventKDSNewSubticket):
+		var payloadData interface{}
+		if len(in.Payload) > 0 {
+			_ = json.Unmarshal(in.Payload, &payloadData)
+		}
+		var entity models.EntityID
+		if m, ok := payloadData.(map[string]interface{}); ok {
+			if e, ok := m["entityId"].(string); ok {
+				entity = models.EntityID(e)
+			} else if e, ok := m["entity_id"].(string); ok {
+				entity = models.EntityID(e)
+			}
+		}
+		h.BroadcastKDSNewSubticket(entity, payloadData)
+
+	default:
+		if in.Type != "" {
+			var payloadData interface{}
+			if len(in.Payload) > 0 {
+				_ = json.Unmarshal(in.Payload, &payloadData)
+			}
+			h.dispatchEvent(EventType(in.Type), payloadData, func(cl *Client) bool {
+				return cl != c
+			})
+		}
+	}
 }
 
 func (h *Hub) dispatchEvent(t EventType, payload interface{}, filter func(*Client) bool) {
@@ -44,3 +147,4 @@ func (h *Hub) dispatchEvent(t EventType, payload interface{}, filter func(*Clien
 	}
 	h.broadcast(data, filter)
 }
+

@@ -31,7 +31,8 @@
         <span class="top-header__brand">Midnight Service</span>
         <div class="top-header__search">
           <span class="material-symbols-outlined top-header__search-icon">search</span>
-          <input type="text" class="top-header__search-input" placeholder="Search orders, items, tables...">
+          <input type="text" id="top-search-input" class="top-header__search-input" placeholder="Search orders, items, tables..." autocomplete="off">
+          <div id="top-search-dropdown" class="search-autocomplete-dropdown" style="display:none;"></div>
         </div>
       </div>
       <div class="top-header__actions">
@@ -57,11 +58,14 @@
         </div>
       </div>
       <div class="sidebar__cta">
-        <button class="btn btn-primary btn-full"><span class="material-symbols-outlined">add</span> <span class="sidebar-text">New Order</span></button>
+        <button id="btn-new-order" class="btn btn-primary btn-full"><span class="material-symbols-outlined">add</span> <span class="sidebar-text">New Order</span></button>
       </div>
       <nav class="sidebar__nav">
         <a href="#/pos" class="sidebar__nav-link" data-route="pos">
           <span class="material-symbols-outlined">point_of_sale</span> <span class="sidebar-text">POS</span>
+        </a>
+        <a href="#/transactions" class="sidebar__nav-link" data-route="transactions">
+          <span class="material-symbols-outlined">receipt_long</span> <span class="sidebar-text">Transactions</span>
         </a>
         <a href="#/kds" class="sidebar__nav-link" data-route="kds">
           <span class="material-symbols-outlined">soup_kitchen</span> <span class="sidebar-text">KDS</span>
@@ -105,6 +109,7 @@
       <div id="screen-staff" class="screen"></div>
       <div id="screen-tables" class="screen"></div>
       <div id="screen-settings" class="screen"></div>
+      <div id="screen-transactions" class="screen"></div>
 
     </main>
     
@@ -136,6 +141,7 @@
 
   <!-- Global Toast Container -->
   <div id="toast-container" class="toast-container"></div>
+  <div id="loading-overlay" class="loading-overlay"><div class="spinner"></div></div>
 
   <!-- JavaScript Modules -->
   <script type="module" src="js/main.js"></script>

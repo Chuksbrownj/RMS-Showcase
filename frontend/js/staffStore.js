@@ -1,0 +1,780 @@
+/**
+ * staffStore.js — Global Staff Management & Auto-Roster Store
+ * Manages employees, roles, schedule assignments, and clock-in validation.
+ *
+ * Exposes:
+ *   - employees CRUD
+ *   - roles CRUD
+ *   - schedule (roster) with add/remove shift blocks
+ *   - validateClockIn(pin, currentTime) → boolean
+ *   - generateRoster(startDate, endDate, staffList) → schedule[]
+ */
+
+const STORAGE_KEY = 'rms_staff_data';
+
+/* ── Seed Data ──────────────────────────────────────────────────────────── */
+
+const SEED_ROLES = [
+  { id: 'role_waiter',        name: 'WAITER',          label: 'Waitstaff',   color: '#4BDCA1', hourlyWage: 14.50 },
+  { id: 'role_chef_bartender', name: 'CHEF_BARTENDER', label: 'Chef/Bartender', color: '#FF6B35', hourlyWage: 18.00 },
+  { id: 'role_manager',       name: 'MANAGER',         label: 'Manager',     color: '#FFB703', hourlyWage: 22.00 },
+  { id: 'role_superadmin',    name: 'SUPERADMIN',      label: 'Superadmin',  color: '#B7C4FF', hourlyWage: 25.00 },
+];
+
+const SEED_EMPLOYEES = [
+  {
+    id: 'emp_001',
+    name: 'Jenny Wilson',
+    role: 'WAITER',
+    pin: '1234',
+    hourlyWage: 14.50,
+    email: 'jenny@midnight.com',
+    phone: '+1 555-0101',
+    startDate: '2025-03-15',
+    status: 'active',
+    avatar: null,
+  },
+  {
+    id: 'emp_002',
+    name: 'Marco Esposito',
+    role: 'CHEF_BARTENDER',
+    pin: '5678',
+    hourlyWage: 18.00,
+    email: 'marco@midnight.com',
+    phone: '+1 555-0102',
+    startDate: '2024-11-01',
+    status: 'active',
+    avatar: null,
+  },
+  {
+    id: 'emp_003',
+    name: 'Sam Okafor',
+    role: 'MANAGER',
+    pin: '9999',
+    hourlyWage: 22.00,
+    email: 'sam@midnight.com',
+    phone: '+1 555-0103',
+    startDate: '2024-06-20',
+    status: 'active',
+    avatar: null,
+  },
+  {
+    id: 'emp_004',
+    name: 'Superadmin Root',
+    role: 'SUPERADMIN',
+    pin: '0000',
+    hourlyWage: 25.00,
+    email: 'admin@midnight.com',
+    phone: '+1 555-0000',
+    startDate: '2024-01-01',
+    status: 'active',
+    avatar: null,
+  },
+  {
+    id: 'emp_005',
+    name: 'Luca Ferretti',
+    role: 'WAITER',
+    pin: '2345',
+    hourlyWage: 14.50,
+    email: 'luca@midnight.com',
+    phone: '+1 555-0104',
+    startDate: '2025-06-01',
+    status: 'active',
+    avatar: null,
+  },
+  {
+    id: 'emp_006',
+    name: 'Aisha Patel',
+    role: 'WAITER',
+    pin: '3456',
+    hourlyWage: 14.50,
+    email: 'aisha@midnight.com',
+    phone: '+1 555-0105',
+    startDate: '2025-07-10',
+    status: 'active',
+    avatar: null,
+  },
+  {
+    id: 'emp_007',
+    name: 'Diego Morales',
+    role: 'CHEF_BARTENDER',
+    pin: '4567',
+    hourlyWage: 18.00,
+    email: 'diego@midnight.com',
+    phone: '+1 555-0106',
+    startDate: '2025-01-15',
+    status: 'active',
+    avatar: null,
+  },
+  {
+    id: 'emp_008',
+    name: 'Nina Kowalski',
+    role: 'WAITER',
+    pin: '6789',
+    hourlyWage: 14.50,
+    email: 'nina@midnight.com',
+    phone: '+1 555-0107',
+    startDate: '2025-08-01',
+    status: 'inactive',
+    avatar: null,
+  },
+];
+
+/* ── Helpers ─────────────────────────────────────────────────────────────── */
+
+function generateId(prefix) {
+  return `${prefix}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function toISODate(d) {
+  return d.toISOString().slice(0, 10);
+}
+
+function getWeekday(d) {
+  return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()];
+}
+
+function addDays(d, n) {
+  const r = new Date(d);
+  r.setDate(r.getDate() + n);
+  return r;
+}
+
+/* ── Auto-Roster Generator ──────────────────────────────────────────────── */
+
+/**
+ * Required shifts per day-of-week for each role.
+ * Values = minimum staff needed during the shift.
+ */
+const SHIFTS_REQUIRED = {
+  Mon: { WAITER: 3, CHEF_BARTENDER: 2, MANAGER: 1 },
+  Tue: { WAITER: 3, CHEF_BARTENDER: 2, MANAGER: 1 },
+  Wed: { WAITER: 3, CHEF_BARTENDER: 2, MANAGER: 1 },
+  Thu: { WAITER: 3, CHEF_BARTENDER: 2, MANAGER: 1 },
+  Fri: { WAITER: 4, CHEF_BARTENDER: 2, MANAGER: 1 },
+  Sat: { WAITER: 4, CHEF_BARTENDER: 2, MANAGER: 1 },
+  Sun: { WAITER: 2, CHEF_BARTENDER: 1, MANAGER: 0 },
+};
+
+/**
+ * Standard shift time blocks.
+ */
+const SHIFT_BLOCKS = [
+  { id: 'morning', label: 'Morning', start: '06:00', end: '14:00', hours: 8 },
+  { id: 'afternoon', label: 'Afternoon', start: '12:00', end: '20:00', hours: 8 },
+  { id: 'evening', label: 'Evening', start: '16:00', end: '00:00', hours: 8 },
+  { id: 'full', label: 'Full Day', start: '08:00', end: '17:00', hours: 9 },
+];
+
+/**
+ * Generates a roster for the given date range.
+ * @param {string} startDate ISO date string (YYYY-MM-DD)
+ * @param {string} endDate   ISO date string (YYYY-MM-DD)
+ * @param {Array}  staffList Array of employee objects (or uses seed data)
+ * @returns {Array} Array of shift objects
+ */
+export function generateRoster(startDate, endDate, staffList = null) {
+  const employees = (staffList || SEED_EMPLOYEES).filter(e => e.status === 'active');
+  const schedule = [];
+
+  const start = new Date(startDate + 'T00:00:00');
+  const end = new Date(endDate + 'T23:59:59');
+
+  // Track hours per employee to prevent over-scheduling
+  const hoursTracker = {};
+  employees.forEach(e => { hoursTracker[e.id] = 0; });
+
+  // Track which employees are already assigned on each day to prevent double-booking
+  const dailyAssignments = {};
+
+  let current = new Date(start);
+  while (current <= end) {
+    const dayName = getWeekday(current);
+    const dateStr = toISODate(current);
+    dailyAssignments[dateStr] = dailyAssignments[dateStr] || new Set();
+
+    const required = SHIFTS_REQUIRED[dayName] || { WAITER: 2, CHEF_BARTENDER: 1, MANAGER: 0 };
+
+    for (const [roleName, count] of Object.entries(required)) {
+      if (count === 0) continue;
+
+      const eligible = employees.filter(e =>
+        e.role === roleName &&
+        !dailyAssignments[dateStr].has(e.id) &&
+        hoursTracker[e.id] < 40 // weekly cap
+      );
+
+      // Shuffle for variety
+      const shuffled = eligible.sort(() => Math.random() - 0.5);
+      const assigned = shuffled.slice(0, count);
+
+      for (let i = 0; i < assigned.length; i++) {
+        const emp = assigned[i];
+        // Rotate through shift blocks based on index
+        const block = SHIFT_BLOCKS[i % SHIFT_BLOCKS.length];
+
+        schedule.push({
+          id: generateId('shift'),
+          employeeId: emp.id,
+          employeeName: emp.name,
+          role: emp.role,
+          date: dateStr,
+          dayOfWeek: dayName,
+          shiftBlock: block.id,
+          shiftLabel: block.label,
+          startTime: block.start,
+          endTime: block.end,
+          hours: block.hours,
+          status: 'scheduled', // scheduled | completed | absent | swapped
+        });
+
+        dailyAssignments[dateStr].add(emp.id);
+        hoursTracker[emp.id] += block.hours;
+      }
+    }
+
+    current = addDays(current, 1);
+  }
+
+  return schedule;
+}
+
+/* ── Seed Permissions ─────────────────────────────────────────────────── */
+
+const PERMISSION_KEYS = [
+  'View Dashboard', 'Manage Staff', 'Manage Inventory',
+  'View Reports', 'Enter Orders', 'Override Prices',
+  'Manage Roles', 'View Own Tables', 'Fulfill Orders',
+];
+
+const SEED_PERMISSIONS = {
+  SUPERADMIN: {
+    'View Dashboard': true, 'Manage Staff': true, 'Manage Inventory': true,
+    'View Reports': true, 'Enter Orders': true, 'Override Prices': true,
+    'Manage Roles': true, 'View Own Tables': true, 'Fulfill Orders': true,
+  },
+  MANAGER: {
+    'View Dashboard': true, 'Manage Staff': true, 'Manage Inventory': true,
+    'View Reports': true, 'Enter Orders': true, 'Override Prices': true,
+    'Manage Roles': false, 'View Own Tables': true, 'Fulfill Orders': false,
+  },
+  WAITER: {
+    'View Dashboard': false, 'Manage Staff': false, 'Manage Inventory': false,
+    'View Reports': false, 'Enter Orders': true, 'Override Prices': false,
+    'Manage Roles': false, 'View Own Tables': true, 'Fulfill Orders': false,
+  },
+  CHEF_BARTENDER: {
+    'View Dashboard': false, 'Manage Staff': false, 'Manage Inventory': false,
+    'View Reports': false, 'Enter Orders': false, 'Override Prices': false,
+    'Manage Roles': false, 'View Own Tables': false, 'Fulfill Orders': true,
+  },
+};
+
+/* ── Store ───────────────────────────────────────────────────────────────── */
+
+const MAX_MOVE_HISTORY = 50;
+
+class StaffStore {
+  constructor() {
+    this.listeners = new Set();
+    this.state = this._load();
+    this._moveHistory = [];
+  }
+
+  _load() {
+    try {
+      const data = localStorage.getItem(STORAGE_KEY);
+      if (data) return JSON.parse(data);
+    } catch (e) {
+      console.warn('Error loading staff store', e);
+    }
+    const initial = {
+      employees: JSON.parse(JSON.stringify(SEED_EMPLOYEES)),
+      roles: JSON.parse(JSON.stringify(SEED_ROLES)),
+      schedule: [],
+      rolePermissions: JSON.parse(JSON.stringify(SEED_PERMISSIONS)),
+    };
+    this._save(initial);
+    return initial;
+  }
+
+  _save(state) {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch (e) {
+      console.error('Error saving staff store', e);
+    }
+  }
+
+  _notify() {
+    this._save(this.state);
+    this.listeners.forEach(cb => {
+      try { cb(this.state); } catch (err) { console.error(err); }
+    });
+  }
+
+  subscribe(listener) {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  getState() {
+    return this.state;
+  }
+
+  /* ── Employees ────────────────────────────────────────────────────────── */
+
+  getEmployees() {
+    return [...this.state.employees];
+  }
+
+  getActiveEmployees() {
+    return this.state.employees.filter(e => e.status === 'active');
+  }
+
+  getEmployeeById(id) {
+    return this.state.employees.find(e => e.id === id) || null;
+  }
+
+  getEmployeeByPin(pin) {
+    return this.state.employees.find(e => e.pin === pin) || null;
+  }
+
+  addEmployee(data) {
+    const emp = {
+      id: generateId('emp'),
+      name: data.name || 'New Employee',
+      role: data.role || 'WAITER',
+      pin: data.pin || String(Math.floor(1000 + Math.random() * 9000)),
+      payType: data.payType || 'Hourly',
+      payRate: Number(data.payRate) || Number(data.hourlyWage) || 14.50,
+      hourlyWage: Number(data.payRate) || Number(data.hourlyWage) || 14.50,
+      dateOfBirth: data.dateOfBirth || '',
+      email: data.email || '',
+      phone: data.phone || '',
+      emergencyContactName: data.emergencyContactName || '',
+      emergencyContactPhone: data.emergencyContactPhone || '',
+      address: data.address || '',
+      startDate: data.startDate || toISODate(new Date()),
+      status: 'active',
+      avatar: null,
+    };
+    this.state.employees.push(emp);
+    this._notify();
+    return emp;
+  }
+
+  updateEmployee(id, updates) {
+    const idx = this.state.employees.findIndex(e => e.id === id);
+    if (idx === -1) return null;
+    this.state.employees[idx] = { ...this.state.employees[idx], ...updates };
+    this._notify();
+    return this.state.employees[idx];
+  }
+
+  deleteEmployee(id) {
+    this.state.employees = this.state.employees.filter(e => e.id !== id);
+    this._notify();
+  }
+
+  toggleEmployeeStatus(id) {
+    const emp = this.getEmployeeById(id);
+    if (!emp) return null;
+    emp.status = emp.status === 'active' ? 'inactive' : 'active';
+    this._notify();
+    return emp;
+  }
+
+  /* ── Roles ────────────────────────────────────────────────────────────── */
+
+  getRoles() {
+    return [...this.state.roles];
+  }
+
+  getRoleByName(name) {
+    return this.state.roles.find(r => r.name === name) || null;
+  }
+
+  addRole(data) {
+    const role = {
+      id: generateId('role'),
+      name: data.name || 'NEW_ROLE',
+      label: data.label || data.name || 'New Role',
+      color: data.color || '#9e8f78',
+      hourlyWage: Number(data.hourlyWage) || 14.50,
+    };
+    this.state.roles.push(role);
+    this._notify();
+    return role;
+  }
+
+  updateRole(id, updates) {
+    const idx = this.state.roles.findIndex(r => r.id === id);
+    if (idx === -1) return null;
+    this.state.roles[idx] = { ...this.state.roles[idx], ...updates };
+    this._notify();
+    return this.state.roles[idx];
+  }
+
+  /* ── Schedule / Roster ────────────────────────────────────────────────── */
+
+  getSchedule() {
+    return [...this.state.schedule];
+  }
+
+  getScheduleForDate(dateStr) {
+    return this.state.schedule.filter(s => s.date === dateStr);
+  }
+
+  getScheduleForEmployee(employeeId) {
+    return this.state.schedule.filter(s => s.employeeId === employeeId);
+  }
+
+  getScheduleForWeek(startDate) {
+    const start = new Date(startDate + 'T00:00:00');
+    const end = addDays(start, 6);
+    const startStr = toISODate(start);
+    const endStr = toISODate(end);
+    return this.state.schedule.filter(s => s.date >= startStr && s.date <= endStr);
+  }
+
+  addShift(shift) {
+    const newShift = {
+      id: generateId('shift'),
+      employeeId: shift.employeeId,
+      employeeName: shift.employeeName || '',
+      role: shift.role || '',
+      date: shift.date,
+      dayOfWeek: shift.dayOfWeek || getWeekday(new Date(shift.date + 'T00:00:00')),
+      shiftBlock: shift.shiftBlock || 'full',
+      shiftLabel: shift.shiftLabel || 'Full Day',
+      startTime: shift.startTime || '08:00',
+      endTime: shift.endTime || '17:00',
+      hours: Number(shift.hours) || 8,
+      status: 'scheduled',
+    };
+    this.state.schedule.push(newShift);
+    this._notify();
+    return newShift;
+  }
+
+  removeShift(shiftId) {
+    this.state.schedule = this.state.schedule.filter(s => s.id !== shiftId);
+    this._notify();
+  }
+
+  /**
+   * Move a shift to a new date.
+   * Checks for double-booking: same employee, same shift block on target date.
+   * @returns {{ success: boolean, reason?: string }}
+   */
+  moveShift(shiftId, newDate) {
+    const shift = this.state.schedule.find(s => s.id === shiftId);
+    if (!shift) return { success: false, reason: 'Shift not found.' };
+    if (shift.date === newDate) return { success: true }; // no-op
+
+    // Check for double-booking: same employee already has a shift on the same day
+    // with overlapping shift block
+    const conflict = this.state.schedule.find(s =>
+      s.id !== shiftId &&
+      s.employeeId === shift.employeeId &&
+      s.date === newDate &&
+      s.shiftBlock === shift.shiftBlock
+    );
+    if (conflict) {
+      return {
+        success: false,
+        reason: `${shift.employeeName} already has a ${shift.shiftLabel} shift on ${newDate}.`,
+      };
+    }
+
+    // Check total hours cap (40h/week)
+    const targetDay = new Date(newDate + 'T00:00:00');
+    const weekStart = new Date(targetDay);
+    weekStart.setDate(targetDay.getDate() - targetDay.getDay() + 1);
+    weekStart.setHours(0, 0, 0, 0);
+    const weekEnd = new Date(weekStart);
+    weekEnd.setDate(weekStart.getDate() + 6);
+    weekEnd.setHours(23, 59, 59, 999);
+    const ws = weekStart.toISOString().slice(0, 10);
+    const we = weekEnd.toISOString().slice(0, 10);
+
+    const existingHours = this.state.schedule
+      .filter(s => s.employeeId === shift.employeeId && s.id !== shiftId && s.date >= ws && s.date <= we)
+      .reduce((sum, s) => sum + (s.hours || 0), 0);
+
+    if (existingHours + shift.hours > 40) {
+      return {
+        success: false,
+        reason: `${shift.employeeName} would exceed 40h/week (${existingHours + shift.hours}h).`,
+      };
+    }
+
+    // Record move in history (before applying)
+    this._moveHistory.push({
+      shiftId,
+      oldDate: shift.date,
+      oldDayOfWeek: shift.dayOfWeek,
+      newDate,
+      employeeName: shift.employeeName,
+      shiftLabel: shift.shiftLabel,
+    });
+    if (this._moveHistory.length > MAX_MOVE_HISTORY) {
+      this._moveHistory.shift();
+    }
+
+    // Move the shift
+    shift.date = newDate;
+    shift.dayOfWeek = getWeekday(new Date(newDate + 'T00:00:00'));
+    this._notify();
+    return { success: true };
+  }
+
+  /**
+   * Undo the last moveShift() call.
+   * @returns {{ success: boolean, reason?: string, move?: object }}
+   */
+  undoMove() {
+    if (this._moveHistory.length === 0) {
+      return { success: false, reason: 'No moves to undo.' };
+    }
+
+    const move = this._moveHistory.pop();
+    const shift = this.state.schedule.find(s => s.id === move.shiftId);
+
+    if (!shift) {
+      return { success: false, reason: 'Original shift no longer exists.' };
+    }
+
+    // Check if reverting would cause a conflict
+    const conflict = this.state.schedule.find(s =>
+      s.id !== move.shiftId &&
+      s.employeeId === shift.employeeId &&
+      s.date === move.oldDate &&
+      s.shiftBlock === shift.shiftBlock
+    );
+    if (conflict) {
+      return {
+        success: false,
+        reason: `Cannot undo: ${shift.employeeName} already has a ${shift.shiftLabel} shift on ${move.oldDate}.`,
+      };
+    }
+
+    // Check weekly hours cap on revert
+    const targetDay = new Date(move.oldDate + 'T00:00:00');
+    const weekStart = new Date(targetDay);
+    weekStart.setDate(targetDay.getDate() - targetDay.getDay() + 1);
+    weekStart.setHours(0, 0, 0, 0);
+    const weekEnd = new Date(weekStart);
+    weekEnd.setDate(weekStart.getDate() + 6);
+    weekEnd.setHours(23, 59, 59, 999);
+    const ws = weekStart.toISOString().slice(0, 10);
+    const we = weekEnd.toISOString().slice(0, 10);
+
+    const existingHours = this.state.schedule
+      .filter(s => s.employeeId === shift.employeeId && s.id !== move.shiftId && s.date >= ws && s.date <= we)
+      .reduce((sum, s) => sum + (s.hours || 0), 0);
+
+    if (existingHours + shift.hours > 40) {
+      return {
+        success: false,
+        reason: `Cannot undo: ${shift.employeeName} would exceed 40h/week on revert.`,
+      };
+    }
+
+    // Restore the shift
+    shift.date = move.oldDate;
+    shift.dayOfWeek = move.oldDayOfWeek;
+    this._notify();
+    return { success: true, move };
+  }
+
+  /**
+   * Check if there are any moves to undo.
+   */
+  hasUndoHistory() {
+    return this._moveHistory.length > 0;
+  }
+
+  updateShiftStatus(shiftId, status) {
+    const shift = this.state.schedule.find(s => s.id === shiftId);
+    if (!shift) return null;
+    shift.status = status;
+    this._notify();
+    return shift;
+  }
+
+  /**
+   * Replace the entire schedule with a newly generated one.
+   */
+  setSchedule(newSchedule) {
+    this.state.schedule = newSchedule;
+    this._notify();
+  }
+
+  clearSchedule() {
+    this.state.schedule = [];
+    this._notify();
+  }
+
+  /* ── Clock-In Validation ──────────────────────────────────────────────── */
+
+  /**
+   * Validates whether an employee can clock in right now.
+   *
+   * @param {string} pin        The employee's 4-digit PIN
+   * @param {string|Date} currentTime  Current time (ISO string or Date)
+   * @returns {{ allowed: boolean, reason: string, employee?: object }}
+   */
+  validateClockIn(pin, currentTime = new Date()) {
+    const now = currentTime instanceof Date ? currentTime : new Date(currentTime);
+    const todayStr = toISODate(now);
+    const currentMinutes = now.getHours() * 60 + now.getMinutes();
+
+    // 1. Find employee by PIN
+    const employee = this.getEmployeeByPin(pin);
+    if (!employee) {
+      return { allowed: false, reason: 'Employee not found for this PIN.' };
+    }
+
+    // 2. Check employment status
+    if (employee.status !== 'active') {
+      return { allowed: false, reason: `${employee.name}'s account is inactive.`, employee };
+    }
+
+    // 3. Superadmin bypass — always allowed
+    if (employee.role === 'SUPERADMIN') {
+      return {
+        allowed: true,
+        reason: `${employee.name} has full access privileges — no shift schedule required.`,
+        employee,
+      };
+    }
+
+    // 4. Find today's scheduled shift for this employee
+    const todayShifts = this.state.schedule.filter(
+      s => s.employeeId === employee.id && s.date === todayStr
+    );
+
+    if (todayShifts.length === 0) {
+      return {
+        allowed: false,
+        reason: `${employee.name} has no scheduled shift today.`,
+        employee,
+      };
+    }
+
+    // 4. Check if within any shift window (with 15-min grace period)
+    for (const shift of todayShifts) {
+      const [startH, startM] = shift.startTime.split(':').map(Number);
+      const [endH, endM] = shift.endTime.split(':').map(Number);
+
+      const shiftStartMin = startH * 60 + startM;
+      const shiftEndMin = endH * 60 + endM;
+      const graceStart = shiftStartMin - 15; // 15 min early grace
+      const graceEnd = shiftEndMin + 15;     // 15 min late grace
+
+      if (currentMinutes >= graceStart && currentMinutes <= graceEnd) {
+        return {
+          allowed: true,
+          reason: `Clock-in approved for ${shift.shiftLabel} shift (${shift.startTime} – ${shift.endTime}).`,
+          employee,
+          shift,
+        };
+      }
+    }
+
+    // 5. Has a shift today, but outside shift window
+    const shiftTimes = todayShifts.map(s => `${s.startTime}–${s.endTime}`).join(', ');
+    return {
+      allowed: false,
+      reason: `${employee.name} has a shift today (${shiftTimes}), but it's outside the allowed clock-in window.`,
+      employee,
+    };
+  }
+
+  /* ── Permissions ──────────────────────────────────────────────────────── */
+
+  /**
+   * Get the full rolePermissions map.
+   */
+  getRolePermissions() {
+    return this.state.rolePermissions || JSON.parse(JSON.stringify(SEED_PERMISSIONS));
+  }
+
+  /**
+   * Get permissions for a specific role.
+   */
+  getPermissionsForRole(roleName) {
+    const perms = this.state.rolePermissions || SEED_PERMISSIONS;
+    return perms[roleName] || {};
+  }
+
+  /**
+   * Check if a role has a specific permission.
+   * @param {string} roleName
+   * @param {string} permissionKey
+   * @returns {boolean}
+   */
+  hasPermission(roleName, permissionKey) {
+    const perms = this.state.rolePermissions || SEED_PERMISSIONS;
+    return !!(perms[roleName] && perms[roleName][permissionKey]);
+  }
+
+  /**
+   * Update a single permission for a role.
+   * Failsafe: refuses to modify SUPERADMIN permissions.
+   * @param {string} roleName
+   * @param {string} permissionKey
+   * @param {boolean} isGranted
+   * @returns {{ success: boolean, reason?: string }}
+   */
+  updateRolePermission(roleName, permissionKey, isGranted) {
+    if (roleName === 'SUPERADMIN') {
+      return { success: false, reason: 'Cannot modify SUPERADMIN permissions — this is a failsafe to prevent system lockout.' };
+    }
+    if (!this.state.rolePermissions) {
+      this.state.rolePermissions = JSON.parse(JSON.stringify(SEED_PERMISSIONS));
+    }
+    if (!this.state.rolePermissions[roleName]) {
+      return { success: false, reason: `Unknown role: ${roleName}` };
+    }
+    this.state.rolePermissions[roleName][permissionKey] = !!isGranted;
+    this._notify();
+    return { success: true };
+  }
+
+  /**
+   * Get the list of all permission keys.
+   */
+  getPermissionKeys() {
+    return [...PERMISSION_KEYS];
+  }
+
+  /* ── Stats ────────────────────────────────────────────────────────────── */
+
+  getStats() {
+    const active = this.state.employees.filter(e => e.status === 'active').length;
+    const inactive = this.state.employees.filter(e => e.status === 'inactive').length;
+    const scheduledToday = this.state.schedule.filter(
+      s => s.date === toISODate(new Date()) && s.status === 'scheduled'
+    ).length;
+    const totalHoursThisWeek = this.state.schedule
+      .filter(s => {
+        const d = new Date(s.date + 'T00:00:00');
+        const now = new Date();
+        const weekStart = new Date(now);
+        weekStart.setDate(now.getDate() - now.getDay());
+        weekStart.setHours(0, 0, 0, 0);
+        const weekEnd = new Date(weekStart);
+        weekEnd.setDate(weekStart.getDate() + 6);
+        weekEnd.setHours(23, 59, 59, 999);
+        return d >= weekStart && d <= weekEnd;
+      })
+      .reduce((sum, s) => sum + (s.hours || 0), 0);
+
+    return { active, inactive, scheduledToday, totalHoursThisWeek };
+  }
+}
+
+export const staffStore = new StaffStore();

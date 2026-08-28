@@ -14,7 +14,7 @@ const (
 	writeWait  = 10 * time.Second
 	pongWait   = 60 * time.Second
 	pingPeriod = 30 * time.Second
-	maxMsgSize = 512
+	maxMsgSize = 65536 // 64KB to comfortably fit full cart payloads and tickets
 )
 
 type Handler struct {
@@ -59,9 +59,14 @@ func (c *Client) readPump(hub *Hub) {
 	})
 
 	for {
-		if _, _, err := c.conn.ReadMessage(); err != nil {
+		_, msg, err := c.conn.ReadMessage()
+		if err != nil {
+			if fws.IsUnexpectedCloseError(err, fws.CloseGoingAway, fws.CloseAbnormalClosure) {
+				log.Printf("[WS] read error from %s: %v", c.Type, err)
+			}
 			break
 		}
+		hub.HandleClientMessage(c, msg)
 	}
 }
 

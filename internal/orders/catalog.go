@@ -1,8 +1,6 @@
 package orders
 
 import (
-	"fmt"
-
 	"github.com/officialmsc/rms/internal/models"
 )
 
@@ -13,15 +11,16 @@ type InMemoryCatalog struct {
 func NewInMemoryCatalog() *InMemoryCatalog {
 	return &InMemoryCatalog{
 		prices: map[string]float64{
-			"beer_pint_01":    4.50,
-			"cocktail_01":     9.00,
-			"soft_drink_01":   2.50,
-			"burger_classic":  12.00,
-			"grilled_ribs":    18.50,
-			"grill_salad":     8.00,
-			"pasta_bolognese": 14.00,
-			"steak_250g":      24.00,
-			"dessert_01":      6.50,
+			"beer_pint_01":    6.50,
+			"cocktail_01":     14.00,
+			"soft_drink_01":   4.00,
+			"wine_01":         16.00,
+			"burger_classic":  18.50,
+			"grilled_ribs":    26.00,
+			"grill_salad":     9.50,
+			"pasta_bolognese": 22.00,
+			"steak_250g":      38.00,
+			"dessert_01":      11.00,
 		},
 	}
 }
@@ -29,7 +28,9 @@ func NewInMemoryCatalog() *InMemoryCatalog {
 func (c *InMemoryCatalog) GetUnitPrice(itemID string, _ models.EntityID) (float64, error) {
 	p, ok := c.prices[itemID]
 	if !ok {
-		return 0, fmt.Errorf("item %q not found in catalog", itemID)
+		// Fallback default price for custom or dynamically added items
+		return 12.00, nil
 	}
 	return p, nil
 }
+

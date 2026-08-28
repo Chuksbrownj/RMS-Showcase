@@ -1,189 +1,957 @@
 /**
- * screens/dashboard.js — Managerial Analytics Dashboard
- * Read-only analytics overview.
+ * screens/dashboard.js — Superadmin / Managerial Analytics Dashboard
+ * Sub-tabs: Operational Overview | Reports & AI Insights
+ *
+ * Tab 1 — Operational Overview:
+ *   KPIs, Revenue vs Expenses chart, Sales by Category (Doughnut),
+ *   Hourly Peak Traffic (Bar), Top Sellers, Staff Leaderboard,
+ *   Live Shift drawer with clock-out, date range filters.
+ *
+ * Tab 2 — Reports & AI Insights:
+ *   Inventory Telemetry, Labor Efficiency, Menu Profitability Matrix,
+ *   Executive Action Plan — all generated from live store data.
  */
 
+import { inventoryStore } from '../inventoryStore.js';
+import { dashboardStore } from '../dashboardStore.js';
+import { transactionStore } from '../transactionStore.js';
+import { staffStore } from '../staffStore.js';
+import { showToast } from '../main.js';
+
+let unsubscribeDash = null;
+let unsubscribeInv = null;
+
+// Local state
+let activeDashTab = 'overview';
+let dashDateFilter = 'today';
+let dashCustomStart = '';
+let dashCustomEnd = '';
+let shiftDrawerOpen = false;
+
 export function mountDashboard(el) {
-  el.innerHTML = renderDashboard();
+  if (unsubscribeDash) unsubscribeDash();
+  if (unsubscribeInv) unsubscribeInv();
+
+  unsubscribeDash = dashboardStore.subscribe(() => renderDashboard(el));
+  unsubscribeInv = inventoryStore.subscribe(() => renderDashboard(el));
+
+  renderDashboard(el);
 }
 
-function renderDashboard() {
-  return `
-  <div style="padding:var(--sp-container-margin);">
-    <header style="display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:24px;">
+/* ── Helpers ─────────────────────────────────────────────────────────────── */
+
+function getFilteredTransactions() {
+  switch (dashDateFilter) {
+    case 'today':     return transactionStore.getToday();
+    case 'yesterday': return transactionStore.getYesterday();
+    case 'week':      return transactionStore.getThisWeek();
+    case 'month':     return getThisMonth();
+    case 'custom': {
+      if (!dashCustomStart || !dashCustomEnd) return transactionStore.getAll();
+      return transactionStore.getByDateRange(dashCustomStart, dashCustomEnd);
+    }
+    default:          return transactionStore.getAll();
+  }
+}
+
+function getThisMonth() {
+  const now = new Date();
+  const first = new Date(now.getFullYear(), now.getMonth(), 1);
+  const last = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+  return transactionStore.getByDateRange(first, last);
+}
+
+function getFilterLabel() {
+  const labels = { today: 'Today', yesterday: 'Yesterday', week: 'This Week', month: 'This Month', all: 'All Time' };
+  if (dashDateFilter === 'custom') return dashCustomStart && dashCustomEnd ? `${dashCustomStart} — ${dashCustomEnd}` : 'Custom';
+  return labels[dashDateFilter] || 'All';
+}
+
+function formatCurrency(n) {
+  return Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function getInitials(name) {
+  return name.split(' ').map(w => w[0]).slice(0, 2).join('').toUpperCase();
+}
+
+function calcShiftElapsed(startTime) {
+  const now = new Date();
+  const [h, m] = startTime.split(':').map(Number);
+  const start = new Date(now);
+  start.setHours(h, m, 0, 0);
+  const diff = Math.max(0, now - start);
+  const hrs = Math.floor(diff / 3600000);
+  const mins = Math.floor((diff % 3600000) / 60000);
+  return `${hrs}h ${mins}m`;
+}
+
+/* ── Main Render ─────────────────────────────────────────────────────────── */
+
+function renderDashboard(el) {
+  const invMetrics = inventoryStore.getMetrics();
+  const dashData = dashboardStore.getState();
+  const filteredTx = getFilteredTransactions();
+  const filterStats = transactionStore.getStats(filteredTx);
+  const aov = filterStats.count > 0 ? filterStats.revenue / filterStats.count : 0;
+  const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
+
+  el.innerHTML = `
+  <div class="staff-scroll" style="width:100%; padding:20px 28px; display:flex; flex-direction:column; gap:24px; overflow-y:auto; min-height:0;">
+
+    <!-- Header -->
+    <header style="display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:16px;">
       <div>
-        <h2 class="text-headline-xl text-on-surface">Operational Overview</h2>
-        <p class="text-body-sm text-on-surface-variant mt-1">Real-time performance metrics for the current shift.</p>
+        <div style="display:flex; align-items:center; gap:10px;">
+          <span class="material-symbols-outlined text-primary" style="font-size:32px;">dashboard</span>
+          <h1 class="text-headline-xl text-on-surface">Dashboard</h1>
+        </div>
+        <p class="text-body-sm text-on-surface-variant mt-1">Real-time performance metrics and business intelligence.</p>
       </div>
-      <div style="display:inline-flex;align-items:center;gap:8px;background:var(--color-surface-container-high);border:1px solid var(--color-outline-variant);padding:8px 16px;border-radius:8px;cursor:pointer;">
-        <span class="material-symbols-outlined text-primary-container">calendar_today</span>
-        <span class="text-label-md text-on-surface">Last 30 Days</span>
-        <span class="material-symbols-outlined text-on-surface-variant" style="font-size:14px;margin-left:8px;">expand_more</span>
+      <div style="display:flex; align-items:center; gap:12px;">
+        ${invMetrics.lowStockCount > 0 ? `
+          <a href="#/inventory" class="chip" style="background:rgba(255,184,0,0.15); color:#FFB703; border:1px solid rgba(255,184,0,0.4); text-decoration:none; padding:6px 12px; font-size:12px;">
+            <span class="material-symbols-outlined" style="font-size:16px;">warning</span> ${invMetrics.lowStockCount} Low Stock
+          </a>
+        ` : ''}
+        <button id="dash-shift-drawer-btn" class="btn btn-secondary" style="font-size:12px; gap:6px;">
+          <span class="material-symbols-outlined" style="font-size:16px;">groups</span>
+          Live Shift
+          <span style="width:8px; height:8px; border-radius:50%; background:var(--color-tertiary); animation:pulse 2s infinite;"></span>
+        </button>
+        <!-- Online/Offline Status -->
+        <div id="dash-online-status" style="display:flex; align-items:center; gap:6px; padding:6px 12px; border-radius:99px; font-size:11px; font-weight:600; background:${isOnline ? 'rgba(75,220,161,0.12)' : 'rgba(255,107,53,0.12)'}; color:${isOnline ? 'var(--color-tertiary-container)' : '#FF6B35'}; border:1px solid ${isOnline ? 'rgba(75,220,161,0.25)' : 'rgba(255,107,53,0.25)'};">
+          <span style="width:7px; height:7px; border-radius:50%; background:currentColor; ${isOnline ? 'animation:pulse 2s infinite;' : ''}"></span>
+          ${isOnline ? 'Online' : 'Offline'}
+        </div>
       </div>
     </header>
 
+    <!-- Sub-Tab Navigation -->
+    <div class="card" style="background:#1E1E1E; padding:4px; border-radius:var(--radius-xl); display:flex; gap:4px; align-self:flex-start;">
+      <button class="dash-tab-btn ${activeDashTab === 'overview' ? 'dash-tab-btn--active' : ''}" data-dash-tab="overview">
+        <span class="material-symbols-outlined" style="font-size:18px;">monitoring</span> Operational Overview
+      </button>
+      <button class="dash-tab-btn ${activeDashTab === 'reports' ? 'dash-tab-btn--active' : ''}" data-dash-tab="reports">
+        <span class="material-symbols-outlined" style="font-size:18px;">analytics</span> Reports & AI Insights
+      </button>
+    </div>
+
+    <!-- Tab Content -->
+    <div id="dash-tab-content"></div>
+  </div>
+
+  <!-- Live Shift Drawer Overlay -->
+  <div id="shift-drawer-overlay" style="display:${shiftDrawerOpen ? 'flex' : 'none'}; position:fixed; inset:0; background:rgba(0,0,0,0.6); backdrop-filter:blur(4px); z-index:100; justify-content:flex-end;">
+    <div id="shift-drawer" style="width:380px; max-width:90vw; background:var(--color-surface-container); border-left:1px solid var(--color-surface-container-high); height:100%; overflow-y:auto; padding:24px; animation:slideInRight 0.25s ease-out;">
+      ${renderShiftDrawer()}
+    </div>
+  </div>`;
+
+  // Render active tab content
+  const tabContent = el.querySelector('#dash-tab-content');
+  if (tabContent) {
+    try {
+      if (activeDashTab === 'overview') {
+        renderOverviewTab(tabContent, dashData, filterStats, invMetrics, filteredTx);
+      } else {
+        renderReportsTab(tabContent, dashData, filterStats, invMetrics, filteredTx);
+      }
+    } catch (err) {
+      console.error('[Dashboard] Tab render error:', err);
+      tabContent.innerHTML = '<div style="color:#FF6B35;padding:24px;font-size:13px;">Dashboard render error: ' + err.message + '</div>';
+    }
+  }
+
+  bindDashboardEvents(el);
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+   TAB 1 — OPERATIONAL OVERVIEW
+   ════════════════════════════════════════════════════════════════════════════ */
+
+function renderOverviewTab(container, dashData, filterStats, invMetrics, filteredTx) {
+  // Defensive defaults
+  dashData = dashData || {};
+  filterStats = filterStats || { count: 0, revenue: 0, avgOrder: 0 };
+  invMetrics = invMetrics || { lowStockCount: 0 };
+  filteredTx = filteredTx || [];
+  dashData.topSellers = dashData.topSellers || [];
+
+  const aov = filterStats.count > 0 ? filterStats.revenue / filterStats.count : 0;
+
+  // Category sales from filtered transactions
+  const categorySales = {};
+  filteredTx.forEach(tx => {
+    (tx.items || []).forEach(i => {
+      const cat = i.item?.entity || i.entity || 'Other';
+      const price = i.price || i.item?.sellingPrice || i.item?.price || 0;
+      const qty = i.qty || 1;
+      if (!categorySales[cat]) categorySales[cat] = { qty: 0, revenue: 0 };
+      categorySales[cat].qty += qty;
+      categorySales[cat].revenue += price * qty;
+    });
+  });
+
+  // Hourly traffic from filtered transactions
+  const hourlyTraffic = Array(24).fill(0);
+  filteredTx.forEach(tx => {
+    const h = new Date(tx.timestamp).getHours();
+    hourlyTraffic[h] += (tx.items || []).reduce((s, i) => s + (i.qty || 1), 0);
+  });
+  const maxHourly = Math.max(...hourlyTraffic, 1);
+
+  container.innerHTML = `
+  <div style="display:flex; flex-direction:column; gap:24px;">
+
+    <!-- Date Filter Bar -->
+    <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+      <span class="material-symbols-outlined" style="font-size:18px; color:var(--color-on-surface-variant);">filter_list</span>
+      <div style="display:flex; gap:4px; background:var(--color-surface-container-low); padding:3px; border-radius:var(--radius-xl); border:1px solid var(--color-surface-container-high);">
+        <button class="tx-filter-btn ${dashDateFilter === 'today' ? 'tx-filter-btn--active' : ''}" data-dash-date="today">Today</button>
+        <button class="tx-filter-btn ${dashDateFilter === 'yesterday' ? 'tx-filter-btn--active' : ''}" data-dash-date="yesterday">Yesterday</button>
+        <button class="tx-filter-btn ${dashDateFilter === 'week' ? 'tx-filter-btn--active' : ''}" data-dash-date="week">This Week</button>
+        <button class="tx-filter-btn ${dashDateFilter === 'month' ? 'tx-filter-btn--active' : ''}" data-dash-date="month">This Month</button>
+        <button class="tx-filter-btn ${dashDateFilter === 'all' ? 'tx-filter-btn--active' : ''}" data-dash-date="all">All Time</button>
+        <button class="tx-filter-btn ${dashDateFilter === 'custom' ? 'tx-filter-btn--active' : ''}" data-dash-date="custom">Custom</button>
+      </div>
+      <div id="dash-custom-range" style="display:${dashDateFilter === 'custom' ? 'flex' : 'none'}; align-items:center; gap:8px;">
+        <input type="date" id="dash-date-start" class="input" value="${dashCustomStart}" style="width:140px; padding:6px 10px; font-size:12px; color-scheme:dark;">
+        <span style="color:var(--color-on-surface-variant); font-size:12px;">to</span>
+        <input type="date" id="dash-date-end" class="input" value="${dashCustomEnd}" style="width:140px; padding:6px 10px; font-size:12px; color-scheme:dark;">
+        <button id="dash-apply-range" class="btn btn-primary btn-sm" style="font-size:11px; padding:4px 12px; background:#FFB703; color:#412d00; font-weight:700;">Apply</button>
+      </div>
+      <span class="chip" style="background:rgba(255,184,0,0.12); color:var(--color-primary-container); font-size:10px; padding:3px 10px; margin-left:auto;">
+        <span class="material-symbols-outlined" style="font-size:12px;">schedule</span> ${getFilterLabel()}
+      </span>
+    </div>
+
     <!-- KPIs -->
-    <section class="grid-4 mb-6">
-      <!-- Revenue -->
-      <div class="stat-card group">
-        <div style="position:absolute;top:0;right:0;width:96px;height:96px;background:rgba(255,184,0,0.05);border-bottom-left-radius:99px;margin:-16px -16px 0 0;transition:transform 0.2s;" class="group-hover:scale-110"></div>
-        <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:16px;position:relative;z-index:1;">
-          <span class="stat-card__label">Total Revenue</span>
-          <span class="material-symbols-outlined text-primary-container" style="background:rgba(255,184,0,0.1);padding:6px;border-radius:6px;">account_balance_wallet</span>
-        </div>
-        <div style="display:flex;align-items:flex-end;justify-content:space-between;position:relative;z-index:1;">
-          <span class="stat-card__value">$54,200</span>
-          <div class="stat-card__trend stat-card__trend--up">
-            <span class="material-symbols-outlined" style="font-size:14px;font-weight:700;">trending_up</span>
-            <span>+12%</span>
-          </div>
-        </div>
-      </div>
-      
-      <!-- Orders -->
+    <section style="display:grid; grid-template-columns:repeat(4, 1fr); gap:20px;">
       <div class="stat-card">
-        <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:16px;position:relative;z-index:1;">
-          <span class="stat-card__label">Total Orders</span>
-          <span class="material-symbols-outlined text-on-surface-variant" style="background:var(--color-surface-bright);padding:6px;border-radius:6px;">receipt_long</span>
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px;">
+          <span class="stat-card__label">Revenue</span>
+          <span class="material-symbols-outlined" style="background:rgba(255,184,0,0.1);padding:6px;border-radius:6px;font-size:20px;color:var(--color-primary-container);">account_balance_wallet</span>
         </div>
-        <div style="display:flex;align-items:flex-end;justify-content:space-between;position:relative;z-index:1;">
-          <span class="stat-card__value">1,240</span>
-          <div class="stat-card__trend stat-card__trend--up">
-            <span class="material-symbols-outlined" style="font-size:14px;font-weight:700;">trending_up</span>
-            <span>+5%</span>
-          </div>
-        </div>
+        <div class="stat-card__value">$${formatCurrency(filterStats.revenue)}</div>
       </div>
-      
-      <!-- AOV -->
       <div class="stat-card">
-        <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:16px;position:relative;z-index:1;">
-          <span class="stat-card__label">Avg Order Value</span>
-          <span class="material-symbols-outlined text-on-surface-variant" style="background:var(--color-surface-bright);padding:6px;border-radius:6px;">point_of_sale</span>
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px;">
+          <span class="stat-card__label">Orders</span>
+          <span class="material-symbols-outlined" style="background:var(--color-surface-bright);padding:6px;border-radius:6px;font-size:20px;color:var(--color-on-surface-variant);">receipt_long</span>
         </div>
-        <div style="display:flex;align-items:flex-end;justify-content:space-between;position:relative;z-index:1;">
-          <span class="stat-card__value">$43.70</span>
-          <div class="stat-card__trend stat-card__trend--flat">
-            <span class="material-symbols-outlined" style="font-size:14px;">horizontal_rule</span>
-            <span>0%</span>
-          </div>
-        </div>
+        <div class="stat-card__value">${filterStats.count}</div>
       </div>
-      
-      <!-- Active Tables -->
-      <div class="stat-card group">
-        <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:16px;position:relative;z-index:1;">
-          <span class="stat-card__label">Active Tables</span>
-          <div style="position:relative;">
-            <span class="material-symbols-outlined text-primary-container" style="background:rgba(255,184,0,0.1);padding:6px;border-radius:6px;">table_restaurant</span>
-            <span style="position:absolute;top:-4px;right:-4px;width:10px;height:10px;background:var(--color-tertiary);border-radius:50%;border:2px solid var(--color-surface-container);animation:pulse 2s infinite;"></span>
-          </div>
+      <div class="stat-card">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px;">
+          <span class="stat-card__label">Avg Order</span>
+          <span class="material-symbols-outlined" style="background:var(--color-surface-bright);padding:6px;border-radius:6px;font-size:20px;color:var(--color-on-surface-variant);">point_of_sale</span>
         </div>
-        <div style="display:flex;align-items:flex-end;justify-content:space-between;position:relative;z-index:1;">
-          <span class="stat-card__value">32<span style="color:var(--color-on-surface-variant);font-size:18px;">/45</span></span>
-          <div class="text-label-md text-primary-container">71% Capacity</div>
+        <div class="stat-card__value">$${formatCurrency(aov)}</div>
+      </div>
+      <div class="stat-card">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px;">
+          <span class="stat-card__label">Low Stock</span>
+          <span class="material-symbols-outlined" style="background:${invMetrics.lowStockCount > 0 ? 'rgba(255,107,53,0.15)' : 'var(--color-surface-bright)'};padding:6px;border-radius:6px;font-size:20px;color:${invMetrics.lowStockCount > 0 ? '#FF6B35' : 'var(--color-on-surface-variant)'};">inventory_2</span>
         </div>
+        <div class="stat-card__value" style="color:${invMetrics.lowStockCount > 0 ? '#FF6B35' : ''}">${invMetrics.lowStockCount}</div>
       </div>
     </section>
-    
-    <!-- Main Analytics Area (12 Column Grid) -->
-    <section class="grid-12">
-      <!-- Chart (8 Columns) -->
-      <div class="card col-span-8" style="background:#1E1E1E; padding:24px; border-radius:16px; display:flex; flex-direction:column; overflow:hidden; box-shadow:0 10px 30px rgba(0,0,0,0.2);">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:24px;">
+
+    <!-- Charts Row -->
+    <section style="display:grid; grid-template-columns:1fr 1fr; gap:20px;">
+      <!-- Sales by Category (Doughnut) -->
+      <div class="card" style="background:#1E1E1E; border-radius:16px; padding:24px; box-shadow:0 10px 30px rgba(0,0,0,0.2);">
+        <h3 class="text-headline-sm text-on-surface" style="margin-bottom:16px;">Sales by Category</h3>
+        ${Object.keys(categorySales).length === 0 ? `
+          <div style="text-align:center; padding:40px 0; color:var(--color-on-surface-variant); font-size:13px;">
+            <span class="material-symbols-outlined" style="font-size:40px; opacity:0.3; display:block; margin-bottom:8px;">donut_large</span>
+            No sales data for this period
+          </div>
+        ` : renderDoughnutChart(categorySales)}
+      </div>
+
+      <!-- Hourly Peak Traffic (Bar) -->
+      <div class="card" style="background:#1E1E1E; border-radius:16px; padding:24px; box-shadow:0 10px 30px rgba(0,0,0,0.2);">
+        <h3 class="text-headline-sm text-on-surface" style="margin-bottom:16px;">Hourly Peak Traffic</h3>
+        ${renderBarChart(hourlyTraffic, maxHourly)}
+      </div>
+    </section>
+
+    <!-- Side-by-Side: Line Chart (8 cols) + Stacked Cards (4 cols) -->
+    <section style="display:grid; grid-template-columns:2fr 1fr; gap:20px;">
+
+      <!-- Left Column: Revenue vs Expenses Chart (spans 8/12) -->
+      <div class="card" style="background:#1E1E1E; border-radius:16px; padding:20px 20px 16px; box-shadow:0 10px 30px rgba(0,0,0,0.2); overflow:hidden; min-height:520px; display:flex; flex-direction:column;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-shrink:0;">
           <div>
             <h3 class="text-headline-sm text-on-surface">Revenue vs Expenses</h3>
-            <p class="text-body-sm text-on-surface-variant">Last 30 Days trend analysis</p>
+            <p class="text-body-sm text-on-surface-variant">Last 30 days trend</p>
           </div>
           <div style="display:flex;gap:16px;">
-            <div style="display:flex;align-items:center;gap:8px;"><span style="width:12px;height:12px;border-radius:50%;background:var(--color-primary-container);"></span><span class="text-label-md text-on-surface-variant">Revenue</span></div>
-            <div style="display:flex;align-items:center;gap:8px;"><span style="width:12px;height:12px;border-radius:50%;background:var(--color-outline-variant);"></span><span class="text-label-md text-on-surface-variant">Expenses</span></div>
+            <div style="display:flex;align-items:center;gap:6px;"><span style="width:10px;height:10px;border-radius:50%;background:var(--color-primary-container);"></span><span class="text-label-md text-on-surface-variant">Revenue</span></div>
+            <div style="display:flex;align-items:center;gap:6px;"><span style="width:10px;height:10px;border-radius:50%;background:var(--color-outline-variant);"></span><span class="text-label-md text-on-surface-variant">Expenses</span></div>
           </div>
         </div>
-        
-        <div style="flex:1;background:rgba(19,19,19,0.5);border-radius:8px;border:1px solid rgba(81,69,50,0.3);padding:16px 16px 36px;position:relative;min-height:300px;display:flex;align-items:flex-end;background-size:100% 40px;background-image:linear-gradient(to bottom,rgba(81,69,50,0.1) 1px,transparent 1px);overflow:hidden;">
-          <!-- Faux Chart SVG -->
-          <svg style="position:absolute;inset:0;width:100%;height:calc(100% - 24px);overflow:hidden;padding:16px 48px;" preserveAspectRatio="none" viewBox="0 0 100 100">
+        <!-- Inner chart wrapper — tall, fills card -->
+        <div style="flex:1; min-height:420px; margin-top:4px; position:relative; overflow:hidden; border-radius:8px; border:1px solid rgba(81,69,50,0.3); background:rgba(19,19,19,0.5); background-size:100% 40px; background-image:linear-gradient(to bottom,rgba(81,69,50,0.1) 1px,transparent 1px); padding-bottom:4px;">
+          <!-- Y-axis labels -->
+          <div style="position:absolute; left:4px; top:6px; bottom:28px; width:45px; display:flex; flex-direction:column; justify-content:space-between; color:var(--color-outline-variant); pointer-events:none; z-index:2; text-align:right; padding-right:8px;" class="text-label-md">
+            <span>$3k</span><span>$2k</span><span>$1k</span><span>$0</span>
+          </div>
+          <!-- SVG chart area -->
+          <svg style="position:absolute; top:0; left:45px; right:0; bottom:0; width:calc(100% - 45px); height:100%;" preserveAspectRatio="none" viewBox="0 0 100 100">
             <defs>
-              <linearGradient id="revGrad" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="#ffb800" stop-opacity="0.2"/>
+              <linearGradient id="revGrad2" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#ffb800" stop-opacity="0.25"/>
                 <stop offset="100%" stop-color="#ffb800" stop-opacity="0"/>
               </linearGradient>
             </defs>
-            <path d="M 0,80 Q 10,75 20,82 T 40,78 T 60,85 T 80,75 T 100,79" fill="none" stroke="#514532" stroke-width="1.5" stroke-dasharray="4 2"/>
-            <path d="M 0,60 Q 15,50 25,35 T 50,45 T 75,20 T 100,10" fill="none" stroke="#ffb800" stroke-width="2.5" style="filter:drop-shadow(0 0 8px rgba(255,184,0,0.5));"/>
-            <path d="M 0,60 Q 15,50 25,35 T 50,45 T 75,20 T 100,10 L 100,100 L 0,100 Z" fill="url(#revGrad)"/>
-            <circle cx="25" cy="35" r="2" fill="#131313" stroke="#ffb800" stroke-width="1.5"/>
-            <circle cx="50" cy="45" r="2" fill="#131313" stroke="#ffb800" stroke-width="1.5"/>
-            <circle cx="75" cy="20" r="2" fill="#131313" stroke="#ffb800" stroke-width="1.5"/>
-            <line x1="75" y1="20" x2="75" y2="100" stroke="#ffb800" stroke-width="1" stroke-dasharray="2 2" opacity="0.5"/>
+            <!-- Grid lines -->
+            <line x1="0" y1="8" x2="100" y2="8" stroke="rgba(81,69,50,0.12)" stroke-width="0.5"/>
+            <line x1="0" y1="30" x2="100" y2="30" stroke="rgba(81,69,50,0.12)" stroke-width="0.5"/>
+            <line x1="0" y1="52" x2="100" y2="52" stroke="rgba(81,69,50,0.12)" stroke-width="0.5"/>
+            <line x1="0" y1="74" x2="100" y2="74" stroke="rgba(81,69,50,0.12)" stroke-width="0.5"/>
+            <line x1="0" y1="92" x2="100" y2="92" stroke="rgba(81,69,50,0.12)" stroke-width="0.5"/>
+            <!-- Expense line -->
+            <path d="M 3,68 C 12,65 20,72 30,70 C 40,68 48,73 58,69 C 68,65 78,72 88,67 C 94,64 97,66 98,65" fill="none" stroke="#514532" stroke-width="1.5" stroke-dasharray="4 2"/>
+            <!-- Revenue line -->
+            <path d="M 3,62 C 12,55 20,48 30,42 C 40,36 48,50 58,46 C 68,38 78,18 88,12 C 94,9 97,14 98,12" fill="none" stroke="#ffb800" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="filter:drop-shadow(0 0 6px rgba(255,184,0,0.4));"/>
+            <!-- Revenue area fill -->
+            <path d="M 3,62 C 12,55 20,48 30,42 C 40,36 48,50 58,46 C 68,38 78,18 88,12 C 94,9 97,14 98,12 L 98,92 L 3,92 Z" fill="url(#revGrad2)"/>
+            <!-- Data points -->
+            <circle cx="30" cy="42" r="3" fill="#1E1E1E" stroke="#ffb800" stroke-width="2"/>
+            <circle cx="58" cy="46" r="3" fill="#1E1E1E" stroke="#ffb800" stroke-width="2"/>
+            <circle cx="78" cy="18" r="4" fill="#ffb800" stroke="#1E1E1E" stroke-width="1.5" style="filter:drop-shadow(0 0 5px rgba(255,184,0,0.7));"/>
+            <circle cx="98" cy="12" r="3" fill="#1E1E1E" stroke="#ffb800" stroke-width="2"/>
+            <!-- Reference line -->
+            <line x1="78" y1="18" x2="78" y2="92" stroke="#ffb800" stroke-width="0.8" stroke-dasharray="2 2" opacity="0.3"/>
           </svg>
-          
-          <div style="position:absolute;left:16px;top:16px;bottom:36px;display:flex;flex-direction:column;justify-content:space-between;color:var(--color-outline-variant);" class="text-label-md">
-            <span>$3k</span><span>$2k</span><span>$1k</span><span>$0</span>
-          </div>
-          <div style="position:absolute;left:48px;right:16px;bottom:8px;display:flex;justify-content:space-between;color:var(--color-outline-variant);" class="text-label-md">
+          <!-- X-axis date labels -->
+          <div style="position:absolute; left:45px; right:4px; bottom:6px; display:flex; justify-content:space-between; color:var(--color-outline-variant); pointer-events:none; z-index:2;" class="text-label-md">
             <span>1st</span><span>8th</span><span>15th</span><span>22nd</span><span>30th</span>
           </div>
         </div>
       </div>
-      
-      <!-- Right Side Panels (4 Columns) -->
-      <div class="col-span-4" style="display:flex;flex-direction:column;gap:24px;">
-        <!-- Top Items -->
-        <div class="card" style="background:#1E1E1E;border-radius:16px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 10px 30px rgba(0,0,0,0.2);">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
-            <h3 class="text-headline-sm text-on-surface">Top Selling Items</h3>
-            <span class="material-symbols-outlined text-on-surface-variant cursor-pointer" onmouseover="this.style.color='var(--color-primary-container)'" onmouseout="this.style.color=''">more_horiz</span>
-          </div>
-          <div style="display:flex;flex-direction:column;gap:16px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;">
-              <div style="display:flex;align-items:center;gap:12px;">
-                <img src="https://lh3.googleusercontent.com/aida-public/AB6AXuCGOz9LP8hn595QIAZGmsBOv-Ot1EoH3UNtPofKGnP8uAY2WmtJ-WoHsJaJjbe0B6Te4PYvhmq7INvRJorWL8SbKMEYfoXTRIf_8zTa3iYZoROEDSoiHZzt2uv64bUP1KNIHDAGhA_VvL6XLhv2NVXQb1F9MA5zcHkPNkLowtLJWRZdRBwl8sVf0YUFZ_xKv9nL2CinDxZib7PJ4E79TTz_lNdgTaoqnWMZa7klNSU4sNiNcU3yStZggA" style="width:48px;height:48px;border-radius:4px;object-fit:cover;border:1px solid rgba(81,69,50,0.5);">
-                <div><div class="text-body-md" style="font-weight:600;">Dry-Aged Tomahawk</div><div class="text-label-md text-on-surface-variant">142 Qty</div></div>
+
+      <!-- Right Column: Stacked Cards (spans 4/12) -->
+      <div style="display:flex; flex-direction:column; gap:20px;">
+        <!-- Top Selling Items -->
+        <div class="card" style="background:#1E1E1E; border-radius:16px; padding:20px; box-shadow:0 10px 30px rgba(0,0,0,0.2); flex:1; display:flex; flex-direction:column;">
+          <h3 class="text-headline-sm text-on-surface" style="margin-bottom:16px;">Top Selling Items</h3>
+          <div style="display:flex;flex-direction:column;gap:14px; flex:1;">
+            ${dashData.topSellers.slice(0, 4).map(item => `
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <div style="display:flex;align-items:center;gap:12px;">
+                  <img src="${item.img || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=400'}" style="width:44px;height:44px;border-radius:8px;object-fit:cover;border:1px solid rgba(81,69,50,0.5);">
+                  <div>
+                    <div class="text-body-sm" style="font-weight:600; color:var(--color-on-surface);">${item.name}</div>
+                    <div class="text-label-md text-on-surface-variant">${item.qty} sold</div>
+                  </div>
+                </div>
+                <div style="font-family:var(--font-mono); font-size:14px; font-weight:600; color:var(--color-primary-container);">$${formatCurrency(item.revenue)}</div>
               </div>
-              <div class="text-price text-primary-container" style="font-size:16px;">$12,496</div>
-            </div>
-            <div style="display:flex;justify-content:space-between;align-items:center;">
-              <div style="display:flex;align-items:center;gap:12px;">
-                <img src="https://lh3.googleusercontent.com/aida-public/AB6AXuCw7lq7O044v7CwARgEATF9rmyPZJRQ2hYpqyAeFZ8T95HiKKa8goZ3G6r0PhqJhpbYc_031pskaRoz89ybt3LP1sgmwU4j5LWK5SjS73LPN0HovzcbpPdcb02ImdYUWak6C5U3_28KToNg81CCbu_rcGPHmnSd_OArB4V6jnWqzL9kPmOoy2Arud-r6b-lNcxj3Y7EIUKYrXnXAbNAVekRrVSKYJqh-wublWc1o0iO8vqOBBPbBQkxkA" style="width:48px;height:48px;border-radius:4px;object-fit:cover;border:1px solid rgba(81,69,50,0.5);">
-                <div><div class="text-body-md" style="font-weight:600;">Midnight Negroni</div><div class="text-label-md text-on-surface-variant">328 Qty</div></div>
-              </div>
-              <div class="text-price text-primary-container" style="font-size:16px;">$6,560</div>
-            </div>
+            `).join('')}
           </div>
         </div>
-        
-        <!-- Leaderboard -->
-        <div class="card" style="background:#1E1E1E;border-radius:16px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 10px 30px rgba(0,0,0,0.2);">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
-            <h3 class="text-headline-sm text-on-surface">Staff Leaderboard</h3>
-            <span class="text-label-md text-on-surface-variant" style="background:var(--color-surface-bright);padding:4px 8px;border-radius:4px;">Tips %</span>
-          </div>
-          <div style="display:flex;flex-direction:column;">
-            <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 0;border-bottom:1px solid rgba(57,57,57,0.5);position:relative;">
-              <div style="position:absolute;left:-16px;width:4px;height:24px;background:var(--color-tertiary-container);border-radius:0 4px 4px 0;"></div>
-              <div style="display:flex;align-items:center;gap:12px;">
-                <div class="avatar avatar--sm avatar--initials" style="background:var(--color-surface-bright);color:var(--color-on-surface);border:1px solid var(--color-outline-variant);">JD</div>
-                <div><div class="text-body-sm" style="font-weight:600;">Julian D.</div><div class="text-label-md text-on-surface-variant">42 Tables</div></div>
-              </div>
-              <div style="display:flex;align-items:center;gap:8px;">
-                <span class="material-symbols-outlined text-tertiary-container" style="font-size:14px;">arrow_upward</span>
-                <span class="text-price text-tertiary-container" style="font-size:16px;">24.5%</span>
-              </div>
-            </div>
-            <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 0;">
-              <div style="display:flex;align-items:center;gap:12px;">
-                <div class="avatar avatar--sm avatar--initials" style="background:var(--color-surface-bright);color:var(--color-on-surface);border:1px solid var(--color-outline-variant);">MC</div>
-                <div><div class="text-body-sm" style="font-weight:600;">Maria C.</div><div class="text-label-md text-on-surface-variant">38 Tables</div></div>
-              </div>
-              <div style="display:flex;align-items:center;gap:8px;">
-                <span class="text-price text-on-surface" style="font-size:16px;">21.2%</span>
-              </div>
-            </div>
+
+        <!-- Staff Leaderboard -->
+        <div class="card" style="background:#1E1E1E; border-radius:16px; padding:20px; box-shadow:0 10px 30px rgba(0,0,0,0.2); flex:1; display:flex; flex-direction:column;">
+          <h3 class="text-headline-sm text-on-surface" style="margin-bottom:16px;">Staff Leaderboard</h3>
+          <div style="display:flex;flex-direction:column; flex:1;">
+            ${renderLeaderboard()}
           </div>
         </div>
       </div>
     </section>
   </div>`;
+}
+
+/* ── Doughnut Chart ──────────────────────────────────────────────────────── */
+
+function renderDoughnutChart(categorySales) {
+  const cats = Object.entries(categorySales).sort((a, b) => b[1].revenue - a[1].revenue);
+  const total = cats.reduce((s, [, v]) => s + v.revenue, 0);
+  const catColors = { BAR: '#FFB703', GRILL: '#FF6B35', RESTAURANT: '#4BDCA1', Other: '#B7C4FF' };
+
+  let gradientParts = [];
+  let acc = 0;
+  cats.forEach(([cat, data]) => {
+    const pct = (data.revenue / total) * 100;
+    const color = catColors[cat] || '#9e8f78';
+    gradientParts.push(`${color} ${acc}% ${acc + pct}%`);
+    acc += pct;
+  });
+
+  return `
+    <div style="display:flex; align-items:center; gap:24px;">
+      <div style="width:140px; height:140px; border-radius:50%; background:conic-gradient(${gradientParts.join(', ')}); position:relative; flex-shrink:0;">
+        <div style="position:absolute; inset:30px; border-radius:50%; background:#1E1E1E; display:flex; align-items:center; justify-content:center; flex-direction:column;">
+          <span style="font-family:var(--font-mono); font-size:16px; font-weight:700; color:var(--color-on-surface);">$${formatCurrency(total)}</span>
+          <span class="text-label-md text-on-surface-variant" style="font-size:10px;">Total</span>
+        </div>
+      </div>
+      <div style="display:flex; flex-direction:column; gap:10px; flex:1;">
+        ${cats.map(([cat, data]) => {
+          const pct = ((data.revenue / total) * 100).toFixed(0);
+          const color = catColors[cat] || '#9e8f78';
+          return `
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+            <div style="display:flex; align-items:center; gap:8px;">
+              <span style="width:10px; height:10px; border-radius:3px; background:${color}; flex-shrink:0;"></span>
+              <span class="text-body-sm" style="color:var(--color-on-surface); font-weight:500;">${cat}</span>
+            </div>
+            <div style="display:flex; align-items:center; gap:8px;">
+              <span class="text-label-md text-on-surface-variant">${data.qty} items</span>
+              <span style="font-family:var(--font-mono); font-size:12px; font-weight:600; color:var(--color-on-surface); min-width:50px; text-align:right;">$${formatCurrency(data.revenue)}</span>
+              <span class="text-label-md text-on-surface-variant" style="min-width:36px; text-align:right;">${pct}%</span>
+            </div>
+          </div>`;
+        }).join('')}
+      </div>
+    </div>`;
+}
+
+/* ── Bar Chart (Hourly Traffic) ──────────────────────────────────────────── */
+
+function renderBarChart(hourlyTraffic, maxVal) {
+  const hours = [];
+  for (let h = 6; h <= 23; h++) hours.push(h);
+  const barMax = maxVal || 1;
+
+  return `
+    <div style="display:flex; align-items:flex-end; gap:4px; height:180px; padding-top:8px;">
+      ${hours.map(h => {
+        const val = hourlyTraffic[h] || 0;
+        const pct = Math.max(2, (val / barMax) * 100);
+        const isPeak = val === maxVal && val > 0;
+        return `
+          <div style="flex:1; display:flex; flex-direction:column; align-items:center; gap:4px; height:100%; justify-content:flex-end;">
+            <span class="text-label-md" style="font-size:9px; color:${isPeak ? 'var(--color-primary-container)' : 'var(--color-on-surface-variant)'}; font-weight:${isPeak ? '700' : '400'};">${val > 0 ? val : ''}</span>
+            <div style="width:100%; height:${pct}%; background:${isPeak ? 'var(--color-primary-container)' : 'var(--color-surface-container-high)'}; border-radius:3px 3px 0 0; transition:height 0.3s ease; min-height:2px; ${isPeak ? 'box-shadow:0 0 8px rgba(255,184,0,0.3);' : ''}"></div>
+            <span class="text-label-md" style="font-size:9px; color:var(--color-on-surface-variant);">${h}:00</span>
+          </div>`;
+      }).join('')}
+    </div>`;
+}
+
+/* ── Leaderboard ─────────────────────────────────────────────────────────── */
+
+function renderLeaderboard() {
+  const employees = staffStore.getActiveEmployees();
+  const schedule = staffStore.getSchedule();
+  const now = new Date();
+  const weekStart = new Date(now);
+  weekStart.setDate(now.getDate() - now.getDay() + 1);
+  weekStart.setHours(0, 0, 0, 0);
+  const weekEnd = new Date(weekStart);
+  weekEnd.setDate(weekStart.getDate() + 6);
+  const ws = weekStart.toISOString().slice(0, 10);
+  const we = weekEnd.toISOString().slice(0, 10);
+
+  const empStats = employees.slice(0, 5).map(emp => {
+    const shifts = schedule.filter(s => s.employeeId === emp.id && s.date >= ws && s.date <= we);
+    const hours = shifts.reduce((sum, s) => sum + (s.hours || 0), 0);
+    const roleInfo = staffStore.getRoleByName(emp.role);
+    const color = roleInfo ? roleInfo.color : '#9e8f78';
+    return { name: emp.name, shifts: shifts.length, hours, color };
+  }).sort((a, b) => b.hours - a.hours);
+
+  if (empStats.length === 0) {
+    return '<div style="text-align:center; padding:24px; color:var(--color-on-surface-variant); font-size:13px;">No active staff</div>';
+  }
+
+  return empStats.map((e, i) => `
+    <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 0;${i < empStats.length - 1 ? 'border-bottom:1px solid rgba(57,57,57,0.5);' : ''}; position:relative;">
+      ${i === 0 ? '<div style="position:absolute;left:-16px;width:4px;height:24px;background:var(--color-primary-container);border-radius:0 4px 4px 0;"></div>' : ''}
+      <div style="display:flex;align-items:center;gap:12px;">
+        <div class="avatar avatar--sm avatar--initials" style="background:${e.color}22; color:${e.color}; border-color:${e.color}44;">${getInitials(e.name)}</div>
+        <div>
+          <div class="text-body-sm" style="font-weight:600; color:var(--color-on-surface);">${e.name.split(' ')[0]} ${e.name.split(' ').slice(-1)[0][0]}.</div>
+          <div class="text-label-md text-on-surface-variant">${e.shifts} shifts · ${e.hours}h</div>
+        </div>
+      </div>
+    </div>
+  `).join('');
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+   TAB 2 — REPORTS & AI INSIGHTS
+   ════════════════════════════════════════════════════════════════════════════ */
+
+function renderReportsTab(container, dashData, filterStats, invMetrics, filteredTx) {
+  const allItems = inventoryStore.getAll();
+  const schedule = staffStore.getSchedule();
+  const employees = staffStore.getActiveEmployees();
+
+  // ── Inventory Telemetry ──
+  const lowStockItems = allItems.filter(i => i.quantity <= (i.minThreshold || 5) && i.quantity > 0);
+  const outOfStock = allItems.filter(i => i.quantity === 0);
+  const criticalItems = [...outOfStock, ...lowStockItems].slice(0, 8);
+
+  // ── Menu Profitability Matrix ──
+  const itemSales = {};
+  filteredTx.forEach(tx => {
+    (tx.items || []).forEach(i => {
+      const name = i.name || i.item?.name || 'Unknown';
+      const id = i.item?.id || name;
+      const price = i.price || i.item?.sellingPrice || 0;
+      const cost = i.item?.costPrice || 0;
+      const qty = i.qty || 1;
+      if (!itemSales[id]) itemSales[id] = { name, qty: 0, revenue: 0, totalCost: 0, price, cost };
+      itemSales[id].qty += qty;
+      itemSales[id].revenue += price * qty;
+      itemSales[id].totalCost += cost * qty;
+    });
+  });
+
+  const profitMatrix = Object.values(itemSales).map(item => {
+    const margin = item.revenue > 0 ? ((item.revenue - item.totalCost) / item.revenue) * 100 : 0;
+    const isHighVolume = item.qty >= 3;
+    const isHighMargin = margin >= 40;
+    let quadrant;
+    if (isHighVolume && isHighMargin) quadrant = 'star';
+    else if (isHighVolume && !isHighMargin) quadrant = 'workhorse';
+    else if (!isHighVolume && isHighMargin) quadrant = 'puzzle';
+    else quadrant = 'dog';
+    return { ...item, margin, quadrant };
+  }).sort((a, b) => b.revenue - a.revenue).slice(0, 10);
+
+  const quadLabels = {
+    star: { label: 'STAR', color: '#FFB703', icon: '⭐' },
+    workhorse: { label: 'WORKHORSE', color: '#4BDCA1', icon: '🚜' },
+    puzzle: { label: 'PUZZLE', color: '#B7C4FF', icon: '🧩' },
+    dog: { label: 'DOG', color: '#FF6B35', icon: '🐾' }
+  };
+
+  // ── Labor Efficiency ──
+  const hourlyRevenue = Array(24).fill(0);
+  filteredTx.forEach(tx => {
+    const h = new Date(tx.timestamp).getHours();
+    hourlyRevenue[h] += tx.total || 0;
+  });
+
+  const today = new Date().toISOString().slice(0, 10);
+  const todayShifts = schedule.filter(s => s.date === today);
+  const laborCost = todayShifts.reduce((sum, s) => {
+    const emp = employees.find(e => e.id === s.employeeId);
+    return sum + (emp ? (emp.hourlyWage || 0) * (s.hours || 0) : 0);
+  }, 0);
+
+  const peakHours = [];
+  for (let h = 6; h <= 23; h++) {
+    const rev = hourlyRevenue[h] || 0;
+    const staffCount = todayShifts.filter(s => {
+      const [sh] = s.startTime.split(':').map(Number);
+      const [eh] = s.endTime.split(':').map(Number);
+      return h >= sh && h < eh;
+    }).length;
+    if (rev > 0 || staffCount > 0) {
+      peakHours.push({ hour: h, revenue: rev, staff: staffCount, efficiency: staffCount > 0 ? rev / staffCount : rev });
+    }
+  }
+
+  // ── Action Plan ──
+  const actions = generateActionPlan(criticalItems, profitMatrix, peakHours, filterStats, invMetrics);
+
+  container.innerHTML = `
+  <div style="display:flex; flex-direction:column; gap:24px;">
+
+    <!-- Inventory Telemetry -->
+    <div class="card" style="background:#1E1E1E; border-radius:16px; padding:24px; box-shadow:0 10px 30px rgba(0,0,0,0.2);">
+      <div style="display:flex; align-items:center; gap:10px; margin-bottom:16px;">
+        <span class="material-symbols-outlined" style="font-size:24px; color:#FF6B35;">inventory_2</span>
+        <h3 class="text-headline-sm text-on-surface">Inventory Telemetry</h3>
+        <span class="chip" style="background:rgba(255,107,53,0.15); color:#FF6B35; font-size:10px; margin-left:8px;">${criticalItems.length} Critical</span>
+      </div>
+      ${criticalItems.length === 0 ? `
+        <div style="text-align:center; padding:32px 0; color:var(--color-on-surface-variant); font-size:13px;">
+          <span class="material-symbols-outlined" style="font-size:36px; opacity:0.3; display:block; margin-bottom:8px;">check_circle</span>
+          All inventory levels healthy
+        </div>
+      ` : `
+        <div style="overflow-x:auto;">
+          <table style="width:100%; border-collapse:collapse; font-size:13px;">
+            <thead>
+              <tr style="border-bottom:1px solid var(--color-surface-container-high); color:var(--color-on-surface-variant); font-family:var(--font-mono); text-transform:uppercase; font-size:10px; letter-spacing:0.05em;">
+                <th style="padding:10px 12px; text-align:left;">Item</th>
+                <th style="padding:10px 12px; text-align:left;">Category</th>
+                <th style="padding:10px 12px; text-align:center;">Stock</th>
+                <th style="padding:10px 12px; text-align:center;">Threshold</th>
+                <th style="padding:10px 12px; text-align:center;">Urgency</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${criticalItems.map(item => {
+                const urgency = item.quantity === 0 ? 'OUT' : item.quantity <= 2 ? 'CRITICAL' : 'LOW';
+                const urgColor = urgency === 'OUT' ? '#FF3B30' : urgency === 'CRITICAL' ? '#FF6B35' : '#FFB703';
+                return `
+                <tr style="border-bottom:1px solid var(--color-surface-container-high);">
+                  <td style="padding:10px 12px; font-weight:500; color:var(--color-on-surface);">${item.name}</td>
+                  <td style="padding:10px 12px; color:var(--color-on-surface-variant);">${item.entity || '—'}</td>
+                  <td style="padding:10px 12px; text-align:center; font-family:var(--font-mono);">${item.quantity} ${item.uom || 'pcs'}</td>
+                  <td style="padding:10px 12px; text-align:center; font-family:var(--font-mono); color:var(--color-on-surface-variant);">${item.minThreshold || 5}</td>
+                  <td style="padding:10px 12px; text-align:center;">
+                    <span class="chip" style="background:${urgColor}22; color:${urgColor}; border:1px solid ${urgColor}44; font-size:10px;">${urgency}</span>
+                  </td>
+                </tr>`;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      `}
+    </div>
+
+    <!-- Labor Efficiency -->
+    <div class="card" style="background:#1E1E1E; border-radius:16px; padding:24px; box-shadow:0 10px 30px rgba(0,0,0,0.2);">
+      <div style="display:flex; align-items:center; gap:10px; margin-bottom:16px;">
+        <span class="material-symbols-outlined" style="font-size:24px; color:var(--color-primary-container);">groups</span>
+        <h3 class="text-headline-sm text-on-surface">Labor Efficiency Analysis</h3>
+      </div>
+      <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:16px; margin-bottom:16px;">
+        <div style="background:var(--color-surface-container-low); border-radius:12px; padding:14px; border:1px solid var(--color-surface-container-high);">
+          <div class="text-label-md text-on-surface-variant" style="margin-bottom:4px;">Today's Staff</div>
+          <div style="font-family:var(--font-mono); font-size:20px; font-weight:700; color:var(--color-on-surface);">${todayShifts.length}</div>
+          <div class="text-label-md text-on-surface-variant">shifts scheduled</div>
+        </div>
+        <div style="background:var(--color-surface-container-low); border-radius:12px; padding:14px; border:1px solid var(--color-surface-container-high);">
+          <div class="text-label-md text-on-surface-variant" style="margin-bottom:4px;">Est. Labor Cost</div>
+          <div style="font-family:var(--font-mono); font-size:20px; font-weight:700; color:var(--color-primary-container);">$${formatCurrency(laborCost)}</div>
+          <div class="text-label-md text-on-surface-variant">today</div>
+        </div>
+        <div style="background:var(--color-surface-container-low); border-radius:12px; padding:14px; border:1px solid var(--color-surface-container-high);">
+          <div class="text-label-md text-on-surface-variant" style="margin-bottom:4px;">Revenue / Staff</div>
+          <div style="font-family:var(--font-mono); font-size:20px; font-weight:700; color:var(--color-on-surface);">$${todayShifts.length > 0 ? formatCurrency(filterStats.revenue / todayShifts.length) : '0.00'}</div>
+          <div class="text-label-md text-on-surface-variant">per head</div>
+        </div>
+      </div>
+      ${peakHours.length > 0 ? `
+        <div style="overflow-x:auto;">
+          <table style="width:100%; border-collapse:collapse; font-size:12px;">
+            <thead>
+              <tr style="border-bottom:1px solid var(--color-surface-container-high); color:var(--color-on-surface-variant); font-family:var(--font-mono); text-transform:uppercase; font-size:10px;">
+                <th style="padding:8px 12px; text-align:left;">Hour</th>
+                <th style="padding:8px 12px; text-align:center;">Revenue</th>
+                <th style="padding:8px 12px; text-align:center;">Staff</th>
+                <th style="padding:8px 12px; text-align:center;">Rev / Head</th>
+                <th style="padding:8px 12px; text-align:center;">Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${peakHours.map(h => {
+                const perHead = h.staff > 0 ? h.revenue / h.staff : h.revenue;
+                const status = h.staff === 0 && h.revenue > 0 ? 'UNDERSTAFFED' : h.staff > 0 && h.revenue === 0 ? 'OVERSTAFFED' : 'Balanced';
+                const sColor = status === 'UNDERSTAFFED' ? '#FF6B35' : status === 'OVERSTAFFED' ? '#FFB703' : '#4BDCA1';
+                return `
+                <tr style="border-bottom:1px solid var(--color-surface-container-high);">
+                  <td style="padding:8px 12px; font-weight:500;">${h.hour}:00</td>
+                  <td style="padding:8px 12px; text-align:center; font-family:var(--font-mono);">$${formatCurrency(h.revenue)}</td>
+                  <td style="padding:8px 12px; text-align:center;">${h.staff}</td>
+                  <td style="padding:8px 12px; text-align:center; font-family:var(--font-mono);">$${formatCurrency(perHead)}</td>
+                  <td style="padding:8px 12px; text-align:center;"><span class="chip" style="background:${sColor}22; color:${sColor}; font-size:9px;">${status}</span></td>
+                </tr>`;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      ` : '<div style="text-align:center; padding:24px; color:var(--color-on-surface-variant); font-size:13px;">No hourly data available for this period.</div>'}
+    </div>
+
+    <!-- Menu Profitability Matrix -->
+    <div class="card" style="background:#1E1E1E; border-radius:16px; padding:24px; box-shadow:0 10px 30px rgba(0,0,0,0.2);">
+      <div style="display:flex; align-items:center; gap:10px; margin-bottom:16px;">
+        <span class="material-symbols-outlined" style="font-size:24px; color:#FFB703;">analytics</span>
+        <h3 class="text-headline-sm text-on-surface">Menu Profitability Matrix</h3>
+      </div>
+      <div style="display:flex; gap:12px; margin-bottom:16px; flex-wrap:wrap;">
+        ${Object.entries(quadLabels).map(([key, val]) => `
+          <span style="display:inline-flex; align-items:center; gap:5px; padding:4px 10px; border-radius:99px; font-size:10px; font-weight:600; background:${val.color}18; color:${val.color}; border:1px solid ${val.color}33;">
+            <span style="font-size:11px;">${val.icon}</span> ${val.label}
+          </span>
+        `).join('')}
+      </div>
+      ${profitMatrix.length === 0 ? `
+        <div style="text-align:center; padding:32px 0; color:var(--color-on-surface-variant); font-size:13px;">No sales data to analyze.</div>
+      ` : `
+        <div style="overflow-x:auto;">
+          <table style="width:100%; border-collapse:collapse; font-size:12px;">
+            <thead>
+              <tr style="border-bottom:1px solid var(--color-surface-container-high); color:var(--color-on-surface-variant); font-family:var(--font-mono); text-transform:uppercase; font-size:10px;">
+                <th style="padding:10px 12px; text-align:left;">Item</th>
+                <th style="padding:10px 12px; text-align:center;">Qty Sold</th>
+                <th style="padding:10px 12px; text-align:center;">Revenue</th>
+                <th style="padding:10px 12px; text-align:center;">Margin</th>
+                <th style="padding:10px 12px; text-align:center;">Quadrant</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${profitMatrix.map(item => {
+                const q = quadLabels[item.quadrant];
+                return `
+                <tr style="border-bottom:1px solid var(--color-surface-container-high);">
+                  <td style="padding:10px 12px; font-weight:500; color:var(--color-on-surface);">${item.name}</td>
+                  <td style="padding:10px 12px; text-align:center; font-family:var(--font-mono);">${item.qty}</td>
+                  <td style="padding:10px 12px; text-align:center; font-family:var(--font-mono);">$${formatCurrency(item.revenue)}</td>
+                  <td style="padding:10px 12px; text-align:center; font-family:var(--font-mono); color:${item.margin >= 40 ? '#4BDCA1' : '#FF6B35'};">${item.margin.toFixed(1)}%</td>
+                  <td style="padding:10px 12px; text-align:center;"><span style="display:inline-flex; align-items:center; gap:4px; padding:3px 8px; border-radius:99px; font-size:10px; font-weight:600; background:${q.color}18; color:${q.color}; border:1px solid ${q.color}33;"><span style="font-size:11px;">${q.icon}</span> ${q.label}</span></td>
+                </tr>`;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      `}
+    </div>
+
+    <!-- Executive Action Plan -->
+    <div class="card" style="background:#1E1E1E; border-radius:16px; padding:24px; border-left:4px solid var(--color-primary-container); box-shadow:0 10px 30px rgba(0,0,0,0.2);">
+      <div style="display:flex; align-items:center; gap:10px; margin-bottom:16px;">
+        <span class="material-symbols-outlined" style="font-size:24px; color:var(--color-primary-container);">auto_awesome</span>
+        <h3 class="text-headline-sm text-on-surface">Executive Action Plan</h3>
+        <span class="chip" style="background:rgba(255,184,0,0.12); color:var(--color-primary-container); font-size:10px;">AI-Generated</span>
+      </div>
+      <div style="display:flex; flex-direction:column; gap:12px;">
+        ${actions.map(action => `
+          <div style="display:flex; align-items:flex-start; gap:14px; padding:14px 16px; background:var(--color-surface-container-low); border-radius:12px; border:1px solid var(--color-surface-container-high);">
+            <div style="width:28px; height:28px; border-radius:8px; background:${action.color}22; display:flex; align-items:center; justify-content:center; flex-shrink:0;">
+              <span class="material-symbols-outlined" style="font-size:16px; color:${action.color};">${action.icon}</span>
+            </div>
+            <div>
+              <div style="font-weight:600; font-size:13px; color:var(--color-on-surface); margin-bottom:4px;">${action.title}</div>
+              <div class="text-body-sm text-on-surface-variant" style="line-height:1.5;">${action.detail}</div>
+            </div>
+          </div>
+        `).join('')}
+      </div>
+    </div>
+  </div>`;
+}
+
+/* ── AI Action Plan Generator ────────────────────────────────────────────── */
+
+function generateActionPlan(criticalItems, profitMatrix, peakHours, filterStats, invMetrics) {
+  const actions = [];
+
+  if (criticalItems.length > 0) {
+    const outCount = criticalItems.filter(i => i.quantity === 0).length;
+    actions.push({
+      icon: 'warning', color: '#FF6B35',
+      title: `${criticalItems.length} inventory items need immediate attention`,
+      detail: outCount > 0
+        ? `${outCount} items completely out of stock. Reorder immediately. Priority: ${criticalItems.slice(0, 3).map(i => i.name).join(', ')}.`
+        : `${criticalItems.length} items below minimum threshold. Place reorder this week.`
+    });
+  }
+
+  const dogs = profitMatrix.filter(i => i.quadrant === 'dog');
+  const stars = profitMatrix.filter(i => i.quadrant === 'star');
+  if (dogs.length > 0) {
+    actions.push({
+      icon: 'pets', color: '#FF6B35',
+      title: `Review ${dogs.length} underperforming menu items (Dogs)`,
+      detail: `${dogs.map(i => i.name).join(', ')} have low volume and low margin. Consider removing, repricing, or repositioning as specials.`
+    });
+  }
+  if (stars.length > 0) {
+    actions.push({
+      icon: 'star', color: '#FFB703',
+      title: `Promote ${stars.length} top performers (Stars) prominently`,
+      detail: `${stars.map(i => i.name).join(', ')} drive high volume with strong margins. Feature on menu top and ensure ingredient stock.`
+    });
+  }
+
+  const understaffed = peakHours.filter(h => h.staff === 0 && h.revenue > 50);
+  if (understaffed.length > 0) {
+    actions.push({
+      icon: 'groups', color: '#B7C4FF',
+      title: 'Address understaffed peak revenue hours',
+      detail: `Hours ${understaffed.map(h => h.hour + ':00').join(', ')} show strong revenue but zero staff. Add 1-2 staff during these windows.`
+    });
+  }
+
+  if (invMetrics.outOfStockCount > 2) {
+    actions.push({
+      icon: 'delete_sweep', color: '#FF6B35',
+      title: 'Implement waste tracking for perishable ingredients',
+      detail: `${invMetrics.outOfStockCount} items out of stock. Track daily waste to identify patterns and adjust par levels.`
+    });
+  }
+
+  if (actions.length === 0) {
+    actions.push({
+      icon: 'check_circle', color: '#4BDCA1',
+      title: 'Operations running smoothly',
+      detail: 'No critical issues detected. Inventory healthy, staffing balanced, menu performance strong.'
+    });
+  }
+
+  return actions.slice(0, 5);
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+   LIVE SHIFT DRAWER
+   ════════════════════════════════════════════════════════════════════════════ */
+
+function renderShiftDrawer() {
+  const today = new Date().toISOString().slice(0, 10);
+  const schedule = staffStore.getScheduleForDate(today);
+  const employees = staffStore.getActiveEmployees();
+
+  const clockedIn = schedule.filter(s => {
+    const now = new Date();
+    const [sh, sm] = s.startTime.split(':').map(Number);
+    const [eh, em] = s.endTime.split(':').map(Number);
+    const nowMin = now.getHours() * 60 + now.getMinutes();
+    return nowMin >= sh * 60 + sm - 15 && nowMin <= eh * 60 + em + 15;
+  });
+
+  return `
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:20px;">
+      <div>
+        <h3 class="text-headline-sm" style="color:var(--color-on-surface);">Live Shift</h3>
+        <p class="text-label-md text-on-surface-variant">${today} · ${clockedIn.length} active</p>
+      </div>
+      <button id="shift-drawer-close" class="btn-icon" style="background:var(--color-surface-container-high);">
+        <span class="material-symbols-outlined">close</span>
+      </button>
+    </div>
+
+    ${clockedIn.length === 0 ? `
+      <div style="text-align:center; padding:40px 0; color:var(--color-on-surface-variant);">
+        <span class="material-symbols-outlined" style="font-size:48px; opacity:0.3; display:block; margin-bottom:12px;">person_off</span>
+        <p>No staff currently clocked in.</p>
+      </div>
+    ` : clockedIn.map(s => {
+      const roleInfo = staffStore.getRoleByName(s.role);
+      const color = roleInfo ? roleInfo.color : '#9e8f78';
+      const elapsed = calcShiftElapsed(s.startTime);
+      return `
+        <div style="display:flex; align-items:center; justify-content:space-between; padding:14px 16px; background:var(--color-surface-container-low); border-radius:12px; border:1px solid var(--color-surface-container-high); margin-bottom:10px;">
+          <div style="display:flex; align-items:center; gap:12px;">
+            <div class="avatar avatar--sm avatar--initials" style="background:${color}22; color:${color}; border-color:${color}44;">${getInitials(s.employeeName)}</div>
+            <div>
+              <div style="font-weight:600; font-size:14px; color:var(--color-on-surface);">${s.employeeName}</div>
+              <div class="text-label-md" style="color:${color};">${s.shiftLabel} · ${s.startTime}–${s.endTime}</div>
+            </div>
+          </div>
+          <div style="display:flex; align-items:center; gap:12px;">
+            <div style="text-align:right;">
+              <div style="font-family:var(--font-mono); font-size:12px; color:var(--color-primary-container); font-weight:600;">${elapsed}</div>
+              <div class="text-label-md text-on-surface-variant">elapsed</div>
+            </div>
+            <button class="btn btn-danger btn-sm shift-clockout-btn" data-emp-id="${s.employeeId}" style="font-size:10px; padding:4px 10px; min-height:28px;">
+              <span class="material-symbols-outlined" style="font-size:14px;">logout</span> Clock Out
+            </button>
+          </div>
+        </div>`;
+    }).join('')}
+
+    ${schedule.length > clockedIn.length ? `
+      <div style="margin-top:20px; padding-top:16px; border-top:1px solid var(--color-surface-container-high);">
+        <h4 class="text-label-md text-on-surface-variant" style="margin-bottom:10px;">UPCOMING SHIFTS</h4>
+        ${schedule.filter(s => !clockedIn.includes(s)).map(s => {
+          const roleInfo = staffStore.getRoleByName(s.role);
+          const color = roleInfo ? roleInfo.color : '#9e8f78';
+          return `
+            <div style="display:flex; align-items:center; gap:12px; padding:10px 0; border-bottom:1px solid var(--color-surface-container-high); opacity:0.6;">
+              <div class="avatar avatar--sm avatar--initials" style="background:${color}22; color:${color}; border-color:${color}44; font-size:11px;">${getInitials(s.employeeName)}</div>
+              <div style="flex:1;">
+                <div style="font-size:13px; font-weight:500; color:var(--color-on-surface);">${s.employeeName}</div>
+                <div class="text-label-md text-on-surface-variant">${s.shiftLabel} · ${s.startTime}–${s.endTime}</div>
+              </div>
+            </div>`;
+        }).join('')}
+      </div>
+    ` : ''}
+  `;
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+   EVENTS
+   ════════════════════════════════════════════════════════════════════════════ */
+
+function bindDashboardEvents(el) {
+  // Sub-tab switching
+  el.querySelectorAll('.dash-tab-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      activeDashTab = btn.dataset.dashTab;
+      el.querySelectorAll('.dash-tab-btn').forEach(b => b.classList.remove('dash-tab-btn--active'));
+      btn.classList.add('dash-tab-btn--active');
+      renderDashboard(el);
+    });
+  });
+
+  // Date filter buttons
+  el.querySelectorAll('[data-dash-date]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      dashDateFilter = btn.dataset.dashDate;
+      const customRange = el.querySelector('#dash-custom-range');
+      if (customRange) customRange.style.display = dashDateFilter === 'custom' ? 'flex' : 'none';
+      renderDashboard(el);
+    });
+  });
+
+  // Custom date range apply
+  el.querySelector('#dash-apply-range')?.addEventListener('click', () => {
+    const startEl = el.querySelector('#dash-date-start');
+    const endEl = el.querySelector('#dash-date-end');
+    if (startEl && endEl) {
+      dashCustomStart = startEl.value;
+      dashCustomEnd = endEl.value;
+      if (!dashCustomStart || !dashCustomEnd) { showToast('Select both dates', 'error'); return; }
+      if (new Date(dashCustomEnd) < new Date(dashCustomStart)) { showToast('End must be after start', 'error'); return; }
+      dashDateFilter = 'custom';
+      renderDashboard(el);
+    }
+  });
+
+  // Live Shift drawer open
+  el.querySelector('#dash-shift-drawer-btn')?.addEventListener('click', () => {
+    shiftDrawerOpen = true;
+    const overlay = el.querySelector('#shift-drawer-overlay');
+    if (overlay) overlay.style.display = 'flex';
+  });
+
+  // Live Shift drawer close
+  el.querySelector('#shift-drawer-overlay')?.addEventListener('click', (e) => {
+    if (e.target.id === 'shift-drawer-overlay' || e.target.closest('#shift-drawer-close')) {
+      shiftDrawerOpen = false;
+      const overlay = el.querySelector('#shift-drawer-overlay');
+      if (overlay) overlay.style.display = 'none';
+    }
+  });
+
+  // Clock-out buttons in shift drawer
+  el.querySelectorAll('.shift-clockout-btn').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const empId = btn.dataset.empId;
+      const emp = staffStore.getEmployeeById(empId);
+      if (emp) {
+        staffStore.updateEmployee(empId, { status: 'inactive' });
+        showToast(`${emp.name} clocked out`, 'success');
+        // Re-render drawer
+        const drawer = el.querySelector('#shift-drawer');
+        if (drawer) drawer.innerHTML = renderShiftDrawer();
+        // Re-render main content
+        renderDashboard(el);
+      }
+    });
+  });
+
+  // Online/Offline status listener
+  const updateOnlineStatus = () => {
+    const statusEl = el.querySelector('#dash-online-status');
+    if (statusEl) {
+      const online = navigator.onLine;
+      statusEl.style.background = online ? 'rgba(75,220,161,0.12)' : 'rgba(255,107,53,0.12)';
+      statusEl.style.color = online ? 'var(--color-tertiary-container)' : '#FF6B35';
+      statusEl.style.borderColor = online ? 'rgba(75,220,161,0.25)' : 'rgba(255,107,53,0.25)';
+      statusEl.innerHTML = `
+        <span style="width:7px; height:7px; border-radius:50%; background:currentColor; ${online ? 'animation:pulse 2s infinite;' : ''}"></span>
+        ${online ? 'Online' : 'Offline'}
+      `;
+    }
+  };
+  window.addEventListener('online', updateOnlineStatus);
+  window.addEventListener('offline', updateOnlineStatus);
 }

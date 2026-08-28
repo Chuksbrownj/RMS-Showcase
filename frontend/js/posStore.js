@@ -1,0 +1,442 @@
+/**
+ * posStore.js — Real-Time POS Cart, Table Drafts, and Held Orders Store
+ * Manages open tabs, per-table draft auto-saving, ticket IDs, and paused order holding/resuming.
+ */
+
+const STORAGE_KEY = 'rms_pos_state';
+
+const DEFAULT_POS_STATE = {
+  currentOrderNumber: 104,
+  currentTable: '12',
+  orderType: 'DINE_IN',
+  guests: 2,
+  tableDrafts: {
+    '12': [
+      { item: { id: 'steak_250g', name: 'Dry-Aged Tomahawk (250g)', price: 38.00, sellingPrice: 38.00, entity: 'RESTAURANT' }, qty: 1, notes: 'Medium Rare' },
+      { item: { id: 'grill_salad', name: 'Charred Asparagus Salad', price: 9.50, sellingPrice: 9.50, entity: 'RESTAURANT' }, qty: 1, notes: '' },
+      { item: { id: 'wine_01', name: 'Reserve Pinot Noir', price: 16.00, sellingPrice: 16.00, entity: 'BAR' }, qty: 2, notes: 'Glass' }
+    ]
+  },
+  cartStatus: {
+    '12': 'dispatched',
+    '08': 'dispatched',
+    '04': 'dispatched'
+  },
+  openTabs: {
+    '12': {
+      table: '12',
+      tableName: 'Table 12',
+      guests: 2,
+      waiter: 'Jenny Wilson',
+      orderNumber: 101,
+      orderId: 'ord_101',
+      openedAt: Date.now() - 18 * 60 * 1000,
+      cart: [
+        { item: { id: 'steak_250g', name: 'Dry-Aged Tomahawk (250g)', price: 38.00, sellingPrice: 38.00, entity: 'RESTAURANT' }, qty: 1, notes: 'Medium Rare' },
+        { item: { id: 'grill_salad', name: 'Charred Asparagus Salad', price: 9.50, sellingPrice: 9.50, entity: 'RESTAURANT' }, qty: 1, notes: '' },
+        { item: { id: 'wine_01', name: 'Reserve Pinot Noir', price: 16.00, sellingPrice: 16.00, entity: 'BAR' }, qty: 2, notes: 'Glass' }
+      ]
+    },
+    '08': {
+      table: '08',
+      tableName: 'Table 08',
+      guests: 3,
+      waiter: 'Marco Esposito',
+      orderNumber: 102,
+      orderId: 'ord_102',
+      openedAt: Date.now() - 34 * 60 * 1000,
+      cart: [
+        { item: { id: 'grilled_ribs', name: 'Smoked Bourbon Ribs', price: 26.00, sellingPrice: 26.00, entity: 'GRILL' }, qty: 2, notes: 'Extra smoky' },
+        { item: { id: 'beer_pint_01', name: 'Craft IPA (Pint)', price: 6.50, sellingPrice: 6.50, entity: 'BAR' }, qty: 3, notes: 'Chilled glasses' }
+      ]
+    },
+    '04': {
+      table: '04',
+      tableName: 'Table 04',
+      guests: 4,
+      waiter: 'Sam Okafor',
+      orderNumber: 103,
+      orderId: 'ord_103',
+      openedAt: Date.now() - 48 * 60 * 1000,
+      cart: [
+        { item: { id: 'burger_classic', name: 'Truffle Angus Burger', price: 18.50, sellingPrice: 18.50, entity: 'GRILL' }, qty: 3, notes: 'Well done' },
+        { item: { id: 'soft_drink_01', name: 'Craft Lemonade', price: 4.00, sellingPrice: 4.00, entity: 'BAR' }, qty: 4, notes: 'With ice' },
+        { item: { id: 'dessert_01', name: 'Chocolate Lava Fondant', price: 11.00, sellingPrice: 11.00, entity: 'RESTAURANT' }, qty: 2, notes: 'Vanilla ice cream' }
+      ]
+    }
+  },
+  heldOrders: [
+    {
+      id: 'hold_901',
+      table: '04',
+      guests: 4,
+      customerName: 'VIP Lounge (Alex)',
+      time: '14 mins ago',
+      timestamp: Date.now() - 14 * 60 * 1000,
+      cart: [
+        { item: { id: 'steak_250g', name: 'Dry-Aged Tomahawk (250g)', price: 38.00, entity: 'RESTAURANT' }, qty: 2, notes: 'Medium Rare' },
+        { item: { id: 'wine_01', name: 'Reserve Pinot Noir', price: 16.00, entity: 'BAR' }, qty: 1, notes: 'Bottle' }
+      ],
+      total: 96.60
+    }
+  ]
+};
+
+class PosStore {
+  constructor() {
+    this.listeners = new Set();
+    this.state = this._load();
+  }
+
+  _load() {
+    try {
+      const data = localStorage.getItem(STORAGE_KEY);
+      if (data) return JSON.parse(data);
+    } catch (e) {
+      console.warn('Error loading pos store', e);
+    }
+    this._save(DEFAULT_POS_STATE);
+    return JSON.parse(JSON.stringify(DEFAULT_POS_STATE));
+  }
+
+  _save(state) {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch (e) {
+      console.error('Error saving pos store', e);
+    }
+  }
+
+  _notify() {
+    this._save(this.state);
+    this.listeners.forEach(cb => {
+      try { cb(this.state); } catch (err) { console.error(err); }
+    });
+  }
+
+  subscribe(listener) {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  getState() {
+    return this.state;
+  }
+
+  getCurrentOrderNumber() {
+    return this.state.currentOrderNumber || 101;
+  }
+
+  getCurrentTable() {
+    return this.state.currentTable || '12';
+  }
+
+  getGuests() {
+    return this.state.guests || 2;
+  }
+
+  getOrderType() {
+    return this.state.orderType || this.state._orderType || (this.getCurrentTable() === 'Walk-in' ? 'WALK_IN' : 'DINE_IN');
+  }
+
+  setOrderType(type) {
+    const normalized = type === 'WALK_IN' ? 'WALK_IN' : 'DINE_IN';
+    this.state.orderType = normalized;
+    this.state._orderType = normalized;
+    this._notify();
+  }
+
+  /**
+   * Returns table context metadata set by the Tables module.
+   */
+  getTableContext() {
+    return {
+      tableName: this.state._tableName || null,
+      serverName: this.state._serverName || null,
+      orderType: this.getOrderType(),
+      tableId: this.state._tableId || null,
+    };
+  }
+
+  setGuests(count) {
+    this.state.guests = Math.max(1, Number(count) || 1);
+    this._notify();
+  }
+
+  getCurrentCart() {
+    const tbl = this.getCurrentTable();
+    return this.state.tableDrafts[tbl] || [];
+  }
+
+  updateCurrentCart(cart) {
+    const tbl = this.getCurrentTable();
+    this.state.tableDrafts[tbl] = Array.isArray(cart) ? cart : [];
+    if (this.getCartStatus(tbl) === 'dispatched') {
+      this.setCartStatus(tbl, 'dirty');
+    }
+    this._notify();
+  }
+
+  addToCart(item) {
+    const cart = this.getCurrentCart();
+    const existing = cart.find((c) => c.item.id === item.id);
+    let newCart;
+    if (existing) {
+      newCart = cart.map((c) =>
+        c.item.id === item.id ? { ...c, qty: c.qty + 1 } : c
+      );
+    } else {
+      newCart = [...cart, { item, qty: 1, notes: '' }];
+    }
+    this.updateCurrentCart(newCart);
+  }
+
+  decrementItem(itemId) {
+    const cart = this.getCurrentCart();
+    const existing = cart.find(c => c.item.id === itemId);
+    if (!existing) return;
+    
+    let newCart;
+    if (existing.qty <= 1) {
+      newCart = cart.filter(c => c.item.id !== itemId);
+    } else {
+      newCart = cart.map((c) =>
+        c.item.id === itemId ? { ...c, qty: c.qty - 1 } : c
+      );
+    }
+    this.updateCurrentCart(newCart);
+  }
+
+  removeFromCart(itemId) {
+    const cart = this.getCurrentCart();
+    const newCart = cart.filter((c) => c.item.id !== itemId);
+    this.updateCurrentCart(newCart);
+  }
+
+  switchTable(newTable) {
+    if (!newTable) return;
+    this.state.currentTable = String(newTable);
+    if (!this.state.tableDrafts[newTable]) {
+      this.state.tableDrafts[newTable] = [];
+    }
+    this._notify();
+    return this.getCurrentCart();
+  }
+
+  holdCurrentOrder(customerName = '') {
+    const tbl = this.getCurrentTable();
+    const cart = this.getCurrentCart();
+    if (!cart || cart.length === 0) return null;
+
+    const subtotal = cart.reduce((sum, c) => sum + ((c.item.sellingPrice || c.item.price || 0) * c.qty), 0);
+    const total = Number((subtotal * 1.05).toFixed(2));
+
+    const heldItem = {
+      id: `hold_${Date.now().toString().slice(-4)}`,
+      orderNumber: this.getCurrentOrderNumber(),
+      table: tbl,
+      guests: this.getGuests(),
+      customerName: customerName.trim() || `Table ${tbl}`,
+      time: 'Just now',
+      timestamp: Date.now(),
+      cart: JSON.parse(JSON.stringify(cart)),
+      total
+    };
+
+    if (!Array.isArray(this.state.heldOrders)) {
+      this.state.heldOrders = [];
+    }
+
+    this.state.heldOrders.unshift(heldItem);
+    this.state.tableDrafts[tbl] = [];
+    this._notify();
+    return heldItem;
+  }
+
+  resumeOrder(heldId) {
+    if (!Array.isArray(this.state.heldOrders)) return null;
+    const idx = this.state.heldOrders.findIndex(h => h.id === heldId);
+    if (idx === -1) return null;
+
+    const held = this.state.heldOrders.splice(idx, 1)[0];
+    this.state.currentTable = held.table || '12';
+    this.state.guests = held.guests || 2;
+    if (held.orderNumber) {
+      this.state.currentOrderNumber = held.orderNumber;
+    }
+    this.state.tableDrafts[this.state.currentTable] = held.cart || [];
+    
+    this._notify();
+    return held;
+  }
+
+  deleteHeldOrder(heldId) {
+    if (!Array.isArray(this.state.heldOrders)) return;
+    this.state.heldOrders = this.state.heldOrders.filter(h => h.id !== heldId);
+    this._notify();
+  }
+
+  getHeldCount() {
+    return Array.isArray(this.state.heldOrders) ? this.state.heldOrders.length : 0;
+  }
+
+  /**
+   * Initializes a fresh order cycle:
+   * 1. Increments Order Number (e.g. #102 -> #103)
+   * 2. Resets table to 'Walk-in' (or default) with 1 guest
+   * 3. Clears cart
+   */
+  startNewOrder(table = 'Walk-in', guests = 1) {
+    this.state.currentOrderNumber = (this.state.currentOrderNumber || 101) + 1;
+    this.state.currentTable = table;
+    this.state.orderType = table === 'Walk-in' ? 'WALK_IN' : 'DINE_IN';
+    this.state._orderType = this.state.orderType;
+    this.state.guests = guests;
+    this.state.tableDrafts[table] = [];
+    if (!this.state.cartStatus) this.state.cartStatus = {};
+    this.state.cartStatus[table] = 'new';
+    this._notify();
+    return this.state.currentOrderNumber;
+  }
+
+  setCartStatus(table, status) {
+    if (!this.state.cartStatus) this.state.cartStatus = {};
+    this.state.cartStatus[table] = status;
+    this._notify();
+  }
+
+  getCartStatus(table) {
+    return this.state.cartStatus?.[table] || 'new';
+  }
+
+  getPendingBillsCount() {
+    if (!this.state.openTabs) return 0;
+    return Object.keys(this.state.openTabs).length;
+  }
+
+  getOpenTabsList() {
+    if (!this.state.openTabs) return [];
+    return Object.keys(this.state.openTabs).map(tblKey => {
+      const tab = this.state.openTabs[tblKey];
+      const items = Array.isArray(tab.cart) ? tab.cart : (Array.isArray(tab) ? tab : []);
+      const subtotal = items.reduce((sum, c) => {
+        const p = c.item?.sellingPrice || c.item?.price || c.price || 0;
+        const q = c.qty || c.quantity || 1;
+        return sum + (p * q);
+      }, 0);
+      const total = Number((subtotal * 1.085).toFixed(2));
+      const totalItems = items.reduce((sum, c) => sum + (c.qty || c.quantity || 1), 0);
+      const openedAt = tab.openedAt || Date.now();
+      const elapsedMins = Math.max(1, Math.round((Date.now() - openedAt) / (60 * 1000)));
+
+      return {
+        table: String(tab.table || tblKey),
+        tableName: tab.tableName || `Table ${tblKey}`,
+        guests: tab.guests || 2,
+        waiter: tab.waiter || 'Staff',
+        orderNumber: tab.orderNumber || 101,
+        orderId: tab.orderId || `ord_${tblKey}`,
+        openedAt,
+        elapsedTime: `${elapsedMins}m ago`,
+        cart: items,
+        totalItems,
+        subtotal,
+        total
+      };
+    });
+  }
+
+  getOpenTab(table) {
+    if (!this.state.openTabs) return null;
+    const tab = this.state.openTabs[table];
+    if (!tab) return null;
+    return Array.isArray(tab.cart) ? tab : { cart: Array.isArray(tab) ? tab : [] };
+  }
+
+  saveOpenTab(table, cart, metadata = {}) {
+    if (!this.state.openTabs) this.state.openTabs = {};
+    const existing = this.state.openTabs[table] || {};
+    
+    this.state.openTabs[table] = {
+      table: String(table),
+      tableName: metadata.tableName || `Table ${table}`,
+      guests: metadata.guests || this.getGuests(),
+      waiter: metadata.waiter || this.state._serverName || 'Staff',
+      orderNumber: metadata.orderNumber || this.getCurrentOrderNumber(),
+      orderId: metadata.orderId || `ord_${Date.now().toString().slice(-6)}`,
+      openedAt: existing.openedAt || Date.now(),
+      cart: JSON.parse(JSON.stringify(cart))
+    };
+
+    if (!this.state.tableDrafts) this.state.tableDrafts = {};
+    this.state.tableDrafts[table] = JSON.parse(JSON.stringify(cart));
+    this.setCartStatus(table, 'dispatched');
+    this._notify();
+  }
+
+  loadOpenTabIntoCart(table) {
+    const tabData = this.getOpenTab(table);
+    if (!tabData || !tabData.cart) return null;
+
+    this.state.currentTable = String(table);
+    this.state.orderType = 'DINE_IN';
+    this.state._orderType = 'DINE_IN';
+    this.state.guests = tabData.guests || 2;
+    this.state._tableName = tabData.tableName || `Table ${table}`;
+    this.state._serverName = tabData.waiter || 'Staff';
+    if (tabData.orderNumber) this.state.currentOrderNumber = tabData.orderNumber;
+
+    if (!this.state.tableDrafts) this.state.tableDrafts = {};
+    this.state.tableDrafts[table] = JSON.parse(JSON.stringify(tabData.cart));
+    this.setCartStatus(table, 'dispatched');
+    this._notify();
+    return tabData;
+  }
+
+  clearOpenTab(table) {
+    if (this.state.openTabs) {
+      delete this.state.openTabs[table];
+    }
+    this.setCartStatus(table, 'new');
+    this._notify();
+  }
+
+  /**
+   * Full order reset — used by Clear and + New Order.
+   * Increments order ID, resets to Walk-in, clears cart, table metadata, and session tags.
+   */
+  resetOrderState() {
+    // 1. Increment order number
+    this.state.currentOrderNumber = (this.state.currentOrderNumber || 101) + 1;
+
+    // 2. Clear the current table's draft cart
+    const tbl = this.getCurrentTable();
+    if (this.state.tableDrafts) {
+      this.state.tableDrafts[tbl] = [];
+    }
+
+    // 3. Reset table context back to Walk-in defaults
+    this.state.currentTable = 'Walk-in';
+    this.state.guests = 1;
+
+    // 4. Clear all table metadata set by the Tables module
+    this.state._tableName = null;
+    this.state._serverName = null;
+    this.state.orderType = 'WALK_IN';
+    this.state._orderType = 'WALK_IN';
+    this.state._tableId = null;
+
+    // 5. Reset cart status
+    if (!this.state.cartStatus) this.state.cartStatus = {};
+    this.state.cartStatus['Walk-in'] = 'new';
+
+    // 6. Clear Walk-in draft
+    if (!this.state.tableDrafts) this.state.tableDrafts = {};
+    this.state.tableDrafts['Walk-in'] = [];
+
+    this._notify();
+    return this.state.currentOrderNumber;
+  }
+}
+
+export const posStore = new PosStore();

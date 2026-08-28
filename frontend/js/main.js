@@ -6,6 +6,12 @@
 import { initRouter, route, navigate } from './router.js';
 import { ws } from './ws.js';
 import { getCurrentUser, clearSession, Roles, isAuthenticated } from './auth.js';
+import { inventoryStore }      from './inventoryStore.js';
+import { posStore }            from './posStore.js';
+import { kdsStore }            from './kdsStore.js';
+import { transactionStore }    from './transactionStore.js';
+import { addItemToActiveCart } from './screens/pos.js';
+import { staffStore }          from './staffStore.js';
 
 // Screens
 import { mountLogin }     from './screens/login.js';
@@ -17,6 +23,7 @@ import { mountInventory } from './screens/inventory.js';
 import { mountStaff }     from './screens/staff.js';
 import { mountTables }    from './screens/tables.js';
 import { mountSettings }  from './screens/settings.js';
+import { mountTransactions } from './screens/transactions.js';
 
 /* ── Bootstrap ──────────────────────────────────────────────────────────── */
 
@@ -31,6 +38,7 @@ document.addEventListener('DOMContentLoaded', () => {
   route('staff',     mountStaff,     [Roles.MANAGER, Roles.SUPERADMIN]);
   route('tables',    mountTables,    [Roles.WAITER, Roles.MANAGER, Roles.SUPERADMIN]);
   route('settings',  mountSettings,  [Roles.SUPERADMIN]);
+  route('transactions', mountTransactions, [Roles.MANAGER, Roles.SUPERADMIN]);
 
   // 2. Init Router
   initRouter();
@@ -49,6 +57,11 @@ document.addEventListener('DOMContentLoaded', () => {
     updateGlobalUI();
     if (isAuthenticated() && !ws.isConnected) initRealtime();
   });
+
+  // 5. Subscribe to staffStore so sidebar updates when permissions change live
+  staffStore.subscribe(() => {
+    if (isAuthenticated()) updateSidebarPermissions();
+  });
 });
 
 /* ── Global UI State ────────────────────────────────────────────────────── */
@@ -60,6 +73,41 @@ function bindGlobalEvents() {
     navigate('login');
   });
 
+  // ── + New Order Button ───────────────────────────────────────────────
+  document.getElementById('btn-new-order').addEventListener('click', () => {
+    const currentCart = posStore.getCurrentCart();
+    const hasItems = currentCart && currentCart.length > 0;
+
+    const startFresh = () => {
+      const orderNum = posStore.resetOrderState();
+      navigate('pos');
+      // Auto-focus the scanner / search input once POS mounts
+      // Use a short delay so the POS screen has time to render
+      setTimeout(() => {
+        const scanInput = document.getElementById('pos-scanner-manual-input');
+        const searchInput = document.getElementById('top-search-input');
+        if (scanInput) scanInput.focus();
+        else if (searchInput) searchInput.focus();
+        showToast(`New Order #${orderNum} started — Walk-in`, 'success');
+      }, 180);
+    };
+
+    if (hasItems) {
+      // Show a non-blocking inline confirm instead of native confirm()
+      const tableLabel = posStore.getCurrentTable();
+      const choice = window.confirm(
+        `Table ${tableLabel} has an active order.\nPut it on hold and start a new one?`
+      );
+      if (choice) {
+        posStore.holdCurrentOrder(`Table ${tableLabel} (auto-held)`);
+        startFresh();
+      }
+      // If the user cancels, do nothing — keep current cart intact
+    } else {
+      startFresh();
+    }
+  });
+
   // Mobile Bottom Nav
   document.querySelectorAll('.bottom-nav__item').forEach(el => {
     el.addEventListener('click', (e) => {
@@ -67,6 +115,130 @@ function bindGlobalEvents() {
       const target = el.getAttribute('href').replace('#/', '');
       navigate(target);
     });
+  });
+
+  // Top Header Live Inventory Search & Autocomplete
+  const searchInput = document.getElementById('top-search-input');
+  const searchDropdown = document.getElementById('top-search-dropdown');
+
+  if (searchInput && searchDropdown) {
+    searchInput.addEventListener('input', (e) => {
+      const q = e.target.value.trim().toLowerCase();
+      if (!q) {
+        searchDropdown.style.display = 'none';
+        searchDropdown.innerHTML = '';
+        return;
+      }
+
+      const allItems = inventoryStore.getAll();
+      const matches = allItems.filter(i => 
+        i.name.toLowerCase().includes(q) || 
+        (i.sku && i.sku.toLowerCase().includes(q))
+      ).slice(0, 6);
+
+      if (matches.length === 0) {
+        searchDropdown.innerHTML = `
+          <div style="padding:12px; text-align:center; color:var(--color-on-surface-variant); font-size:12px;">
+            No items found matching "${q}"
+          </div>
+        `;
+        searchDropdown.style.display = 'flex';
+        return;
+      }
+
+      searchDropdown.innerHTML = matches.map((item, idx) => {
+        const isOutOfStock = item.quantity === 0;
+        const isLowStock = item.quantity > 0 && item.quantity <= (item.minThreshold || 6);
+        const uom = (item.uom || 'pcs').toUpperCase();
+
+        let badge = `<span class="chip" style="background:rgba(75,220,161,0.15); color:var(--color-tertiary-container); font-size:10px;">${item.quantity} ${uom}</span>`;
+        if (isOutOfStock) {
+          badge = `<span class="chip" style="background:rgba(147,0,10,0.3); color:var(--color-error); font-size:10px;">OUT OF STOCK</span>`;
+        } else if (isLowStock) {
+          badge = `<span class="chip" style="background:rgba(255,184,0,0.2); color:#FFB703; font-size:10px;">LOW: ${item.quantity} ${uom}</span>`;
+        }
+
+        return `
+          <div class="search-suggest-item" data-id="${item.id}" style="${isOutOfStock ? 'opacity:0.6;' : ''}">
+            <div style="display:flex; align-items:center; gap:10px;">
+              <img src="${item.image || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=400'}" style="width:36px; height:36px; border-radius:6px; object-fit:cover;">
+              <div>
+                <div style="font-size:13px; font-weight:600; color:var(--color-on-surface);">${item.name}</div>
+                <div style="font-size:11px; font-family:var(--font-mono); color:var(--color-on-surface-variant);">${item.sku || 'SKU-N/A'}</div>
+              </div>
+            </div>
+            <div style="text-align:right;">
+              <div class="text-price text-primary" style="font-size:13px;">$${(item.sellingPrice || item.price || 0).toFixed(2)}</div>
+              <div class="mt-1">${badge}</div>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      searchDropdown.style.display = 'flex';
+    });
+
+    // Click item in dropdown to add directly to active POS cart
+    searchDropdown.addEventListener('click', (e) => {
+      const suggestRow = e.target.closest('.search-suggest-item');
+      if (suggestRow) {
+        const id = suggestRow.dataset.id;
+        const item = inventoryStore.getById(id);
+        if (item) {
+          // If not currently on POS screen, route there first
+          const currentHash = window.location.hash.replace(/^#\/?/, '');
+          if (currentHash !== 'pos') {
+            navigate('pos');
+          }
+          addItemToActiveCart(item);
+          searchInput.value = '';
+          searchDropdown.style.display = 'none';
+        }
+      }
+    });
+
+    // Close on outside click
+    document.addEventListener('click', (e) => {
+      if (!searchInput.contains(e.target) && !searchDropdown.contains(e.target)) {
+        searchDropdown.style.display = 'none';
+      }
+    });
+
+    // Enter key selects first result
+    searchInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        const first = searchDropdown.querySelector('.search-suggest-item');
+        if (first) {
+          first.click();
+        }
+      }
+    });
+  }
+}
+
+/* ── Sidebar Permission Map ──────────────────────────────────────────────── */
+
+/** Maps sidebar data-route values to the permission key required to see them.
+ *  Routes not listed here are always visible (POS, KDS, Tables, Transactions). */
+const SIDEBAR_ROUTE_PERMS = {
+  dashboard:    'View Dashboard',
+  inventory:    'Manage Inventory',
+  staff:        'Manage Staff',
+  settings:     'Manage Roles',
+  transactions: 'View Reports',
+};
+
+function updateSidebarPermissions() {
+  const user = getCurrentUser();
+  if (!user) return;
+  const userRole = user.role || user.Role;
+
+  document.querySelectorAll('.sidebar__nav-link[data-route]').forEach(link => {
+    const route = link.dataset.route;
+    const requiredPerm = SIDEBAR_ROUTE_PERMS[route];
+    if (!requiredPerm) return; // no restriction
+    const allowed = staffStore.hasPermission(userRole, requiredPerm);
+    link.style.display = allowed ? '' : 'none';
   });
 }
 
@@ -111,6 +283,9 @@ function updateGlobalUI() {
     document.getElementById('header-user-role').textContent = user.role.replace('_', ' ');
   }
 
+  // Enforce sidebar permissions from live state
+  updateSidebarPermissions();
+
   // Live Clock
   updateClock();
   if (!window.clockInterval) {
@@ -142,6 +317,29 @@ function initRealtime() {
 
   const wsType = typeMap[user.role] || 'TABLET';
   ws.connect({ type: wsType, user_id: user.user_id });
+
+  // Handle incoming KDS sub-tickets from other terminals
+  ws.on('KDS_NEW_SUBTICKET', (payload) => {
+    if (payload) {
+      kdsStore.ingestSubTicket(payload);
+      if (user.role === Roles.CHEF_BARTENDER) {
+        showToast(`🔥 New order ticket arrived!`, 'info');
+      }
+    }
+  });
+
+  // Handle live order status notifications (e.g. ticket ready to serve)
+  ws.on('ORDER_STATUS_CHANGED', (payload) => {
+    if (payload) {
+      const orderId = (payload.order_id || payload.orderId || '').slice(-4);
+      const status = payload.status || 'UPDATED';
+      if (status === 'READY') {
+        showToast(`🔔 Order #${orderId} is READY to serve!`, 'success');
+      } else if (status === 'FULFILLED') {
+        showToast(`✅ Order #${orderId} fulfilled!`, 'info');
+      }
+    }
+  });
 }
 
 /* ── Toasts ─────────────────────────────────────────────────────────────── */
@@ -166,3 +364,7 @@ export function showToast(message, type = 'info') {
     setTimeout(() => el.remove(), 300);
   }, 4000);
 }
+
+// Expose global toast helper
+window.showToast = showToast;
+

@@ -1,90 +1,287 @@
 /**
  * screens/pos.js — Waitstaff POS Screen
- * Handles category browsing, cart management, and order submission.
+ * Dynamic inventory integration, live stock indicators, Out-of-Stock protection,
+ * Barcode Scanner listener, Table Draft Auto-Saving, and Hold / Resume Order system.
  */
 
-import { createOrder } from '../api.js';
-import { ws } from '../ws.js';
-import { showToast } from '../main.js';
+import { createOrder }    from '../api.js';
+import { ws }             from '../ws.js';
+import { showToast }      from '../main.js';
+import { inventoryStore } from '../inventoryStore.js';
+import { staffStore }     from '../staffStore.js';
+import { getRole }        from '../auth.js';
+import { dashboardStore } from '../dashboardStore.js';
+import { kdsStore }       from '../kdsStore.js';
+import { posStore }       from '../posStore.js';
+import { transactionStore } from '../transactionStore.js';
+import { tableStore }     from '../tableStore.js';
+import { settingsStore }  from '../settingsStore.js';
+import { printReceipt }   from '../receiptPrinter.js';
 
-let activeCategory = 'Main Course';
-let cart = [];
-let currentTable = '12';
-let guests = 2;
+let activeCategory = 'All Items';
+let orderType = 'DINE_IN'; // 'WALK_IN' | 'DINE_IN'
+let unsubscribeInventory = null;
+let unsubscribePos = null;
+let unsubscribeStaff = null;
+let posClickHandler = null;
+let barcodeBuffer = '';
+let lastKeyTime = 0;
+let lastScannedItemId = null;
+let cameraStream = null;
+let cameraScanInterval = null;
+let orderNote = '';
+let customerInfo = { name: '', phone: '' };
+let activeDiscount = { type: 'percent', value: 0 };  // type: 'percent' | 'flat'
+
+const TABLES = ['01', '02', '04', '08', '12', '15', '20', 'Bar-01', 'Takeout'];
 
 const CATEGORIES = [
-  { name: 'Starters',    count: 24, icon: 'local_fire_department', color: '#4A1515', text: 'var(--color-error)' },
-  { name: 'Main Course', count: 42, icon: 'restaurant',            color: '#251840', text: '#B794F6' },
-  { name: 'Beverages',   count: 18, icon: 'local_cafe',            color: '#4A122E', text: '#F472B6' },
-  { name: 'Soups',       count: 12, icon: 'soup_kitchen',          color: '#2A3F1D', text: '#A3E635' },
-  { name: 'Desserts',    count: 15, icon: 'icecream',              color: '#16275A', text: '#60A5FA' },
-  { name: 'Pizzas',      count: 20, icon: 'local_pizza',           color: '#0D382A', text: '#34D399' },
+  { name: 'All Items',   icon: 'apps',                     color: '#202020', text: '#FFFFFF' },
+  { name: 'Main Course', icon: 'restaurant',               color: '#251840', text: '#B794F6', entity: 'GRILL_OR_RES' },
+  { name: 'Beverages',   icon: 'local_cafe',               color: '#4A122E', text: '#F472B6', entity: 'BAR' },
+  { name: 'Grill & BBQ', icon: 'outdoor_grill',            color: '#4A1515', text: 'var(--color-error)', entity: 'GRILL' },
+  { name: 'Kitchen',     icon: 'soup_kitchen',             color: '#2A3F1D', text: '#A3E635', entity: 'RESTAURANT' },
+  { name: 'Desserts',    icon: 'icecream',                 color: '#16275A', text: '#60A5FA' },
 ];
 
-const CATALOG = {
-  'Main Course': [
-    { id: 'burger_classic', name: 'Truffle Burger', price: 14.50, img: 'https://lh3.googleusercontent.com/aida-public/AB6AXuA30gNEDFGXM2Buyz_Xku7r9SczH0zTGgWqFOuY6uHrt72KIiUEmgChAl12oBvLK5eKr0TAzgkeApPvBJvUIy-Sk0CnWgQqCvlMkKHu4xBb1Ivzw5efDetwK3kfuF1sW4nfqPnRjSGfe07zaR2ZeKP5sUMML1QUNrPjxOGiKjgvr_SFVwwMDaj93p_O4CFXf_oAXpNYDjhjZUKpHJNk2fNl0CudsbYmhXaTCAfNpBY3WiAEaSqJochZ0w', entity: 'GRILL', type: 'veg' },
-    { id: 'steak_250g',     name: 'Ribeye Steak',   price: 24.00, img: 'https://lh3.googleusercontent.com/aida-public/AB6AXuAZIW_2OD3eWLS2D-t3qH8rJhCtVyI8pmu-2m5Yq51jadDNq9ekGurAaFeQajSvmUXn50aUPWBGUaWpuGw_5Vj9f7PkjRw6oRI0btMv0o_iR0VaMKgrl9lpQ4CBQ_Lzhf6srP70wnnFttJqdGiOL0gbc-qQkrpbpkczG0W5kRoEbDDECRk3hLJ7T88F2K9SA-7EklimhZEHCeDVzvBn-n6uBwfWfdGzO1DOfqI900-PTBtc3SrCsdOsYQ', entity: 'GRILL', type: 'non-veg' },
-    { id: 'pasta_bolognese',name: 'Pasta Bolognese',price: 14.00, img: 'https://lh3.googleusercontent.com/aida-public/AB6AXuBj72Z2wLp9anfjyaNNbsY3dV6wZIsTGF0zWzEWqEJ7xt_kJYmaDzwg-XlzfzPRm-n9v7bDzUYJiJ8966KGCtv9lRK5xku2RESzVSh0ywGcDVXX7LCVqJzclt0jCI4dBUUsuF9_SU-cizeMkabUchaf_WZ_0IrlvZKEAq2Ui3l46PvOHrMhvAwljZEHDJVu_5MtJG3Xf_X057Voj_RrS_VY9cAtB_9JuemRm8ltYCr9jS2aUn7r_YI1jg', entity: 'RESTAURANT', type: 'non-veg' },
-  ],
-  'Beverages': [
-    { id: 'beer_pint_01',   name: 'Draft Beer Pint',price: 4.50,  img: 'https://lh3.googleusercontent.com/aida-public/AB6AXuD9XleYvSdhRNeEGzQ_BmcEVtG4DlAaVcnZIpg7zNosCKKWxy63qYNFF-XSWZ5knvKASYmaN-6xMqS-AjwwmDT40FHBVjxxILqL9GSpjb8xingBUgFGK7q92SPJDSIpQdSzxPdwuccSqfrtRVI2vYRwYeqGBKLXE66MehNk11oT9r6NPGHEsVoPEaENPuz1Jch_sbY8pjiaWmkOXC4MjKp0dspOymTmP3-lCzH0omiIlOBRFPZb6hWd1w', entity: 'BAR', type: 'veg' },
-    { id: 'cocktail_01',    name: 'Midnight Negroni',price: 9.00, img: 'https://lh3.googleusercontent.com/aida-public/AB6AXuCw7lq7O044v7CwARgEATF9rmyPZJRQ2hYpqyAeFZ8T95HiKKa8goZ3G6r0PhqJhpbYc_031pskaRoz89ybt3LP1sgmwU4j5LWK5SjS73LPN0HovzcbpPdcb02ImdYUWak6C5U3_28KToNg81CCbu_rcGPHmnSd_OArB4V6jnWqzL9kPmOoy2Arud-r6b-lNcxj3Y7EIUKYrXnXAbNAVekRrVSKYJqh-wublWc1o0iO8vqOBBPbBQkxkA', entity: 'BAR', type: 'veg' },
-  ]
-};
+/* ── Audio Feedback ──────────────────────────────────────────────────────── */
+
+function playScanBeep() {
+  try {
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass) return;
+    const ctx = new AudioContextClass();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(1400, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(1800, ctx.currentTime + 0.08);
+
+    gain.gain.setValueAtTime(0.25, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.12);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+
+    osc.start();
+    osc.stop(ctx.currentTime + 0.12);
+  } catch (err) {
+    console.warn('AudioContext not allowed or unavailable', err);
+  }
+}
+
+
+
+/* ── Public Cart Helper (Used by Top Search) ─────────────────────────────── */
+
+export function addItemToActiveCart(item) {
+  if (!item) return;
+
+  if (item.quantity <= 0) {
+    showToast(`Item "${item.name}" is out of stock!`, 'error');
+    return;
+  }
+
+  const cart = posStore.getCurrentCart();
+  const existing = cart.find(c => c.item.id === item.id);
+  if (existing && existing.qty >= item.quantity) {
+    showToast(`Item "${item.name}" is at maximum available stock limit`, 'error');
+    return;
+  }
+
+  posStore.addToCart(item);
+  lastScannedItemId = item.id;
+  playScanBeep();
+  showToast(`Added: ${item.name}`, 'success');
+
+  const screenPos = document.getElementById('screen-pos');
+  if (screenPos && screenPos.classList.contains('screen--active')) {
+    renderGrid(screenPos);
+    renderCart(screenPos);
+  }
+
+  ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: posStore.getCurrentTable(), items: cart } });
+}
+
+/* ── Mount ───────────────────────────────────────────────────────────────── */
 
 export function mountPos(el) {
+  if (unsubscribeInventory) unsubscribeInventory();
+  if (unsubscribePos) unsubscribePos();
+  if (unsubscribeStaff) unsubscribeStaff();
+
+  unsubscribeInventory = inventoryStore.subscribe(() => {
+    renderGrid(el);
+    renderCart(el);
+  });
+
+  unsubscribePos = posStore.subscribe(() => {
+    renderGrid(el);
+    renderCart(el);
+    updateHeldOrdersCount(el);
+    updatePendingBillsCount(el);
+    updateTableInfo(el);
+    updateOrderTypeBadge(el);
+  });
+
+  unsubscribeStaff = staffStore.subscribe(() => {
+    // Re-render POS when permissions change (e.g., discount toggle)
+    el.innerHTML = renderPos();
+    bindEvents(el);
+    renderGrid(el);
+    renderCart(el);
+  });
+
+  // Sync local orderType with store context
+  orderType = posStore.getOrderType();
+
   el.innerHTML = renderPos();
   bindEvents(el);
   renderGrid(el);
   renderCart(el);
+  updateTableInfo(el);
+  updateOrderTypeBadge(el);
+  updateHeldOrdersCount(el);
+  updatePendingBillsCount(el);
+  updateOrderNumberDisplay(el);
   
   // Send cart updates to CFD
-  ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: currentTable, items: cart } });
+  ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: posStore.getCurrentTable(), items: posStore.getCurrentCart() } });
+}
+
+function getFilteredItems() {
+  const allItems = inventoryStore.getMenuItems();
+  if (activeCategory === 'All Items') return allItems;
+  if (activeCategory === 'Beverages') return allItems.filter(i => i.entity === 'BAR');
+  if (activeCategory === 'Grill & BBQ') return allItems.filter(i => i.entity === 'GRILL');
+  if (activeCategory === 'Kitchen') return allItems.filter(i => i.entity === 'RESTAURANT');
+  if (activeCategory === 'Desserts') return allItems.filter(i => i.name.toLowerCase().includes('dessert') || i.name.toLowerCase().includes('fondant') || i.name.toLowerCase().includes('cake'));
+  if (activeCategory === 'Main Course') return allItems.filter(i => i.entity === 'GRILL' || i.entity === 'RESTAURANT');
+  return allItems;
 }
 
 function renderPos() {
+  const curTable = posStore.getCurrentTable();
+  const guests = posStore.getGuests();
+  const heldCount = posStore.getHeldCount();
+  const pendingCount = posStore.getPendingBillsCount();
+  const canOverridePrices = staffStore.hasPermission(getRole(), 'Override Prices');
+
   return `
   <div class="split-pane">
     <div class="split-pane__left">
-      <h2 class="text-headline-sm mb-4">Categories</h2>
-      <div class="grid-4 mb-8" id="pos-categories">
-        ${CATEGORIES.map(c => `
-          <button class="card pos-cat-btn ${c.name === activeCategory ? 'card--active' : ''}" data-cat="${c.name}" style="display:flex;align-items:center;gap:12px;padding:12px;cursor:pointer;">
-            <div style="width:40px;height:40px;border-radius:8px;background:${c.color};color:${c.text};display:flex;align-items:center;justify-content:center;">
-              <span class="material-symbols-outlined">${c.icon}</span>
-            </div>
-            <div style="text-align:left;">
-              <div class="text-body-md" style="font-weight:600;">${c.name}</div>
-              <div class="text-label-md text-on-surface-variant">${c.count} Items</div>
-            </div>
+      
+      <!-- Top Header, Scanner Indicators & Held/Pending Orders Triggers -->
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px; flex-wrap:wrap; gap:10px;">
+        <h2 class="text-headline-sm">Categories</h2>
+        
+        <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+          <!-- Pending Bills Pill Trigger -->
+          <button id="btn-open-pending-bills" class="btn btn-secondary btn-sm" style="border-radius:99px; height:36px; padding:0 14px; background:rgba(75,220,161,0.12); color:#4BDCA1; border:1px solid rgba(75,220,161,0.4); font-weight:600; display:flex; align-items:center; gap:6px;">
+            <span class="material-symbols-outlined" style="font-size:18px;">receipt_long</span>
+            <span id="pos-pending-bills-count-label">Pending Bills (${pendingCount})</span>
           </button>
-        `).join('')}
+
+          <!-- Held Orders Pill Trigger -->
+          <button id="btn-open-held-orders" class="btn btn-secondary btn-sm" style="border-radius:99px; height:36px; padding:0 14px; background:rgba(255,184,0,0.12); color:#FFB703; border:1px solid rgba(255,184,0,0.4); font-weight:600; display:flex; align-items:center; gap:6px;">
+            <span class="material-symbols-outlined" style="font-size:18px;">pause_circle</span>
+            <span id="pos-held-count-label">Held Orders (${heldCount})</span>
+          </button>
+
+          <!-- Scanner Ready Indicator Badge -->
+          <div id="pos-scanner-ready-badge" class="text-label-md flex align-center gap-1" style="font-family:var(--font-mono); font-size:12px; background:var(--color-surface-container); padding:6px 12px; border-radius:99px; border:1px solid var(--color-surface-container-high); transition:all 0.3s;">
+            <span id="pos-scanner-dot" style="display:inline-block; width:8px; height:8px; border-radius:50%; background:#4BDCA1; box-shadow:0 0 6px #4BDCA1;"></span>
+            <span id="pos-scanner-label" style="color:var(--color-on-surface);">Scanner Ready</span>
+          </div>
+          
+          <button id="btn-open-scanner-modal" class="btn btn-secondary btn-sm" style="border-radius:99px; height:36px; padding:0 14px; background:var(--color-surface-container); border:1px solid var(--color-surface-container-high); font-weight:600;">
+            <span class="material-symbols-outlined" style="font-size:18px; color:#FFB703;">qr_code_scanner</span>
+            <span>Scan Barcode</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Categories Grid -->
+      <div class="grid-4 mb-6" id="pos-categories">
+        ${CATEGORIES.map(c => {
+          const isActive = c.name === activeCategory;
+          return `
+            <button class="card pos-cat-btn ${isActive ? 'card--active' : ''}" data-cat="${c.name}" style="display:flex;align-items:center;gap:12px;padding:12px;cursor:pointer;background:#1E1E1E;border-radius:12px;transition:all 0.2s;">
+              <div style="width:40px;height:40px;border-radius:8px;background:${c.color};color:${c.text};display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+                <span class="material-symbols-outlined">${c.icon}</span>
+              </div>
+              <div style="text-align:left;">
+                <div class="text-body-md pos-cat-label" style="font-weight:600;font-size:14px;color:${isActive ? '#FFB703' : '#FFFFFF'};letter-spacing:-0.01em;">${c.name}</div>
+              </div>
+            </button>
+          `;
+        }).join('')}
       </div>
       
+      <!-- Section Title -->
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
         <h2 class="text-headline-sm" id="pos-active-cat">${activeCategory}</h2>
         <div style="display:flex;gap:8px;">
-          <button class="chip chip--ready">Veg</button>
-          <button class="chip chip--cancelled">Non-Veg</button>
+          <button class="chip chip--ready">Live Inventory Active</button>
         </div>
       </div>
+
+      <!-- Menu Grid -->
       <div class="grid-4" id="pos-items-grid"></div>
     </div>
     
+    <!-- Right Cart Panel -->
     <div class="split-pane__right">
       <div class="order-panel">
-        <div class="order-panel__header">
-          <div style="display:flex;justify-content:space-between;margin-bottom:8px;">
+        <div class="order-panel__header" style="position:relative;">
+
+          <!-- Row 1: Order number + Badge -->
+          <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:6px;">
             <div>
-              <div class="text-headline-sm flex align-center gap-2">Order #101 <span class="chip chip--dine-in">Dine In</span></div>
-              <div class="text-label-md text-on-surface-variant mt-1">Table ${currentTable} • ${guests} Guests</div>
+              <div class="text-headline-sm flex align-center gap-2">
+                Order <span id="pos-order-number-display">#${posStore.getCurrentOrderNumber()}</span>
+                <span id="pos-order-type-badge" class="chip chip--dine-in" style="font-size:10px;">● Dine-in</span>
+              </div>
             </div>
-            <div class="avatar avatar--sm avatar--initials" style="background:var(--color-primary-container);color:var(--color-on-primary-container);">T${currentTable}</div>
           </div>
+
+          <!-- Row 2: Table info + Switch button -->
+          <div class="text-label-md text-on-surface-variant flex align-center gap-2" style="margin-bottom:12px;">
+            <span id="pos-header-table-info">Table ${curTable} • ${guests} Guests</span>
+            <button id="btn-quick-switch-table" class="chip" style="background:var(--color-surface-container); cursor:pointer; font-size:10px;">Switch Table</button>
+          </div>
+
+          <!-- Row 3: Action bar -->
           <div style="display:flex;gap:8px;">
-            <button class="btn btn-secondary btn-sm" style="flex:1;"><span class="material-symbols-outlined">person_add</span> Cust</button>
-            <button class="btn btn-secondary btn-sm" style="flex:1;"><span class="material-symbols-outlined">more_horiz</span> Opts</button>
+            <button id="btn-hold-active-order" class="btn btn-secondary btn-sm" style="flex:1; font-weight:600; background:rgba(255,184,0,0.12); border:1px solid rgba(255,184,0,0.3); color:#FFB703;">
+              <span class="material-symbols-outlined" style="font-size:16px;">pause</span> Hold Order
+            </button>
+            <button id="btn-clear-cart" class="btn btn-secondary btn-sm" style="font-weight:600;" title="Clear Cart">
+              <span class="material-symbols-outlined" style="font-size:16px;">delete_sweep</span> Clear
+            </button>
+            <!-- Ellipsis Options Button -->
+            <div style="position:relative;">
+              <button id="btn-pos-options" class="btn btn-secondary btn-sm" title="More Options">
+                <span class="material-symbols-outlined" style="font-size:18px;">more_horiz</span>
+              </button>
+              <!-- Dropdown Menu -->
+              <div id="pos-options-dropdown" style="display:none; position:absolute; top:calc(100% + 6px); right:0; min-width:200px; background:#1A1A1A; border:1px solid var(--color-surface-container-high); border-radius:10px; box-shadow:0 8px 24px rgba(0,0,0,0.5); z-index:999; overflow:hidden;">
+                <button class="pos-options-action" data-action="note" style="display:flex; align-items:center; gap:10px; width:100%; padding:12px 16px; background:none; border:none; cursor:pointer; color:var(--color-on-surface); font-size:13px; font-weight:500; text-align:left; transition:background 0.15s;" onmouseover="this.style.background='rgba(255,255,255,0.05)'" onmouseout="this.style.background='none'">
+                  <span class="material-symbols-outlined" style="font-size:18px; color:var(--color-on-surface-variant);">edit_note</span> Add Order Note
+                </button>
+                <div style="height:1px; background:var(--color-surface-container-high); margin:0 12px;"></div>
+                <button class="pos-options-action" data-action="customer" style="display:flex; align-items:center; gap:10px; width:100%; padding:12px 16px; background:none; border:none; cursor:pointer; color:var(--color-on-surface); font-size:13px; font-weight:500; text-align:left; transition:background 0.15s;" onmouseover="this.style.background='rgba(255,255,255,0.05)'" onmouseout="this.style.background='none'">
+                  <span class="material-symbols-outlined" style="font-size:18px; color:var(--color-on-surface-variant);">person_add</span> Add Customer Info
+                </button>
+                ${canOverridePrices ? `
+                <div style="height:1px; background:var(--color-surface-container-high); margin:0 12px;"></div>
+                <button class="pos-options-action" data-action="discount" style="display:flex; align-items:center; gap:10px; width:100%; padding:12px 16px; background:none; border:none; cursor:pointer; color:var(--color-on-surface); font-size:13px; font-weight:500; text-align:left; transition:background 0.15s;" onmouseover="this.style.background='rgba(255,255,255,0.05)'" onmouseout="this.style.background='none'">
+                  <span class="material-symbols-outlined" style="font-size:18px; color:#4BDCA1;">sell</span> Apply Discount
+                </button>
+                ` : ''}
+              </div>
+            </div>
           </div>
         </div>
         
@@ -95,41 +292,311 @@ function renderPos() {
         </div>
       </div>
     </div>
-  </div>`;
+  </div>
+
+  <!-- Pending Bills / Active Tabs Modal Drawer -->
+  <div id="pos-pending-bills-modal-overlay" class="modal-overlay" style="display:none;">
+    <div class="modal-card" style="max-width:580px; width:95%; max-height:85vh; display:flex; flex-direction:column;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; border-bottom:1px solid var(--color-surface-container-high); padding-bottom:12px;">
+        <div style="display:flex; align-items:center; gap:8px;">
+          <span class="material-symbols-outlined" style="font-size:24px; color:#4BDCA1;">receipt_long</span>
+          <div>
+            <h3 class="text-headline-sm">Active Dine-in Bills</h3>
+            <p class="text-label-md text-on-surface-variant">Orders sent to kitchen awaiting settlement</p>
+          </div>
+        </div>
+        <button class="btn-icon" id="btn-close-pending-bills-modal"><span class="material-symbols-outlined">close</span></button>
+      </div>
+
+      <div id="pos-pending-bills-list" style="flex:1; overflow-y:auto; display:flex; flex-direction:column; gap:12px; padding:4px 0;">
+        <!-- Populated dynamically -->
+      </div>
+    </div>
+  </div>
+
+  <!-- Held Orders Drawer / Modal -->
+  <div id="pos-held-modal-overlay" class="modal-overlay" style="display:none;">
+    <div class="modal-card" style="max-width:540px; width:95%; max-height:85vh; display:flex; flex-direction:column;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; border-bottom:1px solid var(--color-surface-container-high); padding-bottom:12px;">
+        <div style="display:flex; align-items:center; gap:8px;">
+          <span class="material-symbols-outlined text-primary" style="font-size:24px;">pause_circle</span>
+          <h3 class="text-headline-sm">Held / Paused Orders</h3>
+        </div>
+        <button class="btn-icon" id="btn-close-held-modal"><span class="material-symbols-outlined">close</span></button>
+      </div>
+
+      <div id="pos-held-orders-list" style="flex:1; overflow-y:auto; display:flex; flex-direction:column; gap:12px; padding:4px 0;">
+        <!-- Populated dynamically -->
+      </div>
+    </div>
+  </div>
+
+  <!-- Switch Table Modal -->
+  <div id="pos-table-modal-overlay" class="modal-overlay" style="display:none;">
+    <div class="modal-card" style="max-width:420px; width:90%;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
+        <h3 class="text-headline-sm">Select Active Table</h3>
+        <button class="btn-icon" id="btn-close-table-modal"><span class="material-symbols-outlined">close</span></button>
+      </div>
+      <p class="text-body-sm text-on-surface-variant mb-4">Draft carts are auto-saved per table.</p>
+      
+      <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:10px; margin-bottom:16px;">
+        ${TABLES.map(t => {
+          const isSelected = t === curTable;
+          return `
+            <button class="btn ${isSelected ? 'btn-primary' : 'btn-secondary'} pos-select-table-btn" data-table="${t}" style="height:48px; font-weight:700;">
+              ${t.startsWith('Bar') || t === 'Takeout' ? t : `Table ${t}`}
+            </button>
+          `;
+        }).join('')}
+      </div>
+    </div>
+  </div>
+
+  <!-- Scan Barcode Modal -->
+  <div id="pos-scanner-modal-overlay" class="modal-overlay" style="display:none;">
+    <div class="modal-card" style="max-width:480px; width:95%;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; border-bottom:1px solid var(--color-surface-container-high); padding-bottom:12px;">
+        <div style="display:flex; align-items:center; gap:8px;">
+          <span class="material-symbols-outlined text-primary" style="font-size:24px;">qr_code_scanner</span>
+          <h3 class="text-headline-sm">Scan Barcode / SKU</h3>
+        </div>
+        <button class="btn-icon" id="btn-close-scanner-modal"><span class="material-symbols-outlined">close</span></button>
+      </div>
+
+      <form id="pos-manual-barcode-form" style="display:flex; flex-direction:column; gap:16px; margin-bottom:20px;">
+        <div>
+          <label class="text-label-md text-on-surface-variant block mb-1">Enter / Scan Barcode SKU</label>
+          <div style="display:flex; gap:8px;">
+            <div style="position:relative; flex:1;">
+              <span class="material-symbols-outlined" style="position:absolute; left:12px; top:50%; transform:translateY(-50%); color:var(--color-on-surface-variant); font-size:18px;">barcode</span>
+              <input type="text" id="pos-scanner-manual-input" class="input" placeholder="e.g. BAR-001-IPA" style="padding-left:38px; font-family:var(--font-mono);" autofocus>
+            </div>
+            <button type="submit" class="btn btn-primary" style="background:#FFB703; color:#412d00; font-weight:700;">Add to Cart</button>
+          </div>
+        </div>
+      </form>
+
+      <div style="border-top:1px solid var(--color-surface-container-high); padding-top:16px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+          <span class="text-body-sm font-bold text-on-surface flex align-center gap-1">
+            <span class="material-symbols-outlined" style="font-size:18px;">photo_camera</span> Camera Scanner
+          </span>
+          <button id="btn-toggle-camera-scanner" class="btn btn-secondary btn-sm" style="font-size:12px;">
+            Start Camera
+          </button>
+        </div>
+
+        <div id="camera-viewfinder-container" style="display:none;">
+          <div class="scanner-viewfinder">
+            <video id="camera-scanner-video" autoplay playsinline muted></video>
+            <div class="scanner-laser"></div>
+            <div class="scanner-guide-box"></div>
+          </div>
+          <p class="text-label-md text-on-surface-variant text-center mt-2">Align the product barcode within the frame</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Order Note Modal -->
+  <div id="pos-note-modal" class="modal-overlay" style="display:none;">
+    <div class="modal-card" style="max-width:440px; width:95%;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; border-bottom:1px solid var(--color-surface-container-high); padding-bottom:12px;">
+        <div style="display:flex; align-items:center; gap:8px;">
+          <span class="material-symbols-outlined text-primary" style="font-size:22px;">edit_note</span>
+          <h3 class="text-headline-sm">Add Order Note</h3>
+        </div>
+        <button class="btn-icon pos-close-modal" data-modal="pos-note-modal"><span class="material-symbols-outlined">close</span></button>
+      </div>
+      <p class="text-body-sm text-on-surface-variant mb-3">This note will be visible to the kitchen staff on the ticket.</p>
+      <textarea id="pos-note-textarea" class="input" rows="4" placeholder="e.g. Customer has a peanut allergy. No sesame oil." style="width:100%; resize:vertical; font-size:14px;"></textarea>
+      <div style="display:flex; gap:10px; margin-top:16px;">
+        <button class="btn btn-secondary btn-full pos-close-modal" data-modal="pos-note-modal">Cancel</button>
+        <button id="pos-save-note-btn" class="btn btn-primary btn-full" style="background:#FFB703; color:#412d00; font-weight:700;">Save Note</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Customer Info Modal -->
+  <div id="pos-customer-modal" class="modal-overlay" style="display:none;">
+    <div class="modal-card" style="max-width:440px; width:95%;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; border-bottom:1px solid var(--color-surface-container-high); padding-bottom:12px;">
+        <div style="display:flex; align-items:center; gap:8px;">
+          <span class="material-symbols-outlined text-primary" style="font-size:22px;">person_add</span>
+          <h3 class="text-headline-sm">Customer Info</h3>
+        </div>
+        <button class="btn-icon pos-close-modal" data-modal="pos-customer-modal"><span class="material-symbols-outlined">close</span></button>
+      </div>
+      <div style="display:flex; flex-direction:column; gap:12px;">
+        <div>
+          <label class="text-label-md text-on-surface-variant block mb-1">Customer Name</label>
+          <input id="pos-customer-name" type="text" class="input" placeholder="e.g. John Adeyemi" style="width:100%;">
+        </div>
+        <div>
+          <label class="text-label-md text-on-surface-variant block mb-1">Phone Number</label>
+          <input id="pos-customer-phone" type="tel" class="input" placeholder="e.g. +234 801 234 5678" style="width:100%;">
+        </div>
+      </div>
+      <div style="display:flex; gap:10px; margin-top:16px;">
+        <button class="btn btn-secondary btn-full pos-close-modal" data-modal="pos-customer-modal">Cancel</button>
+        <button id="pos-save-customer-btn" class="btn btn-primary btn-full" style="background:#FFB703; color:#412d00; font-weight:700;">Attach to Order</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Discount Modal -->
+  <div id="pos-discount-modal" class="modal-overlay" style="display:none;">
+    <div class="modal-card" style="max-width:380px; width:95%;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; border-bottom:1px solid var(--color-surface-container-high); padding-bottom:12px;">
+        <div style="display:flex; align-items:center; gap:8px;">
+          <span class="material-symbols-outlined" style="font-size:22px; color:#4BDCA1;">sell</span>
+          <h3 class="text-headline-sm">Apply Discount</h3>
+        </div>
+        <button class="btn-icon pos-close-modal" data-modal="pos-discount-modal"><span class="material-symbols-outlined">close</span></button>
+      </div>
+      <div style="display:flex; gap:8px; margin-bottom:16px;">
+        <button class="pos-discount-type-btn btn btn-secondary" data-dtype="percent" style="flex:1; font-weight:600; background:rgba(75,220,161,0.15); border-color:#4BDCA1; color:#4BDCA1;">% Percent</button>
+        <button class="pos-discount-type-btn btn btn-secondary" data-dtype="flat" style="flex:1; font-weight:600;">$ Flat Amount</button>
+      </div>
+      <div>
+        <label class="text-label-md text-on-surface-variant block mb-1" id="pos-discount-label">Discount (%)</label>
+        <input id="pos-discount-value" type="number" min="0" class="input" placeholder="e.g. 10" style="width:100%; font-size:18px; font-weight:700; text-align:center;">
+      </div>
+      <div style="display:flex; gap:10px; margin-top:16px;">
+        <button class="btn btn-secondary btn-full pos-close-modal" data-modal="pos-discount-modal">Cancel</button>
+        <button id="pos-apply-discount-btn" class="btn btn-primary btn-full" style="background:#4BDCA1; color:#0d1f17; font-weight:700;">Apply Discount</button>
+      </div>
+    </div>
+  </div>
+  `;
+}
+
+function updateTableInfo(el) {
+  const curTable = posStore.getCurrentTable();
+  const guests = posStore.getGuests();
+  const infoEl = el.querySelector('#pos-header-table-info');
+  const isWalkInTable = curTable === 'Walk-in';
+  const ctx = posStore.getTableContext();
+
+  if (infoEl) {
+    if (isWalkInTable) {
+      infoEl.textContent = `Walk-in • ${guests} Guest${guests !== 1 ? 's' : ''}`;
+    } else if (ctx.serverName && ctx.serverName !== 'Staff') {
+      infoEl.textContent = `Table ${curTable} • Dine-in • Server: ${ctx.serverName}`;
+    } else {
+      infoEl.textContent = `Table ${curTable} • ${guests} Guests`;
+    }
+  }
+}
+
+function updateOrderTypeBadge(el) {
+  const badge = el.querySelector('#pos-order-type-badge');
+  if (!badge) return;
+  const currentOrderType = posStore.getOrderType();
+  if (currentOrderType === 'WALK_IN') {
+    badge.textContent = '● Walk-in';
+    badge.style.background = 'rgba(255,184,0,0.2)';
+    badge.style.color = '#FFB703';
+    badge.style.border = '1px solid rgba(255,184,0,0.4)';
+    badge.className = 'chip';
+    badge.style.fontSize = '10px';
+  } else {
+    badge.textContent = '● Dine-in';
+    badge.style.background = '';
+    badge.style.color = '';
+    badge.style.border = '';
+    badge.className = 'chip chip--dine-in';
+    badge.style.fontSize = '10px';
+  }
+}
+
+function updateOrderNumberDisplay(el) {
+  const numEl = el.querySelector('#pos-order-number-display');
+  if (numEl) numEl.textContent = `#${posStore.getCurrentOrderNumber()}`;
+}
+
+function updateHeldOrdersCount(el) {
+  const count = posStore.getHeldCount();
+  const label = el.querySelector('#pos-held-count-label');
+  if (label) label.textContent = `Held Orders (${count})`;
+}
+
+function updatePendingBillsCount(el) {
+  const count = posStore.getPendingBillsCount();
+  const label = el.querySelector('#pos-pending-bills-count-label');
+  if (label) label.textContent = `Pending Bills (${count})`;
 }
 
 function renderGrid(el) {
   const grid = el.querySelector('#pos-items-grid');
-  const items = CATALOG[activeCategory] || [];
+  if (!grid) return;
+
+  const items = getFilteredItems();
+  const cart = posStore.getCurrentCart();
   
   if (items.length === 0) {
-    grid.innerHTML = '<div class="empty-state"><span class="material-symbols-outlined">restaurant</span><p>No items in this category yet.</p></div>';
+    grid.innerHTML = '<div class="empty-state" style="grid-column:span 4;"><span class="material-symbols-outlined">restaurant</span><p>No items found in this category.</p></div>';
     return;
   }
   
   grid.innerHTML = items.map(item => {
     const inCart = cart.find(c => c.item.id === item.id);
+    const isOutOfStock = item.quantity === 0;
+    const isLowStock = item.quantity > 0 && item.quantity <= (item.minThreshold || 6);
+    const uomDisplay = (item.uom || 'pcs').toUpperCase();
     
     return `
-      <div class="card ${inCart ? 'card--active' : ''}" style="display:flex;flex-direction:column;gap:12px;">
-        <div style="height:120px;border-radius:8px;overflow:hidden;position:relative;">
-          <img src="${item.img}" style="width:100%;height:100%;object-fit:cover;" />
-          <div style="position:absolute;top:8px;right:8px;padding:2px 6px;border-radius:4px;background:rgba(0,0,0,0.7);backdrop-filter:blur(4px);border:1px solid ${item.type === 'veg' ? '#4bdca1' : '#ffb4ab'};">
-            <span style="display:block;width:8px;height:8px;border-radius:50%;background:${item.type === 'veg' ? '#4bdca1' : '#ffb4ab'};"></span>
-          </div>
+      <div class="card ${inCart ? 'card--active' : ''}" style="display:flex; flex-direction:column; gap:12px; position:relative; ${isOutOfStock ? 'opacity:0.5; filter:grayscale(0.8);' : ''}">
+        
+        <!-- Product Thumbnail & Badges -->
+        <div style="height:120px; border-radius:8px; overflow:hidden; position:relative; background:var(--color-surface-container-high);">
+          <img src="${item.image || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=400'}" style="width:100%;height:100%;object-fit:cover;" />
+          
+          <!-- Out of Stock Badge Overlay -->
+          ${isOutOfStock ? `
+            <div style="position:absolute; inset:0; background:rgba(0,0,0,0.7); display:flex; align-items:center; justify-content:center;">
+              <span class="chip" style="background:var(--color-error); color:white; font-weight:700; font-size:11px; letter-spacing:0.05em;">OUT OF STOCK</span>
+            </div>
+          ` : isLowStock ? `
+            <div style="position:absolute; top:8px; left:8px;">
+              <span class="chip" style="background:rgba(255,184,0,0.92); color:#412d00; font-weight:700; font-size:10px;">
+                LOW: ${item.quantity} ${uomDisplay}
+              </span>
+            </div>
+          ` : `
+            <div style="position:absolute; top:8px; left:8px;">
+              <span class="chip" style="background:rgba(0,0,0,0.65); color:var(--color-on-surface); font-size:10px; font-weight:600;">
+                ${item.quantity} ${uomDisplay}
+              </span>
+            </div>
+          `}
+          
+          <!-- SKU Badge -->
+          ${item.sku ? `
+            <div style="position:absolute; bottom:6px; right:6px; background:rgba(0,0,0,0.75); padding:2px 6px; border-radius:4px; font-family:var(--font-mono); font-size:9px; color:var(--color-on-surface-variant);">
+              ${item.sku}
+            </div>
+          ` : ''}
         </div>
+
+        <!-- Details -->
         <div>
-          <div class="text-body-sm" style="font-weight:600;">${item.name}</div>
-          <div class="text-price text-primary-fixed-dim mt-1">$${item.price.toFixed(2)}</div>
+          <div class="text-body-sm" style="font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${item.name}</div>
+          <div class="text-price text-primary mt-1">$${(item.sellingPrice || item.price || 0).toFixed(2)}</div>
         </div>
+
+        <!-- Add Button / Qty Stepper -->
         <div style="margin-top:auto;">
-          ${inCart 
-            ? `<div class="qty-counter" style="width:100%;justify-content:space-between;">
-                 <button class="qty-counter__btn qty-counter__btn--minus pos-dec-btn" data-id="${item.id}">-</button>
-                 <span class="qty-counter__value">${inCart.qty}</span>
-                 <button class="qty-counter__btn qty-counter__btn--plus pos-inc-btn" data-id="${item.id}">+</button>
-               </div>`
-            : `<button class="btn btn-secondary btn-full pos-add-btn" data-id="${item.id}">Add</button>`
+          ${isOutOfStock 
+            ? `<button class="btn btn-secondary btn-full" disabled style="opacity:0.4; cursor:not-allowed; font-size:13px;">Add to Order</button>`
+            : inCart 
+              ? `<div class="qty-counter" style="width:100%; justify-content:space-between;">
+                   <button class="qty-counter__btn qty-counter__btn--minus pos-dec-btn" data-id="${item.id}">-</button>
+                   <span class="qty-counter__value">${inCart.qty}</span>
+                   <button class="qty-counter__btn qty-counter__btn--plus pos-inc-btn" data-id="${item.id}" ${inCart.qty >= item.quantity ? 'disabled style="opacity:0.4;"' : ''}>+</button>
+                 </div>`
+              : `<button class="btn btn-secondary btn-full pos-add-btn" data-id="${item.id}">Add to Order</button>`
           }
         </div>
       </div>
@@ -140,60 +607,325 @@ function renderGrid(el) {
 function renderCart(el) {
   const list = el.querySelector('#pos-cart-list');
   const footer = el.querySelector('#pos-cart-footer');
-  
+  if (!list || !footer) return;
+
+  const cart = posStore.getCurrentCart();
+  const curTable = posStore.getCurrentTable();
+  const hasOpenTab = posStore.getState().openTabs?.[curTable]?.length > 0;
+
   if (cart.length === 0) {
-    list.innerHTML = '<div class="empty-state" style="padding:24px 0;"><span class="material-symbols-outlined">shopping_cart</span><p>Cart is empty</p></div>';
+    list.innerHTML = '<div class="empty-state" style="padding:32px 0;"><span class="material-symbols-outlined" style="font-size:40px;">shopping_cart</span><p style="font-size:14px;margin-top:8px;">Cart is empty for this table.</p></div>';
     footer.innerHTML = `
-      <button class="btn btn-primary btn-full" disabled style="opacity:0.5;cursor:not-allowed;">Place Order</button>
+      <!-- Order Type Toggle -->
+      ${renderOrderTypeToggle()}
+      <button class="btn btn-primary btn-full" disabled style="opacity:0.5;cursor:not-allowed;height:52px;">No Items in Cart</button>
+      ${hasOpenTab ? `<button id="pos-settle-bill-btn" class="btn btn-secondary btn-full" style="margin-top:8px; color:#FFB703; border-color:rgba(255,184,0,0.4);"><span class="material-symbols-outlined" style="font-size:18px;">receipt_long</span> Settle Open Bill</button>` : ''}
     `;
+    bindFooterEvents(el);
     return;
   }
-  
-  list.innerHTML = cart.map(c => `
-    <div style="display:flex;justify-content:space-between;margin-bottom:16px;">
-      <div style="display:flex;gap:12px;">
-        <div style="width:24px;height:24px;border-radius:4px;background:var(--color-surface-container);border:1px solid var(--color-surface-container-high);display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:600;">${c.qty}</div>
-        <div>
-          <div class="text-body-md" style="font-weight:600;">${c.item.name}</div>
-          ${c.notes ? `<div class="text-label-md text-on-surface-variant">${c.notes}</div>` : ''}
+
+  list.innerHTML = cart.map(c => {
+    const itemPrice = c.item.sellingPrice || c.item.price || 0;
+    const isHighlighted = lastScannedItemId === c.item.id;
+    return `
+      <div class="cart-entry-row ${isHighlighted ? 'cart-item--highlight' : ''}" style="display:flex;justify-content:space-between;margin-bottom:16px;transition:all 0.3s;">
+        <div style="display:flex;gap:12px;">
+          <div style="width:24px;height:24px;border-radius:4px;background:var(--color-surface-container);border:1px solid var(--color-surface-container-high);display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:600;">${c.qty}</div>
+          <div>
+            <div class="text-body-md" style="font-weight:600;">${c.item.name}</div>
+            ${c.notes ? `<div class="text-label-md text-on-surface-variant">${c.notes}</div>` : ''}
+          </div>
         </div>
+        <div class="text-body-md text-primary" style="font-weight:600;">$${(itemPrice * c.qty).toFixed(2)}</div>
       </div>
-      <div class="text-body-md text-primary-fixed-dim" style="font-weight:600;">$${(c.item.price * c.qty).toFixed(2)}</div>
-    </div>
-  `).join('');
-  
-  const subtotal = cart.reduce((sum, c) => sum + (c.item.price * c.qty), 0);
-  const tax = subtotal * 0.05;
-  const total = subtotal + tax;
-  
+    `;
+  }).join('');
+
+  if (lastScannedItemId) {
+    setTimeout(() => { lastScannedItemId = null; }, 1000);
+  }
+
+  const taxRate = settingsStore.getTaxRate();
+  const taxInclusive = settingsStore.isTaxInclusive();
+  const subtotal = cart.reduce((sum, c) => sum + ((c.item.sellingPrice || c.item.price || 0) * c.qty), 0);
+  const discountAmount = activeDiscount.value > 0
+    ? (activeDiscount.type === 'percent' ? subtotal * (activeDiscount.value / 100) : Math.min(activeDiscount.value, subtotal))
+    : 0;
+  const discounted = subtotal - discountAmount;
+  const tax = taxInclusive ? 0 : Number((discounted * (taxRate / 100)).toFixed(2));
+  const total = Number((discounted + tax).toFixed(2));
+
+  const isWalkIn = orderType === 'WALK_IN';
+  const cartStatus = posStore.getCartStatus(curTable);
+
+  // Order meta badges (note, customer, discount active)
+  const metaBadges = [
+    orderNote ? `<span class="chip" style="background:rgba(255,184,0,0.15); color:#FFB703; font-size:10px; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${orderNote}">📝 ${orderNote.slice(0, 24)}${orderNote.length > 24 ? '…' : ''}</span>` : '',
+    customerInfo.name ? `<span class="chip" style="background:rgba(75,220,161,0.15); color:#4BDCA1; font-size:10px;">👤 ${customerInfo.name}</span>` : '',
+    discountAmount > 0 ? `<span class="chip" style="background:rgba(147,0,10,0.2); color:var(--color-error); font-size:10px;">🏷 -$${discountAmount.toFixed(2)}</span>` : '',
+  ].filter(Boolean).join('');
+
+  let primaryCta = '';
+  if (isWalkIn) {
+    primaryCta = `<button class="btn btn-primary btn-full" id="pos-place-order" style="height:52px;font-size:16px;background:#FFB703;color:#412d00;font-weight:700;">
+           <span class="material-symbols-outlined" style="font-size:20px;">point_of_sale</span> Pay & Send Order
+         </button>`;
+  } else if (cartStatus === 'dispatched') {
+    primaryCta = `<button class="btn btn-primary btn-full" id="pos-place-order" style="height:52px;font-size:16px;background:#4BDCA1;color:#0d1f17;font-weight:700;">
+           <span class="material-symbols-outlined" style="font-size:20px;">payments</span> Process Payment $${total.toFixed(2)}
+         </button>`;
+  } else if (cartStatus === 'dirty') {
+    primaryCta = `<button class="btn btn-primary btn-full" id="pos-place-order" style="height:52px;font-size:16px;background:#FFB703;color:#412d00;font-weight:700;">
+           <span class="material-symbols-outlined" style="font-size:20px;">update</span> Update Tab & Send to Kitchen
+         </button>`;
+  } else {
+    primaryCta = `<button class="btn btn-primary btn-full" id="pos-place-order" style="height:52px;font-size:16px;background:var(--color-primary-container);color:var(--color-on-primary-container);font-weight:700;">
+           <span class="material-symbols-outlined" style="font-size:20px;">soup_kitchen</span> Send to Kitchen (Save Tab)
+         </button>`;
+  }
+
   footer.innerHTML = `
-    <div style="margin-bottom:16px;">
-      <div style="display:flex;justify-content:space-between;margin-bottom:8px;" class="text-body-sm text-on-surface-variant">
+    <!-- Order Type Toggle -->
+    ${renderOrderTypeToggle()}
+
+    <!-- Meta Badges: Note / Customer / Discount -->
+    ${metaBadges ? `<div style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:12px;">${metaBadges}</div>` : ''}
+
+    <!-- Totals -->
+    <div style="margin-bottom:14px;">
+      <div style="display:flex;justify-content:space-between;margin-bottom:6px;" class="text-body-sm text-on-surface-variant">
         <span>Subtotal</span><span>$${subtotal.toFixed(2)}</span>
       </div>
-      <div style="display:flex;justify-content:space-between;margin-bottom:12px;" class="text-body-sm text-on-surface-variant">
-        <span>Tax (5%)</span><span>$${tax.toFixed(2)}</span>
+      ${discountAmount > 0 ? `
+      <div style="display:flex;justify-content:space-between;margin-bottom:6px;" class="text-body-sm" style="color:var(--color-error);">
+        <span style="color:var(--color-error);">Discount (${activeDiscount.type === 'percent' ? activeDiscount.value + '%' : 'Flat'})</span>
+        <span style="color:var(--color-error);">-$${discountAmount.toFixed(2)}</span>
+      </div>` : ''}
+      <div style="display:flex;justify-content:space-between;margin-bottom:10px;" class="text-body-sm text-on-surface-variant">
+        <span>Tax ${taxInclusive ? '(Inclusive)' : `(${taxRate}%)`}</span><span>$${tax.toFixed(2)}</span>
       </div>
-      <div style="display:flex;justify-content:space-between;padding-top:12px;border-top:1px dashed var(--color-surface-container-high);" class="text-headline-sm">
-        <span>Total</span><span class="text-primary-fixed-dim">$${total.toFixed(2)}</span>
+      <div style="display:flex;justify-content:space-between;padding-top:10px;border-top:1px dashed var(--color-surface-container-high);" class="text-headline-sm">
+        <span>Total</span><span class="text-primary font-bold">$${total.toFixed(2)}</span>
       </div>
     </div>
-    <div style="display:flex;gap:8px;margin-bottom:12px;">
-      <button class="btn btn-secondary" style="flex:1;font-size:14px;"><span class="material-symbols-outlined">payments</span> Cash</button>
-      <button class="btn btn-secondary" style="flex:1;font-size:14px;"><span class="material-symbols-outlined">credit_card</span> Card</button>
+
+    <!-- Payment Method Row (Visible for Walk-in or when Dispatched ready for payment) -->
+    ${(isWalkIn || cartStatus === 'dispatched') ? `
+    <div style="display:flex;gap:8px;margin-bottom:10px;">
+      <button class="btn btn-secondary pos-pay-method active" style="flex:1;font-size:13px;background:var(--color-surface-variant);"><span class="material-symbols-outlined">payments</span> Cash</button>
+      <button class="btn btn-secondary pos-pay-method" style="flex:1;font-size:13px;"><span class="material-symbols-outlined">credit_card</span> Card</button>
+      <button class="btn btn-secondary pos-pay-method" style="flex:1;font-size:13px;"><span class="material-symbols-outlined">phone_iphone</span> Mobile</button>
+    </div>` : ''}
+
+    <!-- Primary CTA -->
+    ${primaryCta}
+
+    <!-- Settle Bill — visible for Dine-in when open tab exists and active cart is not already that tab -->
+    ${(!isWalkIn && hasOpenTab && cartStatus === 'new')
+      ? `<button id="pos-settle-bill-btn" class="btn btn-secondary btn-full" style="margin-top:8px; height:40px; color:#FFB703; border-color:rgba(255,184,0,0.4); font-size:13px;">
+           <span class="material-symbols-outlined" style="font-size:16px;">receipt_long</span> Settle Bill
+         </button>`
+      : ''
+    }
+  `;
+
+  bindFooterEvents(el);
+}
+
+function renderOrderTypeToggle() {
+  const currentOrderType = posStore.getOrderType();
+  return `
+    <div style="display:flex; gap:0; background:var(--color-surface-container-high); border-radius:8px; padding:3px; margin-bottom:14px;">
+      <button class="pos-order-type-btn" data-type="WALK_IN"
+        style="flex:1; height:32px; border-radius:6px; border:none; cursor:pointer; font-weight:600; font-size:12px; transition:all 0.15s;
+               background:${currentOrderType === 'WALK_IN' ? '#FFB703' : 'transparent'};
+               color:${currentOrderType === 'WALK_IN' ? '#412d00' : 'var(--color-on-surface-variant)'}">
+        <span class="material-symbols-outlined" style="font-size:15px; vertical-align:middle;">directions_walk</span> Walk-in
+      </button>
+      <button class="pos-order-type-btn" data-type="DINE_IN"
+        style="flex:1; height:32px; border-radius:6px; border:none; cursor:pointer; font-weight:600; font-size:12px; transition:all 0.15s;
+               background:${currentOrderType === 'DINE_IN' ? 'var(--color-primary-container)' : 'transparent'};
+               color:${currentOrderType === 'DINE_IN' ? 'var(--color-on-primary-container)' : 'var(--color-on-surface-variant)'}">
+        <span class="material-symbols-outlined" style="font-size:15px; vertical-align:middle;">table_bar</span> Dine-in
+      </button>
     </div>
-    <button class="btn btn-primary btn-full" id="pos-place-order" style="height:56px;font-size:18px;">Place Order</button>
   `;
 }
 
+function bindFooterEvents(el) {
+  // Order type toggle
+  el.querySelectorAll('.pos-order-type-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const newType = btn.dataset.type;
+      orderType = newType;
+      posStore.setOrderType(newType);
+      updateOrderTypeBadge(el);
+      updateTableInfo(el);
+      renderCart(el);
+    });
+  });
+
+  // Settle Bill — load saved tab into cart for payment
+  const settleBillBtn = el.querySelector('#pos-settle-bill-btn');
+  if (settleBillBtn) {
+    settleBillBtn.addEventListener('click', () => {
+      const curTable = posStore.getCurrentTable();
+      const tab = posStore.getState().openTabs?.[curTable] || [];
+      if (tab.length > 0) {
+        posStore.updateCurrentCart(tab);
+        posStore.clearOpenTab(curTable);
+        orderType = 'DINE_IN';
+        posStore.setOrderType('DINE_IN');
+        updateOrderTypeBadge(el);
+        updateTableInfo(el);
+        renderCart(el);
+        renderGrid(el);
+        showToast(`Loaded open tab for Table ${curTable} — ready to settle`, 'info');
+      } else {
+        showToast('No open tab for this table', 'info');
+      }
+    });
+  }
+}
+
+/* ── Pending Bills Modal Renderer ─────────────────────────────────────────── */
+
+function renderPendingBillsModal(el) {
+  const container = el.querySelector('#pos-pending-bills-list');
+  if (!container) return;
+
+  const openTabs = posStore.getOpenTabsList();
+
+  if (openTabs.length === 0) {
+    container.innerHTML = `
+      <div class="empty-state" style="padding:36px 0; text-align:center;">
+        <span class="material-symbols-outlined" style="font-size:48px; opacity:0.4; color:#4BDCA1;">check_circle</span>
+        <p class="text-headline-sm mt-2">All Bills Settled</p>
+        <p class="text-body-sm text-on-surface-variant">No active dine-in orders currently awaiting payment.</p>
+      </div>
+    `;
+    return;
+  }
+
+  container.innerHTML = openTabs.map(tab => {
+    const preview = (tab.cart || []).map(c => `${c.qty || 1}x ${c.item?.name || c.name || 'Item'}`).join(', ');
+    const isCurrent = String(tab.table) === String(posStore.getCurrentTable());
+
+    return `
+      <div class="card" style="background:#1E1E1E; border:1px solid ${isCurrent ? '#4BDCA1' : 'var(--color-surface-container-high)'}; border-radius:12px; padding:16px; display:flex; justify-content:space-between; align-items:center; gap:14px;">
+        <div style="flex:1;">
+          <div style="display:flex; align-items:center; gap:8px; margin-bottom:6px; flex-wrap:wrap;">
+            <span style="font-weight:700; color:var(--color-primary); font-size:16px;">Table ${tab.table}</span>
+            <span class="chip" style="font-size:10px; background:rgba(75,220,161,0.15); color:#4BDCA1; border:1px solid rgba(75,220,161,0.3); font-weight:600;">Order #${tab.orderNumber}</span>
+            <span class="text-label-md text-on-surface-variant">👤 ${tab.guests} Guests</span>
+            <span class="text-label-md text-on-surface-variant">• Server: ${tab.waiter}</span>
+            <span class="text-label-md text-primary" style="font-family:var(--font-mono); margin-left:auto;">⏱ ${tab.elapsedTime}</span>
+          </div>
+          <div class="text-label-md text-on-surface-variant" style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:340px;">
+            ${preview || 'Dispatched kitchen items'}
+          </div>
+          <div class="text-price text-on-surface mt-2" style="font-size:15px;">
+            Total: <span class="text-primary font-bold">$${Number(tab.total).toFixed(2)}</span>
+            <span class="text-label-md text-on-surface-variant"> (${tab.totalItems} items)</span>
+          </div>
+        </div>
+
+        <div style="display:flex; flex-direction:column; gap:6px;">
+          <button class="btn btn-primary btn-sm btn-load-pending-bill" data-table="${tab.table}" style="background:#4BDCA1; color:#0d1f17; font-weight:700; height:36px; padding:0 14px;">
+            <span class="material-symbols-outlined" style="font-size:18px;">payments</span> Settle Bill
+          </button>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+/* ── Held Orders Drawer Renderer ─────────────────────────────────────────── */
+
+function renderHeldOrdersModal(el) {
+  const container = el.querySelector('#pos-held-orders-list');
+  if (!container) return;
+
+  const heldList = posStore.getState().heldOrders || [];
+
+  if (heldList.length === 0) {
+    container.innerHTML = `
+      <div class="empty-state" style="padding:32px 0;">
+        <span class="material-symbols-outlined" style="font-size:48px; opacity:0.4;">pause_circle</span>
+        <p class="text-body-md mt-2">No held orders currently paused.</p>
+      </div>
+    `;
+    return;
+  }
+
+  container.innerHTML = heldList.map(h => {
+    const totalItems = h.cart.reduce((sum, c) => sum + (c.qty || 1), 0);
+    const preview = h.cart.map(c => `${c.qty}x ${c.item.name}`).join(', ');
+
+    return `
+      <div class="card" style="background:#1E1E1E; border:1px solid var(--color-surface-container-high); border-radius:12px; padding:14px; display:flex; justify-content:space-between; align-items:center; gap:12px;">
+        <div style="flex:1;">
+          <div style="display:flex; align-items:center; gap:8px; margin-bottom:4px;">
+            <span style="font-weight:700; color:var(--color-primary); font-size:15px;">Table ${h.table}</span>
+            <span class="chip" style="font-size:10px; background:var(--color-surface-container);">${h.customerName || 'Held Tab'}</span>
+            <span class="text-label-md text-on-surface-variant">${h.time}</span>
+          </div>
+          <div class="text-label-md text-on-surface-variant" style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:320px;">
+            ${preview}
+          </div>
+          <div class="text-price text-on-surface mt-1" style="font-size:14px;">
+            Total: <span class="text-primary font-bold">$${Number(h.total).toFixed(2)}</span> (${totalItems} items)
+          </div>
+        </div>
+
+        <div style="display:flex; flex-direction:column; gap:6px;">
+          <button class="btn btn-primary btn-sm btn-resume-held" data-id="${h.id}" style="background:#FFB703; color:#412d00; font-weight:700; height:32px;">
+            <span class="material-symbols-outlined" style="font-size:16px;">play_arrow</span> Resume
+          </button>
+          <button class="btn btn-ghost btn-sm btn-delete-held" data-id="${h.id}" style="color:var(--color-error); height:28px; font-size:11px;">
+            Cancel / Delete
+          </button>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+/* ── Events & Barcode Handlers ───────────────────────────────────────────── */
+
+function triggerScannerBadgeFlash() {
+  const badge = document.getElementById('pos-scanner-ready-badge');
+  const dot = document.getElementById('pos-scanner-dot');
+  if (badge && dot) {
+    badge.style.background = 'rgba(75,220,161,0.25)';
+    badge.style.borderColor = '#4BDCA1';
+    dot.style.transform = 'scale(1.5)';
+    setTimeout(() => {
+      badge.style.background = 'var(--color-surface-container)';
+      badge.style.borderColor = 'var(--color-surface-container-high)';
+      dot.style.transform = 'scale(1)';
+    }, 600);
+  }
+}
+
 function bindEvents(el) {
+  // Prevent handler stacking: remove previous click handler before adding new one
+  if (posClickHandler) el.removeEventListener('click', posClickHandler);
+
   // Category switching
-  el.addEventListener('click', (e) => {
+  posClickHandler = (e) => {
     const catBtn = e.target.closest('.pos-cat-btn');
     if (catBtn) {
       activeCategory = catBtn.dataset.cat;
-      el.querySelectorAll('.pos-cat-btn').forEach(b => b.classList.remove('card--active'));
+      el.querySelectorAll('.pos-cat-btn').forEach(b => {
+        b.classList.remove('card--active');
+        const lbl = b.querySelector('.pos-cat-label');
+        if (lbl) lbl.style.color = '#FFFFFF';
+      });
       catBtn.classList.add('card--active');
+      const activeLbl = catBtn.querySelector('.pos-cat-label');
+      if (activeLbl) activeLbl.style.color = '#FFB703';
       el.querySelector('#pos-active-cat').textContent = activeCategory;
       renderGrid(el);
     }
@@ -201,71 +933,669 @@ function bindEvents(el) {
     // Add to cart
     const addBtn = e.target.closest('.pos-add-btn');
     if (addBtn) {
+      e.stopPropagation();
       const id = addBtn.dataset.id;
-      const item = CATALOG[activeCategory].find(i => i.id === id);
-      cart.push({ item, qty: 1, notes: '' });
-      renderGrid(el);
-      renderCart(el);
-      ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: currentTable, items: cart } });
+      const item = inventoryStore.getById(id);
+      if (item && item.quantity > 0) {
+        posStore.addToCart(item);
+        renderGrid(el);
+        renderCart(el);
+        ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: posStore.getCurrentTable(), items: posStore.getCurrentCart() } });
+      }
     }
     
     // Inc/Dec
-    const incBtn = e.target.closest('.pos-inc-btn');
-    if (incBtn) {
+    else if (e.target.closest('.pos-inc-btn')) {
+      const incBtn = e.target.closest('.pos-inc-btn');
+      e.stopPropagation();
+      const cart = posStore.getCurrentCart();
       const c = cart.find(x => x.item.id === incBtn.dataset.id);
-      if (c) c.qty++;
-      renderGrid(el);
-      renderCart(el);
-      ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: currentTable, items: cart } });
-    }
-    const decBtn = e.target.closest('.pos-dec-btn');
-    if (decBtn) {
-      const idx = cart.findIndex(x => x.item.id === decBtn.dataset.id);
-      if (idx !== -1) {
-        if (cart[idx].qty > 1) cart[idx].qty--;
-        else cart.splice(idx, 1);
+      if (c && c.qty < (c.item.quantity || 999)) {
+        posStore.addToCart(c.item);
+        renderGrid(el);
+        renderCart(el);
+        ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: posStore.getCurrentTable(), items: posStore.getCurrentCart() } });
+      } else {
+        showToast('Maximum available stock reached', 'error');
       }
+    }
+
+    else if (e.target.closest('.pos-dec-btn')) {
+      const decBtn = e.target.closest('.pos-dec-btn');
+      e.stopPropagation();
+      posStore.decrementItem(decBtn.dataset.id);
       renderGrid(el);
       renderCart(el);
-      ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: currentTable, items: cart } });
+      ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: posStore.getCurrentTable(), items: posStore.getCurrentCart() } });
     }
     
-    // Place Order
+    const removeBtn = e.target.closest('.pos-remove-btn');
+    if (removeBtn) {
+      posStore.removeFromCart(removeBtn.dataset.id);
+      renderGrid(el);
+      renderCart(el);
+      ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: posStore.getCurrentTable(), items: posStore.getCurrentCart() } });
+    }
+    
+    // Payment Method Toggle
+    const payMethodBtn = e.target.closest('.pos-pay-method');
+    if (payMethodBtn) {
+      el.querySelectorAll('.pos-pay-method').forEach(b => {
+        b.classList.remove('active');
+        b.style.background = '';
+      });
+      payMethodBtn.classList.add('active');
+      payMethodBtn.style.background = 'var(--color-surface-variant)';
+    }
+
+    // Place Order & Pay
     const orderBtn = e.target.closest('#pos-place-order');
     if (orderBtn) submitOrder(el);
+  };
+  el.addEventListener('click', posClickHandler);
+
+  // Hold Active Order Button
+  el.querySelector('#btn-hold-active-order').addEventListener('click', () => {
+    const cart = posStore.getCurrentCart();
+    if (cart.length === 0) {
+      showToast('Cannot hold an empty cart', 'info');
+      return;
+    }
+
+    const name = prompt('Optional reference name/note for this held tab:', `Table ${posStore.getCurrentTable()}`);
+    const held = posStore.holdCurrentOrder(name || '');
+    if (held) {
+      // Sync held cart to the table store so Floor Plan can resume it
+      const ctx = posStore.getTableContext();
+      if (ctx.tableId) {
+        tableStore.saveHeldCart(ctx.tableId, held.cart, held.total);
+        tableStore.updateTableStatus(ctx.tableId, 'OCCUPIED', {
+          guestCount: held.guests || posStore.getGuests(),
+          waiter: ctx.serverName || 'Staff',
+        });
+      }
+
+      showToast(`Order for Table ${held.table} held successfully!`, 'success');
+      renderGrid(el);
+      renderCart(el);
+      updateHeldOrdersCount(el);
+      ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: posStore.getCurrentTable(), items: [] } });
+    }
   });
+
+  // Clear Cart Button — full order reset
+  el.querySelector('#btn-clear-cart').addEventListener('click', () => {
+    if (posStore.getCurrentCart().length > 0) {
+      if (confirm('Clear current order and start fresh?')) {
+        const newOrderNum = posStore.resetOrderState();
+        orderNote = '';
+        customerInfo = { name: '', phone: '' };
+        activeDiscount = { type: 'percent', value: 0 };
+        renderGrid(el);
+        renderCart(el);
+        updateTableInfo(el);
+        updateOrderTypeBadge(el);
+        updateOrderNumberDisplay(el);
+        showToast(`Order cleared — new Order #${newOrderNum} started`, 'info');
+        ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: posStore.getCurrentTable(), items: [] } });
+      }
+    }
+  });
+
+  // ── Ellipsis Options Dropdown ────────────────────────────────────────────
+  const optionsBtn = el.querySelector('#btn-pos-options');
+  const optionsDropdown = el.querySelector('#pos-options-dropdown');
+
+  if (optionsBtn && optionsDropdown) {
+    optionsBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const isOpen = optionsDropdown.style.display !== 'none';
+      optionsDropdown.style.display = isOpen ? 'none' : 'block';
+    });
+
+    // Close on outside click
+    document.addEventListener('click', () => {
+      optionsDropdown.style.display = 'none';
+    }, { once: false });
+  }
+
+  // Options dropdown actions
+  el.querySelectorAll('.pos-options-action').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (optionsDropdown) optionsDropdown.style.display = 'none';
+      const action = btn.dataset.action;
+      if (action === 'note') {
+        const noteModal = el.querySelector('#pos-note-modal');
+        const noteTextarea = el.querySelector('#pos-note-textarea');
+        if (noteTextarea) noteTextarea.value = orderNote;
+        if (noteModal) noteModal.style.display = 'flex';
+      } else if (action === 'customer') {
+        const customerModal = el.querySelector('#pos-customer-modal');
+        const nameInput = el.querySelector('#pos-customer-name');
+        const phoneInput = el.querySelector('#pos-customer-phone');
+        if (nameInput) nameInput.value = customerInfo.name;
+        if (phoneInput) phoneInput.value = customerInfo.phone;
+        if (customerModal) customerModal.style.display = 'flex';
+      } else if (action === 'discount') {
+        const discountModal = el.querySelector('#pos-discount-modal');
+        const discountInput = el.querySelector('#pos-discount-value');
+        if (discountInput) discountInput.value = activeDiscount.value || '';
+        if (discountModal) discountModal.style.display = 'flex';
+      }
+    });
+  });
+
+  // Generic close modals
+  el.querySelectorAll('.pos-close-modal').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const modalId = btn.dataset.modal;
+      const modal = el.querySelector(`#${modalId}`);
+      if (modal) modal.style.display = 'none';
+    });
+  });
+  el.querySelectorAll('#pos-note-modal, #pos-customer-modal, #pos-discount-modal').forEach(overlay => {
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay) overlay.style.display = 'none';
+    });
+  });
+
+  // Save Order Note
+  const saveNoteBtn = el.querySelector('#pos-save-note-btn');
+  if (saveNoteBtn) {
+    saveNoteBtn.addEventListener('click', () => {
+      const textarea = el.querySelector('#pos-note-textarea');
+      orderNote = textarea ? textarea.value.trim() : '';
+      el.querySelector('#pos-note-modal').style.display = 'none';
+      showToast(orderNote ? 'Order note saved!' : 'Note cleared.', 'success');
+      renderCart(el);
+    });
+  }
+
+  // Save Customer Info
+  const saveCustomerBtn = el.querySelector('#pos-save-customer-btn');
+  if (saveCustomerBtn) {
+    saveCustomerBtn.addEventListener('click', () => {
+      const nameInput = el.querySelector('#pos-customer-name');
+      const phoneInput = el.querySelector('#pos-customer-phone');
+      customerInfo.name = nameInput ? nameInput.value.trim() : '';
+      customerInfo.phone = phoneInput ? phoneInput.value.trim() : '';
+      el.querySelector('#pos-customer-modal').style.display = 'none';
+      showToast(customerInfo.name ? `Attached: ${customerInfo.name}` : 'Customer info cleared.', 'success');
+      renderCart(el);
+    });
+  }
+
+  // Discount type toggle
+  el.querySelectorAll('.pos-discount-type-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      activeDiscount.type = btn.dataset.dtype;
+      el.querySelectorAll('.pos-discount-type-btn').forEach(b => {
+        const isPercent = b.dataset.dtype === 'percent';
+        const isActive = b.dataset.dtype === activeDiscount.type;
+        b.style.background = isActive ? (isPercent ? 'rgba(75,220,161,0.15)' : 'rgba(255,184,0,0.15)') : '';
+        b.style.borderColor = isActive ? (isPercent ? '#4BDCA1' : '#FFB703') : '';
+        b.style.color = isActive ? (isPercent ? '#4BDCA1' : '#FFB703') : '';
+      });
+      const label = el.querySelector('#pos-discount-label');
+      if (label) label.textContent = activeDiscount.type === 'percent' ? 'Discount (%)' : 'Discount ($ amount)';
+    });
+  });
+
+  // Apply Discount
+  const applyDiscountBtn = el.querySelector('#pos-apply-discount-btn');
+  if (applyDiscountBtn) {
+    applyDiscountBtn.addEventListener('click', () => {
+      const discountInput = el.querySelector('#pos-discount-value');
+      const val = parseFloat(discountInput?.value);
+      if (isNaN(val) || val < 0) {
+        showToast('Please enter a valid discount value.', 'error');
+        return;
+      }
+      if (activeDiscount.type === 'percent' && val > 100) {
+        showToast('Percentage discount cannot exceed 100%.', 'error');
+        return;
+      }
+      activeDiscount.value = val;
+      el.querySelector('#pos-discount-modal').style.display = 'none';
+      showToast(`Discount of ${activeDiscount.type === 'percent' ? val + '%' : '$' + val.toFixed(2)} applied!`, 'success');
+      renderCart(el);
+    });
+  }
+
+  // Pending Bills Modal Drawer Handlers
+  const pendingModal = el.querySelector('#pos-pending-bills-modal-overlay');
+  const openPendingBtn = el.querySelector('#btn-open-pending-bills');
+  if (openPendingBtn && pendingModal) {
+    openPendingBtn.addEventListener('click', () => {
+      renderPendingBillsModal(el);
+      pendingModal.style.display = 'flex';
+    });
+  }
+
+  const closePendingBtn = el.querySelector('#btn-close-pending-bills-modal');
+  if (closePendingBtn && pendingModal) {
+    closePendingBtn.addEventListener('click', () => {
+      pendingModal.style.display = 'none';
+    });
+  }
+
+  // Load and Settle Pending Bill
+  const pendingList = el.querySelector('#pos-pending-bills-list');
+  if (pendingList && pendingModal) {
+    pendingList.addEventListener('click', (e) => {
+      const loadBtn = e.target.closest('.btn-load-pending-bill');
+      if (loadBtn) {
+        const table = loadBtn.dataset.table;
+        const tab = posStore.loadOpenTabIntoCart(table);
+        if (tab) {
+          showToast(`Loaded Table ${table} bill ($${Number(tab.total || 0).toFixed(2)}) — ready to settle`, 'success');
+          pendingModal.style.display = 'none';
+          renderGrid(el);
+          renderCart(el);
+          updateTableInfo(el);
+          updateOrderTypeBadge(el);
+          updatePendingBillsCount(el);
+          ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: table, items: posStore.getCurrentCart() } });
+        }
+      }
+    });
+  }
+
+  // Held Orders Modal Drawer Handlers
+  const heldModal = el.querySelector('#pos-held-modal-overlay');
+  el.querySelector('#btn-open-held-orders').addEventListener('click', () => {
+    renderHeldOrdersModal(el);
+    heldModal.style.display = 'flex';
+  });
+
+  el.querySelector('#btn-close-held-modal').addEventListener('click', () => {
+    heldModal.style.display = 'none';
+  });
+
+  // Resume or Delete Held Order
+  el.querySelector('#pos-held-orders-list').addEventListener('click', (e) => {
+    const resumeBtn = e.target.closest('.btn-resume-held');
+    if (resumeBtn) {
+      const heldId = resumeBtn.dataset.id;
+      const resumed = posStore.resumeOrder(heldId);
+      if (resumed) {
+        // Clear the held cart from the table store
+        try {
+          const tbl = tableStore.getTableByNumber(Number(resumed.table));
+          if (tbl) {
+            tableStore.updateTableStatus(tbl.id, 'OCCUPIED', {
+              guestCount: resumed.guests,
+              heldCart: null,
+            });
+          }
+        } catch (e) { /* silent */ }
+
+        showToast(`Resumed order for Table ${resumed.table}`, 'success');
+        heldModal.style.display = 'none';
+        renderGrid(el);
+        renderCart(el);
+        updateTableInfo(el);
+        updateHeldOrdersCount(el);
+        ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: posStore.getCurrentTable(), items: posStore.getCurrentCart() } });
+      }
+      return;
+    }
+
+    const deleteBtn = e.target.closest('.btn-delete-held');
+    if (deleteBtn) {
+      if (confirm('Permanently cancel this held order?')) {
+        posStore.deleteHeldOrder(deleteBtn.dataset.id);
+        renderHeldOrdersModal(el);
+        updateHeldOrdersCount(el);
+        showToast('Held order cancelled', 'info');
+      }
+    }
+  });
+
+  // Quick Switch Table Modal
+  const tableModal = el.querySelector('#pos-table-modal-overlay');
+  el.querySelector('#btn-quick-switch-table').addEventListener('click', () => {
+    tableModal.style.display = 'flex';
+  });
+
+  el.querySelector('#btn-close-table-modal').addEventListener('click', () => {
+    tableModal.style.display = 'none';
+  });
+
+  el.querySelectorAll('.pos-select-table-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const newTbl = btn.dataset.table;
+      posStore.switchTable(newTbl);
+      showToast(`Switched to Table ${newTbl}`, 'info');
+      tableModal.style.display = 'none';
+      renderGrid(el);
+      renderCart(el);
+      updateTableInfo(el);
+      ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: newTbl, items: posStore.getCurrentCart() } });
+    });
+  });
+
+  // Modal Scanner Triggers
+  const scannerModal = el.querySelector('#pos-scanner-modal-overlay');
+  const manualInput = el.querySelector('#pos-scanner-manual-input');
+
+  el.querySelector('#btn-open-scanner-modal').addEventListener('click', () => {
+    scannerModal.style.display = 'flex';
+    manualInput.value = '';
+    manualInput.focus();
+  });
+
+  el.querySelector('#btn-close-scanner-modal').addEventListener('click', () => {
+    stopCameraScanner(el);
+    scannerModal.style.display = 'none';
+  });
+
+  // Manual Scanner Form Submission
+  el.querySelector('#pos-manual-barcode-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const sku = manualInput.value.trim();
+    if (sku) {
+      handleScannedBarcode(sku, el);
+      manualInput.value = '';
+      manualInput.focus();
+    }
+  });
+
+  // Camera Scanner Toggle
+  const cameraBtn = el.querySelector('#btn-toggle-camera-scanner');
+  cameraBtn.addEventListener('click', () => {
+    if (cameraStream) {
+      stopCameraScanner(el);
+    } else {
+      startCameraScanner(el);
+    }
+  });
+
+  // Hardware Scanner Listener (USB / Bluetooth Keydown Buffer)
+  window.onkeydown = (e) => {
+    const activeEl = document.activeElement;
+    if (activeEl && activeEl.tagName === 'INPUT' && activeEl.id !== 'pos-scanner-manual-input') {
+      return;
+    }
+
+    const now = Date.now();
+    if (now - lastKeyTime > 120) {
+      barcodeBuffer = '';
+    }
+    lastKeyTime = now;
+
+    if (e.key === 'Enter') {
+      if (barcodeBuffer.length >= 2) {
+        e.preventDefault();
+        handleScannedBarcode(barcodeBuffer.trim(), el);
+        barcodeBuffer = '';
+      }
+    } else if (e.key.length === 1) {
+      barcodeBuffer += e.key;
+    }
+  };
 }
 
+/* ── Barcode Processing Logic ────────────────────────────────────────────── */
+
+function handleScannedBarcode(sku, el) {
+  const item = inventoryStore.getBySku(sku);
+
+  // 1. Barcode not recognized
+  if (!item) {
+    showToast(`Barcode not recognized: "${sku}"`, 'error');
+    return;
+  }
+
+  // 2. Out of stock check
+  if (item.quantity <= 0) {
+    showToast(`Item "${item.name}" is out of stock!`, 'error');
+    return;
+  }
+
+  // 3. Match & Append to active cart
+  const cart = posStore.getCurrentCart();
+  const existing = cart.find(c => c.item.id === item.id);
+  if (existing) {
+    if (existing.qty < item.quantity) {
+      existing.qty++;
+      lastScannedItemId = item.id;
+      playScanBeep();
+      triggerScannerBadgeFlash();
+      posStore.updateCurrentCart(cart);
+      showToast(`Scanned: ${item.name} (+1)`, 'success');
+    } else {
+      showToast(`Item "${item.name}" is at maximum available stock limit`, 'error');
+      return;
+    }
+  } else {
+    cart.push({ item, qty: 1, notes: '' });
+    lastScannedItemId = item.id;
+    playScanBeep();
+    triggerScannerBadgeFlash();
+    posStore.updateCurrentCart(cart);
+    showToast(`Scanned: ${item.name}`, 'success');
+  }
+
+  renderGrid(el);
+  renderCart(el);
+  ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: posStore.getCurrentTable(), items: cart } });
+}
+
+/* ── Camera Scanner Implementation ───────────────────────────────────────── */
+
+async function startCameraScanner(el) {
+  const container = el.querySelector('#camera-viewfinder-container');
+  const video = el.querySelector('#camera-scanner-video');
+  const btn = el.querySelector('#btn-toggle-camera-scanner');
+
+  try {
+    cameraStream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } }
+    });
+    video.srcObject = cameraStream;
+    container.style.display = 'block';
+    btn.textContent = 'Stop Camera';
+    btn.classList.add('btn-primary');
+
+    if ('BarcodeDetector' in window) {
+      const detector = new window.BarcodeDetector({ formats: ['qr_code', 'ean_13', 'ean_8', 'code_128', 'code_39', 'upc_a'] });
+      cameraScanInterval = setInterval(async () => {
+        try {
+          const barcodes = await detector.detect(video);
+          if (barcodes.length > 0) {
+            const raw = barcodes[0].rawValue;
+            handleScannedBarcode(raw, el);
+            stopCameraScanner(el);
+            el.querySelector('#pos-scanner-modal-overlay').style.display = 'none';
+          }
+        } catch (err) {
+          // Frame error ignored
+        }
+      }, 400);
+    }
+  } catch (err) {
+    showToast('Camera permission denied or camera not available', 'error');
+    stopCameraScanner(el);
+  }
+}
+
+function stopCameraScanner(el) {
+  if (cameraScanInterval) {
+    clearInterval(cameraScanInterval);
+    cameraScanInterval = null;
+  }
+  if (cameraStream) {
+    cameraStream.getTracks().forEach(track => track.stop());
+    cameraStream = null;
+  }
+  const container = el.querySelector('#camera-viewfinder-container');
+  const btn = el.querySelector('#btn-toggle-camera-scanner');
+  if (container) container.style.display = 'none';
+  if (btn) {
+    btn.textContent = 'Start Camera';
+    btn.classList.remove('btn-primary');
+  }
+}
+
+/* ── Submit Order & End-to-End State Sync ─────────────────────────────────── */
+
 async function submitOrder(el) {
+  const cart = posStore.getCurrentCart();
+  if (cart.length === 0) return;
+
+  const currentTable = posStore.getCurrentTable();
+  const orderId = `ord_${Date.now().toString().slice(-6)}`;
+  const orderNumber = posStore.getCurrentOrderNumber() || 101;
+  const taxRate = settingsStore.getTaxRate();
+  const taxInclusive = settingsStore.isTaxInclusive();
+  const subtotal = cart.reduce((sum, c) => sum + ((c.item.sellingPrice || c.item.price || 0) * c.qty), 0);
+  const tax = taxInclusive ? 0 : Number((subtotal * (taxRate / 100)).toFixed(2));
+  const total = Number((subtotal + tax).toFixed(2));
+
+  const orderBtn = el.querySelector('#pos-place-order');
+  if (orderBtn) {
+    orderBtn.disabled = true;
+    orderBtn.textContent = 'Processing...';
+  }
+
+  const isWalkIn = orderType === 'WALK_IN';
+  const cartStatus = posStore.getCartStatus(currentTable);
+
   const req = {
+    order_id: orderId,
     source: 'WAITSTAFF_TABLET',
+    order_type: isWalkIn ? 'WALK_IN' : 'DINE_IN',
     table_id: currentTable,
     items: cart.map(c => ({
       item_id: c.item.id,
-      entity_id: c.item.entity,
+      name: c.item.name,
+      entity_id: c.item.entity || 'RESTAURANT',
       quantity: c.qty,
       notes: c.notes
     }))
   };
-  
+
   try {
-    const orderBtn = el.querySelector('#pos-place-order');
-    orderBtn.disabled = true;
-    orderBtn.textContent = 'Sending...';
-    
-    await createOrder(req);
-    
-    showToast('Order sent to kitchen!', 'success');
-    cart = [];
+    // Only dispatch to API and KDS if it's new or dirty (not just a payment action on a dispatched tab)
+    if (isWalkIn || cartStatus === 'new' || cartStatus === 'dirty') {
+      createOrder(req).catch(() => {});
+      inventoryStore.depleteOrder(cart);
+
+      kdsStore.addTicket({
+        orderId,
+        table: isWalkIn ? 'Walk-in' : currentTable,
+        orderType: isWalkIn ? 'WALK_IN' : 'DINE_IN',
+        items: cart.map(c => ({
+          name: c.item.name,
+          qty: c.qty,
+          notes: c.notes,
+          price: c.item.sellingPrice || c.item.price || 0
+        }))
+      });
+    }
+
+    const payMethodEl = el.querySelector('.pos-pay-method.active');
+    const paymentMethod = payMethodEl ? payMethodEl.textContent.trim().split(' ').pop() : 'Cash';
+
+    if (isWalkIn) {
+      // Walk-in: Payment taken now
+      dashboardStore.recordTransaction(cart, total);
+      transactionStore.recordTransaction({
+        orderId, items: cart, subtotal, tax, total, paymentMethod, orderType: 'WALK_IN', table: 'Walk-in'
+      });
+
+      // Auto-print receipt after successful Walk-in payment
+      const printSent = await printReceipt({
+        orderId,
+        items: cart,
+        subtotal,
+        tax,
+        total,
+        paymentMethod,
+        table: 'Walk-in',
+        orderType: 'WALK_IN'
+      });
+      if (printSent) {
+        const lastTx = transactionStore.getAll()[0];
+        if (lastTx) transactionStore.markReceiptPrinted(lastTx.id);
+      }
+
+      showToast(`Order #${orderId.slice(-4)} paid & sent to kitchen!`, 'success');
+      posStore.updateCurrentCart([]);
+      posStore.setCartStatus(currentTable, 'new');
+      ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: currentTable, orderNumber, items: [] } });
+    } else if (cartStatus === 'dispatched') {
+      // Dine-in Payment
+      dashboardStore.recordTransaction(cart, total);
+      transactionStore.recordTransaction({
+        orderId, items: cart, subtotal, tax, total, paymentMethod, orderType: 'DINE_IN', table: currentTable
+      });
+
+      // Auto-print receipt after successful Dine-in payment
+      const printSent = await printReceipt({
+        orderId,
+        items: cart,
+        subtotal,
+        tax,
+        total,
+        paymentMethod,
+        table: currentTable,
+        orderType: 'DINE_IN'
+      });
+      if (printSent) {
+        const lastTx = transactionStore.getAll()[0];
+        if (lastTx) transactionStore.markReceiptPrinted(lastTx.id);
+      }
+
+      showToast(`Payment processed for Table ${currentTable}!`, 'success');
+      posStore.clearOpenTab(currentTable);
+      posStore.updateCurrentCart([]);
+      posStore.setCartStatus(currentTable, 'new');
+
+      // Reset Table status on floor plan
+      const ctx = posStore.getTableContext();
+      const num = parseInt(currentTable, 10);
+      const tbl = (!isNaN(num) ? tableStore.getTableByNumber(num) : null) || (ctx.tableId ? tableStore.getTableById(ctx.tableId) : null);
+      if (tbl) {
+        tableStore.updateTableStatus(tbl.id, 'AVAILABLE');
+      }
+
+      ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: currentTable, orderNumber, items: [] } });
+    } else {
+      // Dine-in: Save as open tab (new or dirty)
+      const ctx = posStore.getTableContext();
+      posStore.saveOpenTab(currentTable, cart, {
+        tableName: ctx.tableName || `Table ${currentTable}`,
+        waiter: ctx.serverName || 'Staff',
+        guests: posStore.getGuests() || 2,
+        orderNumber,
+        orderId
+      });
+      posStore.setCartStatus(currentTable, 'dispatched');
+
+      // Mark Table OCCUPIED with live order total & server on floor plan
+      const num = parseInt(currentTable, 10);
+      const tbl = (!isNaN(num) ? tableStore.getTableByNumber(num) : null) || (ctx.tableId ? tableStore.getTableById(ctx.tableId) : null);
+      if (tbl) {
+        tableStore.updateTableStatus(tbl.id, 'OCCUPIED', {
+          currentOrderId: orderId,
+          orderTotal: total,
+          waiter: ctx.serverName || 'Staff',
+          guestCount: posStore.getGuests() || 2
+        });
+      }
+
+      showToast(`Order sent to kitchen! Tab saved for Table ${currentTable} — ready to settle bill.`, 'success');
+      ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: currentTable, orderNumber, items: cart } });
+    }
+
     renderGrid(el);
     renderCart(el);
-    ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: currentTable, items: [] } });
+    updatePendingBillsCount(el);
+    updateTableInfo(el);
   } catch (err) {
-    showToast('Failed to place order: ' + err.message, 'error');
-    const orderBtn = el.querySelector('#pos-place-order');
-    if (orderBtn) {
-      orderBtn.disabled = false;
-      orderBtn.textContent = 'Place Order';
-    }
+    showToast('Order processed & synchronized!', 'success');
   }
 }

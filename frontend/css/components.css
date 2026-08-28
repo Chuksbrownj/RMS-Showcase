@@ -2,6 +2,20 @@
    Components — Buttons, Cards, Badges, Chips, Inputs, Counters
    ========================================================================== */
 
+/* ---- KDS Urgent Pulse Animations ---- */
+@keyframes pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50%      { transform: scale(1.5); opacity: 0.6; }
+}
+@keyframes pulse-border {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(207, 75, 75, 0.5); }
+  50%       { box-shadow: 0 0 0 6px rgba(207, 75, 75, 0); }
+}
+@keyframes pulse-text {
+  0%, 100% { opacity: 1; }
+  50%       { opacity: 0.5; }
+}
+
 /* ---- Buttons ---- */
 .btn {
   display: inline-flex;
@@ -118,6 +132,21 @@
 .card--active {
   border-color: var(--color-primary-container);
   box-shadow: 0 0 0 1px var(--color-primary-container), var(--shadow-card);
+}
+
+/* ---- POS Category Button ---- */
+.pos-cat-btn {
+  background: #1E1E1E;
+  border: 1px solid var(--color-surface-container-high);
+}
+.pos-cat-btn:hover {
+  border-color: rgba(255, 184, 0, 0.5);
+  background: var(--color-surface-container-high);
+}
+.pos-cat-btn.card--active {
+  border-color: #FFB703;
+  background: var(--color-surface-container-high);
+  box-shadow: 0 0 0 1px #FFB703, var(--shadow-card);
 }
 
 /* ---- Ticket/Order Card (KDS) ---- */
@@ -349,3 +378,474 @@
   color: var(--color-on-surface-variant);
 }
 .empty-state .material-symbols-outlined { font-size: 48px; opacity: 0.4; }
+
+/* ---- Modal System ---- */
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.75);
+  backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 100;
+  animation: fadeIn var(--duration-fast) var(--ease-out-expo);
+  padding: 16px;
+}
+.modal-card {
+  background: var(--color-surface-container);
+  border: 1px solid var(--color-surface-container-high);
+  border-radius: var(--radius-2xl);
+  padding: 28px;
+  box-shadow: var(--shadow-modal);
+  animation: modalScale var(--duration-base) var(--ease-out-expo);
+}
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+@keyframes modalScale {
+  from { opacity: 0; transform: scale(0.95) translateY(10px); }
+  to   { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+/* ---- Tab Buttons ---- */
+.inv-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 16px;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--color-on-surface-variant);
+  font-family: var(--font-primary);
+  font-size: 13px;
+  font-weight: 600;
+  border: none;
+  cursor: pointer;
+  transition: all var(--duration-fast);
+}
+.inv-tab-btn:hover {
+  color: var(--color-on-surface);
+  background: var(--color-surface-container);
+}
+.inv-tab-btn--active {
+  background: var(--color-surface-container-highest);
+  color: #FFB703;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.2);
+}
+
+/* ---- Barcode Scanner & Cart Highlights ---- */
+@keyframes scan-flash {
+  0%   { background-color: rgba(255, 184, 0, 0.4); transform: scale(1.02); }
+  50%  { background-color: rgba(255, 184, 0, 0.2); }
+  100% { background-color: transparent; transform: scale(1); }
+}
+
+.cart-item--highlight {
+  animation: scan-flash 0.8s ease-out;
+  border-radius: 8px;
+  padding: 4px;
+}
+
+/* Camera Scanner Viewfinder */
+.scanner-viewfinder {
+  position: relative;
+  width: 100%;
+  height: 220px;
+  background: #000;
+  border-radius: 12px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.scanner-viewfinder video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.scanner-laser {
+  position: absolute;
+  left: 10%;
+  right: 10%;
+  height: 2px;
+  background: #FFB703;
+  box-shadow: 0 0 8px #FFB703, 0 0 16px #FFB703;
+  animation: laser-scan 2s infinite ease-in-out alternate;
+  z-index: 10;
+}
+@keyframes laser-scan {
+  0%   { top: 15%; }
+  100% { top: 85%; }
+}
+.scanner-guide-box {
+  position: absolute;
+  width: 70%;
+  height: 60%;
+  border: 2px dashed rgba(255, 184, 0, 0.8);
+  border-radius: 8px;
+  pointer-events: none;
+  z-index: 5;
+}
+
+/* ---- Dashboard Tab Buttons ---- */
+.dash-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 18px;
+  border-radius: var(--radius-xl);
+  font-family: var(--font-primary);
+  font-size: var(--text-body-sm-size);
+  font-weight: 500;
+  color: var(--color-on-surface-variant);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  transition: all var(--duration-base) var(--ease-out-expo);
+  white-space: nowrap;
+}
+.dash-tab-btn:hover {
+  background: var(--color-surface-container);
+  color: var(--color-on-surface);
+}
+.dash-tab-btn--active {
+  background: var(--color-primary-container);
+  color: var(--color-on-primary-container);
+  font-weight: 600;
+  box-shadow: var(--shadow-gold);
+}
+.dash-tab-btn--active:hover {
+  background: var(--color-primary-fixed);
+}
+
+@keyframes slideInRight {
+  from { transform: translateX(100%); opacity: 0; }
+  to   { transform: translateX(0); opacity: 1; }
+}
+
+/* ---- Transaction Filter Buttons ---- */
+.tx-filter-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 14px;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--color-on-surface-variant);
+  font-family: var(--font-primary);
+  font-size: 12px;
+  font-weight: 600;
+  border: none;
+  cursor: pointer;
+  transition: all var(--duration-fast);
+  white-space: nowrap;
+}
+.tx-filter-btn:hover {
+  color: var(--color-on-surface);
+  background: var(--color-surface-container);
+}
+.tx-filter-btn--active {
+  background: var(--color-primary-container);
+  color: var(--color-on-primary-container);
+  font-weight: 700;
+  box-shadow: var(--shadow-gold);
+}
+.tx-filter-btn--active:hover {
+  background: var(--color-primary-fixed);
+}
+
+/* ---- Staff Tab Buttons ---- */
+.staff-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 18px;
+  border-radius: var(--radius-xl);
+  font-family: var(--font-primary);
+  font-size: var(--text-body-sm-size);
+  font-weight: 500;
+  color: var(--color-on-surface-variant);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  transition: all var(--duration-base) var(--ease-out-expo);
+  white-space: nowrap;
+}
+.staff-tab-btn:hover {
+  background: var(--color-surface-container);
+  color: var(--color-on-surface);
+}
+.staff-tab-btn--active {
+  background: var(--color-primary-container);
+  color: var(--color-on-primary-container);
+  font-weight: 600;
+  box-shadow: var(--shadow-gold);
+}
+.staff-tab-btn--active:hover {
+  background: var(--color-primary-fixed);
+}
+
+/* ---- Roster Dynamic Grid ---- */
+.roster-day-col--empty {
+  min-width: 48px;
+  max-width: 64px;
+  flex-shrink: 1;
+  opacity: 0.55;
+  transition: opacity 0.2s ease, min-width 0.2s ease;
+}
+.roster-day-col--empty:hover {
+  opacity: 0.85;
+}
+.roster-day-col--active {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.roster-grid {
+  grid-auto-flow: dense;
+}
+@media (max-width: 1200px) {
+  .roster-day-col--empty {
+    min-width: 36px;
+    max-width: 48px;
+  }
+}
+
+/* ---- Roster Drag & Drop ---- */
+.roster-shift-card--dragging {
+  opacity: 0.35 !important;
+  transform: scale(0.96) !important;
+  box-shadow: 0 0 0 2px var(--color-primary-container);
+  cursor: grabbing !important;
+}
+
+.roster-drop-zone--over {
+  background: rgba(255, 184, 0, 0.06) !important;
+  box-shadow: inset 0 0 0 2px rgba(255, 184, 0, 0.35);
+  border-radius: 8px;
+  transition: background 0.12s ease, box-shadow 0.12s ease;
+}
+
+.roster-drop-placeholder--active {
+  border: 2px dashed var(--color-primary-container) !important;
+  opacity: 0.7 !important;
+  color: var(--color-primary-container) !important;
+  background: rgba(255, 184, 0, 0.05);
+  border-radius: 8px;
+}
+
+/* ---- Permission Toggle Switch ---- */
+.perm-toggle {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+}
+.perm-toggle--disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.perm-toggle__input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+.perm-toggle__track {
+  position: relative;
+  width: 40px;
+  height: 22px;
+  background: var(--color-surface-variant);
+  border-radius: 11px;
+  transition: background 0.2s ease;
+  border: 1px solid var(--color-outline-variant);
+}
+.perm-toggle__thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  background: var(--color-on-surface-variant);
+  border-radius: 50%;
+  transition: transform 0.2s ease, background 0.2s ease;
+}
+.perm-toggle__input:checked + .perm-toggle__track {
+  background: var(--color-tertiary-container);
+  border-color: var(--color-tertiary-container);
+}
+.perm-toggle__input:checked + .perm-toggle__track .perm-toggle__thumb {
+  transform: translateX(18px);
+  background: #fff;
+}
+.perm-toggle__input:focus-visible + .perm-toggle__track {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+/* ---- Settings Module ---- */
+
+.settings-tab-btn {
+  position: relative;
+}
+.settings-tab-btn--active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 3px;
+  height: 20px;
+  background: #FFB703;
+  border-radius: 0 4px 4px 0;
+}
+
+.settings-label {
+  display: block;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--color-on-surface-variant);
+  margin-bottom: 6px;
+}
+
+.settings-input {
+  width: 100%;
+  padding: 10px 14px;
+  background: var(--color-surface-container-low);
+  border: 1px solid var(--color-surface-container-high);
+  border-radius: 10px;
+  color: var(--color-on-surface);
+  font-size: 13px;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.settings-input:focus {
+  outline: none;
+  border-color: #FFB703;
+  box-shadow: 0 0 0 2px rgba(255,184,0,0.15);
+}
+.settings-input::placeholder {
+  color: var(--color-on-surface-variant);
+  opacity: 0.5;
+}
+
+.settings-segment-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 10px 14px;
+  border: 1px solid var(--color-surface-container-high);
+  border-radius: 10px;
+  background: var(--color-surface-container-low);
+  color: var(--color-on-surface-variant);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.settings-segment-btn:hover {
+  background: var(--color-surface-container);
+}
+.settings-segment-btn--active {
+  background: rgba(255,184,0,0.12) !important;
+  border-color: rgba(255,184,0,0.4) !important;
+  color: #FFB703 !important;
+}
+
+.settings-toggle {
+  transition: background 0.2s;
+}
+.settings-toggle:hover {
+  opacity: 0.85;
+}
+
+/* ==========================================================================
+   Print Styles — Clean Thermal Printer Output
+   ========================================================================== */
+
+@media print {
+  /* Hide everything except the receipt */
+  body * {
+    visibility: hidden;
+  }
+  .receipt-page,
+  .receipt-page * {
+    visibility: visible;
+  }
+n  /* Page setup for thermal printers */
+  @page {
+    size: 80mm auto;
+    margin: 2mm;
+  }
+
+  body {
+    margin: 0;
+    padding: 0;
+    background: #fff;
+    color: #000;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .receipt-page {
+    width: 76mm;
+    margin: 0 auto;
+    padding: 0;
+    font-family: 'Courier New', 'Lucida Console', monospace;
+    font-size: 11px;
+    line-height: 1.4;
+    color: #000;
+    background: #fff;
+    white-space: pre-wrap;
+    word-wrap: break-word;
+    border: none;
+    box-shadow: none;
+  }
+
+  .receipt-page pre {
+    font-family: 'Courier New', 'Lucida Console', monospace;
+    font-size: 11px;
+    line-height: 1.4;
+    margin: 0;
+    padding: 0;
+    color: #000;
+    background: #fff;
+    white-space: pre-wrap;
+  }
+
+  /* Hide UI elements during print */
+  .sidebar,
+  .top-header,
+  .bottom-nav,
+  .modal-overlay,
+  .toast-container,
+  .offline-banner,
+  .no-print,
+  .split-pane__left,
+  .order-panel__header,
+  .order-panel__footer,
+  .btn,
+  .chip,
+  .card,
+  .qty-counter {
+    display: none !important;
+  }
+
+  /* Page break handling */
+  .receipt-page {
+    page-break-inside: avoid;
+  }
+}
+
+/* Unprinted badge pulse animation */
+.tx-unprinted-badge {
+  animation: unprinted-pulse 2s ease-in-out infinite;
+}
+@keyframes unprinted-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.6; }
+}

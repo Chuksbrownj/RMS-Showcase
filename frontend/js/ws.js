@@ -31,6 +31,12 @@ class WSClient {
     this._params       = {};
     this._intentional  = false;
     this._retryTimer   = null;
+
+    // ── Diagnostics ─────────────────────────────────────────────────────
+    this._connectedAt  = null;     // timestamp of last successful open
+    this._latencyMs    = null;     // measured round-trip latency
+    this._lastPingTime = 0;
+    this._latencyInterval = null;
   }
 
   /**
@@ -48,7 +54,39 @@ class WSClient {
   disconnect() {
     this._intentional = true;
     clearTimeout(this._retryTimer);
+    clearInterval(this._latencyInterval);
     if (this._socket) this._socket.close();
+  }
+
+  /**
+   * Force an immediate reconnect, bypassing the exponential backoff timer.
+   * Closes the current socket (if open) and re-opens instantly.
+   */
+  forceReconnect() {
+    clearTimeout(this._retryTimer);
+    clearInterval(this._latencyInterval);
+    this._retries = 0;
+    if (this._socket) {
+      try { this._socket.close(); } catch {}
+    }
+    this._latencyMs = null;
+    this._connectedAt = null;
+    this._open();
+  }
+
+  /**
+   * Return current diagnostics snapshot for the Settings panel.
+   */
+  getDiagnostics() {
+    return {
+      connected: this.isConnected,
+      endpoint: WS_BASE_URL,
+      params: { ...this._params },
+      connectedAt: this._connectedAt,
+      latencyMs: this._latencyMs,
+      retries: this._retries,
+      pendingQueueSize: this._pendingQueue.length,
+    };
   }
 
   /**
@@ -98,7 +136,10 @@ class WSClient {
 
     this._socket.addEventListener('open', () => {
       this._retries = 0;
+      this._connectedAt = Date.now();
+      this._startLatencyPing();
       this._emit('__connected', {});
+      this._emit('__diagnostics', this.getDiagnostics());
       this._flushQueue();
       hideBanner();
     });
@@ -112,7 +153,11 @@ class WSClient {
     });
 
     this._socket.addEventListener('close', () => {
+      this._connectedAt = null;
+      this._latencyMs = null;
+      clearInterval(this._latencyInterval);
       this._emit('__disconnected', {});
+      this._emit('__diagnostics', this.getDiagnostics());
       showBanner();
       if (!this._intentional) this._scheduleReconnect();
     });
@@ -133,6 +178,27 @@ class WSClient {
       const msg = this._pendingQueue.shift();
       if (this._socket.readyState === WebSocket.OPEN) this._socket.send(msg);
     }
+  }
+
+  _startLatencyPing() {
+    clearInterval(this._latencyInterval);
+
+    // Register pong listener only once
+    if (!this._pongListenerRegistered) {
+      this.on('__pong', (payload) => {
+        if (payload && payload.timestamp) {
+          this._latencyMs = Date.now() - payload.timestamp;
+          this._emit('__diagnostics', this.getDiagnostics());
+        }
+      });
+      this._pongListenerRegistered = true;
+    }
+
+    this._latencyInterval = setInterval(() => {
+      if (!this.isConnected) return;
+      this._lastPingTime = Date.now();
+      this.send({ type: '__ping', timestamp: this._lastPingTime });
+    }, 5000);
   }
 
   _emit(type, payload) {

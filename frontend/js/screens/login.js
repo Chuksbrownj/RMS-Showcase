@@ -11,18 +11,41 @@
 import { login, defaultScreenForRole } from '../auth.js';
 import { navigate }                     from '../router.js';
 import { showToast }                    from '../main.js';
+import { staffStore }                   from '../staffStore.js';
 
 let pin = '';
 const PIN_LENGTH = 4;
 
-const STAFF_ROSTER = [
-  { name: 'Jenny Wilson',    shift: '08:00 AM – 04:00 PM', pin: '1234', role: 'WAITER' },
-  { name: 'Marco Esposito',  shift: '04:00 PM – 12:00 AM', pin: '5678', role: 'CHEF_BARTENDER' },
-  { name: 'Sam Okafor',      shift: '09:00 AM – 05:00 PM', pin: '9999', role: 'MANAGER' },
-  { name: 'Superadmin Root', shift: 'All Day',              pin: '0000', role: 'SUPERADMIN' },
-];
+/**
+ * Build staff roster from staffStore, with fallback seed data.
+ */
+function buildStaffRoster() {
+  try {
+    const employees = staffStore.getActiveEmployees();
+    if (employees.length > 0) {
+      return employees.map(e => {
+        const todayShifts = staffStore.getScheduleForDate(new Date().toISOString().slice(0, 10))
+          .filter(s => s.employeeId === e.id);
+        const shiftStr = todayShifts.length > 0
+          ? todayShifts.map(s => `${s.startTime} – ${s.endTime}`).join(', ')
+          : (e.role === 'SUPERADMIN' ? 'Full Access' : 'No shift today');
+        return { name: e.name, shift: shiftStr, pin: e.pin, role: e.role, id: e.id };
+      });
+    }
+  } catch (err) {
+    console.warn('Failed to load staff from store:', err);
+  }
+  // Fallback seed data if store is empty or unavailable
+  return [
+    { name: 'Jenny Wilson',    shift: '08:00 – 16:00', pin: '1234', role: 'WAITER' },
+    { name: 'Marco Esposito',  shift: '16:00 – 00:00', pin: '5678', role: 'CHEF_BARTENDER' },
+    { name: 'Sam Okafor',      shift: '09:00 – 17:00', pin: '9999', role: 'MANAGER' },
+    { name: 'Superadmin Root', shift: 'Full Access',    pin: '0000', role: 'SUPERADMIN' },
+  ];
+}
 
-let selectedStaff = STAFF_ROSTER[0];
+let staffRoster = buildStaffRoster();
+let selectedStaff = staffRoster[0];
 
 export function mountLogin(el) {
   pin = '';
@@ -82,7 +105,7 @@ function renderLogin() {
             </button>
             <!-- Dropdown -->
             <div id="staff-dropdown" style="display:none;position:absolute;top:calc(100% + 8px);left:0;right:0;background:var(--color-surface-container-high);border:1px solid var(--color-surface-bright);border-radius:var(--radius-xl);z-index:50;overflow:hidden;box-shadow:var(--shadow-modal);">
-              ${STAFF_ROSTER.map((s, i) => `
+              ${staffRoster.map((s, i) => `
                 <button data-idx="${i}" class="staff-option" style="width:100%;display:flex;align-items:center;gap:12px;padding:12px 16px;background:transparent;border:none;cursor:pointer;transition:background var(--duration-fast);text-align:left;">
                   <div class="avatar avatar--sm avatar--initials">${getInitials(s.name)}</div>
                   <div>
@@ -136,7 +159,7 @@ function bindLoginEvents(el) {
   // Staff option pick
   el.querySelectorAll('.staff-option').forEach(btn => {
     btn.addEventListener('click', () => {
-      selectedStaff = STAFF_ROSTER[+btn.dataset.idx];
+      selectedStaff = staffRoster[+btn.dataset.idx];
       el.querySelector('#staff-name').textContent  = selectedStaff.name;
       el.querySelector('#staff-shift').textContent = selectedStaff.shift;
       el.querySelector('#staff-dropdown').style.display = 'none';
@@ -170,6 +193,40 @@ async function submitPin() {
     showToast('Please enter a 4-digit PIN', 'error');
     return;
   }
+
+  // Validate clock-in against schedule
+  try {
+    const clockValidation = staffStore.validateClockIn(pin, new Date());
+    if (!clockValidation.allowed) {
+      showToast(clockValidation.reason, 'error');
+      pin = '';
+      const el = document.getElementById('screen-login');
+      if (el) updatePinDots(el);
+      return;
+    }
+    // Use the validated employee info from the store
+    selectedStaff = {
+      name: clockValidation.employee.name,
+      shift: clockValidation.shift
+        ? `${clockValidation.shift.startTime} – ${clockValidation.shift.endTime}`
+        : selectedStaff.shift,
+      pin: clockValidation.employee.pin,
+      role: clockValidation.employee.role,
+      id: clockValidation.employee.id,
+    };
+    // Update the display
+    const el = document.getElementById('screen-login');
+    if (el) {
+      const nameEl = el.querySelector('#staff-name');
+      const shiftEl = el.querySelector('#staff-shift');
+      if (nameEl) nameEl.textContent = selectedStaff.name;
+      if (shiftEl) shiftEl.textContent = selectedStaff.shift;
+    }
+  } catch (err) {
+    // If staffStore isn't available, fall back to legacy flow
+    console.warn('Clock-in validation unavailable, proceeding with legacy auth:', err);
+  }
+
   try {
     const { role } = await login(selectedStaff.name, pin);
     showToast(`Welcome, ${selectedStaff.name}!`, 'success');
