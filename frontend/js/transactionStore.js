@@ -320,6 +320,32 @@ class TransactionStore {
     if (rounded < 0) return { change: rounded, label: `${rounded}%`, direction: 'down' };
     return { change: 0, label: '0%', direction: 'flat' };
   }
+
+  /**
+   * Find a transaction by order ID or transaction ID.
+   * @param {string} orderId
+   * @returns {object|null}
+   */
+  getByOrderId(orderId) {
+    if (!orderId) return null;
+    return this.getAll().find(t => t.orderId === orderId || t.id === orderId) || null;
+  }
+
+  /**
+   * Refund/Cancel a transaction in the ledger.
+   * @param {string} orderId
+   * @param {string} reason
+   * @returns {object|null}
+   */
+  refundTransaction(orderId, reason = 'Order cancelled from KDS') {
+    const tx = this.getByOrderId(orderId);
+    if (!tx) return null;
+    tx.status = 'REFUNDED';
+    tx.refundReason = reason;
+    tx.refundedAt = Date.now();
+    this._notify();
+    return tx;
+  }
 }
 
 export const transactionStore = new TransactionStore();

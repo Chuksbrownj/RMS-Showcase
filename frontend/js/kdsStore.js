@@ -190,6 +190,26 @@ class KdsStore {
 
     this._notify();
   }
+
+  /**
+   * Remove or cancel a ticket from KDS queue.
+   * @param {string} id - Ticket ID
+   * @returns {object|null} The removed ticket
+   */
+  removeTicket(id) {
+    let target = null;
+    for (const listName of ['pending', 'preparing', 'ready']) {
+      const idx = this.state[listName].findIndex(t => t.id === id || t.orderId === id);
+      if (idx !== -1) {
+        target = this.state[listName].splice(idx, 1)[0];
+        break;
+      }
+    }
+    if (target) {
+      this._notify();
+    }
+    return target;
+  }
 }
 
 export const kdsStore = new KdsStore();
