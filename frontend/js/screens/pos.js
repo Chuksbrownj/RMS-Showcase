@@ -230,18 +230,6 @@ function renderPos() {
             <span class="material-symbols-outlined" style="font-size:18px;">pause_circle</span>
             <span id="pos-held-count-label">Held Orders (${heldCount})</span>
           </button>
-
-          <!-- Quick-Access Change Calculator Trigger -->
-          <button id="btn-open-change-calculator" class="btn btn-secondary btn-sm" style="border-radius:99px; height:36px; padding:0 14px; background:var(--color-surface-container); border:1px solid var(--color-surface-container-high); font-weight:600; display:flex; align-items:center; gap:6px; cursor:pointer;" title="Quick Change Calculator">
-            <span class="material-symbols-outlined" style="font-size:18px; color:#FFB703;">calculate</span>
-            <span>Calculator</span>
-          </button>
-
-          <!-- Scanner Ready Indicator Badge -->
-          <div id="pos-scanner-ready-badge" class="text-label-md flex align-center gap-1" style="font-family:var(--font-mono); font-size:12px; background:var(--color-surface-container); padding:6px 12px; border-radius:99px; border:1px solid var(--color-surface-container-high); transition:all 0.3s;">
-            <span id="pos-scanner-dot" style="display:inline-block; width:8px; height:8px; border-radius:50%; background:#4BDCA1; box-shadow:0 0 6px #4BDCA1;"></span>
-            <span id="pos-scanner-label" style="color:var(--color-on-surface);">Scanner Ready</span>
-          </div>
           
           <button id="btn-open-scanner-modal" class="btn btn-secondary btn-sm" style="border-radius:99px; height:36px; padding:0 14px; background:var(--color-surface-container); border:1px solid var(--color-surface-container-high); font-weight:600;">
             <span class="material-symbols-outlined" style="font-size:18px; color:#FFB703;">qr_code_scanner</span>
