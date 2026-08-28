@@ -51,7 +51,7 @@ function renderShell() {
   <div class="staff-scroll" style="width:100%; padding:20px 28px; display:flex; flex-direction:column; gap:20px; overflow-y:auto; min-height:0;">
 
     <!-- Header -->
-    <header style="display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:16px;">
+    <header style="display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:16px; flex-shrink:0;">
       <div>
         <div style="display:flex; align-items:center; gap:10px;">
           <span class="material-symbols-outlined text-primary" style="font-size:32px;">table_restaurant</span>
@@ -59,29 +59,29 @@ function renderShell() {
         </div>
         <p class="text-body-sm text-on-surface-variant mt-1">Manage table statuses, zones, and floor layout.</p>
       </div>
-      <div style="display:flex; align-items:center; gap:12px;">
-        <!-- Status chips — dynamically filtered by zone -->
+      <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
+        <!-- Status chips — High Contrast Light Mode Legibility -->
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
-          <span class="chip" style="background:rgba(75,220,161,0.15); color:var(--color-tertiary-container); font-size:11px;">
-            <span style="width:7px; height:7px; border-radius:50%; background:#4BDCA1;"></span> ${stats.available} Available
+          <span class="chip" style="background:rgba(74,207,142,0.16); color:#043A2B; border:1px solid rgba(74,207,142,0.35); font-size:10px; font-weight:900; text-transform:uppercase; letter-spacing:0.04em; padding:4px 12px; border-radius:10px; display:inline-flex; align-items:center; gap:6px;">
+            <span style="width:6px; height:6px; border-radius:50%; background:#4ACF8E;"></span> ${stats.available} Available
           </span>
-          <span class="chip" style="background:rgba(255,184,0,0.15); color:var(--color-primary-container); font-size:11px;">
-            <span style="width:7px; height:7px; border-radius:50%; background:#FFB703;"></span> ${stats.occupied} Occupied
+          <span class="chip" style="background:rgba(251,172,3,0.16); color:#78350F; border:1px solid rgba(251,172,3,0.35); font-size:10px; font-weight:900; text-transform:uppercase; letter-spacing:0.04em; padding:4px 12px; border-radius:10px; display:inline-flex; align-items:center; gap:6px;">
+            <span style="width:6px; height:6px; border-radius:50%; background:#FBAC03;"></span> ${stats.occupied} Occupied
           </span>
-          <span class="chip" style="background:rgba(183,196,255,0.15); color:#B7C4FF; font-size:11px;">
-            <span style="width:7px; height:7px; border-radius:50%; background:#B7C4FF;"></span> ${stats.reserved} Reserved
+          <span class="chip" style="background:rgba(99,102,241,0.14); color:#312E81; border:1px solid rgba(99,102,241,0.3); font-size:10px; font-weight:900; text-transform:uppercase; letter-spacing:0.04em; padding:4px 12px; border-radius:10px; display:inline-flex; align-items:center; gap:6px;">
+            <span style="width:6px; height:6px; border-radius:50%; background:#6366F1;"></span> ${stats.reserved} Reserved
           </span>
-          <span class="chip" style="background:rgba(255,107,53,0.15); color:#FF6B35; font-size:11px;">
-            <span style="width:7px; height:7px; border-radius:50%; background:#FF6B35;"></span> ${stats.billed} Billed
+          <span class="chip" style="background:rgba(239,68,68,0.14); color:#7F1D1D; border:1px solid rgba(239,68,68,0.35); font-size:10px; font-weight:900; text-transform:uppercase; letter-spacing:0.04em; padding:4px 12px; border-radius:10px; display:inline-flex; align-items:center; gap:6px;">
+            <span style="width:6px; height:6px; border-radius:50%; background:#DC2626;"></span> ${stats.billed} Billed
           </span>
         </div>
         <!-- Mode toggle + Save -->
         ${isEditorMode ? `
-          <button id="btn-save-layout" class="btn btn-primary" style="font-size:12px; gap:6px; background:${unsavedLayout ? '#FFB703' : 'var(--color-surface-container-high)'}; color:${unsavedLayout ? '#412d00' : 'var(--color-on-surface-variant)'}; font-weight:700;">
+          <button id="btn-save-layout" class="btn btn-primary" style="font-size:12px; gap:6px; background:${unsavedLayout ? '#FFB703' : 'var(--color-surface-container-high)'}; color:${unsavedLayout ? '#412d00' : 'var(--color-on-surface-variant)'}; font-weight:800; border-radius:10px; height:36px;">
             <span class="material-symbols-outlined" style="font-size:16px;">save</span> Save Layout
           </button>
         ` : ''}
-        <button id="btn-toggle-mode" class="btn ${isEditorMode ? 'btn-primary' : 'btn-secondary'}" style="font-size:12px; gap:6px;">
+        <button id="btn-toggle-mode" class="btn ${isEditorMode ? 'btn-primary' : 'btn-secondary'}" style="font-size:12px; gap:6px; font-weight:800; border-radius:10px; height:36px;">
           <span class="material-symbols-outlined" style="font-size:16px;">${isEditorMode ? 'visibility' : 'edit'}</span>
           ${isEditorMode ? 'Live View' : 'Edit Layout'}
         </button>
@@ -107,7 +107,7 @@ function renderShell() {
     <div style="display:flex; gap:16px; flex:1; min-height:450px;">
 
       <!-- Floor Plan Canvas -->
-      <div id="floor-canvas-wrapper" style="position:relative; flex:1; min-height:450px; background:#111; border-radius:16px; border:1px solid var(--color-surface-container-high); overflow:hidden; ${isEditorMode ? 'background-image:radial-gradient(circle,rgba(81,69,50,0.15) 1px,transparent 1px); background-size:20px 20px;' : ''}">
+      <div id="floor-canvas-wrapper" style="position:relative; flex:1; min-height:450px; background:var(--color-surface-container-lowest); border-radius:16px; border:1px solid var(--color-surface-container-high); overflow:hidden; background-image:radial-gradient(circle, var(--color-outline-variant) 1.2px, transparent 1.2px); background-size:24px 24px; box-shadow:var(--shadow-card);">
         <div id="floor-canvas" style="position:relative; width:100%; height:100%; min-height:450px;">
           ${renderTablesOnCanvas()}
         </div>
@@ -269,33 +269,38 @@ function renderInspectorPanel(table, zones) {
         </div>
       </div>
 
-      <div style="display:flex; gap:6px;">
-        <div style="flex:1;">
-          <label class="text-label-md text-on-surface-variant block mb-1">Rotation</label>
-          <button class="btn btn-secondary btn-sm btn-full inspector-action" data-action="rotate" data-table-id="${table.id}" style="font-size:11px;">
-            <span class="material-symbols-outlined" style="font-size:14px;">rotate_right</span> ${table.rotation}° → ${(table.rotation + 90) % 360}°
-          </button>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+        <div>
+          <label class="text-label-md text-on-surface-variant block mb-1">Width (px)</label>
+          <input type="number" id="inspect-tbl-width" class="input" value="${table.width}" min="40" max="300" step="10" style="font-size:13px;">
         </div>
-        <div style="flex:1;">
-          <label class="text-label-md text-on-surface-variant block mb-1">Resize</label>
-          <button class="btn btn-secondary btn-sm btn-full inspector-action" data-action="resize-up" data-table-id="${table.id}" style="font-size:11px;">
-            <span class="material-symbols-outlined" style="font-size:14px;">aspect_ratio</span> Larger
-          </button>
+        <div>
+          <label class="text-label-md text-on-surface-variant block mb-1">Height (px)</label>
+          <input type="number" id="inspect-tbl-height" class="input" value="${table.height}" min="40" max="300" step="10" style="font-size:13px;">
         </div>
       </div>
 
-      <button id="btn-inspect-save" class="btn btn-primary btn-sm btn-full" style="background:#FFB703; color:#412d00; font-weight:700;">
-        <span class="material-symbols-outlined" style="font-size:14px;">check</span> Apply Changes
-      </button>
+      <div>
+        <label class="text-label-md text-on-surface-variant block mb-1">Rotation: <span id="inspect-rot-val">${table.rotation || 0}°</span></label>
+        <div style="display:flex; gap:6px; align-items:center;">
+          <input type="range" id="inspect-tbl-rotation" min="0" max="360" step="15" value="${table.rotation || 0}" style="flex:1;">
+          <button id="btn-rotate-45" class="btn btn-ghost btn-sm" style="font-size:11px;" title="Rotate 45°">+45°</button>
+        </div>
+      </div>
 
-      <button class="btn btn-danger btn-sm btn-full inspector-action" data-action="delete-table" data-table-id="${table.id}" style="margin-top:8px;">
-        <span class="material-symbols-outlined" style="font-size:14px;">delete</span> Delete Table
-      </button>
+      <div style="display:flex; gap:8px; margin-top:8px;">
+        <button id="btn-duplicate-table" class="btn btn-secondary btn-sm" style="flex:1; font-size:11px;">
+          <span class="material-symbols-outlined" style="font-size:14px;">content_copy</span> Duplicate
+        </button>
+        <button id="btn-delete-table" class="btn btn-danger btn-sm" style="flex:1; font-size:11px;">
+          <span class="material-symbols-outlined" style="font-size:14px;">delete</span> Delete
+        </button>
+      </div>
     </div>`;
 }
 
 /* ════════════════════════════════════════════════════════════════════════════
-   CANVAS RENDERING
+   CANVAS TABLE RENDERER
    ════════════════════════════════════════════════════════════════════════════ */
 
 function renderTablesOnCanvas() {
@@ -316,10 +321,38 @@ function renderTablesOnCanvas() {
     const zone = zones.find(z => z.id === t.zoneId);
     const zoneColor = zone ? zone.color : '#9e8f78';
     const statusColors = {
-      AVAILABLE: { border: '#4BDCA1', bg: 'rgba(75,220,161,0.08)', glow: '0 0 12px rgba(75,220,161,0.2)' },
-      OCCUPIED: { border: '#FFB703', bg: 'rgba(255,184,0,0.08)', glow: '0 0 12px rgba(255,184,0,0.2)' },
-      RESERVED: { border: '#B7C4FF', bg: 'rgba(183,196,255,0.08)', glow: '0 0 12px rgba(183,196,255,0.2)' },
-      BILLED: { border: '#FF6B35', bg: 'rgba(255,107,53,0.08)', glow: '0 0 12px rgba(255,107,53,0.15)' },
+      AVAILABLE: { 
+        border: '#10B981', 
+        bg: 'rgba(16,185,129,0.12)', 
+        text: '#064E3B', 
+        subtext: '#047857', 
+        dot: '#10B981',
+        glow: '0 2px 8px rgba(16,185,129,0.15)' 
+      },
+      OCCUPIED: { 
+        border: '#F59E0B', 
+        bg: 'rgba(245,158,11,0.15)', 
+        text: '#78350F', 
+        subtext: '#92400E', 
+        dot: '#F59E0B',
+        glow: '0 2px 8px rgba(245,158,11,0.18)' 
+      },
+      RESERVED: { 
+        border: '#6366F1', 
+        bg: 'rgba(99,102,241,0.12)', 
+        text: '#312E81', 
+        subtext: '#4338CA', 
+        dot: '#6366F1',
+        glow: '0 2px 8px rgba(99,102,241,0.15)' 
+      },
+      BILLED: { 
+        border: '#EF4444', 
+        bg: 'rgba(239,68,68,0.14)', 
+        text: '#7F1D1D', 
+        subtext: '#B91C1C', 
+        dot: '#EF4444',
+        glow: '0 2px 8px rgba(239,68,68,0.18)' 
+      },
     };
     const sc = statusColors[t.status] || statusColors.AVAILABLE;
     const isSelected = selectedTableId === t.id;
@@ -341,44 +374,49 @@ function renderTablesOnCanvas() {
            data-table-id="${t.id}"
            style="position:absolute; left:${t.x}px; top:${t.y}px; width:${t.width}px; height:${t.height}px;
                   ${shapeStyles}
-                  background:${sc.bg}; border:2px solid ${sc.border};
+                  background:${sc.bg}; border:2.5px solid ${sc.border};
                   box-shadow:${sc.glow}; cursor:${isEditorMode ? 'grab' : 'pointer'};
-                  transition: box-shadow 0.2s, border-color 0.2s;
+                  transition: box-shadow 0.2s, border-color 0.2s, transform 0.15s;
                   display:flex; flex-direction:column; align-items:center; justify-content:center;
                   transform:rotate(${t.rotation}deg); user-select:none;
                   ${t.status === 'BILLED' ? 'animation:pulse-border 2s infinite;' : ''}
-                  ${isSelected ? 'z-index:10;' : ''}"
+                  ${isSelected ? 'z-index:10; outline:2px solid #FFB703; outline-offset:2px;' : ''}"
            ${isEditorMode ? 'draggable="true"' : ''}>
 
-        <!-- Table Number -->
-        <span style="font-size:${t.shape === 'SQUARE' && t.width < 60 ? '12' : '14'}px; font-weight:700; color:${sc.border}; transform:rotate(-${t.rotation}deg);">${t.tableNumber}</span>
+        <!-- Content Container with Neat Stacking -->
+        <div style="display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; transform:rotate(-${t.rotation}deg); z-index:2; pointer-events:none; padding:4px; max-width:90%;">
+          <!-- Table Number -->
+          <span style="font-size:${t.shape === 'SQUARE' && t.width < 65 ? '13' : '15'}px; font-weight:900; color:${sc.text}; line-height:1.1;">
+            T${t.tableNumber}
+          </span>
 
-        <!-- Status label -->
-        <span style="font-size:9px; font-weight:600; color:${sc.border}; opacity:0.8; transform:rotate(-${t.rotation}deg); margin-top:1px;">
-          ${t.status === 'OCCUPIED' ? (t.guestCount ? t.guestCount + ' guests' : 'Occupied') :
-            t.status === 'RESERVED' ? (t.guestName || 'Reserved') :
-            t.status === 'BILLED' ? 'Billed' : 'Open'}
-        </span>
+          <!-- Status / Guests Subtitle -->
+          <span style="font-size:10px; font-weight:800; color:${sc.subtext}; margin-top:2px; line-height:1.1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:100%;">
+            ${t.status === 'OCCUPIED' ? (t.guestCount ? t.guestCount + ' guests' : 'Occupied') :
+              t.status === 'RESERVED' ? (t.guestName ? t.guestName : 'Reserved') :
+              t.status === 'BILLED' ? 'Billed' : `${t.seats} seats`}
+          </span>
 
-        <!-- Occupied: Order Total + Elapsed Timer -->
-        ${t.status === 'OCCUPIED' ? `
-          <div style="display:flex; align-items:center; gap:4px; margin-top:2px; transform:rotate(-${t.rotation}deg);">
-            ${orderTotalStr ? `<span style="font-family:var(--font-mono); font-size:10px; font-weight:700; color:#FFB703;">${orderTotalStr}</span>` : ''}
-            ${elapsedStr ? `<span style="font-size:9px; color:var(--color-on-surface-variant); opacity:0.7;">⏱ ${elapsedStr}</span>` : ''}
-          </div>
-        ` : ''}
+          <!-- Occupied: Order Total + Elapsed Timer -->
+          ${t.status === 'OCCUPIED' && (orderTotalStr || elapsedStr) ? `
+            <div style="display:flex; align-items:center; gap:3px; margin-top:3px; flex-wrap:wrap; justify-content:center;">
+              ${orderTotalStr ? `<span style="font-family:var(--font-mono); font-size:10px; font-weight:900; color:${sc.text}; background:rgba(255,255,255,0.7); padding:1px 5px; border-radius:4px;">${orderTotalStr}</span>` : ''}
+              ${elapsedStr ? `<span style="font-size:9px; font-weight:700; color:${sc.subtext}; opacity:0.9;">⏱ ${elapsedStr}</span>` : ''}
+            </div>
+          ` : ''}
+        </div>
 
         <!-- Seat dots (for round/square tables) -->
         ${t.shape !== 'RECTANGLE' && t.seats <= 8 ? renderSeatDots(t, sc.border) : ''}
 
-        <!-- Attendant pill badge -->
+        <!-- Attendant server badge cleanly pinned to top -->
         ${t.status === 'OCCUPIED' && t.waiter ? `
-          <span style="position:absolute; top:-10px; right:-4px; background:#FFB703; color:#1a1200; font-size:10px; font-weight:700; padding:2px 8px; border-radius:99px; transform:rotate(-${t.rotation}deg); box-shadow:0 2px 8px rgba(0,0,0,0.4); white-space:nowrap; z-index:5;">
+          <span style="position:absolute; top:-11px; left:50%; transform:translateX(-50%) rotate(-${t.rotation}deg); background:#FBAC03; color:#141210; font-size:10px; font-weight:900; padding:2px 8px; border-radius:99px; box-shadow:0 2px 6px rgba(0,0,0,0.15); border:1px solid rgba(251,172,3,0.5); white-space:nowrap; z-index:5;">
             ${t.waiter.split(' ')[0]}
           </span>
         ` : ''}
         ${t.status === 'RESERVED' && t.guestName ? `
-          <span style="position:absolute; top:-10px; right:-4px; background:#B7C4FF; color:#1a1a3a; font-size:10px; font-weight:700; padding:2px 8px; border-radius:99px; transform:rotate(-${t.rotation}deg); box-shadow:0 2px 8px rgba(0,0,0,0.4); white-space:nowrap; z-index:5;">
+          <span style="position:absolute; top:-11px; left:50%; transform:translateX(-50%) rotate(-${t.rotation}deg); background:#818CF8; color:#1E1B4B; font-size:10px; font-weight:900; padding:2px 8px; border-radius:99px; box-shadow:0 2px 6px rgba(0,0,0,0.15); border:1px solid rgba(129,140,248,0.5); white-space:nowrap; z-index:5;">
             ${t.guestName.split(' ')[0]}
           </span>
         ` : ''}
@@ -421,9 +459,9 @@ function renderTableDrawer(tableId) {
 
   const zone = tableStore.getZoneById(t.zoneId);
   const statusColors = {
-    AVAILABLE: '#4BDCA1', OCCUPIED: '#FFB703', RESERVED: '#B7C4FF', BILLED: '#FF6B35',
+    AVAILABLE: '#10B981', OCCUPIED: '#F59E0B', RESERVED: '#6366F1', BILLED: '#EF4444',
   };
-  const sc = statusColors[t.status] || '#4BDCA1';
+  const sc = statusColors[t.status] || '#10B981';
 
   // Elapsed time
   let elapsedStr = '';
@@ -435,8 +473,8 @@ function renderTableDrawer(tableId) {
   return `
     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:20px;">
       <div>
-        <h3 class="text-headline-sm" style="color:var(--color-on-surface);">Table ${t.tableNumber}</h3>
-        <p class="text-label-md text-on-surface-variant">${zone ? zone.name : 'Unknown Zone'} · ${t.seats} seats · ${t.shape}</p>
+        <h3 class="text-headline-sm" style="color:var(--color-on-surface); font-weight:900;">Table ${t.tableNumber}</h3>
+        <p class="text-label-md text-on-surface-variant" style="font-weight:600;">${zone ? zone.name : 'Unknown Zone'} · ${t.seats} seats · ${t.shape}</p>
       </div>
       <button id="drawer-close" class="btn-icon" style="background:var(--color-surface-container-high);">
         <span class="material-symbols-outlined">close</span>
@@ -444,26 +482,26 @@ function renderTableDrawer(tableId) {
     </div>
 
     <!-- Current Status -->
-    <div style="padding:14px 16px; background:${sc}15; border:1px solid ${sc}33; border-radius:12px; margin-bottom:16px;">
+    <div style="padding:16px; background:${sc}18; border:1.5px solid ${sc}44; border-radius:14px; margin-bottom:16px;">
       <div style="display:flex; align-items:center; justify-content:space-between;">
         <div style="display:flex; align-items:center; gap:8px;">
           <span style="width:10px; height:10px; border-radius:50%; background:${sc};"></span>
-          <span style="font-weight:600; font-size:14px; color:${sc};">${t.status}</span>
+          <span style="font-weight:800; font-size:15px; color:var(--color-on-surface);">${t.status}</span>
         </div>
-        ${t.guestCount ? `<span class="text-label-md text-on-surface-variant">${t.guestCount} guests</span>` : ''}
+        ${t.guestCount ? `<span class="chip" style="font-weight:700; font-size:11px; background:var(--color-surface); color:var(--color-on-surface);">${t.guestCount} guests</span>` : ''}
       </div>
-      ${t.guestName ? `<div class="text-label-md text-on-surface-variant" style="margin-top:4px;">Guest: ${t.guestName}</div>` : ''}
-      ${t.reservedTime ? `<div class="text-label-md text-on-surface-variant" style="margin-top:2px;">Time: ${t.reservedTime}</div>` : ''}
-      ${t.waiter ? `<div class="text-label-md text-on-surface-variant" style="margin-top:2px;">Waiter: ${t.waiter}</div>` : ''}
+      ${t.guestName ? `<div class="text-body-sm mt-2" style="font-weight:700; color:var(--color-on-surface);">Guest: <span>${t.guestName}</span></div>` : ''}
+      ${t.reservedTime ? `<div class="text-label-md text-on-surface-variant mt-1">Time: ${t.reservedTime}</div>` : ''}
+      ${t.waiter ? `<div class="text-label-md text-on-surface-variant mt-1">Assigned Waiter: <strong style="color:var(--color-on-surface);">${t.waiter}</strong></div>` : ''}
       ${t.status === 'OCCUPIED' && t.orderTotal > 0 ? `
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-top:8px; padding-top:8px; border-top:1px solid var(--color-surface-container-high);">
-          <span class="text-label-md text-on-surface-variant">Order Total</span>
-          <span style="font-family:var(--font-mono); font-size:16px; font-weight:700; color:#FFB703;">${formatCurrency(t.orderTotal)}</span>
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-top:12px; padding-top:10px; border-top:1px dashed var(--color-surface-container-high);">
+          <span class="text-label-md text-on-surface-variant" style="font-weight:700;">Order Total</span>
+          <span style="font-family:var(--font-mono); font-size:18px; font-weight:900; color:var(--color-on-surface);">${formatCurrency(t.orderTotal)}</span>
         </div>
         ${elapsedStr ? `
           <div style="display:flex; justify-content:space-between; align-items:center; margin-top:4px;">
             <span class="text-label-md text-on-surface-variant">Elapsed</span>
-            <span style="font-family:var(--font-mono); font-size:13px; font-weight:600; color:var(--color-on-surface);">⏱ ${elapsedStr}</span>
+            <span style="font-family:var(--font-mono); font-size:13px; font-weight:700; color:var(--color-on-surface);">⏱ ${elapsedStr}</span>
           </div>
         ` : ''}
       ` : ''}
@@ -610,22 +648,107 @@ function bindShellEvents(el) {
     renderCurrentView(el);
   });
 
-  // Inspector save
-  el.querySelector('#btn-inspect-save')?.addEventListener('click', () => {
+  // Inspector live inputs
+  el.querySelector('#inspect-tbl-number')?.addEventListener('change', (e) => {
     if (!selectedTableId) return;
-    const num = el.querySelector('#inspect-tbl-number')?.value;
-    const seats = parseInt(el.querySelector('#inspect-tbl-seats')?.value);
-    const zoneId = el.querySelector('#inspect-tbl-zone')?.value;
+    const val = parseInt(e.target.value);
+    if (val > 0) {
+      tableStore.updateTable(selectedTableId, { tableNumber: val });
+      unsavedLayout = true;
+      renderCurrentView(el);
+    }
+  });
 
-    const updates = {};
-    if (num) updates.tableNumber = parseInt(num);
-    if (seats) updates.seats = seats;
-    if (zoneId) updates.zoneId = zoneId;
+  el.querySelector('#inspect-tbl-seats')?.addEventListener('change', (e) => {
+    if (!selectedTableId) return;
+    const val = parseInt(e.target.value);
+    if (val > 0) {
+      tableStore.updateTable(selectedTableId, { seats: val });
+      unsavedLayout = true;
+      renderCurrentView(el);
+    }
+  });
 
-    tableStore.updateTable(selectedTableId, updates);
+  el.querySelector('#inspect-tbl-zone')?.addEventListener('change', (e) => {
+    if (!selectedTableId) return;
+    tableStore.updateTable(selectedTableId, { zoneId: e.target.value });
     unsavedLayout = true;
-    showToast('Table updated', 'success');
     renderCurrentView(el);
+  });
+
+  el.querySelector('#inspect-tbl-width')?.addEventListener('change', (e) => {
+    if (!selectedTableId) return;
+    const val = parseInt(e.target.value);
+    if (val >= 40) {
+      tableStore.updateTable(selectedTableId, { width: val });
+      unsavedLayout = true;
+      renderCurrentView(el);
+    }
+  });
+
+  el.querySelector('#inspect-tbl-height')?.addEventListener('change', (e) => {
+    if (!selectedTableId) return;
+    const val = parseInt(e.target.value);
+    if (val >= 40) {
+      tableStore.updateTable(selectedTableId, { height: val });
+      unsavedLayout = true;
+      renderCurrentView(el);
+    }
+  });
+
+  el.querySelector('#inspect-tbl-rotation')?.addEventListener('input', (e) => {
+    if (!selectedTableId) return;
+    const deg = parseInt(e.target.value) || 0;
+    const rotLabel = el.querySelector('#inspect-rot-val');
+    if (rotLabel) rotLabel.textContent = `${deg}°`;
+    tableStore.updateTable(selectedTableId, { rotation: deg });
+    unsavedLayout = true;
+    const node = el.querySelector(`.table-node[data-table-id="${selectedTableId}"]`);
+    if (node) node.style.transform = `rotate(${deg}deg)`;
+  });
+
+  el.querySelector('#btn-rotate-45')?.addEventListener('click', () => {
+    if (!selectedTableId) return;
+    const table = tableStore.getTableById(selectedTableId);
+    if (table) {
+      const newRot = ((table.rotation || 0) + 45) % 360;
+      tableStore.updateTable(selectedTableId, { rotation: newRot });
+      unsavedLayout = true;
+      renderCurrentView(el);
+    }
+  });
+
+  el.querySelector('#btn-duplicate-table')?.addEventListener('click', () => {
+    if (!selectedTableId) return;
+    const table = tableStore.getTableById(selectedTableId);
+    if (table) {
+      const newTable = tableStore.addTable({
+        zoneId: table.zoneId,
+        shape: table.shape,
+        seats: table.seats,
+        width: table.width,
+        height: table.height,
+        rotation: table.rotation,
+        x: table.x + 30,
+        y: table.y + 30,
+      });
+      selectedTableId = newTable.id;
+      unsavedLayout = true;
+      showToast(`Table ${newTable.tableNumber} created as duplicate`, 'success');
+      renderCurrentView(el);
+    }
+  });
+
+  el.querySelector('#btn-delete-table')?.addEventListener('click', () => {
+    if (!selectedTableId) return;
+    const table = tableStore.getTableById(selectedTableId);
+    if (table && confirm(`Delete Table ${table.tableNumber}?`)) {
+      tableStore.deleteTable(selectedTableId);
+      selectedTableId = null;
+      unsavedLayout = true;
+      showToast(`Table ${table.tableNumber} deleted`, 'info');
+      renderCurrentView(el);
+    }
   });
 
   // Inspector shape buttons
