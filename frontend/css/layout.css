@@ -439,9 +439,26 @@ body.pos-resizing * {
   min-width: 480px;
   display: flex;
   flex-direction: column;
-  border-left: 1px solid rgba(81,69,50,0.3);
+  border-left: 1px solid var(--color-outline-variant, rgba(81,69,50,0.15));
   background: var(--color-surface-container);
   position: relative;
+}
+
+.cfd-hero-edge-blend {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  width: 160px;
+  background: linear-gradient(to right, transparent 0%, rgba(20, 18, 16, 0.45) 50%, var(--color-surface-container) 100%);
+  pointer-events: none;
+  z-index: 1;
+}
+
+@media (min-width: 1200px) {
+  .cfd-hero-edge-blend {
+    width: 200px;
+  }
 }
 
 /* ---- CFD Animations & Celebration Effects ---- */
