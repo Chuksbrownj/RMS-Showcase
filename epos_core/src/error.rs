@@ -23,6 +23,12 @@ pub enum CoreError {
     #[error("HMAC error")]
     Hmac,
 
+    #[error("security error: {0}")]
+    Security(String),
+
+    #[error("general error: {0}")]
+    General(String),
+
     #[error("sync error: {0}")]
     Sync(String),
 

@@ -6,12 +6,16 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"log"
+	"os"
 	"strings"
 
 	"github.com/officialmsc/rms/internal/models"
 )
 
 func NewBridge() Bridge {
+	if os.Getenv("APP_ENV") == "production" {
+		panic("security: rust_bridge build tag is required in production")
+	}
 	log.Println("[SECURITY] WARNING: Running with stub security bridge. Do NOT use in production.")
 	return &stubBridge{}
 }
@@ -74,4 +78,3 @@ func (s *stubBridge) SanitizeInput(input string) (string, error) {
 func (s *stubBridge) SignTransaction(payload []byte) (string, error) {
 	return "stub-sig-not-for-production", nil
 }
-

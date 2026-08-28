@@ -25,7 +25,7 @@ func (s *stubDB) UpdateOrderStatus(orderID, status string) error {
 	return nil
 }
 
-func (s *stubDB) StartSyncWorker(supabaseURL, apiKey string) error {
+func (s *stubDB) StartSyncWorker(syncURL, syncToken string) error {
 	log.Println("[DB] stub: sync worker not started (no Rust bridge)")
 	return nil
 }

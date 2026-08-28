@@ -24,6 +24,15 @@ Thumbs.db
 # Rust build artifacts
 epos_core/target/
 
+# Local runtime artifacts and credentials
+rms-server
+rms_local.db
+rms_local.db-*
+cgo/lib/*.so
+cgo/lib/*.dylib
+cgo/lib/*.dll
+login details
+
 # Local scratch
 scratch/
 

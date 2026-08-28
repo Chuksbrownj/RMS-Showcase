@@ -1,21 +1,27 @@
 use crate::db::Db;
 use crate::error::CoreError;
+use log::{error, info, warn};
 use rusqlite::params;
 use std::time::Duration;
-use log::{info, warn, error};
 
-/// Check if we can reach the Supabase endpoint.
-async fn is_online(supabase_url: &str) -> bool {
+/// Check if we can reach the sync endpoint.
+async fn is_online(sync_url: &str) -> bool {
     let client = reqwest::Client::new();
-    match client.get(supabase_url).timeout(Duration::from_secs(5)).send().await {
+    let health_url = format!("{}/health", sync_url.trim_end_matches('/'));
+    match client
+        .get(&health_url)
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+    {
         Ok(resp) => resp.status().is_success(),
         Err(_) => false,
     }
 }
 
-/// Fetch all unsynced rows from sync_queue, attempt to POST to Supabase REST API,
+/// Fetch all unsynced rows from sync_queue, attempt to POST to Cloudflare Worker API,
 /// and mark as synced on success.
-async fn sync_pending(db: &Db, supabase_url: &str, api_key: &str) -> Result<(), CoreError> {
+async fn sync_pending(db: &Db, sync_url: &str, sync_token: &str) -> Result<(), CoreError> {
     // Clone the data to avoid holding mutex during network call
     let pending = {
         let conn = db.lock().unwrap();
@@ -44,8 +50,8 @@ async fn sync_pending(db: &Db, supabase_url: &str, api_key: &str) -> Result<(), 
 
     let client = reqwest::Client::new();
     for (id, table_name, operation, payload, retry_count) in pending {
-        // Build endpoint: /rest/v1/<table_name>
-        let url = format!("{}/rest/v1/{}", supabase_url.trim_end_matches('/'), table_name);
+        // Build endpoint: /sync/<table_name>
+        let url = format!("{}/sync/{}", sync_url.trim_end_matches('/'), table_name);
         let method = match operation.as_str() {
             "INSERT" => reqwest::Method::POST,
             "UPDATE" => reqwest::Method::PATCH,
@@ -62,11 +68,10 @@ async fn sync_pending(db: &Db, supabase_url: &str, api_key: &str) -> Result<(), 
         };
 
         // For PATCH we need a query string to identify the row; we'll assume "id" column
-        let req = client.request(method, &url)
-            .header("apikey", api_key)
-            .header("Authorization", format!("Bearer {}", api_key))
+        let req = client
+            .request(method, &url)
+            .header("Authorization", format!("Bearer {}", sync_token))
             .header("Content-Type", "application/json")
-            .header("Prefer", "return=minimal")
             .json(&json_body)
             .send()
             .await;
@@ -89,7 +94,12 @@ async fn sync_pending(db: &Db, supabase_url: &str, api_key: &str) -> Result<(), 
                     "UPDATE sync_queue SET retry_count = retry_count + 1 WHERE id = ?1",
                     params![id],
                 )?;
-                warn!("Sync failed for {} (status {}), retry_count {}", id, status, retry_count + 1);
+                warn!(
+                    "Sync failed for {} (status {}), retry_count {}",
+                    id,
+                    status,
+                    retry_count + 1
+                );
             }
             Err(e) => {
                 let conn = db.lock().unwrap();
@@ -105,11 +115,11 @@ async fn sync_pending(db: &Db, supabase_url: &str, api_key: &str) -> Result<(), 
 }
 
 /// Background sync worker. Runs indefinitely.
-pub async fn run_sync_worker(db: Db, supabase_url: String, api_key: String) {
+pub async fn run_sync_worker(db: Db, sync_url: String, sync_token: String) {
     let mut backoff = 1u64; // seconds
     loop {
-        if is_online(&supabase_url).await {
-            if let Err(e) = sync_pending(&db, &supabase_url, &api_key).await {
+        if is_online(&sync_url).await {
+            if let Err(e) = sync_pending(&db, &sync_url, &sync_token).await {
                 error!("Sync error: {}", e);
             }
             backoff = 1;
@@ -122,8 +132,12 @@ pub async fn run_sync_worker(db: Db, supabase_url: String, api_key: String) {
 }
 
 /// Spawn the sync worker as a background task. Call this from an async context or via FFI.
-pub fn spawn_sync_worker(db: Db, supabase_url: String, api_key: String) {
-    tokio::spawn(async move {
-        run_sync_worker(db, supabase_url, api_key).await;
+pub fn spawn_sync_worker(db: Db, sync_url: String, sync_token: String) {
+    std::thread::spawn(move || {
+        if let Ok(rt) = tokio::runtime::Runtime::new() {
+            rt.block_on(async {
+                run_sync_worker(db, sync_url, sync_token).await;
+            });
+        }
     });
 }

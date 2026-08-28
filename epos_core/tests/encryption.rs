@@ -1,6 +1,6 @@
 use epos_core::db::open_encrypted_db;
-use tempfile::NamedTempFile;
 use rusqlite::Connection;
+use tempfile::NamedTempFile;
 
 #[test]
 fn test_encryption_at_rest() {
@@ -9,8 +9,10 @@ fn test_encryption_at_rest() {
 
     // Create encrypted database
     let conn = open_encrypted_db(std::path::Path::new(path), "testkey123").unwrap();
-    conn.execute("CREATE TABLE test (id INTEGER PRIMARY KEY, data TEXT)", []).unwrap();
-    conn.execute("INSERT INTO test (data) VALUES ('secret')", []).unwrap();
+    conn.execute("CREATE TABLE test (id INTEGER PRIMARY KEY, data TEXT)", [])
+        .unwrap();
+    conn.execute("INSERT INTO test (data) VALUES ('secret')", [])
+        .unwrap();
     drop(conn);
 
     // Try to open without key, should fail
@@ -18,5 +20,7 @@ fn test_encryption_at_rest() {
     assert!(result.is_ok()); // It can open, but reading will fail if SQLCipher is used
     let conn2 = result.unwrap();
     let err = conn2.execute("SELECT * FROM test", []).unwrap_err();
-    assert!(err.to_string().contains("file is not a database") || err.to_string().contains("malformed"));
+    assert!(
+        err.to_string().contains("file is not a database") || err.to_string().contains("malformed")
+    );
 }

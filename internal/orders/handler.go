@@ -63,6 +63,7 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 
 	if err := h.db.PersistOrder(order); err != nil {
 		log.Printf("[ORDER] db persist failed for %s: %v", order.OrderID, err)
+		return fiber.NewError(fiber.StatusInternalServerError, "order could not be persisted")
 	}
 
 	for _, st := range order.SubTickets {

@@ -64,3 +64,44 @@ pub struct SyncQueueEntry {
     pub retry_count: i32,
     pub created_at: i64,
 }
+
+/// JSON payload received from the Go order service through the FFI boundary.
+#[derive(Debug, Deserialize)]
+pub struct MasterOrderPayload {
+    pub order: MasterOrderRecord,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct MasterOrderRecord {
+    pub order_id: String,
+    pub source: String,
+    pub table_id: Option<String>,
+    pub items: Vec<MasterOrderItemRecord>,
+    #[serde(default)]
+    pub sub_tickets: Vec<SubTicketRecord>,
+    pub subtotal: f64,
+    pub tax: f64,
+    pub total: f64,
+    pub status: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct MasterOrderItemRecord {
+    pub item_id: String,
+    pub entity_id: String,
+    pub name: String,
+    pub unit_price: f64,
+    pub quantity: i64,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SubTicketRecord {
+    pub sub_ticket_id: String,
+    pub parent_order_id: String,
+    pub entity_id: String,
+    pub items: Vec<MasterOrderItemRecord>,
+    pub status: String,
+    pub created_at: String,
+}

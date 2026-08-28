@@ -22,6 +22,12 @@ typedef struct {
     char* error_message;
 } SessionResult;
 
+typedef struct {
+    bool success;
+    char* token;
+    char* error_message;
+} AuthResult;
+
 // Role and Action enums (int values)
 typedef enum {
     Role_Administrator = 0,
@@ -50,12 +56,14 @@ typedef enum {
 void init_core(void);
 char* sanitize_input_ffi(const char* raw);
 SessionResult verify_session_token_ffi(const char* token);
+AuthResult authenticate_by_pin_ffi(DbHandle* db, const char* username, const char* pin);
 char* sign_transaction_ffi(const char* payload);
 bool check_permission_ffi(int32_t role, int32_t action);
 DbHandle* open_database_ffi(const char* path, const char* passphrase);
+void close_database_ffi(DbHandle* db);
 FFIResult create_order_ffi(DbHandle* db, const char* json_input);
 FFIResult update_order_status_ffi(DbHandle* db, const char* order_id, const char* new_status);
-FFIResult start_sync_worker_ffi(DbHandle* db, const char* supabase_url, const char* api_key);
+FFIResult start_sync_worker_ffi(DbHandle* db, const char* sync_url, const char* sync_token);
 void free_string(char* ptr);
 
 #endif

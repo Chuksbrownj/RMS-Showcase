@@ -1,11 +1,11 @@
-pub mod error;
+pub mod crud;
 pub mod db;
+pub mod error;
+pub mod ffi;
+pub mod models;
 pub mod rbac;
 pub mod security;
-pub mod ffi;
 pub mod sync;
-pub mod crud;
-pub mod models;
 
 use std::sync::Once;
 

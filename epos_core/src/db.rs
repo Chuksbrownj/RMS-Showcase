@@ -1,24 +1,25 @@
+use crate::error::CoreError;
 use rusqlite::{Connection, OpenFlags};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use crate::error::CoreError;
 
 pub type Db = Arc<Mutex<Connection>>;
 
 pub fn open_encrypted_db(path: &Path, passphrase: &str) -> Result<Connection, CoreError> {
     let conn = Connection::open_with_flags(
         path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE 
-        | OpenFlags::SQLITE_OPEN_CREATE
-        | OpenFlags::SQLITE_OPEN_URI,
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_CREATE
+            | OpenFlags::SQLITE_OPEN_URI,
     )?;
-
-    conn.execute_batch(&format!("PRAGMA key = '{}'; ", passphrase))?;
-
+    let quote = char::from(39);
+    let escaped_passphrase = passphrase.replace(quote, &format!("{0}{0}", quote));
+    conn.execute_batch(&format!(
+        "PRAGMA key = {0}{1}{0}; ",
+        quote, escaped_passphrase
+    ))?;
     conn.execute_batch("SELECT count(*) FROM sqlite_master;")?;
-
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;
-
     Ok(conn)
 }
 
@@ -30,5 +31,7 @@ pub fn init_db(path: &Path, passphrase: &str) -> Result<Db, CoreError> {
 
 fn run_migrations(conn: &Connection) -> Result<(), CoreError> {
     conn.execute_batch(include_str!("../migrations/0001_initial.sql"))?;
+    conn.execute_batch(include_str!("../migrations/0002_master_orders.sql"))?;
+    conn.execute_batch(include_str!("../migrations/0003_subtickets.sql"))?;
     Ok(())
 }

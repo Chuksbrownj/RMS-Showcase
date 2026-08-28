@@ -1,13 +1,13 @@
 PRAGMA foreign_keys = ON;
 
-CREATE TABLE entities (
+CREATE TABLE IF NOT EXISTS entities (
     id          TEXT PRIMARY KEY,          -- UUID v4
     name        TEXT NOT NULL,
     type        TEXT NOT NULL CHECK (type IN ('bar','grill','restaurant')),
     created_at  INTEGER NOT NULL DEFAULT (unixepoch())
 );
 
-CREATE TABLE users (
+CREATE TABLE IF NOT EXISTS users (
     id              TEXT PRIMARY KEY,
     entity_id       TEXT REFERENCES entities(id) ON DELETE CASCADE,
     username        TEXT NOT NULL UNIQUE,
@@ -18,7 +18,7 @@ CREATE TABLE users (
     created_at      INTEGER NOT NULL DEFAULT (unixepoch())
 );
 
-CREATE TABLE items (
+CREATE TABLE IF NOT EXISTS items (
     id              TEXT PRIMARY KEY,
     entity_id       TEXT NOT NULL REFERENCES entities(id),
     name            TEXT NOT NULL,
@@ -28,7 +28,7 @@ CREATE TABLE items (
     created_at      INTEGER NOT NULL DEFAULT (unixepoch())
 );
 
-CREATE TABLE orders (
+CREATE TABLE IF NOT EXISTS orders (
     id              TEXT PRIMARY KEY,
     entity_id       TEXT NOT NULL REFERENCES entities(id),
     table_number    INTEGER,
@@ -39,7 +39,7 @@ CREATE TABLE orders (
     updated_at      INTEGER NOT NULL DEFAULT (unixepoch())
 );
 
-CREATE TABLE order_items (
+CREATE TABLE IF NOT EXISTS order_items (
     id              TEXT PRIMARY KEY,
     order_id        TEXT NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
     item_id         TEXT NOT NULL REFERENCES items(id),
@@ -49,7 +49,7 @@ CREATE TABLE order_items (
     created_at      INTEGER NOT NULL DEFAULT (unixepoch())
 );
 
-CREATE TABLE sync_queue (
+CREATE TABLE IF NOT EXISTS sync_queue (
     id              TEXT PRIMARY KEY,
     table_name      TEXT NOT NULL,          -- e.g., 'orders', 'order_items'
     operation       TEXT NOT NULL CHECK (operation IN ('INSERT','UPDATE')),
@@ -60,7 +60,17 @@ CREATE TABLE sync_queue (
 );
 
 -- Indexes
-CREATE INDEX idx_orders_entity_id ON orders(entity_id);
-CREATE INDEX idx_sync_queue_synced ON sync_queue(synced);
-CREATE INDEX idx_sync_queue_created_at ON sync_queue(created_at);
-CREATE INDEX idx_order_items_order_id ON order_items(order_id);
+CREATE INDEX IF NOT EXISTS idx_orders_entity_id ON orders(entity_id);
+CREATE INDEX IF NOT EXISTS idx_sync_queue_synced ON sync_queue(synced);
+CREATE INDEX IF NOT EXISTS idx_sync_queue_created_at ON sync_queue(created_at);
+CREATE INDEX IF NOT EXISTS idx_order_items_order_id ON order_items(order_id);
+
+-- Seed Data (Entities)
+INSERT OR IGNORE INTO entities (id, name, type) VALUES ('e-001', 'Main Bar', 'bar');
+
+-- Seed Data (Users)
+INSERT OR IGNORE INTO users (id, entity_id, username, password_hash, pin_hash, role) VALUES 
+('u-001', 'e-001', 'Jenny W.', '', '$argon2id$v=19$m=19456,t=2,p=1$xxR3Jk2I/cS6lihUE2KnzQ$sjwIUCmWAb2iWYnzOFMRF77T7PLEVmmdfFXUexxGaMc', 'waiter'),
+('u-002', 'e-001', 'Chef Marco', '', '$argon2id$v=19$m=19456,t=2,p=1$Far8tW+8gaVI0kqyIdi6uw$Nrdyv5xUd4SmRxzx1TTgKeTNXon9kImDHP6KTqIAxNw', 'chef'),
+('u-003', 'e-001', 'Manager Sam', '', '$argon2id$v=19$m=19456,t=2,p=1$/9D/ngHJvSg9C+fK5BMf0g$yVFFJb+PbfekeZbtc+QkbsOHht2/U+o2gkGTAC2u8zc', 'manager'),
+('u-004', 'e-001', 'Superadmin Root', '', '$argon2id$v=19$m=19456,t=2,p=1$7JAF9QxC7XIqkNhFWq0eUA$8McvMPJ/RgmDhmu1D1+s/qip4nPhz3SlGg/8P4/Vc9U', 'administrator');

@@ -23,6 +23,7 @@ import (
 var initOnce sync.Once
 
 type cgoDatabase struct {
+	mu     sync.Mutex
 	handle *C.DbHandle
 }
 
@@ -44,8 +45,8 @@ func Open(path, passphrase string) (DB, error) {
 
 func (d *cgoDatabase) PersistOrder(order *models.MasterOrder) error {
 	type payload struct {
-		Order *models.MasterOrder  `json:"order"`
-		Items []models.OrderItem   `json:"items"`
+		Order *models.MasterOrder `json:"order"`
+		Items []models.OrderItem  `json:"items"`
 	}
 	data, err := json.Marshal(payload{Order: order, Items: order.Items})
 	if err != nil {
@@ -85,17 +86,17 @@ func (d *cgoDatabase) UpdateOrderStatus(orderID, status string) error {
 	return nil
 }
 
-func (d *cgoDatabase) StartSyncWorker(supabaseURL, apiKey string) error {
-	if supabaseURL == "" {
-		log.Println("[DB] SUPABASE_URL not set — sync worker not started")
+func (d *cgoDatabase) StartSyncWorker(syncURL, syncToken string) error {
+	if syncURL == "" {
+		log.Println("[DB] SYNC_URL not set — sync worker not started")
 		return nil
 	}
-	cURL := C.CString(supabaseURL)
+	cURL := C.CString(syncURL)
 	defer C.free(unsafe.Pointer(cURL))
-	cKey := C.CString(apiKey)
-	defer C.free(unsafe.Pointer(cKey))
+	cToken := C.CString(syncToken)
+	defer C.free(unsafe.Pointer(cToken))
 
-	result := C.start_sync_worker_ffi(d.handle, cURL, cKey)
+	result := C.start_sync_worker_ffi(d.handle, cURL, cToken)
 	if !bool(result.success) {
 		msg := ""
 		if result.error_message != nil {
@@ -104,11 +105,18 @@ func (d *cgoDatabase) StartSyncWorker(supabaseURL, apiKey string) error {
 		}
 		return fmt.Errorf("database: start_sync_worker_ffi failed: %s", msg)
 	}
-	log.Println("[DB] Supabase sync worker started")
+	log.Println("[DB] Cloudflare D1 sync worker started")
 	return nil
 }
 
 func (d *cgoDatabase) Close() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.handle == nil {
+		return
+	}
+	C.close_database_ffi(d.handle)
+	d.handle = nil
 	log.Println("[DB] database handle released")
 }
 

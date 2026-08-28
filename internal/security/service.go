@@ -3,6 +3,8 @@ package security
 import (
 	"errors"
 	"strings"
+
+	"github.com/officialmsc/rms/internal/models"
 )
 
 type SecurityService struct {
@@ -26,7 +28,26 @@ func (s *SecurityService) ValidateAndExtractRole(authHeader string) (string, err
 	if !valid {
 		return "", errors.New("invalid token")
 	}
-	return role, nil
+	normalized, err := normalizeRole(role)
+	if err != nil {
+		return "", err
+	}
+	return string(normalized), nil
+}
+
+func normalizeRole(raw string) (models.Role, error) {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "ADMIN", "ADMINISTRATOR", "SUPERADMIN":
+		return models.RoleAdmin, nil
+	case "MANAGER":
+		return models.RoleManager, nil
+	case "WAITER":
+		return models.RoleWaiter, nil
+	case "CHEF", "BARTENDER", "CHEF_BARTENDER":
+		return models.RoleChefBartender, nil
+	default:
+		return "", errors.New("token contains an unsupported role")
+	}
 }
 
 func (s *SecurityService) SanitizePayload(raw []byte) ([]byte, error) {

@@ -1,9 +1,11 @@
 use crate::crud;
 use crate::db::Db;
 use crate::error::CoreError;
-use crate::models::{Order, OrderItem};
+use crate::models::MasterOrderPayload;
 use crate::rbac::{check_permission, Action, Role};
-use crate::security::{sanitize_input, sign_transaction, verify_session_token};
+use crate::security::{
+    authenticate_by_pin, sanitize_input, sign_transaction, verify_session_token,
+};
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -23,6 +25,13 @@ pub struct SessionResult {
     pub user_id: *mut c_char,
     pub role: *mut c_char,
     pub error_code: i32,
+    pub error_message: *mut c_char,
+}
+
+#[repr(C)]
+pub struct AuthResult {
+    pub success: bool,
+    pub token: *mut c_char,
     pub error_message: *mut c_char,
 }
 
@@ -69,11 +78,13 @@ pub extern "C" fn sanitize_input_ffi(raw: *const c_char) -> *mut c_char {
 /// Returns SessionResult struct with user_id and role on success.
 #[unsafe(no_mangle)]
 pub extern "C" fn verify_session_token_ffi(token: *const c_char) -> SessionResult {
-    let result = catch_unwind(AssertUnwindSafe(|| -> Result<(String, String), CoreError> {
-        let token = c_string_to_rust(token)?;
-        let secret = std::env::var("JWT_SECRET").unwrap_or_default();
-        verify_session_token(&token, &secret)
-    }));
+    let result = catch_unwind(AssertUnwindSafe(
+        || -> Result<(String, String), CoreError> {
+            let token = c_string_to_rust(token)?;
+            let secret = std::env::var("JWT_SECRET").unwrap_or_default();
+            verify_session_token(&token, &secret)
+        },
+    ));
 
     match result {
         Ok(Ok((user_id, role))) => SessionResult {
@@ -96,6 +107,48 @@ pub extern "C" fn verify_session_token_ffi(token: *const c_char) -> SessionResul
             role: std::ptr::null_mut(),
             error_code: 2,
             error_message: rust_string_to_c("Panic in FFI".to_string()),
+        },
+    }
+}
+
+/// Authenticate a user by username and PIN via the database
+#[unsafe(no_mangle)]
+pub extern "C" fn authenticate_by_pin_ffi(
+    db: *mut Db,
+    username: *const c_char,
+    pin: *const c_char,
+) -> AuthResult {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<String, CoreError> {
+        let db_handle = unsafe {
+            if db.is_null() {
+                return Err(CoreError::General("Null database handle".into()));
+            }
+            &*db
+        };
+        let uname = c_string_to_rust(username)?;
+        let p = c_string_to_rust(pin)?;
+
+        let conn = db_handle
+            .lock()
+            .map_err(|_| CoreError::General("Mutex poisoned".into()))?;
+        authenticate_by_pin(&conn, &uname, &p)
+    }));
+
+    match result {
+        Ok(Ok(token)) => AuthResult {
+            success: true,
+            token: rust_string_to_c(token),
+            error_message: std::ptr::null_mut(),
+        },
+        Ok(Err(e)) => AuthResult {
+            success: false,
+            token: std::ptr::null_mut(),
+            error_message: rust_string_to_c(e.to_string()),
+        },
+        Err(_) => AuthResult {
+            success: false,
+            token: std::ptr::null_mut(),
+            error_message: rust_string_to_c("Panic in authenticate_by_pin_ffi".to_string()),
         },
     }
 }
@@ -162,17 +215,14 @@ pub extern "C" fn free_string(ptr: *mut c_char) {
 /// Returns FFIResult with success=true on success.
 #[unsafe(no_mangle)]
 pub extern "C" fn create_order_ffi(
-    db_ptr: *mut Db,           // pointer to the Db (Arc<Mutex<Connection>>)
+    db_ptr: *mut Db, // pointer to the Db (Arc<Mutex<Connection>>)
     json_input: *const c_char,
 ) -> FFIResult {
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), CoreError> {
         let input = c_string_to_rust(json_input)?;
-        let value: serde_json::Value = serde_json::from_str(&input)?;
-        let order: Order = serde_json::from_value(value["order"].clone())?;
-        let items: Vec<OrderItem> = serde_json::from_value(value["items"].clone())?;
-
+        let payload: MasterOrderPayload = serde_json::from_str(&input)?;
         let db = db_from_ptr(db_ptr)?;
-        crud::insert_order_with_items(db, &order, &items)?;
+        crud::insert_master_order(db, &payload.order)?;
         Ok(())
     }));
 
@@ -211,7 +261,11 @@ pub extern "C" fn update_order_status_ffi(
     }));
 
     match result {
-        Ok(Ok(())) => FFIResult { success: true, error_code: 0, error_message: std::ptr::null_mut() },
+        Ok(Ok(())) => FFIResult {
+            success: true,
+            error_code: 0,
+            error_message: std::ptr::null_mut(),
+        },
         Ok(Err(e)) => FFIResult {
             success: false,
             error_code: 1,
@@ -225,17 +279,17 @@ pub extern "C" fn update_order_status_ffi(
     }
 }
 
-/// Start the background sync worker. Pass the database pointer and Supabase credentials.
+/// Start the background sync worker. Pass the database pointer and Cloudflare credentials.
 /// The worker runs in a separate Tokio task.
 #[unsafe(no_mangle)]
 pub extern "C" fn start_sync_worker_ffi(
     db_ptr: *mut Db,
-    supabase_url: *const c_char,
-    api_key: *const c_char,
+    sync_url: *const c_char,
+    sync_token: *const c_char,
 ) -> FFIResult {
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), CoreError> {
-        let url = c_string_to_rust(supabase_url)?;
-        let key = c_string_to_rust(api_key)?;
+        let url = c_string_to_rust(sync_url)?;
+        let key = c_string_to_rust(sync_token)?;
         let db = db_from_ptr(db_ptr)?;
         let db_clone = db.clone();
         crate::sync::spawn_sync_worker(db_clone, url, key);
@@ -243,7 +297,11 @@ pub extern "C" fn start_sync_worker_ffi(
     }));
 
     match result {
-        Ok(Ok(())) => FFIResult { success: true, error_code: 0, error_message: std::ptr::null_mut() },
+        Ok(Ok(())) => FFIResult {
+            success: true,
+            error_code: 0,
+            error_message: std::ptr::null_mut(),
+        },
         Ok(Err(e)) => FFIResult {
             success: false,
             error_code: 1,
@@ -259,19 +317,23 @@ pub extern "C" fn start_sync_worker_ffi(
 /// Open (or create) an encrypted SQLite database and return a handle.
 /// Returns null on error.
 #[unsafe(no_mangle)]
-pub extern "C" fn open_database_ffi(
-    path: *const c_char,
-    passphrase: *const c_char,
-) -> *mut Db {
+pub extern "C" fn open_database_ffi(path: *const c_char, passphrase: *const c_char) -> *mut Db {
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<Db, CoreError> {
         let path_str = c_string_to_rust(path)?;
         let pass_str = c_string_to_rust(passphrase)?;
         crate::db::init_db(std::path::Path::new(&path_str), &pass_str)
-
     }));
 
     match result {
         Ok(Ok(db)) => Box::into_raw(Box::new(db)),
         _ => std::ptr::null_mut(),
+    }
+}
+
+/// Release the heap allocation created by open_database_ffi.
+#[unsafe(no_mangle)]
+pub extern "C" fn close_database_ffi(db_ptr: *mut Db) {
+    if !db_ptr.is_null() {
+        unsafe { drop(Box::from_raw(db_ptr)) };
     }
 }

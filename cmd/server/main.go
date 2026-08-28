@@ -23,6 +23,9 @@ import (
 
 func main() {
 	cfg := config.Load()
+	if err := cfg.Validate(); err != nil {
+		log.Fatalf("[RMS] Invalid configuration: %v", err)
+	}
 
 	bridge := security.NewBridge()
 	secService := security.NewSecurityService(bridge)
@@ -33,7 +36,7 @@ func main() {
 	}
 	defer db.Close()
 
-	if err := db.StartSyncWorker(cfg.SupabaseURL, cfg.SupabaseKey); err != nil {
+	if err := db.StartSyncWorker(cfg.SyncURL, cfg.SyncToken); err != nil {
 		log.Printf("[RMS] Sync worker warning: %v", err)
 	}
 
@@ -41,7 +44,7 @@ func main() {
 	go hub.Run()
 
 	localStore := dbsync.NewInMemoryLocalStore()
-	cloudStore := dbsync.NewNoopCloudStore(cfg.SupabaseURL != "")
+	cloudStore := dbsync.NewNoopCloudStore(cfg.SyncURL != "")
 	syncWorker := dbsync.NewWorker(localStore, cloudStore)
 	go syncWorker.Run()
 
@@ -55,6 +58,7 @@ func main() {
 	orderService := orders.NewOrderService(catalog)
 	orderHandler := orders.NewHandler(orderService, secService, hub, pRouter, invService, syncWorker, db)
 	wsHandler := wshub.NewHandler(hub)
+	authHandler := server.NewAuthHandler(db)
 
 	app := fiber.New(fiber.Config{
 		ErrorHandler: func(c *fiber.Ctx, err error) error {
@@ -67,7 +71,7 @@ func main() {
 	})
 
 	middleware.Register(app)
-	server.RegisterRoutes(app, secService, orderHandler, wsHandler)
+	server.RegisterRoutes(app, secService, orderHandler, wsHandler, authHandler)
 
 	serverErrors := make(chan error, 1)
 	go func() {

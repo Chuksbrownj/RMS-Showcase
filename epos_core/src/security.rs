@@ -4,9 +4,10 @@ use argon2::{
     Argon2,
 };
 use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation};
-use ring::hmac;
-use serde::{Deserialize, Serialize};
 use rand::rngs::OsRng;
+use ring::hmac;
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
 
 /// Sanitize free-text input to prevent HTML/JS injection and remove control characters.
 pub fn sanitize_input(raw: &str) -> String {
@@ -27,9 +28,7 @@ pub fn sanitize_input(raw: &str) -> String {
 pub fn hash_secret(secret: &str) -> Result<String, CoreError> {
     let salt = SaltString::generate(&mut OsRng);
     let argon2 = Argon2::default();
-    let hash = argon2
-        .hash_password(secret.as_bytes(), &salt)?
-        .to_string();
+    let hash = argon2.hash_password(secret.as_bytes(), &salt)?.to_string();
     Ok(hash)
 }
 
@@ -43,13 +42,18 @@ pub fn verify_secret(secret: &str, hash: &str) -> Result<bool, CoreError> {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Claims {
-    pub sub: String,       // user id
-    pub role: String,      // role as string
-    pub exp: usize,        // expiration timestamp (seconds since epoch)
+    pub sub: String,  // user id
+    pub role: String, // role as string
+    pub exp: usize,   // expiration timestamp (seconds since epoch)
 }
 
 /// Generate a JWT for a user session.
-pub fn generate_session_token(user_id: &str, role: &str, secret: &str, ttl_seconds: usize) -> Result<String, CoreError> {
+pub fn generate_session_token(
+    user_id: &str,
+    role: &str,
+    secret: &str,
+    ttl_seconds: usize,
+) -> Result<String, CoreError> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("Time went backwards")
@@ -83,4 +87,32 @@ pub fn sign_transaction(payload: &str, hmac_secret: &str) -> Result<String, Core
     let key = hmac::Key::new(hmac::HMAC_SHA256, hmac_secret.as_bytes());
     let signature = hmac::sign(&key, payload.as_bytes());
     Ok(hex::encode(signature.as_ref()))
+}
+
+/// Authenticate a user by username and PIN, returning a JWT token on success.
+pub fn authenticate_by_pin(
+    conn: &Connection,
+    username: &str,
+    pin: &str,
+) -> Result<String, CoreError> {
+    let mut stmt =
+        conn.prepare("SELECT id, role, pin_hash FROM users WHERE username = ? AND is_active = 1")?;
+    let mut rows = stmt.query([username])?;
+
+    let row = rows
+        .next()?
+        .ok_or_else(|| CoreError::Security("User not found or inactive".into()))?;
+
+    let id: String = row.get(0)?;
+    let role: String = row.get(1)?;
+    let pin_hash: String = row.get(2)?;
+
+    if !verify_secret(pin, &pin_hash)? {
+        return Err(CoreError::Security("Invalid PIN".into()));
+    }
+
+    let secret = std::env::var("JWT_SECRET").unwrap_or_else(|_| "dev-secret-key".into());
+    let ttl_seconds = 8 * 3600; // 8 hour shift
+
+    generate_session_token(&id, &role, &secret, ttl_seconds)
 }
