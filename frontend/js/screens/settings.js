@@ -76,9 +76,9 @@ function renderShell() {
         ${renderTabButton('diagnostics', 'monitoring', 'Diagnostics')}
       </div>
 
-      <!-- Right Main Content Area -->
-      <div class="card" style="flex:1; min-width:0; background:var(--color-surface); border-radius:16px; padding:28px 32px; box-shadow:var(--shadow-card); display:flex; flex-direction:column;">
-        <div id="settings-tab-content" style="max-width:900px; width:100%;">
+      <!-- Dynamic Right Content Panel (Fluid 100% Width) -->
+      <div class="card" style="flex:1; min-width:0; width:100%; background:var(--color-surface); border-radius:16px; padding:28px 32px; box-shadow:var(--shadow-card); display:flex; flex-direction:column;">
+        <div id="settings-tab-content" style="width:100%; min-width:0;">
           ${renderTabContent()}
         </div>
       </div>
@@ -450,7 +450,7 @@ function renderCFDTab() {
         <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px;">Display Options</h3>
         <p class="text-body-sm text-on-surface-variant">Configure idle screen behavior and transitions.</p>
 
-        <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:16px; margin-top:16px;">
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:16px; margin-top:16px; width:100%;">
           <div>
             <label class="settings-label">Transition Speed</label>
             <select id="cfd-transition-speed" class="settings-input">
@@ -476,23 +476,23 @@ function renderCFDTab() {
 
         ${renderField('Welcome Message', 'cfd-welcome-msg', c.welcomeMessage, 'text', 'Welcome to our restaurant')}
 
-        <div style="display:flex; flex-direction:column; gap:12px; margin-top:12px;">
+        <div style="display:flex; flex-direction:column; gap:12px; margin-top:12px; width:100%;">
           ${renderToggle('Enable Idle Screen (Promo Carousel)', 'cfd-idle-enabled', c.idleScreenEnabled)}
           ${renderToggle('Show Business Logo on Idle Screen', 'cfd-show-logo', c.showBusinessLogo)}
         </div>
       </div>
 
       <!-- Payment QR Configuration -->
-      <div style="border-top:1px solid var(--color-surface-container-high); padding-top:24px;">
+      <div style="border-top:1px solid var(--color-surface-container-high); padding-top:24px; width:100%;">
         <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px;">Payment QR</h3>
         <p class="text-body-sm text-on-surface-variant">Display a dynamic payment QR code or custom banking QR image on the CFD screen.</p>
 
-        <div style="display:flex; flex-direction:column; gap:12px; margin-top:16px;">
+        <div style="display:flex; flex-direction:column; gap:12px; margin-top:16px; width:100%;">
           ${renderToggle('Enable Payment QR Display', 'cfd-qr-enabled', c.qrEnabled)}
         </div>
 
         ${c.qrEnabled ? `
-          <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px; margin-top:16px;">
+          <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:16px; margin-top:16px; width:100%;">
             <div>
               <label class="settings-label">QR Display Trigger</label>
               <select id="cfd-qr-trigger" class="settings-input">
@@ -508,9 +508,9 @@ function renderCFDTab() {
           </div>
 
           <!-- QR Mode Selector (Dynamic URL vs Manual Image Upload) -->
-          <div style="margin-top:16px;">
+          <div style="margin-top:16px; width:100%;">
             <label class="settings-label" style="margin-bottom:8px; display:block;">QR Code Source Mode</label>
-            <div style="display:flex; gap:10px;">
+            <div style="display:flex; gap:10px; width:100%;">
               <button type="button" class="settings-segment-btn ${c.qrDisplayMode !== 'image' ? 'settings-segment-btn--active' : ''} btn-qr-mode" data-qr-mode="url" style="flex:1; padding:10px 16px; display:flex; align-items:center; justify-content:center; gap:8px;">
                 <span class="material-symbols-outlined" style="font-size:18px;">link</span> Dynamic Payment URL
               </button>
@@ -521,14 +521,14 @@ function renderCFDTab() {
           </div>
 
           <!-- Dynamic URL Input (Visible when URL mode active) -->
-          <div id="cfd-qr-url-container" style="display:${c.qrDisplayMode !== 'image' ? 'block' : 'none'}; margin-top:16px;">
+          <div id="cfd-qr-url-container" style="display:${c.qrDisplayMode !== 'image' ? 'block' : 'none'}; margin-top:16px; width:100%;">
             ${renderField('Payment URL', 'cfd-qr-url', c.qrPaymentUrl, 'url', 'https://pay.midnightservice.com/')}
           </div>
 
           <!-- Manual Image Upload Zone (Visible when Image mode active) -->
-          <div id="cfd-qr-image-container" style="display:${c.qrDisplayMode === 'image' ? 'block' : 'none'}; margin-top:16px;">
+          <div id="cfd-qr-image-container" style="display:${c.qrDisplayMode === 'image' ? 'block' : 'none'}; margin-top:16px; width:100%;">
             <label class="settings-label" style="margin-bottom:6px; display:block;">Upload QR Code Image</label>
-            <div id="cfd-qr-dropzone" style="border:2px dashed ${c.cfdQrImage ? '#FFB703' : 'var(--color-surface-container-high)'}; border-radius:12px; padding:22px; text-align:center; background:var(--color-surface-container-low); cursor:pointer; transition:all 0.2s;">
+            <div id="cfd-qr-dropzone" style="border:2px dashed ${c.cfdQrImage ? '#FFB703' : 'var(--color-surface-container-high)'}; border-radius:12px; padding:22px; text-align:center; background:var(--color-surface-container-low); cursor:pointer; transition:all 0.2s; width:100%;">
               <input type="file" id="cfd-qr-file-input" accept="image/*" style="display:none;">
               <span class="material-symbols-outlined" style="font-size:36px; color:#FFB703; display:block; margin-bottom:8px;">qr_code_scanner</span>
               <p style="font-size:13px; font-weight:600; color:var(--color-on-surface); margin-bottom:4px;">Click or drag & drop custom QR code image</p>
@@ -547,7 +547,7 @@ function renderCFDTab() {
 
         <!-- QR Preview -->
         ${c.qrEnabled ? `
-          <div style="margin-top:16px; padding:18px 20px; background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px; display:flex; align-items:center; gap:20px;">
+          <div style="margin-top:16px; padding:18px 20px; background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px; display:flex; align-items:center; gap:20px; width:100%;">
             <div style="width:${c.qrSize === 'large' ? '120px' : c.qrSize === 'medium' ? '96px' : '72px'}; height:${c.qrSize === 'large' ? '120px' : c.qrSize === 'medium' ? '96px' : '72px'}; background:#fff; border-radius:10px; display:flex; align-items:center; justify-content:center; flex-shrink:0; overflow:hidden; border:2px solid #FFB703; padding:4px;">
               ${c.qrDisplayMode === 'image' && c.cfdQrImage ? `
                 <img src="${c.cfdQrImage}" alt="Custom QR Preview" style="width:100%; height:100%; object-fit:contain; border-radius:6px;">
@@ -573,13 +573,13 @@ function renderCFDTab() {
                 </svg>
               `}
             </div>
-            <div>
+            <div style="flex:1; min-width:0;">
               <p style="font-size:13px; font-weight:700; color:var(--color-on-surface);">Payment QR Preview</p>
               <p style="font-size:11px; color:var(--color-on-surface-variant); margin-top:2px;">
                 Mode: <strong style="color:#FFB703;">${c.qrDisplayMode === 'image' ? 'Manual Image Upload' : 'Dynamic URL'}</strong>
                 • Displays ${c.qrDisplayTrigger === 'checkout' ? 'at checkout' : c.qrDisplayTrigger === 'idle' ? 'on idle screen' : 'always'}
               </p>
-              <p id="preview-cfd-qr-url" style="font-size:11px; color:var(--color-on-surface-variant); margin-top:2px; font-family:var(--font-mono); overflow:hidden; text-overflow:ellipsis; max-width:400px;">
+              <p id="preview-cfd-qr-url" style="font-size:11px; color:var(--color-on-surface-variant); margin-top:2px; font-family:var(--font-mono); overflow:hidden; text-overflow:ellipsis; width:100%;">
                 ${c.qrDisplayMode === 'image' ? (c.cfdQrImage ? 'Custom QR image active' : 'No image uploaded yet') : escapeHtml(c.qrPaymentUrl || 'N/A')}
               </p>
             </div>
