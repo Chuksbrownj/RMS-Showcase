@@ -304,7 +304,7 @@ function renderActiveOrderState() {
       </div>
       
       <!-- Itemized Scrollable List -->
-      <div class="staff-scroll" style="flex:1;overflow-y:auto;padding:18px 28px;display:flex;flex-direction:column;gap:10px;">
+      <div class="staff-scroll" style="flex:1;min-height:100px;max-height:calc(100vh - 480px);overflow-y:auto;padding:16px 28px;display:flex;flex-direction:column;gap:10px;">
         ${cartItems.map((c) => {
           const item = c.item || c;
           const name = item.name || 'Item';
@@ -331,75 +331,76 @@ function renderActiveOrderState() {
       </div>
       
       <!-- Payment Details, Bank Transfer & QR Card -->
-      <div style="background:var(--color-surface-container-highest);padding:20px 28px;border-top:1px solid rgba(81,69,50,0.3);box-shadow:0 -10px 30px rgba(0,0,0,0.25);">
+      <div style="background:var(--color-surface-container-highest);padding:18px 28px;border-top:1px solid rgba(81,69,50,0.3);box-shadow:0 -10px 30px rgba(0,0,0,0.25);display:flex;flex-direction:column;gap:14px;">
         
         <!-- Totals Breakdown -->
-        <div style="margin-bottom:16px;">
-          <div style="display:flex;justify-content:space-between;margin-bottom:4px;" class="text-body-sm text-on-surface-variant">
+        <div>
+          <div style="display:flex;justify-content:space-between;margin-bottom:3px;" class="text-body-sm text-on-surface-variant">
             <span>Subtotal</span>
-            <span style="font-family:var(--font-mono);">${formatCurrency(subtotal)}</span>
+            <span style="font-family:var(--font-mono);font-size:13px;">${formatCurrency(subtotal)}</span>
           </div>
 
           ${discountAmount > 0 ? `
-          <div style="display:flex;justify-content:space-between;margin-bottom:4px;color:#4BDCA1;" class="text-body-sm">
+          <div style="display:flex;justify-content:space-between;margin-bottom:3px;color:#4BDCA1;" class="text-body-sm">
             <span>Discount (${activeDiscount.type === 'percent' ? `${activeDiscount.value}%` : 'Flat'})</span>
-            <span style="font-family:var(--font-mono);font-weight:700;">-${formatCurrency(discountAmount)}</span>
+            <span style="font-family:var(--font-mono);font-weight:700;font-size:13px;">-${formatCurrency(discountAmount)}</span>
           </div>
           ` : ''}
 
-          <div style="display:flex;justify-content:space-between;margin-bottom:8px;" class="text-body-sm text-on-surface-variant">
+          <div style="display:flex;justify-content:space-between;margin-bottom:6px;" class="text-body-sm text-on-surface-variant">
             <span>Tax ${taxInclusive ? '(Inclusive)' : `(${taxRate}%)`}</span>
-            <span style="font-family:var(--font-mono);">${formatCurrency(tax)}</span>
+            <span style="font-family:var(--font-mono);font-size:13px;">${formatCurrency(tax)}</span>
           </div>
           
-          <div style="height:1px;width:100%;background:rgba(81,69,50,0.3);margin:8px 0;"></div>
+          <div style="height:1px;width:100%;background:rgba(81,69,50,0.3);margin:6px 0;"></div>
           
           <div style="display:flex;justify-content:space-between;align-items:baseline;">
-            <span class="text-headline-lg text-on-background" style="font-size:18px;">Total Due</span>
-            <span class="text-headline-xl text-primary" style="font-weight:700;font-size:26px;color:#FFB703;">${formatCurrency(total)}</span>
+            <span class="text-headline-lg text-on-background" style="font-size:17px;font-weight:700;">Total Due</span>
+            <span class="text-headline-xl text-primary" style="font-weight:800;font-size:26px;color:#FFB703;">${formatCurrency(total)}</span>
           </div>
         </div>
 
-        <!-- Bank Transfer & QR Box -->
-        <div style="display:flex;align-items:center;gap:16px;background:var(--color-surface-container-low);padding:14px 16px;border-radius:12px;border:1px solid rgba(255,183,3,0.25);margin-bottom:14px;">
+        <!-- Enlarged Bank Transfer & QR Box -->
+        <div style="display:flex;align-items:center;gap:22px;background:#181818;padding:16px 20px;border-radius:14px;border:1px solid rgba(255,183,3,0.35);box-shadow:0 8px 24px rgba(0,0,0,0.35);">
           
-          <!-- Dynamic QR Code -->
-          <div style="width:92px;height:92px;background:white;border-radius:8px;padding:4px;display:flex;align-items:center;justify-content:center;flex-shrink:0;box-shadow:0 4px 12px rgba(0,0,0,0.3);border:2px solid #FFB703;">
+          <!-- Large High-Visibility QR Code (148px) -->
+          <div style="width:148px;height:148px;background:white;border-radius:12px;padding:6px;display:flex;align-items:center;justify-content:center;flex-shrink:0;box-shadow:0 6px 20px rgba(0,0,0,0.4);border:3px solid #FFB703;">
             ${renderQRCodeSVG()}
           </div>
 
-          <!-- Bank Account Info -->
+          <!-- Prominent Bank Account Details -->
           ${bank.showBankDetailsOnCFD && (bank.bankName || bank.accountNumber) ? `
-          <div style="flex:1;min-width:0;">
-            <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px;">
-              <span class="material-symbols-outlined" style="font-size:16px;color:#FFB703;">account_balance</span>
-              <span style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--color-on-surface-variant);">Direct Bank Transfer</span>
+          <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:6px;">
+            <div style="display:flex;align-items:center;gap:6px;">
+              <span class="material-symbols-outlined" style="font-size:18px;color:#FFB703;">account_balance</span>
+              <span style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:#FFB703;">Direct Bank Transfer</span>
             </div>
             
-            <div style="font-size:13px;font-weight:700;color:var(--color-on-surface);margin-bottom:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+            <div style="font-size:17px;font-weight:800;color:#FFFFFF;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
               ${bank.bankName || 'Direct Transfer'}
             </div>
 
-            <div style="display:flex;align-items:center;gap:8px;margin-bottom:2px;">
-              <span style="font-family:var(--font-mono);font-size:14px;font-weight:800;color:#FFB703;letter-spacing:0.05em;">
+            <!-- Highly Prominent Account Number -->
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;background:rgba(255,183,3,0.12);border:1px solid rgba(255,183,3,0.4);padding:8px 14px;border-radius:10px;">
+              <span style="font-family:var(--font-mono);font-size:24px;font-weight:800;color:#FFB703;letter-spacing:0.08em;line-height:1;">
                 ${bank.accountNumber || '0123456789'}
               </span>
-              <button id="btn-cfd-copy-account" data-acc="${bank.accountNumber || ''}" style="background:none;border:none;cursor:pointer;padding:2px 6px;color:var(--color-on-surface-variant);font-size:11px;display:flex;align-items:center;gap:3px;border-radius:4px;background:rgba(255,255,255,0.06);">
-                <span class="material-symbols-outlined" style="font-size:13px;">content_copy</span> Copy
+              <button id="btn-cfd-copy-account" data-acc="${bank.accountNumber || ''}" style="background:rgba(255,255,255,0.12);border:1px solid rgba(255,255,255,0.2);cursor:pointer;padding:6px 12px;color:#FFFFFF;font-size:12px;font-weight:700;display:flex;align-items:center;gap:4px;border-radius:8px;transition:all 0.15s;white-space:nowrap;">
+                <span class="material-symbols-outlined" style="font-size:15px;">content_copy</span> Copy
               </button>
             </div>
 
-            <div style="font-size:11px;color:var(--color-on-surface-variant);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
-              Name: <span style="color:var(--color-on-surface);font-weight:600;">${bank.accountName || businessName}</span>
+            <div style="font-size:13px;color:var(--color-on-surface-variant);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+              Account Name: <span style="color:#FFFFFF;font-weight:700;font-size:14px;">${bank.accountName || businessName}</span>
             </div>
           </div>
           ` : `
-          <div style="flex:1;">
-            <div style="font-size:13px;font-weight:700;color:var(--color-on-surface);margin-bottom:2px;">
+          <div style="flex:1;display:flex;flex-direction:column;gap:6px;">
+            <div style="font-size:17px;font-weight:800;color:#FFFFFF;line-height:1.25;">
               Scan to Pay Digitally
             </div>
-            <p style="font-size:11px;color:var(--color-on-surface-variant);line-height:1.4;">
-              Scan the QR code with your smartphone banking app or camera to settle order #${activeOrderNumber}.
+            <p style="font-size:13px;color:var(--color-on-surface-variant);line-height:1.5;">
+              Point your smartphone banking app or camera at the QR code to instantly settle order <strong style="color:#FFB703;">#${activeOrderNumber}</strong>.
             </p>
           </div>
           `}
@@ -407,10 +408,10 @@ function renderActiveOrderState() {
         
         <!-- Trust Badge -->
         <div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--color-on-surface-variant);">
-          <span style="display:flex;align-items:center;gap:4px;">
-            <span class="material-symbols-outlined" style="font-size:14px;color:#4BDCA1;">verified_user</span> Encrypted & PCI-Compliant
+          <span style="display:flex;align-items:center;gap:5px;">
+            <span class="material-symbols-outlined" style="font-size:15px;color:#4BDCA1;">verified_user</span> Encrypted & PCI-Compliant Transfer
           </span>
-          <span style="font-family:var(--font-mono);font-size:10px;opacity:0.7;">REF: ORD-${activeOrderNumber}</span>
+          <span style="font-family:var(--font-mono);font-size:11px;opacity:0.8;font-weight:600;">REF: ORD-${activeOrderNumber}</span>
         </div>
       </div>
     </div>
