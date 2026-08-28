@@ -85,7 +85,7 @@ function renderTransactions(el) {
   <div class="staff-scroll" style="width:100%; padding:20px 28px; display:flex; flex-direction:column; gap:24px; overflow-y:auto; min-height:0;">
 
     <!-- Header -->
-    <header style="display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:16px;">
+    <header style="display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:16px; flex-shrink:0;">
       <div>
         <div style="display:flex; align-items:center; gap:10px;">
           <span class="material-symbols-outlined text-primary" style="font-size:32px;">receipt_long</span>
@@ -131,7 +131,7 @@ function renderTransactions(el) {
     </header>
 
     <!-- Filter Bar (Date Presets + Station / Category + Payment Method Pill Group) -->
-    <div class="card" style="background:var(--color-surface); border-radius:16px; padding:12px 18px; display:flex; align-items:center; justify-content:space-between; gap:16px; box-shadow:var(--shadow-card); border:1px solid var(--color-surface-container-high); overflow-x:auto;">
+    <div class="card" style="background:var(--color-surface); border-radius:16px; padding:14px 18px; display:flex; align-items:center; justify-content:space-between; gap:16px; box-shadow:var(--shadow-card); border:1px solid var(--color-surface-container-high); overflow-x:auto; flex-shrink:0;">
       
       <div style="display:flex; align-items:center; gap:14px; min-width:max-content;">
         <!-- 1. Date Options -->
