@@ -168,9 +168,9 @@ function renderGeneralTab() {
         ${renderField('Account Name', 'settings-account-name', g.accountName || '', 'text', 'e.g. Midnight Lounge Ltd')}
       </div>
 
-      <div style="display:flex; align-items:center; gap:12px; padding:14px 16px; background:rgba(255,184,0,0.06); border:1px solid rgba(255,184,0,0.15); border-radius:12px;">
-        <span class="material-symbols-outlined" style="font-size:20px; color:#FFB703;">info</span>
-        <span style="font-size:12px; color:var(--color-on-surface-variant);">Selecting a currency and configuring bank details updates all prices, totals, reports, CFD screens, and receipts dynamically across the entire app.</span>
+      <div style="display:flex; align-items:center; gap:12px; padding:14px 16px; background:rgba(251,172,3,0.14); border:1px solid rgba(251,172,3,0.35); border-radius:12px;">
+        <span class="material-symbols-outlined" style="font-size:20px; color:#B45309;">info</span>
+        <span style="font-size:12px; font-weight:600; color:#78350F;">Selecting a currency and configuring bank details updates all prices, totals, reports, CFD screens, and receipts dynamically across the entire app.</span>
       </div>
     </div>`;
 }
@@ -208,28 +208,28 @@ function renderTaxesTab() {
       </div>
 
       <!-- VAT Preview -->
-      <div style="padding:16px; background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px;">
-        <h4 class="text-label-md text-on-surface-variant" style="margin-bottom:10px;">PREVIEW</h4>
-        <div style="display:flex; flex-direction:column; gap:6px; font-size:13px;">
+      <div style="padding:16px; background:var(--color-surface-container-low); border:1.5px solid var(--color-surface-container-high); border-radius:12px;">
+        <h4 class="text-label-md text-on-surface-variant" style="margin-bottom:10px; font-weight:800; font-size:11px; text-transform:uppercase; letter-spacing:0.05em;">PREVIEW</h4>
+        <div style="display:flex; flex-direction:column; gap:8px; font-size:13px;">
           <div style="display:flex; justify-content:space-between;">
-            <span style="color:var(--color-on-surface-variant);">Item Price</span>
-            <span style="color:var(--color-on-surface); font-family:var(--font-mono);">${formatCurrency(samplePrice)}</span>
+            <span style="color:var(--color-on-surface-variant); font-weight:600;">Item Price</span>
+            <span style="color:var(--color-on-surface); font-family:var(--font-mono); font-weight:700;">${formatCurrency(samplePrice)}</span>
           </div>
           <div style="display:flex; justify-content:space-between;">
-            <span style="color:var(--color-on-surface-variant);">VAT (${t.globalTaxRate}%)</span>
-            <span style="color:#FFB703; font-family:var(--font-mono);">${formatCurrency(sampleTax)}</span>
+            <span style="color:var(--color-on-surface-variant); font-weight:600;">VAT (${t.globalTaxRate}%)</span>
+            <span style="color:#78350F; font-family:var(--font-mono); font-weight:800;">${formatCurrency(sampleTax)}</span>
           </div>
           <div style="height:1px; background:var(--color-surface-container-high); margin:4px 0;"></div>
-          <div style="display:flex; justify-content:space-between; font-weight:700;">
+          <div style="display:flex; justify-content:space-between; font-weight:800;">
             <span style="color:var(--color-on-surface);">${t.taxInclusive ? 'Total (VAT included)' : 'Total'}</span>
-            <span style="color:var(--color-on-surface); font-family:var(--font-mono);">${formatCurrency(sampleTotal)}</span>
+            <span style="color:var(--color-on-surface); font-family:var(--font-mono); font-size:15px;">${formatCurrency(sampleTotal)}</span>
           </div>
         </div>
       </div>
 
-      <div style="display:flex; align-items:center; gap:12px; padding:14px 16px; background:rgba(255,107,53,0.06); border:1px solid rgba(255,107,53,0.15); border-radius:12px;">
-        <span class="material-symbols-outlined" style="font-size:20px; color:#FF6B35;">warning</span>
-        <span style="font-size:12px; color:var(--color-on-surface-variant);">Changing VAT settings affects all new orders. Existing orders retain their original VAT amounts.</span>
+      <div style="display:flex; align-items:center; gap:12px; padding:14px 16px; background:rgba(239,68,68,0.12); border:1px solid rgba(239,68,68,0.3); border-radius:12px;">
+        <span class="material-symbols-outlined" style="font-size:20px; color:#DC2626;">warning</span>
+        <span style="font-size:12px; font-weight:600; color:#7F1D1D;">Changing VAT settings affects all new orders. Existing orders retain their original VAT amounts.</span>
       </div>
     </div>`;
 }
@@ -257,8 +257,8 @@ function renderReceiptsTab() {
       </div>
 
       <!-- Receipt Preview -->
-      <div style="padding:20px; background:#fff; border-radius:12px; border:1px solid var(--color-surface-container-high); max-width:320px; font-family:'Courier New',monospace; font-size:11px; color:#111; line-height:1.6;">
-        <div style="text-align:center; white-space:pre-wrap;">${r.headerMessage || '*** Your Header ***'}</div>
+      <div style="padding:20px; background:#fff; border-radius:12px; border:1px solid var(--color-surface-container-high); max-width:320px; font-family:'Courier New',monospace; font-size:11px; color:#111; line-height:1.6; box-shadow:var(--shadow-card);">
+        <div style="text-align:center; white-space:pre-wrap; font-weight:bold;">${r.headerMessage || '*** Your Header ***'}</div>
         <div style="text-align:center; font-size:10px; color:#666; margin:8px 0;">${settingsStore.getBusinessName()}</div>
         <div style="border-top:1px dashed #ccc; margin:8px 0; padding-top:8px;">
           <div style="display:flex; justify-content:space-between;"><span>1x Burger</span><span>${formatCurrency(12.00)}</span></div>
@@ -294,17 +294,17 @@ function renderHardwareTab() {
       <div style="padding:16px; background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px;">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
           <div>
-            <h4 class="text-label-md text-on-surface-variant" style="text-transform:uppercase; letter-spacing:0.05em;">ESC/POS Direct Connection</h4>
-            <p style="font-size:11px; color:var(--color-on-surface-variant); margin-top:4px;">Connect directly to a thermal printer via WebSerial (no browser print dialog).</p>
+            <h4 class="text-label-md text-on-surface-variant" style="text-transform:uppercase; letter-spacing:0.05em; font-weight:800;">ESC/POS Direct Connection</h4>
+            <p style="font-size:11px; color:var(--color-on-surface-variant); margin-top:4px; font-weight:600;">Connect directly to a thermal printer via WebSerial (no browser print dialog).</p>
           </div>
           <div style="display:flex; align-items:center; gap:8px;">
-            <div style="width:10px; height:10px; border-radius:50%; background:${escposConnected ? '#4BDCA1' : '#FF5252'}; ${escposConnected ? 'box-shadow:0 0 8px #4BDCA1;' : ''}"></div>
-            <span style="font-size:11px; font-weight:600; color:${escposConnected ? '#4BDCA1' : '#FF5252'};">${escposConnected ? 'Connected' : 'Disconnected'}</span>
+            <div style="width:10px; height:10px; border-radius:50%; background:${escposConnected ? '#059669' : '#DC2626'}; ${escposConnected ? 'box-shadow:0 0 8px #059669;' : ''}"></div>
+            <span style="font-size:11px; font-weight:800; color:${escposConnected ? '#043A2B' : '#7F1D1D'};">${escposConnected ? 'Connected' : 'Disconnected'}</span>
           </div>
         </div>
 
         ${printerInfo ? `
-        <div style="display:flex; gap:16px; margin-bottom:12px; font-size:11px; font-family:var(--font-mono); color:var(--color-on-surface-variant);">
+        <div style="display:flex; gap:16px; margin-bottom:12px; font-size:11px; font-family:var(--font-mono); color:var(--color-on-surface-variant); font-weight:600;">
           <span>Vendor: 0x${printerInfo.usbVendorId?.toString(16).toUpperCase().padStart(4, '0') || 'N/A'}</span>
           <span>Product: 0x${printerInfo.usbProductId?.toString(16).toUpperCase().padStart(4, '0') || 'N/A'}</span>
         </div>
@@ -312,20 +312,20 @@ function renderHardwareTab() {
 
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
           ${!webSerialSupported ? `
-            <div style="padding:10px 16px; background:rgba(255,107,53,0.1); border:1px solid rgba(255,107,53,0.2); border-radius:8px; font-size:12px; color:#FF6B35; display:flex; align-items:center; gap:6px;">
-              <span class="material-symbols-outlined" style="font-size:16px;">info</span>
+            <div style="padding:10px 16px; background:rgba(239,68,68,0.12); border:1px solid rgba(239,68,68,0.3); border-radius:8px; font-size:12px; color:#7F1D1D; font-weight:600; display:flex; align-items:center; gap:6px;">
+              <span class="material-symbols-outlined" style="font-size:16px; color:#DC2626;">info</span>
               WebSerial not supported in this browser. Use Chrome or Edge.
             </div>
           ` : `
-            <button id="btn-escpos-connect" class="btn btn-primary" style="font-size:12px; gap:6px; ${escposConnected ? 'background:var(--color-surface-container-high); color:var(--color-on-surface-variant);' : 'background:#4BDCA1; color:#0d1f17; font-weight:700;'}">
+            <button id="btn-escpos-connect" class="btn btn-primary" style="font-size:12px; gap:6px; ${escposConnected ? 'background:var(--color-surface-container-high); color:var(--color-on-surface);' : 'background:#059669; color:#FFFFFF; font-weight:800;'}">
               <span class="material-symbols-outlined" style="font-size:16px;">${escposConnected ? 'link_off' : 'usb'}</span>
               ${escposConnected ? 'Disconnect Printer' : 'Connect Thermal Printer'}
             </button>
             ${escposConnected ? `
-              <button id="btn-escpos-test" class="btn btn-secondary" style="font-size:12px; gap:6px;">
+              <button id="btn-escpos-test" class="btn btn-secondary" style="font-size:12px; gap:6px; font-weight:700;">
                 <span class="material-symbols-outlined" style="font-size:16px;">print</span> Test Print
               </button>
-              <button id="btn-escpos-cut" class="btn btn-secondary" style="font-size:12px; gap:6px;">
+              <button id="btn-escpos-cut" class="btn btn-secondary" style="font-size:12px; gap:6px; font-weight:700;">
                 <span class="material-symbols-outlined" style="font-size:16px;">content_cut</span> Cut Paper
               </button>
             ` : ''}
@@ -341,15 +341,15 @@ function renderHardwareTab() {
 
       <!-- Peripherals -->
       <div style="display:flex; flex-direction:column; gap:12px; padding:16px; background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px;">
-        <h4 class="text-label-md text-on-surface-variant" style="text-transform:uppercase; letter-spacing:0.05em;">Peripherals</h4>
+        <h4 class="text-label-md text-on-surface-variant" style="text-transform:uppercase; letter-spacing:0.05em; font-weight:800;">Peripherals</h4>
         ${renderToggle('Cash Drawer Integration', 'settings-cash-drawer', h.cashDrawerEnabled)}
         ${renderToggle('Auto-Open Drawer on Payment', 'settings-auto-drawer', h.autoOpenDrawer)}
         ${renderToggle('Auto-Print KOT on Order', 'settings-auto-kot', h.printKotAutomatically)}
       </div>
 
-      <div style="display:flex; align-items:center; gap:12px; padding:14px 16px; background:rgba(75,220,161,0.06); border:1px solid rgba(75,220,161,0.15); border-radius:12px;">
-        <span class="material-symbols-outlined" style="font-size:20px; color:var(--color-tertiary-container);">check_circle</span>
-        <span style="font-size:12px; color:var(--color-on-surface-variant);">Printer changes take effect on the next order. No restart required.</span>
+      <div style="display:flex; align-items:center; gap:12px; padding:14px 16px; background:rgba(74,207,142,0.14); border:1px solid rgba(74,207,142,0.35); border-radius:12px;">
+        <span class="material-symbols-outlined" style="font-size:20px; color:#047857;">check_circle</span>
+        <span style="font-size:12px; font-weight:600; color:#043A2B;">Printer changes take effect on the next order. No restart required.</span>
       </div>
     </div>`;
 }
@@ -732,25 +732,32 @@ function renderDiagnosticsTab() {
         <p class="text-body-sm text-on-surface-variant">ESC/POS direct thermal printer connection status.</p>
 
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px; margin-top:16px;">
-          <!-- ESC/POS Status -->
-          <div style="padding:16px; background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px; display:flex; align-items:center; gap:14px;">
-            <div style="width:40px; height:40px; border-radius:10px; background:${escpos.isConnected ? 'rgba(75,220,161,0.15)' : 'rgba(255,82,82,0.15)'}; display:flex; align-items:center; justify-content:center;">
-              <span class="material-symbols-outlined" style="font-size:22px; color:${escpos.isConnected ? '#4BDCA1' : '#FF5252'};">${escpos.isConnected ? 'printer' : 'printer_disabled'}</span>
+          <!-- ESC/POS Status Card -->
+          <div style="padding:16px; background:var(--color-surface-container-low); border:1.5px solid var(--color-surface-container-high); border-radius:12px; display:flex; align-items:flex-start; justify-content:space-between; box-shadow:var(--shadow-card);">
+            <div style="display:flex; flex-direction:column;">
+              <span style="font-size:14px; font-weight:800; color:var(--color-on-surface);">ESC/POS</span>
+              <span style="font-size:12px; font-weight:600; color:var(--color-on-surface-variant); margin-top:2px;">
+                ${escpos.isConnected ? 'Direct thermal connected' : 'Not connected'}
+              </span>
             </div>
-            <div>
-              <div style="font-size:14px; font-weight:700; color:var(--color-on-surface);">ESC/POS</div>
-              <div style="font-size:11px; color:${escpos.isConnected ? '#4BDCA1' : 'var(--color-on-surface-variant)'}; margin-top:2px;">${escpos.isConnected ? 'Direct thermal connected' : 'Not connected'}</div>
+            <div class="chip" style="background:${escpos.isConnected ? 'rgba(74,207,142,0.16)' : 'rgba(239,68,68,0.14)'}; color:${escpos.isConnected ? '#043A2B' : '#7F1D1D'}; border:1px solid ${escpos.isConnected ? 'rgba(74,207,142,0.35)' : 'rgba(239,68,68,0.35)'}; font-size:10px; font-weight:900; text-transform:uppercase; letter-spacing:0.05em; padding:3px 10px; border-radius:8px; display:inline-flex; align-items:center; gap:5px; flex-shrink:0;">
+              <span class="material-symbols-outlined" style="font-size:14px; color:${escpos.isConnected ? '#059669' : '#DC2626'};">${escpos.isConnected ? 'print' : 'printer_disabled'}</span>
+              ${escpos.isConnected ? 'Connected' : 'Disabled'}
             </div>
           </div>
 
-          <!-- Printer Config -->
-          <div style="padding:16px; background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px; display:flex; align-items:center; gap:14px;">
-            <div style="width:40px; height:40px; border-radius:10px; background:rgba(255,184,0,0.12); display:flex; align-items:center; justify-content:center;">
-              <span class="material-symbols-outlined" style="font-size:22px; color:#FFB703;">settings</span>
+          <!-- Printer Config Card -->
+          <div style="padding:16px; background:var(--color-surface-container-low); border:1.5px solid var(--color-surface-container-high); border-radius:12px; display:flex; align-items:flex-start; justify-content:space-between; box-shadow:var(--shadow-card);">
+            <div style="display:flex; flex-direction:column;">
+              <span style="font-size:14px; font-weight:800; color:var(--color-on-surface);">
+                ${settingsStore.getHardware().posPrinter === 'none' ? 'Disabled' : 'Enabled'}
+              </span>
+              <span style="font-size:12px; font-weight:600; color:var(--color-on-surface-variant); margin-top:2px;">
+                ${settingsStore.getHardware().posPrinter === 'none' ? 'No printer configured' : 'POS printer active'}
+              </span>
             </div>
-            <div>
-              <div style="font-size:14px; font-weight:700; color:var(--color-on-surface);">${settingsStore.getHardware().posPrinter === 'none' ? 'Disabled' : 'Enabled'}</div>
-              <div style="font-size:11px; color:var(--color-on-surface-variant); margin-top:2px;">${settingsStore.getHardware().posPrinter === 'none' ? 'No printer configured' : 'POS printer active'}</div>
+            <div style="width:32px; height:32px; border-radius:8px; background:rgba(251,172,3,0.16); border:1px solid rgba(251,172,3,0.35); display:flex; align-items:center; justify-content:center; flex-shrink:0;">
+              <span class="material-symbols-outlined" style="font-size:18px; color:#B45309;">settings</span>
             </div>
           </div>
         </div>
@@ -763,20 +770,20 @@ function renderDiagnosticsTab() {
 
         <!-- Storage Metrics -->
         <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:16px; margin-top:16px;">
-          <div style="padding:16px; background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px;">
-            <div style="font-size:11px; color:var(--color-on-surface-variant); text-transform:uppercase; letter-spacing:0.05em;">localStorage</div>
-            <div id="diag-localStorage-size" style="font-size:18px; font-weight:700; color:var(--color-on-surface); margin-top:6px; font-family:var(--font-mono);">Calculating...</div>
-            <div style="font-size:11px; color:var(--color-on-surface-variant); margin-top:2px;">Settings, preferences</div>
+          <div style="padding:16px; background:var(--color-surface-container-low); border:1.5px solid var(--color-surface-container-high); border-radius:12px;">
+            <div style="font-size:11px; color:var(--color-on-surface-variant); text-transform:uppercase; letter-spacing:0.05em; font-weight:800;">localStorage</div>
+            <div id="diag-localStorage-size" style="font-size:18px; font-weight:800; color:var(--color-on-surface); margin-top:6px; font-family:var(--font-mono);">Calculating...</div>
+            <div style="font-size:11px; color:var(--color-on-surface-variant); margin-top:2px; font-weight:600;">Settings, preferences</div>
           </div>
-          <div style="padding:16px; background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px;">
-            <div style="font-size:11px; color:var(--color-on-surface-variant); text-transform:uppercase; letter-spacing:0.05em;">IndexedDB</div>
-            <div id="diag-indexedDB-size" style="font-size:18px; font-weight:700; color:var(--color-on-surface); margin-top:6px; font-family:var(--font-mono);">Calculating...</div>
-            <div style="font-size:11px; color:var(--color-on-surface-variant); margin-top:2px;">Offline orders, menu cache</div>
+          <div style="padding:16px; background:var(--color-surface-container-low); border:1.5px solid var(--color-surface-container-high); border-radius:12px;">
+            <div style="font-size:11px; color:var(--color-on-surface-variant); text-transform:uppercase; letter-spacing:0.05em; font-weight:800;">IndexedDB</div>
+            <div id="diag-indexedDB-size" style="font-size:18px; font-weight:800; color:var(--color-on-surface); margin-top:6px; font-family:var(--font-mono);">Calculating...</div>
+            <div style="font-size:11px; color:var(--color-on-surface-variant); margin-top:2px; font-weight:600;">Offline orders, menu cache</div>
           </div>
-          <div style="padding:16px; background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px;">
-            <div style="font-size:11px; color:var(--color-on-surface-variant); text-transform:uppercase; letter-spacing:0.05em;">Pending Orders</div>
-            <div id="diag-pending-count" style="font-size:18px; font-weight:700; color:var(--color-on-surface); margin-top:6px; font-family:var(--font-mono);">0</div>
-            <div style="font-size:11px; color:var(--color-on-surface-variant); margin-top:2px;">Awaiting sync</div>
+          <div style="padding:16px; background:var(--color-surface-container-low); border:1.5px solid var(--color-surface-container-high); border-radius:12px;">
+            <div style="font-size:11px; color:var(--color-on-surface-variant); text-transform:uppercase; letter-spacing:0.05em; font-weight:800;">Pending Orders</div>
+            <div id="diag-pending-count" style="font-size:18px; font-weight:800; color:var(--color-on-surface); margin-top:6px; font-family:var(--font-mono);">0</div>
+            <div style="font-size:11px; color:var(--color-on-surface-variant); margin-top:2px; font-weight:600;">Awaiting sync</div>
           </div>
         </div>
 
@@ -785,18 +792,18 @@ function renderDiagnosticsTab() {
           <button id="btn-force-sync" class="btn btn-primary" style="background:#FFB703; color:#412d00; font-weight:700; font-size:12px; gap:6px;">
             <span class="material-symbols-outlined" style="font-size:16px;">sync</span> Force Sync Pending Orders
           </button>
-          <button id="btn-refresh-data" class="btn btn-secondary" style="font-size:12px; gap:6px;">
+          <button id="btn-refresh-data" class="btn btn-secondary" style="font-size:12px; gap:6px; font-weight:700;">
             <span class="material-symbols-outlined" style="font-size:16px;">refresh</span> Refresh Entity Data
           </button>
-          <button id="btn-clear-cache" class="btn btn-ghost" style="font-size:12px; gap:6px; color:var(--color-error);">
+          <button id="btn-clear-cache" class="btn btn-ghost" style="font-size:12px; gap:6px; color:#DC2626; font-weight:700;">
             <span class="material-symbols-outlined" style="font-size:16px;">delete_sweep</span> Clear Local Cache
           </button>
         </div>
 
         <!-- Cache Warnings -->
-        <div style="margin-top:12px; padding:14px 16px; background:rgba(255,107,53,0.06); border:1px solid rgba(255,107,53,0.15); border-radius:12px; display:flex; align-items:center; gap:12px;">
-          <span class="material-symbols-outlined" style="font-size:20px; color:#FF6B35;">warning</span>
-          <span style="font-size:12px; color:var(--color-on-surface-variant);">Clearing the cache will permanently remove all unsynced offline data. This action cannot be undone.</span>
+        <div style="margin-top:12px; padding:14px 16px; background:rgba(239,68,68,0.12); border:1px solid rgba(239,68,68,0.3); border-radius:12px; display:flex; align-items:center; gap:12px;">
+          <span class="material-symbols-outlined" style="font-size:20px; color:#DC2626;">warning</span>
+          <span style="font-size:12px; font-weight:600; color:#7F1D1D;">Clearing the cache will permanently remove all unsynced offline data. This action cannot be undone.</span>
         </div>
       </div>
 

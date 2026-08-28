@@ -1164,31 +1164,50 @@
 .settings-label {
   display: block;
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 800;
   text-transform: uppercase;
   letter-spacing: 0.05em;
   color: var(--color-on-surface-variant);
   margin-bottom: 6px;
+}
+[data-theme="light"] .settings-label,
+.light .settings-label {
+  color: #334155;
 }
 
 .settings-input {
   width: 100%;
   padding: 10px 14px;
   background: var(--color-surface-container-low);
-  border: 1px solid var(--color-surface-container-high);
+  border: 1.5px solid var(--color-surface-container-highest);
   border-radius: 10px;
   color: var(--color-on-surface);
   font-size: 13px;
+  font-weight: 600;
   transition: border-color 0.15s, box-shadow 0.15s;
+}
+[data-theme="light"] .settings-input,
+.light .settings-input {
+  background: #FFFFFF;
+  border-color: #CBD5E1;
+  color: #0F172A;
 }
 .settings-input:focus {
   outline: none;
-  border-color: #FFB703;
-  box-shadow: 0 0 0 2px rgba(255,184,0,0.15);
+  border-color: #FBAC03;
+  box-shadow: 0 0 0 3px rgba(251, 172, 3, 0.2);
+}
+[data-theme="light"] .settings-input:focus,
+.light .settings-input:focus {
+  border-color: #D97706;
 }
 .settings-input::placeholder {
   color: var(--color-on-surface-variant);
-  opacity: 0.5;
+  opacity: 0.7;
+}
+[data-theme="light"] .settings-input::placeholder,
+.light .settings-input::placeholder {
+  color: #94A3B8;
 }
 
 .settings-segment-btn {
@@ -1197,22 +1216,35 @@
   justify-content: center;
   gap: 6px;
   padding: 10px 14px;
-  border: 1px solid var(--color-surface-container-high);
+  border: 1.5px solid var(--color-surface-container-high);
   border-radius: 10px;
   background: var(--color-surface-container-low);
   color: var(--color-on-surface-variant);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 700;
   cursor: pointer;
   transition: all 0.15s;
+}
+[data-theme="light"] .settings-segment-btn,
+.light .settings-segment-btn {
+  background: #F8FAFC;
+  border-color: #E2E8F0;
+  color: #475569;
 }
 .settings-segment-btn:hover {
   background: var(--color-surface-container);
 }
 .settings-segment-btn--active {
-  background: rgba(255,184,0,0.12) !important;
-  border-color: rgba(255,184,0,0.4) !important;
-  color: #FFB703 !important;
+  background: rgba(251, 172, 3, 0.16) !important;
+  border-color: rgba(251, 172, 3, 0.45) !important;
+  color: #78350F !important;
+  font-weight: 800 !important;
+}
+[data-theme="light"] .settings-segment-btn--active,
+.light .settings-segment-btn--active {
+  background: #FEF3C7 !important;
+  border-color: #F59E0B !important;
+  color: #92400E !important;
 }
 
 .settings-toggle {
