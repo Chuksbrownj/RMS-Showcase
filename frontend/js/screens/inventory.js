@@ -92,19 +92,19 @@ function renderInventoryShell() {
     </div>
 
     <!-- Data Table Card -->
-    <div class="card" style="background:var(--color-surface); padding:0; border-radius:16px; overflow:hidden; box-shadow:var(--shadow-card); width:100%; display:flex; flex-direction:column;">
+    <div class="card" style="background:var(--color-surface); padding:0; border-radius:16px; overflow:hidden; box-shadow:var(--shadow-card); width:100%; display:flex; flex-direction:column; border:1px solid var(--color-surface-container-high);">
       <div class="staff-scroll" style="overflow-x:auto; overflow-y:auto; width:100%; min-height:300px; max-height:calc(100vh - 360px);">
         <table style="width:100%; border-collapse:collapse; text-align:left; font-size:var(--text-body-sm-size);">
           <thead style="position:sticky; top:0; z-index:10;">
-            <tr style="background:var(--color-surface-container); color:var(--color-on-surface-variant); font-family:var(--font-mono); text-transform:uppercase; font-size:11px; letter-spacing:0.05em; border-bottom:1px solid var(--color-surface-container-high);">
-              <th style="padding:16px 20px; background:var(--color-surface-container);">Product</th>
-              <th style="padding:16px 12px; background:var(--color-surface-container);">Category / SKU</th>
-              <th style="padding:16px 12px; background:var(--color-surface-container);">Cost Price</th>
-              <th style="padding:16px 12px; background:var(--color-surface-container);">Selling Price</th>
-              <th style="padding:16px 12px; background:var(--color-surface-container);">Stock Level</th>
-              <th style="padding:16px 12px; background:var(--color-surface-container);">Status</th>
-              <th style="padding:16px 12px; background:var(--color-surface-container);">Recipe Mapping</th>
-              <th style="padding:16px 20px; text-align:right; background:var(--color-surface-container);">Actions</th>
+            <tr style="background:var(--color-surface-container-high); color:var(--color-on-surface); font-family:var(--font-mono); text-transform:uppercase; font-size:11px; font-weight:800; letter-spacing:0.06em; border-bottom:2px solid var(--color-surface-container-highest);">
+              <th style="padding:14px 20px; background:var(--color-surface-container-high); color:var(--color-on-surface); font-weight:800;">Product</th>
+              <th style="padding:14px 12px; background:var(--color-surface-container-high); color:var(--color-on-surface); font-weight:800;">Category / SKU</th>
+              <th style="padding:14px 12px; background:var(--color-surface-container-high); color:var(--color-on-surface); font-weight:800;">Cost Price</th>
+              <th style="padding:14px 12px; background:var(--color-surface-container-high); color:var(--color-on-surface); font-weight:800;">Selling Price</th>
+              <th style="padding:14px 12px; background:var(--color-surface-container-high); color:var(--color-on-surface); font-weight:800;">Stock Level</th>
+              <th style="padding:14px 12px; background:var(--color-surface-container-high); color:var(--color-on-surface); font-weight:800;">Status</th>
+              <th style="padding:14px 12px; background:var(--color-surface-container-high); color:var(--color-on-surface); font-weight:800;">Recipe Mapping</th>
+              <th style="padding:14px 20px; text-align:right; background:var(--color-surface-container-high); color:var(--color-on-surface); font-weight:800;">Actions</th>
             </tr>
           </thead>
           <tbody id="inv-table-body">
@@ -276,43 +276,43 @@ function renderMetrics(el) {
   
   container.innerHTML = `
     <!-- Total Items -->
-    <div class="stat-card" style="background:var(--color-surface);">
-      <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:12px;">
-        <span class="stat-card__label">Total Tracked SKUs</span>
-        <span class="material-symbols-outlined text-primary" style="background:rgba(255,184,0,0.1); padding:6px; border-radius:6px;">inventory_2</span>
+    <div class="stat-card" style="background:var(--color-surface); border:1px solid var(--color-surface-container-high); border-radius:16px; padding:18px 20px; box-shadow:var(--shadow-card);">
+      <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:10px;">
+        <span class="stat-card__label" style="font-weight:800; font-size:11px; text-transform:uppercase; letter-spacing:0.05em; color:var(--color-on-surface-variant);">Total Tracked SKUs</span>
+        <span class="material-symbols-outlined" style="background:rgba(100,116,139,0.12); color:var(--color-on-surface); border:1px solid rgba(100,116,139,0.25); padding:6px; border-radius:8px; font-size:18px;">inventory_2</span>
       </div>
-      <div class="stat-card__value">${m.totalItems}</div>
-      <p class="text-label-md text-on-surface-variant mt-2">Active catalog & ingredients</p>
+      <div class="stat-card__value" style="font-weight:900; font-size:28px; color:var(--color-on-surface);">${m.totalItems}</div>
+      <p class="text-label-md mt-1" style="font-weight:600; font-size:12px; color:var(--color-on-surface-variant);">Active catalog & ingredients</p>
     </div>
 
     <!-- Low Stock -->
-    <div class="stat-card" style="background:var(--color-surface); border-color:${m.lowStockCount > 0 ? 'rgba(255,184,0,0.6)' : 'var(--color-surface-container-high)'};">
-      <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:12px;">
-        <span class="stat-card__label">Low Stock Alerts</span>
-        <span class="material-symbols-outlined" style="color:#FFB703; background:rgba(255,184,0,0.1); padding:6px; border-radius:6px;">warning</span>
+    <div class="stat-card" style="background:var(--color-surface); border:1px solid ${m.lowStockCount > 0 ? 'rgba(251,172,3,0.45)' : 'var(--color-surface-container-high)'}; border-radius:16px; padding:18px 20px; box-shadow:var(--shadow-card);">
+      <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:10px;">
+        <span class="stat-card__label" style="font-weight:800; font-size:11px; text-transform:uppercase; letter-spacing:0.05em; color:#78350F;">Low Stock Alerts</span>
+        <span class="material-symbols-outlined" style="color:#78350F; background:rgba(251,172,3,0.16); border:1px solid rgba(251,172,3,0.35); padding:6px; border-radius:8px; font-size:18px;">warning</span>
       </div>
-      <div class="stat-card__value" style="color:#FFB703;">${m.lowStockCount}</div>
-      <p class="text-label-md text-on-surface-variant mt-2">Items below threshold</p>
+      <div class="stat-card__value" style="font-weight:900; font-size:28px; color:#78350F;">${m.lowStockCount}</div>
+      <p class="text-label-md mt-1" style="font-weight:600; font-size:12px; color:#78350F;">Items below threshold</p>
     </div>
 
     <!-- Out of Stock -->
-    <div class="stat-card" style="background:var(--color-surface); border-color:${m.outOfStockCount > 0 ? 'rgba(255,80,80,0.6)' : 'var(--color-surface-container-high)'};">
-      <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:12px;">
-        <span class="stat-card__label">Out of Stock</span>
-        <span class="material-symbols-outlined" style="color:var(--color-error); background:rgba(147,0,10,0.2); padding:6px; border-radius:6px;">block</span>
+    <div class="stat-card" style="background:var(--color-surface); border:1px solid ${m.outOfStockCount > 0 ? 'rgba(239,68,68,0.45)' : 'var(--color-surface-container-high)'}; border-radius:16px; padding:18px 20px; box-shadow:var(--shadow-card);">
+      <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:10px;">
+        <span class="stat-card__label" style="font-weight:800; font-size:11px; text-transform:uppercase; letter-spacing:0.05em; color:#7F1D1D;">Out of Stock</span>
+        <span class="material-symbols-outlined" style="color:#7F1D1D; background:rgba(239,68,68,0.14); border:1px solid rgba(239,68,68,0.35); padding:6px; border-radius:8px; font-size:18px;">block</span>
       </div>
-      <div class="stat-card__value" style="color:var(--color-error);">${m.outOfStockCount}</div>
-      <p class="text-label-md text-on-surface-variant mt-2">Immediate restock required</p>
+      <div class="stat-card__value" style="font-weight:900; font-size:28px; color:#7F1D1D;">${m.outOfStockCount}</div>
+      <p class="text-label-md mt-1" style="font-weight:600; font-size:12px; color:#7F1D1D;">Immediate restock required</p>
     </div>
 
     <!-- Inventory Valuation -->
-    <div class="stat-card" style="background:var(--color-surface);">
-      <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:12px;">
-        <span class="stat-card__label">Total Stock Value</span>
-        <span class="material-symbols-outlined text-tertiary-container" style="background:rgba(75,220,161,0.1); padding:6px; border-radius:6px;">payments</span>
+    <div class="stat-card" style="background:var(--color-surface); border:1px solid var(--color-surface-container-high); border-radius:16px; padding:18px 20px; box-shadow:var(--shadow-card);">
+      <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:10px;">
+        <span class="stat-card__label" style="font-weight:800; font-size:11px; text-transform:uppercase; letter-spacing:0.05em; color:#043A2B;">Total Stock Value</span>
+        <span class="material-symbols-outlined" style="color:#043A2B; background:rgba(74,207,142,0.16); border:1px solid rgba(74,207,142,0.35); padding:6px; border-radius:8px; font-size:18px;">payments</span>
       </div>
-      <div class="stat-card__value text-tertiary-container">${formatCurrency(m.totalValuation)}</div>
-      <p class="text-label-md text-on-surface-variant mt-2">Based on cost prices</p>
+      <div class="stat-card__value" style="font-weight:900; font-size:28px; color:#043A2B; font-family:var(--font-mono);">${formatCurrency(m.totalValuation)}</div>
+      <p class="text-label-md mt-1" style="font-weight:600; font-size:12px; color:var(--color-on-surface-variant);">Based on cost prices</p>
     </div>
   `;
 }
@@ -350,8 +350,8 @@ function renderTableBody(el) {
     tbody.innerHTML = `
       <tr>
         <td colspan="8" style="padding:48px; text-align:center; color:var(--color-on-surface-variant);">
-          <span class="material-symbols-outlined" style="font-size:48px; opacity:0.5;">inventory</span>
-          <p class="text-body-md mt-2">No inventory items match the current filters.</p>
+          <span class="material-symbols-outlined" style="font-size:48px; opacity:0.35;">inventory</span>
+          <p class="text-body-md mt-2" style="font-weight:600;">No inventory items match the current filters.</p>
         </td>
       </tr>
     `;
@@ -362,11 +362,26 @@ function renderTableBody(el) {
     const isOutOfStock = item.quantity === 0;
     const isLowStock = item.quantity > 0 && item.quantity <= (item.minThreshold || 5);
     
-    let statusChip = `<span class="chip" style="background:rgba(75,220,161,0.15); color:var(--color-tertiary-container); border:1px solid rgba(75,220,161,0.3);">In Stock</span>`;
+    let statusChip = `
+      <span class="chip" style="background:rgba(74,207,142,0.16); color:#043A2B; border:1px solid rgba(74,207,142,0.35); font-weight:800; font-size:11px; padding:3px 10px; border-radius:6px; display:inline-flex; align-items:center; gap:5px; text-transform:uppercase; letter-spacing:0.03em;">
+        <span style="width:6px; height:6px; border-radius:50%; background:#4ACF8E; display:inline-block;"></span>
+        In Stock
+      </span>
+    `;
     if (isOutOfStock) {
-      statusChip = `<span class="chip" style="background:rgba(147,0,10,0.25); color:var(--color-error); border:1px solid rgba(255,180,171,0.4);">Out of Stock</span>`;
+      statusChip = `
+        <span class="chip" style="background:rgba(239,68,68,0.14); color:#7F1D1D; border:1px solid rgba(239,68,68,0.35); font-weight:800; font-size:11px; padding:3px 10px; border-radius:6px; display:inline-flex; align-items:center; gap:5px; text-transform:uppercase; letter-spacing:0.03em;">
+          <span style="width:6px; height:6px; border-radius:50%; background:#DC2626; display:inline-block;"></span>
+          Out of Stock
+        </span>
+      `;
     } else if (isLowStock) {
-      statusChip = `<span class="chip" style="background:rgba(255,184,0,0.2); color:#FFB703; border:1px solid rgba(255,184,0,0.4);">Low Stock (≤ ${item.minThreshold})</span>`;
+      statusChip = `
+        <span class="chip" style="background:rgba(251,172,3,0.16); color:#78350F; border:1px solid rgba(251,172,3,0.35); font-weight:800; font-size:11px; padding:3px 10px; border-radius:6px; display:inline-flex; align-items:center; gap:5px; text-transform:uppercase; letter-spacing:0.03em;">
+          <span style="width:6px; height:6px; border-radius:50%; background:#FBAC03; display:inline-block;"></span>
+          Low Stock (≤ ${item.minThreshold || 5})
+        </span>
+      `;
     }
 
     const marginPct = item.sellingPrice > 0 
@@ -376,15 +391,15 @@ function renderTableBody(el) {
     const recipeCount = Array.isArray(item.recipe) ? item.recipe.length : 0;
 
     return `
-      <tr style="border-bottom:1px solid rgba(81,69,50,0.2); transition:background 0.15s;" onmouseover="this.style.background='var(--color-surface-container-high)'" onmouseout="this.style.background='transparent'">
+      <tr style="border-bottom:1px solid var(--color-surface-container-high); transition:background 0.15s;" onmouseover="this.style.background='var(--color-surface-container-low)'" onmouseout="this.style.background='transparent'">
         
         <!-- Product Thumbnail & Name -->
         <td style="padding:14px 20px;">
           <div style="display:flex; align-items:center; gap:12px;">
             <img src="${item.image || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=400'}" style="width:44px; height:44px; border-radius:8px; object-fit:cover; border:1px solid var(--color-surface-container-highest);">
             <div>
-              <div style="font-weight:600; color:var(--color-on-surface); font-size:14px;">${item.name}</div>
-              ${item.isRawIngredient ? `<span class="text-label-md text-tertiary-container">Raw Prep Ingredient</span>` : ''}
+              <div style="font-weight:800; color:var(--color-on-surface); font-size:14px;">${item.name}</div>
+              ${item.isRawIngredient ? `<span class="chip" style="background:rgba(74,207,142,0.15); color:#043A2B; font-weight:700; font-size:10px; padding:1px 6px; border-radius:4px; margin-top:3px; display:inline-block;">Raw Prep Ingredient</span>` : ''}
             </div>
           </div>
         </td>
@@ -392,30 +407,30 @@ function renderTableBody(el) {
         <!-- Category & SKU -->
         <td style="padding:14px 12px;">
           <div style="display:flex; flex-direction:column; gap:4px;">
-            <span class="chip ${item.entity === 'BAR' ? 'chip--bar' : item.entity === 'GRILL' ? 'chip--grill' : 'chip--restaurant'}" style="align-self:flex-start; font-size:9px;">
+            <span class="chip ${item.entity === 'BAR' ? 'chip--bar' : item.entity === 'GRILL' ? 'chip--grill' : 'chip--restaurant'}" style="align-self:flex-start; font-size:10px; font-weight:800;">
               ${item.entity || 'KITCHEN'}
             </span>
-            <span style="font-family:var(--font-mono); font-size:12px; color:var(--color-on-surface-variant);">${item.sku || '—'}</span>
+            <span style="font-family:var(--font-mono); font-size:12px; color:var(--color-on-surface-variant); font-weight:600;">${item.sku || '—'}</span>
           </div>
         </td>
 
         <!-- Cost Price -->
-        <td style="padding:14px 12px; font-family:var(--font-mono); color:var(--color-on-surface-variant);">
+        <td style="padding:14px 12px; font-family:var(--font-mono); color:var(--color-on-surface-variant); font-weight:700; font-size:13px;">
           ${formatCurrency(item.costPrice || 0)}
         </td>
 
         <!-- Selling Price & Margin -->
         <td style="padding:14px 12px;">
-          ${item.isRawIngredient ? '<span class="text-label-md text-on-surface-variant">—</span>' : `
-            <div style="font-family:var(--font-mono); font-weight:600; color:var(--color-primary);">${formatCurrency(item.sellingPrice || 0)}</div>
-            ${marginPct !== null ? `<span class="text-label-md text-tertiary-container">${marginPct}% margin</span>` : ''}
+          ${item.isRawIngredient ? '<span class="text-label-md text-on-surface-variant" style="font-weight:600;">—</span>' : `
+            <div style="font-family:var(--font-mono); font-weight:800; color:var(--color-on-surface); font-size:14px;">${formatCurrency(item.sellingPrice || 0)}</div>
+            ${marginPct !== null ? `<span class="chip" style="background:rgba(74,207,142,0.14); color:#043A2B; font-weight:800; font-size:10px; padding:1px 6px; border-radius:4px; margin-top:2px; display:inline-block;">${marginPct}% margin</span>` : ''}
           `}
         </td>
 
         <!-- Stock Level & UOM -->
         <td style="padding:14px 12px;">
-          <div style="font-family:var(--font-mono); font-weight:700; font-size:15px; color:${isOutOfStock ? 'var(--color-error)' : isLowStock ? '#FFB703' : 'var(--color-on-surface)'};">
-            ${item.quantity} <span style="font-size:12px; font-weight:400; color:var(--color-on-surface-variant);">${item.uom || 'pcs'}</span>
+          <div style="font-family:var(--font-mono); font-weight:900; font-size:15px; color:${isOutOfStock ? '#7F1D1D' : isLowStock ? '#78350F' : 'var(--color-on-surface)'};">
+            ${item.quantity} <span style="font-size:12px; font-weight:600; color:var(--color-on-surface-variant);">${item.uom || 'pcs'}</span>
           </div>
         </td>
 
@@ -427,22 +442,22 @@ function renderTableBody(el) {
         <!-- Recipe Mapping Indicator -->
         <td style="padding:14px 12px;">
           ${recipeCount > 0 ? `
-            <span class="chip" style="background:rgba(255,184,0,0.1); color:#FFB703; border:1px solid rgba(255,184,0,0.3);">
-              <span class="material-symbols-outlined" style="font-size:12px;">restaurant_menu</span> ${recipeCount} Ingred.
+            <span class="chip" style="background:rgba(251,172,3,0.16); color:#78350F; border:1px solid rgba(251,172,3,0.35); font-weight:800; font-size:11px; padding:3px 8px; border-radius:6px; display:inline-flex; align-items:center; gap:4px;">
+              <span class="material-symbols-outlined" style="font-size:13px;">restaurant_menu</span> ${recipeCount} Ingred.
             </span>
-          ` : '<span class="text-label-md text-on-surface-variant">—</span>'}
+          ` : '<span class="text-label-md text-on-surface-variant" style="font-weight:600;">—</span>'}
         </td>
 
         <!-- Actions -->
         <td style="padding:14px 20px; text-align:right;">
           <div style="display:inline-flex; gap:6px;">
-            <button class="btn btn-secondary btn-sm btn-quick-restock" data-id="${item.id}" data-name="${item.name}" title="Restock quantity" style="height:32px; padding:0 8px;">
-              <span class="material-symbols-outlined" style="font-size:16px;">add</span> Restock
+            <button class="btn btn-sm btn-quick-restock" data-id="${item.id}" data-name="${item.name}" title="Restock quantity" style="height:32px; padding:0 10px; background:rgba(251,172,3,0.16); border:1px solid rgba(251,172,3,0.35); color:#78350F; font-weight:800; font-size:11px; border-radius:8px; display:inline-flex; align-items:center; gap:4px; cursor:pointer;">
+              <span class="material-symbols-outlined" style="font-size:15px; color:#B45309;">add</span> Restock
             </button>
-            <button class="btn-icon btn-edit-item" data-id="${item.id}" title="Edit Item" style="width:32px; height:32px;">
+            <button class="btn-icon btn-edit-item" data-id="${item.id}" title="Edit Item" style="width:32px; height:32px; border-radius:8px; color:var(--color-on-surface-variant); cursor:pointer;">
               <span class="material-symbols-outlined" style="font-size:16px;">edit</span>
             </button>
-            <button class="btn-icon btn-delete-item" data-id="${item.id}" title="Delete Item" style="width:32px; height:32px; color:var(--color-error);">
+            <button class="btn-icon btn-delete-item" data-id="${item.id}" title="Delete Item" style="width:32px; height:32px; border-radius:8px; color:#DC2626; cursor:pointer;">
               <span class="material-symbols-outlined" style="font-size:16px;">delete</span>
             </button>
           </div>
