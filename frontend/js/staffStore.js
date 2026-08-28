@@ -324,7 +324,7 @@ class StaffStore {
     }
     try {
       const data = localStorage.getItem(STORAGE_KEY);
-      if (data) {
+      if (data && data !== 'undefined' && data !== 'null') {
         const parsed = JSON.parse(data);
         if (parsed && Array.isArray(parsed.employees) && Array.isArray(parsed.roles)) {
           return {

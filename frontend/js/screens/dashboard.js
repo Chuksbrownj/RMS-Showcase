@@ -22,6 +22,7 @@ import { getInitials } from '../utils/helpers.js';
 import { CATEGORIES, resolveItemCategory, filterTransactionsByCategory, calculateCategoryMetrics } from '../utils/categoryHelper.js';
 import { openCashDrawerAuditModal } from '../components/cashDrawerAuditModal.js';
 import { calculateRevenueExpenseMetrics, generateRevenueExpenseChartSVG } from '../utils/dashboardMetrics.js';
+import { getRoleTokens } from '../utils/themeTokens.js';
 
 let unsubscribeDash = null;
 let unsubscribeInv = null;
@@ -214,28 +215,35 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
   // Filter low stock count by category
   const lowStockCount = dashCategory === 'ALL'
     ? invMetrics.lowStockCount
-    : (inventoryStore.getItems() || []).filter(item => resolveItemCategory(item) === dashCategory && Number(item.quantity || 0) <= Number(item.minThreshold || 0)).length;
+    : (inventoryStore.getAll() || []).filter(item => resolveItemCategory(item) === dashCategory && Number(item.quantity || 0) <= Number(item.minThreshold || 0)).length;
 
-  // Top selling items filtered by category
-  let topSellers = (dashData.topSellers || []).filter(item => dashCategory === 'ALL' || resolveItemCategory(item) === dashCategory);
-  if (topSellers.length === 0) {
-    const itemMap = {};
-    filteredTx.forEach(tx => {
-      (tx.items || []).forEach(i => {
-        const itemObj = i.item || i;
-        if (dashCategory === 'ALL' || resolveItemCategory(itemObj) === dashCategory) {
-          const id = itemObj.id || itemObj.name;
-          const name = itemObj.name || itemObj.itemName || 'Item';
-          const price = i.price || itemObj.sellingPrice || itemObj.price || 0;
-          const qty = i.qty || 1;
-          if (!itemMap[id]) itemMap[id] = { id, name, qty: 0, revenue: 0, img: itemObj.image || itemObj.img || '' };
-          itemMap[id].qty += qty;
-          itemMap[id].revenue += price * qty;
+  // Top selling items dynamically aggregated from live transactions matching selected category & date filter
+  const itemMap = {};
+  const transactionsForSellers = activeTxList.length > 0 ? activeTxList : (dashCategory === 'ALL' ? transactionStore.getAll() : filterTransactionsByCategory(transactionStore.getAll(), dashCategory));
+  transactionsForSellers.forEach(tx => {
+    (tx.items || []).forEach(i => {
+      const itemObj = i.item || i;
+      if (dashCategory === 'ALL' || resolveItemCategory(itemObj) === dashCategory) {
+        const id = itemObj.id || itemObj.name || itemObj.itemId;
+        const name = itemObj.name || itemObj.itemName || 'Item';
+        const price = Number(i.price || itemObj.sellingPrice || itemObj.price || 0);
+        const qty = Number(i.qty || i.quantity || 1);
+        if (!itemMap[id]) {
+          const invItem = inventoryStore.getById ? inventoryStore.getById(id) : null;
+          itemMap[id] = {
+            id,
+            name,
+            qty: 0,
+            revenue: 0,
+            img: (invItem && invItem.image) || itemObj.image || itemObj.img || ''
+          };
         }
-      });
+        itemMap[id].qty += qty;
+        itemMap[id].revenue += price * qty;
+      }
     });
-    topSellers = Object.values(itemMap).sort((a, b) => b.qty - a.qty);
-  }
+  });
+  const topSellers = Object.values(itemMap).sort((a, b) => b.qty - a.qty);
 
   // 30-Day Dynamic Revenue vs Expenses aggregation
   const allOrders = transactionStore.getAll();
@@ -419,7 +427,7 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
         <div class="card" style="background:var(--color-surface); border-radius:16px; padding:20px; box-shadow:0 10px 30px rgba(0,0,0,0.2); flex:1; display:flex; flex-direction:column;">
           <h3 class="text-headline-sm text-on-surface" style="margin-bottom:16px;">Staff Leaderboard</h3>
           <div style="display:flex;flex-direction:column; flex:1;">
-            ${renderLeaderboard()}
+            ${renderLeaderboard(filteredTx)}
           </div>
         </div>
       </div>
@@ -497,9 +505,26 @@ function renderBarChart(hourlyTraffic, maxVal) {
 
 /* ── Leaderboard ─────────────────────────────────────────────────────────── */
 
-function renderLeaderboard() {
+/* ── Leaderboard (Live Sales Attribution & Shift Hours) ───────────────────── */
+
+function renderLeaderboard(txList = []) {
   const employees = staffStore.getActiveEmployees();
   const schedule = staffStore.getSchedule();
+  const allTx = (txList && txList.length > 0) ? txList : transactionStore.getAll();
+
+  // 1. Aggregate live sales attribution per staff member
+  const staffSalesMap = new Map();
+  allTx.forEach(tx => {
+    const staffIdentifier = tx.serverStaffId || tx.waiter;
+    if (staffIdentifier) {
+      const cur = staffSalesMap.get(staffIdentifier) || { revenue: 0, orderCount: 0 };
+      cur.revenue += Number(tx.total || tx.totalAmount || tx.subtotal || 0);
+      cur.orderCount += 1;
+      staffSalesMap.set(staffIdentifier, cur);
+    }
+  });
+
+  // 2. Calculate shift hours and combine with sales
   const now = new Date();
   const weekStart = new Date(now);
   weekStart.setDate(now.getDate() - now.getDay() + 1);
@@ -509,13 +534,30 @@ function renderLeaderboard() {
   const ws = weekStart.toISOString().slice(0, 10);
   const we = weekEnd.toISOString().slice(0, 10);
 
-  const empStats = employees.slice(0, 5).map(emp => {
+  const empStats = employees.map(emp => {
     const shifts = schedule.filter(s => s.employeeId === emp.id && s.date >= ws && s.date <= we);
     const hours = shifts.reduce((sum, s) => sum + (s.hours || 0), 0);
-    const roleInfo = staffStore.getRoleByName(emp.role);
-    const color = roleInfo ? roleInfo.color : '#9e8f78';
-    return { name: emp.name, shifts: shifts.length, hours, color };
-  }).sort((a, b) => b.hours - a.hours);
+    const roleTokens = getRoleTokens(emp.role);
+    const color = roleTokens.accent || '#4ACF8E';
+    const salesData = staffSalesMap.get(emp.id) || staffSalesMap.get(emp.name) || { revenue: 0, orderCount: 0 };
+
+    return {
+      id: emp.id,
+      name: emp.name,
+      role: emp.role,
+      roleLabel: roleTokens.label,
+      shifts: shifts.length,
+      hours,
+      sales: salesData.revenue,
+      orders: salesData.orderCount,
+      color,
+      roleTokens,
+    };
+  }).sort((a, b) => {
+    // Sort by live sales revenue first, then hours
+    if (b.sales !== a.sales) return b.sales - a.sales;
+    return b.hours - a.hours;
+  }).slice(0, 5);
 
   if (empStats.length === 0) {
     return '<div style="text-align:center; padding:24px; color:var(--color-on-surface-variant); font-size:13px;">No active staff</div>';
@@ -523,13 +565,19 @@ function renderLeaderboard() {
 
   return empStats.map((e, i) => `
     <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 0;${i < empStats.length - 1 ? 'border-bottom:1px solid rgba(57,57,57,0.5);' : ''}; position:relative;">
-      ${i === 0 ? '<div style="position:absolute;left:-16px;width:4px;height:24px;background:var(--color-primary-container);border-radius:0 4px 4px 0;"></div>' : ''}
+      ${i === 0 ? '<div style="position:absolute;left:-16px;width:4px;height:24px;background:#FFB703;border-radius:0 4px 4px 0;"></div>' : ''}
       <div style="display:flex;align-items:center;gap:12px;">
-        <div class="avatar avatar--sm avatar--initials" style="background:${e.color}22; color:${e.color}; border-color:${e.color}44;">${getInitials(e.name)}</div>
+        <div class="avatar avatar--sm avatar--initials" style="background:${e.roleTokens.light.badgeBg}; color:${e.roleTokens.accent}; border:1px solid ${e.roleTokens.light.badgeBorder}; font-weight:800;">${getInitials(e.name)}</div>
         <div>
-          <div class="text-body-sm" style="font-weight:600; color:var(--color-on-surface);">${e.name.split(' ')[0]} ${e.name.split(' ').slice(-1)[0][0]}.</div>
-          <div class="text-label-md text-on-surface-variant">${e.shifts} shifts · ${e.hours}h</div>
+          <div class="text-body-sm" style="font-weight:700; color:var(--color-on-surface);">${e.name.split(' ')[0]} ${e.name.split(' ').slice(-1)[0][0]}.</div>
+          <div class="text-label-md text-on-surface-variant" style="font-size:11px;">
+            <span style="color:${e.roleTokens.accent}; font-weight:700;">${e.roleLabel}</span> • ${e.shifts} shifts (${e.hours}h)
+          </div>
         </div>
+      </div>
+      <div style="text-align:right;">
+        <div style="font-family:var(--font-mono); font-size:13px; font-weight:700; color:#FFB703;">${e.sales > 0 ? formatCurrency(e.sales) : `${e.hours}h`}</div>
+        <div class="text-label-md text-on-surface-variant" style="font-size:10px;">${e.orders > 0 ? `${e.orders} orders` : 'Scheduled'}</div>
       </div>
     </div>
   `).join('');

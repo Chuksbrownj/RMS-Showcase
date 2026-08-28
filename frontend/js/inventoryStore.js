@@ -254,6 +254,10 @@ class InventoryStore {
     return [...this.items];
   }
 
+  getItems() {
+    return [...this.items];
+  }
+
   getMenuItems() {
     return this.items.filter(i => !i.isRawIngredient);
   }
