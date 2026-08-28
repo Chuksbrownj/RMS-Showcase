@@ -231,12 +231,12 @@ function renderPos() {
         ${CATEGORIES.map(c => {
           const isActive = c.name === activeCategory;
           return `
-            <button class="card pos-cat-btn ${isActive ? 'card--active' : ''}" data-cat="${c.name}" style="display:flex;align-items:center;gap:12px;padding:12px;cursor:pointer;background:#1E1E1E;border-radius:12px;transition:all 0.2s;">
+            <button class="card pos-cat-btn ${isActive ? 'card--active' : ''}" data-cat="${c.name}" style="display:flex;align-items:center;gap:12px;padding:12px;cursor:pointer;background:var(--color-surface);border-radius:12px;transition:all 0.2s;">
               <div style="width:40px;height:40px;border-radius:8px;background:${c.color};color:${c.text};display:flex;align-items:center;justify-content:center;flex-shrink:0;">
                 <span class="material-symbols-outlined">${c.icon}</span>
               </div>
               <div style="text-align:left;">
-                <div class="text-body-md pos-cat-label" style="font-weight:600;font-size:14px;color:${isActive ? '#FFB703' : '#FFFFFF'};letter-spacing:-0.01em;">${c.name}</div>
+                <div class="text-body-md pos-cat-label" style="font-weight:600;font-size:14px;color:${isActive ? '#FFB703' : 'var(--color-on-surface)'};letter-spacing:-0.01em;">${c.name}</div>
               </div>
             </button>
           `;
@@ -584,18 +584,18 @@ function renderGrid(el) {
           
           <!-- Out of Stock Badge Overlay -->
           ${isOutOfStock ? `
-            <div style="position:absolute; inset:0; background:rgba(0,0,0,0.7); display:flex; align-items:center; justify-content:center;">
-              <span class="chip" style="background:var(--color-error); color:white; font-weight:700; font-size:11px; letter-spacing:0.05em;">OUT OF STOCK</span>
+            <div style="position:absolute; inset:0; background:rgba(0,0,0,0.65); backdrop-filter:blur(3px); -webkit-backdrop-filter:blur(3px); display:flex; align-items:center; justify-content:center; z-index:2;">
+              <span class="stock-badge stock-badge--out" style="font-size:11px; letter-spacing:0.05em; padding:4px 12px;">OUT OF STOCK</span>
             </div>
           ` : isLowStock ? `
-            <div style="position:absolute; top:8px; left:8px;">
-              <span class="chip" style="background:rgba(255,184,0,0.92); color:#412d00; font-weight:700; font-size:10px;">
+            <div style="position:absolute; top:8px; left:8px; z-index:2;">
+              <span class="stock-badge stock-badge--low">
                 LOW: ${item.quantity} ${uomDisplay}
               </span>
             </div>
           ` : `
-            <div style="position:absolute; top:8px; left:8px;">
-              <span class="chip" style="background:rgba(0,0,0,0.65); color:var(--color-on-surface); font-size:10px; font-weight:600;">
+            <div style="position:absolute; top:8px; left:8px; z-index:2;">
+              <span class="stock-badge stock-badge--standard">
                 ${item.quantity} ${uomDisplay}
               </span>
             </div>
@@ -603,8 +603,10 @@ function renderGrid(el) {
           
           <!-- SKU Badge -->
           ${item.sku ? `
-            <div style="position:absolute; bottom:6px; right:6px; background:rgba(0,0,0,0.75); padding:2px 6px; border-radius:4px; font-family:var(--font-mono); font-size:9px; color:var(--color-on-surface-variant);">
-              ${item.sku}
+            <div style="position:absolute; bottom:6px; right:6px; z-index:2;">
+              <span class="stock-badge stock-badge--sku">
+                ${item.sku}
+              </span>
             </div>
           ` : ''}
         </div>
@@ -842,7 +844,7 @@ function renderPendingBillsModal(el) {
     const isCurrent = String(tab.table) === String(posStore.getCurrentTable());
 
     return `
-      <div class="card" style="background:#1E1E1E; border:1px solid ${isCurrent ? '#4BDCA1' : 'var(--color-surface-container-high)'}; border-radius:12px; padding:16px; display:flex; justify-content:space-between; align-items:center; gap:14px;">
+      <div class="card" style="background:var(--color-surface); border:1px solid ${isCurrent ? '#4BDCA1' : 'var(--color-surface-container-high)'}; border-radius:12px; padding:16px; display:flex; justify-content:space-between; align-items:center; gap:14px;">
         <div style="flex:1;">
           <div style="display:flex; align-items:center; gap:8px; margin-bottom:6px; flex-wrap:wrap;">
             <span style="font-weight:700; color:var(--color-primary); font-size:16px;">Table ${tab.table}</span>
@@ -893,7 +895,7 @@ function renderHeldOrdersModal(el) {
     const preview = h.cart.map(c => `${c.qty}x ${c.item.name}`).join(', ');
 
     return `
-      <div class="card" style="background:#1E1E1E; border:1px solid var(--color-surface-container-high); border-radius:12px; padding:14px; display:flex; justify-content:space-between; align-items:center; gap:12px;">
+      <div class="card" style="background:var(--color-surface); border:1px solid var(--color-surface-container-high); border-radius:12px; padding:14px; display:flex; justify-content:space-between; align-items:center; gap:12px;">
         <div style="flex:1;">
           <div style="display:flex; align-items:center; gap:8px; margin-bottom:4px;">
             <span style="font-weight:700; color:var(--color-primary); font-size:15px;">Table ${h.table}</span>

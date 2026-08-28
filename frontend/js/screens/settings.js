@@ -15,14 +15,25 @@ let unsubscribe = null;
 let activeTab = 'general';
 
 export function mountSettings(el) {
-  if (unsubscribe) unsubscribe();
-  unsubscribe = settingsStore.subscribe(() => renderCurrentView(el));
+  if (unsubscribe) {
+    unsubscribe();
+    unsubscribe = null;
+  }
+  // Decouple background store notifications from active user form editing
   renderCurrentView(el);
 }
 
 function renderCurrentView(el) {
+  const scrollContainer = el.querySelector('.staff-scroll');
+  const savedScrollTop = scrollContainer ? scrollContainer.scrollTop : 0;
+
   el.innerHTML = renderShell();
   bindEvents(el);
+
+  const newScrollContainer = el.querySelector('.staff-scroll');
+  if (newScrollContainer && savedScrollTop > 0) {
+    newScrollContainer.scrollTop = savedScrollTop;
+  }
 }
 
 /* ════════════════════════════════════════════════════════════════════════════
@@ -56,7 +67,7 @@ function renderShell() {
     <div style="display:flex; flex-direction:row; align-items:flex-start; gap:28px; width:100%; flex:1; min-height:0;">
 
       <!-- Left Tab Rail (Sidebar) -->
-      <div class="card" style="background:#1E1E1E; border-radius:16px; padding:16px; display:flex; flex-direction:column; gap:6px; min-width:240px; width:240px; flex-shrink:0; box-shadow:0 4px 20px rgba(0,0,0,0.15);">
+      <div class="card" style="background:var(--color-surface); border-radius:16px; padding:16px; display:flex; flex-direction:column; gap:6px; min-width:240px; width:240px; flex-shrink:0; box-shadow:var(--shadow-card);">
         ${renderTabButton('general', 'store', 'General')}
         ${renderTabButton('taxes', 'receipt_long', 'Taxes')}
         ${renderTabButton('receipts', 'confirmation_number', 'Receipts')}
@@ -66,8 +77,8 @@ function renderShell() {
       </div>
 
       <!-- Right Main Content Area -->
-      <div class="card" style="flex:1; min-width:0; background:#1E1E1E; border-radius:16px; padding:28px 32px; box-shadow:0 4px 20px rgba(0,0,0,0.15); display:flex; flex-direction:column;">
-        <div style="max-width:900px; width:100%;">
+      <div class="card" style="flex:1; min-width:0; background:var(--color-surface); border-radius:16px; padding:28px 32px; box-shadow:var(--shadow-card); display:flex; flex-direction:column;">
+        <div id="settings-tab-content" style="max-width:900px; width:100%;">
           ${renderTabContent()}
         </div>
       </div>
@@ -419,7 +430,7 @@ function renderCFDTab() {
               <span style="font-size:11px; font-weight:600; color:var(--color-on-surface-variant); min-width:20px; text-align:center; user-select:none;">${idx + 1}</span>
               <img src="${escapeHtml(img.url)}" alt="${escapeHtml(img.alt || '')}"
                 style="width:80px; height:48px; object-fit:cover; border-radius:6px; border:1px solid var(--color-surface-container-high); background:#222; flex-shrink:0;"
-                onerror="this.src='data:image/svg+xml,<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"80\" height=\"48\"><rect width=\"80\" height=\"48\" fill=\"%23333\"/><text x=\"40\" y=\"28\" text-anchor=\"middle\" fill=\"%23888\" font-size=\"10\">Error</text></svg>'">
+                onerror="this.onerror=null; this.style.opacity='0.4';">
               <div style="flex:1; min-width:0;">
                 <input type="text" class="settings-input cfd-image-alt" data-image-id="${img.id}" value="${escapeHtml(img.alt || '')}" placeholder="Alt text"
                   style="padding:6px 10px; font-size:12px; border:none; background:transparent; width:100%;">
@@ -568,7 +579,7 @@ function renderCFDTab() {
                 Mode: <strong style="color:#FFB703;">${c.qrDisplayMode === 'image' ? 'Manual Image Upload' : 'Dynamic URL'}</strong>
                 • Displays ${c.qrDisplayTrigger === 'checkout' ? 'at checkout' : c.qrDisplayTrigger === 'idle' ? 'on idle screen' : 'always'}
               </p>
-              <p style="font-size:11px; color:var(--color-on-surface-variant); margin-top:2px; font-family:var(--font-mono); overflow:hidden; text-overflow:ellipsis; max-width:400px;">
+              <p id="preview-cfd-qr-url" style="font-size:11px; color:var(--color-on-surface-variant); margin-top:2px; font-family:var(--font-mono); overflow:hidden; text-overflow:ellipsis; max-width:400px;">
                 ${c.qrDisplayMode === 'image' ? (c.cfdQrImage ? 'Custom QR image active' : 'No image uploaded yet') : escapeHtml(c.qrPaymentUrl || 'N/A')}
               </p>
             </div>
@@ -600,7 +611,7 @@ function renderCFDTab() {
               <div style="display:flex; justify-content:space-between; align-items:center;">
                 <div style="display:flex; align-items:center; gap:8px;">
                   <span class="chip" style="font-size:10px; background:rgba(255,184,0,0.15); color:#FFB703; font-weight:700;">Account #${idx + 1}</span>
-                  <span style="font-size:13px; font-weight:700; color:var(--color-on-surface);">${escapeHtml(b.bankName || 'New Bank')}</span>
+                  <span class="cfd-bank-card-title" style="font-size:13px; font-weight:700; color:var(--color-on-surface);">${escapeHtml(b.bankName || 'New Bank')}</span>
                 </div>
                 ${(settingsStore.getBankAccounts() || []).length > 1 ? `
                   <button type="button" class="btn-icon btn-remove-cfd-bank" data-bank-id="${b.id}" style="width:28px; height:28px; color:var(--color-error); cursor:pointer;" title="Remove this bank account">
@@ -875,11 +886,23 @@ function escapeHtml(str) {
    ════════════════════════════════════════════════════════════════════════════ */
 
 function bindEvents(el) {
-  // Tab switching
+  // Tab switching (preserves outer shell and scroll position)
   el.querySelectorAll('[data-settings-tab]').forEach(btn => {
     btn.addEventListener('click', () => {
       activeTab = btn.dataset.settingsTab;
-      renderCurrentView(el);
+      el.querySelectorAll('[data-settings-tab]').forEach(b => {
+        const isActive = b.dataset.settingsTab === activeTab;
+        b.classList.toggle('settings-tab-btn--active', isActive);
+        b.style.background = isActive ? 'rgba(255,184,0,0.12)' : 'transparent';
+        b.style.color = isActive ? '#FFB703' : 'var(--color-on-surface-variant)';
+      });
+      const tabContentEl = el.querySelector('#settings-tab-content');
+      if (tabContentEl) {
+        tabContentEl.innerHTML = renderTabContent();
+        bindEvents(el);
+      } else {
+        renderCurrentView(el);
+      }
     });
   });
 
@@ -1055,14 +1078,10 @@ function collectFormData(el) {
     });
   });
 
-  // Inline alt text editing
+  // Inline alt text editing (sync on blur)
   el.querySelectorAll('.cfd-image-alt').forEach(input => {
-    let debounce = null;
-    input.addEventListener('input', () => {
-      clearTimeout(debounce);
-      debounce = setTimeout(() => {
-        settingsStore.updateCarouselImage(input.dataset.imageId, { alt: input.value.trim() });
-      }, 500);
+    input.addEventListener('blur', () => {
+      settingsStore.updateCarouselImage(input.dataset.imageId, { alt: input.value.trim() });
     });
   });
 
@@ -1074,8 +1093,8 @@ function collectFormData(el) {
     });
   });
 
-  // CFD welcome message
-  el.querySelector('#cfd-welcome-msg')?.addEventListener('input', (e) => {
+  // CFD welcome message (sync on blur)
+  el.querySelector('#cfd-welcome-msg')?.addEventListener('blur', (e) => {
     settingsStore.updateCFD({ welcomeMessage: e.target.value.trim() });
   });
 
@@ -1161,6 +1180,12 @@ function collectFormData(el) {
     settingsStore.updateCFD({ qrSize: e.target.value });
   });
   el.querySelector('#cfd-qr-url')?.addEventListener('input', (e) => {
+    const previewEl = el.querySelector('#preview-cfd-qr-url');
+    if (previewEl) {
+      previewEl.textContent = e.target.value.trim() || 'N/A';
+    }
+  });
+  el.querySelector('#cfd-qr-url')?.addEventListener('blur', (e) => {
     settingsStore.updateCFD({ qrPaymentUrl: e.target.value.trim() });
   });
 
@@ -1183,21 +1208,28 @@ function collectFormData(el) {
     });
   });
 
-  // Inline Bank input updates
-  el.querySelectorAll('.cfd-bank-input-name, .cfd-bank-input-number, .cfd-bank-input-holder').forEach(input => {
-    let debounce = null;
+  // Bank name live card title update
+  el.querySelectorAll('.cfd-bank-input-name').forEach(input => {
     input.addEventListener('input', () => {
-      clearTimeout(debounce);
-      debounce = setTimeout(() => {
-        const bankId = input.dataset.bankId;
-        const card = input.closest('.cfd-bank-account-card');
-        if (card) {
-          const bankName = card.querySelector('.cfd-bank-input-name')?.value || '';
-          const accountNumber = card.querySelector('.cfd-bank-input-number')?.value || '';
-          const accountName = card.querySelector('.cfd-bank-input-holder')?.value || '';
-          settingsStore.updateBankAccount(bankId, { bankName, accountNumber, accountName });
-        }
-      }, 400);
+      const card = input.closest('.cfd-bank-account-card');
+      const titleEl = card?.querySelector('.cfd-bank-card-title');
+      if (titleEl) {
+        titleEl.textContent = input.value.trim() || 'New Bank';
+      }
+    });
+  });
+
+  // Bank inputs sync on blur (no layout destruction on typing)
+  el.querySelectorAll('.cfd-bank-input-name, .cfd-bank-input-number, .cfd-bank-input-holder').forEach(input => {
+    input.addEventListener('blur', () => {
+      const bankId = input.dataset.bankId;
+      const card = input.closest('.cfd-bank-account-card');
+      if (card) {
+        const bankName = card.querySelector('.cfd-bank-input-name')?.value || '';
+        const accountNumber = card.querySelector('.cfd-bank-input-number')?.value || '';
+        const accountName = card.querySelector('.cfd-bank-input-holder')?.value || '';
+        settingsStore.updateBankAccount(bankId, { bankName, accountNumber, accountName });
+      }
     });
   });
 

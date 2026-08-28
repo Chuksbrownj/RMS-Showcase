@@ -57,7 +57,7 @@ function renderInventoryShell() {
     </section>
 
     <!-- Navigation Tabs & Search Controls -->
-    <div class="card" style="background:#1E1E1E; padding:16px 20px; border-radius:16px; display:flex; flex-direction:column; gap:16px; width:100%;">
+    <div class="card" style="background:var(--color-surface); padding:16px 20px; border-radius:16px; display:flex; flex-direction:column; gap:16px; width:100%;">
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:16px;">
         
         <!-- Entity Tabs -->
@@ -92,19 +92,19 @@ function renderInventoryShell() {
     </div>
 
     <!-- Data Table Card -->
-    <div class="card" style="background:#1E1E1E; padding:0; border-radius:16px; overflow:hidden; box-shadow:0 10px 30px rgba(0,0,0,0.2); width:100%; display:flex; flex-direction:column;">
+    <div class="card" style="background:var(--color-surface); padding:0; border-radius:16px; overflow:hidden; box-shadow:var(--shadow-card); width:100%; display:flex; flex-direction:column;">
       <div class="staff-scroll" style="overflow-x:auto; overflow-y:auto; width:100%; min-height:300px; max-height:calc(100vh - 360px);">
         <table style="width:100%; border-collapse:collapse; text-align:left; font-size:var(--text-body-sm-size);">
           <thead style="position:sticky; top:0; z-index:10;">
-            <tr style="background:#262626; color:var(--color-on-surface-variant); font-family:var(--font-mono); text-transform:uppercase; font-size:11px; letter-spacing:0.05em; border-bottom:1px solid var(--color-outline-variant);">
-              <th style="padding:16px 20px; background:#262626;">Product</th>
-              <th style="padding:16px 12px; background:#262626;">Category / SKU</th>
-              <th style="padding:16px 12px; background:#262626;">Cost Price</th>
-              <th style="padding:16px 12px; background:#262626;">Selling Price</th>
-              <th style="padding:16px 12px; background:#262626;">Stock Level</th>
-              <th style="padding:16px 12px; background:#262626;">Status</th>
-              <th style="padding:16px 12px; background:#262626;">Recipe Mapping</th>
-              <th style="padding:16px 20px; text-align:right; background:#262626;">Actions</th>
+            <tr style="background:var(--color-surface-container); color:var(--color-on-surface-variant); font-family:var(--font-mono); text-transform:uppercase; font-size:11px; letter-spacing:0.05em; border-bottom:1px solid var(--color-surface-container-high);">
+              <th style="padding:16px 20px; background:var(--color-surface-container);">Product</th>
+              <th style="padding:16px 12px; background:var(--color-surface-container);">Category / SKU</th>
+              <th style="padding:16px 12px; background:var(--color-surface-container);">Cost Price</th>
+              <th style="padding:16px 12px; background:var(--color-surface-container);">Selling Price</th>
+              <th style="padding:16px 12px; background:var(--color-surface-container);">Stock Level</th>
+              <th style="padding:16px 12px; background:var(--color-surface-container);">Status</th>
+              <th style="padding:16px 12px; background:var(--color-surface-container);">Recipe Mapping</th>
+              <th style="padding:16px 20px; text-align:right; background:var(--color-surface-container);">Actions</th>
             </tr>
           </thead>
           <tbody id="inv-table-body">
@@ -276,7 +276,7 @@ function renderMetrics(el) {
   
   container.innerHTML = `
     <!-- Total Items -->
-    <div class="stat-card" style="background:#1E1E1E;">
+    <div class="stat-card" style="background:var(--color-surface);">
       <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:12px;">
         <span class="stat-card__label">Total Tracked SKUs</span>
         <span class="material-symbols-outlined text-primary" style="background:rgba(255,184,0,0.1); padding:6px; border-radius:6px;">inventory_2</span>
@@ -286,7 +286,7 @@ function renderMetrics(el) {
     </div>
 
     <!-- Low Stock -->
-    <div class="stat-card" style="background:#1E1E1E; border-color:${m.lowStockCount > 0 ? 'rgba(255,184,0,0.6)' : 'rgba(81,69,50,0.5)'};">
+    <div class="stat-card" style="background:var(--color-surface); border-color:${m.lowStockCount > 0 ? 'rgba(255,184,0,0.6)' : 'var(--color-surface-container-high)'};">
       <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:12px;">
         <span class="stat-card__label">Low Stock Alerts</span>
         <span class="material-symbols-outlined" style="color:#FFB703; background:rgba(255,184,0,0.1); padding:6px; border-radius:6px;">warning</span>
@@ -296,7 +296,7 @@ function renderMetrics(el) {
     </div>
 
     <!-- Out of Stock -->
-    <div class="stat-card" style="background:#1E1E1E; border-color:${m.outOfStockCount > 0 ? 'rgba(255,80,80,0.6)' : 'rgba(81,69,50,0.5)'};">
+    <div class="stat-card" style="background:var(--color-surface); border-color:${m.outOfStockCount > 0 ? 'rgba(255,80,80,0.6)' : 'var(--color-surface-container-high)'};">
       <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:12px;">
         <span class="stat-card__label">Out of Stock</span>
         <span class="material-symbols-outlined" style="color:var(--color-error); background:rgba(147,0,10,0.2); padding:6px; border-radius:6px;">block</span>
@@ -306,7 +306,7 @@ function renderMetrics(el) {
     </div>
 
     <!-- Inventory Valuation -->
-    <div class="stat-card" style="background:#1E1E1E;">
+    <div class="stat-card" style="background:var(--color-surface);">
       <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:12px;">
         <span class="stat-card__label">Total Stock Value</span>
         <span class="material-symbols-outlined text-tertiary-container" style="background:rgba(75,220,161,0.1); padding:6px; border-radius:6px;">payments</span>
