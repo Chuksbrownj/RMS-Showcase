@@ -280,14 +280,14 @@ function renderPos() {
           <!-- Row 1: Order number + Badge -->
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
             <div style="display:flex; align-items:center; gap:8px;">
-              <h2 style="font-size:18px; font-weight:900; color:#FFFFFF; letter-spacing:-0.02em; margin:0;">
+              <h2 style="font-size:18px; font-weight:900; color:var(--color-on-surface); letter-spacing:-0.02em; margin:0;">
                 Order <span id="pos-order-number-display">#${posStore.getCurrentOrderNumber()}</span>
               </h2>
-              <span id="pos-order-type-badge" class="chip chip--dine-in" style="font-size:10px; font-weight:900;">DINE-IN</span>
+              <span id="pos-order-type-badge" class="chip chip--dine-in" style="font-size:10px; font-weight:900; background:#FBAC03; border:1px solid #FBAC03; color:#241C06;">DINE-IN</span>
             </div>
             <!-- Options Button -->
             <div style="position:relative;">
-              <button id="btn-pos-options" class="btn btn-secondary btn-sm" title="More Options" style="background:var(--color-surface-container-high); border:none; border-radius:10px; color:var(--color-on-surface); height:36px; width:36px; padding:0; display:flex; align-items:center; justify-content:center;">
+              <button id="btn-pos-options" class="btn btn-secondary btn-sm" title="More Options" style="background:var(--color-surface-container-high); border:none; border-radius:10px; color:var(--color-on-surface-variant); height:36px; width:36px; padding:0; display:flex; align-items:center; justify-content:center; cursor:pointer;">
                 <span class="material-symbols-outlined" style="font-size:18px;">more_vert</span>
               </button>
               <!-- Dropdown Menu -->
@@ -312,14 +312,14 @@ function renderPos() {
           </div>
 
           <!-- Row 2: Sub-header Metadata -->
-          <div style="display:flex; justify-content:space-between; align-items:center; font-size:12px; color:#D1D5DB; font-weight:500; margin-bottom:12px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; font-size:12px; color:var(--color-on-surface-variant); font-weight:500; margin-bottom:12px; width:100%;">
             <div style="display:flex; align-items:center; gap:5px;">
-              <span class="material-symbols-outlined" style="font-size:15px; color:#9CA3AF;">table_bar</span>
-              <span id="pos-header-table-info">Table ${curTable} • ${guests} Guests</span>
+              <span class="material-symbols-outlined" style="font-size:15px; color:var(--color-on-surface-variant); opacity:0.8;">person</span>
+              <span id="pos-header-table-info">${curTable === 'Walk-in' ? 'Walk-in' : `Table ${curTable}`} • ${guests} Guest${guests !== 1 ? 's' : ''}</span>
             </div>
             <div style="display:flex; align-items:center; gap:8px;">
-              <span style="color:#9CA3AF;">Server: <strong style="color:#FFFFFF; font-weight:700;">Jenny Wilson</strong></span>
-              <button id="btn-quick-switch-table" class="chip" style="background:var(--color-surface-container-high); border:none; cursor:pointer; font-size:11px; font-weight:700; color:#FFB703; padding:3px 8px; border-radius:8px;">Switch Table</button>
+              <span style="color:var(--color-on-surface-variant);">Server: <strong id="pos-header-server-name" style="color:var(--color-on-surface); font-weight:700;">${activeServer.name}</strong></span>
+              <button id="btn-quick-switch-table" class="chip" style="background:var(--color-surface-container-high); border:1px solid var(--color-surface-container-high); cursor:pointer; font-size:10px; font-weight:700; color:#FFB703; padding:2px 8px; border-radius:8px; text-transform:uppercase; letter-spacing:0.04em;">● Switch Table</button>
             </div>
           </div>
 
@@ -599,15 +599,19 @@ function updateTableInfo(el) {
   const curTable = posStore.getCurrentTable();
   const guests = posStore.getGuests();
   const infoEl = el.querySelector('#pos-header-table-info');
+  const serverEl = el.querySelector('#pos-header-server-name');
   const isWalkInTable = curTable === 'Walk-in';
   const activeServer = posStore.getServer();
 
   if (infoEl) {
     if (isWalkInTable) {
-      infoEl.textContent = `Walk-in • ${guests} Guest${guests !== 1 ? 's' : ''} • Server: ${activeServer.name}`;
+      infoEl.textContent = `Walk-in • ${guests} Guest${guests !== 1 ? 's' : ''}`;
     } else {
-      infoEl.textContent = `Table ${curTable} • ${guests} Guests • Server: ${activeServer.name}`;
+      infoEl.textContent = `Table ${curTable} • ${guests} Guest${guests !== 1 ? 's' : ''}`;
     }
+  }
+  if (serverEl) {
+    serverEl.textContent = activeServer.name;
   }
 }
 
