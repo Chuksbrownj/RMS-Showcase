@@ -474,7 +474,7 @@ function renderCFDTab() {
       <!-- Payment QR Configuration -->
       <div style="border-top:1px solid var(--color-surface-container-high); padding-top:24px;">
         <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px;">Payment QR</h3>
-        <p class="text-body-sm text-on-surface-variant">Display a dynamic payment QR code on the CFD screen.</p>
+        <p class="text-body-sm text-on-surface-variant">Display a dynamic payment QR code or custom banking QR image on the CFD screen.</p>
 
         <div style="display:flex; flex-direction:column; gap:12px; margin-top:16px;">
           ${renderToggle('Enable Payment QR Display', 'cfd-qr-enabled', c.qrEnabled)}
@@ -495,40 +495,139 @@ function renderCFDTab() {
               </select>
             </div>
           </div>
-          ${renderField('Payment URL', 'cfd-qr-url', c.qrPaymentUrl, 'url', 'https://pay.example.com/')}
+
+          <!-- QR Mode Selector (Dynamic URL vs Manual Image Upload) -->
+          <div style="margin-top:16px;">
+            <label class="settings-label" style="margin-bottom:8px; display:block;">QR Code Source Mode</label>
+            <div style="display:flex; gap:10px;">
+              <button type="button" class="settings-segment-btn ${c.qrDisplayMode !== 'image' ? 'settings-segment-btn--active' : ''} btn-qr-mode" data-qr-mode="url" style="flex:1; padding:10px 16px; display:flex; align-items:center; justify-content:center; gap:8px;">
+                <span class="material-symbols-outlined" style="font-size:18px;">link</span> Dynamic Payment URL
+              </button>
+              <button type="button" class="settings-segment-btn ${c.qrDisplayMode === 'image' ? 'settings-segment-btn--active' : ''} btn-qr-mode" data-qr-mode="image" style="flex:1; padding:10px 16px; display:flex; align-items:center; justify-content:center; gap:8px;">
+                <span class="material-symbols-outlined" style="font-size:18px;">upload_file</span> Manual Image Upload
+              </button>
+            </div>
+          </div>
+
+          <!-- Dynamic URL Input (Visible when URL mode active) -->
+          <div id="cfd-qr-url-container" style="display:${c.qrDisplayMode !== 'image' ? 'block' : 'none'}; margin-top:16px;">
+            ${renderField('Payment URL', 'cfd-qr-url', c.qrPaymentUrl, 'url', 'https://pay.midnightservice.com/')}
+          </div>
+
+          <!-- Manual Image Upload Zone (Visible when Image mode active) -->
+          <div id="cfd-qr-image-container" style="display:${c.qrDisplayMode === 'image' ? 'block' : 'none'}; margin-top:16px;">
+            <label class="settings-label" style="margin-bottom:6px; display:block;">Upload QR Code Image</label>
+            <div id="cfd-qr-dropzone" style="border:2px dashed ${c.cfdQrImage ? '#FFB703' : 'var(--color-surface-container-high)'}; border-radius:12px; padding:22px; text-align:center; background:var(--color-surface-container-low); cursor:pointer; transition:all 0.2s;">
+              <input type="file" id="cfd-qr-file-input" accept="image/*" style="display:none;">
+              <span class="material-symbols-outlined" style="font-size:36px; color:#FFB703; display:block; margin-bottom:8px;">qr_code_scanner</span>
+              <p style="font-size:13px; font-weight:600; color:var(--color-on-surface); margin-bottom:4px;">Click or drag & drop custom QR code image</p>
+              <p style="font-size:11px; color:var(--color-on-surface-variant);">Supports PNG, JPG, SVG, WEBP (Max 5MB)</p>
+              ${c.cfdQrImage ? `
+                <div style="margin-top:12px; display:inline-flex; align-items:center; gap:8px; background:rgba(255,183,3,0.12); padding:4px 14px; border-radius:99px; border:1px solid rgba(255,183,3,0.3);">
+                  <span style="font-size:11px; color:#FFB703; font-weight:700;">Custom QR Active</span>
+                  <button type="button" id="btn-remove-qr-image" style="background:none; border:none; color:var(--color-error); cursor:pointer; padding:0; display:flex; align-items:center;">
+                    <span class="material-symbols-outlined" style="font-size:16px;">cancel</span>
+                  </button>
+                </div>
+              ` : ''}
+            </div>
+          </div>
         ` : ''}
 
         <!-- QR Preview -->
         ${c.qrEnabled ? `
-          <div style="margin-top:16px; padding:20px; background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px; display:flex; align-items:center; gap:20px;">
-            <div style="width:${c.qrSize === 'large' ? '120px' : c.qrSize === 'medium' ? '90px' : '60px'}; height:${c.qrSize === 'large' ? '120px' : c.qrSize === 'medium' ? '90px' : '60px'}; background:#fff; border-radius:8px; display:flex; align-items:center; justify-content:center; flex-shrink:0;">
-              <svg viewBox="0 0 100 100" width="80%" height="80%">
-                <rect x="10" y="10" width="30" height="30" rx="4" fill="#111"/>
-                <rect x="60" y="10" width="30" height="30" rx="4" fill="#111"/>
-                <rect x="10" y="60" width="30" height="30" rx="4" fill="#111"/>
-                <rect x="15" y="15" width="20" height="20" rx="2" fill="#fff"/>
-                <rect x="20" y="20" width="10" height="10" fill="#111"/>
-                <rect x="65" y="15" width="20" height="20" rx="2" fill="#fff"/>
-                <rect x="70" y="20" width="10" height="10" fill="#111"/>
-                <rect x="15" y="65" width="20" height="20" rx="2" fill="#fff"/>
-                <rect x="20" y="70" width="10" height="10" fill="#111"/>
-                <rect x="50" y="50" width="8" height="8" fill="#111"/>
-                <rect x="62" y="50" width="8" height="8" fill="#111"/>
-                <rect x="74" y="50" width="8" height="8" fill="#111"/>
-                <rect x="50" y="62" width="8" height="8" fill="#111"/>
-                <rect x="74" y="62" width="8" height="8" fill="#111"/>
-                <rect x="50" y="74" width="8" height="8" fill="#111"/>
-                <rect x="62" y="74" width="8" height="8" fill="#111"/>
-                <rect x="74" y="74" width="8" height="8" fill="#111"/>
-              </svg>
+          <div style="margin-top:16px; padding:18px 20px; background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px; display:flex; align-items:center; gap:20px;">
+            <div style="width:${c.qrSize === 'large' ? '120px' : c.qrSize === 'medium' ? '96px' : '72px'}; height:${c.qrSize === 'large' ? '120px' : c.qrSize === 'medium' ? '96px' : '72px'}; background:#fff; border-radius:10px; display:flex; align-items:center; justify-content:center; flex-shrink:0; overflow:hidden; border:2px solid #FFB703; padding:4px;">
+              ${c.qrDisplayMode === 'image' && c.cfdQrImage ? `
+                <img src="${c.cfdQrImage}" alt="Custom QR Preview" style="width:100%; height:100%; object-fit:contain; border-radius:6px;">
+              ` : `
+                <svg viewBox="0 0 100 100" width="85%" height="85%">
+                  <rect x="10" y="10" width="30" height="30" rx="4" fill="#111"/>
+                  <rect x="60" y="10" width="30" height="30" rx="4" fill="#111"/>
+                  <rect x="10" y="60" width="30" height="30" rx="4" fill="#111"/>
+                  <rect x="15" y="15" width="20" height="20" rx="2" fill="#fff"/>
+                  <rect x="20" y="20" width="10" height="10" fill="#FFB703"/>
+                  <rect x="65" y="15" width="20" height="20" rx="2" fill="#fff"/>
+                  <rect x="70" y="20" width="10" height="10" fill="#FFB703"/>
+                  <rect x="15" y="65" width="20" height="20" rx="2" fill="#fff"/>
+                  <rect x="20" y="70" width="10" height="10" fill="#FFB703"/>
+                  <rect x="50" y="50" width="8" height="8" fill="#111"/>
+                  <rect x="62" y="50" width="8" height="8" fill="#111"/>
+                  <rect x="74" y="50" width="8" height="8" fill="#111"/>
+                  <rect x="50" y="62" width="8" height="8" fill="#111"/>
+                  <rect x="74" y="62" width="8" height="8" fill="#111"/>
+                  <rect x="50" y="74" width="8" height="8" fill="#111"/>
+                  <rect x="62" y="74" width="8" height="8" fill="#111"/>
+                  <rect x="74" y="74" width="8" height="8" fill="#111"/>
+                </svg>
+              `}
             </div>
             <div>
-              <p style="font-size:13px; font-weight:600; color:var(--color-on-surface);">Payment QR Preview</p>
-              <p style="font-size:11px; color:var(--color-on-surface-variant); margin-top:4px;">Displays ${c.qrDisplayTrigger === 'checkout' ? 'at checkout' : c.qrDisplayTrigger === 'idle' ? 'on idle screen' : 'always'}</p>
-              <p style="font-size:11px; color:#FFB703; margin-top:2px; font-family:var(--font-mono);">${escapeHtml(c.qrPaymentUrl || 'N/A')}</p>
+              <p style="font-size:13px; font-weight:700; color:var(--color-on-surface);">Payment QR Preview</p>
+              <p style="font-size:11px; color:var(--color-on-surface-variant); margin-top:2px;">
+                Mode: <strong style="color:#FFB703;">${c.qrDisplayMode === 'image' ? 'Manual Image Upload' : 'Dynamic URL'}</strong>
+                • Displays ${c.qrDisplayTrigger === 'checkout' ? 'at checkout' : c.qrDisplayTrigger === 'idle' ? 'on idle screen' : 'always'}
+              </p>
+              <p style="font-size:11px; color:var(--color-on-surface-variant); margin-top:2px; font-family:var(--font-mono); overflow:hidden; text-overflow:ellipsis; max-width:400px;">
+                ${c.qrDisplayMode === 'image' ? (c.cfdQrImage ? 'Custom QR image active' : 'No image uploaded yet') : escapeHtml(c.qrPaymentUrl || 'N/A')}
+              </p>
             </div>
           </div>
         ` : ''}
+      </div>
+
+      <!-- Bank Details Configuration Section -->
+      <div style="border-top:1px solid var(--color-surface-container-high); padding-top:24px;">
+        <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:4px; flex-wrap:wrap; gap:12px;">
+          <div>
+            <h3 class="text-headline-sm text-on-surface">Bank Details Configuration</h3>
+            <p class="text-body-sm text-on-surface-variant">Configure one or multiple bank accounts for customer direct transfers on the CFD second screen.</p>
+          </div>
+          <button type="button" id="btn-add-cfd-bank" class="btn btn-secondary btn-sm" style="font-size:12px; gap:6px; background:rgba(255,184,0,0.12); color:#FFB703; border:1px solid rgba(255,184,0,0.3); font-weight:700;">
+            <span class="material-symbols-outlined" style="font-size:16px;">add</span> + Add Another Bank
+          </button>
+        </div>
+
+        <div style="display:flex; flex-direction:column; gap:12px; margin-top:16px;">
+          ${renderToggle('Show Bank Details on CFD Screen', 'cfd-show-bank-details', c.showBankDetailsOnCFD !== false)}
+        </div>
+
+        <!-- Bank Accounts List -->
+        <div id="cfd-bank-accounts-list" style="display:flex; flex-direction:column; gap:14px; margin-top:16px;">
+          ${(settingsStore.getBankAccounts() || []).map((b, idx) => `
+            <div class="card cfd-bank-account-card" data-bank-id="${b.id}"
+              style="background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px; padding:16px 20px; display:flex; flex-direction:column; gap:12px;">
+              <div style="display:flex; justify-content:space-between; align-items:center;">
+                <div style="display:flex; align-items:center; gap:8px;">
+                  <span class="chip" style="font-size:10px; background:rgba(255,184,0,0.15); color:#FFB703; font-weight:700;">Account #${idx + 1}</span>
+                  <span style="font-size:13px; font-weight:700; color:var(--color-on-surface);">${escapeHtml(b.bankName || 'New Bank')}</span>
+                </div>
+                ${(settingsStore.getBankAccounts() || []).length > 1 ? `
+                  <button type="button" class="btn-icon btn-remove-cfd-bank" data-bank-id="${b.id}" style="width:28px; height:28px; color:var(--color-error); cursor:pointer;" title="Remove this bank account">
+                    <span class="material-symbols-outlined" style="font-size:18px;">delete</span>
+                  </button>
+                ` : `
+                  <span style="font-size:11px; color:var(--color-on-surface-variant); font-style:italic;">Primary Account (Required)</span>
+                `}
+              </div>
+
+              <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:14px;">
+                <div>
+                  <label class="settings-label" style="font-size:11px; margin-bottom:4px; display:block;">Bank Name</label>
+                  <input type="text" class="settings-input cfd-bank-input-name" data-bank-id="${b.id}" value="${escapeHtml(b.bankName || '')}" placeholder="e.g. First City Monument Bank" style="height:40px; font-size:13px;">
+                </div>
+                <div>
+                  <label class="settings-label" style="font-size:11px; margin-bottom:4px; display:block;">Account Number</label>
+                  <input type="text" class="settings-input cfd-bank-input-number" data-bank-id="${b.id}" value="${escapeHtml(b.accountNumber || '')}" placeholder="e.g. 1029384756" style="height:40px; font-size:13px; font-family:var(--font-mono); font-weight:700; color:#FFB703;">
+                </div>
+                <div>
+                  <label class="settings-label" style="font-size:11px; margin-bottom:4px; display:block;">Account Name</label>
+                  <input type="text" class="settings-input cfd-bank-input-holder" data-bank-id="${b.id}" value="${escapeHtml(b.accountName || '')}" placeholder="e.g. Midnight Lounge & Dining Ltd" style="height:40px; font-size:13px;">
+                </div>
+              </div>
+            </div>
+          `).join('')}
+        </div>
       </div>
     </div>`;
 }
@@ -890,11 +989,27 @@ function collectFormData(el) {
   // CFD Tab
   const welcomeMsg = el.querySelector('#cfd-welcome-msg')?.value;
   const qrUrl = el.querySelector('#cfd-qr-url')?.value;
-  if (welcomeMsg !== undefined || qrUrl !== undefined) {
+  const showBankCFDTab = el.querySelector('#cfd-show-bank-details')?.checked;
+  if (welcomeMsg !== undefined || qrUrl !== undefined || showBankCFDTab !== undefined) {
     settingsStore.updateCFD({
       ...(welcomeMsg !== undefined && { welcomeMessage: welcomeMsg.trim() }),
       ...(qrUrl !== undefined && { qrPaymentUrl: qrUrl.trim() }),
+      ...(showBankCFDTab !== undefined && { showBankDetailsOnCFD: !!showBankCFDTab }),
     });
+  }
+
+  // Collect Multi-Bank Accounts
+  const bankCards = el.querySelectorAll('.cfd-bank-account-card');
+  if (bankCards.length > 0) {
+    const accounts = [];
+    bankCards.forEach(card => {
+      const id = card.dataset.bankId;
+      const bankName = card.querySelector('.cfd-bank-input-name')?.value || '';
+      const accountNumber = card.querySelector('.cfd-bank-input-number')?.value || '';
+      const accountName = card.querySelector('.cfd-bank-input-holder')?.value || '';
+      accounts.push({ id, bankName, accountNumber, accountName });
+    });
+    settingsStore.setBankAccounts(accounts);
   }
 }
 
@@ -964,6 +1079,80 @@ function collectFormData(el) {
     settingsStore.updateCFD({ welcomeMessage: e.target.value.trim() });
   });
 
+  // CFD QR Mode Selector (Dynamic URL vs Manual Image Upload)
+  el.querySelectorAll('.btn-qr-mode').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const mode = btn.dataset.qrMode;
+      settingsStore.updateCFD({ qrDisplayMode: mode });
+      renderCurrentView(el);
+    });
+  });
+
+  // CFD QR File Upload Dropzone
+  const qrDropzone = el.querySelector('#cfd-qr-dropzone');
+  const qrFileInput = el.querySelector('#cfd-qr-file-input');
+
+  if (qrDropzone && qrFileInput) {
+    qrDropzone.addEventListener('click', (e) => {
+      if (e.target.closest('#btn-remove-qr-image')) return;
+      qrFileInput.click();
+    });
+
+    qrDropzone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      qrDropzone.style.borderColor = '#FFB703';
+      qrDropzone.style.background = 'rgba(255, 183, 3, 0.08)';
+    });
+
+    qrDropzone.addEventListener('dragleave', () => {
+      qrDropzone.style.borderColor = 'var(--color-surface-container-high)';
+      qrDropzone.style.background = 'var(--color-surface-container-low)';
+    });
+
+    qrDropzone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      qrDropzone.style.borderColor = 'var(--color-surface-container-high)';
+      qrDropzone.style.background = 'var(--color-surface-container-low)';
+      if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+        handleQRFile(e.dataTransfer.files[0], el);
+      }
+    });
+
+    qrFileInput.addEventListener('change', () => {
+      if (qrFileInput.files && qrFileInput.files[0]) {
+        handleQRFile(qrFileInput.files[0], el);
+      }
+    });
+  }
+
+  // Remove QR Image button
+  el.querySelector('#btn-remove-qr-image')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    settingsStore.updateCFD({ cfdQrImage: null });
+    showToast('Custom QR image removed', 'info');
+    renderCurrentView(el);
+  });
+
+  // Helper for QR file reader
+  function handleQRFile(file, rootEl) {
+    if (!file.type.startsWith('image/')) {
+      showToast('Please upload an image file (PNG, JPG, SVG, WEBP)', 'error');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      showToast('Image size exceeds 5MB limit', 'error');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = (evt) => {
+      const base64 = evt.target.result;
+      settingsStore.updateCFDQRImage(base64);
+      showToast('Custom QR code image uploaded successfully!', 'success');
+      renderCurrentView(rootEl);
+    };
+    reader.readAsDataURL(file);
+  }
+
   // CFD QR options
   el.querySelector('#cfd-qr-trigger')?.addEventListener('change', (e) => {
     settingsStore.updateCFD({ qrDisplayTrigger: e.target.value });
@@ -973,6 +1162,43 @@ function collectFormData(el) {
   });
   el.querySelector('#cfd-qr-url')?.addEventListener('input', (e) => {
     settingsStore.updateCFD({ qrPaymentUrl: e.target.value.trim() });
+  });
+
+  // ── Multi-Bank Accounts Configuration Events ──────────────────────────
+
+  // Add Bank Account
+  el.querySelector('#btn-add-cfd-bank')?.addEventListener('click', () => {
+    settingsStore.addBankAccount({ bankName: '', accountName: '', accountNumber: '' });
+    showToast('New bank account added', 'success');
+    renderCurrentView(el);
+  });
+
+  // Remove Bank Account
+  el.querySelectorAll('.btn-remove-cfd-bank').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const bankId = btn.dataset.bankId;
+      settingsStore.removeBankAccount(bankId);
+      showToast('Bank account removed', 'info');
+      renderCurrentView(el);
+    });
+  });
+
+  // Inline Bank input updates
+  el.querySelectorAll('.cfd-bank-input-name, .cfd-bank-input-number, .cfd-bank-input-holder').forEach(input => {
+    let debounce = null;
+    input.addEventListener('input', () => {
+      clearTimeout(debounce);
+      debounce = setTimeout(() => {
+        const bankId = input.dataset.bankId;
+        const card = input.closest('.cfd-bank-account-card');
+        if (card) {
+          const bankName = card.querySelector('.cfd-bank-input-name')?.value || '';
+          const accountNumber = card.querySelector('.cfd-bank-input-number')?.value || '';
+          const accountName = card.querySelector('.cfd-bank-input-holder')?.value || '';
+          settingsStore.updateBankAccount(bankId, { bankName, accountNumber, accountName });
+        }
+      }, 400);
+    });
   });
 
   // ── ESC/POS Hardware Events ──────────────────────────────────────────

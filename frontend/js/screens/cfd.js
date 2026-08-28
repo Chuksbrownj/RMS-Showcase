@@ -80,6 +80,11 @@ export function mountCfd(el) {
   });
 }
 
+function escapeHtml(str) {
+  if (typeof str !== 'string') return '';
+  return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
 /* ── Event Binding ───────────────────────────────────────────────────────── */
 
 function bindCfdEvents(el) {
@@ -91,19 +96,24 @@ function bindCfdEvents(el) {
     });
   }
 
-  // Copy account number helper
-  const copyBtn = el.querySelector('#btn-cfd-copy-account');
-  if (copyBtn) {
-    copyBtn.addEventListener('click', () => {
-      const accNum = copyBtn.dataset.acc || '';
+  // Copy account number helpers (supports multiple bank accounts)
+  el.querySelectorAll('.btn-cfd-copy-account').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const accNum = btn.dataset.acc || '';
       if (accNum && navigator.clipboard) {
         navigator.clipboard.writeText(accNum);
-        const originalText = copyBtn.innerHTML;
-        copyBtn.innerHTML = '<span class="material-symbols-outlined" style="font-size:14px; color:#4BDCA1;">check</span> Copied!';
-        setTimeout(() => { copyBtn.innerHTML = originalText; }, 2000);
+        const originalHtml = btn.innerHTML;
+        btn.innerHTML = '<span class="material-symbols-outlined" style="font-size:14px; color:#4BDCA1;">check</span> Copied!';
+        btn.style.borderColor = '#4BDCA1';
+        btn.style.color = '#4BDCA1';
+        setTimeout(() => {
+          btn.innerHTML = originalHtml;
+          btn.style.borderColor = 'rgba(255,255,255,0.2)';
+          btn.style.color = '#FFFFFF';
+        }, 2000);
       }
     });
-  }
+  });
 }
 
 /* ── Payment Success State Trigger ───────────────────────────────────────── */
@@ -267,7 +277,8 @@ function renderActiveOrderState() {
   const taxInclusive = settingsStore.isTaxInclusive();
   const businessName = settingsStore.getBusinessName();
   const cfdConfig = settingsStore.getCFD();
-  const bank = settingsStore.getBankDetails();
+  const bankAccounts = settingsStore.getBankAccounts();
+  const showBankDetails = cfdConfig.showBankDetailsOnCFD !== false;
 
   const subtotal = cartItems.reduce((sum, c) => {
     const p = c.item ? (c.item.sellingPrice || c.item.price || 0) : (c.price || 0);
@@ -296,7 +307,7 @@ function renderActiveOrderState() {
             <h3 class="text-headline-lg text-on-background" style="font-size:20px;">Order Summary</h3>
             <span class="chip" style="background:rgba(255,183,3,0.15);color:#FFB703;border:1px solid rgba(255,183,3,0.3);font-family:var(--font-mono);font-weight:700;">#${activeOrderNumber}</span>
           </div>
-          <p class="text-body-sm text-on-surface-variant mt-1" style="font-size:12px;">Table ${activeTableId} • ${businessName}</p>
+          <p class="text-body-sm text-on-surface-variant mt-1" style="font-size:12px;">Table ${activeTableId} • ${escapeHtml(businessName)}</p>
         </div>
         <span class="chip" style="background:var(--color-surface-container-highest);font-size:12px;font-weight:600;color:var(--color-on-surface);">
           ${cartItems.length} ${cartItems.length === 1 ? 'Item' : 'Items'}
@@ -318,8 +329,8 @@ function renderActiveOrderState() {
                   ${qty}x
                 </div>
                 <div>
-                  <h4 class="text-headline-sm text-on-background" style="font-size:14px;margin-bottom:2px;font-weight:600;">${name}</h4>
-                  ${c.notes ? `<p class="text-label-md text-tertiary-fixed-dim" style="font-style:italic;font-size:11px;">Note: ${c.notes}</p>` : ''}
+                  <h4 class="text-headline-sm text-on-background" style="font-size:14px;margin-bottom:2px;font-weight:600;">${escapeHtml(name)}</h4>
+                  ${c.notes ? `<p class="text-label-md text-tertiary-fixed-dim" style="font-style:italic;font-size:11px;">Note: ${escapeHtml(c.notes)}</p>` : ''}
                 </div>
               </div>
               <div class="text-right">
@@ -361,38 +372,51 @@ function renderActiveOrderState() {
         </div>
 
         <!-- Enlarged Bank Transfer & QR Box -->
-        <div style="display:flex;align-items:center;gap:22px;background:#181818;padding:16px 20px;border-radius:14px;border:1px solid rgba(255,183,3,0.35);box-shadow:0 8px 24px rgba(0,0,0,0.35);">
+        <div style="display:flex;align-items:center;gap:20px;background:#181818;padding:16px 20px;border-radius:14px;border:1px solid rgba(255,183,3,0.35);box-shadow:0 8px 24px rgba(0,0,0,0.35);">
           
-          <!-- Large High-Visibility QR Code (148px) -->
-          <div style="width:148px;height:148px;background:white;border-radius:12px;padding:6px;display:flex;align-items:center;justify-content:center;flex-shrink:0;box-shadow:0 6px 20px rgba(0,0,0,0.4);border:3px solid #FFB703;">
-            ${renderQRCodeSVG()}
+          <!-- High-Visibility QR Code Container (148px / w-40 h-40) -->
+          <div style="width:148px;height:148px;background:white;border-radius:12px;padding:6px;display:flex;align-items:center;justify-content:center;flex-shrink:0;box-shadow:0 6px 20px rgba(0,0,0,0.4);border:3px solid #FFB703;overflow:hidden;">
+            ${cfdConfig.qrDisplayMode === 'image' && cfdConfig.cfdQrImage ? `
+              <img src="${cfdConfig.cfdQrImage}" alt="Payment QR" style="width:100%;height:100%;object-fit:contain;border-radius:6px;">
+            ` : renderQRCodeSVG()}
           </div>
 
-          <!-- Prominent Bank Account Details -->
-          ${bank.showBankDetailsOnCFD && (bank.bankName || bank.accountNumber) ? `
-          <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:6px;">
+          <!-- Prominent Multi-Bank Accounts Stack -->
+          ${showBankDetails && bankAccounts.length > 0 ? `
+          <div class="staff-scroll" style="flex:1;min-width:0;display:flex;flex-direction:column;gap:10px;max-height:220px;overflow-y:auto;padding-right:4px;">
             <div style="display:flex;align-items:center;gap:6px;">
               <span class="material-symbols-outlined" style="font-size:18px;color:#FFB703;">account_balance</span>
-              <span style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:#FFB703;">Direct Bank Transfer</span>
-            </div>
-            
-            <div style="font-size:17px;font-weight:800;color:#FFFFFF;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
-              ${bank.bankName || 'Direct Transfer'}
-            </div>
-
-            <!-- Highly Prominent Account Number -->
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;background:rgba(255,183,3,0.12);border:1px solid rgba(255,183,3,0.4);padding:8px 14px;border-radius:10px;">
-              <span style="font-family:var(--font-mono);font-size:24px;font-weight:800;color:#FFB703;letter-spacing:0.08em;line-height:1;">
-                ${bank.accountNumber || '0123456789'}
+              <span style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:#FFB703;">
+                ${bankAccounts.length > 1 ? 'Direct Transfer Accounts' : 'Direct Bank Transfer'}
               </span>
-              <button id="btn-cfd-copy-account" data-acc="${bank.accountNumber || ''}" style="background:rgba(255,255,255,0.12);border:1px solid rgba(255,255,255,0.2);cursor:pointer;padding:6px 12px;color:#FFFFFF;font-size:12px;font-weight:700;display:flex;align-items:center;gap:4px;border-radius:8px;transition:all 0.15s;white-space:nowrap;">
-                <span class="material-symbols-outlined" style="font-size:15px;">content_copy</span> Copy
-              </button>
             </div>
 
-            <div style="font-size:13px;color:var(--color-on-surface-variant);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
-              Account Name: <span style="color:#FFFFFF;font-weight:700;font-size:14px;">${bank.accountName || businessName}</span>
-            </div>
+            ${bankAccounts.map((b, idx) => `
+              <div style="background:rgba(255,255,255,0.03);border:1px solid rgba(255,183,3,0.25);border-radius:10px;padding:8px 12px;display:flex;flex-direction:column;gap:4px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;">
+                  <span style="font-size:14px;font-weight:800;color:#FFFFFF;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+                    ${escapeHtml(b.bankName || 'Bank Transfer')}
+                  </span>
+                  ${bankAccounts.length > 1 ? `
+                    <span class="chip" style="font-size:9px;padding:1px 6px;background:rgba(255,183,3,0.15);color:#FFB703;font-weight:700;">Account #${idx + 1}</span>
+                  ` : ''}
+                </div>
+
+                <!-- Prominent Account Number with Copy -->
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;background:rgba(255,183,3,0.12);border:1px solid rgba(255,183,3,0.35);padding:6px 12px;border-radius:8px;">
+                  <span style="font-family:var(--font-mono);font-size:20px;font-weight:800;color:#FFB703;letter-spacing:0.08em;line-height:1;">
+                    ${escapeHtml(b.accountNumber || '0123456789')}
+                  </span>
+                  <button type="button" class="btn-cfd-copy-account" data-acc="${escapeHtml(b.accountNumber || '')}" style="background:rgba(255,255,255,0.12);border:1px solid rgba(255,255,255,0.2);cursor:pointer;padding:4px 10px;color:#FFFFFF;font-size:11px;font-weight:700;display:flex;align-items:center;gap:3px;border-radius:6px;transition:all 0.15s;white-space:nowrap;">
+                    <span class="material-symbols-outlined" style="font-size:14px;">content_copy</span> Copy
+                  </button>
+                </div>
+
+                <div style="font-size:11px;color:var(--color-on-surface-variant);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+                  Account Name: <span style="color:#FFFFFF;font-weight:700;">${escapeHtml(b.accountName || businessName)}</span>
+                </div>
+              </div>
+            `).join('')}
           </div>
           ` : `
           <div style="flex:1;display:flex;flex-direction:column;gap:6px;">
