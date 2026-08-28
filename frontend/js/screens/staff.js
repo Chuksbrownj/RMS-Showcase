@@ -10,6 +10,7 @@ import { getRole, Roles } from '../auth.js';
 import { biometricStore } from '../biometricStore.js';
 import { formatCurrency } from '../formatCurrency.js';
 import { getInitials }   from '../utils/helpers.js';
+import { getRoleTokens, ROLE_THEME_TOKENS } from '../utils/themeTokens.js';
 
 let activeTab = 'directory';
 let unsubscribe = null;
@@ -62,17 +63,16 @@ function renderShell() {
         <p class="text-body-sm text-on-surface-variant mt-1">Employee directory, shift roster, role permissions, and timecards.</p>
       </div>
       <div style="display:flex; gap:12px; align-items:center;">
-        <div id="staff-stats-bar" style="display:flex; gap:16px; align-items:center;">
-          <span class="chip" style="background:rgba(75,220,161,0.15); color:var(--color-tertiary-container); font-size:11px;">
-            <span class="material-symbols-outlined" style="font-size:14px;">person</span>
-            ${stats.active} Active
+        <div id="staff-stats-bar" style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+          <span class="staff-stat-pill staff-stat-pill--active">
+            <span style="display:inline-block; width:6px; height:6px; border-radius:50%; background:#4ACF8E;"></span>
+            ${stats.active} ACTIVE
           </span>
-          <span class="chip" style="background:rgba(255,184,0,0.15); color:var(--color-primary-container); font-size:11px;">
-            <span class="material-symbols-outlined" style="font-size:14px;">calendar_today</span>
-            ${stats.scheduledToday} Scheduled Today
+          <span class="staff-stat-pill staff-stat-pill--scheduled">
+            ● ${stats.scheduledToday} SCHEDULED TODAY
           </span>
-          <span class="chip" style="background:var(--color-surface-container); color:var(--color-on-surface-variant); font-size:11px;">
-            ${stats.totalHoursThisWeek}h This Week
+          <span class="staff-stat-pill staff-stat-pill--hours">
+            ● ${stats.totalHoursThisWeek}H THIS WEEK
           </span>
         </div>
         <button id="btn-add-staff" class="btn btn-primary" style="background:#FFB703; color:#412d00; font-weight:700;">
@@ -205,16 +205,16 @@ function renderDirectory(container) {
               </div>
             </td></tr>
           ` : filtered.map(emp => {
-            const roleInfo = staffStore.getRoleByName(emp.role);
-            const roleColor = roleInfo ? roleInfo.color : '#9e8f78';
-            const roleLabel = roleInfo ? roleInfo.label : emp.role;
+            const roleTokens = getRoleTokens(emp.role);
+            const roleColor = roleTokens.accent;
+            const roleLabel = roleTokens.label;
             const isActive = emp.status === 'active';
             const isBio = biometricStore.isEnrolled(emp.id);
             return `
             <tr style="border-bottom:1px solid var(--color-surface-container-high); transition:background 0.15s;" onmouseover="this.style.background='var(--color-surface-container)'" onmouseout="this.style.background=''">
               <td style="padding:14px 20px;">
                 <div style="display:flex; align-items:center; gap:12px;">
-                  <div class="avatar avatar--sm avatar--initials" style="background:${roleColor}22; color:${roleColor}; border-color:${roleColor}44;">
+                  <div class="avatar avatar--sm avatar--initials" style="background:${roleTokens.light.avatarBg}; color:${roleTokens.light.avatarText}; border:1px solid ${roleTokens.light.badgeBorder}; font-weight:700;">
                     ${getInitials(emp.name)}
                   </div>
                   <div>
@@ -224,8 +224,8 @@ function renderDirectory(container) {
                 </div>
               </td>
               <td style="padding:14px 12px;">
-                <span class="chip" style="background:${roleColor}22; color:${roleColor}; border:1px solid ${roleColor}44; font-size:11px;">
-                  <span style="width:6px; height:6px; border-radius:50%; background:currentColor;"></span>
+                <span class="chip" style="background:${roleTokens.light.badgeBg}; color:${roleTokens.light.text}; border:1px solid ${roleTokens.light.badgeBorder}; font-size:11px; font-weight:700;">
+                  <span style="width:6px; height:6px; border-radius:50%; background:${roleTokens.light.dotColor};"></span>
                   ${roleLabel}
                 </span>
               </td>
@@ -235,13 +235,13 @@ function renderDirectory(container) {
                 </span>
               </td>
               <td style="padding:14px 12px;">
-                <span class="chip" style="background:${isBio ? 'rgba(75,220,161,0.15)' : 'rgba(255,255,255,0.05)'}; color:${isBio ? 'var(--color-tertiary)' : 'var(--color-on-surface-variant)'}; border:1px solid ${isBio ? 'rgba(75,220,161,0.3)' : 'var(--color-surface-container-high)'}; font-size:10px;">
+                <span class="chip ${isBio ? 'chip--ready' : 'chip--pending'}" style="font-size:10px;">
                   <span class="material-symbols-outlined" style="font-size:12px;">${isBio ? 'fingerprint' : 'lock'}</span>
                   ${isBio ? 'ENROLLED' : 'NO BIO'}
                 </span>
               </td>
               <td style="padding:14px 12px;">
-                <span class="chip" style="background:var(--color-surface-container); color:var(--color-on-surface-variant); font-size:10px;">
+                <span class="chip chip--pending" style="font-size:10px;">
                   ${emp.payType || 'Hourly'}
                 </span>
               </td>
@@ -249,10 +249,10 @@ function renderDirectory(container) {
                 <span style="font-family:var(--font-mono); font-size:14px; font-weight:500; color:var(--color-on-surface);">$${Number(emp.payRate || emp.hourlyWage).toFixed(2)}</span>
               </td>
               <td style="padding:14px 12px;">
-                <span style="font-size:13px; color:var(--color-on-surface-variant);">${emp.dateOfBirth || '—'}${emp.dateOfBirth ? ` <span style="font-family:var(--font-mono); font-size:11px; color:var(--color-primary-container);">(${calcAge(emp.dateOfBirth)} yrs)</span>` : ''}</span>
+                <span style="font-size:13px; color:var(--color-on-surface-variant);">${emp.dateOfBirth || '—'}${emp.dateOfBirth ? ` <span style="font-family:var(--font-mono); font-size:11px; font-weight:600; color:var(--color-primary); margin-left:4px;">(${calcAge(emp.dateOfBirth)} yrs)</span>` : ''}</span>
               </td>
               <td style="padding:14px 12px;">
-                <span class="chip" style="background:${isActive ? 'rgba(75,220,161,0.15)' : 'rgba(147,0,10,0.2)'}; color:${isActive ? 'var(--color-tertiary-container)' : 'var(--color-error)'}; border:1px solid ${isActive ? 'rgba(75,220,161,0.3)' : 'rgba(255,180,171,0.3)'}; font-size:10px;">
+                <span class="chip ${isActive ? 'chip--ready' : 'chip--cancelled'}" style="font-size:10px;">
                   ${isActive ? 'ACTIVE' : 'INACTIVE'}
                 </span>
               </td>
@@ -320,11 +320,10 @@ let rosterWeekOffset = 0;
 
 function getRosterWeekStart() {
   const now = new Date();
-  const day = now.getDay();
-  const monday = new Date(now);
-  monday.setDate(now.getDate() - day + 1 + (rosterWeekOffset * 7));
-  monday.setHours(0, 0, 0, 0);
-  return monday;
+  const start = new Date(now);
+  start.setDate(now.getDate() + (rosterWeekOffset * 7));
+  start.setHours(0, 0, 0, 0);
+  return start;
 }
 
 function renderRoster(container) {
@@ -340,36 +339,64 @@ function renderRoster(container) {
   }
 
   const schedule = staffStore.getSchedule();
-  const dayNames = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  const publishInfo = staffStore.getRosterPublishStatus();
+  const isPublished = publishInfo.status === 'PUBLISHED';
 
   container.innerHTML = `
   <div style="display:flex; flex-direction:column; gap:20px;">
 
-    <!-- Roster Controls -->
+    <!-- Roster Controls & Publishing Bar -->
     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+      <!-- Date Navigator -->
       <div style="display:flex; align-items:center; gap:12px;">
-        <button id="roster-prev" class="btn btn-secondary btn-sm" style="border-radius:99px;">
+        <button id="roster-prev" class="btn btn-secondary btn-sm" style="border-radius:99px;" title="Previous 7 Days">
           <span class="material-symbols-outlined" style="font-size:18px;">chevron_left</span>
         </button>
         <div style="text-align:center; min-width:200px;">
-          <div class="text-headline-sm" style="color:var(--color-on-surface);">
+          <div class="text-headline-sm" style="color:var(--color-on-surface); font-size:16px;">
             ${weekStart.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} — ${weekEnd.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
           </div>
-          <div class="text-label-md text-on-surface-variant">Week ${Math.ceil(((weekStart - new Date(weekStart.getFullYear(), 0, 1)) / 86400000 + 1) / 7)}</div>
+          <div class="text-label-md text-on-surface-variant">${rosterWeekOffset === 0 ? 'Next 7 Days (Starting Today)' : `Week ${Math.ceil(((weekStart - new Date(weekStart.getFullYear(), 0, 1)) / 86400000 + 1) / 7)}`}</div>
         </div>
-        <button id="roster-next" class="btn btn-secondary btn-sm" style="border-radius:99px;">
+        <button id="roster-next" class="btn btn-secondary btn-sm" style="border-radius:99px;" title="Next 7 Days">
           <span class="material-symbols-outlined" style="font-size:18px;">chevron_right</span>
         </button>
-        <button id="roster-today" class="btn btn-ghost btn-sm" style="border-radius:99px; margin-left:8px;">Today</button>
+        <button id="roster-today" class="btn btn-ghost btn-sm" style="border-radius:99px; margin-left:4px;">Today</button>
       </div>
 
-      <div style="display:flex; gap:8px;">
-        <button id="btn-generate-roster" class="btn btn-primary" style="background:#FFB703; color:#412d00; font-weight:700; border-radius:var(--radius-md);">
-          <span class="material-symbols-outlined">auto_awesome</span>
+      <!-- Publishing Status & Actions -->
+      <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+        <!-- Publishing Status Badge -->
+        ${isPublished ? `
+          <div class="roster-publish-badge roster-publish-badge--published">
+            <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:currentColor; box-shadow:0 0 6px currentColor;"></span>
+            <span style="font-size:11px; font-weight:700;">PUBLISHED</span>
+            <span style="font-size:11px; opacity:0.85;">· ${publishInfo.publishedBy}</span>
+            <button id="btn-unpublish-roster" class="btn btn-ghost btn-sm" style="height:22px; padding:0 6px; font-size:10px; text-decoration:underline; cursor:pointer;" title="Revert back to editable draft">Revert</button>
+          </div>
+        ` : `
+          <div class="roster-publish-badge roster-publish-badge--draft">
+            <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:currentColor;"></span>
+            <span style="font-size:11px; font-weight:700;">DRAFT (Unpublished)</span>
+          </div>
+        `}
+
+        <!-- Publish Action Button -->
+        ${schedule.length > 0 && !isPublished ? `
+          <button id="btn-publish-roster" class="btn btn-sm" style="background:#4ACF8E; color:#052E16; font-weight:700; border-radius:var(--radius-md); display:flex; align-items:center; gap:6px; box-shadow:0 2px 10px rgba(74,207,142,0.3);">
+            <span class="material-symbols-outlined" style="font-size:16px;">send</span>
+            <span>Publish & Notify Staff</span>
+          </button>
+        ` : ''}
+
+        <!-- Generate Roster Trigger -->
+        <button id="btn-generate-roster" class="btn btn-primary btn-sm" style="background:#FFB703; color:#412d00; font-weight:700; border-radius:var(--radius-md); height:36px; display:flex; align-items:center; gap:6px;">
+          <span class="material-symbols-outlined" style="font-size:18px;">auto_awesome</span>
           <span>Generate Roster</span>
         </button>
+
         ${schedule.length > 0 ? `
-          <button id="btn-clear-roster" class="btn btn-danger btn-sm" style="border-radius:99px;">
+          <button id="btn-clear-roster" class="btn btn-danger btn-sm" style="border-radius:99px; height:36px;" title="Clear all shifts">
             <span class="material-symbols-outlined" style="font-size:16px;">delete_sweep</span> Clear
           </button>
         ` : ''}
@@ -377,9 +404,9 @@ function renderRoster(container) {
     </div>
 
     ${schedule.length > 0 ? `
-      <div style="display:flex; align-items:center; gap:6px; color:var(--color-on-surface-variant); font-size:11px; opacity:0.6; margin-top:-8px;">
-        <span class="material-symbols-outlined" style="font-size:14px;">info</span>
-        Drag shifts between days to reschedule · Ctrl+Z to undo
+      <div style="display:flex; align-items:center; gap:6px; color:var(--color-on-surface-variant); font-size:11px; opacity:0.75; margin-top:-8px;">
+        <span class="material-symbols-outlined" style="font-size:14px;">touch_app</span>
+        Click any shift card to edit hours/staff · Drag between days to reschedule · Click "+" to add single shift
       </div>
     ` : ''}
 
@@ -387,10 +414,11 @@ function renderRoster(container) {
     <div class="card" style="background:var(--color-surface); border-radius:16px; overflow:hidden; box-shadow:var(--shadow-card); width:100%;">
       <div class="roster-grid" style="display:grid; grid-template-columns:repeat(7, 1fr); width:100%;">
         ${days.map((day, i) => {
-          const dateStr = day.toISOString().slice(0, 10);
-          const isToday = toISODate(day) === toISODate(new Date());
+          const dateStr = toISODate(day);
+          const isToday = dateStr === toISODate(new Date());
           const daySchedule = schedule.filter(s => s.date === dateStr);
           const isEmpty = daySchedule.length === 0;
+          const weekday = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][day.getDay()];
 
           // Group by role
           const roleGroups = {};
@@ -402,18 +430,21 @@ function renderRoster(container) {
           return `
           <div class="roster-day-col ${isEmpty ? 'roster-day-col--empty' : 'roster-day-col--active'}" data-date="${dateStr}" style="border-right:1px solid var(--color-surface-container-high); display:flex; flex-direction:column; ${i === 6 ? 'border-right:none;' : ''}">
             <!-- Day Header -->
-            <div style="padding:${isEmpty ? '10px 8px' : '12px 14px'}; border-bottom:1px solid var(--color-surface-container-high); text-align:center; ${isToday ? 'background:rgba(255,184,0,0.1);' : ''}">
-              <div class="text-label-md" style="color:${isToday ? 'var(--color-primary-container)' : 'var(--color-on-surface-variant)'}; font-weight:${isToday ? '700' : '500'}; font-size:${isEmpty ? '10px' : '11px'};">
-                ${dayNames[i].toUpperCase()}
+            <div class="roster-day-header ${isToday ? 'roster-day-header--today' : ''}" style="padding:${isEmpty ? '10px 8px' : '12px 14px'}; border-bottom:1px solid var(--color-surface-container-high); text-align:center; position:relative;">
+              <div class="text-label-md roster-day-weekday" style="color:${isToday ? 'var(--color-primary)' : 'var(--color-on-surface-variant)'}; font-weight:${isToday ? '700' : '500'}; font-size:${isEmpty ? '10px' : '11px'};">
+                ${isToday ? 'TODAY (' + weekday.toUpperCase() + ')' : weekday.toUpperCase()}
               </div>
-              <div style="font-size:${isEmpty ? '16px' : '20px'}; font-weight:700; color:${isToday ? 'var(--color-primary-container)' : 'var(--color-on-surface)'}; ${isEmpty ? 'opacity:0.5;' : ''}">
+              <div class="roster-day-num" style="font-size:${isEmpty ? '16px' : '20px'}; font-weight:700; color:${isToday ? 'var(--color-primary)' : 'var(--color-on-surface)'}; ${isEmpty ? 'opacity:0.5;' : ''}">
                 ${day.getDate()}
               </div>
-              ${daySchedule.length > 0 ? `
-                <div class="text-label-md" style="color:var(--color-on-surface-variant); margin-top:2px;">
-                  ${daySchedule.length} shift${daySchedule.length > 1 ? 's' : ''}
-                </div>
-              ` : ''}
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-top:4px;">
+                <span class="text-label-md" style="color:var(--color-on-surface-variant); font-size:10px;">
+                  ${daySchedule.length} shift${daySchedule.length === 1 ? '' : 's'}
+                </span>
+                <button class="roster-add-shift-btn btn-icon" data-date="${dateStr}" style="width:20px; height:20px; min-height:unset; cursor:pointer;" title="Add shift to ${dateStr}">
+                  <span class="material-symbols-outlined" style="font-size:14px; color:var(--color-primary);">add</span>
+                </button>
+              </div>
             </div>
 
             <!-- Shift Cards (drop target) -->
@@ -421,22 +452,41 @@ function renderRoster(container) {
               ${Object.entries(roleGroups).map(([role, shifts]) => {
                 const roleInfo = staffStore.getRoleByName(role);
                 const roleColor = roleInfo ? roleInfo.color : '#9e8f78';
-                return shifts.map(s => `
-                  <div class="roster-shift-card" draggable="true" data-shift-id="${s.id}" data-date="${dateStr}" data-role="${s.role}" style="background:${roleColor}15; border:1px solid ${roleColor}33; border-radius:8px; padding:8px 10px; font-size:12px; position:relative; cursor:grab; transition:opacity 0.15s, transform 0.15s, box-shadow 0.15s;">
-                    <div style="display:flex; justify-content:space-between; align-items:flex-start;">
-                      <div>
-                        <div style="font-weight:600; color:var(--color-on-surface); line-height:1.3;">${s.employeeName.split(' ')[0]}</div>
-                        <div style="color:${roleColor}; font-family:var(--font-mono); font-size:10px; margin-top:2px;">${s.startTime}–${s.endTime}</div>
+                return shifts.map(s => {
+                  const shiftBlock = s.shiftBlock || (s.shiftLabel && s.shiftLabel.toLowerCase().includes('morning') ? 'morning' : (s.shiftLabel && s.shiftLabel.toLowerCase().includes('night') ? 'night' : 'afternoon'));
+                  const isMorning = shiftBlock === 'morning';
+                  const isNight = shiftBlock === 'night';
+                  const badgeClass = isMorning ? 'roster-shift-badge--morning' : (isNight ? 'roster-shift-badge--night' : 'roster-shift-badge--afternoon');
+                  const dotColor = isMorning ? '#4ACF8E' : (isNight ? '#B7C4FF' : '#FFB703');
+                  const badgeLabel = (s.shiftLabel || (isMorning ? 'Morning' : (isNight ? 'Night' : 'Afternoon'))).split(' ')[0].toUpperCase();
+
+                  return `
+                  <div class="roster-shift-card" draggable="true" data-shift-id="${s.id}" data-date="${dateStr}" data-role="${s.role}" style="border-left:4px solid ${roleColor}; border-radius:8px; padding:8px 10px; font-size:12px; position:relative; cursor:pointer; transition:opacity 0.15s, transform 0.15s, box-shadow 0.15s;" title="Click to edit shift details">
+                    <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:4px;">
+                      <div style="flex:1; min-width:0;">
+                        <div style="display:flex; align-items:center; justify-content:space-between; gap:4px;">
+                          <span class="roster-shift-name" style="font-weight:700; color:var(--color-on-surface); font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+                            ${s.employeeName.split(' ')[0]}
+                          </span>
+                          <span class="roster-shift-badge ${badgeClass}">
+                            <span style="display:inline-block; width:5px; height:5px; border-radius:50%; background:${dotColor}; flex-shrink:0;"></span>
+                            ${badgeLabel}
+                          </span>
+                        </div>
+                        <div class="roster-shift-time" style="font-family:var(--font-mono); font-size:11px; font-weight:500; margin-top:3px; color:var(--color-on-surface-variant);">
+                          ${s.startTime}–${s.endTime} (${s.hours || 8}h)
+                        </div>
                       </div>
-                      <button class="roster-remove-shift btn-icon" data-shift-id="${s.id}" style="width:20px; height:20px; min-height:unset; margin:-4px -4px 0 0; cursor:pointer;">
+                      <button class="roster-remove-shift btn-icon" data-shift-id="${s.id}" style="width:20px; height:20px; min-height:unset; margin:-4px -4px 0 0; cursor:pointer;" title="Remove shift">
                         <span class="material-symbols-outlined" style="font-size:14px; color:var(--color-on-surface-variant);">close</span>
                       </button>
                     </div>
                   </div>
-                `).join('');
+                `;
+                }).join('');
               }).join('')}
               ${isEmpty ? `
-                <div class="roster-drop-placeholder" style="flex:1; display:flex; align-items:center; justify-content:center; color:var(--color-on-surface-variant); font-size:10px; opacity:0.4; border:2px dashed transparent; border-radius:8px; transition:all 0.15s;">
+                <div class="roster-drop-placeholder" data-date="${dateStr}" style="flex:1; display:flex; align-items:center; justify-content:center; color:var(--color-on-surface-variant); font-size:10px; opacity:0.4; border:2px dashed transparent; border-radius:8px; transition:all 0.15s; cursor:pointer;" title="Click to add shift">
                   <span class="material-symbols-outlined" style="font-size:16px;">add</span>
                 </div>
               ` : ''}
@@ -484,6 +534,42 @@ function bindRosterEvents(container) {
     }
   });
 
+  // Publishing Workflow Handlers
+  container.querySelector('#btn-publish-roster')?.addEventListener('click', () => {
+    const activeUser = staffStore.getActiveEmployees().find(e => e.role === 'SUPERADMIN' || e.role === 'MANAGER') || { name: 'Manager', id: 'emp_004' };
+    staffStore.publishRoster({ managerId: activeUser.id, managerName: activeUser.name });
+    showToast('Roster published! Shift notifications dispatched to active staff.', 'success');
+  });
+
+  container.querySelector('#btn-unpublish-roster')?.addEventListener('click', () => {
+    staffStore.unpublishRoster();
+    showToast('Roster reverted to draft mode.', 'info');
+  });
+
+  // Click-to-Edit Shift Card
+  container.querySelectorAll('.roster-shift-card').forEach(card => {
+    card.addEventListener('click', (e) => {
+      if (e.target.closest('.roster-remove-shift')) return;
+      const shiftId = card.dataset.shiftId;
+      const shift = staffStore.getSchedule().find(s => s.id === shiftId);
+      if (shift) {
+        openModal('editShift', shift);
+      }
+    });
+  });
+
+  // Click "+" to Add Single Shift to Date
+  container.querySelectorAll('.roster-add-shift-btn, .roster-drop-placeholder').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const dateStr = btn.dataset.date || btn.closest('.roster-day-col')?.dataset.date;
+      if (dateStr) {
+        openModal('addShiftToDate', { date: dateStr });
+      }
+    });
+  });
+
+  // Remove Single Shift
   container.querySelectorAll('.roster-remove-shift').forEach(btn => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -573,7 +659,7 @@ function renderPermissions(container) {
   const ROLE_COLORS = {
     SUPERADMIN: '#B7C4FF',
     MANAGER: '#FFB703',
-    WAITER: '#4BDCA1',
+    WAITER: '#4ACF8E',
     CHEF_BARTENDER: '#FF6B35',
   };
 
@@ -589,12 +675,12 @@ function renderPermissions(container) {
         </p>
       </div>
       ${!canEdit ? `
-        <div class="chip" style="background:var(--color-surface-container); color:var(--color-on-surface-variant); font-size:11px; gap:4px;">
+        <div class="chip chip--pending" style="font-size:11px; gap:4px;">
           <span class="material-symbols-outlined" style="font-size:14px;">lock</span>
           Read Only
         </div>
       ` : `
-        <div class="chip" style="background:rgba(75,220,161,0.15); color:var(--color-tertiary-container); font-size:11px; gap:4px;">
+        <div class="chip chip--ready" style="font-size:11px; gap:4px;">
           <span class="material-symbols-outlined" style="font-size:14px;">edit</span>
           Editing Enabled
         </div>
@@ -606,7 +692,8 @@ function renderPermissions(container) {
           <tr style="background:var(--color-surface-container-high); color:var(--color-on-surface-variant); font-family:var(--font-mono); text-transform:uppercase; font-size:11px; letter-spacing:0.05em; border-bottom:1px solid var(--color-outline-variant);">
             <th style="padding:14px 20px; text-align:left;">Permission</th>
             ${roleDefs.map(r => {
-              const col = ROLE_COLORS[r.name] || '#9e8f78';
+              const rTokens = getRoleTokens(r.name);
+              const col = rTokens.accent;
               return `
               <th style="padding:14px 16px; min-width:120px;">
                 <div style="display:flex; flex-direction:column; align-items:center; gap:4px;">
@@ -740,20 +827,25 @@ function renderTimecards(container) {
     ` : `
       <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(360px, 1fr)); gap:20px; width:100%;">
         ${timecards.map(tc => {
-          const roleInfo = staffStore.getRoleByName(tc.employee.role);
-          const roleColor = roleInfo ? roleInfo.color : '#9e8f78';
-          const roleLabel = roleInfo ? roleInfo.label : tc.employee.role;
+          const roleTokens = getRoleTokens(tc.employee.role);
+          const isWaitstaff = roleTokens.name === 'WAITER';
+          const roleColor = roleTokens.accent;
+          const roleLabel = roleTokens.label;
           return `
           <div class="card" style="background:var(--color-surface); border-radius:16px; overflow:hidden; border-top:3px solid ${roleColor}; box-shadow:var(--shadow-card);">
             <!-- Employee Header -->
             <div style="display:flex; justify-content:space-between; align-items:center; padding:16px 20px; border-bottom:1px solid var(--color-surface-container-high);">
               <div style="display:flex; align-items:center; gap:12px;">
-                <div class="avatar avatar--sm avatar--initials" style="background:${roleColor}22; color:${roleColor}; border-color:${roleColor}44;">
+                <div class="avatar avatar--sm avatar--initials" style="background:${roleTokens.light.avatarBg}; color:${roleTokens.light.avatarText}; border:1px solid ${roleTokens.light.badgeBorder}; font-weight:700;">
                   ${getInitials(tc.employee.name)}
                 </div>
                 <div>
-                  <div style="font-weight:600; color:var(--color-on-surface); font-size:15px;">${tc.employee.name}</div>
-                  <div class="text-label-md" style="color:${roleColor};">${roleLabel} · $${Number(tc.employee.hourlyWage).toFixed(2)}/hr</div>
+                  <div style="font-weight:700; color:var(--color-on-surface); font-size:15px;">${tc.employee.name}</div>
+                  <p class="text-xs font-semibold" style="color:${roleColor}; font-size:12px; margin-top:2px; display:flex; align-items:center; gap:6px;">
+                    <span>${roleLabel}</span>
+                    <span>•</span>
+                    <span>$${Number(tc.employee.hourlyWage).toFixed(2)}/hr</span>
+                  </p>
                 </div>
               </div>
             </div>
@@ -769,18 +861,31 @@ function renderTimecards(container) {
                 <div style="display:flex; flex-direction:column; gap:8px;">
                   ${tc.shifts.map(s => {
                     const isToday = s.date === today;
+                    const shiftBlock = s.shiftBlock || (s.shiftLabel && s.shiftLabel.toLowerCase().includes('morning') ? 'morning' : (s.shiftLabel && s.shiftLabel.toLowerCase().includes('night') ? 'night' : 'afternoon'));
+                    const isMorning = shiftBlock === 'morning';
+                    const isNight = shiftBlock === 'night';
+                    const badgeClass = isMorning ? 'roster-shift-badge--morning' : (isNight ? 'roster-shift-badge--night' : 'roster-shift-badge--afternoon');
+                    const dotColor = isMorning ? '#4ACF8E' : (isNight ? '#B7C4FF' : '#FFB703');
+                    const badgeLabel = (s.shiftLabel || (isMorning ? 'Morning' : (isNight ? 'Night' : 'Afternoon'))).split(' ')[0].toUpperCase();
+
                     return `
-                    <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 12px; border-radius:8px; ${isToday ? 'background:rgba(255,184,0,0.1); border:1px solid rgba(255,184,0,0.25);' : 'background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high);'}">
+                    <div style="display:flex; justify-content:space-between; align-items:center; padding:10px 12px; border-radius:8px; ${isToday ? 'background:var(--color-surface-container); border:1px solid var(--color-primary);' : 'background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high);'}">
                       <div style="display:flex; align-items:center; gap:10px;">
                         <div style="text-align:center; min-width:36px;">
-                          <div class="text-label-md" style="color:${isToday ? 'var(--color-primary-container)' : 'var(--color-on-surface-variant)'}; font-weight:600;">
+                          <div class="text-label-md" style="color:${isToday ? 'var(--color-primary)' : 'var(--color-on-surface-variant)'}; font-weight:700;">
                             ${s.dayOfWeek}
                           </div>
                           <div style="font-size:11px; color:var(--color-on-surface-variant);">${s.date.slice(5)}</div>
                         </div>
                         <div>
-                          <div style="font-size:13px; font-weight:500; color:var(--color-on-surface);">${s.shiftLabel}</div>
-                          <div style="font-family:var(--font-mono); font-size:11px; color:var(--color-on-surface-variant);">${s.startTime} – ${s.endTime}</div>
+                          <div style="display:flex; align-items:center; gap:6px;">
+                            <span style="font-size:13px; font-weight:600; color:var(--color-on-surface);">${s.shiftLabel || (isMorning ? 'Morning Shift' : (isNight ? 'Night Shift' : 'Afternoon Shift'))}</span>
+                            <span class="roster-shift-badge ${badgeClass}" style="font-size:9px; padding:1px 5px;">
+                              <span style="display:inline-block; width:4px; height:4px; border-radius:50%; background:${dotColor};"></span>
+                              ${badgeLabel}
+                            </span>
+                          </div>
+                          <div style="font-family:var(--font-mono); font-size:11px; color:var(--color-on-surface-variant); margin-top:2px;">${s.startTime} – ${s.endTime}</div>
                         </div>
                       </div>
                       <div style="text-align:right;">
@@ -807,7 +912,7 @@ function renderTimecards(container) {
     `}
 
     <!-- Aggregate Summary -->
-    <div class="card" style="background:var(--color-surface); border-radius:16px; padding:20px 24px; border-left:4px solid var(--color-tertiary-container); box-shadow:var(--shadow-card);">
+    <div class="card" style="background:var(--color-surface); border-radius:16px; padding:20px 24px; border-left:4px solid #4ACF8E; box-shadow:var(--shadow-card);">
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:16px;">
         <div>
           <h4 class="text-headline-sm" style="color:var(--color-on-surface);">Weekly Payroll Estimate</h4>
@@ -839,9 +944,11 @@ function openModal(type, data = null) {
   overlay.style.display = 'flex';
 
   switch (type) {
-    case 'addEmployee':   card.innerHTML = renderAddEmployeeModal(); break;
-    case 'editEmployee':  card.innerHTML = renderEditEmployeeModal(data); break;
+    case 'addEmployee':    card.innerHTML = renderAddEmployeeModal(); break;
+    case 'editEmployee':   card.innerHTML = renderEditEmployeeModal(data); break;
     case 'generateRoster': card.innerHTML = renderGenerateRosterModal(); break;
+    case 'editShift':      card.innerHTML = renderEditShiftModal(data); break;
+    case 'addShiftToDate': card.innerHTML = renderAddShiftToDateModal(data); break;
   }
 
   bindModalEvents(card, type, data);
@@ -1098,8 +1205,8 @@ function renderGenerateRosterModal() {
   const nextWeekEnd = toISODate(addDays(new Date(), 13));
 
   return `
-  <div style="max-width:480px; width:95%;">
-    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:20px; border-bottom:1px solid var(--color-surface-container-high); padding-bottom:14px;">
+  <div style="max-width:540px; width:95%; max-height:90vh; overflow-y:auto;">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:20px; border-bottom:1px solid var(--color-surface-container-high); padding-bottom:14px; position:sticky; top:0; background:var(--color-surface-container); z-index:1;">
       <div style="display:flex; align-items:center; gap:10px;">
         <span class="material-symbols-outlined text-primary" style="font-size:28px;">auto_awesome</span>
         <h2 class="text-headline-sm">Generate Auto-Roster</h2>
@@ -1135,12 +1242,77 @@ function renderGenerateRosterModal() {
         </div>
       </div>
 
+      <!-- Shift Time Blocks Configuration -->
+      <div>
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+          <label class="text-label-md text-on-surface-variant block" style="font-weight:700; text-transform:uppercase; font-size:11px; letter-spacing:0.04em;">
+            Shift Types & Time Ranges
+          </label>
+          <span class="text-label-md text-on-surface-variant" style="font-size:10px;">Toggle and customize hours</span>
+        </div>
+        <div style="display:flex; flex-direction:column; gap:10px;">
+          <!-- Morning Shift Card -->
+          <div class="roster-shift-config-card" style="background:var(--color-surface-container-lowest); border:1px solid var(--color-surface-container-high); border-radius:12px; padding:12px 14px; display:flex; align-items:center; justify-content:space-between; gap:12px;">
+            <label style="display:flex; align-items:center; gap:10px; cursor:pointer; min-width:130px;">
+              <input type="checkbox" id="shift-enabled-morning" class="roster-shift-toggle" checked style="accent-color:#4ACF8E; width:16px; height:16px;">
+              <div>
+                <div style="font-size:13px; font-weight:700; color:var(--color-on-surface); display:flex; align-items:center; gap:4px;">
+                  <span class="material-symbols-outlined" style="font-size:16px; color:#4ACF8E;">wb_sunny</span> Morning
+                </div>
+                <div class="text-label-md text-on-surface-variant" style="font-size:10px;">Prep & Opening</div>
+              </div>
+            </label>
+            <div style="display:flex; align-items:center; gap:8px;">
+              <input type="time" id="shift-start-morning" class="input" value="08:00" style="padding:4px 8px; font-size:12px; width:90px; color-scheme:dark; text-align:center;">
+              <span style="color:var(--color-on-surface-variant); font-size:12px;">to</span>
+              <input type="time" id="shift-end-morning" class="input" value="16:00" style="padding:4px 8px; font-size:12px; width:90px; color-scheme:dark; text-align:center;">
+            </div>
+          </div>
+
+          <!-- Afternoon Shift Card -->
+          <div class="roster-shift-config-card" style="background:var(--color-surface-container-lowest); border:1px solid var(--color-surface-container-high); border-radius:12px; padding:12px 14px; display:flex; align-items:center; justify-content:space-between; gap:12px;">
+            <label style="display:flex; align-items:center; gap:10px; cursor:pointer; min-width:130px;">
+              <input type="checkbox" id="shift-enabled-afternoon" class="roster-shift-toggle" checked style="accent-color:#FFB703; width:16px; height:16px;">
+              <div>
+                <div style="font-size:13px; font-weight:700; color:var(--color-on-surface); display:flex; align-items:center; gap:4px;">
+                  <span class="material-symbols-outlined" style="font-size:16px; color:#FF6B35;">sunny</span> Afternoon
+                </div>
+                <div class="text-label-md text-on-surface-variant" style="font-size:10px;">Lunch & Dinner Peak</div>
+              </div>
+            </label>
+            <div style="display:flex; align-items:center; gap:8px;">
+              <input type="time" id="shift-start-afternoon" class="input" value="14:00" style="padding:4px 8px; font-size:12px; width:90px; color-scheme:dark; text-align:center;">
+              <span style="color:var(--color-on-surface-variant); font-size:12px;">to</span>
+              <input type="time" id="shift-end-afternoon" class="input" value="22:00" style="padding:4px 8px; font-size:12px; width:90px; color-scheme:dark; text-align:center;">
+            </div>
+          </div>
+
+          <!-- Night Shift Card -->
+          <div class="roster-shift-config-card" style="background:var(--color-surface-container-lowest); border:1px solid var(--color-surface-container-high); border-radius:12px; padding:12px 14px; display:flex; align-items:center; justify-content:space-between; gap:12px;">
+            <label style="display:flex; align-items:center; gap:10px; cursor:pointer; min-width:130px;">
+              <input type="checkbox" id="shift-enabled-night" class="roster-shift-toggle" style="accent-color:#FFB703; width:16px; height:16px;">
+              <div>
+                <div style="font-size:13px; font-weight:700; color:var(--color-on-surface); display:flex; align-items:center; gap:4px;">
+                  <span class="material-symbols-outlined" style="font-size:16px; color:#a855f7;">nightlight</span> Night
+                </div>
+                <div class="text-label-md text-on-surface-variant" style="font-size:10px;">Late Bar & Close</div>
+              </div>
+            </label>
+            <div style="display:flex; align-items:center; gap:8px;">
+              <input type="time" id="shift-start-night" class="input" value="22:00" style="padding:4px 8px; font-size:12px; width:90px; color-scheme:dark; text-align:center;">
+              <span style="color:var(--color-on-surface-variant); font-size:12px;">to</span>
+              <input type="time" id="shift-end-night" class="input" value="06:00" style="padding:4px 8px; font-size:12px; width:90px; color-scheme:dark; text-align:center;">
+            </div>
+          </div>
+        </div>
+      </div>
+
       <!-- Info -->
       <div style="display:flex; gap:10px; padding:12px 14px; background:rgba(255,184,0,0.08); border:1px solid rgba(255,184,0,0.2); border-radius:10px;">
         <span class="material-symbols-outlined" style="color:var(--color-primary-container); font-size:20px; margin-top:1px;">info</span>
         <p class="text-body-sm text-on-surface-variant" style="line-height:1.6;">
-          The generator randomly assigns active staff to morning, afternoon, or evening shift blocks.
-          It enforces a 40-hour weekly cap per employee and prevents double-booking on the same day.
+          The generator assigns active staff to enabled shift blocks with their custom start/end times.
+          It enforces a 40-hour weekly cap per employee and prevents double-booking.
         </p>
       </div>
 
@@ -1152,6 +1324,132 @@ function renderGenerateRosterModal() {
         </button>
       </div>
     </div>
+  </div>`;
+}
+
+function renderEditShiftModal(shift) {
+  const employees = staffStore.getActiveEmployees();
+  const shiftBlocks = [
+    { id: 'morning', label: 'Morning', start: '08:00', end: '16:00' },
+    { id: 'afternoon', label: 'Afternoon', start: '14:00', end: '22:00' },
+    { id: 'night', label: 'Night', start: '22:00', end: '06:00' },
+  ];
+
+  return `
+  <div style="max-width:440px; width:95%;">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:18px; border-bottom:1px solid var(--color-surface-container-high); padding-bottom:12px;">
+      <div style="display:flex; align-items:center; gap:10px;">
+        <span class="material-symbols-outlined text-primary" style="font-size:24px;">edit_calendar</span>
+        <h2 class="text-headline-sm" style="font-size:18px;">Edit Shift (${shift.date})</h2>
+      </div>
+      <button class="btn-icon modal-close-btn"><span class="material-symbols-outlined">close</span></button>
+    </div>
+
+    <form id="form-edit-shift" style="display:flex; flex-direction:column; gap:16px;">
+      <div>
+        <label class="text-label-md text-on-surface-variant block mb-1">Assign Staff Member</label>
+        <select id="edit-shift-employee" class="input" style="width:100%;">
+          ${employees.map(e => `
+            <option value="${e.id}" ${e.id === shift.employeeId ? 'selected' : ''}>
+              ${e.name} (${e.role})
+            </option>
+          `).join('')}
+        </select>
+      </div>
+
+      <div>
+        <label class="text-label-md text-on-surface-variant block mb-1">Shift Timing & Block</label>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:10px;">
+          <div>
+            <label class="text-label-md text-on-surface-variant" style="font-size:10px;">START TIME</label>
+            <input type="time" id="edit-shift-start" class="input" value="${shift.startTime || '08:00'}" style="width:100%; color-scheme:dark;">
+          </div>
+          <div>
+            <label class="text-label-md text-on-surface-variant" style="font-size:10px;">END TIME</label>
+            <input type="time" id="edit-shift-end" class="input" value="${shift.endTime || '16:00'}" style="width:100%; color-scheme:dark;">
+          </div>
+        </div>
+        <div style="display:flex; gap:6px;">
+          ${shiftBlocks.map(b => `
+            <button type="button" class="btn btn-secondary btn-sm quick-shift-preset" data-start="${b.start}" data-end="${b.end}" data-label="${b.label}" data-block="${b.id}" style="font-size:11px; flex:1; padding:4px 6px;">
+              ${b.label}
+            </button>
+          `).join('')}
+        </div>
+      </div>
+
+      <div>
+        <label class="text-label-md text-on-surface-variant block mb-1">Shift Date</label>
+        <input type="date" id="edit-shift-date" class="input" value="${shift.date}" style="width:100%; color-scheme:dark;">
+      </div>
+
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-top:8px; border-top:1px solid var(--color-surface-container-high); padding-top:14px;">
+        <button type="button" id="btn-delete-this-shift" class="btn btn-danger btn-sm" style="border-radius:8px;">
+          <span class="material-symbols-outlined" style="font-size:16px;">delete</span> Delete Shift
+        </button>
+        <div style="display:flex; gap:8px;">
+          <button type="button" class="btn btn-secondary modal-close-btn">Cancel</button>
+          <button type="submit" class="btn btn-primary" style="background:#FFB703; color:#412d00; font-weight:700;">Save Changes</button>
+        </div>
+      </div>
+    </form>
+  </div>`;
+}
+
+function renderAddShiftToDateModal(data) {
+  const employees = staffStore.getActiveEmployees();
+  const shiftBlocks = [
+    { id: 'morning', label: 'Morning', start: '08:00', end: '16:00' },
+    { id: 'afternoon', label: 'Afternoon', start: '14:00', end: '22:00' },
+    { id: 'night', label: 'Night', start: '22:00', end: '06:00' },
+  ];
+
+  return `
+  <div style="max-width:440px; width:95%;">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:18px; border-bottom:1px solid var(--color-surface-container-high); padding-bottom:12px;">
+      <div style="display:flex; align-items:center; gap:10px;">
+        <span class="material-symbols-outlined text-primary" style="font-size:24px;">add_circle</span>
+        <h2 class="text-headline-sm" style="font-size:18px;">Add Shift to ${data.date}</h2>
+      </div>
+      <button class="btn-icon modal-close-btn"><span class="material-symbols-outlined">close</span></button>
+    </div>
+
+    <form id="form-add-shift-to-date" style="display:flex; flex-direction:column; gap:16px;">
+      <div>
+        <label class="text-label-md text-on-surface-variant block mb-1">Select Staff Member *</label>
+        <select id="new-shift-employee" class="input" style="width:100%;" required>
+          ${employees.map(e => `
+            <option value="${e.id}">${e.name} (${e.role})</option>
+          `).join('')}
+        </select>
+      </div>
+
+      <div>
+        <label class="text-label-md text-on-surface-variant block mb-1">Shift Time Block</label>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:10px;">
+          <div>
+            <label class="text-label-md text-on-surface-variant" style="font-size:10px;">START TIME</label>
+            <input type="time" id="new-shift-start" class="input" value="08:00" style="width:100%; color-scheme:dark;">
+          </div>
+          <div>
+            <label class="text-label-md text-on-surface-variant" style="font-size:10px;">END TIME</label>
+            <input type="time" id="new-shift-end" class="input" value="16:00" style="width:100%; color-scheme:dark;">
+          </div>
+        </div>
+        <div style="display:flex; gap:6px;">
+          ${shiftBlocks.map(b => `
+            <button type="button" class="btn btn-secondary btn-sm quick-new-shift-preset" data-start="${b.start}" data-end="${b.end}" data-label="${b.label}" data-block="${b.id}" style="font-size:11px; flex:1; padding:4px 6px;">
+              ${b.label}
+            </button>
+          `).join('')}
+        </div>
+      </div>
+
+      <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:8px; border-top:1px solid var(--color-surface-container-high); padding-top:14px;">
+        <button type="button" class="btn btn-secondary modal-close-btn">Cancel</button>
+        <button type="submit" class="btn btn-primary" style="background:#FFB703; color:#412d00; font-weight:700;">Add Shift</button>
+      </div>
+    </form>
   </div>`;
 }
 
@@ -1317,6 +1615,74 @@ function bindModalEvents(card, type, data) {
     });
   }
 
+  // Edit Shift Modal Handler
+  if (type === 'editShift') {
+    card.querySelectorAll('.quick-shift-preset').forEach(btn => {
+      btn.addEventListener('click', () => {
+        card.querySelector('#edit-shift-start').value = btn.dataset.start;
+        card.querySelector('#edit-shift-end').value = btn.dataset.end;
+      });
+    });
+
+    card.querySelector('#btn-delete-this-shift')?.addEventListener('click', () => {
+      if (data && data.id) {
+        staffStore.removeShift(data.id);
+        showToast('Shift deleted', 'info');
+        closeModal();
+      }
+    });
+
+    card.querySelector('#form-edit-shift')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const empId = card.querySelector('#edit-shift-employee').value;
+      const startTime = card.querySelector('#edit-shift-start').value;
+      const endTime = card.querySelector('#edit-shift-end').value;
+      const date = card.querySelector('#edit-shift-date').value;
+
+      staffStore.updateShift(data.id, {
+        employeeId: empId,
+        startTime,
+        endTime,
+        date,
+      });
+
+      showToast('Shift updated', 'success');
+      closeModal();
+    });
+  }
+
+  // Add Shift to Date Modal Handler
+  if (type === 'addShiftToDate') {
+    card.querySelectorAll('.quick-new-shift-preset').forEach(btn => {
+      btn.addEventListener('click', () => {
+        card.querySelector('#new-shift-start').value = btn.dataset.start;
+        card.querySelector('#new-shift-end').value = btn.dataset.end;
+      });
+    });
+
+    card.querySelector('#form-add-shift-to-date')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const empId = card.querySelector('#new-shift-employee').value;
+      const emp = staffStore.getEmployeeById(empId);
+      const startTime = card.querySelector('#new-shift-start').value;
+      const endTime = card.querySelector('#new-shift-end').value;
+
+      staffStore.addShift({
+        employeeId: empId,
+        employeeName: emp ? emp.name : '',
+        role: emp ? emp.role : '',
+        date: data.date,
+        startTime,
+        endTime,
+        shiftBlock: 'custom',
+        shiftLabel: 'Shift',
+      });
+
+      showToast(`Shift added for ${emp ? emp.name.split(' ')[0] : 'staff'}`, 'success');
+      closeModal();
+    });
+  }
+
   // Generate Roster
   if (type === 'generateRoster') {
     card.querySelector('#btn-confirm-generate')?.addEventListener('click', () => {
@@ -1329,8 +1695,38 @@ function bindModalEvents(card, type, data) {
       const selectedRoles = Array.from(card.querySelectorAll('.roster-role-check:checked')).map(c => c.value);
       if (selectedRoles.length === 0) { showToast('Select at least one role', 'error'); return; }
 
+      // Read custom shift block configs
+      const shiftConfigs = [
+        {
+          id: 'morning',
+          label: 'Morning Shift',
+          enabled: card.querySelector('#shift-enabled-morning')?.checked ?? true,
+          startTime: card.querySelector('#shift-start-morning')?.value || '08:00',
+          endTime: card.querySelector('#shift-end-morning')?.value || '16:00',
+        },
+        {
+          id: 'afternoon',
+          label: 'Afternoon Shift',
+          enabled: card.querySelector('#shift-enabled-afternoon')?.checked ?? true,
+          startTime: card.querySelector('#shift-start-afternoon')?.value || '14:00',
+          endTime: card.querySelector('#shift-end-afternoon')?.value || '22:00',
+        },
+        {
+          id: 'night',
+          label: 'Night Shift',
+          enabled: card.querySelector('#shift-enabled-night')?.checked ?? false,
+          startTime: card.querySelector('#shift-start-night')?.value || '22:00',
+          endTime: card.querySelector('#shift-end-night')?.value || '06:00',
+        },
+      ];
+
+      if (!shiftConfigs.some(s => s.enabled)) {
+        showToast('Enable at least one shift type (Morning, Afternoon, or Night)', 'error');
+        return;
+      }
+
       const allEmployees = staffStore.getActiveEmployees().filter(e => selectedRoles.includes(e.role));
-      const newSchedule = generateRoster(start, end, allEmployees);
+      const newSchedule = generateRoster(start, end, allEmployees, selectedRoles, shiftConfigs);
 
       // Merge with existing non-overlapping shifts
       const existingSchedule = staffStore.getSchedule().filter(s => s.date < start || s.date > end);
@@ -1345,7 +1741,10 @@ function bindModalEvents(card, type, data) {
 /* ── Helpers ─────────────────────────────────────────────────────────────── */
 
 function toISODate(d) {
-  return d.toISOString().slice(0, 10);
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
 }
 
 function calcAge(dob) {

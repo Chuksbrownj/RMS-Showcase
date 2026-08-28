@@ -226,22 +226,10 @@ function renderPos() {
           </button>
 
           <!-- Held Orders Pill Trigger -->
-          <button id="btn-open-held-orders" class="btn btn-secondary btn-sm" style="border-radius:99px; height:36px; padding:0 14px; background:rgba(255,184,0,0.12); color:#FFB703; border:1px solid rgba(255,184,0,0.4); font-weight:600; display:flex; align-items:center; gap:6px;">
-            <span class="material-symbols-outlined" style="font-size:18px;">pause_circle</span>
+          <button id="btn-open-held-orders" class="btn btn-secondary btn-sm" style="border-radius:99px; height:36px; padding:0 14px; background:rgba(26,26,26,0.85); color:#FBAC03; border:1.5px solid #FBAC03; font-weight:700; display:flex; align-items:center; gap:6px; cursor:pointer;">
+            <span class="material-symbols-outlined" style="font-size:18px; color:#FBAC03;">pause_circle</span>
             <span id="pos-held-count-label">Held Orders (${heldCount})</span>
           </button>
-
-          <!-- Quick-Access Change Calculator Trigger -->
-          <button id="btn-open-change-calculator" class="btn btn-secondary btn-sm" style="border-radius:99px; height:36px; padding:0 14px; background:var(--color-surface-container); border:1px solid var(--color-surface-container-high); font-weight:600; display:flex; align-items:center; gap:6px; cursor:pointer;" title="Quick Change Calculator">
-            <span class="material-symbols-outlined" style="font-size:18px; color:#FFB703;">calculate</span>
-            <span>Calculator</span>
-          </button>
-
-          <!-- Scanner Ready Indicator Badge -->
-          <div id="pos-scanner-ready-badge" class="text-label-md flex align-center gap-1" style="font-family:var(--font-mono); font-size:12px; background:var(--color-surface-container); padding:6px 12px; border-radius:99px; border:1px solid var(--color-surface-container-high); transition:all 0.3s;">
-            <span id="pos-scanner-dot" style="display:inline-block; width:8px; height:8px; border-radius:50%; background:#4BDCA1; box-shadow:0 0 6px #4BDCA1;"></span>
-            <span id="pos-scanner-label" style="color:var(--color-on-surface);">Scanner Ready</span>
-          </div>
           
           <button id="btn-open-scanner-modal" class="btn btn-secondary btn-sm" style="border-radius:99px; height:36px; padding:0 14px; background:var(--color-surface-container); border:1px solid var(--color-surface-container-high); font-weight:600;">
             <span class="material-symbols-outlined" style="font-size:18px; color:#FFB703;">qr_code_scanner</span>
@@ -290,60 +278,62 @@ function renderPos() {
         <div class="order-panel__header" style="position:relative;">
 
           <!-- Row 1: Order number + Badge -->
-          <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:6px;">
-            <div>
-              <div class="text-headline-sm flex align-center gap-2">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+            <div style="display:flex; align-items:center; gap:8px;">
+              <h2 style="font-size:18px; font-weight:900; color:#FFFFFF; letter-spacing:-0.02em; margin:0;">
                 Order <span id="pos-order-number-display">#${posStore.getCurrentOrderNumber()}</span>
-                <span id="pos-order-type-badge" class="chip chip--dine-in" style="font-size:10px;">● Dine-in</span>
+              </h2>
+              <span id="pos-order-type-badge" class="chip chip--dine-in" style="font-size:10px; font-weight:900;">DINE-IN</span>
+            </div>
+            <!-- Options Button -->
+            <div style="position:relative;">
+              <button id="btn-pos-options" class="btn btn-secondary btn-sm" title="More Options" style="background:var(--color-surface-container-high); border:none; border-radius:10px; color:var(--color-on-surface); height:36px; width:36px; padding:0; display:flex; align-items:center; justify-content:center;">
+                <span class="material-symbols-outlined" style="font-size:18px;">more_vert</span>
+              </button>
+              <!-- Dropdown Menu -->
+              <div id="pos-options-dropdown" style="display:none; position:absolute; top:calc(100% + 6px); right:0; min-width:210px; background:var(--color-surface-container-highest); border:none; border-radius:12px; box-shadow:0 12px 32px rgba(0,0,0,0.6); z-index:999; overflow:hidden;">
+                <button class="pos-options-action" data-action="note" style="display:flex; align-items:center; gap:10px; width:100%; padding:12px 16px; background:none; border:none; cursor:pointer; color:var(--color-on-surface); font-size:13px; font-weight:600; text-align:left; transition:background 0.15s;" onmouseover="this.style.background='rgba(255,255,255,0.06)'" onmouseout="this.style.background='none'">
+                  <span class="material-symbols-outlined" style="font-size:18px; color:#FFB703;">edit_note</span> Add Order Note
+                </button>
+                <button class="pos-options-action" data-action="customer" style="display:flex; align-items:center; gap:10px; width:100%; padding:12px 16px; background:none; border:none; cursor:pointer; color:var(--color-on-surface); font-size:13px; font-weight:600; text-align:left; transition:background 0.15s;" onmouseover="this.style.background='rgba(255,255,255,0.06)'" onmouseout="this.style.background='none'">
+                  <span class="material-symbols-outlined" style="font-size:18px; color:#60A5FA;">person_add</span> Add Customer Info
+                </button>
+                <button class="pos-options-action" data-action="discount" style="display:flex; align-items:center; gap:10px; width:100%; padding:12px 16px; background:none; border:none; cursor:pointer; color:var(--color-on-surface); font-size:13px; font-weight:600; text-align:left; transition:background 0.15s;" onmouseover="this.style.background='rgba(255,255,255,0.06)'" onmouseout="this.style.background='none'">
+                  <span class="material-symbols-outlined" style="font-size:18px; color:#4ACF8E;">sell</span> Apply Discount
+                </button>
+                <button class="pos-options-action" data-action="no-sale" style="display:flex; align-items:center; gap:10px; width:100%; padding:12px 16px; background:none; border:none; cursor:pointer; color:var(--color-on-surface); font-size:13px; font-weight:600; text-align:left; transition:background 0.15s;" onmouseover="this.style.background='rgba(255,255,255,0.06)'" onmouseout="this.style.background='none'">
+                  <span class="material-symbols-outlined" style="font-size:18px; color:#FFB703;">point_of_sale</span> Open Cash Drawer (No Sale)
+                </button>
+                <button class="pos-options-action" data-action="audit-modal" style="display:flex; align-items:center; gap:10px; width:100%; padding:12px 16px; background:none; border:none; cursor:pointer; color:var(--color-on-surface); font-size:13px; font-weight:600; text-align:left; transition:background 0.15s;" onmouseover="this.style.background='rgba(255,255,255,0.06)'" onmouseout="this.style.background='none'">
+                  <span class="material-symbols-outlined" style="font-size:18px; color:#4ACF8E;">account_balance</span> Cash Drawer Audit & Reports
+                </button>
               </div>
             </div>
           </div>
 
-          <!-- Row 2: Table info + Switch button -->
-          <div class="text-label-md text-on-surface-variant flex align-center gap-2" style="margin-bottom:12px;">
-            <span id="pos-header-table-info">Table ${curTable} • ${guests} Guests</span>
-            <button id="btn-quick-switch-table" class="chip" style="background:var(--color-surface-container); cursor:pointer; font-size:10px;">Switch Table</button>
+          <!-- Row 2: Sub-header Metadata -->
+          <div style="display:flex; justify-content:space-between; align-items:center; font-size:12px; color:#D1D5DB; font-weight:500; margin-bottom:12px;">
+            <div style="display:flex; align-items:center; gap:5px;">
+              <span class="material-symbols-outlined" style="font-size:15px; color:#9CA3AF;">table_bar</span>
+              <span id="pos-header-table-info">Table ${curTable} • ${guests} Guests</span>
+            </div>
+            <div style="display:flex; align-items:center; gap:8px;">
+              <span style="color:#9CA3AF;">Server: <strong style="color:#FFFFFF; font-weight:700;">Jenny Wilson</strong></span>
+              <button id="btn-quick-switch-table" class="chip" style="background:var(--color-surface-container-high); border:none; cursor:pointer; font-size:11px; font-weight:700; color:#FFB703; padding:3px 8px; border-radius:8px;">Switch Table</button>
+            </div>
           </div>
 
           <!-- Row 3: Action bar -->
-          <div style="display:flex;gap:8px;">
-            <button id="btn-hold-active-order" class="btn btn-secondary btn-sm" style="flex:1; font-weight:600; background:rgba(255,184,0,0.12); border:1px solid rgba(255,184,0,0.3); color:#FFB703;">
-              <span class="material-symbols-outlined" style="font-size:16px;">pause</span> Hold Order
+          <div style="display:grid; grid-template-columns:1fr auto auto; gap:8px;">
+            <button id="btn-hold-active-order" class="btn btn--hold-order" style="height:38px; font-weight:700; font-size:12px; border-radius:99px; display:flex; align-items:center; justify-content:center; gap:6px; cursor:pointer;">
+              <span class="material-symbols-outlined" style="font-size:16px; color:#FBAC03;">pause_circle</span> Hold Order
             </button>
-            <button id="btn-cart-calculator" class="btn btn-secondary btn-sm" style="font-weight:600; display:flex; align-items:center; gap:4px;" title="Quick Change Calculator">
-              <span class="material-symbols-outlined" style="font-size:16px; color:#FFB703;">calculate</span>
+            <button id="btn-cart-calculator" class="btn" style="height:38px; width:38px; padding:0; font-weight:700; background:var(--color-surface-container-high); border:none; border-radius:10px; color:#FFB703; display:flex; align-items:center; justify-content:center; cursor:pointer;" title="Quick Change Calculator">
+              <span class="material-symbols-outlined" style="font-size:18px;">calculate</span>
             </button>
-            <button id="btn-clear-cart" class="btn btn-secondary btn-sm" style="font-weight:600;" title="Clear Cart">
+            <button id="btn-clear-cart" class="btn" style="height:38px; font-weight:700; font-size:12px; background:rgba(255,107,107,0.15); border:none; border-radius:10px; color:#FF6B6B; display:flex; align-items:center; justify-content:center; gap:4px; padding:0 12px; cursor:pointer;" title="Clear Cart">
               <span class="material-symbols-outlined" style="font-size:16px;">delete_sweep</span> Clear
             </button>
-            <!-- Ellipsis Options Button -->
-            <div style="position:relative;">
-              <button id="btn-pos-options" class="btn btn-secondary btn-sm" title="More Options">
-                <span class="material-symbols-outlined" style="font-size:18px;">more_horiz</span>
-              </button>
-              <!-- Dropdown Menu -->
-              <div id="pos-options-dropdown" style="display:none; position:absolute; top:calc(100% + 6px); right:0; min-width:200px; background:#1A1A1A; border:1px solid var(--color-surface-container-high); border-radius:10px; box-shadow:0 8px 24px rgba(0,0,0,0.5); z-index:999; overflow:hidden;">
-                <button class="pos-options-action" data-action="note" style="display:flex; align-items:center; gap:10px; width:100%; padding:12px 16px; background:none; border:none; cursor:pointer; color:var(--color-on-surface); font-size:13px; font-weight:500; text-align:left; transition:background 0.15s;" onmouseover="this.style.background='rgba(255,255,255,0.05)'" onmouseout="this.style.background='none'">
-                  <span class="material-symbols-outlined" style="font-size:18px; color:var(--color-on-surface-variant);">edit_note</span> Add Order Note
-                </button>
-                <div style="height:1px; background:var(--color-surface-container-high); margin:0 12px;"></div>
-                <button class="pos-options-action" data-action="customer" style="display:flex; align-items:center; gap:10px; width:100%; padding:12px 16px; background:none; border:none; cursor:pointer; color:var(--color-on-surface); font-size:13px; font-weight:500; text-align:left; transition:background 0.15s;" onmouseover="this.style.background='rgba(255,255,255,0.05)'" onmouseout="this.style.background='none'">
-                  <span class="material-symbols-outlined" style="font-size:18px; color:var(--color-on-surface-variant);">person_add</span> Add Customer Info
-                </button>
-                <div style="height:1px; background:var(--color-surface-container-high); margin:0 12px;"></div>
-                <button class="pos-options-action" data-action="discount" style="display:flex; align-items:center; gap:10px; width:100%; padding:12px 16px; background:none; border:none; cursor:pointer; color:var(--color-on-surface); font-size:13px; font-weight:500; text-align:left; transition:background 0.15s;" onmouseover="this.style.background='rgba(255,255,255,0.05)'" onmouseout="this.style.background='none'">
-                  <span class="material-symbols-outlined" style="font-size:18px; color:#4BDCA1;">sell</span> Apply Discount
-                </button>
-                <div style="height:1px; background:var(--color-surface-container-high); margin:0 12px;"></div>
-                <button class="pos-options-action" data-action="no-sale" style="display:flex; align-items:center; gap:10px; width:100%; padding:12px 16px; background:none; border:none; cursor:pointer; color:var(--color-on-surface); font-size:13px; font-weight:500; text-align:left; transition:background 0.15s;" onmouseover="this.style.background='rgba(255,255,255,0.05)'" onmouseout="this.style.background='none'">
-                  <span class="material-symbols-outlined" style="font-size:18px; color:#FFB703;">point_of_sale</span> Open Cash Drawer (No Sale)
-                </button>
-                <div style="height:1px; background:var(--color-surface-container-high); margin:0 12px;"></div>
-                <button class="pos-options-action" data-action="audit-modal" style="display:flex; align-items:center; gap:10px; width:100%; padding:12px 16px; background:none; border:none; cursor:pointer; color:var(--color-on-surface); font-size:13px; font-weight:500; text-align:left; transition:background 0.15s;" onmouseover="this.style.background='rgba(255,255,255,0.05)'" onmouseout="this.style.background='none'">
-                  <span class="material-symbols-outlined" style="font-size:18px; color:#FFB703;">account_balance</span> Cash Drawer Audit & Reports
-                </button>
-              </div>
-            </div>
           </div>
         </div>
         
@@ -627,19 +617,16 @@ function updateOrderTypeBadge(el) {
   const currentOrderType = posStore.getOrderType();
   if (currentOrderType === 'WALK_IN') {
     badge.textContent = '● Walk-in';
-    badge.style.background = 'rgba(255,184,0,0.2)';
-    badge.style.color = '#FFB703';
-    badge.style.border = '1px solid rgba(255,184,0,0.4)';
-    badge.className = 'chip';
-    badge.style.fontSize = '10px';
+    badge.className = 'chip chip--walk-in';
   } else {
     badge.textContent = '● Dine-in';
-    badge.style.background = '';
-    badge.style.color = '';
-    badge.style.border = '';
     badge.className = 'chip chip--dine-in';
-    badge.style.fontSize = '10px';
   }
+  badge.style.background = '';
+  badge.style.color = '';
+  badge.style.border = '';
+  badge.style.fontWeight = '800';
+  badge.style.fontSize = '10px';
 }
 
 function updateOrderNumberDisplay(el) {
@@ -762,15 +749,15 @@ function renderCart(el) {
     const itemPrice = c.item.sellingPrice || c.item.price || 0;
     const isHighlighted = lastScannedItemId === c.item.id;
     return `
-      <div class="cart-entry-row ${isHighlighted ? 'cart-item--highlight' : ''}" style="display:flex;justify-content:space-between;margin-bottom:16px;transition:all 0.3s;">
-        <div style="display:flex;gap:12px;">
-          <div style="width:24px;height:24px;border-radius:4px;background:var(--color-surface-container);border:1px solid var(--color-surface-container-high);display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:600;">${c.qty}</div>
+      <div class="cart-entry-card ${isHighlighted ? 'cart-item--highlight' : ''}">
+        <div style="display:flex; align-items:center; gap:12px;">
+          <div class="cart-entry-card__qty">${c.qty}</div>
           <div>
-            <div class="text-body-md" style="font-weight:600;">${c.item.name}</div>
-            ${c.notes ? `<div class="text-label-md text-on-surface-variant">${c.notes}</div>` : ''}
+            <div class="cart-entry-card__name">${c.item.name}</div>
+            ${c.notes ? `<div style="font-size:11px; color:var(--color-on-surface-variant); margin-top:2px;">${c.notes}</div>` : ''}
           </div>
         </div>
-        <div class="text-body-md text-primary" style="font-weight:600;">${formatCurrency(itemPrice * c.qty)}</div>
+        <div class="cart-entry-card__price">${formatCurrency(itemPrice * c.qty)}</div>
       </div>
     `;
   }).join('');
@@ -794,26 +781,26 @@ function renderCart(el) {
 
   // Order meta badges (note, customer, discount active)
   const metaBadges = [
-    orderNote ? `<span class="chip" style="background:rgba(255,184,0,0.15); color:#FFB703; font-size:10px; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${orderNote}">📝 ${orderNote.slice(0, 24)}${orderNote.length > 24 ? '…' : ''}</span>` : '',
-    customerInfo.name ? `<span class="chip" style="background:rgba(75,220,161,0.15); color:#4BDCA1; font-size:10px;">👤 ${customerInfo.name}</span>` : '',
-    discountAmount > 0 ? `<span class="chip" style="background:rgba(147,0,10,0.2); color:var(--color-error); font-size:10px;">🏷 -${formatCurrency(discountAmount)}</span>` : '',
+    orderNote ? `<span class="chip" style="background:rgba(255,184,0,0.15); color:#FFB703; font-size:10px; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; border:none;" title="${orderNote}">📝 ${orderNote.slice(0, 24)}${orderNote.length > 24 ? '…' : ''}</span>` : '',
+    customerInfo.name ? `<span class="chip" style="background:rgba(74,207,142,0.15); color:#4ACF8E; font-size:10px; border:none;">👤 ${customerInfo.name}</span>` : '',
+    discountAmount > 0 ? `<span class="chip" style="background:rgba(147,0,10,0.2); color:var(--color-error); font-size:10px; border:none;">🏷 -${formatCurrency(discountAmount)}</span>` : '',
   ].filter(Boolean).join('');
 
   let primaryCta = '';
   if (isWalkIn) {
-    primaryCta = `<button class="btn btn-primary btn-full" id="pos-place-order" style="height:52px;font-size:16px;background:#FFB703;color:#412d00;font-weight:700;">
-           <span class="material-symbols-outlined" style="font-size:20px;">point_of_sale</span> Pay & Send Order
+    primaryCta = `<button class="btn btn-full" id="pos-place-order" style="height:52px; font-size:15px; background:#FFB703; color:#1E1200; font-weight:800; border-radius:16px; border:none; box-shadow:0 4px 14px rgba(255,183,3,0.25); display:flex; align-items:center; justify-content:center; gap:8px; cursor:pointer;">
+           <span class="material-symbols-outlined" style="font-size:20px;">send</span> Pay & Send Order
          </button>`;
   } else if (cartStatus === 'dispatched') {
-    primaryCta = `<button class="btn btn-primary btn-full" id="pos-place-order" style="height:52px;font-size:16px;background:#4BDCA1;color:#0d1f17;font-weight:700;">
+    primaryCta = `<button class="btn btn-full" id="pos-place-order" style="height:52px; font-size:15px; background:#4ACF8E; color:#043A2B; font-weight:800; border-radius:16px; border:none; box-shadow:0 4px 14px rgba(74,207,142,0.25); display:flex; align-items:center; justify-content:center; gap:8px; cursor:pointer;">
            <span class="material-symbols-outlined" style="font-size:20px;">payments</span> Process Payment ${formatCurrency(total)}
          </button>`;
   } else if (cartStatus === 'dirty') {
-    primaryCta = `<button class="btn btn-primary btn-full" id="pos-place-order" style="height:52px;font-size:16px;background:#FFB703;color:#412d00;font-weight:700;">
+    primaryCta = `<button class="btn btn-full" id="pos-place-order" style="height:52px; font-size:15px; background:#FFB703; color:#1E1200; font-weight:800; border-radius:16px; border:none; box-shadow:0 4px 14px rgba(255,183,3,0.25); display:flex; align-items:center; justify-content:center; gap:8px; cursor:pointer;">
            <span class="material-symbols-outlined" style="font-size:20px;">update</span> Update Tab & Send to Kitchen
          </button>`;
   } else {
-    primaryCta = `<button class="btn btn-primary btn-full" id="pos-place-order" style="height:52px;font-size:16px;background:var(--color-primary-container);color:var(--color-on-primary-container);font-weight:700;">
+    primaryCta = `<button class="btn btn-full" id="pos-place-order" style="height:52px; font-size:15px; background:#FFB703; color:#1E1200; font-weight:800; border-radius:16px; border:none; box-shadow:0 4px 14px rgba(255,183,3,0.25); display:flex; align-items:center; justify-content:center; gap:8px; cursor:pointer;">
            <span class="material-symbols-outlined" style="font-size:20px;">soup_kitchen</span> Send to Kitchen (Save Tab)
          </button>`;
   }
@@ -825,30 +812,39 @@ function renderCart(el) {
     <!-- Meta Badges: Note / Customer / Discount -->
     ${metaBadges ? `<div style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:12px;">${metaBadges}</div>` : ''}
 
-    <!-- Totals -->
-    <div style="margin-bottom:14px;">
-      <div style="display:flex;justify-content:space-between;margin-bottom:6px;" class="text-body-sm text-on-surface-variant">
-        <span>Subtotal</span><span>${formatCurrency(subtotal)}</span>
+    <!-- Financial Breakdown Container (Elevated Borderless Box) -->
+    <div class="pos-totals-box">
+      <div class="pos-totals-row">
+        <span>Subtotal</span>
+        <span class="pos-totals-row__val">${formatCurrency(subtotal)}</span>
       </div>
       ${discountAmount > 0 ? `
-      <div style="display:flex;justify-content:space-between;margin-bottom:6px;" class="text-body-sm" style="color:var(--color-error);">
+      <div class="pos-totals-row" style="color:var(--color-error);">
         <span style="color:var(--color-error);">Discount (${activeDiscount.type === 'percent' ? activeDiscount.value + '%' : 'Flat'})</span>
-        <span style="color:var(--color-error);">-${formatCurrency(discountAmount)}</span>
+        <span class="pos-totals-row__val" style="color:var(--color-error);">-${formatCurrency(discountAmount)}</span>
       </div>` : ''}
-      <div style="display:flex;justify-content:space-between;margin-bottom:10px;" class="text-body-sm text-on-surface-variant">
-        <span>VAT ${taxInclusive ? '(Inclusive)' : `(${taxRate}%)`}</span><span>${formatCurrency(tax)}</span>
+      <div class="pos-totals-row">
+        <span>VAT ${taxInclusive ? '(Inclusive)' : `(${taxRate}%)`}</span>
+        <span class="pos-totals-row__val">${formatCurrency(tax)}</span>
       </div>
-      <div style="display:flex;justify-content:space-between;padding-top:10px;border-top:1px dashed var(--color-surface-container-high);" class="text-headline-sm">
-        <span>Total</span><span class="text-primary font-bold">${formatCurrency(total)}</span>
+      <div class="pos-total-highlight">
+        <span class="pos-total-highlight__label">Total</span>
+        <span class="pos-total-highlight__val">${formatCurrency(total)}</span>
       </div>
     </div>
 
     <!-- Payment Method Row (Visible for Walk-in or when Dispatched ready for payment) -->
     ${(isWalkIn || cartStatus === 'dispatched') ? `
-    <div style="display:flex;gap:8px;margin-bottom:10px;">
-      <button class="btn btn-secondary pos-pay-method active" style="flex:1;font-size:13px;background:var(--color-surface-variant);"><span class="material-symbols-outlined">payments</span> Cash</button>
-      <button class="btn btn-secondary pos-pay-method" style="flex:1;font-size:13px;"><span class="material-symbols-outlined">credit_card</span> Card</button>
-      <button class="btn btn-secondary pos-pay-method" style="flex:1;font-size:13px;"><span class="material-symbols-outlined">phone_iphone</span> Mobile</button>
+    <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:8px; margin-bottom:12px;">
+      <button class="btn pos-pay-method active" data-method="cash" style="height:42px; font-size:12px; font-weight:700; background:var(--color-surface-container-high); color:var(--color-on-surface); border:none; border-radius:12px; display:flex; align-items:center; justify-content:center; gap:6px; cursor:pointer;">
+        <span class="material-symbols-outlined" style="font-size:18px; color:#4ACF8E;">payments</span> Cash
+      </button>
+      <button class="btn pos-pay-method" data-method="card" style="height:42px; font-size:12px; font-weight:700; background:var(--color-surface-container-high); color:var(--color-on-surface); border:none; border-radius:12px; display:flex; align-items:center; justify-content:center; gap:6px; cursor:pointer;">
+        <span class="material-symbols-outlined" style="font-size:18px; color:#60A5FA;">credit_card</span> Card
+      </button>
+      <button class="btn pos-pay-method" data-method="mobile" style="height:42px; font-size:12px; font-weight:700; background:var(--color-surface-container-high); color:var(--color-on-surface); border:none; border-radius:12px; display:flex; align-items:center; justify-content:center; gap:6px; cursor:pointer;">
+        <span class="material-symbols-outlined" style="font-size:18px; color:#C084FC;">phone_iphone</span> Mobile
+      </button>
     </div>` : ''}
 
     <!-- Primary CTA -->
@@ -856,7 +852,7 @@ function renderCart(el) {
 
     <!-- Settle Bill — visible for Dine-in when open tab exists and active cart is not already that tab -->
     ${(!isWalkIn && hasOpenTab && cartStatus === 'new')
-      ? `<button id="pos-settle-bill-btn" class="btn btn-secondary btn-full" style="margin-top:8px; height:40px; color:#FFB703; border-color:rgba(255,184,0,0.4); font-size:13px;">
+      ? `<button id="pos-settle-bill-btn" class="btn btn-secondary btn-full" style="margin-top:8px; height:42px; color:#FFB703; background:var(--color-surface-container-high); border:none; border-radius:12px; font-size:13px; font-weight:700; cursor:pointer;">
            <span class="material-symbols-outlined" style="font-size:16px;">receipt_long</span> Settle Bill
          </button>`
       : ''
@@ -868,19 +864,22 @@ function renderCart(el) {
 
 function renderOrderTypeToggle() {
   const currentOrderType = posStore.getOrderType();
+  const isWalkIn = currentOrderType === 'WALK_IN';
   return `
-    <div style="display:flex; gap:0; background:var(--color-surface-container-high); border-radius:8px; padding:3px; margin-bottom:14px;">
+    <div style="display:grid; grid-template-columns:1fr 1fr; gap:4px; background:var(--color-surface-container-high); border-radius:14px; padding:4px; margin-bottom:14px; border:none;">
       <button class="pos-order-type-btn" data-type="WALK_IN"
-        style="flex:1; height:32px; border-radius:6px; border:none; cursor:pointer; font-weight:600; font-size:12px; transition:all 0.15s;
-               background:${currentOrderType === 'WALK_IN' ? '#FFB703' : 'transparent'};
-               color:${currentOrderType === 'WALK_IN' ? '#412d00' : 'var(--color-on-surface-variant)'}">
-        <span class="material-symbols-outlined" style="font-size:15px; vertical-align:middle;">directions_walk</span> Walk-in
+        style="height:36px; border-radius:10px; border:none; cursor:pointer; font-weight:800; font-size:12px; transition:all 0.15s; display:flex; align-items:center; justify-content:center; gap:6px;
+               background:${isWalkIn ? '#FFB703' : 'transparent'};
+               color:${isWalkIn ? '#1E1200' : 'var(--color-on-surface-variant)'};
+               box-shadow:${isWalkIn ? '0 2px 6px rgba(0,0,0,0.2)' : 'none'};">
+        <span class="material-symbols-outlined" style="font-size:16px;">directions_walk</span> Walk-in
       </button>
       <button class="pos-order-type-btn" data-type="DINE_IN"
-        style="flex:1; height:32px; border-radius:6px; border:none; cursor:pointer; font-weight:600; font-size:12px; transition:all 0.15s;
-               background:${currentOrderType === 'DINE_IN' ? 'var(--color-primary-container)' : 'transparent'};
-               color:${currentOrderType === 'DINE_IN' ? 'var(--color-on-primary-container)' : 'var(--color-on-surface-variant)'}">
-        <span class="material-symbols-outlined" style="font-size:15px; vertical-align:middle;">table_bar</span> Dine-in
+        style="height:36px; border-radius:10px; border:none; cursor:pointer; font-weight:900; font-size:12px; transition:all 0.15s; display:flex; align-items:center; justify-content:center; gap:6px;
+               background:${!isWalkIn ? '#FBAC03' : 'transparent'};
+               color:${!isWalkIn ? '#020617' : 'var(--color-on-surface-variant)'};
+               box-shadow:${!isWalkIn ? '0 2px 6px rgba(0,0,0,0.2)' : 'none'};">
+        <span class="material-symbols-outlined" style="font-size:16px;">restaurant</span> Dine-in
       </button>
     </div>
   `;

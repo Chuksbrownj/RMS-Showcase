@@ -41,6 +41,27 @@ export const formatCurrency = (amount) => {
 };
 
 /**
+ * Format a number or numeric string into compact currency format with active symbol.
+ * @param {number|string} amount
+ * @returns {string} e.g. "₦50k", "₦2.5M", "$0"
+ */
+export const formatCompactCurrency = (amount) => {
+  const num = typeof amount === 'number'
+    ? (Number.isFinite(amount) ? amount : 0)
+    : (Number(amount) || 0);
+
+  if (num === 0) return `${cachedCurrencySymbol}0`;
+  if (Math.abs(num) >= 1_000_000) {
+    return `${cachedCurrencySymbol}${(num / 1_000_000).toFixed(1)}M`;
+  }
+  if (Math.abs(num) >= 1_000) {
+    const k = num / 1000;
+    return `${cachedCurrencySymbol}${k >= 10 ? Math.round(k) : k.toFixed(1)}k`;
+  }
+  return `${cachedCurrencySymbol}${Math.round(num)}`;
+};
+
+/**
  * Directly retrieve active cached currency symbol without store overhead.
  */
 export const getActiveCurrencySymbol = () => cachedCurrencySymbol;

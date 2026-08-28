@@ -199,13 +199,254 @@
 }
 .chip--pending    { background: rgba(53,53,52,0.5);  color: var(--color-on-surface-variant); }
 .chip--preparing  { background: rgba(255,184,0,0.15); color: var(--color-primary-container); border: 1px solid rgba(255,184,0,0.3); }
-.chip--ready      { background: rgba(75,220,161,0.15);color: var(--color-tertiary-container); border: 1px solid rgba(75,220,161,0.3); }
+.chip--ready      { background: rgba(74,207,142,0.18);color: #4ACF8E; border: 1px solid rgba(74,207,142,0.4); }
 .chip--fulfilled  { background: rgba(53,53,52,0.3);  color: var(--color-surface-bright); }
 .chip--cancelled  { background: rgba(147,0,10,0.2);  color: var(--color-error); border: 1px solid rgba(255,180,171,0.3); }
-.chip--dine-in    { background: rgba(75,220,161,0.15);color: var(--color-tertiary-container); border: 1px solid rgba(75,220,161,0.3); }
+.chip--dine-in    { background: #FBAC03 !important; color: #020617 !important; border: none !important; font-weight: 900 !important; letter-spacing: 0.04em !important; box-shadow: 0 1px 3px rgba(0,0,0,0.15) !important; }
+.chip--dine-in::before { background: #020617 !important; }
+.chip--walk-in    { background: rgba(251,172,3,0.15); color: #FBAC03; border: 1px solid rgba(251,172,3,0.4); font-weight: 800; }
 .chip--bar        { background: rgba(255,184,0,0.15); color: var(--color-entity-bar); }
 .chip--grill      { background: rgba(255,107,53,0.15);color: var(--color-entity-grill); }
-.chip--restaurant { background: rgba(75,220,161,0.15);color: var(--color-tertiary-container); border: 1px solid rgba(75,220,161,0.3); }
+.chip--restaurant { background: rgba(74,207,142,0.18);color: #4ACF8E; border: 1px solid rgba(74,207,142,0.4); }
+
+/* --- Light Mode High-Contrast Status Chips (WCAG AAA compliant) --- */
+[data-theme="light"] .chip--ready,
+.light .chip--ready,
+[data-theme="light"] .chip--restaurant,
+.light .chip--restaurant {
+  background: rgba(74, 207, 142, 0.18);
+  color: #052E16;
+  border: 1px solid #4ACF8E;
+}
+
+[data-theme="light"] .chip--dine-in,
+.light .chip--dine-in,
+[data-theme="light"] #pos-order-type-badge.chip--dine-in,
+.light #pos-order-type-badge.chip--dine-in {
+  background: #FBAC03 !important;
+  color: #020617 !important;
+  border: none !important;
+}
+[data-theme="light"] .chip--dine-in::before,
+.light .chip--dine-in::before {
+  background: #020617 !important;
+}
+
+[data-theme="light"] .chip--walk-in,
+.light .chip--walk-in,
+[data-theme="light"] #pos-order-type-badge.chip--walk-in,
+.light #pos-order-type-badge.chip--walk-in {
+  background: rgba(251, 172, 3, 0.15) !important;
+  color: #523500 !important;
+  border: 1px solid #FBAC03 !important;
+}
+
+[data-theme="light"] .chip--preparing,
+.light .chip--preparing,
+[data-theme="light"] .chip--bar,
+.light .chip--bar {
+  background: #FEF3C7;
+  color: #78350F;
+  border: 1px solid #FCD34D;
+}
+
+[data-theme="light"] .chip--grill,
+.light .chip--grill {
+  background: #FFEDD5;
+  color: #9A3412;
+  border: 1px solid #FDBA74;
+}
+
+[data-theme="light"] .chip--pending,
+.light .chip--pending,
+[data-theme="light"] .chip--fulfilled,
+.light .chip--fulfilled {
+  background: #F1F5F9;
+  color: #1E293B;
+  border: 1px solid #CBD5E1;
+}
+
+[data-theme="light"] .chip--cancelled,
+.light .chip--cancelled {
+  background: #FEE2E2;
+  color: #991B1B;
+  border: 1px solid #FCA5A5;
+}
+
+/* ---- Staff Metric Pills (High Contrast in both Light & Dark Mode) ---- */
+.staff-stat-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border-radius: var(--radius-full);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  transition: all 0.2s ease;
+}
+
+.staff-stat-pill--active {
+  background: rgba(74, 207, 142, 0.18);
+  color: #4ACF8E;
+  border: 1px solid rgba(74, 207, 142, 0.4);
+}
+[data-theme="light"] .staff-stat-pill--active,
+.light .staff-stat-pill--active {
+  background: rgba(74, 207, 142, 0.18);
+  color: #052E16;
+  border: 1px solid #4ACF8E;
+}
+
+.staff-stat-pill--scheduled {
+  background: rgba(255, 184, 0, 0.15);
+  color: #FFB703;
+  border: 1px solid rgba(255, 184, 0, 0.35);
+}
+[data-theme="light"] .staff-stat-pill--scheduled,
+.light .staff-stat-pill--scheduled {
+  background: #FEF3C7;
+  color: #78350F;
+  border: 1px solid #FCD34D;
+}
+
+.staff-stat-pill--hours {
+  background: var(--color-surface-container);
+  color: var(--color-on-surface-variant);
+  border: 1px solid var(--color-surface-container-high);
+}
+[data-theme="light"] .staff-stat-pill--hours,
+.light .staff-stat-pill--hours {
+  background: #E2E8F0;
+  color: #0F172A;
+  border: 1px solid #CBD5E1;
+}
+
+/* Roster Publishing Status Badges */
+.roster-publish-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 99px;
+  padding: 4px 12px;
+  font-family: var(--font-mono);
+}
+
+.roster-publish-badge--published {
+  background: rgba(74, 207, 142, 0.18);
+  color: #4ACF8E;
+  border: 1px solid rgba(74, 207, 142, 0.4);
+}
+[data-theme="light"] .roster-publish-badge--published,
+.light .roster-publish-badge--published {
+  background: rgba(74, 207, 142, 0.18);
+  color: #052E16;
+  border: 1px solid #4ACF8E;
+}
+
+.roster-publish-badge--draft {
+  background: rgba(255, 183, 3, 0.12);
+  color: #FFB703;
+  border: 1px solid rgba(255, 183, 3, 0.3);
+}
+[data-theme="light"] .roster-publish-badge--draft,
+.light .roster-publish-badge--draft {
+  background: #FEF3C7;
+  color: #78350F;
+  border: 1px solid #FCD34D;
+}
+
+/* Roster Shift Cards Contrast Enhancements */
+.roster-shift-card {
+  background: var(--color-surface);
+  border: 1px solid var(--color-surface-container-high);
+}
+[data-theme="light"] .roster-shift-card,
+.light .roster-shift-card {
+  background: #FFFFFF !important;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.08);
+  border-color: #E2E8F0 !important;
+}
+[data-theme="light"] .roster-shift-card .roster-shift-name,
+.light .roster-shift-card .roster-shift-name {
+  color: #0F172A !important;
+}
+[data-theme="light"] .roster-shift-card .roster-shift-time,
+.light .roster-shift-card .roster-shift-time {
+  color: #334155 !important;
+  font-weight: 600;
+}
+
+/* Roster Shift Badges (Morning, Afternoon, Night) */
+.roster-shift-badge {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 2px 6px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  line-height: 1.2;
+}
+
+.roster-shift-badge--morning {
+  color: #4ACF8E;
+  background: rgba(74, 207, 142, 0.12);
+  border: 1px solid rgba(74, 207, 142, 0.3);
+}
+[data-theme="light"] .roster-shift-badge--morning,
+.light .roster-shift-badge--morning {
+  color: #052E16;
+  background: rgba(74, 207, 142, 0.18);
+  border: 1px solid #4ACF8E;
+}
+
+.roster-shift-badge--afternoon {
+  color: #FFB703;
+  background: rgba(255, 183, 3, 0.12);
+  border: 1px solid rgba(255, 183, 3, 0.3);
+}
+[data-theme="light"] .roster-shift-badge--afternoon,
+.light .roster-shift-badge--afternoon {
+  color: #78350F;
+  background: #FEF3C7;
+  border: 1px solid #FCD34D;
+}
+
+.roster-shift-badge--night {
+  color: #B7C4FF;
+  background: rgba(183, 196, 255, 0.12);
+  border: 1px solid rgba(183, 196, 255, 0.3);
+}
+[data-theme="light"] .roster-shift-badge--night,
+.light .roster-shift-badge--night {
+  color: #1E3A8A;
+  background: #EFF6FF;
+  border: 1px solid #BFDBFE;
+}
+
+/* Roster Today Column Header */
+.roster-day-header--today {
+  background: rgba(255, 184, 0, 0.1);
+}
+[data-theme="light"] .roster-day-header--today,
+.light .roster-day-header--today {
+  background: #FEF3C7 !important;
+  border-bottom-color: #FCD34D !important;
+}
+[data-theme="light"] .roster-day-header--today .roster-day-weekday,
+.light .roster-day-header--today .roster-day-weekday {
+  color: #78350F !important;
+  font-weight: 700 !important;
+}
+[data-theme="light"] .roster-day-header--today .roster-day-num,
+.light .roster-day-header--today .roster-day-num {
+  color: #78350F !important;
+}
 
 /* ---- Stock Overlay Badges (POS Item Cards) ---- */
 .stock-badge {
@@ -840,12 +1081,12 @@
   transition: transform 0.2s ease, background 0.2s ease;
 }
 .perm-toggle__input:checked + .perm-toggle__track {
-  background: var(--color-tertiary-container);
-  border-color: var(--color-tertiary-container);
+  background: #4ACF8E;
+  border-color: #4ACF8E;
 }
 .perm-toggle__input:checked + .perm-toggle__track .perm-toggle__thumb {
   transform: translateX(18px);
-  background: #fff;
+  background: #FFFFFF;
 }
 .perm-toggle__input:focus-visible + .perm-toggle__track {
   outline: 2px solid var(--color-primary);
@@ -1106,4 +1347,130 @@
     filter: drop-shadow(0 0 12px rgba(75, 220, 161, 0.8));
   }
 }
+
+/* ---- POS Order Summary Side Panel (Borderless High-Contrast) ---- */
+.cart-entry-card {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 12px 14px;
+  background: var(--color-surface);
+  border-radius: 14px;
+  margin-bottom: 8px;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.12);
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+  border: none;
+}
+.cart-entry-card:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 3px 8px rgba(0,0,0,0.18);
+}
+.cart-entry-card__qty {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--color-surface-container-high);
+  color: var(--color-on-surface);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+.cart-entry-card__name {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--color-on-surface);
+  line-height: 1.2;
+}
+.cart-entry-card__price {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 800;
+  color: #FFB703;
+  text-align: right;
+  flex-shrink: 0;
+}
+.pos-totals-box {
+  background: var(--color-surface-container);
+  border-radius: 16px;
+  padding: 14px 16px;
+  margin-bottom: 12px;
+  border: none;
+}
+.pos-totals-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-on-surface-variant);
+}
+.pos-totals-row__val {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  color: var(--color-on-surface);
+}
+.pos-total-highlight {
+  margin-top: 8px;
+  padding: 10px 14px;
+  background: var(--color-surface-container-highest);
+  border-radius: 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  border: none;
+}
+.pos-total-highlight__label {
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--color-on-surface);
+}
+.pos-total-highlight__val {
+  font-family: var(--font-mono);
+  font-size: 20px;
+  font-weight: 900;
+  color: #FFB703;
+}
+
+/* --- Held Orders & Hold Order Standardized Capsule (#FBAC03) --- */
+#btn-hold-active-order,
+.btn--hold-order,
+#btn-open-held-orders {
+  background: rgba(26, 26, 26, 0.85) !important;
+  color: #FBAC03 !important;
+  border: 1.5px solid #FBAC03 !important;
+  border-radius: 99px !important;
+  font-weight: 700 !important;
+  transition: all 0.15s ease !important;
+}
+#btn-hold-active-order:hover,
+.btn--hold-order:hover,
+#btn-open-held-orders:hover {
+  background: rgba(251, 172, 3, 0.15) !important;
+  border-color: #FBAC03 !important;
+}
+
+[data-theme="light"] #btn-hold-active-order,
+.light #btn-hold-active-order,
+[data-theme="light"] .btn--hold-order,
+.light .btn--hold-order,
+[data-theme="light"] #btn-open-held-orders,
+.light #btn-open-held-orders {
+  background: #FFFBEB !important;
+  color: #92400E !important;
+  border: 1.5px solid #FBAC03 !important;
+}
+[data-theme="light"] #btn-hold-active-order:hover,
+.light #btn-hold-active-order:hover,
+[data-theme="light"] .btn--hold-order:hover,
+.light .btn--hold-order:hover,
+[data-theme="light"] #btn-open-held-orders:hover,
+.light #btn-open-held-orders:hover {
+  background: #FEF3C7 !important;
+}
+
+
 

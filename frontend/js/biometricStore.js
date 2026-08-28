@@ -4,6 +4,8 @@
  * and interactive touchscreen biometric sensor verification.
  */
 
+const BIOMETRIC_KEY = 'rms_biometric_credentials';
+
 const SEED_BIOMETRICS = {
   'emp_001': {
     employeeId: 'emp_001',
@@ -43,7 +45,7 @@ class BiometricStore {
         return JSON.parse(JSON.stringify(SEED_BIOMETRICS));
       }
       const raw = localStorage.getItem(BIOMETRIC_KEY);
-      if (raw) return JSON.parse(raw);
+      if (raw && raw !== 'undefined' && raw !== 'null') return JSON.parse(raw);
 
       return JSON.parse(JSON.stringify(SEED_BIOMETRICS));
     } catch (e) {

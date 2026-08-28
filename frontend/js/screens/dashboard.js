@@ -17,13 +17,17 @@ import { dashboardStore } from '../dashboardStore.js';
 import { transactionStore } from '../transactionStore.js';
 import { staffStore } from '../staffStore.js';
 import { showToast } from '../main.js';
-import { formatCurrency } from '../formatCurrency.js';
+import { formatCurrency, formatCompactCurrency } from '../formatCurrency.js';
 import { getInitials } from '../utils/helpers.js';
 import { CATEGORIES, resolveItemCategory, filterTransactionsByCategory, calculateCategoryMetrics } from '../utils/categoryHelper.js';
 import { openCashDrawerAuditModal } from '../components/cashDrawerAuditModal.js';
+import { calculateRevenueExpenseMetrics, generateRevenueExpenseChartSVG } from '../utils/dashboardMetrics.js';
+import { getRoleTokens } from '../utils/themeTokens.js';
 
 let unsubscribeDash = null;
 let unsubscribeInv = null;
+let unsubscribeTx = null;
+let unsubscribeStaff = null;
 
 // Local state
 let activeDashTab = 'overview';
@@ -36,9 +40,13 @@ let shiftDrawerOpen = false;
 export function mountDashboard(el) {
   if (unsubscribeDash) unsubscribeDash();
   if (unsubscribeInv) unsubscribeInv();
+  if (unsubscribeTx) unsubscribeTx();
+  if (unsubscribeStaff) unsubscribeStaff();
 
   unsubscribeDash = dashboardStore.subscribe(() => renderDashboard(el));
   unsubscribeInv = inventoryStore.subscribe(() => renderDashboard(el));
+  unsubscribeTx = transactionStore.subscribe(() => renderDashboard(el));
+  unsubscribeStaff = staffStore.subscribe(() => renderDashboard(el));
 
   renderDashboard(el);
 }
@@ -207,28 +215,44 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
   // Filter low stock count by category
   const lowStockCount = dashCategory === 'ALL'
     ? invMetrics.lowStockCount
-    : (inventoryStore.getItems() || []).filter(item => resolveItemCategory(item) === dashCategory && Number(item.quantity || 0) <= Number(item.minThreshold || 0)).length;
+    : (inventoryStore.getAll() || []).filter(item => resolveItemCategory(item) === dashCategory && Number(item.quantity || 0) <= Number(item.minThreshold || 0)).length;
 
-  // Top selling items filtered by category
-  let topSellers = (dashData.topSellers || []).filter(item => dashCategory === 'ALL' || resolveItemCategory(item) === dashCategory);
-  if (topSellers.length === 0) {
-    const itemMap = {};
-    filteredTx.forEach(tx => {
-      (tx.items || []).forEach(i => {
-        const itemObj = i.item || i;
-        if (dashCategory === 'ALL' || resolveItemCategory(itemObj) === dashCategory) {
-          const id = itemObj.id || itemObj.name;
-          const name = itemObj.name || itemObj.itemName || 'Item';
-          const price = i.price || itemObj.sellingPrice || itemObj.price || 0;
-          const qty = i.qty || 1;
-          if (!itemMap[id]) itemMap[id] = { id, name, qty: 0, revenue: 0, img: itemObj.image || itemObj.img || '' };
-          itemMap[id].qty += qty;
-          itemMap[id].revenue += price * qty;
+  // Top selling items dynamically aggregated from live transactions matching selected category & date filter
+  const itemMap = {};
+  const transactionsForSellers = activeTxList.length > 0 ? activeTxList : (dashCategory === 'ALL' ? transactionStore.getAll() : filterTransactionsByCategory(transactionStore.getAll(), dashCategory));
+  transactionsForSellers.forEach(tx => {
+    (tx.items || []).forEach(i => {
+      const itemObj = i.item || i;
+      if (dashCategory === 'ALL' || resolveItemCategory(itemObj) === dashCategory) {
+        const id = itemObj.id || itemObj.name || itemObj.itemId;
+        const name = itemObj.name || itemObj.itemName || 'Item';
+        const price = Number(i.price || itemObj.sellingPrice || itemObj.price || 0);
+        const qty = Number(i.qty || i.quantity || 1);
+        if (!itemMap[id]) {
+          const invItem = inventoryStore.getById ? inventoryStore.getById(id) : null;
+          itemMap[id] = {
+            id,
+            name,
+            qty: 0,
+            revenue: 0,
+            img: (invItem && invItem.image) || itemObj.image || itemObj.img || ''
+          };
         }
-      });
+        itemMap[id].qty += qty;
+        itemMap[id].revenue += price * qty;
+      }
     });
-    topSellers = Object.values(itemMap).sort((a, b) => b.qty - a.qty);
-  }
+  });
+  const topSellers = Object.values(itemMap).sort((a, b) => b.qty - a.qty);
+
+  // 30-Day Dynamic Revenue vs Expenses aggregation
+  const allOrders = transactionStore.getAll();
+  const allInvItems = inventoryStore.getAll();
+  const allShifts = staffStore.getSchedule();
+  const allEmployees = staffStore.getEmployees();
+
+  const revExpMetrics = calculateRevenueExpenseMetrics(allOrders, allInvItems, allShifts, allEmployees, 30);
+  const chartData = generateRevenueExpenseChartSVG(revExpMetrics);
 
   container.innerHTML = `
   <div style="display:flex; flex-direction:column; gap:24px;">
@@ -333,50 +357,45 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-shrink:0;">
           <div>
             <h3 class="text-headline-sm text-on-surface">Revenue vs Expenses</h3>
-            <p class="text-body-sm text-on-surface-variant">Last 30 days trend</p>
+            <p class="text-body-sm text-on-surface-variant">Last 30 days trend (${formatCurrency(chartData.totalRevenue)} rev • ${formatCurrency(chartData.totalExpenses)} exp)</p>
           </div>
           <div style="display:flex;gap:16px;">
-            <div style="display:flex;align-items:center;gap:6px;"><span style="width:10px;height:10px;border-radius:50%;background:var(--color-primary-container);"></span><span class="text-label-md text-on-surface-variant">Revenue</span></div>
+            <div style="display:flex;align-items:center;gap:6px;"><span style="width:10px;height:10px;border-radius:50%;background:#FFB703;"></span><span class="text-label-md text-on-surface-variant">Revenue</span></div>
             <div style="display:flex;align-items:center;gap:6px;"><span style="width:10px;height:10px;border-radius:50%;background:var(--color-outline-variant);"></span><span class="text-label-md text-on-surface-variant">Expenses</span></div>
           </div>
         </div>
         <!-- Inner chart wrapper — tall, fills card -->
         <div style="flex:1; min-height:420px; margin-top:4px; position:relative; overflow:hidden; border-radius:8px; border:1px solid var(--color-surface-container-high); background:var(--color-surface-container-low); background-size:100% 40px; background-image:linear-gradient(to bottom,var(--color-surface-container-high) 1px,transparent 1px); padding-bottom:4px;">
-          <!-- Y-axis labels -->
-          <div style="position:absolute; left:4px; top:6px; bottom:28px; width:45px; display:flex; flex-direction:column; justify-content:space-between; color:var(--color-on-surface-variant); pointer-events:none; z-index:2; text-align:right; padding-right:8px;" class="text-label-md">
-            <span>$3k</span><span>$2k</span><span>$1k</span><span>$0</span>
+          <!-- Y-axis labels with Naira currency -->
+          <div style="position:absolute; left:4px; top:6px; bottom:28px; width:55px; display:flex; flex-direction:column; justify-content:space-between; color:var(--color-on-surface-variant); pointer-events:none; z-index:2; text-align:right; padding-right:8px;" class="text-label-md">
+            ${chartData.yLabels.map(l => `<span>${l}</span>`).join('')}
           </div>
           <!-- SVG chart area -->
-          <svg style="position:absolute; top:0; left:45px; right:0; bottom:0; width:calc(100% - 45px); height:100%;" preserveAspectRatio="none" viewBox="0 0 100 100">
+          <svg style="position:absolute; top:0; left:55px; right:0; bottom:0; width:calc(100% - 55px); height:100%;" preserveAspectRatio="none" viewBox="0 0 100 100">
             <defs>
               <linearGradient id="revGrad2" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="#ffb800" stop-opacity="0.18"/>
-                <stop offset="100%" stop-color="#ffb800" stop-opacity="0"/>
+                <stop offset="0%" stop-color="#FFB703" stop-opacity="0.22"/>
+                <stop offset="100%" stop-color="#FFB703" stop-opacity="0"/>
               </linearGradient>
             </defs>
             <!-- Grid lines -->
-            <line x1="0" y1="8" x2="100" y2="8" stroke="var(--color-surface-container-high)" stroke-width="0.3"/>
-            <line x1="0" y1="30" x2="100" y2="30" stroke="var(--color-surface-container-high)" stroke-width="0.3"/>
-            <line x1="0" y1="52" x2="100" y2="52" stroke="var(--color-surface-container-high)" stroke-width="0.3"/>
-            <line x1="0" y1="74" x2="100" y2="74" stroke="var(--color-surface-container-high)" stroke-width="0.3"/>
+            <line x1="0" y1="10" x2="100" y2="10" stroke="var(--color-surface-container-high)" stroke-width="0.3"/>
+            <line x1="0" y1="37" x2="100" y2="37" stroke="var(--color-surface-container-high)" stroke-width="0.3"/>
+            <line x1="0" y1="64" x2="100" y2="64" stroke="var(--color-surface-container-high)" stroke-width="0.3"/>
             <line x1="0" y1="92" x2="100" y2="92" stroke="var(--color-surface-container-high)" stroke-width="0.3"/>
-            <!-- Expense line -->
-            <path d="M 3,68 C 12,65 20,72 30,70 C 40,68 48,73 58,69 C 68,65 78,72 88,67 C 94,64 97,66 98,65" fill="none" stroke="var(--color-outline-variant)" stroke-width="0.75" stroke-dasharray="2 1.5"/>
-            <!-- Revenue line -->
-            <path d="M 3,62 C 12,55 20,48 30,42 C 40,36 48,50 58,46 C 68,38 78,18 88,12 C 94,9 97,14 98,12" fill="none" stroke="#ffb800" stroke-width="0.9" stroke-linecap="round" stroke-linejoin="round" style="filter:drop-shadow(0 0 3px rgba(255,184,0,0.35));"/>
-            <!-- Revenue area fill -->
-            <path d="M 3,62 C 12,55 20,48 30,42 C 40,36 48,50 58,46 C 68,38 78,18 88,12 C 94,9 97,14 98,12 L 98,92 L 3,92 Z" fill="url(#revGrad2)"/>
-            <!-- Data points -->
-            <circle cx="30" cy="42" r="1.2" fill="var(--color-surface)" stroke="#ffb800" stroke-width="0.6"/>
-            <circle cx="58" cy="46" r="1.2" fill="var(--color-surface)" stroke="#ffb800" stroke-width="0.6"/>
-            <circle cx="78" cy="18" r="1.7" fill="#ffb800" stroke="var(--color-surface)" stroke-width="0.6" style="filter:drop-shadow(0 0 3px rgba(255,184,0,0.6));"/>
-            <circle cx="98" cy="12" r="1.2" fill="var(--color-surface)" stroke="#ffb800" stroke-width="0.6"/>
-            <!-- Reference line -->
-            <line x1="78" y1="18" x2="78" y2="92" stroke="#ffb800" stroke-width="0.4" stroke-dasharray="1.5 1.5" opacity="0.4"/>
+            <!-- Dynamic Expense line (dashed) -->
+            <path d="${chartData.expLinePath}" fill="none" stroke="var(--color-outline-variant)" stroke-width="0.75" stroke-dasharray="2 1.5"/>
+            <!-- Dynamic Revenue area fill -->
+            <path d="${chartData.revAreaPath}" fill="url(#revGrad2)"/>
+            <!-- Dynamic Revenue line -->
+            <path d="${chartData.revLinePath}" fill="none" stroke="#FFB703" stroke-width="0.95" stroke-linecap="round" stroke-linejoin="round" style="filter:drop-shadow(0 0 3px rgba(255,183,3,0.4));"/>
+            <!-- Dynamic Data points and Peak guideline -->
+            ${chartData.markerCircles}
+            ${chartData.peakGuideline}
           </svg>
           <!-- X-axis date labels -->
-          <div style="position:absolute; left:45px; right:4px; bottom:6px; display:flex; justify-content:space-between; color:var(--color-on-surface-variant); pointer-events:none; z-index:2;" class="text-label-md">
-            <span>1st</span><span>8th</span><span>15th</span><span>22nd</span><span>30th</span>
+          <div style="position:absolute; left:55px; right:4px; bottom:6px; display:flex; justify-content:space-between; color:var(--color-on-surface-variant); pointer-events:none; z-index:2;" class="text-label-md">
+            ${chartData.xLabels.map(xl => `<span>${xl}</span>`).join('')}
           </div>
         </div>
       </div>
@@ -408,7 +427,7 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
         <div class="card" style="background:var(--color-surface); border-radius:16px; padding:20px; box-shadow:0 10px 30px rgba(0,0,0,0.2); flex:1; display:flex; flex-direction:column;">
           <h3 class="text-headline-sm text-on-surface" style="margin-bottom:16px;">Staff Leaderboard</h3>
           <div style="display:flex;flex-direction:column; flex:1;">
-            ${renderLeaderboard()}
+            ${renderLeaderboard(filteredTx)}
           </div>
         </div>
       </div>
@@ -486,9 +505,26 @@ function renderBarChart(hourlyTraffic, maxVal) {
 
 /* ── Leaderboard ─────────────────────────────────────────────────────────── */
 
-function renderLeaderboard() {
+/* ── Leaderboard (Live Sales Attribution & Shift Hours) ───────────────────── */
+
+function renderLeaderboard(txList = []) {
   const employees = staffStore.getActiveEmployees();
   const schedule = staffStore.getSchedule();
+  const allTx = (txList && txList.length > 0) ? txList : transactionStore.getAll();
+
+  // 1. Aggregate live sales attribution per staff member
+  const staffSalesMap = new Map();
+  allTx.forEach(tx => {
+    const staffIdentifier = tx.serverStaffId || tx.waiter;
+    if (staffIdentifier) {
+      const cur = staffSalesMap.get(staffIdentifier) || { revenue: 0, orderCount: 0 };
+      cur.revenue += Number(tx.total || tx.totalAmount || tx.subtotal || 0);
+      cur.orderCount += 1;
+      staffSalesMap.set(staffIdentifier, cur);
+    }
+  });
+
+  // 2. Calculate shift hours and combine with sales
   const now = new Date();
   const weekStart = new Date(now);
   weekStart.setDate(now.getDate() - now.getDay() + 1);
@@ -498,13 +534,30 @@ function renderLeaderboard() {
   const ws = weekStart.toISOString().slice(0, 10);
   const we = weekEnd.toISOString().slice(0, 10);
 
-  const empStats = employees.slice(0, 5).map(emp => {
+  const empStats = employees.map(emp => {
     const shifts = schedule.filter(s => s.employeeId === emp.id && s.date >= ws && s.date <= we);
     const hours = shifts.reduce((sum, s) => sum + (s.hours || 0), 0);
-    const roleInfo = staffStore.getRoleByName(emp.role);
-    const color = roleInfo ? roleInfo.color : '#9e8f78';
-    return { name: emp.name, shifts: shifts.length, hours, color };
-  }).sort((a, b) => b.hours - a.hours);
+    const roleTokens = getRoleTokens(emp.role);
+    const color = roleTokens.accent || '#4ACF8E';
+    const salesData = staffSalesMap.get(emp.id) || staffSalesMap.get(emp.name) || { revenue: 0, orderCount: 0 };
+
+    return {
+      id: emp.id,
+      name: emp.name,
+      role: emp.role,
+      roleLabel: roleTokens.label,
+      shifts: shifts.length,
+      hours,
+      sales: salesData.revenue,
+      orders: salesData.orderCount,
+      color,
+      roleTokens,
+    };
+  }).sort((a, b) => {
+    // Sort by live sales revenue first, then hours
+    if (b.sales !== a.sales) return b.sales - a.sales;
+    return b.hours - a.hours;
+  }).slice(0, 5);
 
   if (empStats.length === 0) {
     return '<div style="text-align:center; padding:24px; color:var(--color-on-surface-variant); font-size:13px;">No active staff</div>';
@@ -512,13 +565,19 @@ function renderLeaderboard() {
 
   return empStats.map((e, i) => `
     <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 0;${i < empStats.length - 1 ? 'border-bottom:1px solid rgba(57,57,57,0.5);' : ''}; position:relative;">
-      ${i === 0 ? '<div style="position:absolute;left:-16px;width:4px;height:24px;background:var(--color-primary-container);border-radius:0 4px 4px 0;"></div>' : ''}
+      ${i === 0 ? '<div style="position:absolute;left:-16px;width:4px;height:24px;background:#FFB703;border-radius:0 4px 4px 0;"></div>' : ''}
       <div style="display:flex;align-items:center;gap:12px;">
-        <div class="avatar avatar--sm avatar--initials" style="background:${e.color}22; color:${e.color}; border-color:${e.color}44;">${getInitials(e.name)}</div>
+        <div class="avatar avatar--sm avatar--initials" style="background:${e.roleTokens.light.badgeBg}; color:${e.roleTokens.accent}; border:1px solid ${e.roleTokens.light.badgeBorder}; font-weight:800;">${getInitials(e.name)}</div>
         <div>
-          <div class="text-body-sm" style="font-weight:600; color:var(--color-on-surface);">${e.name.split(' ')[0]} ${e.name.split(' ').slice(-1)[0][0]}.</div>
-          <div class="text-label-md text-on-surface-variant">${e.shifts} shifts · ${e.hours}h</div>
+          <div class="text-body-sm" style="font-weight:700; color:var(--color-on-surface);">${e.name.split(' ')[0]} ${e.name.split(' ').slice(-1)[0][0]}.</div>
+          <div class="text-label-md text-on-surface-variant" style="font-size:11px;">
+            <span style="color:${e.roleTokens.accent}; font-weight:700;">${e.roleLabel}</span> • ${e.shifts} shifts (${e.hours}h)
+          </div>
         </div>
+      </div>
+      <div style="text-align:right;">
+        <div style="font-family:var(--font-mono); font-size:13px; font-weight:700; color:#FFB703;">${e.sales > 0 ? formatCurrency(e.sales) : `${e.hours}h`}</div>
+        <div class="text-label-md text-on-surface-variant" style="font-size:10px;">${e.orders > 0 ? `${e.orders} orders` : 'Scheduled'}</div>
       </div>
     </div>
   `).join('');
