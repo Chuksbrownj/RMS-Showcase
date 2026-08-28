@@ -20,6 +20,7 @@ import { showToast } from '../main.js';
 import { formatCurrency } from '../formatCurrency.js';
 import { getInitials } from '../utils/helpers.js';
 import { CATEGORIES, resolveItemCategory, filterTransactionsByCategory, calculateCategoryMetrics } from '../utils/categoryHelper.js';
+import { openCashDrawerAuditModal } from '../components/cashDrawerAuditModal.js';
 
 let unsubscribeDash = null;
 let unsubscribeInv = null;
@@ -910,6 +911,14 @@ function renderShiftDrawer() {
         }).join('')}
       </div>
     ` : ''}
+
+    <!-- Financial Register Close & Audit Action -->
+    <div style="margin-top:24px; padding-top:16px; border-top:1px solid var(--color-surface-container-high);">
+      <button id="dash-audit-z-report-btn" class="btn btn-full" style="background:#FFB703; color:#141210; font-weight:700; height:44px; border-radius:12px; display:flex; align-items:center; justify-content:center; gap:8px; box-shadow:0 4px 14px rgba(255,183,3,0.3); cursor:pointer;">
+        <span class="material-symbols-outlined" style="font-size:20px;">account_balance</span>
+        Cash Drawer Audit & Z-Report
+      </button>
+    </div>
   `;
 }
 
@@ -918,6 +927,14 @@ function renderShiftDrawer() {
    ════════════════════════════════════════════════════════════════════════════ */
 
 function bindDashboardEvents(el) {
+  // Cash Drawer Audit & Z-Report in Shift Drawer
+  el.querySelector('#dash-audit-z-report-btn')?.addEventListener('click', () => {
+    shiftDrawerOpen = false;
+    const overlay = el.querySelector('#shift-drawer-overlay');
+    if (overlay) overlay.style.display = 'none';
+    openCashDrawerAuditModal({ mode: 'Z_REPORT' });
+  });
+
   // Sub-tab switching
   el.querySelectorAll('.dash-tab-btn').forEach(btn => {
     btn.addEventListener('click', () => {

@@ -12,6 +12,7 @@ import { showToast } from '../main.js';
 import { printReceipt } from '../receiptPrinter.js';
 import { formatCurrency } from '../formatCurrency.js';
 import { CATEGORIES, resolveItemCategory, calculateCategoryMetrics } from '../utils/categoryHelper.js';
+import { openCashDrawerAuditModal } from '../components/cashDrawerAuditModal.js';
 
 let unsubscribe = null;
 
@@ -73,7 +74,11 @@ function renderTransactions(el) {
         </div>
         <p class="text-body-sm text-on-surface-variant mt-1">Completed orders ledger and payment history.</p>
       </div>
-      <div style="display:flex; gap:12px; align-items:center; flex-wrap:wrap;">
+      <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+        <button id="btn-tx-audit-modal" class="btn btn-secondary btn-sm" style="height:32px; border-radius:8px; font-weight:700; font-size:12px; display:flex; align-items:center; gap:6px; background:rgba(255,183,3,0.12); border:1px solid rgba(255,183,3,0.3); color:#FFB703; cursor:pointer;">
+          <span class="material-symbols-outlined" style="font-size:16px;">account_balance</span>
+          X / Z-Report
+        </button>
         ${metrics.unprinted > 0 ? `
         <div class="chip" style="background:rgba(255,107,53,0.2); color:#FF6B35; font-size:11px;">
           <span class="material-symbols-outlined" style="font-size:14px;">warning</span>
@@ -165,6 +170,11 @@ function renderTransactions(el) {
 /* ── Filter Event Binding ────────────────────────────────────────────────── */
 
 function bindFilterEvents(el) {
+  // X / Z-Report trigger
+  el.querySelector('#btn-tx-audit-modal')?.addEventListener('click', () => {
+    openCashDrawerAuditModal({ mode: 'Z_REPORT' });
+  });
+
   // Preset date filter buttons
   el.querySelectorAll('.tx-filter-btn').forEach(btn => {
     btn.addEventListener('click', () => {

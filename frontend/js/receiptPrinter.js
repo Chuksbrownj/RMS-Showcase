@@ -246,3 +246,183 @@ function escapeReceiptHtml(str) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
 }
+
+/**
+ * Print Official End-of-Day Z-Report
+ * @param {Object} zReport
+ */
+export async function printZReport(zReport) {
+  if (!zReport) return false;
+  const businessName = settingsStore.getBusinessName();
+  const general = settingsStore.getGeneral();
+  const fmt = (n) => formatCurrency(n || 0);
+
+  const divider = '─'.repeat(32);
+  const doubleDivider = '═'.repeat(32);
+  const lines = [];
+
+  lines.push(doubleDivider);
+  lines.push(centerText(businessName));
+  if (general.phone) lines.push(centerText(general.phone));
+  lines.push(centerText('*** END-OF-DAY Z-REPORT ***'));
+  lines.push(doubleDivider);
+
+  lines.push(`Report #:   Z-${String(zReport.reportNumber || '001').padStart(3, '0')}`);
+  lines.push(`Generated:  ${new Date().toLocaleDateString()} ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
+  lines.push(`Shift Open: ${new Date(zReport.openedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
+  lines.push(`Shift Close:${new Date(zReport.closedAt || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
+  lines.push(`Cashier:    ${zReport.cashierName || 'Staff'}`);
+  lines.push(`Manager:    ${zReport.managerName || 'Superadmin Root'}`);
+  lines.push(`Total Orders: ${zReport.orderCount || 0}`);
+  lines.push(divider);
+
+  lines.push('FINANCIAL SUMMARY');
+  lines.push(divider);
+  lines.push(`Gross Sales:        ${fmt(zReport.grossSales).padStart(12)}`);
+  lines.push(`Discounts:         -${fmt(zReport.discountTotal).padStart(12)}`);
+  lines.push(`Net Sales:          ${fmt(zReport.netSales).padStart(12)}`);
+  lines.push(`Global VAT:         ${fmt(zReport.taxTotal).padStart(12)}`);
+  lines.push(doubleDivider);
+  lines.push(`GRAND TOTAL:        ${fmt(zReport.grandTotal).padStart(12)}`);
+  lines.push(doubleDivider);
+
+  lines.push('PAYMENT METHOD TENDERS');
+  lines.push(divider);
+  const pay = zReport.paymentBreakdown || {};
+  lines.push(`Cash:               ${fmt(pay.cash || 0).padStart(12)}`);
+  lines.push(`Card:               ${fmt(pay.card || 0).padStart(12)}`);
+  lines.push(`Transfer/Mobile:    ${fmt(pay.mobile || 0).padStart(12)}`);
+  lines.push(divider);
+
+  lines.push('CASH DRAWER RECONCILIATION');
+  lines.push(divider);
+  lines.push(`Opening Float:      ${fmt(zReport.openingFloat).padStart(12)}`);
+  lines.push(`+ Cash Sales:       ${fmt(pay.cash || 0).padStart(12)}`);
+  if (zReport.netMovements) {
+    lines.push(`+/- Cash Movements: ${fmt(zReport.netMovements).padStart(12)}`);
+  }
+  lines.push(`Expected in Drawer: ${fmt(zReport.expectedCash).padStart(12)}`);
+  lines.push(`Actual Counted Cash:${fmt(zReport.actualCash).padStart(12)}`);
+  lines.push(divider);
+  lines.push(`VARIANCE:           ${(zReport.variance >= 0 ? '+' : '') + fmt(zReport.variance).padStart(11)}`);
+  lines.push(`STATUS:             ${String(zReport.varianceStatus || 'BALANCED').padStart(12)}`);
+  lines.push(doubleDivider);
+
+  if (zReport.note) {
+    lines.push(`Notes: ${zReport.note}`);
+    lines.push(divider);
+  }
+
+  lines.push('\nCashier: ____________________');
+  lines.push('\nManager: ____________________');
+  lines.push('\n' + centerText('REGISTER RESET & AUDITED'));
+  lines.push(doubleDivider);
+
+  const receiptHtml = `
+    <!DOCTYPE html>
+    <html>
+    <head>
+      <meta charset="utf-8">
+      <title>Z-Report #${zReport.reportNumber}</title>
+      <style>
+        @page { size: 80mm auto; margin: 0; }
+        body {
+          font-family: 'Courier New', Courier, monospace;
+          font-size: 12px;
+          line-height: 1.35;
+          margin: 0;
+          padding: 8px 12px;
+          background: #FFF;
+          color: #000;
+          white-space: pre-wrap;
+          width: 72mm;
+        }
+      </style>
+    </head>
+    <body>${escapeReceiptHtml(lines.join('\n'))}</body>
+    </html>
+  `;
+
+  return printViaHiddenIframe(receiptHtml);
+}
+
+/**
+ * Print Mid-Shift X-Report
+ * @param {Object} xReport
+ */
+export async function printXReport(xReport) {
+  if (!xReport) return false;
+  const businessName = settingsStore.getBusinessName();
+  const general = settingsStore.getGeneral();
+  const fmt = (n) => formatCurrency(n || 0);
+
+  const divider = '─'.repeat(32);
+  const doubleDivider = '═'.repeat(32);
+  const lines = [];
+
+  lines.push(doubleDivider);
+  lines.push(centerText(businessName));
+  if (general.phone) lines.push(centerText(general.phone));
+  lines.push(centerText('*** MID-SHIFT X-REPORT ***'));
+  lines.push(centerText('(NON-RESET AUDIT READ)'));
+  lines.push(doubleDivider);
+
+  lines.push(`Generated:  ${new Date().toLocaleDateString()} ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
+  lines.push(`Shift Open: ${new Date(xReport.shiftOpenedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
+  lines.push(`Cashier:    ${xReport.cashierName || 'Staff'}`);
+  lines.push(`Orders:     ${xReport.orderCount || 0}`);
+  lines.push(divider);
+
+  lines.push('CURRENT SHIFT TOTALS');
+  lines.push(divider);
+  lines.push(`Gross Sales:        ${fmt(xReport.grossSales).padStart(12)}`);
+  lines.push(`Discounts:         -${fmt(xReport.discountTotal).padStart(12)}`);
+  lines.push(`Net Sales:          ${fmt(xReport.netSales).padStart(12)}`);
+  lines.push(`VAT Collected:      ${fmt(xReport.taxTotal).padStart(12)}`);
+  lines.push(doubleDivider);
+  lines.push(`GRAND TOTAL:        ${fmt(xReport.grandTotal).padStart(12)}`);
+  lines.push(doubleDivider);
+
+  lines.push('TENDER BREAKDOWN');
+  lines.push(divider);
+  lines.push(`Cash:               ${fmt(xReport.cashSales).padStart(12)}`);
+  lines.push(`Card:               ${fmt(xReport.cardSales).padStart(12)}`);
+  lines.push(`Transfer/Mobile:    ${fmt(xReport.mobileSales).padStart(12)}`);
+  lines.push(divider);
+
+  lines.push('CASH POSITION');
+  lines.push(divider);
+  lines.push(`Opening Float:      ${fmt(xReport.openingFloat).padStart(12)}`);
+  lines.push(`+ Cash Sales:       ${fmt(xReport.cashSales).padStart(12)}`);
+  lines.push(`Expected Cash:      ${fmt(xReport.expectedCash).padStart(12)}`);
+  lines.push(doubleDivider);
+  lines.push(centerText('SHIFT REMAINS OPEN'));
+  lines.push(doubleDivider);
+
+  const receiptHtml = `
+    <!DOCTYPE html>
+    <html>
+    <head>
+      <meta charset="utf-8">
+      <title>X-Report</title>
+      <style>
+        @page { size: 80mm auto; margin: 0; }
+        body {
+          font-family: 'Courier New', Courier, monospace;
+          font-size: 12px;
+          line-height: 1.35;
+          margin: 0;
+          padding: 8px 12px;
+          background: #FFF;
+          color: #000;
+          white-space: pre-wrap;
+          width: 72mm;
+        }
+      </style>
+    </head>
+    <body>${escapeReceiptHtml(lines.join('\n'))}</body>
+    </html>
+  `;
+
+  return printViaHiddenIframe(receiptHtml);
+}
