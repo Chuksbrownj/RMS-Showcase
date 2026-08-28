@@ -683,6 +683,46 @@
   100% { transform: scale(1); opacity: 1; }
 }
 
+/* ---- Manager Approval Modal & Security Override ---- */
+.pos-mgr-overlay,
+.pos-audit-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.82);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  z-index: 1060;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  animation: fadeIn 0.15s ease-out;
+}
+.pos-mgr-card,
+.pos-audit-card {
+  animation: popIn 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.pos-mgr-num-key {
+  user-select: none;
+  transition: all 0.12s ease;
+}
+.pos-mgr-num-key:hover {
+  filter: brightness(1.25);
+  transform: translateY(-1px);
+}
+.pos-mgr-num-key:active {
+  transform: translateY(1px);
+}
+.pos-shake {
+  animation: shake 0.35s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+@keyframes shake {
+  10%, 90% { transform: translate3d(-1px, 0, 0); }
+  20%, 80% { transform: translate3d(2px, 0, 0); }
+  30%, 50%, 70% { transform: translate3d(-4px, 0, 0); }
+  40%, 60% { transform: translate3d(4px, 0, 0); }
+}
+
 /* ---- Staff Tab Buttons ---- */
 .staff-tab-btn {
   display: inline-flex;

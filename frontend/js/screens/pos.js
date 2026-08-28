@@ -22,6 +22,9 @@ import { biometricStore } from '../biometricStore.js';
 import { navigate }       from '../router.js';
 import { getInitials }   from '../utils/helpers.js';
 import { openChangeCalculator } from '../components/changeCalculator.js';
+import { requestManagerApproval } from '../components/managerApproval.js';
+import { openCashDrawerAuditModal } from '../components/cashDrawerAuditModal.js';
+import { auditStore } from '../auditStore.js';
 
 let activeCategory = 'All Items';
 let orderType = 'DINE_IN'; // 'WALK_IN' | 'DINE_IN'
@@ -328,15 +331,17 @@ function renderPos() {
                   <span class="material-symbols-outlined" style="font-size:18px; color:var(--color-on-surface-variant);">person_add</span> Add Customer Info
                 </button>
                 <div style="height:1px; background:var(--color-surface-container-high); margin:0 12px;"></div>
-                <button class="pos-options-action" data-action="calculator" style="display:flex; align-items:center; gap:10px; width:100%; padding:12px 16px; background:none; border:none; cursor:pointer; color:var(--color-on-surface); font-size:13px; font-weight:500; text-align:left; transition:background 0.15s;" onmouseover="this.style.background='rgba(255,255,255,0.05)'" onmouseout="this.style.background='none'">
-                  <span class="material-symbols-outlined" style="font-size:18px; color:#FFB703;">calculate</span> Change Calculator
-                </button>
-                ${canOverridePrices ? `
-                <div style="height:1px; background:var(--color-surface-container-high); margin:0 12px;"></div>
                 <button class="pos-options-action" data-action="discount" style="display:flex; align-items:center; gap:10px; width:100%; padding:12px 16px; background:none; border:none; cursor:pointer; color:var(--color-on-surface); font-size:13px; font-weight:500; text-align:left; transition:background 0.15s;" onmouseover="this.style.background='rgba(255,255,255,0.05)'" onmouseout="this.style.background='none'">
                   <span class="material-symbols-outlined" style="font-size:18px; color:#4BDCA1;">sell</span> Apply Discount
                 </button>
-                ` : ''}
+                <div style="height:1px; background:var(--color-surface-container-high); margin:0 12px;"></div>
+                <button class="pos-options-action" data-action="no-sale" style="display:flex; align-items:center; gap:10px; width:100%; padding:12px 16px; background:none; border:none; cursor:pointer; color:var(--color-on-surface); font-size:13px; font-weight:500; text-align:left; transition:background 0.15s;" onmouseover="this.style.background='rgba(255,255,255,0.05)'" onmouseout="this.style.background='none'">
+                  <span class="material-symbols-outlined" style="font-size:18px; color:#FFB703;">point_of_sale</span> Open Cash Drawer (No Sale)
+                </button>
+                <div style="height:1px; background:var(--color-surface-container-high); margin:0 12px;"></div>
+                <button class="pos-options-action" data-action="audit-modal" style="display:flex; align-items:center; gap:10px; width:100%; padding:12px 16px; background:none; border:none; cursor:pointer; color:var(--color-on-surface); font-size:13px; font-weight:500; text-align:left; transition:background 0.15s;" onmouseover="this.style.background='rgba(255,255,255,0.05)'" onmouseout="this.style.background='none'">
+                  <span class="material-symbols-outlined" style="font-size:18px; color:#FFB703;">account_balance</span> Cash Drawer Audit & Reports
+                </button>
               </div>
             </div>
           </div>
@@ -542,17 +547,25 @@ function renderPos() {
       </div>
 
       <!-- Current Active Server Card -->
-      <div id="pos-active-server-card" style="background:var(--color-surface-container); border-radius:12px; padding:14px 16px; margin-bottom:18px; border:1px solid var(--color-primary); display:flex; align-items:center; justify-content:space-between;">
-        <div style="display:flex; align-items:center; gap:12px;">
-          <div class="avatar avatar--md avatar--initials" style="background:rgba(255,183,3,0.18); color:var(--color-primary);" id="pos-current-server-avatar">${getInitials(activeServer.name)}</div>
-          <div>
-            <div style="font-weight:700; color:var(--color-on-surface); font-size:14px;" id="pos-current-server-name">${activeServer.name} <span class="chip chip--ready" style="font-size:9px; padding:1px 5px;">Active</span></div>
-            <div class="text-label-md text-on-surface-variant" style="font-size:11px;" id="pos-current-server-sales">Role: ${activeServer.role} · Shift Sales: <strong class="text-primary">${formatCurrency(shiftSales)}</strong></div>
+      <div id="pos-active-server-card" style="background:var(--color-surface-container); border-radius:14px; padding:14px 16px; margin-bottom:18px; border:1px solid var(--color-primary);">
+        <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:10px;">
+          <div style="display:flex; align-items:center; gap:12px;">
+            <div class="avatar avatar--md avatar--initials" style="background:rgba(255,183,3,0.18); color:var(--color-primary);" id="pos-current-server-avatar">${getInitials(activeServer.name)}</div>
+            <div>
+              <div style="font-weight:700; color:var(--color-on-surface); font-size:14px;" id="pos-current-server-name">${activeServer.name} <span class="chip chip--ready" style="font-size:9px; padding:1px 5px;">Active</span></div>
+              <div class="text-label-md text-on-surface-variant" style="font-size:11px;" id="pos-current-server-sales">Role: ${activeServer.role} · Shift Sales: <strong class="text-primary">${formatCurrency(shiftSales)}</strong></div>
+            </div>
           </div>
         </div>
-        <button id="btn-server-clockout" class="btn btn-secondary btn-sm" style="border-radius:8px; font-size:11px; background:rgba(220,38,38,0.15); color:var(--color-error); border:1px solid rgba(220,38,38,0.3); font-weight:600;">
-          Clock Out
-        </button>
+        <div style="display:flex; gap:8px;">
+          <button id="btn-server-clockout" class="btn btn-secondary btn-sm" style="flex:1; border-radius:8px; font-size:11px; background:rgba(220,38,38,0.15); color:var(--color-error); border:1px solid rgba(220,38,38,0.3); font-weight:600;">
+            Clock Out
+          </button>
+          <button id="btn-server-end-shift-audit" class="btn btn-primary btn-sm" style="flex:1.4; border-radius:8px; font-size:11px; background:#FFB703; color:#141210; font-weight:700; display:flex; align-items:center; justify-content:center; gap:4px;">
+            <span class="material-symbols-outlined" style="font-size:15px;">account_balance</span>
+            Audit & Close (Z-Report)
+          </button>
+        </div>
       </div>
 
       <div style="margin-bottom:10px;">
@@ -1204,6 +1217,20 @@ function bindEvents(el) {
         if (discountModal) discountModal.style.display = 'flex';
       } else if (action === 'calculator') {
         openChangeCalculator();
+      } else if (action === 'no-sale') {
+        const activeServer = posStore.getServer();
+        requestManagerApproval({
+          action: 'NO_SALE_DRAWER',
+          title: 'Authorize Cash Drawer Open',
+          details: `Manual cash drawer open (No Sale) requested by ${activeServer.name}`,
+          requesterName: activeServer.name,
+          requesterId: activeServer.id,
+          onApproved: () => {
+            showToast('Cash drawer opened', 'success');
+          }
+        });
+      } else if (action === 'audit-modal') {
+        openCashDrawerAuditModal({ mode: 'Z_REPORT' });
       }
     });
   });
@@ -1264,7 +1291,7 @@ function bindEvents(el) {
     });
   });
 
-  // Apply Discount
+  // Apply Discount (with Manager Approval threshold check)
   const applyDiscountBtn = el.querySelector('#pos-apply-discount-btn');
   if (applyDiscountBtn) {
     applyDiscountBtn.addEventListener('click', () => {
@@ -1278,10 +1305,33 @@ function bindEvents(el) {
         showToast('Percentage discount cannot exceed 100%.', 'error');
         return;
       }
-      activeDiscount.value = val;
-      el.querySelector('#pos-discount-modal').style.display = 'none';
-      showToast(`Discount of ${activeDiscount.type === 'percent' ? val + '%' : '$' + val.toFixed(2)} applied!`, 'success');
-      renderCart(el);
+
+      const activeServer = posStore.getServer();
+      const isManager = ['SUPERADMIN', 'ADMIN', 'MANAGER'].includes(activeServer.role);
+      const requiresApproval = !isManager && (activeDiscount.type === 'percent' ? val > 15 : val > 15);
+
+      const executeApplyDiscount = () => {
+        activeDiscount.value = val;
+        el.querySelector('#pos-discount-modal').style.display = 'none';
+        showToast(`Discount of ${activeDiscount.type === 'percent' ? val + '%' : formatCurrency(val)} applied!`, 'success');
+        renderCart(el);
+      };
+
+      if (requiresApproval) {
+        requestManagerApproval({
+          action: 'DISCOUNT_APPROVAL',
+          title: 'Authorize High Discount',
+          details: `Applying ${activeDiscount.type === 'percent' ? val + '%' : formatCurrency(val)} discount on Order #${posStore.getCurrentOrderNumber()}`,
+          requesterName: activeServer.name,
+          requesterId: activeServer.id,
+          onApproved: () => {
+            executeApplyDiscount();
+          }
+        });
+        return;
+      }
+
+      executeApplyDiscount();
     });
   }
 
@@ -1374,11 +1424,33 @@ function bindEvents(el) {
 
     const deleteBtn = e.target.closest('.btn-delete-held');
     if (deleteBtn) {
-      if (confirm('Permanently cancel this held order?')) {
-        posStore.deleteHeldOrder(deleteBtn.dataset.id);
+      const heldId = deleteBtn.dataset.id;
+      const activeServer = posStore.getServer();
+      const isManager = ['SUPERADMIN', 'ADMIN', 'MANAGER'].includes(activeServer.role);
+
+      const executeVoid = () => {
+        posStore.deleteHeldOrder(heldId);
         renderHeldOrdersModal(el);
         updateHeldOrdersCount(el);
         showToast('Held order cancelled', 'info');
+      };
+
+      if (!isManager) {
+        requestManagerApproval({
+          action: 'VOID_ORDER',
+          title: 'Authorize Order Void / Cancellation',
+          details: `Permanently cancel held ticket #${heldId}`,
+          requesterName: activeServer.name,
+          requesterId: activeServer.id,
+          onApproved: () => {
+            executeVoid();
+          }
+        });
+        return;
+      }
+
+      if (confirm('Permanently cancel this held order?')) {
+        executeVoid();
       }
     }
   });
@@ -1569,6 +1641,19 @@ function bindEvents(el) {
         serverModal.style.display = 'none';
         navigate('login');
       }
+    });
+  }
+
+  const endShiftAuditBtn = el.querySelector('#btn-server-end-shift-audit');
+  if (endShiftAuditBtn) {
+    endShiftAuditBtn.addEventListener('click', () => {
+      serverModal.style.display = 'none';
+      openCashDrawerAuditModal({
+        mode: 'Z_REPORT',
+        onComplete: () => {
+          navigate('login');
+        }
+      });
     });
   }
 
