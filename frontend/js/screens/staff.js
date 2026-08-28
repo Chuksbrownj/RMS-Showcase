@@ -825,20 +825,25 @@ function renderTimecards(container) {
     ` : `
       <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(360px, 1fr)); gap:20px; width:100%;">
         ${timecards.map(tc => {
+          const isWaitstaff = tc.employee.role === 'WAITER' || tc.employee.role === 'Waitstaff';
           const roleInfo = staffStore.getRoleByName(tc.employee.role);
-          const roleColor = roleInfo ? roleInfo.color : '#9e8f78';
+          const roleColor = isWaitstaff ? '#4ACF8E' : (roleInfo ? roleInfo.color : '#9e8f78');
           const roleLabel = roleInfo ? roleInfo.label : tc.employee.role;
           return `
           <div class="card" style="background:var(--color-surface); border-radius:16px; overflow:hidden; border-top:3px solid ${roleColor}; box-shadow:var(--shadow-card);">
             <!-- Employee Header -->
             <div style="display:flex; justify-content:space-between; align-items:center; padding:16px 20px; border-bottom:1px solid var(--color-surface-container-high);">
               <div style="display:flex; align-items:center; gap:12px;">
-                <div class="avatar avatar--sm avatar--initials" style="background:${roleColor}22; color:${roleColor}; border-color:${roleColor}44;">
+                <div class="avatar avatar--sm avatar--initials" style="background:${isWaitstaff ? 'rgba(74, 207, 142, 0.18)' : roleColor + '22'}; color:${roleColor}; border:${isWaitstaff ? '1px solid rgba(74, 207, 142, 0.4)' : '1px solid ' + roleColor + '44'}; font-weight:700;">
                   ${getInitials(tc.employee.name)}
                 </div>
                 <div>
-                  <div style="font-weight:600; color:var(--color-on-surface); font-size:15px;">${tc.employee.name}</div>
-                  <div class="text-label-md" style="color:${roleColor};">${roleLabel} · $${Number(tc.employee.hourlyWage).toFixed(2)}/hr</div>
+                  <div style="font-weight:700; color:var(--color-on-surface); font-size:15px;">${tc.employee.name}</div>
+                  <p class="text-xs font-semibold" style="color:${roleColor}; font-size:12px; margin-top:2px; display:flex; align-items:center; gap:6px;">
+                    <span>${roleLabel}</span>
+                    <span>•</span>
+                    <span>$${Number(tc.employee.hourlyWage).toFixed(2)}/hr</span>
+                  </p>
                 </div>
               </div>
             </div>
@@ -854,8 +859,15 @@ function renderTimecards(container) {
                 <div style="display:flex; flex-direction:column; gap:8px;">
                   ${tc.shifts.map(s => {
                     const isToday = s.date === today;
+                    const shiftBlock = s.shiftBlock || (s.shiftLabel && s.shiftLabel.toLowerCase().includes('morning') ? 'morning' : (s.shiftLabel && s.shiftLabel.toLowerCase().includes('night') ? 'night' : 'afternoon'));
+                    const isMorning = shiftBlock === 'morning';
+                    const isNight = shiftBlock === 'night';
+                    const badgeClass = isMorning ? 'roster-shift-badge--morning' : (isNight ? 'roster-shift-badge--night' : 'roster-shift-badge--afternoon');
+                    const dotColor = isMorning ? '#4ACF8E' : (isNight ? '#B7C4FF' : '#FFB703');
+                    const badgeLabel = (s.shiftLabel || (isMorning ? 'Morning' : (isNight ? 'Night' : 'Afternoon'))).split(' ')[0].toUpperCase();
+
                     return `
-                    <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 12px; border-radius:8px; ${isToday ? 'background:var(--color-surface-container); border:1px solid var(--color-primary);' : 'background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high);'}">
+                    <div style="display:flex; justify-content:space-between; align-items:center; padding:10px 12px; border-radius:8px; ${isToday ? 'background:var(--color-surface-container); border:1px solid var(--color-primary);' : 'background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high);'}">
                       <div style="display:flex; align-items:center; gap:10px;">
                         <div style="text-align:center; min-width:36px;">
                           <div class="text-label-md" style="color:${isToday ? 'var(--color-primary)' : 'var(--color-on-surface-variant)'}; font-weight:700;">
@@ -864,8 +876,14 @@ function renderTimecards(container) {
                           <div style="font-size:11px; color:var(--color-on-surface-variant);">${s.date.slice(5)}</div>
                         </div>
                         <div>
-                          <div style="font-size:13px; font-weight:500; color:var(--color-on-surface);">${s.shiftLabel}</div>
-                          <div style="font-family:var(--font-mono); font-size:11px; color:var(--color-on-surface-variant);">${s.startTime} – ${s.endTime}</div>
+                          <div style="display:flex; align-items:center; gap:6px;">
+                            <span style="font-size:13px; font-weight:600; color:var(--color-on-surface);">${s.shiftLabel || (isMorning ? 'Morning Shift' : (isNight ? 'Night Shift' : 'Afternoon Shift'))}</span>
+                            <span class="roster-shift-badge ${badgeClass}" style="font-size:9px; padding:1px 5px;">
+                              <span style="display:inline-block; width:4px; height:4px; border-radius:50%; background:${dotColor};"></span>
+                              ${badgeLabel}
+                            </span>
+                          </div>
+                          <div style="font-family:var(--font-mono); font-size:11px; color:var(--color-on-surface-variant); margin-top:2px;">${s.startTime} – ${s.endTime}</div>
                         </div>
                       </div>
                       <div style="text-align:right;">
@@ -892,7 +910,7 @@ function renderTimecards(container) {
     `}
 
     <!-- Aggregate Summary -->
-    <div class="card" style="background:var(--color-surface); border-radius:16px; padding:20px 24px; border-left:4px solid var(--color-tertiary-container); box-shadow:var(--shadow-card);">
+    <div class="card" style="background:var(--color-surface); border-radius:16px; padding:20px 24px; border-left:4px solid #4ACF8E; box-shadow:var(--shadow-card);">
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:16px;">
         <div>
           <h4 class="text-headline-sm" style="color:var(--color-on-surface);">Weekly Payroll Estimate</h4>
