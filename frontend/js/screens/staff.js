@@ -451,22 +451,38 @@ function renderRoster(container) {
               ${Object.entries(roleGroups).map(([role, shifts]) => {
                 const roleInfo = staffStore.getRoleByName(role);
                 const roleColor = roleInfo ? roleInfo.color : '#9e8f78';
-                return shifts.map(s => `
+                return shifts.map(s => {
+                  const shiftBlock = s.shiftBlock || (s.shiftLabel && s.shiftLabel.toLowerCase().includes('morning') ? 'morning' : (s.shiftLabel && s.shiftLabel.toLowerCase().includes('night') ? 'night' : 'afternoon'));
+                  const isMorning = shiftBlock === 'morning';
+                  const isNight = shiftBlock === 'night';
+                  const badgeClass = isMorning ? 'roster-shift-badge--morning' : (isNight ? 'roster-shift-badge--night' : 'roster-shift-badge--afternoon');
+                  const dotColor = isMorning ? '#4ACF8E' : (isNight ? '#B7C4FF' : '#FFB703');
+                  const badgeLabel = (s.shiftLabel || (isMorning ? 'Morning' : (isNight ? 'Night' : 'Afternoon'))).split(' ')[0].toUpperCase();
+
+                  return `
                   <div class="roster-shift-card" draggable="true" data-shift-id="${s.id}" data-date="${dateStr}" data-role="${s.role}" style="border-left:4px solid ${roleColor}; border-radius:8px; padding:8px 10px; font-size:12px; position:relative; cursor:pointer; transition:opacity 0.15s, transform 0.15s, box-shadow 0.15s;" title="Click to edit shift details">
-                    <div style="display:flex; justify-content:space-between; align-items:flex-start;">
-                      <div>
-                        <div class="roster-shift-name" style="font-weight:600; color:var(--color-on-surface); line-height:1.3; display:flex; align-items:center; gap:4px;">
-                          <span>${s.employeeName.split(' ')[0]}</span>
-                          ${s.shiftLabel ? `<span class="chip" style="font-size:9px; padding:0 4px; border:none; background:${roleColor}22; color:${roleColor};">${s.shiftLabel.split(' ')[0]}</span>` : ''}
+                    <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:4px;">
+                      <div style="flex:1; min-width:0;">
+                        <div style="display:flex; align-items:center; justify-content:space-between; gap:4px;">
+                          <span class="roster-shift-name" style="font-weight:700; color:var(--color-on-surface); font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+                            ${s.employeeName.split(' ')[0]}
+                          </span>
+                          <span class="roster-shift-badge ${badgeClass}">
+                            <span style="display:inline-block; width:5px; height:5px; border-radius:50%; background:${dotColor}; flex-shrink:0;"></span>
+                            ${badgeLabel}
+                          </span>
                         </div>
-                        <div class="roster-shift-time" style="font-family:var(--font-mono); font-size:10px; margin-top:2px;">${s.startTime}–${s.endTime} (${s.hours || 8}h)</div>
+                        <div class="roster-shift-time" style="font-family:var(--font-mono); font-size:11px; font-weight:500; margin-top:3px; color:var(--color-on-surface-variant);">
+                          ${s.startTime}–${s.endTime} (${s.hours || 8}h)
+                        </div>
                       </div>
                       <button class="roster-remove-shift btn-icon" data-shift-id="${s.id}" style="width:20px; height:20px; min-height:unset; margin:-4px -4px 0 0; cursor:pointer;" title="Remove shift">
                         <span class="material-symbols-outlined" style="font-size:14px; color:var(--color-on-surface-variant);">close</span>
                       </button>
                     </div>
                   </div>
-                `).join('');
+                `;
+                }).join('');
               }).join('')}
               ${isEmpty ? `
                 <div class="roster-drop-placeholder" data-date="${dateStr}" style="flex:1; display:flex; align-items:center; justify-content:center; color:var(--color-on-surface-variant); font-size:10px; opacity:0.4; border:2px dashed transparent; border-radius:8px; transition:all 0.15s; cursor:pointer;" title="Click to add shift">
@@ -1218,10 +1234,10 @@ function renderGenerateRosterModal() {
           <!-- Morning Shift Card -->
           <div class="roster-shift-config-card" style="background:var(--color-surface-container-lowest); border:1px solid var(--color-surface-container-high); border-radius:12px; padding:12px 14px; display:flex; align-items:center; justify-content:space-between; gap:12px;">
             <label style="display:flex; align-items:center; gap:10px; cursor:pointer; min-width:130px;">
-              <input type="checkbox" id="shift-enabled-morning" class="roster-shift-toggle" checked style="accent-color:#FFB703; width:16px; height:16px;">
+              <input type="checkbox" id="shift-enabled-morning" class="roster-shift-toggle" checked style="accent-color:#4ACF8E; width:16px; height:16px;">
               <div>
                 <div style="font-size:13px; font-weight:700; color:var(--color-on-surface); display:flex; align-items:center; gap:4px;">
-                  <span class="material-symbols-outlined" style="font-size:16px; color:#FFB703;">wb_sunny</span> Morning
+                  <span class="material-symbols-outlined" style="font-size:16px; color:#4ACF8E;">wb_sunny</span> Morning
                 </div>
                 <div class="text-label-md text-on-surface-variant" style="font-size:10px;">Prep & Opening</div>
               </div>

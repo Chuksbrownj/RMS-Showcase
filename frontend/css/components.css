@@ -357,6 +357,56 @@
   font-weight: 600;
 }
 
+/* Roster Shift Badges (Morning, Afternoon, Night) */
+.roster-shift-badge {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 2px 6px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  line-height: 1.2;
+}
+
+.roster-shift-badge--morning {
+  color: #4ACF8E;
+  background: rgba(74, 207, 142, 0.12);
+  border: 1px solid rgba(74, 207, 142, 0.3);
+}
+[data-theme="light"] .roster-shift-badge--morning,
+.light .roster-shift-badge--morning {
+  color: #052E16;
+  background: rgba(74, 207, 142, 0.18);
+  border: 1px solid #4ACF8E;
+}
+
+.roster-shift-badge--afternoon {
+  color: #FFB703;
+  background: rgba(255, 183, 3, 0.12);
+  border: 1px solid rgba(255, 183, 3, 0.3);
+}
+[data-theme="light"] .roster-shift-badge--afternoon,
+.light .roster-shift-badge--afternoon {
+  color: #78350F;
+  background: #FEF3C7;
+  border: 1px solid #FCD34D;
+}
+
+.roster-shift-badge--night {
+  color: #B7C4FF;
+  background: rgba(183, 196, 255, 0.12);
+  border: 1px solid rgba(183, 196, 255, 0.3);
+}
+[data-theme="light"] .roster-shift-badge--night,
+.light .roster-shift-badge--night {
+  color: #1E3A8A;
+  background: #EFF6FF;
+  border: 1px solid #BFDBFE;
+}
+
 /* Roster Today Column Header */
 .roster-day-header--today {
   background: rgba(255, 184, 0, 0.1);
