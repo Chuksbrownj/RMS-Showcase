@@ -265,9 +265,11 @@ function renderCfd() {
     <!-- Left Hero & Media Carousel (50%) -->
     <div class="cfd-layout__hero" style="background:var(--color-surface-container-lowest);padding:48px;display:flex;flex-direction:column;justify-content:flex-end;position:relative;overflow:hidden;">
       <div style="position:absolute;inset:0;z-index:0;">
-        <img id="cfd-hero-image" src="${currentImg.url}" style="width:100%;height:100%;object-fit:cover;opacity:1;transition:opacity 0.4s ease-in-out;">
+        <img id="cfd-hero-image" src="${currentImg.url}" style="width:100%;height:100%;object-fit:cover;opacity:1;filter:brightness(0.90);transition:opacity 0.4s ease-in-out;">
+        <!-- Soft horizontal edge blend into the right cart pane -->
+        <div class="cfd-hero-edge-blend"></div>
         <!-- Targeted bottom gradient to ensure text legibility while keeping images bright, vivid, and colorful -->
-        <div style="position:absolute;inset:0;background:linear-gradient(to top, rgba(0, 0, 0, 0.90) 0%, rgba(0, 0, 0, 0.45) 40%, rgba(0, 0, 0, 0.10) 65%, transparent 100%); pointer-events:none;"></div>
+        <div style="position:absolute;inset:0;background:linear-gradient(to top, rgba(0, 0, 0, 0.90) 0%, rgba(0, 0, 0, 0.45) 40%, rgba(0, 0, 0, 0.10) 65%, transparent 100%); pointer-events:none;z-index:1;"></div>
       </div>
       
       <div style="position:relative;z-index:1;max-width:540px;margin-bottom:32px;">
