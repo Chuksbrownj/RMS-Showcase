@@ -15,6 +15,17 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 
+  <!-- Theme Pre-Hydration (Prevents FOUC) -->
+  <script>
+    (function() {
+      try {
+        var theme = localStorage.getItem('rms_theme') || 'dark';
+        document.documentElement.setAttribute('data-theme', theme);
+        document.documentElement.classList.add(theme);
+      } catch (e) {}
+    })();
+  </script>
+
   <!-- Root Boot Error Boundary -->
   <script>
     window.clearAppCacheAndReload = function() {
@@ -71,6 +82,10 @@
         </div>
       </div>
       <div class="top-header__actions">
+        <!-- Theme Toggle Button (Light/Dark Mode) -->
+        <button type="button" id="theme-toggle-btn" class="theme-toggle-btn" title="Toggle Light/Dark Theme" aria-label="Toggle Light/Dark Theme">
+          <span id="theme-toggle-icon" class="material-symbols-outlined theme-icon">light_mode</span>
+        </button>
         <div id="header-clock" class="top-header__clock">--:--</div>
         <div style="display:flex;align-items:center;gap:12px;padding-left:20px;border-left:1px solid var(--color-surface-container-high);">
           <div style="text-align:right;">

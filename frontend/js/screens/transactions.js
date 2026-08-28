@@ -96,7 +96,7 @@ function renderTransactions(el) {
     </header>
 
     <!-- Filter Bar -->
-    <div class="card" style="background:#1E1E1E; border-radius:16px; padding:16px 20px; display:flex; align-items:center; gap:12px; flex-wrap:wrap; box-shadow:0 4px 16px rgba(0,0,0,0.15);">
+    <div class="card" style="background:var(--color-surface); border-radius:16px; padding:16px 20px; display:flex; align-items:center; gap:12px; flex-wrap:wrap; box-shadow:var(--shadow-card);">
       <div style="display:flex; align-items:center; gap:6px;">
         <span class="material-symbols-outlined" style="font-size:18px; color:var(--color-on-surface-variant);">filter_list</span>
         <span class="text-label-md text-on-surface-variant" style="font-weight:600;">Filter:</span>
@@ -113,9 +113,9 @@ function renderTransactions(el) {
 
       <!-- Custom Date Range (shown when Custom is active) -->
       <div id="tx-custom-range" style="display:${activeFilter === 'custom' ? 'flex' : 'none'}; align-items:center; gap:8px; margin-left:8px;">
-        <input type="date" id="tx-date-start" class="input" value="${customStart}" style="width:150px; padding:6px 10px; font-size:12px; color-scheme:dark;">
+        <input type="date" id="tx-date-start" class="input" value="${customStart}" style="width:150px; padding:6px 10px; font-size:12px;">
         <span style="color:var(--color-on-surface-variant); font-size:12px;">to</span>
-        <input type="date" id="tx-date-end" class="input" value="${customEnd}" style="width:150px; padding:6px 10px; font-size:12px; color-scheme:dark;">
+        <input type="date" id="tx-date-end" class="input" value="${customEnd}" style="width:150px; padding:6px 10px; font-size:12px;">
         <button id="tx-apply-range" class="btn btn-primary btn-sm" style="font-size:11px; padding:4px 12px; background:#FFB703; color:#412d00; font-weight:700;">
           <span class="material-symbols-outlined" style="font-size:14px;">check</span> Apply
         </button>
@@ -133,7 +133,7 @@ function renderTransactions(el) {
     <!-- Transactions List -->
     <div id="tx-list-container" style="display:flex; flex-direction:column; gap:12px;">
       ${filtered.length === 0 ? `
-        <div class="card" style="background:#1E1E1E; border-radius:16px; padding:60px 0; text-align:center;">
+        <div class="card" style="background:var(--color-surface); border-radius:16px; padding:60px 0; text-align:center; box-shadow:var(--shadow-card);">
           <span class="material-symbols-outlined" style="font-size:56px; opacity:0.2; display:block; margin-bottom:16px;">receipt_long</span>
           <p class="text-body-md text-on-surface-variant">No transactions for this period.</p>
           <p class="text-label-md text-on-surface-variant" style="opacity:0.6; margin-top:4px;">Try selecting a different date range.</p>
@@ -237,7 +237,7 @@ function renderTransactionCard(tx) {
   const itemCount = tx.items ? tx.items.length : 0;
 
   return `
-  <div class="card tx-card" style="background:#1E1E1E; border-radius:16px; overflow:hidden; box-shadow:0 4px 16px rgba(0,0,0,0.2);">
+  <div class="card tx-card" style="background:var(--color-surface); border-radius:16px; overflow:hidden; box-shadow:var(--shadow-card);">
     <!-- Card Header -->
     <div style="padding:16px 20px; display:flex; justify-content:space-between; align-items:flex-start;">
       <div style="display:flex; align-items:center; gap:12px;">

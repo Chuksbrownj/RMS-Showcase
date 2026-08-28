@@ -231,12 +231,12 @@ function renderPos() {
         ${CATEGORIES.map(c => {
           const isActive = c.name === activeCategory;
           return `
-            <button class="card pos-cat-btn ${isActive ? 'card--active' : ''}" data-cat="${c.name}" style="display:flex;align-items:center;gap:12px;padding:12px;cursor:pointer;background:#1E1E1E;border-radius:12px;transition:all 0.2s;">
+            <button class="card pos-cat-btn ${isActive ? 'card--active' : ''}" data-cat="${c.name}" style="display:flex;align-items:center;gap:12px;padding:12px;cursor:pointer;background:var(--color-surface);border-radius:12px;transition:all 0.2s;">
               <div style="width:40px;height:40px;border-radius:8px;background:${c.color};color:${c.text};display:flex;align-items:center;justify-content:center;flex-shrink:0;">
                 <span class="material-symbols-outlined">${c.icon}</span>
               </div>
               <div style="text-align:left;">
-                <div class="text-body-md pos-cat-label" style="font-weight:600;font-size:14px;color:${isActive ? '#FFB703' : '#FFFFFF'};letter-spacing:-0.01em;">${c.name}</div>
+                <div class="text-body-md pos-cat-label" style="font-weight:600;font-size:14px;color:${isActive ? '#FFB703' : 'var(--color-on-surface)'};letter-spacing:-0.01em;">${c.name}</div>
               </div>
             </button>
           `;
@@ -842,7 +842,7 @@ function renderPendingBillsModal(el) {
     const isCurrent = String(tab.table) === String(posStore.getCurrentTable());
 
     return `
-      <div class="card" style="background:#1E1E1E; border:1px solid ${isCurrent ? '#4BDCA1' : 'var(--color-surface-container-high)'}; border-radius:12px; padding:16px; display:flex; justify-content:space-between; align-items:center; gap:14px;">
+      <div class="card" style="background:var(--color-surface); border:1px solid ${isCurrent ? '#4BDCA1' : 'var(--color-surface-container-high)'}; border-radius:12px; padding:16px; display:flex; justify-content:space-between; align-items:center; gap:14px;">
         <div style="flex:1;">
           <div style="display:flex; align-items:center; gap:8px; margin-bottom:6px; flex-wrap:wrap;">
             <span style="font-weight:700; color:var(--color-primary); font-size:16px;">Table ${tab.table}</span>
@@ -893,7 +893,7 @@ function renderHeldOrdersModal(el) {
     const preview = h.cart.map(c => `${c.qty}x ${c.item.name}`).join(', ');
 
     return `
-      <div class="card" style="background:#1E1E1E; border:1px solid var(--color-surface-container-high); border-radius:12px; padding:14px; display:flex; justify-content:space-between; align-items:center; gap:12px;">
+      <div class="card" style="background:var(--color-surface); border:1px solid var(--color-surface-container-high); border-radius:12px; padding:14px; display:flex; justify-content:space-between; align-items:center; gap:12px;">
         <div style="flex:1;">
           <div style="display:flex; align-items:center; gap:8px; margin-bottom:4px;">
             <span style="font-weight:700; color:var(--color-primary); font-size:15px;">Table ${h.table}</span>

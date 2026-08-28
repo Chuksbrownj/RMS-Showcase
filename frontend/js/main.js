@@ -14,6 +14,7 @@ import { addItemToActiveCart } from './screens/pos.js';
 import { staffStore }          from './staffStore.js';
 import { formatCurrency }     from './formatCurrency.js';
 import { setupGlobalErrorBoundary } from './errorBoundary.js';
+import { initTheme, toggleTheme, getTheme } from './themeStore.js';
 
 // Screens
 import { mountLogin }     from './screens/login.js';
@@ -72,6 +73,15 @@ document.addEventListener('DOMContentLoaded', () => {
 /* ── Global UI State ────────────────────────────────────────────────────── */
 
 function bindGlobalEvents() {
+  // Theme Toggle Button
+  const themeBtn = document.getElementById('theme-toggle-btn');
+  if (themeBtn) {
+    themeBtn.addEventListener('click', () => {
+      const newTheme = toggleTheme();
+      showToast(`Switched to ${newTheme === 'dark' ? 'Dark Mode' : 'Light Mode'}`, 'info');
+    });
+  }
+
   document.getElementById('logout-btn').addEventListener('click', () => {
     clearSession();
     ws.disconnect();

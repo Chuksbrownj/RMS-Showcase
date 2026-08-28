@@ -125,7 +125,7 @@ function renderDashboard(el) {
     </header>
 
     <!-- Sub-Tab Navigation -->
-    <div class="card" style="background:#1E1E1E; padding:4px; border-radius:var(--radius-xl); display:flex; gap:4px; align-self:flex-start;">
+    <div class="card" style="background:var(--color-surface); padding:4px; border-radius:var(--radius-xl); display:flex; gap:4px; align-self:flex-start;">
       <button class="dash-tab-btn ${activeDashTab === 'overview' ? 'dash-tab-btn--active' : ''}" data-dash-tab="overview">
         <span class="material-symbols-outlined" style="font-size:18px;">monitoring</span> Operational Overview
       </button>
@@ -258,7 +258,7 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
     <!-- Charts Row -->
     <section style="display:grid; grid-template-columns:1fr 1fr; gap:20px;">
       <!-- Sales by Category (Doughnut) -->
-      <div class="card" style="background:#1E1E1E; border-radius:16px; padding:24px; box-shadow:0 10px 30px rgba(0,0,0,0.2);">
+      <div class="card" style="background:var(--color-surface); border-radius:16px; padding:24px; box-shadow:0 10px 30px rgba(0,0,0,0.2);">
         <h3 class="text-headline-sm text-on-surface" style="margin-bottom:16px;">Sales by Category</h3>
         ${Object.keys(categorySales).length === 0 ? `
           <div style="text-align:center; padding:40px 0; color:var(--color-on-surface-variant); font-size:13px;">
@@ -269,7 +269,7 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
       </div>
 
       <!-- Hourly Peak Traffic (Bar) -->
-      <div class="card" style="background:#1E1E1E; border-radius:16px; padding:24px; box-shadow:0 10px 30px rgba(0,0,0,0.2);">
+      <div class="card" style="background:var(--color-surface); border-radius:16px; padding:24px; box-shadow:0 10px 30px rgba(0,0,0,0.2);">
         <h3 class="text-headline-sm text-on-surface" style="margin-bottom:16px;">Hourly Peak Traffic</h3>
         ${renderBarChart(hourlyTraffic, maxHourly)}
       </div>
@@ -279,7 +279,7 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
     <section style="display:grid; grid-template-columns:2fr 1fr; gap:20px;">
 
       <!-- Left Column: Revenue vs Expenses Chart (spans 8/12) -->
-      <div class="card" style="background:#1E1E1E; border-radius:16px; padding:20px 20px 16px; box-shadow:0 10px 30px rgba(0,0,0,0.2); overflow:hidden; min-height:520px; display:flex; flex-direction:column;">
+      <div class="card" style="background:var(--color-surface); border-radius:16px; padding:20px 20px 16px; box-shadow:0 10px 30px rgba(0,0,0,0.2); overflow:hidden; min-height:520px; display:flex; flex-direction:column;">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-shrink:0;">
           <div>
             <h3 class="text-headline-sm text-on-surface">Revenue vs Expenses</h3>
@@ -317,10 +317,10 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
             <!-- Revenue area fill -->
             <path d="M 3,62 C 12,55 20,48 30,42 C 40,36 48,50 58,46 C 68,38 78,18 88,12 C 94,9 97,14 98,12 L 98,92 L 3,92 Z" fill="url(#revGrad2)"/>
             <!-- Data points -->
-            <circle cx="30" cy="42" r="3" fill="#1E1E1E" stroke="#ffb800" stroke-width="2"/>
-            <circle cx="58" cy="46" r="3" fill="#1E1E1E" stroke="#ffb800" stroke-width="2"/>
-            <circle cx="78" cy="18" r="4" fill="#ffb800" stroke="#1E1E1E" stroke-width="1.5" style="filter:drop-shadow(0 0 5px rgba(255,184,0,0.7));"/>
-            <circle cx="98" cy="12" r="3" fill="#1E1E1E" stroke="#ffb800" stroke-width="2"/>
+            <circle cx="30" cy="42" r="3" fill="var(--color-surface)" stroke="#ffb800" stroke-width="2"/>
+            <circle cx="58" cy="46" r="3" fill="var(--color-surface)" stroke="#ffb800" stroke-width="2"/>
+            <circle cx="78" cy="18" r="4" fill="#ffb800" stroke="var(--color-surface)" stroke-width="1.5" style="filter:drop-shadow(0 0 5px rgba(255,184,0,0.7));"/>
+            <circle cx="98" cy="12" r="3" fill="var(--color-surface)" stroke="#ffb800" stroke-width="2"/>
             <!-- Reference line -->
             <line x1="78" y1="18" x2="78" y2="92" stroke="#ffb800" stroke-width="0.8" stroke-dasharray="2 2" opacity="0.3"/>
           </svg>
@@ -334,7 +334,7 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
       <!-- Right Column: Stacked Cards (spans 4/12) -->
       <div style="display:flex; flex-direction:column; gap:20px;">
         <!-- Top Selling Items -->
-        <div class="card" style="background:#1E1E1E; border-radius:16px; padding:20px; box-shadow:0 10px 30px rgba(0,0,0,0.2); flex:1; display:flex; flex-direction:column;">
+        <div class="card" style="background:var(--color-surface); border-radius:16px; padding:20px; box-shadow:0 10px 30px rgba(0,0,0,0.2); flex:1; display:flex; flex-direction:column;">
           <h3 class="text-headline-sm text-on-surface" style="margin-bottom:16px;">Top Selling Items</h3>
           <div style="display:flex;flex-direction:column;gap:14px; flex:1;">
             ${dashData.topSellers.slice(0, 4).map(item => `
@@ -353,7 +353,7 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
         </div>
 
         <!-- Staff Leaderboard -->
-        <div class="card" style="background:#1E1E1E; border-radius:16px; padding:20px; box-shadow:0 10px 30px rgba(0,0,0,0.2); flex:1; display:flex; flex-direction:column;">
+        <div class="card" style="background:var(--color-surface); border-radius:16px; padding:20px; box-shadow:0 10px 30px rgba(0,0,0,0.2); flex:1; display:flex; flex-direction:column;">
           <h3 class="text-headline-sm text-on-surface" style="margin-bottom:16px;">Staff Leaderboard</h3>
           <div style="display:flex;flex-direction:column; flex:1;">
             ${renderLeaderboard()}
@@ -383,7 +383,7 @@ function renderDoughnutChart(categorySales) {
   return `
     <div style="display:flex; align-items:center; gap:24px;">
       <div style="width:140px; height:140px; border-radius:50%; background:conic-gradient(${gradientParts.join(', ')}); position:relative; flex-shrink:0;">
-        <div style="position:absolute; inset:30px; border-radius:50%; background:#1E1E1E; display:flex; align-items:center; justify-content:center; flex-direction:column;">
+        <div style="position:absolute; inset:30px; border-radius:50%; background:var(--color-surface); display:flex; align-items:center; justify-content:center; flex-direction:column;">
           <span style="font-family:var(--font-mono); font-size:16px; font-weight:700; color:var(--color-on-surface);">${formatCurrency(total)}</span>
           <span class="text-label-md text-on-surface-variant" style="font-size:10px;">Total</span>
         </div>
@@ -555,7 +555,7 @@ function renderReportsTab(container, dashData, filterStats, invMetrics, filtered
   <div style="display:flex; flex-direction:column; gap:24px;">
 
     <!-- Inventory Telemetry -->
-    <div class="card" style="background:#1E1E1E; border-radius:16px; padding:24px; box-shadow:0 10px 30px rgba(0,0,0,0.2);">
+    <div class="card" style="background:var(--color-surface); border-radius:16px; padding:24px; box-shadow:var(--shadow-card);">
       <div style="display:flex; align-items:center; gap:10px; margin-bottom:16px;">
         <span class="material-symbols-outlined" style="font-size:24px; color:#FF6B35;">inventory_2</span>
         <h3 class="text-headline-sm text-on-surface">Inventory Telemetry</h3>
@@ -600,7 +600,7 @@ function renderReportsTab(container, dashData, filterStats, invMetrics, filtered
     </div>
 
     <!-- Labor Efficiency -->
-    <div class="card" style="background:#1E1E1E; border-radius:16px; padding:24px; box-shadow:0 10px 30px rgba(0,0,0,0.2);">
+    <div class="card" style="background:var(--color-surface); border-radius:16px; padding:24px; box-shadow:var(--shadow-card);">
       <div style="display:flex; align-items:center; gap:10px; margin-bottom:16px;">
         <span class="material-symbols-outlined" style="font-size:24px; color:var(--color-primary-container);">groups</span>
         <h3 class="text-headline-sm text-on-surface">Labor Efficiency Analysis</h3>
@@ -655,7 +655,7 @@ function renderReportsTab(container, dashData, filterStats, invMetrics, filtered
     </div>
 
     <!-- Menu Profitability Matrix -->
-    <div class="card" style="background:#1E1E1E; border-radius:16px; padding:24px; box-shadow:0 10px 30px rgba(0,0,0,0.2);">
+    <div class="card" style="background:var(--color-surface); border-radius:16px; padding:24px; box-shadow:var(--shadow-card);">
       <div style="display:flex; align-items:center; gap:10px; margin-bottom:16px;">
         <span class="material-symbols-outlined" style="font-size:24px; color:#FFB703;">analytics</span>
         <h3 class="text-headline-sm text-on-surface">Menu Profitability Matrix</h3>
@@ -700,7 +700,7 @@ function renderReportsTab(container, dashData, filterStats, invMetrics, filtered
     </div>
 
     <!-- Executive Action Plan -->
-    <div class="card" style="background:#1E1E1E; border-radius:16px; padding:24px; border-left:4px solid var(--color-primary-container); box-shadow:0 10px 30px rgba(0,0,0,0.2);">
+    <div class="card" style="background:var(--color-surface); border-radius:16px; padding:24px; border-left:4px solid var(--color-primary-container); box-shadow:var(--shadow-card);">
       <div style="display:flex; align-items:center; gap:10px; margin-bottom:16px;">
         <span class="material-symbols-outlined" style="font-size:24px; color:var(--color-primary-container);">auto_awesome</span>
         <h3 class="text-headline-sm text-on-surface">Executive Action Plan</h3>

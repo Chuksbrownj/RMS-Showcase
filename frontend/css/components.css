@@ -121,12 +121,12 @@
 
 /* ---- Card ---- */
 .card {
-  background: #1e1e1e;
+  background: var(--color-surface);
   border: 1px solid var(--color-surface-container-high);
   border-radius: var(--radius-xl);
   padding: var(--sp-card-padding);
   box-shadow: var(--shadow-card);
-  transition: border-color var(--duration-base);
+  transition: border-color var(--duration-base), background var(--duration-base);
 }
 .card:hover { border-color: var(--color-primary-container); }
 .card--active {
@@ -136,7 +136,7 @@
 
 /* ---- POS Category Button ---- */
 .pos-cat-btn {
-  background: #1E1E1E;
+  background: var(--color-surface);
   border: 1px solid var(--color-surface-container-high);
 }
 .pos-cat-btn:hover {

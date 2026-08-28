@@ -67,7 +67,7 @@ function renderShell() {
     <div style="display:flex; flex-direction:row; align-items:flex-start; gap:28px; width:100%; flex:1; min-height:0;">
 
       <!-- Left Tab Rail (Sidebar) -->
-      <div class="card" style="background:#1E1E1E; border-radius:16px; padding:16px; display:flex; flex-direction:column; gap:6px; min-width:240px; width:240px; flex-shrink:0; box-shadow:0 4px 20px rgba(0,0,0,0.15);">
+      <div class="card" style="background:var(--color-surface); border-radius:16px; padding:16px; display:flex; flex-direction:column; gap:6px; min-width:240px; width:240px; flex-shrink:0; box-shadow:var(--shadow-card);">
         ${renderTabButton('general', 'store', 'General')}
         ${renderTabButton('taxes', 'receipt_long', 'Taxes')}
         ${renderTabButton('receipts', 'confirmation_number', 'Receipts')}
@@ -77,7 +77,7 @@ function renderShell() {
       </div>
 
       <!-- Right Main Content Area -->
-      <div class="card" style="flex:1; min-width:0; background:#1E1E1E; border-radius:16px; padding:28px 32px; box-shadow:0 4px 20px rgba(0,0,0,0.15); display:flex; flex-direction:column;">
+      <div class="card" style="flex:1; min-width:0; background:var(--color-surface); border-radius:16px; padding:28px 32px; box-shadow:var(--shadow-card); display:flex; flex-direction:column;">
         <div id="settings-tab-content" style="max-width:900px; width:100%;">
           ${renderTabContent()}
         </div>

@@ -80,7 +80,7 @@ function renderShell() {
     </header>
 
     <!-- Sub-Navigation Tabs -->
-    <div class="card" style="background:#1E1E1E; padding:4px; border-radius:var(--radius-xl); display:flex; gap:4px; align-self:flex-start;">
+    <div class="card" style="background:var(--color-surface); padding:4px; border-radius:var(--radius-xl); display:flex; gap:4px; align-self:flex-start;">
       <button class="staff-tab-btn ${activeTab === 'directory' ? 'staff-tab-btn--active' : ''}" data-tab="directory">
         <span class="material-symbols-outlined" style="font-size:18px;">contacts</span> Directory
       </button>
@@ -159,7 +159,7 @@ function renderDirectory(container) {
   });
 
   container.innerHTML = `
-  <div class="card" style="background:#1E1E1E; border-radius:16px; overflow:hidden; box-shadow:0 10px 30px rgba(0,0,0,0.2);">
+  <div class="card" style="background:var(--color-surface); border-radius:16px; overflow:hidden; box-shadow:var(--shadow-card);">
 
     <!-- Filter Bar -->
     <div style="display:flex; justify-content:space-between; align-items:center; padding:16px 20px; border-bottom:1px solid var(--color-surface-container-high); flex-wrap:wrap; gap:12px;">
@@ -373,7 +373,7 @@ function renderRoster(container) {
     ` : ''}
 
     <!-- Calendar Grid -->
-    <div class="card" style="background:#1E1E1E; border-radius:16px; overflow:hidden; box-shadow:0 10px 30px rgba(0,0,0,0.2); width:100%;">
+    <div class="card" style="background:var(--color-surface); border-radius:16px; overflow:hidden; box-shadow:var(--shadow-card); width:100%;">
       <div class="roster-grid" style="display:grid; grid-template-columns:repeat(7, 1fr); width:100%;">
         ${days.map((day, i) => {
           const dateStr = day.toISOString().slice(0, 10);
@@ -441,7 +441,7 @@ function renderRoster(container) {
         const count = schedule.filter(s => s.role === r.name).length;
         const hours = schedule.filter(s => s.role === r.name).reduce((sum, s) => sum + (s.hours || 0), 0);
         return `
-        <div class="card" style="background:#1E1E1E; border-radius:12px; padding:12px 16px; display:flex; align-items:center; gap:12px; border-left:3px solid ${r.color};">
+        <div class="card" style="background:var(--color-surface); border-radius:12px; padding:12px 16px; display:flex; align-items:center; gap:12px; border-left:3px solid ${r.color};">
           <div style="width:32px; height:32px; border-radius:8px; background:${r.color}22; display:flex; align-items:center; justify-content:center;">
             <span class="material-symbols-outlined" style="font-size:18px; color:${r.color};">${r.name === 'WAITER' ? 'restaurant' : r.name === 'CHEF_BARTENDER' ? 'soup_kitchen' : r.name === 'MANAGER' ? 'badge' : 'shield'}</span>
           </div>
@@ -567,7 +567,7 @@ function renderPermissions(container) {
   };
 
   container.innerHTML = `
-  <div class="card" style="background:#1E1E1E; border-radius:16px; overflow:hidden; box-shadow:0 10px 30px rgba(0,0,0,0.2);">
+  <div class="card" style="background:var(--color-surface); border-radius:16px; overflow:hidden; box-shadow:var(--shadow-card);">
     <div style="padding:20px 24px; border-bottom:1px solid var(--color-surface-container-high); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
       <div>
         <h3 class="text-headline-sm" style="color:var(--color-on-surface);">Role Permissions Matrix</h3>
@@ -640,7 +640,7 @@ function renderPermissions(container) {
   </div>
 
   <!-- RBAC Info Card -->
-  <div class="card" style="background:#1E1E1E; border-radius:16px; padding:24px; border-left:4px solid var(--color-primary-container);">
+  <div class="card" style="background:var(--color-surface); border-radius:16px; padding:24px; border-left:4px solid var(--color-primary-container); box-shadow:var(--shadow-card);">
     <div style="display:flex; align-items:flex-start; gap:16px;">
       <span class="material-symbols-outlined text-primary" style="font-size:28px; margin-top:2px;">info</span>
       <div>
@@ -720,7 +720,7 @@ function renderTimecards(container) {
 
     <!-- Timecard Grid -->
     ${timecards.length === 0 ? `
-      <div class="card" style="background:#1E1E1E; border-radius:16px;">
+      <div class="card" style="background:var(--color-surface); border-radius:16px;">
         <div class="empty-state">
           <span class="material-symbols-outlined">timer</span>
           <p>No active employees found.</p>
@@ -733,7 +733,7 @@ function renderTimecards(container) {
           const roleColor = roleInfo ? roleInfo.color : '#9e8f78';
           const roleLabel = roleInfo ? roleInfo.label : tc.employee.role;
           return `
-          <div class="card" style="background:#1E1E1E; border-radius:16px; overflow:hidden; border-top:3px solid ${roleColor};">
+          <div class="card" style="background:var(--color-surface); border-radius:16px; overflow:hidden; border-top:3px solid ${roleColor}; box-shadow:var(--shadow-card);">
             <!-- Employee Header -->
             <div style="display:flex; justify-content:space-between; align-items:center; padding:16px 20px; border-bottom:1px solid var(--color-surface-container-high);">
               <div style="display:flex; align-items:center; gap:12px;">
@@ -796,7 +796,7 @@ function renderTimecards(container) {
     `}
 
     <!-- Aggregate Summary -->
-    <div class="card" style="background:#1E1E1E; border-radius:16px; padding:20px 24px; border-left:4px solid var(--color-tertiary-container);">
+    <div class="card" style="background:var(--color-surface); border-radius:16px; padding:20px 24px; border-left:4px solid var(--color-tertiary-container); box-shadow:var(--shadow-card);">
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:16px;">
         <div>
           <h4 class="text-headline-sm" style="color:var(--color-on-surface);">Weekly Payroll Estimate</h4>
