@@ -14,6 +14,10 @@ const DEFAULT_SETTINGS = {
     phone: '+1 555-0100',
     email: 'info@midnightservice.com',
     currencySymbol: '$',
+    bankName: 'First City Monument Bank',
+    accountNumber: '1029384756',
+    accountName: 'Midnight Lounge & Dining Ltd',
+    showBankDetailsOnCFD: true,
   },
 
   // ── Tax Configuration ──
@@ -57,11 +61,20 @@ const DEFAULT_SETTINGS = {
     idleScreenEnabled: true,
     idleTimeout: 30,               // seconds of inactivity before idle screen
 
-    // Payment QR
+    // Payment QR Mode & Custom Upload
     qrEnabled: true,
+    qrDisplayMode: 'url',          // 'url' | 'image'
     qrPaymentUrl: 'https://pay.midnightservice.com/',
+    cfdQrImage: null,              // string (Base64 or image URL) | null
     qrDisplayTrigger: 'checkout',  // 'checkout' | 'idle' | 'always'
     qrSize: 'medium',             // 'small' | 'medium' | 'large'
+
+    // Multi-Bank Accounts Configuration
+    bankAccounts: [
+      { id: 'bank_1', bankName: 'First City Monument Bank', accountName: 'Midnight Lounge & Dining Ltd', accountNumber: '1029384756' },
+      { id: 'bank_2', bankName: 'Zenith Bank PLC', accountName: 'Midnight Lounge & Dining Ltd', accountNumber: '2019283746' },
+    ],
+    showBankDetailsOnCFD: true,
   },
 };
 
@@ -102,6 +115,7 @@ class SettingsStore {
             hardware: { ...DEFAULT_SETTINGS.hardware, ...(parsed.hardware || {}) },
             cfd: { ...DEFAULT_SETTINGS.cfd, ...(parsed.cfd || {}),
               carouselImages: Array.isArray(parsed.cfd?.carouselImages) ? parsed.cfd.carouselImages : DEFAULT_SETTINGS.cfd.carouselImages,
+              bankAccounts: Array.isArray(parsed.cfd?.bankAccounts) && parsed.cfd.bankAccounts.length > 0 ? parsed.cfd.bankAccounts : DEFAULT_SETTINGS.cfd.bankAccounts,
             },
           };
         }
@@ -148,6 +162,7 @@ class SettingsStore {
   getCFD() {
     const cfd = { ...this.state.cfd };
     cfd.carouselImages = [...(cfd.carouselImages || [])];
+    cfd.bankAccounts = (cfd.bankAccounts || []).map(b => ({ ...b }));
     return cfd;
   }
 
@@ -261,6 +276,94 @@ class SettingsStore {
 
   isCFDQREnabled() {
     return !!this.state.cfd.qrEnabled;
+  }
+
+  getBankDetails() {
+    const accounts = this.getBankAccounts();
+    const primary = accounts[0] || {};
+    return {
+      bankName: primary.bankName || this.state.general.bankName || '',
+      accountNumber: primary.accountNumber || this.state.general.accountNumber || '',
+      accountName: primary.accountName || this.state.general.accountName || '',
+      showBankDetailsOnCFD: this.state.cfd.showBankDetailsOnCFD !== false,
+      bankAccounts: accounts,
+    };
+  }
+
+  getBankAccounts() {
+    const cfd = this.state.cfd || {};
+    if (Array.isArray(cfd.bankAccounts) && cfd.bankAccounts.length > 0) {
+      return cfd.bankAccounts.map(b => ({ ...b }));
+    }
+    // Fallback if general bank details exist
+    if (this.state.general.bankName || this.state.general.accountNumber) {
+      return [{
+        id: 'bank_primary',
+        bankName: this.state.general.bankName || '',
+        accountName: this.state.general.accountName || '',
+        accountNumber: this.state.general.accountNumber || '',
+      }];
+    }
+    return [...DEFAULT_SETTINGS.cfd.bankAccounts];
+  }
+
+  setBankAccounts(accounts) {
+    if (!Array.isArray(accounts)) return;
+    this.state.cfd.bankAccounts = accounts.map((a, i) => ({
+      id: a.id || `bank_${Date.now()}_${i}`,
+      bankName: (a.bankName || '').trim(),
+      accountName: (a.accountName || '').trim(),
+      accountNumber: (a.accountNumber || '').trim(),
+    }));
+    // Sync first bank to general state for backwards compatibility
+    if (this.state.cfd.bankAccounts.length > 0) {
+      const first = this.state.cfd.bankAccounts[0];
+      this.state.general.bankName = first.bankName;
+      this.state.general.accountNumber = first.accountNumber;
+      this.state.general.accountName = first.accountName;
+    }
+    this._notify();
+  }
+
+  addBankAccount(account = {}) {
+    const accounts = this.getBankAccounts();
+    accounts.push({
+      id: `bank_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+      bankName: account.bankName || '',
+      accountName: account.accountName || '',
+      accountNumber: account.accountNumber || '',
+    });
+    this.setBankAccounts(accounts);
+  }
+
+  removeBankAccount(id) {
+    const accounts = this.getBankAccounts();
+    if (accounts.length <= 1) return; // Cannot delete the final remaining account
+    const filtered = accounts.filter(a => a.id !== id);
+    this.setBankAccounts(filtered);
+  }
+
+  updateBankAccount(id, patch) {
+    const accounts = this.getBankAccounts();
+    const idx = accounts.findIndex(a => a.id === id);
+    if (idx !== -1) {
+      accounts[idx] = { ...accounts[idx], ...patch };
+      this.setBankAccounts(accounts);
+    }
+  }
+
+  getCFDQRMode() {
+    return this.state.cfd.qrDisplayMode || 'url';
+  }
+
+  getCFDQRImage() {
+    return this.state.cfd.cfdQrImage || null;
+  }
+
+  updateCFDQRImage(dataUrl) {
+    this.state.cfd.cfdQrImage = dataUrl;
+    this.state.cfd.qrDisplayMode = 'image';
+    this._notify();
   }
 
   /* ── Reset to Defaults ─────────────────────────────────────────────────── */

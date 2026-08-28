@@ -45,6 +45,28 @@ const CATEGORIES = [
   { name: 'Desserts',    icon: 'icecream',                 color: '#16275A', text: '#60A5FA' },
 ];
 
+/* ── Resizable Cart Constants & Helpers ───────────────────────────────────── */
+
+const MIN_CART_WIDTH = 320;
+const MAX_CART_WIDTH = 600;
+const DEFAULT_CART_WIDTH = 400;
+const STORAGE_CART_WIDTH_KEY = 'rms_pos_cart_width';
+
+function getSavedCartWidth() {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const saved = localStorage.getItem(STORAGE_CART_WIDTH_KEY);
+      if (saved) {
+        const val = parseInt(saved, 10);
+        if (!isNaN(val) && val >= MIN_CART_WIDTH && val <= MAX_CART_WIDTH) {
+          return val;
+        }
+      }
+    }
+  } catch (_) {}
+  return DEFAULT_CART_WIDTH;
+}
+
 /* ── Audio Feedback ──────────────────────────────────────────────────────── */
 
 function playScanBeep() {
@@ -168,9 +190,10 @@ function renderPos() {
   const heldCount = posStore.getHeldCount();
   const pendingCount = posStore.getPendingBillsCount();
   const canOverridePrices = staffStore.hasPermission(getRole(), 'Override Prices');
+  const cartWidth = getSavedCartWidth();
 
   return `
-  <div class="split-pane">
+  <div class="split-pane" id="pos-split-pane">
     <div class="split-pane__left">
       
       <!-- Top Header, Scanner Indicators & Held/Pending Orders Triggers -->
@@ -232,8 +255,13 @@ function renderPos() {
       <div class="grid-4" id="pos-items-grid"></div>
     </div>
     
+    <!-- Draggable Resizer Edge -->
+    <div id="pos-cart-resizer" class="pos-cart-resizer" title="Drag to resize cart sidebar (Double-click to reset)">
+      <div class="pos-cart-resizer__handle"></div>
+    </div>
+
     <!-- Right Cart Panel -->
-    <div class="split-pane__right">
+    <div class="split-pane__right" id="pos-cart-panel" style="width:${cartWidth}px; flex:0 0 ${cartWidth}px;">
       <div class="order-panel">
         <div class="order-panel__header" style="position:relative;">
 
@@ -1336,6 +1364,88 @@ function bindEvents(el) {
       barcodeBuffer += e.key;
     }
   };
+
+  // Initialize Draggable Resizer Edge
+  initCartResizer(el);
+}
+
+/* ── Resizable Cart Drag Logic ───────────────────────────────────────────── */
+
+function initCartResizer(el) {
+  const resizer = el.querySelector('#pos-cart-resizer');
+  const cartPanel = el.querySelector('#pos-cart-panel');
+  if (!resizer || !cartPanel) return;
+
+  let isDragging = false;
+  let startX = 0;
+  let startWidth = 0;
+
+  const onPointerDown = (clientX) => {
+    isDragging = true;
+    startX = clientX;
+    startWidth = cartPanel.getBoundingClientRect().width || getSavedCartWidth();
+
+    resizer.classList.add('pos-cart-resizer--dragging');
+    document.body.classList.add('pos-resizing');
+
+    const onPointerMove = (e) => {
+      if (!isDragging) return;
+      const currentX = e.touches ? e.touches[0].clientX : e.clientX;
+      const deltaX = startX - currentX;
+      const maxAllowedWidth = Math.min(MAX_CART_WIDTH, Math.floor(window.innerWidth * 0.55));
+      const newWidth = Math.min(Math.max(startWidth + deltaX, MIN_CART_WIDTH), maxAllowedWidth);
+
+      cartPanel.style.width = `${newWidth}px`;
+      cartPanel.style.flex = `0 0 ${newWidth}px`;
+    };
+
+    const onPointerUp = () => {
+      if (!isDragging) return;
+      isDragging = false;
+      resizer.classList.remove('pos-cart-resizer--dragging');
+      document.body.classList.remove('pos-resizing');
+
+      const finalWidth = Math.round(cartPanel.getBoundingClientRect().width);
+      if (finalWidth >= MIN_CART_WIDTH && finalWidth <= MAX_CART_WIDTH) {
+        try {
+          localStorage.setItem(STORAGE_CART_WIDTH_KEY, finalWidth.toString());
+        } catch (_) {}
+      }
+
+      window.removeEventListener('mousemove', onPointerMove);
+      window.removeEventListener('mouseup', onPointerUp);
+      window.removeEventListener('touchmove', onPointerMove);
+      window.removeEventListener('touchend', onPointerUp);
+      window.removeEventListener('touchcancel', onPointerUp);
+    };
+
+    window.addEventListener('mousemove', onPointerMove, { passive: false });
+    window.addEventListener('mouseup', onPointerUp);
+    window.addEventListener('touchmove', onPointerMove, { passive: false });
+    window.addEventListener('touchend', onPointerUp);
+    window.addEventListener('touchcancel', onPointerUp);
+  };
+
+  resizer.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    onPointerDown(e.clientX);
+  });
+
+  resizer.addEventListener('touchstart', (e) => {
+    if (e.touches && e.touches[0]) {
+      onPointerDown(e.touches[0].clientX);
+    }
+  }, { passive: true });
+
+  // Double-click to reset to default 400px width
+  resizer.addEventListener('dblclick', () => {
+    cartPanel.style.width = `${DEFAULT_CART_WIDTH}px`;
+    cartPanel.style.flex = `0 0 ${DEFAULT_CART_WIDTH}px`;
+    try {
+      localStorage.setItem(STORAGE_CART_WIDTH_KEY, DEFAULT_CART_WIDTH.toString());
+    } catch (_) {}
+    showToast(`Cart sidebar reset to ${DEFAULT_CART_WIDTH}px`, 'info');
+  });
 }
 
 /* ── Barcode Processing Logic ────────────────────────────────────────────── */
@@ -1510,6 +1620,9 @@ async function submitOrder(el) {
       showToast(`Order #${orderId.slice(-4)} paid & sent to kitchen!`, 'success');
       posStore.updateCurrentCart([]);
       posStore.setCartStatus(currentTable, 'new');
+      
+      // Notify CFD of Payment Success
+      ws.send({ type: 'CFD_PAYMENT_SUCCESS', payload: { tableId: 'Walk-in', orderNumber, total, subtotal, tax, paymentMethod, change: 0 } });
       ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: currentTable, orderNumber, items: [] } });
 
       // Non-blocking Background Receipt Print
@@ -1553,6 +1666,8 @@ async function submitOrder(el) {
         tableStore.updateTableStatus(tbl.id, 'AVAILABLE');
       }
 
+      // Notify CFD of Payment Success
+      ws.send({ type: 'CFD_PAYMENT_SUCCESS', payload: { tableId: currentTable, orderNumber, total, subtotal, tax, paymentMethod, change: 0 } });
       ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: currentTable, orderNumber, items: [] } });
 
       // Non-blocking Background Receipt Print

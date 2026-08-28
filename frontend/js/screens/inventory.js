@@ -92,19 +92,19 @@ function renderInventoryShell() {
     </div>
 
     <!-- Data Table Card -->
-    <div class="card" style="background:#1E1E1E; padding:0; border-radius:16px; overflow:hidden; box-shadow:0 10px 30px rgba(0,0,0,0.2); width:100%;">
-      <div style="overflow-x:auto;">
+    <div class="card" style="background:#1E1E1E; padding:0; border-radius:16px; overflow:hidden; box-shadow:0 10px 30px rgba(0,0,0,0.2); width:100%; display:flex; flex-direction:column;">
+      <div class="staff-scroll" style="overflow-x:auto; overflow-y:auto; width:100%; min-height:300px; max-height:calc(100vh - 360px);">
         <table style="width:100%; border-collapse:collapse; text-align:left; font-size:var(--text-body-sm-size);">
-          <thead>
-            <tr style="background:var(--color-surface-container-high); color:var(--color-on-surface-variant); font-family:var(--font-mono); text-transform:uppercase; font-size:11px; letter-spacing:0.05em; border-bottom:1px solid var(--color-outline-variant);">
-              <th style="padding:16px 20px;">Product</th>
-              <th style="padding:16px 12px;">Category / SKU</th>
-              <th style="padding:16px 12px;">Cost Price</th>
-              <th style="padding:16px 12px;">Selling Price</th>
-              <th style="padding:16px 12px;">Stock Level</th>
-              <th style="padding:16px 12px;">Status</th>
-              <th style="padding:16px 12px;">Recipe Mapping</th>
-              <th style="padding:16px 20px; text-align:right;">Actions</th>
+          <thead style="position:sticky; top:0; z-index:10;">
+            <tr style="background:#262626; color:var(--color-on-surface-variant); font-family:var(--font-mono); text-transform:uppercase; font-size:11px; letter-spacing:0.05em; border-bottom:1px solid var(--color-outline-variant);">
+              <th style="padding:16px 20px; background:#262626;">Product</th>
+              <th style="padding:16px 12px; background:#262626;">Category / SKU</th>
+              <th style="padding:16px 12px; background:#262626;">Cost Price</th>
+              <th style="padding:16px 12px; background:#262626;">Selling Price</th>
+              <th style="padding:16px 12px; background:#262626;">Stock Level</th>
+              <th style="padding:16px 12px; background:#262626;">Status</th>
+              <th style="padding:16px 12px; background:#262626;">Recipe Mapping</th>
+              <th style="padding:16px 20px; text-align:right; background:#262626;">Actions</th>
             </tr>
           </thead>
           <tbody id="inv-table-body">
