@@ -1960,10 +1960,16 @@ async function submitOrder(el) {
         }
       }, 100);
     } else if (cartStatus === 'dispatched') {
-      // Dine-in Payment: State Committed FIRST
+      // Dine-in Payment: Use settle data from the open tab (matches Tables flow)
+      const settleData = posStore.getSettleData(currentTable);
+      const settleOrderId = settleData?.orderId || orderId;
+      const settleWaiter = settleData?.waiter || currentServer.name;
+      const settleStaffId = settleData?.serverStaffId || currentServer.id;
+      const settleStaffRole = settleData?.serverRole || currentServer.role;
+
       dashboardStore.recordTransaction(cart, total);
       const tx = transactionStore.recordTransaction({
-        orderId, 
+        orderId: settleOrderId, 
         items: cart, 
         subtotal, 
         tax, 
@@ -1971,17 +1977,16 @@ async function submitOrder(el) {
         paymentMethod, 
         orderType: 'DINE_IN', 
         table: currentTable,
-        waiter: currentServer.name,
-        serverStaffId: currentServer.id,
-        serverRole: currentServer.role
+        waiter: settleWaiter,
+        serverStaffId: settleStaffId,
+        serverRole: settleStaffRole
       });
-      staffStore.recordStaffSale(currentServer.id, total);
+      staffStore.recordStaffSale(settleStaffId, total);
       updateServerPill(el);
 
-      showToast(`Payment processed for Table ${currentTable}! (Server: ${currentServer.name})`, 'success');
-      posStore.clearOpenTab(currentTable);
+      showToast(`Payment processed for Table ${currentTable}! (Server: ${settleWaiter})`, 'success');
+      posStore.completeSettlement(currentTable);
       posStore.updateCurrentCart([]);
-      posStore.setCartStatus(currentTable, 'new');
 
       // Reset Table status on floor plan
       const ctx = posStore.getTableContext();
@@ -1999,7 +2004,7 @@ async function submitOrder(el) {
 
       // Non-blocking Background Receipt Print
       const printPayload = {
-        orderId,
+        orderId: settleOrderId,
         items: JSON.parse(JSON.stringify(cart)),
         subtotal,
         tax,
@@ -2007,7 +2012,7 @@ async function submitOrder(el) {
         paymentMethod,
         table: currentTable,
         orderType: 'DINE_IN',
-        waiter: currentServer.name
+        waiter: settleWaiter
       };
       setTimeout(async () => {
         try {

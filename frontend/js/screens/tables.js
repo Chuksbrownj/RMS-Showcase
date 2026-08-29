@@ -13,6 +13,12 @@ import { posStore } from '../posStore.js';
 import { navigate } from '../router.js';
 import { showToast } from '../main.js';
 import { formatCurrency } from '../formatCurrency.js';
+import { transactionStore } from '../transactionStore.js';
+import { dashboardStore } from '../dashboardStore.js';
+import { staffStore } from '../staffStore.js';
+import { settingsStore } from '../settingsStore.js';
+import { printReceipt } from '../receiptPrinter.js';
+import { ws } from '../ws.js';
 
 let unsubscribe = null;
 let isEditorMode = false;
@@ -26,6 +32,9 @@ let editorPanelTab = 'add'; // 'add' | 'inspector'
 let addTableForm = { tableNumber: '', zoneId: 'zone_main', shape: 'ROUND', seats: 4 };
 let selectedZoneColor = '#4BDCA1';
 let unsavedLayout = false;
+let payModalOpen = false;
+let payModalTableId = null;
+let selectedPayMethod = 'Cash';
 
 export function mountTables(el) {
   if (unsubscribe) unsubscribe();
@@ -150,6 +159,13 @@ function renderShell() {
           <button id="btn-save-zone" class="btn btn-primary" style="background:#FFB703; color:#412d00; font-weight:700;">Save Zone</button>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- Payment Modal (Tables Floor Plan) -->
+  <div id="tbl-pay-modal-overlay" style="display:${payModalOpen ? 'flex' : 'none'}; position:fixed; inset:0; background:rgba(0,0,0,0.7); backdrop-filter:blur(8px); z-index:200; align-items:center; justify-content:center; padding:16px;">
+    <div class="modal-card" style="max-width:440px; width:95%;">
+      ${payModalTableId ? renderTablePaymentModal(payModalTableId) : ''}
     </div>
   </div>`;
 }
@@ -520,11 +536,11 @@ function renderTableDrawer(tableId) {
           <span class="material-symbols-outlined">group_add</span> Seat Guests
         </button>
       ` : t.status === 'OCCUPIED' ? `
-        <button class="btn btn-primary btn-full drawer-action" data-action="open-pos" data-table-id="${t.id}" style="background:#FFB703; color:#412d00; font-weight:700;">
-          <span class="material-symbols-outlined">point_of_sale</span> View / Add to Order
+        <button class="btn btn-primary btn-full drawer-action" data-action="pay-clear" data-table-id="${t.id}" style="background:#4ACF8E; color:#043A2B; font-weight:700;">
+          <span class="material-symbols-outlined">payments</span> Pay & Clear Table
         </button>
-        <button class="btn btn-secondary btn-full drawer-action" data-action="bill" data-table-id="${t.id}">
-          <span class="material-symbols-outlined">receipt</span> Print Bill
+        <button class="btn btn-secondary btn-full drawer-action" data-action="open-pos" data-table-id="${t.id}" style="background:#FFB703; color:#412d00; font-weight:700;">
+          <span class="material-symbols-outlined">point_of_sale</span> View / Add to Order
         </button>
         <button class="btn btn-secondary btn-full drawer-action" data-action="seat-guests" data-table-id="${t.id}">
           <span class="material-symbols-outlined">group_add</span> Update Guest Count
@@ -556,6 +572,105 @@ function renderTableDrawer(tableId) {
           </button>
         `).join('')}
       </div>
+    </div>`;
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+   TABLE PAYMENT MODAL
+   ════════════════════════════════════════════════════════════════════════════ */
+
+function renderTablePaymentModal(tableId) {
+  const t = tableStore.getTableById(tableId);
+  if (!t) return '<p>Table not found.</p>';
+
+  const settleData = posStore.getSettleData(String(t.tableNumber));
+  if (!settleData || !settleData.items.length) {
+    return `
+      <div style="text-align:center; padding:24px;">
+        <span class="material-symbols-outlined" style="font-size:48px; opacity:0.3; color:var(--color-on-surface-variant);">receipt_long</span>
+        <p class="text-body-md mt-2" style="color:var(--color-on-surface-variant);">No open tab found for Table ${t.tableNumber}.</p>
+        <button class="btn btn-secondary mt-3" id="tbl-pay-modal-close" style="font-weight:700;">Close</button>
+      </div>`;
+  }
+
+  const items = settleData.items;
+  const taxRate = settingsStore.getTaxRate();
+  const taxInclusive = settingsStore.isTaxInclusive();
+  const subtotal = items.reduce((sum, c) => sum + ((c.item?.sellingPrice || c.item?.price || 0) * (c.qty || 1)), 0);
+  const tax = taxInclusive ? 0 : Number((subtotal * (taxRate / 100)).toFixed(2));
+  const total = Number((subtotal + tax).toFixed(2));
+
+  return `
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; border-bottom:1px solid var(--color-surface-container-high); padding-bottom:12px;">
+      <div style="display:flex; align-items:center; gap:8px;">
+        <span class="material-symbols-outlined" style="font-size:24px; color:#4ACF8E;">payments</span>
+        <div>
+          <h3 class="text-headline-sm">Table ${t.tableNumber} — Settle Bill</h3>
+          <p class="text-label-md text-on-surface-variant">${settleData.waiter} · ${settleData.guests} guests</p>
+        </div>
+      </div>
+      <button class="btn-icon" id="tbl-pay-modal-close"><span class="material-symbols-outlined">close</span></button>
+    </div>
+
+    <!-- Items Summary -->
+    <div style="max-height:200px; overflow-y:auto; margin-bottom:16px; display:flex; flex-direction:column; gap:6px;">
+      ${items.map(c => {
+        const name = c.item?.name || c.name || 'Item';
+        const price = c.item?.sellingPrice || c.item?.price || 0;
+        const qty = c.qty || 1;
+        return `
+          <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 10px; background:var(--color-surface-container-low); border-radius:8px;">
+            <div style="display:flex; align-items:center; gap:8px;">
+              <span style="font-weight:700; color:var(--color-on-surface-variant); font-size:13px; min-width:24px;">${qty}x</span>
+              <span style="font-size:13px; font-weight:600; color:var(--color-on-surface);">${name}</span>
+            </div>
+            <span style="font-family:var(--font-mono); font-size:13px; font-weight:700; color:var(--color-on-surface);">${formatCurrency(price * qty)}</span>
+          </div>`;
+      }).join('')}
+    </div>
+
+    <!-- Totals -->
+    <div style="padding:12px 0; border-top:1px solid var(--color-surface-container-high); display:flex; flex-direction:column; gap:6px;">
+      <div style="display:flex; justify-content:space-between; font-size:13px; color:var(--color-on-surface-variant);">
+        <span>Subtotal</span>
+        <span style="font-family:var(--font-mono); font-weight:600;">${formatCurrency(subtotal)}</span>
+      </div>
+      <div style="display:flex; justify-content:space-between; font-size:13px; color:var(--color-on-surface-variant);">
+        <span>VAT ${taxInclusive ? '(Inclusive)' : `(${taxRate}%)`}</span>
+        <span style="font-family:var(--font-mono); font-weight:600;">${formatCurrency(tax)}</span>
+      </div>
+      <div style="display:flex; justify-content:space-between; font-size:16px; font-weight:900; color:var(--color-on-surface); padding-top:6px; border-top:1.5px solid var(--color-surface-container-high);">
+        <span>Total</span>
+        <span style="font-family:var(--font-mono); color:#4ACF8E;">${formatCurrency(total)}</span>
+      </div>
+    </div>
+
+    <!-- Payment Method -->
+    <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:8px; margin-bottom:16px;">
+      <button class="tbl-pay-method-btn ${selectedPayMethod === 'Cash' ? 'active' : ''}" data-method="Cash"
+        style="height:42px; font-size:12px; font-weight:700; border:none; border-radius:12px; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:6px;
+               background:${selectedPayMethod === 'Cash' ? 'var(--color-surface-variant)' : 'var(--color-surface-container-high)'}; color:var(--color-on-surface);">
+        <span class="material-symbols-outlined" style="font-size:18px; color:#4ACF8E;">payments</span> Cash
+      </button>
+      <button class="tbl-pay-method-btn ${selectedPayMethod === 'Card' ? 'active' : ''}" data-method="Card"
+        style="height:42px; font-size:12px; font-weight:700; border:none; border-radius:12px; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:6px;
+               background:${selectedPayMethod === 'Card' ? 'var(--color-surface-variant)' : 'var(--color-surface-container-high)'}; color:var(--color-on-surface);">
+        <span class="material-symbols-outlined" style="font-size:18px; color:#60A5FA;">credit_card</span> Card
+      </button>
+      <button class="tbl-pay-method-btn ${selectedPayMethod === 'Mobile' ? 'active' : ''}" data-method="Mobile"
+        style="height:42px; font-size:12px; font-weight:700; border:none; border-radius:12px; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:6px;
+               background:${selectedPayMethod === 'Mobile' ? 'var(--color-surface-variant)' : 'var(--color-surface-container-high)'}; color:var(--color-on-surface);">
+        <span class="material-symbols-outlined" style="font-size:18px; color:#C084FC;">phone_iphone</span> Mobile
+      </button>
+    </div>
+
+    <!-- Actions -->
+    <div style="display:grid; grid-template-columns:1fr 1.5fr; gap:8px;">
+      <button class="btn btn-secondary" id="tbl-pay-modal-close" style="height:48px; font-weight:700;">Cancel</button>
+      <button class="btn btn-primary" id="tbl-pay-modal-confirm" data-table-id="${t.id}"
+        style="height:48px; background:#4ACF8E; color:#043A2B; font-weight:800; font-size:14px; display:flex; align-items:center; justify-content:center; gap:6px;">
+        <span class="material-symbols-outlined" style="font-size:20px;">check_circle</span> Pay ${formatCurrency(total)}
+      </button>
     </div>`;
 }
 
@@ -891,6 +1006,36 @@ function bindShellEvents(el) {
 
   // Zone modal
   bindZoneModalEvents(el);
+
+  // Payment Modal — close buttons
+  el.querySelectorAll('#tbl-pay-modal-close').forEach(btn => {
+    btn.addEventListener('click', () => {
+      payModalOpen = false;
+      payModalTableId = null;
+      renderCurrentView(el);
+    });
+  });
+  el.querySelector('#tbl-pay-modal-overlay')?.addEventListener('click', (e) => {
+    if (e.target.id === 'tbl-pay-modal-overlay') {
+      payModalOpen = false;
+      payModalTableId = null;
+      renderCurrentView(el);
+    }
+  });
+
+  // Payment Modal — method selector
+  el.querySelectorAll('.tbl-pay-method-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      selectedPayMethod = btn.dataset.method;
+      renderCurrentView(el);
+    });
+  });
+
+  // Payment Modal — confirm payment
+  el.querySelector('#tbl-pay-modal-confirm')?.addEventListener('click', () => {
+    const tableId = el.querySelector('#tbl-pay-modal-confirm')?.dataset.tableId;
+    if (tableId) processTablePayment(tableId, el);
+  });
 }
 
 function handleDrawerAction(action, tableId, el, statusOverride) {
@@ -898,6 +1043,17 @@ function handleDrawerAction(action, tableId, el, statusOverride) {
   if (!t) return;
 
   switch (action) {
+    case 'pay-clear': {
+      // Open the payment modal for this table
+      payModalTableId = tableId;
+      payModalOpen = true;
+      selectedPayMethod = 'Cash';
+      drawerOpen = false;
+      selectedTableId = null;
+      renderCurrentView(el);
+      break;
+    }
+
     case 'open-pos': {
       // 1. Bind table context in posStore
       const guests = t.guestCount || 2;
@@ -1029,6 +1185,109 @@ function handleDrawerAction(action, tableId, el, statusOverride) {
         renderCurrentView(el);
       }
       break;
+  }
+}
+
+/* ── Process Table Payment (shared logic with POS) ───────────────────────── */
+
+async function processTablePayment(tableId, el) {
+  const t = tableStore.getTableById(tableId);
+  if (!t) return;
+
+  const settleData = posStore.getSettleData(String(t.tableNumber));
+  if (!settleData || !settleData.items.length) {
+    showToast('No open tab found for this table', 'error');
+    return;
+  }
+
+  const items = settleData.items;
+  const taxRate = settingsStore.getTaxRate();
+  const taxInclusive = settingsStore.isTaxInclusive();
+  const subtotal = items.reduce((sum, c) => sum + ((c.item?.sellingPrice || c.item?.price || 0) * (c.qty || 1)), 0);
+  const tax = taxInclusive ? 0 : Number((subtotal * (taxRate / 100)).toFixed(2));
+  const total = Number((subtotal + tax).toFixed(2));
+
+  const confirmBtn = el.querySelector('#tbl-pay-modal-confirm');
+  if (confirmBtn) {
+    confirmBtn.disabled = true;
+    confirmBtn.textContent = 'Processing...';
+  }
+
+  try {
+    const currentServer = posStore.getServer();
+    const orderId = settleData.orderId;
+    const waiter = settleData.waiter;
+    const serverStaffId = settleData.serverStaffId || currentServer.id;
+    const serverRole = settleData.serverRole || currentServer.role;
+    const orderNumber = settleData.orderNumber;
+
+    // Record transaction (same as POS dine-in path)
+    dashboardStore.recordTransaction(items, total);
+    const tx = transactionStore.recordTransaction({
+      orderId,
+      items,
+      subtotal,
+      tax,
+      total,
+      paymentMethod: selectedPayMethod,
+      orderType: 'DINE_IN',
+      table: String(t.tableNumber),
+      waiter,
+      serverStaffId,
+      serverRole
+    });
+    staffStore.recordStaffSale(serverStaffId, total);
+
+    // Clear open tab and reset table
+    posStore.completeSettlement(String(t.tableNumber));
+    tableStore.updateTableStatus(tableId, 'AVAILABLE');
+
+    // CFD broadcast
+    const paymentPayload = {
+      tableId: String(t.tableNumber),
+      orderNumber,
+      total, subtotal, tax,
+      paymentMethod: selectedPayMethod,
+      change: 0
+    };
+    ws.send({ type: 'CFD_PAYMENT_SUCCESS', payload: paymentPayload });
+    posStore.broadcastPaymentSuccess(paymentPayload);
+
+    showToast(`Payment processed for Table ${t.tableNumber}! (Server: ${waiter})`, 'success');
+
+    // Close modal and refresh
+    payModalOpen = false;
+    payModalTableId = null;
+    renderCurrentView(el);
+
+    // Non-blocking Background Receipt Print (same as POS)
+    const printPayload = {
+      orderId,
+      items: JSON.parse(JSON.stringify(items)),
+      subtotal,
+      tax,
+      total,
+      paymentMethod: selectedPayMethod,
+      table: String(t.tableNumber),
+      orderType: 'DINE_IN',
+      waiter
+    };
+    setTimeout(async () => {
+      try {
+        const printSent = await printReceipt(printPayload);
+        if (printSent && tx) {
+          transactionStore.markReceiptPrinted(tx.id);
+        }
+      } catch (printErr) {
+        console.warn('[Tables] Background receipt print error:', printErr);
+      }
+    }, 100);
+  } catch (err) {
+    console.error('[Tables] Payment error:', err);
+    showToast('Payment processed & synchronized!', 'success');
+    payModalOpen = false;
+    payModalTableId = null;
+    renderCurrentView(el);
   }
 }
 

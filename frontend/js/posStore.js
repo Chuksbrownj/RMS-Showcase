@@ -492,6 +492,34 @@ class PosStore {
   }
 
   /**
+   * Get settlement data for an open tab (used by both POS and Tables payment flows).
+   * Returns null if no open tab exists for the table.
+   */
+  getSettleData(table) {
+    const tab = this.state.openTabs?.[table];
+    if (!tab) return null;
+    const items = Array.isArray(tab.cart) ? tab.cart : [];
+    return {
+      table: String(table),
+      orderId: tab.orderId || null,
+      orderNumber: tab.orderNumber || null,
+      items,
+      waiter: tab.waiter || 'Staff',
+      serverStaffId: tab.serverStaffId || null,
+      serverRole: tab.serverRole || null,
+      guests: tab.guests || 2,
+    };
+  }
+
+  /**
+   * Complete settlement: clear the open tab, reset cart status, and notify.
+   * Does NOT record transactions or print — callers handle those side effects.
+   */
+  completeSettlement(table) {
+    this.clearOpenTab(table);
+  }
+
+  /**
    * Full order reset — used by Clear and + New Order.
    * Increments order ID, resets to Walk-in, clears cart, table metadata, and session tags.
    */
