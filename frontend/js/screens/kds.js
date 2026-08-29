@@ -8,11 +8,106 @@ import { transactionStore }    from '../transactionStore.js';
 import { posStore }            from '../posStore.js';
 import { auditLogStore }       from '../utils/auditLogStore.js';
 import { showToast }           from '../main.js';
+import { resolveItemCategory } from '../utils/categoryHelper.js';
 
 let unsubscribe = null;
 let timerInterval = null;
+let soundEnabled = true;
+let prevPendingCount = 0;
+let selectedStation = 'ALL';
+
+const STATIONS = [
+  { id: 'ALL',     label: 'All',      icon: 'apps' },
+  { id: 'KITCHEN', label: 'Kitchen',  icon: 'soup_kitchen' },
+  { id: 'BAR',     label: 'Bar',      icon: 'local_bar' },
+  { id: 'GRILL',   label: 'Grill',    icon: 'outdoor_grill' },
+];
+
+/** Check if a ticket has any items matching the selected station */
+function ticketMatchesStation(ticket, station) {
+  if (station === 'ALL') return true;
+  return (ticket.items || []).some(i => resolveItemCategory(i) === station);
+}
+
+/** Get the primary station for a ticket (most items) */
+function getTicketStation(ticket) {
+  const counts = {};
+  (ticket.items || []).forEach(i => {
+    const cat = resolveItemCategory(i);
+    counts[cat] = (counts[cat] || 0) + (i.qty || 1);
+  });
+  let max = 0, primary = 'KITCHEN';
+  for (const [cat, count] of Object.entries(counts)) {
+    if (count > max) { max = count; primary = cat; }
+  }
+  return primary;
+}
+
+function ticketStationBadge(ticket) {
+  const station = getTicketStation(ticket);
+  const colors = {
+    BAR:     { bg: 'rgba(251,172,3,0.16)', color: '#FBAC03', border: 'rgba(251,172,3,0.35)' },
+    GRILL:   { bg: 'rgba(234,88,12,0.16)',  color: '#EA580C', border: 'rgba(234,88,12,0.35)' },
+    KITCHEN: { bg: 'rgba(74,207,142,0.16)', color: '#4ACF8E', border: 'rgba(74,207,142,0.35)' },
+  };
+  const c = colors[station] || colors.KITCHEN;
+  const icons = { BAR: 'local_bar', GRILL: 'outdoor_grill', KITCHEN: 'soup_kitchen' };
+  return `<span class="chip" style="background:${c.bg}; border:1px solid ${c.border}; color:${c.color}; font-size:9px; font-weight:900; padding:1px 6px; border-radius:4px; display:inline-flex; align-items:center; gap:3px; text-transform:uppercase;">
+    <span class="material-symbols-outlined" style="font-size:11px;">${icons[station]}</span>
+    ${station}
+  </span>`;
+}
 
 /* ── Helpers ─────────────────────────────────────────────────────────────── */
+
+function playNewTicketSound() {
+  if (!soundEnabled) return;
+  try {
+    const AudioCtxClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtxClass) return;
+    const ctx = new AudioCtxClass();
+
+    // Two-tone ascending chime (ding-dong)
+    const now = ctx.currentTime;
+
+    // Tone 1 — high ding
+    const osc1 = ctx.createOscillator();
+    const gain1 = ctx.createGain();
+    osc1.type = 'sine';
+    osc1.frequency.setValueAtTime(880, now);       // A5
+    gain1.gain.setValueAtTime(0.35, now);
+    gain1.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
+    osc1.connect(gain1).connect(ctx.destination);
+    osc1.start(now);
+    osc1.stop(now + 0.25);
+
+    // Tone 2 — higher dong (300ms later)
+    const osc2 = ctx.createOscillator();
+    const gain2 = ctx.createGain();
+    osc2.type = 'sine';
+    osc2.frequency.setValueAtTime(1174.66, now + 0.15); // D6
+    gain2.gain.setValueAtTime(0, now);
+    gain2.gain.setValueAtTime(0.35, now + 0.15);
+    gain2.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
+    osc2.connect(gain2).connect(ctx.destination);
+    osc2.start(now + 0.15);
+    osc2.stop(now + 0.45);
+
+    // Tone 3 — resolving E6 (450ms later)
+    const osc3 = ctx.createOscillator();
+    const gain3 = ctx.createGain();
+    osc3.type = 'sine';
+    osc3.frequency.setValueAtTime(1318.51, now + 0.3); // E6
+    gain3.gain.setValueAtTime(0, now);
+    gain3.gain.setValueAtTime(0.3, now + 0.3);
+    gain3.gain.exponentialRampToValueAtTime(0.001, now + 0.65);
+    osc3.connect(gain3).connect(ctx.destination);
+    osc3.start(now + 0.3);
+    osc3.stop(now + 0.65);
+  } catch (err) {
+    console.warn('[KDS] Audio alert failed:', err);
+  }
+}
 
 function elapsedLabel(ms) {
   const totalSec = Math.floor(ms / 1000);
@@ -42,6 +137,9 @@ export function mountKds(el) {
     bindEvents(el);
   });
 
+  // Initialize prev count from current state
+  prevPendingCount = kdsStore.getState().pending.length;
+
   renderKanban(el);
   bindEvents(el);
 
@@ -53,6 +151,13 @@ export function mountKds(el) {
 
 function renderKanban(el) {
   const { pending, preparing, ready } = kdsStore.getState();
+  const fulfilledToday = kdsStore.getFulfilledToday();
+
+  // Detect new tickets and play sound
+  if (pending.length > prevPendingCount) {
+    playNewTicketSound();
+  }
+  prevPendingCount = pending.length;
 
   el.innerHTML = `
   <div class="kds-root" style="display:flex; flex-direction:column; height:100%; padding-top:0;">
@@ -67,33 +172,82 @@ function renderKanban(el) {
         </div>
       </div>
       <div style="display:flex; gap:16px; align-items:center;">
+        <!-- Sound Toggle -->
+        <button id="kds-sound-toggle" class="btn btn-secondary btn-sm" style="border-radius:99px; height:32px; padding:0 12px; font-size:11px; font-weight:700; display:flex; align-items:center; gap:5px; cursor:pointer; background:${soundEnabled ? 'rgba(74,207,142,0.15)' : 'var(--color-surface-container)'}; color:${soundEnabled ? '#4ACF8E' : 'var(--color-on-surface-variant)'}; border:1px solid ${soundEnabled ? 'rgba(74,207,142,0.35)' : 'var(--color-surface-container-high)'};">
+          <span class="material-symbols-outlined" style="font-size:16px;">${soundEnabled ? 'notifications_active' : 'notifications_off'}</span>
+          ${soundEnabled ? 'Sound On' : 'Muted'}
+        </button>
+
+        <!-- History Toggle -->
+        <button id="kds-history-toggle" class="btn btn-secondary btn-sm" style="border-radius:99px; height:32px; padding:0 12px; font-size:11px; font-weight:700; display:flex; align-items:center; gap:5px; cursor:pointer; background:var(--color-surface-container); color:var(--color-on-surface-variant); border:1px solid var(--color-surface-container-high); position:relative;">
+          <span class="material-symbols-outlined" style="font-size:16px;">history</span>
+          History
+          ${fulfilledToday.length > 0 ? `<span style="position:absolute; top:-4px; right:-4px; width:18px; height:18px; border-radius:50%; background:#4ACF8E; color:#043A2B; font-size:10px; font-weight:900; display:flex; align-items:center; justify-content:center;">${fulfilledToday.length}</span>` : ''}
+        </button>
+
+        <div style="width:1px; height:24px; background:var(--color-surface-container-high);"></div>
+
+        ${(() => {
+          const fP = pending.filter(t => ticketMatchesStation(t, selectedStation));
+          const fPr = preparing.filter(t => ticketMatchesStation(t, selectedStation));
+          const fR = ready.filter(t => ticketMatchesStation(t, selectedStation));
+          return `
         <div style="text-align:center;">
-          <div style="font-size:22px; font-weight:900; color:#DC2626;">${pending.length}</div>
+          <div style="font-size:22px; font-weight:900; color:#DC2626;">${fP.length}</div>
           <div class="text-label-md" style="color:var(--color-on-surface-variant); font-weight:700; text-transform:uppercase; font-size:10px;">Pending</div>
         </div>
         <div style="text-align:center;">
-          <div style="font-size:22px; font-weight:900; color:#B45309;">${preparing.length}</div>
+          <div style="font-size:22px; font-weight:900; color:#B45309;">${fPr.length}</div>
           <div class="text-label-md" style="color:var(--color-on-surface-variant); font-weight:700; text-transform:uppercase; font-size:10px;">Preparing</div>
         </div>
         <div style="text-align:center;">
-          <div style="font-size:22px; font-weight:900; color:#047857;">${ready.length}</div>
+          <div style="font-size:22px; font-weight:900; color:#047857;">${fR.length}</div>
           <div class="text-label-md" style="color:var(--color-on-surface-variant); font-weight:700; text-transform:uppercase; font-size:10px;">Ready</div>
         </div>
+        `; })()}
+      </div>
+    </div>
+
+    <!-- Station Filter Bar -->
+    <div style="display:flex; align-items:center; gap:10px; padding:10px 20px; border-bottom:1px solid var(--color-surface-container-high); background:var(--color-surface); flex-shrink:0;">
+      <span class="material-symbols-outlined" style="font-size:16px; color:var(--color-on-surface-variant);">filter_list</span>
+      <div style="display:flex; gap:6px;">
+        ${STATIONS.map(s => {
+          const isActive = selectedStation === s.id;
+          const bg = isActive ? 'rgba(255,184,0,0.15)' : 'transparent';
+          const color = isActive ? '#FFB703' : 'var(--color-on-surface-variant)';
+          const border = isActive ? '1px solid rgba(255,184,0,0.4)' : '1px solid transparent';
+          const count = s.id === 'ALL'
+            ? (pending.length + preparing.length + ready.length)
+            : [...pending, ...preparing, ...ready].filter(t => ticketMatchesStation(t, s.id)).length;
+          return `<button class="kds-station-filter" data-station="${s.id}"
+            style="display:inline-flex; align-items:center; gap:5px; padding:5px 12px; border-radius:99px; font-size:11px; font-weight:${isActive ? '800' : '600'}; background:${bg}; color:${color}; border:${border}; cursor:pointer; transition:all 0.15s;">
+            <span class="material-symbols-outlined" style="font-size:14px;">${s.icon}</span>
+            ${s.label}
+            <span style="background:${isActive ? 'rgba(255,184,0,0.25)' : 'var(--color-surface-container-high)'}; padding:1px 6px; border-radius:99px; font-size:10px; font-weight:800; font-family:var(--font-mono);">${count}</span>
+          </button>`;
+        }).join('')}
       </div>
     </div>
 
     <!-- Kanban Columns -->
+    ${(() => {
+      const fPending   = pending.filter(t => ticketMatchesStation(t, selectedStation));
+      const fPreparing = preparing.filter(t => ticketMatchesStation(t, selectedStation));
+      const fReady     = ready.filter(t => ticketMatchesStation(t, selectedStation));
+      const noResults  = selectedStation !== 'ALL' && fPending.length === 0 && fPreparing.length === 0 && fReady.length === 0;
+      return `
     <div class="kanban" style="flex:1; overflow:hidden;">
       <!-- Pending -->
       <div class="kanban__col">
         <div class="kanban__col-header" style="border-top:3px solid #DC2626;">
           <h3 class="kanban__col-title" style="color:var(--color-on-surface); font-weight:800;">🕐 Pending</h3>
-          <span class="kanban__count kanban__count--pending">${pending.length}</span>
+          <span class="kanban__count kanban__count--pending">${fPending.length}</span>
         </div>
         <div class="kanban__col-body" style="overflow-y:auto; flex:1; min-height:0; display:flex; flex-direction:column; gap:12px; padding:12px;">
-          ${pending.length === 0 
-            ? `<div class="empty-state" style="padding:24px 0;"><span class="material-symbols-outlined" style="font-size:36px; opacity:0.3;">check_circle</span><p style="font-size:13px; font-weight:600;">Queue is clear</p></div>`
-            : pending.map(t => renderTicketCard(t)).join('')
+          ${fPending.length === 0 
+            ? `<div class="empty-state" style="padding:24px 0;"><span class="material-symbols-outlined" style="font-size:36px; opacity:0.3;">check_circle</span><p style="font-size:13px; font-weight:600;">${selectedStation !== 'ALL' ? 'No pending ' + selectedStation.toLowerCase() + ' tickets' : 'Queue is clear'}</p></div>`
+            : fPending.map(t => renderTicketCard(t)).join('')
           }
         </div>
       </div>
@@ -102,12 +256,12 @@ function renderKanban(el) {
       <div class="kanban__col">
         <div class="kanban__col-header" style="border-top:3px solid #FBAC03;">
           <h3 class="kanban__col-title" style="color:var(--color-on-surface); font-weight:800;">🔥 Preparing</h3>
-          <span class="kanban__count kanban__count--preparing">${preparing.length}</span>
+          <span class="kanban__count kanban__count--preparing">${fPreparing.length}</span>
         </div>
         <div class="kanban__col-body" style="overflow-y:auto; flex:1; min-height:0; display:flex; flex-direction:column; gap:12px; padding:12px;">
-          ${preparing.length === 0
-            ? `<div class="empty-state" style="padding:24px 0;"><span class="material-symbols-outlined" style="font-size:36px; opacity:0.3;">soup_kitchen</span><p style="font-size:13px; font-weight:600;">Nothing cooking</p></div>`
-            : preparing.map(t => renderTicketCard(t)).join('')
+          ${fPreparing.length === 0
+            ? `<div class="empty-state" style="padding:24px 0;"><span class="material-symbols-outlined" style="font-size:36px; opacity:0.3;">soup_kitchen</span><p style="font-size:13px; font-weight:600;">${selectedStation !== 'ALL' ? 'No ' + selectedStation.toLowerCase() + ' orders cooking' : 'Nothing cooking'}</p></div>`
+            : fPreparing.map(t => renderTicketCard(t)).join('')
           }
         </div>
       </div>
@@ -116,16 +270,17 @@ function renderKanban(el) {
       <div class="kanban__col">
         <div class="kanban__col-header" style="border-top:3px solid #4ACF8E;">
           <h3 class="kanban__col-title" style="color:var(--color-on-surface); font-weight:800;">✅ Ready</h3>
-          <span class="kanban__count kanban__count--ready">${ready.length}</span>
+          <span class="kanban__count kanban__count--ready">${fReady.length}</span>
         </div>
         <div class="kanban__col-body" style="overflow-y:auto; flex:1; min-height:0; display:flex; flex-direction:column; gap:12px; padding:12px;">
-          ${ready.length === 0
-            ? `<div class="empty-state" style="padding:24px 0;"><span class="material-symbols-outlined" style="font-size:36px; opacity:0.3;">emoji_food_beverage</span><p style="font-size:13px; font-weight:600;">Nothing ready yet</p></div>`
-            : ready.map(t => renderTicketCard(t)).join('')
+          ${fReady.length === 0
+            ? `<div class="empty-state" style="padding:24px 0;"><span class="material-symbols-outlined" style="font-size:36px; opacity:0.3;">emoji_food_beverage</span><p style="font-size:13px; font-weight:600;">${selectedStation !== 'ALL' ? 'No ' + selectedStation.toLowerCase() + ' orders ready' : 'Nothing ready yet'}</p></div>`
+            : fReady.map(t => renderTicketCard(t)).join('')
           }
         </div>
       </div>
     </div>
+    `; })()}
   </div>
 
   <!-- Ticket Detail Modal -->
@@ -134,6 +289,81 @@ function renderKanban(el) {
       <div id="kds-ticket-modal-content"></div>
     </div>
   </div>
+
+  <!-- History Drawer (slide-in from right) -->
+  <div id="kds-history-drawer" style="display:none; position:fixed; top:0; right:0; bottom:0; width:420px; max-width:95vw; background:var(--color-surface); border-left:1px solid var(--color-surface-container-high); box-shadow:-8px 0 32px rgba(0,0,0,0.4); z-index:200; display:none; flex-direction:column; overflow:hidden;">
+    <!-- Drawer Header -->
+    <div style="display:flex; align-items:center; justify-content:space-between; padding:16px 20px; border-bottom:1px solid var(--color-surface-container-high); flex-shrink:0;">
+      <div style="display:flex; align-items:center; gap:10px;">
+        <span class="material-symbols-outlined" style="font-size:22px; color:#4ACF8E;">history</span>
+        <div>
+          <h3 class="text-headline-sm" style="font-size:16px;">Fulfilled Today</h3>
+          <p class="text-label-md" style="color:var(--color-on-surface-variant); font-size:11px;">${fulfilledToday.length} order${fulfilledToday.length !== 1 ? 's' : ''} completed</p>
+        </div>
+      </div>
+      <div style="display:flex; gap:8px; align-items:center;">
+        ${fulfilledToday.length > 0 ? `<button id="kds-clear-history" class="btn btn-ghost btn-sm" style="font-size:11px; color:var(--color-error); gap:4px;">
+          <span class="material-symbols-outlined" style="font-size:15px;">delete_sweep</span> Clear
+        </button>` : ''}
+        <button id="kds-close-history" class="btn-icon" style="width:32px; height:32px;">
+          <span class="material-symbols-outlined" style="font-size:20px;">close</span>
+        </button>
+      </div>
+    </div>
+    <!-- Drawer Body -->
+    <div id="kds-history-list" style="flex:1; overflow-y:auto; padding:12px 16px; display:flex; flex-direction:column; gap:10px;">
+      ${fulfilledToday.length === 0
+        ? `<div class="empty-state" style="padding:48px 0;"><span class="material-symbols-outlined" style="font-size:48px; opacity:0.25;">check_circle</span><p style="font-size:13px; font-weight:600; color:var(--color-on-surface-variant);">No orders fulfilled yet today.</p></div>`
+        : fulfilledToday.map(t => {
+            const total = ticketTotal(t);
+            const prepTime = t.totalPrepMs ? elapsedLabel(t.totalPrepMs) : '—';
+            const totalTime = t.totalWaitMs ? elapsedLabel(t.totalWaitMs) : '—';
+            const fulfilledTime = new Date(t.fulfilledAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+            const orderTypeLabel = t.orderType === 'WALK_IN' ? 'Walk-in' : `Table ${t.table}`;
+            return `
+            <div style="padding:14px; background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px; border-left:3px solid #4ACF8E;">
+              <!-- Header -->
+              <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:8px;">
+                <div style="display:flex; align-items:center; gap:8px;">
+                  <span style="font-size:15px; font-weight:900; color:var(--color-on-surface);">#${t.orderId.split('_').pop()}</span>
+                  <span class="chip" style="background:rgba(74,207,142,0.16); color:#4ACF8E; font-size:9px; font-weight:900; padding:1px 6px; border-radius:4px; text-transform:uppercase;">FULFILLED</span>
+                </div>
+                <span style="font-size:11px; color:var(--color-on-surface-variant); font-weight:600;">${fulfilledTime}</span>
+              </div>
+              <!-- Order Type -->
+              <div style="font-size:12px; color:var(--color-on-surface-variant); font-weight:600; margin-bottom:6px;">
+                <span class="material-symbols-outlined" style="font-size:13px; vertical-align:middle;">${t.orderType === 'WALK_IN' ? 'directions_walk' : 'table_bar'}</span>
+                ${orderTypeLabel}
+              </div>
+              <!-- Items -->
+              <div style="display:flex; flex-direction:column; gap:3px; margin-bottom:8px;">
+                ${t.items.map(i => `<div style="font-size:12px; color:var(--color-on-surface); font-weight:600;"><span style="color:var(--color-on-surface-variant); font-weight:800;">${i.qty}×</span> ${i.name}</div>`).join('')}
+              </div>
+              <!-- Timers -->
+              <div style="display:flex; gap:12px; padding-top:8px; border-top:1px dashed var(--color-surface-container-high); font-size:11px;">
+                <div style="display:flex; align-items:center; gap:4px;">
+                  <span class="material-symbols-outlined" style="font-size:13px; color:#B45309;">timer</span>
+                  <span style="color:var(--color-on-surface-variant);">Prep:</span>
+                  <span style="font-weight:800; color:var(--color-on-surface); font-family:var(--font-mono);">${prepTime}</span>
+                </div>
+                <div style="display:flex; align-items:center; gap:4px;">
+                  <span class="material-symbols-outlined" style="font-size:13px; color:var(--color-on-surface-variant);">schedule</span>
+                  <span style="color:var(--color-on-surface-variant);">Total:</span>
+                  <span style="font-weight:800; color:var(--color-on-surface); font-family:var(--font-mono);">${totalTime}</span>
+                </div>
+                <div style="margin-left:auto; font-weight:900; color:var(--color-on-surface); font-family:var(--font-mono);">
+                  ${formatCurrency(total)}
+                </div>
+              </div>
+            </div>
+          `;
+          }).join('')
+      }
+    </div>
+  </div>
+
+  <!-- History Drawer Backdrop -->
+  <div id="kds-history-backdrop" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.5); z-index:199;"></div>
   `;
 }
 
@@ -222,6 +452,7 @@ function renderTicketCard(ticket) {
             <div style="display:flex; align-items:center; gap:8px; margin-bottom:4px; flex-wrap:wrap;">
               <span class="text-headline-sm" style="color:var(--color-on-surface); font-weight:900; font-size:18px;">#${ticket.orderId.split('_').pop()}</span>
               ${statusBadge}
+              ${ticketStationBadge(ticket)}
               ${urgent ? `<span class="chip" style="background:rgba(239,68,68,0.2); color:#DC2626; font-size:10px; font-weight:900; animation: pulse-text 1s infinite; padding:2px 6px; border-radius:4px;">⚠ URGENT</span>` : ''}
             </div>
             <div style="display:flex; align-items:center; gap:5px; color:var(--color-on-surface-variant); font-size:12px; font-weight:600;">
@@ -438,6 +669,53 @@ function handleCancelOrder(ticketId, orderId, isPaid) {
 /* ── Event Bindings ──────────────────────────────────────────────────────── */
 
 function bindEvents(el) {
+  // Sound toggle button
+  el.querySelector('#kds-sound-toggle')?.addEventListener('click', () => {
+    soundEnabled = !soundEnabled;
+    renderKanban(el);
+    bindEvents(el);
+    showToast(soundEnabled ? 'KDS alerts enabled' : 'KDS alerts muted', 'info');
+  });
+
+  // History toggle — open drawer
+  el.querySelector('#kds-history-toggle')?.addEventListener('click', () => {
+    const drawer = document.getElementById('kds-history-drawer');
+    const backdrop = document.getElementById('kds-history-backdrop');
+    if (drawer) { drawer.style.display = 'flex'; }
+    if (backdrop) { backdrop.style.display = 'block'; }
+    // Re-render history content
+    renderHistoryList(el);
+  });
+
+  // History close button
+  el.querySelector('#kds-close-history')?.addEventListener('click', () => {
+    closeHistoryDrawer();
+  });
+
+  // History backdrop click to close
+  document.getElementById('kds-history-backdrop')?.addEventListener('click', () => {
+    closeHistoryDrawer();
+  });
+
+  // Clear history button
+  el.querySelector('#kds-clear-history')?.addEventListener('click', () => {
+    if (!window.confirm('Clear all fulfilled tickets from today?')) return;
+    kdsStore.clearFulfilled();
+    closeHistoryDrawer();
+    renderKanban(el);
+    bindEvents(el);
+    showToast('History cleared', 'info');
+  });
+
+  // Station filter pills
+  el.querySelectorAll('.kds-station-filter').forEach(btn => {
+    btn.addEventListener('click', () => {
+      selectedStation = btn.dataset.station;
+      renderKanban(el);
+      bindEvents(el);
+    });
+  });
+
   // Kanban action buttons (Start / Mark Ready / Clear)
   el.querySelectorAll('.kds-action-btn').forEach(btn => {
     btn.addEventListener('click', (e) => {
@@ -511,4 +789,68 @@ function bindEvents(el) {
       if (e.target === modal) modal.style.display = 'none';
     });
   }
+}
+
+/* ── History Drawer Helpers ──────────────────────────────────────────────── */
+
+function closeHistoryDrawer() {
+  const drawer = document.getElementById('kds-history-drawer');
+  const backdrop = document.getElementById('kds-history-backdrop');
+  if (drawer) drawer.style.display = 'none';
+  if (backdrop) backdrop.style.display = 'none';
+}
+
+function renderHistoryList(el) {
+  const listEl = document.getElementById('kds-history-list');
+  if (!listEl) return;
+
+  const fulfilledToday = kdsStore.getFulfilledToday();
+  const clearBtn = el.querySelector('#kds-clear-history');
+  if (clearBtn) clearBtn.style.display = fulfilledToday.length > 0 ? 'inline-flex' : 'none';
+
+  if (fulfilledToday.length === 0) {
+    listEl.innerHTML = `<div class="empty-state" style="padding:48px 0;"><span class="material-symbols-outlined" style="font-size:48px; opacity:0.25;">check_circle</span><p style="font-size:13px; font-weight:600; color:var(--color-on-surface-variant);">No orders fulfilled yet today.</p></div>`;
+    return;
+  }
+
+  listEl.innerHTML = fulfilledToday.map(t => {
+    const total = ticketTotal(t);
+    const prepTime = t.totalPrepMs ? elapsedLabel(t.totalPrepMs) : '—';
+    const totalTime = t.totalWaitMs ? elapsedLabel(t.totalWaitMs) : '—';
+    const fulfilledTime = new Date(t.fulfilledAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const orderTypeLabel = t.orderType === 'WALK_IN' ? 'Walk-in' : `Table ${t.table}`;
+    return `
+    <div style="padding:14px; background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px; border-left:3px solid #4ACF8E;">
+      <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:8px;">
+        <div style="display:flex; align-items:center; gap:8px;">
+          <span style="font-size:15px; font-weight:900; color:var(--color-on-surface);">#${t.orderId.split('_').pop()}</span>
+          <span class="chip" style="background:rgba(74,207,142,0.16); color:#4ACF8E; font-size:9px; font-weight:900; padding:1px 6px; border-radius:4px; text-transform:uppercase;">FULFILLED</span>
+        </div>
+        <span style="font-size:11px; color:var(--color-on-surface-variant); font-weight:600;">${fulfilledTime}</span>
+      </div>
+      <div style="font-size:12px; color:var(--color-on-surface-variant); font-weight:600; margin-bottom:6px;">
+        <span class="material-symbols-outlined" style="font-size:13px; vertical-align:middle;">${t.orderType === 'WALK_IN' ? 'directions_walk' : 'table_bar'}</span>
+        ${orderTypeLabel}
+      </div>
+      <div style="display:flex; flex-direction:column; gap:3px; margin-bottom:8px;">
+        ${t.items.map(i => `<div style="font-size:12px; color:var(--color-on-surface); font-weight:600;"><span style="color:var(--color-on-surface-variant); font-weight:800;">${i.qty}×</span> ${i.name}</div>`).join('')}
+      </div>
+      <div style="display:flex; gap:12px; padding-top:8px; border-top:1px dashed var(--color-surface-container-high); font-size:11px;">
+        <div style="display:flex; align-items:center; gap:4px;">
+          <span class="material-symbols-outlined" style="font-size:13px; color:#B45309;">timer</span>
+          <span style="color:var(--color-on-surface-variant);">Prep:</span>
+          <span style="font-weight:800; color:var(--color-on-surface); font-family:var(--font-mono);">${prepTime}</span>
+        </div>
+        <div style="display:flex; align-items:center; gap:4px;">
+          <span class="material-symbols-outlined" style="font-size:13px; color:var(--color-on-surface-variant);">schedule</span>
+          <span style="color:var(--color-on-surface-variant);">Total:</span>
+          <span style="font-weight:800; color:var(--color-on-surface); font-family:var(--font-mono);">${totalTime}</span>
+        </div>
+        <div style="margin-left:auto; font-weight:900; color:var(--color-on-surface); font-family:var(--font-mono);">
+          ${formatCurrency(total)}
+        </div>
+      </div>
+    </div>
+  `;
+  }).join('');
 }

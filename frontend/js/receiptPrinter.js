@@ -68,8 +68,13 @@ export async function printReceipt(orderData) {
 
     // Header
     lines.push(doubleDivider);
-    if (header) lines.push(centerText(header));
-    lines.push(centerText(businessName));
+    if (header) {
+      // Header message already contains business name (e.g. "*** Midnight Service ***")
+      lines.push(centerText(header));
+    } else {
+      // No custom header — show business name as the primary header
+      lines.push(centerText(businessName));
+    }
     if (general.phone) lines.push(centerText(general.phone));
     if (general.email) lines.push(centerText(general.email));
     lines.push(doubleDivider);
@@ -84,7 +89,7 @@ export async function printReceipt(orderData) {
     lines.push(divider);
 
     // Items
-    lines.push('ITEM                        QTY   AMT');
+    lines.push('ITEM                     QTY    AMT');
     lines.push(divider);
     const items = Array.isArray(orderData.items) ? orderData.items : [];
     for (const c of items) {
@@ -94,8 +99,11 @@ export async function printReceipt(orderData) {
         : (c.price || 0);
       const qty = c.qty || 1;
       const lineTotal = price * qty;
-      const nameCol = name.length > 22 ? name.slice(0, 21) + '…' : name.padEnd(22);
-      lines.push(`${nameCol}  ${String(qty).padStart(3)}  ${fmt(lineTotal).padStart(7)}`);
+      // Truncate long names to 21 chars, pad short names to 21 chars
+      const nameCol = name.length > 21 ? name.slice(0, 20) + '\u2026' : name.padEnd(21);
+      const qtyCol = String(qty).padStart(4);
+      const amtCol = fmt(lineTotal).padStart(8);
+      lines.push(`${nameCol}   ${qtyCol}  ${amtCol}`);
       if (c.notes) {
         lines.push(`  Note: ${c.notes}`);
       }
@@ -103,10 +111,10 @@ export async function printReceipt(orderData) {
     lines.push(divider);
 
     // Totals
-    lines.push(`Subtotal${''.padStart(20)}${fmt(orderData.subtotal || 0).padStart(7)}`);
-    lines.push(`VAT (${taxRate}%)${''.padStart(17)}${fmt(orderData.tax || 0).padStart(7)}`);
+    lines.push(`Subtotal${''.padStart(19)}${fmt(orderData.subtotal || 0).padStart(8)}`);
+    lines.push(`VAT (${taxRate}%)${''.padStart(16)}${fmt(orderData.tax || 0).padStart(8)}`);
     lines.push(doubleDivider);
-    lines.push(`TOTAL${''.padStart(22)}${fmt(orderData.total || 0).padStart(7)}`);
+    lines.push(`TOTAL${''.padStart(21)}${fmt(orderData.total || 0).padStart(8)}`);
     lines.push(doubleDivider);
 
     // Payment
@@ -264,7 +272,7 @@ export async function printZReport(zReport) {
   lines.push(doubleDivider);
   lines.push(centerText(businessName));
   if (general.phone) lines.push(centerText(general.phone));
-  lines.push(centerText('*** END-OF-DAY Z-REPORT ***'));
+  lines.push(centerText('END-OF-DAY Z-REPORT'));
   lines.push(doubleDivider);
 
   lines.push(`Report #:   Z-${String(zReport.reportNumber || '001').padStart(3, '0')}`);
@@ -363,7 +371,7 @@ export async function printXReport(xReport) {
   lines.push(doubleDivider);
   lines.push(centerText(businessName));
   if (general.phone) lines.push(centerText(general.phone));
-  lines.push(centerText('*** MID-SHIFT X-REPORT ***'));
+  lines.push(centerText('MID-SHIFT X-REPORT'));
   lines.push(centerText('(NON-RESET AUDIT READ)'));
   lines.push(doubleDivider);
 

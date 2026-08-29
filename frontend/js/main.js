@@ -15,6 +15,7 @@ import { staffStore }          from './staffStore.js';
 import { formatCurrency }     from './formatCurrency.js';
 import { setupGlobalErrorBoundary } from './errorBoundary.js';
 import { initTheme, toggleTheme, getTheme } from './themeStore.js';
+import { settingsStore } from './settingsStore.js';
 
 // Screens
 import { mountLogin }     from './screens/login.js';
@@ -68,7 +69,72 @@ document.addEventListener('DOMContentLoaded', () => {
   staffStore.subscribe(() => {
     if (isAuthenticated()) updateSidebarPermissions();
   });
-});
+
+  // 6. Subscribe to settingsStore for live brand UI updates
+  settingsStore.subscribe(() => {
+    updateBrandUI();
+  });
+  // Initial brand render
+  updateBrandUI();
+});/* ── Brand UI (Dynamic Store Name & Logo — Header Only) ──────────────────── */
+
+function updateBrandUI() {
+  const general = settingsStore.getGeneral();
+  const name = (general.businessName || '').trim();
+  const logo = (general.businessLogo || '').trim();
+  const hasLogo = logo !== '';
+  const hasName = name !== '';
+
+  // ── Top Header Brand ──
+  const headerLogo = document.getElementById('header-brand-logo');
+  const headerLogoImg = document.getElementById('header-brand-logo-img');
+  const headerName = document.getElementById('header-brand-name');
+
+  if (headerLogo && headerLogoImg && headerName) {
+    // Conditional Logo: hide container entirely when no logo URL provided
+    if (hasLogo) {
+      headerLogo.style.display = '';
+      headerLogoImg.src = logo;
+      headerLogoImg.alt = name || 'Business Logo';
+    } else {
+      headerLogo.style.display = 'none';
+    }
+    // Conditional Name: hide text label entirely when no name provided
+    if (hasName) {
+      headerName.textContent = name;
+      headerName.style.display = '';
+    } else {
+      headerName.style.display = 'none';
+    }
+  }
+
+  // ── Sidebar Footer Brand Badge ──
+  const badge = document.getElementById('sidebar-brand-badge');
+  const badgeImg = document.getElementById('sidebar-brand-badge-img');
+  const badgeName = document.getElementById('sidebar-brand-badge-name');
+
+  if (badge && badgeImg && badgeName) {
+    if (hasLogo) {
+      badgeImg.src = logo;
+      badgeImg.alt = name || '';
+      badgeImg.style.display = '';
+    } else {
+      badgeImg.style.display = 'none';
+    }
+    if (hasName) {
+      badgeName.textContent = name;
+      badgeName.style.display = '';
+      badge.style.display = '';
+    } else if (hasLogo) {
+      // Logo only, no name — still show badge with just the image
+      badgeName.style.display = 'none';
+      badge.style.display = '';
+    } else {
+      // Neither logo nor name — hide the entire badge
+      badge.style.display = 'none';
+    }
+  }
+}
 
 /* ── Global UI State ────────────────────────────────────────────────────── */
 
@@ -291,10 +357,12 @@ function updateGlobalUI() {
     appContainer.classList.add('canvas-with-sidebar');
   }
 
-  // Update Header User Info
+  // Update Header User Info with time-based greeting
   const user = getCurrentUser();
   if (user) {
-    document.getElementById('header-user-name').textContent = user.name || user.sub || 'Staff';
+    const userName = user.name || user.sub || 'Staff';
+    const greeting = getGreeting();
+    document.getElementById('header-user-name').textContent = `${greeting}, ${userName}`;
     const roleLabel = (user.role || '').replace(/_/g, ' ');
     document.getElementById('header-user-role').textContent = roleLabel;
   }
@@ -315,6 +383,13 @@ function updateClock() {
     const d = new Date();
     el.textContent = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   }
+}
+
+function getGreeting() {
+  const hour = new Date().getHours();
+  if (hour < 12) return 'Good morning';
+  if (hour < 17) return 'Good afternoon';
+  return 'Good evening';
 }
 
 /* ── Realtime ───────────────────────────────────────────────────────────── */

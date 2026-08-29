@@ -41,7 +41,8 @@ const DEFAULT_TICKETS = {
       ],
       time: '18m total', status: 'READY', prepStartTime: null, arrivedAt: Date.now() - 1080000
     }
-  ]
+  ],
+  fulfilled: []
 };
 
 class KdsStore {
@@ -59,6 +60,10 @@ class KdsStore {
       if (data) {
         const parsed = JSON.parse(data);
         if (parsed && Array.isArray(parsed.pending) && Array.isArray(parsed.preparing) && Array.isArray(parsed.ready)) {
+          // Migrate: add fulfilled array if missing (existing localStorage)
+          if (!Array.isArray(parsed.fulfilled)) {
+            parsed.fulfilled = [];
+          }
           return parsed;
         }
       }
@@ -173,6 +178,16 @@ class KdsStore {
     if (!target) return;
 
     if (newStatus === 'FULFILLED') {
+      // Move to fulfilled history with metadata
+      target.status = 'FULFILLED';
+      target.fulfilledAt = Date.now();
+      target.totalPrepMs = target.prepStartTime ? (Date.now() - target.prepStartTime) : null;
+      target.totalWaitMs = target.arrivedAt ? (Date.now() - target.arrivedAt) : null;
+      this.state.fulfilled.unshift(target);
+      // Cap history at 50 entries
+      if (this.state.fulfilled.length > 50) {
+        this.state.fulfilled = this.state.fulfilled.slice(0, 50);
+      }
       this._notify();
       return;
     }
@@ -188,6 +203,25 @@ class KdsStore {
       this.state.pending.unshift(target);
     }
 
+    this._notify();
+  }
+
+  /**
+   * Get fulfilled tickets from today only.
+   * @returns {Array}
+   */
+  getFulfilledToday() {
+    const todayStart = new Date();
+    todayStart.setHours(0, 0, 0, 0);
+    const ts = todayStart.getTime();
+    return (this.state.fulfilled || []).filter(t => (t.fulfilledAt || 0) >= ts);
+  }
+
+  /**
+   * Clear all fulfilled history.
+   */
+  clearFulfilled() {
+    this.state.fulfilled = [];
     this._notify();
   }
 

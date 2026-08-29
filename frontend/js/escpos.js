@@ -250,8 +250,11 @@ class ESCPOSClient {
         // Header
         await this._write(CMD.ALIGN_CENTER);
         await this._write(CMD.DOUBLE_BOTH);
-        if (header) await this.writeText(header);
-        await this.writeText(businessName);
+        if (header) {
+          await this.writeText(header);
+        } else {
+          await this.writeText(businessName);
+        }
         await this._write(CMD.NORMAL);
         if (general.phone) await this.writeText(general.phone);
         if (general.email) await this.writeText(general.email);
@@ -279,8 +282,10 @@ class ESCPOSClient {
             : (c.price || 0);
           const qty = c.qty || 1;
           const lineTotal = price * qty;
-          const nameCol = name.length > 22 ? name.slice(0, 21) + '…' : name.padEnd(22);
-          await this.writeText(`${nameCol}  ${String(qty).padStart(3)}  ${fmt(lineTotal).padStart(7)}`);
+          const nameCol = name.length > 21 ? name.slice(0, 20) + '…' : name.padEnd(21);
+          const qtyCol = String(qty).padStart(4);
+          const amtCol = fmt(lineTotal).padStart(8);
+          await this.writeText(`${nameCol}   ${qtyCol}  ${amtCol}`);
           if (c.notes) {
             await this.writeText(`  Note: ${c.notes}`);
           }
@@ -288,11 +293,11 @@ class ESCPOSClient {
         await this.writeText(divider);
 
         // Totals
-        await this.writeText(`Subtotal${''.padStart(20)}${fmt(orderData.subtotal).padStart(7)}`);
-        await this.writeText(`Tax (${taxRate}%)${''.padStart(17)}${fmt(orderData.tax).padStart(7)}`);
+        await this.writeText(`Subtotal${''.padStart(19)}${fmt(orderData.subtotal).padStart(8)}`);
+        await this.writeText(`VAT (${taxRate}%)${''.padStart(16)}${fmt(orderData.tax).padStart(8)}`);
         await this.writeText(doubleDivider);
         await this._write(CMD.DOUBLE_HEIGHT);
-        await this.writeText(`TOTAL${''.padStart(22)}${fmt(orderData.total).padStart(7)}`);
+        await this.writeText(`TOTAL${''.padStart(21)}${fmt(orderData.total).padStart(8)}`);
         await this._write(CMD.NORMAL);
         await this.writeText(doubleDivider);
 

@@ -258,6 +258,10 @@ function renderCfd() {
   };
   const welcomeMsg = settingsStore.getCFDWelcomeMessage();
   const businessName = settingsStore.getBusinessName();
+  const general = settingsStore.getGeneral();
+  const businessLogo = (general.businessLogo || '').trim();
+  const cfdConfig = settingsStore.getCFD();
+  const showLogo = cfdConfig.showBusinessLogo !== false && businessLogo !== '';
 
   return `
   <div class="cfd-layout" style="height:100vh;margin-top:-64px;padding-top:64px;gap:0;">
@@ -274,9 +278,15 @@ function renderCfd() {
       
       <div style="position:relative;z-index:1;max-width:540px;margin-bottom:32px;">
         <div style="display:flex;align-items:center;gap:10px;margin-bottom:12px;">
+          ${showLogo ? `
+          <div style="width:36px;height:36px;border-radius:10px;overflow:hidden;flex-shrink:0;border:1px solid rgba(255,183,3,0.4);backdrop-filter:blur(6px);">
+            <img src="${escapeHtml(businessLogo)}" alt="${escapeHtml(businessName)}" style="width:100%;height:100%;object-fit:cover;">
+          </div>
+          ` : `
           <div style="width:36px;height:36px;border-radius:10px;background:rgba(255,183,3,0.2);display:flex;align-items:center;justify-content:center;border:1px solid rgba(255,183,3,0.4);backdrop-filter:blur(6px);">
             <span class="material-symbols-outlined text-primary" style="font-size:22px;">restaurant</span>
           </div>
+          `}
           <span class="text-label-md text-primary" style="letter-spacing:0.12em;text-transform:uppercase;font-weight:700;text-shadow:0 1px 4px rgba(0,0,0,0.8);">${businessName}</span>
         </div>
         <h2 id="cfd-hero-title" class="text-headline-xl text-primary mb-3" style="font-size:40px;line-height:1.15;letter-spacing:-0.02em;text-shadow:0 2px 8px rgba(0,0,0,0.85);">${currentImg.alt || welcomeMsg}</h2>
@@ -309,12 +319,22 @@ function renderOrderArea() {
 
 function renderIdleState() {
   const businessName = settingsStore.getBusinessName();
+  const general = settingsStore.getGeneral();
+  const businessLogo = (general.businessLogo || '').trim();
+  const cfdConfig = settingsStore.getCFD();
+  const showLogo = cfdConfig.showBusinessLogo !== false && businessLogo !== '';
 
   return `
     <div class="empty-state cfd-fade-in" style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:48px 32px;text-align:center;">
+      ${showLogo ? `
+      <div style="width:96px;height:96px;border-radius:50%;overflow:hidden;margin-bottom:24px;box-shadow:0 0 30px rgba(255,183,3,0.15);border:2px solid rgba(255,183,3,0.3);">
+        <img src="${escapeHtml(businessLogo)}" alt="${escapeHtml(businessName)}" style="width:100%;height:100%;object-fit:cover;">
+      </div>
+      ` : `
       <div style="width:96px;height:96px;border-radius:50%;background:rgba(255,183,3,0.08);border:1px solid rgba(255,183,3,0.25);display:flex;align-items:center;justify-content:center;margin-bottom:24px;box-shadow:0 0 30px rgba(255,183,3,0.1);">
         <span class="material-symbols-outlined text-primary" style="font-size:52px;">restaurant_menu</span>
       </div>
+      `}
       
       <div style="display:inline-flex;align-items:center;gap:8px;padding:6px 16px;background:var(--color-surface-container-high);border-radius:99px;margin-bottom:14px;border:1px solid var(--color-surface-container-highest);">
         <span style="width:8px;height:8px;border-radius:50%;background:#4BDCA1;box-shadow:0 0 6px #4BDCA1;"></span>

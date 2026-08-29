@@ -74,7 +74,12 @@
     <!-- Top Header (Hidden on Login/CFD) -->
     <header id="top-header" class="top-header" style="display:none;">
       <div style="display:flex;align-items:center;">
-        <span class="top-header__brand">Midnight Service</span>
+        <div id="top-header-brand" class="top-header__brand-container">
+          <div id="header-brand-logo" class="top-header__brand-logo" style="display:none;">
+            <img src="" alt="Store Logo" id="header-brand-logo-img">
+          </div>
+          <span id="header-brand-name" class="top-header__brand">Midnight Service</span>
+        </div>
         <div class="top-header__search">
           <span class="material-symbols-outlined top-header__search-icon">search</span>
           <input type="text" id="top-search-input" class="top-header__search-input" placeholder="Search orders, items, tables..." autocomplete="off">
@@ -104,7 +109,6 @@
           <div style="width:36px;height:36px;background:#FBAC03;border-radius:10px;display:flex;align-items:center;justify-content:center;color:#020617;flex-shrink:0;box-shadow:0 2px 6px rgba(251,172,3,0.3);">
             <span class="material-symbols-outlined" style="font-size:22px;color:#020617;">restaurant_menu</span>
           </div>
-          <span class="sidebar-brand sidebar-text">RMS</span>
         </div>
       </div>
       <div class="sidebar__cta">
@@ -140,6 +144,10 @@
         </a>
       </nav>
       <div class="sidebar__footer">
+        <div id="sidebar-brand-badge" class="sidebar__brand-badge">
+          <img id="sidebar-brand-badge-img" src="" alt="" style="display:none;">
+          <span id="sidebar-brand-badge-name" class="sidebar-text"></span>
+        </div>
         <a href="#" id="logout-btn" class="sidebar__nav-link">
           <span class="material-symbols-outlined">logout</span> <span class="sidebar-text">End Shift</span>
         </a>

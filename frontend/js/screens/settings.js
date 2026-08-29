@@ -10,6 +10,11 @@ import { showToast } from '../main.js';
 import { ws } from '../ws.js';
 import { escpos, isWebSerialSupported } from '../escpos.js';
 import { formatCurrency } from '../formatCurrency.js';
+import { transactionStore } from '../transactionStore.js';
+import { inventoryStore } from '../inventoryStore.js';
+import { staffStore } from '../staffStore.js';
+import { tableStore } from '../tableStore.js';
+import { posStore } from '../posStore.js';
 
 let unsubscribe = null;
 let activeTab = 'general';
@@ -149,28 +154,37 @@ function renderGeneralTab() {
 
       ${renderField('Address', 'settings-address', g.address, 'text', '123 Main St, City, State', 'full')}
 
+      <!-- Business Logo Upload -->
       <div style="height:1px; background:var(--color-surface-container-high); margin:4px 0;"></div>
-
       <div>
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-          <h4 class="text-headline-sm text-on-surface" style="font-size:16px;">Bank Transfer Details (Customer-Facing Display)</h4>
-          <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
-            <input type="checkbox" id="settings-show-bank-cfd" ${g.showBankDetailsOnCFD !== false ? 'checked' : ''} style="accent-color:#FFB703;">
-            <span style="font-size:12px; color:var(--color-on-surface-variant); font-weight:600;">Show on CFD</span>
-          </label>
+        <h4 class="text-headline-sm text-on-surface" style="font-size:16px; margin-bottom:4px;">Business Logo</h4>
+        <p class="text-body-sm text-on-surface-variant" style="margin-bottom:12px;">Upload a logo image displayed in the sidebar and top header. Leave empty to show the default icon.</p>
+        <div id="settings-logo-dropzone" style="border:2px dashed ${g.businessLogo ? '#FFB703' : 'var(--color-surface-container-high)'}; border-radius:12px; padding:22px; text-align:center; background:var(--color-surface-container-low); cursor:pointer; transition:all 0.2s;">
+          <input type="file" id="settings-logo-file-input" accept="image/*" style="display:none;">
+          ${g.businessLogo ? `
+            <div style="display:flex; flex-direction:column; align-items:center; gap:10px;">
+              <img src="${escapeHtml(g.businessLogo)}" alt="Current Logo" style="width:64px; height:64px; border-radius:12px; object-fit:cover; border:2px solid rgba(255,183,3,0.4);">
+              <div style="display:flex; align-items:center; gap:8px;">
+                <span style="font-size:11px; color:#FFB703; font-weight:700;">Logo Active</span>
+                <button type="button" id="btn-remove-business-logo" style="background:none; border:none; color:var(--color-error); cursor:pointer; padding:0; display:flex; align-items:center;">
+                  <span class="material-symbols-outlined" style="font-size:16px;">cancel</span>
+                </button>
+              </div>
+            </div>
+          ` : `
+            <span class="material-symbols-outlined" style="font-size:36px; color:#FFB703; display:block; margin-bottom:8px;">add_photo_alternate</span>
+            <p style="font-size:13px; font-weight:600; color:var(--color-on-surface); margin-bottom:4px;">Click or drag & drop your store logo</p>
+            <p style="font-size:11px; color:var(--color-on-surface-variant);">Supports PNG, JPG, SVG, WEBP (Max 2MB)</p>
+          `}
         </div>
-        <p class="text-body-sm text-on-surface-variant">Bank payment details displayed alongside the scan-to-pay QR code on the customer's second screen.</p>
-      </div>
-
-      <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:16px;">
-        ${renderField('Bank Name', 'settings-bank-name', g.bankName || '', 'text', 'e.g. First City Monument Bank / Chase')}
-        ${renderField('Account Number', 'settings-account-number', g.accountNumber || '', 'text', 'e.g. 1029384756')}
-        ${renderField('Account Name', 'settings-account-name', g.accountName || '', 'text', 'e.g. Midnight Lounge Ltd')}
+        <div style="display:flex; gap:8px; margin-top:10px;">
+          <input type="url" id="settings-business-logo" class="settings-input" value="${escapeHtml(g.businessLogo || '')}" placeholder="Or paste image URL (https://...)" style="flex:1; height:40px; font-size:13px;">
+        </div>
       </div>
 
       <div style="display:flex; align-items:center; gap:12px; padding:14px 16px; background:rgba(251,172,3,0.14); border:1px solid rgba(251,172,3,0.35); border-radius:12px;">
         <span class="material-symbols-outlined" style="font-size:20px; color:#B45309;">info</span>
-        <span style="font-size:12px; font-weight:600; color:#78350F;">Selecting a currency and configuring bank details updates all prices, totals, reports, CFD screens, and receipts dynamically across the entire app.</span>
+        <span style="font-size:12px; font-weight:600; color:#78350F;">Selecting a currency updates all prices, totals, reports, CFD screens, and receipts dynamically across the entire app. Bank transfer details are configured in the CFD Display tab.</span>
       </div>
     </div>`;
 }
@@ -258,8 +272,10 @@ function renderReceiptsTab() {
 
       <!-- Receipt Preview -->
       <div style="padding:20px; background:#fff; border-radius:12px; border:1px solid var(--color-surface-container-high); max-width:320px; font-family:'Courier New',monospace; font-size:11px; color:#111; line-height:1.6; box-shadow:var(--shadow-card);">
-        <div style="text-align:center; white-space:pre-wrap; font-weight:bold;">${r.headerMessage || '*** Your Header ***'}</div>
-        <div style="text-align:center; font-size:10px; color:#666; margin:8px 0;">${settingsStore.getBusinessName()}</div>
+        ${r.headerMessage
+          ? `<div style="text-align:center; white-space:pre-wrap; font-weight:bold;">${r.headerMessage}</div>`
+          : `<div style="text-align:center; white-space:pre-wrap; font-weight:bold;">${settingsStore.getBusinessName()}</div>`
+        }
         <div style="border-top:1px dashed #ccc; margin:8px 0; padding-top:8px;">
           <div style="display:flex; justify-content:space-between;"><span>1x Burger</span><span>${formatCurrency(12.00)}</span></div>
           <div style="display:flex; justify-content:space-between;"><span>2x Cocktail</span><span>${formatCurrency(24.00)}</span></div>
@@ -659,6 +675,10 @@ function renderDiagnosticsTab() {
   // Local IP (best-effort from WebRTC)
   const localIp = 'Detecting...';
 
+  // Network connection type (effectiveType)
+  const conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+  const connectionType = conn ? (conn.effectiveType || conn.type || 'unknown').toUpperCase() : 'Not supported';
+
   // Cache metrics (filled async by bindDiagnosticsEvents)
   return `
     <div style="display:flex; flex-direction:column; gap:28px;">
@@ -702,7 +722,7 @@ function renderDiagnosticsTab() {
         <!-- Telemetry Row -->
         <div style="margin-top:12px; padding:16px; background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px;">
           <h4 class="text-label-md text-on-surface-variant" style="margin-bottom:10px;">TELEMETRY</h4>
-          <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:12px; font-size:12px;">
+          <div style="display:grid; grid-template-columns:1fr 1fr 1fr 1fr; gap:12px; font-size:12px;">
             <div>
               <div style="color:var(--color-on-surface-variant); margin-bottom:4px;">Server Endpoint</div>
               <div style="color:var(--color-on-surface); font-family:var(--font-mono); font-size:11px; word-break:break-all;">${escapeHtml(diag.endpoint)}</div>
@@ -710,6 +730,10 @@ function renderDiagnosticsTab() {
             <div>
               <div style="color:var(--color-on-surface-variant); margin-bottom:4px;">Local IP</div>
               <div id="diag-local-ip" style="color:var(--color-on-surface); font-family:var(--font-mono); font-size:11px;">${localIp}</div>
+            </div>
+            <div>
+              <div style="color:var(--color-on-surface-variant); margin-bottom:4px;">Connection Type</div>
+              <div style="color:var(--color-on-surface); font-family:var(--font-mono); font-size:11px;">${connectionType}</div>
             </div>
             <div>
               <div style="color:var(--color-on-surface-variant); margin-bottom:4px;">Pending Messages</div>
@@ -804,6 +828,143 @@ function renderDiagnosticsTab() {
         <div style="margin-top:12px; padding:14px 16px; background:rgba(239,68,68,0.12); border:1px solid rgba(239,68,68,0.3); border-radius:12px; display:flex; align-items:center; gap:12px;">
           <span class="material-symbols-outlined" style="font-size:20px; color:#DC2626;">warning</span>
           <span style="font-size:12px; font-weight:600; color:#7F1D1D;">Clearing the cache will permanently remove all unsynced offline data. This action cannot be undone.</span>
+        </div>
+      </div>
+
+      <!-- Section 4: System Information -->
+      <div style="border-top:1px solid var(--color-surface-container-high); padding-top:24px;">
+        <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px;">System Information</h3>
+        <p class="text-body-sm text-on-surface-variant">Browser, display, and runtime environment details.</p>
+
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px; margin-top:16px;">
+          <!-- Browser Card -->
+          <div style="padding:16px; background:var(--color-surface-container-low); border:1.5px solid var(--color-surface-container-high); border-radius:12px;">
+            <div style="font-size:11px; color:var(--color-on-surface-variant); text-transform:uppercase; letter-spacing:0.05em; font-weight:800; margin-bottom:10px;">Browser</div>
+            <div style="display:flex; flex-direction:column; gap:8px; font-size:12px;">
+              <div style="display:flex; justify-content:space-between;">
+                <span style="color:var(--color-on-surface-variant);">User Agent</span>
+                <span id="diag-ua" style="color:var(--color-on-surface); font-family:var(--font-mono); font-size:11px; max-width:60%; text-align:right; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">Detecting...</span>
+              </div>
+              <div style="display:flex; justify-content:space-between;">
+                <span style="color:var(--color-on-surface-variant);">Online Status</span>
+                <span id="diag-online-status" style="color:var(--color-on-surface); font-family:var(--font-mono); font-size:11px;">${navigator.onLine ? 'Online' : 'Offline'}</span>
+              </div>
+              <div style="display:flex; justify-content:space-between;">
+                <span style="color:var(--color-on-surface-variant);">Service Worker</span>
+                <span id="diag-sw-status" style="color:var(--color-on-surface); font-family:var(--font-mono); font-size:11px;">Detecting...</span>
+              </div>
+              <div style="display:flex; justify-content:space-between;">
+                <span style="color:var(--color-on-surface-variant);">Cookies Enabled</span>
+                <span style="color:var(--color-on-surface); font-family:var(--font-mono); font-size:11px;">${navigator.cookieEnabled ? 'Yes' : 'No'}</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Display Card -->
+          <div style="padding:16px; background:var(--color-surface-container-low); border:1.5px solid var(--color-surface-container-high); border-radius:12px;">
+            <div style="font-size:11px; color:var(--color-on-surface-variant); text-transform:uppercase; letter-spacing:0.05em; font-weight:800; margin-bottom:10px;">Display</div>
+            <div style="display:flex; flex-direction:column; gap:8px; font-size:12px;">
+              <div style="display:flex; justify-content:space-between;">
+                <span style="color:var(--color-on-surface-variant);">Screen Resolution</span>
+                <span style="color:var(--color-on-surface); font-family:var(--font-mono); font-size:11px;">${screen.width}×${screen.height}</span>
+              </div>
+              <div style="display:flex; justify-content:space-between;">
+                <span style="color:var(--color-on-surface-variant);">Viewport</span>
+                <span style="color:var(--color-on-surface); font-family:var(--font-mono); font-size:11px;">${window.innerWidth}×${window.innerHeight}</span>
+              </div>
+              <div style="display:flex; justify-content:space-between;">
+                <span style="color:var(--color-on-surface-variant);">Pixel Ratio</span>
+                <span style="color:var(--color-on-surface); font-family:var(--font-mono); font-size:11px;">${window.devicePixelRatio || 1}× ${window.devicePixelRatio >= 2 ? '(Retina)' : ''}</span>
+              </div>
+              <div style="display:flex; justify-content:space-between;">
+                <span style="color:var(--color-on-surface-variant);">Color Depth</span>
+                <span style="color:var(--color-on-surface); font-family:var(--font-mono); font-size:11px;">${screen.colorDepth}-bit</span>
+              </div>
+              <div style="display:flex; justify-content:space-between;">
+                <span style="color:var(--color-on-surface-variant);">Active Theme</span>
+                <span style="color:var(--color-on-surface); font-family:var(--font-mono); font-size:11px;">${document.documentElement.getAttribute('data-theme') || 'dark'}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Section 5: Store Health -->
+      <div style="border-top:1px solid var(--color-surface-container-high); padding-top:24px;">
+        <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px;">Store Health</h3>
+        <p class="text-body-sm text-on-surface-variant">Record counts across all data stores and current system state.</p>
+
+        <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:14px; margin-top:16px;">
+          <!-- Transactions -->
+          <div style="padding:16px; background:var(--color-surface-container-low); border:1.5px solid var(--color-surface-container-high); border-radius:12px;">
+            <div style="display:flex; align-items:center; gap:8px; margin-bottom:8px;">
+              <div style="width:28px; height:28px; border-radius:7px; background:rgba(74,207,142,0.16); display:flex; align-items:center; justify-content:center;">
+                <span class="material-symbols-outlined" style="font-size:16px; color:#4ACF8E;">receipt_long</span>
+              </div>
+              <span style="font-size:11px; color:var(--color-on-surface-variant); text-transform:uppercase; letter-spacing:0.05em; font-weight:800;">Transactions</span>
+            </div>
+            <div style="font-size:22px; font-weight:900; color:var(--color-on-surface); font-family:var(--font-mono);">${transactionStore.getAll().length}</div>
+            <div style="font-size:11px; color:var(--color-on-surface-variant); margin-top:2px; font-weight:600;">${transactionStore.getToday().length} today</div>
+          </div>
+
+          <!-- Inventory -->
+          <div style="padding:16px; background:var(--color-surface-container-low); border:1.5px solid var(--color-surface-container-high); border-radius:12px;">
+            <div style="display:flex; align-items:center; gap:8px; margin-bottom:8px;">
+              <div style="width:28px; height:28px; border-radius:7px; background:rgba(255,184,0,0.16); display:flex; align-items:center; justify-content:center;">
+                <span class="material-symbols-outlined" style="font-size:16px; color:#FFB703;">inventory_2</span>
+              </div>
+              <span style="font-size:11px; color:var(--color-on-surface-variant); text-transform:uppercase; letter-spacing:0.05em; font-weight:800;">Inventory</span>
+            </div>
+            ${(() => { const m = inventoryStore.getMetrics(); return `
+              <div style="font-size:22px; font-weight:900; color:var(--color-on-surface); font-family:var(--font-mono);">${m.totalItems}</div>
+              <div style="font-size:11px; color:var(--color-on-surface-variant); margin-top:2px; font-weight:600;">${m.lowStockCount} low · ${m.outOfStockCount} out</div>
+            `; })()}
+          </div>
+
+          <!-- Staff -->
+          <div style="padding:16px; background:var(--color-surface-container-low); border:1.5px solid var(--color-surface-container-high); border-radius:12px;">
+            <div style="display:flex; align-items:center; gap:8px; margin-bottom:8px;">
+              <div style="width:28px; height:28px; border-radius:7px; background:rgba(183,196,255,0.16); display:flex; align-items:center; justify-content:center;">
+                <span class="material-symbols-outlined" style="font-size:16px; color:#b7c4ff;">group</span>
+              </div>
+              <span style="font-size:11px; color:var(--color-on-surface-variant); text-transform:uppercase; letter-spacing:0.05em; font-weight:800;">Staff</span>
+            </div>
+            <div style="font-size:22px; font-weight:900; color:var(--color-on-surface); font-family:var(--font-mono);">${staffStore.getAll ? staffStore.getAll().length : staffStore.getEmployees ? staffStore.getEmployees().length : '—'}</div>
+            <div style="font-size:11px; color:var(--color-on-surface-variant); margin-top:2px; font-weight:600;">${staffStore.getRoles ? staffStore.getRoles().length : '—'} roles</div>
+          </div>
+
+          <!-- Tables -->
+          <div style="padding:16px; background:var(--color-surface-container-low); border:1.5px solid var(--color-surface-container-high); border-radius:12px;">
+            <div style="display:flex; align-items:center; gap:8px; margin-bottom:8px;">
+              <div style="width:28px; height:28px; border-radius:7px; background:rgba(234,88,12,0.16); display:flex; align-items:center; justify-content:center;">
+                <span class="material-symbols-outlined" style="font-size:16px; color:#ea580c;">grid_view</span>
+              </div>
+              <span style="font-size:11px; color:var(--color-on-surface-variant); text-transform:uppercase; letter-spacing:0.05em; font-weight:800;">Tables</span>
+            </div>
+            ${(() => { const tables = tableStore.getAll ? tableStore.getAll() : []; const occupied = tables.filter(t => t.status === 'OCCUPIED' || t.status === 'BILLED').length; return `
+              <div style="font-size:22px; font-weight:900; color:var(--color-on-surface); font-family:var(--font-mono);">${tables.length}</div>
+              <div style="font-size:11px; color:var(--color-on-surface-variant); margin-top:2px; font-weight:600;">${occupied} occupied</div>
+            `; })()}
+          </div>
+        </div>
+
+        <!-- Active Session Info -->
+        <div style="margin-top:14px; padding:16px; background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px;">
+          <h4 class="text-label-md text-on-surface-variant" style="margin-bottom:10px;">ACTIVE SESSION</h4>
+          <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:12px; font-size:12px;">
+            <div>
+              <div style="color:var(--color-on-surface-variant); margin-bottom:4px;">Current Staff</div>
+              <div style="color:var(--color-on-surface); font-family:var(--font-mono); font-size:11px;">${staffStore.getCurrentStaff ? (staffStore.getCurrentStaff().name || 'N/A') : 'N/A'}</div>
+            </div>
+            <div>
+              <div style="color:var(--color-on-surface-variant); margin-bottom:4px;">Active Carts</div>
+              <div style="color:var(--color-on-surface); font-family:var(--font-mono); font-size:11px;">${posStore && posStore.getActiveCartCount ? posStore.getActiveCartCount() : '—'}</div>
+            </div>
+            <div>
+              <div style="color:var(--color-on-surface-variant); margin-bottom:4px;">Uptime</div>
+              <div style="color:var(--color-on-surface); font-family:var(--font-mono); font-size:11px;">${formatTimeAgo(performance.timeOrigin || Date.now())}</div>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -961,6 +1122,62 @@ function bindEvents(el) {
     }
   });
 
+  // ── Business Logo Upload Events ──────────────────────────────────────
+  const logoDropzone = el.querySelector('#settings-logo-dropzone');
+  const logoFileInput = el.querySelector('#settings-logo-file-input');
+  if (logoDropzone && logoFileInput) {
+    logoDropzone.addEventListener('click', (e) => {
+      if (e.target.closest('#btn-remove-business-logo')) return;
+      logoFileInput.click();
+    });
+    logoDropzone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      logoDropzone.style.borderColor = '#FFB703';
+      logoDropzone.style.background = 'rgba(255,183,3,0.08)';
+    });
+    logoDropzone.addEventListener('dragleave', () => {
+      logoDropzone.style.borderColor = 'var(--color-surface-container-high)';
+      logoDropzone.style.background = 'var(--color-surface-container-low)';
+    });
+    logoDropzone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      logoDropzone.style.borderColor = 'var(--color-surface-container-high)';
+      logoDropzone.style.background = 'var(--color-surface-container-low)';
+      if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+        handleLogoFile(e.dataTransfer.files[0], el);
+      }
+    });
+    logoFileInput.addEventListener('change', () => {
+      if (logoFileInput.files && logoFileInput.files[0]) {
+        handleLogoFile(logoFileInput.files[0], el);
+      }
+    });
+  }
+  el.querySelector('#btn-remove-business-logo')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    settingsStore.updateGeneral({ businessLogo: '' });
+    showToast('Logo removed', 'info');
+    renderCurrentView(el);
+  });
+  el.querySelector('#settings-business-logo')?.addEventListener('blur', (e) => {
+    settingsStore.updateGeneral({ businessLogo: e.target.value.trim() });
+  });
+  function handleLogoFile(file, rootEl) {
+    if (!file.type.startsWith('image/')) {
+      showToast('Please upload an image file', 'error'); return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      showToast('Image size exceeds 2MB limit', 'error'); return;
+    }
+    const reader = new FileReader();
+    reader.onload = (evt) => {
+      settingsStore.updateGeneral({ businessLogo: evt.target.result });
+      showToast('Logo uploaded successfully!', 'success');
+      renderCurrentView(rootEl);
+    };
+    reader.readAsDataURL(file);
+  }
+
 function collectFormData(el) {
   // General Tab
   const bName = el.querySelector('#settings-business-name')?.value;
@@ -968,23 +1185,16 @@ function collectFormData(el) {
   const phone = el.querySelector('#settings-phone')?.value;
   const email = el.querySelector('#settings-email')?.value;
   const addr = el.querySelector('#settings-address')?.value;
-  const bankName = el.querySelector('#settings-bank-name')?.value;
-  const accNum = el.querySelector('#settings-account-number')?.value;
-  const accName = el.querySelector('#settings-account-name')?.value;
-  const showBankCFD = el.querySelector('#settings-show-bank-cfd')?.checked;
+  const logoUrl = el.querySelector('#settings-business-logo')?.value;
 
-  if (bName !== undefined || curr !== undefined || phone !== undefined || email !== undefined || addr !== undefined ||
-      bankName !== undefined || accNum !== undefined || accName !== undefined || showBankCFD !== undefined) {
+  if (bName !== undefined || curr !== undefined || phone !== undefined || email !== undefined || addr !== undefined) {
     settingsStore.updateGeneral({
       ...(bName !== undefined && { businessName: bName.trim() }),
       ...(curr !== undefined && { currencySymbol: curr.trim() }),
       ...(phone !== undefined && { phone: phone.trim() }),
       ...(email !== undefined && { email: email.trim() }),
       ...(addr !== undefined && { address: addr.trim() }),
-      ...(bankName !== undefined && { bankName: bankName.trim() }),
-      ...(accNum !== undefined && { accountNumber: accNum.trim() }),
-      ...(accName !== undefined && { accountName: accName.trim() }),
-      ...(showBankCFD !== undefined && { showBankDetailsOnCFD: !!showBankCFD }),
+      ...(logoUrl !== undefined && { businessLogo: logoUrl.trim() }),
     });
   }
 
@@ -1345,6 +1555,9 @@ function bindDiagnosticsEvents(el) {
     if (ipEl) ipEl.textContent = ip;
   });
 
+  // Populate system info asynchronously
+  populateSystemInfo(el);
+
   // Calculate storage metrics asynchronously
   calculateStorageMetrics(el);
 
@@ -1462,6 +1675,60 @@ function formatBytes(bytes) {
   const sizes = ['B', 'KB', 'MB', 'GB'];
   const i = Math.floor(Math.log(bytes) / Math.log(k));
   return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
+}
+
+/**
+ * Populate async system info fields (User Agent, Service Worker).
+ */
+function populateSystemInfo(el) {
+  // User Agent (truncated for readability)
+  const ua = navigator.userAgent || 'N/A';
+  const uaShort = ua.length > 60 ? ua.substring(0, 57) + '...' : ua;
+  const uaEl = el.querySelector('#diag-ua');
+  if (uaEl) {
+    uaEl.textContent = uaShort;
+    uaEl.title = ua;
+  }
+
+  // Online/offline listener
+  const onlineEl = el.querySelector('#diag-online-status');
+  if (onlineEl) {
+    const updateOnline = () => {
+      onlineEl.textContent = navigator.onLine ? 'Online' : 'Offline';
+      onlineEl.style.color = navigator.onLine ? '#4ACF8E' : '#fca5a5';
+    };
+    updateOnline();
+    window.addEventListener('online', updateOnline);
+    window.addEventListener('offline', updateOnline);
+  }
+
+  // Service Worker status
+  const swEl = el.querySelector('#diag-sw-status');
+  if (swEl) {
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.getRegistration().then(reg => {
+        if (reg && reg.installing) {
+          swEl.textContent = 'Installing...';
+          swEl.style.color = '#FFB703';
+        } else if (reg && reg.waiting) {
+          swEl.textContent = 'Waiting (update ready)';
+          swEl.style.color = '#FFB703';
+        } else if (reg && reg.active) {
+          swEl.textContent = 'Active';
+          swEl.style.color = '#4ACF8E';
+        } else {
+          swEl.textContent = 'Not registered';
+          swEl.style.color = 'var(--color-on-surface-variant)';
+        }
+      }).catch(() => {
+        swEl.textContent = 'Not available';
+        swEl.style.color = 'var(--color-on-surface-variant)';
+      });
+    } else {
+      swEl.textContent = 'Not supported';
+      swEl.style.color = 'var(--color-on-surface-variant)';
+    }
+  }
 }
 
 /**

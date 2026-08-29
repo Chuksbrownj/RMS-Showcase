@@ -1255,6 +1255,353 @@
 }
 
 /* ==========================================================================
+   Dark Mode — Global Contrast & Legibility Fixes
+   ========================================================================== */
+
+/* In dark mode, inline-style hardcoded light-mode colors (dark greens, ambers,
+   reds, indigos) become near-invisible on dark surfaces. Override them with
+   high-contrast equivalents across all screens. */
+
+[data-theme="dark"],
+.dark {
+
+  /* ──────────────────────────────────────────────────────────────────────────
+     GLOBAL CHIPS & BADGES — Override dark text on tinted backgrounds
+     Matches any .chip or element with these inline style color combos.
+     ────────────────────────────────────────────────────────────────────────── */
+
+  /* Emerald chips (revenue, status, stock value): #043A2B → #4ACF8E */
+  [style*="rgba(74,207,142,0.16)"][style*="#043A2B"],
+  [style*="rgba(74,207,142,0.18)"][style*="#043A2B"],
+  [style*="rgba(74,207,142,0.14)"][style*="#043A2B"] {
+    color: #4ACF8E !important;
+  }
+  [style*="rgba(74,207,142,0.16)"] > span[style*="#043A2B"],
+  [style*="rgba(74,207,142,0.18)"] > span[style*="#043A2B"],
+  [style*="rgba(74,207,142,0.14)"] > span[style*="#043A2B"] {
+    color: #6ee7a8 !important;
+  }
+
+  /* Amber chips (KDS preparing, avg, bar station): #78350F → #FFB703 */
+  [style*="rgba(251,172,3,0.16)"][style*="#78350F"],
+  [style*="rgba(251,172,3,0.14)"][style*="#78350F"],
+  [style*="rgba(251,172,3,0.12)"][style*="#78350F"] {
+    color: #FFB703 !important;
+  }
+  [style*="rgba(251,172,3,0.16)"] > span[style*="#451A03"],
+  [style*="rgba(251,172,3,0.14)"] > span[style*="#451A03"] {
+    color: #fbbf24 !important;
+  }
+
+  /* Red chips (unprinted, out-of-stock, billed): #7F1D1D → #fca5a5 */
+  [style*="rgba(239,68,68,0.14)"][style*="#7F1D1D"],
+  [style*="rgba(239,68,68,0.18)"][style*="#7F1D1D"],
+  [style*="rgba(239,68,68,0.12)"][style*="#7F1D1D"],
+  [style*="rgba(239,68,68,0.1)"][style*="#7F1D1D"] {
+    color: #fca5a5 !important;
+  }
+  [style*="rgba(239,68,68,0.14)"] > span[style*="#DC2626"],
+  [style*="rgba(239,68,68,0.18)"] > span[style*="#DC2626"] {
+    background: #f87171 !important;
+  }
+
+  /* Orange chips (grill station): #7C2D12 → #fb923c */
+  [style*="rgba(234,88,12,0.18)"][style*="#7C2D12"] {
+    color: #fb923c !important;
+  }
+
+  /* Indigo chips (reserved tables): #312E81 → #a5b4fc */
+  [style*="rgba(99,102,241,0.14)"][style*="#312E81"] {
+    color: #a5b4fc !important;
+  }
+
+  /* Unprinted badge (global class) */
+  .tx-unprinted-badge {
+    background: rgba(239, 68, 68, 0.18) !important;
+    border: 1px solid rgba(239, 68, 68, 0.35) !important;
+    color: #fca5a5 !important;
+  }
+  .tx-unprinted-badge .material-symbols-outlined {
+    color: #f87171 !important;
+  }
+
+  /* ──────────────────────────────────────────────────────────────────────────
+     TRANSACTIONS SCREEN
+     ────────────────────────────────────────────────────────────────────────── */
+
+  /* X / Z-Report button */
+  #btn-tx-audit-modal {
+    background: rgba(255, 183, 3, 0.16) !important;
+    border: 1px solid rgba(255, 183, 3, 0.35) !important;
+    color: #FFB703 !important;
+  }
+  #btn-tx-audit-modal .material-symbols-outlined {
+    color: #fbbf24 !important;
+  }
+
+  /* Transaction card: check_circle icon */
+  .tx-card [style*="color:#043A2B"][style*="font-size:22px"] {
+    color: #4ACF8E !important;
+  }
+
+  /* Transaction card: server name & order type labels */
+  .tx-card [style*="color:var(--color-on-surface); font-weight:700"] {
+    color: #f1f5f9 !important;
+  }
+
+  /* ──────────────────────────────────────────────────────────────────────────
+     POS SCREEN
+     ────────────────────────────────────────────────────────────────────────── */
+
+  /* DINE-IN / Walk-in order type badge */
+  #pos-order-type-badge {
+    color: #020617 !important;
+  }
+
+  /* Hold Order button icon */
+  #btn-hold-active-order .material-symbols-outlined {
+    color: #fbbf24 !important;
+  }
+
+  /* Quick change calculator button */
+  #btn-cart-calculator {
+    color: #FFB703 !important;
+  }
+
+  /* Clear cart button */
+  #btn-clear-cart {
+    background: rgba(255, 107, 107, 0.18) !important;
+    color: #fca5a5 !important;
+  }
+
+  /* POS options dropdown menu icons */
+  #pos-options-dropdown .material-symbols-outlined {
+    opacity: 1 !important;
+  }
+
+  /* POS pending bills list: settle button */
+  .btn-load-pending-bill {
+    background: rgba(75, 220, 161, 0.18) !important;
+    color: #4ACF8E !important;
+    border: 1px solid rgba(75, 220, 161, 0.4) !important;
+  }
+
+  /* POS apply discount button */
+  #pos-apply-discount-btn {
+    background: rgba(75, 220, 161, 0.18) !important;
+    color: #4ACF8E !important;
+    border: none !important;
+  }
+
+  /* POS server switcher: end-shift audit button */
+  #btn-server-end-shift-audit {
+    background: #FFB703 !important;
+    color: #412d00 !important;
+  }
+
+  /* POS place-order CTA buttons: bright amber/green bg → keep bright, darken text */
+  #pos-place-order {
+    color: #1a0f00 !important;
+  }
+
+  /* POS server name in header */
+  #pos-header-server-name {
+    color: #f1f5f9 !important;
+  }
+
+  /* POS meta badges: note */
+  [style*="rgba(255,184,0,0.15)"][style*="border:none"] {
+    color: #FFB703 !important;
+  }
+
+  /* POS meta badges: customer name */
+  [style*="rgba(74,207,142,0.15)"][style*="border:none"] {
+    color: #4ACF8E !important;
+  }
+
+  /* POS scanner barcode submit button */
+  #pos-manual-barcode-form .btn-primary {
+    background: #FFB703 !important;
+    color: #412d00 !important;
+  }
+
+  /* POS note save button */
+  #pos-save-note-btn {
+    background: #FFB703 !important;
+    color: #412d00 !important;
+  }
+
+  /* POS customer attach button */
+  #pos-save-customer-btn {
+    background: #FFB703 !important;
+    color: #412d00 !important;
+  }
+
+  /* POS discount type active button */
+  .pos-discount-type-btn[style*="#4BDCA1"] {
+    background: rgba(75, 220, 161, 0.18) !important;
+    border-color: rgba(75, 220, 161, 0.5) !important;
+    color: #4ACF8E !important;
+  }
+
+  /* POS switch table chip */
+  #btn-quick-switch-table {
+    color: #FFB703 !important;
+  }
+
+  /* POS scanner modal: start camera button */
+  #btn-toggle-camera-scanner {
+    color: var(--color-on-surface) !important;
+  }
+
+  /* ──────────────────────────────────────────────────────────────────────────
+     DASHBOARD SCREEN
+     ────────────────────────────────────────────────────────────────────────── */
+
+  /* Z-Report audit button */
+  #dash-audit-z-report-btn {
+    background: #FFB703 !important;
+    color: #412d00 !important;
+  }
+
+  /* Low stock alert link in header */
+  a[style*="rgba(255,184,0,0.15)"][style*="rgba(255,184,0,0.4)"] {
+    color: #FFB703 !important;
+  }
+
+  /* Online status indicator */
+  #dash-online-status {
+    color: var(--color-tertiary-container) !important;
+  }
+
+  /* ──────────────────────────────────────────────────────────────────────────
+     SETTINGS SCREEN
+     ────────────────────────────────────────────────────────────────────────── */
+
+  /* Currency info callout: #78350F → #FFB703 */
+  [style*="rgba(251,172,3,0.14)"][style*="rgba(251,172,3,0.35)"] > [style*="#78350F"],
+  [style*="rgba(251,172,3,0.14)"][style*="border-radius:12px"] > [style*="#78350F"] {
+    color: #FFB703 !important;
+  }
+
+  /* VAT sample calculation: tax amount #78350F → #FFB703 */
+  [style*="color:#78350F; font-family:var(--font-mono)"][style*="font-weight:800"] {
+    color: #FFB703 !important;
+  }
+
+  /* VAT warning callout: #7F1D1D → #fca5a5 */
+  [style*="rgba(239,68,68,0.12)"][style*="border-radius:12px"] > [style*="#7F1D1D"] {
+    color: #fca5a5 !important;
+  }
+
+  /* Printer success callout: #043A2B → #4ACF8E */
+  [style*="rgba(74,207,142,0.14)"][style*="border-radius:12px"] > [style*="#043A2B"] {
+    color: #4ACF8E !important;
+  }
+
+  /* Cache warning callout: #7F1D1D → #fca5a5 */
+  [style*="rgba(239,68,68,0.12)"][style*="border-radius:12px"][style*="#7F1D1D"] {
+    color: #fca5a5 !important;
+  }
+
+  /* Settings labels in dark mode */
+  [data-theme="dark"] .settings-label,
+  .dark .settings-label {
+    color: var(--color-on-surface-variant);
+  }
+
+  /* ──────────────────────────────────────────────────────────────────────────
+     INVENTORY SCREEN
+     ────────────────────────────────────────────────────────────────────────── */
+
+  /* Low Stock stat card: label, icon, value, description — all #78350F */
+  .stat-card [style*="color:#78350F"] {
+    color: #FFB703 !important;
+  }
+
+  /* Out of Stock stat card: label, icon, value, description — all #7F1D1D */
+  .stat-card [style*="color:#7F1D1D"] {
+    color: #fca5a5 !important;
+  }
+
+  /* Total Stock Value stat card: label, icon, value — all #043A2B */
+  .stat-card [style*="color:#043A2B"] {
+    color: #4ACF8E !important;
+  }
+
+  /* Inventory item: Raw Prep Ingredient badge */
+  [style*="rgba(74,207,142,0.15)"][style*="#043A2B"][style*="10px"] {
+    color: #4ACF8E !important;
+  }
+
+  /* Inventory item: margin % badge */
+  [style*="rgba(74,207,142,0.14)"][style*="#043A2B"][style*="margin"] {
+    color: #4ACF8E !important;
+  }
+
+  /* Inventory quick restock button */
+  .btn-quick-restock {
+    background: rgba(255, 183, 3, 0.18) !important;
+    color: #FFB703 !important;
+    border: 1px solid rgba(255, 183, 3, 0.35) !important;
+  }
+
+  /* ──────────────────────────────────────────────────────────────────────────
+     KDS SCREEN
+     ────────────────────────────────────────────────────────────────────────── */
+
+  /* KDS Pending status badge */
+  .kds-action-btn[data-action="PREPARING"] ~ [style*="#7F1D1D"],
+  [style*="rgba(239,68,68,0.14)"][style*="#7F1D1D"] {
+    color: #fca5a5 !important;
+  }
+
+  /* KDS Start Preparing button */
+  .kds-action-btn[data-action="PREPARING"] {
+    background: #FBAC03 !important;
+    color: #412d00 !important;
+  }
+
+  /* KDS Mark Ready button */
+  .kds-action-btn[data-action="READY"],
+  .kds-action-btn[data-action="FULFILLED"] {
+    background: #4ACF8E !important;
+    color: #043A2B !important;
+  }
+
+  /* KDS Fulfill button */
+  .kds-action-btn[data-action="FULFILLED"] {
+    background: rgba(74, 207, 142, 0.18) !important;
+    color: #4ACF8E !important;
+    border: 1px solid rgba(74, 207, 142, 0.4) !important;
+  }
+
+  /* KDS order number display */
+  [style*="background:#FBAC03"][style*="color:#141210"] {
+    color: #412d00 !important;
+  }
+
+  /* KDS cancel button */
+  [style*="rgba(239,68,68,0.12)"][style*="color:#7F1D1D"] {
+    color: #fca5a5 !important;
+  }
+
+  /* ──────────────────────────────────────────────────────────────────────────
+     TABLES SCREEN
+     ────────────────────────────────────────────────────────────────────────── */
+
+  /* Tables: table name label on floor plan */
+  [style*="background:#FBAC03"][style*="color:#141210"][style*="border-radius:99px"] {
+    color: #412d00 !important;
+  }
+
+  /* Tables: Clear Table button */
+  [style*="color:#0d1f17"] {
+    color: #4ACF8E !important;
+  }
+}
+
+/* ==========================================================================
    Print Styles — Clean Thermal Printer Output
    ========================================================================== */
 
@@ -1545,6 +1892,4 @@
 .light #btn-open-held-orders:hover {
   background: #FEF3C7 !important;
 }
-
-
 

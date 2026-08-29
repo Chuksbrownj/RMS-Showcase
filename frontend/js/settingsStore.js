@@ -10,6 +10,7 @@ const DEFAULT_SETTINGS = {
   // ── General / Store Details ──
   general: {
     businessName: 'Midnight Service',
+    businessLogo: '',
     address: '123 Main St, New York, NY 10001',
     phone: '+1 555-0100',
     email: 'info@midnightservice.com',

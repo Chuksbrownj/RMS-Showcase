@@ -101,8 +101,6 @@ function playScanBeep() {
   }
 }
 
-
-
 /* ── Public Cart Helper (Used by Top Search) ─────────────────────────────── */
 
 export function addItemToActiveCart(item) {
@@ -577,6 +575,7 @@ function renderPos() {
 
     </div>
   </div>
+
   `;
 }
 
