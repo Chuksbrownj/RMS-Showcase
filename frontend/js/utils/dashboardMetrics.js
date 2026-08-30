@@ -1,6 +1,6 @@
 /**
  * utils/dashboardMetrics.js — Dynamic Financial & Operational Dashboard Aggregator
- * Computes live 30-day Revenue vs Expenses metrics, dynamic Y-axis scales in Naira (₦),
+ * Computes live 30-day Revenue vs Expenses metrics, dynamic Y-axis scales in active currency,
  * and generates smooth SVG chart paths for the Superadmin / Managerial Dashboard.
  */
 
@@ -27,7 +27,7 @@ export function getOrdinalSuffix(day) {
  * @returns {string}
  */
 export function formatCompactCurrency(amount) {
-  const symbol = getActiveCurrencySymbol() || '₦';
+  const symbol = getActiveCurrencySymbol() || '$';
   const num = Number(amount) || 0;
   if (num === 0) return `${symbol}0`;
   if (Math.abs(num) >= 1_000_000) {
@@ -208,7 +208,7 @@ export function generateRevenueExpenseChartSVG(metrics = []) {
   if (!metrics || metrics.length === 0) {
     return {
       svgPaths: '',
-      yLabels: ['₦100k', '₦66k', '₦33k', '₦0'],
+      yLabels: [`${getActiveCurrencySymbol() || '$'}100k`, `${getActiveCurrencySymbol() || '$'}66k`, `${getActiveCurrencySymbol() || '$'}33k`, `${getActiveCurrencySymbol() || '$'}0`],
       xLabels: ['1st', '8th', '15th', '22nd', '30th'],
       maxVal: 100000,
       totalRevenue: 0,

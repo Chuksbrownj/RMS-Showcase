@@ -2,7 +2,7 @@
  * cashDrawerAuditModal.js — End-of-Day Shift Close, Cash Drawer Audit & Z-Report Component
  * 
  * Features:
- * 1. Denomination counting calculator (₦ or $ currency).
+ * 1. Denomination counting calculator (currency-aware).
  * 2. Live reconciliation of Expected Cash (Opening Float + Cash Sales - Drops) vs Counted Cash.
  * 3. Over / Short Variance calculation with color-coded status badges.
  * 4. X-Report preview & official Z-Report shift close with receipt printing.
@@ -49,13 +49,12 @@ function getDenominationList() {
       { key: '100',   value: 100,   label: '₦100 Note' }
     ];
   }
-  return [
-    { key: '100', value: 100, label: '$100 Bill' },
-    { key: '50',  value: 50,  label: '$50 Bill' },
-    { key: '20',  value: 20,  label: '$20 Bill' },
-    { key: '10',  value: 10,  label: '$10 Bill' },
-    { key: '5',   value: 5,   label: '$5 Bill' },
-    { key: '1',   value: 1,   label: '$1 Bill / Coins' }
+  return [        { key: '100', value: 100, label: `${sym}100 Bill` },
+    { key: '50',  value: 50,  label: `${sym}50 Bill` },
+    { key: '20',  value: 20,  label: `${sym}20 Bill` },
+    { key: '10',  value: 10,  label: `${sym}10 Bill` },
+    { key: '5',   value: 5,   label: `${sym}5 Bill` },
+    { key: '1',   value: 1,   label: `${sym}1 Bill / Coins` }
   ];
 }
 
@@ -104,9 +103,8 @@ function renderAuditModal() {
   const denoms = getDenominationList();
 
   let varianceBadge = '';
-  if (Math.abs(variance) < 0.05) {
-    varianceBadge = `<span class="chip" style="background:rgba(75,220,161,0.18); color:#4BDCA1; font-weight:700; font-size:12px; padding:4px 12px; border:1px solid rgba(75,220,161,0.4);">
-      <span class="material-symbols-outlined" style="font-size:16px;">check_circle</span> BALANCED ($0.00)
+  if (Math.abs(variance) < 0.05) {      varianceBadge = `<span class="chip" style="background:rgba(75,220,161,0.18); color:#4BDCA1; font-weight:700; font-size:12px; padding:4px 12px; border:1px solid rgba(75,220,161,0.4);">
+      <span class="material-symbols-outlined" style="font-size:16px;">check_circle</span> BALANCED (${formatCurrency(0)})
     </span>`;
   } else if (variance > 0) {
     varianceBadge = `<span class="chip" style="background:rgba(255,183,3,0.18); color:#FFB703; font-weight:700; font-size:12px; padding:4px 12px; border:1px solid rgba(255,183,3,0.4);">
@@ -252,7 +250,7 @@ function renderAuditModal() {
       <label class="text-label-md text-on-surface-variant block mb-1" style="font-size:11px; text-transform:uppercase; font-weight:600;">
         Shift Closing Notes / Variance Explanation
       </label>
-      <textarea id="pos-audit-note-input" class="input" rows="2" placeholder="e.g. Register balanced perfectly / $10 over due to tip drop..." style="width:100%; font-size:12px; padding:8px 12px; background:#181818; color:#FFFFFF; border-radius:10px;">${closingNote}</textarea>
+      <textarea id="pos-audit-note-input" class="input" rows="2"      placeholder="e.g. Register balanced perfectly / ${getActiveCurrencySymbol()}10 over due to tip drop..." style="width:100%; font-size:12px; padding:8px 12px; background:#181818; color:#FFFFFF; border-radius:10px;">${closingNote}</textarea>
     </div>
 
     <!-- Modal Action Buttons -->

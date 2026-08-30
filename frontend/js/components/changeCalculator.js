@@ -234,11 +234,11 @@ function getPresetBills() {
   const sym = getActiveCurrencySymbol();
   if (sym === '₦') {
     return [
-      { label: '+₦1,000', value: 1000 },
-      { label: '+₦2,000', value: 2000 },
-      { label: '+₦5,000', value: 5000 },
-      { label: '+₦10,000', value: 10000 },
-      { label: '+₦20,000', value: 20000 },
+      { label: `${sym}1,000`, value: 1000 },
+      { label: `${sym}2,000`, value: 2000 },
+      { label: `${sym}5,000`, value: 5000 },
+      { label: `${sym}10,000`, value: 10000 },
+      { label: `${sym}20,000`, value: 20000 },
     ];
   }
   return [

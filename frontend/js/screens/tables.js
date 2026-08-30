@@ -35,6 +35,9 @@ let unsavedLayout = false;
 let payModalOpen = false;
 let payModalTableId = null;
 let selectedPayMethod = 'Cash';
+let wasDragging = false; // Persists across pointerup → click to separate drag from select
+let inlineEditZoneId = null; // Zone being inline-renamed
+let inlineEditText = '';
 
 export function mountTables(el) {
   if (unsubscribe) unsubscribe();
@@ -100,11 +103,34 @@ function renderShell() {
     <!-- Zone Tabs -->
     <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
       <button class="tx-filter-btn ${activeZone === null ? 'tx-filter-btn--active' : ''}" data-zone-filter="all">All Zones</button>
-      ${zones.map(z => `
-        <button class="tx-filter-btn ${activeZone === z.id ? 'tx-filter-btn--active' : ''}" data-zone-filter="${z.id}" style="gap:5px;">
-          <span style="width:8px; height:8px; border-radius:50%; background:${z.color};"></span> ${z.name}
-        </button>
-      `).join('')}
+      ${zones.map(z => {
+        const isEditing = inlineEditZoneId === z.id;
+        const isActive = activeZone === z.id;
+        if (isEditing) {
+          return `
+            <div style="display:inline-flex; align-items:center; gap:4px; padding:2px 6px; background:var(--color-surface-container); border:1.5px solid #FFB703; border-radius:12px;">
+              <input type="text" id="inline-zone-edit" class="input" value="${inlineEditText}" style="width:120px; font-size:12px; padding:4px 8px; height:28px; background:var(--color-surface-container-lowest); border-color:var(--color-surface-container-high);" autofocus>
+              <button class="inline-zone-save" data-zone-id="${z.id}" style="width:24px; height:24px; border:none; border-radius:6px; background:#4ACF8E; color:#043A2B; cursor:pointer; display:flex; align-items:center; justify-content:center; font-size:14px; font-weight:900;">✓</button>
+              <button class="inline-zone-cancel" style="width:24px; height:24px; border:none; border-radius:6px; background:var(--color-surface-container-high); color:var(--color-on-surface-variant); cursor:pointer; display:flex; align-items:center; justify-content:center; font-size:14px; font-weight:900;">✕</button>
+            </div>`;
+        }
+        return `
+          <div class="zone-pill-group" data-zone-id="${z.id}" style="display:inline-flex; align-items:center; gap:2px; padding:0 4px 0 10px; border-radius:12px; border:1px solid ${isActive ? 'var(--color-primary-container)' : 'var(--color-surface-container-high)'}; background:${isActive ? 'rgba(255,184,0,0.12)' : 'var(--color-surface-container)'}; transition: all 0.15s;">
+            <button class="tx-filter-btn zone-pill-filter ${isActive ? 'tx-filter-btn--active' : ''}" data-zone-filter="${z.id}" style="gap:5px; border:none; background:transparent; padding:6px 4px;">
+              <span style="width:8px; height:8px; border-radius:50%; background:${z.color};"></span> ${z.name}
+            </button>
+            ${isEditorMode ? `
+              <div style="display:flex; align-items:center; gap:1px; padding-left:4px; border-left:1px solid var(--color-surface-container-high); margin-left:2px;">
+                <button class="zone-pill-edit" data-zone-id="${z.id}" data-zone-name="${z.name}" title="Edit zone" style="width:22px; height:22px; border:none; border-radius:4px; background:transparent; color:var(--color-on-surface-variant); cursor:pointer; display:flex; align-items:center; justify-content:center; font-size:13px; transition: all 0.12s; opacity:0.6;">
+                  <span class="material-symbols-outlined" style="font-size:13px;">edit</span>
+                </button>
+                <button class="zone-pill-delete" data-zone-id="${z.id}" data-zone-name="${z.name}" title="Delete zone" style="width:22px; height:22px; border:none; border-radius:4px; background:transparent; color:var(--color-error); cursor:pointer; display:flex; align-items:center; justify-content:center; font-size:13px; transition: all 0.12s; opacity:0.5;">
+                  <span class="material-symbols-outlined" style="font-size:13px;">delete</span>
+                </button>
+              </div>
+            ` : ''}
+          </div>`;
+      }).join('')}
       ${isEditorMode ? `
         <button id="btn-add-zone" class="btn btn-ghost btn-sm" style="font-size:11px; gap:4px;">
           <span class="material-symbols-outlined" style="font-size:14px;">add</span> Add Zone
@@ -705,6 +731,88 @@ function bindShellEvents(el) {
     });
   });
 
+  // Inline zone edit — start editing
+  el.querySelectorAll('.zone-pill-edit').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      inlineEditZoneId = btn.dataset.zoneId;
+      inlineEditText = btn.dataset.zoneName;
+      renderCurrentView(el);
+      // Focus the input after render
+      setTimeout(() => {
+        const inp = el.querySelector('#inline-zone-edit');
+        if (inp) { inp.focus(); inp.select(); }
+      }, 0);
+    });
+  });
+
+  // Inline zone edit — save
+  el.querySelectorAll('.inline-zone-save').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const zoneId = btn.dataset.zoneId;
+      const newName = inlineEditText.trim();
+      if (!newName) { showToast('Zone name cannot be empty', 'error'); return; }
+      // Clear inline state BEFORE updateZone so the subscriber render shows the pill, not the input
+      inlineEditZoneId = null;
+      inlineEditText = '';
+      unsavedLayout = true;
+      tableStore.updateZone(zoneId, { name: newName });
+      showToast(`Zone renamed to "${newName}"`, 'success');
+      renderCurrentView(el);
+    });
+  });
+
+  // Inline zone edit — cancel
+  el.querySelectorAll('.inline-zone-cancel').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      inlineEditZoneId = null;
+      inlineEditText = '';
+      renderCurrentView(el);
+    });
+  });
+
+  // Inline zone edit — save on Enter, cancel on Escape
+  el.querySelector('#inline-zone-edit')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      el.querySelector('.inline-zone-save')?.click();
+    } else if (e.key === 'Escape') {
+      inlineEditZoneId = null;
+      inlineEditText = '';
+      renderCurrentView(el);
+    }
+  });
+
+  // Inline zone edit — update text as user types
+  el.querySelector('#inline-zone-edit')?.addEventListener('input', (e) => {
+    inlineEditText = e.target.value;
+  });
+
+  // Inline zone delete — with confirmation and table reassignment
+  el.querySelectorAll('.zone-pill-delete').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const zoneId = btn.dataset.zoneId;
+      const zoneName = btn.dataset.zoneName;
+      const zones = tableStore.getZones();
+      if (zones.length <= 1) {
+        showToast('You must keep at least one zone', 'error');
+        return;
+      }
+      if (!confirm(`Delete zone "${zoneName}"?\n\nAll tables in this zone will be moved to the first remaining zone.`)) return;
+      tableStore.deleteZone(zoneId);
+      // If the user was viewing the deleted zone, reset to show all
+      if (tableStore.getState().activeZone === zoneId) {
+        tableStore.setActiveZone(null);
+      }
+      showToast(`Zone "${zoneName}" deleted`, 'info');
+      unsavedLayout = true;
+      renderCurrentView(el);
+    });
+  });
+
   // Add Zone button
   el.querySelector('#btn-add-zone')?.addEventListener('click', () => {
     editingZone = null;
@@ -896,7 +1004,7 @@ function bindShellEvents(el) {
   if (canvas) {
     canvas.addEventListener('click', (e) => {
       const node = e.target.closest('.table-node');
-      if (!node || dragState?.moved) return;
+      if (!node || wasDragging) { wasDragging = false; return; }
       const tableId = node.dataset.tableId;
 
       if (isEditorMode) {
@@ -912,6 +1020,7 @@ function bindShellEvents(el) {
     // Drag handlers (mouse + touch) with 10px snap
     canvas.addEventListener('pointerdown', (e) => {
       if (!isEditorMode) return;
+      wasDragging = false; // Reset at start of each new pointer interaction
       const node = e.target.closest('.table-node');
       if (!node) return;
       e.preventDefault();
@@ -975,6 +1084,7 @@ function bindShellEvents(el) {
           node.style.transition = '';
         }
       }
+      wasDragging = dragState?.moved || false;
       dragState = null;
     });
   }

@@ -16,6 +16,7 @@ import { formatCurrency }     from './formatCurrency.js';
 import { setupGlobalErrorBoundary } from './errorBoundary.js';
 import { initTheme, toggleTheme, getTheme } from './themeStore.js';
 import { settingsStore } from './settingsStore.js';
+import { escpos, isWebSerialSupported } from './escpos.js';
 
 // Screens
 import { mountLogin }     from './screens/login.js';
@@ -69,6 +70,16 @@ document.addEventListener('DOMContentLoaded', () => {
   staffStore.subscribe(() => {
     if (isAuthenticated()) updateSidebarPermissions();
   });
+
+  // 5b. Auto-reconnect ESC/POS printer if a previously authorized port exists
+  if (isAuthenticated() && isWebSerialSupported()) {
+    const hw = settingsStore.getHardware();
+    if (hw.posPrinter && hw.posPrinter !== 'none') {
+      escpos.autoConnect().then(ok => {
+        if (ok) console.log('[Main] ESC/POS printer auto-reconnected');
+      });
+    }
+  }
 
   // 6. Subscribe to settingsStore for live brand UI updates
   settingsStore.subscribe(() => {
