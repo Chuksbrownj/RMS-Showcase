@@ -1,0 +1,432 @@
+/**
+ * screens/transactions.js — Completed Transactions Ledger
+ * Full-page module with date range filtering, dynamic summary badges,
+ * and real-time sync via transactionStore subscription.
+ *
+ * Filters: Today (default), Yesterday, This Week, All Time, Custom range.
+ * Summary badges recalculate based on filtered view.
+ */
+
+import { transactionStore } from '../transactionStore.js';
+import { showToast } from '../main.js';
+import { printReceipt } from '../receiptPrinter.js';
+import { formatCurrency } from '../formatCurrency.js';
+import { CATEGORIES, resolveItemCategory, calculateCategoryMetrics } from '../utils/categoryHelper.js';
+import { openCashDrawerAuditModal } from '../components/cashDrawerAuditModal.js';
+
+let unsubscribe = null;
+
+// Filter state
+let activeFilter = 'today';
+let selectedCategory = 'ALL';
+let selectedPaymentMethod = 'ALL';
+let customStart = '';
+let customEnd = '';
+
+const PAYMENT_METHODS = [
+  { id: 'ALL',    label: 'All Methods', icon: 'account_balance_wallet' },
+  { id: 'Cash',   label: 'Cash',        icon: 'payments' },
+  { id: 'Card',   label: 'Card',        icon: 'credit_card' },
+  { id: 'Mobile', label: 'Mobile',      icon: 'phone_iphone' },
+];
+
+export function mountTransactions(el) {
+  if (unsubscribe) unsubscribe();
+  unsubscribe = transactionStore.subscribe(() => renderTransactions(el));
+  renderTransactions(el);
+}
+
+/* ── Filter Helpers ──────────────────────────────────────────────────────── */
+
+function getDateFilteredTransactions() {
+  switch (activeFilter) {
+    case 'today':     return transactionStore.getToday();
+    case 'yesterday': return transactionStore.getYesterday();
+    case 'week':      return transactionStore.getThisWeek();
+    case 'all':       return transactionStore.getAll();
+    case 'custom': {
+      if (!customStart || !customEnd) return transactionStore.getAll();
+      return transactionStore.getByDateRange(customStart, customEnd);
+    }
+    default:          return transactionStore.getAll();
+  }
+}
+
+function getFilterLabel() {
+  switch (activeFilter) {
+    case 'today':     return 'Today';
+    case 'yesterday': return 'Yesterday';
+    case 'week':      return 'This Week';
+    case 'all':       return 'All Time';
+    case 'custom':    return customStart && customEnd ? `${customStart} — ${customEnd}` : 'Custom Range';
+    default:          return 'All';
+  }
+}
+
+/* ── Render ──────────────────────────────────────────────────────────────── */
+
+function renderTransactions(el) {
+  const dateFiltered = getDateFilteredTransactions();
+  const catMetrics = calculateCategoryMetrics(dateFiltered, selectedCategory);
+  
+  // Apply Payment Method Filter
+  let filtered = catMetrics.filteredTxs;
+  if (selectedPaymentMethod !== 'ALL') {
+    filtered = filtered.filter(tx => (tx.paymentMethod || 'Cash').toLowerCase() === selectedPaymentMethod.toLowerCase());
+  }
+
+  // Calculate dynamic metrics based on all active filters
+  const count = filtered.length;
+  const revenue = filtered.reduce((sum, tx) => sum + (tx.total || 0), 0);
+  const avgOrder = count > 0 ? revenue / count : 0;
+  const unprinted = filtered.filter(tx => !tx.receiptPrinted).length;
+
+  el.innerHTML = `
+  <div class="staff-scroll" style="width:100%; padding:20px 28px; display:flex; flex-direction:column; gap:24px; overflow-y:auto; min-height:0;">
+
+    <!-- Header -->
+    <header style="display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:16px; flex-shrink:0;">
+      <div>
+        <div style="display:flex; align-items:center; gap:10px;">
+          <span class="material-symbols-outlined text-primary" style="font-size:32px;">receipt_long</span>
+          <h1 class="text-headline-xl text-on-surface">Transactions</h1>
+        </div>
+        <p class="text-body-sm text-on-surface-variant mt-1">Completed orders ledger and payment history.</p>
+      </div>
+      <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+        <!-- X / Z-Report Button - Amber tinted with dark amber text -->
+        <button id="btn-tx-audit-modal" class="btn btn-secondary btn-sm" style="height:34px; padding:0 14px; border-radius:12px; font-weight:800; font-size:12px; display:inline-flex; align-items:center; gap:6px; background:rgba(251,172,3,0.16); border:1px solid rgba(251,172,3,0.35); color:#78350F; cursor:pointer;">
+          <span class="material-symbols-outlined" style="font-size:16px; color:#B45309;">account_balance</span>
+          X / Z-Report
+        </button>
+
+        ${unprinted > 0 ? `
+        <!-- Unprinted Warning Badge - Red/Coral tinted with dark red text -->
+        <div class="chip tx-unprinted-badge" style="height:34px; padding:0 12px; border-radius:12px; background:rgba(239,68,68,0.14); border:1px solid rgba(239,68,68,0.3); color:#7F1D1D; font-size:11px; font-weight:800; display:inline-flex; align-items:center; gap:5px; text-transform:uppercase; letter-spacing:0.04em;">
+          <span class="material-symbols-outlined" style="font-size:14px; color:#DC2626;">warning</span>
+          <span>${unprinted}</span> Unprinted
+        </div>
+        ` : ''}
+
+        <!-- Total Count - Slate tinted with high-contrast text -->
+        <div class="chip" style="height:34px; padding:0 12px; border-radius:12px; background:rgba(100,116,139,0.12); border:1px solid rgba(100,116,139,0.25); color:var(--color-on-surface-variant); font-size:11px; font-weight:700; display:inline-flex; align-items:center; gap:6px; text-transform:uppercase; letter-spacing:0.04em;">
+          <span style="width:6px; height:6px; border-radius:50%; background:var(--color-on-surface-variant); display:inline-block;"></span>
+          <span style="color:var(--color-on-surface); font-weight:900;">${count}</span> Total
+        </div>
+
+        <!-- Revenue - Emerald tinted with high-contrast dark green text -->
+        <div class="chip" style="height:34px; padding:0 12px; border-radius:12px; background:rgba(74,207,142,0.16); border:1px solid rgba(74,207,142,0.35); color:#064E3B; font-size:11px; font-weight:700; display:inline-flex; align-items:center; gap:6px; text-transform:uppercase; letter-spacing:0.04em;">
+          <span style="width:6px; height:6px; border-radius:50%; background:#4ACF8E; display:inline-block;"></span>
+          <span style="color:#043A2B; font-weight:900;">${formatCurrency(revenue)}</span> Revenue
+        </div>
+
+        ${count > 0 ? `
+        <!-- Average - Amber tinted with deep dark amber text -->
+        <div class="chip" style="height:34px; padding:0 12px; border-radius:12px; background:rgba(251,172,3,0.16); border:1px solid rgba(251,172,3,0.35); color:#78350F; font-size:11px; font-weight:700; display:inline-flex; align-items:center; gap:6px; text-transform:uppercase; letter-spacing:0.04em;">
+          <span style="width:6px; height:6px; border-radius:50%; background:#FBAC03; display:inline-block;"></span>
+          <span style="color:#451A03; font-weight:900;">${formatCurrency(avgOrder)}</span> Avg
+        </div>
+        ` : ''}
+      </div>
+    </header>
+
+    <!-- Filter Bar (Date Presets + Station / Category + Payment Method Pill Group) -->
+    <div class="card" style="background:var(--color-surface); border-radius:16px; padding:14px 18px; display:flex; align-items:center; justify-content:space-between; gap:16px; box-shadow:var(--shadow-card); border:1px solid var(--color-surface-container-high); overflow-x:auto; flex-shrink:0;">
+      
+      <div style="display:flex; align-items:center; gap:14px; min-width:max-content;">
+        <!-- 1. Date Options -->
+        <div style="display:flex; align-items:center; gap:8px;">
+          <span class="material-symbols-outlined" style="font-size:18px; color:var(--color-on-surface-variant);">date_range</span>
+          <div style="display:flex; gap:4px; background:var(--color-surface-container-low); padding:3px; border-radius:var(--radius-xl); border:1px solid var(--color-surface-container-high);">
+            <button class="tx-filter-btn ${activeFilter === 'today' ? 'tx-filter-btn--active' : ''}" data-filter="today">Today</button>
+            <button class="tx-filter-btn ${activeFilter === 'yesterday' ? 'tx-filter-btn--active' : ''}" data-filter="yesterday">Yesterday</button>
+            <button class="tx-filter-btn ${activeFilter === 'week' ? 'tx-filter-btn--active' : ''}" data-filter="week">This Week</button>
+            <button class="tx-filter-btn ${activeFilter === 'all' ? 'tx-filter-btn--active' : ''}" data-filter="all">All Time</button>
+            <button class="tx-filter-btn ${activeFilter === 'custom' ? 'tx-filter-btn--active' : ''}" data-filter="custom">Custom</button>
+          </div>
+        </div>
+
+        <!-- Custom Date Range (shown when Custom is active) -->
+        <div id="tx-custom-range" style="display:${activeFilter === 'custom' ? 'flex' : 'none'}; align-items:center; gap:8px;">
+          <input type="date" id="tx-date-start" class="input" value="${customStart}" style="width:140px; padding:5px 8px; font-size:12px;">
+          <span style="color:var(--color-on-surface-variant); font-size:12px;">to</span>
+          <input type="date" id="tx-date-end" class="input" value="${customEnd}" style="width:140px; padding:5px 8px; font-size:12px;">
+          <button id="tx-apply-range" class="btn btn-primary btn-sm" style="font-size:11px; padding:4px 10px; background:#FFB703; color:#412d00; font-weight:700; border-radius:8px;">
+            <span class="material-symbols-outlined" style="font-size:14px;">check</span> Apply
+          </button>
+        </div>
+
+        <div style="height:24px; width:1px; background:var(--color-surface-container-high); flex-shrink:0;"></div>
+
+        <!-- 2. Category Filter Pill Group (Kitchen, Bar, Grill) -->
+        <div style="display:flex; align-items:center; gap:8px;">
+          <span class="material-symbols-outlined" style="font-size:18px; color:var(--color-on-surface-variant);">restaurant</span>
+          <div class="category-filter-bar">
+            ${CATEGORIES.map(cat => `
+              <button class="category-pill ${selectedCategory === cat.id ? 'category-pill--active' : ''}" data-cat="${cat.id}">
+                <span class="material-symbols-outlined" style="font-size:14px;">${cat.icon}</span>
+                ${cat.label}
+              </button>
+            `).join('')}
+          </div>
+        </div>
+
+        <div style="height:24px; width:1px; background:var(--color-surface-container-high); flex-shrink:0;"></div>
+
+        <!-- 3. Payment Method Filter Pill Group (All, Cash, Card, Mobile) -->
+        <div style="display:flex; align-items:center; gap:8px;">
+          <span class="material-symbols-outlined" style="font-size:18px; color:var(--color-on-surface-variant);">credit_card</span>
+          <div class="payment-method-filter-bar">
+            ${PAYMENT_METHODS.map(pm => `
+              <button class="pay-method-pill ${selectedPaymentMethod === pm.id ? 'pay-method-pill--active' : ''}" data-method="${pm.id}">
+                <span class="material-symbols-outlined" style="font-size:14px;">${pm.icon}</span>
+                ${pm.label}
+              </button>
+            `).join('')}
+          </div>
+        </div>
+      </div>
+
+      <!-- Active Filter Summary Chip -->
+      <div style="margin-left:auto; flex-shrink:0;">
+        <span class="chip" style="background:rgba(251,172,3,0.14); border:1px solid rgba(251,172,3,0.3); color:#78350F; font-size:11px; font-weight:800; padding:5px 12px; border-radius:10px; display:inline-flex; align-items:center; gap:5px; white-space:nowrap;">
+          <span class="material-symbols-outlined" style="font-size:14px; color:#B45309;">schedule</span>
+          ${getFilterLabel()} • ${CATEGORIES.find(c => c.id === selectedCategory)?.label || 'All'} • ${PAYMENT_METHODS.find(p => p.id === selectedPaymentMethod)?.label || 'All'}
+        </span>
+      </div>
+    </div>
+
+    <!-- Transactions List -->
+    <div id="tx-list-container" style="display:flex; flex-direction:column; gap:12px;">
+      ${filtered.length === 0 ? `
+        <div class="card" style="background:var(--color-surface); border-radius:16px; padding:60px 0; text-align:center; box-shadow:var(--shadow-card); border:1px solid var(--color-surface-container-high);">
+          <span class="material-symbols-outlined" style="font-size:56px; opacity:0.2; display:block; margin-bottom:16px;">receipt_long</span>
+          <p class="text-body-md text-on-surface-variant" style="font-weight:600;">No transactions found for this selection.</p>
+          <p class="text-label-md text-on-surface-variant" style="opacity:0.75; margin-top:6px;">Try adjusting category (${CATEGORIES.find(c => c.id === selectedCategory)?.label}), payment method (${PAYMENT_METHODS.find(p => p.id === selectedPaymentMethod)?.label}), or date range.</p>
+        </div>
+      ` : filtered.map(tx => renderTransactionCard(tx)).join('')}
+    </div>
+  </div>`;
+
+  // Bind filter events
+  bindFilterEvents(el);
+}
+
+/* ── Filter Event Binding ────────────────────────────────────────────────── */
+
+function bindFilterEvents(el) {
+  // X / Z-Report trigger
+  el.querySelector('#btn-tx-audit-modal')?.addEventListener('click', () => {
+    openCashDrawerAuditModal({ mode: 'Z_REPORT' });
+  });
+
+  // Preset date filter buttons
+  el.querySelectorAll('.tx-filter-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      activeFilter = btn.dataset.filter;
+      const customRange = el.querySelector('#tx-custom-range');
+      if (customRange) {
+        customRange.style.display = activeFilter === 'custom' ? 'flex' : 'none';
+      }
+      renderTransactions(el);
+    });
+  });
+
+  // Station / Category Filter Pills
+  el.querySelectorAll('.category-pill').forEach(btn => {
+    btn.addEventListener('click', () => {
+      selectedCategory = btn.dataset.cat;
+      renderTransactions(el);
+    });
+  });
+
+  // Payment Method Filter Pills
+  el.querySelectorAll('.pay-method-pill').forEach(btn => {
+    btn.addEventListener('click', () => {
+      selectedPaymentMethod = btn.dataset.method;
+      renderTransactions(el);
+    });
+  });
+
+  // Custom date range apply
+  el.querySelector('#tx-apply-range')?.addEventListener('click', () => {
+    const startEl = el.querySelector('#tx-date-start');
+    const endEl = el.querySelector('#tx-date-end');
+    if (startEl && endEl) {
+      customStart = startEl.value;
+      customEnd = endEl.value;
+      if (!customStart || !customEnd) {
+        showToast('Select both start and end dates', 'error');
+        return;
+      }
+      if (new Date(customEnd) < new Date(customStart)) {
+        showToast('End date must be after start date', 'error');
+        return;
+      }
+      activeFilter = 'custom';
+      renderTransactions(el);
+    }
+  });
+
+  // Expand/collapse transaction details
+  el.querySelectorAll('.tx-expand-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const details = btn.closest('.tx-card')?.querySelector('.tx-details');
+      if (details) {
+        const isOpen = details.style.display !== 'none';
+        details.style.display = isOpen ? 'none' : 'block';
+        const icon = btn.querySelector('.material-symbols-outlined');
+        if (icon) icon.style.transform = isOpen ? '' : 'rotate(180deg)';
+      }
+    });
+  });
+
+  // Print / Reprint receipt
+  el.querySelectorAll('.tx-print-btn').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const txId = btn.dataset.txId;
+      const tx = transactionStore.getAll().find(t => t.id === txId);
+      if (!tx) {
+        showToast('Transaction not found', 'error');
+        return;
+      }
+      const wasPrinted = tx.receiptPrinted;
+      const printSent = await printReceipt({
+        orderId: tx.orderId || tx.id,
+        items: tx.items || [],
+        subtotal: tx.subtotal || 0,
+        tax: tx.tax || 0,
+        total: tx.total || 0,
+        paymentMethod: tx.paymentMethod || 'Cash',
+        table: tx.table || 'N/A',
+        orderType: tx.orderType || 'WALK_IN'
+      });
+      if (printSent) {
+        transactionStore.markReceiptPrinted(txId);
+        if (!wasPrinted) {
+          showToast('Receipt printed — flag cleared', 'success');
+        } else {
+          showToast('Receipt re-printed', 'success');
+        }
+      } else {
+        showToast('Printer not configured — receipt not sent', 'info');
+      }
+    });
+  });
+}
+
+/* ── Transaction Card ────────────────────────────────────────────────────── */
+
+function renderTransactionCard(tx) {
+  const timeStr = new Date(tx.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const dateStr = new Date(tx.timestamp).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
+  const orderTypeLabel = tx.orderType === 'WALK_IN' ? 'Walk-in' : `Table ${tx.table}`;
+  const payIcon = tx.paymentMethod === 'Card' ? 'credit_card' : tx.paymentMethod === 'Mobile' ? 'phone_iphone' : 'payments';
+
+  const itemCount = tx.items ? tx.items.length : 0;
+
+  // Station badges in order
+  const stationsPresent = [...new Set((tx.items || []).map(i => resolveItemCategory(i.item || i)))];
+
+  return `
+  <div class="card tx-card" style="background:var(--color-surface); border-radius:16px; overflow:hidden; box-shadow:var(--shadow-card); border:1px solid var(--color-surface-container-high);">
+    <!-- Card Header -->
+    <div style="padding:16px 20px; display:flex; justify-content:space-between; align-items:flex-start; gap:16px;">
+      <div style="display:flex; align-items:center; gap:12px;">
+        <div style="width:42px; height:42px; border-radius:12px; background:rgba(74,207,142,0.16); border:1px solid rgba(74,207,142,0.35); display:flex; align-items:center; justify-content:center; flex-shrink:0;">
+          <span class="material-symbols-outlined" style="color:#043A2B; font-size:22px;">check_circle</span>
+        </div>
+        <div>
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <span class="text-headline-sm" style="color:var(--color-on-surface); font-weight:900; font-size:16px;">#${tx.orderId ? tx.orderId.split('_').pop() : tx.id.split('_').pop()}</span>
+            
+            <!-- PAID Status Pill -->
+            <span class="chip" style="background:rgba(74,207,142,0.18); border:1px solid rgba(74,207,142,0.4); color:#043A2B; font-size:10px; font-weight:800; padding:3px 8px; border-radius:6px; letter-spacing:0.04em;">
+              PAID
+            </span>
+            
+            ${stationsPresent.map(st => {
+              const bg = st === 'BAR' ? 'rgba(251,172,3,0.16)' : st === 'GRILL' ? 'rgba(234,88,12,0.16)' : 'rgba(74,207,142,0.16)';
+              const bdr = st === 'BAR' ? 'rgba(251,172,3,0.35)' : st === 'GRILL' ? 'rgba(234,88,12,0.35)' : 'rgba(74,207,142,0.35)';
+              const col = st === 'BAR' ? '#78350F' : st === 'GRILL' ? '#7C2D12' : '#043A2B';
+              return `<span class="chip" style="background:${bg}; border:1px solid ${bdr}; color:${col}; font-size:9px; font-weight:800; padding:2px 6px; border-radius:6px; letter-spacing:0.02em;">${st}</span>`;
+            }).join('')}
+
+            ${!tx.receiptPrinted ? `
+            <span class="chip tx-unprinted-badge" style="background:rgba(239,68,68,0.14); border:1px solid rgba(239,68,68,0.35); color:#7F1D1D; font-size:10px; font-weight:800; padding:2px 8px; border-radius:6px; display:inline-flex; align-items:center; gap:3px;">
+              <span class="material-symbols-outlined" style="font-size:12px; color:#DC2626;">warning</span> Unprinted
+            </span>
+            ` : `
+            <span class="chip" style="background:rgba(74,207,142,0.14); border:1px solid rgba(74,207,142,0.3); color:#043A2B; font-size:10px; font-weight:800; padding:2px 8px; border-radius:6px; display:inline-flex; align-items:center; gap:3px;">
+              <span class="material-symbols-outlined" style="font-size:12px; color:#4ACF8E;">print</span> Printed
+            </span>
+            `}
+          </div>
+          <div class="text-label-md" style="color:var(--color-on-surface-variant); font-size:12px; font-weight:600; margin-top:3px;">
+            ${dateStr} • ${timeStr} • <span style="color:var(--color-on-surface); font-weight:700;">${orderTypeLabel}</span> • Server: <span style="color:var(--color-on-surface); font-weight:700;">${tx.waiter || 'Staff'}</span>
+          </div>
+        </div>
+      </div>
+      <div style="text-align:right;">
+        <div class="text-headline-sm" style="color:var(--color-on-surface); font-weight:900; font-size:17px; font-family:var(--font-mono);">${formatCurrency(tx.total || 0)}</div>
+        <div class="text-label-md" style="color:var(--color-on-surface-variant); font-size:11px; font-weight:700; margin-top:3px; display:flex; align-items:center; justify-content:flex-end; gap:4px;">
+          <span class="material-symbols-outlined" style="font-size:14px; color:var(--color-on-surface-variant);">${payIcon}</span> ${tx.paymentMethod || 'Cash'}
+        </div>
+      </div>
+    </div>
+
+    <!-- Action Buttons -->
+    <div style="display:flex; border-top:1px solid var(--color-surface-container-high);">
+      <button class="tx-print-btn" data-tx-id="${tx.id}" style="flex:1; padding:10px 20px; background:var(--color-surface-container-low); border:none; border-right:1px solid var(--color-surface-container-high); cursor:pointer; display:flex; align-items:center; justify-content:center; gap:6px; color:var(--color-on-surface); font-size:12px; font-weight:700; font-family:var(--font-primary); transition:background var(--duration-fast);" onmouseover="this.style.background='var(--color-surface-container)'" onmouseout="this.style.background='var(--color-surface-container-low)'">
+        <span class="material-symbols-outlined" style="font-size:16px; color:var(--color-on-surface-variant);">print</span>
+        Print Receipt
+      </button>
+      <button class="tx-expand-btn" style="flex:1; padding:10px 20px; background:var(--color-surface-container-low); border:none; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:6px; color:var(--color-on-surface); font-size:12px; font-weight:700; font-family:var(--font-primary); transition:background var(--duration-fast);" onmouseover="this.style.background='var(--color-surface-container)'" onmouseout="this.style.background='var(--color-surface-container-low)'">
+        <span class="material-symbols-outlined" style="font-size:16px; color:var(--color-on-surface-variant); transition:transform 0.2s;">expand_more</span>
+        View ${itemCount} item${itemCount !== 1 ? 's' : ''}
+      </button>
+    </div>
+
+    <!-- Collapsible Details -->
+    <div class="tx-details" style="display:none; padding:16px 20px; background:var(--color-surface-container-lowest); border-top:1px solid var(--color-surface-container-high);">
+      ${tx.items && tx.items.length > 0 ? tx.items.map(i => {
+        const itemName = i.name || i.item?.name || i.itemName || i.item?.itemName || 'Unknown Item';
+        const itemPrice = i.price || i.item?.sellingPrice || i.item?.price || 0;
+        const itemQty = i.qty || 1;
+        const cat = resolveItemCategory(i.item || i);
+        const catBg = cat === 'BAR' ? 'rgba(251,172,3,0.16)' : cat === 'GRILL' ? 'rgba(234,88,12,0.16)' : 'rgba(74,207,142,0.16)';
+        const catBdr = cat === 'BAR' ? 'rgba(251,172,3,0.35)' : cat === 'GRILL' ? 'rgba(234,88,12,0.35)' : 'rgba(74,207,142,0.35)';
+        const catColor = cat === 'BAR' ? '#78350F' : cat === 'GRILL' ? '#7C2D12' : '#043A2B';
+        const isCatMatch = selectedCategory === 'ALL' || cat === selectedCategory;
+
+        return `
+        <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 0; border-bottom:1px dashed var(--color-surface-container-high); opacity:${isCatMatch ? '1' : '0.5'};">
+          <div style="display:flex; align-items:center; gap:10px;">
+            <div style="width:28px; height:28px; border-radius:6px; background:var(--color-surface-container-high); display:flex; align-items:center; justify-content:center; font-size:11px; font-weight:800; color:var(--color-on-surface);">
+              ${itemQty}×
+            </div>
+            <span class="text-body-sm" style="color:var(--color-on-surface); font-weight:${isCatMatch ? '700' : '500'};">${itemName}</span>
+            <span class="chip" style="background:${catBg}; border:1px solid ${catBdr}; color:${catColor}; font-size:9px; padding:1px 6px; font-weight:800; border-radius:6px;">${cat}</span>
+          </div>
+          <span class="text-body-sm" style="font-family:var(--font-mono); font-weight:800; color:var(--color-on-surface);">${formatCurrency(itemPrice * itemQty)}</span>
+        </div>
+        `;
+      }).join('') : '<div style="text-align:center; padding:12px; color:var(--color-on-surface-variant); font-size:12px;">No item details available</div>'}
+
+      <!-- Totals -->
+      <div style="margin-top:12px; padding-top:12px; border-top:1px solid var(--color-surface-container-high);">
+        <div style="display:flex; justify-content:space-between; margin-bottom:6px; font-size:12px; color:var(--color-on-surface-variant); font-weight:600;">
+          <span>Subtotal</span><span style="font-family:var(--font-mono); color:var(--color-on-surface); font-weight:700;">${formatCurrency(tx.subtotal || 0)}</span>
+        </div>
+        <div style="display:flex; justify-content:space-between; margin-bottom:8px; font-size:12px; color:var(--color-on-surface-variant); font-weight:600;">
+          <span>VAT</span><span style="font-family:var(--font-mono); color:var(--color-on-surface); font-weight:700;">${formatCurrency(tx.tax || 0)}</span>
+        </div>
+        <div style="display:flex; justify-content:space-between; padding-top:8px; border-top:1px solid var(--color-surface-container-high); font-size:15px; font-weight:800;">
+          <span style="color:var(--color-on-surface);">Total</span>
+          <span style="color:var(--color-on-surface); font-family:var(--font-mono); font-weight:900;">${formatCurrency(tx.total || 0)}</span>
+        </div>
+      </div>
+    </div>
+  </div>
+  `;
+}

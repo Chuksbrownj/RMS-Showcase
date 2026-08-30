@@ -1,0 +1,1153 @@
+/**
+ * staffStore.js — Global Staff Management & Auto-Roster Store
+ * Manages employees, roles, schedule assignments, and clock-in validation.
+ *
+ * Exposes:
+ *   - employees CRUD
+ *   - roles CRUD
+ *   - schedule (roster) with add/remove shift blocks
+ *   - validateClockIn(pin, currentTime) → boolean
+ *   - generateRoster(startDate, endDate, staffList) → schedule[]
+ */
+
+import { auditLogStore } from './utils/auditLogStore.js';
+
+const STORAGE_KEY = 'rms_staff_data';
+
+/* ── Seed Data ──────────────────────────────────────────────────────────── */
+
+const SEED_ROLES = [
+  { id: 'role_waiter',        name: 'WAITER',          label: 'Waitstaff',   color: '#4ACF8E', hourlyWage: 14.50 },
+  { id: 'role_chef_bartender', name: 'CHEF_BARTENDER', label: 'Chef/Bartender', color: '#FF6B35', hourlyWage: 18.00 },
+  { id: 'role_manager',       name: 'MANAGER',         label: 'Manager',     color: '#FFB703', hourlyWage: 22.00 },
+  { id: 'role_superadmin',    name: 'SUPERADMIN',      label: 'Superadmin',  color: '#B7C4FF', hourlyWage: 25.00 },
+];
+
+const SEED_EMPLOYEES = [
+  {
+    id: 'emp_001',
+    name: 'Jenny Wilson',
+    role: 'WAITER',
+    pin: '1234',
+    hourlyWage: 14.50,
+    email: 'jenny@midnight.com',
+    phone: '+1 555-0101',
+    startDate: '2025-03-15',
+    status: 'active',
+    avatar: null,
+  },
+  {
+    id: 'emp_002',
+    name: 'Marco Esposito',
+    role: 'CHEF_BARTENDER',
+    pin: '5678',
+    hourlyWage: 18.00,
+    email: 'marco@midnight.com',
+    phone: '+1 555-0102',
+    startDate: '2024-11-01',
+    status: 'active',
+    avatar: null,
+  },
+  {
+    id: 'emp_003',
+    name: 'Sam Okafor',
+    role: 'MANAGER',
+    pin: '9999',
+    hourlyWage: 22.00,
+    email: 'sam@midnight.com',
+    phone: '+1 555-0103',
+    startDate: '2024-06-20',
+    status: 'active',
+    avatar: null,
+  },
+  {
+    id: 'emp_004',
+    name: 'Superadmin Root',
+    role: 'SUPERADMIN',
+    pin: '0000',
+    hourlyWage: 25.00,
+    email: 'admin@midnight.com',
+    phone: '+1 555-0000',
+    startDate: '2024-01-01',
+    status: 'active',
+    avatar: null,
+  },
+  {
+    id: 'emp_005',
+    name: 'Luca Ferretti',
+    role: 'WAITER',
+    pin: '2345',
+    hourlyWage: 14.50,
+    email: 'luca@midnight.com',
+    phone: '+1 555-0104',
+    startDate: '2025-06-01',
+    status: 'active',
+    avatar: null,
+  },
+  {
+    id: 'emp_006',
+    name: 'Aisha Patel',
+    role: 'WAITER',
+    pin: '3456',
+    hourlyWage: 14.50,
+    email: 'aisha@midnight.com',
+    phone: '+1 555-0105',
+    startDate: '2025-07-10',
+    status: 'active',
+    avatar: null,
+  },
+  {
+    id: 'emp_007',
+    name: 'Diego Morales',
+    role: 'CHEF_BARTENDER',
+    pin: '4567',
+    hourlyWage: 18.00,
+    email: 'diego@midnight.com',
+    phone: '+1 555-0106',
+    startDate: '2025-01-15',
+    status: 'active',
+    avatar: null,
+  },
+  {
+    id: 'emp_008',
+    name: 'Nina Kowalski',
+    role: 'WAITER',
+    pin: '6789',
+    hourlyWage: 14.50,
+    email: 'nina@midnight.com',
+    phone: '+1 555-0107',
+    startDate: '2025-08-01',
+    status: 'inactive',
+    avatar: null,
+  },
+];
+
+/* ── Helpers ─────────────────────────────────────────────────────────────── */
+
+function generateId(prefix) {
+  return `${prefix}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function toISODate(d) {
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function getWeekday(d) {
+  return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()];
+}
+
+function addDays(d, n) {
+  const r = new Date(d);
+  r.setDate(r.getDate() + n);
+  return r;
+}
+
+/* ── Auto-Roster Generator ──────────────────────────────────────────────── */
+
+/**
+ * Required shifts per day-of-week for each role.
+ * Values = minimum staff needed during the shift.
+ */
+const SHIFTS_REQUIRED = {
+  Mon: { WAITER: 3, CHEF_BARTENDER: 2, MANAGER: 1 },
+  Tue: { WAITER: 3, CHEF_BARTENDER: 2, MANAGER: 1 },
+  Wed: { WAITER: 3, CHEF_BARTENDER: 2, MANAGER: 1 },
+  Thu: { WAITER: 3, CHEF_BARTENDER: 2, MANAGER: 1 },
+  Fri: { WAITER: 4, CHEF_BARTENDER: 2, MANAGER: 1 },
+  Sat: { WAITER: 4, CHEF_BARTENDER: 2, MANAGER: 1 },
+  Sun: { WAITER: 2, CHEF_BARTENDER: 1, MANAGER: 0 },
+};
+
+export const DEFAULT_SHIFT_CONFIGS = [
+  { id: 'morning', label: 'Morning Shift', enabled: true, startTime: '08:00', endTime: '16:00' },
+  { id: 'afternoon', label: 'Afternoon Shift', enabled: true, startTime: '14:00', endTime: '22:00' },
+  { id: 'night', label: 'Night Shift', enabled: false, startTime: '22:00', endTime: '06:00' },
+];
+
+export function calculateShiftHours(start, end) {
+  if (!start || !end) return 8;
+  const [sh, sm] = start.split(':').map(Number);
+  const [eh, em] = end.split(':').map(Number);
+  let durationMinutes = (eh * 60 + em) - (sh * 60 + sm);
+  if (durationMinutes < 0) durationMinutes += 24 * 60; // overnight shift crossing midnight
+  return Number((durationMinutes / 60).toFixed(1)) || 8;
+}
+
+/**
+ * Standard shift time blocks fallback.
+ */
+const SHIFT_BLOCKS = [
+  { id: 'morning', label: 'Morning', start: '08:00', end: '16:00', hours: 8 },
+  { id: 'afternoon', label: 'Afternoon', start: '14:00', end: '22:00', hours: 8 },
+  { id: 'night', label: 'Night', start: '22:00', end: '06:00', hours: 8 },
+];
+
+/**
+ * Generates a roster for the given date range with customizable shift times and role targets.
+ * @param {string} startDate ISO date string (YYYY-MM-DD)
+ * @param {string} endDate   ISO date string (YYYY-MM-DD)
+ * @param {Array}  [staffList] Array of employee objects (or uses seed data)
+ * @param {Array}  [targetRoles] Array of role names to include
+ * @param {Array}  [customShiftConfigs] Configurable shift blocks [{id, label, enabled, startTime, endTime}]
+ * @returns {Array} Array of shift objects
+ */
+export function generateRoster(startDate, endDate, staffList = null, targetRoles = null, customShiftConfigs = null) {
+  const employees = (staffList || SEED_EMPLOYEES).filter(e => e.status === 'active');
+  const schedule = [];
+
+  // Filter custom shift blocks (only enabled ones)
+  const activeBlocks = (customShiftConfigs && customShiftConfigs.filter(b => b.enabled).length > 0)
+    ? customShiftConfigs.filter(b => b.enabled).map(b => ({
+        id: b.id,
+        label: b.label || b.id.toUpperCase(),
+        start: b.startTime || b.start || '08:00',
+        end: b.endTime || b.end || '16:00',
+        hours: calculateShiftHours(b.startTime || b.start, b.endTime || b.end)
+      }))
+    : SHIFT_BLOCKS;
+
+  const start = new Date(startDate + 'T00:00:00');
+  const end = new Date(endDate + 'T23:59:59');
+
+  // Track hours per employee to prevent over-scheduling
+  const hoursTracker = {};
+  employees.forEach(e => { hoursTracker[e.id] = 0; });
+
+  // Track which employees are already assigned on each day to prevent double-booking
+  const dailyAssignments = {};
+
+  let current = new Date(start);
+  while (current <= end) {
+    const dayName = getWeekday(current);
+    const dateStr = toISODate(current);
+    dailyAssignments[dateStr] = dailyAssignments[dateStr] || new Set();
+
+    const required = SHIFTS_REQUIRED[dayName] || { WAITER: 2, CHEF_BARTENDER: 1, MANAGER: 0 };
+
+    for (const [roleName, count] of Object.entries(required)) {
+      if (count === 0) continue;
+      if (targetRoles && Array.isArray(targetRoles) && !targetRoles.includes(roleName)) continue;
+
+      const eligible = employees.filter(e =>
+        e.role === roleName &&
+        !dailyAssignments[dateStr].has(e.id) &&
+        hoursTracker[e.id] < 40 // weekly cap
+      );
+
+      // Shuffle for variety
+      const shuffled = eligible.sort(() => Math.random() - 0.5);
+      const assigned = shuffled.slice(0, count);
+
+      for (let i = 0; i < assigned.length; i++) {
+        const emp = assigned[i];
+        // Rotate through active shift blocks based on index
+        const block = activeBlocks[i % activeBlocks.length];
+
+        schedule.push({
+          id: generateId('shift'),
+          employeeId: emp.id,
+          employeeName: emp.name,
+          role: emp.role,
+          date: dateStr,
+          dayOfWeek: dayName,
+          shiftBlock: block.id,
+          shiftLabel: block.label,
+          startTime: block.start,
+          endTime: block.end,
+          hours: block.hours,
+          status: 'scheduled', // scheduled | completed | absent | swapped
+        });
+
+        dailyAssignments[dateStr].add(emp.id);
+        hoursTracker[emp.id] += block.hours;
+      }
+    }
+
+    current = addDays(current, 1);
+  }
+
+  return schedule;
+}
+
+/* ── Seed Permissions ─────────────────────────────────────────────────── */
+
+const PERMISSION_KEYS = [
+  'View Dashboard', 'Manage Staff', 'Manage Inventory',
+  'View Reports', 'Enter Orders', 'Override Prices',
+  'Manage Roles', 'View Own Tables', 'Fulfill Orders',
+];
+
+const SEED_PERMISSIONS = {
+  SUPERADMIN: {
+    'View Dashboard': true, 'Manage Staff': true, 'Manage Inventory': true,
+    'View Reports': true, 'Enter Orders': true, 'Override Prices': true,
+    'Manage Roles': true, 'View Own Tables': true, 'Fulfill Orders': true,
+  },
+  MANAGER: {
+    'View Dashboard': true, 'Manage Staff': true, 'Manage Inventory': true,
+    'View Reports': true, 'Enter Orders': true, 'Override Prices': true,
+    'Manage Roles': false, 'View Own Tables': true, 'Fulfill Orders': false,
+  },
+  WAITER: {
+    'View Dashboard': false, 'Manage Staff': false, 'Manage Inventory': false,
+    'View Reports': false, 'Enter Orders': true, 'Override Prices': false,
+    'Manage Roles': false, 'View Own Tables': true, 'Fulfill Orders': false,
+  },
+  CHEF_BARTENDER: {
+    'View Dashboard': false, 'Manage Staff': false, 'Manage Inventory': false,
+    'View Reports': false, 'Enter Orders': false, 'Override Prices': false,
+    'Manage Roles': false, 'View Own Tables': false, 'Fulfill Orders': true,
+  },
+};
+
+/* ── Store ───────────────────────────────────────────────────────────────── */
+
+const MAX_MOVE_HISTORY = 50;
+
+class StaffStore {
+  constructor() {
+    this.listeners = new Set();
+    this.state = this._load();
+    this._moveHistory = [];
+  }
+
+  _load() {
+    const initial = {
+      employees: JSON.parse(JSON.stringify(SEED_EMPLOYEES)),
+      roles: JSON.parse(JSON.stringify(SEED_ROLES)),
+      schedule: [],
+      rolePermissions: JSON.parse(JSON.stringify(SEED_PERMISSIONS)),
+    };
+    if (typeof localStorage === 'undefined') {
+      return initial;
+    }
+    try {
+      const data = localStorage.getItem(STORAGE_KEY);
+      if (data && data !== 'undefined' && data !== 'null') {
+        const parsed = JSON.parse(data);
+        if (parsed && Array.isArray(parsed.employees) && Array.isArray(parsed.roles)) {
+          return {
+            employees: parsed.employees,
+            roles: parsed.roles,
+            schedule: Array.isArray(parsed.schedule) ? parsed.schedule : [],
+            rolePermissions: (parsed.rolePermissions && typeof parsed.rolePermissions === 'object') ? parsed.rolePermissions : initial.rolePermissions,
+          };
+        }
+      }
+    } catch (e) {
+      console.warn('[StaffStore] Corrupted staff state detected, resetting to seed defaults:', e);
+      try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
+    }
+    this._save(initial);
+    return initial;
+  }
+
+  _save(state) {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      }
+    } catch (e) {
+      console.error('[StaffStore] Error saving staff store', e);
+    }
+  }
+
+  _notify() {
+    this._save(this.state);
+    this.listeners.forEach(cb => {
+      try { cb(this.state); } catch (err) { console.error(err); }
+    });
+  }
+
+  subscribe(listener) {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  getState() {
+    return this.state;
+  }
+
+  /* ── Employees ────────────────────────────────────────────────────────── */
+
+  getEmployees() {
+    return [...this.state.employees];
+  }
+
+  getActiveEmployees() {
+    return this.state.employees.filter(e => e.status === 'active');
+  }
+
+  getEmployeeById(id) {
+    return this.state.employees.find(e => e.id === id) || null;
+  }
+
+  getEmployeeByPin(pin) {
+    return this.state.employees.find(e => e.pin === pin) || null;
+  }
+
+  addEmployee(data) {
+    const emp = {
+      id: generateId('emp'),
+      name: data.name || 'New Employee',
+      role: data.role || 'WAITER',
+      pin: data.pin || String(Math.floor(1000 + Math.random() * 9000)),
+      payType: data.payType || 'Hourly',
+      payRate: Number(data.payRate) || Number(data.hourlyWage) || 14.50,
+      hourlyWage: Number(data.payRate) || Number(data.hourlyWage) || 14.50,
+      dateOfBirth: data.dateOfBirth || '',
+      email: data.email || '',
+      phone: data.phone || '',
+      emergencyContactName: data.emergencyContactName || '',
+      emergencyContactPhone: data.emergencyContactPhone || '',
+      address: data.address || '',
+      startDate: data.startDate || toISODate(new Date()),
+      status: 'active',
+      avatar: null,
+    };
+    this.state.employees.push(emp);
+    this._notify();
+
+    try {
+      auditLogStore.logMutation({
+        action: 'CREATE',
+        module: 'DIRECTORY',
+        target: { id: emp.id, name: emp.name, entityType: 'EMPLOYEE' },
+        details: `Created new employee profile '${emp.name}' (Role: ${emp.role}, Rate: ₦${emp.hourlyWage}/hr)`
+      });
+    } catch (_) {}
+
+    return emp;
+  }
+
+  updateEmployee(id, updates) {
+    const idx = this.state.employees.findIndex(e => e.id === id);
+    if (idx === -1) return null;
+    const oldEmp = { ...this.state.employees[idx] };
+    this.state.employees[idx] = { ...this.state.employees[idx], ...updates };
+    this._notify();
+
+    try {
+      const changedKeys = Object.keys(updates).filter(k => oldEmp[k] !== updates[k]);
+      let diffDetails = `Updated employee '${oldEmp.name}'`;
+      if (updates.hourlyWage && updates.hourlyWage !== oldEmp.hourlyWage) {
+        diffDetails = `Updated hourly rate from ₦${oldEmp.hourlyWage}/hr to ₦${updates.hourlyWage}/hr`;
+      } else if (updates.role && updates.role !== oldEmp.role) {
+        diffDetails = `Changed role from ${oldEmp.role} to ${updates.role}`;
+      } else if (changedKeys.length > 0) {
+        diffDetails = `Updated fields: ${changedKeys.join(', ')}`;
+      }
+
+      auditLogStore.logMutation({
+        action: 'UPDATE',
+        module: 'DIRECTORY',
+        target: { id, name: oldEmp.name, entityType: 'EMPLOYEE' },
+        details: diffDetails
+      });
+    } catch (_) {}
+
+    return this.state.employees[idx];
+  }
+
+  deleteEmployee(id) {
+    const targetEmp = this.getEmployeeById(id);
+    this.state.employees = this.state.employees.filter(e => e.id !== id);
+    this._notify();
+
+    try {
+      auditLogStore.logMutation({
+        action: 'DELETE',
+        module: 'DIRECTORY',
+        target: { id, name: targetEmp ? targetEmp.name : id, entityType: 'EMPLOYEE' },
+        details: `Deleted employee profile '${targetEmp ? targetEmp.name : id}'`
+      });
+    } catch (_) {}
+  }
+
+  toggleEmployeeStatus(id) {
+    const emp = this.getEmployeeById(id);
+    if (!emp) return null;
+    emp.status = emp.status === 'active' ? 'inactive' : 'active';
+    this._notify();
+
+    try {
+      auditLogStore.logMutation({
+        action: 'UPDATE',
+        module: 'DIRECTORY',
+        target: { id, name: emp.name, entityType: 'EMPLOYEE' },
+        details: `Changed status to '${emp.status}'`
+      });
+    } catch (_) {}
+
+    return emp;
+  }
+
+  /* ── Roles ────────────────────────────────────────────────────────────── */
+
+  getRoles() {
+    return [...this.state.roles];
+  }
+
+  getRoleByName(name) {
+    return this.state.roles.find(r => r.name === name) || null;
+  }
+
+  addRole(data) {
+    const role = {
+      id: generateId('role'),
+      name: data.name || 'NEW_ROLE',
+      label: data.label || data.name || 'New Role',
+      color: data.color || '#9e8f78',
+      hourlyWage: Number(data.hourlyWage) || 14.50,
+    };
+    this.state.roles.push(role);
+    this._notify();
+    return role;
+  }
+
+  updateRole(id, updates) {
+    const idx = this.state.roles.findIndex(r => r.id === id);
+    if (idx === -1) return null;
+    this.state.roles[idx] = { ...this.state.roles[idx], ...updates };
+    this._notify();
+    return this.state.roles[idx];
+  }
+
+  /* ── Schedule / Roster ────────────────────────────────────────────────── */
+
+  getSchedule() {
+    return [...this.state.schedule];
+  }
+
+  getScheduleForDate(dateStr) {
+    return this.state.schedule.filter(s => s.date === dateStr);
+  }
+
+  getScheduleForEmployee(employeeId) {
+    return this.state.schedule.filter(s => s.employeeId === employeeId);
+  }
+
+  getScheduleForWeek(startDate) {
+    const start = new Date(startDate + 'T00:00:00');
+    const end = addDays(start, 6);
+    const startStr = toISODate(start);
+    const endStr = toISODate(end);
+    return this.state.schedule.filter(s => s.date >= startStr && s.date <= endStr);
+  }
+
+  addShift(shift) {
+    const newShift = {
+      id: generateId('shift'),
+      employeeId: shift.employeeId,
+      employeeName: shift.employeeName || '',
+      role: shift.role || '',
+      date: shift.date,
+      dayOfWeek: shift.dayOfWeek || getWeekday(new Date(shift.date + 'T00:00:00')),
+      shiftBlock: shift.shiftBlock || 'full',
+      shiftLabel: shift.shiftLabel || 'Full Day',
+      startTime: shift.startTime || '08:00',
+      endTime: shift.endTime || '17:00',
+      hours: Number(shift.hours) || 8,
+      status: 'scheduled',
+    };
+    this.state.schedule.push(newShift);
+    this._notify();
+
+    try {
+      auditLogStore.logMutation({
+        action: 'CREATE',
+        module: 'ROSTER',
+        target: { id: newShift.id, name: newShift.employeeName, entityType: 'SHIFT' },
+        details: `Scheduled ${newShift.shiftLabel} shift on ${newShift.date} (${newShift.startTime}-${newShift.endTime}) for ${newShift.employeeName}`
+      });
+    } catch (_) {}
+
+    return newShift;
+  }
+
+  removeShift(shiftId) {
+    const targetShift = this.state.schedule.find(s => s.id === shiftId);
+    this.state.schedule = this.state.schedule.filter(s => s.id !== shiftId);
+    this._notify();
+
+    try {
+      auditLogStore.logMutation({
+        action: 'DELETE',
+        module: 'ROSTER',
+        target: { id: shiftId, name: targetShift ? targetShift.employeeName : 'Shift', entityType: 'SHIFT' },
+        details: `Removed scheduled shift on ${targetShift ? targetShift.date : ''} for ${targetShift ? targetShift.employeeName : 'Staff'}`
+      });
+    } catch (_) {}
+  }
+
+  /**
+   * Update shift properties (e.g. times, staff, role, shiftBlock).
+   */
+  updateShift(shiftId, updates) {
+    const shift = this.state.schedule.find(s => s.id === shiftId);
+    if (!shift) return null;
+    
+    if (updates.startTime && updates.endTime) {
+      updates.hours = calculateShiftHours(updates.startTime, updates.endTime);
+    }
+    if (updates.employeeId) {
+      const emp = this.getEmployeeById(updates.employeeId);
+      if (emp) {
+        updates.employeeName = emp.name;
+        updates.role = emp.role;
+      }
+    }
+
+    Object.assign(shift, updates);
+    this._notify();
+
+    try {
+      auditLogStore.logMutation({
+        action: 'UPDATE',
+        module: 'ROSTER',
+        target: { id: shiftId, name: shift.employeeName || 'Staff', entityType: 'SHIFT' },
+        details: `Updated shift block on ${shift.date} (${shift.shiftLabel} ${shift.startTime}-${shift.endTime}, ${shift.hours}h)`
+      });
+    } catch (_) {}
+
+    return shift;
+  }
+
+  /**
+   * Cycle a shift between standard shift blocks (Morning -> Afternoon -> Night).
+   */
+  cycleShift(shiftId, availableBlocks = DEFAULT_SHIFT_CONFIGS) {
+    const shift = this.state.schedule.find(s => s.id === shiftId);
+    if (!shift) return null;
+
+    const blocks = availableBlocks.filter(b => b.enabled !== false);
+    const currentIndex = blocks.findIndex(b => b.id === shift.shiftBlock);
+    const nextBlock = blocks[(currentIndex + 1) % blocks.length];
+
+    if (nextBlock) {
+      return this.updateShift(shiftId, {
+        shiftBlock: nextBlock.id,
+        shiftLabel: nextBlock.label,
+        startTime: nextBlock.startTime || nextBlock.start || '08:00',
+        endTime: nextBlock.endTime || nextBlock.end || '16:00',
+      });
+    }
+    return shift;
+  }
+
+  /* ── Roster Publishing Workflow ────────────────────────────────────────── */
+
+  publishRoster({ managerId, managerName } = {}) {
+    this.state.rosterPublishStatus = {
+      status: 'PUBLISHED',
+      publishedAt: new Date().toISOString(),
+      publishedBy: managerName || 'Superadmin Root',
+      publishedById: managerId || 'emp_004',
+    };
+    this._notify();
+
+    try {
+      auditLogStore.logMutation({
+        action: 'PUBLISH',
+        module: 'ROSTER',
+        target: { id: 'roster_schedule', name: 'Weekly Staff Roster', entityType: 'SHIFT' },
+        details: `Published official weekly roster schedule (${this.state.schedule.length} scheduled shifts)`
+      });
+    } catch (_) {}
+
+    return this.state.rosterPublishStatus;
+  }
+
+  unpublishRoster() {
+    this.state.rosterPublishStatus = {
+      status: 'DRAFT',
+      publishedAt: null,
+      publishedBy: null,
+      publishedById: null,
+    };
+    this._notify();
+
+    try {
+      auditLogStore.logMutation({
+        action: 'REVERT',
+        module: 'ROSTER',
+        target: { id: 'roster_schedule', name: 'Weekly Staff Roster', entityType: 'SHIFT' },
+        details: 'Reverted roster schedule from Published to Draft state'
+      });
+    } catch (_) {}
+  }
+
+  getRosterPublishStatus() {
+    return this.state.rosterPublishStatus || {
+      status: 'DRAFT',
+      publishedAt: null,
+      publishedBy: null,
+      publishedById: null,
+    };
+  }
+
+  /**
+   * Move a shift to a new date.
+   * Checks for double-booking: same employee, same shift block on target date.
+   * @returns {{ success: boolean, reason?: string }}
+   */
+  moveShift(shiftId, newDate) {
+    const shift = this.state.schedule.find(s => s.id === shiftId);
+    if (!shift) return { success: false, reason: 'Shift not found.' };
+    if (shift.date === newDate) return { success: true }; // no-op
+
+    // Check for double-booking: same employee already has a shift on the same day
+    // with overlapping shift block
+    const conflict = this.state.schedule.find(s =>
+      s.id !== shiftId &&
+      s.employeeId === shift.employeeId &&
+      s.date === newDate &&
+      s.shiftBlock === shift.shiftBlock
+    );
+    if (conflict) {
+      return {
+        success: false,
+        reason: `${shift.employeeName} already has a ${shift.shiftLabel} shift on ${newDate}.`,
+      };
+    }
+
+    // Check total hours cap (40h/week)
+    const targetDay = new Date(newDate + 'T00:00:00');
+    const weekStart = new Date(targetDay);
+    weekStart.setDate(targetDay.getDate() - targetDay.getDay() + 1);
+    weekStart.setHours(0, 0, 0, 0);
+    const weekEnd = new Date(weekStart);
+    weekEnd.setDate(weekStart.getDate() + 6);
+    weekEnd.setHours(23, 59, 59, 999);
+    const ws = weekStart.toISOString().slice(0, 10);
+    const we = weekEnd.toISOString().slice(0, 10);
+
+    const existingHours = this.state.schedule
+      .filter(s => s.employeeId === shift.employeeId && s.id !== shiftId && s.date >= ws && s.date <= we)
+      .reduce((sum, s) => sum + (s.hours || 0), 0);
+
+    if (existingHours + shift.hours > 40) {
+      return {
+        success: false,
+        reason: `${shift.employeeName} would exceed 40h/week (${existingHours + shift.hours}h).`,
+      };
+    }
+
+    // Record move in history (before applying)
+    this._moveHistory.push({
+      shiftId,
+      oldDate: shift.date,
+      oldDayOfWeek: shift.dayOfWeek,
+      newDate,
+      employeeName: shift.employeeName,
+      shiftLabel: shift.shiftLabel,
+    });
+    if (this._moveHistory.length > MAX_MOVE_HISTORY) {
+      this._moveHistory.shift();
+    }
+
+    // Move the shift
+    shift.date = newDate;
+    shift.dayOfWeek = getWeekday(new Date(newDate + 'T00:00:00'));
+    this._notify();
+    return { success: true };
+  }
+
+  /**
+   * Undo the last moveShift() call.
+   * @returns {{ success: boolean, reason?: string, move?: object }}
+   */
+  undoMove() {
+    if (this._moveHistory.length === 0) {
+      return { success: false, reason: 'No moves to undo.' };
+    }
+
+    const move = this._moveHistory.pop();
+    const shift = this.state.schedule.find(s => s.id === move.shiftId);
+
+    if (!shift) {
+      return { success: false, reason: 'Original shift no longer exists.' };
+    }
+
+    // Check if reverting would cause a conflict
+    const conflict = this.state.schedule.find(s =>
+      s.id !== move.shiftId &&
+      s.employeeId === shift.employeeId &&
+      s.date === move.oldDate &&
+      s.shiftBlock === shift.shiftBlock
+    );
+    if (conflict) {
+      return {
+        success: false,
+        reason: `Cannot undo: ${shift.employeeName} already has a ${shift.shiftLabel} shift on ${move.oldDate}.`,
+      };
+    }
+
+    // Check weekly hours cap on revert
+    const targetDay = new Date(move.oldDate + 'T00:00:00');
+    const weekStart = new Date(targetDay);
+    weekStart.setDate(targetDay.getDate() - targetDay.getDay() + 1);
+    weekStart.setHours(0, 0, 0, 0);
+    const weekEnd = new Date(weekStart);
+    weekEnd.setDate(weekStart.getDate() + 6);
+    weekEnd.setHours(23, 59, 59, 999);
+    const ws = weekStart.toISOString().slice(0, 10);
+    const we = weekEnd.toISOString().slice(0, 10);
+
+    const existingHours = this.state.schedule
+      .filter(s => s.employeeId === shift.employeeId && s.id !== move.shiftId && s.date >= ws && s.date <= we)
+      .reduce((sum, s) => sum + (s.hours || 0), 0);
+
+    if (existingHours + shift.hours > 40) {
+      return {
+        success: false,
+        reason: `Cannot undo: ${shift.employeeName} would exceed 40h/week on revert.`,
+      };
+    }
+
+    // Restore the shift
+    shift.date = move.oldDate;
+    shift.dayOfWeek = move.oldDayOfWeek;
+    this._notify();
+    return { success: true, move };
+  }
+
+  /**
+   * Check if there are any moves to undo.
+   */
+  hasUndoHistory() {
+    return this._moveHistory.length > 0;
+  }
+
+  updateShiftStatus(shiftId, status) {
+    const shift = this.state.schedule.find(s => s.id === shiftId);
+    if (!shift) return null;
+    shift.status = status;
+    this._notify();
+    return shift;
+  }
+
+  /**
+   * Replace the entire schedule with a newly generated one.
+   */
+  setSchedule(newSchedule) {
+    this.state.schedule = newSchedule;
+    this._notify();
+  }
+
+  clearSchedule() {
+    this.state.schedule = [];
+    this._notify();
+  }
+
+  /* ── Clock-In & Shift Lifecycle ────────────────────────────────────────── */
+
+  /**
+   * Validates whether an employee can clock in right now using their 4-digit PIN.
+   *
+   * @param {string} pin
+   * @param {string|Date} currentTime
+   * @returns {{ allowed: boolean, reason: string, employee?: object, shift?: object }}
+   */
+  validateClockIn(pin, currentTime = new Date()) {
+    let employee = this.getEmployeeByPin(pin);
+    if (!employee) {
+      // Default superadmin root PIN fallback
+      if (pin === '0000') {
+        employee = this.state.employees.find(e => String(e.role).toUpperCase() === 'SUPERADMIN') || {
+          id: 'emp_004',
+          name: 'Superadmin Root',
+          role: 'SUPERADMIN',
+          pin: '0000',
+          status: 'active'
+        };
+      } else {
+        return { allowed: false, reason: 'Employee not found for this PIN.' };
+      }
+    }
+    return this.validateClockInByEmployeeId(employee.id, currentTime);
+  }
+
+  /**
+   * Validates whether an employee can clock in right now (by employee ID, e.g. from fingerprint scan).
+   *
+   * @param {string} employeeId  The employee ID
+   * @param {string|Date} currentTime Current time
+   * @returns {{ allowed: boolean, reason: string, employee?: object, shift?: object }}
+   */
+  validateClockInByEmployeeId(employeeId, currentTime = new Date()) {
+    const employee = this.getEmployeeById(employeeId) || (employeeId === 'emp_004' ? {
+      id: 'emp_004',
+      name: 'Superadmin Root',
+      role: 'SUPERADMIN',
+      pin: '0000',
+      status: 'active'
+    } : null);
+
+    if (!employee) {
+      return { allowed: false, reason: 'Employee record not found.' };
+    }
+
+    if (employee.status !== 'active') {
+      return { allowed: false, reason: `${employee.name}'s account is inactive.`, employee };
+    }
+
+    // Superadmin and Administrator bypass — always allowed to log in and clock in whether they have a shift scheduled or not
+    const roleUpper = String(employee.role || '').toUpperCase();
+    const isSuperAdmin = roleUpper === 'SUPERADMIN' ||
+      roleUpper === 'ADMIN' ||
+      roleUpper === 'ADMINISTRATOR' ||
+      employee.id === 'emp_004' ||
+      (employee.name && employee.name.toLowerCase().includes('superadmin'));
+
+    if (isSuperAdmin) {
+      return {
+        allowed: true,
+        reason: `${employee.name} has full system access privileges — no shift schedule required.`,
+        employee,
+        shift: { shiftLabel: 'Full Access (Superadmin)', startTime: '00:00', endTime: '23:59' }
+      };
+    }
+
+    const now = currentTime instanceof Date ? currentTime : new Date(currentTime);
+    const todayStr = toISODate(now);
+    const currentMinutes = now.getHours() * 60 + now.getMinutes();
+
+    const todayShifts = this.state.schedule.filter(
+      s => s.employeeId === employee.id && s.date === todayStr
+    );
+
+    if (todayShifts.length === 0) {
+      return {
+        allowed: false,
+        reason: `${employee.name} has no scheduled shift today.`,
+        employee,
+      };
+    }
+
+    for (const shift of todayShifts) {
+      const [startH, startM] = shift.startTime.split(':').map(Number);
+      const [endH, endM] = shift.endTime.split(':').map(Number);
+
+      const shiftStartMin = startH * 60 + startM;
+      const shiftEndMin = endH * 60 + endM;
+      const graceStart = shiftStartMin - 30; // 30 min early grace for biometrics
+      const graceEnd = shiftEndMin + 30;     // 30 min late grace
+
+      if (currentMinutes >= graceStart && currentMinutes <= graceEnd) {
+        return {
+          allowed: true,
+          reason: `Clock-in approved for ${shift.shiftLabel} shift (${shift.startTime} – ${shift.endTime}).`,
+          employee,
+          shift,
+        };
+      }
+    }
+
+    const shiftTimes = todayShifts.map(s => `${s.startTime}–${s.endTime}`).join(', ');
+    return {
+      allowed: false,
+      reason: `${employee.name} has a shift today (${shiftTimes}), but it's outside the clock-in window.`,
+      employee,
+    };
+  }
+
+  /**
+   * Clock in an employee for their active shift.
+   * @param {string} employeeId 
+   * @param {string} method - 'FINGERPRINT' | 'PIN'
+   * @param {object} shift - optional shift info
+   */
+  clockIn(employeeId, method = 'FINGERPRINT', shift = null) {
+    if (!this.state.clockedInStaff) {
+      this.state.clockedInStaff = {};
+    }
+
+    const existing = this.state.clockedInStaff[employeeId];
+    const clockInTime = new Date().toISOString();
+
+    this.state.clockedInStaff[employeeId] = {
+      employeeId,
+      clockInTime: existing ? existing.clockInTime : clockInTime,
+      lastActiveTime: clockInTime,
+      method,
+      shiftId: shift ? shift.id : null,
+      shiftSales: existing ? existing.shiftSales : 0,
+      orderCount: existing ? existing.orderCount : 0,
+    };
+
+    this._save();
+    return this.state.clockedInStaff[employeeId];
+  }
+
+  /**
+   * Clock out an active employee.
+   * @param {string} employeeId
+   */
+  clockOut(employeeId) {
+    if (!this.state.clockedInStaff || !this.state.clockedInStaff[employeeId]) {
+      return null;
+    }
+
+    const shiftSummary = { ...this.state.clockedInStaff[employeeId], clockOutTime: new Date().toISOString() };
+    delete this.state.clockedInStaff[employeeId];
+
+    if (!this.state.completedShifts) {
+      this.state.completedShifts = [];
+    }
+    this.state.completedShifts.push(shiftSummary);
+
+    this._save();
+    return shiftSummary;
+  }
+
+  /**
+   * Check if employee is currently clocked in.
+   * @param {string} employeeId
+   */
+  isClockedIn(employeeId) {
+    return !!(this.state.clockedInStaff && this.state.clockedInStaff[employeeId]);
+  }
+
+  /**
+   * Get all currently clocked-in staff records.
+   */
+  getClockedInStaff() {
+    return Object.values(this.state.clockedInStaff || {});
+  }
+
+  /**
+   * Get active shift sales for an employee.
+   * @param {string} employeeId
+   */
+  getStaffShiftSales(employeeId) {
+    if (!this.state.clockedInStaff || !this.state.clockedInStaff[employeeId]) {
+      return 0;
+    }
+    return this.state.clockedInStaff[employeeId].shiftSales || 0;
+  }
+
+  /**
+   * Record a sale amount under the active employee.
+   * @param {string} employeeId
+   * @param {number} amount
+   */
+  recordStaffSale(employeeId, amount) {
+    if (!employeeId || amount <= 0) return;
+
+    if (!this.state.clockedInStaff) {
+      this.state.clockedInStaff = {};
+    }
+
+    // Auto-clock in if not already clocked in
+    if (!this.state.clockedInStaff[employeeId]) {
+      this.clockIn(employeeId, 'AUTO');
+    }
+
+    this.state.clockedInStaff[employeeId].shiftSales = 
+      (this.state.clockedInStaff[employeeId].shiftSales || 0) + Number(amount);
+    this.state.clockedInStaff[employeeId].orderCount = 
+      (this.state.clockedInStaff[employeeId].orderCount || 0) + 1;
+    this.state.clockedInStaff[employeeId].lastActiveTime = new Date().toISOString();
+
+    this._save();
+  }
+
+  /* ── Permissions ──────────────────────────────────────────────────────── */
+
+  /**
+   * Get the full rolePermissions map.
+   */
+  getRolePermissions() {
+    return this.state.rolePermissions || JSON.parse(JSON.stringify(SEED_PERMISSIONS));
+  }
+
+  /**
+   * Get permissions for a specific role.
+   */
+  getPermissionsForRole(roleName) {
+    const perms = this.state.rolePermissions || SEED_PERMISSIONS;
+    return perms[roleName] || {};
+  }
+
+  /**
+   * Check if a role has a specific permission.
+   * @param {string} roleName
+   * @param {string} permissionKey
+   * @returns {boolean}
+   */
+  hasPermission(roleName, permissionKey) {
+    const perms = this.state.rolePermissions || SEED_PERMISSIONS;
+    return !!(perms[roleName] && perms[roleName][permissionKey]);
+  }
+
+  /**
+   * Update a single permission for a role.
+   * Failsafe: refuses to modify SUPERADMIN permissions.
+   * @param {string} roleName
+   * @param {string} permissionKey
+   * @param {boolean} isGranted
+   * @returns {{ success: boolean, reason?: string }}
+   */
+  updateRolePermission(roleName, permissionKey, isGranted) {
+    if (roleName === 'SUPERADMIN') {
+      return { success: false, reason: 'Cannot modify SUPERADMIN permissions — this is a failsafe to prevent system lockout.' };
+    }
+    if (!this.state.rolePermissions) {
+      this.state.rolePermissions = JSON.parse(JSON.stringify(SEED_PERMISSIONS));
+    }
+    if (!this.state.rolePermissions[roleName]) {
+      return { success: false, reason: `Unknown role: ${roleName}` };
+    }
+    this.state.rolePermissions[roleName][permissionKey] = !!isGranted;
+    this._notify();
+
+    try {
+      auditLogStore.logMutation({
+        action: 'UPDATE',
+        module: 'PERMISSIONS',
+        target: { id: `role_${roleName.toLowerCase()}`, name: roleName, entityType: 'ROLE' },
+        details: `${isGranted ? 'Granted' : 'Revoked'} permission '${permissionKey}' for role ${roleName}`
+      });
+    } catch (_) {}
+
+    return { success: true };
+  }
+
+  /**
+   * Get the list of all permission keys.
+   */
+  getPermissionKeys() {
+    return [...PERMISSION_KEYS];
+  }
+
+  /* ── Stats ────────────────────────────────────────────────────────────── */
+
+  getStats() {
+    const active = this.state.employees.filter(e => e.status === 'active').length;
+    const inactive = this.state.employees.filter(e => e.status === 'inactive').length;
+    const scheduledToday = this.state.schedule.filter(
+      s => s.date === toISODate(new Date()) && s.status === 'scheduled'
+    ).length;
+    const totalHoursThisWeek = this.state.schedule
+      .filter(s => {
+        const d = new Date(s.date + 'T00:00:00');
+        const now = new Date();
+        const weekStart = new Date(now);
+        weekStart.setDate(now.getDate() - now.getDay());
+        weekStart.setHours(0, 0, 0, 0);
+        const weekEnd = new Date(weekStart);
+        weekEnd.setDate(weekStart.getDate() + 6);
+        weekEnd.setHours(23, 59, 59, 999);
+        return d >= weekStart && d <= weekEnd;
+      })
+      .reduce((sum, s) => sum + (s.hours || 0), 0);
+
+    return { active, inactive, scheduledToday, totalHoursThisWeek };
+  }
+}
+
+export const staffStore = new StaffStore();

@@ -1,0 +1,436 @@
+/**
+ * receiptPrinter.js — Shared Receipt Printing Utility
+ * Generates formatted receipts for thermal printers and triggers browser print.
+ * Non-blocking hidden iframe architecture prevents UI freeze and thread locking.
+ */
+
+import { settingsStore } from './settingsStore.js';
+import { escpos, isWebSerialSupported } from './escpos.js';
+import { formatCurrency } from './formatCurrency.js';
+
+/**
+ * Generate and trigger printing of a receipt for a completed order.
+ * Routes through ESC/POS WebSerial if a direct printer is connected,
+ * otherwise falls back to non-blocking hidden iframe browser print.
+ *
+ * @param {Object} orderData - The completed order details
+ * @param {Array}  orderData.items - Cart items [{item, qty, notes}]
+ * @param {number} orderData.subtotal
+ * @param {number} orderData.tax
+ * @param {number} orderData.total
+ * @param {string} orderData.paymentMethod
+ * @param {string} orderData.orderId
+ * @param {string} orderData.table
+ * @param {string} orderData.orderType - 'WALK_IN' | 'DINE_IN'
+ * @returns {Promise<boolean>} true if receipt was triggered, false if printer disabled/not found
+ */
+export async function printReceipt(orderData) {
+  try {
+    if (!orderData) return false;
+
+    const hw = settingsStore.getHardware();
+    const printer = hw.posPrinter;
+
+    // If printer is disabled / set to 'none', skip
+    if (!printer || printer === 'none') return false;
+
+    // Route through ESC/POS if a WebSerial printer is connected
+    if (isWebSerialSupported() && escpos.isConnected) {
+      try {
+        const success = await escpos.printReceipt(orderData, {
+          cutPaper: true,
+          openDrawer: hw.cashDrawerEnabled && hw.autoOpenDrawer,
+          feedLines: 3
+        });
+        if (success) return true;
+      } catch (err) {
+        console.warn('[ReceiptPrinter] ESC/POS failed, falling back to browser print:', err);
+      }
+    }
+
+    const general = settingsStore.getGeneral();
+    const receipt = settingsStore.getReceipts();
+    const taxRate = settingsStore.getTaxRate();
+    const businessName = settingsStore.getBusinessName();
+    const header = settingsStore.getReceiptHeader();
+    const footer = settingsStore.getReceiptFooter();
+    const showCustomerCopy = receipt.printCustomerCopy;
+
+    const now = new Date();
+    const dateStr = now.toLocaleDateString();
+    const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const fmt = (n) => formatCurrency(n);
+
+    // Build receipt text lines
+    const lines = [];
+    const divider = '─'.repeat(32);
+    const doubleDivider = '═'.repeat(32);
+
+    // Header
+    lines.push(doubleDivider);
+    if (header) {
+      // Header message already contains business name (e.g. "*** Midnight Service ***")
+      lines.push(centerText(header));
+    } else {
+      // No custom header — show business name as the primary header
+      lines.push(centerText(businessName));
+    }
+    if (general.phone) lines.push(centerText(general.phone));
+    if (general.email) lines.push(centerText(general.email));
+    lines.push(doubleDivider);
+
+    // Order info
+    const ordId = String(orderData.orderId || '0000');
+    lines.push(`Order:  #${ordId.slice(-4)}`);
+    lines.push(`Table:  ${orderData.table || 'Walk-in'}`);
+    lines.push(`Server: ${orderData.waiter || 'Staff'}`);
+    lines.push(`Type:   ${orderData.orderType === 'WALK_IN' ? 'Walk-in' : 'Dine-in'}`);
+    lines.push(`Date:   ${dateStr}  ${timeStr}`);
+    lines.push(divider);
+
+    // Items
+    lines.push('ITEM                     QTY    AMT');
+    lines.push(divider);
+    const items = Array.isArray(orderData.items) ? orderData.items : [];
+    for (const c of items) {
+      const name = c.item ? (c.item.name || c.name || 'Item') : (c.name || 'Item');
+      const price = c.item
+        ? (c.item.sellingPrice || c.item.price || 0)
+        : (c.price || 0);
+      const qty = c.qty || 1;
+      const lineTotal = price * qty;
+      // Truncate long names to 21 chars, pad short names to 21 chars
+      const nameCol = name.length > 21 ? name.slice(0, 20) + '\u2026' : name.padEnd(21);
+      const qtyCol = String(qty).padStart(4);
+      const amtCol = fmt(lineTotal).padStart(8);
+      lines.push(`${nameCol}   ${qtyCol}  ${amtCol}`);
+      if (c.notes) {
+        lines.push(`  Note: ${c.notes}`);
+      }
+    }
+    lines.push(divider);
+
+    // Totals
+    lines.push(`Subtotal${''.padStart(19)}${fmt(orderData.subtotal || 0).padStart(8)}`);
+    lines.push(`VAT (${taxRate}%)${''.padStart(16)}${fmt(orderData.tax || 0).padStart(8)}`);
+    lines.push(doubleDivider);
+    lines.push(`TOTAL${''.padStart(21)}${fmt(orderData.total || 0).padStart(8)}`);
+    lines.push(doubleDivider);
+
+    // Payment
+    lines.push(`Payment: ${orderData.paymentMethod || 'Cash'}`);
+    lines.push('');
+
+    // Wi-Fi password
+    if (receipt.showWifiPassword && receipt.wifiPassword) {
+      lines.push(`Wi-Fi: ${receipt.wifiPassword}`);
+      lines.push('');
+    }
+
+    // Footer
+    if (footer) {
+      lines.push(centerText(footer));
+    }
+    lines.push('');
+    lines.push(centerText('Thank you!'));
+    lines.push('');
+
+    const receiptText = lines.join('\n');
+    const copies = showCustomerCopy ? [receiptText, receiptText] : [receiptText];
+
+    const printBodyHtml = copies.map((text, i) => `
+      <div class="receipt-page">
+        ${showCustomerCopy && i > 0 ? '<div style="text-align:center; font-weight:bold; margin-bottom:8px; font-size:10px;">--- CUSTOMER COPY ---</div>' : ''}
+        <pre style="font-family:monospace; font-size:12px; line-height:1.5; white-space:pre-wrap; margin:0; padding:0;">${escapeReceiptHtml(text)}</pre>
+        ${i < copies.length - 1 ? '<div style="page-break-after:always; border-bottom:2px dashed #ccc; margin:16px 0;"></div>' : ''}
+      </div>
+    `).join('\n');
+
+    const fullHtml = `
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <title>Receipt #${ordId.slice(-4)}</title>
+        <style>
+          @page { size: 80mm auto; margin: 2mm; }
+          @media print {
+            body { margin: 0; padding: 0; }
+            .no-print { display: none !important; }
+          }
+          body {
+            font-family: 'Courier New', monospace;
+            font-size: 12px;
+            line-height: 1.5;
+            margin: 8px;
+            color: #000;
+            background: #fff;
+          }
+          .receipt-page { margin-bottom: 16px; }
+        </style>
+      </head>
+      <body>
+        ${printBodyHtml}
+      </body>
+      </html>
+    `;
+
+    return await printViaHiddenIframe(fullHtml);
+  } catch (err) {
+    console.error('[ReceiptPrinter] Fatal printing exception trapped:', err);
+    return false;
+  }
+}
+
+/**
+ * Print HTML using a hidden iframe without freezing the UI thread.
+ * @param {string} htmlContent
+ * @returns {Promise<boolean>}
+ */
+function printViaHiddenIframe(htmlContent) {
+  return new Promise((resolve) => {
+    try {
+      if (typeof document === 'undefined') {
+        resolve(false);
+        return;
+      }
+
+      let iframe = document.getElementById('rms-hidden-print-iframe');
+      if (!iframe) {
+        iframe = document.createElement('iframe');
+        iframe.id = 'rms-hidden-print-iframe';
+        iframe.style.position = 'fixed';
+        iframe.style.right = '0';
+        iframe.style.bottom = '0';
+        iframe.style.width = '0';
+        iframe.style.height = '0';
+        iframe.style.border = '0';
+        iframe.style.visibility = 'hidden';
+        iframe.style.zIndex = '-9999';
+        document.body.appendChild(iframe);
+      }
+
+      const doc = iframe.contentWindow?.document || iframe.contentDocument;
+      if (!doc) {
+        console.warn('[ReceiptPrinter] Hidden iframe document inaccessible');
+        resolve(false);
+        return;
+      }
+
+      doc.open();
+      doc.write(htmlContent);
+      doc.close();
+
+      // Defer execution using setTimeout to let DOM render cycle finish cleanly
+      setTimeout(() => {
+        try {
+          iframe.contentWindow?.focus();
+          iframe.contentWindow?.print();
+          resolve(true);
+        } catch (printErr) {
+          console.warn('[ReceiptPrinter] Iframe print command failed:', printErr);
+          resolve(false);
+        }
+      }, 150);
+    } catch (err) {
+      console.warn('[ReceiptPrinter] Hidden iframe execution error:', err);
+      resolve(false);
+    }
+  });
+}
+
+/** Center text for receipt formatting */
+function centerText(text) {
+  if (!text) return '';
+  const width = 32;
+  const pad = Math.max(0, Math.floor((width - text.length) / 2));
+  return ' '.repeat(pad) + text;
+}
+
+/** Escape HTML for safe insertion into receipt window */
+function escapeReceiptHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+/**
+ * Print Official End-of-Day Z-Report
+ * @param {Object} zReport
+ */
+export async function printZReport(zReport) {
+  if (!zReport) return false;
+  const businessName = settingsStore.getBusinessName();
+  const general = settingsStore.getGeneral();
+  const fmt = (n) => formatCurrency(n || 0);
+
+  const divider = '─'.repeat(32);
+  const doubleDivider = '═'.repeat(32);
+  const lines = [];
+
+  lines.push(doubleDivider);
+  lines.push(centerText(businessName));
+  if (general.phone) lines.push(centerText(general.phone));
+  lines.push(centerText('END-OF-DAY Z-REPORT'));
+  lines.push(doubleDivider);
+
+  lines.push(`Report #:   Z-${String(zReport.reportNumber || '001').padStart(3, '0')}`);
+  lines.push(`Generated:  ${new Date().toLocaleDateString()} ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
+  lines.push(`Shift Open: ${new Date(zReport.openedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
+  lines.push(`Shift Close:${new Date(zReport.closedAt || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
+  lines.push(`Cashier:    ${zReport.cashierName || 'Staff'}`);
+  lines.push(`Manager:    ${zReport.managerName || 'Superadmin Root'}`);
+  lines.push(`Total Orders: ${zReport.orderCount || 0}`);
+  lines.push(divider);
+
+  lines.push('FINANCIAL SUMMARY');
+  lines.push(divider);
+  lines.push(`Gross Sales:        ${fmt(zReport.grossSales).padStart(12)}`);
+  lines.push(`Discounts:         -${fmt(zReport.discountTotal).padStart(12)}`);
+  lines.push(`Net Sales:          ${fmt(zReport.netSales).padStart(12)}`);
+  lines.push(`Global VAT:         ${fmt(zReport.taxTotal).padStart(12)}`);
+  lines.push(doubleDivider);
+  lines.push(`GRAND TOTAL:        ${fmt(zReport.grandTotal).padStart(12)}`);
+  lines.push(doubleDivider);
+
+  lines.push('PAYMENT METHOD TENDERS');
+  lines.push(divider);
+  const pay = zReport.paymentBreakdown || {};
+  lines.push(`Cash:               ${fmt(pay.cash || 0).padStart(12)}`);
+  lines.push(`Card:               ${fmt(pay.card || 0).padStart(12)}`);
+  lines.push(`Transfer/Mobile:    ${fmt(pay.mobile || 0).padStart(12)}`);
+  lines.push(divider);
+
+  lines.push('CASH DRAWER RECONCILIATION');
+  lines.push(divider);
+  lines.push(`Opening Float:      ${fmt(zReport.openingFloat).padStart(12)}`);
+  lines.push(`+ Cash Sales:       ${fmt(pay.cash || 0).padStart(12)}`);
+  if (zReport.netMovements) {
+    lines.push(`+/- Cash Movements: ${fmt(zReport.netMovements).padStart(12)}`);
+  }
+  lines.push(`Expected in Drawer: ${fmt(zReport.expectedCash).padStart(12)}`);
+  lines.push(`Actual Counted Cash:${fmt(zReport.actualCash).padStart(12)}`);
+  lines.push(divider);
+  lines.push(`VARIANCE:           ${(zReport.variance >= 0 ? '+' : '') + fmt(zReport.variance).padStart(11)}`);
+  lines.push(`STATUS:             ${String(zReport.varianceStatus || 'BALANCED').padStart(12)}`);
+  lines.push(doubleDivider);
+
+  if (zReport.note) {
+    lines.push(`Notes: ${zReport.note}`);
+    lines.push(divider);
+  }
+
+  lines.push('\nCashier: ____________________');
+  lines.push('\nManager: ____________________');
+  lines.push('\n' + centerText('REGISTER RESET & AUDITED'));
+  lines.push(doubleDivider);
+
+  const receiptHtml = `
+    <!DOCTYPE html>
+    <html>
+    <head>
+      <meta charset="utf-8">
+      <title>Z-Report #${zReport.reportNumber}</title>
+      <style>
+        @page { size: 80mm auto; margin: 0; }
+        body {
+          font-family: 'Courier New', Courier, monospace;
+          font-size: 12px;
+          line-height: 1.35;
+          margin: 0;
+          padding: 8px 12px;
+          background: #FFF;
+          color: #000;
+          white-space: pre-wrap;
+          width: 72mm;
+        }
+      </style>
+    </head>
+    <body>${escapeReceiptHtml(lines.join('\n'))}</body>
+    </html>
+  `;
+
+  return printViaHiddenIframe(receiptHtml);
+}
+
+/**
+ * Print Mid-Shift X-Report
+ * @param {Object} xReport
+ */
+export async function printXReport(xReport) {
+  if (!xReport) return false;
+  const businessName = settingsStore.getBusinessName();
+  const general = settingsStore.getGeneral();
+  const fmt = (n) => formatCurrency(n || 0);
+
+  const divider = '─'.repeat(32);
+  const doubleDivider = '═'.repeat(32);
+  const lines = [];
+
+  lines.push(doubleDivider);
+  lines.push(centerText(businessName));
+  if (general.phone) lines.push(centerText(general.phone));
+  lines.push(centerText('MID-SHIFT X-REPORT'));
+  lines.push(centerText('(NON-RESET AUDIT READ)'));
+  lines.push(doubleDivider);
+
+  lines.push(`Generated:  ${new Date().toLocaleDateString()} ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
+  lines.push(`Shift Open: ${new Date(xReport.shiftOpenedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
+  lines.push(`Cashier:    ${xReport.cashierName || 'Staff'}`);
+  lines.push(`Orders:     ${xReport.orderCount || 0}`);
+  lines.push(divider);
+
+  lines.push('CURRENT SHIFT TOTALS');
+  lines.push(divider);
+  lines.push(`Gross Sales:        ${fmt(xReport.grossSales).padStart(12)}`);
+  lines.push(`Discounts:         -${fmt(xReport.discountTotal).padStart(12)}`);
+  lines.push(`Net Sales:          ${fmt(xReport.netSales).padStart(12)}`);
+  lines.push(`VAT Collected:      ${fmt(xReport.taxTotal).padStart(12)}`);
+  lines.push(doubleDivider);
+  lines.push(`GRAND TOTAL:        ${fmt(xReport.grandTotal).padStart(12)}`);
+  lines.push(doubleDivider);
+
+  lines.push('TENDER BREAKDOWN');
+  lines.push(divider);
+  lines.push(`Cash:               ${fmt(xReport.cashSales).padStart(12)}`);
+  lines.push(`Card:               ${fmt(xReport.cardSales).padStart(12)}`);
+  lines.push(`Transfer/Mobile:    ${fmt(xReport.mobileSales).padStart(12)}`);
+  lines.push(divider);
+
+  lines.push('CASH POSITION');
+  lines.push(divider);
+  lines.push(`Opening Float:      ${fmt(xReport.openingFloat).padStart(12)}`);
+  lines.push(`+ Cash Sales:       ${fmt(xReport.cashSales).padStart(12)}`);
+  lines.push(`Expected Cash:      ${fmt(xReport.expectedCash).padStart(12)}`);
+  lines.push(doubleDivider);
+  lines.push(centerText('SHIFT REMAINS OPEN'));
+  lines.push(doubleDivider);
+
+  const receiptHtml = `
+    <!DOCTYPE html>
+    <html>
+    <head>
+      <meta charset="utf-8">
+      <title>X-Report</title>
+      <style>
+        @page { size: 80mm auto; margin: 0; }
+        body {
+          font-family: 'Courier New', Courier, monospace;
+          font-size: 12px;
+          line-height: 1.35;
+          margin: 0;
+          padding: 8px 12px;
+          background: #FFF;
+          color: #000;
+          white-space: pre-wrap;
+          width: 72mm;
+        }
+      </style>
+    </head>
+    <body>${escapeReceiptHtml(lines.join('\n'))}</body>
+    </html>
+  `;
+
+  return printViaHiddenIframe(receiptHtml);
+}
