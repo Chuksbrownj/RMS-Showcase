@@ -49,7 +49,7 @@ const SEED_AUDIT_LOGS = [
       name: 'Jenny Wilson',
       entityType: 'EMPLOYEE'
     },
-    details: 'Updated hourly rate from ₦14.50/hr to ₦16.00/hr (Role: WAITER)',
+    details: 'Updated hourly rate from 14.50/hr to 16.00/hr (Role: WAITER)',
     ipAddress: '127.0.0.1 (POS-Master-01)',
     hash: 'sha256-b8c7d6e5f4a92345'
   },
@@ -106,7 +106,7 @@ const SEED_AUDIT_LOGS = [
       name: 'Diego Morales',
       entityType: 'EMPLOYEE'
     },
-    details: 'Created new staff profile for Diego Morales (Role: CHEF_BARTENDER, PIN: ****, Rate: ₦18.00/hr)',
+    details: 'Created new staff profile for Diego Morales (Role: CHEF_BARTENDER, PIN: ****, Rate: 18.00/hr)',
     ipAddress: '127.0.0.1 (POS-Master-01)',
     hash: 'sha256-e5f4a9b8c7d65678'
   },

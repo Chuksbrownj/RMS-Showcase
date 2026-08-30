@@ -11,12 +11,12 @@ const SEED_TRANSACTIONS = [
     orderId: 'ord_1001',
     timestamp: Date.now() - 1000 * 60 * 18,
     items: [
-      { id: '1', name: 'Jollof Rice with Smoked Goat Meat', price: 4500, qty: 2, subtotal: 9000 },
-      { id: '4', name: 'Chapman Cocktail', price: 1800, qty: 2, subtotal: 3600 }
+      { id: 'pasta_bolognese', name: 'Pasta Bolognese', price: 22.00, qty: 2, subtotal: 44.00 },
+      { id: 'cocktail_01', name: 'Cocktail', price: 14.00, qty: 2, subtotal: 28.00 }
     ],
-    subtotal: 12600,
-    tax: 630,
-    total: 13230,
+    subtotal: 72.00,
+    tax: 3.60,
+    total: 75.60,
     paymentMethod: 'Card',
     orderType: 'DINE_IN',
     table: 'Table 4',
@@ -30,12 +30,12 @@ const SEED_TRANSACTIONS = [
     orderId: 'ord_1002',
     timestamp: Date.now() - 1000 * 60 * 52,
     items: [
-      { id: '2', name: 'Egusi Soup with Pounded Yam', price: 5200, qty: 1, subtotal: 5200 },
-      { id: '5', name: 'Fresh Palm Wine', price: 1500, qty: 1, subtotal: 1500 }
+      { id: 'grilled_ribs', name: 'Grilled Ribs', price: 26.00, qty: 1, subtotal: 26.00 },
+      { id: 'beer_pint_01', name: 'Pint Beer', price: 6.50, qty: 2, subtotal: 13.00 }
     ],
-    subtotal: 6700,
-    tax: 335,
-    total: 7035,
+    subtotal: 39.00,
+    tax: 1.95,
+    total: 40.95,
     paymentMethod: 'Cash',
     orderType: 'DINE_IN',
     table: 'Table 7',
@@ -49,12 +49,12 @@ const SEED_TRANSACTIONS = [
     orderId: 'ord_1003',
     timestamp: Date.now() - 1000 * 60 * 140,
     items: [
-      { id: '3', name: 'Suya Spiced Grilled Ribeye', price: 8500, qty: 2, subtotal: 17000 },
-      { id: '6', name: 'Midnight Negroni', price: 2500, qty: 2, subtotal: 5000 }
+      { id: 'steak_250g', name: 'Steak 250g', price: 38.00, qty: 2, subtotal: 76.00 },
+      { id: 'wine_01', name: 'Wine', price: 16.00, qty: 2, subtotal: 32.00 }
     ],
-    subtotal: 22000,
-    tax: 1100,
-    total: 23100,
+    subtotal: 108.00,
+    tax: 5.40,
+    total: 113.40,
     paymentMethod: 'Card',
     orderType: 'DINE_IN',
     table: 'Table 2',
@@ -68,12 +68,12 @@ const SEED_TRANSACTIONS = [
     orderId: 'ord_1004',
     timestamp: Date.now() - 1000 * 60 * 60 * 25,
     items: [
-      { id: '1', name: 'Jollof Rice with Smoked Goat Meat', price: 4500, qty: 3, subtotal: 13500 },
-      { id: '4', name: 'Chapman Cocktail', price: 1800, qty: 3, subtotal: 5400 }
+      { id: 'burger_classic', name: 'Classic Burger', price: 18.50, qty: 3, subtotal: 55.50 },
+      { id: 'soft_drink_01', name: 'Soft Drink', price: 4.00, qty: 4, subtotal: 16.00 }
     ],
-    subtotal: 18900,
-    tax: 945,
-    total: 19845,
+    subtotal: 71.50,
+    tax: 3.58,
+    total: 75.08,
     paymentMethod: 'Mobile',
     orderType: 'WALK_IN',
     table: 'Walk-In',

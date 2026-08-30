@@ -416,7 +416,7 @@ class StaffStore {
         action: 'CREATE',
         module: 'DIRECTORY',
         target: { id: emp.id, name: emp.name, entityType: 'EMPLOYEE' },
-        details: `Created new employee profile '${emp.name}' (Role: ${emp.role}, Rate: ₦${emp.hourlyWage}/hr)`
+        details: `Created new employee profile '${emp.name}' (Role: ${emp.role}, Rate: ${emp.hourlyWage}/hr)`
       });
     } catch (_) {}
 
@@ -434,7 +434,7 @@ class StaffStore {
       const changedKeys = Object.keys(updates).filter(k => oldEmp[k] !== updates[k]);
       let diffDetails = `Updated employee '${oldEmp.name}'`;
       if (updates.hourlyWage && updates.hourlyWage !== oldEmp.hourlyWage) {
-        diffDetails = `Updated hourly rate from ₦${oldEmp.hourlyWage}/hr to ₦${updates.hourlyWage}/hr`;
+        diffDetails = `Updated hourly rate from ${oldEmp.hourlyWage}/hr to ${updates.hourlyWage}/hr`;
       } else if (updates.role && updates.role !== oldEmp.role) {
         diffDetails = `Changed role from ${oldEmp.role} to ${updates.role}`;
       } else if (changedKeys.length > 0) {

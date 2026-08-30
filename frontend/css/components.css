@@ -1614,7 +1614,8 @@
   .receipt-page * {
     visibility: visible;
   }
-n  /* Page setup for thermal printers */
+
+n  /* Page setup for thermal printers */
   @page {
     size: 80mm auto;
     margin: 2mm;
@@ -1688,9 +1689,9 @@
   50% { opacity: 0.6; }
 }
 
-/* ════════════════════════════════════════════════════════════════════════════
+/* ==========================================================================
    BIOMETRIC FINGERPRINT SENSOR & SCANNER STYLES
-   ════════════════════════════════════════════════════════════════════════════ */
+   ========================================================================== */
 
 .fingerprint-sensor-pad {
   transition: transform var(--duration-fast), box-shadow var(--duration-fast), border-color var(--duration-fast);
@@ -1891,5 +1892,37 @@
 [data-theme="light"] #btn-open-held-orders:hover,
 .light #btn-open-held-orders:hover {
   background: #FEF3C7 !important;
+}
+
+/* ---- Zone Pill Inline Controls (Edit & Delete on Hover) ---- */
+.zone-pill-group {
+  transition: all 0.15s ease;
+}
+.zone-pill-group:hover {
+  border-color: var(--color-outline-variant);
+  background: var(--color-surface-container-high);
+}
+.zone-pill-group .zone-pill-edit,
+.zone-pill-group .zone-pill-delete {
+  opacity: 0.35;
+  transition: opacity 0.12s, background 0.12s, color 0.12s;
+}
+.zone-pill-group:hover .zone-pill-edit,
+.zone-pill-group:hover .zone-pill-delete {
+  opacity: 0.7;
+}
+.zone-pill-group .zone-pill-edit:hover {
+  opacity: 1 !important;
+  background: rgba(255, 184, 0, 0.15) !important;
+  color: #FFB703 !important;
+}
+.zone-pill-group .zone-pill-delete:hover {
+  opacity: 1 !important;
+  background: rgba(239, 68, 68, 0.15) !important;
+  color: #EF4444 !important;
+}
+[data-theme="light"] .zone-pill-group .zone-pill-delete:hover {
+  background: rgba(239, 68, 68, 0.12) !important;
+  color: #DC2626 !important;
 }
 

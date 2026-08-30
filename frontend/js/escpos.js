@@ -60,6 +60,8 @@ export function isWebSerialSupported() {
 
 /* ── ESC/POS Printer Class ──────────────────────────────────────────────── */
 
+const PRINTER_PORT_KEY = 'rms_escpos_port'; // localStorage key for last-connected port info
+
 class ESCPOSClient {
   constructor() {
     this._port = null;
@@ -68,6 +70,48 @@ class ESCPOSClient {
     this._connected = false;
     this._printerInfo = null;
     this._baudRate = 9600;
+  }
+
+  /* ── Port Persistence (Auto-Reconnect) ─────────────────────────────────── */
+
+  /**
+   * Save the connected port's USB identifiers to localStorage.
+   */
+  _savePortInfo(port) {
+    try {
+      const info = port.getInfo();
+      const data = {
+        vendorId: info.usbVendorId,
+        productId: info.usbProductId,
+        baudRate: this._baudRate,
+        savedAt: Date.now(),
+      };
+      localStorage.setItem(PRINTER_PORT_KEY, JSON.stringify(data));
+    } catch (e) {
+      console.warn('[ESC/POS] Could not save port info:', e);
+    }
+  }
+
+  /**
+   * Retrieve the last-connected port's USB identifiers from localStorage.
+   * @returns {Object|null} { vendorId, productId, baudRate } or null
+   */
+  _getLastPortInfo() {
+    try {
+      const raw = localStorage.getItem(PRINTER_PORT_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /**
+   * Clear saved port info from localStorage.
+   */
+  _clearPortInfo() {
+    try {
+      localStorage.removeItem(PRINTER_PORT_KEY);
+    } catch (e) {}
   }
 
   /**
@@ -121,6 +165,9 @@ class ESCPOSClient {
       this._connected = true;
       this._printerInfo = this._port.getInfo();
 
+      // Save port info for auto-reconnect on next load
+      this._savePortInfo(this._port);
+
       // Initialize printer
       await this._write(CMD.INIT);
       await this._write(CMD.CHARSET_LATIN1);
@@ -131,6 +178,91 @@ class ESCPOSClient {
     } catch (err) {
       console.error('[ESC/POS] Connection failed:', err);
       this._connected = false;
+      return false;
+    }
+  }
+
+  /**
+   * Attempt to auto-reconnect to a previously authorized serial port.
+   * Uses navigator.serial.getPorts() to find ports the user has already
+   * granted permission to, matching against the last-connected printer's
+   * USB vendor/product IDs saved in localStorage.
+   *
+   * This avoids the browser's serial port picker dialog.
+   *
+   * @param {number} [baudRate] — Override baud rate (defaults to saved or 9600)
+   * @returns {Promise<boolean>} true if reconnected successfully
+   */
+  async autoConnect(baudRate) {
+    if (!isWebSerialSupported()) {
+      console.warn('[ESC/POS] WebSerial not supported — skipping auto-connect');
+      return false;
+    }
+
+    const saved = this._getLastPortInfo();
+    if (!saved) {
+      console.log('[ESC/POS] No saved printer port — user must connect manually');
+      return false;
+    }
+
+    try {
+      // Get all ports the user has previously authorized
+      const ports = await navigator.serial.getPorts();
+      if (!ports.length) {
+        console.log('[ESC/POS] No previously authorized ports found');
+        this._clearPortInfo();
+        return false;
+      }
+
+      // Find a matching port by vendor/product ID
+      let match = null;
+      for (const port of ports) {
+        const info = port.getInfo();
+        if (info.usbVendorId === saved.vendorId && info.usbProductId === saved.productId) {
+          match = port;
+          break;
+        }
+      }
+
+      // If no exact match, try any previously authorized POS printer
+      if (!match) {
+        const posVendors = [0x04b8, 0x0519, 0x04e8, 0x1504, 0x0dd4];
+        for (const port of ports) {
+          const info = port.getInfo();
+          if (posVendors.includes(info.usbVendorId)) {
+            match = port;
+            break;
+          }
+        }
+      }
+
+      if (!match) {
+        console.log('[ESC/POS] No matching POS printer found among authorized ports');
+        return false;
+      }
+
+      // Open the port directly (no picker dialog)
+      this._baudRate = baudRate || saved.baudRate || 9600;
+      await match.open({ baudRate: this._baudRate });
+
+      this._port = match;
+      this._connected = true;
+      this._printerInfo = match.getInfo();
+
+      // Initialize printer
+      await this._write(CMD.INIT);
+      await this._write(CMD.CHARSET_LATIN1);
+      await this._write(CMD.NORMAL);
+
+      // Update saved info with fresh timestamp
+      this._savePortInfo(match);
+
+      console.log('[ESC/POS] Auto-reconnected to printer:', this._printerInfo);
+      return true;
+    } catch (err) {
+      console.warn('[ESC/POS] Auto-reconnect failed:', err.message);
+      this._connected = false;
+      this._clearPortInfo();
       return false;
     }
   }
@@ -157,6 +289,7 @@ class ESCPOSClient {
     }
     this._connected = false;
     this._printerInfo = null;
+    this._clearPortInfo();
   }
 
   /**
