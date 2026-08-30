@@ -16,6 +16,10 @@ type PriceCatalog interface {
 	GetUnitPrice(itemID string, entityID models.EntityID) (float64, error)
 }
 
+type ItemNameCatalog interface {
+	GetItemName(itemID string) string
+}
+
 type OrderService struct {
 	catalog PriceCatalog
 	taxRate float64
@@ -71,9 +75,14 @@ func (s *OrderService) resolveItems(reqItems []models.OrderItemRequest) ([]model
 			return nil, 0, err
 		}
 
+		name := r.ItemID
+		if named, ok := s.catalog.(ItemNameCatalog); ok {
+			name = named.GetItemName(r.ItemID)
+		}
 		items = append(items, models.OrderItem{
 			ItemID:    r.ItemID,
 			EntityID:  r.EntityID,
+			Name:      name,
 			UnitPrice: price,
 			Quantity:  r.Quantity,
 			Notes:     r.Notes,

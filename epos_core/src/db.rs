@@ -33,5 +33,16 @@ fn run_migrations(conn: &Connection) -> Result<(), CoreError> {
     conn.execute_batch(include_str!("../migrations/0001_initial.sql"))?;
     conn.execute_batch(include_str!("../migrations/0002_master_orders.sql"))?;
     conn.execute_batch(include_str!("../migrations/0003_subtickets.sql"))?;
+    conn.execute_batch(include_str!("../migrations/0004_inventory.sql"))?;
+    let has_inventory_details: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('inventory_stock') WHERE name = 'sku')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_inventory_details {
+        conn.execute_batch(include_str!("../migrations/0005_inventory_details.sql"))?;
+    }
+    conn.execute_batch(include_str!("../migrations/0006_inventory_seed.sql"))?;
+    conn.execute_batch(include_str!("../migrations/0007_staff.sql"))?;
     Ok(())
 }

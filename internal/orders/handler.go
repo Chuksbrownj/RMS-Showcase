@@ -7,22 +7,18 @@ import (
 	"github.com/gofiber/fiber/v2"
 
 	"github.com/officialmsc/rms/internal/database"
-	"github.com/officialmsc/rms/internal/inventory"
 	"github.com/officialmsc/rms/internal/models"
 	"github.com/officialmsc/rms/internal/printer"
 	"github.com/officialmsc/rms/internal/security"
-	dbsync "github.com/officialmsc/rms/internal/sync"
 	wshub "github.com/officialmsc/rms/internal/websocket"
 )
 
 type Handler struct {
-	service   *OrderService
-	security  *security.SecurityService
-	hub       *wshub.Hub
-	printer   *printer.Router
-	inventory *inventory.InventoryService
-	sync      *dbsync.Worker
-	db        database.DB
+	service  *OrderService
+	security *security.SecurityService
+	hub      *wshub.Hub
+	printer  *printer.Router
+	db       database.DB
 }
 
 func NewHandler(
@@ -30,30 +26,28 @@ func NewHandler(
 	sec *security.SecurityService,
 	hub *wshub.Hub,
 	pr *printer.Router,
-	inv *inventory.InventoryService,
-	sw *dbsync.Worker,
 	db database.DB,
 ) *Handler {
 	return &Handler{
-		service:   svc,
-		security:  sec,
-		hub:       hub,
-		printer:   pr,
-		inventory: inv,
-		sync:      sw,
-		db:        db,
+		service:  svc,
+		security: sec,
+		hub:      hub,
+		printer:  pr,
+		db:       db,
 	}
 }
 
 func (h *Handler) CreateOrder(c *fiber.Ctx) error {
-	sanitized, err := h.security.SanitizePayload(c.Body())
-	if err != nil {
-		return fiber.NewError(fiber.StatusBadRequest, "payload rejected by security layer")
-	}
-
 	var req models.CreateOrderRequest
-	if err := json.Unmarshal(sanitized, &req); err != nil {
+	if err := json.Unmarshal(c.Body(), &req); err != nil {
 		return fiber.NewError(fiber.StatusBadRequest, "invalid request body")
+	}
+	for index := range req.Items {
+		sanitized, err := h.security.SanitizePayload([]byte(req.Items[index].Notes))
+		if err != nil {
+			return fiber.NewError(fiber.StatusBadRequest, "payload rejected by security layer")
+		}
+		req.Items[index].Notes = string(sanitized)
 	}
 
 	order, err := h.service.CreateOrder(req)
@@ -76,22 +70,23 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		}(st)
 	}
 
-	h.sync.Enqueue(order)
-
-	if prs, err := h.inventory.DeductForOrder(order.Items); err != nil {
-		log.Printf("[ORDER] inventory deduction error: %v", err)
-	} else if len(prs) > 0 {
-		log.Printf("[ORDER] %d low-stock purchase requests generated", len(prs))
+	for _, item := range order.Items {
+		if err := h.db.DeductInventory(item.ItemID, float64(item.Quantity)); err != nil {
+			log.Printf("[ORDER] inventory deduction failed for %s: %v", item.ItemID, err)
+			return fiber.NewError(fiber.StatusInternalServerError, "inventory could not be updated")
+		}
 	}
 
 	return c.Status(fiber.StatusCreated).JSON(order)
 }
 
 func (h *Handler) ListOrders(c *fiber.Ctx) error {
-	return c.Status(fiber.StatusOK).JSON(fiber.Map{
-		"orders": []interface{}{},
-		"note":   "DB query integration pending",
-	})
+	orders, err := h.db.ListOrders()
+	if err != nil {
+		log.Printf("[ORDER] db list failed: %v", err)
+		return fiber.NewError(fiber.StatusInternalServerError, "orders could not be loaded")
+	}
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{"orders": orders})
 }
 
 type updateStatusRequest struct {
@@ -107,8 +102,9 @@ func (h *Handler) UpdateSubTicketStatus(c *fiber.Ctx) error {
 	orderID := c.Params("orderID")
 	subTicketID := c.Params("subTicketID")
 
-	if err := h.db.UpdateOrderStatus(orderID, string(req.Status)); err != nil {
+	if err := h.db.UpdateSubTicketStatus(orderID, subTicketID, string(req.Status)); err != nil {
 		log.Printf("[ORDER] db status update failed for %s: %v", orderID, err)
+		return fiber.NewError(fiber.StatusInternalServerError, "sub-ticket status could not be persisted")
 	}
 
 	payload := fiber.Map{

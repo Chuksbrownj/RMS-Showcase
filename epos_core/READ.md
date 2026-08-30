@@ -60,7 +60,7 @@ The database passphrase is passed when opening the database (see below), not via
 
 ## 5. Opening the Database
 
-You need to obtain a `DbHandle*` (opaque pointer) by calling an initialization function. Currently, the FFI does not expose `open_encrypted_db` directly; it is expected that the Go backend will call a function to create/open the database and get the handle. The Rust library provides `init_db` internally. **Add an FFI function** like `open_database_ffi(path, passphrase) -> *mut Db` to expose this if not already present. For now, assume such a function exists:
+Use the existing `open_database_ffi(path, passphrase) -> *mut Db` function to create or open the encrypted database. It initializes the schema migrations and returns an opaque handle owned by Rust:
 
 ```go
 dbPath := C.CString("/path/to/local.db")

@@ -5,6 +5,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/officialmsc/rms/internal/models"
@@ -34,17 +35,30 @@ func NewRouter(formatter *Formatter, configs []*Config) *Router {
 }
 
 func DefaultConfigs() []*Config {
-	return []*Config{
-		{EntityID: models.EntityBar, IP: "192.168.1.101", Port: 9100},
-		{EntityID: models.EntityGrill, IP: "192.168.1.102", Port: 9100},
-		{EntityID: models.EntityRestaurant, IP: "192.168.1.103", Port: 9100},
+	configs := make([]*Config, 0, 3)
+	for _, entity := range []models.EntityID{models.EntityBar, models.EntityGrill, models.EntityRestaurant} {
+		key := "RMS_PRINTER_" + string(entity)
+		ip := os.Getenv(key + "_IP")
+		usbPath := os.Getenv(key + "_USB_PATH")
+		if ip == "" && usbPath == "" {
+			continue
+		}
+
+		port := 9100
+		if rawPort := os.Getenv(key + "_PORT"); rawPort != "" {
+			if parsed, err := strconv.Atoi(rawPort); err == nil && parsed > 0 && parsed <= 65535 {
+				port = parsed
+			}
+		}
+		configs = append(configs, &Config{EntityID: entity, IP: ip, Port: port, USBPath: usbPath})
 	}
+	return configs
 }
 
 func (r *Router) PrintSubTicket(ticket models.SubTicket) error {
 	cfg, ok := r.printers[ticket.EntityID]
 	if !ok {
-		return fmt.Errorf("no printer configured for entity %s", ticket.EntityID)
+		return nil
 	}
 
 	data := r.formatter.FormatSubTicket(ticket)
@@ -63,7 +77,7 @@ func (r *Router) PrintSubTicket(ticket models.SubTicket) error {
 }
 
 func (r *Router) printViaTCP(cfg *Config, data []byte) error {
-	addr := fmt.Sprintf("%s:%d", cfg.IP, cfg.Port)
+	addr := net.JoinHostPort(cfg.IP, strconv.Itoa(cfg.Port))
 	conn, err := net.DialTimeout("tcp", addr, 5*time.Second)
 	if err != nil {
 		return fmt.Errorf("printer unreachable at %s: %w", addr, err)

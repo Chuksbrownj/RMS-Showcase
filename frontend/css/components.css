@@ -1614,7 +1614,8 @@
   .receipt-page * {
     visibility: visible;
   }
-n  /* Page setup for thermal printers */
+
+n  /* Page setup for thermal printers */
   @page {
     size: 80mm auto;
     margin: 2mm;

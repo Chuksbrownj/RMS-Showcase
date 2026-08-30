@@ -68,20 +68,102 @@ func (d *cgoDatabase) PersistOrder(order *models.MasterOrder) error {
 	return nil
 }
 
-func (d *cgoDatabase) UpdateOrderStatus(orderID, status string) error {
-	cOrderID := C.CString(orderID)
-	defer C.free(unsafe.Pointer(cOrderID))
-	cStatus := C.CString(status)
-	defer C.free(unsafe.Pointer(cStatus))
+func (d *cgoDatabase) ListOrders() ([]models.MasterOrder, error) {
+	result := C.list_orders_ffi(d.handle)
+	if result == nil {
+		return nil, fmt.Errorf("database: list_orders_ffi returned no result")
+	}
+	defer C.free_string(result)
 
-	result := C.update_order_status_ffi(d.handle, cOrderID, cStatus)
+	var orders []models.MasterOrder
+	if err := json.Unmarshal([]byte(C.GoString(result)), &orders); err != nil {
+		return nil, fmt.Errorf("database: decode listed orders: %w", err)
+	}
+	return orders, nil
+}
+
+func (d *cgoDatabase) ListInventory() ([]models.InventoryRecord, error) {
+	result := C.list_inventory_ffi(d.handle)
+	if result == nil {
+		return nil, fmt.Errorf("database: list_inventory_ffi returned no result")
+	}
+	defer C.free_string(result)
+	var items []models.InventoryRecord
+	if err := json.Unmarshal([]byte(C.GoString(result)), &items); err != nil {
+		return nil, fmt.Errorf("database: decode inventory: %w", err)
+	}
+	return items, nil
+}
+
+func (d *cgoDatabase) UpsertInventory(item models.InventoryRecord) error {
+	payload, err := json.Marshal(item)
+	if err != nil {
+		return fmt.Errorf("database: marshal inventory: %w", err)
+	}
+	cJSON := C.CString(string(payload))
+	defer C.free(unsafe.Pointer(cJSON))
+	result := C.upsert_inventory_ffi(d.handle, cJSON)
 	if !bool(result.success) {
 		msg := ""
 		if result.error_message != nil {
 			msg = C.GoString(result.error_message)
 			C.free_string(result.error_message)
 		}
-		return fmt.Errorf("database: update_order_status_ffi failed (code %d): %s", result.error_code, msg)
+		return fmt.Errorf("database: upsert inventory failed (code %d): %s", result.error_code, msg)
+	}
+	return nil
+}
+
+func (d *cgoDatabase) DeleteInventory(itemID string) error {
+	cItemID := C.CString(itemID)
+	defer C.free(unsafe.Pointer(cItemID))
+	result := C.delete_inventory_ffi(d.handle, cItemID)
+	if !bool(result.success) {
+		msg := ""
+		if result.error_message != nil {
+			msg = C.GoString(result.error_message)
+			C.free_string(result.error_message)
+		}
+		return fmt.Errorf("database: delete inventory failed (code %d): %s", result.error_code, msg)
+	}
+	return nil
+}
+
+func (d *cgoDatabase) DeductInventory(itemID string, quantity float64) error {
+	payload, err := json.Marshal(map[string]any{"item_id": itemID, "quantity": quantity})
+	if err != nil {
+		return fmt.Errorf("database: marshal inventory deduction: %w", err)
+	}
+	cJSON := C.CString(string(payload))
+	defer C.free(unsafe.Pointer(cJSON))
+	result := C.deduct_inventory_ffi(d.handle, cJSON)
+	if !bool(result.success) {
+		msg := ""
+		if result.error_message != nil {
+			msg = C.GoString(result.error_message)
+			C.free_string(result.error_message)
+		}
+		return fmt.Errorf("database: deduct inventory failed (code %d): %s", result.error_code, msg)
+	}
+	return nil
+}
+
+func (d *cgoDatabase) UpdateSubTicketStatus(orderID, subTicketID, status string) error {
+	cOrderID := C.CString(orderID)
+	defer C.free(unsafe.Pointer(cOrderID))
+	cSubTicketID := C.CString(subTicketID)
+	defer C.free(unsafe.Pointer(cSubTicketID))
+	cStatus := C.CString(status)
+	defer C.free(unsafe.Pointer(cStatus))
+
+	result := C.update_subticket_status_ffi(d.handle, cOrderID, cSubTicketID, cStatus)
+	if !bool(result.success) {
+		msg := ""
+		if result.error_message != nil {
+			msg = C.GoString(result.error_message)
+			C.free_string(result.error_message)
+		}
+		return fmt.Errorf("database: update_subticket_status_ffi failed (code %d): %s", result.error_code, msg)
 	}
 	return nil
 }
@@ -139,4 +221,78 @@ func (d *cgoDatabase) AuthenticateByPin(username, pin string) (string, error) {
 	token := C.GoString(result.token)
 	C.free_string(result.token)
 	return token, nil
+}
+
+// ==================== Staff CGO ====================
+
+func (d *cgoDatabase) ListStaff() ([]models.StaffEmployee, error) {
+	result := C.list_staff_ffi(d.handle)
+	if result == nil {
+		return nil, fmt.Errorf("database: list_staff_ffi returned no result")
+	}
+	defer C.free_string(result)
+	var staff []models.StaffEmployee
+	if err := json.Unmarshal([]byte(C.GoString(result)), &staff); err != nil {
+		return nil, fmt.Errorf("database: decode staff list: %w", err)
+	}
+	return staff, nil
+}
+
+func (d *cgoDatabase) CreateStaff(payload models.CreateStaffPayload) (string, error) {
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return "", fmt.Errorf("database: marshal create staff: %w", err)
+	}
+	cJSON := C.CString(string(data))
+	defer C.free(unsafe.Pointer(cJSON))
+	result := C.create_staff_ffi(d.handle, cJSON)
+	if !bool(result.success) {
+		msg := ""
+		if result.error_message != nil {
+			msg = C.GoString(result.error_message)
+			C.free_string(result.error_message)
+		}
+		return "", fmt.Errorf("database: create_staff_ffi failed: %s", msg)
+	}
+	userID := C.GoString(result.token)
+	C.free_string(result.token)
+	return userID, nil
+}
+
+func (d *cgoDatabase) UpdateStaff(userID string, payload models.UpdateStaffPayload) error {
+	wrapper := struct {
+		UserID  string                   `json:"user_id"`
+		Payload models.UpdateStaffPayload `json:"payload"`
+	}{UserID: userID, Payload: payload}
+	data, err := json.Marshal(wrapper)
+	if err != nil {
+		return fmt.Errorf("database: marshal update staff: %w", err)
+	}
+	cJSON := C.CString(string(data))
+	defer C.free(unsafe.Pointer(cJSON))
+	result := C.update_staff_ffi(d.handle, cJSON)
+	if !bool(result.success) {
+		msg := ""
+		if result.error_message != nil {
+			msg = C.GoString(result.error_message)
+			C.free_string(result.error_message)
+		}
+		return fmt.Errorf("database: update_staff_ffi failed: %s", msg)
+	}
+	return nil
+}
+
+func (d *cgoDatabase) DeleteStaff(userID string) error {
+	cUserID := C.CString(userID)
+	defer C.free(unsafe.Pointer(cUserID))
+	result := C.delete_staff_ffi(d.handle, cUserID)
+	if !bool(result.success) {
+		msg := ""
+		if result.error_message != nil {
+			msg = C.GoString(result.error_message)
+			C.free_string(result.error_message)
+		}
+		return fmt.Errorf("database: delete_staff_ffi failed: %s", msg)
+	}
+	return nil
 }

@@ -4,8 +4,17 @@ import "github.com/officialmsc/rms/internal/models"
 
 type DB interface {
 	PersistOrder(order *models.MasterOrder) error
-	UpdateOrderStatus(orderID, status string) error
+	ListOrders() ([]models.MasterOrder, error)
+	ListInventory() ([]models.InventoryRecord, error)
+	UpsertInventory(item models.InventoryRecord) error
+	DeleteInventory(itemID string) error
+	DeductInventory(itemID string, quantity float64) error
+	UpdateSubTicketStatus(orderID, subTicketID, status string) error
 	StartSyncWorker(syncURL, syncToken string) error
 	AuthenticateByPin(username, pin string) (string, error)
+	ListStaff() ([]models.StaffEmployee, error)
+	CreateStaff(payload models.CreateStaffPayload) (string, error)
+	UpdateStaff(userID string, payload models.UpdateStaffPayload) error
+	DeleteStaff(userID string) error
 	Close()
 }

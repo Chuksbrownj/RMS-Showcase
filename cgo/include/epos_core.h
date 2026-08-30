@@ -62,8 +62,20 @@ bool check_permission_ffi(int32_t role, int32_t action);
 DbHandle* open_database_ffi(const char* path, const char* passphrase);
 void close_database_ffi(DbHandle* db);
 FFIResult create_order_ffi(DbHandle* db, const char* json_input);
-FFIResult update_order_status_ffi(DbHandle* db, const char* order_id, const char* new_status);
+char* list_orders_ffi(DbHandle* db);
+char* list_inventory_ffi(DbHandle* db);
+FFIResult upsert_inventory_ffi(DbHandle* db, const char* json_input);
+FFIResult delete_inventory_ffi(DbHandle* db, const char* item_id);
+FFIResult deduct_inventory_ffi(DbHandle* db, const char* json_input);
+FFIResult update_subticket_status_ffi(DbHandle* db, const char* order_id, const char* sub_ticket_id, const char* new_status);
 FFIResult start_sync_worker_ffi(DbHandle* db, const char* sync_url, const char* sync_token);
+
+// Staff CRUD
+char* list_staff_ffi(DbHandle* db);
+AuthResult create_staff_ffi(DbHandle* db, const char* json_input);
+FFIResult update_staff_ffi(DbHandle* db, const char* json_input);
+FFIResult delete_staff_ffi(DbHandle* db, const char* user_id);
+
 void free_string(char* ptr);
 
 #endif

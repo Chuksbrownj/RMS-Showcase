@@ -11,13 +11,11 @@ import (
 
 	"github.com/officialmsc/rms/internal/config"
 	"github.com/officialmsc/rms/internal/database"
-	"github.com/officialmsc/rms/internal/inventory"
 	"github.com/officialmsc/rms/internal/middleware"
 	"github.com/officialmsc/rms/internal/orders"
 	"github.com/officialmsc/rms/internal/printer"
 	"github.com/officialmsc/rms/internal/security"
 	"github.com/officialmsc/rms/internal/server"
-	dbsync "github.com/officialmsc/rms/internal/sync"
 	wshub "github.com/officialmsc/rms/internal/websocket"
 )
 
@@ -43,21 +41,19 @@ func main() {
 	hub := wshub.NewHub()
 	go hub.Run()
 
-	localStore := dbsync.NewInMemoryLocalStore()
-	cloudStore := dbsync.NewNoopCloudStore(cfg.SyncURL != "")
-	syncWorker := dbsync.NewWorker(localStore, cloudStore)
-	go syncWorker.Run()
-
-	invStore := inventory.NewInMemoryStore()
-	invService := inventory.NewInventoryService(invStore)
 
 	pFormatter := printer.NewFormatter()
 	pRouter := printer.NewRouter(pFormatter, printer.DefaultConfigs())
 
-	catalog := orders.NewInMemoryCatalog()
+	catalog := orders.NewDBCatalog(db)
+	if err := catalog.Refresh(); err != nil {
+		log.Printf("[RMS] Catalog refresh warning: %v", err)
+	}
 	orderService := orders.NewOrderService(catalog)
-	orderHandler := orders.NewHandler(orderService, secService, hub, pRouter, invService, syncWorker, db)
-	wsHandler := wshub.NewHandler(hub)
+	orderHandler := orders.NewHandler(orderService, secService, hub, pRouter, db)
+	inventoryHandler := server.NewInventoryHandler(db)
+	staffHandler := server.NewStaffHandler(db)
+	wsHandler := wshub.NewHandler(hub, secService)
 	authHandler := server.NewAuthHandler(db)
 
 	app := fiber.New(fiber.Config{
@@ -71,7 +67,7 @@ func main() {
 	})
 
 	middleware.Register(app)
-	server.RegisterRoutes(app, secService, orderHandler, wsHandler, authHandler)
+	server.RegisterRoutes(app, secService, orderHandler, wsHandler, authHandler, inventoryHandler, staffHandler)
 
 	serverErrors := make(chan error, 1)
 	go func() {
@@ -94,9 +90,6 @@ func main() {
 
 		hub.Stop()
 		hub.Wait()
-
-		syncWorker.Stop()
-		syncWorker.Wait()
 
 		if err := app.ShutdownWithTimeout(cfg.ShutdownTimeout); err != nil {
 			log.Printf("[RMS] Shutdown error: %v", err)
