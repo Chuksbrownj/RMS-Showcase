@@ -53,6 +53,7 @@ func main() {
 	orderHandler := orders.NewHandler(orderService, secService, hub, pRouter, db)
 	inventoryHandler := server.NewInventoryHandler(db)
 	staffHandler := server.NewStaffHandler(db)
+	settingsHandler := server.NewSettingsHandler(db)
 	wsHandler := wshub.NewHandler(hub, secService)
 	authHandler := server.NewAuthHandler(db)
 
@@ -67,7 +68,7 @@ func main() {
 	})
 
 	middleware.Register(app)
-	server.RegisterRoutes(app, secService, orderHandler, wsHandler, authHandler, inventoryHandler, staffHandler)
+	server.RegisterRoutes(app, secService, orderHandler, wsHandler, authHandler, inventoryHandler, staffHandler, settingsHandler)
 
 	serverErrors := make(chan error, 1)
 	go func() {

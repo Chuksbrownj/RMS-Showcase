@@ -13,7 +13,7 @@ import (
 	wshub "github.com/officialmsc/rms/internal/websocket"
 )
 
-func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler *orders.Handler, wsHandler *wshub.Handler, authHandler *AuthHandler, inventoryHandler *InventoryHandler, staffHandler *StaffHandler) {
+func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler *orders.Handler, wsHandler *wshub.Handler, authHandler *AuthHandler, inventoryHandler *InventoryHandler, staffHandler *StaffHandler, settingsHandler *SettingsHandler) {
 	app.Get("/health", healthCheck)
 
 	// Serve the frontend UI
@@ -69,6 +69,10 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
 		staffHandler.Delete,
 	)
+
+	// Settings
+	api.Get("/settings", settingsHandler.GetSettings)
+	api.Put("/settings", settingsHandler.UpdateSettings)
 }
 
 type healthResponse struct {

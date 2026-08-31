@@ -16,7 +16,7 @@
  *   ORDER_STATUS_CHANGED   → to TABLET + DASHBOARD clients
  */
 
-const WS_BASE_URL = `ws://${window.location.hostname}:${window.location.port}/ws`;
+const WS_BASE_URL = `ws://${window.location.hostname}:8080/ws`;
 
 /* Reconnect backoff: 2s → 4s → 8s → 16s … max 60s */
 const BACKOFF_BASE  = 2000;
@@ -122,7 +122,10 @@ class WSClient {
   /* ── Private ────────────────────────────────────────────────────────── */
 
   _buildUrl() {
-    const qs = new URLSearchParams(this._params).toString();
+    const params = { ...this._params };
+    const token = sessionStorage.getItem('rms_token');
+    if (token) params.token = token;
+    const qs = new URLSearchParams(params).toString();
     return qs ? `${WS_BASE_URL}?${qs}` : WS_BASE_URL;
   }
 

@@ -418,7 +418,7 @@ function initRealtime() {
   };
 
   const wsType = typeMap[user.role] || 'TABLET';
-  ws.connect({ type: wsType, user_id: user.user_id });
+  ws.connect({ type: wsType, user_id: user.user_id || user.id || user.staff_id || 'unknown' });
 
   // Handle incoming KDS sub-tickets from other terminals
   ws.on('KDS_NEW_SUBTICKET', (payload) => {

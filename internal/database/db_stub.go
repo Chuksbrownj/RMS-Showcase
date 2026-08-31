@@ -82,3 +82,13 @@ func (s *stubDB) DeleteStaff(userID string) error {
 	log.Printf("[DB] stub: would delete staff %s", userID)
 	return nil
 }
+
+func (s *stubDB) GetSettings() (map[string]string, error) {
+	log.Println("[DB] stub: would get settings")
+	return map[string]string{"currency_code": "USD", "currency_symbol": "$"}, nil
+}
+
+func (s *stubDB) UpdateSettings(settings map[string]string) error {
+	log.Println("[DB] stub: would update settings")
+	return nil
+}
