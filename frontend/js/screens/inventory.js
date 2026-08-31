@@ -6,7 +6,7 @@
 
 import { inventoryStore } from '../inventoryStore.js';
 import { showToast }      from '../main.js';
-import { formatCurrency } from '../formatCurrency.js';
+import { formatCurrency, getActiveCurrencySymbol } from '../formatCurrency.js';
 
 let activeTab = 'ALL'; // 'ALL' | 'BAR' | 'GRILL' | 'RESTAURANT' | 'RAW'
 let searchQuery = '';
@@ -175,11 +175,11 @@ function renderInventoryShell() {
         <!-- Pricing & Stock -->
         <div style="display:grid; grid-template-columns: repeat(4, 1fr); gap:12px;">
           <div>
-            <label class="text-label-md text-on-surface-variant block mb-1">Cost Price ($)</label>
+            <label class="text-label-md text-on-surface-variant block mb-1">Cost Price (${getActiveCurrencySymbol()})</label>
             <input type="number" step="0.01" min="0" id="form-cost-price" class="input" placeholder="0.00" required>
           </div>
           <div>
-            <label class="text-label-md text-on-surface-variant block mb-1">Selling Price ($)</label>
+            <label class="text-label-md text-on-surface-variant block mb-1">Selling Price (${getActiveCurrencySymbol()})</label>
             <input type="number" step="0.01" min="0" id="form-selling-price" class="input" placeholder="0.00">
           </div>
           <div>
@@ -248,7 +248,7 @@ function renderInventoryShell() {
       <div style="display:flex; flex-direction:column; gap:16px;">
         <div>
           <label class="text-label-md text-on-surface-variant block mb-1">Add Quantity</label>
-          <input type="number" id="restock-qty-input" class="input" min="1" value="10" autofocus>
+          <input type="number" id="restock-qty-input" class="input" min="1" value="10">
         </div>
         <div style="display:flex; gap:8px;">
           <button class="btn btn-secondary btn-sm quick-qty-btn" data-qty="5">+5</button>

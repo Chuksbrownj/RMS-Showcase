@@ -8,7 +8,7 @@ import { staffStore, generateRoster } from '../staffStore.js';
 import { showToast } from '../main.js';
 import { getRole, Roles } from '../auth.js';
 import { biometricStore } from '../biometricStore.js';
-import { formatCurrency } from '../formatCurrency.js';
+import { formatCurrency, getActiveCurrencySymbol } from '../formatCurrency.js';
 import { getInitials }   from '../utils/helpers.js';
 import { getRoleTokens, ROLE_THEME_TOKENS } from '../utils/themeTokens.js';
 import { auditLogStore } from '../utils/auditLogStore.js';
@@ -1359,7 +1359,7 @@ function renderAddEmployeeModal() {
       <!-- Row 3: Dynamic wage label + Start Date -->
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:14px;">
         <div>
-          <label class="text-label-md text-on-surface-variant block mb-1" id="emp-wage-label">Hourly Wage ($) *</label>
+          <label class="text-label-md text-on-surface-variant block mb-1" id="emp-wage-label">Hourly Wage (${getActiveCurrencySymbol()}) *</label>
           <input type="number" id="emp-wage" class="input" step="0.50" min="0" value="14.50">
         </div>
         <div>
@@ -1421,7 +1421,7 @@ function renderEditEmployeeModal(emp) {
   if (!emp) return '<p>Employee not found.</p>';
   const roles = staffStore.getRoles();
   const payType = emp.payType || 'Hourly';
-  const PAY_LABELS = { Hourly: 'Hourly Wage ($)', Weekly: 'Weekly Salary ($)', Biweekly: 'Biweekly Salary ($)', Monthly: 'Monthly Salary ($)', Contract: 'Contract Amount ($)' };
+  const PAY_LABELS = { Hourly: `Hourly Wage (${getActiveCurrencySymbol()})`, Weekly: `Weekly Salary (${getActiveCurrencySymbol()})`, Biweekly: `Biweekly Salary (${getActiveCurrencySymbol()})`, Monthly: `Monthly Salary (${getActiveCurrencySymbol()})`, Contract: `Contract Amount (${getActiveCurrencySymbol()})` };
   return `
   <div style="max-width:640px; width:95%; max-height:90vh; overflow-y:auto;">
     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:20px; border-bottom:1px solid var(--color-surface-container-high); padding-bottom:14px; position:sticky; top:0; background:var(--color-surface-container); z-index:1;">
@@ -1465,7 +1465,7 @@ function renderEditEmployeeModal(emp) {
       <!-- Row 3: Dynamic wage label + Start Date -->
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:14px;">
         <div>
-          <label class="text-label-md text-on-surface-variant block mb-1" id="edit-emp-wage-label">${PAY_LABELS[payType] || 'Hourly Wage ($)'}</label>
+          <label class="text-label-md text-on-surface-variant block mb-1" id="edit-emp-wage-label">${PAY_LABELS[payType] || `Hourly Wage (${getActiveCurrencySymbol()})`}</label>
           <input type="number" id="edit-emp-wage" class="input" step="0.50" min="0" value="${emp.payRate || emp.hourlyWage}">
         </div>
         <div>
@@ -1938,12 +1938,12 @@ function bindModalEvents(card, type, data) {
 
   // Dynamic pay type label (Add)
   if (type === 'addEmployee') {
-    const PAY_LABELS = { Hourly: 'Hourly Wage ($)', Weekly: 'Weekly Salary ($)', Biweekly: 'Biweekly Salary ($)', Monthly: 'Monthly Salary ($)', Contract: 'Contract Amount ($)' };
+    const PAY_LABELS = { Hourly: `Hourly Wage (${getActiveCurrencySymbol()})`, Weekly: `Weekly Salary (${getActiveCurrencySymbol()})`, Biweekly: `Biweekly Salary (${getActiveCurrencySymbol()})`, Monthly: `Monthly Salary (${getActiveCurrencySymbol()})`, Contract: `Contract Amount (${getActiveCurrencySymbol()})` };
     const payTypeSelect = card.querySelector('#emp-pay-type');
     const wageLabel = card.querySelector('#emp-wage-label');
     if (payTypeSelect && wageLabel) {
       payTypeSelect.addEventListener('change', () => {
-        wageLabel.textContent = PAY_LABELS[payTypeSelect.value] || 'Hourly Wage ($)';
+        wageLabel.textContent = PAY_LABELS[payTypeSelect.value] || `Hourly Wage (${getActiveCurrencySymbol()})`;
       });
     }
 
@@ -1997,12 +1997,12 @@ function bindModalEvents(card, type, data) {
 
   // Dynamic pay type label (Edit)
   if (type === 'editEmployee') {
-    const PAY_LABELS = { Hourly: 'Hourly Wage ($)', Weekly: 'Weekly Salary ($)', Biweekly: 'Biweekly Salary ($)', Monthly: 'Monthly Salary ($)', Contract: 'Contract Amount ($)' };
+    const PAY_LABELS = { Hourly: `Hourly Wage (${getActiveCurrencySymbol()})`, Weekly: `Weekly Salary (${getActiveCurrencySymbol()})`, Biweekly: `Biweekly Salary (${getActiveCurrencySymbol()})`, Monthly: `Monthly Salary (${getActiveCurrencySymbol()})`, Contract: `Contract Amount (${getActiveCurrencySymbol()})` };
     const payTypeSelect = card.querySelector('#edit-emp-pay-type');
     const wageLabel = card.querySelector('#edit-emp-wage-label');
     if (payTypeSelect && wageLabel) {
       payTypeSelect.addEventListener('change', () => {
-        wageLabel.textContent = PAY_LABELS[payTypeSelect.value] || 'Hourly Wage ($)';
+        wageLabel.textContent = PAY_LABELS[payTypeSelect.value] || `Hourly Wage (${getActiveCurrencySymbol()})`;
       });
     }
 

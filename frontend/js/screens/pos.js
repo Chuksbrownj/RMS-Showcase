@@ -420,7 +420,7 @@ function renderPos() {
           <div style="display:flex; gap:8px;">
             <div style="position:relative; flex:1;">
               <span class="material-symbols-outlined" style="position:absolute; left:12px; top:50%; transform:translateY(-50%); color:var(--color-on-surface-variant); font-size:18px;">barcode</span>
-              <input type="text" id="pos-scanner-manual-input" class="input" placeholder="e.g. BAR-001-IPA" style="padding-left:38px; font-family:var(--font-mono);" autofocus>
+              <input type="text" id="pos-scanner-manual-input" class="input" placeholder="e.g. BAR-001-IPA" style="padding-left:38px; font-family:var(--font-mono);">
             </div>
             <button type="submit" class="btn btn-primary" style="background:#FFB703; color:#412d00; font-weight:700;">Add to Cart</button>
           </div>

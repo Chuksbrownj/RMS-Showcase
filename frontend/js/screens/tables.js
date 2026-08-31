@@ -109,7 +109,7 @@ function renderShell() {
         if (isEditing) {
           return `
             <div style="display:inline-flex; align-items:center; gap:4px; padding:2px 6px; background:var(--color-surface-container); border:1.5px solid #FFB703; border-radius:12px;">
-              <input type="text" id="inline-zone-edit" class="input" value="${inlineEditText}" style="width:120px; font-size:12px; padding:4px 8px; height:28px; background:var(--color-surface-container-lowest); border-color:var(--color-surface-container-high);" autofocus>
+              <input type="text" id="inline-zone-edit" class="input" value="${inlineEditText}" style="width:120px; font-size:12px; padding:4px 8px; height:28px; background:var(--color-surface-container-lowest); border-color:var(--color-surface-container-high);">
               <button class="inline-zone-save" data-zone-id="${z.id}" style="width:24px; height:24px; border:none; border-radius:6px; background:#4ACF8E; color:#043A2B; cursor:pointer; display:flex; align-items:center; justify-content:center; font-size:14px; font-weight:900;">✓</button>
               <button class="inline-zone-cancel" style="width:24px; height:24px; border:none; border-radius:6px; background:var(--color-surface-container-high); color:var(--color-on-surface-variant); cursor:pointer; display:flex; align-items:center; justify-content:center; font-size:14px; font-weight:900;">✕</button>
             </div>`;

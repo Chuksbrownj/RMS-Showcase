@@ -97,6 +97,7 @@ class SettingsStore {
   constructor() {
     this.listeners = new Set();
     this.state = this._load();
+    this.syncFromBackend();
   }
 
   _load() {
@@ -125,21 +126,44 @@ class SettingsStore {
       console.warn('[SettingsStore] Corrupted settings state detected, resetting:', e);
       try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
     }
-    this._save(DEFAULT_SETTINGS);
+    this.saveToStorage(DEFAULT_SETTINGS);
     return JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
   }
 
-  _save(state) {
-    if (typeof localStorage === 'undefined') return;
+  saveToStorage() {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
+      // Attempt to sync to backend
+      fetch('http://localhost:8080/api/v1/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${sessionStorage.getItem('rms_token')}` },
+        body: JSON.stringify({
+          currency_symbol: this.state.general.currencySymbol,
+          currency_code: this.state.general.currencyCode
+        })
+      }).catch(() => {});
     } catch (e) {
-      console.error('Error saving settings store', e);
+      console.warn('Failed to save settings:', e);
+    }
+  }
+
+  async syncFromBackend() {
+    try {
+      const res = await fetch('http://localhost:8080/api/v1/settings', { headers: { 'Authorization': `Bearer ${sessionStorage.getItem('rms_token')}` } });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.currency_symbol) this.state.general.currencySymbol = data.currency_symbol;
+        if (data.currency_code) this.state.general.currencyCode = data.currency_code;
+        this.saveToStorage();
+        this._notify();
+      }
+    } catch (e) {
+      // Graceful fallback to localStorage if backend is not compiled yet
     }
   }
 
   _notify() {
-    this._save(this.state);
+    this.saveToStorage();
     this.listeners.forEach(cb => {
       try { cb(this.state); } catch (err) { console.error(err); }
     });
@@ -154,7 +178,11 @@ class SettingsStore {
     return this.state;
   }
 
-  /* ── Section Getters ───────────────────────────────────────────────────── */
+  getCurrencySymbol() {
+    return this.state.general.currencySymbol || '$';
+  }
+
+  /* ── Getters / Helpers ─────────────────────────────────────────────────── */
 
   getGeneral() { return { ...this.state.general }; }
   getTaxes() { return { ...this.state.taxes }; }

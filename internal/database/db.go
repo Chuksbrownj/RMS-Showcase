@@ -10,6 +10,11 @@ type DB interface {
 	DeleteInventory(itemID string) error
 	DeductInventory(itemID string, quantity float64) error
 	UpdateSubTicketStatus(orderID, subTicketID, status string) error
+
+	// Settings
+	GetSettings() (map[string]string, error)
+	UpdateSettings(settings map[string]string) error
+
 	StartSyncWorker(syncURL, syncToken string) error
 	AuthenticateByPin(username, pin string) (string, error)
 	ListStaff() ([]models.StaffEmployee, error)
