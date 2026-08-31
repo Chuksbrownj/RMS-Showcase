@@ -1,10 +1,10 @@
 /**
  * api.js — HTTP client wrapping the Go/Fiber backend.
- * Base URL: http://localhost:8080
+ * Base URL: dynamically derived from window.location
  * All protected endpoints send Authorization: Bearer <token>
  */
 
-const BASE_URL = 'http://localhost:8080';
+const BASE_URL = window.location.origin;
 
 /** Retrieve the stored JWT token */
 function getToken() {
@@ -70,4 +70,46 @@ export async function updateSubTicketStatus(orderID, subTicketID, status) {
     `/api/v1/orders/${orderID}/subtickets/${subTicketID}/status`,
     { status }
   );
+}
+
+/* ── Inventory ──────────────────────────────────────────────────────────── */
+
+export async function getInventory() {
+  return request('GET', '/api/v1/inventory');
+}
+
+export async function upsertInventory(item) {
+  return request('PUT', `/api/v1/inventory/${item.id || item.item_id}`, item);
+}
+
+export async function deleteInventory(itemId) {
+  return request('DELETE', `/api/v1/inventory/${itemId}`);
+}
+
+/* ── Settings ───────────────────────────────────────────────────────────── */
+
+export async function getSettings() {
+  return request('GET', '/api/v1/settings');
+}
+
+export async function updateSettings(settings) {
+  return request('PUT', '/api/v1/settings', settings);
+}
+
+/* ── Staff ──────────────────────────────────────────────────────────────── */
+
+export async function listStaff() {
+  return request('GET', '/api/v1/staff');
+}
+
+export async function createStaff(staff) {
+  return request('POST', '/api/v1/staff', staff);
+}
+
+export async function updateStaff(userId, staff) {
+  return request('PUT', `/api/v1/staff/${userId}`, staff);
+}
+
+export async function deleteStaff(userId) {
+  return request('DELETE', `/api/v1/staff/${userId}`);
 }

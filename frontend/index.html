@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <title>RMS | Midnight Service</title>
   
   <!-- CSS -->
@@ -74,6 +74,9 @@
     <!-- Top Header (Hidden on Login/CFD) -->
     <header id="top-header" class="top-header" style="display:none;">
       <div style="display:flex;align-items:center;">
+        <button id="mobile-menu-btn" class="mobile-menu-btn" style="display:none;" aria-label="Open menu">
+          <span class="material-symbols-outlined">menu</span>
+        </button>
         <div id="top-header-brand" class="top-header__brand-container">
           <div id="header-brand-logo" class="top-header__brand-logo" style="display:none;">
             <img src="" alt="Store Logo" id="header-brand-logo-img">
@@ -170,6 +173,15 @@
       <div id="screen-transactions" class="screen"></div>
 
     </main>
+    
+    <!-- Mobile Backdrop -->
+    <div id="mobile-backdrop" class="mobile-backdrop"></div>
+
+    <!-- Mobile Cart FAB -->
+    <button id="mobile-cart-fab" class="mobile-cart-fab">
+      <span class="material-symbols-outlined">shopping_cart</span>
+      <span id="mobile-cart-fab-text">View Cart</span>
+    </button>
     
     <!-- Mobile Bottom Nav -->
     <nav id="bottom-nav" class="bottom-nav" style="display:none;">

@@ -16,7 +16,7 @@
  *   ORDER_STATUS_CHANGED   → to TABLET + DASHBOARD clients
  */
 
-const WS_BASE_URL = `ws://${window.location.hostname}:8080/ws`;
+const WS_BASE_URL = `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws`;
 
 /* Reconnect backoff: 2s → 4s → 8s → 16s … max 60s */
 const BACKOFF_BASE  = 2000;

@@ -4,14 +4,16 @@ import (
 	"github.com/gofiber/fiber/v2"
 	"github.com/officialmsc/rms/internal/database"
 	"github.com/officialmsc/rms/internal/models"
+	wshub "github.com/officialmsc/rms/internal/websocket"
 )
 
 type StaffHandler struct {
-	db database.DB
+	db  database.DB
+	hub *wshub.Hub
 }
 
-func NewStaffHandler(db database.DB) *StaffHandler {
-	return &StaffHandler{db: db}
+func NewStaffHandler(db database.DB, hub *wshub.Hub) *StaffHandler {
+	return &StaffHandler{db: db, hub: hub}
 }
 
 func (h *StaffHandler) List(c *fiber.Ctx) error {
@@ -34,6 +36,9 @@ func (h *StaffHandler) Create(c *fiber.Ctx) error {
 	if err != nil {
 		return fiber.NewError(fiber.StatusUnprocessableEntity, err.Error())
 	}
+	
+	h.hub.BroadcastStaffUpdated(fiber.Map{"id": userID, "action": "created"})
+
 	return c.Status(fiber.StatusCreated).JSON(fiber.Map{
 		"id":    userID,
 		"name":  payload.Name,
@@ -53,6 +58,9 @@ func (h *StaffHandler) Update(c *fiber.Ctx) error {
 	if err := h.db.UpdateStaff(userID, payload); err != nil {
 		return fiber.NewError(fiber.StatusUnprocessableEntity, err.Error())
 	}
+
+	h.hub.BroadcastStaffUpdated(fiber.Map{"id": userID, "action": "updated"})
+
 	return c.JSON(fiber.Map{"id": userID})
 }
 
@@ -64,5 +72,8 @@ func (h *StaffHandler) Delete(c *fiber.Ctx) error {
 	if err := h.db.DeleteStaff(userID); err != nil {
 		return fiber.NewError(fiber.StatusNotFound, err.Error())
 	}
+
+	h.hub.BroadcastStaffUpdated(fiber.Map{"id": userID, "action": "deleted"})
+
 	return c.SendStatus(fiber.StatusNoContent)
 }

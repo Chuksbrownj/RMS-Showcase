@@ -14,6 +14,9 @@ const (
 	EventCFDCartUpdate      EventType = "CFD_CART_UPDATE"
 	EventKDSNewSubticket    EventType = "KDS_NEW_SUBTICKET"
 	EventOrderStatusChanged EventType = "ORDER_STATUS_CHANGED"
+	EventInventoryUpdated   EventType = "INVENTORY_UPDATED"
+	EventSettingsUpdated    EventType = "SETTINGS_UPDATED"
+	EventStaffUpdated       EventType = "STAFF_UPDATED"
 )
 
 type Event struct {
@@ -36,6 +39,24 @@ func (h *Hub) BroadcastKDSNewSubticket(entityID models.EntityID, payload interfa
 func (h *Hub) BroadcastOrderStatusChanged(payload interface{}) {
 	h.dispatchEvent(EventOrderStatusChanged, payload, func(c *Client) bool {
 		return c.Type == ClientTablet || c.Type == ClientDashboard || c.Type == ClientCFD || c.Type == ClientKDS
+	})
+}
+
+func (h *Hub) BroadcastInventoryUpdated(payload interface{}) {
+	h.dispatchEvent(EventInventoryUpdated, payload, func(c *Client) bool {
+		return c.Type == ClientTablet || c.Type == ClientDashboard || c.Type == ClientCFD
+	})
+}
+
+func (h *Hub) BroadcastSettingsUpdated(payload interface{}) {
+	h.dispatchEvent(EventSettingsUpdated, payload, func(c *Client) bool {
+		return c.Type == ClientTablet || c.Type == ClientDashboard || c.Type == ClientCFD || c.Type == ClientKDS
+	})
+}
+
+func (h *Hub) BroadcastStaffUpdated(payload interface{}) {
+	h.dispatchEvent(EventStaffUpdated, payload, func(c *Client) bool {
+		return c.Type == ClientTablet || c.Type == ClientDashboard
 	})
 }
 

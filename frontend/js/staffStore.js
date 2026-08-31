@@ -11,6 +11,8 @@
  */
 
 import { auditLogStore } from './utils/auditLogStore.js';
+import { listStaff, createStaff, updateStaff, deleteStaff } from './api.js';
+import { ws } from './ws.js';
 
 const STORAGE_KEY = 'rms_staff_data';
 
@@ -312,6 +314,37 @@ class StaffStore {
     this.listeners = new Set();
     this.state = this._load();
     this._moveHistory = [];
+    this.syncWithBackend();
+
+    ws.on('STAFF_UPDATED', (payload) => this.handleRealtimeUpdate(payload));
+  }
+
+  async syncWithBackend() {
+    try {
+      const staffList = await listStaff();
+      if (staffList && Array.isArray(staffList.staff)) {
+        this.state.employees = staffList.staff;
+        this._notifyLocally();
+      }
+    } catch (e) {
+      console.warn('[StaffStore] syncWithBackend failed:', e);
+    }
+  }
+
+  handleRealtimeUpdate(payload) {
+    if (payload.action === 'deleted') {
+      this.state.employees = this.state.employees.filter(e => e.id !== payload.id);
+    } else {
+      this.syncWithBackend(); // Re-sync the whole list to be safe
+    }
+    this._notifyLocally();
+  }
+
+  _notifyLocally() {
+    this._save(this.state);
+    this.listeners.forEach(cb => {
+      try { cb(this.state); } catch (err) { console.error(err); }
+    });
   }
 
   _load() {
@@ -408,6 +441,13 @@ class StaffStore {
       status: 'active',
       avatar: null,
     };
+    
+    // Attempt backend sync
+    createStaff(emp).then(res => {
+      emp.id = res.id;
+      this._notify();
+    }).catch(e => console.warn('Failed to save staff to backend:', e));
+
     this.state.employees.push(emp);
     this._notify();
 
@@ -429,6 +469,8 @@ class StaffStore {
     const oldEmp = { ...this.state.employees[idx] };
     this.state.employees[idx] = { ...this.state.employees[idx], ...updates };
     this._notify();
+
+    updateStaff(id, updates).catch(e => console.warn('Failed to update staff to backend:', e));
 
     try {
       const changedKeys = Object.keys(updates).filter(k => oldEmp[k] !== updates[k]);
@@ -456,6 +498,8 @@ class StaffStore {
     const targetEmp = this.getEmployeeById(id);
     this.state.employees = this.state.employees.filter(e => e.id !== id);
     this._notify();
+
+    deleteStaff(id).catch(e => console.warn('Failed to delete staff from backend:', e));
 
     try {
       auditLogStore.logMutation({

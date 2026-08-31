@@ -11,6 +11,7 @@ import (
 
 	"github.com/officialmsc/rms/internal/config"
 	"github.com/officialmsc/rms/internal/database"
+	"github.com/officialmsc/rms/internal/diagnostic"
 	"github.com/officialmsc/rms/internal/middleware"
 	"github.com/officialmsc/rms/internal/orders"
 	"github.com/officialmsc/rms/internal/printer"
@@ -51,11 +52,13 @@ func main() {
 	}
 	orderService := orders.NewOrderService(catalog)
 	orderHandler := orders.NewHandler(orderService, secService, hub, pRouter, db)
-	inventoryHandler := server.NewInventoryHandler(db)
-	staffHandler := server.NewStaffHandler(db)
-	settingsHandler := server.NewSettingsHandler(db)
+	inventoryHandler := server.NewInventoryHandler(db, hub)
+	staffHandler := server.NewStaffHandler(db, hub)
+	settingsHandler := server.NewSettingsHandler(db, hub)
 	wsHandler := wshub.NewHandler(hub, secService)
 	authHandler := server.NewAuthHandler(db)
+
+	diagnostic.RunSuite(db, hub, cfg.DBPath)
 
 	app := fiber.New(fiber.Config{
 		ErrorHandler: func(c *fiber.Ctx, err error) error {

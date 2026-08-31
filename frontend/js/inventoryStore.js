@@ -3,6 +3,9 @@
  * Manages items, raw ingredients, recipes, barcode/SKU mapping, and real-time stock depletion.
  */
 
+import { getInventory, upsertInventory, deleteInventory } from './api.js';
+import { ws } from './ws.js';
+
 const STORAGE_KEY = 'rms_inventory_items';
 
 const SEED_INVENTORY = [
@@ -206,6 +209,39 @@ class InventoryStore {
   constructor() {
     this.listeners = new Set();
     this.items = this._load();
+    this.syncWithBackend();
+
+    ws.on('INVENTORY_UPDATED', (payload) => this.handleRealtimeUpdate(payload));
+  }
+
+  async syncWithBackend() {
+    try {
+      const items = await getInventory();
+      if (items && Array.isArray(items)) {
+        this.items = items;
+        this._notify();
+      }
+    } catch (err) {
+      console.warn('[InventoryStore] syncWithBackend failed:', err);
+    }
+  }
+
+  handleRealtimeUpdate(payload) {
+    if (payload.deleted_item_id) {
+      this.items = this.items.filter(i => i.id !== payload.deleted_item_id && i.item_id !== payload.deleted_item_id);
+    } else if (payload.deducted_item_id) {
+      // Just re-sync the whole thing to be safe
+      this.syncWithBackend();
+    } else if (payload.id || payload.item_id) {
+      const id = payload.id || payload.item_id;
+      const index = this.items.findIndex(i => i.id === id || i.item_id === id);
+      if (index >= 0) {
+        this.items[index] = payload;
+      } else {
+        this.items.unshift(payload);
+      }
+    }
+    this._notify();
   }
 
   _load() {
@@ -271,7 +307,7 @@ class InventoryStore {
   }
 
   getById(id) {
-    return this.items.find(i => i.id === id);
+    return this.items.find(i => i.id === id || i.item_id === id);
   }
 
   getBySku(sku) {
@@ -280,41 +316,58 @@ class InventoryStore {
     return this.items.find(i => i.sku && i.sku.toUpperCase() === clean);
   }
 
-  saveItem(itemData) {
-    const existingIndex = this.items.findIndex(i => i.id === itemData.id);
+  async saveItem(itemData) {
+    const existingIndex = this.items.findIndex(i => i.id === itemData.id || i.item_id === itemData.id);
+    let target = { ...itemData };
     if (existingIndex >= 0) {
-      this.items[existingIndex] = { ...this.items[existingIndex], ...itemData };
+      target = { ...this.items[existingIndex], ...itemData };
     } else {
-      const newItem = {
-        id: itemData.id || `inv_${Date.now()}`,
-        name: itemData.name,
-        entity: itemData.entity || 'RESTAURANT',
-        sku: itemData.sku || `SKU-${Date.now().toString().slice(-6)}`,
-        costPrice: Number(itemData.costPrice) || 0,
-        sellingPrice: Number(itemData.sellingPrice) || 0,
-        quantity: Number(itemData.quantity) || 0,
-        minThreshold: Number(itemData.minThreshold) || 5,
-        uom: itemData.uom || 'pcs',
-        image: itemData.image || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=400&auto=format&fit=crop&q=60',
-        isRawIngredient: Boolean(itemData.isRawIngredient),
-        recipe: Array.isArray(itemData.recipe) ? itemData.recipe : []
-      };
-      this.items.unshift(newItem);
+      target.id = target.id || `inv_${Date.now()}`;
+      target.item_id = target.id;
     }
-    this._notify();
+    
+    target.costPrice = Number(target.costPrice) || 0;
+    target.sellingPrice = Number(target.sellingPrice) || 0;
+    target.quantity = Number(target.quantity) || 0;
+    target.minThreshold = Number(target.minThreshold) || 5;
+    
+    try {
+      await upsertInventory(target);
+      // Wait for WS to update, or optimistically update
+      if (existingIndex >= 0) {
+        this.items[existingIndex] = target;
+      } else {
+        this.items.unshift(target);
+      }
+      this._notify();
+    } catch(err) {
+      console.error('[InventoryStore] saveItem failed', err);
+    }
   }
 
-  restock(id, amount) {
+  async restock(id, amount) {
     const item = this.getById(id);
     if (!item) return false;
-    item.quantity = Math.max(0, item.quantity + Number(amount));
-    this._notify();
-    return true;
+    const newQty = Math.max(0, (Number(item.quantity) || 0) + Number(amount));
+    try {
+      await upsertInventory({ ...item, quantity: newQty });
+      item.quantity = newQty;
+      this._notify();
+      return true;
+    } catch(err) {
+      console.error('[InventoryStore] restock failed', err);
+      return false;
+    }
   }
 
-  deleteItem(id) {
-    this.items = this.items.filter(i => i.id !== id);
-    this._notify();
+  async deleteItem(id) {
+    try {
+      await deleteInventory(id);
+      this.items = this.items.filter(i => i.id !== id && i.item_id !== id);
+      this._notify();
+    } catch(err) {
+      console.error('[InventoryStore] deleteItem failed', err);
+    }
   }
 
   /**

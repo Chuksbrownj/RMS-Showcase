@@ -2060,3 +2060,42 @@ async function submitOrder(el) {
     showToast('Order processed & synchronized!', 'success');
   }
 }
+
+/* -- Mobile Cart FAB & Drawer Logic ---------------------------------------- */
+
+setTimeout(() => {
+  const fab = document.getElementById("mobile-cart-fab");
+  if (fab) {
+    fab.addEventListener("click", () => {
+      document.body.classList.add("cart-drawer-open");
+    });
+    
+    document.addEventListener("click", (e) => {
+      if (document.body.classList.contains("cart-drawer-open")) {
+        const drawer = document.querySelector(".split-pane__right");
+        // Close if clicking outside the drawer and not on the FAB itself
+        if (drawer && !drawer.contains(e.target) && !fab.contains(e.target)) {
+          document.body.classList.remove("cart-drawer-open");
+        }
+      }
+    });
+
+    // Update FAB text when cart changes
+    posStore.subscribe(() => {
+      const cart = posStore.getCurrentCart();
+      const itemsCount = cart.reduce((sum, c) => sum + c.qty, 0);
+      let subtotal = 0;
+      cart.forEach(c => { subtotal += c.qty * (c.item.price || 0); });
+      
+      const fabText = document.getElementById("mobile-cart-text");
+      if (fabText) {
+        fabText.textContent = `View Cart (${itemsCount}) • ${formatCurrency(subtotal)}`;
+      }
+      
+      if (itemsCount === 0) {
+        document.body.classList.remove("cart-drawer-open");
+      }
+    });
+  }
+}, 500);
+
