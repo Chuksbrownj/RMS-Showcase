@@ -6,14 +6,16 @@ import (
 	"github.com/gofiber/fiber/v2"
 
 	"github.com/officialmsc/rms/internal/database"
+	wshub "github.com/officialmsc/rms/internal/websocket"
 )
 
 type SettingsHandler struct {
-	db database.DB
+	db  database.DB
+	hub *wshub.Hub
 }
 
-func NewSettingsHandler(db database.DB) *SettingsHandler {
-	return &SettingsHandler{db: db}
+func NewSettingsHandler(db database.DB, hub *wshub.Hub) *SettingsHandler {
+	return &SettingsHandler{db: db, hub: hub}
 }
 
 func (h *SettingsHandler) GetSettings(c *fiber.Ctx) error {
@@ -33,5 +35,8 @@ func (h *SettingsHandler) UpdateSettings(c *fiber.Ctx) error {
 	if err := h.db.UpdateSettings(payload); err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, "failed to update settings")
 	}
+
+	h.hub.BroadcastSettingsUpdated(payload)
+
 	return c.JSON(fiber.Map{"status": "success"})
 }

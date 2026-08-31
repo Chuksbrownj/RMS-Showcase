@@ -4,6 +4,9 @@
  * Persists to localStorage for offline-first support.
  */
 
+import { getSettings, updateSettings } from './api.js';
+import { ws } from './ws.js';
+
 const STORAGE_KEY = 'rms_settings';
 
 const DEFAULT_SETTINGS = {
@@ -98,6 +101,10 @@ class SettingsStore {
     this.listeners = new Set();
     this.state = this._load();
     this.syncFromBackend();
+    ws.on('SETTINGS_UPDATED', (payload) => {
+      this.state = { ...this.state, ...payload };
+      this._notifyLocally();
+    });
   }
 
   _load() {
@@ -134,14 +141,7 @@ class SettingsStore {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
       // Attempt to sync to backend
-      fetch('http://localhost:8080/api/v1/settings', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${sessionStorage.getItem('rms_token')}` },
-        body: JSON.stringify({
-          currency_symbol: this.state.general.currencySymbol,
-          currency_code: this.state.general.currencyCode
-        })
-      }).catch(() => {});
+      updateSettings(this.state).catch(() => {});
     } catch (e) {
       console.warn('Failed to save settings:', e);
     }
@@ -149,17 +149,21 @@ class SettingsStore {
 
   async syncFromBackend() {
     try {
-      const res = await fetch('http://localhost:8080/api/v1/settings', { headers: { 'Authorization': `Bearer ${sessionStorage.getItem('rms_token')}` } });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.currency_symbol) this.state.general.currencySymbol = data.currency_symbol;
-        if (data.currency_code) this.state.general.currencyCode = data.currency_code;
-        this.saveToStorage();
-        this._notify();
+      const data = await getSettings();
+      if (data) {
+        this.state = { ...this.state, ...data };
+        this._notifyLocally();
       }
     } catch (e) {
-      // Graceful fallback to localStorage if backend is not compiled yet
+      // Graceful fallback to localStorage
     }
+  }
+
+  _notifyLocally() {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state)); } catch(e) {}
+    this.listeners.forEach(cb => {
+      try { cb(this.state); } catch (err) { console.error(err); }
+    });
   }
 
   _notify() {

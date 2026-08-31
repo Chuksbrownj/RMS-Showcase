@@ -5,14 +5,16 @@ import (
 
 	"github.com/officialmsc/rms/internal/database"
 	"github.com/officialmsc/rms/internal/models"
+	wshub "github.com/officialmsc/rms/internal/websocket"
 )
 
 type InventoryHandler struct {
-	db database.DB
+	db  database.DB
+	hub *wshub.Hub
 }
 
-func NewInventoryHandler(db database.DB) *InventoryHandler {
-	return &InventoryHandler{db: db}
+func NewInventoryHandler(db database.DB, hub *wshub.Hub) *InventoryHandler {
+	return &InventoryHandler{db: db, hub: hub}
 }
 
 func (h *InventoryHandler) List(c *fiber.Ctx) error {
@@ -34,6 +36,9 @@ func (h *InventoryHandler) Upsert(c *fiber.Ctx) error {
 	if err := h.db.UpsertInventory(item); err != nil {
 		return fiber.NewError(fiber.StatusUnprocessableEntity, "inventory could not be saved")
 	}
+	
+	h.hub.BroadcastInventoryUpdated(item)
+
 	return c.Status(fiber.StatusOK).JSON(item)
 }
 
@@ -41,5 +46,8 @@ func (h *InventoryHandler) Delete(c *fiber.Ctx) error {
 	if err := h.db.DeleteInventory(c.Params("itemID")); err != nil {
 		return fiber.NewError(fiber.StatusNotFound, "inventory item could not be deleted")
 	}
+
+	h.hub.BroadcastInventoryUpdated(fiber.Map{"deleted_item_id": c.Params("itemID")})
+
 	return c.SendStatus(fiber.StatusNoContent)
 }

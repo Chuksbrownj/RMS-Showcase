@@ -159,7 +159,39 @@ function bindGlobalEvents() {
     });
   }
 
+  // Mobile Menu, Cart FAB, & Backdrop Interactions
+  const mobileMenuBtn = document.getElementById('mobile-menu-btn');
+  const mobileCartFab = document.getElementById('mobile-cart-fab');
+  const mobileBackdrop = document.getElementById('mobile-backdrop');
+
+  if (mobileMenuBtn) {
+    mobileMenuBtn.addEventListener('click', () => {
+      document.body.classList.add('sidebar-open');
+    });
+  }
+  
+  if (mobileCartFab) {
+    mobileCartFab.addEventListener('click', () => {
+      document.body.classList.add('cart-drawer-open');
+    });
+  }
+
+  if (mobileBackdrop) {
+    mobileBackdrop.addEventListener('click', () => {
+      document.body.classList.remove('sidebar-open');
+      document.body.classList.remove('cart-drawer-open');
+    });
+  }
+
+  // Close sidebar on nav click for mobile
+  document.querySelectorAll('.sidebar__nav-link').forEach(link => {
+    link.addEventListener('click', () => {
+      document.body.classList.remove('sidebar-open');
+    });
+  });
+
   document.getElementById('logout-btn').addEventListener('click', () => {
+    document.body.classList.remove('sidebar-open');
     clearSession();
     ws.disconnect();
     navigate('login');
@@ -337,6 +369,9 @@ function updateSidebarPermissions() {
 function updateGlobalUI() {
   const isAuth = isAuthenticated();
   const hash = window.location.hash.replace(/^#\/?/, '') || 'login';
+  
+  // Strict POS Route Guarding for Cart Trigger
+  document.body.setAttribute('data-route', hash);
   
   const sidebar = document.getElementById('sidebar');
   const header = document.getElementById('top-header');

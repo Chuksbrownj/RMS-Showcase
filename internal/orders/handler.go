@@ -75,6 +75,7 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 			log.Printf("[ORDER] inventory deduction failed for %s: %v", item.ItemID, err)
 			return fiber.NewError(fiber.StatusInternalServerError, "inventory could not be updated")
 		}
+		h.hub.BroadcastInventoryUpdated(fiber.Map{"deducted_item_id": item.ItemID})
 	}
 
 	return c.Status(fiber.StatusCreated).JSON(order)
