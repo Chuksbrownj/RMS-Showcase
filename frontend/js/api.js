@@ -4,7 +4,20 @@
  * All protected endpoints send Authorization: Bearer <token>
  */
 
-const BASE_URL = window.location.origin;
+import { clearSession } from './auth.js';
+import { ws } from './ws.js';
+
+const BACKEND_PORT = '8080';
+const getBackendHost = () => {
+  const hostname = window.location.hostname || 'localhost';
+  const port = window.location.port;
+  if (!port || port === '8081') {
+    return `${hostname}:${BACKEND_PORT}`;
+  }
+  return window.location.host;
+};
+
+export const BASE_URL = `${window.location.protocol}//${getBackendHost()}`;
 
 /** Retrieve the stored JWT token */
 function getToken() {
@@ -19,12 +32,37 @@ function buildHeaders(extra = {}) {
   return headers;
 }
 
-/** Core fetch wrapper with error normalization */
+let isHandling401 = false;
+
+function handle401Unauthorized() {
+  if (isHandling401) return;
+  isHandling401 = true;
+
+  try {
+    clearSession();
+    ws.disconnect();
+  } catch (e) {
+    console.error('[API] Error during 401 cleanup:', e);
+  }
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('rms:unauthorized'));
+  }
+
+  setTimeout(() => { isHandling401 = false; }, 2000);
+}
+
+/** Core fetch wrapper with error normalization & 401 interceptor */
 async function request(method, path, body = null) {
   const opts = { method, headers: buildHeaders() };
   if (body) opts.body = JSON.stringify(body);
 
   const res = await fetch(`${BASE_URL}${path}`, opts);
+  if (res.status === 401) {
+    handle401Unauthorized();
+    const err = await res.json().catch(() => ({ message: 'Unauthorized' }));
+    throw new Error(err.message || 'HTTP 401');
+  }
   if (!res.ok) {
     const err = await res.json().catch(() => ({ message: res.statusText }));
     throw new Error(err.message || `HTTP ${res.status}`);

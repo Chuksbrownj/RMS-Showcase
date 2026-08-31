@@ -16,7 +16,17 @@
  *   ORDER_STATUS_CHANGED   → to TABLET + DASHBOARD clients
  */
 
-const WS_BASE_URL = `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws`;
+const BACKEND_PORT = '8080';
+const getBackendHost = () => {
+  const hostname = window.location.hostname || 'localhost';
+  const port = window.location.port;
+  if (!port || port === '8081') {
+    return `${hostname}:${BACKEND_PORT}`;
+  }
+  return window.location.host;
+};
+
+const WS_BASE_URL = `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${getBackendHost()}/ws`;
 
 /* Reconnect backoff: 2s → 4s → 8s → 16s … max 60s */
 const BACKOFF_BASE  = 2000;
@@ -130,6 +140,34 @@ class WSClient {
   }
 
   _open() {
+    if (this._intentional) return;
+
+    const token = sessionStorage.getItem('rms_token');
+    const userRaw = sessionStorage.getItem('rms_user');
+    let userId = this._params.user_id;
+    let isExpired = false;
+
+    if (userRaw) {
+      try {
+        const u = JSON.parse(userRaw);
+        if (!userId) userId = u.sub || u.id || u.user_id;
+        if (u.exp && Date.now() / 1000 > u.exp) {
+          isExpired = true;
+        }
+      } catch {}
+    }
+
+    // GUARD: Prevent WebSocket connection attempt if auth token is missing/expired or user_id is unknown/undefined
+    if (!token || isExpired || !userId || userId === 'unknown' || userId === 'undefined') {
+      console.warn('[WS] Connection guarded: missing/expired auth token or unknown user_id.');
+      this._connectedAt = null;
+      this._latencyMs = null;
+      clearInterval(this._latencyInterval);
+      this._emit('__disconnected', {});
+      this._emit('__diagnostics', this.getDiagnostics());
+      return;
+    }
+
     try {
       this._socket = new WebSocket(this._buildUrl());
     } catch (e) {
@@ -150,18 +188,33 @@ class WSClient {
     this._socket.addEventListener('message', (evt) => {
       try {
         const msg = JSON.parse(evt.data);
+        if (msg.type === 'UNAUTHORIZED' || msg.type === 'AUTH_ERROR' || (msg.error && String(msg.error).toLowerCase().includes('unauthorized'))) {
+          console.warn('[WS] Server sent authentication error. Halting reconnect.');
+          this.disconnect();
+          window.dispatchEvent(new CustomEvent('rms:unauthorized'));
+          return;
+        }
         this._emit(msg.type, msg.payload);
         this._emit('__any', msg);           // wildcard for debugging
       } catch { /* ignore malformed */ }
     });
 
-    this._socket.addEventListener('close', () => {
+    this._socket.addEventListener('close', (evt) => {
       this._connectedAt = null;
       this._latencyMs = null;
       clearInterval(this._latencyInterval);
       this._emit('__disconnected', {});
       this._emit('__diagnostics', this.getDiagnostics());
       showBanner();
+
+      // Halt auto-reconnect on auth error close codes
+      if (evt.code === 4001 || evt.code === 4003 || evt.code === 4401) {
+        console.warn('[WS] Closed with auth failure code:', evt.code);
+        this.disconnect();
+        window.dispatchEvent(new CustomEvent('rms:unauthorized'));
+        return;
+      }
+
       if (!this._intentional) this._scheduleReconnect();
     });
 
@@ -171,6 +224,11 @@ class WSClient {
   }
 
   _scheduleReconnect() {
+    if (this._intentional) return;
+
+    const token = sessionStorage.getItem('rms_token');
+    if (!token) return; // Do not schedule reconnect loop if token was cleared
+
     const delay = Math.min(BACKOFF_BASE * Math.pow(2, this._retries), BACKOFF_MAX);
     this._retries++;
     this._retryTimer = setTimeout(() => this._open(), delay);

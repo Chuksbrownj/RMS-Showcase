@@ -197,6 +197,15 @@ function bindGlobalEvents() {
     navigate('login');
   });
 
+  // Global 401 Unauthorized Session Guard
+  window.addEventListener('rms:unauthorized', () => {
+    document.body.classList.remove('sidebar-open');
+    clearSession();
+    ws.disconnect();
+    navigate('login');
+    showToast('Session expired or unauthorized. Please re-enter your PIN.', 'warning');
+  });
+
   // ── + New Order Button ───────────────────────────────────────────────
   document.getElementById('btn-new-order').addEventListener('click', () => {
     const currentCart = posStore.getCurrentCart();

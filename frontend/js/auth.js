@@ -8,6 +8,7 @@
  */
 
 import { staffStore } from './staffStore.js';
+import { BASE_URL } from './api.js';
 
 const TOKEN_KEY    = 'rms_token';
 const USER_KEY     = 'rms_user';
@@ -172,7 +173,7 @@ export async function login(username, pin) {
   // 2. Attempt backend authentication in browser environment
   if (typeof window !== 'undefined') {
     try {
-      const response = await fetch('/api/v1/auth/login', {
+      const response = await fetch(`${BASE_URL}/api/v1/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, pin })
