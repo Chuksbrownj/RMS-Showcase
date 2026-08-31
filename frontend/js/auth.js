@@ -10,9 +10,6 @@
 import { staffStore } from './staffStore.js';
 import { BASE_URL } from './api.js';
 
-const TOKEN_KEY    = 'rms_token';
-const USER_KEY     = 'rms_user';
-
 /* ── Base64 Universal Helpers ───────────────────────────────────────────── */
 
 function safeBtoa(str) {
@@ -35,30 +32,25 @@ function safeAtob(b64) {
   return '';
 }
 
-let _memToken = null;
-let _memUser = null;
 
 /* ── Token Storage (localStorage + sessionStorage Sync) ───────────────── */
 
+export const AUTH_TOKEN_KEY = 'rms_auth_token';
+export const USER_DATA_KEY = 'rms_user_data';
+
 export function setToken(token) {
-  _memToken = token;
   const payload = decodeToken(token);
-  _memUser = payload ? JSON.stringify(payload) : null;
 
   if (typeof localStorage !== 'undefined') {
-    localStorage.setItem(TOKEN_KEY, token);
-    localStorage.setItem('auth_token', token);
+    localStorage.setItem(AUTH_TOKEN_KEY, token);
     if (payload) {
-      localStorage.setItem(USER_KEY, JSON.stringify(payload));
-      localStorage.setItem('user_data', JSON.stringify(payload));
+      localStorage.setItem(USER_DATA_KEY, JSON.stringify(payload));
     }
   }
   if (typeof sessionStorage !== 'undefined') {
-    sessionStorage.setItem(TOKEN_KEY, token);
-    sessionStorage.setItem('auth_token', token);
+    sessionStorage.setItem(AUTH_TOKEN_KEY, token);
     if (payload) {
-      sessionStorage.setItem(USER_KEY, JSON.stringify(payload));
-      sessionStorage.setItem('user_data', JSON.stringify(payload));
+      sessionStorage.setItem(USER_DATA_KEY, JSON.stringify(payload));
     }
   }
 }
@@ -66,28 +58,22 @@ export function setToken(token) {
 export function getToken() {
   let token = null;
   if (typeof localStorage !== 'undefined') {
-    token = localStorage.getItem(TOKEN_KEY) || localStorage.getItem('auth_token');
+    token = localStorage.getItem(AUTH_TOKEN_KEY);
   }
   if (!token && typeof sessionStorage !== 'undefined') {
-    token = sessionStorage.getItem(TOKEN_KEY) || sessionStorage.getItem('auth_token');
+    token = sessionStorage.getItem(AUTH_TOKEN_KEY);
   }
-  return token || _memToken;
+  return token || null;
 }
 
 export function clearSession() {
-  _memToken = null;
-  _memUser = null;
   if (typeof localStorage !== 'undefined') {
-    localStorage.removeItem(TOKEN_KEY);
-    localStorage.removeItem(USER_KEY);
-    localStorage.removeItem('auth_token');
-    localStorage.removeItem('user_data');
+    localStorage.removeItem(AUTH_TOKEN_KEY);
+    localStorage.removeItem(USER_DATA_KEY);
   }
   if (typeof sessionStorage !== 'undefined') {
-    sessionStorage.removeItem(TOKEN_KEY);
-    sessionStorage.removeItem(USER_KEY);
-    sessionStorage.removeItem('auth_token');
-    sessionStorage.removeItem('user_data');
+    sessionStorage.removeItem(AUTH_TOKEN_KEY);
+    sessionStorage.removeItem(USER_DATA_KEY);
   }
 }
 
@@ -97,12 +83,11 @@ export function clearSession() {
 export function getCurrentUser() {
   let raw = null;
   if (typeof localStorage !== 'undefined') {
-    raw = localStorage.getItem(USER_KEY) || localStorage.getItem('user_data');
+    raw = localStorage.getItem(USER_DATA_KEY);
   }
   if (!raw && typeof sessionStorage !== 'undefined') {
-    raw = sessionStorage.getItem(USER_KEY) || sessionStorage.getItem('user_data');
+    raw = sessionStorage.getItem(USER_DATA_KEY);
   }
-  if (!raw) raw = _memUser;
   if (!raw) return null;
   try { return JSON.parse(raw); } catch { return null; }
 }

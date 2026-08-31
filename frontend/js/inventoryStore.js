@@ -5,6 +5,7 @@
 
 import { getInventory, upsertInventory, deleteInventory } from './api.js';
 import { ws } from './ws.js';
+import { isAuthenticated, getToken } from './auth.js';
 
 const STORAGE_KEY = 'rms_inventory_items';
 
@@ -209,13 +210,12 @@ class InventoryStore {
   constructor() {
     this.listeners = new Set();
     this.items = this._load();
-    this.syncWithBackend();
-
+    
     ws.on('INVENTORY_UPDATED', (payload) => this.handleRealtimeUpdate(payload));
   }
 
   async syncWithBackend() {
-    if (!isAuthenticated()) return;
+    if (!isAuthenticated() || !getToken()) return;
     try {
       const items = await getInventory();
       if (items && Array.isArray(items)) {

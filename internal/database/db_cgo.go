@@ -25,7 +25,7 @@ var initOnce sync.Once
 type cgoDatabase struct {
 	mu       sync.Mutex
 	handle   *C.DbHandle
-	settings map[string]string
+	settings map[string]interface{}
 }
 
 func Open(path, passphrase string) (DB, error) {
@@ -43,7 +43,7 @@ func Open(path, passphrase string) (DB, error) {
 	log.Printf("[DB] opened encrypted database at %s", path)
 	return &cgoDatabase{
 		handle: handle,
-		settings: map[string]string{
+		settings: map[string]interface{}{
 			"currency_code":   "NGN",
 			"currency_symbol": "₦",
 		},
@@ -304,27 +304,24 @@ func (d *cgoDatabase) DeleteStaff(userID string) error {
 	return nil
 }
 
-func (d *cgoDatabase) GetSettings() (map[string]string, error) {
+func (d *cgoDatabase) GetSettings() (map[string]interface{}, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.settings == nil {
-		d.settings = map[string]string{
-			"currency_code":   "NGN",
-			"currency_symbol": "₦",
-		}
+		d.settings = map[string]interface{}{}
 	}
-	res := make(map[string]string)
+	res := make(map[string]interface{})
 	for k, v := range d.settings {
 		res[k] = v
 	}
 	return res, nil
 }
 
-func (d *cgoDatabase) UpdateSettings(settings map[string]string) error {
+func (d *cgoDatabase) UpdateSettings(settings map[string]interface{}) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.settings == nil {
-		d.settings = make(map[string]string)
+		d.settings = make(map[string]interface{})
 	}
 	for k, v := range settings {
 		d.settings[k] = v

@@ -6,6 +6,7 @@
 
 import { getSettings, updateSettings } from './api.js';
 import { ws } from './ws.js';
+import { isAuthenticated, getToken } from './auth.js';
 
 const STORAGE_KEY = 'rms_settings';
 
@@ -100,7 +101,6 @@ class SettingsStore {
   constructor() {
     this.listeners = new Set();
     this.state = this._load();
-    this.syncFromBackend();
     ws.on('SETTINGS_UPDATED', (payload) => {
       this.state = { ...this.state, ...payload };
       this._notifyLocally();
@@ -113,7 +113,7 @@ class SettingsStore {
     }
     try {
       const data = localStorage.getItem(STORAGE_KEY);
-      if (data) {
+      if (data && data !== 'undefined') {
         const parsed = JSON.parse(data);
         if (parsed && typeof parsed === 'object') {
           // Merge with defaults to handle new fields added in updates
@@ -140,14 +140,19 @@ class SettingsStore {
   saveToStorage() {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
-      // Attempt to sync to backend
-      updateSettings(this.state).catch(() => {});
+      // Attempt to sync to backend only if authenticated
+      if (isAuthenticated() && getToken()) {
+        updateSettings(this.state).catch(() => {});
+      }
     } catch (e) {
       console.warn('Failed to save settings:', e);
     }
   }
 
   async syncFromBackend() {
+    if (!isAuthenticated() || !getToken()) {
+      return;
+    }
     try {
       const data = await getSettings();
       if (data) {
@@ -156,6 +161,7 @@ class SettingsStore {
       }
     } catch (e) {
       // Graceful fallback to localStorage
+      console.warn("[SettingsStore] Sync failed:", e);
     }
   }
 

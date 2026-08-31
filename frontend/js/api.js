@@ -4,38 +4,32 @@
  * All protected endpoints send Authorization: Bearer <token>
  */
 
-import { clearSession } from './auth.js';
+import { clearSession, getToken } from './auth.js';
 import { ws } from './ws.js';
 
 const BACKEND_PORT = '8080';
 const getBackendHost = () => {
-  const hostname = window.location.hostname || 'localhost';
-  const port = window.location.port;
-  if (!port || port === '8081') {
-    return `${hostname}:${BACKEND_PORT}`;
-  }
   return window.location.host;
 };
 
 export const BASE_URL = `${window.location.protocol}//${getBackendHost()}`;
 
-/** Retrieve the stored JWT token */
-function getToken() {
-  let token = null;
-  if (typeof localStorage !== 'undefined') {
-    token = localStorage.getItem('rms_token') || localStorage.getItem('auth_token');
-  }
-  if (!token && typeof sessionStorage !== 'undefined') {
-    token = sessionStorage.getItem('rms_token') || sessionStorage.getItem('auth_token');
-  }
-  return token;
-}
-
 /** Build standard request headers */
 function buildHeaders(extra = {}) {
   const headers = { 'Content-Type': 'application/json', ...extra };
-  const token = getToken();
-  if (token) headers['Authorization'] = `Bearer ${token}`;
+  
+  // Check all possible key variants to eliminate key-mismatch bugs
+  const token = 
+    localStorage.getItem('rms_auth_token') || 
+    localStorage.getItem('auth_token') || 
+    localStorage.getItem('token');
+
+  if (token && token !== 'undefined' && token !== 'null') {
+    headers['Authorization'] = `Bearer ${token}`;
+  } else {
+    console.warn("[API Interceptor] Warning: Outgoing request has NO valid token!");
+  }
+  
   return headers;
 }
 

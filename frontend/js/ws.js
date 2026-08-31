@@ -20,11 +20,6 @@ import { getToken, getCurrentUser } from './auth.js';
 
 const BACKEND_PORT = '8080';
 const getBackendHost = () => {
-  const hostname = window.location.hostname || 'localhost';
-  const port = window.location.port;
-  if (!port || port === '8081') {
-    return `${hostname}:${BACKEND_PORT}`;
-  }
   return window.location.host;
 };
 

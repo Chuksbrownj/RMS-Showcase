@@ -12,8 +12,8 @@ type DB interface {
 	UpdateSubTicketStatus(orderID, subTicketID, status string) error
 
 	// Settings
-	GetSettings() (map[string]string, error)
-	UpdateSettings(settings map[string]string) error
+	GetSettings() (map[string]interface{}, error)
+	UpdateSettings(settings map[string]interface{}) error
 
 	StartSyncWorker(syncURL, syncToken string) error
 	AuthenticateByPin(username, pin string) (string, error)

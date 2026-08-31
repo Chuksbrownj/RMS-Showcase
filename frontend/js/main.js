@@ -5,7 +5,7 @@
 
 import { initRouter, route, navigate } from './router.js';
 import { ws } from './ws.js';
-import { getCurrentUser, clearSession, Roles, isAuthenticated } from './auth.js';
+import { getCurrentUser, clearSession, Roles, isAuthenticated, getToken } from './auth.js';
 import { inventoryStore }      from './inventoryStore.js';
 import { posStore }            from './posStore.js';
 import { kdsStore }            from './kdsStore.js';
@@ -35,6 +35,30 @@ import { mountTransactions } from './screens/transactions.js';
 // Initialize error boundary before anything else
 setupGlobalErrorBoundary();
 
+async function bootstrapApp() {
+  const token = getToken(); // Retrieve from localStorage
+  
+  if (!token || !isAuthenticated()) {
+    console.log("No valid session found on boot. Waiting for user login.");
+    return;
+  }
+
+  console.log("Session restored. Hydrating stores...");
+  
+  try {
+    await Promise.all([
+      settingsStore.syncFromBackend(),
+      staffStore.syncWithBackend(),
+      inventoryStore.syncWithBackend()
+    ]);
+    
+    initRealtime();
+    
+  } catch (error) {
+    console.error("Failed to hydrate stores on boot:", error);
+  }
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   // 1. Setup Routes
   route('login',     mountLogin);
@@ -51,10 +75,8 @@ document.addEventListener('DOMContentLoaded', () => {
   // 2. Init Router
   initRouter();
 
-  // 3. Connect WS if logged in
-  if (isAuthenticated()) {
-    initRealtime();
-  }
+  // 3. Bootstrap App State
+  bootstrapApp();
   
   // 4. Bind Global UI
   bindGlobalEvents();
@@ -462,7 +484,7 @@ function initRealtime() {
   };
 
   const wsType = typeMap[user.role] || 'TABLET';
-  ws.connect({ type: wsType, user_id: user.user_id || user.id || user.staff_id || 'unknown' });
+  ws.connect({ type: wsType, user_id: user.sub || user.user_id || user.id || user.staff_id || 'unknown' });
 
   // Handle incoming KDS sub-tickets from other terminals
   ws.on('KDS_NEW_SUBTICKET', (payload) => {
