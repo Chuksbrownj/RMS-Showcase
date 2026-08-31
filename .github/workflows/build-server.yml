@@ -1,0 +1,65 @@
+name: Build server.exe (Go Backend)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '**/*.go'
+      - 'go.mod'
+      - 'go.sum'
+      - 'cgo/**'
+      - '.github/workflows/build-server.yml'
+
+jobs:
+  build:
+    name: Build server.exe
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: epos_core
+
+      - name: Build epos_core Rust library
+        working-directory: epos_core
+        shell: pwsh
+        run: cargo build --release --lib
+
+      - name: Copy DLL to cgo/lib
+        shell: pwsh
+        run: |
+          Copy-Item "epos_core\target\release\epos_core.dll" -Destination "cgo\lib\epos_core.dll" -Force
+          Write-Host "Copied epos_core.dll to cgo/lib/"
+
+      - name: Build server.exe with rust_bridge
+        shell: pwsh
+        run: |
+          $env:CGO_ENABLED = "1"
+          go build -tags rust_bridge -o server.exe ./cmd/server/
+          Write-Host "server.exe built: $((Get-Item server.exe).Length) bytes"
+
+      - name: Upload server.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rms-server-windows
+          path: |
+            server.exe
+            cgo/lib/epos_core.dll
+          retention-days: 14
+          if-no-files-found: error
