@@ -31,6 +31,19 @@ jobs:
           toolchain: stable
           targets: x86_64-pc-windows-msvc
 
+      - name: Set up OpenSSL (Windows)
+        shell: pwsh
+        run: |
+          $opensslPath = "C:\Program Files\OpenSSL-Win64"
+          if (!(Test-Path $opensslPath)) {
+            choco install openssl -y --no-progress
+          }
+          Write-Host "Using OpenSSL at: $opensslPath"
+          echo "OPENSSL_DIR=$opensslPath" >> $env:GITHUB_ENV
+          echo "OPENSSL_STATIC=1" >> $env:GITHUB_ENV
+          echo "OPENSSL_LIB_DIR=$opensslPath\lib\VC\x64\MD" >> $env:GITHUB_ENV
+          echo "OPENSSL_INCLUDE_DIR=$opensslPath\include" >> $env:GITHUB_ENV
+
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
