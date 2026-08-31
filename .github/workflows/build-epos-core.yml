@@ -1,0 +1,84 @@
+name: Build epos_core (Rust Library)
+
+on:
+  # Run manually from GitHub Actions UI
+  workflow_dispatch:
+  # Also run on any push that touches the Rust code
+  push:
+    paths:
+      - 'epos_core/**'
+      - '.github/workflows/build-epos-core.yml'
+
+jobs:
+  build-windows:
+    name: Build epos_core.dll (Windows)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: epos_core
+
+      - name: Build epos_core release library
+        working-directory: epos_core
+        shell: pwsh
+        run: |
+          cargo build --release --lib
+          Write-Host "Build complete. Listing release output:"
+          Get-ChildItem target/release -Filter "*.dll" | Select-Object Name, Length
+
+      - name: Verify DLL exists
+        working-directory: epos_core
+        shell: pwsh
+        run: |
+          if (!(Test-Path "target/release/epos_core.dll")) {
+            Write-Error "epos_core.dll not found! Build may have failed silently."
+            exit 1
+          }
+          Write-Host "SUCCESS: epos_core.dll found ($('{0:N0}' -f (Get-Item 'target/release/epos_core.dll').Length) bytes)"
+
+      - name: Upload DLL artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: epos_core-windows-dll
+          path: epos_core/target/release/epos_core.dll
+          retention-days: 30
+          if-no-files-found: error
+
+  build-linux:
+    name: Build libepos_core.so (Linux, optional)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: epos_core
+
+      - name: Build epos_core release library
+        working-directory: epos_core
+        run: cargo build --release --lib
+
+      - name: Upload .so artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: epos_core-linux-so
+          path: epos_core/target/release/libepos_core.so
+          retention-days: 30
+          if-no-files-found: error
