@@ -21,7 +21,14 @@ export const BASE_URL = `${window.location.protocol}//${getBackendHost()}`;
 
 /** Retrieve the stored JWT token */
 function getToken() {
-  return sessionStorage.getItem('rms_token');
+  let token = null;
+  if (typeof localStorage !== 'undefined') {
+    token = localStorage.getItem('rms_token') || localStorage.getItem('auth_token');
+  }
+  if (!token && typeof sessionStorage !== 'undefined') {
+    token = sessionStorage.getItem('rms_token') || sessionStorage.getItem('auth_token');
+  }
+  return token;
 }
 
 /** Build standard request headers */

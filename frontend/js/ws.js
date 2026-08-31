@@ -16,6 +16,8 @@
  *   ORDER_STATUS_CHANGED   → to TABLET + DASHBOARD clients
  */
 
+import { getToken, getCurrentUser } from './auth.js';
+
 const BACKEND_PORT = '8080';
 const getBackendHost = () => {
   const hostname = window.location.hostname || 'localhost';
@@ -133,7 +135,7 @@ class WSClient {
 
   _buildUrl() {
     const params = { ...this._params };
-    const token = sessionStorage.getItem('rms_token');
+    const token = getToken();
     if (token) params.token = token;
     const qs = new URLSearchParams(params).toString();
     return qs ? `${WS_BASE_URL}?${qs}` : WS_BASE_URL;
@@ -142,19 +144,16 @@ class WSClient {
   _open() {
     if (this._intentional) return;
 
-    const token = sessionStorage.getItem('rms_token');
-    const userRaw = sessionStorage.getItem('rms_user');
+    const token = getToken();
+    const u = getCurrentUser();
     let userId = this._params.user_id;
     let isExpired = false;
 
-    if (userRaw) {
-      try {
-        const u = JSON.parse(userRaw);
-        if (!userId) userId = u.sub || u.id || u.user_id;
-        if (u.exp && Date.now() / 1000 > u.exp) {
-          isExpired = true;
-        }
-      } catch {}
+    if (u) {
+      if (!userId) userId = u.sub || u.id || u.user_id;
+      if (u.exp && Date.now() / 1000 > u.exp) {
+        isExpired = true;
+      }
     }
 
     // GUARD: Prevent WebSocket connection attempt if auth token is missing/expired or user_id is unknown/undefined
@@ -226,7 +225,7 @@ class WSClient {
   _scheduleReconnect() {
     if (this._intentional) return;
 
-    const token = sessionStorage.getItem('rms_token');
+    const token = getToken();
     if (!token) return; // Do not schedule reconnect loop if token was cleared
 
     const delay = Math.min(BACKOFF_BASE * Math.pow(2, this._retries), BACKOFF_MAX);

@@ -38,31 +38,56 @@ function safeAtob(b64) {
 let _memToken = null;
 let _memUser = null;
 
-/* ── Token Storage ─────────────────────────────────────────────────────── */
+/* ── Token Storage (localStorage + sessionStorage Sync) ───────────────── */
 
 export function setToken(token) {
   _memToken = token;
   const payload = decodeToken(token);
   _memUser = payload ? JSON.stringify(payload) : null;
+
+  if (typeof localStorage !== 'undefined') {
+    localStorage.setItem(TOKEN_KEY, token);
+    localStorage.setItem('auth_token', token);
+    if (payload) {
+      localStorage.setItem(USER_KEY, JSON.stringify(payload));
+      localStorage.setItem('user_data', JSON.stringify(payload));
+    }
+  }
   if (typeof sessionStorage !== 'undefined') {
     sessionStorage.setItem(TOKEN_KEY, token);
-    if (payload) sessionStorage.setItem(USER_KEY, JSON.stringify(payload));
+    sessionStorage.setItem('auth_token', token);
+    if (payload) {
+      sessionStorage.setItem(USER_KEY, JSON.stringify(payload));
+      sessionStorage.setItem('user_data', JSON.stringify(payload));
+    }
   }
 }
 
 export function getToken() {
-  if (typeof sessionStorage !== 'undefined') {
-    return sessionStorage.getItem(TOKEN_KEY);
+  let token = null;
+  if (typeof localStorage !== 'undefined') {
+    token = localStorage.getItem(TOKEN_KEY) || localStorage.getItem('auth_token');
   }
-  return _memToken;
+  if (!token && typeof sessionStorage !== 'undefined') {
+    token = sessionStorage.getItem(TOKEN_KEY) || sessionStorage.getItem('auth_token');
+  }
+  return token || _memToken;
 }
 
 export function clearSession() {
   _memToken = null;
   _memUser = null;
+  if (typeof localStorage !== 'undefined') {
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(USER_KEY);
+    localStorage.removeItem('auth_token');
+    localStorage.removeItem('user_data');
+  }
   if (typeof sessionStorage !== 'undefined') {
     sessionStorage.removeItem(TOKEN_KEY);
     sessionStorage.removeItem(USER_KEY);
+    sessionStorage.removeItem('auth_token');
+    sessionStorage.removeItem('user_data');
   }
 }
 
@@ -70,7 +95,14 @@ export function clearSession() {
 
 /** Returns the decoded JWT payload or null */
 export function getCurrentUser() {
-  const raw = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(USER_KEY) : _memUser;
+  let raw = null;
+  if (typeof localStorage !== 'undefined') {
+    raw = localStorage.getItem(USER_KEY) || localStorage.getItem('user_data');
+  }
+  if (!raw && typeof sessionStorage !== 'undefined') {
+    raw = sessionStorage.getItem(USER_KEY) || sessionStorage.getItem('user_data');
+  }
+  if (!raw) raw = _memUser;
   if (!raw) return null;
   try { return JSON.parse(raw); } catch { return null; }
 }
