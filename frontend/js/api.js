@@ -4,27 +4,66 @@
  * All protected endpoints send Authorization: Bearer <token>
  */
 
-const BASE_URL = window.location.origin;
+import { clearSession, getToken } from './auth.js';
+import { ws } from './ws.js';
 
-/** Retrieve the stored JWT token */
-function getToken() {
-  return sessionStorage.getItem('rms_token');
-}
+const BACKEND_PORT = '8080';
+const getBackendHost = () => {
+  return window.location.host;
+};
+
+export const BASE_URL = `${window.location.protocol}//${getBackendHost()}`;
 
 /** Build standard request headers */
 function buildHeaders(extra = {}) {
   const headers = { 'Content-Type': 'application/json', ...extra };
-  const token = getToken();
-  if (token) headers['Authorization'] = `Bearer ${token}`;
+  
+  // Check all possible key variants to eliminate key-mismatch bugs
+  const token = 
+    localStorage.getItem('rms_auth_token') || 
+    localStorage.getItem('auth_token') || 
+    localStorage.getItem('token');
+
+  if (token && token !== 'undefined' && token !== 'null') {
+    headers['Authorization'] = `Bearer ${token}`;
+  } else {
+    console.warn("[API Interceptor] Warning: Outgoing request has NO valid token!");
+  }
+  
   return headers;
 }
 
-/** Core fetch wrapper with error normalization */
+let isHandling401 = false;
+
+function handle401Unauthorized() {
+  if (isHandling401) return;
+  isHandling401 = true;
+
+  try {
+    clearSession();
+    ws.disconnect();
+  } catch (e) {
+    console.error('[API] Error during 401 cleanup:', e);
+  }
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('rms:unauthorized'));
+  }
+
+  setTimeout(() => { isHandling401 = false; }, 2000);
+}
+
+/** Core fetch wrapper with error normalization & 401 interceptor */
 async function request(method, path, body = null) {
   const opts = { method, headers: buildHeaders() };
   if (body) opts.body = JSON.stringify(body);
 
   const res = await fetch(`${BASE_URL}${path}`, opts);
+  if (res.status === 401) {
+    handle401Unauthorized();
+    const err = await res.json().catch(() => ({ message: 'Unauthorized' }));
+    throw new Error(err.message || 'HTTP 401');
+  }
   if (!res.ok) {
     const err = await res.json().catch(() => ({ message: res.statusText }));
     throw new Error(err.message || `HTTP ${res.status}`);

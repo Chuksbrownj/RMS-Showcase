@@ -96,7 +96,7 @@ pub fn authenticate_by_pin(
     pin: &str,
 ) -> Result<String, CoreError> {
     let mut stmt =
-        conn.prepare("SELECT id, role, pin_hash FROM users WHERE username = ? AND is_active = 1")?;
+        conn.prepare("SELECT u.id, u.role, u.pin_hash FROM users u LEFT JOIN staff_metadata sm ON sm.user_id = u.id WHERE (u.username = ?1 OR sm.full_name = ?1 OR u.id = ?1) AND u.is_active = 1")?;
     let mut rows = stmt.query([username])?;
 
     let row = rows

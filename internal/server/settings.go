@@ -25,7 +25,7 @@ func (h *SettingsHandler) GetSettings(c *fiber.Ctx) error {
 }
 
 func (h *SettingsHandler) UpdateSettings(c *fiber.Ctx) error {
-	var payload map[string]string
+	var payload map[string]interface{}
 	if err := c.BodyParser(&payload); err != nil {
 		return fiber.NewError(fiber.StatusBadRequest, "invalid payload")
 	}

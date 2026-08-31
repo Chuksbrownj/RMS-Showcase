@@ -13,6 +13,7 @@
 import { auditLogStore } from './utils/auditLogStore.js';
 import { listStaff, createStaff, updateStaff, deleteStaff } from './api.js';
 import { ws } from './ws.js';
+import { isAuthenticated, getToken } from './auth.js';
 
 const STORAGE_KEY = 'rms_staff_data';
 
@@ -314,12 +315,12 @@ class StaffStore {
     this.listeners = new Set();
     this.state = this._load();
     this._moveHistory = [];
-    this.syncWithBackend();
-
+    
     ws.on('STAFF_UPDATED', (payload) => this.handleRealtimeUpdate(payload));
   }
 
   async syncWithBackend() {
+    if (!isAuthenticated() || !getToken()) return;
     try {
       const staffList = await listStaff();
       if (staffList && Array.isArray(staffList.staff)) {

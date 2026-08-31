@@ -8,9 +8,7 @@
  */
 
 import { staffStore } from './staffStore.js';
-
-const TOKEN_KEY    = 'rms_token';
-const USER_KEY     = 'rms_user';
+import { BASE_URL } from './api.js';
 
 /* ── Base64 Universal Helpers ───────────────────────────────────────────── */
 
@@ -34,34 +32,48 @@ function safeAtob(b64) {
   return '';
 }
 
-let _memToken = null;
-let _memUser = null;
 
-/* ── Token Storage ─────────────────────────────────────────────────────── */
+/* ── Token Storage (localStorage + sessionStorage Sync) ───────────────── */
+
+export const AUTH_TOKEN_KEY = 'rms_auth_token';
+export const USER_DATA_KEY = 'rms_user_data';
 
 export function setToken(token) {
-  _memToken = token;
   const payload = decodeToken(token);
-  _memUser = payload ? JSON.stringify(payload) : null;
+
+  if (typeof localStorage !== 'undefined') {
+    localStorage.setItem(AUTH_TOKEN_KEY, token);
+    if (payload) {
+      localStorage.setItem(USER_DATA_KEY, JSON.stringify(payload));
+    }
+  }
   if (typeof sessionStorage !== 'undefined') {
-    sessionStorage.setItem(TOKEN_KEY, token);
-    if (payload) sessionStorage.setItem(USER_KEY, JSON.stringify(payload));
+    sessionStorage.setItem(AUTH_TOKEN_KEY, token);
+    if (payload) {
+      sessionStorage.setItem(USER_DATA_KEY, JSON.stringify(payload));
+    }
   }
 }
 
 export function getToken() {
-  if (typeof sessionStorage !== 'undefined') {
-    return sessionStorage.getItem(TOKEN_KEY);
+  let token = null;
+  if (typeof localStorage !== 'undefined') {
+    token = localStorage.getItem(AUTH_TOKEN_KEY);
   }
-  return _memToken;
+  if (!token && typeof sessionStorage !== 'undefined') {
+    token = sessionStorage.getItem(AUTH_TOKEN_KEY);
+  }
+  return token || null;
 }
 
 export function clearSession() {
-  _memToken = null;
-  _memUser = null;
+  if (typeof localStorage !== 'undefined') {
+    localStorage.removeItem(AUTH_TOKEN_KEY);
+    localStorage.removeItem(USER_DATA_KEY);
+  }
   if (typeof sessionStorage !== 'undefined') {
-    sessionStorage.removeItem(TOKEN_KEY);
-    sessionStorage.removeItem(USER_KEY);
+    sessionStorage.removeItem(AUTH_TOKEN_KEY);
+    sessionStorage.removeItem(USER_DATA_KEY);
   }
 }
 
@@ -69,7 +81,13 @@ export function clearSession() {
 
 /** Returns the decoded JWT payload or null */
 export function getCurrentUser() {
-  const raw = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(USER_KEY) : _memUser;
+  let raw = null;
+  if (typeof localStorage !== 'undefined') {
+    raw = localStorage.getItem(USER_DATA_KEY);
+  }
+  if (!raw && typeof sessionStorage !== 'undefined') {
+    raw = sessionStorage.getItem(USER_DATA_KEY);
+  }
   if (!raw) return null;
   try { return JSON.parse(raw); } catch { return null; }
 }
@@ -172,10 +190,11 @@ export async function login(username, pin) {
   // 2. Attempt backend authentication in browser environment
   if (typeof window !== 'undefined') {
     try {
-      const response = await fetch('/api/v1/auth/login', {
+      const loginUser = employee?.name || username || 'Superadmin Root';
+      const response = await fetch(`${BASE_URL}/api/v1/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username, pin })
+        body: JSON.stringify({ username: loginUser, pin })
       });
 
       if (response.ok) {
@@ -183,25 +202,18 @@ export async function login(username, pin) {
         if (data.token && typeof data.token === 'string' && data.token.includes('.')) {
           token = data.token;
         }
+      } else {
+        const errData = await response.json().catch(() => ({}));
+        console.warn('[Auth] Backend login returned error:', response.status, errData);
       }
     } catch (err) {
-      console.warn('Backend auth endpoint unreachable, using local store auth:', err);
+      console.warn('[Auth] Backend auth endpoint unreachable:', err);
     }
   }
 
-  // 3. If backend returned stub/non-JWT token or is offline, generate client JWT session
+  // 3. Require valid backend JWT token — do not generate invalid stub tokens
   if (!token) {
-    if (!employee) {
-      throw new Error('Authentication failed: Invalid credentials');
-    }
-    const header = safeBtoa(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
-    const payload = safeBtoa(JSON.stringify({
-      sub: employee.id || 'emp_004',
-      name: employee.name || username,
-      role: employee.role || 'SUPERADMIN',
-      exp: Math.floor(Date.now() / 1000) + (8 * 3600), // 8 hour shift session
-    }));
-    token = `${header}.${payload}.sig_rms_local`;
+    throw new Error('Authentication failed: Invalid PIN or credentials');
   }
 
   setToken(token);

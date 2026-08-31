@@ -2,11 +2,14 @@ package websocket
 
 import (
 	"log"
+	"strings"
 	"time"
 
 	fws "github.com/gofiber/contrib/websocket"
 	"github.com/gofiber/fiber/v2"
+	"github.com/golang-jwt/jwt/v5"
 
+	"github.com/officialmsc/rms/internal/auth"
 	"github.com/officialmsc/rms/internal/models"
 	"github.com/officialmsc/rms/internal/security"
 )
@@ -38,10 +41,35 @@ func (h *Handler) Upgrade(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusUnauthorized, "missing auth token")
 	}
 
-	// Build Authorization header and validate
-	role, err := h.sec.ValidateAndExtractRole("Bearer " + token)
-	if err != nil {
+	parsedToken, err := jwt.Parse(token, func(t *jwt.Token) (interface{}, error) {
+		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
+			return nil, jwt.ErrSignatureInvalid
+		}
+		return auth.GetJWTSecret(), nil
+	})
+
+	if err != nil || !parsedToken.Valid {
+		log.Printf("[WS Upgrade Error] token=%s error=%v", token, err)
 		return fiber.NewError(fiber.StatusUnauthorized, "invalid or expired token")
+	}
+
+	role := ""
+	if claims, ok := parsedToken.Claims.(jwt.MapClaims); ok {
+		if r, ok := claims["role"].(string); ok {
+			roleStr := strings.ToUpper(strings.TrimSpace(r))
+			switch roleStr {
+			case "ADMIN", "ADMINISTRATOR", "SUPERADMIN":
+				role = string(models.RoleAdmin)
+			case "MANAGER":
+				role = string(models.RoleManager)
+			case "WAITER":
+				role = string(models.RoleWaiter)
+			case "CHEF", "BARTENDER", "CHEF_BARTENDER":
+				role = string(models.RoleChefBartender)
+			default:
+				role = r
+			}
+		}
 	}
 	c.Locals("user_role", role)
 

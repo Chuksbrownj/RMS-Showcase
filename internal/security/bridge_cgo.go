@@ -43,6 +43,11 @@ func (b *cgoBridge) ValidateJWT(token string) (string, bool, error) {
 	}
 
 	if !bool(result.valid) {
+		msg := ""
+		if result.error_message != nil {
+			msg = C.GoString(result.error_message)
+		}
+		fmt.Printf("[JWT] verify_session_token_ffi failed: %s\n", msg)
 		return "", false, nil
 	}
 

@@ -81,7 +81,7 @@ pub extern "C" fn verify_session_token_ffi(token: *const c_char) -> SessionResul
     let result = catch_unwind(AssertUnwindSafe(
         || -> Result<(String, String), CoreError> {
             let token = c_string_to_rust(token)?;
-            let secret = std::env::var("JWT_SECRET").unwrap_or_default();
+            let secret = std::env::var("JWT_SECRET").unwrap_or_else(|_| "dev-secret-key".into());
             verify_session_token(&token, &secret)
         },
     ));

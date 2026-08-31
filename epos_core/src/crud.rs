@@ -490,20 +490,20 @@ pub fn list_staff(db: &Db) -> Result<Vec<StaffEmployee>, CoreError> {
     let rows = stmt.query_map([], |row| {
         Ok(StaffEmployee {
             id: row.get(0)?,
-            name: row.get(6)?,
+            name: row.get(5)?,
             role: row.get(2)?,
             pin: "".to_string(), // never expose pin_hash
-            email: row.get(7)?,
-            phone: row.get(8)?,
-            pay_type: row.get(9)?,
-            hourly_wage: row.get::<_, i64>(10)? as f64 / 100.0,
-            start_date: row.get(11)?,
-            date_of_birth: row.get(12)?,
-            address: row.get(13)?,
-            emergency_contact_name: row.get(14)?,
-            emergency_contact_phone: row.get(15)?,
-            avatar: row.get(16)?,
-            status: row.get(17)?,
+            email: row.get(6)?,
+            phone: row.get(7)?,
+            pay_type: row.get(8)?,
+            hourly_wage: row.get::<_, i64>(9)? as f64 / 100.0,
+            start_date: row.get(10)?,
+            date_of_birth: row.get(11)?,
+            address: row.get(12)?,
+            emergency_contact_name: row.get(13)?,
+            emergency_contact_phone: row.get(14)?,
+            avatar: row.get(15)?,
+            status: row.get(16)?,
         })
     })?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
