@@ -25,6 +25,11 @@ func main() {
 	if err := cfg.Validate(); err != nil {
 		log.Fatalf("[RMS] Invalid configuration: %v", err)
 	}
+	if cfg.JWTSecret != "" {
+		os.Setenv("JWT_SECRET", cfg.JWTSecret)
+	} else {
+		os.Setenv("JWT_SECRET", "local-dev-jwt-secret-for-testing-only-2024")
+	}
 
 	bridge := security.NewBridge()
 	secService := security.NewSecurityService(bridge)

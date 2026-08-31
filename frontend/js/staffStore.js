@@ -13,6 +13,7 @@
 import { auditLogStore } from './utils/auditLogStore.js';
 import { listStaff, createStaff, updateStaff, deleteStaff } from './api.js';
 import { ws } from './ws.js';
+import { isAuthenticated } from './auth.js';
 
 const STORAGE_KEY = 'rms_staff_data';
 
@@ -320,6 +321,7 @@ class StaffStore {
   }
 
   async syncWithBackend() {
+    if (!isAuthenticated()) return;
     try {
       const staffList = await listStaff();
       if (staffList && Array.isArray(staffList.staff)) {

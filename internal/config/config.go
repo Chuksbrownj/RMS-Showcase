@@ -28,7 +28,7 @@ func Load() *Config {
 		DBPassphrase:    getEnv("DB_PASSPHRASE", ""),
 		SyncURL:         getEnv("SYNC_URL", ""),
 		SyncToken:       getEnv("SYNC_TOKEN", ""),
-		JWTSecret:       getEnv("JWT_SECRET", ""),
+		JWTSecret:       getEnv("JWT_SECRET", "dev-secret-key"),
 		HMACSecret:      getEnv("HMAC_SECRET", ""),
 	}
 }

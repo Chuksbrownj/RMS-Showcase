@@ -205,10 +205,11 @@ export async function login(username, pin) {
   // 2. Attempt backend authentication in browser environment
   if (typeof window !== 'undefined') {
     try {
+      const loginUser = employee?.name || username || 'Superadmin Root';
       const response = await fetch(`${BASE_URL}/api/v1/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username, pin })
+        body: JSON.stringify({ username: loginUser, pin })
       });
 
       if (response.ok) {
@@ -216,25 +217,18 @@ export async function login(username, pin) {
         if (data.token && typeof data.token === 'string' && data.token.includes('.')) {
           token = data.token;
         }
+      } else {
+        const errData = await response.json().catch(() => ({}));
+        console.warn('[Auth] Backend login returned error:', response.status, errData);
       }
     } catch (err) {
-      console.warn('Backend auth endpoint unreachable, using local store auth:', err);
+      console.warn('[Auth] Backend auth endpoint unreachable:', err);
     }
   }
 
-  // 3. If backend returned stub/non-JWT token or is offline, generate client JWT session
+  // 3. Require valid backend JWT token — do not generate invalid stub tokens
   if (!token) {
-    if (!employee) {
-      throw new Error('Authentication failed: Invalid credentials');
-    }
-    const header = safeBtoa(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
-    const payload = safeBtoa(JSON.stringify({
-      sub: employee.id || 'emp_004',
-      name: employee.name || username,
-      role: employee.role || 'SUPERADMIN',
-      exp: Math.floor(Date.now() / 1000) + (8 * 3600), // 8 hour shift session
-    }));
-    token = `${header}.${payload}.sig_rms_local`;
+    throw new Error('Authentication failed: Invalid PIN or credentials');
   }
 
   setToken(token);

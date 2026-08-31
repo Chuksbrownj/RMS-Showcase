@@ -215,6 +215,7 @@ class InventoryStore {
   }
 
   async syncWithBackend() {
+    if (!isAuthenticated()) return;
     try {
       const items = await getInventory();
       if (items && Array.isArray(items)) {
