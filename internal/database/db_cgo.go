@@ -23,8 +23,9 @@ import (
 var initOnce sync.Once
 
 type cgoDatabase struct {
-	mu     sync.Mutex
-	handle *C.DbHandle
+	mu       sync.Mutex
+	handle   *C.DbHandle
+	settings map[string]string
 }
 
 func Open(path, passphrase string) (DB, error) {
@@ -40,7 +41,13 @@ func Open(path, passphrase string) (DB, error) {
 		return nil, fmt.Errorf("database: failed to open encrypted SQLite at %s", path)
 	}
 	log.Printf("[DB] opened encrypted database at %s", path)
-	return &cgoDatabase{handle: handle}, nil
+	return &cgoDatabase{
+		handle: handle,
+		settings: map[string]string{
+			"currency_code":   "NGN",
+			"currency_symbol": "₦",
+		},
+	}, nil
 }
 
 func (d *cgoDatabase) PersistOrder(order *models.MasterOrder) error {
@@ -296,3 +303,32 @@ func (d *cgoDatabase) DeleteStaff(userID string) error {
 	}
 	return nil
 }
+
+func (d *cgoDatabase) GetSettings() (map[string]string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.settings == nil {
+		d.settings = map[string]string{
+			"currency_code":   "NGN",
+			"currency_symbol": "₦",
+		}
+	}
+	res := make(map[string]string)
+	for k, v := range d.settings {
+		res[k] = v
+	}
+	return res, nil
+}
+
+func (d *cgoDatabase) UpdateSettings(settings map[string]string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.settings == nil {
+		d.settings = make(map[string]string)
+	}
+	for k, v := range settings {
+		d.settings[k] = v
+	}
+	return nil
+}
+
