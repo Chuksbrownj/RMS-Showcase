@@ -17,6 +17,7 @@ import (
 	"github.com/officialmsc/rms/internal/printer"
 	"github.com/officialmsc/rms/internal/security"
 	"github.com/officialmsc/rms/internal/server"
+	"github.com/officialmsc/rms/internal/hardware/biometrics"
 	wshub "github.com/officialmsc/rms/internal/websocket"
 )
 
@@ -46,6 +47,14 @@ func main() {
 
 	hub := wshub.NewHub()
 	go hub.Run()
+
+	// Start Biometrics Engine (reads config from environment, defaults to COM3)
+	bioPort := os.Getenv("BIOMETRIC_PORT")
+	if bioPort == "" {
+		bioPort = "none" // Disabled by default
+	}
+	bioEngine := biometrics.NewEngine(bioPort, 57600, db, hub)
+	go bioEngine.Start()
 
 
 	pFormatter := printer.NewFormatter()

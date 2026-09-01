@@ -114,6 +114,7 @@ type StaffEmployee struct {
 	EmergencyContactPhone  string  `json:"emergencyContactPhone"`
 	Avatar                 string  `json:"avatar"`
 	Status                 string  `json:"status"`
+	FingerprintID          int     `json:"fingerprintId"`
 }
 
 type CreateStaffPayload struct {
@@ -129,6 +130,7 @@ type CreateStaffPayload struct {
 	Address                string  `json:"address"`
 	EmergencyContactName   string  `json:"emergencyContactName"`
 	EmergencyContactPhone  string  `json:"emergencyContactPhone"`
+	FingerprintID          int     `json:"fingerprintId"`
 }
 
 type UpdateStaffPayload struct {
@@ -145,4 +147,5 @@ type UpdateStaffPayload struct {
 	EmergencyContactName   string  `json:"emergencyContactName,omitempty"`
 	EmergencyContactPhone  string  `json:"emergencyContactPhone,omitempty"`
 	Status                 string  `json:"status,omitempty"`
+	FingerprintID          *int    `json:"fingerprintId,omitempty"` // pointer to allow 0
 }

@@ -81,6 +81,7 @@ func (s *sqliteDB) migrate() error {
 		emergency_contact_phone TEXT DEFAULT '',
 		avatar                 TEXT DEFAULT '',
 		status                 TEXT DEFAULT 'active',
+		fingerprint_id         INTEGER DEFAULT 0,
 		created_at             DATETIME DEFAULT CURRENT_TIMESTAMP
 	);
 
@@ -118,7 +119,13 @@ func (s *sqliteDB) migrate() error {
 	);
 	`
 	_, err := s.db.Exec(schema)
-	return err
+	if err != nil {
+		return err
+	}
+
+	// For existing tables that don't have fingerprint_id
+	_, _ = s.db.Exec(`ALTER TABLE staff ADD COLUMN fingerprint_id INTEGER DEFAULT 0`)
+	return nil
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -412,6 +419,21 @@ func (s *sqliteDB) AuthenticateByPin(username, pin string) (string, error) {
 	return id + ":" + role, nil
 }
 
+// AuthenticateByFingerprint handles hardware scanner matches
+func (s *sqliteDB) AuthenticateByFingerprint(fingerprintID int) (string, error) {
+	var id, role string
+	err := s.db.QueryRow(
+		`SELECT id, role FROM staff WHERE fingerprint_id=? AND status='active'`, fingerprintID,
+	).Scan(&id, &role)
+	if err == sql.ErrNoRows {
+		return "", fmt.Errorf("fingerprint authentication failed: user not found")
+	}
+	if err != nil {
+		return "", err
+	}
+	return id + ":" + role, nil
+}
+
 // ─────────────────────────────────────────────────────────────
 //  Staff CRUD
 // ─────────────────────────────────────────────────────────────
@@ -420,7 +442,7 @@ func (s *sqliteDB) ListStaff() ([]models.StaffEmployee, error) {
 	rows, err := s.db.Query(`
 		SELECT id, name, role, email, phone, pay_type, hourly_wage,
 		       start_date, date_of_birth, address,
-		       emergency_contact_name, emergency_contact_phone, avatar, status
+		       emergency_contact_name, emergency_contact_phone, avatar, status, fingerprint_id
 		FROM staff ORDER BY name`)
 	if err != nil {
 		return nil, err
@@ -433,7 +455,7 @@ func (s *sqliteDB) ListStaff() ([]models.StaffEmployee, error) {
 		if err := rows.Scan(
 			&e.ID, &e.Name, &e.Role, &e.Email, &e.Phone, &e.PayType, &e.HourlyWage,
 			&e.StartDate, &e.DateOfBirth, &e.Address,
-			&e.EmergencyContactName, &e.EmergencyContactPhone, &e.Avatar, &e.Status,
+			&e.EmergencyContactName, &e.EmergencyContactPhone, &e.Avatar, &e.Status, &e.FingerprintID,
 		); err != nil {
 			return nil, err
 		}
@@ -456,12 +478,12 @@ func (s *sqliteDB) CreateStaff(payload models.CreateStaffPayload) (string, error
 		INSERT INTO staff
 			(id, name, role, pin_hash, email, phone, pay_type, hourly_wage,
 			 start_date, date_of_birth, address,
-			 emergency_contact_name, emergency_contact_phone, status)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')`,
+			 emergency_contact_name, emergency_contact_phone, status, fingerprint_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`,
 		id, payload.Name, payload.Role, string(hash),
 		payload.Email, payload.Phone, payload.PayType, payload.HourlyWage,
 		payload.StartDate, payload.DateOfBirth, payload.Address,
-		payload.EmergencyContactName, payload.EmergencyContactPhone,
+		payload.EmergencyContactName, payload.EmergencyContactPhone, payload.FingerprintID,
 	)
 	if err != nil {
 		return "", fmt.Errorf("create staff: insert: %w", err)
@@ -514,6 +536,9 @@ func (s *sqliteDB) UpdateStaff(userID string, payload models.UpdateStaffPayload)
 	}
 	if payload.Status != "" {
 		cols = append(cols, col{"status", payload.Status})
+	}
+	if payload.FingerprintID != nil {
+		cols = append(cols, col{"fingerprint_id", *payload.FingerprintID})
 	}
 	if payload.Pin != "" {
 		hash, err := bcrypt.GenerateFromPassword([]byte(payload.Pin), bcrypt.DefaultCost)

@@ -24,6 +24,7 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 
 	authGroup := app.Group("/api/v1/auth")
 	authGroup.Post("/login", authHandler.Login)
+	authGroup.Post("/mock-scan", authHandler.MockFingerprintScan)
 
 	api := app.Group("/api/v1", middleware.Auth(sec))
 
