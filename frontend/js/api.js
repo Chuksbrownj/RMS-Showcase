@@ -152,3 +152,18 @@ export async function updateStaff(userId, staff) {
 export async function deleteStaff(userId) {
   return request('DELETE', `/api/v1/staff/${userId}`);
 }
+
+
+/**
+ * GET /api/v1/transactions
+ */
+export async function listTransactions() {
+  return request('GET', '/api/v1/transactions');
+}
+
+/**
+ * POST /api/v1/transactions
+ */
+export async function createTransaction(payload) {
+  return request('POST', '/api/v1/transactions', payload);
+}

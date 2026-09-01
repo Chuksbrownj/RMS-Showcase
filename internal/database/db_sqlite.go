@@ -117,6 +117,23 @@ func (s *sqliteDB) migrate() error {
 		key   TEXT PRIMARY KEY,
 		value TEXT NOT NULL DEFAULT ''
 	);
+
+	CREATE TABLE IF NOT EXISTS transactions (
+		id TEXT PRIMARY KEY,
+		order_id TEXT NOT NULL,
+		timestamp INTEGER NOT NULL,
+		items_json TEXT NOT NULL,
+		subtotal REAL NOT NULL,
+		tax REAL NOT NULL,
+		total REAL NOT NULL,
+		payment_method TEXT NOT NULL,
+		order_type TEXT NOT NULL,
+		table_name TEXT NOT NULL,
+		receipt_printed INTEGER NOT NULL DEFAULT 0,
+		waiter TEXT NOT NULL,
+		server_staff_id TEXT NOT NULL,
+		server_role TEXT NOT NULL
+	);
 	`
 	_, err := s.db.Exec(schema)
 	if err != nil {
@@ -600,4 +617,80 @@ func (s *sqliteDB) StartSyncWorker(syncURL, syncToken string) error {
 	}
 	log.Println("[DB] Cloud sync not yet implemented in pure-Go path — skipping")
 	return nil
+}
+
+// Transactions
+func (s *sqliteDB) RecordTransaction(tx *models.Transaction) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	itemsJSON, err := json.Marshal(tx.Items)
+	if err != nil {
+		return err
+	}
+
+	receiptPrinted := 0
+	if tx.ReceiptPrinted {
+		receiptPrinted = 1
+	}
+
+	query := `
+		INSERT INTO transactions (
+			id, order_id, timestamp, items_json, subtotal, tax, total,
+			payment_method, order_type, table_name, receipt_printed,
+			waiter, server_staff_id, server_role
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`
+	_, err = s.db.Exec(query,
+		tx.ID, tx.OrderID, tx.Timestamp, string(itemsJSON),
+		tx.Subtotal, tx.Tax, tx.Total, tx.PaymentMethod,
+		tx.OrderType, tx.Table, receiptPrinted,
+		tx.Waiter, tx.ServerStaffID, tx.ServerRole,
+	)
+	return err
+}
+
+func (s *sqliteDB) GetTransactions() ([]models.Transaction, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	query := `SELECT 
+		id, order_id, timestamp, items_json, subtotal, tax, total,
+		payment_method, order_type, table_name, receipt_printed,
+		waiter, server_staff_id, server_role 
+	FROM transactions ORDER BY timestamp DESC`
+	
+	rows, err := s.db.Query(query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var txs []models.Transaction
+	for rows.Next() {
+		var tx models.Transaction
+		var itemsJSON string
+		var receiptPrinted int
+
+		err := rows.Scan(
+			&tx.ID, &tx.OrderID, &tx.Timestamp, &itemsJSON,
+			&tx.Subtotal, &tx.Tax, &tx.Total, &tx.PaymentMethod,
+			&tx.OrderType, &tx.Table, &receiptPrinted,
+			&tx.Waiter, &tx.ServerStaffID, &tx.ServerRole,
+		)
+		if err != nil {
+			return nil, err
+		}
+
+		if receiptPrinted == 1 {
+			tx.ReceiptPrinted = true
+		}
+
+		if err := json.Unmarshal([]byte(itemsJSON), &tx.Items); err != nil {
+			// Skip or log
+		}
+
+		txs = append(txs, tx)
+	}
+	return txs, nil
 }

@@ -133,16 +133,35 @@ class SettingsStore {
       console.warn('[SettingsStore] Corrupted settings state detected, resetting:', e);
       try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
     }
-    this.saveToStorage(DEFAULT_SETTINGS);
+    // Write defaults to localStorage directly (not via saveToStorage — this.state not set yet)
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(DEFAULT_SETTINGS)); } catch (_) {}
     return JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
   }
 
   saveToStorage() {
+    // Guard: this.state may not be assigned yet during construction
+    const state = this.state;
+    if (!state || typeof state !== 'object') return;
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
       // Attempt to sync to backend only if authenticated
       if (isAuthenticated() && getToken()) {
-        updateSettings(this.state).catch(() => {});
+        // Send both flat keys (for new tablets to read) AND full nested state
+        const flatPayload = {
+          business_name:   state.general?.businessName,
+          currency_symbol: state.general?.currencySymbol,
+          currency_code:   state.general?.currencyCode || 'NGN',
+          tax_rate:        String(state.taxes?.globalTaxRate ?? 5),
+          phone:           state.general?.phone,
+          email:           state.general?.email,
+          address:         state.general?.address,
+          general:         state.general,
+          taxes:           state.taxes,
+          receipts:        state.receipts,
+          hardware:        state.hardware,
+          cfd:             state.cfd,
+        };
+        updateSettings(flatPayload).catch(() => {});
       }
     } catch (e) {
       console.warn('Failed to save settings:', e);
@@ -155,8 +174,27 @@ class SettingsStore {
     }
     try {
       const data = await getSettings();
-      if (data) {
-        this.state = { ...this.state, ...data };
+      if (data && typeof data === 'object') {
+        // The backend returns a flat key-value map like:
+        // { currency_symbol: '₦', business_name: 'UJ Kitchen & Bar', tax_rate: '5', ... }
+        // We need to map these into the nested frontend settings structure.
+        const merged = JSON.parse(JSON.stringify(this.state)); // deep clone
+
+        if (data.business_name)   merged.general.businessName   = data.business_name;
+        if (data.currency_symbol) merged.general.currencySymbol = data.currency_symbol;
+        if (data.currency_code)   merged.general.currencyCode   = data.currency_code;
+        if (data.tax_rate != null) merged.taxes.globalTaxRate   = parseFloat(data.tax_rate) || merged.taxes.globalTaxRate;
+        if (data.phone)            merged.general.phone          = data.phone;
+        if (data.email)            merged.general.email          = data.email;
+        if (data.address)          merged.general.address        = data.address;
+        // Also handle nested blobs if full settings were previously saved
+        if (data.general)   merged.general   = { ...merged.general, ...data.general };
+        if (data.taxes)     merged.taxes     = { ...merged.taxes, ...data.taxes };
+        if (data.receipts)  merged.receipts  = { ...merged.receipts, ...data.receipts };
+        if (data.hardware)  merged.hardware  = { ...merged.hardware, ...data.hardware };
+        if (data.cfd)       merged.cfd       = { ...merged.cfd, ...data.cfd };
+
+        this.state = merged;
         this._notifyLocally();
       }
     } catch (e) {

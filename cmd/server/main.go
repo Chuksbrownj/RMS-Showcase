@@ -14,6 +14,7 @@ import (
 	"github.com/officialmsc/rms/internal/diagnostic"
 	"github.com/officialmsc/rms/internal/middleware"
 	"github.com/officialmsc/rms/internal/orders"
+	"github.com/officialmsc/rms/internal/transactions"
 	"github.com/officialmsc/rms/internal/printer"
 	"github.com/officialmsc/rms/internal/security"
 	"github.com/officialmsc/rms/internal/server"
@@ -67,6 +68,7 @@ func main() {
 	orderService := orders.NewOrderService(catalog)
 	orderHandler := orders.NewHandler(orderService, secService, hub, pRouter, db)
 	inventoryHandler := server.NewInventoryHandler(db, hub)
+	txHandler := transactions.NewHandler(db, hub)
 	staffHandler := server.NewStaffHandler(db, hub)
 	settingsHandler := server.NewSettingsHandler(db, hub)
 	wsHandler := wshub.NewHandler(hub, secService)
@@ -85,7 +87,7 @@ func main() {
 	})
 
 	middleware.Register(app)
-	server.RegisterRoutes(app, secService, orderHandler, wsHandler, authHandler, inventoryHandler, staffHandler, settingsHandler)
+	server.RegisterRoutes(app, secService, orderHandler, wsHandler, authHandler, inventoryHandler, staffHandler, settingsHandler, txHandler)
 
 	serverErrors := make(chan error, 1)
 	go func() {

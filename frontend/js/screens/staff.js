@@ -264,7 +264,7 @@ function renderDirectory(container) {
                 </span>
               </td>
               <td style="padding:14px 12px;">
-                <span style="font-family:var(--font-mono); font-size:14px; font-weight:500; color:var(--color-on-surface);">$${Number(emp.payRate || emp.hourlyWage).toFixed(2)}</span>
+                <span style="font-family:var(--font-mono); font-size:14px; font-weight:500; color:var(--color-on-surface);">${formatCurrency(emp.payRate || emp.hourlyWage)}</span>
               </td>
               <td style="padding:14px 12px;">
                 <span style="font-size:13px; color:var(--color-on-surface-variant);">${emp.dateOfBirth || '—'}${emp.dateOfBirth ? ` <span style="font-family:var(--font-mono); font-size:11px; font-weight:600; color:var(--color-primary); margin-left:4px;">(${calcAge(emp.dateOfBirth)} yrs)</span>` : ''}</span>
@@ -862,7 +862,7 @@ function renderTimecards(container) {
                   <p class="text-xs font-semibold" style="color:${roleColor}; font-size:12px; margin-top:2px; display:flex; align-items:center; gap:6px;">
                     <span>${roleLabel}</span>
                     <span>•</span>
-                    <span>$${Number(tc.employee.hourlyWage).toFixed(2)}/hr</span>
+                    <span>${formatCurrency(tc.employee.hourlyWage)}/hr</span>
                   </p>
                 </div>
               </div>
@@ -908,7 +908,7 @@ function renderTimecards(container) {
                       </div>
                       <div style="text-align:right;">
                         <div style="font-family:var(--font-mono); font-size:13px; font-weight:600; color:var(--color-on-surface);">${s.hours}h</div>
-                        <div style="font-family:var(--font-mono); font-size:11px; color:var(--color-on-surface-variant);">$${(s.hours * tc.employee.hourlyWage).toFixed(2)}</div>
+                        <div style="font-family:var(--font-mono); font-size:11px; color:var(--color-on-surface-variant);">${formatCurrency(s.hours * tc.employee.hourlyWage)}</div>
                       </div>
                     </div>`;
                   }).join('')}
@@ -921,7 +921,7 @@ function renderTimecards(container) {
               <span class="text-label-md text-on-surface-variant">WEEK TOTAL</span>
               <div style="display:flex; gap:16px; align-items:baseline;">
                 <span style="font-family:var(--font-mono); font-size:14px; color:var(--color-on-surface); font-weight:500;">${tc.totalHours}h</span>
-                <span style="font-family:var(--font-mono); font-size:18px; color:var(--color-primary-container); font-weight:700;">$${tc.estimatedPay.toFixed(2)}</span>
+                <span style="font-family:var(--font-mono); font-size:18px; color:var(--color-primary-container); font-weight:700;">${formatCurrency(tc.estimatedPay)}</span>
               </div>
             </div>
           </div>`;
@@ -938,7 +938,7 @@ function renderTimecards(container) {
         </div>
         <div style="text-align:right;">
           <div style="font-family:var(--font-mono); font-size:28px; font-weight:700; color:var(--color-primary-container);">
-            $${timecards.reduce((sum, tc) => sum + tc.estimatedPay, 0).toFixed(2)}
+            ${formatCurrency(timecards.reduce((sum, tc) => sum + tc.estimatedPay, 0))}
           </div>
           <div class="text-label-md text-on-surface-variant">
             ${timecards.reduce((sum, tc) => sum + tc.totalHours, 0)} total hours

@@ -10,10 +10,11 @@ import (
 	"github.com/officialmsc/rms/internal/models"
 	"github.com/officialmsc/rms/internal/orders"
 	"github.com/officialmsc/rms/internal/security"
+	"github.com/officialmsc/rms/internal/transactions"
 	wshub "github.com/officialmsc/rms/internal/websocket"
 )
 
-func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler *orders.Handler, wsHandler *wshub.Handler, authHandler *AuthHandler, inventoryHandler *InventoryHandler, staffHandler *StaffHandler, settingsHandler *SettingsHandler) {
+func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler *orders.Handler, wsHandler *wshub.Handler, authHandler *AuthHandler, inventoryHandler *InventoryHandler, staffHandler *StaffHandler, settingsHandler *SettingsHandler, txHandler *transactions.Handler) {
 	app.Get("/health", healthCheck)
 
 	// Serve the frontend UI

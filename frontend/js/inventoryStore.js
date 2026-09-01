@@ -376,6 +376,36 @@ class InventoryStore {
    * Handles composite ingredient deduction (recipes) as well as direct item stock deduction.
    * @param {Array<{ item: { id: string }, qty: number }>} orderItems
    */
+
+  restoreOrder(orderItems) {
+    if (!Array.isArray(orderItems)) return;
+    for (const orderEntry of orderItems) {
+      const targetId = orderEntry.item?.id || orderEntry.itemId;
+      const orderedQty = Number(orderEntry.qty || orderEntry.quantity) || 1;
+      
+      const item = this.getById(targetId);
+      if (!item) continue;
+
+      // 1. Direct restore
+      item.quantity = item.quantity + orderedQty;
+
+      // 2. Composite recipe ingredient restore
+      if (Array.isArray(item.recipe) && item.recipe.length > 0) {
+        for (const ingredientLink of item.recipe) {
+          const ing = this.getById(ingredientLink.ingredient_id);
+          if (ing) {
+            ing.quantity = ing.quantity + (ingredientLink.amount_required * orderedQty);
+          }
+        }
+      }
+    }
+    
+    // Broadcast updates
+    this._saveLocal(this.state);
+    this._notify();
+    this.broadcastInventoryUpdate();
+  }
+
   depleteOrder(orderItems) {
     if (!Array.isArray(orderItems)) return;
 

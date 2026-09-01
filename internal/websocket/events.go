@@ -18,6 +18,7 @@ const (
 	EventSettingsUpdated    EventType = "SETTINGS_UPDATED"
 	EventStaffUpdated       EventType = "STAFF_UPDATED"
 	EventBiometricSuccess   EventType = "AUTH_BIOMETRIC_SUCCESS"
+	EventTransactionRecorded EventType = "TRANSACTION_RECORDED"
 )
 
 type Event struct {
@@ -64,6 +65,12 @@ func (h *Hub) BroadcastStaffUpdated(payload interface{}) {
 func (h *Hub) BroadcastBiometricSuccess(payload interface{}) {
 	h.dispatchEvent(EventBiometricSuccess, payload, func(c *Client) bool {
 		return c.Type == ClientTablet // usually tablets have scanners
+	})
+}
+
+func (h *Hub) BroadcastTransactionRecorded(payload interface{}) {
+	h.dispatchEvent(EventTransactionRecorded, payload, func(c *Client) bool {
+		return c.Type == ClientTablet || c.Type == ClientDashboard
 	})
 }
 

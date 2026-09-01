@@ -204,7 +204,7 @@ class PosStore {
   }
 
   getOrderType() {
-    return this.state.orderType || this.state._orderType || (this.getCurrentTable() === 'Walk-in' ? 'WALK_IN' : 'DINE_IN');
+    return this.state.orderType || this.state._orderType || (String(this.getCurrentTable()).startsWith('Walk-in') ? 'WALK_IN' : 'DINE_IN');
   }
 
   setOrderType(type) {
@@ -254,7 +254,7 @@ class PosStore {
         c.item.id === item.id ? { ...c, qty: c.qty + 1 } : c
       );
     } else {
-      newCart = [...cart, { item, qty: 1, notes: '' }];
+      newCart = [...cart, { item, qty: 1, notes: '', kitchen_status: 'PENDING_PRINT' }];
     }
     this.updateCurrentCart(newCart);
   }
@@ -523,6 +523,39 @@ class PosStore {
    * Full order reset — used by Clear and + New Order.
    * Increments order ID, resets to Walk-in, clears cart, table metadata, and session tags.
    */
+
+  async cancelOrder(tableId) {
+    try {
+      const tab = this.state.openTabs[tableId];
+      if (!tab) return;
+      
+      const orderId = tab.orderId || tab.orderNumber;
+      
+      // Update backend
+      try {
+        if (window.api && typeof window.api.put === 'function') {
+           await window.api.put('/api/v1/orders/' + orderId + '/cancel');
+        } else {
+           await fetch('/api/v1/orders/' + orderId + '/cancel', { method: 'PUT' });
+        }
+      } catch (e) {
+        console.warn("Backend cancel error (may not exist yet):", e);
+      }
+      
+      // Broadcast WebSocket
+      if (window.ws && typeof window.ws.send === 'function') {
+         window.ws.send({ type: 'CFD_ORDER_CANCELLED', payload: { tableId, orderNumber: orderId } });
+      }
+      
+      // Clear local open tab
+      this.clearOpenTab(tableId);
+      
+      console.log(`[posStore] Order for table ${tableId} cancelled successfully.`);
+    } catch (error) {
+      console.error("[posStore] Failed to cancel order:", error);
+    }
+  }
+
   resetOrderState() {
     // 1. Increment order number
     this.state.currentOrderNumber = (this.state.currentOrderNumber || 101) + 1;
@@ -534,19 +567,15 @@ class PosStore {
     }
 
     // 3. Reset table context back to Walk-in defaults
-    this.state.currentTable = 'Walk-in';
+    const uniqueId = `Walk-in-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 1000)}`;
+    this.state.currentTable = uniqueId;
+    this.state.tableDrafts[uniqueId] = [];
     this.state.guests = 1;
 
     // 4. Clear all table metadata set by the Tables module
-    this.state._tableName = null;
-    this.state._serverName = null;
-    this.state.orderType = 'WALK_IN';
+    this.state._tableName = 'Walk-in';
     this.state._orderType = 'WALK_IN';
-    this.state._tableId = null;
-
-    // 5. Reset cart status
-    if (!this.state.cartStatus) this.state.cartStatus = {};
-    this.state.cartStatus['Walk-in'] = 'new';
+    this.state.cartStatus[uniqueId] = 'new';
 
     // 6. Clear Walk-in draft
     if (!this.state.tableDrafts) this.state.tableDrafts = {};

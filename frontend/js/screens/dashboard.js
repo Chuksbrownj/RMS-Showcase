@@ -16,6 +16,7 @@ import { inventoryStore } from '../inventoryStore.js';
 import { dashboardStore } from '../dashboardStore.js';
 import { transactionStore } from '../transactionStore.js';
 import { staffStore } from '../staffStore.js';
+import { settingsStore } from '../settingsStore.js';
 import { showToast } from '../main.js';
 import { formatCurrency, formatCompactCurrency } from '../formatCurrency.js';
 import { getInitials } from '../utils/helpers.js';
@@ -28,6 +29,7 @@ let unsubscribeDash = null;
 let unsubscribeInv = null;
 let unsubscribeTx = null;
 let unsubscribeStaff = null;
+let unsubscribeSettings = null;
 
 // Local state
 let activeDashTab = 'overview';
@@ -42,11 +44,14 @@ export function mountDashboard(el) {
   if (unsubscribeInv) unsubscribeInv();
   if (unsubscribeTx) unsubscribeTx();
   if (unsubscribeStaff) unsubscribeStaff();
+  if (unsubscribeSettings) unsubscribeSettings();
 
   unsubscribeDash = dashboardStore.subscribe(() => renderDashboard(el));
   unsubscribeInv = inventoryStore.subscribe(() => renderDashboard(el));
   unsubscribeTx = transactionStore.subscribe(() => renderDashboard(el));
   unsubscribeStaff = staffStore.subscribe(() => renderDashboard(el));
+  // Re-render dashboard when currency symbol changes (e.g. after syncFromBackend)
+  unsubscribeSettings = settingsStore.subscribe(() => renderDashboard(el));
 
   renderDashboard(el);
 }
@@ -445,7 +450,7 @@ function renderDoughnutChart(categorySales) {
   let gradientParts = [];
   let acc = 0;
   cats.forEach(([cat, data]) => {
-    const pct = (data.revenue / total) * 100;
+    const pct = total > 0 ? (data.revenue / total) * 100 : 0;
     const color = catColors[cat] || '#9e8f78';
     gradientParts.push(`${color} ${acc}% ${acc + pct}%`);
     acc += pct;
@@ -461,7 +466,7 @@ function renderDoughnutChart(categorySales) {
       </div>
       <div style="display:flex; flex-direction:column; gap:10px; flex:1;">
         ${cats.map(([cat, data]) => {
-          const pct = ((data.revenue / total) * 100).toFixed(0);
+          const pct = total > 0 ? ((data.revenue / total) * 100).toFixed(0) : 0;
           const color = catColors[cat] || '#9e8f78';
           return `
           <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">

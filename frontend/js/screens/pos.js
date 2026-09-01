@@ -344,9 +344,27 @@ function renderPos() {
     </div>
   </div>
 
+  <!-- Post-Kitchen Choice Modal -->
+  <div id="pos-post-kitchen-modal" class="modal-overlay" style="display:none; z-index:9999;">
+    <div class="modal-card" style="max-width:400px; text-align:center;">
+      <span class="material-symbols-outlined" style="font-size:48px; color:#4BDCA1; margin-bottom:16px;">soup_kitchen</span>
+      <h3 class="text-headline-sm text-on-surface" style="margin-bottom:8px;">Order Sent to Kitchen</h3>
+      <p class="text-body-md text-on-surface-variant" style="margin-bottom:24px;">The tab has been saved and the unprinted items were sent to the kitchen. What's next?</p>
+      
+      <div style="display:flex; flex-direction:column; gap:12px;">
+        <button id="btn-post-kitchen-settle" class="btn" style="background:#FFB703; color:#1E1200; font-weight:700; height:48px; border-radius:12px; border:none; display:flex; justify-content:center; align-items:center; gap:8px;">
+          <span class="material-symbols-outlined" style="font-size:20px;">payments</span> Settle Bill Now
+        </button>
+        <button id="btn-post-kitchen-pending" class="btn btn-secondary" style="background:var(--color-surface-container-high); color:var(--color-on-surface); font-weight:700; height:48px; border-radius:12px; display:flex; justify-content:center; align-items:center; gap:8px;">
+          <span class="material-symbols-outlined" style="font-size:20px;">receipt_long</span> Send to Pending Bills
+        </button>
+      </div>
+    </div>
+  </div>
+
   <!-- Pending Bills / Active Tabs Modal Drawer -->
   <div id="pos-pending-bills-modal-overlay" class="modal-overlay" style="display:none;">
-    <div class="modal-card" style="max-width:580px; width:95%; max-height:85vh; display:flex; flex-direction:column;">
+    <div class="modal-card" style="max-width:700px; width:95%; max-height:85vh; display:flex; flex-direction:column;">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; border-bottom:1px solid var(--color-surface-container-high); padding-bottom:12px;">
         <div style="display:flex; align-items:center; gap:8px;">
           <span class="material-symbols-outlined" style="font-size:24px; color:#4BDCA1;">receipt_long</span>
@@ -599,7 +617,7 @@ function updateTableInfo(el) {
   const guests = posStore.getGuests();
   const infoEl = el.querySelector('#pos-header-table-info');
   const serverEl = el.querySelector('#pos-header-server-name');
-  const isWalkInTable = curTable === 'Walk-in';
+  const isWalkInTable = String(curTable).startsWith('Walk-in');
   const activeServer = posStore.getServer();
 
   if (infoEl) {
@@ -944,36 +962,54 @@ function renderPendingBillsModal(el) {
   }
 
   container.innerHTML = openTabs.map(tab => {
-    const preview = (tab.cart || []).map(c => `${c.qty || 1}x ${c.item?.name || c.name || 'Item'}`).join(', ');
-    const isCurrent = String(tab.table) === String(posStore.getCurrentTable());
+      const items = Array.isArray(tab.cart) ? tab.cart : [];
+      const isCurrent = String(tab.table) === String(posStore.getCurrentTable());
+      
+      let itemsListHtml = items.map(c => `
+        <div style="display:flex; justify-content:space-between; margin-bottom:4px; font-size:13px;">
+          <span>${c.qty || 1}x ${c.item?.name || c.name || 'Item'}</span>
+          <span style="font-weight:600;">${formatCurrency((c.item?.sellingPrice || 0) * (c.qty || 1))}</span>
+        </div>
+      `).join('');
 
-    return `
-      <div class="card" style="background:var(--color-surface); border:1px solid ${isCurrent ? '#4BDCA1' : 'var(--color-surface-container-high)'}; border-radius:12px; padding:16px; display:flex; justify-content:space-between; align-items:center; gap:14px;">
-        <div style="flex:1;">
-          <div style="display:flex; align-items:center; gap:8px; margin-bottom:6px; flex-wrap:wrap;">
-            <span style="font-weight:700; color:var(--color-primary); font-size:16px;">Table ${tab.table}</span>
-            <span class="chip" style="font-size:10px; background:rgba(75,220,161,0.15); color:#4BDCA1; border:1px solid rgba(75,220,161,0.3); font-weight:600;">Order #${tab.orderNumber}</span>
-            <span class="text-label-md text-on-surface-variant">👤 ${tab.guests} Guests</span>
-            <span class="text-label-md text-on-surface-variant">• Server: ${tab.waiter}</span>
-            <span class="text-label-md text-primary" style="font-family:var(--font-mono); margin-left:auto;">⏱ ${tab.elapsedTime}</span>
+      const scrollableItems = `
+        <div style="max-height: 120px; overflow-y: auto; padding-right: 8px; margin: 12px 0; border-top: 1px solid var(--color-surface-container-high); border-bottom: 1px solid var(--color-surface-container-high); padding-top: 8px; padding-bottom: 8px;">
+            ${itemsListHtml || '<div style="color:var(--color-on-surface-variant); font-size:13px; font-style:italic;">No items</div>'}
+        </div>
+      `;
+
+      return `
+        <div class="card" style="background:var(--color-surface); border:1px solid ${isCurrent ? '#4BDCA1' : 'var(--color-surface-container-high)'}; border-radius:12px; padding:16px; display:flex; justify-content:space-between; align-items:flex-start; gap:14px; width:100%;">
+          <div style="flex:1;">
+            <div style="display:flex; align-items:center; gap:8px; margin-bottom:6px; flex-wrap:wrap;">
+              <span style="font-weight:700; color:var(--color-primary); font-size:16px;">${String(tab.table).startsWith('Walk-in') ? 'Walk-in' : 'Table ' + tab.table}</span>
+              <span class="chip chip--dine-in" style="font-size:10px; height:20px;">● ORDER #${tab.orderNumber || '---'}</span>
+              <span style="color:var(--color-on-surface-variant); font-size:12px; display:flex; align-items:center; gap:4px;">
+                <span class="material-symbols-outlined" style="font-size:14px;">person</span> ${tab.guests || 1} Guest${(tab.guests || 1) > 1 ? 's' : ''}
+              </span>
+            </div>
+            <div style="font-size:12px; color:var(--color-on-surface-variant); margin-bottom:4px; display:flex; gap:16px;">
+              <span>• Server: ${tab.waiter || 'Staff'}</span>
+              <span style="display:flex; align-items:center; gap:4px;"><span class="material-symbols-outlined" style="font-size:14px;">schedule</span> ${tab.openedAt ? Math.max(1, Math.round((Date.now() - tab.openedAt)/(60*1000))) : 0}m ago</span>
+            </div>
+            
+            ${scrollableItems}
+            
+            <div style="font-weight:700; font-size:15px; margin-top:8px;">
+              Total: ${formatCurrency(tab.total || (items.reduce((sum, c) => sum + (c.item?.sellingPrice || 0)*(c.qty || 1), 0) * 1.085))} (${items.reduce((s, c) => s + (c.qty || 1), 0)} items)
+            </div>
           </div>
-          <div class="text-label-md text-on-surface-variant" style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:340px;">
-            ${preview || 'Dispatched kitchen items'}
-          </div>
-          <div class="text-price text-on-surface mt-2" style="font-size:15px;">
-            Total: <span class="text-primary font-bold">${formatCurrency(tab.total)}</span>
-            <span class="text-label-md text-on-surface-variant"> (${tab.totalItems} items)</span>
+          <div style="display:flex; flex-direction:column; gap:6px; min-width:140px;">
+            <button class="btn btn-outline btn-sm btn-cancel-pending-bill" data-table="${tab.table}" style="border:1px solid #FF5252; color:#FF5252; font-weight:700; height:36px; padding:0 14px; margin-bottom:4px; display:flex; align-items:center; justify-content:center; gap:6px;">
+              <span class="material-symbols-outlined" style="font-size:18px;">cancel</span> Cancel Order
+            </button>
+            <button class="btn btn-primary btn-sm btn-load-pending-bill" data-table="${tab.table}" style="background:#4BDCA1; color:#0d1f17; font-weight:700; height:36px; padding:0 14px; display:flex; align-items:center; justify-content:center; gap:6px;">
+              <span class="material-symbols-outlined" style="font-size:18px;">payments</span> Settle Bill
+            </button>
           </div>
         </div>
-
-        <div style="display:flex; flex-direction:column; gap:6px;">
-          <button class="btn btn-primary btn-sm btn-load-pending-bill" data-table="${tab.table}" style="background:#4BDCA1; color:#0d1f17; font-weight:700; height:36px; padding:0 14px;">
-            <span class="material-symbols-outlined" style="font-size:18px;">payments</span> Settle Bill
-          </button>
-        </div>
-      </div>
-    `;
-  }).join('');
+      `;
+    }).join('');
 }
 
 /* ── Held Orders Drawer Renderer ─────────────────────────────────────────── */
@@ -1337,6 +1373,33 @@ function bindEvents(el) {
     });
   }
 
+  // Post-Kitchen Modal Handlers
+  const postKitchenSettleBtn = el.querySelector('#btn-post-kitchen-settle');
+  const postKitchenPendingBtn = el.querySelector('#btn-post-kitchen-pending');
+  const postKitchenModal = el.querySelector('#pos-post-kitchen-modal');
+
+  if (postKitchenSettleBtn) {
+    postKitchenSettleBtn.addEventListener('click', () => {
+      postKitchenModal.style.display = 'none';
+      // Cart is already on screen and in 'dispatched' state, ready for payment
+    });
+  }
+
+  if (postKitchenPendingBtn) {
+    postKitchenPendingBtn.addEventListener('click', () => {
+      postKitchenModal.style.display = 'none';
+      // Clear cart from UI safely (it is already saved in posStore)
+      posStore.resetOrderState();
+        updateTableInfo(el);
+        updateOrderTypeBadge(el);
+      renderGrid(el);
+      // Open Pending Bills modal
+      renderPendingBillsModal(el);
+      const pendingModal = el.querySelector('#pos-pending-bills-modal-overlay');
+      if (pendingModal) pendingModal.style.display = 'flex';
+    });
+  }
+
   // Pending Bills Modal Drawer Handlers
   const pendingModal = el.querySelector('#pos-pending-bills-modal-overlay');
   const openPendingBtn = el.querySelector('#btn-open-pending-bills');
@@ -1358,6 +1421,30 @@ function bindEvents(el) {
   const pendingList = el.querySelector('#pos-pending-bills-list');
   if (pendingList && pendingModal) {
     pendingList.addEventListener('click', (e) => {
+      const cancelBtn = e.target.closest('.btn-cancel-pending-bill');
+      if (cancelBtn) {
+        const table = cancelBtn.dataset.table;
+        if (confirm("Are you sure you want to cancel this order? This will notify the KDS and restore inventory.")) {
+           const tab = posStore.state.openTabs[table];
+           if (tab) {
+             if (window.inventoryStore && inventoryStore.restoreOrder) {
+               inventoryStore.restoreOrder(tab.cart);
+             } else if (window.inventoryStore && inventoryStore.increment) {
+               tab.cart.forEach(c => inventoryStore.increment(c.item.id, c.qty));
+             }
+             posStore.cancelOrder(table);
+             if (posStore.getCurrentTable() === String(table)) {
+               posStore.resetOrderState();
+             }
+             showToast("Order Cancelled and KDS Notified", "info");
+             updatePendingBillsCount(el);
+             renderPendingBillsModal(el);
+             renderGrid(el);
+           }
+        }
+        return;
+      }
+      
       const loadBtn = e.target.closest('.btn-load-pending-bill');
       if (loadBtn) {
         const table = loadBtn.dataset.table;
@@ -1892,7 +1979,7 @@ async function submitOrder(el) {
 
       kdsStore.addTicket({
         orderId,
-        table: isWalkIn ? 'Walk-in' : currentTable,
+        table: String(currentTable).startsWith('Walk-in') ? 'Walk-in' : currentTable,
         orderType: isWalkIn ? 'WALK_IN' : 'DINE_IN',
         waiter: currentServer.name,
         serverStaffId: currentServer.id,
@@ -1919,7 +2006,7 @@ async function submitOrder(el) {
         total, 
         paymentMethod, 
         orderType: 'WALK_IN', 
-        table: 'Walk-in',
+        table: String(currentTable).startsWith('Walk-in') ? 'Walk-in' : currentTable,
         waiter: currentServer.name,
         serverStaffId: currentServer.id,
         serverRole: currentServer.role
@@ -1928,8 +2015,9 @@ async function submitOrder(el) {
       updateServerPill(el);
 
       showToast(`Order #${orderId.slice(-4)} paid & sent to kitchen! (Server: ${currentServer.name})`, 'success');
-      posStore.updateCurrentCart([]);
-      posStore.setCartStatus(currentTable, 'new');
+      posStore.resetOrderState();
+        updateTableInfo(el);
+        updateOrderTypeBadge(el);
       
       // Notify CFD of Payment Success
       const paymentPayload = { tableId: 'Walk-in', orderNumber, total, subtotal, tax, paymentMethod, change: 0 };
@@ -1945,7 +2033,7 @@ async function submitOrder(el) {
         tax,
         total,
         paymentMethod,
-        table: 'Walk-in',
+        table: String(currentTable).startsWith('Walk-in') ? 'Walk-in' : currentTable,
         orderType: 'WALK_IN',
         waiter: currentServer.name
       };
@@ -1986,7 +2074,9 @@ async function submitOrder(el) {
 
       showToast(`Payment processed for Table ${currentTable}! (Server: ${settleWaiter})`, 'success');
       posStore.completeSettlement(currentTable);
-      posStore.updateCurrentCart([]);
+        posStore.resetOrderState();
+        updateTableInfo(el);
+        updateOrderTypeBadge(el);
 
       // Reset Table status on floor plan
       const ctx = posStore.getTableContext();
@@ -2001,6 +2091,8 @@ async function submitOrder(el) {
       ws.send({ type: 'CFD_PAYMENT_SUCCESS', payload: paymentPayload });
       posStore.broadcastPaymentSuccess(paymentPayload);
       ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: currentTable, orderNumber, items: [] } });
+      updatePendingBillsCount(el);
+      renderPendingBillsModal(el);
 
       // Non-blocking Background Receipt Print
       const printPayload = {
@@ -2024,8 +2116,30 @@ async function submitOrder(el) {
           console.warn('[POS] Background Dine-in receipt print error:', printErr);
         }
       }, 100);
-    } else {
+        } else {
       // Dine-in: Save as open tab (new or dirty)
+      const unprintedItems = cart.filter(i => i.kitchen_status === 'PENDING_PRINT' || !i.kitchen_status);
+      
+      if (unprintedItems.length > 0) {
+        // Optimistically dispatch to backend kitchen print endpoint
+        fetch('/api/v1/kitchen/print', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            order_id: orderId,
+            items: unprintedItems
+          })
+        }).catch(err => console.warn('Kitchen print API not responding:', err));
+        
+        // Mark as printed locally so they don't print again
+        cart.forEach(c => {
+          if (c.kitchen_status === 'PENDING_PRINT' || !c.kitchen_status) {
+            c.kitchen_status = 'PRINTED';
+          }
+        });
+        posStore.updateCurrentCart(cart);
+      }
+
       const ctx = posStore.getTableContext();
       posStore.saveOpenTab(currentTable, cart, {
         tableName: ctx.tableName || `Table ${currentTable}`,
@@ -2048,8 +2162,13 @@ async function submitOrder(el) {
         });
       }
 
-      showToast(`Order sent to kitchen! Tab saved for Table ${currentTable} — ready to settle bill.`, 'success');
       ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: currentTable, orderNumber, items: cart } });
+      
+      // Trigger Post-Kitchen Modal Choice
+      const modal = el.querySelector('#pos-post-kitchen-modal');
+      if (modal) {
+         modal.style.display = 'flex';
+      }
     }
 
     renderGrid(el);
@@ -2089,7 +2208,7 @@ setTimeout(() => {
       
       const fabText = document.getElementById("mobile-cart-text");
       if (fabText) {
-        fabText.textContent = `View Cart (${itemsCount}) � ${formatCurrency(subtotal)}`;
+        fabText.textContent = `View Cart (${itemsCount}) � ${formatCurrency(subtotal)}`;
       }
       
       if (itemsCount === 0) {

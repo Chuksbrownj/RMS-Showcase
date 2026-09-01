@@ -18,6 +18,11 @@ type DB interface {
 	StartSyncWorker(syncURL, syncToken string) error
 	AuthenticateByPin(username, pin string) (string, error)
 	AuthenticateByFingerprint(fingerprintID int) (string, error)
+
+	// Transactions
+	RecordTransaction(tx *models.Transaction) error
+	GetTransactions() ([]models.Transaction, error)
+
 	ListStaff() ([]models.StaffEmployee, error)
 	CreateStaff(payload models.CreateStaffPayload) (string, error)
 	UpdateStaff(userID string, payload models.UpdateStaffPayload) error

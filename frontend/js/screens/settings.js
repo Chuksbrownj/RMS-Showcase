@@ -4,6 +4,7 @@
  * Dark mode aesthetic with amber accents.
  */
 
+import { getCurrentUser } from '../auth.js';
 import { settingsStore, PRINTER_OPTIONS, CURRENCY_OPTIONS } from '../settingsStore.js';
 import { CURRENCY_OPTIONS as CONST_CURRENCY_OPTIONS } from '../constants.js';
 import { showToast } from '../main.js';
@@ -126,6 +127,39 @@ function renderGeneralTab() {
   const curSymbol = g.currencySymbol || '$';
   return `
     <div style="display:flex; flex-direction:column; gap:24px;">
+      
+      ${getCurrentUser()?.role === 'SUPERADMIN' ? `
+      <div style="background:var(--color-surface-container-low); padding:16px; border-radius:12px; border:1px solid var(--color-surface-container-high);">
+        <h3 class="text-headline-sm text-on-surface" style="margin-bottom:8px; display:flex; align-items:center; gap:8px;">
+          <span class="material-symbols-rounded" style="color:var(--color-primary-container);">link</span>
+          System Access Links
+        </h3>
+        <p class="text-body-sm text-on-surface-variant" style="margin-bottom:16px;">Share these links with staff to access the POS system from other devices.</p>
+        
+        <div style="display:flex; flex-direction:column; gap:12px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; background:var(--color-surface); padding:12px; border-radius:8px; border:1px solid var(--color-outline-variant);">
+            <div>
+              <div class="text-label-md text-on-surface" style="margin-bottom:4px; font-weight:600;">Local LAN Access (Fastest)</div>
+              <div class="text-body-sm text-on-surface-variant">Use this link for all devices connected to the same Wi-Fi network.</div>
+            </div>
+            <div style="display:flex; align-items:center; gap:8px;">
+              <code style="background:var(--color-surface-container); padding:6px 12px; border-radius:4px; font-size:13px; color:var(--color-on-surface); user-select:all;">http://192.168.137.153:8081</code>
+            </div>
+          </div>
+          
+          <div style="display:flex; justify-content:space-between; align-items:center; background:var(--color-surface); padding:12px; border-radius:8px; border:1px solid var(--color-outline-variant);">
+            <div>
+              <div class="text-label-md text-on-surface" style="margin-bottom:4px; font-weight:600;">Global Cloud Access (Remote)</div>
+              <div class="text-body-sm text-on-surface-variant">Use this link when accessing the system from outside the restaurant.</div>
+            </div>
+            <div style="display:flex; align-items:center; gap:8px;">
+              <code style="background:var(--color-surface-container); padding:6px 12px; border-radius:4px; font-size:13px; color:var(--color-on-surface); user-select:all;">https://earning-exit-ampland-floral.trycloudflare.com</code>
+            </div>
+          </div>
+        </div>
+      </div>
+      ` : ''}
+
       <div>
         <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px;">Store Details & Currency</h3>
         <p class="text-body-sm text-on-surface-variant">Business information and global currency symbol displayed on receipts, POS, CFD, and reports.</p>

@@ -1,0 +1,26 @@
+package models
+
+type TransactionItem struct {
+	ID       string  `json:"id"`
+	Name     string  `json:"name"`
+	Price    float64 `json:"price"`
+	Quantity int     `json:"qty"`
+	Subtotal float64 `json:"subtotal"`
+}
+
+type Transaction struct {
+	ID             string            `json:"id"`
+	OrderID        string            `json:"orderId"`
+	Timestamp      int64             `json:"timestamp"` // Unix milliseconds
+	Items          []TransactionItem `json:"items"`
+	Subtotal       float64           `json:"subtotal"`
+	Tax            float64           `json:"tax"`
+	Total          float64           `json:"total"`
+	PaymentMethod  string            `json:"paymentMethod"`
+	OrderType      string            `json:"orderType"`
+	Table          string            `json:"table"`
+	ReceiptPrinted bool              `json:"receiptPrinted"`
+	Waiter         string            `json:"waiter"`
+	ServerStaffID  string            `json:"serverStaffId"`
+	ServerRole     string            `json:"serverRole"`
+}
