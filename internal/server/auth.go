@@ -1,7 +1,12 @@
 package server
 
 import (
+	"strings"
+	"time"
+
 	"github.com/gofiber/fiber/v2"
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/officialmsc/rms/internal/auth"
 	"github.com/officialmsc/rms/internal/database"
 )
 
@@ -28,12 +33,40 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Username and pin are required"})
 	}
 
-	token, err := h.db.AuthenticateByPin(req.Username, req.Pin)
+	// AuthenticateByPin returns either:
+	//   pure-Go path:  "id:ROLE"   (e.g. "emp_004:SUPERADMIN")
+	//   Rust path:     a pre-signed JWT string
+	result, err := h.db.AuthenticateByPin(req.Username, req.Pin)
 	if err != nil {
 		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "Invalid credentials"})
 	}
 
-	return c.JSON(fiber.Map{
-		"token": token,
-	})
+	var tokenString string
+
+	// Detect pure-Go path result ("id:ROLE" has no dots — JWTs have 2 dots)
+	if !strings.Contains(result, ".") {
+		parts := strings.SplitN(result, ":", 2)
+		if len(parts) != 2 {
+			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Internal auth error"})
+		}
+		userID, role := parts[0], parts[1]
+
+		claims := jwt.MapClaims{
+			"sub":  userID,
+			"name": req.Username,
+			"role": role,
+			"exp":  time.Now().Add(12 * time.Hour).Unix(),
+		}
+		token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+		signed, err := token.SignedString(auth.GetJWTSecret())
+		if err != nil {
+			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to issue token"})
+		}
+		tokenString = signed
+	} else {
+		// Rust path — already a valid JWT, pass through
+		tokenString = result
+	}
+
+	return c.JSON(fiber.Map{"token": tokenString})
 }
