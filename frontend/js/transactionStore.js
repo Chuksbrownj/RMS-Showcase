@@ -333,6 +333,38 @@ class TransactionStore {
     this._notify();
     return tx;
   }
+
+  /**
+   * Partially refund a transaction in the ledger.
+   * @param {string} id - Transaction ID or Order ID
+   * @param {number} amount - Amount refunded
+   * @param {Array<string>} items - Items refunded log
+   * @param {string} manager - Manager who authorized it
+   * @returns {object|null}
+   */
+  refundPartial(id, amount, items, manager) {
+    const tx = this.getByOrderId(id);
+    if (!tx) return null;
+    
+    tx.status = 'PARTIAL_REFUND';
+    tx.refundedAmount = (tx.refundedAmount || 0) + amount;
+    
+    // Check if fully refunded
+    if (tx.refundedAmount >= tx.total) {
+      tx.status = 'REFUNDED';
+    }
+
+    if (!tx.refundLogs) tx.refundLogs = [];
+    tx.refundLogs.push({
+      timestamp: Date.now(),
+      amount: amount,
+      items: items,
+      manager: manager
+    });
+
+    this._notify();
+    return tx;
+  }
 }
 
 export const transactionStore = new TransactionStore();

@@ -8,6 +8,7 @@ import { ws } from './ws.js';
 import { getCurrentUser, clearSession, Roles, isAuthenticated, getToken } from './auth.js';
 import { inventoryStore }      from './inventoryStore.js';
 import { posStore }            from './posStore.js';
+window.posStore = posStore; // Expose globally for notification listeners
 import { kdsStore }            from './kdsStore.js';
 import { transactionStore }    from './transactionStore.js';
 import { addItemToActiveCart } from './screens/pos.js';
@@ -485,6 +486,118 @@ function initRealtime() {
 
   const wsType = typeMap[user.role] || 'TABLET';
   ws.connect({ type: wsType, user_id: user.sub || user.user_id || user.id || user.staff_id || 'unknown' });
+
+    
+    // Global Kitchen Rejection Listener
+    ws.on('CFD_KITCHEN_REJECT', (data) => {
+      if (typeof window.posStore !== 'undefined') {
+        window.posStore.addRejectedOrder(data.payload);
+        updateNotificationUI();
+      }
+      
+      const orderNum = (data.payload?.order_id || '').split('_').pop();
+      showToast(`Kitchen rejected Order #${orderNum}!`, 'error');
+      
+      // Play a distinct alert sound
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (AudioCtx) {
+          const ctx = new AudioCtx();
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'square';
+          osc.frequency.setValueAtTime(400, ctx.currentTime);
+          osc.frequency.exponentialRampToValueAtTime(800, ctx.currentTime + 0.3);
+          gain.gain.setValueAtTime(0.3, ctx.currentTime);
+          gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.5);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start();
+          osc.stop(ctx.currentTime + 0.5);
+        }
+      } catch(e){}
+    });
+
+    const bellBtn = document.getElementById('notification-bell-btn');
+    const dropdown = document.getElementById('notification-dropdown');
+    if (bellBtn && dropdown) {
+      bellBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const isOpen = dropdown.style.display === 'block';
+        dropdown.style.display = isOpen ? 'none' : 'block';
+        if (!isOpen) updateNotificationUI();
+      });
+      
+      document.addEventListener('click', (e) => {
+        if (!dropdown.contains(e.target) && !bellBtn.contains(e.target)) {
+          dropdown.style.display = 'none';
+        }
+      });
+    }
+
+    // Expose update UI so components can trigger it
+    const updateNotificationUI = function() {
+      if (typeof window.posStore === 'undefined') return;
+
+      const rejected = window.posStore.getRejectedOrders();
+      const badge = document.getElementById('notification-badge');
+      const countText = document.getElementById('notification-count-text');
+      const listEl = document.getElementById('notification-list');
+      
+      if (!badge || !listEl || !countText) return;
+      
+      if (rejected.length > 0) {
+        badge.style.display = 'flex';
+        badge.textContent = rejected.length;
+        countText.textContent = `${rejected.length} New`;
+      } else {
+        badge.style.display = 'none';
+        countText.textContent = `0 New`;
+      }
+      
+      if (rejected.length === 0) {
+        listEl.innerHTML = `<div style="padding:24px; text-align:center; color:var(--color-on-surface-variant); font-size:12px;">No new notifications.</div>`;
+        return;
+      }
+      
+      listEl.innerHTML = rejected.map(order => {
+        const orderNum = (order.order_id || '').split('_').pop();
+        const timeStr = new Date(order.timestamp || Date.now()).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'});
+        return `
+          <div class="notification-item" data-id="${order.order_id}" style="padding:12px 16px; border-bottom:1px solid var(--color-surface-container-high); cursor:pointer; display:flex; gap:12px; align-items:flex-start; transition:background 0.2s;">
+            <div style="width:36px; height:36px; border-radius:50%; background:rgba(239,68,68,0.1); color:#EF4444; display:flex; align-items:center; justify-content:center; flex-shrink:0;">
+              <span class="material-symbols-outlined" style="font-size:18px;">restaurant_menu</span>
+            </div>
+            <div style="flex:1;">
+              <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+                <span style="font-weight:700; font-size:13px; color:var(--color-on-surface);">Kitchen Rejected Item</span>
+                <span style="font-size:10px; color:var(--color-on-surface-variant);">${timeStr}</span>
+              </div>
+              <div style="font-size:12px; color:var(--color-on-surface-variant); margin-bottom:8px;">Order #${orderNum} has rejected items requiring a refund.</div>
+              <button class="btn-open-refund" data-id="${order.order_id}" style="background:var(--color-surface-container-high); border:none; padding:6px 12px; border-radius:6px; font-size:11px; font-weight:700; color:var(--color-on-surface); cursor:pointer;">Open Refund Console</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+      
+      // Bind buttons
+      listEl.querySelectorAll('.notification-item').forEach(el => {
+        el.addEventListener('mouseover', () => el.style.background = 'var(--color-surface-container-low)');
+        el.addEventListener('mouseout', () => el.style.background = 'transparent');
+        el.querySelector('.btn-open-refund')?.addEventListener('click', (e) => {
+          e.stopPropagation();
+          document.getElementById('notification-dropdown').style.display = 'none';
+          if (typeof window.openRefundManagerModal === 'function') {
+            window.openRefundManagerModal(el.dataset.id);
+          }
+        });
+      });
+    };
+    
+    // Call on boot to initialize the badge
+    updateNotificationUI();
+
+
 
   // Handle incoming KDS sub-tickets from other terminals
   ws.on('KDS_NEW_SUBTICKET', (payload) => {

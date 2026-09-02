@@ -131,7 +131,7 @@ function renderGeneralTab() {
       ${getCurrentUser()?.role === 'SUPERADMIN' ? `
       <div style="background:var(--color-surface-container-low); padding:16px; border-radius:12px; border:1px solid var(--color-surface-container-high);">
         <h3 class="text-headline-sm text-on-surface" style="margin-bottom:8px; display:flex; align-items:center; gap:8px;">
-          <span class="material-symbols-rounded" style="color:var(--color-primary-container);">link</span>
+          
           System Access Links
         </h3>
         <p class="text-body-sm text-on-surface-variant" style="margin-bottom:16px;">Share these links with staff to access the POS system from other devices.</p>
@@ -153,7 +153,7 @@ function renderGeneralTab() {
               <div class="text-body-sm text-on-surface-variant">Use this link when accessing the system from outside the restaurant.</div>
             </div>
             <div style="display:flex; align-items:center; gap:8px;">
-              <code style="background:var(--color-surface-container); padding:6px 12px; border-radius:4px; font-size:13px; color:var(--color-on-surface); user-select:all;">https://earning-exit-ampland-floral.trycloudflare.com</code>
+              <code style="background:var(--color-surface-container); padding:6px 12px; border-radius:4px; font-size:13px; color:var(--color-on-surface); user-select:all;">https://charged-burlington-omaha-careers.trycloudflare.com</code>
             </div>
           </div>
         </div>

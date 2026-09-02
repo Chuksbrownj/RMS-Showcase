@@ -33,6 +33,10 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter),
 		orderHandler.CreateOrder,
 	)
+	api.Post("/kitchen/print",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter),
+		orderHandler.PrintKitchen,
+	)
 	api.Get("/orders",
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
 		orderHandler.ListOrders,
@@ -52,6 +56,20 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	api.Patch("/orders/:orderID/subtickets/:subTicketID/status",
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleChefBartender),
 		orderHandler.UpdateSubTicketStatus,
+	)
+	api.Put("/orders/:orderID/cancel",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter),
+		orderHandler.CancelOrder,
+	)
+
+	// Transactions
+	api.Post("/transactions",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter),
+		txHandler.CreateTransaction,
+	)
+	api.Get("/transactions",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
+		txHandler.ListTransactions,
 	)
 
 	// Staff CRUD (Admin/Manager only)

@@ -504,7 +504,7 @@ function renderTicketCard(ticket) {
           <button class="kds-cancel-btn" data-id="${ticket.id}" data-order="${ticket.orderId}" data-paid="${isPaid ? '1' : '0'}"
             style="width:100%; height:32px; background:rgba(239,68,68,0.1); border:1px solid rgba(239,68,68,0.25); color:#7F1D1D; font-weight:800; font-size:11px; border-radius:8px; display:flex; align-items:center; justify-content:center; gap:5px; cursor:pointer; transition:all var(--duration-fast);" onmouseover="this.style.background='rgba(239,68,68,0.18)'" onmouseout="this.style.background='rgba(239,68,68,0.1)'">
             <span class="material-symbols-outlined" style="font-size:15px; color:#DC2626;">cancel</span>
-            ${isPaid ? 'Cancel & Refund' : 'Cancel Order'}
+            Reject Order
           </button>
         </div>
       </div>
@@ -606,7 +606,7 @@ function renderTicketModal(ticket) {
       <button class="btn btn-full kds-modal-cancel-btn" data-id="${ticket.id}" data-order="${ticket.orderId}" data-paid="${isPaid ? '1' : '0'}"
         style="height:40px; background:rgba(239,68,68,0.12); border:1px solid rgba(239,68,68,0.3); color:#7F1D1D; font-weight:800; border-radius:10px; font-size:13px; display:flex; align-items:center; justify-content:center; gap:6px; cursor:pointer;">
         <span class="material-symbols-outlined" style="font-size:18px; color:#DC2626;">cancel</span>
-        ${isPaid ? 'Cancel & Refund' : 'Cancel Order'}
+        Reject Order
       </button>
     </div>
   `;
@@ -615,51 +615,46 @@ function renderTicketModal(ticket) {
 /* ── Cancel Order Handler ────────────────────────────────────────────────── */
 
 function handleCancelOrder(ticketId, orderId, isPaid) {
-  const orderNum = orderId.split('_').pop();
-  const confirmMsg = isPaid
-    ? `Are you sure you want to cancel Order #${orderNum}?\n\nThis order has already been PAID and will automatically trigger a refund in the transaction ledger.`
-    : `Are you sure you want to cancel Order #${orderNum}?`;
-
-  if (!window.confirm(confirmMsg)) return;
-
-  try {
-    // 1. Remove ticket from KDS queue
-    const removed = kdsStore.removeTicket(ticketId);
-
-    // 2. If paid, trigger refund in transaction ledger
-    if (isPaid) {
-      transactionStore.refundTransaction(orderId, 'Order cancelled from KDS');
-    }
-
-    // 3. Clear open tab from POS store if table tab exists
-    if (removed?.table) {
-      posStore.clearCart(removed.table);
-    }
-
-    // 4. Update backend API & broadcast cancellation via WebSocket
-    updateSubTicketStatus(orderId, ticketId, 'CANCELLED').catch(console.error);
-    ws.send({
-      type: 'ORDER_CANCELLED',
-      payload: {
+    const orderNum = orderId.split('_').pop();
+    const confirmMsg = `Are you sure you want to REJECT Order #${orderNum}?\n\nThis will remove it from the KDS and alert the POS cashier to handle the refund.`;
+  
+    if (!window.confirm(confirmMsg)) return;
+  
+    try {
+      // 1. Remove ticket from KDS queue
+      const removed = kdsStore.removeTicket(ticketId);
+  
+      // 2. Broadcast rejection via WebSocket
+      updateSubTicketStatus(orderId, ticketId, 'REJECTED').catch(console.error);
+      const rejectPayload = {
         order_id: orderId,
         sub_ticket_id: ticketId,
-        refunded: isPaid,
-        timestamp: Date.now()
+        table: removed?.table,
+        isPaid: isPaid,
+        timestamp: Date.now(),
+        items: removed?.items
+      };
+      ws.send({
+        type: 'CFD_KITCHEN_REJECT',
+        payload: rejectPayload
+      });
+      if (typeof window.posStore !== 'undefined') {
+        window.posStore.addRejectedOrder(rejectPayload);
       }
-    });
-
-    // 5. Log audit mutation
-    auditLogStore.logMutation({
-      action: isPaid ? 'REFUND' : 'DELETE',
-      module: 'ROSTER',
-      actor: 'Kitchen Staff',
-      target: `Order #${orderNum}`,
-      details: isPaid 
-        ? `Cancelled and refunded Order #${orderNum} from KDS` 
-        : `Cancelled Order #${orderNum} from KDS`
-    });
-
-    showToast(`Order #${orderNum} ${isPaid ? 'cancelled & refunded' : 'cancelled'}`, 'success');
+      if (typeof window.updateNotificationUI === 'function') {
+        window.updateNotificationUI();
+      }
+  
+      // 3. Log audit mutation
+      auditLogStore.logMutation({
+        action: 'REJECT',
+        module: 'ROSTER',
+        actor: 'Kitchen Staff',
+        target: `Order #${orderNum}`,
+        details: `Kitchen rejected Order #${orderNum}, sent alert to POS.`
+      });
+  
+      showToast(`Order #${orderNum} rejected. POS cashier notified.`, 'success');
   } catch (err) {
     console.error('Failed to cancel order:', err);
     showToast('Failed to cancel order', 'error');

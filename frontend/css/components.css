@@ -1925,3 +1925,195 @@ n  /* Page setup for thermal printers */
   color: #DC2626 !important;
 }
 
+/* ==========================================================================
+   Mobile Component Overrides — POS, KDS, Touch, Compact Layouts
+   ========================================================================== */
+
+/* ---- POS Header Buttons: compact on mobile ------------------------------ */
+@media (max-width: 480px) {
+  /* Compact server pill: hide name, show initials + sales only */
+  #btn-pos-server-switcher {
+    padding: 0 8px !important;
+    height: 32px !important;
+  }
+  #btn-pos-server-switcher > span:nth-child(2) {
+    display: none;
+  }
+
+  /* Pending bills: compact label */
+  #btn-open-pending-bills {
+    padding: 0 10px !important;
+    height: 32px !important;
+    font-size: 11px !important;
+  }
+  #pos-pending-bills-count-label {
+    font-size: 11px;
+  }
+
+  /* Held orders: compact */
+  #btn-open-held-orders {
+    padding: 0 10px !important;
+    height: 32px !important;
+  }
+  #pos-held-count-label {
+    font-size: 11px;
+  }
+
+  /* Scan barcode: icon only on tiny screens */
+  #btn-open-scanner-modal {
+    padding: 0 10px !important;
+    height: 32px !important;
+  }
+  #btn-open-scanner-modal > span:last-child {
+    display: none;
+  }
+}
+
+/* ---- POS Cart Panel: mobile compact ------------------------------------- */
+@media (max-width: 767px) {
+  .order-panel__header {
+    padding: 12px 14px;
+  }
+  .order-panel__items {
+    padding: 10px 12px;
+  }
+  .order-panel__footer {
+    padding: 12px 14px;
+    padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* Cart entry cards: compact */
+  .cart-entry-card {
+    padding: 8px 10px;
+  }
+
+  /* Cart footer action buttons: full width stacked */
+  .order-panel__footer .btn-full {
+    height: 48px;
+    font-size: 14px;
+  }
+}
+
+/* ---- POS Categories: mobile scroll -------------------------------------- */
+@media (max-width: 767px) {
+  .pos-cat-btn {
+    min-width: 110px;
+    flex-shrink: 0;
+  }
+  .pos-cat-label {
+    font-size: 12px !important;
+    white-space: nowrap;
+  }
+}
+
+/* ---- KDS Mobile: bigger action buttons ---------------------------------- */
+@media (max-width: 767px) {
+  .ticket-card {
+    border-radius: 12px;
+  }
+  .ticket-card__accent {
+    height: 5px;
+  }
+}
+
+/* ---- Modal Overlay: mobile safe area ------------------------------------ */
+@media (max-width: 767px) {
+  .modal-overlay {
+    padding: 0;
+    align-items: flex-end;
+  }
+  .modal-overlay .modal-card {
+    border-radius: var(--radius-2xl) var(--radius-2xl) 0 0;
+    max-height: 90vh;
+    margin: 0;
+    width: 100% !important;
+    max-width: 100% !important;
+    padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+/* ==========================================================================
+   GLOBAL MOBILE COMPONENTS — Module-Specific Overrides
+   ========================================================================== */
+
+/* ---- Category & Payment filter pills: horizontal scroll on mobile ------- */
+@media (max-width: 767px) {
+  .category-filter-bar {
+    display: flex !important;
+    overflow-x: auto !important;
+    flex-wrap: nowrap !important;
+    -webkit-overflow-scrolling: touch;
+    gap: 4px !important;
+    padding-bottom: 2px;
+  }
+  .category-filter-bar::-webkit-scrollbar { height: 3px; }
+  .category-filter-bar::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.15); border-radius: 3px; }
+
+  .payment-method-filter-bar {
+    display: flex !important;
+    overflow-x: auto !important;
+    flex-wrap: nowrap !important;
+    -webkit-overflow-scrolling: touch;
+    gap: 4px !important;
+    padding-bottom: 2px;
+  }
+  .payment-method-filter-bar::-webkit-scrollbar { height: 3px; }
+  .payment-method-filter-bar::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.15); border-radius: 3px; }
+
+  .category-pill, .pay-method-pill {
+    white-space: nowrap;
+    flex-shrink: 0;
+    min-height: 34px;
+    padding: 4px 10px;
+    font-size: 11px;
+  }
+}
+
+/* ---- Dashboard tab buttons: scroll on mobile ---------------------------- */
+@media (max-width: 767px) {
+  .dash-tab-btn {
+    white-space: nowrap;
+    flex-shrink: 0;
+    padding: 8px 14px !important;
+    font-size: 12px !important;
+    min-height: 38px;
+  }
+}
+
+/* ---- Settings tab buttons: scroll on mobile ----------------------------- */
+@media (max-width: 767px) {
+  .settings-tab-btn {
+    white-space: nowrap;
+    flex-shrink: 0;
+    padding: 10px 14px !important;
+    font-size: 12px !important;
+  }
+  .settings-tab-btn--active {
+    background: var(--color-surface-container-high) !important;
+  }
+}
+
+/* ---- Transaction card: mobile compact ----------------------------------- */
+@media (max-width: 767px) {
+  .tx-card {
+    border-radius: 12px !important;
+  }
+  .tx-card > div:first-child {
+    padding: 12px 14px !important;
+  }
+  .tx-unprinted-badge {
+    font-size: 10px !important;
+  }
+}
+
+/* ---- Inventory tabs: mobile scroll -------------------------------------- */
+@media (max-width: 767px) {
+  .inv-tab-btn {
+    white-space: nowrap;
+    flex-shrink: 0;
+    padding: 8px 14px;
+    font-size: 12px;
+    min-height: 38px;
+  }
+}
+

@@ -167,3 +167,7 @@ export async function listTransactions() {
 export async function createTransaction(payload) {
   return request('POST', '/api/v1/transactions', payload);
 }
+
+export async function sendKitchenPrint(payload) {
+  return request('POST', '/api/v1/kitchen/print', payload);
+}

@@ -268,7 +268,21 @@ function bindFilterEvents(el) {
     }
   });
 
-  // Expand/collapse transaction details
+  
+    // Refund Transaction
+    el.querySelectorAll('.tx-refund-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const txId = btn.dataset.txId;
+        if (typeof window.openRefundManagerModal === 'function') {
+          window.openRefundManagerModal(txId);
+        } else {
+          showToast('Refund Manager not initialized', 'error');
+        }
+      });
+    });
+
+    // Expand/collapse transaction details
+
   el.querySelectorAll('.tx-expand-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       const details = btn.closest('.tx-card')?.querySelector('.tx-details');
@@ -377,7 +391,12 @@ function renderTransactionCard(tx) {
 
     <!-- Action Buttons -->
     <div style="display:flex; border-top:1px solid var(--color-surface-container-high);">
-      <button class="tx-print-btn" data-tx-id="${tx.id}" style="flex:1; padding:10px 20px; background:var(--color-surface-container-low); border:none; border-right:1px solid var(--color-surface-container-high); cursor:pointer; display:flex; align-items:center; justify-content:center; gap:6px; color:var(--color-on-surface); font-size:12px; font-weight:700; font-family:var(--font-primary); transition:background var(--duration-fast);" onmouseover="this.style.background='var(--color-surface-container)'" onmouseout="this.style.background='var(--color-surface-container-low)'">
+      
+        <button class="tx-refund-btn" data-tx-id="${tx.id}" style="flex:1; padding:10px 20px; background:rgba(239,68,68,0.05); border:none; border-right:1px solid var(--color-surface-container-high); cursor:pointer; display:flex; align-items:center; justify-content:center; gap:6px; color:#DC2626; font-size:12px; font-weight:700; font-family:var(--font-primary); transition:background var(--duration-fast);" onmouseover="this.style.background='rgba(239,68,68,0.1)'" onmouseout="this.style.background='rgba(239,68,68,0.05)'">
+          <span class="material-symbols-outlined" style="font-size:16px;">currency_exchange</span>
+          Refund / Modify
+        </button>
+        <button class="tx-print-btn"  data-tx-id="${tx.id}" style="flex:1; padding:10px 20px; background:var(--color-surface-container-low); border:none; border-right:1px solid var(--color-surface-container-high); cursor:pointer; display:flex; align-items:center; justify-content:center; gap:6px; color:var(--color-on-surface); font-size:12px; font-weight:700; font-family:var(--font-primary); transition:background var(--duration-fast);" onmouseover="this.style.background='var(--color-surface-container)'" onmouseout="this.style.background='var(--color-surface-container-low)'">
         <span class="material-symbols-outlined" style="font-size:16px; color:var(--color-on-surface-variant);">print</span>
         Print Receipt
       </button>

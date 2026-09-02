@@ -10,6 +10,7 @@ type DB interface {
 	DeleteInventory(itemID string) error
 	DeductInventory(itemID string, quantity float64) error
 	UpdateSubTicketStatus(orderID, subTicketID, status string) error
+	CancelOrder(orderID string) error
 
 	// Settings
 	GetSettings() (map[string]interface{}, error)

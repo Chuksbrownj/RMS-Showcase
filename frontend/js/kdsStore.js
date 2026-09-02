@@ -139,7 +139,7 @@ class KdsStore {
 
     const newTicket = {
       id: ticketId || `sub_${Date.now().toString().slice(-6)}`,
-      orderId: st.order_id || st.orderId || `ord_${Date.now().toString().slice(-4)}`,
+      orderId: st.parent_order_id || st.order_id || st.orderId || `ord_${Date.now().toString().slice(-4)}`,
       table: st.table_id || st.table || '12',
       orderType: st.order_type || st.orderType || 'DINE_IN',
       items: (st.items || []).map(i => ({

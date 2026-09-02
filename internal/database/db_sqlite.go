@@ -132,7 +132,10 @@ func (s *sqliteDB) migrate() error {
 		receipt_printed INTEGER NOT NULL DEFAULT 0,
 		waiter TEXT NOT NULL,
 		server_staff_id TEXT NOT NULL,
-		server_role TEXT NOT NULL
+		server_role TEXT NOT NULL,
+		status TEXT DEFAULT '',
+		refunded_amount REAL DEFAULT 0.0,
+		refund_logs TEXT DEFAULT ''
 	);
 	`
 	_, err := s.db.Exec(schema)
@@ -140,8 +143,11 @@ func (s *sqliteDB) migrate() error {
 		return err
 	}
 
-	// For existing tables that don't have fingerprint_id
+	// For existing tables that don't have fingerprint_id or refund columns
 	_, _ = s.db.Exec(`ALTER TABLE staff ADD COLUMN fingerprint_id INTEGER DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE transactions ADD COLUMN status TEXT DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE transactions ADD COLUMN refunded_amount REAL DEFAULT 0.0`)
+	_, _ = s.db.Exec(`ALTER TABLE transactions ADD COLUMN refund_logs TEXT DEFAULT ''`)
 	return nil
 }
 
@@ -288,6 +294,35 @@ func (s *sqliteDB) UpdateSubTicketStatus(orderID, subTicketID, status string) er
 	}
 	_, err = s.db.Exec(`UPDATE orders SET sub_tickets_json=? WHERE order_id=?`, string(updated), orderID)
 	return err
+}
+
+func (s *sqliteDB) CancelOrder(orderID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	res, err := s.db.Exec(`UPDATE orders SET status=? WHERE order_id=?`, string(models.OrderStatusCancelled), orderID)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("order %s not found", orderID)
+	}
+
+	// Also mark all sub-tickets as CANCELLED
+	var subJSON string
+	err = s.db.QueryRow(`SELECT sub_tickets_json FROM orders WHERE order_id=?`, orderID).Scan(&subJSON)
+	if err == nil {
+		var tickets []models.SubTicket
+		if json.Unmarshal([]byte(subJSON), &tickets) == nil {
+			for i := range tickets {
+				tickets[i].Status = models.SubTicketCancelled
+			}
+			updated, _ := json.Marshal(tickets)
+			_, _ = s.db.Exec(`UPDATE orders SET sub_tickets_json=? WHERE order_id=?`, string(updated), orderID)
+		}
+	}
+	return nil
 }
 
 // ─────────────────────────────────────────────────────────────

@@ -4,7 +4,7 @@
  * Barcode Scanner listener, Table Draft Auto-Saving, and Hold / Resume Order system.
  */
 
-import { createOrder }    from '../api.js';
+import { createOrder, sendKitchenPrint } from '../api.js';
 import { ws }             from '../ws.js';
 import { showToast }      from '../main.js';
 import { inventoryStore } from '../inventoryStore.js';
@@ -25,6 +25,7 @@ import { openChangeCalculator } from '../components/changeCalculator.js';
 import { requestManagerApproval } from '../components/managerApproval.js';
 import { openCashDrawerAuditModal } from '../components/cashDrawerAuditModal.js';
 import { auditStore } from '../auditStore.js';
+import { openRefundManager } from '../components/refundManager.js';
 
 let activeCategory = 'All Items';
 let orderType = 'DINE_IN'; // 'WALK_IN' | 'DINE_IN'
@@ -1424,24 +1425,40 @@ function bindEvents(el) {
       const cancelBtn = e.target.closest('.btn-cancel-pending-bill');
       if (cancelBtn) {
         const table = cancelBtn.dataset.table;
-        if (confirm("Are you sure you want to cancel this order? This will notify the KDS and restore inventory.")) {
-           const tab = posStore.state.openTabs[table];
-           if (tab) {
-             if (window.inventoryStore && inventoryStore.restoreOrder) {
-               inventoryStore.restoreOrder(tab.cart);
-             } else if (window.inventoryStore && inventoryStore.increment) {
-               tab.cart.forEach(c => inventoryStore.increment(c.item.id, c.qty));
-             }
-             posStore.cancelOrder(table);
-             if (posStore.getCurrentTable() === String(table)) {
-               posStore.resetOrderState();
-             }
-             showToast("Order Cancelled and KDS Notified", "info");
-             updatePendingBillsCount(el);
-             renderPendingBillsModal(el);
-             renderGrid(el);
-           }
-        }
+        const tab = posStore.state.openTabs[table];
+        if (!tab) return;
+        const orderNum = (tab.orderId || tab.orderNumber || '').split('_').pop() || table;
+
+        // Require manager override for cancellation
+        requestManagerApproval({
+          action: 'VOID_ORDER',
+          title: 'Authorize Order Cancellation',
+          details: `Cancel Order #${orderNum} for Table ${table}?\nThis will notify the KDS and restore inventory.`,
+          requesterName: posStore.getServer()?.name || 'Staff',
+          requesterId: posStore.getServer()?.id || '',
+          onApproved: async ({ manager, reason }) => {
+            try {
+              // Restore inventory
+              if (window.inventoryStore && inventoryStore.restoreOrder) {
+                inventoryStore.restoreOrder(tab.cart);
+              } else if (window.inventoryStore && inventoryStore.increment) {
+                tab.cart.forEach(c => inventoryStore.increment(c.item.id, c.qty));
+              }
+              // Send cancel to backend with override PIN
+              await posStore.cancelOrder(table, { overridePin: manager.pin || '', reason });
+              if (posStore.getCurrentTable() === String(table)) {
+                posStore.resetOrderState();
+              }
+              showToast(`Order #${orderNum} cancelled by ${manager.name}`, 'success');
+              updatePendingBillsCount(el);
+              renderPendingBillsModal(el);
+              renderGrid(el);
+            } catch (err) {
+              console.error('[POS] Cancel order failed:', err);
+              showToast(`Cancel failed: ${err.message}`, 'error');
+            }
+          }
+        });
         return;
       }
       
@@ -1973,23 +1990,17 @@ async function submitOrder(el) {
     const currentServer = posStore.getServer();
 
     // Only dispatch to API and KDS if it's new or dirty (not just a payment action on a dispatched tab)
+    let finalOrderId = orderId;
     if (isWalkIn || cartStatus === 'new' || cartStatus === 'dirty') {
-      createOrder(req).catch(() => {});
+      try {
+        const createdOrder = await createOrder(req);
+        if (createdOrder && createdOrder.order_id) {
+          finalOrderId = createdOrder.order_id;
+        }
+      } catch (err) {
+        console.warn("Order creation failed", err);
+      }
       inventoryStore.depleteOrder(cart);
-
-      kdsStore.addTicket({
-        orderId,
-        table: String(currentTable).startsWith('Walk-in') ? 'Walk-in' : currentTable,
-        orderType: isWalkIn ? 'WALK_IN' : 'DINE_IN',
-        waiter: currentServer.name,
-        serverStaffId: currentServer.id,
-        items: cart.map(c => ({
-          name: c.item.name,
-          qty: c.qty,
-          notes: c.notes,
-          price: c.item.sellingPrice || c.item.price || 0
-        }))
-      });
     }
 
     const payMethodEl = el.querySelector('.pos-pay-method.active');
@@ -1999,7 +2010,7 @@ async function submitOrder(el) {
       // Walk-in: Payment taken now & State Committed FIRST
       dashboardStore.recordTransaction(cart, total);
       const tx = transactionStore.recordTransaction({
-        orderId, 
+        orderId: finalOrderId, 
         items: cart, 
         subtotal, 
         tax, 
@@ -2014,7 +2025,7 @@ async function submitOrder(el) {
       staffStore.recordStaffSale(currentServer.id, total);
       updateServerPill(el);
 
-      showToast(`Order #${orderId.slice(-4)} paid & sent to kitchen! (Server: ${currentServer.name})`, 'success');
+      showToast(`Order #${finalOrderId.slice(-4)} paid & sent to kitchen! (Server: ${currentServer.name})`, 'success');
       posStore.resetOrderState();
         updateTableInfo(el);
         updateOrderTypeBadge(el);
@@ -2027,7 +2038,7 @@ async function submitOrder(el) {
 
       // Non-blocking Background Receipt Print
       const printPayload = {
-        orderId,
+        orderId: finalOrderId,
         items: JSON.parse(JSON.stringify(cart)),
         subtotal,
         tax,
@@ -2120,16 +2131,27 @@ async function submitOrder(el) {
       // Dine-in: Save as open tab (new or dirty)
       const unprintedItems = cart.filter(i => i.kitchen_status === 'PENDING_PRINT' || !i.kitchen_status);
       
+      let kitchenPrintOk = false;
       if (unprintedItems.length > 0) {
-        // Optimistically dispatch to backend kitchen print endpoint
-        fetch('/api/v1/kitchen/print', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            order_id: orderId,
-            items: unprintedItems
-          })
-        }).catch(err => console.warn('Kitchen print API not responding:', err));
+        // Dispatch to backend kitchen print endpoint and WAIT for result
+        // Map cart items to the flat OrderItem format the backend expects
+        try {
+          await sendKitchenPrint({
+            order_id: finalOrderId,
+            items: unprintedItems.map(c => ({
+              item_id: c.item.id,
+              entity_id: c.item.entity || 'RESTAURANT',
+              name: c.item.name,
+              unit_price: c.item.sellingPrice || c.item.price || 0,
+              quantity: c.qty,
+              notes: c.notes || ''
+            }))
+          });
+          kitchenPrintOk = true;
+        } catch (kitchenErr) {
+          console.error('[POS] Kitchen print API error:', kitchenErr);
+          showToast('Kitchen notification failed — order saved but KDS may not update.', 'error');
+        }
         
         // Mark as printed locally so they don't print again
         cart.forEach(c => {
@@ -2146,7 +2168,7 @@ async function submitOrder(el) {
         waiter: ctx.serverName || 'Staff',
         guests: posStore.getGuests() || 2,
         orderNumber,
-        orderId
+        orderId: finalOrderId
       });
       posStore.setCartStatus(currentTable, 'dispatched');
 
@@ -2155,7 +2177,7 @@ async function submitOrder(el) {
       const tbl = (!isNaN(num) ? tableStore.getTableByNumber(num) : null) || (ctx.tableId ? tableStore.getTableById(ctx.tableId) : null);
       if (tbl) {
         tableStore.updateTableStatus(tbl.id, 'OCCUPIED', {
-          currentOrderId: orderId,
+          currentOrderId: finalOrderId,
           orderTotal: total,
           waiter: ctx.serverName || 'Staff',
           guestCount: posStore.getGuests() || 2
@@ -2164,10 +2186,12 @@ async function submitOrder(el) {
 
       ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: currentTable, orderNumber, items: cart } });
       
-      // Trigger Post-Kitchen Modal Choice
-      const modal = el.querySelector('#pos-post-kitchen-modal');
-      if (modal) {
-         modal.style.display = 'flex';
+      // Only show Post-Kitchen Modal if kitchen print succeeded
+      if (kitchenPrintOk) {
+        const modal = el.querySelector('#pos-post-kitchen-modal');
+        if (modal) {
+           modal.style.display = 'flex';
+        }
       }
     }
 
@@ -2176,7 +2200,8 @@ async function submitOrder(el) {
     updatePendingBillsCount(el);
     updateTableInfo(el);
   } catch (err) {
-    showToast('Order processed & synchronized!', 'success');
+    console.error('[POS] submitOrder failed:', err);
+    showToast('Order failed to process. Please try again.', 'error');
   }
 }
 
@@ -2206,7 +2231,7 @@ setTimeout(() => {
       let subtotal = 0;
       cart.forEach(c => { subtotal += c.qty * (c.item.price || 0); });
       
-      const fabText = document.getElementById("mobile-cart-text");
+      const fabText = document.getElementById("mobile-cart-fab-text");
       if (fabText) {
         fabText.textContent = `View Cart (${itemsCount}) � ${formatCurrency(subtotal)}`;
       }

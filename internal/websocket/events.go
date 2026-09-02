@@ -34,7 +34,7 @@ func (h *Hub) BroadcastCFDCartUpdate(tableID string, payload interface{}) {
 
 func (h *Hub) BroadcastKDSNewSubticket(entityID models.EntityID, payload interface{}) {
 	h.dispatchEvent(EventKDSNewSubticket, payload, func(c *Client) bool {
-		return c.Type == ClientKDS && (c.EntityID == entityID || c.EntityID == "")
+		return (c.Type == ClientKDS || c.Type == ClientDashboard) && (c.EntityID == entityID || c.EntityID == "")
 	})
 }
 

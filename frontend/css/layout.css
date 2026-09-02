@@ -762,7 +762,7 @@ body.pos-resizing * {
 
 /* Mobile Layout (< 768px) */
 @media (max-width: 767px) {
-  .sidebar { display: none !important; }
+  /* Sidebar is now always in DOM, hidden via translateX(-100%) in the slide-over block below */
   .header-with-sidebar { margin-left: 0 !important; }
   
   .split-pane { flex-direction: column; }
@@ -991,5 +991,480 @@ body.cart-drawer-open .mobile-backdrop {
   /* Strict POS Route Guarding for Cart Trigger */
   body[data-route="pos"] .mobile-cart-fab { display: flex; }
   body.cart-drawer-open .mobile-cart-fab { display: none; }
+}
+
+/* ==========================================================================
+   Mobile Responsive — KDS, POS Header, Touch Targets, Safe Area
+   ========================================================================== */
+
+/* ---- Safe Area Insets (Notch phones: iPhone 14+, Android 12+) ---------- */
+@supports (padding-top: env(safe-area-inset-top)) {
+  .top-header {
+    padding-top: env(safe-area-inset-top);
+    height: calc(64px + env(safe-area-inset-top));
+  }
+  .bottom-nav {
+    padding-bottom: calc(8px + env(safe-area-inset-bottom));
+    height: calc(80px + env(safe-area-inset-bottom));
+  }
+  .mobile-cart-fab {
+    bottom: calc(90px + env(safe-area-inset-bottom));
+  }
+}
+
+/* ---- KDS Mobile (< 768px) — Kanban horizontal scroll + compact cards ---- */
+@media (max-width: 767px) {
+  /* KDS Root: allow vertical scroll */
+  .kds-root {
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  /* Kanban: horizontal scroll instead of 3-column flex */
+  .kanban {
+    flex-direction: row;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scroll-snap-type: x mandatory;
+    -webkit-overflow-scrolling: touch;
+    padding: 8px 12px 100px 12px;
+    gap: 12px;
+  }
+  .kanban::-webkit-scrollbar { height: 4px; }
+  .kanban::-webkit-scrollbar-track { background: transparent; }
+  .kanban::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.2); border-radius: 4px; }
+
+  /* Each column: full-width scroll snap */
+  .kanban__col {
+    flex: 0 0 88vw;
+    max-width: 88vw;
+    min-height: 0;
+    max-height: none;
+    scroll-snap-align: center;
+    border-radius: 16px;
+  }
+  .kanban__col-body {
+    max-height: none;
+    overflow-y: visible;
+  }
+
+  /* KDS Top Bar: stack vertically */
+  .kds-root > div:first-child {
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    gap: 8px;
+  }
+  .kds-root > div:first-child > div:last-child {
+    flex-wrap: wrap;
+    gap: 6px;
+    justify-content: flex-start;
+    width: 100%;
+  }
+
+  /* KDS Station Filter: horizontally scrollable */
+  .kds-root > div:nth-child(2) {
+    padding: 6px 12px;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .kds-root > div:nth-child(2) > div:last-child {
+    flex-wrap: nowrap;
+  }
+  .kds-station-filter {
+    flex-shrink: 0;
+    min-height: 36px;
+    touch-action: manipulation;
+  }
+
+  /* KDS Ticket Cards: bigger touch targets */
+  .kds-action-btn {
+    min-height: 48px !important;
+    font-size: 14px !important;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .kds-cancel-btn {
+    min-height: 40px !important;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* KDS History Drawer: full width on mobile */
+  #kds-history-drawer {
+    width: 100% !important;
+    max-width: none !important;
+  }
+}
+
+/* ---- POS Mobile Header: compact buttons, no overflow -------------------- */
+@media (max-width: 767px) {
+  /* Hide full user info on mobile — just show avatar */
+  .top-header__actions > div:last-child {
+    border-left: none !important;
+    padding-left: 0 !important;
+  }
+  .top-header__actions > div:last-child > div:first-child {
+    display: none !important;
+  }
+
+  /* Clock hidden on very small screens */
+  .top-header__clock {
+    display: none;
+  }
+
+  /* POS action buttons: force horizontal scroll */
+  #pos-categories + div + div .split-pane__left > div:first-child {
+    flex-wrap: nowrap !important;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    gap: 6px !important;
+  }
+}
+
+/* ---- Mobile Cart Drawer: adaptive height for short screens --------------- */
+@media (max-width: 767px) and (max-height: 600px) {
+  .split-pane__right {
+    height: 90vh !important;
+  }
+}
+@media (max-width: 767px) and (min-height: 800px) {
+  .split-pane__right {
+    height: 80vh !important;
+  }
+}
+
+/* ---- Touch-friendly global helpers -------------------------------------- */
+@media (max-width: 767px) {
+  /* Ensure minimum 44px tap target on all interactive elements */
+  button, a, [role="button"], input[type="checkbox"], input[type="radio"] {
+    min-height: 44px;
+    min-width: 44px;
+  }
+
+  /* Reduce animation for battery/performance */
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+
+  /* Allow smooth scrolling */
+  .split-pane__left, .order-panel__items, .kanban__col-body {
+    -webkit-overflow-scrolling: touch;
+  }
+}
+
+/* ---- Mobile KDS full-screen ticket modal -------------------------------- */
+@media (max-width: 767px) {
+  #kds-ticket-modal .modal-card {
+    max-width: 100% !important;
+    width: 100% !important;
+    max-height: 100vh !important;
+    height: 100vh !important;
+    border-radius: 0 !important;
+    margin: 0 !important;
+  }
+}
+
+/* ---- Mobile POS Modals: full width -------------------------------------- */
+@media (max-width: 767px) {
+  .modal-card {
+    max-width: 100% !important;
+    width: 95% !important;
+    margin: 0 auto;
+  }
+
+  /* Server switcher modal full height on mobile */
+  #pos-server-switcher-modal .modal-card {
+    max-height: 90vh;
+    overflow-y: auto;
+  }
+}
+
+/* ==========================================================================
+   GLOBAL MOBILE RESPONSIVENESS — All Modules
+   Desktop (>=768px) completely untouched. Only max-width:767px rules below.
+   ========================================================================== */
+
+/* ---- Scrollbar-hide utility --------------------------------------------- */
+.scrollbar-hide::-webkit-scrollbar { display: none; }
+.scrollbar-hide { -ms-overflow-style: none; scrollbar-width: none; }
+
+/* ---- Dashboard: KPI grid stacks ---------------------------------------- */
+@media (max-width: 767px) {
+  /* KPI section: 4-col → 2-col on mobile */
+  #screen-dashboard section[style*="grid-template-columns:repeat(4"] {
+    grid-template-columns: repeat(2, 1fr) !important;
+    gap: 12px !important;
+  }
+  /* Charts row: 2-col → 1-col on mobile */
+  #screen-dashboard section[style*="grid-template-columns:1fr 1fr"] {
+    grid-template-columns: 1fr !important;
+    gap: 16px !important;
+  }
+  /* Main 2fr+1fr layout → stacked */
+  #screen-dashboard section[style*="grid-template-columns:2fr 1fr"] {
+    grid-template-columns: 1fr !important;
+    gap: 16px !important;
+  }
+  /* Dashboard filter bar: force scroll */
+  #screen-dashboard > div:first-child > div[style*="flex-wrap:wrap"] {
+    overflow-x: auto !important;
+    flex-wrap: nowrap !important;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: 8px;
+  }
+  /* Dashboard header: stack */
+  #screen-dashboard header {
+    flex-direction: column !important;
+    align-items: flex-start !important;
+  }
+  #screen-dashboard header > div:last-child {
+    width: 100%;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  /* Dashboard sub-tabs: scrollable */
+  #screen-dashboard .dash-tab-btn {
+    white-space: nowrap;
+    min-width: auto;
+    flex-shrink: 0;
+  }
+  /* Labor Efficiency grid: 3-col → 1-col */
+  #screen-dashboard div[style*="grid-template-columns:repeat(3"] {
+    grid-template-columns: 1fr !important;
+    gap: 10px !important;
+  }
+  /* Dashboard reports tables: scroll */
+  #screen-dashboard table {
+    min-width: 500px;
+  }
+  /* Dashboard content padding */
+  #screen-dashboard .staff-scroll {
+    padding: 12px 14px !important;
+  }
+}
+
+/* ---- Inventory: metrics grid stacks, filter tabs scroll ------------------ */
+@media (max-width: 767px) {
+  /* Inventory header: stack */
+  #screen-inventory header {
+    flex-direction: column !important;
+    align-items: flex-start !important;
+  }
+  /* Inventory metrics: 4-col → 2-col */
+  #screen-inventory .grid-4 {
+    grid-template-columns: repeat(2, 1fr) !important;
+    gap: 10px !important;
+  }
+  /* Inventory tabs: force horizontal scroll */
+  #screen-inventory div[style*="display:flex"][style*="gap:8px"][style*="border-radius:var(--radius-xl)"] {
+    overflow-x: auto !important;
+    flex-wrap: nowrap !important;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: 4px;
+  }
+  #screen-inventory .inv-tab-btn {
+    white-space: nowrap;
+    flex-shrink: 0;
+    min-height: 38px;
+    font-size: 12px;
+  }
+  /* Inventory search bar: full width */
+  #screen-inventory div[style*="max-width:480px"] {
+    max-width: 100% !important;
+  }
+  /* Inventory data table: ensure horizontal scroll */
+  #screen-inventory table {
+    min-width: 900px;
+  }
+  /* Inventory content padding */
+  #screen-inventory .staff-scroll {
+    padding: 12px 14px !important;
+  }
+}
+
+/* ---- Settings: tab rail stacks ------------------------------------------ */
+@media (max-width: 767px) {
+  /* Settings two-column layout → stacked */
+  #screen-settings > div > div[style*="flex-direction:row"] {
+    flex-direction: column !important;
+    gap: 16px !important;
+  }
+  /* Settings tab rail: full width horizontal scroll */
+  #screen-settings .card:first-child {
+    min-width: 0 !important;
+    width: 100% !important;
+    flex-direction: row !important;
+    overflow-x: auto !important;
+    flex-wrap: nowrap !important;
+    padding: 8px !important;
+    gap: 4px !important;
+    -webkit-overflow-scrolling: touch;
+  }
+  #screen-settings .settings-tab-btn {
+    white-space: nowrap;
+    flex-shrink: 0;
+    padding: 10px 14px !important;
+    font-size: 12px !important;
+  }
+  /* Settings content panel: full width */
+  #screen-settings .card:last-child {
+    padding: 16px !important;
+  }
+  /* Settings header: stack */
+  #screen-settings header {
+    flex-direction: column !important;
+    align-items: flex-start !important;
+  }
+  /* Settings content padding */
+  #screen-settings .staff-scroll {
+    padding: 12px 14px !important;
+  }
+}
+
+/* ---- Transactions: filter bar scroll, header compact -------------------- */
+@media (max-width: 767px) {
+  /* Transactions header: stack */
+  #screen-transactions header {
+    flex-direction: column !important;
+    align-items: flex-start !important;
+  }
+  #screen-transactions header > div:last-child {
+    width: 100%;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  /* Transaction filter card: scroll */
+  #screen-transactions .card[style*="overflow-x:auto"] {
+    padding: 10px 12px !important;
+  }
+  /* Transaction filter buttons: compact */
+  #screen-transactions .tx-filter-btn {
+    padding: 5px 10px;
+    font-size: 11px;
+    white-space: nowrap;
+    flex-shrink: 0;
+    min-height: 32px;
+  }
+  /* Category & payment pill bars: scroll */
+  .category-filter-bar, .payment-method-filter-bar {
+    display: flex !important;
+    overflow-x: auto !important;
+    flex-wrap: nowrap !important;
+    -webkit-overflow-scrolling: touch;
+    gap: 4px !important;
+  }
+  .category-pill, .pay-method-pill {
+    white-space: nowrap;
+    flex-shrink: 0;
+    min-height: 32px;
+    font-size: 11px;
+  }
+  /* Transaction cards: compact padding */
+  .tx-card > div:first-child {
+    padding: 12px 14px !important;
+  }
+  /* Transaction action buttons: stack on very small screens */
+  @media (max-width: 400px) {
+    .tx-card > div:last-child {
+      flex-direction: column !important;
+    }
+    .tx-card > div:last-child > button {
+      border-right: none !important;
+      border-bottom: 1px solid var(--color-surface-container-high);
+    }
+    .tx-card > div:last-child > button:last-child {
+      border-bottom: none;
+    }
+  }
+  /* Transactions content padding */
+  #screen-transactions .staff-scroll {
+    padding: 12px 14px !important;
+  }
+}
+
+/* ---- Staff module: cards and tables mobile ------------------------------- */
+@media (max-width: 767px) {
+  /* Staff header: stack */
+  #screen-staff header {
+    flex-direction: column !important;
+    align-items: flex-start !important;
+  }
+  /* Staff content padding */
+  #screen-staff .staff-scroll {
+    padding: 12px 14px !important;
+  }
+  /* Staff metrics: 4-col → 2-col */
+  #screen-staff .grid-4 {
+    grid-template-columns: repeat(2, 1fr) !important;
+    gap: 10px !important;
+  }
+  /* Staff data tables: scroll */
+  #screen-staff table {
+    min-width: 600px;
+  }
+}
+
+/* ---- Tables module: grid mobile ----------------------------------------- */
+@media (max-width: 767px) {
+  /* Tables header: stack */
+  #screen-tables header {
+    flex-direction: column !important;
+    align-items: flex-start !important;
+  }
+  /* Tables content padding */
+  #screen-tables .staff-scroll {
+    padding: 12px 14px !important;
+  }
+}
+
+/* ---- CFD module: responsive --------------------------------------------- */
+@media (max-width: 767px) {
+  .cfd-layout {
+    flex-direction: column;
+  }
+  .cfd-layout__order {
+    width: 100% !important;
+    min-width: 0 !important;
+    max-height: 40vh;
+  }
+  .cfd-hero-edge-blend {
+    display: none;
+  }
+}
+
+/* ---- Global module headers: all stack on mobile ------------------------- */
+@media (max-width: 767px) {
+  .main-content > .screen--active > div > header,
+  .main-content > .screen--active > div:first-child > header {
+    flex-direction: column !important;
+    align-items: flex-start !important;
+    gap: 12px !important;
+  }
+}
+
+/* ---- Grid-4 responsive: all modules ------------------------------------ */
+@media (max-width: 767px) {
+  .grid-4 {
+    grid-template-columns: repeat(2, 1fr) !important;
+    gap: 10px !important;
+  }
+}
+@media (max-width: 400px) {
+  .grid-4 {
+    grid-template-columns: 1fr !important;
+  }
+}
+
+/* ---- Stat cards: compact on mobile -------------------------------------- */
+@media (max-width: 767px) {
+  .stat-card {
+    padding: 14px 16px !important;
+  }
+  .stat-card__value {
+    font-size: 22px !important;
+  }
 }
 

@@ -23,4 +23,7 @@ type Transaction struct {
 	Waiter         string            `json:"waiter"`
 	ServerStaffID  string            `json:"serverStaffId"`
 	ServerRole     string            `json:"serverRole"`
+	Status         string            `json:"status,omitempty"`
+	RefundedAmount float64           `json:"refundedAmount,omitempty"`
+	RefundLogs     string            `json:"refundLogs,omitempty"`
 }

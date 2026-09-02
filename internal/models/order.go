@@ -35,6 +35,8 @@ const (
 	SubTicketPreparing SubTicketStatus = "PREPARING"
 	SubTicketReady     SubTicketStatus = "READY"
 	SubTicketFulfilled SubTicketStatus = "FULFILLED"
+	SubTicketCancelled SubTicketStatus = "CANCELLED"
+	SubTicketRejected  SubTicketStatus = "REJECTED"
 )
 
 type OrderItem struct {

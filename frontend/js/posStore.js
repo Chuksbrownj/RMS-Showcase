@@ -6,6 +6,14 @@
 const STORAGE_KEY = 'rms_pos_state';
 const CFD_BROADCAST_CHANNEL = 'rms_cfd_sync';
 
+function buildAuthHeaders() {
+  const token = localStorage.getItem('rms_auth_token') || localStorage.getItem('auth_token') || localStorage.getItem('token');
+  if (token && token !== 'undefined' && token !== 'null') {
+    return { 'Authorization': `Bearer ${token}` };
+  }
+  return {};
+}
+
 let cfdBroadcastChannel = null;
 try {
   if (typeof BroadcastChannel !== 'undefined') {
@@ -113,6 +121,7 @@ class PosStore {
             orderType: parsed.orderType || DEFAULT_POS_STATE.orderType,
             guests: Number(parsed.guests) || DEFAULT_POS_STATE.guests,
             tableDrafts: (parsed.tableDrafts && typeof parsed.tableDrafts === 'object') ? parsed.tableDrafts : DEFAULT_POS_STATE.tableDrafts,
+              rejectedOrders: Array.isArray(parsed.rejectedOrders) ? parsed.rejectedOrders : [],
             cartStatus: (parsed.cartStatus && typeof parsed.cartStatus === 'object') ? parsed.cartStatus : DEFAULT_POS_STATE.cartStatus,
             openTabs: (parsed.openTabs && typeof parsed.openTabs === 'object') ? parsed.openTabs : DEFAULT_POS_STATE.openTabs,
             heldOrders: Array.isArray(parsed.heldOrders) ? parsed.heldOrders : DEFAULT_POS_STATE.heldOrders,
@@ -524,36 +533,37 @@ class PosStore {
    * Increments order ID, resets to Walk-in, clears cart, table metadata, and session tags.
    */
 
-  async cancelOrder(tableId) {
-    try {
-      const tab = this.state.openTabs[tableId];
-      if (!tab) return;
-      
-      const orderId = tab.orderId || tab.orderNumber;
-      
-      // Update backend
-      try {
-        if (window.api && typeof window.api.put === 'function') {
-           await window.api.put('/api/v1/orders/' + orderId + '/cancel');
-        } else {
-           await fetch('/api/v1/orders/' + orderId + '/cancel', { method: 'PUT' });
-        }
-      } catch (e) {
-        console.warn("Backend cancel error (may not exist yet):", e);
-      }
-      
-      // Broadcast WebSocket
-      if (window.ws && typeof window.ws.send === 'function') {
-         window.ws.send({ type: 'CFD_ORDER_CANCELLED', payload: { tableId, orderNumber: orderId } });
-      }
-      
-      // Clear local open tab
-      this.clearOpenTab(tableId);
-      
-      console.log(`[posStore] Order for table ${tableId} cancelled successfully.`);
-    } catch (error) {
-      console.error("[posStore] Failed to cancel order:", error);
+  async cancelOrder(tableId, { overridePin = '', reason = '' } = {}) {
+    const tab = this.state.openTabs[tableId];
+    if (!tab) return;
+    
+    const orderId = tab.orderId || tab.orderNumber;
+    
+    // Update backend — propagate errors so caller can handle them
+    const body = {};
+    if (overridePin) body.override_pin = overridePin;
+    if (reason) body.reason = reason;
+
+    const res = await fetch('/api/v1/orders/' + orderId + '/cancel', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', ...buildAuthHeaders() },
+      body: JSON.stringify(body)
+    });
+
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ error: res.statusText }));
+      throw new Error(err.error || `HTTP ${res.status}`);
     }
+    
+    // Broadcast WebSocket
+    if (window.ws && typeof window.ws.send === 'function') {
+       window.ws.send({ type: 'CFD_ORDER_CANCELLED', payload: { tableId, orderNumber: orderId } });
+    }
+    
+    // Clear local open tab
+    this.clearOpenTab(tableId);
+    
+    console.log(`[posStore] Order for table ${tableId} cancelled successfully.`);
   }
 
   resetOrderState() {
@@ -583,6 +593,24 @@ class PosStore {
 
     this._notify();
     return this.state.currentOrderNumber;
+  }
+
+  // Rejected Orders Notification List
+  getRejectedOrders() { return this.state.rejectedOrders || []; }
+  
+  addRejectedOrder(orderInfo) {
+    if (!this.state.rejectedOrders) this.state.rejectedOrders = [];
+    // prevent duplicates
+    if (!this.state.rejectedOrders.find(o => o.order_id === orderInfo.order_id)) {
+      this.state.rejectedOrders.push(orderInfo);
+      this._save();
+    }
+  }
+  
+  removeRejectedOrder(orderId) {
+    if (!this.state.rejectedOrders) return;
+    this.state.rejectedOrders = this.state.rejectedOrders.filter(o => o.order_id !== orderId);
+    this._save();
   }
 }
 

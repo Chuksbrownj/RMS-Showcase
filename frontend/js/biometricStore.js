@@ -167,6 +167,14 @@ class BiometricStore {
   }
 
   /**
+   * Return all enrolled credentials as an array.
+   * @returns {Array} Array of credential objects
+   */
+  getAllCredentials() {
+    return Object.values(this.credentials);
+  }
+
+  /**
    * Remove biometric registration for an employee.
    * @param {string} employeeId 
    */
