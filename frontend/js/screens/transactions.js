@@ -17,7 +17,7 @@ import { openCashDrawerAuditModal } from '../components/cashDrawerAuditModal.js'
 let unsubscribe = null;
 
 // Filter state
-let activeFilter = 'today';
+let activeFilter = 'all';
 let selectedCategory = 'ALL';
 let selectedPaymentMethod = 'ALL';
 let customStart = '';

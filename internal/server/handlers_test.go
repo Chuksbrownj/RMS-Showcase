@@ -1,0 +1,302 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/gofiber/fiber/v2"
+	"github.com/officialmsc/rms/internal/models"
+	wshub "github.com/officialmsc/rms/internal/websocket"
+)
+
+// mockDB implements database.DB for handler testing.
+type mockDB struct {
+	settings map[string]interface{}
+	staff    []models.StaffEmployee
+	inventory []models.InventoryRecord
+}
+
+func newMockDB() *mockDB {
+	return &mockDB{
+		settings: map[string]interface{}{
+			"currency_code":   "NGN",
+			"currency_symbol": "₦",
+			"business_name":   "Test Business",
+		},
+		staff: []models.StaffEmployee{
+			{ID: "emp_001", Name: "Alice", Role: "WAITER", Status: "active"},
+			{ID: "emp_002", Name: "Bob", Role: "CHEF", Status: "active"},
+		},
+		inventory: []models.InventoryRecord{
+			{ItemID: "item_001", Name: "Beer", Quantity: 100, SellingPriceCents: 650},
+			{ItemID: "item_002", Name: "Burger", Quantity: 50, SellingPriceCents: 1850},
+		},
+	}
+}
+
+func (m *mockDB) GetSettings() (map[string]interface{}, error) {
+	return m.settings, nil
+}
+func (m *mockDB) UpdateSettings(s map[string]interface{}) error {
+	for k, v := range s {
+		m.settings[k] = v
+	}
+	return nil
+}
+func (m *mockDB) ListStaff() ([]models.StaffEmployee, error) {
+	return m.staff, nil
+}
+func (m *mockDB) CreateStaff(p models.CreateStaffPayload) (string, error) {
+	id := "emp_new"
+	m.staff = append(m.staff, models.StaffEmployee{ID: id, Name: p.Name, Role: p.Role, Status: "active"})
+	return id, nil
+}
+func (m *mockDB) UpdateStaff(uid string, p models.UpdateStaffPayload) error {
+	for i := range m.staff {
+		if m.staff[i].ID == uid {
+			if p.Name != "" {
+				m.staff[i].Name = p.Name
+			}
+			return nil
+		}
+	}
+	return nil
+}
+func (m *mockDB) DeleteStaff(uid string) error {
+	for i := range m.staff {
+		if m.staff[i].ID == uid {
+			m.staff = append(m.staff[:i], m.staff[i+1:]...)
+			return nil
+		}
+	}
+	return nil
+}
+func (m *mockDB) ListInventory() ([]models.InventoryRecord, error) {
+	return m.inventory, nil
+}
+func (m *mockDB) UpsertInventory(item models.InventoryRecord) error {
+	for i := range m.inventory {
+		if m.inventory[i].ItemID == item.ItemID {
+			m.inventory[i] = item
+			return nil
+		}
+	}
+	m.inventory = append(m.inventory, item)
+	return nil
+}
+func (m *mockDB) DeleteInventory(id string) error {
+	for i := range m.inventory {
+		if m.inventory[i].ItemID == id {
+			m.inventory = append(m.inventory[:i], m.inventory[i+1:]...)
+			return nil
+		}
+	}
+	return nil
+}
+func (m *mockDB) DeductInventory(id string, qty float64) error { return nil }
+func (m *mockDB) PersistOrder(o *models.MasterOrder) error    { return nil }
+func (m *mockDB) ListOrders() ([]models.MasterOrder, error)    { return nil, nil }
+func (m *mockDB) UpdateSubTicketStatus(_, _, _ string) error   { return nil }
+func (m *mockDB) CancelOrder(_ string) error                   { return nil }
+func (m *mockDB) StartSyncWorker(_, _ string) error            { return nil }
+func (m *mockDB) AuthenticateByPin(user, pin string) (string, error) {
+	return "emp_001:WAITER", nil
+}
+func (m *mockDB) AuthenticateByFingerprint(id int) (string, error) {
+	return "emp_001:WAITER", nil
+}
+func (m *mockDB) RecordTransaction(tx *models.Transaction) error { return nil }
+func (m *mockDB) GetTransactions() ([]models.Transaction, error) { return nil, nil }
+func (m *mockDB) Close()                                         {}
+
+func newTestApp() *fiber.App {
+	return fiber.New(fiber.Config{ErrorHandler: func(c *fiber.Ctx, err error) error {
+		code := fiber.StatusInternalServerError
+		if e, ok := err.(*fiber.Error); ok {
+			code = e.Code
+		}
+		return c.Status(code).JSON(fiber.Map{"error": err.Error()})
+	}})
+}
+
+// --- Settings Tests ---
+
+func TestSettingsHandler_GetSettings(t *testing.T) {
+	db := newMockDB()
+	hub := wshub.NewHub()
+	h := NewSettingsHandler(db, hub)
+
+	app := newTestApp()
+	app.Get("/settings", h.GetSettings)
+
+	req := httptest.NewRequest("GET", "/settings", nil)
+	resp, _ := app.Test(req, -1)
+
+	if resp.StatusCode != 200 {
+		t.Errorf("expected 200, got %d", resp.StatusCode)
+	}
+
+	var body map[string]interface{}
+	json.NewDecoder(resp.Body).Decode(&body)
+	if body["business_name"] != "Test Business" {
+		t.Errorf("expected 'Test Business', got %v", body["business_name"])
+	}
+}
+
+func TestSettingsHandler_UpdateSettings(t *testing.T) {
+	db := newMockDB()
+	hub := wshub.NewHub()
+	h := NewSettingsHandler(db, hub)
+
+	app := newTestApp()
+	app.Put("/settings", h.UpdateSettings)
+
+	body, _ := json.Marshal(map[string]interface{}{"tax_rate": "10"})
+	req := httptest.NewRequest("PUT", "/settings", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	resp, _ := app.Test(req, -1)
+
+	if resp.StatusCode != 200 {
+		t.Errorf("expected 200, got %d", resp.StatusCode)
+	}
+	if db.settings["tax_rate"] != "10" {
+		t.Errorf("tax_rate not updated")
+	}
+}
+
+// --- Inventory Tests ---
+
+func TestInventoryHandler_List(t *testing.T) {
+	db := newMockDB()
+	hub := wshub.NewHub()
+	h := NewInventoryHandler(db, hub)
+
+	app := newTestApp()
+	app.Get("/inventory", h.List)
+
+	req := httptest.NewRequest("GET", "/inventory", nil)
+	resp, _ := app.Test(req, -1)
+
+	if resp.StatusCode != 200 {
+		t.Errorf("expected 200, got %d", resp.StatusCode)
+	}
+
+	var body map[string][]models.InventoryRecord
+	json.NewDecoder(resp.Body).Decode(&body)
+	if len(body["items"]) != 2 {
+		t.Errorf("expected 2 items, got %d", len(body["items"]))
+	}
+}
+
+func TestInventoryHandler_Upsert(t *testing.T) {
+	db := newMockDB()
+	hub := wshub.NewHub()
+	h := NewInventoryHandler(db, hub)
+
+	app := newTestApp()
+	app.Put("/inventory/:itemID", h.Upsert)
+
+	item := models.InventoryRecord{ItemID: "item_001", Name: "Updated Beer", Quantity: 200}
+	body, _ := json.Marshal(item)
+	req := httptest.NewRequest("PUT", "/inventory/item_001", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	resp, _ := app.Test(req, -1)
+
+	if resp.StatusCode != 200 {
+		t.Errorf("expected 200, got %d", resp.StatusCode)
+	}
+}
+
+func TestInventoryHandler_Delete(t *testing.T) {
+	db := newMockDB()
+	hub := wshub.NewHub()
+	h := NewInventoryHandler(db, hub)
+
+	app := newTestApp()
+	app.Delete("/inventory/:itemID", h.Delete)
+
+	req := httptest.NewRequest("DELETE", "/inventory/item_001", nil)
+	resp, _ := app.Test(req, -1)
+
+	if resp.StatusCode != 204 {
+		t.Errorf("expected 204, got %d", resp.StatusCode)
+	}
+	if len(db.inventory) != 1 {
+		t.Errorf("expected 1 item remaining, got %d", len(db.inventory))
+	}
+}
+
+// --- Staff Tests ---
+
+func TestStaffHandler_List(t *testing.T) {
+	db := newMockDB()
+	hub := wshub.NewHub()
+	h := NewStaffHandler(db, hub)
+
+	app := newTestApp()
+	app.Get("/staff", h.List)
+
+	req := httptest.NewRequest("GET", "/staff", nil)
+	resp, _ := app.Test(req, -1)
+
+	if resp.StatusCode != 200 {
+		t.Errorf("expected 200, got %d", resp.StatusCode)
+	}
+}
+
+func TestStaffHandler_Create(t *testing.T) {
+	db := newMockDB()
+	hub := wshub.NewHub()
+	h := NewStaffHandler(db, hub)
+
+	app := newTestApp()
+	app.Post("/staff", h.Create)
+
+	payload := models.CreateStaffPayload{Name: "Charlie", Pin: "1234", Role: "WAITER"}
+	body, _ := json.Marshal(payload)
+	req := httptest.NewRequest("POST", "/staff", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	resp, _ := app.Test(req, -1)
+
+	if resp.StatusCode != 201 {
+		t.Errorf("expected 201, got %d", resp.StatusCode)
+	}
+}
+
+func TestStaffHandler_Create_MissingFields(t *testing.T) {
+	db := newMockDB()
+	hub := wshub.NewHub()
+	h := NewStaffHandler(db, hub)
+
+	app := newTestApp()
+	app.Post("/staff", h.Create)
+
+	// Missing name and pin
+	payload := models.CreateStaffPayload{Role: "WAITER"}
+	body, _ := json.Marshal(payload)
+	req := httptest.NewRequest("POST", "/staff", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	resp, _ := app.Test(req, -1)
+
+	if resp.StatusCode != 400 {
+		t.Errorf("expected 400, got %d", resp.StatusCode)
+	}
+}
+
+func TestStaffHandler_Delete(t *testing.T) {
+	db := newMockDB()
+	hub := wshub.NewHub()
+	h := NewStaffHandler(db, hub)
+
+	app := newTestApp()
+	app.Delete("/staff/:userID", h.Delete)
+
+	req := httptest.NewRequest("DELETE", "/staff/emp_001", nil)
+	resp, _ := app.Test(req, -1)
+
+	if resp.StatusCode != 204 {
+		t.Errorf("expected 204, got %d", resp.StatusCode)
+	}
+}

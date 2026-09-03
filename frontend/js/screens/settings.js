@@ -153,7 +153,7 @@ function renderGeneralTab() {
               <div class="text-body-sm text-on-surface-variant">Use this link when accessing the system from outside the restaurant.</div>
             </div>
             <div style="display:flex; align-items:center; gap:8px;">
-              <code style="background:var(--color-surface-container); padding:6px 12px; border-radius:4px; font-size:13px; color:var(--color-on-surface); user-select:all;">https://charged-burlington-omaha-careers.trycloudflare.com</code>
+              <code style="background:var(--color-surface-container); padding:6px 12px; border-radius:4px; font-size:13px; color:var(--color-on-surface); user-select:all;">https://your-tunnel.example.trycloudflare.com</code>
             </div>
           </div>
         </div>

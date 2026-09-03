@@ -7,7 +7,6 @@ on:
       - '**/*.go'
       - 'go.mod'
       - 'go.sum'
-      - 'cgo/**'
       - '.github/workflows/build-server.yml'
 
 jobs:
@@ -25,54 +24,16 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Install Rust stable toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: stable
-          targets: x86_64-pc-windows-msvc
-
-      - name: Install OpenSSL dev headers via vcpkg (Windows)
+      - name: Build server.exe (pure-Go SQLite)
         shell: pwsh
         run: |
-          # vcpkg is pre-installed on GitHub windows-latest at C:\vcpkg
-          & C:\vcpkg\vcpkg.exe install openssl:x64-windows-static 2>&1
-          $opensslDir = "C:\vcpkg\installed\x64-windows-static"
-          Write-Host "OpenSSL installed at: $opensslDir"
-          Get-Item "$opensslDir\include\openssl\crypto.h" -ErrorAction Stop
-          echo "OPENSSL_DIR=$opensslDir" >> $env:GITHUB_ENV
-          echo "OPENSSL_STATIC=1" >> $env:GITHUB_ENV
-          echo "OPENSSL_LIB_DIR=$opensslDir\lib" >> $env:GITHUB_ENV
-          echo "OPENSSL_INCLUDE_DIR=$opensslDir\include" >> $env:GITHUB_ENV
-
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: epos_core
-
-      - name: Build epos_core Rust library
-        working-directory: epos_core
-        shell: pwsh
-        run: cargo build --release --lib
-
-      - name: Copy DLL to cgo/lib
-        shell: pwsh
-        run: |
-          Copy-Item "epos_core\target\release\epos_core.dll" -Destination "cgo\lib\epos_core.dll" -Force
-          Write-Host "Copied epos_core.dll to cgo/lib/"
-
-      - name: Build server.exe with rust_bridge
-        shell: pwsh
-        run: |
-          $env:CGO_ENABLED = "1"
-          go build -tags rust_bridge -o server.exe ./cmd/server/
+          go build -o server.exe ./cmd/server/
           Write-Host "server.exe built: $((Get-Item server.exe).Length) bytes"
 
       - name: Upload server.exe artifact
         uses: actions/upload-artifact@v4
         with:
           name: rms-server-windows
-          path: |
-            server.exe
-            cgo/lib/epos_core.dll
+          path: server.exe
           retention-days: 14
           if-no-files-found: error

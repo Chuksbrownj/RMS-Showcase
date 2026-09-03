@@ -1,0 +1,67 @@
+package biometrics
+
+import (
+	"testing"
+
+	"github.com/officialmsc/rms/internal/models"
+	wshub "github.com/officialmsc/rms/internal/websocket"
+)
+
+// stubDB is a minimal database.DB for engine construction tests.
+type stubDB struct{}
+
+func (s *stubDB) GetSettings() (map[string]interface{}, error)             { return nil, nil }
+func (s *stubDB) UpdateSettings(map[string]interface{}) error              { return nil }
+func (s *stubDB) ListStaff() ([]models.StaffEmployee, error)               { return nil, nil }
+func (s *stubDB) CreateStaff(models.CreateStaffPayload) (string, error)   { return "", nil }
+func (s *stubDB) UpdateStaff(string, models.UpdateStaffPayload) error     { return nil }
+func (s *stubDB) DeleteStaff(string) error                                { return nil }
+func (s *stubDB) ListInventory() ([]models.InventoryRecord, error)         { return nil, nil }
+func (s *stubDB) UpsertInventory(models.InventoryRecord) error            { return nil }
+func (s *stubDB) DeleteInventory(string) error                            { return nil }
+func (s *stubDB) DeductInventory(string, float64) error                   { return nil }
+func (s *stubDB) PersistOrder(*models.MasterOrder) error                  { return nil }
+func (s *stubDB) ListOrders() ([]models.MasterOrder, error)               { return nil, nil }
+func (s *stubDB) UpdateSubTicketStatus(_, _, _ string) error              { return nil }
+func (s *stubDB) CancelOrder(string) error                                { return nil }
+func (s *stubDB) StartSyncWorker(_, _ string) error                       { return nil }
+func (s *stubDB) AuthenticateByPin(string, string) (string, error)        { return "", nil }
+func (s *stubDB) AuthenticateByFingerprint(int) (string, error)           { return "", nil }
+func (s *stubDB) RecordTransaction(*models.Transaction) error             { return nil }
+func (s *stubDB) GetTransactions() ([]models.Transaction, error)          { return nil, nil }
+func (s *stubDB) Close()                                                  {}
+
+func TestNewEngine(t *testing.T) {
+	hub := wshub.NewHub()
+	var db stubDB
+
+	engine := NewEngine("COM3", 57600, &db, hub)
+	if engine == nil {
+		t.Fatal("NewEngine returned nil")
+	}
+	if engine.portName != "COM3" {
+		t.Errorf("portName: got %q", engine.portName)
+	}
+	if engine.baudRate != 57600 {
+		t.Errorf("baudRate: got %d", engine.baudRate)
+	}
+	if engine.state != StateBooting {
+		t.Errorf("initial state: got %q, want Booting", engine.state)
+	}
+}
+
+func TestSystemStateConstants(t *testing.T) {
+	states := []SystemState{
+		StateBooting, StateAwaitingFingerPlacement,
+		StateProcessingTemplate, StateAccessGranted, StateAccessDenied,
+	}
+	expected := []string{
+		"Booting", "AwaitingFingerPlacement",
+		"ProcessingTemplate", "AccessGranted", "AccessDenied",
+	}
+	for i, s := range states {
+		if string(s) != expected[i] {
+			t.Errorf("state %d: got %q, want %q", i, s, expected[i])
+		}
+	}
+}

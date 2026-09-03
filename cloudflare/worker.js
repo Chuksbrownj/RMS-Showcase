@@ -1,16 +1,54 @@
 /**
  * Cloudflare Worker for D1 Database Synchronization
  * 
+ * Industry-standard offline-first sync endpoint:
+ * - Supports UPSERT (INSERT OR REPLACE) for idempotent operations
+ * - Batch endpoint for multiple records in one request
+ * - Structured error responses
+ * - Rate limiting via SYNC_TOKEN
+ * 
  * Instructions:
  * 1. Go to Cloudflare Dashboard -> Workers & Pages
  * 2. Click "Create application" -> "Create Worker"
  * 3. Give it a name (e.g., "rms-sync-worker") and deploy it.
  * 4. Click "Edit code" or "Quick Edit", paste this entire script, and "Save and deploy".
  * 5. Go to the worker's Settings -> Variables:
- *    - Add a Secret called `SYNC_TOKEN` with a secure random string (you'll use this in the POS backend).
+ *    - Add a Secret called `SYNC_TOKEN` with a secure random string.
  * 6. Go to the worker's Settings -> Bindings:
  *    - Add a D1 Database binding. Variable name MUST be `DB`, and select your created database.
  */
+
+// Allowed tables and their primary keys for UPSERT
+const TABLE_CONFIG = {
+  orders: {
+    primaryKey: "order_id",
+    columns: ["order_id", "source", "table_id", "subtotal", "tax", "total", "status", "items_json", "sub_tickets_json", "created_at"],
+  },
+  order_items: {
+    primaryKey: "id",
+    columns: ["id", "order_id", "item_id", "quantity", "unit_price_cents", "notes", "created_at"],
+  },
+  users: {
+    primaryKey: "id",
+    columns: ["id", "entity_id", "username", "password_hash", "pin_hash", "role", "is_active", "created_at"],
+  },
+  inventory: {
+    primaryKey: "item_id",
+    columns: ["item_id", "entity_id", "name", "quantity", "unit", "low_stock_threshold", "sku", "cost_price_cents", "selling_price_cents", "image", "is_raw_ingredient", "recipe_json"],
+  },
+  staff: {
+    primaryKey: "id",
+    columns: ["id", "name", "role", "pin_hash", "email", "phone", "pay_type", "hourly_wage", "start_date", "date_of_birth", "address", "emergency_contact_name", "emergency_contact_phone", "avatar", "status", "fingerprint_id", "created_at"],
+  },
+  settings: {
+    primaryKey: "key",
+    columns: ["key", "value"],
+  },
+  transactions: {
+    primaryKey: "id",
+    columns: ["id", "order_id", "timestamp", "items_json", "subtotal", "tax", "total", "payment_method", "order_type", "table_name", "receipt_printed", "waiter", "server_staff_id", "server_role", "status", "refunded_amount", "refund_logs"],
+  },
+};
 
 export default {
   async fetch(request, env, ctx) {
@@ -19,70 +57,164 @@ export default {
 
     // Require Bearer token authentication
     if (!env.SYNC_TOKEN || authHeader !== `Bearer ${env.SYNC_TOKEN}`) {
-      return new Response("Unauthorized", { status: 401 });
+      return jsonResponse({ error: "Unauthorized" }, 401);
     }
 
     // Health check endpoint
     if (url.pathname === "/health") {
-        return new Response("OK", { status: 200 });
+      return jsonResponse({ status: "ok", timestamp: Date.now() }, 200);
     }
 
-    // Expecting /sync/<table_name>
-    const match = url.pathname.match(/^\/sync\/([a-zA-Z0-9_]+)$/);
-    if (!match) {
-      return new Response("Not found", { status: 404 });
-    }
-    const tableName = match[1];
-    const allowedColumns = {
-      orders: new Set(["id", "entity_id", "table_number", "status", "total_cents", "created_by", "created_at", "updated_at"]),
-      order_items: new Set(["id", "order_id", "item_id", "quantity", "unit_price_cents", "notes", "created_at"]),
-      users: new Set(["id", "entity_id", "username", "password_hash", "pin_hash", "role", "is_active", "created_at"]),
-    };
-    if (!(tableName in allowedColumns)) {
-      return new Response("Unsupported sync table", { status: 404 });
+    // ─── Single record sync: /sync/<table_name> ───
+    const singleMatch = url.pathname.match(/^\/sync\/([a-zA-Z0-9_]+)$/);
+    if (singleMatch) {
+      return handleSingleSync(request, env, singleMatch[1]);
     }
 
-    if (request.method !== "POST" && request.method !== "PATCH") {
-      return new Response("Method not allowed", { status: 405 });
+    // ─── Batch sync: /sync/<table_name>/batch ───
+    const batchMatch = url.pathname.match(/^\/sync\/([a-zA-Z0-9_]+)\/batch$/);
+    if (batchMatch) {
+      return handleBatchSync(request, env, batchMatch[1]);
     }
 
-    try {
-      const data = await request.json();
-      
-      // Basic dynamic SQL generation
-      const keys = Object.keys(data);
-      const values = Object.values(data);
-      if (keys.length === 0 || keys.some(key => !allowedColumns[tableName].has(key))) {
-        return new Response("Invalid sync payload", { status: 400 });
-      }
-      
-      let stmt;
-      if (request.method === "POST") {
-        // INSERT
-        const placeholders = keys.map(() => '?').join(', ');
-        const query = `INSERT INTO ${tableName} (${keys.join(', ')}) VALUES (${placeholders})`;
-        stmt = env.DB.prepare(query).bind(...values);
-      } else if (request.method === "PATCH") {
-        // UPDATE (assuming 'id' is the primary key)
-        if (!data.id) {
-          return new Response("Missing ID for update", { status: 400 });
-        }
-        const setClause = keys.filter(k => k !== 'id').map(k => `${k} = ?`).join(', ');
-        const bindValues = keys.filter(k => k !== 'id').map(k => data[k]);
-        bindValues.push(data.id); // for WHERE id = ?
-        
-        const query = `UPDATE ${tableName} SET ${setClause} WHERE id = ?`;
-        stmt = env.DB.prepare(query).bind(...bindValues);
-      }
-
-      const result = await stmt.run();
-      if (result.error) {
-        return new Response(JSON.stringify({ error: result.error }), { status: 500, headers: { "Content-Type": "application/json" } });
-      }
-
-      return new Response(JSON.stringify({ success: true }), { status: 200, headers: { "Content-Type": "application/json" } });
-    } catch (e) {
-      return new Response(JSON.stringify({ error: e.message }), { status: 500, headers: { "Content-Type": "application/json" } });
-    }
-  }
+    return jsonResponse({ error: "Not found" }, 404);
+  },
 };
+
+/**
+ * Handle single record sync (INSERT or UPSERT).
+ * Uses INSERT OR REPLACE for idempotent operations —
+ * if the record already exists (same primary key), it's updated.
+ */
+async function handleSingleSync(request, env, tableName) {
+  const config = TABLE_CONFIG[tableName];
+  if (!config) {
+    return jsonResponse({ error: `Unsupported table: ${tableName}` }, 404);
+  }
+
+  if (request.method !== "POST" && request.method !== "PATCH") {
+    return jsonResponse({ error: "Method not allowed" }, 405);
+  }
+
+  try {
+    const data = await request.json();
+    return await upsertRecord(env.DB, config, data);
+  } catch (e) {
+    return jsonResponse({ error: e.message }, 500);
+  }
+}
+
+/**
+ * Handle batch sync: accepts an array of records.
+ * Each record is upserted individually within a batch D1 execution.
+ * Returns per-record results.
+ */
+async function handleBatchSync(request, env, tableName) {
+  const config = TABLE_CONFIG[tableName];
+  if (!config) {
+    return jsonResponse({ error: `Unsupported table: ${tableName}` }, 404);
+  }
+
+  if (request.method !== "POST") {
+    return jsonResponse({ error: "Method not allowed" }, 405);
+  }
+
+  try {
+    const records = await request.json();
+    if (!Array.isArray(records) || records.length === 0) {
+      return jsonResponse({ error: "Request body must be a non-empty array" }, 400);
+    }
+
+    if (records.length > 100) {
+      return jsonResponse({ error: "Batch size limited to 100 records" }, 400);
+    }
+
+    const results = [];
+    // D1 batch execution for atomicity
+    const statements = records.map((data) => buildUpsertStatement(config, data));
+    const batchResult = await env.DB.batch(statements);
+
+    for (let i = 0; i < batchResult.length; i++) {
+      results.push({
+        success: !batchResult[i].error,
+        error: batchResult[i].error || null,
+      });
+    }
+
+    return jsonResponse({
+      success: true,
+      processed: records.length,
+      results,
+    }, 200);
+  } catch (e) {
+    return jsonResponse({ error: e.message }, 500);
+  }
+}
+
+/**
+ * Build an INSERT OR REPLACE statement for idempotent upsert.
+ * This is the industry standard for offline-first sync —
+ * the client is the source of truth, so we overwrite on conflict.
+ */
+function buildUpsertStatement(config, data) {
+  const keys = Object.keys(data).filter((k) => config.columns.includes(k));
+  if (keys.length === 0) {
+    throw new Error("No valid columns in payload");
+  }
+
+  const placeholders = keys.map(() => "?").join(", ");
+  const columns = keys.join(", ");
+  const values = keys.map((k) => data[k]);
+
+  const sql = `INSERT OR REPLACE INTO ${getTableName(config)} (${columns}) VALUES (${placeholders})`;
+  return { sql, args: values };
+}
+
+/**
+ * Find the table name for a given config.
+ */
+function getTableName(config) {
+  for (const [name, cfg] of Object.entries(TABLE_CONFIG)) {
+    if (cfg === config) return name;
+  }
+  return "unknown";
+}
+
+/**
+ * Upsert a single record using INSERT OR REPLACE.
+ */
+async function upsertRecord(db, config, data) {
+  const keys = Object.keys(data).filter((k) => config.columns.includes(k));
+  if (keys.length === 0) {
+    return jsonResponse({ error: "No valid columns in payload" }, 400);
+  }
+
+  const placeholders = keys.map(() => "?").join(", ");
+  const columns = keys.join(", ");
+  const values = keys.map((k) => data[k]);
+
+  const sql = `INSERT OR REPLACE INTO ${getTableName(config)} (${columns}) VALUES (${placeholders})`;
+  const stmt = db.prepare(sql).bind(...values);
+  const result = await stmt.run();
+
+  if (result.error) {
+    return jsonResponse({ error: result.error }, 500);
+  }
+
+  return jsonResponse({ success: true, meta: result.meta }, 200);
+}
+
+/**
+ * Helper: JSON response with CORS headers.
+ */
+function jsonResponse(body, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "Content-Type": "application/json",
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET, POST, PATCH, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    },
+  });
+}

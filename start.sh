@@ -26,5 +26,5 @@ export DB_PATH="${DB_PATH:-./rms_local.db}"
 # RMS_PRINTER_<BAR|GRILL|RESTAURANT>_USB_PATH when hardware is available.
 
 # Run the server!
-echo "Starting RMS Backend..."
-go run -tags rust_bridge ./cmd/server
+echo "Starting RMS Backend (pure-Go SQLite)..."
+go run ./cmd/server

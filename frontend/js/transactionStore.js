@@ -47,9 +47,15 @@ class TransactionStore {
   async initRealtime() {
     try {
       const res = await listTransactions();
-      if (res && res.transactions) {
-        this.state.transactions = res.transactions;
+      if (res && Array.isArray(res.transactions) && res.transactions.length > 0) {
+        // Merge: keep local-only transactions that don't exist on server
+        const serverIds = new Set(res.transactions.map(t => t.id));
+        const localOnly = this.state.transactions.filter(t => !serverIds.has(t.id));
+        this.state.transactions = [...res.transactions, ...localOnly];
         this._notify();
+      } else if (res && Array.isArray(res.transactions) && res.transactions.length === 0) {
+        // Server returned empty — keep local data, don't overwrite
+        console.info('[TransactionStore] Server returned 0 transactions, keeping local cache');
       }
     } catch (err) {
       console.error('[TransactionStore] Failed to fetch remote transactions:', err);

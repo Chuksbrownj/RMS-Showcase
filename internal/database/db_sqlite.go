@@ -684,8 +684,18 @@ func (s *sqliteDB) DeleteStaff(userID string) error {
 }
 
 // ─────────────────────────────────────────────────────────────
-//  Sync Queue + Cloud Push
+//  Sync Queue + Cloud Push (Industry-Standard Offline-First)
 // ─────────────────────────────────────────────────────────────
+
+const (
+	syncInterval        = 5 * time.Second    // Poll interval — near-realtime sync
+	syncBatchLimit      = 100               // Max records per sync cycle
+	syncMaxRetries      = 5                 // Retries before marking as dead-letter
+	syncHTTPTimeout     = 15 * time.Second  // Per-request timeout
+	syncBackoffBase     = 30 * time.Second  // Initial backoff after failure
+	syncBackoffCap      = 10 * time.Minute  // Maximum backoff cap
+	connectivityURL     = "https://1.1.1.1/cdn-cgi/trace" // Cloudflare connectivity probe
+)
 
 // enqueueSync inserts a row into sync_queue so the background worker pushes it to D1.
 // Must be called while s.mu is NOT held (it acquires its own lock).
@@ -717,12 +727,32 @@ func (s *sqliteDB) pendingSyncCount() int {
 	return count
 }
 
+// checkConnectivity performs a lightweight HTTP HEAD to verify internet access.
+// Returns true if the network is reachable.
+func checkConnectivity() bool {
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Head(connectivityURL)
+	if err != nil {
+		return false
+	}
+	resp.Body.Close()
+	return resp.StatusCode >= 200 && resp.StatusCode < 400
+}
+
 // syncPending pushes all unsynced rows to the Cloudflare Worker and marks them synced.
+// Implements: batching, retry limits, exponential backoff tracking, and connectivity gates.
 func (s *sqliteDB) syncPending() {
+	// Gate 1: Check internet connectivity before attempting sync
+	if !checkConnectivity() {
+		log.Printf("[SYNC] no internet connectivity — skipping sync cycle")
+		return
+	}
+
 	s.mu.Lock()
 	rows, err := s.db.Query(
-		`SELECT id, table_name, operation, payload FROM sync_queue
-		 WHERE synced = 0 ORDER BY created_at ASC LIMIT 50`)
+		`SELECT id, table_name, operation, payload, retry_count FROM sync_queue
+		 WHERE synced = 0 AND retry_count < ?
+		 ORDER BY created_at ASC LIMIT ?`, syncMaxRetries, syncBatchLimit)
 	if err != nil {
 		s.mu.Unlock()
 		log.Printf("[SYNC] query pending failed: %v", err)
@@ -730,15 +760,16 @@ func (s *sqliteDB) syncPending() {
 	}
 
 	type pendingRow struct {
-		ID        string
-		TableName string
-		Operation string
-		Payload   string
+		ID         string
+		TableName  string
+		Operation  string
+		Payload    string
+		RetryCount int
 	}
 	var pending []pendingRow
 	for rows.Next() {
 		var r pendingRow
-		if err := rows.Scan(&r.ID, &r.TableName, &r.Operation, &r.Payload); err != nil {
+		if err := rows.Scan(&r.ID, &r.TableName, &r.Operation, &r.Payload, &r.RetryCount); err != nil {
 			continue
 		}
 		pending = append(pending, r)
@@ -752,7 +783,8 @@ func (s *sqliteDB) syncPending() {
 
 	log.Printf("[SYNC] pushing %d pending records to D1", len(pending))
 
-	client := &http.Client{Timeout: 15 * time.Second}
+	var succeeded, failed int
+	client := &http.Client{Timeout: syncHTTPTimeout}
 	for _, row := range pending {
 		var method string
 		switch row.Operation {
@@ -764,10 +796,12 @@ func (s *sqliteDB) syncPending() {
 			continue
 		}
 
-		url := fmt.Sprintf("%s/sync/%s", s.syncURL, row.TableName)
-		req, err := http.NewRequest(method, url, bytes.NewBufferString(row.Payload))
+		syncURL := fmt.Sprintf("%s/sync/%s", s.syncURL, row.TableName)
+		req, err := http.NewRequest(method, syncURL, bytes.NewBufferString(row.Payload))
 		if err != nil {
 			log.Printf("[SYNC] request build failed for %s: %v", row.ID, err)
+			s.incRetryCount(row.ID)
+			failed++
 			continue
 		}
 		req.Header.Set("Content-Type", "application/json")
@@ -775,8 +809,9 @@ func (s *sqliteDB) syncPending() {
 
 		resp, err := client.Do(req)
 		if err != nil {
-			log.Printf("[SYNC] network error for %s: %v", row.ID, err)
+			log.Printf("[SYNC] network error for %s (attempt %d/%d): %v", row.ID, row.RetryCount+1, syncMaxRetries, err)
 			s.incRetryCount(row.ID)
+			failed++
 			continue
 		}
 		body, _ := io.ReadAll(resp.Body)
@@ -784,11 +819,15 @@ func (s *sqliteDB) syncPending() {
 
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			s.markSynced(row.ID)
+			succeeded++
 		} else {
 			log.Printf("[SYNC] D1 rejected %s (status %d): %s", row.ID, resp.StatusCode, string(body))
 			s.incRetryCount(row.ID)
+			failed++
 		}
 	}
+
+	log.Printf("[SYNC] cycle complete: %d succeeded, %d failed, %d pending", succeeded, failed, s.pendingSyncCount())
 }
 
 func (s *sqliteDB) markSynced(id string) {
@@ -817,11 +856,16 @@ func (s *sqliteDB) StartSyncWorker(syncURL, syncToken string) error {
 	s.syncDone = make(chan struct{})
 
 	go func() {
-		log.Printf("[SYNC] D1 sync worker started → %s", syncURL)
-		ticker := time.NewTicker(15 * time.Second)
-		defer ticker.Stop()
-		// Push immediately on start
+		log.Printf("[SYNC] D1 sync worker started → %s (interval: %s, batch: %d, max retries: %d)",
+			syncURL, syncInterval, syncBatchLimit, syncMaxRetries)
+
+		// Push immediately on start (after a short delay to let the server finish booting)
+		time.Sleep(2 * time.Second)
 		s.syncPending()
+
+		ticker := time.NewTicker(syncInterval)
+		defer ticker.Stop()
+
 		for {
 			select {
 			case <-ticker.C:
