@@ -1,12 +1,13 @@
-//go:build !rust_bridge
-
 package database
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
+	"net/http"
 	"sync"
 	"time"
 
@@ -21,16 +22,25 @@ import (
 // ─────────────────────────────────────────────────────────────
 
 type sqliteDB struct {
-	mu sync.Mutex
-	db *sql.DB
+	mu             sync.Mutex
+	db             *sql.DB
+	syncURL        string
+	syncToken      string
+	syncDone       chan struct{}
+	encryptCleanup func() // re-encrypts the DB file on close
 }
 
 // Open opens (or creates) the SQLite database at path, runs schema
 // migrations, and seeds default data on first boot.
-// The passphrase argument is accepted for API compatibility with the
-// CGO path but is ignored — this driver uses plaintext SQLite.
-func Open(path, _ string) (DB, error) {
-	db, err := sql.Open("sqlite", path)
+// When passphrase is non-empty the database file is encrypted at rest
+// using AES-256-GCM (replacing the former Rust SQLCipher path).
+func Open(path, passphrase string) (DB, error) {
+	openPath, cleanupFn, err := prepareDatabase(path, passphrase)
+	if err != nil {
+		return nil, fmt.Errorf("database: decrypt: %w", err)
+	}
+
+	db, err := sql.Open("sqlite", openPath)
 	if err != nil {
 		return nil, fmt.Errorf("database: open sqlite: %w", err)
 	}
@@ -47,7 +57,7 @@ func Open(path, _ string) (DB, error) {
 		}
 	}
 
-	s := &sqliteDB{db: db}
+	s := &sqliteDB{db: db, encryptCleanup: cleanupFn}
 	if err := s.migrate(); err != nil {
 		return nil, fmt.Errorf("database: migrate: %w", err)
 	}
@@ -55,7 +65,11 @@ func Open(path, _ string) (DB, error) {
 		return nil, fmt.Errorf("database: seed: %w", err)
 	}
 
-	log.Printf("[DB] opened pure-Go SQLite database at %s", path)
+	if passphrase != "" {
+		log.Printf("[DB] opened encrypted pure-Go SQLite database at %s", path)
+	} else {
+		log.Printf("[DB] opened pure-Go SQLite database at %s", path)
+	}
 	return s, nil
 }
 
@@ -137,6 +151,19 @@ func (s *sqliteDB) migrate() error {
 		refunded_amount REAL DEFAULT 0.0,
 		refund_logs TEXT DEFAULT ''
 	);
+
+	CREATE TABLE IF NOT EXISTS sync_queue (
+		id         TEXT PRIMARY KEY,
+		table_name TEXT NOT NULL,
+		operation  TEXT NOT NULL CHECK (operation IN ('INSERT','UPDATE')),
+		payload    TEXT NOT NULL,
+		synced     INTEGER NOT NULL DEFAULT 0,
+		retry_count INTEGER NOT NULL DEFAULT 0,
+		created_at INTEGER NOT NULL DEFAULT (unixepoch())
+	);
+
+	CREATE INDEX IF NOT EXISTS idx_sync_queue_synced ON sync_queue(synced);
+	CREATE INDEX IF NOT EXISTS idx_sync_queue_created_at ON sync_queue(created_at);
 	`
 	_, err := s.db.Exec(schema)
 	if err != nil {
@@ -203,9 +230,17 @@ func (s *sqliteDB) seed() error {
 // ─────────────────────────────────────────────────────────────
 
 func (s *sqliteDB) Close() {
+	// Stop sync worker if running
+	if s.syncDone != nil {
+		close(s.syncDone)
+	}
 	if s.db != nil {
 		_ = s.db.Close()
 		log.Println("[DB] database closed")
+	}
+	// Re-encrypt the database file after closing.
+	if s.encryptCleanup != nil {
+		s.encryptCleanup()
 	}
 }
 
@@ -235,7 +270,14 @@ func (s *sqliteDB) PersistOrder(order *models.MasterOrder) error {
 		string(itemsJSON), string(subJSON),
 		order.CreatedAt.UTC().Format(time.RFC3339),
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	// Enqueue for D1 sync (async, non-blocking)
+	s.mu.Unlock()
+	s.enqueueSync("orders", "INSERT", order)
+	s.mu.Lock()
+	return nil
 }
 
 func (s *sqliteDB) ListOrders() ([]models.MasterOrder, error) {
@@ -642,7 +684,127 @@ func (s *sqliteDB) DeleteStaff(userID string) error {
 }
 
 // ─────────────────────────────────────────────────────────────
-//  Sync (no-op for pure-Go path — cloud sync not yet implemented)
+//  Sync Queue + Cloud Push
+// ─────────────────────────────────────────────────────────────
+
+// enqueueSync inserts a row into sync_queue so the background worker pushes it to D1.
+// Must be called while s.mu is NOT held (it acquires its own lock).
+func (s *sqliteDB) enqueueSync(tableName, operation string, payload interface{}) {
+	jsonData, err := json.Marshal(payload)
+	if err != nil {
+		log.Printf("[SYNC] marshal failed for %s: %v", tableName, err)
+		return
+	}
+	id := uuid.New().String()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err = s.db.Exec(
+		`INSERT INTO sync_queue (id, table_name, operation, payload, synced, retry_count, created_at)
+		 VALUES (?, ?, ?, ?, 0, 0, unixepoch())`,
+		id, tableName, operation, string(jsonData),
+	)
+	if err != nil {
+		log.Printf("[SYNC] enqueue failed for %s/%s: %v", tableName, operation, err)
+	}
+}
+
+// pendingSyncCount returns the number of unsynced rows.
+func (s *sqliteDB) pendingSyncCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var count int
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM sync_queue WHERE synced = 0`).Scan(&count)
+	return count
+}
+
+// syncPending pushes all unsynced rows to the Cloudflare Worker and marks them synced.
+func (s *sqliteDB) syncPending() {
+	s.mu.Lock()
+	rows, err := s.db.Query(
+		`SELECT id, table_name, operation, payload FROM sync_queue
+		 WHERE synced = 0 ORDER BY created_at ASC LIMIT 50`)
+	if err != nil {
+		s.mu.Unlock()
+		log.Printf("[SYNC] query pending failed: %v", err)
+		return
+	}
+
+	type pendingRow struct {
+		ID        string
+		TableName string
+		Operation string
+		Payload   string
+	}
+	var pending []pendingRow
+	for rows.Next() {
+		var r pendingRow
+		if err := rows.Scan(&r.ID, &r.TableName, &r.Operation, &r.Payload); err != nil {
+			continue
+		}
+		pending = append(pending, r)
+	}
+	rows.Close()
+	s.mu.Unlock()
+
+	if len(pending) == 0 {
+		return
+	}
+
+	log.Printf("[SYNC] pushing %d pending records to D1", len(pending))
+
+	client := &http.Client{Timeout: 15 * time.Second}
+	for _, row := range pending {
+		var method string
+		switch row.Operation {
+		case "INSERT":
+			method = "POST"
+		case "UPDATE":
+			method = "PATCH"
+		default:
+			continue
+		}
+
+		url := fmt.Sprintf("%s/sync/%s", s.syncURL, row.TableName)
+		req, err := http.NewRequest(method, url, bytes.NewBufferString(row.Payload))
+		if err != nil {
+			log.Printf("[SYNC] request build failed for %s: %v", row.ID, err)
+			continue
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", s.syncToken))
+
+		resp, err := client.Do(req)
+		if err != nil {
+			log.Printf("[SYNC] network error for %s: %v", row.ID, err)
+			s.incRetryCount(row.ID)
+			continue
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			s.markSynced(row.ID)
+		} else {
+			log.Printf("[SYNC] D1 rejected %s (status %d): %s", row.ID, resp.StatusCode, string(body))
+			s.incRetryCount(row.ID)
+		}
+	}
+}
+
+func (s *sqliteDB) markSynced(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, _ = s.db.Exec(`UPDATE sync_queue SET synced = 1 WHERE id = ?`, id)
+}
+
+func (s *sqliteDB) incRetryCount(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, _ = s.db.Exec(`UPDATE sync_queue SET retry_count = retry_count + 1 WHERE id = ?`, id)
+}
+
+// ─────────────────────────────────────────────────────────────
+//  StartSyncWorker — background goroutine that pushes to D1
 // ─────────────────────────────────────────────────────────────
 
 func (s *sqliteDB) StartSyncWorker(syncURL, syncToken string) error {
@@ -650,7 +812,26 @@ func (s *sqliteDB) StartSyncWorker(syncURL, syncToken string) error {
 		log.Println("[DB] SYNC_URL not set — sync worker not started")
 		return nil
 	}
-	log.Println("[DB] Cloud sync not yet implemented in pure-Go path — skipping")
+	s.syncURL = syncURL
+	s.syncToken = syncToken
+	s.syncDone = make(chan struct{})
+
+	go func() {
+		log.Printf("[SYNC] D1 sync worker started → %s", syncURL)
+		ticker := time.NewTicker(15 * time.Second)
+		defer ticker.Stop()
+		// Push immediately on start
+		s.syncPending()
+		for {
+			select {
+			case <-ticker.C:
+				s.syncPending()
+			case <-s.syncDone:
+				log.Println("[SYNC] D1 sync worker stopped")
+				return
+			}
+		}
+	}()
 	return nil
 }
 
