@@ -67,6 +67,7 @@ type MasterOrder struct {
 	Tax        float64     `json:"tax"`
 	Total      float64     `json:"total"`
 	Status     OrderStatus `json:"status"`
+	ServerNotes string     `json:"server_notes,omitempty"`
 	CreatedAt  time.Time   `json:"created_at"`
 }
 

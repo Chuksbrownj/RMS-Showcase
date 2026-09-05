@@ -154,8 +154,8 @@ function renderAuditModal() {
       </button>
     </div>
 
-    <!-- 3-Column Financial Summary Cards -->
-    <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:12px;">
+    <!-- 4-Column Financial Summary Cards -->
+    <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:12px;">
       <div style="background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.08); border-radius:14px; padding:12px 14px;">
         <span class="text-label-md text-on-surface-variant" style="font-size:11px; text-transform:uppercase;">Gross Sales</span>
         <div style="font-family:var(--font-mono); font-size:18px; font-weight:700; color:#FFFFFF; margin-top:4px;">
@@ -178,6 +178,17 @@ function renderAuditModal() {
           <div style="display:flex; justify-content:space-between;"><span>Cash:</span> <strong>${formatCurrency(xData.cashSales)}</strong></div>
           <div style="display:flex; justify-content:space-between;"><span>Card:</span> <strong>${formatCurrency(xData.cardSales)}</strong></div>
           <div style="display:flex; justify-content:space-between;"><span>Transfer:</span> <strong>${formatCurrency(xData.mobileSales)}</strong></div>
+        </div>
+      </div>
+
+      <div style="background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.08); border-radius:14px; padding:12px 14px;">
+        <span class="text-label-md text-on-surface-variant" style="font-size:11px; text-transform:uppercase;">Tip Summary</span>
+        <div style="font-family:var(--font-mono); font-size:18px; font-weight:700; color:#FFB703; margin-top:4px;">
+          ${formatCurrency(xData.totalTips || 0)}
+        </div>
+        <div style="font-size:11px; color:var(--color-on-surface-variant); margin-top:4px; display:flex; flex-direction:column; gap:2px;">
+          <div style="display:flex; justify-content:space-between;"><span>Cash (Decl):</span> <strong style="color:#4BDCA1;">${formatCurrency(xData.cashTipTotal || 0)}</strong></div>
+          <div style="display:flex; justify-content:space-between;"><span>Card (Owed):</span> <strong style="color:#60A5FA;">${formatCurrency(xData.cardTipTotal || 0)}</strong></div>
         </div>
       </div>
     </div>

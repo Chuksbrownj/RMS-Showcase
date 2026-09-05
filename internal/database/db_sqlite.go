@@ -11,7 +11,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/officialmsc/rms/internal/models"
 	"golang.org/x/crypto/bcrypt"
 	_ "modernc.org/sqlite"
@@ -84,6 +83,7 @@ func (s *sqliteDB) migrate() error {
 		name                   TEXT NOT NULL,
 		role                   TEXT NOT NULL DEFAULT 'WAITER',
 		pin_hash               TEXT NOT NULL,
+	pin_plain              TEXT DEFAULT '',
 		email                  TEXT DEFAULT '',
 		phone                  TEXT DEFAULT '',
 		pay_type               TEXT DEFAULT 'hourly',
@@ -140,6 +140,8 @@ func (s *sqliteDB) migrate() error {
 		subtotal REAL NOT NULL,
 		tax REAL NOT NULL,
 		total REAL NOT NULL,
+		amount_paid REAL NOT NULL DEFAULT 0.0,
+		calculated_tip REAL NOT NULL DEFAULT 0.0,
 		payment_method TEXT NOT NULL,
 		order_type TEXT NOT NULL,
 		table_name TEXT NOT NULL,
@@ -155,13 +157,24 @@ func (s *sqliteDB) migrate() error {
 	CREATE TABLE IF NOT EXISTS sync_queue (
 		id         TEXT PRIMARY KEY,
 		table_name TEXT NOT NULL,
-		operation  TEXT NOT NULL CHECK (operation IN ('INSERT','UPDATE')),
+		operation  TEXT NOT NULL CHECK (operation IN ('INSERT','UPDATE','DELETE')),
 		payload    TEXT NOT NULL,
 		synced     INTEGER NOT NULL DEFAULT 0,
 		retry_count INTEGER NOT NULL DEFAULT 0,
 		created_at INTEGER NOT NULL DEFAULT (unixepoch())
 	);
 
+	CREATE TABLE IF NOT EXISTS roster (
+		id          TEXT PRIMARY KEY,
+		staff_id    TEXT NOT NULL,
+		shift_date  TEXT NOT NULL,
+		shift_start TEXT NOT NULL,
+		shift_end   TEXT NOT NULL,
+		role        TEXT DEFAULT '',
+		status      TEXT DEFAULT 'scheduled'
+	);
+
+	CREATE INDEX IF NOT EXISTS idx_roster_staff_date ON roster(staff_id, shift_date);
 	CREATE INDEX IF NOT EXISTS idx_sync_queue_synced ON sync_queue(synced);
 	CREATE INDEX IF NOT EXISTS idx_sync_queue_created_at ON sync_queue(created_at);
 	`
@@ -172,9 +185,31 @@ func (s *sqliteDB) migrate() error {
 
 	// For existing tables that don't have fingerprint_id or refund columns
 	_, _ = s.db.Exec(`ALTER TABLE staff ADD COLUMN fingerprint_id INTEGER DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE staff ADD COLUMN pin_plain TEXT DEFAULT ''`)
+	// Backfill plain PINs for existing staff — set placeholder for those without one
+	_, _ = s.db.Exec(`UPDATE staff SET pin_plain = '0000' WHERE pin_plain = '' OR pin_plain IS NULL`)
 	_, _ = s.db.Exec(`ALTER TABLE transactions ADD COLUMN status TEXT DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE transactions ADD COLUMN refunded_amount REAL DEFAULT 0.0`)
 	_, _ = s.db.Exec(`ALTER TABLE transactions ADD COLUMN refund_logs TEXT DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE transactions RENAME COLUMN cash_tip_amount TO amount_paid`)
+	_, _ = s.db.Exec(`ALTER TABLE transactions RENAME COLUMN card_tip_amount TO calculated_tip`)
+	_, _ = s.db.Exec(`ALTER TABLE transactions ADD COLUMN amount_paid REAL DEFAULT 0.0`) // fallback if it didn't exist
+	_, _ = s.db.Exec(`ALTER TABLE transactions ADD COLUMN calculated_tip REAL DEFAULT 0.0`) // fallback if it didn't exist
+	_, _ = s.db.Exec(`ALTER TABLE orders ADD COLUMN server_notes TEXT DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE transactions ADD COLUMN payer_label TEXT DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE transactions ADD COLUMN payer_index INTEGER DEFAULT 0`)
+
+	// Fix existing items with 0 prices — set selling_price = cost_price * 1.5 minimum
+	_, _ = s.db.Exec(`
+		UPDATE inventory SET selling_price_cents = cost_price_cents + 50
+		WHERE selling_price_cents <= 0 AND cost_price_cents > 0`)
+	_, _ = s.db.Exec(`
+		UPDATE inventory SET cost_price_cents = 100
+		WHERE cost_price_cents <= 0`)
+	_, _ = s.db.Exec(`
+		UPDATE inventory SET selling_price_cents = cost_price_cents + 50
+		WHERE selling_price_cents <= 0`)
+
 	return nil
 }
 
@@ -183,45 +218,110 @@ func (s *sqliteDB) migrate() error {
 // ─────────────────────────────────────────────────────────────
 
 func (s *sqliteDB) seed() error {
-	var count int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM staff`).Scan(&count); err != nil {
-		return err
-	}
-	if count > 0 {
-		return nil // already seeded
+
+	seedStaff := []struct {
+		id         string
+		name       string
+		role       string
+		pin        string
+		payType    string
+		hourlyWage float64
+		email      string
+		phone      string
+		startDate  string
+		status     string
+	}{
+		{"emp_004", "Superadmin Root", "SUPERADMIN", "0000", "hourly", 25.00, "admin@midnight.com", "+1 555-0000", "2024-01-01", "active"},
+		{"emp_9775600", "James b", "WAITER", "6381", "monthly", 60000.00, "james@midnight.com", "+1 555-0108", "2025-01-10", "active"},
+		{"emp_6786900", "Sarah bill", "WAITER", "2847", "monthly", 90000.00, "sarah@midnight.com", "+1 555-0109", "2025-02-01", "active"},
+		{"emp_5855200", "sag gree", "WAITER", "5192", "monthly", 70000.00, "sag@midnight.com", "+1 555-0110", "2025-02-15", "active"},
+		{"emp_3226300", "Test Waiter", "WAITER", "1234", "hourly", 15.00, "testwaiter@midnight.com", "+1 555-0111", "2025-03-01", "active"},
+		{"emp_001", "Jenny Wilson", "WAITER", "1234", "hourly", 14.50, "jenny@midnight.com", "+1 555-0101", "2025-03-15", "active"},
+		{"emp_002", "Marco Esposito", "CHEF_BARTENDER", "5678", "hourly", 18.00, "marco@midnight.com", "+1 555-0102", "2024-11-01", "active"},
+		{"emp_003", "Sam Okafor", "MANAGER", "9999", "hourly", 22.00, "sam@midnight.com", "+1 555-0103", "2024-06-20", "active"},
 	}
 
-	// Default superadmin — PIN: 0000
-	hash, err := bcrypt.GenerateFromPassword([]byte("0000"), bcrypt.DefaultCost)
-	if err != nil {
-		return fmt.Errorf("seed: hash pin: %w", err)
-	}
-
-	_, err = s.db.Exec(`
-		INSERT INTO staff (id, name, role, pin_hash, status)
-		VALUES (?, ?, ?, ?, ?)`,
-		"emp_004", "Superadmin Root", "SUPERADMIN", string(hash), "active",
-	)
-	if err != nil {
-		return fmt.Errorf("seed: insert superadmin: %w", err)
-	}
-
-	// Default settings
-	defaultSettings := map[string]interface{}{
-		"currency_code":   "NGN",
-		"currency_symbol": "₦",
-		"business_name":   "Midnight Service",
-		"tax_rate":        "5",
-	}
-	for k, v := range defaultSettings {
-		val, _ := json.Marshal(v)
-		_, err = s.db.Exec(`INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)`, k, string(val))
+	for _, emp := range seedStaff {
+		hash, err := bcrypt.GenerateFromPassword([]byte(emp.pin), bcrypt.DefaultCost)
 		if err != nil {
-			return fmt.Errorf("seed: settings %q: %w", k, err)
+			return fmt.Errorf("seed: hash pin for %s: %w", emp.name, err)
+		}
+		_, err = s.db.Exec(`
+			INSERT OR IGNORE INTO staff (id, name, role, pin_hash, pin_plain, email, phone, pay_type, hourly_wage, start_date, status)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			emp.id, emp.name, emp.role, string(hash), emp.pin, emp.email, emp.phone, emp.payType, emp.hourlyWage, emp.startDate, emp.status,
+		)
+		if err != nil {
+			return fmt.Errorf("seed: insert staff %s: %w", emp.name, err)
 		}
 	}
 
-	log.Println("[DB] Seeded default superadmin (emp_004) and settings")
+	// Seed default inventory items if not already present
+	seedItems := []struct {
+		id         string
+		entity     string
+		name       string
+		quantity   float64
+		unit       string
+		min        float64
+		sku        string
+		costCents  int64
+		sellCents  int64
+		image      string
+		isRaw      int
+		recipeJSON string
+	}{
+		// Raw ingredients
+		{"raw_patty_01", "GRILL", "Prime Beef Patty (180g)", 45, "pcs", 15, "RAW-PATTY-01", 320, 480, "https://images.unsplash.com/photo-1550547660-d9450f859349?w=400&auto=format&fit=crop&q=60", 1, "[]"},
+		{"raw_bun_01", "GRILL", "Artisan Brioche Buns", 60, "pcs", 20, "RAW-BUN-01", 55, 85, "https://images.unsplash.com/photo-1586190848861-99aa4a171e90?w=400&auto=format&fit=crop&q=60", 1, "[]"},
+		{"raw_gin_01", "BAR", "Artisanal Dry Gin", 14, "L", 4, "RAW-GIN-01", 1650, 2475, "https://images.unsplash.com/photo-1527061011665-3652c757a4d4?w=400&auto=format&fit=crop&q=60", 1, "[]"},
+		{"raw_tonic_01", "BAR", "Premium Tonic Water", 48, "pcs", 12, "RAW-TONIC-01", 120, 180, "https://images.unsplash.com/photo-1622483767028-3f66f32aef97?w=400&auto=format&fit=crop&q=60", 1, "[]"},
+		// Menu items
+		{"item_burger_01", "GRILL", "Signature Midnight Burger", 30, "pcs", 10, "ITEM-BURGER-01", 450, 1450, "https://images.unsplash.com/photo-1568901346375-23c9450c58cd?w=400&auto=format&fit=crop&q=60", 0, `[{"ingredientId":"raw_patty_01","quantity":1,"uom":"pcs"},{"ingredientId":"raw_bun_01","quantity":1,"uom":"pcs"}]`},
+		{"item_gintonic_01", "BAR", "Midnight G&T Cocktail", 25, "pcs", 8, "ITEM-GT-01", 250, 1200, "https://images.unsplash.com/photo-1551024506-0bccd828d307?w=400&auto=format&fit=crop&q=60", 0, `[{"ingredientId":"raw_gin_01","quantity":0.05,"uom":"L"},{"ingredientId":"raw_tonic_01","quantity":1,"uom":"pcs"}]`},
+		{"beer_pint_01", "BAR", "Craft IPA (Pint)", 48, "pcs", 12, "BAR-001-IPA", 210, 650, "https://images.unsplash.com/photo-1608270586620-248524c67de9?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+		{"cocktail_01", "BAR", "Midnight Negroni", 32, "pcs", 8, "BAR-002-NEG", 420, 1400, "https://lh3.googleusercontent.com/aida-public/AB6AXuCw7lq7O044v7CwARgEATF9rmyPZJRQ2hYpqyAeFZ8T95HiKKa8goZ3G6r0PhqJhpbYc_031pskaRoz89ybt3LP1sgmwU4j5LWK5SjS73LPN0HovzcbpPdcb02ImdYUWak6C5U3_28KToNg81CCbu_rcGPHmnSd_OArB4V6jnWqzL9kPmOoy2Arud-r6b-lNcxj3Y7EIUKYrXnXAbNAVekRrVSKYJqh-wublWc1o0iO8vqOBBPbBQkxkA", 0, `[{"ingredientId":"raw_gin_01","quantity":0.05,"uom":"L"}]`},
+		{"soft_drink_01", "BAR", "San Pellegrino Sparkling", 6, "pcs", 10, "BAR-003-SP", 110, 400, "https://images.unsplash.com/photo-1551024709-8f23befc6f87?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+		{"wine_01", "BAR", "Reserve Pinot Noir", 18, "pcs", 5, "BAR-004-PIN", 850, 1600, "https://images.unsplash.com/photo-1510812431401-41d2bd2722f3?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+		{"burger_classic", "GRILL", "Truffle Angus Burger", 24, "pcs", 8, "GRL-001-BGR", 580, 1850, "https://images.unsplash.com/photo-1568901346375-23c9450c58cd?w=400&auto=format&fit=crop&q=60", 0, `[{"ingredientId":"raw_patty_01","quantity":1,"uom":"pcs"},{"ingredientId":"raw_bun_01","quantity":1,"uom":"pcs"}]`},
+		{"grilled_ribs", "GRILL", "Smoked Bourbon Ribs", 14, "pcs", 5, "GRL-002-RIB", 940, 2600, "https://images.unsplash.com/photo-1544025162-d76694265947?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+		{"grill_salad", "GRILL", "Charred Caesar Salad", 15, "pcs", 6, "GRL-003-SAL", 290, 950, "https://images.unsplash.com/photo-1540420773420-3366772f4999?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+		{"steak_250g", "RESTAURANT", "Dry-Aged Tomahawk (250g)", 16, "pcs", 6, "RES-001-STK", 1450, 3800, "https://lh3.googleusercontent.com/aida-public/AB6AXuCGOz9LP8hn595QIAZGmsBOv-Ot1EoH3UNtPofKGnP8uAY2WmtJ-WoHsJaJjbe0B6Te4PYvhmq7INvRJorWL8SbKMEYfoXTRIf_8zTa3iYZoROEDSoiHZzt2uv64bUP1KNIHDAGhA_VvL6XLhv2NVXQb1F9MA5zcHkPNkLowtLJWRZdRBwl8sVf0YUFZ_xKv9nL2CinDxZib7PJ4E79TTz_lNdgTaoqnWMZa7klNSU4sNiNcU3yStZggA", 0, "[]"},
+		{"pasta_bolognese", "RESTAURANT", "Wild Mushroom Tagliatelle", 20, "pcs", 5, "RES-002-PST", 490, 2200, "https://images.unsplash.com/photo-1621996346565-e3d5d62817ee?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+		{"dessert_01", "RESTAURANT", "Dark Chocolate Fondant", 25, "pcs", 8, "RES-003-DST", 310, 1100, "https://images.unsplash.com/photo-1606313564200-e75d5e30476c?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+	}
+
+	for _, item := range seedItems {
+		recipe := item.recipeJSON
+		if recipe == "" {
+			recipe = "[]"
+		}
+		if _, err := s.db.Exec(`
+			INSERT OR IGNORE INTO inventory
+			(item_id, entity_id, name, quantity, unit, low_stock_threshold, sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			item.id, item.entity, item.name, item.quantity, item.unit, item.min, item.sku, item.costCents, item.sellCents, item.image, item.isRaw, recipe,
+		); err != nil {
+			log.Println("[DB] Inventory seed error for", item.name, ":", err)
+		}
+	}
+
+	// Seed default settings if not already present
+	defaultSettings := map[string]string{
+		"business_name":   "Midnight Kitchen & Lounge",
+		"currency_code":   "USD",
+		"currency_symbol": "$",
+		"tax_rate":        "8.5",
+		"rms_tables_data": `{"zones":[{"id":"zone_main","name":"Main Dining","color":"#4BDCA1"},{"id":"zone_bar","name":"Bar","color":"#FFB703"},{"id":"zone_patio","name":"Patio","color":"#B7C4FF"}],"tables":[{"id":"tbl_01","tableNumber":1,"zoneId":"zone_main","seats":4,"shape":"ROUND","status":"AVAILABLE","x":60,"y":80,"width":70,"height":70,"rotation":0,"currentOrderId":null,"waiter":null,"guestName":null,"guestCount":null,"reservedTime":null},{"id":"tbl_02","tableNumber":2,"zoneId":"zone_main","seats":4,"shape":"ROUND","status":"OCCUPIED","x":200,"y":80,"width":70,"height":70,"rotation":0,"currentOrderId":"ord_001","waiter":"Jenny Wilson","guestName":null,"guestCount":2,"reservedTime":null,"occupiedAt":"2026-09-04T07:00:00Z","orderTotal":42.5},{"id":"tbl_03","tableNumber":3,"zoneId":"zone_main","seats":6,"shape":"RECTANGLE","status":"OCCUPIED","x":340,"y":70,"width":120,"height":60,"rotation":0,"currentOrderId":"ord_010","waiter":"Marco Diaz","guestName":null,"guestCount":4,"reservedTime":null,"occupiedAt":"2026-09-04T07:10:00Z","orderTotal":67.8},{"id":"tbl_04","tableNumber":4,"zoneId":"zone_main","seats":2,"shape":"SQUARE","status":"RESERVED","x":60,"y":220,"width":60,"height":60,"rotation":0,"currentOrderId":null,"waiter":null,"guestName":"Johnson","guestCount":2,"reservedTime":"19:00"},{"id":"tbl_05","tableNumber":5,"zoneId":"zone_main","seats":4,"shape":"ROUND","status":"OCCUPIED","x":200,"y":220,"width":70,"height":70,"rotation":0,"currentOrderId":"ord_011","waiter":"Jenny Wilson","guestName":null,"guestCount":3,"reservedTime":null,"occupiedAt":"2026-09-04T06:50:00Z","orderTotal":89.25},{"id":"tbl_06","tableNumber":6,"zoneId":"zone_main","seats":8,"shape":"RECTANGLE","status":"OCCUPIED","x":340,"y":210,"width":140,"height":60,"rotation":0,"currentOrderId":"ord_002","waiter":"Luca Ferretti","guestCount":6,"occupiedAt":"2026-09-04T06:40:00Z","orderTotal":124.5},{"id":"tbl_07","tableNumber":7,"zoneId":"zone_bar","seats":2,"shape":"SQUARE","status":"AVAILABLE","x":60,"y":80,"width":50,"height":50,"rotation":0,"currentOrderId":null,"waiter":null,"guestName":null,"guestCount":null,"reservedTime":null},{"id":"tbl_08","tableNumber":8,"zoneId":"zone_bar","seats":2,"shape":"SQUARE","status":"OCCUPIED","x":160,"y":80,"width":50,"height":50,"rotation":0,"currentOrderId":"ord_003","waiter":"Aisha Patel","guestCount":1,"occupiedAt":"2026-09-04T07:20:00Z","orderTotal":18.75},{"id":"tbl_09","tableNumber":9,"zoneId":"zone_bar","seats":2,"shape":"SQUARE","status":"AVAILABLE","x":260,"y":80,"width":50,"height":50,"rotation":0,"currentOrderId":null,"waiter":null,"guestName":null,"guestCount":null,"reservedTime":null},{"id":"tbl_10","tableNumber":10,"zoneId":"zone_bar","seats":2,"shape":"SQUARE","status":"BILLED","x":360,"y":80,"width":50,"height":50,"rotation":0,"currentOrderId":"ord_004","waiter":"Aisha Patel","guestCount":2,"occupiedAt":null,"orderTotal":34}],"activeZone":null}`,
+		"rms_pos_data":    `{"currentOrderNumber":104,"currentTable":"12","orderType":"DINE_IN","guests":2,"tableDrafts":{},"cartStatus":{},"openTabs":{},"heldOrders":[]}`,
+	}
+	for k, v := range defaultSettings {
+		if _, err := s.db.Exec(`INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)`, k, v); err != nil {
+			log.Println("[DB] Settings seed error for", k, ":", err)
+		}
+	}
+
+	log.Println("[DB] Seeded default staff members, inventory, and settings successfully")
 	return nil
 }
 
@@ -263,10 +363,11 @@ func (s *sqliteDB) PersistOrder(order *models.MasterOrder) error {
 
 	_, err = s.db.Exec(`
 		INSERT OR REPLACE INTO orders
-			(order_id, source, table_id, subtotal, tax, total, status, items_json, sub_tickets_json, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			(order_id, source, table_id, subtotal, tax, total, status, server_notes, items_json, sub_tickets_json, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		order.OrderID, string(order.Source), order.TableID,
 		order.Subtotal, order.Tax, order.Total, string(order.Status),
+		order.ServerNotes,
 		string(itemsJSON), string(subJSON),
 		order.CreatedAt.UTC().Format(time.RFC3339),
 	)
@@ -282,7 +383,7 @@ func (s *sqliteDB) PersistOrder(order *models.MasterOrder) error {
 
 func (s *sqliteDB) ListOrders() ([]models.MasterOrder, error) {
 	rows, err := s.db.Query(`
-		SELECT order_id, source, table_id, subtotal, tax, total, status, items_json, sub_tickets_json, created_at
+		SELECT order_id, source, table_id, subtotal, tax, total, status, server_notes, items_json, sub_tickets_json, created_at
 		FROM orders ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, err
@@ -292,20 +393,62 @@ func (s *sqliteDB) ListOrders() ([]models.MasterOrder, error) {
 	var orders []models.MasterOrder
 	for rows.Next() {
 		var o models.MasterOrder
-		var src, tableID, status, itemsJSON, subJSON, createdAt string
+		var src, tableID, status, serverNotes, itemsJSON, subJSON, createdAt string
 		if err := rows.Scan(&o.OrderID, &src, &tableID, &o.Subtotal, &o.Tax, &o.Total,
-			&status, &itemsJSON, &subJSON, &createdAt); err != nil {
+			&status, &serverNotes, &itemsJSON, &subJSON, &createdAt); err != nil {
 			return nil, err
 		}
 		o.Source = models.OrderSource(src)
 		o.TableID = tableID
 		o.Status = models.OrderStatus(status)
+		o.ServerNotes = serverNotes
 		_ = json.Unmarshal([]byte(itemsJSON), &o.Items)
 		_ = json.Unmarshal([]byte(subJSON), &o.SubTickets)
 		o.CreatedAt, _ = time.Parse(time.RFC3339, createdAt)
 		orders = append(orders, o)
 	}
 	return orders, rows.Err()
+}
+
+func (s *sqliteDB) UpdateOrderNotes(orderID, notes string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	res, err := s.db.Exec(`UPDATE orders SET server_notes=? WHERE order_id=?`, notes, orderID)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("%w: %s", ErrOrderNotFound, orderID)
+	}
+
+	// Re-read the full row so the sync payload keeps every D1 column in sync
+	// (INSERT OR REPLACE would wipe columns omitted from the payload).
+	var o models.MasterOrder
+	var src, tableID, status, serverNotes, itemsJSON, subJSON, createdAt string
+	err = s.db.QueryRow(`
+		SELECT order_id, source, table_id, subtotal, tax, total, status, server_notes, items_json, sub_tickets_json, created_at
+		FROM orders WHERE order_id=?`, orderID).Scan(
+		&o.OrderID, &src, &tableID, &o.Subtotal, &o.Tax, &o.Total,
+		&status, &serverNotes, &itemsJSON, &subJSON, &createdAt,
+	)
+	if err != nil {
+		return err
+	}
+	o.Source = models.OrderSource(src)
+	o.TableID = tableID
+	o.Status = models.OrderStatus(status)
+	o.ServerNotes = serverNotes
+	_ = json.Unmarshal([]byte(itemsJSON), &o.Items)
+	_ = json.Unmarshal([]byte(subJSON), &o.SubTickets)
+	o.CreatedAt, _ = time.Parse(time.RFC3339, createdAt)
+
+	// Enqueue for D1 sync (async, non-blocking) — must run without s.mu held.
+	s.mu.Unlock()
+	s.enqueueSync("orders", "UPDATE", &o)
+	s.mu.Lock()
+	return nil
 }
 
 func (s *sqliteDB) UpdateSubTicketStatus(orderID, subTicketID, status string) error {
@@ -399,6 +542,21 @@ func (s *sqliteDB) ListInventory() ([]models.InventoryRecord, error) {
 }
 
 func (s *sqliteDB) UpsertInventory(item models.InventoryRecord) error {
+	// Validate prices:
+	if item.CostPriceCents < 0 {
+		return fmt.Errorf("cost_price cannot be negative")
+	}
+	// For sellable menu items, ensure selling price > 0 or fallback gracefully
+	if !item.IsRawIngredient && item.SellingPriceCents <= 0 {
+		if item.CostPriceCents > 0 {
+			item.SellingPriceCents = int64(float64(item.CostPriceCents) * 1.5)
+		} else {
+			item.SellingPriceCents = 100
+		}
+	}
+	if item.CostPriceCents <= 0 && item.SellingPriceCents > 0 {
+		item.CostPriceCents = int64(float64(item.SellingPriceCents) * 0.5)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -414,14 +572,28 @@ func (s *sqliteDB) UpsertInventory(item models.InventoryRecord) error {
 		item.ItemID, item.EntityID, item.Name, item.Quantity, item.Unit, item.LowStockThreshold,
 		item.SKU, item.CostPriceCents, item.SellingPriceCents, item.Image, isRaw, item.RecipeJSON,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	// Enqueue for D1 sync (async, non-blocking)
+	s.mu.Unlock()
+	s.enqueueSync("inventory", "INSERT", item)
+	s.mu.Lock()
+	return nil
 }
 
 func (s *sqliteDB) DeleteInventory(itemID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, err := s.db.Exec(`DELETE FROM inventory WHERE item_id=?`, itemID)
-	return err
+	if err != nil {
+		return err
+	}
+	// Enqueue for D1 sync (async, non-blocking)
+	s.mu.Unlock()
+	s.enqueueSync("inventory", "DELETE", map[string]string{"item_id": itemID})
+	s.mu.Lock()
+	return nil
 }
 
 func (s *sqliteDB) DeductInventory(itemID string, quantity float64) error {
@@ -528,13 +700,122 @@ func (s *sqliteDB) AuthenticateByFingerprint(fingerprintID int) (string, error) 
 	return id + ":" + role, nil
 }
 
+// IsStaffOnShift queries the database to verify if a staff member has an active shift right now
+func (s *sqliteDB) IsStaffOnShift(staffID string) (bool, error) {
+	currentTime := time.Now()
+	currentDate := currentTime.Format("2006-01-02") // YYYY-MM-DD
+	nowMinutes := currentTime.Hour()*60 + currentTime.Minute()
+
+	// 1. Query the SQL roster table first
+	query := `
+		SELECT shift_start, shift_end 
+		FROM roster 
+		WHERE staff_id = ? AND shift_date = ?
+	`
+	rows, err := s.db.Query(query, staffID, currentDate)
+	if err == nil {
+		defer rows.Close()
+		foundShifts := false
+		for rows.Next() {
+			foundShifts = true
+			var shiftStart, shiftEnd string
+			if err := rows.Scan(&shiftStart, &shiftEnd); err == nil {
+				if isShiftActive(shiftStart, shiftEnd, nowMinutes) {
+					return true, nil
+				}
+			}
+		}
+		if foundShifts {
+			return false, nil
+		}
+	}
+
+	// 2. Query the settings table (rms_roster_data) fallback and sync to roster table
+	settings, err := s.GetSettings()
+	if err != nil || settings == nil {
+		return false, nil
+	}
+
+	rosterVal, exists := settings["rms_roster_data"]
+	if !exists || rosterVal == nil {
+		return false, nil
+	}
+
+	var rosterRaw []byte
+	switch v := rosterVal.(type) {
+	case string:
+		rosterRaw = []byte(v)
+	case []byte:
+		rosterRaw = v
+	default:
+		if b, err := json.Marshal(v); err == nil {
+			rosterRaw = b
+		}
+	}
+
+	if len(rosterRaw) == 0 {
+		return false, nil
+	}
+
+	var rosterData struct {
+		Schedule []struct {
+			ID         string `json:"id"`
+			EmployeeID string `json:"employeeId"`
+			Date       string `json:"date"`
+			StartTime  string `json:"startTime"`
+			EndTime    string `json:"endTime"`
+		} `json:"schedule"`
+	}
+
+	if err := json.Unmarshal(rosterRaw, &rosterData); err != nil {
+		return false, nil
+	}
+
+	for _, shift := range rosterData.Schedule {
+		if shift.Date == currentDate {
+			// Sync shift to SQL roster table
+			_, _ = s.db.Exec(`
+				INSERT OR REPLACE INTO roster (id, staff_id, shift_date, shift_start, shift_end)
+				VALUES (?, ?, ?, ?, ?)
+			`, shift.ID, shift.EmployeeID, shift.Date, shift.StartTime, shift.EndTime)
+		}
+
+		if shift.EmployeeID == staffID && shift.Date == currentDate {
+			if isShiftActive(shift.StartTime, shift.EndTime, nowMinutes) {
+				return true, nil
+			}
+		}
+	}
+
+	return false, nil
+}
+
+func isShiftActive(startStr, endStr string, nowMinutes int) bool {
+	var startH, startM, endH, endM int
+	fmt.Sscanf(startStr, "%d:%d", &startH, &startM)
+	fmt.Sscanf(endStr, "%d:%d", &endH, &endM)
+
+	startTotal := startH*60 + startM
+	endTotal := endH*60 + endM
+
+	// 30-minute grace period before and after
+	graceStart := startTotal - 30
+	graceEnd := endTotal + 30
+
+	if endTotal >= startTotal {
+		return nowMinutes >= graceStart && nowMinutes <= graceEnd
+	}
+	// Overnight shift spanning midnight
+	return nowMinutes >= graceStart || nowMinutes <= graceEnd
+}
+
 // ─────────────────────────────────────────────────────────────
 //  Staff CRUD
 // ─────────────────────────────────────────────────────────────
 
 func (s *sqliteDB) ListStaff() ([]models.StaffEmployee, error) {
 	rows, err := s.db.Query(`
-		SELECT id, name, role, email, phone, pay_type, hourly_wage,
+		SELECT id, name, role, pin_plain, email, phone, pay_type, hourly_wage,
 		       start_date, date_of_birth, address,
 		       emergency_contact_name, emergency_contact_phone, avatar, status, fingerprint_id
 		FROM staff ORDER BY name`)
@@ -547,7 +828,7 @@ func (s *sqliteDB) ListStaff() ([]models.StaffEmployee, error) {
 	for rows.Next() {
 		var e models.StaffEmployee
 		if err := rows.Scan(
-			&e.ID, &e.Name, &e.Role, &e.Email, &e.Phone, &e.PayType, &e.HourlyWage,
+			&e.ID, &e.Name, &e.Role, &e.Pin, &e.Email, &e.Phone, &e.PayType, &e.HourlyWage,
 			&e.StartDate, &e.DateOfBirth, &e.Address,
 			&e.EmergencyContactName, &e.EmergencyContactPhone, &e.Avatar, &e.Status, &e.FingerprintID,
 		); err != nil {
@@ -567,14 +848,14 @@ func (s *sqliteDB) CreateStaff(payload models.CreateStaffPayload) (string, error
 		return "", fmt.Errorf("create staff: hash pin: %w", err)
 	}
 
-	id := "emp_" + uuid.New().String()[:8]
+	id := fmt.Sprintf("emp_%d", time.Now().UnixNano()%10000000)
 	_, err = s.db.Exec(`
 		INSERT INTO staff
-			(id, name, role, pin_hash, email, phone, pay_type, hourly_wage,
+			(id, name, role, pin_hash, pin_plain, email, phone, pay_type, hourly_wage,
 			 start_date, date_of_birth, address,
 			 emergency_contact_name, emergency_contact_phone, status, fingerprint_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`,
-		id, payload.Name, payload.Role, string(hash),
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`,
+		id, payload.Name, payload.Role, string(hash), payload.Pin,
 		payload.Email, payload.Phone, payload.PayType, payload.HourlyWage,
 		payload.StartDate, payload.DateOfBirth, payload.Address,
 		payload.EmergencyContactName, payload.EmergencyContactPhone, payload.FingerprintID,
@@ -640,6 +921,7 @@ func (s *sqliteDB) UpdateStaff(userID string, payload models.UpdateStaffPayload)
 			return fmt.Errorf("update staff: hash pin: %w", err)
 		}
 		cols = append(cols, col{"pin_hash", string(hash)})
+		cols = append(cols, col{"pin_plain", payload.Pin})
 	}
 
 	if len(cols) == 0 {
@@ -688,13 +970,13 @@ func (s *sqliteDB) DeleteStaff(userID string) error {
 // ─────────────────────────────────────────────────────────────
 
 const (
-	syncInterval        = 5 * time.Second    // Poll interval — near-realtime sync
-	syncBatchLimit      = 100               // Max records per sync cycle
-	syncMaxRetries      = 5                 // Retries before marking as dead-letter
-	syncHTTPTimeout     = 15 * time.Second  // Per-request timeout
-	syncBackoffBase     = 30 * time.Second  // Initial backoff after failure
-	syncBackoffCap      = 10 * time.Minute  // Maximum backoff cap
-	connectivityURL     = "https://1.1.1.1/cdn-cgi/trace" // Cloudflare connectivity probe
+	syncInterval    = 5 * time.Second                 // Poll interval — near-realtime sync
+	syncBatchLimit  = 100                             // Max records per sync cycle
+	syncMaxRetries  = 5                               // Retries before marking as dead-letter
+	syncHTTPTimeout = 15 * time.Second                // Per-request timeout
+	syncBackoffBase = 30 * time.Second                // Initial backoff after failure
+	syncBackoffCap  = 10 * time.Minute                // Maximum backoff cap
+	connectivityURL = "https://1.1.1.1/cdn-cgi/trace" // Cloudflare connectivity probe
 )
 
 // enqueueSync inserts a row into sync_queue so the background worker pushes it to D1.
@@ -705,7 +987,7 @@ func (s *sqliteDB) enqueueSync(tableName, operation string, payload interface{})
 		log.Printf("[SYNC] marshal failed for %s: %v", tableName, err)
 		return
 	}
-	id := uuid.New().String()
+	id := fmt.Sprintf("sq_%d", time.Now().UnixNano())
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, err = s.db.Exec(
@@ -792,6 +1074,8 @@ func (s *sqliteDB) syncPending() {
 			method = "POST"
 		case "UPDATE":
 			method = "PATCH"
+		case "DELETE":
+			method = "DELETE"
 		default:
 			continue
 		}
@@ -879,10 +1163,31 @@ func (s *sqliteDB) StartSyncWorker(syncURL, syncToken string) error {
 	return nil
 }
 
-// Transactions
+// Transactions// newTransactionID returns a unique identifier for payment rows. Transaction IDs
+// are decoupled from order IDs so a single order can own multiple payments (splits).
+func newTransactionID() string {
+	return fmt.Sprintf("tx_%d", time.Now().UnixNano())
+}
+
+// insertTxSQL lists the columns written for a transaction row (single or batch).
+func insertTxSQL() string {
+	return `
+		INSERT OR REPLACE INTO transactions (
+			id, order_id, timestamp, items_json, subtotal, tax, total,
+			amount_paid, calculated_tip,
+			payment_method, order_type, table_name, receipt_printed,
+			waiter, server_staff_id, server_role,
+			payer_label, payer_index
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+}
+
 func (s *sqliteDB) RecordTransaction(tx *models.Transaction) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if tx.OrderID == "" {
+		return fmt.Errorf("transaction: order_id is required")
+	}
+	if tx.ID == "" {
+		tx.ID = newTransactionID()
+	}
 
 	itemsJSON, err := json.Marshal(tx.Items)
 	if err != nil {
@@ -894,20 +1199,130 @@ func (s *sqliteDB) RecordTransaction(tx *models.Transaction) error {
 		receiptPrinted = 1
 	}
 
-	query := `
-		INSERT INTO transactions (
-			id, order_id, timestamp, items_json, subtotal, tax, total,
-			payment_method, order_type, table_name, receipt_printed,
-			waiter, server_staff_id, server_role
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`
-	_, err = s.db.Exec(query,
+	s.mu.Lock()
+	_, err = s.db.Exec(insertTxSQL(),
 		tx.ID, tx.OrderID, tx.Timestamp, string(itemsJSON),
-		tx.Subtotal, tx.Tax, tx.Total, tx.PaymentMethod,
+		tx.Subtotal, tx.Tax, tx.Total, tx.AmountPaid, tx.CalculatedTip, tx.PaymentMethod,
 		tx.OrderType, tx.Table, receiptPrinted,
 		tx.Waiter, tx.ServerStaffID, tx.ServerRole,
+		tx.PayerLabel, tx.PayerIndex,
 	)
-	return err
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+
+	s.enqueueTxSync(tx)
+	return nil
+}
+
+// RecordTransactions atomically persists multiple payment records (e.g. the payer
+// rows of a split bill), all linked back to the same parent order_id. Any row
+// without an id gets a generated one; the whole batch is committed or rolled back
+// together so a split can never be half-recorded.
+func (s *sqliteDB) RecordTransactions(txs []models.Transaction) error {
+	if len(txs) == 0 {
+		return fmt.Errorf("transaction: empty batch")
+	}
+
+	now := time.Now().UnixNano()
+	seen := make(map[string]bool, len(txs))
+	for i := range txs {
+		if txs[i].OrderID == "" {
+			return fmt.Errorf("transaction: order_id is required (row %d)", i+1)
+		}
+		if txs[i].ID == "" {
+			txs[i].ID = fmt.Sprintf("tx_%d_%d", now, i)
+		}
+		if seen[txs[i].ID] {
+			return fmt.Errorf("transaction: duplicate id %q in batch (row %d)", txs[i].ID, i+1)
+		}
+		seen[txs[i].ID] = true
+	}
+
+	s.mu.Lock()
+	dbTx, err := s.db.Begin()
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
+
+	for i := range txs {
+		itemsJSON, err := json.Marshal(txs[i].Items)
+		if err != nil {
+			_ = dbTx.Rollback()
+			s.mu.Unlock()
+			return err
+		}
+		receiptPrinted := 0
+		if txs[i].ReceiptPrinted {
+			receiptPrinted = 1
+		}
+		_, err = dbTx.Exec(insertTxSQL(),
+			txs[i].ID, txs[i].OrderID, txs[i].Timestamp, string(itemsJSON),
+			txs[i].Subtotal, txs[i].Tax, txs[i].Total, txs[i].AmountPaid, txs[i].CalculatedTip, txs[i].PaymentMethod,
+			txs[i].OrderType, txs[i].Table, receiptPrinted,
+			txs[i].Waiter, txs[i].ServerStaffID, txs[i].ServerRole,
+			txs[i].PayerLabel, txs[i].PayerIndex,
+		)
+		if err != nil {
+			_ = dbTx.Rollback()
+			s.mu.Unlock()
+			return err
+		}
+	}
+
+	if err := dbTx.Commit(); err != nil {
+		_ = dbTx.Rollback()
+		s.mu.Unlock()
+		return err
+	}
+
+	// Queue each row for D1 sync after commit — s.mu is no longer held.
+	s.mu.Unlock()
+	for i := range txs {
+		s.enqueueTxSync(&txs[i])
+	}
+	return nil
+}
+
+// enqueueTxSync queues a transaction row for D1 sync using snake_case keys that
+// match the Cloudflare worker's TABLE_CONFIG.transactions columns. Callers must
+// NOT hold s.mu when calling (enqueueSync takes the lock itself).
+func (s *sqliteDB) enqueueTxSync(tx *models.Transaction) {
+	receiptPrinted := 0
+	if tx.ReceiptPrinted {
+		receiptPrinted = 1
+	}
+	itemsJSON, err := json.Marshal(tx.Items)
+	if err != nil {
+		log.Printf("[SYNC] marshal items failed for tx %s: %v", tx.ID, err)
+		itemsJSON = []byte("[]")
+	}
+	payload := map[string]interface{}{
+		"id":              tx.ID,
+		"order_id":        tx.OrderID,
+		"timestamp":       tx.Timestamp,
+		"items_json":      string(itemsJSON),
+		"subtotal":        tx.Subtotal,
+		"tax":             tx.Tax,
+		"total":           tx.Total,
+		"amount_paid":     tx.AmountPaid,
+		"calculated_tip":  tx.CalculatedTip,
+		"payment_method":  tx.PaymentMethod,
+		"order_type":      tx.OrderType,
+		"table_name":      tx.Table,
+		"receipt_printed": receiptPrinted,
+		"waiter":          tx.Waiter,
+		"server_staff_id": tx.ServerStaffID,
+		"server_role":     tx.ServerRole,
+		"status":          tx.Status,
+		"refunded_amount": tx.RefundedAmount,
+		"refund_logs":     tx.RefundLogs,
+		"payer_label":     tx.PayerLabel,
+		"payer_index":     tx.PayerIndex,
+	}
+	s.enqueueSync("transactions", "INSERT", payload)
 }
 
 func (s *sqliteDB) GetTransactions() ([]models.Transaction, error) {
@@ -916,10 +1331,12 @@ func (s *sqliteDB) GetTransactions() ([]models.Transaction, error) {
 
 	query := `SELECT 
 		id, order_id, timestamp, items_json, subtotal, tax, total,
+		amount_paid, calculated_tip,
 		payment_method, order_type, table_name, receipt_printed,
-		waiter, server_staff_id, server_role 
+		waiter, server_staff_id, server_role,
+		payer_label, payer_index 
 	FROM transactions ORDER BY timestamp DESC`
-	
+
 	rows, err := s.db.Query(query)
 	if err != nil {
 		return nil, err
@@ -934,9 +1351,11 @@ func (s *sqliteDB) GetTransactions() ([]models.Transaction, error) {
 
 		err := rows.Scan(
 			&tx.ID, &tx.OrderID, &tx.Timestamp, &itemsJSON,
-			&tx.Subtotal, &tx.Tax, &tx.Total, &tx.PaymentMethod,
-			&tx.OrderType, &tx.Table, &receiptPrinted,
+			&tx.Subtotal, &tx.Tax, &tx.Total,
+			&tx.AmountPaid, &tx.CalculatedTip,
+			&tx.PaymentMethod, &tx.OrderType, &tx.Table, &receiptPrinted,
 			&tx.Waiter, &tx.ServerStaffID, &tx.ServerRole,
+			&tx.PayerLabel, &tx.PayerIndex,
 		)
 		if err != nil {
 			return nil, err

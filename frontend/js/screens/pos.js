@@ -4,7 +4,7 @@
  * Barcode Scanner listener, Table Draft Auto-Saving, and Hold / Resume Order system.
  */
 
-import { createOrder, sendKitchenPrint } from '../api.js';
+import { createOrder, sendKitchenPrint, appendToOrder } from '../api.js';
 import { ws }             from '../ws.js';
 import { showToast }      from '../main.js';
 import { inventoryStore } from '../inventoryStore.js';
@@ -27,6 +27,62 @@ import { openCashDrawerAuditModal } from '../components/cashDrawerAuditModal.js'
 import { auditStore } from '../auditStore.js';
 import { openRefundManager } from '../components/refundManager.js';
 
+function requestManagerRefundApproval(orderId) {
+  if (typeof window.openRefundManagerModal === 'function') {
+    window.openRefundManagerModal(orderId);
+  } else {
+    showToast('Refund Manager not loaded.', 'error');
+  }
+}
+
+function openPrintOptionsModal(printPayload, txId) {
+  const modalHtml = `
+    <div id="pos-print-options-modal" class="modal-overlay" style="display:flex; z-index:9999;">
+      <div class="modal-content" style="max-width:400px; text-align:center; padding:24px;">
+        <div class="modal-header" style="justify-content:center; margin-bottom:16px;">
+          <h2 class="text-headline-sm" style="margin:0;">Print Receipt?</h2>
+        </div>
+        <div class="modal-body" style="display:flex; flex-direction:column; gap:12px;">
+          <button class="btn btn-primary btn-full" id="pos-print-master" style="height:54px; font-size:15px; font-weight:700;">
+            <span class="material-symbols-outlined" style="font-size:20px; margin-right:8px;">receipt_long</span> Master Receipt
+          </button>
+          <button class="btn btn-secondary btn-full" id="pos-print-individual" style="height:54px; font-size:15px; font-weight:700;">
+            <span class="material-symbols-outlined" style="font-size:20px; margin-right:8px;">receipt</span> Individual Receipt
+          </button>
+          <button class="btn btn-ghost btn-full" id="pos-no-receipt" style="height:54px; font-size:15px; font-weight:700; color:var(--color-on-surface-variant);">
+            No Receipt / Done
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+  document.body.insertAdjacentHTML('beforeend', modalHtml);
+  const modalEl = document.getElementById('pos-print-options-modal');
+
+  const close = () => {
+    if (modalEl) modalEl.remove();
+  };
+
+  const handlePrint = async () => {
+    try {
+      const printSent = await printReceipt(printPayload);
+      if (printSent && txId) {
+        import('../transactionStore.js').then(module => module.transactionStore.markReceiptPrinted(txId));
+      } else if (!printSent) {
+        showToast('Printer not connected — receipt skipped', 'warning');
+      }
+    } catch (err) {
+      showToast('Printer not connected — receipt skipped', 'warning');
+      console.warn('[POS] Manual receipt print error:', err);
+    }
+    close();
+  };
+
+  modalEl.querySelector('#pos-no-receipt').addEventListener('click', close);
+  modalEl.querySelector('#pos-print-master').addEventListener('click', handlePrint);
+  modalEl.querySelector('#pos-print-individual').addEventListener('click', handlePrint);
+}
+
 let activeCategory = 'All Items';
 let orderType = 'DINE_IN'; // 'WALK_IN' | 'DINE_IN'
 let unsubscribeInventory = null;
@@ -41,16 +97,25 @@ let cameraScanInterval = null;
 let orderNote = '';
 let customerInfo = { name: '', phone: '' };
 let activeDiscount = { type: 'percent', value: 0 };  // type: 'percent' | 'flat'
+let selectedPaymentMethod = null;
+let amountPaid = null;
+let calculatedTip = 0;
+
+/** Generate a 6-character uppercase alphanumeric ID (e.g. "9F2A7B") */
+function generateShortId() {
+  const chars = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  let id = '';
+  for (let i = 0; i < 6; i++) id += chars[Math.floor(Math.random() * chars.length)];
+  return id;
+}
 
 const TABLES = ['01', '02', '04', '08', '12', '15', '20', 'Bar-01', 'Takeout'];
 
 const CATEGORIES = [
   { name: 'All Items',   icon: 'apps',                     color: '#202020', text: '#FFFFFF' },
-  { name: 'Main Course', icon: 'restaurant',               color: '#251840', text: '#B794F6', entity: 'GRILL_OR_RES' },
-  { name: 'Beverages',   icon: 'local_cafe',               color: '#4A122E', text: '#F472B6', entity: 'BAR' },
-  { name: 'Grill & BBQ', icon: 'outdoor_grill',            color: '#4A1515', text: 'var(--color-error)', entity: 'GRILL' },
+  { name: 'Bar',         icon: 'local_cafe',               color: '#4A122E', text: '#F472B6', entity: 'BAR' },
   { name: 'Kitchen',     icon: 'soup_kitchen',             color: '#2A3F1D', text: '#A3E635', entity: 'RESTAURANT' },
-  { name: 'Desserts',    icon: 'icecream',                 color: '#16275A', text: '#60A5FA' },
+  { name: 'Grill & BBQ', icon: 'outdoor_grill',            color: '#4A1515', text: 'var(--color-error)', entity: 'GRILL' },
 ];
 
 /* ── Resizable Cart Constants & Helpers ───────────────────────────────────── */
@@ -182,11 +247,9 @@ export function mountPos(el) {
 function getFilteredItems() {
   const allItems = inventoryStore.getMenuItems();
   if (activeCategory === 'All Items') return allItems;
-  if (activeCategory === 'Beverages') return allItems.filter(i => i.entity === 'BAR');
+  if (activeCategory === 'Bar') return allItems.filter(i => i.entity === 'BAR');
   if (activeCategory === 'Grill & BBQ') return allItems.filter(i => i.entity === 'GRILL');
   if (activeCategory === 'Kitchen') return allItems.filter(i => i.entity === 'RESTAURANT');
-  if (activeCategory === 'Desserts') return allItems.filter(i => i.name.toLowerCase().includes('dessert') || i.name.toLowerCase().includes('fondant') || i.name.toLowerCase().includes('cake'));
-  if (activeCategory === 'Main Course') return allItems.filter(i => i.entity === 'GRILL' || i.entity === 'RESTAURANT');
   return allItems;
 }
 
@@ -314,7 +377,7 @@ function renderPos() {
           <div style="display:flex; justify-content:space-between; align-items:center; font-size:12px; color:var(--color-on-surface-variant); font-weight:500; margin-bottom:12px; width:100%;">
             <div style="display:flex; align-items:center; gap:5px;">
               <span class="material-symbols-outlined" style="font-size:15px; color:var(--color-on-surface-variant); opacity:0.8;">person</span>
-              <span id="pos-header-table-info">${curTable === 'Walk-in' ? 'Walk-in' : `Table ${curTable}`} • ${guests} Guest${guests !== 1 ? 's' : ''}</span>
+              <span id="pos-header-table-info">${posStore.getOrderType() === 'WALK_IN' || String(curTable).startsWith('Walk-in') ? 'Takeout' : `Table ${curTable} • ${guests} Guest${guests !== 1 ? 's' : ''}`}</span>
             </div>
             <div style="display:flex; align-items:center; gap:8px;">
               <span style="color:var(--color-on-surface-variant);">Server: <strong id="pos-header-server-name" style="color:var(--color-on-surface); font-weight:700;">${activeServer.name}</strong></span>
@@ -613,17 +676,19 @@ function updateServerPill(el) {
   `;
 }
 
-function updateTableInfo(el) {
+function updateTableInfo(targetEl) {
+  const container = targetEl || document;
   const curTable = posStore.getCurrentTable();
   const guests = posStore.getGuests();
-  const infoEl = el.querySelector('#pos-header-table-info');
-  const serverEl = el.querySelector('#pos-header-server-name');
+  const infoEl = container.querySelector('#pos-header-table-info');
+  const serverEl = container.querySelector('#pos-header-server-name');
   const isWalkInTable = String(curTable).startsWith('Walk-in');
   const activeServer = posStore.getServer();
+  const orderType = posStore.getOrderType();
 
   if (infoEl) {
-    if (isWalkInTable) {
-      infoEl.textContent = `Walk-in • ${guests} Guest${guests !== 1 ? 's' : ''}`;
+    if (orderType === 'WALK_IN' || isWalkInTable) {
+      infoEl.textContent = 'Takeout';
     } else {
       infoEl.textContent = `Table ${curTable} • ${guests} Guest${guests !== 1 ? 's' : ''}`;
     }
@@ -633,8 +698,11 @@ function updateTableInfo(el) {
   }
 }
 
-function updateOrderTypeBadge(el) {
-  const badge = el.querySelector('#pos-order-type-badge');
+function updateOrderTypeBadge(container = document) {
+  if (!container || typeof container.querySelector !== 'function') {
+    container = document;
+  }
+  const badge = container.querySelector('#pos-order-type-badge, [data-order-type-badge]');
   if (!badge) return;
   const currentOrderType = posStore.getOrderType();
   if (currentOrderType === 'WALK_IN') {
@@ -746,9 +814,10 @@ function renderGrid(el) {
   }).join('');
 }
 
-function renderCart(el) {
-  const list = el.querySelector('#pos-cart-list');
-  const footer = el.querySelector('#pos-cart-footer');
+function renderCart(targetEl) {
+  const container = targetEl || document.getElementById('pos-cart') || document;
+  const list = container.querySelector('#pos-cart-list');
+  const footer = container.querySelector('#pos-cart-footer');
   if (!list || !footer) return;
 
   const cart = posStore.getCurrentCart();
@@ -763,7 +832,7 @@ function renderCart(el) {
       <button class="btn btn-primary btn-full" disabled style="opacity:0.5;cursor:not-allowed;height:52px;">No Items in Cart</button>
       ${hasOpenTab ? `<button id="pos-settle-bill-btn" class="btn btn-secondary btn-full" style="margin-top:8px; color:#FFB703; border-color:rgba(255,184,0,0.4);"><span class="material-symbols-outlined" style="font-size:18px;">receipt_long</span> Settle Open Bill</button>` : ''}
     `;
-    bindFooterEvents(el);
+    bindFooterEvents(footer, container);
     return;
   }
 
@@ -798,8 +867,17 @@ function renderCart(el) {
   const tax = taxInclusive ? 0 : Number((discounted * (taxRate / 100)).toFixed(2));
   const total = Number((discounted + tax).toFixed(2));
 
+  if (amountPaid === null || amountPaid < total) {
+    amountPaid = total;
+  }
+  calculatedTip = Math.max(0, Number((amountPaid - total).toFixed(2)));
+
+  let cartStatus = posStore.getCartStatus(curTable);
   const isWalkIn = orderType === 'WALK_IN';
-  const cartStatus = posStore.getCartStatus(curTable);
+
+  if (isWalkIn) {
+    cartStatus = 'new';
+  }
 
   // Order meta badges (note, customer, discount active)
   const metaBadges = [
@@ -808,18 +886,24 @@ function renderCart(el) {
     discountAmount > 0 ? `<span class="chip" style="background:rgba(147,0,10,0.2); color:var(--color-error); font-size:10px; border:none;">🏷 -${formatCurrency(discountAmount)}</span>` : '',
   ].filter(Boolean).join('');
 
+  const disabledStyle = !selectedPaymentMethod ? 'opacity:0.5; cursor:not-allowed; filter:grayscale(0.5);' : 'cursor:pointer;';
+
   let primaryCta = '';
-  if (isWalkIn) {
-    primaryCta = `<button class="btn btn-full" id="pos-place-order" style="height:52px; font-size:15px; background:#FFB703; color:#1E1200; font-weight:800; border-radius:16px; border:none; box-shadow:0 4px 14px rgba(255,183,3,0.25); display:flex; align-items:center; justify-content:center; gap:8px; cursor:pointer;">
+  if (isWalkIn && cartStatus === 'new') {
+    primaryCta = `<button class="btn btn-full" id="pos-place-order" style="height:52px; font-size:15px; background:#FFB703; color:#1E1200; font-weight:800; border-radius:16px; border:none; box-shadow:0 4px 14px rgba(255,183,3,0.25); display:flex; align-items:center; justify-content:center; gap:8px; ${disabledStyle}" title="${!selectedPaymentMethod ? 'Please select a payment method first' : ''}">
            <span class="material-symbols-outlined" style="font-size:20px;">send</span> Pay & Send Order
          </button>`;
-  } else if (cartStatus === 'dispatched') {
-    primaryCta = `<button class="btn btn-full" id="pos-place-order" style="height:52px; font-size:15px; background:#4ACF8E; color:#043A2B; font-weight:800; border-radius:16px; border:none; box-shadow:0 4px 14px rgba(74,207,142,0.25); display:flex; align-items:center; justify-content:center; gap:8px; cursor:pointer;">
+  } else if (isWalkIn && cartStatus === 'dispatched') {
+    primaryCta = `<button class="btn btn-full" id="pos-place-order" style="height:52px; font-size:15px; background:#4ACF8E; color:#043A2B; font-weight:800; border-radius:16px; border:none; box-shadow:0 4px 14px rgba(74,207,142,0.25); display:flex; align-items:center; justify-content:center; gap:8px; ${disabledStyle}" title="${!selectedPaymentMethod ? 'Please select a payment method first' : ''}">
            <span class="material-symbols-outlined" style="font-size:20px;">payments</span> Process Payment ${formatCurrency(total)}
          </button>`;
-  } else if (cartStatus === 'dirty') {
+  } else if (!isWalkIn && cartStatus === 'dirty') {
     primaryCta = `<button class="btn btn-full" id="pos-place-order" style="height:52px; font-size:15px; background:#FFB703; color:#1E1200; font-weight:800; border-radius:16px; border:none; box-shadow:0 4px 14px rgba(255,183,3,0.25); display:flex; align-items:center; justify-content:center; gap:8px; cursor:pointer;">
            <span class="material-symbols-outlined" style="font-size:20px;">update</span> Update Tab & Send to Kitchen
+         </button>`;
+  } else if (!isWalkIn && cartStatus === 'dispatched') {
+    primaryCta = `<button class="btn btn-full" id="pos-place-order" style="height:52px; font-size:15px; background:#4ACF8E; color:#043A2B; font-weight:800; border-radius:16px; border:none; box-shadow:0 4px 14px rgba(74,207,142,0.25); display:flex; align-items:center; justify-content:center; gap:8px; ${disabledStyle}" title="${!selectedPaymentMethod ? 'Please select a payment method first' : ''}">
+           <span class="material-symbols-outlined" style="font-size:20px;">payments</span> Settle Bill ${formatCurrency(total)}
          </button>`;
   } else {
     primaryCta = `<button class="btn btn-full" id="pos-place-order" style="height:52px; font-size:15px; background:#FFB703; color:#1E1200; font-weight:800; border-radius:16px; border:none; box-shadow:0 4px 14px rgba(255,183,3,0.25); display:flex; align-items:center; justify-content:center; gap:8px; cursor:pointer;">
@@ -849,22 +933,47 @@ function renderCart(el) {
         <span>VAT ${taxInclusive ? '(Inclusive)' : `(${taxRate}%)`}</span>
         <span class="pos-totals-row__val">${formatCurrency(tax)}</span>
       </div>
+      <!-- Tip Display -->
+      ${calculatedTip > 0 ? `
+      <div class="pos-totals-row" style="color:#4BDCA1;">
+        <span>Tip (Server keeps)</span>
+        <span class="pos-totals-row__val">${formatCurrency(calculatedTip)}</span>
+      </div>` : ''}
       <div class="pos-total-highlight">
         <span class="pos-total-highlight__label">Total</span>
         <span class="pos-total-highlight__val">${formatCurrency(total)}</span>
       </div>
     </div>
+    
+    <!-- Tip Inputs -->
+    ${(isWalkIn || cartStatus === 'dispatched') ? `
+    <div style="display:flex; gap:8px; margin-bottom:12px;">
+      <div style="flex:1;">
+        <label class="text-label-md text-on-surface-variant block mb-1" style="font-size:10px;">Amount Paid</label>
+        <div style="position:relative;">
+          <span class="material-symbols-outlined" style="position:absolute; left:8px; top:50%; transform:translateY(-50%); font-size:14px; color:var(--color-on-surface-variant);">payments</span>
+          <input type="number" min="${total}" step="0.01" class="input pos-amount-paid-input" value="${amountPaid}" placeholder="0.00" style="width:100%; padding:6px 8px 6px 26px; font-size:12px; font-family:var(--font-mono); border-radius:8px;">
+        </div>
+      </div>
+      <div style="flex:1;">
+        <label class="text-label-md text-on-surface-variant block mb-1" style="font-size:10px;">Tip</label>
+        <div style="position:relative;">
+          <span class="material-symbols-outlined" style="position:absolute; left:8px; top:50%; transform:translateY(-50%); font-size:14px; color:var(--color-on-surface-variant);">loyalty</span>
+          <input type="number" readonly class="input pos-calculated-tip-input" value="${calculatedTip}" placeholder="0.00" style="width:100%; padding:6px 8px 6px 26px; font-size:12px; font-family:var(--font-mono); border-radius:8px; background:var(--color-surface-container); color:var(--color-on-surface-variant); cursor:not-allowed; opacity:0.8;">
+        </div>
+      </div>
+    </div>` : ''}
 
     <!-- Payment Method Row (Visible for Walk-in or when Dispatched ready for payment) -->
     ${(isWalkIn || cartStatus === 'dispatched') ? `
     <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:8px; margin-bottom:12px;">
-      <button class="btn pos-pay-method active" data-method="cash" style="height:42px; font-size:12px; font-weight:700; background:var(--color-surface-container-high); color:var(--color-on-surface); border:none; border-radius:12px; display:flex; align-items:center; justify-content:center; gap:6px; cursor:pointer;">
+      <button class="btn pos-pay-method ${selectedPaymentMethod === 'Cash' ? 'active' : ''}" data-method="cash" style="height:42px; font-size:12px; font-weight:700; background:${selectedPaymentMethod === 'Cash' ? 'var(--color-surface-variant)' : 'var(--color-surface-container-high)'}; color:var(--color-on-surface); border:none; border-radius:12px; display:flex; align-items:center; justify-content:center; gap:6px; cursor:pointer;">
         <span class="material-symbols-outlined" style="font-size:18px; color:#4ACF8E;">payments</span> Cash
       </button>
-      <button class="btn pos-pay-method" data-method="card" style="height:42px; font-size:12px; font-weight:700; background:var(--color-surface-container-high); color:var(--color-on-surface); border:none; border-radius:12px; display:flex; align-items:center; justify-content:center; gap:6px; cursor:pointer;">
+      <button class="btn pos-pay-method ${selectedPaymentMethod === 'Card' ? 'active' : ''}" data-method="card" style="height:42px; font-size:12px; font-weight:700; background:${selectedPaymentMethod === 'Card' ? 'var(--color-surface-variant)' : 'var(--color-surface-container-high)'}; color:var(--color-on-surface); border:none; border-radius:12px; display:flex; align-items:center; justify-content:center; gap:6px; cursor:pointer;">
         <span class="material-symbols-outlined" style="font-size:18px; color:#60A5FA;">credit_card</span> Card
       </button>
-      <button class="btn pos-pay-method" data-method="mobile" style="height:42px; font-size:12px; font-weight:700; background:var(--color-surface-container-high); color:var(--color-on-surface); border:none; border-radius:12px; display:flex; align-items:center; justify-content:center; gap:6px; cursor:pointer;">
+      <button class="btn pos-pay-method ${selectedPaymentMethod === 'Mobile' ? 'active' : ''}" data-method="mobile" style="height:42px; font-size:12px; font-weight:700; background:${selectedPaymentMethod === 'Mobile' ? 'var(--color-surface-variant)' : 'var(--color-surface-container-high)'}; color:var(--color-on-surface); border:none; border-radius:12px; display:flex; align-items:center; justify-content:center; gap:6px; cursor:pointer;">
         <span class="material-symbols-outlined" style="font-size:18px; color:#C084FC;">phone_iphone</span> Mobile
       </button>
     </div>` : ''}
@@ -881,7 +990,7 @@ function renderCart(el) {
     }
   `;
 
-  bindFooterEvents(el);
+  bindFooterEvents(footer, container);
 }
 
 function renderOrderTypeToggle() {
@@ -907,21 +1016,30 @@ function renderOrderTypeToggle() {
   `;
 }
 
-function bindFooterEvents(el) {
+function bindFooterEvents(footer, el) {
   // Order type toggle
-  el.querySelectorAll('.pos-order-type-btn').forEach(btn => {
+  footer.querySelectorAll('.pos-order-type-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       const newType = btn.dataset.type;
       orderType = newType;
       posStore.setOrderType(newType);
-      updateOrderTypeBadge(el);
-      updateTableInfo(el);
+      updateOrderTypeBadge(document);
+      updateTableInfo(document);
       renderCart(el);
     });
   });
 
+  // Amount Paid Input
+  const amountPaidInput = footer.querySelector('.pos-amount-paid-input');
+  if (amountPaidInput) {
+    amountPaidInput.addEventListener('change', (e) => {
+      amountPaid = Number(e.target.value) || 0;
+      renderCart(el);
+    });
+  }
+
   // Settle Bill — load saved tab into cart for payment
-  const settleBillBtn = el.querySelector('#pos-settle-bill-btn');
+  const settleBillBtn = footer.querySelector('#pos-settle-bill-btn');
   if (settleBillBtn) {
     settleBillBtn.addEventListener('click', () => {
       const curTable = posStore.getCurrentTable();
@@ -1152,12 +1270,8 @@ function bindEvents(el) {
     // Payment Method Toggle
     const payMethodBtn = e.target.closest('.pos-pay-method');
     if (payMethodBtn) {
-      el.querySelectorAll('.pos-pay-method').forEach(b => {
-        b.classList.remove('active');
-        b.style.background = '';
-      });
-      payMethodBtn.classList.add('active');
-      payMethodBtn.style.background = 'var(--color-surface-variant)';
+      selectedPaymentMethod = payMethodBtn.textContent.trim().split(' ').pop();
+      renderCart(el); // Re-render to update selected state and button disabled logic
     }
 
     // Place Order & Pay
@@ -1383,6 +1497,7 @@ function bindEvents(el) {
     postKitchenSettleBtn.addEventListener('click', () => {
       postKitchenModal.style.display = 'none';
       // Cart is already on screen and in 'dispatched' state, ready for payment
+      renderCart(el);
     });
   }
 
@@ -1427,7 +1542,7 @@ function bindEvents(el) {
         const table = cancelBtn.dataset.table;
         const tab = posStore.state.openTabs[table];
         if (!tab) return;
-        const orderNum = (tab.orderId || tab.orderNumber || '').split('_').pop() || table;
+        const orderNum = String(tab.orderId || tab.orderNumber || '').substring(0, 6).toUpperCase() || table;
 
         // Require manager override for cancellation
         requestManagerApproval({
@@ -1955,25 +2070,50 @@ async function submitOrder(el) {
   if (cart.length === 0) return;
 
   const currentTable = posStore.getCurrentTable();
-  const orderId = `ord_${Date.now().toString().slice(-6)}`;
-  const orderNumber = posStore.getCurrentOrderNumber() || 101;
   const taxRate = settingsStore.getTaxRate();
   const taxInclusive = settingsStore.isTaxInclusive();
   const subtotal = cart.reduce((sum, c) => sum + ((c.item.sellingPrice || c.item.price || 0) * c.qty), 0);
-  const tax = taxInclusive ? 0 : Number((subtotal * (taxRate / 100)).toFixed(2));
-  const total = Number((subtotal + tax).toFixed(2));
+  const discountAmount = activeDiscount.value > 0
+    ? (activeDiscount.type === 'percent' ? subtotal * (activeDiscount.value / 100) : Math.min(activeDiscount.value, subtotal))
+    : 0;
+  const discounted = subtotal - discountAmount;
+  const tax = taxInclusive ? 0 : Number((discounted * (taxRate / 100)).toFixed(2));
+  const total = Number((discounted + tax).toFixed(2));
+
+  const isWalkIn = orderType === 'WALK_IN';
+  const cartStatus = posStore.getCartStatus(currentTable);
+  
+  // Checkout Validation
+  if (isWalkIn || cartStatus === 'dispatched') {
+    if (!selectedPaymentMethod) {
+      const activeStaffName = posStore.getServer()?.name || 'Staff';
+      if (isWalkIn) {
+        showToast(`${activeStaffName}, you think say you wise select a payment method jare 😂`, 'warning');
+      } else {
+        showToast(`hello ${activeStaffName}, select a payment method 😉`, 'warning');
+      }
+      return;
+    }
+    if (amountPaid !== null && amountPaid < total) {
+      showToast(`Amount paid (₦${amountPaid}) cannot be lower than the total cost (₦${total}).`, 'error');
+      return;
+    }
+  }
 
   const orderBtn = el.querySelector('#pos-place-order');
   if (orderBtn) {
     orderBtn.disabled = true;
     orderBtn.textContent = 'Processing...';
   }
-
-  const isWalkIn = orderType === 'WALK_IN';
-  const cartStatus = posStore.getCartStatus(currentTable);
+  
+  // Get existing orderId for dirty tabs to avoid duplicating orders on update
+  const settleData = posStore.getSettleData(currentTable);
+  const existingOrderId = settleData?.orderId;
+  const targetOrderId = (cartStatus === 'dirty' && existingOrderId) ? existingOrderId : generateShortId();
+  const orderNumber = posStore.getCurrentOrderNumber() || 101;
 
   const req = {
-    order_id: orderId,
+    order_id: targetOrderId,
     source: 'WAITSTAFF_TABLET',
     order_type: isWalkIn ? 'WALK_IN' : 'DINE_IN',
     table_id: currentTable,
@@ -1988,19 +2128,52 @@ async function submitOrder(el) {
 
   try {
     const currentServer = posStore.getServer();
+    let finalOrderId = targetOrderId;
 
-    // Only dispatch to API and KDS if it's new or dirty (not just a payment action on a dispatched tab)
-    let finalOrderId = orderId;
-    if (isWalkIn || cartStatus === 'new' || cartStatus === 'dirty') {
+    // Only dispatch to API and KDS if it's new or dirty
+    if (cartStatus === 'new' || cartStatus === 'dirty') {
       try {
-        const createdOrder = await createOrder(req);
+        let createdOrder;
+        if (posStore.state.editingOrderId) {
+          // Edit/Append mode: Send only new/unsent items
+          const newItems = cart.filter(c => c.kitchen_status !== 'dispatched');
+          if (newItems.length > 0) {
+            const appendReq = { ...req, items: newItems.map(c => ({
+              item_id: c.item.id,
+              name: c.item.name,
+              entity_id: c.item.entity || 'RESTAURANT',
+              quantity: c.qty,
+              notes: c.notes
+            })) };
+            createdOrder = await appendToOrder(posStore.state.editingOrderId, appendReq);
+          } else {
+             // No new items to append, just proceed to print/payment if needed
+             createdOrder = { order_id: posStore.state.editingOrderId };
+          }
+        } else {
+          createdOrder = await createOrder(req);
+        }
+
         if (createdOrder && createdOrder.order_id) {
           finalOrderId = createdOrder.order_id;
+        } else {
+          throw new Error("Invalid response from server");
         }
       } catch (err) {
-        console.warn("Order creation failed", err);
+        console.error("Order creation failed", err);
+        showToast("Failed to save order to database", "error");
+        if (orderBtn) {
+          orderBtn.disabled = false;
+          orderBtn.textContent = isWalkIn ? 'Place Order & Pay' : (cartStatus === 'dirty' ? 'Update Tab & Send to Kitchen' : 'Send to Kitchen');
+        }
+        return;
       }
-      inventoryStore.depleteOrder(cart);
+      
+      // Fix: Only deplete unprinted items if the tab was dirty to avoid double-deducting inventory
+      const itemsToDeplete = cartStatus === 'dirty' 
+        ? cart.filter(i => i.kitchen_status === 'PENDING_PRINT' || !i.kitchen_status) 
+        : cart;
+      inventoryStore.depleteOrder(itemsToDeplete);
     }
 
     const payMethodEl = el.querySelector('.pos-pay-method.active');
@@ -2015,6 +2188,8 @@ async function submitOrder(el) {
         subtotal, 
         tax, 
         total, 
+        amountPaid,
+        calculatedTip,
         paymentMethod, 
         orderType: 'WALK_IN', 
         table: String(currentTable).startsWith('Walk-in') ? 'Walk-in' : currentTable,
@@ -2026,9 +2201,11 @@ async function submitOrder(el) {
       updateServerPill(el);
 
       showToast(`Order #${finalOrderId.slice(-4)} paid & sent to kitchen! (Server: ${currentServer.name})`, 'success');
+      amountPaid = null;
+      calculatedTip = 0;
       posStore.resetOrderState();
-        updateTableInfo(el);
-        updateOrderTypeBadge(el);
+      updateTableInfo(el);
+      updateOrderTypeBadge(el);
       
       // Notify CFD of Payment Success
       const paymentPayload = { tableId: 'Walk-in', orderNumber, total, subtotal, tax, paymentMethod, change: 0 };
@@ -2036,7 +2213,6 @@ async function submitOrder(el) {
       posStore.broadcastPaymentSuccess(paymentPayload);
       ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: currentTable, orderNumber, items: [] } });
 
-      // Non-blocking Background Receipt Print
       const printPayload = {
         orderId: finalOrderId,
         items: JSON.parse(JSON.stringify(cart)),
@@ -2048,93 +2224,85 @@ async function submitOrder(el) {
         orderType: 'WALK_IN',
         waiter: currentServer.name
       };
-      setTimeout(async () => {
-        try {
-          const printSent = await printReceipt(printPayload);
-          if (printSent && tx) {
-            transactionStore.markReceiptPrinted(tx.id);
-          }
-        } catch (printErr) {
-          console.warn('[POS] Background Walk-in receipt print error:', printErr);
-        }
-      }, 100);
+      setTimeout(() => { printReceipt(printPayload); }, 200);
+
     } else if (cartStatus === 'dispatched') {
       // Dine-in Payment: Use settle data from the open tab (matches Tables flow)
-      const settleData = posStore.getSettleData(currentTable);
-      const settleOrderId = settleData?.orderId || orderId;
-      const settleWaiter = settleData?.waiter || currentServer.name;
-      const settleStaffId = settleData?.serverStaffId || currentServer.id;
-      const settleStaffRole = settleData?.serverRole || currentServer.role;
+      try {
+        const settleOrderId = existingOrderId || targetOrderId;
+        const settleWaiter = settleData?.waiter || currentServer.name;
+        const settleStaffId = settleData?.serverStaffId || currentServer.id;
+        const settleStaffRole = settleData?.serverRole || currentServer.role;
 
-      dashboardStore.recordTransaction(cart, total);
-      const tx = transactionStore.recordTransaction({
-        orderId: settleOrderId, 
-        items: cart, 
-        subtotal, 
-        tax, 
-        total, 
-        paymentMethod, 
-        orderType: 'DINE_IN', 
-        table: currentTable,
-        waiter: settleWaiter,
-        serverStaffId: settleStaffId,
-        serverRole: settleStaffRole
-      });
-      staffStore.recordStaffSale(settleStaffId, total);
-      updateServerPill(el);
+        dashboardStore.recordTransaction(cart, total);
+        const tx = transactionStore.recordTransaction({
+          orderId: settleOrderId, 
+          items: cart, 
+          subtotal, 
+          tax, 
+          total, 
+          cashTipAmount,
+          cardTipAmount,
+          paymentMethod, 
+          orderType: 'DINE_IN', 
+          table: currentTable,
+          waiter: settleWaiter,
+          serverStaffId: settleStaffId,
+          serverRole: settleStaffRole
+        });
+        staffStore.recordStaffSale(settleStaffId, total);
+        updateServerPill(el);
 
-      showToast(`Payment processed for Table ${currentTable}! (Server: ${settleWaiter})`, 'success');
-      posStore.completeSettlement(currentTable);
+        showToast(`Payment processed for Table ${currentTable}! (Server: ${settleWaiter})`, 'success');
+        cashTipAmount = 0;
+        cardTipAmount = 0;
+        posStore.completeSettlement(currentTable);
         posStore.resetOrderState();
         updateTableInfo(el);
         updateOrderTypeBadge(el);
 
-      // Reset Table status on floor plan
-      const ctx = posStore.getTableContext();
-      const num = parseInt(currentTable, 10);
-      const tbl = (!isNaN(num) ? tableStore.getTableByNumber(num) : null) || (ctx.tableId ? tableStore.getTableById(ctx.tableId) : null);
-      if (tbl) {
-        tableStore.updateTableStatus(tbl.id, 'AVAILABLE');
-      }
-
-      // Notify CFD of Payment Success
-      const paymentPayload = { tableId: currentTable, orderNumber, total, subtotal, tax, paymentMethod, change: 0 };
-      ws.send({ type: 'CFD_PAYMENT_SUCCESS', payload: paymentPayload });
-      posStore.broadcastPaymentSuccess(paymentPayload);
-      ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: currentTable, orderNumber, items: [] } });
-      updatePendingBillsCount(el);
-      renderPendingBillsModal(el);
-
-      // Non-blocking Background Receipt Print
-      const printPayload = {
-        orderId: settleOrderId,
-        items: JSON.parse(JSON.stringify(cart)),
-        subtotal,
-        tax,
-        total,
-        paymentMethod,
-        table: currentTable,
-        orderType: 'DINE_IN',
-        waiter: settleWaiter
-      };
-      setTimeout(async () => {
-        try {
-          const printSent = await printReceipt(printPayload);
-          if (printSent && tx) {
-            transactionStore.markReceiptPrinted(tx.id);
-          }
-        } catch (printErr) {
-          console.warn('[POS] Background Dine-in receipt print error:', printErr);
+        // Reset Table status on floor plan
+        const ctx = posStore.getTableContext();
+        const num = parseInt(currentTable, 10);
+        const tbl = (!isNaN(num) ? tableStore.getTableByNumber(num) : null) || (ctx.tableId ? tableStore.getTableById(ctx.tableId) : null);
+        if (tbl) {
+          tableStore.updateTableStatus(tbl.id, 'AVAILABLE');
         }
-      }, 100);
-        } else {
+
+        // Notify CFD of Payment Success
+        const paymentPayload = { tableId: currentTable, orderNumber, total, subtotal, tax, paymentMethod, change: 0 };
+        ws.send({ type: 'CFD_PAYMENT_SUCCESS', payload: paymentPayload });
+        posStore.broadcastPaymentSuccess(paymentPayload);
+        ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: currentTable, orderNumber, items: [] } });
+        updatePendingBillsCount(el);
+        renderPendingBillsModal(el);
+
+        const printPayload = {
+          orderId: settleOrderId,
+          items: JSON.parse(JSON.stringify(cart)),
+          subtotal,
+          tax,
+          total,
+          paymentMethod,
+          table: currentTable,
+          orderType: 'DINE_IN',
+          waiter: settleWaiter
+        };
+        setTimeout(() => { printReceipt(printPayload); }, 200);
+      } catch (err) {
+        console.error("Dine-in settlement failed", err);
+        showToast("Settlement failed: " + err.message, "error");
+        if (orderBtn) {
+          orderBtn.disabled = false;
+          orderBtn.textContent = 'Process Payment';
+        }
+      }
+    } else {
       // Dine-in: Save as open tab (new or dirty)
       const unprintedItems = cart.filter(i => i.kitchen_status === 'PENDING_PRINT' || !i.kitchen_status);
       
       let kitchenPrintOk = false;
       if (unprintedItems.length > 0) {
-        // Dispatch to backend kitchen print endpoint and WAIT for result
-        // Map cart items to the flat OrderItem format the backend expects
         try {
           await sendKitchenPrint({
             order_id: finalOrderId,
@@ -2229,7 +2397,7 @@ setTimeout(() => {
       const cart = posStore.getCurrentCart();
       const itemsCount = cart.reduce((sum, c) => sum + c.qty, 0);
       let subtotal = 0;
-      cart.forEach(c => { subtotal += c.qty * (c.item.price || 0); });
+      cart.forEach(c => { subtotal += c.qty * (c.item.sellingPrice || c.item.price || 0); });
       
       const fabText = document.getElementById("mobile-cart-fab-text");
       if (fabText) {

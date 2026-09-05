@@ -140,7 +140,9 @@ function handlePinDigit(d) {
   renderPinDisplay();
   if (enteredPin.length === 4) {
     // Auto-verify on 4-digit entry
-    setTimeout(() => verifyPinAuth(), 120);
+    setTimeout(() => {
+      if (enteredPin && currentApprovalRequest) verifyPinAuth();
+    }, 120);
   }
 }
 
@@ -153,50 +155,53 @@ function renderPinDisplay() {
   `).join('');
 }
 
-function verifyPinAuth() {
+async function verifyPinAuth() {
+  if (!currentApprovalRequest) return;
+  
   if (!enteredPin) {
     showToast('Enter manager PIN', 'error');
     return;
   }
 
-  const employees = staffStore.getEmployees();
-
-  // 1. Try matching by stored PIN on employee record
-  let manager = employees.find(e => e.pin === enteredPin && e.status === 'active');
-
-  // 2. Fallback: match against known default override PINs
-  //    (backend staff list omits pin field, so stored-pin match often fails)
-  if (!manager) {
-    if (enteredPin === '0000') {
-      manager = employees.find(e => e.role === 'SUPERADMIN' && e.status === 'active')
-             || { id: 'emp_004', name: 'Superadmin Root', role: 'SUPERADMIN', pin: '0000' };
-    } else if (enteredPin === '9999') {
-      manager = employees.find(e => e.role === 'MANAGER' && e.status === 'active');
+  try {
+    const res = await fetch('/api/v1/auth/verify-pin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin: enteredPin })
+    });
+    
+    if (!res.ok) {
+      showToast('Invalid Manager PIN', 'error');
+      shakeModal();
+      enteredPin = '';
+      renderPinDisplay();
+      return;
     }
+
+    const data = await res.json();
+    const manager = data.manager;
+
+    // Check role authorization
+    const role = manager.role;
+    const isAuthorized = role === 'SUPERADMIN' || role === 'MANAGER' || role === 'ADMIN';
+
+    if (!isAuthorized) {
+      showToast(`Staff role (${role}) not authorized for manager override`, 'error');
+      shakeModal();
+      enteredPin = '';
+      renderPinDisplay();
+      return;
+    }
+
+    // Attach pin so callers can pass it to backend actions if needed
+    manager.pin = enteredPin;
+
+    // Successful Authorization
+    completeAuthorization(manager, 'PIN_AUTH');
+  } catch (err) {
+    console.error('[ManagerApproval] Error verifying PIN:', err);
+    showToast('Network error verifying PIN', 'error');
   }
-
-  if (!manager) {
-    showToast('Invalid Manager PIN', 'error');
-    shakeModal();
-    enteredPin = '';
-    renderPinDisplay();
-    return;
-  }
-
-  // Check role authorization
-  const role = manager.role;
-  const isAuthorized = role === 'SUPERADMIN' || role === 'MANAGER' || role === 'ADMIN';
-
-  if (!isAuthorized) {
-    showToast(`Staff role (${role}) not authorized for manager override`, 'error');
-    shakeModal();
-    enteredPin = '';
-    renderPinDisplay();
-    return;
-  }
-
-  // Successful Authorization
-  completeAuthorization(manager, 'PIN_AUTH');
 }
 
 async function triggerBiometricAuth() {

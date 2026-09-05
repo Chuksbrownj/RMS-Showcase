@@ -19,6 +19,14 @@ var (
 	divider   = []byte("--------------------------------\n")
 )
 
+// safeSlice returns s truncated to at most n characters.
+func safeSlice(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n]
+}
+
 type Formatter struct{}
 
 func NewFormatter() *Formatter {
@@ -33,8 +41,8 @@ func (f *Formatter) FormatSubTicket(ticket models.SubTicket) []byte {
 	buf.Write(escBold)
 	buf.WriteString(fmt.Sprintf("[ %s ]\n", ticket.EntityID))
 	buf.Write(escUnbold)
-	buf.WriteString(fmt.Sprintf("Ticket: %s\n", ticket.SubTicketID[:8]))
-	buf.WriteString(fmt.Sprintf("Order:  %s\n", ticket.ParentOrderID[:8]))
+	buf.WriteString(fmt.Sprintf("Ticket: %s\n", safeSlice(ticket.SubTicketID, 8)))
+	buf.WriteString(fmt.Sprintf("Order:  %s\n", safeSlice(ticket.ParentOrderID, 8)))
 	buf.WriteString(time.Now().Format("02 Jan 2006  15:04:05\n"))
 	buf.Write(escLeft)
 	buf.Write(divider)

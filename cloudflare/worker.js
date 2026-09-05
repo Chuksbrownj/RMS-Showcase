@@ -22,7 +22,7 @@
 const TABLE_CONFIG = {
   orders: {
     primaryKey: "order_id",
-    columns: ["order_id", "source", "table_id", "subtotal", "tax", "total", "status", "items_json", "sub_tickets_json", "created_at"],
+    columns: ["order_id", "source", "table_id", "subtotal", "tax", "total", "status", "server_notes", "items_json", "sub_tickets_json", "created_at"],
   },
   order_items: {
     primaryKey: "id",
@@ -46,7 +46,7 @@ const TABLE_CONFIG = {
   },
   transactions: {
     primaryKey: "id",
-    columns: ["id", "order_id", "timestamp", "items_json", "subtotal", "tax", "total", "payment_method", "order_type", "table_name", "receipt_printed", "waiter", "server_staff_id", "server_role", "status", "refunded_amount", "refund_logs"],
+    columns: ["id", "order_id", "timestamp", "items_json", "subtotal", "tax", "total", "payment_method", "order_type", "table_name", "receipt_printed", "waiter", "server_staff_id", "server_role", "status", "refunded_amount", "refund_logs", "cash_tip_amount", "card_tip_amount", "payer_label", "payer_index"],
   },
 };
 
@@ -90,6 +90,26 @@ async function handleSingleSync(request, env, tableName) {
   const config = TABLE_CONFIG[tableName];
   if (!config) {
     return jsonResponse({ error: `Unsupported table: ${tableName}` }, 404);
+  }
+
+  // DELETE: remove a record by primary key
+  if (request.method === "DELETE") {
+    try {
+      const data = await request.json();
+      const pkValue = data[config.primaryKey];
+      if (!pkValue) {
+        return jsonResponse({ error: `Missing primary key: ${config.primaryKey}` }, 400);
+      }
+      const sql = `DELETE FROM ${tableName} WHERE ${config.primaryKey} = ?`;
+      const stmt = env.DB.prepare(sql).bind(pkValue);
+      const result = await stmt.run();
+      if (result.error) {
+        return jsonResponse({ error: result.error }, 500);
+      }
+      return jsonResponse({ success: true, meta: result.meta }, 200);
+    } catch (e) {
+      return jsonResponse({ error: e.message }, 500);
+    }
   }
 
   if (request.method !== "POST" && request.method !== "PATCH") {
@@ -213,7 +233,7 @@ function jsonResponse(body, status = 200) {
     headers: {
       "Content-Type": "application/json",
       "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Methods": "GET, POST, PATCH, OPTIONS",
+      "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
       "Access-Control-Allow-Headers": "Content-Type, Authorization",
     },
   });

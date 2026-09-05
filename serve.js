@@ -46,19 +46,30 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  let filePath = path.join(DIR, req.url === '/' ? 'index.html' : req.url);
-  const ext = path.extname(filePath);
+  // Parse URL pathname to strip query parameters (e.g., /js/main.js?v=2)
+  const urlObj = new URL(req.url, 'http://127.0.0.1');
+  let pathname = decodeURIComponent(urlObj.pathname);
+  if (pathname === '/') pathname = '/index.html';
+
+  const filePath = path.join(DIR, pathname);
+  const ext = path.extname(filePath).toLowerCase();
   const contentType = MIME[ext] || 'application/octet-stream';
   
   fs.readFile(filePath, (err, data) => {
     if (err) {
-      // Try index.html for SPA routing
+      // If requesting a specific asset (e.g. .js, .css, .png), do NOT serve HTML fallback
+      if (ext && ext !== '.html') {
+        res.writeHead(404, { 'Content-Type': 'text/plain' });
+        return res.end(`Asset not found: ${pathname}`);
+      }
+
+      // SPA fallback to index.html for page routes
       fs.readFile(path.join(DIR, 'index.html'), (err2, data2) => {
         if (err2) {
-          res.writeHead(404);
+          res.writeHead(404, { 'Content-Type': 'text/plain' });
           res.end('Not Found');
         } else {
-          res.writeHead(200, { 'Content-Type': 'text/html' });
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
           res.end(data2);
         }
       });

@@ -4,6 +4,9 @@
  * Tracks preparation start times for live elapsed timers.
  */
 
+import { listOrders } from './api.js';
+import { isAuthenticated, getToken } from './auth.js';
+
 const STORAGE_KEY = 'rms_kds_tickets';
 
 const DEFAULT_TICKETS = {
@@ -49,6 +52,41 @@ class KdsStore {
   constructor() {
     this.listeners = new Set();
     this.state = this._load();
+  }
+
+  async syncWithBackend() {
+    if (!isAuthenticated() || !getToken()) return;
+    try {
+      const data = await listOrders();
+      const orders = data?.orders || [];
+      if (Array.isArray(orders) && orders.length > 0) {
+        for (const order of orders) {
+          if (order.status === 'CANCELLED' || order.status === 'COMPLETED' || order.status === 'PAID') {
+            continue;
+          }
+          let subTickets = [];
+          try {
+            subTickets = typeof order.sub_tickets_json === 'string' ? JSON.parse(order.sub_tickets_json) : (order.sub_tickets_json || order.SubTickets || []);
+          } catch (_) {}
+
+          if (Array.isArray(subTickets) && subTickets.length > 0) {
+            for (const st of subTickets) {
+              this.ingestSubTicket(st);
+            }
+          } else {
+            this.ingestSubTicket({
+              id: order.order_id,
+              order_id: order.order_id,
+              table_id: order.table_id,
+              status: order.status,
+              items: typeof order.items_json === 'string' ? JSON.parse(order.items_json) : (order.items_json || order.Items || [])
+            });
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('[KdsStore] syncWithBackend failed:', err);
+    }
   }
 
   _load() {
@@ -112,7 +150,7 @@ class KdsStore {
   addTicket(order) {
     const newSubticket = {
       id: `sub_${Date.now().toString().slice(-6)}`,
-      orderId: order.orderId || `ord_${Date.now().toString().slice(-4)}`,
+      orderId: order.orderId || (() => { const c='0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'; let s=''; for(let i=0;i<6;i++) s+=c[Math.floor(Math.random()*c.length)]; return s; })(),
       table: order.table || '12',
       orderType: order.orderType || 'DINE_IN',
       items: order.items.map(i => ({
@@ -139,7 +177,7 @@ class KdsStore {
 
     const newTicket = {
       id: ticketId || `sub_${Date.now().toString().slice(-6)}`,
-      orderId: st.parent_order_id || st.order_id || st.orderId || `ord_${Date.now().toString().slice(-4)}`,
+      orderId: st.parent_order_id || st.order_id || st.orderId || (() => { const c='0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'; let s=''; for(let i=0;i<6;i++) s+=c[Math.floor(Math.random()*c.length)]; return s; })(),
       table: st.table_id || st.table || '12',
       orderType: st.order_type || st.orderType || 'DINE_IN',
       items: (st.items || []).map(i => ({

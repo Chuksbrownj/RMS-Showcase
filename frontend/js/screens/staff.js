@@ -9,7 +9,7 @@ import { showToast } from '../main.js';
 import { getRole, Roles } from '../auth.js';
 import { biometricStore } from '../biometricStore.js';
 import { formatCurrency, getActiveCurrencySymbol } from '../formatCurrency.js';
-import { getInitials }   from '../utils/helpers.js';
+import { getInitials, getStaffColor }   from '../utils/helpers.js';
 import { getRoleTokens, ROLE_THEME_TOKENS } from '../utils/themeTokens.js';
 import { auditLogStore } from '../utils/auditLogStore.js';
 
@@ -31,12 +31,20 @@ export function mountStaff(el) {
     window.removeEventListener('keydown', undoKeyHandler);
     undoKeyHandler = null;
   }
-  unsubscribe = staffStore.subscribe(() => renderCurrentView(el));
+  let renderDebounce = null;
+  unsubscribe = staffStore.subscribe(() => {
+    if (renderDebounce) cancelAnimationFrame(renderDebounce);
+    renderDebounce = requestAnimationFrame(() => renderCurrentView(el));
+  });
   unsubscribeAudit = auditLogStore.subscribe(() => {
     if (activeTab === 'audit') {
       renderCurrentView(el);
     }
   });
+  // Ensure staff directory is up to date with backend DB
+  if (typeof staffStore.syncWithBackend === 'function') {
+    staffStore.syncWithBackend();
+  }
   el.innerHTML = renderShell();
   bindShellEvents(el);
   renderCurrentView(el);
@@ -63,6 +71,15 @@ export function mountStaff(el) {
 
 function renderShell() {
   const stats = staffStore.getStats();
+  const userRole = getRole();
+  const canManageRoles = staffStore.hasPermission(userRole, 'Manage Roles');
+  const canManageStaff = staffStore.hasPermission(userRole, 'Manage Staff');
+
+  // Prevent unauthorized tab state
+  if ((activeTab === 'permissions' || activeTab === 'audit') && !canManageRoles) {
+    activeTab = 'directory';
+  }
+
   return `
   <div class="staff-scroll" style="width:100%; padding:20px 28px; display:flex; flex-direction:column; gap:24px; overflow-y:auto; min-height:0;">
 
@@ -88,10 +105,12 @@ function renderShell() {
             ● ${stats.totalHoursThisWeek}H THIS WEEK
           </span>
         </div>
-        <button id="btn-add-staff" class="btn btn-primary" style="background:#FFB703; color:#412d00; font-weight:700;">
-          <span class="material-symbols-outlined">person_add</span>
-          <span>Add Employee</span>
-        </button>
+        ${canManageStaff ? `
+          <button id="btn-add-staff" class="btn btn-primary" style="background:#FFB703; color:#412d00; font-weight:700;">
+            <span class="material-symbols-outlined">person_add</span>
+            <span>Add Employee</span>
+          </button>
+        ` : ''}
       </div>
     </header>
 
@@ -103,16 +122,20 @@ function renderShell() {
       <button class="staff-tab-btn ${activeTab === 'roster' ? 'staff-tab-btn--active' : ''}" data-tab="roster">
         <span class="material-symbols-outlined" style="font-size:18px;">calendar_month</span> Roster
       </button>
-      <button class="staff-tab-btn ${activeTab === 'permissions' ? 'staff-tab-btn--active' : ''}" data-tab="permissions">
-        <span class="material-symbols-outlined" style="font-size:18px;">shield</span> Permissions
-      </button>
+      ${canManageRoles ? `
+        <button class="staff-tab-btn ${activeTab === 'permissions' ? 'staff-tab-btn--active' : ''}" data-tab="permissions">
+          <span class="material-symbols-outlined" style="font-size:18px;">shield</span> Permissions
+        </button>
+      ` : ''}
       <button class="staff-tab-btn ${activeTab === 'timecards' ? 'staff-tab-btn--active' : ''}" data-tab="timecards">
         <span class="material-symbols-outlined" style="font-size:18px;">timer</span> Timecards
       </button>
-      <button class="staff-tab-btn ${activeTab === 'audit' ? 'staff-tab-btn--active' : ''}" data-tab="audit">
-        <span class="material-symbols-outlined" style="font-size:18px;">policy</span> Audit Log
-        <span class="chip" style="font-size:9px; padding:2px 6px; background:rgba(255,183,3,0.18); color:#FFB703; font-weight:800; border:none; margin-left:4px;">ADMIN</span>
-      </button>
+      ${canManageRoles ? `
+        <button class="staff-tab-btn ${activeTab === 'audit' ? 'staff-tab-btn--active' : ''}" data-tab="audit">
+          <span class="material-symbols-outlined" style="font-size:18px;">policy</span> Audit Log
+          <span class="chip" style="font-size:9px; padding:2px 6px; background:rgba(255,183,3,0.18); color:#FFB703; font-weight:800; border:none; margin-left:4px;">ADMIN</span>
+        </button>
+      ` : ''}
     </div>
 
     <!-- View Container -->
@@ -248,9 +271,16 @@ function renderDirectory(container) {
                 </span>
               </td>
               <td style="padding:14px 12px;">
-                <span style="font-family:var(--font-mono); font-size:14px; font-weight:600; letter-spacing:0.1em; color:var(--color-on-surface); background:var(--color-surface-container-high); padding:4px 10px; border-radius:6px;">
-                  ${emp.pin}
-                </span>
+                <div style="display:inline-flex; align-items:center; gap:6px;">
+                  <span style="font-family:var(--font-mono); font-size:14px; font-weight:700; letter-spacing:0.18em; color:var(--color-primary, #FFB703); background:rgba(255,183,3,0.12); border:1px solid rgba(255,183,3,0.3); padding:4px 10px; border-radius:6px;">
+                    ${emp.pin || '—'}
+                  </span>
+                  ${emp.pin ? `
+                    <button class="btn-icon dir-copy-pin-btn" data-pin="${emp.pin}" title="Copy PIN" style="width:26px; height:26px; border-radius:6px; background:var(--color-surface-container-high); cursor:pointer;">
+                      <span class="material-symbols-outlined" style="font-size:14px; color:var(--color-on-surface-variant);">content_copy</span>
+                    </button>
+                  ` : ''}
+                </div>
               </td>
               <td style="padding:14px 12px;">
                 <span class="chip ${isBio ? 'chip--ready' : 'chip--pending'}" style="font-size:10px;">
@@ -326,6 +356,21 @@ function bindDirectoryEvents(container) {
     btn.addEventListener('click', () => {
       const emp = staffStore.toggleEmployeeStatus(btn.dataset.id);
       if (emp) showToast(`${emp.name} is now ${emp.status}`, 'success');
+    });
+  });
+
+  // Copy PIN
+  container.querySelectorAll('.dir-copy-pin-btn').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const pin = btn.dataset.pin;
+      if (pin) {
+        navigator.clipboard.writeText(pin).then(() => {
+          showToast(`PIN ${pin} copied to clipboard!`, 'info');
+        }).catch(() => {
+          showToast(`PIN: ${pin}`, 'info');
+        });
+      }
     });
   });
 }
@@ -469,31 +514,44 @@ function renderRoster(container) {
             <div class="roster-drop-zone roster-scroll" data-date="${dateStr}" style="flex:1; padding:${isEmpty ? '4px' : '8px'}; display:flex; flex-direction:column; gap:6px; overflow-y:auto; min-height:${isEmpty ? '48px' : '80px'}; max-height:520px;">
               ${Object.entries(roleGroups).map(([role, shifts]) => {
                 const roleInfo = staffStore.getRoleByName(role);
-                const roleColor = roleInfo ? roleInfo.color : '#9e8f78';
+                
                 return shifts.map(s => {
-                  const shiftBlock = s.shiftBlock || (s.shiftLabel && s.shiftLabel.toLowerCase().includes('morning') ? 'morning' : (s.shiftLabel && s.shiftLabel.toLowerCase().includes('night') ? 'night' : 'afternoon'));
-                  const isMorning = shiftBlock === 'morning';
-                  const isNight = shiftBlock === 'night';
+                  // Dynamically derive visual shift tags mathematically from startTime
+                  const startHour = parseInt((s.startTime || '00:00').split(':')[0], 10) || 0;
+                  const isMorning = startHour < 14;
+                  const isNight = startHour >= 16;
+                  
                   const badgeClass = isMorning ? 'roster-shift-badge--morning' : (isNight ? 'roster-shift-badge--night' : 'roster-shift-badge--afternoon');
-                  const dotColor = isMorning ? '#4ACF8E' : (isNight ? '#B7C4FF' : '#FFB703');
-                  const badgeLabel = (s.shiftLabel || (isMorning ? 'Morning' : (isNight ? 'Night' : 'Afternoon'))).split(' ')[0].toUpperCase();
+                  const badgeLabel = isMorning ? 'MORNING' : (isNight ? 'NIGHT' : 'AFTERNOON');
+                  
+                  // Consistently assigned Staff-specific color
+                  const staffColor = getStaffColor(s.employeeId, s.employeeName);
+                  
+                  const isOverride = !!s.isOverride;
+                  const overrideReason = s.overrideReason || 'Coverage Override';
 
                   return `
-                  <div class="roster-shift-card" draggable="true" data-shift-id="${s.id}" data-date="${dateStr}" data-role="${s.role}" style="border-left:4px solid ${roleColor}; border-radius:8px; padding:8px 10px; font-size:12px; position:relative; cursor:pointer; transition:opacity 0.15s, transform 0.15s, box-shadow 0.15s;" title="Click to edit shift details">
+                  <div class="roster-shift-card ${isOverride ? 'roster-shift-card--override' : ''}" draggable="true" data-shift-id="${s.id}" data-date="${dateStr}" data-role="${s.role}" style="border-left:4px solid ${staffColor}; border-radius:8px; padding:8px 10px; font-size:12px; position:relative; cursor:pointer; transition:opacity 0.15s, transform 0.15s, box-shadow 0.15s;" title="${isOverride ? (overrideReason + ' • Click to edit') : 'Click to edit shift details'}">
                     <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:4px;">
                       <div style="flex:1; min-width:0;">
                         <div style="display:flex; align-items:center; justify-content:space-between; gap:4px;">
-                          <span class="roster-shift-name" style="font-weight:700; color:var(--color-on-surface); font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+                          <span class="roster-shift-name" style="font-weight:700; color:var(--color-on-surface); font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; display:flex; align-items:center; gap:6px;">
+                            <span style="display:inline-block; width:6px; height:6px; border-radius:50%; background:${staffColor}; flex-shrink:0;"></span>
                             ${s.employeeName.split(' ')[0]}
                           </span>
                           <span class="roster-shift-badge ${badgeClass}">
-                            <span style="display:inline-block; width:5px; height:5px; border-radius:50%; background:${dotColor}; flex-shrink:0;"></span>
                             ${badgeLabel}
                           </span>
                         </div>
                         <div class="roster-shift-time" style="font-family:var(--font-mono); font-size:11px; font-weight:500; margin-top:3px; color:var(--color-on-surface-variant);">
                           ${s.startTime}–${s.endTime} (${s.hours || 8}h)
                         </div>
+                        ${isOverride ? `
+                          <div style="display:inline-flex; align-items:center; gap:3px; margin-top:4px; padding:2px 5px; border-radius:4px; background:rgba(245,158,11,0.18); border:1px solid rgba(245,158,11,0.45); color:#F59E0B; font-size:9.5px; font-weight:700; letter-spacing:0.02em;" title="${overrideReason}">
+                            <span class="material-symbols-outlined" style="font-size:12px;">warning</span>
+                            <span style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:140px;">${overrideReason.replace('⚠️ ', '')}</span>
+                          </div>
+                        ` : ''}
                       </div>
                       <button class="roster-remove-shift btn-icon" data-shift-id="${s.id}" style="width:20px; height:20px; min-height:unset; margin:-4px -4px 0 0; cursor:pointer;" title="Remove shift">
                         <span class="material-symbols-outlined" style="font-size:14px; color:var(--color-on-surface-variant);">close</span>
@@ -885,6 +943,7 @@ function renderTimecards(container) {
                     const badgeClass = isMorning ? 'roster-shift-badge--morning' : (isNight ? 'roster-shift-badge--night' : 'roster-shift-badge--afternoon');
                     const dotColor = isMorning ? '#4ACF8E' : (isNight ? '#B7C4FF' : '#FFB703');
                     const badgeLabel = (s.shiftLabel || (isMorning ? 'Morning' : (isNight ? 'Night' : 'Afternoon'))).split(' ')[0].toUpperCase();
+                    const isOverride = !!s.isOverride;
 
                     return `
                     <div style="display:flex; justify-content:space-between; align-items:center; padding:10px 12px; border-radius:8px; ${isToday ? 'background:var(--color-surface-container); border:1px solid var(--color-primary);' : 'background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high);'}">
@@ -904,6 +963,12 @@ function renderTimecards(container) {
                             </span>
                           </div>
                           <div style="font-family:var(--font-mono); font-size:11px; color:var(--color-on-surface-variant); margin-top:2px;">${s.startTime} – ${s.endTime}</div>
+                          ${isOverride ? `
+                            <div style="display:inline-flex; align-items:center; gap:3px; margin-top:3px; padding:1px 5px; border-radius:4px; background:rgba(245,158,11,0.15); border:1px solid rgba(245,158,11,0.35); color:#F59E0B; font-size:9px; font-weight:700;" title="${s.overrideReason || 'Coverage Override'}">
+                              <span class="material-symbols-outlined" style="font-size:10px;">warning</span>
+                              ${s.overrideReason ? s.overrideReason.replace('⚠️ ', '') : 'Override'}
+                            </div>
+                          ` : ''}
                         </div>
                       </div>
                       <div style="text-align:right;">
@@ -1313,6 +1378,7 @@ function closeModal() {
 function renderAddEmployeeModal() {
   const roles = staffStore.getRoles();
   const today = toISODate(new Date());
+  const autoPin = String(Math.floor(1000 + Math.random() * 9000));
   return `
   <div style="max-width:640px; width:95%; max-height:90vh; overflow-y:auto;">
     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:20px; border-bottom:1px solid var(--color-surface-container-high); padding-bottom:14px; position:sticky; top:0; background:var(--color-surface-container); z-index:1;">
@@ -1342,7 +1408,7 @@ function renderAddEmployeeModal() {
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:14px;">
         <div>
           <label class="text-label-md text-on-surface-variant block mb-1">PIN (4 digits) *</label>
-          <input type="text" id="emp-pin" class="input" placeholder="Auto-generated" maxlength="4" pattern="[0-9]{4}" style="font-family:var(--font-mono); letter-spacing:0.15em;">
+          <input type="text" id="emp-pin" class="input" value="${autoPin}" required maxlength="4" pattern="[0-9]{4}" style="font-family:var(--font-mono); letter-spacing:0.15em;">
         </div>
         <div>
           <label class="text-label-md text-on-surface-variant block mb-1">Pay Type *</label>
@@ -1452,7 +1518,7 @@ function renderEditEmployeeModal(emp) {
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:14px;">
         <div>
           <label class="text-label-md text-on-surface-variant block mb-1">PIN</label>
-          <input type="text" id="edit-emp-pin" class="input" value="${emp.pin}" maxlength="4" pattern="[0-9]{4}" style="font-family:var(--font-mono); letter-spacing:0.15em;">
+          <input type="text" id="edit-emp-pin" class="input" value="${emp.pin || ''}" maxlength="4" pattern="[0-9]{4}" style="font-family:var(--font-mono); letter-spacing:0.15em;">
         </div>
         <div>
           <label class="text-label-md text-on-surface-variant block mb-1">Pay Type</label>
@@ -1577,6 +1643,23 @@ function renderGenerateRosterModal() {
         </div>
       </div>
 
+      <!-- Target Off-Days per Week -->
+      <div style="background:var(--color-surface-container-lowest); border:1px solid var(--color-surface-container-high); border-radius:12px; padding:12px 14px; display:flex; align-items:center; justify-content:space-between; gap:16px;">
+        <div>
+          <div style="font-size:13px; font-weight:700; color:var(--color-on-surface); display:flex; align-items:center; gap:6px;">
+            <span class="material-symbols-outlined" style="font-size:18px; color:#FFB703;">event_available</span>
+            Target Off-Days per Week
+          </div>
+          <div class="text-label-md text-on-surface-variant" style="font-size:11px; margin-top:2px;">
+            Enforces working limits (e.g. 2 off-days = 5 working days max per week).
+          </div>
+        </div>
+        <div style="display:flex; align-items:center; gap:8px;">
+          <input type="number" id="roster-off-days" class="input" value="${staffStore.state.rosterTargetOffDays !== undefined ? staffStore.state.rosterTargetOffDays : 2}" min="0" max="6" style="width:72px; text-align:center; font-weight:700; font-size:14px; color-scheme:dark;">
+          <span style="font-size:12px; color:var(--color-on-surface-variant);">days</span>
+        </div>
+      </div>
+
       <!-- Target Roles -->
       <div>
         <label class="text-label-md text-on-surface-variant block mb-2">Target Roles</label>
@@ -1694,6 +1777,13 @@ function renderEditShiftModal(shift) {
       </div>
       <button class="btn-icon modal-close-btn"><span class="material-symbols-outlined">close</span></button>
     </div>
+
+    ${shift.isOverride ? `
+      <div style="display:flex; align-items:center; gap:8px; padding:8px 12px; margin-bottom:14px; background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.3); border-radius:8px; color:#F59E0B; font-size:12px; font-weight:600;">
+        <span class="material-symbols-outlined" style="font-size:18px;">warning</span>
+        <span>${shift.overrideReason || 'Coverage Override: Scheduled on off-day or overtime to maintain 100% shift coverage.'}</span>
+      </div>
+    ` : ''}
 
     <form id="form-edit-shift" style="display:flex; flex-direction:column; gap:16px;">
       <div>
@@ -1959,11 +2049,12 @@ function bindModalEvents(card, type, data) {
       updateAge();
     }
 
+    // Auto-generate / Regenerate PIN in Add modal
     card.querySelector('#add-employee-form')?.addEventListener('submit', (e) => {
       e.preventDefault();
       const name = card.querySelector('#emp-name').value.trim();
       const role = card.querySelector('#emp-role').value;
-      const pin = card.querySelector('#emp-pin').value.trim();
+      let pin = card.querySelector('#emp-pin').value.trim();
       const payType = card.querySelector('#emp-pay-type').value;
       const wage = card.querySelector('#emp-wage').value;
       const email = card.querySelector('#emp-email').value.trim();
@@ -1975,22 +2066,25 @@ function bindModalEvents(card, type, data) {
       const emergencyPhone = card.querySelector('#emp-emergency-phone').value.trim();
 
       if (!name) { showToast('Name is required', 'error'); return; }
-      if (pin && (pin.length !== 4 || !/^\d{4}$/.test(pin))) {
+      if (!pin) {
+        pin = String(Math.floor(1000 + Math.random() * 9000));
+      }
+      if (pin.length !== 4 || !/^\d{4}$/.test(pin)) {
         showToast('PIN must be 4 digits', 'error'); return;
       }
 
       // Check for duplicate PIN
-      if (pin && staffStore.getEmployeeByPin(pin)) {
+      if (staffStore.getEmployeeByPin(pin)) {
         showToast('This PIN is already assigned to another employee', 'error'); return;
       }
 
       const emp = staffStore.addEmployee({
-        name, role, pin: pin || undefined,
+        name, role, pin,
         payType, payRate: Number(wage), hourlyWage: Number(wage),
         email, phone, dateOfBirth: dob, address, startDate,
         emergencyContactName: emergencyName, emergencyContactPhone: emergencyPhone,
       });
-      showToast(`${emp.name} added successfully`, 'success');
+      showToast(`${emp.name} added successfully (PIN: ${emp.pin})`, 'success');
       closeModal();
     });
   }
@@ -2191,7 +2285,14 @@ function bindModalEvents(card, type, data) {
       }
 
       const allEmployees = staffStore.getActiveEmployees().filter(e => selectedRoles.includes(e.role));
-      const newSchedule = generateRoster(start, end, allEmployees, selectedRoles, shiftConfigs);
+      
+      const offDaysRaw = parseInt(card.querySelector('#roster-off-days')?.value, 10);
+      const targetOffDays = isNaN(offDaysRaw) ? 2 : Math.max(0, Math.min(6, offDaysRaw));
+      
+      // Persist the selected off-days setting
+      staffStore.setRosterTargetOffDays(targetOffDays);
+
+      const newSchedule = generateRoster(start, end, allEmployees, selectedRoles, shiftConfigs, targetOffDays);
 
       // Merge with existing non-overlapping shifts
       const existingSchedule = staffStore.getSchedule().filter(s => s.date < start || s.date > end);

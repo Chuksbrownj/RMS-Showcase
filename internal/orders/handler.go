@@ -2,13 +2,14 @@ package orders
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
+	"math/rand"
 	"strings"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
-	"github.com/google/uuid"
 
 	"github.com/officialmsc/rms/internal/database"
 	"github.com/officialmsc/rms/internal/models"
@@ -16,6 +17,16 @@ import (
 	"github.com/officialmsc/rms/internal/security"
 	wshub "github.com/officialmsc/rms/internal/websocket"
 )
+
+// generateShortID returns a 6-character uppercase alphanumeric string.
+func generateShortID() string {
+	const chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	var sb strings.Builder
+	for i := 0; i < 6; i++ {
+		sb.WriteByte(chars[rand.Intn(len(chars))])
+	}
+	return sb.String()
+}
 
 type Handler struct {
 	service  *OrderService
@@ -39,6 +50,62 @@ func NewHandler(
 		printer:  pr,
 		db:       db,
 	}
+}
+
+func (h *Handler) AppendToOrder(c *fiber.Ctx) error {
+	orderID := c.Params("orderID")
+	if orderID == "" {
+		return fiber.NewError(fiber.StatusBadRequest, "orderID is required")
+	}
+
+	var req models.CreateOrderRequest // We can reuse CreateOrderRequest for appending items
+	if err := json.Unmarshal(c.Body(), &req); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, "invalid request body")
+	}
+	for index := range req.Items {
+		sanitized, err := h.security.SanitizePayload([]byte(req.Items[index].Notes))
+		if err != nil {
+			return fiber.NewError(fiber.StatusBadRequest, "payload rejected by security layer")
+		}
+		req.Items[index].Notes = string(sanitized)
+	}
+
+	order, err := h.db.GetOrder(orderID)
+	if err != nil {
+		return fiber.NewError(fiber.StatusNotFound, "order not found")
+	}
+
+	updatedOrder, newSubTickets, err := h.service.AppendItemsToOrder(order, req.Items)
+	if err != nil {
+		return fiber.NewError(fiber.StatusUnprocessableEntity, err.Error())
+	}
+
+	if err := h.db.PersistOrder(updatedOrder); err != nil {
+		log.Printf("[ORDER] db persist failed for appended order %s: %v", order.OrderID, err)
+		return fiber.NewError(fiber.StatusInternalServerError, fmt.Sprintf("order could not be persisted: %v", err))
+	}
+
+	for _, st := range newSubTickets {
+		h.hub.BroadcastKDSNewSubticket(st.EntityID, st)
+
+		go func(ticket models.SubTicket) {
+			if err := h.printer.PrintSubTicket(ticket); err != nil {
+				log.Printf("[ORDER] print failed for new sub-ticket %s: %v", ticket.SubTicketID, err)
+			}
+		}(st)
+	}
+
+	for _, item := range req.Items {
+		if err := h.db.DeductInventory(item.ItemID, float64(item.Quantity)); err != nil {
+			log.Printf("[ORDER] inventory deduction failed for %s: %v (non-fatal)", item.ItemID, err)
+		} else {
+			h.hub.BroadcastInventoryUpdated(fiber.Map{"deducted_item_id": item.ItemID})
+		}
+	}
+
+	h.hub.BroadcastOrderUpdated(order.OrderID, "ORDER_APPENDED")
+
+	return c.Status(fiber.StatusOK).JSON(updatedOrder)
 }
 
 func (h *Handler) CreateOrder(c *fiber.Ctx) error {
@@ -151,7 +218,7 @@ func (h *Handler) PrintKitchen(c *fiber.Ctx) error {
 
 	for entityID, items := range grouped {
 		st := models.SubTicket{
-			SubTicketID:   uuid.New().String(),
+			SubTicketID:   fmt.Sprintf("sub_%s", generateShortID()),
 			ParentOrderID: req.OrderID,
 			EntityID:      entityID,
 			Items:         items,
@@ -225,3 +292,36 @@ func (h *Handler) CancelOrder(c *fiber.Ctx) error {
 	log.Printf("[ORDER] Order %s cancelled (reason: %s)", orderID, req.Reason)
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": "cancelled", "order_id": orderID})
 }
+
+type updateOrderNotesRequest struct {
+	ServerNotes string `json:"server_notes"`
+}
+
+// UpdateOrderNotes persists the waitress notepad text attached to an order.
+// Called by the debounced frontend autosave; empty notes are a valid clear.
+func (h *Handler) UpdateOrderNotes(c *fiber.Ctx) error {
+	orderID := c.Params("orderID")
+	if orderID == "" {
+		return fiber.NewError(fiber.StatusBadRequest, "orderID is required")
+	}
+
+	var req updateOrderNotesRequest
+	if err := c.BodyParser(&req); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, "invalid request body")
+	}
+
+	notes := strings.TrimSpace(req.ServerNotes)
+	if err := h.db.UpdateOrderNotes(orderID, notes); err != nil {
+		log.Printf("[ORDER] notes update failed for %s: %v", orderID, err)
+		if errors.Is(err, database.ErrOrderNotFound) {
+			return fiber.NewError(fiber.StatusNotFound, "order not found")
+		}
+		return fiber.NewError(fiber.StatusInternalServerError, "server notes could not be persisted")
+	}
+
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{
+		"order_id":     orderID,
+		"server_notes": notes,
+	})
+}
+

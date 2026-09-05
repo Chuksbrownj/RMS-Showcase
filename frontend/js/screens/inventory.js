@@ -14,8 +14,75 @@ let filterLowStockOnly = false;
 let currentEditItem = null;
 let unsubscribe = null;
 
+// ── Global Barcode Scanner Listener (activates when modal is open) ──
+let invBarcodeBuffer = '';
+let invBarcodeLastKeyTime = 0;
+let invBarcodeTimeout = null;
+let invModalOpen = false;
+let invRootElement = null;
+
+/** Start listening for barcode scanner input globally when modal is open */
+function startInventoryBarcodeListener(el) {
+  invRootElement = el;
+  invModalOpen = true;
+  invBarcodeBuffer = '';
+}
+
+/** Stop listening when modal closes */
+function stopInventoryBarcodeListener() {
+  invModalOpen = false;
+  invRootElement = null;
+  invBarcodeBuffer = '';
+  if (invBarcodeTimeout) { clearTimeout(invBarcodeTimeout); invBarcodeTimeout = null; }
+}
+
+/** Handle raw keydown for barcode scanner detection */
+function handleInventoryBarcodeKeydown(e) {
+  if (!invModalOpen || !invRootElement) return;
+
+  // Don't intercept Tab, Shift, Ctrl, Alt, Escape, arrow keys, or F-keys
+  const skipKeys = ['Tab', 'Shift', 'Control', 'Alt', 'Escape', 'Meta',
+    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+    'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12'];
+  if (skipKeys.includes(e.key)) return;
+
+  const now = Date.now();
+
+  // Reset buffer if typing gap > 120ms (human typing speed)
+  if (now - invBarcodeLastKeyTime > 120) {
+    invBarcodeBuffer = '';
+  }
+  invBarcodeLastKeyTime = now;
+
+  // Auto-clear buffer after 200ms of inactivity
+  if (invBarcodeTimeout) clearTimeout(invBarcodeTimeout);
+  invBarcodeTimeout = setTimeout(() => { invBarcodeBuffer = ''; }, 200);
+
+  if (e.key === 'Enter' && invBarcodeBuffer.length >= 3) {
+    // Scanner detected — populate SKU field and move focus
+    e.preventDefault();
+    const skuInput = invRootElement.querySelector('#form-item-sku');
+    if (skuInput) {
+      skuInput.value = invBarcodeBuffer.trim();
+      showToast(`Barcode "${invBarcodeBuffer.trim()}" scanned`, 'info');
+      // Move focus to the next logical field (Cost Price)
+      const costInput = invRootElement.querySelector('#form-cost-price');
+      if (costInput) costInput.focus();
+    }
+    invBarcodeBuffer = '';
+    return;
+  }
+
+  // Append printable characters to buffer
+  if (e.key.length === 1) {
+    invBarcodeBuffer += e.key;
+  }
+}
+
 export function mountInventory(el) {
   if (unsubscribe) unsubscribe();
+  stopInventoryBarcodeListener();
+  document.removeEventListener('keydown', handleInventoryBarcodeKeydown);
   unsubscribe = inventoryStore.subscribe(() => {
     renderTableBody(el);
     renderMetrics(el);
@@ -134,11 +201,11 @@ function renderInventoryShell() {
         <div style="display:grid; grid-template-columns: 1fr 1fr; gap:16px;">
           <div>
             <label class="text-label-md text-on-surface-variant block mb-1">Item / Product Name *</label>
-            <input type="text" id="form-item-name" class="input" required placeholder="e.g. Truffle Angus Burger">
+            <input type="text" id="form-item-name" class="input" required placeholder="e.g. Truffle Angus Burger" tabindex="1">
           </div>
           <div>
             <label class="text-label-md text-on-surface-variant block mb-1">Category / Entity *</label>
-            <select id="form-item-entity" class="input" style="background:var(--color-surface-container-low);">
+            <select id="form-item-entity" class="input" style="background:var(--color-surface-container-low);" tabindex="2">
               <option value="BAR">Bar</option>
               <option value="GRILL">Grill</option>
               <option value="RESTAURANT">Kitchen / Restaurant</option>
@@ -155,7 +222,7 @@ function renderInventoryShell() {
             </label>
             <div style="position:relative;">
               <span class="material-symbols-outlined" style="position:absolute; left:10px; top:50%; transform:translateY(-50%); color:var(--color-on-surface-variant); font-size:18px;">barcode_scanner</span>
-              <input type="text" id="form-item-sku" class="input" placeholder="Scan barcode or type SKU..." style="padding-left:36px; font-family:var(--font-mono);">
+              <input type="text" id="form-item-sku" class="input" placeholder="Scan barcode or type SKU..." style="padding-left:36px; font-family:var(--font-mono);" tabindex="3">
             </div>
           </div>
           <div>
@@ -176,26 +243,26 @@ function renderInventoryShell() {
         <div style="display:grid; grid-template-columns: repeat(4, 1fr); gap:12px;">
           <div>
             <label class="text-label-md text-on-surface-variant block mb-1">Cost Price (${getActiveCurrencySymbol()})</label>
-            <input type="number" step="0.01" min="0" id="form-cost-price" class="input" placeholder="0.00" required>
+            <input type="number" step="0.01" min="0.01" id="form-cost-price" class="input" placeholder="0.00" required tabindex="5">
           </div>
           <div>
             <label class="text-label-md text-on-surface-variant block mb-1">Selling Price (${getActiveCurrencySymbol()})</label>
-            <input type="number" step="0.01" min="0" id="form-selling-price" class="input" placeholder="0.00">
+            <input type="number" step="0.01" min="0.01" id="form-selling-price" class="input" placeholder="0.00" required tabindex="6">
           </div>
           <div>
             <label class="text-label-md text-on-surface-variant block mb-1">Stock Quantity *</label>
-            <input type="number" step="any" min="0" id="form-quantity" class="input" placeholder="0" required>
+            <input type="number" step="any" min="0" id="form-quantity" class="input" placeholder="0" required tabindex="7">
           </div>
           <div>
             <label class="text-label-md text-on-surface-variant block mb-1">Min Threshold</label>
-            <input type="number" step="any" min="0" id="form-min-threshold" class="input" placeholder="5" value="5">
+            <input type="number" step="any" min="0" id="form-min-threshold" class="input" placeholder="5" value="5" tabindex="8">
           </div>
         </div>
 
         <!-- Image Upload -->
         <div>
           <label class="text-label-md text-on-surface-variant block mb-1">Product Picture (POS & CFD Display)</label>
-          <div id="dropzone" style="border:2px dashed rgba(255,184,0,0.3); border-radius:12px; padding:20px; text-align:center; background:var(--color-surface-container-lowest); cursor:pointer; transition:border-color 0.2s;">
+          <div id="dropzone" tabindex="-1" style="border:2px dashed rgba(255,184,0,0.3); border-radius:12px; padding:20px; text-align:center; background:var(--color-surface-container-lowest); cursor:pointer; transition:border-color 0.2s;">
             <div id="dropzone-preview-container" style="display:none; margin-bottom:12px;">
               <img id="form-image-preview" src="" style="width:80px; height:80px; object-fit:cover; border-radius:8px; border:1px solid #FFB703; margin:0 auto;">
             </div>
@@ -506,6 +573,9 @@ function bindEvents(el) {
   el.querySelector('#btn-close-modal').addEventListener('click', () => closeModal(el));
   el.querySelector('#btn-cancel-modal').addEventListener('click', () => closeModal(el));
 
+  // Global barcode scanner listener (captures keystrokes even when modal is open)
+  document.addEventListener('keydown', handleInventoryBarcodeKeydown);
+
   // Dropzone Image Upload Handling
   const dropzone = el.querySelector('#dropzone');
   const fileInput = el.querySelector('#form-file-input');
@@ -533,15 +603,7 @@ function bindEvents(el) {
     }
   });
 
-  // Barcode Scanner detection in form SKU input (auto-focus and Enter key detection)
-  const skuInput = el.querySelector('#form-item-sku');
-  skuInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      showToast(`Barcode "${skuInput.value}" scanned`, 'info');
-      el.querySelector('#form-cost-price').focus();
-    }
-  });
+
 
   // Recipe Builder Add Row
   el.querySelector('#btn-add-ingredient-row').addEventListener('click', () => {
@@ -556,7 +618,7 @@ function bindEvents(el) {
 
   // Table Action Event Delegation
   const tbody = el.querySelector('#inv-table-body');
-  tbody.addEventListener('click', (e) => {
+  tbody.addEventListener('click', async (e) => {
     // Quick Restock
     const restockBtn = e.target.closest('.btn-quick-restock');
     if (restockBtn) {
@@ -575,9 +637,14 @@ function bindEvents(el) {
     // Delete Item
     const deleteBtn = e.target.closest('.btn-delete-item');
     if (deleteBtn) {
+      e.preventDefault();
       if (confirm('Are you sure you want to delete this inventory item?')) {
-        inventoryStore.deleteItem(deleteBtn.dataset.id);
-        showToast('Item removed from inventory', 'info');
+        try {
+          await inventoryStore.deleteItem(deleteBtn.dataset.id);
+          showToast('Item removed from inventory', 'info');
+        } catch (err) {
+          showToast(`Delete failed: ${err.message || 'Server error'}`, 'error');
+        }
       }
       return;
     }
@@ -597,12 +664,23 @@ function bindEvents(el) {
     restockModal.style.display = 'none';
   });
 
-  el.querySelector('#btn-confirm-restock').addEventListener('click', () => {
+  el.querySelector('#btn-confirm-restock').addEventListener('click', async () => {
     const qty = Number(el.querySelector('#restock-qty-input').value) || 0;
     if (qty > 0 && targetRestockId) {
-      inventoryStore.restock(targetRestockId, qty);
-      showToast(`Restocked +${qty} units successfully`, 'success');
-      restockModal.style.display = 'none';
+      const confirmBtn = el.querySelector('#btn-confirm-restock');
+      confirmBtn.disabled = true;
+      confirmBtn.textContent = 'Saving...';
+      try {
+        await inventoryStore.restock(targetRestockId, qty);
+        showToast(`Restocked +${qty} units successfully`, 'success');
+        restockModal.style.display = 'none';
+      } catch (err) {
+        console.error('Restock failed:', err);
+        showToast(`Restock failed: ${err.message || 'Server error'}`, 'error');
+      } finally {
+        confirmBtn.disabled = false;
+        confirmBtn.textContent = 'Confirm Restock';
+      }
     }
   });
 
@@ -664,10 +742,17 @@ function openItemModal(el, item) {
   }
 
   modal.style.display = 'flex';
+
+  // Start global barcode scanner listener while modal is open
+  startInventoryBarcodeListener(el);
+  // Focus first input for immediate data entry
+  const firstInput = el.querySelector('#form-item-name');
+  if (firstInput) firstInput.focus();
 }
 
 function closeModal(el) {
   el.querySelector('#inv-modal-overlay').style.display = 'none';
+  stopInventoryBarcodeListener();
 }
 
 function handleFile(file, el) {
@@ -717,7 +802,7 @@ function addRecipeRow(el, existingData = null) {
   container.appendChild(row);
 }
 
-function saveItemForm(el) {
+async function saveItemForm(el) {
   const id = el.querySelector('#form-item-id').value;
   const name = el.querySelector('#form-item-name').value.trim();
   const entityVal = el.querySelector('#form-item-entity').value;
@@ -728,6 +813,23 @@ function saveItemForm(el) {
   const quantity = parseFloat(el.querySelector('#form-quantity').value) || 0;
   const minThreshold = parseFloat(el.querySelector('#form-min-threshold').value) || 5;
   const image = el.querySelector('#form-image-data').value || undefined;
+
+  // Validate prices — all items must have both cost and selling price > 0
+  if (costPrice <= 0) {
+    showToast('Cost Price must be greater than zero', 'error');
+    el.querySelector('#form-cost-price').focus();
+    return;
+  }
+  if (sellingPrice <= 0) {
+    showToast('Selling Price must be greater than zero', 'error');
+    el.querySelector('#form-selling-price').focus();
+    return;
+  }
+  if (sellingPrice < costPrice) {
+    showToast('Warning: Selling Price is lower than Cost Price', 'error');
+    el.querySelector('#form-selling-price').focus();
+    return;
+  }
 
   const isRaw = entityVal === 'RAW';
   const entity = isRaw ? 'GRILL' : entityVal;
@@ -755,7 +857,16 @@ function saveItemForm(el) {
     recipe
   };
 
-  inventoryStore.saveItem(itemData);
-  showToast(`Item "${name}" saved successfully`, 'success');
-  closeModal(el);
+  const saveBtn = el.querySelector('#inv-item-form button[type="submit"]');
+  if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = 'Saving...'; }
+  try {
+    await inventoryStore.saveItem(itemData);
+    showToast(`Item "${name}" saved successfully`, 'success');
+    closeModal(el);
+  } catch (err) {
+    console.error('Save item failed:', err);
+    showToast(`Save failed: ${err.message || 'Server error'}`, 'error');
+  } finally {
+    if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = 'Save Item & Stock'; }
+  }
 }

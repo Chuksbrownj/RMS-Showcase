@@ -3,12 +3,22 @@ package orders
 import (
 	"fmt"
 	"math"
+	"math/rand"
+	"strings"
 	"time"
-
-	"github.com/google/uuid"
 
 	"github.com/officialmsc/rms/internal/models"
 )
+
+// generateOrderID returns a 6-character uppercase alphanumeric ID (e.g. "A3F2B1").
+func generateOrderID() string {
+	const chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	var sb strings.Builder
+	for i := 0; i < 6; i++ {
+		sb.WriteByte(chars[rand.Intn(len(chars))])
+	}
+	return sb.String()
+}
 
 const defaultTaxRate = 0.10
 
@@ -34,7 +44,7 @@ func (s *OrderService) CreateOrder(req models.CreateOrderRequest) (*models.Maste
 		return nil, fmt.Errorf("order must contain at least one item")
 	}
 
-	orderID := uuid.New().String()
+	orderID := generateOrderID()
 	now := time.Now().UTC()
 
 	resolvedItems, subtotal, err := s.resolveItems(req.Items)
@@ -102,7 +112,7 @@ func (s *OrderService) splitIntoSubTickets(orderID string, items []models.OrderI
 	tickets := make([]models.SubTicket, 0, len(grouped))
 	for entityID, entityItems := range grouped {
 		tickets = append(tickets, models.SubTicket{
-			SubTicketID:   uuid.New().String(),
+			SubTicketID:   fmt.Sprintf("sub_%s", generateOrderID()),
 			ParentOrderID: orderID,
 			EntityID:      entityID,
 			Items:         entityItems,
@@ -111,6 +121,30 @@ func (s *OrderService) splitIntoSubTickets(orderID string, items []models.OrderI
 		})
 	}
 	return tickets
+}
+
+func (s *OrderService) AppendItemsToOrder(order *models.MasterOrder, reqItems []models.OrderItemRequest) (*models.MasterOrder, []models.SubTicket, error) {
+	if len(reqItems) == 0 {
+		return nil, nil, fmt.Errorf("must provide items to append")
+	}
+
+	now := time.Now().UTC()
+
+	resolvedItems, addedSubtotal, err := s.resolveItems(reqItems)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	newSubTickets := s.splitIntoSubTickets(order.OrderID, resolvedItems, now)
+
+	order.Items = append(order.Items, resolvedItems...)
+	order.SubTickets = append(order.SubTickets, newSubTickets...)
+	
+	order.Subtotal = round2(order.Subtotal + addedSubtotal)
+	order.Tax = round2(order.Subtotal * s.taxRate)
+	order.Total = round2(order.Subtotal + order.Tax)
+
+	return order, newSubTickets, nil
 }
 
 func round2(v float64) float64 {

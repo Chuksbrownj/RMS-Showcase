@@ -216,12 +216,16 @@ class AuditStore {
     let cashSales = 0;
     let cardSales = 0;
     let mobileSales = 0;
+    let tipTotal = 0;
+    let cashTipTotal = 0;
 
     shiftTxs.forEach(tx => {
       grossSales += (tx.subtotal || 0) + (tx.discount || 0);
       discountTotal += (tx.discount || 0);
       netSales += (tx.subtotal || 0);
       taxTotal += (tx.tax || 0);
+      
+      tipTotal += (tx.calculatedTip || 0);
 
       const payMethod = (tx.paymentMethod || 'Cash').toLowerCase();
       if (payMethod.includes('card')) {
@@ -230,6 +234,7 @@ class AuditStore {
         mobileSales += (tx.total || 0);
       } else {
         cashSales += (tx.total || 0);
+        cashTipTotal += (tx.calculatedTip || 0);
       }
     });
 
@@ -243,7 +248,7 @@ class AuditStore {
       }
     });
 
-    const expectedCash = Number((shift.openingFloat + cashSales + netMovements).toFixed(2));
+    const expectedCash = Number((shift.openingFloat + cashSales + netMovements + cashTipTotal).toFixed(2));
     const grandTotal = Number((netSales + taxTotal).toFixed(2));
 
     return {
@@ -262,6 +267,8 @@ class AuditStore {
       cardSales: Number(cardSales.toFixed(2)),
       mobileSales: Number(mobileSales.toFixed(2)),
       netMovements: Number(netMovements.toFixed(2)),
+      totalTips: Number(tipTotal.toFixed(2)),
+      cashTipTotal: Number(cashTipTotal.toFixed(2)),
       expectedCash,
       orderCount: shiftTxs.length,
       shiftTxs
@@ -304,6 +311,9 @@ class AuditStore {
       },
       orderCount: xData.orderCount,
       netMovements: xData.netMovements,
+      totalTips: xData.totalTips,
+      cashTipTotal: xData.cashTipTotal,
+      cardTipTotal: xData.cardTipTotal,
       expectedCash: xData.expectedCash,
       actualCash,
       variance,

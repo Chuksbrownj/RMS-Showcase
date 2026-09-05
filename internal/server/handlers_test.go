@@ -107,8 +107,15 @@ func (m *mockDB) AuthenticateByPin(user, pin string) (string, error) {
 func (m *mockDB) AuthenticateByFingerprint(id int) (string, error) {
 	return "emp_001:WAITER", nil
 }
+func (m *mockDB) IsStaffOnShift(staffID string) (bool, error) {
+	return true, nil
+}
 func (m *mockDB) RecordTransaction(tx *models.Transaction) error { return nil }
+func (m *mockDB) RecordTransactions(txs []models.Transaction) error {
+	return nil
+}
 func (m *mockDB) GetTransactions() ([]models.Transaction, error) { return nil, nil }
+func (m *mockDB) UpdateOrderNotes(_, _ string) error             { return nil }
 func (m *mockDB) Close()                                         {}
 
 func newTestApp() *fiber.App {

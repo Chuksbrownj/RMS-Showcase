@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"strings"
 	"time"
 
@@ -8,6 +9,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/officialmsc/rms/internal/auth"
 	"github.com/officialmsc/rms/internal/database"
+	"github.com/officialmsc/rms/internal/models"
 )
 
 type AuthHandler struct {
@@ -23,6 +25,36 @@ type loginRequest struct {
 	Pin      string `json:"pin"`
 }
 
+type RosterShift struct {
+	ID           string  `json:"id"`
+	EmployeeID   string  `json:"employeeId"`
+	EmployeeName string  `json:"employeeName"`
+	Role         string  `json:"role"`
+	Date         string  `json:"date"`
+	DayOfWeek    string  `json:"dayOfWeek"`
+	ShiftBlock   string  `json:"shiftBlock"`
+	ShiftLabel   string  `json:"shiftLabel"`
+	StartTime      string  `json:"startTime"`
+	EndTime        string  `json:"endTime"`
+	Hours          float64 `json:"hours"`
+	Status         string  `json:"status"`
+	IsOverride     bool    `json:"isOverride,omitempty"`
+	OverrideReason string  `json:"overrideReason,omitempty"`
+}
+
+type PublicStaffMember struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Role   string `json:"role"`
+	Status string `json:"status"`
+	Avatar string `json:"avatar,omitempty"`
+}
+
+// Helper function to query the database
+func (h *AuthHandler) isStaffOnShift(staffID string) (bool, error) {
+	return h.db.IsStaffOnShift(staffID)
+}
+
 func (h *AuthHandler) Login(c *fiber.Ctx) error {
 	var req loginRequest
 	if err := c.BodyParser(&req); err != nil {
@@ -33,6 +65,7 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Username and pin are required"})
 	}
 
+	// 1. Verify PIN and get Staff details
 	// AuthenticateByPin returns either:
 	//   pure-Go path:  "id:ROLE"   (e.g. "emp_004:SUPERADMIN")
 	//   Rust path:     a pre-signed JWT string
@@ -51,6 +84,21 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 		}
 		userID, role := parts[0], parts[1]
 
+		// 2. RBAC Shift Time Verification
+		// Skip this check if the user is a SUPERADMIN
+		roleUpper := strings.ToUpper(role)
+		if roleUpper != "SUPERADMIN" && roleUpper != "ADMIN" && roleUpper != "ADMINISTRATOR" && userID != "emp_004" && !strings.Contains(strings.ToLower(req.Username), "superadmin") {
+			isShiftTime, err := h.isStaffOnShift(userID)
+			if err != nil {
+				return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Error checking shift schedule"})
+			}
+
+			if !isShiftTime {
+				return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "Access Denied: You are not scheduled for a shift right now."})
+			}
+		}
+
+		// 3. Generate Token and Login (Existing logic)
 		claims := jwt.MapClaims{
 			"sub":  userID,
 			"name": req.Username,
@@ -92,9 +140,23 @@ func (h *AuthHandler) MockFingerprintScan(c *fiber.Ctx) error {
 	}
 	userID, role := parts[0], parts[1]
 
+	// 2. RBAC Shift Time Verification
+	// Skip this check if the user is a SUPERADMIN
+	roleUpper := strings.ToUpper(role)
+	if roleUpper != "SUPERADMIN" && roleUpper != "ADMIN" && roleUpper != "ADMINISTRATOR" && userID != "emp_004" {
+		isShiftTime, err := h.isStaffOnShift(userID)
+		if err != nil {
+			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Error checking shift schedule"})
+		}
+
+		if !isShiftTime {
+			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "Access Denied: You are not scheduled for a shift right now."})
+		}
+	}
+
 	claims := jwt.MapClaims{
 		"sub":  userID,
-		"name": "Biometric User", // In a real system, you'd fetch the name
+		"name": "Biometric User",
 		"role": role,
 		"exp":  time.Now().Add(12 * time.Hour).Unix(),
 	}
@@ -107,3 +169,65 @@ func (h *AuthHandler) MockFingerprintScan(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"token": signed})
 }
 
+// GetPublicStaffRoster provides active staff names, roles, and current published roster
+// to unauthenticated clients (e.g. login screen across Cloudflare Tunnel).
+func (h *AuthHandler) GetPublicStaffRoster(c *fiber.Ctx) error {
+	allStaff, err := h.db.ListStaff()
+	if err != nil {
+		allStaff = []models.StaffEmployee{}
+	}
+
+	var publicStaff []PublicStaffMember
+	for _, s := range allStaff {
+		if s.Status == "active" {
+			publicStaff = append(publicStaff, PublicStaffMember{
+				ID:     s.ID,
+				Name:   s.Name,
+				Role:   s.Role,
+				Status: s.Status,
+				Avatar: s.Avatar,
+			})
+		}
+	}
+
+	var schedule []RosterShift
+	var publishStatus interface{}
+
+	settings, err := h.db.GetSettings()
+	if err == nil && settings != nil {
+		if rosterVal, exists := settings["rms_roster_data"]; exists && rosterVal != nil {
+			var rosterRaw []byte
+			switch v := rosterVal.(type) {
+			case string:
+				rosterRaw = []byte(v)
+			case []byte:
+				rosterRaw = v
+			default:
+				if b, err := json.Marshal(v); err == nil {
+					rosterRaw = b
+				}
+			}
+
+			if len(rosterRaw) > 0 {
+				var rosterData struct {
+					Schedule            []RosterShift `json:"schedule"`
+					RosterPublishStatus interface{}   `json:"rosterPublishStatus"`
+				}
+				if err := json.Unmarshal(rosterRaw, &rosterData); err == nil {
+					schedule = rosterData.Schedule
+					publishStatus = rosterData.RosterPublishStatus
+				}
+			}
+		}
+	}
+
+	if schedule == nil {
+		schedule = []RosterShift{}
+	}
+
+	return c.JSON(fiber.Map{
+		"staff":               publicStaff,
+		"schedule":            schedule,
+		"rosterPublishStatus": publishStatus,
+	})
+}

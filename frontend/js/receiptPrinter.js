@@ -7,6 +7,8 @@
 import { settingsStore } from './settingsStore.js';
 import { escpos, isWebSerialSupported } from './escpos.js';
 import { formatCurrency } from './formatCurrency.js';
+import { BASE_URL } from './api.js';
+import { getToken } from './auth.js';
 
 /**
  * Generate and trigger printing of a receipt for a completed order.
@@ -61,10 +63,10 @@ export async function printReceipt(orderData) {
     const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const fmt = (n) => formatCurrency(n);
 
-    // Build receipt text lines
+    // Build receipt text lines — use plain ASCII for thermal printer compatibility
     const lines = [];
-    const divider = '─'.repeat(32);
-    const doubleDivider = '═'.repeat(32);
+    const divider = '-'.repeat(32);
+    const doubleDivider = '='.repeat(32);
 
     // Header
     lines.push(doubleDivider);
@@ -100,7 +102,7 @@ export async function printReceipt(orderData) {
       const qty = c.qty || 1;
       const lineTotal = price * qty;
       // Truncate long names to 21 chars, pad short names to 21 chars
-      const nameCol = name.length > 21 ? name.slice(0, 20) + '\u2026' : name.padEnd(21);
+      const nameCol = name.length > 21 ? name.slice(0, 20) + '...' : name.padEnd(21);
       const qtyCol = String(qty).padStart(4);
       const amtCol = fmt(lineTotal).padStart(8);
       lines.push(`${nameCol}   ${qtyCol}  ${amtCol}`);
@@ -113,9 +115,11 @@ export async function printReceipt(orderData) {
     // Totals
     lines.push(`Subtotal${''.padStart(19)}${fmt(orderData.subtotal || 0).padStart(8)}`);
     lines.push(`VAT (${taxRate}%)${''.padStart(16)}${fmt(orderData.tax || 0).padStart(8)}`);
+    lines.push(divider);
+    lines.push(`Total:${''.padStart(21)}${fmt(orderData.total || 0).padStart(8)}`);
+    lines.push(`Tip:${''.padStart(23)}${fmt(orderData.calculatedTip || 0).padStart(8)}`);
     lines.push(doubleDivider);
-    lines.push(`TOTAL${''.padStart(21)}${fmt(orderData.total || 0).padStart(8)}`);
-    lines.push(doubleDivider);
+    lines.push(`Total Amount Paid:${''.padStart(9)}${fmt(orderData.amountPaid || (orderData.total + (orderData.calculatedTip || 0))).padStart(8)}`);
 
     // Payment
     lines.push(`Payment: ${orderData.paymentMethod || 'Cash'}`);
@@ -174,6 +178,15 @@ export async function printReceipt(orderData) {
       </html>
     `;
 
+    // Try silent backend printing first (bypasses browser dialog)
+    try {
+      const backendPrinted = await printViaBackend(receiptText);
+      if (backendPrinted) return true;
+    } catch (err) {
+      console.warn('[ReceiptPrinter] Backend print failed, falling back to browser:', err);
+    }
+
+    // Fallback: browser print dialog via hidden iframe
     return await printViaHiddenIframe(fullHtml);
   } catch (err) {
     console.error('[ReceiptPrinter] Fatal printing exception trapped:', err);
@@ -238,6 +251,37 @@ function printViaHiddenIframe(htmlContent) {
   });
 }
 
+/**
+ * Send receipt text to the Go backend for silent USB/TCP printing.
+ * Returns true if the backend successfully printed, false otherwise.
+ */
+async function printViaBackend(receiptText) {
+  const token = getToken();
+  if (!token) return false;
+
+  try {
+    const res = await fetch(`${BASE_URL}/api/v1/print/receipt`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${token}`,
+      },
+      body: JSON.stringify({ receipt_text: receiptText }),
+    });
+
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ error: res.statusText }));
+      console.warn('[ReceiptPrinter] Backend print error:', err.error || res.statusText);
+      return false;
+    }
+
+    return true;
+  } catch (err) {
+    console.warn('[ReceiptPrinter] Network or execution error while contacting backend printer:', err);
+    return false;
+  }
+}
+
 /** Center text for receipt formatting */
 function centerText(text) {
   if (!text) return '';
@@ -265,8 +309,8 @@ export async function printZReport(zReport) {
   const general = settingsStore.getGeneral();
   const fmt = (n) => formatCurrency(n || 0);
 
-  const divider = '─'.repeat(32);
-  const doubleDivider = '═'.repeat(32);
+  const divider = '-'.repeat(32);
+  const doubleDivider = '='.repeat(32);
   const lines = [];
 
   lines.push(doubleDivider);
@@ -321,9 +365,11 @@ export async function printZReport(zReport) {
     lines.push(divider);
   }
 
-  lines.push('\nCashier: ____________________');
-  lines.push('\nManager: ____________________');
-  lines.push('\n' + centerText('REGISTER RESET & AUDITED'));
+  lines.push('');
+  lines.push('Cashier: ____________________');
+  lines.push('Manager: ____________________');
+  lines.push('');
+  lines.push(centerText('REGISTER RESET & AUDITED'));
   lines.push(doubleDivider);
 
   const receiptHtml = `
@@ -351,6 +397,11 @@ export async function printZReport(zReport) {
     </html>
   `;
 
+  // Try silent backend printing first
+  try {
+    const backendPrinted = await printViaBackend(lines.join('\n'));
+    if (backendPrinted) return true;
+  } catch (_) {}
   return printViaHiddenIframe(receiptHtml);
 }
 
@@ -364,8 +415,8 @@ export async function printXReport(xReport) {
   const general = settingsStore.getGeneral();
   const fmt = (n) => formatCurrency(n || 0);
 
-  const divider = '─'.repeat(32);
-  const doubleDivider = '═'.repeat(32);
+  const divider = '-'.repeat(32);
+  const doubleDivider = '='.repeat(32);
   const lines = [];
 
   lines.push(doubleDivider);
@@ -432,5 +483,10 @@ export async function printXReport(xReport) {
     </html>
   `;
 
+  // Try silent backend printing first
+  try {
+    const backendPrinted = await printViaBackend(lines.join('\n'));
+    if (backendPrinted) return true;
+  } catch (_) {}
   return printViaHiddenIframe(receiptHtml);
 }

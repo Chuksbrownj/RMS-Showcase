@@ -7,7 +7,8 @@
  * - Actor, Target, Timestamp (ISO 8601), Precise Details, IP/Station, and cryptographic verification hash.
  */
 
-import { getCurrentUser } from '../auth.js';
+import { getCurrentUser, isAuthenticated, getToken } from '../auth.js';
+import { getSettings, updateSettings } from '../api.js';
 
 const STORAGE_KEY = 'rms_staff_audit_log';
 
@@ -176,13 +177,49 @@ class AuditLogStore {
     return initial;
   }
 
+  async syncFromBackend() {
+    if (!isAuthenticated() || !getToken()) return;
+    try {
+      const settings = await getSettings();
+      if (settings && settings.rms_audit_logs) {
+        const parsed = typeof settings.rms_audit_logs === 'string'
+          ? JSON.parse(settings.rms_audit_logs)
+          : settings.rms_audit_logs;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          this.logs = parsed;
+          if (typeof localStorage !== 'undefined') {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(this.logs));
+          }
+          this.listeners.forEach(cb => {
+            try { cb(this.logs); } catch (err) { console.error(err); }
+          });
+        }
+      }
+    } catch (err) {
+      console.warn('[AuditLogStore] Failed to sync audit logs from backend settings:', err);
+    }
+  }
+
   _save(logs) {
+    const dataToSave = logs || this.logs;
     try {
       if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(logs || this.logs));
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(dataToSave));
       }
+      this._syncToBackend(dataToSave);
     } catch (e) {
       console.error('[AuditLogStore] Error saving audit log:', e);
+    }
+  }
+
+  async _syncToBackend(logs) {
+    if (!isAuthenticated() || !getToken()) return;
+    try {
+      await updateSettings({
+        rms_audit_logs: JSON.stringify(logs)
+      });
+    } catch (err) {
+      console.warn('[AuditLogStore] Failed to sync audit logs to backend settings:', err);
     }
   }
 

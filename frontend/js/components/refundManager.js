@@ -250,7 +250,7 @@ async function processRefund() {
     requestManagerApproval({
       action: 'REFUND',
       title: 'Authorize Financial Refund',
-      onApproved: (manager) => resolve({ success: true, manager }),
+      onApproved: (payload) => resolve({ success: true, managerName: payload.manager.name }),
       onCancelled: () => resolve({ success: false })
     });
   });

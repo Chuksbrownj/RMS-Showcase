@@ -6,16 +6,21 @@ type TransactionItem struct {
 	Price    float64 `json:"price"`
 	Quantity int     `json:"qty"`
 	Subtotal float64 `json:"subtotal"`
+	Entity   string  `json:"entity,omitempty"`
 }
 
 type Transaction struct {
 	ID             string            `json:"id"`
 	OrderID        string            `json:"orderId"`
+	PayerLabel     string            `json:"payerLabel,omitempty"`
+	PayerIndex     int               `json:"payerIndex,omitempty"`
 	Timestamp      int64             `json:"timestamp"` // Unix milliseconds
 	Items          []TransactionItem `json:"items"`
 	Subtotal       float64           `json:"subtotal"`
 	Tax            float64           `json:"tax"`
 	Total          float64           `json:"total"`
+	AmountPaid     float64           `json:"amountPaid,omitempty"`
+	CalculatedTip  float64           `json:"calculatedTip,omitempty"`
 	PaymentMethod  string            `json:"paymentMethod"`
 	OrderType      string            `json:"orderType"`
 	Table          string            `json:"table"`

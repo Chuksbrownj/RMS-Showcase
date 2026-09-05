@@ -4,7 +4,7 @@
  * Dark mode aesthetic with amber accents.
  */
 
-import { getCurrentUser } from '../auth.js';
+import { getCurrentUser, getToken } from '../auth.js';
 import { settingsStore, PRINTER_OPTIONS, CURRENCY_OPTIONS } from '../settingsStore.js';
 import { CURRENCY_OPTIONS as CONST_CURRENCY_OPTIONS } from '../constants.js';
 import { showToast } from '../main.js';
@@ -49,6 +49,9 @@ function renderCurrentView(el) {
 function renderShell() {
   return `
   <div class="staff-scroll" style="width:100%; padding:20px 28px; display:flex; flex-direction:column; gap:24px; overflow-y:auto; min-height:0;">
+    <style>
+      @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+    </style>
 
     <!-- Header -->
     <header style="display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:16px;">
@@ -332,12 +335,73 @@ function renderHardwareTab() {
   const webSerialSupported = isWebSerialSupported();
   const escposConnected = escpos.isConnected;
   const printerInfo = escpos.getConnectionInfo();
+  const discoveredPrinters = h.discoveredPrinters || [];
+  const selectedPrinter = h.selectedDiscoveredPrinter || '';
 
   return `
     <div style="display:flex; flex-direction:column; gap:24px;">
       <div>
         <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px;">Hardware & Printers</h3>
         <p class="text-body-sm text-on-surface-variant">Configure POS printers, KDS printers, and cash drawer integration.</p>
+      </div>
+
+      <!-- Printer Discovery Section -->
+      <div style="padding:16px; background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+          <div>
+            <h4 class="text-label-md text-on-surface-variant" style="text-transform:uppercase; letter-spacing:0.05em; font-weight:800;">Printer Discovery</h4>
+            <p style="font-size:11px; color:var(--color-on-surface-variant); margin-top:4px; font-weight:600;">Scan for USB, WiFi, Bluetooth, and LAN printers automatically.</p>
+          </div>
+          <div style="display:flex; gap:8px;">
+            <button id="btn-scan-printers" class="btn btn-primary" style="background:#FFB703; color:#412d00; font-weight:800; font-size:12px; gap:6px;">
+              <span class="material-symbols-outlined" style="font-size:16px;">radar</span> Scan Printers
+            </button>
+            <button id="btn-auto-configure" class="btn btn-secondary" style="font-size:12px; gap:6px; font-weight:700;">
+              <span class="material-symbols-outlined" style="font-size:16px;">auto_fix_high</span> Auto-Configure
+            </button>
+          </div>
+        </div>
+
+        <!-- Discovered Printers List -->
+        <div id="discovered-printers-list" style="display:flex; flex-direction:column; gap:8px; margin-top:8px;">
+          ${discoveredPrinters.length === 0 ? `
+            <div style="text-align:center; padding:20px; color:var(--color-on-surface-variant); border:1px dashed var(--color-surface-container-high); border-radius:8px;">
+              <span class="material-symbols-outlined" style="font-size:32px; opacity:0.3; display:block; margin-bottom:8px;">printer_search</span>
+              <p style="font-size:12px; font-weight:600;">No printers found yet. Click "Scan Printers" to discover devices.</p>
+            </div>
+          ` : discoveredPrinters.map(p => `
+            <div class="discovered-printer-item" data-printer-name="${escapeHtml(p.name)}" data-printer-transport="${escapeHtml(p.transport)}" data-printer-address="${escapeHtml(p.address)}" data-printer-port="${p.port || 0}"
+              style="display:flex; align-items:center; gap:12px; padding:10px 14px; background:var(--color-surface); border:1px solid ${selectedPrinter === p.name ? '#FFB703' : 'var(--color-surface-container-high)'}; border-radius:10px; cursor:pointer; transition:all 0.15s;">
+              <div style="width:32px; height:32px; border-radius:8px; background:${p.transport === 'USB' ? 'rgba(74,207,142,0.16)' : p.transport === 'WiFi' ? 'rgba(59,130,246,0.16)' : p.transport === 'Bluetooth' ? 'rgba(168,85,247,0.16)' : 'rgba(255,184,0,0.16)'}; display:flex; align-items:center; justify-content:center; flex-shrink:0;">
+                <span class="material-symbols-outlined" style="font-size:18px; color:${p.transport === 'USB' ? '#059669' : p.transport === 'WiFi' ? '#3B82F6' : p.transport === 'Bluetooth' ? '#A855F7' : '#FFB703'};">${p.transport === 'USB' ? 'usb' : p.transport === 'Bluetooth' ? 'bluetooth' : p.transport === 'WiFi' ? 'wifi' : 'lan'}</span>
+              </div>
+              <div style="flex:1; min-width:0;">
+                <div style="font-size:13px; font-weight:700; color:var(--color-on-surface); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(p.name)}</div>
+                <div style="font-size:11px; color:var(--color-on-surface-variant); font-family:var(--font-mono);">${escapeHtml(p.transport)} · ${escapeHtml(p.address)}${p.port ? ':' + p.port : ''}</div>
+              </div>
+              ${selectedPrinter === p.name ? `
+                <span class="material-symbols-outlined" style="font-size:18px; color:#FFB703;">check_circle</span>
+              ` : `
+                <div style="display:flex; gap:4px; flex-shrink:0;">
+                  <button class="btn-icon btn-test-discovered-printer" data-printer-name="${escapeHtml(p.name)}" data-printer-transport="${escapeHtml(p.transport)}" data-printer-address="${escapeHtml(p.address)}" data-printer-port="${p.port || 0}"
+                    style="width:28px; height:28px; min-height:unset;" title="Test this printer">
+                    <span class="material-symbols-outlined" style="font-size:16px; color:var(--color-on-surface-variant);">print</span>
+                  </button>
+                  <button class="btn-icon btn-set-default-printer" data-printer-name="${escapeHtml(p.name)}" data-printer-transport="${escapeHtml(p.transport)}" data-printer-address="${escapeHtml(p.address)}" data-printer-port="${p.port || 0}"
+                    style="width:28px; height:28px; min-height:unset;" title="Set as default printer">
+                    <span class="material-symbols-outlined" style="font-size:16px; color:#FFB703;">star</span>
+                  </button>
+                </div>
+              `}
+            </div>
+          `).join('')}
+        </div>
+
+        <!-- Auto-configured status -->
+        <div id="printer-auto-config-status" style="display:none; margin-top:12px; padding:10px 14px; background:rgba(74,207,142,0.14); border:1px solid rgba(74,207,142,0.35); border-radius:8px; display:flex; align-items:center; gap:8px;">
+          <span class="material-symbols-outlined" style="font-size:16px; color:#047857;">check_circle</span>
+          <span style="font-size:12px; font-weight:600; color:#043A2B;">Auto-configured successfully</span>
+        </div>
       </div>
 
       <!-- ESC/POS Direct Connection -->
@@ -387,6 +451,16 @@ function renderHardwareTab() {
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px;">
         ${renderSelect('POS Receipt Printer', 'settings-pos-printer', h.posPrinter, PRINTER_OPTIONS)}
         ${renderSelect('KDS / Kitchen Printer', 'settings-kds-printer', h.kdsPrinter, PRINTER_OPTIONS)}
+      </div>
+
+      <!-- Print Test Page Button -->
+      <div style="display:flex; gap:10px; flex-wrap:wrap;">
+        <button id="btn-print-test-page" class="btn btn-primary" style="background:#FFB703; color:#412d00; font-weight:800; font-size:13px; gap:6px; padding:12px 20px;">
+          <span class="material-symbols-outlined" style="font-size:18px;">print</span> Print Test Page
+        </button>
+        <button id="btn-list-printers" class="btn btn-secondary" style="font-size:12px; gap:6px; font-weight:700;">
+          <span class="material-symbols-outlined" style="font-size:16px;">list</span> List System Printers
+        </button>
       </div>
 
       <!-- Peripherals -->
@@ -1527,6 +1601,186 @@ function collectFormData(el) {
     }
     await escpos.feedAndCut(3);
     showToast('Paper cut', 'success');
+  });
+
+  // ── Printer Discovery Events ──────────────────────────────────────────
+
+  // Scan for Printers
+  el.querySelector('#btn-scan-printers')?.addEventListener('click', async () => {
+    const btn = el.querySelector('#btn-scan-printers');
+    btn.disabled = true;
+    btn.innerHTML = '<span class="material-symbols-outlined" style="font-size:16px; animation:spin 1s linear infinite;">refresh</span> Scanning...';
+
+    try {
+      const res = await fetch('/api/v1/printers/discover', {
+        headers: { 'Authorization': `Bearer ${getToken()}` }
+      });
+      const data = await res.json();
+      const printers = data.printers || [];
+      settingsStore.updateHardware({ discoveredPrinters: printers });
+      showToast(`Found ${printers.length} printer(s)`, printers.length > 0 ? 'success' : 'info');
+      renderCurrentView(el);
+    } catch (err) {
+      showToast('Scan failed: ' + err.message, 'error');
+    } finally {
+      btn.disabled = false;
+      btn.innerHTML = '<span class="material-symbols-outlined" style="font-size:16px;">radar</span> Scan Printers';
+    }
+  });
+
+  // Auto-Configure Printer
+  el.querySelector('#btn-auto-configure')?.addEventListener('click', async () => {
+    const btn = el.querySelector('#btn-auto-configure');
+    btn.disabled = true;
+    btn.innerHTML = '<span class="material-symbols-outlined" style="font-size:16px; animation:spin 1s linear infinite;">refresh</span> Configuring...';
+
+    try {
+      const res = await fetch('/api/v1/printers/auto-configure', {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${getToken()}` }
+      });
+      const data = await res.json();
+      if (data.printer) {
+        settingsStore.updateHardware({ selectedDiscoveredPrinter: data.printer.name });
+        showToast(`Auto-configured: ${data.printer.name} (${data.printer.transport})`, 'success');
+        const statusEl = el.querySelector('#printer-auto-config-status');
+        if (statusEl) {
+          statusEl.style.display = 'flex';
+          statusEl.innerHTML = `<span class="material-symbols-outlined" style="font-size:16px; color:#047857;">check_circle</span><span style="font-size:12px; font-weight:600; color:#043A2B;">Connected to: ${escapeHtml(data.printer.name)} via ${data.printer.transport}</span>`;
+        }
+      } else {
+        showToast('No printers found', 'error');
+      }
+    } catch (err) {
+      showToast('Auto-configure failed: ' + err.message, 'error');
+    } finally {
+      btn.disabled = false;
+      btn.innerHTML = '<span class="material-symbols-outlined" style="font-size:16px;">auto_fix_high</span> Auto-Configure';
+    }
+  });
+
+  // Click on discovered printer to select it
+  el.querySelectorAll('.discovered-printer-item').forEach(item => {
+    item.addEventListener('click', (e) => {
+      if (e.target.closest('.btn-test-discovered-printer') || e.target.closest('.btn-set-default-printer')) return;
+      const name = item.dataset.printerName;
+      settingsStore.updateHardware({ selectedDiscoveredPrinter: name });
+      showToast(`Selected: ${name}`, 'success');
+      renderCurrentView(el);
+    });
+  });
+
+  // Set as Default Printer (saves to backend .env)
+  el.querySelectorAll('.btn-set-default-printer').forEach(btn => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const { printerName, printerTransport, printerAddress, printerPort } = btn.dataset;
+
+      try {
+        const res = await fetch('/api/v1/printers/set-default', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${getToken()}`
+          },
+          body: JSON.stringify({
+            name: printerName,
+            transport: printerTransport,
+            address: printerAddress,
+            port: parseInt(printerPort) || 0,
+          }),
+        });
+        if (res.ok) {
+          settingsStore.updateHardware({
+            selectedDiscoveredPrinter: printerName,
+            posPrinter: printerName,
+          });
+          showToast(`${printerName} set as default printer`, 'success');
+          renderCurrentView(el);
+        } else {
+          const err = await res.json();
+          showToast('Failed: ' + (err.error || 'Unknown error'), 'error');
+        }
+      } catch (err) {
+        showToast('Failed: ' + err.message, 'error');
+      }
+    });
+  });
+
+  // Test specific discovered printer
+  el.querySelectorAll('.btn-test-discovered-printer').forEach(btn => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const { printerName, printerTransport, printerAddress, printerPort } = btn.dataset;
+      showToast(`Testing ${printerName}...`, 'info');
+
+      try {
+        const res = await fetch('/api/v1/printers/test-specific', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${getToken()}`
+          },
+          body: JSON.stringify({
+            name: printerName,
+            transport: printerTransport,
+            address: printerAddress,
+            port: parseInt(printerPort) || 0,
+          }),
+        });
+        if (res.ok) {
+          showToast(`Test page sent to ${printerName}!`, 'success');
+        } else {
+          const err = await res.json();
+          showToast(`Test failed: ${err.error || 'Unknown error'}`, 'error');
+        }
+      } catch (err) {
+        showToast('Test failed: ' + err.message, 'error');
+      }
+    });
+  });
+
+  // Print Test Page (to currently configured printer)
+  el.querySelector('#btn-print-test-page')?.addEventListener('click', async () => {
+    const btn = el.querySelector('#btn-print-test-page');
+    btn.disabled = true;
+    btn.innerHTML = '<span class="material-symbols-outlined" style="font-size:18px; animation:spin 1s linear infinite;">refresh</span> Printing...';
+
+    try {
+      const res = await fetch('/api/v1/printers/test', {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${getToken()}` }
+      });
+      if (res.ok) {
+        showToast('Test page printed successfully!', 'success');
+      } else {
+        const err = await res.json();
+        showToast('Test print failed: ' + (err.error || 'No printer configured'), 'error');
+      }
+    } catch (err) {
+      showToast('Test print failed: ' + err.message, 'error');
+    } finally {
+      btn.disabled = false;
+      btn.innerHTML = '<span class="material-symbols-outlined" style="font-size:18px;">print</span> Print Test Page';
+    }
+  });
+
+  // List System Printers
+  el.querySelector('#btn-list-printers')?.addEventListener('click', async () => {
+    try {
+      const res = await fetch('/api/v1/printers', {
+        headers: { 'Authorization': `Bearer ${getToken()}` }
+      });
+      const data = await res.json();
+      const printers = data.printers || [];
+      if (printers.length === 0) {
+        showToast('No system printers found', 'info');
+      } else {
+        showToast(`Found ${printers.length} system printer(s): ${printers.slice(0, 3).join(', ')}${printers.length > 3 ? '...' : ''}`, 'success');
+      }
+    } catch (err) {
+      showToast('Failed to list printers: ' + err.message, 'error');
+    }
   });
 
   // ── Diagnostics Tab Events ───────────────────────────────────────────

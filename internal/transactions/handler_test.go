@@ -36,13 +36,19 @@ func (m *mockDB) AuthenticateByPin(string, string) (string, error) {
 	return "", nil
 }
 func (m *mockDB) AuthenticateByFingerprint(int) (string, error) { return "", nil }
+func (m *mockDB) IsStaffOnShift(string) (bool, error)           { return true, nil }
 func (m *mockDB) RecordTransaction(tx *models.Transaction) error {
 	m.txs = append(m.txs, *tx)
+	return nil
+}
+func (m *mockDB) RecordTransactions(txs []models.Transaction) error {
+	m.txs = append(m.txs, txs...)
 	return nil
 }
 func (m *mockDB) GetTransactions() ([]models.Transaction, error) {
 	return m.txs, nil
 }
+func (m *mockDB) UpdateOrderNotes(_, _ string) error { return nil }
 func (m *mockDB) Close() {}
 
 func newTestApp() *fiber.App {
@@ -122,7 +128,7 @@ func TestHandler_ListTransactions_AfterCreate(t *testing.T) {
 	app.Get("/transactions", h.ListTransactions)
 
 	// Create a tx
-	tx := models.Transaction{ID: "tx_002", Total: 25.00}
+	tx := models.Transaction{ID: "tx_002", OrderID: "A3F9X2", Total: 25.00}
 	body, _ := json.Marshal(tx)
 	createReq := httptest.NewRequest("POST", "/transactions", bytes.NewReader(body))
 	createReq.Header.Set("Content-Type", "application/json")
@@ -136,5 +142,172 @@ func TestHandler_ListTransactions_AfterCreate(t *testing.T) {
 	json.NewDecoder(resp.Body).Decode(&result)
 	if len(result["transactions"]) != 1 {
 		t.Errorf("expected 1 transaction, got %d", len(result["transactions"]))
+	}
+}
+
+func payerTx(id, orderID, label string, amount float64) models.Transaction {
+	return models.Transaction{
+		ID:            id,
+		OrderID:       orderID,
+		Timestamp:     1700000000000,
+		Subtotal:      amount / 1.085,
+		Tax:           amount - amount/1.085,
+		Total:         amount,
+		PaymentMethod: "CASH",
+		OrderType:     "DINE_IN",
+		Table:         "T1",
+		Waiter:        "Alice",
+		ServerStaffID: "emp_001",
+		ServerRole:    "WAITER",
+		PayerLabel:    label,
+	}
+}
+
+func TestHandler_CreateBatchTransaction_Split(t *testing.T) {
+	db := &mockDB{}
+	hub := wshub.NewHub()
+	h := NewHandler(db, hub)
+
+	app := newTestApp()
+	app.Post("/transactions", h.CreateTransaction)
+
+	payload := map[string]interface{}{
+		"expected_total": 108.50,
+		"transactions": []models.Transaction{
+			payerTx("pay_1", "ord_split", "Payer 1", 50.00),
+			payerTx("pay_2", "ord_split", "Payer 2", 50.00),
+			payerTx("pay_3", "ord_split", "Payer 3", 8.50),
+		},
+	}
+	body, _ := json.Marshal(payload)
+	req := httptest.NewRequest("POST", "/transactions", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	resp, _ := app.Test(req, -1)
+
+	if resp.StatusCode != 201 {
+		t.Errorf("expected 201, got %d", resp.StatusCode)
+	}
+	if len(db.txs) != 3 {
+		t.Fatalf("expected 3 tx rows stored, got %d", len(db.txs))
+	}
+	for i, tx := range db.txs {
+		if tx.OrderID != "ord_split" {
+			t.Errorf("row %d: expected order_id ord_split, got %s", i, tx.OrderID)
+		}
+		// IDs must stay decoupled from the order id (unique per payer).
+		if tx.ID == tx.OrderID {
+			t.Errorf("row %d: transaction id must not equal order id", i)
+		}
+	}
+	var bodyOut struct {
+		Transactions []models.Transaction `json:"transactions"`
+	}
+	json.NewDecoder(resp.Body).Decode(&bodyOut)
+	if len(bodyOut.Transactions) != 3 {
+		t.Errorf("expected 3 transactions in response, got %d", len(bodyOut.Transactions))
+	}
+}
+
+func TestHandler_CreateBatchTransaction_TotalMismatch(t *testing.T) {
+	db := &mockDB{}
+	hub := wshub.NewHub()
+	h := NewHandler(db, hub)
+
+	app := newTestApp()
+	app.Post("/transactions", h.CreateTransaction)
+
+	payload := map[string]interface{}{
+		"expected_total": 100.00, // rows below sum to 108.50
+		"transactions": []models.Transaction{
+			payerTx("pay_1", "ord_x", "Payer 1", 50.00),
+			payerTx("pay_2", "ord_x", "Payer 2", 58.50),
+		},
+	}
+	body, _ := json.Marshal(payload)
+	req := httptest.NewRequest("POST", "/transactions", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	resp, _ := app.Test(req, -1)
+
+	if resp.StatusCode != 400 {
+		t.Errorf("expected 400 on total mismatch, got %d", resp.StatusCode)
+	}
+	if len(db.txs) != 0 {
+		t.Errorf("expected nothing stored on mismatch, got %d rows", len(db.txs))
+	}
+}
+
+func TestHandler_CreateBatchTransaction_Validation(t *testing.T) {
+	cases := []struct {
+		name string
+		txs  []models.Transaction
+	}{
+		{
+			name: "missing order id",
+			txs:  []models.Transaction{payerTx("p1", "", "Payer 1", 10.00)},
+		},
+		{
+			name: "non-positive total",
+			txs:  []models.Transaction{payerTx("p1", "ord_v", "Payer 1", 0.00)},
+		},
+		{
+			name: "missing payer label on split",
+			txs: []models.Transaction{
+				payerTx("p1", "ord_v", "Payer 1", 10.00),
+				payerTx("p2", "ord_v", "", 10.00),
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db := &mockDB{}
+			hub := wshub.NewHub()
+			h := NewHandler(db, hub)
+
+			app := newTestApp()
+			app.Post("/transactions", h.CreateTransaction)
+
+			payload := map[string]interface{}{"transactions": tc.txs}
+			body, _ := json.Marshal(payload)
+			req := httptest.NewRequest("POST", "/transactions", bytes.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			resp, _ := app.Test(req, -1)
+
+			if resp.StatusCode != 400 {
+				t.Errorf("expected 400 for %q, got %d", tc.name, resp.StatusCode)
+			}
+			if len(db.txs) != 0 {
+				t.Errorf("expected no rows stored for %q, got %d", tc.name, len(db.txs))
+			}
+		})
+	}
+}
+
+func TestHandler_CreateTransaction_KeepsClientID(t *testing.T) {
+	db := &mockDB{}
+	hub := wshub.NewHub()
+	h := NewHandler(db, hub)
+
+	app := newTestApp()
+	app.Post("/transactions", h.CreateTransaction)
+
+	// A client-supplied id must be preserved, not overwritten with the order id.
+	tx := payerTx("client_pay_id", "ord_legacy", "Payer 1", 25.00)
+	body, _ := json.Marshal(tx)
+	req := httptest.NewRequest("POST", "/transactions", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	resp, _ := app.Test(req, -1)
+
+	if resp.StatusCode != 201 {
+		t.Errorf("expected 201, got %d", resp.StatusCode)
+	}
+	if len(db.txs) != 1 || db.txs[0].ID != "client_pay_id" {
+		t.Errorf("expected stored id client_pay_id, got %+v", db.txs)
+	}
+
+	var created models.Transaction
+	json.NewDecoder(resp.Body).Decode(&created)
+	if created.ID != "client_pay_id" || created.OrderID != "ord_legacy" {
+		t.Errorf("response should echo decoupled id/order, got id=%q order=%q", created.ID, created.OrderID)
 	}
 }

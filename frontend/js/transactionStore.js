@@ -4,6 +4,11 @@
  */
 import { ws } from './ws.js';
 import { listTransactions, createTransaction } from './api.js';
+import { isAuthenticated, getToken } from './auth.js';
+
+function hasValidAuthToken() {
+  return (typeof isAuthenticated === 'function' && isAuthenticated()) && !!getToken();
+}
 
 const STORAGE_KEY = 'rms_transactions';
 const QUEUE_KEY = 'rms_transactions_queue';
@@ -12,7 +17,6 @@ class TransactionStore {
   constructor() {
     this.listeners = new Set();
     this.state = this._loadLocal();
-    this.initRealtime();
   }
 
   _loadLocal() {
@@ -45,6 +49,11 @@ class TransactionStore {
   }
 
   async initRealtime() {
+    if (!hasValidAuthToken()) {
+      console.warn("Skipping TransactionStore fetch: User is not logged in yet.");
+      return;
+    }
+
     try {
       const res = await listTransactions();
       if (res && Array.isArray(res.transactions) && res.transactions.length > 0) {
@@ -74,6 +83,14 @@ class TransactionStore {
     this.syncQueue();
   }
 
+  async fetchTransactions() {
+    if (!hasValidAuthToken()) {
+      console.warn("Skipping TransactionStore fetch: User is not logged in yet.");
+      return;
+    }
+    return this.initRealtime();
+  }
+
   getQueue() {
     try {
        const q = localStorage.getItem(QUEUE_KEY);
@@ -87,6 +104,7 @@ class TransactionStore {
   }
 
   async syncQueue() {
+    if (!hasValidAuthToken()) return;
     const q = this.getQueue();
     if (!q.length) return;
     const remaining = [];
@@ -116,7 +134,7 @@ class TransactionStore {
     return this.state;
   }
 
-  recordTransaction({ orderId, items, subtotal, tax, total, paymentMethod, orderType, table, receiptPrinted, waiter, serverStaffId, serverRole }) {
+  recordTransaction({ orderId, items, subtotal, tax, total, amountPaid, calculatedTip, paymentMethod, orderType, table, receiptPrinted, waiter, serverStaffId, serverRole }) {
     const formattedItems = items.map(c => {
       const itemObj = c.item || c;
       const price = itemObj.sellingPrice || itemObj.price || 0;
@@ -131,13 +149,15 @@ class TransactionStore {
     });
 
     const transaction = {
-      id: "tx_" + Date.now().toString().slice(-6),
+      id: orderId,
       orderId,
       timestamp: Date.now(),
       items: formattedItems,
       subtotal,
       tax,
       total,
+      amountPaid: Number(amountPaid) || 0,
+      calculatedTip: Number(calculatedTip) || 0,
       paymentMethod,
       orderType,
       table: table || '',

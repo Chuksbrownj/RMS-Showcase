@@ -73,6 +73,7 @@ func main() {
 	settingsHandler := server.NewSettingsHandler(db, hub)
 	wsHandler := wshub.NewHandler(hub, secService)
 	authHandler := server.NewAuthHandler(db)
+	printerHandler := server.NewPrinterHandler(pRouter)
 
 	diagnostic.RunSuite(db, hub, cfg.DBPath)
 
@@ -87,7 +88,7 @@ func main() {
 	})
 
 	middleware.Register(app)
-	server.RegisterRoutes(app, secService, orderHandler, wsHandler, authHandler, inventoryHandler, staffHandler, settingsHandler, txHandler)
+	server.RegisterRoutes(app, secService, orderHandler, wsHandler, authHandler, inventoryHandler, staffHandler, settingsHandler, txHandler, printerHandler)
 
 	serverErrors := make(chan error, 1)
 	go func() {

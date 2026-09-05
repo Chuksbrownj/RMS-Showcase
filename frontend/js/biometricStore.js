@@ -4,6 +4,9 @@
  * and interactive touchscreen biometric sensor verification.
  */
 
+import { getSettings, updateSettings } from './api.js';
+import { isAuthenticated, getToken } from './auth.js';
+
 const BIOMETRIC_KEY = 'rms_biometric_credentials';
 
 const SEED_BIOMETRICS = {
@@ -39,6 +42,27 @@ class BiometricStore {
     this.listeners = new Set();
   }
 
+  async syncFromBackend() {
+    if (!isAuthenticated() || !getToken()) return;
+    try {
+      const settings = await getSettings();
+      if (settings && settings.rms_biometric_credentials) {
+        const parsed = typeof settings.rms_biometric_credentials === 'string'
+          ? JSON.parse(settings.rms_biometric_credentials)
+          : settings.rms_biometric_credentials;
+        if (parsed && typeof parsed === 'object') {
+          this.credentials = parsed;
+          if (typeof localStorage !== 'undefined') {
+            localStorage.setItem(BIOMETRIC_KEY, JSON.stringify(this.credentials));
+          }
+          this._notify();
+        }
+      }
+    } catch (err) {
+      console.warn('[BiometricStore] Failed to sync biometrics from backend settings:', err);
+    }
+  }
+
   _load() {
     try {
       if (typeof localStorage === 'undefined') {
@@ -56,11 +80,24 @@ class BiometricStore {
 
   _save() {
     try {
-      if (typeof localStorage === 'undefined') return;
-      localStorage.setItem(BIOMETRIC_KEY, JSON.stringify(this.credentials));
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(BIOMETRIC_KEY, JSON.stringify(this.credentials));
+      }
+      this._syncToBackend(this.credentials);
       this._notify();
     } catch (e) {
       console.error('[BiometricStore] Failed to save credentials:', e);
+    }
+  }
+
+  async _syncToBackend(credentials) {
+    if (!isAuthenticated() || !getToken()) return;
+    try {
+      await updateSettings({
+        rms_biometric_credentials: JSON.stringify(credentials)
+      });
+    } catch (err) {
+      console.warn('[BiometricStore] Failed to sync biometrics to backend settings:', err);
     }
   }
 

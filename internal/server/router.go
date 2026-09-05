@@ -14,7 +14,7 @@ import (
 	wshub "github.com/officialmsc/rms/internal/websocket"
 )
 
-func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler *orders.Handler, wsHandler *wshub.Handler, authHandler *AuthHandler, inventoryHandler *InventoryHandler, staffHandler *StaffHandler, settingsHandler *SettingsHandler, txHandler *transactions.Handler) {
+func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler *orders.Handler, wsHandler *wshub.Handler, authHandler *AuthHandler, inventoryHandler *InventoryHandler, staffHandler *StaffHandler, settingsHandler *SettingsHandler, txHandler *transactions.Handler, printerHandler *PrinterHandler) {
 	app.Get("/health", healthCheck)
 
 	// Serve the frontend UI
@@ -26,12 +26,17 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	authGroup := app.Group("/api/v1/auth")
 	authGroup.Post("/login", authHandler.Login)
 	authGroup.Post("/mock-scan", authHandler.MockFingerprintScan)
+	authGroup.Get("/staff-roster", authHandler.GetPublicStaffRoster)
 
 	api := app.Group("/api/v1", middleware.Auth(sec))
 
 	api.Post("/orders",
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter),
 		orderHandler.CreateOrder,
+	)
+	api.Put("/orders/:orderID",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter),
+		orderHandler.AppendToOrder,
 	)
 	api.Post("/kitchen/print",
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter),
@@ -60,6 +65,10 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	api.Put("/orders/:orderID/cancel",
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter),
 		orderHandler.CancelOrder,
+	)
+	api.Patch("/orders/:orderID/notes",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter),
+		orderHandler.UpdateOrderNotes,
 	)
 
 	// Transactions
@@ -93,6 +102,38 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	// Settings
 	api.Get("/settings", settingsHandler.GetSettings)
 	api.Put("/settings", settingsHandler.UpdateSettings)
+
+	// Silent Receipt Printing
+	api.Post("/print/receipt",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter),
+		printerHandler.PrintReceipt,
+	)
+	api.Get("/printers",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
+		printerHandler.ListPrinters,
+	)
+	api.Post("/printers/test",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
+		printerHandler.TestPrinter,
+	)
+
+	// Printer Discovery (USB, WiFi, Bluetooth, LAN)
+	api.Get("/printers/discover",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
+		printerHandler.DiscoverPrinters,
+	)
+	api.Post("/printers/auto-configure",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
+		printerHandler.AutoConfigure,
+	)
+	api.Post("/printers/test-specific",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
+		printerHandler.TestPrintTo,
+	)
+	api.Post("/printers/set-default",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
+		printerHandler.SetDefaultPrinter,
+	)
 }
 
 type healthResponse struct {

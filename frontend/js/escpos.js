@@ -428,11 +428,13 @@ class ESCPOSClient {
         // Totals
         await this.writeText(`Subtotal${''.padStart(19)}${fmt(orderData.subtotal).padStart(8)}`);
         await this.writeText(`VAT (${taxRate}%)${''.padStart(16)}${fmt(orderData.tax).padStart(8)}`);
-        await this.writeText(doubleDivider);
+        await this.writeText(divider);
         await this._write(CMD.DOUBLE_HEIGHT);
-        await this.writeText(`TOTAL${''.padStart(21)}${fmt(orderData.total).padStart(8)}`);
+        await this.writeText(`Total:${''.padStart(21)}${fmt(orderData.total).padStart(8)}`);
         await this._write(CMD.NORMAL);
+        await this.writeText(`Tip:${''.padStart(23)}${fmt(orderData.calculatedTip || 0).padStart(8)}`);
         await this.writeText(doubleDivider);
+        await this.writeText(`Total Amount Paid:${''.padStart(9)}${fmt(orderData.amountPaid || (orderData.total + (orderData.calculatedTip || 0))).padStart(8)}`);
 
         // Payment
         await this.writeText(`Payment: ${orderData.paymentMethod}`);

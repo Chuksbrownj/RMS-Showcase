@@ -1,5 +1,18 @@
 import { isAuthenticated, defaultScreenForRole, getRole, hasRole, Roles } from './auth.js';
+import { staffStore } from './staffStore.js';
 import { renderScreenCrashFallback } from './errorBoundary.js';
+
+export const ROUTE_PERMISSION_MAP = {
+  pos:          'Enter Orders',
+  tables:       'View Own Tables',
+  kds:          'Fulfill Orders',
+  dashboard:    'View Dashboard',
+  inventory:    'Manage Inventory',
+  staff:        'Manage Staff',
+  transactions: 'View Reports',
+  settings:     'Manage Roles',
+  cfd:          null, // CFD display can run standalone
+};
 
 const routes = {};
 
@@ -44,9 +57,26 @@ function _handleRoute() {
   const matched = routes[hash];
   if (!matched) { navigate('login'); return; }
 
-  // RBAC gate
-  if (matched.allowedRoles.length > 0 && !hasRole(...matched.allowedRoles)) {
-    navigate(defaultScreenForRole(getRole()));
+  // Dynamic RBAC Permission Gate
+  const userRole = getRole();
+  const requiredPerm = ROUTE_PERMISSION_MAP[hash];
+  if (requiredPerm && staffStore && typeof staffStore.hasPermission === 'function') {
+    if (!staffStore.hasPermission(userRole, requiredPerm)) {
+      console.warn(`[Router] Access Denied: Role '${userRole}' lacks permission '${requiredPerm}' for route #${hash}`);
+      if (typeof window.showToast === 'function') {
+        window.showToast(`Access Denied: You do not have permission to view ${hash.toUpperCase()}`, 'warning');
+      }
+      navigate(defaultScreenForRole(userRole));
+      return;
+    }
+  }
+
+  // Fallback Static Role gate (if route specified allowedRoles)
+  if (matched.allowedRoles.length > 0 && !hasRole(...matched.allowedRoles) && (!requiredPerm || !staffStore.hasPermission(userRole, requiredPerm))) {
+    if (typeof window.showToast === 'function') {
+      window.showToast(`Access Denied: You do not have permission to view ${hash.toUpperCase()}`, 'warning');
+    }
+    navigate(defaultScreenForRole(userRole));
     return;
   }
 

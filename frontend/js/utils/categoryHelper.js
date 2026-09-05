@@ -3,6 +3,8 @@
  * Supports 'ALL' | 'KITCHEN' | 'BAR' | 'GRILL'
  */
 
+import { inventoryStore } from '../inventoryStore.js';
+
 export const CATEGORIES = [
   { id: 'ALL',     label: 'All Categories', icon: 'apps' },
   { id: 'KITCHEN', label: 'Kitchen',        icon: 'soup_kitchen' },
@@ -18,7 +20,18 @@ export const CATEGORIES = [
 export function resolveItemCategory(item) {
   if (!item) return 'KITCHEN';
 
-  const rawEntity = String(item.entity || item.category || item.station || '').toUpperCase();
+  let rawEntity = String(item.entity || item.category || item.station || '');
+  
+  if (!rawEntity && item.id) {
+    // Fallback lookup: If entity is missing (e.g. from historical backend data),
+    // look it up in the loaded inventory store
+    const invItem = inventoryStore.getById(item.id);
+    if (invItem) {
+      rawEntity = String(invItem.entity_id || invItem.entity || invItem.category || invItem.station || '');
+    }
+  }
+
+  rawEntity = rawEntity.toUpperCase();
 
   if (rawEntity === 'BAR' || rawEntity.includes('BAR') || rawEntity.includes('BEVERAGE') || rawEntity.includes('DRINK') || rawEntity.includes('WINE') || rawEntity.includes('COCKTAIL') || rawEntity.includes('BEER')) {
     return 'BAR';

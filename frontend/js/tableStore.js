@@ -1,11 +1,6 @@
-/**
- * tableStore.js — Table & Floor Plan Store
- * Manages tables, zones, layout positions, and status transitions.
- * Persists to localStorage for offline-first support.
- *
- * Table statuses: AVAILABLE | OCCUPIED | RESERVED | BILLED
- * Table shapes: ROUND | SQUARE | RECTANGLE
- */
+import { getSettings, updateSettings } from './api.js';
+import { isAuthenticated, getToken } from './auth.js';
+import { ws } from './ws.js';
 
 const STORAGE_KEY = 'rms_tables';
 
@@ -38,6 +33,42 @@ class TableStore {
   constructor() {
     this.listeners = new Set();
     this.state = this._load();
+
+    ws.on('SETTINGS_UPDATED', (payload) => {
+      if (payload && (payload.rms_tables_data || payload.rms_pos_data)) {
+        this.syncFromBackend().catch(() => {});
+      }
+    });
+  }
+
+  async syncFromBackend() {
+    if (!isAuthenticated() || !getToken()) return;
+    try {
+      const settings = await getSettings();
+      if (settings && settings.rms_tables_data) {
+        const parsed = typeof settings.rms_tables_data === 'string'
+          ? JSON.parse(settings.rms_tables_data)
+          : settings.rms_tables_data;
+        if (parsed && Array.isArray(parsed.tables) && Array.isArray(parsed.zones)) {
+          this.state.tables = parsed.tables;
+          this.state.zones = parsed.zones;
+          if (parsed.activeZone !== undefined) this.state.activeZone = parsed.activeZone;
+          if (typeof localStorage !== 'undefined') {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
+          }
+          this.listeners.forEach(cb => {
+            try { cb(this.state); } catch (err) { console.error(err); }
+          });
+          return;
+        }
+      }
+      // If backend has no tables data yet, auto-push our current tables so SQLite has them
+      if (this.state && Array.isArray(this.state.tables) && this.state.tables.length > 0) {
+        this._syncToBackend(this.state);
+      }
+    } catch (err) {
+      console.warn('[TableStore] Failed to sync tables from backend settings:', err);
+    }
   }
 
   _load() {
@@ -74,8 +105,24 @@ class TableStore {
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
       }
+      this._syncToBackend(state);
     } catch (e) {
       console.error('[TableStore] Error saving table store', e);
+    }
+  }
+
+  async _syncToBackend(state) {
+    if (!isAuthenticated() || !getToken()) return;
+    try {
+      await updateSettings({
+        rms_tables_data: JSON.stringify({
+          tables: state.tables,
+          zones: state.zones,
+          activeZone: state.activeZone
+        })
+      });
+    } catch (err) {
+      console.warn('[TableStore] Failed to sync tables to backend settings:', err);
     }
   }
 

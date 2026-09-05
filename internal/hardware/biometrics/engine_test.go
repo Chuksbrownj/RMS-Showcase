@@ -27,8 +27,11 @@ func (s *stubDB) CancelOrder(string) error                                { retu
 func (s *stubDB) StartSyncWorker(_, _ string) error                       { return nil }
 func (s *stubDB) AuthenticateByPin(string, string) (string, error)        { return "", nil }
 func (s *stubDB) AuthenticateByFingerprint(int) (string, error)           { return "", nil }
+func (s *stubDB) IsStaffOnShift(string) (bool, error)                     { return true, nil }
 func (s *stubDB) RecordTransaction(*models.Transaction) error             { return nil }
+func (s *stubDB) RecordTransactions([]models.Transaction) error           { return nil }
 func (s *stubDB) GetTransactions() ([]models.Transaction, error)          { return nil, nil }
+func (s *stubDB) UpdateOrderNotes(_, _ string) error                      { return nil }
 func (s *stubDB) Close()                                                  {}
 
 func TestNewEngine(t *testing.T) {

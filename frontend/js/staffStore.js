@@ -11,7 +11,7 @@
  */
 
 import { auditLogStore } from './utils/auditLogStore.js';
-import { listStaff, createStaff, updateStaff, deleteStaff } from './api.js';
+import { listStaff, createStaff, updateStaff, deleteStaff, getSettings, updateSettings, getPublicStaffRoster } from './api.js';
 import { ws } from './ws.js';
 import { isAuthenticated, getToken } from './auth.js';
 
@@ -27,6 +27,70 @@ const SEED_ROLES = [
 ];
 
 const SEED_EMPLOYEES = [
+  {
+    id: 'emp_004',
+    name: 'Superadmin Root',
+    role: 'SUPERADMIN',
+    pin: '0000',
+    hourlyWage: 25.00,
+    email: 'admin@midnight.com',
+    phone: '+1 555-0000',
+    startDate: '2024-01-01',
+    status: 'active',
+    avatar: null,
+  },
+  {
+    id: 'emp_9775600',
+    name: 'James b',
+    role: 'WAITER',
+    pin: '6381',
+    payType: 'monthly',
+    hourlyWage: 60000.00,
+    email: 'james@midnight.com',
+    phone: '+1 555-0108',
+    startDate: '2025-01-10',
+    status: 'active',
+    avatar: null,
+  },
+  {
+    id: 'emp_6786900',
+    name: 'Sarah bill',
+    role: 'WAITER',
+    pin: '2847',
+    payType: 'monthly',
+    hourlyWage: 90000.00,
+    email: 'sarah@midnight.com',
+    phone: '+1 555-0109',
+    startDate: '2025-02-01',
+    status: 'active',
+    avatar: null,
+  },
+  {
+    id: 'emp_5855200',
+    name: 'sag gree',
+    role: 'WAITER',
+    pin: '5192',
+    payType: 'monthly',
+    hourlyWage: 70000.00,
+    email: 'sag@midnight.com',
+    phone: '+1 555-0110',
+    startDate: '2025-02-15',
+    status: 'active',
+    avatar: null,
+  },
+  {
+    id: 'emp_3226300',
+    name: 'Test Waiter',
+    role: 'WAITER',
+    pin: '1234',
+    payType: 'hourly',
+    hourlyWage: 15.00,
+    email: 'testwaiter@midnight.com',
+    phone: '+1 555-0111',
+    startDate: '2025-03-01',
+    status: 'active',
+    avatar: null,
+  },
   {
     id: 'emp_001',
     name: 'Jenny Wilson',
@@ -60,18 +124,6 @@ const SEED_EMPLOYEES = [
     email: 'sam@midnight.com',
     phone: '+1 555-0103',
     startDate: '2024-06-20',
-    status: 'active',
-    avatar: null,
-  },
-  {
-    id: 'emp_004',
-    name: 'Superadmin Root',
-    role: 'SUPERADMIN',
-    pin: '0000',
-    hourlyWage: 25.00,
-    email: 'admin@midnight.com',
-    phone: '+1 555-0000',
-    startDate: '2024-01-01',
     status: 'active',
     avatar: null,
   },
@@ -142,6 +194,14 @@ function getWeekday(d) {
   return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()];
 }
 
+function getWeekKey(d) {
+  const date = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const day = date.getDay(); // 0 is Sun, 1 is Mon, ... 6 is Sat
+  const diff = date.getDate() - day + (day === 0 ? -6 : 1);
+  const monday = new Date(date.getFullYear(), date.getMonth(), diff);
+  return toISODate(monday);
+}
+
 function addDays(d, n) {
   const r = new Date(d);
   r.setDate(r.getDate() + n);
@@ -195,9 +255,10 @@ const SHIFT_BLOCKS = [
  * @param {Array}  [staffList] Array of employee objects (or uses seed data)
  * @param {Array}  [targetRoles] Array of role names to include
  * @param {Array}  [customShiftConfigs] Configurable shift blocks [{id, label, enabled, startTime, endTime}]
+ * @param {number} [targetOffDays=2] Target off-days per week (0-6)
  * @returns {Array} Array of shift objects
  */
-export function generateRoster(startDate, endDate, staffList = null, targetRoles = null, customShiftConfigs = null) {
+export function generateRoster(startDate, endDate, staffList = null, targetRoles = null, customShiftConfigs = null, targetOffDays = 2) {
   const employees = (staffList || SEED_EMPLOYEES).filter(e => e.status === 'active');
   const schedule = [];
 
@@ -215,65 +276,149 @@ export function generateRoster(startDate, endDate, staffList = null, targetRoles
   const start = new Date(startDate + 'T00:00:00');
   const end = new Date(endDate + 'T23:59:59');
 
-  // Track hours per employee to prevent over-scheduling
-  const hoursTracker = {};
-  employees.forEach(e => { hoursTracker[e.id] = 0; });
+  // Group dates by distinct weeks (Monday-Sunday)
+  const weeksMap = new Map();
+  let curr = new Date(start);
+  while (curr <= end) {
+    const wKey = getWeekKey(curr);
+    if (!weeksMap.has(wKey)) {
+      weeksMap.set(wKey, []);
+    }
+    weeksMap.get(wKey).push(new Date(curr));
+    curr = addDays(curr, 1);
+  }
 
-  // Track which employees are already assigned on each day to prevent double-booking
   const dailyAssignments = {};
+  const maxWorkingDays = Math.max(1, 7 - targetOffDays);
 
-  let current = new Date(start);
-  while (current <= end) {
-    const dayName = getWeekday(current);
-    const dateStr = toISODate(current);
-    dailyAssignments[dateStr] = dailyAssignments[dateStr] || new Set();
+  // Process week by week
+  for (const [weekKey, daysInWeek] of weeksMap.entries()) {
+    // Reset accumulators at the start of each week
+    const hoursWorked = {};
+    const daysWorked = {};
+    employees.forEach(e => {
+      hoursWorked[e.id] = 0;
+      daysWorked[e.id] = 0;
+    });
 
-    const required = SHIFTS_REQUIRED[dayName] || { WAITER: 2, CHEF_BARTENDER: 1, MANAGER: 0 };
+    const unassignedSlots = [];
 
-    for (const [roleName, count] of Object.entries(required)) {
-      if (count === 0) continue;
-      if (targetRoles && Array.isArray(targetRoles) && !targetRoles.includes(roleName)) continue;
+    // PASS 1: Ideal Scenario
+    for (const d of daysInWeek) {
+      const dayName = getWeekday(d);
+      const dateStr = toISODate(d);
+      dailyAssignments[dateStr] = dailyAssignments[dateStr] || new Set();
 
-      const eligible = employees.filter(e =>
-        e.role === roleName &&
-        !dailyAssignments[dateStr].has(e.id) &&
-        hoursTracker[e.id] < 40 // weekly cap
-      );
+      const required = SHIFTS_REQUIRED[dayName] || { WAITER: 2, CHEF_BARTENDER: 1, MANAGER: 0 };
 
-      // Shuffle for variety
-      const shuffled = eligible.sort(() => Math.random() - 0.5);
-      const assigned = shuffled.slice(0, count);
+      for (const [roleName, count] of Object.entries(required)) {
+        if (count === 0) continue;
+        if (targetRoles && Array.isArray(targetRoles) && !targetRoles.includes(roleName)) continue;
 
-      for (let i = 0; i < assigned.length; i++) {
-        const emp = assigned[i];
-        // Rotate through active shift blocks based on index
-        const block = activeBlocks[i % activeBlocks.length];
+        for (let i = 0; i < count; i++) {
+          const block = activeBlocks[i % activeBlocks.length];
+          
+          const eligible = employees.filter(e =>
+            e.role === roleName &&
+            !dailyAssignments[dateStr].has(e.id) &&
+            (hoursWorked[e.id] + block.hours <= 40) &&
+            (daysWorked[e.id] < maxWorkingDays)
+          );
 
-        schedule.push({
-          id: generateId('shift'),
-          employeeId: emp.id,
-          employeeName: emp.name,
-          role: emp.role,
-          date: dateStr,
-          dayOfWeek: dayName,
-          shiftBlock: block.id,
-          shiftLabel: block.label,
-          startTime: block.start,
-          endTime: block.end,
-          hours: block.hours,
-          status: 'scheduled', // scheduled | completed | absent | swapped
-        });
-
-        dailyAssignments[dateStr].add(emp.id);
-        hoursTracker[emp.id] += block.hours;
+          if (eligible.length > 0) {
+            // Sort by lowest hours, then lowest days, then random tie-breaker
+            eligible.sort((a, b) => {
+              if (hoursWorked[a.id] !== hoursWorked[b.id]) return hoursWorked[a.id] - hoursWorked[b.id];
+              if (daysWorked[a.id] !== daysWorked[b.id]) return daysWorked[a.id] - daysWorked[b.id];
+              return Math.random() - 0.5;
+            });
+            
+            const emp = eligible[0];
+            schedule.push({
+              id: generateId('shift'),
+              employeeId: emp.id,
+              employeeName: emp.name,
+              role: emp.role,
+              date: dateStr,
+              dayOfWeek: dayName,
+              shiftBlock: block.id,
+              shiftLabel: block.label,
+              startTime: block.start,
+              endTime: block.end,
+              hours: block.hours,
+              status: 'scheduled',
+              isOverride: false,
+              overrideReason: ''
+            });
+            dailyAssignments[dateStr].add(emp.id);
+            hoursWorked[emp.id] += block.hours;
+            daysWorked[emp.id] += 1;
+          } else {
+            // Record unfilled slot for Pass 2
+            unassignedSlots.push({ dateStr, dayName, roleName, block });
+          }
+        }
       }
     }
 
-    current = addDays(current, 1);
+    // PASS 2: Coverage Override
+    for (const slot of unassignedSlots) {
+      const { dateStr, dayName, roleName, block } = slot;
+      
+      const roleEmployees = employees.filter(e => e.role === roleName);
+      if (roleEmployees.length === 0) continue; // No staff of this role exists
+
+      // Prioritize staff not already working this day
+      let candidates = roleEmployees.filter(e => !dailyAssignments[dateStr].has(e.id));
+      if (candidates.length === 0) candidates = roleEmployees; // Fallback to all if everyone is working
+
+      // Pick candidate with lowest current hours for the week
+      candidates.sort((a, b) => {
+        if (hoursWorked[a.id] !== hoursWorked[b.id]) return hoursWorked[a.id] - hoursWorked[b.id];
+        return Math.random() - 0.5;
+      });
+
+      const emp = candidates[0];
+      const willExceedHours = (hoursWorked[emp.id] + block.hours > 40);
+      const willExceedDays = (daysWorked[emp.id] >= maxWorkingDays);
+      
+      let overrideReason = '⚠️ Coverage Override';
+      if (willExceedHours && willExceedDays) {
+        overrideReason = '⚠️ Overtime & Off-Day Override';
+      } else if (willExceedHours) {
+        overrideReason = '⚠️ Overtime Override (>40h)';
+      } else if (willExceedDays) {
+        overrideReason = '⚠️ Off-Day Override';
+      }
+
+      schedule.push({
+        id: generateId('shift'),
+        employeeId: emp.id,
+        employeeName: emp.name,
+        role: emp.role,
+        date: dateStr,
+        dayOfWeek: dayName,
+        shiftBlock: block.id,
+        shiftLabel: block.label,
+        startTime: block.start,
+        endTime: block.end,
+        hours: block.hours,
+        status: 'scheduled',
+        isOverride: true,
+        overrideReason: overrideReason
+      });
+      dailyAssignments[dateStr].add(emp.id);
+      hoursWorked[emp.id] += block.hours;
+      daysWorked[emp.id] += 1;
+    }
   }
 
+  // Sort final schedule chronologically
+  schedule.sort((a, b) => a.date.localeCompare(b.date) || a.startTime.localeCompare(b.startTime));
   return schedule;
 }
+
+export const generateAutoRoster = generateRoster;
 
 /* ── Seed Permissions ─────────────────────────────────────────────────── */
 
@@ -317,15 +462,113 @@ class StaffStore {
     this._moveHistory = [];
     
     ws.on('STAFF_UPDATED', (payload) => this.handleRealtimeUpdate(payload));
+    ws.on('SETTINGS_UPDATED', (payload) => this.handleSettingsUpdate(payload));
+    ws.on('ROSTER_UPDATED', (payload) => this.handleRosterUpdate(payload));
+  }
+
+  async syncPublicRoster() {
+    try {
+      const data = await getPublicStaffRoster();
+      if (!data) return false;
+      let updated = false;
+      if (Array.isArray(data.staff) && data.staff.length > 0) {
+        const currentPins = {};
+        (this.state.employees || []).forEach(e => {
+          if (e.id && e.pin) currentPins[e.id] = e.pin;
+        });
+
+        this.state.employees = data.staff.map(remote => ({
+          ...remote,
+          pin: currentPins[remote.id] || remote.pin || '',
+        }));
+        updated = true;
+      }
+      if (Array.isArray(data.schedule)) {
+        this.state.schedule = data.schedule;
+        updated = true;
+      }
+      if (data.rosterPublishStatus && typeof data.rosterPublishStatus === 'object') {
+        this.state.rosterPublishStatus = data.rosterPublishStatus;
+        updated = true;
+      }
+      if (typeof data.rosterTargetOffDays === 'number') {
+        this.state.rosterTargetOffDays = data.rosterTargetOffDays;
+        updated = true;
+      }
+      if (updated) {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
+        }
+        this.listeners.forEach(cb => {
+          try { cb(this.state); } catch (err) { console.error(err); }
+        });
+      }
+      return updated;
+    } catch (err) {
+      console.warn('[StaffStore] syncPublicRoster failed:', err);
+      return false;
+    }
   }
 
   async syncWithBackend() {
     if (!isAuthenticated() || !getToken()) return;
     try {
-      const staffList = await listStaff();
-      if (staffList && Array.isArray(staffList.staff)) {
+      const [staffList, settings] = await Promise.all([
+        listStaff().catch(() => null),
+        getSettings().catch(() => null)
+      ]);
+
+      let updated = false;
+
+      if (staffList && Array.isArray(staffList.staff) && staffList.staff.length > 0) {
         this.state.employees = staffList.staff;
-        this._notifyLocally();
+        updated = true;
+      }
+
+      if (settings) {
+        if (settings.rms_roster_data) {
+          try {
+            const rosterData = typeof settings.rms_roster_data === 'string'
+              ? JSON.parse(settings.rms_roster_data)
+              : settings.rms_roster_data;
+
+            if (rosterData) {
+              if (Array.isArray(rosterData.schedule)) {
+                this.state.schedule = rosterData.schedule;
+              }
+              if (rosterData.rosterPublishStatus && typeof rosterData.rosterPublishStatus === 'object') {
+                this.state.rosterPublishStatus = rosterData.rosterPublishStatus;
+              }
+              updated = true;
+            }
+          } catch (e) {
+            console.warn('[StaffStore] Error parsing rms_roster_data from backend settings:', e);
+          }
+        }
+
+        if (settings.rms_roles_data) {
+          try {
+            const rolesData = typeof settings.rms_roles_data === 'string'
+              ? JSON.parse(settings.rms_roles_data)
+              : settings.rms_roles_data;
+            if (rolesData) {
+              if (Array.isArray(rolesData.roles)) this.state.roles = rolesData.roles;
+              if (rolesData.rolePermissions) this.state.rolePermissions = rolesData.rolePermissions;
+              updated = true;
+            }
+          } catch (e) {
+            console.warn('[StaffStore] Error parsing rms_roles_data from backend settings:', e);
+          }
+        }
+      }
+
+      if (updated) {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
+        }
+        this.listeners.forEach(cb => {
+          try { cb(this.state); } catch (err) { console.error(err); }
+        });
       }
     } catch (e) {
       console.warn('[StaffStore] syncWithBackend failed:', e);
@@ -341,8 +584,65 @@ class StaffStore {
     this._notifyLocally();
   }
 
+  handleSettingsUpdate(payload) {
+    if (!payload) return;
+    let updated = false;
+    if (payload.rms_roster_data) {
+      try {
+        const rosterData = typeof payload.rms_roster_data === 'string'
+          ? JSON.parse(payload.rms_roster_data)
+          : payload.rms_roster_data;
+        if (rosterData) {
+          if (Array.isArray(rosterData.schedule)) {
+            this.state.schedule = rosterData.schedule;
+            updated = true;
+          }
+          if (rosterData.rosterPublishStatus && typeof rosterData.rosterPublishStatus === 'object') {
+            this.state.rosterPublishStatus = rosterData.rosterPublishStatus;
+            updated = true;
+          }
+          if (typeof rosterData.rosterTargetOffDays === 'number') {
+            this.state.rosterTargetOffDays = rosterData.rosterTargetOffDays;
+            updated = true;
+          }
+        }
+      } catch (err) {
+        console.warn('[StaffStore] Error parsing real-time roster update:', err);
+      }
+    }
+    if (payload.rms_roles_data) {
+      try {
+        const rolesData = typeof payload.rms_roles_data === 'string'
+          ? JSON.parse(payload.rms_roles_data)
+          : payload.rms_roles_data;
+        if (rolesData) {
+          if (Array.isArray(rolesData.roles)) this.state.roles = rolesData.roles;
+          if (rolesData.rolePermissions) this.state.rolePermissions = rolesData.rolePermissions;
+          updated = true;
+        }
+      } catch (err) {
+        console.warn('[StaffStore] Error parsing real-time roles update:', err);
+      }
+    }
+    if (updated) {
+      this._notifyLocally();
+    }
+  }
+
+  handleRosterUpdate(payload) {
+    if (payload && Array.isArray(payload.schedule)) {
+      this.state.schedule = payload.schedule;
+      if (payload.rosterPublishStatus) {
+        this.state.rosterPublishStatus = payload.rosterPublishStatus;
+      }
+      this._notifyLocally();
+    } else {
+      this.syncWithBackend();
+    }
+  }
+
   _notifyLocally() {
-    this._save(this.state);
+    this._save(this.state, false);
     this.listeners.forEach(cb => {
       try { cb(this.state); } catch (err) { console.error(err); }
     });
@@ -354,6 +654,8 @@ class StaffStore {
       roles: JSON.parse(JSON.stringify(SEED_ROLES)),
       schedule: [],
       rolePermissions: JSON.parse(JSON.stringify(SEED_PERMISSIONS)),
+      rosterPublishStatus: { status: 'DRAFT', publishedAt: null, publishedBy: null, publishedById: null },
+      rosterTargetOffDays: 2,
     };
     if (typeof localStorage === 'undefined') {
       return initial;
@@ -368,6 +670,8 @@ class StaffStore {
             roles: parsed.roles,
             schedule: Array.isArray(parsed.schedule) ? parsed.schedule : [],
             rolePermissions: (parsed.rolePermissions && typeof parsed.rolePermissions === 'object') ? parsed.rolePermissions : initial.rolePermissions,
+            rosterPublishStatus: (parsed.rosterPublishStatus && typeof parsed.rosterPublishStatus === 'object') ? parsed.rosterPublishStatus : initial.rosterPublishStatus,
+            rosterTargetOffDays: (typeof parsed.rosterTargetOffDays === 'number') ? parsed.rosterTargetOffDays : initial.rosterTargetOffDays,
           };
         }
       }
@@ -375,17 +679,40 @@ class StaffStore {
       console.warn('[StaffStore] Corrupted staff state detected, resetting to seed defaults:', e);
       try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
     }
-    this._save(initial);
+    this._save(initial, false);
     return initial;
   }
 
-  _save(state) {
+  _save(state = this.state, syncBackend = true) {
     try {
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
       }
+      if (syncBackend) {
+        this._syncMetadataToBackend(state);
+      }
     } catch (e) {
       console.error('[StaffStore] Error saving staff store', e);
+    }
+  }
+
+  async _syncMetadataToBackend(state) {
+    if (!isAuthenticated() || !getToken()) return;
+    try {
+      const safeState = state || this.state || {};
+      await updateSettings({
+        rms_roster_data: JSON.stringify({
+          schedule: safeState.schedule ?? [],
+          rosterPublishStatus: safeState.rosterPublishStatus ?? { status: 'DRAFT', publishedAt: null, publishedBy: null, publishedById: null },
+          rosterTargetOffDays: safeState.rosterTargetOffDays !== undefined ? safeState.rosterTargetOffDays : 2
+        }),
+        rms_roles_data: JSON.stringify({
+          roles: safeState.roles ?? [],
+          rolePermissions: safeState.rolePermissions ?? {}
+        })
+      });
+    } catch (err) {
+      console.warn('[StaffStore] Failed to save roster and roles data to backend settings:', err);
     }
   }
 
@@ -561,6 +888,11 @@ class StaffStore {
     return this.state.roles[idx];
   }
 
+  setRosterTargetOffDays(val) {
+    this.state.rosterTargetOffDays = val;
+    this._notify();
+  }
+
   /* ── Schedule / Roster ────────────────────────────────────────────────── */
 
   getSchedule() {
@@ -584,6 +916,15 @@ class StaffStore {
   }
 
   addShift(shift) {
+    let derivedShiftBlock = shift.shiftBlock || 'full';
+    let derivedShiftLabel = shift.shiftLabel || 'Full Day';
+    if (shift.startTime) {
+      const startHour = parseInt((shift.startTime || '00:00').split(':')[0], 10) || 0;
+      if (startHour < 14) { derivedShiftBlock = 'morning'; derivedShiftLabel = 'Morning Shift'; }
+      else if (startHour >= 16) { derivedShiftBlock = 'night'; derivedShiftLabel = 'Night Shift'; }
+      else { derivedShiftBlock = 'afternoon'; derivedShiftLabel = 'Afternoon Shift'; }
+    }
+
     const newShift = {
       id: generateId('shift'),
       employeeId: shift.employeeId,
@@ -591,12 +932,14 @@ class StaffStore {
       role: shift.role || '',
       date: shift.date,
       dayOfWeek: shift.dayOfWeek || getWeekday(new Date(shift.date + 'T00:00:00')),
-      shiftBlock: shift.shiftBlock || 'full',
-      shiftLabel: shift.shiftLabel || 'Full Day',
+      shiftBlock: derivedShiftBlock,
+      shiftLabel: derivedShiftLabel,
       startTime: shift.startTime || '08:00',
       endTime: shift.endTime || '17:00',
       hours: Number(shift.hours) || 8,
       status: 'scheduled',
+      isOverride: !!shift.isOverride,
+      overrideReason: shift.overrideReason || '',
     };
     this.state.schedule.push(newShift);
     this._notify();
@@ -637,6 +980,18 @@ class StaffStore {
     
     if (updates.startTime && updates.endTime) {
       updates.hours = calculateShiftHours(updates.startTime, updates.endTime);
+      
+      const startHour = parseInt(updates.startTime.split(':')[0], 10) || 0;
+      if (startHour < 14) { 
+        updates.shiftBlock = 'morning'; 
+        updates.shiftLabel = 'Morning Shift'; 
+      } else if (startHour >= 16) { 
+        updates.shiftBlock = 'night'; 
+        updates.shiftLabel = 'Night Shift'; 
+      } else { 
+        updates.shiftBlock = 'afternoon'; 
+        updates.shiftLabel = 'Afternoon Shift'; 
+      }
     }
     if (updates.employeeId) {
       const emp = this.getEmployeeById(updates.employeeId);
@@ -897,7 +1252,7 @@ class StaffStore {
    * @param {string|Date} currentTime
    * @returns {{ allowed: boolean, reason: string, employee?: object, shift?: object }}
    */
-  validateClockIn(pin, currentTime = new Date()) {
+  validateClockIn(pin, currentTime = getVenueDate()) {
     let employee = this.getEmployeeByPin(pin);
     if (!employee) {
       // Default superadmin root PIN fallback
@@ -1125,8 +1480,11 @@ class StaffStore {
    * @returns {boolean}
    */
   hasPermission(roleName, permissionKey) {
+    if (!roleName) return false;
+    const normalizedRole = String(roleName).toUpperCase().trim();
+    if (normalizedRole === 'SUPERADMIN' || normalizedRole === 'ADMIN' || normalizedRole === 'ADMINISTRATOR') return true;
     const perms = this.state.rolePermissions || SEED_PERMISSIONS;
-    return !!(perms[roleName] && perms[roleName][permissionKey]);
+    return !!(perms[normalizedRole] && perms[normalizedRole][permissionKey]);
   }
 
   /**

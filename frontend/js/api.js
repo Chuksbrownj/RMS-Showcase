@@ -1,21 +1,16 @@
 /**
  * api.js — HTTP client wrapping the Go/Fiber backend.
- * Base URL: dynamically derived from window.location
+ * Base URL: dynamically derived from window.location.origin
  * All protected endpoints send Authorization: Bearer <token>
  */
 
 import { clearSession, getToken } from './auth.js';
 import { ws } from './ws.js';
 
-const BACKEND_PORT = '8080';
-const getBackendHost = () => {
-  return window.location.host;
-};
-
-export const BASE_URL = `${window.location.protocol}//${getBackendHost()}`;
+export const BASE_URL = (typeof window !== 'undefined' && window.location) ? window.location.origin : '';
 
 /** Build standard request headers */
-function buildHeaders(extra = {}) {
+function buildHeaders(endpoint, extra = {}) {
   const headers = { 'Content-Type': 'application/json', ...extra };
   
   // Check all possible key variants to eliminate key-mismatch bugs
@@ -27,7 +22,10 @@ function buildHeaders(extra = {}) {
   if (token && token !== 'undefined' && token !== 'null') {
     headers['Authorization'] = `Bearer ${token}`;
   } else {
-    console.warn("[API Interceptor] Warning: Outgoing request has NO valid token!");
+    // Suppress warning for known public endpoints
+    if (endpoint && !endpoint.includes('/auth/login') && !endpoint.includes('/roster/public') && !endpoint.includes('/auth/staff-roster') && !endpoint.includes('/printers')) {
+      console.warn(`[API Interceptor] Warning: Outgoing request to ${endpoint} has NO valid token!`);
+    }
   }
   
   return headers;
@@ -55,7 +53,7 @@ function handle401Unauthorized() {
 
 /** Core fetch wrapper with error normalization & 401 interceptor */
 async function request(method, path, body = null) {
-  const opts = { method, headers: buildHeaders() };
+  const opts = { method, headers: buildHeaders(path) };
   if (body) opts.body = JSON.stringify(body);
 
   const res = await fetch(`${BASE_URL}${path}`, opts);
@@ -66,7 +64,7 @@ async function request(method, path, body = null) {
   }
   if (!res.ok) {
     const err = await res.json().catch(() => ({ message: res.statusText }));
-    throw new Error(err.message || `HTTP ${res.status}`);
+    throw new Error(err.message || err.error || `HTTP ${res.status}`);
   }
   return res.status === 204 ? null : res.json();
 }
@@ -87,6 +85,16 @@ export async function checkHealth() {
  */
 export async function createOrder(payload) {
   return request('POST', '/api/v1/orders', payload);
+}
+
+/**
+ * PUT /api/v1/orders/:orderID
+ * @param {string} orderID 
+ * @param {object} payload 
+ * @returns {Promise<MasterOrder>}
+ */
+export async function appendToOrder(orderID, payload) {
+  return request('PUT', `/api/v1/orders/${orderID}`, payload);
 }
 
 /**
@@ -118,7 +126,8 @@ export async function getInventory() {
 }
 
 export async function upsertInventory(item) {
-  return request('PUT', `/api/v1/inventory/${item.id || item.item_id}`, item);
+  const itemId = item.item_id || item.id;
+  return request('PUT', `/api/v1/inventory/${encodeURIComponent(itemId)}`, item);
 }
 
 export async function deleteInventory(itemId) {
@@ -153,6 +162,14 @@ export async function deleteStaff(userId) {
   return request('DELETE', `/api/v1/staff/${userId}`);
 }
 
+/**
+ * GET /api/v1/auth/staff-roster — Unauthenticated public endpoint for roster sync on login screen
+ */
+export async function getPublicStaffRoster() {
+  return request('GET', '/api/v1/auth/staff-roster');
+}
+
+/* ── Transactions ───────────────────────────────────────────────────────── */
 
 /**
  * GET /api/v1/transactions

@@ -18,12 +18,13 @@
 
 import { getToken, getCurrentUser } from './auth.js';
 
-const BACKEND_PORT = '8080';
-const getBackendHost = () => {
-  return window.location.host;
+const getWsBaseUrl = () => {
+  if (typeof window === 'undefined' || !window.location) return 'ws://localhost:8081/ws';
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${protocol}//${window.location.host}/ws`;
 };
 
-const WS_BASE_URL = `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${getBackendHost()}/ws`;
+const WS_BASE_URL = getWsBaseUrl();
 
 /* Reconnect backoff: 2s → 4s → 8s → 16s … max 60s */
 const BACKOFF_BASE  = 2000;

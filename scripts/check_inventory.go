@@ -1,4 +1,4 @@
-﻿package main
+package main
 
 import (
 	"database/sql"
@@ -15,7 +15,7 @@ func main() {
 	}
 	defer db.Close()
 
-	rows, err := db.Query("SELECT id, name, stock_qty FROM inventory;")
+	rows, err := db.Query("SELECT item_id, name, quantity FROM inventory;")
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -27,5 +27,16 @@ func main() {
 		var qty float64
 		rows.Scan(&id, &name, &qty)
 		fmt.Printf("%s - %s (%f)\n", id, name, qty)
+	}
+
+	qRows, err := db.Query("SELECT table_name, operation, payload FROM sync_queue WHERE table_name = 'inventory';")
+	if err == nil {
+		defer qRows.Close()
+		fmt.Println("\nSYNC QUEUE INVENTORY:")
+		for qRows.Next() {
+			var tbl, op, payload string
+			qRows.Scan(&tbl, &op, &payload)
+			fmt.Printf("[%s] %s: %s\n", tbl, op, payload)
+		}
 	}
 }

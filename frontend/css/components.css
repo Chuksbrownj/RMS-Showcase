@@ -379,6 +379,20 @@
   font-weight: 600;
 }
 
+/* Roster Shift Card Override Theme */
+.roster-shift-card--override {
+  border: 1px dashed rgba(245, 158, 11, 0.7) !important;
+  border-left: 4px solid #F59E0B !important;
+  background: rgba(245, 158, 11, 0.05);
+}
+[data-theme="light"] .roster-shift-card--override,
+.light .roster-shift-card--override {
+  background: #FFFBEB !important;
+  border: 1px dashed #D97706 !important;
+  border-left: 4px solid #D97706 !important;
+}
+
+
 /* Roster Shift Badges (Morning, Afternoon, Night) */
 .roster-shift-badge {
   font-size: 10px;

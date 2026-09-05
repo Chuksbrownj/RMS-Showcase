@@ -3,6 +3,10 @@
  * Manages open tabs, per-table draft auto-saving, ticket IDs, and paused order holding/resuming.
  */
 
+import { getSettings, updateSettings } from './api.js';
+import { isAuthenticated, getToken } from './auth.js';
+import { ws } from './ws.js';
+
 const STORAGE_KEY = 'rms_pos_state';
 const CFD_BROADCAST_CHANNEL = 'rms_cfd_sync';
 
@@ -28,6 +32,7 @@ const DEFAULT_POS_STATE = {
   currentTable: '12',
   orderType: 'DINE_IN',
   guests: 2,
+  editingOrderId: null,
   tableDrafts: {
     '12': [
       { item: { id: 'steak_250g', name: 'Dry-Aged Tomahawk (250g)', price: 38.00, sellingPrice: 38.00, entity: 'RESTAURANT' }, qty: 1, notes: 'Medium Rare' },
@@ -104,6 +109,86 @@ class PosStore {
   constructor() {
     this.listeners = new Set();
     this.state = this._load();
+    this._syncTimeout = null;
+    this.isHydrating = true;
+
+    ws.on('SETTINGS_UPDATED', (payload) => {
+      if (payload && (payload.rms_pos_data || payload.rms_tables_data)) {
+        this.syncFromBackend().catch(() => {});
+      }
+    });
+  }
+
+  async syncFromBackend() {
+    if (!isAuthenticated() || !getToken()) {
+      this.isHydrating = false;
+      return;
+    }
+    try {
+      const settings = await getSettings();
+      if (settings && settings.rms_pos_data) {
+        const parsed = typeof settings.rms_pos_data === 'string'
+          ? JSON.parse(settings.rms_pos_data)
+          : settings.rms_pos_data;
+        if (parsed && typeof parsed === 'object') {
+          if (parsed.currentOrderNumber && parsed.currentOrderNumber > (this.state.currentOrderNumber || 0)) {
+            this.state.currentOrderNumber = parsed.currentOrderNumber;
+          }
+          if (parsed.openTabs && typeof parsed.openTabs === 'object') {
+            this.state.openTabs = { ...this.state.openTabs, ...parsed.openTabs };
+          }
+          if (parsed.tableDrafts && typeof parsed.tableDrafts === 'object') {
+            this.state.tableDrafts = { ...parsed.tableDrafts, ...this.state.tableDrafts };
+          }
+          if (parsed.cartStatus && typeof parsed.cartStatus === 'object') {
+            this.state.cartStatus = { ...this.state.cartStatus, ...parsed.cartStatus };
+          }
+          if (Array.isArray(parsed.heldOrders) && parsed.heldOrders.length > 0) {
+            const existingHeldIds = new Set(this.state.heldOrders.map(h => h.id));
+            parsed.heldOrders.forEach(h => {
+              if (!existingHeldIds.has(h.id)) {
+                this.state.heldOrders.push(h);
+              }
+            });
+          }
+          if (typeof localStorage !== 'undefined') {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
+          }
+          return;
+        }
+      }
+      this._syncToBackend(this.state);
+    } catch (err) {
+      console.warn('[PosStore] Failed to sync POS state from backend settings:', err);
+    } finally {
+      this.isHydrating = false;
+      this.listeners.forEach(cb => {
+        try { cb(this.state); } catch (e) { console.error(e); }
+      });
+    }
+  }
+
+  async _syncToBackend(state) {
+    if (!isAuthenticated() || !getToken() || !state) return;
+    if (this._syncTimeout) clearTimeout(this._syncTimeout);
+    this._syncTimeout = setTimeout(async () => {
+      try {
+        await updateSettings({
+          rms_pos_data: JSON.stringify({
+            currentOrderNumber: state.currentOrderNumber,
+            currentTable: state.currentTable,
+            orderType: state.orderType,
+            guests: state.guests,
+            tableDrafts: state.tableDrafts,
+            cartStatus: state.cartStatus,
+            openTabs: state.openTabs,
+            heldOrders: state.heldOrders
+          })
+        });
+      } catch (err) {
+        console.warn('[PosStore] Failed to sync POS state to backend settings:', err);
+      }
+    }, 400);
   }
 
   _load() {
@@ -112,8 +197,11 @@ class PosStore {
     }
     try {
       const data = localStorage.getItem(STORAGE_KEY);
-      if (data) {
-        const parsed = JSON.parse(data);
+      if (!data || data === 'undefined' || data === 'null') {
+        this._save(DEFAULT_POS_STATE);
+        return JSON.parse(JSON.stringify(DEFAULT_POS_STATE));
+      }
+      const parsed = JSON.parse(data);
         if (parsed && typeof parsed === 'object') {
           return {
             currentOrderNumber: Number(parsed.currentOrderNumber) || DEFAULT_POS_STATE.currentOrderNumber,
@@ -127,7 +215,6 @@ class PosStore {
             heldOrders: Array.isArray(parsed.heldOrders) ? parsed.heldOrders : DEFAULT_POS_STATE.heldOrders,
           };
         }
-      }
     } catch (e) {
       console.warn('[PosStore] Corrupted state detected, resetting to defaults:', e);
       try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
@@ -136,11 +223,13 @@ class PosStore {
     return JSON.parse(JSON.stringify(DEFAULT_POS_STATE));
   }
 
-  _save(state) {
+  _save(state = this.state) {
+    if (!state) return;
     try {
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
       }
+      this._syncToBackend(state);
     } catch (e) {
       console.error('[PosStore] Error saving pos store', e);
     }
@@ -186,6 +275,7 @@ class PosStore {
   _notify(eventType = 'CFD_CART_UPDATE', extra = {}) {
     this._save(this.state);
     this._broadcastCFDUpdate(eventType, extra);
+    if (this.isHydrating) return;
     this.listeners.forEach(cb => {
       try { cb(this.state); } catch (err) { console.error(err); }
     });
@@ -378,6 +468,7 @@ class PosStore {
 
   setCartStatus(table, status) {
     if (!this.state.cartStatus) this.state.cartStatus = {};
+    if (this.state.cartStatus[table] === status) return; // Prevent duplicate execution & recursion
     this.state.cartStatus[table] = status;
     this._notify();
   }
@@ -412,7 +503,7 @@ class PosStore {
         guests: tab.guests || 2,
         waiter: tab.waiter || 'Staff',
         orderNumber: tab.orderNumber || 101,
-        orderId: tab.orderId || `ord_${tblKey}`,
+        orderId: tab.orderId || tblKey.toUpperCase(),
         openedAt,
         elapsedTime: `${elapsedMins}m ago`,
         cart: items,
@@ -462,7 +553,7 @@ class PosStore {
       serverStaffId: metadata.serverStaffId || currentServer.id,
       serverRole: metadata.serverRole || currentServer.role,
       orderNumber: metadata.orderNumber || this.getCurrentOrderNumber(),
-      orderId: metadata.orderId || `ord_${Date.now().toString().slice(-6)}`,
+      orderId: metadata.orderId || (() => { const c='0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'; let s=''; for(let i=0;i<6;i++) s+=c[Math.floor(Math.random()*c.length)]; return s; })(),
       openedAt: existing.openedAt || Date.now(),
       cart: JSON.parse(JSON.stringify(cart))
     };
@@ -552,7 +643,15 @@ class PosStore {
 
     if (!res.ok) {
       const err = await res.json().catch(() => ({ error: res.statusText }));
-      throw new Error(err.error || `HTTP ${res.status}`);
+      const errMsg = err.error || `HTTP ${res.status}`;
+      
+      if (res.status === 404 || errMsg.toLowerCase().includes('not found')) {
+        console.warn(`[posStore] Order ${orderId} not found on backend. Clearing local tab to prevent ghost orders.`);
+        this.clearOpenTab(tableId);
+        return;
+      }
+      
+      throw new Error(errMsg);
     }
     
     // Broadcast WebSocket
@@ -564,6 +663,27 @@ class PosStore {
     this.clearOpenTab(tableId);
     
     console.log(`[posStore] Order for table ${tableId} cancelled successfully.`);
+  }
+
+  hydrateFromExistingOrder(order) {
+    if (!order) return;
+    this.state.editingOrderId = order.order_id;
+    this.state.currentTable = order.table_id || this.state.currentTable;
+    
+    // Map existing items to cart
+    const cart = (order.items || []).map(i => ({
+      item: { id: i.item_id, name: i.name, price: i.unit_price, sellingPrice: i.unit_price, entity: i.entity_id },
+      qty: i.quantity,
+      notes: i.notes,
+      kitchen_status: 'dispatched'
+    }));
+
+    this.state.tableDrafts[this.state.currentTable] = cart;
+    this.state.orderType = order.source === 'WAITSTAFF_TABLET' && !String(this.state.currentTable).startsWith('Walk') ? 'DINE_IN' : 'WALK_IN';
+    
+    this.setCartStatus(this.state.currentTable, 'dirty');
+    this._notify();
+    this._syncToBackend();
   }
 
   resetOrderState() {
@@ -586,6 +706,7 @@ class PosStore {
     this.state._tableName = 'Walk-in';
     this.state._orderType = 'WALK_IN';
     this.state.cartStatus[uniqueId] = 'new';
+    this.state.editingOrderId = null;
 
     // 6. Clear Walk-in draft
     if (!this.state.tableDrafts) this.state.tableDrafts = {};

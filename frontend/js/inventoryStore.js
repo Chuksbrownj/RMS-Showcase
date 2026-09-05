@@ -17,7 +17,7 @@ const SEED_INVENTORY = [
     entity: 'GRILL',
     sku: 'RAW-PATTY-01',
     costPrice: 3.20,
-    sellingPrice: 0,
+    sellingPrice: 4.80,
     quantity: 45,
     minThreshold: 15,
     uom: 'pcs',
@@ -31,7 +31,7 @@ const SEED_INVENTORY = [
     entity: 'GRILL',
     sku: 'RAW-BUN-01',
     costPrice: 0.55,
-    sellingPrice: 0,
+    sellingPrice: 0.85,
     quantity: 60,
     minThreshold: 20,
     uom: 'pcs',
@@ -45,7 +45,7 @@ const SEED_INVENTORY = [
     entity: 'BAR',
     sku: 'RAW-GIN-01',
     costPrice: 16.50,
-    sellingPrice: 0,
+    sellingPrice: 24.75,
     quantity: 14,
     minThreshold: 4,
     uom: 'L',
@@ -53,8 +53,39 @@ const SEED_INVENTORY = [
     isRawIngredient: true,
     recipe: []
   },
+  {
+    id: 'raw_tonic_01',
+    name: 'Premium Tonic Water',
+    entity: 'BAR',
+    sku: 'RAW-TONIC-01',
+    costPrice: 1.20,
+    sellingPrice: 1.80,
+    quantity: 48,
+    minThreshold: 12,
+    uom: 'pcs',
+    image: 'https://images.unsplash.com/photo-1622483767028-3f66f32aef97?w=400&auto=format&fit=crop&q=60',
+    isRawIngredient: true,
+    recipe: []
+  },
 
   // ── Bar Menu Items ──
+  {
+    id: 'item_gintonic_01',
+    name: 'Midnight G&T Cocktail',
+    entity: 'BAR',
+    sku: 'ITEM-GT-01',
+    costPrice: 2.50,
+    sellingPrice: 12.00,
+    quantity: 25,
+    minThreshold: 8,
+    uom: 'pcs',
+    image: 'https://images.unsplash.com/photo-1551024506-0bccd828d307?w=400&auto=format&fit=crop&q=60',
+    isRawIngredient: false,
+    recipe: [
+      { ingredientId: 'raw_gin_01', quantity: 0.05, uom: 'L' },
+      { ingredientId: 'raw_tonic_01', quantity: 1, uom: 'pcs' }
+    ]
+  },
   {
     id: 'beer_pint_01',
     name: 'Craft IPA (Pint)',
@@ -115,6 +146,23 @@ const SEED_INVENTORY = [
   },
 
   // ── Grill Menu Items ──
+  {
+    id: 'item_burger_01',
+    name: 'Signature Midnight Burger',
+    entity: 'GRILL',
+    sku: 'ITEM-BURGER-01',
+    costPrice: 4.50,
+    sellingPrice: 14.50,
+    quantity: 30,
+    minThreshold: 10,
+    uom: 'pcs',
+    image: 'https://images.unsplash.com/photo-1568901346375-23c9450c58cd?w=400&auto=format&fit=crop&q=60',
+    isRawIngredient: false,
+    recipe: [
+      { ingredientId: 'raw_patty_01', quantity: 1, uom: 'pcs' },
+      { ingredientId: 'raw_bun_01', quantity: 1, uom: 'pcs' }
+    ]
+  },
   {
     id: 'burger_classic',
     name: 'Truffle Angus Burger',
@@ -210,6 +258,7 @@ class InventoryStore {
   constructor() {
     this.listeners = new Set();
     this.items = this._load();
+    this._isLoaded = false;
     
     ws.on('INVENTORY_UPDATED', (payload) => this.handleRealtimeUpdate(payload));
   }
@@ -217,10 +266,35 @@ class InventoryStore {
   async syncWithBackend() {
     if (!isAuthenticated() || !getToken()) return;
     try {
-      const items = await getInventory();
-      if (items && Array.isArray(items)) {
-        this.items = items;
+      const data = await getInventory();
+      // Backend returns { items: [...] } with backend field names
+      const rawItems = data?.items || data;
+      if (rawItems && Array.isArray(rawItems)) {
+        const backendItems = rawItems.map(rec => this._fromBackend(rec));
+        const backendIds = new Set(backendItems.map(b => b.id || b.item_id));
+
+        // Preserve any locally created or cached items that are not yet in the backend
+        const missingOnBackend = [];
+        for (const localItem of this.items) {
+          const id = localItem.id || localItem.item_id;
+          if (id && !backendIds.has(id)) {
+            missingOnBackend.push(localItem);
+          }
+        }
+
+        // Merge: keep all backend items + any un-synced local items
+        this.items = [...backendItems, ...missingOnBackend];
+        this._isLoaded = true;
         this._notify();
+
+        // Push any missing items to the backend SQLite so they are permanently saved
+        for (const item of missingOnBackend) {
+          try {
+            await upsertInventory(this._toBackend(item));
+          } catch (e) {
+            console.warn('[InventoryStore] Auto-persisting local item to backend failed:', item.name, e);
+          }
+        }
       }
     } catch (err) {
       console.warn('[InventoryStore] syncWithBackend failed:', err);
@@ -229,17 +303,21 @@ class InventoryStore {
 
   handleRealtimeUpdate(payload) {
     if (payload.deleted_item_id) {
-      this.items = this.items.filter(i => i.id !== payload.deleted_item_id && i.item_id !== payload.deleted_item_id);
+      const delId = payload.deleted_item_id;
+      this.items = this.items.filter(i => i.id !== delId && i.item_id !== delId);
     } else if (payload.deducted_item_id) {
-      // Just re-sync the whole thing to be safe
+      // Re-sync from backend to get consistent data
       this.syncWithBackend();
-    } else if (payload.id || payload.item_id) {
-      const id = payload.id || payload.item_id;
+      return;
+    } else if (payload.item_id || payload.id) {
+      // WebSocket payload may arrive in backend format (item_id) or frontend format (id)
+      const item = payload.item_id ? this._fromBackend(payload) : payload;
+      const id = item.id || item.item_id;
       const index = this.items.findIndex(i => i.id === id || i.item_id === id);
       if (index >= 0) {
-        this.items[index] = payload;
+        this.items[index] = item;
       } else {
-        this.items.unshift(payload);
+        this.items.unshift(item);
       }
     }
     this._notify();
@@ -254,7 +332,29 @@ class InventoryStore {
       if (data) {
         const parsed = JSON.parse(data);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed;
+          // Normalize and fix any items with missing/0 prices from old localStorage data
+          return parsed.map(item => {
+            // Handle legacy field names: 'price' → 'sellingPrice', 'cost' → 'costPrice'
+            if ((!item.sellingPrice || item.sellingPrice <= 0) && item.price > 0) {
+              item.sellingPrice = item.price;
+            }
+            if ((!item.costPrice || item.costPrice <= 0) && item.cost > 0) {
+              item.costPrice = item.cost;
+            }
+            // Auto-calculate selling price from cost if missing
+            if (!item.sellingPrice || item.sellingPrice <= 0) {
+              item.sellingPrice = item.costPrice > 0
+                ? Math.round(item.costPrice * 1.5 * 100) / 100
+                : 1.00;
+            }
+            if (!item.costPrice || item.costPrice <= 0) {
+              item.costPrice = 0.50;
+            }
+            // Ensure IDs exist
+            if (!item.id && item.item_id) item.id = item.item_id;
+            if (!item.item_id && item.id) item.item_id = item.id;
+            return item;
+          });
         }
       }
     } catch (err) {
@@ -296,7 +396,7 @@ class InventoryStore {
   }
 
   getMenuItems() {
-    return this.items.filter(i => !i.isRawIngredient);
+    return this.items.filter(i => !i.isRawIngredient && i.sellingPrice > 0);
   }
 
   getRawIngredients() {
@@ -317,47 +417,96 @@ class InventoryStore {
     return this.items.find(i => i.sku && i.sku.toUpperCase() === clean);
   }
 
-  async saveItem(itemData) {
-    const existingIndex = this.items.findIndex(i => i.id === itemData.id || i.item_id === itemData.id);
-    let target = { ...itemData };
-    if (existingIndex >= 0) {
-      target = { ...this.items[existingIndex], ...itemData };
-    } else {
-      target.id = target.id || `inv_${Date.now()}`;
-      target.item_id = target.id;
+  /** Transform frontend-friendly field names → Go backend JSON tags */
+  _toBackend(item) {
+    const itemId = item.id || item.item_id || `inv_${Date.now()}`;
+    return {
+      id: itemId,
+      item_id: itemId,
+      entity_id: item.entity || item.entity_id || 'RESTAURANT',
+      name: item.name || '',
+      quantity: Number(item.quantity) || 0,
+      unit: item.uom || item.unit || 'pcs',
+      low_stock_threshold: Number(item.minThreshold || item.low_stock_threshold) || 5,
+      sku: item.sku || '',
+      cost_price_cents: Math.round((Number(item.costPrice || item.cost_price_cents / 100) || 0) * 100),
+      selling_price_cents: Math.round((Number(item.sellingPrice || item.selling_price_cents / 100) || 0) * 100),
+      image: item.image || '',
+      is_raw_ingredient: !!item.isRawIngredient,
+      recipe_json: Array.isArray(item.recipe) ? JSON.stringify(item.recipe) : (item.recipe_json || '[]'),
+    };
+  }
+
+  /** Transform backend JSON tags → frontend-friendly field names */
+  _fromBackend(rec) {
+    let recipe = [];
+    try {
+      recipe = rec.recipe_json ? JSON.parse(rec.recipe_json) : [];
+    } catch (_) {}
+    const costCents = rec.cost_price_cents || 0;
+    let sellCents = rec.selling_price_cents || 0;
+    // Ensure selling price is reasonable — fallback to cost + 50% margin if missing on sellable items
+    if (sellCents <= 0 && costCents > 0 && !rec.is_raw_ingredient) {
+      sellCents = Math.round(costCents * 1.5);
     }
-    
+    return {
+      id: rec.item_id,
+      item_id: rec.item_id,
+      entity: rec.entity_id,
+      name: rec.name,
+      quantity: rec.quantity,
+      uom: rec.unit,
+      minThreshold: rec.low_stock_threshold,
+      sku: rec.sku,
+      costPrice: costCents / 100,
+      sellingPrice: sellCents / 100,
+      image: rec.image,
+      isRawIngredient: !!rec.is_raw_ingredient,
+      recipe,
+    };
+  }
+
+  async saveItem(itemData) {
+    const id = itemData.id || itemData.item_id || `inv_${Date.now()}`;
+    const existingIndex = this.items.findIndex(i => i.id === id || i.item_id === id);
+    let target = { ...itemData, id, item_id: id };
+    if (existingIndex >= 0) {
+      target = { ...this.items[existingIndex], ...itemData, id, item_id: id };
+      this.items[existingIndex] = target;
+    } else {
+      this.items.unshift(target);
+    }
+
     target.costPrice = Number(target.costPrice) || 0;
     target.sellingPrice = Number(target.sellingPrice) || 0;
     target.quantity = Number(target.quantity) || 0;
     target.minThreshold = Number(target.minThreshold) || 5;
-    
+
+    // Persist to local cache immediately & notify all UI screens
+    this._notify();
+
+    const backendPayload = this._toBackend(target);
     try {
-      await upsertInventory(target);
-      // Wait for WS to update, or optimistically update
-      if (existingIndex >= 0) {
-        this.items[existingIndex] = target;
-      } else {
-        this.items.unshift(target);
-      }
-      this._notify();
+      await upsertInventory(backendPayload);
     } catch(err) {
-      console.error('[InventoryStore] saveItem failed', err);
+      console.error('[InventoryStore] saveItem to backend failed', err);
+      throw err;
     }
   }
 
   async restock(id, amount) {
     const item = this.getById(id);
-    if (!item) return false;
+    if (!item) throw new Error('Item not found');
     const newQty = Math.max(0, (Number(item.quantity) || 0) + Number(amount));
+    const updatedItem = { ...item, quantity: newQty };
+    const backendPayload = this._toBackend(updatedItem);
     try {
-      await upsertInventory({ ...item, quantity: newQty });
-      item.quantity = newQty;
-      this._notify();
+      await upsertInventory(backendPayload);
+      await this.syncWithBackend();
       return true;
     } catch(err) {
       console.error('[InventoryStore] restock failed', err);
-      return false;
+      throw err;
     }
   }
 
@@ -368,6 +517,7 @@ class InventoryStore {
       this._notify();
     } catch(err) {
       console.error('[InventoryStore] deleteItem failed', err);
+      throw err;
     }
   }
 
@@ -392,18 +542,19 @@ class InventoryStore {
       // 2. Composite recipe ingredient restore
       if (Array.isArray(item.recipe) && item.recipe.length > 0) {
         for (const ingredientLink of item.recipe) {
-          const ing = this.getById(ingredientLink.ingredient_id);
+          const ingId = ingredientLink.ingredientId || ingredientLink.ingredient_id;
+          const reqAmt = ingredientLink.quantity || ingredientLink.amount_required || 1;
+          const ing = this.getById(ingId);
           if (ing) {
-            ing.quantity = ing.quantity + (ingredientLink.amount_required * orderedQty);
+            ing.quantity = ing.quantity + (reqAmt * orderedQty);
           }
         }
       }
     }
     
     // Broadcast updates
-    this._saveLocal(this.state);
+    this._save(this.items);
     this._notify();
-    this.broadcastInventoryUpdate();
   }
 
   depleteOrder(orderItems) {
@@ -459,6 +610,10 @@ class InventoryStore {
       outOfStockCount,
       totalValuation: totalValuation.toFixed(2)
     };
+  }
+
+  isLoaded() {
+    return this._isLoaded;
   }
 }
 

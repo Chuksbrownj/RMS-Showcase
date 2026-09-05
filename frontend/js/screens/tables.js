@@ -19,6 +19,7 @@ import { staffStore } from '../staffStore.js';
 import { settingsStore } from '../settingsStore.js';
 import { printReceipt } from '../receiptPrinter.js';
 import { ws } from '../ws.js';
+import { listOrders } from '../api.js';
 
 let unsubscribe = null;
 let isEditorMode = false;
@@ -34,7 +35,9 @@ let selectedZoneColor = '#4BDCA1';
 let unsavedLayout = false;
 let payModalOpen = false;
 let payModalTableId = null;
-let selectedPayMethod = 'Cash';
+let selectedPayMethod = null;
+let tableAmountPaid = null;
+let tableCalculatedTip = 0;
 let wasDragging = false; // Persists across pointerup → click to separate drag from select
 let inlineEditZoneId = null; // Zone being inline-renamed
 let inlineEditText = '';
@@ -626,6 +629,11 @@ function renderTablePaymentModal(tableId) {
   const tax = taxInclusive ? 0 : Number((subtotal * (taxRate / 100)).toFixed(2));
   const total = Number((subtotal + tax).toFixed(2));
 
+  if (tableAmountPaid === null || tableAmountPaid < total) {
+    tableAmountPaid = total;
+  }
+  tableCalculatedTip = Math.max(0, Number((tableAmountPaid - total).toFixed(2)));
+
   return `
     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; border-bottom:1px solid var(--color-surface-container-high); padding-bottom:12px;">
       <div style="display:flex; align-items:center; gap:8px;">
@@ -665,11 +673,35 @@ function renderTablePaymentModal(tableId) {
         <span>VAT ${taxInclusive ? '(Inclusive)' : `(${taxRate}%)`}</span>
         <span style="font-family:var(--font-mono); font-weight:600;">${formatCurrency(tax)}</span>
       </div>
-      <div style="display:flex; justify-content:space-between; font-size:16px; font-weight:900; color:var(--color-on-surface); padding-top:6px; border-top:1.5px solid var(--color-surface-container-high);">
-        <span>Total</span>
-        <span style="font-family:var(--font-mono); color:#4ACF8E;">${formatCurrency(total)}</span>
+        <!-- Tip Display -->
+        ${tableCalculatedTip > 0 ? `
+        <div style="display:flex; justify-content:space-between; font-size:13px; color:#4BDCA1;">
+          <span>Tip</span>
+          <span style="font-family:var(--font-mono); font-weight:600;">${formatCurrency(tableCalculatedTip)}</span>
+        </div>` : ''}
+        <div style="display:flex; justify-content:space-between; font-size:16px; font-weight:700; color:var(--color-on-surface); margin-top:12px; padding-top:12px; border-top:2px solid var(--color-surface-container-high);">
+          <span>Total</span>
+          <span style="font-family:var(--font-mono);">${formatCurrency(total)}</span>
+        </div>
       </div>
-    </div>
+
+      <!-- Tip Inputs -->
+      <div style="display:flex; gap:8px; margin-bottom:16px; padding:0 20px;">
+        <div style="flex:1;">
+          <label class="text-label-md text-on-surface-variant block mb-1" style="font-size:10px;">Amount Paid</label>
+          <div style="position:relative;">
+            <span class="material-symbols-outlined" style="position:absolute; left:8px; top:50%; transform:translateY(-50%); font-size:14px; color:var(--color-on-surface-variant);">payments</span>
+            <input type="number" min="${total}" step="0.01" id="tbl-amount-paid-input" value="${tableAmountPaid}" placeholder="0.00" style="width:100%; padding:6px 8px 6px 26px; font-size:12px; font-family:var(--font-mono); border-radius:8px;" class="input">
+          </div>
+        </div>
+        <div style="flex:1;">
+          <label class="text-label-md text-on-surface-variant block mb-1" style="font-size:10px;">Tip</label>
+          <div style="position:relative;">
+            <span class="material-symbols-outlined" style="position:absolute; left:8px; top:50%; transform:translateY(-50%); font-size:14px; color:var(--color-on-surface-variant);">loyalty</span>
+            <input type="number" readonly id="tbl-calculated-tip-input" value="${tableCalculatedTip}" placeholder="0.00" style="width:100%; padding:6px 8px 6px 26px; font-size:12px; font-family:var(--font-mono); border-radius:8px; background:var(--color-surface-container); color:var(--color-on-surface-variant); cursor:not-allowed; opacity:0.8;" class="input">
+          </div>
+        </div>
+      </div>
 
     <!-- Payment Method -->
     <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:8px; margin-bottom:16px;">
@@ -694,7 +726,8 @@ function renderTablePaymentModal(tableId) {
     <div style="display:grid; grid-template-columns:1fr 1.5fr; gap:8px;">
       <button class="btn btn-secondary" id="tbl-pay-modal-close" style="height:48px; font-weight:700;">Cancel</button>
       <button class="btn btn-primary" id="tbl-pay-modal-confirm" data-table-id="${t.id}"
-        style="height:48px; background:#4ACF8E; color:#043A2B; font-weight:800; font-size:14px; display:flex; align-items:center; justify-content:center; gap:6px;">
+        title="${!selectedPayMethod ? 'Please select a payment method first' : ''}"
+        style="height:48px; background:#4ACF8E; color:#043A2B; font-weight:800; font-size:14px; display:flex; align-items:center; justify-content:center; gap:6px; ${!selectedPayMethod ? 'opacity:0.5; cursor:not-allowed; filter:grayscale(0.5);' : 'cursor:pointer;'}">
         <span class="material-symbols-outlined" style="font-size:20px;">check_circle</span> Pay ${formatCurrency(total)}
       </button>
     </div>`;
@@ -1122,6 +1155,7 @@ function bindShellEvents(el) {
     btn.addEventListener('click', () => {
       payModalOpen = false;
       payModalTableId = null;
+      selectedPayMethod = null;
       renderCurrentView(el);
     });
   });
@@ -1129,6 +1163,7 @@ function bindShellEvents(el) {
     if (e.target.id === 'tbl-pay-modal-overlay') {
       payModalOpen = false;
       payModalTableId = null;
+      selectedPayMethod = null;
       renderCurrentView(el);
     }
   });
@@ -1141,6 +1176,15 @@ function bindShellEvents(el) {
     });
   });
 
+  // Amount Paid Input
+  const tblAmountPaidInput = el.querySelector('#tbl-amount-paid-input');
+  if (tblAmountPaidInput) {
+    tblAmountPaidInput.addEventListener('change', (e) => {
+      tableAmountPaid = Number(e.target.value) || 0;
+      renderCurrentView(el);
+    });
+  }
+
   // Payment Modal — confirm payment
   el.querySelector('#tbl-pay-modal-confirm')?.addEventListener('click', () => {
     const tableId = el.querySelector('#tbl-pay-modal-confirm')?.dataset.tableId;
@@ -1148,7 +1192,7 @@ function bindShellEvents(el) {
   });
 }
 
-function handleDrawerAction(action, tableId, el, statusOverride) {
+async function handleDrawerAction(action, tableId, el, statusOverride) {
   const t = tableStore.getTableById(tableId);
   if (!t) return;
 
@@ -1157,7 +1201,9 @@ function handleDrawerAction(action, tableId, el, statusOverride) {
       // Open the payment modal for this table
       payModalTableId = tableId;
       payModalOpen = true;
-      selectedPayMethod = 'Cash';
+      selectedPayMethod = null;
+      tableAmountPaid = null;
+      tableCalculatedTip = 0;
       drawerOpen = false;
       selectedTableId = null;
       renderCurrentView(el);
@@ -1177,14 +1223,38 @@ function handleDrawerAction(action, tableId, el, statusOverride) {
       posStore.setOrderType('DINE_IN');
       posStore.state._tableId = t.id;
 
-      // 2. Check if table has a held cart — load it
-      const heldCart = tableStore.getTableWithHeldCart(t.id);
-      if (heldCart) {
-        const cart = tableStore.loadHeldCart(t.id);
-        posStore.updateCurrentCart(cart);
-        showToast(`Loaded held order for Table ${t.tableNumber} (${cart.length} items)`, 'success');
+      // 2. Check if table has an active order to append to
+      if (t.status === 'OCCUPIED' || t.status === 'BILLED') {
+        try {
+          const res = await listOrders();
+          if (res && res.orders) {
+             const activeOrder = res.orders.find(o => o.table_id === String(t.tableNumber) && o.status !== 'PAID' && o.status !== 'CANCELLED');
+             if (activeOrder) {
+               posStore.hydrateFromExistingOrder(activeOrder);
+               showToast(`Loaded active order for Table ${t.tableNumber}`, 'success');
+             } else {
+               // Fallback to held cart
+               const heldCart = tableStore.getTableWithHeldCart(t.id);
+               if (heldCart) {
+                 const cart = tableStore.loadHeldCart(t.id);
+                 posStore.updateCurrentCart(cart);
+                 showToast(`Loaded held order for Table ${t.tableNumber} (` + cart.length + ` items)`, 'success');
+               }
+             }
+          }
+        } catch (err) {
+          console.error("Failed to load active order:", err);
+          showToast("Failed to load active order", "error");
+        }
       } else {
-        showToast(`Table ${t.tableNumber} opened — add items from the menu`, 'success');
+        const heldCart = tableStore.getTableWithHeldCart(t.id);
+        if (heldCart) {
+          const cart = tableStore.loadHeldCart(t.id);
+          posStore.updateCurrentCart(cart);
+          showToast(`Loaded held order for Table ${t.tableNumber} (` + cart.length + ` items)`, 'success');
+        } else {
+          showToast(`Table ${t.tableNumber} opened — add items from the menu`, 'success');
+        }
       }
 
       // 3. Set table to OCCUPIED if not already
@@ -1317,6 +1387,16 @@ async function processTablePayment(tableId, el) {
   const tax = taxInclusive ? 0 : Number((subtotal * (taxRate / 100)).toFixed(2));
   const total = Number((subtotal + tax).toFixed(2));
 
+  if (!selectedPayMethod) {
+    const activeStaffName = posStore.getServer()?.name || 'Staff';
+    showToast(`hello ${activeStaffName}, select a payment method 😉`, 'warning');
+    return;
+  }
+  if (tableAmountPaid !== null && tableAmountPaid < total) {
+    showToast(`Amount paid (₦${tableAmountPaid}) cannot be lower than the total cost (₦${total}).`, 'error');
+    return;
+  }
+
   const confirmBtn = el.querySelector('#tbl-pay-modal-confirm');
   if (confirmBtn) {
     confirmBtn.disabled = true;
@@ -1339,9 +1419,11 @@ async function processTablePayment(tableId, el) {
       subtotal,
       tax,
       total,
+      amountPaid: tableAmountPaid,
+      calculatedTip: tableCalculatedTip,
       paymentMethod: selectedPayMethod,
       orderType: 'DINE_IN',
-      table: String(t.tableNumber),
+      table: payModalTableId,
       waiter,
       serverStaffId,
       serverRole
@@ -1368,6 +1450,8 @@ async function processTablePayment(tableId, el) {
     // Close modal and refresh
     payModalOpen = false;
     payModalTableId = null;
+    tableAmountPaid = null;
+    tableCalculatedTip = 0;
     renderCurrentView(el);
 
     // Non-blocking Background Receipt Print (same as POS)

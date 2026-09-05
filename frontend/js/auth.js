@@ -7,6 +7,9 @@
  * Token is stored in sessionStorage (cleared on tab close).
  */
 
+export const AUTH_TOKEN_KEY = 'rms_auth_token';
+export const USER_DATA_KEY = 'rms_user_data';
+
 import { staffStore } from './staffStore.js';
 import { BASE_URL } from './api.js';
 
@@ -35,8 +38,7 @@ function safeAtob(b64) {
 
 /* ── Token Storage (localStorage + sessionStorage Sync) ───────────────── */
 
-export const AUTH_TOKEN_KEY = 'rms_auth_token';
-export const USER_DATA_KEY = 'rms_user_data';
+/* ── Token Storage (localStorage + sessionStorage Sync) ───────────────── */
 
 export function setToken(token) {
   const payload = decodeToken(token);
@@ -152,15 +154,38 @@ export function hasRole(...roles) {
   return roles.includes(role);
 }
 
-/** Default landing screen per role */
+/** Default landing screen per role, resolving against dynamic permissions */
 export function defaultScreenForRole(role) {
-  switch (role) {
-    case Roles.SUPERADMIN:     return 'dashboard';
-    case Roles.MANAGER:        return 'dashboard';
-    case Roles.WAITER:         return 'pos';
-    case Roles.CHEF_BARTENDER: return 'kds';
-    default:                   return 'dashboard';
+  const normalizedRole = String(role || '').toUpperCase();
+  let preferred = 'dashboard';
+  if (normalizedRole === Roles.WAITER) preferred = 'pos';
+  else if (normalizedRole === Roles.CHEF_BARTENDER) preferred = 'kds';
+  else if (normalizedRole === Roles.MANAGER) preferred = 'dashboard';
+  else if (normalizedRole === Roles.SUPERADMIN) preferred = 'dashboard';
+
+  if (staffStore && typeof staffStore.hasPermission === 'function') {
+    const permMap = {
+      dashboard:    'View Dashboard',
+      pos:          'Enter Orders',
+      tables:       'View Own Tables',
+      kds:          'Fulfill Orders',
+      inventory:    'Manage Inventory',
+      staff:        'Manage Staff',
+      transactions: 'View Reports',
+      settings:     'Manage Roles',
+    };
+    if (staffStore.hasPermission(normalizedRole, permMap[preferred])) {
+      return preferred;
+    }
+    // Fallback to the first available permitted screen
+    for (const [screen, perm] of Object.entries(permMap)) {
+      if (staffStore.hasPermission(normalizedRole, perm)) {
+        return screen;
+      }
+    }
   }
+
+  return preferred;
 }
 
 /* ── Login ─────────────────────────────────────────────────────────────── */
@@ -205,9 +230,14 @@ export async function login(username, pin) {
       } else {
         const errData = await response.json().catch(() => ({}));
         console.warn('[Auth] Backend login returned error:', response.status, errData);
+        throw new Error(errData.error || errData.message || `Login failed (${response.status})`);
       }
     } catch (err) {
+      if (err.message && !err.message.toLowerCase().includes('failed to fetch') && !err.message.toLowerCase().includes('networkerror')) {
+        throw err;
+      }
       console.warn('[Auth] Backend auth endpoint unreachable:', err);
+      throw new Error('Backend auth service unreachable. Please check connection.');
     }
   }
 

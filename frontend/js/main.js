@@ -19,6 +19,10 @@ import { initTheme, toggleTheme, getTheme } from './themeStore.js';
 import { settingsStore } from './settingsStore.js';
 import { escpos, isWebSerialSupported } from './escpos.js';
 
+import { tableStore } from './tableStore.js';
+import { auditLogStore } from './utils/auditLogStore.js';
+import { biometricStore } from './biometricStore.js';
+
 // Screens
 import { mountLogin }     from './screens/login.js';
 import { mountPos }       from './screens/pos.js';
@@ -36,31 +40,39 @@ import { mountTransactions } from './screens/transactions.js';
 // Initialize error boundary before anything else
 setupGlobalErrorBoundary();
 
-async function bootstrapApp() {
+export async function bootstrapApp() {
   const token = getToken(); // Retrieve from localStorage
-  
+
   if (!token || !isAuthenticated()) {
-    console.log("No valid session found on boot. Waiting for user login.");
+    console.log("No valid session found on boot. Syncing public roster for login screen...");
+    await staffStore.syncPublicRoster().catch(() => {});
     return;
   }
 
-  console.log("Session restored. Hydrating stores...");
+  console.log("Session active. Hydrating all stores from backend...");
   
   try {
     await Promise.all([
-      settingsStore.syncFromBackend(),
-      staffStore.syncWithBackend(),
-      inventoryStore.syncWithBackend()
+      settingsStore.syncFromBackend().catch(err => console.warn('settingsStore sync failed', err)),
+      staffStore.syncWithBackend().catch(err => console.warn('staffStore sync failed', err)),
+      inventoryStore.syncWithBackend().catch(err => console.warn('inventoryStore sync failed', err)),
+      tableStore.syncFromBackend().catch(err => console.warn('tableStore sync failed', err)),
+      posStore.syncFromBackend().catch(err => console.warn('posStore sync failed', err)),
+      kdsStore.syncWithBackend().catch(err => console.warn('kdsStore sync failed', err)),
+      auditLogStore.syncFromBackend().catch(err => console.warn('auditLogStore sync failed', err)),
+      biometricStore.syncFromBackend().catch(err => console.warn('biometricStore sync failed', err)),
+      transactionStore.initRealtime().catch(err => console.warn('transactionStore sync failed', err)),
     ]);
     
     initRealtime();
+    updateGlobalUI();
     
   } catch (error) {
-    console.error("Failed to hydrate stores on boot:", error);
+    console.error("Failed to hydrate stores:", error);
   }
 }
 
-document.addEventListener('DOMContentLoaded', () => {
+document.addEventListener('DOMContentLoaded', async () => {
   // 1. Setup Routes
   route('login',     mountLogin);
   route('pos',       mountPos,       [Roles.WAITER, Roles.MANAGER, Roles.SUPERADMIN]);
@@ -73,16 +85,23 @@ document.addEventListener('DOMContentLoaded', () => {
   route('settings',  mountSettings,  [Roles.SUPERADMIN]);
   route('transactions', mountTransactions, [Roles.MANAGER, Roles.SUPERADMIN]);
 
-  // 2. Init Router
-  initRouter();
+  // 2. Hydrate App State FIRST so screens are NEVER rendered with half data
+  await bootstrapApp();
 
-  // 3. Bootstrap App State
-  bootstrapApp();
+  // 3. Init Router - mounts the screen with 100% full hydrated data
+  initRouter();
   
   // 4. Bind Global UI
   bindGlobalEvents();
   updateGlobalUI();
   
+  // Auto-sync when WebSocket reconnects
+  ws.on('OPEN', () => {
+    if (isAuthenticated()) {
+      bootstrapApp().catch(() => {});
+    }
+  });
+
   // Re-run on hash change to update UI shell
   window.addEventListener('hashchange', () => {
     updateGlobalUI();
@@ -375,13 +394,16 @@ function bindGlobalEvents() {
 /* ── Sidebar Permission Map ──────────────────────────────────────────────── */
 
 /** Maps sidebar data-route values to the permission key required to see them.
- *  Routes not listed here are always visible (POS, KDS, Tables, Transactions). */
-const SIDEBAR_ROUTE_PERMS = {
+ *  Any route not granted is completely hidden. */
+export const SIDEBAR_ROUTE_PERMS = {
+  pos:          'Enter Orders',
+  tables:       'View Own Tables',
+  kds:          'Fulfill Orders',
   dashboard:    'View Dashboard',
   inventory:    'Manage Inventory',
   staff:        'Manage Staff',
-  settings:     'Manage Roles',
   transactions: 'View Reports',
+  settings:     'Manage Roles',
 };
 
 function updateSidebarPermissions() {
@@ -389,13 +411,50 @@ function updateSidebarPermissions() {
   if (!user) return;
   const userRole = user.role || user.Role;
 
+  // 1. Desktop sidebar navigation links
   document.querySelectorAll('.sidebar__nav-link[data-route]').forEach(link => {
     const route = link.dataset.route;
     const requiredPerm = SIDEBAR_ROUTE_PERMS[route];
-    if (!requiredPerm) return; // no restriction
+    if (!requiredPerm) return;
     const allowed = staffStore.hasPermission(userRole, requiredPerm);
     link.style.display = allowed ? '' : 'none';
   });
+
+  // 2. "+ New Order" Primary CTA Button in Sidebar
+  const newOrderBtn = document.getElementById('btn-new-order');
+  if (newOrderBtn) {
+    const canOrder = staffStore.hasPermission(userRole, 'Enter Orders');
+    newOrderBtn.style.display = canOrder ? '' : 'none';
+  }
+
+  // 3. "Launch CFD" external link in Sidebar
+  const cfdLink = document.querySelector('.sidebar__nav-link[onclick*="cfd"]');
+  if (cfdLink) {
+    const canCfd = staffStore.hasPermission(userRole, 'View Dashboard');
+    cfdLink.style.display = canCfd ? '' : 'none';
+  }
+
+  // 4. Mobile Bottom Navigation Tabs
+  document.querySelectorAll('.bottom-nav__item').forEach(item => {
+    const href = item.getAttribute('href') || '';
+    const route = href.replace(/^#\/?/, '');
+    const requiredPerm = SIDEBAR_ROUTE_PERMS[route];
+    if (requiredPerm) {
+      const allowed = staffStore.hasPermission(userRole, requiredPerm);
+      item.style.display = allowed ? '' : 'none';
+    } else if (href.includes('cfd')) {
+      const canCfd = staffStore.hasPermission(userRole, 'View Dashboard');
+      item.style.display = canCfd ? '' : 'none';
+    }
+  });
+
+  // 5. Header Search Bar (hide if user cannot order or manage inventory)
+  const searchContainer = document.querySelector('.top-header__search');
+  if (searchContainer) {
+    const canSearch = staffStore.hasPermission(userRole, 'Enter Orders') || 
+                      staffStore.hasPermission(userRole, 'Manage Inventory');
+    searchContainer.style.display = canSearch ? '' : 'none';
+  }
 }
 
 function updateGlobalUI() {
@@ -448,6 +507,9 @@ function updateGlobalUI() {
   // Enforce sidebar permissions from live state
   updateSidebarPermissions();
 
+  // Update printer status in sidebar
+  updatePrinterStatus();
+
   // Live Clock
   updateClock();
   if (!window.clockInterval) {
@@ -468,6 +530,130 @@ function getGreeting() {
   if (hour < 12) return 'Good morning';
   if (hour < 17) return 'Good afternoon';
   return 'Good evening';
+}
+
+/* ── Printer Status Indicator ────────────────────────────────────────────── */
+
+let printerStatusCache = null;
+let printerStatusInterval = null;
+
+async function updatePrinterStatus() {
+  const dot = document.getElementById('printer-status-dot');
+  const text = document.getElementById('printer-status-text');
+  const badge = document.getElementById('printer-status-badge');
+  const container = document.getElementById('sidebar-printer-status');
+
+  if (!dot || !text || !badge) return;
+  if (!isAuthenticated() || !getToken()) return;
+
+  try {
+    const res = await fetch('/api/v1/printers', {
+      headers: { 'Authorization': `Bearer ${getToken()}` }
+    });
+    const data = await res.json();
+    const printers = data.printers || [];
+
+    const hw = settingsStore.getHardware();
+    const selectedPrinter = hw.selectedDiscoveredPrinter || '';
+    const escposConnected = escpos.isConnected;
+
+    if (escposConnected) {
+      // ESC/POS direct connection (highest priority)
+      dot.style.background = '#059669';
+      dot.style.boxShadow = '0 0 6px #059669';
+      text.textContent = 'ESC/POS Connected';
+      text.style.color = '#059669';
+      badge.textContent = 'ON';
+      badge.style.background = 'rgba(74,207,142,0.15)';
+      badge.style.color = '#059669';
+      printerStatusCache = { status: 'connected', type: 'escpos' };
+    } else if (printers.length > 0 || selectedPrinter) {
+      // Backend printer available
+      const printerName = selectedPrinter || printers[0] || 'Printer';
+      dot.style.background = '#FFB703';
+      dot.style.boxShadow = '0 0 6px #FFB703';
+      text.textContent = printerName.length > 16 ? printerName.substring(0, 14) + '...' : printerName;
+      text.style.color = 'var(--color-on-surface)';
+      badge.textContent = 'RDY';
+      badge.style.background = 'rgba(255,184,0,0.15)';
+      badge.style.color = '#FFB703';
+      printerStatusCache = { status: 'ready', type: 'backend', name: printerName };
+    } else {
+      // No printer
+      dot.style.background = '#DC2626';
+      dot.style.boxShadow = 'none';
+      text.textContent = 'No printer';
+      text.style.color = 'var(--color-on-surface-variant)';
+      badge.textContent = 'OFF';
+      badge.style.background = 'rgba(239,68,68,0.15)';
+      badge.style.color = '#DC2626';
+      printerStatusCache = { status: 'off' };
+    }
+  } catch (err) {
+    // Fetch failed — show offline state
+    dot.style.background = '#DC2626';
+    dot.style.boxShadow = 'none';
+    text.textContent = 'Printer unknown';
+    text.style.color = 'var(--color-on-surface-variant)';
+    badge.textContent = 'ERR';
+    badge.style.background = 'rgba(239,68,68,0.15)';
+    badge.style.color = '#DC2626';
+    printerStatusCache = { status: 'error' };
+  }
+}
+
+// Click sidebar printer status → test print
+document.addEventListener('click', (e) => {
+  const container = document.getElementById('sidebar-printer-status');
+  if (container && container.contains(e.target)) {
+    e.preventDefault();
+    testPrinterFromSidebar();
+  }
+});
+
+async function testPrinterFromSidebar() {
+  const text = document.getElementById('printer-status-text');
+  if (!text) return;
+
+  const originalText = text.textContent;
+  text.textContent = 'Testing...';
+
+  try {
+    const res = await fetch('/api/v1/printers/test', {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${getToken()}` }
+    });
+    if (res.ok) {
+      showToast('Test page sent to printer!', 'success');
+      text.textContent = 'Test OK!';
+      setTimeout(() => { text.textContent = originalText; }, 2000);
+    } else {
+      const err = await res.json();
+      showToast('Test failed: ' + (err.error || 'No printer'), 'error');
+      text.textContent = originalText;
+    }
+  } catch (err) {
+    showToast('Test failed: ' + err.message, 'error');
+    text.textContent = originalText;
+  }
+}
+
+// Refresh printer status every 30 seconds
+function startPrinterStatusPolling() {
+  if (printerStatusInterval) clearInterval(printerStatusInterval);
+  printerStatusInterval = setInterval(updatePrinterStatus, 30000);
+}
+
+// Subscribe to ESC/POS connection changes
+if (typeof escpos !== 'undefined' && escpos.subscribe) {
+  escpos.subscribe(() => {
+    if (isAuthenticated()) updatePrinterStatus();
+  });
+}
+
+// Start polling only if authenticated
+if (isAuthenticated()) {
+  setTimeout(startPrinterStatusPolling, 2000);
 }
 
 /* ── Realtime ───────────────────────────────────────────────────────────── */
@@ -560,11 +746,12 @@ function initRealtime() {
         return;
       }
       
-      listEl.innerHTML = rejected.map(order => {
-        const orderNum = (order.order_id || '').split('_').pop();
-        const timeStr = new Date(order.timestamp || Date.now()).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'});
+      listEl.innerHTML = rejected.filter(Boolean).map(order => {
+        const actualOrderId = order?.order_id ?? order?.order?.order_id ?? '';
+        const orderNum = actualOrderId.split('_').pop();
+        const timeStr = new Date(order?.timestamp || Date.now()).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'});
         return `
-          <div class="notification-item" data-id="${order.order_id}" style="padding:12px 16px; border-bottom:1px solid var(--color-surface-container-high); cursor:pointer; display:flex; gap:12px; align-items:flex-start; transition:background 0.2s;">
+          <div class="notification-item" data-id="${actualOrderId}" style="padding:12px 16px; border-bottom:1px solid var(--color-surface-container-high); cursor:pointer; display:flex; gap:12px; align-items:flex-start; transition:background 0.2s;">
             <div style="width:36px; height:36px; border-radius:50%; background:rgba(239,68,68,0.1); color:#EF4444; display:flex; align-items:center; justify-content:center; flex-shrink:0;">
               <span class="material-symbols-outlined" style="font-size:18px;">restaurant_menu</span>
             </div>
@@ -574,7 +761,7 @@ function initRealtime() {
                 <span style="font-size:10px; color:var(--color-on-surface-variant);">${timeStr}</span>
               </div>
               <div style="font-size:12px; color:var(--color-on-surface-variant); margin-bottom:8px;">Order #${orderNum} has rejected items requiring a refund.</div>
-              <button class="btn-open-refund" data-id="${order.order_id}" style="background:var(--color-surface-container-high); border:none; padding:6px 12px; border-radius:6px; font-size:11px; font-weight:700; color:var(--color-on-surface); cursor:pointer;">Open Refund Console</button>
+              <button class="btn-open-refund" data-id="${actualOrderId}" style="background:var(--color-surface-container-high); border:none; padding:6px 12px; border-radius:6px; font-size:11px; font-weight:700; color:var(--color-on-surface); cursor:pointer;">Open Refund Console</button>
             </div>
           </div>
         `;

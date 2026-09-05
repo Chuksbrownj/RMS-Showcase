@@ -106,6 +106,16 @@ function renderDashboard(el) {
   const aov = filterStats.count > 0 ? filterStats.revenue / filterStats.count : 0;
   const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
 
+  if (!inventoryStore.isLoaded()) {
+    el.innerHTML = `
+      <div style="width:100%; height:100%; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:16px; color:var(--color-on-surface-variant);">
+        <span class="material-symbols-outlined" style="font-size:32px; animation:spin 1s linear infinite;">sync</span>
+        <div class="text-body-sm">Aggregating live data...</div>
+      </div>
+    `;
+    return;
+  }
+
   el.innerHTML = `
   <div class="staff-scroll" style="width:100%; padding:20px 28px; display:flex; flex-direction:column; gap:24px; overflow-y:auto; min-height:0;">
 

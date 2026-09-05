@@ -325,7 +325,7 @@ function renderKanban(el) {
               <!-- Header -->
               <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:8px;">
                 <div style="display:flex; align-items:center; gap:8px;">
-                  <span style="font-size:15px; font-weight:900; color:var(--color-on-surface);">#${t.orderId.split('_').pop()}</span>
+                  <span style="font-size:15px; font-weight:900; color:var(--color-on-surface);">#${String(t.orderId || '').substring(0, 6).toUpperCase()}</span>
                   <span class="chip" style="background:rgba(74,207,142,0.16); color:#4ACF8E; font-size:9px; font-weight:900; padding:1px 6px; border-radius:4px; text-transform:uppercase;">FULFILLED</span>
                 </div>
                 <span style="font-size:11px; color:var(--color-on-surface-variant); font-weight:600;">${fulfilledTime}</span>
@@ -450,7 +450,7 @@ function renderTicketCard(ticket) {
         <div style="display:flex; justify-content:space-between; align-items:flex-start;">
           <div>
             <div style="display:flex; align-items:center; gap:8px; margin-bottom:4px; flex-wrap:wrap;">
-              <span class="text-headline-sm" style="color:var(--color-on-surface); font-weight:900; font-size:18px;">#${ticket.orderId.split('_').pop()}</span>
+              <span class="text-headline-sm" style="color:var(--color-on-surface); font-weight:900; font-size:18px;">#${String(ticket.orderId || '').substring(0, 6).toUpperCase()}</span>
               ${statusBadge}
               ${ticketStationBadge(ticket)}
               ${urgent ? `<span class="chip" style="background:rgba(239,68,68,0.2); color:#DC2626; font-size:10px; font-weight:900; animation: pulse-text 1s infinite; padding:2px 6px; border-radius:4px;">⚠ URGENT</span>` : ''}
@@ -539,7 +539,7 @@ function renderTicketModal(ticket) {
   return `
     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; border-bottom:1px solid var(--color-surface-container-high); padding-bottom:12px;">
       <div>
-        <div class="text-headline-sm" style="color:var(--color-on-surface); font-weight:900;">Order #${ticket.orderId.split('_').pop()} — ${orderTypeLabel}</div>
+        <div class="text-headline-sm" style="color:var(--color-on-surface); font-weight:900;">Order #${String(ticket.orderId || '').substring(0, 6).toUpperCase()} — ${orderTypeLabel}</div>
         <div class="text-label-md text-on-surface-variant mt-1" style="font-weight:600;">
           ${ticket.items.length} items
           ${elapsed ? ` · Prep time: <strong style="color:#B45309;">${elapsed}</strong>` : ''}
@@ -615,7 +615,7 @@ function renderTicketModal(ticket) {
 /* ── Cancel Order Handler ────────────────────────────────────────────────── */
 
 function handleCancelOrder(ticketId, orderId, isPaid) {
-    const orderNum = orderId.split('_').pop();
+    const orderNum = String(orderId || '').substring(0, 6).toUpperCase();
     const confirmMsg = `Are you sure you want to REJECT Order #${orderNum}?\n\nThis will remove it from the KDS and alert the POS cashier to handle the refund.`;
   
     if (!window.confirm(confirmMsg)) return;
@@ -818,7 +818,7 @@ function renderHistoryList(el) {
     <div style="padding:14px; background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px; border-left:3px solid #4ACF8E;">
       <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:8px;">
         <div style="display:flex; align-items:center; gap:8px;">
-          <span style="font-size:15px; font-weight:900; color:var(--color-on-surface);">#${t.orderId.split('_').pop()}</span>
+          <span style="font-size:15px; font-weight:900; color:var(--color-on-surface);">#${String(t.orderId || '').substring(0, 6).toUpperCase()}</span>
           <span class="chip" style="background:rgba(74,207,142,0.16); color:#4ACF8E; font-size:9px; font-weight:900; padding:1px 6px; border-radius:4px; text-transform:uppercase;">FULFILLED</span>
         </div>
         <span style="font-size:11px; color:var(--color-on-surface-variant); font-weight:600;">${fulfilledTime}</span>

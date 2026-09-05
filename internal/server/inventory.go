@@ -30,11 +30,15 @@ func (h *InventoryHandler) Upsert(c *fiber.Ctx) error {
 	if err := c.BodyParser(&item); err != nil {
 		return fiber.NewError(fiber.StatusBadRequest, "invalid inventory payload")
 	}
-	if item.ItemID != c.Params("itemID") {
+	paramID := c.Params("itemID")
+	if item.ItemID == "" {
+		item.ItemID = paramID
+	}
+	if item.ItemID != paramID {
 		return fiber.NewError(fiber.StatusBadRequest, "item ID mismatch")
 	}
 	if err := h.db.UpsertInventory(item); err != nil {
-		return fiber.NewError(fiber.StatusUnprocessableEntity, "inventory could not be saved")
+		return fiber.NewError(fiber.StatusUnprocessableEntity, "inventory could not be saved: "+err.Error())
 	}
 	
 	h.hub.BroadcastInventoryUpdated(item)

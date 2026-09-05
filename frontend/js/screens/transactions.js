@@ -32,6 +32,9 @@ const PAYMENT_METHODS = [
 
 export function mountTransactions(el) {
   if (unsubscribe) unsubscribe();
+  if (typeof transactionStore.fetchTransactions === 'function') {
+    transactionStore.fetchTransactions().catch(() => {});
+  }
   unsubscribe = transactionStore.subscribe(() => renderTransactions(el));
   renderTransactions(el);
 }
@@ -352,7 +355,7 @@ function renderTransactionCard(tx) {
         </div>
         <div>
           <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-            <span class="text-headline-sm" style="color:var(--color-on-surface); font-weight:900; font-size:16px;">#${tx.orderId ? tx.orderId.split('_').pop() : tx.id.split('_').pop()}</span>
+            <span class="text-headline-sm" style="color:var(--color-on-surface); font-weight:900; font-size:16px;">#${String(tx.orderId || tx.id || '').substring(0, 6).toUpperCase()}</span>
             
             <!-- PAID Status Pill -->
             <span class="chip" style="background:rgba(74,207,142,0.18); border:1px solid rgba(74,207,142,0.4); color:#043A2B; font-size:10px; font-weight:800; padding:3px 8px; border-radius:6px; letter-spacing:0.04em;">
