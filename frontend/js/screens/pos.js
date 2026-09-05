@@ -2241,8 +2241,8 @@ async function submitOrder(el) {
           subtotal, 
           tax, 
           total, 
-          cashTipAmount,
-          cardTipAmount,
+          amountPaid,
+          calculatedTip,
           paymentMethod, 
           orderType: 'DINE_IN', 
           table: currentTable,
@@ -2254,8 +2254,8 @@ async function submitOrder(el) {
         updateServerPill(el);
 
         showToast(`Payment processed for Table ${currentTable}! (Server: ${settleWaiter})`, 'success');
-        cashTipAmount = 0;
-        cardTipAmount = 0;
+        amountPaid = null;
+        calculatedTip = 0;
         posStore.completeSettlement(currentTable);
         posStore.resetOrderState();
         updateTableInfo(el);
