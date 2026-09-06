@@ -2299,6 +2299,20 @@ async function submitOrder(el) {
       }
     } else {
       // Dine-in: Save as open tab (new or dirty)
+      // Show confirmation dialog before sending to kitchen
+      const userConfirmed = confirm('Are you sure you want to send to the kitchen and print the invoice?');
+      
+      if (!userConfirmed) {
+        // User cancelled - abort the action
+        if (orderBtn) {
+          orderBtn.disabled = false;
+          orderBtn.textContent = 'Send to Kitchen (Save Tab)';
+        }
+        showToast('Send to Kitchen cancelled', 'info');
+        return;
+      }
+      
+      // User confirmed - proceed with the existing logic
       const unprintedItems = cart.filter(i => i.kitchen_status === 'PENDING_PRINT' || !i.kitchen_status);
       
       let kitchenPrintOk = false;
