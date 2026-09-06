@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/gofiber/fiber/v2"
+	"github.com/officialmsc/rms/internal/database"
 	"github.com/officialmsc/rms/internal/models"
 	wshub "github.com/officialmsc/rms/internal/websocket"
 )
@@ -27,6 +28,9 @@ func (m *mockDB) ListInventory() ([]models.InventoryRecord, error)   { return ni
 func (m *mockDB) UpsertInventory(models.InventoryRecord) error      { return nil }
 func (m *mockDB) DeleteInventory(string) error                      { return nil }
 func (m *mockDB) DeductInventory(string, float64) error             { return nil }
+func (m *mockDB) DeductInventoryBatch([]database.StockDeduction) error { return nil }
+func (m *mockDB) GetOrder(string) (*models.MasterOrder, error)      { return nil, nil }
+func (m *mockDB) RefundTransaction(string, models.RefundRequest) error { return nil }
 func (m *mockDB) PersistOrder(*models.MasterOrder) error            { return nil }
 func (m *mockDB) ListOrders() ([]models.MasterOrder, error)         { return nil, nil }
 func (m *mockDB) UpdateSubTicketStatus(_, _, _ string) error        { return nil }

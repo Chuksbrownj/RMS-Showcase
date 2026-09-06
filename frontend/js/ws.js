@@ -20,8 +20,18 @@ import { getToken, getCurrentUser } from './auth.js';
 
 const getWsBaseUrl = () => {
   if (typeof window === 'undefined' || !window.location) return 'ws://localhost:8081/ws';
+  // When accessed through the tunnel proxy (port 8080), WebSocket must
+  // connect directly to the backend because the proxy does not support
+  // WS upgrades.  We detect this by comparing the page port to the
+  // WS_PORT env-var (injected by index.html) or falling back to 8081.
+  const wsPort = window.__RMS_WS_PORT || '8081';
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${protocol}//${window.location.host}/ws`;
+  // If the page is already served from the WS port, use the same host.
+  if (window.location.port === wsPort) {
+    return `${protocol}//${window.location.host}/ws`;
+  }
+  // Otherwise, point WebSocket at the backend port explicitly.
+  return `${protocol}//${window.location.hostname}:${wsPort}/ws`;
 };
 
 const WS_BASE_URL = getWsBaseUrl();

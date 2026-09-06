@@ -134,7 +134,7 @@ function renderTransactions(el) {
     </header>
 
     <!-- Filter Bar (Date Presets + Station / Category + Payment Method Pill Group) -->
-    <div class="card" style="background:var(--color-surface); border-radius:16px; padding:14px 18px; display:flex; align-items:center; justify-content:space-between; gap:16px; box-shadow:var(--shadow-card); border:1px solid var(--color-surface-container-high); overflow-x:auto; flex-shrink:0;">
+    <div class="card" style="background:var(--color-surface); border-radius:16px; padding:14px 18px; display:flex; align-items:center; justify-content:flex-start; gap:16px; box-shadow:var(--shadow-card); border:1px solid var(--color-surface-container-high); overflow-x:auto; flex-shrink:0;">
       
       <div style="display:flex; align-items:center; gap:14px; min-width:max-content;">
         <!-- 1. Date Options -->
@@ -188,14 +188,6 @@ function renderTransactions(el) {
             `).join('')}
           </div>
         </div>
-      </div>
-
-      <!-- Active Filter Summary Chip -->
-      <div style="margin-left:auto; flex-shrink:0;">
-        <span class="chip" style="background:rgba(251,172,3,0.14); border:1px solid rgba(251,172,3,0.3); color:#78350F; font-size:11px; font-weight:800; padding:5px 12px; border-radius:10px; display:inline-flex; align-items:center; gap:5px; white-space:nowrap;">
-          <span class="material-symbols-outlined" style="font-size:14px; color:#B45309;">schedule</span>
-          ${getFilterLabel()} • ${CATEGORIES.find(c => c.id === selectedCategory)?.label || 'All'} • ${PAYMENT_METHODS.find(p => p.id === selectedPaymentMethod)?.label || 'All'}
-        </span>
       </div>
     </div>
 

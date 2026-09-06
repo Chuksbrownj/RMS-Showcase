@@ -426,8 +426,9 @@ function renderTableBody(el) {
   }
 
   tbody.innerHTML = items.map(item => {
-    const isOutOfStock = item.quantity === 0;
+    const isOutOfStock = item.quantity <= 0;
     const isLowStock = item.quantity > 0 && item.quantity <= (item.minThreshold || 5);
+    const displayQty = Math.max(0, Number(item.quantity) || 0);
     
     let statusChip = `
       <span class="chip" style="background:rgba(74,207,142,0.16); color:#043A2B; border:1px solid rgba(74,207,142,0.35); font-weight:800; font-size:11px; padding:3px 10px; border-radius:6px; display:inline-flex; align-items:center; gap:5px; text-transform:uppercase; letter-spacing:0.03em;">
@@ -497,7 +498,7 @@ function renderTableBody(el) {
         <!-- Stock Level & UOM -->
         <td style="padding:14px 12px;">
           <div style="font-family:var(--font-mono); font-weight:900; font-size:15px; color:${isOutOfStock ? '#7F1D1D' : isLowStock ? '#78350F' : 'var(--color-on-surface)'};">
-            ${item.quantity} <span style="font-size:12px; font-weight:600; color:var(--color-on-surface-variant);">${item.uom || 'pcs'}</span>
+            ${displayQty} <span style="font-size:12px; font-weight:600; color:var(--color-on-surface-variant);">${item.uom || 'pcs'}</span>
           </div>
         </td>
 

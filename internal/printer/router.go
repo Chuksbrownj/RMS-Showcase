@@ -2,10 +2,15 @@ package printer
 
 import (
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/officialmsc/rms/internal/models"
@@ -22,6 +27,31 @@ type Config struct {
 type Router struct {
 	printers  map[models.EntityID]*Config
 	formatter *Formatter
+}
+
+// XprinterConfig returns the first printer config that has a Windows printer name set.
+func (r *Router) XprinterConfig() (cfg *Config, ok bool) {
+	if r == nil {
+		return nil, false
+	}
+	for _, c := range r.printers {
+		if c.PrinterName != "" {
+			return c, true
+		}
+	}
+	return nil, false
+}
+
+// Printers returns a slice of all configured printer configs.
+func (r *Router) Printers() []*Config {
+	if r == nil {
+		return nil
+	}
+	out := make([]*Config, 0, len(r.printers))
+	for _, c := range r.printers {
+		out = append(out, c)
+	}
+	return out
 }
 
 func NewRouter(formatter *Formatter, configs []*Config) *Router {
@@ -171,6 +201,64 @@ func (r *Router) TestPrinter() error {
 // TestSpecific sends a test page to a specific printer config.
 func (r *Router) TestSpecific(cfg *Config, data []byte) error {
 	return r.printToConfig(cfg, data)
+}
+
+// PrintXprinterTextPlantUML sends a plain text file to xprinter.exe, if available.
+// The text is written to a temp file and xprinter.exe is invoked with that file
+// and the configured printer name. This is intended for USB/XP-80T use via the
+// Windows spooler, matching the xprinter.exe CLI contract: xprinter.exe <file> [printer].
+func (r *Router) PrintXprinterTextFile(text string, printerName string) error {
+	if r == nil {
+		return fmt.Errorf("printer router is nil")
+	}
+	if text == "" {
+		return fmt.Errorf("xprinter text is empty")
+	}
+	if runtime.GOOS != "windows" {
+		return fmt.Errorf("xprinter.exe is only supported on windows")
+	}
+
+	base := os.Getenv("XPRINTER_EXE_PATH")
+	if base == "" {
+		if wd, err := os.Getwd(); err == nil {
+			base = filepath.Join(wd, "xprinter.exe")
+		} else {
+			base = "xprinter.exe"
+		}
+	}
+
+	cleanName := strings.TrimSpace(printerName)
+	if cleanName == "" {
+		cleanName = "XP-80T"
+	}
+
+	tmp, err := os.CreateTemp("", "rms-xprinter-*.txt")
+	if err != nil {
+		return fmt.Errorf("xprinter temp file: %w", err)
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := io.WriteString(tmp, text); err != nil {
+		tmp.Close()
+		return fmt.Errorf("xprinter temp file write: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("xprinter temp file close: %w", err)
+	}
+
+	cmd := exec.Command(base, tmp.Name(), cleanName)
+	cmd.Stderr = os.Stderr
+	out, err := cmd.Output()
+	if err != nil {
+		if exitErr, ok := err.(*exec.Error); ok {
+			return fmt.Errorf("xprinter.exe failed: %v", exitErr)
+		}
+		if exitErr, ok := err.(*exec.ExitError); ok {
+			return fmt.Errorf("xprinter.exe failed: %v | stdout: %s", exitErr, string(out))
+		}
+		return fmt.Errorf("xprinter.exe failed: %v", err)
+	}
+
+	return nil
 }
 
 func (r *Router) describeConfig(cfg *Config) string {

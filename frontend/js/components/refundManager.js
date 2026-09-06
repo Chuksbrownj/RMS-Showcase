@@ -3,6 +3,7 @@ import { inventoryStore } from '../inventoryStore.js';
 import { showToast } from '../main.js';
 import { formatCurrency } from '../formatCurrency.js';
 import { requestManagerApproval } from './managerApproval.js';
+import { refundTransaction } from '../api.js';
 
 let currentRefundTx = null;
 let selectedItems = new Set(); // indices of selected items
@@ -259,57 +260,68 @@ async function processRefund() {
     return;
   }
 
-  // 2. Perform Refund Logic
-  let refundSubtotal = 0;
-  const refundedItemsLog = [];
-  const items = currentRefundTx.items || currentRefundTx.cart || [];
+  try {
+    const selectedArray = Array.from(selectedItems); // Convert Set to Array
+    const response = await refundTransaction(currentRefundTx.id, {
+      refundedItems: selectedArray,
+      managerName: auth.managerName
+    });
 
-  selectedItems.forEach(idx => {
-    const item = items[idx];
-    item.refunded = true; // Mark item in local object
-    
-    const itemName = item.name || item.item?.name;
-    const itemQty = Number(item.qty || item.quantity || 1);
-    const itemPrice = Number(item.price || item.item?.price || 0);
-    
-    refundSubtotal += (itemPrice * itemQty);
-    
-    // Inventory Routing
-    const action = inventoryChoices[idx];
-    if (action === 'restock') {
-      inventoryStore.restoreOrder([{ item: item, qty: itemQty }]);
+    if (response && response.success) {
+      // 2. ONLY apply the strikethrough and UI updates if the DB confirms success
+      let refundSubtotal = 0;
+      const refundedItemsLog = [];
+      const items = currentRefundTx.items || currentRefundTx.cart || [];
+
+      selectedItems.forEach(idx => {
+        const item = items[idx];
+        item.refunded = true; // Mark item in local object
+        
+        const itemName = item.name || item.item?.name;
+        const itemQty = Number(item.qty || item.quantity || 1);
+        const itemPrice = Number(item.price || item.item?.price || 0);
+        
+        refundSubtotal += (itemPrice * itemQty);
+        
+        // Inventory Routing
+        const action = inventoryChoices[idx];
+        if (action === 'restock') {
+          inventoryStore.restoreOrder([{ item: item, qty: itemQty }]);
+        }
+
+        refundedItemsLog.push(`${itemQty}x ${itemName} (${action})`);
+      });
+
+      const taxRate = 0.075;
+      const refundTotal = refundSubtotal * (1 + taxRate);
+
+      // Update Ledger via transactionStore
+      if (typeof transactionStore.refundPartial === 'function') {
+        transactionStore.refundPartial(currentRefundTx.id, refundTotal, refundedItemsLog, auth.managerName);
+      } else {
+        // Fallback if partial refund isn't fully implemented in store yet
+        transactionStore.refundTransaction(currentRefundTx.id, `Partial Refund by ${auth.managerName}: ${refundedItemsLog.join(', ')}`);
+      }
+      
+      showToast(`Refund of ${formatCurrency(refundTotal)} processed by ${auth.managerName}`, 'success');
+      
+      if (typeof window.posStore !== 'undefined') {
+        window.posStore.removeRejectedOrder(currentRefundTx.id);
+        if (typeof window.updateNotificationUI === 'function') {
+          window.updateNotificationUI();
+        }
+      }
+      
+      closeRefundManager();
+    } else {
+      throw new Error('Backend failed to process refund');
     }
-
-    refundedItemsLog.push(`${itemQty}x ${itemName} (${action})`);
-  });
-
-  const taxRate = 0.075;
-  const refundTotal = refundSubtotal * (1 + taxRate);
-
-  // Update Ledger via transactionStore
-  if (typeof transactionStore.refundPartial === 'function') {
-    transactionStore.refundPartial(currentRefundTx.id, refundTotal, refundedItemsLog, auth.managerName);
-  } else {
-    // Fallback if partial refund isn't fully implemented in store yet
-    transactionStore.refundTransaction(currentRefundTx.id, `Partial Refund by ${auth.managerName}: ${refundedItemsLog.join(', ')}`);
+  } catch (error) {
+    // 3. Catch errors and alert the manager so they know it didn't save
+    console.error('Refund Sync Error:', error);
+    showToast('Refund failed to save. Please try again.', 'error');
+    // Ensure the item is NOT crossed out locally - since we didn't update state, we don't need to revert
   }
-  
-  showToast(`Refund of ${formatCurrency(refundTotal)} processed by ${auth.managerName}`, 'success');
-  
-  if (typeof window.posStore !== 'undefined') {
-    window.posStore.removeRejectedOrder(currentRefundTx.id);
-    if (typeof window.updateNotificationUI === 'function') {
-      window.updateNotificationUI();
-    }
-  }
-  
-  if (typeof window.posStore !== 'undefined') {
-    window.posStore.removeRejectedOrder(currentRefundTx.id);
-    if (typeof window.updateNotificationUI === 'function') {
-      window.updateNotificationUI();
-    }
-  }
-  closeRefundManager();
 }
 
 function closeRefundManager() {

@@ -5,6 +5,8 @@
 
 import { getSettings, updateSettings } from './api.js';
 import { isAuthenticated, getToken } from './auth.js';
+import { inventoryStore } from './inventoryStore.js';
+import { showToast } from './main.js';
 import { ws } from './ws.js';
 
 const STORAGE_KEY = 'rms_pos_state';
@@ -345,6 +347,28 @@ class PosStore {
   }
 
   addToCart(item) {
+    if (!item) return false;
+
+    // Strict availability guard before anything is added to the cart. Compare against the
+    // freshest stock snapshot (a cart copy can go stale once another terminal sells units)
+    // and block when the cart already holds every available unit.
+    const liveItem = inventoryStore.getById(item.id) || item;
+    const available = (typeof liveItem.quantity === 'number' && !Number.isNaN(liveItem.quantity))
+      ? liveItem.quantity
+      : null;
+    if (available !== null) {
+      const existingInCart = this.getCurrentCart().find((c) => c.item.id === item.id);
+      const currentCartQty = existingInCart ? (Number(existingInCart.qty) || 0) : 0;
+      if (currentCartQty >= available) {
+        if (available <= 0) {
+          showToast(`Item "${item.name}" is out of stock!`, 'error');
+        } else {
+          showToast('Insufficient inventory available.', 'error');
+        }
+        return false; // Block the addition
+      }
+    }
+
     const cart = this.getCurrentCart();
     const existing = cart.find((c) => c.item.id === item.id);
     let newCart;
@@ -356,6 +380,7 @@ class PosStore {
       newCart = [...cart, { item, qty: 1, notes: '', kitchen_status: 'PENDING_PRINT' }];
     }
     this.updateCurrentCart(newCart);
+    return true;
   }
 
   decrementItem(itemId) {

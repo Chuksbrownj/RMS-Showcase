@@ -185,6 +185,10 @@ export async function createTransaction(payload) {
   return request('POST', '/api/v1/transactions', payload);
 }
 
+export async function refundTransaction(transactionId, payload) {
+  return request('POST', `/api/v1/transactions/${transactionId}/refund`, payload);
+}
+
 export async function sendKitchenPrint(payload) {
   return request('POST', '/api/v1/kitchen/print', payload);
 }

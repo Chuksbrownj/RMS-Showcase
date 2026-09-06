@@ -75,9 +75,19 @@ func (h *Handler) AppendToOrder(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusNotFound, "order not found")
 	}
 
+	prevItemCount := len(order.Items)
+
 	updatedOrder, newSubTickets, err := h.service.AppendItemsToOrder(order, req.Items)
 	if err != nil {
 		return fiber.NewError(fiber.StatusUnprocessableEntity, err.Error())
+	}
+
+	// Reserve stock for just the newly appended lines. If another terminal sold the
+	// last unit milliseconds before this request, reject before persisting anything so
+	// the order row and KDS tickets never describe stock that is no longer available.
+	addedItems := updatedOrder.Items[prevItemCount:]
+	if err := h.reserveOrderStock(addedItems); err != nil {
+		return err
 	}
 
 	if err := h.db.PersistOrder(updatedOrder); err != nil {
@@ -95,13 +105,7 @@ func (h *Handler) AppendToOrder(c *fiber.Ctx) error {
 		}(st)
 	}
 
-	for _, item := range req.Items {
-		if err := h.db.DeductInventory(item.ItemID, float64(item.Quantity)); err != nil {
-			log.Printf("[ORDER] inventory deduction failed for %s: %v (non-fatal)", item.ItemID, err)
-		} else {
-			h.hub.BroadcastInventoryUpdated(fiber.Map{"deducted_item_id": item.ItemID})
-		}
-	}
+	h.broadcastStockDeductions(addedItems)
 
 	h.hub.BroadcastOrderUpdated(order.OrderID, "ORDER_APPENDED")
 
@@ -126,6 +130,13 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusUnprocessableEntity, err.Error())
 	}
 
+	// Reserve stock atomically BEFORE persisting or printing. If any line is already
+	// sold out (another terminal grabbed the last unit), reject the whole order so no
+	// ghost order row or kitchen ticket is created for an unfulfillable ticket.
+	if err := h.reserveOrderStock(order.Items); err != nil {
+		return err
+	}
+
 	if err := h.db.PersistOrder(order); err != nil {
 		log.Printf("[ORDER] db persist failed for %s: %v", order.OrderID, err)
 		return fiber.NewError(fiber.StatusInternalServerError, fmt.Sprintf("order could not be persisted: %v", err))
@@ -141,15 +152,51 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		}(st)
 	}
 
-	for _, item := range order.Items {
-		if err := h.db.DeductInventory(item.ItemID, float64(item.Quantity)); err != nil {
-			log.Printf("[ORDER] inventory deduction failed for %s: %v (non-fatal)", item.ItemID, err)
-		} else {
-			h.hub.BroadcastInventoryUpdated(fiber.Map{"deducted_item_id": item.ItemID})
-		}
-	}
+	h.broadcastStockDeductions(order.Items)
 
 	return c.Status(fiber.StatusCreated).JSON(order)
+}
+
+// reserveOrderStock atomically reserves inventory for a set of order lines. When any
+// line cannot be fully covered — e.g. another terminal sold the last unit between the
+// UI render and this request — it returns a 409 Conflict with a clear message so the
+// frontend can refresh availability and let the waiter adjust the order.
+func (h *Handler) reserveOrderStock(items []models.OrderItem) error {
+	deductions := make([]database.StockDeduction, 0, len(items))
+	names := make(map[string]string, len(items))
+	for _, it := range items {
+		deductions = append(deductions, database.StockDeduction{ItemID: it.ItemID, Quantity: float64(it.Quantity)})
+		if it.Name != "" {
+			names[it.ItemID] = it.Name
+		}
+	}
+	if err := h.db.DeductInventoryBatch(deductions); err != nil {
+		var shortage *database.InsufficientStockError
+		if errors.As(err, &shortage) {
+			name := names[shortage.ItemID]
+			if name == "" {
+				name = shortage.ItemID
+			}
+			log.Printf("[ORDER] stock shortage on %s (available %.3f, requested %.3f): %v", shortage.ItemID, shortage.Available, shortage.Requested, err)
+			return fiber.NewError(fiber.StatusConflict, fmt.Sprintf("Insufficient stock for %q — another terminal may have just taken the last unit. The menu has been refreshed.", name))
+		}
+		log.Printf("[ORDER] inventory reservation failed: %v", err)
+		return fiber.NewError(fiber.StatusInternalServerError, "order could not be completed because inventory could not be reserved")
+	}
+	return nil
+}
+
+// broadcastStockDeductions pushes a live inventory update for every changed item so
+// other terminals immediately grey out anything that just sold out.
+func (h *Handler) broadcastStockDeductions(items []models.OrderItem) {
+	seen := make(map[string]bool, len(items))
+	for _, it := range items {
+		if seen[it.ItemID] {
+			continue
+		}
+		seen[it.ItemID] = true
+		h.hub.BroadcastInventoryUpdated(fiber.Map{"deducted_item_id": it.ItemID})
+	}
 }
 
 func (h *Handler) ListOrders(c *fiber.Ctx) error {

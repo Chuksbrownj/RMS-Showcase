@@ -14,7 +14,7 @@ import (
 	wshub "github.com/officialmsc/rms/internal/websocket"
 )
 
-func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler *orders.Handler, wsHandler *wshub.Handler, authHandler *AuthHandler, inventoryHandler *InventoryHandler, staffHandler *StaffHandler, settingsHandler *SettingsHandler, txHandler *transactions.Handler, printerHandler *PrinterHandler) {
+func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler *orders.Handler, wsHandler *wshub.Handler, authHandler *AuthHandler, inventoryHandler *InventoryHandler, staffHandler *StaffHandler, settingsHandler *SettingsHandler, txHandler *transactions.Handler, printerHandler *PrinterHandler, xprinterHandler *XprinterHandler) {
 	app.Get("/health", healthCheck)
 
 	// Serve the frontend UI
@@ -80,6 +80,10 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
 		txHandler.ListTransactions,
 	)
+	api.Post("/transactions/:transactionID/refund",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
+		txHandler.RefundTransaction,
+	)
 
 	// Staff CRUD (Admin/Manager only)
 	api.Get("/staff",
@@ -133,6 +137,20 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	api.Post("/printers/set-default",
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
 		printerHandler.SetDefaultPrinter,
+	)
+
+	// Xprinter XP-80T CLI print outlet
+	api.Get("/printers/xprinter/status",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
+		xprinterHandler.Status,
+	)
+	api.Post("/printers/xprinter/test",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
+		xprinterHandler.Test,
+	)
+	api.Post("/printers/xprinter/print",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
+		xprinterHandler.Print,
 	)
 }
 

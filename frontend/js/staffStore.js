@@ -414,7 +414,7 @@ export function generateRoster(startDate, endDate, staffList = null, targetRoles
   }
 
   // Sort final schedule chronologically
-  schedule.sort((a, b) => a.date.localeCompare(b.date) || a.startTime.localeCompare(b.startTime));
+  schedule.sort((a, b) => (a.date || '').localeCompare(b.date || '') || (a.startTime || '').localeCompare(b.startTime || ''));
   return schedule;
 }
 

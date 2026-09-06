@@ -5,6 +5,7 @@ import (
 	"log"
 	"time"
 
+	f "github.com/gofiber/fiber/v2"
 	"github.com/officialmsc/rms/internal/models"
 )
 
@@ -71,6 +72,12 @@ func (h *Hub) BroadcastBiometricSuccess(payload interface{}) {
 func (h *Hub) BroadcastTransactionRecorded(payload interface{}) {
 	h.dispatchEvent(EventTransactionRecorded, payload, func(c *Client) bool {
 		return c.Type == ClientTablet || c.Type == ClientDashboard
+	})
+}
+
+func (h *Hub) BroadcastOrderUpdated(orderID string, eventSuffix string) {
+	h.dispatchEvent(EventOrderStatusChanged, f.Map{"order_id": orderID, "event": eventSuffix}, func(c *Client) bool {
+		return c.Type == ClientTablet || c.Type == ClientDashboard || c.Type == ClientCFD || c.Type == ClientKDS
 	})
 }
 

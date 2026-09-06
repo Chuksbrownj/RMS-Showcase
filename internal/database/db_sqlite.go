@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -103,7 +104,7 @@ func (s *sqliteDB) migrate() error {
 		item_id             TEXT PRIMARY KEY,
 		entity_id           TEXT NOT NULL DEFAULT 'RESTAURANT',
 		name                TEXT NOT NULL,
-		quantity            REAL DEFAULT 0,
+		quantity            REAL DEFAULT 0 CHECK (quantity >= 0),
 		unit                TEXT DEFAULT '',
 		low_stock_threshold REAL DEFAULT 0,
 		sku                 TEXT DEFAULT '',
@@ -188,6 +189,9 @@ func (s *sqliteDB) migrate() error {
 	_, _ = s.db.Exec(`ALTER TABLE staff ADD COLUMN pin_plain TEXT DEFAULT ''`)
 	// Backfill plain PINs for existing staff — set placeholder for those without one
 	_, _ = s.db.Exec(`UPDATE staff SET pin_plain = '0000' WHERE pin_plain = '' OR pin_plain IS NULL`)
+	// Repair any legacy rows that fell below zero before deductions were guarded —
+	// stock is clamped to 0 and the conditional deduction below prevents new negatives.
+	_, _ = s.db.Exec(`UPDATE inventory SET quantity = 0 WHERE quantity < 0`)
 	_, _ = s.db.Exec(`ALTER TABLE transactions ADD COLUMN status TEXT DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE transactions ADD COLUMN refunded_amount REAL DEFAULT 0.0`)
 	_, _ = s.db.Exec(`ALTER TABLE transactions ADD COLUMN refund_logs TEXT DEFAULT ''`)
@@ -410,6 +414,31 @@ func (s *sqliteDB) ListOrders() ([]models.MasterOrder, error) {
 	return orders, rows.Err()
 }
 
+func (s *sqliteDB) GetOrder(orderID string) (*models.MasterOrder, error) {
+	var o models.MasterOrder
+	var src, tableID, status, serverNotes, itemsJSON, subJSON, createdAt string
+	err := s.db.QueryRow(`
+		SELECT order_id, source, table_id, subtotal, tax, total, status, server_notes, items_json, sub_tickets_json, created_at
+		FROM orders WHERE order_id=?`, orderID).Scan(
+		&o.OrderID, &src, &tableID, &o.Subtotal, &o.Tax, &o.Total,
+		&status, &serverNotes, &itemsJSON, &subJSON, &createdAt,
+	)
+	if err == sql.ErrNoRows {
+		return nil, ErrOrderNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	o.Source = models.OrderSource(src)
+	o.TableID = tableID
+	o.Status = models.OrderStatus(status)
+	o.ServerNotes = serverNotes
+	_ = json.Unmarshal([]byte(itemsJSON), &o.Items)
+	_ = json.Unmarshal([]byte(subJSON), &o.SubTickets)
+	o.CreatedAt, _ = time.Parse(time.RFC3339, createdAt)
+	return &o, nil
+}
+
 func (s *sqliteDB) UpdateOrderNotes(orderID, notes string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -542,6 +571,10 @@ func (s *sqliteDB) ListInventory() ([]models.InventoryRecord, error) {
 }
 
 func (s *sqliteDB) UpsertInventory(item models.InventoryRecord) error {
+	// Never persist negative stock — it only surfaces UI bugs and corrupts stock reports.
+	if item.Quantity < 0 {
+		item.Quantity = 0
+	}
 	// Validate prices:
 	if item.CostPriceCents < 0 {
 		return fmt.Errorf("cost_price cannot be negative")
@@ -599,15 +632,74 @@ func (s *sqliteDB) DeleteInventory(itemID string) error {
 func (s *sqliteDB) DeductInventory(itemID string, quantity float64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	res, err := s.db.Exec(`UPDATE inventory SET quantity = quantity - ? WHERE item_id=?`, quantity, itemID)
+	return s.deductLocked(itemID, quantity)
+}
+
+// deductLocked performs a single conditional deduction. It must be called with s.mu held.
+// The UPDATE only matches rows whose remaining quantity can cover the request, so stock
+// can never be driven below zero by a single deduction.
+func (s *sqliteDB) deductLocked(itemID string, quantity float64) error {
+	if quantity < 0 {
+		return fmt.Errorf("inventory deduction quantity must be non-negative")
+	}
+	res, err := s.db.Exec(
+		`UPDATE inventory SET quantity = quantity - ? WHERE item_id = ? AND quantity >= ?`,
+		quantity, itemID, quantity,
+	)
 	if err != nil {
 		return err
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return fmt.Errorf("inventory item %s not found", itemID)
+		// Distinguish "item vanished" from "not enough left" so callers can react.
+		var available float64
+		qerr := s.db.QueryRow(`SELECT quantity FROM inventory WHERE item_id = ?`, itemID).Scan(&available)
+		if qerr == sql.ErrNoRows {
+			return fmt.Errorf("%w: %s", ErrInventoryNotFound, itemID)
+		}
+		return &InsufficientStockError{ItemID: itemID, Available: available, Requested: quantity}
 	}
 	return nil
+}
+
+// DeductInventoryBatch reserves stock for an entire order inside one transaction.
+// If any line cannot be fully covered (e.g. another terminal sold the last unit a
+// millisecond earlier), the whole batch is rolled back and no stock changes at all.
+func (s *sqliteDB) DeductInventoryBatch(items []StockDeduction) error {
+	if len(items) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck // rolled back on any error path
+
+	for _, it := range items {
+		if it.Quantity < 0 {
+			return fmt.Errorf("inventory deduction quantity for %s must be non-negative", it.ItemID)
+		}
+		res, err := tx.Exec(
+			`UPDATE inventory SET quantity = quantity - ? WHERE item_id = ? AND quantity >= ?`,
+			it.Quantity, it.ItemID, it.Quantity,
+		)
+		if err != nil {
+			return fmt.Errorf("deduct %s: %w", it.ItemID, err)
+		}
+		n, _ := res.RowsAffected()
+		if n == 0 {
+			var available float64
+			qerr := tx.QueryRow(`SELECT quantity FROM inventory WHERE item_id = ?`, it.ItemID).Scan(&available)
+			if qerr == sql.ErrNoRows {
+				return fmt.Errorf("%w: %s", ErrInventoryNotFound, it.ItemID)
+			}
+			return &InsufficientStockError{ItemID: it.ItemID, Available: available, Requested: it.Quantity}
+		}
+	}
+	return tx.Commit()
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -1334,7 +1426,8 @@ func (s *sqliteDB) GetTransactions() ([]models.Transaction, error) {
 		amount_paid, calculated_tip,
 		payment_method, order_type, table_name, receipt_printed,
 		waiter, server_staff_id, server_role,
-		payer_label, payer_index 
+		payer_label, payer_index,
+		status, refunded_amount, refund_logs
 	FROM transactions ORDER BY timestamp DESC`
 
 	rows, err := s.db.Query(query)
@@ -1348,18 +1441,29 @@ func (s *sqliteDB) GetTransactions() ([]models.Transaction, error) {
 		var tx models.Transaction
 		var itemsJSON string
 		var receiptPrinted int
-
+		var status, refundLogs *string
+		var refundedAmount *float64
 		err := rows.Scan(
-			&tx.ID, &tx.OrderID, &tx.Timestamp, &itemsJSON,
-			&tx.Subtotal, &tx.Tax, &tx.Total,
+			&tx.ID, &tx.OrderID, &tx.Timestamp, &itemsJSON, &tx.Subtotal, &tx.Tax, &tx.Total,
 			&tx.AmountPaid, &tx.CalculatedTip,
 			&tx.PaymentMethod, &tx.OrderType, &tx.Table, &receiptPrinted,
 			&tx.Waiter, &tx.ServerStaffID, &tx.ServerRole,
 			&tx.PayerLabel, &tx.PayerIndex,
+			&status, &refundedAmount, &refundLogs,
 		)
 		if err != nil {
 			return nil, err
 		}
+		if status != nil {
+			tx.Status = *status
+		}
+		if refundedAmount != nil {
+			tx.RefundedAmount = *refundedAmount
+		}
+		if refundLogs != nil {
+			tx.RefundLogs = *refundLogs
+		}
+
 
 		if receiptPrinted == 1 {
 			tx.ReceiptPrinted = true
@@ -1372,4 +1476,120 @@ func (s *sqliteDB) GetTransactions() ([]models.Transaction, error) {
 		txs = append(txs, tx)
 	}
 	return txs, nil
+}
+
+func (s *sqliteDB) RefundTransaction(txID string, req models.RefundRequest) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	// 1. Fetch original transaction
+	query := `SELECT id, order_id, timestamp, items_json, subtotal, tax, total, amount_paid, calculated_tip, payment_method, order_type, table_name, receipt_printed, waiter, server_staff_id, server_role, status, refunded_amount, refund_logs, payer_label, payer_index FROM transactions WHERE id = ?`
+	row := s.db.QueryRow(query, txID)
+
+	var tx models.Transaction
+	var itemsJSON string
+	var receiptPrinted int
+	var status, refundLogs *string
+	var refundedAmount *float64
+
+	err := row.Scan(
+		&tx.ID, &tx.OrderID, &tx.Timestamp, &itemsJSON, &tx.Subtotal, &tx.Tax, &tx.Total,
+		&tx.AmountPaid, &tx.CalculatedTip,
+		&tx.PaymentMethod, &tx.OrderType, &tx.Table, &receiptPrinted,
+		&tx.Waiter, &tx.ServerStaffID, &tx.ServerRole,
+		&status, &refundedAmount, &refundLogs,
+		&tx.PayerLabel, &tx.PayerIndex,
+	)
+	if err != nil {
+		return err
+	}
+
+	if status != nil {
+		tx.Status = *status
+	}
+	if refundedAmount != nil {
+		tx.RefundedAmount = *refundedAmount
+	}
+	if refundLogs != nil {
+		tx.RefundLogs = *refundLogs
+	}
+	tx.ReceiptPrinted = (receiptPrinted == 1)
+
+	if err := json.Unmarshal([]byte(itemsJSON), &tx.Items); err != nil {
+		return err
+	}
+
+	// 2. Mark items as refunded and calculate refund totals
+	var refundSubtotal float64
+	refundedNames := []string{}
+	for _, idx := range req.RefundedItems {
+		if idx >= 0 && idx < len(tx.Items) {
+			item := &tx.Items[idx]
+			if !item.Refunded {
+				item.Refunded = true
+				refundSubtotal += item.Price * float64(item.Quantity)
+				refundedNames = append(refundedNames, fmt.Sprintf("%dx %s", item.Quantity, item.Name))
+			}
+		}
+	}
+
+	if refundSubtotal == 0 {
+		return nil // Nothing to refund
+	}
+
+	refundTax := refundSubtotal * 0.075 // Assuming 7.5% tax for now as per frontend
+	refundTotal := refundSubtotal + refundTax
+
+	// 3. Update original transaction
+	tx.RefundedAmount += refundTotal
+	if tx.RefundedAmount >= tx.Total {
+		tx.Status = "REFUNDED"
+	} else {
+		tx.Status = "PARTIAL_REFUND"
+	}
+
+	logEntry := fmt.Sprintf("[%d] Partial Refund by %s: %s", time.Now().UnixMilli(), req.ManagerName, strings.Join(refundedNames, ", "))
+	if tx.RefundLogs == "" {
+		tx.RefundLogs = logEntry
+	} else {
+		tx.RefundLogs = tx.RefundLogs + "\n" + logEntry
+	}
+
+	updatedItemsJSON, err := json.Marshal(tx.Items)
+	if err != nil {
+		return err
+	}
+
+	dbTx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+
+	updateQuery := `UPDATE transactions SET items_json = ?, status = ?, refunded_amount = ?, refund_logs = ? WHERE id = ?`
+	if _, err := dbTx.Exec(updateQuery, string(updatedItemsJSON), tx.Status, tx.RefundedAmount, tx.RefundLogs, tx.ID); err != nil {
+		dbTx.Rollback()
+		return err
+	}
+
+	// 4. Create negative transaction for Z-Report balance
+	negID := fmt.Sprintf("ref_%d", time.Now().UnixMilli())
+	negItemsJSON := "[]" // Or we could put the refunded items here
+	
+	_, err = dbTx.Exec(insertTxSQL(),
+		negID, tx.OrderID, time.Now().UnixMilli(), negItemsJSON,
+		-refundSubtotal, -refundTax, -refundTotal, -refundTotal, 0, tx.PaymentMethod,
+		tx.OrderType, tx.Table, receiptPrinted,
+		tx.Waiter, tx.ServerStaffID, tx.ServerRole,
+		tx.PayerLabel, tx.PayerIndex,
+	)
+	if err != nil {
+		dbTx.Rollback()
+		return err
+	}
+
+	if err := dbTx.Commit(); err != nil {
+		return err
+	}
+	
+	return nil
 }

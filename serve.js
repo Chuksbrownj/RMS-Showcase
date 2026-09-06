@@ -2,8 +2,8 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 
-const PORT = 8081;
-const BACKEND_TARGET = { host: '127.0.0.1', port: 8080 };
+const PORT = 8082;
+const BACKEND_TARGET = { host: '127.0.0.1', port: 8081 };
 const DIR = path.join(__dirname, 'frontend');
 
 const MIME = {

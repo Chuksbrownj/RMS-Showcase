@@ -7,6 +7,12 @@ type TransactionItem struct {
 	Quantity int     `json:"qty"`
 	Subtotal float64 `json:"subtotal"`
 	Entity   string  `json:"entity,omitempty"`
+	Refunded bool    `json:"refunded,omitempty"`
+}
+
+type RefundRequest struct {
+	RefundedItems []int  `json:"refundedItems"`
+	ManagerName   string `json:"managerName"`
 }
 
 type Transaction struct {

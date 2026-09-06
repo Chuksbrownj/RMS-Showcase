@@ -337,6 +337,8 @@ function renderHardwareTab() {
   const printerInfo = escpos.getConnectionInfo();
   const discoveredPrinters = h.discoveredPrinters || [];
   const selectedPrinter = h.selectedDiscoveredPrinter || '';
+  const useXprinter = !!h.useXprinterExe;
+  const xprinterPrinterName = h.xprinterPrinterName || 'XP-80T';
 
   return `
     <div style="display:flex; flex-direction:column; gap:24px;">
@@ -404,6 +406,44 @@ function renderHardwareTab() {
         </div>
       </div>
 
+      <!-- Xprinter XP-80T -->
+      <div style="padding:16px; background:var(--color-surface-container-low); border:1px solid ${useXprinter ? '#FFB703' : 'var(--color-surface-container-high)'}; border-radius:12px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+          <div>
+            <h4 class="text-label-md text-on-surface-variant" style="text-transform:uppercase; letter-spacing:0.05em; font-weight:800;">Xprinter XP-80T</h4>
+            <p style="font-size:11px; color:var(--color-on-surface-variant); margin-top:4px; font-weight:600;">Dedicated Windows print outlet via xprinter.exe.</p>
+          </div>
+          <button id="btn-xprinter-toggle" class="btn ${useXprinter ? 'btn-primary' : 'btn-ghost'} btn-sm" style="font-size:12px; gap:6px; ${useXprinter ? 'background:#FFB703; color:#412d00; font-weight:800;' : 'font-weight:700;'} padding:8px 14px;">
+            <span class="material-symbols-outlined" style="font-size:16px;">${useXprinter ? 'check_circle' : 'radio_button_unchecked'}</span>
+            ${useXprinter ? 'Enabled' : 'Enable Xprinter'}
+          </button>
+        </div>
+
+        ${useXprinter ? `
+          <div style="display:flex; flex-direction:column; gap:12px;">
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+              <div>
+                <label class="settings-label">Printer Name (XP-80T)</label>
+                <input type="text" id="xprinter-printer-name" class="settings-input" value="${escapeHtml(xprinterPrinterName)}" placeholder="XP-80T" style="height:40px;">
+              </div>
+            </div>
+
+            <div style="display:flex; gap:10px; flex-wrap:wrap;">
+              <button id="btn-xprinter-test" class="btn btn-secondary" style="background:rgba(255,184,0,0.12); color:#FFB703; border:1px solid rgba(255,184,0,0.3); font-size:12px; gap:6px; font-weight:700; padding:12px 20px;">
+                <span class="material-symbols-outlined" style="font-size:18px;">device_printer</span> Test Xprinter
+              </button>
+              <button id="btn-xprinter-status" class="btn btn-secondary" style="font-size:12px; gap:6px; font-weight:700; padding:12px 20px;">
+                <span class="material-symbols-outlined" style="font-size:18px;">info</span> Xprinter Status
+              </button>
+            </div>
+
+            <div style="display:flex; gap:10px; flex-wrap:wrap;">
+  
+            </div>
+          </div>
+        ` : ''}
+      </div>
+
       <!-- ESC/POS Direct Connection -->
       <div style="padding:16px; background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px;">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
@@ -461,6 +501,40 @@ function renderHardwareTab() {
         <button id="btn-list-printers" class="btn btn-secondary" style="font-size:12px; gap:6px; font-weight:700;">
           <span class="material-symbols-outlined" style="font-size:16px;">list</span> List System Printers
         </button>
+      </div>
+
+      <!-- Xprinter XP-80T -->
+      <div style="padding:16px; background:var(--color-surface-container-low); border:1px solid ${useXprinter ? '#FFB703' : 'var(--color-surface-container-high)'}; border-radius:12px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+          <div>
+            <h4 class="text-label-md text-on-surface-variant" style="text-transform:uppercase; letter-spacing:0.05em; font-weight:800;">Xprinter XP-80T</h4>
+            <p style="font-size:11px; color:var(--color-on-surface-variant); margin-top:4px; font-weight:600;">Dedicated Windows print outlet for the XP-80T via xprinter.exe.</p>
+          </div>
+          <button id="btn-xprinter-toggle" class="btn ${useXprinter ? 'btn-primary' : 'btn-ghost'} btn-sm" style="font-size:12px; gap:6px; ${useXprinter ? 'background:#FFB703; color:#412d00; font-weight:800;' : 'font-weight:700;'} padding:8px 14px;">
+            <span class="material-symbols-outlined" style="font-size:16px;">${useXprinter ? 'check_circle' : 'radio_button_unchecked'}</span>
+            ${useXprinter ? 'Enabled' : 'Enable Xprinter'}
+          </button>
+        </div>
+
+        ${useXprinter ? `
+          <div style="display:flex; flex-direction:column; gap:12px;">
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+              <div>
+                <label class="settings-label">Printer Name (XP-80T)</label>
+                <input type="text" id="xprinter-printer-name" class="settings-input" value="${escapeHtml(xprinterPrinterName)}" placeholder="XP-80T" style="height:40px;">
+              </div>
+            </div>
+
+            <div style="display:flex; gap:10px; flex-wrap:wrap;">
+              <button id="btn-xprinter-test" class="btn btn-secondary" style="background:rgba(255,184,0,0.12); color:#FFB703; border:1px solid rgba(255,184,0,0.3); font-size:12px; gap:6px; font-weight:700; padding:12px 20px;">
+                <span class="material-symbols-outlined" style="font-size:18px;">device_printer</span> Test Xprinter
+              </button>
+              <button id="btn-xprinter-status" class="btn btn-secondary" style="font-size:12px; gap:6px; font-weight:700; padding:12px 20px;">
+                <span class="material-symbols-outlined" style="font-size:18px;">info</span> Xprinter Status
+              </button>
+            </div>
+          </div>
+        ` : ''}
       </div>
 
       <!-- Peripherals -->
@@ -1212,7 +1286,56 @@ function bindEvents(el) {
   // Save button
   el.querySelector('#btn-save-settings')?.addEventListener('click', () => {
     collectFormData(el);
+    saveSettings();
     showToast('Settings saved successfully', 'success');
+  });
+
+  // ── Xprinter XP-80T Controls ──────────────────────────────────────────
+  const xprinterToggleBtn = el.querySelector('#btn-xprinter-toggle');
+  if (xprinterToggleBtn) {
+    xprinterToggleBtn.addEventListener('click', async () => {
+      const next = !settingsStore.getHardware().useXprinterExe;
+      settingsStore.updateHardware({ useXprinterExe: next });
+      await saveSettings();
+      renderCurrentView(el);
+    });
+  }
+
+  const xprinterNameInput = el.querySelector('#xprinter-printer-name');
+  if (xprinterNameInput) {
+    let xprinterNameTimer = null;
+    xprinterNameInput.addEventListener('input', () => {
+      if (xprinterNameTimer) clearTimeout(xprinterNameTimer);
+      xprinterNameTimer = setTimeout(async () => {
+        const next = xprinterNameInput.value.trim();
+        settingsStore.updateHardware({ xprinterPrinterName: next });
+        await saveSettings();
+      }, 300);
+    });
+  }
+
+  el.querySelector('#btn-xprinter-test')?.addEventListener('click', async () => {
+    const hw = settingsStore.getHardware();
+    const name = (hw.xprinterPrinterName || 'XP-80T').trim();
+    try {
+      const res = await apiFetch('/api/v1/printers/xprinter/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ printer_name: name }),
+      });
+      showToast('Xprinter test sent: ' + (res?.status || 'ok'), 'success');
+    } catch (err) {
+      showToast('Xprinter test failed: ' + (err?.message || String(err)), 'error');
+    }
+  });
+
+  el.querySelector('#btn-xprinter-status')?.addEventListener('click', async () => {
+    try {
+      const data = await apiFetch('/api/v1/printers/xprinter/status');
+      showToast('Xprinter: ' + (data?.printer_name || 'unknown') + ' / ' + (data?.status || 'unknown'), 'info');
+    } catch (err) {
+      showToast('Xprinter status failed: ' + (err?.message || String(err)), 'error');
+    }
   });
 
   // Currency select instant update
@@ -1270,96 +1393,6 @@ function bindEvents(el) {
   el.querySelector('#settings-business-logo')?.addEventListener('blur', (e) => {
     settingsStore.updateGeneral({ businessLogo: e.target.value.trim() });
   });
-  function handleLogoFile(file, rootEl) {
-    if (!file.type.startsWith('image/')) {
-      showToast('Please upload an image file', 'error'); return;
-    }
-    if (file.size > 2 * 1024 * 1024) {
-      showToast('Image size exceeds 2MB limit', 'error'); return;
-    }
-    const reader = new FileReader();
-    reader.onload = (evt) => {
-      settingsStore.updateGeneral({ businessLogo: evt.target.result });
-      showToast('Logo uploaded successfully!', 'success');
-      renderCurrentView(rootEl);
-    };
-    reader.readAsDataURL(file);
-  }
-
-function collectFormData(el) {
-  // General Tab
-  const bName = el.querySelector('#settings-business-name')?.value;
-  const curr = el.querySelector('#settings-currency')?.value;
-  const phone = el.querySelector('#settings-phone')?.value;
-  const email = el.querySelector('#settings-email')?.value;
-  const addr = el.querySelector('#settings-address')?.value;
-  const logoUrl = el.querySelector('#settings-business-logo')?.value;
-
-  if (bName !== undefined || curr !== undefined || phone !== undefined || email !== undefined || addr !== undefined) {
-    settingsStore.updateGeneral({
-      ...(bName !== undefined && { businessName: bName.trim() }),
-      ...(curr !== undefined && { currencySymbol: curr.trim() }),
-      ...(phone !== undefined && { phone: phone.trim() }),
-      ...(email !== undefined && { email: email.trim() }),
-      ...(addr !== undefined && { address: addr.trim() }),
-      ...(logoUrl !== undefined && { businessLogo: logoUrl.trim() }),
-    });
-  }
-
-  // Taxes Tab
-  const taxRate = el.querySelector('#settings-tax-rate')?.value;
-  if (taxRate !== undefined && taxRate !== '') {
-    settingsStore.updateTaxes({ globalTaxRate: parseFloat(taxRate) || 0 });
-  }
-
-  // Receipts Tab
-  const headerMsg = el.querySelector('#settings-receipt-header')?.value;
-  const footerMsg = el.querySelector('#settings-receipt-footer')?.value;
-  const wifiPass = el.querySelector('#settings-wifi-pass')?.value;
-  if (headerMsg !== undefined || footerMsg !== undefined || wifiPass !== undefined) {
-    settingsStore.updateReceipts({
-      ...(headerMsg !== undefined && { headerMessage: headerMsg }),
-      ...(footerMsg !== undefined && { footerMessage: footerMsg }),
-      ...(wifiPass !== undefined && { wifiPassword: wifiPass }),
-    });
-  }
-
-  // Hardware Tab
-  const posPrinter = el.querySelector('#settings-pos-printer')?.value;
-  const kdsPrinter = el.querySelector('#settings-kds-printer')?.value;
-  if (posPrinter !== undefined || kdsPrinter !== undefined) {
-    settingsStore.updateHardware({
-      ...(posPrinter !== undefined && { posPrinter }),
-      ...(kdsPrinter !== undefined && { kdsPrinter }),
-    });
-  }
-
-  // CFD Tab
-  const welcomeMsg = el.querySelector('#cfd-welcome-msg')?.value;
-  const qrUrl = el.querySelector('#cfd-qr-url')?.value;
-  const showBankCFDTab = el.querySelector('#cfd-show-bank-details')?.checked;
-  if (welcomeMsg !== undefined || qrUrl !== undefined || showBankCFDTab !== undefined) {
-    settingsStore.updateCFD({
-      ...(welcomeMsg !== undefined && { welcomeMessage: welcomeMsg.trim() }),
-      ...(qrUrl !== undefined && { qrPaymentUrl: qrUrl.trim() }),
-      ...(showBankCFDTab !== undefined && { showBankDetailsOnCFD: !!showBankCFDTab }),
-    });
-  }
-
-  // Collect Multi-Bank Accounts
-  const bankCards = el.querySelectorAll('.cfd-bank-account-card');
-  if (bankCards.length > 0) {
-    const accounts = [];
-    bankCards.forEach(card => {
-      const id = card.dataset.bankId;
-      const bankName = card.querySelector('.cfd-bank-input-name')?.value || '';
-      const accountNumber = card.querySelector('.cfd-bank-input-number')?.value || '';
-      const accountName = card.querySelector('.cfd-bank-input-holder')?.value || '';
-      accounts.push({ id, bankName, accountNumber, accountName });
-    });
-    settingsStore.setBankAccounts(accounts);
-  }
-}
 
   // ── CFD Carousel Events ─────────────────────────────────────────────────
 
@@ -1787,6 +1820,109 @@ function collectFormData(el) {
   bindDiagnosticsEvents(el);
 }
 
+function handleLogoFile(file, rootEl) {
+  if (!file.type.startsWith('image/')) {
+    showToast('Please upload an image file', 'error'); return;
+  }
+  if (file.size > 2 * 1024 * 1024) {
+    showToast('Image size exceeds 2MB limit', 'error'); return;
+  }
+  const reader = new FileReader();
+  reader.onload = (evt) => {
+    settingsStore.updateGeneral({ businessLogo: evt.target.result });
+    showToast('Logo uploaded successfully!', 'success');
+    renderCurrentView(rootEl);
+  };
+  reader.readAsDataURL(file);
+}
+
+async function saveSettings() {
+  await apiFetch('/api/v1/settings', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(settingsStore.getState()),
+  });
+}
+
+function collectFormData(el) {
+  // General Tab
+  const bName = el.querySelector('#settings-business-name')?.value;
+  const curr = el.querySelector('#settings-currency')?.value;
+  const phone = el.querySelector('#settings-phone')?.value;
+  const email = el.querySelector('#settings-email')?.value;
+  const addr = el.querySelector('#settings-address')?.value;
+  const logoUrl = el.querySelector('#settings-business-logo')?.value;
+
+  if (bName !== undefined || curr !== undefined || phone !== undefined || email !== undefined || addr !== undefined) {
+    settingsStore.updateGeneral({
+      ...(bName !== undefined && { businessName: bName.trim() }),
+      ...(curr !== undefined && { currencySymbol: curr.trim() }),
+      ...(phone !== undefined && { phone: phone.trim() }),
+      ...(email !== undefined && { email: email.trim() }),
+      ...(addr !== undefined && { address: addr.trim() }),
+      ...(logoUrl !== undefined && { businessLogo: logoUrl.trim() }),
+    });
+  }
+
+  // Taxes Tab
+  const taxRate = el.querySelector('#settings-tax-rate')?.value;
+  if (taxRate !== undefined && taxRate !== '') {
+    settingsStore.updateTaxes({ globalTaxRate: parseFloat(taxRate) || 0 });
+  }
+
+  // Receipts Tab
+  const headerMsg = el.querySelector('#settings-receipt-header')?.value;
+  const footerMsg = el.querySelector('#settings-receipt-footer')?.value;
+  const wifiPass = el.querySelector('#settings-wifi-pass')?.value;
+  if (headerMsg !== undefined || footerMsg !== undefined || wifiPass !== undefined) {
+    settingsStore.updateReceipts({
+      ...(headerMsg !== undefined && { headerMessage: headerMsg }),
+      ...(footerMsg !== undefined && { footerMessage: footerMsg }),
+      ...(wifiPass !== undefined && { wifiPassword: wifiPass }),
+    });
+  }
+
+  // Hardware Tab
+  const posPrinter = el.querySelector('#settings-pos-printer')?.value;
+  const kdsPrinter = el.querySelector('#settings-kds-printer')?.value;
+  const xprinterEnabled = el.querySelector('#xprinter-printer-name') ? settingsStore.getHardware().useXprinterExe : undefined;
+  const xprinterName = el.querySelector('#xprinter-printer-name') ? settingsStore.getHardware().xprinterPrinterName : undefined;
+  if (posPrinter !== undefined || kdsPrinter !== undefined || xprinterEnabled !== undefined || xprinterName !== undefined) {
+    settingsStore.updateHardware({
+      ...(posPrinter !== undefined && { posPrinter }),
+      ...(kdsPrinter !== undefined && { kdsPrinter }),
+      ...(xprinterEnabled !== undefined && { useXprinterExe: xprinterEnabled }),
+      ...(xprinterName !== undefined && { xprinterPrinterName: xprinterName }),
+    });
+  }
+
+  // CFD Tab
+  const welcomeMsg = el.querySelector('#cfd-welcome-msg')?.value;
+  const qrUrl = el.querySelector('#cfd-qr-url')?.value;
+  const showBankCFDTab = el.querySelector('#cfd-show-bank-details')?.checked;
+  if (welcomeMsg !== undefined || qrUrl !== undefined || showBankCFDTab !== undefined) {
+    settingsStore.updateCFD({
+      ...(welcomeMsg !== undefined && { welcomeMessage: welcomeMsg.trim() }),
+      ...(qrUrl !== undefined && { qrPaymentUrl: qrUrl.trim() }),
+      ...(showBankCFDTab !== undefined && { showBankDetailsOnCFD: !!showBankCFDTab }),
+    });
+  }
+
+  // Collect Multi-Bank Accounts
+  const bankCards = el.querySelectorAll('.cfd-bank-account-card');
+  if (bankCards.length > 0) {
+    const accounts = [];
+    bankCards.forEach(card => {
+      const id = card.dataset.bankId;
+      const bankName = card.querySelector('.cfd-bank-input-name')?.value || '';
+      const accountNumber = card.querySelector('.cfd-bank-input-number')?.value || '';
+      const accountName = card.querySelector('.cfd-bank-input-holder')?.value || '';
+      accounts.push({ id, bankName, accountNumber, accountName });
+    });
+    settingsStore.setBankAccounts(accounts);
+  }
+}
+
 function applyToggleChange(id, value) {
   switch (id) {
     case 'settings-show-wifi':
@@ -2044,60 +2180,4 @@ function detectLocalIp() {
   });
 }
 
-function collectFormData(el) {
-  // General
-  const general = {};
-  const businessName = el.querySelector('#settings-business-name');
-  if (businessName) general.businessName = businessName.value.trim();
-  const currency = el.querySelector('#settings-currency');
-  if (currency) general.currencySymbol = currency.value.trim() || '$';
-  const phone = el.querySelector('#settings-phone');
-  if (phone) general.phone = phone.value.trim();
-  const email = el.querySelector('#settings-email');
-  if (email) general.email = email.value.trim();
-  const address = el.querySelector('#settings-address');
-  if (address) general.address = address.value.trim();
-  settingsStore.updateGeneral(general);
 
-  // Taxes
-  const taxes = {};
-  const taxRate = el.querySelector('#settings-tax-rate');
-  if (taxRate) taxes.globalTaxRate = Math.max(0, Math.min(100, parseFloat(taxRate.value) || 0));
-  settingsStore.updateTaxes(taxes);
-
-  // Receipts
-  const receipts = {};
-  const header = el.querySelector('#settings-receipt-header');
-  if (header) receipts.headerMessage = header.value.trim();
-  const footer = el.querySelector('#settings-receipt-footer');
-  if (footer) receipts.footerMessage = footer.value.trim();
-  const wifiPass = el.querySelector('#settings-wifi-pass');
-  if (wifiPass) receipts.wifiPassword = wifiPass.value.trim();
-  settingsStore.updateReceipts(receipts);
-
-  // Hardware
-  const hardware = {};
-  const posPrinter = el.querySelector('#settings-pos-printer');
-  if (posPrinter) hardware.posPrinter = posPrinter.value;
-  const kdsPrinter = el.querySelector('#settings-kds-printer');
-  if (kdsPrinter) hardware.kdsPrinter = kdsPrinter.value;
-  settingsStore.updateHardware(hardware);
-
-  // CFD
-  const cfd = {};
-  const cfdWelcome = el.querySelector('#cfd-welcome-msg');
-  if (cfdWelcome) cfd.welcomeMessage = cfdWelcome.value.trim();
-  const cfdSpeed = el.querySelector('#cfd-transition-speed');
-  if (cfdSpeed) cfd.transitionSpeed = parseInt(cfdSpeed.value);
-  const cfdEffect = el.querySelector('#cfd-transition-effect');
-  if (cfdEffect) cfd.transitionEffect = cfdEffect.value;
-  const cfdTimeout = el.querySelector('#cfd-idle-timeout');
-  if (cfdTimeout) cfd.idleTimeout = parseInt(cfdTimeout.value);
-  const cfdQrTrigger = el.querySelector('#cfd-qr-trigger');
-  if (cfdQrTrigger) cfd.qrDisplayTrigger = cfdQrTrigger.value;
-  const cfdQrSize = el.querySelector('#cfd-qr-size');
-  if (cfdQrSize) cfd.qrSize = cfdQrSize.value;
-  const cfdQrUrl = el.querySelector('#cfd-qr-url');
-  if (cfdQrUrl) cfd.qrPaymentUrl = cfdQrUrl.value.trim();
-  settingsStore.updateCFD(cfd);
-}

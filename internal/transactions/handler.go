@@ -130,3 +130,20 @@ func (h *Handler) ListTransactions(c *fiber.Ctx) error {
 	}
 	return c.JSON(fiber.Map{"transactions": txs})
 }
+
+func (h *Handler) RefundTransaction(c *fiber.Ctx) error {
+	txID := c.Params("transactionID")
+	var req models.RefundRequest
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid payload"})
+	}
+
+	if err := h.db.RefundTransaction(txID, req); err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	// We could broadcast the refund event so clients refresh transactions
+	// h.hub.Broadcast... (we can just let clients fetch again, or implement a specific event later)
+
+	return c.JSON(fiber.Map{"success": true})
+}

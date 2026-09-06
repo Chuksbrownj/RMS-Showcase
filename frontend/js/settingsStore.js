@@ -47,6 +47,8 @@ const DEFAULT_SETTINGS = {
     cashDrawerEnabled: true,
     autoOpenDrawer: true,
     printKotAutomatically: true,
+    useXprinterExe: false,
+    xprinterPrinterName: 'XP-80T',
   },
 
   // ── CFD / Customer Facing Display ──

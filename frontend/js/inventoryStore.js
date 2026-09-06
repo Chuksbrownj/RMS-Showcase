@@ -597,7 +597,7 @@ class InventoryStore {
       const val = (item.costPrice || 0) * (item.quantity || 0);
       totalValuation += val;
 
-      if (item.quantity === 0) {
+      if (item.quantity <= 0) {
         outOfStockCount++;
       } else if (item.quantity <= (item.minThreshold || 5)) {
         lowStockCount++;

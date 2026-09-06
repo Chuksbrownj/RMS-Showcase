@@ -3,6 +3,7 @@ package biometrics
 import (
 	"testing"
 
+	"github.com/officialmsc/rms/internal/database"
 	"github.com/officialmsc/rms/internal/models"
 	wshub "github.com/officialmsc/rms/internal/websocket"
 )
@@ -20,6 +21,9 @@ func (s *stubDB) ListInventory() ([]models.InventoryRecord, error)         { ret
 func (s *stubDB) UpsertInventory(models.InventoryRecord) error            { return nil }
 func (s *stubDB) DeleteInventory(string) error                            { return nil }
 func (s *stubDB) DeductInventory(string, float64) error                   { return nil }
+func (s *stubDB) DeductInventoryBatch([]database.StockDeduction) error    { return nil }
+func (s *stubDB) GetOrder(string) (*models.MasterOrder, error)            { return nil, nil }
+func (s *stubDB) RefundTransaction(string, models.RefundRequest) error    { return nil }
 func (s *stubDB) PersistOrder(*models.MasterOrder) error                  { return nil }
 func (s *stubDB) ListOrders() ([]models.MasterOrder, error)               { return nil, nil }
 func (s *stubDB) UpdateSubTicketStatus(_, _, _ string) error              { return nil }

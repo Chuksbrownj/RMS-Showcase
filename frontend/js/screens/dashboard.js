@@ -86,8 +86,11 @@ function getFilterLabel() {
 }
 
 function calcShiftElapsed(startTime) {
+  if (!startTime || typeof startTime !== 'string') return '0h 0m';
   const now = new Date();
-  const [h, m] = startTime.split(':').map(Number);
+  const parts = startTime.split(':').map(Number);
+  const h = parts[0] || 0;
+  const m = parts[1] || 0;
   const start = new Date(now);
   start.setHours(h, m, 0, 0);
   const diff = Math.max(0, now - start);
@@ -609,7 +612,7 @@ function renderReportsTab(container, dashData, filterStats, invMetrics, filtered
 
   // ── Inventory Telemetry ──
   const lowStockItems = allItems.filter(i => i.quantity <= (i.minThreshold || 5) && i.quantity > 0);
-  const outOfStock = allItems.filter(i => i.quantity === 0);
+  const outOfStock = allItems.filter(i => i.quantity <= 0);
   const criticalItems = [...outOfStock, ...lowStockItems].slice(0, 8);
 
   // ── Menu Profitability Matrix ──
@@ -706,13 +709,13 @@ function renderReportsTab(container, dashData, filterStats, invMetrics, filtered
             </thead>
             <tbody>
               ${criticalItems.map(item => {
-                const urgency = item.quantity === 0 ? 'OUT' : item.quantity <= 2 ? 'CRITICAL' : 'LOW';
+                const urgency = item.quantity <= 0 ? 'OUT' : item.quantity <= 2 ? 'CRITICAL' : 'LOW';
                 const urgColor = urgency === 'OUT' ? '#FF3B30' : urgency === 'CRITICAL' ? '#FF6B35' : '#FFB703';
                 return `
                 <tr style="border-bottom:1px solid var(--color-surface-container-high);">
                   <td style="padding:10px 12px; font-weight:500; color:var(--color-on-surface);">${item.name}</td>
                   <td style="padding:10px 12px; color:var(--color-on-surface-variant);">${item.entity || '—'}</td>
-                  <td style="padding:10px 12px; text-align:center; font-family:var(--font-mono);">${item.quantity} ${item.uom || 'pcs'}</td>
+                  <td style="padding:10px 12px; text-align:center; font-family:var(--font-mono);">${Math.max(0, Number(item.quantity) || 0)} ${item.uom || 'pcs'}</td>
                   <td style="padding:10px 12px; text-align:center; font-family:var(--font-mono); color:var(--color-on-surface-variant);">${item.minThreshold || 5}</td>
                   <td style="padding:10px 12px; text-align:center;">
                     <span class="chip" style="background:${urgColor}22; color:${urgColor}; border:1px solid ${urgColor}44; font-size:10px;">${urgency}</span>
@@ -855,7 +858,7 @@ function generateActionPlan(criticalItems, profitMatrix, peakHours, filterStats,
   const actions = [];
 
   if (criticalItems.length > 0) {
-    const outCount = criticalItems.filter(i => i.quantity === 0).length;
+    const outCount = criticalItems.filter(i => i.quantity <= 0).length;
     actions.push({
       icon: 'warning', color: '#FF6B35',
       title: `${criticalItems.length} inventory items need immediate attention`,

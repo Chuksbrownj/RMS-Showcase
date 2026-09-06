@@ -750,7 +750,8 @@ function renderGrid(el) {
   
   grid.innerHTML = items.map(item => {
     const inCart = cart.find(c => c.item.id === item.id);
-    const isOutOfStock = item.quantity === 0;
+    // Zero OR negative stock is out of stock — never render a negative count.
+    const isOutOfStock = item.quantity <= 0;
     const isLowStock = item.quantity > 0 && item.quantity <= (item.minThreshold || 6);
     const uomDisplay = (item.uom || 'pcs').toUpperCase();
     
@@ -1238,15 +1239,20 @@ function bindEvents(el) {
     else if (e.target.closest('.pos-inc-btn')) {
       const incBtn = e.target.closest('.pos-inc-btn');
       e.stopPropagation();
+      const id = incBtn.dataset.id;
       const cart = posStore.getCurrentCart();
-      const c = cart.find(x => x.item.id === incBtn.dataset.id);
-      if (c && c.qty < (c.item.quantity || 999)) {
-        posStore.addToCart(c.item);
+      const c = cart.find(x => x.item.id === id);
+      if (!c) return;
+      // Pass the LIVE inventory record — the cart copy can go stale after another
+      // terminal sells units, and addToCart enforces the current stock limit itself.
+      const liveItem = inventoryStore.getById(id) || c.item;
+      if (posStore.addToCart(liveItem)) {
         renderGrid(el);
         renderCart(el);
         ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: posStore.getCurrentTable(), items: posStore.getCurrentCart() } });
       } else {
-        showToast('Maximum available stock reached', 'error');
+        renderGrid(el);
+        renderCart(el);
       }
     }
 
@@ -2161,11 +2167,21 @@ async function submitOrder(el) {
         }
       } catch (err) {
         console.error("Order creation failed", err);
-        showToast("Failed to save order to database", "error");
+        const message = (err && err.message) ? err.message : '';
+        // A stock conflict (409) means another terminal just took the last unit — refresh
+        // inventory so the sold-out item greys out, then explain why the order was blocked.
+        if (/insufficient|sold out|out of stock|stock/i.test(message)) {
+          showToast(message, 'error');
+          inventoryStore.syncWithBackend().catch(() => {});
+        } else {
+          showToast("Failed to save order to database", "error");
+        }
         if (orderBtn) {
           orderBtn.disabled = false;
           orderBtn.textContent = isWalkIn ? 'Place Order & Pay' : (cartStatus === 'dirty' ? 'Update Tab & Send to Kitchen' : 'Send to Kitchen');
         }
+        renderGrid(el);
+        renderCart(el);
         return;
       }
       

@@ -322,7 +322,7 @@ function bindGlobalEvents() {
       }
 
       searchDropdown.innerHTML = matches.map((item, idx) => {
-        const isOutOfStock = item.quantity === 0;
+        const isOutOfStock = item.quantity <= 0;
         const isLowStock = item.quantity > 0 && item.quantity <= (item.minThreshold || 6);
         const uom = (item.uom || 'pcs').toUpperCase();
 
