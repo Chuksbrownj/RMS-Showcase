@@ -2315,43 +2315,27 @@ async function submitOrder(el) {
       }
     } else {
       // Dine-in: Save as open tab (new or dirty)
-      // Show confirmation dialog before sending to kitchen
-      const userConfirmed = confirm('Are you sure you want to send to the kitchen and print the invoice?');
-      
-      if (!userConfirmed) {
-        // User cancelled - abort the action
-        if (orderBtn) {
-          orderBtn.disabled = false;
-          orderBtn.textContent = 'Send to Kitchen (Save Tab)';
-        }
-        showToast('Send to Kitchen cancelled', 'info');
-        return;
-      }
-      
-      // User confirmed - proceed with the existing logic
+      // 1) Immediately fire kitchen print — no confirmation dialog, no blocking.
       const unprintedItems = cart.filter(i => i.kitchen_status === 'PENDING_PRINT' || !i.kitchen_status);
-      
-      let kitchenPrintOk = false;
       if (unprintedItems.length > 0) {
-        try {
-          await sendKitchenPrint({
-            order_id: finalOrderId,
-            items: unprintedItems.map(c => ({
-              item_id: c.item.id,
-              entity_id: c.item.entity || 'RESTAURANT',
-              name: c.item.name,
-              unit_price: c.item.sellingPrice || c.item.price || 0,
-              quantity: c.qty,
-              notes: c.notes || ''
-            }))
-          });
-          kitchenPrintOk = true;
-        } catch (kitchenErr) {
+        // Fire-and-forget: the server creates sub-tickets and prints in a goroutine.
+        // We don't await so the UI stays responsive and the modal opens instantly.
+        sendKitchenPrint({
+          order_id: finalOrderId,
+          items: unprintedItems.map(c => ({
+            item_id: c.item.id,
+            entity_id: c.item.entity || 'RESTAURANT',
+            name: c.item.name,
+            unit_price: c.item.sellingPrice || c.item.price || 0,
+            quantity: c.qty,
+            notes: c.notes || ''
+          }))
+        }).catch(kitchenErr => {
           console.error('[POS] Kitchen print API error:', kitchenErr);
           showToast('Kitchen notification failed — order saved but KDS may not update.', 'error');
-        }
-        
-        // Mark as printed locally so they don't print again
+        });
+
+        // Mark as printed locally so they don't print again on tab update
         cart.forEach(c => {
           if (c.kitchen_status === 'PENDING_PRINT' || !c.kitchen_status) {
             c.kitchen_status = 'PRINTED';
@@ -2360,6 +2344,7 @@ async function submitOrder(el) {
         posStore.updateCurrentCart(cart);
       }
 
+      // 2) Save tab state and update floor plan
       const ctx = posStore.getTableContext();
       posStore.saveOpenTab(currentTable, cart, {
         tableName: ctx.tableName || `Table ${currentTable}`,
@@ -2383,13 +2368,11 @@ async function submitOrder(el) {
       }
 
       ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: currentTable, orderNumber, items: cart } });
-      
-      // Only show Post-Kitchen Modal if kitchen print succeeded
-      if (kitchenPrintOk) {
-        const modal = el.querySelector('#pos-post-kitchen-modal');
-        if (modal) {
-           modal.style.display = 'flex';
-        }
+
+      // 3) Immediately show the post-kitchen modal (Settle / Pending Bills)
+      const modal = el.querySelector('#pos-post-kitchen-modal');
+      if (modal) {
+        modal.style.display = 'flex';
       }
     }
 

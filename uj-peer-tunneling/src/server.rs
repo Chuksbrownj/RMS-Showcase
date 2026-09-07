@@ -7,6 +7,11 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tracing::{info, warn};
 
+/// Cookie issued to browsers that present a valid tunnel token. All
+/// subsequent requests from that browser (ES module imports, API fetches)
+/// carry this cookie and are proxied without needing the token again.
+const SESSION_COOKIE_NAME: &str = "uj_tunnel_session";
+
 pub async fn run(
     control_port: u16,
     backend_port: u16,
@@ -18,11 +23,14 @@ pub async fn run(
         .context("UJ_TUNNEL_SECRET environment variable not set")?;
 
     let allowed: HashSet<String> = allowed_device_ids.into_iter().collect();
+    // Per-run random session value: rotates whenever the proxy restarts.
+    let session_cookie = format!("ujt-{}", uuid::Uuid::new_v4());
     let shared = Arc::new(Shared {
         secret: secret.clone(),
         allowed_device_ids: allowed,
         backend_port,
         http_token,
+        session_cookie,
     });
 
     // Start private tunnel listener (for tablet clients)
@@ -75,6 +83,7 @@ struct Shared {
     allowed_device_ids: HashSet<String>,
     backend_port: u16,
     http_token: Option<String>,
+    session_cookie: String,
 }
 
 // Original tunnel handshake + data forwarding (unchanged except names)
@@ -118,7 +127,15 @@ async fn handle_tunnel_connection(mut stream: TcpStream, shared: Arc<Shared>) ->
     }
 }
 
-// New: handle HTTP proxy with token check
+// Handle HTTP proxy with token + browser session-cookie support.
+//
+// A request is proxied when it is authenticated by ANY of:
+//   1. A valid session cookie (issued on the first token-authenticated HTML
+//      response), or
+//   2. The tunnel token in the query string (`?token=...`), or
+//   3. The tunnel token as `Authorization: Bearer <token>`.
+//
+// Otherwise the connection is rejected with 403.
 async fn handle_http_connection(mut stream: TcpStream, shared: Arc<Shared>) -> Result<()> {
     let token = match &shared.http_token {
         Some(t) => t.clone(),
@@ -149,24 +166,83 @@ async fn handle_http_connection(mut stream: TcpStream, shared: Arc<Shared>) -> R
     }
 
     let header_end = header_end.unwrap();
-    let request_str = String::from_utf8_lossy(&buffer[..header_end]);
+    let request_str = String::from_utf8_lossy(&buffer[..header_end]).to_string();
 
-    // Check token in query string or header
-    let token_valid = check_token(&request_str, &token);
-    if !token_valid {
-        let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n").await;
-        return Ok(());
+    // 1. Already authenticated via session cookie?
+    if has_valid_session(&request_str, &shared.session_cookie) {
+        return proxy_request(stream, shared.backend_port, buffer, header_end, None).await;
     }
 
-    // Connect to backend
-    let backend = TcpStream::connect(("127.0.0.1", shared.backend_port)).await?;
-    let mut backend = backend;
+    // 2. Authenticated via tunnel token (query param or Bearer header)?
+    if check_token(&request_str, &token) {
+        // Issue a session cookie on the response so the browser can
+        // authenticate subsequent requests that cannot carry the token
+        // themselves (ES module imports send the importing module's URL as
+        // Referer; API fetches send the app's own JWT instead).
+        return proxy_request(stream, shared.backend_port, buffer, header_end, Some(&shared.session_cookie)).await;
+    }
+
+    let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n").await;
+    Ok(())
+}
+
+/// Forward the request to the backend. When `session_cookie` is given and the
+/// backend responds with an HTML page, a `Set-Cookie` header is injected into
+/// the response headers so the browser's later requests authenticate.
+async fn proxy_request(
+    mut stream: TcpStream,
+    backend_port: u16,
+    buffer: Vec<u8>,
+    header_end: usize,
+    session_cookie: Option<&str>,
+) -> Result<()> {
+    let mut backend = TcpStream::connect(("127.0.0.1", backend_port)).await?;
     // Send the original request to backend
     backend.write_all(&buffer[..header_end]).await?;
-    // If there was any body bytes already read (unlikely), send them too
+    // If there was any body bytes already read, send them too
     if buffer.len() > header_end {
         backend.write_all(&buffer[header_end..]).await?;
     }
+
+    // Read the backend's response headers so we can (optionally) inject a
+    // Set-Cookie before relaying everything to the client.
+    let mut resp = Vec::new();
+    let mut tmp = [0u8; 4096];
+    let resp_header_end = loop {
+        let n = backend.read(&mut tmp).await?;
+        if n == 0 { break 0; }
+        resp.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = find_header_end(&resp) {
+            break pos;
+        }
+        if resp.len() > 65536 {
+            // Give up on injection, relay raw
+            break 0;
+        }
+    };
+
+    if let Some(cookie) = session_cookie {
+        if resp_header_end >= 2 {
+            let lower = String::from_utf8_lossy(&resp[..resp_header_end]).to_lowercase();
+            if lower.contains("content-type: text/html") {
+                // Insert the Set-Cookie header before the header block's
+                // terminating empty line: keep everything up to and including
+                // the last header's CRLF (block minus final "\r\n"), then
+                // append the new header line plus the blank line.
+                let set_cookie = format!(
+                    "Set-Cookie: {}={}; Path=/; HttpOnly; SameSite=Lax\r\n\r\n",
+                    SESSION_COOKIE_NAME, cookie
+                );
+                let mut modified = Vec::with_capacity(resp.len() + set_cookie.len());
+                modified.extend_from_slice(&resp[..resp_header_end - 2]);
+                modified.extend_from_slice(set_cookie.as_bytes());
+                modified.extend_from_slice(&resp[resp_header_end..]);
+                resp = modified;
+            }
+        }
+    }
+
+    stream.write_all(&resp).await?;
     // Now copy bidirectionally between client and backend
     let mut client = stream;
     tokio::io::copy_bidirectional(&mut client, &mut backend).await?;
@@ -175,6 +251,27 @@ async fn handle_http_connection(mut stream: TcpStream, shared: Arc<Shared>) -> R
 
 fn find_header_end(buffer: &[u8]) -> Option<usize> {
     buffer.windows(4).position(|w| w == b"\r\n\r\n").map(|pos| pos + 4)
+}
+
+/// Check the `Cookie` header for a valid proxy session.
+fn has_valid_session(request: &str, session: &str) -> bool {
+    for line in request.split("\r\n") {
+        let lower = line.to_lowercase();
+        if let Some(rest) = lower.strip_prefix("cookie:") {
+            // to_lowercase preserves char count for ASCII header lines, so we
+            // can slice the original line to get the case-preserved value.
+            let orig_rest = &line[line.len() - rest.len()..];
+            for kv in orig_rest.split(';') {
+                let mut it = kv.splitn(2, '=');
+                let name = it.next().unwrap_or("").trim();
+                let value = it.next().unwrap_or("").trim();
+                if name.eq_ignore_ascii_case(SESSION_COOKIE_NAME) && value == session {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 fn check_token(request: &str, expected: &str) -> bool {
