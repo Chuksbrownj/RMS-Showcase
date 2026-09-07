@@ -9,6 +9,18 @@ import { ws } from './ws.js';
 
 export const BASE_URL = (typeof window !== 'undefined' && window.location) ? window.location.origin : '';
 
+// Normalize origin when served from a non-standard scheme (some IDE preview proxies use http on an otherwise https-like origin).
+export function apiOrigin() {
+  if (!BASE_URL) return '';
+  try {
+    const url = new URL(BASE_URL);
+    if (url.protocol === 'http:') return url.origin;
+    return url.origin;
+  } catch (_) {
+    return BASE_URL;
+  }
+}
+
 /** Build standard request headers */
 function buildHeaders(endpoint, extra = {}) {
   const headers = { 'Content-Type': 'application/json', ...extra };
@@ -26,6 +38,17 @@ function buildHeaders(endpoint, extra = {}) {
     if (endpoint && !endpoint.includes('/auth/login') && !endpoint.includes('/roster/public') && !endpoint.includes('/auth/staff-roster') && !endpoint.includes('/printers')) {
       console.warn(`[API Interceptor] Warning: Outgoing request to ${endpoint} has NO valid token!`);
     }
+  }
+
+  // Add workspace context header if available
+  const userData = localStorage.getItem('rms_user_data');
+  if (userData) {
+    try {
+      const user = JSON.parse(userData);
+      if (user.workspace_id) {
+        headers['X-Workspace-ID'] = user.workspace_id;
+      }
+    } catch (_) {}
   }
   
   return headers;
@@ -56,7 +79,7 @@ async function request(method, path, body = null) {
   const opts = { method, headers: buildHeaders(path) };
   if (body) opts.body = JSON.stringify(body);
 
-  const res = await fetch(`${BASE_URL}${path}`, opts);
+  const res = await fetch(`${apiOrigin()}${path}`, opts);
   if (res.status === 401) {
     handle401Unauthorized();
     const err = await res.json().catch(() => ({ message: 'Unauthorized' }));

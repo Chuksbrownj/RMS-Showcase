@@ -8,13 +8,14 @@ import (
 
 	"github.com/officialmsc/rms/internal/middleware"
 	"github.com/officialmsc/rms/internal/models"
+	"github.com/officialmsc/rms/internal/dashboard"
 	"github.com/officialmsc/rms/internal/orders"
 	"github.com/officialmsc/rms/internal/security"
 	"github.com/officialmsc/rms/internal/transactions"
 	wshub "github.com/officialmsc/rms/internal/websocket"
 )
 
-func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler *orders.Handler, wsHandler *wshub.Handler, authHandler *AuthHandler, inventoryHandler *InventoryHandler, staffHandler *StaffHandler, settingsHandler *SettingsHandler, txHandler *transactions.Handler, printerHandler *PrinterHandler, xprinterHandler *XprinterHandler) {
+func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler *orders.Handler, wsHandler *wshub.Handler, authHandler *AuthHandler, inventoryHandler *InventoryHandler, staffHandler *StaffHandler, settingsHandler *SettingsHandler, txHandler *transactions.Handler, printerHandler *PrinterHandler, xprinterHandler *XprinterHandler, dashboardHandler *dashboard.Handler) {
 	app.Get("/health", healthCheck)
 
 	// Serve the frontend UI
@@ -28,14 +29,14 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	authGroup.Post("/mock-scan", authHandler.MockFingerprintScan)
 	authGroup.Get("/staff-roster", authHandler.GetPublicStaffRoster)
 
-	api := app.Group("/api/v1", middleware.Auth(sec))
+	api := app.Group("/api/v1", middleware.Auth(sec), middleware.WorkspaceContext(), middleware.ScopeGuard())
 
 	api.Post("/orders",
-		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter),
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff),
 		orderHandler.CreateOrder,
 	)
 	api.Put("/orders/:orderID",
-		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter),
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff),
 		orderHandler.AppendToOrder,
 	)
 	api.Post("/kitchen/print",
@@ -59,21 +60,21 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 		inventoryHandler.Delete,
 	)
 	api.Patch("/orders/:orderID/subtickets/:subTicketID/status",
-		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleChefBartender),
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleChefBartender, models.RoleKitchenStaff),
 		orderHandler.UpdateSubTicketStatus,
 	)
 	api.Put("/orders/:orderID/cancel",
-		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter),
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff),
 		orderHandler.CancelOrder,
 	)
 	api.Patch("/orders/:orderID/notes",
-		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter),
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff),
 		orderHandler.UpdateOrderNotes,
 	)
 
 	// Transactions
 	api.Post("/transactions",
-		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter),
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff),
 		txHandler.CreateTransaction,
 	)
 	api.Get("/transactions",
@@ -109,7 +110,7 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 
 	// Silent Receipt Printing
 	api.Post("/print/receipt",
-		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter),
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff),
 		printerHandler.PrintReceipt,
 	)
 	api.Get("/printers",
@@ -151,6 +152,12 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	api.Post("/printers/xprinter/print",
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
 		xprinterHandler.Print,
+	)
+
+	// Super Admin Consolidated Dashboard
+	api.Get("/dashboard/consolidated",
+		middleware.RequireRole(models.RoleAdmin),
+		dashboardHandler.GetConsolidatedDashboard,
 	)
 }
 

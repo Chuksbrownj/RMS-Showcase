@@ -180,6 +180,7 @@ class KdsStore {
       orderId: st.parent_order_id || st.order_id || st.orderId || (() => { const c='0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'; let s=''; for(let i=0;i<6;i++) s+=c[Math.floor(Math.random()*c.length)]; return s; })(),
       table: st.table_id || st.table || '12',
       orderType: st.order_type || st.orderType || 'DINE_IN',
+      originWorkspace: st.origin_workspace || st.originWorkspace || '',
       items: (st.items || []).map(i => ({
         name: i.name || i.item_id || 'Item',
         qty: i.quantity || i.qty || 1,

@@ -2,13 +2,17 @@
  * ws.js — WebSocket singleton with exponential backoff reconnect,
  *          offline queuing, and a typed event bus.
  *
- * Backend WS endpoint: ws://localhost:8080/ws
+ * Backend WS endpoint is derived from the serving origin by default.
+ * If the page is served from the same origin as the WS endpoint,
+ * use that origin. Otherwise point WebSocket at the backend port
+ * explicitly via window.__RMS_WS_PORT (injected by index.html).
  *
  * Client types (sent as query params on connect):
- *   ?type=KDS&entity_id=BAR|GRILL|RESTAURANT
+ *   ?type=KDS&entity_id=BAR_GRILL|RESTAURANT
  *   ?type=CFD&table_id=<id>
  *   ?type=TABLET
  *   ?type=DASHBOARD
+ *   ?workspace_id=<workspace_id>
  *
  * Server events:
  *   CFD_CART_UPDATE        → filtered by table_id
@@ -18,20 +22,26 @@
 
 import { getToken, getCurrentUser } from './auth.js';
 
+const WS_DEFAULT_BACKEND_PORT = '8080';
+
 const getWsBaseUrl = () => {
-  if (typeof window === 'undefined' || !window.location) return 'ws://localhost:8081/ws';
-  // When accessed through the tunnel proxy (port 8080), WebSocket must
-  // connect directly to the backend because the proxy does not support
-  // WS upgrades.  We detect this by comparing the page port to the
-  // WS_PORT env-var (injected by index.html) or falling back to 8081.
-  const wsPort = window.__RMS_WS_PORT || '8081';
+  if (typeof window === 'undefined' || !window.location) {
+    return `ws://localhost:${WS_DEFAULT_BACKEND_PORT}/ws`;
+  }
+
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  // If the page is already served from the WS port, use the same host.
-  if (window.location.port === wsPort) {
+
+  // Prefer the port explicitly configured for the RMS backend.
+  const configuredPort = window.__RMS_WS_PORT || WS_DEFAULT_BACKEND_PORT;
+
+  // If the page is served from the same port as the WS backend,
+  // connect to the same origin.
+  if (window.location.port === configuredPort) {
     return `${protocol}//${window.location.host}/ws`;
   }
-  // Otherwise, point WebSocket at the backend port explicitly.
-  return `${protocol}//${window.location.hostname}:${wsPort}/ws`;
+
+  // Otherwise connect to the configured backend port on the same host.
+  return `${protocol}//${window.location.hostname}:${configuredPort}/ws`;
 };
 
 const WS_BASE_URL = getWsBaseUrl();
@@ -131,6 +141,16 @@ class WSClient {
     } else {
       this._pendingQueue.push(payload);
     }
+  }
+
+  /** @returns {string|undefined} current workspace_id used for scoped streams */
+  getWorkspaceId() {
+    return this._params.workspace_id || undefined;
+  }
+
+  /** @returns {string|undefined} current client type */
+  getType() {
+    return this._params.type || undefined;
   }
 
   get isConnected() {

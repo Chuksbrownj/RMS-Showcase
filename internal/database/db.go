@@ -35,17 +35,30 @@ func (e *InsufficientStockError) Error() string {
 }
 
 type DB interface {
+	// Orders
 	PersistOrder(order *models.MasterOrder) error
 	GetOrder(orderID string) (*models.MasterOrder, error)
 	ListOrders() ([]models.MasterOrder, error)
+	ListOrdersByWorkspace(workspaceID string) ([]models.MasterOrder, error)
+	// ListOrdersScoped returns orders filtered by scope.
+	// scopeWorkspace: empty = global (all workspaces), non-empty = filtered
+	// isKitchen: if true, includes orders with EXCLUSIVE product_group items
+	ListOrdersScoped(scopeWorkspace string, isKitchen bool) ([]models.MasterOrder, error)
 	UpdateOrderNotes(orderID, notes string) error
+
+	// Inventory
 	ListInventory() ([]models.InventoryRecord, error)
+	ListInventoryByProductGroup(productGroup string) ([]models.InventoryRecord, error)
+	// ListInventoryScoped returns inventory filtered by scope.
+	// For Kitchen staff: returns EXCLUSIVE items + items from both workspaces
+	// For workspace roles: returns items from assigned workspace + EXCLUSIVE
+	ListInventoryScoped(scopeWorkspace string, isKitchen bool) ([]models.InventoryRecord, error)
 	UpsertInventory(item models.InventoryRecord) error
 	DeleteInventory(itemID string) error
 	DeductInventory(itemID string, quantity float64) error
-	// DeductInventoryBatch atomically reserves stock for an entire order. If any line
-	// cannot be fully covered, no stock is changed and ErrInsufficientStock is returned.
 	DeductInventoryBatch(items []StockDeduction) error
+
+	// SubTickets
 	UpdateSubTicketStatus(orderID, subTicketID, status string) error
 	CancelOrder(orderID string) error
 
@@ -53,7 +66,10 @@ type DB interface {
 	GetSettings() (map[string]interface{}, error)
 	UpdateSettings(settings map[string]interface{}) error
 
+	// Sync
 	StartSyncWorker(syncURL, syncToken string) error
+
+	// Auth
 	AuthenticateByPin(username, pin string) (string, error)
 	AuthenticateByFingerprint(fingerprintID int) (string, error)
 	IsStaffOnShift(staffID string) (bool, error)
@@ -62,11 +78,27 @@ type DB interface {
 	RecordTransaction(tx *models.Transaction) error
 	RecordTransactions(txs []models.Transaction) error
 	GetTransactions() ([]models.Transaction, error)
+	GetTransactionsByWorkspace(workspaceID string) ([]models.Transaction, error)
+	// GetTransactionsScoped returns transactions filtered by scope.
+	// Kitchen staff cannot access financial data.
+	GetTransactionsScoped(scopeWorkspace string) ([]models.Transaction, error)
 	RefundTransaction(txID string, req models.RefundRequest) error
 
+	// Staff
 	ListStaff() ([]models.StaffEmployee, error)
+	ListStaffByWorkspace(workspaceID string) ([]models.StaffEmployee, error)
+	// ListStaffScoped returns staff filtered by scope.
+	// Kitchen staff cannot access staff management data.
+	ListStaffScoped(scopeWorkspace string) ([]models.StaffEmployee, error)
 	CreateStaff(payload models.CreateStaffPayload) (string, error)
 	UpdateStaff(userID string, payload models.UpdateStaffPayload) error
 	DeleteStaff(userID string) error
+
+	// Workspaces
+	GetStaffWorkspaceID(staffID string) (string, error)
+
+	// Order existence check for authorization
+	GetOrderWorkspaceID(orderID string) (string, error)
+
 	Close()
 }

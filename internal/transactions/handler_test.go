@@ -8,6 +8,7 @@ import (
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/officialmsc/rms/internal/database"
+	"github.com/officialmsc/rms/internal/middleware"
 	"github.com/officialmsc/rms/internal/models"
 	wshub "github.com/officialmsc/rms/internal/websocket"
 )
@@ -53,6 +54,16 @@ func (m *mockDB) GetTransactions() ([]models.Transaction, error) {
 	return m.txs, nil
 }
 func (m *mockDB) UpdateOrderNotes(_, _ string) error { return nil }
+func (m *mockDB) ListOrdersByWorkspace(string) ([]models.MasterOrder, error) { return nil, nil }
+func (m *mockDB) ListInventoryByProductGroup(string) ([]models.InventoryRecord, error) { return nil, nil }
+func (m *mockDB) GetTransactionsByWorkspace(string) ([]models.Transaction, error) { return nil, nil }
+func (m *mockDB) ListStaffByWorkspace(string) ([]models.StaffEmployee, error) { return nil, nil }
+func (m *mockDB) GetStaffWorkspaceID(string) (string, error) { return "", nil }
+func (m *mockDB) ListOrdersScoped(string, bool) ([]models.MasterOrder, error) { return nil, nil }
+func (m *mockDB) ListInventoryScoped(string, bool) ([]models.InventoryRecord, error) { return nil, nil }
+func (m *mockDB) GetTransactionsScoped(_ string) ([]models.Transaction, error) { return m.txs, nil }
+func (m *mockDB) ListStaffScoped(string) ([]models.StaffEmployee, error) { return nil, nil }
+func (m *mockDB) GetOrderWorkspaceID(string) (string, error) { return "", nil }
 func (m *mockDB) Close() {}
 
 func newTestApp() *fiber.App {
@@ -65,12 +76,31 @@ func newTestApp() *fiber.App {
 	}})
 }
 
+// newTestAppWithScope creates a test app with scope middleware pre-configured
+func newTestAppWithScope() *fiber.App {
+	app := fiber.New(fiber.Config{ErrorHandler: func(c *fiber.Ctx, err error) error {
+		code := fiber.StatusInternalServerError
+		if e, ok := err.(*fiber.Error); ok {
+			code = e.Code
+		}
+		return c.Status(code).JSON(fiber.Map{"error": err.Error()})
+	}})
+	// Add scope middleware with global admin scope
+	app.Use(func(c *fiber.Ctx) error {
+		c.Locals("user_role", string(models.RoleAdmin))
+		c.Locals("workspace_id", "")
+		return c.Next()
+	})
+	app.Use(middleware.ScopeGuard())
+	return app
+}
+
 func TestHandler_ListTransactions_Empty(t *testing.T) {
 	db := &mockDB{}
 	hub := wshub.NewHub()
 	h := NewHandler(db, hub)
 
-	app := newTestApp()
+	app := newTestAppWithScope()
 	app.Get("/transactions", h.ListTransactions)
 
 	req := httptest.NewRequest("GET", "/transactions", nil)
@@ -92,7 +122,7 @@ func TestHandler_CreateTransaction(t *testing.T) {
 	hub := wshub.NewHub()
 	h := NewHandler(db, hub)
 
-	app := newTestApp()
+	app := newTestAppWithScope()
 	app.Post("/transactions", h.CreateTransaction)
 
 	tx := models.Transaction{
@@ -127,7 +157,7 @@ func TestHandler_ListTransactions_AfterCreate(t *testing.T) {
 	hub := wshub.NewHub()
 	h := NewHandler(db, hub)
 
-	app := newTestApp()
+	app := newTestAppWithScope()
 	app.Post("/transactions", h.CreateTransaction)
 	app.Get("/transactions", h.ListTransactions)
 
@@ -172,7 +202,7 @@ func TestHandler_CreateBatchTransaction_Split(t *testing.T) {
 	hub := wshub.NewHub()
 	h := NewHandler(db, hub)
 
-	app := newTestApp()
+	app := newTestAppWithScope()
 	app.Post("/transactions", h.CreateTransaction)
 
 	payload := map[string]interface{}{
@@ -217,7 +247,7 @@ func TestHandler_CreateBatchTransaction_TotalMismatch(t *testing.T) {
 	hub := wshub.NewHub()
 	h := NewHandler(db, hub)
 
-	app := newTestApp()
+	app := newTestAppWithScope()
 	app.Post("/transactions", h.CreateTransaction)
 
 	payload := map[string]interface{}{
@@ -268,10 +298,10 @@ func TestHandler_CreateBatchTransaction_Validation(t *testing.T) {
 			hub := wshub.NewHub()
 			h := NewHandler(db, hub)
 
-			app := newTestApp()
-			app.Post("/transactions", h.CreateTransaction)
+		app := newTestAppWithScope()
+		app.Post("/transactions", h.CreateTransaction)
 
-			payload := map[string]interface{}{"transactions": tc.txs}
+		payload := map[string]interface{}{"transactions": tc.txs}
 			body, _ := json.Marshal(payload)
 			req := httptest.NewRequest("POST", "/transactions", bytes.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")
@@ -292,7 +322,7 @@ func TestHandler_CreateTransaction_KeepsClientID(t *testing.T) {
 	hub := wshub.NewHub()
 	h := NewHandler(db, hub)
 
-	app := newTestApp()
+	app := newTestAppWithScope()
 	app.Post("/transactions", h.CreateTransaction)
 
 	// A client-supplied id must be preserved, not overwritten with the order id.

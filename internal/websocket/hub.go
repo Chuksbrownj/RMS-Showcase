@@ -95,3 +95,4 @@ func (h *Hub) broadcast(payload []byte, filter func(*Client) bool) {
 		}
 	}
 }
+

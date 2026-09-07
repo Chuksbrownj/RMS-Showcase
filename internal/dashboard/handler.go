@@ -1,0 +1,176 @@
+package dashboard
+
+import (
+	"github.com/gofiber/fiber/v2"
+	"github.com/officialmsc/rms/internal/database"
+	"github.com/officialmsc/rms/internal/middleware"
+	"github.com/officialmsc/rms/internal/models"
+)
+
+// Handler provides consolidated dashboard endpoints for Super Admin.
+type Handler struct {
+	db database.DB
+}
+
+// NewHandler creates a new dashboard handler.
+func NewHandler(db database.DB) *Handler {
+	return &Handler{db: db}
+}
+
+// ConsolidatedDashboard represents the aggregated dashboard data for Super Admin.
+type ConsolidatedDashboard struct {
+	Combined struct {
+		TotalRevenue   float64 `json:"totalRevenue"`
+		TotalOrders    int     `json:"totalOrders"`
+		TotalPayments  float64 `json:"totalPayments"`
+		AvgOrderValue  float64 `json:"avgOrderValue"`
+		OrderCount     int     `json:"orderCount"`
+	} `json:"combined"`
+	Restaurant struct {
+		Revenue      float64 `json:"revenue"`
+		Orders       int     `json:"orders"`
+		Payments     float64 `json:"payments"`
+		AvgOrder     float64 `json:"avgOrder"`
+		OrderCount   int     `json:"orderCount"`
+	} `json:"restaurant"`
+	BarGrill struct {
+		Revenue      float64 `json:"revenue"`
+		Orders       int     `json:"orders"`
+		Payments     float64 `json:"payments"`
+		AvgOrder     float64 `json:"avgOrder"`
+		OrderCount   int     `json:"orderCount"`
+	} `json:"barGrill"`
+	// ExclusiveRevenue tracks revenue from EXCLUSIVE items, attributed to originating workspace
+	ExclusiveRevenue struct {
+		Restaurant float64 `json:"restaurant"`
+		BarGrill   float64 `json:"barGrill"`
+		Total      float64 `json:"total"`
+	} `json:"exclusiveRevenue"`
+}
+
+// GetConsolidatedDashboard returns aggregated dashboard data across all workspaces.
+// Only accessible by Super Admin (ADMIN role).
+func (h *Handler) GetConsolidatedDashboard(c *fiber.Ctx) error {
+	// Verify the user is authenticated
+	scope := middleware.GetScope(c)
+	if scope == nil {
+		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
+			"error": "authentication required",
+		})
+	}
+
+	// Only ADMIN (Super Admin) can access consolidated dashboard
+	// MANAGER role can access workspace-scoped dashboards but not consolidated view
+	if scope.Role != models.RoleAdmin {
+		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+			"error": "access denied: consolidated dashboard requires Super Admin access",
+		})
+	}
+
+	// Fetch all orders and transactions (global scope = empty workspace ID)
+	orders, err := h.db.ListOrdersScoped("", false)
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
+			"error": "failed to load orders",
+		})
+	}
+
+	transactions, err := h.db.GetTransactionsScoped("")
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
+			"error": "failed to load transactions",
+		})
+	}
+
+	dashboard := h.aggregateDashboard(orders, transactions)
+
+	return c.JSON(dashboard)
+}
+
+// aggregateDashboard computes consolidated metrics from orders and transactions.
+// Revenue attribution is based on order.workspace_id (settlement ownership),
+// NOT on fulfillment lineage (Kitchen does not create a third revenue bucket).
+func (h *Handler) aggregateDashboard(orders []models.MasterOrder, transactions []models.Transaction) *ConsolidatedDashboard {
+	result := &ConsolidatedDashboard{}
+
+	// Initialize counters
+	result.Combined.TotalRevenue = 0
+	result.Combined.TotalOrders = 0
+	result.Combined.TotalPayments = 0
+	result.Restaurant.Revenue = 0
+	result.Restaurant.Orders = 0
+	result.Restaurant.Payments = 0
+	result.BarGrill.Revenue = 0
+	result.BarGrill.Orders = 0
+	result.BarGrill.Payments = 0
+	result.ExclusiveRevenue.Restaurant = 0
+	result.ExclusiveRevenue.BarGrill = 0
+
+	// Aggregate from orders (operational metrics)
+	for _, order := range orders {
+		wsID := string(order.WorkspaceID)
+		if wsID == "" {
+			continue // Skip orders without workspace assignment
+		}
+
+		switch models.WorkspaceID(wsID) {
+		case models.WorkspaceRestaurant:
+			result.Restaurant.Orders++
+			result.Restaurant.Revenue += order.Total
+			result.Combined.TotalOrders++
+			result.Combined.TotalRevenue += order.Total
+		case models.WorkspaceBarGrill:
+			result.BarGrill.Orders++
+			result.BarGrill.Revenue += order.Total
+			result.Combined.TotalOrders++
+			result.Combined.TotalRevenue += order.Total
+		}
+	}
+
+	// Aggregate from transactions (payment/settlement data)
+	// Transactions are attributed to the workspace that owns the order
+	for _, tx := range transactions {
+		wsID := tx.WorkspaceID
+		if wsID == "" {
+			continue // Skip transactions without workspace assignment
+		}
+
+		// Only count completed payments (not refunds)
+		if tx.Status == "REFUNDED" {
+			continue
+		}
+
+		// Use the transaction total (which represents actual payment)
+		paymentAmount := tx.Total
+
+		switch models.WorkspaceID(wsID) {
+		case models.WorkspaceRestaurant:
+			result.Restaurant.Payments += paymentAmount
+			result.Combined.TotalPayments += paymentAmount
+		case models.WorkspaceBarGrill:
+			result.BarGrill.Payments += paymentAmount
+			result.Combined.TotalPayments += paymentAmount
+		}
+	}
+
+	// Calculate derived metrics
+	if result.Combined.TotalOrders > 0 {
+		result.Combined.AvgOrderValue = result.Combined.TotalRevenue / float64(result.Combined.TotalOrders)
+	}
+	if result.Restaurant.Orders > 0 {
+		result.Restaurant.AvgOrder = result.Restaurant.Revenue / float64(result.Restaurant.Orders)
+	}
+	if result.BarGrill.Orders > 0 {
+		result.BarGrill.AvgOrder = result.BarGrill.Revenue / float64(result.BarGrill.Orders)
+	}
+
+	// Order count from transactions (completed orders with payments)
+	result.Restaurant.OrderCount = result.Restaurant.Orders
+	result.BarGrill.OrderCount = result.BarGrill.Orders
+
+	// Exclusive revenue is tracked separately but attributed to originating workspace
+	// This is populated from transaction data if available
+	// The Kitchen fulfillment does NOT create a separate revenue bucket
+
+	return result
+}

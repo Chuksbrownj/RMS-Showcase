@@ -130,14 +130,14 @@ function renderInventoryShell() {
         <!-- Entity Tabs -->
         <div style="display:flex; gap:8px; background:var(--color-surface-container-low); padding:4px; border-radius:var(--radius-xl); border:1px solid var(--color-surface-container-high);">
           <button class="inv-tab-btn ${activeTab === 'ALL' ? 'inv-tab-btn--active' : ''}" data-tab="ALL">All Items</button>
-          <button class="inv-tab-btn ${activeTab === 'BAR' ? 'inv-tab-btn--active' : ''}" data-tab="BAR">
-            <span class="material-symbols-outlined" style="font-size:16px;">local_bar</span> Bar
-          </button>
-          <button class="inv-tab-btn ${activeTab === 'GRILL' ? 'inv-tab-btn--active' : ''}" data-tab="GRILL">
-            <span class="material-symbols-outlined" style="font-size:16px;">outdoor_grill</span> Grill
+          <button class="inv-tab-btn ${activeTab === 'BAR_GRILL' ? 'inv-tab-btn--active' : ''}" data-tab="BAR_GRILL">
+            <span class="material-symbols-outlined" style="font-size:16px;">local_bar</span> Bar & Grill
           </button>
           <button class="inv-tab-btn ${activeTab === 'RESTAURANT' ? 'inv-tab-btn--active' : ''}" data-tab="RESTAURANT">
-            <span class="material-symbols-outlined" style="font-size:16px;">restaurant</span> Kitchen
+            <span class="material-symbols-outlined" style="font-size:16px;">restaurant</span> Restaurant
+          </button>
+          <button class="inv-tab-btn ${activeTab === 'RESTAURANT' ? 'inv-tab-btn--active' : ''}" data-tab="RESTAURANT">
+            <span class="material-symbols-outlined" style="font-size:16px;">restaurant</span> Restaurant
           </button>
           <button class="inv-tab-btn ${activeTab === 'RAW' ? 'inv-tab-btn--active' : ''}" data-tab="RAW">
             <span class="material-symbols-outlined" style="font-size:16px;">egg_alt</span> Raw Ingredients
@@ -204,11 +204,10 @@ function renderInventoryShell() {
             <input type="text" id="form-item-name" class="input" required placeholder="e.g. Truffle Angus Burger" tabindex="1">
           </div>
           <div>
-            <label class="text-label-md text-on-surface-variant block mb-1">Category / Entity *</label>
+            <label class="text-label-md text-on-surface-variant block mb-1">Workspace *</label>
             <select id="form-item-entity" class="input" style="background:var(--color-surface-container-low);" tabindex="2">
-              <option value="BAR">Bar</option>
-              <option value="GRILL">Grill</option>
-              <option value="RESTAURANT">Kitchen / Restaurant</option>
+              <option value="BAR_GRILL">Bar & Grill</option>
+              <option value="RESTAURANT">Restaurant</option>
               <option value="RAW">Raw Ingredient (Prep Only)</option>
             </select>
           </div>
@@ -395,6 +394,10 @@ function renderTableBody(el) {
   // Tab Filtering
   if (activeTab === 'RAW') {
     items = items.filter(i => i.isRawIngredient);
+  } else if (activeTab === 'BAR_GRILL') {
+    items = items.filter(i => (i.product_group === 'BAR_GRILL' || i.entity === 'BAR_GRILL' || i.entity === 'BAR' || i.entity === 'GRILL') && !i.isRawIngredient);
+  } else if (activeTab === 'RESTAURANT') {
+    items = items.filter(i => (i.product_group === 'RESTAURANT' || i.entity === 'RESTAURANT' || i.entity === 'KITCHEN') && !i.isRawIngredient);
   } else if (activeTab !== 'ALL') {
     items = items.filter(i => i.entity === activeTab && !i.isRawIngredient);
   }
@@ -474,9 +477,8 @@ function renderTableBody(el) {
 
         <!-- Category & SKU -->
         <td style="padding:14px 12px;">
-          <div style="display:flex; flex-direction:column; gap:4px;">
-            <span class="chip ${item.entity === 'BAR' ? 'chip--bar' : item.entity === 'GRILL' ? 'chip--grill' : 'chip--restaurant'}" style="align-self:flex-start; font-size:10px; font-weight:800;">
-              ${item.entity || 'KITCHEN'}
+          <div style="display:flex; flex-direction:column; gap:4px;">              <span class="chip ${item.product_group === 'BAR_GRILL' || item.entity === 'BAR' || item.entity === 'GRILL' ? 'chip--bar' : item.product_group === 'RESTAURANT' || item.entity === 'RESTAURANT' ? 'chip--restaurant' : 'chip--exclusive'}" style="align-self:flex-start; font-size:10px; font-weight:800; text-transform:uppercase;">
+              ${item.product_group === 'EXCLUSIVE' ? 'EXCLUSIVE' : item.product_group === 'BAR_GRILL' ? 'BAR & GRILL' : item.product_group === 'RESTAURANT' ? 'RESTAURANT' : (item.entity === 'BAR' || item.entity === 'GRILL' ? 'BAR & GRILL' : item.entity === 'RESTAURANT' || item.entity === 'KITCHEN' ? 'RESTAURANT' : 'RESTAURANT')}
             </span>
             <span style="font-family:var(--font-mono); font-size:12px; color:var(--color-on-surface-variant); font-weight:600;">${item.sku || '—'}</span>
           </div>

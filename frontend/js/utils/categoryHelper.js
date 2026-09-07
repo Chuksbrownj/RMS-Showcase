@@ -1,58 +1,64 @@
 /**
- * categoryHelper.js — Station and Category Resolution & Filtering
- * Supports 'ALL' | 'KITCHEN' | 'BAR' | 'GRILL'
+ * categoryHelper.js — Workspace Category Resolution & Filtering
+ * Supports 'ALL' | 'RESTAURANT' | 'BAR_GRILL' | 'EXCLUSIVE'
+ *
+ * Kitchen is treated as fulfillment/production context, not as a business workspace.
+ * For display/UI purposes, legacy kitchen-scoped items should resolve to Restaurant.
  */
 
 import { inventoryStore } from '../inventoryStore.js';
 
 export const CATEGORIES = [
-  { id: 'ALL',     label: 'All Categories', icon: 'apps' },
-  { id: 'KITCHEN', label: 'Kitchen',        icon: 'soup_kitchen' },
-  { id: 'BAR',     label: 'Bar',            icon: 'local_bar' },
-  { id: 'GRILL',   label: 'Grill',          icon: 'outdoor_grill' },
+  { id: 'ALL',         label: 'All Categories', icon: 'apps' },
+  { id: 'RESTAURANT', label: 'Restaurant',     icon: 'restaurant' },
+  { id: 'BAR_GRILL',  label: 'Bar & Grill',    icon: 'local_bar' },
+  { id: 'EXCLUSIVE',  label: 'Exclusive',      icon: 'stars' },
 ];
 
 /**
- * Resolves an item's category/station to 'KITCHEN' | 'BAR' | 'GRILL'
+ * Resolves an item's category/workspace to 'RESTAURANT' | 'BAR_GRILL' | 'EXCLUSIVE'
  * @param {object} item
- * @returns {'KITCHEN'|'BAR'|'GRILL'}
+ * @returns {'RESTAURANT'|'BAR_GRILL'|'EXCLUSIVE'}
  */
 export function resolveItemCategory(item) {
-  if (!item) return 'KITCHEN';
+  if (!item) return 'RESTAURANT';
 
-  let rawEntity = String(item.entity || item.category || item.station || '');
-  
-  if (!rawEntity && item.id) {
-    // Fallback lookup: If entity is missing (e.g. from historical backend data),
+  let rawGroup = String(item.product_group || item.entity || item.entity_id || item.category || item.station || '');
+
+  if (!rawGroup && item.id) {
+    // Fallback lookup: if product_group is missing (e.g. historical backend data),
     // look it up in the loaded inventory store
     const invItem = inventoryStore.getById(item.id);
     if (invItem) {
-      rawEntity = String(invItem.entity_id || invItem.entity || invItem.category || invItem.station || '');
+      rawGroup = String(invItem.product_group || invItem.entity_id || invItem.entity || invItem.category || invItem.station || '');
     }
   }
 
-  rawEntity = rawEntity.toUpperCase();
+  rawGroup = rawGroup.toUpperCase();
 
-  if (rawEntity === 'BAR' || rawEntity.includes('BAR') || rawEntity.includes('BEVERAGE') || rawEntity.includes('DRINK') || rawEntity.includes('WINE') || rawEntity.includes('COCKTAIL') || rawEntity.includes('BEER')) {
-    return 'BAR';
+  if (rawGroup === 'EXCLUSIVE' || rawGroup.includes('EXCLUSIVE')) {
+    return 'EXCLUSIVE';
   }
-  if (rawEntity === 'GRILL' || rawEntity.includes('GRILL') || rawEntity.includes('STEAK') || rawEntity.includes('BBQ') || rawEntity.includes('SUYA') || rawEntity.includes('BURGER') || rawEntity.includes('PATTY') || rawEntity.includes('RIB')) {
-    return 'GRILL';
+  if (rawGroup === 'BAR_GRILL' || rawGroup === 'BAR' || rawGroup === 'GRILL' || rawGroup.includes('BAR') || rawGroup.includes('GRILL') || rawGroup.includes('BEVERAGE') || rawGroup.includes('DRINK') || rawGroup.includes('WINE') || rawGroup.includes('COCKTAIL') || rawGroup.includes('BEER') || rawGroup.includes('SUYA') || rawGroup.includes('BURGER') || rawGroup.includes('PATTY') || rawGroup.includes('RIB') || rawGroup.includes('BBQ') || rawGroup.includes('STEAK')) {
+    return 'BAR_GRILL';
   }
-  if (rawEntity === 'KITCHEN' || rawEntity === 'RESTAURANT' || rawEntity.includes('KITCHEN') || rawEntity.includes('SOUP') || rawEntity.includes('RICE')) {
-    return 'KITCHEN';
+  if (rawGroup === 'RESTAURANT' || rawGroup === 'KITCHEN' || rawGroup.includes('RESTAURANT') || rawGroup.includes('KITCHEN') || rawGroup.includes('SOUP') || rawGroup.includes('RICE')) {
+    return 'RESTAURANT';
+  }
+  if (rawGroup === '' || rawGroup === 'KITCHEN' || rawGroup === 'UNKNOWN') {
+    return 'RESTAURANT';
   }
 
   // Fallback by item name analysis
   const name = String(item.name || item.itemName || '').toUpperCase();
   if (name.includes('NEGRONI') || name.includes('BEER') || name.includes('WINE') || name.includes('GIN') || name.includes('COCKTAIL') || name.includes('CHAPMAN') || name.includes('PALM WINE') || name.includes('PINT') || name.includes('IPA') || name.includes('LAGER') || name.includes('WHISKY') || name.includes('VODKA') || name.includes('RUM') || name.includes('TEQUILA') || name.includes('JUICE') || name.includes('WATER') || name.includes('SODA') || name.includes('TONIC')) {
-    return 'BAR';
+    return 'BAR_GRILL';
   }
   if (name.includes('TOMAHAWK') || name.includes('RIBEYE') || name.includes('STEAK') || name.includes('RIBS') || name.includes('BURGER') || name.includes('GRILL') || name.includes('SUYA') || name.includes('PATTY') || name.includes('ASPARAGUS SALAD') || name.includes('WINGS') || name.includes('SKEWER') || name.includes('BBQ')) {
-    return 'GRILL';
+    return 'BAR_GRILL';
   }
 
-  return 'KITCHEN';
+  return 'RESTAURANT';
 }
 
 /**

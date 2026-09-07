@@ -9,7 +9,7 @@ import { ws }             from '../ws.js';
 import { showToast }      from '../main.js';
 import { inventoryStore } from '../inventoryStore.js';
 import { staffStore }     from '../staffStore.js';
-import { getRole }        from '../auth.js';
+import { getRole, getWorkspaceId }  from '../auth.js';
 import { dashboardStore } from '../dashboardStore.js';
 import { kdsStore }       from '../kdsStore.js';
 import { posStore }       from '../posStore.js';
@@ -112,10 +112,10 @@ function generateShortId() {
 const TABLES = ['01', '02', '04', '08', '12', '15', '20', 'Bar-01', 'Takeout'];
 
 const CATEGORIES = [
-  { name: 'All Items',   icon: 'apps',                     color: '#202020', text: '#FFFFFF' },
-  { name: 'Bar',         icon: 'local_cafe',               color: '#4A122E', text: '#F472B6', entity: 'BAR' },
-  { name: 'Kitchen',     icon: 'soup_kitchen',             color: '#2A3F1D', text: '#A3E635', entity: 'RESTAURANT' },
-  { name: 'Grill & BBQ', icon: 'outdoor_grill',            color: '#4A1515', text: 'var(--color-error)', entity: 'GRILL' },
+  { name: 'All Items',       icon: 'apps',                   color: '#202020', text: '#FFFFFF' },
+  { name: 'Bar & Grill',     icon: 'local_bar',              color: '#4A122E', text: '#F472B6', entity: 'BAR_GRILL' },
+  { name: 'Restaurant',      icon: 'restaurant',             color: '#2A3F1D', text: '#A3E635', entity: 'RESTAURANT' },
+  { name: 'Exclusive',       icon: 'stars',                  color: '#4A1515', text: 'var(--color-error)', entity: 'EXCLUSIVE' },
 ];
 
 /* ── Resizable Cart Constants & Helpers ───────────────────────────────────── */
@@ -245,11 +245,12 @@ export function mountPos(el) {
 }
 
 function getFilteredItems() {
-  const allItems = inventoryStore.getMenuItems();
+  // Use workspace-filtered items: shows workspace items + EXCLUSIVE
+  const allItems = inventoryStore.getByWorkspace();
   if (activeCategory === 'All Items') return allItems;
-  if (activeCategory === 'Bar') return allItems.filter(i => i.entity === 'BAR');
-  if (activeCategory === 'Grill & BBQ') return allItems.filter(i => i.entity === 'GRILL');
-  if (activeCategory === 'Kitchen') return allItems.filter(i => i.entity === 'RESTAURANT');
+  if (activeCategory === 'Bar & Grill') return allItems.filter(i => i.entity_id === 'BAR_GRILL' || i.product_group === 'BAR_GRILL');
+  if (activeCategory === 'Restaurant') return allItems.filter(i => i.entity_id === 'RESTAURANT' || i.product_group === 'RESTAURANT');
+  if (activeCategory === 'Exclusive') return allItems.filter(i => i.product_group === 'EXCLUSIVE');
   return allItems;
 }
 
@@ -2118,8 +2119,12 @@ async function submitOrder(el) {
   const targetOrderId = (cartStatus === 'dirty' && existingOrderId) ? existingOrderId : generateShortId();
   const orderNumber = posStore.getCurrentOrderNumber() || 101;
 
+  // Get workspace from user's JWT context
+  const workspaceId = getWorkspaceId();
+
   const req = {
     order_id: targetOrderId,
+    workspace_id: workspaceId || '',
     source: 'WAITSTAFF_TABLET',
     order_type: isWalkIn ? 'WALK_IN' : 'DINE_IN',
     table_id: currentTable,
@@ -2127,6 +2132,7 @@ async function submitOrder(el) {
       item_id: c.item.id,
       name: c.item.name,
       entity_id: c.item.entity || 'RESTAURANT',
+      product_group: c.item.productGroup || '',
       quantity: c.qty,
       notes: c.notes
     }))

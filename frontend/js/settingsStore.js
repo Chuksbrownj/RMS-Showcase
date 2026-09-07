@@ -2,56 +2,70 @@
  * settingsStore.js — System Settings Store
  * Manages store details, tax config, receipt templates, and hardware settings.
  * Persists to localStorage for offline-first support.
+ *
+ * Settings are organized into three categories:
+ * 1. Global Settings: Apply to the entire business (currency, tax, business profile)
+ * 2. Workspace Settings: Per-workspace configuration (printed, menu, tables)
+ * 3. Kitchen Settings: Kitchen-specific configuration (KDS, printers)
  */
 
 import { getSettings, updateSettings } from './api.js';
 import { ws } from './ws.js';
-import { isAuthenticated, getToken } from './auth.js';
+import { isAuthenticated, getToken, getWorkspaceId, Workspaces } from './auth.js';
 
 const STORAGE_KEY = 'rms_settings';
 
 const DEFAULT_SETTINGS = {
-  // ── General / Store Details ──
-  general: {
+  // ── Global Settings (apply to entire business) ──
+  global: {
     businessName: 'Midnight Service',
     businessLogo: '',
     address: '123 Main St, New York, NY 10001',
     phone: '+1 555-0100',
     email: 'info@midnightservice.com',
     currencySymbol: '$',
-    bankName: 'First City Monument Bank',
-    accountNumber: '1029384756',
-    accountName: 'Midnight Lounge & Dining Ltd',
-    showBankDetailsOnCFD: true,
+    currencyCode: 'USD',
+    // Global tax configuration (can be overridden per workspace)
+    defaultTaxRate: 5.0,
+    defaultTaxInclusive: false,
   },
 
-  // ── Tax Configuration ──
-  taxes: {
-    globalTaxRate: 5.0,       // percent
-    taxInclusive: false,       // false = tax exclusive (added on top)
+  // ── Workspace Settings (per-workspace configuration) ──
+  workspaces: {
+    // Restaurant workspace settings
+    RESTAURANT: {
+      taxRate: 5.0,
+      taxInclusive: false,
+      printer: 'epson_tm_t88',
+      kdsPrinter: 'star_tsp143',
+      menuConfig: {},
+      operationalPreferences: {},
+      tablesVisible: true,
+      kdsConfig: {},
+    },
+    // Bar & Grill workspace settings
+    BAR_GRILL: {
+      taxRate: 5.0,
+      taxInclusive: false,
+      printer: 'epson_tm_t88',
+      kdsPrinter: 'star_tsp143',
+      menuConfig: {},
+      operationalPreferences: {},
+      tablesVisible: true,
+      kdsConfig: {},
+    },
   },
 
-  // ── Receipt Templates ──
-  receipts: {
-    headerMessage: '*** Midnight Service ***',
-    footerMessage: 'Thank you for dining with us!',
-    showWifiPassword: true,
-    wifiPassword: 'midnight2024',
-    printCustomerCopy: true,
-  },
-
-  // ── Hardware & Printers ──
-  hardware: {
-    posPrinter: 'epson_tm_t88',
-    kdsPrinter: 'star_tsp143',
-    cashDrawerEnabled: true,
+  // ── Kitchen Settings (shared across workspaces) ──
+  kitchen: {
+    kdsEnabled: true,
+    kitchenPrinter: 'star_tsp143',
+    productionConfig: {},
     autoOpenDrawer: true,
     printKotAutomatically: true,
-    useXprinterExe: false,
-    xprinterPrinterName: 'XP-80T',
   },
 
-  // ── CFD / Customer Facing Display ──
+  // ── CFD / Customer Facing Display (global) ──
   cfd: {
     // Media Carousel
     carouselImages: [
@@ -119,11 +133,16 @@ class SettingsStore {
         const parsed = JSON.parse(data);
         if (parsed && typeof parsed === 'object') {
           // Merge with defaults to handle new fields added in updates
+          // Support legacy flat structure and new structured structure
+          const workspaceSettings = parsed.workspaces || {};
           return {
-            general: { ...DEFAULT_SETTINGS.general, ...(parsed.general || {}) },
-            taxes: { ...DEFAULT_SETTINGS.taxes, ...(parsed.taxes || {}) },
-            receipts: { ...DEFAULT_SETTINGS.receipts, ...(parsed.receipts || {}) },
-            hardware: { ...DEFAULT_SETTINGS.hardware, ...(parsed.hardware || {}) },
+            global: { ...DEFAULT_SETTINGS.global, ...(parsed.global || parsed.general || {}) },
+            workspaces: {
+              ...DEFAULT_SETTINGS.workspaces,
+              RESTAURANT: { ...DEFAULT_SETTINGS.workspaces.RESTAURANT, ...(workspaceSettings.RESTAURANT || parsed.workspace_restaurant || {}) },
+              BAR_GRILL: { ...DEFAULT_SETTINGS.workspaces.BAR_GRILL, ...(workspaceSettings.BAR_GRILL || parsed.workspace_bar_grill || {}) },
+            },
+            kitchen: { ...DEFAULT_SETTINGS.kitchen, ...(parsed.kitchen || parsed.hardware || {}) },
             cfd: { ...DEFAULT_SETTINGS.cfd, ...(parsed.cfd || {}),
               carouselImages: Array.isArray(parsed.cfd?.carouselImages) ? parsed.cfd.carouselImages : DEFAULT_SETTINGS.cfd.carouselImages,
               bankAccounts: Array.isArray(parsed.cfd?.bankAccounts) && parsed.cfd.bankAccounts.length > 0 ? parsed.cfd.bankAccounts : DEFAULT_SETTINGS.cfd.bankAccounts,
@@ -148,22 +167,23 @@ class SettingsStore {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
       // Attempt to sync to backend only if authenticated
       if (isAuthenticated() && getToken()) {
-        // Send both flat keys (for new tablets to read) AND full nested state
-        const flatPayload = {
-          business_name:   state.general?.businessName,
-          currency_symbol: state.general?.currencySymbol,
-          currency_code:   state.general?.currencyCode || 'NGN',
-          tax_rate:        String(state.taxes?.globalTaxRate ?? 5),
-          phone:           state.general?.phone,
-          email:           state.general?.email,
-          address:         state.general?.address,
-          general:         state.general,
-          taxes:           state.taxes,
-          receipts:        state.receipts,
-          hardware:        state.hardware,
+        // Send structured settings to backend
+        const payload = {
+          // Global settings (flat keys for backwards compatibility)
+          business_name:   state.global?.businessName,
+          currency_symbol: state.global?.currencySymbol,
+          currency_code:   state.global?.currencyCode || 'USD',
+          tax_rate:        String(state.global?.defaultTaxRate ?? 5),
+          phone:           state.global?.phone,
+          email:           state.global?.email,
+          address:         state.global?.address,
+          // Full structured state
+          global:          state.global,
+          workspaces:      state.workspaces,
+          kitchen:         state.kitchen,
           cfd:             state.cfd,
         };
-        updateSettings(flatPayload).catch(() => {});
+        updateSettings(payload).catch(() => {});
       }
     } catch (e) {
       console.warn('Failed to save settings:', e);
@@ -177,24 +197,31 @@ class SettingsStore {
     try {
       const data = await getSettings();
       if (data && typeof data === 'object') {
-        // The backend returns a flat key-value map like:
-        // { currency_symbol: '₦', business_name: 'UJ Kitchen & Bar', tax_rate: '5', ... }
-        // We need to map these into the nested frontend settings structure.
+        // The backend returns settings data.
+        // We map the data into the nested frontend settings structure.
         const merged = JSON.parse(JSON.stringify(this.state)); // deep clone
 
-        if (data.business_name)   merged.general.businessName   = data.business_name;
-        if (data.currency_symbol) merged.general.currencySymbol = data.currency_symbol;
-        if (data.currency_code)   merged.general.currencyCode   = data.currency_code;
-        if (data.tax_rate != null) merged.taxes.globalTaxRate   = parseFloat(data.tax_rate) || merged.taxes.globalTaxRate;
-        if (data.phone)            merged.general.phone          = data.phone;
-        if (data.email)            merged.general.email          = data.email;
-        if (data.address)          merged.general.address        = data.address;
+        // Map flat keys to global settings
+        if (data.business_name)   merged.global.businessName   = data.business_name;
+        if (data.currency_symbol) merged.global.currencySymbol = data.currency_symbol;
+        if (data.currency_code)   merged.global.currencyCode   = data.currency_code;
+        if (data.tax_rate != null) merged.global.defaultTaxRate = parseFloat(data.tax_rate) || merged.global.defaultTaxRate;
+        if (data.phone)            merged.global.phone          = data.phone;
+        if (data.email)            merged.global.email          = data.email;
+        if (data.address)          merged.global.address        = data.address;
+
         // Also handle nested blobs if full settings were previously saved
-        if (data.general)   merged.general   = { ...merged.general, ...data.general };
-        if (data.taxes)     merged.taxes     = { ...merged.taxes, ...data.taxes };
-        if (data.receipts)  merged.receipts  = { ...merged.receipts, ...data.receipts };
-        if (data.hardware)  merged.hardware  = { ...merged.hardware, ...data.hardware };
-        if (data.cfd)       merged.cfd       = { ...merged.cfd, ...data.cfd };
+        if (data.global)   merged.global   = { ...merged.global, ...data.global };
+        if (data.workspaces) {
+          if (data.workspaces.RESTAURANT) {
+            merged.workspaces.RESTAURANT = { ...merged.workspaces.RESTAURANT, ...data.workspaces.RESTAURANT };
+          }
+          if (data.workspaces.BAR_GRILL) {
+            merged.workspaces.BAR_GRILL = { ...merged.workspaces.BAR_GRILL, ...data.workspaces.BAR_GRILL };
+          }
+        }
+        if (data.kitchen) merged.kitchen = { ...merged.kitchen, ...data.kitchen };
+        if (data.cfd)     merged.cfd       = { ...merged.cfd, ...data.cfd };
 
         this.state = merged;
         this._notifyLocally();
@@ -234,10 +261,29 @@ class SettingsStore {
 
   /* ── Getters / Helpers ─────────────────────────────────────────────────── */
 
-  getGeneral() { return { ...this.state.general }; }
-  getTaxes() { return { ...this.state.taxes }; }
-  getReceipts() { return { ...this.state.receipts }; }
-  getHardware() { return { ...this.state.hardware }; }
+  getCurrentWorkspace() {
+    return getWorkspaceId() || '';
+  }
+
+  getGlobal() { return { ...this.state.global }; }
+
+  /**
+   * Legacy/alias getter used by header brand, CFD, receipt printer, escpos, settings screen.
+   * Returns the same data as getGlobal() for backwards compatibility.
+   */
+  getGeneral() { return { ...this.state.global }; }
+
+  getWorkspaceSettings(workspaceId = null) {
+    const ws = workspaceId || this.getCurrentWorkspace();
+    if (!ws || !this.state.workspaces[ws]) {
+      // Fall back to RESTAURANT settings if workspace not found
+      return { ...this.state.workspaces.RESTAURANT };
+    }
+    return { ...this.state.workspaces[ws] };
+  }
+
+  getKitchen() { return { ...this.state.kitchen }; }
+
   getCFD() {
     const cfd = { ...this.state.cfd };
     cfd.carouselImages = [...(cfd.carouselImages || [])];
@@ -245,25 +291,37 @@ class SettingsStore {
     return cfd;
   }
 
+  // Legacy getters for backwards compatibility
+  getBusinessName() { return this.state.global.businessName || 'Restaurant'; }
+  getCurrencySymbol() { return this.state.global.currencySymbol || '$'; }
+  getTaxRate(workspaceId = null) {
+    const ws = this.getWorkspaceSettings(workspaceId);
+    return ws.taxRate || this.state.global.defaultTaxRate || 0;
+  }
+  isTaxInclusive(workspaceId = null) {
+    const ws = this.getWorkspaceSettings(workspaceId);
+    return ws.taxInclusive ?? this.state.global.defaultTaxInclusive ?? false;
+  }
+
   /* ── Section Updaters ──────────────────────────────────────────────────── */
 
-  updateGeneral(updates) {
-    this.state.general = { ...this.state.general, ...updates };
+  updateGlobal(updates) {
+    this.state.global = { ...this.state.global, ...updates };
     this._notify();
   }
 
-  updateTaxes(updates) {
-    this.state.taxes = { ...this.state.taxes, ...updates };
+  updateWorkspaceSettings(workspaceId, updates) {
+    if (!workspaceId) workspaceId = this.getCurrentWorkspace();
+    if (!workspaceId || !this.state.workspaces[workspaceId]) {
+      console.warn('[SettingsStore] Cannot update settings for unknown workspace:', workspaceId);
+      return;
+    }
+    this.state.workspaces[workspaceId] = { ...this.state.workspaces[workspaceId], ...updates };
     this._notify();
   }
 
-  updateReceipts(updates) {
-    this.state.receipts = { ...this.state.receipts, ...updates };
-    this._notify();
-  }
-
-  updateHardware(updates) {
-    this.state.hardware = { ...this.state.hardware, ...updates };
+  updateKitchen(updates) {
+    this.state.kitchen = { ...this.state.kitchen, ...updates };
     this._notify();
   }
 
@@ -313,34 +371,6 @@ class SettingsStore {
 
   /* ── Convenience Getters for Other Modules ─────────────────────────────── */
 
-  getTaxRate() {
-    return this.state.taxes.globalTaxRate || 0;
-  }
-
-  isTaxInclusive() {
-    return !!this.state.taxes.taxInclusive;
-  }
-
-  getCurrencySymbol() {
-    return this.state.general.currencySymbol || '$';
-  }
-
-  getBusinessName() {
-    return this.state.general.businessName || 'Restaurant';
-  }
-
-  getReceiptHeader() {
-    return this.state.receipts.headerMessage || '';
-  }
-
-  getReceiptFooter() {
-    return this.state.receipts.footerMessage || '';
-  }
-
-  isCashDrawerEnabled() {
-    return !!this.state.hardware.cashDrawerEnabled;
-  }
-
   getCFDCarouselImages() {
     return [...(this.state.cfd.carouselImages || [])].sort((a, b) => (a.order || 0) - (b.order || 0));
   }
@@ -361,9 +391,9 @@ class SettingsStore {
     const accounts = this.getBankAccounts();
     const primary = accounts[0] || {};
     return {
-      bankName: primary.bankName || this.state.general.bankName || '',
-      accountNumber: primary.accountNumber || this.state.general.accountNumber || '',
-      accountName: primary.accountName || this.state.general.accountName || '',
+      bankName: primary.bankName || this.state.global.bankName || '',
+      accountNumber: primary.accountNumber || this.state.global.accountNumber || '',
+      accountName: primary.accountName || this.state.global.accountName || '',
       showBankDetailsOnCFD: this.state.cfd.showBankDetailsOnCFD !== false,
       bankAccounts: accounts,
     };
@@ -374,13 +404,13 @@ class SettingsStore {
     if (Array.isArray(cfd.bankAccounts) && cfd.bankAccounts.length > 0) {
       return cfd.bankAccounts.map(b => ({ ...b }));
     }
-    // Fallback if general bank details exist
-    if (this.state.general.bankName || this.state.general.accountNumber) {
+    // Fallback if global bank details exist
+    if (this.state.global.bankName || this.state.global.accountNumber) {
       return [{
         id: 'bank_primary',
-        bankName: this.state.general.bankName || '',
-        accountName: this.state.general.accountName || '',
-        accountNumber: this.state.general.accountNumber || '',
+        bankName: this.state.global.bankName || '',
+        accountName: this.state.global.accountName || '',
+        accountNumber: this.state.global.accountNumber || '',
       }];
     }
     return [...DEFAULT_SETTINGS.cfd.bankAccounts];
@@ -394,12 +424,12 @@ class SettingsStore {
       accountName: (a.accountName || '').trim(),
       accountNumber: (a.accountNumber || '').trim(),
     }));
-    // Sync first bank to general state for backwards compatibility
+    // Sync first bank to global state for backwards compatibility
     if (this.state.cfd.bankAccounts.length > 0) {
       const first = this.state.cfd.bankAccounts[0];
-      this.state.general.bankName = first.bankName;
-      this.state.general.accountNumber = first.accountNumber;
-      this.state.general.accountName = first.accountName;
+      this.state.global.bankName = first.bankName;
+      this.state.global.accountNumber = first.accountNumber;
+      this.state.global.accountName = first.accountName;
     }
     this._notify();
   }

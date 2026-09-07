@@ -17,6 +17,7 @@ const (
 	EntityBar        EntityID = "BAR"
 	EntityGrill      EntityID = "GRILL"
 	EntityRestaurant EntityID = "RESTAURANT"
+	EntityKitchen    EntityID = "KITCHEN" // Exclusive item fulfillment station
 )
 
 type OrderStatus string
@@ -40,41 +41,45 @@ const (
 )
 
 type OrderItem struct {
-	ItemID    string   `json:"item_id"`
-	EntityID  EntityID `json:"entity_id"`
-	Name      string   `json:"name"`
-	UnitPrice float64  `json:"unit_price"`
-	Quantity  int      `json:"quantity"`
-	Notes     string   `json:"notes,omitempty"`
+	ItemID       string       `json:"item_id"`
+	EntityID     EntityID     `json:"entity_id"`
+	ProductGroup ProductGroup `json:"product_group,omitempty"`
+	Name         string       `json:"name"`
+	UnitPrice    float64      `json:"unit_price"`
+	Quantity     int          `json:"quantity"`
+	Notes        string       `json:"notes,omitempty"`
 }
 
 type SubTicket struct {
-	SubTicketID   string          `json:"sub_ticket_id"`
-	ParentOrderID string          `json:"parent_order_id"`
-	EntityID      EntityID        `json:"entity_id"`
-	Items         []OrderItem     `json:"items"`
-	Status        SubTicketStatus `json:"status"`
-	CreatedAt     time.Time       `json:"created_at"`
+	SubTicketID     string          `json:"sub_ticket_id"`
+	ParentOrderID   string          `json:"parent_order_id"`
+	EntityID        EntityID        `json:"entity_id"`
+	OriginWorkspace WorkspaceID     `json:"origin_workspace,omitempty"`
+	Items           []OrderItem     `json:"items"`
+	Status          SubTicketStatus `json:"status"`
+	CreatedAt       time.Time       `json:"created_at"`
 }
 
 type MasterOrder struct {
-	OrderID    string      `json:"order_id"`
-	Source     OrderSource `json:"source"`
-	TableID    string      `json:"table_id,omitempty"`
-	Items      []OrderItem `json:"items"`
-	SubTickets []SubTicket `json:"sub_tickets"`
-	Subtotal   float64     `json:"subtotal"`
-	Tax        float64     `json:"tax"`
-	Total      float64     `json:"total"`
-	Status     OrderStatus `json:"status"`
-	ServerNotes string     `json:"server_notes,omitempty"`
-	CreatedAt  time.Time   `json:"created_at"`
+	OrderID         string      `json:"order_id"`
+	WorkspaceID     WorkspaceID `json:"workspace_id"`
+	Source          OrderSource `json:"source"`
+	TableID         string      `json:"table_id,omitempty"`
+	Items           []OrderItem `json:"items"`
+	SubTickets      []SubTicket `json:"sub_tickets"`
+	Subtotal        float64     `json:"subtotal"`
+	Tax             float64     `json:"tax"`
+	Total           float64     `json:"total"`
+	Status          OrderStatus `json:"status"`
+	ServerNotes     string      `json:"server_notes,omitempty"`
+	CreatedAt       time.Time   `json:"created_at"`
 }
 
 type CreateOrderRequest struct {
-	Source  OrderSource        `json:"source"`
-	TableID string             `json:"table_id,omitempty"`
-	Items   []OrderItemRequest `json:"items"`
+	WorkspaceID WorkspaceID       `json:"workspace_id"`
+	Source      OrderSource       `json:"source"`
+	TableID     string            `json:"table_id,omitempty"`
+	Items       []OrderItemRequest `json:"items"`
 }
 
 type OrderItemRequest struct {
@@ -85,18 +90,19 @@ type OrderItemRequest struct {
 }
 
 type InventoryRecord struct {
-	ItemID            string  `json:"item_id"`
-	EntityID          string  `json:"entity_id"`
-	Name              string  `json:"name"`
-	Quantity          float64 `json:"quantity"`
-	Unit              string  `json:"unit"`
-	LowStockThreshold float64 `json:"low_stock_threshold"`
-	SKU               string  `json:"sku"`
-	CostPriceCents    int64   `json:"cost_price_cents"`
-	SellingPriceCents int64   `json:"selling_price_cents"`
-	Image             string  `json:"image"`
-	IsRawIngredient   bool    `json:"is_raw_ingredient"`
-	RecipeJSON        string  `json:"recipe_json"`
+	ItemID            string       `json:"item_id"`
+	EntityID          string       `json:"entity_id"`
+	ProductGroup      ProductGroup `json:"product_group"`
+	Name              string       `json:"name"`
+	Quantity          float64      `json:"quantity"`
+	Unit              string       `json:"unit"`
+	LowStockThreshold float64      `json:"low_stock_threshold"`
+	SKU               string       `json:"sku"`
+	CostPriceCents    int64        `json:"cost_price_cents"`
+	SellingPriceCents int64        `json:"selling_price_cents"`
+	Image             string       `json:"image"`
+	IsRawIngredient   bool         `json:"is_raw_ingredient"`
+	RecipeJSON        string       `json:"recipe_json"`
 }
 
 // Staff / Employee models
@@ -118,6 +124,7 @@ type StaffEmployee struct {
 	Avatar                 string  `json:"avatar"`
 	Status                 string  `json:"status"`
 	FingerprintID          int     `json:"fingerprintId"`
+	WorkspaceID            string  `json:"workspace_id"` // Empty = global (all workspaces)
 }
 
 type CreateStaffPayload struct {
@@ -134,6 +141,7 @@ type CreateStaffPayload struct {
 	EmergencyContactName   string  `json:"emergencyContactName"`
 	EmergencyContactPhone  string  `json:"emergencyContactPhone"`
 	FingerprintID          int     `json:"fingerprintId"`
+	WorkspaceID            string  `json:"workspace_id"`
 }
 
 type UpdateStaffPayload struct {
@@ -151,4 +159,5 @@ type UpdateStaffPayload struct {
 	EmergencyContactPhone  string  `json:"emergencyContactPhone,omitempty"`
 	Status                 string  `json:"status,omitempty"`
 	FingerprintID          *int    `json:"fingerprintId,omitempty"` // pointer to allow 0
+	WorkspaceID            string  `json:"workspace_id,omitempty"`
 }

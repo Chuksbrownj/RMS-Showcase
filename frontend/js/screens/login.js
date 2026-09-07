@@ -345,3 +345,8 @@ function updatePinDots(el) {
     }
   }
 }
+
+export function getPin() {
+  return pin;
+}
+

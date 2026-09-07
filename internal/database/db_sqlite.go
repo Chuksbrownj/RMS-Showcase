@@ -214,6 +214,55 @@ func (s *sqliteDB) migrate() error {
 		UPDATE inventory SET selling_price_cents = cost_price_cents + 50
 		WHERE selling_price_cents <= 0`)
 
+	// ── Phase 2: Workspace Migration ──────────────────────────────
+	// Add workspace table
+	_, _ = s.db.Exec(`
+		CREATE TABLE IF NOT EXISTS workspaces (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			display_name TEXT NOT NULL,
+			is_active INTEGER DEFAULT 1
+		)`)
+
+	// Add workspace_id to orders (settlement/origin workspace)
+	_, _ = s.db.Exec(`ALTER TABLE orders ADD COLUMN workspace_id TEXT DEFAULT ''`)
+
+	// Add workspace_id to transactions (settlement workspace)
+	_, _ = s.db.Exec(`ALTER TABLE transactions ADD COLUMN workspace_id TEXT DEFAULT ''`)
+
+	// Add workspace_id to staff (empty = global)
+	_, _ = s.db.Exec(`ALTER TABLE staff ADD COLUMN workspace_id TEXT DEFAULT ''`)
+
+	// Add product_group to inventory (RESTAURANT | BAR_GRILL | EXCLUSIVE)
+	_, _ = s.db.Exec(`ALTER TABLE inventory ADD COLUMN product_group TEXT DEFAULT 'RESTAURANT'`)
+
+	// Backfill product_group from entity_id for existing inventory items
+	// BAR/GRILL → BAR_GRILL, RESTAURANT → RESTAURANT (already default)
+	_, _ = s.db.Exec(`UPDATE inventory SET product_group = 'BAR_GRILL' WHERE entity_id IN ('BAR', 'GRILL') AND (product_group = 'RESTAURANT' OR product_group = '')`)
+
+	// Backfill workspace_id on orders using item entity composition:
+	// If order has any RESTAURANT items → RESTAURANT, else → BAR_GRILL
+	_, _ = s.db.Exec(`
+		UPDATE orders SET workspace_id = 'RESTAURANT'
+		WHERE workspace_id = '' AND items_json LIKE '%RESTAURANT%'`)
+	_, _ = s.db.Exec(`
+		UPDATE orders SET workspace_id = 'BAR_GRILL'
+		WHERE workspace_id = '' AND (items_json LIKE '%BAR%' OR items_json LIKE '%GRILL%')`)
+
+	// Backfill workspace_id on transactions using order's workspace
+	_, _ = s.db.Exec(`
+		UPDATE transactions SET workspace_id = (
+			SELECT workspace_id FROM orders WHERE orders.order_id = transactions.order_id
+		) WHERE workspace_id = '' AND EXISTS (
+			SELECT 1 FROM orders WHERE orders.order_id = transactions.order_id AND orders.workspace_id != ''
+		)`)
+
+	// Add indexes for workspace-scoped queries
+	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_orders_workspace ON orders(workspace_id)`)
+	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_transactions_workspace ON transactions(workspace_id)`)
+	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_staff_workspace ON staff(workspace_id)`)
+	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_inventory_product_group ON inventory(product_group)`)
+
 	return nil
 }
 
@@ -222,6 +271,21 @@ func (s *sqliteDB) migrate() error {
 // ─────────────────────────────────────────────────────────────
 
 func (s *sqliteDB) seed() error {
+
+	// Seed workspaces if not already present
+	seedWorkspaces := []struct {
+		id          string
+		name        string
+		displayName string
+	}{
+		{"RESTAURANT", "Restaurant", "Restaurant"},
+		{"BAR_GRILL", "Bar & Grill", "Bar & Grill"},
+	}
+	for _, ws := range seedWorkspaces {
+		if _, err := s.db.Exec(`INSERT OR IGNORE INTO workspaces (id, name, display_name, is_active) VALUES (?, ?, ?, 1)`, ws.id, ws.name, ws.displayName); err != nil {
+			log.Println("[DB] Workspace seed error for", ws.name, ":", err)
+		}
+	}
 
 	seedStaff := []struct {
 		id         string
@@ -262,37 +326,38 @@ func (s *sqliteDB) seed() error {
 
 	// Seed default inventory items if not already present
 	seedItems := []struct {
-		id         string
-		entity     string
-		name       string
-		quantity   float64
-		unit       string
-		min        float64
-		sku        string
-		costCents  int64
-		sellCents  int64
-		image      string
-		isRaw      int
-		recipeJSON string
+		id           string
+		entity       string
+		productGroup string
+		name         string
+		quantity     float64
+		unit         string
+		min          float64
+		sku          string
+		costCents    int64
+		sellCents    int64
+		image        string
+		isRaw        int
+		recipeJSON   string
 	}{
 		// Raw ingredients
-		{"raw_patty_01", "GRILL", "Prime Beef Patty (180g)", 45, "pcs", 15, "RAW-PATTY-01", 320, 480, "https://images.unsplash.com/photo-1550547660-d9450f859349?w=400&auto=format&fit=crop&q=60", 1, "[]"},
-		{"raw_bun_01", "GRILL", "Artisan Brioche Buns", 60, "pcs", 20, "RAW-BUN-01", 55, 85, "https://images.unsplash.com/photo-1586190848861-99aa4a171e90?w=400&auto=format&fit=crop&q=60", 1, "[]"},
-		{"raw_gin_01", "BAR", "Artisanal Dry Gin", 14, "L", 4, "RAW-GIN-01", 1650, 2475, "https://images.unsplash.com/photo-1527061011665-3652c757a4d4?w=400&auto=format&fit=crop&q=60", 1, "[]"},
-		{"raw_tonic_01", "BAR", "Premium Tonic Water", 48, "pcs", 12, "RAW-TONIC-01", 120, 180, "https://images.unsplash.com/photo-1622483767028-3f66f32aef97?w=400&auto=format&fit=crop&q=60", 1, "[]"},
+		{"raw_patty_01", "GRILL", "BAR_GRILL", "Prime Beef Patty (180g)", 45, "pcs", 15, "RAW-PATTY-01", 320, 480, "https://images.unsplash.com/photo-1550547660-d9450f859349?w=400&auto=format&fit=crop&q=60", 1, "[]"},
+		{"raw_bun_01", "GRILL", "BAR_GRILL", "Artisan Brioche Buns", 60, "pcs", 20, "RAW-BUN-01", 55, 85, "https://images.unsplash.com/photo-1586190848861-99aa4a171e90?w=400&auto=format&fit=crop&q=60", 1, "[]"},
+		{"raw_gin_01", "BAR", "BAR_GRILL", "Artisanal Dry Gin", 14, "L", 4, "RAW-GIN-01", 1650, 2475, "https://images.unsplash.com/photo-1527061011665-3652c757a4d4?w=400&auto=format&fit=crop&q=60", 1, "[]"},
+		{"raw_tonic_01", "BAR", "BAR_GRILL", "Premium Tonic Water", 48, "pcs", 12, "RAW-TONIC-01", 120, 180, "https://images.unsplash.com/photo-1622483767028-3f66f32aef97?w=400&auto=format&fit=crop&q=60", 1, "[]"},
 		// Menu items
-		{"item_burger_01", "GRILL", "Signature Midnight Burger", 30, "pcs", 10, "ITEM-BURGER-01", 450, 1450, "https://images.unsplash.com/photo-1568901346375-23c9450c58cd?w=400&auto=format&fit=crop&q=60", 0, `[{"ingredientId":"raw_patty_01","quantity":1,"uom":"pcs"},{"ingredientId":"raw_bun_01","quantity":1,"uom":"pcs"}]`},
-		{"item_gintonic_01", "BAR", "Midnight G&T Cocktail", 25, "pcs", 8, "ITEM-GT-01", 250, 1200, "https://images.unsplash.com/photo-1551024506-0bccd828d307?w=400&auto=format&fit=crop&q=60", 0, `[{"ingredientId":"raw_gin_01","quantity":0.05,"uom":"L"},{"ingredientId":"raw_tonic_01","quantity":1,"uom":"pcs"}]`},
-		{"beer_pint_01", "BAR", "Craft IPA (Pint)", 48, "pcs", 12, "BAR-001-IPA", 210, 650, "https://images.unsplash.com/photo-1608270586620-248524c67de9?w=400&auto=format&fit=crop&q=60", 0, "[]"},
-		{"cocktail_01", "BAR", "Midnight Negroni", 32, "pcs", 8, "BAR-002-NEG", 420, 1400, "https://lh3.googleusercontent.com/aida-public/AB6AXuCw7lq7O044v7CwARgEATF9rmyPZJRQ2hYpqyAeFZ8T95HiKKa8goZ3G6r0PhqJhpbYc_031pskaRoz89ybt3LP1sgmwU4j5LWK5SjS73LPN0HovzcbpPdcb02ImdYUWak6C5U3_28KToNg81CCbu_rcGPHmnSd_OArB4V6jnWqzL9kPmOoy2Arud-r6b-lNcxj3Y7EIUKYrXnXAbNAVekRrVSKYJqh-wublWc1o0iO8vqOBBPbBQkxkA", 0, `[{"ingredientId":"raw_gin_01","quantity":0.05,"uom":"L"}]`},
-		{"soft_drink_01", "BAR", "San Pellegrino Sparkling", 6, "pcs", 10, "BAR-003-SP", 110, 400, "https://images.unsplash.com/photo-1551024709-8f23befc6f87?w=400&auto=format&fit=crop&q=60", 0, "[]"},
-		{"wine_01", "BAR", "Reserve Pinot Noir", 18, "pcs", 5, "BAR-004-PIN", 850, 1600, "https://images.unsplash.com/photo-1510812431401-41d2bd2722f3?w=400&auto=format&fit=crop&q=60", 0, "[]"},
-		{"burger_classic", "GRILL", "Truffle Angus Burger", 24, "pcs", 8, "GRL-001-BGR", 580, 1850, "https://images.unsplash.com/photo-1568901346375-23c9450c58cd?w=400&auto=format&fit=crop&q=60", 0, `[{"ingredientId":"raw_patty_01","quantity":1,"uom":"pcs"},{"ingredientId":"raw_bun_01","quantity":1,"uom":"pcs"}]`},
-		{"grilled_ribs", "GRILL", "Smoked Bourbon Ribs", 14, "pcs", 5, "GRL-002-RIB", 940, 2600, "https://images.unsplash.com/photo-1544025162-d76694265947?w=400&auto=format&fit=crop&q=60", 0, "[]"},
-		{"grill_salad", "GRILL", "Charred Caesar Salad", 15, "pcs", 6, "GRL-003-SAL", 290, 950, "https://images.unsplash.com/photo-1540420773420-3366772f4999?w=400&auto=format&fit=crop&q=60", 0, "[]"},
-		{"steak_250g", "RESTAURANT", "Dry-Aged Tomahawk (250g)", 16, "pcs", 6, "RES-001-STK", 1450, 3800, "https://lh3.googleusercontent.com/aida-public/AB6AXuCGOz9LP8hn595QIAZGmsBOv-Ot1EoH3UNtPofKGnP8uAY2WmtJ-WoHsJaJjbe0B6Te4PYvhmq7INvRJorWL8SbKMEYfoXTRIf_8zTa3iYZoROEDSoiHZzt2uv64bUP1KNIHDAGhA_VvL6XLhv2NVXQb1F9MA5zcHkPNkLowtLJWRZdRBwl8sVf0YUFZ_xKv9nL2CinDxZib7PJ4E79TTz_lNdgTaoqnWMZa7klNSU4sNiNcU3yStZggA", 0, "[]"},
-		{"pasta_bolognese", "RESTAURANT", "Wild Mushroom Tagliatelle", 20, "pcs", 5, "RES-002-PST", 490, 2200, "https://images.unsplash.com/photo-1621996346565-e3d5d62817ee?w=400&auto=format&fit=crop&q=60", 0, "[]"},
-		{"dessert_01", "RESTAURANT", "Dark Chocolate Fondant", 25, "pcs", 8, "RES-003-DST", 310, 1100, "https://images.unsplash.com/photo-1606313564200-e75d5e30476c?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+		{"item_burger_01", "GRILL", "BAR_GRILL", "Signature Midnight Burger", 30, "pcs", 10, "ITEM-BURGER-01", 450, 1450, "https://images.unsplash.com/photo-1568901346375-23c9450c58cd?w=400&auto=format&fit=crop&q=60", 0, `[{"ingredientId":"raw_patty_01","quantity":1,"uom":"pcs"},{"ingredientId":"raw_bun_01","quantity":1,"uom":"pcs"}]`},
+		{"item_gintonic_01", "BAR", "BAR_GRILL", "Midnight G&T Cocktail", 25, "pcs", 8, "ITEM-GT-01", 250, 1200, "https://images.unsplash.com/photo-1551024506-0bccd828d307?w=400&auto=format&fit=crop&q=60", 0, `[{"ingredientId":"raw_gin_01","quantity":0.05,"uom":"L"},{"ingredientId":"raw_tonic_01","quantity":1,"uom":"pcs"}]`},
+		{"beer_pint_01", "BAR", "BAR_GRILL", "Craft IPA (Pint)", 48, "pcs", 12, "BAR-001-IPA", 210, 650, "https://images.unsplash.com/photo-1608270586620-248524c67de9?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+		{"cocktail_01", "BAR", "BAR_GRILL", "Midnight Negroni", 32, "pcs", 8, "BAR-002-NEG", 420, 1400, "https://lh3.googleusercontent.com/aida-public/AB6AXuCw7lq7O044v7CwARgEATF9rmyPZJRQ2hYpqyAeFZ8T95HiKKa8goZ3G6r0PhqJhpbYc_031pskaRoz89ybt3LP1sgmwU4j5LWK5SjS73LPN0HovzcbpPdcb02ImdYUWak6C5U3_28KToNg81CCbu_rcGPHmnSd_OArB4V6jnWqzL9kPmOoy2Arud-r6b-lNcxj3Y7EIUKYrXnXAbNAVekRrVSKYJqh-wublWc1o0iO8vqOBBPbBQkxkA", 0, `[{"ingredientId":"raw_gin_01","quantity":0.05,"uom":"L"}]`},
+		{"soft_drink_01", "BAR", "BAR_GRILL", "San Pellegrino Sparkling", 6, "pcs", 10, "BAR-003-SP", 110, 400, "https://images.unsplash.com/photo-1551024709-8f23befc6f87?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+		{"wine_01", "BAR", "BAR_GRILL", "Reserve Pinot Noir", 18, "pcs", 5, "BAR-004-PIN", 850, 1600, "https://images.unsplash.com/photo-1510812431401-41d2bd2722f3?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+		{"burger_classic", "GRILL", "BAR_GRILL", "Truffle Angus Burger", 24, "pcs", 8, "GRL-001-BGR", 580, 1850, "https://images.unsplash.com/photo-1568901346375-23c9450c58cd?w=400&auto=format&fit=crop&q=60", 0, `[{"ingredientId":"raw_patty_01","quantity":1,"uom":"pcs"},{"ingredientId":"raw_bun_01","quantity":1,"uom":"pcs"}]`},
+		{"grilled_ribs", "GRILL", "BAR_GRILL", "Smoked Bourbon Ribs", 14, "pcs", 5, "GRL-002-RIB", 940, 2600, "https://images.unsplash.com/photo-1544025162-d76694265947?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+		{"grill_salad", "GRILL", "BAR_GRILL", "Charred Caesar Salad", 15, "pcs", 6, "GRL-003-SAL", 290, 950, "https://images.unsplash.com/photo-1540420773420-3366772f4999?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+		{"steak_250g", "RESTAURANT", "RESTAURANT", "Dry-Aged Tomahawk (250g)", 16, "pcs", 6, "RES-001-STK", 1450, 3800, "https://lh3.googleusercontent.com/aida-public/AB6AXuCGOz9LP8hn595QIAZGmsBOv-Ot1EoH3UNtPofKGnP8uAY2WmtJ-WoHsJaJjbe0B6Te4PYvhmq7INvRJorWL8SbKMEYfoXTRIf_8zTa3iYZoROEDSoiHZzt2uv64bUP1KNIHDAGhA_VvL6XLhv2NVXQb1F9MA5zcHkPNkLowtLJWRZdRBwl8sVf0YUFZ_xKv9nL2CinDxZib7PJ4E79TTz_lNdgTaoqnWMZa7klNSU4sNiNcU3yStZggA", 0, "[]"},
+		{"pasta_bolognese", "RESTAURANT", "RESTAURANT", "Wild Mushroom Tagliatelle", 20, "pcs", 5, "RES-002-PST", 490, 2200, "https://images.unsplash.com/photo-1621996346565-e3d5d62817ee?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+		{"dessert_01", "RESTAURANT", "RESTAURANT", "Dark Chocolate Fondant", 25, "pcs", 8, "RES-003-DST", 310, 1100, "https://images.unsplash.com/photo-1606313564200-e75d5e30476c?w=400&auto=format&fit=crop&q=60", 0, "[]"},
 	}
 
 	for _, item := range seedItems {
@@ -302,9 +367,9 @@ func (s *sqliteDB) seed() error {
 		}
 		if _, err := s.db.Exec(`
 			INSERT OR IGNORE INTO inventory
-			(item_id, entity_id, name, quantity, unit, low_stock_threshold, sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			item.id, item.entity, item.name, item.quantity, item.unit, item.min, item.sku, item.costCents, item.sellCents, item.image, item.isRaw, recipe,
+			(item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold, sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			item.id, item.entity, item.productGroup, item.name, item.quantity, item.unit, item.min, item.sku, item.costCents, item.sellCents, item.image, item.isRaw, recipe,
 		); err != nil {
 			log.Println("[DB] Inventory seed error for", item.name, ":", err)
 		}
@@ -367,9 +432,9 @@ func (s *sqliteDB) PersistOrder(order *models.MasterOrder) error {
 
 	_, err = s.db.Exec(`
 		INSERT OR REPLACE INTO orders
-			(order_id, source, table_id, subtotal, tax, total, status, server_notes, items_json, sub_tickets_json, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		order.OrderID, string(order.Source), order.TableID,
+			(order_id, workspace_id, source, table_id, subtotal, tax, total, status, server_notes, items_json, sub_tickets_json, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		order.OrderID, string(order.WorkspaceID), string(order.Source), order.TableID,
 		order.Subtotal, order.Tax, order.Total, string(order.Status),
 		order.ServerNotes,
 		string(itemsJSON), string(subJSON),
@@ -387,7 +452,7 @@ func (s *sqliteDB) PersistOrder(order *models.MasterOrder) error {
 
 func (s *sqliteDB) ListOrders() ([]models.MasterOrder, error) {
 	rows, err := s.db.Query(`
-		SELECT order_id, source, table_id, subtotal, tax, total, status, server_notes, items_json, sub_tickets_json, created_at
+		SELECT order_id, workspace_id, source, table_id, subtotal, tax, total, status, server_notes, items_json, sub_tickets_json, created_at
 		FROM orders ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, err
@@ -397,11 +462,12 @@ func (s *sqliteDB) ListOrders() ([]models.MasterOrder, error) {
 	var orders []models.MasterOrder
 	for rows.Next() {
 		var o models.MasterOrder
-		var src, tableID, status, serverNotes, itemsJSON, subJSON, createdAt string
-		if err := rows.Scan(&o.OrderID, &src, &tableID, &o.Subtotal, &o.Tax, &o.Total,
+		var wsID, src, tableID, status, serverNotes, itemsJSON, subJSON, createdAt string
+		if err := rows.Scan(&o.OrderID, &wsID, &src, &tableID, &o.Subtotal, &o.Tax, &o.Total,
 			&status, &serverNotes, &itemsJSON, &subJSON, &createdAt); err != nil {
 			return nil, err
 		}
+		o.WorkspaceID = models.WorkspaceID(wsID)
 		o.Source = models.OrderSource(src)
 		o.TableID = tableID
 		o.Status = models.OrderStatus(status)
@@ -414,13 +480,109 @@ func (s *sqliteDB) ListOrders() ([]models.MasterOrder, error) {
 	return orders, rows.Err()
 }
 
+func (s *sqliteDB) ListOrdersByWorkspace(workspaceID string) ([]models.MasterOrder, error) {
+	rows, err := s.db.Query(`
+		SELECT order_id, workspace_id, source, table_id, subtotal, tax, total, status, server_notes, items_json, sub_tickets_json, created_at
+		FROM orders WHERE workspace_id = ? ORDER BY created_at DESC`, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var orders []models.MasterOrder
+	for rows.Next() {
+		var o models.MasterOrder
+		var wsID, src, tableID, status, serverNotes, itemsJSON, subJSON, createdAt string
+		if err := rows.Scan(&o.OrderID, &wsID, &src, &tableID, &o.Subtotal, &o.Tax, &o.Total,
+			&status, &serverNotes, &itemsJSON, &subJSON, &createdAt); err != nil {
+			return nil, err
+		}
+		o.WorkspaceID = models.WorkspaceID(wsID)
+		o.Source = models.OrderSource(src)
+		o.TableID = tableID
+		o.Status = models.OrderStatus(status)
+		o.ServerNotes = serverNotes
+		_ = json.Unmarshal([]byte(itemsJSON), &o.Items)
+		_ = json.Unmarshal([]byte(subJSON), &o.SubTickets)
+		o.CreatedAt, _ = time.Parse(time.RFC3339, createdAt)
+		orders = append(orders, o)
+	}
+	return orders, rows.Err()
+}
+
+func (s *sqliteDB) ListOrdersScoped(scopeWorkspace string, isKitchen bool) ([]models.MasterOrder, error) {
+	var query string
+	var args []interface{}
+
+	if scopeWorkspace == "" && !isKitchen {
+		// Global scope: return all orders
+		query = `
+			SELECT order_id, workspace_id, source, table_id, subtotal, tax, total, status, server_notes, items_json, sub_tickets_json, created_at
+			FROM orders ORDER BY created_at DESC`
+	} else if isKitchen {
+		// Kitchen scope: return orders that have EXCLUSIVE product_group items
+		// We check if items_json contains EXCLUSIVE product_group markers
+		query = `
+			SELECT DISTINCT o.order_id, o.workspace_id, o.source, o.table_id, o.subtotal, o.tax, o.total, o.status, o.server_notes, o.items_json, o.sub_tickets_json, o.created_at
+			FROM orders o
+			WHERE o.workspace_id IN (?, '')
+			   OR o.items_json LIKE '%"product_group":"EXCLUSIVE"%'
+			ORDER BY o.created_at DESC`
+		args = append(args, scopeWorkspace)
+	} else {
+		// Workspace scope: return only orders from that workspace
+		query = `
+			SELECT order_id, workspace_id, source, table_id, subtotal, tax, total, status, server_notes, items_json, sub_tickets_json, created_at
+			FROM orders WHERE workspace_id = ? ORDER BY created_at DESC`
+		args = append(args, scopeWorkspace)
+	}
+
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var orders []models.MasterOrder
+	for rows.Next() {
+		var o models.MasterOrder
+		var wsID, src, tableID, status, serverNotes, itemsJSON, subJSON, createdAt string
+		if err := rows.Scan(&o.OrderID, &wsID, &src, &tableID, &o.Subtotal, &o.Tax, &o.Total,
+			&status, &serverNotes, &itemsJSON, &subJSON, &createdAt); err != nil {
+			return nil, err
+		}
+		o.WorkspaceID = models.WorkspaceID(wsID)
+		o.Source = models.OrderSource(src)
+		o.TableID = tableID
+		o.Status = models.OrderStatus(status)
+		o.ServerNotes = serverNotes
+		_ = json.Unmarshal([]byte(itemsJSON), &o.Items)
+		_ = json.Unmarshal([]byte(subJSON), &o.SubTickets)
+		o.CreatedAt, _ = time.Parse(time.RFC3339, createdAt)
+		orders = append(orders, o)
+	}
+	return orders, rows.Err()
+}
+
+func (s *sqliteDB) GetOrderWorkspaceID(orderID string) (string, error) {
+	var workspaceID string
+	err := s.db.QueryRow(`SELECT workspace_id FROM orders WHERE order_id = ?`, orderID).Scan(&workspaceID)
+	if err == sql.ErrNoRows {
+		return "", ErrOrderNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	return workspaceID, nil
+}
+
 func (s *sqliteDB) GetOrder(orderID string) (*models.MasterOrder, error) {
 	var o models.MasterOrder
-	var src, tableID, status, serverNotes, itemsJSON, subJSON, createdAt string
+	var wsID, src, tableID, status, serverNotes, itemsJSON, subJSON, createdAt string
 	err := s.db.QueryRow(`
-		SELECT order_id, source, table_id, subtotal, tax, total, status, server_notes, items_json, sub_tickets_json, created_at
+		SELECT order_id, workspace_id, source, table_id, subtotal, tax, total, status, server_notes, items_json, sub_tickets_json, created_at
 		FROM orders WHERE order_id=?`, orderID).Scan(
-		&o.OrderID, &src, &tableID, &o.Subtotal, &o.Tax, &o.Total,
+		&o.OrderID, &wsID, &src, &tableID, &o.Subtotal, &o.Tax, &o.Total,
 		&status, &serverNotes, &itemsJSON, &subJSON, &createdAt,
 	)
 	if err == sql.ErrNoRows {
@@ -429,6 +591,7 @@ func (s *sqliteDB) GetOrder(orderID string) (*models.MasterOrder, error) {
 	if err != nil {
 		return nil, err
 	}
+	o.WorkspaceID = models.WorkspaceID(wsID)
 	o.Source = models.OrderSource(src)
 	o.TableID = tableID
 	o.Status = models.OrderStatus(status)
@@ -455,16 +618,17 @@ func (s *sqliteDB) UpdateOrderNotes(orderID, notes string) error {
 	// Re-read the full row so the sync payload keeps every D1 column in sync
 	// (INSERT OR REPLACE would wipe columns omitted from the payload).
 	var o models.MasterOrder
-	var src, tableID, status, serverNotes, itemsJSON, subJSON, createdAt string
+	var wsID, src, tableID, status, serverNotes, itemsJSON, subJSON, createdAt string
 	err = s.db.QueryRow(`
-		SELECT order_id, source, table_id, subtotal, tax, total, status, server_notes, items_json, sub_tickets_json, created_at
+		SELECT order_id, workspace_id, source, table_id, subtotal, tax, total, status, server_notes, items_json, sub_tickets_json, created_at
 		FROM orders WHERE order_id=?`, orderID).Scan(
-		&o.OrderID, &src, &tableID, &o.Subtotal, &o.Tax, &o.Total,
+		&o.OrderID, &wsID, &src, &tableID, &o.Subtotal, &o.Tax, &o.Total,
 		&status, &serverNotes, &itemsJSON, &subJSON, &createdAt,
 	)
 	if err != nil {
 		return err
 	}
+	o.WorkspaceID = models.WorkspaceID(wsID)
 	o.Source = models.OrderSource(src)
 	o.TableID = tableID
 	o.Status = models.OrderStatus(status)
@@ -545,7 +709,7 @@ func (s *sqliteDB) CancelOrder(orderID string) error {
 
 func (s *sqliteDB) ListInventory() ([]models.InventoryRecord, error) {
 	rows, err := s.db.Query(`
-		SELECT item_id, entity_id, name, quantity, unit, low_stock_threshold,
+		SELECT item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold,
 		       sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json
 		FROM inventory ORDER BY name`)
 	if err != nil {
@@ -558,7 +722,94 @@ func (s *sqliteDB) ListInventory() ([]models.InventoryRecord, error) {
 		var item models.InventoryRecord
 		var isRaw int
 		if err := rows.Scan(
-			&item.ItemID, &item.EntityID, &item.Name, &item.Quantity, &item.Unit,
+			&item.ItemID, &item.EntityID, &item.ProductGroup, &item.Name, &item.Quantity, &item.Unit,
+			&item.LowStockThreshold, &item.SKU, &item.CostPriceCents,
+			&item.SellingPriceCents, &item.Image, &isRaw, &item.RecipeJSON,
+		); err != nil {
+			return nil, err
+		}
+		item.IsRawIngredient = isRaw == 1
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
+func (s *sqliteDB) ListInventoryByProductGroup(productGroup string) ([]models.InventoryRecord, error) {
+	rows, err := s.db.Query(`
+		SELECT item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold,
+		       sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json
+		FROM inventory WHERE product_group = ? ORDER BY name`, productGroup)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var items []models.InventoryRecord
+	for rows.Next() {
+		var item models.InventoryRecord
+		var isRaw int
+		if err := rows.Scan(
+			&item.ItemID, &item.EntityID, &item.ProductGroup, &item.Name, &item.Quantity, &item.Unit,
+			&item.LowStockThreshold, &item.SKU, &item.CostPriceCents,
+			&item.SellingPriceCents, &item.Image, &isRaw, &item.RecipeJSON,
+		); err != nil {
+			return nil, err
+		}
+		item.IsRawIngredient = isRaw == 1
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
+func (s *sqliteDB) ListInventoryScoped(scopeWorkspace string, isKitchen bool) ([]models.InventoryRecord, error) {
+	var query string
+	var args []interface{}
+
+	if scopeWorkspace == "" && !isKitchen {
+		// Global scope: return all inventory
+		query = `
+			SELECT item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold,
+			       sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json
+			FROM inventory ORDER BY name`
+	} else if isKitchen {
+		// Kitchen scope: return EXCLUSIVE items + items from both workspaces
+		query = `
+			SELECT item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold,
+			       sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json
+			FROM inventory
+			WHERE product_group = 'EXCLUSIVE' OR workspace_id = ? OR workspace_id = ''
+			ORDER BY name`
+		args = append(args, scopeWorkspace)
+	} else {
+		// Workspace scope: return items from assigned workspace + EXCLUSIVE
+		query = `
+			SELECT item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold,
+			       sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json
+			FROM inventory
+			WHERE product_group = 'EXCLUSIVE' OR entity_id IN (
+				SELECT entity_id FROM inventory WHERE product_group = ?
+			)
+			ORDER BY name`
+		// Map workspace to entity groups
+		if scopeWorkspace == string(models.WorkspaceRestaurant) {
+			args = append(args, string(models.ProductGroupRestaurant))
+		} else {
+			args = append(args, string(models.ProductGroupBarGrill))
+		}
+	}
+
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var items []models.InventoryRecord
+	for rows.Next() {
+		var item models.InventoryRecord
+		var isRaw int
+		if err := rows.Scan(
+			&item.ItemID, &item.EntityID, &item.ProductGroup, &item.Name, &item.Quantity, &item.Unit,
 			&item.LowStockThreshold, &item.SKU, &item.CostPriceCents,
 			&item.SellingPriceCents, &item.Image, &isRaw, &item.RecipeJSON,
 		); err != nil {
@@ -599,10 +850,10 @@ func (s *sqliteDB) UpsertInventory(item models.InventoryRecord) error {
 	}
 	_, err := s.db.Exec(`
 		INSERT OR REPLACE INTO inventory
-			(item_id, entity_id, name, quantity, unit, low_stock_threshold,
+			(item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold,
 			 sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		item.ItemID, item.EntityID, item.Name, item.Quantity, item.Unit, item.LowStockThreshold,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		item.ItemID, item.EntityID, item.ProductGroup, item.Name, item.Quantity, item.Unit, item.LowStockThreshold,
 		item.SKU, item.CostPriceCents, item.SellingPriceCents, item.Image, isRaw, item.RecipeJSON,
 	)
 	if err != nil {
@@ -909,7 +1160,8 @@ func (s *sqliteDB) ListStaff() ([]models.StaffEmployee, error) {
 	rows, err := s.db.Query(`
 		SELECT id, name, role, pin_plain, email, phone, pay_type, hourly_wage,
 		       start_date, date_of_birth, address,
-		       emergency_contact_name, emergency_contact_phone, avatar, status, fingerprint_id
+		       emergency_contact_name, emergency_contact_phone, avatar, status, fingerprint_id,
+		       workspace_id
 		FROM staff ORDER BY name`)
 	if err != nil {
 		return nil, err
@@ -923,12 +1175,53 @@ func (s *sqliteDB) ListStaff() ([]models.StaffEmployee, error) {
 			&e.ID, &e.Name, &e.Role, &e.Pin, &e.Email, &e.Phone, &e.PayType, &e.HourlyWage,
 			&e.StartDate, &e.DateOfBirth, &e.Address,
 			&e.EmergencyContactName, &e.EmergencyContactPhone, &e.Avatar, &e.Status, &e.FingerprintID,
+			&e.WorkspaceID,
 		); err != nil {
 			return nil, err
 		}
 		staff = append(staff, e)
 	}
 	return staff, rows.Err()
+}
+
+func (s *sqliteDB) ListStaffByWorkspace(workspaceID string) ([]models.StaffEmployee, error) {
+	rows, err := s.db.Query(`
+		SELECT id, name, role, pin_plain, email, phone, pay_type, hourly_wage,
+		       start_date, date_of_birth, address,
+		       emergency_contact_name, emergency_contact_phone, avatar, status, fingerprint_id,
+		       workspace_id
+		FROM staff WHERE workspace_id = ? OR workspace_id = '' ORDER BY name`, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var staffList []models.StaffEmployee
+	for rows.Next() {
+		var e models.StaffEmployee
+		if err := rows.Scan(
+			&e.ID, &e.Name, &e.Role, &e.Pin, &e.Email, &e.Phone, &e.PayType, &e.HourlyWage,
+			&e.StartDate, &e.DateOfBirth, &e.Address,
+			&e.EmergencyContactName, &e.EmergencyContactPhone, &e.Avatar, &e.Status, &e.FingerprintID,
+			&e.WorkspaceID,
+		); err != nil {
+			return nil, err
+		}
+		staffList = append(staffList, e)
+	}
+	return staffList, rows.Err()
+}
+
+func (s *sqliteDB) GetStaffWorkspaceID(staffID string) (string, error) {
+	var workspaceID string
+	err := s.db.QueryRow(`SELECT workspace_id FROM staff WHERE id = ?`, staffID).Scan(&workspaceID)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return workspaceID, nil
 }
 
 func (s *sqliteDB) CreateStaff(payload models.CreateStaffPayload) (string, error) {
@@ -945,12 +1238,13 @@ func (s *sqliteDB) CreateStaff(payload models.CreateStaffPayload) (string, error
 		INSERT INTO staff
 			(id, name, role, pin_hash, pin_plain, email, phone, pay_type, hourly_wage,
 			 start_date, date_of_birth, address,
-			 emergency_contact_name, emergency_contact_phone, status, fingerprint_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`,
+			 emergency_contact_name, emergency_contact_phone, status, fingerprint_id, workspace_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
 		id, payload.Name, payload.Role, string(hash), payload.Pin,
 		payload.Email, payload.Phone, payload.PayType, payload.HourlyWage,
 		payload.StartDate, payload.DateOfBirth, payload.Address,
 		payload.EmergencyContactName, payload.EmergencyContactPhone, payload.FingerprintID,
+		payload.WorkspaceID,
 	)
 	if err != nil {
 		return "", fmt.Errorf("create staff: insert: %w", err)
@@ -1265,12 +1559,12 @@ func newTransactionID() string {
 func insertTxSQL() string {
 	return `
 		INSERT OR REPLACE INTO transactions (
-			id, order_id, timestamp, items_json, subtotal, tax, total,
+			id, order_id, workspace_id, timestamp, items_json, subtotal, tax, total,
 			amount_paid, calculated_tip,
 			payment_method, order_type, table_name, receipt_printed,
 			waiter, server_staff_id, server_role,
 			payer_label, payer_index
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 }
 
 func (s *sqliteDB) RecordTransaction(tx *models.Transaction) error {
@@ -1293,7 +1587,7 @@ func (s *sqliteDB) RecordTransaction(tx *models.Transaction) error {
 
 	s.mu.Lock()
 	_, err = s.db.Exec(insertTxSQL(),
-		tx.ID, tx.OrderID, tx.Timestamp, string(itemsJSON),
+		tx.ID, tx.OrderID, tx.WorkspaceID, tx.Timestamp, string(itemsJSON),
 		tx.Subtotal, tx.Tax, tx.Total, tx.AmountPaid, tx.CalculatedTip, tx.PaymentMethod,
 		tx.OrderType, tx.Table, receiptPrinted,
 		tx.Waiter, tx.ServerStaffID, tx.ServerRole,
@@ -1351,7 +1645,7 @@ func (s *sqliteDB) RecordTransactions(txs []models.Transaction) error {
 			receiptPrinted = 1
 		}
 		_, err = dbTx.Exec(insertTxSQL(),
-			txs[i].ID, txs[i].OrderID, txs[i].Timestamp, string(itemsJSON),
+			txs[i].ID, txs[i].OrderID, txs[i].WorkspaceID, txs[i].Timestamp, string(itemsJSON),
 			txs[i].Subtotal, txs[i].Tax, txs[i].Total, txs[i].AmountPaid, txs[i].CalculatedTip, txs[i].PaymentMethod,
 			txs[i].OrderType, txs[i].Table, receiptPrinted,
 			txs[i].Waiter, txs[i].ServerStaffID, txs[i].ServerRole,
@@ -1422,7 +1716,7 @@ func (s *sqliteDB) GetTransactions() ([]models.Transaction, error) {
 	defer s.mu.Unlock()
 
 	query := `SELECT 
-		id, order_id, timestamp, items_json, subtotal, tax, total,
+		id, order_id, workspace_id, timestamp, items_json, subtotal, tax, total,
 		amount_paid, calculated_tip,
 		payment_method, order_type, table_name, receipt_printed,
 		waiter, server_staff_id, server_role,
@@ -1444,7 +1738,7 @@ func (s *sqliteDB) GetTransactions() ([]models.Transaction, error) {
 		var status, refundLogs *string
 		var refundedAmount *float64
 		err := rows.Scan(
-			&tx.ID, &tx.OrderID, &tx.Timestamp, &itemsJSON, &tx.Subtotal, &tx.Tax, &tx.Total,
+			&tx.ID, &tx.OrderID, &tx.WorkspaceID, &tx.Timestamp, &itemsJSON, &tx.Subtotal, &tx.Tax, &tx.Total,
 			&tx.AmountPaid, &tx.CalculatedTip,
 			&tx.PaymentMethod, &tx.OrderType, &tx.Table, &receiptPrinted,
 			&tx.Waiter, &tx.ServerStaffID, &tx.ServerRole,
@@ -1476,6 +1770,83 @@ func (s *sqliteDB) GetTransactions() ([]models.Transaction, error) {
 		txs = append(txs, tx)
 	}
 	return txs, nil
+}
+
+func (s *sqliteDB) GetTransactionsByWorkspace(workspaceID string) ([]models.Transaction, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	query := `SELECT 
+		id, order_id, workspace_id, timestamp, items_json, subtotal, tax, total,
+		amount_paid, calculated_tip,
+		payment_method, order_type, table_name, receipt_printed,
+		waiter, server_staff_id, server_role,
+		payer_label, payer_index,
+		status, refunded_amount, refund_logs
+	FROM transactions WHERE workspace_id = ? ORDER BY timestamp DESC`
+
+	rows, err := s.db.Query(query, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var txs []models.Transaction
+	for rows.Next() {
+		var tx models.Transaction
+		var itemsJSON string
+		var receiptPrinted int
+		var status, refundLogs *string
+		var refundedAmount *float64
+		err := rows.Scan(
+			&tx.ID, &tx.OrderID, &tx.WorkspaceID, &tx.Timestamp, &itemsJSON, &tx.Subtotal, &tx.Tax, &tx.Total,
+			&tx.AmountPaid, &tx.CalculatedTip,
+			&tx.PaymentMethod, &tx.OrderType, &tx.Table, &receiptPrinted,
+			&tx.Waiter, &tx.ServerStaffID, &tx.ServerRole,
+			&tx.PayerLabel, &tx.PayerIndex,
+			&status, &refundedAmount, &refundLogs,
+		)
+		if err != nil {
+			return nil, err
+		}
+		if status != nil {
+			tx.Status = *status
+		}
+		if refundedAmount != nil {
+			tx.RefundedAmount = *refundedAmount
+		}
+		if refundLogs != nil {
+			tx.RefundLogs = *refundLogs
+		}
+		if receiptPrinted == 1 {
+			tx.ReceiptPrinted = true
+		}
+		if err := json.Unmarshal([]byte(itemsJSON), &tx.Items); err != nil {
+			// Skip or log
+		}
+		txs = append(txs, tx)
+	}
+	return txs, nil
+}
+
+func (s *sqliteDB) GetTransactionsScoped(scopeWorkspace string) ([]models.Transaction, error) {
+	if scopeWorkspace == "" {
+		// Global scope: return all transactions
+		return s.GetTransactions()
+	}
+
+	// Workspace scope: return only transactions from that workspace
+	return s.GetTransactionsByWorkspace(scopeWorkspace)
+}
+
+func (s *sqliteDB) ListStaffScoped(scopeWorkspace string) ([]models.StaffEmployee, error) {
+	if scopeWorkspace == "" {
+		// Global scope: return all staff
+		return s.ListStaff()
+	}
+
+	// Workspace scope: return staff assigned to this workspace or global (empty workspace_id)
+	return s.ListStaffByWorkspace(scopeWorkspace)
 }
 
 func (s *sqliteDB) RefundTransaction(txID string, req models.RefundRequest) error {
@@ -1576,7 +1947,7 @@ func (s *sqliteDB) RefundTransaction(txID string, req models.RefundRequest) erro
 	negItemsJSON := "[]" // Or we could put the refunded items here
 	
 	_, err = dbTx.Exec(insertTxSQL(),
-		negID, tx.OrderID, time.Now().UnixMilli(), negItemsJSON,
+		negID, tx.OrderID, tx.WorkspaceID, time.Now().UnixMilli(), negItemsJSON,
 		-refundSubtotal, -refundTax, -refundTotal, -refundTotal, 0, tx.PaymentMethod,
 		tx.OrderType, tx.Table, receiptPrinted,
 		tx.Waiter, tx.ServerStaffID, tx.ServerRole,

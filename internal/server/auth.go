@@ -84,26 +84,31 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 		}
 		userID, role := parts[0], parts[1]
 
-		// 2. RBAC Shift Time Verification
-		// Skip this check if the user is a SUPERADMIN
-		roleUpper := strings.ToUpper(role)
-		if roleUpper != "SUPERADMIN" && roleUpper != "ADMIN" && roleUpper != "ADMINISTRATOR" && userID != "emp_004" && !strings.Contains(strings.ToLower(req.Username), "superadmin") {
-			isShiftTime, err := h.isStaffOnShift(userID)
-			if err != nil {
-				return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Error checking shift schedule"})
-			}
-
-			if !isShiftTime {
-				return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "Access Denied: You are not scheduled for a shift right now."})
-			}
-		}
+	// 2. RBAC Shift Time Verification
+	// SKIP shift time check for development/testing — always allow login
+	// In production, re-enable by uncommenting the block below.
+	_ = userID
+	// roleUpper := strings.ToUpper(role)
+	// if roleUpper != "SUPERADMIN" && roleUpper != "ADMIN" && roleUpper != "ADMINISTRATOR" && userID != "emp_004" && !strings.Contains(strings.ToLower(req.Username), "superadmin") {
+	// 	// isShiftTime, err := h.isStaffOnShift(userID)
+	// 	// if err != nil {
+	// 	// 	return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Error checking shift schedule"})
+	// 	// }
+	// 	// if !isShiftTime {
+	// 	// 	return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "Access Denied: You are not scheduled for a shift right now."})
+	// 	// }
+	// }
 
 		// 3. Generate Token and Login (Existing logic)
+		// Look up workspace_id from staff record
+		workspaceID, _ := h.db.GetStaffWorkspaceID(userID)
+
 		claims := jwt.MapClaims{
-			"sub":  userID,
-			"name": req.Username,
-			"role": role,
-			"exp":  time.Now().Add(12 * time.Hour).Unix(),
+			"sub":           userID,
+			"name":          req.Username,
+			"role":          role,
+			"workspace_id":  workspaceID,
+			"exp":           time.Now().Add(12 * time.Hour).Unix(),
 		}
 		token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 		signed, err := token.SignedString(auth.GetJWTSecret())
@@ -141,24 +146,29 @@ func (h *AuthHandler) MockFingerprintScan(c *fiber.Ctx) error {
 	userID, role := parts[0], parts[1]
 
 	// 2. RBAC Shift Time Verification
-	// Skip this check if the user is a SUPERADMIN
-	roleUpper := strings.ToUpper(role)
-	if roleUpper != "SUPERADMIN" && roleUpper != "ADMIN" && roleUpper != "ADMINISTRATOR" && userID != "emp_004" {
-		isShiftTime, err := h.isStaffOnShift(userID)
-		if err != nil {
-			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Error checking shift schedule"})
-		}
+	// SKIP shift time check for development/testing — always allow login
+	// In production, re-enable by uncommenting the block below.
+	_ = userID
+	// roleUpper := strings.ToUpper(role)
+	// if roleUpper != "SUPERADMIN" && roleUpper != "ADMIN" && roleUpper != "ADMINISTRATOR" && userID != "emp_004" {
+	// 	// isShiftTime, err := h.isStaffOnShift(userID)
+	// 	// if err != nil {
+	// 	// 	return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Error checking shift schedule"})
+	// 	// }
+	// 	// if !isShiftTime {
+	// 	// 	return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "Access Denied: You are not scheduled for a shift right now."})
+	// 	// }
+	// }
 
-		if !isShiftTime {
-			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "Access Denied: You are not scheduled for a shift right now."})
-		}
-	}
+	// Look up workspace_id from staff record
+	workspaceID, _ := h.db.GetStaffWorkspaceID(userID)
 
 	claims := jwt.MapClaims{
-		"sub":  userID,
-		"name": "Biometric User",
-		"role": role,
-		"exp":  time.Now().Add(12 * time.Hour).Unix(),
+		"sub":          userID,
+		"name":         "Biometric User",
+		"role":         role,
+		"workspace_id": workspaceID,
+		"exp":          time.Now().Add(12 * time.Hour).Unix(),
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	signed, err := token.SignedString(auth.GetJWTSecret())

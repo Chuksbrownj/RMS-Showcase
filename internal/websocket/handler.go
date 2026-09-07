@@ -54,24 +54,36 @@ func (h *Handler) Upgrade(c *fiber.Ctx) error {
 	}
 
 	role := ""
-	if claims, ok := parsedToken.Claims.(jwt.MapClaims); ok {
-		if r, ok := claims["role"].(string); ok {
-			roleStr := strings.ToUpper(strings.TrimSpace(r))
-			switch roleStr {
-			case "ADMIN", "ADMINISTRATOR", "SUPERADMIN":
-				role = string(models.RoleAdmin)
-			case "MANAGER":
-				role = string(models.RoleManager)
-			case "WAITER":
-				role = string(models.RoleWaiter)
-			case "CHEF", "BARTENDER", "CHEF_BARTENDER":
-				role = string(models.RoleChefBartender)
-			default:
-				role = r
+	workspaceID := models.WorkspaceID(c.Query("workspace_id", ""))
+	var claims map[string]interface{}
+	if parsedToken.Claims != nil {
+		if m, ok := parsedToken.Claims.(jwt.MapClaims); ok {
+			claims = m
+			if r, ok := m["role"].(string); ok {
+				roleStr := strings.ToUpper(strings.TrimSpace(r))
+				switch roleStr {
+				case "ADMIN", "ADMINISTRATOR", "SUPERADMIN":
+					role = string(models.RoleAdmin)
+				case "MANAGER":
+					role = string(models.RoleManager)
+				case "WAITER":
+					role = string(models.RoleWaiter)
+				case "CHEF", "BARTENDER", "CHEF_BARTENDER":
+					role = string(models.RoleChefBartender)
+				default:
+					role = r
+				}
+			}
+			if workspaceID == "" {
+				if w, ok := m["workspace_id"].(string); ok && w != "" {
+					workspaceID = models.WorkspaceID(w)
+				}
 			}
 		}
 	}
+	_ = claims
 	c.Locals("user_role", role)
+	c.Locals("workspace_id", workspaceID)
 
 	return c.Next()
 }
@@ -85,9 +97,31 @@ func (h *Handler) Handle(c *fws.Conn) {
 		send:     make(chan []byte, 256),
 	}
 
+	// Legacy clients sometimes send ?entity= with BAR/GRILL/KITCHEN/etc.
+	// Normalize those to the current workspace categories for realtime
+	// filtering where possible.
+	if client.EntityID != "" {
+		client.EntityID = models.EntityID(normalizeEntityID(string(client.EntityID)))
+	}
+
 	h.hub.register <- client
 	go client.writePump(h.hub)
 	client.readPump(h.hub)
+}
+
+// normalizeEntityID maps legacy station tokens to the current workspace
+// categories used by the frontend and backend.
+func normalizeEntityID(raw string) string {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "BAR", "GRILL", "BAR_GRILL", "BAR AND GRILL", "BAR&GRILL":
+		return string(models.EntityGrill)
+	case "RESTAURANT", "KITCHEN":
+		return string(models.EntityRestaurant)
+	case "EXCLUSIVE":
+		return string(models.EntityRestaurant) // keep display-only; backend owns classification
+	default:
+		return strings.ToUpper(strings.TrimSpace(raw))
+	}
 }
 
 func (c *Client) readPump(hub *Hub) {
@@ -101,7 +135,6 @@ func (c *Client) readPump(hub *Hub) {
 	c.conn.SetPongHandler(func(string) error {
 		return c.conn.SetReadDeadline(time.Now().Add(pongWait))
 	})
-
 	for {
 		_, msg, err := c.conn.ReadMessage()
 		if err != nil {
