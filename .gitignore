@@ -26,11 +26,16 @@ epos_core/target/
 
 # Local runtime artifacts and credentials
 rms-server
+server
 rms_local.db
 rms_local.db-*
 cgo/lib/*.so
 cgo/lib/*.dylib
 cgo/lib/*.dll
+*.log
+uj-peer-tunneling/target/
+uj-peer-tunneling/.env
+db_backup/
 login details
 
 # Local scratch
