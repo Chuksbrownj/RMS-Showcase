@@ -1,5 +1,5 @@
 import { getSettings, updateSettings } from './api.js';
-import { isAuthenticated, getToken } from './auth.js';
+import { isAuthenticated, getToken, getWorkspaceId, Workspaces } from './auth.js';
 import { ws } from './ws.js';
 
 const STORAGE_KEY = 'rms_tables';
@@ -13,18 +13,18 @@ const SEED_ZONES = [
 ];
 
 const SEED_TABLES = [
-  // Main Dining
-  { id: 'tbl_01', tableNumber: 1, zoneId: 'zone_main', seats: 4, shape: 'ROUND', status: 'AVAILABLE', x: 60, y: 80, width: 70, height: 70, rotation: 0, currentOrderId: null, waiter: null, guestName: null, guestCount: null, reservedTime: null },
-  { id: 'tbl_02', tableNumber: 2, zoneId: 'zone_main', seats: 4, shape: 'ROUND', status: 'OCCUPIED', x: 200, y: 80, width: 70, height: 70, rotation: 0, currentOrderId: 'ord_001', waiter: 'Jenny Wilson', guestName: null, guestCount: 2, reservedTime: null, occupiedAt: new Date(Date.now() - 24 * 60000).toISOString(), orderTotal: 42.50 },
-  { id: 'tbl_03', tableNumber: 3, zoneId: 'zone_main', seats: 6, shape: 'RECTANGLE', status: 'OCCUPIED', x: 340, y: 70, width: 120, height: 60, rotation: 0, currentOrderId: 'ord_010', waiter: 'Marco Diaz', guestName: null, guestCount: 4, reservedTime: null, occupiedAt: new Date(Date.now() - 18 * 60000).toISOString(), orderTotal: 67.80 },
-  { id: 'tbl_04', tableNumber: 4, zoneId: 'zone_main', seats: 2, shape: 'SQUARE', status: 'RESERVED', x: 60, y: 220, width: 60, height: 60, rotation: 0, currentOrderId: null, waiter: null, guestName: 'Johnson', guestCount: 2, reservedTime: '19:00' },
-  { id: 'tbl_05', tableNumber: 5, zoneId: 'zone_main', seats: 4, shape: 'ROUND', status: 'OCCUPIED', x: 200, y: 220, width: 70, height: 70, rotation: 0, currentOrderId: 'ord_011', waiter: 'Jenny Wilson', guestName: null, guestCount: 3, reservedTime: null, occupiedAt: new Date(Date.now() - 35 * 60000).toISOString(), orderTotal: 89.25 },
-  { id: 'tbl_06', tableNumber: 6, zoneId: 'zone_main', seats: 8, shape: 'RECTANGLE', status: 'OCCUPIED', x: 340, y: 210, width: 140, height: 60, rotation: 0, currentOrderId: 'ord_002', waiter: 'Luca Ferretti', guestName: null, guestCount: 6, reservedTime: null, occupiedAt: new Date(Date.now() - 45 * 60000).toISOString(), orderTotal: 124.50 },
-  // Bar
-  { id: 'tbl_07', tableNumber: 7, zoneId: 'zone_bar', seats: 2, shape: 'SQUARE', status: 'AVAILABLE', x: 60, y: 80, width: 50, height: 50, rotation: 0, currentOrderId: null, waiter: null, guestName: null, guestCount: null, reservedTime: null },
-  { id: 'tbl_08', tableNumber: 8, zoneId: 'zone_bar', seats: 2, shape: 'SQUARE', status: 'OCCUPIED', x: 160, y: 80, width: 50, height: 50, rotation: 0, currentOrderId: 'ord_003', waiter: 'Aisha Patel', guestName: null, guestCount: 1, reservedTime: null, occupiedAt: new Date(Date.now() - 12 * 60000).toISOString(), orderTotal: 18.75 },
-  { id: 'tbl_09', tableNumber: 9, zoneId: 'zone_bar', seats: 2, shape: 'SQUARE', status: 'AVAILABLE', x: 260, y: 80, width: 50, height: 50, rotation: 0, currentOrderId: null, waiter: null, guestName: null, guestCount: null, reservedTime: null },
-  { id: 'tbl_10', tableNumber: 10, zoneId: 'zone_bar', seats: 2, shape: 'SQUARE', status: 'BILLED', x: 360, y: 80, width: 50, height: 50, rotation: 0, currentOrderId: 'ord_004', waiter: 'Aisha Patel', guestName: null, guestCount: 2, reservedTime: null, occupiedAt: null, orderTotal: 34.00 },
+  // Restaurant tables
+  { id: 'tbl_01', tableNumber: 1, zoneId: 'zone_main', seats: 4, shape: 'ROUND', status: 'AVAILABLE', x: 60, y: 80, width: 70, height: 70, rotation: 0, currentOrderId: null, waiter: null, guestName: null, guestCount: null, reservedTime: null, workspace_id: 'RESTAURANT' },
+  { id: 'tbl_02', tableNumber: 2, zoneId: 'zone_main', seats: 4, shape: 'ROUND', status: 'OCCUPIED', x: 200, y: 80, width: 70, height: 70, rotation: 0, currentOrderId: 'ord_001', waiter: 'Jenny Wilson', guestName: null, guestCount: 2, reservedTime: null, occupiedAt: new Date(Date.now() - 24 * 60000).toISOString(), orderTotal: 42.50, workspace_id: 'RESTAURANT' },
+  { id: 'tbl_03', tableNumber: 3, zoneId: 'zone_main', seats: 6, shape: 'RECTANGLE', status: 'OCCUPIED', x: 340, y: 70, width: 120, height: 60, rotation: 0, currentOrderId: 'ord_010', waiter: 'Marco Diaz', guestName: null, guestCount: 4, reservedTime: null, occupiedAt: new Date(Date.now() - 18 * 60000).toISOString(), orderTotal: 67.80, workspace_id: 'RESTAURANT' },
+  { id: 'tbl_04', tableNumber: 4, zoneId: 'zone_main', seats: 2, shape: 'SQUARE', status: 'RESERVED', x: 60, y: 220, width: 60, height: 60, rotation: 0, currentOrderId: null, waiter: null, guestName: 'Johnson', guestCount: 2, reservedTime: '19:00', workspace_id: 'RESTAURANT' },
+  { id: 'tbl_05', tableNumber: 5, zoneId: 'zone_main', seats: 4, shape: 'ROUND', status: 'OCCUPIED', x: 200, y: 220, width: 70, height: 70, rotation: 0, currentOrderId: 'ord_011', waiter: 'Jenny Wilson', guestName: null, guestCount: 3, reservedTime: null, occupiedAt: new Date(Date.now() - 35 * 60000).toISOString(), orderTotal: 89.25, workspace_id: 'RESTAURANT' },
+  { id: 'tbl_06', tableNumber: 6, zoneId: 'zone_main', seats: 8, shape: 'RECTANGLE', status: 'OCCUPIED', x: 340, y: 210, width: 140, height: 60, rotation: 0, currentOrderId: 'ord_002', waiter: 'Luca Ferretti', guestName: null, guestCount: 6, reservedTime: null, occupiedAt: new Date(Date.now() - 45 * 60000).toISOString(), orderTotal: 124.50, workspace_id: 'RESTAURANT' },
+  // Bar & Grill tables
+  { id: 'tbl_07', tableNumber: 7, zoneId: 'zone_bar', seats: 2, shape: 'SQUARE', status: 'AVAILABLE', x: 60, y: 80, width: 50, height: 50, rotation: 0, currentOrderId: null, waiter: null, guestName: null, guestCount: null, reservedTime: null, workspace_id: 'BAR_GRILL' },
+  { id: 'tbl_08', tableNumber: 8, zoneId: 'zone_bar', seats: 2, shape: 'SQUARE', status: 'OCCUPIED', x: 160, y: 80, width: 50, height: 50, rotation: 0, currentOrderId: 'ord_003', waiter: 'Aisha Patel', guestName: null, guestCount: 1, reservedTime: null, occupiedAt: new Date(Date.now() - 12 * 60000).toISOString(), orderTotal: 18.75, workspace_id: 'BAR_GRILL' },
+  { id: 'tbl_09', tableNumber: 9, zoneId: 'zone_bar', seats: 2, shape: 'SQUARE', status: 'AVAILABLE', x: 260, y: 80, width: 50, height: 50, rotation: 0, currentOrderId: null, waiter: null, guestName: null, guestCount: null, reservedTime: null, workspace_id: 'BAR_GRILL' },
+  { id: 'tbl_10', tableNumber: 10, zoneId: 'zone_bar', seats: 2, shape: 'SQUARE', status: 'BILLED', x: 360, y: 80, width: 50, height: 50, rotation: 0, currentOrderId: 'ord_004', waiter: 'Aisha Patel', guestName: null, guestCount: 2, reservedTime: null, occupiedAt: null, orderTotal: 34.00, workspace_id: 'BAR_GRILL' },
 ];
 
 /* ── Store ───────────────────────────────────────────────────────────────── */
@@ -72,10 +72,17 @@ class TableStore {
   }
 
   _load() {
+    const currentWs = getWorkspaceId();
     const initial = {
       tables: JSON.parse(JSON.stringify(SEED_TABLES)),
       zones: JSON.parse(JSON.stringify(SEED_ZONES)),
       activeZone: null, // null = show all
+      workspaceConfig: {
+        // Track which workspaces have table configurations
+        RESTAURANT: true,
+        BAR_GRILL: true,
+      },
+      currentWorkspace: currentWs || '',
     };
     if (typeof localStorage === 'undefined') {
       return initial;
@@ -111,14 +118,16 @@ class TableStore {
     }
   }
 
-  async _syncToBackend(state) {
+  async  _syncToBackend(state) {
     if (!isAuthenticated() || !getToken()) return;
     try {
       await updateSettings({
         rms_tables_data: JSON.stringify({
           tables: state.tables,
           zones: state.zones,
-          activeZone: state.activeZone
+          activeZone: state.activeZone,
+          // Store workspace context for multi-workspace support
+          workspaceConfig: this.state.workspaceConfig || {}
         })
       });
     } catch (err) {
@@ -159,6 +168,7 @@ class TableStore {
 
   addTable(data) {
     const maxNum = this.state.tables.reduce((max, t) => Math.max(max, t.tableNumber), 0);
+    const workspaceId = data.workspace_id || getWorkspaceId() || 'RESTAURANT';
     const table = {
       id: `tbl_${Date.now().toString(36)}`,
       tableNumber: data.tableNumber || maxNum + 1,
@@ -176,6 +186,7 @@ class TableStore {
       guestName: null,
       guestCount: null,
       reservedTime: null,
+      workspace_id: workspaceId,
     };
     this.state.tables.push(table);
     this._notify();
@@ -185,7 +196,12 @@ class TableStore {
   updateTable(id, updates) {
     const idx = this.state.tables.findIndex(t => t.id === id);
     if (idx === -1) return null;
-    this.state.tables[idx] = { ...this.state.tables[idx], ...updates };
+    // Preserve workspace_id unless explicitly updating it
+    const updated = { ...this.state.tables[idx], ...updates };
+    if (!updates.workspace_id) {
+      updated.workspace_id = this.state.tables[idx].workspace_id;
+    }
+    this.state.tables[idx] = updated;
     this._notify();
     return this.state.tables[idx];
   }
@@ -265,6 +281,19 @@ class TableStore {
     table.heldCart = null;
     this._notify();
     return cart;
+  }
+
+  /**
+   * Get tables for the current workspace.
+   * Filters tables by workspace_id if the user is workspace-scoped.
+   * Global users (Super Admin) see all tables.
+   */
+  getTablesForWorkspace(workspaceId = null) {
+    const ws = workspaceId || getWorkspaceId();
+    // Global users (empty workspace_id) see all tables
+    if (!ws) return [...this.state.tables];
+    // Filter tables by workspace
+    return this.state.tables.filter(t => t.workspace_id === ws);
   }
 
   /**

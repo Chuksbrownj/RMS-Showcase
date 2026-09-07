@@ -6,14 +6,14 @@
 import { initRouter, route, navigate } from './router.js';
 import { ws } from './ws.js';
 import { getCurrentUser, clearSession, Roles, isAuthenticated, getToken } from './auth.js';
-import { inventoryStore }      from './inventoryStore.js';
-import { posStore }            from './posStore.js';
+import { inventoryStore } from './inventoryStore.js';
+import { posStore } from './posStore.js';
 window.posStore = posStore; // Expose globally for notification listeners
-import { kdsStore }            from './kdsStore.js';
-import { transactionStore }    from './transactionStore.js';
+import { kdsStore } from './kdsStore.js';
+import { transactionStore } from './transactionStore.js';
 import { addItemToActiveCart } from './screens/pos.js';
-import { staffStore }          from './staffStore.js';
-import { formatCurrency }     from './formatCurrency.js';
+import { staffStore } from './staffStore.js';
+import { formatCurrency } from './formatCurrency.js';
 import { setupGlobalErrorBoundary } from './errorBoundary.js';
 import { initTheme, toggleTheme, getTheme } from './themeStore.js';
 import { settingsStore } from './settingsStore.js';
@@ -24,16 +24,19 @@ import { auditLogStore } from './utils/auditLogStore.js';
 import { biometricStore } from './biometricStore.js';
 
 // Screens
-import { mountLogin }     from './screens/login.js';
-import { mountPos }       from './screens/pos.js';
-import { mountKds }       from './screens/kds.js';
-import { mountCfd }       from './screens/cfd.js';
+import { mountLogin } from './screens/login.js';
+import { mountPos } from './screens/pos.js';
+import { mountKds } from './screens/kds.js';
+import { mountCfd } from './screens/cfd.js';
 import { mountDashboard } from './screens/dashboard.js';
 import { mountInventory } from './screens/inventory.js';
-import { mountStaff }     from './screens/staff.js';
-import { mountTables }    from './screens/tables.js';
-import { mountSettings }  from './screens/settings.js';
+import { mountStaff } from './screens/staff.js';
+import { mountTables } from './screens/tables.js';
+import { mountSettings } from './screens/settings.js';
 import { mountTransactions } from './screens/transactions.js';
+import { mountSuperAdminDashboard } from './screens/superadmin-dashboard.js';
+// Components
+import { mountWorkspaceSelector } from './components/workspaceSelector.js';
 
 /* ── Bootstrap ──────────────────────────────────────────────────────────── */
 
@@ -45,12 +48,12 @@ export async function bootstrapApp() {
 
   if (!token || !isAuthenticated()) {
     console.log("No valid session found on boot. Syncing public roster for login screen...");
-    await staffStore.syncPublicRoster().catch(() => {});
+    await staffStore.syncPublicRoster().catch(() => { });
     return;
   }
 
   console.log("Session active. Hydrating all stores from backend...");
-  
+
   try {
     await Promise.all([
       settingsStore.syncFromBackend().catch(err => console.warn('settingsStore sync failed', err)),
@@ -63,10 +66,10 @@ export async function bootstrapApp() {
       biometricStore.syncFromBackend().catch(err => console.warn('biometricStore sync failed', err)),
       transactionStore.initRealtime().catch(err => console.warn('transactionStore sync failed', err)),
     ]);
-    
+
     initRealtime();
     updateGlobalUI();
-    
+
   } catch (error) {
     console.error("Failed to hydrate stores:", error);
   }
@@ -74,31 +77,32 @@ export async function bootstrapApp() {
 
 document.addEventListener('DOMContentLoaded', async () => {
   // 1. Setup Routes
-  route('login',     mountLogin);
-  route('pos',       mountPos,       [Roles.WAITER, Roles.MANAGER, Roles.SUPERADMIN]);
-  route('kds',       mountKds,       [Roles.CHEF_BARTENDER, Roles.MANAGER, Roles.SUPERADMIN]);
-  route('cfd',       mountCfd);      // Public/Display
+  route('login', mountLogin);
+  route('pos', mountPos, [Roles.WAITER, Roles.MANAGER, Roles.SUPERADMIN]);
+  route('kds', mountKds, [Roles.CHEF_BARTENDER, Roles.MANAGER, Roles.SUPERADMIN]);
+  route('cfd', mountCfd);      // Public/Display
   route('dashboard', mountDashboard, [Roles.MANAGER, Roles.SUPERADMIN]);
   route('inventory', mountInventory, [Roles.MANAGER, Roles.SUPERADMIN]);
-  route('staff',     mountStaff,     [Roles.MANAGER, Roles.SUPERADMIN]);
-  route('tables',    mountTables,    [Roles.WAITER, Roles.MANAGER, Roles.SUPERADMIN]);
-  route('settings',  mountSettings,  [Roles.SUPERADMIN]);
+  route('staff', mountStaff, [Roles.MANAGER, Roles.SUPERADMIN]);
+  route('tables', mountTables, [Roles.WAITER, Roles.MANAGER, Roles.SUPERADMIN]);
+  route('settings', mountSettings, [Roles.SUPERADMIN]);
   route('transactions', mountTransactions, [Roles.MANAGER, Roles.SUPERADMIN]);
+  route('superadmin-dashboard', mountSuperAdminDashboard, [Roles.SUPERADMIN]);
 
   // 2. Hydrate App State FIRST so screens are NEVER rendered with half data
   await bootstrapApp();
 
   // 3. Init Router - mounts the screen with 100% full hydrated data
   initRouter();
-  
+
   // 4. Bind Global UI
   bindGlobalEvents();
   updateGlobalUI();
-  
+
   // Auto-sync when WebSocket reconnects
   ws.on('OPEN', () => {
     if (isAuthenticated()) {
-      bootstrapApp().catch(() => {});
+      bootstrapApp().catch(() => { });
     }
   });
 
@@ -211,7 +215,7 @@ function bindGlobalEvents() {
       document.body.classList.add('sidebar-open');
     });
   }
-  
+
   if (mobileCartFab) {
     mobileCartFab.addEventListener('click', () => {
       document.body.classList.add('cart-drawer-open');
@@ -306,8 +310,8 @@ function bindGlobalEvents() {
       }
 
       const allItems = inventoryStore.getAll();
-      const matches = allItems.filter(i => 
-        i.name.toLowerCase().includes(q) || 
+      const matches = allItems.filter(i =>
+        i.name.toLowerCase().includes(q) ||
         (i.sku && i.sku.toLowerCase().includes(q))
       ).slice(0, 6);
 
@@ -396,14 +400,14 @@ function bindGlobalEvents() {
 /** Maps sidebar data-route values to the permission key required to see them.
  *  Any route not granted is completely hidden. */
 export const SIDEBAR_ROUTE_PERMS = {
-  pos:          'Enter Orders',
-  tables:       'View Own Tables',
-  kds:          'Fulfill Orders',
-  dashboard:    'View Dashboard',
-  inventory:    'Manage Inventory',
-  staff:        'Manage Staff',
+  pos: 'Enter Orders',
+  tables: 'View Own Tables',
+  kds: 'Fulfill Orders',
+  dashboard: 'View Dashboard',
+  inventory: 'Manage Inventory',
+  staff: 'Manage Staff',
   transactions: 'View Reports',
-  settings:     'Manage Roles',
+  settings: 'Manage Roles',
 };
 
 function updateSidebarPermissions() {
@@ -451,8 +455,8 @@ function updateSidebarPermissions() {
   // 5. Header Search Bar (hide if user cannot order or manage inventory)
   const searchContainer = document.querySelector('.top-header__search');
   if (searchContainer) {
-    const canSearch = staffStore.hasPermission(userRole, 'Enter Orders') || 
-                      staffStore.hasPermission(userRole, 'Manage Inventory');
+    const canSearch = staffStore.hasPermission(userRole, 'Enter Orders') ||
+      staffStore.hasPermission(userRole, 'Manage Inventory');
     searchContainer.style.display = canSearch ? '' : 'none';
   }
 }
@@ -460,10 +464,10 @@ function updateSidebarPermissions() {
 function updateGlobalUI() {
   const isAuth = isAuthenticated();
   const hash = window.location.hash.replace(/^#\/?/, '') || 'login';
-  
+
   // Strict POS Route Guarding for Cart Trigger
   document.body.setAttribute('data-route', hash);
-  
+
   const sidebar = document.getElementById('sidebar');
   const header = document.getElementById('top-header');
   const bottomNav = document.getElementById('bottom-nav');
@@ -483,7 +487,7 @@ function updateGlobalUI() {
   sidebar.style.display = 'flex';
   header.style.display = 'flex';
   header.classList.add('header-with-sidebar');
-  
+
   // Mobile nav logic (hide on desktop via CSS, but toggle active state here)
   document.querySelectorAll('.bottom-nav__item').forEach(link => {
     link.classList.toggle('bottom-nav__item--active', link.getAttribute('href') === `#/${hash}`);
@@ -502,6 +506,12 @@ function updateGlobalUI() {
     document.getElementById('header-user-name').textContent = `${greeting}, ${userName}`;
     const roleLabel = (user.role || '').replace(/_/g, ' ');
     document.getElementById('header-user-role').textContent = roleLabel;
+  }
+
+  // Mount workspace selector for global users
+  const wsSelectorContainer = document.getElementById('workspace-selector-container');
+  if (wsSelectorContainer) {
+    mountWorkspaceSelector(wsSelectorContainer);
   }
 
   // Enforce sidebar permissions from live state
@@ -671,86 +681,94 @@ function initRealtime() {
   };
 
   const wsType = typeMap[user.role] || 'TABLET';
-  ws.connect({ type: wsType, user_id: user.sub || user.user_id || user.id || user.staff_id || 'unknown' });
 
-    
-    // Global Kitchen Rejection Listener
-    ws.on('CFD_KITCHEN_REJECT', (data) => {
-      if (typeof window.posStore !== 'undefined') {
-        window.posStore.addRejectedOrder(data.payload);
-        updateNotificationUI();
-      }
-      
-      const orderNum = (data.payload?.order_id || '').split('_').pop();
-      showToast(`Kitchen rejected Order #${orderNum}!`, 'error');
-      
-      // Play a distinct alert sound
-      try {
-        const AudioCtx = window.AudioContext || window.webkitAudioContext;
-        if (AudioCtx) {
-          const ctx = new AudioCtx();
-          const osc = ctx.createOscillator();
-          const gain = ctx.createGain();
-          osc.type = 'square';
-          osc.frequency.setValueAtTime(400, ctx.currentTime);
-          osc.frequency.exponentialRampToValueAtTime(800, ctx.currentTime + 0.3);
-          gain.gain.setValueAtTime(0.3, ctx.currentTime);
-          gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.5);
-          osc.connect(gain);
-          gain.connect(ctx.destination);
-          osc.start();
-          osc.stop(ctx.currentTime + 0.5);
-        }
-      } catch(e){}
-    });
+  // Include workspace context so backend can scope realtime streams
+  // where it is meaningful (for example KDS by originating workspace).
+  const wsWorkspace = typeof getWorkspaceId === 'function' ? getWorkspaceId() : '';
+  ws.connect({
+    type: wsType,
+    user_id: user.sub || user.user_id || user.id || user.staff_id || 'unknown',
+    workspace_id: wsWorkspace || undefined
+  });
 
-    const bellBtn = document.getElementById('notification-bell-btn');
-    const dropdown = document.getElementById('notification-dropdown');
-    if (bellBtn && dropdown) {
-      bellBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const isOpen = dropdown.style.display === 'block';
-        dropdown.style.display = isOpen ? 'none' : 'block';
-        if (!isOpen) updateNotificationUI();
-      });
-      
-      document.addEventListener('click', (e) => {
-        if (!dropdown.contains(e.target) && !bellBtn.contains(e.target)) {
-          dropdown.style.display = 'none';
-        }
-      });
+
+  // Global Kitchen Rejection Listener
+  ws.on('CFD_KITCHEN_REJECT', (data) => {
+    if (typeof window.posStore !== 'undefined') {
+      window.posStore.addRejectedOrder(data.payload);
+      updateNotificationUI();
     }
 
-    // Expose update UI so components can trigger it
-    const updateNotificationUI = function() {
-      if (typeof window.posStore === 'undefined') return;
+    const orderNum = (data.payload?.order_id || '').split('_').pop();
+    showToast(`Kitchen rejected Order #${orderNum}!`, 'error');
 
-      const rejected = window.posStore.getRejectedOrders();
-      const badge = document.getElementById('notification-badge');
-      const countText = document.getElementById('notification-count-text');
-      const listEl = document.getElementById('notification-list');
-      
-      if (!badge || !listEl || !countText) return;
-      
-      if (rejected.length > 0) {
-        badge.style.display = 'flex';
-        badge.textContent = rejected.length;
-        countText.textContent = `${rejected.length} New`;
-      } else {
-        badge.style.display = 'none';
-        countText.textContent = `0 New`;
+    // Play a distinct alert sound
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (AudioCtx) {
+        const ctx = new AudioCtx();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'square';
+        osc.frequency.setValueAtTime(400, ctx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(800, ctx.currentTime + 0.3);
+        gain.gain.setValueAtTime(0.3, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.5);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.5);
       }
-      
-      if (rejected.length === 0) {
-        listEl.innerHTML = `<div style="padding:24px; text-align:center; color:var(--color-on-surface-variant); font-size:12px;">No new notifications.</div>`;
-        return;
+    } catch (e) { }
+  });
+
+  const bellBtn = document.getElementById('notification-bell-btn');
+  const dropdown = document.getElementById('notification-dropdown');
+  if (bellBtn && dropdown) {
+    bellBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const isOpen = dropdown.style.display === 'block';
+      dropdown.style.display = isOpen ? 'none' : 'block';
+      if (!isOpen) updateNotificationUI();
+    });
+
+    document.addEventListener('click', (e) => {
+      if (!dropdown.contains(e.target) && !bellBtn.contains(e.target)) {
+        dropdown.style.display = 'none';
       }
-      
-      listEl.innerHTML = rejected.filter(Boolean).map(order => {
-        const actualOrderId = order?.order_id ?? order?.order?.order_id ?? '';
-        const orderNum = actualOrderId.split('_').pop();
-        const timeStr = new Date(order?.timestamp || Date.now()).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'});
-        return `
+    });
+  }
+
+  // Expose update UI so components can trigger it
+  const updateNotificationUI = function () {
+    if (typeof window.posStore === 'undefined') return;
+
+    const rejected = window.posStore.getRejectedOrders();
+    const badge = document.getElementById('notification-badge');
+    const countText = document.getElementById('notification-count-text');
+    const listEl = document.getElementById('notification-list');
+
+    if (!badge || !listEl || !countText) return;
+
+    if (rejected.length > 0) {
+      badge.style.display = 'flex';
+      badge.textContent = rejected.length;
+      countText.textContent = `${rejected.length} New`;
+    } else {
+      badge.style.display = 'none';
+      countText.textContent = `0 New`;
+    }
+
+    if (rejected.length === 0) {
+      listEl.innerHTML = `<div style="padding:24px; text-align:center; color:var(--color-on-surface-variant); font-size:12px;">No new notifications.</div>`;
+      return;
+    }
+
+    listEl.innerHTML = rejected.filter(Boolean).map(order => {
+      const actualOrderId = order?.order_id ?? order?.order?.order_id ?? '';
+      const orderNum = actualOrderId.split('_').pop();
+      const timeStr = new Date(order?.timestamp || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      return `
           <div class="notification-item" data-id="${actualOrderId}" style="padding:12px 16px; border-bottom:1px solid var(--color-surface-container-high); cursor:pointer; display:flex; gap:12px; align-items:flex-start; transition:background 0.2s;">
             <div style="width:36px; height:36px; border-radius:50%; background:rgba(239,68,68,0.1); color:#EF4444; display:flex; align-items:center; justify-content:center; flex-shrink:0;">
               <span class="material-symbols-outlined" style="font-size:18px;">restaurant_menu</span>
@@ -765,24 +783,24 @@ function initRealtime() {
             </div>
           </div>
         `;
-      }).join('');
-      
-      // Bind buttons
-      listEl.querySelectorAll('.notification-item').forEach(el => {
-        el.addEventListener('mouseover', () => el.style.background = 'var(--color-surface-container-low)');
-        el.addEventListener('mouseout', () => el.style.background = 'transparent');
-        el.querySelector('.btn-open-refund')?.addEventListener('click', (e) => {
-          e.stopPropagation();
-          document.getElementById('notification-dropdown').style.display = 'none';
-          if (typeof window.openRefundManagerModal === 'function') {
-            window.openRefundManagerModal(el.dataset.id);
-          }
-        });
+    }).join('');
+
+    // Bind buttons
+    listEl.querySelectorAll('.notification-item').forEach(el => {
+      el.addEventListener('mouseover', () => el.style.background = 'var(--color-surface-container-low)');
+      el.addEventListener('mouseout', () => el.style.background = 'transparent');
+      el.querySelector('.btn-open-refund')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        document.getElementById('notification-dropdown').style.display = 'none';
+        if (typeof window.openRefundManagerModal === 'function') {
+          window.openRefundManagerModal(el.dataset.id);
+        }
       });
-    };
-    
-    // Call on boot to initialize the badge
-    updateNotificationUI();
+    });
+  };
+
+  // Call on boot to initialize the badge
+  updateNotificationUI();
 
 
 
@@ -816,7 +834,7 @@ export function showToast(message, type = 'info') {
   const container = document.getElementById('toast-container');
   const el = document.createElement('div');
   el.className = `toast toast--${type}`;
-  
+
   let icon = 'info';
   if (type === 'success') icon = 'check_circle';
   if (type === 'error') icon = 'error';
@@ -825,7 +843,7 @@ export function showToast(message, type = 'info') {
     <span class="material-symbols-outlined">${icon}</span>
     <span>${message}</span>
   `;
-  
+
   container.appendChild(el);
   setTimeout(() => {
     el.style.opacity = '0';

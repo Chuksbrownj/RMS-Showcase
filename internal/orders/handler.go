@@ -12,6 +12,7 @@ import (
 	"github.com/gofiber/fiber/v2"
 
 	"github.com/officialmsc/rms/internal/database"
+	"github.com/officialmsc/rms/internal/middleware"
 	"github.com/officialmsc/rms/internal/models"
 	"github.com/officialmsc/rms/internal/printer"
 	"github.com/officialmsc/rms/internal/security"
@@ -75,6 +76,13 @@ func (h *Handler) AppendToOrder(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusNotFound, "order not found")
 	}
 
+	// Validate workspace access: user must be able to access the order's workspace
+	if order.WorkspaceID != "" {
+		if err := middleware.ValidateWorkspaceAccess(c, string(order.WorkspaceID)); err != nil {
+			return err
+		}
+	}
+
 	prevItemCount := len(order.Items)
 
 	updatedOrder, newSubTickets, err := h.service.AppendItemsToOrder(order, req.Items)
@@ -123,6 +131,21 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 			return fiber.NewError(fiber.StatusBadRequest, "payload rejected by security layer")
 		}
 		req.Items[index].Notes = string(sanitized)
+	}
+
+	// Use workspace_id from request body, fallback to JWT context
+	if req.WorkspaceID == "" {
+		if wsID := c.Locals("workspace_id"); wsID != nil {
+			req.WorkspaceID = models.WorkspaceID(wsID.(string))
+		}
+	}
+
+	// Validate workspace access using scope
+	scope := middleware.GetScope(c)
+	if scope != nil && req.WorkspaceID != "" {
+		if !scope.CanAccessWorkspace(string(req.WorkspaceID)) {
+			return fiber.NewError(fiber.StatusForbidden, "access denied to this workspace")
+		}
 	}
 
 	order, err := h.service.CreateOrder(req)
@@ -200,7 +223,15 @@ func (h *Handler) broadcastStockDeductions(items []models.OrderItem) {
 }
 
 func (h *Handler) ListOrders(c *fiber.Ctx) error {
-	orders, err := h.db.ListOrders()
+	// Extract scope from context (set by ScopeGuard middleware)
+	scope := middleware.GetScope(c)
+	if scope == nil {
+		return fiber.NewError(fiber.StatusUnauthorized, "no scope context")
+	}
+
+	// Kitchen staff can view orders with Exclusive items from both workspaces
+	// but not financial/admin data
+	orders, err := h.db.ListOrdersScoped(scope.WorkspaceScope, scope.IsKitchen)
 	if err != nil {
 		log.Printf("[ORDER] db list failed: %v", err)
 		return fiber.NewError(fiber.StatusInternalServerError, "orders could not be loaded")
@@ -294,6 +325,20 @@ func (h *Handler) CancelOrder(c *fiber.Ctx) error {
 	orderID := c.Params("orderID")
 	if orderID == "" {
 		return fiber.NewError(fiber.StatusBadRequest, "orderID is required")
+	}
+
+	// Validate workspace access for this order
+	if err := middleware.ValidateWorkspaceAccess(c, ""); err != nil {
+		// For workspace-scoped users, we need to check the order's workspace
+		order, err := h.db.GetOrder(orderID)
+		if err != nil {
+			return fiber.NewError(fiber.StatusNotFound, "order not found")
+		}
+		if order.WorkspaceID != "" {
+			if err := middleware.ValidateWorkspaceAccess(c, string(order.WorkspaceID)); err != nil {
+				return err
+			}
+		}
 	}
 
 	var req cancelOrderRequest

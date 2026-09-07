@@ -18,6 +18,7 @@ type RefundRequest struct {
 type Transaction struct {
 	ID             string            `json:"id"`
 	OrderID        string            `json:"orderId"`
+	WorkspaceID    string            `json:"workspace_id"` // Settlement workspace
 	PayerLabel     string            `json:"payerLabel,omitempty"`
 	PayerIndex     int               `json:"payerIndex,omitempty"`
 	Timestamp      int64             `json:"timestamp"` // Unix milliseconds

@@ -11,6 +11,7 @@ import (
 
 	"github.com/officialmsc/rms/internal/config"
 	"github.com/officialmsc/rms/internal/database"
+	"github.com/officialmsc/rms/internal/dashboard"
 	"github.com/officialmsc/rms/internal/diagnostic"
 	"github.com/officialmsc/rms/internal/middleware"
 	"github.com/officialmsc/rms/internal/orders"
@@ -76,6 +77,8 @@ func main() {
 	printerHandler := server.NewPrinterHandler(pRouter)
 xprinterHandler := server.NewXprinterHandler(pRouter)
 
+	dashboardHandler := dashboard.NewHandler(db)
+
 	diagnostic.RunSuite(db, hub, cfg.DBPath)
 
 	app := fiber.New(fiber.Config{
@@ -89,7 +92,7 @@ xprinterHandler := server.NewXprinterHandler(pRouter)
 	})
 
 	middleware.Register(app)
-	server.RegisterRoutes(app, secService, orderHandler, wsHandler, authHandler, inventoryHandler, staffHandler, settingsHandler, txHandler, printerHandler, xprinterHandler)
+	server.RegisterRoutes(app, secService, orderHandler, wsHandler, authHandler, inventoryHandler, staffHandler, settingsHandler, txHandler, printerHandler, xprinterHandler, dashboardHandler)
 
 	serverErrors := make(chan error, 1)
 	go func() {

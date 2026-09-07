@@ -21,6 +21,12 @@ import { showToast } from '../main.js';
 import { formatCurrency, formatCompactCurrency } from '../formatCurrency.js';
 import { getInitials } from '../utils/helpers.js';
 import { CATEGORIES, resolveItemCategory, filterTransactionsByCategory, calculateCategoryMetrics } from '../utils/categoryHelper.js';
+
+const WORKSPACE_LABELS = {
+  RESTAURANT: 'Restaurant',
+  BAR_GRILL: 'Bar & Grill',
+  EXCLUSIVE: 'Exclusive',
+};
 import { openCashDrawerAuditModal } from '../components/cashDrawerAuditModal.js';
 import { calculateRevenueExpenseMetrics, generateRevenueExpenseChartSVG } from '../utils/dashboardMetrics.js';
 import { getRoleTokens } from '../utils/themeTokens.js';
@@ -297,9 +303,8 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
 
       <div style="height:24px; width:1px; background:var(--color-surface-container-high);" class="desktop-only"></div>
 
-      <!-- Station / Category Filter Pill Group -->
-      <div style="display:flex; align-items:center; gap:8px;">
-        <span class="material-symbols-outlined" style="font-size:18px; color:var(--color-on-surface-variant);">restaurant</span>
+      <!-- Station / Category Filter Pill Group -->          <div style="display:flex; align-items:center; gap:8px;">
+        <span class="material-symbols-outlined" style="font-size:18px; color:var(--color-on-surface-variant);">business</span>
         <div class="category-filter-bar">
           ${CATEGORIES.map(cat => `
             <button class="category-pill ${dashCategory === cat.id ? 'category-pill--active' : ''}" data-dash-cat="${cat.id}">
@@ -310,8 +315,8 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
         </div>
       </div>
 
-      <span class="chip" style="background:rgba(255,184,0,0.12); color:var(--color-primary-container); font-size:10px; padding:4px 10px; margin-left:auto;">
-        <span class="material-symbols-outlined" style="font-size:12px;">schedule</span> ${getFilterLabel()} • ${CATEGORIES.find(c => c.id === dashCategory)?.label || 'All'}
+      <span class="chip" style="background:rgba(183,196,255,0.12); color:#B7C4FF; font-size:10px; padding:4px 10px; margin-left:auto;">
+        <span class="material-symbols-outlined" style="font-size:12px;">schedule</span> ${getFilterLabel()} • ${CATEGORIES.find(c => c.id === dashCategory)?.label || 'All Workspaces'}
       </span>
     </div>
 
@@ -458,7 +463,7 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
 function renderDoughnutChart(categorySales) {
   const cats = Object.entries(categorySales).sort((a, b) => b[1].revenue - a[1].revenue);
   const total = cats.reduce((s, [, v]) => s + v.revenue, 0);
-  const catColors = { BAR: '#FFB703', GRILL: '#FF6B35', RESTAURANT: '#4BDCA1', Other: '#B7C4FF' };
+  const catColors = { RESTAURANT: '#4BDCA1', BAR_GRILL: '#FFB703', EXCLUSIVE: '#EF4444', Other: '#B7C4FF' };
 
   let gradientParts = [];
   let acc = 0;

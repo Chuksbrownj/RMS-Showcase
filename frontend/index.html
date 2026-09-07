@@ -113,6 +113,7 @@
           <span id="theme-toggle-icon" class="material-symbols-outlined theme-icon">light_mode</span>
         </button>
         <div id="header-clock" class="top-header__clock">--:--</div>
+        <div id="workspace-selector-container" style="display:flex;align-items:center;gap:12px;padding-left:20px;border-left:1px solid var(--color-surface-container-high);"></div>
         <div style="display:flex;align-items:center;gap:12px;padding-left:20px;border-left:1px solid var(--color-surface-container-high);">
           <div style="text-align:right;">
             <div id="header-user-name" class="text-body-sm" style="font-weight:600;">Guest</div>
@@ -241,6 +242,13 @@
   <div id="loading-overlay" class="loading-overlay"><div class="spinner"></div></div>
 
   <!-- JavaScript Modules -->
+  <script>
+    // RMS backend WebSocket port used when the page is served from a
+    // different origin/port than the backend (for example via a proxy).
+    // Defaults to the backend port so tunnel and proxied access can
+    // still open a WebSocket to the same backend instance.
+    window.__RMS_WS_PORT = window.__RMS_WS_PORT || '8080';
+  </script>
   <script type="module" src="/js/main.js"></script>
 
 </body>

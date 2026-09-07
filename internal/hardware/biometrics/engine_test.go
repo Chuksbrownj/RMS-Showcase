@@ -36,6 +36,16 @@ func (s *stubDB) RecordTransaction(*models.Transaction) error             { retu
 func (s *stubDB) RecordTransactions([]models.Transaction) error           { return nil }
 func (s *stubDB) GetTransactions() ([]models.Transaction, error)          { return nil, nil }
 func (s *stubDB) UpdateOrderNotes(_, _ string) error                      { return nil }
+func (s *stubDB) ListOrdersByWorkspace(string) ([]models.MasterOrder, error) { return nil, nil }
+func (s *stubDB) ListInventoryByProductGroup(string) ([]models.InventoryRecord, error) { return nil, nil }
+func (s *stubDB) GetTransactionsByWorkspace(string) ([]models.Transaction, error) { return nil, nil }
+func (s *stubDB) ListStaffByWorkspace(string) ([]models.StaffEmployee, error) { return nil, nil }
+func (s *stubDB) GetStaffWorkspaceID(string) (string, error)                 { return "", nil }
+func (s *stubDB) ListOrdersScoped(string, bool) ([]models.MasterOrder, error) { return nil, nil }
+func (s *stubDB) ListInventoryScoped(string, bool) ([]models.InventoryRecord, error) { return nil, nil }
+func (s *stubDB) GetTransactionsScoped(string) ([]models.Transaction, error) { return nil, nil }
+func (s *stubDB) ListStaffScoped(string) ([]models.StaffEmployee, error) { return nil, nil }
+func (s *stubDB) GetOrderWorkspaceID(string) (string, error)               { return "", nil }
 func (s *stubDB) Close()                                                  {}
 
 func TestNewEngine(t *testing.T) {

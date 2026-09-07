@@ -7,11 +7,11 @@
  * Token is stored in sessionStorage (cleared on tab close).
  */
 
-export const AUTH_TOKEN_KEY = 'rms_auth_token';
-export const USER_DATA_KEY = 'rms_user_data';
-
 import { staffStore } from './staffStore.js';
 import { BASE_URL } from './api.js';
+
+export const AUTH_TOKEN_KEY = 'rms_auth_token';
+export const USER_DATA_KEY = 'rms_user_data';
 
 /* ── Base64 Universal Helpers ───────────────────────────────────────────── */
 
@@ -114,6 +114,9 @@ const ROLE_MAP = {
   'chef':          'CHEF_BARTENDER',
   'bartender':     'CHEF_BARTENDER',
   'chef_bartender':'CHEF_BARTENDER',
+  'restaurant_staff': 'RESTAURANT_STAFF',
+  'bar_grill_staff':  'BAR_GRILL_STAFF',
+  'kitchen_staff':    'KITCHEN_STAFF',
 };
 
 function decodeToken(token) {
@@ -142,11 +145,26 @@ function isTokenExpired() {
 /* ── Role Guards ───────────────────────────────────────────────────────── */
 
 export const Roles = {
-  SUPERADMIN:      'SUPERADMIN',
-  MANAGER:         'MANAGER',
-  WAITER:          'WAITER',
-  CHEF_BARTENDER:  'CHEF_BARTENDER',
+  SUPERADMIN:         'SUPERADMIN',
+  MANAGER:            'MANAGER',
+  WAITER:             'WAITER',
+  CHEF_BARTENDER:     'CHEF_BARTENDER',
+  RESTAURANT_STAFF:   'RESTAURANT_STAFF',
+  BAR_GRILL_STAFF:    'BAR_GRILL_STAFF',
+  KITCHEN_STAFF:      'KITCHEN_STAFF',
 };
+
+/** Workspace identifiers */
+export const Workspaces = {
+  RESTAURANT: 'RESTAURANT',
+  BAR_GRILL:  'BAR_GRILL',
+};
+
+/** Get the workspace_id from the current user's JWT */
+export function getWorkspaceId() {
+  const user = getCurrentUser();
+  return user?.workspace_id || '';
+}
 
 /** Returns true if current user has at least one of the given roles */
 export function hasRole(...roles) {
@@ -158,8 +176,8 @@ export function hasRole(...roles) {
 export function defaultScreenForRole(role) {
   const normalizedRole = String(role || '').toUpperCase();
   let preferred = 'dashboard';
-  if (normalizedRole === Roles.WAITER) preferred = 'pos';
-  else if (normalizedRole === Roles.CHEF_BARTENDER) preferred = 'kds';
+  if (normalizedRole === Roles.WAITER || normalizedRole === Roles.RESTAURANT_STAFF || normalizedRole === Roles.BAR_GRILL_STAFF) preferred = 'pos';
+  else if (normalizedRole === Roles.CHEF_BARTENDER || normalizedRole === Roles.KITCHEN_STAFF) preferred = 'kds';
   else if (normalizedRole === Roles.MANAGER) preferred = 'dashboard';
   else if (normalizedRole === Roles.SUPERADMIN) preferred = 'dashboard';
 

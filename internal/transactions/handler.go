@@ -8,6 +8,7 @@ import (
 	"github.com/gofiber/fiber/v2"
 
 	"github.com/officialmsc/rms/internal/database"
+	"github.com/officialmsc/rms/internal/middleware"
 	"github.com/officialmsc/rms/internal/models"
 	wshub "github.com/officialmsc/rms/internal/websocket"
 )
@@ -74,6 +75,14 @@ func (h *Handler) CreateTransaction(c *fiber.Ctx) error {
 }
 
 func (h *Handler) createSingle(c *fiber.Ctx, tx models.Transaction) error {
+	// Validate workspace access
+	scope := middleware.GetScope(c)
+	if scope != nil && tx.WorkspaceID != "" {
+		if !scope.CanAccessWorkspace(tx.WorkspaceID) {
+			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "access denied to this workspace"})
+		}
+	}
+
 	if err := h.db.RecordTransaction(&tx); err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
@@ -84,6 +93,18 @@ func (h *Handler) createSingle(c *fiber.Ctx, tx models.Transaction) error {
 }
 
 func (h *Handler) createBatch(c *fiber.Ctx, txs []models.Transaction, expectedTotal *float64) error {
+	// Validate workspace access for all transactions
+	scope := middleware.GetScope(c)
+	for i := range txs {
+		if scope != nil && txs[i].WorkspaceID != "" {
+			if !scope.CanAccessWorkspace(txs[i].WorkspaceID) {
+				return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+					"error": "access denied to workspace for row " + strconv.Itoa(i+1),
+				})
+			}
+		}
+	}
+
 	// Server-side validation of the payer array before anything is persisted.
 	var sumCents int64
 	for i := range txs {
@@ -124,7 +145,19 @@ func (h *Handler) createBatch(c *fiber.Ctx, txs []models.Transaction, expectedTo
 }
 
 func (h *Handler) ListTransactions(c *fiber.Ctx) error {
-	txs, err := h.db.GetTransactions()
+	// Extract scope from context
+	scope := middleware.GetScope(c)
+	if scope == nil {
+		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "no scope context"})
+	}
+
+	// Kitchen staff cannot access financial data
+	if scope.IsKitchen {
+		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "kitchen staff cannot access financial data"})
+	}
+
+	// Use scope-aware query
+	txs, err := h.db.GetTransactionsScoped(scope.WorkspaceScope)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}

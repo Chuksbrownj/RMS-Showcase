@@ -8,6 +8,7 @@ import (
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/officialmsc/rms/internal/database"
+	"github.com/officialmsc/rms/internal/middleware"
 	"github.com/officialmsc/rms/internal/models"
 	wshub "github.com/officialmsc/rms/internal/websocket"
 )
@@ -120,6 +121,16 @@ func (m *mockDB) RecordTransactions(txs []models.Transaction) error {
 }
 func (m *mockDB) GetTransactions() ([]models.Transaction, error) { return nil, nil }
 func (m *mockDB) UpdateOrderNotes(_, _ string) error             { return nil }
+func (m *mockDB) ListOrdersByWorkspace(_ string) ([]models.MasterOrder, error) { return nil, nil }
+func (m *mockDB) ListInventoryByProductGroup(_ string) ([]models.InventoryRecord, error) { return nil, nil }
+func (m *mockDB) GetTransactionsByWorkspace(_ string) ([]models.Transaction, error) { return nil, nil }
+func (m *mockDB) ListStaffByWorkspace(_ string) ([]models.StaffEmployee, error) { return nil, nil }
+func (m *mockDB) GetStaffWorkspaceID(_ string) (string, error)                  { return "", nil }
+func (m *mockDB) ListOrdersScoped(_ string, _ bool) ([]models.MasterOrder, error) { return nil, nil }
+func (m *mockDB) ListInventoryScoped(_ string, _ bool) ([]models.InventoryRecord, error) { return m.inventory, nil }
+func (m *mockDB) GetTransactionsScoped(_ string) ([]models.Transaction, error) { return nil, nil }
+func (m *mockDB) ListStaffScoped(_ string) ([]models.StaffEmployee, error) { return nil, nil }
+func (m *mockDB) GetOrderWorkspaceID(_ string) (string, error)               { return "", nil }
 func (m *mockDB) Close()                                         {}
 
 func newTestApp() *fiber.App {
@@ -130,6 +141,25 @@ func newTestApp() *fiber.App {
 		}
 		return c.Status(code).JSON(fiber.Map{"error": err.Error()})
 	}})
+}
+
+// newTestAppWithScope creates a test app with scope middleware pre-configured
+func newTestAppWithScope() *fiber.App {
+	app := fiber.New(fiber.Config{ErrorHandler: func(c *fiber.Ctx, err error) error {
+		code := fiber.StatusInternalServerError
+		if e, ok := err.(*fiber.Error); ok {
+			code = e.Code
+		}
+		return c.Status(code).JSON(fiber.Map{"error": err.Error()})
+	}})
+	// Add scope middleware with global admin scope
+	app.Use(func(c *fiber.Ctx) error {
+		c.Locals("user_role", string(models.RoleAdmin))
+		c.Locals("workspace_id", "")
+		return c.Next()
+	})
+	app.Use(middleware.ScopeGuard())
+	return app
 }
 
 // --- Settings Tests ---
@@ -184,7 +214,7 @@ func TestInventoryHandler_List(t *testing.T) {
 	hub := wshub.NewHub()
 	h := NewInventoryHandler(db, hub)
 
-	app := newTestApp()
+	app := newTestAppWithScope()
 	app.Get("/inventory", h.List)
 
 	req := httptest.NewRequest("GET", "/inventory", nil)
@@ -246,7 +276,7 @@ func TestStaffHandler_List(t *testing.T) {
 	hub := wshub.NewHub()
 	h := NewStaffHandler(db, hub)
 
-	app := newTestApp()
+	app := newTestAppWithScope()
 	app.Get("/staff", h.List)
 
 	req := httptest.NewRequest("GET", "/staff", nil)

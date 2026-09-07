@@ -44,6 +44,11 @@ func (s *OrderService) CreateOrder(req models.CreateOrderRequest) (*models.Maste
 		return nil, fmt.Errorf("order must contain at least one item")
 	}
 
+	// Validate workspace_id
+	if req.WorkspaceID != "" && !models.IsValidWorkspace(req.WorkspaceID) {
+		return nil, fmt.Errorf("invalid workspace_id: %s", req.WorkspaceID)
+	}
+
 	orderID := generateOrderID()
 	now := time.Now().UTC()
 
@@ -56,16 +61,17 @@ func (s *OrderService) CreateOrder(req models.CreateOrderRequest) (*models.Maste
 	total := round2(subtotal + tax)
 
 	order := &models.MasterOrder{
-		OrderID:    orderID,
-		Source:     req.Source,
-		TableID:    req.TableID,
-		Items:      resolvedItems,
-		SubTickets: s.splitIntoSubTickets(orderID, resolvedItems, now),
-		Subtotal:   subtotal,
-		Tax:        tax,
-		Total:      total,
-		Status:     models.OrderStatusPending,
-		CreatedAt:  now,
+		OrderID:     orderID,
+		WorkspaceID: req.WorkspaceID,
+		Source:      req.Source,
+		TableID:     req.TableID,
+		Items:       resolvedItems,
+		SubTickets:  s.splitIntoSubTickets(orderID, req.WorkspaceID, resolvedItems, now),
+		Subtotal:    subtotal,
+		Tax:         tax,
+		Total:       total,
+		Status:      models.OrderStatusPending,
+		CreatedAt:   now,
 	}
 
 	return order, nil
@@ -103,21 +109,29 @@ func (s *OrderService) resolveItems(reqItems []models.OrderItemRequest) ([]model
 	return items, round2(subtotal), nil
 }
 
-func (s *OrderService) splitIntoSubTickets(orderID string, items []models.OrderItem, now time.Time) []models.SubTicket {
+func (s *OrderService) splitIntoSubTickets(orderID string, workspaceID models.WorkspaceID, items []models.OrderItem, now time.Time) []models.SubTicket {
+	// Group items by entity_id (fulfillment station).
+	// Exclusive items (product_group == EXCLUSIVE) are routed to KITCHEN entity.
 	grouped := make(map[models.EntityID][]models.OrderItem)
 	for _, item := range items {
-		grouped[item.EntityID] = append(grouped[item.EntityID], item)
+		eid := item.EntityID
+		// Route exclusive items to Kitchen fulfillment
+		if item.ProductGroup == models.ProductGroupExclusive {
+			eid = models.EntityKitchen
+		}
+		grouped[eid] = append(grouped[eid], item)
 	}
 
 	tickets := make([]models.SubTicket, 0, len(grouped))
 	for entityID, entityItems := range grouped {
 		tickets = append(tickets, models.SubTicket{
-			SubTicketID:   fmt.Sprintf("sub_%s", generateOrderID()),
-			ParentOrderID: orderID,
-			EntityID:      entityID,
-			Items:         entityItems,
-			Status:        models.SubTicketPending,
-			CreatedAt:     now,
+			SubTicketID:     fmt.Sprintf("sub_%s", generateOrderID()),
+			ParentOrderID:   orderID,
+			EntityID:        entityID,
+			OriginWorkspace: workspaceID,
+			Items:           entityItems,
+			Status:          models.SubTicketPending,
+			CreatedAt:       now,
 		})
 	}
 	return tickets
@@ -135,7 +149,7 @@ func (s *OrderService) AppendItemsToOrder(order *models.MasterOrder, reqItems []
 		return nil, nil, err
 	}
 
-	newSubTickets := s.splitIntoSubTickets(order.OrderID, resolvedItems, now)
+	newSubTickets := s.splitIntoSubTickets(order.OrderID, order.WorkspaceID, resolvedItems, now)
 
 	order.Items = append(order.Items, resolvedItems...)
 	order.SubTickets = append(order.SubTickets, newSubTickets...)

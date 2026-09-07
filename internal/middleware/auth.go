@@ -33,23 +33,33 @@ func Auth(sec *security.SecurityService) fiber.Handler {
 			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "Invalid or expired token"})
 		}
 
-		if claims, ok := token.Claims.(jwt.MapClaims); ok && token.Valid {
-			if role, ok := claims["role"].(string); ok {
-				roleStr := strings.ToUpper(strings.TrimSpace(role))
-				switch roleStr {
-				case "ADMIN", "ADMINISTRATOR", "SUPERADMIN":
-					c.Locals("user_role", string(models.RoleAdmin))
-				case "MANAGER":
-					c.Locals("user_role", string(models.RoleManager))
-				case "WAITER":
-					c.Locals("user_role", string(models.RoleWaiter))
-				case "CHEF", "BARTENDER", "CHEF_BARTENDER":
-					c.Locals("user_role", string(models.RoleChefBartender))
-				default:
-					c.Locals("user_role", role)
-				}
+	if claims, ok := token.Claims.(jwt.MapClaims); ok && token.Valid {
+		if role, ok := claims["role"].(string); ok {
+			roleStr := strings.ToUpper(strings.TrimSpace(role))
+			switch roleStr {
+			case "ADMIN", "ADMINISTRATOR", "SUPERADMIN":
+				c.Locals("user_role", string(models.RoleAdmin))
+			case "MANAGER":
+				c.Locals("user_role", string(models.RoleManager))
+			case "WAITER":
+				c.Locals("user_role", string(models.RoleWaiter))
+			case "CHEF", "BARTENDER", "CHEF_BARTENDER":
+				c.Locals("user_role", string(models.RoleChefBartender))
+			case "RESTAURANT_STAFF":
+				c.Locals("user_role", string(models.RoleRestaurantStaff))
+			case "BAR_GRILL_STAFF":
+				c.Locals("user_role", string(models.RoleBarGrillStaff))
+			case "KITCHEN_STAFF":
+				c.Locals("user_role", string(models.RoleKitchenStaff))
+			default:
+				c.Locals("user_role", role)
 			}
 		}
+		// Extract workspace_id from JWT
+		if wsID, ok := claims["workspace_id"].(string); ok && wsID != "" {
+			c.Locals("workspace_id", wsID)
+		}
+	}
 
 		return c.Next()
 	}

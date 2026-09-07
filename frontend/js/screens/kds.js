@@ -17,10 +17,10 @@ let prevPendingCount = 0;
 let selectedStation = 'ALL';
 
 const STATIONS = [
-  { id: 'ALL',     label: 'All',      icon: 'apps' },
-  { id: 'KITCHEN', label: 'Kitchen',  icon: 'soup_kitchen' },
-  { id: 'BAR',     label: 'Bar',      icon: 'local_bar' },
-  { id: 'GRILL',   label: 'Grill',    icon: 'outdoor_grill' },
+  { id: 'ALL',         label: 'All',           icon: 'apps' },
+  { id: 'RESTAURANT', label: 'Restaurant',    icon: 'restaurant' },
+  { id: 'BAR_GRILL',  label: 'Bar & Grill',   icon: 'local_bar' },
+  { id: 'EXCLUSIVE',  label: 'Exclusive',    icon: 'stars' },
 ];
 
 /** Check if a ticket has any items matching the selected station */
@@ -45,16 +45,31 @@ function getTicketStation(ticket) {
 
 function ticketStationBadge(ticket) {
   const station = getTicketStation(ticket);
+  const uCase = String(station).toUpperCase();
   const colors = {
-    BAR:     { bg: 'rgba(251,172,3,0.16)', color: '#FBAC03', border: 'rgba(251,172,3,0.35)' },
-    GRILL:   { bg: 'rgba(234,88,12,0.16)',  color: '#EA580C', border: 'rgba(234,88,12,0.35)' },
-    KITCHEN: { bg: 'rgba(74,207,142,0.16)', color: '#4ACF8E', border: 'rgba(74,207,142,0.35)' },
+    RESTAURANT: { bg: 'rgba(75,220,161,0.16)', color: '#4BDCA1', border: 'rgba(75,220,161,0.35)' },
+    BAR_GRILL:  { bg: 'rgba(255,184,3,0.16)',  color: '#FFB703', border: 'rgba(255,184,3,0.35)' },
+    EXCLUSIVE:  { bg: 'rgba(239,68,68,0.16)',  color: '#EF4444', border: 'rgba(239,68,68,0.35)' },
+    KITCHEN:    { bg: 'rgba(74,207,142,0.16)', color: '#4ACF8E', border: 'rgba(74,207,142,0.35)' },
   };
-  const c = colors[station] || colors.KITCHEN;
-  const icons = { BAR: 'local_bar', GRILL: 'outdoor_grill', KITCHEN: 'soup_kitchen' };
+  const labelMap = {
+    RESTAURANT: 'Restaurant',
+    BAR_GRILL:  'Bar & Grill',
+    EXCLUSIVE:  'Exclusive',
+    KITCHEN:    'Kitchen',
+  };
+  const iconMap = {
+    RESTAURANT: 'restaurant',
+    BAR_GRILL:  'local_bar',
+    EXCLUSIVE:  'stars',
+    KITCHEN:    'soup_kitchen',
+  };
+  const c = colors[uCase] || colors.KITCHEN;
+  const uiLabel = labelMap[uCase] || labelMap.KITCHEN || 'Kitchen';
+  const uiIcon = iconMap[uCase] || iconMap.KITCHEN || 'soup_kitchen';
   return `<span class="chip" style="background:${c.bg}; border:1px solid ${c.border}; color:${c.color}; font-size:9px; font-weight:900; padding:1px 6px; border-radius:4px; display:inline-flex; align-items:center; gap:3px; text-transform:uppercase;">
-    <span class="material-symbols-outlined" style="font-size:11px;">${icons[station]}</span>
-    ${station}
+    <span class="material-symbols-outlined" style="font-size:11px;">${uiIcon}</span>
+    ${uiLabel}
   </span>`;
 }
 
@@ -438,6 +453,15 @@ function renderTicketCard(ticket) {
   const orderTypeLabel = ticket.orderType === 'WALK_IN' ? 'Walk-in' : `Table ${ticket.table}`;
   const orderTypeIcon  = ticket.orderType === 'WALK_IN' ? 'directions_walk' : 'table_bar';
 
+  // Workspace origin badge for Kitchen KDS
+  const workspaceOrigin = ticket.originWorkspace || ticket.origin_workspace || '';
+  const workspaceBadge = workspaceOrigin ? `
+    <span class="chip" style="background:${workspaceOrigin === 'RESTAURANT' ? 'rgba(75,220,161,0.16)' : 'rgba(255,184,3,0.16)'}; border:1px solid ${workspaceOrigin === 'RESTAURANT' ? 'rgba(75,220,161,0.35)' : 'rgba(255,184,3,0.35)'}; color:${workspaceOrigin === 'RESTAURANT' ? '#4BDCA1' : '#FFB703'}; font-size:9px; font-weight:900; padding:1px 6px; border-radius:4px; display:inline-flex; align-items:center; gap:3px; text-transform:uppercase;">
+      <span class="material-symbols-outlined" style="font-size:11px;">${workspaceOrigin === 'RESTAURANT' ? 'restaurant' : 'local_bar'}</span>
+      ${workspaceOrigin === 'RESTAURANT' ? 'Restaurant' : 'Bar & Grill'}
+    </span>
+  ` : '';
+
   return `
     <div class="ticket-card shadow-card kds-ticket-expand" data-ticket-id="${ticket.id}"
       style="position:relative; cursor:pointer; ${borderStyle} border-radius:14px; overflow:hidden; background:var(--color-surface); flex-shrink:0; min-height:120px; box-shadow:var(--shadow-card);">
@@ -452,6 +476,7 @@ function renderTicketCard(ticket) {
             <div style="display:flex; align-items:center; gap:8px; margin-bottom:4px; flex-wrap:wrap;">
               <span class="text-headline-sm" style="color:var(--color-on-surface); font-weight:900; font-size:18px;">#${String(ticket.orderId || '').substring(0, 6).toUpperCase()}</span>
               ${statusBadge}
+              ${workspaceBadge}
               ${ticketStationBadge(ticket)}
               ${urgent ? `<span class="chip" style="background:rgba(239,68,68,0.2); color:#DC2626; font-size:10px; font-weight:900; animation: pulse-text 1s infinite; padding:2px 6px; border-radius:4px;">⚠ URGENT</span>` : ''}
             </div>

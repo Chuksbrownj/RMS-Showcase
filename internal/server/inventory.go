@@ -4,6 +4,7 @@ import (
 	"github.com/gofiber/fiber/v2"
 
 	"github.com/officialmsc/rms/internal/database"
+	"github.com/officialmsc/rms/internal/middleware"
 	"github.com/officialmsc/rms/internal/models"
 	wshub "github.com/officialmsc/rms/internal/websocket"
 )
@@ -18,7 +19,14 @@ func NewInventoryHandler(db database.DB, hub *wshub.Hub) *InventoryHandler {
 }
 
 func (h *InventoryHandler) List(c *fiber.Ctx) error {
-	items, err := h.db.ListInventory()
+	// Extract scope from context
+	scope := middleware.GetScope(c)
+	if scope == nil {
+		return fiber.NewError(fiber.StatusUnauthorized, "no scope context")
+	}
+
+	// Use scope-aware query
+	items, err := h.db.ListInventoryScoped(scope.WorkspaceScope, scope.IsKitchen)
 	if err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, "inventory could not be loaded")
 	}

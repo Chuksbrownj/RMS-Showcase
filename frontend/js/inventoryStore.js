@@ -5,7 +5,7 @@
 
 import { getInventory, upsertInventory, deleteInventory } from './api.js';
 import { ws } from './ws.js';
-import { isAuthenticated, getToken } from './auth.js';
+import { isAuthenticated, getToken, getWorkspaceId, Workspaces } from './auth.js';
 
 const STORAGE_KEY = 'rms_inventory_items';
 
@@ -407,6 +407,38 @@ class InventoryStore {
     return this.items.filter(i => i.entity === entity && !i.isRawIngredient);
   }
 
+  /**
+   * Get menu items for the current workspace.
+   * Shows workspace-specific items + EXCLUSIVE items.
+   * @param {string} workspaceId - Optional workspace ID (defaults to current user's workspace)
+   * @returns {Array} Filtered menu items
+   */
+  getByWorkspace(workspaceId) {
+    const ws = workspaceId || getWorkspaceId();
+    if (!ws) {
+      // No workspace context: return all menu items (global admin)
+      return this.getMenuItems();
+    }
+    return this.items.filter(i => {
+      if (i.isRawIngredient) return false;
+      if (i.sellingPrice <= 0) return false;
+      // Show items from user's workspace OR EXCLUSIVE items
+      return i.entity === ws || i.productGroup === 'EXCLUSIVE';
+    });
+  }
+
+  /**
+   * Get product group for an item.
+   * Maps entity to product group if not explicitly set.
+   */
+  getProductGroup(item) {
+    if (item.productGroup) return item.productGroup;
+    // Map entity to product group
+    if (item.entity === 'RESTAURANT') return 'RESTAURANT';
+    if (item.entity === 'BAR' || item.entity === 'GRILL') return 'BAR_GRILL';
+    return 'RESTAURANT';
+  }
+
   getById(id) {
     return this.items.find(i => i.id === id || i.item_id === id);
   }
@@ -424,6 +456,7 @@ class InventoryStore {
       id: itemId,
       item_id: itemId,
       entity_id: item.entity || item.entity_id || 'RESTAURANT',
+      product_group: item.productGroup || item.product_group || '',
       name: item.name || '',
       quantity: Number(item.quantity) || 0,
       unit: item.uom || item.unit || 'pcs',
@@ -453,6 +486,7 @@ class InventoryStore {
       id: rec.item_id,
       item_id: rec.item_id,
       entity: rec.entity_id,
+      productGroup: rec.product_group || '',
       name: rec.name,
       quantity: rec.quantity,
       uom: rec.unit,

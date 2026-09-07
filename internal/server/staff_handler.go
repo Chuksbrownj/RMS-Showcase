@@ -3,6 +3,7 @@ package server
 import (
 	"github.com/gofiber/fiber/v2"
 	"github.com/officialmsc/rms/internal/database"
+	"github.com/officialmsc/rms/internal/middleware"
 	"github.com/officialmsc/rms/internal/models"
 	wshub "github.com/officialmsc/rms/internal/websocket"
 )
@@ -17,7 +18,19 @@ func NewStaffHandler(db database.DB, hub *wshub.Hub) *StaffHandler {
 }
 
 func (h *StaffHandler) List(c *fiber.Ctx) error {
-	staff, err := h.db.ListStaff()
+	// Extract scope from context
+	scope := middleware.GetScope(c)
+	if scope == nil {
+		return fiber.NewError(fiber.StatusUnauthorized, "no scope context")
+	}
+
+	// Kitchen staff cannot access staff management data
+	if scope.IsKitchen {
+		return fiber.NewError(fiber.StatusForbidden, "kitchen staff cannot access staff management")
+	}
+
+	// Use scope-aware query
+	staff, err := h.db.ListStaffScoped(scope.WorkspaceScope)
 	if err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, "failed to list staff")
 	}
