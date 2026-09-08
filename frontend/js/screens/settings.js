@@ -146,7 +146,7 @@ function renderGeneralTab() {
               <div class="text-body-sm text-on-surface-variant">Use this link for all devices connected to the same Wi-Fi network.</div>
             </div>
             <div style="display:flex; align-items:center; gap:8px;">
-              <code style="background:var(--color-surface-container); padding:6px 12px; border-radius:4px; font-size:13px; color:var(--color-on-surface); user-select:all;">http://192.168.137.153:8081</code>
+              <code style="background:var(--color-surface-container); padding:6px 12px; border-radius:4px; font-size:13px; color:var(--color-on-surface); user-select:all;">http://192.168.137.153:8080</code>
             </div>
           </div>
           

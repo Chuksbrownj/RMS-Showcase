@@ -41,6 +41,17 @@ export function mountStaff(el) {
       renderCurrentView(el);
     }
   });
+  
+  // Listen for workspace changes and refresh data
+  const handleWorkspaceChange = () => {
+    // Re-fetch from API with new scoped JWT (overwrites existing state)
+    if (typeof staffStore.syncWithBackend === 'function') {
+      staffStore.syncWithBackend();
+    }
+    renderCurrentView(el);
+  };
+  window.addEventListener('rms:workspace-changed', handleWorkspaceChange);
+  
   // Ensure staff directory is up to date with backend DB
   if (typeof staffStore.syncWithBackend === 'function') {
     staffStore.syncWithBackend();
@@ -228,6 +239,7 @@ function renderDirectory(container) {
           <tr style="background:var(--color-surface-container-high); color:var(--color-on-surface-variant); font-family:var(--font-mono); text-transform:uppercase; font-size:11px; letter-spacing:0.05em; border-bottom:1px solid var(--color-outline-variant);">
             <th style="padding:14px 20px;">Employee</th>
             <th style="padding:14px 12px;">Role</th>
+            <th style="padding:14px 12px;">WORKSPACE</th>
             <th style="padding:14px 12px;">PIN</th>
             <th style="padding:14px 12px;">Biometrics</th>
             <th style="padding:14px 12px;">Pay</th>
@@ -239,7 +251,7 @@ function renderDirectory(container) {
         </thead>
         <tbody>
           ${filtered.length === 0 ? `
-            <tr><td colspan="9">
+            <tr><td colspan="10">
               <div class="empty-state" style="padding:48px 0;">
                 <span class="material-symbols-outlined">person_off</span>
                 <p>No employees match your filter.</p>
@@ -251,6 +263,13 @@ function renderDirectory(container) {
             const roleLabel = roleTokens.label;
             const isActive = emp.status === 'active';
             const isBio = biometricStore.isEnrolled(emp.id);
+            // Resolve workspace display badge
+            const wsID = emp.workspace_id || '';
+            let wsBadgeLabel = 'Global';
+            let wsBadgeClass = 'chip--pending';
+            if (wsID === 'RESTAURANT') { wsBadgeLabel = 'Restaurant'; wsBadgeClass = 'chip--ready'; }
+            else if (wsID === 'BAR_GRILL') { wsBadgeLabel = 'Bar & Grill'; wsBadgeClass = 'chip--ready'; }
+            else if (wsID === 'KITCHEN') { wsBadgeLabel = 'Kitchen'; wsBadgeClass = 'chip--ready'; }
             return `
             <tr style="border-bottom:1px solid var(--color-surface-container-high); transition:background 0.15s;" onmouseover="this.style.background='var(--color-surface-container)'" onmouseout="this.style.background=''">
               <td style="padding:14px 20px;">
@@ -268,6 +287,11 @@ function renderDirectory(container) {
                 <span class="chip" style="background:${roleTokens.light.badgeBg}; color:${roleTokens.light.text}; border:1px solid ${roleTokens.light.badgeBorder}; font-size:11px; font-weight:700;">
                   <span style="width:6px; height:6px; border-radius:50%; background:${roleTokens.light.dotColor};"></span>
                   ${roleLabel}
+                </span>
+              </td>
+              <td style="padding:14px 12px;">
+                <span class="chip ${wsBadgeClass}" style="font-size:10px;">
+                  ${wsBadgeLabel}
                 </span>
               </td>
               <td style="padding:14px 12px;">
@@ -1379,6 +1403,10 @@ function renderAddEmployeeModal() {
   const roles = staffStore.getRoles();
   const today = toISODate(new Date());
   const autoPin = String(Math.floor(1000 + Math.random() * 9000));
+  const currentUserRole = getRole();
+  const canManageRoles = staffStore.hasPermission(currentUserRole, 'Manage Roles');
+  const canManageInventory = staffStore.hasPermission(currentUserRole, 'Manage Inventory');      const currentWorkspace = ''; // New employee has no workspace yet
+  const isInventoryManager = canManageInventory && (currentUserRole === 'MANAGER' || currentUserRole === 'SUPERADMIN');
   return `
   <div style="max-width:640px; width:95%; max-height:90vh; overflow-y:auto;">
     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:20px; border-bottom:1px solid var(--color-surface-container-high); padding-bottom:14px; position:sticky; top:0; background:var(--color-surface-container); z-index:1;">
@@ -1388,21 +1416,20 @@ function renderAddEmployeeModal() {
       </div>
       <button class="btn-icon modal-close-btn"><span class="material-symbols-outlined">close</span></button>
     </div>
-    <form id="add-employee-form" style="display:flex; flex-direction:column; gap:16px;">
+    <form id="add-employee-form" style="display:flex; flex-direction:column; gap:16px;">       <!-- Row 1: Name + Role -->
+       <div style="display:grid; grid-template-columns:1fr 1fr; gap:14px;">
+         <div>
+           <label class="text-label-md text-on-surface-variant block mb-1">Full Name *</label>
+           <input type="text" id="emp-name" class="input" required placeholder="e.g. Sarah Connor">
+         </div>
+         <div>
+           <label class="text-label-md text-on-surface-variant block mb-1">Role *</label>
+           <select id="emp-role" class="input" style="background:var(--color-surface-container-low);">
+             ${roles.map(r => `<option value="${r.name}">${r.label}</option>`).join('')}
+           </select>
+         </div>
+       </div>
 
-      <!-- Row 1: Name + Role -->
-      <div style="display:grid; grid-template-columns:1fr 1fr; gap:14px;">
-        <div>
-          <label class="text-label-md text-on-surface-variant block mb-1">Full Name *</label>
-          <input type="text" id="emp-name" class="input" required placeholder="e.g. Sarah Connor">
-        </div>
-        <div>
-          <label class="text-label-md text-on-surface-variant block mb-1">Role *</label>
-          <select id="emp-role" class="input" style="background:var(--color-surface-container-low);">
-            ${roles.map(r => `<option value="${r.name}">${r.label}</option>`).join('')}
-          </select>
-        </div>
-      </div>
 
       <!-- Row 2: PIN + Pay Type -->
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:14px;">
@@ -1453,15 +1480,26 @@ function renderAddEmployeeModal() {
       <div>
         <label class="text-label-md text-on-surface-variant block mb-1">Email</label>
         <input type="email" id="emp-email" class="input" placeholder="sarah@midnight.com">
-      </div>
+      </div>       <!-- Row 6: Address (full width) -->
+       <div>
+         <label class="text-label-md text-on-surface-variant block mb-1">Home Address</label>
+         <input type="text" id="emp-address" class="input" placeholder="123 Main St, City, State">
+       </div>
 
-      <!-- Row 6: Address (full width) -->
-      <div>
-        <label class="text-label-md text-on-surface-variant block mb-1">Home Address</label>
-        <input type="text" id="emp-address" class="input" placeholder="123 Main St, City, State">
-      </div>
+      <!-- Row 7: Workspace / Business Unit -->
+       <div id="emp-workspace-container">
+         <label class="text-label-md text-on-surface-variant block mb-1">Workspace / Business Unit</label>
+         <select id="emp-workspace" class="input" style="background:var(--color-surface-container-low);">
+           <option value="" ${!currentWorkspace ? 'selected' : ''}>Global (No specific workspace)</option>
+           <option value="RESTAURANT" ${currentWorkspace === 'RESTAURANT' ? 'selected' : ''}>Restaurant</option>
+           <option value="BAR_GRILL" ${currentWorkspace === 'BAR_GRILL' ? 'selected' : ''}>Bar & Grill</option>
+         </select>
+         <div style="font-size:11px; color:var(--color-on-surface-variant); margin-top:4px;">
+           Assigns the staff member to a specific business workspace. Kitchen Staff should be left as Global.
+         </div>
+       </div>
 
-      <!-- Row 7: Emergency Contact Name + Phone -->
+       <!-- Row 8: Emergency Contact Name + Phone -->
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:14px;">
         <div>
           <label class="text-label-md text-on-surface-variant block mb-1">Emergency Contact Name</label>
@@ -1488,6 +1526,9 @@ function renderEditEmployeeModal(emp) {
   const roles = staffStore.getRoles();
   const payType = emp.payType || 'Hourly';
   const PAY_LABELS = { Hourly: `Hourly Wage (${getActiveCurrencySymbol()})`, Weekly: `Weekly Salary (${getActiveCurrencySymbol()})`, Biweekly: `Biweekly Salary (${getActiveCurrencySymbol()})`, Monthly: `Monthly Salary (${getActiveCurrencySymbol()})`, Contract: `Contract Amount (${getActiveCurrencySymbol()})` };
+  const currentUserRole = getRole();
+  const canManageRoles = staffStore.hasPermission(currentUserRole, 'Manage Roles');
+  const canManageInventory = staffStore.hasPermission(currentUserRole, 'Manage Inventory');  const isEditInventoryManager = canManageInventory && (emp.role === 'MANAGER' || emp.role === 'SUPERADMIN');
   return `
   <div style="max-width:640px; width:95%; max-height:90vh; overflow-y:auto;">
     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:20px; border-bottom:1px solid var(--color-surface-container-high); padding-bottom:14px; position:sticky; top:0; background:var(--color-surface-container); z-index:1;">
@@ -1499,20 +1540,21 @@ function renderEditEmployeeModal(emp) {
     </div>
     <form id="edit-employee-form" style="display:flex; flex-direction:column; gap:16px;">
       <input type="hidden" id="edit-emp-id" value="${emp.id}">
-
+      <input type="hidden" id="edit-emp-workspace-id" value="${emp.workspace_id || ''}">
       <!-- Row 1: Name + Role -->
-      <div style="display:grid; grid-template-columns:1fr 1fr; gap:14px;">
-        <div>
-          <label class="text-label-md text-on-surface-variant block mb-1">Full Name *</label>
-          <input type="text" id="edit-emp-name" class="input" required value="${emp.name}">
-        </div>
-        <div>
-          <label class="text-label-md text-on-surface-variant block mb-1">Role *</label>
-          <select id="edit-emp-role" class="input" style="background:var(--color-surface-container-low);">
-            ${roles.map(r => `<option value="${r.name}" ${r.name === emp.role ? 'selected' : ''}>${r.label}</option>`).join('')}
-          </select>
-        </div>
-      </div>
+       <div style="display:grid; grid-template-columns:1fr 1fr; gap:14px;">
+         <div>
+           <label class="text-label-md text-on-surface-variant block mb-1">Full Name *</label>
+           <input type="text" id="edit-emp-name" class="input" required value="${emp.name}">
+         </div>
+         <div>
+           <label class="text-label-md text-on-surface-variant block mb-1">Role *</label>
+           <select id="edit-emp-role" class="input" style="background:var(--color-surface-container-low);">
+             ${roles.map(r => `<option value="${r.name}" ${r.name === emp.role ? 'selected' : ''}>${r.label}</option>`).join('')}
+           </select>
+         </div>
+       </div>
+
 
       <!-- Row 2: PIN + Pay Type -->
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:14px;">
@@ -1559,15 +1601,26 @@ function renderEditEmployeeModal(emp) {
       <div>
         <label class="text-label-md text-on-surface-variant block mb-1">Email</label>
         <input type="email" id="edit-emp-email" class="input" value="${emp.email || ''}">
-      </div>
-
-      <!-- Row 6: Address -->
-      <div>
-        <label class="text-label-md text-on-surface-variant block mb-1">Home Address</label>
-        <input type="text" id="edit-emp-address" class="input" value="${emp.address || ''}" placeholder="123 Main St, City, State">
-      </div>
-
-      <!-- Row 7: Emergency Contact -->
+      </div>       <!-- Row 6: Address -->
+       <div>
+         <label class="text-label-md text-on-surface-variant block mb-1">Home Address</label>
+         <input type="text" id="edit-emp-address" class="input" value="${emp.address || ''}" placeholder="123 Main St, City, State">
+       </div>
+ 
+       <!-- Row 7: Workspace Assignment -->
+       <div id="edit-emp-workspace-container">
+         <label class="text-label-md text-on-surface-variant block mb-1">Workspace Assignment</label>
+         <select id="edit-emp-workspace" class="input" style="background:var(--color-surface-container-low);">
+           <option value="" ${!emp.workspace_id ? 'selected' : ''}>Global (No specific workspace)</option>
+           <option value="RESTAURANT" ${emp.workspace_id === 'RESTAURANT' ? 'selected' : ''}>Restaurant</option>
+           <option value="BAR_GRILL" ${emp.workspace_id === 'BAR_GRILL' ? 'selected' : ''}>Bar & Grill</option>
+         </select>
+         <div style="font-size:11px; color:var(--color-on-surface-variant); margin-top:4px;">
+           Assigns the staff member to a specific business workspace. Kitchen Staff should be left as Global.
+         </div>
+       </div>
+ 
+       <!-- Row 8: Emergency Contact -->
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:14px;">
         <div>
           <label class="text-label-md text-on-surface-variant block mb-1">Emergency Contact Name</label>
@@ -2051,19 +2104,24 @@ function bindModalEvents(card, type, data) {
 
     // Auto-generate / Regenerate PIN in Add modal
     card.querySelector('#add-employee-form')?.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const name = card.querySelector('#emp-name').value.trim();
-      const role = card.querySelector('#emp-role').value;
-      let pin = card.querySelector('#emp-pin').value.trim();
-      const payType = card.querySelector('#emp-pay-type').value;
-      const wage = card.querySelector('#emp-wage').value;
-      const email = card.querySelector('#emp-email').value.trim();
-      const phone = card.querySelector('#emp-phone').value.trim();
-      const dob = card.querySelector('#emp-dob').value;
-      const address = card.querySelector('#emp-address').value.trim();
-      const startDate = card.querySelector('#emp-start-date').value;
-      const emergencyName = card.querySelector('#emp-emergency-name').value.trim();
-      const emergencyPhone = card.querySelector('#emp-emergency-phone').value.trim();
+      e.preventDefault();       const name = card.querySelector('#emp-name').value.trim();
+       const role = card.querySelector('#emp-role').value;
+       let pin = card.querySelector('#emp-pin').value.trim();
+       const payType = card.querySelector('#emp-pay-type').value;
+       const wage = card.querySelector('#emp-wage').value;
+       const email = card.querySelector('#emp-email').value.trim();
+       const phone = card.querySelector('#emp-phone').value.trim();
+       const dob = card.querySelector('#emp-dob').value;
+       const address = card.querySelector('#emp-address').value.trim();
+       const startDate = card.querySelector('#emp-start-date').value;
+       const emergencyName = card.querySelector('#emp-emergency-name').value.trim();
+       const emergencyPhone = card.querySelector('#emp-emergency-phone').value.trim();
+       
+       // Get workspace assignment.
+       // Only KITCHEN_STAFF must have no workspace; all other roles can be assigned.
+       const workspaceId = role === 'KITCHEN_STAFF'
+         ? ''
+         : card.querySelector('#emp-workspace')?.value || '';
 
       if (!name) { showToast('Name is required', 'error'); return; }
       if (!pin) {
@@ -2076,14 +2134,13 @@ function bindModalEvents(card, type, data) {
       // Check for duplicate PIN
       if (staffStore.getEmployeeByPin(pin)) {
         showToast('This PIN is already assigned to another employee', 'error'); return;
-      }
-
-      const emp = staffStore.addEmployee({
-        name, role, pin,
-        payType, payRate: Number(wage), hourlyWage: Number(wage),
-        email, phone, dateOfBirth: dob, address, startDate,
-        emergencyContactName: emergencyName, emergencyContactPhone: emergencyPhone,
-      });
+      }       const emp = staffStore.addEmployee({
+         name, role, pin,
+         payType, payRate: Number(wage), hourlyWage: Number(wage),
+         email, phone, dateOfBirth: dob, address, startDate,
+         emergencyContactName: emergencyName, emergencyContactPhone: emergencyPhone,
+         workspace_id: workspaceId,
+       });
       showToast(`${emp.name} added successfully (PIN: ${emp.pin})`, 'success');
       closeModal();
     });
@@ -2097,6 +2154,16 @@ function bindModalEvents(card, type, data) {
     if (payTypeSelect && wageLabel) {
       payTypeSelect.addEventListener('change', () => {
         wageLabel.textContent = PAY_LABELS[payTypeSelect.value] || `Hourly Wage (${getActiveCurrencySymbol()})`;
+      });
+    }
+
+    // Sync visible workspace dropdown to hidden field so the submit handler
+    // always reads the user's latest selection.
+    const workspaceSelect = card.querySelector('#edit-emp-workspace');
+    const workspaceHidden = card.querySelector('#edit-emp-workspace-id');
+    if (workspaceSelect && workspaceHidden) {
+      workspaceSelect.addEventListener('change', () => {
+        workspaceHidden.value = workspaceSelect.value;
       });
     }
 
@@ -2114,31 +2181,30 @@ function bindModalEvents(card, type, data) {
 
     card.querySelector('#edit-employee-form')?.addEventListener('submit', (e) => {
       e.preventDefault();
-      const id = card.querySelector('#edit-emp-id').value;
-      const name = card.querySelector('#edit-emp-name').value.trim();
-      const role = card.querySelector('#edit-emp-role').value;
-      const pin = card.querySelector('#edit-emp-pin').value.trim();
-      const payType = card.querySelector('#edit-emp-pay-type').value;
-      const wage = card.querySelector('#edit-emp-wage').value;
-      const email = card.querySelector('#edit-emp-email').value.trim();
-      const phone = card.querySelector('#edit-emp-phone').value.trim();
-      const dob = card.querySelector('#edit-emp-dob').value;
-      const address = card.querySelector('#edit-emp-address').value.trim();
-      const startDate = card.querySelector('#edit-emp-start-date').value;
-      const emergencyName = card.querySelector('#edit-emp-emergency-name').value.trim();
-      const emergencyPhone = card.querySelector('#edit-emp-emergency-phone').value.trim();
-
-      if (!name) { showToast('Name is required', 'error'); return; }
-      if (pin && (pin.length !== 4 || !/^\d{4}$/.test(pin))) {
-        showToast('PIN must be 4 digits', 'error'); return;
-      }
-
-      staffStore.updateEmployee(id, {
-        name, role, pin, payType,
-        payRate: Number(wage), hourlyWage: Number(wage),
-        email, phone, dateOfBirth: dob, address, startDate,
-        emergencyContactName: emergencyName, emergencyContactPhone: emergencyPhone,
-      });
+      const id = card.querySelector('#edit-emp-id').value;       const name = card.querySelector('#edit-emp-name').value.trim();
+       const role = card.querySelector('#edit-emp-role').value;
+       const pin = card.querySelector('#edit-emp-pin').value.trim();
+       const payType = card.querySelector('#edit-emp-pay-type').value;
+       const wage = card.querySelector('#edit-emp-wage').value;
+       const email = card.querySelector('#edit-emp-email').value.trim();
+       const phone = card.querySelector('#edit-emp-phone').value.trim();
+       const dob = card.querySelector('#edit-emp-dob').value;
+       const address = card.querySelector('#edit-emp-address').value.trim();
+       const startDate = card.querySelector('#edit-emp-start-date').value;
+       const emergencyName = card.querySelector('#edit-emp-emergency-name').value.trim();
+       const emergencyPhone = card.querySelector('#edit-emp-emergency-phone').value.trim();
+ 
+       // Get workspace assignment from the dropdown value.
+       const workspaceId = card.querySelector('#edit-emp-workspace')?.value || '';        if (!name) { showToast('Name is required', 'error'); return; }
+        if (pin && (pin.length !== 4 || !/^\d{4}$/.test(pin))) {
+          showToast('PIN must be 4 digits', 'error'); return;
+        }       staffStore.updateEmployee(id, {
+          name, role, pin, payType,
+          payRate: Number(wage), hourlyWage: Number(wage),
+         email, phone, dateOfBirth: dob, address, startDate,
+         emergencyContactName: emergencyName, emergencyContactPhone: emergencyPhone,
+         workspace_id: workspaceId,
+       });
       showToast(`${name} updated`, 'success');
       closeModal();
     });

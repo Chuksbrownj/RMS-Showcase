@@ -45,14 +45,35 @@ func (h *InventoryHandler) Upsert(c *fiber.Ctx) error {
 	if item.ItemID != paramID {
 		return fiber.NewError(fiber.StatusBadRequest, "item ID mismatch")
 	}
+
+	// GAP-B4: Enforce workspace isolation on inventory upsert.
+	// A scoped user may only manage items whose product_group corresponds to
+	// their workspace, or EXCLUSIVE items (which are shared across workspaces).
+	// Global users (IsGlobal=true) are unrestricted.
+	scope := middleware.GetScope(c)
+	if scope != nil && !scope.IsGlobal && !scope.IsKitchen && scope.WorkspaceScope != "" {
+		pg := string(item.ProductGroup)
+		var allowedGroup string
+		if scope.WorkspaceScope == string(models.WorkspaceRestaurant) {
+			allowedGroup = string(models.ProductGroupRestaurant)
+		} else if scope.WorkspaceScope == string(models.WorkspaceBarGrill) {
+			allowedGroup = string(models.ProductGroupBarGrill)
+		}
+		if pg != allowedGroup && pg != string(models.ProductGroupExclusive) {
+			return fiber.NewError(fiber.StatusForbidden,
+				"access denied: cannot manage inventory items outside your workspace's product group")
+		}
+	}
+
 	if err := h.db.UpsertInventory(item); err != nil {
 		return fiber.NewError(fiber.StatusUnprocessableEntity, "inventory could not be saved: "+err.Error())
 	}
-	
+
 	h.hub.BroadcastInventoryUpdated(item)
 
 	return c.Status(fiber.StatusOK).JSON(item)
 }
+
 
 func (h *InventoryHandler) Delete(c *fiber.Ctx) error {
 	if err := h.db.DeleteInventory(c.Params("itemID")); err != nil {

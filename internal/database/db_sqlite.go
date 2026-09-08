@@ -236,6 +236,9 @@ func (s *sqliteDB) migrate() error {
 	// Add product_group to inventory (RESTAURANT | BAR_GRILL | EXCLUSIVE)
 	_, _ = s.db.Exec(`ALTER TABLE inventory ADD COLUMN product_group TEXT DEFAULT 'RESTAURANT'`)
 
+	// Add workspace_id to inventory (empty = global visibility via product_group rules)
+	_, _ = s.db.Exec(`ALTER TABLE inventory ADD COLUMN workspace_id TEXT DEFAULT ''`)
+
 	// Backfill product_group from entity_id for existing inventory items
 	// BAR/GRILL → BAR_GRILL, RESTAURANT → RESTAURANT (already default)
 	_, _ = s.db.Exec(`UPDATE inventory SET product_group = 'BAR_GRILL' WHERE entity_id IN ('BAR', 'GRILL') AND (product_group = 'RESTAURANT' OR product_group = '')`)
@@ -262,6 +265,12 @@ func (s *sqliteDB) migrate() error {
 	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_transactions_workspace ON transactions(workspace_id)`)
 	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_staff_workspace ON staff(workspace_id)`)
 	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_inventory_product_group ON inventory(product_group)`)
+
+	// ── Phase 2: Exclusive item backfill ───────────────────────────────────────
+	// Any inventory item with entity_id=KITCHEN that was created without a
+	// product_group must be classified as EXCLUSIVE. These items appear in both
+	// workspace POS views and are fulfilled by Kitchen.
+	_, _ = s.db.Exec(`UPDATE inventory SET product_group = 'EXCLUSIVE' WHERE entity_id = 'KITCHEN' AND (product_group = '' OR product_group = 'RESTAURANT')`)
 
 	return nil
 }
@@ -358,6 +367,24 @@ func (s *sqliteDB) seed() error {
 		{"steak_250g", "RESTAURANT", "RESTAURANT", "Dry-Aged Tomahawk (250g)", 16, "pcs", 6, "RES-001-STK", 1450, 3800, "https://lh3.googleusercontent.com/aida-public/AB6AXuCGOz9LP8hn595QIAZGmsBOv-Ot1EoH3UNtPofKGnP8uAY2WmtJ-WoHsJaJjbe0B6Te4PYvhmq7INvRJorWL8SbKMEYfoXTRIf_8zTa3iYZoROEDSoiHZzt2uv64bUP1KNIHDAGhA_VvL6XLhv2NVXQb1F9MA5zcHkPNkLowtLJWRZdRBwl8sVf0YUFZ_xKv9nL2CinDxZib7PJ4E79TTz_lNdgTaoqnWMZa7klNSU4sNiNcU3yStZggA", 0, "[]"},
 		{"pasta_bolognese", "RESTAURANT", "RESTAURANT", "Wild Mushroom Tagliatelle", 20, "pcs", 5, "RES-002-PST", 490, 2200, "https://images.unsplash.com/photo-1621996346565-e3d5d62817ee?w=400&auto=format&fit=crop&q=60", 0, "[]"},
 		{"dessert_01", "RESTAURANT", "RESTAURANT", "Dark Chocolate Fondant", 25, "pcs", 8, "RES-003-DST", 310, 1100, "https://images.unsplash.com/photo-1606313564200-e75d5e30476c?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+
+		// ── Exclusive items (product_group=EXCLUSIVE, entity_id=KITCHEN) ──────────
+		// These items appear on BOTH workspace POS screens and are fulfilled by Kitchen.
+		// Settlement/ownership remains with whichever workspace placed the order.
+		{"exclusive_nkwobi", "KITCHEN", "EXCLUSIVE", "Nkwobi", 40, "pcs", 10, "EXCL-001-NKW", 600, 2500, "https://images.unsplash.com/photo-1604329760661-e71dc83f8f26?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+		{"exclusive_peppersoup", "KITCHEN", "EXCLUSIVE", "Peppersoup", 35, "pcs", 8, "EXCL-002-PSP", 500, 2200, "https://images.unsplash.com/photo-1547592166-23ac45744acd?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+
+		// ── Bar & Grill items from spec (additions to existing seed) ──────────────
+		{"bargrill_fried_meat", "GRILL", "BAR_GRILL", "Fried Meat", 30, "pcs", 8, "GRL-004-FRM", 600, 1800, "https://images.unsplash.com/photo-1544025162-d76694265947?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+		{"bargrill_ponmo", "GRILL", "BAR_GRILL", "Peppered Ponmo", 25, "pcs", 6, "GRL-005-PNM", 450, 1400, "https://images.unsplash.com/photo-1555939594-58d7cb561ad1?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+		{"bargrill_bbq_fish", "GRILL", "BAR_GRILL", "BBQ Fish", 20, "pcs", 5, "GRL-006-BBF", 700, 2200, "https://images.unsplash.com/photo-1467003909585-2f8a72700288?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+		{"bargrill_suya", "GRILL", "BAR_GRILL", "Suya", 50, "pcs", 10, "GRL-007-SUY", 350, 1200, "https://images.unsplash.com/photo-1529692236671-f1f6cf9683ba?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+		{"bargrill_bbq_chicken", "GRILL", "BAR_GRILL", "BBQ Chicken", 15, "pcs", 5, "GRL-008-BBC", 900, 2800, "https://images.unsplash.com/photo-1598514982901-3d84668ef069?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+		{"bargrill_shawarma", "GRILL", "BAR_GRILL", "Shawarma", 20, "pcs", 5, "GRL-009-SHW", 500, 1600, "https://images.unsplash.com/photo-1626700051175-6818013e1d4f?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+
+		// ── Restaurant water / soft drinks from spec ──────────────────────────────
+		{"restaurant_water", "RESTAURANT", "RESTAURANT", "Still Water (500ml)", 100, "pcs", 20, "RES-004-WTR", 50, 300, "https://images.unsplash.com/photo-1548839140-29a749e1cf4d?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+		{"restaurant_softdrink", "RESTAURANT", "RESTAURANT", "Soft Drink (Can)", 60, "pcs", 12, "RES-005-SFT", 80, 400, "https://images.unsplash.com/photo-1624552184280-9e9a5a628bdc?w=400&auto=format&fit=crop&q=60", 0, "[]"},
 	}
 
 	for _, item := range seedItems {
@@ -762,6 +789,7 @@ func (s *sqliteDB) ListInventoryByProductGroup(productGroup string) ([]models.In
 }
 
 func (s *sqliteDB) ListInventoryScoped(scopeWorkspace string, isKitchen bool) ([]models.InventoryRecord, error) {
+	log.Printf("[DB] ListInventoryScoped: scopeWorkspace=%s, isKitchen=%v", scopeWorkspace, isKitchen)
 	var query string
 	var args []interface{}
 
@@ -786,15 +814,16 @@ func (s *sqliteDB) ListInventoryScoped(scopeWorkspace string, isKitchen bool) ([
 			SELECT item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold,
 			       sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json
 			FROM inventory
-			WHERE product_group = 'EXCLUSIVE' OR entity_id IN (
-				SELECT entity_id FROM inventory WHERE product_group = ?
-			)
+			WHERE product_group IN (?, 'EXCLUSIVE')
 			ORDER BY name`
-		// Map workspace to entity groups
+		// Map workspace to product group
 		if scopeWorkspace == string(models.WorkspaceRestaurant) {
 			args = append(args, string(models.ProductGroupRestaurant))
-		} else {
+		} else if scopeWorkspace == string(models.WorkspaceBarGrill) {
 			args = append(args, string(models.ProductGroupBarGrill))
+		} else {
+			// Fallback: return all non-exclusive items if unknown workspace
+			args = append(args, '%')
 		}
 	}
 
@@ -851,10 +880,10 @@ func (s *sqliteDB) UpsertInventory(item models.InventoryRecord) error {
 	_, err := s.db.Exec(`
 		INSERT OR REPLACE INTO inventory
 			(item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold,
-			 sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json, workspace_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		item.ItemID, item.EntityID, item.ProductGroup, item.Name, item.Quantity, item.Unit, item.LowStockThreshold,
-		item.SKU, item.CostPriceCents, item.SellingPriceCents, item.Image, isRaw, item.RecipeJSON,
+		item.SKU, item.CostPriceCents, item.SellingPriceCents, item.Image, isRaw, item.RecipeJSON, item.WorkspaceID,
 	)
 	if err != nil {
 		return err
@@ -1001,6 +1030,103 @@ func (s *sqliteDB) UpdateSettings(settings map[string]interface{}) error {
 		}
 	}
 	return tx.Commit()
+}
+
+// workspaceSpecificKeys defines which setting keys can differ per workspace.
+// All other settings (hardware, printers, business profile, CFD) are global only.
+var workspaceSpecificKeys = map[string]bool{
+	"tax_rate":                true,
+	"tax_inclusive":           true,
+	"printer":                 true,
+	"kds_printer":             true,
+	"receipt_header_message":  true,
+	"receipt_footer_message":  true,
+	"receipt_show_wifi":       true,
+	"receipt_wifi_password":   true,
+	"tables_visible":          true,
+	"menu_config":             true,
+	"operational_preferences": true,
+	// Full workspace settings blob sent by the frontend
+	"workspaces": true,
+}
+
+// GetSettingsScoped returns settings merged for the given workspace scope.
+//   - All global (unprefixed) keys are returned as the base.
+//   - Workspace-specific keys stored as "WORKSPACE_ID.key" are overlaid on top.
+//   - Empty scopeWorkspace returns only global keys (consolidated view).
+func (s *sqliteDB) GetSettingsScoped(scopeWorkspace string) (map[string]interface{}, error) {
+	rows, err := s.db.Query(`SELECT key, value FROM settings`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	result := make(map[string]interface{})
+	wsOverrides := make(map[string]interface{})
+	wsPrefix := ""
+	if scopeWorkspace != "" {
+		wsPrefix = scopeWorkspace + "."
+	}
+
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return nil, err
+		}
+		var parsed interface{}
+		if jsonErr := json.Unmarshal([]byte(v), &parsed); jsonErr != nil {
+			parsed = v
+		}
+		if wsPrefix != "" && strings.HasPrefix(k, wsPrefix) {
+			// Workspace-specific override: strip prefix, collect for overlay
+			baseKey := strings.TrimPrefix(k, wsPrefix)
+			wsOverrides[baseKey] = parsed
+		} else if !strings.Contains(k, ".") {
+			// Global (unprefixed) key — always include
+			result[k] = parsed
+		}
+		// Keys with a different workspace prefix are silently skipped
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	// Overlay workspace-specific values on top of globals
+	for k, v := range wsOverrides {
+		result[k] = v
+	}
+
+	log.Printf("[DB] GetSettingsScoped: scope=%q, total=%d keys (%d workspace overrides)", scopeWorkspace, len(result), len(wsOverrides))
+	return result, nil
+}
+
+// UpdateSettingsScoped writes settings with workspace-prefix for workspace-specific keys,
+// and writes globally for shared keys (hardware, printers, business profile, CFD).
+// scopeWorkspace: empty = write all keys globally (consolidated view).
+func (s *sqliteDB) UpdateSettingsScoped(scopeWorkspace string, settings map[string]interface{}) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	dbTx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer dbTx.Rollback() //nolint
+
+	for k, v := range settings {
+		encoded, err := json.Marshal(v)
+		if err != nil {
+			return fmt.Errorf("settings: marshal %q: %w", k, err)
+		}
+		storageKey := k
+		if scopeWorkspace != "" && workspaceSpecificKeys[k] {
+			storageKey = scopeWorkspace + "." + k
+		}
+		if _, err := dbTx.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)`, storageKey, string(encoded)); err != nil {
+			return err
+		}
+	}
+	return dbTx.Commit()
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -1246,6 +1372,7 @@ func (s *sqliteDB) CreateStaff(payload models.CreateStaffPayload) (string, error
 		payload.EmergencyContactName, payload.EmergencyContactPhone, payload.FingerprintID,
 		payload.WorkspaceID,
 	)
+	log.Printf("[DB] CreateStaff: id=%s, workspace_id=%s", id, payload.WorkspaceID)
 	if err != nil {
 		return "", fmt.Errorf("create staff: insert: %w", err)
 	}
@@ -1309,6 +1436,10 @@ func (s *sqliteDB) UpdateStaff(userID string, payload models.UpdateStaffPayload)
 		cols = append(cols, col{"pin_hash", string(hash)})
 		cols = append(cols, col{"pin_plain", payload.Pin})
 	}
+	// Always include workspace_id in the update so the field can be set to empty (Global)
+	// or changed to a specific workspace. The frontend always sends the current value.
+	cols = append(cols, col{"workspace_id", payload.WorkspaceID})
+	log.Printf("[DB] UpdateStaff: userID=%s, workspace_id=%s", userID, payload.WorkspaceID)
 
 	if len(cols) == 0 {
 		return nil
@@ -1830,8 +1961,10 @@ func (s *sqliteDB) GetTransactionsByWorkspace(workspaceID string) ([]models.Tran
 }
 
 func (s *sqliteDB) GetTransactionsScoped(scopeWorkspace string) ([]models.Transaction, error) {
+	log.Printf("[DB] GetTransactionsScoped: scopeWorkspace=%s", scopeWorkspace)
 	if scopeWorkspace == "" {
 		// Global scope: return all transactions
+		log.Printf("[DB] GetTransactionsScoped: returning ALL transactions (global scope)")
 		return s.GetTransactions()
 	}
 
@@ -1840,8 +1973,10 @@ func (s *sqliteDB) GetTransactionsScoped(scopeWorkspace string) ([]models.Transa
 }
 
 func (s *sqliteDB) ListStaffScoped(scopeWorkspace string) ([]models.StaffEmployee, error) {
+	log.Printf("[DB] ListStaffScoped: scopeWorkspace=%s", scopeWorkspace)
 	if scopeWorkspace == "" {
 		// Global scope: return all staff
+		log.Printf("[DB] ListStaffScoped: returning ALL staff (global scope)")
 		return s.ListStaff()
 	}
 

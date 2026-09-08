@@ -65,6 +65,15 @@ type DB interface {
 	// Settings
 	GetSettings() (map[string]interface{}, error)
 	UpdateSettings(settings map[string]interface{}) error
+	// GetSettingsScoped returns settings merged for the given workspace scope:
+	// - global (unprefixed) keys are always included
+	// - workspace-specific keys (prefix "WORKSPACE_ID.") are overlaid on top
+	// - empty scopeWorkspace = return only global keys (no overlay)
+	GetSettingsScoped(scopeWorkspace string) (map[string]interface{}, error)
+	// UpdateSettingsScoped writes workspace-specific keys with the given prefix.
+	// Keys in the "global" section (hardware, printer, etc.) are written unprefixed.
+	// The caller must provide the workspace key list to prefix; others are written global.
+	UpdateSettingsScoped(scopeWorkspace string, settings map[string]interface{}) error
 
 	// Sync
 	StartSyncWorker(syncURL, syncToken string) error

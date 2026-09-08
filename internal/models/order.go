@@ -103,6 +103,7 @@ type InventoryRecord struct {
 	Image             string       `json:"image"`
 	IsRawIngredient   bool         `json:"is_raw_ingredient"`
 	RecipeJSON        string       `json:"recipe_json"`
+	WorkspaceID       string       `json:"workspace_id"`
 }
 
 // Staff / Employee models

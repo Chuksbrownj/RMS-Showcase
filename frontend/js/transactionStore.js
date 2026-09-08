@@ -88,7 +88,46 @@ class TransactionStore {
       console.warn("Skipping TransactionStore fetch: User is not logged in yet.");
       return;
     }
+    // Workspace-safe: always clear local state before re-fetching
+    // so stale data from the previous workspace is never merged in
+    this.state.transactions = [];
     return this.initRealtime();
+  }
+
+  /**
+   * syncWithBackend — workspace-safe full refresh.
+   *
+   * Unlike initRealtime() (which merges server+local), this method:
+   * 1. Clears the local transaction cache completely.
+   * 2. Re-fetches from the backend using the current JWT (which carries the
+   *    active workspace_id after a workspace switch).
+   * 3. Does NOT merge local-only transactions — the server is the source of
+   *    truth after a workspace switch.
+   *
+   * Called by the rms:workspace-changed handler in every module that
+   * subscribes to transactions.
+   */
+  async syncWithBackend() {
+    if (!hasValidAuthToken()) {
+      console.warn('[TransactionStore] syncWithBackend: not authenticated, skipping');
+      return;
+    }
+    console.info('[TransactionStore] syncWithBackend: clearing cache and re-fetching for new workspace scope');
+    // Clear immediately so the UI stops showing stale workspace data
+    this.state.transactions = [];
+    this._notify();
+
+    try {
+      const res = await listTransactions();
+      if (res && Array.isArray(res.transactions)) {
+        // Replace — no merge. The server already returned the correct workspace scope.
+        this.state.transactions = res.transactions;
+        this._notify();
+        console.info(`[TransactionStore] syncWithBackend: loaded ${res.transactions.length} transactions for current scope`);
+      }
+    } catch (err) {
+      console.error('[TransactionStore] syncWithBackend failed:', err);
+    }
   }
 
   getQueue() {

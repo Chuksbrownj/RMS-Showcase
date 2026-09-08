@@ -5,22 +5,22 @@
  */
 
 import { createOrder, sendKitchenPrint, appendToOrder } from '../api.js';
-import { ws }             from '../ws.js';
-import { showToast }      from '../main.js';
+import { ws } from '../ws.js';
+import { showToast } from '../main.js';
 import { inventoryStore } from '../inventoryStore.js';
-import { staffStore }     from '../staffStore.js';
-import { getRole, getWorkspaceId }  from '../auth.js';
+import { staffStore } from '../staffStore.js';
+import { getRole, getWorkspaceId } from '../auth.js';
 import { dashboardStore } from '../dashboardStore.js';
-import { kdsStore }       from '../kdsStore.js';
-import { posStore }       from '../posStore.js';
+import { kdsStore } from '../kdsStore.js';
+import { posStore } from '../posStore.js';
 import { transactionStore } from '../transactionStore.js';
-import { tableStore }     from '../tableStore.js';
-import { settingsStore }  from '../settingsStore.js';
-import { printReceipt }   from '../receiptPrinter.js';
+import { tableStore } from '../tableStore.js';
+import { settingsStore } from '../settingsStore.js';
+import { printReceipt } from '../receiptPrinter.js';
 import { formatCurrency } from '../formatCurrency.js';
 import { biometricStore } from '../biometricStore.js';
-import { navigate }       from '../router.js';
-import { getInitials }   from '../utils/helpers.js';
+import { navigate } from '../router.js';
+import { getInitials } from '../utils/helpers.js';
 import { openChangeCalculator } from '../components/changeCalculator.js';
 import { requestManagerApproval } from '../components/managerApproval.js';
 import { openCashDrawerAuditModal } from '../components/cashDrawerAuditModal.js';
@@ -88,6 +88,7 @@ let orderType = 'DINE_IN'; // 'WALK_IN' | 'DINE_IN'
 let unsubscribeInventory = null;
 let unsubscribePos = null;
 let unsubscribeStaff = null;
+let currentWorkspace = '';
 let posClickHandler = null;
 let barcodeBuffer = '';
 let lastKeyTime = 0;
@@ -112,16 +113,16 @@ function generateShortId() {
 const TABLES = ['01', '02', '04', '08', '12', '15', '20', 'Bar-01', 'Takeout'];
 
 const CATEGORIES = [
-  { name: 'All Items',       icon: 'apps',                   color: '#202020', text: '#FFFFFF' },
-  { name: 'Bar & Grill',     icon: 'local_bar',              color: '#4A122E', text: '#F472B6', entity: 'BAR_GRILL' },
-  { name: 'Restaurant',      icon: 'restaurant',             color: '#2A3F1D', text: '#A3E635', entity: 'RESTAURANT' },
-  { name: 'Exclusive',       icon: 'stars',                  color: '#4A1515', text: 'var(--color-error)', entity: 'EXCLUSIVE' },
+  { name: 'All Items', icon: 'apps', color: '#202020', text: '#FFFFFF' },
+  { name: 'Bar & Grill', icon: 'local_bar', color: '#4A122E', text: '#F472B6', entity: 'BAR_GRILL' },
+  { name: 'Restaurant', icon: 'restaurant', color: '#2A3F1D', text: '#A3E635', entity: 'RESTAURANT' },
+  { name: 'Exclusive', icon: 'stars', color: '#4A1515', text: 'var(--color-error)', entity: 'EXCLUSIVE' },
 ];
 
 /* ── Resizable Cart Constants & Helpers ───────────────────────────────────── */
 
-const MIN_CART_WIDTH = 320;
-const MAX_CART_WIDTH = 600;
+const MIN_CART_WIDTH = 300;
+const MAX_CART_WIDTH = 650;
 const DEFAULT_CART_WIDTH = 400;
 const STORAGE_CART_WIDTH_KEY = 'rms_pos_cart_width';
 
@@ -136,7 +137,7 @@ function getSavedCartWidth() {
         }
       }
     }
-  } catch (_) {}
+  } catch (_) { }
   return DEFAULT_CART_WIDTH;
 }
 
@@ -205,6 +206,9 @@ export function mountPos(el) {
   if (unsubscribePos) unsubscribePos();
   if (unsubscribeStaff) unsubscribeStaff();
 
+  // Get current workspace scope
+  currentWorkspace = getWorkspaceId() || '';
+
   unsubscribeInventory = inventoryStore.subscribe(() => {
     renderGrid(el);
     renderCart(el);
@@ -227,8 +231,40 @@ export function mountPos(el) {
     renderCart(el);
   });
 
+  // Listen for workspace changes and refresh POS data
+  const handleWorkspaceChange = () => {
+    currentWorkspace = getWorkspaceId() || '';
+    // Re-fetch inventory with new scoped JWT (overwrites existing state)
+    if (typeof inventoryStore.syncWithBackend === 'function') inventoryStore.syncWithBackend();
+    // Reset POS state and re-render with updated category visibility
+    orderType = posStore.getOrderType();
+    // Update active category based on workspace scope
+    if (currentWorkspace === 'RESTAURANT' && activeCategory === 'Bar & Grill') {
+      activeCategory = 'Restaurant';
+    } else if (currentWorkspace === 'BAR_GRILL' && activeCategory === 'Restaurant') {
+      activeCategory = 'Bar & Grill';
+    }
+    el.innerHTML = renderPos();
+    bindEvents(el);
+    renderGrid(el);
+    renderCart(el);
+    updateTableInfo(el);
+    updateOrderTypeBadge(el);
+    updateHeldOrdersCount(el);
+    updatePendingBillsCount(el);
+    updateOrderNumberDisplay(el);
+  };
+  window.addEventListener('rms:workspace-changed', handleWorkspaceChange);
+
   // Sync local orderType with store context
   orderType = posStore.getOrderType();
+
+  // Set initial active category based on workspace scope (default to workspace category, not 'All Items')
+  if (currentWorkspace === 'RESTAURANT') {
+    activeCategory = 'Restaurant';
+  } else if (currentWorkspace === 'BAR_GRILL') {
+    activeCategory = 'Bar & Grill';
+  }
 
   el.innerHTML = renderPos();
   bindEvents(el);
@@ -239,7 +275,7 @@ export function mountPos(el) {
   updateHeldOrdersCount(el);
   updatePendingBillsCount(el);
   updateOrderNumberDisplay(el);
-  
+
   // Send cart updates to CFD
   ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: posStore.getCurrentTable(), items: posStore.getCurrentCart() } });
 }
@@ -248,9 +284,9 @@ function getFilteredItems() {
   // Use workspace-filtered items: shows workspace items + EXCLUSIVE
   const allItems = inventoryStore.getByWorkspace();
   if (activeCategory === 'All Items') return allItems;
-  if (activeCategory === 'Bar & Grill') return allItems.filter(i => i.entity_id === 'BAR_GRILL' || i.product_group === 'BAR_GRILL');
-  if (activeCategory === 'Restaurant') return allItems.filter(i => i.entity_id === 'RESTAURANT' || i.product_group === 'RESTAURANT');
-  if (activeCategory === 'Exclusive') return allItems.filter(i => i.product_group === 'EXCLUSIVE');
+  if (activeCategory === 'Bar & Grill') return allItems.filter(i => (i.productGroup || i.product_group || '').toUpperCase() === 'BAR_GRILL');
+  if (activeCategory === 'Restaurant') return allItems.filter(i => (i.productGroup || i.product_group || '').toUpperCase() === 'RESTAURANT');
+  if (activeCategory === 'Exclusive') return allItems.filter(i => (i.productGroup || i.product_group || '').toUpperCase() === 'EXCLUSIVE');
   return allItems;
 }
 
@@ -271,7 +307,22 @@ function renderPos() {
       
       <!-- Top Header, Scanner Indicators & Held/Pending Orders Triggers -->
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px; flex-wrap:wrap; gap:10px;">
-        <h2 class="text-headline-sm">Categories</h2>
+        <div>
+          <h2 class="text-headline-sm">Categories</h2>
+          ${(() => {
+            const scopeWs = typeof getWorkspaceId === 'function' ? getWorkspaceId() : '';
+            if (!scopeWs) return '';
+            const wsConfig = {
+              RESTAURANT: { label: 'Restaurant', icon: 'restaurant', color: '#4BDCA1', bg: 'rgba(75,220,161,0.12)', border: 'rgba(75,220,161,0.3)' },
+              BAR_GRILL:  { label: 'Bar & Grill', icon: 'local_bar',  color: '#FFB703', bg: 'rgba(255,184,3,0.12)',  border: 'rgba(255,184,3,0.3)' },
+            };
+            const cfg = wsConfig[scopeWs];
+            if (!cfg) return '';
+            return `<div style="margin-top:4px;"><span style="display:inline-flex; align-items:center; gap:4px; padding:2px 8px; border-radius:99px; font-size:10px; font-weight:700; letter-spacing:0.04em; text-transform:uppercase; background:${cfg.bg}; color:${cfg.color}; border:1px solid ${cfg.border};">
+              <span class="material-symbols-outlined" style="font-size:11px;">${cfg.icon}</span>${cfg.label} Workspace
+            </span></div>`;
+          })()}
+        </div>
         
         <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
           <!-- Active Server & Live Shift Sales Pill -->
@@ -301,11 +352,20 @@ function renderPos() {
         </div>
       </div>
 
-      <!-- Categories Grid -->
+      <!-- Categories Grid - filter by workspace scope -->
       <div class="grid-4 mb-6" id="pos-categories">
-        ${CATEGORIES.map(c => {
-          const isActive = c.name === activeCategory;
-          return `
+        ${CATEGORIES.filter(c => {
+    // Always show 'All Items' and 'Exclusive'
+    if (c.name === 'All Items' || c.name === 'Exclusive') return true;
+    // For workspace-scoped users, only show their workspace's category
+    if (currentWorkspace === 'RESTAURANT' && c.entity === 'RESTAURANT') return true;
+    if (currentWorkspace === 'BAR_GRILL' && c.entity === 'BAR_GRILL') return true;
+    // Global users see all categories
+    if (currentWorkspace === '') return true;
+    return false;
+  }).map(c => {
+    const isActive = c.name === activeCategory;
+    return `
             <button class="card pos-cat-btn ${isActive ? 'card--active' : ''}" data-cat="${c.name}" style="display:flex;align-items:center;gap:12px;padding:12px;cursor:pointer;background:var(--color-surface);border-radius:12px;transition:all 0.2s;">
               <div style="width:40px;height:40px;border-radius:8px;background:${c.color};color:${c.text};display:flex;align-items:center;justify-content:center;flex-shrink:0;">
                 <span class="material-symbols-outlined">${c.icon}</span>
@@ -315,7 +375,7 @@ function renderPos() {
               </div>
             </button>
           `;
-        }).join('')}
+  }).join('')}
       </div>
       
       <!-- Section Title -->
@@ -475,13 +535,13 @@ function renderPos() {
       
       <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:10px; margin-bottom:16px;">
         ${TABLES.map(t => {
-          const isSelected = t === curTable;
-          return `
+    const isSelected = t === curTable;
+    return `
             <button class="btn ${isSelected ? 'btn-primary' : 'btn-secondary'} pos-select-table-btn" data-table="${t}" style="height:48px; font-weight:700;">
               ${t.startsWith('Bar') || t === 'Takeout' ? t : `Table ${t}`}
             </button>
           `;
-        }).join('')}
+  }).join('')}
       </div>
     </div>
   </div>
@@ -743,19 +803,29 @@ function renderGrid(el) {
 
   const items = getFilteredItems();
   const cart = posStore.getCurrentCart();
-  
+
   if (items.length === 0) {
     grid.innerHTML = '<div class="empty-state" style="grid-column:span 4;"><span class="material-symbols-outlined">restaurant</span><p>No items found in this category.</p></div>';
     return;
   }
-  
+
   grid.innerHTML = items.map(item => {
     const inCart = cart.find(c => c.item.id === item.id);
     // Zero OR negative stock is out of stock — never render a negative count.
     const isOutOfStock = item.quantity <= 0;
     const isLowStock = item.quantity > 0 && item.quantity <= (item.minThreshold || 6);
     const uomDisplay = (item.uom || 'pcs').toUpperCase();
-    
+
+    // ── Workspace / Product-group awareness ─────────────────────────────
+    const productGroup = (item.productGroup || item.product_group || item.entity || '').toUpperCase();
+    const isExclusive = productGroup === 'EXCLUSIVE';
+    const wsChipConfig = {
+      RESTAURANT: { label: 'Restaurant', color: '#4BDCA1', bg: 'rgba(75,220,161,0.14)', border: 'rgba(75,220,161,0.35)', icon: 'restaurant' },
+      BAR_GRILL:  { label: 'Bar & Grill', color: '#FFB703', bg: 'rgba(255,184,3,0.14)',  border: 'rgba(255,184,3,0.35)',  icon: 'local_bar' },
+      EXCLUSIVE:  { label: 'Exclusive',   color: '#EF4444', bg: 'rgba(239,68,68,0.14)',  border: 'rgba(239,68,68,0.35)',  icon: 'stars' },
+    };
+    const wsChip = wsChipConfig[productGroup];
+
     return `
       <div class="card ${inCart ? 'card--active' : ''}" style="display:flex; flex-direction:column; gap:12px; position:relative; ${isOutOfStock ? 'opacity:0.5; filter:grayscale(0.8);' : ''}">
         
@@ -790,26 +860,42 @@ function renderGrid(el) {
               </span>
             </div>
           ` : ''}
+
+          <!-- EXCLUSIVE Kitchen badge (top-right, above SKU) -->
+          ${isExclusive ? `
+            <div style="position:absolute; top:6px; right:6px; z-index:3;">
+              <span style="display:inline-flex; align-items:center; gap:2px; padding:2px 6px; border-radius:4px; font-size:9px; font-weight:900; letter-spacing:0.06em; text-transform:uppercase; background:rgba(239,68,68,0.85); color:#fff; border:1px solid rgba(239,68,68,0.5); backdrop-filter:blur(4px);">
+                <span class="material-symbols-outlined" style="font-size:10px;">stars</span> EXCL
+              </span>
+            </div>
+          ` : ''}
         </div>
 
         <!-- Details -->
         <div>
           <div class="text-body-sm" style="font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${item.name}</div>
+          ${wsChip && activeCategory === 'All Items' ? `
+            <div style="margin-top:3px;">
+              <span style="display:inline-flex; align-items:center; gap:3px; padding:1px 6px; border-radius:3px; font-size:9px; font-weight:700; letter-spacing:0.04em; text-transform:uppercase; background:${wsChip.bg}; color:${wsChip.color}; border:1px solid ${wsChip.border};">
+                <span class="material-symbols-outlined" style="font-size:10px;">${wsChip.icon}</span>${wsChip.label}
+              </span>
+            </div>
+          ` : ''}
           <div class="text-price text-primary mt-1">${formatCurrency(item.sellingPrice || item.price || 0)}</div>
         </div>
 
         <!-- Add Button / Qty Stepper -->
         <div style="margin-top:auto;">
-          ${isOutOfStock 
-            ? `<button class="btn btn-secondary btn-full" disabled style="opacity:0.4; cursor:not-allowed; font-size:13px;">Add to Order</button>`
-            : inCart 
-              ? `<div class="qty-counter" style="width:100%; justify-content:space-between;">
+          ${isOutOfStock
+        ? `<button class="btn btn-secondary btn-full" disabled style="opacity:0.4; cursor:not-allowed; font-size:13px;">Add to Order</button>`
+        : inCart
+          ? `<div class="qty-counter" style="width:100%; justify-content:space-between;">
                    <button class="qty-counter__btn qty-counter__btn--minus pos-dec-btn" data-id="${item.id}">-</button>
                    <span class="qty-counter__value">${inCart.qty}</span>
                    <button class="qty-counter__btn qty-counter__btn--plus pos-inc-btn" data-id="${item.id}" ${inCart.qty >= item.quantity ? 'disabled style="opacity:0.4;"' : ''}>+</button>
                  </div>`
-              : `<button class="btn btn-secondary btn-full pos-add-btn" data-id="${item.id}">Add to Order</button>`
-          }
+          : `<button class="btn btn-secondary btn-full pos-add-btn" data-id="${item.id}">Add to Order</button>`
+      }
         </div>
       </div>
     `;
@@ -1083,23 +1169,23 @@ function renderPendingBillsModal(el) {
   }
 
   container.innerHTML = openTabs.map(tab => {
-      const items = Array.isArray(tab.cart) ? tab.cart : [];
-      const isCurrent = String(tab.table) === String(posStore.getCurrentTable());
-      
-      let itemsListHtml = items.map(c => `
+    const items = Array.isArray(tab.cart) ? tab.cart : [];
+    const isCurrent = String(tab.table) === String(posStore.getCurrentTable());
+
+    let itemsListHtml = items.map(c => `
         <div style="display:flex; justify-content:space-between; margin-bottom:4px; font-size:13px;">
           <span>${c.qty || 1}x ${c.item?.name || c.name || 'Item'}</span>
           <span style="font-weight:600;">${formatCurrency((c.item?.sellingPrice || 0) * (c.qty || 1))}</span>
         </div>
       `).join('');
 
-      const scrollableItems = `
+    const scrollableItems = `
         <div style="max-height: 120px; overflow-y: auto; padding-right: 8px; margin: 12px 0; border-top: 1px solid var(--color-surface-container-high); border-bottom: 1px solid var(--color-surface-container-high); padding-top: 8px; padding-bottom: 8px;">
             ${itemsListHtml || '<div style="color:var(--color-on-surface-variant); font-size:13px; font-style:italic;">No items</div>'}
         </div>
       `;
 
-      return `
+    return `
         <div class="card" style="background:var(--color-surface); border:1px solid ${isCurrent ? '#4BDCA1' : 'var(--color-surface-container-high)'}; border-radius:12px; padding:16px; display:flex; justify-content:space-between; align-items:flex-start; gap:14px; width:100%;">
           <div style="flex:1;">
             <div style="display:flex; align-items:center; gap:8px; margin-bottom:6px; flex-wrap:wrap;">
@@ -1111,13 +1197,13 @@ function renderPendingBillsModal(el) {
             </div>
             <div style="font-size:12px; color:var(--color-on-surface-variant); margin-bottom:4px; display:flex; gap:16px;">
               <span>• Server: ${tab.waiter || 'Staff'}</span>
-              <span style="display:flex; align-items:center; gap:4px;"><span class="material-symbols-outlined" style="font-size:14px;">schedule</span> ${tab.openedAt ? Math.max(1, Math.round((Date.now() - tab.openedAt)/(60*1000))) : 0}m ago</span>
+              <span style="display:flex; align-items:center; gap:4px;"><span class="material-symbols-outlined" style="font-size:14px;">schedule</span> ${tab.openedAt ? Math.max(1, Math.round((Date.now() - tab.openedAt) / (60 * 1000))) : 0}m ago</span>
             </div>
             
             ${scrollableItems}
             
             <div style="font-weight:700; font-size:15px; margin-top:8px;">
-              Total: ${formatCurrency(tab.total || (items.reduce((sum, c) => sum + (c.item?.sellingPrice || 0)*(c.qty || 1), 0) * 1.085))} (${items.reduce((s, c) => s + (c.qty || 1), 0)} items)
+              Total: ${formatCurrency(tab.total || (items.reduce((sum, c) => sum + (c.item?.sellingPrice || 0) * (c.qty || 1), 0) * 1.085))} (${items.reduce((s, c) => s + (c.qty || 1), 0)} items)
             </div>
           </div>
           <div style="display:flex; flex-direction:column; gap:6px; min-width:140px;">
@@ -1130,7 +1216,7 @@ function renderPendingBillsModal(el) {
           </div>
         </div>
       `;
-    }).join('');
+  }).join('');
 }
 
 /* ── Held Orders Drawer Renderer ─────────────────────────────────────────── */
@@ -1221,7 +1307,7 @@ function bindEvents(el) {
       el.querySelector('#pos-active-cat').textContent = activeCategory;
       renderGrid(el);
     }
-    
+
     // Add to cart
     const addBtn = e.target.closest('.pos-add-btn');
     if (addBtn) {
@@ -1235,7 +1321,7 @@ function bindEvents(el) {
         ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: posStore.getCurrentTable(), items: posStore.getCurrentCart() } });
       }
     }
-    
+
     // Inc/Dec
     else if (e.target.closest('.pos-inc-btn')) {
       const incBtn = e.target.closest('.pos-inc-btn');
@@ -1265,7 +1351,7 @@ function bindEvents(el) {
       renderCart(el);
       ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: posStore.getCurrentTable(), items: posStore.getCurrentCart() } });
     }
-    
+
     const removeBtn = e.target.closest('.pos-remove-btn');
     if (removeBtn) {
       posStore.removeFromCart(removeBtn.dataset.id);
@@ -1273,7 +1359,7 @@ function bindEvents(el) {
       renderCart(el);
       ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: posStore.getCurrentTable(), items: posStore.getCurrentCart() } });
     }
-    
+
     // Payment Method Toggle
     const payMethodBtn = e.target.closest('.pos-pay-method');
     if (payMethodBtn) {
@@ -1513,8 +1599,8 @@ function bindEvents(el) {
       postKitchenModal.style.display = 'none';
       // Clear cart from UI safely (it is already saved in posStore)
       posStore.resetOrderState();
-        updateTableInfo(el);
-        updateOrderTypeBadge(el);
+      updateTableInfo(el);
+      updateOrderTypeBadge(el);
       renderGrid(el);
       // Open Pending Bills modal
       renderPendingBillsModal(el);
@@ -1583,7 +1669,7 @@ function bindEvents(el) {
         });
         return;
       }
-      
+
       const loadBtn = e.target.closest('.btn-load-pending-bill');
       if (loadBtn) {
         const table = loadBtn.dataset.table;
@@ -1929,7 +2015,7 @@ function initCartResizer(el) {
       if (finalWidth >= MIN_CART_WIDTH && finalWidth <= MAX_CART_WIDTH) {
         try {
           localStorage.setItem(STORAGE_CART_WIDTH_KEY, finalWidth.toString());
-        } catch (_) {}
+        } catch (_) { }
       }
 
       window.removeEventListener('mousemove', onPointerMove);
@@ -1963,7 +2049,7 @@ function initCartResizer(el) {
     cartPanel.style.flex = `0 0 ${DEFAULT_CART_WIDTH}px`;
     try {
       localStorage.setItem(STORAGE_CART_WIDTH_KEY, DEFAULT_CART_WIDTH.toString());
-    } catch (_) {}
+    } catch (_) { }
     showToast(`Cart sidebar reset to ${DEFAULT_CART_WIDTH}px`, 'info');
   });
 }
@@ -2089,7 +2175,7 @@ async function submitOrder(el) {
 
   const isWalkIn = orderType === 'WALK_IN';
   const cartStatus = posStore.getCartStatus(currentTable);
-  
+
   // Checkout Validation
   if (isWalkIn || cartStatus === 'dispatched') {
     if (!selectedPaymentMethod) {
@@ -2112,7 +2198,7 @@ async function submitOrder(el) {
     orderBtn.disabled = true;
     orderBtn.textContent = 'Processing...';
   }
-  
+
   // Get existing orderId for dirty tabs to avoid duplicating orders on update
   const settleData = posStore.getSettleData(currentTable);
   const existingOrderId = settleData?.orderId;
@@ -2150,17 +2236,19 @@ async function submitOrder(el) {
           // Edit/Append mode: Send only new/unsent items
           const newItems = cart.filter(c => c.kitchen_status !== 'dispatched');
           if (newItems.length > 0) {
-            const appendReq = { ...req, items: newItems.map(c => ({
-              item_id: c.item.id,
-              name: c.item.name,
-              entity_id: c.item.entity || 'RESTAURANT',
-              quantity: c.qty,
-              notes: c.notes
-            })) };
+            const appendReq = {
+              ...req, items: newItems.map(c => ({
+                item_id: c.item.id,
+                name: c.item.name,
+                entity_id: c.item.entity || 'RESTAURANT',
+                quantity: c.qty,
+                notes: c.notes
+              }))
+            };
             createdOrder = await appendToOrder(posStore.state.editingOrderId, appendReq);
           } else {
-             // No new items to append, just proceed to print/payment if needed
-             createdOrder = { order_id: posStore.state.editingOrderId };
+            // No new items to append, just proceed to print/payment if needed
+            createdOrder = { order_id: posStore.state.editingOrderId };
           }
         } else {
           createdOrder = await createOrder(req);
@@ -2178,7 +2266,7 @@ async function submitOrder(el) {
         // inventory so the sold-out item greys out, then explain why the order was blocked.
         if (/insufficient|sold out|out of stock|stock/i.test(message)) {
           showToast(message, 'error');
-          inventoryStore.syncWithBackend().catch(() => {});
+          inventoryStore.syncWithBackend().catch(() => { });
         } else {
           showToast("Failed to save order to database", "error");
         }
@@ -2190,10 +2278,10 @@ async function submitOrder(el) {
         renderCart(el);
         return;
       }
-      
+
       // Fix: Only deplete unprinted items if the tab was dirty to avoid double-deducting inventory
-      const itemsToDeplete = cartStatus === 'dirty' 
-        ? cart.filter(i => i.kitchen_status === 'PENDING_PRINT' || !i.kitchen_status) 
+      const itemsToDeplete = cartStatus === 'dirty'
+        ? cart.filter(i => i.kitchen_status === 'PENDING_PRINT' || !i.kitchen_status)
         : cart;
       inventoryStore.depleteOrder(itemsToDeplete);
     }
@@ -2205,15 +2293,15 @@ async function submitOrder(el) {
       // Walk-in: Payment taken now & State Committed FIRST
       dashboardStore.recordTransaction(cart, total);
       const tx = transactionStore.recordTransaction({
-        orderId: finalOrderId, 
-        items: cart, 
-        subtotal, 
-        tax, 
-        total, 
+        orderId: finalOrderId,
+        items: cart,
+        subtotal,
+        tax,
+        total,
         amountPaid,
         calculatedTip,
-        paymentMethod, 
-        orderType: 'WALK_IN', 
+        paymentMethod,
+        orderType: 'WALK_IN',
         table: String(currentTable).startsWith('Walk-in') ? 'Walk-in' : currentTable,
         waiter: currentServer.name,
         serverStaffId: currentServer.id,
@@ -2228,7 +2316,7 @@ async function submitOrder(el) {
       posStore.resetOrderState();
       updateTableInfo(el);
       updateOrderTypeBadge(el);
-      
+
       // Notify CFD of Payment Success
       const paymentPayload = { tableId: 'Walk-in', orderNumber, total, subtotal, tax, paymentMethod, change: 0 };
       ws.send({ type: 'CFD_PAYMENT_SUCCESS', payload: paymentPayload });
@@ -2258,15 +2346,15 @@ async function submitOrder(el) {
 
         dashboardStore.recordTransaction(cart, total);
         const tx = transactionStore.recordTransaction({
-          orderId: settleOrderId, 
-          items: cart, 
-          subtotal, 
-          tax, 
-          total, 
+          orderId: settleOrderId,
+          items: cart,
+          subtotal,
+          tax,
+          total,
           amountPaid,
           calculatedTip,
-          paymentMethod, 
-          orderType: 'DINE_IN', 
+          paymentMethod,
+          orderType: 'DINE_IN',
           table: currentTable,
           waiter: settleWaiter,
           serverStaffId: settleStaffId,
@@ -2400,7 +2488,7 @@ setTimeout(() => {
     fab.addEventListener("click", () => {
       document.body.classList.add("cart-drawer-open");
     });
-    
+
     document.addEventListener("click", (e) => {
       if (document.body.classList.contains("cart-drawer-open")) {
         const drawer = document.querySelector(".split-pane__right");
@@ -2417,12 +2505,12 @@ setTimeout(() => {
       const itemsCount = cart.reduce((sum, c) => sum + c.qty, 0);
       let subtotal = 0;
       cart.forEach(c => { subtotal += c.qty * (c.item.sellingPrice || c.item.price || 0); });
-      
+
       const fabText = document.getElementById("mobile-cart-fab-text");
       if (fabText) {
         fabText.textContent = `View Cart (${itemsCount}) � ${formatCurrency(subtotal)}`;
       }
-      
+
       if (itemsCount === 0) {
         document.body.classList.remove("cart-drawer-open");
       }

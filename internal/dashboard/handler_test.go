@@ -66,6 +66,8 @@ func (m *mockDashboardDB) UpdateSubTicketStatus(orderID, subTicketID, status str
 func (m *mockDashboardDB) CancelOrder(orderID string) error { return nil }
 func (m *mockDashboardDB) GetSettings() (map[string]interface{}, error) { return nil, nil }
 func (m *mockDashboardDB) UpdateSettings(settings map[string]interface{}) error { return nil }
+func (m *mockDashboardDB) GetSettingsScoped(scopeWorkspace string) (map[string]interface{}, error) { return nil, nil }
+func (m *mockDashboardDB) UpdateSettingsScoped(scopeWorkspace string, settings map[string]interface{}) error { return nil }
 func (m *mockDashboardDB) StartSyncWorker(syncURL, syncToken string) error { return nil }
 func (m *mockDashboardDB) AuthenticateByPin(username, pin string) (string, error) { return "", nil }
 func (m *mockDashboardDB) AuthenticateByFingerprint(fingerprintID int) (string, error) { return "", nil }

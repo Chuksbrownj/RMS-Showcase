@@ -11,8 +11,10 @@ import (
 // stubDB is a minimal database.DB for engine construction tests.
 type stubDB struct{}
 
-func (s *stubDB) GetSettings() (map[string]interface{}, error)             { return nil, nil }
-func (s *stubDB) UpdateSettings(map[string]interface{}) error              { return nil }
+func (s *stubDB) GetSettings() (map[string]interface{}, error)                             { return nil, nil }
+func (s *stubDB) UpdateSettings(map[string]interface{}) error                             { return nil }
+func (s *stubDB) GetSettingsScoped(string) (map[string]interface{}, error)                { return nil, nil }
+func (s *stubDB) UpdateSettingsScoped(string, map[string]interface{}) error               { return nil }
 func (s *stubDB) ListStaff() ([]models.StaffEmployee, error)               { return nil, nil }
 func (s *stubDB) CreateStaff(models.CreateStaffPayload) (string, error)   { return "", nil }
 func (s *stubDB) UpdateStaff(string, models.UpdateStaffPayload) error     { return nil }

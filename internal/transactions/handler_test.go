@@ -17,8 +17,10 @@ type mockDB struct {
 	txs []models.Transaction
 }
 
-func (m *mockDB) GetSettings() (map[string]interface{}, error) { return nil, nil }
-func (m *mockDB) UpdateSettings(map[string]interface{}) error  { return nil }
+func (m *mockDB) GetSettings() (map[string]interface{}, error)                              { return nil, nil }
+func (m *mockDB) UpdateSettings(map[string]interface{}) error                              { return nil }
+func (m *mockDB) GetSettingsScoped(scopeWorkspace string) (map[string]interface{}, error)  { return nil, nil }
+func (m *mockDB) UpdateSettingsScoped(string, map[string]interface{}) error                { return nil }
 func (m *mockDB) ListStaff() ([]models.StaffEmployee, error)   { return nil, nil }
 func (m *mockDB) CreateStaff(p models.CreateStaffPayload) (string, error) {
 	return "", nil

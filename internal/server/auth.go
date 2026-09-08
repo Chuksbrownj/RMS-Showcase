@@ -2,6 +2,8 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -21,8 +23,9 @@ func NewAuthHandler(db database.DB) *AuthHandler {
 }
 
 type loginRequest struct {
-	Username string `json:"username"`
-	Pin      string `json:"pin"`
+	Username     string `json:"username"`
+	Pin          string `json:"pin"`
+	WorkspaceID  string `json:"workspace_id,omitempty"` // Optional: for workspace switching
 }
 
 type RosterShift struct {
@@ -103,11 +106,46 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 		// Look up workspace_id from staff record
 		workspaceID, _ := h.db.GetStaffWorkspaceID(userID)
 
+		// Use requested workspace if provided and valid for this user's role
+		var effectiveWorkspaceID string
+		log.Printf("[AUTH] Login: user=%s, role=%s, requested_workspace=%s, staff_workspace=%s", userID, role, req.WorkspaceID, workspaceID)
+		// Normalize SUPERADMIN to ADMIN for permissions lookup (they're the same role with different labels)
+		roleForPermissions := models.Role(role)
+		fmt.Println("[AUTH] BEFORE: role=[", role, "] ||| role==SUPERADMIN:", role == "SUPERADMIN")
+		log.Printf("[AUTH] Login: roleForPermissions='%s' (len=%d)", roleForPermissions, len(roleForPermissions))
+		if roleForPermissions == models.RoleSuperadmin || roleForPermissions == models.RoleAdmin {
+			roleForPermissions = models.RoleAdmin
+			log.Printf("[AUTH] Login: NORMALIZED SUPERADMIN/ADMIN→%s for permissions lookup", roleForPermissions)
+		}
+		if req.WorkspaceID != "" {
+			// Validate the requested workspace against the user's role permissions
+			perms := models.RolePermissions[models.Role(roleForPermissions)]
+			log.Printf("[AUTH] Login: role=%s, role_permissions_workspace_access=%v", roleForPermissions, perms.WorkspaceAccess)
+			validWorkspace := false
+			for _, ws := range perms.WorkspaceAccess {
+				log.Printf("[AUTH] Login: checking workspace %s against requested %s", ws, req.WorkspaceID)
+				if string(ws) == req.WorkspaceID {
+					validWorkspace = true
+					break
+				}
+			}
+			log.Printf("[AUTH] Login: validWorkspace=%v", validWorkspace)
+			if validWorkspace {
+				effectiveWorkspaceID = req.WorkspaceID
+			} else {
+				// Requested workspace not allowed for this role — use default from staff record
+				effectiveWorkspaceID = workspaceID
+			}
+		} else {
+			effectiveWorkspaceID = workspaceID
+		}
+		log.Printf("[AUTH] Login: effectiveWorkspaceID=%s", effectiveWorkspaceID)
+
 		claims := jwt.MapClaims{
 			"sub":           userID,
 			"name":          req.Username,
 			"role":          role,
-			"workspace_id":  workspaceID,
+			"workspace_id":  effectiveWorkspaceID,
 			"exp":           time.Now().Add(12 * time.Hour).Unix(),
 		}
 		token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
@@ -163,6 +201,7 @@ func (h *AuthHandler) MockFingerprintScan(c *fiber.Ctx) error {
 	// Look up workspace_id from staff record
 	workspaceID, _ := h.db.GetStaffWorkspaceID(userID)
 
+	// For biometric login, use the workspace from staff record (no switching)
 	claims := jwt.MapClaims{
 		"sub":          userID,
 		"name":         "Biometric User",

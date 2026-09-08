@@ -247,7 +247,10 @@
     // different origin/port than the backend (for example via a proxy).
     // Defaults to the backend port so tunnel and proxied access can
     // still open a WebSocket to the same backend instance.
-    window.__RMS_WS_PORT = window.__RMS_WS_PORT || '8080';
+    // When accessing the app directly on the backend port (default 8081),
+    // the WebSocket connects to the same origin. When accessing via a tunnel
+    // or proxy, set this variable to the tunnel's port (e.g., '8080').
+    window.__RMS_WS_PORT = window.__RMS_WS_PORT || window.location.port || '8080';
   </script>
   <script type="module" src="/js/main.js"></script>
 

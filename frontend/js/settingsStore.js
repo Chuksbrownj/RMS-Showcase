@@ -65,6 +65,34 @@ const DEFAULT_SETTINGS = {
     printKotAutomatically: true,
   },
 
+  // ── Tax Configuration (global) ──
+  taxes: {
+    globalTaxRate: 5.0,       // percent
+    taxInclusive: false,       // false = tax exclusive (added on top)
+  },
+
+  // ── Receipt Templates ──
+  receipts: {
+    headerMessage: '*** Midnight Service ***',
+    footerMessage: 'Thank you for dining with us!',
+    showWifiPassword: true,
+    wifiPassword: 'midnight2024',
+    printCustomerCopy: true,
+  },
+
+  // ── Hardware & Printers ──
+  hardware: {
+    posPrinter: 'epson_tm_t88',
+    kdsPrinter: 'star_tsp143',
+    cashDrawerEnabled: true,
+    autoOpenDrawer: true,
+    printKotAutomatically: true,
+    useXprinterExe: false,
+    xprinterPrinterName: 'XP-80T',
+    discoveredPrinters: [],
+    selectedDiscoveredPrinter: '',
+  },
+
   // ── CFD / Customer Facing Display (global) ──
   cfd: {
     // Media Carousel
@@ -121,6 +149,17 @@ class SettingsStore {
       this.state = { ...this.state, ...payload };
       this._notifyLocally();
     });
+
+    // ── Workspace-change listener ───────────────────────────────────────────
+    // When Super Admin switches workspace, re-fetch settings from backend so
+    // workspace-specific settings (tax rate, printer, receipt config) are
+    // loaded for the active workspace context.
+    window.addEventListener('rms:workspace-changed', () => {
+      console.info('[SettingsStore] workspace changed — re-syncing settings from backend');
+      this.syncFromBackend().catch(err =>
+        console.warn('[SettingsStore] workspace sync failed:', err)
+      );
+    });
   }
 
   _load() {
@@ -143,6 +182,9 @@ class SettingsStore {
               BAR_GRILL: { ...DEFAULT_SETTINGS.workspaces.BAR_GRILL, ...(workspaceSettings.BAR_GRILL || parsed.workspace_bar_grill || {}) },
             },
             kitchen: { ...DEFAULT_SETTINGS.kitchen, ...(parsed.kitchen || parsed.hardware || {}) },
+            taxes: { ...DEFAULT_SETTINGS.taxes, ...(parsed.taxes || {}) },
+            receipts: { ...DEFAULT_SETTINGS.receipts, ...(parsed.receipts || {}) },
+            hardware: { ...DEFAULT_SETTINGS.hardware, ...(parsed.hardware || {}) },
             cfd: { ...DEFAULT_SETTINGS.cfd, ...(parsed.cfd || {}),
               carouselImages: Array.isArray(parsed.cfd?.carouselImages) ? parsed.cfd.carouselImages : DEFAULT_SETTINGS.cfd.carouselImages,
               bankAccounts: Array.isArray(parsed.cfd?.bankAccounts) && parsed.cfd.bankAccounts.length > 0 ? parsed.cfd.bankAccounts : DEFAULT_SETTINGS.cfd.bankAccounts,
@@ -173,7 +215,7 @@ class SettingsStore {
           business_name:   state.global?.businessName,
           currency_symbol: state.global?.currencySymbol,
           currency_code:   state.global?.currencyCode || 'USD',
-          tax_rate:        String(state.global?.defaultTaxRate ?? 5),
+          tax_rate:        String(state.taxes?.globalTaxRate ?? state.global?.defaultTaxRate ?? 5),
           phone:           state.global?.phone,
           email:           state.global?.email,
           address:         state.global?.address,
@@ -181,6 +223,9 @@ class SettingsStore {
           global:          state.global,
           workspaces:      state.workspaces,
           kitchen:         state.kitchen,
+          taxes:           state.taxes,
+          receipts:        state.receipts,
+          hardware:        state.hardware,
           cfd:             state.cfd,
         };
         updateSettings(payload).catch(() => {});
@@ -205,7 +250,10 @@ class SettingsStore {
         if (data.business_name)   merged.global.businessName   = data.business_name;
         if (data.currency_symbol) merged.global.currencySymbol = data.currency_symbol;
         if (data.currency_code)   merged.global.currencyCode   = data.currency_code;
-        if (data.tax_rate != null) merged.global.defaultTaxRate = parseFloat(data.tax_rate) || merged.global.defaultTaxRate;
+        if (data.tax_rate != null) {
+          merged.global.defaultTaxRate = parseFloat(data.tax_rate) || merged.global.defaultTaxRate;
+          merged.taxes.globalTaxRate  = parseFloat(data.tax_rate) || merged.taxes.globalTaxRate;
+        }
         if (data.phone)            merged.global.phone          = data.phone;
         if (data.email)            merged.global.email          = data.email;
         if (data.address)          merged.global.address        = data.address;
@@ -221,7 +269,10 @@ class SettingsStore {
           }
         }
         if (data.kitchen) merged.kitchen = { ...merged.kitchen, ...data.kitchen };
-        if (data.cfd)     merged.cfd       = { ...merged.cfd, ...data.cfd };
+        if (data.taxes)    merged.taxes    = { ...merged.taxes, ...data.taxes };
+        if (data.receipts) merged.receipts = { ...merged.receipts, ...data.receipts };
+        if (data.hardware) merged.hardware = { ...merged.hardware, ...data.hardware };
+        if (data.cfd)      merged.cfd      = { ...merged.cfd, ...data.cfd };
 
         this.state = merged;
         this._notifyLocally();
@@ -284,6 +335,10 @@ class SettingsStore {
 
   getKitchen() { return { ...this.state.kitchen }; }
 
+  getTaxes() { return { ...this.state.taxes }; }
+  getReceipts() { return { ...this.state.receipts }; }
+  getHardware() { return { ...this.state.hardware }; }
+
   getCFD() {
     const cfd = { ...this.state.cfd };
     cfd.carouselImages = [...(cfd.carouselImages || [])];
@@ -293,6 +348,9 @@ class SettingsStore {
 
   // Legacy getters for backwards compatibility
   getBusinessName() { return this.state.global.businessName || 'Restaurant'; }
+  getReceiptHeader() { return this.state.receipts?.headerMessage || ''; }
+  getReceiptFooter() { return this.state.receipts?.footerMessage || ''; }
+  isCashDrawerEnabled() { return !!this.state.hardware?.cashDrawerEnabled; }
   getCurrencySymbol() { return this.state.global.currencySymbol || '$'; }
   getTaxRate(workspaceId = null) {
     const ws = this.getWorkspaceSettings(workspaceId);
@@ -310,6 +368,14 @@ class SettingsStore {
     this._notify();
   }
 
+  /**
+   * Legacy alias for updateGlobal — the pre-refactor settings UI still calls
+   * updateGeneral(...) for global store details (currency, logo, etc.).
+   */
+  updateGeneral(updates) {
+    this.updateGlobal(updates);
+  }
+
   updateWorkspaceSettings(workspaceId, updates) {
     if (!workspaceId) workspaceId = this.getCurrentWorkspace();
     if (!workspaceId || !this.state.workspaces[workspaceId]) {
@@ -322,6 +388,25 @@ class SettingsStore {
 
   updateKitchen(updates) {
     this.state.kitchen = { ...this.state.kitchen, ...updates };
+    this._notify();
+  }
+
+  updateTaxes(updates) {
+    this.state.taxes = { ...this.state.taxes, ...updates };
+    // Bridge the legacy global VAT UI to the workspace-aware tax state
+    // so receipt/POS tax lookups (getTaxRate) reflect what the user sets here.
+    if (updates.globalTaxRate != null) this.state.global.defaultTaxRate = updates.globalTaxRate;
+    if (updates.taxInclusive != null) this.state.global.defaultTaxInclusive = updates.taxInclusive;
+    this._notify();
+  }
+
+  updateReceipts(updates) {
+    this.state.receipts = { ...this.state.receipts, ...updates };
+    this._notify();
+  }
+
+  updateHardware(updates) {
+    this.state.hardware = { ...this.state.hardware, ...updates };
     this._notify();
   }
 

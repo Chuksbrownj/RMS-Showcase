@@ -46,9 +46,18 @@ type ConsolidatedDashboard struct {
 		BarGrill   float64 `json:"barGrill"`
 		Total      float64 `json:"total"`
 	} `json:"exclusiveRevenue"`
+
+	// ViewScope indicates which workspace the data is scoped to.
+	// Empty string = global/consolidated view.
+	ViewScope models.WorkspaceID `json:"viewScope"`
+
+	// IsGlobalView indicates whether this is a global/consolidated view or workspace-scoped view.
+	IsGlobalView bool `json:"isGlobalView"`
 }
 
-// GetConsolidatedDashboard returns aggregated dashboard data across all workspaces.
+// GetConsolidatedDashboard returns aggregated dashboard data.
+// For Super Admin with global scope: returns data across all workspaces.
+// For Super Admin with workspace scope (after workspace switch): returns data for that workspace only.
 // Only accessible by Super Admin (ADMIN role).
 func (h *Handler) GetConsolidatedDashboard(c *fiber.Ctx) error {
 	// Verify the user is authenticated
@@ -67,15 +76,25 @@ func (h *Handler) GetConsolidatedDashboard(c *fiber.Ctx) error {
 		})
 	}
 
-	// Fetch all orders and transactions (global scope = empty workspace ID)
-	orders, err := h.db.ListOrdersScoped("", false)
+	// Determine the workspace scope to use.
+	// If user has a workspace_id set in JWT (after workspace switch), use it for strict isolation.
+	// Otherwise, use empty string for global/consolidated view.
+	workspaceScope := scope.WorkspaceScope
+	if workspaceScope == "" {
+		// Global scope: fetch all data across workspaces
+		workspaceScope = ""
+	}
+
+	// Fetch orders and transactions with appropriate scope
+	// isKitchen=false because Super Admin is not Kitchen staff
+	orders, err := h.db.ListOrdersScoped(workspaceScope, false)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 			"error": "failed to load orders",
 		})
 	}
 
-	transactions, err := h.db.GetTransactionsScoped("")
+	transactions, err := h.db.GetTransactionsScoped(workspaceScope)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 			"error": "failed to load transactions",
@@ -83,6 +102,14 @@ func (h *Handler) GetConsolidatedDashboard(c *fiber.Ctx) error {
 	}
 
 	dashboard := h.aggregateDashboard(orders, transactions)
+
+	// Add metadata about the current view scope
+	dashboard.ViewScope = models.WorkspaceID(workspaceScope)
+	if workspaceScope == "" {
+		dashboard.IsGlobalView = true
+	} else {
+		dashboard.IsGlobalView = false
+	}
 
 	return c.JSON(dashboard)
 }

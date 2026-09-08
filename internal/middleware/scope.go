@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"log"
 	"strings"
 
 	"github.com/gofiber/fiber/v2"
@@ -43,19 +44,46 @@ func (s *UserScope) CanAccessWorkspace(workspaceID string) bool {
 }
 
 // CanAccessFinancials returns true if the user can access financial data
-// (transactions, revenue reports, etc.).
+// (transactions, revenue reports, etc.) within their scope.
+// Kitchen staff and line staff (RESTAURANT_STAFF, BAR_GRILL_STAFF) are excluded.
+// Global users see all workspaces; workspace-scoped Managers/Admins see only their workspace.
 func (s *UserScope) CanAccessFinancials() bool {
-	return s.IsGlobal
+	if s.IsKitchen {
+		return false
+	}
+	if s.IsGlobal {
+		return true
+	}
+	// Workspace-scoped management roles (Admin/Manager with a workspace set) can
+	// access financials within their workspace scope.
+	return s.WorkspaceScope != "" &&
+		(s.Role == models.RoleAdmin || s.Role == models.RoleManager)
 }
 
-// CanManageStaff returns true if the user can manage staff.
+// CanManageStaff returns true if the user can manage staff within their scope.
+// Kitchen staff and line staff are excluded — only management roles can manage staff.
 func (s *UserScope) CanManageStaff() bool {
-	return s.IsGlobal
+	if s.IsKitchen {
+		return false
+	}
+	if s.IsGlobal {
+		return true
+	}
+	return s.WorkspaceScope != "" &&
+		(s.Role == models.RoleAdmin || s.Role == models.RoleManager)
 }
 
-// CanManageSettings returns true if the user can manage settings.
+// CanManageSettings returns true if the user can manage settings within their scope.
+// Kitchen staff and line staff are excluded — only management roles can manage settings.
 func (s *UserScope) CanManageSettings() bool {
-	return s.IsGlobal
+	if s.IsKitchen {
+		return false
+	}
+	if s.IsGlobal {
+		return true
+	}
+	return s.WorkspaceScope != "" &&
+		(s.Role == models.RoleAdmin || s.Role == models.RoleManager)
 }
 
 // CanManageInventory returns true if the user can manage inventory.
@@ -100,9 +128,24 @@ func ScopeGuard() fiber.Handler {
 		// Determine scope type based on role
 		switch scope.Role {
 		case models.RoleAdmin, models.RoleManager:
+			log.Printf("[SCOPE CHECK] Role: %s, Workspace: %s (from JWT)", scope.Role, scope.WorkspaceScope)
 			// Global roles: can access all workspaces
-			scope.IsGlobal = true
-			scope.WorkspaceScope = "" // Empty = global
+			// BUT if workspace_id is explicitly set in JWT (e.g., after workspace switch),
+			// respect it and scope the user to that workspace for strict isolation
+			if scope.WorkspaceScope != "" {
+				// Workspace explicitly set in JWT - scope to that workspace for strict isolation
+				scope.IsGlobal = false
+				log.Printf("[SCOPE CHECK] Super Admin/Manager SCOPED to workspace: %s", scope.WorkspaceScope)
+				// Validate the workspace_id
+				if !models.IsValidWorkspace(models.WorkspaceID(scope.WorkspaceScope)) {
+					return fiber.NewError(fiber.StatusForbidden, "invalid workspace_id in token")
+				}
+			} else {
+				// No workspace_id in JWT - full global access
+				scope.IsGlobal = true
+				scope.WorkspaceScope = "" // Empty = global
+				log.Printf("[SCOPE CHECK] Super Admin/Manager GLOBAL access (no workspace in JWT)")
+			}
 
 		case models.RoleKitchenStaff:
 			// Kitchen staff: fulfillment-only access to both workspaces
@@ -122,12 +165,16 @@ func ScopeGuard() fiber.Handler {
 			}
 
 		case models.RoleWaiter, models.RoleChefBartender:
+			log.Printf("[SCOPE CHECK] Legacy Role: %s, Workspace: %s (from JWT)", scope.Role, scope.WorkspaceScope)
 			// Legacy roles: check JWT workspace_id, otherwise global
 			// These are backward-compatible roles
 			if scope.WorkspaceScope != "" {
-				// Workspace-scoped legacy role
+				// Workspace-scoped legacy role - scope to that workspace
+				scope.IsGlobal = false
+				log.Printf("[SCOPE CHECK] Legacy role SCOPED to workspace: %s", scope.WorkspaceScope)
 			} else {
 				scope.IsGlobal = true
+				log.Printf("[SCOPE CHECK] Legacy role GLOBAL access (no workspace in JWT)")
 			}
 
 		default:
@@ -219,10 +266,28 @@ func ScopeGuardFromJWT() fiber.Handler {
 			switch roleStr {
 			case "ADMIN", "ADMINISTRATOR", "SUPERADMIN":
 				scope.Role = models.RoleAdmin
-				scope.IsGlobal = true
+				// Check if workspace_id is explicitly set in JWT
+				if wsID, ok := claims["workspace_id"].(string); ok && wsID != "" {
+					// Workspace explicitly set - scope to that workspace for strict isolation
+					scope.IsGlobal = false
+					scope.WorkspaceScope = wsID
+				} else {
+					// No workspace_id in JWT - full global access
+					scope.IsGlobal = true
+					scope.WorkspaceScope = ""
+				}
 			case "MANAGER":
 				scope.Role = models.RoleManager
-				scope.IsGlobal = true
+				// Check if workspace_id is explicitly set in JWT
+				if wsID, ok := claims["workspace_id"].(string); ok && wsID != "" {
+					// Workspace explicitly set - scope to that workspace for strict isolation
+					scope.IsGlobal = false
+					scope.WorkspaceScope = wsID
+				} else {
+					// No workspace_id in JWT - full global access
+					scope.IsGlobal = true
+					scope.WorkspaceScope = ""
+				}
 			case "RESTAURANT_STAFF":
 				scope.Role = models.RoleRestaurantStaff
 			case "BAR_GRILL_STAFF":

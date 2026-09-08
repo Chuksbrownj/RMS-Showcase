@@ -12,14 +12,16 @@ import (
 type EventType string
 
 const (
-	EventCFDCartUpdate      EventType = "CFD_CART_UPDATE"
-	EventKDSNewSubticket    EventType = "KDS_NEW_SUBTICKET"
-	EventOrderStatusChanged EventType = "ORDER_STATUS_CHANGED"
-	EventInventoryUpdated   EventType = "INVENTORY_UPDATED"
-	EventSettingsUpdated    EventType = "SETTINGS_UPDATED"
-	EventStaffUpdated       EventType = "STAFF_UPDATED"
-	EventBiometricSuccess   EventType = "AUTH_BIOMETRIC_SUCCESS"
-	EventTransactionRecorded EventType = "TRANSACTION_RECORDED"
+	EventCFDCartUpdate        EventType = "CFD_CART_UPDATE"
+	EventKDSNewSubticket      EventType = "KDS_NEW_SUBTICKET"
+	EventOrderStatusChanged   EventType = "ORDER_STATUS_CHANGED"
+	EventInventoryUpdated     EventType = "INVENTORY_UPDATED"
+	EventSettingsUpdated      EventType = "SETTINGS_UPDATED"
+	EventStaffUpdated         EventType = "STAFF_UPDATED"
+	EventBiometricSuccess     EventType = "AUTH_BIOMETRIC_SUCCESS"
+	EventTransactionRecorded  EventType = "TRANSACTION_RECORDED"
+	EventOrderCreated         EventType = "ORDER_CREATED"
+	EventSubTicketUpdated     EventType = "SUBTICKET_UPDATED"
 )
 
 type Event struct {
@@ -29,36 +31,113 @@ type Event struct {
 
 func (h *Hub) BroadcastCFDCartUpdate(tableID string, payload interface{}) {
 	h.dispatchEvent(EventCFDCartUpdate, payload, func(c *Client) bool {
-		return c.Type == ClientCFD && (c.TargetID == tableID || c.TargetID == "" || tableID == "")
+		if c.Type != ClientCFD && c.Type != ClientTablet && c.Type != ClientDashboard {
+			return false
+		}
+		if c.Workspace == nil {
+			// Legacy client without workspace context: allow by table affinity only.
+			return c.TargetID == tableID || c.TargetID == "" || tableID == ""
+		}
+		if !c.Workspace.CanAccessWorkspace(c.Workspace.WorkspaceID) && c.Workspace.WorkspaceID == "" {
+			return false
+		}
+		// Don't accidentally leak Restaurant carts to Bar & Grill clients.
+		if c.Workspace.WorkspaceID == models.WorkspaceBarGrill && c.Type == ClientCFD {
+			return false
+		}
+		return c.TargetID == tableID || c.TargetID == "" || tableID == ""
 	})
 }
 
 func (h *Hub) BroadcastKDSNewSubticket(entityID models.EntityID, payload interface{}) {
 	h.dispatchEvent(EventKDSNewSubticket, payload, func(c *Client) bool {
-		return (c.Type == ClientKDS || c.Type == ClientDashboard) && (c.EntityID == entityID || c.EntityID == "")
+		if c.Type != ClientKDS && c.Type != ClientDashboard {
+			return false
+		}
+		// Kitchen-first delivery: any Kitchen staff sees new subtickets.
+		if wsCtx := c.Workspace; wsCtx != nil && wsCtx.IsKitchen {
+			return true
+		}
+		// Dashboard/KDS clients see subtickets that belong to their workspace (or global).
+		if wsCtx := c.Workspace; wsCtx != nil {
+			if wsCtx.IsGlobal || wsCtx.IsKitchen {
+				return true
+			}
+			return wsCtx.WorkspaceID == workspaceForEntity(entityID)
+		}
+		return c.EntityID == entityID || c.EntityID == ""
 	})
 }
 
 func (h *Hub) BroadcastOrderStatusChanged(payload interface{}) {
 	h.dispatchEvent(EventOrderStatusChanged, payload, func(c *Client) bool {
+		if wsCtx := c.Workspace; wsCtx != nil {
+			if wsCtx.IsKitchen {
+				return true // Kitchen sees status changes for fulfillment tracking
+			}
+			if wsCtx.IsGlobal {
+				return true
+			}
+			// Workspace-scoped clients only see their own workspace orders.
+			if orderWorkspaceOfPayload(payload) == wsCtx.WorkspaceID {
+				return true
+			}
+			return false
+		}
 		return c.Type == ClientTablet || c.Type == ClientDashboard || c.Type == ClientCFD || c.Type == ClientKDS
 	})
 }
 
 func (h *Hub) BroadcastInventoryUpdated(payload interface{}) {
 	h.dispatchEvent(EventInventoryUpdated, payload, func(c *Client) bool {
+		if wsCtx := c.Workspace; wsCtx != nil {
+			if wsCtx.IsKitchen {
+				return true // Kitchen sees all inventory for recipes/fulfillment
+			}
+			if wsCtx.IsGlobal {
+				return true
+			}
+			// Workspace-scoped clients only see their own workspace inventory.
+			if inventoryWorkspaceOfPayload(payload) == wsCtx.WorkspaceID {
+				return true
+			}
+			return false
+		}
 		return c.Type == ClientTablet || c.Type == ClientDashboard || c.Type == ClientCFD
 	})
 }
 
+// BroadcastSettingsUpdated sends a settings update to clients that should see it.
+// For global settings (workspace_scope == ""), all admins/managers/tablets receive it.
+// For workspace-scoped settings, only the matching workspace clients receive it.
 func (h *Hub) BroadcastSettingsUpdated(payload interface{}) {
 	h.dispatchEvent(EventSettingsUpdated, payload, func(c *Client) bool {
+		if wsCtx := c.Workspace; wsCtx != nil {
+			if wsCtx.IsGlobal {
+				return true // Global admins always get settings updates
+			}
+			// Check the workspace_scope field injected by the settings handler.
+			// If it's empty, this is a global settings update → send to all.
+			// If it's non-empty, only send to the matching workspace clients.
+			scopeWS := settingsWorkspaceOfPayload(payload)
+			if scopeWS == "" {
+				// Global settings change — all workspace clients should update
+				return true
+			}
+			return scopeWS == wsCtx.WorkspaceID
+		}
 		return c.Type == ClientTablet || c.Type == ClientDashboard || c.Type == ClientCFD || c.Type == ClientKDS
 	})
 }
 
 func (h *Hub) BroadcastStaffUpdated(payload interface{}) {
 	h.dispatchEvent(EventStaffUpdated, payload, func(c *Client) bool {
+		if wsCtx := c.Workspace; wsCtx != nil {
+			if wsCtx.IsGlobal {
+				return true
+			}
+			return staffWorkspaceOfPayload(payload) == wsCtx.WorkspaceID
+		}
 		return c.Type == ClientTablet || c.Type == ClientDashboard
 	})
 }
@@ -71,12 +150,62 @@ func (h *Hub) BroadcastBiometricSuccess(payload interface{}) {
 
 func (h *Hub) BroadcastTransactionRecorded(payload interface{}) {
 	h.dispatchEvent(EventTransactionRecorded, payload, func(c *Client) bool {
+		if wsCtx := c.Workspace; wsCtx != nil {
+			if wsCtx.IsGlobal {
+				return true
+			}
+			// Transactions are workspace-scoped; Kitchen never receives them.
+			return transactionWorkspaceOfPayload(payload) == wsCtx.WorkspaceID
+		}
 		return c.Type == ClientTablet || c.Type == ClientDashboard
+	})
+}
+
+func (h *Hub) BroadcastOrderCreated(payload interface{}) {
+	h.dispatchEvent(EventOrderCreated, payload, func(c *Client) bool {
+		if wsCtx := c.Workspace; wsCtx != nil {
+			if wsCtx.IsKitchen {
+				return true // Kitchen must see new orders for fulfillment
+			}
+			if wsCtx.IsGlobal {
+				return true
+			}
+			return orderWorkspaceOfPayload(payload) == wsCtx.WorkspaceID
+		}
+		return c.Type == ClientTablet || c.Type == ClientDashboard || c.Type == ClientCFD || c.Type == ClientKDS
+	})
+}
+
+func (h *Hub) BroadcastSubTicketUpdated(payload interface{}) {
+	h.dispatchEvent(EventSubTicketUpdated, payload, func(c *Client) bool {
+		if wsCtx := c.Workspace; wsCtx != nil {
+			if wsCtx.IsKitchen {
+				return true // Kitchen must see subticket updates
+			}
+			if wsCtx.IsGlobal {
+				return true
+			}
+			// Subticket may be exclusive/originating from a workspace.
+			return subticketWorkspaceOfPayload(payload) == wsCtx.WorkspaceID
+		}
+		return c.Type == ClientTablet || c.Type == ClientDashboard || c.Type == ClientKDS
 	})
 }
 
 func (h *Hub) BroadcastOrderUpdated(orderID string, eventSuffix string) {
 	h.dispatchEvent(EventOrderStatusChanged, f.Map{"order_id": orderID, "event": eventSuffix}, func(c *Client) bool {
+		if wsCtx := c.Workspace; wsCtx != nil {
+			if wsCtx.IsKitchen {
+				return true
+			}
+			if wsCtx.IsGlobal {
+				return true
+			}
+			// Workspace-scoped clients: BroadcastOrderUpdated carries no workspace payload,
+			// so we cannot confirm a match — exclude to prevent cross-workspace leakage.
+			// The client will get a more specific update via BroadcastOrderCreated/BroadcastSubTicketUpdated.
+			return false
+		}
 		return c.Type == ClientTablet || c.Type == ClientDashboard || c.Type == ClientCFD || c.Type == ClientKDS
 	})
 }
@@ -169,6 +298,20 @@ func (h *Hub) HandleClientMessage(c *Client, raw []byte) {
 		}
 		h.BroadcastKDSNewSubticket(entity, payloadData)
 
+	case string(EventOrderCreated):
+		var payloadData interface{}
+		if len(in.Payload) > 0 {
+			_ = json.Unmarshal(in.Payload, &payloadData)
+		}
+		h.BroadcastOrderCreated(payloadData)
+
+	case string(EventSubTicketUpdated):
+		var payloadData interface{}
+		if len(in.Payload) > 0 {
+			_ = json.Unmarshal(in.Payload, &payloadData)
+		}
+		h.BroadcastSubTicketUpdated(payloadData)
+
 	default:
 		if in.Type != "" {
 			var payloadData interface{}
@@ -188,5 +331,115 @@ func (h *Hub) dispatchEvent(t EventType, payload interface{}, filter func(*Clien
 		return
 	}
 	h.broadcast(data, filter)
+}
+
+// workspace helpers for broadcast filtering
+
+func workspaceForEntity(entityID models.EntityID) models.WorkspaceID {
+	switch entityID {
+	case models.EntityBar, models.EntityGrill:
+		return models.WorkspaceBarGrill
+	case models.EntityRestaurant, models.EntityKitchen:
+		return models.WorkspaceRestaurant
+	default:
+		return ""
+	}
+}
+
+func orderWorkspaceOfPayload(payload interface{}) models.WorkspaceID {
+	if payload == nil {
+		return ""
+	}
+	if m, ok := payload.(map[string]interface{}); ok {
+		if w, ok := m["workspace_id"].(string); ok && w != "" {
+			return models.WorkspaceID(w)
+		}
+	}
+	return ""
+}
+
+func inventoryWorkspaceOfPayload(payload interface{}) models.WorkspaceID {
+	if payload == nil {
+		return ""
+	}
+	if m, ok := payload.(map[string]interface{}); ok {
+		// Direct workspace_id field (explicit)
+		if w, ok := m["workspace_id"].(string); ok && w != "" {
+			return models.WorkspaceID(w)
+		}
+		// Derive workspace from entity_id (inventory items use this)
+		if e, ok := m["entity_id"].(string); ok && e != "" {
+			ws := workspaceForEntity(models.EntityID(e))
+			if ws != "" {
+				return ws
+			}
+		}
+		// Inventory items may carry workspace_id under item-level keys.
+		if items, ok := m["items"].([]interface{}); ok && len(items) > 0 {
+			if first, ok := items[0].(map[string]interface{}); ok {
+				if w, ok := first["workspace_id"].(string); ok && w != "" {
+					return models.WorkspaceID(w)
+				}
+				if e, ok := first["entity_id"].(string); ok && e != "" {
+					ws := workspaceForEntity(models.EntityID(e))
+					if ws != "" {
+						return ws
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func settingsWorkspaceOfPayload(payload interface{}) models.WorkspaceID {
+	if payload == nil {
+		return ""
+	}
+	if m, ok := payload.(map[string]interface{}); ok {
+		if w, ok := m["workspace_id"].(string); ok && w != "" {
+			return models.WorkspaceID(w)
+		}
+	}
+	return ""
+}
+
+func staffWorkspaceOfPayload(payload interface{}) models.WorkspaceID {
+	if payload == nil {
+		return ""
+	}
+	if m, ok := payload.(map[string]interface{}); ok {
+		if w, ok := m["workspace_id"].(string); ok && w != "" {
+			return models.WorkspaceID(w)
+		}
+	}
+	return ""
+}
+
+func transactionWorkspaceOfPayload(payload interface{}) models.WorkspaceID {
+	if payload == nil {
+		return ""
+	}
+	if m, ok := payload.(map[string]interface{}); ok {
+		if w, ok := m["workspace_id"].(string); ok && w != "" {
+			return models.WorkspaceID(w)
+		}
+	}
+	return ""
+}
+
+func subticketWorkspaceOfPayload(payload interface{}) models.WorkspaceID {
+	if payload == nil {
+		return ""
+	}
+	if m, ok := payload.(map[string]interface{}); ok {
+		if w, ok := m["origin_workspace"].(string); ok && w != "" {
+			return models.WorkspaceID(w)
+		}
+		if w, ok := m["workspace_id"].(string); ok && w != "" {
+			return models.WorkspaceID(w)
+		}
+	}
+	return ""
 }
 

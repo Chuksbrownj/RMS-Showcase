@@ -144,6 +144,17 @@ func TestUserScope_CanAccessFinancials(t *testing.T) {
 			},
 			expected: false,
 		},
+		{
+			// GAP-B1: A Manager scoped to a workspace (workspace_id in JWT)
+			// must be able to access financials within their workspace.
+			name: "Workspace-scoped Manager CAN access financials within their workspace",
+			scope: &UserScope{
+				Role:           models.RoleManager,
+				WorkspaceScope: string(models.WorkspaceRestaurant),
+				IsGlobal:       false,
+			},
+			expected: true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -194,6 +205,16 @@ func TestUserScope_CanManageStaff(t *testing.T) {
 			},
 			expected: false,
 		},
+		{
+			// GAP-B1: A Manager scoped to a workspace can manage staff in that workspace.
+			name: "Workspace-scoped Manager CAN manage staff within their workspace",
+			scope: &UserScope{
+				Role:           models.RoleManager,
+				WorkspaceScope: string(models.WorkspaceBarGrill),
+				IsGlobal:       false,
+			},
+			expected: true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -227,6 +248,16 @@ func TestUserScope_CanManageSettings(t *testing.T) {
 				WorkspaceScope: string(models.WorkspaceRestaurant),
 			},
 			expected: false,
+		},
+		{
+			// GAP-B1: A Manager scoped to a workspace can manage settings for that workspace.
+			name: "Workspace-scoped Manager CAN manage settings within their workspace",
+			scope: &UserScope{
+				Role:           models.RoleManager,
+				WorkspaceScope: string(models.WorkspaceRestaurant),
+				IsGlobal:       false,
+			},
+			expected: true,
 		},
 	}
 

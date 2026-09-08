@@ -47,6 +47,16 @@ func (m *mockDB) UpdateSettings(s map[string]interface{}) error {
 	}
 	return nil
 }
+func (m *mockDB) GetSettingsScoped(scopeWorkspace string) (map[string]interface{}, error) {
+	// For tests: return the same settings regardless of workspace scope
+	return m.settings, nil
+}
+func (m *mockDB) UpdateSettingsScoped(scopeWorkspace string, s map[string]interface{}) error {
+	for k, v := range s {
+		m.settings[k] = v
+	}
+	return nil
+}
 func (m *mockDB) ListStaff() ([]models.StaffEmployee, error) {
 	return m.staff, nil
 }

@@ -263,7 +263,7 @@ class InventoryStore {
     ws.on('INVENTORY_UPDATED', (payload) => this.handleRealtimeUpdate(payload));
   }
 
-  async syncWithBackend() {
+  async syncWithBackend(forceClear = false) {
     if (!isAuthenticated() || !getToken()) return;
     try {
       const data = await getInventory();
@@ -271,30 +271,16 @@ class InventoryStore {
       const rawItems = data?.items || data;
       if (rawItems && Array.isArray(rawItems)) {
         const backendItems = rawItems.map(rec => this._fromBackend(rec));
-        const backendIds = new Set(backendItems.map(b => b.id || b.item_id));
-
-        // Preserve any locally created or cached items that are not yet in the backend
-        const missingOnBackend = [];
-        for (const localItem of this.items) {
-          const id = localItem.id || localItem.item_id;
-          if (id && !backendIds.has(id)) {
-            missingOnBackend.push(localItem);
-          }
+        
+        // Always clear existing items to ensure strict workspace isolation when forceClear is true
+        // When switching workspaces, old data MUST NOT persist
+        if (forceClear) {
+          this.items = [];
         }
-
-        // Merge: keep all backend items + any un-synced local items
-        this.items = [...backendItems, ...missingOnBackend];
+        this.items = backendItems;
         this._isLoaded = true;
+        console.log(`[InventoryStore] Synced ${this.items.length} items (workspace: ${getWorkspaceId() || 'global'})`);
         this._notify();
-
-        // Push any missing items to the backend SQLite so they are permanently saved
-        for (const item of missingOnBackend) {
-          try {
-            await upsertInventory(this._toBackend(item));
-          } catch (e) {
-            console.warn('[InventoryStore] Auto-persisting local item to backend failed:', item.name, e);
-          }
-        }
       }
     } catch (err) {
       console.warn('[InventoryStore] syncWithBackend failed:', err);
@@ -419,11 +405,18 @@ class InventoryStore {
       // No workspace context: return all menu items (global admin)
       return this.getMenuItems();
     }
+    const wsUpper = ws.toUpperCase();
     return this.items.filter(i => {
       if (i.isRawIngredient) return false;
       if (i.sellingPrice <= 0) return false;
-      // Show items from user's workspace OR EXCLUSIVE items
-      return i.entity === ws || i.productGroup === 'EXCLUSIVE';
+      // Show items matching the workspace (by entity OR product_group) OR EXCLUSIVE items
+      const itemProductGroup = (i.productGroup || i.product_group || '').toUpperCase();
+      const itemEntity = (i.entity || i.entity_id || '').toUpperCase();
+      // Map entity values to workspace: BAR/GRILL entities map to BAR_GRILL workspace
+      const entityMatchesWorkspace = itemEntity === wsUpper ||
+        (wsUpper === 'BAR_GRILL' && (itemEntity === 'BAR' || itemEntity === 'GRILL'));
+      const productGroupMatchesWorkspace = itemProductGroup === wsUpper;
+      return entityMatchesWorkspace || productGroupMatchesWorkspace || itemProductGroup === 'EXCLUSIVE';
     });
   }
 
@@ -467,6 +460,7 @@ class InventoryStore {
       image: item.image || '',
       is_raw_ingredient: !!item.isRawIngredient,
       recipe_json: Array.isArray(item.recipe) ? JSON.stringify(item.recipe) : (item.recipe_json || '[]'),
+      workspace_id: item.workspace_id || '',
     };
   }
 
@@ -496,6 +490,7 @@ class InventoryStore {
       sellingPrice: sellCents / 100,
       image: rec.image,
       isRawIngredient: !!rec.is_raw_ingredient,
+      workspace_id: rec.workspace_id || '',
       recipe,
     };
   }

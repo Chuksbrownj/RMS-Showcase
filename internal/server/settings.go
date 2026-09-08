@@ -4,6 +4,7 @@ import (
 	"github.com/gofiber/fiber/v2"
 
 	"github.com/officialmsc/rms/internal/database"
+	"github.com/officialmsc/rms/internal/middleware"
 	wshub "github.com/officialmsc/rms/internal/websocket"
 )
 
@@ -16,25 +17,70 @@ func NewSettingsHandler(db database.DB, hub *wshub.Hub) *SettingsHandler {
 	return &SettingsHandler{db: db, hub: hub}
 }
 
+// GetSettings returns settings scoped to the caller's workspace.
+//
+// Behaviour by caller:
+//   - Global Admin/Manager (no workspace_id in JWT): returns all global (unprefixed) settings.
+//   - Workspace-scoped Admin/Manager (workspace_id in JWT): returns global settings merged with
+//     workspace-specific overrides (prefix "WORKSPACE_ID.key" keys overlay global defaults).
+//   - All other roles: returns global settings (no workspace-specific keys).
+//
+// The response always includes a "workspace_scope" field so the frontend
+// can display which workspace context the settings belong to.
 func (h *SettingsHandler) GetSettings(c *fiber.Ctx) error {
-	settings, err := h.db.GetSettings()
+	scope := middleware.GetScope(c)
+
+	// Determine scope workspace — empty means global/consolidated view
+	scopeWorkspace := ""
+	if scope != nil && !scope.IsGlobal && scope.WorkspaceScope != "" {
+		scopeWorkspace = scope.WorkspaceScope
+	}
+
+	settings, err := h.db.GetSettingsScoped(scopeWorkspace)
 	if err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, "failed to get settings")
 	}
+
+	// Inject workspace_scope metadata so the frontend knows the context
+	settings["workspace_scope"] = scopeWorkspace
+	settings["is_global_view"] = scopeWorkspace == ""
+
 	return c.JSON(settings)
 }
 
+// UpdateSettings stores settings with workspace-prefix for workspace-specific keys.
+//
+// Behaviour:
+//   - Global users: settings are stored globally (no prefix).
+//   - Workspace-scoped users: workspace-specific keys (tax_rate, printer, etc.) are stored
+//     with the workspace prefix. Shared settings (hardware, printers) remain global.
 func (h *SettingsHandler) UpdateSettings(c *fiber.Ctx) error {
 	var payload map[string]interface{}
 	if err := c.BodyParser(&payload); err != nil {
 		return fiber.NewError(fiber.StatusBadRequest, "invalid payload")
 	}
 
-	if err := h.db.UpdateSettings(payload); err != nil {
+	scope := middleware.GetScope(c)
+
+	// Determine scope workspace — empty means global/consolidated write
+	scopeWorkspace := ""
+	if scope != nil && !scope.IsGlobal && scope.WorkspaceScope != "" {
+		scopeWorkspace = scope.WorkspaceScope
+	}
+
+	if err := h.db.UpdateSettingsScoped(scopeWorkspace, payload); err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, "failed to update settings")
 	}
 
-	h.hub.BroadcastSettingsUpdated(payload)
+	// Inject workspace_id into the broadcast payload so the hub's WS filter
+	// (settingsWorkspaceOfPayload) can route the update only to the correct
+	// workspace clients. An empty string means global — all clients receive it.
+	broadcastPayload := make(map[string]interface{}, len(payload)+1)
+	for k, v := range payload {
+		broadcastPayload[k] = v
+	}
+	broadcastPayload["workspace_id"] = scopeWorkspace
+	h.hub.BroadcastSettingsUpdated(broadcastPayload)
 
-	return c.JSON(fiber.Map{"status": "success"})
+	return c.JSON(fiber.Map{"status": "success", "workspace_scope": scopeWorkspace})
 }

@@ -20,7 +20,7 @@
  *   ORDER_STATUS_CHANGED   → to TABLET + DASHBOARD clients
  */
 
-import { getToken, getCurrentUser } from './auth.js';
+import { getToken, getCurrentUser, getWorkspaceId as authGetWorkspaceId } from './auth.js';
 
 const WS_DEFAULT_BACKEND_PORT = '8080';
 
@@ -103,6 +103,32 @@ class WSClient {
   }
 
   /**
+   * Reconnect with a new workspace context after a workspace switch.
+   *
+   * Called by the workspace selector AFTER:
+   *   1. A new scoped JWT has been written to localStorage by re-auth, AND
+   *   2. All data stores have been pre-fetched with the new token.
+   *
+   * This drops the current socket and opens a fresh one. The backend
+   * reads the new JWT from the ?token= query param at upgrade time and
+   * derives the correct ClientWorkspace (workspace_id, IsGlobal flag etc.)
+   * for all subsequent broadcast filtering.
+   *
+   * @param {string} workspaceId — empty string for global/consolidated view
+   */
+  reconnectForWorkspace(workspaceId) {
+    // Update the workspace param so _buildUrl() picks up the new value.
+    // The JWT (token) is always read fresh from localStorage in _buildUrl(),
+    // so the new scoped token is automatically included.
+    this._params = {
+      ...this._params,
+      workspace_id: workspaceId || undefined,
+    };
+    console.info(`[WS] Reconnecting for workspace scope: "${workspaceId || 'global'}"`);
+    this.forceReconnect();
+  }
+
+  /**
    * Return current diagnostics snapshot for the Settings panel.
    */
   getDiagnostics() {
@@ -144,8 +170,30 @@ class WSClient {
   }
 
   /** @returns {string|undefined} current workspace_id used for scoped streams */
+  /**
+   * Return the workspace_id that will be sent to the WS backend.
+   * It is derived from the authenticated user's JWT workspace_id via
+   * the auth module, never from client-supplied connect params.
+   * - Global users or missing workspace get "" (empty query param value).
+   * - We never send the literal string "undefined".
+   */
   getWorkspaceId() {
-    return this._params.workspace_id || undefined;
+    let authWorkspaceId = '';
+    try {
+      authWorkspaceId = authGetWorkspaceId ? authGetWorkspaceId() : '';
+      if (authWorkspaceId === 'undefined' || authWorkspaceId === undefined) {
+        authWorkspaceId = '';
+      }
+    } catch {
+      authWorkspaceId = '';
+    }
+
+    // Prefer the auth store value, with a safe fallback.
+    const finalWorkspaceId = (authWorkspaceId && authWorkspaceId.toString().trim() !== '')
+      ? authWorkspaceId.toString()
+      : '';
+
+    return this._params.workspace_id ?? finalWorkspaceId;
   }
 
   /** @returns {string|undefined} current client type */

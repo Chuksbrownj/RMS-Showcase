@@ -35,7 +35,8 @@ func (h *Handler) Upgrade(c *fiber.Ctx) error {
 		return fiber.ErrUpgradeRequired
 	}
 
-	// Authenticate via token query parameter
+	// Authenticate via token query parameter and derive a trustworthy
+	// workspace context from the JWT claims (never from URL query params alone).
 	token := c.Query("token", "")
 	if token == "" {
 		return fiber.NewError(fiber.StatusUnauthorized, "missing auth token")
@@ -53,48 +54,92 @@ func (h *Handler) Upgrade(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusUnauthorized, "invalid or expired token")
 	}
 
-	role := ""
-	workspaceID := models.WorkspaceID(c.Query("workspace_id", ""))
-	var claims map[string]interface{}
+	wsCtx := &ClientWorkspace{}
 	if parsedToken.Claims != nil {
 		if m, ok := parsedToken.Claims.(jwt.MapClaims); ok {
-			claims = m
+			roleStr := ""
 			if r, ok := m["role"].(string); ok {
-				roleStr := strings.ToUpper(strings.TrimSpace(r))
-				switch roleStr {
-				case "ADMIN", "ADMINISTRATOR", "SUPERADMIN":
-					role = string(models.RoleAdmin)
-				case "MANAGER":
-					role = string(models.RoleManager)
-				case "WAITER":
-					role = string(models.RoleWaiter)
-				case "CHEF", "BARTENDER", "CHEF_BARTENDER":
-					role = string(models.RoleChefBartender)
-				default:
-					role = r
-				}
+				roleStr = strings.ToUpper(strings.TrimSpace(r))
 			}
-			if workspaceID == "" {
-				if w, ok := m["workspace_id"].(string); ok && w != "" {
-					workspaceID = models.WorkspaceID(w)
-				}
+			switch roleStr {
+			case "ADMIN", "ADMINISTRATOR", "SUPERADMIN":
+				wsCtx.Role = models.RoleAdmin
+			case "MANAGER":
+				wsCtx.Role = models.RoleManager
+			case "WAITER":
+				wsCtx.Role = models.RoleWaiter
+			case "CHEF", "BARTENDER", "CHEF_BARTENDER":
+				wsCtx.Role = models.RoleChefBartender
+			case "KITCHEN_STAFF":
+				wsCtx.Role = models.RoleKitchenStaff
+				wsCtx.IsKitchen = true
+			case "RESTAURANT_STAFF":
+				wsCtx.Role = models.RoleRestaurantStaff
+			case "BAR_GRILL_STAFF":
+				wsCtx.Role = models.RoleBarGrillStaff
+			default:
+				wsCtx.Role = models.Role(roleStr)
+			}
+
+			// Workspace is authoritative from the JWT only.
+			// This prevents clients from spoofing their workspace via query parameters.
+			if w, ok := m["workspace_id"].(string); ok && strings.TrimSpace(w) != "" {
+				wsCtx.WorkspaceID = models.WorkspaceID(strings.TrimSpace(w))
 			}
 		}
 	}
-	_ = claims
-	c.Locals("user_role", role)
-	c.Locals("workspace_id", workspaceID)
+
+	// Derive workspace context flags.
+	switch wsCtx.Role {
+	case models.RoleAdmin, models.RoleManager:
+		if wsCtx.WorkspaceID == "" {
+			wsCtx.IsGlobal = true
+		} else if !models.IsValidWorkspace(wsCtx.WorkspaceID) {
+			log.Printf("[WS Upgrade] invalid workspace_id in token: %s", wsCtx.WorkspaceID)
+			return fiber.NewError(fiber.StatusForbidden, "invalid workspace_id in token")
+		}
+	case models.RoleKitchenStaff:
+		wsCtx.IsKitchen = true
+	case models.RoleRestaurantStaff:
+		if wsCtx.WorkspaceID == "" {
+			wsCtx.WorkspaceID = models.WorkspaceRestaurant
+		}
+	case models.RoleBarGrillStaff:
+		if wsCtx.WorkspaceID == "" {
+			wsCtx.WorkspaceID = models.WorkspaceBarGrill
+		}
+	default:
+		if wsCtx.WorkspaceID == "" {
+			wsCtx.IsGlobal = true
+		} else if !models.IsValidWorkspace(wsCtx.WorkspaceID) {
+			log.Printf("[WS Upgrade] invalid workspace_id in token for legacy role: %s", wsCtx.WorkspaceID)
+			return fiber.NewError(fiber.StatusForbidden, "invalid workspace_id in token")
+		}
+	}
+
+	c.Locals("ws_workspace_ctx", wsCtx)
+	c.Locals("user_role", string(wsCtx.Role))
+	c.Locals("workspace_id", string(wsCtx.WorkspaceID))
 
 	return c.Next()
 }
 
 func (h *Handler) Handle(c *fws.Conn) {
+	wsCtxH := c.Locals("ws_workspace_ctx")
+	var wsCtx *ClientWorkspace
+	if wsCtxH != nil {
+		if w, ok := wsCtxH.(*ClientWorkspace); ok {
+			wsCtx = w
+		}
+	}
+
 	client := &Client{
 		conn:     c,
 		Type:     ClientType(c.Query("type", string(ClientTablet))),
 		EntityID: models.EntityID(c.Query("entity", "")),
 		TargetID: c.Query("target", ""),
 		send:     make(chan []byte, 256),
+		Workspace: wsCtx,
 	}
 
 	// Legacy clients sometimes send ?entity= with BAR/GRILL/KITCHEN/etc.

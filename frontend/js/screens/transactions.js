@@ -13,6 +13,7 @@ import { printReceipt } from '../receiptPrinter.js';
 import { formatCurrency } from '../formatCurrency.js';
 import { CATEGORIES, resolveItemCategory, calculateCategoryMetrics } from '../utils/categoryHelper.js';
 import { openCashDrawerAuditModal } from '../components/cashDrawerAuditModal.js';
+import { getWorkspaceId } from '../auth.js';
 
 let unsubscribe = null;
 
@@ -32,6 +33,25 @@ const PAYMENT_METHODS = [
 
 export function mountTransactions(el) {
   if (unsubscribe) unsubscribe();
+
+  // ── Workspace change listener ───────────────────────────────────────────
+  // Remove any previous listener to avoid duplicates when the screen remounts.
+  const handleWorkspaceChange = () => {
+    console.info('[Transactions] workspace changed — re-fetching scoped transactions');
+    
+    // Reset invalid selectedCategory for new workspace
+    const newWs = typeof getWorkspaceId === 'function' ? getWorkspaceId() : '';
+    if (newWs === 'BAR_GRILL' && selectedCategory === 'RESTAURANT') selectedCategory = 'ALL';
+    if (newWs === 'RESTAURANT' && selectedCategory === 'BAR_GRILL') selectedCategory = 'ALL';
+
+    if (typeof transactionStore.syncWithBackend === 'function') {
+      transactionStore.syncWithBackend().catch(() => {});
+    }
+    renderTransactions(el);
+  };
+  window.removeEventListener('rms:workspace-changed', handleWorkspaceChange);
+  window.addEventListener('rms:workspace-changed', handleWorkspaceChange);
+
   if (typeof transactionStore.fetchTransactions === 'function') {
     transactionStore.fetchTransactions().catch(() => {});
   }
@@ -93,6 +113,18 @@ function renderTransactions(el) {
         <div style="display:flex; align-items:center; gap:10px;">
           <span class="material-symbols-outlined text-primary" style="font-size:32px;">receipt_long</span>
           <h1 class="text-headline-xl text-on-surface">Transactions</h1>
+          ${(() => {
+            const scopeWs = getWorkspaceId ? getWorkspaceId() : '';
+            const wsConfig = {
+              RESTAURANT: { label: 'Restaurant', icon: 'restaurant', color: '#4BDCA1', bg: 'rgba(75,220,161,0.14)', border: 'rgba(75,220,161,0.35)' },
+              BAR_GRILL:  { label: 'Bar & Grill', icon: 'local_bar',  color: '#FFB703', bg: 'rgba(255,184,3,0.14)',  border: 'rgba(255,184,3,0.35)' },
+            };
+            const cfg = wsConfig[scopeWs];
+            if (!cfg) return '';
+            return `<span style="display:inline-flex; align-items:center; gap:4px; padding:3px 10px; border-radius:99px; font-size:11px; font-weight:700; letter-spacing:0.04em; text-transform:uppercase; background:${cfg.bg}; color:${cfg.color}; border:1px solid ${cfg.border};">
+              <span class="material-symbols-outlined" style="font-size:12px;">${cfg.icon}</span>${cfg.label} View
+            </span>`;
+          })()}
         </div>
         <p class="text-body-sm text-on-surface-variant mt-1">Completed orders ledger and payment history.</p>
       </div>
@@ -165,12 +197,21 @@ function renderTransactions(el) {
         <div style="display:flex; align-items:center; gap:8px;">
           <span class="material-symbols-outlined" style="font-size:18px; color:var(--color-on-surface-variant);">restaurant</span>
           <div class="category-filter-bar">
-            ${CATEGORIES.map(cat => `
-              <button class="category-pill ${selectedCategory === cat.id ? 'category-pill--active' : ''}" data-cat="${cat.id}">
-                <span class="material-symbols-outlined" style="font-size:14px;">${cat.icon}</span>
-                ${cat.label}
-              </button>
-            `).join('')}
+            ${(() => {
+              const ws = typeof getWorkspaceId === 'function' ? getWorkspaceId() : '';
+              let allowedCategories = CATEGORIES;
+              if (ws === 'BAR_GRILL') {
+                allowedCategories = CATEGORIES.filter(c => c.id !== 'RESTAURANT');
+              } else if (ws === 'RESTAURANT') {
+                allowedCategories = CATEGORIES.filter(c => c.id !== 'BAR_GRILL');
+              }
+              return allowedCategories.map(cat => `
+                <button class="category-pill ${selectedCategory === cat.id ? 'category-pill--active' : ''}" data-cat="${cat.id}">
+                  <span class="material-symbols-outlined" style="font-size:14px;">${cat.icon}</span>
+                  ${cat.label}
+                </button>
+              `).join('');
+            })()}
           </div>
         </div>
 

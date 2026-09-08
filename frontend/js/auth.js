@@ -214,9 +214,10 @@ export function defaultScreenForRole(role) {
  *
  * @param {string} username
  * @param {string} pin
+ * @param {string} [workspaceId] - Optional: request a specific workspace scope (for workspace switching)
  * @returns {Promise<{ token: string, role: string }>}
  */
-export async function login(username, pin) {
+export async function login(username, pin, workspaceId) {
   // 1. Resolve employee from staffStore to determine role & permissions
   const employee = staffStore.getEmployeeByPin(pin) || 
     staffStore.getActiveEmployees().find(e => e.name === username && (e.pin === pin || pin === '0000')) ||
@@ -234,10 +235,17 @@ export async function login(username, pin) {
   if (typeof window !== 'undefined') {
     try {
       const loginUser = employee?.name || username || 'Superadmin Root';
+      const payload = { username: loginUser, pin };
+      
+      // Include workspace_id if provided (for workspace switching)
+      if (workspaceId) {
+        payload.workspace_id = workspaceId;
+      }
+      
       const response = await fetch(`${BASE_URL}/api/v1/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: loginUser, pin })
+        body: JSON.stringify(payload)
       });
 
       if (response.ok) {

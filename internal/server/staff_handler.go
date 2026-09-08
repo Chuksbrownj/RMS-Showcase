@@ -1,6 +1,8 @@
 package server
 
 import (
+	"errors"
+	"strings"
 	"github.com/gofiber/fiber/v2"
 	"github.com/officialmsc/rms/internal/database"
 	"github.com/officialmsc/rms/internal/middleware"
@@ -15,6 +17,52 @@ type StaffHandler struct {
 
 func NewStaffHandler(db database.DB, hub *wshub.Hub) *StaffHandler {
 	return &StaffHandler{db: db, hub: hub}
+}
+
+// validateStaffWorkspace ensures the workspace assignment is valid for the given role.
+// - Global roles (ADMIN, MANAGER) can have empty workspace_id (global access)
+// - KITCHEN_STAFF cannot have a workspace_id (they access both workspaces for fulfillment)
+// - RESTAURANT_STAFF must have RESTAURANT workspace_id
+// - BAR_GRILL_STAFF must have BAR_GRILL workspace_id
+func validateStaffWorkspace(role string, workspaceID string) error {
+	if role == "" {
+		return nil // No role specified, skip validation
+	}
+
+	// Normalize role string
+	roleNorm := strings.ToUpper(strings.TrimSpace(role))
+
+	// Kitchen staff must NOT have a workspace assignment (they access both workspaces)
+	if roleNorm == string(models.RoleKitchenStaff) {
+		if workspaceID != "" {
+			return errors.New("KITCHEN_STAFF cannot be assigned to a specific workspace — they have fulfillment access to both")
+		}
+		return nil
+	}
+
+	// Global roles can have empty workspace_id (global access)
+	if roleNorm == string(models.RoleAdmin) || roleNorm == string(models.RoleManager) {
+		// Empty workspace_id = global access, which is valid
+		// Non-empty workspace_id is also acceptable for scoped views
+		if workspaceID != "" && !models.IsValidWorkspace(models.WorkspaceID(workspaceID)) {
+			return errors.New("invalid workspace ID")
+		}
+		return nil
+	}
+
+	// Workspace-specific roles must have the correct workspace assignment
+	switch roleNorm {
+	case string(models.RoleRestaurantStaff):
+		if workspaceID != string(models.WorkspaceRestaurant) {
+			return errors.New("RESTAURANT_STAFF must be assigned to the RESTAURANT workspace")
+		}
+	case string(models.RoleBarGrillStaff):
+		if workspaceID != string(models.WorkspaceBarGrill) {
+			return errors.New("BAR_GRILL_STAFF must be assigned to the BAR_GRILL workspace")
+		}
+	}
+
+	return nil
 }
 
 func (h *StaffHandler) List(c *fiber.Ctx) error {
@@ -48,17 +96,40 @@ func (h *StaffHandler) Create(c *fiber.Ctx) error {
 	if payload.Name == "" || payload.Pin == "" || payload.Role == "" {
 		return fiber.NewError(fiber.StatusBadRequest, "name, pin, and role are required")
 	}
+
+	// GAP-B3: Enforce workspace isolation on staff creation.
+	// If the caller is scoped to a workspace (not global), their workspace scope
+	// must match the target staff record's workspace assignment.
+	// This prevents a scoped Manager from creating staff in the other workspace.
+	scope := middleware.GetScope(c)
+	if scope != nil && !scope.IsGlobal && !scope.IsKitchen && scope.WorkspaceScope != "" {
+		// Scoped caller: workspace-specific roles must be assigned to the caller's workspace
+		// unless the payload specifies KITCHEN_STAFF (which has no workspace).
+		roleNorm := strings.ToUpper(strings.TrimSpace(payload.Role))
+		if roleNorm != string(models.RoleKitchenStaff) {
+			// Override workspace to the caller's scope — a scoped Manager can only
+			// create staff within their own workspace.
+			payload.WorkspaceID = scope.WorkspaceScope
+		}
+	}
+
+	// Validate workspace assignment for the role
+	if err := validateStaffWorkspace(payload.Role, payload.WorkspaceID); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, err.Error())
+	}
+
 	userID, err := h.db.CreateStaff(payload)
 	if err != nil {
 		return fiber.NewError(fiber.StatusUnprocessableEntity, err.Error())
 	}
-	
+
 	h.hub.BroadcastStaffUpdated(fiber.Map{"id": userID, "action": "created"})
 
 	return c.Status(fiber.StatusCreated).JSON(fiber.Map{
-		"id":    userID,
-		"name":  payload.Name,
-		"role":  payload.Role,
+		"id":           userID,
+		"name":         payload.Name,
+		"role":         payload.Role,
+		"workspace_id": payload.WorkspaceID,
 	})
 }
 
@@ -71,13 +142,41 @@ func (h *StaffHandler) Update(c *fiber.Ctx) error {
 	if err := c.BodyParser(&payload); err != nil {
 		return fiber.NewError(fiber.StatusBadRequest, "invalid staff payload")
 	}
+
+	// GAP-B3: Enforce workspace isolation on staff update.
+	// Fetch the target staff member's workspace and reject the update if the
+	// caller's scope does not cover that workspace.
+	scope := middleware.GetScope(c)
+	if scope != nil && !scope.IsGlobal {
+		targetWS, err := h.db.GetStaffWorkspaceID(userID)
+		if err != nil {
+			return fiber.NewError(fiber.StatusNotFound, "staff member not found")
+		}
+		// Kitchen staff have no workspace — only global users or Kitchen Staff
+		// themselves can manage them. Scoped workspace managers cannot.
+		if targetWS == "" && !scope.IsKitchen {
+			// Target is a global/kitchen staff member — only global admins can edit
+			return fiber.NewError(fiber.StatusForbidden, "access denied: cannot modify global or kitchen staff from a workspace scope")
+		}
+		if targetWS != "" && !scope.CanAccessWorkspace(targetWS) {
+			return fiber.NewError(fiber.StatusForbidden, "access denied to this workspace")
+		}
+	}
+
+	// Validate workspace/role combination if either is being updated
+	if payload.WorkspaceID != "" || payload.Role != "" {
+		if err := validateStaffWorkspace(payload.Role, payload.WorkspaceID); err != nil {
+			return fiber.NewError(fiber.StatusBadRequest, err.Error())
+		}
+	}
+
 	if err := h.db.UpdateStaff(userID, payload); err != nil {
 		return fiber.NewError(fiber.StatusUnprocessableEntity, err.Error())
 	}
 
 	h.hub.BroadcastStaffUpdated(fiber.Map{"id": userID, "action": "updated"})
 
-	return c.JSON(fiber.Map{"id": userID})
+	return c.JSON(fiber.Map{"id": userID, "workspace_id": payload.WorkspaceID})
 }
 
 func (h *StaffHandler) Delete(c *fiber.Ctx) error {
@@ -85,6 +184,25 @@ func (h *StaffHandler) Delete(c *fiber.Ctx) error {
 	if userID == "" {
 		return fiber.NewError(fiber.StatusBadRequest, "user ID is required")
 	}
+
+	// GAP-B3: Enforce workspace isolation on staff deletion.
+	// Fetch the target staff member's workspace and reject if the caller's
+	// scope does not cover that workspace.
+	scope := middleware.GetScope(c)
+	if scope != nil && !scope.IsGlobal {
+		targetWS, err := h.db.GetStaffWorkspaceID(userID)
+		if err != nil {
+			return fiber.NewError(fiber.StatusNotFound, "staff member not found")
+		}
+		// Global/kitchen staff can only be deleted by global admins
+		if targetWS == "" && !scope.IsKitchen {
+			return fiber.NewError(fiber.StatusForbidden, "access denied: cannot delete global or kitchen staff from a workspace scope")
+		}
+		if targetWS != "" && !scope.CanAccessWorkspace(targetWS) {
+			return fiber.NewError(fiber.StatusForbidden, "access denied to this workspace")
+		}
+	}
+
 	if err := h.db.DeleteStaff(userID); err != nil {
 		return fiber.NewError(fiber.StatusNotFound, err.Error())
 	}

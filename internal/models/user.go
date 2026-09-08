@@ -5,13 +5,14 @@ import "time"
 type Role string
 
 const (
-	RoleAdmin            Role = "ADMIN"
-	RoleManager          Role = "MANAGER"
-	RoleWaiter           Role = "WAITER"
-	RoleChefBartender    Role = "CHEF_BARTENDER"
-	RoleRestaurantStaff  Role = "RESTAURANT_STAFF"
-	RoleBarGrillStaff    Role = "BAR_GRILL_STAFF"
-	RoleKitchenStaff     Role = "KITCHEN_STAFF"
+	RoleAdmin          Role = "ADMIN"
+	RoleSuperadmin     Role = "SUPERADMIN"
+	RoleManager        Role = "MANAGER"
+	RoleWaiter         Role = "WAITER"
+	RoleChefBartender  Role = "CHEF_BARTENDER"
+	RoleRestaurantStaff Role = "RESTAURANT_STAFF"
+	RoleBarGrillStaff  Role = "BAR_GRILL_STAFF"
+	RoleKitchenStaff   Role = "KITCHEN_STAFF"
 )
 
 type Permissions struct {
@@ -40,6 +41,14 @@ type User struct {
 
 var RolePermissions = map[Role]Permissions{
 	RoleAdmin: {
+		CanManageSystem: true, CanManageRBAC: true,
+		CanViewAllOrders: true, CanOverridePrice: true,
+		CanManageInventory: true, CanViewReports: true,
+		CanEntryOrders: true, CanManageGlobal: true,
+		WorkspaceAccess: []WorkspaceID{WorkspaceRestaurant, WorkspaceBarGrill},
+		EntityAccess:    []EntityID{EntityBar, EntityGrill, EntityRestaurant, EntityKitchen},
+	},
+	RoleSuperadmin: {
 		CanManageSystem: true, CanManageRBAC: true,
 		CanViewAllOrders: true, CanOverridePrice: true,
 		CanManageInventory: true, CanViewReports: true,

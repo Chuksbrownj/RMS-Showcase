@@ -21,6 +21,7 @@ import { showToast } from '../main.js';
 import { formatCurrency, formatCompactCurrency } from '../formatCurrency.js';
 import { getInitials } from '../utils/helpers.js';
 import { CATEGORIES, resolveItemCategory, filterTransactionsByCategory, calculateCategoryMetrics } from '../utils/categoryHelper.js';
+import { getWorkspaceId } from '../auth.js';
 
 const WORKSPACE_LABELS = {
   RESTAURANT: 'Restaurant',
@@ -58,6 +59,22 @@ export function mountDashboard(el) {
   unsubscribeStaff = staffStore.subscribe(() => renderDashboard(el));
   // Re-render dashboard when currency symbol changes (e.g. after syncFromBackend)
   unsubscribeSettings = settingsStore.subscribe(() => renderDashboard(el));
+
+  // Listen for workspace changes and refresh all data stores
+  const handleWorkspaceChange = () => {
+    console.log('[Dashboard] Workspace changed, refreshing all stores...');
+    // Clear category filter when workspace changes - start fresh with new workspace data
+    dashCategory = 'ALL';
+    
+    // Re-fetch all data with new scoped JWT (overwrites existing state)
+    // Force clear to ensure workspace isolation - old data must not persist
+    if (typeof dashboardStore.syncWithBackend === 'function') dashboardStore.syncWithBackend();
+    if (typeof inventoryStore.syncWithBackend === 'function') inventoryStore.syncWithBackend(true);
+    if (typeof transactionStore.syncWithBackend === 'function') transactionStore.syncWithBackend();
+    if (typeof staffStore.syncWithBackend === 'function') staffStore.syncWithBackend();
+    setTimeout(() => renderDashboard(el), 100); // Small delay to allow data to load
+  };
+  window.addEventListener('rms:workspace-changed', handleWorkspaceChange);
 
   renderDashboard(el);
 }
@@ -134,6 +151,20 @@ function renderDashboard(el) {
         <div style="display:flex; align-items:center; gap:10px;">
           <span class="material-symbols-outlined text-primary" style="font-size:32px;">dashboard</span>
           <h1 class="text-headline-xl text-on-surface">Dashboard</h1>
+          ${(() => {
+            const scopeWs = getWorkspaceId ? getWorkspaceId() : '';
+            if (!scopeWs) return '';
+            const wsConfig = {
+              RESTAURANT: { label: 'Restaurant View', icon: 'restaurant', bg: 'rgba(75,220,161,0.14)', color: '#4BDCA1', border: 'rgba(75,220,161,0.35)' },
+              BAR_GRILL:  { label: 'Bar & Grill View', icon: 'local_bar',  bg: 'rgba(255,184,3,0.14)',  color: '#FFB703', border: 'rgba(255,184,3,0.35)' },
+            };
+            const cfg = wsConfig[scopeWs];
+            if (!cfg) return '';
+            return `<span style="display:inline-flex; align-items:center; gap:5px; padding:4px 10px; border-radius:99px; font-size:11px; font-weight:700; letter-spacing:0.04em; text-transform:uppercase; background:${cfg.bg}; color:${cfg.color}; border:1px solid ${cfg.border};">
+              <span class="material-symbols-outlined" style="font-size:13px;">${cfg.icon}</span>
+              ${cfg.label}
+            </span>`;
+          })()}
         </div>
         <p class="text-body-sm text-on-surface-variant mt-1">Real-time performance metrics and business intelligence.</p>
       </div>

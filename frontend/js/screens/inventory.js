@@ -7,12 +7,14 @@
 import { inventoryStore } from '../inventoryStore.js';
 import { showToast }      from '../main.js';
 import { formatCurrency, getActiveCurrencySymbol } from '../formatCurrency.js';
+import { getWorkspaceId } from '../auth.js';
 
-let activeTab = 'ALL'; // 'ALL' | 'BAR' | 'GRILL' | 'RESTAURANT' | 'RAW'
+let activeTab = 'ALL'; // 'ALL' | 'BAR_GRILL' | 'RESTAURANT' | 'EXCLUSIVE' | 'RAW'
 let searchQuery = '';
 let filterLowStockOnly = false;
 let currentEditItem = null;
 let unsubscribe = null;
+let currentWorkspace = '';
 
 // ── Global Barcode Scanner Listener (activates when modal is open) ──
 let invBarcodeBuffer = '';
@@ -83,6 +85,10 @@ export function mountInventory(el) {
   if (unsubscribe) unsubscribe();
   stopInventoryBarcodeListener();
   document.removeEventListener('keydown', handleInventoryBarcodeKeydown);
+  
+  // Get current workspace scope
+  currentWorkspace = getWorkspaceId() || '';
+  
   unsubscribe = inventoryStore.subscribe(() => {
     renderTableBody(el);
     renderMetrics(el);
@@ -92,6 +98,20 @@ export function mountInventory(el) {
   bindEvents(el);
   renderTableBody(el);
   renderMetrics(el);
+  
+  // Listen for workspace changes to update tab visibility
+  const handleWorkspaceChange = () => {
+    console.log('[Inventory] Workspace changed, refreshing inventory...');
+    currentWorkspace = getWorkspaceId() || '';
+    // Force sync with backend to get fresh data for the new workspace
+    inventoryStore.syncWithBackend(true);
+    // Re-render the shell to update tab visibility
+    el.innerHTML = renderInventoryShell();
+    bindEvents(el);
+    renderTableBody(el);
+    renderMetrics(el);
+  };
+  window.addEventListener('rms:workspace-changed', handleWorkspaceChange);
 }
 
 /* ── Render Shell ────────────────────────────────────────────────────────── */
@@ -106,6 +126,18 @@ function renderInventoryShell() {
         <div style="display:flex; align-items:center; gap:10px;">
           <span class="material-symbols-outlined text-primary" style="font-size:32px;">inventory_2</span>
           <h1 class="text-headline-xl text-on-surface">Inventory Management</h1>
+          ${(() => {
+            const scopeWs = getWorkspaceId ? getWorkspaceId() : (currentWorkspace || '');
+            const wsConfig = {
+              RESTAURANT: { label: 'Restaurant', icon: 'restaurant', color: '#4BDCA1', bg: 'rgba(75,220,161,0.14)', border: 'rgba(75,220,161,0.35)' },
+              BAR_GRILL:  { label: 'Bar & Grill', icon: 'local_bar',  color: '#FFB703', bg: 'rgba(255,184,3,0.14)',  border: 'rgba(255,184,3,0.35)' },
+            };
+            const cfg = wsConfig[scopeWs];
+            if (!cfg) return '';
+            return `<span style="display:inline-flex; align-items:center; gap:4px; padding:3px 10px; border-radius:99px; font-size:11px; font-weight:700; letter-spacing:0.04em; text-transform:uppercase; background:${cfg.bg}; color:${cfg.color}; border:1px solid ${cfg.border};">
+              <span class="material-symbols-outlined" style="font-size:12px;">${cfg.icon}</span>${cfg.label} View
+            </span>`;
+          })()}
         </div>
         <p class="text-body-sm text-on-surface-variant mt-1">Real-time stock tracking, recipe ingredient mapping, and barcode SKU catalog.</p>
       </div>
@@ -130,16 +162,16 @@ function renderInventoryShell() {
         <!-- Entity Tabs -->
         <div style="display:flex; gap:8px; background:var(--color-surface-container-low); padding:4px; border-radius:var(--radius-xl); border:1px solid var(--color-surface-container-high);">
           <button class="inv-tab-btn ${activeTab === 'ALL' ? 'inv-tab-btn--active' : ''}" data-tab="ALL">All Items</button>
-          <button class="inv-tab-btn ${activeTab === 'BAR_GRILL' ? 'inv-tab-btn--active' : ''}" data-tab="BAR_GRILL">
+          <button class="inv-tab-btn ${activeTab === 'BAR_GRILL' ? 'inv-tab-btn--active' : ''}" data-tab="BAR_GRILL" style="${currentWorkspace !== '' && currentWorkspace !== 'BAR_GRILL' && currentWorkspace !== 'RESTAURANT' ? '' : (currentWorkspace === 'RESTAURANT' ? 'display:none;' : '')}">
             <span class="material-symbols-outlined" style="font-size:16px;">local_bar</span> Bar & Grill
           </button>
-          <button class="inv-tab-btn ${activeTab === 'RESTAURANT' ? 'inv-tab-btn--active' : ''}" data-tab="RESTAURANT">
+          <button class="inv-tab-btn ${activeTab === 'RESTAURANT' ? 'inv-tab-btn--active' : ''}" data-tab="RESTAURANT" style="${currentWorkspace !== '' && currentWorkspace !== 'BAR_GRILL' && currentWorkspace !== 'RESTAURANT' ? '' : (currentWorkspace === 'BAR_GRILL' ? 'display:none;' : '')}">
             <span class="material-symbols-outlined" style="font-size:16px;">restaurant</span> Restaurant
           </button>
-          <button class="inv-tab-btn ${activeTab === 'RESTAURANT' ? 'inv-tab-btn--active' : ''}" data-tab="RESTAURANT">
-            <span class="material-symbols-outlined" style="font-size:16px;">restaurant</span> Restaurant
+          <button class="inv-tab-btn ${activeTab === 'EXCLUSIVE' ? 'inv-tab-btn--active' : ''}" data-tab="EXCLUSIVE">
+            <span class="material-symbols-outlined" style="font-size:16px;">lock</span> Exclusive
           </button>
-          <button class="inv-tab-btn ${activeTab === 'RAW' ? 'inv-tab-btn--active' : ''}" data-tab="RAW">
+          <button class="inv-tab-btn ${activeTab === 'RAW' ? 'inv-tab-btn--active' : ''}" data-tab="RAW" style="${currentWorkspace !== '' && currentWorkspace !== 'BAR_GRILL' && currentWorkspace !== 'RESTAURANT' ? '' : 'display:none;'}${currentWorkspace === '' ? '' : ''}">
             <span class="material-symbols-outlined" style="font-size:16px;">egg_alt</span> Raw Ingredients
           </button>
         </div>
@@ -198,7 +230,7 @@ function renderInventoryShell() {
         <input type="hidden" id="form-item-id" value="">
 
         <!-- Basic Info -->
-        <div style="display:grid; grid-template-columns: 1fr 1fr; gap:16px;">
+        <div style="display:grid; grid-template-columns: 1fr 1fr 1fr; gap:16px;">
           <div>
             <label class="text-label-md text-on-surface-variant block mb-1">Item / Product Name *</label>
             <input type="text" id="form-item-name" class="input" required placeholder="e.g. Truffle Angus Burger" tabindex="1">
@@ -211,6 +243,14 @@ function renderInventoryShell() {
               <option value="RAW">Raw Ingredient (Prep Only)</option>
             </select>
           </div>
+          <div>
+            <label class="text-label-md text-on-surface-variant block mb-1">Product Group</label>
+            <select id="form-item-product-group" class="input" style="background:var(--color-surface-container-low);" tabindex="3">
+              <option value="RESTAURANT">Restaurant</option>
+              <option value="BAR_GRILL">Bar & Grill</option>
+              <option value="EXCLUSIVE">Exclusive (both workspaces)</option>
+            </select>
+          </div>
         </div>
 
         <!-- SKU / Barcode & UOM -->
@@ -221,12 +261,12 @@ function renderInventoryShell() {
             </label>
             <div style="position:relative;">
               <span class="material-symbols-outlined" style="position:absolute; left:10px; top:50%; transform:translateY(-50%); color:var(--color-on-surface-variant); font-size:18px;">barcode_scanner</span>
-              <input type="text" id="form-item-sku" class="input" placeholder="Scan barcode or type SKU..." style="padding-left:36px; font-family:var(--font-mono);" tabindex="3">
+              <input type="text" id="form-item-sku" class="input" placeholder="Scan barcode or type SKU..." style="padding-left:36px; font-family:var(--font-mono);" tabindex="4">
             </div>
           </div>
           <div>
             <label class="text-label-md text-on-surface-variant block mb-1">Unit of Measure (UOM)</label>
-            <select id="form-item-uom" class="input" style="background:var(--color-surface-container-low);">
+            <select id="form-item-uom" class="input" style="background:var(--color-surface-container-low);" tabindex="5">
               <option value="pcs">Pieces (pcs)</option>
               <option value="kg">Kilograms (kg)</option>
               <option value="g">Grams (g)</option>
@@ -242,19 +282,19 @@ function renderInventoryShell() {
         <div style="display:grid; grid-template-columns: repeat(4, 1fr); gap:12px;">
           <div>
             <label class="text-label-md text-on-surface-variant block mb-1">Cost Price (${getActiveCurrencySymbol()})</label>
-            <input type="number" step="0.01" min="0.01" id="form-cost-price" class="input" placeholder="0.00" required tabindex="5">
+            <input type="number" step="0.01" min="0.01" id="form-cost-price" class="input" placeholder="0.00" required tabindex="6">
           </div>
           <div>
             <label class="text-label-md text-on-surface-variant block mb-1">Selling Price (${getActiveCurrencySymbol()})</label>
-            <input type="number" step="0.01" min="0.01" id="form-selling-price" class="input" placeholder="0.00" required tabindex="6">
+            <input type="number" step="0.01" min="0.01" id="form-selling-price" class="input" placeholder="0.00" required tabindex="7">
           </div>
           <div>
             <label class="text-label-md text-on-surface-variant block mb-1">Stock Quantity *</label>
-            <input type="number" step="any" min="0" id="form-quantity" class="input" placeholder="0" required tabindex="7">
+            <input type="number" step="any" min="0" id="form-quantity" class="input" placeholder="0" required tabindex="8">
           </div>
           <div>
             <label class="text-label-md text-on-surface-variant block mb-1">Min Threshold</label>
-            <input type="number" step="any" min="0" id="form-min-threshold" class="input" placeholder="5" value="5" tabindex="8">
+            <input type="number" step="any" min="0" id="form-min-threshold" class="input" placeholder="5" value="5" tabindex="9">
           </div>
         </div>
 
@@ -398,6 +438,8 @@ function renderTableBody(el) {
     items = items.filter(i => (i.product_group === 'BAR_GRILL' || i.entity === 'BAR_GRILL' || i.entity === 'BAR' || i.entity === 'GRILL') && !i.isRawIngredient);
   } else if (activeTab === 'RESTAURANT') {
     items = items.filter(i => (i.product_group === 'RESTAURANT' || i.entity === 'RESTAURANT' || i.entity === 'KITCHEN') && !i.isRawIngredient);
+  } else if (activeTab === 'EXCLUSIVE') {
+    items = items.filter(i => i.product_group === 'EXCLUSIVE' && !i.isRawIngredient);
   } else if (activeTab !== 'ALL') {
     items = items.filter(i => i.entity === activeTab && !i.isRawIngredient);
   }
@@ -715,6 +757,7 @@ function openItemModal(el, item) {
     el.querySelector('#form-item-id').value = item.id;
     el.querySelector('#form-item-name').value = item.name;
     el.querySelector('#form-item-entity').value = item.isRawIngredient ? 'RAW' : item.entity;
+    el.querySelector('#form-item-product-group').value = item.product_group || 'RESTAURANT';
     el.querySelector('#form-item-sku').value = item.sku || '';
     el.querySelector('#form-item-uom').value = item.uom || 'pcs';
     el.querySelector('#form-cost-price').value = item.costPrice || 0;
@@ -836,6 +879,7 @@ async function saveItemForm(el) {
 
   const isRaw = entityVal === 'RAW';
   const entity = isRaw ? 'GRILL' : entityVal;
+  const product_group = el.querySelector('#form-item-product-group').value;
 
   // Collect recipe rows
   const recipe = [];
@@ -849,6 +893,7 @@ async function saveItemForm(el) {
     id: id || undefined,
     name,
     entity,
+    product_group,
     sku: sku || undefined,
     uom,
     costPrice,

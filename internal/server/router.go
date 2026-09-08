@@ -32,23 +32,23 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	api := app.Group("/api/v1", middleware.Auth(sec), middleware.WorkspaceContext(), middleware.ScopeGuard())
 
 	api.Post("/orders",
-		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff),
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender),
 		orderHandler.CreateOrder,
 	)
 	api.Put("/orders/:orderID",
-		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff),
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender),
 		orderHandler.AppendToOrder,
 	)
 	api.Post("/kitchen/print",
-		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter),
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender),
 		orderHandler.PrintKitchen,
 	)
 	api.Get("/orders",
-		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender, models.RoleKitchenStaff),
 		orderHandler.ListOrders,
 	)
 	api.Get("/inventory",
-		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender, models.RoleKitchenStaff),
 		inventoryHandler.List,
 	)
 	api.Put("/inventory/:itemID",
@@ -64,21 +64,21 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 		orderHandler.UpdateSubTicketStatus,
 	)
 	api.Put("/orders/:orderID/cancel",
-		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff),
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender),
 		orderHandler.CancelOrder,
 	)
 	api.Patch("/orders/:orderID/notes",
-		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff),
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender),
 		orderHandler.UpdateOrderNotes,
 	)
 
 	// Transactions
 	api.Post("/transactions",
-		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff),
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender),
 		txHandler.CreateTransaction,
 	)
 	api.Get("/transactions",
-		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender, models.RoleKitchenStaff),
 		txHandler.ListTransactions,
 	)
 	api.Post("/transactions/:transactionID/refund",
@@ -88,7 +88,7 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 
 	// Staff CRUD (Admin/Manager only)
 	api.Get("/staff",
-		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender, models.RoleKitchenStaff),
 		staffHandler.List,
 	)
 	api.Post("/staff",
@@ -110,11 +110,11 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 
 	// Silent Receipt Printing
 	api.Post("/print/receipt",
-		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff),
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender),
 		printerHandler.PrintReceipt,
 	)
 	api.Get("/printers",
-		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender, models.RoleKitchenStaff),
 		printerHandler.ListPrinters,
 	)
 	api.Post("/printers/test",

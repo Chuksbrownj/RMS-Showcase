@@ -173,7 +173,11 @@ class AuditLogStore {
       console.warn('[AuditLogStore] Corrupted audit log detected, resetting to seeds:', e);
     }
     const initial = JSON.parse(JSON.stringify(SEED_AUDIT_LOGS));
-    this._save(initial);
+    // Defer the seed persistence out of module evaluation: auth.js bindings
+    // (AUTH_TOKEN_KEY etc.) are still uninitialized while the circular
+    // import chain (auth -> staffStore -> auditLogStore -> auth) is settling,
+    // so _save -> _syncToBackend -> isAuthenticated() would throw a TDZ error.
+    setTimeout(() => this._save(initial), 0);
     return initial;
   }
 
