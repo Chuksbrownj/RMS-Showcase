@@ -27,6 +27,9 @@ func (s *stubDB) DeductInventoryBatch([]database.StockDeduction) error    { retu
 func (s *stubDB) GetOrder(string) (*models.MasterOrder, error)            { return nil, nil }
 func (s *stubDB) RefundTransaction(string, models.RefundRequest) error    { return nil }
 func (s *stubDB) PersistOrder(*models.MasterOrder) error                  { return nil }
+func (s *stubDB) PersistOrderWithDeductions(*models.MasterOrder, []database.StockDeduction) error {
+	return nil
+}
 func (s *stubDB) ListOrders() ([]models.MasterOrder, error)               { return nil, nil }
 func (s *stubDB) UpdateSubTicketStatus(_, _, _ string) error              { return nil }
 func (s *stubDB) CancelOrder(string) error                                { return nil }
@@ -84,3 +87,7 @@ func TestSystemStateConstants(t *testing.T) {
 		}
 	}
 }
+
+func (m *stubDB) AuthenticateManagerByPin(pin string) (*models.StaffEmployee, error) { return nil, nil }
+func (m *stubDB) RecordManagerOverride(managerID, operatorID, workspaceID, action, context string) error { return nil }
+

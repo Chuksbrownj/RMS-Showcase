@@ -59,6 +59,10 @@ func Auth(sec *security.SecurityService) fiber.Handler {
 		if wsID, ok := claims["workspace_id"].(string); ok && wsID != "" {
 			c.Locals("workspace_id", wsID)
 		}
+		// Extract user ID (sub) from JWT
+		if sub, ok := claims["sub"].(string); ok {
+			c.Locals("user_id", sub)
+		}
 	}
 
 		return c.Next()

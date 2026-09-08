@@ -18,6 +18,26 @@ import { tableStore } from '../tableStore.js';
 import { posStore } from '../posStore.js';
 
 let unsubscribe = null;
+
+async function apiFetch(endpoint, options = {}) {
+  const token = getToken();
+  const headers = {
+    ...options.headers,
+    'Authorization': `Bearer ${token}`
+  };
+  const res = await fetch(endpoint, { ...options, headers });
+  if (!res.ok) {
+    let errStr = res.statusText;
+    try {
+      const errData = await res.json();
+      errStr = errData.error || errStr;
+    } catch (e) {}
+    throw new Error(`API Error: ${errStr}`);
+  }
+  // Return JSON if not 204 No Content
+  if (res.status === 204) return null;
+  return res.json().catch(() => null);
+}
 let activeTab = 'general';
 
 export function mountSettings(el) {

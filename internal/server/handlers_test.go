@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"testing"
 
@@ -112,6 +113,9 @@ func (m *mockDB) DeductInventoryBatch([]database.StockDeduction) error { return 
 func (m *mockDB) GetOrder(orderID string) (*models.MasterOrder, error) { return nil, nil }
 func (m *mockDB) RefundTransaction(string, models.RefundRequest) error   { return nil }
 func (m *mockDB) PersistOrder(o *models.MasterOrder) error    { return nil }
+func (m *mockDB) PersistOrderWithDeductions(*models.MasterOrder, []database.StockDeduction) error {
+	return nil
+}
 func (m *mockDB) ListOrders() ([]models.MasterOrder, error)    { return nil, nil }
 func (m *mockDB) UpdateSubTicketStatus(_, _, _ string) error   { return nil }
 func (m *mockDB) CancelOrder(_ string) error                   { return nil }
@@ -122,6 +126,19 @@ func (m *mockDB) AuthenticateByPin(user, pin string) (string, error) {
 func (m *mockDB) AuthenticateByFingerprint(id int) (string, error) {
 	return "emp_001:WAITER", nil
 }
+func (m *mockDB) AuthenticateManagerByPin(pin string) (*models.StaffEmployee, error) {
+	if pin == "1234" {
+		return &models.StaffEmployee{ID: "mgr_rest", Name: "Rest Mgr", Role: "MANAGER", WorkspaceID: "RESTAURANT"}, nil
+	}
+	if pin == "4321" {
+		return &models.StaffEmployee{ID: "mgr_bar", Name: "Bar Mgr", Role: "MANAGER", WorkspaceID: "BAR_GRILL"}, nil
+	}
+	if pin == "0000" {
+		return &models.StaffEmployee{ID: "mgr_super", Name: "Super Mgr", Role: "SUPERADMIN", WorkspaceID: ""}, nil
+	}
+	return nil, errors.New("manager auth failed")
+}
+func (m *mockDB) RecordManagerOverride(managerID, operatorID, workspaceID, action, context string) error { return nil }
 func (m *mockDB) IsStaffOnShift(staffID string) (bool, error) {
 	return true, nil
 }
@@ -139,7 +156,7 @@ func (m *mockDB) GetStaffWorkspaceID(_ string) (string, error)                  
 func (m *mockDB) ListOrdersScoped(_ string, _ bool) ([]models.MasterOrder, error) { return nil, nil }
 func (m *mockDB) ListInventoryScoped(_ string, _ bool) ([]models.InventoryRecord, error) { return m.inventory, nil }
 func (m *mockDB) GetTransactionsScoped(_ string) ([]models.Transaction, error) { return nil, nil }
-func (m *mockDB) ListStaffScoped(_ string) ([]models.StaffEmployee, error) { return nil, nil }
+func (m *mockDB) ListStaffScoped(_ string) ([]models.StaffEmployee, error) { return m.staff, nil }
 func (m *mockDB) GetOrderWorkspaceID(_ string) (string, error)               { return "", nil }
 func (m *mockDB) Close()                                         {}
 
@@ -297,6 +314,102 @@ func TestStaffHandler_List(t *testing.T) {
 	}
 }
 
+// TestStaffHandler_List_RedactsPinsForLineStaff verifies the plaintext-PIN leak
+// is closed: a non-management caller (WAITER) must not receive any co-worker's
+// PIN, but keeps their own PIN so the client-side clock-in flow still works.
+func TestStaffHandler_List_RedactsPinsForLineStaff(t *testing.T) {
+	db := newMockDB()
+	db.staff = []models.StaffEmployee{
+		{ID: "emp_001", Name: "Alice", Role: "WAITER", Status: "active", Pin: "1111"},
+		{ID: "emp_002", Name: "Bob", Role: "CHEF", Status: "active", Pin: "2222"},
+		{ID: "emp_003", Name: "Mgr", Role: "MANAGER", Status: "active", Pin: "3333"},
+	}
+	hub := wshub.NewHub()
+	h := NewStaffHandler(db, hub)
+
+	app := fiber.New(fiber.Config{ErrorHandler: func(c *fiber.Ctx, err error) error {
+		code := fiber.StatusInternalServerError
+		if e, ok := err.(*fiber.Error); ok {
+			code = e.Code
+		}
+		return c.Status(code).JSON(fiber.Map{"error": err.Error()})
+	}})
+	app.Use(func(c *fiber.Ctx) error {
+		c.Locals("user_role", string(models.RoleWaiter))
+		c.Locals("user_id", "emp_001")
+		c.Locals("workspace_id", "restaurant")
+		return c.Next()
+	})
+	app.Use(middleware.ScopeGuard())
+	app.Get("/staff", h.List)
+
+	req := httptest.NewRequest("GET", "/staff", nil)
+	resp, err := app.Test(req, -1)
+	if err != nil {
+		t.Fatalf("execute request: %v", err)
+	}
+	if resp.StatusCode != 200 {
+		t.Fatalf("expected 200, got %d", resp.StatusCode)
+	}
+
+	var body map[string][]models.StaffEmployee
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	staff := body["staff"]
+	if len(staff) != 3 {
+		t.Fatalf("expected 3 staff rows, got %d", len(staff))
+	}
+
+	pinsByID := map[string]string{}
+	for _, s := range staff {
+		pinsByID[s.ID] = s.Pin
+	}
+
+	if pinsByID["emp_001"] != "1111" {
+		t.Errorf("caller should keep their own PIN, got %q for emp_001", pinsByID["emp_001"])
+	}
+	if pinsByID["emp_002"] != "" {
+		t.Errorf("co-worker PIN leaked to waiter: emp_002 -> %q", pinsByID["emp_002"])
+	}
+	if pinsByID["emp_003"] != "" {
+		t.Errorf("manager PIN leaked to waiter: emp_003 -> %q", pinsByID["emp_003"])
+	}
+}
+
+// TestStaffHandler_List_KeepsPinsForManagement verifies Admin/Manager callers
+// still receive every PIN (staff administration UI depends on it).
+func TestStaffHandler_List_KeepsPinsForManagement(t *testing.T) {
+	db := newMockDB()
+	db.staff = []models.StaffEmployee{
+		{ID: "emp_001", Name: "Alice", Role: "WAITER", Status: "active", Pin: "1111"},
+		{ID: "emp_002", Name: "Bob", Role: "CHEF", Status: "active", Pin: "2222"},
+	}
+	hub := wshub.NewHub()
+	h := NewStaffHandler(db, hub)
+
+	app := newTestAppWithScope() // RoleAdmin, no user_id local
+	app.Get("/staff", h.List)
+
+	req := httptest.NewRequest("GET", "/staff", nil)
+	resp, _ := app.Test(req, -1)
+	if resp.StatusCode != 200 {
+		t.Fatalf("expected 200, got %d", resp.StatusCode)
+	}
+
+	var body map[string][]models.StaffEmployee
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	pinsByID := map[string]string{}
+	for _, s := range body["staff"] {
+		pinsByID[s.ID] = s.Pin
+	}
+	if pinsByID["emp_001"] != "1111" || pinsByID["emp_002"] != "2222" {
+		t.Errorf("management should see all PINs, got %v", pinsByID)
+	}
+}
+
 func TestStaffHandler_Create(t *testing.T) {
 	db := newMockDB()
 	hub := wshub.NewHub()
@@ -351,3 +464,72 @@ func TestStaffHandler_Delete(t *testing.T) {
 		t.Errorf("expected 204, got %d", resp.StatusCode)
 	}
 }
+
+func TestVerifyPinHandler(t *testing.T) {
+	db := newMockDB()
+	app := fiber.New()
+	authHandler := NewAuthHandler(db)
+	
+	// Create a dummy scope middleware for tests
+	app.Post("/api/v1/auth/override", func(c *fiber.Ctx) error {
+		ws := c.Get("X-Mock-Workspace")
+		c.Locals("user_scope", &middleware.UserScope{
+			UserID:         "op_123",
+			Role:           models.RoleWaiter,
+			WorkspaceScope: ws,
+		})
+		return c.Next()
+	}, authHandler.VerifyPin)
+
+	tests := []struct {
+		name           string
+		workspace      string
+		pin            string
+		expectedStatus int
+	}{
+		{
+			name:           "Valid Restaurant Manager in Restaurant",
+			workspace:      "RESTAURANT",
+			pin:            "1234",
+			expectedStatus: fiber.StatusOK,
+		},
+		{
+			name:           "Invalid PIN",
+			workspace:      "RESTAURANT",
+			pin:            "9999",
+			expectedStatus: fiber.StatusUnauthorized,
+		},
+		{
+			name:           "Restaurant Manager in Bar Grill (Cross-workspace Denied)",
+			workspace:      "BAR_GRILL",
+			pin:            "1234",
+			expectedStatus: fiber.StatusForbidden,
+		},
+		{
+			name:           "Superadmin anywhere",
+			workspace:      "BAR_GRILL",
+			pin:            "0000",
+			expectedStatus: fiber.StatusOK,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := map[string]string{
+				"pin":     tc.pin,
+				"action":  "VOID",
+				"context": "Testing",
+			}
+			body, _ := json.Marshal(payload)
+			req := httptest.NewRequest("POST", "/api/v1/auth/override", bytes.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-Mock-Workspace", tc.workspace)
+
+			resp, _ := app.Test(req, -1)
+			if resp.StatusCode != tc.expectedStatus {
+				t.Errorf("expected %d, got %d", tc.expectedStatus, resp.StatusCode)
+			}
+		})
+	}
+}
+

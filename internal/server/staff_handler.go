@@ -85,7 +85,32 @@ func (h *StaffHandler) List(c *fiber.Ctx) error {
 	if staff == nil {
 		staff = []models.StaffEmployee{}
 	}
+
+	// Redact plaintext PINs before the list leaves the API.
+	// Management roles see every PIN (staff administration UI needs them);
+	// everyone else keeps only their own PIN so the client-side PIN-pad
+	// login/clock-in flow keeps working without exposing co-workers' PINs.
+	callerID, _ := c.Locals("user_id").(string)
+	redactStaffPins(staff, callerID, scope.Role)
+
 	return c.JSON(fiber.Map{"staff": staff})
+}
+
+// redactStaffPins zeroes out plaintext PINs for staff the caller is not allowed
+// to see. Management roles (ADMIN/SUPERADMIN/MANAGER) may view every PIN;
+// everyone else keeps only their own record's PIN (needed for the client-side
+// PIN-pad login/clock-in flow) and cannot see co-workers' PINs. Empty strings
+// are omitted from the JSON response via the `pin,omitempty` tag.
+func redactStaffPins(staff []models.StaffEmployee, callerID string, callerRole models.Role) {
+	switch callerRole {
+	case models.RoleAdmin, models.RoleSuperadmin, models.RoleManager:
+		return
+	}
+	for i := range staff {
+		if callerID == "" || staff[i].ID != callerID {
+			staff[i].Pin = ""
+		}
+	}
 }
 
 func (h *StaffHandler) Create(c *fiber.Ctx) error {

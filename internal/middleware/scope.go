@@ -13,6 +13,9 @@ import (
 // UserScope represents a user's effective access scope.
 // It determines WHAT data the user can see and WHERE they can operate.
 type UserScope struct {
+	// UserID is the operator's ID from the JWT sub claim.
+	UserID string
+
 	// Role is the user's role (ADMIN, MANAGER, WAITER, etc.)
 	Role models.Role
 

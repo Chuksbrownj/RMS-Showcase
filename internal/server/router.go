@@ -5,6 +5,7 @@ import (
 
 	fws "github.com/gofiber/contrib/websocket"
 	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v2/middleware/limiter"
 
 	"github.com/officialmsc/rms/internal/middleware"
 	"github.com/officialmsc/rms/internal/models"
@@ -30,6 +31,22 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	authGroup.Get("/staff-roster", authHandler.GetPublicStaffRoster)
 
 	api := app.Group("/api/v1", middleware.Auth(sec), middleware.WorkspaceContext(), middleware.ScopeGuard())
+
+	pinLimiter := limiter.New(limiter.Config{
+		Max:        5,
+		Expiration: 1 * time.Minute,
+		KeyGenerator: func(c *fiber.Ctx) string {
+			scope := middleware.GetScope(c)
+			if scope != nil && scope.UserID != "" {
+				return scope.UserID
+			}
+			return c.IP()
+		},
+		LimitReached: func(c *fiber.Ctx) error {
+			return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{"error": "Too many attempts. Please wait."})
+		},
+	})
+	api.Post("/auth/override", pinLimiter, authHandler.VerifyPin)
 
 	api.Post("/orders",
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender),

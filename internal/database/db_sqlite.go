@@ -178,6 +178,16 @@ func (s *sqliteDB) migrate() error {
 	CREATE INDEX IF NOT EXISTS idx_roster_staff_date ON roster(staff_id, shift_date);
 	CREATE INDEX IF NOT EXISTS idx_sync_queue_synced ON sync_queue(synced);
 	CREATE INDEX IF NOT EXISTS idx_sync_queue_created_at ON sync_queue(created_at);
+
+	CREATE TABLE IF NOT EXISTS manager_overrides (
+		id TEXT PRIMARY KEY,
+		timestamp INTEGER NOT NULL,
+		manager_id TEXT NOT NULL,
+		operator_id TEXT NOT NULL,
+		workspace_id TEXT NOT NULL,
+		action TEXT NOT NULL,
+		context TEXT NOT NULL
+	);
 	`
 	_, err := s.db.Exec(schema)
 	if err != nil {
@@ -450,10 +460,11 @@ func (s *sqliteDB) Close() {
 //  Orders
 // ─────────────────────────────────────────────────────────────
 
-func (s *sqliteDB) PersistOrder(order *models.MasterOrder) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
+// insertOrderExec writes the orders row for order. It accepts both *sql.DB and
+// *sql.Tx so PersistOrder and PersistOrderWithDeductions share one SQL statement.
+func insertOrderExec(q interface {
+	Exec(query string, args ...interface{}) (sql.Result, error)
+}, order *models.MasterOrder) error {
 	itemsJSON, err := json.Marshal(order.Items)
 	if err != nil {
 		return fmt.Errorf("database: marshal items: %w", err)
@@ -463,7 +474,7 @@ func (s *sqliteDB) PersistOrder(order *models.MasterOrder) error {
 		return fmt.Errorf("database: marshal subtickets: %w", err)
 	}
 
-	_, err = s.db.Exec(`
+	_, err = q.Exec(`
 		INSERT OR REPLACE INTO orders
 			(order_id, workspace_id, source, table_id, subtotal, tax, total, status, server_notes, items_json, sub_tickets_json, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -473,14 +484,78 @@ func (s *sqliteDB) PersistOrder(order *models.MasterOrder) error {
 		string(itemsJSON), string(subJSON),
 		order.CreatedAt.UTC().Format(time.RFC3339),
 	)
+	return err
+}
+
+func (s *sqliteDB) PersistOrder(order *models.MasterOrder) error {
+	if err := s.persistOrderLocked(order); err != nil {
+		return err
+	}
+	// Enqueue for D1 sync only after the mutex has been fully released — the manual
+	// unlock/relock dance is gone so a panic inside the enqueue path can never leave
+	// the lock held (enqueueSync recovers its own panics and must not run while locked).
+	s.enqueueSync("orders", "INSERT", order)
+	return nil
+}
+
+// persistOrderLocked writes the orders row while holding s.mu. The D1 sync enqueue
+// is deliberately performed in the public wrapper above, after the lock is released.
+func (s *sqliteDB) persistOrderLocked(order *models.MasterOrder) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return insertOrderExec(s.db, order)
+}
+
+// PersistOrderWithDeductions reserves inventory and persists an order inside one
+// transaction. When any line cannot be fully covered (another terminal took the last
+// unit) or the order write fails, the whole transaction rolls back so stock levels
+// are unchanged and no order row is created.
+func (s *sqliteDB) PersistOrderWithDeductions(order *models.MasterOrder, deductions []StockDeduction) error {
+	if err := s.persistOrderWithDeductionsLocked(order, deductions); err != nil {
+		return err
+	}
+	// Enqueue only after commit and after the mutex is released (enqueueSync takes
+	// the lock itself and must never be called from a locked context).
+	s.enqueueSync("orders", "INSERT", order)
+	return nil
+}
+
+func (s *sqliteDB) persistOrderWithDeductionsLocked(order *models.MasterOrder, deductions []StockDeduction) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
-	// Enqueue for D1 sync (async, non-blocking)
-	s.mu.Unlock()
-	s.enqueueSync("orders", "INSERT", order)
-	s.mu.Lock()
-	return nil
+	defer tx.Rollback() //nolint:errcheck // rolled back on any error path
+
+	for _, it := range deductions {
+		if it.Quantity < 0 {
+			return fmt.Errorf("inventory deduction quantity for %s must be non-negative", it.ItemID)
+		}
+		res, err := tx.Exec(
+			`UPDATE inventory SET quantity = quantity - ? WHERE item_id = ? AND quantity >= ?`,
+			it.Quantity, it.ItemID, it.Quantity,
+		)
+		if err != nil {
+			return fmt.Errorf("deduct %s: %w", it.ItemID, err)
+		}
+		n, _ := res.RowsAffected()
+		if n == 0 {
+			var available float64
+			qerr := tx.QueryRow(`SELECT quantity FROM inventory WHERE item_id = ?`, it.ItemID).Scan(&available)
+			if qerr == sql.ErrNoRows {
+				return fmt.Errorf("%w: %s", ErrInventoryNotFound, it.ItemID)
+			}
+			return &InsufficientStockError{ItemID: it.ItemID, Available: available, Requested: it.Quantity}
+		}
+	}
+
+	if err := insertOrderExec(tx, order); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *sqliteDB) ListOrders() ([]models.MasterOrder, error) {
@@ -636,6 +711,17 @@ func (s *sqliteDB) GetOrder(orderID string) (*models.MasterOrder, error) {
 }
 
 func (s *sqliteDB) UpdateOrderNotes(orderID, notes string) error {
+	var o models.MasterOrder
+	if err := s.updateOrderNotesLocked(orderID, notes, &o); err != nil {
+		return err
+	}
+	// Enqueue for D1 sync (async, non-blocking) — the mutex is released by the time
+	// the locked helper returns, so no manual unlock/relock is needed here.
+	s.enqueueSync("orders", "UPDATE", &o)
+	return nil
+}
+
+func (s *sqliteDB) updateOrderNotesLocked(orderID, notes string, o *models.MasterOrder) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -650,7 +736,6 @@ func (s *sqliteDB) UpdateOrderNotes(orderID, notes string) error {
 
 	// Re-read the full row so the sync payload keeps every D1 column in sync
 	// (INSERT OR REPLACE would wipe columns omitted from the payload).
-	var o models.MasterOrder
 	var wsID, src, tableID, status, serverNotes, itemsJSON, subJSON, createdAt string
 	err = s.db.QueryRow(`
 		SELECT order_id, workspace_id, source, table_id, subtotal, tax, total, status, server_notes, items_json, sub_tickets_json, created_at
@@ -669,11 +754,6 @@ func (s *sqliteDB) UpdateOrderNotes(orderID, notes string) error {
 	_ = json.Unmarshal([]byte(itemsJSON), &o.Items)
 	_ = json.Unmarshal([]byte(subJSON), &o.SubTickets)
 	o.CreatedAt, _ = time.Parse(time.RFC3339, createdAt)
-
-	// Enqueue for D1 sync (async, non-blocking) — must run without s.mu held.
-	s.mu.Unlock()
-	s.enqueueSync("orders", "UPDATE", &o)
-	s.mu.Lock()
 	return nil
 }
 
@@ -876,6 +956,17 @@ func (s *sqliteDB) UpsertInventory(item models.InventoryRecord) error {
 	if item.CostPriceCents <= 0 && item.SellingPriceCents > 0 {
 		item.CostPriceCents = int64(float64(item.SellingPriceCents) * 0.5)
 	}
+
+	if err := s.upsertInventoryLocked(item); err != nil {
+		return err
+	}
+	// Enqueue for D1 sync (async, non-blocking) — the mutex is released by the time
+	// the locked helper returns, so no manual unlock/relock is needed here.
+	s.enqueueSync("inventory", "INSERT", item)
+	return nil
+}
+
+func (s *sqliteDB) upsertInventoryLocked(item models.InventoryRecord) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -891,28 +982,24 @@ func (s *sqliteDB) UpsertInventory(item models.InventoryRecord) error {
 		item.ItemID, item.EntityID, item.ProductGroup, item.Name, item.Quantity, item.Unit, item.LowStockThreshold,
 		item.SKU, item.CostPriceCents, item.SellingPriceCents, item.Image, isRaw, item.RecipeJSON, item.WorkspaceID,
 	)
-	if err != nil {
-		return err
-	}
-	// Enqueue for D1 sync (async, non-blocking)
-	s.mu.Unlock()
-	s.enqueueSync("inventory", "INSERT", item)
-	s.mu.Lock()
-	return nil
+	return err
 }
 
 func (s *sqliteDB) DeleteInventory(itemID string) error {
+	if err := s.deleteInventoryLocked(itemID); err != nil {
+		return err
+	}
+	// Enqueue for D1 sync (async, non-blocking) — the mutex is released by the time
+	// the locked helper returns, so no manual unlock/relock is needed here.
+	s.enqueueSync("inventory", "DELETE", map[string]string{"item_id": itemID})
+	return nil
+}
+
+func (s *sqliteDB) deleteInventoryLocked(itemID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, err := s.db.Exec(`DELETE FROM inventory WHERE item_id=?`, itemID)
-	if err != nil {
-		return err
-	}
-	// Enqueue for D1 sync (async, non-blocking)
-	s.mu.Unlock()
-	s.enqueueSync("inventory", "DELETE", map[string]string{"item_id": itemID})
-	s.mu.Lock()
-	return nil
+	return err
 }
 
 func (s *sqliteDB) DeductInventory(itemID string, quantity float64) error {
@@ -1161,6 +1248,43 @@ func (s *sqliteDB) AuthenticateByPin(username, pin string) (string, error) {
 }
 
 // AuthenticateByFingerprint handles hardware scanner matches
+// AuthenticateManagerByPin checks if a PIN matches an active MANAGER, ADMIN, or SUPERADMIN.
+func (s *sqliteDB) AuthenticateManagerByPin(pin string) (*models.StaffEmployee, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rows, err := s.db.Query(`SELECT id, name, role, workspace_id, pin_hash FROM staff WHERE status='active' AND role IN ('SUPERADMIN', 'ADMIN', 'MANAGER')`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var id, name, role, workspaceID, pinHash string
+		if err := rows.Scan(&id, &name, &role, &workspaceID, &pinHash); err != nil {
+			continue
+		}
+		if bcrypt.CompareHashAndPassword([]byte(pinHash), []byte(pin)) == nil {
+			return &models.StaffEmployee{
+				ID:          id,
+				Name:        name,
+				Role:        role,
+				WorkspaceID: workspaceID,
+			}, nil
+		}
+	}
+	return nil, fmt.Errorf("manager auth failed")
+}
+
+func (s *sqliteDB) RecordManagerOverride(managerID, operatorID, workspaceID, action, context string) error {
+	id := fmt.Sprintf("ovr_%d", time.Now().UnixNano())
+	_, err := s.db.Exec(`
+		INSERT INTO manager_overrides (id, timestamp, manager_id, operator_id, workspace_id, action, context)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		id, time.Now().UnixMilli(), managerID, operatorID, workspaceID, action, context)
+	return err
+}
+
 func (s *sqliteDB) AuthenticateByFingerprint(fingerprintID int) (string, error) {
 	var id, role string
 	err := s.db.QueryRow(
@@ -1503,16 +1627,23 @@ const (
 )
 
 // enqueueSync inserts a row into sync_queue so the background worker pushes it to D1.
-// Must be called while s.mu is NOT held (it acquires its own lock).
+// It acquires the mutex itself, so callers must NOT hold s.mu when calling. Panics are
+// recovered so an unexpected driver failure can never leave the mutex locked.
 func (s *sqliteDB) enqueueSync(tableName, operation string, payload interface{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("[SYNC] panic recovered in enqueueSync(%s/%s): %v", tableName, operation, r)
+		}
+	}()
+
 	jsonData, err := json.Marshal(payload)
 	if err != nil {
 		log.Printf("[SYNC] marshal failed for %s: %v", tableName, err)
 		return
 	}
 	id := fmt.Sprintf("sq_%d", time.Now().UnixNano())
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	_, err = s.db.Exec(
 		`INSERT INTO sync_queue (id, table_name, operation, payload, synced, retry_count, created_at)
 		 VALUES (?, ?, ?, ?, 0, 0, unixepoch())`,
@@ -2010,11 +2141,33 @@ func (s *sqliteDB) ListStaffScoped(scopeWorkspace string) ([]models.StaffEmploye
 }
 
 func (s *sqliteDB) RefundTransaction(txID string, req models.RefundRequest) error {
+	updated, neg, err := s.refundTransactionLocked(txID, req)
+	if err != nil {
+		return err
+	}
+	if updated == nil {
+		return nil // Nothing to refund
+	}
+
+	// Enqueue after the mutex is released — enqueueSync takes the lock itself.
+	// The original row changes (items/status/refund logs) and the new negative
+	// refund row must both reach cloud sync, otherwise D1 diverges on refunds.
+	s.enqueueTxSync(updated)
+	if neg != nil {
+		s.enqueueTxSync(neg)
+	}
+	return nil
+}
+
+// refundTransactionLocked performs the refund inside the DB mutex and returns
+// the updated original transaction plus the negative refund row so the caller
+// can enqueue both for cloud sync once the mutex has been released.
+func (s *sqliteDB) refundTransactionLocked(txID string, req models.RefundRequest) (*models.Transaction, *models.Transaction, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	// 1. Fetch original transaction
-	query := `SELECT id, order_id, timestamp, items_json, subtotal, tax, total, amount_paid, calculated_tip, payment_method, order_type, table_name, receipt_printed, waiter, server_staff_id, server_role, status, refunded_amount, refund_logs, payer_label, payer_index, payment_batch_id, gross_allocation, discount_amount, discount_type, net_amount FROM transactions WHERE id = ?`
+	// 1. Fetch original transaction (workspace_id is needed for the refund row)
+	query := `SELECT id, order_id, workspace_id, timestamp, items_json, subtotal, tax, total, amount_paid, calculated_tip, payment_method, order_type, table_name, receipt_printed, waiter, server_staff_id, server_role, status, refunded_amount, refund_logs, payer_label, payer_index, payment_batch_id, gross_allocation, discount_amount, discount_type, net_amount FROM transactions WHERE id = ?`
 	row := s.db.QueryRow(query, txID)
 
 	var tx models.Transaction
@@ -2024,7 +2177,7 @@ func (s *sqliteDB) RefundTransaction(txID string, req models.RefundRequest) erro
 	var refundedAmount *float64
 
 	err := row.Scan(
-		&tx.ID, &tx.OrderID, &tx.Timestamp, &itemsJSON, &tx.Subtotal, &tx.Tax, &tx.Total,
+		&tx.ID, &tx.OrderID, &tx.WorkspaceID, &tx.Timestamp, &itemsJSON, &tx.Subtotal, &tx.Tax, &tx.Total,
 		&tx.AmountPaid, &tx.CalculatedTip,
 		&tx.PaymentMethod, &tx.OrderType, &tx.Table, &receiptPrinted,
 		&tx.Waiter, &tx.ServerStaffID, &tx.ServerRole,
@@ -2033,7 +2186,7 @@ func (s *sqliteDB) RefundTransaction(txID string, req models.RefundRequest) erro
 		&tx.GrossAllocation, &tx.DiscountAmount, &tx.DiscountType, &tx.NetAmount,
 	)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 
 	if status != nil {
@@ -2048,7 +2201,7 @@ func (s *sqliteDB) RefundTransaction(txID string, req models.RefundRequest) erro
 	tx.ReceiptPrinted = (receiptPrinted == 1)
 
 	if err := json.Unmarshal([]byte(itemsJSON), &tx.Items); err != nil {
-		return err
+		return nil, nil, err
 	}
 
 	// 2. Mark items as refunded and calculate refund totals
@@ -2066,10 +2219,17 @@ func (s *sqliteDB) RefundTransaction(txID string, req models.RefundRequest) erro
 	}
 
 	if refundSubtotal == 0 {
-		return nil // Nothing to refund
+		return nil, nil, nil // Nothing to refund
 	}
 
-	refundTax := refundSubtotal * 0.075 // Assuming 7.5% tax for now as per frontend
+	// 2b. Derive the tax rate from the original transaction instead of a
+	// hard-coded percentage, so the refund tax mirrors the invoice that was
+	// actually paid (handles 10%, 7.5%, or any settings-driven rate).
+	refundTaxRate := 0.0
+	if tx.Subtotal > 0 {
+		refundTaxRate = tx.Tax / tx.Subtotal
+	}
+	refundTax := refundSubtotal * refundTaxRate
 	refundTotal := refundSubtotal + refundTax
 
 	// 3. Update original transaction
@@ -2089,39 +2249,69 @@ func (s *sqliteDB) RefundTransaction(txID string, req models.RefundRequest) erro
 
 	updatedItemsJSON, err := json.Marshal(tx.Items)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 
 	dbTx, err := s.db.Begin()
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 
 	updateQuery := `UPDATE transactions SET items_json = ?, status = ?, refunded_amount = ?, refund_logs = ? WHERE id = ?`
 	if _, err := dbTx.Exec(updateQuery, string(updatedItemsJSON), tx.Status, tx.RefundedAmount, tx.RefundLogs, tx.ID); err != nil {
 		dbTx.Rollback()
-		return err
+		return nil, nil, err
 	}
 
-	// 4. Create negative transaction for Z-Report balance
+	// 4. Create negative transaction for Z-Report balance (all 24 insertTxSQL
+	// columns — a short argument list was the original runtime arity bug).
 	negID := fmt.Sprintf("ref_%d", time.Now().UnixMilli())
 	negItemsJSON := "[]" // Or we could put the refunded items here
-	
+	now := time.Now().UnixMilli()
+
 	_, err = dbTx.Exec(insertTxSQL(),
-		negID, tx.OrderID, tx.WorkspaceID, time.Now().UnixMilli(), negItemsJSON,
+		negID, tx.OrderID, tx.WorkspaceID, now, negItemsJSON,
 		-refundSubtotal, -refundTax, -refundTotal, -refundTotal, 0, tx.PaymentMethod,
 		tx.OrderType, tx.Table, receiptPrinted,
 		tx.Waiter, tx.ServerStaffID, tx.ServerRole,
-		tx.PayerLabel, tx.PayerIndex,
+		tx.PayerLabel, tx.PayerIndex, tx.PaymentBatchID,
+		-refundTotal, 0, "", -refundTotal,
 	)
 	if err != nil {
 		dbTx.Rollback()
-		return err
+		return nil, nil, err
 	}
 
 	if err := dbTx.Commit(); err != nil {
-		return err
+		return nil, nil, err
 	}
-	
-	return nil
+
+	neg := &models.Transaction{
+		ID:              negID,
+		OrderID:         tx.OrderID,
+		WorkspaceID:     tx.WorkspaceID,
+		Timestamp:       now,
+		Items:           []models.TransactionItem{},
+		Subtotal:        -refundSubtotal,
+		Tax:             -refundTax,
+		Total:           -refundTotal,
+		AmountPaid:      -refundTotal,
+		PaymentMethod:   tx.PaymentMethod,
+		OrderType:       tx.OrderType,
+		Table:           tx.Table,
+		ReceiptPrinted:  tx.ReceiptPrinted,
+		Waiter:          tx.Waiter,
+		ServerStaffID:   tx.ServerStaffID,
+		ServerRole:      tx.ServerRole,
+		PayerLabel:      tx.PayerLabel,
+		PayerIndex:      tx.PayerIndex,
+		PaymentBatchID:  tx.PaymentBatchID,
+		GrossAllocation: -refundTotal,
+		DiscountAmount:  0,
+		DiscountType:    "",
+		NetAmount:       -refundTotal,
+		Status:          tx.Status,
+	}
+
+	return &tx, neg, nil
 }

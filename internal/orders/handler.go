@@ -90,17 +90,13 @@ func (h *Handler) AppendToOrder(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusUnprocessableEntity, err.Error())
 	}
 
-	// Reserve stock for just the newly appended lines. If another terminal sold the
-	// last unit milliseconds before this request, reject before persisting anything so
-	// the order row and KDS tickets never describe stock that is no longer available.
+	// Reserve stock for just the newly appended lines, atomically with the order row.
+	// If another terminal sold the last unit milliseconds before this request, reject
+	// before persisting anything so the order row and KDS tickets never describe stock
+	// that is no longer available.
 	addedItems := updatedOrder.Items[prevItemCount:]
-	if err := h.reserveOrderStock(addedItems); err != nil {
+	if err := h.persistOrderAtomic(updatedOrder, addedItems); err != nil {
 		return err
-	}
-
-	if err := h.db.PersistOrder(updatedOrder); err != nil {
-		log.Printf("[ORDER] db persist failed for appended order %s: %v", order.OrderID, err)
-		return fiber.NewError(fiber.StatusInternalServerError, fmt.Sprintf("order could not be persisted: %v", err))
 	}
 
 	for _, st := range newSubTickets {
@@ -153,16 +149,11 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusUnprocessableEntity, err.Error())
 	}
 
-	// Reserve stock atomically BEFORE persisting or printing. If any line is already
-	// sold out (another terminal grabbed the last unit), reject the whole order so no
-	// ghost order row or kitchen ticket is created for an unfulfillable ticket.
-	if err := h.reserveOrderStock(order.Items); err != nil {
+	// Persist the order and reserve stock atomically: if any line is already sold out
+	// (another terminal grabbed the last unit) or the write fails, the whole transaction
+	// rolls back so no ghost order row, kitchen ticket, or ghost stock deduction is left.
+	if err := h.persistOrderAtomic(order, order.Items); err != nil {
 		return err
-	}
-
-	if err := h.db.PersistOrder(order); err != nil {
-		log.Printf("[ORDER] db persist failed for %s: %v", order.OrderID, err)
-		return fiber.NewError(fiber.StatusInternalServerError, fmt.Sprintf("order could not be persisted: %v", err))
 	}
 
 	for _, st := range order.SubTickets {
@@ -180,11 +171,13 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 	return c.Status(fiber.StatusCreated).JSON(order)
 }
 
-// reserveOrderStock atomically reserves inventory for a set of order lines. When any
-// line cannot be fully covered — e.g. another terminal sold the last unit between the
-// UI render and this request — it returns a 409 Conflict with a clear message so the
-// frontend can refresh availability and let the waiter adjust the order.
-func (h *Handler) reserveOrderStock(items []models.OrderItem) error {
+// persistOrderAtomic writes the order and reserves inventory for the given lines in a
+// single database transaction, so a failed persist can never leave a ghost stock
+// deduction behind. When any line cannot be fully covered — e.g. another terminal sold
+// the last unit between the UI render and this request — it returns a 409 Conflict
+// with a clear message so the frontend can refresh availability and let the waiter
+// adjust the order.
+func (h *Handler) persistOrderAtomic(order *models.MasterOrder, items []models.OrderItem) error {
 	deductions := make([]database.StockDeduction, 0, len(items))
 	names := make(map[string]string, len(items))
 	for _, it := range items {
@@ -193,7 +186,7 @@ func (h *Handler) reserveOrderStock(items []models.OrderItem) error {
 			names[it.ItemID] = it.Name
 		}
 	}
-	if err := h.db.DeductInventoryBatch(deductions); err != nil {
+	if err := h.db.PersistOrderWithDeductions(order, deductions); err != nil {
 		var shortage *database.InsufficientStockError
 		if errors.As(err, &shortage) {
 			name := names[shortage.ItemID]
@@ -203,8 +196,8 @@ func (h *Handler) reserveOrderStock(items []models.OrderItem) error {
 			log.Printf("[ORDER] stock shortage on %s (available %.3f, requested %.3f): %v", shortage.ItemID, shortage.Available, shortage.Requested, err)
 			return fiber.NewError(fiber.StatusConflict, fmt.Sprintf("Insufficient stock for %q — another terminal may have just taken the last unit. The menu has been refreshed.", name))
 		}
-		log.Printf("[ORDER] inventory reservation failed: %v", err)
-		return fiber.NewError(fiber.StatusInternalServerError, "order could not be completed because inventory could not be reserved")
+		log.Printf("[ORDER] db persist failed for %s: %v", order.OrderID, err)
+		return fiber.NewError(fiber.StatusInternalServerError, fmt.Sprintf("order could not be persisted: %v", err))
 	}
 	return nil
 }

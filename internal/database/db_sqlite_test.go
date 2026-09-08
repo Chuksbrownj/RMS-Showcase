@@ -225,3 +225,136 @@ func TestRecordTransactions_NoPartialWrite(t *testing.T) {
 		t.Error("expected zero rows for ord_rollback after rollback (no partial split)")
 	}
 }
+
+// TestRefundTransaction_WritesNegativeRow exercises the real refund INSERT path:
+// it must satisfy the full 24-placeholder insertTxSQL (regression for the old
+// 19-arg runtime arity bug), derive the refund tax from the original
+// transaction instead of a hard-coded rate, and update the original row.
+func TestRefundTransaction_WritesNegativeRow(t *testing.T) {
+	db := openTestDB(t)
+
+	tx := &models.Transaction{
+		OrderID:        "ord_refund_1",
+		WorkspaceID:    "restaurant",
+		Timestamp:      1700000000000,
+		Items: []models.TransactionItem{
+			{ID: "it1", Name: "Pasta", Price: 40, Quantity: 1, Subtotal: 40},
+			{ID: "it2", Name: "Wine", Price: 60, Quantity: 1, Subtotal: 60},
+		},
+		Subtotal:       100,
+		Tax:            10, // 10% effective rate on the invoice
+		Total:          110,
+		AmountPaid:     110,
+		PaymentMethod:  "CARD",
+		OrderType:      "DINE_IN",
+		Table:          "T1",
+		Waiter:         "Alice",
+		ServerStaffID:  "emp_001",
+		ServerRole:     "WAITER",
+		GrossAllocation: 110,
+		NetAmount:       110,
+	}
+	if err := db.RecordTransaction(tx); err != nil {
+		t.Fatalf("record transaction: %v", err)
+	}
+
+	// Refund the first item (Pasta = 40.00).
+	if err := db.RefundTransaction(tx.ID, models.RefundRequest{
+		RefundedItems: []int{0},
+		ManagerName:   "Manager One",
+	}); err != nil {
+		t.Fatalf("refund transaction: %v", err)
+	}
+
+	all, err := db.GetTransactions()
+	if err != nil {
+		t.Fatalf("list transactions: %v", err)
+	}
+	if len(all) != 2 {
+		t.Fatalf("expected 2 rows (original + negative refund), got %d", len(all))
+	}
+
+	var refund *models.Transaction
+	for i := range all {
+		if strings.HasPrefix(all[i].ID, "ref_") {
+			refund = &all[i]
+		}
+	}
+	if refund == nil {
+		t.Fatal("expected a negative refund row (id prefixed ref_)")
+	}
+	if refund.Subtotal != -40 {
+		t.Errorf("expected refund subtotal -40, got %v", refund.Subtotal)
+	}
+	if refund.Tax != -4 {
+		t.Errorf("expected refund tax -4 (10%% derived from original tx), got %v", refund.Tax)
+	}
+	if refund.Total != -44 {
+		t.Errorf("expected refund total -44, got %v", refund.Total)
+	}
+	if refund.AmountPaid != -44 || refund.NetAmount != -44 {
+		t.Errorf("expected amount_paid and net_amount -44, got paid=%v net=%v", refund.AmountPaid, refund.NetAmount)
+	}
+	if refund.WorkspaceID != "restaurant" {
+		t.Errorf("expected workspace_id on refund row, got %q", refund.WorkspaceID)
+	}
+	if refund.OrderID != "ord_refund_1" || refund.PaymentMethod != "CARD" {
+		t.Errorf("refund row should carry original order/payment context, got %s/%s", refund.OrderID, refund.PaymentMethod)
+	}
+
+	// The original transaction must reflect the partial refund.
+	for i := range all {
+		if all[i].ID != tx.ID {
+			continue
+		}
+		if all[i].RefundedAmount != 44 {
+			t.Errorf("expected refunded_amount 44 on original, got %v", all[i].RefundedAmount)
+		}
+		if all[i].Status != "PARTIAL_REFUND" {
+			t.Errorf("expected PARTIAL_REFUND status, got %q", all[i].Status)
+		}
+		if len(all[i].Items) != 2 || !all[i].Items[0].Refunded {
+			t.Errorf("expected item 0 to be marked refunded, got %+v", all[i].Items)
+		}
+		if !strings.Contains(all[i].RefundLogs, "Manager One") {
+			t.Errorf("expected refund log mentioning manager, got %q", all[i].RefundLogs)
+		}
+	}
+}
+
+// TestRefundTransaction_AlreadyRefundedIsNoop verifies that re-requesting a
+// refund for an already-refunded item changes nothing and writes no rows.
+func TestRefundTransaction_AlreadyRefundedIsNoop(t *testing.T) {
+	db := openTestDB(t)
+
+	tx := &models.Transaction{
+		OrderID:        "ord_refund_2",
+		WorkspaceID:    "restaurant",
+		Timestamp:      1700000000000,
+		Items:          []models.TransactionItem{{ID: "it1", Name: "Pasta", Price: 40, Quantity: 1, Subtotal: 40}},
+		Subtotal:       40,
+		Tax:            4,
+		Total:          44,
+		AmountPaid:     44,
+		PaymentMethod:  "CASH",
+		OrderType:      "DINE_IN",
+		Table:          "T2",
+		Waiter:         "Bob",
+		ServerStaffID:  "emp_002",
+		ServerRole:     "WAITER",
+		GrossAllocation: 44,
+		NetAmount:       44,
+	}
+	if err := db.RecordTransaction(tx); err != nil {
+		t.Fatalf("record transaction: %v", err)
+	}
+	if err := db.RefundTransaction(tx.ID, models.RefundRequest{RefundedItems: []int{0}, ManagerName: "M"}); err != nil {
+		t.Fatalf("first refund: %v", err)
+	}
+	if err := db.RefundTransaction(tx.ID, models.RefundRequest{RefundedItems: []int{0}, ManagerName: "M"}); err != nil {
+		t.Fatalf("second refund should be a no-op, got error: %v", err)
+	}
+	if n := countTxByOrder(t, db, "ord_refund_2"); n != 2 {
+		t.Errorf("expected exactly 2 rows (original + one refund), got %d", n)
+	}
+}

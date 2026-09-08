@@ -35,6 +35,9 @@ func (m *mockDB) DeductInventoryBatch([]database.StockDeduction) error { return 
 func (m *mockDB) GetOrder(string) (*models.MasterOrder, error)      { return nil, nil }
 func (m *mockDB) RefundTransaction(string, models.RefundRequest) error { return nil }
 func (m *mockDB) PersistOrder(*models.MasterOrder) error            { return nil }
+func (m *mockDB) PersistOrderWithDeductions(*models.MasterOrder, []database.StockDeduction) error {
+	return nil
+}
 func (m *mockDB) ListOrders() ([]models.MasterOrder, error)         { return nil, nil }
 func (m *mockDB) UpdateSubTicketStatus(_, _, _ string) error        { return nil }
 func (m *mockDB) CancelOrder(string) error                          { return nil }
@@ -365,3 +368,7 @@ func TestHandler_CreateTransaction_KeepsClientID(t *testing.T) {
 		t.Errorf("response should echo decoupled id/order, got id=%q order=%q", created.ID, created.OrderID)
 	}
 }
+
+func (m *mockDB) AuthenticateManagerByPin(pin string) (*models.StaffEmployee, error) { return nil, nil }
+func (m *mockDB) RecordManagerOverride(managerID, operatorID, workspaceID, action, context string) error { return nil }
+

@@ -20,6 +20,9 @@ type mockDashboardDB struct {
 }
 
 func (m *mockDashboardDB) PersistOrder(order *models.MasterOrder) error { return nil }
+func (m *mockDashboardDB) PersistOrderWithDeductions(order *models.MasterOrder, deductions []database.StockDeduction) error {
+	return nil
+}
 func (m *mockDashboardDB) GetOrder(orderID string) (*models.MasterOrder, error) {
 	for _, o := range m.orders {
 		if o.OrderID == orderID {
@@ -363,3 +366,7 @@ func TestDashboardHandler_Aggregation_CombinedEqualsSumOfWorkspaces(t *testing.T
 	// Combined orders should equal sum of workspace orders
 	assert.Equal(t, result.Restaurant.Orders+result.BarGrill.Orders, result.Combined.TotalOrders)
 }
+
+func (m *mockDashboardDB) AuthenticateManagerByPin(pin string) (*models.StaffEmployee, error) { return nil, nil }
+func (m *mockDashboardDB) RecordManagerOverride(managerID, operatorID, workspaceID, action, context string) error { return nil }
+

@@ -9,6 +9,7 @@ import { staffStore } from '../staffStore.js';
 import { biometricStore } from '../biometricStore.js';
 import { auditStore } from '../auditStore.js';
 import { showToast } from '../main.js';
+import { getToken } from '../auth.js';
 
 let modalOverlayEl = null;
 let currentApprovalRequest = null;
@@ -164,14 +165,27 @@ async function verifyPinAuth() {
   }
 
   try {
-    const res = await fetch('/api/v1/auth/verify-pin', {
+    const res = await fetch('/api/v1/auth/override', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pin: enteredPin })
+      headers: { 
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${getToken()}`
+      },
+      body: JSON.stringify({ 
+        pin: enteredPin,
+        action: currentApprovalRequest.action,
+        context: currentApprovalRequest.details || currentApprovalRequest.reason || ''
+      })
     });
     
     if (!res.ok) {
-      showToast('Invalid Manager PIN', 'error');
+      let errMsg = 'Authorization failed';
+      try {
+        const errData = await res.json();
+        if (errData.error) errMsg = errData.error;
+      } catch (e) {}
+
+      showToast(errMsg, 'error');
       shakeModal();
       enteredPin = '';
       renderPinDisplay();
@@ -181,17 +195,8 @@ async function verifyPinAuth() {
     const data = await res.json();
     const manager = data.manager;
 
-    // Check role authorization
-    const role = manager.role;
-    const isAuthorized = role === 'SUPERADMIN' || role === 'MANAGER' || role === 'ADMIN';
-
-    if (!isAuthorized) {
-      showToast(`Staff role (${role}) not authorized for manager override`, 'error');
-      shakeModal();
-      enteredPin = '';
-      renderPinDisplay();
-      return;
-    }
+    // The backend now enforces role checking and workspace isolation.
+    // If we received a 200 OK and manager details, it is fully authorized.
 
     // Attach pin so callers can pass it to backend actions if needed
     manager.pin = enteredPin;

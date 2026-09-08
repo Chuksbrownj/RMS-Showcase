@@ -392,7 +392,7 @@ function renderMetrics(el) {
     </div>
 
     <!-- Low Stock -->
-    <div class="stat-card" style="background:var(--color-surface); border:1px solid ${m.lowStockCount > 0 ? 'rgba(251,172,3,0.45)' : 'var(--color-surface-container-high)'}; border-radius:16px; padding:18px 20px; box-shadow:var(--shadow-card);">
+    <div class="stat-card" style="background:var(--color-surface); border:1px solid var(--color-surface-container-high); border-radius:16px; padding:18px 20px; box-shadow:var(--shadow-card);">
       <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:10px;">
         <span class="stat-card__label" style="font-weight:800; font-size:11px; text-transform:uppercase; letter-spacing:0.05em; color:#78350F;">Low Stock Alerts</span>
         <span class="material-symbols-outlined" style="color:#78350F; background:rgba(251,172,3,0.16); border:1px solid rgba(251,172,3,0.35); padding:6px; border-radius:8px; font-size:18px;">warning</span>

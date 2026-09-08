@@ -4,6 +4,7 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/officialmsc/rms/internal/models"
 )
@@ -121,5 +122,113 @@ func TestUpsertInventory_ClampsNegativeQuantity(t *testing.T) {
 	insertStockItem(t, db, "t_stock_d", -7)
 	if got := getStockQty(t, db, "t_stock_d"); got != 0 {
 		t.Errorf("negative quantity should be clamped to 0, got %.0f", got)
+	}
+}
+
+func TestPersistOrderWithDeductions_Success(t *testing.T) {
+	db := openStockTestDB(t)
+	insertStockItem(t, db, "t_atomic_s_a", 5)
+	insertStockItem(t, db, "t_atomic_s_b", 2)
+
+	order := &models.MasterOrder{
+		OrderID:    "ord_atomic_ok",
+		Source:     models.SourceOnSitePOS,
+		TableID:    "T1",
+		Status:     models.OrderStatusPending,
+		Items:      []models.OrderItem{{ItemID: "t_atomic_s_a", Quantity: 2}, {ItemID: "t_atomic_s_b", Quantity: 1}},
+		SubTickets: []models.SubTicket{},
+		CreatedAt:  time.Now(),
+	}
+
+	if err := db.PersistOrderWithDeductions(order, []StockDeduction{
+		{ItemID: "t_atomic_s_a", Quantity: 2},
+		{ItemID: "t_atomic_s_b", Quantity: 1},
+	}); err != nil {
+		t.Fatalf("PersistOrderWithDeductions: %v", err)
+	}
+
+	if got := getStockQty(t, db, "t_atomic_s_a"); got != 3 {
+		t.Errorf("item A: got %.0f, want 3", got)
+	}
+	if got := getStockQty(t, db, "t_atomic_s_b"); got != 1 {
+		t.Errorf("item B: got %.0f, want 1", got)
+	}
+	if got, err := db.GetOrder("ord_atomic_ok"); err != nil || got == nil {
+		t.Fatalf("order should exist after successful persist (err=%v)", err)
+	}
+}
+
+func TestPersistOrderWithDeductions_RollbackOnPersistFailure(t *testing.T) {
+	db := openStockTestDB(t)
+	insertStockItem(t, db, "t_atomic_a", 5)
+	insertStockItem(t, db, "t_atomic_b", 2)
+
+	order := &models.MasterOrder{
+		OrderID:    "ord_persist_fail",
+		Source:     models.SourceOnSitePOS,
+		TableID:    "T2",
+		Status:     models.OrderStatusPending,
+		Items:      []models.OrderItem{{ItemID: "t_atomic_a", Quantity: 2}},
+		SubTickets: []models.SubTicket{},
+		CreatedAt:  time.Now(),
+	}
+
+	sqlite, ok := db.(*sqliteDB)
+	if !ok {
+		t.Fatalf("expected *sqliteDB, got %T", db)
+	}
+	// Force the orders INSERT to abort so we can prove the stock deduction that
+	// happened earlier in the same transaction is rolled back with it.
+	if _, err := sqlite.db.Exec(`
+		CREATE TRIGGER force_persist_failure BEFORE INSERT ON orders
+		BEGIN SELECT RAISE(ABORT, 'simulated persist failure'); END`); err != nil {
+		t.Fatalf("create failing trigger: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = sqlite.db.Exec(`DROP TRIGGER IF EXISTS force_persist_failure`)
+	})
+
+	// This call must fail at the order INSERT step — after the deduction — and the
+	// whole transaction must roll back so neither the stock nor the order row changes.
+	err := db.PersistOrderWithDeductions(order, []StockDeduction{{ItemID: "t_atomic_a", Quantity: 2}})
+	if err == nil {
+		t.Fatal("expected persist failure, got nil")
+	}
+
+	if _, err := db.GetOrder("ord_persist_fail"); err == nil {
+		t.Fatal("order should not exist after a rolled-back persistence failure")
+	}
+	if got := getStockQty(t, db, "t_atomic_a"); got != 5 {
+		t.Errorf("item A stock changed after failed persist: got %.0f, want 5", got)
+	}
+	if got := getStockQty(t, db, "t_atomic_b"); got != 2 {
+		t.Errorf("item B stock changed after failed persist: got %.0f, want 2", got)
+	}
+}
+
+func TestPersistOrderWithDeductions_InsufficientStockRollsBackOrder(t *testing.T) {
+	db := openStockTestDB(t)
+	insertStockItem(t, db, "t_atomic_a", 1)
+
+	order := &models.MasterOrder{
+		OrderID:    "ord_atomic_short",
+		Source:     models.SourceOnSitePOS,
+		TableID:    "T3",
+		Status:     models.OrderStatusPending,
+		Items:      []models.OrderItem{{ItemID: "t_atomic_a", Quantity: 2}},
+		SubTickets: []models.SubTicket{},
+		CreatedAt:  time.Now(),
+	}
+
+	err := db.PersistOrderWithDeductions(order, []StockDeduction{{ItemID: "t_atomic_a", Quantity: 2}})
+	var shortage *InsufficientStockError
+	if !errors.As(err, &shortage) {
+		t.Fatalf("expected InsufficientStockError, got: %v", err)
+	}
+	if got := getStockQty(t, db, "t_atomic_a"); got != 1 {
+		t.Errorf("item A stock changed after shortage: got %.0f, want 1", got)
+	}
+	if _, err := db.GetOrder("ord_atomic_short"); err == nil {
+		t.Fatal("order should not exist when stock is insufficient and the batch rolls back")
 	}
 }

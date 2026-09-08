@@ -181,8 +181,8 @@ function renderTransactionDetails(tx) {
       <td style="padding:12px 8px; text-align:right; ${alreadyRefunded ? 'opacity:0.5;' : ''}">${formatCurrency(itemPrice * itemQty)}</td>
       <td style="padding:12px 8px; text-align:center;">
         <select class="rm-inv-select" data-idx="${idx}" style="background:var(--color-surface); color:var(--color-on-surface); border:1px solid var(--color-outline-variant); border-radius:4px; padding:4px 8px; font-size:12px; ${alreadyRefunded ? 'display:none;' : ''}">
-          <option value="restock">ðŸ”„ Restock</option>
-          <option value="wastage">ðŸ—‘ï¸  Wastage</option>
+          <option value="restock">Restock</option>
+          <option value="wastage">Discard</option>
         </select>
       </td>
     `;

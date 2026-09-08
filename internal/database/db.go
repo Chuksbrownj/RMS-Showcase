@@ -37,6 +37,11 @@ func (e *InsufficientStockError) Error() string {
 type DB interface {
 	// Orders
 	PersistOrder(order *models.MasterOrder) error
+	// PersistOrderWithDeductions atomically persists an order and deducts inventory
+	// for the given items inside a single SQLite transaction. If the persistence step
+	// fails — or any line cannot be fully covered — the entire transaction rolls back
+	// so stock levels are unchanged and no order row is created.
+	PersistOrderWithDeductions(order *models.MasterOrder, deductions []StockDeduction) error
 	GetOrder(orderID string) (*models.MasterOrder, error)
 	ListOrders() ([]models.MasterOrder, error)
 	ListOrdersByWorkspace(workspaceID string) ([]models.MasterOrder, error)
@@ -81,6 +86,8 @@ type DB interface {
 	// Auth
 	AuthenticateByPin(username, pin string) (string, error)
 	AuthenticateByFingerprint(fingerprintID int) (string, error)
+	AuthenticateManagerByPin(pin string) (*models.StaffEmployee, error)
+	RecordManagerOverride(managerID, operatorID, workspaceID, action, context string) error
 	IsStaffOnShift(staffID string) (bool, error)
 
 	// Transactions

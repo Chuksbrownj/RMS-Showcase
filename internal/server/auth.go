@@ -11,6 +11,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/officialmsc/rms/internal/auth"
 	"github.com/officialmsc/rms/internal/database"
+	"github.com/officialmsc/rms/internal/middleware"
 	"github.com/officialmsc/rms/internal/models"
 )
 
@@ -278,5 +279,49 @@ func (h *AuthHandler) GetPublicStaffRoster(c *fiber.Ctx) error {
 		"staff":               publicStaff,
 		"schedule":            schedule,
 		"rosterPublishStatus": publishStatus,
+	})
+}
+
+type overrideRequest struct {
+	Pin     string `json:"pin"`
+	Action  string `json:"action"`
+	Context string `json:"context"`
+}
+
+func (h *AuthHandler) VerifyPin(c *fiber.Ctx) error {
+	var req overrideRequest
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid request payload"})
+	}
+
+	genericError := fiber.Map{"error": "Authorization failed"}
+
+	manager, err := h.db.AuthenticateManagerByPin(req.Pin)
+	if err != nil {
+		return c.Status(fiber.StatusUnauthorized).JSON(genericError)
+	}
+
+	scope := middleware.GetScope(c)
+	if scope == nil {
+		return c.Status(fiber.StatusUnauthorized).JSON(genericError)
+	}
+
+	role := models.Role(manager.Role)
+	if role != models.RoleSuperadmin && role != models.RoleAdmin {
+		if manager.WorkspaceID != string(scope.WorkspaceScope) {
+			return c.Status(fiber.StatusForbidden).JSON(genericError)
+		}
+	}
+
+	if err := h.db.RecordManagerOverride(manager.ID, scope.UserID, string(scope.WorkspaceScope), req.Action, req.Context); err != nil {
+		log.Printf("[AUTH] Failed to record manager override audit: %v", err)
+	}
+
+	return c.JSON(fiber.Map{
+		"manager": fiber.Map{
+			"id":   manager.ID,
+			"name": manager.Name,
+			"role": manager.Role,
+		},
 	})
 }

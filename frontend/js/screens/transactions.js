@@ -21,6 +21,7 @@ let unsubscribe = null;
 let activeFilter = 'all';
 let selectedCategory = 'ALL';
 let selectedPaymentMethod = 'ALL';
+let selectedTransactionStatus = 'ALL';
 let customStart = '';
 let customEnd = '';
 
@@ -96,6 +97,11 @@ function renderTransactions(el) {
   let filtered = catMetrics.filteredTxs;
   if (selectedPaymentMethod !== 'ALL') {
     filtered = filtered.filter(tx => (tx.paymentMethod || 'Cash').toLowerCase() === selectedPaymentMethod.toLowerCase());
+  }
+
+  // Apply Transaction Status (Refunds) Filter
+  if (selectedTransactionStatus === 'REFUNDS') {
+    filtered = filtered.filter(tx => tx.status === 'REFUNDED' || tx.status === 'PARTIAL_REFUND' || (tx.id && tx.id.startsWith('ref_')));
   }
 
   // Calculate dynamic metrics based on all active filters
@@ -229,6 +235,21 @@ function renderTransactions(el) {
             `).join('')}
           </div>
         </div>
+
+        <div style="height:24px; width:1px; background:var(--color-surface-container-high); flex-shrink:0;"></div>
+
+        <!-- 4. Transaction Status Filter Pill Group (All, Refunds) -->
+        <div style="display:flex; align-items:center; gap:8px;">
+          <span class="material-symbols-outlined" style="font-size:18px; color:var(--color-on-surface-variant);">assignment_return</span>
+          <div class="status-filter-bar" style="display:flex; gap:4px; background:var(--color-surface-container-low); padding:3px; border-radius:var(--radius-xl); border:1px solid var(--color-surface-container-high);">
+            <button class="tx-status-pill ${selectedTransactionStatus === 'ALL' ? 'tx-filter-btn--active' : ''}" data-status="ALL" style="border:none !important; background:transparent; padding:6px 12px; color:var(--color-on-surface); font-size:12px; font-weight:600; cursor:pointer; border-radius:var(--radius-lg); transition:all 0.15s;">
+              All
+            </button>
+            <button class="tx-status-pill ${selectedTransactionStatus === 'REFUNDS' ? 'tx-filter-btn--active' : ''}" data-status="REFUNDS" style="border:none !important; background:transparent; padding:6px 12px; color:var(--color-on-surface); font-size:12px; font-weight:600; cursor:pointer; border-radius:var(--radius-lg); transition:all 0.15s;">
+              Refunds
+            </button>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -276,10 +297,18 @@ function bindFilterEvents(el) {
     });
   });
 
-  // Payment Method Filter Pills
+  // Payment Method Filters
   el.querySelectorAll('.pay-method-pill').forEach(btn => {
-    btn.addEventListener('click', () => {
-      selectedPaymentMethod = btn.dataset.method;
+    btn.addEventListener('click', (e) => {
+      selectedPaymentMethod = e.currentTarget.dataset.method;
+      renderTransactions(el);
+    });
+  });
+
+  // Transaction Status Filters
+  el.querySelectorAll('.tx-status-pill').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      selectedTransactionStatus = e.currentTarget.dataset.status;
       renderTransactions(el);
     });
   });
