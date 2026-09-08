@@ -91,6 +91,21 @@ const DEFAULT_SETTINGS = {
     xprinterPrinterName: 'XP-80T',
     discoveredPrinters: [],
     selectedDiscoveredPrinter: '',
+    /**
+     * Workspace-routed printer registry.
+     * Each entry:
+     *   { id, name, type: 'USB'|'Network', address: string, workspace_id: string }
+     *
+     * - USB printers:     address is empty string (WebSerial auto-connect by vendorId)
+     * - Network printers: address is an IP:port string, e.g. "192.168.1.100:9100"
+     *
+     * When a receipt needs to print, getPrinterForWorkspace(workspaceId) is called
+     * and the first matching entry is used for the job.
+     */
+    printers: [
+      { id: 'prt_restaurant', name: 'Restaurant Printer', type: 'USB',     address: '',                   workspace_id: 'RESTAURANT' },
+      { id: 'prt_bar',        name: 'Bar & Grill Printer', type: 'Network', address: '192.168.1.100:9100', workspace_id: 'BAR_GRILL' },
+    ],
   },
 
   // ── CFD / Customer Facing Display (global) ──
@@ -557,6 +572,70 @@ class SettingsStore {
   updateCFDQRImage(dataUrl) {
     this.state.cfd.cfdQrImage = dataUrl;
     this.state.cfd.qrDisplayMode = 'image';
+    this._notify();
+  }
+
+  /* ── Workspace-Based Printer Registry ─────────────────────────────────── */
+
+  /**
+   * Returns the printer config entry designated for a given workspace.
+   *
+   * Lookup order:
+   *   1. Exact workspace_id match in hardware.printers[]
+   *   2. Entry with workspace_id === '' (global/fallback printer)
+   *   3. null — means no printer configured for this workspace
+   *
+   * @param {string} workspaceId  e.g. 'RESTAURANT' | 'BAR_GRILL'
+   * @returns {{ id, name, type, address, workspace_id } | null}
+   */
+  getPrinterForWorkspace(workspaceId = null) {
+    const ws = workspaceId || this.getCurrentWorkspace();
+    const printers = this.state.hardware?.printers || [];
+    // Exact match first
+    const exact = printers.find(p => p.workspace_id === ws);
+    if (exact) return { ...exact };
+    // Global fallback (empty workspace_id)
+    const fallback = printers.find(p => !p.workspace_id);
+    return fallback ? { ...fallback } : null;
+  }
+
+  /**
+   * Get all configured printers.
+   * @returns {Array<{id, name, type, address, workspace_id}>}
+   */
+  getPrinters() {
+    return (this.state.hardware?.printers || []).map(p => ({ ...p }));
+  }
+
+  /**
+   * Upsert a printer config entry.
+   * If an entry with the same id exists it is replaced; otherwise appended.
+   *
+   * @param {{ id?, name, type, address, workspace_id }} printer
+   * @returns {string} The printer id
+   */
+  savePrinter(printer) {
+    if (!this.state.hardware.printers) this.state.hardware.printers = [];
+    const printers = this.state.hardware.printers;
+    const id = printer.id || `prt_${Date.now().toString(36)}`;
+    const entry = { id, name: printer.name || 'Printer', type: printer.type || 'USB', address: printer.address || '', workspace_id: printer.workspace_id || '' };
+    const idx = printers.findIndex(p => p.id === id);
+    if (idx !== -1) {
+      printers[idx] = entry;
+    } else {
+      printers.push(entry);
+    }
+    this._notify();
+    return id;
+  }
+
+  /**
+   * Remove a printer config by id.
+   * @param {string} id
+   */
+  removePrinter(id) {
+    if (!this.state.hardware.printers) return;
+    this.state.hardware.printers = this.state.hardware.printers.filter(p => p.id !== id);
     this._notify();
   }
 

@@ -202,6 +202,12 @@ func (s *sqliteDB) migrate() error {
 	_, _ = s.db.Exec(`ALTER TABLE orders ADD COLUMN server_notes TEXT DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE transactions ADD COLUMN payer_label TEXT DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE transactions ADD COLUMN payer_index INTEGER DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE transactions ADD COLUMN payment_batch_id TEXT DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE transactions ADD COLUMN gross_allocation REAL DEFAULT 0.0`)
+	_, _ = s.db.Exec(`ALTER TABLE transactions ADD COLUMN discount_amount REAL DEFAULT 0.0`)
+	_, _ = s.db.Exec(`ALTER TABLE transactions ADD COLUMN discount_type TEXT DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE transactions ADD COLUMN net_amount REAL DEFAULT 0.0`)
+	_, _ = s.db.Exec(`UPDATE transactions SET gross_allocation = total, net_amount = total WHERE gross_allocation = 0.0`)
 
 	// Fix existing items with 0 prices — set selling_price = cost_price * 1.5 minimum
 	_, _ = s.db.Exec(`
@@ -1694,8 +1700,9 @@ func insertTxSQL() string {
 			amount_paid, calculated_tip,
 			payment_method, order_type, table_name, receipt_printed,
 			waiter, server_staff_id, server_role,
-			payer_label, payer_index
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+			payer_label, payer_index, payment_batch_id,
+			gross_allocation, discount_amount, discount_type, net_amount
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 }
 
 func (s *sqliteDB) RecordTransaction(tx *models.Transaction) error {
@@ -1722,7 +1729,8 @@ func (s *sqliteDB) RecordTransaction(tx *models.Transaction) error {
 		tx.Subtotal, tx.Tax, tx.Total, tx.AmountPaid, tx.CalculatedTip, tx.PaymentMethod,
 		tx.OrderType, tx.Table, receiptPrinted,
 		tx.Waiter, tx.ServerStaffID, tx.ServerRole,
-		tx.PayerLabel, tx.PayerIndex,
+		tx.PayerLabel, tx.PayerIndex, tx.PaymentBatchID,
+		tx.GrossAllocation, tx.DiscountAmount, tx.DiscountType, tx.NetAmount,
 	)
 	s.mu.Unlock()
 	if err != nil {
@@ -1780,7 +1788,8 @@ func (s *sqliteDB) RecordTransactions(txs []models.Transaction) error {
 			txs[i].Subtotal, txs[i].Tax, txs[i].Total, txs[i].AmountPaid, txs[i].CalculatedTip, txs[i].PaymentMethod,
 			txs[i].OrderType, txs[i].Table, receiptPrinted,
 			txs[i].Waiter, txs[i].ServerStaffID, txs[i].ServerRole,
-			txs[i].PayerLabel, txs[i].PayerIndex,
+			txs[i].PayerLabel, txs[i].PayerIndex, txs[i].PaymentBatchID,
+			txs[i].GrossAllocation, txs[i].DiscountAmount, txs[i].DiscountType, txs[i].NetAmount,
 		)
 		if err != nil {
 			_ = dbTx.Rollback()
@@ -1836,8 +1845,12 @@ func (s *sqliteDB) enqueueTxSync(tx *models.Transaction) {
 		"status":          tx.Status,
 		"refunded_amount": tx.RefundedAmount,
 		"refund_logs":     tx.RefundLogs,
-		"payer_label":     tx.PayerLabel,
-		"payer_index":     tx.PayerIndex,
+		"payer_label":      tx.PayerLabel,
+		"payer_index":      tx.PayerIndex,
+		"gross_allocation": tx.GrossAllocation,
+		"discount_amount":  tx.DiscountAmount,
+		"discount_type":    tx.DiscountType,
+		"net_amount":       tx.NetAmount,
 	}
 	s.enqueueSync("transactions", "INSERT", payload)
 }
@@ -1847,13 +1860,17 @@ func (s *sqliteDB) GetTransactions() ([]models.Transaction, error) {
 	defer s.mu.Unlock()
 
 	query := `SELECT 
-		id, order_id, workspace_id, timestamp, items_json, subtotal, tax, total,
-		amount_paid, calculated_tip,
-		payment_method, order_type, table_name, receipt_printed,
-		waiter, server_staff_id, server_role,
-		payer_label, payer_index,
-		status, refunded_amount, refund_logs
-	FROM transactions ORDER BY timestamp DESC`
+		t.id, t.order_id, t.workspace_id, t.timestamp, t.items_json, t.subtotal, t.tax, t.total,
+		t.amount_paid, t.calculated_tip,
+		t.payment_method, t.order_type, t.table_name, t.receipt_printed,
+		t.waiter, t.server_staff_id, t.server_role,
+		t.payer_label, t.payer_index, t.payment_batch_id,
+		t.status, t.refunded_amount, t.refund_logs,
+		t.gross_allocation, t.discount_amount, t.discount_type, t.net_amount,
+		IFNULL(o.server_notes, '') as server_notes
+	FROM transactions t
+	LEFT JOIN orders o ON t.order_id = o.order_id
+	ORDER BY t.timestamp DESC`
 
 	rows, err := s.db.Query(query)
 	if err != nil {
@@ -1873,8 +1890,10 @@ func (s *sqliteDB) GetTransactions() ([]models.Transaction, error) {
 			&tx.AmountPaid, &tx.CalculatedTip,
 			&tx.PaymentMethod, &tx.OrderType, &tx.Table, &receiptPrinted,
 			&tx.Waiter, &tx.ServerStaffID, &tx.ServerRole,
-			&tx.PayerLabel, &tx.PayerIndex,
+			&tx.PayerLabel, &tx.PayerIndex, &tx.PaymentBatchID,
 			&status, &refundedAmount, &refundLogs,
+			&tx.GrossAllocation, &tx.DiscountAmount, &tx.DiscountType, &tx.NetAmount,
+			&tx.ServerNotes,
 		)
 		if err != nil {
 			return nil, err
@@ -1908,13 +1927,17 @@ func (s *sqliteDB) GetTransactionsByWorkspace(workspaceID string) ([]models.Tran
 	defer s.mu.Unlock()
 
 	query := `SELECT 
-		id, order_id, workspace_id, timestamp, items_json, subtotal, tax, total,
-		amount_paid, calculated_tip,
-		payment_method, order_type, table_name, receipt_printed,
-		waiter, server_staff_id, server_role,
-		payer_label, payer_index,
-		status, refunded_amount, refund_logs
-	FROM transactions WHERE workspace_id = ? ORDER BY timestamp DESC`
+		t.id, t.order_id, t.workspace_id, t.timestamp, t.items_json, t.subtotal, t.tax, t.total,
+		t.amount_paid, t.calculated_tip,
+		t.payment_method, t.order_type, t.table_name, t.receipt_printed,
+		t.waiter, t.server_staff_id, t.server_role,
+		t.payer_label, t.payer_index, t.payment_batch_id,
+		t.status, t.refunded_amount, t.refund_logs,
+		t.gross_allocation, t.discount_amount, t.discount_type, t.net_amount,
+		IFNULL(o.server_notes, '') as server_notes
+	FROM transactions t
+	LEFT JOIN orders o ON t.order_id = o.order_id
+	WHERE t.workspace_id = ? ORDER BY t.timestamp DESC`
 
 	rows, err := s.db.Query(query, workspaceID)
 	if err != nil {
@@ -1934,8 +1957,10 @@ func (s *sqliteDB) GetTransactionsByWorkspace(workspaceID string) ([]models.Tran
 			&tx.AmountPaid, &tx.CalculatedTip,
 			&tx.PaymentMethod, &tx.OrderType, &tx.Table, &receiptPrinted,
 			&tx.Waiter, &tx.ServerStaffID, &tx.ServerRole,
-			&tx.PayerLabel, &tx.PayerIndex,
+			&tx.PayerLabel, &tx.PayerIndex, &tx.PaymentBatchID,
 			&status, &refundedAmount, &refundLogs,
+			&tx.GrossAllocation, &tx.DiscountAmount, &tx.DiscountType, &tx.NetAmount,
+			&tx.ServerNotes,
 		)
 		if err != nil {
 			return nil, err
@@ -1989,7 +2014,7 @@ func (s *sqliteDB) RefundTransaction(txID string, req models.RefundRequest) erro
 	defer s.mu.Unlock()
 
 	// 1. Fetch original transaction
-	query := `SELECT id, order_id, timestamp, items_json, subtotal, tax, total, amount_paid, calculated_tip, payment_method, order_type, table_name, receipt_printed, waiter, server_staff_id, server_role, status, refunded_amount, refund_logs, payer_label, payer_index FROM transactions WHERE id = ?`
+	query := `SELECT id, order_id, timestamp, items_json, subtotal, tax, total, amount_paid, calculated_tip, payment_method, order_type, table_name, receipt_printed, waiter, server_staff_id, server_role, status, refunded_amount, refund_logs, payer_label, payer_index, payment_batch_id, gross_allocation, discount_amount, discount_type, net_amount FROM transactions WHERE id = ?`
 	row := s.db.QueryRow(query, txID)
 
 	var tx models.Transaction
@@ -2004,7 +2029,8 @@ func (s *sqliteDB) RefundTransaction(txID string, req models.RefundRequest) erro
 		&tx.PaymentMethod, &tx.OrderType, &tx.Table, &receiptPrinted,
 		&tx.Waiter, &tx.ServerStaffID, &tx.ServerRole,
 		&status, &refundedAmount, &refundLogs,
-		&tx.PayerLabel, &tx.PayerIndex,
+		&tx.PayerLabel, &tx.PayerIndex, &tx.PaymentBatchID,
+		&tx.GrossAllocation, &tx.DiscountAmount, &tx.DiscountType, &tx.NetAmount,
 	)
 	if err != nil {
 		return err

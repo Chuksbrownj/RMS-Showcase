@@ -173,54 +173,65 @@ class TransactionStore {
     return this.state;
   }
 
-  recordTransaction({ orderId, items, subtotal, tax, total, amountPaid, calculatedTip, paymentMethod, orderType, table, receiptPrinted, waiter, serverStaffId, serverRole }) {
-    const formattedItems = items.map(c => {
-      const itemObj = c.item || c;
-      const price = itemObj.sellingPrice || itemObj.price || 0;
-      return {
-        id: itemObj.id || '',
-        name: itemObj.name || 'Unknown Item',
-        price: price,
-        qty: c.qty || 1,
-        subtotal: price * (c.qty || 1),
-        entity: itemObj.entity || itemObj.category || 'KITCHEN'
-      };
-    });
-
-    const transaction = {
-      id: orderId,
-      orderId,
-      timestamp: Date.now(),
-      items: formattedItems,
-      subtotal,
-      tax,
-      total,
-      amountPaid: Number(amountPaid) || 0,
-      calculatedTip: Number(calculatedTip) || 0,
-      paymentMethod,
-      orderType,
-      table: table || '',
-      receiptPrinted: !!receiptPrinted, // defaults to false
-      waiter: waiter || 'Staff',
-      serverStaffId: serverStaffId || null,
-      serverRole: serverRole || null,
-    };
-
+  recordTransactionBatch(txs, expectedTotal) {
     if (!Array.isArray(this.state.transactions)) {
       this.state.transactions = [];
     }
 
-    this.state.transactions.unshift(transaction);
+    // Generate client-side timestamp and unique ID for each tx in the batch
+    const now = Date.now();
+    const batchId = `batch_${now}_${Math.floor(Math.random() * 1000)}`;
+
+    const formattedTxs = txs.map((tx, idx) => {
+      const formattedItems = tx.items.map(c => {
+        const itemObj = c.item || c;
+        const price = itemObj.sellingPrice || itemObj.price || 0;
+        return {
+          id: itemObj.id || '',
+          name: itemObj.name || 'Unknown Item',
+          price: price,
+          qty: c.qty || 1,
+          subtotal: price * (c.qty || 1),
+          entity: itemObj.entity || itemObj.category || 'KITCHEN'
+        };
+      });
+
+      return {
+        ...tx,
+        id: `tx_${now}_${idx}`,
+        timestamp: now,
+        items: formattedItems,
+        paymentBatchId: batchId,
+        amountPaid: Number(tx.amountPaid) || 0,
+        calculatedTip: Number(tx.calculatedTip) || 0,
+        receiptPrinted: !!tx.receiptPrinted
+      };
+    });
+
+    // Unshift each transaction so they appear at the top
+    for (let i = formattedTxs.length - 1; i >= 0; i--) {
+      this.state.transactions.unshift(formattedTxs[i]);
+    }
     this._notify();
 
-    createTransaction(transaction).catch(err => {
-      console.warn('[TransactionStore] Offline! Queuing transaction for later sync.', err);
+    const payload = {
+      expected_total: expectedTotal,
+      transactions: formattedTxs
+    };
+
+    createTransaction(payload).catch(err => {
+      console.warn('[TransactionStore] Offline! Queuing batch for later sync.', err);
       const q = this.getQueue();
-      q.push(transaction);
+      q.push(payload);
       this.saveQueue(q);
     });
 
-    return transaction;
+    return formattedTxs;
+  }
+
+  // Legacy single-transaction fallback (redirects to batch)
+  recordTransaction(txData) {
+    return this.recordTransactionBatch([txData], txData.total)[0];
   }
 
   markReceiptPrinted(txId) {

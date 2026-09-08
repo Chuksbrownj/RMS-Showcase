@@ -74,9 +74,15 @@ class DashboardStore {
     return this.state;
   }
 
-  recordTransaction(cart, total) {
+  recordTransaction(orderId, cart, total) {
+    if (!this.state.seenOrders) this.state.seenOrders = {};
+    const isNewOrder = orderId && !this.state.seenOrders[orderId];
+    if (orderId) this.state.seenOrders[orderId] = true;
+
     this.state.totalRevenue = Number((this.state.totalRevenue + total).toFixed(2));
-    this.state.totalOrders += 1;
+    if (isNewOrder || !orderId) {
+      this.state.totalOrders += 1;
+    }
 
     for (const c of cart) {
       const item = c.item;

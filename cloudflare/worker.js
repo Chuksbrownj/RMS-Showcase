@@ -46,7 +46,7 @@ const TABLE_CONFIG = {
   },
   transactions: {
     primaryKey: "id",
-    columns: ["id", "order_id", "timestamp", "items_json", "subtotal", "tax", "total", "payment_method", "order_type", "table_name", "receipt_printed", "waiter", "server_staff_id", "server_role", "status", "refunded_amount", "refund_logs", "cash_tip_amount", "card_tip_amount", "payer_label", "payer_index"],
+    columns: ["id", "order_id", "timestamp", "items_json", "subtotal", "tax", "total", "amount_paid", "calculated_tip", "payment_method", "order_type", "table_name", "receipt_printed", "waiter", "server_staff_id", "server_role", "status", "refunded_amount", "refund_logs", "payer_label", "payer_index", "payment_batch_id"],
   },
 };
 

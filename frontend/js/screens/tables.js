@@ -1198,15 +1198,62 @@ async function handleDrawerAction(action, tableId, el, statusOverride) {
 
   switch (action) {
     case 'pay-clear': {
-      // Open the payment modal for this table
-      payModalTableId = tableId;
-      payModalOpen = true;
-      selectedPayMethod = null;
-      tableAmountPaid = null;
-      tableCalculatedTip = 0;
       drawerOpen = false;
       selectedTableId = null;
       renderCurrentView(el);
+      
+      const settleData = posStore.getSettleData(String(t.tableNumber));
+      if (!settleData || !settleData.items.length) {
+        showToast(`No open tab found for Table ${t.tableNumber}.`, 'warning');
+        break;
+      }
+      
+      const currentServer = posStore.getServer();
+      const taxRate = settingsStore.getTaxRate();
+      const taxInclusive = settingsStore.isTaxInclusive();
+      const rawSubtotal = settleData.items.reduce((sum, c) => sum + ((c.item?.sellingPrice || c.item?.price || 0) * (c.qty || 1)), 0);
+      const discount = settleData.discount || { type: 'percent', value: 0 };
+      const globalDiscountAmount = discount.value > 0
+        ? (discount.type === 'percent' ? rawSubtotal * (discount.value / 100) : Math.min(discount.value, rawSubtotal))
+        : 0;
+      
+      const subtotal = rawSubtotal - globalDiscountAmount;
+      const tax = taxInclusive ? 0 : Number((subtotal * (taxRate / 100)).toFixed(2));
+      const total = Number((subtotal + tax).toFixed(2));
+      
+      const orderData = {
+        orderId: settleData.orderId,
+        items: settleData.items,
+        subtotal,
+        tax,
+        total,
+        orderType: 'DINE_IN',
+        table: String(t.tableNumber),
+        waiter: settleData.waiter,
+        serverStaffId: settleData.serverStaffId || currentServer.id,
+        serverRole: settleData.serverRole || currentServer.role
+      };
+
+      import(`../components/paymentProcessor.js?v=${Date.now()}`).then(({ paymentProcessor }) => {
+        paymentProcessor.open(orderData, (recordedBatch, processedOrder) => {
+          showToast(`Payment processed for Table ${t.tableNumber}! (Server: ${processedOrder.waiter})`, 'success');
+          
+          posStore.completeSettlement(String(t.tableNumber));
+          tableStore.updateTableStatus(tableId, 'AVAILABLE');
+          
+          const paymentPayload = {
+            tableId: String(t.tableNumber),
+            orderNumber: settleData.orderNumber,
+            total, subtotal, tax,
+            paymentMethod: recordedBatch.length > 1 ? 'Split' : (recordedBatch[0]?.paymentMethod || 'Mixed'),
+            change: 0
+          };
+          ws.send({ type: 'CFD_PAYMENT_SUCCESS', payload: paymentPayload });
+          posStore.broadcastPaymentSuccess(paymentPayload);
+          
+          renderCurrentView(el);
+        });
+      });
       break;
     }
 

@@ -580,7 +580,8 @@ class PosStore {
       orderNumber: metadata.orderNumber || this.getCurrentOrderNumber(),
       orderId: metadata.orderId || (() => { const c='0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'; let s=''; for(let i=0;i<6;i++) s+=c[Math.floor(Math.random()*c.length)]; return s; })(),
       openedAt: existing.openedAt || Date.now(),
-      cart: JSON.parse(JSON.stringify(cart))
+      cart: JSON.parse(JSON.stringify(cart)),
+      discount: metadata.discount || existing.discount || { type: 'percent', value: 0 }
     };
 
     if (!this.state.tableDrafts) this.state.tableDrafts = {};
@@ -633,6 +634,7 @@ class PosStore {
       serverStaffId: tab.serverStaffId || null,
       serverRole: tab.serverRole || null,
       guests: tab.guests || 2,
+      discount: tab.discount || { type: 'percent', value: 0 },
     };
   }
 

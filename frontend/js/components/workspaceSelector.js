@@ -46,7 +46,7 @@ function renderSelector(currentWs) {
   const isAll = !currentWs;
   return ` <div class="workspace-selector" style="display:flex; align-items:center; gap:8px; padding:4px;">
     <span class="material-symbols-outlined" style="font-size:16px; color:var(--color-on-surface-variant);">business</span>
-    <div style="display:flex; gap:4px; background:var(--color-surface-container-low); padding:3px; border-radius:var(--radius-xl); border:1px solid var(--color-surface-container-high);">
+    <div style="display:flex; gap:4px; background:var(--color-surface-container-low); padding:3px; border-radius:var(--radius-xl);">
       <button class="ws-selector-btn ${isAll ? 'ws-selector-btn--active' : ''}" data-ws="all" title="View all workspaces (consolidated)">All</button>
       <button class="ws-selector-btn ${currentWs === 'RESTAURANT' ? 'ws-selector-btn--active' : ''}" data-ws="RESTAURANT" title="Restaurant only">
         <span class="material-symbols-outlined" style="font-size:14px;">restaurant</span> Restaurant

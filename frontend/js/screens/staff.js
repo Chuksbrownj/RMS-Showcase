@@ -285,7 +285,6 @@ function renderDirectory(container) {
               </td>
               <td style="padding:14px 12px;">
                 <span class="chip" style="background:${roleTokens.light.badgeBg}; color:${roleTokens.light.text}; border:1px solid ${roleTokens.light.badgeBorder}; font-size:11px; font-weight:700;">
-                  <span style="width:6px; height:6px; border-radius:50%; background:${roleTokens.light.dotColor};"></span>
                   ${roleLabel}
                 </span>
               </td>
@@ -296,7 +295,7 @@ function renderDirectory(container) {
               </td>
               <td style="padding:14px 12px;">
                 <div style="display:inline-flex; align-items:center; gap:6px;">
-                  <span style="font-family:var(--font-mono); font-size:14px; font-weight:700; letter-spacing:0.18em; color:var(--color-primary, #FFB703); background:rgba(255,183,3,0.12); border:1px solid rgba(255,183,3,0.3); padding:4px 10px; border-radius:6px;">
+                  <span style="font-family:var(--font-mono); font-size:14px; font-weight:700; letter-spacing:0.18em; color:var(--color-primary, #FFB703); background:rgba(255,183,3,0.12); padding:4px 10px; border-radius:6px;">
                     ${emp.pin || '—'}
                   </span>
                   ${emp.pin ? `

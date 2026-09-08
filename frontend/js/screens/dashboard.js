@@ -63,16 +63,17 @@ export function mountDashboard(el) {
   // Listen for workspace changes and refresh all data stores
   const handleWorkspaceChange = () => {
     console.log('[Dashboard] Workspace changed, refreshing all stores...');
-    // Clear category filter when workspace changes - start fresh with new workspace data
+    // Clear category filter when workspace changes — avoid cross-workspace leak
     dashCategory = 'ALL';
-    
+    // Also reset any invalid date filter
+    // dashDateFilter stays — Today / This Week are always valid
+
     // Re-fetch all data with new scoped JWT (overwrites existing state)
-    // Force clear to ensure workspace isolation - old data must not persist
     if (typeof dashboardStore.syncWithBackend === 'function') dashboardStore.syncWithBackend();
     if (typeof inventoryStore.syncWithBackend === 'function') inventoryStore.syncWithBackend(true);
     if (typeof transactionStore.syncWithBackend === 'function') transactionStore.syncWithBackend();
     if (typeof staffStore.syncWithBackend === 'function') staffStore.syncWithBackend();
-    setTimeout(() => renderDashboard(el), 100); // Small delay to allow data to load
+    setTimeout(() => renderDashboard(el), 100);
   };
   window.addEventListener('rms:workspace-changed', handleWorkspaceChange);
 
@@ -272,9 +273,13 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
     ? invMetrics.lowStockCount
     : (inventoryStore.getAll() || []).filter(item => resolveItemCategory(item) === dashCategory && Number(item.quantity || 0) <= Number(item.minThreshold || 0)).length;
 
-  // Top selling items dynamically aggregated from live transactions matching selected category & date filter
+  // Top selling items dynamically aggregated from live transactions matching selected category & date filter.
+  // IMPORTANT: always use the date-filtered list (filteredTx), never fall back to getAll() —
+  // that would bypass both the date and workspace scope filters.
+  const transactionsForSellers = dashCategory === 'ALL'
+    ? filteredTx
+    : filterTransactionsByCategory(filteredTx, dashCategory);
   const itemMap = {};
-  const transactionsForSellers = activeTxList.length > 0 ? activeTxList : (dashCategory === 'ALL' ? transactionStore.getAll() : filterTransactionsByCategory(transactionStore.getAll(), dashCategory));
   transactionsForSellers.forEach(tx => {
     (tx.items || []).forEach(i => {
       const itemObj = i.item || i;
@@ -300,13 +305,31 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
   });
   const topSellers = Object.values(itemMap).sort((a, b) => b.qty - a.qty);
 
-  // 30-Day Dynamic Revenue vs Expenses aggregation
-  const allOrders = transactionStore.getAll();
+  // Revenue vs Expenses chart — bound to the active date filter and category.
+  // Uses filteredTx (date-scoped) further filtered by dashCategory.
+  // Falls back to last 30-day window only when date filter is 'all' (unlimited range).
+  const ordersForChart = dashCategory === 'ALL'
+    ? filteredTx
+    : filteredTx.filter(tx =>
+        (tx.items || []).some(i => resolveItemCategory(i.item || i) === dashCategory)
+      );
+
+  // Determine chart window: when date filter is today/yesterday show 1 day,
+  // week → 7, month → 30, all → 30, custom → span capped at 90 days.
+  let chartDays = 30;
+  if (dashDateFilter === 'today' || dashDateFilter === 'yesterday') chartDays = 1;
+  else if (dashDateFilter === 'week') chartDays = 7;
+  else if (dashDateFilter === 'month') chartDays = 30;
+  else if (dashDateFilter === 'custom' && dashCustomStart && dashCustomEnd) {
+    const diff = Math.ceil((new Date(dashCustomEnd) - new Date(dashCustomStart)) / 86400000) + 1;
+    chartDays = Math.min(Math.max(diff, 1), 90);
+  }
+
   const allInvItems = inventoryStore.getAll();
   const allShifts = staffStore.getSchedule();
   const allEmployees = staffStore.getEmployees();
 
-  const revExpMetrics = calculateRevenueExpenseMetrics(allOrders, allInvItems, allShifts, allEmployees, 30);
+  const revExpMetrics = calculateRevenueExpenseMetrics(ordersForChart, allInvItems, allShifts, allEmployees, chartDays);
   const chartData = generateRevenueExpenseChartSVG(revExpMetrics);
 
   container.innerHTML = `
@@ -337,12 +360,22 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
       <!-- Station / Category Filter Pill Group -->          <div style="display:flex; align-items:center; gap:8px;">
         <span class="material-symbols-outlined" style="font-size:18px; color:var(--color-on-surface-variant);">business</span>
         <div class="category-filter-bar">
-          ${CATEGORIES.map(cat => `
-            <button class="category-pill ${dashCategory === cat.id ? 'category-pill--active' : ''}" data-dash-cat="${cat.id}">
-              <span class="material-symbols-outlined" style="font-size:14px;">${cat.icon}</span>
-              ${cat.label}
-            </button>
-          `).join('')}
+          ${(() => {
+            // Mirror the transactions.js pattern: hide the opposing workspace tab
+            const ws = typeof getWorkspaceId === 'function' ? getWorkspaceId() : '';
+            let allowedCategories = CATEGORIES;
+            if (ws === 'BAR_GRILL') {
+              allowedCategories = CATEGORIES.filter(c => c.id !== 'RESTAURANT');
+            } else if (ws === 'RESTAURANT') {
+              allowedCategories = CATEGORIES.filter(c => c.id !== 'BAR_GRILL');
+            }
+            return allowedCategories.map(cat => `
+              <button class="category-pill ${dashCategory === cat.id ? 'category-pill--active' : ''}" data-dash-cat="${cat.id}">
+                <span class="material-symbols-outlined" style="font-size:14px;">${cat.icon}</span>
+                ${cat.label}
+              </button>
+            `).join('');
+          })()}
         </div>
       </div>
 
@@ -411,7 +444,7 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-shrink:0;">
           <div>
             <h3 class="text-headline-sm text-on-surface">Revenue vs Expenses</h3>
-            <p class="text-body-sm text-on-surface-variant">Last 30 days trend (${formatCurrency(chartData.totalRevenue)} rev • ${formatCurrency(chartData.totalExpenses)} exp)</p>
+            <p class="text-body-sm text-on-surface-variant">${getFilterLabel()}${dashCategory !== 'ALL' ? ` · ${CATEGORIES.find(c => c.id === dashCategory)?.label}` : ''} (${formatCurrency(chartData.totalRevenue)} rev • ${formatCurrency(chartData.totalExpenses)} exp)</p>
           </div>
           <div style="display:flex;gap:16px;">
             <div style="display:flex;align-items:center;gap:6px;"><span style="width:10px;height:10px;border-radius:50%;background:#FFB703;"></span><span class="text-label-md text-on-surface-variant">Revenue</span></div>
@@ -564,7 +597,9 @@ function renderBarChart(hourlyTraffic, maxVal) {
 function renderLeaderboard(txList = []) {
   const employees = staffStore.getActiveEmployees();
   const schedule = staffStore.getSchedule();
-  const allTx = (txList && txList.length > 0) ? txList : transactionStore.getAll();
+  // CRITICAL: always use the passed txList — it is already workspace+date scoped.
+  // Do NOT fall back to transactionStore.getAll() — that leaks cross-workspace data.
+  const allTx = Array.isArray(txList) ? txList : [];
 
   // 1. Aggregate live sales attribution per staff member
   const staffSalesMap = new Map();

@@ -183,19 +183,21 @@ func TestHandler_ListTransactions_AfterCreate(t *testing.T) {
 
 func payerTx(id, orderID, label string, amount float64) models.Transaction {
 	return models.Transaction{
-		ID:            id,
-		OrderID:       orderID,
-		Timestamp:     1700000000000,
-		Subtotal:      amount / 1.085,
-		Tax:           amount - amount/1.085,
-		Total:         amount,
-		PaymentMethod: "CASH",
-		OrderType:     "DINE_IN",
-		Table:         "T1",
-		Waiter:        "Alice",
-		ServerStaffID: "emp_001",
-		ServerRole:    "WAITER",
-		PayerLabel:    label,
+		ID:              id,
+		OrderID:         orderID,
+		Timestamp:       1700000000000,
+		Subtotal:        amount / 1.085,
+		Tax:             amount - amount/1.085,
+		GrossAllocation: amount,
+		NetAmount:       amount,
+		Total:           amount,
+		PaymentMethod:   "CASH",
+		OrderType:       "DINE_IN",
+		Table:           "T1",
+		Waiter:          "Alice",
+		ServerStaffID:   "emp_001",
+		ServerRole:      "WAITER",
+		PayerLabel:      label,
 	}
 }
 
@@ -282,7 +284,7 @@ func TestHandler_CreateBatchTransaction_Validation(t *testing.T) {
 			txs:  []models.Transaction{payerTx("p1", "", "Payer 1", 10.00)},
 		},
 		{
-			name: "non-positive total",
+			name: "non-positive gross allocation",
 			txs:  []models.Transaction{payerTx("p1", "ord_v", "Payer 1", 0.00)},
 		},
 		{
@@ -291,6 +293,22 @@ func TestHandler_CreateBatchTransaction_Validation(t *testing.T) {
 				payerTx("p1", "ord_v", "Payer 1", 10.00),
 				payerTx("p2", "ord_v", "", 10.00),
 			},
+		},
+		{
+			name: "negative discount",
+			txs: func() []models.Transaction {
+				t := payerTx("p1", "ord_v", "Payer 1", 10.00)
+				t.DiscountAmount = -5.00
+				return []models.Transaction{t}
+			}(),
+		},
+		{
+			name: "discount exceeds gross",
+			txs: func() []models.Transaction {
+				t := payerTx("p1", "ord_v", "Payer 1", 10.00)
+				t.DiscountAmount = 15.00
+				return []models.Transaction{t}
+			}(),
 		},
 	}
 

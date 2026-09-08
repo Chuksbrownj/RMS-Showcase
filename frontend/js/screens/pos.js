@@ -442,7 +442,7 @@ function renderPos() {
             </div>
             <div style="display:flex; align-items:center; gap:8px;">
               <span style="color:var(--color-on-surface-variant);">Server: <strong id="pos-header-server-name" style="color:var(--color-on-surface); font-weight:700;">${activeServer.name}</strong></span>
-              <button id="btn-quick-switch-table" class="chip" style="background:var(--color-surface-container-high); border:1px solid var(--color-surface-container-high); cursor:pointer; font-size:10px; font-weight:700; color:#FFB703; padding:2px 8px; border-radius:8px; text-transform:uppercase; letter-spacing:0.04em;">● Switch Table</button>
+              <button id="btn-quick-switch-table" class="chip" style="background:var(--color-surface-container-high); border:1px solid var(--color-surface-container-high); cursor:pointer; font-size:10px; font-weight:700; color:#FFB703; padding:2px 8px; border-radius:8px; text-transform:uppercase; letter-spacing:0.04em;">Switch Table</button>
             </div>
           </div>
 
@@ -767,10 +767,10 @@ function updateOrderTypeBadge(container = document) {
   if (!badge) return;
   const currentOrderType = posStore.getOrderType();
   if (currentOrderType === 'WALK_IN') {
-    badge.textContent = '● Walk-in';
+    badge.textContent = 'Walk-in';
     badge.className = 'chip chip--walk-in';
   } else {
-    badge.textContent = '● Dine-in';
+    badge.textContent = 'Dine-in';
     badge.className = 'chip chip--dine-in';
   }
   badge.style.background = '';
@@ -913,6 +913,12 @@ function renderCart(targetEl) {
   const hasOpenTab = posStore.getState().openTabs?.[curTable]?.length > 0;
 
   if (cart.length === 0) {
+    // Reset tip and amount but do NOT auto-select a payment method.
+    // Staff must always choose manually before checkout.
+    selectedPaymentMethod = null;
+    amountPaid = null;
+    calculatedTip = 0;
+    
     list.innerHTML = '<div class="empty-state" style="padding:32px 0;"><span class="material-symbols-outlined" style="font-size:40px;">shopping_cart</span><p style="font-size:14px;margin-top:8px;">Cart is empty for this table.</p></div>';
     footer.innerHTML = `
       <!-- Order Type Toggle -->
@@ -1085,20 +1091,25 @@ function renderOrderTypeToggle() {
   const currentOrderType = posStore.getOrderType();
   const isWalkIn = currentOrderType === 'WALK_IN';
   return `
-    <div style="display:grid; grid-template-columns:1fr 1fr; gap:4px; background:var(--color-surface-container-high); border-radius:14px; padding:4px; margin-bottom:14px; border:none;">
-      <button class="pos-order-type-btn" data-type="WALK_IN"
-        style="height:36px; border-radius:10px; border:none; cursor:pointer; font-weight:800; font-size:12px; transition:all 0.15s; display:flex; align-items:center; justify-content:center; gap:6px;
-               background:${isWalkIn ? '#FFB703' : 'transparent'};
-               color:${isWalkIn ? '#1E1200' : 'var(--color-on-surface-variant)'};
-               box-shadow:${isWalkIn ? '0 2px 6px rgba(0,0,0,0.2)' : 'none'};">
-        <span class="material-symbols-outlined" style="font-size:16px;">directions_walk</span> Walk-in
-      </button>
-      <button class="pos-order-type-btn" data-type="DINE_IN"
-        style="height:36px; border-radius:10px; border:none; cursor:pointer; font-weight:900; font-size:12px; transition:all 0.15s; display:flex; align-items:center; justify-content:center; gap:6px;
-               background:${!isWalkIn ? '#FBAC03' : 'transparent'};
-               color:${!isWalkIn ? '#020617' : 'var(--color-on-surface-variant)'};
-               box-shadow:${!isWalkIn ? '0 2px 6px rgba(0,0,0,0.2)' : 'none'};">
-        <span class="material-symbols-outlined" style="font-size:16px;">restaurant</span> Dine-in
+    <div style="display:flex; gap:8px; margin-bottom:14px;">
+      <div style="flex:1; display:grid; grid-template-columns:1fr 1fr; gap:4px; background:var(--color-surface-container-high); border-radius:14px; padding:4px; border:none;">
+        <button class="pos-order-type-btn" data-type="WALK_IN"
+          style="height:36px; border-radius:10px; border:none; cursor:pointer; font-weight:800; font-size:12px; transition:all 0.15s; display:flex; align-items:center; justify-content:center; gap:6px;
+                 background:${isWalkIn ? '#FFB703' : 'transparent'};
+                 color:${isWalkIn ? '#1E1200' : 'var(--color-on-surface-variant)'};
+                 box-shadow:${isWalkIn ? '0 2px 6px rgba(0,0,0,0.2)' : 'none'};">
+          <span class="material-symbols-outlined" style="font-size:16px;">directions_walk</span> Walk-in
+        </button>
+        <button class="pos-order-type-btn" data-type="DINE_IN"
+          style="height:36px; border-radius:10px; border:none; cursor:pointer; font-weight:900; font-size:12px; transition:all 0.15s; display:flex; align-items:center; justify-content:center; gap:6px;
+                 background:${!isWalkIn ? '#FBAC03' : 'transparent'};
+                 color:${!isWalkIn ? '#020617' : 'var(--color-on-surface-variant)'};
+                 box-shadow:${!isWalkIn ? '0 2px 6px rgba(0,0,0,0.2)' : 'none'};">
+          <span class="material-symbols-outlined" style="font-size:16px;">restaurant</span> Dine-in
+        </button>
+      </div>
+      <button id="pos-notepad-btn" class="btn btn-secondary" style="height:44px; border-radius:14px; padding:0 12px; display:flex; align-items:center; gap:6px; background:var(--color-surface-container-high); border:none; color:var(--color-on-surface);" title="Table Notepad">
+        <span class="material-symbols-outlined" style="font-size:18px; color:#FFB703;">note_add</span> Note
       </button>
     </div>
   `;
@@ -1111,11 +1122,65 @@ function bindFooterEvents(footer, el) {
       const newType = btn.dataset.type;
       orderType = newType;
       posStore.setOrderType(newType);
+
+      // Auto-assign a random AVAILABLE table when switching to Dine-in
+      // only if the current table is still a Walk-in placeholder.
+      if (newType === 'DINE_IN') {
+        const curTable = posStore.getCurrentTable();
+        const isOnPlaceholder = String(curTable).startsWith('Walk-in');
+        if (isOnPlaceholder) {
+          import('../tableStore.js').then(({ tableStore }) => {
+            const ws = (typeof getWorkspaceId === 'function') ? getWorkspaceId() : null;
+            const allTables = ws
+              ? tableStore.getTablesForWorkspace(ws)
+              : tableStore.getTables();
+            const available = allTables.filter(t => t.status === 'AVAILABLE');
+            if (available.length > 0) {
+              const pick = available[Math.floor(Math.random() * available.length)];
+              posStore.switchTable(String(pick.tableNumber));
+              // Persist table context so the UI shows the correct table label
+              posStore.state._tableName = `Table ${pick.tableNumber}`;
+              posStore.state._tableId = pick.id;
+              showToast(`Auto-assigned Table ${pick.tableNumber} 🍽️`, 'info');
+            } else {
+              showToast('No available tables right now — please select one manually.', 'warning');
+            }
+            updateOrderTypeBadge(document);
+            updateTableInfo(document);
+            renderCart(el);
+          });
+          return; // renderCart will be called inside the import callback
+        }
+      }
+
       updateOrderTypeBadge(document);
       updateTableInfo(document);
       renderCart(el);
     });
   });
+
+  // Notepad Button
+  const notepadBtn = footer.querySelector('#pos-notepad-btn');
+  if (notepadBtn) {
+    notepadBtn.addEventListener('click', () => {
+      const curTable = posStore.getCurrentTable();
+      const isWalkIn = posStore.getOrderType() === 'WALK_IN';
+      const settleData = isWalkIn ? null : posStore.getSettleData(curTable);
+      
+      let oId = posStore.state.editingOrderId || `ord_${Date.now()}`;
+      let currentNotes = orderNote; // global in pos.js
+      let tId = curTable;
+      
+      if (!isWalkIn && settleData) {
+        oId = settleData.orderId;
+        currentNotes = settleData.notes || orderNote;
+      }
+      
+      import('../components/notepadDialog.js').then(({ notepadDialog }) => {
+        notepadDialog.open(oId, currentNotes, tId);
+      });
+    });
+  }
 
   // Amount Paid Input
   const amountPaidInput = footer.querySelector('.pos-amount-paid-input');
@@ -1675,6 +1740,11 @@ function bindEvents(el) {
         const table = loadBtn.dataset.table;
         const tab = posStore.loadOpenTabIntoCart(table);
         if (tab) {
+          if (tab.discount) {
+            activeDiscount = { ...tab.discount };
+          } else {
+            activeDiscount = { type: 'percent', value: 0 };
+          }
           showToast(`Loaded Table ${table} bill (${formatCurrency(tab.total || 0)}) — ready to settle`, 'success');
           pendingModal.style.display = 'none';
           renderGrid(el);
@@ -1782,7 +1852,13 @@ function bindEvents(el) {
   el.querySelectorAll('.pos-select-table-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       const newTbl = btn.dataset.table;
+      const oldTbl = posStore.getCurrentTable();
+      const currentCart = [...posStore.getCurrentCart()]; // clone to avoid reference loss
       posStore.switchTable(newTbl);
+      
+      if (String(oldTbl).startsWith('Walk-in') && currentCart.length > 0) {
+        posStore.updateCurrentCart(currentCart);
+      }
       showToast(`Switched to Table ${newTbl}`, 'info');
       tableModal.style.display = 'none';
       renderGrid(el);
@@ -2162,6 +2238,7 @@ async function submitOrder(el) {
   const cart = posStore.getCurrentCart();
   if (cart.length === 0) return;
 
+  const orderBtn = el.querySelector('#pos-place-order');
   const currentTable = posStore.getCurrentTable();
   const taxRate = settingsStore.getTaxRate();
   const taxInclusive = settingsStore.isTaxInclusive();
@@ -2176,15 +2253,20 @@ async function submitOrder(el) {
   const isWalkIn = orderType === 'WALK_IN';
   const cartStatus = posStore.getCartStatus(currentTable);
 
-  // Checkout Validation
+  // Dine-in Table Validation
+  if (!isWalkIn && String(currentTable).startsWith('Walk-in')) {
+    showToast("Please select a table for this Dine-in order first.", "warning");
+    if (orderBtn) {
+      orderBtn.disabled = false;
+      orderBtn.textContent = 'Send to Kitchen';
+    }
+    return;
+  }
+
+  // Checkout Validation — payment method must be manually selected
   if (isWalkIn || cartStatus === 'dispatched') {
     if (!selectedPaymentMethod) {
-      const activeStaffName = posStore.getServer()?.name || 'Staff';
-      if (isWalkIn) {
-        showToast(`${activeStaffName}, you think say you wise select a payment method jare 😂`, 'warning');
-      } else {
-        showToast(`hello ${activeStaffName}, select a payment method 😉`, 'warning');
-      }
+      showToast(`Select a payment method first. Sodiq! ☺`, 'warning');
       return;
     }
     if (amountPaid !== null && amountPaid < total) {
@@ -2193,7 +2275,6 @@ async function submitOrder(el) {
     }
   }
 
-  const orderBtn = el.querySelector('#pos-place-order');
   if (orderBtn) {
     orderBtn.disabled = true;
     orderBtn.textContent = 'Processing...';
@@ -2235,6 +2316,14 @@ async function submitOrder(el) {
         if (posStore.state.editingOrderId) {
           // Edit/Append mode: Send only new/unsent items
           const newItems = cart.filter(c => c.kitchen_status !== 'dispatched');
+          if (newItems.length === 0) {
+            showToast("No update to order", "info");
+            if (orderBtn) {
+              orderBtn.disabled = false;
+              orderBtn.textContent = isWalkIn ? 'Place Order & Pay' : (cartStatus === 'dirty' ? 'Update Tab & Send to Kitchen' : 'Send to Kitchen');
+            }
+            return;
+          }
           if (newItems.length > 0) {
             const appendReq = {
               ...req, items: newItems.map(c => ({
@@ -2286,126 +2375,86 @@ async function submitOrder(el) {
       inventoryStore.depleteOrder(itemsToDeplete);
     }
 
-    const payMethodEl = el.querySelector('.pos-pay-method.active');
-    const paymentMethod = payMethodEl ? payMethodEl.textContent.trim().split(' ').pop() : 'Cash';
-
-    if (isWalkIn) {
-      // Walk-in: Payment taken now & State Committed FIRST
-      dashboardStore.recordTransaction(cart, total);
-      const tx = transactionStore.recordTransaction({
-        orderId: finalOrderId,
+    if (isWalkIn || cartStatus === 'dispatched') {
+      let pOrderId = finalOrderId;
+      let pWaiter = currentServer.name;
+      let pStaffId = currentServer.id;
+      let pStaffRole = currentServer.role;
+      
+      if (!isWalkIn) {
+        pOrderId = existingOrderId || targetOrderId;
+        pWaiter = settleData?.waiter || currentServer.name;
+        pStaffId = settleData?.serverStaffId || currentServer.id;
+        pStaffRole = settleData?.serverRole || currentServer.role;
+      }
+      
+      const orderData = {
+        orderId: pOrderId,
         items: cart,
         subtotal,
         tax,
         total,
-        amountPaid,
-        calculatedTip,
-        paymentMethod,
-        orderType: 'WALK_IN',
-        table: String(currentTable).startsWith('Walk-in') ? 'Walk-in' : currentTable,
-        waiter: currentServer.name,
-        serverStaffId: currentServer.id,
-        serverRole: currentServer.role
-      });
-      staffStore.recordStaffSale(currentServer.id, total);
-      updateServerPill(el);
-
-      showToast(`Order #${finalOrderId.slice(-4)} paid & sent to kitchen! (Server: ${currentServer.name})`, 'success');
-      amountPaid = null;
-      calculatedTip = 0;
-      posStore.resetOrderState();
-      updateTableInfo(el);
-      updateOrderTypeBadge(el);
-
-      // Notify CFD of Payment Success
-      const paymentPayload = { tableId: 'Walk-in', orderNumber, total, subtotal, tax, paymentMethod, change: 0 };
-      ws.send({ type: 'CFD_PAYMENT_SUCCESS', payload: paymentPayload });
-      posStore.broadcastPaymentSuccess(paymentPayload);
-      ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: currentTable, orderNumber, items: [] } });
-
-      const printPayload = {
-        orderId: finalOrderId,
-        items: JSON.parse(JSON.stringify(cart)),
-        subtotal,
-        tax,
-        total,
-        paymentMethod,
-        table: String(currentTable).startsWith('Walk-in') ? 'Walk-in' : currentTable,
-        orderType: 'WALK_IN',
-        waiter: currentServer.name
+        orderType: isWalkIn ? 'WALK_IN' : 'DINE_IN',
+        table: isWalkIn ? (String(currentTable).startsWith('Walk-in') ? 'Walk-in' : currentTable) : currentTable,
+        waiter: pWaiter,
+        serverStaffId: pStaffId,
+        serverRole: pStaffRole
       };
-      setTimeout(() => { printReceipt(printPayload); }, 200);
 
-    } else if (cartStatus === 'dispatched') {
-      // Dine-in Payment: Use settle data from the open tab (matches Tables flow)
-      try {
-        const settleOrderId = existingOrderId || targetOrderId;
-        const settleWaiter = settleData?.waiter || currentServer.name;
-        const settleStaffId = settleData?.serverStaffId || currentServer.id;
-        const settleStaffRole = settleData?.serverRole || currentServer.role;
+      import(`../components/paymentProcessor.js?v=${Date.now()}`).then(({ paymentProcessor }) => {
+        paymentProcessor.open(orderData, (recordedBatch, processedOrder) => {
+          showToast(`Order paid & processed! (Server: ${processedOrder.waiter})`, 'success');
+          
+          if (isWalkIn) {
+            import('../receiptPrinter.js').then(({ printReceipt }) => {
+              printReceipt(processedOrder).then(() => {
+                showToast('Receipt printed successfully!', 'success');
+              }).catch(err => {
+                console.error("Print error:", err);
+                showToast("Failed to print receipt", "error");
+              });
+            });
+          }
 
-        dashboardStore.recordTransaction(cart, total);
-        const tx = transactionStore.recordTransaction({
-          orderId: settleOrderId,
-          items: cart,
-          subtotal,
-          tax,
-          total,
-          amountPaid,
-          calculatedTip,
-          paymentMethod,
-          orderType: 'DINE_IN',
-          table: currentTable,
-          waiter: settleWaiter,
-          serverStaffId: settleStaffId,
-          serverRole: settleStaffRole
+          amountPaid = null;
+          calculatedTip = 0;
+          
+          if (!isWalkIn) {
+            posStore.completeSettlement(currentTable);
+            const ctx = posStore.getTableContext();
+            const num = parseInt(currentTable, 10);
+            import('../tableStore.js').then(({ tableStore }) => {
+              const tbl = (!isNaN(num) ? tableStore.getTableByNumber(num) : null) || (ctx.tableId ? tableStore.getTableById(ctx.tableId) : null);
+              if (tbl) tableStore.updateTableStatus(tbl.id, 'AVAILABLE');
+            });
+            updatePendingBillsCount(el);
+            renderPendingBillsModal(el);
+          }
+          
+          posStore.resetOrderState();
+          updateTableInfo(el);
+          updateOrderTypeBadge(el);
+          updateServerPill(el);
+          renderCart(el);
+          
+          const paymentPayload = { 
+            tableId: processedOrder.table, 
+            orderNumber, 
+            total: processedOrder.total, 
+            subtotal: processedOrder.subtotal, 
+            tax: processedOrder.tax, 
+            paymentMethod: recordedBatch.length > 1 ? 'Split' : (recordedBatch[0]?.paymentMethod || 'Mixed'), 
+            change: 0 
+          };
+          ws.send({ type: 'CFD_PAYMENT_SUCCESS', payload: paymentPayload });
+          posStore.broadcastPaymentSuccess(paymentPayload);
+          ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: processedOrder.table, orderNumber, items: [] } });
         });
-        staffStore.recordStaffSale(settleStaffId, total);
-        updateServerPill(el);
+      });
 
-        showToast(`Payment processed for Table ${currentTable}! (Server: ${settleWaiter})`, 'success');
-        amountPaid = null;
-        calculatedTip = 0;
-        posStore.completeSettlement(currentTable);
-        posStore.resetOrderState();
-        updateTableInfo(el);
-        updateOrderTypeBadge(el);
-
-        // Reset Table status on floor plan
-        const ctx = posStore.getTableContext();
-        const num = parseInt(currentTable, 10);
-        const tbl = (!isNaN(num) ? tableStore.getTableByNumber(num) : null) || (ctx.tableId ? tableStore.getTableById(ctx.tableId) : null);
-        if (tbl) {
-          tableStore.updateTableStatus(tbl.id, 'AVAILABLE');
-        }
-
-        // Notify CFD of Payment Success
-        const paymentPayload = { tableId: currentTable, orderNumber, total, subtotal, tax, paymentMethod, change: 0 };
-        ws.send({ type: 'CFD_PAYMENT_SUCCESS', payload: paymentPayload });
-        posStore.broadcastPaymentSuccess(paymentPayload);
-        ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: currentTable, orderNumber, items: [] } });
-        updatePendingBillsCount(el);
-        renderPendingBillsModal(el);
-
-        const printPayload = {
-          orderId: settleOrderId,
-          items: JSON.parse(JSON.stringify(cart)),
-          subtotal,
-          tax,
-          total,
-          paymentMethod,
-          table: currentTable,
-          orderType: 'DINE_IN',
-          waiter: settleWaiter
-        };
-        setTimeout(() => { printReceipt(printPayload); }, 200);
-      } catch (err) {
-        console.error("Dine-in settlement failed", err);
-        showToast("Settlement failed: " + err.message, "error");
-        if (orderBtn) {
-          orderBtn.disabled = false;
-          orderBtn.textContent = 'Process Payment';
-        }
+      if (orderBtn) {
+        orderBtn.disabled = false;
+        orderBtn.textContent = 'Place Order & Pay';
       }
     } else {
       // Dine-in: Save as open tab (new or dirty)
@@ -2445,7 +2494,8 @@ async function submitOrder(el) {
         waiter: ctx.serverName || 'Staff',
         guests: posStore.getGuests() || 2,
         orderNumber,
-        orderId: finalOrderId
+        orderId: finalOrderId,
+        discount: activeDiscount
       });
       posStore.setCartStatus(currentTable, 'dispatched');
 

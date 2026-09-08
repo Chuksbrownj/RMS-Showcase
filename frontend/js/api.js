@@ -142,6 +142,15 @@ export async function updateSubTicketStatus(orderID, subTicketID, status) {
   );
 }
 
+/**
+ * PATCH /api/v1/orders/:orderID/notes
+ * @param {string} orderID
+ * @param {string} notes
+ */
+export async function updateOrderNotes(orderID, notes) {
+  return request('PATCH', `/api/v1/orders/${orderID}/notes`, { server_notes: notes });
+}
+
 /* ── Inventory ──────────────────────────────────────────────────────────── */
 
 export async function getInventory() {

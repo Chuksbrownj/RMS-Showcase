@@ -5,38 +5,60 @@
  */
 
 import { settingsStore } from './settingsStore.js';
-import { escpos, isWebSerialSupported } from './escpos.js';
+import { escpos, printerPool, isWebSerialSupported } from './escpos.js';
 import { formatCurrency } from './formatCurrency.js';
 import { BASE_URL } from './api.js';
 import { getToken } from './auth.js';
 
 /**
  * Generate and trigger printing of a receipt for a completed order.
- * Routes through ESC/POS WebSerial if a direct printer is connected,
- * otherwise falls back to non-blocking hidden iframe browser print.
  *
- * @param {Object} orderData - The completed order details
- * @param {Array}  orderData.items - Cart items [{item, qty, notes}]
- * @param {number} orderData.subtotal
- * @param {number} orderData.tax
- * @param {number} orderData.total
- * @param {string} orderData.paymentMethod
- * @param {string} orderData.orderId
- * @param {string} orderData.table
- * @param {string} orderData.orderType - 'WALK_IN' | 'DINE_IN'
- * @returns {Promise<boolean>} true if receipt was triggered, false if printer disabled/not found
+ * Routing priority:
+ *   1. Workspace-specific printer via printerPool (USB or Network).
+ *   2. Legacy ESC/POS singleton (escpos) if already connected and no workspace router is set.
+ *   3. Non-blocking hidden iframe browser print as final fallback.
+ *
+ * @param {Object} orderData        — The completed order details
+ * @param {string} [workspaceId]    — Override workspace; defaults to getWorkspaceId()
+ * @returns {Promise<boolean>} true if receipt was triggered
  */
-export async function printReceipt(orderData) {
+export async function printReceipt(orderData, workspaceId = null) {
   try {
     if (!orderData) return false;
 
+    // Resolve workspace from arg or auth context
+    let { getWorkspaceId, showToast } = {};
+    try {
+      const authMod = await import('./auth.js');
+      getWorkspaceId = authMod.getWorkspaceId;
+    } catch { getWorkspaceId = () => null; }
+    try {
+      const mainMod = await import('./main.js');
+      showToast = mainMod.showToast;
+    } catch { showToast = (msg) => console.warn('[Receipt]', msg); }
+
     const hw = settingsStore.getHardware();
     const printer = hw.posPrinter;
+    const ws = workspaceId || (typeof getWorkspaceId === 'function' ? getWorkspaceId() : null);
 
-    // If printer is disabled / set to 'none', skip
+    // If printer is disabled / set to 'none', skip entirely
     if (!printer || printer === 'none') return false;
 
-    // Route through ESC/POS if a WebSerial printer is connected
+    // ── Route 1: Workspace-aware printerPool ──────────────────────────────
+    // The pool checks settingsStore.getPrinterForWorkspace() and routes
+    // to the correct USB or Network printer.
+    const hasPrinters = (hw.printers || []).length > 0;
+    if (hasPrinters) {
+      const result = await printerPool.printReceipt(orderData, ws);
+      if (result.ok) return true;
+      // Surface actionable error to UI
+      if (result.error) {
+        showToast(result.error, 'warning');
+      }
+      // Fall through to browser print as last resort
+    }
+
+    // ── Route 2: Legacy ESC/POS singleton (already connected USB) ─────────
     if (isWebSerialSupported() && escpos.isConnected) {
       try {
         const success = await escpos.printReceipt(orderData, {
@@ -46,7 +68,7 @@ export async function printReceipt(orderData) {
         });
         if (success) return true;
       } catch (err) {
-        console.warn('[ReceiptPrinter] ESC/POS failed, falling back to browser print:', err);
+        console.warn('[ReceiptPrinter] ESC/POS singleton failed, falling back to browser print:', err);
       }
     }
 
@@ -115,11 +137,19 @@ export async function printReceipt(orderData) {
     // Totals
     lines.push(`Subtotal${''.padStart(19)}${fmt(orderData.subtotal || 0).padStart(8)}`);
     lines.push(`VAT (${taxRate}%)${''.padStart(16)}${fmt(orderData.tax || 0).padStart(8)}`);
+    if (orderData.discountAmount > 0) {
+      lines.push(`Discount${''.padStart(19)}-${fmt(orderData.discountAmount).padStart(7)}`);
+    }
     lines.push(divider);
-    lines.push(`Total:${''.padStart(21)}${fmt(orderData.total || 0).padStart(8)}`);
-    lines.push(`Tip:${''.padStart(23)}${fmt(orderData.calculatedTip || 0).padStart(8)}`);
-    lines.push(doubleDivider);
-    lines.push(`Total Amount Paid:${''.padStart(9)}${fmt(orderData.amountPaid || (orderData.total + (orderData.calculatedTip || 0))).padStart(8)}`);
+    const displayedTotal = orderData.amountPaid ? (orderData.amountPaid - (orderData.calculatedTip || 0)) : (orderData.netAmount || orderData.total || 0);
+    lines.push(`Total:${''.padStart(21)}${fmt(displayedTotal).padStart(8)}`);
+    if (orderData.calculatedTip > 0) {
+      lines.push(`Tip:${''.padStart(23)}${fmt(orderData.calculatedTip).padStart(8)}`);
+      lines.push(doubleDivider);
+      lines.push(`Total Amount Paid:${''.padStart(9)}${fmt(orderData.amountPaid).padStart(8)}`);
+    } else {
+      lines.push(doubleDivider);
+    }
 
     // Payment
     lines.push(`Payment: ${orderData.paymentMethod || 'Cash'}`);

@@ -471,15 +471,27 @@ function renderTransactionCard(tx) {
 
       <!-- Totals -->
       <div style="margin-top:12px; padding-top:12px; border-top:1px solid var(--color-surface-container-high);">
+        ${tx.serverNotes ? `<div style="padding:10px; background:rgba(255, 183, 3, 0.15); border:1px solid rgba(255, 183, 3, 0.4); border-radius:8px; margin-bottom:12px; color:#78350F; font-size:13px; font-weight:600;"><span class="material-symbols-outlined" style="font-size:14px; vertical-align:middle; margin-right:4px;">notes</span><strong>Note:</strong> ${tx.serverNotes}</div>` : ''}
+
         <div style="display:flex; justify-content:space-between; margin-bottom:6px; font-size:12px; color:var(--color-on-surface-variant); font-weight:600;">
           <span>Subtotal</span><span style="font-family:var(--font-mono); color:var(--color-on-surface); font-weight:700;">${formatCurrency(tx.subtotal || 0)}</span>
         </div>
         <div style="display:flex; justify-content:space-between; margin-bottom:8px; font-size:12px; color:var(--color-on-surface-variant); font-weight:600;">
           <span>VAT</span><span style="font-family:var(--font-mono); color:var(--color-on-surface); font-weight:700;">${formatCurrency(tx.tax || 0)}</span>
         </div>
+        ${tx.discountAmount > 0 ? `
+        <div style="display:flex; justify-content:space-between; margin-bottom:8px; font-size:12px; color:#DC2626; font-weight:600;">
+          <span>Discount (${tx.discountType === 'percent' ? '%' : 'Flat'})</span><span style="font-family:var(--font-mono); font-weight:700;">-${formatCurrency(tx.discountAmount)}</span>
+        </div>
+        ` : ''}
+        ${tx.calculatedTip > 0 ? `
+        <div style="display:flex; justify-content:space-between; margin-bottom:8px; font-size:12px; color:var(--color-primary); font-weight:600;">
+          <span>Tip</span><span style="font-family:var(--font-mono); font-weight:700;">+${formatCurrency(tx.calculatedTip)}</span>
+        </div>
+        ` : ''}
         <div style="display:flex; justify-content:space-between; padding-top:8px; border-top:1px solid var(--color-surface-container-high); font-size:15px; font-weight:800;">
-          <span style="color:var(--color-on-surface);">Total</span>
-          <span style="color:var(--color-on-surface); font-family:var(--font-mono); font-weight:900;">${formatCurrency(tx.total || 0)}</span>
+          <span style="color:var(--color-on-surface);">Total Paid</span>
+          <span style="color:var(--color-on-surface); font-family:var(--font-mono); font-weight:900;">${formatCurrency(tx.amountPaid || tx.total || 0)}</span>
         </div>
       </div>
     </div>

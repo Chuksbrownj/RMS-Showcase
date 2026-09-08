@@ -241,15 +241,17 @@ export function generateRevenueExpenseChartSVG(metrics = []) {
     formatCompactCurrency(0),
   ];
 
-  // Pick 5 evenly spaced X-axis labels across the 30-day timeline
-  const step = Math.floor((metrics.length - 1) / 4);
-  const xLabels = [
-    metrics[0]?.dateLabel || '1st',
-    metrics[step]?.dateLabel || '8th',
-    metrics[step * 2]?.dateLabel || '15th',
-    metrics[step * 3]?.dateLabel || '22nd',
-    metrics[metrics.length - 1]?.dateLabel || '30th',
-  ];
+  // Pick 5 evenly spaced X-axis labels across the timeline
+  const step = metrics.length > 1 ? Math.max(1, Math.floor((metrics.length - 1) / 4)) : 0;
+  const xLabels = metrics.length > 1
+    ? [
+        metrics[0]?.dateLabel || '1st',
+        metrics[step]?.dateLabel || '',
+        metrics[step * 2]?.dateLabel || '',
+        metrics[step * 3]?.dateLabel || '',
+        metrics[metrics.length - 1]?.dateLabel || '',
+      ]
+    : [metrics[0]?.dateLabel || 'Today', '', '', '', ''];
 
   // Coordinate mapping: viewBox 0 0 100 100
   // X: 2 to 98, Y: 10 (top) to 92 (baseline)
@@ -263,7 +265,10 @@ export function generateRevenueExpenseChartSVG(metrics = []) {
   let peakIndex = 0;
 
   metrics.forEach((m, idx) => {
-    const x = xMin + (idx / (metrics.length - 1)) * (xMax - xMin);
+    // Guard: when there is only one data point, place it at the horizontal center
+    const x = metrics.length > 1
+      ? xMin + (idx / (metrics.length - 1)) * (xMax - xMin)
+      : (xMin + xMax) / 2;
     const revClamped = Math.min(m.revenue, maxVal);
     const expClamped = Math.min(m.expenses, maxVal);
 

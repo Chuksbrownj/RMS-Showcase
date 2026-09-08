@@ -2,6 +2,7 @@ package transactions
 
 import (
 	"encoding/json"
+	"log"
 	"math"
 	"strconv"
 
@@ -75,10 +76,16 @@ func (h *Handler) CreateTransaction(c *fiber.Ctx) error {
 }
 
 func (h *Handler) createSingle(c *fiber.Ctx, tx models.Transaction) error {
-	// Validate workspace access
 	scope := middleware.GetScope(c)
-	if scope != nil && tx.WorkspaceID != "" {
-		if !scope.CanAccessWorkspace(tx.WorkspaceID) {
+	if scope != nil {
+		// Stamp workspace_id from the active JWT scope if the client didn't provide one.
+		// This is the primary mechanism for workspace isolation: the JWT carries the
+		// active workspace, so every transaction is permanently tagged to it.
+		if tx.WorkspaceID == "" && scope.WorkspaceScope != "" {
+			tx.WorkspaceID = scope.WorkspaceScope
+			log.Printf("[TX] createSingle: stamped workspace_id=%s from JWT scope for order %s", tx.WorkspaceID, tx.OrderID)
+		}
+		if tx.WorkspaceID != "" && !scope.CanAccessWorkspace(tx.WorkspaceID) {
 			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "access denied to this workspace"})
 		}
 	}
@@ -93,9 +100,12 @@ func (h *Handler) createSingle(c *fiber.Ctx, tx models.Transaction) error {
 }
 
 func (h *Handler) createBatch(c *fiber.Ctx, txs []models.Transaction, expectedTotal *float64) error {
-	// Validate workspace access for all transactions
 	scope := middleware.GetScope(c)
 	for i := range txs {
+		// Stamp workspace_id from JWT scope if client didn't send one.
+		if scope != nil && txs[i].WorkspaceID == "" && scope.WorkspaceScope != "" {
+			txs[i].WorkspaceID = scope.WorkspaceScope
+		}
 		if scope != nil && txs[i].WorkspaceID != "" {
 			if !scope.CanAccessWorkspace(txs[i].WorkspaceID) {
 				return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
@@ -103,6 +113,9 @@ func (h *Handler) createBatch(c *fiber.Ctx, txs []models.Transaction, expectedTo
 				})
 			}
 		}
+	}
+	if scope != nil && scope.WorkspaceScope != "" {
+		log.Printf("[TX] createBatch: stamping %d transactions with workspace_id=%s", len(txs), scope.WorkspaceScope)
 	}
 
 	// Server-side validation of the payer array before anything is persisted.
@@ -113,9 +126,14 @@ func (h *Handler) createBatch(c *fiber.Ctx, txs []models.Transaction, expectedTo
 				"error": "order_id is required (row " + strconv.Itoa(i+1) + ")",
 			})
 		}
-		if txs[i].Total <= 0 {
+		if txs[i].GrossAllocation < 0 {
 			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-				"error": "total must be greater than zero (row " + strconv.Itoa(i+1) + ")",
+				"error": "Negative gross allocation is not allowed.",
+			})
+		}
+		if txs[i].GrossAllocation == 0 && txs[i].Total == 0 {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+				"error": "Payment amount must be greater than zero.",
 			})
 		}
 		if len(txs) > 1 && txs[i].PayerLabel == "" {
@@ -123,18 +141,75 @@ func (h *Handler) createBatch(c *fiber.Ctx, txs []models.Transaction, expectedTo
 				"error": "payer_label is required for split payments (row " + strconv.Itoa(i+1) + ")",
 			})
 		}
-		sumCents += toCents(txs[i].Total)
+
+		// Backward compatibility: if GrossAllocation wasn't provided, use Total
+		if txs[i].GrossAllocation == 0 && txs[i].Total > 0 {
+			txs[i].GrossAllocation = txs[i].Total
+			txs[i].NetAmount = txs[i].Total
+		}
+
+		grossCents := toCents(txs[i].GrossAllocation)
+		discountCents := toCents(txs[i].DiscountAmount)
+		
+		if discountCents < 0 {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+				"error": "Discount amount cannot be negative.",
+			})
+		}
+		if discountCents > grossCents {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+				"error": "Discount amount cannot exceed the gross allocation.",
+			})
+		}
+
+		netCents := grossCents - discountCents
+		
+		// Force sanitize model
+		txs[i].NetAmount = float64(netCents) / 100
+		txs[i].Total = txs[i].NetAmount // Total strictly equals NetAmount for legacy reporting
+
+		amountPaidCents := toCents(txs[i].AmountPaid)
+		
+		// Tip reconciliation
+		if amountPaidCents > 0 && amountPaidCents < netCents {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+				"error": "Underpayment detected. Amount paid cannot be less than the net amount.",
+			})
+		}
+
+		// Calculate tip explicitly based on integers
+		if amountPaidCents > 0 {
+			txs[i].CalculatedTip = float64(amountPaidCents - netCents) / 100
+		}
+		
+		sumCents += grossCents
 	}
-	if expectedTotal != nil && sumCents != toCents(*expectedTotal) {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-			"error":          "contributions do not add up to the order total",
-			"expected_total": *expectedTotal,
-			"actual_total":   float64(sumCents) / 100,
-		})
+	
+	if expectedTotal != nil {
+		expectedCents := toCents(*expectedTotal)
+		if sumCents < expectedCents {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+				"error": "Payment is incomplete. The amounts do not cover the full bill.",
+			})
+		}
+		if sumCents > expectedCents {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+				"error": "Overpayment detected. The amounts exceed the full bill.",
+			})
+		}
 	}
 
 	if err := h.db.RecordTransactions(txs); err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		// Human-readable errors for database constraints
+		errMsg := err.Error()
+		if errMsg == "transaction: duplicate id in batch" || len(errMsg) > 20 && errMsg[:28] == "transaction: duplicate id" || errMsg == "UNIQUE constraint failed: transactions.id" || errMsg == "UNIQUE constraint failed: transactions.payment_batch_id" {
+			return c.Status(fiber.StatusConflict).JSON(fiber.Map{
+				"error": "This payment has already been processed. No duplicate payment was created.",
+			})
+		}
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
+			"error": "Payment was not completed. No money was recorded. Please try again.",
+		})
 	}
 
 	for i := range txs {

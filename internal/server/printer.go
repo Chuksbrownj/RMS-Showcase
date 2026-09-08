@@ -1,8 +1,10 @@
 package server
 
 import (
+	"encoding/base64"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -259,4 +261,71 @@ func (h *PrinterHandler) TestPrintTo(c *fiber.Ctx) error {
 	}
 
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": "test_printed"})
+}
+
+// printRawBytesRequest is the payload for /print/raw
+type printRawBytesRequest struct {
+	Address    string `json:"address"`     // "IP:port" e.g. "192.168.1.100:9100"
+	DataBase64 string `json:"data_base64"` // Base64-encoded ESC/POS byte stream
+}
+
+// PrintRawBytes receives pre-built ESC/POS bytes (base64-encoded) from the
+// frontend printerPool and forwards them over TCP to a network printer.
+//
+// This is the relay endpoint that enables workspace-based printer routing
+// for wireless / LAN printers that aren't directly connected via USB.
+//
+// POST /api/v1/print/raw
+func (h *PrinterHandler) PrintRawBytes(c *fiber.Ctx) error {
+	var req printRawBytesRequest
+	if err := c.BodyParser(&req); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, "invalid payload")
+	}
+
+	if req.Address == "" {
+		return fiber.NewError(fiber.StatusBadRequest, "address is required (e.g. 192.168.1.100:9100)")
+	}
+	if req.DataBase64 == "" {
+		return fiber.NewError(fiber.StatusBadRequest, "data_base64 is required")
+	}
+
+	// Decode base64 to raw bytes
+	data, err := decodeBase64(req.DataBase64)
+	if err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, "invalid base64: "+err.Error())
+	}
+
+	// Ensure the address has a port — default to 9100 (ESC/POS standard)
+	addr := req.Address
+	if !strings.Contains(addr, ":") {
+		addr = addr + ":9100"
+	}
+
+	// Build a temporary Config and route through the existing TCP transport
+	cfg := &printer.Config{
+		IP:   strings.Split(addr, ":")[0],
+		Port: parsePort(strings.Split(addr, ":")[1]),
+	}
+
+	if err := h.router.TestSpecific(cfg, data); err != nil {
+		return fiber.NewError(fiber.StatusServiceUnavailable,
+			fmt.Sprintf("printer at %s unreachable: %s", addr, err.Error()),
+		)
+	}
+
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": "printed", "address": addr, "bytes": len(data)})
+}
+
+// decodeBase64 decodes a standard base64 string to bytes.
+func decodeBase64(s string) ([]byte, error) {
+	return base64.StdEncoding.DecodeString(s)
+}
+
+// parsePort converts a port string to int, defaulting to 9100.
+func parsePort(s string) int {
+	p, err := strconv.Atoi(strings.TrimSpace(s))
+	if err != nil || p <= 0 || p > 65535 {
+		return 9100
+	}
+	return p
 }

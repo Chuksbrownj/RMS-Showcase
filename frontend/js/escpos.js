@@ -618,9 +618,199 @@ class ESCPOSClient {
   }
 }
 
-/* ── Singleton Export ────────────────────────────────────────────────────── */
+/* ── Singleton Export (default global client) ────────────────────────────── */
 
+/** Legacy single-printer singleton — still used when no workspace context is available. */
 export const escpos = new ESCPOSClient();
+
+/* ── Workspace-Aware Printer Pool ────────────────────────────────────────── */
+
+/**
+ * ESCPOSClientPool
+ *
+ * Manages a separate ESCPOSClient per workspace-routed printer.
+ * USB printers are addressed via WebSerial.
+ * Network printers are addressed via a small HTTP relay at /api/v1/print/raw
+ * (the Go backend forwards raw ESC/POS bytes to the target IP:port over TCP).
+ *
+ * Usage:
+ *   import { printerPool } from './escpos.js';
+ *   const ok = await printerPool.printReceipt(orderData, workspaceId);
+ */
+class ESCPOSClientPool {
+  constructor() {
+    /** @type {Map<string, ESCPOSClient>} */
+    this._clients = new Map();   // key = printer.id
+    this._networkPending = new Map(); // debounce map for network jobs
+  }
+
+  /**
+   * Get or create the ESCPOSClient for a given printer config.
+   * @param {{ id, name, type, address, workspace_id }} printerCfg
+   * @returns {ESCPOSClient}
+   */
+  _getClient(printerCfg) {
+    if (!this._clients.has(printerCfg.id)) {
+      this._clients.set(printerCfg.id, new ESCPOSClient());
+    }
+    return this._clients.get(printerCfg.id);
+  }
+
+  /**
+   * Attempt to connect (USB only; network printers don't need a persistent connection).
+   * @param {{ id, name, type, address, workspace_id }} printerCfg
+   * @returns {Promise<boolean>}
+   */
+  async connect(printerCfg) {
+    if (printerCfg.type === 'Network') return true; // network printers use HTTP relay
+    const client = this._getClient(printerCfg);
+    if (client.isConnected) return true;
+    return client.autoConnect() || client.connect();
+  }
+
+  /**
+   * Print a receipt routed to the correct workspace printer.
+   *
+   * @param {Object} orderData     — The full receipt payload
+   * @param {string} workspaceId   — e.g. 'RESTAURANT' | 'BAR_GRILL'
+   * @param {Object} [options]     — { cutPaper, openDrawer, feedLines }
+   * @returns {Promise<{ ok: boolean, error?: string }>}
+   */
+  async printReceipt(orderData, workspaceId, options = {}) {
+    let settingsStore;
+    try {
+      const mod = await import('./settingsStore.js');
+      settingsStore = mod.settingsStore;
+    } catch {
+      return { ok: false, error: 'Could not load settingsStore' };
+    }
+
+    const printerCfg = settingsStore.getPrinterForWorkspace(workspaceId);
+
+    // ── No printer configured ───────────────────────────────────────────────
+    if (!printerCfg) {
+      const wsLabel = workspaceId === 'BAR_GRILL' ? 'Bar & Grill' : (workspaceId || 'this workspace');
+      const msg = `No printer configured for ${wsLabel}. Please add one in Settings → Hardware.`;
+      console.warn('[PrinterPool]', msg);
+      return { ok: false, error: msg };
+    }
+
+    // ── Network Printer (TCP relay via backend) ─────────────────────────────
+    if (printerCfg.type === 'Network') {
+      return this._printNetwork(orderData, printerCfg, options);
+    }
+
+    // ── USB / WebSerial Printer ─────────────────────────────────────────────
+    if (!isWebSerialSupported()) {
+      return { ok: false, error: 'WebSerial API is not supported in this browser. Use Chrome or Edge.' };
+    }
+
+    const client = this._getClient(printerCfg);
+
+    // Auto-reconnect if not connected
+    if (!client.isConnected) {
+      const reconnected = await client.autoConnect().catch(() => false);
+      if (!reconnected) {
+        const wsLabel = workspaceId === 'BAR_GRILL' ? 'Bar & Grill' : (workspaceId || 'this workspace');
+        const msg = `Printer offline for ${wsLabel} ("${printerCfg.name}"). Please reconnect the USB cable and try again.`;
+        console.warn('[PrinterPool]', msg);
+        return { ok: false, error: msg };
+      }
+    }
+
+    try {
+      const ok = await client.printReceipt(orderData, {
+        cutPaper:  options.cutPaper  ?? true,
+        openDrawer: options.openDrawer ?? false,
+        feedLines:  options.feedLines  ?? 3,
+      });
+      return ok ? { ok: true } : { ok: false, error: 'ESC/POS job returned false' };
+    } catch (err) {
+      const wsLabel = workspaceId === 'BAR_GRILL' ? 'Bar & Grill' : (workspaceId || 'this workspace');
+      const msg = `Printer error for ${wsLabel}: ${err.message}`;
+      console.error('[PrinterPool]', msg, err);
+      return { ok: false, error: msg };
+    }
+  }
+
+  /**
+   * Send a print job to a network printer via the Go HTTP relay endpoint.
+   * The backend (POST /api/v1/print/raw) accepts { address, data_base64 } and
+   * opens a raw TCP socket to address:port, writes the bytes, and closes.
+   *
+   * @param {Object} orderData
+   * @param {{ id, name, address, workspace_id }} printerCfg
+   * @param {Object} options
+   * @returns {Promise<{ ok: boolean, error?: string }>}
+   */
+  async _printNetwork(orderData, printerCfg, options = {}) {
+    // Build a minimal ESC/POS byte stream via a temporary in-memory client
+    const tempClient = new ESCPOSClient();
+    tempClient._connected = true; // spoof connection so printReceipt builds the buffer
+
+    // Monkey-patch _write to collect bytes instead of sending to a serial port
+    const buffers = [];
+    tempClient._write = async (data) => { buffers.push(data); };
+
+    try {
+      await tempClient.printReceipt(orderData, {
+        cutPaper:   options.cutPaper   ?? true,
+        openDrawer: false,
+        feedLines:  options.feedLines  ?? 3,
+      });
+    } catch (buildErr) {
+      return { ok: false, error: `Failed to build print buffer: ${buildErr.message}` };
+    }
+
+    // Merge all Uint8Arrays into one
+    const totalLen = buffers.reduce((s, b) => s + b.length, 0);
+    const merged = new Uint8Array(totalLen);
+    let offset = 0;
+    for (const buf of buffers) { merged.set(buf, offset); offset += buf.length; }
+
+    // Base64-encode for JSON transport
+    const base64 = btoa(String.fromCharCode(...merged));
+
+    try {
+      const { getToken } = await import('./auth.js');
+      const res = await fetch('/api/v1/print/raw', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(getToken() ? { 'Authorization': `Bearer ${getToken()}` } : {}),
+        },
+        body: JSON.stringify({ address: printerCfg.address, data_base64: base64 }),
+      });
+
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        const wsLabel = printerCfg.workspace_id === 'BAR_GRILL' ? 'Bar & Grill' : (printerCfg.workspace_id || 'this workspace');
+        const msg = body.error || `Printer offline for ${wsLabel} ("${printerCfg.name}") — HTTP ${res.status}`;
+        console.warn('[PrinterPool]', msg);
+        return { ok: false, error: msg };
+      }
+
+      return { ok: true };
+    } catch (netErr) {
+      const wsLabel = printerCfg.workspace_id === 'BAR_GRILL' ? 'Bar & Grill' : (printerCfg.workspace_id || 'this workspace');
+      const msg = `Network print failed for ${wsLabel}: ${netErr.message}`;
+      console.error('[PrinterPool]', msg);
+      return { ok: false, error: msg };
+    }
+  }
+
+  /**
+   * Disconnect all managed clients (call on logout or app teardown).
+   */
+  async disconnectAll() {
+    for (const [, client] of this._clients) {
+      try { await client.disconnect(); } catch (_) {}
+    }
+    this._clients.clear();
+  }
+}
+
+export const printerPool = new ESCPOSClientPool();
 
 /* ── Re-export constants for advanced usage ──────────────────────────────── */
 

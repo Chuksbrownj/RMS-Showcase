@@ -2131,3 +2131,452 @@ n  /* Page setup for thermal printers */
   }
 }
 
+/* ══════════════════════════════════════════════════════════════════════════
+   Staff Management UI Polish (CSS-only)
+   ══════════════════════════════════════════════════════════════════════════ */
+
+/* ---- 1. Role badge legibility: white text on dark mode badges ---------- */
+/* Role pills live in the Directory table's "Role" column. The directory
+   renders light-theme tokens unconditionally, so force high-contrast white. */
+[data-theme="dark"] #screen-staff td .chip:not(.chip--ready):not(.chip--pending):not(.chip--cancelled),
+.dark #screen-staff td .chip:not(.chip--ready):not(.chip--pending):not(.chip--cancelled) {
+  color: #FFFFFF !important;
+}
+
+/* Light mode already uses dark text on pale fills — leave untouched. */
+
+/* Preserve the gold "ADMIN" chip inside the Audit Log tab button —
+   gold-on-gold-faint would lose contrast if forced to white. */
+[data-theme="dark"] #screen-staff .staff-tab-btn .chip,
+.dark #screen-staff .staff-tab-btn .chip {
+  color: #FFB703 !important;
+}
+
+/* ---- 2. Flat badges: no borders, no indicator dots --------------------- */
+/* All directory table pills (Role, Workspace, Biometrics, Pay, Status)
+   become flat shapes — no outlines. Inline and modifier-class borders
+   (chip--ready / chip--cancelled) are overridden in both themes. */
+#screen-staff td .chip {
+  border: none !important;
+}
+
+/* .chip::before draws a currentColor dot — hide it for the directory
+   pills so badges contain text only. (Role badges also carried an
+   inline dot span, removed from the row template.) */
+#screen-staff td .chip::before {
+  display: none;
+}
+
+/* ---- 3. Flat buttons: remove borders on tabs + directory filters ------- */
+/* Tab navigation (Directory, Roster, Permissions, Timecards, Audit Log) */
+.staff-tab-btn,
+.staff-tab-btn:hover,
+.staff-tab-btn:focus,
+.staff-tab-btn--active,
+.staff-tab-btn--active:hover {
+  border: none !important;
+}
+
+/* Directory filter buttons (All, Waitstaff, Manager, Chef/Bartender, Superadmin) */
+.inv-tab-btn,
+.inv-tab-btn:hover,
+.inv-tab-btn:focus,
+.inv-tab-btn--active,
+.inv-tab-btn--active:hover {
+  border: none !important;
+}
+
+/* ---- 4. Flat header pills: no borders ---------------------------------- */
+/* Top-right summary pills (Active, Scheduled Today, Hours This Week). */
+.staff-stat-pill--active,
+.staff-stat-pill--scheduled,
+.staff-stat-pill--hours {
+  border: none !important;
+}
+
+/* ---- 5. Flat tab container: no surrounding border ---------------------- */
+/* The pill tray wrapping the module tabs is a .card — strip its outline so
+   it sits flat against the background (tabs are already borderless). */
+#screen-staff .card:has(> .staff-tab-btn) {
+  border: none !important;
+}
+
+/* ---- 6. Flat roster pills: publish + shift badges ---------------------- */
+.roster-publish-badge--published,
+.roster-publish-badge--draft,
+.roster-shift-badge--morning,
+.roster-shift-badge--afternoon,
+.roster-shift-badge--night {
+  border: none !important;
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   POS Module UI Polish (flat design)
+   ══════════════════════════════════════════════════════════════════════════ */
+
+/* ---- 1. Category filter tabs: flat, no outlines ------------------------ */
+.pos-cat-btn,
+.pos-cat-btn:hover {
+  border: none !important;
+}
+.pos-cat-btn.card--active {
+  border: none !important;
+  /* Keep the card drop shadow, drop the 1px selection ring. */
+  box-shadow: var(--shadow-card) !important;
+}
+
+/* ---- 2. Order action buttons: flat ------------------------------------- */
+/* Hold Order (the only listed action with a border; Clear, Walk-in/Dine-in,
+   Note, and Cash/Card/Mobile already declare border:none inline). */
+#btn-hold-active-order {
+  border: none !important;
+}
+
+/* ---- 3. Indicator dots -------------------------------------------------- */
+/* Sales chip dot inside the server switcher pill (next to the server name). */
+#btn-pos-server-switcher .chip::before {
+  display: none;
+}
+
+/* .chip::before dot on the quick "Switch Table" chip (its literal ● was
+   removed from the template). */
+#btn-quick-switch-table::before {
+  display: none;
+}
+
+/* ---- 4. Global workspace switcher (top nav): legible + flat ------------- */
+/* The buttons previously had no CSS at all, so UA defaults left the text
+   too dark against the dark nav; give them the app's pill treatment. */
+.ws-selector-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 12px;
+  border: none;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--color-on-surface);
+  font-family: var(--font-primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.ws-selector-btn:hover {
+  background: var(--color-surface-container-high);
+  color: #FFFFFF;
+}
+.ws-selector-btn--active {
+  background: var(--color-primary-container);
+  color: var(--color-on-primary-container);
+}
+
+/* ---- 5. Toolbar buttons: Pending Bills & Held Orders, flat ------------- */
+#btn-open-pending-bills,
+#btn-open-pending-bills:hover,
+#btn-open-pending-bills:focus,
+#btn-open-pending-bills:active,
+#btn-open-held-orders,
+#btn-open-held-orders:hover,
+#btn-open-held-orders:focus,
+#btn-open-held-orders:active {
+  border: none !important;
+}
+
+/* ---- 6. Order type badge (Walk-in / Dine-in): flat, dotless, legible ---- */
+#pos-order-type-badge {
+  border: none !important;
+  /* Moderate warm tint — brighter than the old dark text, softer than
+     the white order number (#159) rendered next to it. */
+  color: #FFD88A !important;
+}
+#pos-order-type-badge::before {
+  display: none;
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   Payment Processor Modal
+   ══════════════════════════════════════════════════════════════════════════ */
+.payment-processor-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 9000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+.payment-processor-modal.hidden {
+  display: none !important;
+}
+
+.pp-overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+
+.pp-content {
+  position: relative;
+  z-index: 1;
+  background: var(--color-surface-container, #1e1e2e);
+  border: 1px solid var(--color-surface-container-high, #2a2a3c);
+  border-radius: 20px;
+  width: 100%;
+  max-width: 520px;
+  max-height: 90vh;
+  overflow-y: auto;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
+  animation: modalScale 0.2s ease-out;
+}
+
+.pp-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 20px 24px 0;
+}
+.pp-header h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 800;
+  color: var(--color-on-surface, #fff);
+}
+.pp-close {
+  background: none;
+  border: none;
+  color: var(--color-on-surface-variant, #aaa);
+  font-size: 22px;
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: 8px;
+  line-height: 1;
+}
+.pp-close:hover {
+  background: var(--color-surface-container-high, #2a2a3c);
+}
+
+.pp-body {
+  padding: 16px 24px;
+}
+
+.pp-summary {
+  background: var(--color-surface-container-high, #2a2a3c);
+  border-radius: 12px;
+  padding: 14px 16px;
+  margin-bottom: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pp-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 14px;
+  color: var(--color-on-surface-variant, #aaa);
+}
+.pp-total {
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--color-primary, #FFB703);
+  border-top: 1px solid var(--color-outline, #333);
+  padding-top: 8px;
+  margin-top: 4px;
+}
+
+.pp-split-toggle {
+  margin-bottom: 14px;
+  font-size: 14px;
+  color: var(--color-on-surface, #fff);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pp-split-toggle label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.pp-payers-container {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-bottom: 12px;
+}
+
+.pp-payer-row {
+  background: var(--color-surface-container-high, #2a2a3c);
+  border-radius: 12px;
+  padding: 14px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: flex-end;
+}
+
+.pp-payer-label,
+.pp-payer-amount-group,
+.pp-payer-tip-group,
+.pp-payer-method-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pp-payer-amount-group { flex: 2; min-width: 110px; }
+.pp-payer-tip-group    { flex: 1; min-width: 80px; }
+.pp-payer-method-group { flex: 1.5; min-width: 100px; }
+
+.pp-payer-row label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--color-on-surface-variant, #888);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.pp-payer-row input[type="number"],
+.pp-payer-row input[type="text"],
+.pp-payer-row select {
+  background: var(--color-surface, #141420);
+  border: 1px solid var(--color-outline, #333);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 14px;
+  color: var(--color-on-surface, #fff);
+  width: 100%;
+}
+.pp-payer-row input:focus,
+.pp-payer-row select:focus {
+  outline: none;
+  border-color: var(--color-primary, #FFB703);
+  box-shadow: 0 0 0 2px rgba(255, 183, 3, 0.2);
+}
+
+.pp-remove-payer {
+  background: rgba(255, 82, 82, 0.15);
+  border: 1px solid rgba(255, 82, 82, 0.35);
+  color: #FF5252;
+  border-radius: 8px;
+  width: 32px;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-size: 16px;
+  align-self: flex-end;
+}
+.pp-remove-payer:hover {
+  background: rgba(255, 82, 82, 0.3);
+}
+
+.pp-balance-status {
+  text-align: center;
+  font-size: 13px;
+  font-weight: 700;
+  padding: 8px 14px;
+  border-radius: 8px;
+  margin-bottom: 8px;
+}
+.pp-balance-status.ready {
+  background: rgba(75, 220, 161, 0.15);
+  color: #4BDCA1;
+}
+.pp-balance-status.short {
+  background: rgba(255, 183, 3, 0.15);
+  color: #FFB703;
+}
+.pp-balance-status.over {
+  background: rgba(255, 82, 82, 0.15);
+  color: #FF5252;
+}
+
+.pp-footer {
+  padding: 0 24px 20px;
+  display: flex;
+  gap: 10px;
+}
+.pp-add-payer {
+  flex: 1;
+}
+.pp-process {
+  flex: 2;
+  height: 48px;
+  font-size: 15px;
+  font-weight: 800;
+}
+.pp-footer .pp-add-payer.hidden {
+  display: none;
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   Inventory Module UI Polish (CSS-only, flat design)
+   ══════════════════════════════════════════════════════════════════════════ */
+
+/* ---- 1. Metric cards: no borders --------------------------------------- */
+/* The four KPI cards (Total Tracked SKUs, Low Stock Alerts, Out of Stock,
+   Total Stock Value) carry inline 1px outlines — flatten them. */
+#screen-inventory #inv-metrics-container .stat-card {
+  border: none !important;
+}
+
+/* ---- 2. Table badges: flat, dotless ------------------------------------ */
+/* Category/SKU (2nd column) and Status (6th column) pills: strip outlines
+   in both themes — covers modifier-class borders (chip--restaurant etc.)
+   and the inline border on status chips. */
+#screen-inventory tbody td:nth-child(2) .chip,
+#screen-inventory tbody td:nth-child(6) .chip {
+  border: none !important;
+}
+
+/* .chip::before draws a currentColor dot before the label — hide it so
+   badges display text only. */
+#screen-inventory tbody td:nth-child(2) .chip::before,
+#screen-inventory tbody td:nth-child(6) .chip::before {
+  display: none;
+}
+
+/* Status chips also embed a literal 6px dot span in the row template
+   (inline style contains border-radius:50%). Hide it too — together with
+   ::before this removes the "• •" double dot. */
+#screen-inventory tbody td:nth-child(2) .chip > span[style*="border-radius:50%"],
+#screen-inventory tbody td:nth-child(6) .chip > span[style*="border-radius:50%"] {
+  display: none !important;
+}
+
+/* ---- 3. Filter + search controls: flat --------------------------------- */
+/* Category tab tray (All Items / Bar & Grill / Restaurant / Exclusive /
+   Raw Ingredients) has an inline 1px outline around the pill group. */
+#screen-inventory div[style*="display:flex"][style*="gap:8px"][style*="border-radius:var(--radius-xl)"] {
+  border: none !important;
+}
+
+/* The tab pills themselves. */
+#screen-inventory .inv-tab-btn,
+#screen-inventory .inv-tab-btn:hover,
+#screen-inventory .inv-tab-btn:focus,
+#screen-inventory .inv-tab-btn--active,
+#screen-inventory .inv-tab-btn--active:hover {
+  border: none !important;
+}
+
+/* "Low Stock Only" filter toggle (btn-secondary carries a 1px outline). */
+#screen-inventory #btn-toggle-lowstock,
+#screen-inventory #btn-toggle-lowstock:hover,
+#screen-inventory #btn-toggle-lowstock:focus {
+  border: none !important;
+}
+
+/* Search input: drop the outline and the focus ring for a flat field. */
+#screen-inventory #inv-search-input {
+  border: none !important;
+}
+#screen-inventory #inv-search-input:focus {
+  border: none !important;
+  box-shadow: none !important;
+}

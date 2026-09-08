@@ -18,6 +18,7 @@ type RefundRequest struct {
 type Transaction struct {
 	ID             string            `json:"id"`
 	OrderID        string            `json:"orderId"`
+	PaymentBatchID string            `json:"paymentBatchId,omitempty"`
 	WorkspaceID    string            `json:"workspace_id"` // Settlement workspace
 	PayerLabel     string            `json:"payerLabel,omitempty"`
 	PayerIndex     int               `json:"payerIndex,omitempty"`
@@ -25,7 +26,11 @@ type Transaction struct {
 	Items          []TransactionItem `json:"items"`
 	Subtotal       float64           `json:"subtotal"`
 	Tax            float64           `json:"tax"`
-	Total          float64           `json:"total"`
+	Total          float64           `json:"total"` // Legacy: strictly equals NetAmount for backward-compatible reporting
+	GrossAllocation float64          `json:"grossAllocation,omitempty"`
+	DiscountAmount float64           `json:"discountAmount,omitempty"`
+	DiscountType   string            `json:"discountType,omitempty"`
+	NetAmount      float64           `json:"netAmount,omitempty"`
 	AmountPaid     float64           `json:"amountPaid,omitempty"`
 	CalculatedTip  float64           `json:"calculatedTip,omitempty"`
 	PaymentMethod  string            `json:"paymentMethod"`
@@ -38,4 +43,5 @@ type Transaction struct {
 	Status         string            `json:"status,omitempty"`
 	RefundedAmount float64           `json:"refundedAmount,omitempty"`
 	RefundLogs     string            `json:"refundLogs,omitempty"`
+	ServerNotes    string            `json:"serverNotes,omitempty"`
 }

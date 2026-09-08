@@ -270,7 +270,7 @@ class AuditStore {
       totalTips: Number(tipTotal.toFixed(2)),
       cashTipTotal: Number(cashTipTotal.toFixed(2)),
       expectedCash,
-      orderCount: shiftTxs.length,
+      orderCount: new Set(shiftTxs.map(tx => tx.orderId)).size,
       shiftTxs
     };
   }
