@@ -376,25 +376,48 @@ class ESCPOSClient {
       const dateStr = now.toLocaleDateString();
       const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
       const fmt = (n) => formatCurrency(n);
-      const divider = '─'.repeat(32);
-      const doubleDivider = '═'.repeat(32);
+      const divider = '-'.repeat(48);
+      const doubleDivider = '='.repeat(48);
+
+      const centerText = (text) => {
+        const textStr = String(text).trim();
+        if (textStr.length >= 48) return textStr.slice(0, 48);
+        const padLeft = Math.floor((48 - textStr.length) / 2);
+        return ' '.repeat(padLeft) + textStr;
+      };
+
+      const printTotalRow = async (label, value, isDoubleHeight = false) => {
+        const valStr = fmt(value);
+        const spaces = 48 - label.length - valStr.length;
+        const padStr = spaces > 0 ? ' '.repeat(spaces) : ' ';
+        if (isDoubleHeight) await this._write(CMD.DOUBLE_HEIGHT);
+        await this.writeText(`${label}${padStr}${valStr}`);
+        if (isDoubleHeight) await this._write(CMD.NORMAL);
+      };
 
       const printCopy = async (label) => {
-        // Header
-        await this._write(CMD.ALIGN_CENTER);
+        // Header (Center-aligned relative to 48 chars)
+        await this._write(CMD.ALIGN_LEFT); // Use exact text padding for precise center
         await this._write(CMD.DOUBLE_BOTH);
+        // For double width/height, the line width is effectively 24 characters
+        const doubleCenter = (text) => {
+           const t = String(text).trim();
+           if (t.length >= 24) return t.slice(0, 24);
+           const pLeft = Math.floor((24 - t.length) / 2);
+           return ' '.repeat(pLeft) + t;
+        };
+        
         if (header) {
-          await this.writeText(header);
+          await this.writeText(doubleCenter(header));
         } else {
-          await this.writeText(businessName);
+          await this.writeText(doubleCenter(businessName));
         }
         await this._write(CMD.NORMAL);
-        if (general.phone) await this.writeText(general.phone);
-        if (general.email) await this.writeText(general.email);
+        if (general.phone) await this.writeText(centerText(general.phone));
+        if (general.email) await this.writeText(centerText(general.email));
         await this.writeText(doubleDivider);
 
         // Order info
-        await this._write(CMD.ALIGN_LEFT);
         await this.writeText(`Order:  #${orderData.orderId.slice(-4)}`);
         await this.writeText(`Table:  ${orderData.table}`);
         await this.writeText(`Type:   ${orderData.orderType === 'WALK_IN' ? 'Walk-in' : 'Dine-in'}`);
@@ -403,7 +426,7 @@ class ESCPOSClient {
 
         // Items header
         await this._write(CMD.BOLD_ON);
-        await this.writeText('ITEM                        QTY   AMT');
+        await this.writeText('ITEM'.padEnd(28) + ' ' + 'QTY'.padStart(6) + ' ' + 'AMT'.padStart(12));
         await this._write(CMD.BOLD_OFF);
         await this.writeText(divider);
 
@@ -415,10 +438,13 @@ class ESCPOSClient {
             : (c.price || 0);
           const qty = c.qty || 1;
           const lineTotal = price * qty;
-          const nameCol = name.length > 21 ? name.slice(0, 20) + '…' : name.padEnd(21);
-          const qtyCol = String(qty).padStart(4);
-          const amtCol = fmt(lineTotal).padStart(8);
-          await this.writeText(`${nameCol}   ${qtyCol}  ${amtCol}`);
+          
+          // 28 + 1 + 6 + 1 + 12 = 48
+          const nameCol = name.length > 28 ? name.slice(0, 25) + '...' : name.padEnd(28);
+          const qtyCol = String(qty).padStart(6);
+          const amtCol = fmt(lineTotal).padStart(12);
+          
+          await this.writeText(`${nameCol} ${qtyCol} ${amtCol}`);
           if (c.notes) {
             await this.writeText(`  Note: ${c.notes}`);
           }
@@ -426,17 +452,16 @@ class ESCPOSClient {
         await this.writeText(divider);
 
         // Totals
-        await this.writeText(`Subtotal${''.padStart(19)}${fmt(orderData.subtotal).padStart(8)}`);
-        await this.writeText(`VAT (${taxRate}%)${''.padStart(16)}${fmt(orderData.tax).padStart(8)}`);
+        await printTotalRow('Subtotal', orderData.subtotal);
+        await printTotalRow(`VAT (${taxRate}%)`, orderData.tax);
         await this.writeText(divider);
-        await this._write(CMD.DOUBLE_HEIGHT);
-        await this.writeText(`Total:${''.padStart(21)}${fmt(orderData.total).padStart(8)}`);
-        await this._write(CMD.NORMAL);
-        await this.writeText(`Tip:${''.padStart(23)}${fmt(orderData.calculatedTip || 0).padStart(8)}`);
+        await printTotalRow('Total:', orderData.total, true);
+        await printTotalRow('Tip:', orderData.calculatedTip || 0);
         await this.writeText(doubleDivider);
-        await this.writeText(`Total Amount Paid:${''.padStart(9)}${fmt(orderData.amountPaid || (orderData.total + (orderData.calculatedTip || 0))).padStart(8)}`);
+        await printTotalRow('Total Amount Paid:', orderData.amountPaid || (orderData.total + (orderData.calculatedTip || 0)));
 
         // Payment
+        await this.writeText('');
         await this.writeText(`Payment: ${orderData.paymentMethod}`);
         await this.writeText('');
 
@@ -448,29 +473,26 @@ class ESCPOSClient {
 
         // Footer
         if (footer) {
-          await this._write(CMD.ALIGN_CENTER);
-          await this.writeText(footer);
+          await this.writeText(centerText(footer));
+          await this.writeText('');
         }
-        await this.writeText('');
-        await this.writeText('Thank you!');
-        await this.writeText('');
       };
 
-      // Print merchant copy
-      await printCopy('MERCHANT COPY');
+      // Print primary receipt (Customer Receipt)
+      await printCopy('RECEIPT');
 
-      // Print customer copy if enabled
+      // Print secondary duplicate copy if enabled (e.g. for merchant/kitchen)
       if (showCustomerCopy) {
         await this._write(CMD.CUT_PARTIAL);
         await new Promise(r => setTimeout(r, 500)); // Wait for paper feed
 
         await this._write(CMD.ALIGN_CENTER);
         await this._write(CMD.BOLD_ON);
-        await this.writeText('--- CUSTOMER COPY ---');
+        await this.writeText('--- DUPLICATE COPY ---');
         await this._write(CMD.BOLD_OFF);
         await this.writeText('');
 
-        await printCopy('CUSTOMER COPY');
+        await printCopy('DUPLICATE COPY');
       }
 
       // Feed and cut
@@ -516,7 +538,7 @@ class ESCPOSClient {
       await this.writeText(`Order #${ticket.orderId.slice(-4)}  Table ${ticket.table}`);
       await this._write(CMD.BOLD_OFF);
       await this.writeText(`Time: ${timeStr}  Type: ${ticket.orderType}`);
-      await this.writeText('─'.repeat(32));
+      await this.writeText('─'.repeat(48));
 
       for (const item of ticket.items) {
         await this._write(CMD.BOLD_ON);
@@ -529,7 +551,7 @@ class ESCPOSClient {
         }
       }
 
-      await this.writeText('─'.repeat(32));
+      await this.writeText('─'.repeat(48));
       for (let i = 0; i < 3; i++) await this._write(CMD.FEED_LINE);
       await this._write(CMD.CUT_PARTIAL);
 

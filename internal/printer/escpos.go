@@ -16,7 +16,7 @@ var (
 	escLeft   = []byte{0x1B, 0x61, 0x00}
 	escCut    = []byte{0x1D, 0x56, 0x41, 0x00}
 	lf        = []byte{0x0A}
-	divider   = []byte("--------------------------------\n")
+	divider   = []byte("------------------------------------------------\n")
 )
 
 // safeSlice returns s truncated to at most n characters.
@@ -24,7 +24,7 @@ func safeSlice(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n]
+	return s[:n-3] + "..."
 }
 
 type Formatter struct{}
@@ -48,7 +48,7 @@ func (f *Formatter) FormatSubTicket(ticket models.SubTicket) []byte {
 	buf.Write(divider)
 
 	for _, item := range ticket.Items {
-		line := fmt.Sprintf("%-20s x%d\n", item.Name, item.Quantity)
+		line := fmt.Sprintf("%-42s x%-3d\n", safeSlice(item.Name, 42), item.Quantity)
 		buf.WriteString(line)
 		if item.Notes != "" {
 			buf.WriteString(fmt.Sprintf("  * %s\n", item.Notes))

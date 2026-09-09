@@ -53,6 +53,9 @@ type ConsolidatedDashboard struct {
 
 	// IsGlobalView indicates whether this is a global/consolidated view or workspace-scoped view.
 	IsGlobalView bool `json:"isGlobalView"`
+
+	// OutOfStock indicates the number of inventory items with zero or negative stock within the current scope.
+	OutOfStock int `json:"outOfStock"`
 }
 
 // GetConsolidatedDashboard returns aggregated dashboard data.
@@ -102,6 +105,16 @@ func (h *Handler) GetConsolidatedDashboard(c *fiber.Ctx) error {
 	}
 
 	dashboard := h.aggregateDashboard(orders, transactions)
+
+	// Fetch inventory to compute OutOfStock metric scoped to workspace
+	inventory, err := h.db.ListInventoryScoped(workspaceScope, false)
+	if err == nil {
+		for _, item := range inventory {
+			if item.Quantity <= 0 {
+				dashboard.OutOfStock++
+			}
+		}
+	}
 
 	// Add metadata about the current view scope
 	dashboard.ViewScope = models.WorkspaceID(workspaceScope)

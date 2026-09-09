@@ -14,17 +14,17 @@ const NUMBER_FORMATTER = new Intl.NumberFormat('en-US', {
 });
 
 // In-memory cache for active currency symbol
-let cachedCurrencySymbol = '$';
+let cachedCurrencySymbol = '₦';
 
 try {
-  cachedCurrencySymbol = settingsStore.getCurrencySymbol() || '$';
+  cachedCurrencySymbol = settingsStore.getCurrencySymbol() || '₦';
   settingsStore.subscribe((state) => {
     if (state && state.general && state.general.currencySymbol) {
       cachedCurrencySymbol = state.general.currencySymbol;
     }
   });
 } catch {
-  cachedCurrencySymbol = '$';
+  cachedCurrencySymbol = '₦';
 }
 
 /**

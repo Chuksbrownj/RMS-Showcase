@@ -16,7 +16,8 @@ import { getToken } from './auth.js';
  * Routing priority:
  *   1. Workspace-specific printer via printerPool (USB or Network).
  *   2. Legacy ESC/POS singleton (escpos) if already connected and no workspace router is set.
- *   3. Non-blocking hidden iframe browser print as final fallback.
+ *   3. Silent backend HTTP print endpoint (xprinter.exe bridge).
+ *   4. Non-blocking hidden iframe browser print as final fallback.
  *
  * @param {Object} orderData        — The completed order details
  * @param {string} [workspaceId]    — Override workspace; defaults to getWorkspaceId()
@@ -27,7 +28,7 @@ export async function printReceipt(orderData, workspaceId = null) {
     if (!orderData) return false;
 
     // Resolve workspace from arg or auth context
-    let { getWorkspaceId, showToast } = {};
+    let getWorkspaceId, showToast;
     try {
       const authMod = await import('./auth.js');
       getWorkspaceId = authMod.getWorkspaceId;
@@ -45,17 +46,14 @@ export async function printReceipt(orderData, workspaceId = null) {
     if (!printer || printer === 'none') return false;
 
     // ── Route 1: Workspace-aware printerPool ──────────────────────────────
-    // The pool checks settingsStore.getPrinterForWorkspace() and routes
-    // to the correct USB or Network printer.
     const hasPrinters = (hw.printers || []).length > 0;
     if (hasPrinters) {
       const result = await printerPool.printReceipt(orderData, ws);
       if (result.ok) return true;
-      // Surface actionable error to UI
       if (result.error) {
         showToast(result.error, 'warning');
       }
-      // Fall through to browser print as last resort
+      // Fall through to backend
     }
 
     // ── Route 2: Legacy ESC/POS singleton (already connected USB) ─────────
@@ -68,7 +66,7 @@ export async function printReceipt(orderData, workspaceId = null) {
         });
         if (success) return true;
       } catch (err) {
-        console.warn('[ReceiptPrinter] ESC/POS singleton failed, falling back to browser print:', err);
+        console.warn('[ReceiptPrinter] ESC/POS singleton failed:', err);
       }
     }
 
@@ -83,27 +81,59 @@ export async function printReceipt(orderData, workspaceId = null) {
     const now = new Date();
     const dateStr = now.toLocaleDateString();
     const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+    // fmt: keeps the live currency symbol (for HTML preview).
+    // printFmt: replaces multi-byte currency symbols (e.g. NGN sign U+20A6)
+    // with the 4-char ASCII prefix 'NGN ' so thermal printer code-page math
+    // stays exact and the symbol never corrupts to garbage like 鈧.
     const fmt = (n) => formatCurrency(n);
+    const printFmt = (n) => fmt(n).replace(/[\u20A6\u00A3\u20AC$]/g, (sym) => {
+      if (sym === '\u20A6') return 'NGN ';
+      if (sym === '\u00A3') return 'GBP ';
+      if (sym === '\u20AC') return 'EUR ';
+      return sym + ' ';
+    });
 
-    // Build receipt text lines — use plain ASCII for thermal printer compatibility
+    // Build receipt text lines — 42-char wide (Font A, 80mm).
+    // 48 chars overflows; 42 is the correct maximum for Font A on 80mm paper.
     const lines = [];
-    const divider = '-'.repeat(32);
-    const doubleDivider = '='.repeat(32);
+    const W = 42;
+    const divider = '-'.repeat(W);
+    const doubleDivider = '='.repeat(W);
 
-    // Header
+    // Right-justify a currency value against a label in W chars.
+    // Uses printFmt so padding length is always correct (no multi-byte chars).
+    const fmtRow = (label, value) => {
+      const valStr = printFmt(value);
+      const spaces = W - label.length - valStr.length;
+      return label + ' '.repeat(Math.max(1, spaces)) + valStr;
+    };
+
+    // Truncate a string to at most maxLen visible characters (never wrap).
+    const trunc = (str, maxLen = W) => str ? String(str).substring(0, maxLen) : '';
+
+    // Centre text within W chars, truncating first to prevent overflow.
+    const center42 = (text) => {
+      if (!text) return '';
+      const t = String(text).substring(0, W);
+      const pad = Math.max(0, Math.floor((W - t.length) / 2));
+      return ' '.repeat(pad) + t;
+    };
+
+    // ── Header ─────────────────────────────────────────────────────────────
     lines.push(doubleDivider);
     if (header) {
-      // Header message already contains business name (e.g. "*** Midnight Service ***")
-      lines.push(centerText(header));
+      lines.push(center42(header));
     } else {
-      // No custom header — show business name as the primary header
-      lines.push(centerText(businessName));
+      lines.push(center42(businessName));
     }
-    if (general.phone) lines.push(centerText(general.phone));
-    if (general.email) lines.push(centerText(general.email));
+    // Truncate long strings so they never wrap past column W
+    if (general.tagline) lines.push(center42(trunc(general.tagline)));
+    if (general.phone)   lines.push(center42(trunc(general.phone)));
+    if (general.email)   lines.push(center42(trunc(general.email)));
     lines.push(doubleDivider);
 
-    // Order info
+    // ── Order meta ─────────────────────────────────────────────────────────
     const ordId = String(orderData.orderId || '0000');
     lines.push(`Order:  #${ordId.slice(-4)}`);
     lines.push(`Table:  ${orderData.table || 'Walk-in'}`);
@@ -112,64 +142,71 @@ export async function printReceipt(orderData, workspaceId = null) {
     lines.push(`Date:   ${dateStr}  ${timeStr}`);
     lines.push(divider);
 
-    // Items
-    lines.push('ITEM                     QTY    AMT');
+    // ── Items ──────────────────────────────────────────────────────────────
+    // 42-char column layout: NAME(22) + space(1) + QTY(4) + space(1) + AMT(14) = 42
+    lines.push('ITEM                   QTY           AMT');
     lines.push(divider);
     const items = Array.isArray(orderData.items) ? orderData.items : [];
     for (const c of items) {
       const name = c.item ? (c.item.name || c.name || 'Item') : (c.name || 'Item');
       const price = c.item
         ? (c.item.sellingPrice || c.item.price || 0)
-        : (c.price || 0);
-      const qty = c.qty || 1;
+        : (c.price || c.unitPrice || 0);
+      const qty = c.qty || c.quantity || 1;
       const lineTotal = price * qty;
-      // Truncate long names to 21 chars, pad short names to 21 chars
-      const nameCol = name.length > 21 ? name.slice(0, 20) + '...' : name.padEnd(21);
-      const qtyCol = String(qty).padStart(4);
-      const amtCol = fmt(lineTotal).padStart(8);
-      lines.push(`${nameCol}   ${qtyCol}  ${amtCol}`);
+      // Hard-truncate name to 22 chars — never allow overflow
+      const nameCol = name.length > 22 ? name.substring(0, 21) + '.' : name.padEnd(22);
+      const qtyCol  = String(qty).padStart(4);
+      const amtCol  = printFmt(lineTotal).padStart(14);
+      lines.push(nameCol + ' ' + qtyCol + ' ' + amtCol);
       if (c.notes) {
-        lines.push(`  Note: ${c.notes}`);
+        lines.push('  Note: ' + trunc(c.notes, W - 8));
       }
     }
     lines.push(divider);
 
-    // Totals
-    lines.push(`Subtotal${''.padStart(19)}${fmt(orderData.subtotal || 0).padStart(8)}`);
-    lines.push(`VAT (${taxRate}%)${''.padStart(16)}${fmt(orderData.tax || 0).padStart(8)}`);
+    // ── Totals (42-char, NGN prefix so padding is pure ASCII) ────────────
+    lines.push(fmtRow('Subtotal', orderData.subtotal || 0));
+    lines.push(fmtRow('VAT (' + taxRate + '%)', orderData.tax || 0));
     if (orderData.discountAmount > 0) {
-      lines.push(`Discount${''.padStart(19)}-${fmt(orderData.discountAmount).padStart(7)}`);
+      const discStr = '-' + printFmt(orderData.discountAmount);
+      const dSpaces = W - 'Discount'.length - discStr.length;
+      lines.push('Discount' + ' '.repeat(Math.max(1, dSpaces)) + discStr);
     }
     lines.push(divider);
-    const displayedTotal = orderData.amountPaid ? (orderData.amountPaid - (orderData.calculatedTip || 0)) : (orderData.netAmount || orderData.total || 0);
-    lines.push(`Total:${''.padStart(21)}${fmt(displayedTotal).padStart(8)}`);
+    const displayedTotal = orderData.total || 0;
+    lines.push(fmtRow('Total:', displayedTotal));
     if (orderData.calculatedTip > 0) {
-      lines.push(`Tip:${''.padStart(23)}${fmt(orderData.calculatedTip).padStart(8)}`);
+      lines.push(fmtRow('Tip:', orderData.calculatedTip));
       lines.push(doubleDivider);
-      lines.push(`Total Amount Paid:${''.padStart(9)}${fmt(orderData.amountPaid).padStart(8)}`);
+      lines.push(fmtRow('Amount Paid:', orderData.amountPaid || (displayedTotal + orderData.calculatedTip)));
     } else {
       lines.push(doubleDivider);
     }
 
-    // Payment
+    // ── Payment method ─────────────────────────────────────────────────────
     lines.push(`Payment: ${orderData.paymentMethod || 'Cash'}`);
     lines.push('');
 
-    // Wi-Fi password
+    // ── Wi-Fi ──────────────────────────────────────────────────────────────
     if (receipt.showWifiPassword && receipt.wifiPassword) {
       lines.push(`Wi-Fi: ${receipt.wifiPassword}`);
       lines.push('');
     }
 
-    // Footer
+    // ── Footer / Thank you ─────────────────────────────────────────────────
     if (footer) {
-      lines.push(centerText(footer));
+      lines.push(center42(trunc(footer)));
+    } else {
+      lines.push(center42('Thank you for dining with us!'));
     }
-    lines.push('');
-    lines.push(centerText('Thank you!'));
-    lines.push('');
 
-    const receiptText = lines.join('\n');
+    // ── Trailing feed + ESC/POS partial-cut ───────────────────────────────
+    // 5 x LF advances text past the print head so the last line is visible.
+    // GS V 65 16 (0x1D 0x56 0x41 0x10) = partial cut; use 0x00 for full cut.
+    const FEED_AND_CUT = '\n\n\n\n\n' + String.fromCharCode(0x1D, 0x56, 0x41, 0x10);
+
+    const receiptText = lines.join('\n') + FEED_AND_CUT;
     const copies = showCustomerCopy ? [receiptText, receiptText] : [receiptText];
 
     const printBodyHtml = copies.map((text, i) => `
@@ -208,15 +245,15 @@ export async function printReceipt(orderData, workspaceId = null) {
       </html>
     `;
 
-    // Try silent backend printing first (bypasses browser dialog)
+    // ── Route 3: Silent backend print (xprinter.exe / network printer) ────
     try {
-      const backendPrinted = await printViaBackend(receiptText);
+      const backendPrinted = await printViaBackend(receiptText, ws);
       if (backendPrinted) return true;
     } catch (err) {
       console.warn('[ReceiptPrinter] Backend print failed, falling back to browser:', err);
     }
 
-    // Fallback: browser print dialog via hidden iframe
+    // ── Route 4: Browser print dialog via hidden iframe ────────────────────
     return await printViaHiddenIframe(fullHtml);
   } catch (err) {
     console.error('[ReceiptPrinter] Fatal printing exception trapped:', err);
@@ -263,7 +300,6 @@ function printViaHiddenIframe(htmlContent) {
       doc.write(htmlContent);
       doc.close();
 
-      // Defer execution using setTimeout to let DOM render cycle finish cleanly
       setTimeout(() => {
         try {
           iframe.contentWindow?.focus();
@@ -283,9 +319,10 @@ function printViaHiddenIframe(htmlContent) {
 
 /**
  * Send receipt text to the Go backend for silent USB/TCP printing.
+ * Passes workspace_id so the backend routes to the correct workspace printer.
  * Returns true if the backend successfully printed, false otherwise.
  */
-async function printViaBackend(receiptText) {
+async function printViaBackend(receiptText, workspaceId = '') {
   const token = getToken();
   if (!token) return false;
 
@@ -296,7 +333,10 @@ async function printViaBackend(receiptText) {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${token}`,
       },
-      body: JSON.stringify({ receipt_text: receiptText }),
+      body: JSON.stringify({
+        receipt_text: receiptText,
+        workspace_id: workspaceId || '',
+      }),
     });
 
     if (!res.ok) {
@@ -312,10 +352,10 @@ async function printViaBackend(receiptText) {
   }
 }
 
-/** Center text for receipt formatting */
+/** Center text relative to 48-char receipt width */
 function centerText(text) {
   if (!text) return '';
-  const width = 32;
+  const width = 48;
   const pad = Math.max(0, Math.floor((width - text.length) / 2));
   return ' '.repeat(pad) + text;
 }
@@ -339,8 +379,14 @@ export async function printZReport(zReport) {
   const general = settingsStore.getGeneral();
   const fmt = (n) => formatCurrency(n || 0);
 
-  const divider = '-'.repeat(32);
-  const doubleDivider = '='.repeat(32);
+  const W = 48;
+  const divider = '-'.repeat(W);
+  const doubleDivider = '='.repeat(W);
+  const fmtRow = (label, value) => {
+    const valStr = fmt(value);
+    const spaces = W - label.length - valStr.length;
+    return label + ' '.repeat(Math.max(1, spaces)) + valStr;
+  };
   const lines = [];
 
   lines.push(doubleDivider);
@@ -360,34 +406,40 @@ export async function printZReport(zReport) {
 
   lines.push('FINANCIAL SUMMARY');
   lines.push(divider);
-  lines.push(`Gross Sales:        ${fmt(zReport.grossSales).padStart(12)}`);
-  lines.push(`Discounts:         -${fmt(zReport.discountTotal).padStart(12)}`);
-  lines.push(`Net Sales:          ${fmt(zReport.netSales).padStart(12)}`);
-  lines.push(`Global VAT:         ${fmt(zReport.taxTotal).padStart(12)}`);
+  lines.push(fmtRow('Gross Sales:', zReport.grossSales));
+  const discStr = '-' + fmt(zReport.discountTotal);
+  const dSp = W - 'Discounts:'.length - discStr.length;
+  lines.push('Discounts:' + ' '.repeat(Math.max(1, dSp)) + discStr);
+  lines.push(fmtRow('Net Sales:', zReport.netSales));
+  lines.push(fmtRow('Global VAT:', zReport.taxTotal));
   lines.push(doubleDivider);
-  lines.push(`GRAND TOTAL:        ${fmt(zReport.grandTotal).padStart(12)}`);
+  lines.push(fmtRow('GRAND TOTAL:', zReport.grandTotal));
   lines.push(doubleDivider);
 
   lines.push('PAYMENT METHOD TENDERS');
   lines.push(divider);
   const pay = zReport.paymentBreakdown || {};
-  lines.push(`Cash:               ${fmt(pay.cash || 0).padStart(12)}`);
-  lines.push(`Card:               ${fmt(pay.card || 0).padStart(12)}`);
-  lines.push(`Transfer/Mobile:    ${fmt(pay.mobile || 0).padStart(12)}`);
+  lines.push(fmtRow('Cash:', pay.cash || 0));
+  lines.push(fmtRow('Card:', pay.card || 0));
+  lines.push(fmtRow('Transfer/Mobile:', pay.mobile || 0));
   lines.push(divider);
 
   lines.push('CASH DRAWER RECONCILIATION');
   lines.push(divider);
-  lines.push(`Opening Float:      ${fmt(zReport.openingFloat).padStart(12)}`);
-  lines.push(`+ Cash Sales:       ${fmt(pay.cash || 0).padStart(12)}`);
+  lines.push(fmtRow('Opening Float:', zReport.openingFloat));
+  lines.push(fmtRow('+ Cash Sales:', pay.cash || 0));
   if (zReport.netMovements) {
-    lines.push(`+/- Cash Movements: ${fmt(zReport.netMovements).padStart(12)}`);
+    lines.push(fmtRow('+/- Cash Movements:', zReport.netMovements));
   }
-  lines.push(`Expected in Drawer: ${fmt(zReport.expectedCash).padStart(12)}`);
-  lines.push(`Actual Counted Cash:${fmt(zReport.actualCash).padStart(12)}`);
+  lines.push(fmtRow('Expected in Drawer:', zReport.expectedCash));
+  lines.push(fmtRow('Actual Counted Cash:', zReport.actualCash));
   lines.push(divider);
-  lines.push(`VARIANCE:           ${(zReport.variance >= 0 ? '+' : '') + fmt(zReport.variance).padStart(11)}`);
-  lines.push(`STATUS:             ${String(zReport.varianceStatus || 'BALANCED').padStart(12)}`);
+  const varStr = (zReport.variance >= 0 ? '+' : '') + fmt(zReport.variance);
+  const varSp = W - 'VARIANCE:'.length - varStr.length;
+  lines.push('VARIANCE:' + ' '.repeat(Math.max(1, varSp)) + varStr);
+  const stStr = String(zReport.varianceStatus || 'BALANCED');
+  const stSp = W - 'STATUS:'.length - stStr.length;
+  lines.push('STATUS:' + ' '.repeat(Math.max(1, stSp)) + stStr);
   lines.push(doubleDivider);
 
   if (zReport.note) {
@@ -427,7 +479,6 @@ export async function printZReport(zReport) {
     </html>
   `;
 
-  // Try silent backend printing first
   try {
     const backendPrinted = await printViaBackend(lines.join('\n'));
     if (backendPrinted) return true;
@@ -445,8 +496,14 @@ export async function printXReport(xReport) {
   const general = settingsStore.getGeneral();
   const fmt = (n) => formatCurrency(n || 0);
 
-  const divider = '-'.repeat(32);
-  const doubleDivider = '='.repeat(32);
+  const W = 48;
+  const divider = '-'.repeat(W);
+  const doubleDivider = '='.repeat(W);
+  const fmtRow = (label, value) => {
+    const valStr = fmt(value);
+    const spaces = W - label.length - valStr.length;
+    return label + ' '.repeat(Math.max(1, spaces)) + valStr;
+  };
   const lines = [];
 
   lines.push(doubleDivider);
@@ -464,26 +521,28 @@ export async function printXReport(xReport) {
 
   lines.push('CURRENT SHIFT TOTALS');
   lines.push(divider);
-  lines.push(`Gross Sales:        ${fmt(xReport.grossSales).padStart(12)}`);
-  lines.push(`Discounts:         -${fmt(xReport.discountTotal).padStart(12)}`);
-  lines.push(`Net Sales:          ${fmt(xReport.netSales).padStart(12)}`);
-  lines.push(`VAT Collected:      ${fmt(xReport.taxTotal).padStart(12)}`);
+  lines.push(fmtRow('Gross Sales:', xReport.grossSales));
+  const discStr = '-' + fmt(xReport.discountTotal);
+  const dSp = W - 'Discounts:'.length - discStr.length;
+  lines.push('Discounts:' + ' '.repeat(Math.max(1, dSp)) + discStr);
+  lines.push(fmtRow('Net Sales:', xReport.netSales));
+  lines.push(fmtRow('VAT Collected:', xReport.taxTotal));
   lines.push(doubleDivider);
-  lines.push(`GRAND TOTAL:        ${fmt(xReport.grandTotal).padStart(12)}`);
+  lines.push(fmtRow('GRAND TOTAL:', xReport.grandTotal));
   lines.push(doubleDivider);
 
   lines.push('TENDER BREAKDOWN');
   lines.push(divider);
-  lines.push(`Cash:               ${fmt(xReport.cashSales).padStart(12)}`);
-  lines.push(`Card:               ${fmt(xReport.cardSales).padStart(12)}`);
-  lines.push(`Transfer/Mobile:    ${fmt(xReport.mobileSales).padStart(12)}`);
+  lines.push(fmtRow('Cash:', xReport.cashSales));
+  lines.push(fmtRow('Card:', xReport.cardSales));
+  lines.push(fmtRow('Transfer/Mobile:', xReport.mobileSales));
   lines.push(divider);
 
   lines.push('CASH POSITION');
   lines.push(divider);
-  lines.push(`Opening Float:      ${fmt(xReport.openingFloat).padStart(12)}`);
-  lines.push(`+ Cash Sales:       ${fmt(xReport.cashSales).padStart(12)}`);
-  lines.push(`Expected Cash:      ${fmt(xReport.expectedCash).padStart(12)}`);
+  lines.push(fmtRow('Opening Float:', xReport.openingFloat));
+  lines.push(fmtRow('+ Cash Sales:', xReport.cashSales));
+  lines.push(fmtRow('Expected Cash:', xReport.expectedCash));
   lines.push(doubleDivider);
   lines.push(centerText('SHIFT REMAINS OPEN'));
   lines.push(doubleDivider);
@@ -513,7 +572,6 @@ export async function printXReport(xReport) {
     </html>
   `;
 
-  // Try silent backend printing first
   try {
     const backendPrinted = await printViaBackend(lines.join('\n'));
     if (backendPrinted) return true;

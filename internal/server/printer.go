@@ -15,7 +15,8 @@ import (
 	"github.com/officialmsc/rms/internal/printer"
 )
 
-// sanitizeForPrinter strips non-ASCII characters that thermal printers cannot render.
+// sanitizeForPrinter strips characters that thermal printers cannot render,
+// while preserving common symbols (₦, £, €, °) that may appear on receipts.
 func sanitizeForPrinter(s string) string {
 	var b strings.Builder
 	for _, r := range s {
@@ -38,6 +39,14 @@ func sanitizeForPrinter(s string) string {
 				b.WriteRune('\'')
 			case '\u201C', '\u201D': // " "
 				b.WriteRune('"')
+			case '\u20a6': // ₦ Naira sign — keep as-is (UTF-8 safe for modern spoolers)
+				b.WriteRune(r)
+			case '\u00a3': // £
+				b.WriteRune(r)
+			case '\u20ac': // €
+				b.WriteRune(r)
+			case '\u00b0': // °
+				b.WriteRune(r)
 			default:
 				b.WriteRune('?') // unknown non-ASCII → question mark
 			}
@@ -57,6 +66,7 @@ func NewPrinterHandler(router *printer.Router, db database.DB) *PrinterHandler {
 
 type printReceiptRequest struct {
 	ReceiptText string `json:"receipt_text"`
+	WorkspaceID string `json:"workspace_id"` // route to correct workspace printer
 	PrinterName string `json:"printer_name"` // optional: target a specific printer
 }
 
@@ -72,15 +82,45 @@ func (h *PrinterHandler) PrintReceipt(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusBadRequest, "receipt_text is required")
 	}
 
-	// Sanitize: strip non-ASCII characters that thermal printers can't render
+	// Sanitize: preserve ₦ and other common currency symbols
 	cleanText := sanitizeForPrinter(req.ReceiptText)
 	data := []byte(cleanText)
 
-	if err := h.router.PrintRaw(data); err != nil {
-		return fiber.NewError(fiber.StatusInternalServerError, "print failed: "+err.Error())
+	// Route to the workspace's default printer if workspace_id is provided
+	if req.WorkspaceID != "" {
+		printers, err := h.db.GetPrintersByWorkspace(req.WorkspaceID)
+		if err == nil {
+			for _, p := range printers {
+				if p.Enabled && p.IsDefault {
+					if err := h.router.PrintToPrinter(p.ID, data); err == nil {
+						return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": "printed", "printer": p.Name})
+					}
+				}
+			}
+			// No workspace-default found — try any enabled printer in workspace
+			for _, p := range printers {
+				if p.Enabled {
+					if err := h.router.PrintToPrinter(p.ID, data); err == nil {
+						return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": "printed", "printer": p.Name})
+					}
+				}
+			}
+		}
 	}
 
-	return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": "printed"})
+	// Fallback: try all enabled printers
+	allPrinters, err := h.db.ListPrintersConfig()
+	if err == nil {
+		for _, p := range allPrinters {
+			if p.Enabled {
+				if err := h.router.PrintToPrinter(p.ID, data); err == nil {
+					return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": "printed", "printer": p.Name})
+				}
+			}
+		}
+	}
+
+	return fiber.NewError(fiber.StatusServiceUnavailable, "no available printer found — check printer settings")
 }
 
 // ListPrinters returns all available printers on the system.

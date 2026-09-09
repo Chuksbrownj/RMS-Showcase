@@ -143,28 +143,25 @@ function renderTransactions(el) {
 
         ${unprinted > 0 ? `
         <!-- Unprinted Warning Badge - Red/Coral tinted with dark red text -->
-        <div class="chip tx-unprinted-badge" style="height:34px; padding:0 12px; border-radius:12px; background:rgba(239,68,68,0.14); border:1px solid rgba(239,68,68,0.3); color:#7F1D1D; font-size:11px; font-weight:800; display:inline-flex; align-items:center; gap:5px; text-transform:uppercase; letter-spacing:0.04em;">
+        <div class="chip tx-unprinted-badge" style="height:34px; padding:0 12px; border-radius:12px; background:rgba(239,68,68,0.14); border:none !important; color:#7F1D1D; font-size:11px; font-weight:800; display:inline-flex; align-items:center; gap:5px; text-transform:uppercase; letter-spacing:0.04em;">
           <span class="material-symbols-outlined" style="font-size:14px; color:#DC2626;">warning</span>
           <span>${unprinted}</span> Unprinted
         </div>
         ` : ''}
 
         <!-- Total Count - Slate tinted with high-contrast text -->
-        <div class="chip" style="height:34px; padding:0 12px; border-radius:12px; background:rgba(100,116,139,0.12); border:1px solid rgba(100,116,139,0.25); color:var(--color-on-surface-variant); font-size:11px; font-weight:700; display:inline-flex; align-items:center; gap:6px; text-transform:uppercase; letter-spacing:0.04em;">
-          <span style="width:6px; height:6px; border-radius:50%; background:var(--color-on-surface-variant); display:inline-block;"></span>
+        <div class="chip" style="height:34px; padding:0 12px; border-radius:12px; background:rgba(100,116,139,0.12); border:none !important; color:var(--color-on-surface-variant); font-size:11px; font-weight:700; display:inline-flex; align-items:center; gap:6px; text-transform:uppercase; letter-spacing:0.04em;">
           <span style="color:var(--color-on-surface); font-weight:900;">${count}</span> Total
         </div>
 
         <!-- Revenue - Emerald tinted with high-contrast dark green text -->
-        <div class="chip" style="height:34px; padding:0 12px; border-radius:12px; background:rgba(74,207,142,0.16); border:1px solid rgba(74,207,142,0.35); color:#064E3B; font-size:11px; font-weight:700; display:inline-flex; align-items:center; gap:6px; text-transform:uppercase; letter-spacing:0.04em;">
-          <span style="width:6px; height:6px; border-radius:50%; background:#4ACF8E; display:inline-block;"></span>
+        <div class="chip" style="height:34px; padding:0 12px; border-radius:12px; background:rgba(74,207,142,0.16); border:none !important; color:#064E3B; font-size:11px; font-weight:700; display:inline-flex; align-items:center; gap:6px; text-transform:uppercase; letter-spacing:0.04em;">
           <span style="color:#043A2B; font-weight:900;">${formatCurrency(revenue)}</span> Revenue
         </div>
 
         ${count > 0 ? `
         <!-- Average - Amber tinted with deep dark amber text -->
-        <div class="chip" style="height:34px; padding:0 12px; border-radius:12px; background:rgba(251,172,3,0.16); border:1px solid rgba(251,172,3,0.35); color:#78350F; font-size:11px; font-weight:700; display:inline-flex; align-items:center; gap:6px; text-transform:uppercase; letter-spacing:0.04em;">
-          <span style="width:6px; height:6px; border-radius:50%; background:#FBAC03; display:inline-block;"></span>
+        <div class="chip" style="height:34px; padding:0 12px; border-radius:12px; background:rgba(251,172,3,0.16); border:none !important; color:#78350F; font-size:11px; font-weight:700; display:inline-flex; align-items:center; gap:6px; text-transform:uppercase; letter-spacing:0.04em;">
           <span style="color:#451A03; font-weight:900;">${formatCurrency(avgOrder)}</span> Avg
         </div>
         ` : ''}
@@ -420,7 +417,7 @@ function renderTransactionCard(tx) {
             <span class="text-headline-sm" style="color:var(--color-on-surface); font-weight:900; font-size:16px;">#${String(tx.orderId || tx.id || '').substring(0, 6).toUpperCase()}</span>
             
             <!-- PAID Status Pill -->
-            <span class="chip" style="background:rgba(74,207,142,0.18); border:1px solid rgba(74,207,142,0.4); color:#043A2B; font-size:10px; font-weight:800; padding:3px 8px; border-radius:6px; letter-spacing:0.04em;">
+            <span class="chip" style="background:rgba(74,207,142,0.18); border:none !important; color:#043A2B; font-size:10px; font-weight:800; padding:3px 8px; border-radius:6px; letter-spacing:0.04em;">
               PAID
             </span>
             
@@ -433,11 +430,11 @@ function renderTransactionCard(tx) {
             }).join('')}
 
             ${!tx.receiptPrinted ? `
-            <span class="chip tx-unprinted-badge" style="background:rgba(239,68,68,0.14); border:1px solid rgba(239,68,68,0.35); color:#7F1D1D; font-size:10px; font-weight:800; padding:2px 8px; border-radius:6px; display:inline-flex; align-items:center; gap:3px;">
+            <span class="chip tx-unprinted-badge" style="background:rgba(239,68,68,0.14); border:none !important; color:#7F1D1D; font-size:10px; font-weight:800; padding:2px 8px; border-radius:6px; display:inline-flex; align-items:center; gap:3px;">
               <span class="material-symbols-outlined" style="font-size:12px; color:#DC2626;">warning</span> Unprinted
             </span>
             ` : `
-            <span class="chip" style="background:rgba(74,207,142,0.14); border:1px solid rgba(74,207,142,0.3); color:#043A2B; font-size:10px; font-weight:800; padding:2px 8px; border-radius:6px; display:inline-flex; align-items:center; gap:3px;">
+            <span class="chip" style="background:rgba(74,207,142,0.14); border:none !important; color:#043A2B; font-size:10px; font-weight:800; padding:2px 8px; border-radius:6px; display:inline-flex; align-items:center; gap:3px;">
               <span class="material-symbols-outlined" style="font-size:12px; color:#4ACF8E;">print</span> Printed
             </span>
             `}

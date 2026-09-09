@@ -985,7 +985,7 @@ function renderCart(targetEl) {
   let primaryCta = '';
   if (isWalkIn && cartStatus === 'new') {
     primaryCta = `<button class="btn btn-full" id="pos-place-order" style="height:52px; font-size:15px; background:#FFB703; color:#1E1200; font-weight:800; border-radius:16px; border:none; box-shadow:0 4px 14px rgba(255,183,3,0.25); display:flex; align-items:center; justify-content:center; gap:8px; ${disabledStyle}" title="${!selectedPaymentMethod ? 'Please select a payment method first' : ''}">
-           <span class="material-symbols-outlined" style="font-size:20px;">send</span> Pay & Send Order
+           <span class="material-symbols-outlined" style="font-size:20px;">shopping_cart_checkout</span> Checkout
          </button>`;
   } else if (isWalkIn && cartStatus === 'dispatched') {
     primaryCta = `<button class="btn btn-full" id="pos-place-order" style="height:52px; font-size:15px; background:#4ACF8E; color:#043A2B; font-weight:800; border-radius:16px; border:none; box-shadow:0 4px 14px rgba(74,207,142,0.25); display:flex; align-items:center; justify-content:center; gap:8px; ${disabledStyle}" title="${!selectedPaymentMethod ? 'Please select a payment method first' : ''}">
@@ -2320,7 +2320,7 @@ async function submitOrder(el) {
             showToast("No update to order", "info");
             if (orderBtn) {
               orderBtn.disabled = false;
-              orderBtn.textContent = isWalkIn ? 'Place Order & Pay' : (cartStatus === 'dirty' ? 'Update Tab & Send to Kitchen' : 'Send to Kitchen');
+              orderBtn.textContent = isWalkIn ? 'Checkout' : (cartStatus === 'dirty' ? 'Update Tab & Send to Kitchen' : 'Send to Kitchen');
             }
             return;
           }
@@ -2361,7 +2361,7 @@ async function submitOrder(el) {
         }
         if (orderBtn) {
           orderBtn.disabled = false;
-          orderBtn.textContent = isWalkIn ? 'Place Order & Pay' : (cartStatus === 'dirty' ? 'Update Tab & Send to Kitchen' : 'Send to Kitchen');
+          orderBtn.textContent = isWalkIn ? 'Checkout' : (cartStatus === 'dirty' ? 'Update Tab & Send to Kitchen' : 'Send to Kitchen');
         }
         renderGrid(el);
         renderCart(el);
@@ -2404,17 +2404,6 @@ async function submitOrder(el) {
       import(`../components/paymentProcessor.js?v=${Date.now()}`).then(({ paymentProcessor }) => {
         paymentProcessor.open(orderData, (recordedBatch, processedOrder) => {
           showToast(`Order paid & processed! (Server: ${processedOrder.waiter})`, 'success');
-          
-          if (isWalkIn) {
-            import('../receiptPrinter.js').then(({ printReceipt }) => {
-              printReceipt(processedOrder).then(() => {
-                showToast('Receipt printed successfully!', 'success');
-              }).catch(err => {
-                console.error("Print error:", err);
-                showToast("Failed to print receipt", "error");
-              });
-            });
-          }
 
           amountPaid = null;
           calculatedTip = 0;

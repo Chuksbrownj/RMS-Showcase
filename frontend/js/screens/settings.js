@@ -324,7 +324,7 @@ function renderReceiptsTab() {
       <div style="display:flex; flex-direction:column; gap:12px;">
         ${renderToggle('Show Wi-Fi Password on Receipt', 'settings-show-wifi', r.showWifiPassword)}
         ${r.showWifiPassword ? renderField('Wi-Fi Password', 'settings-wifi-pass', r.wifiPassword, 'text', 'password') : ''}
-        ${renderToggle('Print Customer Copy', 'settings-print-cust', r.printCustomerCopy)}
+        ${renderToggle('Print Duplicate Copy (Merchant)', 'settings-print-cust', r.printCustomerCopy)}
       </div>
 
       <!-- Receipt Preview -->

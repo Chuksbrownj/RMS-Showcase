@@ -60,17 +60,26 @@ func (s *OrderService) CreateOrder(req models.CreateOrderRequest) (*models.Maste
 	tax := round2(subtotal * s.taxRate)
 	total := round2(subtotal + tax)
 
+	var status models.OrderStatus = models.OrderStatusPending
+	var subTickets []models.SubTicket
+
+	if req.OrderType == "WALK_IN" {
+		status = models.OrderStatusFulfilled
+	} else {
+		subTickets = s.splitIntoSubTickets(orderID, req.WorkspaceID, resolvedItems, now)
+	}
+
 	order := &models.MasterOrder{
 		OrderID:     orderID,
 		WorkspaceID: req.WorkspaceID,
 		Source:      req.Source,
 		TableID:     req.TableID,
 		Items:       resolvedItems,
-		SubTickets:  s.splitIntoSubTickets(orderID, req.WorkspaceID, resolvedItems, now),
+		SubTickets:  subTickets,
 		Subtotal:    subtotal,
 		Tax:         tax,
 		Total:       total,
-		Status:      models.OrderStatusPending,
+		Status:      status,
 		CreatedAt:   now,
 	}
 

@@ -234,7 +234,7 @@ function renderDashboard(el) {
 function renderOverviewTab(container, dashData, filterStats, invMetrics, filteredTx) {
   // Defensive defaults
   dashData = dashData || {};
-  invMetrics = invMetrics || { lowStockCount: 0 };
+  invMetrics = invMetrics || { lowStockCount: 0, outOfStockCount: 0 };
   filteredTx = filteredTx || [];
   dashData.topSellers = dashData.topSellers || [];
 
@@ -281,6 +281,15 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
   const lowStockCount = dashCategory === 'ALL'
     ? invMetrics.lowStockCount
     : (inventoryStore.getAll() || []).filter(item => resolveItemCategory(item) === dashCategory && Number(item.quantity || 0) <= Number(item.minThreshold || 0)).length;
+
+  // Filter out-of-stock count by category (mirrors low stock; zero/negative stock)
+  // Filter out of stock count: use the backend-provided value which is already scoped,
+  // or fallback to client-side filtering if unavailable.
+  const outOfStockCount = dashData.outOfStock !== undefined 
+    ? dashData.outOfStock 
+    : (dashCategory === 'ALL'
+      ? invMetrics.outOfStockCount
+      : (inventoryStore.getAll() || []).filter(item => resolveItemCategory(item) === dashCategory && Number(item.quantity || 0) <= 0).length);
 
   // Top selling items dynamically aggregated from live transactions matching selected category & date filter.
   // IMPORTANT: always use the date-filtered list (filteredTx), never fall back to getAll() —
@@ -406,14 +415,10 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
           })()}
         </div>
       </div>
-
-      <span class="chip" style="background:rgba(183,196,255,0.12); color:#B7C4FF; font-size:10px; padding:4px 10px; margin-left:auto;">
-        <span class="material-symbols-outlined" style="font-size:12px;">schedule</span> ${getFilterLabel()} • ${CATEGORIES.find(c => c.id === dashCategory)?.label || 'All Workspaces'}
-      </span>
     </div>
 
     <!-- KPIs -->
-    <section style="display:grid; grid-template-columns:repeat(4, 1fr); gap:20px;">
+    <section style="display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:20px;">
       <div class="stat-card">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px;">
           <span class="stat-card__label">Revenue</span>
@@ -441,6 +446,13 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
           <span class="material-symbols-outlined" style="background:${lowStockCount > 0 ? 'rgba(255,107,53,0.15)' : 'var(--color-surface-bright)'};padding:6px;border-radius:6px;font-size:20px;color:${lowStockCount > 0 ? '#FF6B35' : 'var(--color-on-surface-variant)'};">inventory_2</span>
         </div>
         <div class="stat-card__value" style="color:${lowStockCount > 0 ? '#FF6B35' : ''}">${lowStockCount}</div>
+      </div>
+      <div class="stat-card">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px;">
+          <span class="stat-card__label" style="color:${outOfStockCount > 0 ? '#DC2626' : 'var(--color-on-surface-variant)'};">OUT OF STOCK</span>
+          <span class="material-symbols-outlined" style="background:${outOfStockCount > 0 ? 'rgba(239,68,68,0.15)' : 'var(--color-surface-bright)'};padding:6px;border-radius:6px;font-size:20px;color:${outOfStockCount > 0 ? '#DC2626' : 'var(--color-on-surface-variant)'};">inventory_2</span>
+        </div>
+        <div class="stat-card__value" style="color:${outOfStockCount > 0 ? '#DC2626' : ''}">${outOfStockCount}</div>
       </div>
     </section>
 
