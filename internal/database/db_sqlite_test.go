@@ -95,6 +95,65 @@ func TestOrders_ServerNotesRoundtrip(t *testing.T) {
 	}
 }
 
+// TestCancelOrder_SyncsToD1 verifies cancelling an order marks it and its
+// sub-tickets CANCELLED and enqueues a pending cloud-sync row for the order.
+func TestCancelOrder_SyncsToD1(t *testing.T) {
+	db := openTestDB(t)
+	sqlDB, ok := db.(*sqliteDB)
+	if !ok {
+		t.Fatalf("expected *sqliteDB, got %T", db)
+	}
+
+	order := sampleOrder("ord_cancel_sync")
+	order.SubTickets = []models.SubTicket{
+		{
+			SubTicketID:     "st_cancel_sync",
+			ParentOrderID:   "ord_cancel_sync",
+			EntityID:        models.EntityBar,
+			Items:           order.Items,
+			Status:          models.SubTicketPending,
+			CreatedAt:       order.CreatedAt,
+		},
+	}
+	if err := db.PersistOrder(order); err != nil {
+		t.Fatalf("persist order: %v", err)
+	}
+
+	if err := db.CancelOrder("ord_cancel_sync"); err != nil {
+		t.Fatalf("cancel order: %v", err)
+	}
+
+	o, err := db.GetOrder("ord_cancel_sync")
+	if err != nil {
+		t.Fatalf("get order: %v", err)
+	}
+	if o.Status != models.OrderStatusCancelled {
+		t.Errorf("expected status CANCELLED, got %v", o.Status)
+	}
+	for _, st := range o.SubTickets {
+		if st.Status != models.SubTicketCancelled {
+			t.Errorf("expected subticket %s CANCELLED, got %v", st.SubTicketID, st.Status)
+		}
+	}
+
+	// The cancel must be queued for cloud sync (workers are not started in tests,
+	// so the row stays pending with synced=0).
+	var queued int
+	if err := sqlDB.db.QueryRow(
+		`SELECT COUNT(*) FROM sync_queue WHERE table_name='orders' AND operation='UPDATE' AND synced=0`,
+	).Scan(&queued); err != nil {
+		t.Fatalf("query sync_queue: %v", err)
+	}
+	if queued == 0 {
+		t.Error("expected a pending orders/UPDATE row in sync_queue after cancel")
+	}
+
+	// Unknown order id surfaces an error.
+	if err := db.CancelOrder("ord_does_not_exist"); err == nil {
+		t.Error("expected error for unknown order")
+	}
+}
+
 // TestRecordTransaction_DecoupledIDs verifies transaction.id no longer mirrors
 // order.id and that empty ids are generated.
 func TestRecordTransaction_DecoupledIDs(t *testing.T) {

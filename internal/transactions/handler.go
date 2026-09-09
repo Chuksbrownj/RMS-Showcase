@@ -246,6 +246,10 @@ func (h *Handler) RefundTransaction(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid payload"})
 	}
 
+	if err := h.authorizeRefund(c, &req); err != nil {
+		return err
+	}
+
 	if err := h.db.RefundTransaction(txID, req); err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
@@ -254,4 +258,35 @@ func (h *Handler) RefundTransaction(c *fiber.Ctx) error {
 	// h.hub.Broadcast... (we can just let clients fetch again, or implement a specific event later)
 
 	return c.JSON(fiber.Map{"success": true})
+}
+
+// authorizeRefund ensures the refund is backed by a server-validated manager
+// credential when the operator's session is not already management-level.
+// The client-supplied managerName is replaced with the verified manager's name
+// so refund logs reference a real, authenticated staff member.
+func (h *Handler) authorizeRefund(c *fiber.Ctx, req *models.RefundRequest) error {
+	scope := middleware.GetScope(c)
+	if scope == nil {
+		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "unauthorized"})
+	}
+
+	if scope.Role == models.RoleAdmin || scope.Role == models.RoleSuperadmin || scope.Role == models.RoleManager {
+		return nil
+	}
+
+	if req.ManagerPin == "" {
+		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "manager PIN required"})
+	}
+
+	manager, err := h.db.AuthenticateManagerByPin(req.ManagerPin)
+	if err != nil {
+		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "authorization failed"})
+	}
+
+	if err := h.db.RecordManagerOverride(manager.ID, scope.UserID, scope.WorkspaceScope, "REFUND", "manager-approved financial refund"); err != nil {
+		log.Printf("[TX] Failed to record manager override audit: %v", err)
+	}
+
+	req.ManagerName = manager.Name
+	return nil
 }

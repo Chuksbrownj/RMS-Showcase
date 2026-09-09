@@ -3,7 +3,10 @@ package transactions
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gofiber/fiber/v2"
@@ -14,7 +17,11 @@ import (
 )
 
 type mockDB struct {
-	txs []models.Transaction
+	txs        []models.Transaction
+	refundReq  models.RefundRequest
+	overrideCalls []string
+	manager    *models.StaffEmployee
+	managerErr error
 }
 
 func (m *mockDB) GetSettings() (map[string]interface{}, error)                              { return nil, nil }
@@ -33,7 +40,10 @@ func (m *mockDB) DeleteInventory(string) error                      { return nil
 func (m *mockDB) DeductInventory(string, float64) error             { return nil }
 func (m *mockDB) DeductInventoryBatch([]database.StockDeduction) error { return nil }
 func (m *mockDB) GetOrder(string) (*models.MasterOrder, error)      { return nil, nil }
-func (m *mockDB) RefundTransaction(string, models.RefundRequest) error { return nil }
+func (m *mockDB) RefundTransaction(txID string, req models.RefundRequest) error {
+	m.refundReq = req
+	return nil
+}
 func (m *mockDB) PersistOrder(*models.MasterOrder) error            { return nil }
 func (m *mockDB) PersistOrderWithDeductions(*models.MasterOrder, []database.StockDeduction) error {
 	return nil
@@ -369,6 +379,113 @@ func TestHandler_CreateTransaction_KeepsClientID(t *testing.T) {
 	}
 }
 
-func (m *mockDB) AuthenticateManagerByPin(pin string) (*models.StaffEmployee, error) { return nil, nil }
-func (m *mockDB) RecordManagerOverride(managerID, operatorID, workspaceID, action, context string) error { return nil }
+func (m *mockDB) AuthenticateManagerByPin(pin string) (*models.StaffEmployee, error) {
+	if m.managerErr != nil {
+		return nil, m.managerErr
+	}
+	if m.manager != nil {
+		return m.manager, nil
+	}
+	return nil, errors.New("manager auth failed")
+}
+func (m *mockDB) RecordManagerOverride(managerID, operatorID, workspaceID, action, context string) error {
+	m.overrideCalls = append(m.overrideCalls, strings.Join([]string{managerID, operatorID, workspaceID, action}, "|"))
+	return nil
+}
+
+// refundApp builds a scope-guarded app that routes the refund endpoint with a
+// given operator role/user/workspace so authorization can be exercised in isolation.
+func refundApp(db database.DB, role models.Role, userID, wsID string) *fiber.App {
+	app := fiber.New(fiber.Config{ErrorHandler: func(c *fiber.Ctx, err error) error {
+		code := fiber.StatusInternalServerError
+		if e, ok := err.(*fiber.Error); ok {
+			code = e.Code
+		}
+		return c.Status(code).JSON(fiber.Map{"error": err.Error()})
+	}})
+	app.Use(func(c *fiber.Ctx) error {
+		c.Locals("user_role", string(role))
+		c.Locals("user_id", userID)
+		c.Locals("workspace_id", wsID)
+		return c.Next()
+	})
+	app.Use(middleware.ScopeGuard())
+	h := NewHandler(db, wshub.NewHub())
+	app.Post("/transactions/:id/refund", h.RefundTransaction)
+	return app
+}
+
+func TestHandler_RefundAuthorization(t *testing.T) {
+	postRefund := func(app *fiber.App, body []byte) *http.Response {
+		req := httptest.NewRequest("POST", "/transactions/tx_1/refund", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		resp, _ := app.Test(req, -1)
+		return resp
+	}
+
+	t.Run("admin self-authorizes without a pin", func(t *testing.T) {
+		db := &mockDB{}
+		app := refundApp(db, models.RoleAdmin, "emp_adm", "")
+		body, _ := json.Marshal(models.RefundRequest{RefundedItems: []int{0}})
+		resp := postRefund(app, body)
+		if resp.StatusCode != 200 {
+			t.Fatalf("expected 200, got %d", resp.StatusCode)
+		}
+		if len(db.overrideCalls) != 0 {
+			t.Errorf("admin session should need no override, recorded %v", db.overrideCalls)
+		}
+	})
+
+	t.Run("manager self-authorizes without a pin", func(t *testing.T) {
+		db := &mockDB{}
+		app := refundApp(db, models.RoleManager, "emp_mgr", "")
+		body, _ := json.Marshal(models.RefundRequest{RefundedItems: []int{0}})
+		resp := postRefund(app, body)
+		if resp.StatusCode != 200 {
+			t.Fatalf("expected 200, got %d", resp.StatusCode)
+		}
+	})
+
+	t.Run("waiter refund without a manager pin is rejected", func(t *testing.T) {
+		db := &mockDB{}
+		app := refundApp(db, models.RoleWaiter, "emp_wait", "")
+		body, _ := json.Marshal(models.RefundRequest{RefundedItems: []int{0}})
+		resp := postRefund(app, body)
+		if resp.StatusCode != 403 {
+			t.Fatalf("expected 403, got %d", resp.StatusCode)
+		}
+		if len(db.overrideCalls) != 0 {
+			t.Errorf("rejected refund must not record an override, got %v", db.overrideCalls)
+		}
+	})
+
+	t.Run("waiter refund with an invalid manager pin is rejected", func(t *testing.T) {
+		db := &mockDB{managerErr: errors.New("manager auth failed")}
+		app := refundApp(db, models.RoleWaiter, "emp_wait", "")
+		body, _ := json.Marshal(models.RefundRequest{RefundedItems: []int{0}, ManagerPin: "0000"})
+		resp := postRefund(app, body)
+		if resp.StatusCode != 403 {
+			t.Fatalf("expected 403, got %d", resp.StatusCode)
+		}
+		if len(db.overrideCalls) != 0 {
+			t.Errorf("rejected refund must not record an override, got %v", db.overrideCalls)
+		}
+	})
+
+	t.Run("waiter refund with a valid manager pin records override and uses verified name", func(t *testing.T) {
+		db := &mockDB{manager: &models.StaffEmployee{ID: "emp_003", Name: "Sam Okafor", Role: string(models.RoleManager)}}
+		app := refundApp(db, models.RoleWaiter, "emp_wait", "")
+		body, _ := json.Marshal(models.RefundRequest{RefundedItems: []int{0}, ManagerName: "spoofed", ManagerPin: "9999"})
+		resp := postRefund(app, body)
+		if resp.StatusCode != 200 {
+			t.Fatalf("expected 200, got %d", resp.StatusCode)
+		}
+		if len(db.overrideCalls) != 1 || db.overrideCalls[0] != "emp_003|emp_wait||REFUND" {
+			t.Errorf("expected override emp_003|emp_wait||REFUND, got %v", db.overrideCalls)
+		}
+		if db.refundReq.ManagerName != "Sam Okafor" {
+			t.Errorf("expected verified manager name Sam Okafor in refund, got %q", db.refundReq.ManagerName)
+		}
+	})
+}
 

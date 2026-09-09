@@ -63,36 +63,25 @@ export function toISODateKey(date) {
  * @param {Array} shifts - Scheduled shifts from staffStore
  * @param {Array} employees - Employee profiles from staffStore
  * @param {number} daysCount - Days window (default: 30)
+ * @param {Date|null} endDate - End date of the window (default: today)
  * @returns {Array<{ rawDate: string, dateLabel: string, dayNum: number, revenue: number, expenses: number }>}
  */
-export function calculateRevenueExpenseMetrics(orders = [], inventoryItems = [], shifts = [], employees = [], daysCount = 30) {
+export function calculateRevenueExpenseMetrics(orders = [], inventoryItems = [], shifts = [], employees = [], daysCount = 30, endDate = null) {
   const dailyMap = new Map();
-  const now = new Date();
+  const now = endDate ? new Date(endDate) : new Date();
 
-  // Baseline seasonal multipliers for realistic historical curve when transaction store is newly initialized
-  const baselineRevenueCurve = [
-    22000, 24500, 19800, 28000, 35000, 48000, 42000,
-    21000, 26000, 23500, 31000, 38000, 52000, 46000,
-    24000, 27500, 25000, 33000, 41000, 56000, 49000,
-    26000, 29000, 28000, 36000, 44000, 59000, 53000,
-    31000, 34000
-  ];
-
-  // 1. Initialize 30-day chronological timeline
+  // 1. Initialize chronological timeline based on dynamic daysCount
   for (let i = daysCount - 1; i >= 0; i--) {
     const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
     const dateKey = toISODateKey(d);
     const dayNum = d.getDate();
-    const curveIdx = (daysCount - 1 - i) % baselineRevenueCurve.length;
-    const baseRev = baselineRevenueCurve[curveIdx];
-    const baseExp = Math.round(baseRev * 0.42);
 
     dailyMap.set(dateKey, {
       rawDate: dateKey,
       dateLabel: `${dayNum}${getOrdinalSuffix(dayNum)}`,
       dayNum,
-      revenue: baseRev,
-      expenses: baseExp,
+      revenue: 0,
+      expenses: 0,
       orderCount: 0,
       hasLiveOrders: false,
     });
@@ -129,9 +118,6 @@ export function calculateRevenueExpenseMetrics(orders = [], inventoryItems = [],
       let entry = dailyMap.get(dateKey);
       if (entry) {
         if (!entry.hasLiveOrders) {
-          // Replace mock baseline with real transactions for this day
-          entry.revenue = 0;
-          entry.expenses = 0;
           entry.hasLiveOrders = true;
         }
 

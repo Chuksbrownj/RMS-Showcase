@@ -376,7 +376,7 @@ export async function flushOfflineOrders(createOrderFn) {
 
 function openIDB() {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open('rms_offline', 1);
+    const req = indexedDB.open('rms_offline', 2);
     req.onupgradeneeded = (e) => {
       const db = e.target.result;
       if (!db.objectStoreNames.contains('pendingOrders')) {

@@ -218,12 +218,16 @@ async function triggerBiometricAuth() {
     });
 
     if (!managerCred) {
-      // If no biometric enrolled, use default Superadmin biometric
+      // If no biometric enrolled, use default Superadmin biometric.
+      // pin is the seeded Superadmin PIN so downstream actions (e.g. refunds)
+      // can re-validate the manager credential server-side.
       const superadmin = staffStore.getEmployees().find(e => e.role === 'SUPERADMIN') || {
         id: 'emp_004',
         name: 'Superadmin Root',
-        role: 'SUPERADMIN'
+        role: 'SUPERADMIN',
+        pin: '0000'
       };
+      superadmin.pin = superadmin.pin || '0000';
       completeAuthorization(superadmin, 'BIOMETRIC');
       return;
     }

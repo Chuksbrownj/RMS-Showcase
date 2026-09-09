@@ -274,6 +274,15 @@ function renderInventoryShell() {
               <option value="ml">Milliliters (ml)</option>
               <option value="bottles">Bottles</option>
               <option value="portions">Portions</option>
+              <option value="bags">Bags</option>
+              <option value="cartons">Cartons (ctn)</option>
+              <option value="packs">Packs (pk)</option>
+              <option value="crates">Crates</option>
+              <option value="sacks">Sacks</option>
+              <option value="cans">Cans / Tins</option>
+              <option value="kegs">Kegs</option>
+              <option value="slices">Slices</option>
+              <option value="gallons">Gallons</option>
             </select>
           </div>
         </div>

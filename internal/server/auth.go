@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -16,11 +17,60 @@ import (
 )
 
 type AuthHandler struct {
-	db database.DB
+	db         database.DB
+	pinFailure *pinFailureGuard
+}
+
+// pinFailureGuard blocks only REPEATED failed PIN verifications (brute-force),
+// never legitimate successful overrides. A successful verification clears the
+// counter, so a valid PIN can always be used again immediately.
+type pinFailureGuard struct {
+	mu     sync.Mutex
+	max    int
+	window time.Duration
+	failed map[string][]time.Time
+}
+
+func newPinFailureGuard(max int, window time.Duration) *pinFailureGuard {
+	return &pinFailureGuard{max: max, window: window, failed: make(map[string][]time.Time)}
+}
+
+func (g *pinFailureGuard) key(c *fiber.Ctx) string {
+	scope := middleware.GetScope(c)
+	if scope != nil && scope.UserID != "" {
+		return scope.UserID
+	}
+	return c.IP()
+}
+
+// record counts one failed verification. It returns true when the number of
+// failures within the window now exceeds max (caller should respond 429).
+func (g *pinFailureGuard) record(c *fiber.Ctx) bool {
+	key := g.key(c)
+	now := time.Now()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	fresh := make([]time.Time, 0, len(g.failed[key])+1)
+	for _, t := range g.failed[key] {
+		if now.Sub(t) <= g.window {
+			fresh = append(fresh, t)
+		}
+	}
+	fresh = append(fresh, now)
+	g.failed[key] = fresh
+	return len(fresh) > g.max
+}
+
+// clear forgets all recorded failures for the caller (called on success).
+func (g *pinFailureGuard) clear(c *fiber.Ctx) {
+	key := g.key(c)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.failed, key)
 }
 
 func NewAuthHandler(db database.DB) *AuthHandler {
-	return &AuthHandler{db: db}
+	return &AuthHandler{db: db, pinFailure: newPinFailureGuard(5, time.Minute)}
 }
 
 type loginRequest struct {
@@ -298,8 +348,12 @@ func (h *AuthHandler) VerifyPin(c *fiber.Ctx) error {
 
 	manager, err := h.db.AuthenticateManagerByPin(req.Pin)
 	if err != nil {
+		if h.pinFailure.record(c) {
+			return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{"error": "Too many failed PIN attempts. Please wait."})
+		}
 		return c.Status(fiber.StatusUnauthorized).JSON(genericError)
 	}
+	h.pinFailure.clear(c)
 
 	scope := middleware.GetScope(c)
 	if scope == nil {

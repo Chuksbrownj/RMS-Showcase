@@ -128,6 +128,12 @@ func ScopeGuard() fiber.Handler {
 			scope.WorkspaceScope = wsIDRaw.(string)
 		}
 
+		// Extract user_id from context (set by Auth middleware) so downstream
+		// audit trails (manager overrides, etc.) record the real operator.
+		if uidRaw := c.Locals("user_id"); uidRaw != nil {
+			scope.UserID = uidRaw.(string)
+		}
+
 		// Determine scope type based on role
 		switch scope.Role {
 		case models.RoleAdmin, models.RoleManager:

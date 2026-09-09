@@ -222,8 +222,12 @@ function updateTotals() {
     subtotal += (itemPrice * itemQty);
   });
 
-  // Calculate proportional tax (Simplified 7.5% or read from tx)
-  const taxRate = 0.075;
+  // Derive tax rate from the original transaction so the refund mirrors the
+  // invoice actually paid (settings-driven rate), instead of a fixed 7.5%.
+  let taxRate = 0;
+  if (currentRefundTx.subtotal > 0) {
+    taxRate = currentRefundTx.tax / currentRefundTx.subtotal;
+  }
   const tax = subtotal * taxRate;
   const total = subtotal + tax;
 
@@ -251,7 +255,11 @@ async function processRefund() {
     requestManagerApproval({
       action: 'REFUND',
       title: 'Authorize Financial Refund',
-      onApproved: (payload) => resolve({ success: true, managerName: payload.manager.name }),
+      onApproved: (payload) => resolve({
+        success: true,
+        managerName: payload.manager.name,
+        managerPin: payload.manager.pin || ''
+      }),
       onCancelled: () => resolve({ success: false })
     });
   });
@@ -264,7 +272,8 @@ async function processRefund() {
     const selectedArray = Array.from(selectedItems); // Convert Set to Array
     const response = await refundTransaction(currentRefundTx.id, {
       refundedItems: selectedArray,
-      managerName: auth.managerName
+      managerName: auth.managerName,
+      managerPin: auth.managerPin
     });
 
     if (response && response.success) {
@@ -292,7 +301,9 @@ async function processRefund() {
         refundedItemsLog.push(`${itemQty}x ${itemName} (${action})`);
       });
 
-      const taxRate = 0.075;
+      const taxRate = (currentRefundTx.subtotal > 0)
+        ? (currentRefundTx.tax || 0) / currentRefundTx.subtotal
+        : 0;
       const refundTotal = refundSubtotal * (1 + taxRate);
 
       // Update Ledger via transactionStore

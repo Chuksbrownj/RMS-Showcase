@@ -788,6 +788,17 @@ func (s *sqliteDB) UpdateSubTicketStatus(orderID, subTicketID, status string) er
 }
 
 func (s *sqliteDB) CancelOrder(orderID string) error {
+	var o models.MasterOrder
+	if err := s.cancelOrderLocked(orderID, &o); err != nil {
+		return err
+	}
+	// Enqueue for D1 sync (async, non-blocking) — the mutex is released by the time
+	// the locked helper returns, so no manual unlock/relock is needed here.
+	s.enqueueSync("orders", "UPDATE", &o)
+	return nil
+}
+
+func (s *sqliteDB) cancelOrderLocked(orderID string, o *models.MasterOrder) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -813,6 +824,27 @@ func (s *sqliteDB) CancelOrder(orderID string) error {
 			_, _ = s.db.Exec(`UPDATE orders SET sub_tickets_json=? WHERE order_id=?`, string(updated), orderID)
 		}
 	}
+
+	// Re-read the full row so the sync payload keeps every D1 column in sync
+	// (INSERT OR REPLACE would wipe columns omitted from the payload).
+	var wsID, src, tableID, status, serverNotes, itemsJSON, subJSON2, createdAt string
+	err = s.db.QueryRow(`
+		SELECT order_id, workspace_id, source, table_id, subtotal, tax, total, status, server_notes, items_json, sub_tickets_json, created_at
+		FROM orders WHERE order_id=?`, orderID).Scan(
+		&o.OrderID, &wsID, &src, &tableID, &o.Subtotal, &o.Tax, &o.Total,
+		&status, &serverNotes, &itemsJSON, &subJSON2, &createdAt,
+	)
+	if err != nil {
+		return err
+	}
+	o.WorkspaceID = models.WorkspaceID(wsID)
+	o.Source = models.OrderSource(src)
+	o.TableID = tableID
+	o.Status = models.OrderStatus(status)
+	o.ServerNotes = serverNotes
+	_ = json.Unmarshal([]byte(itemsJSON), &o.Items)
+	_ = json.Unmarshal([]byte(subJSON2), &o.SubTickets)
+	o.CreatedAt, _ = time.Parse(time.RFC3339, createdAt)
 	return nil
 }
 

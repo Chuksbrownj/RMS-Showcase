@@ -13,6 +13,7 @@ type TransactionItem struct {
 type RefundRequest struct {
 	RefundedItems []int  `json:"refundedItems"`
 	ManagerName   string `json:"managerName"`
+	ManagerPin    string `json:"managerPin"`
 }
 
 type Transaction struct {

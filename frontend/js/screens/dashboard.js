@@ -245,10 +245,19 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
 
   // Category sales from filtered transactions
   const categorySales = {};
+  const activeWs = typeof getWorkspaceId === 'function' ? getWorkspaceId() : '';
+
   filteredTx.forEach(tx => {
     (tx.items || []).forEach(i => {
       const itemObj = i.item || i;
-      const cat = resolveItemCategory(itemObj);
+      let cat = resolveItemCategory(itemObj);
+
+      // --- FIX: Restrict pie chart categories based on workspace ---
+      // If we are in the RESTAURANT workspace, map any BAR_GRILL items to RESTAURANT sales
+      if (activeWs === 'RESTAURANT' && cat === 'BAR_GRILL') cat = 'RESTAURANT';
+      // If we are in the BAR_GRILL workspace, map any RESTAURANT items to BAR_GRILL sales
+      if (activeWs === 'BAR_GRILL' && cat === 'RESTAURANT') cat = 'BAR_GRILL';
+
       if (dashCategory === 'ALL' || cat === dashCategory) {
         const price = i.price || itemObj.sellingPrice || itemObj.price || 0;
         const qty = i.qty || 1;
@@ -315,21 +324,40 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
       );
 
   // Determine chart window: when date filter is today/yesterday show 1 day,
-  // week → 7, month → 30, all → 30, custom → span capped at 90 days.
+  // week → 7, month → 30, all → dynamic max 90, custom → span capped at 90 days.
   let chartDays = 30;
-  if (dashDateFilter === 'today' || dashDateFilter === 'yesterday') chartDays = 1;
-  else if (dashDateFilter === 'week') chartDays = 7;
-  else if (dashDateFilter === 'month') chartDays = 30;
-  else if (dashDateFilter === 'custom' && dashCustomStart && dashCustomEnd) {
+  let chartEndDate = new Date();
+
+  if (dashDateFilter === 'today') {
+    chartDays = 1;
+  } else if (dashDateFilter === 'yesterday') {
+    chartDays = 1;
+    chartEndDate.setDate(chartEndDate.getDate() - 1);
+  } else if (dashDateFilter === 'week') {
+    chartDays = 7;
+  } else if (dashDateFilter === 'month') {
+    chartDays = 30;
+  } else if (dashDateFilter === 'all') {
+    if (ordersForChart.length > 0) {
+      // Find the oldest transaction in the scoped list to determine dynamic days
+      const oldest = ordersForChart[ordersForChart.length - 1];
+      const oldestTs = oldest.timestamp || oldest.createdAt;
+      if (oldestTs) {
+        const diff = Math.ceil((new Date() - new Date(oldestTs)) / 86400000) + 1;
+        chartDays = Math.max(1, Math.min(diff, 90)); // Cap at 90 days
+      }
+    }
+  } else if (dashDateFilter === 'custom' && dashCustomStart && dashCustomEnd) {
     const diff = Math.ceil((new Date(dashCustomEnd) - new Date(dashCustomStart)) / 86400000) + 1;
-    chartDays = Math.min(Math.max(diff, 1), 90);
+    chartDays = Math.max(1, Math.min(diff, 90));
+    chartEndDate = new Date(dashCustomEnd);
   }
 
   const allInvItems = inventoryStore.getAll();
   const allShifts = staffStore.getSchedule();
   const allEmployees = staffStore.getEmployees();
 
-  const revExpMetrics = calculateRevenueExpenseMetrics(ordersForChart, allInvItems, allShifts, allEmployees, chartDays);
+  const revExpMetrics = calculateRevenueExpenseMetrics(ordersForChart, allInvItems, allShifts, allEmployees, chartDays, chartEndDate);
   const chartData = generateRevenueExpenseChartSVG(revExpMetrics);
 
   container.innerHTML = `
