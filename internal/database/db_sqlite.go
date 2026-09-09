@@ -288,6 +288,19 @@ func (s *sqliteDB) migrate() error {
 	// workspace POS views and are fulfilled by Kitchen.
 	_, _ = s.db.Exec(`UPDATE inventory SET product_group = 'EXCLUSIVE' WHERE entity_id = 'KITCHEN' AND (product_group = '' OR product_group = 'RESTAURANT')`)
 
+	// ── Phase 3: Printers Migration ──────────────────────────────
+	_, _ = s.db.Exec(`
+		CREATE TABLE IF NOT EXISTS printers (
+			id TEXT PRIMARY KEY,
+			workspace_id TEXT NOT NULL,
+			name TEXT NOT NULL,
+			transport TEXT NOT NULL,
+			address TEXT NOT NULL,
+			port INTEGER NOT NULL,
+			is_default BOOLEAN NOT NULL DEFAULT 0,
+			enabled BOOLEAN NOT NULL DEFAULT 1
+		)`)
+
 	return nil
 }
 

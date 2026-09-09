@@ -116,5 +116,13 @@ type DB interface {
 	// Order existence check for authorization
 	GetOrderWorkspaceID(orderID string) (string, error)
 
+	// Printers
+	SavePrinter(p models.PrinterConfig) error
+	GetPrinter(id string) (models.PrinterConfig, error)
+	GetPrintersByWorkspace(workspaceID string) ([]models.PrinterConfig, error)
+	ListPrintersConfig() ([]models.PrinterConfig, error)
+	UpdatePrinter(p models.PrinterConfig) error
+	DeletePrinter(id string) error
+
 	Close()
 }

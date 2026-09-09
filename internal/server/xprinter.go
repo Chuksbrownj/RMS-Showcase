@@ -32,12 +32,8 @@ type xprinterPrintRequest struct {
 
 // Status returns the current xprinter.exe configuration reachable by the server.
 func (h *XprinterHandler) Status(c *fiber.Ctx) error {
+	// Use a fixed default name since xprinter.exe targets are now DB-configured
 	name := "XP-80T"
-	if h.router != nil {
-		if cfg, ok := h.router.XprinterConfig(); ok && cfg.PrinterName != "" {
-			name = cfg.PrinterName
-		}
-	}
 
 	return c.JSON(fiber.Map{
 		"printer_name": name,
@@ -54,11 +50,6 @@ func (h *XprinterHandler) Test(c *fiber.Ctx) error {
 	}
 
 	name := strings.TrimSpace(req.PrinterName)
-	if name == "" && h.router != nil {
-		if cfg, ok := h.router.XprinterConfig(); ok && cfg.PrinterName != "" {
-			name = cfg.PrinterName
-		}
-	}
 	if name == "" {
 		name = "XP-80T"
 	}
@@ -80,11 +71,6 @@ func (h *XprinterHandler) Print(c *fiber.Ctx) error {
 	}
 
 	name := strings.TrimSpace(req.PrinterName)
-	if name == "" && h.router != nil {
-		if cfg, ok := h.router.XprinterConfig(); ok && cfg.PrinterName != "" {
-			name = cfg.PrinterName
-		}
-	}
 	if name == "" {
 		name = "XP-80T"
 	}

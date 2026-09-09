@@ -588,15 +588,55 @@ class SettingsStore {
    * @param {string} workspaceId  e.g. 'RESTAURANT' | 'BAR_GRILL'
    * @returns {{ id, name, type, address, workspace_id } | null}
    */
+  /**
+   * Load the workspace printer list from the backend DB and cache it locally.
+   * Call this on app boot (after login) and after any printer CRUD operation.
+   * @returns {Promise<void>}
+   */
+  async loadPrintersFromDB() {
+    try {
+      const { getToken } = await import('./auth.js');
+      const token = getToken();
+      if (!token) return;
+      const res = await fetch('/api/v1/printers/config', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      this._dbPrinters = data.printers || [];
+    } catch (e) {
+      console.warn('[settingsStore] Could not load printers from DB:', e.message);
+    }
+  }
+
+  /**
+   * Get the best printer for a workspace from the DB-backed cache.
+   *
+   * Priority:
+   *   1. Enabled printer with is_default === true for this workspace
+   *   2. Any enabled printer for this workspace
+   *   3. null — no printer configured
+   *
+   * @param {string} workspaceId  e.g. 'RESTAURANT' | 'BAR_GRILL'
+   * @returns {{ id, name, transport, address, port, workspace_id } | null}
+   */
   getPrinterForWorkspace(workspaceId = null) {
     const ws = workspaceId || this.getCurrentWorkspace();
-    const printers = this.state.hardware?.printers || [];
-    // Exact match first
-    const exact = printers.find(p => p.workspace_id === ws);
-    if (exact) return { ...exact };
-    // Global fallback (empty workspace_id)
-    const fallback = printers.find(p => !p.workspace_id);
-    return fallback ? { ...fallback } : null;
+    const printers = (this._dbPrinters || []).filter(p => p.workspace_id === ws && p.enabled !== false);
+    if (printers.length === 0) return null;
+    // Prefer the one marked as default
+    const def = printers.find(p => p.is_default);
+    return def ? { ...def } : { ...printers[0] };
+  }
+
+  /**
+   * Look up a printer by its DB id (used by _printNetwork to get the id).
+   * @param {string} id
+   * @returns {{ id, name, transport, address, port, workspace_id } | null}
+   */
+  getPrinterById(id) {
+    const found = (this._dbPrinters || []).find(p => p.id === id);
+    return found ? { ...found } : null;
   }
 
   /**

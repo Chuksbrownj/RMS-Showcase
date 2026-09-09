@@ -695,8 +695,11 @@ class ESCPOSClientPool {
       return { ok: false, error: msg };
     }
 
-    // ── Network Printer (TCP relay via backend) ─────────────────────────────
-    if (printerCfg.type === 'Network') {
+    // ── Network / Bluetooth Printer (backend relay via printer_id) ────────────
+    // WIFI and BLUETOOTH both route through the Go backend using the printer's DB id.
+    // Only 'USB' (legacy WebSerial) runs client-side.
+    if (printerCfg.transport === 'WIFI' || printerCfg.transport === 'BLUETOOTH' ||
+        printerCfg.type === 'Network') {
       return this._printNetwork(orderData, printerCfg, options);
     }
 
@@ -734,12 +737,12 @@ class ESCPOSClientPool {
   }
 
   /**
-   * Send a print job to a network printer via the Go HTTP relay endpoint.
-   * The backend (POST /api/v1/print/raw) accepts { address, data_base64 } and
-   * opens a raw TCP socket to address:port, writes the bytes, and closes.
+   * Send a print job to a network or Bluetooth printer via the Go HTTP relay endpoint.
+   * The backend (POST /api/v1/print/raw) accepts { printer_id, data_base64 } and
+   * looks up the printer config from the DB, then opens a raw TCP/COM connection.
    *
    * @param {Object} orderData
-   * @param {{ id, name, address, workspace_id }} printerCfg
+   * @param {{ id, name, transport, address, port, workspace_id }} printerCfg
    * @param {Object} options
    * @returns {Promise<{ ok: boolean, error?: string }>}
    */
@@ -779,7 +782,8 @@ class ESCPOSClientPool {
           'Content-Type': 'application/json',
           ...(getToken() ? { 'Authorization': `Bearer ${getToken()}` } : {}),
         },
-        body: JSON.stringify({ address: printerCfg.address, data_base64: base64 }),
+        // Send printer_id — the backend resolves address/port/transport from DB
+        body: JSON.stringify({ printer_id: printerCfg.id, data_base64: base64 }),
       });
 
       if (!res.ok) {

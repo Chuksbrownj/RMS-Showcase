@@ -158,6 +158,12 @@ func (m *mockDB) ListInventoryScoped(_ string, _ bool) ([]models.InventoryRecord
 func (m *mockDB) GetTransactionsScoped(_ string) ([]models.Transaction, error) { return nil, nil }
 func (m *mockDB) ListStaffScoped(_ string) ([]models.StaffEmployee, error) { return m.staff, nil }
 func (m *mockDB) GetOrderWorkspaceID(_ string) (string, error)               { return "", nil }
+func (m *mockDB) SavePrinter(_ models.PrinterConfig) error                   { return nil }
+func (m *mockDB) GetPrinter(_ string) (models.PrinterConfig, error)          { return models.PrinterConfig{}, nil }
+func (m *mockDB) GetPrintersByWorkspace(_ string) ([]models.PrinterConfig, error) { return nil, nil }
+func (m *mockDB) ListPrintersConfig() ([]models.PrinterConfig, error)        { return nil, nil }
+func (m *mockDB) UpdatePrinter(_ models.PrinterConfig) error                 { return nil }
+func (m *mockDB) DeletePrinter(_ string) error                               { return nil }
 func (m *mockDB) Close()                                         {}
 
 func newTestApp() *fiber.App {

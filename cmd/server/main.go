@@ -60,7 +60,7 @@ func main() {
 
 
 	pFormatter := printer.NewFormatter()
-	pRouter := printer.NewRouter(pFormatter, printer.DefaultConfigs())
+	pRouter := printer.NewRouter(pFormatter, db)
 
 	catalog := orders.NewDBCatalog(db)
 	if err := catalog.Refresh(); err != nil {
@@ -74,7 +74,7 @@ func main() {
 	settingsHandler := server.NewSettingsHandler(db, hub)
 	wsHandler := wshub.NewHandler(hub, secService)
 	authHandler := server.NewAuthHandler(db)
-	printerHandler := server.NewPrinterHandler(pRouter)
+	printerHandler := server.NewPrinterHandler(pRouter, db)
 xprinterHandler := server.NewXprinterHandler(pRouter)
 
 	dashboardHandler := dashboard.NewHandler(db)

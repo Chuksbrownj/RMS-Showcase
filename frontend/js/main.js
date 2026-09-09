@@ -57,6 +57,7 @@ export async function bootstrapApp() {
   try {
     await Promise.all([
       settingsStore.syncFromBackend().catch(err => console.warn('settingsStore sync failed', err)),
+      settingsStore.loadPrintersFromDB().catch(err => console.warn('printers load failed', err)),
       staffStore.syncWithBackend().catch(err => console.warn('staffStore sync failed', err)),
       inventoryStore.syncWithBackend().catch(err => console.warn('inventoryStore sync failed', err)),
       tableStore.syncFromBackend().catch(err => console.warn('tableStore sync failed', err)),

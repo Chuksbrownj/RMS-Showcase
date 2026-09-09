@@ -352,13 +352,6 @@ function renderReceiptsTab() {
 
 function renderHardwareTab() {
   const h = settingsStore.getHardware();
-  const webSerialSupported = isWebSerialSupported();
-  const escposConnected = escpos.isConnected;
-  const printerInfo = escpos.getConnectionInfo();
-  const discoveredPrinters = h.discoveredPrinters || [];
-  const selectedPrinter = h.selectedDiscoveredPrinter || '';
-  const useXprinter = !!h.useXprinterExe;
-  const xprinterPrinterName = h.xprinterPrinterName || 'XP-80T';
 
   return `
     <div style="display:flex; flex-direction:column; gap:24px;">
@@ -367,195 +360,31 @@ function renderHardwareTab() {
         <p class="text-body-sm text-on-surface-variant">Configure POS printers, KDS printers, and cash drawer integration.</p>
       </div>
 
-      <!-- Printer Discovery Section -->
-      <div style="padding:16px; background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px;">
+      <!-- ═══════════════════════════════════════════════════════════
+           Workspace Printer Routing (DB-backed)
+           ═══════════════════════════════════════════════════════════ -->
+      <div id="workspace-printers-card" style="padding:16px; background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px;">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
           <div>
-            <h4 class="text-label-md text-on-surface-variant" style="text-transform:uppercase; letter-spacing:0.05em; font-weight:800;">Printer Discovery</h4>
-            <p style="font-size:11px; color:var(--color-on-surface-variant); margin-top:4px; font-weight:600;">Scan for USB, WiFi, Bluetooth, and LAN printers automatically.</p>
+            <h4 class="text-label-md text-on-surface-variant" style="text-transform:uppercase; letter-spacing:0.05em; font-weight:800;">Workspace Printers</h4>
+            <p style="font-size:11px; color:var(--color-on-surface-variant); margin-top:4px; font-weight:600;">
+              Manage printers per workspace. Each workspace can have multiple printers with a designated default.
+            </p>
           </div>
-          <div style="display:flex; gap:8px;">
-            <button id="btn-scan-printers" class="btn btn-primary" style="background:#FFB703; color:#412d00; font-weight:800; font-size:12px; gap:6px;">
-              <span class="material-symbols-outlined" style="font-size:16px;">radar</span> Scan Printers
-            </button>
-            <button id="btn-auto-configure" class="btn btn-secondary" style="font-size:12px; gap:6px; font-weight:700;">
-              <span class="material-symbols-outlined" style="font-size:16px;">auto_fix_high</span> Auto-Configure
-            </button>
-          </div>
-        </div>
-
-        <!-- Discovered Printers List -->
-        <div id="discovered-printers-list" style="display:flex; flex-direction:column; gap:8px; margin-top:8px;">
-          ${discoveredPrinters.length === 0 ? `
-            <div style="text-align:center; padding:20px; color:var(--color-on-surface-variant); border:1px dashed var(--color-surface-container-high); border-radius:8px;">
-              <span class="material-symbols-outlined" style="font-size:32px; opacity:0.3; display:block; margin-bottom:8px;">printer_search</span>
-              <p style="font-size:12px; font-weight:600;">No printers found yet. Click "Scan Printers" to discover devices.</p>
-            </div>
-          ` : discoveredPrinters.map(p => `
-            <div class="discovered-printer-item" data-printer-name="${escapeHtml(p.name)}" data-printer-transport="${escapeHtml(p.transport)}" data-printer-address="${escapeHtml(p.address)}" data-printer-port="${p.port || 0}"
-              style="display:flex; align-items:center; gap:12px; padding:10px 14px; background:var(--color-surface); border:1px solid ${selectedPrinter === p.name ? '#FFB703' : 'var(--color-surface-container-high)'}; border-radius:10px; cursor:pointer; transition:all 0.15s;">
-              <div style="width:32px; height:32px; border-radius:8px; background:${p.transport === 'USB' ? 'rgba(74,207,142,0.16)' : p.transport === 'WiFi' ? 'rgba(59,130,246,0.16)' : p.transport === 'Bluetooth' ? 'rgba(168,85,247,0.16)' : 'rgba(255,184,0,0.16)'}; display:flex; align-items:center; justify-content:center; flex-shrink:0;">
-                <span class="material-symbols-outlined" style="font-size:18px; color:${p.transport === 'USB' ? '#059669' : p.transport === 'WiFi' ? '#3B82F6' : p.transport === 'Bluetooth' ? '#A855F7' : '#FFB703'};">${p.transport === 'USB' ? 'usb' : p.transport === 'Bluetooth' ? 'bluetooth' : p.transport === 'WiFi' ? 'wifi' : 'lan'}</span>
-              </div>
-              <div style="flex:1; min-width:0;">
-                <div style="font-size:13px; font-weight:700; color:var(--color-on-surface); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(p.name)}</div>
-                <div style="font-size:11px; color:var(--color-on-surface-variant); font-family:var(--font-mono);">${escapeHtml(p.transport)} · ${escapeHtml(p.address)}${p.port ? ':' + p.port : ''}</div>
-              </div>
-              ${selectedPrinter === p.name ? `
-                <span class="material-symbols-outlined" style="font-size:18px; color:#FFB703;">check_circle</span>
-              ` : `
-                <div style="display:flex; gap:4px; flex-shrink:0;">
-                  <button class="btn-icon btn-test-discovered-printer" data-printer-name="${escapeHtml(p.name)}" data-printer-transport="${escapeHtml(p.transport)}" data-printer-address="${escapeHtml(p.address)}" data-printer-port="${p.port || 0}"
-                    style="width:28px; height:28px; min-height:unset;" title="Test this printer">
-                    <span class="material-symbols-outlined" style="font-size:16px; color:var(--color-on-surface-variant);">print</span>
-                  </button>
-                  <button class="btn-icon btn-set-default-printer" data-printer-name="${escapeHtml(p.name)}" data-printer-transport="${escapeHtml(p.transport)}" data-printer-address="${escapeHtml(p.address)}" data-printer-port="${p.port || 0}"
-                    style="width:28px; height:28px; min-height:unset;" title="Set as default printer">
-                    <span class="material-symbols-outlined" style="font-size:16px; color:#FFB703;">star</span>
-                  </button>
-                </div>
-              `}
-            </div>
-          `).join('')}
-        </div>
-
-        <!-- Auto-configured status -->
-        <div id="printer-auto-config-status" style="display:none; margin-top:12px; padding:10px 14px; background:rgba(74,207,142,0.14); border:1px solid rgba(74,207,142,0.35); border-radius:8px; display:flex; align-items:center; gap:8px;">
-          <span class="material-symbols-outlined" style="font-size:16px; color:#047857;">check_circle</span>
-          <span style="font-size:12px; font-weight:600; color:#043A2B;">Auto-configured successfully</span>
-        </div>
-      </div>
-
-      <!-- Xprinter XP-80T -->
-      <div style="padding:16px; background:var(--color-surface-container-low); border:1px solid ${useXprinter ? '#FFB703' : 'var(--color-surface-container-high)'}; border-radius:12px;">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-          <div>
-            <h4 class="text-label-md text-on-surface-variant" style="text-transform:uppercase; letter-spacing:0.05em; font-weight:800;">Xprinter XP-80T</h4>
-            <p style="font-size:11px; color:var(--color-on-surface-variant); margin-top:4px; font-weight:600;">Dedicated Windows print outlet via xprinter.exe.</p>
-          </div>
-          <button id="btn-xprinter-toggle" class="btn ${useXprinter ? 'btn-primary' : 'btn-ghost'} btn-sm" style="font-size:12px; gap:6px; ${useXprinter ? 'background:#FFB703; color:#412d00; font-weight:800;' : 'font-weight:700;'} padding:8px 14px;">
-            <span class="material-symbols-outlined" style="font-size:16px;">${useXprinter ? 'check_circle' : 'radio_button_unchecked'}</span>
-            ${useXprinter ? 'Enabled' : 'Enable Xprinter'}
+          <button id="btn-add-printer" class="btn btn-primary" style="background:#22c55e; color:#fff; font-weight:800; font-size:12px; gap:6px;">
+            <span class="material-symbols-outlined" style="font-size:16px;">add</span> Add Printer
           </button>
         </div>
-
-        ${useXprinter ? `
-          <div style="display:flex; flex-direction:column; gap:12px;">
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
-              <div>
-                <label class="settings-label">Printer Name (XP-80T)</label>
-                <input type="text" id="xprinter-printer-name" class="settings-input" value="${escapeHtml(xprinterPrinterName)}" placeholder="XP-80T" style="height:40px;">
-              </div>
-            </div>
-
-            <div style="display:flex; gap:10px; flex-wrap:wrap;">
-              <button id="btn-xprinter-test" class="btn btn-secondary" style="background:rgba(255,184,0,0.12); color:#FFB703; border:1px solid rgba(255,184,0,0.3); font-size:12px; gap:6px; font-weight:700; padding:12px 20px;">
-                <span class="material-symbols-outlined" style="font-size:18px;">device_printer</span> Test Xprinter
-              </button>
-              <button id="btn-xprinter-status" class="btn btn-secondary" style="font-size:12px; gap:6px; font-weight:700; padding:12px 20px;">
-                <span class="material-symbols-outlined" style="font-size:18px;">info</span> Xprinter Status
-              </button>
-            </div>
-
-            <div style="display:flex; gap:10px; flex-wrap:wrap;">
-  
-            </div>
-          </div>
-        ` : ''}
-      </div>
-
-      <!-- ESC/POS Direct Connection -->
-      <div style="padding:16px; background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px;">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-          <div>
-            <h4 class="text-label-md text-on-surface-variant" style="text-transform:uppercase; letter-spacing:0.05em; font-weight:800;">ESC/POS Direct Connection</h4>
-            <p style="font-size:11px; color:var(--color-on-surface-variant); margin-top:4px; font-weight:600;">Connect directly to a thermal printer via WebSerial (no browser print dialog).</p>
-          </div>
-          <div style="display:flex; align-items:center; gap:8px;">
-            <div style="width:10px; height:10px; border-radius:50%; background:${escposConnected ? '#059669' : '#DC2626'}; ${escposConnected ? 'box-shadow:0 0 8px #059669;' : ''}"></div>
-            <span style="font-size:11px; font-weight:800; color:${escposConnected ? '#043A2B' : '#7F1D1D'};">${escposConnected ? 'Connected' : 'Disconnected'}</span>
-          </div>
+        <div id="printer-ws-tabs" style="display:flex; gap:8px; margin-bottom:12px;">
+          <button class="printer-ws-tab active" data-ws="ALL">All</button>
+          <button class="printer-ws-tab" data-ws="RESTAURANT">Restaurant</button>
+          <button class="printer-ws-tab" data-ws="BAR_GRILL">Bar &amp; Grill</button>
         </div>
-
-        ${printerInfo ? `
-        <div style="display:flex; gap:16px; margin-bottom:12px; font-size:11px; font-family:var(--font-mono); color:var(--color-on-surface-variant); font-weight:600;">
-          <span>Vendor: 0x${printerInfo.usbVendorId?.toString(16).toUpperCase().padStart(4, '0') || 'N/A'}</span>
-          <span>Product: 0x${printerInfo.usbProductId?.toString(16).toUpperCase().padStart(4, '0') || 'N/A'}</span>
-        </div>
-        ` : ''}
-
-        <div style="display:flex; gap:8px; flex-wrap:wrap;">
-          ${!webSerialSupported ? `
-            <div style="padding:10px 16px; background:rgba(239,68,68,0.12); border:1px solid rgba(239,68,68,0.3); border-radius:8px; font-size:12px; color:#7F1D1D; font-weight:600; display:flex; align-items:center; gap:6px;">
-              <span class="material-symbols-outlined" style="font-size:16px; color:#DC2626;">info</span>
-              WebSerial not supported in this browser. Use Chrome or Edge.
-            </div>
-          ` : `
-            <button id="btn-escpos-connect" class="btn btn-primary" style="font-size:12px; gap:6px; ${escposConnected ? 'background:var(--color-surface-container-high); color:var(--color-on-surface);' : 'background:#059669; color:#FFFFFF; font-weight:800;'}">
-              <span class="material-symbols-outlined" style="font-size:16px;">${escposConnected ? 'link_off' : 'usb'}</span>
-              ${escposConnected ? 'Disconnect Printer' : 'Connect Thermal Printer'}
-            </button>
-            ${escposConnected ? `
-              <button id="btn-escpos-test" class="btn btn-secondary" style="font-size:12px; gap:6px; font-weight:700;">
-                <span class="material-symbols-outlined" style="font-size:16px;">print</span> Test Print
-              </button>
-              <button id="btn-escpos-cut" class="btn btn-secondary" style="font-size:12px; gap:6px; font-weight:700;">
-                <span class="material-symbols-outlined" style="font-size:16px;">content_cut</span> Cut Paper
-              </button>
-            ` : ''}
-          `}
+        <div id="configured-printers-list" style="display:flex; flex-direction:column; gap:8px;">
+          <p style="font-size:12px; color:var(--color-on-surface-variant); text-align:center; padding:16px;">Loading...</p>
         </div>
       </div>
 
-      <!-- Printer Selection -->
-      <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px;">
-        ${renderSelect('POS Receipt Printer', 'settings-pos-printer', h.posPrinter, PRINTER_OPTIONS)}
-        ${renderSelect('KDS / Kitchen Printer', 'settings-kds-printer', h.kdsPrinter, PRINTER_OPTIONS)}
-      </div>
-
-      <!-- Print Test Page Button -->
-      <div style="display:flex; gap:10px; flex-wrap:wrap;">
-        <button id="btn-print-test-page" class="btn btn-primary" style="background:#FFB703; color:#412d00; font-weight:800; font-size:13px; gap:6px; padding:12px 20px;">
-          <span class="material-symbols-outlined" style="font-size:18px;">print</span> Print Test Page
-        </button>
-        <button id="btn-list-printers" class="btn btn-secondary" style="font-size:12px; gap:6px; font-weight:700;">
-          <span class="material-symbols-outlined" style="font-size:16px;">list</span> List System Printers
-        </button>
-      </div>
-
-      <!-- Xprinter XP-80T -->
-      <div style="padding:16px; background:var(--color-surface-container-low); border:1px solid ${useXprinter ? '#FFB703' : 'var(--color-surface-container-high)'}; border-radius:12px;">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-          <div>
-            <h4 class="text-label-md text-on-surface-variant" style="text-transform:uppercase; letter-spacing:0.05em; font-weight:800;">Xprinter XP-80T</h4>
-            <p style="font-size:11px; color:var(--color-on-surface-variant); margin-top:4px; font-weight:600;">Dedicated Windows print outlet for the XP-80T via xprinter.exe.</p>
-          </div>
-          <button id="btn-xprinter-toggle" class="btn ${useXprinter ? 'btn-primary' : 'btn-ghost'} btn-sm" style="font-size:12px; gap:6px; ${useXprinter ? 'background:#FFB703; color:#412d00; font-weight:800;' : 'font-weight:700;'} padding:8px 14px;">
-            <span class="material-symbols-outlined" style="font-size:16px;">${useXprinter ? 'check_circle' : 'radio_button_unchecked'}</span>
-            ${useXprinter ? 'Enabled' : 'Enable Xprinter'}
-          </button>
-        </div>
-
-        ${useXprinter ? `
-          <div style="display:flex; flex-direction:column; gap:12px;">
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
-              <div>
-                <label class="settings-label">Printer Name (XP-80T)</label>
-                <input type="text" id="xprinter-printer-name" class="settings-input" value="${escapeHtml(xprinterPrinterName)}" placeholder="XP-80T" style="height:40px;">
-              </div>
-            </div>
-
-            <div style="display:flex; gap:10px; flex-wrap:wrap;">
-              <button id="btn-xprinter-test" class="btn btn-secondary" style="background:rgba(255,184,0,0.12); color:#FFB703; border:1px solid rgba(255,184,0,0.3); font-size:12px; gap:6px; font-weight:700; padding:12px 20px;">
-                <span class="material-symbols-outlined" style="font-size:18px;">device_printer</span> Test Xprinter
-              </button>
-              <button id="btn-xprinter-status" class="btn btn-secondary" style="font-size:12px; gap:6px; font-weight:700; padding:12px 20px;">
-                <span class="material-symbols-outlined" style="font-size:18px;">info</span> Xprinter Status
-              </button>
-            </div>
-          </div>
-        ` : ''}
-      </div>
 
       <!-- Peripherals -->
       <div style="display:flex; flex-direction:column; gap:12px; padding:16px; background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px;">
@@ -563,11 +392,6 @@ function renderHardwareTab() {
         ${renderToggle('Cash Drawer Integration', 'settings-cash-drawer', h.cashDrawerEnabled)}
         ${renderToggle('Auto-Open Drawer on Payment', 'settings-auto-drawer', h.autoOpenDrawer)}
         ${renderToggle('Auto-Print KOT on Order', 'settings-auto-kot', h.printKotAutomatically)}
-      </div>
-
-      <div style="display:flex; align-items:center; gap:12px; padding:14px 16px; background:rgba(74,207,142,0.14); border:1px solid rgba(74,207,142,0.35); border-radius:12px;">
-        <span class="material-symbols-outlined" style="font-size:20px; color:#047857;">check_circle</span>
-        <span style="font-size:12px; font-weight:600; color:#043A2B;">Printer changes take effect on the next order. No restart required.</span>
       </div>
     </div>`;
 }
@@ -1309,55 +1133,6 @@ function bindEvents(el) {
     saveSettings();
     showToast('Settings saved successfully', 'success');
   });
-
-  // ── Xprinter XP-80T Controls ──────────────────────────────────────────
-  const xprinterToggleBtn = el.querySelector('#btn-xprinter-toggle');
-  if (xprinterToggleBtn) {
-    xprinterToggleBtn.addEventListener('click', async () => {
-      const next = !settingsStore.getHardware().useXprinterExe;
-      settingsStore.updateHardware({ useXprinterExe: next });
-      await saveSettings();
-      renderCurrentView(el);
-    });
-  }
-
-  const xprinterNameInput = el.querySelector('#xprinter-printer-name');
-  if (xprinterNameInput) {
-    let xprinterNameTimer = null;
-    xprinterNameInput.addEventListener('input', () => {
-      if (xprinterNameTimer) clearTimeout(xprinterNameTimer);
-      xprinterNameTimer = setTimeout(async () => {
-        const next = xprinterNameInput.value.trim();
-        settingsStore.updateHardware({ xprinterPrinterName: next });
-        await saveSettings();
-      }, 300);
-    });
-  }
-
-  el.querySelector('#btn-xprinter-test')?.addEventListener('click', async () => {
-    const hw = settingsStore.getHardware();
-    const name = (hw.xprinterPrinterName || 'XP-80T').trim();
-    try {
-      const res = await apiFetch('/api/v1/printers/xprinter/test', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ printer_name: name }),
-      });
-      showToast('Xprinter test sent: ' + (res?.status || 'ok'), 'success');
-    } catch (err) {
-      showToast('Xprinter test failed: ' + (err?.message || String(err)), 'error');
-    }
-  });
-
-  el.querySelector('#btn-xprinter-status')?.addEventListener('click', async () => {
-    try {
-      const data = await apiFetch('/api/v1/printers/xprinter/status');
-      showToast('Xprinter: ' + (data?.printer_name || 'unknown') + ' / ' + (data?.status || 'unknown'), 'info');
-    } catch (err) {
-      showToast('Xprinter status failed: ' + (err?.message || String(err)), 'error');
-    }
-  });
-
   // Currency select instant update
   el.querySelector('#settings-currency')?.addEventListener('change', (e) => {
     settingsStore.updateGeneral({ currencySymbol: e.target.value });
@@ -1611,230 +1386,210 @@ function bindEvents(el) {
     });
   });
 
-  // ── ESC/POS Hardware Events ──────────────────────────────────────────
+  // ── Workspace Printer Routing Events ──────────────────────────────────
 
-  // Connect / Disconnect ESC/POS printer
-  el.querySelector('#btn-escpos-connect')?.addEventListener('click', async () => {
-    if (escpos.isConnected) {
-      await escpos.disconnect();
-      showToast('Printer disconnected', 'info');
-      renderCurrentView(el);
-    } else {
-      showToast('Opening serial port picker...', 'info');
-      const success = await escpos.connect(9600);
-      if (success) {
-        showToast('Thermal printer connected via ESC/POS!', 'success');
-      } else {
-        showToast('Connection failed or cancelled', 'error');
-      }
-      renderCurrentView(el);
-    }
-  });
-
-  // Test print
-  el.querySelector('#btn-escpos-test')?.addEventListener('click', async () => {
-    if (!escpos.isConnected) {
-      showToast('No printer connected', 'error');
-      return;
-    }
-    showToast('Sending test page...', 'info');
-    const ok = await escpos.printTestPage();
-    if (ok) {
-      showToast('Test page printed!', 'success');
-    } else {
-      showToast('Test print failed', 'error');
-    }
-  });
-
-  // Cut paper
-  el.querySelector('#btn-escpos-cut')?.addEventListener('click', async () => {
-    if (!escpos.isConnected) {
-      showToast('No printer connected', 'error');
-      return;
-    }
-    await escpos.feedAndCut(3);
-    showToast('Paper cut', 'success');
-  });
-
-  // ── Printer Discovery Events ──────────────────────────────────────────
-
-  // Scan for Printers
-  el.querySelector('#btn-scan-printers')?.addEventListener('click', async () => {
-    const btn = el.querySelector('#btn-scan-printers');
-    btn.disabled = true;
-    btn.innerHTML = '<span class="material-symbols-outlined" style="font-size:16px; animation:spin 1s linear infinite;">refresh</span> Scanning...';
-
+  /** Load printers from DB, refresh settingsStore cache, and render the configured printers list */
+  async function loadConfiguredPrinters(filter = 'ALL') {
+    const list = el.querySelector('#configured-printers-list');
+    if (!list) return;
     try {
-      const res = await fetch('/api/v1/printers/discover', {
-        headers: { 'Authorization': `Bearer ${getToken()}` }
-      });
+      const res = await fetch('/api/v1/printers/config', { headers: { Authorization: `Bearer ${getToken()}` } });
       const data = await res.json();
-      const printers = data.printers || [];
-      settingsStore.updateHardware({ discoveredPrinters: printers });
-      showToast(`Found ${printers.length} printer(s)`, printers.length > 0 ? 'success' : 'info');
-      renderCurrentView(el);
-    } catch (err) {
-      showToast('Scan failed: ' + err.message, 'error');
-    } finally {
-      btn.disabled = false;
-      btn.innerHTML = '<span class="material-symbols-outlined" style="font-size:16px;">radar</span> Scan Printers';
-    }
-  });
-
-  // Auto-Configure Printer
-  el.querySelector('#btn-auto-configure')?.addEventListener('click', async () => {
-    const btn = el.querySelector('#btn-auto-configure');
-    btn.disabled = true;
-    btn.innerHTML = '<span class="material-symbols-outlined" style="font-size:16px; animation:spin 1s linear infinite;">refresh</span> Configuring...';
-
-    try {
-      const res = await fetch('/api/v1/printers/auto-configure', {
-        method: 'POST',
-        headers: { 'Authorization': `Bearer ${getToken()}` }
-      });
-      const data = await res.json();
-      if (data.printer) {
-        settingsStore.updateHardware({ selectedDiscoveredPrinter: data.printer.name });
-        showToast(`Auto-configured: ${data.printer.name} (${data.printer.transport})`, 'success');
-        const statusEl = el.querySelector('#printer-auto-config-status');
-        if (statusEl) {
-          statusEl.style.display = 'flex';
-          statusEl.innerHTML = `<span class="material-symbols-outlined" style="font-size:16px; color:#047857;">check_circle</span><span style="font-size:12px; font-weight:600; color:#043A2B;">Connected to: ${escapeHtml(data.printer.name)} via ${data.printer.transport}</span>`;
-        }
-      } else {
-        showToast('No printers found', 'error');
-      }
-    } catch (err) {
-      showToast('Auto-configure failed: ' + err.message, 'error');
-    } finally {
-      btn.disabled = false;
-      btn.innerHTML = '<span class="material-symbols-outlined" style="font-size:16px;">auto_fix_high</span> Auto-Configure';
-    }
-  });
-
-  // Click on discovered printer to select it
-  el.querySelectorAll('.discovered-printer-item').forEach(item => {
-    item.addEventListener('click', (e) => {
-      if (e.target.closest('.btn-test-discovered-printer') || e.target.closest('.btn-set-default-printer')) return;
-      const name = item.dataset.printerName;
-      settingsStore.updateHardware({ selectedDiscoveredPrinter: name });
-      showToast(`Selected: ${name}`, 'success');
-      renderCurrentView(el);
-    });
-  });
-
-  // Set as Default Printer (saves to backend .env)
-  el.querySelectorAll('.btn-set-default-printer').forEach(btn => {
-    btn.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      const { printerName, printerTransport, printerAddress, printerPort } = btn.dataset;
-
-      try {
-        const res = await fetch('/api/v1/printers/set-default', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${getToken()}`
-          },
-          body: JSON.stringify({
-            name: printerName,
-            transport: printerTransport,
-            address: printerAddress,
-            port: parseInt(printerPort) || 0,
-          }),
-        });
-        if (res.ok) {
-          settingsStore.updateHardware({
-            selectedDiscoveredPrinter: printerName,
-            posPrinter: printerName,
-          });
-          showToast(`${printerName} set as default printer`, 'success');
-          renderCurrentView(el);
-        } else {
-          const err = await res.json();
-          showToast('Failed: ' + (err.error || 'Unknown error'), 'error');
-        }
-      } catch (err) {
-        showToast('Failed: ' + err.message, 'error');
-      }
-    });
-  });
-
-  // Test specific discovered printer
-  el.querySelectorAll('.btn-test-discovered-printer').forEach(btn => {
-    btn.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      const { printerName, printerTransport, printerAddress, printerPort } = btn.dataset;
-      showToast(`Testing ${printerName}...`, 'info');
-
-      try {
-        const res = await fetch('/api/v1/printers/test-specific', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${getToken()}`
-          },
-          body: JSON.stringify({
-            name: printerName,
-            transport: printerTransport,
-            address: printerAddress,
-            port: parseInt(printerPort) || 0,
-          }),
-        });
-        if (res.ok) {
-          showToast(`Test page sent to ${printerName}!`, 'success');
-        } else {
-          const err = await res.json();
-          showToast(`Test failed: ${err.error || 'Unknown error'}`, 'error');
-        }
-      } catch (err) {
-        showToast('Test failed: ' + err.message, 'error');
-      }
-    });
-  });
-
-  // Print Test Page (to currently configured printer)
-  el.querySelector('#btn-print-test-page')?.addEventListener('click', async () => {
-    const btn = el.querySelector('#btn-print-test-page');
-    btn.disabled = true;
-    btn.innerHTML = '<span class="material-symbols-outlined" style="font-size:18px; animation:spin 1s linear infinite;">refresh</span> Printing...';
-
-    try {
-      const res = await fetch('/api/v1/printers/test', {
-        method: 'POST',
-        headers: { 'Authorization': `Bearer ${getToken()}` }
-      });
-      if (res.ok) {
-        showToast('Test page printed successfully!', 'success');
-      } else {
-        const err = await res.json();
-        showToast('Test print failed: ' + (err.error || 'No printer configured'), 'error');
-      }
-    } catch (err) {
-      showToast('Test print failed: ' + err.message, 'error');
-    } finally {
-      btn.disabled = false;
-      btn.innerHTML = '<span class="material-symbols-outlined" style="font-size:18px;">print</span> Print Test Page';
-    }
-  });
-
-  // List System Printers
-  el.querySelector('#btn-list-printers')?.addEventListener('click', async () => {
-    try {
-      const res = await fetch('/api/v1/printers', {
-        headers: { 'Authorization': `Bearer ${getToken()}` }
-      });
-      const data = await res.json();
-      const printers = data.printers || [];
+      // Keep settingsStore's print-pool cache in sync so receipts/tickets use fresh data
+      settingsStore._dbPrinters = data.printers || [];
+      const printers = (data.printers || []).filter(p => filter === 'ALL' || p.workspace_id === filter);
       if (printers.length === 0) {
-        showToast('No system printers found', 'info');
-      } else {
-        showToast(`Found ${printers.length} system printer(s): ${printers.slice(0, 3).join(', ')}${printers.length > 3 ? '...' : ''}`, 'success');
+        list.innerHTML = `
+          <div style="text-align:center; padding:20px; color:var(--color-on-surface-variant); border:1px dashed var(--color-surface-container-high); border-radius:8px;">
+            <span class="material-symbols-outlined" style="font-size:32px; opacity:0.3; display:block; margin-bottom:8px;">print_disabled</span>
+            <p style="font-size:12px; font-weight:600;">No printers configured${filter !== 'ALL' ? ' for this workspace' : ''}. Click "Add Printer" to get started.</p>
+          </div>`;
+        return;
       }
-    } catch (err) {
-      showToast('Failed to list printers: ' + err.message, 'error');
+      list.innerHTML = printers.map(p => `
+        <div class="configured-printer-row" style="display:flex; align-items:center; gap:10px; padding:10px 12px; background:var(--color-surface-container); border-radius:8px; border:1px solid var(--color-surface-container-high);">
+          <span class="material-symbols-outlined" style="font-size:22px; color:${p.transport==='WIFI'?'#38bdf8':'#a78bfa'};">${p.transport==='WIFI'?'wifi':'bluetooth'}</span>
+          <div style="flex:1; min-width:0;">
+            <div style="font-weight:700; font-size:13px; display:flex; align-items:center; gap:6px;">
+              ${escapeHtml(p.name)}
+              ${p.is_default ? '<span style="font-size:10px; background:#22c55e; color:#fff; padding:1px 6px; border-radius:10px; font-weight:800;">DEFAULT</span>' : ''}
+              ${!p.enabled ? '<span style="font-size:10px; background:#ef4444; color:#fff; padding:1px 6px; border-radius:10px; font-weight:800;">DISABLED</span>' : ''}
+            </div>
+            <div style="font-size:11px; color:var(--color-on-surface-variant); margin-top:2px;">
+              ${p.workspace_id} · ${p.transport} · ${escapeHtml(p.address)}${p.port ? ':'+p.port : ''}
+            </div>
+          </div>
+          <div style="display:flex; gap:6px;">
+            <button class="btn-printer-test" data-id="${p.id}" style="padding:4px 10px; border-radius:6px; font-size:11px; font-weight:700; background:var(--color-surface-container-high); border:none; cursor:pointer; color:var(--color-on-surface);">Test</button>
+            <button class="btn-printer-toggle" data-id="${p.id}" data-enabled="${p.enabled}" style="padding:4px 10px; border-radius:6px; font-size:11px; font-weight:700; background:var(--color-surface-container-high); border:none; cursor:pointer; color:var(--color-on-surface);">${p.enabled ? 'Disable' : 'Enable'}</button>
+            <button class="btn-printer-edit" data-printer='${JSON.stringify(p)}' style="padding:4px 10px; border-radius:6px; font-size:11px; font-weight:700; background:#3b82f6; border:none; cursor:pointer; color:#fff;">Edit</button>
+            <button class="btn-printer-delete" data-id="${p.id}" style="padding:4px 10px; border-radius:6px; font-size:11px; font-weight:700; background:#ef4444; border:none; cursor:pointer; color:#fff;">Del</button>
+          </div>
+        </div>`).join('');
+
+      // Wire printer row actions
+      list.querySelectorAll('.btn-printer-test').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const id = btn.dataset.id;
+          btn.disabled = true; btn.textContent = 'Testing...';
+          try {
+            const r = await fetch('/api/v1/printers/test', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getToken()}` }, body: JSON.stringify({ printer_id: id }) });
+            showToast(r.ok ? 'Test page sent!' : 'Test failed', r.ok ? 'success' : 'error');
+          } catch { showToast('Test failed', 'error'); }
+          btn.disabled = false; btn.textContent = 'Test';
+        });
+      });
+      list.querySelectorAll('.btn-printer-toggle').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const id = btn.dataset.id;
+          const enabled = btn.dataset.enabled === 'true';
+          const r = await fetch(`/api/v1/printers/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getToken()}` }, body: JSON.stringify({ enabled: !enabled }) });
+          if (r.ok) { showToast(enabled ? 'Printer disabled' : 'Printer enabled', 'success'); loadConfiguredPrinters(currentPrinterFilter); }
+          else showToast('Update failed', 'error');
+        });
+      });
+      list.querySelectorAll('.btn-printer-edit').forEach(btn => {
+        btn.addEventListener('click', () => { openPrinterModal(JSON.parse(btn.dataset.printer)); });
+      });
+      list.querySelectorAll('.btn-printer-delete').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          if (!confirm('Delete this printer?')) return;
+          const r = await fetch(`/api/v1/printers/${btn.dataset.id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${getToken()}` } });
+          if (r.ok) { showToast('Printer deleted', 'success'); loadConfiguredPrinters(currentPrinterFilter); }
+          else showToast('Delete failed', 'error');
+        });
+      });
+    } catch (e) {
+      if (list) list.innerHTML = `<p style="color:#ef4444; font-size:12px; padding:8px;">Failed to load printers: ${e.message}</p>`;
     }
+  }
+
+  let currentPrinterFilter = 'ALL';
+  el.querySelector('#printer-ws-tabs')?.addEventListener('click', e => {
+    const btn = e.target.closest('.printer-ws-tab');
+    if (!btn) return;
+    el.querySelectorAll('.printer-ws-tab').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    currentPrinterFilter = btn.dataset.ws;
+    loadConfiguredPrinters(currentPrinterFilter);
   });
+
+  // Add Printer button
+  el.querySelector('#btn-add-printer')?.addEventListener('click', () => openPrinterModal(null));
+
+  /** Open Add/Edit printer modal */
+  function openPrinterModal(existing) {
+    const isEdit = !!existing;
+    const p = existing || { id: '', workspace_id: 'RESTAURANT', name: '', transport: 'WIFI', address: '', port: 9100, is_default: false, enabled: true };
+    const modal = document.createElement('div');
+    modal.id = 'printer-config-modal';
+    modal.style.cssText = 'position:fixed; inset:0; background:rgba(0,0,0,0.6); z-index:9999; display:flex; align-items:center; justify-content:center;';
+    modal.innerHTML = `
+      <div style="background:var(--color-surface); border-radius:16px; padding:24px; width:440px; max-width:95vw; display:flex; flex-direction:column; gap:16px;">
+        <h3 style="font-size:16px; font-weight:800; margin:0;">${isEdit ? 'Edit Printer' : 'Add New Printer'}</h3>
+        <div style="display:flex; flex-direction:column; gap:12px;">
+          <label style="font-size:12px; font-weight:700;">Workspace
+            <select id="pm-workspace" class="settings-input" style="margin-top:4px; width:100%;">
+              <option value="RESTAURANT" ${p.workspace_id==='RESTAURANT'?'selected':''}>Restaurant</option>
+              <option value="BAR_GRILL" ${p.workspace_id==='BAR_GRILL'?'selected':''}>Bar &amp; Grill</option>
+            </select>
+          </label>
+          <label style="font-size:12px; font-weight:700;">Friendly Name
+            <input id="pm-name" type="text" class="settings-input" style="margin-top:4px; width:100%;" value="${escapeHtml(p.name)}" placeholder="e.g. Restaurant Kitchen Printer"/>
+          </label>
+          <label style="font-size:12px; font-weight:700;">Transport
+            <select id="pm-transport" class="settings-input" style="margin-top:4px; width:100%;">
+              <option value="WIFI" ${p.transport==='WIFI'?'selected':''}>Wi-Fi / TCP (Network)</option>
+              <option value="BLUETOOTH" ${p.transport==='BLUETOOTH'?'selected':''}>Bluetooth / COM Port</option>
+              <option value="USB" ${p.transport==='USB'?'selected':''}>USB – Xprinter (Windows)</option>
+            </select>
+          </label>
+          <!-- Address field — label/placeholder change based on transport -->
+          <label id="pm-address-wrap" style="font-size:12px; font-weight:700;">
+            <span id="pm-address-label">IP Address</span>
+            <input id="pm-address" type="text" class="settings-input" style="margin-top:4px; width:100%;" value="${escapeHtml(p.address)}" placeholder="192.168.1.50"/>
+          </label>
+          <!-- Port — hidden for BLUETOOTH and USB -->
+          <label id="pm-port-wrap" style="font-size:12px; font-weight:700;">Port
+            <input id="pm-port" type="number" class="settings-input" style="margin-top:4px; width:100%;" value="${p.port||9100}"/>
+          </label>
+          <!-- USB hint -->
+          <div id="pm-usb-hint" style="display:none; font-size:11px; color:var(--color-on-surface-variant); background:var(--color-surface-container); border-radius:8px; padding:10px 12px; line-height:1.5;">
+            <strong>USB/Xprinter:</strong> Enter the <em>Windows printer name</em> exactly as it appears in Control Panel → Printers (e.g. <code>XP-80T</code>).<br>
+            The server will route jobs through <code>xprinter.exe</code> automatically.
+          </div>
+          <label style="font-size:12px; font-weight:700; display:flex; align-items:center; gap:8px; cursor:pointer;">
+            <input id="pm-is-default" type="checkbox" ${p.is_default?'checked':''}/> Set as default/fallback printer for workspace
+          </label>
+          <label style="font-size:12px; font-weight:700; display:flex; align-items:center; gap:8px; cursor:pointer;">
+            <input id="pm-enabled" type="checkbox" ${p.enabled?'checked':''}/> Enabled
+          </label>
+        </div>
+        <div style="display:flex; gap:10px; justify-content:flex-end;">
+          <button id="pm-cancel" class="btn btn-secondary" style="font-size:13px;">Cancel</button>
+          <button id="pm-save" class="btn btn-primary" style="font-size:13px;">${isEdit ? 'Save Changes' : 'Add Printer'}</button>
+        </div>
+      </div>`;
+    document.body.appendChild(modal);
+
+    const transportSel = modal.querySelector('#pm-transport');
+    const portWrap     = modal.querySelector('#pm-port-wrap');
+    const addressLabel = modal.querySelector('#pm-address-label');
+    const addressInput = modal.querySelector('#pm-address');
+    const usbHint      = modal.querySelector('#pm-usb-hint');
+
+    const updateFields = () => {
+      const t = transportSel.value;
+      if (t === 'WIFI') {
+        portWrap.style.display    = '';
+        addressLabel.textContent  = 'IP Address';
+        addressInput.placeholder  = '192.168.1.50';
+        usbHint.style.display     = 'none';
+      } else if (t === 'BLUETOOTH') {
+        portWrap.style.display    = 'none';
+        addressLabel.textContent  = 'COM Port or BT Printer Name';
+        addressInput.placeholder  = 'COM3 or MyBTPrinter';
+        usbHint.style.display     = 'none';
+      } else { // USB
+        portWrap.style.display    = 'none';
+        addressLabel.textContent  = 'Windows Printer Name';
+        addressInput.placeholder  = 'XP-80T';
+        usbHint.style.display     = '';
+      }
+    };
+    updateFields();
+    transportSel.addEventListener('change', updateFields);
+
+    modal.querySelector('#pm-cancel').addEventListener('click', () => modal.remove());
+    modal.querySelector('#pm-save').addEventListener('click', async () => {
+      const transport = modal.querySelector('#pm-transport').value;
+      const payload = {
+        id: p.id || undefined,
+        workspace_id: modal.querySelector('#pm-workspace').value,
+        name: modal.querySelector('#pm-name').value.trim(),
+        transport,
+        address: modal.querySelector('#pm-address').value.trim(),
+        port: transport === 'WIFI' ? (parseInt(modal.querySelector('#pm-port').value, 10) || 9100) : 0,
+        is_default: modal.querySelector('#pm-is-default').checked,
+        enabled: modal.querySelector('#pm-enabled').checked,
+      };
+      if (!payload.name || !payload.address) { showToast('Name and address are required', 'error'); return; }
+      const url = isEdit ? `/api/v1/printers/${p.id}` : '/api/v1/printers';
+      const method = isEdit ? 'PATCH' : 'POST';
+      const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getToken()}` }, body: JSON.stringify(payload) });
+      if (r.ok) {
+        showToast(isEdit ? 'Printer updated' : 'Printer added', 'success');
+        modal.remove();
+        loadConfiguredPrinters(currentPrinterFilter);
+      } else {
+        const err = await r.json().catch(()=>({}));
+        showToast(err.message || 'Save failed', 'error');
+      }
+    });
+  }
+
+  // Load printers on mount
+  loadConfiguredPrinters(currentPrinterFilter);
 
   // ── Diagnostics Tab Events ───────────────────────────────────────────
   bindDiagnosticsEvents(el);

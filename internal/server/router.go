@@ -148,9 +148,21 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
 		printerHandler.TestPrintTo,
 	)
-	api.Post("/printers/set-default",
+	api.Get("/printers/config",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender, models.RoleKitchenStaff),
+		printerHandler.ListPrintersConfig,
+	)
+	api.Post("/printers",
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
-		printerHandler.SetDefaultPrinter,
+		printerHandler.CreatePrinter,
+	)
+	api.Patch("/printers/:id",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
+		printerHandler.UpdatePrinter,
+	)
+	api.Delete("/printers/:id",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
+		printerHandler.DeletePrinter,
 	)
 
 	// Xprinter XP-80T CLI print outlet

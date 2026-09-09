@@ -13,155 +13,125 @@ import (
 	"strings"
 	"time"
 
+	"github.com/officialmsc/rms/internal/database"
 	"github.com/officialmsc/rms/internal/models"
 )
 
-type Config struct {
-	EntityID   models.EntityID
-	IP         string
-	Port       int
-	USBPath    string
-	PrinterName string // Windows printer name (e.g., "Xprinter XP-80C")
-}
-
 type Router struct {
-	printers  map[models.EntityID]*Config
+	db        database.DB
 	formatter *Formatter
 }
 
-// XprinterConfig returns the first printer config that has a Windows printer name set.
-func (r *Router) XprinterConfig() (cfg *Config, ok bool) {
-	if r == nil {
-		return nil, false
-	}
-	for _, c := range r.printers {
-		if c.PrinterName != "" {
-			return c, true
-		}
-	}
-	return nil, false
-}
-
-// Printers returns a slice of all configured printer configs.
-func (r *Router) Printers() []*Config {
-	if r == nil {
-		return nil
-	}
-	out := make([]*Config, 0, len(r.printers))
-	for _, c := range r.printers {
-		out = append(out, c)
-	}
-	return out
-}
-
-func NewRouter(formatter *Formatter, configs []*Config) *Router {
-	r := &Router{
-		printers:  make(map[models.EntityID]*Config),
+func NewRouter(formatter *Formatter, db database.DB) *Router {
+	return &Router{
+		db:        db,
 		formatter: formatter,
 	}
-	for _, c := range configs {
-		r.printers[c.EntityID] = c
-	}
-	return r
 }
 
-func DefaultConfigs() []*Config {
-	configs := make([]*Config, 0, 3)
-	for _, entity := range []models.EntityID{models.EntityBar, models.EntityGrill, models.EntityRestaurant} {
-		key := "RMS_PRINTER_" + string(entity)
-		ip := os.Getenv(key + "_IP")
-		usbPath := os.Getenv(key + "_USB_PATH")
-		printerName := os.Getenv(key + "_NAME")
-		if ip == "" && usbPath == "" && printerName == "" {
-			continue
-		}
-
-		port := 9100
-		if rawPort := os.Getenv(key + "_PORT"); rawPort != "" {
-			if parsed, err := strconv.Atoi(rawPort); err == nil && parsed > 0 && parsed <= 65535 {
-				port = parsed
-			}
-		}
-		configs = append(configs, &Config{EntityID: entity, IP: ip, Port: port, USBPath: usbPath, PrinterName: printerName})
-	}
-	return configs
-}
-
-// Reload re-reads printer configs from environment variables.
-// Call after updating .env to apply changes without server restart.
+// Reload is a no-op now that we use the database directly.
 func (r *Router) Reload() {
-	newConfigs := DefaultConfigs()
-	for _, c := range newConfigs {
-		r.printers[c.EntityID] = c
+}
+
+func (r *Router) Printers() ([]models.PrinterConfig, error) {
+	if r == nil || r.db == nil {
+		return nil, fmt.Errorf("router or db is nil")
 	}
+	return r.db.ListPrintersConfig()
 }
 
 func (r *Router) PrintSubTicket(ticket models.SubTicket) error {
-	cfg, ok := r.printers[ticket.EntityID]
-	if !ok {
-		return nil
+	if r.db == nil {
+		return fmt.Errorf("database not initialized")
+	}
+	
+	// Fallback routing: route to the default printer for the origin workspace
+	printers, err := r.db.GetPrintersByWorkspace(string(ticket.OriginWorkspace))
+	if err != nil {
+		return fmt.Errorf("failed to get printers for workspace %s: %w", ticket.OriginWorkspace, err)
+	}
+	
+	var targetPrinter *models.PrinterConfig
+	for _, p := range printers {
+		if !p.Enabled {
+			continue
+		}
+		if p.IsDefault {
+			targetPrinter = &p
+			break
+		}
+	}
+	
+	if targetPrinter == nil {
+		return fmt.Errorf("no explicit route or default printer configured for workspace %s", ticket.OriginWorkspace)
 	}
 
 	data := r.formatter.FormatSubTicket(ticket)
-	return r.printToConfig(cfg, data)
+	return r.PrintToPrinter(targetPrinter.ID, data)
 }
 
-// PrintRaw sends raw ESC/POS or plain text bytes to the first configured printer.
-// Used for customer receipts, Z-reports, X-reports, etc.
+// PrintRaw is deprecated for broadcasting. We will explicitly fail if no target.
 func (r *Router) PrintRaw(data []byte) error {
-	var cfg *Config
-	for _, c := range r.printers {
-		cfg = c
-		break
-	}
-	if cfg == nil {
-		return fmt.Errorf("no printer configured")
-	}
-	return r.printToConfig(cfg, data)
+	return fmt.Errorf("PrintRaw without explicit printer_id is unsupported")
 }
 
-// PrintRawTo sends raw bytes to a specific printer by entity ID.
-func (r *Router) PrintRawTo(entityID models.EntityID, data []byte) error {
-	cfg, ok := r.printers[entityID]
-	if !ok {
-		return fmt.Errorf("no printer configured for %s", entityID)
+// PrintToPrinter sends raw bytes to a specific printer by its ID.
+func (r *Router) PrintToPrinter(printerID string, data []byte) error {
+	if r.db == nil {
+		return fmt.Errorf("database not initialized")
 	}
-	return r.printToConfig(cfg, data)
+	
+	p, err := r.db.GetPrinter(printerID)
+	if err != nil {
+		return fmt.Errorf("printer %s not found: %w", printerID, err)
+	}
+	if !p.Enabled {
+		return fmt.Errorf("printer %s is disabled", p.Name)
+	}
+	
+	return r.printToConfig(&p, data)
 }
 
 // printToConfig routes to the best available transport for a given config.
-// Priority: Windows spooler > USB file > TCP network.
-func (r *Router) printToConfig(cfg *Config, data []byte) error {
+func (r *Router) printToConfig(cfg *models.PrinterConfig, data []byte) error {
 	var err error
 
-	// 1. Try Windows print spooler (for USB printers like Xprinter XP-80T)
-	if cfg.PrinterName != "" {
-		err = printViaSpooler(cfg.PrinterName, data)
-		if err == nil {
-			return nil
-		}
-		log.Printf("[PRINTER] spooler %q failed: %v, falling back", cfg.PrinterName, err)
-	}
-
-	// 2. Try direct USB file write (Linux: /dev/usb/lp0)
-	if cfg.USBPath != "" {
-		err = r.printViaUSB(cfg, data)
-		if err == nil {
-			return nil
-		}
-		log.Printf("[PRINTER] USB %q failed: %v, falling back", cfg.USBPath, err)
-	}
-
-	// 3. Try TCP network printer
-	if cfg.IP != "" {
+	switch cfg.Transport {
+	case "WIFI":
 		err = r.printViaTCP(cfg, data)
-		if err == nil {
-			return nil
+
+	case "BLUETOOTH":
+		// Try Windows spooler first (if address is a printer name); fall back to raw COM write
+		err = printViaSpooler(cfg.Address, data)
+		if err != nil {
+			err = r.printViaUSB(cfg, data)
+		}
+
+	case "USB":
+		// USB (Xprinter / Windows spooler) — address is the Windows printer name, e.g. "XP-80T"
+		// Convert raw ESC/POS bytes to plain text and invoke xprinter.exe
+		printerName := strings.TrimSpace(cfg.Address)
+		if printerName == "" {
+			printerName = "XP-80T"
+		}
+		// Try Windows spooler with raw bytes first
+		err = printViaSpooler(printerName, data)
+		if err != nil {
+			// Fall back to xprinter.exe with a plain-text representation
+			text := sanitiseForXprinter(data)
+			err = r.PrintXprinterTextFile(text, printerName)
+		}
+
+	default:
+		// Legacy fallback
+		err = printViaSpooler(cfg.Address, data)
+		if err != nil {
+			err = r.printViaUSB(cfg, data)
 		}
 	}
 
 	if err != nil {
-		log.Printf("[PRINTER] all transports failed for %s: %v", cfg.EntityID, err)
+		log.Printf("[PRINTER] transport %s failed for %s (%s): %v", cfg.Transport, cfg.Name, cfg.Address, err)
 	}
 	return err
 }
@@ -171,15 +141,14 @@ func (r *Router) ListPrinters() ([]string, error) {
 	return listWindowsPrinters()
 }
 
-// TestPrinter sends a test page to the first configured printer.
-func (r *Router) TestPrinter() error {
-	var cfg *Config
-	for _, c := range r.printers {
-		cfg = c
-		break
+// TestPrinter sends a test page to a specific printer.
+func (r *Router) TestPrinter(printerID string) error {
+	if r.db == nil {
+		return fmt.Errorf("database not initialized")
 	}
-	if cfg == nil {
-		return fmt.Errorf("no printer configured")
+	p, err := r.db.GetPrinter(printerID)
+	if err != nil {
+		return fmt.Errorf("printer %s not found: %w", printerID, err)
 	}
 
 	testData := []byte("\x1B@") // ESC @ — Initialize printer
@@ -188,19 +157,16 @@ func (r *Router) TestPrinter() error {
 	testData = append(testData, []byte("       RMS PRINTER TEST          \n")...)
 	testData = append(testData, []byte("================================\n")...)
 	testData = append(testData, []byte("\n")...)
+	testData = append(testData, []byte(fmt.Sprintf("Name: %s\n", p.Name))...)
+	testData = append(testData, []byte(fmt.Sprintf("Transport: %s\n", p.Transport))...)
+	testData = append(testData, []byte(fmt.Sprintf("Address: %s\n", p.Address))...)
 	testData = append(testData, []byte("Printer is working correctly!\n")...)
-	testData = append(testData, []byte(fmt.Sprintf("Transport: %s\n", r.describeConfig(cfg)))...)
 	testData = append(testData, []byte("\n")...)
 	testData = append(testData, []byte("\n")...)
 	testData = append(testData, []byte("\n")...)
 	testData = append(testData, []byte{0x1D, 0x56, 0x01}...) // GS V 1 — Full cut
 
-	return r.printToConfig(cfg, testData)
-}
-
-// TestSpecific sends a test page to a specific printer config.
-func (r *Router) TestSpecific(cfg *Config, data []byte) error {
-	return r.printToConfig(cfg, data)
+	return r.printToConfig(&p, testData)
 }
 
 // PrintXprinterTextPlantUML sends a plain text file to xprinter.exe, if available.
@@ -261,21 +227,43 @@ func (r *Router) PrintXprinterTextFile(text string, printerName string) error {
 	return nil
 }
 
-func (r *Router) describeConfig(cfg *Config) string {
-	if cfg.PrinterName != "" {
-		return fmt.Sprintf("Windows Spooler (%s)", cfg.PrinterName)
-	}
-	if cfg.USBPath != "" {
-		return fmt.Sprintf("USB (%s)", cfg.USBPath)
-	}
-	if cfg.IP != "" {
-		return fmt.Sprintf("TCP (%s:%d)", cfg.IP, cfg.Port)
+func (r *Router) describeConfig(cfg *models.PrinterConfig) string {
+	switch cfg.Transport {
+	case "WIFI":
+		return fmt.Sprintf("TCP (%s:%d)", cfg.Address, cfg.Port)
+	case "BLUETOOTH":
+		return fmt.Sprintf("Bluetooth (%s)", cfg.Address)
+	case "USB":
+		return fmt.Sprintf("USB/Xprinter (%s)", cfg.Address)
 	}
 	return "unknown"
 }
 
-func (r *Router) printViaTCP(cfg *Config, data []byte) error {
-	addr := net.JoinHostPort(cfg.IP, strconv.Itoa(cfg.Port))
+// sanitiseForXprinter strips ESC/POS control bytes and returns printable text.
+// Used as a fallback when routing USB jobs through xprinter.exe text mode.
+func sanitiseForXprinter(data []byte) string {
+	var sb strings.Builder
+	i := 0
+	for i < len(data) {
+		b := data[i]
+		switch {
+		case b == 0x1B || b == 0x1D: // ESC or GS — skip command sequence
+			i += 2 // skip ESC/GS + command byte; parameters handled next iteration
+		case b == 0x0A: // LF
+			sb.WriteByte('\n')
+			i++
+		case b >= 0x20 && b < 0x7F: // printable ASCII
+			sb.WriteByte(b)
+			i++
+		default:
+			i++
+		}
+	}
+	return sb.String()
+}
+
+func (r *Router) printViaTCP(cfg *models.PrinterConfig, data []byte) error {
+	addr := net.JoinHostPort(cfg.Address, strconv.Itoa(cfg.Port))
 	conn, err := net.DialTimeout("tcp", addr, 5*time.Second)
 	if err != nil {
 		return fmt.Errorf("printer unreachable at %s: %w", addr, err)
@@ -285,10 +273,10 @@ func (r *Router) printViaTCP(cfg *Config, data []byte) error {
 	return err
 }
 
-func (r *Router) printViaUSB(cfg *Config, data []byte) error {
-	f, err := os.OpenFile(cfg.USBPath, os.O_WRONLY, 0600)
+func (r *Router) printViaUSB(cfg *models.PrinterConfig, data []byte) error {
+	f, err := os.OpenFile(cfg.Address, os.O_WRONLY, 0600)
 	if err != nil {
-		return fmt.Errorf("cannot open USB device %s: %w", cfg.USBPath, err)
+		return fmt.Errorf("cannot open USB/COM device %s: %w", cfg.Address, err)
 	}
 	defer f.Close()
 	_, err = f.Write(data)
