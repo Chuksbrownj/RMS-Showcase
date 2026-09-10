@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/officialmsc/rms/internal/database"
@@ -57,6 +58,9 @@ func (m *mockDB) AuthenticateByPin(string, string) (string, error) {
 }
 func (m *mockDB) AuthenticateByFingerprint(int) (string, error) { return "", nil }
 func (m *mockDB) IsStaffOnShift(string) (bool, error)           { return true, nil }
+func (m *mockDB) GetActiveShift(_ string) (*models.Shift, error) { return nil, nil }
+func (m *mockDB) CreateShift(_ *models.Shift) error              { return nil }
+func (m *mockDB) CloseShift(_ string, _ time.Time) error         { return nil }
 func (m *mockDB) RecordTransaction(tx *models.Transaction) error {
 	m.txs = append(m.txs, *tx)
 	return nil
@@ -79,6 +83,12 @@ func (m *mockDB) ListInventoryScoped(string, bool) ([]models.InventoryRecord, er
 func (m *mockDB) GetTransactionsScoped(_ string) ([]models.Transaction, error) { return m.txs, nil }
 func (m *mockDB) ListStaffScoped(string) ([]models.StaffEmployee, error) { return nil, nil }
 func (m *mockDB) GetOrderWorkspaceID(string) (string, error) { return "", nil }
+func (m *mockDB) SavePrinter(models.PrinterConfig) error                          { return nil }
+func (m *mockDB) GetPrinter(string) (models.PrinterConfig, error)                 { return models.PrinterConfig{}, nil }
+func (m *mockDB) GetPrintersByWorkspace(string) ([]models.PrinterConfig, error)   { return nil, nil }
+func (m *mockDB) ListPrintersConfig() ([]models.PrinterConfig, error)             { return nil, nil }
+func (m *mockDB) UpdatePrinter(models.PrinterConfig) error                        { return nil }
+func (m *mockDB) DeletePrinter(string) error                                      { return nil }
 func (m *mockDB) Close() {}
 
 func newTestApp() *fiber.App {

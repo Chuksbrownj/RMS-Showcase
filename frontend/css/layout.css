@@ -684,8 +684,7 @@ body.pos-resizing * {
 .login-layout {
   width: 100%;
   max-width: 1280px;
-  height: 90vh;
-  max-height: 800px;
+  min-height: 90vh;
   display: flex;
   background: var(--color-surface-container);
   border-radius: var(--radius-2xl);

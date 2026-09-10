@@ -131,5 +131,5 @@ server.on('upgrade', (req, socket, head) => {
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`Frontend server running at http://0.0.0.0:${PORT}/ (Proxying /api and /ws to :8080)`);
   console.log(`LAN access:    http://192.168.137.153:${PORT}/`);
-  console.log(`Tunnel access: https://uj-kitchen-pos.loca.lt`);
+  console.log(`Peer tunnel:   supervised by server.exe — see server logs for the access link`);
 });

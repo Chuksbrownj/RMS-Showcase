@@ -138,20 +138,17 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 		}
 		userID, role := parts[0], parts[1]
 
-	// 2. RBAC Shift Time Verification
-	// SKIP shift time check for development/testing — always allow login
-	// In production, re-enable by uncommenting the block below.
-	_ = userID
-	// roleUpper := strings.ToUpper(role)
-	// if roleUpper != "SUPERADMIN" && roleUpper != "ADMIN" && roleUpper != "ADMINISTRATOR" && userID != "emp_004" && !strings.Contains(strings.ToLower(req.Username), "superadmin") {
-	// 	// isShiftTime, err := h.isStaffOnShift(userID)
-	// 	// if err != nil {
-	// 	// 	return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Error checking shift schedule"})
-	// 	// }
-	// 	// if !isShiftTime {
-	// 	// 	return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "Access Denied: You are not scheduled for a shift right now."})
-	// 	// }
-	// }
+	// 2. Clock-In Gating
+	roleUpper := strings.ToUpper(role)
+	if roleUpper == string(models.RoleRestaurantStaff) || roleUpper == string(models.RoleBarGrillStaff) || roleUpper == string(models.RoleKitchenStaff) {
+		shift, err := h.db.GetActiveShift(userID)
+		if err != nil {
+			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Error verifying clock-in status"})
+		}
+		if shift == nil {
+			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "MUST_CLOCK_IN", "message": "You must clock in via fingerprint first."})
+		}
+	}
 
 		// 3. Generate Token and Login (Existing logic)
 		// Look up workspace_id from staff record

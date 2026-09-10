@@ -136,7 +136,7 @@ func ScopeGuard() fiber.Handler {
 
 		// Determine scope type based on role
 		switch scope.Role {
-		case models.RoleAdmin, models.RoleManager:
+		case models.RoleSuperadmin, models.RoleAdmin, models.RoleManager:
 			log.Printf("[SCOPE CHECK] Role: %s, Workspace: %s (from JWT)", scope.Role, scope.WorkspaceScope)
 			// Global roles: can access all workspaces
 			// BUT if workspace_id is explicitly set in JWT (e.g., after workspace switch),

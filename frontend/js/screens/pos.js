@@ -1471,10 +1471,28 @@ function bindEvents(el) {
   el.querySelector('#btn-clear-cart').addEventListener('click', () => {
     if (posStore.getCurrentCart().length > 0) {
       if (confirm('Clear current order and start fresh?')) {
+        // Safe check for currentOrder.startTime if it somehow exists in scope
+        if (typeof currentOrder !== 'undefined' && currentOrder && currentOrder.startTime) {
+          currentOrder.startTime = null;
+        }
+        
+        // Forcefully reset every piece of POS state
         const newOrderNum = posStore.resetOrderState();
+        posStore.clearCart(); // Explicitly clear the cart array
+        posStore.setOrderType('WALK_IN'); // Reset order types back to default
+        
+        // Clear pending/completed flags if they exist
+        if (posStore.state && posStore.state.cartStatus) {
+            posStore.state.cartStatus[posStore.getCurrentTable()] = 'new';
+        }
+        
         orderNote = '';
         customerInfo = { name: '', phone: '' };
         activeDiscount = { type: 'percent', value: 0 };
+        selectedPaymentMethod = null;
+        amountPaid = null;
+        calculatedTip = 0;
+        
         renderGrid(el);
         renderCart(el);
         updateTableInfo(el);

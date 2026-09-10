@@ -186,8 +186,14 @@ function renderLogin() {
             </div>
 
             <!-- Start Shift Button -->
-            <button id="start-shift-btn" class="btn btn-primary btn-full" style="font-size:15px; font-weight:600; background: #FFB703; color: #412d00; height:46px;">
+            <button id="start-shift-btn" class="btn btn-primary btn-full" style="font-size:15px; font-weight:600; background: #FFB703; color: #412d00; height:46px; margin-bottom: 12px;">
               Start Shift (PIN)
+            </button>
+            
+            <!-- Fingerprint Clock In Button -->
+            <button id="bio-clock-in-btn" class="btn btn-secondary btn-full" style="font-size:15px; font-weight:600; height:46px; display:flex; align-items:center; justify-content:center; gap:8px;">
+              <span class="material-symbols-outlined" style="font-size: 20px;">fingerprint</span>
+              Fingerprint Clock In
             </button>
           </div>
 
@@ -276,6 +282,46 @@ function bindLoginEvents(el) {
 
   // Start Shift PIN Submit
   el.querySelector('#start-shift-btn').addEventListener('click', submitPin);
+
+  // Fingerprint Clock In
+  const bioBtn = el.querySelector('#bio-clock-in-btn');
+  if (bioBtn) {
+    bioBtn.addEventListener('click', async () => {
+      bioBtn.disabled = true;
+      const origText = bioBtn.innerHTML;
+      bioBtn.innerHTML = '<span class="material-symbols-outlined" style="font-size: 20px; animation: spin 1s linear infinite;">hourglass_empty</span> Scanning... Place finger now';
+      bioBtn.style.color = 'var(--color-primary)';
+      
+      showToast('Hardware Scanner Active: Place your finger firmly on the ZKTeco scanner.', 'info', 5000);
+      
+      try {
+        const res = await fetch('/api/v1/time/clock-in-biometric', {
+          method: 'POST'
+        });
+        const data = await res.json();
+        
+        if (!res.ok) {
+          throw new Error(data.error || data.message || 'Biometric clock-in failed');
+        }
+        
+        showToast(`${data.message || 'Clocked in successfully.'} Please enter your PIN to login.`, 'success', 6000);
+        
+        // Auto-select the identified staff if found in roster
+        if (data.staff && data.staff.name) {
+          const idx = staffRoster.findIndex(s => s.name === data.staff.name);
+          if (idx !== -1) {
+            handleStaffSelect(idx, el);
+          }
+        }
+      } catch (err) {
+        showToast(err.message, 'error', 6000);
+      } finally {
+        bioBtn.disabled = false;
+        bioBtn.innerHTML = origText;
+        bioBtn.style.color = '';
+      }
+    });
+  }
 }
 
 async function submitPin() {

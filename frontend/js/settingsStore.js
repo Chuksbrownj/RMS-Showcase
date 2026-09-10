@@ -23,8 +23,8 @@ const DEFAULT_SETTINGS = {
     address: '123 Main St, New York, NY 10001',
     phone: '+1 555-0100',
     email: 'info@midnightservice.com',
-    currencySymbol: '$',
-    currencyCode: 'USD',
+    currencySymbol: '₦',
+    currencyCode: 'NGN',
     // Global tax configuration (can be overridden per workspace)
     defaultTaxRate: 5.0,
     defaultTaxInclusive: false,
@@ -229,7 +229,7 @@ class SettingsStore {
           // Global settings (flat keys for backwards compatibility)
           business_name:   state.global?.businessName,
           currency_symbol: state.global?.currencySymbol,
-          currency_code:   state.global?.currencyCode || 'USD',
+          currency_code:   state.global?.currencyCode || 'NGN',
           tax_rate:        String(state.taxes?.globalTaxRate ?? state.global?.defaultTaxRate ?? 5),
           phone:           state.global?.phone,
           email:           state.global?.email,
@@ -322,7 +322,7 @@ class SettingsStore {
   }
 
   getCurrencySymbol() {
-    return this.state.general.currencySymbol || '$';
+    return this.state.general.currencySymbol || '₦';
   }
 
   /* ── Getters / Helpers ─────────────────────────────────────────────────── */
@@ -366,7 +366,7 @@ class SettingsStore {
   getReceiptHeader() { return this.state.receipts?.headerMessage || ''; }
   getReceiptFooter() { return this.state.receipts?.footerMessage || ''; }
   isCashDrawerEnabled() { return !!this.state.hardware?.cashDrawerEnabled; }
-  getCurrencySymbol() { return this.state.global.currencySymbol || '$'; }
+  getCurrencySymbol() { return this.state.global.currencySymbol || '₦'; }
   getTaxRate(workspaceId = null) {
     const ws = this.getWorkspaceSettings(workspaceId);
     return ws.taxRate || this.state.global.defaultTaxRate || 0;

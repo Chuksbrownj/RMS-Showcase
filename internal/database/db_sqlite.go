@@ -249,6 +249,18 @@ func (s *sqliteDB) migrate() error {
 	// Add workspace_id to staff (empty = global)
 	_, _ = s.db.Exec(`ALTER TABLE staff ADD COLUMN workspace_id TEXT DEFAULT ''`)
 
+	// ── Phase 3: Biometrics & Time/Attendance ───────────────────
+	_, _ = s.db.Exec(`ALTER TABLE staff ADD COLUMN fingerprint_template TEXT DEFAULT ''`)
+
+	_, _ = s.db.Exec(`
+		CREATE TABLE IF NOT EXISTS shifts (
+			id TEXT PRIMARY KEY,
+			staff_id TEXT NOT NULL,
+			clock_in_time INTEGER NOT NULL,
+			clock_out_time INTEGER,
+			status TEXT DEFAULT 'OPEN'
+		)`)
+
 	// Add product_group to inventory (RESTAURANT | BAR_GRILL | EXCLUSIVE)
 	_, _ = s.db.Exec(`ALTER TABLE inventory ADD COLUMN product_group TEXT DEFAULT 'RESTAURANT'`)
 
@@ -1462,7 +1474,7 @@ func (s *sqliteDB) ListStaff() ([]models.StaffEmployee, error) {
 		SELECT id, name, role, pin_plain, email, phone, pay_type, hourly_wage,
 		       start_date, date_of_birth, address,
 		       emergency_contact_name, emergency_contact_phone, avatar, status, fingerprint_id,
-		       workspace_id
+		       fingerprint_template, workspace_id
 		FROM staff ORDER BY name`)
 	if err != nil {
 		return nil, err
@@ -1476,7 +1488,7 @@ func (s *sqliteDB) ListStaff() ([]models.StaffEmployee, error) {
 			&e.ID, &e.Name, &e.Role, &e.Pin, &e.Email, &e.Phone, &e.PayType, &e.HourlyWage,
 			&e.StartDate, &e.DateOfBirth, &e.Address,
 			&e.EmergencyContactName, &e.EmergencyContactPhone, &e.Avatar, &e.Status, &e.FingerprintID,
-			&e.WorkspaceID,
+			&e.FingerprintTemplate, &e.WorkspaceID,
 		); err != nil {
 			return nil, err
 		}
@@ -1490,7 +1502,7 @@ func (s *sqliteDB) ListStaffByWorkspace(workspaceID string) ([]models.StaffEmplo
 		SELECT id, name, role, pin_plain, email, phone, pay_type, hourly_wage,
 		       start_date, date_of_birth, address,
 		       emergency_contact_name, emergency_contact_phone, avatar, status, fingerprint_id,
-		       workspace_id
+		       fingerprint_template, workspace_id
 		FROM staff WHERE workspace_id = ? OR workspace_id = '' ORDER BY name`, workspaceID)
 	if err != nil {
 		return nil, err
@@ -1504,7 +1516,7 @@ func (s *sqliteDB) ListStaffByWorkspace(workspaceID string) ([]models.StaffEmplo
 			&e.ID, &e.Name, &e.Role, &e.Pin, &e.Email, &e.Phone, &e.PayType, &e.HourlyWage,
 			&e.StartDate, &e.DateOfBirth, &e.Address,
 			&e.EmergencyContactName, &e.EmergencyContactPhone, &e.Avatar, &e.Status, &e.FingerprintID,
-			&e.WorkspaceID,
+			&e.FingerprintTemplate, &e.WorkspaceID,
 		); err != nil {
 			return nil, err
 		}
@@ -1539,12 +1551,12 @@ func (s *sqliteDB) CreateStaff(payload models.CreateStaffPayload) (string, error
 		INSERT INTO staff
 			(id, name, role, pin_hash, pin_plain, email, phone, pay_type, hourly_wage,
 			 start_date, date_of_birth, address,
-			 emergency_contact_name, emergency_contact_phone, status, fingerprint_id, workspace_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
+			 emergency_contact_name, emergency_contact_phone, status, fingerprint_id, fingerprint_template, workspace_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`,
 		id, payload.Name, payload.Role, string(hash), payload.Pin,
 		payload.Email, payload.Phone, payload.PayType, payload.HourlyWage,
 		payload.StartDate, payload.DateOfBirth, payload.Address,
-		payload.EmergencyContactName, payload.EmergencyContactPhone, payload.FingerprintID,
+		payload.EmergencyContactName, payload.EmergencyContactPhone, payload.FingerprintID, payload.FingerprintTemplate,
 		payload.WorkspaceID,
 	)
 	log.Printf("[DB] CreateStaff: id=%s, workspace_id=%s", id, payload.WorkspaceID)
@@ -1602,6 +1614,9 @@ func (s *sqliteDB) UpdateStaff(userID string, payload models.UpdateStaffPayload)
 	}
 	if payload.FingerprintID != nil {
 		cols = append(cols, col{"fingerprint_id", *payload.FingerprintID})
+	}
+	if payload.FingerprintTemplate != "" {
+		cols = append(cols, col{"fingerprint_template", payload.FingerprintTemplate})
 	}
 	if payload.Pin != "" {
 		hash, err := bcrypt.GenerateFromPassword([]byte(payload.Pin), bcrypt.DefaultCost)
@@ -2360,3 +2375,71 @@ func (s *sqliteDB) refundTransactionLocked(txID string, req models.RefundRequest
 
 	return &tx, neg, nil
 }
+
+// ─────────────────────────────────────────────────────────────
+//  Time & Attendance (Shifts)
+// ─────────────────────────────────────────────────────────────
+
+func (s *sqliteDB) GetActiveShift(staffID string) (*models.Shift, error) {
+	var shift models.Shift
+	var clockInTime int64
+	var clockOutTime sql.NullInt64
+
+	err := s.db.QueryRow(`
+		SELECT id, staff_id, clock_in_time, clock_out_time, status
+		FROM shifts WHERE staff_id = ? AND status = 'OPEN'
+		ORDER BY clock_in_time DESC LIMIT 1`, staffID).Scan(
+		&shift.ID, &shift.StaffID, &clockInTime, &clockOutTime, &shift.Status,
+	)
+	if err == sql.ErrNoRows {
+		return nil, nil // No active shift
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	shift.ClockInTime = time.Unix(clockInTime, 0)
+	if clockOutTime.Valid {
+		t := time.Unix(clockOutTime.Int64, 0)
+		shift.ClockOutTime = &t
+	}
+
+	return &shift, nil
+}
+
+func (s *sqliteDB) CreateShift(shift *models.Shift) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var clockOutTime *int64
+	if shift.ClockOutTime != nil {
+		t := shift.ClockOutTime.Unix()
+		clockOutTime = &t
+	}
+
+	_, err := s.db.Exec(`
+		INSERT INTO shifts (id, staff_id, clock_in_time, clock_out_time, status)
+		VALUES (?, ?, ?, ?, ?)`,
+		shift.ID, shift.StaffID, shift.ClockInTime.Unix(), clockOutTime, shift.Status,
+	)
+	if err != nil {
+		return fmt.Errorf("create shift: %w", err)
+	}
+	return nil
+}
+
+func (s *sqliteDB) CloseShift(shiftID string, clockOutTime time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	_, err := s.db.Exec(`
+		UPDATE shifts SET status = 'CLOSED', clock_out_time = ?
+		WHERE id = ?`,
+		clockOutTime.Unix(), shiftID,
+	)
+	if err != nil {
+		return fmt.Errorf("close shift: %w", err)
+	}
+	return nil
+}
+

@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/officialmsc/rms/internal/database"
@@ -75,6 +76,9 @@ func (m *mockDashboardDB) StartSyncWorker(syncURL, syncToken string) error { ret
 func (m *mockDashboardDB) AuthenticateByPin(username, pin string) (string, error) { return "", nil }
 func (m *mockDashboardDB) AuthenticateByFingerprint(fingerprintID int) (string, error) { return "", nil }
 func (m *mockDashboardDB) IsStaffOnShift(staffID string) (bool, error) { return false, nil }
+func (m *mockDashboardDB) GetActiveShift(_ string) (*models.Shift, error) { return nil, nil }
+func (m *mockDashboardDB) CreateShift(_ *models.Shift) error { return nil }
+func (m *mockDashboardDB) CloseShift(_ string, _ time.Time) error { return nil }
 func (m *mockDashboardDB) RecordTransaction(tx *models.Transaction) error { return nil }
 func (m *mockDashboardDB) RecordTransactions(txs []models.Transaction) error { return nil }
 func (m *mockDashboardDB) GetTransactions() ([]models.Transaction, error) { return m.transactions, nil }
@@ -108,6 +112,12 @@ func (m *mockDashboardDB) UpdateStaff(userID string, payload models.UpdateStaffP
 func (m *mockDashboardDB) DeleteStaff(userID string) error { return nil }
 func (m *mockDashboardDB) GetStaffWorkspaceID(staffID string) (string, error) { return "", nil }
 func (m *mockDashboardDB) GetOrderWorkspaceID(orderID string) (string, error) { return "", nil }
+func (m *mockDashboardDB) SavePrinter(models.PrinterConfig) error { return nil }
+func (m *mockDashboardDB) GetPrinter(string) (models.PrinterConfig, error) { return models.PrinterConfig{}, nil }
+func (m *mockDashboardDB) GetPrintersByWorkspace(string) ([]models.PrinterConfig, error) { return nil, nil }
+func (m *mockDashboardDB) ListPrintersConfig() ([]models.PrinterConfig, error) { return nil, nil }
+func (m *mockDashboardDB) UpdatePrinter(models.PrinterConfig) error { return nil }
+func (m *mockDashboardDB) DeletePrinter(string) error { return nil }
 func (m *mockDashboardDB) Close() {}
 
 // newTestApp creates a test Fiber app with scope middleware

@@ -31,12 +31,13 @@ type Permissions struct {
 }
 
 type User struct {
-	UserID      string      `json:"user_id"`
-	Name        string      `json:"name"`
-	Email       string      `json:"email"`
-	Role        Role        `json:"role"`
-	Permissions Permissions `json:"permissions"`
-	CreatedAt   time.Time   `json:"created_at"`
+	UserID              string      `json:"user_id"`
+	Name                string      `json:"name"`
+	Email               string      `json:"email"`
+	Role                Role        `json:"role"`
+	Permissions         Permissions `json:"permissions"`
+	FingerprintTemplate string      `json:"fingerprint_template,omitempty"`
+	CreatedAt           time.Time   `json:"created_at"`
 }
 
 var RolePermissions = map[Role]Permissions{

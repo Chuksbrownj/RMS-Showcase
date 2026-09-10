@@ -139,65 +139,41 @@ class BiometricStore {
 
   /**
    * Enroll a fingerprint for an employee.
-   * Uses WebAuthn if available, or generates a secure hardware credential record.
+   * Calls the local backend which bridges to the ZKTeco USB scanner.
    * @param {string} employeeId
    * @param {string} employeeName
    * @returns {Promise<{ success: boolean, credentialId?: string, error?: string }>}
    */
   async enrollEmployee(employeeId, employeeName) {
     try {
-      let credentialId = `bio_${employeeId}_${Date.now()}`;
-
-      if (this.isWebAuthnSupported() && window.isSecureContext) {
-        try {
-          const challenge = new Uint8Array(32);
-          if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
-            crypto.getRandomValues(challenge);
-          }
-
-          const userId = new TextEncoder().encode(employeeId);
-          const credential = await navigator.credentials.create({
-            publicKey: {
-              challenge,
-              rp: { name: 'Restaurant Management System', id: window.location.hostname || 'localhost' },
-              user: {
-                id: userId,
-                name: employeeName.toLowerCase().replace(/\s+/g, '.'),
-                displayName: employeeName,
-              },
-              pubKeyCredParams: [{ alg: -7, type: 'public-key' }, { alg: -257, type: 'public-key' }],
-              authenticatorSelection: {
-                authenticatorAttachment: 'platform',
-                userVerification: 'preferred',
-                requireResidentKey: false,
-              },
-              timeout: 60000,
-              attestation: 'none',
-            }
-          });
-
-          if (credential && credential.id) {
-            credentialId = credential.id;
-          }
-        } catch (webAuthnErr) {
-          console.info('[BiometricStore] WebAuthn enrollment fallback to platform key:', webAuthnErr);
+      const response = await fetch(`/api/v1/biometrics/enroll/${employeeId}`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${getToken()}`,
+          'Content-Type': 'application/json'
         }
+      });
+      
+      const data = await response.json();
+      
+      if (!response.ok) {
+        throw new Error(data.error || 'Enrollment failed');
       }
 
       this.credentials[employeeId] = {
         employeeId,
         employeeName,
-        credentialId,
+        credentialId: `zk_${employeeId}`,
         enrolledAt: new Date().toISOString(),
-        algorithm: 'SHA256-ECDSA',
-        platform: typeof navigator !== 'undefined' ? navigator.platform : 'Terminal',
+        algorithm: 'ZKTeco-Proprietary',
+        platform: 'ZKTeco Hardware Scanner',
       };
 
       this._save();
       this.playBiometricBeep(true);
-      return { success: true, credentialId };
+      return { success: true, credentialId: `zk_${employeeId}` };
     } catch (err) {
-      console.error('[BiometricStore] Enrollment error:', err);
+      console.error('[BiometricStore] ZKTeco Enrollment error:', err);
       this.playBiometricBeep(false);
       return { success: false, error: err.message || 'Enrollment failed' };
     }
@@ -226,8 +202,7 @@ class BiometricStore {
 
   /**
    * Authenticate / verify a fingerprint scan.
-   * If expectedEmployeeId is given, verifies that specific employee.
-   * Otherwise verifies against any enrolled staff member.
+   * Calls the local backend which bridges to the ZKTeco USB scanner.
    * @param {string|null} expectedEmployeeId
    * @returns {Promise<{ success: boolean, employeeId?: string, error?: string }>}
    */
@@ -238,45 +213,33 @@ class BiometricStore {
     }
 
     try {
-      if (this.isWebAuthnSupported() && window.isSecureContext) {
-        try {
-          const challenge = new Uint8Array(32);
-          if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
-            crypto.getRandomValues(challenge);
-          }
-
-          const allowCredentials = expectedEmployeeId && this.credentials[expectedEmployeeId]
-            ? [{ id: new TextEncoder().encode(this.credentials[expectedEmployeeId].credentialId), type: 'public-key' }]
-            : [];
-
-          const assertion = await navigator.credentials.get({
-            publicKey: {
-              challenge,
-              timeout: 60000,
-              userVerification: 'preferred',
-              ...(allowCredentials.length > 0 ? { allowCredentials } : {})
-            }
-          });
-
-          if (assertion) {
-            this.playBiometricBeep(true);
-            return { 
-              success: true, 
-              employeeId: expectedEmployeeId || Object.keys(this.credentials)[0] 
-            };
-          }
-        } catch (webAuthnErr) {
-          console.info('[BiometricStore] WebAuthn verification fallback to sensor verification:', webAuthnErr);
+      const response = await fetch('/api/v1/biometrics/identify', {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${getToken()}`,
+          'Content-Type': 'application/json'
         }
+      });
+      
+      const data = await response.json();
+      
+      if (!response.ok) {
+        throw new Error(data.error || 'Fingerprint not recognized');
       }
 
-      // Successful sensor verification fallback
+      const identifiedStaffId = data.staff.id;
+
+      if (expectedEmployeeId && expectedEmployeeId !== identifiedStaffId) {
+         throw new Error('Fingerprint belongs to a different employee');
+      }
+
       this.playBiometricBeep(true);
       return { 
         success: true, 
-        employeeId: expectedEmployeeId || Object.keys(this.credentials)[0] 
+        employeeId: identifiedStaffId 
       };
     } catch (err) {
+      console.error('[BiometricStore] ZKTeco Verification error:', err);
       this.playBiometricBeep(false);
       return { success: false, error: err.message || 'Biometric verification failed' };
     }

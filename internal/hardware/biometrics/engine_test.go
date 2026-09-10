@@ -2,6 +2,7 @@ package biometrics
 
 import (
 	"testing"
+	"time"
 
 	"github.com/officialmsc/rms/internal/database"
 	"github.com/officialmsc/rms/internal/models"
@@ -37,6 +38,9 @@ func (s *stubDB) StartSyncWorker(_, _ string) error                       { retu
 func (s *stubDB) AuthenticateByPin(string, string) (string, error)        { return "", nil }
 func (s *stubDB) AuthenticateByFingerprint(int) (string, error)           { return "", nil }
 func (s *stubDB) IsStaffOnShift(string) (bool, error)                     { return true, nil }
+func (s *stubDB) GetActiveShift(_ string) (*models.Shift, error)          { return nil, nil }
+func (s *stubDB) CreateShift(_ *models.Shift) error                       { return nil }
+func (s *stubDB) CloseShift(_ string, _ time.Time) error                  { return nil }
 func (s *stubDB) RecordTransaction(*models.Transaction) error             { return nil }
 func (s *stubDB) RecordTransactions([]models.Transaction) error           { return nil }
 func (s *stubDB) GetTransactions() ([]models.Transaction, error)          { return nil, nil }
@@ -51,6 +55,12 @@ func (s *stubDB) ListInventoryScoped(string, bool) ([]models.InventoryRecord, er
 func (s *stubDB) GetTransactionsScoped(string) ([]models.Transaction, error) { return nil, nil }
 func (s *stubDB) ListStaffScoped(string) ([]models.StaffEmployee, error) { return nil, nil }
 func (s *stubDB) GetOrderWorkspaceID(string) (string, error)               { return "", nil }
+func (s *stubDB) SavePrinter(models.PrinterConfig) error                       { return nil }
+func (s *stubDB) GetPrinter(string) (models.PrinterConfig, error)              { return models.PrinterConfig{}, nil }
+func (s *stubDB) GetPrintersByWorkspace(string) ([]models.PrinterConfig, error) { return nil, nil }
+func (s *stubDB) ListPrintersConfig() ([]models.PrinterConfig, error)           { return nil, nil }
+func (s *stubDB) UpdatePrinter(models.PrinterConfig) error                      { return nil }
+func (s *stubDB) DeletePrinter(string) error                                    { return nil }
 func (s *stubDB) Close()                                                  {}
 
 func TestNewEngine(t *testing.T) {

@@ -3,6 +3,7 @@ package database
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/officialmsc/rms/internal/models"
 )
@@ -109,6 +110,11 @@ type DB interface {
 	CreateStaff(payload models.CreateStaffPayload) (string, error)
 	UpdateStaff(userID string, payload models.UpdateStaffPayload) error
 	DeleteStaff(userID string) error
+
+	// Time & Attendance
+	GetActiveShift(staffID string) (*models.Shift, error)
+	CreateShift(shift *models.Shift) error
+	CloseShift(shiftID string, clockOutTime time.Time) error
 
 	// Workspaces
 	GetStaffWorkspaceID(staffID string) (string, error)

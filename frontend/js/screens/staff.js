@@ -2214,7 +2214,11 @@ function bindModalEvents(card, type, data) {
       const empId = btn.dataset.id;
       const empName = btn.dataset.name;
       btn.disabled = true;
-      btn.textContent = 'Scanning...';
+      
+      // Update UI for local ZKTeco middleware
+      const originalHTML = btn.innerHTML;
+      btn.innerHTML = '<span class="material-symbols-outlined" style="animation: spin 1s linear infinite;">fingerprint</span> Please place finger on ZKTeco scanner...';
+      btn.style.background = 'var(--color-primary-container)';
 
       const result = await biometricStore.enrollEmployee(empId, empName);
       if (result.success) {
@@ -2223,7 +2227,8 @@ function bindModalEvents(card, type, data) {
       } else {
         showToast(result.error || 'Enrollment failed', 'error');
         btn.disabled = false;
-        btn.textContent = 'Enroll Fingerprint';
+        btn.innerHTML = originalHTML;
+        btn.style.background = '';
       }
     });
 

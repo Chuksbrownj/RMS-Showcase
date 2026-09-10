@@ -147,7 +147,7 @@ function renderTabButton(tabId, icon, label) {
 
 function renderGeneralTab() {
   const g = settingsStore.getGeneral();
-  const curSymbol = g.currencySymbol || '$';
+  const curSymbol = g.currencySymbol || '₦';
   return `
     <div style="display:flex; flex-direction:column; gap:24px;">
       
@@ -773,6 +773,23 @@ function renderDiagnosticsTab() {
           <button id="btn-force-reconnect" class="btn btn-secondary" style="font-size:12px; gap:6px;">
             <span class="material-symbols-outlined" style="font-size:16px;">restart_alt</span> Force Reconnect
           </button>
+        </div>
+      </div>
+
+      <!-- Section 1.5: Peer Tunnel / Remote Access -->
+      <div style="border-top:1px solid var(--color-surface-container-high); padding-top:24px;">
+        <div style="display:flex; align-items:flex-start; justify-content:space-between; gap:12px;">
+          <div>
+            <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px;">Peer Tunnel / Remote Access</h3>
+            <p class="text-body-sm text-on-surface-variant">LAN tunnel supervised by the server — stays active while the app runs, online or offline.</p>
+          </div>
+          <button id="btn-tunnel-restart" class="btn btn-secondary" style="font-size:12px; gap:6px; flex-shrink:0; font-weight:700;">
+            <span class="material-symbols-outlined" style="font-size:16px;">restart_alt</span> Restart Tunnel
+          </button>
+        </div>
+
+        <div id="diag-tunnel-status" style="margin-top:16px;">
+          <div style="padding:14px 16px; background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px; font-size:12px; color:var(--color-on-surface-variant);">Checking tunnel status…</div>
         </div>
       </div>
 
@@ -1760,6 +1777,19 @@ function bindDiagnosticsEvents(el) {
   // Calculate storage metrics asynchronously
   calculateStorageMetrics(el);
 
+  // Load peer tunnel status + restart handler
+  el.querySelector('#btn-tunnel-restart')?.addEventListener('click', async () => {
+    showToast('Restarting tunnel…', 'info');
+    try {
+      await apiFetch('/api/v1/tunnel/restart', { method: 'POST' });
+      showToast('Tunnel restarting — reconnecting shortly', 'success');
+      setTimeout(() => loadTunnelStatus(el), 900);
+    } catch (err) {
+      showToast('Tunnel restart failed: ' + err.message, 'error');
+    }
+  });
+  loadTunnelStatus(el);
+
   // Force Sync Pending Orders
   el.querySelector('#btn-force-sync')?.addEventListener('click', async () => {
     showToast('Syncing pending orders...', 'info');
@@ -1818,6 +1848,110 @@ function bindDiagnosticsEvents(el) {
     showToast('All local cache cleared', 'success');
     setTimeout(() => renderCurrentView(el), 300);
   });
+}
+
+/**
+ * Load live peer-tunnel status from the server and render it inside the
+ * diagnostics tab. Shows whether uj-peer-tunneling.exe is supervised/running
+ * and gives staff a copyable access link to the app.
+ */
+async function loadTunnelStatus(el) {
+  const holder = el.querySelector('#diag-tunnel-status');
+  if (!holder) return;
+
+  const failureCard = (icon, text, color = '#DC2626') => `
+    <div style="padding:14px 16px; background:rgba(239,68,68,0.10); border:1px solid ${color}; border-radius:12px; display:flex; align-items:center; gap:12px;">
+      <span class="material-symbols-outlined" style="font-size:20px; color:${color};">${icon}</span>
+      <span style="font-size:12px; font-weight:600; color:${color};">${text}</span>
+    </div>`;
+
+  let data;
+  try {
+    data = await apiFetch('/api/v1/tunnel/status');
+  } catch (err) {
+    holder.innerHTML = failureCard('link_off', `Tunnel status unavailable: ${escapeHtml(err.message)}`);
+    return;
+  }
+
+  if (!data || data.enabled === false) {
+    holder.innerHTML = failureCard('link_off', `Tunnel disabled — ${escapeHtml((data && data.disabled_reason) || 'binary not found on server')}`);
+    return;
+  }
+
+  const up = (data.uptime_seconds > 0) ? formatDuration(data.uptime_seconds) : '—';
+  const running = !!data.running;
+  const restarts = data.restart_count || 0;
+  const runningColor = running ? '#059669' : '#DC2626';
+  const accessUrl = data.access_url || '';
+
+  holder.innerHTML = `
+    <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px;">
+      <!-- Status card -->
+      <div style="padding:16px; background:var(--color-surface-container-low); border:1.5px solid ${running ? 'rgba(74,207,142,0.35)' : 'rgba(239,68,68,0.35)'}; border-radius:12px;">
+        <div style="display:flex; align-items:center; justify-content:space-between;">
+          <span style="font-size:14px; font-weight:800; color:var(--color-on-surface);">Peer Tunnel</span>
+          <span class="chip" style="background:${running ? 'rgba(74,207,142,0.16)' : 'rgba(239,68,68,0.14)'}; color:${running ? '#043A2B' : '#7F1D1D'}; border:1px solid ${running ? 'rgba(74,207,142,0.35)' : 'rgba(239,68,68,0.35)'}; font-size:10px; font-weight:900; text-transform:uppercase; letter-spacing:0.05em; padding:3px 10px; border-radius:8px; display:inline-flex; align-items:center; gap:5px; flex-shrink:0;">
+            <span class="material-symbols-outlined" style="font-size:14px; color:${runningColor};">${running ? 'wifi_tethering' : 'wifi_tethering_off'}</span>
+            ${running ? 'Active' : 'Down'}
+          </span>
+        </div>
+        <div style="margin-top:12px; display:flex; flex-direction:column; gap:8px; font-size:12px;">
+          <div style="display:flex; justify-content:space-between;">
+            <span style="color:var(--color-on-surface-variant);">PID</span>
+            <span style="color:var(--color-on-surface); font-family:var(--font-mono);">${data.pid || '—'}</span>
+          </div>
+          <div style="display:flex; justify-content:space-between;">
+            <span style="color:var(--color-on-surface-variant);">Uptime</span>
+            <span style="color:var(--color-on-surface); font-family:var(--font-mono);">${up}</span>
+          </div>
+          <div style="display:flex; justify-content:space-between;">
+            <span style="color:var(--color-on-surface-variant);">Auto-restarts</span>
+            <span style="color:var(--color-on-surface); font-family:var(--font-mono);">${restarts}</span>
+          </div>
+          <div style="display:flex; justify-content:space-between;">
+            <span style="color:var(--color-on-surface-variant);">Proxy port</span>
+            <span style="color:var(--color-on-surface); font-family:var(--font-mono);">:${data.http_port} → :${data.backend_port}</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Access link card -->
+      <div style="padding:16px; background:var(--color-surface-container-low); border:1.5px solid var(--color-surface-container-high); border-radius:12px;">
+        <span style="font-size:11px; color:var(--color-on-surface-variant); text-transform:uppercase; letter-spacing:0.05em; font-weight:800;">Access Link</span>
+        ${accessUrl ? `
+          <div id="tunnel-access-link" style="margin-top:10px; padding:10px 12px; background:var(--color-surface-container-high); border-radius:8px; font-family:var(--font-mono); font-size:11px; color:var(--color-on-surface); word-break:break-all; line-height:1.6;">${escapeHtml(accessUrl)}</div>
+          <div style="margin-top:10px; display:flex; gap:8px;">
+            <button id="btn-copy-tunnel-link" class="btn btn-secondary" style="font-size:11px; gap:6px; font-weight:700; flex:1;">
+              <span class="material-symbols-outlined" style="font-size:14px;">content_copy</span> Copy Link
+            </button>
+          </div>
+          <div style="margin-top:8px; font-size:11px; font-weight:600; color:var(--color-on-surface-variant);">Open on any device on the same network. Private tunnel: ${escapeHtml(data.private_tunnel || '')}</div>
+        ` : `
+          <div style="margin-top:10px; padding:10px 12px; background:rgba(239,68,68,0.10); border-radius:8px; font-size:12px; font-weight:600; color:#7F1D1D;">No access link available.</div>
+        `}
+      </div>
+    </div>`;
+
+  const copyBtn = el.querySelector('#btn-copy-tunnel-link');
+  if (copyBtn) {
+    copyBtn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(accessUrl);
+        showToast('Tunnel link copied', 'success');
+      } catch (err) {
+        showToast('Copy failed: ' + err.message, 'error');
+      }
+    });
+  }
+}
+
+function formatDuration(seconds) {
+  const s = Math.max(0, Math.floor(seconds));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ${s % 60}s`;
+  const h = Math.floor(m / 60);
+  return `${h}h ${m % 60}m`;
 }
 
 /**

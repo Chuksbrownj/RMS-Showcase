@@ -5,21 +5,24 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 
 	"github.com/gofiber/fiber/v2"
 
+	"github.com/officialmsc/rms/internal/attendance"
+	"github.com/officialmsc/rms/internal/biometrics"
 	"github.com/officialmsc/rms/internal/config"
-	"github.com/officialmsc/rms/internal/database"
 	"github.com/officialmsc/rms/internal/dashboard"
+	"github.com/officialmsc/rms/internal/database"
 	"github.com/officialmsc/rms/internal/diagnostic"
 	"github.com/officialmsc/rms/internal/middleware"
 	"github.com/officialmsc/rms/internal/orders"
-	"github.com/officialmsc/rms/internal/transactions"
 	"github.com/officialmsc/rms/internal/printer"
 	"github.com/officialmsc/rms/internal/security"
 	"github.com/officialmsc/rms/internal/server"
-	"github.com/officialmsc/rms/internal/hardware/biometrics"
+	"github.com/officialmsc/rms/internal/transactions"
+	"github.com/officialmsc/rms/internal/tunnel"
 	wshub "github.com/officialmsc/rms/internal/websocket"
 )
 
@@ -50,15 +53,6 @@ func main() {
 	hub := wshub.NewHub()
 	go hub.Run()
 
-	// Start Biometrics Engine (reads config from environment, defaults to COM3)
-	bioPort := os.Getenv("BIOMETRIC_PORT")
-	if bioPort == "" {
-		bioPort = "none" // Disabled by default
-	}
-	bioEngine := biometrics.NewEngine(bioPort, 57600, db, hub)
-	go bioEngine.Start()
-
-
 	pFormatter := printer.NewFormatter()
 	pRouter := printer.NewRouter(pFormatter, db)
 
@@ -75,9 +69,27 @@ func main() {
 	wsHandler := wshub.NewHandler(hub, secService)
 	authHandler := server.NewAuthHandler(db)
 	printerHandler := server.NewPrinterHandler(pRouter, db)
-xprinterHandler := server.NewXprinterHandler(pRouter)
+	xprinterHandler := server.NewXprinterHandler(pRouter)
 
 	dashboardHandler := dashboard.NewHandler(db)
+
+	// New Biometrics and Attendance
+	cwd, _ := os.Getwd() // Assuming we run from project root
+	biometricSvc := biometrics.NewService(db, cwd)
+	biometricHandler := biometrics.NewHandler(biometricSvc, db)
+	attendanceSvc := attendance.NewService(db)
+	attendanceHandler := attendance.NewHandler(attendanceSvc, biometricSvc)
+
+	// Peer tunnel supervisor: keeps uj-peer-tunneling.exe alive for the whole
+	// server lifecycle, restarting it whenever it drops.
+	backendPort, _ := strconv.Atoi(cfg.Port)
+	if backendPort <= 0 {
+		backendPort = 8080
+	}
+	tunnelSup := tunnel.New(tunnel.ConfigFromEnv(backendPort))
+	tunnelSup.Start(log.Default())
+	defer tunnelSup.Stop()
+	tunnelHandler := server.NewTunnelHandler(tunnelSup)
 
 	diagnostic.RunSuite(db, hub, cfg.DBPath)
 
@@ -92,7 +104,12 @@ xprinterHandler := server.NewXprinterHandler(pRouter)
 	})
 
 	middleware.Register(app)
-	server.RegisterRoutes(app, secService, orderHandler, wsHandler, authHandler, inventoryHandler, staffHandler, settingsHandler, txHandler, printerHandler, xprinterHandler, dashboardHandler)
+	server.RegisterRoutes(app, secService, orderHandler, wsHandler, authHandler, inventoryHandler, staffHandler, settingsHandler, txHandler, printerHandler, xprinterHandler, dashboardHandler, biometricHandler, attendanceHandler, tunnelHandler)
+
+	if ts := tunnelSup.Status(); ts.AccessURL != "" {
+		log.Printf("[TUNNEL] access link: %s", ts.AccessURL)
+		log.Printf("[TUNNEL] private tunnel: %s", ts.PrivateTunnel)
+	}
 
 	serverErrors := make(chan error, 1)
 	go func() {

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"strings"
 	"time"
 
 	fws "github.com/gofiber/contrib/websocket"
@@ -13,13 +14,20 @@ import (
 	"github.com/officialmsc/rms/internal/security"
 	"github.com/officialmsc/rms/internal/transactions"
 	wshub "github.com/officialmsc/rms/internal/websocket"
+	"github.com/officialmsc/rms/internal/biometrics"
+	"github.com/officialmsc/rms/internal/attendance"
 )
 
-func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler *orders.Handler, wsHandler *wshub.Handler, authHandler *AuthHandler, inventoryHandler *InventoryHandler, staffHandler *StaffHandler, settingsHandler *SettingsHandler, txHandler *transactions.Handler, printerHandler *PrinterHandler, xprinterHandler *XprinterHandler, dashboardHandler *dashboard.Handler) {
+func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler *orders.Handler, wsHandler *wshub.Handler, authHandler *AuthHandler, inventoryHandler *InventoryHandler, staffHandler *StaffHandler, settingsHandler *SettingsHandler, txHandler *transactions.Handler, printerHandler *PrinterHandler, xprinterHandler *XprinterHandler, dashboardHandler *dashboard.Handler, biometricHandler *biometrics.Handler, attendanceHandler *attendance.Handler, tunnelHandler *TunnelHandler) {
 	app.Get("/health", healthCheck)
 
-	// Serve the frontend UI
-	app.Static("/", "./frontend")
+	// Serve the frontend UI — skip for /api/* so the static middleware
+	// never intercepts back-end routes and returns a premature 404.
+	app.Static("/", "./frontend", fiber.Static{
+		Next: func(c *fiber.Ctx) bool {
+			return strings.HasPrefix(c.Path(), "/api/")
+		},
+	})
 
 	app.Use("/ws", wsHandler.Upgrade)
 	app.Get("/ws", fws.New(wsHandler.Handle))
@@ -28,6 +36,16 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	authGroup.Post("/login", authHandler.Login)
 	authGroup.Post("/mock-scan", authHandler.MockFingerprintScan)
 	authGroup.Get("/staff-roster", authHandler.GetPublicStaffRoster)
+
+	// Biometrics & Attendance
+	biometricsGroup := app.Group("/api/v1/biometrics", middleware.Auth(sec))
+	biometricsGroup.Post("/enroll/:id", middleware.RequireRole(models.RoleAdmin, models.RoleSuperadmin, models.RoleManager), biometricHandler.Enroll)
+	biometricsGroup.Post("/identify", biometricHandler.Identify)
+	
+	timeGroup := app.Group("/api/v1/time")
+	timeGroup.Post("/clock-in", middleware.Auth(sec), attendanceHandler.ClockIn)
+	timeGroup.Post("/clock-out", middleware.Auth(sec), attendanceHandler.ClockOut)
+	timeGroup.Post("/clock-in-biometric", attendanceHandler.ClockInBiometric) // This one handles hardware so it might not need standard JWT auth until after
 
 	api := app.Group("/api/v1", middleware.Auth(sec), middleware.WorkspaceContext(), middleware.ScopeGuard())
 
@@ -183,6 +201,16 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	api.Get("/dashboard/consolidated",
 		middleware.RequireRole(models.RoleAdmin),
 		dashboardHandler.GetConsolidatedDashboard,
+	)
+
+	// Peer tunnel status & control
+	api.Get("/tunnel/status",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
+		tunnelHandler.Status,
+	)
+	api.Post("/tunnel/restart",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
+		tunnelHandler.Restart,
 	)
 }
 

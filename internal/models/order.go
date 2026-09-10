@@ -126,6 +126,7 @@ type StaffEmployee struct {
 	Avatar                 string  `json:"avatar"`
 	Status                 string  `json:"status"`
 	FingerprintID          int     `json:"fingerprintId"`
+	FingerprintTemplate    string  `json:"fingerprint_template,omitempty"`
 	WorkspaceID            string  `json:"workspace_id"` // Empty = global (all workspaces)
 }
 
@@ -143,6 +144,7 @@ type CreateStaffPayload struct {
 	EmergencyContactName   string  `json:"emergencyContactName"`
 	EmergencyContactPhone  string  `json:"emergencyContactPhone"`
 	FingerprintID          int     `json:"fingerprintId"`
+	FingerprintTemplate    string  `json:"fingerprint_template,omitempty"`
 	WorkspaceID            string  `json:"workspace_id"`
 }
 
@@ -161,5 +163,6 @@ type UpdateStaffPayload struct {
 	EmergencyContactPhone  string  `json:"emergencyContactPhone,omitempty"`
 	Status                 string  `json:"status,omitempty"`
 	FingerprintID          *int    `json:"fingerprintId,omitempty"` // pointer to allow 0
+	FingerprintTemplate    string  `json:"fingerprint_template,omitempty"`
 	WorkspaceID            string  `json:"workspace_id,omitempty"`
 }
