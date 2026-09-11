@@ -304,18 +304,18 @@ function renderPos() {
         <div>
           <h2 class="text-headline-sm">Categories</h2>
           ${(() => {
-            const scopeWs = typeof getWorkspaceId === 'function' ? getWorkspaceId() : '';
-            if (!scopeWs) return '';
-            const wsConfig = {
-              RESTAURANT: { label: 'Restaurant', icon: 'restaurant', color: '#4BDCA1', bg: 'rgba(75,220,161,0.12)', border: 'rgba(75,220,161,0.3)' },
-              BAR_GRILL:  { label: 'Bar & Grill', icon: 'local_bar',  color: '#FFB703', bg: 'rgba(255,184,3,0.12)',  border: 'rgba(255,184,3,0.3)' },
-            };
-            const cfg = wsConfig[scopeWs];
-            if (!cfg) return '';
-            return `<div style="margin-top:4px;"><span style="display:inline-flex; align-items:center; gap:4px; padding:2px 8px; border-radius:99px; font-size:10px; font-weight:700; letter-spacing:0.04em; text-transform:uppercase; background:${cfg.bg}; color:${cfg.color}; border:1px solid ${cfg.border};">
+      const scopeWs = typeof getWorkspaceId === 'function' ? getWorkspaceId() : '';
+      if (!scopeWs) return '';
+      const wsConfig = {
+        RESTAURANT: { label: 'Restaurant', icon: 'restaurant', color: '#4BDCA1', bg: 'rgba(75,220,161,0.12)', border: 'rgba(75,220,161,0.3)' },
+        BAR_GRILL: { label: 'Bar & Grill', icon: 'local_bar', color: '#FFB703', bg: 'rgba(255,184,3,0.12)', border: 'rgba(255,184,3,0.3)' },
+      };
+      const cfg = wsConfig[scopeWs];
+      if (!cfg) return '';
+      return `<div style="margin-top:4px;"><span style="display:inline-flex; align-items:center; gap:4px; padding:2px 8px; border-radius:99px; font-size:10px; font-weight:700; letter-spacing:0.04em; text-transform:uppercase; background:${cfg.bg}; color:${cfg.color}; border:1px solid ${cfg.border};">
               <span class="material-symbols-outlined" style="font-size:11px;">${cfg.icon}</span>${cfg.label} Workspace
             </span></div>`;
-          })()}
+    })()}
         </div>
         
         <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
@@ -349,17 +349,17 @@ function renderPos() {
       <!-- Categories Grid - filter by workspace scope -->
       <div class="grid-4 mb-6" id="pos-categories">
         ${CATEGORIES.filter(c => {
-    // Always show 'All Items' and 'Exclusive'
-    if (c.name === 'All Items' || c.name === 'Exclusive') return true;
-    // For workspace-scoped users, only show their workspace's category
-    if (currentWorkspace === 'RESTAURANT' && c.entity === 'RESTAURANT') return true;
-    if (currentWorkspace === 'BAR_GRILL' && c.entity === 'BAR_GRILL') return true;
-    // Global users see all categories
-    if (currentWorkspace === '') return true;
-    return false;
-  }).map(c => {
-    const isActive = c.name === activeCategory;
-    return `
+      // Always show 'All Items' and 'Exclusive'
+      if (c.name === 'All Items' || c.name === 'Exclusive') return true;
+      // For workspace-scoped users, only show their workspace's category
+      if (currentWorkspace === 'RESTAURANT' && c.entity === 'RESTAURANT') return true;
+      if (currentWorkspace === 'BAR_GRILL' && c.entity === 'BAR_GRILL') return true;
+      // Global users see all categories
+      if (currentWorkspace === '') return true;
+      return false;
+    }).map(c => {
+      const isActive = c.name === activeCategory;
+      return `
             <button class="card pos-cat-btn ${isActive ? 'card--active' : ''}" data-cat="${c.name}" style="display:flex;align-items:center;gap:12px;padding:12px;cursor:pointer;background:var(--color-surface);border-radius:12px;transition:all 0.2s;">
               <div style="width:40px;height:40px;border-radius:8px;background:${c.color};color:${c.text};display:flex;align-items:center;justify-content:center;flex-shrink:0;">
                 <span class="material-symbols-outlined">${c.icon}</span>
@@ -369,7 +369,7 @@ function renderPos() {
               </div>
             </button>
           `;
-  }).join('')}
+    }).join('')}
       </div>
       
       <!-- Section Title -->
@@ -529,13 +529,13 @@ function renderPos() {
       
       <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:10px; margin-bottom:16px;">
         ${TABLES.map(t => {
-    const isSelected = t === curTable;
-    return `
+      const isSelected = t === curTable;
+      return `
             <button class="btn ${isSelected ? 'btn-primary' : 'btn-secondary'} pos-select-table-btn" data-table="${t}" style="height:48px; font-weight:700;">
               ${t.startsWith('Bar') || t === 'Takeout' ? t : `Table ${t}`}
             </button>
           `;
-  }).join('')}
+    }).join('')}
       </div>
     </div>
   </div>
@@ -815,8 +815,8 @@ function renderGrid(el) {
     const isExclusive = productGroup === 'EXCLUSIVE';
     const wsChipConfig = {
       RESTAURANT: { label: 'Restaurant', color: '#4BDCA1', bg: 'rgba(75,220,161,0.14)', border: 'rgba(75,220,161,0.35)', icon: 'restaurant' },
-      BAR_GRILL:  { label: 'Bar & Grill', color: '#FFB703', bg: 'rgba(255,184,3,0.14)',  border: 'rgba(255,184,3,0.35)',  icon: 'local_bar' },
-      EXCLUSIVE:  { label: 'Exclusive',   color: '#EF4444', bg: 'rgba(239,68,68,0.14)',  border: 'rgba(239,68,68,0.35)',  icon: 'stars' },
+      BAR_GRILL: { label: 'Bar & Grill', color: '#FFB703', bg: 'rgba(255,184,3,0.14)', border: 'rgba(255,184,3,0.35)', icon: 'local_bar' },
+      EXCLUSIVE: { label: 'Exclusive', color: '#EF4444', bg: 'rgba(239,68,68,0.14)', border: 'rgba(239,68,68,0.35)', icon: 'stars' },
     };
     const wsChip = wsChipConfig[productGroup];
 
@@ -912,7 +912,7 @@ function renderCart(targetEl) {
     selectedPaymentMethod = null;
     amountPaid = null;
     calculatedTip = 0;
-    
+
     list.innerHTML = '<div class="empty-state" style="padding:32px 0;"><span class="material-symbols-outlined" style="font-size:40px;">shopping_cart</span><p style="font-size:14px;margin-top:8px;">Cart is empty for this table.</p></div>';
     footer.innerHTML = `
       <!-- Order Type Toggle -->
@@ -1159,16 +1159,16 @@ function bindFooterEvents(footer, el) {
       const curTable = posStore.getCurrentTable();
       const isWalkIn = posStore.getOrderType() === 'WALK_IN';
       const settleData = isWalkIn ? null : posStore.getSettleData(curTable);
-      
+
       let oId = posStore.state.editingOrderId || `ord_${Date.now()}`;
       let currentNotes = orderNote; // global in pos.js
       let tId = curTable;
-      
+
       if (!isWalkIn && settleData) {
         oId = settleData.orderId;
         currentNotes = settleData.notes || orderNote;
       }
-      
+
       import('../components/notepadDialog.js').then(({ notepadDialog }) => {
         notepadDialog.open(oId, currentNotes, tId);
       });
@@ -1189,11 +1189,8 @@ function bindFooterEvents(footer, el) {
   if (settleBillBtn) {
     settleBillBtn.addEventListener('click', () => {
       const curTable = posStore.getCurrentTable();
-      const tab = posStore.getState().openTabs?.[curTable] || [];
-      if (tab.length > 0) {
-        posStore.updateCurrentCart(tab);
-        posStore.clearOpenTab(curTable);
-        posStore.setOrderType('DINE_IN');
+      const tabData = posStore.loadOpenTabIntoCart(curTable);
+      if (tabData) {
         updateOrderTypeBadge(el);
         updateTableInfo(el);
         renderCart(el);
@@ -1464,26 +1461,26 @@ function bindEvents(el) {
     if (posStore.getCurrentCart().length > 0) {
       if (confirm('Clear current order and start fresh?')) {
 
-        
+
         // Forcefully reset every piece of POS state
         const newOrderNum = posStore.resetOrderState();
         if (typeof posStore.clearCart === 'function') {
           posStore.clearCart(); // Explicitly clear the cart array
         }
         posStore.setOrderType('WALK_IN'); // Reset order types back to default
-        
+
         // Clear pending/completed flags if they exist
         if (posStore.state && posStore.state.cartStatus) {
-            posStore.state.cartStatus[posStore.getCurrentTable()] = 'new';
+          posStore.state.cartStatus[posStore.getCurrentTable()] = 'new';
         }
-        
+
         orderNote = '';
         customerInfo = { name: '', phone: '' };
         activeDiscount = { type: 'percent', value: 0 };
         selectedPaymentMethod = null;
         amountPaid = null;
         calculatedTip = 0;
-        
+
         renderGrid(el);
         renderCart(el);
         updateTableInfo(el);
@@ -1864,7 +1861,7 @@ function bindEvents(el) {
       const oldTbl = posStore.getCurrentTable();
       const currentCart = [...posStore.getCurrentCart()]; // clone to avoid reference loss
       posStore.switchTable(newTbl);
-      
+
       if (String(oldTbl).startsWith('Walk-in') && currentCart.length > 0) {
         posStore.updateCurrentCart(currentCart);
       }
@@ -2404,14 +2401,14 @@ async function submitOrder(el) {
       let pWaiter = currentServer.name;
       let pStaffId = currentServer.id;
       let pStaffRole = currentServer.role;
-      
+
       if (!isWalkIn) {
         pOrderId = existingOrderId || targetOrderId;
         pWaiter = settleData?.waiter || currentServer.name;
         pStaffId = settleData?.serverStaffId || currentServer.id;
         pStaffRole = settleData?.serverRole || currentServer.role;
       }
-      
+
       const orderData = {
         orderId: pOrderId,
         items: cart,
@@ -2431,7 +2428,7 @@ async function submitOrder(el) {
 
           amountPaid = null;
           calculatedTip = 0;
-          
+
           if (!isWalkIn) {
             posStore.completeSettlement(currentTable);
             const ctx = posStore.getTableContext();
@@ -2443,21 +2440,21 @@ async function submitOrder(el) {
             updatePendingBillsCount(el);
             renderPendingBillsModal(el);
           }
-          
+
           posStore.resetOrderState();
           updateTableInfo(el);
           updateOrderTypeBadge(el);
           updateServerPill(el);
           renderCart(el);
-          
-          const paymentPayload = { 
-            tableId: processedOrder.table, 
-            orderNumber, 
-            total: processedOrder.total, 
-            subtotal: processedOrder.subtotal, 
-            tax: processedOrder.tax, 
-            paymentMethod: recordedBatch.length > 1 ? 'Split' : (recordedBatch[0]?.paymentMethod || 'Mixed'), 
-            change: 0 
+
+          const paymentPayload = {
+            tableId: processedOrder.table,
+            orderNumber,
+            total: processedOrder.total,
+            subtotal: processedOrder.subtotal,
+            tax: processedOrder.tax,
+            paymentMethod: recordedBatch.length > 1 ? 'Split' : (recordedBatch[0]?.paymentMethod || 'Mixed'),
+            change: 0
           };
           ws.send({ type: 'CFD_PAYMENT_SUCCESS', payload: paymentPayload });
           posStore.broadcastPaymentSuccess(paymentPayload);

@@ -112,6 +112,9 @@ class PosStore {
     this.listeners = new Set();
     this.state = this._load();
     this._syncTimeout = null;
+    this._isSyncing = false;
+    this._pendingSyncState = null;
+    this._syncQueued = false;
     this.isHydrating = true;
 
     ws.on('SETTINGS_UPDATED', (payload) => {
@@ -170,30 +173,56 @@ class PosStore {
     }
   }
 
-  async _syncToBackend(state) {
+  async _syncToBackend(state, immediate = false) {
     if (!isAuthenticated() || !getToken() || !state) return;
-    if (this._syncTimeout) clearTimeout(this._syncTimeout);
-    this._syncTimeout = setTimeout(async () => {
-      try {
-        await updateSettings({
-          rms_pos_data: JSON.stringify({
-            currentOrderNumber: state.currentOrderNumber,
-            currentTable: state.currentTable,
-            orderType: state.orderType,
-            guests: state.guests,
-            editingOrderId: state.editingOrderId,
-            tableDrafts: state.tableDrafts,
-            cartStatus: state.cartStatus,
-            openTabs: state.openTabs,
-            heldOrders: state.heldOrders
-          })
-        });
-      } catch (err) {
-        console.warn('[PosStore] Failed to sync POS state to backend settings:', err);
-      } finally {
-        this._syncTimeout = null;
-      }
-    }, 400);
+    
+    // Always keep the latest state to sync
+    this._pendingSyncState = state;
+    
+    if (this._syncTimeout) {
+      clearTimeout(this._syncTimeout);
+      this._syncTimeout = null;
+    }
+    
+    const doSync = async () => {
+       if (this._isSyncing) {
+          this._syncQueued = true;
+          return;
+       }
+       this._isSyncing = true;
+       const stateToSync = this._pendingSyncState;
+       this._pendingSyncState = null;
+       
+       try {
+         await updateSettings({
+           rms_pos_data: JSON.stringify({
+             currentOrderNumber: stateToSync.currentOrderNumber,
+             currentTable: stateToSync.currentTable,
+             orderType: stateToSync.orderType,
+             guests: stateToSync.guests,
+             editingOrderId: stateToSync.editingOrderId,
+             tableDrafts: stateToSync.tableDrafts,
+             cartStatus: stateToSync.cartStatus,
+             openTabs: stateToSync.openTabs,
+             heldOrders: stateToSync.heldOrders
+           })
+         });
+       } catch (err) {
+         console.warn('[PosStore] Failed to sync POS state to backend settings:', err);
+       } finally {
+         this._isSyncing = false;
+         if (this._syncQueued) {
+           this._syncQueued = false;
+           this._syncToBackend(this._pendingSyncState || this.state, false);
+         }
+       }
+    };
+
+    if (immediate) {
+       await doSync();
+    } else {
+       this._syncTimeout = setTimeout(doSync, 400);
+    }
   }
 
   _load() {
@@ -228,15 +257,16 @@ class PosStore {
     return JSON.parse(JSON.stringify(DEFAULT_POS_STATE));
   }
 
-  _save(state = this.state) {
-    if (!state) return;
+  _save(state = this.state, immediate = false) {
+    if (!state) return Promise.resolve();
     try {
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
       }
-      this._syncToBackend(state);
+      return this._syncToBackend(state, immediate);
     } catch (e) {
       console.error('[PosStore] Error saving pos store', e);
+      return Promise.resolve();
     }
   }
 
@@ -539,7 +569,7 @@ class PosStore {
         subtotal,
         total
       };
-    });
+    }).sort((a, b) => a.openedAt - b.openedAt);
   }
 
   getOpenTab(table) {
@@ -601,7 +631,7 @@ class PosStore {
     this.state.cartStatus[table] = 'dispatched'; // Force it without early return
     
     this._save();
-    this._notifyLocally();
+    this._notify();
   }
 
   loadOpenTabIntoCart(table) {
@@ -623,12 +653,33 @@ class PosStore {
     return tabData;
   }
 
-  clearOpenTab(table) {
+  async clearOpenTab(table, orderIdToClear = null) {
+    let orderId = orderIdToClear;
+    if (!orderId && this.state.openTabs && this.state.openTabs[table]) {
+      const tab = this.state.openTabs[table];
+      orderId = tab.orderId || tab.orderNumber;
+    }
+
     if (this.state.openTabs) {
       delete this.state.openTabs[table];
     }
+    
+    if (this.state.tableDrafts) {
+      this.state.tableDrafts[table] = [];
+    }
+    
     this.setCartStatus(table, 'new');
+
+    if (orderId && Array.isArray(this.state.heldOrders)) {
+      this.state.heldOrders = this.state.heldOrders.filter(h => h.id !== orderId && h.orderNumber !== orderId);
+    }
+
+    if (this.state.editingOrderId === orderId) {
+      this.state.editingOrderId = null;
+    }
+
     this._notify();
+    await this._save(this.state, true);
   }
 
   /**
@@ -656,8 +707,8 @@ class PosStore {
    * Complete settlement: clear the open tab, reset cart status, and notify.
    * Does NOT record transactions or print — callers handle those side effects.
    */
-  completeSettlement(table) {
-    this.clearOpenTab(table);
+  async completeSettlement(table) {
+    await this.clearOpenTab(table);
   }
 
   /**
@@ -673,7 +724,7 @@ class PosStore {
     
     // Update backend — propagate errors so caller can handle them
     const body = {};
-    if (overridePin) body.override_pin = overridePin;
+    if (overridePin) body.override_pin = String(overridePin);
     if (reason) body.reason = reason;
 
     const res = await fetch('/api/v1/orders/' + orderId + '/cancel', {
@@ -700,8 +751,8 @@ class PosStore {
        window.ws.send({ type: 'CFD_ORDER_CANCELLED', payload: { tableId, orderNumber: orderId } });
     }
     
-    // Clear local open tab
-    this.clearOpenTab(tableId);
+    // Clear local open tab and await sync
+    await this.clearOpenTab(tableId, orderId);
     
     console.log(`[posStore] Order for table ${tableId} cancelled successfully.`);
   }
@@ -725,6 +776,24 @@ class PosStore {
     this.setCartStatus(this.state.currentTable, 'dirty');
     this._notify();
     this._syncToBackend();
+  }
+
+  reloadWorkspaceState() {
+    this.state.tableDrafts = {};
+    this.state.cartStatus = {};
+    
+    // Reset selected table to default Walk-in
+    const uniqueId = `Walk-in-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 1000)}`;
+    this.state.currentTable = uniqueId;
+    this.state.orderType = 'WALK_IN';
+    this.state._orderType = 'WALK_IN';
+    this.state.guests = 1;
+    this.state._tableName = 'Walk-in';
+    this.state.tableDrafts[uniqueId] = [];
+    this.state.cartStatus[uniqueId] = 'new';
+    
+    this._save();
+    this._notify();
   }
 
   resetOrderState() {

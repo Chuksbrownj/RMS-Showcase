@@ -78,8 +78,8 @@ export function requestManagerApproval({ action, title, details, requesterName, 
     requesterName: requesterName || 'Cashier Staff',
     requesterId: requesterId || 'staff',
     reason: getInitialReason(action),
-    onApproved: onApproved || (() => {}),
-    onCancelled: onCancelled || (() => {})
+    onApproved: onApproved || (() => { }),
+    onCancelled: onCancelled || (() => { })
   };
 
   enteredPin = '';
@@ -158,7 +158,7 @@ function renderPinDisplay() {
 
 async function verifyPinAuth() {
   if (!currentApprovalRequest) return;
-  
+
   if (!enteredPin) {
     showToast('Enter manager PIN', 'error');
     return;
@@ -167,23 +167,23 @@ async function verifyPinAuth() {
   try {
     const res = await fetch('/api/v1/auth/override', {
       method: 'POST',
-      headers: { 
+      headers: {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${getToken()}`
       },
-      body: JSON.stringify({ 
+      body: JSON.stringify({
         pin: enteredPin,
         action: currentApprovalRequest.action,
         context: currentApprovalRequest.details || currentApprovalRequest.reason || ''
       })
     });
-    
+
     if (!res.ok) {
       let errMsg = 'Authorization failed';
       try {
         const errData = await res.json();
         if (errData.error) errMsg = errData.error;
-      } catch (e) {}
+      } catch (e) { }
 
       showToast(errMsg, 'error');
       shakeModal();
@@ -291,9 +291,9 @@ function renderApprovalModal() {
   const req = currentApprovalRequest;
   const reasonList = PRESET_REASONS[
     req.action === 'DISCOUNT_APPROVAL' ? 'DISCOUNT' :
-    req.action === 'VOID_ORDER' ? 'VOID' :
-    req.action === 'PRICE_OVERRIDE' ? 'PRICE_OVERRIDE' :
-    req.action === 'NO_SALE_DRAWER' ? 'DRAWER_OPEN' : 'DISCOUNT'
+      req.action === 'VOID_ORDER' ? 'VOID' :
+        req.action === 'PRICE_OVERRIDE' ? 'PRICE_OVERRIDE' :
+          req.action === 'NO_SALE_DRAWER' ? 'DRAWER_OPEN' : 'DISCOUNT'
   ] || PRESET_REASONS.DISCOUNT;
 
   el.innerHTML = `
@@ -336,11 +336,13 @@ function renderApprovalModal() {
       </select>
     </div>
 
-    <!-- 1-Touch Biometric Option -->
-    <button id="pos-mgr-bio-btn" class="btn btn-full" style="height:44px; background:rgba(75,220,161,0.12); border:1px dashed #4BDCA1; color:#4BDCA1; font-weight:600; font-size:13px; border-radius:12px; display:flex; align-items:center; justify-content:center; gap:8px; cursor:pointer; transition:all 0.15s;">
-      <span class="material-symbols-outlined" style="font-size:22px;">fingerprint</span>
-      <span>Touch Sensor for 1-Touch Approval</span>
-    </button>
+   <!-- 
+  1-Touch Biometric Option 
+  <button id="pos-mgr-bio-btn" class="btn btn-full" style="height:44px; background:rgba(75,220,161,0.12); border:1px dashed #4BDCA1; color:#4BDCA1; font-weight:600; font-size:13px; border-radius:12px; display:flex; align-items:center; justify-content:center; gap:8px; cursor:pointer; transition:all 0.15s;">
+    <span class="material-symbols-outlined" style="font-size:22px;">fingerprint</span>
+    <span>Touch Sensor for 1-Touch Approval</span> 
+  </button> 
+-->
 
     <!-- PIN Entry Divider -->
     <div style="display:flex; align-items:center; gap:10px;">
