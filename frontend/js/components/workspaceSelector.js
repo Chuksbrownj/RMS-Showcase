@@ -99,13 +99,30 @@ async function switchWorkspace(workspaceId) {
     // Step 2: Clear and re-fetch all data stores WITH the new scoped token.
     // We do this BEFORE dispatching the event and BEFORE navigating so that
     // when the screen mounts, it already has workspace-scoped data.
-    await Promise.allSettled([
-      inventoryStore.syncWithBackend().catch(err => console.warn('[WS Switch] inventory sync failed:', err)),
-      staffStore.syncWithBackend().catch(err => console.warn('[WS Switch] staff sync failed:', err)),
-      transactionStore.syncWithBackend().catch(err => console.warn('[WS Switch] transaction sync failed:', err)),
-      settingsStore.syncFromBackend().catch(err => console.warn('[WS Switch] settings sync failed:', err)),
-      posStore.reloadWorkspaceState().catch(err => console.warn('[WS Switch] pos sync failed:', err)),
-    ]);
+    const syncTasks = [];
+
+    if (inventoryStore && typeof inventoryStore.syncWithBackend === 'function') {
+      syncTasks.push((async () => { try { await inventoryStore.syncWithBackend(); } catch (err) { console.warn('[WS Switch] inventory sync failed:', err); } })());
+    }
+    if (staffStore && typeof staffStore.syncWithBackend === 'function') {
+      syncTasks.push((async () => { try { await staffStore.syncWithBackend(); } catch (err) { console.warn('[WS Switch] staff sync failed:', err); } })());
+    }
+    if (transactionStore && typeof transactionStore.syncWithBackend === 'function') {
+      syncTasks.push((async () => { try { await transactionStore.syncWithBackend(); } catch (err) { console.warn('[WS Switch] transaction sync failed:', err); } })());
+    }
+    if (settingsStore && typeof settingsStore.syncFromBackend === 'function') {
+      syncTasks.push((async () => { try { await settingsStore.syncFromBackend(); } catch (err) { console.warn('[WS Switch] settings sync failed:', err); } })());
+    }
+    if (posStore) {
+      if (typeof posStore.reloadWorkspaceState === 'function') {
+        try { posStore.reloadWorkspaceState(); } catch (err) { console.warn('[WS Switch] pos reload failed:', err); }
+      }
+      if (typeof posStore.syncFromBackend === 'function') {
+        syncTasks.push((async () => { try { await posStore.syncFromBackend(); } catch (err) { console.warn('[WS Switch] pos sync failed:', err); } })());
+      }
+    }
+
+    await Promise.allSettled(syncTasks);
 
     // Step 2.5: Reconnect WebSocket with the new JWT.
     // The new token (written to localStorage by the login() call above) carries

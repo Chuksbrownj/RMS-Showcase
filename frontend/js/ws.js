@@ -210,7 +210,14 @@ class WSClient {
   _buildUrl() {
     const params = { ...this._params };
     const token = getToken();
-    if (token) params.token = token;
+    // Use auth_token instead of token to avoid conflict with the peer tunneling proxy
+    if (token) params.auth_token = token;
+    
+    // Avoid sending literal "undefined" strings
+    if (params.workspace_id === undefined || params.workspace_id === 'undefined') {
+      delete params.workspace_id;
+    }
+    
     const qs = new URLSearchParams(params).toString();
     return qs ? `${WS_BASE_URL}?${qs}` : WS_BASE_URL;
   }

@@ -37,7 +37,10 @@ func (h *Handler) Upgrade(c *fiber.Ctx) error {
 
 	// Authenticate via token query parameter and derive a trustworthy
 	// workspace context from the JWT claims (never from URL query params alone).
-	token := c.Query("token", "")
+	token := c.Query("auth_token", "")
+	if token == "" {
+		token = c.Query("token", "")
+	}
 	if token == "" {
 		return fiber.NewError(fiber.StatusUnauthorized, "missing auth token")
 	}

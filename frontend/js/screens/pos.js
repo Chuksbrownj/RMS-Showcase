@@ -1279,7 +1279,7 @@ function renderHeldOrdersModal(el) {
   const container = el.querySelector('#pos-held-orders-list');
   if (!container) return;
 
-  const heldList = posStore.getState().heldOrders || [];
+  const heldList = typeof posStore.getHeldOrdersList === 'function' ? posStore.getHeldOrdersList() : (posStore.getState().heldOrders || []);
 
   if (heldList.length === 0) {
     container.innerHTML = `
@@ -2309,9 +2309,20 @@ async function submitOrder(el) {
 
   // Get workspace from user's JWT context
   const workspaceId = getWorkspaceId();
+  function generateUUID() {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+      return crypto.randomUUID();
+    }
+    return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+      const r = (Math.random() * 16) | 0;
+      const v = c === "x" ? r : (r & 0x3) | 0x8;
+      return v.toString(16);
+    });
+  }
+
   const req = {
     order_id: targetOrderId,
-    idempotency_key: crypto.randomUUID(),
+    idempotency_key: generateUUID(),
     workspace_id: workspaceId || '',
     source: 'WAITSTAFF_TABLET',
     order_type: isWalkIn ? 'WALK_IN' : 'DINE_IN',

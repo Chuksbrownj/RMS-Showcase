@@ -4,7 +4,7 @@
  */
 
 import { getSettings, updateSettings } from './api.js';
-import { isAuthenticated, getToken } from './auth.js';
+import { isAuthenticated, getToken, getWorkspaceId } from './auth.js';
 import { inventoryStore } from './inventoryStore.js';
 import { showToast } from './main.js';
 import { ws } from './ws.js';
@@ -465,7 +465,8 @@ class PosStore {
       time: 'Just now',
       timestamp: Date.now(),
       cart: JSON.parse(JSON.stringify(cart)),
-      total
+      total,
+      workspaceId: typeof getWorkspaceId === 'function' ? getWorkspaceId() : ''
     };
 
     if (!Array.isArray(this.state.heldOrders)) {
@@ -502,7 +503,16 @@ class PosStore {
   }
 
   getHeldCount() {
-    return Array.isArray(this.state.heldOrders) ? this.state.heldOrders.length : 0;
+    return this.getHeldOrdersList().length;
+  }
+
+  getHeldOrdersList() {
+    if (!Array.isArray(this.state.heldOrders)) return [];
+    const currentWs = typeof getWorkspaceId === 'function' ? getWorkspaceId() : '';
+    return this.state.heldOrders.filter(h => {
+       const hWs = h.workspaceId || '';
+       return currentWs === '' || hWs === currentWs;
+    });
   }
 
   /**
@@ -536,13 +546,18 @@ class PosStore {
   }
 
   getPendingBillsCount() {
-    if (!this.state.openTabs) return 0;
-    return Object.keys(this.state.openTabs).length;
+    return this.getOpenTabsList().length;
   }
 
   getOpenTabsList() {
     if (!this.state.openTabs) return [];
-    return Object.keys(this.state.openTabs).map(tblKey => {
+    const currentWs = typeof getWorkspaceId === 'function' ? getWorkspaceId() : '';
+    return Object.keys(this.state.openTabs)
+      .filter(tblKey => {
+         const tabWs = this.state.openTabs[tblKey].workspaceId || '';
+         return currentWs === '' || tabWs === currentWs;
+      })
+      .map(tblKey => {
       const tab = this.state.openTabs[tblKey];
       const items = Array.isArray(tab.cart) ? tab.cart : (Array.isArray(tab) ? tab : []);
       const subtotal = items.reduce((sum, c) => {
@@ -623,7 +638,8 @@ class PosStore {
       orderId: metadata.orderId || (() => { const c='0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'; let s=''; for(let i=0;i<6;i++) s+=c[Math.floor(Math.random()*c.length)]; return s; })(),
       openedAt: existing.openedAt || Date.now(),
       cart: clonedCart,
-      discount: metadata.discount || existing.discount || { type: 'percent', value: 0 }
+      discount: metadata.discount || existing.discount || { type: 'percent', value: 0 },
+      workspaceId: existing.workspaceId !== undefined ? existing.workspaceId : (typeof getWorkspaceId === 'function' ? getWorkspaceId() : '')
     };
 
     if (!this.state.tableDrafts) this.state.tableDrafts = {};
