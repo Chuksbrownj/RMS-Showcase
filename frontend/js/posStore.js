@@ -441,6 +441,10 @@ class PosStore {
   switchTable(newTable) {
     if (!newTable) return;
     this.state.currentTable = String(newTable);
+    
+    const isTakeout = String(newTable) === 'Takeout' || String(newTable).startsWith('Walk-in');
+    this.setOrderType(isTakeout ? 'WALK_IN' : 'DINE_IN');
+
     if (!this.state.tableDrafts[newTable]) {
       this.state.tableDrafts[newTable] = [];
     }

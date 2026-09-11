@@ -562,24 +562,36 @@ func (s *sqliteDB) persistOrderWithDeductionsLocked(order *models.MasterOrder, d
 	defer tx.Rollback() //nolint:errcheck // rolled back on any error path
 
 	for _, it := range deductions {
-		if it.Quantity < 0 {
-			return fmt.Errorf("inventory deduction quantity for %s must be non-negative", it.ItemID)
-		}
-		res, err := tx.Exec(
-			`UPDATE inventory SET quantity = quantity - ? WHERE item_id = ? AND quantity >= ?`,
-			it.Quantity, it.ItemID, it.Quantity,
-		)
-		if err != nil {
-			return fmt.Errorf("deduct %s: %w", it.ItemID, err)
-		}
-		n, _ := res.RowsAffected()
-		if n == 0 {
-			var available float64
-			qerr := tx.QueryRow(`SELECT quantity FROM inventory WHERE item_id = ?`, it.ItemID).Scan(&available)
-			if qerr == sql.ErrNoRows {
+		if it.Quantity > 0 {
+			res, err := tx.Exec(
+				`UPDATE inventory SET quantity = quantity - ? WHERE item_id = ? AND quantity >= ?`,
+				it.Quantity, it.ItemID, it.Quantity,
+			)
+			if err != nil {
+				return fmt.Errorf("deduct %s: %w", it.ItemID, err)
+			}
+			n, _ := res.RowsAffected()
+			if n == 0 {
+				var available float64
+				qerr := tx.QueryRow(`SELECT quantity FROM inventory WHERE item_id = ?`, it.ItemID).Scan(&available)
+				if qerr == sql.ErrNoRows {
+					return fmt.Errorf("%w: %s", ErrInventoryNotFound, it.ItemID)
+				}
+				return &InsufficientStockError{ItemID: it.ItemID, Available: available, Requested: it.Quantity}
+			}
+		} else if it.Quantity < 0 {
+			restockAmt := -it.Quantity
+			res, err := tx.Exec(
+				`UPDATE inventory SET quantity = quantity + ? WHERE item_id = ?`,
+				restockAmt, it.ItemID,
+			)
+			if err != nil {
+				return fmt.Errorf("restock %s: %w", it.ItemID, err)
+			}
+			n, _ := res.RowsAffected()
+			if n == 0 {
 				return fmt.Errorf("%w: %s", ErrInventoryNotFound, it.ItemID)
 			}
-			return &InsufficientStockError{ItemID: it.ItemID, Available: available, Requested: it.Quantity}
 		}
 	}
 

@@ -125,6 +125,16 @@ export async function appendToOrder(orderID, payload) {
 }
 
 /**
+ * PUT /api/v1/orders/:orderID/items
+ * @param {string} orderID 
+ * @param {object} payload 
+ * @returns {Promise<MasterOrder>}
+ */
+export async function updateOrderItems(orderID, payload) {
+  return request('PUT', `/api/v1/orders/${orderID}/items`, payload);
+}
+
+/**
  * GET /api/v1/orders
  * @returns {Promise<{ orders: MasterOrder[], note?: string }>}
  */

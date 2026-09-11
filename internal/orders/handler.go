@@ -156,6 +156,86 @@ func (h *Handler) AppendToOrder(c *fiber.Ctx) error {
 	return c.Send(responseBytes)
 }
 
+func (h *Handler) UpdateOrderItems(c *fiber.Ctx) error {
+	orderID := c.Params("orderID")
+	if orderID == "" {
+		return fiber.NewError(fiber.StatusBadRequest, "orderID is required")
+	}
+
+	var req models.CreateOrderRequest // We reuse CreateOrderRequest for the new updated full cart
+	if err := json.Unmarshal(c.Body(), &req); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, "invalid request body")
+	}
+	for index := range req.Items {
+		sanitized, err := h.security.SanitizePayload([]byte(req.Items[index].Notes))
+		if err != nil {
+			return fiber.NewError(fiber.StatusBadRequest, "payload rejected by security layer")
+		}
+		req.Items[index].Notes = string(sanitized)
+	}
+
+	if req.IdempotencyKey != "" {
+		cacheKey := string(req.WorkspaceID) + ":" + req.IdempotencyKey
+		
+		if _, loaded := idempotencyCache.LoadOrStore(cacheKey, "PROCESSING"); loaded {
+			if dbResponse, err := h.db.GetIdempotencyResponse(cacheKey); err == nil {
+				c.Set("Content-Type", "application/json")
+				return c.Send(dbResponse)
+			}
+			return fiber.NewError(fiber.StatusConflict, "Request is currently being processed")
+		}
+		defer idempotencyCache.Delete(cacheKey)
+
+		if dbResponse, err := h.db.GetIdempotencyResponse(cacheKey); err == nil {
+			c.Set("Content-Type", "application/json")
+			return c.Send(dbResponse)
+		}
+	}
+
+	order, err := h.db.GetOrder(orderID)
+	if err != nil {
+		return fiber.NewError(fiber.StatusNotFound, "order not found")
+	}
+
+	if order.WorkspaceID != "" {
+		if err := middleware.ValidateWorkspaceAccess(c, string(order.WorkspaceID)); err != nil {
+			return err
+		}
+	}
+
+	updatedOrder, newSubTickets, diffItems, err := h.service.UpdateOrderItems(order, req.Items)
+	if err != nil {
+		return fiber.NewError(fiber.StatusUnprocessableEntity, err.Error())
+	}
+
+	if err := h.persistOrderAtomic(updatedOrder, diffItems); err != nil {
+		return err
+	}
+
+	for _, st := range newSubTickets {
+		h.hub.BroadcastKDSNewSubticket(st.EntityID, st)
+
+		go func(ticket models.SubTicket) {
+			if err := h.printer.PrintSubTicket(ticket); err != nil {
+				log.Printf("[ORDER] print failed for updated sub-ticket %s: %v", ticket.SubTicketID, err)
+			}
+		}(st)
+	}
+
+	h.broadcastStockDeductions(diffItems)
+
+	h.hub.BroadcastOrderUpdated(order.OrderID, "ORDER_ITEMS_UPDATED")
+
+	responseBytes, _ := json.Marshal(updatedOrder)
+	if req.IdempotencyKey != "" {
+		cacheKey := string(req.WorkspaceID) + ":" + req.IdempotencyKey
+		_ = h.db.SaveIdempotencyResponse(cacheKey, responseBytes)
+	}
+
+	c.Set("Content-Type", "application/json")
+	return c.Send(responseBytes)
+}
+
 func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 	var req models.CreateOrderRequest
 	if err := json.Unmarshal(c.Body(), &req); err != nil {

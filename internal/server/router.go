@@ -68,6 +68,10 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender),
 		orderHandler.AppendToOrder,
 	)
+	api.Put("/orders/:orderID/items",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender),
+		orderHandler.UpdateOrderItems,
+	)
 	api.Post("/kitchen/print",
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender),
 		orderHandler.PrintKitchen,

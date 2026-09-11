@@ -170,6 +170,85 @@ func (s *OrderService) AppendItemsToOrder(order *models.MasterOrder, reqItems []
 	return order, newSubTickets, nil
 }
 
+func (s *OrderService) UpdateOrderItems(order *models.MasterOrder, newItems []models.OrderItemRequest) (*models.MasterOrder, []models.SubTicket, []models.OrderItem, error) {
+	if len(newItems) == 0 {
+		return nil, nil, nil, fmt.Errorf("must provide items to update")
+	}
+
+	now := time.Now().UTC()
+
+	type ItemKey struct {
+		ID    string
+		Notes string
+	}
+
+	oldTotals := make(map[ItemKey]int)
+	for _, item := range order.Items {
+		k := ItemKey{ID: item.ItemID, Notes: item.Notes}
+		oldTotals[k] += item.Quantity
+	}
+
+	resolvedNewItems, newSubtotal, err := s.resolveItems(newItems)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	newTotals := make(map[ItemKey]int)
+	for _, item := range resolvedNewItems {
+		k := ItemKey{ID: item.ItemID, Notes: item.Notes}
+		newTotals[k] += item.Quantity
+	}
+
+	var diffItems []models.OrderItem
+
+	for k, newQty := range newTotals {
+		oldQty := oldTotals[k]
+		diff := newQty - oldQty
+		if diff != 0 {
+			var details models.OrderItem
+			for _, ri := range resolvedNewItems {
+				if ri.ItemID == k.ID && ri.Notes == k.Notes {
+					details = ri
+					break
+				}
+			}
+			details.Quantity = diff
+			diffItems = append(diffItems, details)
+		}
+	}
+
+	for k, oldQty := range oldTotals {
+		if _, exists := newTotals[k]; !exists {
+			diff := -oldQty
+			var details models.OrderItem
+			for _, oi := range order.Items {
+				if oi.ItemID == k.ID && oi.Notes == k.Notes {
+					details = oi
+					break
+				}
+			}
+			details.Quantity = diff
+			diffItems = append(diffItems, details)
+		}
+	}
+
+	var newSubTickets []models.SubTicket
+	if len(diffItems) > 0 {
+		newSubTickets = s.splitIntoSubTickets(order.OrderID, order.WorkspaceID, diffItems, now)
+	}
+
+	order.Items = resolvedNewItems
+	if len(newSubTickets) > 0 {
+		order.SubTickets = append(order.SubTickets, newSubTickets...)
+	}
+
+	order.Subtotal = round2(newSubtotal)
+	order.Tax = round2(order.Subtotal * s.taxRate)
+	order.Total = round2(order.Subtotal + order.Tax)
+
+	return order, newSubTickets, diffItems, nil
+}
+
 func round2(v float64) float64 {
 	return math.Round(v*100) / 100
 }

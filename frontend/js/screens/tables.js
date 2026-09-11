@@ -20,6 +20,7 @@ import { settingsStore } from '../settingsStore.js';
 import { printReceipt } from '../receiptPrinter.js';
 import { ws } from '../ws.js';
 import { listOrders } from '../api.js';
+import { getWorkspaceId } from '../auth.js';
 
 let unsubscribe = null;
 let isEditorMode = false;
@@ -57,10 +58,34 @@ function renderCurrentView(el) {
    SHELL
    ════════════════════════════════════════════════════════════════════════════ */
 
+function getRestrictedZones() {
+  const workspaceId = typeof getWorkspaceId === 'function' ? getWorkspaceId() : null;
+  const wsUpper = (workspaceId || '').toUpperCase();
+  
+  let allZones = tableStore.getZones();
+  
+  if (wsUpper === 'RESTAURANT') {
+    return { zones: allZones.filter(z => z.name.toLowerCase().includes('restaurant') || z.name.toLowerCase().includes('main')), showAll: false };
+  } else if (wsUpper === 'BAR_GRILL') {
+    return { zones: allZones.filter(z => z.name.toLowerCase().includes('bar')), showAll: false };
+  }
+  return { zones: allZones, showAll: true };
+}
+
 function renderShell() {
-  const activeZone = tableStore.getState().activeZone;
+  const { zones, showAll: showAllZonesButton } = getRestrictedZones();
+  let activeZone = tableStore.getState().activeZone;
+
+  if (!showAllZonesButton) {
+    if (activeZone === null || !zones.some(z => z.id === activeZone)) {
+      activeZone = zones.length > 0 ? zones[0].id : null;
+      if (activeZone !== tableStore.getState().activeZone) {
+        setTimeout(() => tableStore.setActiveZone(activeZone), 0);
+      }
+    }
+  }
+
   const stats = tableStore.getStats(activeZone);
-  const zones = tableStore.getZones();
 
   return `
   <div class="staff-scroll" style="width:100%; padding:20px 28px; display:flex; flex-direction:column; gap:20px; overflow-y:auto; min-height:0;">
@@ -105,7 +130,7 @@ function renderShell() {
 
     <!-- Zone Tabs -->
     <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-      <button class="tx-filter-btn ${activeZone === null ? 'tx-filter-btn--active' : ''}" data-zone-filter="all">All Zones</button>
+      ${showAllZonesButton ? `<button class="tx-filter-btn ${activeZone === null ? 'tx-filter-btn--active' : ''}" data-zone-filter="all">All Zones</button>` : ''}
       ${zones.map(z => {
         const isEditing = inlineEditZoneId === z.id;
         const isActive = activeZone === z.id;
@@ -147,7 +172,7 @@ function renderShell() {
       <!-- Floor Plan Canvas -->
       <div id="floor-canvas-wrapper" style="position:relative; flex:1; min-height:450px; background:var(--color-surface-container-lowest); border-radius:16px; border:1px solid var(--color-surface-container-high); overflow:hidden; background-image:radial-gradient(circle, var(--color-outline-variant) 1.2px, transparent 1.2px); background-size:24px 24px; box-shadow:var(--shadow-card);">
         <div id="floor-canvas" style="position:relative; width:100%; height:100%; min-height:450px;">
-          ${renderTablesOnCanvas()}
+          ${renderTablesOnCanvas(activeZone)}
         </div>
       </div>
 
@@ -204,7 +229,7 @@ function renderShell() {
    ════════════════════════════════════════════════════════════════════════════ */
 
 function renderEditorSidePanel() {
-  const zones = tableStore.getZones();
+  const { zones } = getRestrictedZones();
   const selectedTable = selectedTableId ? tableStore.getTableById(selectedTableId) : null;
 
   // Auto-switch to inspector if a table is selected
@@ -348,8 +373,8 @@ function renderInspectorPanel(table, zones) {
    CANVAS TABLE RENDERER
    ════════════════════════════════════════════════════════════════════════════ */
 
-function renderTablesOnCanvas() {
-  const activeZone = tableStore.getState().activeZone;
+function renderTablesOnCanvas(forcedZone = undefined) {
+  const activeZone = forcedZone !== undefined ? forcedZone : tableStore.getState().activeZone;
   const tables = tableStore.getTables(activeZone);
   const zones = tableStore.getZones();
 

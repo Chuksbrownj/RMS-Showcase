@@ -4,7 +4,7 @@
  * Barcode Scanner listener, Table Draft Auto-Saving, and Hold / Resume Order system.
  */
 
-import { createOrder, sendKitchenPrint, appendToOrder } from '../api.js';
+import { createOrder, sendKitchenPrint, appendToOrder, updateOrderItems } from '../api.js';
 import { ws } from '../ws.js';
 import { showToast } from '../main.js';
 import { inventoryStore } from '../inventoryStore.js';
@@ -109,7 +109,6 @@ function generateShortId() {
   return id;
 }
 
-const TABLES = ['01', '02', '04', '08', '12', '15', '20', 'Bar-01', 'Takeout'];
 
 const CATEGORIES = [
   { name: 'All Items', icon: 'apps', color: '#202020', text: '#FFFFFF' },
@@ -527,15 +526,8 @@ function renderPos() {
       </div>
       <p class="text-body-sm text-on-surface-variant mb-4">Draft carts are auto-saved per table.</p>
       
-      <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:10px; margin-bottom:16px;">
-        ${TABLES.map(t => {
-      const isSelected = t === curTable;
-      return `
-            <button class="btn ${isSelected ? 'btn-primary' : 'btn-secondary'} pos-select-table-btn" data-table="${t}" style="height:48px; font-weight:700;">
-              ${t.startsWith('Bar') || t === 'Takeout' ? t : `Table ${t}`}
-            </button>
-          `;
-    }).join('')}
+      <div id="pos-table-grid" style="display:grid; grid-template-columns:repeat(3, 1fr); gap:10px; margin-bottom:16px;">
+        <!-- Populated dynamically -->
       </div>
     </div>
   </div>
@@ -1848,6 +1840,46 @@ function bindEvents(el) {
   // Quick Switch Table Modal
   const tableModal = el.querySelector('#pos-table-modal-overlay');
   el.querySelector('#btn-quick-switch-table').addEventListener('click', () => {
+    const grid = el.querySelector('#pos-table-grid');
+    if (grid) {
+      const workspaceId = typeof getWorkspaceId === 'function' ? getWorkspaceId() : null;
+      const wsUpper = (workspaceId || '').toUpperCase();
+      
+      const allZones = tableStore.getZones();
+      let expectedZoneId = null;
+      
+      if (wsUpper === 'RESTAURANT') {
+        const z = allZones.find(z => z.name.toLowerCase().includes('restaurant') || z.name.toLowerCase().includes('main'));
+        if (z) expectedZoneId = z.id;
+      } else if (wsUpper === 'BAR_GRILL') {
+        const z = allZones.find(z => z.name.toLowerCase().includes('bar'));
+        if (z) expectedZoneId = z.id;
+      }
+      
+      let allTables = [];
+      if (expectedZoneId) {
+        allTables = tableStore.getTables(expectedZoneId);
+      } else if (!wsUpper) {
+        allTables = tableStore.getTables();
+      }
+      
+      allTables = allTables.filter(t => t.status === 'AVAILABLE');
+      const dynamicTables = allTables.map(t => {
+        const numStr = String(t.tableNumber);
+        return numStr.match(/^\d+$/) ? numStr.padStart(2, '0') : numStr;
+      });
+      const tablesList = [...dynamicTables, 'Takeout'];
+      const curTable = posStore.getCurrentTable();
+      
+      grid.innerHTML = tablesList.map(t => {
+        const isSelected = t === curTable;
+        return `
+            <button class="btn ${isSelected ? 'btn-primary' : 'btn-secondary'} pos-select-table-btn" data-table="${t}" style="height:48px; font-weight:700;">
+              ${t.startsWith('Bar') || t === 'Takeout' ? t : `Table ${t}`}
+            </button>
+          `;
+      }).join('');
+    }
     tableModal.style.display = 'flex';
   });
 
@@ -1855,8 +1887,12 @@ function bindEvents(el) {
     tableModal.style.display = 'none';
   });
 
-  el.querySelectorAll('.pos-select-table-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
+  // Event delegation for dynamically generated table buttons
+  const gridContainer = el.querySelector('#pos-table-grid');
+  if (gridContainer) {
+    gridContainer.addEventListener('click', (e) => {
+      const btn = e.target.closest('.pos-select-table-btn');
+      if (!btn) return;
       const newTbl = btn.dataset.table;
       const oldTbl = posStore.getCurrentTable();
       const currentCart = [...posStore.getCurrentCart()]; // clone to avoid reference loss
@@ -1870,9 +1906,9 @@ function bindEvents(el) {
       renderGrid(el);
       renderCart(el);
       updateTableInfo(el);
-      ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: newTbl, items: posStore.getCurrentCart() } });
+      try { ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: newTbl, items: posStore.getCurrentCart() } }); } catch(err) {}
     });
-  });
+  }
 
   // Modal Scanner Triggers
   const scannerModal = el.querySelector('#pos-scanner-modal-overlay');
@@ -2346,31 +2382,17 @@ async function submitOrder(el) {
       try {
         let createdOrder;
         if (posStore.state.editingOrderId) {
-          // Edit/Append mode: Send only new/unsent items
-          const newItems = cart.filter(c => c.kitchen_status !== 'dispatched');
-          if (newItems.length === 0) {
-            showToast("No update to order", "info");
-            if (orderBtn) {
-              orderBtn.disabled = false;
-              orderBtn.textContent = isWalkIn ? 'Checkout' : (cartStatus === 'dirty' ? 'Update Tab & Send to Kitchen' : 'Send to Kitchen');
-            }
-            return;
-          }
-          if (newItems.length > 0) {
-            const appendReq = {
-              ...req, items: newItems.map(c => ({
-                item_id: c.item.id,
-                name: c.item.name,
-                entity_id: c.item.entity || 'RESTAURANT',
-                quantity: c.qty,
-                notes: c.notes
-              }))
-            };
-            createdOrder = await appendToOrder(posStore.state.editingOrderId, appendReq);
-          } else {
-            // No new items to append, just proceed to print/payment if needed
-            createdOrder = { order_id: posStore.state.editingOrderId };
-          }
+          // Edit/Append mode: Send the full updated cart to the diffing engine
+          const appendReq = {
+            ...req, items: cart.map(c => ({
+              item_id: c.item.id,
+              name: c.item.name,
+              entity_id: c.item.entity || 'RESTAURANT',
+              quantity: c.qty,
+              notes: c.notes
+            }))
+          };
+          createdOrder = await updateOrderItems(posStore.state.editingOrderId, appendReq);
         } else {
           createdOrder = await createOrder(req);
         }
@@ -2530,6 +2552,9 @@ async function submitOrder(el) {
           waiter: ctx.serverName || 'Staff',
           guestCount: posStore.getGuests() || 2
         });
+      } else {
+        console.warn(`[POS] Order saved but Table ${currentTable} could not be resolved in the floor plan. Order ID: ${finalOrderId}`);
+        showToast(`Order saved, but Table ${currentTable} isn't on the floor plan — check Pending Bills to manage it.`, 'warning');
       }
 
       ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: currentTable, orderNumber, items: cart } });
