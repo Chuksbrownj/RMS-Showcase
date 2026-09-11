@@ -7,9 +7,11 @@ import (
 	"log"
 	"math/rand"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
+	"github.com/google/uuid"
 
 	"github.com/officialmsc/rms/internal/database"
 	"github.com/officialmsc/rms/internal/middleware"
@@ -18,6 +20,8 @@ import (
 	"github.com/officialmsc/rms/internal/security"
 	wshub "github.com/officialmsc/rms/internal/websocket"
 )
+
+var idempotencyCache sync.Map
 
 // generateShortID returns a 6-character uppercase alphanumeric string.
 func generateShortID() string {
@@ -71,6 +75,35 @@ func (h *Handler) AppendToOrder(c *fiber.Ctx) error {
 		req.Items[index].Notes = string(sanitized)
 	}
 
+	if req.IdempotencyKey != "" {
+		cacheKey := string(req.WorkspaceID) + ":" + req.IdempotencyKey
+		
+		// In-memory atomic lock (prevents concurrent identical requests)
+		if _, loaded := idempotencyCache.LoadOrStore(cacheKey, "PROCESSING"); loaded {
+			// If it's already processing or done, check DB. If DB has it, return it.
+			if dbResponse, err := h.db.GetIdempotencyResponse(cacheKey); err == nil {
+				c.Set("Content-Type", "application/json")
+				return c.Send(dbResponse)
+			}
+			return fiber.NewError(fiber.StatusConflict, "Request is currently being processed")
+		}
+		defer idempotencyCache.Delete(cacheKey)
+
+		// SQLite-backed check (survives restarts)
+		if dbResponse, err := h.db.GetIdempotencyResponse(cacheKey); err == nil {
+			c.Set("Content-Type", "application/json")
+			return c.Send(dbResponse)
+		}
+	}
+
+	isWalkInTable := strings.HasPrefix(strings.ToLower(req.TableID), "walk-in")
+	if req.OrderType == "WALK_IN" && !isWalkInTable {
+		return fiber.NewError(fiber.StatusBadRequest, "WALK_IN orders cannot be assigned to a physical table")
+	}
+	if req.OrderType == "DINE_IN" && (req.TableID == "" || isWalkInTable) {
+		return fiber.NewError(fiber.StatusBadRequest, "DINE_IN orders require a valid physical table ID")
+	}
+
 	order, err := h.db.GetOrder(orderID)
 	if err != nil {
 		return fiber.NewError(fiber.StatusNotFound, "order not found")
@@ -113,7 +146,14 @@ func (h *Handler) AppendToOrder(c *fiber.Ctx) error {
 
 	h.hub.BroadcastOrderUpdated(order.OrderID, "ORDER_APPENDED")
 
-	return c.Status(fiber.StatusOK).JSON(updatedOrder)
+	responseBytes, _ := json.Marshal(updatedOrder)
+	if req.IdempotencyKey != "" {
+		cacheKey := string(req.WorkspaceID) + ":" + req.IdempotencyKey
+		_ = h.db.SaveIdempotencyResponse(cacheKey, responseBytes)
+	}
+
+	c.Set("Content-Type", "application/json")
+	return c.Send(responseBytes)
 }
 
 func (h *Handler) CreateOrder(c *fiber.Ctx) error {
@@ -144,6 +184,35 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		}
 	}
 
+	if req.IdempotencyKey != "" {
+		cacheKey := string(req.WorkspaceID) + ":" + req.IdempotencyKey
+		
+		// In-memory atomic lock (prevents concurrent identical requests)
+		if _, loaded := idempotencyCache.LoadOrStore(cacheKey, "PROCESSING"); loaded {
+			// If it's already processing or done, check DB. If DB has it, return it.
+			if dbResponse, err := h.db.GetIdempotencyResponse(cacheKey); err == nil {
+				c.Set("Content-Type", "application/json")
+				return c.Send(dbResponse)
+			}
+			return fiber.NewError(fiber.StatusConflict, "Request is currently being processed")
+		}
+		defer idempotencyCache.Delete(cacheKey)
+
+		// SQLite-backed check (survives restarts)
+		if dbResponse, err := h.db.GetIdempotencyResponse(cacheKey); err == nil {
+			c.Set("Content-Type", "application/json")
+			return c.Send(dbResponse)
+		}
+	}
+
+	isWalkInTable := strings.HasPrefix(strings.ToLower(req.TableID), "walk-in")
+	if req.OrderType == "WALK_IN" && !isWalkInTable {
+		return fiber.NewError(fiber.StatusBadRequest, "WALK_IN orders cannot be assigned to a physical table")
+	}
+	if req.OrderType == "DINE_IN" && (req.TableID == "" || isWalkInTable) {
+		return fiber.NewError(fiber.StatusBadRequest, "DINE_IN orders require a valid physical table ID")
+	}
+
 	order, err := h.service.CreateOrder(req)
 	if err != nil {
 		return fiber.NewError(fiber.StatusUnprocessableEntity, err.Error())
@@ -168,6 +237,22 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 
 	h.broadcastStockDeductions(order.Items)
 
+	// Create and broadcast Incoming Order Notification
+	incomingNotif := models.Notification{
+		ID:            uuid.NewString(),
+		Type:          "order",
+		Message:       fmt.Sprintf("New order #%s received", order.OrderID),
+		TargetID:      order.OrderID,
+		ActionContext: "view_pending_order",
+		WorkspaceID:   string(order.WorkspaceID),
+		Severity:      "INFO",
+	}
+	if err := h.db.AddNotification(&incomingNotif); err == nil {
+		h.hub.BroadcastNotification(incomingNotif, "")
+	} else {
+		log.Printf("[ORDER] Failed to persist incoming order notification: %v", err)
+	}
+
 	return c.Status(fiber.StatusCreated).JSON(order)
 }
 
@@ -181,11 +266,55 @@ func (h *Handler) persistOrderAtomic(order *models.MasterOrder, items []models.O
 	deductions := make([]database.StockDeduction, 0, len(items))
 	names := make(map[string]string, len(items))
 	for _, it := range items {
-		deductions = append(deductions, database.StockDeduction{ItemID: it.ItemID, Quantity: float64(it.Quantity)})
 		if it.Name != "" {
 			names[it.ItemID] = it.Name
 		}
+
+		invRecord, err := h.db.GetInventoryItem(it.ItemID)
+		if err != nil {
+			// If not found in inventory, just fallback to standard 1:1 deduction
+			// (or the DB will reject it anyway if stock is missing).
+			deductions = append(deductions, database.StockDeduction{ItemID: it.ItemID, Quantity: float64(it.Quantity)})
+			continue
+		}
+
+		if invRecord.RecipeJSON != "" && invRecord.RecipeJSON != "{}" && invRecord.RecipeJSON != "[]" {
+			var recipe map[string]float64
+			if err := json.Unmarshal([]byte(invRecord.RecipeJSON), &recipe); err == nil {
+				// Deduct raw ingredients defined in the recipe instead of the parent composite item
+				for ingredientID, ingredientQty := range recipe {
+					totalDeduction := ingredientQty * float64(it.Quantity)
+					deductions = append(deductions, database.StockDeduction{ItemID: ingredientID, Quantity: totalDeduction})
+				}
+				continue
+			} else {
+				log.Printf("[ORDER] Error parsing recipe_json for item %s: %v", it.ItemID, err)
+			}
+		}
+
+		// Fallback for standalone / raw items
+		deductions = append(deductions, database.StockDeduction{ItemID: it.ItemID, Quantity: float64(it.Quantity)})
 	}
+
+	// Capture pre-deduction stock to check for low-stock thresholds
+	type stockCheck struct {
+		Threshold float64
+		OldQty    float64
+		Name      string
+		Workspace string
+	}
+	preStock := make(map[string]stockCheck)
+	for _, d := range deductions {
+		if invRecord, err := h.db.GetInventoryItem(d.ItemID); err == nil && invRecord != nil {
+			preStock[d.ItemID] = stockCheck{
+				Threshold: invRecord.LowStockThreshold,
+				OldQty:    invRecord.Quantity,
+				Name:      invRecord.Name,
+				Workspace: string(invRecord.EntityID), // Assuming EntityID acts as Workspace scoping for inventory
+			}
+		}
+	}
+
 	if err := h.db.PersistOrderWithDeductions(order, deductions); err != nil {
 		var shortage *database.InsufficientStockError
 		if errors.As(err, &shortage) {
@@ -199,6 +328,33 @@ func (h *Handler) persistOrderAtomic(order *models.MasterOrder, items []models.O
 		log.Printf("[ORDER] db persist failed for %s: %v", order.OrderID, err)
 		return fiber.NewError(fiber.StatusInternalServerError, fmt.Sprintf("order could not be persisted: %v", err))
 	}
+
+	// Evaluate post-deduction thresholds for warnings
+	for _, d := range deductions {
+		pre, exists := preStock[d.ItemID]
+		if !exists {
+			continue
+		}
+		newQty := pre.OldQty - d.Quantity
+		if pre.OldQty >= pre.Threshold && newQty < pre.Threshold {
+			// Trigger low stock notification
+			lowStockNotif := models.Notification{
+				ID:            uuid.NewString(),
+				Type:          "inventory",
+				Message:       fmt.Sprintf("Low stock alert: %s is down to %.1f", pre.Name, newQty),
+				TargetID:      d.ItemID,
+				ActionContext: "open_restock_modal",
+				WorkspaceID:   pre.Workspace,
+				Severity:      "WARNING",
+			}
+			if err := h.db.AddNotification(&lowStockNotif); err == nil {
+				h.hub.BroadcastNotification(lowStockNotif, "MANAGEMENT") // Notify management
+			} else {
+				log.Printf("[ORDER] Failed to persist low stock notification: %v", err)
+			}
+		}
+	}
+
 	return nil
 }
 
@@ -232,6 +388,26 @@ func (h *Handler) ListOrders(c *fiber.Ctx) error {
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{"orders": orders})
 }
 
+func (h *Handler) GetOrder(c *fiber.Ctx) error {
+	orderID := c.Params("orderID")
+	if orderID == "" {
+		return fiber.NewError(fiber.StatusBadRequest, "orderID is required")
+	}
+
+	order, err := h.db.GetOrder(orderID)
+	if err != nil {
+		return fiber.NewError(fiber.StatusNotFound, "order not found")
+	}
+
+	if order.WorkspaceID != "" {
+		if err := middleware.ValidateWorkspaceAccess(c, string(order.WorkspaceID)); err != nil {
+			return err
+		}
+	}
+
+	return c.Status(fiber.StatusOK).JSON(order)
+}
+
 type updateStatusRequest struct {
 	Status models.SubTicketStatus `json:"status"`
 }
@@ -244,6 +420,16 @@ func (h *Handler) UpdateSubTicketStatus(c *fiber.Ctx) error {
 
 	orderID := c.Params("orderID")
 	subTicketID := c.Params("subTicketID")
+
+	order, err := h.db.GetOrder(orderID)
+	if err != nil {
+		return fiber.NewError(fiber.StatusNotFound, "order not found")
+	}
+	if order.WorkspaceID != "" {
+		if err := middleware.ValidateWorkspaceAccess(c, string(order.WorkspaceID)); err != nil {
+			return err
+		}
+	}
 
 	if err := h.db.UpdateSubTicketStatus(orderID, subTicketID, string(req.Status)); err != nil {
 		log.Printf("[ORDER] db status update failed for %s: %v", orderID, err)
@@ -260,7 +446,75 @@ func (h *Handler) UpdateSubTicketStatus(c *fiber.Ctx) error {
 		h.hub.BroadcastOrderStatusChanged(payload)
 	}
 
+	if req.Status == models.SubTicketRejected {
+		// Create and broadcast Kitchen Rejection Notification
+		// Fetch the order to get its workspace scoping
+		order, err := h.db.GetOrder(orderID)
+		workspaceID := ""
+		if err == nil && order != nil {
+			workspaceID = string(order.WorkspaceID)
+		}
+
+		rejectNotif := models.Notification{
+			ID:            uuid.NewString(),
+			Type:          "order",
+			Message:       fmt.Sprintf("Kitchen rejected ticket for order #%s", orderID),
+			TargetID:      orderID,
+			ActionContext: "open_refund_modal",
+			WorkspaceID:   workspaceID,
+			Severity:      "CRITICAL",
+		}
+		if err := h.db.AddNotification(&rejectNotif); err == nil {
+			h.hub.BroadcastNotification(rejectNotif, "") // Everyone in the workspace sees it
+		} else {
+			log.Printf("[ORDER] Failed to persist rejection notification: %v", err)
+		}
+	}
+
 	return c.Status(fiber.StatusOK).JSON(payload)
+}
+
+type printRetryRequest struct {
+	SubTicketID string `json:"sub_ticket_id"`
+}
+
+func (h *Handler) RetryPrint(c *fiber.Ctx) error {
+	orderID := c.Params("orderID")
+	if orderID == "" {
+		return fiber.NewError(fiber.StatusBadRequest, "orderID is required")
+	}
+
+	var req printRetryRequest
+	if err := c.BodyParser(&req); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, "invalid request body")
+	}
+	if req.SubTicketID == "" {
+		return fiber.NewError(fiber.StatusBadRequest, "sub_ticket_id is required")
+	}
+
+	order, err := h.db.GetOrder(orderID)
+	if err != nil {
+		return fiber.NewError(fiber.StatusNotFound, "order not found")
+	}
+
+	var targetTicket *models.SubTicket
+	for i := range order.SubTickets {
+		if order.SubTickets[i].SubTicketID == req.SubTicketID {
+			targetTicket = &order.SubTickets[i]
+			break
+		}
+	}
+
+	if targetTicket == nil {
+		return fiber.NewError(fiber.StatusNotFound, "sub-ticket not found in order")
+	}
+
+	err = h.printer.PrintSubTicket(*targetTicket)
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, fmt.Sprintf("print failed: %v", err))
+	}
+
+	return c.SendStatus(fiber.StatusOK)
 }
 
 func (h *Handler) PrintKitchen(c *fiber.Ctx) error {
@@ -275,6 +529,16 @@ func (h *Handler) PrintKitchen(c *fiber.Ctx) error {
 
 	if req.OrderID == "" || len(req.Items) == 0 {
 		return fiber.NewError(fiber.StatusBadRequest, "order_id and items are required")
+	}
+
+	order, err := h.db.GetOrder(req.OrderID)
+	if err != nil {
+		return fiber.NewError(fiber.StatusNotFound, "order not found")
+	}
+	if order.WorkspaceID != "" {
+		if err := middleware.ValidateWorkspaceAccess(c, string(order.WorkspaceID)); err != nil {
+			return err
+		}
 	}
 
 	now := time.Now()
@@ -395,6 +659,16 @@ func (h *Handler) UpdateOrderNotes(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusBadRequest, "invalid request body")
 	}
 
+	order, err := h.db.GetOrder(orderID)
+	if err != nil {
+		return fiber.NewError(fiber.StatusNotFound, "order not found")
+	}
+	if order.WorkspaceID != "" {
+		if err := middleware.ValidateWorkspaceAccess(c, string(order.WorkspaceID)); err != nil {
+			return err
+		}
+	}
+
 	notes := strings.TrimSpace(req.ServerNotes)
 	if err := h.db.UpdateOrderNotes(orderID, notes); err != nil {
 		log.Printf("[ORDER] notes update failed for %s: %v", orderID, err)
@@ -409,4 +683,3 @@ func (h *Handler) UpdateOrderNotes(c *fiber.Ctx) error {
 		"server_notes": notes,
 	})
 }
-

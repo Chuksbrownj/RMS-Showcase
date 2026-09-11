@@ -7,12 +7,15 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"os"
+
 	"github.com/gofiber/fiber/v2"
 
 	"github.com/officialmsc/rms/internal/database"
 	"github.com/officialmsc/rms/internal/middleware"
 	"github.com/officialmsc/rms/internal/models"
 	"github.com/officialmsc/rms/internal/security"
+	"github.com/officialmsc/rms/internal/biometrics"
 )
 
 type e2eBridge struct{}
@@ -75,7 +78,9 @@ func buildOverrideStack(t *testing.T) (database.DB, *fiber.App) {
 	}
 
 	sec := security.NewSecurityService(e2eBridge{})
-	authH := NewAuthHandler(db)
+	cwd, _ := os.Getwd()
+	bioSvc := biometrics.NewService(db, cwd)
+	authH := NewAuthHandler(db, bioSvc, nil)
 
 	app := fiber.New(fiber.Config{ErrorHandler: e2eErrorHandler()})
 	app.Post("/login", authH.Login)

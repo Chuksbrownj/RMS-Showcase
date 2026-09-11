@@ -133,6 +133,12 @@ func (s *sqliteDB) migrate() error {
 		value TEXT NOT NULL DEFAULT ''
 	);
 
+	CREATE TABLE IF NOT EXISTS idempotency_keys (
+		key         TEXT PRIMARY KEY,
+		response    TEXT,
+		created_at  DATETIME DEFAULT CURRENT_TIMESTAMP
+	);
+
 	CREATE TABLE IF NOT EXISTS transactions (
 		id TEXT PRIMARY KEY,
 		order_id TEXT NOT NULL,
@@ -2441,5 +2447,66 @@ func (s *sqliteDB) CloseShift(shiftID string, clockOutTime time.Time) error {
 		return fmt.Errorf("close shift: %w", err)
 	}
 	return nil
+}
+
+func (s *sqliteDB) ListManagerOverrides(workspaceID string, limit int, offset int) ([]models.ManagerOverride, error) {
+	query := `SELECT 
+		o.id, o.timestamp, o.manager_id, sm.name as manager_name, 
+		o.operator_id, so.name as operator_name, 
+		o.workspace_id, o.action, o.context 
+	FROM manager_overrides o
+	LEFT JOIN staff sm ON o.manager_id = sm.id
+	LEFT JOIN staff so ON o.operator_id = so.id
+	WHERE (? = '' OR o.workspace_id = ?)
+	ORDER BY o.timestamp DESC LIMIT ? OFFSET ?`
+
+	rows, err := s.db.Query(query, workspaceID, workspaceID, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var overrides []models.ManagerOverride
+	for rows.Next() {
+		var o models.ManagerOverride
+		if err := rows.Scan(&o.ID, &o.Timestamp, &o.ManagerID, &o.ManagerName, &o.OperatorID, &o.OperatorName, &o.WorkspaceID, &o.Action, &o.Context); err != nil {
+			return nil, err
+		}
+		overrides = append(overrides, o)
+	}
+	return overrides, nil
+}
+
+func (s *sqliteDB) GetInventoryItem(itemID string) (*models.InventoryRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var item models.InventoryRecord
+	err := s.db.QueryRow(`
+		SELECT item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold,
+			sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json
+		FROM inventory WHERE item_id = ?`, itemID).Scan(
+		&item.ItemID, &item.EntityID, &item.ProductGroup, &item.Name, &item.Quantity, &item.Unit,
+		&item.LowStockThreshold, &item.SKU, &item.CostPriceCents, &item.SellingPriceCents,
+		&item.Image, &item.IsRawIngredient, &item.RecipeJSON,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &item, nil
+}
+
+func (s *sqliteDB) GetIdempotencyResponse(key string) ([]byte, error) {
+	var response string
+	err := s.db.QueryRow("SELECT response FROM idempotency_keys WHERE key = ?", key).Scan(&response)
+	if err != nil {
+		return nil, err
+	}
+	return []byte(response), nil
+}
+
+func (s *sqliteDB) SaveIdempotencyResponse(key string, response []byte) error {
+	_, err := s.db.Exec("INSERT OR REPLACE INTO idempotency_keys (key, response) VALUES (?, ?)", key, string(response))
+	return err
 }
 

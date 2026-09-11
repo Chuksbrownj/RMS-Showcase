@@ -73,9 +73,19 @@ func (h *Handler) Enroll(c *fiber.Ctx) error {
 	updatePayload := models.UpdateStaffPayload{
 		FingerprintTemplate: templateBase64,
 	}
-	// Note: We need a FingerprintID if they don't have one, but we'll let it use the existing one or default.
-	// Actually we should assign one if it's 0. Let's just use the hash of their ID or a counter.
-	// We'll leave it to the DB or use existing.
+	
+	if user.FingerprintID == 0 {
+		// Generate a simple positive integer for ZKTeco SDK (max 9999)
+		// For simplicity, we can use the sum of characters in their userID
+		var newID int
+		for _, char := range userID {
+			newID += int(char)
+		}
+		if newID == 0 {
+			newID = 1
+		}
+		updatePayload.FingerprintID = &newID
+	}
 	
 	if err := h.db.UpdateStaff(userID, updatePayload); err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to save template"})

@@ -31,7 +31,7 @@ async function apiFetch(endpoint, options = {}) {
     try {
       const errData = await res.json();
       errStr = errData.error || errStr;
-    } catch (e) {}
+    } catch (e) { }
     throw new Error(`API Error: ${errStr}`);
   }
   // Return JSON if not 204 No Content
@@ -40,11 +40,19 @@ async function apiFetch(endpoint, options = {}) {
 }
 let activeTab = 'general';
 
-export function mountSettings(el) {
+export async function mountSettings(el) {
   if (unsubscribe) {
     unsubscribe();
     unsubscribe = null;
   }
+  
+  // Hydrate UI with true database state
+  try {
+    await settingsStore.syncFromBackend();
+  } catch (err) {
+    console.warn('[Settings] Failed to hydrate initial state:', err);
+  }
+
   // Decouple background store notifications from active user form editing
   renderCurrentView(el);
 }
@@ -118,13 +126,13 @@ function renderShell() {
 
 function renderTabContent() {
   switch (activeTab) {
-    case 'general':     return renderGeneralTab();
-    case 'taxes':       return renderTaxesTab();
-    case 'receipts':    return renderReceiptsTab();
-    case 'hardware':    return renderHardwareTab();
-    case 'cfd':         return renderCFDTab();
+    case 'general': return renderGeneralTab();
+    case 'taxes': return renderTaxesTab();
+    case 'receipts': return renderReceiptsTab();
+    case 'hardware': return renderHardwareTab();
+    case 'cfd': return renderCFDTab();
     case 'diagnostics': return renderDiagnosticsTab();
-    default:            return renderGeneralTab();
+    default: return renderGeneralTab();
   }
 }
 
@@ -161,22 +169,22 @@ function renderGeneralTab() {
         
         <div style="display:flex; flex-direction:column; gap:12px;">
           <div style="display:flex; justify-content:space-between; align-items:center; background:var(--color-surface); padding:12px; border-radius:8px; border:1px solid var(--color-outline-variant);">
-            <div>
+            <div style="flex:1; padding-right:16px;">
               <div class="text-label-md text-on-surface" style="margin-bottom:4px; font-weight:600;">Local LAN Access (Fastest)</div>
               <div class="text-body-sm text-on-surface-variant">Use this link for all devices connected to the same Wi-Fi network.</div>
             </div>
-            <div style="display:flex; align-items:center; gap:8px;">
-              <code style="background:var(--color-surface-container); padding:6px 12px; border-radius:4px; font-size:13px; color:var(--color-on-surface); user-select:all;">http://192.168.137.153:8080</code>
+            <div style="flex:1;">
+              <input id="settings-local-url" type="url" class="settings-input" style="width:100%; font-family:var(--font-mono); font-size:13px;" value="${escapeHtml(g.localAccessUrl || 'http://192.168.137.153:8080')}">
             </div>
           </div>
           
           <div style="display:flex; justify-content:space-between; align-items:center; background:var(--color-surface); padding:12px; border-radius:8px; border:1px solid var(--color-outline-variant);">
-            <div>
+            <div style="flex:1; padding-right:16px;">
               <div class="text-label-md text-on-surface" style="margin-bottom:4px; font-weight:600;">Global Cloud Access (Remote)</div>
               <div class="text-body-sm text-on-surface-variant">Use this link when accessing the system from outside the restaurant.</div>
             </div>
-            <div style="display:flex; align-items:center; gap:8px;">
-              <code style="background:var(--color-surface-container); padding:6px 12px; border-radius:4px; font-size:13px; color:var(--color-on-surface); user-select:all;">https://your-tunnel.example.trycloudflare.com</code>
+            <div style="flex:1;">
+              <input id="settings-remote-url" type="url" class="settings-input" style="width:100%; font-family:var(--font-mono); font-size:13px;" value="${escapeHtml(g.remoteAccessUrl || 'https://your-tunnel.example.trycloudflare.com')}">
             </div>
           </div>
         </div>
@@ -318,7 +326,15 @@ function renderReceiptsTab() {
         <p class="text-body-sm text-on-surface-variant">Customize printed receipt header, footer, and options.</p>
       </div>
 
-      ${renderTextarea('Header Message', 'settings-receipt-header', r.headerMessage, 'e.g. Your restaurant name or tagline')}
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px;">
+        ${renderField('Business Name', 'settings-receipt-business-name', r.businessName || '', 'text')}
+        ${renderField('Tagline', 'settings-receipt-tagline', r.tagline || '', 'text')}
+        ${renderField('Address', 'settings-receipt-address', r.address || '', 'text')}
+        ${renderField('Phone Number', 'settings-receipt-phone', r.phone || '', 'text')}
+        ${renderField('Email', 'settings-receipt-email', r.email || '', 'email')}
+        ${renderField('Social Media', 'settings-receipt-social', r.socialMedia || '', 'text')}
+      </div>
+
       ${renderTextarea('Footer Message', 'settings-receipt-footer', r.footerMessage, 'e.g. Thank you for dining with us!')}
 
       <div style="display:flex; flex-direction:column; gap:12px;">
@@ -328,11 +344,15 @@ function renderReceiptsTab() {
       </div>
 
       <!-- Receipt Preview -->
-      <div style="padding:20px; background:#fff; border-radius:12px; border:1px solid var(--color-surface-container-high); max-width:320px; font-family:'Courier New',monospace; font-size:11px; color:#111; line-height:1.6; box-shadow:var(--shadow-card);">
-        ${r.headerMessage
-          ? `<div style="text-align:center; white-space:pre-wrap; font-weight:bold;">${r.headerMessage}</div>`
-          : `<div style="text-align:center; white-space:pre-wrap; font-weight:bold;">${settingsStore.getBusinessName()}</div>`
-        }
+      <div id="receipt-preview-container" style="padding:20px; background:#fff; border-radius:12px; border:1px solid var(--color-surface-container-high); max-width:320px; font-family:'Courier New',monospace; font-size:11px; color:#111; line-height:1.6; box-shadow:var(--shadow-card);">
+        <div style="text-align:center; white-space:pre-wrap;">
+          <div id="preview-business-name" style="font-weight:bold; font-size:14px; margin-bottom:4px;">${escapeHtml(r.businessName || settingsStore.getBusinessName())}</div>
+          <div id="preview-tagline">${escapeHtml(r.tagline || '')}</div>
+          <div id="preview-address">${escapeHtml(r.address || '')}</div>
+          <div id="preview-phone">${escapeHtml(r.phone || '')}</div>
+          <div id="preview-email">${escapeHtml(r.email || '')}</div>
+          <div id="preview-social">${escapeHtml(r.socialMedia || '')}</div>
+        </div>
         <div style="border-top:1px dashed #ccc; margin:8px 0; padding-top:8px;">
           <div style="display:flex; justify-content:space-between;"><span>1x Burger</span><span>${formatCurrency(12.00)}</span></div>
           <div style="display:flex; justify-content:space-between;"><span>2x Cocktail</span><span>${formatCurrency(24.00)}</span></div>
@@ -340,8 +360,8 @@ function renderReceiptsTab() {
         <div style="border-top:1px dashed #ccc; margin:8px 0; padding-top:8px;">
           <div style="display:flex; justify-content:space-between; font-weight:bold;"><span>TOTAL</span><span>${formatCurrency(37.80)}</span></div>
         </div>
-        <div style="border-top:1px dashed #ccc; margin:8px 0; padding-top:8px; text-align:center; white-space:pre-wrap; font-size:10px;">${r.footerMessage || 'Thank you!'}</div>
-        ${r.showWifiPassword ? `<div style="text-align:center; margin-top:8px; font-size:10px;">Wi-Fi: ${r.wifiPassword || 'N/A'}</div>` : ''}
+        <div id="preview-footer" style="border-top:1px dashed #ccc; margin:8px 0; padding-top:8px; text-align:center; white-space:pre-wrap; font-size:10px;">${escapeHtml(r.footerMessage || 'Thank you!')}</div>
+        ${r.showWifiPassword ? `<div style="text-align:center; margin-top:8px; font-size:10px;">Wi-Fi: <span id="preview-wifi">${escapeHtml(r.wifiPassword || 'N/A')}</span></div>` : ''}
       </div>
     </div>`;
 }
@@ -958,10 +978,12 @@ function renderDiagnosticsTab() {
               </div>
               <span style="font-size:11px; color:var(--color-on-surface-variant); text-transform:uppercase; letter-spacing:0.05em; font-weight:800;">Inventory</span>
             </div>
-            ${(() => { const m = inventoryStore.getMetrics(); return `
+            ${(() => {
+      const m = inventoryStore.getMetrics(); return `
               <div style="font-size:22px; font-weight:900; color:var(--color-on-surface); font-family:var(--font-mono);">${m.totalItems}</div>
               <div style="font-size:11px; color:var(--color-on-surface-variant); margin-top:2px; font-weight:600;">${m.lowStockCount} low · ${m.outOfStockCount} out</div>
-            `; })()}
+            `;
+    })()}
           </div>
 
           <!-- Staff -->
@@ -984,10 +1006,12 @@ function renderDiagnosticsTab() {
               </div>
               <span style="font-size:11px; color:var(--color-on-surface-variant); text-transform:uppercase; letter-spacing:0.05em; font-weight:800;">Tables</span>
             </div>
-            ${(() => { const tables = tableStore.getAll ? tableStore.getAll() : []; const occupied = tables.filter(t => t.status === 'OCCUPIED' || t.status === 'BILLED').length; return `
+            ${(() => {
+      const tables = tableStore.getAll ? tableStore.getAll() : []; const occupied = tables.filter(t => t.status === 'OCCUPIED' || t.status === 'BILLED').length; return `
               <div style="font-size:22px; font-weight:900; color:var(--color-on-surface); font-family:var(--font-mono);">${tables.length}</div>
               <div style="font-size:11px; color:var(--color-on-surface-variant); margin-top:2px; font-weight:600;">${occupied} occupied</div>
-            `; })()}
+            `;
+    })()}
           </div>
         </div>
 
@@ -1145,10 +1169,11 @@ function bindEvents(el) {
   });
 
   // Save button
-  el.querySelector('#btn-save-settings')?.addEventListener('click', () => {
+  el.querySelector('#btn-save-settings')?.addEventListener('click', async () => {
     collectFormData(el);
-    saveSettings();
+    await saveSettings();
     showToast('Settings saved successfully', 'success');
+    renderCurrentView(el);
   });
   // Currency select instant update
   el.querySelector('#settings-currency')?.addEventListener('change', (e) => {
@@ -1204,6 +1229,38 @@ function bindEvents(el) {
   });
   el.querySelector('#settings-business-logo')?.addEventListener('blur', (e) => {
     settingsStore.updateGeneral({ businessLogo: e.target.value.trim() });
+  });
+
+  // Receipt live preview input event listeners
+  ['#settings-receipt-business-name', '#settings-receipt-tagline', '#settings-receipt-address', '#settings-receipt-phone', '#settings-receipt-email', '#settings-receipt-social', '#settings-receipt-footer', '#settings-wifi-pass'].forEach(selector => {
+    el.querySelector(selector)?.addEventListener('input', (e) => {
+      const val = e.target.value.trim();
+      if (selector === '#settings-receipt-business-name') {
+        const previewEl = el.querySelector('#preview-business-name');
+        if (previewEl) previewEl.textContent = val || settingsStore.getBusinessName();
+      } else if (selector === '#settings-receipt-tagline') {
+        const previewEl = el.querySelector('#preview-tagline');
+        if (previewEl) previewEl.textContent = val;
+      } else if (selector === '#settings-receipt-address') {
+        const previewEl = el.querySelector('#preview-address');
+        if (previewEl) previewEl.textContent = val;
+      } else if (selector === '#settings-receipt-phone') {
+        const previewEl = el.querySelector('#preview-phone');
+        if (previewEl) previewEl.textContent = val;
+      } else if (selector === '#settings-receipt-email') {
+        const previewEl = el.querySelector('#preview-email');
+        if (previewEl) previewEl.textContent = val;
+      } else if (selector === '#settings-receipt-social') {
+        const previewEl = el.querySelector('#preview-social');
+        if (previewEl) previewEl.textContent = val;
+      } else if (selector === '#settings-receipt-footer') {
+        const previewEl = el.querySelector('#preview-footer');
+        if (previewEl) previewEl.textContent = val || 'Thank you!';
+      } else if (selector === '#settings-wifi-pass') {
+        const previewEl = el.querySelector('#preview-wifi');
+        if (previewEl) previewEl.textContent = val || 'N/A';
+      }
+    });
   });
 
   // ── CFD Carousel Events ─────────────────────────────────────────────────
@@ -1425,7 +1482,7 @@ function bindEvents(el) {
       }
       list.innerHTML = printers.map(p => `
         <div class="configured-printer-row" style="display:flex; align-items:center; gap:10px; padding:10px 12px; background:var(--color-surface-container); border-radius:8px; border:1px solid var(--color-surface-container-high);">
-          <span class="material-symbols-outlined" style="font-size:22px; color:${p.transport==='WIFI'?'#38bdf8':'#a78bfa'};">${p.transport==='WIFI'?'wifi':'bluetooth'}</span>
+          <span class="material-symbols-outlined" style="font-size:22px; color:${p.transport === 'WIFI' ? '#38bdf8' : '#a78bfa'};">${p.transport === 'WIFI' ? 'wifi' : 'bluetooth'}</span>
           <div style="flex:1; min-width:0;">
             <div style="font-weight:700; font-size:13px; display:flex; align-items:center; gap:6px;">
               ${escapeHtml(p.name)}
@@ -1433,7 +1490,7 @@ function bindEvents(el) {
               ${!p.enabled ? '<span style="font-size:10px; background:#ef4444; color:#fff; padding:1px 6px; border-radius:10px; font-weight:800;">DISABLED</span>' : ''}
             </div>
             <div style="font-size:11px; color:var(--color-on-surface-variant); margin-top:2px;">
-              ${p.workspace_id} · ${p.transport} · ${escapeHtml(p.address)}${p.port ? ':'+p.port : ''}
+              ${p.workspace_id} · ${p.transport} · ${escapeHtml(p.address)}${p.port ? ':' + p.port : ''}
             </div>
           </div>
           <div style="display:flex; gap:6px;">
@@ -1507,8 +1564,8 @@ function bindEvents(el) {
         <div style="display:flex; flex-direction:column; gap:12px;">
           <label style="font-size:12px; font-weight:700;">Workspace
             <select id="pm-workspace" class="settings-input" style="margin-top:4px; width:100%;">
-              <option value="RESTAURANT" ${p.workspace_id==='RESTAURANT'?'selected':''}>Restaurant</option>
-              <option value="BAR_GRILL" ${p.workspace_id==='BAR_GRILL'?'selected':''}>Bar &amp; Grill</option>
+              <option value="RESTAURANT" ${p.workspace_id === 'RESTAURANT' ? 'selected' : ''}>Restaurant</option>
+              <option value="BAR_GRILL" ${p.workspace_id === 'BAR_GRILL' ? 'selected' : ''}>Bar &amp; Grill</option>
             </select>
           </label>
           <label style="font-size:12px; font-weight:700;">Friendly Name
@@ -1516,9 +1573,9 @@ function bindEvents(el) {
           </label>
           <label style="font-size:12px; font-weight:700;">Transport
             <select id="pm-transport" class="settings-input" style="margin-top:4px; width:100%;">
-              <option value="WIFI" ${p.transport==='WIFI'?'selected':''}>Wi-Fi / TCP (Network)</option>
-              <option value="BLUETOOTH" ${p.transport==='BLUETOOTH'?'selected':''}>Bluetooth / COM Port</option>
-              <option value="USB" ${p.transport==='USB'?'selected':''}>USB – Xprinter (Windows)</option>
+              <option value="WIFI" ${p.transport === 'WIFI' ? 'selected' : ''}>Wi-Fi / TCP (Network)</option>
+              <option value="BLUETOOTH" ${p.transport === 'BLUETOOTH' ? 'selected' : ''}>Bluetooth / COM Port</option>
+              <option value="USB" ${p.transport === 'USB' ? 'selected' : ''}>USB – Xprinter (Windows)</option>
             </select>
           </label>
           <!-- Address field — label/placeholder change based on transport -->
@@ -1528,7 +1585,7 @@ function bindEvents(el) {
           </label>
           <!-- Port — hidden for BLUETOOTH and USB -->
           <label id="pm-port-wrap" style="font-size:12px; font-weight:700;">Port
-            <input id="pm-port" type="number" class="settings-input" style="margin-top:4px; width:100%;" value="${p.port||9100}"/>
+            <input id="pm-port" type="number" class="settings-input" style="margin-top:4px; width:100%;" value="${p.port || 9100}"/>
           </label>
           <!-- USB hint -->
           <div id="pm-usb-hint" style="display:none; font-size:11px; color:var(--color-on-surface-variant); background:var(--color-surface-container); border-radius:8px; padding:10px 12px; line-height:1.5;">
@@ -1536,10 +1593,10 @@ function bindEvents(el) {
             The server will route jobs through <code>xprinter.exe</code> automatically.
           </div>
           <label style="font-size:12px; font-weight:700; display:flex; align-items:center; gap:8px; cursor:pointer;">
-            <input id="pm-is-default" type="checkbox" ${p.is_default?'checked':''}/> Set as default/fallback printer for workspace
+            <input id="pm-is-default" type="checkbox" ${p.is_default ? 'checked' : ''}/> Set as default/fallback printer for workspace
           </label>
           <label style="font-size:12px; font-weight:700; display:flex; align-items:center; gap:8px; cursor:pointer;">
-            <input id="pm-enabled" type="checkbox" ${p.enabled?'checked':''}/> Enabled
+            <input id="pm-enabled" type="checkbox" ${p.enabled ? 'checked' : ''}/> Enabled
           </label>
         </div>
         <div style="display:flex; gap:10px; justify-content:flex-end;">
@@ -1550,28 +1607,28 @@ function bindEvents(el) {
     document.body.appendChild(modal);
 
     const transportSel = modal.querySelector('#pm-transport');
-    const portWrap     = modal.querySelector('#pm-port-wrap');
+    const portWrap = modal.querySelector('#pm-port-wrap');
     const addressLabel = modal.querySelector('#pm-address-label');
     const addressInput = modal.querySelector('#pm-address');
-    const usbHint      = modal.querySelector('#pm-usb-hint');
+    const usbHint = modal.querySelector('#pm-usb-hint');
 
     const updateFields = () => {
       const t = transportSel.value;
       if (t === 'WIFI') {
-        portWrap.style.display    = '';
-        addressLabel.textContent  = 'IP Address';
-        addressInput.placeholder  = '192.168.1.50';
-        usbHint.style.display     = 'none';
+        portWrap.style.display = '';
+        addressLabel.textContent = 'IP Address';
+        addressInput.placeholder = '192.168.1.50';
+        usbHint.style.display = 'none';
       } else if (t === 'BLUETOOTH') {
-        portWrap.style.display    = 'none';
-        addressLabel.textContent  = 'COM Port or BT Printer Name';
-        addressInput.placeholder  = 'COM3 or MyBTPrinter';
-        usbHint.style.display     = 'none';
+        portWrap.style.display = 'none';
+        addressLabel.textContent = 'COM Port or BT Printer Name';
+        addressInput.placeholder = 'COM3 or MyBTPrinter';
+        usbHint.style.display = 'none';
       } else { // USB
-        portWrap.style.display    = 'none';
-        addressLabel.textContent  = 'Windows Printer Name';
-        addressInput.placeholder  = 'XP-80T';
-        usbHint.style.display     = '';
+        portWrap.style.display = 'none';
+        addressLabel.textContent = 'Windows Printer Name';
+        addressInput.placeholder = 'XP-80T';
+        usbHint.style.display = '';
       }
     };
     updateFields();
@@ -1599,7 +1656,7 @@ function bindEvents(el) {
         modal.remove();
         loadConfiguredPrinters(currentPrinterFilter);
       } else {
-        const err = await r.json().catch(()=>({}));
+        const err = await r.json().catch(() => ({}));
         showToast(err.message || 'Save failed', 'error');
       }
     });
@@ -1629,10 +1686,12 @@ function handleLogoFile(file, rootEl) {
 }
 
 async function saveSettings() {
+  const payload = settingsStore.getState();
+  console.log('Saving payload:', payload);
   await apiFetch('/api/v1/settings', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(settingsStore.getState()),
+    body: JSON.stringify(payload),
   });
 }
 
@@ -1644,6 +1703,8 @@ function collectFormData(el) {
   const email = el.querySelector('#settings-email')?.value;
   const addr = el.querySelector('#settings-address')?.value;
   const logoUrl = el.querySelector('#settings-business-logo')?.value;
+  const localUrl = el.querySelector('#settings-local-url')?.value;
+  const remoteUrl = el.querySelector('#settings-remote-url')?.value;
 
   if (bName !== undefined || curr !== undefined || phone !== undefined || email !== undefined || addr !== undefined) {
     settingsStore.updateGeneral({
@@ -1653,6 +1714,8 @@ function collectFormData(el) {
       ...(email !== undefined && { email: email.trim() }),
       ...(addr !== undefined && { address: addr.trim() }),
       ...(logoUrl !== undefined && { businessLogo: logoUrl.trim() }),
+      ...(localUrl !== undefined && { localAccessUrl: localUrl.trim() }),
+      ...(remoteUrl !== undefined && { remoteAccessUrl: remoteUrl.trim() }),
     });
   }
 
@@ -1666,11 +1729,34 @@ function collectFormData(el) {
   const headerMsg = el.querySelector('#settings-receipt-header')?.value;
   const footerMsg = el.querySelector('#settings-receipt-footer')?.value;
   const wifiPass = el.querySelector('#settings-wifi-pass')?.value;
-  if (headerMsg !== undefined || footerMsg !== undefined || wifiPass !== undefined) {
+  const showWifi = el.querySelector('#settings-show-wifi')?.checked;
+  const printCust = el.querySelector('#settings-print-cust')?.checked;
+  
+  const receiptBName = el.querySelector('#settings-receipt-business-name')?.value;
+  const receiptTagline = el.querySelector('#settings-receipt-tagline')?.value;
+  const receiptAddr = el.querySelector('#settings-receipt-address')?.value;
+  const receiptPhone = el.querySelector('#settings-receipt-phone')?.value;
+  const receiptEmail = el.querySelector('#settings-receipt-email')?.value;
+  const receiptSocial = el.querySelector('#settings-receipt-social')?.value;
+
+  if (
+    headerMsg !== undefined || footerMsg !== undefined || wifiPass !== undefined ||
+    receiptBName !== undefined || receiptTagline !== undefined || receiptAddr !== undefined ||
+    receiptPhone !== undefined || receiptEmail !== undefined || receiptSocial !== undefined ||
+    showWifi !== undefined || printCust !== undefined
+  ) {
     settingsStore.updateReceipts({
       ...(headerMsg !== undefined && { headerMessage: headerMsg }),
       ...(footerMsg !== undefined && { footerMessage: footerMsg }),
       ...(wifiPass !== undefined && { wifiPassword: wifiPass }),
+      ...(receiptBName !== undefined && { businessName: receiptBName.trim() }),
+      ...(receiptTagline !== undefined && { tagline: receiptTagline.trim() }),
+      ...(receiptAddr !== undefined && { address: receiptAddr.trim() }),
+      ...(receiptPhone !== undefined && { phone: receiptPhone.trim() }),
+      ...(receiptEmail !== undefined && { email: receiptEmail.trim() }),
+      ...(receiptSocial !== undefined && { socialMedia: receiptSocial.trim() }),
+      ...(showWifi !== undefined && { showWifiPassword: !!showWifi }),
+      ...(printCust !== undefined && { printCustomerCopy: !!printCust })
     });
   }
 
@@ -1797,7 +1883,7 @@ function bindDiagnosticsEvents(el) {
       const { flushOfflineOrders } = await import('../ws.js');
       const { getCurrentUser } = await import('../auth.js');
       // Stub: in production, pass real createOrderFn
-      await flushOfflineOrders(async () => {});
+      await flushOfflineOrders(async () => { });
       showToast('Offline orders synced successfully', 'success');
       calculateStorageMetrics(el);
     } catch (err) {
@@ -1925,6 +2011,13 @@ async function loadTunnelStatus(el) {
               <span class="material-symbols-outlined" style="font-size:14px;">content_copy</span> Copy Link
             </button>
           </div>
+          <div style="margin-top:10px; display:flex; align-items:center; gap:10px; padding:8px 12px; background:var(--color-surface-container-high); border-radius:8px; justify-content:space-between;">
+            <span style="font-size:11px; font-weight:600; color:var(--color-on-surface-variant);">Join token:</span>
+            <span id="tunnel-token" style="font-family:var(--font-mono); font-size:16px; font-weight:800; color:var(--color-primary); letter-spacing:0.12em;">${escapeHtml(data.token || '')}</span>
+            <button id="btn-copy-tunnel-token" class="btn btn-secondary" style="font-size:11px; gap:6px; font-weight:700; flex-shrink:0;">
+              <span class="material-symbols-outlined" style="font-size:14px;">content_copy</span> Copy
+            </button>
+          </div>
           <div style="margin-top:8px; font-size:11px; font-weight:600; color:var(--color-on-surface-variant);">Open on any device on the same network. Private tunnel: ${escapeHtml(data.private_tunnel || '')}</div>
         ` : `
           <div style="margin-top:10px; padding:10px 12px; background:rgba(239,68,68,0.10); border-radius:8px; font-size:12px; font-weight:600; color:#7F1D1D;">No access link available.</div>
@@ -1938,6 +2031,17 @@ async function loadTunnelStatus(el) {
       try {
         await navigator.clipboard.writeText(accessUrl);
         showToast('Tunnel link copied', 'success');
+      } catch (err) {
+        showToast('Copy failed: ' + err.message, 'error');
+      }
+    });
+  }
+  const copyTokenBtn = el.querySelector('#btn-copy-tunnel-token');
+  if (copyTokenBtn && data.token) {
+    copyTokenBtn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(data.token);
+        showToast('Join token copied', 'success');
       } catch (err) {
         showToast('Copy failed: ' + err.message, 'error');
       }
@@ -1968,7 +2072,7 @@ function calculateStorageMetrics(el) {
     }
     const lsEl = el.querySelector('#diag-localStorage-size');
     if (lsEl) lsEl.textContent = formatBytes(localStorageBytes);
-  } catch {}
+  } catch { }
 
   // IndexedDB — count pending orders and estimate size
   try {

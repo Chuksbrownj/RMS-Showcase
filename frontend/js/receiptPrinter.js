@@ -122,15 +122,52 @@ export async function printReceipt(orderData, workspaceId = null) {
 
     // ── Header ─────────────────────────────────────────────────────────────
     lines.push(doubleDivider);
-    if (header) {
-      lines.push(center42(header));
-    } else {
-      lines.push(center42(businessName));
+
+    const businessNameText = receipt.businessName || businessName || 'Restaurant';
+    const bNameCenter = center42(businessNameText);
+    // Apply ESC/POS Bold Commands
+    const CMD_BOLD_ON = String.fromCharCode(0x1B, 0x45, 0x01);
+    const CMD_BOLD_OFF = String.fromCharCode(0x1B, 0x45, 0x00);
+    lines.push(CMD_BOLD_ON + bNameCenter + CMD_BOLD_OFF);
+
+    const smartWordWrap = (str, max) => {
+      if (!str) return [];
+      const words = String(str).split(' ');
+      const wrapLines = [];
+      let cur = '';
+      for (const w of words) {
+        if ((cur + (cur ? ' ' : '') + w).length > max) {
+          if (cur) wrapLines.push(cur.trim());
+          cur = w;
+        } else {
+          cur += (cur ? ' ' : '') + w;
+        }
+      }
+      if (cur) wrapLines.push(cur.trim());
+      return wrapLines;
+    };
+
+    if (receipt.tagline) {
+      smartWordWrap(receipt.tagline, W).forEach(l => lines.push(center42(l)));
+    } else if (general.tagline) {
+      smartWordWrap(general.tagline, W).forEach(l => lines.push(center42(l)));
     }
-    // Truncate long strings so they never wrap past column W
-    if (general.tagline) lines.push(center42(trunc(general.tagline)));
-    if (general.phone)   lines.push(center42(trunc(general.phone)));
-    if (general.email)   lines.push(center42(trunc(general.email)));
+    
+    if (receipt.address) {
+      smartWordWrap(receipt.address, W).forEach(l => lines.push(center42(l)));
+    } else if (general.address) {
+      smartWordWrap(general.address, W).forEach(l => lines.push(center42(l)));
+    }
+
+    const prPhone = receipt.phone || general.phone;
+    if (prPhone) lines.push(center42(trunc(prPhone)));
+    
+    const prEmail = receipt.email || general.email;
+    if (prEmail) lines.push(center42(trunc(prEmail)));
+    
+    const prSocial = receipt.socialMedia;
+    if (prSocial) lines.push(center42(trunc(prSocial)));
+
     lines.push(doubleDivider);
 
     // ── Order meta ─────────────────────────────────────────────────────────
@@ -196,9 +233,9 @@ export async function printReceipt(orderData, workspaceId = null) {
 
     // ── Footer / Thank you ─────────────────────────────────────────────────
     if (footer) {
-      lines.push(center42(trunc(footer)));
+      smartWordWrap(footer, W).forEach(l => lines.push(center42(l)));
     } else {
-      lines.push(center42('Thank you for dining with us!'));
+      smartWordWrap('Thank you for dining with us!', W).forEach(l => lines.push(center42(l)));
     }
 
     // ── Trailing feed + ESC/POS partial-cut ───────────────────────────────
@@ -360,13 +397,22 @@ function centerText(text) {
   return ' '.repeat(pad) + text;
 }
 
-/** Escape HTML for safe insertion into receipt window */
+/** Escape HTML for safe insertion into receipt window and parse ESC/POS commands */
 function escapeReceiptHtml(str) {
+  const CMD_BOLD_ON = String.fromCharCode(0x1B, 0x45, 0x01);
+  const CMD_BOLD_OFF = String.fromCharCode(0x1B, 0x45, 0x00);
+  const CUT_CMD = String.fromCharCode(0x1D, 0x56, 0x41, 0x10);
+
   return String(str || '')
+    .split(CMD_BOLD_ON).join('<b>')
+    .split(CMD_BOLD_OFF).join('</b>')
+    .split(CUT_CMD).join('')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/&lt;b&gt;/g, '<b>')
+    .replace(/&lt;\/b&gt;/g, '</b>');
 }
 
 /**

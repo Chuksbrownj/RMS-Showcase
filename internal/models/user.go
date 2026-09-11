@@ -40,6 +40,18 @@ type User struct {
 	CreatedAt           time.Time   `json:"created_at"`
 }
 
+type ManagerOverride struct {
+	ID          string `json:"id"`
+	Timestamp   int64  `json:"timestamp"` // Unix milliseconds
+	ManagerID   string `json:"manager_id"`
+	ManagerName string `json:"manager_name,omitempty"` // Joined from staff table
+	OperatorID  string `json:"operator_id"`
+	OperatorName string `json:"operator_name,omitempty"` // Joined from staff table
+	WorkspaceID string `json:"workspace_id"`
+	Action      string `json:"action"`
+	Context     string `json:"context"` // JSON string or human readable
+}
+
 var RolePermissions = map[Role]Permissions{
 	RoleAdmin: {
 		CanManageSystem: true, CanManageRBAC: true,

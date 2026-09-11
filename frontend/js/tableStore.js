@@ -43,6 +43,10 @@ class TableStore {
 
   async syncFromBackend() {
     if (!isAuthenticated() || !getToken()) return;
+    // Prevent pulling stale data if we have pending local changes to push
+    if (this._syncTimeout) {
+      return;
+    }
     try {
       const settings = await getSettings();
       if (settings && settings.rms_tables_data) {

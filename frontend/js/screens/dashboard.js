@@ -196,6 +196,9 @@ function renderDashboard(el) {
       <button class="dash-tab-btn ${activeDashTab === 'reports' ? 'dash-tab-btn--active' : ''}" data-dash-tab="reports">
         <span class="material-symbols-outlined" style="font-size:18px;">analytics</span> Reports & AI Insights
       </button>
+      <button class="dash-tab-btn ${activeDashTab === 'audit' ? 'dash-tab-btn--active' : ''}" data-dash-tab="audit">
+        <span class="material-symbols-outlined" style="font-size:18px;">admin_panel_settings</span> Audit Logs
+      </button>
     </div>
 
     <!-- Tab Content -->
@@ -215,6 +218,8 @@ function renderDashboard(el) {
     try {
       if (activeDashTab === 'overview') {
         renderOverviewTab(tabContent, dashData, filterStats, invMetrics, filteredTx);
+      } else if (activeDashTab === 'audit') {
+        renderAuditLogsTab(tabContent);
       } else {
         renderReportsTab(tabContent, dashData, filterStats, invMetrics, filteredTx);
       }
@@ -1216,3 +1221,130 @@ function bindDashboardEvents(el) {
   window.addEventListener('online', updateOnlineStatus);
   window.addEventListener('offline', updateOnlineStatus);
 }
+function renderAuditLogsTab(container) {
+  container.innerHTML = `
+    <div style="padding:24px; animation:fadeIn 0.2s ease-out;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:24px;">
+        <div>
+          <h2 class="text-headline-md text-on-surface">Audit Logs</h2>
+          <p class="text-body-sm text-on-surface-variant">Review managerial overrides, voids, and discounts.</p>
+        </div>
+        <button id="refresh-audit-logs" class="btn btn-secondary">
+          <span class="material-symbols-outlined">refresh</span> Refresh
+        </button>
+      </div>
+
+      <div class="card" style="background:var(--color-surface); border-radius:16px; box-shadow:var(--shadow-card);">
+        <div style="padding:16px 24px; border-bottom:1px solid var(--color-surface-container-high); display:flex; gap:12px; flex-wrap:wrap;">
+          <!-- Placeholder for future filters -->
+          <span class="text-label-md text-on-surface-variant">Showing latest 100 entries</span>
+        </div>
+        
+        <div style="overflow-x:auto;">
+          <table style="width:100%; border-collapse:collapse; text-align:left;">
+            <thead>
+              <tr style="border-bottom:1px solid var(--color-surface-container-high); color:var(--color-on-surface-variant); font-family:var(--font-mono); text-transform:uppercase; font-size:11px;">
+                <th style="padding:16px 24px; font-weight:600;">Time</th>
+                <th style="padding:16px 24px; font-weight:600;">Action</th>
+                <th style="padding:16px 24px; font-weight:600;">Operator</th>
+                <th style="padding:16px 24px; font-weight:600;">Manager</th>
+                <th style="padding:16px 24px; font-weight:600;">Workspace</th>
+                <th style="padding:16px 24px; font-weight:600;">Context</th>
+              </tr>
+            </thead>
+            <tbody id="audit-logs-tbody">
+              <tr>
+                <td colspan="6" style="padding:48px 24px; text-align:center; color:var(--color-on-surface-variant);">
+                  <span class="material-symbols-outlined" style="font-size:32px; animation:spin 1s linear infinite;">sync</span>
+                  <div style="margin-top:8px;" class="text-body-sm">Loading logs...</div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  `;
+
+  const loadLogs = async () => {
+    try {
+      const response = await fetch('/api/v1/overrides?limit=100', {
+        headers: { 'Authorization': 'Bearer ' + (localStorage.getItem('rms_token') || '') }
+      });
+      if (!response.ok) throw new Error('Failed to fetch audit logs');
+      const logs = await response.json();
+      
+      const tbody = container.querySelector('#audit-logs-tbody');
+      if (!logs || logs.length === 0) {
+        tbody.innerHTML = `
+          <tr>
+            <td colspan="6" style="padding:48px 24px; text-align:center; color:var(--color-on-surface-variant);">
+              <span class="material-symbols-outlined" style="font-size:32px; color:var(--color-surface-container-highest);">history</span>
+              <div style="margin-top:8px;" class="text-body-sm">No audit logs found</div>
+            </td>
+          </tr>
+        `;
+        return;
+      }
+
+      tbody.innerHTML = logs.map(log => {
+        const date = new Date(log.timestamp);
+        const timeStr = date.toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+        
+        // Parse the context nicely if it's JSON
+        let niceContext = log.context;
+        try {
+          const parsed = JSON.parse(log.context);
+          if (parsed.amount) {
+            if (log.action === 'REFUND') niceContext = `₦${parsed.amount.toLocaleString()} refund on ${parsed.orderId ? 'Order #' + parsed.orderId.split('_').pop() : 'order'}`;
+          } else if (parsed.discountType) {
+             niceContext = `${parsed.discountValue}${parsed.discountType === 'PERCENTAGE' ? '%' : ' NGN'} discount on ${parsed.orderId ? 'Order #' + parsed.orderId.split('_').pop() : 'order'}`;
+          } else if (parsed.itemId) {
+             niceContext = `Voided item on ${parsed.orderId ? 'Order #' + parsed.orderId.split('_').pop() : 'order'}`;
+          }
+        } catch(e) {
+           // It's just a string, fallback to showing it raw
+        }
+
+        let actionChip = `<span style="padding:4px 8px; border-radius:4px; font-size:11px; font-weight:700; background:var(--color-surface-container-high); color:var(--color-on-surface);">${log.action}</span>`;
+        if (log.action === 'REFUND') actionChip = `<span style="padding:4px 8px; border-radius:4px; font-size:11px; font-weight:700; background:rgba(239,68,68,0.15); color:#EF4444;">REFUND</span>`;
+        if (log.action === 'DISCOUNT') actionChip = `<span style="padding:4px 8px; border-radius:4px; font-size:11px; font-weight:700; background:rgba(16,185,129,0.15); color:#10B981;">DISCOUNT</span>`;
+        if (log.action === 'PRICE_OVERRIDE' || log.action === 'VOID') actionChip = `<span style="padding:4px 8px; border-radius:4px; font-size:11px; font-weight:700; background:rgba(255,184,3,0.15); color:#FFB703;">${log.action.replace('_', ' ')}</span>`;
+
+        return `
+          <tr style="border-bottom:1px solid var(--color-surface-container);">
+            <td style="padding:16px 24px; font-size:13px; color:var(--color-on-surface-variant); white-space:nowrap;">${timeStr}</td>
+            <td style="padding:16px 24px;">${actionChip}</td>
+            <td style="padding:16px 24px; font-size:13px; font-weight:500;">${log.operator_name || 'Unknown'}</td>
+            <td style="padding:16px 24px; font-size:13px; font-weight:500; color:var(--color-primary);">${log.manager_name || 'Unknown'}</td>
+            <td style="padding:16px 24px; font-size:12px; color:var(--color-on-surface-variant);">${log.workspace_id}</td>
+            <td style="padding:16px 24px; font-size:13px; max-width:250px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${niceContext.replace(/"/g, '&quot;')}">${niceContext}</td>
+          </tr>
+        `;
+      }).join('');
+    } catch (err) {
+      console.error('Audit logs error:', err);
+      container.querySelector('#audit-logs-tbody').innerHTML = `
+        <tr>
+          <td colspan="6" style="padding:24px; text-align:center; color:#EF4444; font-size:13px;">Failed to load logs: ${err.message}</td>
+        </tr>
+      `;
+    }
+  };
+
+  loadLogs();
+
+  container.querySelector('#refresh-audit-logs').addEventListener('click', () => {
+    const tbody = container.querySelector('#audit-logs-tbody');
+    tbody.innerHTML = `
+      <tr>
+        <td colspan="6" style="padding:48px 24px; text-align:center; color:var(--color-on-surface-variant);">
+          <span class="material-symbols-outlined" style="font-size:32px; animation:spin 1s linear infinite;">sync</span>
+          <div style="margin-top:8px;" class="text-body-sm">Refreshing...</div>
+        </td>
+      </tr>
+    `;
+    loadLogs();
+  });
+}
+

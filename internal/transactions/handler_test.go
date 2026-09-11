@@ -37,8 +37,9 @@ func (m *mockDB) UpdateStaff(string, models.UpdateStaffPayload) error { return n
 func (m *mockDB) DeleteStaff(string) error                           { return nil }
 func (m *mockDB) ListInventory() ([]models.InventoryRecord, error)   { return nil, nil }
 func (m *mockDB) UpsertInventory(models.InventoryRecord) error      { return nil }
-func (m *mockDB) DeleteInventory(string) error                      { return nil }
-func (m *mockDB) DeductInventory(string, float64) error             { return nil }
+func (m *mockDB) DeleteInventory(id string) error                       { return nil }
+func (m *mockDB) GetInventoryItem(id string) (*models.InventoryRecord, error) { return nil, nil }
+func (m *mockDB) DeductInventory(id string, qty float64) error          { return nil }
 func (m *mockDB) DeductInventoryBatch([]database.StockDeduction) error { return nil }
 func (m *mockDB) GetOrder(string) (*models.MasterOrder, error)      { return nil, nil }
 func (m *mockDB) RefundTransaction(txID string, req models.RefundRequest) error {
@@ -499,3 +500,7 @@ func TestHandler_RefundAuthorization(t *testing.T) {
 	})
 }
 
+
+func (m *mockDB) AddNotification(n *models.Notification) error { return nil }
+func (m *mockDB) GetUnreadNotifications(workspaceID, userID, role string) ([]models.Notification, error) { return nil, nil }
+func (m *mockDB) MarkNotificationRead(notificationID, userID string) error { return nil }

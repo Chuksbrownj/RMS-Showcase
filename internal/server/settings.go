@@ -82,5 +82,16 @@ func (h *SettingsHandler) UpdateSettings(c *fiber.Ctx) error {
 	broadcastPayload["workspace_id"] = scopeWorkspace
 	h.hub.BroadcastSettingsUpdated(broadcastPayload)
 
+	updatedSettings, err := h.db.GetSettingsScoped(scopeWorkspace)
+	if err == nil {
+		updatedSettings["workspace_scope"] = scopeWorkspace
+		updatedSettings["is_global_view"] = scopeWorkspace == ""
+		return c.JSON(fiber.Map{
+			"status": "success",
+			"workspace_scope": scopeWorkspace,
+			"settings": updatedSettings,
+		})
+	}
+
 	return c.JSON(fiber.Map{"status": "success", "workspace_scope": scopeWorkspace})
 }

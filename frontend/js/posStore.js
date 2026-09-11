@@ -181,6 +181,7 @@ class PosStore {
             currentTable: state.currentTable,
             orderType: state.orderType,
             guests: state.guests,
+            editingOrderId: state.editingOrderId,
             tableDrafts: state.tableDrafts,
             cartStatus: state.cartStatus,
             openTabs: state.openTabs,
@@ -189,6 +190,8 @@ class PosStore {
         });
       } catch (err) {
         console.warn('[PosStore] Failed to sync POS state to backend settings:', err);
+      } finally {
+        this._syncTimeout = null;
       }
     }, 400);
   }
@@ -568,7 +571,16 @@ class PosStore {
   saveOpenTab(table, cart, metadata = {}) {
     if (!this.state.openTabs) this.state.openTabs = {};
     const existing = this.state.openTabs[table] || {};
-    const currentServer = this.getServer();
+    const currentServer = this.getServer() || { id: 'unknown', name: 'Staff', role: 'STAFF' };
+    
+    // Fallback deep clone in case of circular references
+    let clonedCart = [];
+    try {
+      clonedCart = JSON.parse(JSON.stringify(cart));
+    } catch (cloneErr) {
+      console.warn('[PosStore] cart JSON clone failed, using shallow clone', cloneErr);
+      clonedCart = cart.map(c => ({ ...c }));
+    }
     
     this.state.openTabs[table] = {
       table: String(table),
@@ -580,14 +592,16 @@ class PosStore {
       orderNumber: metadata.orderNumber || this.getCurrentOrderNumber(),
       orderId: metadata.orderId || (() => { const c='0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'; let s=''; for(let i=0;i<6;i++) s+=c[Math.floor(Math.random()*c.length)]; return s; })(),
       openedAt: existing.openedAt || Date.now(),
-      cart: JSON.parse(JSON.stringify(cart)),
+      cart: clonedCart,
       discount: metadata.discount || existing.discount || { type: 'percent', value: 0 }
     };
 
     if (!this.state.tableDrafts) this.state.tableDrafts = {};
-    this.state.tableDrafts[table] = JSON.parse(JSON.stringify(cart));
-    this.setCartStatus(table, 'dispatched');
-    this._notify();
+    this.state.tableDrafts[table] = clonedCart;
+    this.state.cartStatus[table] = 'dispatched'; // Force it without early return
+    
+    this._save();
+    this._notifyLocally();
   }
 
   loadOpenTabIntoCart(table) {

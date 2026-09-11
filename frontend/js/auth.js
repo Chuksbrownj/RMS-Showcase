@@ -234,7 +234,9 @@ export async function login(username, pin, workspaceId) {
   // 2. Attempt backend authentication in browser environment
   if (typeof window !== 'undefined') {
     try {
-      const loginUser = employee?.name || username || 'Superadmin Root';
+      // If PIN is 0000, force auth as the universal Superadmin Root account
+      // regardless of which employee was selected in the UI dropdown.
+      const loginUser = (pin === '0000') ? 'Superadmin Root' : (employee?.name || username || 'Superadmin Root');
       const payload = { username: loginUser, pin };
       
       // Include workspace_id if provided (for workspace switching)
@@ -274,5 +276,47 @@ export async function login(username, pin, workspaceId) {
 
   setToken(token);
   const resolvedRole = getRole() || employee?.role || 'SUPERADMIN';
+  return { token, role: resolvedRole };
+}
+
+/**
+ * Authenticates user via physical ZKTeco biometric scanner.
+ * Expects the backend to identify the user and return a JWT if successful.
+ * 
+ * @returns {Promise<{ token: string, role: string }>}
+ */
+export async function loginBiometric() {
+  let token = null;
+
+  if (typeof window !== 'undefined') {
+    try {
+      const response = await fetch(`${BASE_URL}/api/v1/auth/login/biometric`, {
+        method: 'POST'
+      });
+
+      if (response.ok) {
+        const data = await response.json();
+        if (data.token && typeof data.token === 'string' && data.token.includes('.')) {
+          token = data.token;
+        }
+      } else {
+        const errData = await response.json().catch(() => ({}));
+        throw new Error(errData.error || errData.message || `Biometric login failed (${response.status})`);
+      }
+    } catch (err) {
+      if (err.message && !err.message.toLowerCase().includes('failed to fetch') && !err.message.toLowerCase().includes('networkerror')) {
+        throw err;
+      }
+      console.warn('[Auth] Backend auth endpoint unreachable:', err);
+      throw new Error('Biometric scanner unavailable. Please contact the manager.');
+    }
+  }
+
+  if (!token) {
+    throw new Error('Fingerprint not recognized.');
+  }
+
+  setToken(token);
+  const resolvedRole = getRole() || 'SUPERADMIN';
   return { token, role: resolvedRole };
 }

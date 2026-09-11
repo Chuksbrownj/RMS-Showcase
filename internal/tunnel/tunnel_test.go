@@ -33,8 +33,8 @@ func TestConfigFromEnvFallsBackToHMACSecret(t *testing.T) {
 	if cfg.Secret != "hmac-secret" {
 		t.Fatalf("expected HMAC secret fallback, got %q", cfg.Secret)
 	}
-	if cfg.Token != cfg.Secret {
-		t.Fatalf("token should default to secret")
+	if cfg.Token != defaultToken {
+		t.Fatalf("token should default to the fixed short token, got %q", cfg.Token)
 	}
 }
 

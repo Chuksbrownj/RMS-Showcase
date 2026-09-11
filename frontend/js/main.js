@@ -22,6 +22,7 @@ import { escpos, isWebSerialSupported } from './escpos.js';
 import { tableStore } from './tableStore.js';
 import { auditLogStore } from './utils/auditLogStore.js';
 import { biometricStore } from './biometricStore.js';
+import { notificationStore } from './notificationStore.js';
 
 // Screens
 import { mountLogin } from './screens/login.js';
@@ -66,6 +67,7 @@ export async function bootstrapApp() {
       auditLogStore.syncFromBackend().catch(err => console.warn('auditLogStore sync failed', err)),
       biometricStore.syncFromBackend().catch(err => console.warn('biometricStore sync failed', err)),
       transactionStore.initRealtime().catch(err => console.warn('transactionStore sync failed', err)),
+      notificationStore.fetchUnread().catch(err => console.warn('notificationStore sync failed', err)),
     ]);
 
     initRealtime();
@@ -77,6 +79,9 @@ export async function bootstrapApp() {
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
+  const loadingOverlay = document.getElementById('loading-overlay');
+  if (loadingOverlay) loadingOverlay.style.display = 'flex';
+
   // 1. Setup Routes
   route('login', mountLogin);
   route('pos', mountPos, [Roles.WAITER, Roles.MANAGER, Roles.SUPERADMIN]);
@@ -95,6 +100,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // 3. Init Router - mounts the screen with 100% full hydrated data
   initRouter();
+
+  if (loadingOverlay) loadingOverlay.style.display = 'none';
 
   // 4. Bind Global UI
   bindGlobalEvents();
@@ -116,6 +123,12 @@ document.addEventListener('DOMContentLoaded', async () => {
   // 5. Subscribe to staffStore so sidebar updates when permissions change live
   staffStore.subscribe(() => {
     if (isAuthenticated()) updateSidebarPermissions();
+  });
+
+  notificationStore.subscribe(() => {
+    if (typeof window.updateNotificationUI === 'function') {
+      window.updateNotificationUI();
+    }
   });
 
   // 5b. Auto-reconnect ESC/POS printer if a previously authorized port exists
@@ -742,63 +755,90 @@ function initRealtime() {
 
   // Expose update UI so components can trigger it
   const updateNotificationUI = function () {
-    if (typeof window.posStore === 'undefined') return;
+    if (typeof window.notificationStore === 'undefined') return;
 
-    const rejected = window.posStore.getRejectedOrders();
+    const notifications = window.notificationStore.notifications || [];
     const badge = document.getElementById('notification-badge');
     const countText = document.getElementById('notification-count-text');
     const listEl = document.getElementById('notification-list');
 
     if (!badge || !listEl || !countText) return;
 
-    if (rejected.length > 0) {
+    if (notifications.length > 0) {
       badge.style.display = 'flex';
-      badge.textContent = rejected.length;
-      countText.textContent = `${rejected.length} New`;
+      badge.textContent = notifications.length;
+      countText.textContent = `${notifications.length} New`;
     } else {
       badge.style.display = 'none';
       countText.textContent = `0 New`;
     }
 
-    if (rejected.length === 0) {
+    if (notifications.length === 0) {
       listEl.innerHTML = `<div style="padding:24px; text-align:center; color:var(--color-on-surface-variant); font-size:12px;">No new notifications.</div>`;
       return;
     }
 
-    listEl.innerHTML = rejected.filter(Boolean).map(order => {
-      const actualOrderId = order?.order_id ?? order?.order?.order_id ?? '';
-      const orderNum = actualOrderId.split('_').pop();
-      const timeStr = new Date(order?.timestamp || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    listEl.innerHTML = notifications.map(notif => {
+      const timeStr = new Date(notif.created_at || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      
+      let icon = 'notifications';
+      let color = 'var(--color-primary)';
+      let bg = 'rgba(var(--color-primary-rgb), 0.1)';
+      
+      if (notif.severity === 'WARNING') { color = '#FFB703'; bg = 'rgba(255,184,3,0.1)'; icon = 'warning'; }
+      if (notif.severity === 'CRITICAL') { color = '#EF4444'; bg = 'rgba(239,68,68,0.1)'; icon = 'error'; }
+      
       return `
-          <div class="notification-item" data-id="${actualOrderId}" style="padding:12px 16px; border-bottom:1px solid var(--color-surface-container-high); cursor:pointer; display:flex; gap:12px; align-items:flex-start; transition:background 0.2s;">
-            <div style="width:36px; height:36px; border-radius:50%; background:rgba(239,68,68,0.1); color:#EF4444; display:flex; align-items:center; justify-content:center; flex-shrink:0;">
-              <span class="material-symbols-outlined" style="font-size:18px;">restaurant_menu</span>
+          <div class="notification-item" data-id="${notif.id}" style="padding:12px 16px; border-bottom:1px solid var(--color-surface-container-high); cursor:pointer; display:flex; gap:12px; align-items:flex-start; transition:background 0.2s;">
+            <div style="width:36px; height:36px; border-radius:50%; background:${bg}; color:${color}; display:flex; align-items:center; justify-content:center; flex-shrink:0;">
+              <span class="material-symbols-outlined" style="font-size:18px;">${icon}</span>
             </div>
             <div style="flex:1;">
               <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
-                <span style="font-weight:700; font-size:13px; color:var(--color-on-surface);">Kitchen Rejected Item</span>
+                <span style="font-weight:700; font-size:13px; color:var(--color-on-surface);">${notif.type.toUpperCase()}</span>
                 <span style="font-size:10px; color:var(--color-on-surface-variant);">${timeStr}</span>
               </div>
-              <div style="font-size:12px; color:var(--color-on-surface-variant); margin-bottom:8px;">Order #${orderNum} has rejected items requiring a refund.</div>
-              <button class="btn-open-refund" data-id="${actualOrderId}" style="background:var(--color-surface-container-high); border:none; padding:6px 12px; border-radius:6px; font-size:11px; font-weight:700; color:var(--color-on-surface); cursor:pointer;">Open Refund Console</button>
+              <div style="font-size:12px; color:var(--color-on-surface-variant); margin-bottom:8px;">${notif.message}</div>
+            </div>
+            <div class="notification-close" data-id="${notif.id}" style="color:var(--color-on-surface-variant); font-size:16px; cursor:pointer; padding:4px;">
+              <span class="material-symbols-outlined" style="font-size:16px;">close</span>
             </div>
           </div>
         `;
     }).join('');
 
-    // Bind buttons
+    // Bind clicks
     listEl.querySelectorAll('.notification-item').forEach(el => {
       el.addEventListener('mouseover', () => el.style.background = 'var(--color-surface-container-low)');
       el.addEventListener('mouseout', () => el.style.background = 'transparent');
-      el.querySelector('.btn-open-refund')?.addEventListener('click', (e) => {
-        e.stopPropagation();
+      
+      el.addEventListener('click', (e) => {
+        // Prevent routing if clicking close
+        if (e.target.closest('.notification-close')) return;
+        
         document.getElementById('notification-dropdown').style.display = 'none';
-        if (typeof window.openRefundManagerModal === 'function') {
-          window.openRefundManagerModal(el.dataset.id);
+        const id = el.dataset.id;
+        const notif = notifications.find(n => n.id === id);
+        
+        if (notif && window.NotificationRouter) {
+          window.NotificationRouter.route(notif);
+          // Auto-mark as read
+          window.notificationStore.markAsRead(id);
         }
       });
+      
+      // Close button
+      const closeBtn = el.querySelector('.notification-close');
+      if (closeBtn) {
+        closeBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          window.notificationStore.markAsRead(closeBtn.dataset.id);
+        });
+      }
     });
   };
+
+  window.updateNotificationUI = updateNotificationUI;
 
   // Call on boot to initialize the badge
   updateNotificationUI();
@@ -825,6 +865,16 @@ function initRealtime() {
       } else if (status === 'FULFILLED') {
         showToast(`✅ Order #${orderId} fulfilled!`, 'info');
       }
+    }
+  });
+
+  // Handle system notifications (live alerts)
+  ws.on('SYSTEM_NOTIFICATION', (payload) => {
+    if (payload) {
+      if (window.notificationStore) {
+        window.notificationStore.addRealtimeNotification(payload);
+      }
+      showToast(`Alert: ${payload.message}`, payload.severity === 'CRITICAL' ? 'error' : 'info');
     }
   });
 }

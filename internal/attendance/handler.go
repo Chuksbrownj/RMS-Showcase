@@ -65,7 +65,17 @@ func (h *Handler) ClockInBiometric(c *fiber.Ctx) error {
 		if strings.Contains(err.Error(), "NO_MATCH") {
 			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "Fingerprint not recognized"})
 		}
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Hardware identification failed"})
+		
+		errMsg := err.Error()
+		if strings.Contains(errMsg, "hardware error:") {
+			parts := strings.SplitN(errMsg, "hardware error:", 2)
+			if len(parts) > 1 {
+				errMsg = strings.TrimSpace(parts[1])
+			}
+		} else {
+			errMsg = "Hardware identification failed: " + errMsg
+		}
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": errMsg})
 	}
 
 	// 2. Clock them in

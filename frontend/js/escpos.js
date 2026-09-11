@@ -367,9 +367,15 @@ class ESCPOSClient {
       const receipt = settingsStore.getReceipts();
       const taxRate = settingsStore.getTaxRate();
       const currency = settingsStore.getCurrencySymbol();
-      const businessName = settingsStore.getBusinessName();
-      const header = settingsStore.getReceiptHeader();
-      const footer = settingsStore.getReceiptFooter();
+      
+      const businessName = receipt.businessName || general.businessName || 'Restaurant';
+      const tagline = receipt.tagline || '';
+      const address = receipt.address || general.address || '';
+      const phone = receipt.phone || general.phone || '';
+      const email = receipt.email || general.email || '';
+      const socialMedia = receipt.socialMedia || '';
+      
+      const footer = receipt.footerMessage || 'Thank you!';
       const showCustomerCopy = receipt.printCustomerCopy;
 
       const now = new Date();
@@ -386,6 +392,23 @@ class ESCPOSClient {
         return ' '.repeat(padLeft) + textStr;
       };
 
+      const smartWordWrap = (str, max) => {
+        if (!str) return [];
+        const words = String(str).split(' ');
+        const lines = [];
+        let cur = '';
+        for (const w of words) {
+          if ((cur + (cur ? ' ' : '') + w).length > max) {
+            if (cur) lines.push(cur.trim());
+            cur = w;
+          } else {
+            cur += (cur ? ' ' : '') + w;
+          }
+        }
+        if (cur) lines.push(cur.trim());
+        return lines;
+      };
+
       const printTotalRow = async (label, value, isDoubleHeight = false) => {
         const valStr = fmt(value);
         const spaces = 48 - label.length - valStr.length;
@@ -398,7 +421,7 @@ class ESCPOSClient {
       const printCopy = async (label) => {
         // Header (Center-aligned relative to 48 chars)
         await this._write(CMD.ALIGN_LEFT); // Use exact text padding for precise center
-        await this._write(CMD.DOUBLE_BOTH);
+        
         // For double width/height, the line width is effectively 24 characters
         const doubleCenter = (text) => {
            const t = String(text).trim();
@@ -407,14 +430,27 @@ class ESCPOSClient {
            return ' '.repeat(pLeft) + t;
         };
         
-        if (header) {
-          await this.writeText(doubleCenter(header));
-        } else {
-          await this.writeText(doubleCenter(businessName));
-        }
+        await this._write(CMD.DOUBLE_BOTH);
+        const boldOn = '\x1B\x45\x01';
+        const boldOff = '\x1B\x45\x00';
+        await this.writeText(boldOn + doubleCenter(businessName) + boldOff);
         await this._write(CMD.NORMAL);
-        if (general.phone) await this.writeText(centerText(general.phone));
-        if (general.email) await this.writeText(centerText(general.email));
+
+        // Print wrapped dynamic fields
+        if (tagline) {
+          for (const line of smartWordWrap(tagline, 48)) {
+            await this.writeText(centerText(line));
+          }
+        }
+        if (address) {
+          for (const line of smartWordWrap(address, 48)) {
+            await this.writeText(centerText(line));
+          }
+        }
+        if (phone) await this.writeText(centerText(phone));
+        if (email) await this.writeText(centerText(email));
+        if (socialMedia) await this.writeText(centerText(socialMedia));
+        
         await this.writeText(doubleDivider);
 
         // Order info

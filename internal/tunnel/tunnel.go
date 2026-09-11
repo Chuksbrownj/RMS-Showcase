@@ -21,8 +21,12 @@ const (
 	// defaultHTTPPort stays clear of the backend default (8080) and the legacy
 	// serve.js LAN proxy (8082).
 	defaultHTTPPort = 8083
-	maxBackoff      = 30 * time.Second
-	stableUptime    = 60 * time.Second
+	// defaultToken is the fixed join token. It is short so staff can type it on
+	// tablets, and stable so the access link never changes across restarts.
+	// UJ_TUNNEL_TOKEN overrides it when explicitly set.
+	defaultToken = "demo-token"
+	maxBackoff   = 30 * time.Second
+	stableUptime = 60 * time.Second
 )
 
 // exeName is the peer-tunnel binary name on the current platform.
@@ -53,7 +57,7 @@ func ConfigFromEnv(backendPort int) Config {
 	cfg := Config{
 		Enabled:        getEnvBool("UJ_TUNNEL_ENABLED", true),
 		Secret:         getEnv("UJ_TUNNEL_SECRET", ""),
-		Token:          getEnv("UJ_TUNNEL_TOKEN", ""),
+		Token:          getEnv("UJ_TUNNEL_TOKEN", defaultToken),
 		ControlPort:    getEnvInt("UJ_TUNNEL_CONTROL_PORT", defaultControlPort),
 		HttpPort:       getEnvInt("UJ_TUNNEL_HTTP_PORT", defaultHTTPPort),
 		BackendPort:    backendPort,
@@ -81,9 +85,6 @@ func ConfigFromEnv(backendPort int) Config {
 		// across restarts; only fall back to a generated secret when unset.
 		cfg.Secret = getEnv("HMAC_SECRET", randomToken())
 	}
-	if cfg.Token == "" {
-		cfg.Token = cfg.Secret
-	}
 	return cfg
 }
 
@@ -101,6 +102,7 @@ type Status struct {
 	ControlPort    int    `json:"control_port"`
 	HttpPort       int    `json:"http_port"`
 	AccessURL      string `json:"access_url"`
+	Token          string `json:"token"`
 	PrivateTunnel  string `json:"private_tunnel"`
 	LocalAccess    string `json:"local_access"`
 	DisabledReason string `json:"disabled_reason,omitempty"`
@@ -356,6 +358,7 @@ func (s *Supervisor) Status() Status {
 	}
 
 	ip := localIPAddress()
+	st.Token = s.cfg.Token
 	st.AccessURL = fmt.Sprintf("http://%s:%d/?token=%s", ip, s.cfg.HttpPort, s.cfg.Token)
 	st.PrivateTunnel = fmt.Sprintf("%s:%d (devices: %s)", ip, s.cfg.ControlPort, strings.Join(s.cfg.AllowedDevices, ", "))
 	st.LocalAccess = fmt.Sprintf("http://%s:%d", ip, s.cfg.BackendPort)

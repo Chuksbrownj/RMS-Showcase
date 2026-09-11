@@ -22,6 +22,7 @@ const (
 	EventTransactionRecorded  EventType = "TRANSACTION_RECORDED"
 	EventOrderCreated         EventType = "ORDER_CREATED"
 	EventSubTicketUpdated     EventType = "SUBTICKET_UPDATED"
+	EventSystemNotification   EventType = "SYSTEM_NOTIFICATION"
 )
 
 type Event struct {
@@ -105,6 +106,49 @@ func (h *Hub) BroadcastInventoryUpdated(payload interface{}) {
 		}
 		return c.Type == ClientTablet || c.Type == ClientDashboard || c.Type == ClientCFD
 	})
+}
+
+func (h *Hub) BroadcastNotification(notification models.Notification, requiredRole string) {
+	msg := Event{
+		Type:    EventSystemNotification,
+		Payload: notification,
+	}
+
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+
+	msgBytes, err := json.Marshal(msg)
+	if err != nil {
+		log.Printf("[WSHUB] Failed to marshal notification: %v", err)
+		return
+	}
+
+	for client := range h.clients {
+		if client.Workspace == nil {
+			continue // Unauthenticated clients shouldn't receive generic notifications
+		}
+
+		// Filter by Workspace
+		if notification.WorkspaceID != "" && !client.Workspace.IsGlobal {
+			if string(client.Workspace.WorkspaceID) != notification.WorkspaceID {
+				continue // Mismatch workspace
+			}
+		}
+
+		// Filter by Role if required
+		if requiredRole != "" {
+			if requiredRole == "MANAGEMENT" && client.Workspace.Role != models.RoleManager && client.Workspace.Role != models.RoleSuperadmin && client.Workspace.Role != models.RoleAdmin {
+				continue // Role mismatch
+			}
+		}
+
+		select {
+		case client.send <- msgBytes:
+		default:
+			close(client.send)
+			delete(h.clients, client)
+		}
+	}
 }
 
 // BroadcastSettingsUpdated sends a settings update to clients that should see it.

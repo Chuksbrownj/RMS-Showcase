@@ -7,11 +7,13 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+	"os"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/officialmsc/rms/internal/database"
 	"github.com/officialmsc/rms/internal/middleware"
 	"github.com/officialmsc/rms/internal/models"
+	"github.com/officialmsc/rms/internal/biometrics"
 	wshub "github.com/officialmsc/rms/internal/websocket"
 )
 
@@ -159,6 +161,7 @@ func (m *mockDB) ListStaffByWorkspace(_ string) ([]models.StaffEmployee, error) 
 func (m *mockDB) GetStaffWorkspaceID(_ string) (string, error)                  { return "", nil }
 func (m *mockDB) ListOrdersScoped(_ string, _ bool) ([]models.MasterOrder, error) { return nil, nil }
 func (m *mockDB) ListInventoryScoped(_ string, _ bool) ([]models.InventoryRecord, error) { return m.inventory, nil }
+func (m *mockDB) GetInventoryItem(id string) (*models.InventoryRecord, error) { return nil, nil }
 func (m *mockDB) GetTransactionsScoped(_ string) ([]models.Transaction, error) { return nil, nil }
 func (m *mockDB) ListStaffScoped(_ string) ([]models.StaffEmployee, error) { return m.staff, nil }
 func (m *mockDB) GetOrderWorkspaceID(_ string) (string, error)               { return "", nil }
@@ -168,6 +171,7 @@ func (m *mockDB) GetPrintersByWorkspace(_ string) ([]models.PrinterConfig, error
 func (m *mockDB) ListPrintersConfig() ([]models.PrinterConfig, error)        { return nil, nil }
 func (m *mockDB) UpdatePrinter(_ models.PrinterConfig) error                 { return nil }
 func (m *mockDB) DeletePrinter(_ string) error                               { return nil }
+func (m *mockDB) ListManagerOverrides(_ string, _ int, _ int) ([]models.ManagerOverride, error) { return nil, nil }
 func (m *mockDB) Close()                                         {}
 
 func newTestApp() *fiber.App {
@@ -478,7 +482,9 @@ func TestStaffHandler_Delete(t *testing.T) {
 func TestVerifyPinHandler(t *testing.T) {
 	db := newMockDB()
 	app := fiber.New()
-	authHandler := NewAuthHandler(db)
+	cwd, _ := os.Getwd()
+	bioSvc := biometrics.NewService(db, cwd)
+	authHandler := NewAuthHandler(db, bioSvc)
 	
 	// Create a dummy scope middleware for tests
 	app.Post("/api/v1/auth/override", func(c *fiber.Ctx) error {
@@ -543,3 +549,7 @@ func TestVerifyPinHandler(t *testing.T) {
 	}
 }
 
+
+func (m *mockDB) AddNotification(n *models.Notification) error { return nil }
+func (m *mockDB) GetUnreadNotifications(workspaceID, userID, role string) ([]models.Notification, error) { return nil, nil }
+func (m *mockDB) MarkNotificationRead(notificationID, userID string) error { return nil }

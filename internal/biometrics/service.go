@@ -130,10 +130,19 @@ func (s *Service) Identify() (*models.StaffEmployee, error) {
 	
 	log.Printf("[BIOMETRICS] Calling: %s identify -", s.exePath)
 	if err := cmd.Run(); err != nil {
+		stderrStr := stderr.String()
+		log.Printf("[BIOMETRICS] EXE Error output: %s", stderrStr)
+		
 		if exitError, ok := err.(*exec.ExitError); ok && exitError.ExitCode() == 1 {
+			// Check if stderr contains a "[FAIL]" message. If so, it's an error, not a NO_MATCH.
+			if strings.Contains(stderrStr, "[FAIL]") {
+				return nil, fmt.Errorf("hardware error: %s", strings.TrimSpace(stderrStr))
+			}
+			
+			// Otherwise, it might be a genuine NO_MATCH.
 			return nil, fmt.Errorf("NO_MATCH")
 		}
-		log.Printf("[BIOMETRICS] EXE Error output: %s", stderr.String())
+		
 		return nil, fmt.Errorf("identification failed: %w", err)
 	}
 	

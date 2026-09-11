@@ -76,11 +76,13 @@ type MasterOrder struct {
 }
 
 type CreateOrderRequest struct {
-	WorkspaceID WorkspaceID       `json:"workspace_id"`
-	Source      OrderSource       `json:"source"`
-	OrderType   string            `json:"order_type"`
-	TableID     string            `json:"table_id,omitempty"`
-	Items       []OrderItemRequest `json:"items"`
+	OrderID        string            `json:"order_id"`
+	IdempotencyKey string            `json:"idempotency_key"`
+	WorkspaceID    WorkspaceID       `json:"workspace_id"`
+	Source         OrderSource       `json:"source"`
+	OrderType      string            `json:"order_type"`
+	TableID        string            `json:"table_id,omitempty"`
+	Items          []OrderItemRequest `json:"items"`
 }
 
 type OrderItemRequest struct {

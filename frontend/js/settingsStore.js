@@ -25,6 +25,8 @@ const DEFAULT_SETTINGS = {
     email: 'info@midnightservice.com',
     currencySymbol: '₦',
     currencyCode: 'NGN',
+    localAccessUrl: 'http://192.168.137.153:8080',
+    remoteAccessUrl: 'https://your-tunnel.example.trycloudflare.com',
     // Global tax configuration (can be overridden per workspace)
     defaultTaxRate: 5.0,
     defaultTaxInclusive: false,
@@ -73,7 +75,12 @@ const DEFAULT_SETTINGS = {
 
   // ── Receipt Templates ──
   receipts: {
-    headerMessage: '*** Midnight Service ***',
+    businessName: 'Midnight Kitchen & Lounge',
+    tagline: 'Your home of healthy meals',
+    address: '123 Main St, New York, NY 10001',
+    phone: '+1 555-0100',
+    email: 'info@midnightservice.com',
+    socialMedia: '@MidnightService',
     footerMessage: 'Thank you for dining with us!',
     showWifiPassword: true,
     wifiPassword: 'midnight2024',

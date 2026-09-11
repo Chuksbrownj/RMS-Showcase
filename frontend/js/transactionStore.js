@@ -219,7 +219,15 @@ class TransactionStore {
       transactions: formattedTxs
     };
 
-    createTransaction(payload).catch(err => {
+    createTransaction(payload).then(() => {
+      // Forcefully wipe the associated table data from tableStore on successful server sync
+      const tableId = formattedTxs[0]?.table;
+      if (tableId && String(tableId).startsWith('tbl_')) {
+        import('./tableStore.js').then(({ tableStore }) => {
+          tableStore.updateTableStatus(tableId, 'AVAILABLE');
+        }).catch(err => console.warn('Failed to wipe tableStore on sync', err));
+      }
+    }).catch(err => {
       console.warn('[TransactionStore] Offline! Queuing batch for later sync.', err);
       const q = this.getQueue();
       q.push(payload);

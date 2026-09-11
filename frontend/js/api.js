@@ -101,6 +101,10 @@ export async function checkHealth() {
 
 /* ── Orders ─────────────────────────────────────────────────────────────── */
 
+export async function getOrder(orderID) {
+  return request('GET', `/api/v1/orders/${orderID}`);
+}
+
 /**
  * POST /api/v1/orders
  * @param {{ source: string, table_id?: string, items: Array }} payload
@@ -139,6 +143,17 @@ export async function updateSubTicketStatus(orderID, subTicketID, status) {
     'PATCH',
     `/api/v1/orders/${orderID}/subtickets/${subTicketID}/status`,
     { status }
+  );
+}
+
+/**
+ * POST /api/v1/orders/:orderID/print
+ */
+export async function retrySubTicketPrint(orderID, subTicketID) {
+  return request(
+    'POST',
+    `/api/v1/orders/${orderID}/print`,
+    { sub_ticket_id: subTicketID }
   );
 }
 

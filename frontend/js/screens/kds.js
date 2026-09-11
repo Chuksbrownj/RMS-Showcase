@@ -1,5 +1,5 @@
 import { kdsStore }            from '../kdsStore.js';
-import { updateSubTicketStatus } from '../api.js';
+import { updateSubTicketStatus, retrySubTicketPrint } from '../api.js';
 import { ws }                  from '../ws.js';
 import { staffStore }          from '../staffStore.js';
 import { getRole }             from '../auth.js';
@@ -633,6 +633,12 @@ function renderTicketModal(ticket) {
         <span class="material-symbols-outlined" style="font-size:18px; color:#DC2626;">cancel</span>
         Reject Order
       </button>
+
+      <button class="btn btn-full kds-modal-retry-print-btn" data-id="${ticket.id}" data-order="${ticket.orderId}"
+        style="height:40px; background:rgba(14,165,233,0.12); border:1px solid rgba(14,165,233,0.3); color:#0284C7; font-weight:800; border-radius:10px; font-size:13px; display:flex; align-items:center; justify-content:center; gap:6px; cursor:pointer;">
+        <span class="material-symbols-outlined" style="font-size:18px; color:#0284C7;">print</span>
+        Retry Print
+      </button>
     </div>
   `;
 }
@@ -797,6 +803,25 @@ function bindEvents(el) {
           const { id, order, paid } = modalCancelBtn.dataset;
           modal.style.display = 'none';
           handleCancelOrder(id, order, paid === '1');
+        });
+      }
+
+      // Retry print button
+      const retryPrintBtn = content.querySelector('.kds-modal-retry-print-btn');
+      if (retryPrintBtn) {
+        retryPrintBtn.addEventListener('click', async () => {
+          const { id, order } = retryPrintBtn.dataset;
+          try {
+            retryPrintBtn.disabled = true;
+            retryPrintBtn.innerHTML = '<span class="material-symbols-outlined" style="font-size:18px; color:#0284C7;">sync</span> Retrying...';
+            await retrySubTicketPrint(order, id);
+            showToast('Print job sent to printer', 'success');
+          } catch (err) {
+            console.error('Failed to retry print:', err);
+            showToast('Failed to trigger print job', 'error');
+          } finally {
+            modal.style.display = 'none';
+          }
         });
       }
     });

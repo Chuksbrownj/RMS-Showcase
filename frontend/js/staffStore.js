@@ -539,8 +539,14 @@ class StaffStore {
               if (rosterData.rosterPublishStatus && typeof rosterData.rosterPublishStatus === 'object') {
                 this.state.rosterPublishStatus = rosterData.rosterPublishStatus;
               }
-              updated = true;
-            }
+                if (rosterData.clockedInStaff && typeof rosterData.clockedInStaff === 'object') {
+                  this.state.clockedInStaff = rosterData.clockedInStaff;
+                }
+                if (Array.isArray(rosterData.completedShifts)) {
+                  this.state.completedShifts = rosterData.completedShifts;
+                }
+                updated = true;
+              }
           } catch (e) {
             console.warn('[StaffStore] Error parsing rms_roster_data from backend settings:', e);
           }
@@ -605,9 +611,17 @@ class StaffStore {
             this.state.rosterTargetOffDays = rosterData.rosterTargetOffDays;
             updated = true;
           }
-        }
-      } catch (err) {
-        console.warn('[StaffStore] Error parsing real-time roster update:', err);
+            if (rosterData.clockedInStaff && typeof rosterData.clockedInStaff === 'object') {
+              this.state.clockedInStaff = rosterData.clockedInStaff;
+              updated = true;
+            }
+            if (Array.isArray(rosterData.completedShifts)) {
+              this.state.completedShifts = rosterData.completedShifts;
+              updated = true;
+            }
+          }
+        } catch (err) {
+          console.warn('[StaffStore] Error parsing real-time roster update:', err);
       }
     }
     if (payload.rms_roles_data) {
@@ -654,10 +668,12 @@ class StaffStore {
       roles: JSON.parse(JSON.stringify(SEED_ROLES)),
       schedule: [],
       rolePermissions: JSON.parse(JSON.stringify(SEED_PERMISSIONS)),
-      rosterPublishStatus: { status: 'DRAFT', publishedAt: null, publishedBy: null, publishedById: null },
-      rosterTargetOffDays: 2,
-    };
-    if (typeof localStorage === 'undefined') {
+        rosterPublishStatus: { status: 'DRAFT', publishedAt: null, publishedBy: null, publishedById: null },
+        rosterTargetOffDays: 2,
+        clockedInStaff: {},
+        completedShifts: [],
+      };
+      if (typeof localStorage === 'undefined') {
       return initial;
     }
     try {
@@ -671,10 +687,12 @@ class StaffStore {
             schedule: Array.isArray(parsed.schedule) ? parsed.schedule : [],
             rolePermissions: (parsed.rolePermissions && typeof parsed.rolePermissions === 'object') ? parsed.rolePermissions : initial.rolePermissions,
             rosterPublishStatus: (parsed.rosterPublishStatus && typeof parsed.rosterPublishStatus === 'object') ? parsed.rosterPublishStatus : initial.rosterPublishStatus,
-            rosterTargetOffDays: (typeof parsed.rosterTargetOffDays === 'number') ? parsed.rosterTargetOffDays : initial.rosterTargetOffDays,
-          };
+              rosterTargetOffDays: (typeof parsed.rosterTargetOffDays === 'number') ? parsed.rosterTargetOffDays : initial.rosterTargetOffDays,
+              clockedInStaff: (parsed.clockedInStaff && typeof parsed.clockedInStaff === 'object') ? parsed.clockedInStaff : initial.clockedInStaff,
+              completedShifts: Array.isArray(parsed.completedShifts) ? parsed.completedShifts : initial.completedShifts,
+            };
+          }
         }
-      }
     } catch (e) {
       console.warn('[StaffStore] Corrupted staff state detected, resetting to seed defaults:', e);
       try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
@@ -704,7 +722,9 @@ class StaffStore {
         rms_roster_data: JSON.stringify({
           schedule: safeState.schedule ?? [],
           rosterPublishStatus: safeState.rosterPublishStatus ?? { status: 'DRAFT', publishedAt: null, publishedBy: null, publishedById: null },
-          rosterTargetOffDays: safeState.rosterTargetOffDays !== undefined ? safeState.rosterTargetOffDays : 2
+          rosterTargetOffDays: safeState.rosterTargetOffDays !== undefined ? safeState.rosterTargetOffDays : 2,
+          clockedInStaff: safeState.clockedInStaff ?? {},
+          completedShifts: safeState.completedShifts ?? []
         }),
         rms_roles_data: JSON.stringify({
           roles: safeState.roles ?? [],

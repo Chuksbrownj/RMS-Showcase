@@ -10,15 +10,20 @@ import (
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/google/uuid"
 	"github.com/officialmsc/rms/internal/auth"
+	"github.com/officialmsc/rms/internal/biometrics"
 	"github.com/officialmsc/rms/internal/database"
 	"github.com/officialmsc/rms/internal/middleware"
 	"github.com/officialmsc/rms/internal/models"
+	"github.com/officialmsc/rms/internal/websocket"
 )
 
 type AuthHandler struct {
 	db         database.DB
 	pinFailure *pinFailureGuard
+	bioSvc     *biometrics.Service
+	hub        *websocket.Hub
 }
 
 // pinFailureGuard blocks only REPEATED failed PIN verifications (brute-force),
@@ -69,25 +74,30 @@ func (g *pinFailureGuard) clear(c *fiber.Ctx) {
 	delete(g.failed, key)
 }
 
-func NewAuthHandler(db database.DB) *AuthHandler {
-	return &AuthHandler{db: db, pinFailure: newPinFailureGuard(5, time.Minute)}
+func NewAuthHandler(db database.DB, bioSvc *biometrics.Service, hub *websocket.Hub) *AuthHandler {
+	return &AuthHandler{
+		db:         db,
+		pinFailure: newPinFailureGuard(10, 5*time.Minute), // 10 fails per 5m
+		bioSvc:     bioSvc,
+		hub:        hub,
+	}
 }
 
 type loginRequest struct {
-	Username     string `json:"username"`
-	Pin          string `json:"pin"`
-	WorkspaceID  string `json:"workspace_id,omitempty"` // Optional: for workspace switching
+	Username    string `json:"username"`
+	Pin         string `json:"pin"`
+	WorkspaceID string `json:"workspace_id,omitempty"` // Optional: for workspace switching
 }
 
 type RosterShift struct {
-	ID           string  `json:"id"`
-	EmployeeID   string  `json:"employeeId"`
-	EmployeeName string  `json:"employeeName"`
-	Role         string  `json:"role"`
-	Date         string  `json:"date"`
-	DayOfWeek    string  `json:"dayOfWeek"`
-	ShiftBlock   string  `json:"shiftBlock"`
-	ShiftLabel   string  `json:"shiftLabel"`
+	ID             string  `json:"id"`
+	EmployeeID     string  `json:"employeeId"`
+	EmployeeName   string  `json:"employeeName"`
+	Role           string  `json:"role"`
+	Date           string  `json:"date"`
+	DayOfWeek      string  `json:"dayOfWeek"`
+	ShiftBlock     string  `json:"shiftBlock"`
+	ShiftLabel     string  `json:"shiftLabel"`
 	StartTime      string  `json:"startTime"`
 	EndTime        string  `json:"endTime"`
 	Hours          float64 `json:"hours"`
@@ -138,17 +148,17 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 		}
 		userID, role := parts[0], parts[1]
 
-	// 2. Clock-In Gating
-	roleUpper := strings.ToUpper(role)
-	if roleUpper == string(models.RoleRestaurantStaff) || roleUpper == string(models.RoleBarGrillStaff) || roleUpper == string(models.RoleKitchenStaff) {
-		shift, err := h.db.GetActiveShift(userID)
-		if err != nil {
-			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Error verifying clock-in status"})
+		// 2. Clock-In Gating
+		roleUpper := strings.ToUpper(role)
+		if roleUpper == string(models.RoleRestaurantStaff) || roleUpper == string(models.RoleBarGrillStaff) || roleUpper == string(models.RoleKitchenStaff) {
+			shift, err := h.db.GetActiveShift(userID)
+			if err != nil {
+				return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Error verifying clock-in status"})
+			}
+			if shift == nil {
+				return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "MUST_CLOCK_IN", "message": "You must clock in via fingerprint first."})
+			}
 		}
-		if shift == nil {
-			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "MUST_CLOCK_IN", "message": "You must clock in via fingerprint first."})
-		}
-	}
 
 		// 3. Generate Token and Login (Existing logic)
 		// Look up workspace_id from staff record
@@ -190,11 +200,11 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 		log.Printf("[AUTH] Login: effectiveWorkspaceID=%s", effectiveWorkspaceID)
 
 		claims := jwt.MapClaims{
-			"sub":           userID,
-			"name":          req.Username,
-			"role":          role,
-			"workspace_id":  effectiveWorkspaceID,
-			"exp":           time.Now().Add(12 * time.Hour).Unix(),
+			"sub":          userID,
+			"name":         req.Username,
+			"role":         role,
+			"workspace_id": effectiveWorkspaceID,
+			"exp":          time.Now().Add(12 * time.Hour).Unix(),
 		}
 		token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 		signed, err := token.SignedString(auth.GetJWTSecret())
@@ -210,49 +220,53 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"token": tokenString})
 }
 
-type mockScanRequest struct {
-	FingerprintID int `json:"fingerprintId"`
-}
-
-func (h *AuthHandler) MockFingerprintScan(c *fiber.Ctx) error {
-	var req mockScanRequest
-	if err := c.BodyParser(&req); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid request payload"})
-	}
-
-	result, err := h.db.AuthenticateByFingerprint(req.FingerprintID)
+func (h *AuthHandler) LoginBiometric(c *fiber.Ctx) error {
+	// 1. Identify user via physical hardware
+	staff, err := h.bioSvc.Identify()
 	if err != nil {
-		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "Fingerprint not recognized"})
+		if strings.Contains(err.Error(), "NO_MATCH") {
+			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "Fingerprint not recognized."})
+		}
+		// Hardware unavailable or timeout
+		errMsg := err.Error()
+		if strings.Contains(errMsg, "hardware error:") {
+			parts := strings.SplitN(errMsg, "hardware error:", 2)
+			if len(parts) > 1 {
+				errMsg = strings.TrimSpace(parts[1])
+			}
+		} else {
+			errMsg = "Biometric scanner unavailable: " + errMsg
+		}
+		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": errMsg})
 	}
 
-	parts := strings.SplitN(result, ":", 2)
-	if len(parts) != 2 {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Internal auth error"})
+	userID := staff.ID
+	role := staff.Role
+
+	// 2. Check if staff is active
+	if staff.Status != "active" {
+		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "Access Denied: Your account is inactive."})
 	}
-	userID, role := parts[0], parts[1]
 
-	// 2. RBAC Shift Time Verification
-	// SKIP shift time check for development/testing — always allow login
-	// In production, re-enable by uncommenting the block below.
-	_ = userID
-	// roleUpper := strings.ToUpper(role)
-	// if roleUpper != "SUPERADMIN" && roleUpper != "ADMIN" && roleUpper != "ADMINISTRATOR" && userID != "emp_004" {
-	// 	// isShiftTime, err := h.isStaffOnShift(userID)
-	// 	// if err != nil {
-	// 	// 	return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Error checking shift schedule"})
-	// 	// }
-	// 	// if !isShiftTime {
-	// 	// 	return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "Access Denied: You are not scheduled for a shift right now."})
-	// 	// }
-	// }
+	// 3. Clock-In Gating
+	roleUpper := strings.ToUpper(role)
+	if roleUpper == string(models.RoleRestaurantStaff) || roleUpper == string(models.RoleBarGrillStaff) || roleUpper == string(models.RoleKitchenStaff) {
+		shift, err := h.db.GetActiveShift(userID)
+		if err != nil {
+			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Error verifying clock-in status"})
+		}
+		if shift == nil {
+			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "MUST_CLOCK_IN", "message": "You must clock in via fingerprint first."})
+		}
+	}
 
-	// Look up workspace_id from staff record
+	// 4. Generate Token
 	workspaceID, _ := h.db.GetStaffWorkspaceID(userID)
 
-	// For biometric login, use the workspace from staff record (no switching)
+	// For biometric login, use the workspace from staff record
 	claims := jwt.MapClaims{
 		"sub":          userID,
-		"name":         "Biometric User",
+		"name":         staff.Name,
 		"role":         role,
 		"workspace_id": workspaceID,
 		"exp":          time.Now().Add(12 * time.Hour).Unix(),
@@ -366,6 +380,19 @@ func (h *AuthHandler) VerifyPin(c *fiber.Ctx) error {
 
 	if err := h.db.RecordManagerOverride(manager.ID, scope.UserID, string(scope.WorkspaceScope), req.Action, req.Context); err != nil {
 		log.Printf("[AUTH] Failed to record manager override audit: %v", err)
+	}
+
+	overrideNotif := models.Notification{
+		ID:            uuid.NewString(),
+		Type:          "staff",
+		Message:       fmt.Sprintf("Manager %s performed override: %s", manager.Name, req.Action),
+		TargetID:      manager.ID,
+		ActionContext: "view_overrides",
+		WorkspaceID:   string(scope.WorkspaceScope),
+		Severity:      "WARNING", // Because overrides are sensitive
+	}
+	if err := h.db.AddNotification(&overrideNotif); err == nil && h.hub != nil {
+		h.hub.BroadcastNotification(overrideNotif, "MANAGEMENT")
 	}
 
 	return c.JSON(fiber.Map{

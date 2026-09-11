@@ -2,6 +2,7 @@ package server
 
 import (
 	"errors"
+	"log"
 	"strings"
 	"github.com/gofiber/fiber/v2"
 	"github.com/officialmsc/rms/internal/database"
@@ -86,11 +87,31 @@ func (h *StaffHandler) List(c *fiber.Ctx) error {
 		staff = []models.StaffEmployee{}
 	}
 
+	// Non-admin/manager staff may only see their own record — prevents the
+	// frontend from loading the full roster into memory for line-level users.
+	callerID, _ := c.Locals("user_id").(string)
+	
+	// DEBUG
+	log.Printf("[STAFF_HANDLER] List called! scope.Role=%s, callerID=%s", scope.Role, callerID)
+
+	switch scope.Role {
+	case models.RoleAdmin, models.RoleSuperadmin, models.RoleManager:
+		// full roster
+	default:
+		if callerID != "" {
+			for _, s := range staff {
+				if s.ID == callerID {
+					staff = []models.StaffEmployee{s}
+					break
+				}
+			}
+		}
+	}
+
 	// Redact plaintext PINs before the list leaves the API.
 	// Management roles see every PIN (staff administration UI needs them);
 	// everyone else keeps only their own PIN so the client-side PIN-pad
 	// login/clock-in flow keeps working without exposing co-workers' PINs.
-	callerID, _ := c.Locals("user_id").(string)
 	redactStaffPins(staff, callerID, scope.Role)
 
 	return c.JSON(fiber.Map{"staff": staff})

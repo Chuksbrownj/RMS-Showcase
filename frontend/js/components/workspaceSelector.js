@@ -18,6 +18,7 @@ import { inventoryStore } from '../inventoryStore.js';
 import { staffStore } from '../staffStore.js';
 import { transactionStore } from '../transactionStore.js';
 import { settingsStore } from '../settingsStore.js';
+import { posStore } from '../posStore.js';
 import { ws } from '../ws.js';
 
 let currentWorkspace = '';
@@ -103,6 +104,7 @@ async function switchWorkspace(workspaceId) {
       staffStore.syncWithBackend().catch(err => console.warn('[WS Switch] staff sync failed:', err)),
       transactionStore.syncWithBackend().catch(err => console.warn('[WS Switch] transaction sync failed:', err)),
       settingsStore.syncFromBackend().catch(err => console.warn('[WS Switch] settings sync failed:', err)),
+      posStore.reloadWorkspaceState().catch(err => console.warn('[WS Switch] pos sync failed:', err)),
     ]);
 
     // Step 2.5: Reconnect WebSocket with the new JWT.

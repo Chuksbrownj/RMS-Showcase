@@ -23,6 +23,7 @@ func (s *stubDB) DeleteStaff(string) error                                { retu
 func (s *stubDB) ListInventory() ([]models.InventoryRecord, error)         { return nil, nil }
 func (s *stubDB) UpsertInventory(models.InventoryRecord) error            { return nil }
 func (s *stubDB) DeleteInventory(string) error                            { return nil }
+func (s *stubDB) GetInventoryItem(id string) (*models.InventoryRecord, error) { return nil, nil }
 func (s *stubDB) DeductInventory(string, float64) error                   { return nil }
 func (s *stubDB) DeductInventoryBatch([]database.StockDeduction) error    { return nil }
 func (s *stubDB) GetOrder(string) (*models.MasterOrder, error)            { return nil, nil }
@@ -101,3 +102,7 @@ func TestSystemStateConstants(t *testing.T) {
 func (m *stubDB) AuthenticateManagerByPin(pin string) (*models.StaffEmployee, error) { return nil, nil }
 func (m *stubDB) RecordManagerOverride(managerID, operatorID, workspaceID, action, context string) error { return nil }
 
+
+func (s *stubDB) AddNotification(n *models.Notification) error { return nil }
+func (s *stubDB) GetUnreadNotifications(workspaceID, userID, role string) ([]models.Notification, error) { return nil, nil }
+func (s *stubDB) MarkNotificationRead(notificationID, userID string) error { return nil }

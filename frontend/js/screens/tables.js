@@ -1304,13 +1304,7 @@ async function handleDrawerAction(action, tableId, el, statusOverride) {
         }
       }
 
-      // 3. Set table to OCCUPIED if not already
-      if (t.status === 'AVAILABLE' || t.status === 'RESERVED') {
-        tableStore.updateTableStatus(tableId, 'OCCUPIED', {
-          guestCount: guests,
-          waiter: server,
-        });
-      }
+      // 3. Do NOT set table to OCCUPIED here. Let backend validation update occupancy upon order creation.
 
       // 4. Navigate to POS
       drawerOpen = false;
@@ -1367,6 +1361,10 @@ async function handleDrawerAction(action, tableId, el, statusOverride) {
 
     case 'clear':
       tableStore.updateTableStatus(tableId, 'AVAILABLE');
+      // Failsafe override: release orphaned pending carts
+      if (t && t.tableNumber) {
+        posStore.clearOpenTab(String(t.tableNumber));
+      }
       showToast(`Table ${t.tableNumber} cleared and ready`, 'success');
       drawerOpen = false;
       selectedTableId = null;
@@ -1377,6 +1375,12 @@ async function handleDrawerAction(action, tableId, el, statusOverride) {
       const newStatus = statusOverride;
       if (!newStatus) break;
       tableStore.updateTableStatus(tableId, newStatus);
+      
+      // Failsafe override: release orphaned pending carts
+      if (newStatus === 'AVAILABLE' && t && t.tableNumber) {
+        posStore.clearOpenTab(String(t.tableNumber));
+      }
+      
       showToast(`Table ${t.tableNumber} → ${newStatus}`, 'info');
       drawerOpen = false;
       selectedTableId = null;

@@ -67,12 +67,7 @@ func main() {
 	staffHandler := server.NewStaffHandler(db, hub)
 	settingsHandler := server.NewSettingsHandler(db, hub)
 	wsHandler := wshub.NewHandler(hub, secService)
-	authHandler := server.NewAuthHandler(db)
-	printerHandler := server.NewPrinterHandler(pRouter, db)
-	xprinterHandler := server.NewXprinterHandler(pRouter)
-
-	dashboardHandler := dashboard.NewHandler(db)
-
+	
 	// New Biometrics and Attendance
 	cwd, _ := os.Getwd() // Assuming we run from project root
 	biometricSvc := biometrics.NewService(db, cwd)
@@ -80,6 +75,11 @@ func main() {
 	attendanceSvc := attendance.NewService(db)
 	attendanceHandler := attendance.NewHandler(attendanceSvc, biometricSvc)
 
+	authHandler := server.NewAuthHandler(db, biometricSvc, hub)
+	printerHandler := server.NewPrinterHandler(pRouter, db)
+	xprinterHandler := server.NewXprinterHandler(pRouter)
+
+	dashboardHandler := dashboard.NewHandler(db)
 	// Peer tunnel supervisor: keeps uj-peer-tunneling.exe alive for the whole
 	// server lifecycle, restarting it whenever it drops.
 	backendPort, _ := strconv.Atoi(cfg.Port)
@@ -90,6 +90,7 @@ func main() {
 	tunnelSup.Start(log.Default())
 	defer tunnelSup.Stop()
 	tunnelHandler := server.NewTunnelHandler(tunnelSup)
+	notificationHandler := server.NewNotificationHandler(db)
 
 	diagnostic.RunSuite(db, hub, cfg.DBPath)
 
@@ -104,7 +105,7 @@ func main() {
 	})
 
 	middleware.Register(app)
-	server.RegisterRoutes(app, secService, orderHandler, wsHandler, authHandler, inventoryHandler, staffHandler, settingsHandler, txHandler, printerHandler, xprinterHandler, dashboardHandler, biometricHandler, attendanceHandler, tunnelHandler)
+	server.RegisterRoutes(app, secService, orderHandler, wsHandler, authHandler, inventoryHandler, staffHandler, settingsHandler, txHandler, printerHandler, xprinterHandler, dashboardHandler, biometricHandler, attendanceHandler, tunnelHandler, notificationHandler)
 
 	if ts := tunnelSup.Status(); ts.AccessURL != "" {
 		log.Printf("[TUNNEL] access link: %s", ts.AccessURL)

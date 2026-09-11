@@ -9,7 +9,7 @@ import { ws } from '../ws.js';
 import { showToast } from '../main.js';
 import { inventoryStore } from '../inventoryStore.js';
 import { staffStore } from '../staffStore.js';
-import { getRole, getWorkspaceId } from '../auth.js';
+import { getRole, getWorkspaceId, getCurrentUser } from '../auth.js';
 import { dashboardStore } from '../dashboardStore.js';
 import { kdsStore } from '../kdsStore.js';
 import { posStore } from '../posStore.js';
@@ -84,7 +84,6 @@ function openPrintOptionsModal(printPayload, txId) {
 }
 
 let activeCategory = 'All Items';
-let orderType = 'DINE_IN'; // 'WALK_IN' | 'DINE_IN'
 let unsubscribeInventory = null;
 let unsubscribePos = null;
 let unsubscribeStaff = null;
@@ -236,8 +235,6 @@ export function mountPos(el) {
     currentWorkspace = getWorkspaceId() || '';
     // Re-fetch inventory with new scoped JWT (overwrites existing state)
     if (typeof inventoryStore.syncWithBackend === 'function') inventoryStore.syncWithBackend();
-    // Reset POS state and re-render with updated category visibility
-    orderType = posStore.getOrderType();
     // Update active category based on workspace scope
     if (currentWorkspace === 'RESTAURANT' && activeCategory === 'Bar & Grill') {
       activeCategory = 'Restaurant';
@@ -255,9 +252,6 @@ export function mountPos(el) {
     updateOrderNumberDisplay(el);
   };
   window.addEventListener('rms:workspace-changed', handleWorkspaceChange);
-
-  // Sync local orderType with store context
-  orderType = posStore.getOrderType();
 
   // Set initial active category based on workspace scope (default to workspace category, not 'All Items')
   if (currentWorkspace === 'RESTAURANT') {
@@ -330,7 +324,7 @@ function renderPos() {
             <span class="avatar avatar--sm avatar--initials" style="width:24px; height:24px; font-size:10px; background:rgba(255,183,3,0.18); color:var(--color-primary);">${getInitials(activeServer.name)}</span>
             <span style="font-size:12px; color:var(--color-on-surface); font-weight:600;">${activeServer.name.split(' ')[0]}</span>
             <span class="chip" style="font-size:10px; padding:1px 6px; background:rgba(75,220,161,0.12); color:#4BDCA1; font-weight:700;">${formatCurrency(shiftSales)}</span>
-            <span class="material-symbols-outlined" style="font-size:15px; color:${isBioEnrolled ? 'var(--color-primary)' : 'var(--color-on-surface-variant)'};">${isBioEnrolled ? 'fingerprint' : 'badge'}</span>
+            ${getRole() === 'SUPERADMIN' ? `<span class="material-symbols-outlined" style="font-size:15px; color:${isBioEnrolled ? 'var(--color-primary)' : 'var(--color-on-surface-variant)'};">${isBioEnrolled ? 'fingerprint' : 'badge'}</span>` : ''}
           </button>
 
           <!-- Pending Bills Pill Trigger -->
@@ -603,7 +597,7 @@ function renderPos() {
         <button class="btn-icon pos-close-modal" data-modal="pos-note-modal"><span class="material-symbols-outlined">close</span></button>
       </div>
       <p class="text-body-sm text-on-surface-variant mb-3">This note will be visible to the kitchen staff on the ticket.</p>
-      <textarea id="pos-note-textarea" class="input" rows="4" placeholder="e.g. Customer has a peanut allergy. No sesame oil." style="width:100%; resize:vertical; font-size:14px;"></textarea>
+      <textarea id="pos-note-textarea" data-gramm="false" data-gramm_editor="false" spellcheck="false" class="input" rows="4" placeholder="e.g. Customer has a peanut allergy. No sesame oil." style="width:100%; resize:vertical; font-size:14px;"></textarea>
       <div style="display:flex; gap:10px; margin-top:16px;">
         <button class="btn btn-secondary btn-full pos-close-modal" data-modal="pos-note-modal">Cancel</button>
         <button id="pos-save-note-btn" class="btn btn-primary btn-full" style="background:#FFB703; color:#412d00; font-weight:700;">Save Note</button>
@@ -624,7 +618,7 @@ function renderPos() {
       <div style="display:flex; flex-direction:column; gap:12px;">
         <div>
           <label class="text-label-md text-on-surface-variant block mb-1">Customer Name</label>
-          <input id="pos-customer-name" type="text" class="input" placeholder="e.g. John Adeyemi" style="width:100%;">
+          <input id="pos-customer-name" data-gramm="false" data-gramm_editor="false" spellcheck="false" type="text" class="input" placeholder="e.g. John Adeyemi" style="width:100%;">
         </div>
         <div>
           <label class="text-label-md text-on-surface-variant block mb-1">Phone Number</label>
@@ -733,7 +727,7 @@ function updateServerPill(el) {
     <span class="avatar avatar--sm avatar--initials" style="width:24px; height:24px; font-size:10px; background:rgba(255,183,3,0.18); color:var(--color-primary);">${getInitials(activeServer.name)}</span>
     <span style="font-size:12px; color:var(--color-on-surface); font-weight:600;">${activeServer.name.split(' ')[0]}</span>
     <span class="chip" style="font-size:10px; padding:1px 6px; background:rgba(75,220,161,0.12); color:#4BDCA1; font-weight:700;">${formatCurrency(shiftSales)}</span>
-    <span class="material-symbols-outlined" style="font-size:15px; color:${isBioEnrolled ? 'var(--color-primary)' : 'var(--color-on-surface-variant)'};">${isBioEnrolled ? 'fingerprint' : 'badge'}</span>
+    ${getRole() === 'SUPERADMIN' ? `<span class="material-symbols-outlined" style="font-size:15px; color:${isBioEnrolled ? 'var(--color-primary)' : 'var(--color-on-surface-variant)'};">${isBioEnrolled ? 'fingerprint' : 'badge'}</span>` : ''}
   `;
 }
 
@@ -967,7 +961,7 @@ function renderCart(targetEl) {
   calculatedTip = Math.max(0, Number((amountPaid - total).toFixed(2)));
 
   let cartStatus = posStore.getCartStatus(curTable);
-  const isWalkIn = orderType === 'WALK_IN';
+  const isWalkIn = posStore.getOrderType() === 'WALK_IN';
 
   if (isWalkIn) {
     cartStatus = 'new';
@@ -1120,7 +1114,6 @@ function bindFooterEvents(footer, el) {
   footer.querySelectorAll('.pos-order-type-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       const newType = btn.dataset.type;
-      orderType = newType;
       posStore.setOrderType(newType);
 
       // Auto-assign a random AVAILABLE table when switching to Dine-in
@@ -1200,7 +1193,6 @@ function bindFooterEvents(footer, el) {
       if (tab.length > 0) {
         posStore.updateCurrentCart(tab);
         posStore.clearOpenTab(curTable);
-        orderType = 'DINE_IN';
         posStore.setOrderType('DINE_IN');
         updateOrderTypeBadge(el);
         updateTableInfo(el);
@@ -1471,14 +1463,13 @@ function bindEvents(el) {
   el.querySelector('#btn-clear-cart').addEventListener('click', () => {
     if (posStore.getCurrentCart().length > 0) {
       if (confirm('Clear current order and start fresh?')) {
-        // Safe check for currentOrder.startTime if it somehow exists in scope
-        if (typeof currentOrder !== 'undefined' && currentOrder && currentOrder.startTime) {
-          currentOrder.startTime = null;
-        }
+
         
         // Forcefully reset every piece of POS state
         const newOrderNum = posStore.resetOrderState();
-        posStore.clearCart(); // Explicitly clear the cart array
+        if (typeof posStore.clearCart === 'function') {
+          posStore.clearCart(); // Explicitly clear the cart array
+        }
         posStore.setOrderType('WALK_IN'); // Reset order types back to default
         
         // Clear pending/completed flags if they exist
@@ -1955,7 +1946,23 @@ function bindEvents(el) {
   const populateServerList = () => {
     if (!serverList) return;
     const currentServer = posStore.getServer();
-    const employees = staffStore.getActiveEmployees();
+    let employees = staffStore.getActiveEmployees();
+    const role = getRole();
+    if (role !== 'SUPERADMIN' && role !== 'MANAGER' && role !== 'ADMIN') {
+      const user = getCurrentUser();
+      if (user && (user.id || user.sub)) {
+        employees = employees.filter(e => e.id === (user.id || user.sub));
+      }
+    }
+
+    // Hide switch-user button if standard staff (only themselves available)
+    if (serverSwitcherBtn) {
+      if (employees.length <= 1) {
+        serverSwitcherBtn.style.pointerEvents = 'none';
+      } else {
+        serverSwitcherBtn.style.pointerEvents = 'auto';
+      }
+    }
 
     serverList.innerHTML = employees.map(emp => {
       const isCurrent = emp.id === currentServer.id;
@@ -2267,8 +2274,7 @@ async function submitOrder(el) {
   const discounted = subtotal - discountAmount;
   const tax = taxInclusive ? 0 : Number((discounted * (taxRate / 100)).toFixed(2));
   const total = Number((discounted + tax).toFixed(2));
-
-  const isWalkIn = orderType === 'WALK_IN';
+  const isWalkIn = posStore.getOrderType() === 'WALK_IN';
   const cartStatus = posStore.getCartStatus(currentTable);
 
   // Dine-in Table Validation
@@ -2306,9 +2312,9 @@ async function submitOrder(el) {
 
   // Get workspace from user's JWT context
   const workspaceId = getWorkspaceId();
-
   const req = {
     order_id: targetOrderId,
+    idempotency_key: crypto.randomUUID(),
     workspace_id: workspaceId || '',
     source: 'WAITSTAFF_TABLET',
     order_type: isWalkIn ? 'WALK_IN' : 'DINE_IN',

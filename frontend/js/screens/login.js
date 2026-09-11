@@ -190,11 +190,19 @@ function renderLogin() {
               Start Shift (PIN)
             </button>
             
-            <!-- Fingerprint Clock In Button -->
-            <button id="bio-clock-in-btn" class="btn btn-secondary btn-full" style="font-size:15px; font-weight:600; height:46px; display:flex; align-items:center; justify-content:center; gap:8px;">
-              <span class="material-symbols-outlined" style="font-size: 20px;">fingerprint</span>
-              Fingerprint Clock In
-            </button>
+            <div style="display: flex; gap: 8px;">
+              <!-- Fingerprint Clock In Button -->
+              <button id="bio-clock-in-btn" class="btn btn-secondary btn-full" style="font-size:15px; font-weight:600; height:46px; display:flex; align-items:center; justify-content:center; gap:8px; flex: 1;">
+                <span class="material-symbols-outlined" style="font-size: 20px;">fingerprint</span>
+                Clock In
+              </button>
+
+              <!-- Biometric Login Button -->
+              <button id="bio-login-btn" class="btn btn-secondary btn-full" style="font-size:15px; font-weight:600; height:46px; display:flex; align-items:center; justify-content:center; gap:8px; flex: 1; background: var(--color-surface-container-high); border-color: var(--color-primary); color: var(--color-primary);">
+                <span class="material-symbols-outlined" style="font-size: 20px;">login</span>
+                Biometric Login
+              </button>
+            </div>
           </div>
 
         </div>
@@ -300,6 +308,11 @@ function bindLoginEvents(el) {
         });
         const data = await res.json();
         
+        if (res.status === 409) {
+          showToast('You are already clocked in.', 'warning', 4000);
+          return;
+        }
+
         if (!res.ok) {
           throw new Error(data.error || data.message || 'Biometric clock-in failed');
         }
@@ -319,6 +332,38 @@ function bindLoginEvents(el) {
         bioBtn.disabled = false;
         bioBtn.innerHTML = origText;
         bioBtn.style.color = '';
+      }
+    });
+  }
+
+  // Biometric Login
+  const bioLoginBtn = el.querySelector('#bio-login-btn');
+  if (bioLoginBtn) {
+    bioLoginBtn.addEventListener('click', async () => {
+      bioLoginBtn.disabled = true;
+      const origText = bioLoginBtn.innerHTML;
+      bioLoginBtn.innerHTML = '<span class="material-symbols-outlined" style="font-size: 20px; animation: spin 1s linear infinite;">hourglass_empty</span> Scanning... Place finger now';
+      
+      showToast('Hardware Scanner Active: Place your finger firmly on the ZKTeco scanner.', 'info', 5000);
+      
+      try {
+        const auth = await import('../auth.js');
+        const { token, role } = await auth.loginBiometric();
+        
+        showToast('Login successful', 'success');
+        
+        // Ensure workspace is correctly set from backend role logic, or default to restaurant
+        const currentWorkspace = localStorage.getItem('rms_workspace') || 'restaurant';
+        window.dispatchEvent(new CustomEvent('app:login', { detail: { token, role, workspace: currentWorkspace } }));
+        
+        // Hydrate stores and navigate
+        await bootstrapApp();
+        navigate(defaultScreenForRole(role));
+      } catch (err) {
+        showToast(err.message, 'error', 6000);
+      } finally {
+        bioLoginBtn.disabled = false;
+        bioLoginBtn.innerHTML = origText;
       }
     });
   }

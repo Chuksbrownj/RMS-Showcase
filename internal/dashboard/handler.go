@@ -214,3 +214,36 @@ func (h *Handler) aggregateDashboard(orders []models.MasterOrder, transactions [
 
 	return result
 }
+
+// GetOverrides returns a list of manager overrides/audit logs for the dashboard.
+func (h *Handler) GetOverrides(c *fiber.Ctx) error {
+	scope := middleware.GetScope(c)
+	if scope == nil {
+		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
+			"error": "authentication required",
+		})
+	}
+
+	// Only SuperAdmin and Manager/Admin can view overrides
+	if scope.Role != models.RoleAdmin && scope.Role != models.RoleManager && scope.Role != models.RoleSuperadmin {
+		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+			"error": "access denied: insufficient permissions to view audit logs",
+		})
+	}
+
+	limit := c.QueryInt("limit", 100)
+	offset := c.QueryInt("offset", 0)
+
+	// Workspace scope is empty for SUPERADMIN if they haven't explicitly filtered, 
+	// but middleware.GetScope automatically parses the JWT.
+	workspaceScope := scope.WorkspaceScope
+	
+	overrides, err := h.db.ListManagerOverrides(workspaceScope, limit, offset)
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
+			"error": "failed to fetch audit logs",
+		})
+	}
+
+	return c.JSON(overrides)
+}

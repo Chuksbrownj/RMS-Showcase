@@ -18,7 +18,7 @@ import (
 	"github.com/officialmsc/rms/internal/attendance"
 )
 
-func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler *orders.Handler, wsHandler *wshub.Handler, authHandler *AuthHandler, inventoryHandler *InventoryHandler, staffHandler *StaffHandler, settingsHandler *SettingsHandler, txHandler *transactions.Handler, printerHandler *PrinterHandler, xprinterHandler *XprinterHandler, dashboardHandler *dashboard.Handler, biometricHandler *biometrics.Handler, attendanceHandler *attendance.Handler, tunnelHandler *TunnelHandler) {
+func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler *orders.Handler, wsHandler *wshub.Handler, authHandler *AuthHandler, inventoryHandler *InventoryHandler, staffHandler *StaffHandler, settingsHandler *SettingsHandler, txHandler *transactions.Handler, printerHandler *PrinterHandler, xprinterHandler *XprinterHandler, dashboardHandler *dashboard.Handler, biometricHandler *biometrics.Handler, attendanceHandler *attendance.Handler, tunnelHandler *TunnelHandler, notificationHandler *NotificationHandler) {
 	app.Get("/health", healthCheck)
 
 	// Serve the frontend UI — skip for /api/* so the static middleware
@@ -34,7 +34,7 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 
 	authGroup := app.Group("/api/v1/auth")
 	authGroup.Post("/login", authHandler.Login)
-	authGroup.Post("/mock-scan", authHandler.MockFingerprintScan)
+	authGroup.Post("/login/biometric", authHandler.LoginBiometric)
 	authGroup.Get("/staff-roster", authHandler.GetPublicStaffRoster)
 
 	// Biometrics & Attendance
@@ -55,6 +55,11 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	// authorized requests within the window.
 	api.Post("/auth/override", authHandler.VerifyPin)
 
+	// Notifications
+	api.Get("/notifications/unread", notificationHandler.ListUnread)
+	api.Put("/notifications/:id/read", notificationHandler.MarkRead)
+
+
 	api.Post("/orders",
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender),
 		orderHandler.CreateOrder,
@@ -66,6 +71,10 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	api.Post("/kitchen/print",
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender),
 		orderHandler.PrintKitchen,
+	)
+	api.Get("/orders/:orderID",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender, models.RoleKitchenStaff),
+		orderHandler.GetOrder,
 	)
 	api.Get("/orders",
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender, models.RoleKitchenStaff),
@@ -90,6 +99,10 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	api.Put("/orders/:orderID/cancel",
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender),
 		orderHandler.CancelOrder,
+	)
+	api.Post("/orders/:orderID/print",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender),
+		orderHandler.RetryPrint,
 	)
 	api.Patch("/orders/:orderID/notes",
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender),
@@ -201,6 +214,11 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	api.Get("/dashboard/consolidated",
 		middleware.RequireRole(models.RoleAdmin),
 		dashboardHandler.GetConsolidatedDashboard,
+	)
+
+	// Audit Logs / Overrides (Superadmin + Admin/Manager)
+	api.Get("/overrides",
+		dashboardHandler.GetOverrides,
 	)
 
 	// Peer tunnel status & control

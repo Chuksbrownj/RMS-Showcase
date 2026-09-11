@@ -54,6 +54,7 @@ type DB interface {
 
 	// Inventory
 	ListInventory() ([]models.InventoryRecord, error)
+	GetInventoryItem(itemID string) (*models.InventoryRecord, error)
 	ListInventoryByProductGroup(productGroup string) ([]models.InventoryRecord, error)
 	// ListInventoryScoped returns inventory filtered by scope.
 	// For Kitchen staff: returns EXCLUSIVE items + items from both workspaces
@@ -89,6 +90,7 @@ type DB interface {
 	AuthenticateByFingerprint(fingerprintID int) (string, error)
 	AuthenticateManagerByPin(pin string) (*models.StaffEmployee, error)
 	RecordManagerOverride(managerID, operatorID, workspaceID, action, context string) error
+	ListManagerOverrides(workspaceID string, limit int, offset int) ([]models.ManagerOverride, error)
 	IsStaffOnShift(staffID string) (bool, error)
 
 	// Transactions
@@ -99,6 +101,12 @@ type DB interface {
 	// GetTransactionsScoped returns transactions filtered by scope.
 	// Kitchen staff cannot access financial data.
 	GetTransactionsScoped(scopeWorkspace string) ([]models.Transaction, error)
+
+	// Notifications
+	AddNotification(n *models.Notification) error
+	GetUnreadNotifications(workspaceID, userID, role string) ([]models.Notification, error)
+	MarkNotificationRead(notificationID, userID string) error
+
 	RefundTransaction(txID string, req models.RefundRequest) error
 
 	// Staff
@@ -129,6 +137,10 @@ type DB interface {
 	ListPrintersConfig() ([]models.PrinterConfig, error)
 	UpdatePrinter(p models.PrinterConfig) error
 	DeletePrinter(id string) error
+
+	// Idempotency
+	GetIdempotencyResponse(key string) ([]byte, error)
+	SaveIdempotencyResponse(key string, response []byte) error
 
 	Close()
 }

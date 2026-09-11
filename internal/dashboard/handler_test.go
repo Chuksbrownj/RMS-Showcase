@@ -63,8 +63,9 @@ func (m *mockDashboardDB) ListInventoryScoped(scopeWorkspace string, isKitchen b
 	return nil, nil
 }
 func (m *mockDashboardDB) UpsertInventory(item models.InventoryRecord) error { return nil }
-func (m *mockDashboardDB) DeleteInventory(itemID string) error { return nil }
-func (m *mockDashboardDB) DeductInventory(itemID string, quantity float64) error { return nil }
+func (m *mockDashboardDB) DeleteInventory(id string) error                       { return nil }
+func (m *mockDashboardDB) GetInventoryItem(id string) (*models.InventoryRecord, error) { return nil, nil }
+func (m *mockDashboardDB) DeductInventory(id string, qty float64) error          { return nil }
 func (m *mockDashboardDB) DeductInventoryBatch(items []database.StockDeduction) error { return nil }
 func (m *mockDashboardDB) UpdateSubTicketStatus(orderID, subTicketID, status string) error { return nil }
 func (m *mockDashboardDB) CancelOrder(orderID string) error { return nil }
@@ -372,7 +373,6 @@ func TestDashboardHandler_Aggregation_CombinedEqualsSumOfWorkspaces(t *testing.T
 
 	// Combined payments should equal sum of workspace payments
 	assert.Equal(t, result.Restaurant.Payments+result.BarGrill.Payments, result.Combined.TotalPayments)
-
 	// Combined orders should equal sum of workspace orders
 	assert.Equal(t, result.Restaurant.Orders+result.BarGrill.Orders, result.Combined.TotalOrders)
 }
@@ -380,3 +380,93 @@ func TestDashboardHandler_Aggregation_CombinedEqualsSumOfWorkspaces(t *testing.T
 func (m *mockDashboardDB) AuthenticateManagerByPin(pin string) (*models.StaffEmployee, error) { return nil, nil }
 func (m *mockDashboardDB) RecordManagerOverride(managerID, operatorID, workspaceID, action, context string) error { return nil }
 
+func (m *mockDashboardDB) AddNotification(n *models.Notification) error { return nil }
+func (m *mockDashboardDB) GetUnreadNotifications(workspaceID, userID, role string) ([]models.Notification, error) { return nil, nil }
+func (m *mockDashboardDB) MarkNotificationRead(notificationID, userID string) error { return nil }
+
+func (m *mockDashboardDB) ListManagerOverrides(workspaceID string, limit int, offset int) ([]models.ManagerOverride, error) {
+	// Mock implementation
+	var result []models.ManagerOverride
+	
+	// Create some dummy records
+	overrides := []models.ManagerOverride{
+		{ID: "1", WorkspaceID: "RESTAURANT", ManagerID: "m1", Action: "DISCOUNT"},
+		{ID: "2", WorkspaceID: "RESTAURANT", ManagerID: "m2", Action: "VOID"},
+		{ID: "3", WorkspaceID: "BAR_GRILL", ManagerID: "m1", Action: "PRICE_OVERRIDE"},
+	}
+	
+	for _, o := range overrides {
+		if workspaceID == "" || workspaceID == o.WorkspaceID {
+			result = append(result, o)
+		}
+	}
+	
+	return result, nil
+}
+
+func TestDashboardHandler_GetOverrides_GlobalAdmin(t *testing.T) {
+	db := &mockDashboardDB{}
+	handler := NewHandler(db)
+	app := newTestAppWithGlobalScope() // RoleAdmin, Workspace=""
+	app.Get("/overrides", handler.GetOverrides)
+
+	req := httptest.NewRequest("GET", "/overrides", nil)
+	resp, _ := app.Test(req, -1)
+
+	assert.Equal(t, fiber.StatusOK, resp.StatusCode)
+
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	var overrides []models.ManagerOverride
+	err := json.Unmarshal(bodyBytes, &overrides)
+	assert.NoError(t, err)
+
+	// Admin (SuperAdmin) sees all 3 overrides
+	assert.Equal(t, 3, len(overrides))
+}
+
+func TestDashboardHandler_GetOverrides_WorkspaceManager(t *testing.T) {
+	db := &mockDashboardDB{}
+	handler := NewHandler(db)
+	
+	app := fiber.New()
+	app.Use(func(c *fiber.Ctx) error {
+		c.Locals("user_role", string(models.RoleManager))
+		c.Locals("workspace_id", "RESTAURANT") // Only restaurant
+		return c.Next()
+	})
+	app.Use(middleware.ScopeGuard())
+	app.Get("/overrides", handler.GetOverrides)
+
+	req := httptest.NewRequest("GET", "/overrides", nil)
+	resp, _ := app.Test(req, -1)
+
+	assert.Equal(t, fiber.StatusOK, resp.StatusCode)
+
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	var overrides []models.ManagerOverride
+	err := json.Unmarshal(bodyBytes, &overrides)
+	assert.NoError(t, err)
+
+	// Manager of RESTAURANT sees only 2 overrides
+	assert.Equal(t, 2, len(overrides))
+	assert.Equal(t, "RESTAURANT", overrides[0].WorkspaceID)
+}
+
+func TestDashboardHandler_GetOverrides_Forbidden(t *testing.T) {
+	db := &mockDashboardDB{}
+	handler := NewHandler(db)
+	
+	app := fiber.New()
+	app.Use(func(c *fiber.Ctx) error {
+		c.Locals("user_role", string(models.RoleWaiter))
+		c.Locals("workspace_id", "RESTAURANT")
+		return c.Next()
+	})
+	app.Use(middleware.ScopeGuard())
+	app.Get("/overrides", handler.GetOverrides)
+
+	req := httptest.NewRequest("GET", "/overrides", nil)
+	resp, _ := app.Test(req, -1)
+
+	assert.Equal(t, fiber.StatusForbidden, resp.StatusCode)
+}
