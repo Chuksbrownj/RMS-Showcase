@@ -50,8 +50,22 @@ export function mountTables(el) {
 }
 
 function renderCurrentView(el) {
+  const activeId = document.activeElement ? document.activeElement.id : null;
+  const activeSelectionStart = document.activeElement && document.activeElement.tagName === 'INPUT' ? document.activeElement.selectionStart : null;
+  const activeSelectionEnd = document.activeElement && document.activeElement.tagName === 'INPUT' ? document.activeElement.selectionEnd : null;
+
   el.innerHTML = renderShell();
   bindShellEvents(el);
+
+  if (activeId) {
+    const elToFocus = document.getElementById(activeId);
+    if (elToFocus) {
+      elToFocus.focus();
+      if (elToFocus.tagName === 'INPUT' && activeSelectionStart !== null) {
+        elToFocus.setSelectionRange(activeSelectionStart, activeSelectionEnd);
+      }
+    }
+  }
 }
 
 /* ════════════════════════════════════════════════════════════════════════════
@@ -59,17 +73,7 @@ function renderCurrentView(el) {
    ════════════════════════════════════════════════════════════════════════════ */
 
 function getRestrictedZones() {
-  const workspaceId = typeof getWorkspaceId === 'function' ? getWorkspaceId() : null;
-  const wsUpper = (workspaceId || '').toUpperCase();
-  
-  let allZones = tableStore.getZones();
-  
-  if (wsUpper === 'RESTAURANT') {
-    return { zones: allZones.filter(z => z.name.toLowerCase().includes('restaurant') || z.name.toLowerCase().includes('main')), showAll: false };
-  } else if (wsUpper === 'BAR_GRILL') {
-    return { zones: allZones.filter(z => z.name.toLowerCase().includes('bar')), showAll: false };
-  }
-  return { zones: allZones, showAll: true };
+  return { zones: tableStore.getZones(), showAll: true };
 }
 
 function renderShell() {
@@ -785,6 +789,7 @@ function bindShellEvents(el) {
   // Mode toggle
   el.querySelector('#btn-toggle-mode')?.addEventListener('click', () => {
     isEditorMode = !isEditorMode;
+    tableStore.isEditing = isEditorMode;
     selectedTableId = null;
     drawerOpen = false;
     editorPanelTab = 'add';
@@ -795,6 +800,9 @@ function bindShellEvents(el) {
   // Save Layout
   el.querySelector('#btn-save-layout')?.addEventListener('click', () => {
     tableStore._save(tableStore.state);
+    if (typeof tableStore._syncToBackend === 'function') {
+      tableStore._syncToBackend(tableStore.state);
+    }
     unsavedLayout = false;
     showToast('Layout saved successfully', 'success');
     renderCurrentView(el);

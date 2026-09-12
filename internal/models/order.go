@@ -62,9 +62,14 @@ type SubTicket struct {
 
 type MasterOrder struct {
 	OrderID         string      `json:"order_id"`
+	OrderNumber     int         `json:"order_number"`
+	OrderType       string      `json:"order_type"` // DINE_IN, WALK_IN
 	WorkspaceID     WorkspaceID `json:"workspace_id"`
 	Source          OrderSource `json:"source"`
 	TableID         string      `json:"table_id,omitempty"`
+	TableLabel      string      `json:"table_label,omitempty"`
+	Guests          int         `json:"guests,omitempty"`
+	WaiterName      string      `json:"waiter_name,omitempty"`
 	Items           []OrderItem `json:"items"`
 	SubTickets      []SubTicket `json:"sub_tickets"`
 	Subtotal        float64     `json:"subtotal"`
@@ -77,11 +82,15 @@ type MasterOrder struct {
 
 type CreateOrderRequest struct {
 	OrderID        string            `json:"order_id"`
+	OrderNumber    int               `json:"order_number,omitempty"`
 	IdempotencyKey string            `json:"idempotency_key"`
 	WorkspaceID    WorkspaceID       `json:"workspace_id"`
 	Source         OrderSource       `json:"source"`
 	OrderType      string            `json:"order_type"`
 	TableID        string            `json:"table_id,omitempty"`
+	TableLabel     string            `json:"table_label,omitempty"`
+	Guests         int               `json:"guests,omitempty"`
+	WaiterName     string            `json:"waiter_name,omitempty"`
 	Items          []OrderItemRequest `json:"items"`
 }
 

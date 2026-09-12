@@ -292,6 +292,11 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 	if req.OrderType == "DINE_IN" && (req.TableID == "" || isWalkInTable) {
 		return fiber.NewError(fiber.StatusBadRequest, "DINE_IN orders require a valid physical table ID")
 	}
+	if req.OrderType == "DINE_IN" {
+		if err := h.db.UpdateTableStatus(req.TableID, "OCCUPIED"); err != nil {
+			return fiber.NewError(fiber.StatusConflict, "Table is already occupied or does not exist")
+		}
+	}
 
 	order, err := h.service.CreateOrder(req)
 	if err != nil {
@@ -709,6 +714,12 @@ func (h *Handler) CancelOrder(c *fiber.Ctx) error {
 	if err := h.db.CancelOrder(orderID); err != nil {
 		log.Printf("[ORDER] cancel failed for %s: %v", orderID, err)
 		return fiber.NewError(fiber.StatusInternalServerError, fmt.Sprintf("cancel failed: %v", err))
+	}
+
+	// Free the table if it was a DINE_IN order
+	order, err := h.db.GetOrder(orderID)
+	if err == nil && order.OrderType == "DINE_IN" && order.TableID != "" {
+		h.db.UpdateTableStatus(order.TableID, "AVAILABLE")
 	}
 
 	// Broadcast status change to all clients

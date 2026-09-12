@@ -213,7 +213,7 @@ export function mountPos(el) {
   });
 
   unsubscribePos = posStore.subscribe(() => {
-    renderGrid(el);
+    updateGridHighlights(el);
     renderCart(el);
     updateHeldOrdersCount(el);
     updatePendingBillsCount(el);
@@ -783,6 +783,23 @@ function updatePendingBillsCount(el) {
   if (label) label.textContent = `Pending Bills (${count})`;
 }
 
+function updateGridHighlights(el) {
+  const grid = el.querySelector('#pos-items-grid');
+  if (!grid) return;
+  const cart = posStore.getCurrentCart();
+  
+  grid.querySelectorAll('.card').forEach(card => {
+    const itemId = card.dataset.itemId;
+    if (!itemId) return;
+    const inCart = cart.some(c => String(c.item.id) === String(itemId));
+    if (inCart) {
+      card.classList.add('card--active');
+    } else {
+      card.classList.remove('card--active');
+    }
+  });
+}
+
 function renderGrid(el) {
   const grid = el.querySelector('#pos-items-grid');
   if (!grid) return;
@@ -813,7 +830,7 @@ function renderGrid(el) {
     const wsChip = wsChipConfig[productGroup];
 
     return `
-      <div class="card ${inCart ? 'card--active' : ''}" style="display:flex; flex-direction:column; gap:12px; position:relative; ${isOutOfStock ? 'opacity:0.5; filter:grayscale(0.8);' : ''}">
+      <div class="card ${inCart ? 'card--active' : ''}" data-item-id="${item.id}" style="display:flex; flex-direction:column; gap:12px; position:relative; ${isOutOfStock ? 'opacity:0.5; filter:grayscale(0.8);' : ''}">
         
         <!-- Product Thumbnail & Badges -->
         <div style="height:120px; border-radius:8px; overflow:hidden; position:relative; background:var(--color-surface-container-high);">
@@ -1831,26 +1848,8 @@ function bindEvents(el) {
   el.querySelector('#btn-quick-switch-table').addEventListener('click', () => {
     const grid = el.querySelector('#pos-table-grid');
     if (grid) {
-      const workspaceId = typeof getWorkspaceId === 'function' ? getWorkspaceId() : null;
-      const wsUpper = (workspaceId || '').toUpperCase();
-      
-      const allZones = tableStore.getZones();
-      let expectedZoneId = null;
-      
-      if (wsUpper === 'RESTAURANT') {
-        const z = allZones.find(z => z.name.toLowerCase().includes('restaurant') || z.name.toLowerCase().includes('main'));
-        if (z) expectedZoneId = z.id;
-      } else if (wsUpper === 'BAR_GRILL') {
-        const z = allZones.find(z => z.name.toLowerCase().includes('bar'));
-        if (z) expectedZoneId = z.id;
-      }
-      
-      let allTables = [];
-      if (expectedZoneId) {
-        allTables = tableStore.getTables(expectedZoneId);
-      } else if (!wsUpper) {
-        allTables = tableStore.getTables();
-      }
+      const ws = (typeof getWorkspaceId === 'function') ? getWorkspaceId() : null;
+      let allTables = ws ? tableStore.getTablesForWorkspace(ws) : tableStore.getTables();
       
       allTables = allTables.filter(t => t.status === 'AVAILABLE');
       const dynamicTables = allTables.map(t => {
@@ -2300,7 +2299,7 @@ async function submitOrder(el) {
   const cartStatus = posStore.getCartStatus(currentTable);
 
   // Dine-in Table Validation
-  if (!isWalkIn && String(currentTable).startsWith('Walk-in')) {
+  if (!isWalkIn && (String(currentTable).startsWith('Walk-in') || String(currentTable) === 'Takeout')) {
     showToast("Please select a table for this Dine-in order first.", "warning");
     if (orderBtn) {
       orderBtn.disabled = false;
@@ -2348,6 +2347,9 @@ async function submitOrder(el) {
     source: 'WAITSTAFF_TABLET',
     order_type: isWalkIn ? 'WALK_IN' : 'DINE_IN',
     table_id: currentTable,
+    order_number: orderNumber,
+    guests: posStore.getGuests() || 2,
+    waiter_name: posStore.getServer()?.name || 'Staff',
     items: cart.map(c => ({
       item_id: c.item.id,
       name: c.item.name,

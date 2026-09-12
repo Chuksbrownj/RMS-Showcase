@@ -64,6 +64,36 @@ class PosStore {
       return;
     }
     try {
+      // 1. Fetch active orders from backend
+      const ordersRes = await fetch('/api/v1/orders/active', {
+        headers: { 'Authorization': `Bearer ${getToken()}` }
+      });
+      if (ordersRes.ok) {
+        const data = await ordersRes.json();
+        if (data && Array.isArray(data.orders)) {
+          const newOpenTabs = {};
+          data.orders.forEach(o => {
+            newOpenTabs[o.order_id] = {
+              table: o.table_id || '',
+              tableName: o.table_label || `Table ${o.table_id}`,
+              guests: o.guests || 1,
+              waiter: o.waiter_name || 'Staff',
+              orderNumber: o.order_number,
+              orderId: o.order_id,
+              openedAt: new Date(o.created_at).getTime(),
+              cart: o.items || [],
+              subTickets: o.sub_tickets || [],
+              workspaceId: o.workspace_id,
+              orderType: o.order_type
+            };
+          });
+          this.state.openTabs = newOpenTabs;
+        }
+      } else {
+        console.warn('[PosStore] Failed to fetch active orders:', await ordersRes.text());
+      }
+
+      // 2. Fetch other settings (heldOrders, etc.)
       const settings = await getSettings();
       if (settings && settings.rms_pos_data) {
         const parsed = typeof settings.rms_pos_data === 'string'
@@ -72,9 +102,6 @@ class PosStore {
         if (parsed && typeof parsed === 'object') {
           if (parsed.currentOrderNumber && parsed.currentOrderNumber > (this.state.currentOrderNumber || 0)) {
             this.state.currentOrderNumber = parsed.currentOrderNumber;
-          }
-          if (parsed.openTabs && typeof parsed.openTabs === 'object') {
-            this.state.openTabs = parsed.openTabs;
           }
           if (parsed.tableDrafts && typeof parsed.tableDrafts === 'object') {
             this.state.tableDrafts = { ...parsed.tableDrafts, ...this.state.tableDrafts };
@@ -90,11 +117,10 @@ class PosStore {
               }
             });
           }
-          if (typeof localStorage !== 'undefined') {
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
-          }
-          return;
         }
+      }
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
       }
       this._syncToBackend(this.state);
     } catch (err) {
@@ -137,7 +163,6 @@ class PosStore {
              editingOrderId: stateToSync.editingOrderId,
              tableDrafts: stateToSync.tableDrafts,
              cartStatus: stateToSync.cartStatus,
-             openTabs: stateToSync.openTabs,
              heldOrders: stateToSync.heldOrders
            })
          });

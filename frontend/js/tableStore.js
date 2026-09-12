@@ -32,6 +32,7 @@ const SEED_TABLES = [
 class TableStore {
   constructor() {
     this.listeners = new Set();
+    this.isEditing = false;
     this.state = this._load();
 
     ws.on('SETTINGS_UPDATED', (payload) => {
@@ -43,35 +44,47 @@ class TableStore {
 
   async syncFromBackend() {
     if (!isAuthenticated() || !getToken()) return;
-    // Prevent pulling stale data if we have pending local changes to push
     if (this._syncTimeout) {
       return;
     }
     try {
-      const settings = await getSettings();
-      if (settings && settings.rms_tables_data) {
-        const parsed = typeof settings.rms_tables_data === 'string'
-          ? JSON.parse(settings.rms_tables_data)
-          : settings.rms_tables_data;
-        if (parsed && Array.isArray(parsed.tables) && Array.isArray(parsed.zones)) {
-          this.state.tables = parsed.tables;
-          this.state.zones = parsed.zones;
-          if (parsed.activeZone !== undefined) this.state.activeZone = parsed.activeZone;
+      const res = await fetch('/api/v1/tables', {
+        headers: {
+          'Authorization': `Bearer ${getToken()}`
+        }
+      });
+      if (!res.ok) {
+        console.warn('[TableStore] Failed to sync tables from backend:', await res.text());
+        return;
+      }
+      const data = await res.json();
+      if (data && Array.isArray(data.tables) && Array.isArray(data.zones)) {
+        const newTablesStr = JSON.stringify(data.tables);
+        const newZonesStr = JSON.stringify(data.zones);
+        const oldTablesStr = JSON.stringify(this.state.tables);
+        const oldZonesStr = JSON.stringify(this.state.zones);
+
+        if (newTablesStr !== oldTablesStr || newZonesStr !== oldZonesStr) {
+          if (this.isEditing) {
+            console.warn('[TableStore] Data changed on server but local edit mode is active. Skipping override.');
+            return;
+          }
+          this.state.tables = data.tables;
+          this.state.zones = data.zones;
           if (typeof localStorage !== 'undefined') {
             localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
           }
-          this.listeners.forEach(cb => {
-            try { cb(this.state); } catch (err) { console.error(err); }
-          });
-          return;
+          this._notify();
         }
+        return;
       }
-      // If backend has no tables data yet, auto-push our current tables so SQLite has them
+      
+      // If backend has no tables data yet, auto-push our current tables
       if (this.state && Array.isArray(this.state.tables) && this.state.tables.length > 0) {
         this._syncToBackend(this.state);
       }
     } catch (err) {
-      console.warn('[TableStore] Failed to sync tables from backend settings:', err);
+      console.warn('[TableStore] Failed to sync tables from backend:', err);
     }
   }
 
@@ -122,20 +135,22 @@ class TableStore {
     }
   }
 
-  async  _syncToBackend(state) {
+  async _syncToBackend(state) {
     if (!isAuthenticated() || !getToken()) return;
     try {
-      await updateSettings({
-        rms_tables_data: JSON.stringify({
-          tables: state.tables,
-          zones: state.zones,
-          activeZone: state.activeZone,
-          // Store workspace context for multi-workspace support
-          workspaceConfig: this.state.workspaceConfig || {}
-        })
+      const res = await fetch('/api/v1/tables/layout', {
+        method: 'PUT',
+        headers: {
+          'Authorization': `Bearer ${getToken()}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ tables: state.tables })
       });
+      if (!res.ok) {
+         console.warn('[TableStore] Failed to sync tables to backend:', await res.text());
+      }
     } catch (err) {
-      console.warn('[TableStore] Failed to sync tables to backend settings:', err);
+      console.warn('[TableStore] Failed to sync tables to backend:', err);
     }
   }
 

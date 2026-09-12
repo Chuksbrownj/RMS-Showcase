@@ -152,7 +152,7 @@ export async function printReceipt(orderData, workspaceId = null) {
     } else if (general.tagline) {
       smartWordWrap(general.tagline, W).forEach(l => lines.push(center42(l)));
     }
-    
+
     if (receipt.address) {
       smartWordWrap(receipt.address, W).forEach(l => lines.push(center42(l)));
     } else if (general.address) {
@@ -161,10 +161,10 @@ export async function printReceipt(orderData, workspaceId = null) {
 
     const prPhone = receipt.phone || general.phone;
     if (prPhone) lines.push(center42(trunc(prPhone)));
-    
+
     const prEmail = receipt.email || general.email;
     if (prEmail) lines.push(center42(trunc(prEmail)));
-    
+
     const prSocial = receipt.socialMedia;
     if (prSocial) lines.push(center42(trunc(prSocial)));
 
@@ -193,8 +193,8 @@ export async function printReceipt(orderData, workspaceId = null) {
       const lineTotal = price * qty;
       // Hard-truncate name to 22 chars — never allow overflow
       const nameCol = name.length > 22 ? name.substring(0, 21) + '.' : name.padEnd(22);
-      const qtyCol  = String(qty).padStart(4);
-      const amtCol  = printFmt(lineTotal).padStart(14);
+      const qtyCol = String(qty).padStart(4);
+      const amtCol = printFmt(lineTotal).padStart(14);
       lines.push(nameCol + ' ' + qtyCol + ' ' + amtCol);
       if (c.notes) {
         lines.push('  Note: ' + trunc(c.notes, W - 8));
@@ -538,7 +538,7 @@ export async function printZReport(zReport) {
   try {
     const backendPrinted = await printViaBackend(lines.join('\n'));
     if (backendPrinted) return true;
-  } catch (_) {}
+  } catch (_) { }
   return printViaHiddenIframe(receiptHtml);
 }
 
@@ -631,6 +631,6 @@ export async function printXReport(xReport) {
   try {
     const backendPrinted = await printViaBackend(lines.join('\n'));
     if (backendPrinted) return true;
-  } catch (_) {}
+  } catch (_) { }
   return printViaHiddenIframe(receiptHtml);
 }

@@ -91,6 +91,7 @@ func main() {
 	defer tunnelSup.Stop()
 	tunnelHandler := server.NewTunnelHandler(tunnelSup)
 	notificationHandler := server.NewNotificationHandler(db)
+	tableHandler := server.NewTableHandler(db)
 
 	diagnostic.RunSuite(db, hub, cfg.DBPath)
 
@@ -105,7 +106,7 @@ func main() {
 	})
 
 	middleware.Register(app)
-	server.RegisterRoutes(app, secService, orderHandler, wsHandler, authHandler, inventoryHandler, staffHandler, settingsHandler, txHandler, printerHandler, xprinterHandler, dashboardHandler, biometricHandler, attendanceHandler, tunnelHandler, notificationHandler)
+	server.RegisterRoutes(app, secService, orderHandler, wsHandler, authHandler, inventoryHandler, staffHandler, settingsHandler, txHandler, printerHandler, xprinterHandler, dashboardHandler, biometricHandler, attendanceHandler, tunnelHandler, notificationHandler, tableHandler)
 
 	if ts := tunnelSup.Status(); ts.AccessURL != "" {
 		log.Printf("[TUNNEL] access link: %s", ts.AccessURL)

@@ -45,7 +45,7 @@ export async function mountSettings(el) {
     unsubscribe();
     unsubscribe = null;
   }
-  
+
   // Hydrate UI with true database state
   try {
     await settingsStore.syncFromBackend();
@@ -346,7 +346,7 @@ function renderReceiptsTab() {
       <!-- Receipt Preview -->
       <div id="receipt-preview-container" style="padding:20px; background:#fff; border-radius:12px; border:1px solid var(--color-surface-container-high); max-width:320px; font-family:'Courier New',monospace; font-size:11px; color:#111; line-height:1.6; box-shadow:var(--shadow-card);">
         <div style="text-align:center; white-space:pre-wrap;">
-          <div id="preview-business-name" style="font-weight:bold; font-size:14px; margin-bottom:4px;">${escapeHtml(r.businessName || settingsStore.getBusinessName())}</div>
+          <div id="preview-business-name" style="font-weight:bold; font-size:15px; margin-bottom:4px;">${escapeHtml(r.businessName || settingsStore.getBusinessName())}</div>
           <div id="preview-tagline">${escapeHtml(r.tagline || '')}</div>
           <div id="preview-address">${escapeHtml(r.address || '')}</div>
           <div id="preview-phone">${escapeHtml(r.phone || '')}</div>
@@ -1731,7 +1731,7 @@ function collectFormData(el) {
   const wifiPass = el.querySelector('#settings-wifi-pass')?.value;
   const showWifi = el.querySelector('#settings-show-wifi')?.checked;
   const printCust = el.querySelector('#settings-print-cust')?.checked;
-  
+
   const receiptBName = el.querySelector('#settings-receipt-business-name')?.value;
   const receiptTagline = el.querySelector('#settings-receipt-tagline')?.value;
   const receiptAddr = el.querySelector('#settings-receipt-address')?.value;

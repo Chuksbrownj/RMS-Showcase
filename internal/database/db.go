@@ -36,7 +36,14 @@ func (e *InsufficientStockError) Error() string {
 }
 
 type DB interface {
+	// Tables
+	GetTables(workspaceID string) ([]models.TableZone, []models.Table, error)
+	GetTable(tableID string) (*models.Table, error)
+	UpdateTableStatus(tableID, status string) error
+	UpdateTableLayout(tables []models.Table, zones []models.TableZone, workspaceID string) error
+
 	// Orders
+	GetActiveOrders(tableID, orderType, workspaceID string) ([]models.MasterOrder, error)
 	PersistOrder(order *models.MasterOrder) error
 	// PersistOrderWithDeductions atomically persists an order and deducts inventory
 	// for the given items inside a single SQLite transaction. If the persistence step

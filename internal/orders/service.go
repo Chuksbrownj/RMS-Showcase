@@ -69,11 +69,21 @@ func (s *OrderService) CreateOrder(req models.CreateOrderRequest) (*models.Maste
 		subTickets = s.splitIntoSubTickets(orderID, req.WorkspaceID, resolvedItems, now)
 	}
 
+	orderNumber := req.OrderNumber
+	if orderNumber == 0 {
+		orderNumber = 101 // Fallback
+	}
+
 	order := &models.MasterOrder{
 		OrderID:     orderID,
+		OrderNumber: orderNumber,
+		OrderType:   req.OrderType,
 		WorkspaceID: req.WorkspaceID,
 		Source:      req.Source,
 		TableID:     req.TableID,
+		TableLabel:  req.TableLabel,
+		Guests:      req.Guests,
+		WaiterName:  req.WaiterName,
 		Items:       resolvedItems,
 		SubTickets:  subTickets,
 		Subtotal:    subtotal,

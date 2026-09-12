@@ -194,6 +194,24 @@ func (s *sqliteDB) migrate() error {
 		action TEXT NOT NULL,
 		context TEXT NOT NULL
 	);
+
+	CREATE TABLE IF NOT EXISTS notifications (
+		id TEXT PRIMARY KEY,
+		type TEXT NOT NULL,
+		message TEXT NOT NULL,
+		target_id TEXT,
+		action_context TEXT,
+		workspace_id TEXT,
+		severity TEXT,
+		created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+	);
+
+	CREATE TABLE IF NOT EXISTS notification_reads (
+		notification_id TEXT NOT NULL,
+		user_id TEXT NOT NULL,
+		read_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+		PRIMARY KEY (notification_id, user_id)
+	);
 	`
 	_, err := s.db.Exec(schema)
 	if err != nil {
@@ -215,7 +233,40 @@ func (s *sqliteDB) migrate() error {
 	_, _ = s.db.Exec(`ALTER TABLE transactions RENAME COLUMN card_tip_amount TO calculated_tip`)
 	_, _ = s.db.Exec(`ALTER TABLE transactions ADD COLUMN amount_paid REAL DEFAULT 0.0`) // fallback if it didn't exist
 	_, _ = s.db.Exec(`ALTER TABLE transactions ADD COLUMN calculated_tip REAL DEFAULT 0.0`) // fallback if it didn't exist
+
+	// --- Order-Centric Architecture Schema Updates ---
+	_, _ = s.db.Exec(`
+	CREATE TABLE IF NOT EXISTS table_zones (
+		id TEXT PRIMARY KEY,
+		workspace_id TEXT NOT NULL,
+		name TEXT NOT NULL,
+		created_at INTEGER NOT NULL,
+		updated_at INTEGER NOT NULL
+	);
+	CREATE TABLE IF NOT EXISTS tables (
+		id TEXT PRIMARY KEY,
+		workspace_id TEXT NOT NULL,
+		zone_id TEXT NOT NULL,
+		name TEXT NOT NULL,
+		capacity INTEGER NOT NULL,
+		status TEXT NOT NULL,
+		shape TEXT NOT NULL,
+		x INTEGER NOT NULL,
+		y INTEGER NOT NULL,
+		width INTEGER NOT NULL,
+		height INTEGER NOT NULL,
+		enabled INTEGER NOT NULL,
+		created_at INTEGER NOT NULL,
+		updated_at INTEGER NOT NULL
+	);
+	`)
 	_, _ = s.db.Exec(`ALTER TABLE orders ADD COLUMN server_notes TEXT DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE orders ADD COLUMN order_number INTEGER DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE orders ADD COLUMN order_type TEXT DEFAULT 'DINE_IN'`)
+	_, _ = s.db.Exec(`ALTER TABLE orders ADD COLUMN table_label TEXT DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE orders ADD COLUMN guests INTEGER DEFAULT 1`)
+	_, _ = s.db.Exec(`ALTER TABLE orders ADD COLUMN waiter_name TEXT DEFAULT ''`)
+
 	_, _ = s.db.Exec(`ALTER TABLE transactions ADD COLUMN payer_label TEXT DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE transactions ADD COLUMN payer_index INTEGER DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE transactions ADD COLUMN payment_batch_id TEXT DEFAULT ''`)
@@ -478,6 +529,8 @@ func (s *sqliteDB) seed() error {
 		}
 	}
 
+	setupOrderCentricTables(s.db)
+
 	log.Println("[DB] Seeded default staff members, inventory, and settings successfully")
 	return nil
 }
@@ -521,9 +574,9 @@ func insertOrderExec(q interface {
 
 	_, err = q.Exec(`
 		INSERT OR REPLACE INTO orders
-			(order_id, workspace_id, source, table_id, subtotal, tax, total, status, server_notes, items_json, sub_tickets_json, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		order.OrderID, string(order.WorkspaceID), string(order.Source), order.TableID,
+			(order_id, order_number, order_type, workspace_id, source, table_id, table_label, guests, waiter_name, subtotal, tax, total, status, server_notes, items_json, sub_tickets_json, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		order.OrderID, order.OrderNumber, order.OrderType, string(order.WorkspaceID), string(order.Source), order.TableID, order.TableLabel, order.Guests, order.WaiterName,
 		order.Subtotal, order.Tax, order.Total, string(order.Status),
 		order.ServerNotes,
 		string(itemsJSON), string(subJSON),
@@ -617,7 +670,7 @@ func (s *sqliteDB) persistOrderWithDeductionsLocked(order *models.MasterOrder, d
 
 func (s *sqliteDB) ListOrders() ([]models.MasterOrder, error) {
 	rows, err := s.db.Query(`
-		SELECT order_id, workspace_id, source, table_id, subtotal, tax, total, status, server_notes, items_json, sub_tickets_json, created_at
+		SELECT order_id, order_number, order_type, workspace_id, source, table_id, table_label, guests, waiter_name, subtotal, tax, total, status, server_notes, items_json, sub_tickets_json, created_at
 		FROM orders ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, err
@@ -627,12 +680,18 @@ func (s *sqliteDB) ListOrders() ([]models.MasterOrder, error) {
 	var orders []models.MasterOrder
 	for rows.Next() {
 		var o models.MasterOrder
-		var wsID, src, tableID, status, serverNotes, itemsJSON, subJSON, createdAt string
-		if err := rows.Scan(&o.OrderID, &wsID, &src, &tableID, &o.Subtotal, &o.Tax, &o.Total,
+		var wsID, src, tableID, tableLabel, status, serverNotes, itemsJSON, subJSON, createdAt, orderType, waiterName string
+		var orderNumber, guests int
+		if err := rows.Scan(&o.OrderID, &orderNumber, &orderType, &wsID, &src, &tableID, &tableLabel, &guests, &waiterName, &o.Subtotal, &o.Tax, &o.Total,
 			&status, &serverNotes, &itemsJSON, &subJSON, &createdAt); err != nil {
 			return nil, err
 		}
 		o.WorkspaceID = models.WorkspaceID(wsID)
+		o.OrderNumber = orderNumber
+		o.OrderType = orderType
+		o.TableLabel = tableLabel
+		o.Guests = guests
+		o.WaiterName = waiterName
 		o.Source = models.OrderSource(src)
 		o.TableID = tableID
 		o.Status = models.OrderStatus(status)
@@ -647,7 +706,7 @@ func (s *sqliteDB) ListOrders() ([]models.MasterOrder, error) {
 
 func (s *sqliteDB) ListOrdersByWorkspace(workspaceID string) ([]models.MasterOrder, error) {
 	rows, err := s.db.Query(`
-		SELECT order_id, workspace_id, source, table_id, subtotal, tax, total, status, server_notes, items_json, sub_tickets_json, created_at
+		SELECT order_id, order_number, order_type, workspace_id, source, table_id, table_label, guests, waiter_name, subtotal, tax, total, status, server_notes, items_json, sub_tickets_json, created_at
 		FROM orders WHERE workspace_id = ? ORDER BY created_at DESC`, workspaceID)
 	if err != nil {
 		return nil, err
@@ -657,12 +716,18 @@ func (s *sqliteDB) ListOrdersByWorkspace(workspaceID string) ([]models.MasterOrd
 	var orders []models.MasterOrder
 	for rows.Next() {
 		var o models.MasterOrder
-		var wsID, src, tableID, status, serverNotes, itemsJSON, subJSON, createdAt string
-		if err := rows.Scan(&o.OrderID, &wsID, &src, &tableID, &o.Subtotal, &o.Tax, &o.Total,
+		var wsID, src, tableID, tableLabel, status, serverNotes, itemsJSON, subJSON, createdAt, orderType, waiterName string
+		var orderNumber, guests int
+		if err := rows.Scan(&o.OrderID, &orderNumber, &orderType, &wsID, &src, &tableID, &tableLabel, &guests, &waiterName, &o.Subtotal, &o.Tax, &o.Total,
 			&status, &serverNotes, &itemsJSON, &subJSON, &createdAt); err != nil {
 			return nil, err
 		}
 		o.WorkspaceID = models.WorkspaceID(wsID)
+		o.OrderNumber = orderNumber
+		o.OrderType = orderType
+		o.TableLabel = tableLabel
+		o.Guests = guests
+		o.WaiterName = waiterName
 		o.Source = models.OrderSource(src)
 		o.TableID = tableID
 		o.Status = models.OrderStatus(status)
@@ -682,13 +747,13 @@ func (s *sqliteDB) ListOrdersScoped(scopeWorkspace string, isKitchen bool) ([]mo
 	if scopeWorkspace == "" && !isKitchen {
 		// Global scope: return all orders
 		query = `
-			SELECT order_id, workspace_id, source, table_id, subtotal, tax, total, status, server_notes, items_json, sub_tickets_json, created_at
+			SELECT order_id, order_number, order_type, workspace_id, source, table_id, table_label, guests, waiter_name, subtotal, tax, total, status, server_notes, items_json, sub_tickets_json, created_at
 			FROM orders ORDER BY created_at DESC`
 	} else if isKitchen {
 		// Kitchen scope: return orders that have EXCLUSIVE product_group items
 		// We check if items_json contains EXCLUSIVE product_group markers
 		query = `
-			SELECT DISTINCT o.order_id, o.workspace_id, o.source, o.table_id, o.subtotal, o.tax, o.total, o.status, o.server_notes, o.items_json, o.sub_tickets_json, o.created_at
+			SELECT DISTINCT o.order_id, o.order_number, o.order_type, o.workspace_id, o.source, o.table_id, o.table_label, o.guests, o.waiter_name, o.subtotal, o.tax, o.total, o.status, o.server_notes, o.items_json, o.sub_tickets_json, o.created_at
 			FROM orders o
 			WHERE o.workspace_id IN (?, '')
 			   OR o.items_json LIKE '%"product_group":"EXCLUSIVE"%'
@@ -697,7 +762,7 @@ func (s *sqliteDB) ListOrdersScoped(scopeWorkspace string, isKitchen bool) ([]mo
 	} else {
 		// Workspace scope: return only orders from that workspace
 		query = `
-			SELECT order_id, workspace_id, source, table_id, subtotal, tax, total, status, server_notes, items_json, sub_tickets_json, created_at
+			SELECT order_id, order_number, order_type, workspace_id, source, table_id, table_label, guests, waiter_name, subtotal, tax, total, status, server_notes, items_json, sub_tickets_json, created_at
 			FROM orders WHERE workspace_id = ? ORDER BY created_at DESC`
 		args = append(args, scopeWorkspace)
 	}
@@ -711,12 +776,18 @@ func (s *sqliteDB) ListOrdersScoped(scopeWorkspace string, isKitchen bool) ([]mo
 	var orders []models.MasterOrder
 	for rows.Next() {
 		var o models.MasterOrder
-		var wsID, src, tableID, status, serverNotes, itemsJSON, subJSON, createdAt string
-		if err := rows.Scan(&o.OrderID, &wsID, &src, &tableID, &o.Subtotal, &o.Tax, &o.Total,
+		var wsID, src, tableID, tableLabel, status, serverNotes, itemsJSON, subJSON, createdAt, orderType, waiterName string
+		var orderNumber, guests int
+		if err := rows.Scan(&o.OrderID, &orderNumber, &orderType, &wsID, &src, &tableID, &tableLabel, &guests, &waiterName, &o.Subtotal, &o.Tax, &o.Total,
 			&status, &serverNotes, &itemsJSON, &subJSON, &createdAt); err != nil {
 			return nil, err
 		}
 		o.WorkspaceID = models.WorkspaceID(wsID)
+		o.OrderNumber = orderNumber
+		o.OrderType = orderType
+		o.TableLabel = tableLabel
+		o.Guests = guests
+		o.WaiterName = waiterName
 		o.Source = models.OrderSource(src)
 		o.TableID = tableID
 		o.Status = models.OrderStatus(status)
@@ -743,11 +814,12 @@ func (s *sqliteDB) GetOrderWorkspaceID(orderID string) (string, error) {
 
 func (s *sqliteDB) GetOrder(orderID string) (*models.MasterOrder, error) {
 	var o models.MasterOrder
-	var wsID, src, tableID, status, serverNotes, itemsJSON, subJSON, createdAt string
+	var wsID, src, tableID, tableLabel, status, serverNotes, itemsJSON, subJSON, createdAt, orderType, waiterName string
+	var orderNumber, guests int
 	err := s.db.QueryRow(`
-		SELECT order_id, workspace_id, source, table_id, subtotal, tax, total, status, server_notes, items_json, sub_tickets_json, created_at
+		SELECT order_id, order_number, order_type, workspace_id, source, table_id, table_label, guests, waiter_name, subtotal, tax, total, status, server_notes, items_json, sub_tickets_json, created_at
 		FROM orders WHERE order_id=?`, orderID).Scan(
-		&o.OrderID, &wsID, &src, &tableID, &o.Subtotal, &o.Tax, &o.Total,
+		&o.OrderID, &orderNumber, &orderType, &wsID, &src, &tableID, &tableLabel, &guests, &waiterName, &o.Subtotal, &o.Tax, &o.Total,
 		&status, &serverNotes, &itemsJSON, &subJSON, &createdAt,
 	)
 	if err == sql.ErrNoRows {
@@ -757,6 +829,11 @@ func (s *sqliteDB) GetOrder(orderID string) (*models.MasterOrder, error) {
 		return nil, err
 	}
 	o.WorkspaceID = models.WorkspaceID(wsID)
+	o.OrderNumber = orderNumber
+	o.OrderType = orderType
+	o.TableLabel = tableLabel
+	o.Guests = guests
+	o.WaiterName = waiterName
 	o.Source = models.OrderSource(src)
 	o.TableID = tableID
 	o.Status = models.OrderStatus(status)
@@ -793,17 +870,23 @@ func (s *sqliteDB) updateOrderNotesLocked(orderID, notes string, o *models.Maste
 
 	// Re-read the full row so the sync payload keeps every D1 column in sync
 	// (INSERT OR REPLACE would wipe columns omitted from the payload).
-	var wsID, src, tableID, status, serverNotes, itemsJSON, subJSON, createdAt string
+	var wsID, src, tableID, tableLabel, status, serverNotes, itemsJSON, subJSON, createdAt, orderType, waiterName string
+	var orderNumber, guests int
 	err = s.db.QueryRow(`
-		SELECT order_id, workspace_id, source, table_id, subtotal, tax, total, status, server_notes, items_json, sub_tickets_json, created_at
+		SELECT order_id, order_number, order_type, workspace_id, source, table_id, table_label, guests, waiter_name, subtotal, tax, total, status, server_notes, items_json, sub_tickets_json, created_at
 		FROM orders WHERE order_id=?`, orderID).Scan(
-		&o.OrderID, &wsID, &src, &tableID, &o.Subtotal, &o.Tax, &o.Total,
+		&o.OrderID, &orderNumber, &orderType, &wsID, &src, &tableID, &tableLabel, &guests, &waiterName, &o.Subtotal, &o.Tax, &o.Total,
 		&status, &serverNotes, &itemsJSON, &subJSON, &createdAt,
 	)
 	if err != nil {
 		return err
 	}
 	o.WorkspaceID = models.WorkspaceID(wsID)
+	o.OrderNumber = orderNumber
+	o.OrderType = orderType
+	o.TableLabel = tableLabel
+	o.Guests = guests
+	o.WaiterName = waiterName
 	o.Source = models.OrderSource(src)
 	o.TableID = tableID
 	o.Status = models.OrderStatus(status)
@@ -884,17 +967,23 @@ func (s *sqliteDB) cancelOrderLocked(orderID string, o *models.MasterOrder) erro
 
 	// Re-read the full row so the sync payload keeps every D1 column in sync
 	// (INSERT OR REPLACE would wipe columns omitted from the payload).
-	var wsID, src, tableID, status, serverNotes, itemsJSON, subJSON2, createdAt string
+	var wsID, src, tableID, tableLabel, status, serverNotes, itemsJSON, subJSON2, createdAt, orderType, waiterName string
+	var orderNumber, guests int
 	err = s.db.QueryRow(`
-		SELECT order_id, workspace_id, source, table_id, subtotal, tax, total, status, server_notes, items_json, sub_tickets_json, created_at
+		SELECT order_id, order_number, order_type, workspace_id, source, table_id, table_label, guests, waiter_name, subtotal, tax, total, status, server_notes, items_json, sub_tickets_json, created_at
 		FROM orders WHERE order_id=?`, orderID).Scan(
-		&o.OrderID, &wsID, &src, &tableID, &o.Subtotal, &o.Tax, &o.Total,
+		&o.OrderID, &orderNumber, &orderType, &wsID, &src, &tableID, &tableLabel, &guests, &waiterName, &o.Subtotal, &o.Tax, &o.Total,
 		&status, &serverNotes, &itemsJSON, &subJSON2, &createdAt,
 	)
 	if err != nil {
 		return err
 	}
 	o.WorkspaceID = models.WorkspaceID(wsID)
+	o.OrderNumber = orderNumber
+	o.OrderType = orderType
+	o.TableLabel = tableLabel
+	o.Guests = guests
+	o.WaiterName = waiterName
 	o.Source = models.OrderSource(src)
 	o.TableID = tableID
 	o.Status = models.OrderStatus(status)

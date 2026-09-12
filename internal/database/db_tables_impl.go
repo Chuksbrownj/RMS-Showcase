@@ -1,0 +1,252 @@
+package database
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/officialmsc/rms/internal/models"
+)
+
+// GetTables returns all table zones and tables scoped by workspace.
+func (s *sqliteDB) GetTables(workspaceID string) ([]models.TableZone, []models.Table, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	zones := make([]models.TableZone, 0)
+	tables := make([]models.Table, 0)
+
+	var zRows *sql.Rows
+	var err error
+
+	if workspaceID == "" || workspaceID == "GLOBAL" {
+		zRows, err = s.db.Query(`SELECT id, workspace_id, name, created_at, updated_at FROM table_zones`)
+	} else {
+		zRows, err = s.db.Query(`SELECT id, workspace_id, name, created_at, updated_at FROM table_zones WHERE workspace_id = ?`, workspaceID)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	defer zRows.Close()
+
+	for zRows.Next() {
+		var z models.TableZone
+		if err := zRows.Scan(&z.ID, &z.WorkspaceID, &z.Name, &z.CreatedAt, &z.UpdatedAt); err != nil {
+			return nil, nil, err
+		}
+		zones = append(zones, z)
+	}
+
+	var tRows *sql.Rows
+	if workspaceID == "" || workspaceID == "GLOBAL" {
+		tRows, err = s.db.Query(`SELECT id, workspace_id, zone_id, name, table_number, capacity, status, shape, x, y, width, height, enabled, created_at, updated_at FROM tables`)
+	} else {
+		tRows, err = s.db.Query(`SELECT id, workspace_id, zone_id, name, table_number, capacity, status, shape, x, y, width, height, enabled, created_at, updated_at FROM tables WHERE workspace_id = ?`, workspaceID)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tRows.Close()
+
+	for tRows.Next() {
+		var t models.Table
+		if err := tRows.Scan(&t.ID, &t.WorkspaceID, &t.ZoneID, &t.Name, &t.TableNumber, &t.Capacity, &t.Status, &t.Shape, &t.X, &t.Y, &t.Width, &t.Height, &t.Enabled, &t.CreatedAt, &t.UpdatedAt); err != nil {
+			return nil, nil, err
+		}
+		tables = append(tables, t)
+	}
+
+	return zones, tables, nil
+}
+
+func (s *sqliteDB) GetTable(tableID string) (*models.Table, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var t models.Table
+	err := s.db.QueryRow(`SELECT id, workspace_id, zone_id, name, table_number, capacity, status, shape, x, y, width, height, enabled, created_at, updated_at FROM tables WHERE id = ?`, tableID).
+		Scan(&t.ID, &t.WorkspaceID, &t.ZoneID, &t.Name, &t.TableNumber, &t.Capacity, &t.Status, &t.Shape, &t.X, &t.Y, &t.Width, &t.Height, &t.Enabled, &t.CreatedAt, &t.UpdatedAt)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("table not found")
+		}
+		return nil, err
+	}
+	return &t, nil
+}
+
+// UpdateTableStatus performs an atomic update to a table's status.
+func (s *sqliteDB) UpdateTableStatus(tableID, status string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var res sql.Result
+	var err error
+	if status == "OCCUPIED" {
+		res, err = s.db.Exec(`UPDATE tables SET status = ?, updated_at = ? WHERE id = ? AND status != 'OCCUPIED'`, status, time.Now().Unix(), tableID)
+	} else {
+		res, err = s.db.Exec(`UPDATE tables SET status = ?, updated_at = ? WHERE id = ?`, status, time.Now().Unix(), tableID)
+	}
+	if err != nil {
+		return err
+	}
+	rowsAffected, _ := res.RowsAffected()
+	if rowsAffected == 0 {
+		return fmt.Errorf("table not found or already in that state") 
+	}
+	return nil
+}
+
+// UpdateTableLayout performs a batch update of table geometry and zones
+func (s *sqliteDB) UpdateTableLayout(tables []models.Table, zones []models.TableZone, workspaceID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	now := time.Now().Unix()
+
+	// 1. Delete zones not in payload
+	if workspaceID != "" && workspaceID != "GLOBAL" {
+		keptZoneIDs := ""
+		for i, z := range zones {
+			if i > 0 {
+				keptZoneIDs += ","
+			}
+			keptZoneIDs += "'" + strings.ReplaceAll(z.ID, "'", "''") + "'"
+		}
+		if keptZoneIDs != "" {
+			_, err = tx.Exec(fmt.Sprintf(`DELETE FROM table_zones WHERE workspace_id = ? AND id NOT IN (%s)`, keptZoneIDs), workspaceID)
+		} else {
+			_, err = tx.Exec(`DELETE FROM table_zones WHERE workspace_id = ?`, workspaceID)
+		}
+		if err != nil {
+			tx.Rollback()
+			return err
+		}
+	}
+
+	// 2. Upsert zones
+	for _, z := range zones {
+		wid := z.WorkspaceID
+		if wid == "" {
+			wid = workspaceID
+		}
+		_, err := tx.Exec(`INSERT OR REPLACE INTO table_zones (id, workspace_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
+			z.ID, wid, z.Name, now, now)
+		if err != nil {
+			tx.Rollback()
+			return err
+		}
+	}
+
+	// 3. Delete tables not in payload
+	if workspaceID != "" && workspaceID != "GLOBAL" {
+		keptTableIDs := ""
+		for i, t := range tables {
+			if i > 0 {
+				keptTableIDs += ","
+			}
+			keptTableIDs += "'" + strings.ReplaceAll(t.ID, "'", "''") + "'"
+		}
+		if keptTableIDs != "" {
+			_, err = tx.Exec(fmt.Sprintf(`DELETE FROM tables WHERE workspace_id = ? AND id NOT IN (%s)`, keptTableIDs), workspaceID)
+		} else {
+			_, err = tx.Exec(`DELETE FROM tables WHERE workspace_id = ?`, workspaceID)
+		}
+		if err != nil {
+			tx.Rollback()
+			return err
+		}
+	}
+
+	// 4. Upsert tables
+	for _, t := range tables {
+		tWsID := workspaceID
+		if t.WorkspaceID != "" {
+			tWsID = t.WorkspaceID
+		}
+		enabledInt := 0
+		if t.Enabled {
+			enabledInt = 1
+		}
+		_, err := tx.Exec(`INSERT OR REPLACE INTO tables (id, workspace_id, zone_id, name, table_number, capacity, status, shape, x, y, width, height, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			t.ID, tWsID, t.ZoneID, t.Name, t.TableNumber, t.Capacity, t.Status, t.Shape, t.X, t.Y, t.Width, t.Height, enabledInt, now, now)
+		if err != nil {
+			tx.Rollback()
+			return err
+		}
+	}
+
+	return tx.Commit()
+}
+
+// GetActiveOrders fetches pending orders.
+func (s *sqliteDB) GetActiveOrders(tableID, orderType, workspaceID string) ([]models.MasterOrder, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	query := `SELECT order_id, order_number, order_type, workspace_id, source, table_id, table_label, guests, waiter_name, items_json, sub_tickets_json, subtotal, tax, total, status, server_notes, created_at 
+	          FROM orders 
+			  WHERE status IN ('PENDING', 'PROCESSING')`
+
+	args := []interface{}{}
+
+	if workspaceID != "" && workspaceID != "GLOBAL" {
+		query += ` AND workspace_id = ?`
+		args = append(args, workspaceID)
+	}
+
+	if tableID != "" {
+		query += ` AND table_id = ?`
+		args = append(args, tableID)
+	}
+	if orderType != "" {
+		query += ` AND order_type = ?`
+		args = append(args, orderType)
+	}
+
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var orders []models.MasterOrder
+	for rows.Next() {
+		var o models.MasterOrder
+		var itemsJSON, subTicketsJSON string
+		err := rows.Scan(
+			&o.OrderID,
+			&o.OrderNumber,
+			&o.OrderType,
+			&o.WorkspaceID,
+			&o.Source,
+			&o.TableID,
+			&o.TableLabel,
+			&o.Guests,
+			&o.WaiterName,
+			&itemsJSON,
+			&subTicketsJSON,
+			&o.Subtotal,
+			&o.Tax,
+			&o.Total,
+			&o.Status,
+			&o.ServerNotes,
+			&o.CreatedAt,
+		)
+		if err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(itemsJSON), &o.Items)
+		_ = json.Unmarshal([]byte(subTicketsJSON), &o.SubTickets)
+		orders = append(orders, o)
+	}
+
+	return orders, nil
+}
