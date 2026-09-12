@@ -5,6 +5,8 @@ package printer
 import (
 	"fmt"
 	"log"
+	"os/exec"
+	"strings"
 
 	"github.com/alexbrainman/printer"
 )
@@ -15,6 +17,17 @@ import (
 func printViaSpooler(printerName string, data []byte) error {
 	if printerName == "" {
 		return fmt.Errorf("printer name is required for Windows spooler")
+	}
+
+	// Fast pre-check using PowerShell to see if printer is explicitly offline or in error.
+	// If it is, we abort so the app's internal queue catches the failure.
+	cmd := exec.Command("powershell", "-NoProfile", "-Command", fmt.Sprintf("(Get-Printer -Name '%s').PrinterStatus", printerName))
+	out, err := cmd.Output()
+	if err == nil {
+		status := strings.TrimSpace(string(out))
+		if status == "Error" || status == "Offline" || status == "NotAvailable" {
+			return fmt.Errorf("printer is offline or in error state (Status: %s)", status)
+		}
 	}
 
 	p, err := printer.Open(printerName)

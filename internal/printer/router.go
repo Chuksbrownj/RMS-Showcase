@@ -13,19 +13,24 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/officialmsc/rms/internal/database"
 	"github.com/officialmsc/rms/internal/models"
+	"github.com/officialmsc/rms/internal/websocket"
 )
 
 type Router struct {
 	db        database.DB
 	formatter *Formatter
+	hub       *websocket.Hub
 }
 
-func NewRouter(formatter *Formatter, db database.DB) *Router {
+func NewRouter(formatter *Formatter, db database.DB, hub *websocket.Hub) *Router {
 	return &Router{
 		db:        db,
 		formatter: formatter,
+		hub:       hub,
 	}
 }
 
@@ -67,7 +72,79 @@ func (r *Router) PrintSubTicket(ticket models.SubTicket) error {
 	}
 
 	data := r.formatter.FormatSubTicket(ticket)
-	return r.PrintToPrinter(targetPrinter.ID, data)
+	
+	err = r.PrintToPrinter(targetPrinter.ID, data)
+	if err != nil {
+		// Suppress error to the frontend and queue the job
+		log.Printf("[PRINTER] Job failed (%s), queuing: %v", targetPrinter.ID, err)
+		
+		summary := fmt.Sprintf("%d items", len(ticket.Items))
+		if len(ticket.Items) > 0 {
+			summary = ticket.Items[0].Name
+			if len(ticket.Items) > 1 {
+				summary += fmt.Sprintf(" + %d more", len(ticket.Items)-1)
+			}
+		}
+
+		job := models.PrintJob{
+			ID:           "print_" + uuid.NewString()[:8],
+			OrderID:      ticket.ParentOrderID,
+			WorkspaceID:  string(ticket.OriginWorkspace),
+			PrinterID:    targetPrinter.ID,
+			ItemsSummary: summary,
+			Payload:      data,
+			Status:       models.PrintJobStatusFailed,
+			ErrorMessage: err.Error(),
+			CreatedAt:    time.Now().Unix(),
+			UpdatedAt:    time.Now().Unix(),
+		}
+		
+		if dbErr := r.db.CreatePrintJob(job); dbErr != nil {
+			log.Printf("[PRINTER] Failed to save print job to queue: %v", dbErr)
+		}
+		
+		if r.hub != nil {
+			r.hub.BroadcastPrintJobQueued(map[string]interface{}{"job": job})
+		}
+		
+		// Return nil so the frontend thinks the order was completely successful
+		return nil
+	}
+	
+	return nil
+}
+
+// QueueJob saves a failed print job to the database and broadcasts an alert to the frontend.
+func (r *Router) QueueJob(orderID, workspaceID, printerID, summary string, data []byte, printErr error) {
+	if r.db == nil {
+		return
+	}
+
+	errStr := "Unknown error"
+	if printErr != nil {
+		errStr = printErr.Error()
+	}
+
+	job := models.PrintJob{
+		ID:           "print_" + uuid.NewString()[:8],
+		OrderID:      orderID,
+		WorkspaceID:  workspaceID,
+		PrinterID:    printerID,
+		ItemsSummary: summary,
+		Payload:      data,
+		Status:       models.PrintJobStatusFailed,
+		ErrorMessage: errStr,
+		CreatedAt:    time.Now().Unix(),
+		UpdatedAt:    time.Now().Unix(),
+	}
+
+	if dbErr := r.db.CreatePrintJob(job); dbErr != nil {
+		log.Printf("[PRINTER] Failed to save print job to queue: %v", dbErr)
+	}
+
+		if r.hub != nil {
+			r.hub.BroadcastPrintJobQueued(map[string]interface{}{"job": job})
+		}
 }
 
 // PrintRaw is deprecated for broadcasting. We will explicitly fail if no target.

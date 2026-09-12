@@ -1025,24 +1025,7 @@ function renderCart(targetEl) {
       </div>
     </div>
     
-    <!-- Tip Inputs -->
-    ${(isWalkIn || cartStatus === 'dispatched') ? `
-    <div style="display:flex; gap:8px; margin-bottom:12px;">
-      <div style="flex:1;">
-        <label class="text-label-md text-on-surface-variant block mb-1" style="font-size:10px;">Amount Paid</label>
-        <div style="position:relative;">
-          <span class="material-symbols-outlined" style="position:absolute; left:8px; top:50%; transform:translateY(-50%); font-size:14px; color:var(--color-on-surface-variant);">payments</span>
-          <input type="number" min="${total}" step="0.01" class="input pos-amount-paid-input" value="${amountPaid}" placeholder="0.00" style="width:100%; padding:6px 8px 6px 26px; font-size:12px; font-family:var(--font-mono); border-radius:8px;">
-        </div>
-      </div>
-      <div style="flex:1;">
-        <label class="text-label-md text-on-surface-variant block mb-1" style="font-size:10px;">Tip</label>
-        <div style="position:relative;">
-          <span class="material-symbols-outlined" style="position:absolute; left:8px; top:50%; transform:translateY(-50%); font-size:14px; color:var(--color-on-surface-variant);">loyalty</span>
-          <input type="number" readonly class="input pos-calculated-tip-input" value="${calculatedTip}" placeholder="0.00" style="width:100%; padding:6px 8px 6px 26px; font-size:12px; font-family:var(--font-mono); border-radius:8px; background:var(--color-surface-container); color:var(--color-on-surface-variant); cursor:not-allowed; opacity:0.8;">
-        </div>
-      </div>
-    </div>` : ''}
+    <!-- Tip Inputs Removed for Checkout Refactor -->
 
     <!-- Payment Method Row (Visible for Walk-in or when Dispatched ready for payment) -->
     ${(isWalkIn || cartStatus === 'dispatched') ? `
@@ -1243,7 +1226,11 @@ function renderPendingBillsModal(el) {
             </div>
             <div style="font-size:12px; color:var(--color-on-surface-variant); margin-bottom:4px; display:flex; gap:16px;">
               <span>• Server: ${tab.waiter || 'Staff'}</span>
-              <span style="display:flex; align-items:center; gap:4px;"><span class="material-symbols-outlined" style="font-size:14px;">schedule</span> ${tab.openedAt ? Math.max(1, Math.round((Date.now() - tab.openedAt) / (60 * 1000))) : 0}m ago</span>
+              <span style="display:flex; align-items:center; gap:4px;">
+                <span class="material-symbols-outlined" style="font-size:14px;">schedule</span> 
+                ${tab.openedAt ? new Date(tab.openedAt).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit'}) : ''} 
+                (${tab.openedAt ? Math.max(1, Math.round((Date.now() - tab.openedAt) / (60 * 1000))) : 0}m ago)
+              </span>
             </div>
             
             ${scrollableItems}
@@ -2328,10 +2315,6 @@ async function submitOrder(el) {
       showToast(`Select a payment method first. Sodiq! ☺`, 'warning');
       return;
     }
-    if (amountPaid !== null && amountPaid < total) {
-      showToast(`Amount paid (₦${amountPaid}) cannot be lower than the total cost (₦${total}).`, 'error');
-      return;
-    }
   }
 
   if (orderBtn) {
@@ -2454,7 +2437,8 @@ async function submitOrder(el) {
         table: isWalkIn ? (String(currentTable).startsWith('Walk-in') ? 'Walk-in' : currentTable) : currentTable,
         waiter: pWaiter,
         serverStaffId: pStaffId,
-        serverRole: pStaffRole
+        serverRole: pStaffRole,
+        initialPaymentMethod: selectedPaymentMethod
       };
 
       import(`../components/paymentProcessor.js?v=${Date.now()}`).then(({ paymentProcessor }) => {

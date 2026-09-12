@@ -65,9 +65,11 @@ func NewPrinterHandler(router *printer.Router, db database.DB) *PrinterHandler {
 }
 
 type printReceiptRequest struct {
-	ReceiptText string `json:"receipt_text"`
-	WorkspaceID string `json:"workspace_id"` // route to correct workspace printer
-	PrinterName string `json:"printer_name"` // optional: target a specific printer
+	ReceiptText  string `json:"receipt_text"`
+	WorkspaceID  string `json:"workspace_id"` // route to correct workspace printer
+	PrinterName  string `json:"printer_name"` // optional: target a specific printer
+	OrderID      string `json:"order_id"`
+	ItemsSummary string `json:"items_summary"`
 }
 
 // PrintReceipt sends raw receipt text to the configured thermal printer
@@ -86,22 +88,24 @@ func (h *PrinterHandler) PrintReceipt(c *fiber.Ctx) error {
 	cleanText := sanitizeForPrinter(req.ReceiptText)
 	data := []byte(cleanText)
 
+	var targetPrinter *models.PrinterConfig
+	
 	// Route to the workspace's default printer if workspace_id is provided
 	if req.WorkspaceID != "" {
 		printers, err := h.db.GetPrintersByWorkspace(req.WorkspaceID)
 		if err == nil {
 			for _, p := range printers {
 				if p.Enabled && p.IsDefault {
-					if err := h.router.PrintToPrinter(p.ID, data); err == nil {
-						return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": "printed", "printer": p.Name})
-					}
+					targetPrinter = &p
+					break
 				}
 			}
-			// No workspace-default found — try any enabled printer in workspace
-			for _, p := range printers {
-				if p.Enabled {
-					if err := h.router.PrintToPrinter(p.ID, data); err == nil {
-						return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": "printed", "printer": p.Name})
+			if targetPrinter == nil {
+				// No workspace-default found — try any enabled printer in workspace
+				for _, p := range printers {
+					if p.Enabled {
+						targetPrinter = &p
+						break
 					}
 				}
 			}
@@ -109,18 +113,39 @@ func (h *PrinterHandler) PrintReceipt(c *fiber.Ctx) error {
 	}
 
 	// Fallback: try all enabled printers
-	allPrinters, err := h.db.ListPrintersConfig()
-	if err == nil {
-		for _, p := range allPrinters {
-			if p.Enabled {
-				if err := h.router.PrintToPrinter(p.ID, data); err == nil {
-					return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": "printed", "printer": p.Name})
+	if targetPrinter == nil {
+		allPrinters, err := h.db.ListPrintersConfig()
+		if err == nil {
+			for _, p := range allPrinters {
+				if p.Enabled {
+					targetPrinter = &p
+					break
 				}
 			}
 		}
 	}
 
-	return fiber.NewError(fiber.StatusServiceUnavailable, "no available printer found — check printer settings")
+	if targetPrinter == nil {
+		return fiber.NewError(fiber.StatusServiceUnavailable, "no available printer found — check printer settings")
+	}
+
+	err := h.router.PrintToPrinter(targetPrinter.ID, data)
+	if err != nil {
+		// Suppress error and queue job
+		summary := req.ItemsSummary
+		if summary == "" {
+			summary = "Receipt Print"
+		}
+		orderID := req.OrderID
+		if orderID == "" {
+			orderID = "Unknown"
+		}
+		
+		h.router.QueueJob(orderID, req.WorkspaceID, targetPrinter.ID, summary, data, err)
+		return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": "queued", "printer": targetPrinter.Name})
+	}
+
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": "printed", "printer": targetPrinter.Name})
 }
 
 // ListPrinters returns all available printers on the system.
@@ -318,4 +343,56 @@ func parsePort(s string) int {
 		return 9100
 	}
 	return p
+}
+
+// ─────────────────────────────────────────────────────────────
+// Print Queue Endpoints
+// ─────────────────────────────────────────────────────────────
+
+func (h *PrinterHandler) ListPrintJobs(c *fiber.Ctx) error {
+	limit := 100 // default limit
+	jobs, err := h.db.ListPrintJobs(limit)
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, "failed to list print jobs: "+err.Error())
+	}
+	return c.JSON(jobs)
+}
+
+func (h *PrinterHandler) ResumePrintJob(c *fiber.Ctx) error {
+	id := c.Params("id")
+	if id == "" {
+		return fiber.NewError(fiber.StatusBadRequest, "job id required")
+	}
+
+	job, err := h.db.GetPrintJob(id)
+	if err != nil {
+		return fiber.NewError(fiber.StatusNotFound, "print job not found")
+	}
+
+	// Try to print again
+	printErr := h.router.PrintToPrinter(job.PrinterID, job.Payload)
+	if printErr != nil {
+		h.db.UpdatePrintJobStatus(id, models.PrintJobStatusFailed, printErr.Error())
+		return fiber.NewError(fiber.StatusServiceUnavailable, "printer still offline: "+printErr.Error())
+	}
+
+	// Success
+	h.db.UpdatePrintJobStatus(id, models.PrintJobStatusCompleted, "")
+	
+	// Refetch to send back the updated job
+	job, _ = h.db.GetPrintJob(id)
+	return c.JSON(job)
+}
+
+func (h *PrinterHandler) DeletePrintJob(c *fiber.Ctx) error {
+	id := c.Params("id")
+	if id == "" {
+		return fiber.NewError(fiber.StatusBadRequest, "job id required")
+	}
+
+	if err := h.db.DeletePrintJob(id); err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, "failed to delete print job: "+err.Error())
+	}
+
+	return c.SendStatus(fiber.StatusNoContent)
 }

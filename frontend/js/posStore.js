@@ -31,80 +31,14 @@ try {
 
 const DEFAULT_POS_STATE = {
   currentOrderNumber: 104,
-  currentTable: '12',
-  orderType: 'DINE_IN',
-  guests: 2,
+  currentTable: '',
+  orderType: 'WALK_IN',
+  guests: 1,
   editingOrderId: null,
-  tableDrafts: {
-    '12': [
-      { item: { id: 'steak_250g', name: 'Dry-Aged Tomahawk (250g)', price: 38.00, sellingPrice: 38.00, entity: 'RESTAURANT' }, qty: 1, notes: 'Medium Rare' },
-      { item: { id: 'grill_salad', name: 'Charred Asparagus Salad', price: 9.50, sellingPrice: 9.50, entity: 'RESTAURANT' }, qty: 1, notes: '' },
-      { item: { id: 'wine_01', name: 'Reserve Pinot Noir', price: 16.00, sellingPrice: 16.00, entity: 'BAR' }, qty: 2, notes: 'Glass' }
-    ]
-  },
-  cartStatus: {
-    '12': 'dispatched',
-    '08': 'dispatched',
-    '04': 'dispatched'
-  },
-  openTabs: {
-    '12': {
-      table: '12',
-      tableName: 'Table 12',
-      guests: 2,
-      waiter: 'Jenny Wilson',
-      orderNumber: 101,
-      orderId: 'ord_101',
-      openedAt: Date.now() - 18 * 60 * 1000,
-      cart: [
-        { item: { id: 'steak_250g', name: 'Dry-Aged Tomahawk (250g)', price: 38.00, sellingPrice: 38.00, entity: 'RESTAURANT' }, qty: 1, notes: 'Medium Rare' },
-        { item: { id: 'grill_salad', name: 'Charred Asparagus Salad', price: 9.50, sellingPrice: 9.50, entity: 'RESTAURANT' }, qty: 1, notes: '' },
-        { item: { id: 'wine_01', name: 'Reserve Pinot Noir', price: 16.00, sellingPrice: 16.00, entity: 'BAR' }, qty: 2, notes: 'Glass' }
-      ]
-    },
-    '08': {
-      table: '08',
-      tableName: 'Table 08',
-      guests: 3,
-      waiter: 'Marco Esposito',
-      orderNumber: 102,
-      orderId: 'ord_102',
-      openedAt: Date.now() - 34 * 60 * 1000,
-      cart: [
-        { item: { id: 'grilled_ribs', name: 'Smoked Bourbon Ribs', price: 26.00, sellingPrice: 26.00, entity: 'GRILL' }, qty: 2, notes: 'Extra smoky' },
-        { item: { id: 'beer_pint_01', name: 'Craft IPA (Pint)', price: 6.50, sellingPrice: 6.50, entity: 'BAR' }, qty: 3, notes: 'Chilled glasses' }
-      ]
-    },
-    '04': {
-      table: '04',
-      tableName: 'Table 04',
-      guests: 4,
-      waiter: 'Sam Okafor',
-      orderNumber: 103,
-      orderId: 'ord_103',
-      openedAt: Date.now() - 48 * 60 * 1000,
-      cart: [
-        { item: { id: 'burger_classic', name: 'Truffle Angus Burger', price: 18.50, sellingPrice: 18.50, entity: 'GRILL' }, qty: 3, notes: 'Well done' },
-        { item: { id: 'soft_drink_01', name: 'Craft Lemonade', price: 4.00, sellingPrice: 4.00, entity: 'BAR' }, qty: 4, notes: 'With ice' },
-        { item: { id: 'dessert_01', name: 'Chocolate Lava Fondant', price: 11.00, sellingPrice: 11.00, entity: 'RESTAURANT' }, qty: 2, notes: 'Vanilla ice cream' }
-      ]
-    }
-  },
-  heldOrders: [
-    {
-      id: 'hold_901',
-      table: '04',
-      guests: 4,
-      customerName: 'VIP Lounge (Alex)',
-      time: '14 mins ago',
-      timestamp: Date.now() - 14 * 60 * 1000,
-      cart: [
-        { item: { id: 'steak_250g', name: 'Dry-Aged Tomahawk (250g)', price: 38.00, entity: 'RESTAURANT' }, qty: 2, notes: 'Medium Rare' },
-        { item: { id: 'wine_01', name: 'Reserve Pinot Noir', price: 16.00, entity: 'BAR' }, qty: 1, notes: 'Bottle' }
-      ],
-      total: 96.60
-    }
-  ]
+  tableDrafts: {},
+  cartStatus: {},
+  openTabs: {},
+  heldOrders: []
 };
 
 class PosStore {
@@ -140,7 +74,7 @@ class PosStore {
             this.state.currentOrderNumber = parsed.currentOrderNumber;
           }
           if (parsed.openTabs && typeof parsed.openTabs === 'object') {
-            this.state.openTabs = { ...this.state.openTabs, ...parsed.openTabs };
+            this.state.openTabs = parsed.openTabs;
           }
           if (parsed.tableDrafts && typeof parsed.tableDrafts === 'object') {
             this.state.tableDrafts = { ...parsed.tableDrafts, ...this.state.tableDrafts };
@@ -470,7 +404,7 @@ class PosStore {
       timestamp: Date.now(),
       cart: JSON.parse(JSON.stringify(cart)),
       total,
-      workspaceId: typeof getWorkspaceId === 'function' ? getWorkspaceId() : ''
+      workspaceId: (typeof getWorkspaceId === 'function' ? getWorkspaceId() : '') || 'RESTAURANT'
     };
 
     if (!Array.isArray(this.state.heldOrders)) {
@@ -514,8 +448,10 @@ class PosStore {
     if (!Array.isArray(this.state.heldOrders)) return [];
     const currentWs = typeof getWorkspaceId === 'function' ? getWorkspaceId() : '';
     return this.state.heldOrders.filter(h => {
-       const hWs = h.workspaceId || '';
-       return currentWs === '' || hWs === currentWs;
+       let hWs = h.workspaceId || '';
+       if (hWs === '') hWs = 'RESTAURANT';
+       if (currentWs === '') return hWs === 'RESTAURANT' || hWs === 'BAR_GRILL';
+       return hWs === currentWs;
     });
   }
 
@@ -558,8 +494,10 @@ class PosStore {
     const currentWs = typeof getWorkspaceId === 'function' ? getWorkspaceId() : '';
     return Object.keys(this.state.openTabs)
       .filter(tblKey => {
-         const tabWs = this.state.openTabs[tblKey].workspaceId || '';
-         return currentWs === '' || tabWs === currentWs;
+         let tabWs = this.state.openTabs[tblKey].workspaceId || '';
+         if (tabWs === '') tabWs = 'RESTAURANT';
+         if (currentWs === '') return tabWs === 'RESTAURANT' || tabWs === 'BAR_GRILL';
+         return tabWs === currentWs;
       })
       .map(tblKey => {
       const tab = this.state.openTabs[tblKey];
@@ -647,7 +585,7 @@ class PosStore {
       openedAt: existing.openedAt || Date.now(),
       cart: clonedCart,
       discount: metadata.discount || existing.discount || { type: 'percent', value: 0 },
-      workspaceId: existing.workspaceId !== undefined ? existing.workspaceId : (typeof getWorkspaceId === 'function' ? getWorkspaceId() : '')
+      workspaceId: existing.workspaceId !== undefined && existing.workspaceId !== '' ? existing.workspaceId : ((typeof getWorkspaceId === 'function' ? getWorkspaceId() : '') || 'RESTAURANT')
     };
 
     if (!this.state.tableDrafts) this.state.tableDrafts = {};

@@ -54,7 +54,7 @@ func main() {
 	go hub.Run()
 
 	pFormatter := printer.NewFormatter()
-	pRouter := printer.NewRouter(pFormatter, db)
+	pRouter := printer.NewRouter(pFormatter, db, hub)
 
 	catalog := orders.NewDBCatalog(db)
 	if err := catalog.Refresh(); err != nil {

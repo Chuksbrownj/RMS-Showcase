@@ -10,3 +10,25 @@ type PrinterConfig struct {
 	IsDefault   bool   `json:"is_default"` // For fallback routing
 	Enabled     bool   `json:"enabled"`
 }
+
+type PrintJobStatus string
+
+const (
+	PrintJobStatusPending   PrintJobStatus = "PENDING"
+	PrintJobStatusPrinting  PrintJobStatus = "PRINTING"
+	PrintJobStatusCompleted PrintJobStatus = "COMPLETED"
+	PrintJobStatusFailed    PrintJobStatus = "FAILED_QUEUED"
+)
+
+type PrintJob struct {
+	ID           string         `json:"id"`
+	OrderID      string         `json:"order_id"`
+	WorkspaceID  string         `json:"workspace_id"`
+	PrinterID    string         `json:"printer_id"`
+	ItemsSummary string         `json:"items_summary"`
+	Payload      []byte         `json:"-"` // Not sent to frontend
+	Status       PrintJobStatus `json:"status"`
+	ErrorMessage string         `json:"error_message,omitempty"`
+	CreatedAt    int64          `json:"created_at"`
+	UpdatedAt    int64          `json:"updated_at"`
+}

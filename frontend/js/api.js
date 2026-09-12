@@ -88,9 +88,16 @@ async function request(method, path, body = null) {
   if (!res.ok) {
     const err = await res.json().catch(() => ({ message: res.statusText }));
     throw new Error(err.message || err.error || `HTTP ${res.status}`);
-  }
+}
   return res.status === 204 ? null : res.json();
 }
+
+export const api = {
+  get: (path) => request('GET', '/api/v1' + path),
+  post: (path, body) => request('POST', '/api/v1' + path, body),
+  put: (path, body) => request('PUT', '/api/v1' + path, body),
+  delete: (path) => request('DELETE', '/api/v1' + path)
+};
 
 /* ── Health ─────────────────────────────────────────────────────────────── */
 

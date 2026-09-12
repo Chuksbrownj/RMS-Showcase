@@ -87,11 +87,11 @@ class PaymentProcessor {
     this.el.querySelector('#pp-process').addEventListener('click', () => this.processPayment());
   }
 
-  createDefaultPayer(amount = 0) {
+  createDefaultPayer(amount = 0, method = 'Cash') {
     return {
       label: '',
       amount: amount,
-      method: 'Cash',
+      method: method,
       tip: 0,
       discountType: 'percent',
       discountValue: 0,
@@ -122,7 +122,13 @@ class PaymentProcessor {
     this.el.querySelector('#pp-tax').textContent = `₦${orderData.tax.toFixed(2)}`;
     this.el.querySelector('#pp-total').textContent = `₦${orderData.total.toFixed(2)}`;
     
-    this.payers = [this.createDefaultPayer(orderData.total)];
+    // Remove any previous dynamic tip rows when opening
+    const summaryContainer = this.el.querySelector('.pp-summary');
+    const existingTipRow = summaryContainer.querySelector('#pp-summary-tip-row');
+    if (existingTipRow) existingTipRow.remove();
+    
+    const initialMethod = orderData.initialPaymentMethod || 'Cash';
+    this.payers = [this.createDefaultPayer(orderData.total, initialMethod)];
     
     this.renderPayers();
     this.el.classList.remove('hidden');
@@ -162,7 +168,7 @@ class PaymentProcessor {
       row.innerHTML = `
         ${labelHTML}
         <div class="pp-payer-amount-group">
-          <label>Allocation (₦)</label>
+          <label>Amount (₦)</label>
           <input type="number" class="pp-payer-amount" min="0" step="0.01" value="${payer.amount || ''}" data-idx="${idx}" placeholder="0.00">
         </div>
         <div class="pp-payer-tip-group">
@@ -205,6 +211,12 @@ class PaymentProcessor {
           this.payers[idx].amount = Number(e.target.value) || 0;
         } else if (e.target.classList.contains('pp-payer-tip')) {
           this.payers[idx].tip = Number(e.target.value) || 0;
+          if (!this.isSplit && this.payers.length === 1) {
+             const newTotal = this.orderData.total + this.payers[idx].tip;
+             this.payers[idx].amount = newTotal;
+             const amountInput = this.el.querySelector(`.pp-payer-amount[data-idx="${idx}"]`);
+             if (amountInput) amountInput.value = newTotal;
+          }
         } else if (e.target.classList.contains('pp-payer-label')) {
           this.payers[idx].label = e.target.value;
         } else if (e.target.classList.contains('pp-payer-method')) {
@@ -240,7 +252,29 @@ class PaymentProcessor {
   }
 
   evaluateBalance() {
-    const totalCents = Math.round(this.orderData.total * 100);
+    let totalTip = 0;
+    this.payers.forEach(p => totalTip += (p.tip || 0));
+    
+    const newGrandTotal = this.orderData.total + totalTip;
+    
+    const summaryContainer = this.el.querySelector('.pp-summary');
+    let tipRow = summaryContainer.querySelector('#pp-summary-tip-row');
+    if (totalTip > 0) {
+      if (!tipRow) {
+        tipRow = document.createElement('div');
+        tipRow.className = 'pp-row';
+        tipRow.id = 'pp-summary-tip-row';
+        tipRow.style.color = '#4BDCA1';
+        summaryContainer.insertBefore(tipRow, summaryContainer.querySelector('.pp-total'));
+      }
+      tipRow.innerHTML = `<span>Tip:</span> <span id="pp-tip-val">₦${totalTip.toFixed(2)}</span>`;
+    } else if (tipRow) {
+      tipRow.remove();
+    }
+    
+    this.el.querySelector('#pp-total').textContent = `₦${newGrandTotal.toFixed(2)}`;
+
+    const totalCents = Math.round(newGrandTotal * 100);
     let sumCents = 0;
     this.payers.forEach(p => {
       sumCents += Math.round((p.amount || 0) * 100);

@@ -284,7 +284,7 @@ export async function printReceipt(orderData, workspaceId = null) {
 
     // ── Route 3: Silent backend print (xprinter.exe / network printer) ────
     try {
-      const backendPrinted = await printViaBackend(receiptText, ws);
+      const backendPrinted = await printViaBackend(receiptText, ws, orderData);
       if (backendPrinted) return true;
     } catch (err) {
       console.warn('[ReceiptPrinter] Backend print failed, falling back to browser:', err);
@@ -359,9 +359,17 @@ function printViaHiddenIframe(htmlContent) {
  * Passes workspace_id so the backend routes to the correct workspace printer.
  * Returns true if the backend successfully printed, false otherwise.
  */
-async function printViaBackend(receiptText, workspaceId = '') {
+async function printViaBackend(receiptText, workspaceId = '', orderData = {}) {
   const token = getToken();
   if (!token) return false;
+
+  const items = Array.isArray(orderData.items) ? orderData.items : [];
+  let summary = 'Receipt Print';
+  if (items.length > 0) {
+    const firstItemName = items[0].item ? (items[0].item.name || items[0].name) : items[0].name;
+    summary = firstItemName || 'Item';
+    if (items.length > 1) summary += ` + ${items.length - 1} more`;
+  }
 
   try {
     const res = await fetch(`${BASE_URL}/api/v1/print/receipt`, {
@@ -373,6 +381,8 @@ async function printViaBackend(receiptText, workspaceId = '') {
       body: JSON.stringify({
         receipt_text: receiptText,
         workspace_id: workspaceId || '',
+        order_id: String(orderData.orderId || orderData.id || ''),
+        items_summary: summary
       }),
     });
 

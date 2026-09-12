@@ -319,6 +319,20 @@ func (s *sqliteDB) migrate() error {
 			enabled BOOLEAN NOT NULL DEFAULT 1
 		)`)
 
+	_, _ = s.db.Exec(`
+		CREATE TABLE IF NOT EXISTS print_jobs (
+			id TEXT PRIMARY KEY,
+			order_id TEXT NOT NULL,
+			workspace_id TEXT NOT NULL,
+			printer_id TEXT NOT NULL,
+			items_summary TEXT NOT NULL,
+			payload BLOB NOT NULL,
+			status TEXT NOT NULL,
+			error_message TEXT,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`)
+
 	return nil
 }
 
@@ -2522,3 +2536,72 @@ func (s *sqliteDB) SaveIdempotencyResponse(key string, response []byte) error {
 	return err
 }
 
+
+// ─────────────────────────────────────────────────────────────
+// Print Queue Methods
+// ─────────────────────────────────────────────────────────────
+
+func (s *sqliteDB) CreatePrintJob(job models.PrintJob) error {
+	_, err := s.db.Exec(`
+		INSERT INTO print_jobs (id, order_id, workspace_id, printer_id, items_summary, payload, status, error_message, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, job.ID, job.OrderID, job.WorkspaceID, job.PrinterID, job.ItemsSummary, job.Payload, job.Status, job.ErrorMessage, job.CreatedAt, job.UpdatedAt)
+	return err
+}
+
+func (s *sqliteDB) ListPrintJobs(limit int) ([]models.PrintJob, error) {
+	rows, err := s.db.Query(`
+		SELECT id, order_id, workspace_id, printer_id, items_summary, status, error_message, created_at, updated_at
+		FROM print_jobs
+		ORDER BY created_at DESC
+		LIMIT ?
+	`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var jobs []models.PrintJob
+	for rows.Next() {
+		var j models.PrintJob
+		var errStr sql.NullString
+		if err := rows.Scan(&j.ID, &j.OrderID, &j.WorkspaceID, &j.PrinterID, &j.ItemsSummary, &j.Status, &errStr, &j.CreatedAt, &j.UpdatedAt); err != nil {
+			continue
+		}
+		if errStr.Valid {
+			j.ErrorMessage = errStr.String
+		}
+		jobs = append(jobs, j)
+	}
+	return jobs, nil
+}
+
+func (s *sqliteDB) GetPrintJob(id string) (models.PrintJob, error) {
+	var j models.PrintJob
+	var errStr sql.NullString
+	err := s.db.QueryRow(`
+		SELECT id, order_id, workspace_id, printer_id, items_summary, payload, status, error_message, created_at, updated_at
+		FROM print_jobs WHERE id = ?
+	`, id).Scan(&j.ID, &j.OrderID, &j.WorkspaceID, &j.PrinterID, &j.ItemsSummary, &j.Payload, &j.Status, &errStr, &j.CreatedAt, &j.UpdatedAt)
+	if err != nil {
+		return j, err
+	}
+	if errStr.Valid {
+		j.ErrorMessage = errStr.String
+	}
+	return j, nil
+}
+
+func (s *sqliteDB) UpdatePrintJobStatus(id string, status models.PrintJobStatus, errorMsg string) error {
+	_, err := s.db.Exec(`
+		UPDATE print_jobs
+		SET status = ?, error_message = ?, updated_at = ?
+		WHERE id = ?
+	`, status, errorMsg, time.Now().Unix(), id)
+	return err
+}
+
+func (s *sqliteDB) DeletePrintJob(id string) error {
+	_, err := s.db.Exec(`DELETE FROM print_jobs WHERE id = ?`, id)
+	return err
+}

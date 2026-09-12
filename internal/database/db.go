@@ -142,5 +142,12 @@ type DB interface {
 	GetIdempotencyResponse(key string) ([]byte, error)
 	SaveIdempotencyResponse(key string, response []byte) error
 
+	// Print Queue
+	CreatePrintJob(job models.PrintJob) error
+	ListPrintJobs(limit int) ([]models.PrintJob, error)
+	GetPrintJob(id string) (models.PrintJob, error)
+	UpdatePrintJobStatus(id string, status models.PrintJobStatus, errorMsg string) error
+	DeletePrintJob(id string) error
+
 	Close()
 }

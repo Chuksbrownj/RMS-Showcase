@@ -23,6 +23,7 @@ const (
 	EventOrderCreated         EventType = "ORDER_CREATED"
 	EventSubTicketUpdated     EventType = "SUBTICKET_UPDATED"
 	EventSystemNotification   EventType = "SYSTEM_NOTIFICATION"
+	EventPrintJobQueued       EventType = "PRINT_JOB_QUEUED"
 )
 
 type Event struct {
@@ -487,3 +488,9 @@ func subticketWorkspaceOfPayload(payload interface{}) models.WorkspaceID {
 	return ""
 }
 
+
+func (h *Hub) BroadcastPrintJobQueued(payload interface{}) {
+	h.dispatchEvent(EventPrintJobQueued, payload, func(c *Client) bool {
+		return c.Type == ClientDashboard || c.Type == ClientTablet
+	})
+}

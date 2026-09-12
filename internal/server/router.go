@@ -200,6 +200,20 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 		printerHandler.DeletePrinter,
 	)
 
+	// Print Queue
+	api.Get("/print/jobs",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender),
+		printerHandler.ListPrintJobs,
+	)
+	api.Post("/print/jobs/:id/resume",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender),
+		printerHandler.ResumePrintJob,
+	)
+	api.Delete("/print/jobs/:id",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender),
+		printerHandler.DeletePrintJob,
+	)
+
 	// Xprinter XP-80T CLI print outlet
 	api.Get("/printers/xprinter/status",
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager),

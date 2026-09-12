@@ -8,6 +8,7 @@
  */
 
 import { transactionStore } from '../transactionStore.js';
+import { printQueueStore } from '../printQueueStore.js';
 import { showToast } from '../main.js';
 import { printReceipt } from '../receiptPrinter.js';
 import { formatCurrency } from '../formatCurrency.js';
@@ -16,9 +17,10 @@ import { openCashDrawerAuditModal } from '../components/cashDrawerAuditModal.js'
 import { getWorkspaceId } from '../auth.js';
 
 let unsubscribe = null;
+let unsubscribeQueue = null;
 
 // Filter state
-let activeFilter = 'all';
+let activeFilter = 'today';
 let selectedCategory = 'ALL';
 let selectedPaymentMethod = 'ALL';
 let selectedTransactionStatus = 'ALL';
@@ -34,6 +36,7 @@ const PAYMENT_METHODS = [
 
 export function mountTransactions(el) {
   if (unsubscribe) unsubscribe();
+  if (unsubscribeQueue) unsubscribeQueue();
 
   // ── Workspace change listener ───────────────────────────────────────────
   // Remove any previous listener to avoid duplicates when the screen remounts.
@@ -56,7 +59,11 @@ export function mountTransactions(el) {
   if (typeof transactionStore.fetchTransactions === 'function') {
     transactionStore.fetchTransactions().catch(() => {});
   }
+  if (typeof printQueueStore.fetchJobs === 'function') {
+    printQueueStore.fetchJobs().catch(() => {});
+  }
   unsubscribe = transactionStore.subscribe(() => renderTransactions(el));
+  unsubscribeQueue = printQueueStore.subscribe(() => renderTransactions(el));
   renderTransactions(el);
 }
 
@@ -167,6 +174,55 @@ function renderTransactions(el) {
         ` : ''}
       </div>
     </header>
+
+    ${(() => {
+      const jobs = printQueueStore.jobs || [];
+      const pendingJobs = jobs.filter(j => j.status === 'FAILED_QUEUED' || j.status === 'PENDING');
+      
+      return `
+        <div class="card" style="margin-bottom:16px; background:${pendingJobs.length === 0 ? 'var(--color-surface)' : '#FEF2F2'}; border:1px ${pendingJobs.length === 0 ? 'dashed var(--color-surface-container-high)' : 'solid #FCA5A5'}; border-radius:16px; flex-shrink:0;">
+          <div 
+            onclick="const body = this.nextElementSibling; body.style.display = body.style.display === 'none' ? 'block' : 'none';" 
+            style="display:flex; align-items:center; gap:8px; padding:16px; cursor:pointer; user-select:none;"
+          >
+            <span class="material-symbols-outlined" style="color:${pendingJobs.length === 0 ? 'var(--color-on-surface-variant)' : '#DC2626'};">
+              ${pendingJobs.length === 0 ? 'print' : 'print_disabled'}
+            </span>
+            <h3 style="margin:0; font-size:14px; color:${pendingJobs.length === 0 ? 'var(--color-on-surface-variant)' : '#991B1B'}; flex:1;">
+              Offline Print Jobs (${pendingJobs.length})
+            </h3>
+            <span class="material-symbols-outlined" style="color:var(--color-on-surface-variant); font-size:20px;">expand_more</span>
+          </div>
+          
+          <div style="display:${pendingJobs.length === 0 ? 'none' : 'block'}; padding:0 16px 16px 16px;">
+            ${pendingJobs.length === 0 ? `
+              <div style="font-size:13px; color:var(--color-on-surface-variant); opacity:0.8; margin-top:-8px;">
+                No offline print jobs currently queued. All jobs have been dispatched successfully.
+              </div>
+            ` : `
+              <div style="display:flex; flex-direction:column; gap:8px; max-height:200px; overflow-y:auto;">
+                ${pendingJobs.map(job => `
+                  <div style="display:flex; justify-content:space-between; align-items:center; background:#fff; padding:12px; border-radius:12px; border:1px solid #FEE2E2;">
+                    <div>
+                      <div style="font-weight:700; font-size:13px; color:#7F1D1D;">Order ${job.order_id.slice(-6).toUpperCase()}</div>
+                      <div style="font-size:12px; color:#991B1B;">${job.items_summary}</div>
+                    </div>
+                    <div style="display:flex; gap:8px;">
+                      <button class="btn btn-sm tx-btn-resume" data-id="${job.id}" style="background:#EF4444; color:#fff; border-radius:8px; font-weight:700; padding:6px 12px; border:none; cursor:pointer;">
+                        Resume
+                      </button>
+                      <button class="btn btn-sm tx-btn-dismiss" data-id="${job.id}" style="background:transparent; color:#991B1B; border:1px solid #FCA5A5; border-radius:8px; font-weight:600; padding:6px 12px; cursor:pointer;">
+                        Dismiss
+                      </button>
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
+            `}
+          </div>
+        </div>
+      `;
+    })()}
 
     <!-- Filter Bar (Date Presets + Station / Category + Payment Method Pill Group) -->
     <div class="card" style="background:var(--color-surface); border-radius:16px; padding:14px 18px; display:flex; align-items:center; justify-content:flex-start; gap:16px; box-shadow:var(--shadow-card); border:1px solid var(--color-surface-container-high); overflow-x:auto; flex-shrink:0;">
@@ -328,6 +384,41 @@ function bindFilterEvents(el) {
       activeFilter = 'custom';
       renderTransactions(el);
     }
+  });
+
+  // Print Queue Resume
+  el.querySelectorAll('.tx-btn-resume').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.id;
+      btn.disabled = true;
+      btn.textContent = 'Retrying...';
+      try {
+        await printQueueStore.resumeJob(id);
+        showToast('Print job successfully resumed', 'success');
+      } catch (err) {
+        showToast('Printer is still unreachable', 'error');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Resume';
+      }
+    });
+  });
+
+  // Print Queue Dismiss
+  el.querySelectorAll('.tx-btn-dismiss').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.id;
+      if (confirm('Dismiss this failed print job? It will be removed from the queue permanently.')) {
+        btn.disabled = true;
+        try {
+          await printQueueStore.deleteJob(id);
+          showToast('Print job dismissed', 'info');
+        } catch (err) {
+          showToast('Failed to dismiss job', 'error');
+          btn.disabled = false;
+        }
+      }
+    });
   });
 
   
