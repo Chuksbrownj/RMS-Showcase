@@ -1253,10 +1253,10 @@ function renderPendingBillsModal(el) {
             </div>
           </div>
           <div style="display:flex; flex-direction:column; gap:6px; min-width:140px;">
-            <button class="btn btn-outline btn-sm btn-cancel-pending-bill" data-table="${tab.table}" style="border:1px solid #FF5252; color:#FF5252; font-weight:700; height:36px; padding:0 14px; margin-bottom:4px; display:flex; align-items:center; justify-content:center; gap:6px;">
+            <button class="btn btn-outline btn-sm btn-cancel-pending-bill" data-table="${tab.table}" data-order-id="${tab.orderId}" style="border:1px solid #FF5252; color:#FF5252; font-weight:700; height:36px; padding:0 14px; margin-bottom:4px; display:flex; align-items:center; justify-content:center; gap:6px;">
               <span class="material-symbols-outlined" style="font-size:18px;">cancel</span> Cancel Order
             </button>
-            <button class="btn btn-primary btn-sm btn-load-pending-bill" data-table="${tab.table}" style="background:#4BDCA1; color:#0d1f17; font-weight:700; height:36px; padding:0 14px; display:flex; align-items:center; justify-content:center; gap:6px;">
+            <button class="btn btn-primary btn-sm btn-load-pending-bill" data-table="${tab.table}" data-order-id="${tab.orderId}" style="background:#4BDCA1; color:#0d1f17; font-weight:700; height:36px; padding:0 14px; display:flex; align-items:center; justify-content:center; gap:6px;">
               <span class="material-symbols-outlined" style="font-size:18px;">payments</span> Settle Bill
             </button>
           </div>
@@ -1434,7 +1434,7 @@ function bindEvents(el) {
       const ctx = posStore.getTableContext();
       if (ctx.tableId) {
         tableStore.saveHeldCart(ctx.tableId, held.cart, held.total);
-        tableStore.updateTableStatus(ctx.tableId, 'OCCUPIED', {
+        tableStore.updateTable(ctx.tableId, {
           guestCount: held.guests || posStore.getGuests(),
           waiter: ctx.serverName || 'Staff',
         });
@@ -1696,7 +1696,8 @@ function bindEvents(el) {
       const cancelBtn = e.target.closest('.btn-cancel-pending-bill');
       if (cancelBtn) {
         const table = cancelBtn.dataset.table;
-        const tab = posStore.state.openTabs[table];
+        const orderId = cancelBtn.dataset.orderId || table;
+        const tab = posStore.getOpenTab(orderId);
         if (!tab) return;
         const orderNum = String(tab.orderId || tab.orderNumber || '').substring(0, 6).toUpperCase() || table;
 
@@ -1716,7 +1717,7 @@ function bindEvents(el) {
                 tab.cart.forEach(c => inventoryStore.increment(c.item.id, c.qty));
               }
               // Send cancel to backend with override PIN
-              await posStore.cancelOrder(table, { overridePin: manager.pin || '', reason });
+              await posStore.cancelOrder(orderId, { overridePin: manager.pin || '', reason });
               if (posStore.getCurrentTable() === String(table)) {
                 posStore.resetOrderState();
               }
@@ -1736,7 +1737,8 @@ function bindEvents(el) {
       const loadBtn = e.target.closest('.btn-load-pending-bill');
       if (loadBtn) {
         const table = loadBtn.dataset.table;
-        const tab = posStore.loadOpenTabIntoCart(table);
+        const orderId = loadBtn.dataset.orderId || table;
+        const tab = posStore.loadOpenTabIntoCart(orderId);
         if (tab) {
           if (tab.discount) {
             activeDiscount = { ...tab.discount };
@@ -1786,7 +1788,7 @@ function bindEvents(el) {
         try {
           const tbl = tableStore.getTableByNumber(Number(resumed.table));
           if (tbl) {
-            tableStore.updateTableStatus(tbl.id, 'OCCUPIED', {
+            tableStore.updateTable(tbl.id, {
               guestCount: resumed.guests,
               heldCart: null,
             });
@@ -2546,7 +2548,7 @@ async function submitOrder(el) {
       const num = parseInt(currentTable, 10);
       const tbl = (!isNaN(num) ? tableStore.getTableByNumber(num) : null) || (ctx.tableId ? tableStore.getTableById(ctx.tableId) : null);
       if (tbl) {
-        tableStore.updateTableStatus(tbl.id, 'OCCUPIED', {
+        tableStore.updateTable(tbl.id, {
           currentOrderId: finalOrderId,
           orderTotal: total,
           waiter: ctx.serverName || 'Staff',

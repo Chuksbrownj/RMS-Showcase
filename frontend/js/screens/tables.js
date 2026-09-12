@@ -617,7 +617,6 @@ function renderTableDrawer(tableId) {
           <span class="material-symbols-outlined">check_circle</span> Clear Table
         </button>
       ` : ''}
-
       <!-- Quick Status Change -->
       <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:4px;">
         ${['AVAILABLE','OCCUPIED','RESERVED','BILLED'].filter(s => s !== t.status).map(s => `
@@ -625,6 +624,26 @@ function renderTableDrawer(tableId) {
             ${s}
           </button>
         `).join('')}
+      </div>
+      
+      <!-- Table Notes -->
+      <div style="margin-top:20px; padding-top:16px; border-top:1px solid var(--color-surface-container-high);">
+        <h4 class="text-label-md" style="color:var(--color-on-surface); font-weight:700; margin-bottom:8px;">Table Notes</h4>
+        <div style="display:flex; gap:8px; margin-bottom:12px;">
+          <input type="text" id="drawer-note-input" class="input" placeholder="Add a note..." style="flex:1; font-size:12px; height:32px;">
+          <button class="btn btn-secondary btn-sm drawer-action" data-action="add-note" data-table-id="${t.id}" style="height:32px; padding:0 12px;">Add</button>
+        </div>
+        <div style="display:flex; flex-direction:column; gap:6px; max-height:150px; overflow-y:auto;">
+          ${(t.notes || []).map(note => `
+            <div style="display:flex; justify-content:space-between; align-items:flex-start; padding:8px; background:var(--color-surface-container); border-radius:8px;">
+              <span class="text-body-sm" style="font-size:12px; color:var(--color-on-surface); flex:1; word-break:break-word;">${note.text}</span>
+              <button class="btn-icon drawer-action" data-action="delete-note" data-table-id="${t.id}" data-note-id="${note.id}" style="width:24px; height:24px; min-height:24px; color:var(--color-error); padding:0;">
+                <span class="material-symbols-outlined" style="font-size:16px;">delete</span>
+              </button>
+            </div>
+          `).join('')}
+          ${(!t.notes || t.notes.length === 0) ? `<span class="text-label-sm text-on-surface-variant" style="font-style:italic;">No notes added yet.</span>` : ''}
+        </div>
       </div>
     </div>`;
 }
@@ -1222,6 +1241,22 @@ async function handleDrawerAction(action, tableId, el, statusOverride) {
   if (!t) return;
 
   switch (action) {
+    case 'add-note': {
+      const input = el.querySelector('#drawer-note-input');
+      if (input && input.value.trim()) {
+        tableStore.addTableNote(tableId, input.value.trim());
+        renderCurrentView(el);
+      }
+      break;
+    }
+    case 'delete-note': {
+      const noteId = event.currentTarget.dataset.noteId || event.target.closest('.drawer-action').dataset.noteId;
+      if (noteId) {
+        tableStore.deleteTableNote(tableId, noteId);
+        renderCurrentView(el);
+      }
+      break;
+    }
     case 'pay-clear': {
       drawerOpen = false;
       selectedTableId = null;

@@ -591,11 +591,14 @@ class PosStore {
     }).sort((a, b) => a.openedAt - b.openedAt);
   }
 
-  getOpenTab(table) {
+  getOpenTab(tableOrOrderId) {
     if (!this.state.openTabs) return null;
-    const tab = this.state.openTabs[table];
+    let tab = this.state.openTabs[tableOrOrderId];
+    if (!tab) {
+      tab = Object.values(this.state.openTabs).find(t => t.table === String(tableOrOrderId));
+    }
     if (!tab) return null;
-    return Array.isArray(tab.cart) ? tab : { cart: Array.isArray(tab) ? tab : [] };
+    return Array.isArray(tab.cart) ? tab : { ...tab, cart: Array.isArray(tab) ? tab : [] };
   }
 
   setServer(employee) {
@@ -619,7 +622,8 @@ class PosStore {
 
   saveOpenTab(table, cart, metadata = {}) {
     if (!this.state.openTabs) this.state.openTabs = {};
-    const existing = this.state.openTabs[table] || {};
+    const orderId = metadata.orderId || (() => { const c='0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'; let s=''; for(let i=0;i<6;i++) s+=c[Math.floor(Math.random()*c.length)]; return s; })();
+    const existing = this.state.openTabs[orderId] || {};
     const currentServer = this.getServer() || { id: 'unknown', name: 'Staff', role: 'STAFF' };
     
     // Fallback deep clone in case of circular references
@@ -631,7 +635,7 @@ class PosStore {
       clonedCart = cart.map(c => ({ ...c }));
     }
     
-    this.state.openTabs[table] = {
+    this.state.openTabs[orderId] = {
       table: String(table),
       tableName: metadata.tableName || `Table ${table}`,
       guests: metadata.guests || this.getGuests(),
@@ -639,7 +643,7 @@ class PosStore {
       serverStaffId: metadata.serverStaffId || currentServer.id,
       serverRole: metadata.serverRole || currentServer.role,
       orderNumber: metadata.orderNumber || this.getCurrentOrderNumber(),
-      orderId: metadata.orderId || (() => { const c='0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'; let s=''; for(let i=0;i<6;i++) s+=c[Math.floor(Math.random()*c.length)]; return s; })(),
+      orderId: orderId,
       openedAt: existing.openedAt || Date.now(),
       cart: clonedCart,
       discount: metadata.discount || existing.discount || { type: 'percent', value: 0 },
@@ -673,22 +677,32 @@ class PosStore {
     return tabData;
   }
 
-  async clearOpenTab(table, orderIdToClear = null) {
+  async clearOpenTab(tableOrOrderId, orderIdToClear = null) {
     let orderId = orderIdToClear;
-    if (!orderId && this.state.openTabs && this.state.openTabs[table]) {
-      const tab = this.state.openTabs[table];
-      orderId = tab.orderId || tab.orderNumber;
+    let table = tableOrOrderId;
+    
+    if (this.state.openTabs && this.state.openTabs[tableOrOrderId]) {
+      orderId = tableOrOrderId;
+      table = this.state.openTabs[orderId].table;
+    } else if (!orderId && this.state.openTabs) {
+      const tab = Object.values(this.state.openTabs).find(t => t.table === String(tableOrOrderId));
+      if (tab) {
+        orderId = tab.orderId;
+        table = tab.table;
+      }
     }
 
-    if (this.state.openTabs) {
-      delete this.state.openTabs[table];
+    if (orderId && this.state.openTabs) {
+      delete this.state.openTabs[orderId];
     }
     
-    if (this.state.tableDrafts) {
-      this.state.tableDrafts[table] = [];
+    const remainingForTable = Object.values(this.state.openTabs || {}).filter(t => t.table === String(table));
+    if (remainingForTable.length === 0) {
+      if (this.state.tableDrafts) {
+        this.state.tableDrafts[table] = [];
+      }
+      this.setCartStatus(table, 'new');
     }
-    
-    this.setCartStatus(table, 'new');
 
     if (orderId && Array.isArray(this.state.heldOrders)) {
       this.state.heldOrders = this.state.heldOrders.filter(h => h.id !== orderId && h.orderNumber !== orderId);
@@ -737,7 +751,10 @@ class PosStore {
    */
 
   async cancelOrder(tableId, { overridePin = '', reason = '' } = {}) {
-    const tab = this.state.openTabs[tableId];
+    let tab = this.state.openTabs[tableId];
+    if (!tab) {
+      tab = Object.values(this.state.openTabs || {}).find(t => t.table === String(tableId));
+    }
     if (!tab) return;
     
     const orderId = tab.orderId || tab.orderNumber;
