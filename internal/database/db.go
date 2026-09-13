@@ -71,6 +71,7 @@ type DB interface {
 	DeleteInventory(itemID string) error
 	DeductInventory(itemID string, quantity float64) error
 	DeductInventoryBatch(items []StockDeduction) error
+	RestockInventoryBatch(items []StockDeduction) error
 
 	// SubTickets
 	UpdateSubTicketStatus(orderID, subTicketID, status string) error

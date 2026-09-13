@@ -813,7 +813,7 @@ function renderGrid(el) {
   }
 
   grid.innerHTML = items.map(item => {
-    const inCart = cart.find(c => c.item.id === item.id);
+    const inCart = cart.find(c => c.item?.id === item.id);
     // Zero OR negative stock is out of stock — never render a negative count.
     const isOutOfStock = item.quantity <= 0;
     const isLowStock = item.quantity > 0 && item.quantity <= (item.minThreshold || 6);
@@ -2588,7 +2588,7 @@ setTimeout(() => {
       const cart = posStore.getCurrentCart();
       const itemsCount = cart.reduce((sum, c) => sum + c.qty, 0);
       let subtotal = 0;
-      cart.forEach(c => { subtotal += c.qty * (c.item.sellingPrice || c.item.price || 0); });
+      cart.forEach(c => { subtotal += c.qty * (c.item?.sellingPrice || c.item?.price || 0); });
 
       const fabText = document.getElementById("mobile-cart-fab-text");
       if (fabText) {

@@ -50,6 +50,7 @@ func Open(path, passphrase string) (DB, error) {
 		"PRAGMA journal_mode=WAL;",
 		"PRAGMA foreign_keys=ON;",
 		"PRAGMA synchronous=NORMAL;",
+		"PRAGMA busy_timeout=5000;",
 	}
 	for _, p := range pragmas {
 		if _, err := db.Exec(p); err != nil {
@@ -1248,6 +1249,40 @@ func (s *sqliteDB) DeductInventoryBatch(items []StockDeduction) error {
 				return fmt.Errorf("%w: %s", ErrInventoryNotFound, it.ItemID)
 			}
 			return &InsufficientStockError{ItemID: it.ItemID, Available: available, Requested: it.Quantity}
+		}
+	}
+	return tx.Commit()
+}
+
+// RestockInventoryBatch returns stock for an entire order inside one transaction.
+func (s *sqliteDB) RestockInventoryBatch(items []StockDeduction) error {
+	if len(items) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	for _, it := range items {
+		if it.Quantity < 0 {
+			return fmt.Errorf("inventory restock quantity for %s must be non-negative", it.ItemID)
+		}
+		res, err := tx.Exec(
+			`UPDATE inventory SET quantity = quantity + ? WHERE item_id = ?`,
+			it.Quantity, it.ItemID,
+		)
+		if err != nil {
+			return fmt.Errorf("restock %s: %w", it.ItemID, err)
+		}
+		n, _ := res.RowsAffected()
+		if n == 0 {
+			// Item not found, could just ignore or return error. Returning error to be safe.
+			return fmt.Errorf("%w: %s", ErrInventoryNotFound, it.ItemID)
 		}
 	}
 	return tx.Commit()

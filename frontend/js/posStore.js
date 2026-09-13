@@ -81,7 +81,12 @@ class PosStore {
               orderNumber: o.order_number,
               orderId: o.order_id,
               openedAt: new Date(o.created_at).getTime(),
-              cart: o.items || [],
+              cart: (o.items || []).map(i => ({
+                item: { id: i.item_id, name: i.name, price: i.unit_price, sellingPrice: i.unit_price, entity: i.entity_id },
+                qty: i.quantity,
+                notes: i.notes,
+                kitchen_status: 'dispatched'
+              })),
               subTickets: o.sub_tickets || [],
               workspaceId: o.workspace_id,
               orderType: o.order_type
@@ -104,18 +109,35 @@ class PosStore {
             this.state.currentOrderNumber = parsed.currentOrderNumber;
           }
           if (parsed.tableDrafts && typeof parsed.tableDrafts === 'object') {
-            this.state.tableDrafts = { ...parsed.tableDrafts, ...this.state.tableDrafts };
+            const sanitizedDrafts = {};
+            for (const [key, cart] of Object.entries(parsed.tableDrafts)) {
+              if (Array.isArray(cart) && cart.every(c => c.item && c.item.id)) {
+                sanitizedDrafts[key] = cart;
+              }
+            }
+            this.state.tableDrafts = { ...sanitizedDrafts, ...this.state.tableDrafts };
           }
           if (parsed.cartStatus && typeof parsed.cartStatus === 'object') {
             this.state.cartStatus = { ...this.state.cartStatus, ...parsed.cartStatus };
           }
-          if (Array.isArray(parsed.heldOrders) && parsed.heldOrders.length > 0) {
-            const existingHeldIds = new Set(this.state.heldOrders.map(h => h.id));
+          if (Array.isArray(parsed.heldOrders)) {
+            const ONE_DAY = 24 * 60 * 60 * 1000;
+            const existingHeldMap = new Map(this.state.heldOrders.map(h => [h.id, h]));
+            
             parsed.heldOrders.forEach(h => {
-              if (!existingHeldIds.has(h.id)) {
-                this.state.heldOrders.push(h);
+              const localH = existingHeldMap.get(h.id);
+              if (!localH) {
+                if (!h.deleted || (Date.now() - (h.deletedAt || 0) < ONE_DAY)) {
+                  this.state.heldOrders.push(h);
+                }
+              } else {
+                if (h.deleted && !localH.deleted) {
+                  localH.deleted = true;
+                  localH.deletedAt = h.deletedAt || Date.now();
+                }
               }
             });
+            this.state.heldOrders = this.state.heldOrders.filter(h => !h.deleted || (Date.now() - (h.deletedAt || 0) < ONE_DAY));
           }
         }
       }
@@ -196,13 +218,22 @@ class PosStore {
       }
       const parsed = JSON.parse(data);
         if (parsed && typeof parsed === 'object') {
+          // Sanitize table drafts to prevent crashes from malformed items
+          const rawDrafts = (parsed.tableDrafts && typeof parsed.tableDrafts === 'object') ? parsed.tableDrafts : DEFAULT_POS_STATE.tableDrafts;
+          const sanitizedDrafts = {};
+          for (const [key, cart] of Object.entries(rawDrafts)) {
+            if (Array.isArray(cart) && cart.every(c => c.item && c.item.id)) {
+              sanitizedDrafts[key] = cart;
+            }
+          }
+
           return {
             currentOrderNumber: Number(parsed.currentOrderNumber) || DEFAULT_POS_STATE.currentOrderNumber,
             currentTable: String(parsed.currentTable || DEFAULT_POS_STATE.currentTable),
             orderType: parsed.orderType || DEFAULT_POS_STATE.orderType,
             guests: Number(parsed.guests) || DEFAULT_POS_STATE.guests,
-            tableDrafts: (parsed.tableDrafts && typeof parsed.tableDrafts === 'object') ? parsed.tableDrafts : DEFAULT_POS_STATE.tableDrafts,
-              rejectedOrders: Array.isArray(parsed.rejectedOrders) ? parsed.rejectedOrders : [],
+            tableDrafts: sanitizedDrafts,
+            rejectedOrders: Array.isArray(parsed.rejectedOrders) ? parsed.rejectedOrders : [],
             cartStatus: (parsed.cartStatus && typeof parsed.cartStatus === 'object') ? parsed.cartStatus : DEFAULT_POS_STATE.cartStatus,
             openTabs: (parsed.openTabs && typeof parsed.openTabs === 'object') ? parsed.openTabs : DEFAULT_POS_STATE.openTabs,
             heldOrders: Array.isArray(parsed.heldOrders) ? parsed.heldOrders : DEFAULT_POS_STATE.heldOrders,
@@ -420,7 +451,7 @@ class PosStore {
     const total = Number((subtotal * 1.05).toFixed(2));
 
     const heldItem = {
-      id: `hold_${Date.now().toString().slice(-4)}`,
+      id: `hold_${Date.now()}_${Math.floor(Math.random()*10000)}`,
       orderNumber: this.getCurrentOrderNumber(),
       table: tbl,
       guests: this.getGuests(),
@@ -438,6 +469,16 @@ class PosStore {
 
     this.state.heldOrders.unshift(heldItem);
     this.state.tableDrafts[tbl] = [];
+    
+    // Auto-advance to a new Walk-in session if we just held a Walk-in
+    if (String(tbl).startsWith('Walk-in')) {
+      const uniqueId = `Walk-in-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 1000)}`;
+      this.state.currentTable = uniqueId;
+      this.state.tableDrafts[uniqueId] = [];
+      if (this.state.cartStatus) this.state.cartStatus[uniqueId] = 'new';
+      this.state.currentOrderNumber = (this.state.currentOrderNumber || 101) + 1;
+    }
+
     this._notify();
     return heldItem;
   }
@@ -446,8 +487,10 @@ class PosStore {
     if (!Array.isArray(this.state.heldOrders)) return null;
     const idx = this.state.heldOrders.findIndex(h => h.id === heldId);
     if (idx === -1) return null;
-
-    const held = this.state.heldOrders.splice(idx, 1)[0];
+    
+    const held = JSON.parse(JSON.stringify(this.state.heldOrders[idx]));
+    this.state.heldOrders[idx].deleted = true;
+    this.state.heldOrders[idx].deletedAt = Date.now();
     this.state.currentTable = held.table || '12';
     this.state.guests = held.guests || 2;
     if (held.orderNumber) {
@@ -461,7 +504,11 @@ class PosStore {
 
   deleteHeldOrder(heldId) {
     if (!Array.isArray(this.state.heldOrders)) return;
-    this.state.heldOrders = this.state.heldOrders.filter(h => h.id !== heldId);
+    const idx = this.state.heldOrders.findIndex(h => h.id === heldId);
+    if (idx !== -1) {
+      this.state.heldOrders[idx].deleted = true;
+      this.state.heldOrders[idx].deletedAt = Date.now();
+    }
     this._notify();
   }
 
@@ -473,10 +520,12 @@ class PosStore {
     if (!Array.isArray(this.state.heldOrders)) return [];
     const currentWs = typeof getWorkspaceId === 'function' ? getWorkspaceId() : '';
     return this.state.heldOrders.filter(h => {
-       let hWs = h.workspaceId || '';
-       if (hWs === '') hWs = 'RESTAURANT';
-       if (currentWs === '') return hWs === 'RESTAURANT' || hWs === 'BAR_GRILL';
-       return hWs === currentWs;
+      if (h.deleted) return false;
+      if (!h.cart || h.cart.length === 0) return false;
+      let hWs = h.workspaceId || '';
+      if (hWs === '') hWs = 'RESTAURANT';
+      if (currentWs === '') return hWs === 'RESTAURANT' || hWs === 'BAR_GRILL';
+      return hWs === currentWs;
     });
   }
 

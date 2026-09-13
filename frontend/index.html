@@ -91,9 +91,12 @@
       </div>
       <div class="top-header__actions">
         <!-- Theme Toggle Button (Light/Dark Mode) -->
+        <button type="button" id="global-refresh-btn" title="Refresh App State" style="background:transparent; border:none; color:var(--color-on-surface-variant); cursor:pointer; padding:8px; display:flex; align-items:center; justify-content:center; border-radius:50%; margin-right:8px; transition: transform 0.2s, color 0.2s;">
+          <span class="material-symbols-outlined" style="font-size:22px;">refresh</span>
+        </button>
         <!-- Notification Bell with Dropdown -->
-            <div style="position:relative; margin-right:8px; display:flex; align-items:center;" id="notification-container">
-              <button type="button" id="notification-bell-btn" title="Notifications" style="background:transparent; border:none; color:var(--color-on-surface-variant); cursor:pointer; padding:8px; display:flex; align-items:center; justify-content:center; border-radius:50%;">
+        <div style="position:relative; margin-right:8px; display:flex; align-items:center;" id="notification-container">
+          <button type="button" id="notification-bell-btn" title="Notifications" style="background:transparent; border:none; color:var(--color-on-surface-variant); cursor:pointer; padding:8px; display:flex; align-items:center; justify-content:center; border-radius:50%;">
                 <span class="material-symbols-outlined" style="font-size:22px;">notifications</span>
                 <span id="notification-badge" style="display:none; position:absolute; top:0; right:0; min-width:16px; height:16px; background-color:#EF4444; color:white; font-size:10px; font-weight:bold; border-radius:10px; align-items:center; justify-content:center; padding:0 4px; border:2px solid var(--color-surface);">0</span>
               </button>

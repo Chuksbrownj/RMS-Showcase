@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"math/rand"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -95,8 +96,12 @@ func (h *Handler) AppendToOrder(c *fiber.Ctx) error {
 			return c.Send(dbResponse)
 		}
 	}
+	// Normalize numeric table IDs from the frontend (e.g. "5" -> "tbl_05")
+	if tblNum, err := strconv.Atoi(req.TableID); err == nil {
+		req.TableID = fmt.Sprintf("tbl_%02d", tblNum)
+	}
 
-	isWalkInTable := strings.HasPrefix(strings.ToLower(req.TableID), "walk-in")
+	isWalkInTable := strings.HasPrefix(strings.ToLower(req.TableID), "walk-in") || strings.ToLower(req.TableID) == "takeout"
 	if req.OrderType == "WALK_IN" && !isWalkInTable {
 		return fiber.NewError(fiber.StatusBadRequest, "WALK_IN orders cannot be assigned to a physical table")
 	}
@@ -284,8 +289,12 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 			return c.Send(dbResponse)
 		}
 	}
+	// Normalize numeric table IDs from the frontend (e.g. "5" -> "tbl_05")
+	if tblNum, err := strconv.Atoi(req.TableID); err == nil {
+		req.TableID = fmt.Sprintf("tbl_%02d", tblNum)
+	}
 
-	isWalkInTable := strings.HasPrefix(strings.ToLower(req.TableID), "walk-in")
+	isWalkInTable := strings.HasPrefix(strings.ToLower(req.TableID), "walk-in") || strings.ToLower(req.TableID) == "takeout"
 	if req.OrderType == "WALK_IN" && !isWalkInTable {
 		return fiber.NewError(fiber.StatusBadRequest, "WALK_IN orders cannot be assigned to a physical table")
 	}
@@ -716,10 +725,32 @@ func (h *Handler) CancelOrder(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusInternalServerError, fmt.Sprintf("cancel failed: %v", err))
 	}
 
-	// Free the table if it was a DINE_IN order
+	// Fetch order details to free table and restock inventory
 	order, err := h.db.GetOrder(orderID)
-	if err == nil && order.OrderType == "DINE_IN" && order.TableID != "" {
-		h.db.UpdateTableStatus(order.TableID, "AVAILABLE")
+	if err == nil && order != nil {
+		// Free the table if it was a DINE_IN order
+		if order.OrderType == "DINE_IN" && order.TableID != "" {
+			h.db.UpdateTableStatus(order.TableID, "AVAILABLE")
+		}
+
+		// Calculate restock quantities and update inventory
+		var restockItems []database.StockDeduction
+		for _, item := range order.Items {
+			if item.Quantity > 0 {
+				restockItems = append(restockItems, database.StockDeduction{
+					ItemID:   item.ItemID,
+					Quantity: float64(item.Quantity),
+				})
+			}
+		}
+
+		if len(restockItems) > 0 {
+			if restockErr := h.db.RestockInventoryBatch(restockItems); restockErr != nil {
+				log.Printf("[ORDER] inventory restock failed for cancelled order %s: %v", orderID, restockErr)
+			} else {
+				log.Printf("[ORDER] successfully restocked %d items for cancelled order %s", len(restockItems), orderID)
+			}
+		}
 	}
 
 	// Broadcast status change to all clients

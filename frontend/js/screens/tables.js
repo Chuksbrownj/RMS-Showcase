@@ -73,7 +73,8 @@ function renderCurrentView(el) {
    ════════════════════════════════════════════════════════════════════════════ */
 
 function getRestrictedZones() {
-  return { zones: tableStore.getZones(), showAll: true };
+  const zones = tableStore.getZones();
+  return { zones, showAll: zones.length > 1 };
 }
 
 function renderShell() {
@@ -134,7 +135,17 @@ function renderShell() {
 
     <!-- Zone Tabs -->
     <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-      ${showAllZonesButton ? `<button class="tx-filter-btn ${activeZone === null ? 'tx-filter-btn--active' : ''}" data-zone-filter="all">All Zones</button>` : ''}
+      ${(() => {
+        if (!showAllZonesButton) return '';
+        let label = 'All Zones';
+        if (typeof getWorkspaceId === 'function') {
+          const ws = getWorkspaceId();
+          if (ws === 'RESTAURANT') label = 'Restaurant';
+          else if (ws === 'BAR_GRILL') label = 'Bar';
+          else if (ws === 'all' || !ws) label = 'All';
+        }
+        return `<button class="tx-filter-btn ${activeZone === null ? 'tx-filter-btn--active' : ''}" data-zone-filter="all">${label}</button>`;
+      })()}
       ${zones.map(z => {
         const isEditing = inlineEditZoneId === z.id;
         const isActive = activeZone === z.id;
@@ -1343,7 +1354,7 @@ async function handleDrawerAction(action, tableId, el, statusOverride) {
         try {
           const res = await listOrders();
           if (res && res.orders) {
-             const activeOrder = res.orders.find(o => o.table_id === String(t.tableNumber) && o.status !== 'PAID' && o.status !== 'CANCELLED');
+             const activeOrder = res.orders.find(o => (o.table_id === String(t.tableNumber) || o.table_id === t.id) && o.status !== 'PAID' && o.status !== 'CANCELLED');
              if (activeOrder) {
                posStore.hydrateFromExistingOrder(activeOrder);
                showToast(`Loaded active order for Table ${t.tableNumber}`, 'success');

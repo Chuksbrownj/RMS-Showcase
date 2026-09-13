@@ -840,16 +840,16 @@
   background: transparent;
   color: var(--color-on-surface-variant);
   font-family: var(--font-primary);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
-  border: none;
   cursor: pointer;
-  transition: all var(--duration-fast);
+  border: none;
+  transition: all 0.2s ease;
   white-space: nowrap;
 }
-.tx-filter-btn:hover {
-  color: var(--color-on-surface);
-  background: var(--color-surface-container);
+.tx-filter-btn:not(.tx-filter-btn--active):hover {
+  color: #FFFFFF;
+  background: var(--color-surface-container-high);
 }
 .tx-filter-btn--active {
   background: #FFB703 !important;
@@ -2255,20 +2255,25 @@ n  /* Page setup for thermal printers */
   border: none;
   border-radius: var(--radius-full);
   background: transparent;
-  color: var(--color-on-surface);
+  color: var(--color-on-surface-variant);
   font-family: var(--font-primary);
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease;
+  transition: all 0.2s ease;
 }
-.ws-selector-btn:hover {
+.ws-selector-btn:not(.ws-selector-btn--active):hover {
   background: var(--color-surface-container-high);
   color: #FFFFFF;
 }
 .ws-selector-btn--active {
-  background: var(--color-primary-container);
-  color: var(--color-on-primary-container);
+  background: #FFB703 !important;
+  color: #141210 !important;
+  font-weight: 700 !important;
+}
+.ws-selector-btn--active:hover {
+  background: #FFC433 !important;
+  color: #141210 !important;
 }
 
 /* ---- 5. Toolbar buttons: Pending Bills & Held Orders, flat ------------- */

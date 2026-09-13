@@ -123,7 +123,7 @@ export async function printReceipt(orderData, workspaceId = null) {
     // ── Header ─────────────────────────────────────────────────────────────
     lines.push(doubleDivider);
 
-    const businessNameText = receipt.businessName || businessName || 'Restaurant';
+    const businessNameText = 'UJ KITCHEN AND BAR';
     const bNameCenter = center42(businessNameText);
     // Apply ESC/POS Bold Commands
     const CMD_BOLD_ON = String.fromCharCode(0x1B, 0x45, 0x01);
@@ -248,6 +248,7 @@ export async function printReceipt(orderData, workspaceId = null) {
 
     const printBodyHtml = copies.map((text, i) => `
       <div class="receipt-page">
+        <div style="text-align:center; font-size:20px; font-weight:900; margin-bottom:8px; font-family:sans-serif;">UJ KITCHEN AND BAR</div>
         ${showCustomerCopy && i > 0 ? '<div style="text-align:center; font-weight:bold; margin-bottom:8px; font-size:10px;">--- CUSTOMER COPY ---</div>' : ''}
         <pre style="font-family:monospace; font-size:12px; line-height:1.5; white-space:pre-wrap; margin:0; padding:0;">${escapeReceiptHtml(text)}</pre>
         ${i < copies.length - 1 ? '<div style="page-break-after:always; border-bottom:2px dashed #ccc; margin:16px 0;"></div>' : ''}

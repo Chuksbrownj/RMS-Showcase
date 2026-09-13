@@ -95,10 +95,21 @@ document.addEventListener('DOMContentLoaded', async () => {
   route('transactions', mountTransactions, [Roles.MANAGER, Roles.SUPERADMIN]);
   route('superadmin-dashboard', mountSuperAdminDashboard, [Roles.SUPERADMIN]);
 
-  // 2. Hydrate App State FIRST so screens are NEVER rendered with half data
+  // 2. Setup Global Refresh Button
+  const globalRefreshBtn = document.getElementById('global-refresh-btn');
+  if (globalRefreshBtn) {
+    globalRefreshBtn.addEventListener('click', () => {
+      globalRefreshBtn.style.transform = 'rotate(180deg)';
+      setTimeout(() => {
+        window.location.reload();
+      }, 200);
+    });
+  }
+
+  // 3. Hydrate App State FIRST so screens are NEVER rendered with half data
   await bootstrapApp();
 
-  // 3. Init Router - mounts the screen with 100% full hydrated data
+  // 4. Init Router - mounts the screen with 100% full hydrated data
   initRouter();
 
   if (loadingOverlay) loadingOverlay.style.display = 'none';

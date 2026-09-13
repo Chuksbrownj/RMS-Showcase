@@ -23,9 +23,9 @@ const CMD = {
   BOLD_OFF:        new Uint8Array([ESC, 0x45, 0x00]),             // Bold off
   UNDERLINE_ON:    new Uint8Array([ESC, 0x2D, 0x01]),             // Underline on
   UNDERLINE_OFF:   new Uint8Array([ESC, 0x2D, 0x00]),             // Underline off
-  DOUBLE_HEIGHT:   new Uint8Array([GS, 0x21, 0x10]),              // Double height
-  DOUBLE_WIDTH:    new Uint8Array([GS, 0x21, 0x20]),              // Double width
-  DOUBLE_BOTH:     new Uint8Array([GS, 0x21, 0x30]),              // Double height + width
+  DOUBLE_HEIGHT:   new Uint8Array([GS, 0x21, 0x01]),              // Double height
+  DOUBLE_WIDTH:    new Uint8Array([GS, 0x21, 0x10]),              // Double width
+  DOUBLE_BOTH:     new Uint8Array([GS, 0x21, 0x11]),              // Double height + width
   NORMAL:          new Uint8Array([GS, 0x21, 0x00]),              // Normal size
 
   // Alignment
@@ -433,7 +433,7 @@ class ESCPOSClient {
         await this._write(CMD.DOUBLE_BOTH);
         const boldOn = '\x1B\x45\x01';
         const boldOff = '\x1B\x45\x00';
-        await this.writeText(boldOn + doubleCenter(businessName) + boldOff);
+        await this.writeText(boldOn + doubleCenter('UJ KITCHEN AND BAR') + boldOff);
         await this._write(CMD.NORMAL);
 
         // Print wrapped dynamic fields
@@ -505,6 +505,23 @@ class ESCPOSClient {
         if (receipt.showWifiPassword && receipt.wifiPassword) {
           await this.writeText(`Wi-Fi: ${receipt.wifiPassword}`);
           await this.writeText('');
+        }
+
+        // Barcode
+        const barcodeData = String(orderData.orderId).replace(/[^A-Z0-9\-.$/+% ]/gi, '').toUpperCase();
+        if (barcodeData) {
+          await this._write(CMD.ALIGN_CENTER);
+          const bytes = new TextEncoder().encode(barcodeData);
+          const cmd = new Uint8Array([
+            0x1D, 0x68, 60,       // height
+            0x1D, 0x77, 2,        // width
+            0x1D, 0x66, 0,        // HRI font A
+            0x1D, 0x48, 2,        // HRI position below
+            0x1D, 0x6B, 69, bytes.length, ...bytes // CODE39
+          ]);
+          await this._write(cmd);
+          await this.writeText('');
+          await this._write(CMD.ALIGN_LEFT);
         }
 
         // Footer

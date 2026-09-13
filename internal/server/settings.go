@@ -69,6 +69,7 @@ func (h *SettingsHandler) UpdateSettings(c *fiber.Ctx) error {
 	}
 
 	if err := h.db.UpdateSettingsScoped(scopeWorkspace, payload); err != nil {
+		log.Printf("[ERROR] UpdateSettingsScoped failed: %v", err)
 		return fiber.NewError(fiber.StatusInternalServerError, "failed to update settings")
 	}
 
