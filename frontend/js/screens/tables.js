@@ -594,7 +594,12 @@ function renderTableDrawer(tableId) {
 
     <!-- Actions -->
     <div style="display:flex; flex-direction:column; gap:10px;">
-      ${t.status === 'AVAILABLE' ? `
+      ${String(t.id).startsWith('temp-') ? `
+        <div style="padding:12px; background:rgba(255,183,3,0.12); color:#FBAC03; border-radius:8px; margin-bottom:4px; font-size:12px; font-weight:600; display:flex; align-items:center; gap:6px;">
+          <span class="material-symbols-outlined" style="font-size:16px;">warning</span>
+          Table layout unsaved. Save layout to take orders.
+        </div>
+      ` : t.status === 'AVAILABLE' ? `
         <button class="btn btn-primary btn-full drawer-action" data-action="open-pos" data-table-id="${t.id}" style="background:#FFB703; color:#412d00; font-weight:700;">
           <span class="material-symbols-outlined">point_of_sale</span> Open POS Order
         </button>
@@ -810,6 +815,11 @@ function bindShellEvents(el) {
 
   // Save Layout
   el.querySelector('#btn-save-layout')?.addEventListener('click', () => {
+    tableStore.state.tables.forEach(t => {
+      if (String(t.id).startsWith('temp-')) {
+        t.id = t.id.replace('temp-', 'tbl_');
+      }
+    });
     tableStore._save(tableStore.state);
     if (typeof tableStore._syncToBackend === 'function') {
       tableStore._syncToBackend(tableStore.state);

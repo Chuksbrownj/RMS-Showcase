@@ -212,10 +212,14 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to issue token"})
 		}
 		tokenString = signed
+		
+		// Task 1: Audit Log for Login
+		go h.db.RecordAuditLog(userID, req.Username, effectiveWorkspaceID, "LOGIN", "User logged in via PIN", "LOW")
 	} else {
 		// Rust path — already a valid JWT, pass through
 		tokenString = result
 	}
+
 
 	return c.JSON(fiber.Map{"token": tokenString})
 }
@@ -277,6 +281,8 @@ func (h *AuthHandler) LoginBiometric(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to issue token"})
 	}
 
+	// Task 1: Audit Log for LoginBiometric
+	go h.db.RecordAuditLog(staff.ID, staff.Name, string(staff.Role), "LOGIN", "User logged in via Biometrics", "LOW")
 	return c.JSON(fiber.Map{"token": signed})
 }
 

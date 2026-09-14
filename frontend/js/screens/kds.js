@@ -144,6 +144,8 @@ function ticketTotal(ticket) {
 /* ── Mount ───────────────────────────────────────────────────────────────── */
 
 export function mountKds(el) {
+  isInitialKdsRender = true;
+  document.title = 'KDS - UJ Kitchen & Bar';
   if (unsubscribe) unsubscribe();
   if (timerInterval) clearInterval(timerInterval);
 
@@ -162,17 +164,34 @@ export function mountKds(el) {
   timerInterval = setInterval(() => updateTimers(el), 1000);
 }
 
+let seenTicketIds = new Set();
+let isInitialKdsRender = true;
+
 /* ── Kanban Renderer ─────────────────────────────────────────────────────── */
 
 function renderKanban(el) {
   const { pending, preparing, ready } = kdsStore.getState();
   const fulfilledToday = kdsStore.getFulfilledToday();
 
-  // Detect new tickets and play sound
-  if (pending.length > prevPendingCount) {
+  let newArrived = false;
+  
+  const processTicket = (t) => {
+    if (!seenTicketIds.has(t.id)) {
+      seenTicketIds.add(t.id);
+      if (!isInitialKdsRender) {
+        newArrived = true;
+      }
+    }
+  };
+
+  pending.forEach(processTicket);
+  preparing.forEach(t => seenTicketIds.add(t.id));
+  ready.forEach(t => seenTicketIds.add(t.id));
+
+  if (newArrived) {
     playNewTicketSound();
   }
-  prevPendingCount = pending.length;
+  isInitialKdsRender = false;
 
   el.innerHTML = `
   <div class="kds-root" style="display:flex; flex-direction:column; height:100%; padding-top:0;">

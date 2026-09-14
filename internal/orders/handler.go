@@ -137,6 +137,11 @@ func (h *Handler) AppendToOrder(c *fiber.Ctx) error {
 		return err
 	}
 
+	scope := middleware.GetScope(c)
+	if scope != nil {
+		go h.db.RecordAuditLog(scope.UserID, "", scope.WorkspaceScope, "ORDER_APPENDED", "Added "+fmt.Sprint(len(addedItems))+" items to order "+updatedOrder.OrderID, "LOW")
+	}
+
 	for _, st := range newSubTickets {
 		h.hub.BroadcastKDSNewSubticket(st.EntityID, st)
 
@@ -310,6 +315,10 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 	order, err := h.service.CreateOrder(req)
 	if err != nil {
 		return fiber.NewError(fiber.StatusUnprocessableEntity, err.Error())
+	}
+
+	if scope != nil {
+		go h.db.RecordAuditLog(scope.UserID, "", scope.WorkspaceScope, "ORDER_CREATED", "Created order "+order.OrderID+" for table "+order.TableID, "LOW")
 	}
 
 	// Persist the order and reserve stock atomically: if any line is already sold out
@@ -528,6 +537,11 @@ func (h *Handler) UpdateSubTicketStatus(c *fiber.Ctx) error {
 	if err := h.db.UpdateSubTicketStatus(orderID, subTicketID, string(req.Status)); err != nil {
 		log.Printf("[ORDER] db status update failed for %s: %v", orderID, err)
 		return fiber.NewError(fiber.StatusInternalServerError, "sub-ticket status could not be persisted")
+	}
+
+	scope := middleware.GetScope(c)
+	if scope != nil {
+		go h.db.RecordAuditLog(scope.UserID, "", scope.WorkspaceScope, "KDS_STATUS_UPDATE", "Updated ticket "+subTicketID+" to "+string(req.Status), "LOW")
 	}
 
 	payload := fiber.Map{

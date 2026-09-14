@@ -1839,7 +1839,7 @@ function bindEvents(el) {
       const ws = (typeof getWorkspaceId === 'function') ? getWorkspaceId() : null;
       let allTables = ws ? tableStore.getTablesForWorkspace(ws) : tableStore.getTables();
       
-      allTables = allTables.filter(t => t.status === 'AVAILABLE');
+      allTables = allTables.filter(t => t.status === 'AVAILABLE' && !String(t.id).startsWith('temp-'));
       const dynamicTables = allTables.map(t => {
         const numStr = String(t.tableNumber);
         return numStr.match(/^\d+$/) ? numStr.padStart(2, '0') : numStr;
@@ -2328,13 +2328,21 @@ async function submitOrder(el) {
     });
   }
 
+  let actualTableId = currentTable;
+  if (!isWalkIn) {
+    const tObj = tableStore.getTableByNumber(Number(currentTable)) || tableStore.getTableByNumber(String(currentTable).replace(/^0+/, ''));
+    if (tObj) {
+      actualTableId = tObj.id;
+    }
+  }
+
   const req = {
     order_id: targetOrderId,
     idempotency_key: generateUUID(),
     workspace_id: workspaceId || '',
     source: 'WAITSTAFF_TABLET',
     order_type: isWalkIn ? 'WALK_IN' : 'DINE_IN',
-    table_id: currentTable,
+    table_id: isWalkIn ? (String(currentTable).startsWith('Walk-in') || currentTable === 'Takeout' ? currentTable : 'Takeout') : actualTableId,
     order_number: orderNumber,
     guests: posStore.getGuests() || 2,
     waiter_name: posStore.getServer()?.name || 'Staff',
@@ -2424,7 +2432,7 @@ async function submitOrder(el) {
         tax,
         total,
         orderType: isWalkIn ? 'WALK_IN' : 'DINE_IN',
-        table: isWalkIn ? (String(currentTable).startsWith('Walk-in') ? 'Walk-in' : currentTable) : currentTable,
+        table: isWalkIn ? (String(currentTable).startsWith('Walk-in') || currentTable === 'Takeout' ? currentTable : 'Takeout') : currentTable,
         waiter: pWaiter,
         serverStaffId: pStaffId,
         serverRole: pStaffRole,

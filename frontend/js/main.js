@@ -137,6 +137,35 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (isAuthenticated() && !ws.isConnected) initRealtime();
   });
 
+  // Offline UI Logic
+  const offlineIndicator = document.getElementById('offline-indicator');
+  let offlineToastShown = false;
+  
+  const handleConnectivityChange = () => {
+    if (!navigator.onLine) {
+      if (offlineIndicator) offlineIndicator.style.display = 'flex';
+      if (!offlineToastShown) {
+        if (typeof window.showToast === 'function') {
+          window.showToast("No fear, you dey offline mode now. Be patient  you no say 9ja we dey!", "error", 8000);
+        }
+        offlineToastShown = true;
+      }
+    } else {
+      if (offlineIndicator) offlineIndicator.style.display = 'none';
+      if (offlineToastShown) {
+        if (typeof window.showToast === 'function') {
+          window.showToast("We Back Online!!", "success", 4000);
+        }
+        offlineToastShown = false;
+      }
+    }
+  };
+
+  window.addEventListener('online', handleConnectivityChange);
+  window.addEventListener('offline', handleConnectivityChange);
+  // Initial check
+  handleConnectivityChange();
+
   // 5. Subscribe to staffStore so sidebar updates when permissions change live
   staffStore.subscribe(() => {
     if (isAuthenticated()) updateSidebarPermissions();

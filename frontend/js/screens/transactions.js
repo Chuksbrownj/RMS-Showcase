@@ -474,6 +474,19 @@ function bindFilterEvents(el) {
           showToast('Receipt printed — flag cleared', 'success');
         } else {
           showToast('Receipt re-printed', 'success');
+          // Trigger Audit Log
+          fetch('/api/v1/audit/log', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer ' + (localStorage.getItem('token') || '')
+            },
+            body: JSON.stringify({
+              action: 'RECEIPT_REPRINT',
+              details: 'Reprinted receipt for order ' + (tx.orderId || tx.id),
+              severity: 'HIGH'
+            })
+          }).catch(err => console.error('[AUDIT] Failed to log reprint:', err));
         }
       } else {
         showToast('Printer not configured — receipt not sent', 'info');

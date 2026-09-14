@@ -196,6 +196,19 @@ func (s *sqliteDB) migrate() error {
 		context TEXT NOT NULL
 	);
 
+	CREATE TABLE IF NOT EXISTS audit_logs (
+		id TEXT PRIMARY KEY,
+		timestamp INTEGER NOT NULL,
+		user_id TEXT NOT NULL,
+		user_name TEXT NOT NULL,
+		workspace_id TEXT NOT NULL,
+		action TEXT NOT NULL,
+		details TEXT NOT NULL,
+		severity TEXT NOT NULL
+	);
+
+	CREATE INDEX IF NOT EXISTS idx_audit_logs_workspace_time ON audit_logs(workspace_id, timestamp);
+
 	CREATE TABLE IF NOT EXISTS notifications (
 		id TEXT PRIMARY KEY,
 		type TEXT NOT NULL,

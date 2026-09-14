@@ -146,6 +146,10 @@ type DB interface {
 	UpdatePrinter(p models.PrinterConfig) error
 	DeletePrinter(id string) error
 
+	// Audit Logs
+	ListAuditLogs(workspaceID string, limit, offset int) ([]models.AuditLog, error)
+	RecordAuditLog(userID, userName, workspaceID, action, details, severity string) error
+
 	// Idempotency
 	GetIdempotencyResponse(key string) ([]byte, error)
 	SaveIdempotencyResponse(key string, response []byte) error

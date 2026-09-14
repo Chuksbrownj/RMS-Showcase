@@ -1,6 +1,8 @@
 package server
 
 import (
+	"fmt"
+
 	"github.com/gofiber/fiber/v2"
 
 	"github.com/officialmsc/rms/internal/database"
@@ -67,6 +69,11 @@ func (h *InventoryHandler) Upsert(c *fiber.Ctx) error {
 
 	if err := h.db.UpsertInventory(item); err != nil {
 		return fiber.NewError(fiber.StatusUnprocessableEntity, "inventory could not be saved: "+err.Error())
+	}
+
+	if scope != nil {
+		details := fmt.Sprintf("Updated inventory for '%s' to qty %.2f", item.Name, item.Quantity)
+		go h.db.RecordAuditLog(scope.UserID, "", scope.WorkspaceScope, "INVENTORY_ADJUSTMENT", details, "HIGH")
 	}
 
 	h.hub.BroadcastInventoryUpdated(item)

@@ -127,8 +127,8 @@ export async function printReceipt(orderData, workspaceId = null) {
     // Apply ESC/POS Bold Commands
     const CMD_BOLD_ON = String.fromCharCode(0x1B, 0x45, 0x01);
     const CMD_BOLD_OFF = String.fromCharCode(0x1B, 0x45, 0x00);
-    // Apply ESC/POS Double Width + Double Height
-    const CMD_SIZE_DOUBLE = String.fromCharCode(0x1D, 0x21, 0x11);
+    // Apply ESC/POS Double Width (Normal Height)
+    const CMD_SIZE_DOUBLE = String.fromCharCode(0x1D, 0x21, 0x10);
     const CMD_SIZE_NORMAL = String.fromCharCode(0x1D, 0x21, 0x00);
     
     // For double width, the text takes exactly 2x the standard character width.
@@ -250,7 +250,7 @@ export async function printReceipt(orderData, workspaceId = null) {
     // ── Trailing feed + ESC/POS partial-cut ───────────────────────────────
     // 5 x LF advances text past the print head so the last line is visible.
     // GS V 65 16 (0x1D 0x56 0x41 0x10) = partial cut; use 0x00 for full cut.
-    const FEED_AND_CUT = '\n\n\n\n\n' + String.fromCharCode(0x1D, 0x56, 0x41, 0x10);
+    const FEED_AND_CUT = '\n\n\n' + String.fromCharCode(0x1D, 0x56, 0x41, 0x10);
 
     const receiptText = lines.join('\n') + FEED_AND_CUT;
     const copies = showCustomerCopy ? [receiptText, receiptText] : [receiptText];

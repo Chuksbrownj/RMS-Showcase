@@ -863,6 +863,16 @@ function renderLeaderboard(txList = []) {
    ════════════════════════════════════════════════════════════════════════════ */
 
 function renderReportsTab(container, dashData, filterStats, invMetrics, filteredTx) {
+  // Destroy previous chart instances to prevent leaks and duplication
+  if (window.topItemsChartInstance) {
+    window.topItemsChartInstance.destroy();
+    window.topItemsChartInstance = null;
+  }
+  if (window.serverPerfChartInstance) {
+    window.serverPerfChartInstance.destroy();
+    window.serverPerfChartInstance = null;
+  }
+
   const allItems = inventoryStore.getAll();
   const schedule = staffStore.getSchedule();
   const employees = staffStore.getActiveEmployees();
@@ -1085,6 +1095,31 @@ function renderReportsTab(container, dashData, filterStats, invMetrics, filtered
       `}
     </div>
 
+    <!-- Analytics Charts -->
+    <div style="display:flex; flex-wrap:wrap; gap:24px;">
+      <!-- Top 10 Bestselling Items -->
+      <div class="card" style="flex:1; min-width:300px; background:var(--color-surface); border-radius:16px; padding:24px; box-shadow:var(--shadow-card);">
+        <div style="display:flex; align-items:center; gap:10px; margin-bottom:16px;">
+          <span class="material-symbols-outlined" style="font-size:24px; color:#4BDCA1;">bar_chart</span>
+          <h3 class="text-headline-sm text-on-surface">Top 10 Bestselling Items</h3>
+        </div>
+        <div style="position:relative; height:250px; width:100%;">
+          ${profitMatrix.length > 0 ? '<canvas id="topItemsChart"></canvas>' : '<div style="display:flex; align-items:center; justify-content:center; height:100%; color:var(--color-on-surface-variant); font-size:13px;">No sales data available.</div>'}
+        </div>
+      </div>
+
+      <!-- Server Performance -->
+      <div class="card" style="flex:1; min-width:300px; background:var(--color-surface); border-radius:16px; padding:24px; box-shadow:var(--shadow-card);">
+        <div style="display:flex; align-items:center; gap:10px; margin-bottom:16px;">
+          <span class="material-symbols-outlined" style="font-size:24px; color:#FFB703;">pie_chart</span>
+          <h3 class="text-headline-sm text-on-surface">Server Performance (Revenue)</h3>
+        </div>
+        <div style="position:relative; height:250px; width:100%;">
+          ${filteredTx.length > 0 ? '<canvas id="serverPerfChart"></canvas>' : '<div style="display:flex; align-items:center; justify-content:center; height:100%; color:var(--color-on-surface-variant); font-size:13px;">No server data available.</div>'}
+        </div>
+      </div>
+    </div>
+
     <!-- Executive Action Plan -->
     <div class="card" style="background:var(--color-surface); border-radius:16px; padding:24px; border-left:4px solid var(--color-primary-container); box-shadow:var(--shadow-card);">
       <div style="display:flex; align-items:center; gap:10px; margin-bottom:16px;">
@@ -1107,6 +1142,74 @@ function renderReportsTab(container, dashData, filterStats, invMetrics, filtered
       </div>
     </div>
   </div>`;
+
+  // Initialize Charts AFTER DOM insertion
+  if (typeof window.Chart !== 'undefined') {
+    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+    const textColor = isDark ? '#E2E8F0' : '#1E293B';
+    const gridColor = isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.1)';
+
+    const topItemsCtx = container.querySelector('#topItemsChart');
+    if (topItemsCtx) {
+      const topItemsLabels = profitMatrix.map(i => i.name.length > 15 ? i.name.substring(0,12)+'...' : i.name);
+      const topItemsData = profitMatrix.map(i => i.qty);
+      
+      window.topItemsChartInstance = new Chart(topItemsCtx, {
+        type: 'bar',
+        data: {
+          labels: topItemsLabels,
+          datasets: [{
+            label: 'Qty Sold',
+            data: topItemsData,
+            backgroundColor: '#4BDCA1',
+            borderRadius: 4
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { display: false } },
+          scales: {
+            x: { ticks: { color: textColor }, grid: { display: false } },
+            y: { ticks: { color: textColor }, grid: { color: gridColor } }
+          }
+        }
+      });
+    }
+
+    const serverPerfCtx = container.querySelector('#serverPerfChart');
+    if (serverPerfCtx) {
+      const serverPerf = {};
+      filteredTx.forEach(tx => {
+        const server = tx.waiter || 'Walk-in / Unknown';
+        if (!serverPerf[server]) serverPerf[server] = 0;
+        serverPerf[server] += tx.total || 0;
+      });
+      const serverPerfData = Object.entries(serverPerf).sort((a,b) => b[1] - a[1]).slice(0, 8);
+      
+      const serverLabels = serverPerfData.map(d => d[0]);
+      const serverRevenue = serverPerfData.map(d => d[1]);
+      
+      window.serverPerfChartInstance = new Chart(serverPerfCtx, {
+        type: 'doughnut',
+        data: {
+          labels: serverLabels,
+          datasets: [{
+            data: serverRevenue,
+            backgroundColor: ['#FFB703', '#4BDCA1', '#B7C4FF', '#FF6B35', '#9D4EDD', '#F15BB5', '#00BBF9', '#00F5D4'],
+            borderWidth: 0
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { 
+            legend: { position: 'right', labels: { color: textColor } } 
+          }
+        }
+      });
+    }
+  }
 }
 
 /* ── AI Action Plan Generator ────────────────────────────────────────────── */

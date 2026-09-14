@@ -430,7 +430,7 @@ class ESCPOSClient {
            return ' '.repeat(pLeft) + t;
         };
         
-        await this._write(CMD.DOUBLE_BOTH);
+        await this._write(CMD.DOUBLE_WIDTH);
         const boldOn = '\x1B\x45\x01';
         const boldOff = '\x1B\x45\x00';
         await this.writeText(boldOn + doubleCenter('UJ KITCHEN AND BAR') + boldOff);

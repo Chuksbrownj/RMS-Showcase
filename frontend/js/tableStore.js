@@ -129,7 +129,9 @@ class TableStore {
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
       }
-      this._syncToBackend(state);
+      if (!this.isEditing) {
+        this._syncToBackend(state);
+      }
     } catch (e) {
       console.error('[TableStore] Error saving table store', e);
     }
@@ -204,7 +206,7 @@ class TableStore {
     if (workspaceId === 'GLOBAL' || workspaceId === 'all') workspaceId = 'RESTAURANT'; // Fallback
     
     const table = {
-      id: `tbl_${Date.now().toString(36)}`,
+      id: `temp-${Date.now().toString(36)}`,
       tableNumber: data.tableNumber || maxNum + 1,
       zone_id: data.zone_id || data.zoneId || 'zone_main',
       capacity: Number(data.capacity || data.seats) || 4,

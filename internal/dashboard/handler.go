@@ -238,7 +238,15 @@ func (h *Handler) GetOverrides(c *fiber.Ctx) error {
 	// but middleware.GetScope automatically parses the JWT.
 	workspaceScope := scope.WorkspaceScope
 	
-	overrides, err := h.db.ListManagerOverrides(workspaceScope, limit, offset)
+	// Support specific workspace query if superadmin
+	requestedWS := c.Query("workspace_id", workspaceScope)
+	if scope.Role == models.RoleSuperadmin {
+		workspaceScope = requestedWS
+	} else {
+		workspaceScope = scope.WorkspaceScope // Force their own workspace
+	}
+
+	overrides, err := h.db.ListAuditLogs(workspaceScope, limit, offset)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 			"error": "failed to fetch audit logs",
@@ -246,4 +254,21 @@ func (h *Handler) GetOverrides(c *fiber.Ctx) error {
 	}
 
 	return c.JSON(overrides)
+}
+
+func (h *Handler) LogAuditAction(c *fiber.Ctx) error {
+	scope := middleware.GetScope(c)
+	if scope == nil {
+		return c.SendStatus(fiber.StatusUnauthorized)
+	}
+	var req models.CreateAuditLogRequest
+	if err := c.BodyParser(&req); err != nil {
+		return c.SendStatus(fiber.StatusBadRequest)
+	}
+
+	err := h.db.RecordAuditLog(scope.UserID, "", scope.WorkspaceScope, req.Action, req.Details, req.Severity)
+	if err != nil {
+		return c.SendStatus(fiber.StatusInternalServerError)
+	}
+	return c.SendStatus(fiber.StatusOK)
 }

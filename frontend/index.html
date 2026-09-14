@@ -5,6 +5,27 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <title>RMS | Midnight Service</title>
   <meta http-equiv="Content-Security-Policy" content="script-src 'self' 'unsafe-eval' 'unsafe-inline';">
+  
+  <!-- PWA Manifest & Meta Tags -->
+  <link rel="manifest" href="/manifest.json">
+  <meta name="theme-color" content="#121212">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="RMS POS">
+  
+  <!-- Service Worker Registration -->
+  <script>
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('/sw.js').then(registration => {
+          console.log('SW registered: ', registration.scope);
+        }).catch(registrationError => {
+          console.log('SW registration failed: ', registrationError);
+        });
+      });
+    }
+  </script>
+
   <!-- CSS -->
   <link rel="stylesheet" href="/css/tokens.css">
   <link rel="stylesheet" href="/css/base.css">
@@ -115,6 +136,10 @@
           <button type="button" id="theme-toggle-btn"  class="theme-toggle-btn" title="Toggle Light/Dark Theme" aria-label="Toggle Light/Dark Theme">
           <span id="theme-toggle-icon" class="material-symbols-outlined theme-icon">light_mode</span>
         </button>
+        <div id="offline-indicator" style="display:none; align-items:center; gap:6px; background:#FEE2E2; color:#DC2626; padding:6px 12px; border-radius:20px; font-weight:700; font-size:12px; margin-left:12px; border:1px solid #FCA5A5;" title="No fear, you dey offline mode now. Be patient  you no say 9ja we dey!">
+          <span class="material-symbols-outlined" style="font-size:16px;">cloud_off</span>
+          Offline
+        </div>
         <div id="header-clock" class="top-header__clock">--:--</div>
         <div id="workspace-selector-container" style="display:flex;align-items:center;gap:12px;padding-left:20px;border-left:1px solid var(--color-surface-container-high);"></div>
         <div style="display:flex;align-items:center;gap:12px;padding-left:20px;border-left:1px solid var(--color-surface-container-high);">
@@ -256,7 +281,11 @@
     window.__RMS_WS_PORT = window.__RMS_WS_PORT || window.location.port || '8080';
   </script>
   <script src="/js/notificationRouter.js"></script>
-  <script type="module" src="/js/main.js"></script>
+  <!-- Chart.js Dependency (Local Bundled) -->
+  <script src="js/lib/chart.umd.js"></script>
+
+  <!-- Main Entry Point -->
+  <script type="module" src="js/main.js"></script>
 
 </body>
 </html>
