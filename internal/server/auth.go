@@ -77,7 +77,7 @@ func (g *pinFailureGuard) clear(c *fiber.Ctx) {
 func NewAuthHandler(db database.DB, bioSvc *biometrics.Service, hub *websocket.Hub) *AuthHandler {
 	return &AuthHandler{
 		db:         db,
-		pinFailure: newPinFailureGuard(10, 5*time.Minute), // 10 fails per 5m
+		pinFailure: newPinFailureGuard(5, 5*time.Minute), // 5 fails per 5m
 		bioSvc:     bioSvc,
 		hub:        hub,
 	}
@@ -402,4 +402,72 @@ func (h *AuthHandler) VerifyPin(c *fiber.Ctx) error {
 			"role": manager.Role,
 		},
 	})
+}
+
+
+type switchWorkspaceRequest struct {
+	WorkspaceID string `json:"workspace_id"`
+}
+
+func (h *AuthHandler) SwitchWorkspace(c *fiber.Ctx) error {
+	var req switchWorkspaceRequest
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid request payload"})
+	}
+
+	scope := middleware.GetScope(c)
+	if scope == nil {
+		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "Unauthorized"})
+	}
+
+	// Only Superadmin and Manager can switch workspaces
+	role := models.Role(scope.Role)
+	if role != models.RoleSuperadmin && role != models.RoleManager && role != models.RoleAdmin {
+		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "Insufficient privileges to switch workspace"})
+	}
+
+	// Validate requested workspace
+	if req.WorkspaceID != "" && req.WorkspaceID != "RESTAURANT" && req.WorkspaceID != "BAR_GRILL" && req.WorkspaceID != "BAR_AND_GRILL" {
+		// Normalise BAR_AND_GRILL to BAR_GRILL if necessary, or just reject
+		if req.WorkspaceID == "BAR_AND_GRILL" {
+			req.WorkspaceID = "BAR_GRILL"
+		} else {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid workspace ID"})
+		}
+	}
+
+	// Issue new JWT with the updated workspace_id
+	var userName string
+	var originalRole string
+	if userToken, ok := c.Locals("user").(*jwt.Token); ok {
+		if claims, ok := userToken.Claims.(jwt.MapClaims); ok {
+			if name, ok := claims["name"].(string); ok {
+				userName = name
+			}
+			if roleStr, ok := claims["role"].(string); ok {
+				originalRole = roleStr
+			}
+		}
+	}
+	if userName == "" {
+		userName = "Staff User"
+	}
+	if originalRole == "" {
+		originalRole = string(scope.Role)
+	}
+
+	claims := jwt.MapClaims{
+		"sub":          scope.UserID,
+		"name":         userName,
+		"role":         originalRole,
+		"workspace_id": req.WorkspaceID,
+		"exp":          time.Now().Add(12 * time.Hour).Unix(),
+	}
+	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+	signed, err := token.SignedString(auth.GetJWTSecret())
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to issue new token"})
+	}
+
+	return c.JSON(fiber.Map{"token": signed})
 }

@@ -107,6 +107,7 @@ export function isAuthenticated() {
 
 // Maps DB role names to frontend Roles constants
 const ROLE_MAP = {
+  'admin':         'SUPERADMIN',
   'administrator': 'SUPERADMIN',
   'superadmin':    'SUPERADMIN',
   'manager':       'MANAGER',
@@ -319,4 +320,56 @@ export async function loginBiometric() {
   setToken(token);
   const resolvedRole = getRole() || 'SUPERADMIN';
   return { token, role: resolvedRole };
+}
+
+
+/**
+ * Switches the active workspace using the existing valid JWT session.
+ * @param {string} workspaceId - target workspace (e.g. 'RESTAURANT', 'BAR_GRILL', or '')
+ * @returns {Promise<{ token: string, role: string }>}
+ */
+export async function switchWorkspaceAuth(workspaceId) {
+  let token = null;
+
+  if (typeof window !== 'undefined') {
+    try {
+      const currentToken = getToken();
+      if (!currentToken) {
+        throw new Error("No active session to switch workspace");
+      }
+
+      const response = await fetch(`${BASE_URL}/api/v1/auth/switch-workspace`, {
+        method: 'POST',
+        headers: { 
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${currentToken}`
+        },
+        body: JSON.stringify({ workspace_id: workspaceId })
+      });
+
+      if (response.ok) {
+        const data = await response.json();
+        if (data.token && typeof data.token === 'string' && data.token.includes('.')) {
+          token = data.token;
+        }
+      } else {
+        const errData = await response.json().catch(() => ({}));
+        console.warn('[Auth] Workspace switch returned error:', response.status, errData);
+        throw new Error(errData.error || errData.message || `Switch failed (${response.status})`);
+      }
+    } catch (err) {
+      if (err.message && !err.message.toLowerCase().includes('failed to fetch') && !err.message.toLowerCase().includes('networkerror')) {
+        throw err;
+      }
+      console.warn('[Auth] Backend auth endpoint unreachable:', err);
+      throw new Error('Backend auth service unreachable. Please check connection.');
+    }
+  }
+
+  if (!token) {
+    throw new Error('Authentication failed: Could not switch workspace');
+  }
+
+  setToken(token);
+  return { token, role: getRole() };
 }

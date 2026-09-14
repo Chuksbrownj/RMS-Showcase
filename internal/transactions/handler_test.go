@@ -18,6 +18,7 @@ import (
 )
 
 type mockDB struct {
+	database.DB
 	txs        []models.Transaction
 	refundReq  models.RefundRequest
 	overrideCalls []string

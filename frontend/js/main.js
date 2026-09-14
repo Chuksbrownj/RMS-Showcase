@@ -98,11 +98,17 @@ document.addEventListener('DOMContentLoaded', async () => {
   // 2. Setup Global Refresh Button
   const globalRefreshBtn = document.getElementById('global-refresh-btn');
   if (globalRefreshBtn) {
-    globalRefreshBtn.addEventListener('click', () => {
+    globalRefreshBtn.addEventListener('click', async () => {
       globalRefreshBtn.style.transform = 'rotate(180deg)';
-      setTimeout(() => {
-        window.location.reload();
-      }, 200);
+      try {
+        await bootstrapApp();
+      } catch (err) {
+        console.error('Refresh failed:', err);
+      } finally {
+        setTimeout(() => {
+          globalRefreshBtn.style.transform = '';
+        }, 500);
+      }
     });
   }
 

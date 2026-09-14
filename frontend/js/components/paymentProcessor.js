@@ -168,7 +168,7 @@ class PaymentProcessor {
       row.innerHTML = `
         ${labelHTML}
         <div class="pp-payer-amount-group">
-          <label>Amount (₦)</label>
+          <label>Amount</label>
           <input type="number" class="pp-payer-amount" min="0" step="0.01" value="${payer.amount || ''}" data-idx="${idx}" placeholder="0.00">
         </div>
         <div class="pp-payer-tip-group">
@@ -209,6 +209,16 @@ class PaymentProcessor {
         const idx = parseInt(e.target.dataset.idx, 10);
         if (e.target.classList.contains('pp-payer-amount')) {
           this.payers[idx].amount = Number(e.target.value) || 0;
+          if (!this.isSplit && this.payers.length === 1) {
+            const baseBill = this.orderData.total;
+            if (this.payers[idx].amount > baseBill) {
+              this.payers[idx].tip = Number((this.payers[idx].amount - baseBill).toFixed(2));
+            } else {
+              this.payers[idx].tip = 0;
+            }
+            const tipInput = this.el.querySelector(`.pp-payer-tip[data-idx="${idx}"]`);
+            if (tipInput) tipInput.value = this.payers[idx].tip || '';
+          }
         } else if (e.target.classList.contains('pp-payer-tip')) {
           this.payers[idx].tip = Number(e.target.value) || 0;
           if (!this.isSplit && this.payers.length === 1) {

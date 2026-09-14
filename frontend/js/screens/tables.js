@@ -31,7 +31,7 @@ let zoneModalOpen = false;
 let editingZone = null;
 let editorPanelOpen = false;
 let editorPanelTab = 'add'; // 'add' | 'inspector'
-let addTableForm = { tableNumber: '', zoneId: 'zone_main', shape: 'ROUND', seats: 4 };
+let addTableForm = { tableNumber: '', zoneId: 'zone_main', shape: 'ROUND', capacity: 4 };
 let selectedZoneColor = '#4BDCA1';
 let unsavedLayout = false;
 let payModalOpen = false;
@@ -298,8 +298,8 @@ function renderAddTablePanel(zones) {
       </div>
 
       <div>
-        <label class="text-label-md text-on-surface-variant block mb-1">Seats</label>
-        <input type="number" id="add-tbl-seats" class="input" value="${addTableForm.seats}" min="1" max="20" style="font-size:13px;">
+        <label class="text-label-md text-on-surface-variant block mb-1">Capacity</label>
+        <input type="number" id="add-tbl-capacity" class="input" value="${addTableForm.capacity}" min="1" max="20" style="font-size:13px;">
       </div>
 
       <button id="btn-add-table-confirm" class="btn btn-primary" style="background:#FFB703; color:#412d00; font-weight:700; margin-top:4px;">
@@ -332,8 +332,8 @@ function renderInspectorPanel(table, zones) {
       </div>
 
       <div>
-        <label class="text-label-md text-on-surface-variant block mb-1">Seats</label>
-        <input type="number" id="inspect-tbl-seats" class="input" value="${table.seats}" min="1" max="20" style="font-size:13px;">
+        <label class="text-label-md text-on-surface-variant block mb-1">Capacity</label>
+        <input type="number" id="inspect-tbl-capacity" class="input" value="${table.capacity || table.seats || 4}" min="1" max="20" style="font-size:13px;">
       </div>
 
       <div>
@@ -479,7 +479,7 @@ function renderTablesOnCanvas(forcedZone = undefined) {
           <span style="font-size:10px; font-weight:800; color:${sc.subtext}; margin-top:2px; line-height:1.1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:100%;">
             ${t.status === 'OCCUPIED' ? (t.guestCount ? t.guestCount + ' guests' : 'Occupied') :
               t.status === 'RESERVED' ? (t.guestName ? t.guestName : 'Reserved') :
-              t.status === 'BILLED' ? 'Billed' : `${t.seats} seats`}
+              t.status === 'BILLED' ? 'Billed' : `${t.capacity || 4} seats`}
           </span>
 
           <!-- Occupied: Order Total + Elapsed Timer -->
@@ -492,7 +492,7 @@ function renderTablesOnCanvas(forcedZone = undefined) {
         </div>
 
         <!-- Seat dots (for round/square tables) -->
-        ${t.shape !== 'RECTANGLE' && t.seats <= 8 ? renderSeatDots(t, sc.border) : ''}
+        ${t.shape !== 'RECTANGLE' && (t.capacity || 4) <= 8 ? renderSeatDots(t, sc.border) : ''}
 
         <!-- Attendant server badge cleanly pinned to top -->
         ${t.status === 'OCCUPIED' && t.waiter ? `
@@ -520,7 +520,7 @@ function getShapeStyles(t) {
 
 function renderSeatDots(t, color) {
   const dots = [];
-  const count = Math.min(t.seats, 8);
+  const count = Math.min(t.capacity || 4, 8);
   const cx = t.width / 2;
   const cy = t.height / 2;
   const r = Math.min(t.width, t.height) / 2 - 6;
@@ -559,7 +559,7 @@ function renderTableDrawer(tableId) {
     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:20px;">
       <div>
         <h3 class="text-headline-sm" style="color:var(--color-on-surface); font-weight:900;">Table ${t.tableNumber}</h3>
-        <p class="text-label-md text-on-surface-variant" style="font-weight:600;">${zone ? zone.name : 'Unknown Zone'} · ${t.seats} seats · ${t.shape}</p>
+        <p class="text-label-md text-on-surface-variant" style="font-weight:600;">${zone ? zone.name : 'Unknown Zone'} · ${t.capacity || 4} seats · ${t.shape}</p>
       </div>
       <button id="drawer-close" class="btn-icon" style="background:var(--color-surface-container-high);">
         <span class="material-symbols-outlined">close</span>
@@ -931,10 +931,10 @@ function bindShellEvents(el) {
       // Read current values
       const numEl = el.querySelector('#add-tbl-number');
       const zoneEl = el.querySelector('#add-tbl-zone');
-      const seatsEl = el.querySelector('#add-tbl-seats');
+      const capacityEl = el.querySelector('#add-tbl-capacity');
       if (numEl) addTableForm.tableNumber = numEl.value;
       if (zoneEl) addTableForm.zoneId = zoneEl.value;
-      if (seatsEl) addTableForm.seats = parseInt(seatsEl.value) || 4;
+      if (capacityEl) addTableForm.capacity = parseInt(capacityEl.value) || 4;
       renderCurrentView(el);
     });
   });
@@ -943,7 +943,7 @@ function bindShellEvents(el) {
   el.querySelector('#btn-add-table-confirm')?.addEventListener('click', () => {
     const num = el.querySelector('#add-tbl-number')?.value;
     const zoneId = el.querySelector('#add-tbl-zone')?.value || 'zone_main';
-    const seats = parseInt(el.querySelector('#add-tbl-seats')?.value) || 4;
+    const capacity = parseInt(el.querySelector('#add-tbl-capacity')?.value) || 4;
 
     // Place in a free spot on the canvas
     const canvas = el.querySelector('#floor-canvas');
@@ -956,14 +956,14 @@ function bindShellEvents(el) {
       tableNumber: num ? parseInt(num) : undefined,
       zoneId,
       shape: addTableForm.shape,
-      seats,
+      capacity,
       x,
       y,
     });
 
     showToast(`Table ${table.tableNumber} added to canvas`, 'success');
     unsavedLayout = true;
-    addTableForm = { tableNumber: '', zoneId: zoneId, shape: 'ROUND', seats: 4 };
+    addTableForm = { tableNumber: '', zoneId: zoneId, shape: 'ROUND', capacity: 4 };
     renderCurrentView(el);
   });
 
@@ -978,11 +978,11 @@ function bindShellEvents(el) {
     }
   });
 
-  el.querySelector('#inspect-tbl-seats')?.addEventListener('change', (e) => {
+  el.querySelector('#inspect-tbl-capacity')?.addEventListener('change', (e) => {
     if (!selectedTableId) return;
     const val = parseInt(e.target.value);
     if (val > 0) {
-      tableStore.updateTable(selectedTableId, { seats: val });
+      tableStore.updateTable(selectedTableId, { capacity: val });
       unsavedLayout = true;
       renderCurrentView(el);
     }
@@ -1044,7 +1044,7 @@ function bindShellEvents(el) {
       const newTable = tableStore.addTable({
         zoneId: table.zoneId,
         shape: table.shape,
-        seats: table.seats,
+        capacity: table.capacity,
         width: table.width,
         height: table.height,
         rotation: table.rotation,
@@ -1097,29 +1097,21 @@ function bindShellEvents(el) {
 
   // Table click/drag on canvas
   const canvas = el.querySelector('#floor-canvas');
-  if (canvas) {
-    canvas.addEventListener('click', (e) => {
-      const node = e.target.closest('.table-node');
-      if (!node || wasDragging) { wasDragging = false; return; }
-      const tableId = node.dataset.tableId;
-
-      if (isEditorMode) {
-        selectedTableId = selectedTableId === tableId ? null : tableId;
-        editorPanelTab = selectedTableId ? 'inspector' : 'add';
-      } else {
-        selectedTableId = tableId;
-        drawerOpen = true;
-      }
-      renderCurrentView(el);
-    });
-
-    // Drag handlers (mouse + touch) with 10px snap
     canvas.addEventListener('pointerdown', (e) => {
-      if (!isEditorMode) return;
-      wasDragging = false; // Reset at start of each new pointer interaction
+      if (!isEditorMode) {
+        // In live view, just handle clicking to open drawer
+        const node = e.target.closest('.table-node');
+        if (!node) return;
+        selectedTableId = node.dataset.tableId;
+        drawerOpen = true;
+        renderCurrentView(el);
+        return;
+      }
+      
+      wasDragging = false;
       const node = e.target.closest('.table-node');
       if (!node) return;
-      e.preventDefault();
+      e.preventDefault(); // This swallows native click!
 
       const tableId = node.dataset.tableId;
       const table = tableStore.getTableById(tableId);
@@ -1139,51 +1131,8 @@ function bindShellEvents(el) {
       node.style.zIndex = '100';
       node.style.transition = 'none';
     });
-
-    document.addEventListener('pointermove', (e) => {
-      if (!dragState) return;
-      e.preventDefault();
-
-      const dx = Math.abs(e.clientX - dragState.startX);
-      const dy = Math.abs(e.clientY - dragState.startY);
-      if (dx > 3 || dy > 3) dragState.moved = true;
-
-      const canvasEl = el.querySelector('#floor-canvas');
-      if (!canvasEl) return;
-      const rect = canvasEl.getBoundingClientRect();
-      const rawX = e.clientX - rect.left - dragState.offsetX;
-      const rawY = e.clientY - rect.top - dragState.offsetY;
-
-      // 10px snap alignment
-      const x = Math.max(0, Math.round(rawX / 10) * 10);
-      const y = Math.max(0, Math.round(rawY / 10) * 10);
-
-      const node = canvasEl.querySelector(`[data-table-id="${dragState.tableId}"]`);
-      if (node) {
-        node.style.left = x + 'px';
-        node.style.top = y + 'px';
-      }
-    });
-
-    document.addEventListener('pointerup', () => {
-      if (!dragState) return;
-      const canvasEl = el.querySelector('#floor-canvas');
-      if (canvasEl) {
-        const node = canvasEl.querySelector(`[data-table-id="${dragState.tableId}"]`);
-        if (node) {
-          const x = parseInt(node.style.left) || 0;
-          const y = parseInt(node.style.top) || 0;
-          tableStore.moveTable(dragState.tableId, x, y);
-          unsavedLayout = true;
-          node.style.cursor = 'grab';
-          node.style.zIndex = '';
-          node.style.transition = '';
-        }
-      }
-      wasDragging = dragState?.moved || false;
-      dragState = null;
-    });
-  }
+    
+    // Drag listeners moved to global scope
 
   // Drawer actions (Live View)
   el.querySelectorAll('.drawer-action').forEach(btn => {
@@ -1679,3 +1628,58 @@ function bindZoneModalEvents(el) {
     }
   });
 }
+
+// ════════════════════════════════════════════════════════════════════════════
+// GLOBAL DRAG LISTENERS (Attached once to prevent duplicates)
+// ════════════════════════════════════════════════════════════════════════════
+document.addEventListener('pointermove', (e) => {
+  if (!dragState) return;
+  e.preventDefault();
+
+  const dx = Math.abs(e.clientX - dragState.startX);
+  const dy = Math.abs(e.clientY - dragState.startY);
+  if (dx > 3 || dy > 3) dragState.moved = true;
+
+  const canvasEl = document.querySelector('#floor-canvas');
+  if (!canvasEl) return;
+  const rect = canvasEl.getBoundingClientRect();
+  const rawX = e.clientX - rect.left - dragState.offsetX;
+  const rawY = e.clientY - rect.top - dragState.offsetY;
+
+  // 10px snap alignment
+  const x = Math.max(0, Math.round(rawX / 10) * 10);
+  const y = Math.max(0, Math.round(rawY / 10) * 10);
+
+  const node = canvasEl.querySelector(`[data-table-id="${dragState.tableId}"]`);
+  if (node) {
+    node.style.left = x + 'px';
+    node.style.top = y + 'px';
+  }
+});
+
+document.addEventListener('pointerup', () => {
+  if (!dragState) return;
+  const canvasEl = document.querySelector('#floor-canvas');
+  if (canvasEl) {
+    if (!dragState.moved) {
+      // Treat as click since pointerdown's preventDefault() swallowed the native click
+      selectedTableId = selectedTableId === dragState.tableId ? null : dragState.tableId;
+      editorPanelTab = selectedTableId ? 'inspector' : 'add';
+      const rootEl = document.querySelector('#screen-tables');
+      if (rootEl) renderCurrentView(rootEl);
+    } else {
+      const node = canvasEl.querySelector(`[data-table-id="${dragState.tableId}"]`);
+      if (node) {
+        const x = parseInt(node.style.left) || 0;
+        const y = parseInt(node.style.top) || 0;
+        tableStore.moveTable(dragState.tableId, x, y);
+        unsavedLayout = true;
+        node.style.cursor = 'grab';
+        node.style.zIndex = '';
+        node.style.transition = '';
+      }
+    }
+  }
+  wasDragging = dragState?.moved || false;
+  dragState = null;
+});

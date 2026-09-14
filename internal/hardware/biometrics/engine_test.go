@@ -10,7 +10,9 @@ import (
 )
 
 // stubDB is a minimal database.DB for engine construction tests.
-type stubDB struct{}
+type stubDB struct {
+	database.DB
+}
 
 func (s *stubDB) GetSettings() (map[string]interface{}, error)                             { return nil, nil }
 func (s *stubDB) UpdateSettings(map[string]interface{}) error                             { return nil }

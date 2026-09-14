@@ -184,7 +184,7 @@ function renderGeneralTab() {
               <div class="text-body-sm text-on-surface-variant">Use this link when accessing the system from outside the restaurant.</div>
             </div>
             <div style="flex:1;">
-              <input id="settings-remote-url" type="url" class="settings-input" style="width:100%; font-family:var(--font-mono); font-size:13px;" value="${escapeHtml(g.remoteAccessUrl || 'https://your-tunnel.example.trycloudflare.com')}">
+              <input id="settings-remote-url" type="url" class="settings-input" style="width:100%; font-family:var(--font-mono); font-size:13px;" value="${escapeHtml(g.remoteAccessUrl || 'https://competitors-greatest-needed-formatting.trycloudflare.com')}">
             </div>
           </div>
         </div>
@@ -218,6 +218,20 @@ function renderGeneralTab() {
       </div>
 
       ${renderField('Address', 'settings-address', g.address, 'text', '123 Main St, City, State', 'full')}
+
+      <!-- Bank Details -->
+      <div style="height:1px; background:var(--color-surface-container-high); margin:4px 0;"></div>
+      <div>
+        <h4 class="text-headline-sm text-on-surface" style="font-size:16px; margin-bottom:4px;">Bank Transfer Details</h4>
+        <p class="text-body-sm text-on-surface-variant" style="margin-bottom:12px;">This account information will be printed on the Pre-Bill (Customer Order ticket) to allow customers to pay via transfer.</p>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px;">
+          ${renderField('Bank Name', 'settings-bank-name', settingsStore.getBankDetails().bankName, 'text', 'e.g. Midnight Bank')}
+          ${renderField('Account Name', 'settings-bank-account-name', settingsStore.getBankDetails().accountName, 'text', 'e.g. Midnight Service Ltd')}
+        </div>
+        <div style="margin-top:16px;">
+          ${renderField('Account Number', 'settings-bank-account-number', settingsStore.getBankDetails().accountNumber, 'text', 'e.g. 0123456789', 'full')}
+        </div>
+      </div>
 
       <!-- Business Logo Upload -->
       <div style="height:1px; background:var(--color-surface-container-high); margin:4px 0;"></div>
@@ -1705,8 +1719,12 @@ function collectFormData(el) {
   const logoUrl = el.querySelector('#settings-business-logo')?.value;
   const localUrl = el.querySelector('#settings-local-url')?.value;
   const remoteUrl = el.querySelector('#settings-remote-url')?.value;
+  
+  const bankName = el.querySelector('#settings-bank-name')?.value;
+  const accountName = el.querySelector('#settings-bank-account-name')?.value;
+  const accountNumber = el.querySelector('#settings-bank-account-number')?.value;
 
-  if (bName !== undefined || curr !== undefined || phone !== undefined || email !== undefined || addr !== undefined) {
+  if (bName !== undefined || curr !== undefined || phone !== undefined || email !== undefined || addr !== undefined || bankName !== undefined) {
     settingsStore.updateGeneral({
       ...(bName !== undefined && { businessName: bName.trim() }),
       ...(curr !== undefined && { currencySymbol: curr.trim() }),
@@ -1716,6 +1734,13 @@ function collectFormData(el) {
       ...(logoUrl !== undefined && { businessLogo: logoUrl.trim() }),
       ...(localUrl !== undefined && { localAccessUrl: localUrl.trim() }),
       ...(remoteUrl !== undefined && { remoteAccessUrl: remoteUrl.trim() }),
+      ...(bankName !== undefined && { 
+        bankDetails: {
+          bankName: bankName.trim(),
+          accountName: accountName?.trim() || '',
+          accountNumber: accountNumber?.trim() || ''
+        }
+      }),
     });
   }
 

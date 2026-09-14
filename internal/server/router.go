@@ -36,6 +36,7 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	authGroup.Post("/login", authHandler.Login)
 	authGroup.Post("/login/biometric", authHandler.LoginBiometric)
 	authGroup.Get("/staff-roster", authHandler.GetPublicStaffRoster)
+	authGroup.Post("/switch-workspace", middleware.Auth(sec), middleware.WorkspaceContext(), middleware.ScopeGuard(), authHandler.SwitchWorkspace)
 
 	// Biometrics & Attendance
 	biometricsGroup := app.Group("/api/v1/biometrics", middleware.Auth(sec))

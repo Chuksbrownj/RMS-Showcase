@@ -1,6 +1,7 @@
 package server
 
 import (
+	"log"
 	"github.com/gofiber/fiber/v2"
 
 	"github.com/officialmsc/rms/internal/database"

@@ -193,7 +193,7 @@ function renderInventoryShell() {
     <!-- Data Table Card -->
     <div class="card" style="background:var(--color-surface); padding:0; border-radius:16px; overflow:hidden; box-shadow:var(--shadow-card); width:100%; display:flex; flex-direction:column; border:1px solid var(--color-surface-container-high);">
       <div class="staff-scroll" style="overflow-x:auto; overflow-y:auto; width:100%; min-height:300px; max-height:calc(100vh - 360px);">
-        <table style="width:100%; border-collapse:collapse; text-align:left; font-size:var(--text-body-sm-size);">
+        <table class="responsive-card-table" style="width:100%; border-collapse:collapse; text-align:left; font-size:var(--text-body-sm-size);">
           <thead style="position:sticky; top:0; z-index:10;">
             <tr style="background:var(--color-surface-container-high); color:var(--color-on-surface); font-family:var(--font-mono); text-transform:uppercase; font-size:11px; font-weight:800; letter-spacing:0.06em; border-bottom:2px solid var(--color-surface-container-highest);">
               <th style="padding:14px 20px; background:var(--color-surface-container-high); color:var(--color-on-surface); font-weight:800;">Product</th>
@@ -516,7 +516,7 @@ function renderTableBody(el) {
       <tr style="border-bottom:1px solid var(--color-surface-container-high); transition:background 0.15s;" onmouseover="this.style.background='var(--color-surface-container-low)'" onmouseout="this.style.background='transparent'">
         
         <!-- Product Thumbnail & Name -->
-        <td style="padding:14px 20px;">
+        <td data-label="Product" style="padding:14px 20px;">
           <div style="display:flex; align-items:center; gap:12px;">
             <img src="${item.image || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=400'}" style="width:44px; height:44px; border-radius:8px; object-fit:cover; border:1px solid var(--color-surface-container-highest);">
             <div>
@@ -527,8 +527,9 @@ function renderTableBody(el) {
         </td>
 
         <!-- Category & SKU -->
-        <td style="padding:14px 12px;">
-          <div style="display:flex; flex-direction:column; gap:4px;">              <span class="chip ${item.product_group === 'BAR_GRILL' || item.entity === 'BAR' || item.entity === 'GRILL' ? 'chip--bar' : item.product_group === 'RESTAURANT' || item.entity === 'RESTAURANT' ? 'chip--restaurant' : 'chip--exclusive'}" style="align-self:flex-start; font-size:10px; font-weight:800; text-transform:uppercase;">
+        <td data-label="Category / SKU" style="padding:14px 12px;">
+          <div style="display:flex; flex-direction:column; gap:4px;">              
+            <span class="chip ${item.product_group === 'BAR_GRILL' || item.entity === 'BAR' || item.entity === 'GRILL' ? 'chip--bar' : item.product_group === 'RESTAURANT' || item.entity === 'RESTAURANT' ? 'chip--restaurant' : 'chip--exclusive'}" style="align-self:flex-start; font-size:10px; font-weight:800; text-transform:uppercase;">
               ${item.product_group === 'EXCLUSIVE' ? 'EXCLUSIVE' : item.product_group === 'BAR_GRILL' ? 'BAR & GRILL' : item.product_group === 'RESTAURANT' ? 'RESTAURANT' : (item.entity === 'BAR' || item.entity === 'GRILL' ? 'BAR & GRILL' : item.entity === 'RESTAURANT' || item.entity === 'KITCHEN' ? 'RESTAURANT' : 'RESTAURANT')}
             </span>
             <span style="font-family:var(--font-mono); font-size:12px; color:var(--color-on-surface-variant); font-weight:600;">${item.sku || '—'}</span>
@@ -536,12 +537,12 @@ function renderTableBody(el) {
         </td>
 
         <!-- Cost Price -->
-        <td style="padding:14px 12px; font-family:var(--font-mono); color:var(--color-on-surface-variant); font-weight:700; font-size:13px;">
+        <td data-label="Cost Price" style="padding:14px 12px; font-family:var(--font-mono); color:var(--color-on-surface-variant); font-weight:700; font-size:13px;">
           ${formatCurrency(item.costPrice || 0)}
         </td>
 
         <!-- Selling Price & Margin -->
-        <td style="padding:14px 12px;">
+        <td data-label="Selling Price" style="padding:14px 12px;">
           ${item.isRawIngredient ? '<span class="text-label-md text-on-surface-variant" style="font-weight:600;">—</span>' : `
             <div style="font-family:var(--font-mono); font-weight:800; color:var(--color-on-surface); font-size:14px;">${formatCurrency(item.sellingPrice || 0)}</div>
             ${marginPct !== null ? `<span class="chip" style="background:rgba(74,207,142,0.14); color:#043A2B; font-weight:800; font-size:10px; padding:1px 6px; border-radius:4px; margin-top:2px; display:inline-block;">${marginPct}% margin</span>` : ''}
@@ -549,19 +550,19 @@ function renderTableBody(el) {
         </td>
 
         <!-- Stock Level & UOM -->
-        <td style="padding:14px 12px;">
+        <td data-label="Stock" style="padding:14px 12px;">
           <div style="font-family:var(--font-mono); font-weight:900; font-size:15px; color:${isOutOfStock ? '#7F1D1D' : isLowStock ? '#78350F' : 'var(--color-on-surface)'};">
             ${displayQty} <span style="font-size:12px; font-weight:600; color:var(--color-on-surface-variant);">${item.uom || 'pcs'}</span>
           </div>
         </td>
 
         <!-- Status Chip -->
-        <td style="padding:14px 12px;">
+        <td data-label="Status" style="padding:14px 12px;">
           ${statusChip}
         </td>
 
         <!-- Recipe Mapping Indicator -->
-        <td style="padding:14px 12px;">
+        <td data-label="Recipe" style="padding:14px 12px;">
           ${recipeCount > 0 ? `
             <span class="chip" style="background:rgba(251,172,3,0.16); color:#78350F; border:1px solid rgba(251,172,3,0.35); font-weight:800; font-size:11px; padding:3px 8px; border-radius:6px; display:inline-flex; align-items:center; gap:4px;">
               <span class="material-symbols-outlined" style="font-size:13px;">restaurant_menu</span> ${recipeCount} Ingred.
@@ -570,7 +571,7 @@ function renderTableBody(el) {
         </td>
 
         <!-- Actions -->
-        <td style="padding:14px 20px; text-align:right;">
+        <td data-label="Actions" style="padding:14px 20px; text-align:right;">
           <div style="display:inline-flex; gap:6px;">
             <button class="btn btn-sm btn-quick-restock" data-id="${item.id}" data-name="${item.name}" title="Restock quantity" style="height:32px; padding:0 10px; background:rgba(251,172,3,0.16); border:1px solid rgba(251,172,3,0.35); color:#78350F; font-weight:800; font-size:11px; border-radius:8px; display:inline-flex; align-items:center; gap:4px; cursor:pointer;">
               <span class="material-symbols-outlined" style="font-size:15px; color:#B45309;">add</span> Restock

@@ -16,6 +16,7 @@ import (
 
 // mockDB implements database.DB for testing
 type mockDashboardDB struct {
+	database.DB
 	orders       []models.MasterOrder
 	transactions []models.Transaction
 }

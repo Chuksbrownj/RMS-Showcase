@@ -30,6 +30,12 @@ const DEFAULT_SETTINGS = {
     // Global tax configuration (can be overridden per workspace)
     defaultTaxRate: 5.0,
     defaultTaxInclusive: false,
+    // Bank details for printed orders/pre-bills
+    bankDetails: {
+      bankName: 'Midnight Bank',
+      accountName: 'Midnight Service Ltd',
+      accountNumber: '0123456789'
+    },
   },
 
   // ── Workspace Settings (per-workspace configuration) ──
@@ -369,6 +375,7 @@ class SettingsStore {
   }
 
   // Legacy getters for backwards compatibility
+  getBankDetails() { return this.state.global.bankDetails || { bankName: '', accountName: '', accountNumber: '' }; }
   getBusinessName() { return this.state.global.businessName || 'Restaurant'; }
   getReceiptHeader() { return this.state.receipts?.headerMessage || ''; }
   getReceiptFooter() { return this.state.receipts?.footerMessage || ''; }

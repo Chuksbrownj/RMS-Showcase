@@ -132,16 +132,44 @@ func (s *sqliteDB) UpdateTableLayout(tables []models.Table, zones []models.Table
 	}
 
 	// 2. Upsert zones
+	zoneWorkspaces := make(map[string]string)
 	for _, z := range zones {
 		wid := z.WorkspaceID
 		if wid == "" {
 			wid = workspaceID
 		}
+		zoneWorkspaces[z.ID] = wid
 		_, err := tx.Exec(`INSERT OR REPLACE INTO table_zones (id, workspace_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
 			z.ID, wid, z.Name, now, now)
 		if err != nil {
 			tx.Rollback()
 			return err
+		}
+	}
+
+	// 2.5 Validation enforcement
+	for _, t := range tables {
+		if t.ZoneID == "" || t.ZoneID == "null" {
+			tx.Rollback()
+			return fmt.Errorf("table %s requires a valid zone_id", t.ID)
+		}
+		tWsID := workspaceID
+		if t.WorkspaceID != "" {
+			tWsID = t.WorkspaceID
+		}
+		// check if zone is in payload
+		zWsID, ok := zoneWorkspaces[t.ZoneID]
+		if !ok {
+			// check db
+			err := tx.QueryRow(`SELECT workspace_id FROM table_zones WHERE id = ?`, t.ZoneID).Scan(&zWsID)
+			if err != nil {
+				tx.Rollback()
+				return fmt.Errorf("table %s references nonexistent zone %s", t.ID, t.ZoneID)
+			}
+		}
+		if zWsID != tWsID {
+			tx.Rollback()
+			return fmt.Errorf("table %s in workspace %s cannot be assigned to zone %s in workspace %s", t.ID, tWsID, t.ZoneID, zWsID)
 		}
 	}
 

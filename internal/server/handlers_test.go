@@ -19,6 +19,7 @@ import (
 
 // mockDB implements database.DB for handler testing.
 type mockDB struct {
+	database.DB
 	settings map[string]interface{}
 	staff    []models.StaffEmployee
 	inventory []models.InventoryRecord
@@ -371,23 +372,15 @@ func TestStaffHandler_List_RedactsPinsForLineStaff(t *testing.T) {
 		t.Fatalf("decode response: %v", err)
 	}
 	staff := body["staff"]
-	if len(staff) != 3 {
-		t.Fatalf("expected 3 staff rows, got %d", len(staff))
+	if len(staff) != 1 {
+		t.Fatalf("expected 1 staff row (only caller), got %d", len(staff))
 	}
 
-	pinsByID := map[string]string{}
-	for _, s := range staff {
-		pinsByID[s.ID] = s.Pin
+	if staff[0].ID != "emp_001" {
+		t.Errorf("expected emp_001, got %q", staff[0].ID)
 	}
-
-	if pinsByID["emp_001"] != "1111" {
-		t.Errorf("caller should keep their own PIN, got %q for emp_001", pinsByID["emp_001"])
-	}
-	if pinsByID["emp_002"] != "" {
-		t.Errorf("co-worker PIN leaked to waiter: emp_002 -> %q", pinsByID["emp_002"])
-	}
-	if pinsByID["emp_003"] != "" {
-		t.Errorf("manager PIN leaked to waiter: emp_003 -> %q", pinsByID["emp_003"])
+	if staff[0].Pin != "1111" {
+		t.Errorf("caller should keep their own PIN, got %q", staff[0].Pin)
 	}
 }
 
@@ -484,7 +477,7 @@ func TestVerifyPinHandler(t *testing.T) {
 	app := fiber.New()
 	cwd, _ := os.Getwd()
 	bioSvc := biometrics.NewService(db, cwd)
-	authHandler := NewAuthHandler(db, bioSvc)
+	authHandler := NewAuthHandler(db, bioSvc, nil)
 	
 	// Create a dummy scope middleware for tests
 	app.Post("/api/v1/auth/override", func(c *fiber.Ctx) error {

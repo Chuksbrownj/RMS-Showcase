@@ -138,13 +138,19 @@ class TableStore {
   async _syncToBackend(state) {
     if (!isAuthenticated() || !getToken()) return;
     try {
+      // Data migration sanitization: fix camelCase property from earlier bug
+      const sanitizedTables = state.tables.map(t => {
+        if (!t.zone_id && t.zoneId) t.zone_id = t.zoneId;
+        return t;
+      });
+
       const res = await fetch('/api/v1/tables/layout', {
         method: 'PUT',
         headers: {
           'Authorization': `Bearer ${getToken()}`,
           'Content-Type': 'application/json'
         },
-        body: JSON.stringify({ tables: state.tables })
+        body: JSON.stringify({ tables: sanitizedTables, zones: state.zones })
       });
       if (!res.ok) {
          console.warn('[TableStore] Failed to sync tables to backend:', await res.text());
@@ -173,8 +179,13 @@ class TableStore {
   /* ── Tables ────────────────────────────────────────────────────────────── */
 
   getTables(zoneId = null) {
-    if (zoneId) return this.state.tables.filter(t => t.zoneId === zoneId);
-    return [...this.state.tables];
+    const ws = window.getWorkspaceId ? window.getWorkspaceId() : null;
+    let tables = this.state.tables;
+    if (ws === 'RESTAURANT' || ws === 'BAR_GRILL') {
+      tables = tables.filter(t => t.workspace_id === ws);
+    }
+    if (zoneId && zoneId !== 'all') return tables.filter(t => (t.zone_id || t.zoneId) === zoneId);
+    return [...tables];
   }
 
   getTableById(id) {
@@ -187,12 +198,16 @@ class TableStore {
 
   addTable(data) {
     const maxNum = this.state.tables.reduce((max, t) => Math.max(max, t.tableNumber), 0);
-    const workspaceId = data.workspace_id || getWorkspaceId() || 'RESTAURANT';
+    const targetZoneId = data.zoneId || 'zone_main';
+    const targetZone = this.state.zones.find(z => z.id === targetZoneId);
+    let workspaceId = data.workspace_id || (targetZone ? (targetZone.workspace_id || targetZone.workspaceId) : null) || getWorkspaceId();
+    if (workspaceId === 'GLOBAL' || workspaceId === 'all') workspaceId = 'RESTAURANT'; // Fallback
+    
     const table = {
       id: `tbl_${Date.now().toString(36)}`,
       tableNumber: data.tableNumber || maxNum + 1,
-      zoneId: data.zoneId || 'zone_main',
-      seats: Number(data.seats) || 4,
+      zone_id: data.zone_id || data.zoneId || 'zone_main',
+      capacity: Number(data.capacity || data.seats) || 4,
       shape: data.shape || 'ROUND',
       status: 'AVAILABLE',
       x: data.x || 60,
@@ -216,6 +231,13 @@ class TableStore {
   updateTable(id, updates) {
     const idx = this.state.tables.findIndex(t => t.id === id);
     if (idx === -1) return null;
+    
+    // Map zoneId to zone_id if present
+    if (updates.zoneId !== undefined) {
+      updates.zone_id = updates.zoneId;
+      delete updates.zoneId;
+    }
+    
     // Preserve workspace_id unless explicitly updating it
     const updated = { ...this.state.tables[idx], ...updates };
     if (!updates.workspace_id) {
@@ -372,7 +394,10 @@ class TableStore {
       id: `zone_${Date.now().toString(36)}`,
       name: data.name || 'New Zone',
       color: data.color || '#9e8f78',
+      workspace_id: data.workspace_id || getWorkspaceId(),
     };
+    if (zone.workspace_id === 'GLOBAL' || zone.workspace_id === 'all') zone.workspace_id = 'RESTAURANT'; // Fallback
+    
     this.state.zones.push(zone);
     this._notify();
     return zone;

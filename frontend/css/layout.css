@@ -1467,3 +1467,10 @@ body.cart-drawer-open .mobile-backdrop {
   }
 }
 
+
+/* Responsive Table Views */
+#floor-grid-wrapper { display: none; }
+@media (max-width: 767px) {
+  #floor-canvas-wrapper { display: none !important; }
+  #floor-grid-wrapper { display: block !important; }
+}

@@ -46,6 +46,66 @@ let dashCustomStart = '';
 let dashCustomEnd = '';
 let shiftDrawerOpen = false;
 
+
+function patchDOM(oldNode, newNode) {
+  function diff(oldEl, newEl) {
+    if (oldEl.isEqualNode(newEl)) return;
+    
+    // Properly handle text node comparisons
+    if (oldEl.nodeType === 3 && newEl.nodeType === 3) {
+      if (oldEl.nodeValue !== newEl.nodeValue) {
+        oldEl.nodeValue = newEl.nodeValue;
+      }
+      return;
+    }
+
+    if (oldEl.childNodes.length === 1 && oldEl.childNodes[0].nodeType === 3 &&
+        newEl.childNodes.length === 1 && newEl.childNodes[0].nodeType === 3) {
+      if (oldEl.textContent !== newEl.textContent) oldEl.textContent = newEl.textContent;
+      syncAttributes(oldEl, newEl);
+      return;
+    }
+    if (oldEl.nodeName !== newEl.nodeName) {
+      oldEl.replaceWith(newEl.cloneNode(true));
+      return;
+    }
+    syncAttributes(oldEl, newEl);
+    const oldChildren = Array.from(oldEl.childNodes);
+    const newChildren = Array.from(newEl.childNodes);
+    const max = Math.max(oldChildren.length, newChildren.length);
+    for (let i = 0; i < max; i++) {
+      if (!oldChildren[i]) oldEl.appendChild(newChildren[i].cloneNode(true));
+      else if (!newChildren[i]) oldEl.removeChild(oldChildren[i]);
+      else diff(oldChildren[i], newChildren[i]);
+    }
+  }
+  function syncAttributes(oldEl, newEl) {
+    // Only elements have attributes
+    if (oldEl.nodeType !== 1 || newEl.nodeType !== 1) return;
+    const oldAttrs = oldEl.attributes;
+    const newAttrs = newEl.attributes;
+    for (let i = oldAttrs.length - 1; i >= 0; i--) {
+      if (!newEl.hasAttribute(oldAttrs[i].name)) oldEl.removeAttribute(oldAttrs[i].name);
+    }
+    for (let i = 0; i < newAttrs.length; i++) {
+      const name = newAttrs[i].name;
+      const val = newAttrs[i].value;
+      if (oldEl.getAttribute(name) !== val) {
+        if (name === 'value' && oldEl === document.activeElement) continue;
+        oldEl.setAttribute(name, val);
+      }
+    }
+  }
+  const oldChildren = Array.from(oldNode.children);
+  const newChildren = Array.from(newNode.children);
+  const max = Math.max(oldChildren.length, newChildren.length);
+  for (let i = 0; i < max; i++) {
+    if (!oldChildren[i]) oldNode.appendChild(newChildren[i].cloneNode(true));
+    else if (!newChildren[i]) oldNode.removeChild(oldChildren[i]);
+    else diff(oldChildren[i], newChildren[i]);
+  }
+}
+
 export function mountDashboard(el) {
   if (unsubscribeDash) unsubscribeDash();
   if (unsubscribeInv) unsubscribeInv();
@@ -60,23 +120,102 @@ export function mountDashboard(el) {
   // Re-render dashboard when currency symbol changes (e.g. after syncFromBackend)
   unsubscribeSettings = settingsStore.subscribe(() => renderDashboard(el));
 
-  // Listen for workspace changes and refresh all data stores
-  const handleWorkspaceChange = () => {
-    console.log('[Dashboard] Workspace changed, refreshing all stores...');
-    // Clear category filter when workspace changes — avoid cross-workspace leak
-    dashCategory = 'ALL';
-    // Also reset any invalid date filter
-    // dashDateFilter stays — Today / This Week are always valid
+  // Ensure global listener is bound only once
+  if (!window.dashboardWorkspaceListenerBound) {
+    window.addEventListener('rms:workspace-changed', () => {
+      console.log('[Dashboard] Workspace changed, refreshing all stores...');
+      dashCategory = 'ALL';
+      
+      // Stop stale polling/subscriptions from old workspace if necessary
+      // (The router handles re-mounting, but if staying on page, we just resync)
+      if (typeof dashboardStore.syncWithBackend === 'function') dashboardStore.syncWithBackend();
+      if (typeof inventoryStore.syncWithBackend === 'function') inventoryStore.syncWithBackend(true);
+      if (typeof transactionStore.syncWithBackend === 'function') transactionStore.syncWithBackend();
+      if (typeof staffStore.syncWithBackend === 'function') staffStore.syncWithBackend();
+      
+      setTimeout(() => renderDashboard(document.getElementById('screen-dashboard')), 100);
+    });
+    window.dashboardWorkspaceListenerBound = true;
+  }
 
-    // Re-fetch all data with new scoped JWT (overwrites existing state)
-    if (typeof dashboardStore.syncWithBackend === 'function') dashboardStore.syncWithBackend();
-    if (typeof inventoryStore.syncWithBackend === 'function') inventoryStore.syncWithBackend(true);
-    if (typeof transactionStore.syncWithBackend === 'function') transactionStore.syncWithBackend();
-    if (typeof staffStore.syncWithBackend === 'function') staffStore.syncWithBackend();
-    setTimeout(() => renderDashboard(el), 100);
-  };
-  window.addEventListener('rms:workspace-changed', handleWorkspaceChange);
+  if (!el.dataset.eventsBound) {
+    el.addEventListener('click', (e) => {
+      const tabBtn = e.target.closest('.dash-tab-btn');
+      if (tabBtn) {
+        activeDashTab = tabBtn.dataset.dashTab;
+        renderDashboard(el);
+        return;
+      }
+      const dateBtn = e.target.closest('[data-dash-date]');
+      if (dateBtn) {
+        dashDateFilter = dateBtn.dataset.dashDate;
+        renderDashboard(el);
+        return;
+      }
+      const catBtn = e.target.closest('[data-dash-cat]');
+      if (catBtn) {
+        dashCategory = catBtn.dataset.dashCat;
+        renderDashboard(el);
+        return;
+      }
+      const applyBtn = e.target.closest('#dash-apply-range');
+      if (applyBtn) {
+        const startEl = el.querySelector('#dash-date-start');
+        const endEl = el.querySelector('#dash-date-end');
+        if (startEl && endEl) {
+          dashCustomStart = startEl.value;
+          dashCustomEnd = endEl.value;
+          if (!dashCustomStart || !dashCustomEnd) { showToast('Select both dates', 'error'); return; }
+          if (new Date(dashCustomEnd) < new Date(dashCustomStart)) { showToast('End must be after start', 'error'); return; }
+          dashDateFilter = 'custom';
+          renderDashboard(el);
+        }
+        return;
+      }
+      if (e.target.closest('#dash-shift-drawer-btn')) {
+        shiftDrawerOpen = true;
+        renderDashboard(el);
+        return;
+      }
+      if (e.target.id === 'shift-drawer-overlay' || e.target.closest('#shift-drawer-close')) {
+        shiftDrawerOpen = false;
+        renderDashboard(el);
+        return;
+      }
+      const clockBtn = e.target.closest('.shift-clockout-btn');
+      if (clockBtn) {
+        e.stopPropagation();
+        const empId = clockBtn.dataset.empId;
+        const emp = staffStore.getEmployeeById(empId);
+        if (emp) {
+          staffStore.updateEmployee(empId, { status: 'inactive' });
+          showToast(`${emp.name} clocked out`, 'success');
+          renderDashboard(el);
+        }
+        return;
+      }
+      if (e.target.closest('#dash-audit-z-report-btn')) {
+        shiftDrawerOpen = false;
+        openCashDrawerAuditModal({ mode: 'Z_REPORT' });
+        renderDashboard(el);
+        return;
+      }
+      if (e.target.closest('#refresh-audit-logs')) {
+        renderDashboard(el);
+        return;
+      }
+    });
 
+    const updateOnlineStatus = () => renderDashboard(el);
+    window.addEventListener('online', updateOnlineStatus);
+    window.addEventListener('offline', updateOnlineStatus);
+
+    el.dataset.eventsBound = 'true';
+  }
+
+  if (!el.hasChildNodes()) {
+    el.innerHTML = '';
+  }
   renderDashboard(el);
 }
 
@@ -126,24 +265,26 @@ function calcShiftElapsed(startTime) {
 /* ── Main Render ─────────────────────────────────────────────────────────── */
 
 function renderDashboard(el) {
-  const invMetrics = inventoryStore.getMetrics();
+  const temp = document.createElement('div');
   const dashData = dashboardStore.getState();
+  const invMetrics = inventoryStore.getMetrics();
   const filteredTx = getFilteredTransactions();
   const filterStats = transactionStore.getStats(filteredTx);
   const aov = filterStats.count > 0 ? filterStats.revenue / filterStats.count : 0;
   const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
 
   if (!inventoryStore.isLoaded()) {
-    el.innerHTML = `
+    temp.innerHTML = `
       <div style="width:100%; height:100%; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:16px; color:var(--color-on-surface-variant);">
         <span class="material-symbols-outlined" style="font-size:32px; animation:spin 1s linear infinite;">sync</span>
         <div class="text-body-sm">Aggregating live data...</div>
       </div>
     `;
+    patchDOM(el, temp);
     return;
   }
 
-  el.innerHTML = `
+  temp.innerHTML = `
   <div class="staff-scroll" style="width:100%; padding:20px 28px; display:flex; flex-direction:column; gap:24px; overflow-y:auto; min-height:0;">
 
     <!-- Header -->
@@ -213,7 +354,7 @@ function renderDashboard(el) {
   </div>`;
 
   // Render active tab content
-  const tabContent = el.querySelector('#dash-tab-content');
+  const tabContent = temp.querySelector('#dash-tab-content');
   if (tabContent) {
     try {
       if (activeDashTab === 'overview') {
@@ -229,7 +370,7 @@ function renderDashboard(el) {
     }
   }
 
-  bindDashboardEvents(el);
+  patchDOM(el, temp);
 }
 
 /* ════════════════════════════════════════════════════════════════════════════
@@ -1119,108 +1260,6 @@ function renderShiftDrawer() {
    EVENTS
    ════════════════════════════════════════════════════════════════════════════ */
 
-function bindDashboardEvents(el) {
-  // Cash Drawer Audit & Z-Report in Shift Drawer
-  el.querySelector('#dash-audit-z-report-btn')?.addEventListener('click', () => {
-    shiftDrawerOpen = false;
-    const overlay = el.querySelector('#shift-drawer-overlay');
-    if (overlay) overlay.style.display = 'none';
-    openCashDrawerAuditModal({ mode: 'Z_REPORT' });
-  });
-
-  // Sub-tab switching
-  el.querySelectorAll('.dash-tab-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      activeDashTab = btn.dataset.dashTab;
-      el.querySelectorAll('.dash-tab-btn').forEach(b => b.classList.remove('dash-tab-btn--active'));
-      btn.classList.add('dash-tab-btn--active');
-      renderDashboard(el);
-    });
-  });
-
-  // Date filter buttons
-  el.querySelectorAll('[data-dash-date]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      dashDateFilter = btn.dataset.dashDate;
-      const customRange = el.querySelector('#dash-custom-range');
-      if (customRange) customRange.style.display = dashDateFilter === 'custom' ? 'flex' : 'none';
-      renderDashboard(el);
-    });
-  });
-
-  // Station / Category Filter Pills (Kitchen, Bar, Grill)
-  el.querySelectorAll('[data-dash-cat]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      dashCategory = btn.dataset.dashCat;
-      renderDashboard(el);
-    });
-  });
-
-  // Custom date range apply
-  el.querySelector('#dash-apply-range')?.addEventListener('click', () => {
-    const startEl = el.querySelector('#dash-date-start');
-    const endEl = el.querySelector('#dash-date-end');
-    if (startEl && endEl) {
-      dashCustomStart = startEl.value;
-      dashCustomEnd = endEl.value;
-      if (!dashCustomStart || !dashCustomEnd) { showToast('Select both dates', 'error'); return; }
-      if (new Date(dashCustomEnd) < new Date(dashCustomStart)) { showToast('End must be after start', 'error'); return; }
-      dashDateFilter = 'custom';
-      renderDashboard(el);
-    }
-  });
-
-  // Live Shift drawer open
-  el.querySelector('#dash-shift-drawer-btn')?.addEventListener('click', () => {
-    shiftDrawerOpen = true;
-    const overlay = el.querySelector('#shift-drawer-overlay');
-    if (overlay) overlay.style.display = 'flex';
-  });
-
-  // Live Shift drawer close
-  el.querySelector('#shift-drawer-overlay')?.addEventListener('click', (e) => {
-    if (e.target.id === 'shift-drawer-overlay' || e.target.closest('#shift-drawer-close')) {
-      shiftDrawerOpen = false;
-      const overlay = el.querySelector('#shift-drawer-overlay');
-      if (overlay) overlay.style.display = 'none';
-    }
-  });
-
-  // Clock-out buttons in shift drawer
-  el.querySelectorAll('.shift-clockout-btn').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const empId = btn.dataset.empId;
-      const emp = staffStore.getEmployeeById(empId);
-      if (emp) {
-        staffStore.updateEmployee(empId, { status: 'inactive' });
-        showToast(`${emp.name} clocked out`, 'success');
-        // Re-render drawer
-        const drawer = el.querySelector('#shift-drawer');
-        if (drawer) drawer.innerHTML = renderShiftDrawer();
-        // Re-render main content
-        renderDashboard(el);
-      }
-    });
-  });
-
-  // Online/Offline status listener
-  const updateOnlineStatus = () => {
-    const statusEl = el.querySelector('#dash-online-status');
-    if (statusEl) {
-      const online = navigator.onLine;
-      statusEl.style.background = online ? 'rgba(75,220,161,0.12)' : 'rgba(255,107,53,0.12)';
-      statusEl.style.color = online ? 'var(--color-tertiary-container)' : '#FF6B35';
-      statusEl.style.borderColor = online ? 'rgba(75,220,161,0.25)' : 'rgba(255,107,53,0.25)';
-      statusEl.innerHTML = `
-        <span style="width:7px; height:7px; border-radius:50%; background:currentColor; ${online ? 'animation:pulse 2s infinite;' : ''}"></span>
-        ${online ? 'Online' : 'Offline'}
-      `;
-    }
-  };
-  window.addEventListener('online', updateOnlineStatus);
-  window.addEventListener('offline', updateOnlineStatus);
-}
 function renderAuditLogsTab(container) {
   container.innerHTML = `
     <div style="padding:24px; animation:fadeIn 0.2s ease-out;">

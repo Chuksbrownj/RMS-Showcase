@@ -1030,12 +1030,7 @@ function renderCart(targetEl) {
         <span>VAT ${taxInclusive ? '(Inclusive)' : `(${taxRate}%)`}</span>
         <span class="pos-totals-row__val">${formatCurrency(tax)}</span>
       </div>
-      <!-- Tip Display -->
-      ${calculatedTip > 0 ? `
-      <div class="pos-totals-row" style="color:#4BDCA1;">
-        <span>Tip (Server keeps)</span>
-        <span class="pos-totals-row__val">${formatCurrency(calculatedTip)}</span>
-      </div>` : ''}
+      <!-- Tip Display Removed -->
       <div class="pos-total-highlight">
         <span class="pos-total-highlight__label">Total</span>
         <span class="pos-total-highlight__val">${formatCurrency(total)}</span>
@@ -1167,14 +1162,7 @@ function bindFooterEvents(footer, el) {
     });
   }
 
-  // Amount Paid Input
-  const amountPaidInput = footer.querySelector('.pos-amount-paid-input');
-  if (amountPaidInput) {
-    amountPaidInput.addEventListener('change', (e) => {
-      amountPaid = Number(e.target.value) || 0;
-      renderCart(el);
-    });
-  }
+  // Amount Paid Input removed for Checkout Refactor
 
   // Settle Bill — load saved tab into cart for payment
   const settleBillBtn = footer.querySelector('#pos-settle-bill-btn');

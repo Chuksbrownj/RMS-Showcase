@@ -11,7 +11,7 @@
  * Managers, Waiters, Chefs, and all other roles are strictly blocked.
  */
 
-import { getCurrentUser, getWorkspaceId, getRole, Roles, login, AUTH_TOKEN_KEY } from '../auth.js';
+import { getCurrentUser, getWorkspaceId, getRole, Roles, switchWorkspaceAuth, AUTH_TOKEN_KEY } from '../auth.js';
 import { showToast } from '../main.js';
 import { navigate } from '../router.js';
 import { inventoryStore } from '../inventoryStore.js';
@@ -31,7 +31,7 @@ export function mountWorkspaceSelector(el) {
   }
   const userRole = user.role || user.Role;
   // Only show for global users (Super Admin and Manager can switch workspaces)
-  const isGlobalUser = userRole === Roles.SUPERADMIN || userRole === Roles.MANAGER;
+  const isGlobalUser = userRole === Roles.SUPERADMIN || userRole === Roles.MANAGER || userRole === 'ADMIN';
   if (!isGlobalUser) {
     el.innerHTML = '';
     return;
@@ -90,10 +90,8 @@ async function switchWorkspace(workspaceId) {
   showToast('Switching workspace...', 'info');
 
   try {
-    // Step 1: Re-authenticate to get a fresh JWT with the new workspace_id
-    const username = user.name || user.sub || 'Superadmin Root';
-    const pin = user.pin || '0000';
-    await login(username, pin, targetWs);
+    // Step 1: Request a new JWT scoped to the target workspace using the current valid session
+    await switchWorkspaceAuth(targetWs);
     currentWorkspace = targetWs;
 
     // Step 2: Clear and re-fetch all data stores WITH the new scoped token.
