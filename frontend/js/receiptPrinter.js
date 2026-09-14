@@ -124,11 +124,20 @@ export async function printReceipt(orderData, workspaceId = null) {
     lines.push(doubleDivider);
 
     const businessNameText = 'UJ KITCHEN AND BAR';
-    const bNameCenter = center42(businessNameText);
     // Apply ESC/POS Bold Commands
     const CMD_BOLD_ON = String.fromCharCode(0x1B, 0x45, 0x01);
     const CMD_BOLD_OFF = String.fromCharCode(0x1B, 0x45, 0x00);
-    lines.push(CMD_BOLD_ON + bNameCenter + CMD_BOLD_OFF);
+    // Apply ESC/POS Double Width + Double Height
+    const CMD_SIZE_DOUBLE = String.fromCharCode(0x1D, 0x21, 0x11);
+    const CMD_SIZE_NORMAL = String.fromCharCode(0x1D, 0x21, 0x00);
+    
+    // For double width, the text takes exactly 2x the standard character width.
+    // We pad with standard spaces BEFORE applying the size command for perfect centering.
+    const equivLen = businessNameText.length * 2;
+    const pad = Math.floor((42 - equivLen) / 2);
+    const standardSpaces = ' '.repeat(Math.max(0, pad));
+
+    lines.push(standardSpaces + CMD_SIZE_DOUBLE + CMD_BOLD_ON + businessNameText + CMD_BOLD_OFF + CMD_SIZE_NORMAL);
 
     const smartWordWrap = (str, max) => {
       if (!str) return [];
@@ -248,7 +257,6 @@ export async function printReceipt(orderData, workspaceId = null) {
 
     const printBodyHtml = copies.map((text, i) => `
       <div class="receipt-page">
-        <div style="text-align:center; font-size:20px; font-weight:900; margin-bottom:8px; font-family:sans-serif;">UJ KITCHEN AND BAR</div>
         ${showCustomerCopy && i > 0 ? '<div style="text-align:center; font-weight:bold; margin-bottom:8px; font-size:10px;">--- CUSTOMER COPY ---</div>' : ''}
         <pre style="font-family:monospace; font-size:12px; line-height:1.5; white-space:pre-wrap; margin:0; padding:0;">${escapeReceiptHtml(text)}</pre>
         ${i < copies.length - 1 ? '<div style="page-break-after:always; border-bottom:2px dashed #ccc; margin:16px 0;"></div>' : ''}
@@ -273,6 +281,11 @@ export async function printReceipt(orderData, workspaceId = null) {
             margin: 8px;
             color: #000;
             background: #fff;
+          }
+          .receipt-header-large {
+            font-size: 1.8em;
+            font-weight: bold;
+            line-height: 1;
           }
           .receipt-page { margin-bottom: 16px; }
         </style>
@@ -412,18 +425,24 @@ function centerText(text) {
 function escapeReceiptHtml(str) {
   const CMD_BOLD_ON = String.fromCharCode(0x1B, 0x45, 0x01);
   const CMD_BOLD_OFF = String.fromCharCode(0x1B, 0x45, 0x00);
+  const CMD_SIZE_DOUBLE = String.fromCharCode(0x1D, 0x21, 0x11);
+  const CMD_SIZE_NORMAL = String.fromCharCode(0x1D, 0x21, 0x00);
   const CUT_CMD = String.fromCharCode(0x1D, 0x56, 0x41, 0x10);
 
   return String(str || '')
     .split(CMD_BOLD_ON).join('<b>')
     .split(CMD_BOLD_OFF).join('</b>')
+    .split(CMD_SIZE_DOUBLE).join('<span class="receipt-header-large">')
+    .split(CMD_SIZE_NORMAL).join('</span>')
     .split(CUT_CMD).join('')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/&lt;b&gt;/g, '<b>')
-    .replace(/&lt;\/b&gt;/g, '</b>');
+    .replace(/&lt;\/b&gt;/g, '</b>')
+    .replace(/&lt;span class=&quot;receipt-header-large&quot;&gt;/g, '<span class="receipt-header-large">')
+    .replace(/&lt;\/span&gt;/g, '</span>');
 }
 
 /**

@@ -76,6 +76,11 @@ function createModalDOM() {
               <strong id="rm-refund-total" class="text-title-md" style="color:#FCA5A5; font-size:20px;">0.00</strong>
             </div>
 
+            <label style="display:flex; align-items:center; gap:8px; margin-bottom:16px; cursor:pointer;">
+              <input type="checkbox" id="rm-restock-checkbox" style="width:16px; height:16px; accent-color:#DC2626;" checked>
+              <span class="text-label-md text-on-surface-variant">Return items to inventory stock</span>
+            </label>
+
             <div style="display:flex; gap:12px;">
               <button id="rm-btn-cancel" class="btn" style="flex:1; background:var(--color-surface-container-high); color:var(--color-on-surface);">Cancel</button>
               <button id="rm-btn-process" class="btn" style="flex:2; background:#DC2626; color:#FFF; font-weight:800; border:none; display:flex; gap:8px; justify-content:center; align-items:center;">
@@ -273,7 +278,8 @@ async function processRefund() {
     const response = await refundTransaction(currentRefundTx.id, {
       refundedItems: selectedArray,
       managerName: auth.managerName,
-      managerPin: auth.managerPin
+      managerPin: auth.managerPin,
+      restock: document.getElementById('rm-restock-checkbox')?.checked || false
     });
 
     if (response && response.success) {

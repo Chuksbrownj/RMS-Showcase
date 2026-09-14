@@ -2357,7 +2357,7 @@ func (s *sqliteDB) ListStaffScoped(scopeWorkspace string) ([]models.StaffEmploye
 }
 
 func (s *sqliteDB) RefundTransaction(txID string, req models.RefundRequest) error {
-	updated, neg, err := s.refundTransactionLocked(txID, req)
+	updated, neg, restockItems, err := s.refundTransactionLocked(txID, req)
 	if err != nil {
 		return err
 	}
@@ -2372,13 +2372,24 @@ func (s *sqliteDB) RefundTransaction(txID string, req models.RefundRequest) erro
 	if neg != nil {
 		s.enqueueTxSync(neg)
 	}
+
+	// Process restock if requested
+	if len(restockItems) > 0 {
+		if err := s.RestockInventoryBatch(restockItems); err != nil {
+			// Log error but don't fail the refund (as financial transaction succeeded)
+			log.Printf("[DB] Warning: failed to restock items for refund %s: %v", txID, err)
+		} else {
+			log.Printf("[DB] Successfully restocked %d items for refund %s", len(restockItems), txID)
+		}
+	}
+
 	return nil
 }
 
 // refundTransactionLocked performs the refund inside the DB mutex and returns
 // the updated original transaction plus the negative refund row so the caller
 // can enqueue both for cloud sync once the mutex has been released.
-func (s *sqliteDB) refundTransactionLocked(txID string, req models.RefundRequest) (*models.Transaction, *models.Transaction, error) {
+func (s *sqliteDB) refundTransactionLocked(txID string, req models.RefundRequest) (*models.Transaction, *models.Transaction, []StockDeduction, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -2402,7 +2413,7 @@ func (s *sqliteDB) refundTransactionLocked(txID string, req models.RefundRequest
 		&tx.GrossAllocation, &tx.DiscountAmount, &tx.DiscountType, &tx.NetAmount,
 	)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	if status != nil {
@@ -2417,11 +2428,12 @@ func (s *sqliteDB) refundTransactionLocked(txID string, req models.RefundRequest
 	tx.ReceiptPrinted = (receiptPrinted == 1)
 
 	if err := json.Unmarshal([]byte(itemsJSON), &tx.Items); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	// 2. Mark items as refunded and calculate refund totals
 	var refundSubtotal float64
+	var restockItems []StockDeduction
 	refundedNames := []string{}
 	for _, idx := range req.RefundedItems {
 		if idx >= 0 && idx < len(tx.Items) {
@@ -2430,12 +2442,18 @@ func (s *sqliteDB) refundTransactionLocked(txID string, req models.RefundRequest
 				item.Refunded = true
 				refundSubtotal += item.Price * float64(item.Quantity)
 				refundedNames = append(refundedNames, fmt.Sprintf("%dx %s", item.Quantity, item.Name))
+				if req.Restock && item.ID != "" {
+					restockItems = append(restockItems, StockDeduction{
+						ItemID:   item.ID,
+						Quantity: float64(item.Quantity),
+					})
+				}
 			}
 		}
 	}
 
 	if refundSubtotal == 0 {
-		return nil, nil, nil // Nothing to refund
+		return nil, nil, nil, nil // Nothing to refund
 	}
 
 	// 2b. Derive the tax rate from the original transaction instead of a
@@ -2465,18 +2483,18 @@ func (s *sqliteDB) refundTransactionLocked(txID string, req models.RefundRequest
 
 	updatedItemsJSON, err := json.Marshal(tx.Items)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	dbTx, err := s.db.Begin()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	updateQuery := `UPDATE transactions SET items_json = ?, status = ?, refunded_amount = ?, refund_logs = ? WHERE id = ?`
 	if _, err := dbTx.Exec(updateQuery, string(updatedItemsJSON), tx.Status, tx.RefundedAmount, tx.RefundLogs, tx.ID); err != nil {
 		dbTx.Rollback()
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	// 4. Create negative transaction for Z-Report balance (all 24 insertTxSQL
@@ -2495,11 +2513,11 @@ func (s *sqliteDB) refundTransactionLocked(txID string, req models.RefundRequest
 	)
 	if err != nil {
 		dbTx.Rollback()
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	if err := dbTx.Commit(); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	neg := &models.Transaction{
@@ -2528,8 +2546,7 @@ func (s *sqliteDB) refundTransactionLocked(txID string, req models.RefundRequest
 		NetAmount:       -refundTotal,
 		Status:          tx.Status,
 	}
-
-	return &tx, neg, nil
+	return &tx, neg, restockItems, nil
 }
 
 // ─────────────────────────────────────────────────────────────
