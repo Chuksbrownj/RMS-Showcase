@@ -1,15 +1,18 @@
 package server
 
 import (
+	"net/http"
 	"strings"
 	"time"
 
 	fws "github.com/gofiber/contrib/websocket"
 	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v2/middleware/filesystem"
 
+	"github.com/officialmsc/rms/frontend"
+	"github.com/officialmsc/rms/internal/dashboard"
 	"github.com/officialmsc/rms/internal/middleware"
 	"github.com/officialmsc/rms/internal/models"
-	"github.com/officialmsc/rms/internal/dashboard"
 	"github.com/officialmsc/rms/internal/orders"
 	"github.com/officialmsc/rms/internal/security"
 	"github.com/officialmsc/rms/internal/transactions"
@@ -21,13 +24,13 @@ import (
 func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler *orders.Handler, wsHandler *wshub.Handler, authHandler *AuthHandler, inventoryHandler *InventoryHandler, staffHandler *StaffHandler, settingsHandler *SettingsHandler, txHandler *transactions.Handler, printerHandler *PrinterHandler, xprinterHandler *XprinterHandler, dashboardHandler *dashboard.Handler, biometricHandler *biometrics.Handler, attendanceHandler *attendance.Handler, tunnelHandler *TunnelHandler, notificationHandler *NotificationHandler, tableHandler *TableHandler) {
 	app.Get("/health", healthCheck)
 
-	// Serve the frontend UI — skip for /api/* so the static middleware
-	// never intercepts back-end routes and returns a premature 404.
-	app.Static("/", "./frontend", fiber.Static{
+	// Serve the frontend UI from the embedded filesystem — skip for /api/* and /ws
+	app.Use("/", filesystem.New(filesystem.Config{
+		Root: http.FS(frontend.FS),
 		Next: func(c *fiber.Ctx) bool {
-			return strings.HasPrefix(c.Path(), "/api/")
+			return strings.HasPrefix(c.Path(), "/api/") || strings.HasPrefix(c.Path(), "/ws")
 		},
-	})
+	}))
 
 	app.Use("/ws", wsHandler.Upgrade)
 	app.Get("/ws", fws.New(wsHandler.Handle))

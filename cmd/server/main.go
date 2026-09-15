@@ -2,11 +2,15 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"log"
 	"os"
+	"os/exec"
 	"os/signal"
+	"runtime"
 	"strconv"
 	"syscall"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 
@@ -26,7 +30,32 @@ import (
 	wshub "github.com/officialmsc/rms/internal/websocket"
 )
 
+func launchBrowser(url string) {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		cmd = exec.Command("cmd", "/c", "start", "chrome", "--app="+url)
+		if err := cmd.Run(); err != nil {
+			// Fallback if Chrome is not in PATH or not installed
+			exec.Command("cmd", "/c", "start", "msedge", "--app="+url).Run()
+		}
+	case "darwin":
+		exec.Command("open", url).Start()
+	default:
+		exec.Command("xdg-open", url).Start()
+	}
+}
+
 func main() {
+	// Setup file logger
+	logFile, err := os.OpenFile("rms_server.log", os.O_RDWR|os.O_CREATE|os.O_APPEND, 0666)
+	if err == nil {
+		defer logFile.Close()
+		log.SetOutput(io.MultiWriter(os.Stdout, logFile))
+	} else {
+		log.Printf("[RMS] Warning: could not open log file: %v", err)
+	}
+
 	cfg := config.Load()
 	if err := cfg.Validate(); err != nil {
 		log.Fatalf("[RMS] Invalid configuration: %v", err)
@@ -122,12 +151,23 @@ func main() {
 		}
 	}()
 
+	// Launch browser after a short delay to let server bind
+	go func() {
+		// Just wait a tiny bit for Listen to fail if port is taken
+		time.Sleep(1 * time.Second)
+		launchBrowser(fmt.Sprintf("http://localhost:%s", cfg.Port))
+	}()
+
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, os.Interrupt, syscall.SIGTERM)
 
 	select {
 	case err := <-serverErrors:
-		log.Fatalf("[RMS] Fatal: %v", err)
+		log.Printf("[RMS] Server startup failed (duplicate instance or port in use): %v", err)
+		log.Printf("[RMS] An instance may already be running. A browser was opened.")
+		// Wait 2 seconds before exiting to ensure browser launch command had time
+		time.Sleep(2 * time.Second)
+		os.Exit(1)
 
 	case sig := <-quit:
 		log.Printf("[RMS] Signal %s — shutting down...", sig)

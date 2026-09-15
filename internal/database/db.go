@@ -76,6 +76,7 @@ type DB interface {
 	// SubTickets
 	UpdateSubTicketStatus(orderID, subTicketID, status string) error
 	CancelOrder(orderID string) error
+	UpdateOrderStatus(orderID string, status models.OrderStatus) error
 
 	// Settings
 	GetSettings() (map[string]interface{}, error)

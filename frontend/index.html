@@ -1,30 +1,39 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+  <script>
+    (async function() {
+      if (!window.location.search.includes('fresh=1')) {
+        try {
+          if (navigator.serviceWorker) {
+            const regs = await navigator.serviceWorker.getRegistrations();
+            for (const r of regs) await r.unregister();
+          }
+          if (window.caches) {
+            const keys = await caches.keys();
+            for (const k of keys) await caches.delete(k);
+          }
+        } catch(e){}
+        window.location.search = '?fresh=1';
+      }
+    })();
+  </script>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <title>RMS | Midnight Service</title>
-  <meta http-equiv="Content-Security-Policy" content="script-src 'self' 'unsafe-eval' 'unsafe-inline';">
+  <meta http-equiv="Content-Security-Policy" content="script-src 'self';">
   
   <!-- PWA Manifest & Meta Tags -->
   <link rel="manifest" href="/manifest.json">
   <meta name="theme-color" content="#121212">
+  <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="RMS POS">
   
   <!-- Service Worker Registration -->
-  <script>
-    if ('serviceWorker' in navigator) {
-      window.addEventListener('load', () => {
-        navigator.serviceWorker.register('/sw.js').then(registration => {
-          console.log('SW registered: ', registration.scope);
-        }).catch(registrationError => {
-          console.log('SW registration failed: ', registrationError);
-        });
-      });
-    }
-  </script>
+  <!-- Boot Scripts (SW, Theme, Error Boundary) -->
+  <script src="/js/boot.js"></script>
 
   <!-- CSS -->
   <link rel="stylesheet" href="/css/tokens.css">
@@ -32,55 +41,15 @@
   <link rel="stylesheet" href="/css/components.css">
   <link rel="stylesheet" href="/css/layout.css">
   
-  <!-- Preload fonts -->
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+
+
+  <!-- Preload fonts to prevent FOUC -->
+  <link rel="preload" as="font" type="font/woff2" href="/fonts/kJEPBvYX7BgnkSrUwT8OhrdQw4oELdPIeeII9v6oDMzBwG-RpA6RzaxHMPdY40KH8nGzv3fzfVJO1Q.woff2" crossorigin>
 
   <!-- Theme Pre-Hydration (Prevents FOUC) -->
-  <script>
-    (function() {
-      try {
-        var theme = localStorage.getItem('rms_theme') || 'dark';
-        document.documentElement.setAttribute('data-theme', theme);
-        document.documentElement.classList.add(theme);
-      } catch (e) {}
-    })();
-  </script>
 
   <!-- Root Boot Error Boundary -->
-  <script>
-    window.clearAppCacheAndReload = function() {
-      try { localStorage.clear(); } catch(e) {}
-      try { sessionStorage.clear(); } catch(e) {}
-      window.location.hash = '#/login';
-      window.location.reload();
-    };
 
-    window.__showBootCrash = function(err) {
-      if (document.getElementById('rms-crash-overlay')) return;
-      var msg = (err && err.message) || String(err || 'Unknown startup error');
-      var div = document.createElement('div');
-      div.id = 'rms-crash-overlay';
-      div.style.cssText = 'position:fixed;inset:0;z-index:999999;background:#121212;display:flex;align-items:center;justify-content:center;padding:24px;font-family:sans-serif;color:#fff;';
-      div.innerHTML = '<div style="background:#1E1E1E;border:1px solid rgba(255,107,53,0.4);border-radius:20px;padding:36px 32px;max-width:520px;width:100%;text-align:center;box-shadow:0 20px 60px rgba(0,0,0,0.8);">' +
-        '<div style="width:64px;height:64px;border-radius:50%;background:rgba(255,107,53,0.15);display:flex;align-items:center;justify-content:center;margin:0 auto 16px;font-size:32px;color:#FF6B35;">⚠️</div>' +
-        '<h2 style="font-size:20px;margin-bottom:8px;">Application Startup Error</h2>' +
-        '<p style="font-size:13px;color:#a1a1aa;line-height:1.6;margin-bottom:16px;">The application encountered an error while hydrating state. Clear the local cache to restore standard operation.</p>' +
-        '<div style="background:#141414;border:1px solid rgba(255,255,255,0.08);border-radius:10px;padding:12px;font-family:monospace;font-size:11px;color:#ffb4ab;margin-bottom:20px;text-align:left;word-break:break-all;">' + msg + '</div>' +
-        '<button onclick="window.clearAppCacheAndReload()" style="background:#FFB703;color:#412d00;border:none;border-radius:12px;padding:14px 24px;font-size:14px;font-weight:700;cursor:pointer;width:100%;">Clear App Cache &amp; Reload</button>' +
-        '</div>';
-      document.body ? document.body.appendChild(div) : document.documentElement.appendChild(div);
-    };
-
-    window.addEventListener('error', function(e) {
-      if (e.target && e.target.tagName && e.target.tagName !== 'SCRIPT') return;
-      window.__showBootCrash(e.error || e.message);
-    });
-    window.addEventListener('unhandledrejection', function(e) {
-      if (e.reason && String(e.reason).includes('Failed to fetch')) return;
-      window.__showBootCrash(e.reason);
-    });
-  </script>
 </head>
 <body>
 
@@ -90,7 +59,49 @@
     <span>You are offline. Operating in local mode.</span>
   </div>
 
-  <div class="app-shell">
+  <!-- App Global Error State -->
+  <div id="app-error" class="app-error" style="display: none;">
+    <div class="app-error-content">
+      <span class="material-symbols-outlined app-error-icon">error</span>
+      <h2 id="app-error-title">Startup Failed</h2>
+      <p id="app-error-message">Could not connect to RMS Backend.</p>
+      <button id="app-error-retry" class="btn btn-primary">Retry Connection</button>
+    </div>
+  </div>
+
+  <!-- App Skeleton State -->
+  <div id="app-skeleton" class="app-skeleton">
+    <!-- Sidebar Skeleton -->
+    <div class="skeleton-sidebar">
+      <div class="skeleton-logo skeleton-pulse"></div>
+      <div class="skeleton-nav-item skeleton-pulse"></div>
+      <div class="skeleton-nav-item skeleton-pulse"></div>
+      <div class="skeleton-nav-item skeleton-pulse"></div>
+      <div class="skeleton-nav-item skeleton-pulse"></div>
+    </div>
+    
+    <!-- Main Content Skeleton -->
+    <div class="skeleton-main">
+      <!-- Header Skeleton -->
+      <div class="skeleton-header">
+        <div class="skeleton-search skeleton-pulse"></div>
+        <div class="skeleton-user skeleton-pulse"></div>
+      </div>
+      
+      <!-- Grid Skeleton -->
+      <div class="skeleton-content">
+        <div class="skeleton-card skeleton-pulse"></div>
+        <div class="skeleton-card skeleton-pulse"></div>
+        <div class="skeleton-card skeleton-pulse"></div>
+        <div class="skeleton-card skeleton-pulse"></div>
+        <div class="skeleton-card skeleton-pulse"></div>
+        <div class="skeleton-card skeleton-pulse"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main App Shell -->
+  <div class="app-shell" style="display: none; opacity: 0; transition: opacity 0.3s ease;">
     
     <!-- Top Header (Hidden on Login/CFD) -->
     <header id="top-header" class="top-header" style="display:none;">
@@ -189,7 +200,7 @@
         <a href="#/settings" class="sidebar__nav-link" data-route="settings">
           <span class="material-symbols-outlined">settings</span> <span class="sidebar-text">Settings</span>
         </a>
-        <a href="#" class="sidebar__nav-link" onclick="window.open('#/cfd', '_blank'); return false;">
+        <a href="#" class="sidebar__nav-link" id="nav-cfd-btn">
           <span class="material-symbols-outlined">monitor</span> <span class="sidebar-text">Launch CFD</span>
         </a>
       </nav>
@@ -257,7 +268,7 @@
         <span class="material-symbols-outlined">monitor</span>
         <span>CFD</span>
       </a>
-      <a href="#" class="bottom-nav__item" onclick="document.getElementById('logout-btn').click();return false;">
+      <a href="#" class="bottom-nav__item" id="mobile-logout-btn">
         <span class="material-symbols-outlined">logout</span>
         <span>Exit</span>
       </a>
@@ -270,16 +281,7 @@
   <div id="loading-overlay" class="loading-overlay"><div class="spinner"></div></div>
 
   <!-- JavaScript Modules -->
-  <script>
-    // RMS backend WebSocket port used when the page is served from a
-    // different origin/port than the backend (for example via a proxy).
-    // Defaults to the backend port so tunnel and proxied access can
-    // still open a WebSocket to the same backend instance.
-    // When accessing the app directly on the backend port (default 8081),
-    // the WebSocket connects to the same origin. When accessing via a tunnel
-    // or proxy, set this variable to the tunnel's port (e.g., '8080').
-    window.__RMS_WS_PORT = window.__RMS_WS_PORT || window.location.port || '8080';
-  </script>
+
   <script src="/js/notificationRouter.js"></script>
   <!-- Chart.js Dependency (Local Bundled) -->
   <script src="js/lib/chart.umd.js"></script>
@@ -289,3 +291,4 @@
 
 </body>
 </html>
+

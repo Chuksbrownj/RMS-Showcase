@@ -1,13 +1,13 @@
-import { kdsStore }            from '../kdsStore.js';
+import { kdsStore } from '../kdsStore.js';
 import { updateSubTicketStatus, retrySubTicketPrint } from '../api.js';
-import { ws }                  from '../ws.js';
-import { staffStore }          from '../staffStore.js';
-import { getRole }             from '../auth.js';
-import { formatCurrency }      from '../formatCurrency.js';
-import { transactionStore }    from '../transactionStore.js';
-import { posStore }            from '../posStore.js';
-import { auditLogStore }       from '../utils/auditLogStore.js';
-import { showToast }           from '../main.js';
+import { ws } from '../ws.js';
+import { staffStore } from '../staffStore.js';
+import { getRole } from '../auth.js';
+import { formatCurrency } from '../formatCurrency.js';
+import { transactionStore } from '../transactionStore.js';
+import { posStore } from '../posStore.js';
+import { auditLogStore } from '../utils/auditLogStore.js';
+import { showToast } from '../main.js';
 import { resolveItemCategory } from '../utils/categoryHelper.js';
 
 let unsubscribe = null;
@@ -15,12 +15,13 @@ let timerInterval = null;
 let soundEnabled = true;
 let prevPendingCount = 0;
 let selectedStation = 'ALL';
+let _pendingUpdate = null;
 
 const STATIONS = [
-  { id: 'ALL',         label: 'All',           icon: 'apps' },
-  { id: 'RESTAURANT', label: 'Restaurant',    icon: 'restaurant' },
-  { id: 'BAR_GRILL',  label: 'Bar & Grill',   icon: 'local_bar' },
-  { id: 'EXCLUSIVE',  label: 'Exclusive',    icon: 'stars' },
+  { id: 'ALL', label: 'All', icon: 'apps' },
+  { id: 'RESTAURANT', label: 'Restaurant', icon: 'restaurant' },
+  { id: 'BAR_GRILL', label: 'Bar & Grill', icon: 'local_bar' },
+  { id: 'EXCLUSIVE', label: 'Exclusive', icon: 'stars' },
 ];
 
 /** Check if a ticket has any items matching the selected station */
@@ -48,21 +49,21 @@ function ticketStationBadge(ticket) {
   const uCase = String(station).toUpperCase();
   const colors = {
     RESTAURANT: { bg: 'rgba(75,220,161,0.16)', color: '#4BDCA1', border: 'rgba(75,220,161,0.35)' },
-    BAR_GRILL:  { bg: 'rgba(255,184,3,0.16)',  color: '#FFB703', border: 'rgba(255,184,3,0.35)' },
-    EXCLUSIVE:  { bg: 'rgba(239,68,68,0.16)',  color: '#EF4444', border: 'rgba(239,68,68,0.35)' },
-    KITCHEN:    { bg: 'rgba(74,207,142,0.16)', color: '#4ACF8E', border: 'rgba(74,207,142,0.35)' },
+    BAR_GRILL: { bg: 'rgba(255,184,3,0.16)', color: '#FFB703', border: 'rgba(255,184,3,0.35)' },
+    EXCLUSIVE: { bg: 'rgba(239,68,68,0.16)', color: '#EF4444', border: 'rgba(239,68,68,0.35)' },
+    KITCHEN: { bg: 'rgba(74,207,142,0.16)', color: '#4ACF8E', border: 'rgba(74,207,142,0.35)' },
   };
   const labelMap = {
     RESTAURANT: 'Restaurant',
-    BAR_GRILL:  'Bar & Grill',
-    EXCLUSIVE:  'Exclusive',
-    KITCHEN:    'Kitchen',
+    BAR_GRILL: 'Bar & Grill',
+    EXCLUSIVE: 'Exclusive',
+    KITCHEN: 'Kitchen',
   };
   const iconMap = {
     RESTAURANT: 'restaurant',
-    BAR_GRILL:  'local_bar',
-    EXCLUSIVE:  'stars',
-    KITCHEN:    'soup_kitchen',
+    BAR_GRILL: 'local_bar',
+    EXCLUSIVE: 'stars',
+    KITCHEN: 'soup_kitchen',
   };
   const c = colors[uCase] || colors.KITCHEN;
   const uiLabel = labelMap[uCase] || labelMap.KITCHEN || 'Kitchen';
@@ -149,19 +150,44 @@ export function mountKds(el) {
   if (unsubscribe) unsubscribe();
   if (timerInterval) clearInterval(timerInterval);
 
-  unsubscribe = kdsStore.subscribe(() => {
-    renderKanban(el);
-    bindEvents(el);
-  });
-
-  // Initialize prev count from current state
   prevPendingCount = kdsStore.getState().pending.length;
 
-  renderKanban(el);
-  bindEvents(el);
+  // Build skeleton once — reuse DOM on hot re-mounts
+  if (!el.querySelector('.kds-root')) {
+    renderKanbanSkeleton(el);
+    bindEvents(el);
+  }
 
-  // Tick timers every second without full re-render
+  updateKanban(el);
+
+  // Debounced subscribe — coalesces rapid state mutations into one pass
+  unsubscribe = kdsStore.subscribe(() => {
+    if (_pendingUpdate) return;
+    _pendingUpdate = setTimeout(() => {
+      _pendingUpdate = null;
+      checkNewTickets();
+      updateKanban(el);
+      const drawer = document.getElementById('kds-history-drawer');
+      if (drawer && drawer.style.display !== 'none') renderHistoryList(el);
+    }, 0);
+  });
+
   timerInterval = setInterval(() => updateTimers(el), 1000);
+}
+
+function checkNewTickets() {
+  const { pending, preparing, ready } = kdsStore.getState();
+  let newArrived = false;
+  pending.forEach(t => {
+    if (!seenTicketIds.has(t.id)) {
+      seenTicketIds.add(t.id);
+      if (!isInitialKdsRender) newArrived = true;
+    }
+  });
+  preparing.forEach(t => seenTicketIds.add(t.id));
+  ready.forEach(t => seenTicketIds.add(t.id));
+  if (newArrived) playNewTicketSound();
+  isInitialKdsRender = false;
 }
 
 let seenTicketIds = new Set();
@@ -169,33 +195,9 @@ let isInitialKdsRender = true;
 
 /* ── Kanban Renderer ─────────────────────────────────────────────────────── */
 
-function renderKanban(el) {
-  const { pending, preparing, ready } = kdsStore.getState();
-  const fulfilledToday = kdsStore.getFulfilledToday();
-
-  let newArrived = false;
-  
-  const processTicket = (t) => {
-    if (!seenTicketIds.has(t.id)) {
-      seenTicketIds.add(t.id);
-      if (!isInitialKdsRender) {
-        newArrived = true;
-      }
-    }
-  };
-
-  pending.forEach(processTicket);
-  preparing.forEach(t => seenTicketIds.add(t.id));
-  ready.forEach(t => seenTicketIds.add(t.id));
-
-  if (newArrived) {
-    playNewTicketSound();
-  }
-  isInitialKdsRender = false;
-
+function renderKanbanSkeleton(el) {
   el.innerHTML = `
   <div class="kds-root" style="display:flex; flex-direction:column; height:100%; padding-top:0;">
-
     <!-- KDS Top Bar -->
     <div style="display:flex; align-items:center; justify-content:space-between; padding:12px 20px 10px; border-bottom:1px solid var(--color-surface-container-high); background:var(--color-surface); flex-shrink:0;">
       <div style="display:flex; align-items:center; gap:12px;">
@@ -206,199 +208,206 @@ function renderKanban(el) {
         </div>
       </div>
       <div style="display:flex; gap:16px; align-items:center;">
-        <!-- Sound Toggle -->
-        <button id="kds-sound-toggle" class="btn btn-secondary btn-sm" style="border-radius:99px; height:32px; padding:0 12px; font-size:11px; font-weight:700; display:flex; align-items:center; gap:5px; cursor:pointer; background:${soundEnabled ? 'rgba(74,207,142,0.15)' : 'var(--color-surface-container)'}; color:${soundEnabled ? '#4ACF8E' : 'var(--color-on-surface-variant)'}; border:1px solid ${soundEnabled ? 'rgba(74,207,142,0.35)' : 'var(--color-surface-container-high)'};">
-          <span class="material-symbols-outlined" style="font-size:16px;">${soundEnabled ? 'notifications_active' : 'notifications_off'}</span>
-          ${soundEnabled ? 'Sound On' : 'Muted'}
+        <button id="kds-sound-toggle" class="btn btn-secondary btn-sm" style="border-radius:99px; height:32px; padding:0 12px; font-size:11px; font-weight:700; display:flex; align-items:center; gap:5px; cursor:pointer; background:var(--color-surface-container); color:var(--color-on-surface-variant); border:1px solid var(--color-surface-container-high);">
+          <span class="material-symbols-outlined" style="font-size:16px;">notifications_active</span> Sound On
         </button>
-
-        <!-- History Toggle -->
         <button id="kds-history-toggle" class="btn btn-secondary btn-sm" style="border-radius:99px; height:32px; padding:0 12px; font-size:11px; font-weight:700; display:flex; align-items:center; gap:5px; cursor:pointer; background:var(--color-surface-container); color:var(--color-on-surface-variant); border:1px solid var(--color-surface-container-high); position:relative;">
-          <span class="material-symbols-outlined" style="font-size:16px;">history</span>
-          History
-          ${fulfilledToday.length > 0 ? `<span style="position:absolute; top:-4px; right:-4px; width:18px; height:18px; border-radius:50%; background:#4ACF8E; color:#043A2B; font-size:10px; font-weight:900; display:flex; align-items:center; justify-content:center;">${fulfilledToday.length}</span>` : ''}
+          <span class="material-symbols-outlined" style="font-size:16px;">history</span> History
+          <span id="kds-history-dot" style="display:none; position:absolute; top:-4px; right:-4px; width:18px; height:18px; border-radius:50%; background:#4ACF8E; color:#043A2B; font-size:10px; font-weight:900; align-items:center; justify-content:center;">0</span>
         </button>
-
         <div style="width:1px; height:24px; background:var(--color-surface-container-high);"></div>
-
-        ${(() => {
-          const fP = pending.filter(t => ticketMatchesStation(t, selectedStation));
-          const fPr = preparing.filter(t => ticketMatchesStation(t, selectedStation));
-          const fR = ready.filter(t => ticketMatchesStation(t, selectedStation));
-          return `
         <div style="text-align:center;">
-          <div style="font-size:22px; font-weight:900; color:#DC2626;">${fP.length}</div>
+          <div id="kds-top-pending-count" style="font-size:22px; font-weight:900; color:#DC2626;">0</div>
           <div class="text-label-md" style="color:var(--color-on-surface-variant); font-weight:700; text-transform:uppercase; font-size:10px;">Pending</div>
         </div>
         <div style="text-align:center;">
-          <div style="font-size:22px; font-weight:900; color:#B45309;">${fPr.length}</div>
+          <div id="kds-top-preparing-count" style="font-size:22px; font-weight:900; color:#B45309;">0</div>
           <div class="text-label-md" style="color:var(--color-on-surface-variant); font-weight:700; text-transform:uppercase; font-size:10px;">Preparing</div>
         </div>
         <div style="text-align:center;">
-          <div style="font-size:22px; font-weight:900; color:#047857;">${fR.length}</div>
+          <div id="kds-top-ready-count" style="font-size:22px; font-weight:900; color:#047857;">0</div>
           <div class="text-label-md" style="color:var(--color-on-surface-variant); font-weight:700; text-transform:uppercase; font-size:10px;">Ready</div>
         </div>
-        `; })()}
       </div>
     </div>
-
     <!-- Station Filter Bar -->
     <div style="display:flex; align-items:center; gap:10px; padding:10px 20px; border-bottom:1px solid var(--color-surface-container-high); background:var(--color-surface); flex-shrink:0;">
       <span class="material-symbols-outlined" style="font-size:16px; color:var(--color-on-surface-variant);">filter_list</span>
-      <div style="display:flex; gap:6px;">
-        ${STATIONS.map(s => {
-          const isActive = selectedStation === s.id;
-          const bg = isActive ? 'rgba(255,184,0,0.15)' : 'transparent';
-          const color = isActive ? '#FFB703' : 'var(--color-on-surface-variant)';
-          const border = isActive ? '1px solid rgba(255,184,0,0.4)' : '1px solid transparent';
-          const count = s.id === 'ALL'
-            ? (pending.length + preparing.length + ready.length)
-            : [...pending, ...preparing, ...ready].filter(t => ticketMatchesStation(t, s.id)).length;
-          return `<button class="kds-station-filter" data-station="${s.id}"
-            style="display:inline-flex; align-items:center; gap:5px; padding:5px 12px; border-radius:99px; font-size:11px; font-weight:${isActive ? '800' : '600'}; background:${bg}; color:${color}; border:${border}; cursor:pointer; transition:all 0.15s;">
-            <span class="material-symbols-outlined" style="font-size:14px;">${s.icon}</span>
-            ${s.label}
-            <span style="background:${isActive ? 'rgba(255,184,0,0.25)' : 'var(--color-surface-container-high)'}; padding:1px 6px; border-radius:99px; font-size:10px; font-weight:800; font-family:var(--font-mono);">${count}</span>
-          </button>`;
-        }).join('')}
-      </div>
+      <div id="kds-station-filters" style="display:flex; gap:6px;"></div>
     </div>
-
-    <!-- Kanban Columns -->
-    ${(() => {
-      const fPending   = pending.filter(t => ticketMatchesStation(t, selectedStation));
-      const fPreparing = preparing.filter(t => ticketMatchesStation(t, selectedStation));
-      const fReady     = ready.filter(t => ticketMatchesStation(t, selectedStation));
-      const noResults  = selectedStation !== 'ALL' && fPending.length === 0 && fPreparing.length === 0 && fReady.length === 0;
-      return `
-    <div class="kanban" style="flex:1; overflow:hidden;">
-      <!-- Pending -->
-      <div class="kanban__col">
-        <div class="kanban__col-header" style="border-top:3px solid #DC2626;">
-          <h3 class="kanban__col-title" style="color:var(--color-on-surface); font-weight:800;">🕐 Pending</h3>
-          <span class="kanban__count kanban__count--pending">${fPending.length}</span>
+    <!-- Kanban Board -->
+    <div style="flex:1; min-height:0; display:flex; background:var(--color-surface-container-lowest); overflow-x:auto;">
+      <div class="kanban__col" style="flex:1; min-width:320px; border-right:1px dashed var(--color-surface-container-high); display:flex; flex-direction:column; background:rgba(220,38,38,0.02);">
+        <div class="kanban__col-header" style="padding:14px 20px; border-bottom:2px solid #DC2626; display:flex; align-items:center; justify-content:space-between; background:var(--color-surface);">
+          <div style="display:flex; align-items:center; gap:8px;">
+            <span class="material-symbols-outlined" style="color:#DC2626; font-size:20px;">receipt_long</span>
+            <span class="text-title-md" style="color:var(--color-on-surface); font-weight:800;">Pending</span>
+          </div>
+          <span id="kds-col-pending-header-count" class="chip" style="background:#DC2626; color:#FFF; font-weight:800;">0</span>
         </div>
-        <div class="kanban__col-body" style="overflow-y:auto; flex:1; min-height:0; display:flex; flex-direction:column; gap:12px; padding:12px;">
-          ${fPending.length === 0 
-            ? `<div class="empty-state" style="padding:24px 0;"><span class="material-symbols-outlined" style="font-size:36px; opacity:0.3;">check_circle</span><p style="font-size:13px; font-weight:600;">${selectedStation !== 'ALL' ? 'No pending ' + selectedStation.toLowerCase() + ' tickets' : 'Queue is clear'}</p></div>`
-            : fPending.map(t => renderTicketCard(t)).join('')
-          }
+        <div id="kds-col-pending-body" class="kanban__col-body" style="overflow-y:auto; flex:1; min-height:0; display:flex; flex-direction:column; gap:12px; padding:12px;">
+          <div id="kds-col-pending-empty" style="display:none; text-align:center; padding:40px 20px; color:var(--color-on-surface-variant);">
+            <span class="material-symbols-outlined" style="font-size:48px; opacity:0.2; margin-bottom:12px;">task_alt</span>
+            <div id="kds-col-pending-empty-text" class="text-title-md" style="font-weight:700;">Queue is clear</div>
+          </div>
         </div>
       </div>
-
-      <!-- Preparing -->
-      <div class="kanban__col">
-        <div class="kanban__col-header" style="border-top:3px solid #FBAC03;">
-          <h3 class="kanban__col-title" style="color:var(--color-on-surface); font-weight:800;">🔥 Preparing</h3>
-          <span class="kanban__count kanban__count--preparing">${fPreparing.length}</span>
+      <div class="kanban__col" style="flex:1; min-width:320px; border-right:1px dashed var(--color-surface-container-high); display:flex; flex-direction:column; background:rgba(245,158,11,0.02);">
+        <div class="kanban__col-header" style="padding:14px 20px; border-bottom:2px solid #F59E0B; display:flex; align-items:center; justify-content:space-between; background:var(--color-surface);">
+          <div style="display:flex; align-items:center; gap:8px;">
+            <span class="material-symbols-outlined" style="color:#F59E0B; font-size:20px;">outdoor_grill</span>
+            <span class="text-title-md" style="color:var(--color-on-surface); font-weight:800;">Preparing</span>
+          </div>
+          <span id="kds-col-preparing-header-count" class="chip" style="background:#F59E0B; color:#043A2B; font-weight:800;">0</span>
         </div>
-        <div class="kanban__col-body" style="overflow-y:auto; flex:1; min-height:0; display:flex; flex-direction:column; gap:12px; padding:12px;">
-          ${fPreparing.length === 0
-            ? `<div class="empty-state" style="padding:24px 0;"><span class="material-symbols-outlined" style="font-size:36px; opacity:0.3;">soup_kitchen</span><p style="font-size:13px; font-weight:600;">${selectedStation !== 'ALL' ? 'No ' + selectedStation.toLowerCase() + ' orders cooking' : 'Nothing cooking'}</p></div>`
-            : fPreparing.map(t => renderTicketCard(t)).join('')
-          }
+        <div id="kds-col-preparing-body" class="kanban__col-body" style="overflow-y:auto; flex:1; min-height:0; display:flex; flex-direction:column; gap:12px; padding:12px;">
+          <div id="kds-col-preparing-empty" style="display:none; text-align:center; padding:40px 20px; color:var(--color-on-surface-variant);">
+            <span class="material-symbols-outlined" style="font-size:48px; opacity:0.2; margin-bottom:12px;">soup_kitchen</span>
+            <div id="kds-col-preparing-empty-text" class="text-title-md" style="font-weight:700;">Nothing cooking</div>
+          </div>
         </div>
       </div>
-
-      <!-- Ready -->
-      <div class="kanban__col">
-        <div class="kanban__col-header" style="border-top:3px solid #4ACF8E;">
-          <h3 class="kanban__col-title" style="color:var(--color-on-surface); font-weight:800;">✅ Ready</h3>
-          <span class="kanban__count kanban__count--ready">${fReady.length}</span>
+      <div class="kanban__col" style="flex:1; min-width:320px; display:flex; flex-direction:column; background:rgba(16,185,129,0.02);">
+        <div class="kanban__col-header" style="padding:14px 20px; border-bottom:2px solid #10B981; display:flex; align-items:center; justify-content:space-between; background:var(--color-surface);">
+          <div style="display:flex; align-items:center; gap:8px;">
+            <span class="material-symbols-outlined" style="color:#10B981; font-size:20px;">room_service</span>
+            <span class="text-title-md" style="color:var(--color-on-surface); font-weight:800;">Ready</span>
+          </div>
+          <span id="kds-col-ready-header-count" class="chip" style="background:#10B981; color:#043A2B; font-weight:800;">0</span>
         </div>
-        <div class="kanban__col-body" style="overflow-y:auto; flex:1; min-height:0; display:flex; flex-direction:column; gap:12px; padding:12px;">
-          ${fReady.length === 0
-            ? `<div class="empty-state" style="padding:24px 0;"><span class="material-symbols-outlined" style="font-size:36px; opacity:0.3;">emoji_food_beverage</span><p style="font-size:13px; font-weight:600;">${selectedStation !== 'ALL' ? 'No ' + selectedStation.toLowerCase() + ' orders ready' : 'Nothing ready yet'}</p></div>`
-            : fReady.map(t => renderTicketCard(t)).join('')
-          }
+        <div id="kds-col-ready-body" class="kanban__col-body" style="overflow-y:auto; flex:1; min-height:0; display:flex; flex-direction:column; gap:12px; padding:12px;">
+          <div id="kds-col-ready-empty" style="display:none; text-align:center; padding:40px 20px; color:var(--color-on-surface-variant);">
+            <span class="material-symbols-outlined" style="font-size:48px; opacity:0.2; margin-bottom:12px;">check_circle</span>
+            <div id="kds-col-ready-empty-text" class="text-title-md" style="font-weight:700;">Nothing ready yet</div>
+          </div>
         </div>
       </div>
     </div>
-    `; })()}
-  </div>
-
-  <!-- Ticket Detail Modal -->
-  <div id="kds-ticket-modal" class="modal-overlay" style="display:none;">
-    <div class="modal-card" style="max-width:480px; width:95%; max-height:85vh; overflow-y:auto;">
-      <div id="kds-ticket-modal-content"></div>
-    </div>
-  </div>
-
-  <!-- History Drawer (slide-in from right) -->
-  <div id="kds-history-drawer" style="display:none; position:fixed; top:0; right:0; bottom:0; width:420px; max-width:95vw; background:var(--color-surface); border-left:1px solid var(--color-surface-container-high); box-shadow:-8px 0 32px rgba(0,0,0,0.4); z-index:200; display:none; flex-direction:column; overflow:hidden;">
-    <!-- Drawer Header -->
-    <div style="display:flex; align-items:center; justify-content:space-between; padding:16px 20px; border-bottom:1px solid var(--color-surface-container-high); flex-shrink:0;">
-      <div style="display:flex; align-items:center; gap:10px;">
-        <span class="material-symbols-outlined" style="font-size:22px; color:#4ACF8E;">history</span>
-        <div>
-          <h3 class="text-headline-sm" style="font-size:16px;">Fulfilled Today</h3>
-          <p class="text-label-md" style="color:var(--color-on-surface-variant); font-size:11px;">${fulfilledToday.length} order${fulfilledToday.length !== 1 ? 's' : ''} completed</p>
+    <!-- Modals & Drawers -->
+    <div id="kds-history-backdrop" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.4); z-index:90;"></div>
+    <div id="kds-history-drawer" style="display:none; position:fixed; top:0; right:0; bottom:0; width:400px; max-width:100%; background:var(--color-surface); box-shadow:-4px 0 24px rgba(0,0,0,0.15); z-index:100; flex-direction:column;">
+      <div style="padding:20px; border-bottom:1px solid var(--color-surface-container-high); display:flex; align-items:center; justify-content:space-between; background:var(--color-surface-container-lowest);">
+        <div style="display:flex; align-items:center; gap:10px;">
+          <span class="material-symbols-outlined text-primary">history</span>
+          <span class="text-title-lg" style="font-weight:800;">Today's History</span>
+        </div>
+        <div style="display:flex; gap:8px;">
+          <button id="kds-clear-history" class="btn btn-secondary btn-sm" style="color:#DC2626; border-color:rgba(220,38,38,0.2); background:rgba(220,38,38,0.05);">Clear</button>
+          <button id="kds-close-history" class="btn btn-icon"><span class="material-symbols-outlined">close</span></button>
         </div>
       </div>
-      <div style="display:flex; gap:8px; align-items:center;">
-        ${fulfilledToday.length > 0 ? `<button id="kds-clear-history" class="btn btn-ghost btn-sm" style="font-size:11px; color:var(--color-error); gap:4px;">
-          <span class="material-symbols-outlined" style="font-size:15px;">delete_sweep</span> Clear
-        </button>` : ''}
-        <button id="kds-close-history" class="btn-icon" style="width:32px; height:32px;">
-          <span class="material-symbols-outlined" style="font-size:20px;">close</span>
-        </button>
-      </div>
+      <div id="kds-history-list" style="flex:1; overflow-y:auto; padding:20px; display:flex; flex-direction:column; gap:12px;"></div>
     </div>
-    <!-- Drawer Body -->
-    <div id="kds-history-list" style="flex:1; overflow-y:auto; padding:12px 16px; display:flex; flex-direction:column; gap:10px;">
-      ${fulfilledToday.length === 0
-        ? `<div class="empty-state" style="padding:48px 0;"><span class="material-symbols-outlined" style="font-size:48px; opacity:0.25;">check_circle</span><p style="font-size:13px; font-weight:600; color:var(--color-on-surface-variant);">No orders fulfilled yet today.</p></div>`
-        : fulfilledToday.map(t => {
-            const total = ticketTotal(t);
-            const prepTime = t.totalPrepMs ? elapsedLabel(t.totalPrepMs) : '—';
-            const totalTime = t.totalWaitMs ? elapsedLabel(t.totalWaitMs) : '—';
-            const fulfilledTime = new Date(t.fulfilledAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-            const orderTypeLabel = t.orderType === 'WALK_IN' ? 'Walk-in' : `Table ${t.table}`;
-            return `
-            <div style="padding:14px; background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px; border-left:3px solid #4ACF8E;">
-              <!-- Header -->
-              <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:8px;">
-                <div style="display:flex; align-items:center; gap:8px;">
-                  <span style="font-size:15px; font-weight:900; color:var(--color-on-surface);">#${String(t.orderId || '').substring(0, 6).toUpperCase()}</span>
-                  <span class="chip" style="background:rgba(74,207,142,0.16); color:#4ACF8E; font-size:9px; font-weight:900; padding:1px 6px; border-radius:4px; text-transform:uppercase;">FULFILLED</span>
-                </div>
-                <span style="font-size:11px; color:var(--color-on-surface-variant); font-weight:600;">${fulfilledTime}</span>
-              </div>
-              <!-- Order Type -->
-              <div style="font-size:12px; color:var(--color-on-surface-variant); font-weight:600; margin-bottom:6px;">
-                <span class="material-symbols-outlined" style="font-size:13px; vertical-align:middle;">${t.orderType === 'WALK_IN' ? 'directions_walk' : 'table_bar'}</span>
-                ${orderTypeLabel}
-              </div>
-              <!-- Items -->
-              <div style="display:flex; flex-direction:column; gap:3px; margin-bottom:8px;">
-                ${t.items.map(i => `<div style="font-size:12px; color:var(--color-on-surface); font-weight:600;"><span style="color:var(--color-on-surface-variant); font-weight:800;">${i.qty}×</span> ${i.name}</div>`).join('')}
-              </div>
-              <!-- Timers -->
-              <div style="display:flex; gap:12px; padding-top:8px; border-top:1px dashed var(--color-surface-container-high); font-size:11px;">
-                <div style="display:flex; align-items:center; gap:4px;">
-                  <span class="material-symbols-outlined" style="font-size:13px; color:#B45309;">timer</span>
-                  <span style="color:var(--color-on-surface-variant);">Prep:</span>
-                  <span style="font-weight:800; color:var(--color-on-surface); font-family:var(--font-mono);">${prepTime}</span>
-                </div>
-                <div style="display:flex; align-items:center; gap:4px;">
-                  <span class="material-symbols-outlined" style="font-size:13px; color:var(--color-on-surface-variant);">schedule</span>
-                  <span style="color:var(--color-on-surface-variant);">Total:</span>
-                  <span style="font-weight:800; color:var(--color-on-surface); font-family:var(--font-mono);">${totalTime}</span>
-                </div>
-                <div style="margin-left:auto; font-weight:900; color:var(--color-on-surface); font-family:var(--font-mono);">
-                  ${formatCurrency(total)}
-                </div>
-              </div>
-            </div>
-          `;
-          }).join('')
+    <div id="kds-ticket-modal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.5); z-index:200; align-items:center; justify-content:center; padding:20px;">
+      <div id="kds-ticket-modal-content" style="background:var(--color-surface); border-radius:16px; width:100%; max-width:480px; max-height:90vh; overflow-y:auto; box-shadow:var(--shadow-xl);"></div>
+    </div>
+  </div>`;
+}
+
+function updateKanban(el) {
+  const { pending, preparing, ready } = kdsStore.getState();
+  const fulfilledToday = kdsStore.getFulfilledToday();
+
+  const fP = pending.filter(t => ticketMatchesStation(t, selectedStation));
+  const fPr = preparing.filter(t => ticketMatchesStation(t, selectedStation));
+  const fR = ready.filter(t => ticketMatchesStation(t, selectedStation));
+
+  const soundBtn = el.querySelector('#kds-sound-toggle');
+  if (soundBtn) {
+    soundBtn.style.background = soundEnabled ? 'rgba(74,207,142,0.15)' : 'var(--color-surface-container)';
+    soundBtn.style.color = soundEnabled ? '#4ACF8E' : 'var(--color-on-surface-variant)';
+    soundBtn.style.border = soundEnabled ? '1px solid rgba(74,207,142,0.35)' : '1px solid var(--color-surface-container-high)';
+    soundBtn.innerHTML = `<span class="material-symbols-outlined" style="font-size:16px;">${soundEnabled ? 'notifications_active' : 'notifications_off'}</span> ${soundEnabled ? 'Sound On' : 'Muted'}`;
+  }
+
+  const dot = el.querySelector('#kds-history-dot');
+  if (dot) {
+    dot.textContent = fulfilledToday.length;
+    dot.style.display = fulfilledToday.length > 0 ? 'flex' : 'none';
+  }
+
+
+  const topPending = el.querySelector('#kds-top-pending-count');
+  if (topPending) topPending.textContent = fP.length;
+  const topPreparing = el.querySelector('#kds-top-preparing-count');
+  if (topPreparing) topPreparing.textContent = fPr.length;
+  const topReady = el.querySelector('#kds-top-ready-count');
+  if (topReady) topReady.textContent = fR.length;
+
+  const filterContainer = el.querySelector('#kds-station-filters');
+  if (filterContainer) {
+    let filterHtml = '';
+    STATIONS.forEach(s => {
+      const isActive = selectedStation === s.id;
+      const bg = isActive ? 'rgba(255,184,0,0.15)' : 'transparent';
+      const color = isActive ? '#FFB703' : 'var(--color-on-surface-variant)';
+      const border = isActive ? '1px solid rgba(255,184,0,0.4)' : '1px solid transparent';
+      const count = s.id === 'ALL'
+        ? (pending.length + preparing.length + ready.length)
+        : [...pending, ...preparing, ...ready].filter(t => ticketMatchesStation(t, s.id)).length;
+      filterHtml += `<button class="kds-station-filter" data-station="${s.id}" style="display:inline-flex; align-items:center; gap:5px; padding:5px 12px; border-radius:99px; font-size:11px; font-weight:${isActive ? '800' : '600'}; background:${bg}; color:${color}; border:${border}; cursor:pointer; transition:all 0.15s;"><span class="material-symbols-outlined" style="font-size:14px;">${s.icon}</span>${s.label}<span style="background:${isActive ? 'rgba(255,184,0,0.25)' : 'var(--color-surface-container-high)'}; padding:1px 6px; border-radius:99px; font-size:10px; font-weight:800; font-family:var(--font-mono);">${count}</span></button>`;
+    });
+    filterContainer.innerHTML = filterHtml;
+  }
+
+  const columns = [
+    { list: fP, colId: 'kds-col-pending-body', emptyId: 'kds-col-pending-empty', countId: 'kds-col-pending-header-count', emptyMsg: 'Queue is clear' },
+    { list: fPr, colId: 'kds-col-preparing-body', emptyId: 'kds-col-preparing-empty', countId: 'kds-col-preparing-header-count', emptyMsg: 'Nothing cooking' },
+    { list: fR, colId: 'kds-col-ready-body', emptyId: 'kds-col-ready-empty', countId: 'kds-col-ready-header-count', emptyMsg: 'Nothing ready yet' }
+  ];
+
+  const validIds = new Set();
+
+  columns.forEach(col => {
+    const bodyEl = document.getElementById(col.colId);
+    const emptyEl = document.getElementById(col.emptyId);
+    const emptyText = el.querySelector(`#${col.emptyId}-text`);
+    const countEl = el.querySelector(`#${col.countId}`);
+
+    if (!bodyEl) return;
+    if (countEl) countEl.textContent = col.list.length;
+    if (emptyText) emptyText.textContent = col.emptyMsg;
+    if (emptyEl) emptyEl.style.display = col.list.length === 0 ? 'block' : 'none';
+
+    col.list.forEach((ticket, idx) => {
+      validIds.add(ticket.id);
+      const tx = transactionStore.getByOrderId(ticket.orderId);
+      const isPaid = !!(tx && tx.status !== 'REFUNDED') || !!ticket.isPaid;
+      const hash = String(ticket.status) + String(ticket.items.length) + String(isUrgent(ticket)) + String(isPaid);
+
+      let cardEl = bodyEl.querySelector(`[data-ticket-id="${ticket.id}"]`);
+
+      if (!cardEl) {
+        const wrapper = document.createElement('div');
+        wrapper.innerHTML = renderTicketCard(ticket);
+        cardEl = wrapper.firstElementChild;
+        cardEl.dataset.ticketHash = hash;
+      } else if (cardEl.dataset.ticketHash !== hash) {
+        const wrapper = document.createElement('div');
+        wrapper.innerHTML = renderTicketCard(ticket);
+        const newCard = wrapper.firstElementChild;
+        newCard.dataset.ticketHash = hash;
+        cardEl.replaceWith(newCard);
+        cardEl = newCard;
       }
-    </div>
-  </div>
 
-  <!-- History Drawer Backdrop -->
-  <div id="kds-history-backdrop" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.5); z-index:199;"></div>
-  `;
+      // Move card to correct column if status changed
+      if (cardEl.parentElement !== bodyEl) bodyEl.appendChild(cardEl);
+
+      // Maintain display order
+      const expectedIdx = emptyEl ? idx + 1 : idx;
+      const actualIdx = Array.from(bodyEl.children).indexOf(cardEl);
+      if (actualIdx !== expectedIdx) {
+        const refNode = bodyEl.children[expectedIdx] || null;
+        if (refNode !== cardEl) bodyEl.insertBefore(cardEl, refNode);
+      }
+    });
+  });
+
+  // Remove stale cards (fulfilled / cancelled tickets)
+  el.querySelectorAll('.ticket-card').forEach(card => {
+    if (!validIds.has(card.dataset.ticketId)) card.remove();
+  });
 }
 
 /* ── Ticket Card ─────────────────────────────────────────────────────────── */
@@ -417,8 +426,8 @@ function renderTicketCard(ticket) {
   let accentColor = '#EF4444'; // pending = red
   let statusBadge = '';
   let actionBtns = '';
-  let borderStyle = urgent 
-    ? 'border: 2px solid #EF4444; box-shadow: 0 0 0 1px rgba(239,68,68,0.3);' 
+  let borderStyle = urgent
+    ? 'border: 2px solid #EF4444; box-shadow: 0 0 0 1px rgba(239,68,68,0.3);'
     : 'border: 1px solid var(--color-surface-container-high);';
 
   if (ticket.status === 'PENDING') {
@@ -437,8 +446,8 @@ function renderTicketCard(ticket) {
     `;
   } else if (ticket.status === 'PREPARING') {
     accentColor = '#FBAC03';
-    borderStyle = urgent 
-      ? 'border: 2px solid #EF4444; animation: pulse-border 1.5s infinite;' 
+    borderStyle = urgent
+      ? 'border: 2px solid #EF4444; animation: pulse-border 1.5s infinite;'
       : 'border: 1.5px solid rgba(251,172,3,0.5);';
     statusBadge = `
       <span class="chip" style="background:rgba(251,172,3,0.16); border:1px solid rgba(251,172,3,0.35); color:#78350F; font-size:10px; font-weight:900; padding:2px 8px; border-radius:6px; display:inline-flex; align-items:center; gap:5px; text-transform:uppercase; letter-spacing:0.04em;">
@@ -470,7 +479,7 @@ function renderTicketCard(ticket) {
   }
 
   const orderTypeLabel = ticket.orderType === 'WALK_IN' ? 'Walk-in' : `Table ${ticket.table}`;
-  const orderTypeIcon  = ticket.orderType === 'WALK_IN' ? 'directions_walk' : 'table_bar';
+  const orderTypeIcon = ticket.orderType === 'WALK_IN' ? 'directions_walk' : 'table_bar';
 
   // Workspace origin badge for Kitchen KDS
   const workspaceOrigin = ticket.originWorkspace || ticket.origin_workspace || '';
@@ -508,13 +517,13 @@ function renderTicketCard(ticket) {
           <!-- Timer -->
           <div style="text-align:right;">
             ${elapsed
-              ? `<div class="kds-prep-timer" data-ticket-id="${ticket.id}" style="font-family:var(--font-mono); font-size:16px; font-weight:900; color:${urgent ? '#DC2626' : '#B45309'};">
+      ? `<div class="kds-prep-timer" data-ticket-id="${ticket.id}" style="font-family:var(--font-mono); font-size:16px; font-weight:900; color:${urgent ? '#DC2626' : '#B45309'};">
                    ${elapsed}
                  </div>
                  <div class="text-label-md" style="color:var(--color-on-surface-variant); font-size:10px; font-weight:700; text-transform:uppercase; letter-spacing:0.04em;">prep time</div>`
-              : `<div style="font-family:var(--font-mono); font-size:14px; font-weight:800; color:var(--color-on-surface);">${arrivedElapsed}</div>
+      : `<div style="font-family:var(--font-mono); font-size:14px; font-weight:800; color:var(--color-on-surface);">${arrivedElapsed}</div>
                  <div class="text-label-md" style="color:var(--color-on-surface-variant); font-size:10px; font-weight:700; text-transform:uppercase; letter-spacing:0.04em;">waiting</div>`
-            }
+    }
           </div>
         </div>
 
@@ -665,46 +674,46 @@ function renderTicketModal(ticket) {
 /* ── Cancel Order Handler ────────────────────────────────────────────────── */
 
 function handleCancelOrder(ticketId, orderId, isPaid) {
-    const orderNum = String(orderId || '').substring(0, 6).toUpperCase();
-    const confirmMsg = `Are you sure you want to REJECT Order #${orderNum}?\n\nThis will remove it from the KDS and alert the POS cashier to handle the refund.`;
-  
-    if (!window.confirm(confirmMsg)) return;
-  
-    try {
-      // 1. Remove ticket from KDS queue
-      const removed = kdsStore.removeTicket(ticketId);
-  
-      // 2. Broadcast rejection via WebSocket
-      updateSubTicketStatus(orderId, ticketId, 'REJECTED').catch(console.error);
-      const rejectPayload = {
-        order_id: orderId,
-        sub_ticket_id: ticketId,
-        table: removed?.table,
-        isPaid: isPaid,
-        timestamp: Date.now(),
-        items: removed?.items
-      };
-      ws.send({
-        type: 'CFD_KITCHEN_REJECT',
-        payload: rejectPayload
-      });
-      if (typeof window.posStore !== 'undefined') {
-        window.posStore.addRejectedOrder(rejectPayload);
-      }
-      if (typeof window.updateNotificationUI === 'function') {
-        window.updateNotificationUI();
-      }
-  
-      // 3. Log audit mutation
-      auditLogStore.logMutation({
-        action: 'REJECT',
-        module: 'ROSTER',
-        actor: 'Kitchen Staff',
-        target: `Order #${orderNum}`,
-        details: `Kitchen rejected Order #${orderNum}, sent alert to POS.`
-      });
-  
-      showToast(`Order #${orderNum} rejected. POS cashier notified.`, 'success');
+  const orderNum = String(orderId || '').substring(0, 6).toUpperCase();
+  const confirmMsg = `Are you sure you want to REJECT Order #${orderNum}?\n\nThis will remove it from the KDS and alert the POS cashier to handle the refund.`;
+
+  if (!window.confirm(confirmMsg)) return;
+
+  try {
+    // 1. Remove ticket from KDS queue
+    const removed = kdsStore.removeTicket(ticketId);
+
+    // 2. Broadcast rejection via WebSocket
+    updateSubTicketStatus(orderId, ticketId, 'REJECTED').catch(console.error);
+    const rejectPayload = {
+      order_id: orderId,
+      sub_ticket_id: ticketId,
+      table: removed?.table,
+      isPaid: isPaid,
+      timestamp: Date.now(),
+      items: removed?.items
+    };
+    ws.send({
+      type: 'CFD_KITCHEN_REJECT',
+      payload: rejectPayload
+    });
+    if (typeof window.posStore !== 'undefined') {
+      window.posStore.addRejectedOrder(rejectPayload);
+    }
+    if (typeof window.updateNotificationUI === 'function') {
+      window.updateNotificationUI();
+    }
+
+    // 3. Log audit mutation
+    auditLogStore.logMutation({
+      action: 'REJECT',
+      module: 'ROSTER',
+      actor: 'Kitchen Staff',
+      target: `Order #${orderNum}`,
+      details: `Kitchen rejected Order #${orderNum}, sent alert to POS.`
+    });
+
+    showToast(`Order #${orderNum} rejected. POS cashier notified.`, 'success');
   } catch (err) {
     console.error('Failed to cancel order:', err);
     showToast('Failed to cancel order', 'error');
@@ -714,145 +723,157 @@ function handleCancelOrder(ticketId, orderId, isPaid) {
 /* ── Event Bindings ──────────────────────────────────────────────────────── */
 
 function bindEvents(el) {
-  // Sound toggle button
-  el.querySelector('#kds-sound-toggle')?.addEventListener('click', () => {
-    soundEnabled = !soundEnabled;
-    renderKanban(el);
-    bindEvents(el);
-    showToast(soundEnabled ? 'KDS alerts enabled' : 'KDS alerts muted', 'info');
-  });
-
-  // History toggle — open drawer
-  el.querySelector('#kds-history-toggle')?.addEventListener('click', () => {
-    const drawer = document.getElementById('kds-history-drawer');
-    const backdrop = document.getElementById('kds-history-backdrop');
-    if (drawer) { drawer.style.display = 'flex'; }
-    if (backdrop) { backdrop.style.display = 'block'; }
-    // Re-render history content
-    renderHistoryList(el);
-  });
-
-  // History close button
-  el.querySelector('#kds-close-history')?.addEventListener('click', () => {
-    closeHistoryDrawer();
-  });
-
-  // History backdrop click to close
-  document.getElementById('kds-history-backdrop')?.addEventListener('click', () => {
-    closeHistoryDrawer();
-  });
-
-  // Clear history button
-  el.querySelector('#kds-clear-history')?.addEventListener('click', () => {
-    if (!window.confirm('Clear all fulfilled tickets from today?')) return;
-    kdsStore.clearFulfilled();
-    closeHistoryDrawer();
-    renderKanban(el);
-    bindEvents(el);
-    showToast('History cleared', 'info');
-  });
-
-  // Station filter pills
-  el.querySelectorAll('.kds-station-filter').forEach(btn => {
-    btn.addEventListener('click', () => {
-      selectedStation = btn.dataset.station;
-      renderKanban(el);
-      bindEvents(el);
-    });
-  });
-
-  // Kanban action buttons (Start / Mark Ready / Clear)
-  el.querySelectorAll('.kds-action-btn').forEach(btn => {
-    btn.addEventListener('click', (e) => {
+  // We use event delegation on the root element for all dynamic clicks
+  el.addEventListener('click', (e) => {
+    // 1. Action Button (Start / Ready)
+    const actionBtn = e.target.closest('.kds-action-btn');
+    if (actionBtn) {
       e.stopPropagation();
-      const { id, action, order } = btn.dataset;
+      const { id, action, order } = actionBtn.dataset;
       kdsStore.updateStatus(id, action);
       updateSubTicketStatus(order, id, action).catch(console.error);
       ws.send({
         type: 'ORDER_STATUS_CHANGED',
         payload: { order_id: order, sub_ticket_id: id, status: action }
       });
-    });
-  });
+      return;
+    }
 
-  // Cancel order button on card
-  el.querySelectorAll('.kds-cancel-btn').forEach(btn => {
-    btn.addEventListener('click', (e) => {
+    // 2. Cancel Order
+    const cancelBtn = e.target.closest('.kds-cancel-btn');
+    if (cancelBtn) {
       e.stopPropagation();
-      const { id, order, paid } = btn.dataset;
+      const { id, order, paid } = cancelBtn.dataset;
       handleCancelOrder(id, order, paid === '1');
-    });
-  });
+      return;
+    }
 
-  // Card click → open detail modal
-  el.querySelectorAll('.kds-ticket-expand').forEach(card => {
-    card.addEventListener('click', () => {
-      const ticket = kdsStore.getTicketById(card.dataset.ticketId);
+    // 3. Station Filter
+    const filterBtn = e.target.closest('.kds-station-filter');
+    if (filterBtn) {
+      selectedStation = filterBtn.dataset.station;
+      updateKanban(el);
+      return;
+    }
+
+    // 4. Ticket Expand
+    const expandCard = e.target.closest('.kds-ticket-expand');
+    if (expandCard && !e.target.closest('button')) {
+      const ticket = kdsStore.getTicketById(expandCard.dataset.ticketId);
       if (!ticket) return;
 
       const modal = el.querySelector('#kds-ticket-modal');
       const content = el.querySelector('#kds-ticket-modal-content');
       content.innerHTML = renderTicketModal(ticket);
       modal.style.display = 'flex';
+      return;
+    }
 
-      // Close button inside modal
-      content.querySelector('#kds-modal-close').addEventListener('click', () => {
-        modal.style.display = 'none';
-      });
+    // Modal close button
+    const modalClose = e.target.closest('#kds-modal-close');
+    if (modalClose) {
+      el.querySelector('#kds-ticket-modal').style.display = 'none';
+      return;
+    }
 
-      // Modal action button
-      const modalActionBtn = content.querySelector('.kds-modal-action-btn');
-      if (modalActionBtn) {
-        modalActionBtn.addEventListener('click', () => {
-          const { id, action } = modalActionBtn.dataset;
-          kdsStore.updateStatus(id, action);
-          updateSubTicketStatus(ticket.orderId, id, action).catch(console.error);
-          ws.send({
-            type: 'ORDER_STATUS_CHANGED',
-            payload: { order_id: ticket.orderId, sub_ticket_id: id, status: action }
-          });
+    // Modal action button
+    const modalAction = e.target.closest('.kds-modal-action-btn');
+    if (modalAction) {
+      const { id, action } = modalAction.dataset;
+      const expandCardNode = el.querySelector('#kds-ticket-modal-content .ticket-modal-root');
+      const ticketId = expandCardNode ? expandCardNode.dataset.ticketId : null;
+      const ticket = ticketId ? kdsStore.getTicketById(ticketId) : null;
+      if (ticket) {
+        kdsStore.updateStatus(id, action);
+        updateSubTicketStatus(ticket.orderId, id, action).catch(console.error);
+        ws.send({
+          type: 'ORDER_STATUS_CHANGED',
+          payload: { order_id: ticket.orderId, sub_ticket_id: id, status: action }
+        });
+      }
+      el.querySelector('#kds-ticket-modal').style.display = 'none';
+      return;
+    }
+
+    // Modal cancel button
+    const modalCancel = e.target.closest('.kds-modal-cancel-btn');
+    if (modalCancel) {
+      const { id, order, paid } = modalCancel.dataset;
+      el.querySelector('#kds-ticket-modal').style.display = 'none';
+      handleCancelOrder(id, order, paid === '1');
+      return;
+    }
+
+    // Modal retry print
+    const modalPrint = e.target.closest('.kds-modal-retry-print-btn');
+    if (modalPrint) {
+      const { id, order } = modalPrint.dataset;
+      const modal = el.querySelector('#kds-ticket-modal');
+      (async () => {
+        try {
+          modalPrint.disabled = true;
+          modalPrint.innerHTML = '<span class="material-symbols-outlined" style="font-size:18px; color:#0284C7;">sync</span> Retrying...';
+          await retrySubTicketPrint(order, id);
+          showToast('Print job sent to printer', 'success');
+        } catch (err) {
+          console.error('Failed to retry print:', err);
+          showToast('Failed to trigger print job', 'error');
+        } finally {
           modal.style.display = 'none';
-        });
-      }
+        }
+      })();
+      return;
+    }
 
-      // Modal cancel button
-      const modalCancelBtn = content.querySelector('.kds-modal-cancel-btn');
-      if (modalCancelBtn) {
-        modalCancelBtn.addEventListener('click', () => {
-          const { id, order, paid } = modalCancelBtn.dataset;
-          modal.style.display = 'none';
-          handleCancelOrder(id, order, paid === '1');
-        });
-      }
+    // History Toggle
+    const histToggle = e.target.closest('#kds-history-toggle');
+    if (histToggle) {
+      const drawer = document.getElementById('kds-history-drawer');
+      const backdrop = document.getElementById('kds-history-backdrop');
+      if (drawer) drawer.style.display = 'flex';
+      if (backdrop) backdrop.style.display = 'block';
+      renderHistoryList(el);
+      return;
+    }
 
-      // Retry print button
-      const retryPrintBtn = content.querySelector('.kds-modal-retry-print-btn');
-      if (retryPrintBtn) {
-        retryPrintBtn.addEventListener('click', async () => {
-          const { id, order } = retryPrintBtn.dataset;
-          try {
-            retryPrintBtn.disabled = true;
-            retryPrintBtn.innerHTML = '<span class="material-symbols-outlined" style="font-size:18px; color:#0284C7;">sync</span> Retrying...';
-            await retrySubTicketPrint(order, id);
-            showToast('Print job sent to printer', 'success');
-          } catch (err) {
-            console.error('Failed to retry print:', err);
-            showToast('Failed to trigger print job', 'error');
-          } finally {
-            modal.style.display = 'none';
-          }
-        });
-      }
-    });
+    // History Close
+    const histClose = e.target.closest('#kds-close-history');
+    if (histClose) {
+      closeHistoryDrawer();
+      return;
+    }
+
+    // History Backdrop
+    if (e.target.id === 'kds-history-backdrop') {
+      closeHistoryDrawer();
+      return;
+    }
+
+    // Clear History
+    const clearHist = e.target.closest('#kds-clear-history');
+    if (clearHist) {
+      if (!window.confirm('Clear all fulfilled tickets from today?')) return;
+      kdsStore.clearFulfilled();
+      closeHistoryDrawer();
+      updateKanban(el);
+      showToast('History cleared', 'info');
+      return;
+    }
+
+    // Sound Toggle
+    const soundToggle = e.target.closest('#kds-sound-toggle');
+    if (soundToggle) {
+      soundEnabled = !soundEnabled;
+      updateKanban(el);
+      return;
+    }
+
+    // Modal backdrop click
+    if (e.target.id === 'kds-ticket-modal') {
+      e.target.style.display = 'none';
+      return;
+    }
   });
-
-  // Close modal on backdrop click
-  const modal = el.querySelector('#kds-ticket-modal');
-  if (modal) {
-    modal.addEventListener('click', (e) => {
-      if (e.target === modal) modal.style.display = 'none';
-    });
-  }
 }
 
 /* ── History Drawer Helpers ──────────────────────────────────────────────── */

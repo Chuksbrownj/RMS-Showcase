@@ -35,6 +35,39 @@ const PAYMENT_METHODS = [
 ];
 
 export function mountTransactions(el) {
+  if (window.__appStatus === 'LOADING') {
+    el.innerHTML = `
+      <div style="padding:28px; height:100%; display:flex; flex-direction:column; gap:24px;">
+        <div style="height:48px; width:200px;"><div class="skeleton-box"></div></div>
+        <div style="display:flex; gap:16px;">
+          <div style="height:40px; width:120px;"><div class="skeleton-box"></div></div>
+          <div style="height:40px; width:120px;"><div class="skeleton-box"></div></div>
+          <div style="height:40px; width:120px;"><div class="skeleton-box"></div></div>
+        </div>
+        <div style="flex:1; display:flex; flex-direction:column; gap:12px;">
+          <div style="height:64px;"><div class="skeleton-box"></div></div>
+          <div style="height:64px;"><div class="skeleton-box"></div></div>
+          <div style="height:64px;"><div class="skeleton-box"></div></div>
+          <div style="height:64px;"><div class="skeleton-box"></div></div>
+        </div>
+      </div>
+    `;
+    const handler = () => { window.removeEventListener('rms:app-hydrated', handler); mountTransactions(el); };
+    window.addEventListener('rms:app-hydrated', handler);
+    return;
+  }
+  if (window.__appStatus === 'ERROR') {
+    el.innerHTML = `
+      <div style="padding:24px; text-align:center; display:flex; flex-direction:column; align-items:center; justify-content:center; height:100%;">
+        <span class="material-symbols-outlined text-error" style="font-size:48px; margin-bottom:16px;">error</span>
+        <h2 class="text-headline-md text-error">Failed to load Transactions</h2>
+        <p class="text-body-md text-on-surface-variant mt-2 mb-4">${window.__appError || 'Unknown error'}</p>
+        <button class="btn btn-primary" onclick="location.reload()">Retry</button>
+      </div>
+    `;
+    return;
+  }
+
   if (unsubscribe) unsubscribe();
   if (unsubscribeQueue) unsubscribeQueue();
 
@@ -97,6 +130,22 @@ function getFilterLabel() {
 /* ── Render ──────────────────────────────────────────────────────────────── */
 
 function renderTransactions(el) {
+  const container = el || document.getElementById('screen-transactions');
+
+  // Event Delegation for Accordion Toggle
+  if (container && !container._accordionBound) {
+    container.addEventListener('click', (e) => {
+      const header = e.target.closest('.accordion-header');
+      if (header) {
+        const body = header.nextElementSibling;
+        if (body) {
+          body.style.display = body.style.display === 'none' ? 'block' : 'none';
+        }
+      }
+    });
+    container._accordionBound = true;
+  }
+
   const dateFiltered = getDateFilteredTransactions();
   const catMetrics = calculateCategoryMetrics(dateFiltered, selectedCategory);
   
@@ -180,38 +229,38 @@ function renderTransactions(el) {
       const pendingJobs = jobs.filter(j => j.status === 'FAILED_QUEUED' || j.status === 'PENDING');
       
       return `
-        <div class="card" style="margin-bottom:16px; background:${pendingJobs.length === 0 ? 'var(--color-surface)' : '#FEF2F2'}; border:1px ${pendingJobs.length === 0 ? 'dashed var(--color-surface-container-high)' : 'solid #FCA5A5'}; border-radius:16px; flex-shrink:0;">
+        <div class="card" style="margin-bottom:16px; background:var(--color-surface); border:1px solid ${pendingJobs.length === 0 ? 'var(--color-surface-container-high)' : 'rgba(239,68,68,0.3)'}; border-radius:16px; flex-shrink:0; overflow:hidden;">
           <div 
-            onclick="const body = this.nextElementSibling; body.style.display = body.style.display === 'none' ? 'block' : 'none';" 
-            style="display:flex; align-items:center; gap:8px; padding:16px; cursor:pointer; user-select:none;"
+            class="accordion-header"
+            style="display:flex; align-items:center; gap:8px; padding:14px 18px; cursor:pointer; user-select:none; background:${pendingJobs.length === 0 ? 'var(--color-surface)' : 'rgba(239,68,68,0.08)'}; transition:background 0.2s;"
           >
-            <span class="material-symbols-outlined" style="color:${pendingJobs.length === 0 ? 'var(--color-on-surface-variant)' : '#DC2626'};">
+            <span class="material-symbols-outlined" style="color:${pendingJobs.length === 0 ? 'var(--color-on-surface-variant)' : 'var(--color-error)'}; font-size:20px;">
               ${pendingJobs.length === 0 ? 'print' : 'print_disabled'}
             </span>
-            <h3 style="margin:0; font-size:14px; color:${pendingJobs.length === 0 ? 'var(--color-on-surface-variant)' : '#991B1B'}; flex:1;">
+            <h3 style="margin:0; font-size:14px; font-weight:700; color:${pendingJobs.length === 0 ? 'var(--color-on-surface-variant)' : 'var(--color-error)'}; flex:1;">
               Offline Print Jobs (${pendingJobs.length})
             </h3>
-            <span class="material-symbols-outlined" style="color:var(--color-on-surface-variant); font-size:20px;">expand_more</span>
+            <span class="material-symbols-outlined" style="color:${pendingJobs.length === 0 ? 'var(--color-on-surface-variant)' : 'var(--color-error)'}; font-size:20px; transition:transform 0.2s;">expand_more</span>
           </div>
           
-          <div style="display:${pendingJobs.length === 0 ? 'none' : 'block'}; padding:0 16px 16px 16px;">
+          <div style="display:none; padding:16px; background:var(--color-surface);">
             ${pendingJobs.length === 0 ? `
-              <div style="font-size:13px; color:var(--color-on-surface-variant); opacity:0.8; margin-top:-8px;">
+              <div style="font-size:13px; color:var(--color-on-surface-variant); opacity:0.8;">
                 No offline print jobs currently queued. All jobs have been dispatched successfully.
               </div>
             ` : `
               <div style="display:flex; flex-direction:column; gap:8px; max-height:200px; overflow-y:auto;">
                 ${pendingJobs.map(job => `
-                  <div style="display:flex; justify-content:space-between; align-items:center; background:#fff; padding:12px; border-radius:12px; border:1px solid #FEE2E2;">
+                  <div style="display:flex; justify-content:space-between; align-items:center; background:var(--color-surface-container); padding:12px 16px; border-radius:12px; border:1px solid var(--color-surface-container-high);">
                     <div>
-                      <div style="font-weight:700; font-size:13px; color:#7F1D1D;">Order ${job.order_id.slice(-6).toUpperCase()}</div>
-                      <div style="font-size:12px; color:#991B1B;">${job.items_summary}</div>
+                      <div style="font-weight:700; font-size:13px; color:var(--color-on-surface);">Order ${job.order_id.slice(-6).toUpperCase()}</div>
+                      <div style="font-size:12px; color:var(--color-on-surface-variant); margin-top:2px;">${job.items_summary}</div>
                     </div>
                     <div style="display:flex; gap:8px;">
-                      <button class="btn btn-sm tx-btn-resume" data-id="${job.id}" style="background:#EF4444; color:#fff; border-radius:8px; font-weight:700; padding:6px 12px; border:none; cursor:pointer;">
+                      <button class="btn btn-sm tx-btn-resume" data-id="${job.id}" style="background:var(--color-error); color:var(--color-on-error); border-radius:8px; font-weight:700; padding:8px 16px; border:none; cursor:pointer;">
                         Resume
                       </button>
-                      <button class="btn btn-sm tx-btn-dismiss" data-id="${job.id}" style="background:transparent; color:#991B1B; border:1px solid #FCA5A5; border-radius:8px; font-weight:600; padding:6px 12px; cursor:pointer;">
+                      <button class="btn btn-sm tx-btn-dismiss" data-id="${job.id}" style="background:transparent; color:var(--color-on-surface); border:1px solid var(--color-surface-container-highest); border-radius:8px; font-weight:600; padding:8px 16px; cursor:pointer;">
                         Dismiss
                       </button>
                     </div>

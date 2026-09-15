@@ -44,6 +44,32 @@ let inlineEditZoneId = null; // Zone being inline-renamed
 let inlineEditText = '';
 
 export function mountTables(el) {
+  if (window.__appStatus === 'LOADING') {
+    el.innerHTML = `
+      <div style="padding:28px; height:100%; display:flex; flex-direction:column; gap:24px;">
+        <div style="height:48px; width:250px;"><div class="skeleton-box"></div></div>
+        <div style="flex:1; display:flex; gap:24px;">
+          <div style="flex:3; border-radius:16px; overflow:hidden;"><div class="skeleton-box"></div></div>
+          <div style="flex:1; border-radius:16px; overflow:hidden;"><div class="skeleton-box"></div></div>
+        </div>
+      </div>
+    `;
+    const handler = () => { window.removeEventListener('rms:app-hydrated', handler); mountTables(el); };
+    window.addEventListener('rms:app-hydrated', handler);
+    return;
+  }
+  if (window.__appStatus === 'ERROR') {
+    el.innerHTML = `
+      <div style="padding:24px; text-align:center; display:flex; flex-direction:column; align-items:center; justify-content:center; height:100%;">
+        <span class="material-symbols-outlined text-error" style="font-size:48px; margin-bottom:16px;">error</span>
+        <h2 class="text-headline-md text-error">Failed to load Tables</h2>
+        <p class="text-body-md text-on-surface-variant mt-2 mb-4">${window.__appError || 'Unknown error'}</p>
+        <button class="btn btn-primary" onclick="location.reload()">Retry</button>
+      </div>
+    `;
+    return;
+  }
+
   if (unsubscribe) unsubscribe();
   unsubscribe = tableStore.subscribe(() => renderCurrentView(el));
   renderCurrentView(el);
@@ -610,11 +636,12 @@ function renderTableDrawer(tableId) {
           <span class="material-symbols-outlined">group_add</span> Seat Guests
         </button>
       ` : t.status === 'OCCUPIED' ? `
-        <button class="btn btn-primary btn-full drawer-action" data-action="pay-clear" data-table-id="${t.id}" style="background:#4ACF8E; color:#043A2B; font-weight:700;">
-          <span class="material-symbols-outlined">payments</span> Pay & Clear Table
-        </button>
+        <div style="padding:10px 12px; background:rgba(239,68,68,0.1); border:1px solid rgba(239,68,68,0.3); border-radius:10px; display:flex; align-items:center; gap:8px; margin-bottom:4px;">
+          <span class="material-symbols-outlined" style="font-size:18px; color:#EF4444;">lock</span>
+          <span style="font-size:12px; font-weight:700; color:#EF4444;">Table manually locked — no new orders allowed</span>
+        </div>
         <button class="btn btn-secondary btn-full drawer-action" data-action="open-pos" data-table-id="${t.id}" style="background:#FFB703; color:#412d00; font-weight:700;">
-          <span class="material-symbols-outlined">point_of_sale</span> View / Add to Order
+          <span class="material-symbols-outlined">point_of_sale</span> View Active Orders
         </button>
         <button class="btn btn-secondary btn-full drawer-action" data-action="seat-guests" data-table-id="${t.id}">
           <span class="material-symbols-outlined">group_add</span> Update Guest Count
@@ -637,9 +664,19 @@ function renderTableDrawer(tableId) {
           <span class="material-symbols-outlined">check_circle</span> Clear Table
         </button>
       ` : ''}
+
+      <!-- Manual Lock/Unlock toggle — visible for AVAILABLE, RESERVED, and BILLED tables -->
+      ${t.status !== 'BILLED' ? `
+        <button class="btn btn-ghost btn-full drawer-action" data-action="${t.status === 'OCCUPIED' ? 'unlock-table' : 'lock-table'}" data-table-id="${t.id}"
+          style="margin-top:6px; border:1.5px solid ${t.status === 'OCCUPIED' ? 'rgba(239,68,68,0.4)' : 'rgba(100,100,120,0.3)'}; color:${t.status === 'OCCUPIED' ? '#EF4444' : 'var(--color-on-surface-variant)'}; font-size:13px; font-weight:700; gap:6px;">
+          <span class="material-symbols-outlined" style="font-size:17px;">${t.status === 'OCCUPIED' ? 'lock_open' : 'lock'}</span>
+          ${t.status === 'OCCUPIED' ? 'Unlock Table (Remove Lock)' : 'Lock Table (Block New Orders)'}
+        </button>
+      ` : ''}
+
       <!-- Quick Status Change -->
       <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:4px;">
-        ${['AVAILABLE','OCCUPIED','RESERVED','BILLED'].filter(s => s !== t.status).map(s => `
+        ${['AVAILABLE','RESERVED','BILLED'].filter(s => s !== t.status).map(s => `
           <button class="btn btn-ghost btn-sm drawer-action" data-action="set-status" data-table-id="${t.id}" data-status="${s}" style="font-size:10px; padding:4px 10px;">
             ${s}
           </button>
@@ -1276,8 +1313,8 @@ async function handleDrawerAction(action, tableId, el, statusOverride) {
         paymentProcessor.open(orderData, (recordedBatch, processedOrder) => {
           showToast(`Payment processed for Table ${t.tableNumber}! (Server: ${processedOrder.waiter})`, 'success');
           
-          posStore.completeSettlement(String(t.tableNumber));
-          tableStore.updateTableStatus(tableId, 'AVAILABLE');
+          // Settlement clears only this specific order's tab. Table status remains manual.
+          posStore.completeSettlement(String(t.tableNumber), settleData.orderId);
           
           const paymentPayload = {
             tableId: String(t.tableNumber),
@@ -1299,50 +1336,53 @@ async function handleDrawerAction(action, tableId, el, statusOverride) {
       // 1. Bind table context in posStore
       const guests = t.guestCount || 2;
       const server = t.waiter || 'Staff';
-      posStore.switchTable(String(t.tableNumber));
-      posStore.setGuests(guests);
-
-      // Store server name in posStore state for POS header display
       posStore.state._tableName = 'Table ' + t.tableNumber;
       posStore.state._serverName = server;
       posStore.setOrderType('DINE_IN');
       posStore.state._tableId = t.id;
 
-      // 2. Check if table has an active order to append to
-      if (t.status === 'OCCUPIED' || t.status === 'BILLED') {
-        try {
-          const res = await listOrders();
-          if (res && res.orders) {
-             const activeOrder = res.orders.find(o => (o.table_id === String(t.tableNumber) || o.table_id === t.id) && o.status !== 'PAID' && o.status !== 'CANCELLED');
-             if (activeOrder) {
-               posStore.hydrateFromExistingOrder(activeOrder);
-               showToast(`Loaded active order for Table ${t.tableNumber}`, 'success');
-             } else {
-               // Fallback to held cart
-               const heldCart = tableStore.getTableWithHeldCart(t.id);
-               if (heldCart) {
-                 const cart = tableStore.loadHeldCart(t.id);
-                 posStore.updateCurrentCart(cart);
-                 showToast(`Loaded held order for Table ${t.tableNumber} (` + cart.length + ` items)`, 'success');
-               }
-             }
-          }
-        } catch (err) {
-          console.error("Failed to load active order:", err);
-          showToast("Failed to load active order", "error");
+      // 2. Fetch ALL active orders for this table from backend
+      let tableOrders = [];
+      try {
+        const res = await listOrders();
+        if (res && res.orders) {
+          tableOrders = res.orders.filter(o => {
+            const bTbl = String(o.table_id || '').replace(/^tbl_0*/, '');
+            const lTbl = String(t.tableNumber).replace(/^0+/, '');
+            return (bTbl === lTbl || o.table_id === t.id) && o.status !== 'PAID' && o.status !== 'CANCELLED';
+          });
         }
+      } catch (err) {
+        console.error('Failed to fetch active orders:', err);
+      }
+
+      // 3. If multiple orders exist, show a picker. If one exists, load it. If none, start fresh.
+      if (tableOrders.length > 1) {
+        // Show multi-order picker modal
+        showTableOrderPicker(t, tableOrders, el);
+        drawerOpen = false;
+        selectedTableId = null;
+        renderCurrentView(el);
+        break;
+      } else if (tableOrders.length === 1) {
+        // Single existing order — load it directly
+        posStore.switchTable(String(t.tableNumber));
+        posStore.setGuests(guests);
+        posStore.hydrateFromExistingOrder(tableOrders[0]);
+        showToast(`Loaded active order #${tableOrders[0].order_number} for Table ${t.tableNumber}`, 'success');
       } else {
+        // No active orders — start fresh
+        posStore.switchTable(String(t.tableNumber));
+        posStore.setGuests(guests);
         const heldCart = tableStore.getTableWithHeldCart(t.id);
         if (heldCart) {
           const cart = tableStore.loadHeldCart(t.id);
           posStore.updateCurrentCart(cart);
-          showToast(`Loaded held order for Table ${t.tableNumber} (` + cart.length + ` items)`, 'success');
+          showToast(`Loaded held order for Table ${t.tableNumber} (${cart.length} items)`, 'success');
         } else {
           showToast(`Table ${t.tableNumber} opened — add items from the menu`, 'success');
         }
       }
-
-      // 3. Do NOT set table to OCCUPIED here. Let backend validation update occupancy upon order creation.
 
       // 4. Navigate to POS
       drawerOpen = false;
@@ -1433,6 +1473,22 @@ async function handleDrawerAction(action, tableId, el, statusOverride) {
       if (isEditorMode) renderCurrentView(el);
       break;
 
+    case 'lock-table':
+      tableStore.updateTableStatus(tableId, 'OCCUPIED');
+      showToast(`Table ${t.tableNumber} locked — new orders blocked`, 'warning');
+      drawerOpen = false;
+      selectedTableId = null;
+      renderCurrentView(el);
+      break;
+
+    case 'unlock-table':
+      tableStore.updateTableStatus(tableId, 'AVAILABLE');
+      showToast(`Table ${t.tableNumber} unlocked — ready for new orders`, 'success');
+      drawerOpen = false;
+      selectedTableId = null;
+      renderCurrentView(el);
+      break;
+
     case 'resize-up': {
       const table = tableStore.getTableById(tableId);
       if (table) {
@@ -1455,6 +1511,88 @@ async function handleDrawerAction(action, tableId, el, statusOverride) {
       }
       break;
   }
+}
+
+/* ── Multi-Order Picker Modal ────────────────────────────────────────────── */
+
+function showTableOrderPicker(t, orders, el) {
+  // Remove any existing picker
+  const existing = document.getElementById('table-order-picker-overlay');
+  if (existing) existing.remove();
+
+  const overlay = document.createElement('div');
+  overlay.id = 'table-order-picker-overlay';
+  overlay.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,0.6);display:flex;align-items:center;justify-content:center;padding:24px;';
+
+  const orderRows = orders.map(o => {
+    const total = typeof o.total === 'number' ? formatCurrency(o.total) : '';
+    const itemCount = Array.isArray(o.items) ? o.items.reduce((s, i) => s + (i.quantity || 1), 0) : '?';
+    return `
+      <button class="picker-order-btn" data-order-id="${o.order_id}" data-order-num="${o.order_number}"
+        style="width:100%;text-align:left;padding:14px 16px;background:var(--color-surface-container-low);border:1.5px solid var(--color-surface-container-high);border-radius:12px;cursor:pointer;transition:border-color 0.15s,background 0.15s;display:flex;justify-content:space-between;align-items:center;">
+        <div>
+          <div style="font-weight:800;font-size:15px;color:var(--color-on-surface);">Order #${o.order_number}</div>
+          <div style="font-size:12px;color:var(--color-on-surface-variant);margin-top:2px;">${itemCount} item${itemCount !== 1 ? 's' : ''} · ${o.waiter_name || 'Staff'}</div>
+        </div>
+        <div style="text-align:right;">
+          ${total ? `<div style="font-family:var(--font-mono);font-size:16px;font-weight:900;color:var(--color-on-surface);">${total}</div>` : ''}
+          <div style="font-size:11px;font-weight:600;color:#10B981;margin-top:2px;">ACTIVE</div>
+        </div>
+      </button>`;
+  }).join('');
+
+  overlay.innerHTML = `
+    <div style="background:var(--color-surface);border-radius:20px;padding:28px;max-width:420px;width:100%;box-shadow:0 24px 64px rgba(0,0,0,0.4);">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:20px;">
+        <div>
+          <h3 style="font-size:18px;font-weight:900;color:var(--color-on-surface);margin:0;">Table ${t.tableNumber} — Select Order</h3>
+          <p style="font-size:13px;color:var(--color-on-surface-variant);margin:4px 0 0;">${orders.length} active orders on this table</p>
+        </div>
+        <button id="picker-close" style="background:var(--color-surface-container-high);border:none;border-radius:50%;width:32px;height:32px;cursor:pointer;display:flex;align-items:center;justify-content:center;">
+          <span class="material-symbols-outlined" style="font-size:18px;">close</span>
+        </button>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        ${orderRows}
+        <button id="picker-new-order"
+          style="width:100%;padding:14px;background:rgba(255,183,3,0.12);border:1.5px dashed #FFB703;border-radius:12px;cursor:pointer;font-weight:800;font-size:14px;color:#FBAC03;display:flex;align-items:center;justify-content:center;gap:8px;">
+          <span class="material-symbols-outlined">add_circle</span> Start New Order on Table ${t.tableNumber}
+        </button>
+      </div>
+    </div>`;
+
+  document.body.appendChild(overlay);
+
+  // Close button
+  overlay.querySelector('#picker-close').addEventListener('click', () => overlay.remove());
+  overlay.addEventListener('click', e => { if (e.target === overlay) overlay.remove(); });
+
+  // Hover effect on order rows
+  overlay.querySelectorAll('.picker-order-btn').forEach(btn => {
+    btn.addEventListener('mouseenter', () => { btn.style.borderColor = '#FFB703'; btn.style.background = 'rgba(255,183,3,0.08)'; });
+    btn.addEventListener('mouseleave', () => { btn.style.borderColor = 'var(--color-surface-container-high)'; btn.style.background = 'var(--color-surface-container-low)'; });
+    btn.addEventListener('click', () => {
+      const orderId = btn.dataset.orderId;
+      const order = orders.find(o => o.order_id === orderId);
+      if (!order) return;
+      overlay.remove();
+      posStore.switchTable(String(t.tableNumber));
+      posStore.setGuests(t.guestCount || 2);
+      posStore.hydrateFromExistingOrder(order);
+      showToast(`Loaded Order #${order.order_number} for Table ${t.tableNumber}`, 'success');
+      navigate('pos');
+    });
+  });
+
+  // New order button
+  overlay.querySelector('#picker-new-order').addEventListener('click', () => {
+    overlay.remove();
+    posStore.switchTable(String(t.tableNumber));
+    posStore.setGuests(t.guestCount || 2);
+    posStore.state.editingOrderId = null; // Ensure fresh order
+    showToast(`Table ${t.tableNumber} opened — add items for new order`, 'success');
+    navigate('pos');
+  });
 }
 
 /* ── Process Table Payment (shared logic with POS) ───────────────────────── */

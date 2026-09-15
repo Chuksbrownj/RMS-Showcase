@@ -286,3 +286,4 @@ class KdsStore {
 }
 
 export const kdsStore = new KdsStore();
+window.kdsStore = kdsStore;

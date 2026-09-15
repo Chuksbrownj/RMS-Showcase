@@ -50,6 +50,9 @@ class PosStore {
     this._pendingSyncState = null;
     this._syncQueued = false;
     this.isHydrating = true;
+    this._syncFromBackendTimeout = null;
+    this._activeSyncController = null;
+    this._saveTimeout = null;
 
     ws.on('SETTINGS_UPDATED', (payload) => {
       if (payload && (payload.rms_pos_data || payload.rms_tables_data)) {
@@ -63,40 +66,54 @@ class PosStore {
       this.isHydrating = false;
       return;
     }
-    try {
-      // 1. Fetch active orders from backend
-      const ordersRes = await fetch('/api/v1/orders/active', {
-        headers: { 'Authorization': `Bearer ${getToken()}` }
-      });
-      if (ordersRes.ok) {
-        const data = await ordersRes.json();
-        if (data && Array.isArray(data.orders)) {
-          const newOpenTabs = {};
-          data.orders.forEach(o => {
-            newOpenTabs[o.order_id] = {
-              table: o.table_id || '',
-              tableName: o.table_label || `Table ${o.table_id}`,
-              guests: o.guests || 1,
-              waiter: o.waiter_name || 'Staff',
-              orderNumber: o.order_number,
-              orderId: o.order_id,
-              openedAt: new Date(o.created_at).getTime(),
-              cart: (o.items || []).map(i => ({
-                item: { id: i.item_id, name: i.name, price: i.unit_price, sellingPrice: i.unit_price, entity: i.entity_id },
-                qty: i.quantity,
-                notes: i.notes,
-                kitchen_status: 'dispatched'
-              })),
-              subTickets: o.sub_tickets || [],
-              workspaceId: o.workspace_id,
-              orderType: o.order_type
-            };
-          });
-          this.state.openTabs = newOpenTabs;
+
+    if (this._syncFromBackendTimeout) {
+      clearTimeout(this._syncFromBackendTimeout);
+    }
+
+    return new Promise((resolve) => {
+      this._syncFromBackendTimeout = setTimeout(async () => {
+        if (this._activeSyncController) {
+          this._activeSyncController.abort();
         }
-      } else {
-        console.warn('[PosStore] Failed to fetch active orders:', await ordersRes.text());
-      }
+        this._activeSyncController = new AbortController();
+        const signal = this._activeSyncController.signal;
+
+        try {
+          // 1. Fetch active orders from backend
+          const ordersRes = await fetch('/api/v1/orders/active', {
+            headers: { 'Authorization': `Bearer ${getToken()}` },
+            signal
+          });
+          if (ordersRes.ok) {
+            const data = await ordersRes.json();
+            if (data && Array.isArray(data.orders)) {
+              const newOpenTabs = {};
+              data.orders.forEach(o => {
+                newOpenTabs[o.order_id] = {
+                  table: (o.table_id || '').replace(/^tbl_0*/, ''),
+                  tableName: o.table_label || `Table ${(o.table_id || '').replace(/^tbl_0*/, '')}`,
+                  guests: o.guests || 1,
+                  waiter: o.waiter_name || 'Staff',
+                  orderNumber: o.order_number,
+                  orderId: o.order_id,
+                  openedAt: new Date(o.created_at).getTime(),
+                  cart: (o.items || []).map(i => ({
+                    item: { id: i.item_id, name: i.name, price: i.unit_price, sellingPrice: i.unit_price, entity: i.entity_id },
+                    qty: i.quantity,
+                    notes: i.notes,
+                    kitchen_status: 'dispatched'
+                  })),
+                  subTickets: o.sub_tickets || [],
+                  workspaceId: o.workspace_id,
+                  orderType: o.order_type
+                };
+              });
+              this.state.openTabs = newOpenTabs;
+            }
+          } else {
+            console.warn('[PosStore] Failed to fetch active orders:', await ordersRes.text());
+          }
 
       // 2. Fetch other settings (heldOrders, etc.)
       const settings = await getSettings();
@@ -144,15 +161,20 @@ class PosStore {
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
       }
-      this._syncToBackend(this.state);
     } catch (err) {
+      if (err.name === 'AbortError') {
+        return; // Silently ignore aborts
+      }
       console.warn('[PosStore] Failed to sync POS state from backend settings:', err);
     } finally {
       this.isHydrating = false;
       this.listeners.forEach(cb => {
         try { cb(this.state); } catch (e) { console.error(e); }
       });
+      resolve();
     }
+  }, 300); // 300ms debounce
+});
   }
 
   async _syncToBackend(state, immediate = false) {
@@ -251,7 +273,15 @@ class PosStore {
     if (!state) return Promise.resolve();
     try {
       if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+        if (immediate) {
+          if (this._saveTimeout) { clearTimeout(this._saveTimeout); this._saveTimeout = null; }
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+        } else {
+          if (this._saveTimeout) clearTimeout(this._saveTimeout);
+          this._saveTimeout = setTimeout(() => {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
+          }, 500);
+        }
       }
       return this._syncToBackend(state, immediate);
     } catch (e) {
@@ -297,8 +327,8 @@ class PosStore {
     }
   }
 
-  _notify(eventType = 'CFD_CART_UPDATE', extra = {}) {
-    this._save(this.state);
+  _notify(eventType = 'CFD_CART_UPDATE', extra = {}, immediate = false) {
+    this._save(this.state, immediate);
     this._broadcastCFDUpdate(eventType, extra);
     if (this.isHydrating) return;
     this.listeners.forEach(cb => {
@@ -430,9 +460,13 @@ class PosStore {
 
   switchTable(newTable) {
     if (!newTable) return;
-    this.state.currentTable = String(newTable);
+    const cleanTable = String(newTable).replace(/^tbl_0*/, '');
+    if (cleanTable !== this.state.currentTable) {
+      this.state.editingOrderId = null;
+    }
+    this.state.currentTable = cleanTable;
     
-    const isTakeout = String(newTable) === 'Takeout' || String(newTable).startsWith('Walk-in');
+    const isTakeout = cleanTable === 'Takeout' || cleanTable.startsWith('Walk-in');
     this.setOrderType(isTakeout ? 'WALK_IN' : 'DINE_IN');
 
     if (!this.state.tableDrafts[newTable]) {
@@ -479,7 +513,7 @@ class PosStore {
       this.state.currentOrderNumber = (this.state.currentOrderNumber || 101) + 1;
     }
 
-    this._notify();
+    this._notify(undefined, undefined, true);
     return heldItem;
   }
 
@@ -498,7 +532,7 @@ class PosStore {
     }
     this.state.tableDrafts[this.state.currentTable] = held.cart || [];
     
-    this._notify();
+    this._notify(undefined, undefined, true);
     return held;
   }
 
@@ -509,7 +543,7 @@ class PosStore {
       this.state.heldOrders[idx].deleted = true;
       this.state.heldOrders[idx].deletedAt = Date.now();
     }
-    this._notify();
+    this._notify(undefined, undefined, true);
   }
 
   getHeldCount() {
@@ -544,7 +578,7 @@ class PosStore {
     this.state.tableDrafts[table] = [];
     if (!this.state.cartStatus) this.state.cartStatus = {};
     this.state.cartStatus[table] = 'new';
-    this._notify();
+    this._notify(undefined, undefined, true);
     return this.state.currentOrderNumber;
   }
 
@@ -666,26 +700,30 @@ class PosStore {
     this.state.tableDrafts[table] = clonedCart;
     this.state.cartStatus[table] = 'dispatched'; // Force it without early return
     
-    this._save();
-    this._notify();
+    this._save(this.state, true);
+    this._notify('CFD_CART_UPDATE', {}, true);
   }
 
-  loadOpenTabIntoCart(table) {
-    const tabData = this.getOpenTab(table);
+  loadOpenTabIntoCart(tableOrOrderId) {
+    const tabData = this.getOpenTab(tableOrOrderId);
     if (!tabData || !tabData.cart) return null;
 
-    this.state.currentTable = String(table);
+    const actualTable = tabData.table || tableOrOrderId;
+    this.state.currentTable = String(actualTable).replace(/^tbl_0*/, '');
+    
+    // Explicitly set editingOrderId so updates target the right endpoint
+    this.state.editingOrderId = tabData.orderId || tabData.order_id || (this.state.openTabs && this.state.openTabs[tableOrOrderId] ? tableOrOrderId : null);
     this.state.orderType = 'DINE_IN';
     this.state._orderType = 'DINE_IN';
     this.state.guests = tabData.guests || 2;
-    this.state._tableName = tabData.tableName || `Table ${table}`;
+    this.state._tableName = tabData.tableName || `Table ${actualTable}`;
     this.state._serverName = tabData.waiter || 'Staff';
     if (tabData.orderNumber) this.state.currentOrderNumber = tabData.orderNumber;
 
     if (!this.state.tableDrafts) this.state.tableDrafts = {};
-    this.state.tableDrafts[table] = JSON.parse(JSON.stringify(tabData.cart));
-    this.setCartStatus(table, 'dispatched');
-    this._notify();
+    this.state.tableDrafts[actualTable] = JSON.parse(JSON.stringify(tabData.cart));
+    this.setCartStatus(actualTable, 'dispatched');
+    this._notify(undefined, undefined, true);
     return tabData;
   }
 
@@ -733,98 +771,9 @@ class PosStore {
    * Returns null if no open tab exists for the table.
    */
   getSettleData(table) {
-    const tab = this.state.openTabs?.[table];
+    const tab = this.getOpenTab(table);
     if (!tab) return null;
-    const items = Array.isArray(tab.cart) ? tab.cart : [];
-    return {
-      table: String(table),
-      orderId: tab.orderId || null,
-      orderNumber: tab.orderNumber || null,
-      items,
-      waiter: tab.waiter || 'Staff',
-      serverStaffId: tab.serverStaffId || null,
-      serverRole: tab.serverRole || null,
-      guests: tab.guests || 2,
-      discount: tab.discount || { type: 'percent', value: 0 },
-    };
-  }
-
-  /**
-   * Complete settlement: clear the open tab, reset cart status, and notify.
-   * Does NOT record transactions or print — callers handle those side effects.
-   */
-  async completeSettlement(table) {
-    await this.clearOpenTab(table);
-  }
-
-  /**
-   * Full order reset — used by Clear and + New Order.
-   * Increments order ID, resets to Walk-in, clears cart, table metadata, and session tags.
-   */
-
-  async cancelOrder(tableId, { overridePin = '', reason = '' } = {}) {
-    let tab = this.state.openTabs[tableId];
-    if (!tab) {
-      tab = Object.values(this.state.openTabs || {}).find(t => t.table === String(tableId));
-    }
-    if (!tab) return;
-    
-    const orderId = tab.orderId || tab.orderNumber;
-    
-    // Update backend — propagate errors so caller can handle them
-    const body = {};
-    if (overridePin) body.override_pin = String(overridePin);
-    if (reason) body.reason = reason;
-
-    const res = await fetch('/api/v1/orders/' + orderId + '/cancel', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json', ...buildAuthHeaders() },
-      body: JSON.stringify(body)
-    });
-
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ error: res.statusText }));
-      const errMsg = err.error || `HTTP ${res.status}`;
-      
-      if (res.status === 404 || errMsg.toLowerCase().includes('not found')) {
-        console.warn(`[posStore] Order ${orderId} not found on backend. Clearing local tab to prevent ghost orders.`);
-        this.clearOpenTab(tableId);
-        return;
-      }
-      
-      throw new Error(errMsg);
-    }
-    
-    // Broadcast WebSocket
-    if (window.ws && typeof window.ws.send === 'function') {
-       window.ws.send({ type: 'CFD_ORDER_CANCELLED', payload: { tableId, orderNumber: orderId } });
-    }
-    
-    // Clear local open tab and await sync
-    await this.clearOpenTab(tableId, orderId);
-    
-    console.log(`[posStore] Order for table ${tableId} cancelled successfully.`);
-  }
-
-  hydrateFromExistingOrder(order) {
-    if (!order) return;
-    this.state.editingOrderId = order.order_id;
-    this.state.currentTable = order.table_id || this.state.currentTable;
-    
-    // Map existing items to cart
-    const cart = (order.items || []).map(i => ({
-      item: { id: i.item_id, name: i.name, price: i.unit_price, sellingPrice: i.unit_price, entity: i.entity_id },
-      qty: i.quantity,
-      notes: i.notes,
-      kitchen_status: 'dispatched'
-    }));
-
-    this.state.tableDrafts[this.state.currentTable] = cart;
-    this.state.orderType = order.source === 'WAITSTAFF_TABLET' && !String(this.state.currentTable).startsWith('Walk') ? 'DINE_IN' : 'WALK_IN';
-    
-    this.setCartStatus(this.state.currentTable, 'dirty');
-    this._notify();
-    this._syncToBackend();
+    return tab;
   }
 
   reloadWorkspaceState() {
@@ -891,6 +840,82 @@ class PosStore {
     if (!this.state.rejectedOrders) return;
     this.state.rejectedOrders = this.state.rejectedOrders.filter(o => o.order_id !== orderId);
     this._save();
+  }
+
+  /**
+   * Cancel an order with a manager override PIN.
+   */
+  async cancelOrder(orderId, { overridePin, reason }) {
+    const res = await fetch(`/api/v1/orders/${orderId}/cancel`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${getToken()}`
+      },
+      body: JSON.stringify({ overridePin, reason })
+    });
+    
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Failed to cancel order');
+    }
+    
+    // Clean up local state
+    if (this.state.openTabs && this.state.openTabs[orderId]) {
+      const table = this.state.openTabs[orderId].table;
+      delete this.state.openTabs[orderId];
+      
+      const remaining = Object.values(this.state.openTabs).filter(t => t.table === String(table));
+      if (remaining.length === 0) {
+        if (this.state.tableDrafts) this.state.tableDrafts[table] = [];
+        this.setCartStatus(table, 'new');
+      }
+    }
+    
+    if (this.state.editingOrderId === orderId) {
+      this.state.editingOrderId = null;
+    }
+    
+    this._notify(undefined, undefined, true);
+    return await res.json();
+  }
+
+  /**
+   * Complete settlement for a specific order.
+   * Only removes the settled order's tab — other orders on the same table stay intact.
+   * Table status (OCCUPIED/AVAILABLE) is deliberately NOT changed here; it's manual.
+   * @param {string} table - table number string (e.g. "12")
+   * @param {string|null} orderId - explicit orderId to settle; if null, falls back to first tab for the table
+   */
+  completeSettlement(table, orderId = null) {
+    if (!this.state.openTabs) return;
+
+    let targetOrderId = orderId;
+
+    // Fallback: if no explicit orderId, find by table match (legacy single-order flow)
+    if (!targetOrderId) {
+      const entry = Object.entries(this.state.openTabs).find(([, v]) => v.table === String(table));
+      if (entry) targetOrderId = entry[0];
+    }
+
+    // Remove only the settled order's open tab
+    if (targetOrderId && this.state.openTabs[targetOrderId]) {
+      delete this.state.openTabs[targetOrderId];
+    }
+
+    // If no more orders remain for this table, clear the draft and reset cart status
+    const remaining = Object.values(this.state.openTabs).filter(t => t.table === String(table));
+    if (remaining.length === 0) {
+      if (this.state.tableDrafts) this.state.tableDrafts[table] = [];
+      this.setCartStatus(table, 'new');
+    }
+
+    // Clear editingOrderId only if it was the order just settled
+    if (this.state.editingOrderId === targetOrderId) {
+      this.state.editingOrderId = null;
+    }
+
+    this._notify(undefined, undefined, true);
   }
 }
 

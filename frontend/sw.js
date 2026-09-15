@@ -1,4 +1,4 @@
-const CACHE_NAME = 'rms-pwa-cache-v1';
+const CACHE_NAME = 'rms-pwa-cache-v6';
 const ASSETS = [
   '/',
   '/index.html',
@@ -12,7 +12,12 @@ const ASSETS = [
 self.addEventListener('install', event => {
   event.waitUntil(
     caches.open(CACHE_NAME)
-      .then(cache => cache.addAll(ASSETS))
+      .then(cache => {
+        // Use Promise.allSettled or catch so proxy 401s don't abort SW installation
+        return Promise.all(
+          ASSETS.map(url => cache.add(url).catch(err => console.warn('SW Precache failed for', url, err)))
+        );
+      })
       .then(() => self.skipWaiting())
   );
 });
@@ -32,23 +37,40 @@ self.addEventListener('activate', event => {
 });
 
 self.addEventListener('fetch', event => {
-  // Only cache GET requests for static assets, skip API calls
+  // Only intercept GET requests
   if (event.request.method !== 'GET' || event.request.url.includes('/api/v1/')) {
     return;
   }
 
   event.respondWith(
     caches.match(event.request).then(response => {
-      return response || fetch(event.request).then(fetchRes => {
-        return caches.open(CACHE_NAME).then(cache => {
-          if (!event.request.url.includes('chrome-extension')) {
-             cache.put(event.request, fetchRes.clone());
-          }
+      // 1. Return exact cache match if found
+      if (response && response.status === 200) {
+        return response;
+      }
+      
+      // 2. Network fetch
+      return fetch(event.request).then(fetchRes => {
+        if (!fetchRes || fetchRes.status !== 200 || fetchRes.type !== 'basic') {
           return fetchRes;
+        }
+        const responseToCache = fetchRes.clone();
+        caches.open(CACHE_NAME).then(cache => {
+          if (!event.request.url.includes('chrome-extension')) {
+             cache.put(event.request, responseToCache);
+          }
         });
+        return fetchRes;
+      }).catch(err => {
+         console.warn('[SW] Fetch failed:', err);
+         
+         // 3. Fallback: If it's a navigation request (like /?token=demo-token), serve the precached index.html
+         if (event.request.mode === 'navigate' || event.request.headers.get('accept').includes('text/html')) {
+           return caches.match('/index.html');
+         }
+         
+         return response || new Response('', { status: 503, statusText: 'Service Unavailable' });
       });
-    }).catch(() => {
-       // Fallback logic if needed
     })
   );
 });

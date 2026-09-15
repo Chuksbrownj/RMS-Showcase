@@ -1,8 +1,7 @@
 /* ==========================================================================
    Base Reset & Global Styles
    ========================================================================== */
-@import url('https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap');
-@import url('https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap');
+@import url('fonts.css');
 
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
@@ -20,8 +19,24 @@ body {
   overflow-x: hidden;
 }
 
-a { color: inherit; text-decoration: none; }
-button { font-family: inherit; cursor: pointer; border: none; background: none; }
+a { color: inherit; text-decoration: none; touch-action: manipulation; }
+button { 
+  font-family: inherit; 
+  cursor: pointer; 
+  border: none; 
+  background: none;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+/* Also apply to all cards/clickable areas to prevent text selection lag on touch */
+.card, .pos-cat-btn, .pos-add-btn, .pos-inc-btn, .pos-dec-btn, .zone-pill, .cart-entry-card {
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
 input, textarea { font-family: inherit; }
 img { display: block; max-width: 100%; }
 ul, ol { list-style: none; }
@@ -82,4 +97,21 @@ ul, ol { list-style: none; }
   min-height: 100vh;
   display: flex;
   flex-direction: column;
+}
+
+/* ---- APK Build Native Tablet Scaling ---- */
+body.apk-build {
+  /* Zoom removed as it causes top-left shrinking and massive black borders on Android WebViews */
+}
+
+/* Ensure that even when zoomed, main containers are strictly constrained and never cause horizontal scrolling */
+body.apk-build .app-shell,
+body.apk-build .main-content {
+  max-width: 100vw;
+  overflow-x: hidden;
+}
+
+body.apk-build .card {
+  /* Prevent rigid inner cards from breaking container constraints on APKs */
+  max-width: 100%;
 }

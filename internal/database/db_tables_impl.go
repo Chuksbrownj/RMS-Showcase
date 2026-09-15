@@ -78,24 +78,19 @@ func (s *sqliteDB) GetTable(tableID string) (*models.Table, error) {
 	return &t, nil
 }
 
-// UpdateTableStatus performs an atomic update to a table's status.
+// UpdateTableStatus performs a direct, unconditional update to a table's status.
+// Table status is now a manual staff-controlled state and is never auto-computed.
 func (s *sqliteDB) UpdateTableStatus(tableID, status string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	var res sql.Result
-	var err error
-	if status == "OCCUPIED" {
-		res, err = s.db.Exec(`UPDATE tables SET status = ?, updated_at = ? WHERE id = ? AND status != 'OCCUPIED'`, status, time.Now().Unix(), tableID)
-	} else {
-		res, err = s.db.Exec(`UPDATE tables SET status = ?, updated_at = ? WHERE id = ?`, status, time.Now().Unix(), tableID)
-	}
+	res, err := s.db.Exec(`UPDATE tables SET status = ?, updated_at = ? WHERE id = ?`, status, time.Now().Unix(), tableID)
 	if err != nil {
 		return err
 	}
 	rowsAffected, _ := res.RowsAffected()
 	if rowsAffected == 0 {
-		return fmt.Errorf("table not found or already in that state") 
+		return fmt.Errorf("table not found")
 	}
 	return nil
 }

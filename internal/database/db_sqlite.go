@@ -274,6 +274,7 @@ func (s *sqliteDB) migrate() error {
 		updated_at INTEGER NOT NULL
 	);
 	`)
+	_, _ = s.db.Exec(`ALTER TABLE tables ADD COLUMN table_number INTEGER DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE orders ADD COLUMN server_notes TEXT DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE orders ADD COLUMN order_number INTEGER DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE orders ADD COLUMN order_type TEXT DEFAULT 'DINE_IN'`)
@@ -949,6 +950,27 @@ func (s *sqliteDB) CancelOrder(orderID string) error {
 	// Enqueue for D1 sync (async, non-blocking) — the mutex is released by the time
 	// the locked helper returns, so no manual unlock/relock is needed here.
 	s.enqueueSync("orders", "UPDATE", &o)
+	return nil
+}
+
+
+func (s *sqliteDB) UpdateOrderStatus(orderID string, status models.OrderStatus) error {
+	s.mu.Lock()
+	res, err := s.db.Exec(`UPDATE orders SET status=? WHERE order_id=?`, string(status), orderID)
+	s.mu.Unlock()
+
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("order %s not found", orderID)
+	}
+
+	o, err := s.GetOrder(orderID)
+	if err == nil && o != nil {
+		s.enqueueSync("orders", "UPDATE", o)
+	}
 	return nil
 }
 

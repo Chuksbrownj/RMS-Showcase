@@ -7,7 +7,7 @@
 /**
  * Completely clear local & session cache and hard reload the application.
  */
-export function clearAppCacheAndReload() {
+export async function clearAppCacheAndReload() {
   try {
     localStorage.clear();
   } catch (e) {
@@ -18,6 +18,25 @@ export function clearAppCacheAndReload() {
   } catch (e) {
     console.error('Failed to clear sessionStorage', e);
   }
+  
+  // Actually clear the Service Worker and HTTP Caches
+  try {
+    if ('serviceWorker' in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      for (const reg of regs) {
+        await reg.unregister();
+      }
+    }
+    if ('caches' in window) {
+      const keys = await caches.keys();
+      for (const key of keys) {
+        await caches.delete(key);
+      }
+    }
+  } catch(e) {
+    console.error('Failed to clear SW caches', e);
+  }
+
   window.location.hash = '#/login';
   window.location.reload();
 }
@@ -117,16 +136,22 @@ export function renderScreenCrashFallback(screenEl, screenName, error) {
         </div>
 
         <div style="display:flex; gap:12px; justify-content:center;">
-          <button class="btn btn-primary" onclick="window.clearAppCacheAndReload()" style="background:#FFB703; color:#412d00; font-weight:700;">
+          <button class="btn btn-primary btn-crash-fallback-clear" style="background:#FFB703; color:#412d00; font-weight:700;">
             <span class="material-symbols-outlined">delete_sweep</span> Clear Cache & Reload
           </button>
-          <button class="btn btn-secondary" onclick="window.location.reload()">
+          <button class="btn btn-secondary btn-crash-fallback-reload">
             <span class="material-symbols-outlined">refresh</span> Retry
           </button>
         </div>
       </div>
     </div>
   `;
+  
+  const clearBtn = screenEl.querySelector('.btn-crash-fallback-clear');
+  if (clearBtn) clearBtn.addEventListener('click', clearAppCacheAndReload);
+  
+  const reloadBtn = screenEl.querySelector('.btn-crash-fallback-reload');
+  if (reloadBtn) reloadBtn.addEventListener('click', () => window.location.reload());
 }
 
 /**

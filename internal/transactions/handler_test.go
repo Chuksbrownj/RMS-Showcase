@@ -25,7 +25,7 @@ type mockDB struct {
 	manager    *models.StaffEmployee
 	managerErr error
 }
-
+func (m *mockDB) UpdateOrderStatus(id string, status models.OrderStatus) error { return nil }
 func (m *mockDB) GetSettings() (map[string]interface{}, error)                              { return nil, nil }
 func (m *mockDB) UpdateSettings(map[string]interface{}) error                              { return nil }
 func (m *mockDB) GetSettingsScoped(scopeWorkspace string) (map[string]interface{}, error)  { return nil, nil }
@@ -505,3 +505,5 @@ func TestHandler_RefundAuthorization(t *testing.T) {
 func (m *mockDB) AddNotification(n *models.Notification) error { return nil }
 func (m *mockDB) GetUnreadNotifications(workspaceID, userID, role string) ([]models.Notification, error) { return nil, nil }
 func (m *mockDB) MarkNotificationRead(notificationID, userID string) error { return nil }
+
+

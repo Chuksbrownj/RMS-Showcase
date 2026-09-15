@@ -10,6 +10,7 @@ import { inventoryStore } from './inventoryStore.js';
 import { posStore } from './posStore.js';
 window.posStore = posStore; // Expose globally for notification listeners
 import { kdsStore } from './kdsStore.js';
+window.kdsStore = kdsStore;
 import { transactionStore } from './transactionStore.js';
 import { addItemToActiveCart } from './screens/pos.js';
 import { staffStore } from './staffStore.js';
@@ -27,7 +28,7 @@ import { notificationStore } from './notificationStore.js';
 // Screens
 import { mountLogin } from './screens/login.js';
 import { mountPos } from './screens/pos.js';
-import { mountKds } from './screens/kds.js';
+import { mountKds } from './screens/kds.js?v=2';
 import { mountCfd } from './screens/cfd.js';
 import { mountDashboard } from './screens/dashboard.js';
 import { mountInventory } from './screens/inventory.js';
@@ -112,10 +113,43 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
-  // 3. Hydrate App State FIRST so screens are NEVER rendered with half data
-  await bootstrapApp();
+  // 3. Hydrate App State in background so screens can mount immediately (and show skeletons)
+  window.__appStatus = 'LOADING';
+  window.__appError = null;
+  
+  const skeletonEl = document.getElementById('app-skeleton');
+  const errorEl = document.getElementById('app-error');
+  const shellEl = document.querySelector('.app-shell');
+  const retryBtn = document.getElementById('app-error-retry');
+  
+  if (retryBtn) {
+    retryBtn.addEventListener('click', () => window.location.reload());
+  }
+  
+  const handleAppReady = () => {
+    window.__appStatus = 'SUCCESS';
+    if (skeletonEl) skeletonEl.style.display = 'none';
+    if (errorEl) errorEl.style.display = 'none';
+    if (shellEl) {
+      shellEl.style.display = '';
+      // Small delay to allow browser to paint display before fading in
+      setTimeout(() => shellEl.style.opacity = '1', 50);
+    }
+    window.dispatchEvent(new Event('rms:app-hydrated'));
+  };
 
-  // 4. Init Router - mounts the screen with 100% full hydrated data
+  const handleAppError = (err) => {
+    window.__appStatus = 'ERROR';
+    window.__appError = err;
+    if (skeletonEl) skeletonEl.style.display = 'none';
+    if (shellEl) shellEl.style.display = 'none';
+    if (errorEl) errorEl.style.display = 'flex';
+    window.dispatchEvent(new Event('rms:app-hydrated'));
+  };
+
+  bootstrapApp().then(handleAppReady).catch(handleAppError);
+
+  // 4. Init Router - mounts the screen
   initRouter();
 
   if (loadingOverlay) loadingOverlay.style.display = 'none';
@@ -127,7 +161,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Auto-sync when WebSocket reconnects
   ws.on('OPEN', () => {
     if (isAuthenticated()) {
-      bootstrapApp().catch(() => { });
+      bootstrapApp().then(handleAppReady).catch(handleAppError);
     }
   });
 
@@ -262,6 +296,25 @@ function bindGlobalEvents() {
     themeBtn.addEventListener('click', () => {
       const newTheme = toggleTheme();
       showToast(`Switched to ${newTheme === 'dark' ? 'Dark Mode' : 'Light Mode'}`, 'info');
+    });
+  }
+
+  // CFD Launch Button
+  const navCfdBtn = document.getElementById('nav-cfd-btn');
+  if (navCfdBtn) {
+    navCfdBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      window.open('#/cfd', '_blank');
+    });
+  }
+
+  // Mobile Logout Button
+  const mobileLogoutBtn = document.getElementById('mobile-logout-btn');
+  if (mobileLogoutBtn) {
+    mobileLogoutBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      const logoutBtn = document.getElementById('logout-btn');
+      if (logoutBtn) logoutBtn.click();
     });
   }
 
@@ -492,7 +545,7 @@ function updateSidebarPermissions() {
   }
 
   // 3. "Launch CFD" external link in Sidebar
-  const cfdLink = document.querySelector('.sidebar__nav-link[onclick*="cfd"]');
+  const cfdLink = document.getElementById('nav-cfd-btn');
   if (cfdLink) {
     const canCfd = staffStore.hasPermission(userRole, 'View Dashboard');
     cfdLink.style.display = canCfd ? '' : 'none';
@@ -751,6 +804,8 @@ function initRealtime() {
     workspace_id: wsWorkspace || undefined
   });
 
+  if (window._globalRealtimeBound) return;
+  window._globalRealtimeBound = true;
 
   // Global Kitchen Rejection Listener
   ws.on('CFD_KITCHEN_REJECT', (data) => {

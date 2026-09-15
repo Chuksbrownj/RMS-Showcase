@@ -307,8 +307,14 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusBadRequest, "DINE_IN orders require a valid physical table ID")
 	}
 	if req.OrderType == "DINE_IN" {
-		if err := h.db.UpdateTableStatus(req.TableID, "OCCUPIED"); err != nil {
-			return fiber.NewError(fiber.StatusConflict, "Table is already occupied or does not exist")
+		// Only block if staff has manually locked this table (status = OCCUPIED).
+		// Multiple simultaneous orders on the same table are allowed.
+		tbl, tblErr := h.db.GetTable(req.TableID)
+		if tblErr != nil {
+			return fiber.NewError(fiber.StatusBadRequest, "Table not found")
+		}
+		if tbl.Status == "OCCUPIED" {
+			return fiber.NewError(fiber.StatusConflict, "Table is manually locked — unlock it before placing new orders")
 		}
 	}
 
@@ -742,10 +748,9 @@ func (h *Handler) CancelOrder(c *fiber.Ctx) error {
 	// Fetch order details to free table and restock inventory
 	order, err := h.db.GetOrder(orderID)
 	if err == nil && order != nil {
-		// Free the table if it was a DINE_IN order
-		if order.OrderType == "DINE_IN" && order.TableID != "" {
-			h.db.UpdateTableStatus(order.TableID, "AVAILABLE")
-		}
+		// NOTE: Table status is now manually managed by staff.
+		// Cancelling a single order does NOT auto-release the table,
+		// since other orders may still be running on the same table.
 
 		// Calculate restock quantities and update inventory
 		var restockItems []database.StockDeduction

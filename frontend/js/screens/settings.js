@@ -1183,12 +1183,15 @@ function bindEvents(el) {
   });
 
   // Save button
-  el.querySelector('#btn-save-settings')?.addEventListener('click', async () => {
-    collectFormData(el);
-    await saveSettings();
-    showToast('Settings saved successfully', 'success');
-    renderCurrentView(el);
-  });
+  const saveBtn = el.querySelector('#btn-save-settings');
+  if (saveBtn) {
+    saveBtn.onclick = async () => {
+      collectFormData(el);
+      await saveSettings();
+      showToast('Settings saved successfully', 'success');
+      renderCurrentView(el);
+    };
+  }
   // Currency select instant update
   el.querySelector('#settings-currency')?.addEventListener('change', (e) => {
     settingsStore.updateGeneral({ currencySymbol: e.target.value });
@@ -1196,13 +1199,16 @@ function bindEvents(el) {
   });
 
   // Reset button
-  el.querySelector('#btn-reset-settings')?.addEventListener('click', () => {
-    if (confirm('Reset all settings to defaults? This cannot be undone.')) {
-      settingsStore.resetToDefaults();
-      showToast('Settings reset to defaults', 'info');
-      renderCurrentView(el);
-    }
-  });
+  const resetBtn = el.querySelector('#btn-reset-settings');
+  if (resetBtn) {
+    resetBtn.onclick = () => {
+      if (confirm('Reset all settings to defaults? This cannot be undone.')) {
+        settingsStore.resetToDefaults();
+        showToast('Settings reset to defaults', 'info');
+        renderCurrentView(el);
+      }
+    };
+  }
 
   // ── Business Logo Upload Events ──────────────────────────────────────
   const logoDropzone = el.querySelector('#settings-logo-dropzone');

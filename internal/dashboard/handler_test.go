@@ -56,6 +56,21 @@ func (m *mockDashboardDB) ListOrdersScoped(scopeWorkspace string, isKitchen bool
 	return result, nil
 }
 func (m *mockDashboardDB) UpdateOrderNotes(orderID, notes string) error { return nil }
+func (m *mockDashboardDB) ListAuditLogs(workspaceID string, limit, offset int) ([]models.AuditLog, error) {
+	var result []models.AuditLog
+	logs := []models.AuditLog{
+		{ID: "1", WorkspaceID: "RESTAURANT", Action: "DISCOUNT"},
+		{ID: "2", WorkspaceID: "RESTAURANT", Action: "VOID"},
+		{ID: "3", WorkspaceID: "BAR_GRILL", Action: "PRICE_OVERRIDE"},
+	}
+	
+	for _, l := range logs {
+		if workspaceID == "" || workspaceID == l.WorkspaceID {
+			result = append(result, l)
+		}
+	}
+	return result, nil
+}
 func (m *mockDashboardDB) ListInventory() ([]models.InventoryRecord, error) { return nil, nil }
 func (m *mockDashboardDB) ListInventoryByProductGroup(productGroup string) ([]models.InventoryRecord, error) {
 	return nil, nil
@@ -417,7 +432,7 @@ func TestDashboardHandler_GetOverrides_GlobalAdmin(t *testing.T) {
 	assert.Equal(t, fiber.StatusOK, resp.StatusCode)
 
 	bodyBytes, _ := io.ReadAll(resp.Body)
-	var overrides []models.ManagerOverride
+	var overrides []models.AuditLog
 	err := json.Unmarshal(bodyBytes, &overrides)
 	assert.NoError(t, err)
 
@@ -444,7 +459,7 @@ func TestDashboardHandler_GetOverrides_WorkspaceManager(t *testing.T) {
 	assert.Equal(t, fiber.StatusOK, resp.StatusCode)
 
 	bodyBytes, _ := io.ReadAll(resp.Body)
-	var overrides []models.ManagerOverride
+	var overrides []models.AuditLog
 	err := json.Unmarshal(bodyBytes, &overrides)
 	assert.NoError(t, err)
 

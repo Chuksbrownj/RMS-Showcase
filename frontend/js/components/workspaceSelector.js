@@ -61,9 +61,27 @@ function renderSelector(currentWs) {
 
 function bindEvents(el) {
   el.querySelectorAll('.ws-selector-btn').forEach((btn) => {
-    btn.addEventListener('click', async () => {
+    btn.addEventListener('click', async (e) => {
+      const targetWs = btn.dataset.ws === 'all' ? '' : btn.dataset.ws;
+      if (targetWs === (getWorkspaceId() || '')) {
+        return; // Do nothing if already on this workspace
+      }
+
+      // Store previous active state in case of failure
+      const prevActive = el.querySelector('.ws-selector-btn--active');
+
+      // Immediate visual update (React to user click instantly)
+      el.querySelectorAll('.ws-selector-btn').forEach(b => b.classList.remove('ws-selector-btn--active'));
+      e.currentTarget.classList.add('ws-selector-btn--active');
+
       const ws = btn.dataset.ws;
-      await switchWorkspace(ws);
+      try {
+        await switchWorkspace(ws);
+      } catch (err) {
+        // Revert visual state on error
+        el.querySelectorAll('.ws-selector-btn').forEach(b => b.classList.remove('ws-selector-btn--active'));
+        if (prevActive) prevActive.classList.add('ws-selector-btn--active');
+      }
     });
   });
 }
@@ -72,7 +90,7 @@ async function switchWorkspace(workspaceId) {
   const user = getCurrentUser();
   if (!user) {
     showToast('Not authenticated', 'error');
-    return;
+    throw new Error('Not authenticated');
   }
 
   const targetWs = workspaceId === 'all' ? '' : workspaceId;
@@ -145,6 +163,7 @@ async function switchWorkspace(workspaceId) {
   } catch (err) {
     console.error('[WorkspaceSelector] Failed to switch workspace:', err);
     showToast(`Failed to switch workspace: ${err.message || 'Unknown error'}`, 'error');
+    throw err;
   }
 }
 

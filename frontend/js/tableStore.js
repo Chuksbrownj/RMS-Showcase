@@ -34,6 +34,10 @@ class TableStore {
     this.listeners = new Set();
     this.isEditing = false;
     this.state = this._load();
+    this._syncTimeout = null;
+    this._syncFromBackendTimeout = null;
+    this._activeSyncController = null;
+    this._saveTimeout = null;
 
     ws.on('SETTINGS_UPDATED', (payload) => {
       if (payload && (payload.rms_tables_data || payload.rms_pos_data)) {
@@ -47,12 +51,26 @@ class TableStore {
     if (this._syncTimeout) {
       return;
     }
-    try {
-      const res = await fetch('/api/v1/tables', {
-        headers: {
-          'Authorization': `Bearer ${getToken()}`
+
+    if (this._syncFromBackendTimeout) {
+      clearTimeout(this._syncFromBackendTimeout);
+    }
+
+    return new Promise((resolve) => {
+      this._syncFromBackendTimeout = setTimeout(async () => {
+        if (this._activeSyncController) {
+          this._activeSyncController.abort();
         }
-      });
+        this._activeSyncController = new AbortController();
+        const signal = this._activeSyncController.signal;
+
+        try {
+          const res = await fetch('/api/v1/tables', {
+            headers: {
+              'Authorization': `Bearer ${getToken()}`
+            },
+            signal
+          });
       if (!res.ok) {
         console.warn('[TableStore] Failed to sync tables from backend:', await res.text());
         return;
@@ -84,8 +102,13 @@ class TableStore {
         this._syncToBackend(this.state);
       }
     } catch (err) {
+      if (err.name === 'AbortError') return;
       console.warn('[TableStore] Failed to sync tables from backend:', err);
+    } finally {
+      resolve();
     }
+  }, 300);
+});
   }
 
   _load() {
@@ -124,12 +147,15 @@ class TableStore {
     return initial;
   }
 
-  _save(state) {
+  _save(state, skipBackend = false) {
     try {
       if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+        if (this._saveTimeout) clearTimeout(this._saveTimeout);
+        this._saveTimeout = setTimeout(() => {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+        }, 500);
       }
-      if (!this.isEditing) {
+      if (!this.isEditing && !skipBackend) {
         this._syncToBackend(state);
       }
     } catch (e) {
@@ -139,31 +165,40 @@ class TableStore {
 
   async _syncToBackend(state) {
     if (!isAuthenticated() || !getToken()) return;
-    try {
-      // Data migration sanitization: fix camelCase property from earlier bug
-      const sanitizedTables = state.tables.map(t => {
-        if (!t.zone_id && t.zoneId) t.zone_id = t.zoneId;
-        return t;
-      });
-
-      const res = await fetch('/api/v1/tables/layout', {
-        method: 'PUT',
-        headers: {
-          'Authorization': `Bearer ${getToken()}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({ tables: sanitizedTables, zones: state.zones })
-      });
-      if (!res.ok) {
-         console.warn('[TableStore] Failed to sync tables to backend:', await res.text());
-      }
-    } catch (err) {
-      console.warn('[TableStore] Failed to sync tables to backend:', err);
+    
+    if (this._syncTimeout) {
+      clearTimeout(this._syncTimeout);
     }
+    
+    this._syncTimeout = setTimeout(async () => {
+      try {
+        // Data migration sanitization: fix camelCase property from earlier bug
+        const sanitizedTables = state.tables.map(t => {
+          if (!t.zone_id && t.zoneId) t.zone_id = t.zoneId;
+          return t;
+        });
+
+        const res = await fetch('/api/v1/tables/layout', {
+          method: 'PUT',
+          headers: {
+            'Authorization': `Bearer ${getToken()}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ tables: sanitizedTables, zones: state.zones })
+        });
+        if (!res.ok) {
+           console.warn('[TableStore] Failed to sync tables to backend:', await res.text());
+        }
+      } catch (err) {
+        console.warn('[TableStore] Failed to sync tables to backend:', err);
+      } finally {
+        this._syncTimeout = null;
+      }
+    }, 400);
   }
 
-  _notify() {
-    this._save(this.state);
+  _notify(skipBackend = false) {
+    this._save(this.state, skipBackend);
     this.listeners.forEach(cb => {
       try { cb(this.state); } catch (err) { console.error(err); }
     });
@@ -282,9 +317,14 @@ class TableStore {
     this._notify();
   }
 
-  updateTableStatus(id, status, extra = {}) {
+  async updateTableStatus(id, status, extra = {}) {
     const table = this.state.tables.find(t => t.id === id);
     if (!table) return null;
+    
+    // Save previous state for rollback
+    const prevStatus = table.status;
+    const prevExtra = { ...table };
+
     table.status = status;
     if (status === 'OCCUPIED') {
       table.occupiedAt = new Date().toISOString();
@@ -300,7 +340,28 @@ class TableStore {
       table.heldCart = null;
     }
     Object.assign(table, extra);
-    this._notify();
+    this._notify(true); // skip backend layout sync, we do it targeted!
+
+    try {
+      const res = await fetch(`/api/v1/tables/${id}`, {
+        method: 'PATCH',
+        headers: {
+          'Authorization': `Bearer ${getToken()}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ status })
+      });
+      if (!res.ok) {
+        throw new Error(await res.text());
+      }
+    } catch (err) {
+      console.warn('[TableStore] Failed to PATCH table status, rolling back:', err);
+      // Rollback
+      table.status = prevStatus;
+      Object.assign(table, prevExtra);
+      this._notify(true);
+    }
+
     return table;
   }
 

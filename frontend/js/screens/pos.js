@@ -435,7 +435,7 @@ function renderPos() {
             </div>
             <div style="display:flex; align-items:center; gap:8px;">
               <span style="color:var(--color-on-surface-variant);">Server: <strong id="pos-header-server-name" style="color:var(--color-on-surface); font-weight:700;">${activeServer.name}</strong></span>
-              <button id="btn-quick-switch-table" class="chip" style="background:var(--color-surface-container-high); border:1px solid var(--color-surface-container-high); cursor:pointer; font-size:10px; font-weight:700; color:#FFB703; padding:2px 8px; border-radius:8px; text-transform:uppercase; letter-spacing:0.04em;">Switch Table</button>
+              <button id="btn-quick-switch-table" class="chip" ${posStore.state.editingOrderId ? 'disabled' : ''} style="background:var(--color-surface-container-high); border:1px solid var(--color-surface-container-high); ${posStore.state.editingOrderId ? 'opacity:0.5; cursor:not-allowed;' : 'cursor:pointer;'} font-size:10px; font-weight:700; color:#FFB703; padding:2px 8px; border-radius:8px; text-transform:uppercase; letter-spacing:0.04em;" title="${posStore.state.editingOrderId ? 'Table is locked for existing orders' : 'Switch Table'}">Switch Table</button>
             </div>
           </div>
 
@@ -1071,18 +1071,23 @@ function renderCart(targetEl) {
 function renderOrderTypeToggle() {
   const currentOrderType = posStore.getOrderType();
   const isWalkIn = currentOrderType === 'WALK_IN';
+  const isEditing = !!posStore.state.editingOrderId;
+  const disabledAttr = isEditing ? 'disabled' : '';
+  const cursorStyle = isEditing ? 'cursor:not-allowed;' : 'cursor:pointer;';
+  const opacityStyle = isEditing ? 'opacity:0.5;' : '';
+  
   return `
-    <div style="display:flex; gap:8px; margin-bottom:14px;">
-      <div style="flex:1; display:grid; grid-template-columns:1fr 1fr; gap:4px; background:var(--color-surface-container-high); border-radius:14px; padding:4px; border:none;">
-        <button class="pos-order-type-btn" data-type="WALK_IN"
-          style="height:36px; border-radius:10px; border:none; cursor:pointer; font-weight:800; font-size:12px; transition:all 0.15s; display:flex; align-items:center; justify-content:center; gap:6px;
+    <div style="display:flex; gap:8px; margin-bottom:14px;" title="${isEditing ? 'Cannot change order type of an existing order' : ''}">
+      <div style="flex:1; display:grid; grid-template-columns:1fr 1fr; gap:4px; background:var(--color-surface-container-high); border-radius:14px; padding:4px; border:none; ${opacityStyle}">
+        <button class="pos-order-type-btn" data-type="WALK_IN" ${disabledAttr}
+          style="height:36px; border-radius:10px; border:none; ${cursorStyle} font-weight:800; font-size:12px; transition:all 0.15s; display:flex; align-items:center; justify-content:center; gap:6px;
                  background:${isWalkIn ? '#FFB703' : 'transparent'};
                  color:${isWalkIn ? '#1E1200' : 'var(--color-on-surface-variant)'};
                  box-shadow:${isWalkIn ? '0 2px 6px rgba(0,0,0,0.2)' : 'none'};">
           <span class="material-symbols-outlined" style="font-size:16px;">directions_walk</span> Walk-in
         </button>
-        <button class="pos-order-type-btn" data-type="DINE_IN"
-          style="height:36px; border-radius:10px; border:none; cursor:pointer; font-weight:900; font-size:12px; transition:all 0.15s; display:flex; align-items:center; justify-content:center; gap:6px;
+        <button class="pos-order-type-btn" data-type="DINE_IN" ${disabledAttr}
+          style="height:36px; border-radius:10px; border:none; ${cursorStyle} font-weight:900; font-size:12px; transition:all 0.15s; display:flex; align-items:center; justify-content:center; gap:6px;
                  background:${!isWalkIn ? '#FBAC03' : 'transparent'};
                  color:${!isWalkIn ? '#020617' : 'var(--color-on-surface-variant)'};
                  box-shadow:${!isWalkIn ? '0 2px 6px rgba(0,0,0,0.2)' : 'none'};">
@@ -1117,7 +1122,11 @@ function bindFooterEvents(footer, el) {
             const available = allTables.filter(t => t.status === 'AVAILABLE');
             if (available.length > 0) {
               const pick = available[Math.floor(Math.random() * available.length)];
+              const currentCart = [...posStore.getCurrentCart()];
               posStore.switchTable(String(pick.tableNumber));
+              if (currentCart.length > 0) {
+                posStore.updateCurrentCart(currentCart);
+              }
               // Persist table context so the UI shows the correct table label
               posStore.state._tableName = `Table ${pick.tableNumber}`;
               posStore.state._tableId = pick.id;
@@ -1874,7 +1883,7 @@ function bindEvents(el) {
       const currentCart = [...posStore.getCurrentCart()]; // clone to avoid reference loss
       posStore.switchTable(newTbl);
 
-      if (String(oldTbl).startsWith('Walk-in') && currentCart.length > 0) {
+      if (currentCart.length > 0) {
         posStore.updateCurrentCart(currentCart);
       }
       showToast(`Switched to Table ${newTbl}`, 'info');
@@ -2364,18 +2373,21 @@ async function submitOrder(el) {
     if (cartStatus === 'new' || cartStatus === 'dirty') {
       try {
         let createdOrder;
-        if (posStore.state.editingOrderId) {
+        const orderIdToUpdate = posStore.state.editingOrderId || (cartStatus === 'dirty' && existingOrderId ? existingOrderId : null);
+        
+        if (orderIdToUpdate) {
           // Edit/Append mode: Send the full updated cart to the diffing engine
           const appendReq = {
             ...req, items: cart.map(c => ({
               item_id: c.item.id,
               name: c.item.name,
               entity_id: c.item.entity || 'RESTAURANT',
+              product_group: c.item.productGroup || '',
               quantity: c.qty,
               notes: c.notes
             }))
           };
-          createdOrder = await updateOrderItems(posStore.state.editingOrderId, appendReq);
+          createdOrder = await updateOrderItems(orderIdToUpdate, appendReq);
         } else {
           createdOrder = await createOrder(req);
         }
@@ -2447,13 +2459,11 @@ async function submitOrder(el) {
           calculatedTip = 0;
 
           if (!isWalkIn) {
-            posStore.completeSettlement(currentTable);
+            // Settlement clears only this specific order's tab.
+            // Table status (AVAILABLE/OCCUPIED) is deliberately NOT changed here — it's manual.
             const ctx = posStore.getTableContext();
-            const num = parseInt(currentTable, 10);
-            import('../tableStore.js').then(({ tableStore }) => {
-              const tbl = (!isNaN(num) ? tableStore.getTableByNumber(num) : null) || (ctx.tableId ? tableStore.getTableById(ctx.tableId) : null);
-              if (tbl) tableStore.updateTableStatus(tbl.id, 'AVAILABLE');
-            });
+            const settledOrderId = posStore.state.editingOrderId || finalOrderId || null;
+            posStore.completeSettlement(currentTable, settledOrderId);
             updatePendingBillsCount(el);
             renderPendingBillsModal(el);
           }

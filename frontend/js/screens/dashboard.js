@@ -107,6 +107,38 @@ function patchDOM(oldNode, newNode) {
 }
 
 export function mountDashboard(el) {
+  if (window.__appStatus === 'LOADING') {
+    el.innerHTML = `
+      <div style="padding:28px; height:100%; display:flex; flex-direction:column; gap:24px;">
+        <div style="height:48px; width:300px;"><div class="skeleton-box"></div></div>
+        <div style="display:grid; grid-template-columns:repeat(4,1fr); gap:20px; height:120px;">
+          <div><div class="skeleton-box"></div></div>
+          <div><div class="skeleton-box"></div></div>
+          <div><div class="skeleton-box"></div></div>
+          <div><div class="skeleton-box"></div></div>
+        </div>
+        <div style="flex:1; display:flex; gap:24px;">
+          <div style="flex:2;"><div class="skeleton-box"></div></div>
+          <div style="flex:1;"><div class="skeleton-box"></div></div>
+        </div>
+      </div>
+    `;
+    const handler = () => { window.removeEventListener('rms:app-hydrated', handler); mountDashboard(el); };
+    window.addEventListener('rms:app-hydrated', handler);
+    return;
+  }
+  if (window.__appStatus === 'ERROR') {
+    el.innerHTML = `
+      <div style="padding:24px; text-align:center; display:flex; flex-direction:column; align-items:center; justify-content:center; height:100%;">
+        <span class="material-symbols-outlined text-error" style="font-size:48px; margin-bottom:16px;">error</span>
+        <h2 class="text-headline-md text-error">Failed to load Dashboard</h2>
+        <p class="text-body-md text-on-surface-variant mt-2 mb-4">${window.__appError || 'Unknown error'}</p>
+        <button class="btn btn-primary" onclick="location.reload()">Retry</button>
+      </div>
+    `;
+    return;
+  }
+
   if (unsubscribeDash) unsubscribeDash();
   if (unsubscribeInv) unsubscribeInv();
   if (unsubscribeTx) unsubscribeTx();

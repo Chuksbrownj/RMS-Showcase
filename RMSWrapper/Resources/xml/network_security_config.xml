@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+    <!-- 
+      Documentation: Cleartext HTTP is required globally because the RMS uj-peer-tunneling server assigns dynamic 
+      local network IP addresses (e.g., 192.168.x.x, 10.x.x.x) via DHCP. Since Android's Network Security Config 
+      does not support wildcard IP ranges (e.g., 192.168.*.*), we must permit cleartext at the base level to 
+      connect to the local tunnel without TLS certificates.
+    -->
+</network-security-config>

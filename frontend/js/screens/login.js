@@ -17,6 +17,7 @@ import { getInitials }                 from '../utils/helpers.js';
 
 let pin = '';
 const PIN_LENGTH = 4;
+let isPinAuthenticated = false;
 
 /**
  * Build staff roster from staffStore.
@@ -57,6 +58,7 @@ let selectedStaff = staffRoster[0];
 
 export function mountLogin(el) {
   pin = '';
+  isPinAuthenticated = false;
   staffRoster = buildStaffRoster();
   if (!staffRoster.find(s => s.id === selectedStaff?.id)) {
     selectedStaff = staffRoster[0];
@@ -83,9 +85,15 @@ function updateStaffListAndUI(el) {
   const avatarEl = el.querySelector('#staff-selector .avatar');
   const dropdownEl = el.querySelector('#staff-dropdown');
 
-  if (nameEl) nameEl.textContent = selectedStaff.name;
-  if (shiftEl) shiftEl.textContent = selectedStaff.shift;
-  if (avatarEl) avatarEl.textContent = getInitials(selectedStaff.name);
+  if (isPinAuthenticated) {
+    if (nameEl) nameEl.textContent = selectedStaff.name;
+    if (shiftEl) shiftEl.textContent = selectedStaff.shift;
+    if (avatarEl) avatarEl.textContent = getInitials(selectedStaff.name);
+  } else {
+    if (nameEl) nameEl.textContent = 'Staff Member';
+    if (shiftEl) shiftEl.textContent = 'Authentication Required';
+    if (avatarEl) avatarEl.innerHTML = '<span class="material-symbols-outlined" style="font-size:24px;">lock</span>';
+  }
 
   if (dropdownEl) {
     dropdownEl.innerHTML = staffRoster.map((s, i) => `
@@ -144,10 +152,12 @@ function renderLogin() {
           <div style="position:relative;width:100%;">
             <button id="staff-selector" style="width:100%;display:flex;align-items:center;justify-content:space-between;padding:14px 16px;background:var(--color-surface-container-high);border-radius:var(--radius-xl);border:1px solid var(--color-surface-variant);cursor:pointer;transition:background var(--duration-base);" aria-haspopup="listbox">
               <div style="display:flex;align-items:center;gap:14px;">
-                <div class="avatar avatar--md avatar--initials">${getInitials(selectedStaff.name)}</div>
+                <div class="avatar avatar--md avatar--initials" id="staff-avatar">
+                  ${isPinAuthenticated ? getInitials(selectedStaff.name) : '<span class="material-symbols-outlined" style="font-size:24px;">lock</span>'}
+                </div>
                 <div style="text-align:left;">
-                  <span style="font-weight:600;color:var(--color-on-surface);display:block;" id="staff-name">${selectedStaff.name}</span>
-                  <div class="text-label-md" style="color:var(--color-on-surface-variant);margin-top:2px;" id="staff-shift">${selectedStaff.shift}</div>
+                  <span style="font-weight:600;color:var(--color-on-surface);display:block;" id="staff-name">${isPinAuthenticated ? selectedStaff.name : 'Staff Member'}</span>
+                  <div class="text-label-md" style="color:var(--color-on-surface-variant);margin-top:2px;" id="staff-shift">${isPinAuthenticated ? selectedStaff.shift : 'Authentication Required'}</div>
                 </div>
               </div>
               <span class="material-symbols-outlined" style="color:var(--color-on-surface-variant);">expand_more</span>
@@ -222,9 +232,15 @@ function handleStaffSelect(idx, el) {
   const shiftEl = el.querySelector('#staff-shift');
   const avatarEl = el.querySelector('#staff-selector .avatar');
 
-  if (nameEl) nameEl.textContent = selectedStaff.name;
-  if (shiftEl) shiftEl.textContent = selectedStaff.shift;
-  if (avatarEl) avatarEl.textContent = getInitials(selectedStaff.name);
+  if (isPinAuthenticated) {
+    if (nameEl) nameEl.textContent = selectedStaff.name;
+    if (shiftEl) shiftEl.textContent = selectedStaff.shift;
+    if (avatarEl) avatarEl.textContent = getInitials(selectedStaff.name);
+  } else {
+    if (nameEl) nameEl.textContent = 'Staff Member';
+    if (shiftEl) shiftEl.textContent = 'Authentication Required';
+    if (avatarEl) avatarEl.innerHTML = '<span class="material-symbols-outlined" style="font-size:24px;">lock</span>';
+  }
 
   // Explicitly close the dropdown menu
   const dd = el.querySelector('#staff-dropdown');
@@ -401,18 +417,22 @@ async function submitPin() {
     staffStore.clockIn(selectedStaff.id, 'PIN', clockValidation.shift);
     posStore.setServer(selectedStaff);
 
-    // Update the display
+    // Reveal authenticated user profile
+    isPinAuthenticated = true;
     const el = document.getElementById('screen-login');
     if (el) {
       const nameEl = el.querySelector('#staff-name');
       const shiftEl = el.querySelector('#staff-shift');
+      const avatarEl = el.querySelector('#staff-selector .avatar');
       if (nameEl) nameEl.textContent = selectedStaff.name;
       if (shiftEl) shiftEl.textContent = selectedStaff.shift;
+      if (avatarEl) avatarEl.textContent = getInitials(selectedStaff.name);
     }
   }
 
   try {
     const { role } = await login(selectedStaff.name, pin);
+    isPinAuthenticated = true;
     showToast(`Clocked in! Welcome, ${selectedStaff.name}!`, 'success');
     
     // Hydrate all stores across devices
@@ -421,6 +441,7 @@ async function submitPin() {
     navigate(defaultScreenForRole(role));
   } catch (err) {
     showToast(err.message || 'Invalid PIN', 'error');
+    isPinAuthenticated = false;
     pin = '';
     const el = document.getElementById('screen-login');
     if (el) updatePinDots(el);

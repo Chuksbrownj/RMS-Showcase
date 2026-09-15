@@ -94,6 +94,11 @@ func (h *Handler) createSingle(c *fiber.Ctx, tx models.Transaction) error {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
 
+	// Update order status to FULFILLED so it clears from Pending Bills
+	if err := h.db.UpdateOrderStatus(tx.OrderID, models.OrderStatusFulfilled); err != nil {
+		log.Printf("[TX] Failed to update order status to FULFILLED for order %s: %v", tx.OrderID, err)
+	}
+
 	h.hub.BroadcastTransactionRecorded(tx)
 
 	return c.Status(fiber.StatusCreated).JSON(tx)
@@ -210,6 +215,11 @@ func (h *Handler) createBatch(c *fiber.Ctx, txs []models.Transaction, expectedTo
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 			"error": "Payment was not completed. No money was recorded. Please try again.",
 		})
+	}
+
+	// Update order status to FULFILLED so it clears from Pending Bills
+	if err := h.db.UpdateOrderStatus(txs[0].OrderID, models.OrderStatusFulfilled); err != nil {
+		log.Printf("[TX] Failed to update order status to FULFILLED for order %s: %v", txs[0].OrderID, err)
 	}
 
 	for i := range txs {
