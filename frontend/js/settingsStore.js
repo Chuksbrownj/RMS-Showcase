@@ -302,13 +302,28 @@ class SettingsStore {
         if (data.hardware) merged.hardware = { ...merged.hardware, ...data.hardware };
         if (data.cfd)      merged.cfd      = { ...merged.cfd, ...data.cfd };
 
-        this.state = merged;
-        this._notifyLocally();
+      // Also dynamically grab the live Cloudflare Quick Tunnel URL
+      try {
+        const tunnelRes = await fetch('/api/v1/tunnel/quick', {
+          headers: { 'Authorization': `Bearer ${getToken()}` }
+        });
+        if (tunnelRes.ok) {
+          const tunnelData = await tunnelRes.json();
+          if (tunnelData.url) {
+            merged.global.remoteAccessUrl = tunnelData.url;
+          }
+        }
+      } catch (tunnelErr) {
+        console.warn("[SettingsStore] Failed to fetch Quick Tunnel URL:", tunnelErr);
       }
-    } catch (e) {
-      // Graceful fallback to localStorage
-      console.warn("[SettingsStore] Sync failed:", e);
+
+      this.state = merged;
+      this._notifyLocally();
     }
+  } catch (e) {
+    // Graceful fallback to localStorage
+    console.warn("[SettingsStore] Sync failed:", e);
+  }
   }
 
   _notifyLocally() {

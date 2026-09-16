@@ -84,6 +84,7 @@ function openPrintOptionsModal(printPayload, txId) {
 }
 
 let activeCategory = 'All Items';
+let catalogViewMode = localStorage.getItem('rms_catalog_view') || 'grid';
 let searchQuery = '';        // live search query — drives the grid when non-empty
 let _posRootEl = null;       // cached root element for external grid triggers
 let _searchDebounceTimer = null;
@@ -364,7 +365,7 @@ function renderPos() {
       };
       const cfg = wsConfig[scopeWs];
       if (!cfg) return '';
-      return `<div style="margin-top:4px;"><span style="display:inline-flex; align-items:center; gap:4px; padding:2px 8px; border-radius:99px; font-size:10px; font-weight:700; letter-spacing:0.04em; text-transform:uppercase; background:${cfg.bg}; color:${cfg.color}; border:1px solid ${cfg.border};">
+      return `<div style="margin-top:4px;"><span style="display:inline-flex; align-items:center; gap:4px; padding:2px 8px; border-radius:99px; font-size:10px; font-weight:700; letter-spacing:0.04em; text-transform:uppercase; background:${cfg.bg}; color:${cfg.color}; border:none;">
               <span class="material-symbols-outlined" style="font-size:11px;">${cfg.icon}</span>${cfg.label} Workspace
             </span></div>`;
     })()}
@@ -427,8 +428,16 @@ function renderPos() {
       <!-- Section Title -->
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
         <h2 class="text-headline-sm" id="pos-active-cat">${activeCategory}</h2>
-        <div style="display:flex;gap:8px;">
-          <button class="chip chip--ready">Live Inventory Active</button>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <!-- View Toggle -->
+          <div id="pos-view-toggle" style="display:flex; background:var(--color-surface-container); border:none; border-radius:99px; overflow:hidden;">
+            <button type="button" class="btn-view-toggle ${catalogViewMode === 'grid' ? 'active' : ''}" data-view="grid" style="padding:4px 12px; border:none; background:${catalogViewMode === 'grid' ? 'var(--color-surface-container-highest)' : 'transparent'}; color:${catalogViewMode === 'grid' ? 'var(--color-on-surface)' : 'var(--color-on-surface-variant)'}; cursor:pointer; display:flex; align-items:center; justify-content:center;" title="Grid View">
+              <span class="material-symbols-outlined" style="font-size:18px;">grid_view</span>
+            </button>
+            <button type="button" class="btn-view-toggle ${catalogViewMode === 'list' ? 'active' : ''}" data-view="list" style="padding:4px 12px; border:none; background:${catalogViewMode === 'list' ? 'var(--color-surface-container-highest)' : 'transparent'}; color:${catalogViewMode === 'list' ? 'var(--color-on-surface)' : 'var(--color-on-surface-variant)'}; cursor:pointer; display:flex; align-items:center; justify-content:center;" title="List View">
+              <span class="material-symbols-outlined" style="font-size:18px;">view_list</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -858,12 +867,61 @@ function updateGridHighlights(el) {
   });
 }
 
+/**
+ * Surgical DOM Update: Refreshes a single item card without re-rendering the full grid.
+ * Fixes massive performance jank on low-end Android tablets.
+ */
+function updateCardDOM(el, id) {
+  const card = el.querySelector(`[data-item-id="${id}"]`);
+  if (!card) return;
+  const item = inventoryStore.getById(id);
+  if (!item) return;
+
+  const cart = posStore.getCurrentCart();
+  const inCart = cart.find(c => String(c.item?.id) === String(id));
+  const isOutOfStock = item.quantity <= 0;
+
+  if (inCart) card.classList.add('card--active');
+  else card.classList.remove('card--active');
+
+  if (card.classList.contains('list-item')) {
+    const qtyDisplay = card.querySelector('.qty-display');
+    const plusBtn = card.querySelector('.pos-inc-btn');
+    if (qtyDisplay) qtyDisplay.textContent = inCart ? inCart.qty : '0';
+    if (plusBtn) {
+      if (isOutOfStock || (inCart && inCart.qty >= item.quantity)) {
+        plusBtn.disabled = true;
+        plusBtn.style.opacity = '0.4';
+      } else {
+        plusBtn.disabled = false;
+        plusBtn.style.opacity = '1';
+      }
+    }
+  } else {
+    const bottomDiv = card.lastElementChild; // The Add Button / Qty Stepper div
+    if (bottomDiv) {
+      if (isOutOfStock) {
+        bottomDiv.innerHTML = `<button class="btn btn-secondary btn-full" disabled style="opacity:0.4; cursor:not-allowed; font-size:13px;">Add to Order</button>`;
+      } else if (inCart) {
+        bottomDiv.innerHTML = `<div class="qty-counter" style="width:100%; justify-content:space-between;">
+                 <button class="qty-counter__btn qty-counter__btn--minus pos-dec-btn" data-id="${item.id}">-</button>
+                 <span class="qty-counter__value">${inCart.qty}</span>
+                 <button class="qty-counter__btn qty-counter__btn--plus pos-inc-btn" data-id="${item.id}" ${inCart.qty >= item.quantity ? 'disabled style="opacity:0.4;"' : ''}>+</button>
+               </div>`;
+      } else {
+        bottomDiv.innerHTML = `<button class="btn btn-secondary btn-full pos-add-btn" data-id="${item.id}">Add to Order</button>`;
+      }
+    }
+  }
+}
+
 function renderGrid(el) {
   const grid = el.querySelector('#pos-items-grid');
   if (!grid) return;
 
   const items = getFilteredItems();
   const cart = posStore.getCurrentCart();
+  const cartMap = new Map(cart.map(c => [c.item?.id, c]));
 
   if (items.length === 0) {
     grid.innerHTML = searchQuery
@@ -888,7 +946,52 @@ function renderGrid(el) {
     }
   }
 
-  grid.innerHTML = items.map((item, idx) => {
+  // ── Render Mode Branching ─────────────────────────────────────────────
+  if (catalogViewMode === 'list') {
+    grid.style.display = 'flex';
+    grid.style.flexDirection = 'column';
+    grid.style.gap = '8px';
+    
+    grid.innerHTML = items.map((item, idx) => {
+      const divider = (searchQuery && matchCount > 0 && idx === matchCount)
+        ? `<div style="display:flex;align-items:center;gap:12px;margin:8px 0 4px;opacity:0.5;">
+             <div style="flex:1;height:1px;background:var(--color-outline);"></div>
+             <span style="font-size:11px;color:var(--color-on-surface-variant);font-weight:600;white-space:nowrap;letter-spacing:0.04em;">OTHER ITEMS</span>
+             <div style="flex:1;height:1px;background:var(--color-outline);"></div>
+           </div>`
+        : '';
+
+      const inCart = cartMap.get(item.id);
+      const isOutOfStock = item.quantity <= 0;
+      const isLowStock = item.quantity > 0 && item.quantity <= (item.minThreshold || 6);
+      const uomDisplay = (item.uom || 'pcs').toUpperCase();
+
+      return `${divider}
+        <div class="list-item ${inCart ? 'card--active' : ''}" data-item-id="${item.id}" style="display:flex; justify-content:space-between; align-items:center; padding: 12px; background:var(--color-surface); border-radius: 8px; border:none; ${isOutOfStock ? 'opacity:0.5; filter:grayscale(0.8);' : ''}">
+          <div style="flex:1; display:flex; flex-direction:column; justify-content:center;">
+            <div style="font-weight:600; font-size:15px; color:var(--color-on-surface); display:flex; align-items:center; gap:6px;">
+              ${item.name}
+              ${isOutOfStock ? `<span class="stock-badge stock-badge--out" style="font-size:9px; padding:2px 6px;">OUT OF STOCK</span>` : isLowStock ? `<span class="stock-badge stock-badge--low" style="font-size:9px; padding:2px 6px;">LOW: ${item.quantity} ${uomDisplay}</span>` : `<span class="stock-badge stock-badge--standard" style="font-size:9px; padding:2px 6px;">${item.quantity} ${uomDisplay}</span>`}
+            </div>
+            <div style="font-size:12px; color:var(--color-on-surface-variant);">${item.sku || ''}</div>
+          </div>
+          
+          <div style="font-weight:700; color:var(--color-primary); width: 80px; text-align:right; margin-right:16px;">${formatCurrency(item.sellingPrice || item.price || 0)}</div>
+          
+          <div class="qty-controller" style="display:flex; align-items:center; gap:8px; background:var(--color-surface-container-high); border-radius:99px; padding:4px;">
+            <button type="button" class="qty-counter__btn qty-counter__btn--minus pos-dec-btn" data-id="${item.id}" ${isOutOfStock ? 'disabled' : ''} style="width:28px;height:28px;border-radius:50%;border:none;display:flex;align-items:center;justify-content:center;cursor:pointer;"><span class="material-symbols-outlined" style="font-size:16px;">remove</span></button>
+            <span class="qty-display" style="width:24px; text-align:center; font-weight:700; font-size:14px;">${inCart ? inCart.qty : 0}</span>
+            <button type="button" class="qty-counter__btn qty-counter__btn--plus pos-inc-btn" data-id="${item.id}" ${isOutOfStock || (inCart && inCart.qty >= item.quantity) ? 'disabled style="opacity:0.4;"' : ''} style="width:28px;height:28px;border-radius:50%;border:none;display:flex;align-items:center;justify-content:center;cursor:pointer;"><span class="material-symbols-outlined" style="font-size:16px;">add</span></button>
+          </div>
+        </div>`;
+    }).join('');
+  } else {
+    // ── Grid mode (Default)
+    grid.style.display = 'grid';
+    grid.style.flexDirection = '';
+    grid.style.gap = '';
+
+    grid.innerHTML = items.map((item, idx) => {
     // ── Search mode: insert divider between matched and unmatched ───────
     const divider = (searchQuery && matchCount > 0 && idx === matchCount)
       ? `<div style="grid-column:1/-1;display:flex;align-items:center;gap:12px;margin:8px 0 4px;opacity:0.5;">
@@ -898,7 +1001,7 @@ function renderGrid(el) {
          </div>`
       : '';
 
-    const inCart = cart.find(c => c.item?.id === item.id);
+    const inCart = cartMap.get(item.id);
     // Zero OR negative stock is out of stock — never render a negative count.
     const isOutOfStock = item.quantity <= 0;
     const isLowStock = item.quantity > 0 && item.quantity <= (item.minThreshold || 6);
@@ -919,7 +1022,7 @@ function renderGrid(el) {
         
         <!-- Product Thumbnail & Badges -->
         <div style="height:120px; border-radius:8px; overflow:hidden; position:relative; background:var(--color-surface-container-high);">
-          <img src="${item.image || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=400'}" style="width:100%;height:100%;object-fit:cover;" />
+          <img src="${item.image || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=400'}" loading="lazy" decoding="async" style="width:100%;height:100%;object-fit:cover;" />
           
           <!-- Out of Stock Badge Overlay -->
           ${isOutOfStock ? `
@@ -988,6 +1091,7 @@ function renderGrid(el) {
       </div>
     `;
   }).join('');
+  }
 }
 
 function renderCart(targetEl) {
@@ -1475,6 +1579,33 @@ function bindEvents(el) {
       renderGrid(el);
     }
 
+    // Toggle View Mode
+    const viewBtn = e.target.closest('.btn-view-toggle');
+    if (viewBtn) {
+      e.stopPropagation();
+      const mode = viewBtn.dataset.view;
+      if (mode && catalogViewMode !== mode) {
+        catalogViewMode = mode;
+        localStorage.setItem('rms_catalog_view', mode);
+        
+        // Update view toggle button styles explicitly 
+        el.querySelectorAll('.btn-view-toggle').forEach(b => {
+          if (b.dataset.view === mode) {
+            b.classList.add('active');
+            b.style.background = 'var(--color-surface-container-highest)';
+            b.style.color = 'var(--color-on-surface)';
+          } else {
+            b.classList.remove('active');
+            b.style.background = 'transparent';
+            b.style.color = 'var(--color-on-surface-variant)';
+          }
+        });
+        
+        renderGrid(el);
+      }
+      return;
+    }
+
     // Add to cart
     const addBtn = e.target.closest('.pos-add-btn');
     if (addBtn) {
@@ -1483,7 +1614,7 @@ function bindEvents(el) {
       const item = inventoryStore.getById(id);
       if (item && item.quantity > 0) {
         posStore.addToCart(item);
-        renderGrid(el);
+        updateCardDOM(el, id);
         renderCart(el);
         ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: posStore.getCurrentTable(), items: posStore.getCurrentCart() } });
       }
@@ -1495,17 +1626,29 @@ function bindEvents(el) {
       e.stopPropagation();
       const id = incBtn.dataset.id;
       const cart = posStore.getCurrentCart();
-      const c = cart.find(x => x.item.id === id);
-      if (!c) return;
+      const c = cart.find(x => String(x.item.id) === String(id));
+      const liveItem = inventoryStore.getById(id) || (c ? c.item : null);
+      if (!liveItem) return;
+
+      if (!c) {
+        // Not in cart yet (clicked + from List View)
+        if (liveItem.quantity > 0) {
+          posStore.addToCart(liveItem);
+          updateCardDOM(el, id);
+          renderCart(el);
+          ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: posStore.getCurrentTable(), items: posStore.getCurrentCart() } });
+        }
+        return;
+      }
+      
       // Pass the LIVE inventory record — the cart copy can go stale after another
       // terminal sells units, and addToCart enforces the current stock limit itself.
-      const liveItem = inventoryStore.getById(id) || c.item;
       if (posStore.addToCart(liveItem)) {
-        renderGrid(el);
+        updateCardDOM(el, id);
         renderCart(el);
         ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: posStore.getCurrentTable(), items: posStore.getCurrentCart() } });
       } else {
-        renderGrid(el);
+        updateCardDOM(el, id);
         renderCart(el);
       }
     }
@@ -1513,16 +1656,18 @@ function bindEvents(el) {
     else if (e.target.closest('.pos-dec-btn')) {
       const decBtn = e.target.closest('.pos-dec-btn');
       e.stopPropagation();
-      posStore.decrementItem(decBtn.dataset.id);
-      renderGrid(el);
+      const id = decBtn.dataset.id;
+      posStore.decrementItem(id);
+      updateCardDOM(el, id);
       renderCart(el);
       ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: posStore.getCurrentTable(), items: posStore.getCurrentCart() } });
     }
 
     const removeBtn = e.target.closest('.pos-remove-btn');
     if (removeBtn) {
-      posStore.removeFromCart(removeBtn.dataset.id);
-      renderGrid(el);
+      const id = removeBtn.dataset.id;
+      posStore.removeFromCart(id);
+      updateCardDOM(el, id); // Just update the one card if it's currently on screen!
       renderCart(el);
       ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: posStore.getCurrentTable(), items: posStore.getCurrentCart() } });
     }
@@ -2691,7 +2836,11 @@ async function submitOrder(el) {
             quantity: c.qty,
             notes: c.notes || ''
           }))
-        }).catch(kitchenErr => {
+        })
+        .then(() => {
+          showToast(`Order Ticket #${orderNumber} sent to kitchen.`, 'success', 3000);
+        })
+        .catch(kitchenErr => {
           console.error('[POS] Kitchen print API error:', kitchenErr);
           showToast('Kitchen notification failed — order saved but KDS may not update.', 'error');
         });

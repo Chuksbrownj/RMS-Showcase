@@ -513,22 +513,18 @@ function bindGlobalEvents() {
       }
     });
 
-    // Close on outside click — also restore grid
+    // Close dropdown on outside click — but keep the input text and grid filter state!
     document.addEventListener('click', (e) => {
       if (!searchInput.contains(e.target) && !searchDropdown.contains(e.target)) {
         searchDropdown.style.display = 'none';
-        if (searchInput.value.trim()) {
-          searchInput.value = '';
-          setGridSearch('');
-        }
       }
     });
 
-    // Enter key selects first result; Escape clears everything
+    // Enter key hides the dropdown (locks in the grid search); Escape clears everything
     searchInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
-        const first = searchDropdown.querySelector('.search-suggest-item');
-        if (first) first.click();
+        e.preventDefault();
+        searchDropdown.style.display = 'none';
       } else if (e.key === 'Escape') {
         searchInput.value = '';
         searchDropdown.style.display = 'none';

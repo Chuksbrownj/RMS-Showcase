@@ -114,39 +114,6 @@ function showPwaInstallPrompt() {
   });
 }
 
-// Fallback manual checker for HTTP or iOS where beforeinstallprompt NEVER fires
-window.addEventListener('load', () => {
-  const isLocalHost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-  const isHttp = window.location.protocol === 'http:';
-  const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone;
-  
-  if (!isStandalone) {
-    setTimeout(() => {
-      // If it fired natively, or they are already in standalone, abort fallback
-      if (window.deferredInstallPrompt || isStandalone) return;
-      if (document.getElementById('pwa-install-banner') || document.getElementById('pwa-manual-banner')) return;
-      
-      const isIos = /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream;
-      
-      const banner = document.createElement('div');
-      banner.id = 'pwa-manual-banner';
-      banner.style.cssText = 'position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:var(--color-surface);border:1px solid var(--color-surface-container-highest);border-radius:16px;padding:16px 20px;box-shadow:0 12px 40px rgba(0,0,0,0.6);z-index:999999;display:flex;align-items:center;gap:16px;width:90%;max-width:420px;animation:slideUp 0.3s ease-out;';
-      
-      const instruction = isIos 
-        ? "Tap the <b>Share</b> icon below and select <b>Add to Home Screen</b> to install RMS POS."
-        : (isHttp && !isLocalHost) 
-          ? "Tap the browser menu (⋮) and select <b>Add to Home screen</b>. (Automatic prompts require HTTPS)"
-          : "Tap the browser menu (⋮) and select <b>Install app</b>.";
-          
-      banner.innerHTML = '<div style="flex:1;"><h3 style="margin:0 0 6px 0;font-size:14px;color:var(--color-on-surface);display:flex;align-items:center;gap:6px;font-weight:700;"><span class="material-symbols-outlined" style="font-size:18px;color:var(--color-primary);">app_shortcut</span> Install App Manually</h3>' +
-        '<p style="margin:0;font-size:12px;color:var(--color-on-surface-variant);line-height:1.4;">' + instruction + '</p></div>' +
-        '<button id="pwa-manual-dismiss" style="background:transparent;border:none;color:var(--color-on-surface-variant);cursor:pointer;padding:8px;"><span class="material-symbols-outlined">close</span></button>';
-      
-      document.body.appendChild(banner);
-      document.getElementById('pwa-manual-dismiss').addEventListener('click', () => banner.remove());
-    }, 4000);
-  }
-});
 
 // Load Material Symbols Font and prevent FOUC
 if ('fonts' in document) {

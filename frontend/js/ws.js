@@ -368,6 +368,16 @@ export async function queueOrderOffline(order) {
   tx.objectStore('pendingOrders').add({ ...order, _queuedAt: Date.now() });
 }
 
+export async function deleteOfflineOrder(orderId) {
+  try {
+    const db = await openIDB();
+    const tx = db.transaction('pendingOrders', 'readwrite');
+    tx.objectStore('pendingOrders').delete(orderId);
+  } catch (err) {
+    console.warn('[Offline Sync] Failed to delete offline order', err);
+  }
+}
+
 export async function flushOfflineOrders(apiFns) {
   const db = await openIDB();
   const tx = db.transaction('pendingOrders', 'readwrite');

@@ -24,6 +24,8 @@
   flex-shrink: 0;
   z-index: var(--z-header);
   position: relative;
+  margin-left: 64px;
+  width: calc(100% - 64px);
   transition: margin-left var(--duration-base) var(--ease-out-expo);
 }
 .header-with-sidebar { margin-left: 64px; width: calc(100% - 64px); }
@@ -94,9 +96,13 @@
 }
 .top-header__search {
   position: relative;
-  display: none;
+  display: flex;
+  align-items: center;
+  margin-left: 12px;
+  flex: 1 1 auto;
+  min-width: 120px;
 }
-@media (min-width: 768px) { .top-header__search { display: flex; align-items: center; margin-left: 32px; flex: 1; min-width: 0; } }
+@media (min-width: 768px) { .top-header__search { margin-left: 32px; } }
 .top-header__search-icon {
   position: absolute; left: 12px;
   color: var(--color-on-surface-variant);
@@ -389,6 +395,8 @@
   min-height: 0;
   overflow: hidden;
   position: relative;
+  margin-left: 64px;
+  width: calc(100% - 64px);
 }
 .main-content > .screen {
   display: none;
@@ -767,6 +775,8 @@ body.pos-resizing * {
 @media (max-width: 1024px) and (orientation: portrait), (max-width: 767px) {
   /* Sidebar is now always in DOM, hidden via translateX(-100%) in the slide-over block below */
   .header-with-sidebar { margin-left: 0 !important; width: 100% !important; }
+  .top-header { margin-left: 0 !important; width: 100% !important; }
+  .main-content { margin-left: 0 !important; width: 100% !important; }
   
   .split-pane { flex-direction: column; }
   .split-pane__left {

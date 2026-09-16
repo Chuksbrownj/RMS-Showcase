@@ -84,30 +84,25 @@ function updateStaffListAndUI(el) {
   const nameEl = el.querySelector('#staff-name');
   const shiftEl = el.querySelector('#staff-shift');
   const avatarEl = el.querySelector('#staff-selector .avatar');
-  const dropdownEl = el.querySelector('#staff-dropdown');
 
   if (isPinAuthenticated) {
     if (nameEl) nameEl.textContent = selectedStaff.name;
     if (shiftEl) shiftEl.textContent = selectedStaff.shift;
-    if (avatarEl) avatarEl.textContent = getInitials(selectedStaff.name);
+    if (avatarEl) {
+      avatarEl.textContent = getInitials(selectedStaff.name);
+      avatarEl.style.background = '';
+      avatarEl.style.color = '';
+      avatarEl.classList.add('avatar--initials');
+    }
   } else {
     if (nameEl) nameEl.textContent = 'Staff Member';
     if (shiftEl) shiftEl.textContent = 'Authentication Required';
-    if (avatarEl) avatarEl.innerHTML = '<span class="material-symbols-outlined" style="font-size:24px;">lock</span>';
-  }
-
-  if (dropdownEl) {
-    dropdownEl.innerHTML = staffRoster.map((s, i) => `
-      <button type="button" data-idx="${i}" class="staff-option" style="width:100%;display:flex;align-items:center;justify-content:space-between;padding:12px 16px;background:transparent;border:none;cursor:pointer;transition:background var(--duration-fast);text-align:left;">
-        <div style="display:flex;align-items:center;gap:12px;">
-          <div class="avatar avatar--sm avatar--initials">${getInitials(s.name)}</div>
-          <div>
-            <div style="font-size:var(--text-body-sm-size);font-weight:600;color:var(--color-on-surface);">${s.name}</div>
-            <div class="text-label-md" style="color:var(--color-on-surface-variant);">${s.role}</div>
-          </div>
-        </div>
-      </button>
-    `).join('');
+    if (avatarEl) {
+      avatarEl.innerHTML = '<span class="material-symbols-outlined" style="font-size:24px;">lock</span>';
+      avatarEl.style.background = 'var(--color-surface-container-high)';
+      avatarEl.style.color = 'var(--color-on-surface-variant)';
+      avatarEl.classList.remove('avatar--initials');
+    }
   }
 }
 
@@ -252,44 +247,7 @@ function handleStaffSelect(idx, el) {
 }
 
 function bindLoginEvents(el) {
-  const staffSelector = el.querySelector('#staff-selector');
-  const staffDropdown = el.querySelector('#staff-dropdown');
-
-  // Staff selector toggle
-  if (staffSelector && staffDropdown) {
-    staffSelector.addEventListener('click', (e) => {
-      e.stopPropagation();
-      staffDropdown.style.display = staffDropdown.style.display === 'none' ? 'block' : 'none';
-    });
-
-    // Handle selection via onMouseDown (fires before blur / outside click)
-    staffDropdown.addEventListener('mousedown', (e) => {
-      const btn = e.target.closest('.staff-option');
-      if (btn && btn.dataset.idx !== undefined) {
-        e.preventDefault();
-        e.stopPropagation();
-        handleStaffSelect(+btn.dataset.idx, el);
-      }
-    });
-
-    // Fallback click listener
-    staffDropdown.addEventListener('click', (e) => {
-      const btn = e.target.closest('.staff-option');
-      if (btn && btn.dataset.idx !== undefined) {
-        e.stopPropagation();
-        handleStaffSelect(+btn.dataset.idx, el);
-      }
-    });
-
-    // Close menu when clicking outside
-    document.addEventListener('mousedown', (e) => {
-      if (!staffSelector.contains(e.target) && !staffDropdown.contains(e.target)) {
-        staffDropdown.style.display = 'none';
-      }
-    });
-  }
-
-  // Keypad input
+  // Dropdown listeners removed because staff selection is now anonymous via PIN
   el.querySelector('#keypad').addEventListener('click', (e) => {
     const btn = e.target.closest('.keypad-btn');
     if (!btn) return;
@@ -468,9 +426,16 @@ async function submitPin() {
       const nameEl = el.querySelector('#staff-name');
       const shiftEl = el.querySelector('#staff-shift');
       const avatarEl = el.querySelector('#staff-selector .avatar');
+      
+      // Update UI with revealed staff info
       if (nameEl) nameEl.textContent = selectedStaff.name;
       if (shiftEl) shiftEl.textContent = selectedStaff.shift;
-      if (avatarEl) avatarEl.textContent = getInitials(selectedStaff.name);
+      if (avatarEl) {
+        avatarEl.textContent = getInitials(selectedStaff.name);
+        avatarEl.style.background = ''; // Revert to CSS initial styles
+        avatarEl.style.color = '';
+        avatarEl.classList.add('avatar--initials');
+      }
     }
   }
 
@@ -482,7 +447,10 @@ async function submitPin() {
     // Hydrate all stores across devices
     await bootstrapApp();
 
-    navigate(defaultScreenForRole(role));
+    // Delay navigation so the user can see their revealed profile block
+    setTimeout(() => {
+      navigate(defaultScreenForRole(role));
+    }, 1200);
   } catch (err) {
     showToast(err.message || 'Invalid PIN', 'error');
     isPinAuthenticated = false;

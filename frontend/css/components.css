@@ -76,6 +76,27 @@
 
 .btn-full { width: 100%; }
 
+/* ---- Printer Workspace Tabs ---- */
+.printer-ws-tab {
+  background: transparent;
+  border: none;
+  color: var(--color-on-surface-variant);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 6px 12px;
+  border-radius: 6px;
+  transition: all 0.2s;
+}
+.printer-ws-tab:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--color-on-surface);
+}
+.printer-ws-tab.active {
+  background: rgba(255, 183, 3, 0.12); /* using the #FFB703 theme color */
+  color: #FFB703;
+}
+
 /* ---- Icon Button ---- */
 .btn-icon {
   display: inline-flex;
@@ -127,6 +148,9 @@
   padding: var(--sp-card-padding);
   box-shadow: var(--shadow-card);
   transition: border-color var(--duration-base), background var(--duration-base);
+  /* Hardware acceleration for low-end devices */
+  transform: translateZ(0);
+  will-change: border-color, background-color, transform;
 }
 .card:hover { border-color: var(--color-primary-container); }
 .card--active {

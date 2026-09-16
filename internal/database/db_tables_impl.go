@@ -226,16 +226,16 @@ func (s *sqliteDB) GetActiveOrders(tableID, orderType, workspaceID string) ([]mo
 	args := []interface{}{}
 
 	if workspaceID != "" && workspaceID != "GLOBAL" {
-		query += ` AND workspace_id = ?`
+		query += ` AND o.workspace_id = ?`
 		args = append(args, workspaceID)
 	}
 
 	if tableID != "" {
-		query += ` AND table_id = ?`
+		query += ` AND o.table_id = ?`
 		args = append(args, tableID)
 	}
 	if orderType != "" {
-		query += ` AND order_type = ?`
+		query += ` AND o.order_type = ?`
 		args = append(args, orderType)
 	}
 

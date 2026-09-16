@@ -930,21 +930,30 @@ class PosStore {
    * Cancel an order with a manager override PIN.
    */
   async cancelOrder(orderId, { overridePin, reason }) {
-    const res = await fetch(`/api/v1/orders/${orderId}/cancel`, {
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${getToken()}`
-      },
-      body: JSON.stringify({ overridePin, reason })
-    });
-    
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.error || 'Failed to cancel order');
+    let apiFailed = false;
+    let apiErrorMsg = 'Failed to cancel order';
+
+    try {
+      const res = await fetch(`/api/v1/orders/${orderId}/cancel`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${getToken()}`
+        },
+        body: JSON.stringify({ overridePin, reason })
+      });
+      
+      if (!res.ok) {
+        apiFailed = true;
+        const err = await res.json().catch(() => ({}));
+        apiErrorMsg = err.error || 'Failed to cancel order';
+      }
+    } catch (err) {
+      apiFailed = true;
+      apiErrorMsg = err.message;
     }
-    
-    // Clean up local state
+
+    // Always clean up local state to prevent "resurrecting" of discarded bills
     if (this.state.openTabs && this.state.openTabs[orderId]) {
       const table = this.state.openTabs[orderId].table;
       delete this.state.openTabs[orderId];
@@ -960,8 +969,25 @@ class PosStore {
       this.state.editingOrderId = null;
     }
     
+    // Attempt to clear from IndexedDB offline queue just in case it was a pending unsynced order
+    try {
+      const { deleteOfflineOrder } = await import('./ws.js');
+      await deleteOfflineOrder(orderId);
+    } catch (e) {
+      console.warn('[POS] Failed to clear offline queue:', e);
+    }
+
     this._notify(undefined, undefined, true);
-    return await res.json();
+    
+    // If it was a purely local order, or the network is offline, we consider the local cleanup a success.
+    // If it was an established server order and it failed to cancel, we should still throw so the user knows
+    // the server might still hold the order, but locally it's hidden.
+    // Actually, if it's purely local (e.g. starts with "local_"), don't throw.
+    if (apiFailed && !orderId.startsWith('local_')) {
+      throw new Error(apiErrorMsg);
+    }
+    
+    return { status: 'cancelled' };
   }
 
   /**

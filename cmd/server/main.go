@@ -23,6 +23,7 @@ import (
 	"github.com/officialmsc/rms/internal/middleware"
 	"github.com/officialmsc/rms/internal/orders"
 	"github.com/officialmsc/rms/internal/printer"
+	"github.com/officialmsc/rms/internal/cloudflared"
 	"github.com/officialmsc/rms/internal/security"
 	"github.com/officialmsc/rms/internal/server"
 	"github.com/officialmsc/rms/internal/transactions"
@@ -122,6 +123,11 @@ func main() {
 	notificationHandler := server.NewNotificationHandler(db)
 	tableHandler := server.NewTableHandler(db)
 
+	// Cloudflared Quick Tunnel supervisor
+	cfSup := cloudflared.NewSupervisor(backendPort)
+	cfSup.Start()
+	defer cfSup.Stop()
+
 	diagnostic.RunSuite(db, hub, cfg.DBPath)
 
 	app := fiber.New(fiber.Config{
@@ -134,8 +140,10 @@ func main() {
 		},
 	})
 
+	diagnosticHandler := server.NewDiagnosticHandler(db)
+
 	middleware.Register(app)
-	server.RegisterRoutes(app, secService, orderHandler, wsHandler, authHandler, inventoryHandler, staffHandler, settingsHandler, txHandler, printerHandler, xprinterHandler, dashboardHandler, biometricHandler, attendanceHandler, tunnelHandler, notificationHandler, tableHandler)
+	server.RegisterRoutes(app, secService, orderHandler, wsHandler, authHandler, inventoryHandler, staffHandler, settingsHandler, txHandler, printerHandler, xprinterHandler, dashboardHandler, biometricHandler, attendanceHandler, tunnelHandler, notificationHandler, tableHandler, cfSup, diagnosticHandler)
 
 	if ts := tunnelSup.Status(); ts.AccessURL != "" {
 		log.Printf("[TUNNEL] access link: %s", ts.AccessURL)

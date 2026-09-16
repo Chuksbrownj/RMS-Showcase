@@ -2092,6 +2092,55 @@ func (s *sqliteDB) StartSyncWorker(syncURL, syncToken string) error {
 	return nil
 }
 
+// ─────────────────────────────────────────────────────────────
+//  Diagnostics & Danger Zone
+// ─────────────────────────────────────────────────────────────
+
+func (s *sqliteDB) EnqueueSyncOperation(tableName, operation, payload string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := fmt.Sprintf("sync_%d", time.Now().UnixNano())
+	_, err := s.db.Exec(
+		`INSERT INTO sync_queue (id, table_name, operation, payload) VALUES (?, ?, ?, ?)`,
+		id, tableName, operation, payload,
+	)
+	return err
+}
+
+func (s *sqliteDB) WipeLocalOperationalData() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	tables := []string{
+		"orders",
+		"order_items",
+		"transactions",
+		"held_bills",
+		"print_queue",
+		"cash_drawer_logs",
+	}
+
+	for _, table := range tables {
+		if _, err := tx.Exec(fmt.Sprintf("DELETE FROM %s;", table)); err != nil {
+			return fmt.Errorf("failed to wipe table %s: %w", table, err)
+		}
+		// Reset auto-increment if sqlite_sequence tracking exists for this table
+		if _, err := tx.Exec("DELETE FROM sqlite_sequence WHERE name=?;", table); err != nil {
+			// Some tables might not be in sqlite_sequence (if they don't have AUTOINCREMENT)
+			// which is fine, we just ignore the error or just execute it anyway and let it pass silently.
+			log.Printf("[WIPE] Note: Could not reset sequence for %s: %v", table, err)
+		}
+	}
+
+	return tx.Commit()
+}
+
 // Transactions// newTransactionID returns a unique identifier for payment rows. Transaction IDs
 // are decoupled from order IDs so a single order can own multiple payments (splits).
 func newTransactionID() string {

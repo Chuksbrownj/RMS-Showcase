@@ -181,10 +181,13 @@ function renderGeneralTab() {
           <div style="display:flex; justify-content:space-between; align-items:center; background:var(--color-surface); padding:12px; border-radius:8px; border:1px solid var(--color-outline-variant);">
             <div style="flex:1; padding-right:16px;">
               <div class="text-label-md text-on-surface" style="margin-bottom:4px; font-weight:600;">Global Cloud Access (Remote)</div>
-              <div class="text-body-sm text-on-surface-variant">Use this link when accessing the system from outside the restaurant.</div>
+              <div class="text-body-sm text-on-surface-variant">Automatically managed by the server. Share this link for internet access.</div>
             </div>
-            <div style="flex:1;">
-              <input id="settings-remote-url" type="url" class="settings-input" style="width:100%; font-family:var(--font-mono); font-size:13px;" value="${escapeHtml(g.remoteAccessUrl || 'https://competitors-greatest-needed-formatting.trycloudflare.com')}">
+            <div style="flex:1; display:flex; gap:8px;">
+              <input id="settings-remote-url" type="url" class="settings-input" style="flex:1; font-family:var(--font-mono); font-size:13px; background:var(--color-surface-container); color:var(--color-on-surface-variant);" value="${escapeHtml(g.remoteAccessUrl || 'Fetching live Quick Tunnel URL...')}" readonly>
+              <button type="button" class="btn btn-secondary" onclick="navigator.clipboard.writeText(document.getElementById('settings-remote-url').value); rms.showToast('Remote link copied!', 'success');" style="padding:0 12px; height:44px;" title="Copy to clipboard">
+                <span class="material-symbols-outlined" style="font-size:20px;">content_copy</span>
+              </button>
             </div>
           </div>
         </div>
@@ -827,43 +830,6 @@ function renderDiagnosticsTab() {
         </div>
       </div>
 
-      <!-- Section 2: Printer Status -->
-      <div style="border-top:1px solid var(--color-surface-container-high); padding-top:24px;">
-        <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px;">Printer Hardware</h3>
-        <p class="text-body-sm text-on-surface-variant">ESC/POS direct thermal printer connection status.</p>
-
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px; margin-top:16px;">
-          <!-- ESC/POS Status Card -->
-          <div style="padding:16px; background:var(--color-surface-container-low); border:1.5px solid var(--color-surface-container-high); border-radius:12px; display:flex; align-items:flex-start; justify-content:space-between; box-shadow:var(--shadow-card);">
-            <div style="display:flex; flex-direction:column;">
-              <span style="font-size:14px; font-weight:800; color:var(--color-on-surface);">ESC/POS</span>
-              <span style="font-size:12px; font-weight:600; color:var(--color-on-surface-variant); margin-top:2px;">
-                ${escpos.isConnected ? 'Direct thermal connected' : 'Not connected'}
-              </span>
-            </div>
-            <div class="chip" style="background:${escpos.isConnected ? 'rgba(74,207,142,0.16)' : 'rgba(239,68,68,0.14)'}; color:${escpos.isConnected ? '#043A2B' : '#7F1D1D'}; border:1px solid ${escpos.isConnected ? 'rgba(74,207,142,0.35)' : 'rgba(239,68,68,0.35)'}; font-size:10px; font-weight:900; text-transform:uppercase; letter-spacing:0.05em; padding:3px 10px; border-radius:8px; display:inline-flex; align-items:center; gap:5px; flex-shrink:0;">
-              <span class="material-symbols-outlined" style="font-size:14px; color:${escpos.isConnected ? '#059669' : '#DC2626'};">${escpos.isConnected ? 'print' : 'printer_disabled'}</span>
-              ${escpos.isConnected ? 'Connected' : 'Disabled'}
-            </div>
-          </div>
-
-          <!-- Printer Config Card -->
-          <div style="padding:16px; background:var(--color-surface-container-low); border:1.5px solid var(--color-surface-container-high); border-radius:12px; display:flex; align-items:flex-start; justify-content:space-between; box-shadow:var(--shadow-card);">
-            <div style="display:flex; flex-direction:column;">
-              <span style="font-size:14px; font-weight:800; color:var(--color-on-surface);">
-                ${settingsStore.getHardware().posPrinter === 'none' ? 'Disabled' : 'Enabled'}
-              </span>
-              <span style="font-size:12px; font-weight:600; color:var(--color-on-surface-variant); margin-top:2px;">
-                ${settingsStore.getHardware().posPrinter === 'none' ? 'No printer configured' : 'POS printer active'}
-              </span>
-            </div>
-            <div style="width:32px; height:32px; border-radius:8px; background:rgba(251,172,3,0.16); border:1px solid rgba(251,172,3,0.35); display:flex; align-items:center; justify-content:center; flex-shrink:0;">
-              <span class="material-symbols-outlined" style="font-size:18px; color:#B45309;">settings</span>
-            </div>
-          </div>
-        </div>
-      </div>
-
       <!-- Section 3: Offline Cache Management -->
       <div style="border-top:1px solid var(--color-surface-container-high); padding-top:24px;">
         <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px;">Offline Cache</h3>
@@ -1049,6 +1015,26 @@ function renderDiagnosticsTab() {
         </div>
       </div>
 
+      </div>
+
+      <!-- Section 6: Danger Zone (Factory Reset) -->
+      <div style="border-top:1px solid var(--color-surface-container-high); padding-top:24px; margin-top:16px;">
+        <h3 class="text-headline-sm" style="color:var(--color-error); margin-bottom:4px;">Danger Zone</h3>
+        <p class="text-body-sm text-on-surface-variant">Irreversible operations that completely wipe operational data from the system.</p>
+
+        <div style="border:1.5px solid rgba(239,68,68,0.4); border-radius:12px; padding:20px; background:rgba(239,68,68,0.05); margin-top:16px; display:flex; justify-content:space-between; align-items:center;">
+          <div>
+            <div style="font-size:14px; font-weight:700; color:var(--color-on-surface);">Wipe All System Data</div>
+            <div style="font-size:12px; color:var(--color-on-surface-variant); margin-top:4px; max-width:400px;">
+              Permanently deletes all operational data (orders, bills, transactions, print queue) across the local and cloud databases. Menu and settings will be kept intact.
+            </div>
+          </div>
+          <button id="btn-danger-wipe" class="btn" style="background:var(--color-error); color:#fff; font-size:13px; font-weight:700; padding:10px 16px; border-radius:8px;">
+            Wipe Data
+          </button>
+        </div>
+      </div>
+
       <!-- Confirmation Modal (hidden) -->
       <div id="diag-confirm-modal" style="display:none; position:fixed; inset:0; z-index:9999; background:rgba(0,0,0,0.6); display:none; align-items:center; justify-content:center;">
         <div style="background:#2A2A2A; border:1px solid var(--color-surface-container-high); border-radius:16px; padding:28px; max-width:400px; width:90%;">
@@ -1064,6 +1050,40 @@ function renderDiagnosticsTab() {
             <button id="diag-confirm-cancel" class="btn btn-ghost" style="font-size:13px;">Cancel</button>
             <button id="diag-confirm-proceed" class="btn" style="font-size:13px; background:var(--color-error); color:#fff; font-weight:600;">
               <span class="material-symbols-outlined" style="font-size:16px;">delete_forever</span> Clear Everything
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Danger Zone Factory Reset Modal (hidden) -->
+      <div id="diag-danger-modal" style="display:none; position:fixed; inset:0; z-index:9999; background:rgba(0,0,0,0.8); display:none; align-items:center; justify-content:center;">
+        <div style="background:#2A2A2A; border:1px solid rgba(239,68,68,0.5); border-radius:16px; padding:28px; max-width:450px; width:90%; box-shadow:0 8px 32px rgba(239,68,68,0.2);">
+          <div style="display:flex; align-items:center; gap:10px; margin-bottom:12px;">
+            <span class="material-symbols-outlined" style="font-size:28px; color:var(--color-error);">gpp_bad</span>
+            <h3 class="text-headline-md" style="color:var(--color-error);">Factory Reset</h3>
+          </div>
+          <p style="font-size:13px; color:var(--color-on-surface-variant); line-height:1.6; margin-bottom:16px;">
+            This action will <strong style="color:#fff;">permanently wipe</strong> all operational data from both local and cloud databases. This action <strong>CANNOT</strong> be undone.
+          </p>
+          
+          <div style="margin-bottom:16px;">
+            <label style="display:block; font-size:11px; font-weight:700; text-transform:uppercase; color:var(--color-on-surface-variant); margin-bottom:6px;">
+              Type <strong style="color:var(--color-error); user-select:none;">WIPE-ALL-DATA</strong> to confirm
+            </label>
+            <input type="text" id="danger-wipe-confirm-text" class="settings-input" style="border:1px solid rgba(239,68,68,0.5); background:rgba(239,68,68,0.05); text-transform:uppercase;" autocomplete="off" />
+          </div>
+
+          <div style="margin-bottom:24px;">
+            <label style="display:block; font-size:11px; font-weight:700; text-transform:uppercase; color:var(--color-on-surface-variant); margin-bottom:6px;">
+              Superadmin PIN
+            </label>
+            <input type="password" id="danger-wipe-pin" class="settings-input" style="letter-spacing:4px;" autocomplete="new-password" />
+          </div>
+
+          <div style="display:flex; gap:10px; justify-content:flex-end;">
+            <button id="danger-modal-cancel" class="btn btn-ghost" style="font-size:13px;">Cancel</button>
+            <button id="danger-modal-execute" class="btn" style="font-size:13px; background:var(--color-error); color:#fff; font-weight:600;" disabled>
+              <span class="material-symbols-outlined" style="font-size:16px;">delete_forever</span> Confirm Wipe
             </button>
           </div>
         </div>
@@ -1964,6 +1984,85 @@ function bindDiagnosticsEvents(el) {
 
     showToast('All local cache cleared', 'success');
     setTimeout(() => renderCurrentView(el), 300);
+  });
+
+  // Danger Zone - Open Modal
+  el.querySelector('#btn-danger-wipe')?.addEventListener('click', () => {
+    const modal = el.querySelector('#diag-danger-modal');
+    const inputConfirm = el.querySelector('#danger-wipe-confirm-text');
+    const inputPin = el.querySelector('#danger-wipe-pin');
+    const btnExecute = el.querySelector('#danger-modal-execute');
+    
+    if (modal) {
+      if (inputConfirm) inputConfirm.value = '';
+      if (inputPin) inputPin.value = '';
+      if (btnExecute) btnExecute.disabled = true;
+      modal.style.display = 'flex';
+    }
+  });
+
+  // Danger Zone - Modal Cancel
+  el.querySelector('#danger-modal-cancel')?.addEventListener('click', () => {
+    const modal = el.querySelector('#diag-danger-modal');
+    if (modal) modal.style.display = 'none';
+  });
+
+  // Danger Zone - Validation logic for Execute button
+  const validateDangerForm = () => {
+    const inputConfirm = el.querySelector('#danger-wipe-confirm-text');
+    const inputPin = el.querySelector('#danger-wipe-pin');
+    const btnExecute = el.querySelector('#danger-modal-execute');
+    
+    if (inputConfirm && inputPin && btnExecute) {
+      if (inputConfirm.value === 'WIPE-ALL-DATA' && inputPin.value.trim() !== '') {
+        btnExecute.disabled = false;
+      } else {
+        btnExecute.disabled = true;
+      }
+    }
+  };
+
+  el.querySelector('#danger-wipe-confirm-text')?.addEventListener('input', validateDangerForm);
+  el.querySelector('#danger-wipe-pin')?.addEventListener('input', validateDangerForm);
+
+  // Danger Zone - Execute
+  el.querySelector('#danger-modal-execute')?.addEventListener('click', async () => {
+    const inputPin = el.querySelector('#danger-wipe-pin');
+    const pin = inputPin ? inputPin.value.trim() : '';
+
+    if (!pin) {
+      showToast('PIN is required', 'error');
+      return;
+    }
+
+    try {
+      showToast('Initiating factory reset...', 'info');
+      const res = await apiFetch('/api/v1/diagnostics/factory-reset', {
+        method: 'POST',
+        body: JSON.stringify({ pin })
+      });
+      
+      showToast(res.message || 'System data wiped successfully', 'success');
+      
+      // Cleanup frontend state
+      const { posStore } = await import('../posStore.js');
+      if (posStore && typeof posStore.clearAll === 'function') {
+        posStore.clearAll();
+      }
+      localStorage.clear();
+      
+      // Force reload to apply changes and clear everything from memory
+      setTimeout(() => {
+        window.location.reload();
+      }, 1000);
+      
+    } catch (err) {
+      showToast(err.message || 'Factory reset failed', 'error');
+      
+      // Close modal on error so they don't get stuck
+      const modal = el.querySelector('#diag-danger-modal');
+      if (modal) modal.style.display = 'none';
+    }
   });
 }
 

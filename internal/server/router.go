@@ -19,9 +19,10 @@ import (
 	wshub "github.com/officialmsc/rms/internal/websocket"
 	"github.com/officialmsc/rms/internal/biometrics"
 	"github.com/officialmsc/rms/internal/attendance"
+	"github.com/officialmsc/rms/internal/cloudflared"
 )
 
-func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler *orders.Handler, wsHandler *wshub.Handler, authHandler *AuthHandler, inventoryHandler *InventoryHandler, staffHandler *StaffHandler, settingsHandler *SettingsHandler, txHandler *transactions.Handler, printerHandler *PrinterHandler, xprinterHandler *XprinterHandler, dashboardHandler *dashboard.Handler, biometricHandler *biometrics.Handler, attendanceHandler *attendance.Handler, tunnelHandler *TunnelHandler, notificationHandler *NotificationHandler, tableHandler *TableHandler) {
+func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler *orders.Handler, wsHandler *wshub.Handler, authHandler *AuthHandler, inventoryHandler *InventoryHandler, staffHandler *StaffHandler, settingsHandler *SettingsHandler, txHandler *transactions.Handler, printerHandler *PrinterHandler, xprinterHandler *XprinterHandler, dashboardHandler *dashboard.Handler, biometricHandler *biometrics.Handler, attendanceHandler *attendance.Handler, tunnelHandler *TunnelHandler, notificationHandler *NotificationHandler, tableHandler *TableHandler, cfSup *cloudflared.Supervisor, diagnosticHandler *DiagnosticHandler) {
 	app.Get("/health", healthCheck)
 
 	// Serve the frontend UI from the embedded filesystem — skip for /api/* and /ws
@@ -261,6 +262,9 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 		dashboardHandler.GetOverrides,
 	)
 
+	// Danger Zone / Diagnostics
+	api.Post("/diagnostics/factory-reset", diagnosticHandler.FactoryReset)
+
 	// Peer tunnel status & control
 	api.Get("/tunnel/status",
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
@@ -270,6 +274,15 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
 		tunnelHandler.Restart,
 	)
+	
+	// Cloudflare Quick Tunnel URL
+	api.Get("/tunnel/quick", func(c *fiber.Ctx) error {
+		url := ""
+		if cfSup != nil {
+			url = cfSup.GetURL()
+		}
+		return c.JSON(fiber.Map{"url": url})
+	})
 }
 
 type healthResponse struct {

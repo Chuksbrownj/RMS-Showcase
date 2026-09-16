@@ -93,6 +93,10 @@ type DB interface {
 
 	// Sync
 	StartSyncWorker(syncURL, syncToken string) error
+	EnqueueSyncOperation(tableName, operation, payload string) error
+
+	// Diagnostics & Danger Zone
+	WipeLocalOperationalData() error
 
 	// Auth
 	AuthenticateByPin(username, pin string) (string, error)

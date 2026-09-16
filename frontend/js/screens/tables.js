@@ -133,17 +133,17 @@ function renderShell() {
       <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
         <!-- Status chips — High Contrast Light Mode Legibility -->
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
-          <span class="chip" style="background:rgba(74,207,142,0.16); color:#043A2B; border:1px solid rgba(74,207,142,0.35); font-size:10px; font-weight:900; text-transform:uppercase; letter-spacing:0.04em; padding:4px 12px; border-radius:10px; display:inline-flex; align-items:center; gap:6px;">
-            <span style="width:6px; height:6px; border-radius:50%; background:#4ACF8E;"></span> ${stats.available} Available
+          <span style="background:rgba(74,207,142,0.16); color:#043A2B; font-size:10px; font-weight:900; text-transform:uppercase; letter-spacing:0.04em; padding:4px 12px; border-radius:10px; display:inline-flex; align-items:center; gap:6px;">
+            ${stats.available} Available
           </span>
-          <span class="chip" style="background:rgba(251,172,3,0.16); color:#78350F; border:1px solid rgba(251,172,3,0.35); font-size:10px; font-weight:900; text-transform:uppercase; letter-spacing:0.04em; padding:4px 12px; border-radius:10px; display:inline-flex; align-items:center; gap:6px;">
-            <span style="width:6px; height:6px; border-radius:50%; background:#FBAC03;"></span> ${stats.occupied} Occupied
+          <span style="background:rgba(251,172,3,0.16); color:#78350F; font-size:10px; font-weight:900; text-transform:uppercase; letter-spacing:0.04em; padding:4px 12px; border-radius:10px; display:inline-flex; align-items:center; gap:6px;">
+            ${stats.occupied} Occupied
           </span>
-          <span class="chip" style="background:rgba(99,102,241,0.14); color:#312E81; border:1px solid rgba(99,102,241,0.3); font-size:10px; font-weight:900; text-transform:uppercase; letter-spacing:0.04em; padding:4px 12px; border-radius:10px; display:inline-flex; align-items:center; gap:6px;">
-            <span style="width:6px; height:6px; border-radius:50%; background:#6366F1;"></span> ${stats.reserved} Reserved
+          <span style="background:rgba(99,102,241,0.14); color:#312E81; font-size:10px; font-weight:900; text-transform:uppercase; letter-spacing:0.04em; padding:4px 12px; border-radius:10px; display:inline-flex; align-items:center; gap:6px;">
+            ${stats.reserved} Reserved
           </span>
-          <span class="chip" style="background:rgba(239,68,68,0.14); color:#7F1D1D; border:1px solid rgba(239,68,68,0.35); font-size:10px; font-weight:900; text-transform:uppercase; letter-spacing:0.04em; padding:4px 12px; border-radius:10px; display:inline-flex; align-items:center; gap:6px;">
-            <span style="width:6px; height:6px; border-radius:50%; background:#DC2626;"></span> ${stats.billed} Billed
+          <span style="background:rgba(239,68,68,0.14); color:#7F1D1D; font-size:10px; font-weight:900; text-transform:uppercase; letter-spacing:0.04em; padding:4px 12px; border-radius:10px; display:inline-flex; align-items:center; gap:6px;">
+            ${stats.billed} Billed
           </span>
         </div>
         <!-- Mode toggle + Save -->

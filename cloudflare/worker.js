@@ -65,6 +65,11 @@ export default {
       return jsonResponse({ status: "ok", timestamp: Date.now() }, 200);
     }
 
+    // ─── Danger Zone: Factory Reset Operational Data ───
+    if (url.pathname === "/sync/wipe_operational_data" && request.method === "POST") {
+      return handleWipeOperationalData(env);
+    }
+
     // ─── Single record sync: /sync/<table_name> ───
     const singleMatch = url.pathname.match(/^\/sync\/([a-zA-Z0-9_]+)$/);
     if (singleMatch) {
@@ -80,6 +85,30 @@ export default {
     return jsonResponse({ error: "Not found" }, 404);
   },
 };
+
+/**
+ * Executes bulk DELETE commands on operational tables to clear the cloud database.
+ */
+async function handleWipeOperationalData(env) {
+  try {
+    const operationalTables = [
+      "orders",
+      "order_items",
+      "transactions",
+      "held_bills",
+      "print_queue",
+      "cash_drawer_logs"
+    ];
+
+    const statements = operationalTables.map(table => env.DB.prepare(`DELETE FROM ${table}`));
+    
+    await env.DB.batch(statements);
+    
+    return jsonResponse({ status: "ok", message: "Operational data wiped from cloud database" }, 200);
+  } catch (error) {
+    return jsonResponse({ error: "Failed to wipe cloud operational data", details: error.message }, 500);
+  }
+}
 
 /**
  * Handle single record sync (INSERT or UPSERT).
