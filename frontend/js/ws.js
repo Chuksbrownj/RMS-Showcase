@@ -368,16 +368,28 @@ export async function queueOrderOffline(order) {
   tx.objectStore('pendingOrders').add({ ...order, _queuedAt: Date.now() });
 }
 
-export async function flushOfflineOrders(createOrderFn) {
+export async function flushOfflineOrders(apiFns) {
   const db = await openIDB();
   const tx = db.transaction('pendingOrders', 'readwrite');
   const store = tx.objectStore('pendingOrders');
   const all = await idbRequest(store.getAll());
+  
+  if (all.length > 0) {
+    console.info(`[Offline Sync] Flushing ${all.length} queued orders...`);
+  }
+
   for (const order of all) {
     try {
-      await createOrderFn(order);
+      if (order._offlineType === 'APPEND' && apiFns.appendToOrder) {
+        await apiFns.appendToOrder(order._offlineTargetId, order);
+      } else if (apiFns.createOrder) {
+        await apiFns.createOrder(order);
+      }
       store.delete(order.id);
-    } catch { /* leave in queue to retry */ }
+    } catch (err) { 
+      console.warn('[Offline Sync] Failed to sync order, retaining in queue', err);
+      /* leave in queue to retry */ 
+    }
   }
 }
 

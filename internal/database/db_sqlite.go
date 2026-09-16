@@ -711,6 +711,14 @@ func (s *sqliteDB) ListOrders() ([]models.MasterOrder, error) {
 		o.TableID = tableID
 		o.Status = models.OrderStatus(status)
 		o.ServerNotes = serverNotes
+		// Backfill table_label for old orders saved without it
+		if o.TableLabel == "" && o.OrderType == "DINE_IN" && tableID != "" &&
+			tableID != "Takeout" && !strings.HasPrefix(strings.ToLower(tableID), "walk-in") {
+			var tblNum int
+			if lookupErr := s.db.QueryRow(`SELECT table_number FROM tables WHERE id = ?`, tableID).Scan(&tblNum); lookupErr == nil && tblNum > 0 {
+				o.TableLabel = fmt.Sprintf("Table %02d", tblNum)
+			}
+		}
 		_ = json.Unmarshal([]byte(itemsJSON), &o.Items)
 		_ = json.Unmarshal([]byte(subJSON), &o.SubTickets)
 		o.CreatedAt, _ = time.Parse(time.RFC3339, createdAt)
@@ -747,6 +755,14 @@ func (s *sqliteDB) ListOrdersByWorkspace(workspaceID string) ([]models.MasterOrd
 		o.TableID = tableID
 		o.Status = models.OrderStatus(status)
 		o.ServerNotes = serverNotes
+		// Backfill table_label for old orders saved without it
+		if o.TableLabel == "" && o.OrderType == "DINE_IN" && tableID != "" &&
+			tableID != "Takeout" && !strings.HasPrefix(strings.ToLower(tableID), "walk-in") {
+			var tblNum int
+			if lookupErr := s.db.QueryRow(`SELECT table_number FROM tables WHERE id = ?`, tableID).Scan(&tblNum); lookupErr == nil && tblNum > 0 {
+				o.TableLabel = fmt.Sprintf("Table %02d", tblNum)
+			}
+		}
 		_ = json.Unmarshal([]byte(itemsJSON), &o.Items)
 		_ = json.Unmarshal([]byte(subJSON), &o.SubTickets)
 		o.CreatedAt, _ = time.Parse(time.RFC3339, createdAt)
@@ -810,6 +826,14 @@ func (s *sqliteDB) ListOrdersScoped(scopeWorkspace string, isKitchen bool) ([]mo
 		_ = json.Unmarshal([]byte(itemsJSON), &o.Items)
 		_ = json.Unmarshal([]byte(subJSON), &o.SubTickets)
 		o.CreatedAt, _ = time.Parse(time.RFC3339, createdAt)
+		// Backfill table_label for old orders saved without it
+		if o.TableLabel == "" && o.OrderType == "DINE_IN" && tableID != "" &&
+			tableID != "Takeout" && !strings.HasPrefix(strings.ToLower(tableID), "walk-in") {
+			var tblNum int
+			if lookupErr := s.db.QueryRow(`SELECT table_number FROM tables WHERE id = ?`, tableID).Scan(&tblNum); lookupErr == nil && tblNum > 0 {
+				o.TableLabel = fmt.Sprintf("Table %02d", tblNum)
+			}
+		}
 		orders = append(orders, o)
 	}
 	return orders, rows.Err()

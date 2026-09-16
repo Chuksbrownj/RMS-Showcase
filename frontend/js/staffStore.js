@@ -1355,14 +1355,22 @@ class StaffStore {
       const shiftStartMin = startH * 60 + startM;
       const shiftEndMin = endH * 60 + endM;
       const graceStart = shiftStartMin - 30; // 30 min early grace for biometrics
-      const graceEnd = shiftEndMin + 30;     // 30 min late grace
+      const graceEnd = shiftEndMin;         // Clock-in allowed only up to exact shift end time
 
       if (currentMinutes >= graceStart && currentMinutes <= graceEnd) {
+        const isLate = currentMinutes > shiftStartMin;
+        const latenessMins = isLate ? currentMinutes - shiftStartMin : 0;
+        
+        const enrichedShift = { ...shift, isLate, latenessMins };
+
         return {
           allowed: true,
-          reason: `Clock-in approved for ${shift.shiftLabel} shift (${shift.startTime} – ${shift.endTime}).`,
+          isLate: isLate,
+          reason: isLate 
+            ? `Late Clock-in: You are ${latenessMins} minutes late for your ${shift.shiftLabel} shift. This has been logged.` 
+            : `Clock-in approved for ${shift.shiftLabel} shift (${shift.startTime} – ${shift.endTime}).`,
           employee,
-          shift,
+          shift: enrichedShift,
         };
       }
     }
@@ -1391,12 +1399,18 @@ class StaffStore {
 
     this.state.clockedInStaff[employeeId] = {
       employeeId,
-      clockInTime: existing ? existing.clockInTime : clockInTime,
-      lastActiveTime: clockInTime,
+      clockInTime:          existing ? existing.clockInTime : clockInTime,
+      lastActiveTime:       clockInTime,
       method,
-      shiftId: shift ? shift.id : null,
-      shiftSales: existing ? existing.shiftSales : 0,
-      orderCount: existing ? existing.orderCount : 0,
+      shiftId:              shift ? shift.id : null,
+      isLate:               existing ? existing.isLate        : (shift ? !!shift.isLate        : false),
+      latenessMins:         existing ? existing.latenessMins  : (shift ? (shift.latenessMins  || 0) : 0),
+      // Schedule context — used by late modal and SA notification
+      scheduledShiftLabel:  existing ? existing.scheduledShiftLabel : (shift ? (shift.shiftLabel || shift.label || '') : ''),
+      scheduledStart:       existing ? existing.scheduledStart      : (shift ? (shift.startTime || '') : ''),
+      scheduledEnd:         existing ? existing.scheduledEnd        : (shift ? (shift.endTime   || '') : ''),
+      shiftSales:           existing ? existing.shiftSales  : 0,
+      orderCount:           existing ? existing.orderCount  : 0,
     };
 
     this._save();
@@ -1430,6 +1444,18 @@ class StaffStore {
    */
   isClockedIn(employeeId) {
     return !!(this.state.clockedInStaff && this.state.clockedInStaff[employeeId]);
+  }
+
+  /**
+   * Returns the late clock-in record for an employee if they are currently
+   * clocked in AND their clock-in was marked as late. Used by the late modal.
+   * @param {string} employeeId
+   * @returns {object|null} The clocked-in record with isLate=true, or null
+   */
+  getLateClockInDetails(employeeId) {
+    const record = this.state.clockedInStaff && this.state.clockedInStaff[employeeId];
+    if (record && record.isLate) return record;
+    return null;
   }
 
   /**

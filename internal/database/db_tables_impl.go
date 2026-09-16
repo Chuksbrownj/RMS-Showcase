@@ -214,9 +214,14 @@ func (s *sqliteDB) GetActiveOrders(tableID, orderType, workspaceID string) ([]mo
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	query := `SELECT order_id, order_number, order_type, workspace_id, source, table_id, table_label, guests, waiter_name, items_json, sub_tickets_json, subtotal, tax, total, status, server_notes, created_at 
-	          FROM orders 
-			  WHERE status IN ('PENDING', 'PROCESSING')`
+	query := `SELECT o.order_id, o.order_number, o.order_type, o.workspace_id, o.source, o.table_id,
+			  CASE WHEN o.table_label != '' THEN o.table_label
+				   WHEN t.table_number > 0 THEN printf('Table %02d', t.table_number)
+				   ELSE o.table_label END AS table_label,
+			  o.guests, o.waiter_name, o.items_json, o.sub_tickets_json, o.subtotal, o.tax, o.total, o.status, o.server_notes, o.created_at
+			  FROM orders o
+			  LEFT JOIN tables t ON t.id = o.table_id
+			  WHERE o.status IN ('PENDING', 'PROCESSING')`
 
 	args := []interface{}{}
 

@@ -53,6 +53,9 @@ type OrderItem struct {
 type SubTicket struct {
 	SubTicketID     string          `json:"sub_ticket_id"`
 	ParentOrderID   string          `json:"parent_order_id"`
+	TableID         string          `json:"table_id,omitempty"`
+	TableLabel      string          `json:"table_label,omitempty"`
+	OrderNumber     int             `json:"order_number,omitempty"`
 	EntityID        EntityID        `json:"entity_id"`
 	OriginWorkspace WorkspaceID     `json:"origin_workspace,omitempty"`
 	Items           []OrderItem     `json:"items"`

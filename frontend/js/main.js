@@ -12,7 +12,7 @@ window.posStore = posStore; // Expose globally for notification listeners
 import { kdsStore } from './kdsStore.js';
 window.kdsStore = kdsStore;
 import { transactionStore } from './transactionStore.js';
-import { addItemToActiveCart } from './screens/pos.js';
+import { addItemToActiveCart, setGridSearch } from './screens/pos.js';
 import { staffStore } from './staffStore.js';
 import { formatCurrency } from './formatCurrency.js';
 import { setupGlobalErrorBoundary } from './errorBoundary.js';
@@ -136,6 +136,11 @@ document.addEventListener('DOMContentLoaded', async () => {
       setTimeout(() => shellEl.style.opacity = '1', 50);
     }
     window.dispatchEvent(new Event('rms:app-hydrated'));
+
+    if (typeof notificationStore !== 'undefined' && notificationStore.hydrateLocalNotifications) {
+      notificationStore.hydrateLocalNotifications();
+    }
+    checkAndShowLateModal();
   };
 
   const handleAppError = (err) => {
@@ -169,6 +174,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   window.addEventListener('hashchange', () => {
     updateGlobalUI();
     if (isAuthenticated() && !ws.isConnected) initRealtime();
+    checkAndShowLateModal();
   });
 
   // Offline UI Logic
@@ -192,6 +198,14 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
         offlineToastShown = false;
       }
+      
+      // Flush offline orders
+      Promise.all([
+        import('./ws.js'),
+        import('./api.js')
+      ]).then(([{ flushOfflineOrders }, apiFns]) => {
+        if (flushOfflineOrders) flushOfflineOrders(apiFns);
+      }).catch(err => console.error('[Offline] Failed to flush queue', err));
     }
   };
 
@@ -414,13 +428,22 @@ function bindGlobalEvents() {
   const searchDropdown = document.getElementById('top-search-dropdown');
 
   if (searchInput && searchDropdown) {
+    // Debounce timer for grid search
+    let _gridSearchTimer = null;
+
     searchInput.addEventListener('input', (e) => {
       const q = e.target.value.trim().toLowerCase();
       if (!q) {
         searchDropdown.style.display = 'none';
         searchDropdown.innerHTML = '';
+        // Restore grid immediately when cleared
+        setGridSearch('');
         return;
       }
+
+      // ── Debounced grid filter (200ms) ───────────────────────────────
+      clearTimeout(_gridSearchTimer);
+      _gridSearchTimer = setTimeout(() => setGridSearch(q), 200);
 
       const allItems = inventoryStore.getAll();
       const matches = allItems.filter(i =>
@@ -485,24 +508,32 @@ function bindGlobalEvents() {
           addItemToActiveCart(item);
           searchInput.value = '';
           searchDropdown.style.display = 'none';
+          setGridSearch('');  // restore grid after selection
         }
       }
     });
 
-    // Close on outside click
+    // Close on outside click — also restore grid
     document.addEventListener('click', (e) => {
       if (!searchInput.contains(e.target) && !searchDropdown.contains(e.target)) {
         searchDropdown.style.display = 'none';
+        if (searchInput.value.trim()) {
+          searchInput.value = '';
+          setGridSearch('');
+        }
       }
     });
 
-    // Enter key selects first result
+    // Enter key selects first result; Escape clears everything
     searchInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         const first = searchDropdown.querySelector('.search-suggest-item');
-        if (first) {
-          first.click();
-        }
+        if (first) first.click();
+      } else if (e.key === 'Escape') {
+        searchInput.value = '';
+        searchDropdown.style.display = 'none';
+        searchDropdown.innerHTML = '';
+        setGridSearch('');
       }
     });
   }
@@ -1005,4 +1036,83 @@ export function showToast(message, type = 'info') {
 
 // Expose global toast helper
 window.showToast = showToast;
+
+
+/* ── Late Clock-In Modal ───────────────────────────────────────────────── */
+
+export function checkAndShowLateModal() {
+  try {
+    const rawData = sessionStorage.getItem('rms_late_clockin');
+    if (!rawData) return;
+    
+    const data = JSON.parse(rawData);
+    
+    // Check if current user matches the late employee 
+    // (if they switched users on same device without closing browser)
+    const activeStaffId = staffStore.getClockedInStaff()?.[0]?.employeeId;
+    if (activeStaffId !== data.employeeId) return;
+    
+    const dismissKey = `late_modal_dismissed_${data.employeeId}`;
+    if (sessionStorage.getItem(dismissKey)) return; // Already dismissed this session
+
+    // Avoid duplicate modals
+    if (document.getElementById('late-clockin-modal')) return;
+
+    const overlay = document.createElement('div');
+    overlay.id = 'late-clockin-modal';
+    overlay.style.cssText = `
+      position: fixed; inset: 0; background: rgba(0,0,0,0.65); backdrop-filter: blur(4px);
+      display: flex; align-items: center; justify-content: center; z-index: 9999;
+    `;
+
+    overlay.innerHTML = `
+      <div style="background: var(--color-surface-container-high); border: 1px solid var(--color-outline-variant); border-radius: 12px; width: 400px; max-width: 90vw; overflow: hidden; box-shadow: 0 12px 24px rgba(0,0,0,0.4);">
+        <div style="background: #EF4444; color: white; padding: 16px; display: flex; align-items: center; gap: 12px;">
+          <span class="material-symbols-outlined" style="font-size: 28px;">schedule</span>
+          <div>
+            <h3 style="margin: 0; font-size: 16px; font-weight: 700;">Late Clock-In</h3>
+            <div style="font-size: 12px; opacity: 0.9;">Action Logged</div>
+          </div>
+        </div>
+        <div style="padding: 24px;">
+          <div style="display: grid; gap: 12px; margin-bottom: 24px;">
+            <div style="display: flex; justify-content: space-between; border-bottom: 1px solid var(--color-outline-variant); padding-bottom: 8px;">
+              <span style="color: var(--color-on-surface-variant); font-size: 13px;">Name:</span>
+              <span style="color: var(--color-on-surface); font-weight: 600;">${data.employeeName}</span>
+            </div>
+            <div style="display: flex; justify-content: space-between; border-bottom: 1px solid var(--color-outline-variant); padding-bottom: 8px;">
+              <span style="color: var(--color-on-surface-variant); font-size: 13px;">Scheduled:</span>
+              <span style="color: var(--color-on-surface); font-weight: 600;">${data.shiftLabel} (${data.scheduledStart}–${data.scheduledEnd})</span>
+            </div>
+            <div style="display: flex; justify-content: space-between; border-bottom: 1px solid var(--color-outline-variant); padding-bottom: 8px;">
+              <span style="color: var(--color-on-surface-variant); font-size: 13px;">Actual Time:</span>
+              <span style="color: #EF4444; font-weight: 700;">${data.actualTime}</span>
+            </div>
+            <div style="display: flex; justify-content: space-between;">
+              <span style="color: var(--color-on-surface-variant); font-size: 13px;">Minutes Late:</span>
+              <span style="color: #EF4444; font-weight: 700;">${data.latenessMins} mins</span>
+            </div>
+          </div>
+          
+          <div style="background: var(--color-surface-container); padding: 12px; border-radius: 8px; font-size: 12px; color: var(--color-on-surface-variant); margin-bottom: 24px; display: flex; gap: 8px;">
+            <span class="material-symbols-outlined" style="font-size: 16px; color: #FFB703;">info</span>
+            This has been recorded in the attendance log and notified to management.
+          </div>
+
+          <button id="late-modal-dismiss-btn" class="btn btn-primary btn-full">I Understand</button>
+        </div>
+      </div>
+    `;
+
+    document.body.appendChild(overlay);
+
+    document.getElementById('late-modal-dismiss-btn').addEventListener('click', () => {
+      sessionStorage.setItem(dismissKey, 'true');
+      overlay.remove();
+    });
+  } catch (err) {
+    console.error('[LateModal] Failed to render', err);
+  }
+}
+window.checkAndShowLateModal = checkAndShowLateModal;
 

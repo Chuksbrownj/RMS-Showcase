@@ -36,13 +36,26 @@ func NewFormatter() *Formatter {
 func (f *Formatter) FormatSubTicket(ticket models.SubTicket) []byte {
 	var buf bytes.Buffer
 
+	// Resolve display name: prefer TableLabel, fall back to TableID
+	tableDisplay := ticket.TableLabel
+	if tableDisplay == "" && ticket.TableID != "" {
+		tableDisplay = ticket.TableID
+	}
+	if tableDisplay == "" {
+		tableDisplay = "N/A"
+	}
+
 	buf.Write(escInit)
 	buf.Write(escCenter)
 	buf.Write(escBold)
 	buf.WriteString(fmt.Sprintf("[ %s ]\n", ticket.EntityID))
 	buf.Write(escUnbold)
-	buf.WriteString(fmt.Sprintf("Ticket: %s\n", safeSlice(ticket.SubTicketID, 8)))
-	buf.WriteString(fmt.Sprintf("Order:  %s\n", safeSlice(ticket.ParentOrderID, 8)))
+	if ticket.OrderNumber > 0 {
+		buf.WriteString(fmt.Sprintf("Order #%d\n", ticket.OrderNumber))
+	} else {
+		buf.WriteString(fmt.Sprintf("Order:  %s\n", safeSlice(ticket.ParentOrderID, 8)))
+	}
+	buf.WriteString(fmt.Sprintf("Table:  %s\n", tableDisplay))
 	buf.WriteString(time.Now().Format("02 Jan 2006  15:04:05\n"))
 	buf.Write(escLeft)
 	buf.Write(divider)
@@ -63,3 +76,4 @@ func (f *Formatter) FormatSubTicket(ticket models.SubTicket) []byte {
 
 	return buf.Bytes()
 }
+

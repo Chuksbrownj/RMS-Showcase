@@ -90,9 +90,69 @@ class PosStore {
             if (data && Array.isArray(data.orders)) {
               const newOpenTabs = {};
               data.orders.forEach(o => {
+                // Helper: resolve a human-readable table label from any table_id format
+                const resolveTableLabel = (tableId, fallbackLabel) => {
+                  if (fallbackLabel) return fallbackLabel; // Backend already resolved it
+                  if (!tableId) return 'Unknown';
+                  const isWalkIn = String(tableId).toLowerCase().startsWith('walk-in') || tableId === 'Takeout';
+                  if (isWalkIn) return tableId;
+                  if (window.tableStore) {
+                    // Try 1: exact UUID match (e.g. "mu2wctfs")
+                    let tbl = window.tableStore.getTableById(tableId);
+                    // Try 2: tbl_XX format (e.g. tableId was "3" → "tbl_03")
+                    if (!tbl) {
+                      const asNum = parseInt(tableId, 10);
+                      if (!isNaN(asNum)) {
+                        tbl = window.tableStore.getTableById(`tbl_${String(asNum).padStart(2, '0')}`)
+                           || window.tableStore.getTableByNumber(asNum);
+                      }
+                    }
+                    // Try 3: strip tbl_0* prefix and look up as number
+                    if (!tbl) {
+                      const stripped = tableId.replace(/^tbl_0*/, '');
+                      const strippedNum = parseInt(stripped, 10);
+                      if (!isNaN(strippedNum)) {
+                        tbl = window.tableStore.getTableByNumber(strippedNum);
+                      }
+                    }
+                    if (tbl) return `Table ${String(tbl.tableNumber).padStart(2, '0')}`;
+                  }
+                  // Final fallback: if it looks like a number, format it nicely
+                  const numericId = parseInt(tableId, 10);
+                  if (!isNaN(numericId)) return `Table ${String(numericId).padStart(2, '0')}`;
+                  // Completely unknown format — show it as-is but warn in console
+                  console.warn('[PosStore] Could not resolve table label for table_id:', tableId);
+                  return `Table ${tableId}`;
+                };
+
+                // Resolve the display table key: prefer numeric/padded format over UUID
+                const resolveTableKey = (tableId) => {
+                  if (!tableId) return '';
+                  const isWalkIn = String(tableId).toLowerCase().startsWith('walk-in') || tableId === 'Takeout';
+                  if (isWalkIn) return tableId;
+                  if (window.tableStore) {
+                    let tbl = window.tableStore.getTableById(tableId);
+                    if (!tbl) {
+                      const n = parseInt(tableId, 10);
+                      if (!isNaN(n)) tbl = window.tableStore.getTableByNumber(n);
+                    }
+                    if (!tbl) {
+                      const stripped = tableId.replace(/^tbl_0*/, '');
+                      const n2 = parseInt(stripped, 10);
+                      if (!isNaN(n2)) tbl = window.tableStore.getTableByNumber(n2);
+                    }
+                    if (tbl) return String(tbl.tableNumber).padStart(2, '0');
+                  }
+                  // Strip tbl_0* prefix as a last resort
+                  return tableId.replace(/^tbl_0*/, '');
+                };
+
+                const resolvedLabel = resolveTableLabel(o.table_id, o.table_label);
+                const resolvedKey = resolveTableKey(o.table_id);
+
                 newOpenTabs[o.order_id] = {
-                  table: (o.table_id || '').replace(/^tbl_0*/, ''),
-                  tableName: o.table_label || `Table ${(o.table_id || '').replace(/^tbl_0*/, '')}`,
+                  table: resolvedKey,
+                  tableName: resolvedLabel,
                   guests: o.guests || 1,
                   waiter: o.waiter_name || 'Staff',
                   orderNumber: o.order_number,
@@ -467,6 +527,29 @@ class PosStore {
     this.state.currentTable = cleanTable;
     
     const isTakeout = cleanTable === 'Takeout' || cleanTable.startsWith('Walk-in');
+    
+    // Multi-strategy table lookup: try UUID → tbl_XX → numeric
+    if (window.tableStore && !isTakeout) {
+      let tbl = window.tableStore.getTableById(cleanTable); // exact UUID match
+      if (!tbl) {
+        const n = parseInt(cleanTable, 10);
+        if (!isNaN(n)) {
+          tbl = window.tableStore.getTableById(`tbl_${String(n).padStart(2, '0')}`)
+             || window.tableStore.getTableByNumber(n);
+        }
+      }
+      if (tbl) {
+        this.state._tableId = tbl.id;
+        this.state._tableName = `Table ${String(tbl.tableNumber).padStart(2, '0')}`;
+      } else {
+        // Fallback: if cleanTable is numeric, pad it; else use as-is
+        const n = parseInt(cleanTable, 10);
+        this.state._tableName = `Table ${!isNaN(n) ? String(n).padStart(2, '0') : cleanTable}`;
+      }
+    } else {
+      this.state._tableName = cleanTable;
+    }
+
     this.setOrderType(isTakeout ? 'WALK_IN' : 'DINE_IN');
 
     if (!this.state.tableDrafts[newTable]) {
@@ -474,6 +557,7 @@ class PosStore {
     }
     this._notify();
     return this.getCurrentCart();
+
   }
 
   holdCurrentOrder(customerName = '') {

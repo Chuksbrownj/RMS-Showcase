@@ -230,7 +230,8 @@ class TableStore {
   }
 
   getTableByNumber(num) {
-    return this.state.tables.find(t => t.tableNumber === num) || null;
+    const n = parseInt(num, 10);
+    return this.state.tables.find(t => parseInt(t.tableNumber, 10) === n) || null;
   }
 
   addTable(data) {

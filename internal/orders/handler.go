@@ -316,6 +316,10 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		if tbl.Status == "OCCUPIED" {
 			return fiber.NewError(fiber.StatusConflict, "Table is manually locked — unlock it before placing new orders")
 		}
+		// Auto-resolve table_label from DB if frontend didn't provide one
+		if req.TableLabel == "" && tbl.TableNumber > 0 {
+			req.TableLabel = fmt.Sprintf("Table %02d", tbl.TableNumber)
+		}
 	}
 
 	order, err := h.service.CreateOrder(req)

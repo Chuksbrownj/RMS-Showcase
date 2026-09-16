@@ -847,6 +847,8 @@ function renderLeaderboard(txList = []) {
     const roleTokens = getRoleTokens(emp.role);
     const color = roleTokens.accent || '#4ACF8E';
     const salesData = staffSalesMap.get(emp.id) || staffSalesMap.get(emp.name) || { revenue: 0, orderCount: 0 };
+    const clockedInRecord = staffStore.state.clockedInStaff ? staffStore.state.clockedInStaff[emp.id] : null;
+    const isLate = clockedInRecord ? clockedInRecord.isLate : false;
 
     return {
       id: emp.id,
@@ -859,6 +861,7 @@ function renderLeaderboard(txList = []) {
       orders: salesData.orderCount,
       color,
       roleTokens,
+      isLate,
     };
   }).sort((a, b) => {
     // Sort by live sales revenue first, then hours
@@ -876,7 +879,10 @@ function renderLeaderboard(txList = []) {
       <div style="display:flex;align-items:center;gap:12px;">
         <div class="avatar avatar--sm avatar--initials" style="background:${e.roleTokens.light.badgeBg}; color:${e.roleTokens.accent}; border:1px solid ${e.roleTokens.light.badgeBorder}; font-weight:800;">${getInitials(e.name)}</div>
         <div>
-          <div class="text-body-sm" style="font-weight:700; color:var(--color-on-surface);">${e.name.split(' ')[0]} ${e.name.split(' ').slice(-1)[0][0]}.</div>
+          <div class="text-body-sm" style="font-weight:700; color:var(--color-on-surface); display:flex; align-items:center; gap:6px;">
+            ${e.name.split(' ')[0]} ${e.name.split(' ').slice(-1)[0][0]}.
+            ${e.isLate ? '<span style="font-size:8px; padding:2px 4px; background:rgba(239,68,68,0.15); color:#EF4444; border-radius:4px; font-weight:900; letter-spacing:0.05em; border:1px solid rgba(239,68,68,0.3);">LATE</span>' : ''}
+          </div>
           <div class="text-label-md text-on-surface-variant" style="font-size:11px;">
             <span style="color:${e.roleTokens.accent}; font-weight:700;">${e.roleLabel}</span> • ${e.shifts} shifts (${e.hours}h)
           </div>

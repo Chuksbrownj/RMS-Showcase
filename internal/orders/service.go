@@ -63,15 +63,15 @@ func (s *OrderService) CreateOrder(req models.CreateOrderRequest) (*models.Maste
 	var status models.OrderStatus = models.OrderStatusPending
 	var subTickets []models.SubTicket
 
-	if req.OrderType == "WALK_IN" {
-		status = models.OrderStatusFulfilled
-	} else {
-		subTickets = s.splitIntoSubTickets(orderID, req.WorkspaceID, resolvedItems, now)
-	}
-
 	orderNumber := req.OrderNumber
 	if orderNumber == 0 {
 		orderNumber = 101 // Fallback
+	}
+
+	if req.OrderType == "WALK_IN" {
+		status = models.OrderStatusFulfilled
+	} else {
+		subTickets = s.splitIntoSubTickets(orderID, req.WorkspaceID, req.TableID, req.TableLabel, orderNumber, resolvedItems, now)
 	}
 
 	order := &models.MasterOrder{
@@ -128,7 +128,7 @@ func (s *OrderService) resolveItems(reqItems []models.OrderItemRequest) ([]model
 	return items, round2(subtotal), nil
 }
 
-func (s *OrderService) splitIntoSubTickets(orderID string, workspaceID models.WorkspaceID, items []models.OrderItem, now time.Time) []models.SubTicket {
+func (s *OrderService) splitIntoSubTickets(orderID string, workspaceID models.WorkspaceID, tableID, tableLabel string, orderNumber int, items []models.OrderItem, now time.Time) []models.SubTicket {
 	// Group items by entity_id (fulfillment station).
 	// Exclusive items (product_group == EXCLUSIVE) are routed to KITCHEN entity.
 	grouped := make(map[models.EntityID][]models.OrderItem)
@@ -146,6 +146,9 @@ func (s *OrderService) splitIntoSubTickets(orderID string, workspaceID models.Wo
 		tickets = append(tickets, models.SubTicket{
 			SubTicketID:     fmt.Sprintf("sub_%s", generateOrderID()),
 			ParentOrderID:   orderID,
+			TableID:         tableID,
+			TableLabel:      tableLabel,
+			OrderNumber:     orderNumber,
 			EntityID:        entityID,
 			OriginWorkspace: workspaceID,
 			Items:           entityItems,
@@ -168,7 +171,7 @@ func (s *OrderService) AppendItemsToOrder(order *models.MasterOrder, reqItems []
 		return nil, nil, err
 	}
 
-	newSubTickets := s.splitIntoSubTickets(order.OrderID, order.WorkspaceID, resolvedItems, now)
+	newSubTickets := s.splitIntoSubTickets(order.OrderID, order.WorkspaceID, order.TableID, order.TableLabel, order.OrderNumber, resolvedItems, now)
 
 	order.Items = append(order.Items, resolvedItems...)
 	order.SubTickets = append(order.SubTickets, newSubTickets...)
@@ -244,7 +247,7 @@ func (s *OrderService) UpdateOrderItems(order *models.MasterOrder, newItems []mo
 
 	var newSubTickets []models.SubTicket
 	if len(diffItems) > 0 {
-		newSubTickets = s.splitIntoSubTickets(order.OrderID, order.WorkspaceID, diffItems, now)
+		newSubTickets = s.splitIntoSubTickets(order.OrderID, order.WorkspaceID, order.TableID, order.TableLabel, order.OrderNumber, diffItems, now)
 	}
 
 	order.Items = resolvedNewItems

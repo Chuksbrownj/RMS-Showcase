@@ -1628,7 +1628,7 @@
     visibility: visible;
   }
 
-n  /* Page setup for thermal printers */
+  /* Page setup for thermal printers */
   @page {
     size: 80mm auto;
     margin: 2mm;

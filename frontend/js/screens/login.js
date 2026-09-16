@@ -13,6 +13,7 @@ import { navigate }                     from '../router.js';
 import { showToast, bootstrapApp }      from '../main.js';
 import { staffStore }                   from '../staffStore.js';
 import { posStore }                     from '../posStore.js';
+import { notificationStore }            from '../notificationStore.js';
 import { getInitials }                 from '../utils/helpers.js';
 
 let pin = '';
@@ -399,6 +400,49 @@ async function submitPin() {
     const el = document.getElementById('screen-login');
     if (el) updatePinDots(el);
     return;
+  }
+
+  if (clockValidation.isLate) {
+    const emp    = clockValidation.employee;
+    const shift  = clockValidation.shift;
+    const mins   = clockValidation.shift?.latenessMins || 0;
+    const actual = new Date().toLocaleTimeString('en-NG', { hour: '2-digit', minute: '2-digit' });
+
+    // ── Extended toast for the staff member ────────────────────────────
+    showToast(
+      `⚠️ Late Clock-In: You are ${mins} min late for ${shift?.shiftLabel || 'your shift'} (${shift?.startTime}–${shift?.endTime}). This has been logged.`,
+      'warning',
+      8000   // 8 seconds so staff actually reads it
+    );
+
+    // ── Set sessionStorage flag so main.js shows the late modal ────────
+    // Stores all details needed for the modal; cleared on browser close so
+    // it reappears on the next session (next login).
+    try {
+      sessionStorage.setItem('rms_late_clockin', JSON.stringify({
+        employeeId:   emp?.id,
+        employeeName: emp?.name,
+        shiftLabel:   shift?.shiftLabel || '',
+        scheduledStart: shift?.startTime || '',
+        scheduledEnd:   shift?.endTime   || '',
+        actualTime:   actual,
+        latenessMins: mins,
+        timestamp:    new Date().toISOString(),
+      }));
+    } catch (_) {}
+
+    // ── Persist SA notification to localStorage ─────────────────────────
+    // Survives SA logout/login cycles so they see it in the bell panel.
+    const notifId = `late_${emp?.id}_${Date.now()}`;
+    notificationStore.addLocalNotification({
+      id:        notifId,
+      type:      'LATE_CLOCK_IN',
+      title:     '⏰ Late Clock-In Alert',
+      body:      `${emp?.name || 'A staff member'} clocked in ${mins} min late for ${shift?.shiftLabel || 'their shift'} (${shift?.startTime}–${shift?.endTime}). Actual time: ${actual}.`,
+      timestamp: new Date().toISOString(),
+      icon:      'schedule',
+      employeeId: emp?.id,
+    });
   }
 
   // Use the validated employee info from the store

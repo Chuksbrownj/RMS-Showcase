@@ -84,6 +84,9 @@ function openPrintOptionsModal(printPayload, txId) {
 }
 
 let activeCategory = 'All Items';
+let searchQuery = '';        // live search query — drives the grid when non-empty
+let _posRootEl = null;       // cached root element for external grid triggers
+let _searchDebounceTimer = null;
 let unsubscribeInventory = null;
 let unsubscribePos = null;
 let unsubscribeStaff = null;
@@ -166,6 +169,30 @@ function playScanBeep() {
   }
 }
 
+/* ── Public Search → Grid Bridge ────────────────────────────────────────── */
+
+/**
+ * Called by main.js whenever the top search input changes.
+ * Updates the module-level searchQuery and re-renders the grid immediately.
+ * @param {string} q - raw query string (will be trimmed + lowercased internally)
+ * @param {Element} [rootEl] - optional root element override
+ */
+export function setGridSearch(q, rootEl) {
+  searchQuery = (q || '').trim().toLowerCase();
+  const el = rootEl || _posRootEl;
+  if (!el) return;
+  renderGrid(el);
+  // Update section header to reflect search vs category state
+  const catLabel = el.querySelector('#pos-active-cat');
+  if (catLabel) {
+    if (searchQuery) {
+      catLabel.innerHTML = `Search Results <span style="display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:20px;background:rgba(255,183,3,0.18);color:#FFB703;font-size:12px;font-weight:700;margin-left:8px;vertical-align:middle;">"${q.trim()}"</span>`;
+    } else {
+      catLabel.textContent = activeCategory;
+    }
+  }
+}
+
 /* ── Public Cart Helper (Used by Top Search) ─────────────────────────────── */
 
 export function addItemToActiveCart(item) {
@@ -200,6 +227,8 @@ export function addItemToActiveCart(item) {
 /* ── Mount ───────────────────────────────────────────────────────────────── */
 
 export function mountPos(el) {
+  _posRootEl = el;        // cache for setGridSearch() cross-module calls
+  searchQuery = '';       // clear any stale search from previous mount
   if (unsubscribeInventory) unsubscribeInventory();
   if (unsubscribePos) unsubscribePos();
   if (unsubscribeStaff) unsubscribeStaff();
@@ -274,8 +303,32 @@ export function mountPos(el) {
 }
 
 function getFilteredItems() {
-  // Use workspace-filtered items: shows workspace items + EXCLUSIVE
+  // Workspace-scoped items (current workspace + EXCLUSIVE)
   const allItems = inventoryStore.getByWorkspace();
+
+  // ── Search mode: query overrides category filter ───────────────────────
+  if (searchQuery) {
+    const q = searchQuery; // already lowercased
+    const matches = [];
+    const rest    = [];
+    for (const item of allItems) {
+      const name = (item.name || '').toLowerCase();
+      const sku  = (item.sku  || '').toLowerCase();
+      if (name.includes(q) || sku.includes(q)) {
+        // Rank: exact match → starts-with → contains
+        const score = name === q ? 0 : name.startsWith(q) || sku.startsWith(q) ? 1 : 2;
+        matches.push({ item, score });
+      } else {
+        rest.push(item);
+      }
+    }
+    // Sort matched items by score (exact first, then starts-with, then contains)
+    matches.sort((a, b) => a.score - b.score);
+    // Return matched items first, then unmatched below
+    return [...matches.map(m => m.item), ...rest];
+  }
+
+  // ── Normal category mode ───────────────────────────────────────────────
   if (activeCategory === 'All Items') return allItems;
   if (activeCategory === 'Bar & Grill') return allItems.filter(i => (i.productGroup || i.product_group || '').toUpperCase() === 'BAR_GRILL');
   if (activeCategory === 'Restaurant') return allItems.filter(i => (i.productGroup || i.product_group || '').toUpperCase() === 'RESTAURANT');
@@ -737,7 +790,12 @@ function updateTableInfo(targetEl) {
     if (orderType === 'WALK_IN' || isWalkInTable) {
       infoEl.textContent = 'Takeout';
     } else {
-      infoEl.textContent = `Table ${curTable} • ${guests} Guest${guests !== 1 ? 's' : ''}`;
+      // Use resolved table name from context (avoids showing UUID)
+      const ctx = posStore.getTableContext();
+      const displayName = (ctx.tableName && !ctx.tableName.match(/^Table [a-z0-9]{6,}$/i))
+        ? ctx.tableName
+        : getDisplayTableName(curTable, ctx.tableName);
+      infoEl.textContent = `${displayName} • ${guests} Guest${guests !== 1 ? 's' : ''}`;
     }
   }
   if (serverEl) {
@@ -808,11 +866,38 @@ function renderGrid(el) {
   const cart = posStore.getCurrentCart();
 
   if (items.length === 0) {
-    grid.innerHTML = '<div class="empty-state" style="grid-column:span 4;"><span class="material-symbols-outlined">restaurant</span><p>No items found in this category.</p></div>';
+    grid.innerHTML = searchQuery
+      ? `<div class="empty-state" style="grid-column:span 4;"><span class="material-symbols-outlined">search_off</span><p>No items match "${searchQuery}"</p></div>`
+      : '<div class="empty-state" style="grid-column:span 4;"><span class="material-symbols-outlined">restaurant</span><p>No items found in this category.</p></div>';
     return;
   }
 
-  grid.innerHTML = items.map(item => {
+  // ── In search mode, compute match count for the header badge ───────────
+  let matchCount = 0;
+  if (searchQuery) {
+    const q = searchQuery;
+    const allItems = inventoryStore.getByWorkspace();
+    matchCount = allItems.filter(i =>
+      (i.name || '').toLowerCase().includes(q) ||
+      (i.sku || '').toLowerCase().includes(q)
+    ).length;
+    // Update match count in section header
+    const catLabel = el.querySelector('#pos-active-cat');
+    if (catLabel) {
+      catLabel.innerHTML = `Search Results <span style="display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:20px;background:rgba(255,183,3,0.18);color:#FFB703;font-size:12px;font-weight:700;margin-left:8px;vertical-align:middle;">"${searchQuery}" · ${matchCount} found</span>`;
+    }
+  }
+
+  grid.innerHTML = items.map((item, idx) => {
+    // ── Search mode: insert divider between matched and unmatched ───────
+    const divider = (searchQuery && matchCount > 0 && idx === matchCount)
+      ? `<div style="grid-column:1/-1;display:flex;align-items:center;gap:12px;margin:8px 0 4px;opacity:0.5;">
+           <div style="flex:1;height:1px;background:var(--color-outline);"></div>
+           <span style="font-size:11px;color:var(--color-on-surface-variant);font-weight:600;white-space:nowrap;letter-spacing:0.04em;">OTHER ITEMS</span>
+           <div style="flex:1;height:1px;background:var(--color-outline);"></div>
+         </div>`
+      : '';
+
     const inCart = cart.find(c => c.item?.id === item.id);
     // Zero OR negative stock is out of stock — never render a negative count.
     const isOutOfStock = item.quantity <= 0;
@@ -829,7 +914,7 @@ function renderGrid(el) {
     };
     const wsChip = wsChipConfig[productGroup];
 
-    return `
+    return `${divider}
       <div class="card ${inCart ? 'card--active' : ''}" data-item-id="${item.id}" style="display:flex; flex-direction:column; gap:12px; position:relative; ${isOutOfStock ? 'opacity:0.5; filter:grayscale(0.8);' : ''}">
         
         <!-- Product Thumbnail & Badges -->
@@ -877,7 +962,7 @@ function renderGrid(el) {
         <!-- Details -->
         <div>
           <div class="text-body-sm" style="font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${item.name}</div>
-          ${wsChip && activeCategory === 'All Items' ? `
+          ${wsChip && (activeCategory === 'All Items' || searchQuery) ? `
             <div style="margin-top:3px;">
               <span style="display:inline-flex; align-items:center; gap:3px; padding:1px 6px; border-radius:3px; font-size:9px; font-weight:700; letter-spacing:0.04em; text-transform:uppercase; background:${wsChip.bg}; color:${wsChip.color}; border:1px solid ${wsChip.border};">
                 <span class="material-symbols-outlined" style="font-size:10px;">${wsChip.icon}</span>${wsChip.label}
@@ -1194,6 +1279,41 @@ function bindFooterEvents(footer, el) {
 
 /* ── Pending Bills Modal Renderer ─────────────────────────────────────────── */
 
+/**
+ * Resolve any table identifier to a human-readable display name.
+ * Works with UUIDs, padded numbers ("03"), raw numbers ("3"), or "tbl_XX" format.
+ */
+function getDisplayTableName(tableId, fallbackName) {
+  if (fallbackName && !fallbackName.match(/^Table [a-z0-9]{6,}$/i)) return fallbackName; // already clean
+  if (!tableId) return fallbackName || 'Unknown';
+  const s = String(tableId);
+  if (s.toLowerCase().startsWith('walk-in') || s === 'Takeout') return s;
+  // Try tableStore lookup: UUID → tbl_XX → numeric
+  if (window.tableStore) {
+    let tbl = tableStore.getTableById(s);
+    if (!tbl) {
+      const n = parseInt(s.replace(/^tbl_0*/,''), 10);
+      if (!isNaN(n)) {
+        tbl = tableStore.getTableById(`tbl_${String(n).padStart(2,'0')}`) || tableStore.getTableByNumber(n);
+      }
+    }
+    if (tbl) return `Table ${String(tbl.tableNumber).padStart(2,'0')}`;
+  }
+  // Numeric fallback: "03" → "Table 03", "3" → "Table 03"
+  const n = parseInt(s.replace(/^tbl_0*/,''), 10);
+  if (!isNaN(n)) return `Table ${String(n).padStart(2,'0')}`;
+  // Last resort — if it's a raw UUID or anything unknown, just label it as Unknown Table
+  return fallbackName || 'Table';
+}
+
+/** Compute the cart subtotal + VAT total from tab.cart items (tab.total is not stored). */
+function computeTabTotal(tab) {
+  const items = Array.isArray(tab.cart) ? tab.cart : [];
+  const subtotal = items.reduce((sum, c) => sum + ((c.item?.sellingPrice || c.item?.price || 0) * (c.qty || 1)), 0);
+  const vatRate = (window.settingsStore?.getSettings()?.tax_rate ?? 5) / 100;
+  return subtotal * (1 + vatRate);
+}
+
 function renderPendingBillsModal(el) {
   const container = el.querySelector('#pos-pending-bills-list');
   if (!container) return;
@@ -1232,7 +1352,7 @@ function renderPendingBillsModal(el) {
         <div class="card" style="background:var(--color-surface); border:1px solid ${isCurrent ? '#4BDCA1' : 'var(--color-surface-container-high)'}; border-radius:12px; padding:16px; display:flex; justify-content:space-between; align-items:flex-start; gap:14px; width:100%;">
           <div style="flex:1;">
             <div style="display:flex; align-items:center; gap:8px; margin-bottom:6px; flex-wrap:wrap;">
-              <span style="font-weight:700; color:var(--color-primary); font-size:16px;">${String(tab.table).startsWith('Walk-in') ? 'Walk-in' : 'Table ' + tab.table}</span>
+              <span style="font-weight:700; color:var(--color-primary); font-size:16px;">${getDisplayTableName(tab.table, tab.tableName)}</span>
               <span class="chip chip--dine-in" style="font-size:10px; height:20px;">● ORDER #${tab.orderNumber || '---'}</span>
               <span style="color:var(--color-on-surface-variant); font-size:12px; display:flex; align-items:center; gap:4px;">
                 <span class="material-symbols-outlined" style="font-size:14px;">person</span> ${tab.guests || 1} Guest${(tab.guests || 1) > 1 ? 's' : ''}
@@ -1746,7 +1866,9 @@ function bindEvents(el) {
           } else {
             activeDiscount = { type: 'percent', value: 0 };
           }
-          showToast(`Loaded Table ${table} bill (${formatCurrency(tab.total || 0)}) — ready to settle`, 'success');
+          const settleDisplayName = getDisplayTableName(table, tab.tableName);
+          const settleTotal = computeTabTotal(tab);
+          showToast(`Loaded ${settleDisplayName} bill (${formatCurrency(settleTotal)}) — ready to settle`, 'success');
           pendingModal.style.display = 'none';
           renderGrid(el);
           renderCart(el);
@@ -2026,7 +2148,15 @@ function bindEvents(el) {
       if (targetEmp) {
         posStore.setServer(targetEmp);
         if (!staffStore.isClockedIn(targetEmp.id)) {
-          staffStore.clockIn(targetEmp.id, 'MANUAL');
+          const validation = staffStore.validateClockInByEmployeeId(targetEmp.id);
+          if (!validation.allowed) {
+            showToast(validation.reason, 'error');
+            return;
+          }
+          if (validation.isLate) {
+            showToast(validation.reason, 'warning');
+          }
+          staffStore.clockIn(targetEmp.id, 'MANUAL', validation.shift);
         }
         biometricStore.playBiometricBeep(true);
         showToast(`Active server switched to ${targetEmp.name}`, 'success');
@@ -2047,7 +2177,15 @@ function bindEvents(el) {
           if (emp) {
             posStore.setServer(emp);
             if (!staffStore.isClockedIn(emp.id)) {
-              staffStore.clockIn(emp.id, 'FINGERPRINT');
+              const validation = staffStore.validateClockInByEmployeeId(emp.id);
+              if (!validation.allowed) {
+                showToast(validation.reason, 'error');
+                return;
+              }
+              if (validation.isLate) {
+                showToast(validation.reason, 'warning');
+              }
+              staffStore.clockIn(emp.id, 'FINGERPRINT', validation.shift);
             }
             showToast(`Biometric match! Active server: ${emp.name}`, 'success');
             updateServerPill(el);
@@ -2352,6 +2490,18 @@ async function submitOrder(el) {
     source: 'WAITSTAFF_TABLET',
     order_type: isWalkIn ? 'WALK_IN' : 'DINE_IN',
     table_id: isWalkIn ? (String(currentTable).startsWith('Walk-in') || currentTable === 'Takeout' ? currentTable : 'Takeout') : actualTableId,
+    table_label: (() => {
+      const ctx = posStore.getTableContext();
+      // Use resolved name if clean, else build from tableNumber
+      if (ctx.tableName && !ctx.tableName.match(/^Table [a-z0-9]{6,}$/i)) return ctx.tableName;
+      if (!isWalkIn) {
+        const tObj = tableStore.getTableByNumber(Number(currentTable)) || tableStore.getTableByNumber(Number(String(currentTable).replace(/^0+/, '')));
+        if (tObj) return `Table ${String(tObj.tableNumber).padStart(2, '0')}`;
+        const n = parseInt(currentTable, 10);
+        if (!isNaN(n)) return `Table ${String(n).padStart(2, '0')}`;
+      }
+      return isWalkIn ? (currentTable || 'Takeout') : `Table ${currentTable}`;
+    })(),
     order_number: orderNumber,
     guests: posStore.getGuests() || 2,
     waiter_name: posStore.getServer()?.name || 'Staff',
@@ -2405,16 +2555,47 @@ async function submitOrder(el) {
         if (/insufficient|sold out|out of stock|stock/i.test(message)) {
           showToast(message, 'error');
           inventoryStore.syncWithBackend().catch(() => { });
+          if (orderBtn) {
+            orderBtn.disabled = false;
+            orderBtn.textContent = isWalkIn ? 'Checkout' : (cartStatus === 'dirty' ? 'Update Tab & Send to Kitchen' : 'Send to Kitchen');
+          }
+          renderGrid(el);
+          renderCart(el);
+          return;
+        } 
+        
+        // Offline / Network Failure fallback
+        if (!navigator.onLine || /failed to fetch|network error|timeout/i.test(message)) {
+          const orderIdToUpdate = posStore.state.editingOrderId || (cartStatus === 'dirty' && existingOrderId ? existingOrderId : null);
+          const payload = orderIdToUpdate ? { ...req, items: cart.map(c => ({
+              item_id: c.item.id,
+              name: c.item.name,
+              entity_id: c.item.entity || 'RESTAURANT',
+              product_group: c.item.productGroup || '',
+              quantity: c.qty,
+              notes: c.notes
+            })) } : req;
+            
+          payload._offlineType = orderIdToUpdate ? 'APPEND' : 'CREATE';
+          payload._offlineTargetId = orderIdToUpdate;
+          finalOrderId = orderIdToUpdate || `offline_${Date.now()}`;
+          
+          import('../ws.js').then(({ queueOrderOffline }) => {
+            queueOrderOffline(payload).catch(e => console.error("Failed to queue offline", e));
+          });
+          
+          showToast("Offline mode. Order saved locally.", "info");
+          // Proceed with local depletion and rendering so the POS isn't blocked
         } else {
           showToast("Failed to save order to database", "error");
+          if (orderBtn) {
+            orderBtn.disabled = false;
+            orderBtn.textContent = isWalkIn ? 'Checkout' : (cartStatus === 'dirty' ? 'Update Tab & Send to Kitchen' : 'Send to Kitchen');
+          }
+          renderGrid(el);
+          renderCart(el);
+          return;
         }
-        if (orderBtn) {
-          orderBtn.disabled = false;
-          orderBtn.textContent = isWalkIn ? 'Checkout' : (cartStatus === 'dirty' ? 'Update Tab & Send to Kitchen' : 'Send to Kitchen');
-        }
-        renderGrid(el);
-        renderCart(el);
-        return;
       }
 
       // Fix: Only deplete unprinted items if the tab was dirty to avoid double-deducting inventory
