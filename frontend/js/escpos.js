@@ -311,16 +311,20 @@ class ESCPOSClient {
    */
   async writeText(text) {
     const encoder = new TextEncoder();
+    text = String(text).replace(/₦/g, 'NGN '); 
+    
+    // Ensure text ends with a newline so it flushes
+    if (!text.endsWith('\n')) {
+      text += '\n';
+    }
+    
     const lines = text.split('\n');
-
-    for (let i = 0; i < lines.length; i++) {
+    for (let i = 0; i < lines.length - 1; i++) {
       const line = lines[i];
       if (line.length > 0) {
         await this._write(encoder.encode(line));
       }
-      if (i < lines.length - 1) {
-        await this._write(CMD.FEED_LINE);
-      }
+      await this._write(CMD.FEED_LINE);
     }
   }
 
@@ -382,13 +386,13 @@ class ESCPOSClient {
       const dateStr = now.toLocaleDateString();
       const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
       const fmt = (n) => formatCurrency(n);
-      const divider = '-'.repeat(48);
-      const doubleDivider = '='.repeat(48);
+      const divider = '-'.repeat(42);
+      const doubleDivider = '='.repeat(42);
 
       const centerText = (text) => {
         const textStr = String(text).trim();
-        if (textStr.length >= 48) return textStr.slice(0, 48);
-        const padLeft = Math.floor((48 - textStr.length) / 2);
+        if (textStr.length >= 42) return textStr.slice(0, 42);
+        const padLeft = Math.floor((42 - textStr.length) / 2);
         return ' '.repeat(padLeft) + textStr;
       };
 
@@ -411,7 +415,7 @@ class ESCPOSClient {
 
       const printTotalRow = async (label, value, isDoubleHeight = false) => {
         const valStr = fmt(value);
-        const spaces = 48 - label.length - valStr.length;
+        const spaces = 42 - label.length - valStr.length;
         const padStr = spaces > 0 ? ' '.repeat(spaces) : ' ';
         if (isDoubleHeight) await this._write(CMD.DOUBLE_HEIGHT);
         await this.writeText(`${label}${padStr}${valStr}`);
@@ -419,18 +423,18 @@ class ESCPOSClient {
       };
 
       const printCopy = async (label) => {
-        // Header (Center-aligned relative to 48 chars)
+        // Header (Center-aligned relative to 42 chars)
         await this._write(CMD.ALIGN_LEFT); // Use exact text padding for precise center
         
-        // For double width/height, the line width is effectively 24 characters
+        // For double height, the line width is still 42 characters
         const doubleCenter = (text) => {
            const t = String(text).trim();
-           if (t.length >= 24) return t.slice(0, 24);
-           const pLeft = Math.floor((24 - t.length) / 2);
+           if (t.length >= 42) return t.slice(0, 42);
+           const pLeft = Math.floor((42 - t.length) / 2);
            return ' '.repeat(pLeft) + t;
         };
         
-        await this._write(CMD.DOUBLE_WIDTH);
+        await this._write(CMD.DOUBLE_HEIGHT);
         const boldOn = '\x1B\x45\x01';
         const boldOff = '\x1B\x45\x00';
         await this.writeText(boldOn + doubleCenter('UJ KITCHEN AND BAR') + boldOff);
@@ -438,12 +442,12 @@ class ESCPOSClient {
 
         // Print wrapped dynamic fields
         if (tagline) {
-          for (const line of smartWordWrap(tagline, 48)) {
+          for (const line of smartWordWrap(tagline, 42)) {
             await this.writeText(centerText(line));
           }
         }
         if (address) {
-          for (const line of smartWordWrap(address, 48)) {
+          for (const line of smartWordWrap(address, 42)) {
             await this.writeText(centerText(line));
           }
         }
@@ -455,14 +459,15 @@ class ESCPOSClient {
 
         // Order info
         await this.writeText(`Order:  #${orderData.orderId.slice(-4)}`);
-        await this.writeText(`Table:  ${orderData.table}`);
+        const tableString = orderData.orderType === 'WALK_IN' ? 'Takeout' : orderData.table;
+        await this.writeText(`Table:  ${tableString}`);
         await this.writeText(`Type:   ${orderData.orderType === 'WALK_IN' ? 'Walk-in' : 'Dine-in'}`);
         await this.writeText(`Date:   ${dateStr}  ${timeStr}`);
         await this.writeText(divider);
 
         // Items header
         await this._write(CMD.BOLD_ON);
-        await this.writeText('ITEM'.padEnd(28) + ' ' + 'QTY'.padStart(6) + ' ' + 'AMT'.padStart(12));
+        await this.writeText('ITEM'.padEnd(18) + ' ' + 'QTY'.padStart(3) + ' ' + 'AMT'.padStart(19));
         await this._write(CMD.BOLD_OFF);
         await this.writeText(divider);
 
@@ -475,10 +480,11 @@ class ESCPOSClient {
           const qty = c.qty || 1;
           const lineTotal = price * qty;
           
-          // 28 + 1 + 6 + 1 + 12 = 48
-          const nameCol = name.length > 28 ? name.slice(0, 25) + '...' : name.padEnd(28);
-          const qtyCol = String(qty).padStart(6);
-          const amtCol = fmt(lineTotal).padStart(12);
+          const formattedAmt = `NGN ${Number(lineTotal).toFixed(2)}`;
+          
+          const nameCol = name.length > 18 ? name.slice(0, 15) + '...' : name.padEnd(18, ' ');
+          const qtyCol = String(qty).padStart(3, ' ');
+          const amtCol = formattedAmt.padStart(19, ' ');
           
           await this.writeText(`${nameCol} ${qtyCol} ${amtCol}`);
           if (c.notes) {
@@ -491,7 +497,7 @@ class ESCPOSClient {
         await printTotalRow('Subtotal', orderData.subtotal);
         await printTotalRow(`VAT (${taxRate}%)`, orderData.tax);
         await this.writeText(divider);
-        await printTotalRow('Total:', orderData.total, true);
+        await printTotalRow('Total:', orderData.total, false);
         await printTotalRow('Tip:', orderData.calculatedTip || 0);
         await this.writeText(doubleDivider);
         await printTotalRow('Total Amount Paid:', orderData.amountPaid || (orderData.total + (orderData.calculatedTip || 0)));
@@ -548,8 +554,8 @@ class ESCPOSClient {
         await printCopy('DUPLICATE COPY');
       }
 
-      // Feed and cut
-      for (let i = 0; i < feedLines; i++) {
+      // Feed enough lines to clear the cutter blade
+      for (let i = 0; i < 5; i++) {
         await this._write(CMD.FEED_LINE);
       }
 
@@ -582,29 +588,29 @@ class ESCPOSClient {
 
       await this._write(CMD.ALIGN_CENTER);
       await this._write(CMD.DOUBLE_BOTH);
-      await this.writeText('KITCHEN ORDER');
+      await this.writeText('[KITCHEN TICKET]');
       await this._write(CMD.NORMAL);
-      await this.writeText(doubleDivider);
-
       await this._write(CMD.ALIGN_LEFT);
+      await this.writeText('-'.repeat(48));
+
       await this._write(CMD.BOLD_ON);
-      await this.writeText(`Order #${ticket.orderId.slice(-4)}  Table ${ticket.table}`);
+      await this.writeText(`Order: #${ticket.orderId.slice(-4)}`);
       await this._write(CMD.BOLD_OFF);
-      await this.writeText(`Time: ${timeStr}  Type: ${ticket.orderType}`);
-      await this.writeText('─'.repeat(48));
+      await this.writeText(`Type: ${ticket.orderType === 'WALK_IN' ? 'Walk-in' : 'Dine-in'}`);
+      await this.writeText(`Table: ${ticket.table}`);
+      await this.writeText(`Time: ${timeStr}`);
+      await this.writeText('-'.repeat(48));
 
       for (const item of ticket.items) {
         await this._write(CMD.BOLD_ON);
         await this.writeText(`${item.qty}x ${item.name}`);
         await this._write(CMD.BOLD_OFF);
         if (item.notes) {
-          await this._write(CMD.UNDERLINE_ON);
-          await this.writeText(`  Note: ${item.notes}`);
-          await this._write(CMD.UNDERLINE_OFF);
+          await this.writeText(`   - ${item.notes}`);
         }
       }
 
-      await this.writeText('─'.repeat(48));
+      await this.writeText('-'.repeat(48));
       for (let i = 0; i < 3; i++) await this._write(CMD.FEED_LINE);
       await this._write(CMD.CUT_PARTIAL);
 
@@ -824,7 +830,9 @@ class ESCPOSClientPool {
   async _printNetwork(orderData, printerCfg, options = {}) {
     // Build a minimal ESC/POS byte stream via a temporary in-memory client
     const tempClient = new ESCPOSClient();
-    tempClient._connected = true; // spoof connection so printReceipt builds the buffer
+    // Override isConnected to always return true for this temporary client
+    Object.defineProperty(tempClient, 'isConnected', { get: () => true });
+    tempClient._connected = true;
 
     // Monkey-patch _write to collect bytes instead of sending to a serial port
     const buffers = [];
@@ -846,8 +854,16 @@ class ESCPOSClientPool {
     let offset = 0;
     for (const buf of buffers) { merged.set(buf, offset); offset += buf.length; }
 
+    if (totalLen === 0) {
+      return { ok: false, error: 'Print buffer generated 0 bytes' };
+    }
+
     // Base64-encode for JSON transport
-    const base64 = btoa(String.fromCharCode(...merged));
+    let binary = '';
+    for (let i = 0; i < merged.length; i++) {
+      binary += String.fromCharCode(merged[i]);
+    }
+    const base64 = btoa(binary);
 
     try {
       const { getToken } = await import('./auth.js');

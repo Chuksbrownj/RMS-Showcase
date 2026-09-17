@@ -184,9 +184,9 @@ function renderShell() {
             </div>`;
         }
         return `
-          <div class="zone-pill-group" data-zone-id="${z.id}" style="display:inline-flex; align-items:center; gap:2px; padding:0 4px 0 10px; border-radius:12px; border:1px solid ${isActive ? 'var(--color-primary-container)' : 'var(--color-surface-container-high)'}; background:${isActive ? 'rgba(255,184,0,0.12)' : 'var(--color-surface-container)'}; transition: all 0.15s;">
+          <div class="zone-pill-group" data-zone-id="${z.id}" style="display:inline-flex; align-items:center; gap:2px; padding:0 4px 0 10px; border-radius:12px; border:none; background:${isActive ? 'rgba(255,184,0,0.12)' : 'var(--color-surface-container)'}; transition: all 0.15s;">
             <button class="tx-filter-btn zone-pill-filter ${isActive ? 'tx-filter-btn--active' : ''}" data-zone-filter="${z.id}" style="gap:5px; border:none; background:transparent; padding:6px 4px;">
-              <span style="width:8px; height:8px; border-radius:50%; background:${z.color};"></span> ${z.name}
+              ${z.name}
             </button>
             ${isEditorMode ? `
               <div style="display:flex; align-items:center; gap:1px; padding-left:4px; border-left:1px solid var(--color-surface-container-high); margin-left:2px;">

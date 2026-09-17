@@ -105,7 +105,7 @@ export function mountInventory(el) {
         <span class="material-symbols-outlined text-error" style="font-size:48px; margin-bottom:16px;">error</span>
         <h2 class="text-headline-md text-error">Failed to load Inventory</h2>
         <p class="text-body-md text-on-surface-variant mt-2 mb-4">${window.__appError || 'Unknown error'}</p>
-        <button class="btn btn-primary" onclick="location.reload()">Retry</button>
+        <button class="btn btn-primary" id="btn-retry-inventory">Retry</button>
       </div>
     `;
     return;
@@ -125,6 +125,13 @@ export function mountInventory(el) {
 
   el.innerHTML = renderInventoryShell();
   bindEvents(el);
+  
+  // Attach retry button listener if present
+  const retryBtn = el.querySelector('#btn-retry-inventory');
+  if (retryBtn) {
+    retryBtn.addEventListener('click', () => location.reload());
+  }
+
   renderTableBody(el);
   renderMetrics(el);
   
@@ -200,7 +207,7 @@ function renderInventoryShell() {
           <button class="inv-tab-btn ${activeTab === 'EXCLUSIVE' ? 'inv-tab-btn--active' : ''}" data-tab="EXCLUSIVE">
             <span class="material-symbols-outlined" style="font-size:16px;">lock</span> Exclusive
           </button>
-          <button class="inv-tab-btn ${activeTab === 'RAW' ? 'inv-tab-btn--active' : ''}" data-tab="RAW" style="${currentWorkspace !== '' && currentWorkspace !== 'BAR_GRILL' && currentWorkspace !== 'RESTAURANT' ? '' : 'display:none;'}${currentWorkspace === '' ? '' : ''}">
+          <button class="inv-tab-btn ${activeTab === 'RAW' ? 'inv-tab-btn--active' : ''}" data-tab="RAW">
             <span class="material-symbols-outlined" style="font-size:16px;">egg_alt</span> Raw Ingredients
           </button>
         </div>
@@ -269,15 +276,14 @@ function renderInventoryShell() {
             <select id="form-item-entity" class="input" style="background:var(--color-surface-container-low);" tabindex="2">
               <option value="BAR_GRILL">Bar & Grill</option>
               <option value="RESTAURANT">Restaurant</option>
-              <option value="RAW">Raw Ingredient (Prep Only)</option>
+              <option value="EXCLUSIVE">Exclusive (both workspaces)</option>
             </select>
           </div>
           <div>
             <label class="text-label-md text-on-surface-variant block mb-1">Product Group</label>
             <select id="form-item-product-group" class="input" style="background:var(--color-surface-container-low);" tabindex="3">
-              <option value="RESTAURANT">Restaurant</option>
-              <option value="BAR_GRILL">Bar & Grill</option>
-              <option value="EXCLUSIVE">Exclusive (both workspaces)</option>
+              <option value="STANDARD">Standard Menu Item (Shown in POS)</option>
+              <option value="RAW_INGREDIENT">Raw Ingredient (Prep Only)</option>
             </select>
           </div>
         </div>
@@ -471,15 +477,15 @@ function renderTableBody(el) {
 
   // Tab Filtering
   if (activeTab === 'RAW') {
-    items = items.filter(i => i.isRawIngredient);
+    items = items.filter(i => i.isRawIngredient && (currentWorkspace === '' || i.productGroup === currentWorkspace || i.product_group === currentWorkspace || i.entity === currentWorkspace));
   } else if (activeTab === 'BAR_GRILL') {
-    items = items.filter(i => (i.product_group === 'BAR_GRILL' || i.entity === 'BAR_GRILL' || i.entity === 'BAR' || i.entity === 'GRILL') && !i.isRawIngredient);
+    items = items.filter(i => ((i.productGroup || i.product_group) === 'BAR_GRILL' || i.entity === 'BAR_GRILL' || i.entity === 'BAR' || i.entity === 'GRILL') && !i.isRawIngredient);
   } else if (activeTab === 'RESTAURANT') {
-    items = items.filter(i => (i.product_group === 'RESTAURANT' || i.entity === 'RESTAURANT' || i.entity === 'KITCHEN') && !i.isRawIngredient);
+    items = items.filter(i => ((i.productGroup || i.product_group) === 'RESTAURANT' || i.entity === 'RESTAURANT' || i.entity === 'KITCHEN') && !i.isRawIngredient);
   } else if (activeTab === 'EXCLUSIVE') {
-    items = items.filter(i => i.product_group === 'EXCLUSIVE' && !i.isRawIngredient);
+    items = items.filter(i => !i.isRawIngredient && (i.productGroup === 'EXCLUSIVE' || i.product_group === 'EXCLUSIVE'));
   } else if (activeTab !== 'ALL') {
-    items = items.filter(i => i.entity === activeTab && !i.isRawIngredient);
+    items = items.filter(i => !i.isRawIngredient && (i.entity === activeTab || i.productGroup === activeTab || i.product_group === activeTab) && (i.productGroup !== 'EXCLUSIVE' && i.product_group !== 'EXCLUSIVE'));
   }
 
   // Low Stock Filter Toggle
@@ -542,7 +548,7 @@ function renderTableBody(el) {
     const recipeCount = Array.isArray(item.recipe) ? item.recipe.length : 0;
 
     return `
-      <tr style="border-bottom:1px solid var(--color-surface-container-high); transition:background 0.15s;" onmouseover="this.style.background='var(--color-surface-container-low)'" onmouseout="this.style.background='transparent'">
+      <tr class="inv-table-row" style="border-bottom:1px solid var(--color-surface-container-high); transition:background 0.15s;">
         
         <!-- Product Thumbnail & Name -->
         <td data-label="Product" style="padding:14px 20px;">
@@ -558,8 +564,8 @@ function renderTableBody(el) {
         <!-- Category & SKU -->
         <td data-label="Category / SKU" style="padding:14px 12px;">
           <div style="display:flex; flex-direction:column; gap:4px;">              
-            <span class="chip ${item.product_group === 'BAR_GRILL' || item.entity === 'BAR' || item.entity === 'GRILL' ? 'chip--bar' : item.product_group === 'RESTAURANT' || item.entity === 'RESTAURANT' ? 'chip--restaurant' : 'chip--exclusive'}" style="align-self:flex-start; font-size:10px; font-weight:800; text-transform:uppercase;">
-              ${item.product_group === 'EXCLUSIVE' ? 'EXCLUSIVE' : item.product_group === 'BAR_GRILL' ? 'BAR & GRILL' : item.product_group === 'RESTAURANT' ? 'RESTAURANT' : (item.entity === 'BAR' || item.entity === 'GRILL' ? 'BAR & GRILL' : item.entity === 'RESTAURANT' || item.entity === 'KITCHEN' ? 'RESTAURANT' : 'RESTAURANT')}
+            <span class="chip ${(item.productGroup === 'BAR_GRILL' || item.product_group === 'BAR_GRILL' || item.entity === 'BAR' || item.entity === 'GRILL') ? 'chip--bar' : (item.productGroup === 'EXCLUSIVE' || item.product_group === 'EXCLUSIVE' || item.entity === 'KITCHEN') ? 'chip--exclusive' : 'chip--restaurant'}" style="align-self:flex-start; font-size:10px; font-weight:800; text-transform:uppercase;">
+              ${(item.productGroup === 'EXCLUSIVE' || item.product_group === 'EXCLUSIVE') ? 'EXCLUSIVE' : (item.productGroup === 'BAR_GRILL' || item.product_group === 'BAR_GRILL' || item.entity === 'BAR' || item.entity === 'GRILL') ? 'BAR & GRILL' : 'RESTAURANT'}
             </span>
             <span style="font-family:var(--font-mono); font-size:12px; color:var(--color-on-surface-variant); font-weight:600;">${item.sku || '—'}</span>
           </div>
@@ -687,8 +693,6 @@ function bindEvents(el) {
     }
   });
 
-
-
   // Recipe Builder Add Row
   el.querySelector('#btn-add-ingredient-row').addEventListener('click', () => {
     addRecipeRow(el);
@@ -699,24 +703,36 @@ function bindEvents(el) {
     e.preventDefault();
     saveItemForm(el);
   });
+  // Table row hover effects using event delegation
+  const tbody = el.querySelector('#inv-table-body');
+  if (tbody) {
+    tbody.addEventListener('mouseover', (e) => {
+      const row = e.target.closest('.inv-table-row');
+      if (row) row.style.background = 'var(--color-surface-container-low)';
+    });
+    tbody.addEventListener('mouseout', (e) => {
+      const row = e.target.closest('.inv-table-row');
+      if (row) row.style.background = 'transparent';
+    });
+  }
 
   // Table Action Event Delegation
-  const tbody = el.querySelector('#inv-table-body');
-  tbody.addEventListener('click', async (e) => {
-    // Quick Restock
-    const restockBtn = e.target.closest('.btn-quick-restock');
-    if (restockBtn) {
-      openRestockModal(el, restockBtn.dataset.id, restockBtn.dataset.name);
-      return;
-    }
+  if (tbody) {
+    tbody.addEventListener('click', async (e) => {
+      // Quick Restock
+      const restockBtn = e.target.closest('.btn-quick-restock');
+      if (restockBtn) {
+        openRestockModal(el, restockBtn.dataset.id, restockBtn.dataset.name);
+        return;
+      }
 
-    // Edit Item
-    const editBtn = e.target.closest('.btn-edit-item');
-    if (editBtn) {
-      const item = inventoryStore.getById(editBtn.dataset.id);
-      if (item) openItemModal(el, item);
-      return;
-    }
+      // Edit Item
+      const editBtn = e.target.closest('.btn-edit-item');
+      if (editBtn) {
+        const item = inventoryStore.getById(editBtn.dataset.id);
+        if (item) openItemModal(el, item);
+        return;
+      }
 
     // Delete Item
     const deleteBtn = e.target.closest('.btn-delete-item');
@@ -733,6 +749,7 @@ function bindEvents(el) {
       return;
     }
   });
+  }
 
   // Quick Restock Modal Handlers
   const restockModal = el.querySelector('#restock-modal-overlay');
@@ -795,8 +812,8 @@ function openItemModal(el, item) {
     title.textContent = 'Edit Inventory Item';
     el.querySelector('#form-item-id').value = item.id;
     el.querySelector('#form-item-name').value = item.name;
-    el.querySelector('#form-item-entity').value = item.isRawIngredient ? 'RAW' : item.entity;
-    el.querySelector('#form-item-product-group').value = item.product_group || 'RESTAURANT';
+    el.querySelector('#form-item-entity').value = (item.productGroup === 'EXCLUSIVE' || item.product_group === 'EXCLUSIVE') ? 'EXCLUSIVE' : item.entity;
+    el.querySelector('#form-item-product-group').value = item.isRawIngredient ? 'RAW_INGREDIENT' : 'STANDARD';
     el.querySelector('#form-item-sku').value = item.sku || '';
     el.querySelector('#form-item-uom').value = item.uom || 'pcs';
     el.querySelector('#form-cost-price').value = item.costPrice || 0;
@@ -916,9 +933,18 @@ async function saveItemForm(el) {
     return;
   }
 
-  const isRaw = entityVal === 'RAW';
-  const entity = isRaw ? 'GRILL' : entityVal;
-  const product_group = el.querySelector('#form-item-product-group').value;
+  const productGroupVal = el.querySelector('#form-item-product-group').value;
+
+  const isRaw = productGroupVal === 'RAW_INGREDIENT';
+  let entity = entityVal;
+  
+  // By default, the product_group matches the workspace entity (e.g. BAR_GRILL or RESTAURANT)
+  let product_group = entityVal;
+
+  if (entityVal === 'EXCLUSIVE') {
+    entity = 'KITCHEN';
+    product_group = 'EXCLUSIVE';
+  }
 
   // Collect recipe rows
   const recipe = [];

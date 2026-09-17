@@ -80,7 +80,7 @@ func TestSplitIntoSubTickets_RestaurantItems(t *testing.T) {
 		{ItemID: "pasta_bolognese", EntityID: models.EntityRestaurant, ProductGroup: models.ProductGroupRestaurant, Name: "Pasta", Quantity: 1},
 	}
 
-	tickets := svc.splitIntoSubTickets("ord_test", models.WorkspaceRestaurant, items, timeNow())
+	tickets := svc.splitIntoSubTickets("ord_test", models.WorkspaceRestaurant, "", "", 1, items, timeNow())
 
 	if len(tickets) != 1 {
 		t.Fatalf("expected 1 sub-ticket, got %d", len(tickets))
@@ -104,7 +104,7 @@ func TestSplitIntoSubTickets_MixedItems(t *testing.T) {
 		{ItemID: "beer_pint_01", EntityID: models.EntityBar, ProductGroup: models.ProductGroupBarGrill, Name: "Beer", Quantity: 2},
 	}
 
-	tickets := svc.splitIntoSubTickets("ord_test", models.WorkspaceBarGrill, items, timeNow())
+	tickets := svc.splitIntoSubTickets("ord_test", models.WorkspaceBarGrill, "", "", 1, items, timeNow())
 
 	// Should create 2 sub-tickets: one for Restaurant entity, one for Bar entity
 	if len(tickets) != 2 {
@@ -127,7 +127,7 @@ func TestSplitIntoSubTickets_ExclusiveItem_RoutesToKitchen(t *testing.T) {
 		{ItemID: "nkwobi", EntityID: models.EntityRestaurant, ProductGroup: models.ProductGroupExclusive, Name: "Nkwobi", Quantity: 2},
 	}
 
-	tickets := svc.splitIntoSubTickets("ord_test", models.WorkspaceRestaurant, items, timeNow())
+	tickets := svc.splitIntoSubTickets("ord_test", models.WorkspaceRestaurant, "", "", 1, items, timeNow())
 
 	if len(tickets) != 1 {
 		t.Fatalf("expected 1 sub-ticket, got %d", len(tickets))
@@ -152,7 +152,7 @@ func TestSplitIntoSubTickets_ExclusiveFromBarGrill(t *testing.T) {
 		{ItemID: "peppersoup", EntityID: models.EntityBar, ProductGroup: models.ProductGroupExclusive, Name: "Peppersoup", Quantity: 1},
 	}
 
-	tickets := svc.splitIntoSubTickets("ord_test", models.WorkspaceBarGrill, items, timeNow())
+	tickets := svc.splitIntoSubTickets("ord_test", models.WorkspaceBarGrill, "", "", 1, items, timeNow())
 
 	if len(tickets) != 1 {
 		t.Fatalf("expected 1 sub-ticket, got %d", len(tickets))
@@ -178,7 +178,7 @@ func TestSplitIntoSubTickets_MixedWithExclusive(t *testing.T) {
 		{ItemID: "nkwobi", EntityID: models.EntityRestaurant, ProductGroup: models.ProductGroupExclusive, Name: "Nkwobi", Quantity: 2},
 	}
 
-	tickets := svc.splitIntoSubTickets("ord_test", models.WorkspaceRestaurant, items, timeNow())
+	tickets := svc.splitIntoSubTickets("ord_test", models.WorkspaceRestaurant, "", "", 1, items, timeNow())
 
 	// Should create 2 sub-tickets: one for Restaurant, one for Kitchen (Exclusive)
 	if len(tickets) != 2 {

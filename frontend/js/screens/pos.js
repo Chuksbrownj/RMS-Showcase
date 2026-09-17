@@ -20,7 +20,7 @@ import { printReceipt } from '../receiptPrinter.js';
 import { formatCurrency } from '../formatCurrency.js';
 import { biometricStore } from '../biometricStore.js';
 import { navigate } from '../router.js';
-import { getInitials } from '../utils/helpers.js';
+import { getInitials, escapeHtml } from '../utils/helpers.js';
 import { openChangeCalculator } from '../components/changeCalculator.js';
 import { requestManagerApproval } from '../components/managerApproval.js';
 import { openCashDrawerAuditModal } from '../components/cashDrawerAuditModal.js';
@@ -513,6 +513,13 @@ function renderPos() {
               <span class="material-symbols-outlined" style="font-size:16px;">delete_sweep</span> Clear
             </button>
           </div>
+
+          <!-- Exclusive Printer Offline Banner (shown only when isExclusivePrinterOffline is true) -->
+          <div id="pos-exclusive-printer-offline-banner" style="display:none; margin-top:10px; padding:8px 12px; background:rgba(255,107,107,0.15); border:1px solid rgba(255,107,107,0.4); border-radius:10px; display:none; align-items:center; gap:8px;">
+            <span class="material-symbols-outlined" style="font-size:18px; color:#FF6B6B; flex-shrink:0;">print_disabled</span>
+            <span style="font-size:12px; font-weight:600; color:#FF6B6B; flex:1;">Exclusive printer offline — KOTs are routing to workspace printer.</span>
+            <button id="btn-retry-exclusive-printer" style="font-size:11px; font-weight:700; color:#FFB703; background:none; border:1px solid #FFB703; border-radius:6px; padding:3px 10px; cursor:pointer; white-space:nowrap;">Retry Connection</button>
+          </div>
         </div>
         
         <div class="order-panel__items" id="pos-cart-list"></div>
@@ -520,6 +527,27 @@ function renderPos() {
         <div class="order-panel__footer" id="pos-cart-footer">
           <!-- Totals rendered here -->
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Unified Printer Reroute Modal (handles: no printer configured + printer unreachable) -->
+  <div id="pos-fallback-printer-modal" class="modal-overlay" style="display:none; z-index:10000;">
+    <div class="modal-card" style="max-width:420px; text-align:center;">
+      <span id="pos-fallback-printer-icon" class="material-symbols-outlined" style="font-size:48px; color:#FFB703; margin-bottom:16px;">print_disabled</span>
+      <h3 id="pos-fallback-printer-title" class="text-headline-sm text-on-surface" style="margin-bottom:8px;">Printer Issue</h3>
+      <p id="pos-fallback-printer-message" class="text-body-md text-on-surface-variant" style="margin-bottom:16px;">
+        There is no exclusive printer set up for this workspace. Would you like to route this kitchen ticket to another available printer?
+      </p>
+      <div style="text-align:left; margin-bottom:24px;">
+        <label class="text-label-sm text-on-surface-variant" style="margin-bottom:8px; display:block;">Select Fallback Printer</label>
+        <select id="pos-fallback-printer-select" style="width:100%; height:44px; border-radius:8px; border:1px solid var(--color-outline-variant); padding:0 12px; background:var(--color-surface-container); color:var(--color-on-surface);">
+          <!-- Populated dynamically -->
+        </select>
+      </div>
+      <div style="display:flex; gap:12px;">
+        <button id="btn-fallback-printer-cancel" class="btn btn-secondary" style="flex:1;">Skip KOT</button>
+        <button id="btn-fallback-printer-confirm" class="btn btn-primary" style="flex:1;">Reroute &amp; Print</button>
       </div>
     </div>
   </div>
@@ -898,19 +926,34 @@ function updateCardDOM(el, id) {
       }
     }
   } else {
-    const bottomDiv = card.lastElementChild; // The Add Button / Qty Stepper div
-    if (bottomDiv) {
-      if (isOutOfStock) {
-        bottomDiv.innerHTML = `<button class="btn btn-secondary btn-full" disabled style="opacity:0.4; cursor:not-allowed; font-size:13px;">Add to Order</button>`;
-      } else if (inCart) {
-        bottomDiv.innerHTML = `<div class="qty-counter" style="width:100%; justify-content:space-between;">
-                 <button class="qty-counter__btn qty-counter__btn--minus pos-dec-btn" data-id="${item.id}">-</button>
-                 <span class="qty-counter__value">${inCart.qty}</span>
-                 <button class="qty-counter__btn qty-counter__btn--plus pos-inc-btn" data-id="${item.id}" ${inCart.qty >= item.quantity ? 'disabled style="opacity:0.4;"' : ''}>+</button>
-               </div>`;
-      } else {
-        bottomDiv.innerHTML = `<button class="btn btn-secondary btn-full pos-add-btn" data-id="${item.id}">Add to Order</button>`;
+    const outBtn = card.querySelector('.pos-out-btn');
+    const addBtn = card.querySelector('.pos-add-btn');
+    const qtyCounter = card.querySelector('.qty-counter');
+    const qtyDisplay = card.querySelector('.qty-display');
+    const plusBtn = card.querySelector('.pos-inc-btn');
+
+    if (isOutOfStock) {
+      if (outBtn) outBtn.style.display = 'block';
+      if (addBtn) addBtn.style.display = 'none';
+      if (qtyCounter) qtyCounter.style.display = 'none';
+    } else if (inCart) {
+      if (outBtn) outBtn.style.display = 'none';
+      if (addBtn) addBtn.style.display = 'none';
+      if (qtyCounter) qtyCounter.style.display = 'flex';
+      if (qtyDisplay) qtyDisplay.textContent = inCart.qty;
+      if (plusBtn) {
+        if (inCart.qty >= item.quantity) {
+          plusBtn.disabled = true;
+          plusBtn.style.opacity = '0.4';
+        } else {
+          plusBtn.disabled = false;
+          plusBtn.style.opacity = '1';
+        }
       }
+    } else {
+      if (outBtn) outBtn.style.display = 'none';
+      if (qtyCounter) qtyCounter.style.display = 'none';
+      if (addBtn) addBtn.style.display = 'block';
     }
   }
 }
@@ -1026,7 +1069,7 @@ function renderGrid(el) {
           
           <!-- Out of Stock Badge Overlay -->
           ${isOutOfStock ? `
-            <div style="position:absolute; inset:0; background:rgba(0,0,0,0.65); backdrop-filter:blur(3px); -webkit-backdrop-filter:blur(3px); display:flex; align-items:center; justify-content:center; z-index:2;">
+            <div style="position:absolute; inset:0; background:rgba(0,0,0,0.75); display:flex; align-items:center; justify-content:center; z-index:2;">
               <span class="stock-badge stock-badge--out" style="font-size:11px; letter-spacing:0.05em; padding:4px 12px;">OUT OF STOCK</span>
             </div>
           ` : isLowStock ? `
@@ -1076,17 +1119,14 @@ function renderGrid(el) {
         </div>
 
         <!-- Add Button / Qty Stepper -->
-        <div style="margin-top:auto;">
-          ${isOutOfStock
-        ? `<button class="btn btn-secondary btn-full" disabled style="opacity:0.4; cursor:not-allowed; font-size:13px;">Add to Order</button>`
-        : inCart
-          ? `<div class="qty-counter" style="width:100%; justify-content:space-between;">
-                   <button class="qty-counter__btn qty-counter__btn--minus pos-dec-btn" data-id="${item.id}">-</button>
-                   <span class="qty-counter__value">${inCart.qty}</span>
-                   <button class="qty-counter__btn qty-counter__btn--plus pos-inc-btn" data-id="${item.id}" ${inCart.qty >= item.quantity ? 'disabled style="opacity:0.4;"' : ''}>+</button>
-                 </div>`
-          : `<button class="btn btn-secondary btn-full pos-add-btn" data-id="${item.id}">Add to Order</button>`
-      }
+        <div style="margin-top:auto;" class="card-bottom-actions">
+          <button class="btn btn-secondary btn-full pos-out-btn" disabled style="display:${isOutOfStock ? 'block' : 'none'}; opacity:0.4; cursor:not-allowed; font-size:13px;">Add to Order</button>
+          <div class="qty-counter" style="width:100%; justify-content:space-between; display:${(!isOutOfStock && inCart) ? 'flex' : 'none'};">
+             <button class="qty-counter__btn qty-counter__btn--minus pos-dec-btn" data-id="${item.id}">-</button>
+             <span class="qty-counter__value qty-display">${inCart ? inCart.qty : 0}</span>
+             <button class="qty-counter__btn qty-counter__btn--plus pos-inc-btn" data-id="${item.id}" ${inCart && inCart.qty >= item.quantity ? 'disabled style="opacity:0.4;"' : ''}>+</button>
+          </div>
+          <button class="btn btn-secondary btn-full pos-add-btn" data-id="${item.id}" style="display:${(!isOutOfStock && !inCart) ? 'block' : 'none'};">Add to Order</button>
         </div>
       </div>
     `;
@@ -2660,6 +2700,231 @@ async function submitOrder(el) {
     }))
   };
 
+  // ─── Kitchen Print Dispatch ───────────────────────────────────────────────
+  //
+  // Walk-in only: dispatches EXCLUSIVE items immediately on "Checkout" so the
+  // kitchen gets its ticket before the payment modal opens. Normal items never
+  // need a KOT for walk-ins (they have no KDS entity). Dine-in orders have their
+  // sub-tickets generated by the backend inside CreateOrder — this function is
+  // intentionally NOT called for dine-in (see guard at the call site).
+  //
+  // Printer-failure logic:
+  //  1. If the exclusive printer is already flagged offline (from a previous
+  //     failure), always show the reroute modal so the manager can confirm before
+  //     every KOT (option a: "always prompt until manager resets").
+  //  2. On a fresh dispatch, if no exclusive printer is mapped → show modal.
+  //  3. If the API call returns PRINTER_UNREACHABLE (500) → show modal AND set
+  //     the offline flag so future orders are also prompted.
+  //
+  const triggerKitchenPrint = async (cart, orderId, orderNumber) => {
+    // Only care about items not yet dispatched to kitchen
+    const unprintedItems = cart.filter(i => i.kitchen_status === 'PENDING_PRINT' || !i.kitchen_status);
+
+    // Only EXCLUSIVE items need a KOT for walk-in orders
+    // Use toUpperCase() comparison so casing differences never silently break this
+    const exclusiveItems = unprintedItems.filter(
+      i => ((i.item?.productGroup || i.item?.product_group || i.product_group) || '').toUpperCase() === 'EXCLUSIVE'
+    );
+
+    console.log('[KOT] triggerKitchenPrint called. orderId:', orderId, 'cart:', cart.map(i => ({ name: i.item?.name, pg: i.item?.productGroup || i.item?.product_group })));
+    console.log('[KOT] unprintedItems:', unprintedItems.length, ' exclusiveItems:', exclusiveItems.length);
+
+    if (exclusiveItems.length === 0) {
+      // Scenario 1: Normal items only — no KOT needed, proceed silently
+      console.warn('[KOT] No exclusive items found in cart — skipping KOT. Cart productGroups:', cart.map(i => i.item?.productGroup || i.item?.product_group || i.product_group || '(none)'));
+      showToast('No exclusive items detected — KOT skipped. Check item setup if this is wrong.', 'info', 4000);
+      return false;
+    }
+
+    const activeWs = getWorkspaceId();
+
+    // Check offline session flag (from a previous failure this session)
+    const offlineState = settingsStore.getExclusivePrinterOffline();
+
+    // Determine if we need the reroute modal before even trying the API:
+    //  - Printer was already flagged offline this session
+    //  (We no longer check mappings on the frontend; we let the backend attempt its default
+    //   routing, and if it fails, it returns 500 PRINTER_UNREACHABLE, which we catch below).
+    const needsModal = offlineState.offline;
+
+    // Helper: show banner and wire retry button
+    const showOfflineBanner = () => {
+      const banner = el.querySelector('#pos-exclusive-printer-offline-banner');
+      if (banner) {
+        banner.style.display = 'flex';
+        // Wire the retry button (replace to clear old listeners)
+        const retryBtn = banner.querySelector('#btn-retry-exclusive-printer');
+        if (retryBtn) {
+          const freshBtn = retryBtn.cloneNode(true);
+          retryBtn.replaceWith(freshBtn);
+          freshBtn.addEventListener('click', () => {
+            settingsStore.setExclusivePrinterOffline(false, null);
+            banner.style.display = 'none';
+            showToast('Exclusive printer reset — next KOT will try it again.', 'info', 3000);
+          });
+        }
+      }
+    };
+
+    // Helper: show the unified reroute modal, resolve with chosen printer ID or null
+    const showRerouteModal = (cause) => new Promise((resolve) => {
+      console.log("showRerouteModal V3 loaded");
+      
+      const escapeHtml = (unsafe) => {
+        if (!unsafe) return '';
+        return String(unsafe)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#039;");
+      };
+
+      const modal    = el.querySelector('#pos-fallback-printer-modal');
+      const iconEl   = el.querySelector('#pos-fallback-printer-icon');
+      const titleEl  = el.querySelector('#pos-fallback-printer-title');
+      const msgEl    = el.querySelector('#pos-fallback-printer-message');
+      const selectEl = el.querySelector('#pos-fallback-printer-select');
+
+      // Adapt look & message based on cause
+      if (cause === 'unreachable') {
+        iconEl.style.color = '#FF6B6B';
+        titleEl.textContent = 'Exclusive Printer Unreachable';
+        msgEl.textContent = 'The exclusive kitchen printer could not be reached. Reroute this ticket to the main workspace printer?';
+      } else {
+        iconEl.style.color = '#FFB703';
+        const wsName = activeWs === 'BAR_GRILL' ? 'Bar & Grill' : 'Restaurant';
+        titleEl.textContent = 'No Exclusive Printer Configured';
+        msgEl.textContent = `There is no exclusive printer set up for ${wsName}. Route this kitchen ticket to another available printer?`;
+      }
+
+      // Populate fallback printer list
+      const available = (settingsStore._dbPrinters || []).filter(p => p.workspace_id === activeWs);
+      if (available.length === 0) {
+        selectEl.innerHTML = '<option value="">No printers available in this workspace</option>';
+      } else {
+        selectEl.innerHTML = available.map(p =>
+          `<option value="${p.id}">${escapeHtml(p.name)} (${p.transport})</option>`
+        ).join('');
+      }
+
+      modal.style.display = 'flex';
+
+      const cancelBtn  = el.querySelector('#btn-fallback-printer-cancel');
+      const confirmBtn = el.querySelector('#btn-fallback-printer-confirm');
+
+      const cleanup = () => {
+        modal.style.display = 'none';
+        cancelBtn.replaceWith(cancelBtn.cloneNode(true));
+        confirmBtn.replaceWith(confirmBtn.cloneNode(true));
+      };
+
+      el.querySelector('#btn-fallback-printer-cancel').addEventListener('click', () => {
+        cleanup();
+        resolve(null); // User skipped KOT
+      });
+
+      el.querySelector('#btn-fallback-printer-confirm').addEventListener('click', () => {
+        const chosenId = el.querySelector('#pos-fallback-printer-select').value;
+        cleanup();
+        resolve(chosenId || null);
+      });
+    });
+
+    // Helper: actually call the API
+    const doDispatch = async (fallbackPrinterId) => {
+      const payload = {
+        order_id: orderId,
+        workspace_id: activeWs,
+        fallback_printer_id: fallbackPrinterId || '',
+        items: exclusiveItems.map(c => ({
+          item_id:       c.item.id,
+          entity_id:     c.item.entity || 'RESTAURANT',
+          name:          c.item.name,
+          unit_price:    c.item.sellingPrice || c.item.price || 0,
+          quantity:      c.qty,
+          product_group: (c.item.productGroup || c.item.product_group || c.product_group || '').toUpperCase(),
+          notes:         c.notes || ''
+        }))
+      };
+
+      let printerUnreachable = false;
+      try {
+        const result = await sendKitchenPrint(payload);
+        console.log('[KOT] sendKitchenPrint success:', result);
+        showToast(`Kitchen Ticket #${orderNumber} sent to exclusive printer.`, 'success', 3000);
+      } catch (err) {
+        console.error('[POS] Kitchen print API error:', err);
+        const msg = (err && err.message) || '';
+        // Backend returns 500 with message containing 'PRINTER_UNREACHABLE' or 'exclusive printer failed'
+        if (/printer_unreachable|exclusive printer failed|printer.*fail|unreachable/i.test(msg)) {
+          printerUnreachable = true;
+        } else {
+          // Non-printer error (network, auth, etc.) — toast and continue
+          showToast('Kitchen notification failed — order saved but printer may be offline.', 'error');
+        }
+      }
+
+      if (printerUnreachable) {
+        // Set the session offline flag and show the banner for future orders
+        settingsStore.setExclusivePrinterOffline(true, null);
+        showOfflineBanner();
+        // Show the modal so the user can reroute THIS ticket
+        const reroutePrinterId = await showRerouteModal('unreachable');
+        if (reroutePrinterId) {
+          // Retry the dispatch via the chosen fallback printer
+          const retryPayload = { ...payload, fallback_printer_id: reroutePrinterId };
+          try {
+            await sendKitchenPrint(retryPayload);
+            // Record the fallback printer ID in the offline state
+            settingsStore.setExclusivePrinterOffline(true, reroutePrinterId);
+            showToast(`Kitchen Ticket #${orderNumber} rerouted to fallback printer.`, 'success', 3000);
+          } catch (retryErr) {
+            console.error('[POS] Reroute print also failed:', retryErr);
+            showToast('Reroute also failed — KDS was notified but no physical ticket printed.', 'error');
+          }
+        } else {
+          showToast('KOT skipped. KDS was still notified.', 'info', 2500);
+        }
+      }
+
+      // Mark items as printed in local cart state
+      exclusiveItems.forEach(c => { c.kitchen_status = 'PRINTED'; });
+      posStore.updateCurrentCart(cart);
+      return true;
+    };
+
+    // ── Main dispatch decision tree ──
+    if (needsModal) {
+      // Printer not configured, or already flagged offline from a prior failure.
+      // Always prompt the reroute modal (user choice: always prompt until reset).
+      const cause = offlineState.offline ? 'unreachable' : 'not_configured';
+      const chosenPrinterId = await showRerouteModal(cause);
+      if (chosenPrinterId) {
+        return await doDispatch(chosenPrinterId);
+      } else {
+        showToast('KOT skipped by cashier.', 'info', 2000);
+        return false;
+      }
+    } else {
+      // Exclusive printer is configured and believed online — try direct dispatch
+      return await doDispatch(null);
+    }
+  };
+
+  // Wire the retry-connection button for any pre-rendered banner (if page was not re-rendered)
+  (() => {
+    const retryBtn = el.querySelector('#btn-retry-exclusive-printer');
+    if (retryBtn) {
+      retryBtn.addEventListener('click', () => {
+        settingsStore.setExclusivePrinterOffline(false, null);
+        const banner = el.querySelector('#pos-exclusive-printer-offline-banner');
+        if (banner) banner.style.display = 'none';
+        showToast('Exclusive printer reset — next KOT will try it again.', 'info', 3000);
+      });
+    }
+  })();
+
   try {
     const currentServer = posStore.getServer();
     let finalOrderId = targetOrderId;
@@ -2748,9 +3013,44 @@ async function submitOrder(el) {
         ? cart.filter(i => i.kitchen_status === 'PENDING_PRINT' || !i.kitchen_status)
         : cart;
       inventoryStore.depleteOrder(itemsToDeplete);
+
+      // ── Walk-In Stage 1: Checkout (cartStatus === 'new') ──────────────────
+      // Fire exclusive KOT → save the orderId so Stage 2 knows which order to settle
+      // → set cart to 'dispatched' → re-render button as 'Process Payment' → return.
+      // Dine-in sub-tickets are handled by the backend, so we don't call here for DINE_IN.
+      if (isWalkIn && cartStatus === 'new') {
+        console.log('[POS] Walk-in Stage 1 — firing KOT. isWalkIn:', isWalkIn, 'cartStatus:', cartStatus, 'orderId:', finalOrderId);
+        await triggerKitchenPrint(cart, finalOrderId, orderNumber);
+
+        // Persist orderId so the next click (Process Payment) can settle the right order.
+        // We reuse saveOpenTab which also sets cartStatus='dispatched' internally.
+        const ctx = posStore.getTableContext();
+        posStore.saveOpenTab(currentTable, cart, {
+          tableName: ctx.tableName || 'Takeout',
+          waiter: ctx.serverName || posStore.getServer()?.name || 'Staff',
+          guests: posStore.getGuests() || 1,
+          orderNumber,
+          orderId: finalOrderId,
+          discount: activeDiscount
+        });
+        posStore.setCartStatus(currentTable, 'dispatched');
+
+        ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: currentTable, orderNumber, items: cart } });
+
+        if (orderBtn) {
+          orderBtn.disabled = false;
+        }
+        renderCart(el); // Button re-renders to green 'Process Payment ₦X'
+        showToast('Kitchen ticket sent! Select payment method and click Process Payment.', 'success', 4000);
+        return; // ← Stop here; Stage 2 (Process Payment) is a separate click
+      }
     }
 
-    if (isWalkIn || cartStatus === 'dispatched') {
+    // ── Walk-In Stage 2 / Dine-In Settlement ────────────────────────────────
+    // This block only runs when:
+    //  - Walk-in: cartStatus === 'dispatched' (second click = Process Payment)
+    //  - Dine-in: cartStatus === 'dispatched' (Settle Bill)
+    if (cartStatus === 'dispatched') {
       let pOrderId = finalOrderId;
       let pWaiter = currentServer.name;
       let pStaffId = currentServer.id;
@@ -2761,6 +3061,13 @@ async function submitOrder(el) {
         pWaiter = settleData?.waiter || currentServer.name;
         pStaffId = settleData?.serverStaffId || currentServer.id;
         pStaffRole = settleData?.serverRole || currentServer.role;
+      } else {
+        // Walk-in Stage 2: read the orderId that was saved in Stage 1 (saveOpenTab)
+        const walkInSettle = posStore.getSettleData(currentTable);
+        if (walkInSettle?.orderId) pOrderId = walkInSettle.orderId;
+        pWaiter = walkInSettle?.waiter || currentServer.name;
+        pStaffId = walkInSettle?.serverStaffId || currentServer.id;
+        pStaffRole = walkInSettle?.serverRole || currentServer.role;
       }
 
       const orderData = {
@@ -2774,15 +3081,20 @@ async function submitOrder(el) {
         waiter: pWaiter,
         serverStaffId: pStaffId,
         serverRole: pStaffRole,
-        initialPaymentMethod: selectedPaymentMethod
+        initialPaymentMethod: selectedPaymentMethod,
+        startTime: new Date().toISOString(),
+        date: new Date().toISOString(),
+        created_at: new Date().toISOString()
       };
 
       import(`../components/paymentProcessor.js?v=${Date.now()}`).then(({ paymentProcessor }) => {
-        paymentProcessor.open(orderData, (recordedBatch, processedOrder) => {
+        paymentProcessor.open(orderData, async (recordedBatch, processedOrder) => {
           showToast(`Order paid & processed! (Server: ${processedOrder.waiter})`, 'success');
 
           amountPaid = null;
           calculatedTip = 0;
+
+          let didPrintKitchen = false;
 
           if (!isWalkIn) {
             // Settlement clears only this specific order's tab.
@@ -2792,6 +3104,8 @@ async function submitOrder(el) {
             posStore.completeSettlement(currentTable, settledOrderId);
             updatePendingBillsCount(el);
             renderPendingBillsModal(el);
+          } else {
+            // Backend auto-prints kitchen tickets sequentially before receipts
           }
 
           posStore.resetOrderState();
@@ -2812,6 +3126,8 @@ async function submitOrder(el) {
           ws.send({ type: 'CFD_PAYMENT_SUCCESS', payload: paymentPayload });
           posStore.broadcastPaymentSuccess(paymentPayload);
           ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: processedOrder.table, orderNumber, items: [] } });
+          
+          return didPrintKitchen;
         });
       });
 
@@ -2821,40 +3137,9 @@ async function submitOrder(el) {
       }
     } else {
       // Dine-in: Save as open tab (new or dirty)
-      // 1) Immediately fire kitchen print — no confirmation dialog, no blocking.
-      const unprintedItems = cart.filter(i => i.kitchen_status === 'PENDING_PRINT' || !i.kitchen_status);
-      if (unprintedItems.length > 0) {
-        // Fire-and-forget: the server creates sub-tickets and prints in a goroutine.
-        // We don't await so the UI stays responsive and the modal opens instantly.
-        sendKitchenPrint({
-          order_id: finalOrderId,
-          items: unprintedItems.map(c => ({
-            item_id: c.item.id,
-            entity_id: c.item.entity || 'RESTAURANT',
-            name: c.item.name,
-            unit_price: c.item.sellingPrice || c.item.price || 0,
-            quantity: c.qty,
-            notes: c.notes || ''
-          }))
-        })
-        .then(() => {
-          showToast(`Order Ticket #${orderNumber} sent to kitchen.`, 'success', 3000);
-        })
-        .catch(kitchenErr => {
-          console.error('[POS] Kitchen print API error:', kitchenErr);
-          showToast('Kitchen notification failed — order saved but KDS may not update.', 'error');
-        });
+      // 1) Backend automatically prints kitchen tickets for new items synchronously
 
-        // Mark as printed locally so they don't print again on tab update
-        cart.forEach(c => {
-          if (c.kitchen_status === 'PENDING_PRINT' || !c.kitchen_status) {
-            c.kitchen_status = 'PRINTED';
-          }
-        });
-        posStore.updateCurrentCart(cart);
-      }
-
-      // 2) Save tab state and update floor plan
+  // 2) Save tab state and update floor plan
       const ctx = posStore.getTableContext();
       posStore.saveOpenTab(currentTable, cart, {
         tableName: ctx.tableName || `Table ${currentTable}`,
@@ -2883,7 +3168,18 @@ async function submitOrder(el) {
 
       ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: currentTable, orderNumber, items: cart } });
 
-      // 3) Immediately show the post-kitchen modal (Settle / Pending Bills)
+      // 3) Immediately trigger KOT for any unprinted exclusive items before showing modal
+      const unprintedExclusive = cart.filter(
+        i => (i.kitchen_status === 'PENDING_PRINT' || !i.kitchen_status) && 
+             ((i.item?.productGroup || i.item?.product_group || i.product_group) || '').toUpperCase() === 'EXCLUSIVE'
+      );
+
+      if (unprintedExclusive.length > 0) {
+        console.log('[POS] Dine-in Stage — firing exclusive KOT before modal.');
+        await triggerKitchenPrint(cart, finalOrderId, orderNumber);
+      }
+
+      // 4) Now show the post-kitchen modal (Settle / Pending Bills)
       const modal = el.querySelector('#pos-post-kitchen-modal');
       if (modal) {
         modal.style.display = 'flex';

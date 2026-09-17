@@ -590,7 +590,6 @@ function renderRoster(container) {
                       <div style="flex:1; min-width:0;">
                         <div style="display:flex; align-items:center; justify-content:space-between; gap:4px;">
                           <span class="roster-shift-name" style="font-weight:700; color:var(--color-on-surface); font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; display:flex; align-items:center; gap:6px;">
-                            <span style="display:inline-block; width:6px; height:6px; border-radius:50%; background:${staffColor}; flex-shrink:0;"></span>
                             ${s.employeeName.split(' ')[0]}
                           </span>
                           <span class="roster-shift-badge ${badgeClass}">

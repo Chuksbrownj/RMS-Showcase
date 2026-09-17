@@ -45,10 +45,15 @@ func (f *Formatter) FormatSubTicket(ticket models.SubTicket) []byte {
 		tableDisplay = "N/A"
 	}
 
+	workspaceName := "Restaurant"
+	if ticket.OriginWorkspace == "BAR_GRILL" {
+		workspaceName = "Bar & Grill"
+	}
+
 	buf.Write(escInit)
 	buf.Write(escCenter)
 	buf.Write(escBold)
-	buf.WriteString(fmt.Sprintf("[ %s ]\n", ticket.EntityID))
+	buf.WriteString(fmt.Sprintf("[ %s ]\n", workspaceName))
 	buf.Write(escUnbold)
 	if ticket.OrderNumber > 0 {
 		buf.WriteString(fmt.Sprintf("Order #%d\n", ticket.OrderNumber))

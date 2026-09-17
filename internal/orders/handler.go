@@ -213,7 +213,7 @@ func (h *Handler) UpdateOrderItems(c *fiber.Ctx) error {
 		}
 	}
 
-	updatedOrder, newSubTickets, diffItems, err := h.service.UpdateOrderItems(order, req.Items)
+	updatedOrder, _, diffItems, err := h.service.UpdateOrderItems(order, req.Items)
 	if err != nil {
 		return fiber.NewError(fiber.StatusUnprocessableEntity, err.Error())
 	}
@@ -222,15 +222,8 @@ func (h *Handler) UpdateOrderItems(c *fiber.Ctx) error {
 		return err
 	}
 
-	for _, st := range newSubTickets {
-		h.hub.BroadcastKDSNewSubticket(st.EntityID, st)
-
-		go func(ticket models.SubTicket) {
-			if err := h.printer.PrintSubTicket(ticket); err != nil {
-				log.Printf("[ORDER] print failed for updated sub-ticket %s: %v", ticket.SubTicketID, err)
-			}
-		}(st)
-	}
+	// Automatic printing/broadcasting is disabled here.
+	// The frontend explicitly calls /api/v1/kitchen/print to handle KDS/Hardware printing with fallback logic.
 
 	h.broadcastStockDeductions(diffItems)
 
@@ -331,22 +324,15 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		go h.db.RecordAuditLog(scope.UserID, "", scope.WorkspaceScope, "ORDER_CREATED", "Created order "+order.OrderID+" for table "+order.TableID, "LOW")
 	}
 
-	// Persist the order and reserve stock atomically: if any line is already sold out
-	// (another terminal grabbed the last unit) or the write fails, the whole transaction
-	// rolls back so no ghost order row, kitchen ticket, or ghost stock deduction is left.
+
+
+	// Persist the order and reserve stock atomically
 	if err := h.persistOrderAtomic(order, order.Items); err != nil {
 		return err
 	}
 
-	for _, st := range order.SubTickets {
-		h.hub.BroadcastKDSNewSubticket(st.EntityID, st)
-
-		go func(ticket models.SubTicket) {
-			if err := h.printer.PrintSubTicket(ticket); err != nil {
-				log.Printf("[ORDER] print failed for sub-ticket %s: %v", ticket.SubTicketID, err)
-			}
-		}(st)
-	}
+	// Automatic printing/broadcasting is disabled here.
+	// The frontend explicitly calls /api/v1/kitchen/print to handle KDS/Hardware printing with fallback logic.
 
 	h.broadcastStockDeductions(order.Items)
 
@@ -637,8 +623,10 @@ func (h *Handler) RetryPrint(c *fiber.Ctx) error {
 
 func (h *Handler) PrintKitchen(c *fiber.Ctx) error {
 	var req struct {
-		OrderID string             `json:"order_id"`
-		Items   []models.OrderItem `json:"items"`
+		OrderID           string             `json:"order_id"`
+		WorkspaceID       string             `json:"workspace_id"`
+		FallbackPrinterID string             `json:"fallback_printer_id"`
+		Items             []models.OrderItem `json:"items"`
 	}
 
 	if err := c.BodyParser(&req); err != nil {
@@ -660,32 +648,104 @@ func (h *Handler) PrintKitchen(c *fiber.Ctx) error {
 	}
 
 	now := time.Now()
-	grouped := make(map[models.EntityID][]models.OrderItem)
+	
+	subTicketsToPrint := make(map[string]*models.SubTicket)
+	needsDBUpdate := false
+
+	unmappedItems := make(map[models.EntityID][]models.OrderItem)
+	hasExclusive := false
+
 	for _, item := range req.Items {
-		entity := item.EntityID
-		if entity == "" {
-			entity = models.EntityRestaurant
+		if strings.ToUpper(string(item.ProductGroup)) == string(models.ProductGroupExclusive) {
+			hasExclusive = true
+			foundInDB := false
+			for i := range order.SubTickets {
+				for _, stItem := range order.SubTickets[i].Items {
+					if stItem.ItemID == item.ItemID {
+						subTicketsToPrint[order.SubTickets[i].SubTicketID] = &order.SubTickets[i]
+						foundInDB = true
+						break
+					}
+				}
+				if foundInDB {
+					break
+				}
+			}
+			
+			if !foundInDB {
+				entity := models.EntityKitchen
+				unmappedItems[entity] = append(unmappedItems[entity], item)
+			}
 		}
-		grouped[entity] = append(grouped[entity], item)
 	}
 
-	for entityID, items := range grouped {
-		st := models.SubTicket{
-			SubTicketID:   fmt.Sprintf("sub_%s", generateShortID()),
-			ParentOrderID: req.OrderID,
-			EntityID:      entityID,
-			Items:         items,
-			Status:        models.SubTicketPending,
-			CreatedAt:     now,
+	if !hasExclusive {
+		return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": "ok", "message": "no exclusive items to print"})
+	}
+
+	for entityID, items := range unmappedItems {
+		var targetPrinterIDs []string
+		if req.FallbackPrinterID != "" {
+			targetPrinterIDs = append(targetPrinterIDs, req.FallbackPrinterID)
 		}
 
-		h.hub.BroadcastKDSNewSubticket(st.EntityID, st)
+		st := models.SubTicket{
+			SubTicketID:      fmt.Sprintf("sub_%s", generateShortID()),
+			ParentOrderID:    req.OrderID,
+			TableID:          order.TableID,
+			TableLabel:       order.TableLabel,
+			OrderNumber:      order.OrderNumber,
+			OriginWorkspace:  models.WorkspaceID(req.WorkspaceID),
+			EntityID:         entityID,
+			TargetPrinterIDs: targetPrinterIDs,
+			Items:            items,
+			Status:           models.SubTicketPending,
+			CreatedAt:        now,
+		}
+		
+		order.SubTickets = append(order.SubTickets, st)
+		subTicketsToPrint[st.SubTicketID] = &order.SubTickets[len(order.SubTickets)-1]
+		needsDBUpdate = true
+	}
 
-		go func(ticket models.SubTicket) {
-			if err := h.printer.PrintSubTicket(ticket); err != nil {
-				log.Printf("[ORDER] print failed for sub-ticket %s: %v", ticket.SubTicketID, err)
+	if req.FallbackPrinterID != "" {
+		for _, st := range subTicketsToPrint {
+			hasFallback := false
+			for _, pid := range st.TargetPrinterIDs {
+				if pid == req.FallbackPrinterID {
+					hasFallback = true
+					break
+				}
 			}
-		}(st)
+			if !hasFallback {
+				st.TargetPrinterIDs = append(st.TargetPrinterIDs, req.FallbackPrinterID)
+				needsDBUpdate = true
+			}
+		}
+	}
+
+	if needsDBUpdate {
+		if err := h.db.PersistOrder(order); err != nil {
+			log.Printf("[ORDER] db persist failed for order %s: %v", order.OrderID, err)
+		}
+	}
+
+	var printErrors []error
+
+	for _, st := range subTicketsToPrint {
+		h.hub.BroadcastKDSNewSubticket(st.EntityID, *st)
+		
+		if err := h.printer.PrintSubTicket(*st); err != nil {
+			log.Printf("[ORDER] print failed for sub-ticket %s: %v", st.SubTicketID, err)
+			printErrors = append(printErrors, err)
+		}
+	}
+
+	if len(printErrors) > 0 {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
+			"status": "PRINTER_UNREACHABLE",
+			"error":  fmt.Sprintf("exclusive printer failed: %v", printErrors[0]),
+		})
 	}
 
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": "ok"})

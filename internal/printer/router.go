@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -24,6 +25,7 @@ type Router struct {
 	db        database.DB
 	formatter *Formatter
 	hub       *websocket.Hub
+	mu        sync.Mutex
 }
 
 func NewRouter(formatter *Formatter, db database.DB, hub *websocket.Hub) *Router {
@@ -50,67 +52,129 @@ func (r *Router) PrintSubTicket(ticket models.SubTicket) error {
 		return fmt.Errorf("database not initialized")
 	}
 	
-	// Fallback routing: route to the default printer for the origin workspace
-	printers, err := r.db.GetPrintersByWorkspace(string(ticket.OriginWorkspace))
-	if err != nil {
-		return fmt.Errorf("failed to get printers for workspace %s: %w", ticket.OriginWorkspace, err)
-	}
-	
-	var targetPrinter *models.PrinterConfig
-	for _, p := range printers {
-		if !p.Enabled {
-			continue
+	var targetPrinters []*models.PrinterConfig
+
+	// 1. If explicit TargetPrinterIDs are provided, look them up.
+	if len(ticket.TargetPrinterIDs) > 0 {
+		for _, targetID := range ticket.TargetPrinterIDs {
+			p, err := r.db.GetPrinter(targetID)
+			if err == nil && p.Enabled {
+				targetPrinters = append(targetPrinters, &p)
+			}
 		}
-		if p.IsDefault {
-			targetPrinter = &p
+	}
+
+	// 2. Centralized Hardware Routing based on entity/product group
+	isExclusive := false
+	for _, item := range ticket.Items {
+		if item.ProductGroup == models.ProductGroupExclusive {
+			isExclusive = true
 			break
 		}
 	}
+
+	if len(targetPrinters) == 0 {
+		settings, _ := r.db.GetSettings()
+		if hwRaw, ok := settings["hardware"]; ok {
+			if hwMap, ok := hwRaw.(map[string]interface{}); ok {
+				// Determine which mapping map to use
+				mappingKey := ""
+
+				if isExclusive {
+					mappingKey = "exclusivePrinters"
+				} else if ticket.EntityID == models.EntityKitchen {
+					mappingKey = "kitchenPrinters"
+				} else if ticket.EntityID == models.EntityBar {
+					mappingKey = "barPrinters"
+				}
+
+				if mappingKey != "" {
+					if mapRaw, ok := hwMap[mappingKey]; ok {
+						if typeMap, ok := mapRaw.(map[string]interface{}); ok {
+							mappedRaw, ok := typeMap[string(ticket.OriginWorkspace)]
+
+							if ok {
+								if mappedArr, ok := mappedRaw.([]interface{}); ok {
+									for _, idRaw := range mappedArr {
+										if idStr, ok := idRaw.(string); ok {
+											p, err := r.db.GetPrinter(idStr)
+											if err == nil && p.Enabled {
+												targetPrinters = append(targetPrinters, &p)
+											}
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// 2. Fallback routing: route to the default printer for the origin workspace.
+	// EXCLUSIVE items MUST fail hard if their designated printer is missing.
+	if len(targetPrinters) == 0 && !isExclusive {
+		printers, err := r.db.GetPrintersByWorkspace(string(ticket.OriginWorkspace))
+		if err != nil {
+			return fmt.Errorf("failed to get printers for workspace %s: %w", ticket.OriginWorkspace, err)
+		}
+		
+		for _, p := range printers {
+			if p.Enabled && p.IsDefault {
+				// We need a copy of the value, otherwise we append pointers to loop var
+				pCopy := p
+				targetPrinters = append(targetPrinters, &pCopy)
+				break
+			}
+		}
+	}
 	
-	if targetPrinter == nil {
+	if len(targetPrinters) == 0 {
 		return fmt.Errorf("no explicit route or default printer configured for workspace %s", ticket.OriginWorkspace)
 	}
 
 	data := r.formatter.FormatSubTicket(ticket)
 	
-	err = r.PrintToPrinter(targetPrinter.ID, data)
-	if err != nil {
-		// Suppress error to the frontend and queue the job
-		log.Printf("[PRINTER] Job failed (%s), queuing: %v", targetPrinter.ID, err)
-		
-		summary := fmt.Sprintf("%d items", len(ticket.Items))
-		if len(ticket.Items) > 0 {
-			summary = ticket.Items[0].Name
-			if len(ticket.Items) > 1 {
-				summary += fmt.Sprintf(" + %d more", len(ticket.Items)-1)
+	// Print to all targets
+	for _, targetPrinter := range targetPrinters {
+		err := r.PrintToPrinter(targetPrinter.ID, data)
+		if err != nil {
+			log.Printf("[PRINTER] Job failed (%s), queuing: %v", targetPrinter.ID, err)
+			
+			summary := fmt.Sprintf("%d items", len(ticket.Items))
+			if len(ticket.Items) > 0 {
+				summary = ticket.Items[0].Name
+				if len(ticket.Items) > 1 {
+					summary += fmt.Sprintf(" + %d more", len(ticket.Items)-1)
+				}
+			}
+
+			job := models.PrintJob{
+				ID:           "print_" + uuid.NewString()[:8],
+				OrderID:      ticket.ParentOrderID,
+				WorkspaceID:  string(ticket.OriginWorkspace),
+				PrinterID:    targetPrinter.ID,
+				ItemsSummary: summary,
+				Payload:      data,
+				Status:       models.PrintJobStatusFailed,
+				ErrorMessage: err.Error(),
+				CreatedAt:    time.Now().Unix(),
+				UpdatedAt:    time.Now().Unix(),
+			}
+
+			if dbErr := r.db.CreatePrintJob(job); dbErr != nil {
+				log.Printf("[PRINTER] Failed to save print job to queue: %v", dbErr)
+			}
+			
+			if r.hub != nil {
+				r.hub.BroadcastPrintJobQueued(map[string]interface{}{"job": job})
 			}
 		}
-
-		job := models.PrintJob{
-			ID:           "print_" + uuid.NewString()[:8],
-			OrderID:      ticket.ParentOrderID,
-			WorkspaceID:  string(ticket.OriginWorkspace),
-			PrinterID:    targetPrinter.ID,
-			ItemsSummary: summary,
-			Payload:      data,
-			Status:       models.PrintJobStatusFailed,
-			ErrorMessage: err.Error(),
-			CreatedAt:    time.Now().Unix(),
-			UpdatedAt:    time.Now().Unix(),
-		}
-		
-		if dbErr := r.db.CreatePrintJob(job); dbErr != nil {
-			log.Printf("[PRINTER] Failed to save print job to queue: %v", dbErr)
-		}
-		
-		if r.hub != nil {
-			r.hub.BroadcastPrintJobQueued(map[string]interface{}{"job": job})
-		}
-		
-		// Return nil so the frontend thinks the order was completely successful
-		return nil
 	}
-	
+
+	// Always return nil so the frontend thinks the order was completely successful
+	// The failed jobs are queued and handled by the print retry system
 	return nil
 }
 
@@ -152,8 +216,15 @@ func (r *Router) PrintRaw(data []byte) error {
 	return fmt.Errorf("PrintRaw without explicit printer_id is unsupported")
 }
 
-// PrintToPrinter sends raw bytes to a specific printer by its ID.
 func (r *Router) PrintToPrinter(printerID string, data []byte) error {
+	r.mu.Lock()
+	defer func() {
+		// Add a short delay before unlocking to give Windows COM port drivers
+		// time to fully release the file handle.
+		time.Sleep(500 * time.Millisecond)
+		r.mu.Unlock()
+	}()
+
 	if r.db == nil {
 		return fmt.Errorf("database not initialized")
 	}

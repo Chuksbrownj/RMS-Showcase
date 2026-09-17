@@ -382,17 +382,18 @@ class PaymentProcessor {
       this.close();
       
       // 5. Fire callback (which updates tables, clears POS state, notifies CFD)
+      let skipReceipt = false;
       if (this.onSuccess) {
-        this.onSuccess(recordedBatch, this.orderData);
+        skipReceipt = await this.onSuccess(recordedBatch, this.orderData);
       }
       
       // 6. Handle receipt printing
-      if (this.isSplit) {
+      if (this.isSplit && !skipReceipt) {
         // Split bill: show the dialog so the waiter can choose master or per-payer receipts
         if (printOptionsDialog) {
           printOptionsDialog.open(this.orderData, recordedBatch);
         }
-      } else {
+      } else if (!skipReceipt) {
         // Single payer: auto-print master receipt silently — no dialog needed
         import('../receiptPrinter.js').then(({ printReceipt }) => {
           const printPayload = {

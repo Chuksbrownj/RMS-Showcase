@@ -1011,6 +1011,14 @@ function initRealtime() {
 
 export function showToast(message, type = 'info') {
   const container = document.getElementById('toast-container');
+  if (!container) return;
+
+  // Deduplicate: Check if a toast with this exact message is already displayed
+  const existingToasts = container.querySelectorAll('.toast span:last-child');
+  for (const span of existingToasts) {
+    if (span.textContent === message) return;
+  }
+
   const el = document.createElement('div');
   el.className = `toast toast--${type}`;
 

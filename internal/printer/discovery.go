@@ -77,15 +77,11 @@ func discoverUSBPrinters() []DiscoveredPrinter {
 			return printers
 		}
 		for _, name := range names {
-			lower := strings.ToLower(name)
-			// Filter for thermal/POS printer brands
-			if isThermalPrinter(lower) {
-				printers = append(printers, DiscoveredPrinter{
-					Name:      name,
-					Transport: "USB",
-					Address:   name,
-				})
-			}
+			printers = append(printers, DiscoveredPrinter{
+				Name:      name,
+				Transport: "USB",
+				Address:   name,
+			})
 		}
 	} else {
 		// Linux: check common USB printer device paths

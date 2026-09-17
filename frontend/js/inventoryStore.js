@@ -517,6 +517,7 @@ class InventoryStore {
     const backendPayload = this._toBackend(target);
     try {
       await upsertInventory(backendPayload);
+      await this.syncWithBackend();
     } catch(err) {
       console.error('[InventoryStore] saveItem to backend failed', err);
       throw err;

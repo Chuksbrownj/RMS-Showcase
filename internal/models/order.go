@@ -57,10 +57,11 @@ type SubTicket struct {
 	TableLabel      string          `json:"table_label,omitempty"`
 	OrderNumber     int             `json:"order_number,omitempty"`
 	EntityID        EntityID        `json:"entity_id"`
-	OriginWorkspace WorkspaceID     `json:"origin_workspace,omitempty"`
-	Items           []OrderItem     `json:"items"`
-	Status          SubTicketStatus `json:"status"`
-	CreatedAt       time.Time       `json:"created_at"`
+	OriginWorkspace  WorkspaceID     `json:"origin_workspace,omitempty"`
+	TargetPrinterIDs []string        `json:"target_printer_ids,omitempty"`
+	Items            []OrderItem     `json:"items"`
+	Status           SubTicketStatus `json:"status"`
+	CreatedAt        time.Time       `json:"created_at"`
 }
 
 type MasterOrder struct {
@@ -98,10 +99,11 @@ type CreateOrderRequest struct {
 }
 
 type OrderItemRequest struct {
-	ItemID   string   `json:"item_id"`
-	EntityID EntityID `json:"entity_id"`
-	Quantity int      `json:"quantity"`
-	Notes    string   `json:"notes,omitempty"`
+	ItemID       string       `json:"item_id"`
+	EntityID     EntityID     `json:"entity_id"`
+	ProductGroup ProductGroup `json:"product_group,omitempty"`
+	Quantity     int          `json:"quantity"`
+	Notes        string       `json:"notes,omitempty"`
 }
 
 type InventoryRecord struct {

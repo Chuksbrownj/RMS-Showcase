@@ -25,11 +25,8 @@ export function apiOrigin() {
 function buildHeaders(endpoint, extra = {}) {
   const headers = { 'Content-Type': 'application/json', ...extra };
   
-  // Check all possible key variants to eliminate key-mismatch bugs
-  const token = 
-    localStorage.getItem('rms_auth_token') || 
-    localStorage.getItem('auth_token') || 
-    localStorage.getItem('token');
+  // Use the canonical getToken() which checks both localStorage AND sessionStorage
+  const token = getToken();
 
   if (token && token !== 'undefined' && token !== 'null') {
     headers['Authorization'] = `Bearer ${token}`;
@@ -41,7 +38,7 @@ function buildHeaders(endpoint, extra = {}) {
   }
 
   // Add workspace context header if available
-  const userData = localStorage.getItem('rms_user_data');
+  const userData = localStorage.getItem('rms_user_data') || sessionStorage.getItem('rms_user_data');
   if (userData) {
     try {
       const user = JSON.parse(userData);
@@ -96,6 +93,7 @@ export const api = {
   get: (path) => request('GET', '/api/v1' + path),
   post: (path, body) => request('POST', '/api/v1' + path, body),
   put: (path, body) => request('PUT', '/api/v1' + path, body),
+  patch: (path, body) => request('PATCH', '/api/v1' + path, body),
   delete: (path) => request('DELETE', '/api/v1' + path)
 };
 

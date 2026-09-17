@@ -81,8 +81,9 @@ class PosStore {
 
         try {
           // 1. Fetch active orders from backend
-          const ordersRes = await fetch('/api/v1/orders/active', {
-            headers: { 'Authorization': `Bearer ${getToken()}` },
+          const ordersRes = await fetch(`/api/v1/orders/active?_t=${Date.now()}`, {
+            headers: { 'Authorization': `Bearer ${getToken()}`, 'Cache-Control': 'no-cache, no-store, must-revalidate' },
+            cache: 'no-store',
             signal
           });
           if (ordersRes.ok) {

@@ -157,7 +157,8 @@ class KdsStore {
         name: i.name || i.item?.name || 'Item',
         qty: i.qty || i.quantity || 1,
         notes: i.notes || '',
-        price: i.price || i.item?.sellingPrice || i.item?.price || 0
+        price: i.price || i.item?.sellingPrice || i.item?.price || 0,
+        product_group: i.product_group || i.productGroup || ''
       })),
       time: 'Just now',
       status: 'PENDING',
@@ -181,11 +182,14 @@ class KdsStore {
       table: st.table_id || st.table || '12',
       orderType: st.order_type || st.orderType || 'DINE_IN',
       originWorkspace: st.origin_workspace || st.originWorkspace || '',
+      entity_id: st.entity_id || st.entityId || '',
       items: (st.items || []).map(i => ({
         name: i.name || i.item_id || 'Item',
         qty: i.quantity || i.qty || 1,
         notes: i.notes || '',
-        price: i.unit_price || i.price || 0
+        price: i.unit_price || i.price || 0,
+        // Preserve product_group so resolveItemCategory can correctly classify EXCLUSIVE items
+        product_group: i.product_group || i.productGroup || ''
       })),
       time: 'Just now',
       status: st.status || 'PENDING',

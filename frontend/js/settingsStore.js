@@ -104,6 +104,9 @@ const DEFAULT_SETTINGS = {
     xprinterPrinterName: 'XP-80T',
     discoveredPrinters: [],
     selectedDiscoveredPrinter: '',
+    // Session-only state (not persisted to localStorage): tracks exclusive printer failures
+    isExclusivePrinterOffline: false,
+    exclusivePrinterOfflineFallbackId: null,
     /**
      * Workspace-routed printer registry.
      * Each entry:
@@ -381,6 +384,28 @@ class SettingsStore {
   getTaxes() { return { ...this.state.taxes }; }
   getReceipts() { return { ...this.state.receipts }; }
   getHardware() { return { ...this.state.hardware }; }
+
+  /**
+   * Sets the exclusive printer offline flag for this session.
+   * @param {boolean} offline - true = printer is offline, false = reset
+   * @param {string|null} fallbackId - the printer ID being used as fallback
+   */
+  setExclusivePrinterOffline(offline, fallbackId = null) {
+    this.state.hardware.isExclusivePrinterOffline = !!offline;
+    this.state.hardware.exclusivePrinterOfflineFallbackId = offline ? (fallbackId || null) : null;
+    this._notify();
+  }
+
+  /**
+   * Returns the current exclusive printer offline status for this session.
+   * @returns {{ offline: boolean, fallbackId: string|null }}
+   */
+  getExclusivePrinterOffline() {
+    return {
+      offline: !!this.state.hardware.isExclusivePrinterOffline,
+      fallbackId: this.state.hardware.exclusivePrinterOfflineFallbackId || null
+    };
+  }
 
   getCFD() {
     const cfd = { ...this.state.cfd };

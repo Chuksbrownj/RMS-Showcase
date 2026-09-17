@@ -5,6 +5,7 @@
  */
 
 import { getCurrentUser, getToken } from '../auth.js';
+import { api } from '../api.js';
 import { settingsStore, PRINTER_OPTIONS, CURRENCY_OPTIONS } from '../settingsStore.js';
 import { CURRENCY_OPTIONS as CONST_CURRENCY_OPTIONS } from '../constants.js';
 import { showToast } from '../main.js';
@@ -422,6 +423,27 @@ function renderHardwareTab() {
         </div>
       </div>
 
+
+      <!-- ═══════════════════════════════════════════════════════════
+           Exclusive Item Printer Routing
+           ═══════════════════════════════════════════════════════════ -->
+      <div id="exclusive-printers-card" style="padding:16px; background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+          <div>
+            <h4 class="text-label-md text-on-surface-variant" style="text-transform:uppercase; letter-spacing:0.05em; font-weight:800;">Exclusive Item Printer Routing</h4>
+            <p style="font-size:11px; color:var(--color-on-surface-variant); margin-top:4px; font-weight:600;">
+              Map specific physical printers for Exclusive items, per workspace. If left blank, the POS will prompt for a fallback printer.
+            </p>
+          </div>
+          <button id="btn-add-exclusive-printer" class="btn btn-primary" disabled style="display:flex; background:#22c55e; color:#fff; font-weight:800; font-size:12px; gap:6px; opacity:0.5; cursor:not-allowed;">
+            <span class="material-symbols-outlined" style="font-size:16px;">add</span> Assign Printer
+          </button>
+        </div>
+        
+        <div id="exclusive-printers-container" style="display:flex; flex-direction:column; gap:8px;">
+           <p style="font-size:12px; color:var(--color-on-surface-variant); text-align:center;">Loading routing configuration...</p>
+        </div>
+      </div>
 
       <!-- Peripherals -->
       <div style="display:flex; flex-direction:column; gap:12px; padding:16px; background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px;">
@@ -1573,9 +1595,169 @@ function bindEvents(el) {
           else showToast('Delete failed', 'error');
         });
       });
+
+      renderExclusivePrinterRouting(currentPrinterFilter);
     } catch (e) {
       if (list) list.innerHTML = `<p style="color:#ef4444; font-size:12px; padding:8px;">Failed to load printers: ${e.message}</p>`;
     }
+  }
+
+  function renderExclusivePrinterRouting(filter = 'ALL') {
+    const container = el.querySelector('#exclusive-printers-container');
+    if (!container) return;
+
+    const printers = settingsStore._dbPrinters || [];
+    const hardware = settingsStore.getHardware();
+    const mappings = hardware.exclusivePrinters || {};
+
+    const workspaces = ['RESTAURANT', 'BAR_GRILL'].filter(ws => filter === 'ALL' || ws === filter);
+    
+    let html = '';
+    workspaces.forEach(ws => {
+      const mappedPrinters = mappings[ws] || [];
+      const wsName = ws === 'BAR_GRILL' ? 'Bar & Grill' : 'Restaurant';
+
+      html += `<div style="margin-top: ${filter === 'ALL' && html !== '' ? '16px' : '0'};">`;
+      if (filter === 'ALL') {
+        html += `<h5 style="font-size:12px; font-weight:800; color:var(--color-on-surface); margin-bottom:8px; text-transform:uppercase; opacity:0.7;">${wsName} Routing</h5>`;
+      }
+
+      if (mappedPrinters.length === 0) {
+        html += `
+          <div style="text-align:center; padding:12px; color:var(--color-on-surface-variant); border:1px dashed var(--color-surface-container-high); border-radius:8px;">
+            <span class="material-symbols-outlined" style="font-size:24px; opacity:0.3; display:block; margin-bottom:4px;">route</span>
+            <p style="font-size:11px; font-weight:600;">No exclusive printers assigned for ${wsName}.</p>
+          </div>`;
+      } else {
+        html += `<div style="display:flex; flex-direction:column; gap:8px;">`;
+        mappedPrinters.forEach(pid => {
+          const p = printers.find(pr => pr.id === pid);
+          if (!p) return;
+          html += `
+            <div style="display:flex; align-items:center; gap:10px; padding:10px 12px; background:var(--color-surface-container); border-radius:8px; border:1px solid var(--color-surface-container-high);">
+              <span class="material-symbols-outlined" style="font-size:22px; color:${p.transport === 'WIFI' ? '#38bdf8' : '#a78bfa'};">${p.transport === 'WIFI' ? 'wifi' : 'bluetooth'}</span>
+              <div style="flex:1; min-width:0;">
+                <div style="font-weight:700; font-size:13px; display:flex; align-items:center; gap:6px;">
+                  ${escapeHtml(p.name)}
+                  ${p.is_default ? '<span style="font-size:10px; background:#22c55e; color:#fff; padding:1px 6px; border-radius:10px; font-weight:800;">DEFAULT</span>' : ''}
+                  ${!p.enabled ? '<span style="font-size:10px; background:#ef4444; color:#fff; padding:1px 6px; border-radius:10px; font-weight:800;">DISABLED</span>' : ''}
+                </div>
+                <div style="font-size:11px; color:var(--color-on-surface-variant); margin-top:2px;">
+                  ${p.workspace_id} · ${p.transport} · ${escapeHtml(p.address)}${p.port ? ':' + p.port : ''}
+                </div>
+              </div>
+              <div style="display:flex; gap:6px;">
+                <button class="btn-printer-test" data-id="${p.id}" style="padding:4px 10px; border-radius:6px; font-size:11px; font-weight:700; background:var(--color-surface-container-high); border:none; cursor:pointer; color:var(--color-on-surface);">Test</button>
+                <button class="btn-printer-toggle" data-id="${p.id}" data-enabled="${p.enabled}" style="padding:4px 10px; border-radius:6px; font-size:11px; font-weight:700; background:var(--color-surface-container-high); border:none; cursor:pointer; color:var(--color-on-surface);">${p.enabled ? 'Disable' : 'Enable'}</button>
+                <button class="btn-printer-edit" data-printer='${JSON.stringify(p)}' style="padding:4px 10px; border-radius:6px; font-size:11px; font-weight:700; background:#3b82f6; border:none; cursor:pointer; color:#fff;">Edit</button>
+                <button class="btn-exclusive-delete" data-ws="${ws}" data-id="${p.id}" style="padding:4px 10px; border-radius:6px; font-size:11px; font-weight:700; background:#ef4444; border:none; cursor:pointer; color:#fff;">Del</button>
+              </div>
+            </div>`;
+        });
+        html += `</div>`;
+      }
+      html += `</div>`;
+    });
+
+    container.innerHTML = html;
+
+    // Attach listeners for Test and Delete
+    container.querySelectorAll('.btn-printer-test').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const id = btn.dataset.id;
+        btn.disabled = true; btn.textContent = 'Testing...';
+        try {
+          const r = await fetch('/api/v1/printers/test', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getToken()}` }, body: JSON.stringify({ printer_id: id }) });
+          showToast(r.ok ? 'Test page sent!' : 'Test failed', r.ok ? 'success' : 'error');
+        } catch { showToast('Test failed', 'error'); }
+        btn.disabled = false; btn.textContent = 'Test';
+      });
+    });
+
+    container.querySelectorAll('.btn-printer-toggle').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const id = btn.dataset.id;
+        const enabled = btn.dataset.enabled === 'true';
+        const r = await fetch(`/api/v1/printers/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getToken()}` }, body: JSON.stringify({ enabled: !enabled }) });
+        if (r.ok) { showToast(enabled ? 'Printer disabled' : 'Printer enabled', 'success'); loadConfiguredPrinters(filter); }
+        else showToast('Update failed', 'error');
+      });
+    });
+
+    container.querySelectorAll('.btn-printer-edit').forEach(btn => {
+      btn.addEventListener('click', () => { openPrinterModal(JSON.parse(btn.dataset.printer)); });
+    });
+
+    container.querySelectorAll('.btn-exclusive-delete').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.id;
+        const ws = btn.dataset.ws;
+        const currentHardware = settingsStore.getHardware();
+        const currentMappings = currentHardware.exclusivePrinters || {};
+        
+        if (currentMappings[ws]) {
+          currentMappings[ws] = currentMappings[ws].filter(pid => pid !== id);
+          settingsStore.updateHardware({ exclusivePrinters: currentMappings });
+          renderExclusivePrinterRouting(filter);
+          showToast('Printer unassigned', 'info');
+        }
+      });
+    });
+  }
+
+  function openAssignExclusiveModal(workspace) {
+    const printers = (settingsStore._dbPrinters || []).filter(p => p.workspace_id === workspace);
+    const hardware = settingsStore.getHardware();
+    const currentMappings = hardware.exclusivePrinters || {};
+    const mappedIds = currentMappings[workspace] || [];
+
+    const modal = document.createElement('div');
+    modal.style.cssText = 'position:fixed; inset:0; background:rgba(0,0,0,0.6); z-index:9999; display:flex; align-items:center; justify-content:center;';
+    modal.innerHTML = `
+      <div style="background:var(--color-surface); border-radius:16px; padding:24px; width:440px; max-width:95vw; display:flex; flex-direction:column; gap:16px;">
+        <h3 style="font-size:16px; font-weight:800; margin:0;">Assign Printer to ${workspace === 'BAR_GRILL' ? 'Bar & Grill' : 'Restaurant'}</h3>
+        <p style="font-size:12px; color:var(--color-on-surface-variant); margin:0;">Select the printers you want to route exclusive kitchen items to.</p>
+        
+        <div style="display:flex; flex-direction:column; gap:8px; max-height:300px; overflow-y:auto; padding-right:4px;">
+          ${printers.length === 0 ? `<p style="font-size:12px; color:#ef4444;">No printers configured for this workspace. Please add one first.</p>` : ''}
+          ${printers.map(p => `
+            <label style="display:flex; align-items:center; gap:10px; padding:12px; background:var(--color-surface-container); border-radius:8px; cursor:pointer; border:1px solid ${mappedIds.includes(p.id) ? 'var(--color-primary)' : 'var(--color-surface-container-high)'};">
+              <input type="checkbox" class="exclusive-printer-cb" value="${p.id}" ${mappedIds.includes(p.id) ? 'checked' : ''} style="width:18px; height:18px; accent-color:var(--color-primary);">
+              <div style="flex:1;">
+                <div style="font-weight:700; font-size:13px; color:var(--color-on-surface);">${escapeHtml(p.name)}</div>
+                <div style="font-size:11px; color:var(--color-on-surface-variant);">${p.transport} · ${escapeHtml(p.address)}</div>
+              </div>
+            </label>
+          `).join('')}
+        </div>
+        
+        <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:8px;">
+          <button id="btn-cancel-assign" class="btn btn-ghost" style="font-size:12px; font-weight:700;">Cancel</button>
+          <button id="btn-save-assign" class="btn btn-primary" style="font-size:12px; font-weight:700;" ${printers.length === 0 ? 'disabled' : ''}>Save Assignments</button>
+        </div>
+      </div>
+    `;
+
+    document.body.appendChild(modal);
+
+    modal.querySelector('#btn-cancel-assign').addEventListener('click', () => modal.remove());
+    
+    modal.querySelector('#btn-save-assign').addEventListener('click', async () => {
+      const selectedIds = Array.from(modal.querySelectorAll('.exclusive-printer-cb:checked')).map(cb => cb.value);
+      currentMappings[workspace] = selectedIds;
+      settingsStore.updateHardware({ exclusivePrinters: currentMappings });
+      
+      try {
+        await saveSettings();
+        showToast('Routing saved securely', 'success');
+      } catch (err) {
+        console.error('Failed to sync printer routing', err);
+        showToast('Local route updated, but failed to sync to server', 'error');
+      }
+
+      renderExclusivePrinterRouting(workspace);
+      modal.remove();
+    });
   }
 
   let currentPrinterFilter = 'ALL';
@@ -1586,10 +1768,32 @@ function bindEvents(el) {
     btn.classList.add('active');
     currentPrinterFilter = btn.dataset.ws;
     loadConfiguredPrinters(currentPrinterFilter);
+    renderExclusivePrinterRouting(currentPrinterFilter);
+    
+    // Toggle Assign Printer button visibility based on "All" tab edge case
+    const assignBtn = el.querySelector('#btn-add-exclusive-printer');
+    if (assignBtn) {
+      if (currentPrinterFilter === 'ALL') {
+        assignBtn.disabled = true;
+        assignBtn.style.opacity = '0.5';
+        assignBtn.style.cursor = 'not-allowed';
+      } else {
+        assignBtn.disabled = false;
+        assignBtn.style.opacity = '1';
+        assignBtn.style.cursor = 'pointer';
+      }
+    }
   });
 
   // Add Printer button
   el.querySelector('#btn-add-printer')?.addEventListener('click', () => openPrinterModal(null));
+  
+  // Assign Exclusive Printer button
+  el.querySelector('#btn-add-exclusive-printer')?.addEventListener('click', () => {
+    if (currentPrinterFilter !== 'ALL') {
+      openAssignExclusiveModal(currentPrinterFilter);
+    }
+  });
 
   /** Open Add/Edit printer modal */
   function openPrinterModal(existing) {
@@ -1688,15 +1892,17 @@ function bindEvents(el) {
         enabled: modal.querySelector('#pm-enabled').checked,
       };
       if (!payload.name || !payload.address) { showToast('Name and address are required', 'error'); return; }
-      const url = isEdit ? `/api/v1/printers/${p.id}` : '/api/v1/printers';
-      const method = isEdit ? 'PATCH' : 'POST';
-      const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getToken()}` }, body: JSON.stringify(payload) });
-      if (r.ok) {
+      const url = isEdit ? `/printers/${p.id}` : '/printers';
+      try {
+        if (isEdit) {
+          await api.patch(url, payload);
+        } else {
+          await api.post(url, payload);
+        }
         showToast(isEdit ? 'Printer updated' : 'Printer added', 'success');
         modal.remove();
         loadConfiguredPrinters(currentPrinterFilter);
-      } else {
-        const err = await r.json().catch(() => ({}));
+      } catch (err) {
         showToast(err.message || 'Save failed', 'error');
       }
     });
