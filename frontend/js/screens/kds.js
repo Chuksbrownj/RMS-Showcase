@@ -152,11 +152,9 @@ export function mountKds(el) {
 
   prevPendingCount = kdsStore.getState().pending.length;
 
-  // Build skeleton once — reuse DOM on hot re-mounts
-  if (!el.querySelector('.kds-root')) {
-    renderKanbanSkeleton(el);
-    bindEvents(el);
-  }
+  // Always rebuild skeleton to ensure correct column layout
+  renderKanbanSkeleton(el);
+  bindEvents(el);
 
   updateKanban(el);
 
@@ -167,8 +165,7 @@ export function mountKds(el) {
       _pendingUpdate = null;
       checkNewTickets();
       updateKanban(el);
-      const drawer = document.getElementById('kds-history-drawer');
-      if (drawer && drawer.style.display !== 'none') renderHistoryList(el);
+      
     }, 0);
   });
 
@@ -211,10 +208,7 @@ function renderKanbanSkeleton(el) {
         <button id="kds-sound-toggle" class="btn btn-secondary btn-sm" style="border-radius:99px; height:32px; padding:0 12px; font-size:11px; font-weight:700; display:flex; align-items:center; gap:5px; cursor:pointer; background:var(--color-surface-container); color:var(--color-on-surface-variant); border:1px solid var(--color-surface-container-high);">
           <span class="material-symbols-outlined" style="font-size:16px;">notifications_active</span> Sound On
         </button>
-        <button id="kds-history-toggle" class="btn btn-secondary btn-sm" style="border-radius:99px; height:32px; padding:0 12px; font-size:11px; font-weight:700; display:flex; align-items:center; gap:5px; cursor:pointer; background:var(--color-surface-container); color:var(--color-on-surface-variant); border:1px solid var(--color-surface-container-high); position:relative;">
-          <span class="material-symbols-outlined" style="font-size:16px;">history</span> History
-          <span id="kds-history-dot" style="display:none; position:absolute; top:-4px; right:-4px; width:18px; height:18px; border-radius:50%; background:#4ACF8E; color:#043A2B; font-size:10px; font-weight:900; align-items:center; justify-content:center;">0</span>
-        </button>
+        
         <div style="width:1px; height:24px; background:var(--color-surface-container-high);"></div>
         <div style="text-align:center;">
           <div id="kds-top-pending-count" style="font-size:22px; font-weight:900; color:#DC2626;">0</div>
@@ -282,22 +276,24 @@ function renderKanbanSkeleton(el) {
           </div>
         </div>
       </div>
-    </div>
-    <!-- Modals & Drawers -->
-    <div id="kds-history-backdrop" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.4); z-index:90;"></div>
-    <div id="kds-history-drawer" style="display:none; position:fixed; top:0; right:0; bottom:0; width:400px; max-width:100%; background:var(--color-surface); box-shadow:-4px 0 24px rgba(0,0,0,0.15); z-index:100; flex-direction:column;">
-      <div style="padding:20px; border-bottom:1px solid var(--color-surface-container-high); display:flex; align-items:center; justify-content:space-between; background:var(--color-surface-container-lowest);">
-        <div style="display:flex; align-items:center; gap:10px;">
-          <span class="material-symbols-outlined text-primary">history</span>
-          <span class="text-title-lg" style="font-weight:800;">Today's History</span>
+      <div class="kanban__col" style="flex:1; min-width:320px; display:flex; flex-direction:column; background:rgba(0,0,0,0.02);">
+        <div class="kanban__col-header" style="padding:14px 20px; border-bottom:2px solid var(--color-surface-container-highest); display:flex; align-items:center; justify-content:space-between; background:var(--color-surface);">
+          <div style="display:flex; align-items:center; gap:8px;">
+            <span class="material-symbols-outlined" style="color:var(--color-on-surface-variant); font-size:20px;">history</span>
+            <span class="text-title-md" style="color:var(--color-on-surface); font-weight:800;">History</span>
+            <button id="kds-clear-history" class="btn btn-secondary btn-sm" style="margin-left:8px; height:24px; padding:0 8px; font-size:10px; color:#DC2626; border-color:rgba(220,38,38,0.2); background:rgba(220,38,38,0.05);">Clear All</button>
+          </div>
+          <span id="kds-col-history-header-count" class="chip" style="background:var(--color-surface-container-highest); color:var(--color-on-surface); font-weight:800;">0</span>
         </div>
-        <div style="display:flex; gap:8px;">
-          <button id="kds-clear-history" class="btn btn-secondary btn-sm" style="color:#DC2626; border-color:rgba(220,38,38,0.2); background:rgba(220,38,38,0.05);">Clear</button>
-          <button id="kds-close-history" class="btn btn-icon"><span class="material-symbols-outlined">close</span></button>
+        <div id="kds-col-history-body" class="kanban__col-body" style="overflow-y:auto; flex:1; min-height:0; display:flex; flex-direction:column; gap:12px; padding:12px; opacity:0.8;">
+          <div id="kds-col-history-empty" style="display:none; text-align:center; padding:40px 20px; color:var(--color-on-surface-variant);">
+            <span class="material-symbols-outlined" style="font-size:48px; opacity:0.2; margin-bottom:12px;">history</span>
+            <div id="kds-col-history-empty-text" class="text-title-md" style="font-weight:700;">No history today</div>
+          </div>
         </div>
       </div>
-      <div id="kds-history-list" style="flex:1; overflow-y:auto; padding:20px; display:flex; flex-direction:column; gap:12px;"></div>
     </div>
+    <!-- Modals & Drawers -->
     <div id="kds-ticket-modal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.5); z-index:200; align-items:center; justify-content:center; padding:20px;">
       <div id="kds-ticket-modal-content" style="background:var(--color-surface); border-radius:16px; width:100%; max-width:480px; max-height:90vh; overflow-y:auto; box-shadow:var(--shadow-xl);"></div>
     </div>
@@ -306,11 +302,12 @@ function renderKanbanSkeleton(el) {
 
 function updateKanban(el) {
   const { pending, preparing, ready } = kdsStore.getState();
-  const fulfilledToday = kdsStore.getFulfilledToday();
+  const fulfilledToday = kdsStore.getHistory();
 
   const fP = pending.filter(t => ticketMatchesStation(t, selectedStation));
   const fPr = preparing.filter(t => ticketMatchesStation(t, selectedStation));
   const fR = ready.filter(t => ticketMatchesStation(t, selectedStation));
+  const fH = kdsStore.getHistory().filter(t => ticketMatchesStation(t, selectedStation));
 
   const soundBtn = el.querySelector('#kds-sound-toggle');
   if (soundBtn) {
@@ -353,7 +350,8 @@ function updateKanban(el) {
   const columns = [
     { list: fP, colId: 'kds-col-pending-body', emptyId: 'kds-col-pending-empty', countId: 'kds-col-pending-header-count', emptyMsg: 'Queue is clear' },
     { list: fPr, colId: 'kds-col-preparing-body', emptyId: 'kds-col-preparing-empty', countId: 'kds-col-preparing-header-count', emptyMsg: 'Nothing cooking' },
-    { list: fR, colId: 'kds-col-ready-body', emptyId: 'kds-col-ready-empty', countId: 'kds-col-ready-header-count', emptyMsg: 'Nothing ready yet' }
+    { list: fR, colId: 'kds-col-ready-body', emptyId: 'kds-col-ready-empty', countId: 'kds-col-ready-header-count', emptyMsg: 'Nothing ready yet' },
+    { list: fH, colId: 'kds-col-history-body', emptyId: 'kds-col-history-empty', countId: 'kds-col-history-header-count', emptyMsg: 'No history today' }
   ];
 
   const validIds = new Set();
@@ -375,7 +373,7 @@ function updateKanban(el) {
       const isPaid = !!(tx && tx.status !== 'REFUNDED') || !!ticket.isPaid;
       const hash = String(ticket.status) + String(ticket.items.length) + String(isUrgent(ticket)) + String(isPaid);
 
-      let cardEl = bodyEl.querySelector(`[data-ticket-id="${ticket.id}"]`);
+      let cardEl = el.querySelector('.kds-root').querySelector(`[data-ticket-id="${ticket.id}"]`);
 
       if (!cardEl) {
         const wrapper = document.createElement('div');
@@ -413,7 +411,7 @@ function updateKanban(el) {
 /* ── Ticket Card ─────────────────────────────────────────────────────────── */
 
 function renderTicketCard(ticket) {
-  const elapsed = ticket.prepStartTime ? elapsedLabel(Date.now() - ticket.prepStartTime) : null;
+  const elapsed = (ticket.status === 'FULFILLED' || ticket.status === 'REJECTED') ? (ticket.totalPrepMs ? elapsedLabel(ticket.totalPrepMs) : null) : (ticket.prepStartTime ? elapsedLabel(Date.now() - ticket.prepStartTime) : null);
   const arrivedElapsed = ticket.arrivedAt ? elapsedLabel(Date.now() - ticket.arrivedAt) : ticket.time;
   const urgent = isUrgent(ticket);
   const total = ticketTotal(ticket);
@@ -430,7 +428,14 @@ function renderTicketCard(ticket) {
     ? 'border: 2px solid #EF4444; box-shadow: 0 0 0 1px rgba(239,68,68,0.3);'
     : 'border: 1px solid var(--color-surface-container-high);';
 
-  if (ticket.status === 'PENDING') {
+  if (ticket.status === 'FULFILLED' || ticket.status === 'REJECTED') {
+    accentColor = ticket.status === 'REJECTED' ? '#DC2626' : '#9CA3AF';
+    borderStyle = 'border: 1px solid var(--color-surface-container-high); opacity: 0.85; filter: grayscale(40%);';
+    const tagText = ticket.status === 'REJECTED' ? 'REJECTED' : 'FULFILLED';
+    const tagColor = ticket.status === 'REJECTED' ? '#DC2626' : '#6B7280';
+    statusBadge = `<span class="chip" style="background:var(--color-surface-container-highest); color:${tagColor}; font-size:10px; font-weight:900; padding:2px 8px; border-radius:6px; display:inline-flex; align-items:center; gap:5px; text-transform:uppercase;">${tagText}</span>`;
+    actionBtns = '';
+  } else if (ticket.status === 'PENDING') {
     accentColor = '#EF4444';
     statusBadge = `
       <span class="chip" style="background:rgba(239,68,68,0.14); border:1px solid rgba(239,68,68,0.35); color:#7F1D1D; font-size:10px; font-weight:900; padding:2px 8px; border-radius:6px; display:inline-flex; align-items:center; gap:5px; text-transform:uppercase; letter-spacing:0.04em;">
@@ -553,12 +558,14 @@ function renderTicketCard(ticket) {
         <!-- Action Buttons Footer -->
         <div style="display:flex; flex-direction:column; gap:6px; margin-top:4px;" onclick="event.stopPropagation()">
           ${actionBtns}
+          ${(ticket.status === 'FULFILLED' || ticket.status === 'REJECTED') ? '' : `
           <!-- Cancel / Refund Action Button -->
           <button class="kds-cancel-btn" data-id="${ticket.id}" data-order="${ticket.orderId}" data-paid="${isPaid ? '1' : '0'}"
             style="width:100%; height:32px; background:rgba(239,68,68,0.1); border:1px solid rgba(239,68,68,0.25); color:#7F1D1D; font-weight:800; font-size:11px; border-radius:8px; display:flex; align-items:center; justify-content:center; gap:5px; cursor:pointer; transition:all var(--duration-fast);" onmouseover="this.style.background='rgba(239,68,68,0.18)'" onmouseout="this.style.background='rgba(239,68,68,0.1)'">
             <span class="material-symbols-outlined" style="font-size:15px; color:#DC2626;">cancel</span>
             Reject Order
-          </button>
+          </button>`
+          }
         </div>
       </div>
     </div>
@@ -681,7 +688,8 @@ function handleCancelOrder(ticketId, orderId, isPaid) {
 
   try {
     // 1. Remove ticket from KDS queue
-    const removed = kdsStore.removeTicket(ticketId);
+    const removed = kdsStore.getTicketById(ticketId);
+    kdsStore.updateStatus(ticketId, 'REJECTED');
 
     // 2. Broadcast rejection via WebSocket
     updateSubTicketStatus(orderId, ticketId, 'REJECTED').catch(console.error);
@@ -825,38 +833,13 @@ function bindEvents(el) {
       return;
     }
 
-    // History Toggle
-    const histToggle = e.target.closest('#kds-history-toggle');
-    if (histToggle) {
-      const drawer = document.getElementById('kds-history-drawer');
-      const backdrop = document.getElementById('kds-history-backdrop');
-      if (drawer) drawer.style.display = 'flex';
-      if (backdrop) backdrop.style.display = 'block';
-      renderHistoryList(el);
-      return;
-    }
-
-    // History Close
-    const histClose = e.target.closest('#kds-close-history');
-    if (histClose) {
-      closeHistoryDrawer();
-      return;
-    }
-
-    // History Backdrop
-    if (e.target.id === 'kds-history-backdrop') {
-      closeHistoryDrawer();
-      return;
-    }
-
-    // Clear History
+    // Clear History Button
     const clearHist = e.target.closest('#kds-clear-history');
     if (clearHist) {
-      if (!window.confirm('Clear all fulfilled tickets from today?')) return;
+      if (!window.confirm('Clear all history tickets from this week?')) return;
       kdsStore.clearFulfilled();
-      closeHistoryDrawer();
       updateKanban(el);
-      showToast('History cleared', 'info');
+      if (typeof showToast !== 'undefined') showToast('History cleared', 'info');
       return;
     }
 
@@ -876,66 +859,3 @@ function bindEvents(el) {
   });
 }
 
-/* ── History Drawer Helpers ──────────────────────────────────────────────── */
-
-function closeHistoryDrawer() {
-  const drawer = document.getElementById('kds-history-drawer');
-  const backdrop = document.getElementById('kds-history-backdrop');
-  if (drawer) drawer.style.display = 'none';
-  if (backdrop) backdrop.style.display = 'none';
-}
-
-function renderHistoryList(el) {
-  const listEl = document.getElementById('kds-history-list');
-  if (!listEl) return;
-
-  const fulfilledToday = kdsStore.getFulfilledToday();
-  const clearBtn = el.querySelector('#kds-clear-history');
-  if (clearBtn) clearBtn.style.display = fulfilledToday.length > 0 ? 'inline-flex' : 'none';
-
-  if (fulfilledToday.length === 0) {
-    listEl.innerHTML = `<div class="empty-state" style="padding:48px 0;"><span class="material-symbols-outlined" style="font-size:48px; opacity:0.25;">check_circle</span><p style="font-size:13px; font-weight:600; color:var(--color-on-surface-variant);">No orders fulfilled yet today.</p></div>`;
-    return;
-  }
-
-  listEl.innerHTML = fulfilledToday.map(t => {
-    const total = ticketTotal(t);
-    const prepTime = t.totalPrepMs ? elapsedLabel(t.totalPrepMs) : '—';
-    const totalTime = t.totalWaitMs ? elapsedLabel(t.totalWaitMs) : '—';
-    const fulfilledTime = new Date(t.fulfilledAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
-    const orderTypeLabel = t.orderType === 'WALK_IN' ? 'Walk-in' : `Table ${t.table}`;
-    return `
-    <div style="padding:14px; background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px; border-left:3px solid #4ACF8E;">
-      <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:8px;">
-        <div style="display:flex; align-items:center; gap:8px;">
-          <span style="font-size:15px; font-weight:900; color:var(--color-on-surface);">#${String(t.orderId || '').substring(0, 6).toUpperCase()}</span>
-          <span class="chip" style="background:rgba(74,207,142,0.16); color:#4ACF8E; font-size:9px; font-weight:900; padding:1px 6px; border-radius:4px; text-transform:uppercase;">FULFILLED</span>
-        </div>
-        <span style="font-size:11px; color:var(--color-on-surface-variant); font-weight:600;">${fulfilledTime}</span>
-      </div>
-      <div style="font-size:12px; color:var(--color-on-surface-variant); font-weight:600; margin-bottom:6px;">
-        <span class="material-symbols-outlined" style="font-size:13px; vertical-align:middle;">${t.orderType === 'WALK_IN' ? 'directions_walk' : 'table_bar'}</span>
-        ${orderTypeLabel}
-      </div>
-      <div style="display:flex; flex-direction:column; gap:3px; margin-bottom:8px;">
-        ${t.items.map(i => `<div style="font-size:12px; color:var(--color-on-surface); font-weight:600;"><span style="color:var(--color-on-surface-variant); font-weight:800;">${i.qty}×</span> ${i.name}</div>`).join('')}
-      </div>
-      <div style="display:flex; gap:12px; padding-top:8px; border-top:1px dashed var(--color-surface-container-high); font-size:11px;">
-        <div style="display:flex; align-items:center; gap:4px;">
-          <span class="material-symbols-outlined" style="font-size:13px; color:#B45309;">timer</span>
-          <span style="color:var(--color-on-surface-variant);">Prep:</span>
-          <span style="font-weight:800; color:var(--color-on-surface); font-family:var(--font-mono);">${prepTime}</span>
-        </div>
-        <div style="display:flex; align-items:center; gap:4px;">
-          <span class="material-symbols-outlined" style="font-size:13px; color:var(--color-on-surface-variant);">schedule</span>
-          <span style="color:var(--color-on-surface-variant);">Total:</span>
-          <span style="font-weight:800; color:var(--color-on-surface); font-family:var(--font-mono);">${totalTime}</span>
-        </div>
-        <div style="margin-left:auto; font-weight:900; color:var(--color-on-surface); font-family:var(--font-mono);">
-          ${formatCurrency(total)}
-        </div>
-      </div>
-    </div>
-  `;
-  }).join('');
-}

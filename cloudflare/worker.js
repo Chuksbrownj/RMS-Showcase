@@ -22,31 +22,31 @@
 const TABLE_CONFIG = {
   orders: {
     primaryKey: "order_id",
-    columns: ["order_id", "source", "table_id", "subtotal", "tax", "total", "status", "server_notes", "items_json", "sub_tickets_json", "created_at"],
+    columns: ["order_id", "source", "table_id", "subtotal", "tax", "total", "status", "server_notes", "items_json", "sub_tickets_json", "created_at", "updated_at"],
   },
   order_items: {
     primaryKey: "id",
-    columns: ["id", "order_id", "item_id", "quantity", "unit_price_cents", "notes", "created_at"],
+    columns: ["id", "order_id", "item_id", "quantity", "unit_price_cents", "notes", "created_at", "updated_at"],
   },
   users: {
     primaryKey: "id",
-    columns: ["id", "entity_id", "username", "password_hash", "pin_hash", "role", "is_active", "created_at"],
+    columns: ["id", "entity_id", "username", "password_hash", "pin_hash", "role", "is_active", "created_at", "updated_at"],
   },
   inventory: {
     primaryKey: "item_id",
-    columns: ["item_id", "entity_id", "name", "quantity", "unit", "low_stock_threshold", "sku", "cost_price_cents", "selling_price_cents", "image", "is_raw_ingredient", "recipe_json"],
+    columns: ["item_id", "entity_id", "name", "quantity", "unit", "low_stock_threshold", "sku", "cost_price_cents", "selling_price_cents", "image", "is_raw_ingredient", "recipe_json", "updated_at"],
   },
   staff: {
     primaryKey: "id",
-    columns: ["id", "name", "role", "pin_hash", "email", "phone", "pay_type", "hourly_wage", "start_date", "date_of_birth", "address", "emergency_contact_name", "emergency_contact_phone", "avatar", "status", "fingerprint_id", "created_at"],
+    columns: ["id", "name", "role", "pin_hash", "email", "phone", "pay_type", "hourly_wage", "start_date", "date_of_birth", "address", "emergency_contact_name", "emergency_contact_phone", "avatar", "status", "fingerprint_id", "created_at", "updated_at"],
   },
   settings: {
     primaryKey: "key",
-    columns: ["key", "value"],
+    columns: ["key", "value", "updated_at"],
   },
   transactions: {
     primaryKey: "id",
-    columns: ["id", "order_id", "timestamp", "items_json", "subtotal", "tax", "total", "amount_paid", "calculated_tip", "payment_method", "order_type", "table_name", "receipt_printed", "waiter", "server_staff_id", "server_role", "status", "refunded_amount", "refund_logs", "payer_label", "payer_index", "payment_batch_id"],
+    columns: ["id", "order_id", "timestamp", "items_json", "subtotal", "tax", "total", "amount_paid", "calculated_tip", "payment_method", "order_type", "table_name", "receipt_printed", "waiter", "server_staff_id", "server_role", "status", "refunded_amount", "refund_logs", "payer_label", "payer_index", "payment_batch_id", "updated_at"],
   },
 };
 
@@ -63,6 +63,16 @@ export default {
     // Health check endpoint
     if (url.pathname === "/health") {
       return jsonResponse({ status: "ok", timestamp: Date.now() }, 200);
+    }
+
+    // ─── Pull records: /sync/pull?since=<timestamp> ───
+    if (url.pathname === "/sync/pull" && request.method === "GET") {
+      const sinceStr = url.searchParams.get("since") || "0";
+      const since = parseInt(sinceStr, 10);
+      if (isNaN(since)) {
+        return jsonResponse({ error: "Invalid since parameter" }, 400);
+      }
+      return handlePull(env, since);
     }
 
     // ─── Danger Zone: Factory Reset Operational Data ───
@@ -266,4 +276,47 @@ function jsonResponse(body, status = 200) {
       "Access-Control-Allow-Headers": "Content-Type, Authorization",
     },
   });
+}
+
+/**
+ * Handle pull sync: returns all records modified after the "since" timestamp.
+ */
+async function handlePull(env, since) {
+  try {
+    const results = {};
+    const statements = [];
+    const tables = Object.keys(TABLE_CONFIG);
+    
+    // Prepare batched SELECT queries for all tables
+    for (const tableName of tables) {
+      statements.push(env.DB.prepare(`SELECT * FROM ${tableName} WHERE updated_at > ?`).bind(since));
+    }
+    
+    const batchResult = await env.DB.batch(statements);
+    let maxTimestamp = since;
+
+    for (let i = 0; i < tables.length; i++) {
+      const tableName = tables[i];
+      const res = batchResult[i];
+      if (res.error) {
+        throw new Error(res.error);
+      }
+      results[tableName] = res.results;
+
+      // Calculate the maximum updated_at to return as last_sync
+      for (const record of res.results) {
+        if (record.updated_at && record.updated_at > maxTimestamp) {
+          maxTimestamp = record.updated_at;
+        }
+      }
+    }
+
+    return jsonResponse({
+      success: true,
+      data: results,
+      last_sync: maxTimestamp
+    }, 200);
+  } catch (error) {
+    return jsonResponse({ error: "Failed to pull data", details: error.message }, 500);
+  }
 }

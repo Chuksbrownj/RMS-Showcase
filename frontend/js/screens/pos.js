@@ -1785,7 +1785,7 @@ function bindEvents(el) {
         if (typeof posStore.clearCart === 'function') {
           posStore.clearCart(); // Explicitly clear the cart array
         }
-        posStore.setOrderType('WALK_IN'); // Reset order types back to default
+        posStore.setOrderType('WALK_IN', true); // Reset order types back to default
 
         // Clear pending/completed flags if they exist
         if (posStore.state && posStore.state.cartStatus) {

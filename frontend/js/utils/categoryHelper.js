@@ -43,9 +43,18 @@ export function resolveItemCategory(item) {
 
   const rawGroup = group.toUpperCase();
 
+  // 1. If explicitly marked as EXCLUSIVE, it is EXCLUSIVE regardless of workspace.
   if (rawGroup === 'EXCLUSIVE' || rawGroup.includes('EXCLUSIVE')) {
     return 'EXCLUSIVE';
   }
+
+  // 2. If the item explicitly belongs to a workspace, respect it.
+  const ws = String(item.workspaceId || item.workspace_id || item.workspace || '').toUpperCase();
+  if (ws === 'BAR_GRILL' || ws === 'RESTAURANT') {
+    return ws;
+  }
+
+  // 3. Fallback to product group heuristics
   if (rawGroup === 'BAR_GRILL' || rawGroup === 'BAR' || rawGroup === 'GRILL' || rawGroup.includes('BAR') || rawGroup.includes('GRILL') || rawGroup.includes('BEVERAGE') || rawGroup.includes('DRINK') || rawGroup.includes('WINE') || rawGroup.includes('COCKTAIL') || rawGroup.includes('BEER') || rawGroup.includes('SUYA') || rawGroup.includes('BURGER') || rawGroup.includes('PATTY') || rawGroup.includes('RIB') || rawGroup.includes('BBQ') || rawGroup.includes('STEAK')) {
     return 'BAR_GRILL';
   }
@@ -56,7 +65,7 @@ export function resolveItemCategory(item) {
     return 'RESTAURANT';
   }
 
-  // Fallback by item name analysis
+  // 4. Fallback by item name analysis
   const name = String(item.name || item.itemName || '').toUpperCase();
   if (name.includes('NEGRONI') || name.includes('BEER') || name.includes('WINE') || name.includes('GIN') || name.includes('COCKTAIL') || name.includes('CHAPMAN') || name.includes('PALM WINE') || name.includes('PINT') || name.includes('IPA') || name.includes('LAGER') || name.includes('WHISKY') || name.includes('VODKA') || name.includes('RUM') || name.includes('TEQUILA') || name.includes('JUICE') || name.includes('WATER') || name.includes('SODA') || name.includes('TONIC')) {
     return 'BAR_GRILL';

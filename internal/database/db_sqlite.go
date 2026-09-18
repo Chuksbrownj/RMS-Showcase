@@ -399,6 +399,37 @@ func (s *sqliteDB) migrate() error {
 			updated_at INTEGER NOT NULL
 		)`)
 
+	// ── Phase 4: Two-Way Sync Timestamps ─────────────────────────
+	syncTables := []string{"staff", "inventory", "orders", "settings", "transactions"}
+	for _, t := range syncTables {
+		// Drop any old broken trigger first (it may have been created before the column existed)
+		_, _ = s.db.Exec(fmt.Sprintf(`DROP TRIGGER IF EXISTS trg_%s_updated_at`, t))
+
+		// Add the column — SQLite ALTER TABLE requires a CONSTANT default, not a function.
+		// We use DEFAULT 0 and immediately backfill with unixepoch().
+		if _, err := s.db.Exec(fmt.Sprintf(`ALTER TABLE %s ADD COLUMN updated_at INTEGER DEFAULT 0`, t)); err == nil {
+			_, _ = s.db.Exec(fmt.Sprintf(`UPDATE %s SET updated_at = unixepoch() WHERE updated_at = 0`, t))
+		}
+
+		pk := "id"
+		if t == "orders" { pk = "order_id" }
+		if t == "inventory" { pk = "item_id" }
+		if t == "settings" { pk = "key" }
+
+		// Recreate the trigger now that the column is guaranteed to exist
+		trigger := fmt.Sprintf(`
+		CREATE TRIGGER IF NOT EXISTS trg_%s_updated_at 
+		AFTER UPDATE ON %s 
+		FOR EACH ROW 
+		WHEN NEW.updated_at <= OLD.updated_at
+		BEGIN 
+			UPDATE %s SET updated_at = unixepoch() WHERE %s = NEW.%s; 
+		END;`, t, t, t, pk, pk)
+		_, _ = s.db.Exec(trigger)
+	}
+	
+	_, _ = s.db.Exec(`INSERT OR IGNORE INTO settings (key, value, updated_at) VALUES ('last_cloud_pull', '0', unixepoch())`)
+
 	return nil
 }
 
@@ -2066,6 +2097,130 @@ func (s *sqliteDB) incRetryCount(id string) {
 }
 
 // ─────────────────────────────────────────────────────────────
+//  pullFromCloud — background worker that pulls from D1
+// ─────────────────────────────────────────────────────────────
+
+func (s *sqliteDB) pullFromCloud() {
+	if !checkConnectivity() {
+		log.Printf("[SYNC-PULL] no internet connectivity — skipping pull cycle")
+		return
+	}
+
+	// 1. Get last_cloud_pull timestamp
+	var lastPullStr string
+	s.mu.Lock()
+	err := s.db.QueryRow(`SELECT value FROM settings WHERE key = 'last_cloud_pull'`).Scan(&lastPullStr)
+	s.mu.Unlock()
+	
+	if err != nil || lastPullStr == "" {
+		lastPullStr = "0"
+	}
+
+	// 2. HTTP GET /sync/pull?since={last_cloud_pull}
+	pullURL := fmt.Sprintf("%s/sync/pull?since=%s", s.syncURL, lastPullStr)
+	req, err := http.NewRequest("GET", pullURL, nil)
+	if err != nil {
+		log.Printf("[SYNC-PULL] failed to create pull request: %v", err)
+		return
+	}
+	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", s.syncToken))
+
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		log.Printf("[SYNC-PULL] network error: %v", err)
+		return
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		log.Printf("[SYNC-PULL] failed with status %d: %s", resp.StatusCode, string(body))
+		return
+	}
+
+	// 3. Parse JSON
+	var payload struct {
+		Success  bool                                `json:"success"`
+		Data     map[string][]map[string]interface{} `json:"data"`
+		LastSync int64                               `json:"last_sync"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		log.Printf("[SYNC-PULL] failed to decode json: %v", err)
+		return
+	}
+
+	if !payload.Success {
+		log.Printf("[SYNC-PULL] worker returned unsuccessful status")
+		return
+	}
+
+	// Count how many records we are about to pull
+	recordCount := 0
+	for _, rows := range payload.Data {
+		recordCount += len(rows)
+	}
+
+	if recordCount == 0 {
+		return // Nothing to pull
+	}
+
+	log.Printf("[SYNC-PULL] pulling %d records from cloud since %s...", recordCount, lastPullStr)
+
+	// 4. Upsert records
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		log.Printf("[SYNC-PULL] failed to start tx: %v", err)
+		return
+	}
+	defer tx.Rollback()
+
+	for tableName, rows := range payload.Data {
+		for _, row := range rows {
+			// Construct dynamic UPSERT query
+			columns := make([]string, 0, len(row))
+			placeholders := make([]string, 0, len(row))
+			args := make([]interface{}, 0, len(row))
+			
+			for col, val := range row {
+				columns = append(columns, col)
+				placeholders = append(placeholders, "?")
+				args = append(args, val)
+			}
+			
+			if len(columns) == 0 {
+				continue
+			}
+			
+			query := fmt.Sprintf(`INSERT OR REPLACE INTO %s (%s) VALUES (%s)`,
+				tableName, strings.Join(columns, ", "), strings.Join(placeholders, ", "))
+			
+			_, err := tx.Exec(query, args...)
+			if err != nil {
+				log.Printf("[SYNC-PULL] failed to upsert into %s: %v", tableName, err)
+			}
+		}
+	}
+
+	// 5. Update last_cloud_pull
+	if payload.LastSync > 0 {
+		_, err = tx.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('last_cloud_pull', ?)`, fmt.Sprintf("%d", payload.LastSync))
+		if err != nil {
+			log.Printf("[SYNC-PULL] failed to update last_cloud_pull: %v", err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		log.Printf("[SYNC-PULL] commit failed: %v", err)
+	} else {
+		log.Printf("[SYNC-PULL] successfully pulled and saved %d records. New last_sync=%d", recordCount, payload.LastSync)
+	}
+}
+
+// ─────────────────────────────────────────────────────────────
 //  StartSyncWorker — background goroutine that pushes to D1
 // ─────────────────────────────────────────────────────────────
 
@@ -2082,8 +2237,9 @@ func (s *sqliteDB) StartSyncWorker(syncURL, syncToken string) error {
 		log.Printf("[SYNC] D1 sync worker started → %s (interval: %s, batch: %d, max retries: %d)",
 			syncURL, syncInterval, syncBatchLimit, syncMaxRetries)
 
-		// Push immediately on start (after a short delay to let the server finish booting)
+		// Pull and push immediately on start
 		time.Sleep(2 * time.Second)
+		s.pullFromCloud()
 		s.syncPending()
 
 		ticker := time.NewTicker(syncInterval)
@@ -2092,6 +2248,7 @@ func (s *sqliteDB) StartSyncWorker(syncURL, syncToken string) error {
 		for {
 			select {
 			case <-ticker.C:
+				s.pullFromCloud()
 				s.syncPending()
 			case <-s.syncDone:
 				log.Println("[SYNC] D1 sync worker stopped")

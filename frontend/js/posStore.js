@@ -4,7 +4,7 @@
  */
 
 import { getSettings, updateSettings } from './api.js';
-import { isAuthenticated, getToken, getWorkspaceId } from './auth.js';
+import { isAuthenticated, getToken, getWorkspaceId, getCurrentUser } from './auth.js';
 import { inventoryStore } from './inventoryStore.js';
 import { showToast } from './main.js';
 import { ws } from './ws.js';
@@ -424,11 +424,11 @@ class PosStore {
     return this.state.orderType || this.state._orderType || (String(this.getCurrentTable()).startsWith('Walk-in') ? 'WALK_IN' : 'DINE_IN');
   }
 
-  setOrderType(type) {
+  setOrderType(type, immediate = false) {
     const normalized = type === 'WALK_IN' ? 'WALK_IN' : 'DINE_IN';
     this.state.orderType = normalized;
     this.state._orderType = normalized;
-    this._notify();
+    this._notify(undefined, undefined, immediate);
   }
 
   /**
@@ -766,7 +766,18 @@ class PosStore {
   }
 
   getServer() {
-    return this.state.activeServer || {
+    if (this.state.activeServer) return this.state.activeServer;
+
+    const user = getCurrentUser();
+    if (user) {
+      return {
+        id: user.id || user.sub || 'emp_000',
+        name: user.username || user.name || 'Admin',
+        role: user.role || 'ADMIN'
+      };
+    }
+
+    return {
       id: 'emp_001',
       name: this.state._serverName || 'Jenny Wilson',
       role: 'WAITER'
@@ -941,6 +952,14 @@ class PosStore {
     this._save();
     this._notify();
   }
+  clearCart() {
+    const tbl = this.getCurrentTable();
+    if (this.state.tableDrafts) {
+      this.state.tableDrafts[tbl] = [];
+    }
+    this.state.cartStatus[tbl] = 'new';
+    this._notify(tbl, 'update', true);
+  }
 
   resetOrderState() {
     // 1. Increment order number
@@ -970,7 +989,7 @@ class PosStore {
     if (!this.state.tableDrafts) this.state.tableDrafts = {};
     this.state.tableDrafts['Walk-in'] = [];
 
-    this._notify();
+    this._notify(undefined, undefined, true);
     return this.state.currentOrderNumber;
   }
 
