@@ -775,7 +775,7 @@ function renderPos() {
         </div>
       </div>
 
-      <div style="margin-bottom:10px;">
+      <div id="pos-switch-staff-header" style="margin-bottom:10px;">
         <span class="text-label-md text-on-surface-variant" style="text-transform:uppercase; letter-spacing:0.05em; font-size:11px;">Switch Active Staff Member</span>
       </div>
 
@@ -785,7 +785,7 @@ function renderPos() {
       </div>
 
       <!-- Fast Biometric Sensor Pad inside modal -->
-      <div style="border-top:1px solid var(--color-surface-container-high); padding-top:14px; text-align:center;">
+      <div id="pos-biometric-footer-block" style="border-top:1px solid var(--color-surface-container-high); padding-top:14px; text-align:center;">
         <button id="btn-touch-switch-sensor" class="btn btn-full" style="background:rgba(255,183,3,0.12); border:1px dashed var(--color-primary); color:var(--color-primary); font-size:13px; font-weight:600; height:42px; border-radius:10px; display:flex; align-items:center; justify-content:center; gap:8px;">
           <span class="material-symbols-outlined" style="font-size:20px;">fingerprint</span>
           <span>Touch Sensor to Instant-Switch</span>
@@ -2296,20 +2296,29 @@ function bindEvents(el) {
     const currentServer = posStore.getServer();
     let employees = staffStore.getActiveEmployees();
     const role = getRole();
-    if (role !== 'SUPERADMIN' && role !== 'MANAGER' && role !== 'ADMIN') {
+    const isStandardStaff = role !== 'SUPERADMIN' && role !== 'MANAGER' && role !== 'ADMIN';
+
+    if (isStandardStaff) {
       const user = getCurrentUser();
       if (user && (user.id || user.sub)) {
-        employees = employees.filter(e => e.id === (user.id || user.sub));
+        const authUserId = String(user.id || user.sub);
+        employees = employees.filter(e => String(e.id) === authUserId);
       }
     }
 
-    // Hide switch-user button if standard staff (only themselves available)
     if (serverSwitcherBtn) {
-      if (employees.length <= 1) {
-        serverSwitcherBtn.style.pointerEvents = 'none';
-      } else {
-        serverSwitcherBtn.style.pointerEvents = 'auto';
-      }
+      serverSwitcherBtn.style.pointerEvents = 'auto'; // Always ensure pill is clickable
+    }
+
+    const switchHeader = el.querySelector('#pos-switch-staff-header');
+    const footerBlock = el.querySelector('#pos-biometric-footer-block');
+
+    if (isStandardStaff) {
+      if (switchHeader) switchHeader.style.display = 'none';
+      if (footerBlock) footerBlock.style.display = 'none';
+    } else {
+      if (switchHeader) switchHeader.style.display = 'block';
+      if (footerBlock) footerBlock.style.display = 'block';
     }
 
     serverList.innerHTML = employees.map(emp => {
@@ -2327,7 +2336,7 @@ function bindEvents(el) {
           </div>
           <div style="display:flex; align-items:center; gap:6px;">
             ${empBio ? '<span class="material-symbols-outlined" style="font-size:16px; color:var(--color-tertiary);" title="Fingerprint Verified">fingerprint</span>' : ''}
-            <span class="btn btn-secondary btn-sm" style="font-size:11px; padding:2px 8px; border-radius:6px; pointer-events:none;">${isCurrent ? 'Active' : 'Switch'}</span>
+            ${isStandardStaff ? '' : `<span class="btn btn-secondary btn-sm" style="font-size:11px; padding:2px 8px; border-radius:6px; pointer-events:none;">${isCurrent ? 'Active' : 'Switch'}</span>`}
           </div>
         </button>
       `;

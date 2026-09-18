@@ -4,7 +4,7 @@
  * Dark mode aesthetic with amber accents.
  */
 
-import { getCurrentUser, getToken } from '../auth.js';
+import { getCurrentUser, getToken, getWorkspaceId } from '../auth.js';
 import { api } from '../api.js';
 import { settingsStore, PRINTER_OPTIONS, CURRENCY_OPTIONS } from '../settingsStore.js';
 import { CURRENCY_OPTIONS as CONST_CURRENCY_OPTIONS } from '../constants.js';
@@ -413,11 +413,13 @@ function renderHardwareTab() {
             <span class="material-symbols-outlined" style="font-size:16px;">add</span> Add Printer
           </button>
         </div>
+        ${(!getWorkspaceId() || getWorkspaceId() === 'ALL') ? `
         <div id="printer-ws-tabs" style="display:flex; gap:8px; margin-bottom:12px;">
           <button class="printer-ws-tab active" data-ws="ALL">All</button>
           <button class="printer-ws-tab" data-ws="RESTAURANT">Restaurant</button>
           <button class="printer-ws-tab" data-ws="BAR_GRILL">Bar &amp; Grill</button>
         </div>
+        ` : ''}
         <div id="configured-printers-list" style="display:flex; flex-direction:column; gap:8px;">
           <p style="font-size:12px; color:var(--color-on-surface-variant); text-align:center; padding:16px;">Loading...</p>
         </div>
@@ -435,7 +437,7 @@ function renderHardwareTab() {
               Map specific physical printers for Exclusive items, per workspace. If left blank, the POS will prompt for a fallback printer.
             </p>
           </div>
-          <button id="btn-add-exclusive-printer" class="btn btn-primary" disabled style="display:flex; background:#22c55e; color:#fff; font-weight:800; font-size:12px; gap:6px; opacity:0.5; cursor:not-allowed;">
+          <button id="btn-add-exclusive-printer" class="btn btn-primary" ${(!getWorkspaceId() || getWorkspaceId() === 'ALL') ? 'disabled style="display:flex; background:#22c55e; color:#fff; font-weight:800; font-size:12px; gap:6px; opacity:0.5; cursor:not-allowed;"' : 'style="display:flex; background:#22c55e; color:#fff; font-weight:800; font-size:12px; gap:6px; cursor:pointer;"'}>
             <span class="material-symbols-outlined" style="font-size:16px;">add</span> Assign Printer
           </button>
         </div>
@@ -1760,7 +1762,7 @@ function bindEvents(el) {
     });
   }
 
-  let currentPrinterFilter = 'ALL';
+  let currentPrinterFilter = getWorkspaceId() || 'ALL';
   el.querySelector('#printer-ws-tabs')?.addEventListener('click', e => {
     const btn = e.target.closest('.printer-ws-tab');
     if (!btn) return;
@@ -1798,7 +1800,8 @@ function bindEvents(el) {
   /** Open Add/Edit printer modal */
   function openPrinterModal(existing) {
     const isEdit = !!existing;
-    const p = existing || { id: '', workspace_id: 'RESTAURANT', name: '', transport: 'WIFI', address: '', port: 9100, is_default: false, enabled: true };
+    const globalWs = getWorkspaceId() || 'ALL';
+    const p = existing || { id: '', workspace_id: globalWs === 'ALL' ? 'RESTAURANT' : globalWs, name: '', transport: 'WIFI', address: '', port: 9100, is_default: false, enabled: true };
     const modal = document.createElement('div');
     modal.id = 'printer-config-modal';
     modal.style.cssText = 'position:fixed; inset:0; background:rgba(0,0,0,0.6); z-index:9999; display:flex; align-items:center; justify-content:center;';
@@ -1806,12 +1809,16 @@ function bindEvents(el) {
       <div style="background:var(--color-surface); border-radius:16px; padding:24px; width:440px; max-width:95vw; display:flex; flex-direction:column; gap:16px;">
         <h3 style="font-size:16px; font-weight:800; margin:0;">${isEdit ? 'Edit Printer' : 'Add New Printer'}</h3>
         <div style="display:flex; flex-direction:column; gap:12px;">
+          ${(!globalWs || globalWs === 'ALL') ? `
           <label style="font-size:12px; font-weight:700;">Workspace
             <select id="pm-workspace" class="settings-input" style="margin-top:4px; width:100%;">
               <option value="RESTAURANT" ${p.workspace_id === 'RESTAURANT' ? 'selected' : ''}>Restaurant</option>
               <option value="BAR_GRILL" ${p.workspace_id === 'BAR_GRILL' ? 'selected' : ''}>Bar &amp; Grill</option>
             </select>
           </label>
+          ` : `
+          <input type="hidden" id="pm-workspace" value="${p.workspace_id}" />
+          `}
           <label style="font-size:12px; font-weight:700;">Friendly Name
             <input id="pm-name" type="text" class="settings-input" style="margin-top:4px; width:100%;" value="${escapeHtml(p.name)}" placeholder="e.g. Restaurant Kitchen Printer"/>
           </label>
