@@ -71,6 +71,9 @@ class KdsStore {
 
           if (Array.isArray(subTickets) && subTickets.length > 0) {
             for (const st of subTickets) {
+              // Skip sub-tickets that are already done — don't pollute the active KDS board
+              const stStatus = (st.status || '').toUpperCase();
+              if (stStatus === 'FULFILLED' || stStatus === 'CANCELLED' || stStatus === 'REJECTED') continue;
               this.ingestSubTicket(st);
             }
           } else {
@@ -201,6 +204,10 @@ class KdsStore {
       this.state.preparing.unshift(newTicket);
     } else if (newTicket.status === 'READY') {
       this.state.ready.unshift(newTicket);
+    } else if (newTicket.status === 'FULFILLED' || newTicket.status === 'REJECTED') {
+      // Don't add fulfilled/rejected tickets to history during sync — they are already in history
+      // via the manual KDS workflow. Silently skip to avoid duplication.
+      return;
     } else {
       this.state.pending.unshift(newTicket);
     }
@@ -220,16 +227,16 @@ class KdsStore {
 
     if (!target) return;
 
-    if (newStatus === 'FULFILLED') {
+    if (newStatus === 'FULFILLED' || newStatus === 'REJECTED') {
       // Move to fulfilled history with metadata
-      target.status = 'FULFILLED';
+      target.status = newStatus;
       target.fulfilledAt = Date.now();
       target.totalPrepMs = target.prepStartTime ? (Date.now() - target.prepStartTime) : null;
       target.totalWaitMs = target.arrivedAt ? (Date.now() - target.arrivedAt) : null;
       this.state.fulfilled.unshift(target);
-      // Cap history at 50 entries
-      if (this.state.fulfilled.length > 50) {
-        this.state.fulfilled = this.state.fulfilled.slice(0, 50);
+      // Cap history at 100 entries to prevent DOM overflow
+      if (this.state.fulfilled.length > 100) {
+        this.state.fulfilled = this.state.fulfilled.slice(0, 100);
       }
       this._notify();
       return;
@@ -250,14 +257,12 @@ class KdsStore {
   }
 
   /**
-   * Get fulfilled tickets from today only.
+   * Get history tickets from the last 7 days.
    * @returns {Array}
    */
-  getFulfilledToday() {
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
-    const ts = todayStart.getTime();
-    return (this.state.fulfilled || []).filter(t => (t.fulfilledAt || 0) >= ts);
+  getHistory() {
+    const oneWeekAgo = Date.now() - (7 * 24 * 60 * 60 * 1000);
+    return (this.state.fulfilled || []).filter(t => (t.fulfilledAt || 0) >= oneWeekAgo);
   }
 
   /**
