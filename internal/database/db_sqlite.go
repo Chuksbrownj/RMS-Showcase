@@ -2183,10 +2183,8 @@ func (s *sqliteDB) RecordTransaction(tx *models.Transaction) error {
 		return err
 	}
 
-	receiptPrinted := 0
-	if tx.ReceiptPrinted {
-		receiptPrinted = 1
-	}
+	tx.ReceiptPrinted = true // Auto-flag as printed on checkout confirmation
+	receiptPrinted := 1
 
 	s.mu.Lock()
 	_, err = s.db.Exec(insertTxSQL(),
@@ -2244,10 +2242,8 @@ func (s *sqliteDB) RecordTransactions(txs []models.Transaction) error {
 			s.mu.Unlock()
 			return err
 		}
-		receiptPrinted := 0
-		if txs[i].ReceiptPrinted {
-			receiptPrinted = 1
-		}
+		txs[i].ReceiptPrinted = true // Auto-flag as printed on checkout confirmation
+		receiptPrinted := 1
 		_, err = dbTx.Exec(insertTxSQL(),
 			txs[i].ID, txs[i].OrderID, txs[i].WorkspaceID, txs[i].Timestamp, string(itemsJSON),
 			txs[i].Subtotal, txs[i].Tax, txs[i].Total, txs[i].AmountPaid, txs[i].CalculatedTip, txs[i].PaymentMethod,

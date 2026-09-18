@@ -362,7 +362,7 @@ class PaymentProcessor {
           serverRole: this.orderData.serverRole,
           payerLabel: this.isSplit ? payer.label : '',
           payerIndex: idx,
-          receiptPrinted: false
+          receiptPrinted: true
         };
       });
 
