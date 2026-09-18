@@ -431,54 +431,50 @@ function renderTablesOnCanvas(forcedZone = undefined) {
   return tables.map(t => {
     const zone = zones.find(z => z.id === t.zoneId);
     const zoneColor = zone ? zone.color : '#9e8f78';
+    const hasActiveOrders = t.active_orders && t.active_orders.length > 0;
+    const tableStatus = (t.status === 'OCCUPIED' || hasActiveOrders) ? 'OCCUPIED' : t.status;
+
     const statusColors = {
       AVAILABLE: { 
-        border: '#10B981', 
-        bg: 'rgba(16,185,129,0.12)', 
-        text: '#064E3B', 
-        subtext: '#047857', 
-        dot: '#10B981',
-        glow: '0 2px 8px rgba(16,185,129,0.15)' 
+        border: '#4BDCA1', 
+        bg: 'rgba(75,220,161,0.05)', 
+        text: '#E2E8F0', 
+        subtext: '#4BDCA1', 
+        dot: '#4BDCA1',
+        glow: 'none' 
       },
       OCCUPIED: { 
         border: '#F59E0B', 
-        bg: 'rgba(245,158,11,0.15)', 
-        text: '#78350F', 
-        subtext: '#92400E', 
+        bg: 'rgba(245,158,11,0.1)', 
+        text: '#E2E8F0', 
+        subtext: '#E2E8F0', 
         dot: '#F59E0B',
-        glow: '0 2px 8px rgba(245,158,11,0.18)' 
+        glow: 'none',
+        pillBg: '#F59E0B',
+        pillText: '#000000'
       },
       RESERVED: { 
         border: '#6366F1', 
-        bg: 'rgba(99,102,241,0.12)', 
-        text: '#312E81', 
-        subtext: '#4338CA', 
+        bg: 'rgba(99,102,241,0.1)', 
+        text: '#E2E8F0', 
+        subtext: '#818CF8', 
         dot: '#6366F1',
-        glow: '0 2px 8px rgba(99,102,241,0.15)' 
+        glow: 'none' 
       },
       BILLED: { 
         border: '#EF4444', 
-        bg: 'rgba(239,68,68,0.14)', 
-        text: '#7F1D1D', 
-        subtext: '#B91C1C', 
+        bg: 'rgba(239,68,68,0.1)', 
+        text: '#E2E8F0', 
+        subtext: '#F87171', 
         dot: '#EF4444',
-        glow: '0 2px 8px rgba(239,68,68,0.18)' 
+        glow: 'none' 
       },
     };
-    const sc = statusColors[t.status] || statusColors.AVAILABLE;
+    const sc = statusColors[tableStatus] || statusColors.AVAILABLE;
     const isSelected = selectedTableId === t.id;
     const shapeStyles = getShapeStyles(t);
 
-    // Elapsed time for occupied tables
-    let elapsedStr = '';
-    let orderTotalStr = '';
-    if (t.status === 'OCCUPIED' && t.occupiedAt) {
-      const elapsed = Math.floor((Date.now() - new Date(t.occupiedAt).getTime()) / 60000);
-      elapsedStr = elapsed >= 60 ? `${Math.floor(elapsed/60)}h ${elapsed%60}m` : `${elapsed}m`;
-    }
-    if (t.status === 'OCCUPIED' && t.orderTotal > 0) {
-      orderTotalStr = formatCurrency(t.orderTotal);
-    }
+    const bal = t.total_balance !== undefined ? t.total_balance : (t.orderTotal || 0);
 
     return `
       <div class="table-node ${isEditorMode ? 'table-node--editor' : ''} ${isSelected ? 'table-node--selected' : ''}"
@@ -487,10 +483,9 @@ function renderTablesOnCanvas(forcedZone = undefined) {
                   ${shapeStyles}
                   background:${sc.bg}; border:2.5px solid ${sc.border};
                   box-shadow:${sc.glow}; cursor:${isEditorMode ? 'grab' : 'pointer'};
-                  transition: box-shadow 0.2s, border-color 0.2s, transform 0.15s;
+                  transition: border-color 0.2s, transform 0.15s;
                   display:flex; flex-direction:column; align-items:center; justify-content:center;
                   transform:rotate(${t.rotation}deg); user-select:none;
-                  ${t.status === 'BILLED' ? 'animation:pulse-border 2s infinite;' : ''}
                   ${isSelected ? 'z-index:10; outline:2px solid #FFB703; outline-offset:2px;' : ''}"
            ${isEditorMode ? 'draggable="true"' : ''}>
 
@@ -501,18 +496,16 @@ function renderTablesOnCanvas(forcedZone = undefined) {
             T${t.tableNumber}
           </span>
 
-          <!-- Status / Guests Subtitle -->
-          <span style="font-size:10px; font-weight:800; color:${sc.subtext}; margin-top:2px; line-height:1.1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:100%;">
-            ${t.status === 'OCCUPIED' ? (t.guestCount ? t.guestCount + ' guests' : 'Occupied') :
-              t.status === 'RESERVED' ? (t.guestName ? t.guestName : 'Reserved') :
-              t.status === 'BILLED' ? 'Billed' : `${t.capacity || 4} seats`}
-          </span>
+          <!-- Seats with Icon -->
+          <div style="display:flex; align-items:center; gap:2px; font-size:10px; font-weight:800; color:${sc.subtext}; margin-top:2px; line-height:1.1;">
+            <span class="material-symbols-outlined" style="font-size:11px;">person</span>
+            <span>${t.capacity || 4} seats</span>
+          </div>
 
-          <!-- Occupied: Order Total + Elapsed Timer -->
-          ${t.status === 'OCCUPIED' && (orderTotalStr || elapsedStr) ? `
-            <div style="display:flex; align-items:center; gap:3px; margin-top:3px; flex-wrap:wrap; justify-content:center;">
-              ${orderTotalStr ? `<span style="font-family:var(--font-mono); font-size:10px; font-weight:900; color:${sc.text}; background:rgba(255,255,255,0.7); padding:1px 5px; border-radius:4px;">${orderTotalStr}</span>` : ''}
-              ${elapsedStr ? `<span style="font-size:9px; font-weight:700; color:${sc.subtext}; opacity:0.9;">⏱ ${elapsedStr}</span>` : ''}
+          <!-- Total Balance Pill for OCCUPIED -->
+          ${tableStatus === 'OCCUPIED' ? `
+            <div style="margin-top:4px; background:${sc.pillBg}; color:${sc.pillText}; font-size:11px; font-weight:900; padding:2px 8px; border-radius:12px; white-space:nowrap;">
+              ${bal > 0 ? formatCurrency(bal) : 'Occupied'}
             </div>
           ` : ''}
         </div>
@@ -520,16 +513,11 @@ function renderTablesOnCanvas(forcedZone = undefined) {
         <!-- Seat dots (for round/square tables) -->
         ${t.shape !== 'RECTANGLE' && (t.capacity || 4) <= 8 ? renderSeatDots(t, sc.border) : ''}
 
-        <!-- Attendant server badge cleanly pinned to top -->
-        ${t.status === 'OCCUPIED' && t.waiter ? `
-          <span style="position:absolute; top:-11px; left:50%; transform:translateX(-50%) rotate(-${t.rotation}deg); background:#FBAC03; color:#141210; font-size:10px; font-weight:900; padding:2px 8px; border-radius:99px; box-shadow:0 2px 6px rgba(0,0,0,0.15); border:1px solid rgba(251,172,3,0.5); white-space:nowrap; z-index:5;">
-            ${t.waiter.split(' ')[0]}
-          </span>
-        ` : ''}
-        ${t.status === 'RESERVED' && t.guestName ? `
-          <span style="position:absolute; top:-11px; left:50%; transform:translateX(-50%) rotate(-${t.rotation}deg); background:#818CF8; color:#1E1B4B; font-size:10px; font-weight:900; padding:2px 8px; border-radius:99px; box-shadow:0 2px 6px rgba(0,0,0,0.15); border:1px solid rgba(129,140,248,0.5); white-space:nowrap; z-index:5;">
-            ${t.guestName.split(' ')[0]}
-          </span>
+        <!-- Attendant/Occupied badge top right -->
+        ${tableStatus === 'OCCUPIED' ? `
+          <div style="position:absolute; top:-6px; right:-6px; width:22px; height:22px; background:#F59E0B; border-radius:50%; display:flex; align-items:center; justify-content:center; transform:rotate(-${t.rotation}deg); z-index:5;">
+            <span class="material-symbols-outlined" style="font-size:13px; color:#000;">groups</span>
+          </div>
         ` : ''}
       </div>`;
   }).join('');
@@ -604,10 +592,10 @@ function renderTableDrawer(tableId) {
       ${t.guestName ? `<div class="text-body-sm mt-2" style="font-weight:700; color:var(--color-on-surface);">Guest: <span>${t.guestName}</span></div>` : ''}
       ${t.reservedTime ? `<div class="text-label-md text-on-surface-variant mt-1">Time: ${t.reservedTime}</div>` : ''}
       ${t.waiter ? `<div class="text-label-md text-on-surface-variant mt-1">Assigned Waiter: <strong style="color:var(--color-on-surface);">${t.waiter}</strong></div>` : ''}
-      ${t.status === 'OCCUPIED' && t.orderTotal > 0 ? `
+      ${t.status === 'OCCUPIED' && t.total_balance > 0 ? `
         <div style="display:flex; justify-content:space-between; align-items:center; margin-top:12px; padding-top:10px; border-top:1px dashed var(--color-surface-container-high);">
-          <span class="text-label-md text-on-surface-variant" style="font-weight:700;">Order Total</span>
-          <span style="font-family:var(--font-mono); font-size:18px; font-weight:900; color:var(--color-on-surface);">${formatCurrency(t.orderTotal)}</span>
+          <span class="text-label-md text-on-surface-variant" style="font-weight:700;">Overarching Total</span>
+          <span style="font-family:var(--font-mono); font-size:18px; font-weight:900; color:var(--color-on-surface);">${formatCurrency(t.total_balance)}</span>
         </div>
         ${elapsedStr ? `
           <div style="display:flex; justify-content:space-between; align-items:center; margin-top:4px;">
@@ -615,6 +603,28 @@ function renderTableDrawer(tableId) {
             <span style="font-family:var(--font-mono); font-size:13px; font-weight:700; color:var(--color-on-surface);">⏱ ${elapsedStr}</span>
           </div>
         ` : ''}
+      ` : ''}
+      
+      ${t.active_orders && t.active_orders.length > 0 ? `
+        <div style="margin-top: 16px;">
+          <h4 class="text-label-md" style="font-weight: 700; margin-bottom: 8px;">Active Orders (${t.active_orders.length})</h4>
+          <div style="display:flex; flex-direction:column; gap:8px;">
+            ${t.active_orders.map(o => `
+              <div style="padding: 12px; background: var(--color-surface); border: 1px solid var(--color-surface-container-high); border-radius: 8px;">
+                <div style="display:flex; justify-content:space-between; margin-bottom: 8px;">
+                  <span style="font-weight: 700; font-size: 14px;">Order #${o.order_number || o.order_id.slice(-4).toUpperCase()}</span>
+                  <span style="font-family: var(--font-mono); font-weight: 700;">${formatCurrency(o.total)}</span>
+                </div>
+                <div style="font-size: 12px; color: var(--color-on-surface-variant); margin-bottom: 10px;">
+                  ${o.items ? o.items.length : 0} items
+                </div>
+                <button class="btn btn-primary btn-sm btn-full drawer-action" data-action="settle-order" data-order-id="${o.order_id}" data-table-id="${t.id}" style="background:#FFB703; color:#412d00; font-weight:700;">
+                  <span class="material-symbols-outlined" style="font-size:16px; margin-right:4px; vertical-align:middle;">payments</span> Settle Order
+                </button>
+              </div>
+            `).join('')}
+          </div>
+        </div>
       ` : ''}
     </div>
 
@@ -1144,16 +1154,18 @@ function bindShellEvents(el) {
 
   // Table click/drag on canvas
   const canvas = el.querySelector('#floor-canvas');
-    canvas.addEventListener('pointerdown', (e) => {
+    canvas.addEventListener('click', (e) => {
       if (!isEditorMode) {
-        // In live view, just handle clicking to open drawer
         const node = e.target.closest('.table-node');
         if (!node) return;
         selectedTableId = node.dataset.tableId;
         drawerOpen = true;
         renderCurrentView(el);
-        return;
       }
+    });
+
+    canvas.addEventListener('pointerdown', (e) => {
+      if (!isEditorMode) return;
       
       wasDragging = false;
       const node = e.target.closest('.table-node');
@@ -1188,7 +1200,7 @@ function bindShellEvents(el) {
       const action = btn.dataset.action;
       const tableId = btn.dataset.tableId;
       const status = btn.dataset.status || null;
-      handleDrawerAction(action, tableId, el, status);
+      handleDrawerAction(action, tableId, el, status, btn.dataset.orderId);
     });
   });
 
@@ -1251,7 +1263,7 @@ function bindShellEvents(el) {
   });
 }
 
-async function handleDrawerAction(action, tableId, el, statusOverride) {
+async function handleDrawerAction(action, tableId, el, statusOverride, orderId) {
   const t = tableStore.getTableById(tableId);
   if (!t) return;
 
@@ -1270,6 +1282,68 @@ async function handleDrawerAction(action, tableId, el, statusOverride) {
         tableStore.deleteTableNote(tableId, noteId);
         renderCurrentView(el);
       }
+      break;
+    }
+    case 'settle-order': {
+      drawerOpen = false;
+      selectedTableId = null;
+      renderCurrentView(el);
+      
+      const orderToSettle = t.active_orders?.find(o => o.order_id === orderId);
+      if (!orderToSettle) {
+        showToast(`Order not found.`, 'warning');
+        break;
+      }
+      
+      // Load current POS items for full data (if we have a posStore, but wait, the drawer has summary. Let's redirect to POS module OR fetch full order details)
+      // Actually, since this is in table management, and we need full order data to pass to payment processor, 
+      // let's fetch the full order using GET /api/v1/orders/:id, or rely on posStore.
+      
+      const currentServer = typeof posStore !== 'undefined' ? posStore.getServer() : { id: 'admin', role: 'ADMIN' };
+      const taxRate = typeof settingsStore !== 'undefined' ? settingsStore.getTaxRate() : 0;
+      const taxInclusive = typeof settingsStore !== 'undefined' ? settingsStore.isTaxInclusive() : false;
+      
+      const orderData = {
+        orderId: orderToSettle.order_id,
+        items: orderToSettle.items,
+        subtotal: orderToSettle.subtotal,
+        tax: orderToSettle.tax,
+        total: orderToSettle.total,
+        orderType: 'DINE_IN',
+        table: String(t.tableNumber),
+        waiter: t.waiter || currentServer.id,
+        serverStaffId: currentServer.id,
+        serverRole: currentServer.role
+      };
+
+      import(`../components/paymentProcessor.js?v=${Date.now()}`).then(({ paymentProcessor }) => {
+        paymentProcessor.open(orderData, (recordedBatch, processedOrder) => {
+          showToast(`Payment processed for Order #${processedOrder.orderId.slice(-4).toUpperCase()}!`, 'success');
+          
+          if (typeof posStore !== 'undefined') {
+            posStore.completeSettlement(String(t.tableNumber), processedOrder.orderId);
+          }
+          
+          const paymentPayload = {
+            tableId: String(t.tableNumber),
+            orderNumber: processedOrder.orderNumber || 0,
+            total: processedOrder.total,
+            subtotal: processedOrder.subtotal, 
+            tax: processedOrder.tax,
+            paymentMethod: recordedBatch.length > 1 ? 'Split' : (recordedBatch[0]?.paymentMethod || 'Mixed'),
+            change: 0
+          };
+          if (typeof ws !== 'undefined') {
+            ws.send({ type: 'CFD_PAYMENT_SUCCESS', payload: paymentPayload });
+          }
+          if (typeof posStore !== 'undefined') {
+            posStore.broadcastPaymentSuccess(paymentPayload);
+          }
+          
+          // Re-fetch tables to get updated active orders
+          tableStore._syncFromBackend().then(() => renderCurrentView(el));
+        });
+      });
       break;
     }
     case 'pay-clear': {
@@ -1349,7 +1423,7 @@ async function handleDrawerAction(action, tableId, el, statusOverride) {
           tableOrders = res.orders.filter(o => {
             const bTbl = String(o.table_id || '').replace(/^tbl_0*/, '');
             const lTbl = String(t.tableNumber).replace(/^0+/, '');
-            return (bTbl === lTbl || o.table_id === t.id) && o.status !== 'PAID' && o.status !== 'CANCELLED';
+            return (bTbl === lTbl || o.table_id === t.id) && (o.status === 'PENDING' || o.status === 'PROCESSING');
           });
         }
       } catch (err) {

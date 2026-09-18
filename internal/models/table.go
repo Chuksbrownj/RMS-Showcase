@@ -25,3 +25,17 @@ type Table struct {
 	CreatedAt   int64  `json:"created_at"`
 	UpdatedAt   int64  `json:"updated_at"`
 }
+
+type ActiveOrderSummary struct {
+	OrderID  string      `json:"order_id"`
+	Subtotal float64     `json:"subtotal"`
+	Tax      float64     `json:"tax"`
+	Total    float64     `json:"total"`
+	Items    []OrderItem `json:"items"`
+}
+
+type ActiveTable struct {
+	Table
+	TotalBalance float64              `json:"total_balance"`
+	ActiveOrders []ActiveOrderSummary `json:"active_orders"`
+}

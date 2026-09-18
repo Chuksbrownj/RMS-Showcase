@@ -80,7 +80,7 @@ export async function printReceipt(orderData, workspaceId = null) {
 
     const now = new Date();
     const dateStr = now.toLocaleDateString();
-    const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
 
     // fmt: keeps the live currency symbol (for HTML preview).
     // printFmt: replaces multi-byte currency symbols (e.g. NGN sign U+20A6)
@@ -472,9 +472,9 @@ export async function printZReport(zReport) {
   lines.push(doubleDivider);
 
   lines.push(`Report #:   Z-${String(zReport.reportNumber || '001').padStart(3, '0')}`);
-  lines.push(`Generated:  ${new Date().toLocaleDateString()} ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
-  lines.push(`Shift Open: ${new Date(zReport.openedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
-  lines.push(`Shift Close:${new Date(zReport.closedAt || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
+  lines.push(`Generated:  ${new Date().toLocaleDateString()} ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}`);
+  lines.push(`Shift Open: ${new Date(zReport.openedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}`);
+  lines.push(`Shift Close:${new Date(zReport.closedAt || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}`);
   lines.push(`Cashier:    ${zReport.cashierName || 'Staff'}`);
   lines.push(`Manager:    ${zReport.managerName || 'Superadmin Root'}`);
   lines.push(`Total Orders: ${zReport.orderCount || 0}`);
@@ -589,8 +589,8 @@ export async function printXReport(xReport) {
   lines.push(centerText('(NON-RESET AUDIT READ)'));
   lines.push(doubleDivider);
 
-  lines.push(`Generated:  ${new Date().toLocaleDateString()} ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
-  lines.push(`Shift Open: ${new Date(xReport.shiftOpenedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
+  lines.push(`Generated:  ${new Date().toLocaleDateString()} ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}`);
+  lines.push(`Shift Open: ${new Date(xReport.shiftOpenedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}`);
   lines.push(`Cashier:    ${xReport.cashierName || 'Staff'}`);
   lines.push(`Orders:     ${xReport.orderCount || 0}`);
   lines.push(divider);

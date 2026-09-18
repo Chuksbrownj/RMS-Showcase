@@ -902,7 +902,7 @@ function renderHistoryList(el) {
     const total = ticketTotal(t);
     const prepTime = t.totalPrepMs ? elapsedLabel(t.totalPrepMs) : '—';
     const totalTime = t.totalWaitMs ? elapsedLabel(t.totalWaitMs) : '—';
-    const fulfilledTime = new Date(t.fulfilledAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const fulfilledTime = new Date(t.fulfilledAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
     const orderTypeLabel = t.orderType === 'WALK_IN' ? 'Walk-in' : `Table ${t.table}`;
     return `
     <div style="padding:14px; background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px; border-left:3px solid #4ACF8E;">

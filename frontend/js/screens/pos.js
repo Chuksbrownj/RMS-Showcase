@@ -1475,58 +1475,78 @@ function renderPendingBillsModal(el) {
     return;
   }
 
-  container.innerHTML = openTabs.map(tab => {
-    const items = Array.isArray(tab.cart) ? tab.cart : [];
-    const isCurrent = String(tab.table) === String(posStore.getCurrentTable());
+  const groupedTabs = {};
+  openTabs.forEach(tab => {
+    const key = tab.table || 'Walk-In';
+    if (!groupedTabs[key]) {
+      groupedTabs[key] = { tableName: getDisplayTableName(tab.table, tab.tableName), tabs: [] };
+    }
+    groupedTabs[key].tabs.push(tab);
+  });
 
-    let itemsListHtml = items.map(c => `
-        <div style="display:flex; justify-content:space-between; margin-bottom:4px; font-size:13px;">
-          <span>${c.qty || 1}x ${c.item?.name || c.name || 'Item'}</span>
-          <span style="font-weight:600;">${formatCurrency((c.item?.sellingPrice || 0) * (c.qty || 1))}</span>
-        </div>
-      `).join('');
-
-    const scrollableItems = `
-        <div style="max-height: 120px; overflow-y: auto; padding-right: 8px; margin: 12px 0; border-top: 1px solid var(--color-surface-container-high); border-bottom: 1px solid var(--color-surface-container-high); padding-top: 8px; padding-bottom: 8px;">
-            ${itemsListHtml || '<div style="color:var(--color-on-surface-variant); font-size:13px; font-style:italic;">No items</div>'}
-        </div>
-      `;
-
+  container.innerHTML = Object.keys(groupedTabs).map(tableKey => {
+    const group = groupedTabs[tableKey];
+    const isCurrent = String(tableKey) === String(posStore.getCurrentTable());
+    
     return `
-        <div class="card" style="background:var(--color-surface); border:1px solid ${isCurrent ? '#4BDCA1' : 'var(--color-surface-container-high)'}; border-radius:12px; padding:16px; display:flex; justify-content:space-between; align-items:flex-start; gap:14px; width:100%;">
-          <div style="flex:1;">
-            <div style="display:flex; align-items:center; gap:8px; margin-bottom:6px; flex-wrap:wrap;">
-              <span style="font-weight:700; color:var(--color-primary); font-size:16px;">${getDisplayTableName(tab.table, tab.tableName)}</span>
-              <span class="chip chip--dine-in" style="font-size:10px; height:20px;">● ORDER #${tab.orderNumber || '---'}</span>
-              <span style="color:var(--color-on-surface-variant); font-size:12px; display:flex; align-items:center; gap:4px;">
-                <span class="material-symbols-outlined" style="font-size:14px;">person</span> ${tab.guests || 1} Guest${(tab.guests || 1) > 1 ? 's' : ''}
-              </span>
-            </div>
-            <div style="font-size:12px; color:var(--color-on-surface-variant); margin-bottom:4px; display:flex; gap:16px;">
-              <span>• Server: ${tab.waiter || 'Staff'}</span>
-              <span style="display:flex; align-items:center; gap:4px;">
-                <span class="material-symbols-outlined" style="font-size:14px;">schedule</span> 
-                ${tab.openedAt ? new Date(tab.openedAt).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit'}) : ''} 
-                (${tab.openedAt ? Math.max(1, Math.round((Date.now() - tab.openedAt) / (60 * 1000))) : 0}m ago)
-              </span>
-            </div>
-            
-            ${scrollableItems}
-            
-            <div style="font-weight:700; font-size:15px; margin-top:8px;">
-              Total: ${formatCurrency(tab.total || (items.reduce((sum, c) => sum + (c.item?.sellingPrice || 0) * (c.qty || 1), 0) * 1.085))} (${items.reduce((s, c) => s + (c.qty || 1), 0)} items)
-            </div>
-          </div>
-          <div style="display:flex; flex-direction:column; gap:6px; min-width:140px;">
-            <button class="btn btn-outline btn-sm btn-cancel-pending-bill" data-table="${tab.table}" data-order-id="${tab.orderId}" style="border:1px solid #FF5252; color:#FF5252; font-weight:700; height:36px; padding:0 14px; margin-bottom:4px; display:flex; align-items:center; justify-content:center; gap:6px;">
-              <span class="material-symbols-outlined" style="font-size:18px;">cancel</span> Cancel Order
-            </button>
-            <button class="btn btn-primary btn-sm btn-load-pending-bill" data-table="${tab.table}" data-order-id="${tab.orderId}" style="background:#4BDCA1; color:#0d1f17; font-weight:700; height:36px; padding:0 14px; display:flex; align-items:center; justify-content:center; gap:6px;">
-              <span class="material-symbols-outlined" style="font-size:18px;">payments</span> Settle Bill
-            </button>
-          </div>
+      <div style="margin-bottom: 24px;">
+        <h4 style="font-size: 16px; font-weight: 800; color: var(--color-on-surface); margin-bottom: 12px; padding-bottom: 8px; border-bottom: 2px solid var(--color-surface-container-high);">
+          ${group.tableName}
+        </h4>
+        <div style="display: flex; flex-direction: column; gap: 12px;">
+          ${group.tabs.map(tab => {
+            const items = Array.isArray(tab.cart) ? tab.cart : [];
+            let itemsListHtml = items.map(c => `
+                <div style="display:flex; justify-content:space-between; margin-bottom:4px; font-size:13px;">
+                  <span>${c.qty || 1}x ${c.item?.name || c.name || 'Item'}</span>
+                  <span style="font-weight:600;">${formatCurrency((c.item?.sellingPrice || 0) * (c.qty || 1))}</span>
+                </div>
+              `).join('');
+
+            const scrollableItems = `
+                <div style="max-height: 120px; overflow-y: auto; padding-right: 8px; margin: 12px 0; border-top: 1px solid var(--color-surface-container-high); border-bottom: 1px solid var(--color-surface-container-high); padding-top: 8px; padding-bottom: 8px;">
+                    ${itemsListHtml || '<div style="color:var(--color-on-surface-variant); font-size:13px; font-style:italic;">No items</div>'}
+                </div>
+              `;
+
+            return `
+              <div class="card" style="background:var(--color-surface); border:1px solid ${isCurrent ? '#4BDCA1' : 'var(--color-surface-container-high)'}; border-radius:12px; padding:16px; display:flex; justify-content:space-between; align-items:flex-start; gap:14px; width:100%;">
+                <div style="flex:1;">
+                  <div style="display:flex; align-items:center; gap:8px; margin-bottom:6px; flex-wrap:wrap;">
+                    <span class="chip chip--dine-in" style="font-size:10px; height:20px;">● ORDER #${tab.orderNumber || '---'}</span>
+                    <span style="color:var(--color-on-surface-variant); font-size:12px; display:flex; align-items:center; gap:4px;">
+                      <span class="material-symbols-outlined" style="font-size:14px;">person</span> ${tab.guests || 1} Guest${(tab.guests || 1) > 1 ? 's' : ''}
+                    </span>
+                  </div>
+                  <div style="font-size:12px; color:var(--color-on-surface-variant); margin-bottom:4px; display:flex; gap:16px;">
+                    <span>• Server: ${tab.waiter || 'Staff'}</span>
+                    <span style="display:flex; align-items:center; gap:4px;">
+                      <span class="material-symbols-outlined" style="font-size:14px;">schedule</span> 
+                      ${tab.openedAt ? new Date(tab.openedAt).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit'}) : ''} 
+                      (${tab.openedAt ? Math.max(1, Math.round((Date.now() - tab.openedAt) / (60 * 1000))) : 0}m ago)
+                    </span>
+                  </div>
+                  
+                  ${scrollableItems}
+                  
+                  <div style="font-weight:700; font-size:15px; margin-top:8px;">
+                    Total: ${formatCurrency(tab.total || (items.reduce((sum, c) => sum + (c.item?.sellingPrice || 0) * (c.qty || 1), 0) * 1.085))} (${items.reduce((s, c) => s + (c.qty || 1), 0)} items)
+                  </div>
+                </div>
+                <div style="display:flex; flex-direction:column; gap:6px; min-width:140px;">
+                  <button class="btn btn-outline btn-sm btn-cancel-pending-bill" data-table="${tab.table}" data-order-id="${tab.orderId}" style="border:1px solid #FF5252; color:#FF5252; font-weight:700; height:36px; padding:0 14px; margin-bottom:4px; display:flex; align-items:center; justify-content:center; gap:6px;">
+                    <span class="material-symbols-outlined" style="font-size:18px;">cancel</span> Cancel Order
+                  </button>
+                  <button class="btn btn-primary btn-sm btn-load-pending-bill" data-table="${tab.table}" data-order-id="${tab.orderId}" style="background:#4BDCA1; color:#0d1f17; font-weight:700; height:36px; padding:0 14px; display:flex; align-items:center; justify-content:center; gap:6px;">
+                    <span class="material-symbols-outlined" style="font-size:18px;">payments</span> Settle Bill
+                  </button>
+                </div>
+              </div>
+            `;
+          }).join('')}
         </div>
-      `;
+      </div>
+    `;
   }).join('');
 }
 
@@ -1958,7 +1978,10 @@ function bindEvents(el) {
   if (postKitchenSettleBtn) {
     postKitchenSettleBtn.addEventListener('click', () => {
       postKitchenModal.style.display = 'none';
-      // Cart is already on screen and in 'dispatched' state, ready for payment
+      // Explicitly force the cart UI state to dispatched to bypass 'Update Tab'
+      if (typeof posStore !== 'undefined' && posStore.setCartStatus) {
+        posStore.setCartStatus(posStore.getCurrentTable(), 'dispatched');
+      }
       renderCart(el);
     });
   }
@@ -2616,7 +2639,7 @@ async function submitOrder(el) {
   const tax = taxInclusive ? 0 : Number((discounted * (taxRate / 100)).toFixed(2));
   const total = Number((discounted + tax).toFixed(2));
   const isWalkIn = posStore.getOrderType() === 'WALK_IN';
-  const cartStatus = posStore.getCartStatus(currentTable);
+  let cartStatus = posStore.getCartStatus(currentTable);
 
   // Dine-in Table Validation
   if (!isWalkIn && (String(currentTable).startsWith('Walk-in') || String(currentTable) === 'Takeout')) {
@@ -2644,7 +2667,12 @@ async function submitOrder(el) {
   // Get existing orderId for dirty tabs to avoid duplicating orders on update
   const settleData = posStore.getSettleData(currentTable);
   const existingOrderId = settleData?.orderId;
-  const targetOrderId = (cartStatus === 'dirty' && existingOrderId) ? existingOrderId : generateShortId();
+  const targetOrderId = posStore.state.editingOrderId || ((cartStatus === 'dirty' && existingOrderId) ? existingOrderId : generateShortId());
+  
+  // Enforce locking the current table to this order if it's already editing
+  if (posStore.state.editingOrderId) {
+    posStore.state.editingOrderId = targetOrderId;
+  }
   const orderNumber = posStore.getCurrentOrderNumber() || 101;
 
   // Get workspace from user's JWT context
@@ -2665,13 +2693,17 @@ async function submitOrder(el) {
     const tObj = tableStore.getTableByNumber(Number(currentTable)) || tableStore.getTableByNumber(String(currentTable).replace(/^0+/, ''));
     if (tObj) {
       actualTableId = tObj.id;
+    } else if (posStore.state.originalTableId) {
+      actualTableId = posStore.state.originalTableId;
+    } else if (!isNaN(Number(currentTable))) {
+      actualTableId = 'tbl_' + String(currentTable).padStart(4, '0');
     }
   }
 
   const req = {
     order_id: targetOrderId,
     idempotency_key: generateUUID(),
-    workspace_id: workspaceId || '',
+    workspace_id: posStore.state.orderWorkspace || workspaceId || '',
     source: 'WAITSTAFF_TABLET',
     order_type: isWalkIn ? 'WALK_IN' : 'DINE_IN',
     table_id: isWalkIn ? (String(currentTable).startsWith('Walk-in') || currentTable === 'Takeout' ? currentTable : 'Takeout') : actualTableId,
@@ -2694,7 +2726,7 @@ async function submitOrder(el) {
       item_id: c.item.id,
       name: c.item.name,
       entity_id: c.item.entity || 'RESTAURANT',
-      product_group: c.item.productGroup || '',
+      product_group: (c.item.productGroup || c.item.product_group || c.product_group || '').toUpperCase(),
       quantity: c.qty,
       notes: c.notes
     }))
@@ -2732,7 +2764,6 @@ async function submitOrder(el) {
     if (exclusiveItems.length === 0) {
       // Scenario 1: Normal items only — no KOT needed, proceed silently
       console.warn('[KOT] No exclusive items found in cart — skipping KOT. Cart productGroups:', cart.map(i => i.item?.productGroup || i.item?.product_group || i.product_group || '(none)'));
-      showToast('No exclusive items detected — KOT skipped. Check item setup if this is wrong.', 'info', 4000);
       return false;
     }
 
@@ -2888,9 +2919,12 @@ async function submitOrder(el) {
         }
       }
 
-      // Mark items as printed in local cart state
+      // Mark items as printed in local cart state without triggering dirty delta tracking
       exclusiveItems.forEach(c => { c.kitchen_status = 'PRINTED'; });
-      posStore.updateCurrentCart(cart);
+      if (typeof posStore !== 'undefined') {
+        posStore._save(posStore.state, true);
+        posStore._notify('CFD_CART_UPDATE', {}, true);
+      }
       return true;
     };
 
@@ -2942,7 +2976,7 @@ async function submitOrder(el) {
               item_id: c.item.id,
               name: c.item.name,
               entity_id: c.item.entity || 'RESTAURANT',
-              product_group: c.item.productGroup || '',
+              product_group: (c.item.productGroup || c.item.product_group || c.product_group || '').toUpperCase(),
               quantity: c.qty,
               notes: c.notes
             }))
@@ -3007,6 +3041,11 @@ async function submitOrder(el) {
           return;
         }
       }
+      
+      // Lock the POS session to this specific order ID to prevent duplicates on subsequent updates
+      if (typeof posStore !== 'undefined') {
+        posStore.state.editingOrderId = finalOrderId;
+      }
 
       // Fix: Only deplete unprinted items if the tab was dirty to avoid double-deducting inventory
       const itemsToDeplete = cartStatus === 'dirty'
@@ -3040,9 +3079,9 @@ async function submitOrder(el) {
         if (orderBtn) {
           orderBtn.disabled = false;
         }
-        renderCart(el); // Button re-renders to green 'Process Payment ₦X'
-        showToast('Kitchen ticket sent! Select payment method and click Process Payment.', 'success', 4000);
-        return; // ← Stop here; Stage 2 (Process Payment) is a separate click
+        
+        // Fast-track: automatically proceed to payment processing
+        cartStatus = 'dispatched'; 
       }
     }
 

@@ -165,6 +165,7 @@ class TableStore {
 
   async _syncToBackend(state) {
     if (!isAuthenticated() || !getToken()) return;
+    if (this._syncDisabled) return; // Fail-safe check
     
     if (this._syncTimeout) {
       clearTimeout(this._syncTimeout);
@@ -187,7 +188,13 @@ class TableStore {
           body: JSON.stringify({ tables: sanitizedTables, zones: state.zones })
         });
         if (!res.ok) {
-           console.warn('[TableStore] Failed to sync tables to backend:', await res.text());
+           if (res.status === 403) {
+             console.warn('[TableStore] Sync forbidden (403). Disabling background sync to prevent loop.');
+             this._syncDisabled = true;
+           } else {
+             const errText = await res.text().catch(() => '');
+             console.warn('[TableStore] Failed to sync tables to backend:', errText);
+           }
         }
       } catch (err) {
         console.warn('[TableStore] Failed to sync tables to backend:', err);

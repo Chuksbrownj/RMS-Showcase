@@ -1334,13 +1334,20 @@ class StaffStore {
 
     const now = currentTime instanceof Date ? currentTime : new Date(currentTime);
     const todayStr = toISODate(now);
-    const currentMinutes = now.getHours() * 60 + now.getMinutes();
 
-    const todayShifts = this.state.schedule.filter(
-      s => s.employeeId === employee.id && s.date === todayStr
+    const yesterday = new Date(now);
+    yesterday.setDate(yesterday.getDate() - 1);
+    
+    const tomorrow = new Date(now);
+    tomorrow.setDate(tomorrow.getDate() + 1);
+
+    const targetDates = [toISODate(yesterday), todayStr, toISODate(tomorrow)];
+
+    const candidateShifts = this.state.schedule.filter(
+      s => s.employeeId === employee.id && targetDates.includes(s.date)
     );
 
-    if (todayShifts.length === 0) {
+    if (candidateShifts.length === 0) {
       return {
         allowed: false,
         reason: `${employee.name} has no scheduled shift today.`,
@@ -1348,18 +1355,31 @@ class StaffStore {
       };
     }
 
-    for (const shift of todayShifts) {
+    let closestShiftLabel = '';
+
+    for (const shift of candidateShifts) {
       const [startH, startM] = shift.startTime.split(':').map(Number);
       const [endH, endM] = shift.endTime.split(':').map(Number);
 
-      const shiftStartMin = startH * 60 + startM;
-      const shiftEndMin = endH * 60 + endM;
-      const graceStart = shiftStartMin - 30; // 30 min early grace for biometrics
-      const graceEnd = shiftEndMin;         // Clock-in allowed only up to exact shift end time
+      const shiftStart = new Date(`${shift.date}T${shift.startTime.padStart(5, '0')}:00`);
+      const shiftEnd = new Date(`${shift.date}T${shift.endTime.padStart(5, '0')}:00`);
+      
+      // If it's a night shift, the end date is pushed to the next calendar day
+      if (endH * 60 + endM < startH * 60 + startM) {
+        shiftEnd.setDate(shiftEnd.getDate() + 1);
+      }
 
-      if (currentMinutes >= graceStart && currentMinutes <= graceEnd) {
-        const isLate = currentMinutes > shiftStartMin;
-        const latenessMins = isLate ? currentMinutes - shiftStartMin : 0;
+      // Grace period allows clocking in 30 minutes early
+      const graceStart = new Date(shiftStart.getTime() - 30 * 60000);
+
+      // Keep track of today's shifts for the fallback error message
+      if (shift.date === todayStr) {
+        closestShiftLabel = closestShiftLabel ? `${closestShiftLabel}, ${shift.startTime}–${shift.endTime}` : `${shift.startTime}–${shift.endTime}`;
+      }
+
+      if (now >= graceStart && now <= shiftEnd) {
+        const isLate = now > shiftStart;
+        const latenessMins = isLate ? Math.floor((now - shiftStart) / 60000) : 0;
         
         const enrichedShift = { ...shift, isLate, latenessMins };
 
@@ -1375,10 +1395,13 @@ class StaffStore {
       }
     }
 
-    const shiftTimes = todayShifts.map(s => `${s.startTime}–${s.endTime}`).join(', ');
+    const reasonText = closestShiftLabel 
+      ? `${employee.name} has a shift today (${closestShiftLabel}), but it's outside the clock-in window.` 
+      : `${employee.name} has no scheduled shift right now.`;
+    
     return {
       allowed: false,
-      reason: `${employee.name} has a shift today (${shiftTimes}), but it's outside the clock-in window.`,
+      reason: reasonText,
       employee,
     };
   }

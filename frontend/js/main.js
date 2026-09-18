@@ -363,11 +363,111 @@ function bindGlobalEvents() {
     });
   });
 
-  document.getElementById('logout-btn').addEventListener('click', () => {
-    document.body.classList.remove('sidebar-open');
-    clearSession();
-    ws.disconnect();
-    navigate('login');
+  document.getElementById('logout-btn').addEventListener('click', (e) => {
+    e.preventDefault();
+
+    let pendingCount = 0;
+    let heldCount = 0;
+
+    if (typeof window.posStore !== 'undefined') {
+      pendingCount = window.posStore.getPendingBillsCount();
+      heldCount = window.posStore.state.heldOrders ? window.posStore.state.heldOrders.length : 0;
+    } else {
+      try {
+        const rawState = localStorage.getItem('rms_pos_state');
+        if (rawState) {
+          const state = JSON.parse(rawState);
+          const currentWs = localStorage.getItem('rms_workspace_id') || '';
+          if (state.openTabs) {
+            pendingCount = Object.keys(state.openTabs).filter(tblKey => {
+              let tabWs = state.openTabs[tblKey].workspaceId || '';
+              if (tabWs === '') tabWs = 'RESTAURANT';
+              if (currentWs === '') return tabWs === 'RESTAURANT' || tabWs === 'BAR_GRILL';
+              return tabWs === currentWs;
+            }).length;
+          }
+          if (state.heldOrders) {
+            heldCount = state.heldOrders.length;
+          }
+        }
+      } catch (err) {}
+    }
+
+    const doLogout = () => {
+      document.body.classList.remove('sidebar-open');
+      clearSession();
+      ws.disconnect();
+      navigate('login');
+    };
+
+    if (pendingCount === 0 && heldCount === 0) {
+      doLogout();
+      return;
+    }
+
+    let modal = document.getElementById('logout-warning-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'logout-warning-modal';
+      modal.className = 'modal-overlay';
+      modal.style.display = 'none';
+      modal.style.zIndex = '99999';
+      modal.innerHTML = `
+        <div class="modal card" style="max-width:400px; text-align:center;">
+          <span class="material-symbols-outlined" style="font-size:48px; color:#FFB703; margin-bottom:16px;">warning</span>
+          <h3 class="text-headline-sm text-on-surface" style="margin-bottom:8px;">Active Bills Remaining</h3>
+          <p id="logout-warning-text" class="text-body-md text-on-surface-variant" style="margin-bottom:24px;"></p>
+          <div style="display:flex; flex-direction:column; gap:12px;">
+            <button id="btn-logout-cancel" class="btn btn-primary" style="width:100%;">shey you no go clear those bills first</button>
+            <button id="btn-logout-confirm" class="btn btn-ghost" style="width:100%; color:#E63946;">i go run am later</button>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(modal);
+    }
+
+    const textEl = modal.querySelector('#logout-warning-text');
+    let msgParts = [];
+    if (pendingCount > 0) msgParts.push(`${pendingCount} pending bill${pendingCount > 1 ? 's' : ''}`);
+    if (heldCount > 0) msgParts.push(`${heldCount} held order${heldCount > 1 ? 's' : ''}`);
+    textEl.textContent = `You still have ${msgParts.join(' and ')} active.`;
+
+    modal.style.display = 'flex';
+
+    const cancelBtn = modal.querySelector('#btn-logout-cancel');
+    const confirmBtn = modal.querySelector('#btn-logout-confirm');
+
+    const newCancelBtn = cancelBtn.cloneNode(true);
+    const newConfirmBtn = confirmBtn.cloneNode(true);
+    cancelBtn.parentNode.replaceChild(newCancelBtn, cancelBtn);
+    confirmBtn.parentNode.replaceChild(newConfirmBtn, confirmBtn);
+
+    newCancelBtn.addEventListener('click', () => {
+      modal.style.display = 'none';
+      if (window.location.hash !== '#/pos') {
+        navigate('pos');
+      }
+      setTimeout(() => {
+        const pendingBtn = document.getElementById('btn-open-pending-bills');
+        if (pendingBtn) {
+          pendingBtn.click();
+        } else {
+          const checkExist = setInterval(() => {
+            const btn = document.getElementById('btn-open-pending-bills');
+            if (btn) {
+              btn.click();
+              clearInterval(checkExist);
+            }
+          }, 100);
+          setTimeout(() => clearInterval(checkExist), 2000);
+        }
+      }, 100);
+    });
+
+    newConfirmBtn.addEventListener('click', () => {
+      modal.style.display = 'none';
+      doLogout();
+    });
   });
 
   // Global 401 Unauthorized Session Guard
@@ -671,7 +771,7 @@ function updateClock() {
   const el = document.getElementById('header-clock');
   if (el) {
     const d = new Date();
-    el.textContent = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    el.textContent = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
   }
 }
 
@@ -907,7 +1007,7 @@ function initRealtime() {
     }
 
     listEl.innerHTML = notifications.map(notif => {
-      const timeStr = new Date(notif.created_at || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      const timeStr = new Date(notif.created_at || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
       
       let icon = 'notifications';
       let color = 'var(--color-primary)';
@@ -1002,7 +1102,11 @@ function initRealtime() {
       if (window.notificationStore) {
         window.notificationStore.addRealtimeNotification(payload);
       }
-      showToast(`Alert: ${payload.message}`, payload.severity === 'CRITICAL' ? 'error' : 'info');
+      
+      // Suppress 'New order' toasts to prevent redundant popups for the cashier making the order
+      if (!payload.message || !payload.message.includes('New order')) {
+        showToast(`Alert: ${payload.message}`, payload.severity === 'CRITICAL' ? 'error' : 'info');
+      }
     }
   });
 }

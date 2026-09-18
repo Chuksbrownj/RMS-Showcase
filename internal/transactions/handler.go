@@ -218,8 +218,26 @@ func (h *Handler) createBatch(c *fiber.Ctx, txs []models.Transaction, expectedTo
 	}
 
 	// Update order status to FULFILLED so it clears from Pending Bills
-	if err := h.db.UpdateOrderStatus(txs[0].OrderID, models.OrderStatusFulfilled); err != nil {
-		log.Printf("[TX] Failed to update order status to FULFILLED for order %s: %v", txs[0].OrderID, err)
+	order, err := h.db.GetOrder(txs[0].OrderID)
+	if err == nil && order != nil {
+		if err := h.db.UpdateOrderStatus(txs[0].OrderID, models.OrderStatusFulfilled); err != nil {
+			log.Printf("[TX] Failed to update order status to FULFILLED for order %s: %v", txs[0].OrderID, err)
+		}
+
+		// Table Vacancy Logic
+		if order.TableID != "" {
+			activeOrders, err := h.db.GetActiveOrders(order.TableID, "", string(order.WorkspaceID))
+			if err == nil && len(activeOrders) == 0 {
+				if err := h.db.UpdateTableStatus(order.TableID, "AVAILABLE"); err == nil {
+					h.hub.BroadcastTableUpdated(fiber.Map{
+						"table_id": order.TableID,
+						"status":   "AVAILABLE",
+					})
+				}
+			}
+		}
+	} else {
+		log.Printf("[TX] Failed to fetch order to update status: %v", err)
 	}
 
 	for i := range txs {

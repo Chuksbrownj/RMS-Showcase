@@ -384,7 +384,7 @@ class ESCPOSClient {
 
       const now = new Date();
       const dateStr = now.toLocaleDateString();
-      const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
       const fmt = (n) => formatCurrency(n);
       const divider = '-'.repeat(42);
       const doubleDivider = '='.repeat(42);
@@ -584,7 +584,7 @@ class ESCPOSClient {
 
     try {
       const now = new Date();
-      const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
 
       await this._write(CMD.ALIGN_CENTER);
       await this._write(CMD.DOUBLE_BOTH);

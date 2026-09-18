@@ -1249,7 +1249,7 @@ function renderAuditLog(container) {
             ` : logs.map(l => {
               const b = actionBadges[l.action] || { bg: 'rgba(255,255,255,0.1)', text: '#FFF', border: 'rgba(255,255,255,0.2)' };
               const d = new Date(l.timestamp);
-              const timeStr = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+              const timeStr = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
               const dateStr = d.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
               const roleTokens = getRoleTokens(l.actor.role);
 
@@ -1778,9 +1778,9 @@ function renderGenerateRosterModal() {
               </div>
             </label>
             <div style="display:flex; align-items:center; gap:8px;">
-              <input type="time" id="shift-start-morning" class="input" value="08:00" style="padding:4px 8px; font-size:12px; width:90px; color-scheme:dark; text-align:center;">
+              <input type="time" lang="en-GB" id="shift-start-morning" class="input" value="08:00" style="padding:4px 8px; font-size:12px; width:90px; color-scheme:dark; text-align:center;">
               <span style="color:var(--color-on-surface-variant); font-size:12px;">to</span>
-              <input type="time" id="shift-end-morning" class="input" value="16:00" style="padding:4px 8px; font-size:12px; width:90px; color-scheme:dark; text-align:center;">
+              <input type="time" lang="en-GB" id="shift-end-morning" class="input" value="16:00" style="padding:4px 8px; font-size:12px; width:90px; color-scheme:dark; text-align:center;">
             </div>
           </div>
 
@@ -1796,9 +1796,9 @@ function renderGenerateRosterModal() {
               </div>
             </label>
             <div style="display:flex; align-items:center; gap:8px;">
-              <input type="time" id="shift-start-afternoon" class="input" value="14:00" style="padding:4px 8px; font-size:12px; width:90px; color-scheme:dark; text-align:center;">
+              <input type="time" lang="en-GB" id="shift-start-afternoon" class="input" value="14:00" style="padding:4px 8px; font-size:12px; width:90px; color-scheme:dark; text-align:center;">
               <span style="color:var(--color-on-surface-variant); font-size:12px;">to</span>
-              <input type="time" id="shift-end-afternoon" class="input" value="22:00" style="padding:4px 8px; font-size:12px; width:90px; color-scheme:dark; text-align:center;">
+              <input type="time" lang="en-GB" id="shift-end-afternoon" class="input" value="22:00" style="padding:4px 8px; font-size:12px; width:90px; color-scheme:dark; text-align:center;">
             </div>
           </div>
 
@@ -1814,9 +1814,9 @@ function renderGenerateRosterModal() {
               </div>
             </label>
             <div style="display:flex; align-items:center; gap:8px;">
-              <input type="time" id="shift-start-night" class="input" value="22:00" style="padding:4px 8px; font-size:12px; width:90px; color-scheme:dark; text-align:center;">
+              <input type="time" lang="en-GB" id="shift-start-night" class="input" value="22:00" style="padding:4px 8px; font-size:12px; width:90px; color-scheme:dark; text-align:center;">
               <span style="color:var(--color-on-surface-variant); font-size:12px;">to</span>
-              <input type="time" id="shift-end-night" class="input" value="06:00" style="padding:4px 8px; font-size:12px; width:90px; color-scheme:dark; text-align:center;">
+              <input type="time" lang="en-GB" id="shift-end-night" class="input" value="06:00" style="padding:4px 8px; font-size:12px; width:90px; color-scheme:dark; text-align:center;">
             </div>
           </div>
         </div>
@@ -1881,14 +1881,14 @@ function renderEditShiftModal(shift) {
 
       <div>
         <label class="text-label-md text-on-surface-variant block mb-1">Shift Timing & Block</label>
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:10px;">
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:10px;">
           <div>
             <label class="text-label-md text-on-surface-variant" style="font-size:10px;">START TIME</label>
-            <input type="time" id="edit-shift-start" class="input" value="${shift.startTime || '08:00'}" style="width:100%; color-scheme:dark;">
+            <input type="time" lang="en-GB" id="edit-shift-start" class="input" value="${shift.startTime || '08:00'}" style="width:100%; color-scheme:dark;">
           </div>
           <div>
             <label class="text-label-md text-on-surface-variant" style="font-size:10px;">END TIME</label>
-            <input type="time" id="edit-shift-end" class="input" value="${shift.endTime || '16:00'}" style="width:100%; color-scheme:dark;">
+            <input type="time" lang="en-GB" id="edit-shift-end" class="input" value="${shift.endTime || '16:00'}" style="width:100%; color-scheme:dark;">
           </div>
         </div>
         <div style="display:flex; gap:6px;">
@@ -1951,11 +1951,11 @@ function renderAddShiftToDateModal(data) {
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:10px;">
           <div>
             <label class="text-label-md text-on-surface-variant" style="font-size:10px;">START TIME</label>
-            <input type="time" id="new-shift-start" class="input" value="08:00" style="width:100%; color-scheme:dark;">
+            <input type="time" lang="en-GB" id="new-shift-start" class="input" value="08:00" style="width:100%; color-scheme:dark;">
           </div>
           <div>
             <label class="text-label-md text-on-surface-variant" style="font-size:10px;">END TIME</label>
-            <input type="time" id="new-shift-end" class="input" value="16:00" style="width:100%; color-scheme:dark;">
+            <input type="time" lang="en-GB" id="new-shift-end" class="input" value="16:00" style="width:100%; color-scheme:dark;">
           </div>
         </div>
         <div style="display:flex; gap:6px;">

@@ -38,7 +38,8 @@ const DEFAULT_POS_STATE = {
   tableDrafts: {},
   cartStatus: {},
   openTabs: {},
-  heldOrders: []
+  heldOrders: [],
+  lastDispatchedCarts: {}
 };
 
 class PosStore {
@@ -320,6 +321,7 @@ class PosStore {
             cartStatus: (parsed.cartStatus && typeof parsed.cartStatus === 'object') ? parsed.cartStatus : DEFAULT_POS_STATE.cartStatus,
             openTabs: (parsed.openTabs && typeof parsed.openTabs === 'object') ? parsed.openTabs : DEFAULT_POS_STATE.openTabs,
             heldOrders: Array.isArray(parsed.heldOrders) ? parsed.heldOrders : DEFAULT_POS_STATE.heldOrders,
+            lastDispatchedCarts: (parsed.lastDispatchedCarts && typeof parsed.lastDispatchedCarts === 'object') ? parsed.lastDispatchedCarts : DEFAULT_POS_STATE.lastDispatchedCarts,
           };
         }
     } catch (e) {
@@ -455,9 +457,29 @@ class PosStore {
     const tbl = this.getCurrentTable();
     this.state.tableDrafts[tbl] = Array.isArray(cart) ? cart : [];
     if (this.getCartStatus(tbl) === 'dispatched') {
-      this.setCartStatus(tbl, 'dirty');
+      const dispatchedCart = this.state.lastDispatchedCarts?.[tbl];
+      if (dispatchedCart) {
+        const isDirty = !this._isCartEqual(cart, dispatchedCart);
+        if (isDirty) {
+          this.setCartStatus(tbl, 'dirty');
+        }
+      } else {
+        this.setCartStatus(tbl, 'dirty');
+      }
     }
     this._notify();
+  }
+
+  _isCartEqual(cartA, cartB) {
+    if (!cartA || !cartB) return false;
+    if (cartA.length !== cartB.length) return false;
+    for (let i = 0; i < cartA.length; i++) {
+      const a = cartA[i], b = cartB[i];
+      if (a.item?.id !== b.item?.id) return false;
+      if (a.qty !== b.qty) return false;
+      if (a.notes !== b.notes) return false;
+    }
+    return true;
   }
 
   addToCart(item) {
@@ -784,9 +806,48 @@ class PosStore {
     if (!this.state.tableDrafts) this.state.tableDrafts = {};
     this.state.tableDrafts[table] = clonedCart;
     this.state.cartStatus[table] = 'dispatched'; // Force it without early return
+    if (!this.state.lastDispatchedCarts) this.state.lastDispatchedCarts = {};
+    this.state.lastDispatchedCarts[table] = JSON.parse(JSON.stringify(clonedCart));
     
     this._save(this.state, true);
     this._notify('CFD_CART_UPDATE', {}, true);
+  }
+
+  hydrateFromExistingOrder(order) {
+    if (!order) return;
+    
+    const actualTable = String(order.table_id || '').replace(/^tbl_0*/, '');
+    
+    this.state.currentTable = actualTable;
+    this.state.originalTableId = order.table_id;
+    this.state.orderWorkspace = order.workspace_id;
+    this.state.editingOrderId = order.order_id;
+    this.state.orderType = order.order_type || 'DINE_IN';
+    this.state._orderType = this.state.orderType;
+    if (order.guests) this.state.guests = order.guests;
+    this.state._tableName = order.table_label || `Table ${actualTable}`;
+    this.state._serverName = order.waiter_name || 'Staff';
+    if (order.order_number) this.state.currentOrderNumber = order.order_number;
+
+    const cartItems = (order.items || []).map(i => ({
+      item: {
+        id: i.item_id,
+        name: i.name,
+        sellingPrice: i.unit_price,
+        productGroup: i.product_group,
+        entityId: i.entity_id
+      },
+      qty: i.quantity,
+      notes: i.notes || ''
+    }));
+
+    if (!this.state.tableDrafts) this.state.tableDrafts = {};
+    this.state.tableDrafts[actualTable] = cartItems;
+    if (!this.state.lastDispatchedCarts) this.state.lastDispatchedCarts = {};
+    this.state.lastDispatchedCarts[actualTable] = JSON.parse(JSON.stringify(cartItems));
+    
+    this.setCartStatus(actualTable, 'dispatched');
+    this._notify(undefined, undefined, true);
   }
 
   loadOpenTabIntoCart(tableOrOrderId) {
@@ -807,6 +868,8 @@ class PosStore {
 
     if (!this.state.tableDrafts) this.state.tableDrafts = {};
     this.state.tableDrafts[actualTable] = JSON.parse(JSON.stringify(tabData.cart));
+    if (!this.state.lastDispatchedCarts) this.state.lastDispatchedCarts = {};
+    this.state.lastDispatchedCarts[actualTable] = JSON.parse(JSON.stringify(tabData.cart));
     this.setCartStatus(actualTable, 'dispatched');
     this._notify(undefined, undefined, true);
     return tabData;
@@ -882,6 +945,8 @@ class PosStore {
   resetOrderState() {
     // 1. Increment order number
     this.state.currentOrderNumber = (this.state.currentOrderNumber || 101) + 1;
+    this.state.orderWorkspace = null;
+    this.state.originalTableId = null;
 
     // 2. Clear the current table's draft cart
     const tbl = this.getCurrentTable();

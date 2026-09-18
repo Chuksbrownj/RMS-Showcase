@@ -254,3 +254,7 @@ export async function refundTransaction(transactionId, payload) {
 export async function sendKitchenPrint(payload) {
   return request('POST', '/api/v1/kitchen/print', payload);
 }
+
+export async function fetchActiveTables() {
+  return request('GET', '/api/v1/tables/active');
+}

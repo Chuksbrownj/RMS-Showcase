@@ -184,7 +184,7 @@ function triggerPaymentSuccess(el, payload) {
     total: payload?.total || payload?.amount || 0,
     paymentMethod: payload?.paymentMethod || 'Bank Transfer / Card',
     change: payload?.change || 0,
-    time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }),
   };
 
   cfdState = 'SUCCESS';

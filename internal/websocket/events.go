@@ -494,3 +494,22 @@ func (h *Hub) BroadcastPrintJobQueued(payload interface{}) {
 		return c.Type == ClientDashboard || c.Type == ClientTablet
 	})
 }
+
+// BroadcastTableUpdated notifies clients when a table's status changes
+func (h *Hub) BroadcastTableUpdated(payload interface{}) {
+	b, err := json.Marshal(struct {
+		Type    string      `json:"type"`
+		Payload interface{} `json:"payload"`
+	}{
+		Type:    "TABLE_UPDATED",
+		Payload: payload,
+	})
+	if err != nil {
+		log.Printf("Error marshaling table updated broadcast: %v", err)
+		return
+	}
+	h.broadcast(b, func(c *Client) bool {
+		return c.Type == ClientTablet || c.Type == ClientDashboard
+	})
+}
+

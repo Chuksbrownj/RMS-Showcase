@@ -577,7 +577,17 @@ func (s *sqliteDB) Close() {
 // *sql.Tx so PersistOrder and PersistOrderWithDeductions share one SQL statement.
 func insertOrderExec(q interface {
 	Exec(query string, args ...interface{}) (sql.Result, error)
+	QueryRow(query string, args ...interface{}) *sql.Row
 }, order *models.MasterOrder) error {
+	if order.TableID != "" && strings.ToUpper(order.OrderType) != "WALK_IN" && !strings.HasPrefix(order.TableID, "Walk-in-") {
+		var exists int
+		err := q.QueryRow(`SELECT 1 FROM tables WHERE id = ?`, order.TableID).Scan(&exists)
+		if err == sql.ErrNoRows {
+			return fmt.Errorf("invalid table_id: table %s does not exist", order.TableID)
+		} else if err != nil {
+			return fmt.Errorf("database: verify table_id: %w", err)
+		}
+	}
 	itemsJSON, err := json.Marshal(order.Items)
 	if err != nil {
 		return fmt.Errorf("database: marshal items: %w", err)

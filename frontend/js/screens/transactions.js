@@ -547,7 +547,7 @@ function bindFilterEvents(el) {
 /* ── Transaction Card ────────────────────────────────────────────────────── */
 
 function renderTransactionCard(tx) {
-  const timeStr = new Date(tx.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const timeStr = new Date(tx.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
   const dateStr = new Date(tx.timestamp).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
   const orderTypeLabel = tx.orderType === 'WALK_IN' ? 'Walk-in' : `Table ${tx.table}`;
   const payIcon = tx.paymentMethod === 'Card' ? 'credit_card' : tx.paymentMethod === 'Mobile' ? 'phone_iphone' : 'payments';

@@ -29,9 +29,50 @@ func (h *TableHandler) GetTables(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to load tables"})
 	}
 
+	activeOrders, err := h.db.GetActiveOrders("", "", workspaceID)
+	if err != nil {
+		log.Printf("GetTables: get active orders err: %v", err)
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to load active orders"})
+	}
+
+	// Map active orders to tables
+	tableOrders := make(map[string][]models.ActiveOrderSummary)
+	for _, order := range activeOrders {
+		if order.TableID == "" {
+			continue
+		}
+		summary := models.ActiveOrderSummary{
+			OrderID:  order.OrderID,
+			Subtotal: order.Subtotal,
+			Tax:      order.Tax,
+			Total:    order.Total,
+			Items:    order.Items,
+		}
+		tableOrders[order.TableID] = append(tableOrders[order.TableID], summary)
+	}
+
+	activeTables := make([]models.ActiveTable, 0, len(tables))
+	for _, table := range tables {
+		orders, hasOrders := tableOrders[table.ID]
+		if !hasOrders {
+			orders = []models.ActiveOrderSummary{}
+		}
+
+		var totalBalance float64
+		for _, o := range orders {
+			totalBalance += o.Total
+		}
+
+		activeTables = append(activeTables, models.ActiveTable{
+			Table:        table,
+			TotalBalance: totalBalance,
+			ActiveOrders: orders,
+		})
+	}
+
 	return c.JSON(fiber.Map{
 		"zones":  zones,
-		"tables": tables,
+		"tables": activeTables,
 	})
 }
 

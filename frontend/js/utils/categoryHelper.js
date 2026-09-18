@@ -23,18 +23,25 @@ export const CATEGORIES = [
 export function resolveItemCategory(item) {
   if (!item) return 'RESTAURANT';
 
-  let rawGroup = String(item.product_group || item.entity || item.entity_id || item.category || item.station || '');
+  let group = String(item.productGroup || item.product_group || '');
 
-  if (!rawGroup && item.id) {
-    // Fallback lookup: if product_group is missing (e.g. historical backend data),
-    // look it up in the loaded inventory store
-    const invItem = inventoryStore.getById(item.id);
-    if (invItem) {
-      rawGroup = String(invItem.product_group || invItem.entity_id || invItem.entity || invItem.category || invItem.station || '');
+  if (!group && item.id) {
+    // Fallback lookup: if product_group is missing (e.g. from a past transaction),
+    // look it up in the loaded inventory store BEFORE falling back to entity_id
+    if (typeof inventoryStore !== 'undefined') {
+      const invItem = inventoryStore.getById(item.id);
+      if (invItem) {
+        group = String(invItem.productGroup || invItem.product_group || invItem.entity_id || invItem.entity || invItem.category || invItem.station || '');
+      }
     }
   }
 
-  rawGroup = rawGroup.toUpperCase();
+  // If still empty, use the entity_id or other fields on the item itself
+  if (!group) {
+    group = String(item.entity || item.entity_id || item.category || item.station || '');
+  }
+
+  const rawGroup = group.toUpperCase();
 
   if (rawGroup === 'EXCLUSIVE' || rawGroup.includes('EXCLUSIVE')) {
     return 'EXCLUSIVE';

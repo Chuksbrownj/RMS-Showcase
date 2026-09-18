@@ -132,7 +132,7 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 		tableHandler.UpdateTableStatus,
 	)
 	api.Put("/tables/layout",
-		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff),
 		tableHandler.UpdateTableLayout,
 	)
 

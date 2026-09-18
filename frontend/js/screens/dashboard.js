@@ -422,8 +422,20 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
   const aov = catMetrics.avgOrder;
 
   // Category sales from filtered transactions
-  const categorySales = {};
   const activeWs = typeof getWorkspaceId === 'function' ? getWorkspaceId() : '';
+  const categorySales = {};
+  
+  if (activeWs === 'RESTAURANT') {
+    categorySales['RESTAURANT'] = { qty: 0, revenue: 0 };
+    categorySales['EXCLUSIVE'] = { qty: 0, revenue: 0 };
+  } else if (activeWs === 'BAR_GRILL') {
+    categorySales['BAR_GRILL'] = { qty: 0, revenue: 0 };
+    categorySales['EXCLUSIVE'] = { qty: 0, revenue: 0 };
+  } else {
+    categorySales['RESTAURANT'] = { qty: 0, revenue: 0 };
+    categorySales['BAR_GRILL'] = { qty: 0, revenue: 0 };
+    categorySales['EXCLUSIVE'] = { qty: 0, revenue: 0 };
+  }
 
   filteredTx.forEach(tx => {
     (tx.items || []).forEach(i => {
@@ -435,7 +447,6 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
       if (activeWs === 'RESTAURANT' && cat === 'BAR_GRILL') cat = 'RESTAURANT';
       // If we are in the BAR_GRILL workspace, map any RESTAURANT items to BAR_GRILL sales
       if (activeWs === 'BAR_GRILL' && cat === 'RESTAURANT') cat = 'BAR_GRILL';
-
       if (dashCategory === 'ALL' || cat === dashCategory) {
         const price = i.price || itemObj.sellingPrice || itemObj.price || 0;
         const qty = i.qty || 1;
@@ -768,11 +779,13 @@ function renderDoughnutChart(categorySales) {
         ${cats.map(([cat, data]) => {
           const pct = total > 0 ? ((data.revenue / total) * 100).toFixed(0) : 0;
           const color = catColors[cat] || '#9e8f78';
+          const labelMap = { 'BAR_GRILL': 'Bar_Grill', 'EXCLUSIVE': 'exclusive', 'RESTAURANT': 'Restaurant' };
+          const displayLabel = labelMap[cat] || cat;
           return `
           <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
             <div style="display:flex; align-items:center; gap:8px;">
               <span style="width:10px; height:10px; border-radius:3px; background:${color}; flex-shrink:0;"></span>
-              <span class="text-body-sm" style="color:var(--color-on-surface); font-weight:500;">${cat}</span>
+              <span class="text-body-sm" style="color:var(--color-on-surface); font-weight:500; text-transform:capitalize;">${displayLabel}</span>
             </div>
             <div style="display:flex; align-items:center; gap:8px;">
               <span class="text-label-md text-on-surface-variant">${data.qty} items</span>

@@ -364,7 +364,7 @@ async function submitPin() {
     const emp    = clockValidation.employee;
     const shift  = clockValidation.shift;
     const mins   = clockValidation.shift?.latenessMins || 0;
-    const actual = new Date().toLocaleTimeString('en-NG', { hour: '2-digit', minute: '2-digit' });
+    const actual = new Date().toLocaleTimeString('en-NG', { hour: '2-digit', minute: '2-digit', hour12: false });
 
     // ── Extended toast for the staff member ────────────────────────────
     showToast(
