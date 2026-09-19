@@ -182,17 +182,30 @@ export async function printReceipt(orderData, workspaceId = null) {
     // ── Order meta ─────────────────────────────────────────────────────────
     const ordId = String(orderData.orderId || '0000');
     lines.push(`Order:  #${ordId.slice(-4)}`);
-    lines.push(`Table:  ${orderData.table || 'Walk-in'}`);
+    const tableString = orderData.orderType === 'WALK_IN' ? 'Takeout' : (orderData.table || 'Walk-in');
+    lines.push(`Table:  ${tableString}`);
     lines.push(`Server: ${orderData.waiter || 'Staff'}`);
     lines.push(`Type:   ${orderData.orderType === 'WALK_IN' ? 'Walk-in' : 'Dine-in'}`);
     lines.push(`Date:   ${dateStr}  ${timeStr}`);
     lines.push(divider);
 
     // ── Items ──────────────────────────────────────────────────────────────
-    // 42-char column layout: NAME(22) + space(1) + QTY(4) + space(1) + AMT(14) = 42
-    lines.push('ITEM                   QTY           AMT');
+    // 42-char column layout: NAME(20) + QTY(3) + dynamic spaces + AMT
+    lines.push('ITEM                 QTY             AMT');
     lines.push(divider);
     const items = Array.isArray(orderData.items) ? orderData.items : [];
+    
+    // HTML fallback builder (to avoid font kerning issues)
+    let htmlItems = `<table style="width:100%; border-collapse:collapse; font-family:'Courier New', monospace; font-size:12px; margin-bottom:8px;">
+      <thead>
+        <tr>
+          <th style="text-align:left; border-bottom:1px dashed #000; padding-bottom:4px;">ITEM</th>
+          <th style="text-align:center; border-bottom:1px dashed #000; padding-bottom:4px;">QTY</th>
+          <th style="text-align:right; border-bottom:1px dashed #000; padding-bottom:4px;">AMT</th>
+        </tr>
+      </thead>
+      <tbody>`;
+
     for (const c of items) {
       const name = c.item ? (c.item.name || c.name || 'Item') : (c.name || 'Item');
       const price = c.item
@@ -200,52 +213,106 @@ export async function printReceipt(orderData, workspaceId = null) {
         : (c.price || c.unitPrice || 0);
       const qty = c.qty || c.quantity || 1;
       const lineTotal = price * qty;
-      // Hard-truncate name to 22 chars — never allow overflow
-      const nameCol = name.length > 22 ? name.substring(0, 21) + '.' : name.padEnd(22);
-      const qtyCol = String(qty).padStart(4);
-      const amtCol = printFmt(lineTotal).padStart(14);
-      lines.push(nameCol + ' ' + qtyCol + ' ' + amtCol);
+      
+      // Raw text (ESC/POS) formatting with dynamic spacing
+      const nStr = name.length > 20 ? name.substring(0, 19) + '.' : name;
+      const qStr = String(qty);
+      const aStr = printFmt(lineTotal);
+      
+      const nCol = nStr.padEnd(20);
+      const qCol = qStr.padEnd(3);
+      const spacesNeeded = W - nCol.length - qCol.length - aStr.length;
+      lines.push(nCol + ' ' + qCol + ' '.repeat(Math.max(1, spacesNeeded - 1)) + aStr);
+      
+      // HTML formatting
+      htmlItems += `
+        <tr>
+          <td style="text-align:left; padding:2px 0;">${escapeReceiptHtml(name)}</td>
+          <td style="text-align:center; padding:2px 0;">${qty}</td>
+          <td style="text-align:right; padding:2px 0;">${escapeReceiptHtml(printFmt(lineTotal))}</td>
+        </tr>`;
+
       if (c.notes) {
         lines.push('  Note: ' + trunc(c.notes, W - 8));
+        htmlItems += `<tr><td colspan="3" style="text-align:left; padding-left:8px; font-size:10px;">Note: ${escapeReceiptHtml(c.notes)}</td></tr>`;
       }
     }
     lines.push(divider);
+    htmlItems += `</tbody></table>`;
 
-    // ── Totals (42-char, NGN prefix so padding is pure ASCII) ────────────
+    let htmlSummary = `<table style="width:100%; border-collapse:collapse; font-family:'Courier New', monospace; font-size:12px; margin-bottom:8px;"><tbody>`;
+    const addHtmlRow = (label, val, bold=false) => {
+      htmlSummary += `<tr>
+        <td style="text-align:left; padding:2px 0; ${bold ? 'font-weight:bold;' : ''}">${escapeReceiptHtml(label)}</td>
+        <td style="text-align:right; padding:2px 0; ${bold ? 'font-weight:bold;' : ''}">${escapeReceiptHtml(printFmt(val))}</td>
+      </tr>`;
+    };
+
     lines.push(fmtRow('Subtotal', orderData.subtotal || 0));
+    addHtmlRow('Subtotal', orderData.subtotal || 0);
+
     lines.push(fmtRow('VAT (' + taxRate + '%)', orderData.tax || 0));
+    addHtmlRow('VAT (' + taxRate + '%)', orderData.tax || 0);
+
     if (orderData.discountAmount > 0) {
       const discStr = '-' + printFmt(orderData.discountAmount);
       const dSpaces = W - 'Discount'.length - discStr.length;
       lines.push('Discount' + ' '.repeat(Math.max(1, dSpaces)) + discStr);
+      htmlSummary += `<tr><td style="text-align:left; padding:2px 0;">Discount</td><td style="text-align:right; padding:2px 0;">${escapeReceiptHtml(discStr)}</td></tr>`;
     }
+    
     lines.push(divider);
+    htmlSummary += `<tr><td colspan="2" style="border-bottom:1px dashed #000; padding:4px 0;"></td></tr>`;
+
     const displayedTotal = orderData.total || 0;
     lines.push(fmtRow('Total:', displayedTotal));
+    addHtmlRow('Total:', displayedTotal, true);
+
     if (orderData.calculatedTip > 0) {
       lines.push(fmtRow('Tip:', orderData.calculatedTip));
+      addHtmlRow('Tip:', orderData.calculatedTip);
+      
       lines.push(doubleDivider);
+      htmlSummary += `<tr><td colspan="2" style="border-bottom:2px dashed #000; padding:4px 0;"></td></tr>`;
+      
       lines.push(fmtRow('Amount Paid:', orderData.amountPaid || (displayedTotal + orderData.calculatedTip)));
+      addHtmlRow('Amount Paid:', orderData.amountPaid || (displayedTotal + orderData.calculatedTip), true);
     } else {
       lines.push(doubleDivider);
+      htmlSummary += `<tr><td colspan="2" style="border-bottom:2px dashed #000; padding:4px 0;"></td></tr>`;
     }
+    htmlSummary += `</tbody></table>`;
 
     // ── Payment method ─────────────────────────────────────────────────────
     lines.push(`Payment: ${orderData.paymentMethod || 'Cash'}`);
     lines.push('');
+    let htmlMetaBottom = `<div style="font-family:'Courier New', monospace; font-size:12px; margin-bottom:8px;">
+      Payment: ${escapeReceiptHtml(orderData.paymentMethod || 'Cash')}
+    </div>`;
 
     // ── Wi-Fi ──────────────────────────────────────────────────────────────
     if (receipt.showWifiPassword && receipt.wifiPassword) {
       lines.push(`Wi-Fi: ${receipt.wifiPassword}`);
       lines.push('');
+      htmlMetaBottom += `<div style="font-family:'Courier New', monospace; font-size:12px; margin-bottom:8px;">
+        Wi-Fi: ${escapeReceiptHtml(receipt.wifiPassword)}
+      </div>`;
     }
 
     // ── Footer / Thank you ─────────────────────────────────────────────────
+    let htmlFooter = `<div style="text-align:center; font-family:'Courier New', monospace; font-size:12px; margin-top:16px;">`;
     if (footer) {
-      smartWordWrap(footer, W).forEach(l => lines.push(center42(l)));
+      smartWordWrap(footer, W).forEach(l => {
+        lines.push(center42(l));
+        htmlFooter += `<div>${escapeReceiptHtml(l)}</div>`;
+      });
     } else {
-      smartWordWrap('Thank you for dining with us!', W).forEach(l => lines.push(center42(l)));
+      smartWordWrap('Thank you for dining with us!', W).forEach(l => {
+        lines.push(center42(l));
+        htmlFooter += `<div>${escapeReceiptHtml(l)}</div>`;
+      });
     }
+    htmlFooter += `</div>`;
 
     // ── Trailing feed + ESC/POS partial-cut ───────────────────────────────
     // 5 x LF advances text past the print head so the last line is visible.
@@ -253,12 +320,38 @@ export async function printReceipt(orderData, workspaceId = null) {
     const FEED_AND_CUT = '\n\n\n' + String.fromCharCode(0x1D, 0x56, 0x41, 0x10);
 
     const receiptText = lines.join('\n') + FEED_AND_CUT;
-    const copies = showCustomerCopy ? [receiptText, receiptText] : [receiptText];
+    
+    // Construct HTML payload using the structured blocks
+    let baseHtmlContent = `
+      <div style="text-align:center; font-family:'Courier New', monospace; font-size:12px; margin-bottom:12px;">
+        <div class="receipt-header-large" style="font-weight:bold;">${escapeReceiptHtml(businessNameText)}</div>
+        ${receipt.tagline ? `<div>${escapeReceiptHtml(receipt.tagline)}</div>` : (general.tagline ? `<div>${escapeReceiptHtml(general.tagline)}</div>` : '')}
+        ${receipt.address ? `<div>${escapeReceiptHtml(receipt.address)}</div>` : (general.address ? `<div>${escapeReceiptHtml(general.address)}</div>` : '')}
+        ${prPhone ? `<div>${escapeReceiptHtml(prPhone)}</div>` : ''}
+        ${prEmail ? `<div>${escapeReceiptHtml(prEmail)}</div>` : ''}
+        ${prSocial ? `<div>${escapeReceiptHtml(prSocial)}</div>` : ''}
+      </div>
+      <hr style="border-top:2px dashed #000; margin:8px 0;" />
+      <div style="font-family:'Courier New', monospace; font-size:12px; margin-bottom:12px; display:grid; grid-template-columns: auto auto; gap: 4px;">
+        <div>Order:</div><div>#${escapeReceiptHtml(ordId.slice(-4))}</div>
+        <div>Table:</div><div>${escapeReceiptHtml(orderData.orderType === 'WALK_IN' ? 'Takeout' : (orderData.table || 'Walk-in'))}</div>
+        <div>Server:</div><div>${escapeReceiptHtml(orderData.waiter || 'Staff')}</div>
+        <div>Type:</div><div>${escapeReceiptHtml(orderData.orderType === 'WALK_IN' ? 'Walk-in' : 'Dine-in')}</div>
+        <div>Date:</div><div>${escapeReceiptHtml(dateStr)} ${escapeReceiptHtml(timeStr)}</div>
+      </div>
+      <hr style="border-top:1px dashed #000; margin:8px 0;" />
+      ${htmlItems}
+      ${htmlSummary}
+      ${htmlMetaBottom}
+      ${htmlFooter}
+    `;
 
-    const printBodyHtml = copies.map((text, i) => `
+    const copies = showCustomerCopy ? [baseHtmlContent, baseHtmlContent] : [baseHtmlContent];
+
+    const printBodyHtml = copies.map((htmlBlock, i) => `
       <div class="receipt-page">
-        ${showCustomerCopy && i > 0 ? '<div style="text-align:center; font-weight:bold; margin-bottom:8px; font-size:10px;">--- CUSTOMER COPY ---</div>' : ''}
-        <pre style="font-family:monospace; font-size:12px; line-height:1.5; white-space:pre-wrap; margin:0; padding:0;">${escapeReceiptHtml(text)}</pre>
+        ${showCustomerCopy && i > 0 ? '<div style="text-align:center; font-family:\'Courier New\', monospace; font-weight:bold; margin-bottom:8px; font-size:10px;">--- CUSTOMER COPY ---</div>' : ''}
+        ${htmlBlock}
         ${i < copies.length - 1 ? '<div style="page-break-after:always; border-bottom:2px dashed #ccc; margin:16px 0;"></div>' : ''}
       </div>
     `).join('\n');

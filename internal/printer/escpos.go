@@ -3,6 +3,7 @@ package printer
 import (
 	"bytes"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/officialmsc/rms/internal/models"
@@ -43,6 +44,10 @@ func (f *Formatter) FormatSubTicket(ticket models.SubTicket) []byte {
 	}
 	if tableDisplay == "" {
 		tableDisplay = "N/A"
+	}
+
+	if strings.HasPrefix(strings.ToLower(tableDisplay), "walk-in") {
+		tableDisplay = "Takeout"
 	}
 
 	workspaceName := "Restaurant"

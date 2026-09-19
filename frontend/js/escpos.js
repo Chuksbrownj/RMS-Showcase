@@ -467,7 +467,7 @@ class ESCPOSClient {
 
         // Items header
         await this._write(CMD.BOLD_ON);
-        await this.writeText('ITEM'.padEnd(18) + ' ' + 'QTY'.padStart(3) + ' ' + 'AMT'.padStart(19));
+        await this.writeText('ITEM                 QTY             AMT');
         await this._write(CMD.BOLD_OFF);
         await this.writeText(divider);
 
@@ -482,11 +482,15 @@ class ESCPOSClient {
           
           const formattedAmt = `NGN ${Number(lineTotal).toFixed(2)}`;
           
-          const nameCol = name.length > 18 ? name.slice(0, 15) + '...' : name.padEnd(18, ' ');
-          const qtyCol = String(qty).padStart(3, ' ');
-          const amtCol = formattedAmt.padStart(19, ' ');
+          const nCol = name.length > 20 ? name.substring(0, 19) + '.' : name;
+          const qCol = String(qty);
+          const aCol = formattedAmt;
           
-          await this.writeText(`${nameCol} ${qtyCol} ${amtCol}`);
+          const nColPad = nCol.padEnd(20, ' ');
+          const qColPad = qCol.padEnd(3, ' ');
+          const spacesNeeded = 42 - nColPad.length - qColPad.length - aCol.length;
+          
+          await this.writeText(`${nColPad} ${qColPad} ${' '.repeat(Math.max(1, spacesNeeded - 1))}${aCol}`);
           if (c.notes) {
             await this.writeText(`  Note: ${c.notes}`);
           }
