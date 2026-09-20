@@ -518,20 +518,22 @@ class ESCPOSClient {
         }
 
         // Barcode
-        const barcodeData = String(orderData.orderId).replace(/[^A-Z0-9\-.$/+% ]/gi, '').toUpperCase();
-        if (barcodeData) {
-          await this._write(CMD.ALIGN_CENTER);
-          const bytes = new TextEncoder().encode(barcodeData);
-          const cmd = new Uint8Array([
-            0x1D, 0x68, 60,       // height
-            0x1D, 0x77, 2,        // width
-            0x1D, 0x66, 0,        // HRI font A
-            0x1D, 0x48, 2,        // HRI position below
-            0x1D, 0x6B, 69, bytes.length, ...bytes // CODE39
-          ]);
-          await this._write(cmd);
-          await this.writeText('');
-          await this._write(CMD.ALIGN_LEFT);
+        if (receipt.printBarcode !== false) {
+          const barcodeData = String(orderData.orderId).replace(/[^A-Z0-9\-.$/+% ]/gi, '').toUpperCase();
+          if (barcodeData) {
+            await this._write(CMD.ALIGN_CENTER);
+            const bytes = new TextEncoder().encode(barcodeData);
+            const cmd = new Uint8Array([
+              0x1D, 0x68, 60,       // height
+              0x1D, 0x77, 2,        // width
+              0x1D, 0x66, 0,        // HRI font A
+              0x1D, 0x48, 2,        // HRI position below
+              0x1D, 0x6B, 69, bytes.length, ...bytes // CODE39
+            ]);
+            await this._write(cmd);
+            await this.writeText('');
+            await this._write(CMD.ALIGN_LEFT);
+          }
         }
 
         // Footer

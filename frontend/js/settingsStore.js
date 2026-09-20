@@ -90,7 +90,9 @@ const DEFAULT_SETTINGS = {
     footerMessage: 'Thank you for dining with us!',
     showWifiPassword: true,
     wifiPassword: 'midnight2024',
-    printCustomerCopy: true,
+    printDuplicate: false,
+    printBarcode: true,
+    printServer: true,
   },
 
   // ── Hardware & Printers ──

@@ -359,6 +359,8 @@ function renderReceiptsTab() {
         ${renderToggle('Show Wi-Fi Password on Receipt', 'settings-show-wifi', r.showWifiPassword)}
         ${r.showWifiPassword ? renderField('Wi-Fi Password', 'settings-wifi-pass', r.wifiPassword, 'text', 'password') : ''}
         ${renderToggle('Print Duplicate Copy (Merchant)', 'settings-print-cust', r.printCustomerCopy)}
+        ${renderToggle('Include Barcode on Receipt', 'settings-print-barcode', r.printBarcode !== false)}
+        ${renderToggle('Include Server on Receipt', 'settings-print-server', r.printServer !== false)}
       </div>
 
       <!-- Receipt Preview -->
@@ -1995,6 +1997,8 @@ function collectFormData(el) {
   const wifiPass = el.querySelector('#settings-wifi-pass')?.value;
   const showWifi = el.querySelector('#settings-show-wifi')?.checked;
   const printCust = el.querySelector('#settings-print-cust')?.checked;
+  const printBarcode = el.querySelector('#settings-print-barcode')?.checked;
+  const printServer = el.querySelector('#settings-print-server')?.checked;
 
   const receiptBName = el.querySelector('#settings-receipt-business-name')?.value;
   const receiptTagline = el.querySelector('#settings-receipt-tagline')?.value;
@@ -2073,6 +2077,12 @@ function applyToggleChange(id, value) {
       break;
     case 'settings-print-cust':
       settingsStore.updateReceipts({ printCustomerCopy: value });
+      break;
+    case 'settings-print-barcode':
+      settingsStore.updateReceipts({ printBarcode: value });
+      break;
+    case 'settings-print-server':
+      settingsStore.updateReceipts({ printServer: value });
       break;
     case 'settings-cash-drawer':
       settingsStore.updateHardware({ cashDrawerEnabled: value });

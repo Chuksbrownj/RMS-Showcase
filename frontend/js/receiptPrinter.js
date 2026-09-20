@@ -50,10 +50,8 @@ export async function printReceipt(orderData, workspaceId = null) {
     if (hasPrinters) {
       const result = await printerPool.printReceipt(orderData, ws);
       if (result.ok) return true;
-      if (result.error) {
-        showToast(result.error, 'warning');
-      }
-      // Fall through to backend
+      // If WebSerial fails, we silently fall through to backend printing
+      // We removed the showToast here so we don't alarm the user when the backend succeeds
     }
 
     // ── Route 2: Legacy ESC/POS singleton (already connected USB) ─────────
@@ -184,14 +182,20 @@ export async function printReceipt(orderData, workspaceId = null) {
     lines.push(`Order:  #${ordId.slice(-4)}`);
     const tableString = orderData.orderType === 'WALK_IN' ? 'Takeout' : (orderData.table || 'Walk-in');
     lines.push(`Table:  ${tableString}`);
-    lines.push(`Server: ${orderData.waiter || 'Staff'}`);
+    if (receipt.printServer !== false) {
+      lines.push(`Server: ${orderData.waiter || 'Staff'}`);
+    }
     lines.push(`Type:   ${orderData.orderType === 'WALK_IN' ? 'Walk-in' : 'Dine-in'}`);
     lines.push(`Date:   ${dateStr}  ${timeStr}`);
     lines.push(divider);
 
     // ── Items ──────────────────────────────────────────────────────────────
     // 42-char column layout: NAME(20) + QTY(3) + dynamic spaces + AMT
-    lines.push('ITEM                 QTY             AMT');
+    const hName = 'ITEM'.padEnd(20);
+    const hQty = 'QTY'.padEnd(3);
+    const hAmt = 'AMT';
+    const hSp = W - hName.length - hQty.length - hAmt.length;
+    lines.push(hName + ' ' + hQty + ' '.repeat(Math.max(1, hSp - 1)) + hAmt);
     lines.push(divider);
     const items = Array.isArray(orderData.items) ? orderData.items : [];
     
@@ -335,7 +339,7 @@ export async function printReceipt(orderData, workspaceId = null) {
       <div style="font-family:'Courier New', monospace; font-size:12px; margin-bottom:12px; display:grid; grid-template-columns: auto auto; gap: 4px;">
         <div>Order:</div><div>#${escapeReceiptHtml(ordId.slice(-4))}</div>
         <div>Table:</div><div>${escapeReceiptHtml(orderData.orderType === 'WALK_IN' ? 'Takeout' : (orderData.table || 'Walk-in'))}</div>
-        <div>Server:</div><div>${escapeReceiptHtml(orderData.waiter || 'Staff')}</div>
+        ${receipt.printServer !== false ? `<div>Server:</div><div>${escapeReceiptHtml(orderData.waiter || 'Staff')}</div>` : ''}
         <div>Type:</div><div>${escapeReceiptHtml(orderData.orderType === 'WALK_IN' ? 'Walk-in' : 'Dine-in')}</div>
         <div>Date:</div><div>${escapeReceiptHtml(dateStr)} ${escapeReceiptHtml(timeStr)}</div>
       </div>

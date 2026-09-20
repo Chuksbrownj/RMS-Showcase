@@ -422,9 +422,13 @@ func (r *Router) printViaTCP(cfg *models.PrinterConfig, data []byte) error {
 }
 
 func (r *Router) printViaUSB(cfg *models.PrinterConfig, data []byte) error {
-	f, err := os.OpenFile(cfg.Address, os.O_WRONLY, 0600)
+	address := cfg.Address
+	if runtime.GOOS == "windows" && strings.HasPrefix(strings.ToUpper(address), "COM") && !strings.HasPrefix(address, `\\.\`) {
+		address = `\\.\` + address
+	}
+	f, err := os.OpenFile(address, os.O_WRONLY, 0600)
 	if err != nil {
-		return fmt.Errorf("cannot open USB/COM device %s: %w", cfg.Address, err)
+		return fmt.Errorf("cannot open USB/COM device %s: %w", address, err)
 	}
 	defer f.Close()
 	_, err = f.Write(data)

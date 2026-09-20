@@ -2783,9 +2783,12 @@ async function submitOrder(el) {
 
     // Determine if we need the reroute modal before even trying the API:
     //  - Printer was already flagged offline this session
-    //  (We no longer check mappings on the frontend; we let the backend attempt its default
-    //   routing, and if it fails, it returns 500 PRINTER_UNREACHABLE, which we catch below).
-    const needsModal = offlineState.offline;
+    //  - No exclusive printer is mapped for this workspace
+    const hw = settingsStore.getHardware();
+    const mappings = hw.exclusivePrinters || {};
+    const hasExclusiveMapping = (mappings[activeWs] || []).length > 0;
+    
+    const needsModal = offlineState.offline || !hasExclusiveMapping;
 
     // Helper: show banner and wire retry button
     const showOfflineBanner = () => {
@@ -2941,7 +2944,7 @@ async function submitOrder(el) {
     if (needsModal) {
       // Printer not configured, or already flagged offline from a prior failure.
       // Always prompt the reroute modal (user choice: always prompt until reset).
-      const cause = offlineState.offline ? 'unreachable' : 'not_configured';
+      const cause = !hasExclusiveMapping ? 'not_configured' : 'unreachable';
       const chosenPrinterId = await showRerouteModal(cause);
       if (chosenPrinterId) {
         return await doDispatch(chosenPrinterId);
