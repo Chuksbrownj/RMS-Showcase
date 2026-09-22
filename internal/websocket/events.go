@@ -465,6 +465,12 @@ func transactionWorkspaceOfPayload(payload interface{}) models.WorkspaceID {
 	if payload == nil {
 		return ""
 	}
+	if tx, ok := payload.(models.Transaction); ok {
+		return models.WorkspaceID(tx.WorkspaceID)
+	}
+	if tx, ok := payload.(*models.Transaction); ok {
+		return models.WorkspaceID(tx.WorkspaceID)
+	}
 	if m, ok := payload.(map[string]interface{}); ok {
 		if w, ok := m["workspace_id"].(string); ok && w != "" {
 			return models.WorkspaceID(w)

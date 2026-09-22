@@ -71,7 +71,7 @@ func buildOverrideStack(t *testing.T) (database.DB, *fiber.App) {
 	}
 	for _, s := range staff {
 		if s.Name == "Ghost Super E2E" {
-			if err := db.UpdateStaff(s.ID, models.UpdateStaffPayload{Status: "inactive", WorkspaceID: s.WorkspaceID}); err != nil {
+			if err := db.UpdateStaff(s.ID, models.UpdateStaffPayload{Status: "inactive", WorkspaceID: &s.WorkspaceID}); err != nil {
 				t.Fatalf("deactivate ghost: %v", err)
 			}
 		}

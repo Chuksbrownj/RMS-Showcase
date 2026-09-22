@@ -143,10 +143,11 @@ func (s *Supervisor) runLoop() {
 }
 
 func getCloudflaredPath() string {
-	candidates := []string{
-		"cloudflared.exe",
-		"cloudflared",
+	candidates := []string{}
+	if env := os.Getenv("CLOUDFLARED_EXE"); env != "" {
+		candidates = append(candidates, env)
 	}
+	candidates = append(candidates, "cloudflared.exe", "cloudflared")
 
 	if exe, err := os.Executable(); err == nil {
 		dir := filepath.Dir(exe)

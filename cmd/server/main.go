@@ -7,11 +7,12 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"syscall"
 	"time"
-	_ "embed"
+	"embed"
 
 	"github.com/joho/godotenv"
 	"github.com/gofiber/fiber/v2"
@@ -36,6 +37,9 @@ import (
 //go:embed .env
 var embeddedEnv string
 
+//go:embed binaries/*
+var bundledBinaries embed.FS
+
 func launchBrowser(url string) {
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
@@ -59,6 +63,21 @@ func main() {
 				os.Setenv(k, v)
 			}
 		}
+	}
+
+	tempDir := filepath.Join(os.TempDir(), "rms-binaries")
+	os.MkdirAll(tempDir, 0777)
+
+	if data, err := bundledBinaries.ReadFile("binaries/uj-peer-tunneling.exe"); err == nil {
+		ujPath := filepath.Join(tempDir, "uj-peer-tunneling.exe")
+		os.WriteFile(ujPath, data, 0777)
+		os.Setenv("UJ_TUNNEL_EXE", ujPath)
+	}
+
+	if data, err := bundledBinaries.ReadFile("binaries/cloudflared.exe"); err == nil {
+		cfPath := filepath.Join(tempDir, "cloudflared.exe")
+		os.WriteFile(cfPath, data, 0777)
+		os.Setenv("CLOUDFLARED_EXE", cfPath)
 	}
 
 	// Setup file logger
