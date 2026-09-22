@@ -1985,13 +1985,13 @@ func (s *sqliteDB) DeleteStaff(userID string) error {
 // ─────────────────────────────────────────────────────────────
 
 const (
-	syncInterval    = 5 * time.Second                 // Poll interval — near-realtime sync
-	syncBatchLimit  = 100                             // Max records per sync cycle
-	syncMaxRetries  = 5                               // Retries before marking as dead-letter
-	syncHTTPTimeout = 15 * time.Second                // Per-request timeout
-	syncBackoffBase = 30 * time.Second                // Initial backoff after failure
-	syncBackoffCap  = 10 * time.Minute                // Maximum backoff cap
-	connectivityURL = "https://cloudflare.com" // Cloudflare connectivity probe
+	// syncBatchLimit is the max number of records pushed to D1 per hourly cycle.
+	syncBatchLimit  = 100
+	// syncMaxRetries is the number of D1 push attempts before a record is
+	// considered dead-letter and skipped.
+	syncMaxRetries  = 5
+	syncHTTPTimeout = 15 * time.Second
+	connectivityURL = "https://cloudflare.com"
 )
 
 // enqueueSync inserts a row into sync_queue so the background worker pushes it to D1.
@@ -2291,6 +2291,15 @@ func (s *sqliteDB) pullFromCloud() {
 //  StartSyncWorker — background goroutine that pushes to D1
 // ─────────────────────────────────────────────────────────────
 
+// nextTopOfHour returns the duration until the next exact clock hour boundary
+// (e.g. 14:00:00, 15:00:00). WebSocket is the primary real-time delivery
+// channel; Cloudflare D1 is a background persistence layer that syncs hourly.
+func nextTopOfHour() time.Duration {
+	now := time.Now()
+	next := now.Truncate(time.Hour).Add(time.Hour)
+	return next.Sub(now)
+}
+
 func (s *sqliteDB) StartSyncWorker(syncURL, syncToken string) error {
 	if syncURL == "" {
 		log.Println("[DB] SYNC_URL not set — sync worker not started")
@@ -2301,23 +2310,31 @@ func (s *sqliteDB) StartSyncWorker(syncURL, syncToken string) error {
 	s.syncDone = make(chan struct{})
 
 	go func() {
-		log.Printf("[SYNC] D1 sync worker started → %s (interval: %s, batch: %d, max retries: %d)",
-			syncURL, syncInterval, syncBatchLimit, syncMaxRetries)
+		nextAt := time.Now().Truncate(time.Hour).Add(time.Hour)
+		log.Printf("[SYNC] D1 sync worker started → %s (hourly at top of hour, batch: %d, max retries: %d). Next scheduled sync: %s",
+			syncURL, syncBatchLimit, syncMaxRetries, nextAt.Format("15:04:05"))
 
-		// Pull and push immediately on start
-		time.Sleep(2 * time.Second)
+		// Startup sync: pull remote changes and flush any locally queued records
+		// after a brief warm-up so the HTTP server is fully listening first.
+		time.Sleep(5 * time.Second)
+		log.Printf("[SYNC] startup sync running…")
 		s.pullFromCloud()
 		s.syncPending()
 
-		ticker := time.NewTicker(syncInterval)
-		defer ticker.Stop()
-
+		// Hourly cron loop — aligns to the top of each clock hour so syncs
+		// are predictable and do not saturate the Cloudflare Worker endpoint.
 		for {
+			wait := nextTopOfHour()
+			timer := time.NewTimer(wait)
 			select {
-			case <-ticker.C:
+			case <-timer.C:
+				timer.Stop()
+				log.Printf("[SYNC] hourly cloud sync triggered at %s", time.Now().Format("15:04:05"))
 				s.pullFromCloud()
 				s.syncPending()
+				log.Printf("[SYNC] next hourly sync at %s", time.Now().Truncate(time.Hour).Add(time.Hour).Format("15:04:05"))
 			case <-s.syncDone:
+				timer.Stop()
 				log.Println("[SYNC] D1 sync worker stopped")
 				return
 			}
