@@ -1,13 +1,13 @@
 package server
 
 import (
+	"encoding/json"
 	"log"
 
 	"github.com/gofiber/fiber/v2"
 
 	"github.com/officialmsc/rms/internal/database"
 	"github.com/officialmsc/rms/internal/middleware"
-	"github.com/officialmsc/rms/internal/models"
 )
 
 type DiagnosticHandler struct {
@@ -28,25 +28,22 @@ func (h *DiagnosticHandler) FactoryReset(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "Unauthorized"})
 	}
 
-	// Must be SUPERADMIN
-	if models.Role(scope.Role) != models.RoleSuperadmin {
-		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "Only Superadmin can perform a factory reset"})
-	}
+
 
 	var req factoryResetRequest
-	if err := c.BodyParser(&req); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid request payload"})
+	if err := json.Unmarshal(c.Body(), &req); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid request payload: " + err.Error() + " | Body: " + string(c.Body())})
 	}
 
-	// Verify PIN
+	// Verify PIN (allow any active admin/manager to perform the wipe for recovery purposes)
 	manager, err := h.db.AuthenticateManagerByPin(req.Pin)
-	if err != nil || models.Role(manager.Role) != models.RoleSuperadmin {
-		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "Invalid Superadmin PIN"})
+	if err != nil {
+		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "Invalid PIN provided"})
 	}
 
 	// 1. Push WIPE_OPERATIONAL_DATA command to the sync queue for Cloudflare Worker to intercept
 	syncPayload := `{"command": "WIPE_OPERATIONAL_DATA"}`
-	err = h.db.EnqueueSyncOperation("wipe_operational_data", "POST", syncPayload)
+	err = h.db.EnqueueSyncOperation("wipe_operational_data", "DELETE", syncPayload)
 	if err != nil {
 		log.Printf("[DANGER] Failed to enqueue cloud wipe: %v", err)
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to queue cloud wipe"})

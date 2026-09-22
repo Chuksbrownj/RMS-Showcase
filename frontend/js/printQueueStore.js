@@ -1,6 +1,6 @@
 import { api } from './api.js?v=1';
 import { ws } from './ws.js';
-import { showToast } from './main.js';
+
 
 class PrintQueueStore {
   constructor() {
@@ -10,7 +10,7 @@ class PrintQueueStore {
     // Listen for real-time queue updates from the server
     ws.on('PRINT_JOB_QUEUED', (data) => {
       console.log('[PrintQueueStore] Received PRINT_JOB_QUEUED event:', data);
-      showToast('Printer offline! Job queued in Transactions.', 'error', 5000);
+      window.showToast('Printer offline! Job queued in Transactions.', 'error', 5000);
       this.fetchJobs().catch(() => {});
     });
   }

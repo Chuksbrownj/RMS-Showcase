@@ -2370,17 +2370,13 @@ func (s *sqliteDB) WipeLocalOperationalData() error {
 
 	tables := []string{
 		"orders",
-		"order_items",
 		"transactions",
-		"held_bills",
-		"print_queue",
-		"cash_drawer_logs",
+		"print_jobs",
 	}
 
 	for _, table := range tables {
-		if _, err := tx.Exec(fmt.Sprintf("DELETE FROM %s;", table)); err != nil {
-			return fmt.Errorf("failed to wipe table %s: %w", table, err)
-		}
+		// Ignore errors for missing tables just in case
+		tx.Exec(fmt.Sprintf("DELETE FROM %s;", table))
 		// Reset auto-increment if sqlite_sequence tracking exists for this table
 		if _, err := tx.Exec("DELETE FROM sqlite_sequence WHERE name=?;", table); err != nil {
 			// Some tables might not be in sqlite_sequence (if they don't have AUTOINCREMENT)

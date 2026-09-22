@@ -174,8 +174,11 @@ function renderGeneralTab() {
               <div class="text-label-md text-on-surface" style="margin-bottom:4px; font-weight:600;">Local LAN Access (Fastest)</div>
               <div class="text-body-sm text-on-surface-variant">Use this link for all devices connected to the same Wi-Fi network.</div>
             </div>
-            <div style="flex:1;">
-              <input id="settings-local-url" type="url" class="settings-input" style="width:100%; font-family:var(--font-mono); font-size:13px;" value="${escapeHtml(g.localAccessUrl || 'http://192.168.137.153:8080')}">
+            <div style="flex:1; display:flex; gap:8px;">
+              <input id="settings-local-url" type="url" class="settings-input" style="flex:1; font-family:var(--font-mono); font-size:13px;" value="${escapeHtml(g.localAccessUrl || 'http://192.168.137.153:8080')}">
+              <button type="button" id="btn-copy-local-url" class="btn btn-secondary" style="padding:0 12px; height:44px;" title="Copy to clipboard">
+                <span class="material-symbols-outlined" style="font-size:20px;">content_copy</span>
+              </button>
             </div>
           </div>
           
@@ -186,7 +189,7 @@ function renderGeneralTab() {
             </div>
             <div style="flex:1; display:flex; gap:8px;">
               <input id="settings-remote-url" type="url" class="settings-input" style="flex:1; font-family:var(--font-mono); font-size:13px; background:var(--color-surface-container); color:var(--color-on-surface-variant);" value="${escapeHtml(g.remoteAccessUrl || 'Fetching live Quick Tunnel URL...')}" readonly>
-              <button type="button" class="btn btn-secondary" onclick="navigator.clipboard.writeText(document.getElementById('settings-remote-url').value); rms.showToast('Remote link copied!', 'success');" style="padding:0 12px; height:44px;" title="Copy to clipboard">
+              <button type="button" id="btn-copy-remote-url" class="btn btn-secondary" style="padding:0 12px; height:44px;" title="Copy to clipboard">
                 <span class="material-symbols-outlined" style="font-size:20px;">content_copy</span>
               </button>
             </div>
@@ -1110,27 +1113,28 @@ function renderDiagnosticsTab() {
           <p style="font-size:13px; color:var(--color-on-surface-variant); line-height:1.6; margin-bottom:16px;">
             This action will <strong style="color:#fff;">permanently wipe</strong> all operational data from both local and cloud databases. This action <strong>CANNOT</strong> be undone.
           </p>
-          
-          <div style="margin-bottom:16px;">
-            <label style="display:block; font-size:11px; font-weight:700; text-transform:uppercase; color:var(--color-on-surface-variant); margin-bottom:6px;">
-              Type <strong style="color:var(--color-error); user-select:none;">WIPE-ALL-DATA</strong> to confirm
-            </label>
-            <input type="text" id="danger-wipe-confirm-text" class="settings-input" style="border:1px solid rgba(239,68,68,0.5); background:rgba(239,68,68,0.05); text-transform:uppercase;" autocomplete="off" />
-          </div>
+          <form id="danger-wipe-form" style="display:contents;">
+            <div style="margin-bottom:16px;">
+              <label style="display:block; font-size:11px; font-weight:700; text-transform:uppercase; color:var(--color-on-surface-variant); margin-bottom:6px;">
+                Type <strong style="color:var(--color-error); user-select:none;">WIPE-ALL-DATA</strong> to confirm
+              </label>
+              <input type="text" id="danger-wipe-confirm-text" class="settings-input" style="border:1px solid rgba(239,68,68,0.5); background:rgba(239,68,68,0.05); text-transform:uppercase;" autocomplete="off" />
+            </div>
 
-          <div style="margin-bottom:24px;">
-            <label style="display:block; font-size:11px; font-weight:700; text-transform:uppercase; color:var(--color-on-surface-variant); margin-bottom:6px;">
-              Superadmin PIN
-            </label>
-            <input type="password" id="danger-wipe-pin" class="settings-input" style="letter-spacing:4px;" autocomplete="new-password" />
-          </div>
+            <div style="margin-bottom:24px;">
+              <label style="display:block; font-size:11px; font-weight:700; text-transform:uppercase; color:var(--color-on-surface-variant); margin-bottom:6px;">
+                Superadmin PIN
+              </label>
+              <input type="password" id="danger-wipe-pin" class="settings-input" style="letter-spacing:4px;" autocomplete="new-password" />
+            </div>
 
-          <div style="display:flex; gap:10px; justify-content:flex-end;">
-            <button id="danger-modal-cancel" class="btn btn-ghost" style="font-size:13px;">Cancel</button>
-            <button id="danger-modal-execute" class="btn" style="font-size:13px; background:var(--color-error); color:#fff; font-weight:600;" disabled>
-              <span class="material-symbols-outlined" style="font-size:16px;">delete_forever</span> Confirm Wipe
-            </button>
-          </div>
+            <div style="display:flex; gap:10px; justify-content:flex-end;">
+              <button type="button" id="danger-modal-cancel" class="btn btn-ghost" style="font-size:13px;">Cancel</button>
+              <button type="submit" id="danger-modal-execute" class="btn" style="font-size:13px; background:var(--color-error); color:#fff; font-weight:600;" disabled>
+                <span class="material-symbols-outlined" style="font-size:16px;">delete_forever</span> Confirm Wipe
+              </button>
+            </div>
+          </form>
         </div>
       </div>
     </div>`;
@@ -1218,6 +1222,31 @@ function bindEvents(el) {
         renderCurrentView(el);
       }
     });
+  });
+
+  // Copy URL buttons
+  el.querySelector('#btn-copy-local-url')?.addEventListener('click', async () => {
+    const input = el.querySelector('#settings-local-url');
+    if (input && input.value) {
+      try {
+        await navigator.clipboard.writeText(input.value);
+        showToast('Local link copied!', 'success');
+      } catch (err) {
+        showToast('Copy failed', 'error');
+      }
+    }
+  });
+
+  el.querySelector('#btn-copy-remote-url')?.addEventListener('click', async () => {
+    const input = el.querySelector('#settings-remote-url');
+    if (input && input.value) {
+      try {
+        await navigator.clipboard.writeText(input.value);
+        showToast('Remote link copied!', 'success');
+      } catch (err) {
+        showToast('Copy failed', 'error');
+      }
+    }
   });
 
   // Toggle switches
@@ -2436,6 +2465,11 @@ function bindDiagnosticsEvents(el) {
     }
   });
 
+  // Prevent form submission logic
+  el.querySelector('#danger-wipe-form')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+  });
+
   // Danger Zone - Modal Cancel
   el.querySelector('#danger-modal-cancel')?.addEventListener('click', () => {
     const modal = el.querySelector('#diag-danger-modal');
@@ -2449,7 +2483,7 @@ function bindDiagnosticsEvents(el) {
     const btnExecute = el.querySelector('#danger-modal-execute');
     
     if (inputConfirm && inputPin && btnExecute) {
-      if (inputConfirm.value === 'WIPE-ALL-DATA' && inputPin.value.trim() !== '') {
+      if (inputConfirm.value.toUpperCase() === 'WIPE-ALL-DATA' && inputPin.value.trim() !== '') {
         btnExecute.disabled = false;
       } else {
         btnExecute.disabled = true;
@@ -2474,6 +2508,7 @@ function bindDiagnosticsEvents(el) {
       showToast('Initiating factory reset...', 'info');
       const res = await apiFetch('/api/v1/diagnostics/factory-reset', {
         method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ pin })
       });
       

@@ -6,7 +6,7 @@
 import { getSettings, updateSettings } from './api.js';
 import { isAuthenticated, getToken, getWorkspaceId, getCurrentUser } from './auth.js';
 import { inventoryStore } from './inventoryStore.js';
-import { showToast } from './main.js';
+
 import { ws } from './ws.js';
 
 const STORAGE_KEY = 'rms_pos_state';
@@ -497,9 +497,9 @@ class PosStore {
       const currentCartQty = existingInCart ? (Number(existingInCart.qty) || 0) : 0;
       if (currentCartQty >= available) {
         if (available <= 0) {
-          showToast(`Item "${item.name}" is out of stock!`, 'error');
+          window.showToast(`Item "${item.name}" is out of stock!`, 'error');
         } else {
-          showToast('Insufficient inventory available.', 'error');
+          window.showToast('Insufficient inventory available.', 'error');
         }
         return false; // Block the addition
       }

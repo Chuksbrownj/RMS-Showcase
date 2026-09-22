@@ -73,7 +73,7 @@ function handle401Unauthorized() {
 
 /** Core fetch wrapper with error normalization & 401 interceptor */
 async function request(method, path, body = null) {
-  const opts = { method, headers: buildHeaders(path) };
+  const opts = { method, headers: buildHeaders(path), cache: 'no-store' };
   if (body) opts.body = JSON.stringify(body);
 
   const res = await fetch(`${apiOrigin()}${path}`, opts);

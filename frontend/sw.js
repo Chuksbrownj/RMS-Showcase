@@ -1,4 +1,4 @@
-const CACHE_NAME = 'rms-pwa-cache-v9';
+const CACHE_NAME = 'rms-pwa-cache-v10';
 const ASSETS = [
   '/',
   '/index.html',
