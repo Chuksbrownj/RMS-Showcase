@@ -113,7 +113,8 @@ func (s *sqliteDB) migrate() error {
 		selling_price_cents INTEGER DEFAULT 0,
 		image               TEXT DEFAULT '',
 		is_raw_ingredient   INTEGER DEFAULT 0,
-		recipe_json         TEXT DEFAULT ''
+		recipe_json         TEXT DEFAULT '',
+		last_restocked      TEXT DEFAULT ''
 	);
 
 	CREATE TABLE IF NOT EXISTS orders (
@@ -338,6 +339,7 @@ func (s *sqliteDB) migrate() error {
 
 	// Add workspace_id to inventory (empty = global visibility via product_group rules)
 	_, _ = s.db.Exec(`ALTER TABLE inventory ADD COLUMN workspace_id TEXT DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE inventory ADD COLUMN last_restocked TEXT DEFAULT ''`)
 
 	// Backfill product_group from entity_id for existing inventory items
 	// BAR/GRILL → BAR_GRILL, RESTAURANT → RESTAURANT (already default)
@@ -370,7 +372,46 @@ func (s *sqliteDB) migrate() error {
 	// Any inventory item with entity_id=KITCHEN that was created without a
 	// product_group must be classified as EXCLUSIVE. These items appear in both
 	// workspace POS views and are fulfilled by Kitchen.
-	_, _ = s.db.Exec(`UPDATE inventory SET product_group = 'EXCLUSIVE' WHERE entity_id = 'KITCHEN' AND (product_group = '' OR product_group = 'RESTAURANT')`)
+	_, _ = s.db.Exec(`UPDATE inventory SET product_group = 'STANDARD' WHERE entity_id = 'KITCHEN' AND (product_group = '' OR product_group = 'RESTAURANT')`)
+
+	// ── Phase 3: Dynamic Product Group Migration ───────────────────────────────
+	// Recreate inventory table to enforce strict CHECK constraint on product_group
+	_, _ = s.db.Exec(`
+		CREATE TABLE IF NOT EXISTS inventory_new (
+			item_id             TEXT PRIMARY KEY,
+			entity_id           TEXT NOT NULL DEFAULT 'RESTAURANT',
+			product_group       TEXT DEFAULT 'STANDARD' CHECK (product_group IN ('FOOD', 'DRINKS', 'BAR', 'GRILL', 'STANDARD', 'RAW_INGREDIENTS')),
+			name                TEXT NOT NULL,
+			quantity            REAL DEFAULT 0 CHECK (quantity >= 0),
+			unit                TEXT DEFAULT '',
+			low_stock_threshold REAL DEFAULT 0,
+			sku                 TEXT DEFAULT '',
+			cost_price_cents    INTEGER DEFAULT 0,
+			selling_price_cents INTEGER DEFAULT 0,
+			image               TEXT DEFAULT '',
+			is_raw_ingredient   INTEGER DEFAULT 0,
+			recipe_json         TEXT DEFAULT '',
+			workspace_id        TEXT DEFAULT '',
+			last_restocked      TEXT DEFAULT ''
+		);
+	`)
+	_, _ = s.db.Exec(`
+		INSERT OR IGNORE INTO inventory_new (item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold, sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json, workspace_id, last_restocked)
+		SELECT item_id, entity_id, 
+			CASE 
+				WHEN is_raw_ingredient = 1 THEN 'RAW_INGREDIENTS'
+				WHEN product_group IN ('FOOD', 'DRINKS', 'BAR', 'GRILL', 'STANDARD', 'RAW_INGREDIENTS') THEN product_group
+				WHEN product_group = 'RESTAURANT' THEN 'FOOD'
+				WHEN product_group = 'BAR_GRILL' THEN 'BAR'
+				WHEN product_group = 'EXCLUSIVE' THEN 'STANDARD'
+				ELSE 'STANDARD'
+			END as product_group, 
+			name, quantity, unit, low_stock_threshold, sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json, workspace_id, last_restocked
+		FROM inventory;
+	`)
+	_, _ = s.db.Exec(`DROP TABLE IF EXISTS inventory`)
+	_, _ = s.db.Exec(`ALTER TABLE inventory_new RENAME TO inventory`)
+	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_inventory_product_group ON inventory(product_group)`)
 
 	// ── Phase 3: Printers Migration ──────────────────────────────
 	_, _ = s.db.Exec(`
@@ -382,8 +423,12 @@ func (s *sqliteDB) migrate() error {
 			address TEXT NOT NULL,
 			port INTEGER NOT NULL,
 			is_default BOOLEAN NOT NULL DEFAULT 0,
-			enabled BOOLEAN NOT NULL DEFAULT 1
+			enabled BOOLEAN NOT NULL DEFAULT 1,
+			role TEXT DEFAULT 'RECEIPT'
 		)`)
+
+	// Add role to printers if missing
+	_, _ = s.db.Exec(`ALTER TABLE printers ADD COLUMN role TEXT DEFAULT 'RECEIPT'`)
 
 	_, _ = s.db.Exec(`
 		CREATE TABLE IF NOT EXISTS print_jobs (
@@ -508,41 +553,41 @@ func (s *sqliteDB) seed() error {
 		recipeJSON   string
 	}{
 		// Raw ingredients
-		{"raw_patty_01", "GRILL", "BAR_GRILL", "Prime Beef Patty (180g)", 45, "pcs", 15, "RAW-PATTY-01", 320, 480, "https://images.unsplash.com/photo-1550547660-d9450f859349?w=400&auto=format&fit=crop&q=60", 1, "[]"},
-		{"raw_bun_01", "GRILL", "BAR_GRILL", "Artisan Brioche Buns", 60, "pcs", 20, "RAW-BUN-01", 55, 85, "https://images.unsplash.com/photo-1586190848861-99aa4a171e90?w=400&auto=format&fit=crop&q=60", 1, "[]"},
-		{"raw_gin_01", "BAR", "BAR_GRILL", "Artisanal Dry Gin", 14, "L", 4, "RAW-GIN-01", 1650, 2475, "https://images.unsplash.com/photo-1527061011665-3652c757a4d4?w=400&auto=format&fit=crop&q=60", 1, "[]"},
-		{"raw_tonic_01", "BAR", "BAR_GRILL", "Premium Tonic Water", 48, "pcs", 12, "RAW-TONIC-01", 120, 180, "https://images.unsplash.com/photo-1622483767028-3f66f32aef97?w=400&auto=format&fit=crop&q=60", 1, "[]"},
+		{"raw_patty_01", "GRILL", "RAW_INGREDIENTS", "Prime Beef Patty (180g)", 45, "pcs", 15, "RAW-PATTY-01", 320, 480, "https://images.unsplash.com/photo-1550547660-d9450f859349?w=400&auto=format&fit=crop&q=60", 1, "[]"},
+		{"raw_bun_01", "GRILL", "RAW_INGREDIENTS", "Artisan Brioche Buns", 60, "pcs", 20, "RAW-BUN-01", 55, 85, "https://images.unsplash.com/photo-1586190848861-99aa4a171e90?w=400&auto=format&fit=crop&q=60", 1, "[]"},
+		{"raw_gin_01", "BAR", "RAW_INGREDIENTS", "Artisanal Dry Gin", 14, "L", 4, "RAW-GIN-01", 1650, 2475, "https://images.unsplash.com/photo-1527061011665-3652c757a4d4?w=400&auto=format&fit=crop&q=60", 1, "[]"},
+		{"raw_tonic_01", "BAR", "RAW_INGREDIENTS", "Premium Tonic Water", 48, "pcs", 12, "RAW-TONIC-01", 120, 180, "https://images.unsplash.com/photo-1622483767028-3f66f32aef97?w=400&auto=format&fit=crop&q=60", 1, "[]"},
 		// Menu items
-		{"item_burger_01", "GRILL", "BAR_GRILL", "Signature Midnight Burger", 30, "pcs", 10, "ITEM-BURGER-01", 450, 1450, "https://images.unsplash.com/photo-1568901346375-23c9450c58cd?w=400&auto=format&fit=crop&q=60", 0, `[{"ingredientId":"raw_patty_01","quantity":1,"uom":"pcs"},{"ingredientId":"raw_bun_01","quantity":1,"uom":"pcs"}]`},
-		{"item_gintonic_01", "BAR", "BAR_GRILL", "Midnight G&T Cocktail", 25, "pcs", 8, "ITEM-GT-01", 250, 1200, "https://images.unsplash.com/photo-1551024506-0bccd828d307?w=400&auto=format&fit=crop&q=60", 0, `[{"ingredientId":"raw_gin_01","quantity":0.05,"uom":"L"},{"ingredientId":"raw_tonic_01","quantity":1,"uom":"pcs"}]`},
-		{"beer_pint_01", "BAR", "BAR_GRILL", "Craft IPA (Pint)", 48, "pcs", 12, "BAR-001-IPA", 210, 650, "https://images.unsplash.com/photo-1608270586620-248524c67de9?w=400&auto=format&fit=crop&q=60", 0, "[]"},
-		{"cocktail_01", "BAR", "BAR_GRILL", "Midnight Negroni", 32, "pcs", 8, "BAR-002-NEG", 420, 1400, "https://lh3.googleusercontent.com/aida-public/AB6AXuCw7lq7O044v7CwARgEATF9rmyPZJRQ2hYpqyAeFZ8T95HiKKa8goZ3G6r0PhqJhpbYc_031pskaRoz89ybt3LP1sgmwU4j5LWK5SjS73LPN0HovzcbpPdcb02ImdYUWak6C5U3_28KToNg81CCbu_rcGPHmnSd_OArB4V6jnWqzL9kPmOoy2Arud-r6b-lNcxj3Y7EIUKYrXnXAbNAVekRrVSKYJqh-wublWc1o0iO8vqOBBPbBQkxkA", 0, `[{"ingredientId":"raw_gin_01","quantity":0.05,"uom":"L"}]`},
-		{"soft_drink_01", "BAR", "BAR_GRILL", "San Pellegrino Sparkling", 6, "pcs", 10, "BAR-003-SP", 110, 400, "https://images.unsplash.com/photo-1551024709-8f23befc6f87?w=400&auto=format&fit=crop&q=60", 0, "[]"},
-		{"wine_01", "BAR", "BAR_GRILL", "Reserve Pinot Noir", 18, "pcs", 5, "BAR-004-PIN", 850, 1600, "https://images.unsplash.com/photo-1510812431401-41d2bd2722f3?w=400&auto=format&fit=crop&q=60", 0, "[]"},
-		{"burger_classic", "GRILL", "BAR_GRILL", "Truffle Angus Burger", 24, "pcs", 8, "GRL-001-BGR", 580, 1850, "https://images.unsplash.com/photo-1568901346375-23c9450c58cd?w=400&auto=format&fit=crop&q=60", 0, `[{"ingredientId":"raw_patty_01","quantity":1,"uom":"pcs"},{"ingredientId":"raw_bun_01","quantity":1,"uom":"pcs"}]`},
-		{"grilled_ribs", "GRILL", "BAR_GRILL", "Smoked Bourbon Ribs", 14, "pcs", 5, "GRL-002-RIB", 940, 2600, "https://images.unsplash.com/photo-1544025162-d76694265947?w=400&auto=format&fit=crop&q=60", 0, "[]"},
-		{"grill_salad", "GRILL", "BAR_GRILL", "Charred Caesar Salad", 15, "pcs", 6, "GRL-003-SAL", 290, 950, "https://images.unsplash.com/photo-1540420773420-3366772f4999?w=400&auto=format&fit=crop&q=60", 0, "[]"},
-		{"steak_250g", "RESTAURANT", "RESTAURANT", "Dry-Aged Tomahawk (250g)", 16, "pcs", 6, "RES-001-STK", 1450, 3800, "https://lh3.googleusercontent.com/aida-public/AB6AXuCGOz9LP8hn595QIAZGmsBOv-Ot1EoH3UNtPofKGnP8uAY2WmtJ-WoHsJaJjbe0B6Te4PYvhmq7INvRJorWL8SbKMEYfoXTRIf_8zTa3iYZoROEDSoiHZzt2uv64bUP1KNIHDAGhA_VvL6XLhv2NVXQb1F9MA5zcHkPNkLowtLJWRZdRBwl8sVf0YUFZ_xKv9nL2CinDxZib7PJ4E79TTz_lNdgTaoqnWMZa7klNSU4sNiNcU3yStZggA", 0, "[]"},
-		{"pasta_bolognese", "RESTAURANT", "RESTAURANT", "Wild Mushroom Tagliatelle", 20, "pcs", 5, "RES-002-PST", 490, 2200, "https://images.unsplash.com/photo-1621996346565-e3d5d62817ee?w=400&auto=format&fit=crop&q=60", 0, "[]"},
-		{"dessert_01", "RESTAURANT", "RESTAURANT", "Dark Chocolate Fondant", 25, "pcs", 8, "RES-003-DST", 310, 1100, "https://images.unsplash.com/photo-1606313564200-e75d5e30476c?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+		{"item_burger_01", "GRILL", "GRILL", "Signature Midnight Burger", 30, "pcs", 10, "ITEM-BURGER-01", 450, 1450, "https://images.unsplash.com/photo-1568901346375-23c9450c58cd?w=400&auto=format&fit=crop&q=60", 0, `[{"ingredientId":"raw_patty_01","quantity":1,"uom":"pcs"},{"ingredientId":"raw_bun_01","quantity":1,"uom":"pcs"}]`},
+		{"item_gintonic_01", "BAR", "BAR", "Midnight G&T Cocktail", 25, "pcs", 8, "ITEM-GT-01", 250, 1200, "https://images.unsplash.com/photo-1551024506-0bccd828d307?w=400&auto=format&fit=crop&q=60", 0, `[{"ingredientId":"raw_gin_01","quantity":0.05,"uom":"L"},{"ingredientId":"raw_tonic_01","quantity":1,"uom":"pcs"}]`},
+		{"beer_pint_01", "BAR", "BAR", "Craft IPA (Pint)", 48, "pcs", 12, "BAR-001-IPA", 210, 650, "https://images.unsplash.com/photo-1608270586620-248524c67de9?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+		{"cocktail_01", "BAR", "BAR", "Midnight Negroni", 32, "pcs", 8, "BAR-002-NEG", 420, 1400, "https://lh3.googleusercontent.com/aida-public/AB6AXuCw7lq7O044v7CwARgEATF9rmyPZJRQ2hYpqyAeFZ8T95HiKKa8goZ3G6r0PhqJhpbYc_031pskaRoz89ybt3LP1sgmwU4j5LWK5SjS73LPN0HovzcbpPdcb02ImdYUWak6C5U3_28KToNg81CCbu_rcGPHmnSd_OArB4V6jnWqzL9kPmOoy2Arud-r6b-lNcxj3Y7EIUKYrXnXAbNAVekRrVSKYJqh-wublWc1o0iO8vqOBBPbBQkxkA", 0, `[{"ingredientId":"raw_gin_01","quantity":0.05,"uom":"L"}]`},
+		{"soft_drink_01", "BAR", "DRINKS", "San Pellegrino Sparkling", 6, "pcs", 10, "BAR-003-SP", 110, 400, "https://images.unsplash.com/photo-1551024709-8f23befc6f87?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+		{"wine_01", "BAR", "DRINKS", "Reserve Pinot Noir", 18, "pcs", 5, "BAR-004-PIN", 850, 1600, "https://images.unsplash.com/photo-1510812431401-41d2bd2722f3?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+		{"burger_classic", "GRILL", "GRILL", "Truffle Angus Burger", 24, "pcs", 8, "GRL-001-BGR", 580, 1850, "https://images.unsplash.com/photo-1568901346375-23c9450c58cd?w=400&auto=format&fit=crop&q=60", 0, `[{"ingredientId":"raw_patty_01","quantity":1,"uom":"pcs"},{"ingredientId":"raw_bun_01","quantity":1,"uom":"pcs"}]`},
+		{"grilled_ribs", "GRILL", "GRILL", "Smoked Bourbon Ribs", 14, "pcs", 5, "GRL-002-RIB", 940, 2600, "https://images.unsplash.com/photo-1544025162-d76694265947?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+		{"grill_salad", "GRILL", "GRILL", "Charred Caesar Salad", 15, "pcs", 6, "GRL-003-SAL", 290, 950, "https://images.unsplash.com/photo-1540420773420-3366772f4999?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+		{"steak_250g", "RESTAURANT", "FOOD", "Dry-Aged Tomahawk (250g)", 16, "pcs", 6, "RES-001-STK", 1450, 3800, "https://lh3.googleusercontent.com/aida-public/AB6AXuCGOz9LP8hn595QIAZGmsBOv-Ot1EoH3UNtPofKGnP8uAY2WmtJ-WoHsJaJjbe0B6Te4PYvhmq7INvRJorWL8SbKMEYfoXTRIf_8zTa3iYZoROEDSoiHZzt2uv64bUP1KNIHDAGhA_VvL6XLhv2NVXQb1F9MA5zcHkPNkLowtLJWRZdRBwl8sVf0YUFZ_xKv9nL2CinDxZib7PJ4E79TTz_lNdgTaoqnWMZa7klNSU4sNiNcU3yStZggA", 0, "[]"},
+		{"pasta_bolognese", "RESTAURANT", "FOOD", "Wild Mushroom Tagliatelle", 20, "pcs", 5, "RES-002-PST", 490, 2200, "https://images.unsplash.com/photo-1621996346565-e3d5d62817ee?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+		{"dessert_01", "RESTAURANT", "FOOD", "Dark Chocolate Fondant", 25, "pcs", 8, "RES-003-DST", 310, 1100, "https://images.unsplash.com/photo-1606313564200-e75d5e30476c?w=400&auto=format&fit=crop&q=60", 0, "[]"},
 
-		// ── Exclusive items (product_group=EXCLUSIVE, entity_id=KITCHEN) ──────────
+		// ── Exclusive items (product_group=STANDARD, entity_id=KITCHEN) ──────────
 		// These items appear on BOTH workspace POS screens and are fulfilled by Kitchen.
 		// Settlement/ownership remains with whichever workspace placed the order.
-		{"exclusive_nkwobi", "KITCHEN", "EXCLUSIVE", "Nkwobi", 40, "pcs", 10, "EXCL-001-NKW", 600, 2500, "https://images.unsplash.com/photo-1604329760661-e71dc83f8f26?w=400&auto=format&fit=crop&q=60", 0, "[]"},
-		{"exclusive_peppersoup", "KITCHEN", "EXCLUSIVE", "Peppersoup", 35, "pcs", 8, "EXCL-002-PSP", 500, 2200, "https://images.unsplash.com/photo-1547592166-23ac45744acd?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+		{"exclusive_nkwobi", "KITCHEN", "STANDARD", "Nkwobi", 40, "pcs", 10, "EXCL-001-NKW", 600, 2500, "https://images.unsplash.com/photo-1604329760661-e71dc83f8f26?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+		{"exclusive_peppersoup", "KITCHEN", "STANDARD", "Peppersoup", 35, "pcs", 8, "EXCL-002-PSP", 500, 2200, "https://images.unsplash.com/photo-1547592166-23ac45744acd?w=400&auto=format&fit=crop&q=60", 0, "[]"},
 
 		// ── Bar & Grill items from spec (additions to existing seed) ──────────────
-		{"bargrill_fried_meat", "GRILL", "BAR_GRILL", "Fried Meat", 30, "pcs", 8, "GRL-004-FRM", 600, 1800, "https://images.unsplash.com/photo-1544025162-d76694265947?w=400&auto=format&fit=crop&q=60", 0, "[]"},
-		{"bargrill_ponmo", "GRILL", "BAR_GRILL", "Peppered Ponmo", 25, "pcs", 6, "GRL-005-PNM", 450, 1400, "https://images.unsplash.com/photo-1555939594-58d7cb561ad1?w=400&auto=format&fit=crop&q=60", 0, "[]"},
-		{"bargrill_bbq_fish", "GRILL", "BAR_GRILL", "BBQ Fish", 20, "pcs", 5, "GRL-006-BBF", 700, 2200, "https://images.unsplash.com/photo-1467003909585-2f8a72700288?w=400&auto=format&fit=crop&q=60", 0, "[]"},
-		{"bargrill_suya", "GRILL", "BAR_GRILL", "Suya", 50, "pcs", 10, "GRL-007-SUY", 350, 1200, "https://images.unsplash.com/photo-1529692236671-f1f6cf9683ba?w=400&auto=format&fit=crop&q=60", 0, "[]"},
-		{"bargrill_bbq_chicken", "GRILL", "BAR_GRILL", "BBQ Chicken", 15, "pcs", 5, "GRL-008-BBC", 900, 2800, "https://images.unsplash.com/photo-1598514982901-3d84668ef069?w=400&auto=format&fit=crop&q=60", 0, "[]"},
-		{"bargrill_shawarma", "GRILL", "BAR_GRILL", "Shawarma", 20, "pcs", 5, "GRL-009-SHW", 500, 1600, "https://images.unsplash.com/photo-1626700051175-6818013e1d4f?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+		{"bargrill_fried_meat", "GRILL", "GRILL", "Fried Meat", 30, "pcs", 8, "GRL-004-FRM", 600, 1800, "https://images.unsplash.com/photo-1544025162-d76694265947?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+		{"bargrill_ponmo", "GRILL", "GRILL", "Peppered Ponmo", 25, "pcs", 6, "GRL-005-PNM", 450, 1400, "https://images.unsplash.com/photo-1555939594-58d7cb561ad1?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+		{"bargrill_bbq_fish", "GRILL", "GRILL", "BBQ Fish", 20, "pcs", 5, "GRL-006-BBF", 700, 2200, "https://images.unsplash.com/photo-1467003909585-2f8a72700288?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+		{"bargrill_suya", "GRILL", "GRILL", "Suya", 50, "pcs", 10, "GRL-007-SUY", 350, 1200, "https://images.unsplash.com/photo-1529692236671-f1f6cf9683ba?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+		{"bargrill_bbq_chicken", "GRILL", "GRILL", "BBQ Chicken", 15, "pcs", 5, "GRL-008-BBC", 900, 2800, "https://images.unsplash.com/photo-1598514982901-3d84668ef069?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+		{"bargrill_shawarma", "GRILL", "GRILL", "Shawarma", 20, "pcs", 5, "GRL-009-SHW", 500, 1600, "https://images.unsplash.com/photo-1626700051175-6818013e1d4f?w=400&auto=format&fit=crop&q=60", 0, "[]"},
 
 		// ── Restaurant water / soft drinks from spec ──────────────────────────────
-		{"restaurant_water", "RESTAURANT", "RESTAURANT", "Still Water (500ml)", 100, "pcs", 20, "RES-004-WTR", 50, 300, "https://images.unsplash.com/photo-1548839140-29a749e1cf4d?w=400&auto=format&fit=crop&q=60", 0, "[]"},
-		{"restaurant_softdrink", "RESTAURANT", "RESTAURANT", "Soft Drink (Can)", 60, "pcs", 12, "RES-005-SFT", 80, 400, "https://images.unsplash.com/photo-1624552184280-9e9a5a628bdc?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+		{"restaurant_water", "RESTAURANT", "DRINKS", "Still Water (500ml)", 100, "pcs", 20, "RES-004-WTR", 50, 300, "https://images.unsplash.com/photo-1548839140-29a749e1cf4d?w=400&auto=format&fit=crop&q=60", 0, "[]"},
+		{"restaurant_softdrink", "RESTAURANT", "DRINKS", "Soft Drink (Can)", 60, "pcs", 12, "RES-005-SFT", 80, 400, "https://images.unsplash.com/photo-1624552184280-9e9a5a628bdc?w=400&auto=format&fit=crop&q=60", 0, "[]"},
 	}
 
 	for _, item := range seedItems {
@@ -610,7 +655,7 @@ func insertOrderExec(q interface {
 	Exec(query string, args ...interface{}) (sql.Result, error)
 	QueryRow(query string, args ...interface{}) *sql.Row
 }, order *models.MasterOrder) error {
-	if order.TableID != "" && strings.ToUpper(order.OrderType) != "WALK_IN" && !strings.HasPrefix(order.TableID, "Walk-in-") {
+	if order.TableID != "" && strings.ToUpper(order.OrderType) != "WALK_IN" && !strings.HasPrefix(order.TableID, "Walk-in-") && order.TableID != "Takeout" {
 		var exists int
 		err := q.QueryRow(`SELECT 1 FROM tables WHERE id = ?`, order.TableID).Scan(&exists)
 		if err == sql.ErrNoRows {
@@ -822,12 +867,13 @@ func (s *sqliteDB) ListOrdersScoped(scopeWorkspace string, isKitchen bool) ([]mo
 			SELECT order_id, order_number, order_type, workspace_id, source, table_id, table_label, guests, waiter_name, subtotal, tax, total, status, server_notes, items_json, sub_tickets_json, created_at
 			FROM orders ORDER BY created_at DESC`
 	} else if isKitchen {
-		// Kitchen scope: return orders that have EXCLUSIVE product_group items
-		// We check if items_json contains EXCLUSIVE product_group markers
+		// Kitchen scope: return orders that have STANDARD (formerly EXCLUSIVE) product_group items
+		// Match both 'STANDARD' (new) and 'EXCLUSIVE' (legacy) for backward compatibility
 		query = `
 			SELECT DISTINCT o.order_id, o.order_number, o.order_type, o.workspace_id, o.source, o.table_id, o.table_label, o.guests, o.waiter_name, o.subtotal, o.tax, o.total, o.status, o.server_notes, o.items_json, o.sub_tickets_json, o.created_at
 			FROM orders o
 			WHERE o.workspace_id IN (?, '')
+			   OR o.items_json LIKE '%"product_group":"STANDARD"%'
 			   OR o.items_json LIKE '%"product_group":"EXCLUSIVE"%'
 			ORDER BY o.created_at DESC`
 		args = append(args, scopeWorkspace)
@@ -1102,7 +1148,7 @@ func (s *sqliteDB) cancelOrderLocked(orderID string, o *models.MasterOrder) erro
 func (s *sqliteDB) ListInventory() ([]models.InventoryRecord, error) {
 	rows, err := s.db.Query(`
 		SELECT item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold,
-		       sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json
+		       sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json, last_restocked
 		FROM inventory ORDER BY name`)
 	if err != nil {
 		return nil, err
@@ -1116,7 +1162,7 @@ func (s *sqliteDB) ListInventory() ([]models.InventoryRecord, error) {
 		if err := rows.Scan(
 			&item.ItemID, &item.EntityID, &item.ProductGroup, &item.Name, &item.Quantity, &item.Unit,
 			&item.LowStockThreshold, &item.SKU, &item.CostPriceCents,
-			&item.SellingPriceCents, &item.Image, &isRaw, &item.RecipeJSON,
+			&item.SellingPriceCents, &item.Image, &isRaw, &item.RecipeJSON, &item.LastRestocked,
 		); err != nil {
 			return nil, err
 		}
@@ -1129,7 +1175,7 @@ func (s *sqliteDB) ListInventory() ([]models.InventoryRecord, error) {
 func (s *sqliteDB) ListInventoryByProductGroup(productGroup string) ([]models.InventoryRecord, error) {
 	rows, err := s.db.Query(`
 		SELECT item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold,
-		       sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json
+		       sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json, last_restocked
 		FROM inventory WHERE product_group = ? ORDER BY name`, productGroup)
 	if err != nil {
 		return nil, err
@@ -1143,7 +1189,7 @@ func (s *sqliteDB) ListInventoryByProductGroup(productGroup string) ([]models.In
 		if err := rows.Scan(
 			&item.ItemID, &item.EntityID, &item.ProductGroup, &item.Name, &item.Quantity, &item.Unit,
 			&item.LowStockThreshold, &item.SKU, &item.CostPriceCents,
-			&item.SellingPriceCents, &item.Image, &isRaw, &item.RecipeJSON,
+			&item.SellingPriceCents, &item.Image, &isRaw, &item.RecipeJSON, &item.LastRestocked,
 		); err != nil {
 			return nil, err
 		}
@@ -1162,33 +1208,33 @@ func (s *sqliteDB) ListInventoryScoped(scopeWorkspace string, isKitchen bool) ([
 		// Global scope: return all inventory
 		query = `
 			SELECT item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold,
-			       sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json
+			       sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json, last_restocked
 			FROM inventory ORDER BY name`
 	} else if isKitchen {
 		// Kitchen scope: return EXCLUSIVE items + items from both workspaces
 		query = `
 			SELECT item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold,
-			       sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json
+			       sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json, last_restocked
 			FROM inventory
-			WHERE product_group = 'EXCLUSIVE' OR workspace_id = ? OR workspace_id = ''
+			WHERE product_group = 'STANDARD' OR workspace_id = ? OR workspace_id = ''
 			ORDER BY name`
 		args = append(args, scopeWorkspace)
 	} else {
-		// Workspace scope: return items from assigned workspace + EXCLUSIVE
+		// Workspace scope: return items from assigned workspace + EXCLUSIVE + RAW_INGREDIENTS
 		query = `
 			SELECT item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold,
-			       sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json
+			       sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json, last_restocked
 			FROM inventory
-			WHERE product_group IN (?, 'EXCLUSIVE')
+			WHERE product_group IN (?, ?, ?, 'STANDARD')
 			ORDER BY name`
 		// Map workspace to product group
 		if scopeWorkspace == string(models.WorkspaceRestaurant) {
-			args = append(args, string(models.ProductGroupRestaurant))
+			args = append(args, string(models.ProductGroupFood), string(models.ProductGroupDrinks), string(models.ProductGroupRawIngredients))
 		} else if scopeWorkspace == string(models.WorkspaceBarGrill) {
-			args = append(args, string(models.ProductGroupBarGrill))
+			args = append(args, string(models.ProductGroupBar), string(models.ProductGroupGrill), string(models.ProductGroupRawIngredients))
 		} else {
 			// Fallback: return all non-exclusive items if unknown workspace
-			args = append(args, '%')
+			args = append(args, '%', '%', '%')
 		}
 	}
 
@@ -1205,7 +1251,7 @@ func (s *sqliteDB) ListInventoryScoped(scopeWorkspace string, isKitchen bool) ([
 		if err := rows.Scan(
 			&item.ItemID, &item.EntityID, &item.ProductGroup, &item.Name, &item.Quantity, &item.Unit,
 			&item.LowStockThreshold, &item.SKU, &item.CostPriceCents,
-			&item.SellingPriceCents, &item.Image, &isRaw, &item.RecipeJSON,
+			&item.SellingPriceCents, &item.Image, &isRaw, &item.RecipeJSON, &item.LastRestocked,
 		); err != nil {
 			return nil, err
 		}
@@ -1236,6 +1282,8 @@ func (s *sqliteDB) UpsertInventory(item models.InventoryRecord) error {
 		item.CostPriceCents = int64(float64(item.SellingPriceCents) * 0.5)
 	}
 
+	item.LastRestocked = time.Now().Format(time.RFC3339)
+
 	if err := s.upsertInventoryLocked(item); err != nil {
 		return err
 	}
@@ -1256,10 +1304,10 @@ func (s *sqliteDB) upsertInventoryLocked(item models.InventoryRecord) error {
 	_, err := s.db.Exec(`
 		INSERT OR REPLACE INTO inventory
 			(item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold,
-			 sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json, workspace_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json, workspace_id, last_restocked)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		item.ItemID, item.EntityID, item.ProductGroup, item.Name, item.Quantity, item.Unit, item.LowStockThreshold,
-		item.SKU, item.CostPriceCents, item.SellingPriceCents, item.Image, isRaw, item.RecipeJSON, item.WorkspaceID,
+		item.SKU, item.CostPriceCents, item.SellingPriceCents, item.Image, isRaw, item.RecipeJSON, item.WorkspaceID, item.LastRestocked,
 	)
 	return err
 }
@@ -2193,8 +2241,25 @@ func (s *sqliteDB) pullFromCloud() {
 				continue
 			}
 			
-			query := fmt.Sprintf(`INSERT OR REPLACE INTO %s (%s) VALUES (%s)`,
-				tableName, strings.Join(columns, ", "), strings.Join(placeholders, ", "))
+			pkCol := "id"
+			if tableName == "inventory" { pkCol = "item_id" }
+			if tableName == "orders" { pkCol = "order_id" }
+
+			setClauses := make([]string, 0, len(columns))
+			for _, col := range columns {
+				if col != pkCol {
+					setClauses = append(setClauses, fmt.Sprintf("%s=EXCLUDED.%s", col, col))
+				}
+			}
+
+			var query string
+			if len(setClauses) > 0 {
+				query = fmt.Sprintf(`INSERT INTO %s (%s) VALUES (%s) ON CONFLICT(%s) DO UPDATE SET %s`,
+					tableName, strings.Join(columns, ", "), strings.Join(placeholders, ", "), pkCol, strings.Join(setClauses, ", "))
+			} else {
+				query = fmt.Sprintf(`INSERT OR IGNORE INTO %s (%s) VALUES (%s)`,
+					tableName, strings.Join(columns, ", "), strings.Join(placeholders, ", "))
+			}
 			
 			_, err := tx.Exec(query, args...)
 			if err != nil {
@@ -3015,3 +3080,27 @@ func (s *sqliteDB) DeletePrintJob(id string) error {
 	_, err := s.db.Exec(`DELETE FROM print_jobs WHERE id = ?`, id)
 	return err
 }
+
+func (s *sqliteDB) TransferOrder(orderID, newTableID, newTableName string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	// Update order
+	query := `UPDATE orders SET table_id = ?, table_name = ? WHERE order_id = ?`
+	_, err := s.db.Exec(query, newTableID, newTableName, orderID)
+	if err != nil {
+		return fmt.Errorf("failed to transfer order: %w", err)
+	}
+
+	// Queue sync
+	payloadBytes, _ := json.Marshal(map[string]interface{}{
+		"table_id":   newTableID,
+		"table_name": newTableName,
+	})
+	
+	payload := fmt.Sprintf(`{"where": {"order_id": "%s"}, "data": %s}`, orderID, string(payloadBytes))
+	s.enqueueSync("orders", "UPDATE", payload)
+
+	return nil
+}
+

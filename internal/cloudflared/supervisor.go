@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -84,14 +85,15 @@ func (s *Supervisor) runLoop() {
 		}
 
 		cmd := exec.Command(exePath, args...)
-		
+		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+
 		stderr, err := cmd.StderrPipe()
 		if err != nil {
 			log.Printf("[CLOUDFLARED] failed to get stderr pipe: %v", err)
 			time.Sleep(backoff)
 			continue
 		}
-		
+
 		s.mu.Lock()
 		s.cmd = cmd
 		s.mu.Unlock()
@@ -132,7 +134,7 @@ func (s *Supervisor) runLoop() {
 
 		log.Printf("[CLOUDFLARED] process exited: %v — restarting in %v", err, backoff)
 		time.Sleep(backoff)
-		
+
 		backoff *= 2
 		if backoff > maxBackoff {
 			backoff = maxBackoff
@@ -145,7 +147,7 @@ func getCloudflaredPath() string {
 		"cloudflared.exe",
 		"cloudflared",
 	}
-	
+
 	if exe, err := os.Executable(); err == nil {
 		dir := filepath.Dir(exe)
 		candidates = append(candidates, filepath.Join(dir, "cloudflared.exe"))
@@ -154,7 +156,7 @@ func getCloudflaredPath() string {
 	if wd, err := os.Getwd(); err == nil {
 		candidates = append(candidates, filepath.Join(wd, "cloudflared.exe"))
 	}
-	
+
 	for _, c := range candidates {
 		if info, err := os.Stat(c); err == nil && !info.IsDir() {
 			return c

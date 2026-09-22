@@ -449,7 +449,26 @@ function renderHardwareTab() {
         </div>
       </div>
 
-      <!-- Peripherals -->
+      <!-- ═══════════════════════════════════════════════════════════
+           Grill Item Printer Routing
+           ═══════════════════════════════════════════════════════════ -->
+      <div id="grill-printers-card" style="padding:16px; background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px; margin-top:16px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+          <div>
+            <h4 class="text-label-md text-on-surface-variant" style="text-transform:uppercase; letter-spacing:0.05em; font-weight:800;">Grill Item Printer Routing</h4>
+            <p style="font-size:11px; color:var(--color-on-surface-variant); margin-top:4px; font-weight:600;">
+              Map specific physical printers for Grill items, per workspace. If left blank, Grill tickets will not print automatically.
+            </p>
+          </div>
+          <button id="btn-add-grill-printer" class="btn btn-primary" ${(!getWorkspaceId() || getWorkspaceId() === 'ALL') ? 'disabled style="display:flex; background:#22c55e; color:#fff; font-weight:800; font-size:12px; gap:6px; opacity:0.5; cursor:not-allowed;"' : 'style="display:flex; background:#22c55e; color:#fff; font-weight:800; font-size:12px; gap:6px; cursor:pointer;"'}>
+            <span class="material-symbols-outlined" style="font-size:16px;">add</span> Assign Printer
+          </button>
+        </div>
+        
+        <div id="grill-printers-container" style="display:flex; flex-direction:column; gap:8px;">
+           <p style="font-size:12px; color:var(--color-on-surface-variant); text-align:center;">Loading routing configuration...</p>
+        </div>
+      </div>
       <div style="display:flex; flex-direction:column; gap:12px; padding:16px; background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px;">
         <h4 class="text-label-md text-on-surface-variant" style="text-transform:uppercase; letter-spacing:0.05em; font-weight:800;">Peripherals</h4>
         ${renderToggle('Cash Drawer Integration', 'settings-cash-drawer', h.cashDrawerEnabled)}
@@ -1709,6 +1728,102 @@ function bindEvents(el) {
     });
   }
 
+  function renderGrillPrinterRouting(filter = 'ALL') {
+    const container = el.querySelector('#grill-printers-container');
+    if (!container) return;
+
+    const printers = settingsStore._dbPrinters || [];
+    const workspaces = ['RESTAURANT', 'BAR_GRILL'].filter(ws => filter === 'ALL' || ws === filter);
+    
+    let html = '';
+    workspaces.forEach(ws => {
+      const mappedPrinters = printers.filter(p => p.workspace_id === ws && p.role === 'GRILL');
+      const wsName = ws === 'BAR_GRILL' ? 'Bar & Grill' : 'Restaurant';
+
+      html += `<div style="margin-top: ${filter === 'ALL' && html !== '' ? '16px' : '0'};">`;
+      if (filter === 'ALL') {
+        html += `<h5 style="font-size:12px; font-weight:800; color:var(--color-on-surface); margin-bottom:8px; text-transform:uppercase; opacity:0.7;">${wsName} Routing</h5>`;
+      }
+
+      if (mappedPrinters.length === 0) {
+        html += `
+          <div style="text-align:center; padding:12px; color:var(--color-on-surface-variant); border:1px dashed var(--color-surface-container-high); border-radius:8px;">
+            <span class="material-symbols-outlined" style="font-size:24px; opacity:0.3; display:block; margin-bottom:4px;">route</span>
+            <p style="font-size:11px; font-weight:600;">No grill printers assigned for ${wsName}.</p>
+          </div>`;
+      } else {
+        html += `<div style="display:flex; flex-direction:column; gap:8px;">`;
+        mappedPrinters.forEach(p => {
+          html += `
+            <div style="display:flex; align-items:center; gap:10px; padding:10px 12px; background:var(--color-surface-container); border-radius:8px; border:1px solid var(--color-surface-container-high);">
+              <span class="material-symbols-outlined" style="font-size:22px; color:${p.transport === 'WIFI' ? '#38bdf8' : '#a78bfa'};">${p.transport === 'WIFI' ? 'wifi' : 'bluetooth'}</span>
+              <div style="flex:1; min-width:0;">
+                <div style="font-weight:700; font-size:13px; display:flex; align-items:center; gap:6px;">
+                  ${escapeHtml(p.name)}
+                  ${p.is_default ? '<span style="font-size:10px; background:#22c55e; color:#fff; padding:1px 6px; border-radius:10px; font-weight:800;">DEFAULT</span>' : ''}
+                  ${!p.enabled ? '<span style="font-size:10px; background:#ef4444; color:#fff; padding:1px 6px; border-radius:10px; font-weight:800;">DISABLED</span>' : ''}
+                </div>
+                <div style="font-size:11px; color:var(--color-on-surface-variant); margin-top:2px;">
+                  ${p.workspace_id} · ${p.transport} · ${escapeHtml(p.address)}${p.port ? ':' + p.port : ''}
+                </div>
+              </div>
+              <div style="display:flex; gap:6px;">
+                <button class="btn-printer-test" data-id="${p.id}" style="padding:4px 10px; border-radius:6px; font-size:11px; font-weight:700; background:var(--color-surface-container-high); border:none; cursor:pointer; color:var(--color-on-surface);">Test</button>
+                <button class="btn-printer-toggle" data-id="${p.id}" data-enabled="${p.enabled}" style="padding:4px 10px; border-radius:6px; font-size:11px; font-weight:700; background:var(--color-surface-container-high); border:none; cursor:pointer; color:var(--color-on-surface);">${p.enabled ? 'Disable' : 'Enable'}</button>
+                <button class="btn-printer-edit" data-printer='${JSON.stringify(p)}' style="padding:4px 10px; border-radius:6px; font-size:11px; font-weight:700; background:#3b82f6; border:none; cursor:pointer; color:#fff;">Edit</button>
+                <button class="btn-grill-delete" data-ws="${ws}" data-id="${p.id}" style="padding:4px 10px; border-radius:6px; font-size:11px; font-weight:700; background:#ef4444; border:none; cursor:pointer; color:#fff;">Del</button>
+              </div>
+            </div>`;
+        });
+        html += `</div>`;
+      }
+      html += `</div>`;
+    });
+
+    container.innerHTML = html;
+
+    // Attach listeners for Test and Delete
+    container.querySelectorAll('.btn-printer-test').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const id = btn.dataset.id;
+        btn.disabled = true; btn.textContent = 'Testing...';
+        try {
+          const r = await fetch('/api/v1/printers/test', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getToken()}` }, body: JSON.stringify({ printer_id: id }) });
+          showToast(r.ok ? 'Test page sent!' : 'Test failed', r.ok ? 'success' : 'error');
+        } catch { showToast('Test failed', 'error'); }
+        btn.disabled = false; btn.textContent = 'Test';
+      });
+    });
+
+    container.querySelectorAll('.btn-printer-toggle').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const id = btn.dataset.id;
+        const enabled = btn.dataset.enabled === 'true';
+        const r = await fetch(`/api/v1/printers/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getToken()}` }, body: JSON.stringify({ enabled: !enabled }) });
+        if (r.ok) { showToast(enabled ? 'Printer disabled' : 'Printer enabled', 'success'); loadConfiguredPrinters(filter); }
+        else showToast('Update failed', 'error');
+      });
+    });
+
+    container.querySelectorAll('.btn-printer-edit').forEach(btn => {
+      btn.addEventListener('click', () => { openPrinterModal(JSON.parse(btn.dataset.printer)); });
+    });
+
+    container.querySelectorAll('.btn-grill-delete').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const id = btn.dataset.id;
+        const r = await fetch(`/api/v1/printers/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getToken()}` }, body: JSON.stringify({ role: 'RECEIPT' }) });
+        if (r.ok) {
+          showToast('Printer unassigned from Grill', 'info');
+          await loadConfiguredPrinters(filter);
+          renderGrillPrinterRouting(filter);
+        } else {
+          showToast('Failed to unassign', 'error');
+        }
+      });
+    });
+  }
+
   function openAssignExclusiveModal(workspace) {
     const printers = (settingsStore._dbPrinters || []).filter(p => p.workspace_id === workspace);
     const hardware = settingsStore.getHardware();
@@ -1773,6 +1888,7 @@ function bindEvents(el) {
     currentPrinterFilter = btn.dataset.ws;
     loadConfiguredPrinters(currentPrinterFilter);
     renderExclusivePrinterRouting(currentPrinterFilter);
+    renderGrillPrinterRouting(currentPrinterFilter);
     
     // Toggle Assign Printer button visibility based on "All" tab edge case
     const assignBtn = el.querySelector('#btn-add-exclusive-printer');
@@ -1785,6 +1901,18 @@ function bindEvents(el) {
         assignBtn.disabled = false;
         assignBtn.style.opacity = '1';
         assignBtn.style.cursor = 'pointer';
+      }
+    }
+    const assignGrillBtn = el.querySelector('#btn-add-grill-printer');
+    if (assignGrillBtn) {
+      if (currentPrinterFilter === 'ALL') {
+        assignGrillBtn.disabled = true;
+        assignGrillBtn.style.opacity = '0.5';
+        assignGrillBtn.style.cursor = 'not-allowed';
+      } else {
+        assignGrillBtn.disabled = false;
+        assignGrillBtn.style.opacity = '1';
+        assignGrillBtn.style.cursor = 'pointer';
       }
     }
   });
@@ -1800,6 +1928,80 @@ function bindEvents(el) {
   });
 
   /** Open Add/Edit printer modal */
+  // Assign Grill Printer button
+  el.querySelector('#btn-add-grill-printer')?.addEventListener('click', () => {
+    if (currentPrinterFilter !== 'ALL') {
+      openAssignGrillModal(currentPrinterFilter);
+    }
+  });
+
+  function openAssignGrillModal(workspace) {
+    const printers = (settingsStore._dbPrinters || []).filter(p => p.workspace_id === workspace);
+    const mappedIds = printers.filter(p => p.role === 'GRILL').map(p => p.id);
+
+    const modal = document.createElement('div');
+    modal.style.cssText = 'position:fixed; inset:0; background:rgba(0,0,0,0.6); z-index:9999; display:flex; align-items:center; justify-content:center;';
+    modal.innerHTML = `
+      <div style="background:var(--color-surface); border-radius:16px; padding:24px; width:440px; max-width:95vw; display:flex; flex-direction:column; gap:16px;">
+        <div>
+          <h3 style="font-size:16px; font-weight:800; margin:0;">Assign Grill Printer (${workspace === 'BAR_GRILL' ? 'Bar & Grill' : 'Restaurant'})</h3>
+          <p style="font-size:11px; color:var(--color-on-surface-variant); margin-top:4px;">Select which physical printers should receive Grill Order Tickets for this workspace.</p>
+        </div>
+        
+        <div style="display:flex; flex-direction:column; gap:8px; max-height:40vh; overflow-y:auto; padding-right:8px;" class="custom-scrollbar">
+          ${printers.length === 0 ? '<p style="font-size:12px; color:var(--color-on-surface-variant); text-align:center;">No printers available in this workspace.</p>' : printers.map(p => `
+            <label style="display:flex; align-items:center; gap:12px; padding:12px; background:var(--color-surface-container); border:1px solid var(--color-surface-container-high); border-radius:8px; cursor:pointer;">
+              <input type="checkbox" class="grill-printer-cb" value="${p.id}" ${mappedIds.includes(p.id) ? 'checked' : ''} style="width:18px; height:18px; accent-color:var(--color-primary);" />
+              <div style="flex:1;">
+                <div style="font-weight:700; font-size:13px;">${escapeHtml(p.name)}</div>
+                <div style="font-size:11px; color:var(--color-on-surface-variant);">${p.transport} · ${escapeHtml(p.address)}</div>
+              </div>
+            </label>
+          `).join('')}
+        </div>
+        
+        <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:8px;">
+          <button id="btn-cancel-assign-grill" class="btn btn-secondary" style="font-size:12px; font-weight:700;">Cancel</button>
+          <button id="btn-save-assign-grill" class="btn btn-primary" style="font-size:12px; font-weight:700;" ${printers.length === 0 ? 'disabled' : ''}>Save Assignments</button>
+        </div>
+      </div>
+    `;
+
+    document.body.appendChild(modal);
+
+    modal.querySelector('#btn-cancel-assign-grill').addEventListener('click', () => modal.remove());
+    
+    modal.querySelector('#btn-save-assign-grill').addEventListener('click', async () => {
+      const selectedIds = Array.from(modal.querySelectorAll('.grill-printer-cb:checked')).map(cb => cb.value);
+      
+      const saveBtn = modal.querySelector('#btn-save-assign-grill');
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Saving...';
+      
+      try {
+        const promises = printers.map(p => {
+          const shouldBeGrill = selectedIds.includes(p.id);
+          const isGrill = p.role === 'GRILL';
+          if (shouldBeGrill && !isGrill) {
+            return fetch(`/api/v1/printers/${p.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getToken()}` }, body: JSON.stringify({ role: 'GRILL' }) });
+          } else if (!shouldBeGrill && isGrill) {
+            return fetch(`/api/v1/printers/${p.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getToken()}` }, body: JSON.stringify({ role: 'RECEIPT' }) });
+          }
+          return Promise.resolve();
+        });
+        await Promise.all(promises);
+        showToast('Grill routing saved securely', 'success');
+        await loadConfiguredPrinters(workspace);
+        renderGrillPrinterRouting(workspace);
+      } catch (err) {
+        console.error('Failed to sync printer routing', err);
+        showToast('Failed to save printer role', 'error');
+      }
+
+      modal.remove();
+    });
+  }
+
   function openPrinterModal(existing) {
     const isEdit = !!existing;
     const globalWs = getWorkspaceId() || 'ALL';
@@ -1823,6 +2025,13 @@ function bindEvents(el) {
           `}
           <label style="font-size:12px; font-weight:700;">Friendly Name
             <input id="pm-name" type="text" class="settings-input" style="margin-top:4px; width:100%;" value="${escapeHtml(p.name)}" placeholder="e.g. Restaurant Kitchen Printer"/>
+          </label>
+          <label style="font-size:12px; font-weight:700;">Role
+            <select id="pm-role" class="settings-input" style="margin-top:4px; width:100%;">
+              <option value="RECEIPT" ${(p.role || 'RECEIPT') === 'RECEIPT' ? 'selected' : ''}>Main Receipt (Checkout)</option>
+              <option value="KITCHEN" ${(p.role || 'RECEIPT') === 'KITCHEN' ? 'selected' : ''}>Kitchen Ticket</option>
+              <option value="GRILL" ${(p.role || 'RECEIPT') === 'GRILL' ? 'selected' : ''}>Grill Ticket</option>
+            </select>
           </label>
           <label style="font-size:12px; font-weight:700;">Transport
             <select id="pm-transport" class="settings-input" style="margin-top:4px; width:100%;">
@@ -1899,6 +2108,7 @@ function bindEvents(el) {
         port: transport === 'WIFI' ? (parseInt(modal.querySelector('#pm-port').value, 10) || 9100) : 0,
         is_default: modal.querySelector('#pm-is-default').checked,
         enabled: modal.querySelector('#pm-enabled').checked,
+        role: modal.querySelector('#pm-role').value
       };
       if (!payload.name || !payload.address) { showToast('Name and address are required', 'error'); return; }
       const url = isEdit ? `/printers/${p.id}` : '/printers';

@@ -621,6 +621,9 @@ function renderTableDrawer(tableId) {
                 <button class="btn btn-primary btn-sm btn-full drawer-action" data-action="settle-order" data-order-id="${o.order_id}" data-table-id="${t.id}" style="background:#FFB703; color:#412d00; font-weight:700;">
                   <span class="material-symbols-outlined" style="font-size:16px; margin-right:4px; vertical-align:middle;">payments</span> Settle Order
                 </button>
+                <button class="btn btn-secondary btn-sm btn-full drawer-action" data-action="transfer-order" data-order-id="${o.order_id}" data-table-id="${t.id}" style="margin-top:4px;">
+                  <span class="material-symbols-outlined" style="font-size:16px; margin-right:4px; vertical-align:middle;">move_up</span> Transfer Order
+                </button>
               </div>
             `).join('')}
           </div>

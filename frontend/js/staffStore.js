@@ -15,7 +15,7 @@ import { listStaff, createStaff, updateStaff, deleteStaff, getSettings, updateSe
 import { ws } from './ws.js';
 import { isAuthenticated, getToken } from './auth.js';
 
-const STORAGE_KEY = 'rms_staff_data';
+const STORAGE_KEY = 'rms_staff_data_v2';
 
 /* ── Seed Data ──────────────────────────────────────────────────────────── */
 

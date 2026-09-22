@@ -146,7 +146,7 @@ function ticketTotal(ticket) {
 
 export function mountKds(el) {
   isInitialKdsRender = true;
-  document.title = 'KDS - UJ Kitchen & Bar';
+  document.title = 'RMS';
   if (unsubscribe) unsubscribe();
   if (timerInterval) clearInterval(timerInterval);
 

@@ -36,3 +36,19 @@ export function escapeHtml(unsafe) {
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#039;");
 }
+export function getCategoryColor(catName) {
+  const c = String(catName || '').toUpperCase();
+  if (c === 'FOOD' || c === 'RESTAURANT') {
+    return { raw: '#10B981', bg: 'rgba(16,185,129,0.16)', border: 'rgba(16,185,129,0.35)', text: '#065F46' };
+  } else if (c === 'DRINKS') {
+    return { raw: '#3B82F6', bg: 'rgba(59,130,246,0.16)', border: 'rgba(59,130,246,0.35)', text: '#1E3A8A' };
+  } else if (c === 'GRILL') {
+    return { raw: '#F97316', bg: 'rgba(249,115,22,0.16)', border: 'rgba(249,115,22,0.35)', text: '#7C2D12' };
+  } else if (c === 'BAR' || c === 'BAR_GRILL') {
+    return { raw: '#F59E0B', bg: 'rgba(245,158,11,0.16)', border: 'rgba(245,158,11,0.35)', text: '#78350F' };
+  } else if (c === 'EXCLUSIVE' || c === 'STANDARD') {
+    return { raw: '#8B5CF6', bg: 'rgba(139,92,246,0.16)', border: 'rgba(139,92,246,0.35)', text: '#4C1D95' };
+  } else {
+    return { raw: '#6B7280', bg: 'rgba(107,114,128,0.16)', border: 'rgba(107,114,128,0.35)', text: '#1F2937' };
+  }
+}

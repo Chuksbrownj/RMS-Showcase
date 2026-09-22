@@ -84,8 +84,10 @@ async function request(method, path, body = null) {
   }
   if (!res.ok) {
     const err = await res.json().catch(() => ({ message: res.statusText }));
-    throw new Error(err.message || err.error || `HTTP ${res.status}`);
-}
+    const errorObj = new Error(err.message || err.error || `HTTP ${res.status}`);
+    errorObj.status = res.status;
+    throw errorObj;
+  }
   return res.status === 204 ? null : res.json();
 }
 
@@ -253,6 +255,10 @@ export async function refundTransaction(transactionId, payload) {
 
 export async function sendKitchenPrint(payload) {
   return request('POST', '/api/v1/kitchen/print', payload);
+}
+
+export async function sendGrillPrint(payload) {
+  return request('POST', '/api/v1/grill/print', payload);
 }
 
 export async function fetchActiveTables() {

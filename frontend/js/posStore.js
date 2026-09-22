@@ -709,7 +709,9 @@ class PosStore {
     const currentWs = typeof getWorkspaceId === 'function' ? getWorkspaceId() : '';
     return Object.keys(this.state.openTabs)
       .filter(tblKey => {
-         let tabWs = this.state.openTabs[tblKey].workspaceId || '';
+         let tab = this.state.openTabs[tblKey];
+           if (tab.orderType === 'WALK_IN') return false;
+           let tabWs = tab.workspaceId || '';
          if (tabWs === '') tabWs = 'RESTAURANT';
          if (currentWs === '') return tabWs === 'RESTAURANT' || tabWs === 'BAR_GRILL';
          return tabWs === currentWs;
@@ -807,6 +809,7 @@ class PosStore {
       serverStaffId: metadata.serverStaffId || currentServer.id,
       serverRole: metadata.serverRole || currentServer.role,
       orderNumber: metadata.orderNumber || this.getCurrentOrderNumber(),
+        orderType: metadata.orderType || existing.orderType || this.state._orderType || 'DINE_IN',
       orderId: orderId,
       openedAt: existing.openedAt || Date.now(),
       cart: clonedCart,

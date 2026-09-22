@@ -129,23 +129,24 @@ func (h *PrinterHandler) PrintReceipt(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusServiceUnavailable, "no available printer found — check printer settings")
 	}
 
-	err := h.router.PrintToPrinter(targetPrinter.ID, data)
-	if err != nil {
-		// Suppress error and queue job
-		summary := req.ItemsSummary
-		if summary == "" {
-			summary = "Receipt Print"
+	go func() {
+		err := h.router.PrintToPrinter(targetPrinter.ID, data)
+		if err != nil {
+			// Suppress error and queue job
+			summary := req.ItemsSummary
+			if summary == "" {
+				summary = "Receipt Print"
+			}
+			orderID := req.OrderID
+			if orderID == "" {
+				orderID = "Unknown"
+			}
+			
+			h.router.QueueJob(orderID, req.WorkspaceID, targetPrinter.ID, summary, data, err)
 		}
-		orderID := req.OrderID
-		if orderID == "" {
-			orderID = "Unknown"
-		}
-		
-		h.router.QueueJob(orderID, req.WorkspaceID, targetPrinter.ID, summary, data, err)
-		return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": "queued", "printer": targetPrinter.Name})
-	}
-
-	return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": "printed", "printer": targetPrinter.Name})
+	}()
+	
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": "queued_for_print", "printer": targetPrinter.Name})
 }
 
 // ListPrinters returns all available printers on the system.
@@ -220,6 +221,9 @@ func (h *PrinterHandler) CreatePrinter(c *fiber.Ctx) error {
 	if p.ID == "" {
 		p.ID = "prt_" + fmt.Sprintf("%d", time.Now().UnixNano())
 	}
+	if p.Role == "" {
+		p.Role = "RECEIPT"
+	}
 
 	if err := h.db.SavePrinter(p); err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, "failed to save printer: "+err.Error())
@@ -244,6 +248,9 @@ func (h *PrinterHandler) UpdatePrinter(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusBadRequest, "invalid payload")
 	}
 	p.ID = id // ensure ID isn't modified
+	if p.Role == "" {
+		p.Role = "RECEIPT"
+	}
 
 	if err := h.db.UpdatePrinter(p); err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, "failed to update printer: "+err.Error())

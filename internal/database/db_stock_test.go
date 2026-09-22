@@ -25,6 +25,7 @@ func insertStockItem(t *testing.T, db DB, itemID string, quantity float64) {
 	if err := db.UpsertInventory(models.InventoryRecord{
 		ItemID:          itemID,
 		EntityID:        "RESTAURANT",
+		ProductGroup:    models.ProductGroupFood,
 		Name:            itemID,
 		Quantity:        quantity,
 		Unit:            "pcs",

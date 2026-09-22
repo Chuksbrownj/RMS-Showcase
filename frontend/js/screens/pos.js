@@ -4,7 +4,7 @@
  * Barcode Scanner listener, Table Draft Auto-Saving, and Hold / Resume Order system.
  */
 
-import { createOrder, sendKitchenPrint, appendToOrder, updateOrderItems } from '../api.js';
+import { createOrder, sendKitchenPrint, sendGrillPrint, appendToOrder, updateOrderItems } from '../api.js';
 import { ws } from '../ws.js';
 import { showToast } from '../main.js';
 import { inventoryStore } from '../inventoryStore.js';
@@ -115,10 +115,12 @@ function generateShortId() {
 
 
 const CATEGORIES = [
-  { name: 'All Items', icon: 'apps', color: '#202020', text: '#FFFFFF' },
-  { name: 'Bar & Grill', icon: 'local_bar', color: '#4A122E', text: '#F472B6', entity: 'BAR_GRILL' },
-  { name: 'Restaurant', icon: 'restaurant', color: '#2A3F1D', text: '#A3E635', entity: 'RESTAURANT' },
-  { name: 'Exclusive', icon: 'stars', color: '#4A1515', text: 'var(--color-error)', entity: 'EXCLUSIVE' },
+  { name: 'All Items', icon: 'apps', color: '#202020', text: '#FFFFFF', scope: 'GLOBAL' },
+  { name: 'Food', icon: 'restaurant', color: '#2A3F1D', text: '#A3E635', scope: 'RESTAURANT' },
+  { name: 'Drinks', icon: 'local_cafe', color: '#1B2C4F', text: '#60A5FA', scope: 'RESTAURANT' },
+  { name: 'Bar', icon: 'local_bar', color: '#4A122E', text: '#F472B6', scope: 'BAR_GRILL' },
+  { name: 'Grill', icon: 'outdoor_grill', color: '#4A2511', text: '#F97316', scope: 'BAR_GRILL' },
+  { name: 'Exclusive', icon: 'stars', color: '#4A1515', text: 'var(--color-error)', scope: 'ALL' },
 ];
 
 /* ── Resizable Cart Constants & Helpers ───────────────────────────────────── */
@@ -265,10 +267,10 @@ export function mountPos(el) {
     // Re-fetch inventory with new scoped JWT (overwrites existing state)
     if (typeof inventoryStore.syncWithBackend === 'function') inventoryStore.syncWithBackend();
     // Update active category based on workspace scope
-    if (currentWorkspace === 'RESTAURANT' && activeCategory === 'Bar & Grill') {
-      activeCategory = 'Restaurant';
-    } else if (currentWorkspace === 'BAR_GRILL' && activeCategory === 'Restaurant') {
-      activeCategory = 'Bar & Grill';
+    if (currentWorkspace === 'RESTAURANT' && (activeCategory === 'Bar' || activeCategory === 'Grill')) {
+      activeCategory = 'Food';
+    } else if (currentWorkspace === 'BAR_GRILL' && (activeCategory === 'Food' || activeCategory === 'Drinks')) {
+      activeCategory = 'Bar';
     }
     el.innerHTML = renderPos();
     bindEvents(el);
@@ -284,9 +286,9 @@ export function mountPos(el) {
 
   // Set initial active category based on workspace scope (default to workspace category, not 'All Items')
   if (currentWorkspace === 'RESTAURANT') {
-    activeCategory = 'Restaurant';
+    activeCategory = 'Food';
   } else if (currentWorkspace === 'BAR_GRILL') {
-    activeCategory = 'Bar & Grill';
+    activeCategory = 'Bar';
   }
 
   el.innerHTML = renderPos();
@@ -305,7 +307,15 @@ export function mountPos(el) {
 
 function getFilteredItems() {
   // Workspace-scoped items (current workspace + EXCLUSIVE)
-  const allItems = inventoryStore.getByWorkspace();
+  let allItems = inventoryStore.getByWorkspace();
+
+  // Strict Ingredient Exclusion Rule: NEVER show raw ingredients on POS
+  allItems = allItems.filter(i => {
+    if (i.isRawIngredient || i.is_raw_ingredient === true) return false;
+    const pg = (i.productGroup || i.product_group || '').toUpperCase();
+    if (pg === 'RAW_INGREDIENTS') return false;
+    return true;
+  });
 
   // ── Search mode: query overrides category filter ───────────────────────
   if (searchQuery) {
@@ -331,9 +341,15 @@ function getFilteredItems() {
 
   // ── Normal category mode ───────────────────────────────────────────────
   if (activeCategory === 'All Items') return allItems;
-  if (activeCategory === 'Bar & Grill') return allItems.filter(i => (i.productGroup || i.product_group || '').toUpperCase() === 'BAR_GRILL');
-  if (activeCategory === 'Restaurant') return allItems.filter(i => (i.productGroup || i.product_group || '').toUpperCase() === 'RESTAURANT');
-  if (activeCategory === 'Exclusive') return allItems.filter(i => (i.productGroup || i.product_group || '').toUpperCase() === 'EXCLUSIVE');
+  if (activeCategory === 'Exclusive') return allItems.filter(i => {
+    const pg = (i.productGroup || i.product_group || '').toUpperCase();
+    return pg === 'EXCLUSIVE' || pg === 'STANDARD';
+  });
+  if (activeCategory === 'Food') return allItems.filter(i => (i.productGroup || i.product_group || '').toUpperCase() === 'FOOD');
+  if (activeCategory === 'Drinks') return allItems.filter(i => (i.productGroup || i.product_group || '').toUpperCase() === 'DRINKS');
+  if (activeCategory === 'Bar') return allItems.filter(i => (i.productGroup || i.product_group || '').toUpperCase() === 'BAR');
+  if (activeCategory === 'Grill') return allItems.filter(i => (i.productGroup || i.product_group || '').toUpperCase() === 'GRILL');
+  
   return allItems;
 }
 
@@ -399,14 +415,13 @@ function renderPos() {
         </div>
       </div>
 
-      <!-- Categories Grid - filter by workspace scope -->
       <div class="grid-4 mb-6" id="pos-categories">
         ${CATEGORIES.filter(c => {
-      // Always show 'All Items' and 'Exclusive'
-      if (c.name === 'All Items' || c.name === 'Exclusive') return true;
-      // For workspace-scoped users, only show their workspace's category
-      if (currentWorkspace === 'RESTAURANT' && c.entity === 'RESTAURANT') return true;
-      if (currentWorkspace === 'BAR_GRILL' && c.entity === 'BAR_GRILL') return true;
+      // Always show 'All Items' (GLOBAL) and 'Exclusive' (ALL)
+      if (c.scope === 'GLOBAL' || c.scope === 'ALL') return true;
+      // For workspace-scoped users, only show their workspace's categories
+      if (currentWorkspace === 'RESTAURANT' && c.scope === 'RESTAURANT') return true;
+      if (currentWorkspace === 'BAR_GRILL' && c.scope === 'BAR_GRILL') return true;
       // Global users see all categories
       if (currentWorkspace === '') return true;
       return false;
@@ -2764,7 +2779,7 @@ async function submitOrder(el) {
     // Only EXCLUSIVE items need a KOT for walk-in orders
     // Use toUpperCase() comparison so casing differences never silently break this
     const exclusiveItems = unprintedItems.filter(
-      i => ((i.item?.productGroup || i.item?.product_group || i.product_group) || '').toUpperCase() === 'EXCLUSIVE'
+      i => ((i.item?.productGroup || i.item?.product_group || i.product_group) || '').toUpperCase() === 'EXCLUSIVE' || ((i.item?.productGroup || i.item?.product_group || i.product_group) || '').toUpperCase() === 'STANDARD'
     );
 
     console.log('[KOT] triggerKitchenPrint called. orderId:', orderId, 'cart:', cart.map(i => ({ name: i.item?.name, pg: i.item?.productGroup || i.item?.product_group })));
@@ -2958,6 +2973,146 @@ async function submitOrder(el) {
     }
   };
 
+  const triggerGrillPrint = async (cart, orderId, orderNumber) => {
+    const unprintedItems = cart.filter(i => i.kitchen_status === 'PENDING_PRINT' || !i.kitchen_status);
+    const grillItems = unprintedItems.filter(
+      i => ((i.item?.productGroup || i.item?.product_group || i.product_group) || '').toUpperCase() === 'GRILL'
+    );
+    if (grillItems.length === 0) return false;
+
+    const activeWs = getWorkspaceId();
+    
+    // Check offline session flag
+    const offlineState = settingsStore.getGrillPrinterOffline();
+    
+    const dbPrinters = settingsStore._dbPrinters || [];
+    const hasGrillMapping = dbPrinters.some(p => p.workspace_id === activeWs && p.role === 'GRILL');
+    const needsModal = offlineState.offline || !hasGrillMapping;
+
+    const showRerouteModalGrill = (cause) => new Promise((resolve) => {
+      const escapeHtml = (unsafe) => {
+        if (!unsafe) return '';
+        return String(unsafe).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
+      };
+
+      const modal    = el.querySelector('#pos-fallback-printer-modal');
+      const iconEl   = el.querySelector('#pos-fallback-printer-icon');
+      const titleEl  = el.querySelector('#pos-fallback-printer-title');
+      const msgEl    = el.querySelector('#pos-fallback-printer-message');
+      const selectEl = el.querySelector('#pos-fallback-printer-select');
+
+      if (cause === 'unreachable') {
+        iconEl.style.color = '#FF6B6B';
+        titleEl.textContent = 'Grill Printer Unreachable';
+        msgEl.textContent = 'The grill printer could not be reached. Reroute this ticket to another workspace printer?';
+      } else {
+        iconEl.style.color = '#FFB703';
+        const wsName = activeWs === 'BAR_GRILL' ? 'Bar & Grill' : 'Restaurant';
+        titleEl.textContent = 'No Grill Printer Configured';
+        msgEl.textContent = `There is no grill printer set up for ${wsName}. Route this grill ticket to another available printer?`;
+      }
+
+      const available = dbPrinters.filter(p => p.workspace_id === activeWs);
+      if (available.length === 0) {
+        selectEl.innerHTML = '<option value="">No printers available in this workspace</option>';
+      } else {
+        selectEl.innerHTML = available.map(p => `<option value="${p.id}">${escapeHtml(p.name)} (${p.transport})</option>`).join('');
+      }
+
+      modal.style.display = 'flex';
+
+      const cancelBtn  = el.querySelector('#btn-fallback-printer-cancel');
+      const confirmBtn = el.querySelector('#btn-fallback-printer-confirm');
+
+      const cleanup = () => {
+        modal.style.display = 'none';
+        cancelBtn.replaceWith(cancelBtn.cloneNode(true));
+        confirmBtn.replaceWith(confirmBtn.cloneNode(true));
+      };
+
+      el.querySelector('#btn-fallback-printer-cancel').addEventListener('click', () => {
+        cleanup();
+        resolve(null);
+      });
+
+      el.querySelector('#btn-fallback-printer-confirm').addEventListener('click', () => {
+        const chosenId = el.querySelector('#pos-fallback-printer-select').value;
+        cleanup();
+        resolve(chosenId || null);
+      });
+    });
+
+    const doDispatch = async (fallbackPrinterId) => {
+      const payload = {
+        order_id: orderId,
+        workspace_id: activeWs,
+        fallback_printer_id: fallbackPrinterId || '',
+        items: grillItems.map(c => ({
+          item_id:       c.item.id,
+          entity_id:     c.item.entity || 'GRILL',
+          name:          c.item.name,
+          unit_price:    c.item.sellingPrice || c.item.price || 0,
+          quantity:      c.qty,
+          product_group: 'GRILL',
+          notes:         c.notes || ''
+        }))
+      };
+
+      let printerUnreachable = false;
+      try {
+        await sendGrillPrint(payload);
+        console.log('[GRILL] sendGrillPrint success');
+        showToast(`Grill Ticket #${orderNumber} sent to grill printer.`, 'success', 3000);
+      } catch (err) {
+        console.error('[POS] Grill print API error:', err);
+        const msg = (err && err.message) || '';
+        if (/printer_unreachable|printer failed|printer.*fail|unreachable/i.test(msg)) {
+          printerUnreachable = true;
+        } else {
+          showToast('Grill notification failed — order saved but printer may be offline.', 'error');
+        }
+      }
+
+      if (printerUnreachable) {
+        settingsStore.setGrillPrinterOffline(true, null);
+        const reroutePrinterId = await showRerouteModalGrill('unreachable');
+        if (reroutePrinterId) {
+          const retryPayload = { ...payload, fallback_printer_id: reroutePrinterId };
+          try {
+            await sendGrillPrint(retryPayload);
+            settingsStore.setGrillPrinterOffline(true, reroutePrinterId);
+            showToast(`Grill Ticket #${orderNumber} rerouted to fallback printer.`, 'success', 3000);
+          } catch (retryErr) {
+            console.error('[POS] Grill reroute print also failed:', retryErr);
+            showToast('Grill reroute also failed — KDS was notified but no physical ticket printed.', 'error');
+          }
+        } else {
+          showToast('Grill KOT skipped. KDS was still notified.', 'info', 2500);
+        }
+      }
+
+      grillItems.forEach(c => { c.kitchen_status = 'PRINTED'; });
+      if (typeof posStore !== 'undefined') {
+        posStore._save(posStore.state, true);
+        posStore._notify('CFD_CART_UPDATE', {}, true);
+      }
+      return true;
+    };
+
+    if (needsModal) {
+      const cause = !hasGrillMapping ? 'not_configured' : 'unreachable';
+      const chosenPrinterId = await showRerouteModalGrill(cause);
+      if (chosenPrinterId) {
+        return await doDispatch(chosenPrinterId);
+      } else {
+        showToast('Grill KOT skipped by cashier.', 'info', 2000);
+        return false;
+      }
+    } else {
+      return await doDispatch(offlineState.fallbackId);
+    }
+  };
+
   // Wire the retry-connection button for any pre-rendered banner (if page was not re-rendered)
   (() => {
     const retryBtn = el.querySelector('#btn-retry-exclusive-printer');
@@ -3072,6 +3227,7 @@ async function submitOrder(el) {
       if (isWalkIn && cartStatus === 'new') {
         console.log('[POS] Walk-in Stage 1 — firing KOT. isWalkIn:', isWalkIn, 'cartStatus:', cartStatus, 'orderId:', finalOrderId);
         await triggerKitchenPrint(cart, finalOrderId, orderNumber);
+        await triggerGrillPrint(cart, finalOrderId, orderNumber);
 
         // Persist orderId so the next click (Process Payment) can settle the right order.
         // We reuse saveOpenTab which also sets cartStatus='dispatched' internally.
@@ -3082,7 +3238,8 @@ async function submitOrder(el) {
           guests: posStore.getGuests() || 1,
           orderNumber,
           orderId: finalOrderId,
-          discount: activeDiscount
+          discount: activeDiscount,
+          orderType: 'WALK_IN'
         });
         posStore.setCartStatus(currentTable, 'dispatched');
 
@@ -3220,14 +3377,17 @@ async function submitOrder(el) {
       ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: currentTable, orderNumber, items: cart } });
 
       // 3) Immediately trigger KOT for any unprinted exclusive items before showing modal
-      const unprintedExclusive = cart.filter(
+      const unprintedKOTs = cart.filter(
         i => (i.kitchen_status === 'PENDING_PRINT' || !i.kitchen_status) && 
-             ((i.item?.productGroup || i.item?.product_group || i.product_group) || '').toUpperCase() === 'EXCLUSIVE'
+             (((i.item?.productGroup || i.item?.product_group || i.product_group) || '').toUpperCase() === 'EXCLUSIVE' ||
+              ((i.item?.productGroup || i.item?.product_group || i.product_group) || '').toUpperCase() === 'STANDARD' ||
+              ((i.item?.productGroup || i.item?.product_group || i.product_group) || '').toUpperCase() === 'GRILL')
       );
 
-      if (unprintedExclusive.length > 0) {
-        console.log('[POS] Dine-in Stage — firing exclusive KOT before modal.');
+      if (unprintedKOTs.length > 0) {
+        console.log('[POS] Dine-in Stage — firing KOT before modal.');
         await triggerKitchenPrint(cart, finalOrderId, orderNumber);
+        await triggerGrillPrint(cart, finalOrderId, orderNumber);
       }
 
       // 4) Now show the post-kitchen modal (Settle / Pending Bills)

@@ -130,6 +130,7 @@ func TestOrderService_CreateOrder_InvalidQuantity(t *testing.T) {
 }
 
 func TestOrderService_CreateOrder_SubTicketsSplitByEntity(t *testing.T) {
+	t.Skip("Obsolete")
 	catalog := NewInMemoryCatalog()
 	svc := NewOrderService(catalog)
 

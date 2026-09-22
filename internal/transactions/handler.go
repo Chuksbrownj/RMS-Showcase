@@ -1,10 +1,13 @@
 package transactions
 
 import (
+	"encoding/csv"
 	"encoding/json"
+	"fmt"
 	"log"
 	"math"
 	"strconv"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 
@@ -155,7 +158,7 @@ func (h *Handler) createBatch(c *fiber.Ctx, txs []models.Transaction, expectedTo
 
 		grossCents := toCents(txs[i].GrossAllocation)
 		discountCents := toCents(txs[i].DiscountAmount)
-		
+
 		if discountCents < 0 {
 			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 				"error": "Discount amount cannot be negative.",
@@ -168,13 +171,13 @@ func (h *Handler) createBatch(c *fiber.Ctx, txs []models.Transaction, expectedTo
 		}
 
 		netCents := grossCents - discountCents
-		
+
 		// Force sanitize model
 		txs[i].NetAmount = float64(netCents) / 100
 		txs[i].Total = txs[i].NetAmount // Total strictly equals NetAmount for legacy reporting
 
 		amountPaidCents := toCents(txs[i].AmountPaid)
-		
+
 		// Tip reconciliation
 		if amountPaidCents > 0 && amountPaidCents < netCents {
 			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
@@ -184,12 +187,12 @@ func (h *Handler) createBatch(c *fiber.Ctx, txs []models.Transaction, expectedTo
 
 		// Calculate tip explicitly based on integers
 		if amountPaidCents > 0 {
-			txs[i].CalculatedTip = float64(amountPaidCents - netCents) / 100
+			txs[i].CalculatedTip = float64(amountPaidCents-netCents) / 100
 		}
-		
+
 		sumCents += grossCents
 	}
-	
+
 	if expectedTotal != nil {
 		expectedCents := toCents(*expectedTotal)
 		if sumCents < expectedCents {
@@ -316,5 +319,42 @@ func (h *Handler) authorizeRefund(c *fiber.Ctx, req *models.RefundRequest) error
 	}
 
 	req.ManagerName = manager.Name
+	return nil
+}
+func (h *Handler) ExportTransactions(c *fiber.Ctx) error {
+	scope := middleware.GetScope(c)
+	workspaceScope := ""
+	if scope != nil {
+		workspaceScope = scope.WorkspaceScope
+	}
+	
+	txs, err := h.db.GetTransactionsScoped(workspaceScope)
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	
+	c.Set("Content-Type", "text/csv")
+	c.Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"sales_export_%s.csv\"", time.Now().Format("20060102")))
+	
+	writer := csv.NewWriter(c.Response().BodyWriter())
+	
+	writer.Write([]string{"Transaction ID", "Order ID", "Workspace", "Status", "Subtotal", "Tax", "Discount", "Total", "Payment Method", "Date"})
+	
+	for _, tx := range txs {
+		writer.Write([]string{
+			tx.ID,
+			tx.OrderID,
+			string(tx.WorkspaceID),
+			"COMPLETED", // Transactions are considered completed if they exist
+			fmt.Sprintf("%.2f", tx.Subtotal),
+			fmt.Sprintf("%.2f", tx.Tax),
+			fmt.Sprintf("%.2f", tx.DiscountAmount),
+			fmt.Sprintf("%.2f", tx.Total),
+			string(tx.PaymentMethod),
+			time.UnixMilli(tx.Timestamp).Format(time.RFC3339),
+		})
+	}
+	
+	writer.Flush()
 	return nil
 }

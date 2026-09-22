@@ -19,7 +19,7 @@ import { staffStore } from '../staffStore.js';
 import { settingsStore } from '../settingsStore.js';
 import { showToast } from '../main.js';
 import { formatCurrency, formatCompactCurrency } from '../formatCurrency.js';
-import { getInitials } from '../utils/helpers.js';
+import { getInitials, getCategoryColor } from '../utils/helpers.js';
 import { CATEGORIES, resolveItemCategory, filterTransactionsByCategory, calculateCategoryMetrics } from '../utils/categoryHelper.js';
 import { getWorkspaceId } from '../auth.js';
 
@@ -426,14 +426,18 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
   const categorySales = {};
   
   if (activeWs === 'RESTAURANT') {
-    categorySales['RESTAURANT'] = { qty: 0, revenue: 0 };
+    categorySales['FOOD'] = { qty: 0, revenue: 0 };
+    categorySales['DRINKS'] = { qty: 0, revenue: 0 };
     categorySales['EXCLUSIVE'] = { qty: 0, revenue: 0 };
   } else if (activeWs === 'BAR_GRILL') {
-    categorySales['BAR_GRILL'] = { qty: 0, revenue: 0 };
+    categorySales['BAR'] = { qty: 0, revenue: 0 };
+    categorySales['GRILL'] = { qty: 0, revenue: 0 };
     categorySales['EXCLUSIVE'] = { qty: 0, revenue: 0 };
   } else {
-    categorySales['RESTAURANT'] = { qty: 0, revenue: 0 };
-    categorySales['BAR_GRILL'] = { qty: 0, revenue: 0 };
+    categorySales['FOOD'] = { qty: 0, revenue: 0 };
+    categorySales['DRINKS'] = { qty: 0, revenue: 0 };
+    categorySales['BAR'] = { qty: 0, revenue: 0 };
+    categorySales['GRILL'] = { qty: 0, revenue: 0 };
     categorySales['EXCLUSIVE'] = { qty: 0, revenue: 0 };
   }
 
@@ -442,11 +446,13 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
       const itemObj = i.item || i;
       let cat = resolveItemCategory(itemObj);
 
-      // --- FIX: Restrict pie chart categories based on workspace ---
-      // If we are in the RESTAURANT workspace, map any BAR_GRILL items to RESTAURANT sales
-      if (activeWs === 'RESTAURANT' && cat === 'BAR_GRILL') cat = 'RESTAURANT';
-      // If we are in the BAR_GRILL workspace, map any RESTAURANT items to BAR_GRILL sales
-      if (activeWs === 'BAR_GRILL' && cat === 'RESTAURANT') cat = 'BAR_GRILL';
+      // Strict Ingredient Exclusion
+      if (cat === 'RAW_INGREDIENTS') return;
+
+      // Restrict pie chart categories based on workspace
+      if (activeWs === 'RESTAURANT' && (cat === 'BAR' || cat === 'GRILL')) cat = 'FOOD'; // Map errant items to main bucket
+      if (activeWs === 'BAR_GRILL' && (cat === 'FOOD' || cat === 'DRINKS')) cat = 'BAR'; // Map errant items to main bucket
+
       if (dashCategory === 'ALL' || cat === dashCategory) {
         const price = i.price || itemObj.sellingPrice || itemObj.price || 0;
         const qty = i.qty || 1;
@@ -587,13 +593,13 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
         <span class="material-symbols-outlined" style="font-size:18px; color:var(--color-on-surface-variant);">business</span>
         <div class="category-filter-bar">
           ${(() => {
-            // Mirror the transactions.js pattern: hide the opposing workspace tab
+            // Dynamically show categories based on the current workspace scope
             const ws = typeof getWorkspaceId === 'function' ? getWorkspaceId() : '';
             let allowedCategories = CATEGORIES;
             if (ws === 'BAR_GRILL') {
-              allowedCategories = CATEGORIES.filter(c => c.id !== 'RESTAURANT');
+              allowedCategories = CATEGORIES.filter(c => c.scope === 'BAR_GRILL' || c.scope === 'ALL');
             } else if (ws === 'RESTAURANT') {
-              allowedCategories = CATEGORIES.filter(c => c.id !== 'BAR_GRILL');
+              allowedCategories = CATEGORIES.filter(c => c.scope === 'RESTAURANT' || c.scope === 'ALL');
             }
             return allowedCategories.map(cat => `
               <button class="category-pill ${dashCategory === cat.id ? 'category-pill--active' : ''}" data-dash-cat="${cat.id}">
@@ -756,13 +762,12 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
 function renderDoughnutChart(categorySales) {
   const cats = Object.entries(categorySales).sort((a, b) => b[1].revenue - a[1].revenue);
   const total = cats.reduce((s, [, v]) => s + v.revenue, 0);
-  const catColors = { RESTAURANT: '#4BDCA1', BAR_GRILL: '#FFB703', EXCLUSIVE: '#EF4444', Other: '#B7C4FF' };
 
   let gradientParts = [];
   let acc = 0;
   cats.forEach(([cat, data]) => {
     const pct = total > 0 ? (data.revenue / total) * 100 : 0;
-    const color = catColors[cat] || '#9e8f78';
+    const color = getCategoryColor(cat).raw;
     gradientParts.push(`${color} ${acc}% ${acc + pct}%`);
     acc += pct;
   });
@@ -778,9 +783,8 @@ function renderDoughnutChart(categorySales) {
       <div style="display:flex; flex-direction:column; gap:10px; flex:1;">
         ${cats.map(([cat, data]) => {
           const pct = total > 0 ? ((data.revenue / total) * 100).toFixed(0) : 0;
-          const color = catColors[cat] || '#9e8f78';
-          const labelMap = { 'BAR_GRILL': 'Bar_Grill', 'EXCLUSIVE': 'exclusive', 'RESTAURANT': 'Restaurant' };
-          const displayLabel = labelMap[cat] || cat;
+          const color = getCategoryColor(cat).raw;
+          const displayLabel = cat.replace(/_/g, ' ').toUpperCase();
           return `
           <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
             <div style="display:flex; align-items:center; gap:8px;">

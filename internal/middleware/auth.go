@@ -13,13 +13,18 @@ import (
 
 func Auth(sec *security.SecurityService) fiber.Handler {
 	return func(c *fiber.Ctx) error {
+		tokenString := ""
 		authHeader := c.Get("Authorization")
-		if authHeader == "" || !strings.HasPrefix(authHeader, "Bearer ") {
-			log.Printf("[Auth] Missing or malformed Authorization header")
-			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "Missing or malformed authorization token"})
+		if authHeader != "" && strings.HasPrefix(authHeader, "Bearer ") {
+			tokenString = strings.TrimPrefix(authHeader, "Bearer ")
+		} else if c.Query("token") != "" {
+			tokenString = c.Query("token")
 		}
-
-		tokenString := strings.TrimPrefix(authHeader, "Bearer ")
+		
+		if tokenString == "" {
+			log.Printf("[Auth] Missing authorization token")
+			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "Missing authorization token"})
+		}
 
 		token, err := jwt.Parse(tokenString, func(t *jwt.Token) (interface{}, error) {
 			if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {

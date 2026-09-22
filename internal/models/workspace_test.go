@@ -29,11 +29,11 @@ func TestIsValidProductGroup(t *testing.T) {
 		input    ProductGroup
 		expected bool
 	}{
-		{ProductGroupRestaurant, true},
-		{ProductGroupBarGrill, true},
-		{ProductGroupExclusive, true},
-		{"INVALID", false},
-		{"", false},
+		{ProductGroupFood, true},
+		{ProductGroupBar, true},
+		{ProductGroupStandard, true},
+		{ProductGroup("INVALID"), false},
+		{ProductGroup(""), false},
 	}
 
 	for _, tt := range tests {
@@ -70,16 +70,16 @@ func TestEntityKitchen(t *testing.T) {
 
 func TestOrderItemProductGroup(t *testing.T) {
 	item := OrderItem{
-		ItemID:       "test_item",
+		ItemID:       "item_123",
 		EntityID:     EntityRestaurant,
-		ProductGroup: ProductGroupExclusive,
-		Name:         "Nkwobi",
-		UnitPrice:    15.00,
+		ProductGroup: ProductGroupStandard,
+		Name:         "Generic Soda",
 		Quantity:     2,
 	}
 
-	if item.ProductGroup != ProductGroupExclusive {
-		t.Errorf("ProductGroup = %q, want %q", item.ProductGroup, ProductGroupExclusive)
+	// Verify assignments
+	if item.ProductGroup != ProductGroupStandard {
+		t.Errorf("ProductGroup = %q, want %q", item.ProductGroup, ProductGroupStandard)
 	}
 }
 
@@ -121,14 +121,15 @@ func TestTransactionWorkspaceID(t *testing.T) {
 
 func TestInventoryRecordProductGroup(t *testing.T) {
 	item := InventoryRecord{
-		ItemID:       "item_test",
+		ItemID:       "inv_1",
 		EntityID:     "BAR",
-		ProductGroup: ProductGroupBarGrill,
-		Name:         "Craft IPA",
+		ProductGroup: ProductGroupBar,
+		Name:         "Beer Pint",
+		Quantity:     50,
 	}
 
-	if item.ProductGroup != ProductGroupBarGrill {
-		t.Errorf("ProductGroup = %q, want %q", item.ProductGroup, ProductGroupBarGrill)
+	if item.ProductGroup != ProductGroupBar {
+		t.Errorf("ProductGroup = %q, want %q", item.ProductGroup, ProductGroupBar)
 	}
 }
 

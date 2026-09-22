@@ -1,7 +1,12 @@
 package server
 
 import (
+	"fmt"
 	"log"
+	"net"
+	"os"
+	"strings"
+
 	"github.com/gofiber/fiber/v2"
 
 	"github.com/officialmsc/rms/internal/database"
@@ -16,6 +21,47 @@ type SettingsHandler struct {
 
 func NewSettingsHandler(db database.DB, hub *wshub.Hub) *SettingsHandler {
 	return &SettingsHandler{db: db, hub: hub}
+}
+
+// getLocalIP attempts to find the true physical IPv4 address of the host machine,
+// explicitly filtering out loopback and common virtual interfaces.
+func getLocalIP() string {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return "127.0.0.1"
+	}
+	for _, i := range ifaces {
+		// Skip down and loopback interfaces
+		if i.Flags&net.FlagUp == 0 || i.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		
+		name := strings.ToLower(i.Name)
+		// Filter out common virtual adapters
+		if strings.Contains(name, "vethernet") || 
+		   strings.Contains(name, "wsl") || 
+		   strings.Contains(name, "virtual") || 
+		   strings.Contains(name, "vmware") || 
+		   strings.Contains(name, "vbox") || 
+		   strings.Contains(name, "docker") || 
+		   strings.Contains(name, "tailscale") || 
+		   strings.Contains(name, "zerotier") {
+			continue
+		}
+
+		addrs, err := i.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			if ipnet, ok := addr.(*net.IPNet); ok && !ipnet.IP.IsLoopback() {
+				if ipnet.IP.To4() != nil {
+					return ipnet.IP.String()
+				}
+			}
+		}
+	}
+	return "127.0.0.1"
 }
 
 // GetSettings returns settings scoped to the caller's workspace.
@@ -41,6 +87,13 @@ func (h *SettingsHandler) GetSettings(c *fiber.Ctx) error {
 	if err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, "failed to get settings")
 	}
+
+	// Dynamic LAN IP
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8080"
+	}
+	settings["local_access_url"] = fmt.Sprintf("http://%s:%s", getLocalIP(), port)
 
 	// Inject workspace_scope metadata so the frontend knows the context
 	settings["workspace_scope"] = scopeWorkspace

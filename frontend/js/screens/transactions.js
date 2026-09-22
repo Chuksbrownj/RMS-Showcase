@@ -13,6 +13,7 @@ import { showToast } from '../main.js';
 import { printReceipt } from '../receiptPrinter.js';
 import { formatCurrency } from '../formatCurrency.js';
 import { CATEGORIES, resolveItemCategory, calculateCategoryMetrics } from '../utils/categoryHelper.js';
+import { getCategoryColor } from '../utils/helpers.js';
 import { openCashDrawerAuditModal } from '../components/cashDrawerAuditModal.js';
 import { getWorkspaceId } from '../auth.js';
 
@@ -288,6 +289,10 @@ function renderTransactions(el) {
             <button class="tx-filter-btn ${activeFilter === 'custom' ? 'tx-filter-btn--active' : ''}" data-filter="custom">Custom</button>
           </div>
         </div>
+
+                <button id="btn-export-transactions" class="btn btn-secondary btn-sm" style="font-size:12px; padding:6px 12px; border-radius:8px; display:flex; align-items:center; gap:4px; margin-left:auto;">
+          <span class="material-symbols-outlined" style="font-size:16px;">download</span> Export CSV
+        </button>
 
         <!-- Custom Date Range (shown when Custom is active) -->
         <div id="tx-custom-range" style="display:${activeFilter === 'custom' ? 'flex' : 'none'}; align-items:center; gap:8px;">
@@ -575,11 +580,9 @@ function renderTransactionCard(tx) {
             </span>
             
             ${stationsPresent.map(st => {
-              const ui = st === 'RESTAURANT' ? 'Restaurant' : st === 'BAR_GRILL' ? 'Bar & Grill' : st === 'EXCLUSIVE' ? 'Exclusive' : st.toUpperCase();
-              const bg = st === 'RESTAURANT' ? 'rgba(75,220,161,0.16)' : st === 'BAR_GRILL' ? 'rgba(255,184,3,0.16)' : st === 'EXCLUSIVE' ? 'rgba(239,68,68,0.16)' : 'rgba(74,207,142,0.16)';
-              const bdr = st === 'RESTAURANT' ? 'rgba(75,220,161,0.35)' : st === 'BAR_GRILL' ? 'rgba(255,184,3,0.35)' : st === 'EXCLUSIVE' ? 'rgba(239,68,68,0.35)' : 'rgba(74,207,142,0.35)';
-              const col = st === 'RESTAURANT' ? '#043A2B' : st === 'BAR_GRILL' ? '#78350F' : st === 'EXCLUSIVE' ? '#7F1D1D' : '#043A2B';
-              return `              <span class="chip" style="background:${bg}; border:1px solid ${bdr}; color:${col}; font-size:9px; font-weight:800; padding:2px 6px; border-radius:6px; letter-spacing:0.02em; text-transform:uppercase;">${ui}</span>`;
+              const ui = st.replace(/_/g, ' ').toUpperCase();
+              const catColor = getCategoryColor(st);
+              return `              <span class="chip" style="background:${catColor.bg}; border:1px solid ${catColor.border}; color:${catColor.text}; font-size:9px; font-weight:800; padding:2px 6px; border-radius:6px; letter-spacing:0.02em; text-transform:uppercase;">${ui}</span>`;
             }).join('')}
 
             ${!tx.receiptPrinted ? `
@@ -629,10 +632,11 @@ function renderTransactionCard(tx) {
         const itemPrice = i.price || i.item?.sellingPrice || i.item?.price || 0;
         const itemQty = i.qty || 1;
         const cat = resolveItemCategory(i.item || i);
-        const catLabel = cat === 'RESTAURANT' ? 'Restaurant' : cat === 'BAR_GRILL' ? 'Bar & Grill' : cat === 'EXCLUSIVE' ? 'Exclusive' : cat.toUpperCase();
-        const catBg = cat === 'RESTAURANT' ? 'rgba(75,220,161,0.16)' : cat === 'BAR_GRILL' ? 'rgba(255,184,3,0.16)' : cat === 'EXCLUSIVE' ? 'rgba(239,68,68,0.16)' : 'rgba(74,207,142,0.16)';
-        const catBdr = cat === 'RESTAURANT' ? 'rgba(75,220,161,0.35)' : cat === 'BAR_GRILL' ? 'rgba(255,184,3,0.35)' : cat === 'EXCLUSIVE' ? 'rgba(239,68,68,0.35)' : 'rgba(74,207,142,0.35)';
-        const catColor = cat === 'RESTAURANT' ? '#043A2B' : cat === 'BAR_GRILL' ? '#78350F' : cat === 'EXCLUSIVE' ? '#7F1D1D' : '#043A2B';
+        const catColor = getCategoryColor(cat);
+        const catLabel = cat.replace(/_/g, ' ').toUpperCase();
+        const catBg = catColor.bg;
+        const catBdr = catColor.border;
+        const catColorVal = catColor.text;
         const isCatMatch = selectedCategory === 'ALL' || cat === selectedCategory;
 
         return `
@@ -641,7 +645,7 @@ function renderTransactionCard(tx) {
             <div style="width:28px; height:28px; border-radius:6px; background:var(--color-surface-container-high); display:flex; align-items:center; justify-content:center; font-size:11px; font-weight:800; color:var(--color-on-surface);">
               ${itemQty}×
             </div>
-            <span class="text-body-sm" style="color:var(--color-on-surface); font-weight:${isCatMatch ? '700' : '500'};">${itemName}</span>              <span class="chip" style="background:${catBg}; border:1px solid ${catBdr}; color:${catColor}; font-size:9px; padding:1px 6px; font-weight:800; border-radius:6px; text-transform:uppercase;">${catLabel}</span>
+            <span class="text-body-sm" style="color:var(--color-on-surface); font-weight:${isCatMatch ? '700' : '500'};">${itemName}</span>              <span class="chip" style="background:${catBg}; border:1px solid ${catBdr}; color:${catColorVal}; font-size:9px; padding:1px 6px; font-weight:800; border-radius:6px; text-transform:uppercase;">${catLabel}</span>
           </div>
           <span class="text-body-sm" style="font-family:var(--font-mono); font-weight:800; color:var(--color-on-surface);">${formatCurrency(itemPrice * itemQty)}</span>
         </div>

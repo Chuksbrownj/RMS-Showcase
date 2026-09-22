@@ -151,7 +151,7 @@ class TransactionStore {
        try {
          await createTransaction(tx);
        } catch (e) {
-         if (e.message && (e.message.includes('400') || e.message.includes('invalid request body') || e.message.includes('order_id'))) {
+         if (e.status === 400 || (e.message && (e.message.includes('400') || e.message.includes('invalid request body') || e.message.includes('order_id')))) {
            console.error('[TransactionStore] Dropping invalid queued transaction:', e.message);
            continue; // drop it to prevent infinite loop
          }

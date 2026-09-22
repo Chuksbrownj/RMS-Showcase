@@ -256,20 +256,29 @@ function updateBrandUI() {
   const headerName = document.getElementById('header-brand-name');
 
   if (headerLogo && headerLogoImg && headerName) {
-    // Conditional Logo: hide container entirely when no logo URL provided
-    if (hasLogo) {
-      headerLogo.style.display = '';
-      headerLogoImg.src = logo;
-      headerLogoImg.alt = name || 'Business Logo';
-    } else {
-      headerLogo.style.display = 'none';
-    }
+    // Hide logo completely in the top header, as requested by user
+    headerLogo.style.display = 'none';
+    
     // Conditional Name: hide text label entirely when no name provided
     if (hasName) {
       headerName.textContent = name;
       headerName.style.display = '';
     } else {
       headerName.style.display = 'none';
+    }
+  }
+
+  // ── Sidebar Header Brand ──
+  const sidebarDefaultIcon = document.getElementById('sidebar-default-icon');
+  const sidebarCustomLogo = document.getElementById('sidebar-custom-logo');
+  if (sidebarDefaultIcon && sidebarCustomLogo) {
+    if (hasLogo) {
+      sidebarDefaultIcon.style.display = 'none';
+      sidebarCustomLogo.src = logo;
+      sidebarCustomLogo.style.display = '';
+    } else {
+      sidebarDefaultIcon.style.display = '';
+      sidebarCustomLogo.style.display = 'none';
     }
   }
 
@@ -316,9 +325,21 @@ function bindGlobalEvents() {
   // CFD Launch Button
   const navCfdBtn = document.getElementById('nav-cfd-btn');
   if (navCfdBtn) {
-    navCfdBtn.addEventListener('click', (e) => {
+    navCfdBtn.addEventListener('click', async (e) => {
       e.preventDefault();
-      window.open('#/cfd', '_blank');
+      let features = '';
+      try {
+        if ('getScreenDetails' in window) {
+          const screenDetails = await window.getScreenDetails();
+          const extScreen = screenDetails.screens.find(s => !s.isPrimary);
+          if (extScreen) {
+            features = `left=${extScreen.left},top=${extScreen.top},width=${extScreen.width},height=${extScreen.height}`;
+          }
+        }
+      } catch (err) {
+        console.warn('[CFD] Window Management API error or permission denied:', err);
+      }
+      window.open('#/cfd', 'cfd_window', features || '_blank');
     });
   }
 
@@ -1223,4 +1244,34 @@ export function checkAndShowLateModal() {
   }
 }
 window.checkAndShowLateModal = checkAndShowLateModal;
+
+
+// --- POS Inactivity Timeout (Global) ---
+let inactivityTimer;
+const INACTIVITY_LIMIT_MS = 5 * 60 * 1000; // 5 minutes
+
+function resetInactivityTimer() {
+  clearTimeout(inactivityTimer);
+  // Only apply idle timeout if authenticated and not already on the login screen
+  if (isAuthenticated() && window.location.hash !== '#/login' && window.location.hash !== '') {
+    inactivityTimer = setTimeout(() => {
+      console.log('[Security] Inactivity timeout reached. Locking POS session.');
+      if (typeof window.showToast === 'function') {
+        window.showToast('Session locked due to inactivity', 'warning');
+      }
+      clearSession();
+      if (ws && ws.disconnect) ws.disconnect();
+      navigate('login');
+    }, INACTIVITY_LIMIT_MS);
+  }
+}
+
+// Bind to global activity events
+['click', 'mousemove', 'keypress', 'scroll', 'touchstart'].forEach(evt => {
+  document.addEventListener(evt, resetInactivityTimer, { passive: true });
+});
+
+// Start the timer once initially
+window.addEventListener('rms:app-hydrated', resetInactivityTimer);
+window.addEventListener('hashchange', resetInactivityTimer);
 

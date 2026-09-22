@@ -67,7 +67,8 @@ func (r *Router) PrintSubTicket(ticket models.SubTicket) error {
 	// 2. Centralized Hardware Routing based on entity/product group
 	isExclusive := false
 	for _, item := range ticket.Items {
-		if item.ProductGroup == models.ProductGroupExclusive {
+		pg := strings.ToUpper(string(item.ProductGroup))
+		if pg == "STANDARD" || pg == "EXCLUSIVE" || item.ProductGroup == models.ProductGroupStandard {
 			isExclusive = true
 			break
 		}

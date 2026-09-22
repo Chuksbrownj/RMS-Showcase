@@ -121,6 +121,7 @@ type InventoryRecord struct {
 	IsRawIngredient   bool         `json:"is_raw_ingredient"`
 	RecipeJSON        string       `json:"recipe_json"`
 	WorkspaceID       string       `json:"workspace_id"`
+	LastRestocked     string       `json:"last_restocked"`
 }
 
 // Staff / Employee models

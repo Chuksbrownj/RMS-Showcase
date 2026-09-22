@@ -1,4 +1,4 @@
-const CACHE_NAME = 'rms-pwa-cache-v6';
+const CACHE_NAME = 'rms-pwa-cache-v9';
 const ASSETS = [
   '/',
   '/index.html',
@@ -10,6 +10,7 @@ const ASSETS = [
 ];
 
 self.addEventListener('install', event => {
+  self.skipWaiting();
   event.waitUntil(
     caches.open(CACHE_NAME)
       .then(cache => {

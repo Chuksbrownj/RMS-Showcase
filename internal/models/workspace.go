@@ -26,21 +26,27 @@ func IsValidWorkspace(wid WorkspaceID) bool {
 }
 
 // ProductGroup classifies an inventory item for POS visibility.
-// Items with ProductGroupExclusive appear in BOTH workspaces' POS views
+// Items with ProductGroupStandard appear in BOTH workspaces' POS views
 // but are fulfilled by the Kitchen.
 type ProductGroup string
 
 const (
-	ProductGroupRestaurant ProductGroup = "RESTAURANT"
-	ProductGroupBarGrill   ProductGroup = "BAR_GRILL"
-	ProductGroupExclusive  ProductGroup = "EXCLUSIVE"
+	ProductGroupFood          ProductGroup = "FOOD"
+	ProductGroupDrinks        ProductGroup = "DRINKS"
+	ProductGroupBar           ProductGroup = "BAR"
+	ProductGroupGrill         ProductGroup = "GRILL"
+	ProductGroupStandard      ProductGroup = "STANDARD"
+	ProductGroupRawIngredients ProductGroup = "RAW_INGREDIENTS"
 )
 
 // ValidProductGroups lists all recognized product classifications.
 var ValidProductGroups = []ProductGroup{
-	ProductGroupRestaurant,
-	ProductGroupBarGrill,
-	ProductGroupExclusive,
+	ProductGroupFood,
+	ProductGroupDrinks,
+	ProductGroupBar,
+	ProductGroupGrill,
+	ProductGroupStandard,
+	ProductGroupRawIngredients,
 }
 
 // IsValidProductGroup returns true if pg is a recognized product group.

@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -275,6 +276,7 @@ func (s *Supervisor) spawn(parent *log.Logger) (*procInfo, error) {
 	}
 	cmd := exec.Command(s.cfg.ExePath, args...)
 	cmd.Env = append(os.Environ(), "UJ_TUNNEL_SECRET="+s.cfg.Secret)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 
 	w := &prefixedWriter{parent: parent, prefix: "[TUNNEL] "}
 	cmd.Stdout = w

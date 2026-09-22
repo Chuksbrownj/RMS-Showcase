@@ -232,6 +232,8 @@
 .chip--bar        { background: rgba(255,184,0,0.15); color: var(--color-entity-bar); }
 .chip--grill      { background: rgba(255,107,53,0.15);color: var(--color-entity-grill); }
 .chip--restaurant { background: rgba(74,207,142,0.18);color: #4ACF8E; border: 1px solid rgba(74,207,142,0.4); }
+.chip--exclusive  { background: rgba(139,92,246,0.15); color: #A78BFA; border: 1px solid rgba(139,92,246,0.35); }
+.chip--raw        { background: rgba(100,116,139,0.15); color: var(--color-on-surface-variant); border: 1px solid rgba(100,116,139,0.3); }
 
 /* --- Light Mode High-Contrast Status Chips (WCAG AAA compliant) --- */
 [data-theme="light"] .chip--ready,

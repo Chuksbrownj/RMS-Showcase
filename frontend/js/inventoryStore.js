@@ -386,7 +386,10 @@ class InventoryStore {
   }
 
   getRawIngredients() {
-    return this.items.filter(i => i.isRawIngredient);
+    return this.items.filter(i =>
+      i.isRawIngredient ||
+      (i.productGroup || i.product_group || '') === 'RAW_INGREDIENTS'
+    );
   }
 
   getByEntity(entity) {
@@ -408,15 +411,18 @@ class InventoryStore {
     const wsUpper = ws.toUpperCase();
     return this.items.filter(i => {
       if (i.isRawIngredient) return false;
+      const pg = (i.productGroup || i.product_group || '').toUpperCase();
+      if (pg === 'RAW_INGREDIENTS') return false;
       if (i.sellingPrice <= 0) return false;
-      // Show items matching the workspace (by entity OR product_group) OR EXCLUSIVE items
-      const itemProductGroup = (i.productGroup || i.product_group || '').toUpperCase();
-      const itemEntity = (i.entity || i.entity_id || '').toUpperCase();
-      // Map entity values to workspace: BAR/GRILL entities map to BAR_GRILL workspace
-      const entityMatchesWorkspace = itemEntity === wsUpper ||
-        (wsUpper === 'BAR_GRILL' && (itemEntity === 'BAR' || itemEntity === 'GRILL'));
-      const productGroupMatchesWorkspace = itemProductGroup === wsUpper;
-      return entityMatchesWorkspace || productGroupMatchesWorkspace || itemProductGroup === 'EXCLUSIVE';
+      // STANDARD items (formerly EXCLUSIVE) appear in all workspace POS views
+      if (pg === 'STANDARD') return true;
+      // Map workspace to its product groups
+      if (wsUpper === 'BAR_GRILL') return pg === 'BAR' || pg === 'GRILL' || pg === 'DRINKS';
+      if (wsUpper === 'RESTAURANT') return pg === 'FOOD' || pg === 'DRINKS';
+      // Fallback: match by entity
+      const entity = (i.entity || '').toUpperCase();
+      return entity === wsUpper ||
+        (wsUpper === 'BAR_GRILL' && (entity === 'BAR' || entity === 'GRILL'));
     });
   }
 
@@ -426,10 +432,13 @@ class InventoryStore {
    */
   getProductGroup(item) {
     if (item.productGroup) return item.productGroup;
-    // Map entity to product group
-    if (item.entity === 'RESTAURANT') return 'RESTAURANT';
-    if (item.entity === 'BAR' || item.entity === 'GRILL') return 'BAR_GRILL';
-    return 'RESTAURANT';
+    if (item.product_group) return item.product_group;
+    // Fallback: infer from entity
+    if (item.entity === 'RESTAURANT') return 'FOOD';
+    if (item.entity === 'BAR') return 'BAR';
+    if (item.entity === 'GRILL') return 'GRILL';
+    if (item.entity === 'KITCHEN') return 'STANDARD';
+    return 'STANDARD';
   }
 
   getById(id) {
@@ -491,6 +500,7 @@ class InventoryStore {
       image: rec.image,
       isRawIngredient: !!rec.is_raw_ingredient,
       workspace_id: rec.workspace_id || '',
+      lastRestocked: rec.last_restocked || '',
       recipe,
     };
   }

@@ -165,7 +165,7 @@ func normalizeEntityID(raw string) string {
 		return string(models.EntityGrill)
 	case "RESTAURANT", "KITCHEN":
 		return string(models.EntityRestaurant)
-	case "EXCLUSIVE":
+	case "EXCLUSIVE", "STANDARD":
 		return string(models.EntityRestaurant) // keep display-only; backend owns classification
 	default:
 		return strings.ToUpper(strings.TrimSpace(raw))

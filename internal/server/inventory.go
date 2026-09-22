@@ -55,13 +55,20 @@ func (h *InventoryHandler) Upsert(c *fiber.Ctx) error {
 	scope := middleware.GetScope(c)
 	if scope != nil && !scope.IsGlobal && !scope.IsKitchen && scope.WorkspaceScope != "" {
 		pg := string(item.ProductGroup)
-		var allowedGroup string
-		if scope.WorkspaceScope == string(models.WorkspaceRestaurant) {
-			allowedGroup = string(models.ProductGroupRestaurant)
+		valid := false
+		if pg == string(models.ProductGroupRawIngredients) || pg == string(models.ProductGroupStandard) || pg == "EXCLUSIVE" {
+			valid = true
+		} else if scope.WorkspaceScope == string(models.WorkspaceRestaurant) {
+			if pg == string(models.ProductGroupFood) || pg == string(models.ProductGroupDrinks) {
+				valid = true
+			}
 		} else if scope.WorkspaceScope == string(models.WorkspaceBarGrill) {
-			allowedGroup = string(models.ProductGroupBarGrill)
+			if pg == string(models.ProductGroupBar) || pg == string(models.ProductGroupGrill) {
+				valid = true
+			}
 		}
-		if pg != allowedGroup && pg != string(models.ProductGroupExclusive) {
+
+		if !valid {
 			return fiber.NewError(fiber.StatusForbidden,
 				"access denied: cannot manage inventory items outside your workspace's product group")
 		}

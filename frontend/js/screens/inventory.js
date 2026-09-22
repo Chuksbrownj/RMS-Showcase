@@ -9,7 +9,7 @@ import { showToast }      from '../main.js';
 import { formatCurrency, getActiveCurrencySymbol } from '../formatCurrency.js';
 import { getWorkspaceId } from '../auth.js';
 
-let activeTab = 'ALL'; // 'ALL' | 'BAR_GRILL' | 'RESTAURANT' | 'EXCLUSIVE' | 'RAW'
+let activeTab = 'ALL'; // 'ALL' | 'BAR' | 'GRILL' | 'FOOD' | 'DRINKS' | 'STANDARD' | 'RAW_INGREDIENTS'
 let searchQuery = '';
 let filterLowStockOnly = false;
 let currentEditItem = null;
@@ -150,6 +150,54 @@ export function mountInventory(el) {
   window.addEventListener('rms:workspace-changed', handleWorkspaceChange);
 }
 
+/* ── Product Group Helpers ─────────────────────────────────────────────── */
+
+/**
+ * Returns <option> HTML for the Product Group dropdown based on the
+ * selected workspace value from the Workspace dropdown.
+ *
+ * Workspace values:
+ *   'BAR_GRILL'  → Bar (cocktails/beer), Grill (grilled food), Drinks (soft drinks), Raw Ingredients
+ *   'RESTAURANT' → Food (main courses), Drinks (soft drinks), Raw Ingredients
+ *   'STANDARD'   → Standard (shared/exclusive — shown in both POS screens, fulfilled by Kitchen)
+ *   ''           → All of the above
+ */
+function getProductGroupOptions(workspaceValue) {
+  const groups = {
+    // Bar & Grill workspace → Bar, Grill, Raw Ingredients (no Drinks)
+    BAR_GRILL: [
+      { value: 'BAR',             label: 'Bar (Cocktails / Beer)' },
+      { value: 'GRILL',           label: 'Grill (Grilled Food)' },
+      { value: 'RAW_INGREDIENTS', label: 'Raw Ingredients (Prep Only)' },
+    ],
+    // Restaurant workspace → Food, Drinks, Raw Ingredients
+    RESTAURANT: [
+      { value: 'FOOD',            label: 'Food (Main Course / Dessert)' },
+      { value: 'DRINKS',          label: 'Drinks (Soft Drinks / Wine)' },
+      { value: 'RAW_INGREDIENTS', label: 'Raw Ingredients (Prep Only)' },
+    ],
+    // Exclusive / Shared → Standard + Raw Ingredients only (both workspaces)
+    STANDARD: [
+      { value: 'STANDARD',        label: 'Standard (Shared — both POS screens)' },
+      { value: 'RAW_INGREDIENTS', label: 'Raw Ingredients (Prep Only)' },
+    ],
+    // 'EXCLUSIVE' is the workspace dropdown's option value — alias to STANDARD rules
+    EXCLUSIVE: [
+      { value: 'STANDARD',        label: 'Standard (Shared — both POS screens)' },
+      { value: 'RAW_INGREDIENTS', label: 'Raw Ingredients (Prep Only)' },
+    ],
+  };
+  const opts = groups[workspaceValue] || [
+    { value: 'FOOD',            label: 'Food (Restaurant)' },
+    { value: 'BAR',             label: 'Bar (Bar & Grill)' },
+    { value: 'GRILL',           label: 'Grill (Bar & Grill)' },
+    { value: 'DRINKS',          label: 'Drinks' },
+    { value: 'RAW_INGREDIENTS', label: 'Raw Ingredients (Prep Only)' },
+    { value: 'STANDARD',        label: 'Standard (Shared / Exclusive)' },
+  ];
+  return opts.map(o => `<option value="${o.value}">${o.label}</option>`).join('');
+}
+
 /* ── Render Shell ────────────────────────────────────────────────────────── */
 
 function renderInventoryShell() {
@@ -195,21 +243,37 @@ function renderInventoryShell() {
     <div class="card" style="background:var(--color-surface); padding:16px 20px; border-radius:16px; display:flex; flex-direction:column; gap:16px; width:100%;">
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:16px;">
         
-        <!-- Entity Tabs -->
+        <!-- Entity Tabs: rendered dynamically per workspace -->
         <div style="display:flex; gap:8px; background:var(--color-surface-container-low); padding:4px; border-radius:var(--radius-xl); border:1px solid var(--color-surface-container-high);">
+          <!-- ALL is always shown -->
           <button class="inv-tab-btn ${activeTab === 'ALL' ? 'inv-tab-btn--active' : ''}" data-tab="ALL">All Items</button>
-          <button class="inv-tab-btn ${activeTab === 'BAR_GRILL' ? 'inv-tab-btn--active' : ''}" data-tab="BAR_GRILL" style="${currentWorkspace !== '' && currentWorkspace !== 'BAR_GRILL' && currentWorkspace !== 'RESTAURANT' ? '' : (currentWorkspace === 'RESTAURANT' ? 'display:none;' : '')}">
-            <span class="material-symbols-outlined" style="font-size:16px;">local_bar</span> Bar & Grill
-          </button>
-          <button class="inv-tab-btn ${activeTab === 'RESTAURANT' ? 'inv-tab-btn--active' : ''}" data-tab="RESTAURANT" style="${currentWorkspace !== '' && currentWorkspace !== 'BAR_GRILL' && currentWorkspace !== 'RESTAURANT' ? '' : (currentWorkspace === 'BAR_GRILL' ? 'display:none;' : '')}">
-            <span class="material-symbols-outlined" style="font-size:16px;">restaurant</span> Restaurant
-          </button>
-          <button class="inv-tab-btn ${activeTab === 'EXCLUSIVE' ? 'inv-tab-btn--active' : ''}" data-tab="EXCLUSIVE">
-            <span class="material-symbols-outlined" style="font-size:16px;">lock</span> Exclusive
-          </button>
-          <button class="inv-tab-btn ${activeTab === 'RAW' ? 'inv-tab-btn--active' : ''}" data-tab="RAW">
-            <span class="material-symbols-outlined" style="font-size:16px;">egg_alt</span> Raw Ingredients
-          </button>
+
+          ${(() => {
+            const ws = currentWorkspace;
+            const tabs = [];
+
+            if (ws === '' || ws === 'BAR_GRILL') {
+              tabs.push(`<button class="inv-tab-btn ${activeTab === 'BAR' ? 'inv-tab-btn--active' : ''}" data-tab="BAR"><span class="material-symbols-outlined" style="font-size:16px;">local_bar</span> Bar</button>`);
+              tabs.push(`<button class="inv-tab-btn ${activeTab === 'GRILL' ? 'inv-tab-btn--active' : ''}" data-tab="GRILL"><span class="material-symbols-outlined" style="font-size:16px;">outdoor_grill</span> Grill</button>`);
+            }
+
+            if (ws === '' || ws === 'RESTAURANT') {
+              tabs.push(`<button class="inv-tab-btn ${activeTab === 'FOOD' ? 'inv-tab-btn--active' : ''}" data-tab="FOOD"><span class="material-symbols-outlined" style="font-size:16px;">restaurant</span> Food</button>`);
+            }
+
+            // Drinks shown only for Restaurant and All (admin) — not Bar & Grill
+            if (ws === '' || ws === 'RESTAURANT') {
+              tabs.push(`<button class="inv-tab-btn ${activeTab === 'DRINKS' ? 'inv-tab-btn--active' : ''}" data-tab="DRINKS"><span class="material-symbols-outlined" style="font-size:16px;">local_cafe</span> Drinks</button>`);
+            }
+
+            // Standard / Exclusive always shown
+            tabs.push(`<button class="inv-tab-btn ${activeTab === 'STANDARD' ? 'inv-tab-btn--active' : ''}" data-tab="STANDARD"><span class="material-symbols-outlined" style="font-size:16px;">lock</span> Exclusive</button>`);
+
+            // Raw Ingredients always shown
+            tabs.push(`<button class="inv-tab-btn ${activeTab === 'RAW_INGREDIENTS' ? 'inv-tab-btn--active' : ''}" data-tab="RAW_INGREDIENTS"><span class="material-symbols-outlined" style="font-size:16px;">egg_alt</span> Raw Ingredients</button>`);
+
+            return tabs.join('');
+          })()}
         </div>
 
         <!-- Search & Filter Bar -->
@@ -239,6 +303,7 @@ function renderInventoryShell() {
               <th style="padding:14px 12px; background:var(--color-surface-container-high); color:var(--color-on-surface); font-weight:800;">Stock Level</th>
               <th style="padding:14px 12px; background:var(--color-surface-container-high); color:var(--color-on-surface); font-weight:800;">Status</th>
               <th style="padding:14px 12px; background:var(--color-surface-container-high); color:var(--color-on-surface); font-weight:800;">Recipe Mapping</th>
+              <th style="padding:14px 12px; background:var(--color-surface-container-high); color:var(--color-on-surface); font-weight:800;">Last Restocked</th>
               <th style="padding:14px 20px; text-align:right; background:var(--color-surface-container-high); color:var(--color-on-surface); font-weight:800;">Actions</th>
             </tr>
           </thead>
@@ -274,16 +339,31 @@ function renderInventoryShell() {
           <div>
             <label class="text-label-md text-on-surface-variant block mb-1">Workspace *</label>
             <select id="form-item-entity" class="input" style="background:var(--color-surface-container-low);" tabindex="2">
-              <option value="BAR_GRILL">Bar & Grill</option>
-              <option value="RESTAURANT">Restaurant</option>
-              <option value="EXCLUSIVE">Exclusive (both workspaces)</option>
+              ${(() => {
+                if (currentWorkspace === 'BAR_GRILL') {
+                  return `
+                    <option value="BAR_GRILL">Bar & Grill</option>
+                    <option value="EXCLUSIVE">Exclusive (both workspaces)</option>
+                  `;
+                } else if (currentWorkspace === 'RESTAURANT') {
+                  return `
+                    <option value="RESTAURANT">Restaurant</option>
+                    <option value="EXCLUSIVE">Exclusive (both workspaces)</option>
+                  `;
+                } else {
+                  return `
+                    <option value="BAR_GRILL">Bar & Grill</option>
+                    <option value="RESTAURANT">Restaurant</option>
+                    <option value="EXCLUSIVE">Exclusive (both workspaces)</option>
+                  `;
+                }
+              })()}
             </select>
           </div>
           <div>
             <label class="text-label-md text-on-surface-variant block mb-1">Product Group</label>
             <select id="form-item-product-group" class="input" style="background:var(--color-surface-container-low);" tabindex="3">
-              <option value="STANDARD">Standard Menu Item (Shown in POS)</option>
-              <option value="RAW_INGREDIENT">Raw Ingredient (Prep Only)</option>
+              ${getProductGroupOptions(currentWorkspace)}
             </select>
           </div>
         </div>
@@ -475,18 +555,25 @@ function renderTableBody(el) {
 
   let items = inventoryStore.getAll();
 
-  // Tab Filtering
-  if (activeTab === 'RAW') {
-    items = items.filter(i => i.isRawIngredient && (currentWorkspace === '' || i.productGroup === currentWorkspace || i.product_group === currentWorkspace || i.entity === currentWorkspace));
-  } else if (activeTab === 'BAR_GRILL') {
-    items = items.filter(i => ((i.productGroup || i.product_group) === 'BAR_GRILL' || i.entity === 'BAR_GRILL' || i.entity === 'BAR' || i.entity === 'GRILL') && !i.isRawIngredient);
-  } else if (activeTab === 'RESTAURANT') {
-    items = items.filter(i => ((i.productGroup || i.product_group) === 'RESTAURANT' || i.entity === 'RESTAURANT' || i.entity === 'KITCHEN') && !i.isRawIngredient);
-  } else if (activeTab === 'EXCLUSIVE') {
-    items = items.filter(i => !i.isRawIngredient && (i.productGroup === 'EXCLUSIVE' || i.product_group === 'EXCLUSIVE'));
-  } else if (activeTab !== 'ALL') {
-    items = items.filter(i => !i.isRawIngredient && (i.entity === activeTab || i.productGroup === activeTab || i.product_group === activeTab) && (i.productGroup !== 'EXCLUSIVE' && i.product_group !== 'EXCLUSIVE'));
+  // Tab Filtering — uses new product group constants
+  const pg = i => (i.productGroup || i.product_group || '');
+  const isRaw = i => i.isRawIngredient || pg(i) === 'RAW_INGREDIENTS';
+  const isStandard = i => pg(i) === 'STANDARD' || i.entity === 'KITCHEN';
+
+  if (activeTab === 'RAW_INGREDIENTS') {
+    items = items.filter(i => isRaw(i));
+  } else if (activeTab === 'STANDARD') {
+    items = items.filter(i => isStandard(i) && !isRaw(i));
+  } else if (activeTab === 'BAR') {
+    items = items.filter(i => pg(i) === 'BAR' && !isRaw(i) && !isStandard(i));
+  } else if (activeTab === 'GRILL') {
+    items = items.filter(i => pg(i) === 'GRILL' && !isRaw(i) && !isStandard(i));
+  } else if (activeTab === 'FOOD') {
+    items = items.filter(i => pg(i) === 'FOOD' && !isRaw(i) && !isStandard(i));
+  } else if (activeTab === 'DRINKS') {
+    items = items.filter(i => pg(i) === 'DRINKS' && !isRaw(i) && !isStandard(i));
   }
+  // activeTab === 'ALL' → no filter
 
   // Low Stock Filter Toggle
   if (filterLowStockOnly) {
@@ -561,12 +648,21 @@ function renderTableBody(el) {
           </div>
         </td>
 
-        <!-- Category & SKU -->
         <td data-label="Category / SKU" style="padding:14px 12px;">
-          <div style="display:flex; flex-direction:column; gap:4px;">              
-            <span class="chip ${(item.productGroup === 'BAR_GRILL' || item.product_group === 'BAR_GRILL' || item.entity === 'BAR' || item.entity === 'GRILL') ? 'chip--bar' : (item.productGroup === 'EXCLUSIVE' || item.product_group === 'EXCLUSIVE' || item.entity === 'KITCHEN') ? 'chip--exclusive' : 'chip--restaurant'}" style="align-self:flex-start; font-size:10px; font-weight:800; text-transform:uppercase;">
-              ${(item.productGroup === 'EXCLUSIVE' || item.product_group === 'EXCLUSIVE') ? 'EXCLUSIVE' : (item.productGroup === 'BAR_GRILL' || item.product_group === 'BAR_GRILL' || item.entity === 'BAR' || item.entity === 'GRILL') ? 'BAR & GRILL' : 'RESTAURANT'}
-            </span>
+          <div style="display:flex; flex-direction:column; gap:4px;">
+            ${(() => {
+              const g = item.productGroup || item.product_group || '';
+              const chipStyles = {
+                BAR:             { cls: 'chip--bar',        label: 'Bar' },
+                GRILL:           { cls: 'chip--bar',        label: 'Grill' },
+                DRINKS:          { cls: 'chip--restaurant', label: 'Drinks' },
+                FOOD:            { cls: 'chip--restaurant', label: 'Food' },
+                STANDARD:        { cls: 'chip--exclusive',  label: 'Exclusive' },
+                RAW_INGREDIENTS: { cls: 'chip--raw',        label: 'Raw Ingredient' },
+              };
+              const s = chipStyles[g] || { cls: '', label: g || item.entity || '—' };
+              return `<span class="chip ${s.cls}" style="align-self:flex-start; font-size:10px; font-weight:800; text-transform:uppercase;">${s.label}</span>`;
+            })()}
             <span style="font-family:var(--font-mono); font-size:12px; color:var(--color-on-surface-variant); font-weight:600;">${item.sku || '—'}</span>
           </div>
         </td>
@@ -602,6 +698,16 @@ function renderTableBody(el) {
             <span class="chip" style="background:rgba(251,172,3,0.16); color:#78350F; border:1px solid rgba(251,172,3,0.35); font-weight:800; font-size:11px; padding:3px 8px; border-radius:6px; display:inline-flex; align-items:center; gap:4px;">
               <span class="material-symbols-outlined" style="font-size:13px;">restaurant_menu</span> ${recipeCount} Ingred.
             </span>
+          ` : '<span class="text-label-md text-on-surface-variant" style="font-weight:600;">—</span>'}
+        </td>
+
+        <!-- Last Restocked -->
+        <td data-label="Last Restocked" style="padding:14px 12px;">
+          ${item.lastRestocked ? `
+            <div style="font-size:12px; font-weight:600; color:var(--color-on-surface); white-space:nowrap;">
+              ${new Date(item.lastRestocked).toLocaleDateString(undefined, {month:'short', day:'numeric', year:'numeric'})}
+              <span style="color:var(--color-on-surface-variant); font-size:11px; margin-left:4px;">${new Date(item.lastRestocked).toLocaleTimeString(undefined, {hour:'2-digit', minute:'2-digit'})}</span>
+            </div>
           ` : '<span class="text-label-md text-on-surface-variant" style="font-weight:600;">—</span>'}
         </td>
 
@@ -812,8 +918,20 @@ function openItemModal(el, item) {
     title.textContent = 'Edit Inventory Item';
     el.querySelector('#form-item-id').value = item.id;
     el.querySelector('#form-item-name').value = item.name;
-    el.querySelector('#form-item-entity').value = (item.productGroup === 'EXCLUSIVE' || item.product_group === 'EXCLUSIVE') ? 'EXCLUSIVE' : item.entity;
-    el.querySelector('#form-item-product-group').value = item.isRawIngredient ? 'RAW_INGREDIENT' : 'STANDARD';
+    // Map backend entity → workspace dropdown value
+    const pg = item.productGroup || item.product_group || '';
+    let wsVal = item.entity || '';
+    if (pg === 'STANDARD' || item.entity === 'KITCHEN') {
+      wsVal = 'EXCLUSIVE'; // Exclusive items show as "Exclusive (both workspaces)"
+    } else if (['BAR', 'GRILL', 'DRINKS', 'RAW_INGREDIENTS'].includes(pg) &&
+               (item.entity === 'BAR' || item.entity === 'GRILL')) {
+      wsVal = 'BAR_GRILL';
+    } else if (['FOOD', 'DRINKS', 'RAW_INGREDIENTS'].includes(pg) &&
+               item.entity === 'RESTAURANT') {
+      wsVal = 'RESTAURANT';
+    }
+    el.querySelector('#form-item-entity').value = wsVal;
+    // Product group will be set after refreshProductGroups() is called below
     el.querySelector('#form-item-sku').value = item.sku || '';
     el.querySelector('#form-item-uom').value = item.uom || 'pcs';
     el.querySelector('#form-cost-price').value = item.costPrice || 0;
@@ -838,12 +956,43 @@ function openItemModal(el, item) {
   } else {
     title.textContent = 'Receive Stock / Add Item';
     el.querySelector('#form-item-id').value = '';
+    
+    // Default workspace to current if not ALL
+    if (currentWorkspace === 'BAR_GRILL' || currentWorkspace === 'RESTAURANT') {
+      el.querySelector('#form-item-entity').value = currentWorkspace;
+    }
+
     previewContainer.style.display = 'none';
     promptText.style.display = 'block';
     imageDataInput.value = '';
   }
 
   modal.style.display = 'flex';
+
+  // ── Wire workspace → product group cascade ────────────────────────────────
+  const entitySelect = el.querySelector('#form-item-entity');
+  const pgSelect     = el.querySelector('#form-item-product-group');
+
+  function refreshProductGroups() {
+    const ws = entitySelect.value;
+    pgSelect.innerHTML = getProductGroupOptions(ws);
+  }
+
+  // Remove any previously attached listener before re-adding (avoid duplicates)
+  entitySelect.removeEventListener('change', entitySelect._pgListener);
+  entitySelect._pgListener = refreshProductGroups;
+  entitySelect.addEventListener('change', entitySelect._pgListener);
+
+  // Seed correct options for the initial workspace value shown in the select
+  refreshProductGroups();
+
+  // When editing, restore the saved product group after options are refreshed
+  if (item) {
+    const savedPg = item.productGroup || item.product_group || '';
+    if (savedPg && pgSelect.querySelector(`option[value="${savedPg}"]`)) {
+      pgSelect.value = savedPg;
+    }
+  }
 
   // Start global barcode scanner listener while modal is open
   startInventoryBarcodeListener(el);
@@ -935,15 +1084,24 @@ async function saveItemForm(el) {
 
   const productGroupVal = el.querySelector('#form-item-product-group').value;
 
-  const isRaw = productGroupVal === 'RAW_INGREDIENT';
+  const isRaw = productGroupVal === 'RAW_INGREDIENTS';
   let entity = entityVal;
-  
-  // By default, the product_group matches the workspace entity (e.g. BAR_GRILL or RESTAURANT)
-  let product_group = entityVal;
+  let product_group = productGroupVal;
 
-  if (entityVal === 'EXCLUSIVE') {
+  // Map workspace selector values to real entity IDs and product groups
+  if (entityVal === 'EXCLUSIVE' || entityVal === 'STANDARD') {
+    // Exclusive / shared item - routes to Kitchen
     entity = 'KITCHEN';
-    product_group = 'EXCLUSIVE';
+    product_group = 'STANDARD';
+  } else if (entityVal === 'BAR_GRILL') {
+    // BAR_GRILL workspace — entity depends on sub-group
+    if (productGroupVal === 'BAR' || productGroupVal === 'DRINKS') {
+      entity = 'BAR';
+    } else {
+      entity = 'GRILL';
+    }
+  } else if (entityVal === 'RESTAURANT') {
+    entity = 'RESTAURANT';
   }
 
   // Collect recipe rows
@@ -958,7 +1116,8 @@ async function saveItemForm(el) {
     id: id || undefined,
     name,
     entity,
-    product_group,
+    productGroup: product_group,
+    product_group: product_group,
     sku: sku || undefined,
     uom,
     costPrice,

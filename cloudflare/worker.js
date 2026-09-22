@@ -32,14 +32,14 @@ const TABLE_CONFIG = {
     primaryKey: "id",
     columns: ["id", "entity_id", "username", "password_hash", "pin_hash", "role", "is_active", "created_at", "updated_at"],
   },
-  inventory: {
-    primaryKey: "item_id",
-    columns: ["item_id", "entity_id", "name", "quantity", "unit", "low_stock_threshold", "sku", "cost_price_cents", "selling_price_cents", "image", "is_raw_ingredient", "recipe_json", "updated_at"],
-  },
-  staff: {
-    primaryKey: "id",
-    columns: ["id", "name", "role", "pin_hash", "email", "phone", "pay_type", "hourly_wage", "start_date", "date_of_birth", "address", "emergency_contact_name", "emergency_contact_phone", "avatar", "status", "fingerprint_id", "created_at", "updated_at"],
-  },
+      inventory: {
+      primaryKey: "item_id",
+      columns: ["item_id", "entity_id", "product_group", "name", "quantity", "unit", "low_stock_threshold", "sku", "cost_price_cents", "selling_price_cents", "image", "is_raw_ingredient", "recipe_json", "workspace_id", "last_restocked", "updated_at"],
+    },
+      staff: {
+      primaryKey: "id",
+      columns: ["id", "name", "role", "pin_hash", "pin_plain", "email", "phone", "pay_type", "hourly_wage", "start_date", "date_of_birth", "address", "emergency_contact_name", "emergency_contact_phone", "avatar", "status", "fingerprint_id", "created_at", "updated_at"],
+    },
   settings: {
     primaryKey: "key",
     columns: ["key", "value", "updated_at"],

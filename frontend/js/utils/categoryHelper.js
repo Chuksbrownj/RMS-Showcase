@@ -9,25 +9,25 @@
 import { inventoryStore } from '../inventoryStore.js';
 
 export const CATEGORIES = [
-  { id: 'ALL',         label: 'All Categories', icon: 'apps' },
-  { id: 'RESTAURANT', label: 'Restaurant',     icon: 'restaurant' },
-  { id: 'BAR_GRILL',  label: 'Bar & Grill',    icon: 'local_bar' },
-  { id: 'EXCLUSIVE',  label: 'Exclusive',      icon: 'stars' },
+  { id: 'ALL',       label: 'All Categories', icon: 'apps',          scope: 'ALL' },
+  { id: 'FOOD',      label: 'Food',           icon: 'restaurant',    scope: 'RESTAURANT' },
+  { id: 'DRINKS',    label: 'Drinks',         icon: 'local_cafe',    scope: 'RESTAURANT' },
+  { id: 'BAR',       label: 'Bar',            icon: 'local_bar',     scope: 'BAR_GRILL' },
+  { id: 'GRILL',     label: 'Grill',          icon: 'outdoor_grill', scope: 'BAR_GRILL' },
+  { id: 'EXCLUSIVE', label: 'Exclusive',      icon: 'stars',         scope: 'ALL' },
 ];
 
 /**
- * Resolves an item's category/workspace to 'RESTAURANT' | 'BAR_GRILL' | 'EXCLUSIVE'
+ * Resolves an item's category/workspace to 'FOOD' | 'DRINKS' | 'BAR' | 'GRILL' | 'EXCLUSIVE' | 'RAW_INGREDIENTS'
  * @param {object} item
- * @returns {'RESTAURANT'|'BAR_GRILL'|'EXCLUSIVE'}
+ * @returns {string}
  */
 export function resolveItemCategory(item) {
-  if (!item) return 'RESTAURANT';
+  if (!item) return 'FOOD'; // default
 
   let group = String(item.productGroup || item.product_group || '');
 
   if (!group && item.id) {
-    // Fallback lookup: if product_group is missing (e.g. from a past transaction),
-    // look it up in the loaded inventory store BEFORE falling back to entity_id
     if (typeof inventoryStore !== 'undefined') {
       const invItem = inventoryStore.getById(item.id);
       if (invItem) {
@@ -36,45 +36,50 @@ export function resolveItemCategory(item) {
     }
   }
 
-  // If still empty, use the entity_id or other fields on the item itself
   if (!group) {
     group = String(item.entity || item.entity_id || item.category || item.station || '');
   }
 
   const rawGroup = group.toUpperCase();
 
-  // 1. If explicitly marked as EXCLUSIVE, it is EXCLUSIVE regardless of workspace.
-  if (rawGroup === 'EXCLUSIVE' || rawGroup.includes('EXCLUSIVE')) {
+  // 0. Strict Ingredient Exclusion
+  if (rawGroup === 'RAW_INGREDIENTS' || rawGroup === 'INGREDIENT' || rawGroup === 'RAW_INGREDIENT') {
+    return 'RAW_INGREDIENTS';
+  }
+
+  // 1. If explicitly marked as STANDARD or EXCLUSIVE
+  if (rawGroup === 'STANDARD' || rawGroup === 'EXCLUSIVE' || rawGroup.includes('EXCLUSIVE')) {
     return 'EXCLUSIVE';
   }
 
-  // 2. If the item explicitly belongs to a workspace, respect it.
-  const ws = String(item.workspaceId || item.workspace_id || item.workspace || '').toUpperCase();
-  if (ws === 'BAR_GRILL' || ws === 'RESTAURANT') {
-    return ws;
-  }
+  // 2. Direct mapping to exact product groups
+  if (rawGroup === 'FOOD') return 'FOOD';
+  if (rawGroup === 'DRINKS' || rawGroup === 'DRINK') return 'DRINKS';
+  if (rawGroup === 'BAR') return 'BAR';
+  if (rawGroup === 'GRILL') return 'GRILL';
 
-  // 3. Fallback to product group heuristics
-  if (rawGroup === 'BAR_GRILL' || rawGroup === 'BAR' || rawGroup === 'GRILL' || rawGroup.includes('BAR') || rawGroup.includes('GRILL') || rawGroup.includes('BEVERAGE') || rawGroup.includes('DRINK') || rawGroup.includes('WINE') || rawGroup.includes('COCKTAIL') || rawGroup.includes('BEER') || rawGroup.includes('SUYA') || rawGroup.includes('BURGER') || rawGroup.includes('PATTY') || rawGroup.includes('RIB') || rawGroup.includes('BBQ') || rawGroup.includes('STEAK')) {
-    return 'BAR_GRILL';
+  // 3. Fallback heuristics for legacy data
+  if (rawGroup === 'BAR_GRILL' || rawGroup.includes('BEVERAGE') || rawGroup.includes('WINE') || rawGroup.includes('COCKTAIL') || rawGroup.includes('BEER')) {
+    return 'BAR';
+  }
+  if (rawGroup.includes('GRILL') || rawGroup.includes('SUYA') || rawGroup.includes('BURGER') || rawGroup.includes('PATTY') || rawGroup.includes('RIB') || rawGroup.includes('BBQ') || rawGroup.includes('STEAK')) {
+    return 'GRILL';
   }
   if (rawGroup === 'RESTAURANT' || rawGroup === 'KITCHEN' || rawGroup.includes('RESTAURANT') || rawGroup.includes('KITCHEN') || rawGroup.includes('SOUP') || rawGroup.includes('RICE')) {
-    return 'RESTAURANT';
-  }
-  if (rawGroup === '' || rawGroup === 'KITCHEN' || rawGroup === 'UNKNOWN') {
-    return 'RESTAURANT';
+    return 'FOOD'; // Assume legacy RESTAURANT/KITCHEN items are FOOD
   }
 
   // 4. Fallback by item name analysis
   const name = String(item.name || item.itemName || '').toUpperCase();
   if (name.includes('NEGRONI') || name.includes('BEER') || name.includes('WINE') || name.includes('GIN') || name.includes('COCKTAIL') || name.includes('CHAPMAN') || name.includes('PALM WINE') || name.includes('PINT') || name.includes('IPA') || name.includes('LAGER') || name.includes('WHISKY') || name.includes('VODKA') || name.includes('RUM') || name.includes('TEQUILA') || name.includes('JUICE') || name.includes('WATER') || name.includes('SODA') || name.includes('TONIC')) {
-    return 'BAR_GRILL';
+    return 'BAR';
   }
   if (name.includes('TOMAHAWK') || name.includes('RIBEYE') || name.includes('STEAK') || name.includes('RIBS') || name.includes('BURGER') || name.includes('GRILL') || name.includes('SUYA') || name.includes('PATTY') || name.includes('ASPARAGUS SALAD') || name.includes('WINGS') || name.includes('SKEWER') || name.includes('BBQ')) {
-    return 'BAR_GRILL';
+    return 'GRILL';
   }
 
-  return 'RESTAURANT';
+  // 5. Default
+  return 'FOOD';
 }
 
 /**

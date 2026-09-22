@@ -290,6 +290,7 @@ class SettingsStore {
         if (data.phone)            merged.global.phone          = data.phone;
         if (data.email)            merged.global.email          = data.email;
         if (data.address)          merged.global.address        = data.address;
+        if (data.local_access_url) merged.global.localAccessUrl = data.local_access_url;
 
         // Also handle nested blobs if full settings were previously saved
         if (data.global)   merged.global   = { ...merged.global, ...data.global };
@@ -406,6 +407,19 @@ class SettingsStore {
     return {
       offline: !!this.state.hardware.isExclusivePrinterOffline,
       fallbackId: this.state.hardware.exclusivePrinterOfflineFallbackId || null
+    };
+  }
+
+  setGrillPrinterOffline(offline, fallbackId = null) {
+    this.state.hardware.isGrillPrinterOffline = !!offline;
+    this.state.hardware.grillPrinterOfflineFallbackId = offline ? (fallbackId || null) : null;
+    this._notify();
+  }
+
+  getGrillPrinterOffline() {
+    return {
+      offline: !!this.state.hardware.isGrillPrinterOffline,
+      fallbackId: this.state.hardware.grillPrinterOfflineFallbackId || null
     };
   }
 

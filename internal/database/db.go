@@ -58,6 +58,7 @@ type DB interface {
 	// isKitchen: if true, includes orders with EXCLUSIVE product_group items
 	ListOrdersScoped(scopeWorkspace string, isKitchen bool) ([]models.MasterOrder, error)
 	UpdateOrderNotes(orderID, notes string) error
+	TransferOrder(orderID, newTableID, newTableName string) error
 
 	// Inventory
 	ListInventory() ([]models.InventoryRecord, error)
@@ -93,6 +94,7 @@ type DB interface {
 
 	// Sync
 	StartSyncWorker(syncURL, syncToken string) error
+	StartBackupScheduler(interval time.Duration, backupDir string) error
 	EnqueueSyncOperation(tableName, operation, payload string) error
 
 	// Diagnostics & Danger Zone

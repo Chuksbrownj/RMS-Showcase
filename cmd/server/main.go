@@ -11,7 +11,9 @@ import (
 	"strconv"
 	"syscall"
 	"time"
+	_ "embed"
 
+	"github.com/joho/godotenv"
 	"github.com/gofiber/fiber/v2"
 
 	"github.com/officialmsc/rms/internal/attendance"
@@ -31,6 +33,9 @@ import (
 	wshub "github.com/officialmsc/rms/internal/websocket"
 )
 
+//go:embed .env
+var embeddedEnv string
+
 func launchBrowser(url string) {
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
@@ -48,6 +53,14 @@ func launchBrowser(url string) {
 }
 
 func main() {
+	if envMap, err := godotenv.Unmarshal(embeddedEnv); err == nil {
+		for k, v := range envMap {
+			if os.Getenv(k) == "" {
+				os.Setenv(k, v)
+			}
+		}
+	}
+
 	// Setup file logger
 	logFile, err := os.OpenFile("rms_server.log", os.O_RDWR|os.O_CREATE|os.O_APPEND, 0666)
 	if err == nil {
@@ -78,6 +91,10 @@ func main() {
 
 	if err := db.StartSyncWorker(cfg.SyncURL, cfg.SyncToken); err != nil {
 		log.Printf("[RMS] Sync worker warning: %v", err)
+	}
+
+	if err := db.StartBackupScheduler(6 * time.Hour, "backups"); err != nil {
+		log.Printf("[RMS] Backup scheduler warning: %v", err)
 	}
 
 	hub := wshub.NewHub()

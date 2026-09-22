@@ -656,7 +656,8 @@ func (h *Handler) PrintKitchen(c *fiber.Ctx) error {
 	hasExclusive := false
 
 	for _, item := range req.Items {
-		if strings.ToUpper(string(item.ProductGroup)) == string(models.ProductGroupExclusive) {
+		pg := strings.ToUpper(string(item.ProductGroup))
+		if pg == "EXCLUSIVE" || pg == "STANDARD" {
 			hasExclusive = true
 			foundInDB := false
 			for i := range order.SubTickets {
@@ -887,4 +888,196 @@ func (h *Handler) UpdateOrderNotes(c *fiber.Ctx) error {
 		"order_id":     orderID,
 		"server_notes": notes,
 	})
+}
+
+// PrintGrill routes grill items to the designated grill printer
+func (h *Handler) PrintGrill(c *fiber.Ctx) error {
+	var req struct {
+		OrderID           string             `json:"order_id"`
+		WorkspaceID       string             `json:"workspace_id"`
+		FallbackPrinterID string             `json:"fallback_printer_id"`
+		Items             []models.OrderItem `json:"items"`
+	}
+
+	if err := c.BodyParser(&req); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, "invalid payload")
+	}
+
+	if req.OrderID == "" || len(req.Items) == 0 {
+		return fiber.NewError(fiber.StatusBadRequest, "order_id and items are required")
+	}
+
+	order, err := h.db.GetOrder(req.OrderID)
+	if err != nil {
+		return fiber.NewError(fiber.StatusNotFound, "order not found")
+	}
+	if order.WorkspaceID != "" {
+		if err := middleware.ValidateWorkspaceAccess(c, string(order.WorkspaceID)); err != nil {
+			return err
+		}
+	}
+
+	now := time.Now()
+	
+	subTicketsToPrint := make(map[string]*models.SubTicket)
+	needsDBUpdate := false
+
+	unmappedItems := make(map[models.EntityID][]models.OrderItem)
+	hasGrill := false
+
+	for _, item := range req.Items {
+		if strings.ToUpper(string(item.ProductGroup)) == "GRILL" {
+			hasGrill = true
+			foundInDB := false
+			for i := range order.SubTickets {
+				for _, stItem := range order.SubTickets[i].Items {
+					if stItem.ItemID == item.ItemID {
+						subTicketsToPrint[order.SubTickets[i].SubTicketID] = &order.SubTickets[i]
+						foundInDB = true
+						break
+					}
+				}
+				if foundInDB {
+					break
+				}
+			}
+			
+			if !foundInDB {
+				entity := models.EntityGrill
+				unmappedItems[entity] = append(unmappedItems[entity], item)
+			}
+		}
+	}
+
+	if !hasGrill {
+		return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": "ok", "message": "no grill items to print"})
+	}
+
+	// Resolve the GRILL printer for this workspace
+	var grillPrinterID string
+	printers, _ := h.db.GetPrintersByWorkspace(req.WorkspaceID)
+	for _, p := range printers {
+		if p.Enabled && strings.ToUpper(p.Role) == "GRILL" {
+			grillPrinterID = p.ID
+			break
+		}
+	}
+	if grillPrinterID == "" {
+		grillPrinterID = req.FallbackPrinterID
+	}
+
+	for entityID, items := range unmappedItems {
+		var targetPrinterIDs []string
+		if grillPrinterID != "" {
+			targetPrinterIDs = append(targetPrinterIDs, grillPrinterID)
+		}
+
+		st := models.SubTicket{
+			SubTicketID:      fmt.Sprintf("sub_%s", generateShortID()),
+			ParentOrderID:    req.OrderID,
+			TableID:          order.TableID,
+			TableLabel:       order.TableLabel,
+			OrderNumber:      order.OrderNumber,
+			OriginWorkspace:  models.WorkspaceID(req.WorkspaceID),
+			EntityID:         entityID,
+			TargetPrinterIDs: targetPrinterIDs,
+			Items:            items,
+			Status:           models.SubTicketPending,
+			CreatedAt:        now,
+		}
+		
+		order.SubTickets = append(order.SubTickets, st)
+		subTicketsToPrint[st.SubTicketID] = &order.SubTickets[len(order.SubTickets)-1]
+		needsDBUpdate = true
+	}
+
+	if grillPrinterID != "" {
+		for _, st := range subTicketsToPrint {
+			hasPrinter := false
+			for _, pid := range st.TargetPrinterIDs {
+				if pid == grillPrinterID {
+					hasPrinter = true
+					break
+				}
+			}
+			if !hasPrinter {
+				st.TargetPrinterIDs = append(st.TargetPrinterIDs, grillPrinterID)
+				needsDBUpdate = true
+			}
+		}
+	}
+
+	if needsDBUpdate {
+		if err := h.db.PersistOrder(order); err != nil {
+			log.Printf("[ORDER] db persist failed for order %s: %v", order.OrderID, err)
+		}
+	}
+
+	var printErrors []error
+
+	for _, st := range subTicketsToPrint {
+		h.hub.BroadcastKDSNewSubticket(st.EntityID, *st)
+		
+		if err := h.printer.PrintSubTicket(*st); err != nil {
+			log.Printf("[ORDER] print failed for sub-ticket %s: %v", st.SubTicketID, err)
+			printErrors = append(printErrors, err)
+		}
+	}
+
+	if len(printErrors) > 0 {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
+			"status": "PRINTER_UNREACHABLE",
+			"error":  fmt.Sprintf("grill printer failed: %v", printErrors[0]),
+		})
+	}
+
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{
+		"status":      "ok",
+		"message":     fmt.Sprintf("sent %d sub-tickets to grill", len(subTicketsToPrint)),
+		"sub_tickets": subTicketsToPrint,
+	})
+}
+
+func (h *Handler) TransferOrder(c *fiber.Ctx) error {
+	orderID := c.Params("orderID")
+	
+	var req struct {
+		TableID   string `json:"table_id"`
+		TableName string `json:"table_name"`
+	}
+	
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid request body"})
+	}
+
+	order, err := h.db.GetOrder(orderID)
+	if err != nil || order == nil {
+		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "Order not found"})
+	}
+
+	oldTableID := order.TableID
+
+	if err := h.db.TransferOrder(orderID, req.TableID, req.TableName); err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	// Update table statuses
+	if oldTableID != "" {
+		activeOrders, err := h.db.GetActiveOrders(oldTableID, "", string(order.WorkspaceID))
+		if err == nil && len(activeOrders) == 0 {
+			if err := h.db.UpdateTableStatus(oldTableID, "AVAILABLE"); err == nil {
+				h.hub.BroadcastTableUpdated(fiber.Map{"table_id": oldTableID, "status": "AVAILABLE"})
+			}
+		}
+	}
+
+	if req.TableID != "" {
+		if err := h.db.UpdateTableStatus(req.TableID, "OCCUPIED"); err == nil {
+			h.hub.BroadcastTableUpdated(fiber.Map{"table_id": req.TableID, "status": "OCCUPIED"})
+		}
+	}
+
+	h.hub.BroadcastOrderUpdated(orderID, "transferred")
+
+	return c.JSON(fiber.Map{"success": true})
 }

@@ -9,6 +9,7 @@ type PrinterConfig struct {
 	Port        int    `json:"port"`      // Only for WIFI
 	IsDefault   bool   `json:"is_default"` // For fallback routing
 	Enabled     bool   `json:"enabled"`
+	Role        string `json:"role"`       // "RECEIPT", "KITCHEN", "GRILL"
 }
 
 type PrintJobStatus string
