@@ -24,6 +24,10 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: Create dummy .env for embedding
+        shell: pwsh
+        run: New-Item -ItemType File -Force -Path cmd/server/.env | Out-Null
+
       - name: Build rms-server.exe (pure-Go SQLite)
         shell: pwsh
         run: |
