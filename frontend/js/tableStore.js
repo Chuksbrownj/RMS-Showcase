@@ -163,15 +163,16 @@ class TableStore {
     }
   }
 
-  async _syncToBackend(state) {
+  async _syncToBackend(state, force = false) {
     if (!isAuthenticated() || !getToken()) return;
     if (this._syncDisabled) return; // Fail-safe check
     
     if (this._syncTimeout) {
       clearTimeout(this._syncTimeout);
+      this._syncTimeout = null;
     }
-    
-    this._syncTimeout = setTimeout(async () => {
+
+    const doSync = async () => {
       try {
         // Data migration sanitization: fix camelCase property from earlier bug
         const sanitizedTables = state.tables.map(t => {
@@ -181,6 +182,7 @@ class TableStore {
 
         const res = await fetch('/api/v1/tables/layout', {
           method: 'PUT',
+          keepalive: true,
           headers: {
             'Authorization': `Bearer ${getToken()}`,
             'Content-Type': 'application/json'
@@ -198,10 +200,17 @@ class TableStore {
         }
       } catch (err) {
         console.warn('[TableStore] Failed to sync tables to backend:', err);
-      } finally {
-        this._syncTimeout = null;
       }
-    }, 400);
+    };
+
+    if (force) {
+      return doSync();
+    } else {
+      this._syncTimeout = setTimeout(() => {
+        this._syncTimeout = null;
+        doSync();
+      }, 400);
+    }
   }
 
   _notify(skipBackend = false) {

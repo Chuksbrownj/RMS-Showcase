@@ -210,8 +210,12 @@ func (h *StaffHandler) Update(c *fiber.Ctx) error {
 	}
 
 	// Validate workspace/role combination if either is being updated
-	if payload.WorkspaceID != "" || payload.Role != "" {
-		if err := validateStaffWorkspace(payload.Role, payload.WorkspaceID); err != nil {
+	if (payload.WorkspaceID != nil && *payload.WorkspaceID != "") || payload.Role != "" {
+		wsToValidate := ""
+		if payload.WorkspaceID != nil {
+			wsToValidate = *payload.WorkspaceID
+		}
+		if err := validateStaffWorkspace(payload.Role, wsToValidate); err != nil {
 			return fiber.NewError(fiber.StatusBadRequest, err.Error())
 		}
 	}
@@ -222,7 +226,11 @@ func (h *StaffHandler) Update(c *fiber.Ctx) error {
 
 	h.hub.BroadcastStaffUpdated(fiber.Map{"id": userID, "action": "updated"})
 
-	return c.JSON(fiber.Map{"id": userID, "workspace_id": payload.WorkspaceID})
+	wsID := ""
+	if payload.WorkspaceID != nil {
+		wsID = *payload.WorkspaceID
+	}
+	return c.JSON(fiber.Map{"id": userID, "workspace_id": wsID})
 }
 
 func (h *StaffHandler) Delete(c *fiber.Ctx) error {

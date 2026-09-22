@@ -15,7 +15,7 @@ import { formatCurrency } from '../formatCurrency.js';
 import { CATEGORIES, resolveItemCategory, calculateCategoryMetrics } from '../utils/categoryHelper.js';
 import { getCategoryColor } from '../utils/helpers.js';
 import { openCashDrawerAuditModal } from '../components/cashDrawerAuditModal.js';
-import { getWorkspaceId } from '../auth.js';
+import { getWorkspaceId, getToken } from '../auth.js';
 
 let unsubscribe = null;
 let unsubscribeQueue = null;
@@ -314,9 +314,9 @@ function renderTransactions(el) {
               const ws = typeof getWorkspaceId === 'function' ? getWorkspaceId() : '';
               let allowedCategories = CATEGORIES;
               if (ws === 'BAR_GRILL') {
-                allowedCategories = CATEGORIES.filter(c => c.id !== 'RESTAURANT');
+                allowedCategories = CATEGORIES.filter(c => c.scope === 'ALL' || c.scope === 'BAR_GRILL');
               } else if (ws === 'RESTAURANT') {
-                allowedCategories = CATEGORIES.filter(c => c.id !== 'BAR_GRILL');
+                allowedCategories = CATEGORIES.filter(c => c.scope === 'ALL' || c.scope === 'RESTAURANT');
               }
               return allowedCategories.map(cat => `
                 <button class="category-pill ${selectedCategory === cat.id ? 'category-pill--active' : ''}" data-cat="${cat.id}">
@@ -382,6 +382,44 @@ function bindFilterEvents(el) {
   // X / Z-Report trigger
   el.querySelector('#btn-tx-audit-modal')?.addEventListener('click', () => {
     openCashDrawerAuditModal({ mode: 'Z_REPORT' });
+  });
+
+  // Export CSV trigger
+  el.querySelector('#btn-export-transactions')?.addEventListener('click', async () => {
+    try {
+      const ws = typeof getWorkspaceId === 'function' ? getWorkspaceId() : '';
+      const headers = {
+        'Authorization': 'Bearer ' + (getToken() || '')
+      };
+      if (ws) {
+        headers['X-Workspace-ID'] = ws;
+      }
+      
+      const res = await fetch('/api/v1/transactions/export', { headers });
+      if (!res.ok) throw new Error('Export failed with status ' + res.status);
+      
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.style.display = 'none';
+      a.href = url;
+      
+      let filename = `transactions_export_${new Date().toISOString().split('T')[0]}.csv`;
+      const contentDisposition = res.headers.get('Content-Disposition');
+      if (contentDisposition) {
+        const match = contentDisposition.match(/filename="?([^"]+)"?/);
+        if (match && match[1]) filename = match[1];
+      }
+      
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      window.URL.revokeObjectURL(url);
+      a.remove();
+    } catch (err) {
+      if (typeof showToast === 'function') showToast('Failed to export transactions', 'error');
+      console.error('[Export]', err);
+    }
   });
 
   // Preset date filter buttons

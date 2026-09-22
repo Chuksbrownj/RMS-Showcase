@@ -181,5 +181,5 @@ type UpdateStaffPayload struct {
 	Status                 string  `json:"status,omitempty"`
 	FingerprintID          *int    `json:"fingerprintId,omitempty"` // pointer to allow 0
 	FingerprintTemplate    string  `json:"fingerprint_template,omitempty"`
-	WorkspaceID            string  `json:"workspace_id,omitempty"`
+	WorkspaceID            *string `json:"workspace_id"`
 }

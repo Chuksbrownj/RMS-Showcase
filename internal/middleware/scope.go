@@ -138,10 +138,16 @@ func ScopeGuard() fiber.Handler {
 		switch scope.Role {
 		case models.RoleSuperadmin, models.RoleAdmin, models.RoleManager:
 			log.Printf("[SCOPE CHECK] Role: %s, Workspace: %s (from JWT)", scope.Role, scope.WorkspaceScope)
+			
 			// Global roles: can access all workspaces
-			// BUT if workspace_id is explicitly set in JWT (e.g., after workspace switch),
+			// BUT if workspace_id is explicitly requested via header (e.g. frontend workspace switch),
 			// respect it and scope the user to that workspace for strict isolation
-			if scope.WorkspaceScope != "" {
+			reqWsID := c.Get("X-Workspace-ID")
+			if reqWsID != "" && models.IsValidWorkspace(models.WorkspaceID(reqWsID)) {
+				scope.IsGlobal = false
+				scope.WorkspaceScope = reqWsID
+				log.Printf("[SCOPE CHECK] Super Admin/Manager dynamically SCOPED to requested workspace via header: %s", scope.WorkspaceScope)
+			} else if scope.WorkspaceScope != "" {
 				// Workspace explicitly set in JWT - scope to that workspace for strict isolation
 				scope.IsGlobal = false
 				log.Printf("[SCOPE CHECK] Super Admin/Manager SCOPED to workspace: %s", scope.WorkspaceScope)

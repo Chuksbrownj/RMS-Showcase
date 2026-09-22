@@ -50,9 +50,10 @@ export function mountStaff(el) {
         <span class="material-symbols-outlined text-error" style="font-size:48px; margin-bottom:16px;">error</span>
         <h2 class="text-headline-md text-error">Failed to load Staff</h2>
         <p class="text-body-md text-on-surface-variant mt-2 mb-4">${window.__appError || 'Unknown error'}</p>
-        <button class="btn btn-primary" onclick="location.reload()">Retry</button>
+        <button class="btn btn-primary btn-retry-reload">Retry</button>
       </div>
     `;
+    el.querySelector('.btn-retry-reload')?.addEventListener('click', () => location.reload());
     return;
   }
 

@@ -485,7 +485,7 @@ function renderTablesOnCanvas(forcedZone = undefined) {
                   box-shadow:${sc.glow}; cursor:${isEditorMode ? 'grab' : 'pointer'};
                   transition: border-color 0.2s, transform 0.15s;
                   display:flex; flex-direction:column; align-items:center; justify-content:center;
-                  transform:rotate(${t.rotation}deg); user-select:none;
+                  transform:rotate(${t.rotation}deg); user-select:none; touch-action:none;
                   ${isSelected ? 'z-index:10; outline:2px solid #FFB703; outline-offset:2px;' : ''}"
            ${isEditorMode ? 'draggable="true"' : ''}>
 
@@ -854,6 +854,9 @@ function renderTablePaymentModal(tableId) {
 function bindShellEvents(el) {
   // Mode toggle
   el.querySelector('#btn-toggle-mode')?.addEventListener('click', () => {
+    if (isEditorMode && unsavedLayout) {
+      el.querySelector('#btn-save-layout')?.click();
+    }
     isEditorMode = !isEditorMode;
     tableStore.isEditing = isEditorMode;
     selectedTableId = null;
@@ -861,6 +864,20 @@ function bindShellEvents(el) {
     editorPanelTab = 'add';
     unsavedLayout = false;
     renderCurrentView(el);
+  });
+
+  window.addEventListener('beforeunload', () => {
+    if (unsavedLayout) {
+      tableStore.state.tables.forEach(t => {
+        if (String(t.id).startsWith('temp-')) {
+          t.id = t.id.replace('temp-', 'tbl_');
+        }
+      });
+      tableStore._save(tableStore.state);
+      if (typeof tableStore._syncToBackend === 'function') {
+        tableStore._syncToBackend(tableStore.state, true);
+      }
+    }
   });
 
   // Save Layout
@@ -872,7 +889,7 @@ function bindShellEvents(el) {
     });
     tableStore._save(tableStore.state);
     if (typeof tableStore._syncToBackend === 'function') {
-      tableStore._syncToBackend(tableStore.state);
+      tableStore._syncToBackend(tableStore.state, true);
     }
     unsavedLayout = false;
     showToast('Layout saved successfully', 'success');
@@ -1102,7 +1119,8 @@ function bindShellEvents(el) {
     const table = tableStore.getTableById(selectedTableId);
     if (table) {
       const newTable = tableStore.addTable({
-        zoneId: table.zoneId,
+        zone_id: table.zone_id || table.zoneId,
+        workspace_id: table.workspace_id || table.workspaceId,
         shape: table.shape,
         capacity: table.capacity,
         width: table.width,

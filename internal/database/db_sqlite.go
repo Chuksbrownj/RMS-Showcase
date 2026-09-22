@@ -1932,8 +1932,12 @@ func (s *sqliteDB) UpdateStaff(userID string, payload models.UpdateStaffPayload)
 	}
 	// Always include workspace_id in the update so the field can be set to empty (Global)
 	// or changed to a specific workspace. The frontend always sends the current value.
-	cols = append(cols, col{"workspace_id", payload.WorkspaceID})
-	log.Printf("[DB] UpdateStaff: userID=%s, workspace_id=%s", userID, payload.WorkspaceID)
+	if payload.WorkspaceID != nil {
+		cols = append(cols, col{"workspace_id", *payload.WorkspaceID})
+		log.Printf("[DB] UpdateStaff: userID=%s, workspace_id=%s", userID, *payload.WorkspaceID)
+	} else {
+		log.Printf("[DB] UpdateStaff: userID=%s, workspace_id unchanged", userID)
+	}
 
 	if len(cols) == 0 {
 		return nil

@@ -1983,9 +1983,11 @@ function bindEvents(el) {
           const shouldBeGrill = selectedIds.includes(p.id);
           const isGrill = p.role === 'GRILL';
           if (shouldBeGrill && !isGrill) {
-            return fetch(`/api/v1/printers/${p.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getToken()}` }, body: JSON.stringify({ role: 'GRILL' }) });
+            const updated = { ...p, role: 'GRILL' };
+            return fetch(`/api/v1/printers/${p.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getToken()}` }, body: JSON.stringify(updated) });
           } else if (!shouldBeGrill && isGrill) {
-            return fetch(`/api/v1/printers/${p.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getToken()}` }, body: JSON.stringify({ role: 'RECEIPT' }) });
+            const updated = { ...p, role: 'RECEIPT' };
+            return fetch(`/api/v1/printers/${p.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getToken()}` }, body: JSON.stringify(updated) });
           }
           return Promise.resolve();
         });

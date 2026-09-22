@@ -219,7 +219,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     touchStartY = 0;
     touchMoveY = 0;
     isPtrTriggered = false;
-  });
+  }
 
     // Touch Events
   document.addEventListener('touchstart', (e) => {
