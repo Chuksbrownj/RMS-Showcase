@@ -102,9 +102,23 @@ document.addEventListener('DOMContentLoaded', async () => {
     globalRefreshBtn.addEventListener('click', async () => {
       globalRefreshBtn.style.transform = 'rotate(180deg)';
       try {
-        await bootstrapApp();
+        // Clear all Service Worker caches (Hard Refresh)
+        if ('caches' in window) {
+          const cacheNames = await caches.keys();
+          await Promise.all(cacheNames.map(name => caches.delete(name)));
+        }
+        // If a new service worker is waiting, force it to activate
+        if (navigator.serviceWorker) {
+          const reg = await navigator.serviceWorker.getRegistration();
+          if (reg && reg.waiting) {
+            reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+          }
+        }
+        // Reload the page bypassing cache
+        window.location.reload(true);
       } catch (err) {
-        console.error('Refresh failed:', err);
+        console.error('Hard refresh failed:', err);
+        window.location.reload(); // Fallback reload
       } finally {
         setTimeout(() => {
           globalRefreshBtn.style.transform = '';
@@ -113,7 +127,97 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
-  // 3. Hydrate App State in background so screens can mount immediately (and show skeletons)
+  // 3. Setup Pull-to-Refresh Gesture
+  let touchStartY = 0;
+  let touchMoveY = 0;
+  const ptrIndicator = document.getElementById('ptr-indicator');
+  const ptrIcon = document.getElementById('ptr-icon');
+  const PTR_THRESHOLD = 80;
+  let isPtrTriggered = false;
+
+  function isAtTop(el) {
+    let current = el;
+    while (current && current !== document.body && current !== document.documentElement) {
+      if (current.scrollTop > 0) return false;
+      current = current.parentElement;
+    }
+    return window.scrollY === 0;
+  }
+
+  document.addEventListener('touchstart', (e) => {
+    if (isAtTop(e.target)) {
+      touchStartY = e.touches[0].clientY;
+      isPtrTriggered = false;
+      if (ptrIndicator) {
+        ptrIndicator.style.transition = 'none';
+        if(ptrIcon) ptrIcon.style.transition = 'none';
+      }
+    } else {
+      touchStartY = 0;
+    }
+  }, { passive: true });
+
+  document.addEventListener('touchmove', (e) => {
+    if (touchStartY === 0) return;
+    touchMoveY = e.touches[0].clientY;
+    const pullDistance = touchMoveY - touchStartY;
+
+    if (pullDistance > 0 && isAtTop(e.target)) {
+      if (e.cancelable) e.preventDefault();
+      
+      const limitedDistance = Math.min(pullDistance * 0.4, 100);
+      if (ptrIndicator) {
+        ptrIndicator.style.opacity = Math.min(pullDistance / PTR_THRESHOLD, 1);
+        ptrIndicator.style.top = `${-50 + limitedDistance}px`;
+        if(ptrIcon) ptrIcon.style.transform = `rotate(${limitedDistance * 4}deg)`;
+      }
+
+      if (pullDistance > PTR_THRESHOLD) {
+        isPtrTriggered = true;
+      } else {
+        isPtrTriggered = false;
+      }
+    }
+  }, { passive: false });
+
+  document.addEventListener('touchend', async () => {
+    if (touchStartY === 0) return;
+
+    if (ptrIndicator) {
+      ptrIndicator.style.transition = 'top 0.3s, opacity 0.3s';
+      if(ptrIcon) ptrIcon.style.transition = 'transform 0.3s';
+      
+      if (isPtrTriggered) {
+        ptrIndicator.style.top = '20px';
+        if(ptrIcon) ptrIcon.style.transform = 'rotate(1080deg)';
+        
+        try {
+          if ('caches' in window) {
+            const cacheNames = await caches.keys();
+            await Promise.all(cacheNames.map(name => caches.delete(name)));
+          }
+          if (navigator.serviceWorker) {
+            const reg = await navigator.serviceWorker.getRegistration();
+            if (reg && reg.waiting) {
+              reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+            }
+          }
+          window.location.reload(true);
+        } catch (err) {
+          window.location.reload();
+        }
+      } else {
+        ptrIndicator.style.top = '-50px';
+        ptrIndicator.style.opacity = '0';
+      }
+    }
+    
+    touchStartY = 0;
+    touchMoveY = 0;
+    isPtrTriggered = false;
+  });
+
+  // 4. Hydrate App State in background so screens can mount immediately (and show skeletons)
   window.__appStatus = 'LOADING';
   window.__appError = null;
   

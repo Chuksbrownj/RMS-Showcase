@@ -53,6 +53,13 @@
 </head>
 <body>
 
+  <!-- Pull to Refresh Indicator -->
+  <div id="ptr-indicator" style="position: fixed; top: -50px; left: 0; right: 0; display: flex; justify-content: center; align-items: center; z-index: 9999; transition: top 0.2s, opacity 0.2s; opacity: 0; pointer-events: none;">
+    <div style="background: var(--color-surface, #fff); box-shadow: 0 4px 12px rgba(0,0,0,0.15); border-radius: 50%; width: 40px; height: 40px; display: flex; justify-content: center; align-items: center; color: var(--color-on-surface, #333);">
+      <span class="material-symbols-outlined" id="ptr-icon" style="transition: transform 0.2s; font-size: 24px;">refresh</span>
+    </div>
+  </div>
+
   <!-- Offline Banner -->
   <div id="offline-banner" class="offline-banner">
     <span class="material-symbols-outlined">wifi_off</span>

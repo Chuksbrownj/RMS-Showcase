@@ -6,7 +6,7 @@ import (
 )
 
 func main() {
-	db, err := database.NewSQLiteDB("C:\\Users\\HP Zbook Studio\\Desktop\\RMS\\RMS\\rms.db")
+	db, err := database.Open("C:\\Users\\HP Zbook Studio\\Desktop\\RMS\\RMS\\rms.db", "")
 	if err != nil {
 		fmt.Println("Error:", err)
 		return
