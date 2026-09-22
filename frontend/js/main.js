@@ -144,31 +144,33 @@ document.addEventListener('DOMContentLoaded', async () => {
     return window.scrollY === 0;
   }
 
-  document.addEventListener('touchstart', (e) => {
-    if (isAtTop(e.target)) {
-      touchStartY = e.touches[0].clientY;
-      isPtrTriggered = false;
-      if (ptrIndicator) {
-        ptrIndicator.style.transition = 'none';
-        if(ptrIcon) ptrIcon.style.transition = 'none';
-      }
-    } else {
-      touchStartY = 0;
+  function handlePtrStart(y) {
+    touchStartY = y;
+    isPtrTriggered = false;
+    if (ptrIndicator) {
+      document.body.style.transition = 'none';
+      ptrIndicator.style.transition = 'none';
+      if(ptrIcon) ptrIcon.style.transition = 'none';
     }
-  }, { passive: true });
+  }
 
-  document.addEventListener('touchmove', (e) => {
+  function handlePtrMove(y, e) {
     if (touchStartY === 0) return;
-    touchMoveY = e.touches[0].clientY;
+    touchMoveY = y;
     const pullDistance = touchMoveY - touchStartY;
 
     if (pullDistance > 0 && isAtTop(e.target)) {
       if (e.cancelable) e.preventDefault();
       
-      const limitedDistance = Math.min(pullDistance * 0.4, 100);
+      const limitedDistance = Math.min(pullDistance * 0.4, 120);
+      
+      // Move the ENTIRE APP down
+      document.body.style.transform = `translateY(${limitedDistance}px)`;
+
       if (ptrIndicator) {
         ptrIndicator.style.opacity = Math.min(pullDistance / PTR_THRESHOLD, 1);
-        ptrIndicator.style.top = `${-50 + limitedDistance}px`;
+        // Do not move the indicator's Top because it moves with the body!
+        // We just rotate the icon.
         if(ptrIcon) ptrIcon.style.transform = `rotate(${limitedDistance * 4}deg)`;
       }
 
@@ -178,17 +180,17 @@ document.addEventListener('DOMContentLoaded', async () => {
         isPtrTriggered = false;
       }
     }
-  }, { passive: false });
+  }
 
-  document.addEventListener('touchend', async () => {
+  async function handlePtrEnd() {
     if (touchStartY === 0) return;
 
+    document.body.style.transition = 'transform 0.3s cubic-bezier(0.25, 0.8, 0.25, 1)';
     if (ptrIndicator) {
-      ptrIndicator.style.transition = 'top 0.3s, opacity 0.3s';
+      ptrIndicator.style.transition = 'opacity 0.3s';
       if(ptrIcon) ptrIcon.style.transition = 'transform 0.3s';
       
       if (isPtrTriggered) {
-        ptrIndicator.style.top = '20px';
         if(ptrIcon) ptrIcon.style.transform = 'rotate(1080deg)';
         
         try {
@@ -207,15 +209,53 @@ document.addEventListener('DOMContentLoaded', async () => {
           window.location.reload();
         }
       } else {
-        ptrIndicator.style.top = '-50px';
+        document.body.style.transform = 'translateY(0px)';
         ptrIndicator.style.opacity = '0';
       }
+    } else {
+       document.body.style.transform = 'translateY(0px)';
     }
     
     touchStartY = 0;
     touchMoveY = 0;
     isPtrTriggered = false;
   });
+
+    // Touch Events
+  document.addEventListener('touchstart', (e) => {
+    if (isAtTop(e.target)) {
+      handlePtrStart(e.touches[0].clientY);
+    } else {
+      touchStartY = 0;
+    }
+  }, { passive: true });
+
+  document.addEventListener('touchmove', (e) => {
+    handlePtrMove(e.touches[0].clientY, e);
+  }, { passive: false });
+
+  document.addEventListener('touchend', handlePtrEnd);
+
+  // Wheel Events (Trackpad "pull down" using two fingers)
+  let wheelAccumulator = 0;
+  let wheelTimer = null;
+  document.addEventListener('wheel', (e) => {
+    // e.deltaY is negative when scrolling up (pulling down on trackpad)
+    if (e.deltaY < 0 && isAtTop(e.target)) {
+      if (touchStartY === 0) {
+        handlePtrStart(0);
+        wheelAccumulator = 0;
+      }
+      wheelAccumulator += Math.abs(e.deltaY);
+      handlePtrMove(wheelAccumulator, e);
+
+      clearTimeout(wheelTimer);
+      wheelTimer = setTimeout(() => {
+        handlePtrEnd();
+      }, 150);
+    }
+  }, { passive: false });
+
 
   // 4. Hydrate App State in background so screens can mount immediately (and show skeletons)
   window.__appStatus = 'LOADING';
