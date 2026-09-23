@@ -64,9 +64,13 @@ export function mountTables(el) {
         <span class="material-symbols-outlined text-error" style="font-size:48px; margin-bottom:16px;">error</span>
         <h2 class="text-headline-md text-error">Failed to load Tables</h2>
         <p class="text-body-md text-on-surface-variant mt-2 mb-4">${window.__appError || 'Unknown error'}</p>
-        <button class="btn btn-primary" onclick="location.reload()">Retry</button>
+        <button class="btn btn-primary js-retry-btn">Retry</button>
       </div>
     `;
+    setTimeout(() => {
+      const btn = el.querySelector('.js-retry-btn');
+      if (btn) btn.addEventListener('click', () => location.reload());
+    }, 0);
     return;
   }
 

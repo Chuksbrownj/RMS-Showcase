@@ -2614,3 +2614,7 @@
   border: none !important;
   box-shadow: none !important;
 }
+
+.tx-refund-btn:hover { background: rgba(239,68,68,0.1) !important; }
+.tx-print-btn:hover { background: var(--color-surface-container) !important; }
+.tx-expand-btn:hover { background: var(--color-surface-container) !important; }

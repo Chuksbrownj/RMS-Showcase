@@ -83,7 +83,13 @@ class WSClient {
     this._intentional = true;
     clearTimeout(this._retryTimer);
     clearInterval(this._latencyInterval);
-    if (this._socket) this._socket.close();
+    if (this._socket) {
+      if (this._socket.readyState === WebSocket.CONNECTING) {
+        this._socket.addEventListener('open', () => this._socket.close());
+      } else if (this._socket.readyState === WebSocket.OPEN) {
+        this._socket.close();
+      }
+    }
   }
 
   /**

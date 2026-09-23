@@ -63,9 +63,13 @@ export function mountTransactions(el) {
         <span class="material-symbols-outlined text-error" style="font-size:48px; margin-bottom:16px;">error</span>
         <h2 class="text-headline-md text-error">Failed to load Transactions</h2>
         <p class="text-body-md text-on-surface-variant mt-2 mb-4">${window.__appError || 'Unknown error'}</p>
-        <button class="btn btn-primary" onclick="location.reload()">Retry</button>
+        <button class="btn btn-primary js-retry-btn">Retry</button>
       </div>
     `;
+    setTimeout(() => {
+      const btn = el.querySelector('.js-retry-btn');
+      if (btn) btn.addEventListener('click', () => location.reload());
+    }, 0);
     return;
   }
 
@@ -649,15 +653,15 @@ function renderTransactionCard(tx) {
     <!-- Action Buttons -->
     <div style="display:flex; border-top:1px solid var(--color-surface-container-high);">
       
-        <button class="tx-refund-btn" data-tx-id="${tx.id}" style="flex:1; padding:10px 20px; background:rgba(239,68,68,0.05); border:none; border-right:1px solid var(--color-surface-container-high); cursor:pointer; display:flex; align-items:center; justify-content:center; gap:6px; color:#DC2626; font-size:12px; font-weight:700; font-family:var(--font-primary); transition:background var(--duration-fast);" onmouseover="this.style.background='rgba(239,68,68,0.1)'" onmouseout="this.style.background='rgba(239,68,68,0.05)'">
+        <button class="tx-refund-btn" data-tx-id="${tx.id}" style="flex:1; padding:10px 20px; background:rgba(239,68,68,0.05); border:none; border-right:1px solid var(--color-surface-container-high); cursor:pointer; display:flex; align-items:center; justify-content:center; gap:6px; color:#DC2626; font-size:12px; font-weight:700; font-family:var(--font-primary); transition:background var(--duration-fast);">
           <span class="material-symbols-outlined" style="font-size:16px;">currency_exchange</span>
           Refund / Modify
         </button>
-        <button class="tx-print-btn"  data-tx-id="${tx.id}" style="flex:1; padding:10px 20px; background:var(--color-surface-container-low); border:none; border-right:1px solid var(--color-surface-container-high); cursor:pointer; display:flex; align-items:center; justify-content:center; gap:6px; color:var(--color-on-surface); font-size:12px; font-weight:700; font-family:var(--font-primary); transition:background var(--duration-fast);" onmouseover="this.style.background='var(--color-surface-container)'" onmouseout="this.style.background='var(--color-surface-container-low)'">
+        <button class="tx-print-btn"  data-tx-id="${tx.id}" style="flex:1; padding:10px 20px; background:var(--color-surface-container-low); border:none; border-right:1px solid var(--color-surface-container-high); cursor:pointer; display:flex; align-items:center; justify-content:center; gap:6px; color:var(--color-on-surface); font-size:12px; font-weight:700; font-family:var(--font-primary); transition:background var(--duration-fast);">
         <span class="material-symbols-outlined" style="font-size:16px; color:var(--color-on-surface-variant);">print</span>
         Print Receipt
       </button>
-      <button class="tx-expand-btn" style="flex:1; padding:10px 20px; background:var(--color-surface-container-low); border:none; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:6px; color:var(--color-on-surface); font-size:12px; font-weight:700; font-family:var(--font-primary); transition:background var(--duration-fast);" onmouseover="this.style.background='var(--color-surface-container)'" onmouseout="this.style.background='var(--color-surface-container-low)'">
+      <button class="tx-expand-btn" style="flex:1; padding:10px 20px; background:var(--color-surface-container-low); border:none; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:6px; color:var(--color-on-surface); font-size:12px; font-weight:700; font-family:var(--font-primary); transition:background var(--duration-fast);">
         <span class="material-symbols-outlined" style="font-size:16px; color:var(--color-on-surface-variant); transition:transform 0.2s;">expand_more</span>
         View ${itemCount} item${itemCount !== 1 ? 's' : ''}
       </button>

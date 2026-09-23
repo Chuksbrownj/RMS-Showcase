@@ -256,9 +256,14 @@ class PosStore {
           return;
        }
        this._isSyncing = true;
-       const stateToSync = this._pendingSyncState;
+       const stateToSync = this._pendingSyncState || this.state;
        this._pendingSyncState = null;
        
+       if (!stateToSync) {
+         this._isSyncing = false;
+         return;
+       }
+
        try {
          await updateSettings({
            rms_pos_data: JSON.stringify({
