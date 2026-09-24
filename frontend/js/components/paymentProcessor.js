@@ -339,6 +339,8 @@ class PaymentProcessor {
           }
         }
         discountCents = Math.min(discountCents, payerCents);
+        const itemDiscountCents = Math.round((this.orderData.discountAmount || 0) * ratio * 100);
+        const totalDiscountCents = discountCents + itemDiscountCents;
         const netCents = payerCents - discountCents;
         const tipCents = Math.round((payer.tip || 0) * 100);
         
@@ -347,9 +349,9 @@ class PaymentProcessor {
           items: this.orderData.items, // Full cart sent for each row for transparency
           subtotal: Number((this.orderData.subtotal * ratio).toFixed(2)),
           tax: Number((this.orderData.tax * ratio).toFixed(2)),
-          grossAllocation: Number((payerCents / 100).toFixed(2)),
-          discountAmount: Number((discountCents / 100).toFixed(2)),
-          discountType: payer.discountValue > 0 ? payer.discountType : '',
+          grossAllocation: Number(((payerCents + itemDiscountCents) / 100).toFixed(2)),
+          discountAmount: Number((totalDiscountCents / 100).toFixed(2)),
+          discountType: payer.discountValue > 0 ? payer.discountType : (itemDiscountCents > 0 ? 'ITEM_LEVEL' : ''),
           netAmount: Number((netCents / 100).toFixed(2)),
           total: Number((netCents / 100).toFixed(2)), // legacy field maps to net amount
           amountPaid: Number(((netCents + tipCents) / 100).toFixed(2)),

@@ -365,10 +365,13 @@ class PosStore {
     const orderType = this.getOrderType();
     const server = this.getServer();
     
+    const subtotal = items.reduce((sum, c) => sum + ((c.item?.sellingPrice || c.item?.price || 0) * (c.qty || 1)), 0);
+    
     const payload = {
       tableId,
       orderNumber,
       items,
+      total: subtotal,
       orderType,
       serverName: server?.name,
       cartStatus: this.getCartStatus(tableId),
@@ -382,6 +385,13 @@ class PosStore {
       } catch (e) {
         console.warn('[PosStore] Broadcast postMessage error:', e);
       }
+    }
+
+    // Broadcast to backend via WebSocket for hardware kiosk (pole display) clients
+    try {
+      ws.send({ type: eventType, payload });
+    } catch (e) {
+      console.warn('[PosStore] WebSocket broadcast error:', e);
     }
   }
 

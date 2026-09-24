@@ -1,6 +1,8 @@
 package websocket
 
 import (
+	"encoding/json"
+	"fmt"
 	"sync"
 
 	fws "github.com/gofiber/contrib/websocket"
@@ -11,10 +13,11 @@ import (
 type ClientType string
 
 const (
-	ClientCFD       ClientType = "CFD"
-	ClientKDS       ClientType = "KDS"
-	ClientDashboard ClientType = "DASHBOARD"
-	ClientTablet    ClientType = "TABLET"
+	ClientCFD         ClientType = "CFD"
+	ClientKDS         ClientType = "KDS"
+	ClientDashboard   ClientType = "DASHBOARD"
+	ClientTablet      ClientType = "TABLET"
+	ClientTunnelProxy ClientType = "PROXY"
 )
 
 // ClientWorkspace represents the effective workspace context for a WebSocket client.
@@ -38,31 +41,33 @@ func (w *ClientWorkspace) CanAccessWorkspace(workspaceID models.WorkspaceID) boo
 }
 
 type Client struct {
-	conn         *fws.Conn
-	Type         ClientType
-	EntityID     models.EntityID
-	TargetID     string
-	send         chan []byte
-	Workspace    *ClientWorkspace
+	conn           *fws.Conn
+	Type           ClientType
+	EntityID       models.EntityID
+	TargetID       string
+	send           chan []byte
+	Workspace      *ClientWorkspace
 	rawWorkspaceID string // keep for legacy logging only; filtering uses Workspace
 }
 
 type Hub struct {
-	mu         sync.RWMutex
-	clients    map[*Client]struct{}
-	register   chan *Client
-	unregister chan *Client
-	done       chan struct{}
-	stopped    chan struct{}
+	mu            sync.RWMutex
+	clients       map[*Client]struct{}
+	register      chan *Client
+	unregister    chan *Client
+	done          chan struct{}
+	stopped       chan struct{}
+	proxyPrinters map[string]interface{}
 }
 
 func NewHub() *Hub {
 	return &Hub{
-		clients:    make(map[*Client]struct{}),
-		register:   make(chan *Client, 64),
-		unregister: make(chan *Client, 64),
-		done:       make(chan struct{}),
-		stopped:    make(chan struct{}),
+		clients:       make(map[*Client]struct{}),
+		register:      make(chan *Client, 64),
+		unregister:    make(chan *Client, 64),
+		done:          make(chan struct{}),
+		stopped:       make(chan struct{}),
+		proxyPrinters: make(map[string]interface{}),
 	}
 }
 
@@ -79,6 +84,11 @@ func (h *Hub) Run() {
 		case c := <-h.unregister:
 			h.mu.Lock()
 			if _, ok := h.clients[c]; ok {
+				if c.Type == ClientTunnelProxy && c.TargetID != "" {
+					if h.proxyPrinters != nil {
+						delete(h.proxyPrinters, c.TargetID)
+					}
+				}
 				delete(h.clients, c)
 				close(c.send)
 			}
@@ -118,3 +128,38 @@ func (h *Hub) broadcast(payload []byte, filter func(*Client) bool) {
 	}
 }
 
+func (h *Hub) SendToClient(clientID string, messageType EventType, payload interface{}) error {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+
+	var target *Client
+	for c := range h.clients {
+		if c.Type == ClientTunnelProxy && c.TargetID == clientID {
+			target = c
+			break
+		}
+	}
+
+	if target == nil {
+		return fmt.Errorf("client %s is not connected", clientID)
+	}
+
+	data, err := json.Marshal(Event{Type: messageType, Payload: payload})
+	if err != nil {
+		return err
+	}
+
+	select {
+	case target.send <- data:
+		return nil
+	default:
+		go func() { h.unregister <- target }()
+		return fmt.Errorf("client %s connection dropped", clientID)
+	}
+}
+
+func (h *Hub) BroadcastToProxies(messageType EventType, payload interface{}) {
+	h.dispatchEvent(messageType, payload, func(c *Client) bool {
+		return c.Type == ClientTunnelProxy
+	})
+}

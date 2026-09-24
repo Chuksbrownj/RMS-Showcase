@@ -71,7 +71,7 @@ func discoverUSBPrinters() []DiscoveredPrinter {
 
 	if runtime.GOOS == "windows" {
 		// Use Windows spooler to find USB printers
-		names, err := listWindowsPrinters()
+		names, err := ListWindowsPrinters()
 		if err != nil {
 			log.Printf("[DISCOVERY] Windows printer list failed: %v", err)
 			return printers

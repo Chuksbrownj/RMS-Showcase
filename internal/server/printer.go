@@ -184,9 +184,12 @@ func (h *PrinterHandler) TestPrinter(c *fiber.Ctx) error {
 // DiscoverPrinters scans all transports (USB, WiFi, Bluetooth, LAN) for available printers.
 func (h *PrinterHandler) DiscoverPrinters(c *fiber.Ctx) error {
 	printers := printer.DiscoverAll()
+	proxyPrinters := h.router.GetProxyPrinters()
+	
 	return c.JSON(fiber.Map{
 		"printers": printers,
-		"count":    len(printers),
+		"proxy_clients": proxyPrinters,
+		"count":    len(printers) + len(proxyPrinters),
 	})
 }
 

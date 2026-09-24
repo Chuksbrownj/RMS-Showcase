@@ -155,11 +155,11 @@ export async function listOrders() {
  * @param {string} subTicketID
  * @param {string} status — 'PENDING'|'PREPARING'|'READY'|'FULFILLED'
  */
-export async function updateSubTicketStatus(orderID, subTicketID, status) {
+export async function updateSubTicketStatus(orderID, subTicketID, status, inventoryAction) {
   return request(
     'PATCH',
     `/api/v1/orders/${orderID}/subtickets/${subTicketID}/status`,
-    { status }
+    { status, inventory_action: inventoryAction }
   );
 }
 

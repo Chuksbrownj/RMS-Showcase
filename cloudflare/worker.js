@@ -75,9 +75,14 @@ export default {
       return handlePull(env, since);
     }
 
-    // ─── Danger Zone: Factory Reset Operational Data ───
+    // --- Danger Zone: Scoped Workspace Wipe ---
+    if (url.pathname === "/sync/wipe_workspace_data" && request.method === "POST") {
+      return handleWipeWorkspaceData(request, env);
+    }
+
+    // --- Danger Zone: Global wipe disabled ---
     if (url.pathname === "/sync/wipe_operational_data" && request.method === "POST") {
-      return handleWipeOperationalData(env);
+      return jsonResponse({ error: "Global wipes are disabled. Use /sync/wipe_workspace_data with a specific workspace_id." }, 400);
     }
 
     // ─── Single record sync: /sync/<table_name> ───
@@ -97,26 +102,45 @@ export default {
 };
 
 /**
- * Executes bulk DELETE commands on operational tables to clear the cloud database.
+ * DEPRECATED: Global wipe is disabled to prevent accidental total data loss.
  */
 async function handleWipeOperationalData(env) {
-  try {
-    const operationalTables = [
-      "orders",
-      "order_items",
-      "transactions",
-      "held_bills",
-      "print_queue",
-      "cash_drawer_logs"
-    ];
+  return jsonResponse({ error: "Global wipes are disabled. Use /sync/wipe_workspace_data." }, 400);
+}
 
-    const statements = operationalTables.map(table => env.DB.prepare(`DELETE FROM ${table}`));
-    
-    await env.DB.batch(statements);
-    
-    return jsonResponse({ status: "ok", message: "Operational data wiped from cloud database" }, 200);
+/**
+ * Scoped workspace wipe: deletes all operational data for a specific workspace only.
+ * Requires { workspace_id: "RESTAURANT" | "BAR_GRILL" } in the request body.
+ * Rejects requests where workspace_id is missing or equals "ALL".
+ */
+async function handleWipeWorkspaceData(request, env) {
+  let body;
+  try {
+    body = await request.json();
+  } catch (e) {
+    return jsonResponse({ error: "Invalid JSON body" }, 400);
+  }
+
+  const workspaceId = (body.workspace_id || '').toUpperCase().trim();
+  if (!workspaceId || workspaceId === 'ALL') {
+    return jsonResponse({
+      error: "workspace_id is required and must be a specific workspace (e.g. RESTAURANT or BAR_GRILL)."
+    }, 400);
+  }
+
+  try {
+    const scopedStatements = [
+      env.DB.prepare(`DELETE FROM orders WHERE workspace_id = ?`).bind(workspaceId),
+      env.DB.prepare(`DELETE FROM transactions WHERE workspace_id = ?`).bind(workspaceId),
+    ];
+    await env.DB.batch(scopedStatements);
+    return jsonResponse({
+      status: "ok",
+      message: `Operational data for workspace '${workspaceId}' wiped from cloud database`,
+      workspace: workspaceId
+    }, 200);
   } catch (error) {
-    return jsonResponse({ error: "Failed to wipe cloud operational data", details: error.message }, 500);
+    return jsonResponse({ error: "Failed to wipe workspace data", details: error.message }, 500);
   }
 }
 

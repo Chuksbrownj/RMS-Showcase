@@ -42,9 +42,9 @@ func (s *sqliteDB) GetTables(workspaceID string) ([]models.TableZone, []models.T
 
 	var tRows *sql.Rows
 	if workspaceID == "" || workspaceID == "GLOBAL" {
-		tRows, err = s.db.Query(`SELECT id, workspace_id, zone_id, name, table_number, capacity, status, shape, x, y, width, height, enabled, created_at, updated_at FROM tables`)
+		tRows, err = s.db.Query(`SELECT id, workspace_id, zone_id, name, table_number, capacity, status, shape, x, y, width, height, rotation, enabled, created_at, updated_at FROM tables`)
 	} else {
-		tRows, err = s.db.Query(`SELECT id, workspace_id, zone_id, name, table_number, capacity, status, shape, x, y, width, height, enabled, created_at, updated_at FROM tables WHERE workspace_id = ?`, workspaceID)
+		tRows, err = s.db.Query(`SELECT id, workspace_id, zone_id, name, table_number, capacity, status, shape, x, y, width, height, rotation, enabled, created_at, updated_at FROM tables WHERE workspace_id = ?`, workspaceID)
 	}
 	if err != nil {
 		return nil, nil, err
@@ -53,7 +53,7 @@ func (s *sqliteDB) GetTables(workspaceID string) ([]models.TableZone, []models.T
 
 	for tRows.Next() {
 		var t models.Table
-		if err := tRows.Scan(&t.ID, &t.WorkspaceID, &t.ZoneID, &t.Name, &t.TableNumber, &t.Capacity, &t.Status, &t.Shape, &t.X, &t.Y, &t.Width, &t.Height, &t.Enabled, &t.CreatedAt, &t.UpdatedAt); err != nil {
+		if err := tRows.Scan(&t.ID, &t.WorkspaceID, &t.ZoneID, &t.Name, &t.TableNumber, &t.Capacity, &t.Status, &t.Shape, &t.X, &t.Y, &t.Width, &t.Height, &t.Rotation, &t.Enabled, &t.CreatedAt, &t.UpdatedAt); err != nil {
 			return nil, nil, err
 		}
 		tables = append(tables, t)
@@ -67,8 +67,8 @@ func (s *sqliteDB) GetTable(tableID string) (*models.Table, error) {
 	defer s.mu.Unlock()
 
 	var t models.Table
-	err := s.db.QueryRow(`SELECT id, workspace_id, zone_id, name, table_number, capacity, status, shape, x, y, width, height, enabled, created_at, updated_at FROM tables WHERE id = ?`, tableID).
-		Scan(&t.ID, &t.WorkspaceID, &t.ZoneID, &t.Name, &t.TableNumber, &t.Capacity, &t.Status, &t.Shape, &t.X, &t.Y, &t.Width, &t.Height, &t.Enabled, &t.CreatedAt, &t.UpdatedAt)
+	err := s.db.QueryRow(`SELECT id, workspace_id, zone_id, name, table_number, capacity, status, shape, x, y, width, height, rotation, enabled, created_at, updated_at FROM tables WHERE id = ?`, tableID).
+		Scan(&t.ID, &t.WorkspaceID, &t.ZoneID, &t.Name, &t.TableNumber, &t.Capacity, &t.Status, &t.Shape, &t.X, &t.Y, &t.Width, &t.Height, &t.Rotation, &t.Enabled, &t.CreatedAt, &t.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("table not found")
@@ -107,23 +107,31 @@ func (s *sqliteDB) UpdateTableLayout(tables []models.Table, zones []models.Table
 	now := time.Now().Unix()
 
 	// 1. Delete zones not in payload
-	if workspaceID != "" && workspaceID != "GLOBAL" {
-		keptZoneIDs := ""
-		for i, z := range zones {
-			if i > 0 {
-				keptZoneIDs += ","
-			}
-			keptZoneIDs += "'" + strings.ReplaceAll(z.ID, "'", "''") + "'"
+	keptZoneIDs := ""
+	for i, z := range zones {
+		if i > 0 {
+			keptZoneIDs += ","
 		}
+		keptZoneIDs += "'" + strings.ReplaceAll(z.ID, "'", "''") + "'"
+	}
+
+	if workspaceID != "" && workspaceID != "GLOBAL" {
 		if keptZoneIDs != "" {
 			_, err = tx.Exec(fmt.Sprintf(`DELETE FROM table_zones WHERE workspace_id = ? AND id NOT IN (%s)`, keptZoneIDs), workspaceID)
 		} else {
 			_, err = tx.Exec(`DELETE FROM table_zones WHERE workspace_id = ?`, workspaceID)
 		}
-		if err != nil {
-			tx.Rollback()
-			return err
+	} else {
+		// Global mode: delete from all workspaces
+		if keptZoneIDs != "" {
+			_, err = tx.Exec(fmt.Sprintf(`DELETE FROM table_zones WHERE id NOT IN (%s)`, keptZoneIDs))
+		} else {
+			_, err = tx.Exec(`DELETE FROM table_zones`)
 		}
+	}
+	if err != nil {
+		tx.Rollback()
+		return err
 	}
 
 	// 2. Upsert zones
@@ -131,7 +139,11 @@ func (s *sqliteDB) UpdateTableLayout(tables []models.Table, zones []models.Table
 	for _, z := range zones {
 		wid := z.WorkspaceID
 		if wid == "" {
-			wid = workspaceID
+			if workspaceID != "" && workspaceID != "GLOBAL" {
+				wid = workspaceID
+			} else {
+				wid = "RESTAURANT" // default fallback
+			}
 		}
 		zoneWorkspaces[z.ID] = wid
 		_, err := tx.Exec(`INSERT OR REPLACE INTO table_zones (id, workspace_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
@@ -143,7 +155,7 @@ func (s *sqliteDB) UpdateTableLayout(tables []models.Table, zones []models.Table
 	}
 
 	// 2.5 Validation enforcement
-	for _, t := range tables {
+	for i, t := range tables {
 		if t.ZoneID == "" || t.ZoneID == "null" {
 			tx.Rollback()
 			return fmt.Errorf("table %s requires a valid zone_id", t.ID)
@@ -163,29 +175,37 @@ func (s *sqliteDB) UpdateTableLayout(tables []models.Table, zones []models.Table
 			}
 		}
 		if zWsID != tWsID {
-			tx.Rollback()
-			return fmt.Errorf("table %s in workspace %s cannot be assigned to zone %s in workspace %s", t.ID, tWsID, t.ZoneID, zWsID)
+			// Auto-correct table workspace to match its zone
+			tables[i].WorkspaceID = zWsID
 		}
 	}
 
 	// 3. Delete tables not in payload
-	if workspaceID != "" && workspaceID != "GLOBAL" {
-		keptTableIDs := ""
-		for i, t := range tables {
-			if i > 0 {
-				keptTableIDs += ","
-			}
-			keptTableIDs += "'" + strings.ReplaceAll(t.ID, "'", "''") + "'"
+	keptTableIDs := ""
+	for i, t := range tables {
+		if i > 0 {
+			keptTableIDs += ","
 		}
+		keptTableIDs += "'" + strings.ReplaceAll(t.ID, "'", "''") + "'"
+	}
+
+	if workspaceID != "" && workspaceID != "GLOBAL" {
 		if keptTableIDs != "" {
 			_, err = tx.Exec(fmt.Sprintf(`DELETE FROM tables WHERE workspace_id = ? AND id NOT IN (%s)`, keptTableIDs), workspaceID)
 		} else {
 			_, err = tx.Exec(`DELETE FROM tables WHERE workspace_id = ?`, workspaceID)
 		}
-		if err != nil {
-			tx.Rollback()
-			return err
+	} else {
+		// Global mode: delete from all workspaces
+		if keptTableIDs != "" {
+			_, err = tx.Exec(fmt.Sprintf(`DELETE FROM tables WHERE id NOT IN (%s)`, keptTableIDs))
+		} else {
+			_, err = tx.Exec(`DELETE FROM tables`)
 		}
+	}
+	if err != nil {
+		tx.Rollback()
+		return err
 	}
 
 	// 4. Upsert tables
@@ -198,8 +218,8 @@ func (s *sqliteDB) UpdateTableLayout(tables []models.Table, zones []models.Table
 		if t.Enabled {
 			enabledInt = 1
 		}
-		_, err := tx.Exec(`INSERT OR REPLACE INTO tables (id, workspace_id, zone_id, name, table_number, capacity, status, shape, x, y, width, height, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			t.ID, tWsID, t.ZoneID, t.Name, t.TableNumber, t.Capacity, t.Status, t.Shape, t.X, t.Y, t.Width, t.Height, enabledInt, now, now)
+		_, err := tx.Exec(`INSERT OR REPLACE INTO tables (id, workspace_id, zone_id, name, table_number, capacity, status, shape, x, y, width, height, rotation, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			t.ID, tWsID, t.ZoneID, t.Name, t.TableNumber, t.Capacity, t.Status, t.Shape, t.X, t.Y, t.Width, t.Height, t.Rotation, enabledInt, now, now)
 		if err != nil {
 			tx.Rollback()
 			return err
@@ -225,9 +245,11 @@ func (s *sqliteDB) GetActiveOrders(tableID, orderType, workspaceID string) ([]mo
 
 	args := []interface{}{}
 
-	if workspaceID != "" && workspaceID != "GLOBAL" {
+	if workspaceID != "" && workspaceID != "GLOBAL" && workspaceID != "ALL" {
 		query += ` AND o.workspace_id = ?`
 		args = append(args, workspaceID)
+	} else {
+		query += ` AND o.workspace_id IS NOT NULL AND UPPER(o.workspace_id) NOT IN ('', 'ALL', 'GLOBAL')`
 	}
 
 	if tableID != "" {

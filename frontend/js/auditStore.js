@@ -44,8 +44,7 @@ const SEED_SHIFT_AUDITS = [
     variance: 0.00,
     varianceStatus: 'BALANCED', // 'BALANCED' | 'OVER' | 'SHORT'
     denominations: {
-      '10000': 0, '5000': 0, '2000': 0, '1000': 0, '500': 0,
-      '100': 40, '50': 6, '20': 4, '10': 2, '5': 0, '1': 0
+      '1000': 0, '500': 0, '200': 0, '100': 0, '50': 0, '20': 0
     },
     note: 'Shift 1 closed smoothly. All registers balanced.'
   }

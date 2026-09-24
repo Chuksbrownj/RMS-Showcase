@@ -63,17 +63,19 @@ window.NotificationRouter = {
             }, 500);
 
         } else if (notif.actionContext === "open_refund_modal") {
-            // Kitchen rejection -> open refund workflow
+            // Kitchen rejection -> items are automatically refunded by the backend!
+            // Just take them to the order to view it.
             if (window.showView) {
                 window.showView("orders");
             }
             setTimeout(() => {
-                if (window.OrderDetailsManager && typeof window.OrderDetailsManager.openRefundModal === 'function') {
-                    window.OrderDetailsManager.openRefundModal(notif.targetId);
-                } else {
-                    console.warn("OrderDetailsManager.openRefundModal not available");
+                const orderCard = document.querySelector(`[data-order-id="${notif.targetId}"]`);
+                if (orderCard) {
+                    orderCard.scrollIntoView({ behavior: "smooth", block: "center" });
+                    orderCard.classList.add("highlight-flash");
+                    setTimeout(() => orderCard.classList.remove("highlight-flash"), 2000);
                 }
-            }, 300);
+            }, 500);
         }
     },
 

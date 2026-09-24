@@ -74,6 +74,12 @@ func (h *Handler) AppendToOrder(c *fiber.Ctx) error {
 			return fiber.NewError(fiber.StatusBadRequest, "payload rejected by security layer")
 		}
 		req.Items[index].Notes = string(sanitized)
+		
+		if req.Items[index].Discount > 0 {
+			if roleStr, ok := c.Locals("user_role").(string); ok && strings.ToUpper(roleStr) == "STAFF" {
+				return fiber.NewError(fiber.StatusForbidden, "Staff members are not authorized to apply manual discounts.")
+			}
+		}
 	}
 
 	if req.IdempotencyKey != "" {
@@ -182,6 +188,12 @@ func (h *Handler) UpdateOrderItems(c *fiber.Ctx) error {
 			return fiber.NewError(fiber.StatusBadRequest, "payload rejected by security layer")
 		}
 		req.Items[index].Notes = string(sanitized)
+
+		if req.Items[index].Discount > 0 {
+			if roleStr, ok := c.Locals("user_role").(string); ok && strings.ToUpper(roleStr) == "STAFF" {
+				return fiber.NewError(fiber.StatusForbidden, "Staff members are not authorized to apply manual discounts.")
+			}
+		}
 	}
 
 	if req.IdempotencyKey != "" {
@@ -250,6 +262,12 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 			return fiber.NewError(fiber.StatusBadRequest, "payload rejected by security layer")
 		}
 		req.Items[index].Notes = string(sanitized)
+
+		if req.Items[index].Discount > 0 {
+			if roleStr, ok := c.Locals("user_role").(string); ok && strings.ToUpper(roleStr) == "STAFF" {
+				return fiber.NewError(fiber.StatusForbidden, "Staff members are not authorized to apply manual discounts.")
+			}
+		}
 	}
 
 	// Use workspace_id from request body, fallback to JWT context
@@ -257,6 +275,15 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		if wsID := c.Locals("workspace_id"); wsID != nil {
 			req.WorkspaceID = models.WorkspaceID(wsID.(string))
 		}
+	}
+
+	// Hard reject: orders must target a specific workspace.
+	// Empty workspace_id means the user is in the consolidated "All" view —
+	// creating orders there would produce unassigned ghost orders that
+	// bypass workspace scoping and corrupt dashboard statistics.
+	wsUpper := strings.ToUpper(strings.TrimSpace(string(req.WorkspaceID)))
+	if wsUpper == "" || wsUpper == "ALL" {
+		return fiber.NewError(fiber.StatusBadRequest, "orders cannot be created in the consolidated 'All' workspace view — please switch to a specific workspace first")
 	}
 
 	// Validate workspace access using scope
@@ -508,7 +535,8 @@ func (h *Handler) GetOrder(c *fiber.Ctx) error {
 }
 
 type updateStatusRequest struct {
-	Status models.SubTicketStatus `json:"status"`
+	Status         models.SubTicketStatus `json:"status"`
+	InventoryAction string                `json:"inventory_action,omitempty"`
 }
 
 func (h *Handler) UpdateSubTicketStatus(c *fiber.Ctx) error {
@@ -552,10 +580,96 @@ func (h *Handler) UpdateSubTicketStatus(c *fiber.Ctx) error {
 
 	if req.Status == models.SubTicketRejected {
 		// Create and broadcast Kitchen Rejection Notification
-		// Fetch the order to get its workspace scoping
 		order, err := h.db.GetOrder(orderID)
 		workspaceID := ""
 		if err == nil && order != nil {
+			var restockItems []database.StockDeduction
+			var rejectedMap = make(map[string]int)
+			
+			for _, sub := range order.SubTickets {
+				if sub.SubTicketID == subTicketID {
+					for _, item := range sub.Items {
+						if item.Quantity > 0 {
+							restockItems = append(restockItems, database.StockDeduction{
+								ItemID:   item.ItemID,
+								Quantity: float64(item.Quantity),
+							})
+							rejectedMap[item.ItemID] += item.Quantity
+						}
+					}
+					break
+				}
+			}
+
+			if len(restockItems) > 0 {
+				if req.InventoryAction == "THRASH" {
+					log.Printf("[ORDER] sub-ticket %s thrashed; skipping restock", subTicketID)
+					// Log spoilage for each item
+					for _, rItem := range restockItems {
+						go h.db.RecordAuditLog(
+							"SYSTEM",
+							"Kitchen Display",
+							workspaceID,
+							"INVENTORY_SPOILAGE",
+							fmt.Sprintf("Thrashed %v units of %s during kitchen rejection for Order #%s", rItem.Quantity, rItem.ItemID, orderID),
+							"WARNING",
+						)
+					}
+				} else {
+					// 1. Restock the items (Default behavior)
+					if restockErr := h.db.RestockInventoryBatch(restockItems); restockErr != nil {
+						log.Printf("[ORDER] auto-restock failed for rejected sub-ticket %s: %v", subTicketID, restockErr)
+					} else {
+						log.Printf("[ORDER] successfully auto-restocked %d items for rejected sub-ticket %s", len(restockItems), subTicketID)
+					}
+				}
+
+				// 2. Remove items from the MasterOrder so the customer isn't billed for them
+				var newItems []models.OrderItem
+				for _, item := range order.Items {
+					if rejectQty, ok := rejectedMap[item.ItemID]; ok && rejectQty > 0 {
+						if item.Quantity > rejectQty {
+							item.Quantity -= rejectQty
+							rejectedMap[item.ItemID] = 0 // Fully consumed
+							newItems = append(newItems, item)
+						} else {
+							rejectedMap[item.ItemID] -= item.Quantity // Consume part of it
+						}
+					} else {
+						newItems = append(newItems, item)
+					}
+				}
+				order.Items = newItems
+
+				// 3. Recalculate financial totals
+				var newSubtotal float64
+				for _, item := range order.Items {
+					newSubtotal += item.UnitPrice * float64(item.Quantity)
+				}
+				order.Subtotal = newSubtotal
+				order.Tax = float64(int(newSubtotal*0.10*100+0.5)) / 100 // round to 2 decimals
+				order.Total = float64(int((order.Subtotal+order.Tax)*100+0.5)) / 100
+
+				// 4. Update the sub-ticket status directly in the order object so it persists correctly
+				for i := range order.SubTickets {
+					if order.SubTickets[i].SubTicketID == subTicketID {
+						order.SubTickets[i].Status = models.SubTicketRejected
+						break
+					}
+				}
+
+				// 5. Persist the updated order
+				if persistErr := h.db.PersistOrder(order); persistErr != nil {
+					log.Printf("[ORDER] failed to persist order %s after sub-ticket rejection: %v", orderID, persistErr)
+				} else {
+					// Broadcast that the entire order has changed so the UI reflects the removed items
+					h.hub.BroadcastOrderStatusChanged(fiber.Map{
+						"order_id": orderID,
+						"status":   "UPDATED_REJECTED",
+					})
+				}
+			}
+
 			workspaceID = string(order.WorkspaceID)
 		}
 
@@ -1080,4 +1194,59 @@ func (h *Handler) TransferOrder(c *fiber.Ctx) error {
 	h.hub.BroadcastOrderUpdated(orderID, "transferred")
 
 	return c.JSON(fiber.Map{"success": true})
+}
+
+// GetUnpaidOrdersReport fetches any order that was completed but never resolved with a transaction.
+func (h *Handler) GetUnpaidOrdersReport(c *fiber.Ctx) error {
+	// Optional workspace scoping
+	workspaceScope := ""
+	scope := middleware.GetScope(c)
+	if scope != nil {
+		workspaceScope = scope.WorkspaceScope
+	}
+
+	orders, err := h.db.ListOrdersScoped(workspaceScope, false)
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, "failed to list orders")
+	}
+
+	transactions, err := h.db.GetTransactionsScoped(workspaceScope)
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, "failed to list transactions")
+	}
+
+	// Map transactions by OrderID
+	paidOrders := make(map[string]bool)
+	for _, tx := range transactions {
+		paidOrders[tx.OrderID] = true
+	}
+
+	type UnpaidReportItem struct {
+		OrderID     string               `json:"order_id"`
+		OrderNumber int                  `json:"order_number"`
+		CreatedAt   string               `json:"created_at"`
+		WaiterName  string               `json:"waiter_name"`
+		Total       float64              `json:"total"`
+		Items       []models.OrderItem   `json:"items"`
+	}
+
+	var unpaid []UnpaidReportItem
+
+	for _, o := range orders {
+		if o.Status == models.OrderStatusFulfilled && !paidOrders[o.OrderID] && o.Total > 0 {
+			unpaid = append(unpaid, UnpaidReportItem{
+				OrderID:     o.OrderID,
+				OrderNumber: o.OrderNumber,
+				CreatedAt:   o.CreatedAt.Format("2006-01-02 15:04:05"),
+				WaiterName:  o.WaiterName,
+				Total:       o.Total,
+				Items:       o.Items,
+			})
+		}
+	}
+
+	return c.JSON(fiber.Map{
+		"unpaid_orders": unpaid,
+		"count":         len(unpaid),
+	})
 }

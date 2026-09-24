@@ -216,7 +216,8 @@ export async function printReceipt(orderData, workspaceId = null) {
         ? (c.item.sellingPrice || c.item.price || 0)
         : (c.price || c.unitPrice || 0);
       const qty = c.qty || c.quantity || 1;
-      const lineTotal = price * qty;
+      const discount = c.discount || 0;
+      const lineTotal = (price * qty) - discount;
       
       // Raw text (ESC/POS) formatting with dynamic spacing
       const nStr = name.length > 20 ? name.substring(0, 19) + '.' : name;
@@ -235,6 +236,12 @@ export async function printReceipt(orderData, workspaceId = null) {
           <td style="text-align:center; padding:2px 0;">${qty}</td>
           <td style="text-align:right; padding:2px 0;">${escapeReceiptHtml(printFmt(lineTotal))}</td>
         </tr>`;
+
+      if (discount > 0) {
+        const discountStr = `  Less Discount: -${printFmt(discount)}`;
+        lines.push(discountStr);
+        htmlItems += `<tr><td colspan="3" style="text-align:left; padding-left:8px; font-size:10px; color:#555;">Less Discount: -${escapeReceiptHtml(printFmt(discount))}</td></tr>`;
+      }
 
       if (c.notes) {
         lines.push('  Note: ' + trunc(c.notes, W - 8));
@@ -260,9 +267,9 @@ export async function printReceipt(orderData, workspaceId = null) {
 
     if (orderData.discountAmount > 0) {
       const discStr = '-' + printFmt(orderData.discountAmount);
-      const dSpaces = W - 'Discount'.length - discStr.length;
-      lines.push('Discount' + ' '.repeat(Math.max(1, dSpaces)) + discStr);
-      htmlSummary += `<tr><td style="text-align:left; padding:2px 0;">Discount</td><td style="text-align:right; padding:2px 0;">${escapeReceiptHtml(discStr)}</td></tr>`;
+      const dSpaces = W - 'Item Discounts'.length - discStr.length;
+      lines.push('Item Discounts' + ' '.repeat(Math.max(1, dSpaces)) + discStr);
+      htmlSummary += `<tr><td style="text-align:left; padding:2px 0;">Item Discounts</td><td style="text-align:right; padding:2px 0;">${escapeReceiptHtml(discStr)}</td></tr>`;
     }
     
     lines.push(divider);

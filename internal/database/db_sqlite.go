@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/officialmsc/rms/internal/models"
@@ -27,6 +28,8 @@ type sqliteDB struct {
 	syncURL        string
 	syncToken      string
 	syncDone       chan struct{}
+	syncPaused     int32            // 1 = paused (atomic)
+	syncEnabled    int32            // 1 = enabled, 0 = disabled (atomic)
 	encryptCleanup func() // re-encrypts the DB file on close
 }
 
@@ -270,12 +273,14 @@ func (s *sqliteDB) migrate() error {
 		y INTEGER NOT NULL,
 		width INTEGER NOT NULL,
 		height INTEGER NOT NULL,
+		rotation INTEGER NOT NULL DEFAULT 0,
 		enabled INTEGER NOT NULL,
 		created_at INTEGER NOT NULL,
 		updated_at INTEGER NOT NULL
 	);
 	`)
 	_, _ = s.db.Exec(`ALTER TABLE tables ADD COLUMN table_number INTEGER DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE tables ADD COLUMN rotation INTEGER DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE orders ADD COLUMN server_notes TEXT DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE orders ADD COLUMN order_number INTEGER DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE orders ADD COLUMN order_type TEXT DEFAULT 'DINE_IN'`)
@@ -424,11 +429,15 @@ func (s *sqliteDB) migrate() error {
 			port INTEGER NOT NULL,
 			is_default BOOLEAN NOT NULL DEFAULT 0,
 			enabled BOOLEAN NOT NULL DEFAULT 1,
-			role TEXT DEFAULT 'RECEIPT'
+			role TEXT DEFAULT 'RECEIPT',
+			proxy_client_id TEXT DEFAULT ''
 		)`)
 
 	// Add role to printers if missing
 	_, _ = s.db.Exec(`ALTER TABLE printers ADD COLUMN role TEXT DEFAULT 'RECEIPT'`)
+	
+	// Add proxy_client_id to printers if missing
+	_, _ = s.db.Exec(`ALTER TABLE printers ADD COLUMN proxy_client_id TEXT DEFAULT ''`)
 
 	_, _ = s.db.Exec(`
 		CREATE TABLE IF NOT EXISTS print_jobs (
@@ -2042,6 +2051,14 @@ func checkConnectivity() bool {
 // syncPending pushes all unsynced rows to the Cloudflare Worker and marks them synced.
 // Implements: batching, retry limits, exponential backoff tracking, and connectivity gates.
 func (s *sqliteDB) syncPending() {
+	// Gate: Do not push while a wipe operation is in progress
+	if atomic.LoadInt32(&s.syncPaused) == 1 {
+		log.Printf("[SYNC] paused — skipping push cycle")
+		return
+	}
+	if !s.IsSyncEnabled() {
+		return
+	}
 	// Gate 1: Check internet connectivity before attempting sync
 	if !checkConnectivity() {
 		log.Printf("[SYNC] no internet connectivity — skipping sync cycle")
@@ -2150,6 +2167,14 @@ func (s *sqliteDB) incRetryCount(id string) {
 // ─────────────────────────────────────────────────────────────
 
 func (s *sqliteDB) pullFromCloud() {
+	// Gate: Do not pull while a wipe operation is in progress
+	if atomic.LoadInt32(&s.syncPaused) == 1 {
+		log.Printf("[SYNC-PULL] paused — skipping pull cycle")
+		return
+	}
+	if !s.IsSyncEnabled() {
+		return
+	}
 	if !checkConnectivity() {
 		log.Printf("[SYNC-PULL] no internet connectivity — skipping pull cycle")
 		return
@@ -2309,6 +2334,18 @@ func (s *sqliteDB) StartSyncWorker(syncURL, syncToken string) error {
 	s.syncToken = syncToken
 	s.syncDone = make(chan struct{})
 
+	// Load initial state from settings
+	var settingsJSON string
+	err := s.db.QueryRow(`SELECT value FROM settings WHERE key = 'global'`).Scan(&settingsJSON)
+	if err == nil && settingsJSON != "" {
+		var st map[string]interface{}
+		if json.Unmarshal([]byte(settingsJSON), &st) == nil {
+			if cloudSync, ok := st["cloud_sync_enabled"].(bool); ok && cloudSync {
+				atomic.StoreInt32(&s.syncEnabled, 1)
+			}
+		}
+	}
+
 	go func() {
 		nextAt := time.Now().Truncate(time.Hour).Add(time.Hour)
 		log.Printf("[SYNC] D1 sync worker started → %s (hourly at top of hour, batch: %d, max retries: %d). Next scheduled sync: %s",
@@ -2329,9 +2366,13 @@ func (s *sqliteDB) StartSyncWorker(syncURL, syncToken string) error {
 			select {
 			case <-timer.C:
 				timer.Stop()
-				log.Printf("[SYNC] hourly cloud sync triggered at %s", time.Now().Format("15:04:05"))
-				s.pullFromCloud()
-				s.syncPending()
+				if s.IsSyncEnabled() {
+					log.Printf("[SYNC] hourly cloud sync triggered at %s", time.Now().Format("15:04:05"))
+					s.pullFromCloud()
+					s.syncPending()
+				} else {
+					log.Printf("[SYNC] hourly sync skipped (cloud sync disabled)")
+				}
 				log.Printf("[SYNC] next hourly sync at %s", time.Now().Truncate(time.Hour).Add(time.Hour).Format("15:04:05"))
 			case <-s.syncDone:
 				timer.Stop()
@@ -2339,6 +2380,41 @@ func (s *sqliteDB) StartSyncWorker(syncURL, syncToken string) error {
 				return
 			}
 		}
+	}()
+	return nil
+}
+
+func (s *sqliteDB) SetSyncEnabled(enabled bool) error {
+	if enabled {
+		atomic.StoreInt32(&s.syncEnabled, 1)
+	} else {
+		atomic.StoreInt32(&s.syncEnabled, 0)
+	}
+
+	// Update the database setting
+	settings, err := s.GetSettings()
+	if err != nil {
+		settings = make(map[string]interface{})
+	}
+	settings["cloud_sync_enabled"] = enabled
+
+	b, _ := json.Marshal(settings)
+	_, err = s.db.Exec(`INSERT INTO settings (key, value) VALUES ('global', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, string(b))
+	return err
+}
+
+func (s *sqliteDB) IsSyncEnabled() bool {
+	return atomic.LoadInt32(&s.syncEnabled) == 1
+}
+
+func (s *sqliteDB) TriggerImmediateSync() error {
+	if !s.IsSyncEnabled() {
+		return fmt.Errorf("sync is disabled")
+	}
+	log.Printf("[SYNC] manual immediate sync triggered")
+	go func() {
+		s.pullFromCloud()
+		s.syncPending()
 	}()
 	return nil
 }
@@ -2386,6 +2462,69 @@ func (s *sqliteDB) WipeLocalOperationalData() error {
 	}
 
 	return tx.Commit()
+}
+
+// WipeWorkspaceData deletes all operational records belonging to a specific workspace
+// from the local SQLite database, leaving all other workspaces completely untouched.
+func (s *sqliteDB) WipeWorkspaceData(workspaceID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	scopedTables := []string{"orders", "transactions", "print_jobs"}
+	for _, table := range scopedTables {
+		_, err := tx.Exec(fmt.Sprintf("DELETE FROM %s WHERE workspace_id = ?", table), workspaceID)
+		if err != nil {
+			log.Printf("[WIPE] failed to delete from %s for workspace %s: %v", table, workspaceID, err)
+		}
+	}
+
+	// Also clear the sync_queue entries for this workspace to prevent
+	// wiped records from being re-pushed to the cloud after the wipe.
+	_, _ = tx.Exec(`DELETE FROM sync_queue WHERE payload LIKE ?`, "%"+workspaceID+"%")
+
+	return tx.Commit()
+}
+
+// PurgeGhostData strictly deletes orders and transactions that lack a valid workspace identifier.
+func (s *sqliteDB) PurgeGhostData() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	ghostCondition := "workspace_id IS NULL OR UPPER(workspace_id) IN ('', 'ALL', 'GLOBAL')"
+	scopedTables := []string{"orders", "transactions", "print_jobs"}
+	for _, table := range scopedTables {
+		_, err := tx.Exec(fmt.Sprintf("DELETE FROM %s WHERE %s", table, ghostCondition))
+		if err != nil {
+			log.Printf("[WIPE] failed to purge ghost data from %s: %v", table, err)
+		}
+	}
+
+	return tx.Commit()
+}
+
+// PauseSyncWorker temporarily halts background push and pull cycles.
+// Must be followed by ResumeSyncWorker once the wipe is complete.
+func (s *sqliteDB) PauseSyncWorker() {
+	atomic.StoreInt32(&s.syncPaused, 1)
+	log.Printf("[SYNC] sync worker paused for wipe operation")
+}
+
+// ResumeSyncWorker re-enables background sync after a wipe.
+func (s *sqliteDB) ResumeSyncWorker() {
+	atomic.StoreInt32(&s.syncPaused, 0)
+	log.Printf("[SYNC] sync worker resumed")
 }
 
 // Transactions// newTransactionID returns a unique identifier for payment rows. Transaction IDs
@@ -2568,6 +2707,7 @@ func (s *sqliteDB) GetTransactions() ([]models.Transaction, error) {
 		IFNULL(o.server_notes, '') as server_notes
 	FROM transactions t
 	LEFT JOIN orders o ON t.order_id = o.order_id
+	WHERE t.workspace_id IS NOT NULL AND UPPER(t.workspace_id) NOT IN ('', 'ALL', 'GLOBAL')
 	ORDER BY t.timestamp DESC`
 
 	rows, err := s.db.Query(query)

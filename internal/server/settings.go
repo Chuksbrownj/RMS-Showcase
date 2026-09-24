@@ -150,3 +150,60 @@ func (h *SettingsHandler) UpdateSettings(c *fiber.Ctx) error {
 
 	return c.JSON(fiber.Map{"status": "success", "workspace_scope": scopeWorkspace})
 }
+
+// ─────────────────────────────────────────────────────────────
+// Cloud Sync Controls
+// ─────────────────────────────────────────────────────────────
+
+type cloudSyncRequest struct {
+	Enabled bool `json:"enabled"`
+}
+
+func (h *SettingsHandler) GetCloudSyncStatus(c *fiber.Ctx) error {
+	enabled := h.db.IsSyncEnabled()
+	return c.JSON(fiber.Map{
+		"enabled": enabled,
+	})
+}
+
+func (h *SettingsHandler) SetCloudSyncStatus(c *fiber.Ctx) error {
+	var req cloudSyncRequest
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid request body"})
+	}
+
+	err := h.db.SetSyncEnabled(req.Enabled)
+	if err != nil {
+		log.Printf("[SYNC-HANDLER] Error setting sync status: %v", err)
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to update sync settings"})
+	}
+
+	// If toggled ON, automatically trigger an immediate sync to catch up
+	if req.Enabled {
+		go func() {
+			_ = h.db.TriggerImmediateSync()
+		}()
+	}
+
+	return c.JSON(fiber.Map{
+		"success": true,
+		"enabled": req.Enabled,
+	})
+}
+
+func (h *SettingsHandler) TriggerSyncNow(c *fiber.Ctx) error {
+	if !h.db.IsSyncEnabled() {
+		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "Cloud synchronization is disabled. Please enable it first."})
+	}
+
+	err := h.db.TriggerImmediateSync()
+	if err != nil {
+		log.Printf("[SYNC-HANDLER] Error triggering manual sync: %v", err)
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to trigger sync"})
+	}
+
+	return c.JSON(fiber.Map{
+		"success": true,
+		"message": "Cloud sync triggered successfully in the background",
+	})
+}

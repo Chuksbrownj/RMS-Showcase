@@ -67,7 +67,8 @@ class TableStore {
         try {
           const res = await fetch('/api/v1/tables', {
             headers: {
-              'Authorization': `Bearer ${getToken()}`
+              'Authorization': `Bearer ${getToken()}`,
+              'X-Workspace-ID': typeof getWorkspaceId === 'function' ? getWorkspaceId() : ''
             },
             signal
           });
@@ -87,8 +88,22 @@ class TableStore {
             console.warn('[TableStore] Data changed on server but local edit mode is active. Skipping override.');
             return;
           }
-          this.state.tables = data.tables;
-          this.state.zones = data.zones;
+          this.state.tables = data.tables.map(t => {
+            if (t.zone_id && !t.zoneId) t.zoneId = t.zone_id;
+            if (t.workspace_id && !t.workspaceId) t.workspaceId = t.workspace_id;
+            // Restore missing fields from DB mappings
+            if (t.table_number !== undefined && t.tableNumber === undefined) t.tableNumber = t.table_number;
+            if (!t.tableNumber && t.name) {
+               const numMatch = t.name.match(/\d+/);
+               if (numMatch) t.tableNumber = parseInt(numMatch[0]);
+            }
+            if (!t.name) t.name = `T${t.tableNumber}`;
+            return t;
+          });
+          this.state.zones = data.zones.map(z => {
+            if (z.workspace_id && !z.workspaceId) z.workspaceId = z.workspace_id;
+            return z;
+          });
           if (typeof localStorage !== 'undefined') {
             localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
           }
@@ -177,6 +192,8 @@ class TableStore {
         // Data migration sanitization: fix camelCase property from earlier bug
         const sanitizedTables = state.tables.map(t => {
           if (!t.zone_id && t.zoneId) t.zone_id = t.zoneId;
+          if (!t.workspace_id && t.workspaceId) t.workspace_id = t.workspaceId;
+          if (!t.name && t.tableNumber) t.name = `T${t.tableNumber}`;
           return t;
         });
 
@@ -185,7 +202,8 @@ class TableStore {
           keepalive: true,
           headers: {
             'Authorization': `Bearer ${getToken()}`,
-            'Content-Type': 'application/json'
+            'Content-Type': 'application/json',
+            'X-Workspace-ID': typeof getWorkspaceId === 'function' ? getWorkspaceId() : ''
           },
           body: JSON.stringify({ tables: sanitizedTables, zones: state.zones })
         });
@@ -258,7 +276,7 @@ class TableStore {
     if (workspaceId === 'GLOBAL' || workspaceId === 'all') workspaceId = 'RESTAURANT'; // Fallback
     
     const table = {
-      id: `temp-${Date.now().toString(36)}`,
+      id: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `tbl-${Date.now().toString(36)}-${Math.random().toString(36).substr(2, 5)}`,
       tableNumber: data.tableNumber || maxNum + 1,
       zone_id: data.zone_id || data.zoneId || 'zone_main',
       capacity: Number(data.capacity || data.seats) || 4,
@@ -277,6 +295,7 @@ class TableStore {
       workspace_id: workspaceId,
       notes: [],
     };
+    table.name = data.name || `T${table.tableNumber}`;
     this.state.tables.push(table);
     this._notify();
     return table;

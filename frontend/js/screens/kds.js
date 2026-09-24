@@ -560,6 +560,19 @@ function renderTicketCard(ticket) {
           ${actionBtns}
           ${(ticket.status === 'FULFILLED' || ticket.status === 'REJECTED') ? '' : `
           <!-- Cancel / Refund Action Button -->
+          <div id="card-reject-actions-${ticket.id}" style="display:none; flex-direction:column; gap:4px;">
+            <div style="font-size:10px; font-weight:700; color:var(--color-on-surface-variant); margin-bottom:2px; text-align:center;">Why are you rejecting?</div>
+            <button class="kds-modal-reject-restock-btn" data-id="${ticket.id}" data-order="${ticket.orderId}" data-paid="${isPaid ? '1' : '0'}"
+              style="width:100%; height:32px; background:rgba(74,207,142,0.12); border:1px solid rgba(74,207,142,0.3); color:#043A2B; font-weight:800; font-size:11px; border-radius:8px; display:flex; align-items:center; justify-content:center; gap:5px; cursor:pointer;">
+              <span class="material-symbols-outlined" style="font-size:15px;">inventory_2</span>
+              Restock Items
+            </button>
+            <button class="kds-modal-reject-thrash-btn" data-id="${ticket.id}" data-order="${ticket.orderId}" data-paid="${isPaid ? '1' : '0'}"
+              style="width:100%; height:32px; background:rgba(239,68,68,0.12); border:1px solid rgba(239,68,68,0.3); color:#7F1D1D; font-weight:800; font-size:11px; border-radius:8px; display:flex; align-items:center; justify-content:center; gap:5px; cursor:pointer;">
+              <span class="material-symbols-outlined" style="font-size:15px;">delete</span>
+              Thrash Items
+            </button>
+          </div>
           <button class="kds-cancel-btn" data-id="${ticket.id}" data-order="${ticket.orderId}" data-paid="${isPaid ? '1' : '0'}"
             style="width:100%; height:32px; background:rgba(239,68,68,0.1); border:1px solid rgba(239,68,68,0.25); color:#7F1D1D; font-weight:800; font-size:11px; border-radius:8px; display:flex; align-items:center; justify-content:center; gap:5px; cursor:pointer; transition:all var(--duration-fast);" onmouseover="this.style.background='rgba(239,68,68,0.18)'" onmouseout="this.style.background='rgba(239,68,68,0.1)'">
             <span class="material-symbols-outlined" style="font-size:15px; color:#DC2626;">cancel</span>
@@ -663,7 +676,20 @@ function renderTicketModal(ticket) {
         </button>
       ` : ''}
 
-      <button class="btn btn-full kds-modal-cancel-btn" data-id="${ticket.id}" data-order="${ticket.orderId}" data-paid="${isPaid ? '1' : '0'}"
+      <div id="reject-actions-${ticket.id}" style="display:none; flex-direction:column; gap:8px;">
+        <div style="font-size:12px; font-weight:700; color:var(--color-on-surface-variant); margin-bottom:4px; text-align:center;">Why are you rejecting?</div>
+        <button class="btn btn-full kds-modal-reject-restock-btn" data-id="${ticket.id}" data-order="${ticket.orderId}" data-paid="${isPaid ? '1' : '0'}"
+          style="height:40px; background:rgba(74,207,142,0.12); border:1px solid rgba(74,207,142,0.3); color:#043A2B; font-weight:800; border-radius:10px; font-size:13px; display:flex; align-items:center; justify-content:center; gap:6px; cursor:pointer;">
+          <span class="material-symbols-outlined" style="font-size:18px;">inventory_2</span>
+          Out of Stock (Restock)
+        </button>
+        <button class="btn btn-full kds-modal-reject-thrash-btn" data-id="${ticket.id}" data-order="${ticket.orderId}" data-paid="${isPaid ? '1' : '0'}"
+          style="height:40px; background:rgba(239,68,68,0.12); border:1px solid rgba(239,68,68,0.3); color:#7F1D1D; font-weight:800; border-radius:10px; font-size:13px; display:flex; align-items:center; justify-content:center; gap:6px; cursor:pointer;">
+          <span class="material-symbols-outlined" style="font-size:18px;">delete</span>
+          Burnt / Wasted (Thrash)
+        </button>
+      </div>
+      <button class="btn btn-full kds-modal-cancel-btn" id="reject-btn-${ticket.id}" data-id="${ticket.id}"
         style="height:40px; background:rgba(239,68,68,0.12); border:1px solid rgba(239,68,68,0.3); color:#7F1D1D; font-weight:800; border-radius:10px; font-size:13px; display:flex; align-items:center; justify-content:center; gap:6px; cursor:pointer;">
         <span class="material-symbols-outlined" style="font-size:18px; color:#DC2626;">cancel</span>
         Reject Order
@@ -680,11 +706,18 @@ function renderTicketModal(ticket) {
 
 /* ── Cancel Order Handler ────────────────────────────────────────────────── */
 
-function handleCancelOrder(ticketId, orderId, isPaid) {
+function handleCancelOrder(ticketId, orderId, isPaid, btnElement, modalElement, inventoryAction) {
+  if (btnElement && btnElement.disabled) return;
   const orderNum = String(orderId || '').substring(0, 6).toUpperCase();
-  const confirmMsg = `Are you sure you want to REJECT Order #${orderNum}?\n\nThis will remove it from the KDS and alert the POS cashier to handle the refund.`;
 
-  if (!window.confirm(confirmMsg)) return;
+  if (btnElement) {
+    btnElement.disabled = true;
+    btnElement.innerHTML = `<span class="material-symbols-outlined spinning">hourglass_empty</span> Rejecting...`;
+  }
+
+  if (modalElement) {
+    modalElement.style.display = 'none';
+  }
 
   try {
     // 1. Remove ticket from KDS queue
@@ -692,7 +725,7 @@ function handleCancelOrder(ticketId, orderId, isPaid) {
     kdsStore.updateStatus(ticketId, 'REJECTED');
 
     // 2. Broadcast rejection via WebSocket
-    updateSubTicketStatus(orderId, ticketId, 'REJECTED').catch(console.error);
+    updateSubTicketStatus(orderId, ticketId, 'REJECTED', inventoryAction).catch(console.error);
     const rejectPayload = {
       order_id: orderId,
       sub_ticket_id: ticketId,
@@ -721,7 +754,7 @@ function handleCancelOrder(ticketId, orderId, isPaid) {
       details: `Kitchen rejected Order #${orderNum}, sent alert to POS.`
     });
 
-    showToast(`Order #${orderNum} rejected. POS cashier notified.`, 'success');
+    showToast(`Order #${orderNum} rejected. Items restocked.`, 'success');
   } catch (err) {
     console.error('Failed to cancel order:', err);
     showToast('Failed to cancel order', 'error');
@@ -751,8 +784,10 @@ function bindEvents(el) {
     const cancelBtn = e.target.closest('.kds-cancel-btn');
     if (cancelBtn) {
       e.stopPropagation();
-      const { id, order, paid } = cancelBtn.dataset;
-      handleCancelOrder(id, order, paid === '1');
+      const id = cancelBtn.dataset.id;
+      cancelBtn.style.display = 'none';
+      const actionsDiv = el.querySelector(`#card-reject-actions-${id}`);
+      if (actionsDiv) actionsDiv.style.display = 'flex';
       return;
     }
 
@@ -803,12 +838,29 @@ function bindEvents(el) {
       return;
     }
 
-    // Modal cancel button
+    // Modal cancel button (shows the prompt)
     const modalCancel = e.target.closest('.kds-modal-cancel-btn');
     if (modalCancel) {
-      const { id, order, paid } = modalCancel.dataset;
-      el.querySelector('#kds-ticket-modal').style.display = 'none';
-      handleCancelOrder(id, order, paid === '1');
+      const id = modalCancel.dataset.id;
+      modalCancel.style.display = 'none';
+      const actionsDiv = el.querySelector(`#reject-actions-${id}`);
+      if (actionsDiv) actionsDiv.style.display = 'flex';
+      return;
+    }
+
+    // Modal restock button
+    const modalRestock = e.target.closest('.kds-modal-reject-restock-btn');
+    if (modalRestock) {
+      const { id, order, paid } = modalRestock.dataset;
+      handleCancelOrder(id, order, paid === '1', modalRestock, el.querySelector('#kds-ticket-modal'), 'RESTOCK');
+      return;
+    }
+
+    // Modal thrash button
+    const modalThrash = e.target.closest('.kds-modal-reject-thrash-btn');
+    if (modalThrash) {
+      const { id, order, paid } = modalThrash.dataset;
+      handleCancelOrder(id, order, paid === '1', modalThrash, el.querySelector('#kds-ticket-modal'), 'THRASH');
       return;
     }
 

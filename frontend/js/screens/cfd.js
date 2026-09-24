@@ -83,12 +83,7 @@ export function mountCfd(el) {
   startCarousel(el);
   bindCfdEvents(el);
 
-  // 1. Reactive in-memory subscription (same-SPA session)
-  unsubscribePos = posStore.subscribe(() => {
-    syncFromPosStore(el);
-  });
-
-  // 2. BroadcastChannel for instant same-browser multi-window / multi-tab synchronization
+  // 1. BroadcastChannel for instant same-browser multi-window / multi-tab synchronization
   if (typeof BroadcastChannel !== 'undefined') {
     try {
       broadcastChannel = new BroadcastChannel('rms_cfd_sync');
@@ -96,8 +91,10 @@ export function mountCfd(el) {
         const { type, payload } = event.data || {};
         if (type === 'CFD_CART_UPDATE' || type === 'CART_UPDATED') {
           applyCartUpdate(el, payload);
-        } else if (type === 'CFD_PAYMENT_SUCCESS' || type === 'PAYMENT_COMPLETED') {
+        } else if (type === 'CFD_PAYMENT_SUCCESS' || type === 'PAYMENT_COMPLETED' || type === 'CHECKOUT_COMPLETE') {
           triggerPaymentSuccess(el, payload);
+        } else if (type === 'CLEAR_CART') {
+          applyCartUpdate(el, { items: [] });
         }
       };
     } catch (e) {
@@ -105,29 +102,19 @@ export function mountCfd(el) {
     }
   }
 
-  // 3. Storage event fallback for cross-window localStorage updates
-  if (typeof window !== 'undefined') {
-    storageListener = (e) => {
-      if (e.key === 'rms_pos_state') {
-        syncFromPosStore(el);
-      }
-    };
-    window.addEventListener('storage', storageListener);
-  }
-
-  // 4. Subscribe to settings store updates
+  // 2. Subscribe to settings store updates
   unsubscribeSettings = settingsStore.subscribe(() => {
     el.innerHTML = renderCfd();
     startCarousel(el);
     bindCfdEvents(el);
   });
 
-  // 5. Remote WebSocket cart updates
+  // 3. Remote WebSocket cart updates
   ws.on('CFD_CART_UPDATE', (payload) => {
     applyCartUpdate(el, payload);
   });
 
-  // 6. Remote WebSocket Payment Confirmation
+  // 4. Remote WebSocket Payment Confirmation
   ws.on('CFD_PAYMENT_SUCCESS', (payload) => {
     triggerPaymentSuccess(el, payload);
   });
@@ -135,6 +122,22 @@ export function mountCfd(el) {
   ws.on('PAYMENT_COMPLETED', (payload) => {
     triggerPaymentSuccess(el, payload);
   });
+  
+  ws.on('CHECKOUT_COMPLETE', (payload) => {
+    triggerPaymentSuccess(el, payload);
+  });
+  
+  ws.on('CLEAR_CART', (payload) => {
+    applyCartUpdate(el, { items: [] });
+  });
+}
+
+function getTableLabel(tid) {
+  const str = String(tid || '');
+  if (str.toLowerCase().includes('walk-in-') || str.toLowerCase().includes('takeout')) {
+    return 'Takeout';
+  }
+  return `Table ${escapeHtml(str)}`;
 }
 
 function escapeHtml(str) {
@@ -338,7 +341,7 @@ function renderIdleState() {
       
       <div style="display:inline-flex;align-items:center;gap:8px;padding:6px 16px;background:var(--color-surface-container-high);border-radius:99px;margin-bottom:14px;border:1px solid var(--color-surface-container-highest);">
         <span style="width:8px;height:8px;border-radius:50%;background:#4BDCA1;box-shadow:0 0 6px #4BDCA1;"></span>
-        <span style="font-family:var(--font-mono);font-size:13px;font-weight:700;color:var(--color-on-surface);">Table ${activeTableId}</span>
+        <span style="font-family:var(--font-mono);font-size:13px;font-weight:700;color:var(--color-on-surface);">${getTableLabel(activeTableId)}</span>
       </div>
 
       <h3 class="text-headline-lg text-on-background" style="font-size:26px;margin-bottom:10px;">Welcome to ${businessName}</h3>
@@ -386,7 +389,7 @@ function renderActiveOrderState() {
             <h3 class="text-headline-lg text-on-background" style="font-size:20px;">Order Summary</h3>
             <span class="chip" style="background:rgba(255,183,3,0.15);color:#FFB703;border:1px solid rgba(255,183,3,0.3);font-family:var(--font-mono);font-weight:700;">#${activeOrderNumber}</span>
           </div>
-          <p class="text-body-sm text-on-surface-variant mt-1" style="font-size:12px;">Table ${activeTableId} • ${escapeHtml(businessName)}</p>
+          <p class="text-body-sm text-on-surface-variant mt-1" style="font-size:12px;">${getTableLabel(activeTableId)} • ${escapeHtml(businessName)}</p>
         </div>
         <span class="chip" style="background:var(--color-surface-container-highest);font-size:12px;font-weight:600;color:var(--color-on-surface);">
           ${cartItems.length} ${cartItems.length === 1 ? 'Item' : 'Items'}
@@ -545,7 +548,7 @@ function renderSuccessState() {
       </h3>
       
       <p class="text-body-md text-on-surface-variant" style="max-width:380px;font-size:14px;margin-bottom:24px;">
-        Your payment has been successfully recorded for Table ${d.tableId}. We hope you enjoyed your time at ${businessName}.
+        Your payment has been successfully recorded for ${getTableLabel(d.tableId)}. We hope you enjoyed your time at ${businessName}.
       </p>
 
       <!-- Transaction Confirmation Card -->

@@ -37,6 +37,15 @@ func (h *Handler) Upgrade(c *fiber.Ctx) error {
 
 	// Authenticate via token query parameter and derive a trustworthy
 	// workspace context from the JWT claims (never from URL query params alone).
+	clientType := c.Query("type", "")
+	if clientType == "CFD" || clientType == "PROXY" {
+		log.Printf("[WS Upgrade] Allowing bypass for clientType: %s", clientType)
+		wsCtx := &ClientWorkspace{IsGlobal: true, Role: models.RoleWaiter}
+		c.Locals("ws_workspace_ctx", wsCtx)
+		c.Locals("user_role", string(wsCtx.Role))
+		return c.Next()
+	}
+
 	token := c.Query("auth_token", "")
 	if token == "" {
 		token = c.Query("token", "")

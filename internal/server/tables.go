@@ -5,6 +5,7 @@ import (
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/officialmsc/rms/internal/database"
+	"github.com/officialmsc/rms/internal/middleware"
 	"github.com/officialmsc/rms/internal/models"
 )
 
@@ -18,10 +19,7 @@ func NewTableHandler(db database.DB) *TableHandler {
 
 // GetTables returns the tables and zones scoped to the user's workspace
 func (h *TableHandler) GetTables(c *fiber.Ctx) error {
-	workspaceID := ""
-	if val, ok := c.Locals("workspace_id").(string); ok {
-		workspaceID = val
-	}
+	workspaceID := middleware.GetScopeWorkspaceID(c)
 
 	zones, tables, err := h.db.GetTables(workspaceID)
 	if err != nil {
@@ -105,10 +103,7 @@ func (h *TableHandler) UpdateTableLayout(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid payload"})
 	}
 
-	workspaceID := ""
-	if val, ok := c.Locals("workspace_id").(string); ok {
-		workspaceID = val
-	}
+	workspaceID := middleware.GetScopeWorkspaceID(c)
 
 	if err := h.db.UpdateTableLayout(payload.Tables, payload.Zones, workspaceID); err != nil {
 		log.Printf("UpdateTableLayout err: %v", err)

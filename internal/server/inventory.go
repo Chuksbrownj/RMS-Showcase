@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/gofiber/fiber/v2"
 
@@ -97,4 +98,72 @@ func (h *InventoryHandler) Delete(c *fiber.Ctx) error {
 	h.hub.BroadcastInventoryUpdated(fiber.Map{"deleted_item_id": c.Params("itemID")})
 
 	return c.SendStatus(fiber.StatusNoContent)
+}
+
+type spoilageRequest struct {
+	ItemID      string  `json:"item_id"`
+	Quantity    float64 `json:"quantity"`
+	Reason      string  `json:"reason"`
+	OverridePIN string  `json:"override_pin"`
+}
+
+func (h *InventoryHandler) RecordSpoilage(c *fiber.Ctx) error {
+	var req spoilageRequest
+	if err := c.BodyParser(&req); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, "invalid spoilage payload")
+	}
+
+	if req.ItemID == "" || req.Quantity <= 0 {
+		return fiber.NewError(fiber.StatusBadRequest, "item_id and positive quantity are required")
+	}
+	if req.OverridePIN == "" {
+		return fiber.NewError(fiber.StatusUnauthorized, "Manager override PIN required")
+	}
+
+	// Validate the PIN against staff database
+	managerID, err := h.db.AuthenticateByPin("", req.OverridePIN)
+	if err != nil || managerID == "" {
+		return fiber.NewError(fiber.StatusUnauthorized, "Invalid manager PIN")
+	}
+
+	// Extract role from the authenticated manager token (format is ID:Role)
+	parts := strings.SplitN(managerID, ":", 2)
+	staffID := managerID
+	if len(parts) == 2 {
+		staffID = parts[0]
+		mgrRole := parts[1]
+		if mgrRole != string(models.RoleAdmin) && mgrRole != string(models.RoleManager) && mgrRole != "SUPERADMIN" {
+			return fiber.NewError(fiber.StatusUnauthorized, "PIN holder role not authorized for spoilage")
+		}
+	}
+
+	// Deduct from inventory
+	deductions := []database.StockDeduction{
+		{ItemID: req.ItemID, Quantity: req.Quantity},
+	}
+	if err := h.db.DeductInventoryBatch(deductions); err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, "failed to deduct inventory: "+err.Error())
+	}
+
+	// Log to audit logs
+	scope := middleware.GetScope(c)
+	workspaceScope := ""
+	if scope != nil {
+		workspaceScope = scope.WorkspaceScope
+	}
+	
+	details := fmt.Sprintf("Logged spoilage of %.2f units for item %s. Reason: %s", req.Quantity, req.ItemID, req.Reason)
+	go h.db.RecordAuditLog(staffID, "", workspaceScope, "INVENTORY_SPOILAGE", details, "HIGH")
+
+	// Broadcast update so the UI refreshes
+	// We just fetch the updated item to broadcast it
+	items, _ := h.db.ListInventory()
+	for _, item := range items {
+		if item.ItemID == req.ItemID {
+			h.hub.BroadcastInventoryUpdated(item)
+			break
+		}
+	}
+
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": "success", "message": "Spoilage logged successfully"})
 }

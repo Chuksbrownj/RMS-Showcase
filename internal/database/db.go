@@ -96,9 +96,16 @@ type DB interface {
 	StartSyncWorker(syncURL, syncToken string) error
 	StartBackupScheduler(interval time.Duration, backupDir string) error
 	EnqueueSyncOperation(tableName, operation, payload string) error
+	SetSyncEnabled(enabled bool) error
+	IsSyncEnabled() bool
+	TriggerImmediateSync() error
 
 	// Diagnostics & Danger Zone
 	WipeLocalOperationalData() error
+	WipeWorkspaceData(workspaceID string) error
+	PurgeGhostData() error
+	PauseSyncWorker()
+	ResumeSyncWorker()
 
 	// Auth
 	AuthenticateByPin(username, pin string) (string, error)

@@ -2,11 +2,18 @@ package websocket
 
 import (
 	"encoding/json"
+	"fmt"
 	"log"
+	"sync"
 	"time"
 
 	f "github.com/gofiber/fiber/v2"
 	"github.com/officialmsc/rms/internal/models"
+)
+
+var (
+	proxyToastMu    sync.Mutex
+	proxyToastCount = make(map[string]int)
 )
 
 type EventType string
@@ -23,7 +30,10 @@ const (
 	EventOrderCreated         EventType = "ORDER_CREATED"
 	EventSubTicketUpdated     EventType = "SUBTICKET_UPDATED"
 	EventSystemNotification   EventType = "SYSTEM_NOTIFICATION"
-	EventPrintJobQueued       EventType = "PRINT_JOB_QUEUED"
+	EventPrintJobQueued        EventType = "PRINT_JOB_QUEUED"
+	EventPrinterDiscover       EventType = "PRINTER_DISCOVER_REQUEST"
+	EventPrinterDiscoverResp   EventType = "PRINTER_DISCOVER_RESPONSE"
+	EventPrinterProxyJob       EventType = "PRINTER_JOB_PROXY"
 )
 
 type Event struct {
@@ -356,6 +366,41 @@ func (h *Hub) HandleClientMessage(c *Client, raw []byte) {
 			_ = json.Unmarshal(in.Payload, &payloadData)
 		}
 		h.BroadcastSubTicketUpdated(payloadData)
+
+	case string(EventPrinterDiscoverResp):
+		var payloadData interface{}
+		if len(in.Payload) > 0 {
+			_ = json.Unmarshal(in.Payload, &payloadData)
+		}
+		if c.TargetID != "" {
+			log.Printf("[WS Proxy] Registering proxy printers for TargetID: %s, Payload: %v", c.TargetID, string(in.Payload))
+			h.RegisterProxyPrinters(c.TargetID, payloadData)
+
+			var pd map[string]interface{}
+			_ = json.Unmarshal(in.Payload, &pd)
+			clientName, _ := pd["client_name"].(string)
+			printers, _ := pd["printers"].([]interface{})
+
+			proxyToastMu.Lock()
+			count := proxyToastCount[c.TargetID]
+			if count < 2 {
+				proxyToastCount[c.TargetID] = count + 1
+				proxyToastMu.Unlock()
+				// Broadcast toast notification
+				h.BroadcastNotification(models.Notification{
+					ID:        "proxy_" + c.TargetID + fmt.Sprintf("_%d", count),
+					Type:      "hardware",
+					Message:   fmt.Sprintf("Hardware Proxy Connected: %s (%d printers)", clientName, len(printers)),
+					TargetID:  c.TargetID,
+					Severity:  "INFO",
+					CreatedAt: time.Now().Format(time.RFC3339),
+				}, string(models.RoleAdmin))
+			} else {
+				proxyToastMu.Unlock()
+			}
+		} else {
+			log.Printf("[WS Proxy] TargetID is empty for EventPrinterDiscoverResp")
+		}
 
 	default:
 		if in.Type != "" {

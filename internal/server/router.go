@@ -109,6 +109,10 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
 		inventoryHandler.Delete,
 	)
+	api.Post("/inventory/spoilage",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender, models.RoleKitchenStaff),
+		inventoryHandler.RecordSpoilage,
+	)
 	api.Patch("/orders/:orderID/subtickets/:subTicketID/status",
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleChefBartender, models.RoleKitchenStaff),
 		orderHandler.UpdateSubTicketStatus,
@@ -128,6 +132,10 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	api.Patch("/orders/:orderID/notes",
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender),
 		orderHandler.UpdateOrderNotes,
+	)
+	api.Get("/reports/unpaid-orders",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
+		orderHandler.GetUnpaidOrdersReport,
 	)
 
 	// Tables
@@ -183,6 +191,9 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	// Settings
 	api.Get("/settings", settingsHandler.GetSettings)
 	api.Put("/settings", settingsHandler.UpdateSettings)
+	api.Get("/settings/cloud-sync", settingsHandler.GetCloudSyncStatus)
+	api.Post("/settings/cloud-sync", settingsHandler.SetCloudSyncStatus)
+	api.Post("/settings/sync-now", settingsHandler.TriggerSyncNow)
 
 	// Silent Receipt Printing
 	api.Post("/print/receipt",
@@ -276,6 +287,7 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 
 	// Danger Zone / Diagnostics
 	api.Post("/diagnostics/factory-reset", diagnosticHandler.FactoryReset)
+	api.Post("/diagnostics/purge-ghosts", diagnosticHandler.PurgeGhosts)
 
 	// Peer tunnel status & control
 	api.Get("/tunnel/status",

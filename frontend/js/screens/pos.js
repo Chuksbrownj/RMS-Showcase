@@ -491,9 +491,11 @@ function renderPos() {
                 <button class="pos-options-action" data-action="customer" style="display:flex; align-items:center; gap:10px; width:100%; padding:12px 16px; background:none; border:none; cursor:pointer; color:var(--color-on-surface); font-size:13px; font-weight:600; text-align:left; transition:background 0.15s;" onmouseover="this.style.background='rgba(255,255,255,0.06)'" onmouseout="this.style.background='none'">
                   <span class="material-symbols-outlined" style="font-size:18px; color:#60A5FA;">person_add</span> Add Customer Info
                 </button>
+                ${getRole() === 'STAFF' ? '' : `
                 <button class="pos-options-action" data-action="discount" style="display:flex; align-items:center; gap:10px; width:100%; padding:12px 16px; background:none; border:none; cursor:pointer; color:var(--color-on-surface); font-size:13px; font-weight:600; text-align:left; transition:background 0.15s;" onmouseover="this.style.background='rgba(255,255,255,0.06)'" onmouseout="this.style.background='none'">
                   <span class="material-symbols-outlined" style="font-size:18px; color:#4ACF8E;">sell</span> Apply Discount
                 </button>
+                `}
                 <button class="pos-options-action" data-action="no-sale" style="display:flex; align-items:center; gap:10px; width:100%; padding:12px 16px; background:none; border:none; cursor:pointer; color:var(--color-on-surface); font-size:13px; font-weight:600; text-align:left; transition:background 0.15s;" onmouseover="this.style.background='rgba(255,255,255,0.06)'" onmouseout="this.style.background='none'">
                   <span class="material-symbols-outlined" style="font-size:18px; color:#FFB703;">point_of_sale</span> Open Cash Drawer (No Sale)
                 </button>
@@ -739,13 +741,8 @@ function renderPos() {
         </div>
         <button class="btn-icon pos-close-modal" data-modal="pos-discount-modal"><span class="material-symbols-outlined">close</span></button>
       </div>
-      <div style="display:flex; gap:8px; margin-bottom:16px;">
-        <button class="pos-discount-type-btn btn btn-secondary" data-dtype="percent" style="flex:1; font-weight:600; background:rgba(75,220,161,0.15); border-color:#4BDCA1; color:#4BDCA1;">% Percent</button>
-        <button class="pos-discount-type-btn btn btn-secondary" data-dtype="flat" style="flex:1; font-weight:600;">$ Flat Amount</button>
-      </div>
-      <div>
-        <label class="text-label-md text-on-surface-variant block mb-1" id="pos-discount-label">Discount (%)</label>
-        <input id="pos-discount-value" type="number" min="0" class="input" placeholder="e.g. 10" style="width:100%; font-size:18px; font-weight:700; text-align:center;">
+      <div id="pos-discount-items-container" style="max-height: 400px; overflow-y: auto; margin-bottom: 16px; display:flex; flex-direction:column; gap:8px;">
+        <!-- Dynamic item discount rows -->
       </div>
       <div style="display:flex; gap:10px; margin-top:16px;">
         <button class="btn btn-secondary btn-full pos-close-modal" data-modal="pos-discount-modal">Cancel</button>
@@ -1180,6 +1177,7 @@ function renderCart(targetEl) {
   list.innerHTML = cart.map(c => {
     const itemPrice = c.item.sellingPrice || c.item.price || 0;
     const isHighlighted = lastScannedItemId === c.item.id;
+    const itemDiscount = c.discount || 0;
     return `
       <div class="cart-entry-card ${isHighlighted ? 'cart-item--highlight' : ''}">
         <div style="display:flex; align-items:center; gap:12px;">
@@ -1187,9 +1185,13 @@ function renderCart(targetEl) {
           <div>
             <div class="cart-entry-card__name">${c.item.name}</div>
             ${c.notes ? `<div style="font-size:11px; color:var(--color-on-surface-variant); margin-top:2px;">${c.notes}</div>` : ''}
+            ${itemDiscount > 0 ? `<div style="font-size:11px; color:var(--color-error); margin-top:2px; font-weight:700;">Discount: -${formatCurrency(itemDiscount)}</div>` : ''}
           </div>
         </div>
-        <div class="cart-entry-card__price">${formatCurrency(itemPrice * c.qty)}</div>
+        <div class="cart-entry-card__price">
+          ${itemDiscount > 0 ? `<div style="font-size:10px; text-decoration:line-through; color:var(--color-on-surface-variant); margin-bottom:2px;">${formatCurrency(itemPrice * c.qty)}</div>` : ''}
+          <div>${formatCurrency((itemPrice * c.qty) - itemDiscount)}</div>
+        </div>
       </div>
     `;
   }).join('');
@@ -1201,9 +1203,7 @@ function renderCart(targetEl) {
   const taxRate = settingsStore.getTaxRate();
   const taxInclusive = settingsStore.isTaxInclusive();
   const subtotal = cart.reduce((sum, c) => sum + ((c.item.sellingPrice || c.item.price || 0) * c.qty), 0);
-  const discountAmount = activeDiscount.value > 0
-    ? (activeDiscount.type === 'percent' ? subtotal * (activeDiscount.value / 100) : Math.min(activeDiscount.value, subtotal))
-    : 0;
+  const discountAmount = cart.reduce((sum, c) => sum + (c.discount || 0), 0);
   const discounted = subtotal - discountAmount;
   const tax = taxInclusive ? 0 : Number((discounted * (taxRate / 100)).toFixed(2));
   const total = Number((discounted + tax).toFixed(2));
@@ -1230,7 +1230,28 @@ function renderCart(targetEl) {
   const disabledStyle = !selectedPaymentMethod ? 'opacity:0.5; cursor:not-allowed; filter:grayscale(0.5);' : 'cursor:pointer;';
 
   let primaryCta = '';
-  if (isWalkIn && cartStatus === 'new') {
+
+  // ── Workspace Guard: Block order creation in "All" (consolidated) view ──
+  const isAllWorkspaceView = !currentWorkspace || currentWorkspace === '' || currentWorkspace === 'ALL';
+  if (isAllWorkspaceView) {
+    primaryCta = `
+      <div style="
+        background: rgba(239,68,68,0.12);
+        border: 1.5px solid rgba(239,68,68,0.4);
+        border-radius: 14px;
+        padding: 14px 16px;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        margin-top: 4px;
+      ">
+        <span class="material-symbols-outlined" style="font-size:24px; color:#EF4444; flex-shrink:0;">warning</span>
+        <div>
+          <div style="font-size:13px; font-weight:800; color:#EF4444; margin-bottom:2px;">Orders disabled in "All" view</div>
+          <div style="font-size:11px; color:var(--color-on-surface-variant); line-height:1.4;">Switch to a specific workspace (Restaurant or Bar &amp; Grill) before placing an order.</div>
+        </div>
+      </div>`;
+  } else if (isWalkIn && cartStatus === 'new') {
     primaryCta = `<button class="btn btn-full" id="pos-place-order" style="height:52px; font-size:15px; background:#FFB703; color:#1E1200; font-weight:800; border-radius:16px; border:none; box-shadow:0 4px 14px rgba(255,183,3,0.25); display:flex; align-items:center; justify-content:center; gap:8px; ${disabledStyle}" title="${!selectedPaymentMethod ? 'Please select a payment method first' : ''}">
            <span class="material-symbols-outlined" style="font-size:20px;">shopping_cart_checkout</span> Checkout
          </button>`;
@@ -1240,7 +1261,7 @@ function renderCart(targetEl) {
          </button>`;
   } else if (!isWalkIn && cartStatus === 'dirty') {
     primaryCta = `<button class="btn btn-full" id="pos-place-order" style="height:52px; font-size:15px; background:#FFB703; color:#1E1200; font-weight:800; border-radius:16px; border:none; box-shadow:0 4px 14px rgba(255,183,3,0.25); display:flex; align-items:center; justify-content:center; gap:8px; cursor:pointer;">
-           <span class="material-symbols-outlined" style="font-size:20px;">update</span> Update Tab & Send to Kitchen
+           <span class="material-symbols-outlined" style="font-size:20px;">update</span> Update Tab &amp; Send to Kitchen
          </button>`;
   } else if (!isWalkIn && cartStatus === 'dispatched') {
     primaryCta = `<button class="btn btn-full" id="pos-place-order" style="height:52px; font-size:15px; background:#4ACF8E; color:#043A2B; font-weight:800; border-radius:16px; border:none; box-shadow:0 4px 14px rgba(74,207,142,0.25); display:flex; align-items:center; justify-content:center; gap:8px; ${disabledStyle}" title="${!selectedPaymentMethod ? 'Please select a payment method first' : ''}">
@@ -1267,7 +1288,7 @@ function renderCart(targetEl) {
       </div>
       ${discountAmount > 0 ? `
       <div class="pos-totals-row" style="color:var(--color-error);">
-        <span style="color:var(--color-error);">Discount (${activeDiscount.type === 'percent' ? activeDiscount.value + '%' : 'Flat'})</span>
+        <span style="color:var(--color-error);">Discounts (Item-Level)</span>
         <span class="pos-totals-row__val" style="color:var(--color-error);">-${formatCurrency(discountAmount)}</span>
       </div>` : ''}
       <div class="pos-totals-row">
@@ -1862,8 +1883,27 @@ function bindEvents(el) {
         if (customerModal) customerModal.style.display = 'flex';
       } else if (action === 'discount') {
         const discountModal = el.querySelector('#pos-discount-modal');
-        const discountInput = el.querySelector('#pos-discount-value');
-        if (discountInput) discountInput.value = activeDiscount.value || '';
+        const listContainer = el.querySelector('#pos-discount-items-container');
+        const currentCart = posStore.getCurrentCart();
+        
+        if (listContainer) {
+          listContainer.innerHTML = currentCart.map((c, i) => `
+            <div style="display:flex; justify-content:space-between; align-items:center; background:var(--color-surface-container); border:1px solid var(--color-surface-container-high); padding:10px 12px; border-radius:8px;">
+              <div>
+                <div style="font-size:13px; font-weight:700; color:var(--color-on-surface);">${c.qty}x ${c.item.name}</div>
+                <div style="font-size:11px; color:var(--color-on-surface-variant);">${formatCurrency(c.item.sellingPrice || c.item.price)}</div>
+              </div>
+              <div style="display:flex; align-items:center; gap:8px;">
+                <span style="font-size:12px; color:var(--color-on-surface-variant); font-weight:600;">-₦</span>
+                <input type="number" min="0" step="1" class="input pos-item-discount-input" data-index="${i}" value="${c.discount || ''}" placeholder="0" style="width:80px; text-align:center; padding:6px; font-weight:700; background:rgba(0,0,0,0.2); border:1px solid var(--color-primary);">
+              </div>
+            </div>
+          `).join('');
+          if (currentCart.length === 0) {
+            listContainer.innerHTML = `<div style="text-align:center; font-size:12px; color:var(--color-on-surface-variant); padding:20px;">Cart is empty</div>`;
+          }
+        }
+        
         if (discountModal) discountModal.style.display = 'flex';
       } else if (action === 'calculator') {
         openChangeCalculator();
@@ -1941,47 +1981,28 @@ function bindEvents(el) {
     });
   });
 
-  // Apply Discount (with Manager Approval threshold check)
+  // Apply Item-Level Discount
   const applyDiscountBtn = el.querySelector('#pos-apply-discount-btn');
   if (applyDiscountBtn) {
     applyDiscountBtn.addEventListener('click', () => {
-      const discountInput = el.querySelector('#pos-discount-value');
-      const val = parseFloat(discountInput?.value);
-      if (isNaN(val) || val < 0) {
-        showToast('Please enter a valid discount value.', 'error');
-        return;
+      const inputs = el.querySelectorAll('.pos-item-discount-input');
+      const currentCart = posStore.getCurrentCart();
+      let totalDiscountApplied = 0;
+      
+      inputs.forEach(input => {
+        const idx = parseInt(input.dataset.index, 10);
+        const val = parseFloat(input.value) || 0;
+        if (currentCart[idx] && val >= 0) {
+          currentCart[idx].discount = val;
+          totalDiscountApplied += val;
+        }
+      });
+      
+      el.querySelector('#pos-discount-modal').style.display = 'none';
+      if (totalDiscountApplied > 0) {
+        showToast(`Item discounts applied!`, 'success');
       }
-      if (activeDiscount.type === 'percent' && val > 100) {
-        showToast('Percentage discount cannot exceed 100%.', 'error');
-        return;
-      }
-
-      const activeServer = posStore.getServer();
-      const isManager = ['SUPERADMIN', 'ADMIN', 'MANAGER'].includes(activeServer.role);
-      const requiresApproval = !isManager && (activeDiscount.type === 'percent' ? val > 15 : val > 15);
-
-      const executeApplyDiscount = () => {
-        activeDiscount.value = val;
-        el.querySelector('#pos-discount-modal').style.display = 'none';
-        showToast(`Discount of ${activeDiscount.type === 'percent' ? val + '%' : formatCurrency(val)} applied!`, 'success');
-        renderCart(el);
-      };
-
-      if (requiresApproval) {
-        requestManagerApproval({
-          action: 'DISCOUNT_APPROVAL',
-          title: 'Authorize High Discount',
-          details: `Applying ${activeDiscount.type === 'percent' ? val + '%' : formatCurrency(val)} discount on Order #${posStore.getCurrentOrderNumber()}`,
-          requesterName: activeServer.name,
-          requesterId: activeServer.id,
-          onApproved: () => {
-            executeApplyDiscount();
-          }
-        });
-        return;
-      }
-
-      executeApplyDiscount();
+      renderCart(el);
     });
   }
 
@@ -2752,6 +2773,7 @@ async function submitOrder(el) {
       entity_id: c.item.entity || 'RESTAURANT',
       product_group: (c.item.productGroup || c.item.product_group || c.product_group || '').toUpperCase(),
       quantity: c.qty,
+      discount: c.discount || 0,
       notes: c.notes
     }))
   };
@@ -3145,6 +3167,7 @@ async function submitOrder(el) {
               entity_id: c.item.entity || 'RESTAURANT',
               product_group: (c.item.productGroup || c.item.product_group || c.product_group || '').toUpperCase(),
               quantity: c.qty,
+              discount: c.discount || 0,
               notes: c.notes
             }))
           };
@@ -3184,6 +3207,7 @@ async function submitOrder(el) {
               entity_id: c.item.entity || 'RESTAURANT',
               product_group: c.item.productGroup || '',
               quantity: c.qty,
+              discount: c.discount || 0,
               notes: c.notes
             })) } : req;
             
@@ -3238,7 +3262,6 @@ async function submitOrder(el) {
           guests: posStore.getGuests() || 1,
           orderNumber,
           orderId: finalOrderId,
-          discount: activeDiscount,
           orderType: 'WALK_IN'
         });
         posStore.setCartStatus(currentTable, 'dispatched');
@@ -3282,6 +3305,7 @@ async function submitOrder(el) {
         orderId: pOrderId,
         items: cart,
         subtotal,
+        discountAmount,
         tax,
         total,
         orderType: isWalkIn ? 'WALK_IN' : 'DINE_IN',
@@ -3354,8 +3378,7 @@ async function submitOrder(el) {
         waiter: ctx.serverName || 'Staff',
         guests: posStore.getGuests() || 2,
         orderNumber,
-        orderId: finalOrderId,
-        discount: activeDiscount
+        orderId: finalOrderId
       });
       posStore.setCartStatus(currentTable, 'dispatched');
 

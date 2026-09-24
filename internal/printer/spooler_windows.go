@@ -12,7 +12,7 @@ import (
 // printViaSpooler sends raw ESC/POS data to a named Windows printer
 // through the Windows print spooler.
 // Tries StartRawDocument first, falls back to StartDocument with "RAW" datatype.
-func printViaSpooler(printerName string, data []byte) error {
+func PrintViaSpooler(printerName string, data []byte) error {
 	if printerName == "" {
 		return fmt.Errorf("printer name is required for Windows spooler")
 	}
@@ -107,7 +107,7 @@ func printViaSpooler(printerName string, data []byte) error {
 }
 
 // listWindowsPrinters returns all installed printer names on the system.
-func listWindowsPrinters() ([]string, error) {
+func ListWindowsPrinters() ([]string, error) {
 	names, err := printer.ReadNames()
 	if err != nil {
 		return nil, fmt.Errorf("cannot list printers: %w", err)

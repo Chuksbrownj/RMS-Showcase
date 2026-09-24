@@ -40,13 +40,12 @@ function getDenominationList() {
   const sym = getActiveCurrencySymbol();
   if (sym === '₦') {
     return [
-      { key: '10000', value: 10000, label: '₦10,000 Note' },
-      { key: '5000',  value: 5000,  label: '₦5,000 Note' },
-      { key: '2000',  value: 2000,  label: '₦2,000 Note' },
       { key: '1000',  value: 1000,  label: '₦1,000 Note' },
       { key: '500',   value: 500,   label: '₦500 Note' },
       { key: '200',   value: 200,   label: '₦200 Note' },
-      { key: '100',   value: 100,   label: '₦100 Note' }
+      { key: '100',   value: 100,   label: '₦100 Note' },
+      { key: '50',    value: 50,    label: '₦50 Note' },
+      { key: '20',    value: 20,    label: '₦20 Note' }
     ];
   }
   return [        { key: '100', value: 100, label: `${sym}100 Bill` },

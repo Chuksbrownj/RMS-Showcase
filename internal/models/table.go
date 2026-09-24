@@ -21,6 +21,7 @@ type Table struct {
 	Y           int    `json:"y"`
 	Width       int    `json:"width"`
 	Height      int    `json:"height"`
+	Rotation    int    `json:"rotation"`
 	Enabled     bool   `json:"enabled"`
 	CreatedAt   int64  `json:"created_at"`
 	UpdatedAt   int64  `json:"updated_at"`

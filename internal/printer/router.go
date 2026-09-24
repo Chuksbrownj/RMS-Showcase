@@ -1,6 +1,7 @@
 package printer
 
 import (
+	"encoding/base64"
 	"fmt"
 	"io"
 	"log"
@@ -51,7 +52,7 @@ func (r *Router) PrintSubTicket(ticket models.SubTicket) error {
 	if r.db == nil {
 		return fmt.Errorf("database not initialized")
 	}
-	
+
 	var targetPrinters []*models.PrinterConfig
 
 	// 1. If explicit TargetPrinterIDs are provided, look them up.
@@ -120,7 +121,7 @@ func (r *Router) PrintSubTicket(ticket models.SubTicket) error {
 		if err != nil {
 			return fmt.Errorf("failed to get printers for workspace %s: %w", ticket.OriginWorkspace, err)
 		}
-		
+
 		for _, p := range printers {
 			if p.Enabled && p.IsDefault {
 				// We need a copy of the value, otherwise we append pointers to loop var
@@ -130,19 +131,19 @@ func (r *Router) PrintSubTicket(ticket models.SubTicket) error {
 			}
 		}
 	}
-	
+
 	if len(targetPrinters) == 0 {
 		return fmt.Errorf("no explicit route or default printer configured for workspace %s", ticket.OriginWorkspace)
 	}
 
 	data := r.formatter.FormatSubTicket(ticket)
-	
+
 	// Print to all targets
 	for _, targetPrinter := range targetPrinters {
 		err := r.PrintToPrinter(targetPrinter.ID, data)
 		if err != nil {
 			log.Printf("[PRINTER] Job failed (%s), queuing: %v", targetPrinter.ID, err)
-			
+
 			summary := fmt.Sprintf("%d items", len(ticket.Items))
 			if len(ticket.Items) > 0 {
 				summary = ticket.Items[0].Name
@@ -167,7 +168,7 @@ func (r *Router) PrintSubTicket(ticket models.SubTicket) error {
 			if dbErr := r.db.CreatePrintJob(job); dbErr != nil {
 				log.Printf("[PRINTER] Failed to save print job to queue: %v", dbErr)
 			}
-			
+
 			if r.hub != nil {
 				r.hub.BroadcastPrintJobQueued(map[string]interface{}{"job": job})
 			}
@@ -207,9 +208,9 @@ func (r *Router) QueueJob(orderID, workspaceID, printerID, summary string, data 
 		log.Printf("[PRINTER] Failed to save print job to queue: %v", dbErr)
 	}
 
-		if r.hub != nil {
-			r.hub.BroadcastPrintJobQueued(map[string]interface{}{"job": job})
-		}
+	if r.hub != nil {
+		r.hub.BroadcastPrintJobQueued(map[string]interface{}{"job": job})
+	}
 }
 
 // PrintRaw is deprecated for broadcasting. We will explicitly fail if no target.
@@ -229,7 +230,7 @@ func (r *Router) PrintToPrinter(printerID string, data []byte) error {
 	if r.db == nil {
 		return fmt.Errorf("database not initialized")
 	}
-	
+
 	p, err := r.db.GetPrinter(printerID)
 	if err != nil {
 		return fmt.Errorf("printer %s not found: %w", printerID, err)
@@ -237,7 +238,7 @@ func (r *Router) PrintToPrinter(printerID string, data []byte) error {
 	if !p.Enabled {
 		return fmt.Errorf("printer %s is disabled", p.Name)
 	}
-	
+
 	return r.printToConfig(&p, data)
 }
 
@@ -246,12 +247,33 @@ func (r *Router) printToConfig(cfg *models.PrinterConfig, data []byte) error {
 	var err error
 
 	switch cfg.Transport {
+	case "PROXY":
+		// Route via WebSocket to the hardware proxy
+		if cfg.ProxyClientID == "" {
+			return fmt.Errorf("printer %q is configured for PROXY but has no proxy_client_id", cfg.Name)
+		}
+
+		jobID := uuid.NewString()
+		payload := map[string]interface{}{
+			"job_id":       jobID,
+			"printer_name": cfg.Address,
+			"data_base64":  base64.StdEncoding.EncodeToString(data),
+		}
+
+		// Send to the specific proxy client
+		err = r.hub.SendToClient(cfg.ProxyClientID, websocket.EventPrinterProxyJob, payload)
+		if err != nil {
+			return fmt.Errorf("proxy print job failed immediately: %w", err)
+		}
+		// Notice: we do not block and wait for PRINTER_JOB_ACK right now.
+		// Returning nil implies the job was successfully routed. If the connection was dropped, it returns the error immediately.
+
 	case "WIFI":
 		err = r.printViaTCP(cfg, data)
 
 	case "BLUETOOTH":
 		// Try Windows spooler first (if address is a printer name); fall back to raw COM write
-		err = printViaSpooler(cfg.Address, data)
+		err = PrintViaSpooler(cfg.Address, data)
 		if err != nil {
 			err = r.printViaUSB(cfg, data)
 		}
@@ -264,7 +286,7 @@ func (r *Router) printToConfig(cfg *models.PrinterConfig, data []byte) error {
 			printerName = "XP-80T"
 		}
 		// Try Windows spooler with raw bytes first
-		err = printViaSpooler(printerName, data)
+		err = PrintViaSpooler(printerName, data)
 		if err != nil {
 			// Fall back to xprinter.exe with a plain-text representation
 			text := sanitiseForXprinter(data)
@@ -273,7 +295,7 @@ func (r *Router) printToConfig(cfg *models.PrinterConfig, data []byte) error {
 
 	default:
 		// Legacy fallback
-		err = printViaSpooler(cfg.Address, data)
+		err = PrintViaSpooler(cfg.Address, data)
 		if err != nil {
 			err = r.printViaUSB(cfg, data)
 		}
@@ -287,7 +309,15 @@ func (r *Router) printToConfig(cfg *models.PrinterConfig, data []byte) error {
 
 // ListPrinters returns all available printer names on the system.
 func (r *Router) ListPrinters() ([]string, error) {
-	return listWindowsPrinters()
+	return ListWindowsPrinters()
+}
+
+// GetProxyPrinters returns all discovered proxy printers from connected clients.
+func (r *Router) GetProxyPrinters() []interface{} {
+	if r.hub != nil {
+		return r.hub.GetProxyPrinters()
+	}
+	return nil
 }
 
 // TestPrinter sends a test page to a specific printer.

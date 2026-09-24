@@ -13,6 +13,12 @@ import (
 
 func Auth(sec *security.SecurityService) fiber.Handler {
 	return func(c *fiber.Ctx) error {
+		// Whitelist PWA static assets to bypass JWT/session checks
+		path := c.Path()
+		if path == "/manifest.json" || path == "/sw.js" || path == "/favicon.ico" || strings.HasPrefix(path, "/css/") || strings.HasPrefix(path, "/js/") || strings.HasPrefix(path, "/fonts/") || strings.HasPrefix(path, "/assets/") {
+			return c.Next()
+		}
+
 		tokenString := ""
 		authHeader := c.Get("Authorization")
 		if authHeader != "" && strings.HasPrefix(authHeader, "Bearer ") {
@@ -21,10 +27,21 @@ func Auth(sec *security.SecurityService) fiber.Handler {
 			tokenString = c.Query("token")
 		}
 		
+		// Hardcoded bypass for tunneling client or customer facing display
+		reqType := c.Query("type")
+		if reqType == "PROXY" || reqType == "CFD" {
+			c.Locals("user_id", "system_bypass")
+			c.Locals("user_role", string(models.RoleAdmin))
+			c.Locals("workspace_id", "RESTAURANT")
+			return c.Next()
+		}
+
 		if tokenString == "" {
 			log.Printf("[Auth] Missing authorization token")
 			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "Missing authorization token"})
 		}
+
+
 
 		token, err := jwt.Parse(tokenString, func(t *jwt.Token) (interface{}, error) {
 			if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {

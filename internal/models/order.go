@@ -47,6 +47,7 @@ type OrderItem struct {
 	Name         string       `json:"name"`
 	UnitPrice    float64      `json:"unit_price"`
 	Quantity     int          `json:"quantity"`
+	Discount     float64      `json:"discount,omitempty"`
 	Notes        string       `json:"notes,omitempty"`
 }
 
@@ -103,6 +104,7 @@ type OrderItemRequest struct {
 	EntityID     EntityID     `json:"entity_id"`
 	ProductGroup ProductGroup `json:"product_group,omitempty"`
 	Quantity     int          `json:"quantity"`
+	Discount     float64      `json:"discount,omitempty"`
 	Notes        string       `json:"notes,omitempty"`
 }
 

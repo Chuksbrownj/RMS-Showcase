@@ -298,7 +298,8 @@ class TransactionStore {
    */
   getToday() {
     const now = new Date();
-    const todayStr = now.toISOString().slice(0, 10);
+    const localDate = new Date(now.getTime() - (now.getTimezoneOffset() * 60000));
+    const todayStr = localDate.toISOString().slice(0, 10);
     return this.getByDateRange(todayStr, todayStr);
   }
 
@@ -308,7 +309,8 @@ class TransactionStore {
   getYesterday() {
     const d = new Date();
     d.setDate(d.getDate() - 1);
-    const yesterdayStr = d.toISOString().slice(0, 10);
+    const localDate = new Date(d.getTime() - (d.getTimezoneOffset() * 60000));
+    const yesterdayStr = localDate.toISOString().slice(0, 10);
     return this.getByDateRange(yesterdayStr, yesterdayStr);
   }
 

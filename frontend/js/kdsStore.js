@@ -10,41 +10,9 @@ import { isAuthenticated, getToken } from './auth.js';
 const STORAGE_KEY = 'rms_kds_tickets';
 
 const DEFAULT_TICKETS = {
-  pending: [
-    {
-      id: 'sub_101', orderId: 'ord_101', table: '12', orderType: 'DINE_IN',
-      items: [
-        { name: 'Truffle Angus Burger', qty: 1, notes: 'Extra spicy', price: 18.00 },
-        { name: 'Craft IPA (Pint)', qty: 1, notes: '', price: 7.50 }
-      ],
-      time: '01m 24s', status: 'PENDING', prepStartTime: null, arrivedAt: Date.now() - 84000
-    },
-    {
-      id: 'sub_102', orderId: 'ord_102', table: '08', orderType: 'DINE_IN',
-      items: [
-        { name: 'Smoked Bourbon Ribs', qty: 2, notes: 'No sauce on the side', price: 24.00 }
-      ],
-      time: '04m 10s', status: 'PENDING', prepStartTime: null, arrivedAt: Date.now() - 250000
-    }
-  ],
-  preparing: [
-    {
-      id: 'sub_103', orderId: 'ord_103', table: '04', orderType: 'DINE_IN',
-      items: [
-        { name: 'Dry-Aged Tomahawk (250g)', qty: 1, notes: 'Medium Rare', price: 38.00 }
-      ],
-      time: '12m 04s', status: 'PREPARING', prepStartTime: Date.now() - 724000, arrivedAt: Date.now() - 760000
-    }
-  ],
-  ready: [
-    {
-      id: 'sub_104', orderId: 'ord_104', table: 'Takeout', orderType: 'WALK_IN',
-      items: [
-        { name: 'Wild Mushroom Tagliatelle', qty: 1, notes: '', price: 16.50, strike: true }
-      ],
-      time: '18m total', status: 'READY', prepStartTime: null, arrivedAt: Date.now() - 1080000
-    }
-  ],
+  pending: [],
+  preparing: [],
+  ready: [],
   fulfilled: []
 };
 

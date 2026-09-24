@@ -36,6 +36,7 @@ const DEFAULT_SETTINGS = {
       accountName: 'Midnight Service Ltd',
       accountNumber: '0123456789'
     },
+    cloud_sync_enabled: false,
   },
 
   // ── Workspace Settings (per-workspace configuration) ──
@@ -445,6 +446,7 @@ class SettingsStore {
     const ws = this.getWorkspaceSettings(workspaceId);
     return ws.taxInclusive ?? this.state.global.defaultTaxInclusive ?? false;
   }
+  isCloudSyncEnabled() { return !!this.state.global.cloud_sync_enabled; }
 
   /* ── Section Updaters ──────────────────────────────────────────────────── */
 
@@ -674,6 +676,17 @@ class SettingsStore {
       if (!res.ok) return;
       const data = await res.json();
       this._dbPrinters = data.printers || [];
+      // Hydrate local state so UI shows the persisted printers on reload
+      if (this.state.hardware) {
+        if (!this.state.hardware.printers) this.state.hardware.printers = [];
+        const localIds = this.state.hardware.printers.map(p => p.id);
+        for (const p of this._dbPrinters) {
+          if (!localIds.includes(p.id)) {
+            this.state.hardware.printers.push(p);
+          }
+        }
+        this._notify(true); // skip backend sync to prevent loop
+      }
     } catch (e) {
       console.warn('[settingsStore] Could not load printers from DB:', e.message);
     }
@@ -724,11 +737,11 @@ class SettingsStore {
    * @param {{ id?, name, type, address, workspace_id }} printer
    * @returns {string} The printer id
    */
-  savePrinter(printer) {
+  async savePrinter(printer) {
     if (!this.state.hardware.printers) this.state.hardware.printers = [];
     const printers = this.state.hardware.printers;
     const id = printer.id || `prt_${Date.now().toString(36)}`;
-    const entry = { id, name: printer.name || 'Printer', type: printer.type || 'USB', address: printer.address || '', workspace_id: printer.workspace_id || '' };
+    const entry = { id, name: printer.name || 'Printer', type: printer.type || 'USB', address: printer.address || '', workspace_id: printer.workspace_id || '', is_default: printer.is_default || false };
     const idx = printers.findIndex(p => p.id === id);
     if (idx !== -1) {
       printers[idx] = entry;
@@ -736,6 +749,25 @@ class SettingsStore {
       printers.push(entry);
     }
     this._notify();
+
+    // Sync to backend
+    try {
+      const { getToken } = await import('./auth.js');
+      const token = getToken();
+      if (token) {
+        const method = idx !== -1 ? 'PATCH' : 'POST';
+        const url = idx !== -1 ? `/api/v1/printers/${id}` : '/api/v1/printers';
+        await fetch(url, {
+          method,
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify(entry)
+        });
+        await this.loadPrintersFromDB();
+      }
+    } catch (err) {
+      console.warn('[settingsStore] Failed to sync printer to backend:', err);
+    }
+
     return id;
   }
 
@@ -743,10 +775,25 @@ class SettingsStore {
    * Remove a printer config by id.
    * @param {string} id
    */
-  removePrinter(id) {
+  async removePrinter(id) {
     if (!this.state.hardware.printers) return;
     this.state.hardware.printers = this.state.hardware.printers.filter(p => p.id !== id);
     this._notify();
+
+    // Remove from backend
+    try {
+      const { getToken } = await import('./auth.js');
+      const token = getToken();
+      if (token) {
+        await fetch(`/api/v1/printers/${id}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` }
+        });
+        await this.loadPrintersFromDB();
+      }
+    } catch (err) {
+      console.warn('[settingsStore] Failed to delete printer from backend:', err);
+    }
   }
 
   /* ── Reset to Defaults ─────────────────────────────────────────────────── */

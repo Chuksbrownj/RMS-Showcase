@@ -471,19 +471,19 @@ function bindGlobalEvents() {
   if (navCfdBtn) {
     navCfdBtn.addEventListener('click', async (e) => {
       e.preventDefault();
-      let features = '';
+      let features = 'popup=yes,fullscreen=yes';
       try {
         if ('getScreenDetails' in window) {
           const screenDetails = await window.getScreenDetails();
           const extScreen = screenDetails.screens.find(s => !s.isPrimary);
           if (extScreen) {
-            features = `left=${extScreen.left},top=${extScreen.top},width=${extScreen.width},height=${extScreen.height}`;
+            features = `popup=yes,fullscreen=yes,left=${extScreen.left},top=${extScreen.top},width=${extScreen.width},height=${extScreen.height}`;
           }
         }
       } catch (err) {
         console.warn('[CFD] Window Management API error or permission denied:', err);
       }
-      window.open('#/cfd', 'cfd_window', features || '_blank');
+      const cfdWin = window.open('#/cfd', 'cfd_window', features);
     });
   }
 
@@ -839,8 +839,7 @@ function updateSidebarPermissions() {
   // 3. "Launch CFD" external link in Sidebar
   const cfdLink = document.getElementById('nav-cfd-btn');
   if (cfdLink) {
-    const canCfd = staffStore.hasPermission(userRole, 'View Dashboard');
-    cfdLink.style.display = canCfd ? '' : 'none';
+    cfdLink.style.display = ''; // Unrestricted for all staff
   }
 
   // 4. Mobile Bottom Navigation Tabs
@@ -1102,7 +1101,7 @@ function initRealtime() {
   // Global Kitchen Rejection Listener
   ws.on('CFD_KITCHEN_REJECT', (data) => {
     if (typeof window.posStore !== 'undefined') {
-      window.posStore.addRejectedOrder(data.payload);
+      window.posStore.addRejectedOrder(data.payload || data);
       updateNotificationUI();
     }
 

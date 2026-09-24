@@ -107,11 +107,11 @@ function renderShell() {
       <!-- Left Tab Rail (Sidebar) -->
       <div class="card" style="background:var(--color-surface); border-radius:16px; padding:16px; display:flex; flex-direction:column; gap:6px; min-width:240px; width:240px; flex-shrink:0; box-shadow:var(--shadow-card);">
         ${renderTabButton('general', 'store', 'General')}
-        ${renderTabButton('taxes', 'receipt_long', 'VAT')}
         ${renderTabButton('receipts', 'confirmation_number', 'Receipts')}
-        ${renderTabButton('hardware', 'print', 'Hardware')}
         ${renderTabButton('cfd', 'tv', 'CFD Display')}
+        ${renderTabButton('hardware', 'print', 'Hardware')}
         ${renderTabButton('diagnostics', 'monitoring', 'Diagnostics')}
+        ${renderTabButton('cloud', 'cloud_sync', 'Cloud')}
       </div>
 
       <!-- Dynamic Right Content Panel (Fluid 100% Width) -->
@@ -128,7 +128,7 @@ function renderShell() {
 function renderTabContent() {
   switch (activeTab) {
     case 'general': return renderGeneralTab();
-    case 'taxes': return renderTaxesTab();
+    case 'cloud': return renderCloudTab();
     case 'receipts': return renderReceiptsTab();
     case 'hardware': return renderHardwareTab();
     case 'cfd': return renderCFDTab();
@@ -275,18 +275,75 @@ function renderGeneralTab() {
     </div>`;
 }
 
+function renderCloudTab() {
+  const isSyncEnabled = settingsStore.isCloudSyncEnabled();
+  
+  return `
+    <div class="fade-in-up" style="display:flex; flex-direction:column; gap:24px; max-width:680px; padding-bottom:40px;">
+      
+      <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:-8px;">
+        <div>
+          <h2 class="text-headline-md text-on-background" style="margin-bottom:6px;">Cloud Backup & Sync</h2>
+          <p class="text-body-md text-on-surface-variant">Manage the connection between this local terminal and the Cloudflare D1 cloud database.</p>
+        </div>
+        <div style="background:rgba(255,183,3,0.12); color:#FFB703; padding:6px 14px; border-radius:99px; font-weight:700; font-size:12px; display:flex; align-items:center; gap:6px; border:1px solid rgba(255,183,3,0.25);">
+          <span class="material-symbols-outlined" style="font-size:16px;">cloud_done</span> Cloud Engine
+        </div>
+      </div>
+
+      <div class="card" style="background:var(--color-surface-container-high); border-radius:16px; padding:24px; border:1px solid var(--color-surface-container-highest);">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <div>
+            <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px; font-size:16px;">Enable Cloud Synchronization</h3>
+            <p class="text-body-sm text-on-surface-variant" style="font-size:13px; max-width:400px; line-height:1.5;">When enabled, the background worker will securely push local transactions to the cloud and pull down updates hourly.</p>
+          </div>
+          <label class="toggle-switch">
+            <input type="checkbox" id="settings-cloud-sync-toggle" ${isSyncEnabled ? 'checked' : ''}>
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div style="height:1px; background:var(--color-surface-container-highest); margin:20px 0;"></div>
+
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <div>
+            <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px; font-size:15px;">Manual Sync Override</h3>
+            <p class="text-body-sm text-on-surface-variant" style="font-size:12px;">Force an immediate pull & push bypassing the hourly schedule.</p>
+          </div>
+          <button id="settings-btn-sync-now" class="btn btn-primary btn-sm" style="font-size:13px; font-weight:700; gap:6px;" ${!isSyncEnabled ? 'disabled style="opacity:0.5; cursor:not-allowed;"' : ''}>
+            <span class="material-symbols-outlined" style="font-size:18px;">cloud_sync</span> Sync Now
+          </button>
+        </div>
+      </div>
+
+      <div style="display:flex; align-items:flex-start; gap:12px; padding:16px; background:rgba(75, 220, 161, 0.08); border:1px solid rgba(75, 220, 161, 0.3); border-radius:12px;">
+        <span class="material-symbols-outlined" style="font-size:22px; color:#4BDCA1; margin-top:2px;">shield_locked</span>
+        <div>
+          <p style="font-size:13px; font-weight:700; color:#4BDCA1; margin-bottom:4px;">Secure Embedded Credentials</p>
+          <p style="font-size:12px; font-weight:500; color:var(--color-on-surface-variant); line-height:1.5;">The SYNC_URL and SYNC_TOKEN are securely embedded into the compiled binary via the .env file. Staff cannot view or extract the cloud tokens from this interface. You only control the active connection state here.</p>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+
+
 /* ════════════════════════════════════════════════════════════════════════════
-   TAB 2 — VAT
+   TAB 3 — RECEIPTS
    ════════════════════════════════════════════════════════════════════════════ */
 
-function renderTaxesTab() {
+function renderReceiptsTab() {
+  const r = settingsStore.getReceipts();
   const t = settingsStore.getTaxes();
   const samplePrice = 25.00;
   const sampleTax = samplePrice * (t.globalTaxRate / 100);
   const sampleTotal = t.taxInclusive ? samplePrice : (samplePrice + sampleTax);
 
   return `
-    <div style="display:flex; flex-direction:column; gap:24px;">
+    <div style="display:flex; flex-direction:column; gap:24px; padding-bottom:40px;">
+      
+      <!-- VAT Configuration Section -->
       <div>
         <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px;">VAT Configuration</h3>
         <p class="text-body-sm text-on-surface-variant">Set global VAT rate and pricing behavior.</p>
@@ -331,17 +388,10 @@ function renderTaxesTab() {
         <span class="material-symbols-outlined" style="font-size:20px; color:#DC2626;">warning</span>
         <span style="font-size:12px; font-weight:600; color:#7F1D1D;">Changing VAT settings affects all new orders. Existing orders retain their original VAT amounts.</span>
       </div>
-    </div>`;
-}
 
-/* ════════════════════════════════════════════════════════════════════════════
-   TAB 3 — RECEIPTS
-   ════════════════════════════════════════════════════════════════════════════ */
+      <div style="height:1px; background:var(--color-surface-container-highest); margin:8px 0;"></div>
 
-function renderReceiptsTab() {
-  const r = settingsStore.getReceipts();
-  return `
-    <div style="display:flex; flex-direction:column; gap:24px;">
+      <!-- Receipt Templates Section -->
       <div>
         <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px;">Receipt Templates</h3>
         <p class="text-body-sm text-on-surface-variant">Customize printed receipt header, footer, and options.</p>
@@ -1135,6 +1185,16 @@ function renderDiagnosticsTab() {
               </button>
             </div>
           </form>
+
+          <!-- Progress UI (Hidden by default) -->
+          <div id="danger-wipe-progress" style="display:none;">
+            <div style="font-size:13px; font-weight:700; margin-bottom:12px; color:var(--color-on-surface);">Wipe Progress</div>
+            <div style="display:flex; flex-direction:column; gap:12px;" id="danger-wipe-checklist">
+              <!-- Dynamically injected items -->
+            </div>
+            <div id="danger-wipe-error-container" style="display:none; margin-top:16px; padding:12px; background:rgba(239,68,68,0.1); border:1px solid rgba(239,68,68,0.3); border-radius:8px; color:#ffb4ab; font-size:12px; line-height:1.5;"></div>
+            <button id="danger-wipe-close-btn" class="btn btn-secondary" style="display:none; margin-top:20px; width:100%;">Close</button>
+          </div>
         </div>
       </div>
     </div>`;
@@ -2033,10 +2093,17 @@ function bindEvents(el) {
     });
   }
 
-  function openPrinterModal(existing) {
+  async function openPrinterModal(existing) {
     const isEdit = !!existing;
     const globalWs = getWorkspaceId() || 'ALL';
-    const p = existing || { id: '', workspace_id: globalWs === 'ALL' ? 'RESTAURANT' : globalWs, name: '', transport: 'WIFI', address: '', port: 9100, is_default: false, enabled: true };
+    const p = existing || { id: '', workspace_id: globalWs === 'ALL' ? 'RESTAURANT' : globalWs, name: '', transport: 'WIFI', address: '', port: 9100, is_default: false, enabled: true, proxy_client_id: '' };
+    
+    let proxyClients = [];
+    try {
+      const disc = await apiFetch('/api/v1/printers/discover');
+      proxyClients = disc?.proxy_clients || [];
+    } catch (e) { console.warn('Could not fetch proxy clients', e); }
+
     const modal = document.createElement('div');
     modal.id = 'printer-config-modal';
     modal.style.cssText = 'position:fixed; inset:0; background:rgba(0,0,0,0.6); z-index:9999; display:flex; align-items:center; justify-content:center;';
@@ -2069,6 +2136,14 @@ function bindEvents(el) {
               <option value="WIFI" ${p.transport === 'WIFI' ? 'selected' : ''}>Wi-Fi / TCP (Network)</option>
               <option value="BLUETOOTH" ${p.transport === 'BLUETOOTH' ? 'selected' : ''}>Bluetooth / COM Port</option>
               <option value="USB" ${p.transport === 'USB' ? 'selected' : ''}>USB – Xprinter (Windows)</option>
+              <option value="PROXY" ${p.transport === 'PROXY' ? 'selected' : ''}>Remote Proxy (RMS Client)</option>
+            </select>
+          </label>
+          <label id="pm-proxy-wrap" style="font-size:12px; font-weight:700; display:none;">Target Client / Register
+            <select id="pm-proxy-client" class="settings-input" style="margin-top:4px; width:100%;">
+              ${proxyClients.length === 0 ? '<option value="">No proxy clients connected</option>' : proxyClients.map(c => `
+                <option value="${escapeHtml(c.client_id)}" ${p.proxy_client_id === c.client_id ? 'selected' : ''}>${escapeHtml(c.client_name)} (${escapeHtml(c.client_id)})</option>
+              `).join('')}
             </select>
           </label>
           <!-- Address field — label/placeholder change based on transport -->
@@ -2107,21 +2182,31 @@ function bindEvents(el) {
 
     const updateFields = () => {
       const t = transportSel.value;
+      const proxyWrap = modal.querySelector('#pm-proxy-wrap');
       if (t === 'WIFI') {
         portWrap.style.display = '';
         addressLabel.textContent = 'IP Address';
         addressInput.placeholder = '192.168.1.50';
         usbHint.style.display = 'none';
+        proxyWrap.style.display = 'none';
       } else if (t === 'BLUETOOTH') {
         portWrap.style.display = 'none';
         addressLabel.textContent = 'COM Port or BT Printer Name';
         addressInput.placeholder = 'COM3 or MyBTPrinter';
         usbHint.style.display = 'none';
+        proxyWrap.style.display = 'none';
+      } else if (t === 'PROXY') {
+        portWrap.style.display = 'none';
+        addressLabel.textContent = 'Hardware Printer Name';
+        addressInput.placeholder = 'XP-80T';
+        usbHint.style.display = 'none';
+        proxyWrap.style.display = '';
       } else { // USB
         portWrap.style.display = 'none';
         addressLabel.textContent = 'Windows Printer Name';
         addressInput.placeholder = 'XP-80T';
         usbHint.style.display = '';
+        proxyWrap.style.display = 'none';
       }
     };
     updateFields();
@@ -2139,7 +2224,8 @@ function bindEvents(el) {
         port: transport === 'WIFI' ? (parseInt(modal.querySelector('#pm-port').value, 10) || 9100) : 0,
         is_default: modal.querySelector('#pm-is-default').checked,
         enabled: modal.querySelector('#pm-enabled').checked,
-        role: modal.querySelector('#pm-role').value
+        role: modal.querySelector('#pm-role').value,
+        proxy_client_id: transport === 'PROXY' ? modal.querySelector('#pm-proxy-client').value : ''
       };
       if (!payload.name || !payload.address) { showToast('Name and address are required', 'error'); return; }
       const url = isEdit ? `/printers/${p.id}` : '/printers';
@@ -2495,7 +2581,8 @@ function bindDiagnosticsEvents(el) {
   el.querySelector('#danger-wipe-pin')?.addEventListener('input', validateDangerForm);
 
   // Danger Zone - Execute
-  el.querySelector('#danger-modal-execute')?.addEventListener('click', async () => {
+  el.querySelector('#danger-modal-execute')?.addEventListener('click', async (e) => {
+    e.preventDefault();
     const inputPin = el.querySelector('#danger-wipe-pin');
     const pin = inputPin ? inputPin.value.trim() : '';
 
@@ -2504,34 +2591,231 @@ function bindDiagnosticsEvents(el) {
       return;
     }
 
+    // Get the current active workspace — we only wipe that specific workspace
+    const workspaceId = typeof getWorkspaceId === 'function' ? getWorkspaceId() : '';
+    const wsUpper = (workspaceId || '').toUpperCase().trim();
+
+    // Block if the user is in the "All" consolidated view
+    if (!wsUpper || wsUpper === 'ALL') {
+      showToast('Cannot wipe in "All" view. Switch to a specific workspace first.', 'error');
+      return;
+    }
+
+    // Temporarily disconnect the WebSocket so in-flight updates don't repopulate local state
+    let wsClient = null;
     try {
-      showToast('Initiating factory reset...', 'info');
-      const res = await apiFetch('/api/v1/diagnostics/factory-reset', {
+      const { ws } = await import('../ws.js');
+      wsClient = ws;
+      if (wsClient && typeof wsClient.disconnect === 'function') {
+        wsClient.disconnect();
+      }
+    } catch (_) { /* ws import optional */ }
+
+    // Switch UI to Progress Mode
+    const formEl = el.querySelector('#danger-wipe-form');
+    const progressEl = el.querySelector('#danger-wipe-progress');
+    const checklistEl = el.querySelector('#danger-wipe-checklist');
+    const errorContainer = el.querySelector('#danger-wipe-error-container');
+    const closeBtn = el.querySelector('#danger-wipe-close-btn');
+
+    if (formEl) formEl.style.display = 'none';
+    if (progressEl) progressEl.style.display = 'block';
+    if (checklistEl) checklistEl.innerHTML = '';
+    if (errorContainer) {
+      errorContainer.style.display = 'none';
+      errorContainer.innerText = '';
+    }
+    if (closeBtn) {
+      closeBtn.style.display = 'none';
+      closeBtn.onclick = () => {
+        const modal = el.querySelector('#diag-danger-modal');
+        if (modal) modal.style.display = 'none';
+        if (formEl) formEl.style.display = 'contents';
+        if (progressEl) progressEl.style.display = 'none';
+        el.querySelector('#danger-wipe-confirm-text').value = '';
+        el.querySelector('#danger-wipe-pin').value = '';
+        el.querySelector('#danger-modal-execute').disabled = true;
+      };
+    }
+
+    const appendChecklistItem = (text, type = 'pending') => {
+      const id = 'step-' + Date.now() + Math.floor(Math.random() * 1000);
+      let icon = 'hourglass_empty';
+      let color = 'var(--color-on-surface-variant)';
+      
+      if (type === 'progress') { icon = 'sync'; color = '#FFB703'; }
+      if (type === 'complete') { icon = 'check_circle'; color = '#4BDCA1'; }
+      if (type === 'error') { icon = 'error'; color = '#ffb4ab'; }
+
+      const itemHtml = `
+        <div id="${id}" style="display:flex; align-items:center; gap:10px; font-size:13px; color:${color};">
+          <span class="material-symbols-outlined" style="font-size:18px; ${type === 'progress' ? 'animation:spin 1s linear infinite;' : ''}">${icon}</span>
+          <span>${text}</span>
+        </div>
+      `;
+      checklistEl.insertAdjacentHTML('beforeend', itemHtml);
+      return id;
+    };
+
+    let currentStepId = null;
+
+    try {
+      showToast(`Wiping ${wsUpper} workspace data…`, 'info');
+
+      // Fetch the NDJSON stream directly (bypassing apiFetch to read the raw body stream)
+      const token = localStorage.getItem('rms_token');
+      const response = await fetch('/api/v1/diagnostics/factory-reset', {
+        method: 'POST',
+        headers: { 
+          'Content-Type': 'application/json',
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({ pin, workspace_id: wsUpper })
+      });
+
+      if (!response.ok) {
+        let errStr = 'Network error';
+        try { const errData = await response.json(); errStr = errData.error || errStr; } catch(e){}
+        throw new Error(errStr);
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buffer = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop(); // keep the last partial line in buffer
+
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          try {
+            const data = JSON.parse(line);
+            
+            // Mark previous step as complete if this is a new progress step
+            if (currentStepId && data.status !== 'error') {
+              const prevEl = document.getElementById(currentStepId);
+              if (prevEl) {
+                prevEl.style.color = '#4BDCA1';
+                const iconSpan = prevEl.querySelector('.material-symbols-outlined');
+                iconSpan.innerText = 'check_circle';
+                iconSpan.style.animation = 'none';
+              }
+            }
+
+            if (data.status === 'progress') {
+              currentStepId = appendChecklistItem(data.message, 'progress');
+            } else if (data.status === 'error') {
+              if (currentStepId) {
+                const prevEl = document.getElementById(currentStepId);
+                if (prevEl) {
+                  prevEl.style.color = '#ffb4ab';
+                  const iconSpan = prevEl.querySelector('.material-symbols-outlined');
+                  iconSpan.innerText = 'error';
+                  iconSpan.style.animation = 'none';
+                }
+              }
+              throw new Error(data.message);
+            } else if (data.status === 'complete') {
+              appendChecklistItem(data.message, 'complete');
+              
+              // Cleanup local state
+              const { posStore } = await import('../posStore.js');
+              if (posStore && typeof posStore.clearAll === 'function') posStore.clearAll();
+              
+              const keysToRemove = [];
+              for (let i = 0; i < localStorage.length; i++) {
+                const k = localStorage.key(i);
+                if (k && k.toLowerCase().includes(wsUpper.toLowerCase())) keysToRemove.push(k);
+              }
+              keysToRemove.forEach(k => localStorage.removeItem(k));
+              
+              localStorage.removeItem('rms_kds_tickets');
+
+              showToast(data.message, 'success');
+              
+              setTimeout(() => {
+                window.location.reload();
+              }, 1200);
+            }
+          } catch (err) {
+            if (err.message !== 'Unexpected end of JSON input') {
+              throw err;
+            }
+          }
+        }
+      }
+
+    } catch (err) {
+      showToast('Wipe interrupted or failed', 'error');
+      if (errorContainer) {
+        errorContainer.style.display = 'block';
+        errorContainer.innerText = err.message || 'An unknown error occurred during wipe sequence.';
+      }
+      if (closeBtn) closeBtn.style.display = 'block';
+
+      if (wsClient && typeof wsClient.reconnect === 'function') {
+        wsClient.reconnect();
+      }
+    }
+  });
+
+  // Cloud Tab bindings
+  el.querySelector('#settings-cloud-sync-toggle')?.addEventListener('change', async (e) => {
+    const isEnabled = e.target.checked;
+    try {
+      const res = await apiFetch('/api/v1/settings/cloud-sync', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pin })
+        body: JSON.stringify({ enabled: isEnabled })
       });
-      
-      showToast(res.message || 'System data wiped successfully', 'success');
-      
-      // Cleanup frontend state
-      const { posStore } = await import('../posStore.js');
-      if (posStore && typeof posStore.clearAll === 'function') {
-        posStore.clearAll();
+      if (res.success) {
+        settingsStore.state.global.cloud_sync_enabled = isEnabled;
+        showToast(`Cloud Sync ${isEnabled ? 'Enabled' : 'Disabled'}`, 'success');
+        
+        // Toggle the Sync Now button state
+        const btnSyncNow = el.querySelector('#settings-btn-sync-now');
+        if (btnSyncNow) {
+          if (isEnabled) {
+            btnSyncNow.removeAttribute('disabled');
+            btnSyncNow.style.opacity = '1';
+            btnSyncNow.style.cursor = 'pointer';
+          } else {
+            btnSyncNow.setAttribute('disabled', 'true');
+            btnSyncNow.style.opacity = '0.5';
+            btnSyncNow.style.cursor = 'not-allowed';
+          }
+        }
       }
-      localStorage.clear();
-      
-      // Force reload to apply changes and clear everything from memory
-      setTimeout(() => {
-        window.location.reload();
-      }, 1000);
-      
     } catch (err) {
-      showToast(err.message || 'Factory reset failed', 'error');
-      
-      // Close modal on error so they don't get stuck
-      const modal = el.querySelector('#diag-danger-modal');
-      if (modal) modal.style.display = 'none';
+      e.target.checked = !isEnabled; // Revert on failure
+      showToast('Failed to update cloud sync status', 'error');
+    }
+  });
+
+  el.querySelector('#settings-btn-sync-now')?.addEventListener('click', async (e) => {
+    const btn = e.target.closest('button');
+    btn.innerHTML = `<span class="material-symbols-outlined" style="font-size:18px; animation:spin 1s linear infinite;">sync</span> Syncing...`;
+    btn.disabled = true;
+    try {
+      const res = await apiFetch('/api/v1/settings/sync-now', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' }
+      });
+      if (res.success) {
+        showToast('Immediate Cloud Sync Triggered', 'success');
+      }
+    } catch (err) {
+      showToast(err.message || 'Sync failed', 'error');
+    } finally {
+      setTimeout(() => {
+        btn.innerHTML = `<span class="material-symbols-outlined" style="font-size:18px;">cloud_sync</span> Sync Now`;
+        btn.disabled = false;
+      }, 1500); // Give it a brief cooldown
     }
   });
 }
