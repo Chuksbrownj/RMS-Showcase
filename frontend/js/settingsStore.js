@@ -717,7 +717,12 @@ class SettingsStore {
    */
   getPrinterForWorkspace(workspaceId = null) {
     const ws = workspaceId || this.getCurrentWorkspace();
-    const printers = (this._dbPrinters || []).filter(p => p.workspace_id === ws && p.enabled !== false);
+    // Exclude GRILL-role printers — those are KOT-only and must never handle receipts
+    const printers = (this._dbPrinters || []).filter(p =>
+      p.workspace_id === ws &&
+      p.enabled !== false &&
+      (p.role || 'RECEIPT').toUpperCase() !== 'GRILL'
+    );
     if (printers.length === 0) return null;
     // Prefer the one marked as default
     const def = printers.find(p => p.is_default);
@@ -753,7 +758,7 @@ class SettingsStore {
     if (!this.state.hardware.printers) this.state.hardware.printers = [];
     const printers = this.state.hardware.printers;
     const id = printer.id || `prt_${Date.now().toString(36)}`;
-    const entry = { id, name: printer.name || 'Printer', type: printer.type || 'USB', address: printer.address || '', workspace_id: printer.workspace_id || '', is_default: printer.is_default || false };
+    const entry = { id, name: printer.name || 'Printer', transport: printer.transport || printer.type || 'USB', address: printer.address || '', port: parseInt(printer.port || '9100', 10), workspace_id: printer.workspace_id || '', is_default: printer.is_default || false, proxy_client_id: printer.proxy_client_id || '' };
     const idx = printers.findIndex(p => p.id === id);
     if (idx !== -1) {
       printers[idx] = entry;

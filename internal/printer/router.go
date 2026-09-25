@@ -62,8 +62,11 @@ func (r *Router) PrintSubTicket(ticket models.SubTicket) error {
 			p, err := r.db.GetPrinter(targetID)
 			if err == nil && p.Enabled {
 				targetPrinters = append(targetPrinters, &p)
+			} else {
+				log.Printf("[PRINTER] GetPrinter failed for targetID=%s: err=%v, p.Enabled=%v", targetID, err, p.Enabled)
 			}
 		}
+
 	}
 
 	// 2. Centralized Hardware Routing based on entity/product group
@@ -134,8 +137,10 @@ func (r *Router) PrintSubTicket(ticket models.SubTicket) error {
 	}
 
 	if len(targetPrinters) == 0 {
+		log.Printf("[PRINTER] PrintSubTicket returning error! len(ticket.TargetPrinterIDs)=%d, targetPrinters empty. isExclusive=%v, Workspace=%s", len(ticket.TargetPrinterIDs), isExclusive, ticket.OriginWorkspace)
 		return fmt.Errorf("no explicit route or default printer configured for workspace %s", ticket.OriginWorkspace)
 	}
+
 
 	data := r.formatter.FormatSubTicket(ticket)
 

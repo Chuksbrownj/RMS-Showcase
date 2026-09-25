@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -84,15 +85,34 @@ func startKioskWorker() chan<- string {
 			for len(priceChan) > 0 {
 				price = <-priceChan
 			}
-			exePath := filepath.Join(filepath.Dir(os.Args[0]), "epos_rear_display.exe")
-			if _, err := os.Stat(exePath); os.IsNotExist(err) {
-				exePath = "epos_rear_display.exe"
+
+			// Resolve the display exe — try all expected names per README guidance.
+			// The POS system may invoke it as Epos_Display, Display, or epos_rear_display.
+			exeDir := filepath.Dir(os.Args[0])
+			candidates := []string{
+				filepath.Join(exeDir, "Epos_Display.exe"),
+				filepath.Join(exeDir, "Display.exe"),
+				filepath.Join(exeDir, "epos_rear_display.exe"),
+				"Epos_Display.exe",
+				"Display.exe",
+				"epos_rear_display.exe",
 			}
-			log.Printf("Writing to pole display: %s", price)
+			exePath := ""
+			for _, candidate := range candidates {
+				if _, err := os.Stat(candidate); err == nil {
+					exePath = candidate
+					break
+				}
+			}
+			if exePath == "" {
+				log.Printf("[PoleDisplay] No display exe found (tried Epos_Display.exe, Display.exe, epos_rear_display.exe) — skipping price update: %s", price)
+				continue
+			}
+
+			log.Printf("[PoleDisplay] Writing price to pole display (%s): %s", filepath.Base(exePath), price)
 			cmd := newHiddenCmd(exePath, price)
-			err := cmd.Run()
-			if err != nil {
-				log.Printf("Pole display writer error: %v", err)
+			if err := cmd.Run(); err != nil {
+				log.Printf("[PoleDisplay] Pole display writer error: %v", err)
 			}
 		}
 	}()
@@ -328,25 +348,91 @@ func startCFDWebSocketListener(rawURL string, priceChan chan<- string) {
 
 			if msg.Type == "CFD_CART_UPDATE" {
 				var payload struct {
-					Total interface{} `json:"total"`
+					Total interface{}              `json:"total"`
+					Items []map[string]interface{} `json:"items"`
 				}
 				if err := json.Unmarshal(msg.Payload, &payload); err == nil {
-					var totalStr string
+					var totalVal float64
+
 					switch v := payload.Total.(type) {
 					case float64:
-						totalStr = fmt.Sprintf("%.2f", v)
+						totalVal = v
 					case string:
-						totalStr = v
+						// Already formatted — send directly
+						if v != "" {
+							priceChan <- v
+						}
+						continue
 					}
 
-					if totalStr != "" {
-						priceChan <- totalStr
+					// If total is absent or zero, compute from items.
+					// Mirrors posStore formula: (item.sellingPrice || item.price) * qty
+					if totalVal == 0 && len(payload.Items) > 0 {
+						for _, item := range payload.Items {
+							qty := 1.0
+							if q, ok := item["qty"].(float64); ok {
+								qty = q
+							}
+							var unitPrice float64
+							// Try nested item object first
+							if inner, ok := item["item"].(map[string]interface{}); ok {
+								if p, ok := inner["sellingPrice"].(float64); ok && p > 0 {
+									unitPrice = p
+								} else if p, ok := inner["price"].(float64); ok {
+									unitPrice = p
+								}
+							}
+							// Flat fields fallback
+							if unitPrice == 0 {
+								if p, ok := item["unit_price"].(float64); ok {
+									unitPrice = p
+								} else if p, ok := item["price"].(float64); ok {
+									unitPrice = p
+								}
+							}
+							totalVal += unitPrice * qty
+						}
+					}
+
+					if totalVal > 0 {
+						priceChan <- formatPrice(totalVal)
+					} else if len(payload.Items) == 0 {
+						// Cart cleared
+						priceChan <- "0.00"
 					}
 				}
 			}
 		}
 		time.Sleep(5 * time.Second)
 	}
+}
+
+// formatPrice converts a float64 total into a comma-thousand-separated string
+// with 2 decimal places, e.g. 17004.79 → "17,004.79".
+// This matches the format the epos_rear_display.exe hardware driver expects.
+func formatPrice(amount float64) string {
+	// Round to 2 decimal places first
+	amount = math.Round(amount*100) / 100
+	intPart := int64(amount)
+	frac := int64(math.Round((amount-float64(intPart))*100))
+
+	// Format integer part with comma separators
+	s := fmt.Sprintf("%d", intPart)
+	if intPart < 0 {
+		s = s[1:] // strip leading minus for processing
+	}
+	var result []byte
+	for i, c := range s {
+		if i > 0 && (len(s)-i)%3 == 0 {
+			result = append(result, ',')
+		}
+		result = append(result, byte(c))
+	}
+	formatted := string(result)
+	if intPart < 0 {
+		formatted = "-" + formatted
+	}
+	return fmt.Sprintf("%s.%02d", formatted, frac)
 }
 
 func main() {

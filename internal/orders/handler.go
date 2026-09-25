@@ -1102,6 +1102,8 @@ func (h *Handler) PrintGrill(c *fiber.Ctx) error {
 	if grillPrinterID == "" {
 		grillPrinterID = req.FallbackPrinterID
 	}
+	log.Printf("[ORDER] PrintGrill resolved grillPrinterID=%s for workspace=%s, unmapped=%d", grillPrinterID, req.WorkspaceID, len(unmappedItems))
+
 
 	for entityID, items := range unmappedItems {
 		var targetPrinterIDs []string

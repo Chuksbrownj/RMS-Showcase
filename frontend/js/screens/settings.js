@@ -1692,7 +1692,7 @@ function bindEvents(el) {
           <div style="display:flex; gap:6px;">
             <button class="btn-printer-test" data-id="${p.id}" style="padding:4px 10px; border-radius:6px; font-size:11px; font-weight:700; background:var(--color-surface-container-high); border:none; cursor:pointer; color:var(--color-on-surface);">Test</button>
             <button class="btn-printer-toggle" data-id="${p.id}" data-enabled="${p.enabled}" style="padding:4px 10px; border-radius:6px; font-size:11px; font-weight:700; background:var(--color-surface-container-high); border:none; cursor:pointer; color:var(--color-on-surface);">${p.enabled ? 'Disable' : 'Enable'}</button>
-            <button class="btn-printer-edit" data-printer='${JSON.stringify(p)}' style="padding:4px 10px; border-radius:6px; font-size:11px; font-weight:700; background:#3b82f6; border:none; cursor:pointer; color:#fff;">Edit</button>
+            <button class="btn-printer-edit" data-id="${p.id}" style="padding:4px 10px; border-radius:6px; font-size:11px; font-weight:700; background:#3b82f6; border:none; cursor:pointer; color:#fff;">Edit</button>
             <button class="btn-printer-delete" data-id="${p.id}" style="padding:4px 10px; border-radius:6px; font-size:11px; font-weight:700; background:#ef4444; border:none; cursor:pointer; color:#fff;">Del</button>
           </div>
         </div>`).join('');
@@ -1719,7 +1719,11 @@ function bindEvents(el) {
         });
       });
       list.querySelectorAll('.btn-printer-edit').forEach(btn => {
-        btn.addEventListener('click', () => { openPrinterModal(JSON.parse(btn.dataset.printer)); });
+        btn.addEventListener('click', () => { 
+          const id = btn.dataset.id;
+          const p = settingsStore._dbPrinters.find(pr => pr.id === id);
+          if (p) openPrinterModal(p);
+        });
       });
       list.querySelectorAll('.btn-printer-delete').forEach(btn => {
         btn.addEventListener('click', async () => {
@@ -1784,7 +1788,7 @@ function bindEvents(el) {
               <div style="display:flex; gap:6px;">
                 <button class="btn-printer-test" data-id="${p.id}" style="padding:4px 10px; border-radius:6px; font-size:11px; font-weight:700; background:var(--color-surface-container-high); border:none; cursor:pointer; color:var(--color-on-surface);">Test</button>
                 <button class="btn-printer-toggle" data-id="${p.id}" data-enabled="${p.enabled}" style="padding:4px 10px; border-radius:6px; font-size:11px; font-weight:700; background:var(--color-surface-container-high); border:none; cursor:pointer; color:var(--color-on-surface);">${p.enabled ? 'Disable' : 'Enable'}</button>
-                <button class="btn-printer-edit" data-printer='${JSON.stringify(p)}' style="padding:4px 10px; border-radius:6px; font-size:11px; font-weight:700; background:#3b82f6; border:none; cursor:pointer; color:#fff;">Edit</button>
+                <button class="btn-printer-edit" data-id="${p.id}" style="padding:4px 10px; border-radius:6px; font-size:11px; font-weight:700; background:#3b82f6; border:none; cursor:pointer; color:#fff;">Edit</button>
                 <button class="btn-exclusive-delete" data-ws="${ws}" data-id="${p.id}" style="padding:4px 10px; border-radius:6px; font-size:11px; font-weight:700; background:#ef4444; border:none; cursor:pointer; color:#fff;">Del</button>
               </div>
             </div>`;
@@ -1820,7 +1824,11 @@ function bindEvents(el) {
     });
 
     container.querySelectorAll('.btn-printer-edit').forEach(btn => {
-      btn.addEventListener('click', () => { openPrinterModal(JSON.parse(btn.dataset.printer)); });
+      btn.addEventListener('click', () => { 
+        const id = btn.dataset.id;
+        const p = settingsStore._dbPrinters.find(pr => pr.id === id);
+        if (p) openPrinterModal(p);
+      });
     });
 
     container.querySelectorAll('.btn-exclusive-delete').forEach(btn => {
@@ -1882,7 +1890,7 @@ function bindEvents(el) {
               <div style="display:flex; gap:6px;">
                 <button class="btn-printer-test" data-id="${p.id}" style="padding:4px 10px; border-radius:6px; font-size:11px; font-weight:700; background:var(--color-surface-container-high); border:none; cursor:pointer; color:var(--color-on-surface);">Test</button>
                 <button class="btn-printer-toggle" data-id="${p.id}" data-enabled="${p.enabled}" style="padding:4px 10px; border-radius:6px; font-size:11px; font-weight:700; background:var(--color-surface-container-high); border:none; cursor:pointer; color:var(--color-on-surface);">${p.enabled ? 'Disable' : 'Enable'}</button>
-                <button class="btn-printer-edit" data-printer='${JSON.stringify(p)}' style="padding:4px 10px; border-radius:6px; font-size:11px; font-weight:700; background:#3b82f6; border:none; cursor:pointer; color:#fff;">Edit</button>
+                <button class="btn-printer-edit" data-id="${p.id}" style="padding:4px 10px; border-radius:6px; font-size:11px; font-weight:700; background:#3b82f6; border:none; cursor:pointer; color:#fff;">Edit</button>
                 <button class="btn-grill-delete" data-ws="${ws}" data-id="${p.id}" style="padding:4px 10px; border-radius:6px; font-size:11px; font-weight:700; background:#ef4444; border:none; cursor:pointer; color:#fff;">Del</button>
               </div>
             </div>`;
@@ -1892,6 +1900,9 @@ function bindEvents(el) {
       html += `</div>`;
     });
 
+    if (html === '') {
+      html = '<p style="font-size:12px; color:var(--color-on-surface-variant); text-align:center;">No workspaces selected for routing.</p>';
+    }
     container.innerHTML = html;
 
     // Attach listeners for Test and Delete
@@ -1918,7 +1929,11 @@ function bindEvents(el) {
     });
 
     container.querySelectorAll('.btn-printer-edit').forEach(btn => {
-      btn.addEventListener('click', () => { openPrinterModal(JSON.parse(btn.dataset.printer)); });
+      btn.addEventListener('click', () => { 
+        const id = btn.dataset.id;
+        const p = settingsStore._dbPrinters.find(pr => pr.id === id);
+        if (p) openPrinterModal(p);
+      });
     });
 
     container.querySelectorAll('.btn-grill-delete').forEach(btn => {
@@ -2084,28 +2099,30 @@ function bindEvents(el) {
       saveBtn.textContent = 'Saving...';
       
       try {
-        const promises = printers.map(p => {
+        const promises = printers.map(async p => {
           const shouldBeGrill = selectedIds.includes(p.id);
           const isGrill = p.role === 'GRILL';
           if (shouldBeGrill && !isGrill) {
             const updated = { ...p, role: 'GRILL' };
-            return fetch(`/api/v1/printers/${p.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getToken()}` }, body: JSON.stringify(updated) });
+            const res = await fetch(`/api/v1/printers/${p.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getToken()}` }, body: JSON.stringify(updated) });
+            if (!res.ok) throw new Error('Failed to update printer ' + p.id);
           } else if (!shouldBeGrill && isGrill) {
             const updated = { ...p, role: 'RECEIPT' };
-            return fetch(`/api/v1/printers/${p.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getToken()}` }, body: JSON.stringify(updated) });
+            const res = await fetch(`/api/v1/printers/${p.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getToken()}` }, body: JSON.stringify(updated) });
+            if (!res.ok) throw new Error('Failed to update printer ' + p.id);
           }
-          return Promise.resolve();
         });
         await Promise.all(promises);
         showToast('Grill routing saved securely', 'success');
-        await loadConfiguredPrinters(workspace);
-        renderGrillPrinterRouting(workspace);
+        await settingsStore.loadPrintersFromDB();
+        renderGrillPrinterRouting(currentPrinterFilter);
+        modal.remove();
       } catch (err) {
         console.error('Failed to sync printer routing', err);
         showToast('Failed to save printer role', 'error');
+        saveBtn.disabled = false;
+        saveBtn.textContent = 'Save Assignments';
       }
-
-      modal.remove();
     });
   }
 

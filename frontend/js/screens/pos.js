@@ -3008,7 +3008,15 @@ async function submitOrder(el) {
     const offlineState = settingsStore.getGrillPrinterOffline();
     
     const dbPrinters = settingsStore._dbPrinters || [];
-    const hasGrillMapping = dbPrinters.some(p => p.workspace_id === activeWs && p.role === 'GRILL');
+    const hasGrillMapping = dbPrinters.some(p => p.workspace_id === activeWs && p.role === 'GRILL' && p.enabled !== false);
+
+    // Auto-reset the offline flag if a grill printer is now properly assigned in DB.
+    // This prevents a stale offline flag from permanently blocking auto-dispatch.
+    if (hasGrillMapping && offlineState.offline) {
+      settingsStore.setGrillPrinterOffline(false, null);
+      offlineState.offline = false;
+    }
+
     const needsModal = offlineState.offline || !hasGrillMapping;
 
     const showRerouteModalGrill = (cause) => new Promise((resolve) => {
@@ -3084,6 +3092,8 @@ async function submitOrder(el) {
       try {
         await sendGrillPrint(payload);
         console.log('[GRILL] sendGrillPrint success');
+        // Clear offline flag — printer is reachable
+        settingsStore.setGrillPrinterOffline(false, null);
         showToast(`Grill Ticket #${orderNumber} sent to grill printer.`, 'success', 3000);
       } catch (err) {
         console.error('[POS] Grill print API error:', err);
