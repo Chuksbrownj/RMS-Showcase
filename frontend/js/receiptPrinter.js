@@ -404,12 +404,12 @@ export async function printReceipt(orderData, workspaceId = null) {
     try {
       const backendPrinted = await printViaBackend(receiptText, ws, orderData);
       if (backendPrinted) return true;
+      console.warn('[ReceiptPrinter] Backend print failed. Browser print dialog disabled for silent printing.');
+      return false;
     } catch (err) {
-      console.warn('[ReceiptPrinter] Backend print failed, falling back to browser:', err);
+      console.warn('[ReceiptPrinter] Backend print failed, browser print disabled:', err);
+      return false;
     }
-
-    // ── Route 4: Browser print dialog via hidden iframe ────────────────────
-    return await printViaHiddenIframe(fullHtml);
   } catch (err) {
     console.error('[ReceiptPrinter] Fatal printing exception trapped:', err);
     return false;
@@ -507,6 +507,16 @@ async function printViaBackend(receiptText, workspaceId = '', orderData = {}) {
     if (!res.ok) {
       const err = await res.json().catch(() => ({ error: res.statusText }));
       console.warn('[ReceiptPrinter] Backend print error:', err.error || res.statusText);
+      if (res.status === 400 || res.status === 503) {
+        if (err && err.error && err.error.includes("Offline or Unregistered")) {
+          let showToast = (msg) => console.warn(msg);
+          try {
+            const mainMod = await import('./main.js');
+            if (mainMod.showToast) showToast = mainMod.showToast;
+          } catch {}
+          showToast(err.error, 'error');
+        }
+      }
       return false;
     }
 
@@ -663,7 +673,7 @@ export async function printZReport(zReport) {
     const backendPrinted = await printViaBackend(lines.join('\n'));
     if (backendPrinted) return true;
   } catch (_) { }
-  return printViaHiddenIframe(receiptHtml);
+  return false; // Silent printing only, fallback disabled
 }
 
 /**
@@ -756,5 +766,5 @@ export async function printXReport(xReport) {
     const backendPrinted = await printViaBackend(lines.join('\n'));
     if (backendPrinted) return true;
   } catch (_) { }
-  return printViaHiddenIframe(receiptHtml);
+  return false; // Silent printing only, fallback disabled
 }

@@ -100,3 +100,9 @@ func (s *sqliteDB) DeletePrinter(id string) error {
 	_, err := s.db.Exec(query, id)
 	return err
 }
+
+func (s *sqliteDB) ClearPrinterProxy(proxyClientID string) error {
+	query := `UPDATE printers SET proxy_client_id = '' WHERE proxy_client_id = ?`
+	_, err := s.db.Exec(query, proxyClientID)
+	return err
+}

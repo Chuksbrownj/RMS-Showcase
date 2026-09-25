@@ -10,17 +10,19 @@ import (
 	"github.com/officialmsc/rms/internal/models"
 )
 
-// setupOrderCentricTables runs once at startup to migrate legacy JSON to SQLite
+// setupOrderCentricTables runs once at startup to migrate legacy JSON to SQLite,
+// or seeds a clean canonical layout when starting fresh.
 func setupOrderCentricTables(db *sql.DB) {
-	log.Println("[DB] Starting Order-Centric migration from JSON blobs to SQLite...")
+	log.Println("[DB] Starting Order-Centric migration / seeding check...")
 
 	var tableCount int
 	db.QueryRow("SELECT COUNT(*) FROM tables").Scan(&tableCount)
 	if tableCount > 0 {
-		return // Already migrated tables
+		log.Printf("[DB] Tables already exist (%d rows) — skipping seed.", tableCount)
+		return // Already populated
 	}
 
-	// 1. Migrate tables
+	// Try to migrate from legacy rms_tables_data JSON blob first
 	var tablesData string
 	err := db.QueryRow("SELECT value FROM settings WHERE key = 'rms_tables_data'").Scan(&tablesData)
 	if err == nil && tablesData != "" {
@@ -44,13 +46,13 @@ func setupOrderCentricTables(db *sql.DB) {
 				WorkspaceID string `json:"workspace_id"`
 			} `json:"tables"`
 		}
-		if err := json.Unmarshal([]byte(tablesData), &parsed); err == nil {
+		if err := json.Unmarshal([]byte(tablesData), &parsed); err == nil && len(parsed.Tables) > 0 {
 			tx, _ := db.Begin()
 			now := time.Now().UnixNano()
 			for _, z := range parsed.Zones {
 				wsID := z.WorkspaceID
 				if wsID == "" {
-					wsID = "RESTAURANT" // default fallback
+					wsID = "RESTAURANT"
 				}
 				tx.Exec(`INSERT OR IGNORE INTO table_zones (id, workspace_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
 					z.ID, wsID, z.Name, now, now)
@@ -60,18 +62,48 @@ func setupOrderCentricTables(db *sql.DB) {
 				if wsID == "" {
 					wsID = "RESTAURANT"
 				}
-				name := fmt.Sprintf("Table %d", t.TableNumber)
-				tx.Exec(`INSERT OR IGNORE INTO tables (id, workspace_id, zone_id, name, capacity, status, shape, x, y, width, height, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-					t.ID, wsID, t.ZoneID, name, t.Seats, t.Status, t.Shape, t.X, t.Y, t.Width, t.Height, 1, now, now)
+				name := fmt.Sprintf("T%d", t.TableNumber)
+				tx.Exec(`INSERT OR IGNORE INTO tables (id, workspace_id, zone_id, name, table_number, capacity, status, shape, x, y, width, height, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+					t.ID, wsID, t.ZoneID, name, t.TableNumber, t.Seats, t.Status, t.Shape, t.X, t.Y, t.Width, t.Height, 1, now, now)
 			}
 			tx.Commit()
-			log.Printf("[DB] Migrated %d zones and %d tables", len(parsed.Zones), len(parsed.Tables))
-		} else {
-			log.Printf("[DB] Error parsing rms_tables_data: %v", err)
+			log.Printf("[DB] Migrated %d zones and %d tables from legacy JSON", len(parsed.Zones), len(parsed.Tables))
+			return
 		}
+		log.Printf("[DB] Legacy rms_tables_data parse failed or empty — seeding clean baseline")
 	} else {
-		log.Printf("[DB] Migration skipped: err=%v, tablesData_len=%d", err, len(tablesData))
+		log.Printf("[DB] No legacy rms_tables_data found — seeding clean baseline")
 	}
+
+	// ── Clean Baseline Seed ───────────────────────────────────────────────
+	// Restaurant: Main Dining zone — T1, T2, T3 (round, 4 seats)
+	// Bar & Grill: bar zone         — T1, T2 (round, 4 seats)
+	tx, _ := db.Begin()
+	now := time.Now().UnixNano()
+
+	// Zones
+	tx.Exec(`INSERT OR IGNORE INTO table_zones (id, workspace_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
+		"zone_main", "RESTAURANT", "Main Dining", now, now)
+	tx.Exec(`INSERT OR IGNORE INTO table_zones (id, workspace_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
+		"zone_bar", "BAR_GRILL", "bar", now, now)
+
+	// Restaurant tables
+	type seedTable struct{ id, wsID, zoneID, name, shape, status string; num, cap, x, y, w, h int }
+	seeds := []seedTable{
+		{"tbl_r1", "RESTAURANT", "zone_main", "T1", "ROUND", "AVAILABLE", 1, 4, 330, 80, 80, 80},
+		{"tbl_r2", "RESTAURANT", "zone_main", "T2", "ROUND", "AVAILABLE", 2, 4, 220, 200, 80, 80},
+		{"tbl_r3", "RESTAURANT", "zone_main", "T3", "ROUND", "AVAILABLE", 3, 4, 400, 210, 80, 80},
+		// Bar & Grill tables
+		{"tbl_b1", "BAR_GRILL", "zone_bar", "T1", "ROUND", "AVAILABLE", 1, 4, 130, 190, 80, 80},
+		{"tbl_b2", "BAR_GRILL", "zone_bar", "T2", "ROUND", "AVAILABLE", 2, 4, 260, 160, 80, 80},
+	}
+	for _, s := range seeds {
+		tx.Exec(`INSERT OR IGNORE INTO tables (id, workspace_id, zone_id, name, table_number, capacity, status, shape, x, y, width, height, rotation, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			s.id, s.wsID, s.zoneID, s.name, s.num, s.cap, s.status, s.shape, s.x, s.y, s.w, s.h, 0, 1, now, now)
+	}
+	tx.Commit()
+	log.Printf("[DB] Seeded clean baseline: 2 zones, 5 tables (3 Restaurant + 2 Bar & Grill)")
+
 
 	// 2. Migrate pos data
 	var posData string

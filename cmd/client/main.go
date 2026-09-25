@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 	_ "embed"
 
@@ -18,6 +19,12 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/officialmsc/rms/internal/printer"
 )
+
+func newHiddenCmd(name string, arg ...string) *exec.Cmd {
+	cmd := exec.Command(name, arg...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	return cmd
+}
 
 //go:embed Xprinter.exe
 var xprinterExe []byte
@@ -42,7 +49,7 @@ End If
 	os.WriteFile(tmpScript, []byte(vbs), 0644)
 	defer os.Remove(tmpScript)
 
-	out, err := exec.Command("cscript", "//nologo", tmpScript).Output()
+	out, err := newHiddenCmd("cscript", "//nologo", tmpScript).Output()
 	if err != nil {
 		return ""
 	}
@@ -63,7 +70,7 @@ End If
 	os.WriteFile(tmpScript, []byte(vbs), 0644)
 	defer os.Remove(tmpScript)
 
-	out, err := exec.Command("cscript", "//nologo", tmpScript).Output()
+	out, err := newHiddenCmd("cscript", "//nologo", tmpScript).Output()
 	if err != nil {
 		return "Unnamed Client"
 	}
@@ -82,7 +89,7 @@ func startKioskWorker() chan<- string {
 				exePath = "epos_rear_display.exe"
 			}
 			log.Printf("Writing to pole display: %s", price)
-			cmd := exec.Command(exePath, price)
+			cmd := newHiddenCmd(exePath, price)
 			err := cmd.Run()
 			if err != nil {
 				log.Printf("Pole display writer error: %v", err)
@@ -210,12 +217,12 @@ func handlePrintJob(c *websocket.Conn, payload json.RawMessage) {
 		portName := strings.TrimSpace(job.PrinterName)
 		
 		log.Printf("Attempting native copy /b for Bluetooth printing on %s...", portName)
-		exec.Command("cmd", "/c", "mode", portName, "BAUD=9600", "PARITY=n", "DATA=8").Run()
+		newHiddenCmd("cmd", "/c", "mode", portName, "BAUD=9600", "PARITY=n", "DATA=8").Run()
 		
 		tmpBin := filepath.Join(os.TempDir(), "rms_bt_print.bin")
 		err = os.WriteFile(tmpBin, data, 0644)
 		if err == nil {
-			err = exec.Command("cmd", "/c", "copy", "/b", tmpBin, portName).Run()
+			err = newHiddenCmd("cmd", "/c", "copy", "/b", tmpBin, portName).Run()
 			os.Remove(tmpBin)
 			if err == nil {
 				log.Printf("Successfully wrote to %s via native copy /b", job.PrinterName)
@@ -240,7 +247,7 @@ func handlePrintJob(c *websocket.Conn, payload json.RawMessage) {
 			if writeErr := os.WriteFile(tmpFile, cleanData, 0644); writeErr == nil {
 				exePath := filepath.Join(os.TempDir(), "Xprinter_Embedded.exe")
 				if errStat := os.WriteFile(exePath, xprinterExe, 0755); errStat == nil {
-					cmd := exec.Command(exePath, portName, "--file", tmpFile)
+					cmd := newHiddenCmd(exePath, portName, "--file", tmpFile)
 					out, errCmd := cmd.CombinedOutput()
 					if errCmd == nil {
 						log.Printf("Successfully wrote to %s via fallback embedded Xprinter.exe", job.PrinterName)
@@ -399,7 +406,7 @@ func main() {
 		vbs := `MsgBox "Failed to reach server. Please check the URL and try again.", 48, "Connection Error"`
 		tmpScript := filepath.Join(os.TempDir(), "rms_error.vbs")
 		os.WriteFile(tmpScript, []byte(vbs), 0644)
-		exec.Command("cscript", "//nologo", tmpScript).Run()
+		newHiddenCmd("cscript", "//nologo", tmpScript).Run()
 		os.Remove(tmpScript)
 	}
 
@@ -416,9 +423,9 @@ func main() {
 	go startCFDWebSocketListener(config.TunnelURL, priceChan)
 	go startProxyWebSocketListener(config.TunnelURL, config)
 
-	cmd := exec.Command("cmd", "/c", "start", "chrome", "--app="+config.TunnelURL, "--start-fullscreen")
+	cmd := newHiddenCmd("cmd", "/c", "start", "chrome", "--app="+config.TunnelURL, "--start-fullscreen")
 	if err := cmd.Run(); err != nil {
-		exec.Command("cmd", "/c", "start", "msedge", "--app="+config.TunnelURL, "--start-fullscreen").Run()
+		newHiddenCmd("cmd", "/c", "start", "msedge", "--app="+config.TunnelURL, "--start-fullscreen").Run()
 	}
 
 	select {}

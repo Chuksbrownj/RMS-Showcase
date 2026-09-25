@@ -214,6 +214,62 @@ func (h *PrinterHandler) ListPrintersConfig(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"printers": printers})
 }
 
+// ListProxyClients returns a unified list of proxy clients (online and offline)
+func (h *PrinterHandler) ListProxyClients(c *fiber.Ctx) error {
+	// 1. Get live proxies from Hub
+	liveProxiesRaw := h.router.GetProxyPrinters()
+	liveIDs := make(map[string]bool)
+	for _, pRaw := range liveProxiesRaw {
+		if pMap, ok := pRaw.(map[string]interface{}); ok {
+			if id, ok := pMap["id"].(string); ok && id != "" {
+				liveIDs[id] = true
+			}
+		}
+	}
+
+	// 2. Get all distinct proxy IDs from DB printers
+	printers, _ := h.db.ListPrintersConfig()
+	dbProxyIDs := make(map[string]bool)
+	for _, p := range printers {
+		if p.Transport == "PROXY" && p.ProxyClientID != "" {
+			dbProxyIDs[p.ProxyClientID] = true
+		}
+	}
+
+	// 3. Build unified list
+	type ProxyInfo struct {
+		ID     string `json:"id"`
+		Status string `json:"status"` // "Online" or "Offline"
+	}
+	var proxies []ProxyInfo
+
+	// Add live ones first
+	for id := range liveIDs {
+		proxies = append(proxies, ProxyInfo{ID: id, Status: "Online"})
+		delete(dbProxyIDs, id) // remove from db list so we don't duplicate
+	}
+
+	// Add remaining db ones (which are offline)
+	for id := range dbProxyIDs {
+		proxies = append(proxies, ProxyInfo{ID: id, Status: "Offline"})
+	}
+
+	return c.JSON(proxies)
+}
+
+// DeleteProxyClient clears a stale proxy client ID from the DB printers table
+func (h *PrinterHandler) DeleteProxyClient(c *fiber.Ctx) error {
+	id := c.Params("id")
+	if id == "" {
+		return fiber.NewError(fiber.StatusBadRequest, "proxy id required")
+	}
+
+	if err := h.db.ClearPrinterProxy(id); err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, "failed to clear proxy from printers: "+err.Error())
+	}
+	return c.SendStatus(fiber.StatusNoContent)
+}
+
 // CreatePrinter creates a new printer configuration.
 func (h *PrinterHandler) CreatePrinter(c *fiber.Ctx) error {
 	var p models.PrinterConfig

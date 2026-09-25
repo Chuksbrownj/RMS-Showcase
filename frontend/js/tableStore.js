@@ -6,25 +6,21 @@ const STORAGE_KEY = 'rms_tables';
 
 /* ── Seed Data ──────────────────────────────────────────────────────────── */
 
+// Clean baseline zones — two workspaces, no legacy Patio zone
 const SEED_ZONES = [
-  { id: 'zone_main', name: 'Main Dining', color: '#4BDCA1' },
-  { id: 'zone_bar', name: 'Bar', color: '#FFB703' },
-  { id: 'zone_patio', name: 'Patio', color: '#B7C4FF' },
+  { id: 'zone_main', name: 'Main Dining', color: '#4BDCA1', workspace_id: 'RESTAURANT' },
+  { id: 'zone_bar',  name: 'bar',         color: '#FFB703', workspace_id: 'BAR_GRILL'  },
 ];
 
+// Clean baseline tables — 3 round tables for Restaurant, 2 round for Bar & Grill
 const SEED_TABLES = [
-  // Restaurant tables
-  { id: 'tbl_01', tableNumber: 1, zoneId: 'zone_main', seats: 4, shape: 'ROUND', status: 'AVAILABLE', x: 60, y: 80, width: 70, height: 70, rotation: 0, currentOrderId: null, waiter: null, guestName: null, guestCount: null, reservedTime: null, workspace_id: 'RESTAURANT', notes: [] },
-  { id: 'tbl_02', tableNumber: 2, zoneId: 'zone_main', seats: 4, shape: 'ROUND', status: 'OCCUPIED', x: 200, y: 80, width: 70, height: 70, rotation: 0, currentOrderId: 'ord_001', waiter: 'Jenny Wilson', guestName: null, guestCount: 2, reservedTime: null, occupiedAt: new Date(Date.now() - 24 * 60000).toISOString(), orderTotal: 42.50, workspace_id: 'RESTAURANT', notes: [] },
-  { id: 'tbl_03', tableNumber: 3, zoneId: 'zone_main', seats: 6, shape: 'RECTANGLE', status: 'OCCUPIED', x: 340, y: 70, width: 120, height: 60, rotation: 0, currentOrderId: 'ord_010', waiter: 'Marco Diaz', guestName: null, guestCount: 4, reservedTime: null, occupiedAt: new Date(Date.now() - 18 * 60000).toISOString(), orderTotal: 67.80, workspace_id: 'RESTAURANT', notes: [] },
-  { id: 'tbl_04', tableNumber: 4, zoneId: 'zone_main', seats: 2, shape: 'SQUARE', status: 'RESERVED', x: 60, y: 220, width: 60, height: 60, rotation: 0, currentOrderId: null, waiter: null, guestName: 'Johnson', guestCount: 2, reservedTime: '19:00', workspace_id: 'RESTAURANT', notes: [] },
-  { id: 'tbl_05', tableNumber: 5, zoneId: 'zone_main', seats: 4, shape: 'ROUND', status: 'OCCUPIED', x: 200, y: 220, width: 70, height: 70, rotation: 0, currentOrderId: 'ord_011', waiter: 'Jenny Wilson', guestName: null, guestCount: 3, reservedTime: null, occupiedAt: new Date(Date.now() - 35 * 60000).toISOString(), orderTotal: 89.25, workspace_id: 'RESTAURANT', notes: [] },
-  { id: 'tbl_06', tableNumber: 6, zoneId: 'zone_main', seats: 8, shape: 'RECTANGLE', status: 'OCCUPIED', x: 340, y: 210, width: 140, height: 60, rotation: 0, currentOrderId: 'ord_002', waiter: 'Luca Ferretti', guestName: null, guestCount: 6, reservedTime: null, occupiedAt: new Date(Date.now() - 45 * 60000).toISOString(), orderTotal: 124.50, workspace_id: 'RESTAURANT', notes: [] },
-  // Bar & Grill tables
-  { id: 'tbl_07', tableNumber: 7, zoneId: 'zone_bar', seats: 2, shape: 'SQUARE', status: 'AVAILABLE', x: 60, y: 80, width: 50, height: 50, rotation: 0, currentOrderId: null, waiter: null, guestName: null, guestCount: null, reservedTime: null, workspace_id: 'BAR_GRILL', notes: [] },
-  { id: 'tbl_08', tableNumber: 8, zoneId: 'zone_bar', seats: 2, shape: 'SQUARE', status: 'OCCUPIED', x: 160, y: 80, width: 50, height: 50, rotation: 0, currentOrderId: 'ord_003', waiter: 'Aisha Patel', guestName: null, guestCount: 1, reservedTime: null, occupiedAt: new Date(Date.now() - 12 * 60000).toISOString(), orderTotal: 18.75, workspace_id: 'BAR_GRILL', notes: [] },
-  { id: 'tbl_09', tableNumber: 9, zoneId: 'zone_bar', seats: 2, shape: 'SQUARE', status: 'AVAILABLE', x: 260, y: 80, width: 50, height: 50, rotation: 0, currentOrderId: null, waiter: null, guestName: null, guestCount: null, reservedTime: null, workspace_id: 'BAR_GRILL', notes: [] },
-  { id: 'tbl_10', tableNumber: 10, zoneId: 'zone_bar', seats: 2, shape: 'SQUARE', status: 'BILLED', x: 360, y: 80, width: 50, height: 50, rotation: 0, currentOrderId: 'ord_004', waiter: 'Aisha Patel', guestName: null, guestCount: 2, reservedTime: null, occupiedAt: null, orderTotal: 34.00, workspace_id: 'BAR_GRILL', notes: [] },
+  // Restaurant – Main Dining
+  { id: 'tbl_r1', tableNumber: 1, zone_id: 'zone_main', capacity: 4, shape: 'ROUND', status: 'AVAILABLE', x: 330, y: 80,  width: 80, height: 80, rotation: 0, workspace_id: 'RESTAURANT', name: 'T1', enabled: true, notes: [] },
+  { id: 'tbl_r2', tableNumber: 2, zone_id: 'zone_main', capacity: 4, shape: 'ROUND', status: 'AVAILABLE', x: 220, y: 200, width: 80, height: 80, rotation: 0, workspace_id: 'RESTAURANT', name: 'T2', enabled: true, notes: [] },
+  { id: 'tbl_r3', tableNumber: 3, zone_id: 'zone_main', capacity: 4, shape: 'ROUND', status: 'AVAILABLE', x: 400, y: 210, width: 80, height: 80, rotation: 0, workspace_id: 'RESTAURANT', name: 'T3', enabled: true, notes: [] },
+  // Bar & Grill – bar
+  { id: 'tbl_b1', tableNumber: 1, zone_id: 'zone_bar',  capacity: 4, shape: 'ROUND', status: 'AVAILABLE', x: 130, y: 190, width: 80, height: 80, rotation: 0, workspace_id: 'BAR_GRILL',  name: 'T1', enabled: true, notes: [] },
+  { id: 'tbl_b2', tableNumber: 2, zone_id: 'zone_bar',  capacity: 4, shape: 'ROUND', status: 'AVAILABLE', x: 260, y: 160, width: 80, height: 80, rotation: 0, workspace_id: 'BAR_GRILL',  name: 'T2', enabled: true, notes: [] },
 ];
 
 /* ── Store ───────────────────────────────────────────────────────────────── */
@@ -88,20 +84,28 @@ class TableStore {
             console.warn('[TableStore] Data changed on server but local edit mode is active. Skipping override.');
             return;
           }
+          // Normalise snake_case fields from DB response so the canvas can use either convention
           this.state.tables = data.tables.map(t => {
-            if (t.zone_id && !t.zoneId) t.zoneId = t.zone_id;
-            if (t.workspace_id && !t.workspaceId) t.workspaceId = t.workspace_id;
-            // Restore missing fields from DB mappings
-            if (t.table_number !== undefined && t.tableNumber === undefined) t.tableNumber = t.table_number;
+            // Always keep both forms in sync so zone lookup never fails
+            t.zone_id = t.zone_id || t.zoneId || '';
+            t.zoneId  = t.zone_id;
+            t.workspace_id  = t.workspace_id  || t.workspaceId || '';
+            t.workspaceId   = t.workspace_id;
+            // Restore tableNumber from name or table_number column
+            if (t.table_number !== undefined && !t.tableNumber) t.tableNumber = t.table_number;
             if (!t.tableNumber && t.name) {
-               const numMatch = t.name.match(/\d+/);
-               if (numMatch) t.tableNumber = parseInt(numMatch[0]);
+              const m = t.name.match(/\d+/);
+              if (m) t.tableNumber = parseInt(m[0]);
             }
-            if (!t.name) t.name = `T${t.tableNumber}`;
+            if (!t.name) t.name = `T${t.tableNumber || '?'}`;
+            // Normalise capacity — backend stores it as 'capacity', seed uses 'seats'
+            if (!t.capacity && t.seats) t.capacity = t.seats;
+            if (!t.seats && t.capacity) t.seats = t.capacity;
             return t;
           });
           this.state.zones = data.zones.map(z => {
-            if (z.workspace_id && !z.workspaceId) z.workspaceId = z.workspace_id;
+            z.workspace_id = z.workspace_id || z.workspaceId || '';
+            z.workspaceId  = z.workspace_id;
             return z;
           });
           if (typeof localStorage !== 'undefined') {
@@ -111,11 +115,13 @@ class TableStore {
         }
         return;
       }
-      
-      // If backend has no tables data yet, auto-push our current tables
-      if (this.state && Array.isArray(this.state.tables) && this.state.tables.length > 0) {
-        this._syncToBackend(this.state);
-      }
+      // Backend has no tables yet (fresh DB). Do NOT auto-push stale seed data.
+      // The user will create their layout via the editor.
+      console.info('[TableStore] Backend returned empty table data — starting with clean canvas.');
+      this.state.tables = [];
+      this.state.zones  = [];
+      localStorage.removeItem(STORAGE_KEY);
+      this._notify(true);
     } catch (err) {
       if (err.name === 'AbortError') return;
       console.warn('[TableStore] Failed to sync tables from backend:', err);
@@ -128,19 +134,15 @@ class TableStore {
 
   _load() {
     const currentWs = getWorkspaceId();
-    const initial = {
-      tables: JSON.parse(JSON.stringify(SEED_TABLES)),
-      zones: JSON.parse(JSON.stringify(SEED_ZONES)),
-      activeZone: null, // null = show all
-      workspaceConfig: {
-        // Track which workspaces have table configurations
-        RESTAURANT: true,
-        BAR_GRILL: true,
-      },
+    const empty = {
+      tables: [],
+      zones: [],
+      activeZone: null,
+      workspaceConfig: { RESTAURANT: true, BAR_GRILL: true },
       currentWorkspace: currentWs || '',
     };
     if (typeof localStorage === 'undefined') {
-      return initial;
+      return empty;
     }
     try {
       const data = localStorage.getItem(STORAGE_KEY);
@@ -155,11 +157,11 @@ class TableStore {
         }
       }
     } catch (e) {
-      console.warn('[TableStore] Corrupted tables state detected, resetting to seed defaults:', e);
+      console.warn('[TableStore] Corrupted tables state detected, resetting to empty canvas:', e);
       try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
     }
-    this._save(initial);
-    return initial;
+    // No localStorage data — return empty; syncFromBackend will populate from DB
+    return empty;
   }
 
   _save(state, skipBackend = false) {
@@ -515,7 +517,11 @@ class TableStore {
     const remaining = this.state.zones.filter(z => z.id !== id);
     if (remaining.length > 0) {
       this.state.tables.forEach(t => {
-        if (t.zoneId === id) t.zoneId = remaining[0].id;
+        // Update both camelCase and snake_case zone references
+        if ((t.zone_id || t.zoneId) === id) {
+          t.zone_id = remaining[0].id;
+          t.zoneId  = remaining[0].id;
+        }
       });
     }
     this.state.zones = remaining;

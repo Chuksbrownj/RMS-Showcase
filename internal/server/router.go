@@ -25,6 +25,16 @@ import (
 func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler *orders.Handler, wsHandler *wshub.Handler, authHandler *AuthHandler, inventoryHandler *InventoryHandler, staffHandler *StaffHandler, settingsHandler *SettingsHandler, txHandler *transactions.Handler, printerHandler *PrinterHandler, xprinterHandler *XprinterHandler, dashboardHandler *dashboard.Handler, biometricHandler *biometrics.Handler, attendanceHandler *attendance.Handler, tunnelHandler *TunnelHandler, notificationHandler *NotificationHandler, tableHandler *TableHandler, cfSup *cloudflared.Supervisor, diagnosticHandler *DiagnosticHandler) {
 	app.Get("/health", healthCheck)
 
+	// Explicitly serve manifest.json to bypass any filesystem or middleware quirks
+	app.Get("/manifest.json", func(c *fiber.Ctx) error {
+		file, err := frontend.FS.ReadFile("manifest.json")
+		if err != nil {
+			return c.SendStatus(fiber.StatusNotFound)
+		}
+		c.Set("Content-Type", "application/manifest+json")
+		return c.Send(file)
+	})
+
 	// Serve the frontend UI from the embedded filesystem — skip for /api/* and /ws
 	app.Use("/", filesystem.New(filesystem.Config{
 		Root: http.FS(frontend.FS),
@@ -220,6 +230,15 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	api.Get("/printers/discover",
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
 		printerHandler.DiscoverPrinters,
+	)
+	
+	api.Get("/hardware/proxies",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
+		printerHandler.ListProxyClients,
+	)
+	api.Delete("/hardware/proxies/:id",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
+		printerHandler.DeleteProxyClient,
 	)
 	api.Post("/printers/auto-configure",
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager),

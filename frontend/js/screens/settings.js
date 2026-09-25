@@ -528,6 +528,27 @@ function renderHardwareTab() {
         ${renderToggle('Auto-Open Drawer on Payment', 'settings-auto-drawer', h.autoOpenDrawer)}
         ${renderToggle('Auto-Print KOT on Order', 'settings-auto-kot', h.printKotAutomatically)}
       </div>
+
+      <!-- ═══════════════════════════════════════════════════════════
+           Connected Registers (Proxy Clients)
+           ═══════════════════════════════════════════════════════════ -->
+      <div id="proxy-clients-card" style="padding:16px; background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px; margin-top:16px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+          <div>
+            <h4 class="text-label-md text-on-surface-variant" style="text-transform:uppercase; letter-spacing:0.05em; font-weight:800;">Connected Registers (Proxy Clients)</h4>
+            <p style="font-size:11px; color:var(--color-on-surface-variant); margin-top:4px; font-weight:600;">
+              Manage active and stale proxy connections. Forget devices that are permanently offline.
+            </p>
+          </div>
+          <button id="btn-refresh-proxies" class="btn btn-secondary btn-sm" style="font-size:12px; gap:4px;">
+            <span class="material-symbols-outlined" style="font-size:16px;">refresh</span> Refresh
+          </button>
+        </div>
+        
+        <div id="proxy-clients-container" style="display:flex; flex-direction:column; gap:8px;">
+           <p style="font-size:12px; color:var(--color-on-surface-variant); text-align:center;">Loading proxy clients...</p>
+        </div>
+      </div>
     </div>`;
 }
 
@@ -2247,8 +2268,68 @@ function bindEvents(el) {
   // Load printers on mount
   loadConfiguredPrinters(currentPrinterFilter);
 
+  // Load Proxy Clients
+  loadProxyClients(el);
+  el.querySelector('#btn-refresh-proxies')?.addEventListener('click', () => {
+    loadProxyClients(el);
+  });
+
   // ── Diagnostics Tab Events ───────────────────────────────────────────
   bindDiagnosticsEvents(el);
+}
+
+async function loadProxyClients(el) {
+  const container = el.querySelector('#proxy-clients-container');
+  if (!container) return;
+  container.innerHTML = `<p style="font-size:12px; color:var(--color-on-surface-variant); text-align:center;">Loading proxy clients...</p>`;
+  
+  try {
+    const proxies = await apiFetch('/api/v1/hardware/proxies') || [];
+    if (proxies.length === 0) {
+      container.innerHTML = `<p style="font-size:12px; color:var(--color-on-surface-variant); text-align:center; padding:16px;">No proxy connections found in database or currently connected.</p>`;
+      return;
+    }
+
+    container.innerHTML = proxies.map(p => {
+      const isOnline = p.status === 'Online';
+      return `
+        <div style="display:flex; justify-content:space-between; align-items:center; background:var(--color-surface); border:1px solid var(--color-surface-container-high); border-radius:8px; padding:12px; transition:all 0.15s;">
+          <div style="display:flex; align-items:center; gap:12px;">
+            <div style="width:10px; height:10px; border-radius:50%; background:${isOnline ? '#22c55e' : '#ef4444'}; box-shadow:0 0 8px ${isOnline ? 'rgba(34,197,94,0.4)' : 'rgba(239,68,68,0.4)'};"></div>
+            <div>
+              <div style="font-size:13px; font-weight:700; color:var(--color-on-surface); font-family:var(--font-mono);">${escapeHtml(p.id)}</div>
+              <div style="font-size:11px; font-weight:600; color:${isOnline ? '#22c55e' : '#ef4444'}; margin-top:2px;">${isOnline ? 'Online via WebSocket' : 'Offline (Stale DB Record)'}</div>
+            </div>
+          </div>
+          ${!isOnline ? `
+            <button class="btn btn-secondary btn-sm btn-delete-proxy" data-id="${escapeHtml(p.id)}" style="color:var(--color-error); font-weight:600; border-color:rgba(239,68,68,0.3);">
+              <span class="material-symbols-outlined" style="font-size:16px;">delete_sweep</span> Forget Device
+            </button>
+          ` : ''}
+        </div>
+      `;
+    }).join('');
+
+    container.querySelectorAll('.btn-delete-proxy').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const id = btn.dataset.id;
+        if (!confirm(\`Are you sure you want to forget proxy client "\${id}"? Printers associated with it will lose their target connection.\`)) return;
+        
+        try {
+          const res = await fetch(\`/api/v1/hardware/proxies/\${id}\`, { method: 'DELETE', headers: { Authorization: \`Bearer \${getToken()}\` } });
+          if (!res.ok) throw new Error('Failed to delete proxy');
+          showToast('Proxy connection forgotten and cleared', 'success');
+          loadProxyClients(el);
+          loadConfiguredPrinters(document.querySelector('.printer-ws-tab.active')?.dataset.ws || 'ALL');
+        } catch (e) {
+          showToast(e.message, 'error');
+        }
+      });
+    });
+
+  } catch (err) {
+    container.innerHTML = `<p style="font-size:12px; color:var(--color-error); text-align:center;">Failed to load proxy connections.</p>`;
+  }
 }
 
 function handleLogoFile(file, rootEl) {

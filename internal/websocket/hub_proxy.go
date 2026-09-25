@@ -27,3 +27,14 @@ func (h *Hub) RemoveProxyPrinters(clientID string) {
 		delete(h.proxyPrinters, clientID)
 	}
 }
+
+func (h *Hub) HasProxyClient(clientID string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for c := range h.clients {
+		if c.Type == ClientTunnelProxy && c.TargetID == clientID {
+			return true
+		}
+	}
+	return false
+}

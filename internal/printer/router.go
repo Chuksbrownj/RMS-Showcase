@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -253,6 +254,10 @@ func (r *Router) printToConfig(cfg *models.PrinterConfig, data []byte) error {
 			return fmt.Errorf("printer %q is configured for PROXY but has no proxy_client_id", cfg.Name)
 		}
 
+		if !r.hub.HasProxyClient(cfg.ProxyClientID) {
+			return fmt.Errorf("Print Failed: Target Register Offline or Unregistered")
+		}
+
 		jobID := uuid.NewString()
 		payload := map[string]interface{}{
 			"job_id":       jobID,
@@ -391,6 +396,7 @@ func (r *Router) PrintXprinterTextFile(text string, printerName string) error {
 	}
 
 	cmd := exec.Command(base, tmp.Name(), cleanName)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	cmd.Stderr = os.Stderr
 	out, err := cmd.Output()
 	if err != nil {

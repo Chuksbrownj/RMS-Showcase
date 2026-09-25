@@ -159,6 +159,7 @@ type DB interface {
 	ListPrintersConfig() ([]models.PrinterConfig, error)
 	UpdatePrinter(p models.PrinterConfig) error
 	DeletePrinter(id string) error
+	ClearPrinterProxy(proxyClientID string) error
 
 	// Audit Logs
 	ListAuditLogs(workspaceID string, limit, offset int) ([]models.AuditLog, error)

@@ -433,7 +433,7 @@ function renderTablesOnCanvas(forcedZone = undefined) {
   }
 
   return tables.map(t => {
-    const zone = zones.find(z => z.id === t.zoneId);
+    const zone = zones.find(z => z.id === (t.zone_id || t.zoneId));
     const zoneColor = zone ? zone.color : '#9e8f78';
     const hasActiveOrders = t.active_orders && t.active_orders.length > 0;
     const tableStatus = (t.status === 'OCCUPIED' || hasActiveOrders) ? 'OCCUPIED' : t.status;
@@ -497,7 +497,7 @@ function renderTablesOnCanvas(forcedZone = undefined) {
         <div style="display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; transform:rotate(-${t.rotation}deg); z-index:2; pointer-events:none; padding:4px; max-width:90%;">
           <!-- Table Number -->
           <span style="font-size:${t.shape === 'SQUARE' && t.width < 65 ? '13' : '15'}px; font-weight:900; color:${sc.text}; line-height:1.1;">
-            T${t.tableNumber}
+            ${t.name || ('T' + (t.tableNumber || '?'))}
           </span>
 
           <!-- Seats with Icon -->

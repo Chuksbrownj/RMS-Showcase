@@ -15,7 +15,7 @@ func Auth(sec *security.SecurityService) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		// Whitelist PWA static assets to bypass JWT/session checks
 		path := c.Path()
-		if path == "/manifest.json" || path == "/sw.js" || path == "/favicon.ico" || strings.HasPrefix(path, "/css/") || strings.HasPrefix(path, "/js/") || strings.HasPrefix(path, "/fonts/") || strings.HasPrefix(path, "/assets/") {
+		if strings.Contains(path, "manifest.json") || path == "/sw.js" || path == "/favicon.ico" || strings.HasPrefix(path, "/css/") || strings.HasPrefix(path, "/js/") || strings.HasPrefix(path, "/fonts/") || strings.HasPrefix(path, "/assets/") {
 			return c.Next()
 		}
 

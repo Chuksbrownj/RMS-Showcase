@@ -106,81 +106,7 @@ func (s *sqliteDB) UpdateTableLayout(tables []models.Table, zones []models.Table
 	}
 	now := time.Now().Unix()
 
-	// 1. Delete zones not in payload
-	keptZoneIDs := ""
-	for i, z := range zones {
-		if i > 0 {
-			keptZoneIDs += ","
-		}
-		keptZoneIDs += "'" + strings.ReplaceAll(z.ID, "'", "''") + "'"
-	}
-
-	if workspaceID != "" && workspaceID != "GLOBAL" {
-		if keptZoneIDs != "" {
-			_, err = tx.Exec(fmt.Sprintf(`DELETE FROM table_zones WHERE workspace_id = ? AND id NOT IN (%s)`, keptZoneIDs), workspaceID)
-		} else {
-			_, err = tx.Exec(`DELETE FROM table_zones WHERE workspace_id = ?`, workspaceID)
-		}
-	} else {
-		// Global mode: delete from all workspaces
-		if keptZoneIDs != "" {
-			_, err = tx.Exec(fmt.Sprintf(`DELETE FROM table_zones WHERE id NOT IN (%s)`, keptZoneIDs))
-		} else {
-			_, err = tx.Exec(`DELETE FROM table_zones`)
-		}
-	}
-	if err != nil {
-		tx.Rollback()
-		return err
-	}
-
-	// 2. Upsert zones
-	zoneWorkspaces := make(map[string]string)
-	for _, z := range zones {
-		wid := z.WorkspaceID
-		if wid == "" {
-			if workspaceID != "" && workspaceID != "GLOBAL" {
-				wid = workspaceID
-			} else {
-				wid = "RESTAURANT" // default fallback
-			}
-		}
-		zoneWorkspaces[z.ID] = wid
-		_, err := tx.Exec(`INSERT OR REPLACE INTO table_zones (id, workspace_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
-			z.ID, wid, z.Name, now, now)
-		if err != nil {
-			tx.Rollback()
-			return err
-		}
-	}
-
-	// 2.5 Validation enforcement
-	for i, t := range tables {
-		if t.ZoneID == "" || t.ZoneID == "null" {
-			tx.Rollback()
-			return fmt.Errorf("table %s requires a valid zone_id", t.ID)
-		}
-		tWsID := workspaceID
-		if t.WorkspaceID != "" {
-			tWsID = t.WorkspaceID
-		}
-		// check if zone is in payload
-		zWsID, ok := zoneWorkspaces[t.ZoneID]
-		if !ok {
-			// check db
-			err := tx.QueryRow(`SELECT workspace_id FROM table_zones WHERE id = ?`, t.ZoneID).Scan(&zWsID)
-			if err != nil {
-				tx.Rollback()
-				return fmt.Errorf("table %s references nonexistent zone %s", t.ID, t.ZoneID)
-			}
-		}
-		if zWsID != tWsID {
-			// Auto-correct table workspace to match its zone
-			tables[i].WorkspaceID = zWsID
-		}
-	}
-
-	// 3. Delete tables not in payload
+	// 1. Delete tables not in payload
 	keptTableIDs := ""
 	for i, t := range tables {
 		if i > 0 {
@@ -208,6 +134,52 @@ func (s *sqliteDB) UpdateTableLayout(tables []models.Table, zones []models.Table
 		return err
 	}
 
+	// 2. Upsert zones
+	zoneWorkspaces := make(map[string]string)
+	for _, z := range zones {
+		wid := z.WorkspaceID
+		if wid == "" {
+			if workspaceID != "" && workspaceID != "GLOBAL" {
+				wid = workspaceID
+			} else {
+				wid = "RESTAURANT" // default fallback
+			}
+		}
+		zoneWorkspaces[z.ID] = wid
+		_, err := tx.Exec(`INSERT OR REPLACE INTO table_zones (id, workspace_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
+			z.ID, wid, z.Name, now, now)
+		if err != nil {
+			tx.Rollback()
+			return err
+		}
+	}
+
+	// 3. Validation enforcement
+	for i, t := range tables {
+		if t.ZoneID == "" || t.ZoneID == "null" {
+			tx.Rollback()
+			return fmt.Errorf("table %s requires a valid zone_id", t.ID)
+		}
+		tWsID := workspaceID
+		if t.WorkspaceID != "" {
+			tWsID = t.WorkspaceID
+		}
+		// check if zone is in payload
+		zWsID, ok := zoneWorkspaces[t.ZoneID]
+		if !ok {
+			// check db
+			err := tx.QueryRow(`SELECT workspace_id FROM table_zones WHERE id = ?`, t.ZoneID).Scan(&zWsID)
+			if err != nil {
+				tx.Rollback()
+				return fmt.Errorf("table %s references nonexistent zone %s", t.ID, t.ZoneID)
+			}
+		}
+		if zWsID != tWsID {
+			// Auto-correct table workspace to match its zone
+			tables[i].WorkspaceID = zWsID
+		}
+	}
+
 	// 4. Upsert tables
 	for _, t := range tables {
 		tWsID := workspaceID
@@ -224,6 +196,34 @@ func (s *sqliteDB) UpdateTableLayout(tables []models.Table, zones []models.Table
 			tx.Rollback()
 			return err
 		}
+	}
+
+	// 5. Delete zones not in payload
+	keptZoneIDs := ""
+	for i, z := range zones {
+		if i > 0 {
+			keptZoneIDs += ","
+		}
+		keptZoneIDs += "'" + strings.ReplaceAll(z.ID, "'", "''") + "'"
+	}
+
+	if workspaceID != "" && workspaceID != "GLOBAL" {
+		if keptZoneIDs != "" {
+			_, err = tx.Exec(fmt.Sprintf(`DELETE FROM table_zones WHERE workspace_id = ? AND id NOT IN (%s)`, keptZoneIDs), workspaceID)
+		} else {
+			_, err = tx.Exec(`DELETE FROM table_zones WHERE workspace_id = ?`, workspaceID)
+		}
+	} else {
+		// Global mode: delete from all workspaces
+		if keptZoneIDs != "" {
+			_, err = tx.Exec(fmt.Sprintf(`DELETE FROM table_zones WHERE id NOT IN (%s)`, keptZoneIDs))
+		} else {
+			_, err = tx.Exec(`DELETE FROM table_zones`)
+		}
+	}
+	if err != nil {
+		tx.Rollback()
+		return err
 	}
 
 	return tx.Commit()
