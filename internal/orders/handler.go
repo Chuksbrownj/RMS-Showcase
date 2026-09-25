@@ -145,7 +145,12 @@ func (h *Handler) AppendToOrder(c *fiber.Ctx) error {
 
 	scope := middleware.GetScope(c)
 	if scope != nil {
-		go h.db.RecordAuditLog(scope.UserID, "", scope.WorkspaceScope, "ORDER_APPENDED", "Added "+fmt.Sprint(len(addedItems))+" items to order "+updatedOrder.OrderID, "LOW")
+		go h.db.RecordAuditLog(scope.UserID, scope.UserName, scope.WorkspaceScope, "ORDER_APPENDED", fmt.Sprintf(`{"module":"Orders [POS]","target_entity":"Order %s","context":"Added %d items to order"}`, updatedOrder.OrderID, len(addedItems)), "LOW")
+		for _, item := range addedItems {
+			if item.Discount > 0 {
+				go h.db.RecordAuditLog(scope.UserID, scope.UserName, scope.WorkspaceScope, "DISCOUNT", fmt.Sprintf(`{"module":"Orders [POS]","target_entity":"Order %s","order_id":"%s", "itemId":"%s", "discountValue":%.2f, "context":"Manual item discount"}`, updatedOrder.OrderID, updatedOrder.OrderID, item.ItemID, item.Discount), "LOW")
+			}
+		}
 	}
 
 	for _, st := range newSubTickets {
@@ -232,6 +237,15 @@ func (h *Handler) UpdateOrderItems(c *fiber.Ctx) error {
 
 	if err := h.persistOrderAtomic(updatedOrder, diffItems); err != nil {
 		return err
+	}
+
+	scope := middleware.GetScope(c)
+	if scope != nil {
+		for _, diff := range diffItems {
+			if diff.Quantity < 0 {
+				go h.db.RecordAuditLog(scope.UserID, scope.UserName, scope.WorkspaceScope, "VOID", fmt.Sprintf(`{"module":"Orders [POS]","target_entity":"Order %s","order_id":"%s", "itemId":"%s", "name":"%s", "quantity":%d, "context":"Removed from order"}`, orderID, orderID, diff.ItemID, diff.Name, -diff.Quantity), "HIGH")
+			}
+		}
 	}
 
 	// Automatic printing/broadcasting is disabled here.
@@ -348,7 +362,12 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 	}
 
 	if scope != nil {
-		go h.db.RecordAuditLog(scope.UserID, "", scope.WorkspaceScope, "ORDER_CREATED", "Created order "+order.OrderID+" for table "+order.TableID, "LOW")
+		go h.db.RecordAuditLog(scope.UserID, scope.UserName, scope.WorkspaceScope, "ORDER_CREATED", fmt.Sprintf(`{"module":"Orders [POS]","target_entity":"Order %s","context":"Created order for table %s"}`, order.OrderID, order.TableID), "LOW")
+		for _, item := range order.Items {
+			if item.Discount > 0 {
+				go h.db.RecordAuditLog(scope.UserID, scope.UserName, scope.WorkspaceScope, "DISCOUNT", fmt.Sprintf(`{"module":"Orders [POS]","target_entity":"Order %s","order_id":"%s", "itemId":"%s", "discountValue":%.2f, "context":"Manual item discount"}`, order.OrderID, order.OrderID, item.ItemID, item.Discount), "LOW")
+			}
+		}
 	}
 
 
@@ -565,7 +584,7 @@ func (h *Handler) UpdateSubTicketStatus(c *fiber.Ctx) error {
 
 	scope := middleware.GetScope(c)
 	if scope != nil {
-		go h.db.RecordAuditLog(scope.UserID, "", scope.WorkspaceScope, "KDS_STATUS_UPDATE", "Updated ticket "+subTicketID+" to "+string(req.Status), "LOW")
+		go h.db.RecordAuditLog(scope.UserID, scope.UserName, scope.WorkspaceScope, "KDS_STATUS_UPDATE", fmt.Sprintf(`{"module":"System [KDS]","target_entity":"Ticket %s","context":"Updated ticket to %s"}`, subTicketID, req.Status), "LOW")
 	}
 
 	payload := fiber.Map{
@@ -922,6 +941,10 @@ func (h *Handler) CancelOrder(c *fiber.Ctx) error {
 	if err := h.db.CancelOrder(orderID); err != nil {
 		log.Printf("[ORDER] cancel failed for %s: %v", orderID, err)
 		return fiber.NewError(fiber.StatusInternalServerError, fmt.Sprintf("cancel failed: %v", err))
+	}
+
+	if scope := middleware.GetScope(c); scope != nil {
+		go h.db.RecordAuditLog(scope.UserID, scope.UserName, scope.WorkspaceScope, "VOID", fmt.Sprintf(`{"module":"Orders [POS]","target_entity":"Order %s","order_id":"%s", "reason":"%s", "context":"Voided entire order"}`, orderID, orderID, req.Reason), "HIGH")
 	}
 
 	// Fetch order details to free table and restock inventory

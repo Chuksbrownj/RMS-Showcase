@@ -38,14 +38,13 @@ func (s *sqliteDB) ListAuditLogs(workspaceID string, limit, offset int) ([]model
 	}
 	defer rows.Close()
 
-	var logs []models.AuditLog
+	logs := []models.AuditLog{}
 	for rows.Next() {
 		var l models.AuditLog
-		// Note: The timestamp in SQLite might need parsing depending on how it's stored.
-		// Assuming it's stored as a datetime string or similar compatible with driver.
+		var tsStr string
 		err := rows.Scan(
 			&l.ID,
-			&l.Timestamp,
+			&tsStr,
 			&l.UserID,
 			&l.UserName,
 			&l.WorkspaceID,
@@ -57,6 +56,27 @@ func (s *sqliteDB) ListAuditLogs(workspaceID string, limit, offset int) ([]model
 			log.Printf("[DB] ListAuditLogs scan error: %v", err)
 			continue
 		}
+		
+		formats := []string{
+			"2006-01-02 15:04:05.999999999 -0700 MST",
+			time.RFC3339Nano,
+			time.RFC3339,
+			"2006-01-02T15:04:05.999999999Z",
+			"2006-01-02 15:04:05.999999999+00:00",
+			"2006-01-02 15:04:05",
+		}
+		var t time.Time
+		for _, f := range formats {
+			if parsed, err2 := time.Parse(f, tsStr); err2 == nil {
+				t = parsed
+				break
+			}
+		}
+		if t.IsZero() {
+			log.Printf("[DB] ListAuditLogs: unparseable timestamp %q", tsStr)
+		}
+		l.Timestamp = t
+		
 		logs = append(logs, l)
 	}
 	
@@ -65,6 +85,28 @@ func (s *sqliteDB) ListAuditLogs(workspaceID string, limit, offset int) ([]model
 	}
 
 	return logs, nil
+}
+
+// CountAuditLogs retrieves the total number of audit logs for a workspace.
+func (s *sqliteDB) CountAuditLogs(workspaceID string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var count int
+	var err error
+
+	if workspaceID == "" {
+		err = s.db.QueryRow(`SELECT COUNT(*) FROM audit_logs`).Scan(&count)
+	} else {
+		err = s.db.QueryRow(`SELECT COUNT(*) FROM audit_logs WHERE workspace_id = ?`, workspaceID).Scan(&count)
+	}
+
+	if err != nil {
+		log.Printf("[DB] CountAuditLogs error: %v", err)
+		return 0, err
+	}
+
+	return count, nil
 }
 
 // RecordAuditLog inserts a new audit log entry.
@@ -85,5 +127,18 @@ func (s *sqliteDB) RecordAuditLog(userID, userName, workspaceID, action, details
 		return err
 	}
 
+	return nil
+}
+
+// ClearAuditLogs deletes all audit log entries.
+func (s *sqliteDB) ClearAuditLogs() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	_, err := s.db.Exec(`DELETE FROM audit_logs`)
+	if err != nil {
+		log.Printf("[DB] ClearAuditLogs error: %v", err)
+		return err
+	}
 	return nil
 }

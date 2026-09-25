@@ -37,6 +37,8 @@ func (s *Service) ClockIn(userID string) (*models.Shift, error) {
 		return nil, fmt.Errorf("failed to create shift: %w", err)
 	}
 
+	go s.db.RecordAuditLog(userID, "System", "SYSTEM", "CLOCK_IN", fmt.Sprintf(`{"module":"System [Staff]","target_entity":"Staff: %s","context":"Staff member clocked in"}`, userID), "LOW")
+
 	return shift, nil
 }
 
@@ -52,6 +54,8 @@ func (s *Service) ClockOut(userID string) error {
 	if err := s.db.CloseShift(activeShift.ID, time.Now()); err != nil {
 		return fmt.Errorf("failed to close shift: %w", err)
 	}
+
+	go s.db.RecordAuditLog(userID, "System", "SYSTEM", "CLOCK_OUT", fmt.Sprintf(`{"module":"System [Staff]","target_entity":"Staff: %s","context":"Staff member clocked out"}`, userID), "LOW")
 
 	return nil
 }

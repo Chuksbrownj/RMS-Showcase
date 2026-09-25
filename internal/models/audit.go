@@ -14,7 +14,10 @@ type AuditLog struct {
 }
 
 type CreateAuditLogRequest struct {
-	Action   string `json:"action"`
-	Details  string `json:"details"`
-	Severity string `json:"severity"`
+	Action       string `json:"action"`
+	Details      string `json:"details"`
+	Severity     string `json:"severity"`
+	Module       string `json:"module"`
+	TargetEntity string `json:"target_entity"`
+	Actor        string `json:"actor"`
 }

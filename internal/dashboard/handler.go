@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	"encoding/json"
 	"github.com/gofiber/fiber/v2"
 	"github.com/officialmsc/rms/internal/database"
 	"github.com/officialmsc/rms/internal/middleware"
@@ -253,7 +254,15 @@ func (h *Handler) GetOverrides(c *fiber.Ctx) error {
 		})
 	}
 
-	return c.JSON(overrides)
+	totalCount, err := h.db.CountAuditLogs(workspaceScope)
+	if err != nil {
+		totalCount = len(overrides) // fallback
+	}
+
+	return c.JSON(fiber.Map{
+		"logs":  overrides,
+		"total": totalCount,
+	})
 }
 
 func (h *Handler) LogAuditAction(c *fiber.Ctx) error {
@@ -266,9 +275,55 @@ func (h *Handler) LogAuditAction(c *fiber.Ctx) error {
 		return c.SendStatus(fiber.StatusBadRequest)
 	}
 
-	err := h.db.RecordAuditLog(scope.UserID, "", scope.WorkspaceScope, req.Action, req.Details, req.Severity)
+	actor := scope.UserName
+	if actor == "" {
+		actor = req.Actor
+	}
+	if actor == "" {
+		actor = "System"
+	}
+
+	// Merge module and target_entity into details
+	detailsMap := make(map[string]interface{})
+	if err := json.Unmarshal([]byte(req.Details), &detailsMap); err != nil {
+		detailsMap["message"] = req.Details
+	}
+	if req.Module != "" {
+		detailsMap["module"] = req.Module
+	}
+	if req.TargetEntity != "" {
+		detailsMap["target_entity"] = req.TargetEntity
+	}
+	
+	detailsBytes, _ := json.Marshal(detailsMap)
+	finalDetails := string(detailsBytes)
+
+	err := h.db.RecordAuditLog(scope.UserID, actor, scope.WorkspaceScope, req.Action, finalDetails, req.Severity)
 	if err != nil {
 		return c.SendStatus(fiber.StatusInternalServerError)
 	}
+	return c.SendStatus(fiber.StatusOK)
+}
+
+func (h *Handler) ClearAuditLogs(c *fiber.Ctx) error {
+	if err := h.db.ClearAuditLogs(); err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
+			"error": "Failed to clear audit logs",
+		})
+	}
+
+	scope := middleware.GetScope(c)
+	actor := "System"
+	userID := ""
+	if scope != nil {
+		if scope.UserName != "" {
+			actor = scope.UserName
+		}
+		userID = scope.UserID
+	}
+
+	// Log that the logs were cleared, so there's at least one trace left
+	go h.db.RecordAuditLog(userID, actor, "SYSTEM", "AUDIT_CLEARED", `{"module":"System [Settings]", "target_entity":"Audit Logs", "context":"Superadmin cleared all audit logs"}`, "CRITICAL")
+
 	return c.SendStatus(fiber.StatusOK)
 }

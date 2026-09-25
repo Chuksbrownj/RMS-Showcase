@@ -163,7 +163,9 @@ type DB interface {
 
 	// Audit Logs
 	ListAuditLogs(workspaceID string, limit, offset int) ([]models.AuditLog, error)
+	CountAuditLogs(workspaceID string) (int, error)
 	RecordAuditLog(userID, userName, workspaceID, action, details, severity string) error
+	ClearAuditLogs() error
 
 	// Idempotency
 	GetIdempotencyResponse(key string) ([]byte, error)

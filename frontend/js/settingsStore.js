@@ -179,6 +179,7 @@ class SettingsStore {
   constructor() {
     this.listeners = new Set();
     this.state = this._load();
+    this._isBatching = false;
     ws.on('SETTINGS_UPDATED', (payload) => {
       this.state = { ...this.state, ...payload };
       this._notifyLocally();
@@ -341,10 +342,21 @@ class SettingsStore {
   }
 
   _notify() {
+    if (this._isBatching) return;
     this.saveToStorage();
     this.listeners.forEach(cb => {
       try { cb(this.state); } catch (err) { console.error(err); }
     });
+  }
+
+  batchUpdate(fn) {
+    this._isBatching = true;
+    try {
+      fn();
+    } finally {
+      this._isBatching = false;
+      this._notify();
+    }
   }
 
   subscribe(listener) {

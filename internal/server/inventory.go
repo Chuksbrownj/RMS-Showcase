@@ -80,8 +80,12 @@ func (h *InventoryHandler) Upsert(c *fiber.Ctx) error {
 	}
 
 	if scope != nil {
-		details := fmt.Sprintf("Updated inventory for '%s' to qty %.2f", item.Name, item.Quantity)
-		go h.db.RecordAuditLog(scope.UserID, "", scope.WorkspaceScope, "INVENTORY_ADJUSTMENT", details, "HIGH")
+		actor := scope.UserName
+		if actor == "" {
+			actor = "System"
+		}
+		details := fmt.Sprintf(`{"module":"Inventory [Inventory]","target_entity":"Item: %s","name":"%s","quantity":%.2f,"context":"Updated inventory qty"}`, item.Name, item.Name, item.Quantity)
+		go h.db.RecordAuditLog(scope.UserID, actor, scope.WorkspaceScope, "INVENTORY_ADJUSTMENT", details, "HIGH")
 	}
 
 	h.hub.BroadcastInventoryUpdated(item)
@@ -91,11 +95,22 @@ func (h *InventoryHandler) Upsert(c *fiber.Ctx) error {
 
 
 func (h *InventoryHandler) Delete(c *fiber.Ctx) error {
-	if err := h.db.DeleteInventory(c.Params("itemID")); err != nil {
+	itemID := c.Params("itemID")
+	scope := middleware.GetScope(c)
+
+	if err := h.db.DeleteInventory(itemID); err != nil {
 		return fiber.NewError(fiber.StatusNotFound, "inventory item could not be deleted")
 	}
 
-	h.hub.BroadcastInventoryUpdated(fiber.Map{"deleted_item_id": c.Params("itemID")})
+	if scope != nil {
+		actor := scope.UserName
+		if actor == "" {
+			actor = "System"
+		}
+		go h.db.RecordAuditLog(scope.UserID, actor, scope.WorkspaceScope, "INVENTORY_DELETED", fmt.Sprintf(`{"module":"Inventory [Inventory]","target_entity":"Item: %s","itemId":"%s","context":"Deleted inventory item"}`, itemID, itemID), "HIGH")
+	}
+
+	h.hub.BroadcastInventoryUpdated(fiber.Map{"deleted_item_id": itemID})
 
 	return c.SendStatus(fiber.StatusNoContent)
 }
@@ -152,8 +167,16 @@ func (h *InventoryHandler) RecordSpoilage(c *fiber.Ctx) error {
 		workspaceScope = scope.WorkspaceScope
 	}
 	
-	details := fmt.Sprintf("Logged spoilage of %.2f units for item %s. Reason: %s", req.Quantity, req.ItemID, req.Reason)
-	go h.db.RecordAuditLog(staffID, "", workspaceScope, "INVENTORY_SPOILAGE", details, "HIGH")
+	actor := staffID
+	if len(parts) == 2 && scope != nil {
+		// Attempt to use the logged in user name if available, otherwise fallback
+		actor = scope.UserName
+	}
+	if actor == "" {
+		actor = "System"
+	}
+	details := fmt.Sprintf(`{"module":"Inventory [Inventory]","target_entity":"Item: %s","itemId":"%s","quantity":%.2f,"reason":"%s","context":"Logged spoilage"}`, req.ItemID, req.ItemID, req.Quantity, req.Reason)
+	go h.db.RecordAuditLog(staffID, actor, workspaceScope, "INVENTORY_SPOILAGE", details, "HIGH")
 
 	// Broadcast update so the UI refreshes
 	// We just fetch the updated item to broadcast it

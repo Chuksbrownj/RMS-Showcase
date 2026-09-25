@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"fmt"
 	"log"
 	"net"
@@ -122,9 +123,40 @@ func (h *SettingsHandler) UpdateSettings(c *fiber.Ctx) error {
 		scopeWorkspace = scope.WorkspaceScope
 	}
 
+	// Fetch current settings BEFORE updating to compare what actually changed
+	currentSettings, _ := h.db.GetSettingsScoped(scopeWorkspace)
+
 	if err := h.db.UpdateSettingsScoped(scopeWorkspace, payload); err != nil {
 		log.Printf("[ERROR] UpdateSettingsScoped failed: %v", err)
 		return fiber.NewError(fiber.StatusInternalServerError, "failed to update settings")
+	}
+
+	// Compare payload with currentSettings to find actual modifications
+	var changedKeys []string
+	for k, v := range payload {
+		// Serialize both to JSON strings to easily compare nested maps/arrays
+		oldValBytes, _ := json.Marshal(currentSettings[k])
+		newValBytes, _ := json.Marshal(v)
+		if string(oldValBytes) != string(newValBytes) {
+			changedKeys = append(changedKeys, k)
+		}
+	}
+
+	// Only log an audit event if something actually changed
+	if scope != nil && len(changedKeys) > 0 {
+		actor := scope.UserName
+		if actor == "" {
+			actor = "System"
+		}
+		
+		detailsMap := map[string]interface{}{
+			"module": "System [Settings]",
+			"target_entity": "Global POS Config",
+			"keys": changedKeys,
+		}
+		detailsBytes, _ := json.Marshal(detailsMap)
+		
+		go h.db.RecordAuditLog(scope.UserID, actor, scopeWorkspace, "SETTINGS_CHANGED", string(detailsBytes), "HIGH")
 	}
 
 	// Inject workspace_id into the broadcast payload so the hub's WS filter

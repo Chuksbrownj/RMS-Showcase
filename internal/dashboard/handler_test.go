@@ -71,6 +71,9 @@ func (m *mockDashboardDB) ListAuditLogs(workspaceID string, limit, offset int) (
 	}
 	return result, nil
 }
+func (m *mockDashboardDB) CountAuditLogs(workspaceID string) (int, error) {
+	return 3, nil // dummy implementation for test
+}
 func (m *mockDashboardDB) ListInventory() ([]models.InventoryRecord, error) { return nil, nil }
 func (m *mockDashboardDB) ListInventoryByProductGroup(productGroup string) ([]models.InventoryRecord, error) {
 	return nil, nil
@@ -432,12 +435,15 @@ func TestDashboardHandler_GetOverrides_GlobalAdmin(t *testing.T) {
 	assert.Equal(t, fiber.StatusOK, resp.StatusCode)
 
 	bodyBytes, _ := io.ReadAll(resp.Body)
-	var overrides []models.AuditLog
-	err := json.Unmarshal(bodyBytes, &overrides)
+	var res struct {
+		Logs  []models.AuditLog `json:"logs"`
+		Total int               `json:"total"`
+	}
+	err := json.Unmarshal(bodyBytes, &res)
 	assert.NoError(t, err)
 
 	// Admin (SuperAdmin) sees all 3 overrides
-	assert.Equal(t, 3, len(overrides))
+	assert.Equal(t, 3, len(res.Logs))
 }
 
 func TestDashboardHandler_GetOverrides_WorkspaceManager(t *testing.T) {
@@ -459,13 +465,16 @@ func TestDashboardHandler_GetOverrides_WorkspaceManager(t *testing.T) {
 	assert.Equal(t, fiber.StatusOK, resp.StatusCode)
 
 	bodyBytes, _ := io.ReadAll(resp.Body)
-	var overrides []models.AuditLog
-	err := json.Unmarshal(bodyBytes, &overrides)
+	var res struct {
+		Logs  []models.AuditLog `json:"logs"`
+		Total int               `json:"total"`
+	}
+	err := json.Unmarshal(bodyBytes, &res)
 	assert.NoError(t, err)
 
 	// Manager of RESTAURANT sees only 2 overrides
-	assert.Equal(t, 2, len(overrides))
-	assert.Equal(t, "RESTAURANT", overrides[0].WorkspaceID)
+	assert.Equal(t, 2, len(res.Logs))
+	assert.Equal(t, "RESTAURANT", res.Logs[0].WorkspaceID)
 }
 
 func TestDashboardHandler_GetOverrides_Forbidden(t *testing.T) {

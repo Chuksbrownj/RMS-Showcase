@@ -97,6 +97,37 @@ func (h *Handler) createSingle(c *fiber.Ctx, tx models.Transaction) error {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
 
+	// Emit audit logs for this payment
+	if scope != nil {
+		ws := tx.WorkspaceID
+		actor := scope.UserName
+		if actor == "" {
+			actor = "System"
+		}
+		
+		paymentDetails, _ := json.Marshal(map[string]interface{}{
+			"tx_id": tx.ID,
+			"order_id": tx.OrderID,
+			"amount": tx.Total,
+			"method": tx.PaymentMethod,
+			"module": "Orders [Transactions]",
+			"target_entity": tx.OrderID,
+		})
+		go h.db.RecordAuditLog(scope.UserID, actor, ws, "PAYMENT", string(paymentDetails), "LOW")
+		
+		if tx.DiscountAmount > 0 {
+			discountDetails, _ := json.Marshal(map[string]interface{}{
+				"tx_id": tx.ID,
+				"order_id": tx.OrderID,
+				"discountValue": tx.DiscountAmount,
+				"discountType": tx.DiscountType,
+				"module": "Orders [Transactions]",
+				"target_entity": tx.OrderID,
+			})
+			go h.db.RecordAuditLog(scope.UserID, actor, ws, "DISCOUNT", string(discountDetails), "LOW")
+		}
+	}
+
 	// Update order status to FULFILLED so it clears from Pending Bills
 	if err := h.db.UpdateOrderStatus(tx.OrderID, models.OrderStatusFulfilled); err != nil {
 		log.Printf("[TX] Failed to update order status to FULFILLED for order %s: %v", tx.OrderID, err)
@@ -220,6 +251,33 @@ func (h *Handler) createBatch(c *fiber.Ctx, txs []models.Transaction, expectedTo
 		})
 	}
 
+	if scope != nil {
+		actor := scope.UserName
+		if actor == "" {
+			actor = "System"
+		}
+		for _, tx := range txs {
+			if tx.DiscountAmount > 0 {
+				discountDetails, _ := json.Marshal(map[string]interface{}{
+					"tx_id": tx.ID,
+					"discountValue": tx.DiscountAmount,
+					"discountType": tx.DiscountType,
+					"module": "Orders [Transactions]",
+					"target_entity": tx.OrderID,
+				})
+				go h.db.RecordAuditLog(scope.UserID, actor, scope.WorkspaceScope, "DISCOUNT", string(discountDetails), "LOW")
+			}
+			paymentDetails, _ := json.Marshal(map[string]interface{}{
+				"tx_id": tx.ID,
+				"amount": tx.AmountPaid,
+				"method": tx.PaymentMethod,
+				"module": "Orders [Transactions]",
+				"target_entity": tx.OrderID,
+			})
+			go h.db.RecordAuditLog(scope.UserID, actor, scope.WorkspaceScope, "PAYMENT", string(paymentDetails), "LOW")
+		}
+	}
+
 	// Update order status to FULFILLED so it clears from Pending Bills
 	order, err := h.db.GetOrder(txs[0].OrderID)
 	if err == nil && order != nil {
@@ -283,6 +341,24 @@ func (h *Handler) RefundTransaction(c *fiber.Ctx) error {
 
 	if err := h.db.RefundTransaction(txID, req); err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	scope := middleware.GetScope(c)
+	if scope != nil {
+		actor := scope.UserName
+		if actor == "" {
+			actor = req.ManagerName
+		}
+		if actor == "" {
+			actor = "System"
+		}
+		refundDetails, _ := json.Marshal(map[string]interface{}{
+			"tx_id": txID,
+			"manager": req.ManagerName,
+			"module": "Orders [Transactions]",
+			"target_entity": txID, // Using txID since OrderID isn't easily accessible here
+		})
+		go h.db.RecordAuditLog(scope.UserID, actor, scope.WorkspaceScope, "REFUND", string(refundDetails), "HIGH")
 	}
 
 	// We could broadcast the refund event so clients refresh transactions

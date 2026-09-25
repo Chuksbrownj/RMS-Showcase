@@ -1360,9 +1360,10 @@ function bindEvents(el) {
   // Save button
   const saveBtn = el.querySelector('#btn-save-settings');
   if (saveBtn) {
-    saveBtn.onclick = async () => {
-      collectFormData(el);
-      await saveSettings();
+    saveBtn.onclick = () => {
+      settingsStore.batchUpdate(() => {
+        collectFormData(el);
+      });
       showToast('Settings saved successfully', 'success');
       renderCurrentView(el);
     };
@@ -1730,6 +1731,7 @@ function bindEvents(el) {
       });
 
       renderExclusivePrinterRouting(currentPrinterFilter);
+      renderGrillPrinterRouting(currentPrinterFilter);
     } catch (e) {
       if (list) list.innerHTML = `<p style="color:#ef4444; font-size:12px; padding:8px;">Failed to load printers: ${e.message}</p>`;
     }
@@ -1975,14 +1977,7 @@ function bindEvents(el) {
       const selectedIds = Array.from(modal.querySelectorAll('.exclusive-printer-cb:checked')).map(cb => cb.value);
       currentMappings[workspace] = selectedIds;
       settingsStore.updateHardware({ exclusivePrinters: currentMappings });
-      
-      try {
-        await saveSettings();
-        showToast('Routing saved securely', 'success');
-      } catch (err) {
-        console.error('Failed to sync printer routing', err);
-        showToast('Local route updated, but failed to sync to server', 'error');
-      }
+      showToast('Routing saved securely', 'success');
 
       renderExclusivePrinterRouting(workspace);
       modal.remove();
@@ -2313,10 +2308,10 @@ async function loadProxyClients(el) {
     container.querySelectorAll('.btn-delete-proxy').forEach(btn => {
       btn.addEventListener('click', async () => {
         const id = btn.dataset.id;
-        if (!confirm(\`Are you sure you want to forget proxy client "\${id}"? Printers associated with it will lose their target connection.\`)) return;
+        if (!confirm(`Are you sure you want to forget proxy client "${id}"? Printers associated with it will lose their target connection.`)) return;
         
         try {
-          const res = await fetch(\`/api/v1/hardware/proxies/\${id}\`, { method: 'DELETE', headers: { Authorization: \`Bearer \${getToken()}\` } });
+          const res = await fetch(`/api/v1/hardware/proxies/${id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${getToken()}` } });
           if (!res.ok) throw new Error('Failed to delete proxy');
           showToast('Proxy connection forgotten and cleared', 'success');
           loadProxyClients(el);
@@ -2346,16 +2341,6 @@ function handleLogoFile(file, rootEl) {
     renderCurrentView(rootEl);
   };
   reader.readAsDataURL(file);
-}
-
-async function saveSettings() {
-  const payload = settingsStore.getState();
-  console.log('Saving payload:', payload);
-  await apiFetch('/api/v1/settings', {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
 }
 
 function collectFormData(el) {

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"log"
 
 	"github.com/gofiber/fiber/v2"
@@ -88,6 +89,19 @@ func (h *TableHandler) UpdateTableStatus(c *fiber.Ctx) error {
 	if err := h.db.UpdateTableStatus(id, payload.Status); err != nil {
 		log.Printf("UpdateTableStatus err: %v", err)
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to update table"})
+	}
+
+	scope := middleware.GetScope(c)
+	if scope != nil && (payload.Status == "OCCUPIED" || payload.Status == "AVAILABLE") {
+		action := "TABLE_LOCKED"
+		if payload.Status == "AVAILABLE" {
+			action = "TABLE_UNLOCKED"
+		}
+		actor := scope.UserName
+		if actor == "" {
+			actor = "System"
+		}
+		go h.db.RecordAuditLog(scope.UserID, actor, scope.WorkspaceScope, action, fmt.Sprintf(`{"module":"System [Tables]","target_entity":"Table %s","table_id":"%s","context":"Table status set to %s"}`, id, id, payload.Status), "LOW")
 	}
 
 	return c.JSON(fiber.Map{"status": "ok"})

@@ -135,6 +135,7 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 	//   Rust path:     a pre-signed JWT string
 	result, err := h.db.AuthenticateByPin(req.Username, req.Pin)
 	if err != nil {
+		go h.db.RecordAuditLog("", req.Username, "", "FAILED_LOGIN", fmt.Sprintf(`{"module":"System [Staff]","target_entity":"User: %s","username":"%s","context":"Failed PIN login"}`, req.Username, req.Username), "HIGH")
 		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "Invalid credentials"})
 	}
 
@@ -214,7 +215,7 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 		tokenString = signed
 		
 		// Task 1: Audit Log for Login
-		go h.db.RecordAuditLog(userID, req.Username, effectiveWorkspaceID, "LOGIN", "User logged in via PIN", "LOW")
+		go h.db.RecordAuditLog(userID, req.Username, effectiveWorkspaceID, "LOGIN", fmt.Sprintf(`{"module":"System [Staff]","target_entity":"User: %s","username":"%s","context":"Logged in via PIN"}`, req.Username, req.Username), "LOW")
 	} else {
 		// Rust path — already a valid JWT, pass through
 		tokenString = result
@@ -282,7 +283,7 @@ func (h *AuthHandler) LoginBiometric(c *fiber.Ctx) error {
 	}
 
 	// Task 1: Audit Log for LoginBiometric
-	go h.db.RecordAuditLog(staff.ID, staff.Name, string(staff.Role), "LOGIN", "User logged in via Biometrics", "LOW")
+	go h.db.RecordAuditLog(staff.ID, staff.Name, workspaceID, "LOGIN", fmt.Sprintf(`{"module":"System [Staff]","target_entity":"User: %s","username":"%s","context":"Logged in via Biometrics"}`, staff.Name, staff.Name), "LOW")
 	return c.JSON(fiber.Map{"token": signed})
 }
 

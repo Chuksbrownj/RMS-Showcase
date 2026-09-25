@@ -18,10 +18,11 @@ import { transactionStore } from '../transactionStore.js';
 import { staffStore } from '../staffStore.js';
 import { settingsStore } from '../settingsStore.js';
 import { showToast } from '../main.js';
+import { requestManagerApproval } from '../components/managerApproval.js';
 import { formatCurrency, formatCompactCurrency } from '../formatCurrency.js';
 import { getInitials, getCategoryColor } from '../utils/helpers.js';
 import { CATEGORIES, resolveItemCategory, filterTransactionsByCategory, calculateCategoryMetrics } from '../utils/categoryHelper.js';
-import { getWorkspaceId } from '../auth.js';
+import { getWorkspaceId, getToken } from '../auth.js';
 
 const WORKSPACE_LABELS = {
   RESTAURANT: 'Restaurant',
@@ -389,14 +390,14 @@ function renderDashboard(el) {
     </div>
   </div>`;
 
-  // Render active tab content
+  // Render active tab content (sync tabs only - audit is async, handled after patchDOM)
   const tabContent = temp.querySelector('#dash-tab-content');
   if (tabContent) {
     try {
       if (activeDashTab === 'overview') {
         renderOverviewTab(tabContent, dashData, filterStats, invMetrics, filteredTx);
       } else if (activeDashTab === 'audit') {
-        renderAuditLogsTab(tabContent);
+        // Audit tab placeholder — will be populated after patchDOM on the live node
       } else {
         renderReportsTab(tabContent, dashData, filterStats, invMetrics, filteredTx);
       }
@@ -407,6 +408,15 @@ function renderDashboard(el) {
   }
 
   patchDOM(el, temp);
+
+  // Audit tab MUST run after patchDOM so the async function writes into the live DOM,
+  // not the virtual temp node that gets discarded.
+  if (activeDashTab === 'audit') {
+    const liveTabContent = el.querySelector('#dash-tab-content');
+    if (liveTabContent) {
+      renderAuditLogsTab(liveTabContent).catch(err => console.error('[Dashboard] Audit tab error:', err));
+    }
+  }
 }
 
 /* ════════════════════════════════════════════════════════════════════════════
@@ -1422,130 +1432,412 @@ function renderShiftDrawer() {
    EVENTS
    ════════════════════════════════════════════════════════════════════════════ */
 
-function renderAuditLogsTab(container) {
-  container.innerHTML = `
-    <div style="padding:24px; animation:fadeIn 0.2s ease-out;">
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:24px;">
-        <div>
-          <h2 class="text-headline-md text-on-surface">Audit Logs</h2>
-          <p class="text-body-sm text-on-surface-variant">Review managerial overrides, voids, and discounts.</p>
-        </div>
-        <button id="refresh-audit-logs" class="btn btn-secondary">
-          <span class="material-symbols-outlined">refresh</span> Refresh
-        </button>
-      </div>
 
-      <div class="card" style="background:var(--color-surface); border-radius:16px; box-shadow:var(--shadow-card);">
-        <div style="padding:16px 24px; border-bottom:1px solid var(--color-surface-container-high); display:flex; gap:12px; flex-wrap:wrap;">
-          <!-- Placeholder for future filters -->
-          <span class="text-label-md text-on-surface-variant">Showing latest 100 entries</span>
-        </div>
+
+export async function renderAuditLogsTab(container) {
+  // 1. Inject the UI Skeleton First (Base UI)
+  container.innerHTML = `
+    <div style="padding:24px; animation:fadeIn 0.2s ease-out;" id="audit-rich-container">
+      <div style="display:flex; flex-direction:column; gap:20px;">
         
-        <div style="overflow-x:auto;">
-          <table style="width:100%; border-collapse:collapse; text-align:left;">
-            <thead>
-              <tr style="border-bottom:1px solid var(--color-surface-container-high); color:var(--color-on-surface-variant); font-family:var(--font-mono); text-transform:uppercase; font-size:11px;">
-                <th style="padding:16px 24px; font-weight:600;">Time</th>
-                <th style="padding:16px 24px; font-weight:600;">Action</th>
-                <th style="padding:16px 24px; font-weight:600;">Operator</th>
-                <th style="padding:16px 24px; font-weight:600;">Manager</th>
-                <th style="padding:16px 24px; font-weight:600;">Workspace</th>
-                <th style="padding:16px 24px; font-weight:600;">Context</th>
-              </tr>
-            </thead>
-            <tbody id="audit-logs-tbody">
-              <tr>
-                <td colspan="6" style="padding:48px 24px; text-align:center; color:var(--color-on-surface-variant);">
-                  <span class="material-symbols-outlined" style="font-size:32px; animation:spin 1s linear infinite;">sync</span>
-                  <div style="margin-top:8px;" class="text-body-sm">Loading logs...</div>
-                </td>
-              </tr>
-            </tbody>
-          </table>
+        <!-- Top Executive KPIs Skeleton -->
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:16px;">
+          <div class="card" style="background:var(--color-surface); border-radius:14px; padding:18px 20px; box-shadow:var(--shadow-card); display:flex; justify-content:space-between; align-items:center;">
+            <div>
+              <span class="text-label-md text-on-surface-variant" style="font-size:11px; font-weight:700; text-transform:uppercase;">TOTAL EVENTS</span>
+              <div id="stat-total" style="font-size:26px; font-weight:800; color:var(--color-on-surface); margin-top:2px;">-</div>
+            </div>
+          </div>
+          <div id="card-security-alerts" class="card" style="background:var(--color-surface); border-radius:14px; padding:18px 20px; box-shadow:var(--shadow-card); display:flex; justify-content:space-between; align-items:center; cursor:pointer; transition:transform 0.1s;">
+            <div>
+              <span class="text-label-md text-on-surface-variant" style="font-size:11px; font-weight:700; text-transform:uppercase;">SECURITY ALERTS (Click to view)</span>
+              <div id="stat-alerts" style="font-size:26px; font-weight:800; color:#FFB703; margin-top:2px;">-</div>
+            </div>
+          </div>
+          <div class="card" style="background:var(--color-surface); border-radius:14px; padding:18px 20px; box-shadow:var(--shadow-card); display:flex; justify-content:space-between; align-items:center;">
+            <div>
+              <span class="text-label-md text-on-surface-variant" style="font-size:11px; font-weight:700; text-transform:uppercase;">AUTHORIZED ACTORS</span>
+              <div id="stat-actors" style="font-size:26px; font-weight:800; color:var(--color-on-surface); margin-top:2px;">-</div>
+            </div>
+          </div>
         </div>
+
+        <div class="card" style="background:var(--color-surface); border-radius:16px; overflow:hidden; box-shadow:var(--shadow-card);">
+          <div style="display:flex; flex-direction:column; gap:12px; padding:18px 20px; border-bottom:1px solid var(--color-surface-container-high);">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <div style="position:relative; max-width:400px; flex:1;">
+                <span class="material-symbols-outlined" style="position:absolute; left:12px; top:50%; transform:translateY(-50%); color:var(--color-on-surface-variant);">search</span>
+                <input type="text" id="audit-search-input" class="input" placeholder="Search logs..." style="padding-left:38px; border-radius:99px; height:38px; width:100%;">
+              </div>
+              <button id="btn-clear-logs" class="btn btn-primary" style="background:#ef4444; color:white; border:none; height:38px; border-radius:99px; padding:0 20px; font-size:13px; font-weight:700; cursor:pointer;">
+                <span class="material-symbols-outlined" style="font-size:18px; margin-right:6px; vertical-align:bottom;">delete_forever</span>
+                Clear Logs
+              </button>
+            </div>
+            <div id="audit-chip-bar" style="display:flex; flex-wrap:wrap; gap:6px;"></div>
+          </div>
+
+          <div style="overflow-x:auto;">
+            <table class="table" style="width:100%; border-collapse:collapse; font-size:13px; table-layout: fixed;">
+              <colgroup>
+                <col style="width: 14%;">
+                <col style="width: 12%;">
+                <col style="width: 10%;">
+                <col style="width: 12%;">
+                <col style="width: 10%;">
+                <col style="width: 18%;">
+                <col style="width: 24%;">
+              </colgroup>
+              <thead>
+                <tr style="border-bottom:1px solid var(--color-surface-container-high); text-align:left; background:var(--color-surface-container-lowest);">
+                  <th style="padding:14px 18px; font-weight:700; font-size:11px;">TIMESTAMP</th>
+                  <th style="padding:14px 18px; font-weight:700; font-size:11px;">ACTION</th>
+                  <th style="padding:14px 18px; font-weight:700; font-size:11px;">WORKSPACE</th>
+                  <th style="padding:14px 18px; font-weight:700; font-size:11px;">ACTOR</th>
+                  <th style="padding:14px 18px; font-weight:700; font-size:11px;">MODULE</th>
+                  <th style="padding:14px 18px; font-weight:700; font-size:11px;">TARGET ENTITY</th>
+                  <th style="padding:14px 18px; font-weight:700; font-size:11px;">DETAILS (Click to expand)</th>
+                </tr>
+              </thead>
+              <tbody id="audit-table-body">
+                <tr id="audit-spinner-row">
+                  <td colspan="7" style="padding:48px 24px; text-align:center;">
+                    <span class="material-symbols-outlined" style="font-size:32px; animation:spin 1s linear infinite;">sync</span>
+                    <div style="margin-top:8px;">Loading logs...</div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Detail expand modal -->
+    <div id="audit-detail-modal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.65); backdrop-filter:blur(4px); z-index:9999; align-items:center; justify-content:center;">
+      <div style="background:var(--color-surface-container); border-radius:16px; padding:28px; max-width:600px; width:90%; box-shadow:0 24px 80px rgba(0,0,0,0.5); position:relative;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
+          <span style="font-weight:800; font-size:16px;">Event Details</span>
+          <button id="audit-detail-close" style="background:none; border:none; cursor:pointer; color:var(--color-on-surface); font-size:24px; line-height:1;">✕</button>
+        </div>
+        <pre id="audit-detail-body" style="font-size:13px; white-space:pre-wrap; word-break:break-all; color:var(--color-on-surface-variant); max-height:500px; overflow-y:auto; background:var(--color-surface-container-low); padding:16px; border-radius:12px;"></pre>
       </div>
     </div>
   `;
 
-  const loadLogs = async () => {
+  const actionBadges = {
+    REFUND:               { bg: 'rgba(248, 113, 113, 0.16)', text: '#F87171' },
+    FAILED_LOGIN:         { bg: 'rgba(248, 113, 113, 0.25)', text: '#FF4444' },
+    VOID:                 { bg: 'rgba(251, 191, 36, 0.16)',  text: '#FBBF24' },
+    DISCOUNT:             { bg: 'rgba(96, 165, 250, 0.16)',  text: '#60A5FA' },
+    PAYMENT:              { bg: 'rgba(52, 211, 153, 0.16)',  text: '#34D399' },
+    ORDER_CREATED:        { bg: 'rgba(52, 211, 153, 0.10)',  text: '#6EE7B7' },
+    ORDER_APPENDED:       { bg: 'rgba(52, 211, 153, 0.10)',  text: '#6EE7B7' },
+    RECEIPT_REPRINT:      { bg: 'rgba(192, 132, 252, 0.16)', text: '#C084FC' },
+    PRICE_OVERRIDE:       { bg: 'rgba(192, 132, 252, 0.16)', text: '#C084FC' },
+    INVENTORY_ADJUSTMENT: { bg: 'rgba(45, 212, 191, 0.16)',  text: '#2DD4BF' },
+    INVENTORY_SPOILAGE:   { bg: 'rgba(45, 212, 191, 0.16)',  text: '#2DD4BF' },
+    INVENTORY_DELETED:    { bg: 'rgba(248, 113, 113, 0.16)', text: '#F87171' },
+    STAFF_CREATED:        { bg: 'rgba(251, 191, 36, 0.12)',  text: '#FDE68A' },
+    STAFF_UPDATED:        { bg: 'rgba(251, 191, 36, 0.12)',  text: '#FDE68A' },
+    STAFF_DELETED:        { bg: 'rgba(248, 113, 113, 0.16)', text: '#F87171' },
+    CLOCK_IN:             { bg: 'rgba(52, 211, 153, 0.10)',  text: '#6EE7B7' },
+    CLOCK_OUT:            { bg: 'rgba(100, 116, 139, 0.20)', text: '#94A3B8' },
+    KDS_STATUS_UPDATE:    { bg: 'rgba(100, 116, 139, 0.15)', text: '#94A3B8' },
+    SETTINGS_CHANGED:     { bg: 'rgba(251, 191, 36, 0.16)',  text: '#FCD34D' },
+    TABLE_LOCKED:         { bg: 'rgba(248, 113, 113, 0.16)', text: '#F87171' },
+    TABLE_UNLOCKED:       { bg: 'rgba(52, 211, 153, 0.16)',  text: '#34D399' },
+    LOGIN:                { bg: 'rgba(100, 116, 139, 0.15)', text: '#CBD5E1' },
+  };
+
+  function humanizeDetails(action, rawDetails) {
+    if (!rawDetails) return 'System action executed';
     try {
-      const response = await fetch('/api/v1/overrides?limit=100', {
-        headers: { 'Authorization': 'Bearer ' + (localStorage.getItem('rms_token') || '') }
-      });
-      if (!response.ok) throw new Error('Failed to fetch audit logs');
-      const logs = await response.json();
-      
-      const tbody = container.querySelector('#audit-logs-tbody');
-      if (!logs || logs.length === 0) {
-        tbody.innerHTML = `
-          <tr>
-            <td colspan="6" style="padding:48px 24px; text-align:center; color:var(--color-on-surface-variant);">
-              <span class="material-symbols-outlined" style="font-size:32px; color:var(--color-surface-container-highest);">history</span>
-              <div style="margin-top:8px;" class="text-body-sm">No audit logs found</div>
-            </td>
-          </tr>
-        `;
-        return;
+      const p = JSON.parse(rawDetails);
+      switch (action) {
+        case 'PAYMENT':
+          return `Processed ${p.method || 'Payment'}: ₦${(p.amount || 0).toLocaleString('en', {minimumFractionDigits:2})} for order ${p.order_id || ''}`;
+        case 'REFUND':
+          return `Refund issued by ${p.manager || 'Manager'} — Tx ${p.tx_id || ''}`;
+        case 'DISCOUNT':
+          return `${p.discountValue ? '₦'+Number(p.discountValue).toLocaleString('en',{minimumFractionDigits:2}) : ''} ${p.discountType || ''} discount on order ${p.order_id || p.tx_id || ''}`;
+        case 'VOID':
+          if (p.name) return `Voided ${p.quantity}× ${p.name} from order ${p.order_id}`;
+          return `Voided order ${p.order_id}${p.reason ? ' — ' + p.reason : ''}`;
+        case 'STAFF_CREATED':
+          return `Created staff: ${p.name} (${p.role})`;
+        case 'STAFF_UPDATED':
+          return `Updated staff role → ${p.new_role}`;
+        case 'STAFF_DELETED':
+          return `Deleted staff ID: ${p.target_user_id}`;
+        default:
+          if (typeof p === 'object' && !Array.isArray(p)) {
+            return Object.entries(p).map(([k,v]) => `${k}: ${v}`).join(' · ');
+          }
+      }
+    } catch(e) {}
+    return rawDetails;
+  }
+
+  function extractModuleAndTarget(action, rawDetails) {
+    let mod = 'System';
+    let target = 'System';
+    try {
+      const p = JSON.parse(rawDetails || '{}');
+      if (p.module) mod = p.module;
+      else if (['PAYMENT', 'REFUND', 'RECEIPT_REPRINT'].includes(action)) {
+        mod = 'Orders [Transactions]';
+      } else if (['ORDER_CREATED', 'ORDER_APPENDED', 'DISCOUNT', 'VOID', 'PRICE_OVERRIDE'].includes(action)) {
+        mod = 'Orders [POS]';
+      } else if (['INVENTORY_ADJUSTMENT', 'INVENTORY_SPOILAGE', 'INVENTORY_DELETED'].includes(action)) {
+        mod = 'Inventory [Inventory]';
+      } else if (['STAFF_CREATED', 'STAFF_UPDATED', 'STAFF_DELETED', 'CLOCK_IN', 'CLOCK_OUT', 'LOGIN', 'FAILED_LOGIN'].includes(action)) {
+        mod = 'System [Staff]';
+      } else if (action === 'SETTINGS_CHANGED') {
+        mod = 'System [Settings]';
+      } else if (['TABLE_LOCKED', 'TABLE_UNLOCKED'].includes(action)) {
+        mod = 'System [Tables]';
+      } else if (action === 'KDS_STATUS_UPDATE') {
+        mod = 'System [KDS]';
       }
 
-      tbody.innerHTML = logs.map(log => {
-        const date = new Date(log.timestamp);
-        const timeStr = date.toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
-        
-        // Parse the context nicely if it's JSON
-        let niceContext = log.context;
-        try {
-          const parsed = JSON.parse(log.context);
-          if (parsed.amount) {
-            if (log.action === 'REFUND') niceContext = `₦${parsed.amount.toLocaleString()} refund on ${parsed.orderId ? 'Order #' + parsed.orderId.split('_').pop() : 'order'}`;
-          } else if (parsed.discountType) {
-             niceContext = `${parsed.discountValue}${parsed.discountType === 'PERCENTAGE' ? '%' : ' NGN'} discount on ${parsed.orderId ? 'Order #' + parsed.orderId.split('_').pop() : 'order'}`;
-          } else if (parsed.itemId) {
-             niceContext = `Voided item on ${parsed.orderId ? 'Order #' + parsed.orderId.split('_').pop() : 'order'}`;
-          }
-        } catch(e) {
-           // It's just a string, fallback to showing it raw
-        }
+      if (p.target_entity) {
+        target = p.target_entity;
+      } else if (mod.includes('Orders')) {
+        target = p.order_id ? 'Order ' + p.order_id : (p.tx_id ? 'Tx ' + p.tx_id : 'Order');
+      } else if (mod.includes('Inventory')) {
+        target = p.name ? 'Item: ' + p.name : (p.itemId ? 'Item: ' + p.itemId : 'Inventory Item');
+      } else if (mod.includes('Staff')) {
+        target = p.name ? 'Staff: ' + p.name : (p.target_user_id ? 'Staff: ' + p.target_user_id : (p.staff_id ? 'Staff: ' + p.staff_id : 'Staff Member'));
+      } else if (mod.includes('Settings')) {
+        target = p.keys ? 'Config Keys: ' + p.keys.join(',') : 'Global POS Config';
+      } else if (mod.includes('Tables')) {
+        target = p.table_id ? 'Table ' + p.table_id : 'Table';
+      } else if (mod.includes('Auth')) {
+        target = p.user_id ? 'User ID: ' + p.user_id : (p.username ? 'User: ' + p.username : 'User');
+      } else if (mod.includes('KDS')) {
+        target = p.order_id ? 'Ticket ' + p.order_id : 'Ticket';
+      }
+    } catch(e) {}
+    return { mod, target };
+  }
 
-        let actionChip = `<span style="padding:4px 8px; border-radius:4px; font-size:11px; font-weight:700; background:var(--color-surface-container-high); color:var(--color-on-surface);">${log.action}</span>`;
-        if (log.action === 'REFUND') actionChip = `<span style="padding:4px 8px; border-radius:4px; font-size:11px; font-weight:700; background:rgba(239,68,68,0.15); color:#EF4444;">REFUND</span>`;
-        if (log.action === 'DISCOUNT') actionChip = `<span style="padding:4px 8px; border-radius:4px; font-size:11px; font-weight:700; background:rgba(16,185,129,0.15); color:#10B981;">DISCOUNT</span>`;
-        if (log.action === 'PRICE_OVERRIDE' || log.action === 'VOID') actionChip = `<span style="padding:4px 8px; border-radius:4px; font-size:11px; font-weight:700; background:rgba(255,184,3,0.15); color:#FFB703;">${log.action.replace('_', ' ')}</span>`;
+  function renderRows(logs) {
+    const tbody = container.querySelector('#audit-table-body');
+    if (!tbody) return;
+    if (!logs || logs.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="7" style="padding:48px 24px; text-align:center; color:var(--color-on-surface-variant);">No matching events found.</td></tr>`;
+      return;
+    }
+    let html = '';
+    for (const log of logs) {
+      const action  = log?.action || 'OVERRIDE';
+      const rawDetail = log?.details || log?.context || '';
+      const niceDetail = humanizeDetails(action, rawDetail);
+      const { mod, target } = extractModuleAndTarget(action, rawDetail);
+      const actorName = log?.user_name || log?.manager_name || 'System';
+      const b = actionBadges[action] || { bg: 'rgba(255,255,255,0.08)', text: '#CBD5E1' };
+      const ts = log?.timestamp && !String(log.timestamp).startsWith('0001')
+        ? new Date(log.timestamp).toLocaleString('en-US', { hour12: false }) : 'N/A';
 
-        return `
-          <tr style="border-bottom:1px solid var(--color-surface-container);">
-            <td style="padding:16px 24px; font-size:13px; color:var(--color-on-surface-variant); white-space:nowrap;">${timeStr}</td>
-            <td style="padding:16px 24px;">${actionChip}</td>
-            <td style="padding:16px 24px; font-size:13px; font-weight:500;">${log.operator_name || 'Unknown'}</td>
-            <td style="padding:16px 24px; font-size:13px; font-weight:500; color:var(--color-primary);">${log.manager_name || 'Unknown'}</td>
-            <td style="padding:16px 24px; font-size:12px; color:var(--color-on-surface-variant);">${log.workspace_id}</td>
-            <td style="padding:16px 24px; font-size:13px; max-width:250px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${niceContext.replace(/"/g, '&quot;')}">${niceContext}</td>
-          </tr>
-        `;
-      }).join('');
-    } catch (err) {
-      console.error('Audit logs error:', err);
-      container.querySelector('#audit-logs-tbody').innerHTML = `
-        <tr>
-          <td colspan="6" style="padding:24px; text-align:center; color:#EF4444; font-size:13px;">Failed to load logs: ${err.message}</td>
+      const isSecurityAlert = ['VOID','REFUND','FAILED_LOGIN','STAFF_DELETED','INVENTORY_DELETED','RECEIPT_REPRINT','PRICE_OVERRIDE'].includes(action);
+      html += `
+        <tr ${isSecurityAlert ? 'data-is-alert="true"' : ''} style="border-bottom:1px solid var(--color-surface-container-high); transition: background-color 0.5s;">
+          <td style="padding:12px 18px; font-size:12px; color:var(--color-on-surface-variant);">${ts}</td>
+          <td style="padding:12px 18px;">
+            <span style="display:inline-flex; align-items:center; padding:3px 8px; border-radius:6px; font-size:11px; font-weight:800; background:${b.bg}; color:${b.text};">
+              ${b.icon || ''}${action.replace(/_/g, ' ')}
+            </span>
+          </td>
+          <td style="padding:12px 18px; font-size:12px;">${log?.workspace_id || 'SYSTEM'}</td>
+          <td style="padding:12px 18px; font-weight:700;">${actorName}</td>
+          <td style="padding:12px 18px;">${mod}</td>
+          <td class="audit-target-cell" style="padding:12px 18px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:0; cursor:pointer;" title="Click to expand">${target}</td>
+          <td style="padding:12px 18px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:0; cursor:pointer; color:var(--color-on-surface-variant);" 
+              title="Click to view full details"
+              data-raw="${encodeURIComponent(rawDetail)}"
+              class="audit-detail-cell">${niceDetail}</td>
         </tr>
       `;
     }
-  };
+    tbody.innerHTML = html;
 
-  loadLogs();
+    tbody.querySelectorAll('.audit-detail-cell').forEach(cell => {
+      cell.addEventListener('click', () => {
+        const modal = document.getElementById('audit-detail-modal');
+        const body  = document.getElementById('audit-detail-body');
+        if (!modal || !body) return;
+        const rawText = decodeURIComponent(cell.dataset.raw || '');
+        try {
+          body.textContent = JSON.stringify(JSON.parse(rawText), null, 2);
+        } catch(e) {
+          body.textContent = rawText || '(no details)';
+        }
+        modal.style.display = 'flex';
+      });
+    });
 
-  container.querySelector('#refresh-audit-logs').addEventListener('click', () => {
-    const tbody = container.querySelector('#audit-logs-tbody');
-    tbody.innerHTML = `
-      <tr>
-        <td colspan="6" style="padding:48px 24px; text-align:center; color:var(--color-on-surface-variant);">
-          <span class="material-symbols-outlined" style="font-size:32px; animation:spin 1s linear infinite;">sync</span>
-          <div style="margin-top:8px;" class="text-body-sm">Refreshing...</div>
-        </td>
-      </tr>
-    `;
-    loadLogs();
-  });
+    tbody.querySelectorAll('.audit-target-cell').forEach(cell => {
+      cell.addEventListener('click', () => {
+        const isNormal = cell.style.whiteSpace === 'normal';
+        cell.style.whiteSpace = isNormal ? 'nowrap' : 'normal';
+        cell.style.wordBreak = isNormal ? 'normal' : 'break-all';
+      });
+    });
+  }
+
+  try {
+    const response = await fetch('/api/v1/overrides?limit=200', {
+      headers: { 'Authorization': 'Bearer ' + (localStorage.getItem('rms_auth_token') || '') }
+    });
+    if (!response.ok) throw new Error(`API Error: ${response.status}`);
+    const rawLogs = await response.json();
+    const allLogs = Array.isArray(rawLogs) ? rawLogs : (rawLogs?.data || rawLogs?.logs || []);
+
+    allLogs.sort((a,b) => new Date(b.timestamp) - new Date(a.timestamp));
+
+    let securityAlerts = 0;
+    const uniqueActors = new Set();
+    const uniqueActions = new Set();
+    for (const log of allLogs) {
+      const action = log?.action || 'OVERRIDE';
+      if (['VOID','REFUND','FAILED_LOGIN','STAFF_DELETED','INVENTORY_DELETED','RECEIPT_REPRINT','PRICE_OVERRIDE'].includes(action)) securityAlerts++;
+      uniqueActors.add(log?.user_name || log?.manager_name || 'System');
+      uniqueActions.add(action);
+    }
+
+    const totalEl  = container.querySelector('#stat-total');
+    const alertsEl = container.querySelector('#stat-alerts');
+    const actorsEl = container.querySelector('#stat-actors');
+    const realTotal = (rawLogs && typeof rawLogs === 'object' && rawLogs.total !== undefined) ? rawLogs.total : allLogs.length;
+    if (totalEl)  totalEl.textContent  = realTotal;
+    if (alertsEl) alertsEl.textContent = securityAlerts;
+    if (actorsEl) actorsEl.textContent = uniqueActors.size;
+
+    const securityAlertsCard = container.querySelector('#card-security-alerts');
+    if (securityAlertsCard) {
+      securityAlertsCard.addEventListener('click', () => {
+        const unviewedAlertRows = container.querySelectorAll('tr[data-is-alert="true"]:not(.viewed-alert)');
+        if (unviewedAlertRows.length === 0) {
+          showToast('No new security alerts to view', 'info');
+          return;
+        }
+        
+        const targetRow = unviewedAlertRows[0];
+        targetRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        
+        targetRow.classList.add('viewed-alert');
+        
+        const originalBg = targetRow.style.backgroundColor;
+        targetRow.style.backgroundColor = 'rgba(255, 183, 3, 0.3)';
+        setTimeout(() => {
+          targetRow.style.backgroundColor = originalBg || 'transparent';
+        }, 1500);
+        
+        if (alertsEl) {
+           let currentCount = parseInt(alertsEl.textContent, 10);
+           if (!isNaN(currentCount) && currentCount > 0) {
+              alertsEl.textContent = currentCount - 1;
+           }
+        }
+      });
+    }
+
+    const chipBar = container.querySelector('#audit-chip-bar');
+    if (chipBar) {
+      let activeFilter = 'ALL';
+      const chipStyle = (active) => `cursor:pointer; padding:6px 14px; border-radius:99px; font-size:11px; font-weight:700; border:none; transition:all 0.2s; ${active ? 'background:var(--color-primary); color:var(--color-on-primary);' : 'background:var(--color-surface-container-high); color:var(--color-on-surface-variant);'}`;
+      
+      const buildChips = () => {
+        const chips = ['ALL', ...Array.from(uniqueActions).sort()];
+        chipBar.innerHTML = chips.map(a =>
+          `<button class="audit-chip" data-action="${a}" style="${chipStyle(a === activeFilter)}">${a.replace(/_/g,' ')}</button>`
+        ).join('');
+        chipBar.querySelectorAll('.audit-chip').forEach(btn => {
+          btn.addEventListener('click', () => {
+            activeFilter = btn.dataset.action;
+            buildChips();
+            applyFilters();
+          });
+        });
+      };
+
+      const searchInput = container.querySelector('#audit-search-input');
+      const applyFilters = () => {
+        const q = (searchInput?.value || '').toLowerCase().trim();
+        const filtered = allLogs.filter(log => {
+          const matchAction = activeFilter === 'ALL' || log?.action === activeFilter;
+          if (!matchAction) return false;
+          if (!q) return true;
+          return [log?.action, log?.workspace_id, log?.user_name, log?.manager_name, log?.details, log?.context, log?.operator_name]
+            .some(f => f && String(f).toLowerCase().includes(q));
+        });
+        renderRows(filtered);
+      };
+
+      if (searchInput) {
+        searchInput.addEventListener('input', applyFilters);
+      }
+
+      buildChips();
+      renderRows(allLogs);
+
+      const btnClearLogs = container.querySelector('#btn-clear-logs');
+      if (btnClearLogs) {
+        btnClearLogs.addEventListener('click', () => {
+          requestManagerApproval({
+            action: 'SECURITY_OVERRIDE',
+            title: 'Clear Audit Logs',
+            details: 'This will permanently delete all audit logs. Superadmin PIN required.',
+            onApproved: async (managerData) => {
+              if (managerData.manager.role !== 'SUPERADMIN') {
+                showToast('Only Superadmin can clear logs', 'error');
+                return;
+              }
+              try {
+                const res = await fetch('/api/v1/audit/logs', {
+                  method: 'DELETE',
+                  headers: { 
+                    'Authorization': `Bearer ${getToken()}`,
+                    'Content-Type': 'application/json'
+                  }
+                });
+                if (!res.ok) throw new Error('Failed to clear logs');
+                
+                showToast('Audit logs cleared', 'success');
+                allLogs.length = 0;
+                renderRows([]);
+                
+                if (totalEl) totalEl.textContent = '0';
+                if (alertsEl) alertsEl.textContent = '0';
+                if (actorsEl) actorsEl.textContent = '0';
+                
+                buildChips();
+              } catch (err) {
+                showToast(err.message, 'error');
+              }
+            }
+          });
+        });
+      }
+    }
+
+  } catch (err) {
+    console.error('Audit logs error:', err);
+    const tbody = container.querySelector('#audit-table-body');
+    if (tbody) {
+      tbody.innerHTML = `<tr><td colspan="6" style="padding:48px 24px; text-align:center; color:#EF4444;">Error loading logs: ${err.message}</td></tr>`;
+    }
+  } finally {
+    const spinnerRow = container.querySelector('#audit-spinner-row');
+    if (spinnerRow) spinnerRow.remove();
+  }
+
+  const closeBtn = container.querySelector('#audit-detail-close');
+  const modal    = document.getElementById('audit-detail-modal');
+  if (closeBtn && modal) {
+    closeBtn.addEventListener('click', () => { modal.style.display = 'none'; });
+    modal.addEventListener('click', (e) => { if (e.target === modal) modal.style.display = 'none'; });
+  }
 }
 

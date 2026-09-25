@@ -575,12 +575,15 @@ function bindFilterEvents(el) {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
-              'Authorization': 'Bearer ' + (localStorage.getItem('token') || '')
+              'Authorization': 'Bearer ' + (localStorage.getItem('rms_auth_token') || '')
             },
             body: JSON.stringify({
               action: 'RECEIPT_REPRINT',
               details: 'Reprinted receipt for order ' + (tx.orderId || tx.id),
-              severity: 'HIGH'
+              severity: 'HIGH',
+              module: 'Orders [Transactions]',
+              target_entity: 'Order ' + (tx.orderId || tx.id),
+              actor: localStorage.getItem('rms_user_name') || 'System'
             })
           }).catch(err => console.error('[AUDIT] Failed to log reprint:', err));
         }

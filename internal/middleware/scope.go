@@ -16,6 +16,9 @@ type UserScope struct {
 	// UserID is the operator's ID from the JWT sub claim.
 	UserID string
 
+	// UserName is the operator's display name from the JWT name claim.
+	UserName string
+
 	// Role is the user's role (ADMIN, MANAGER, WAITER, etc.)
 	Role models.Role
 
@@ -132,6 +135,10 @@ func ScopeGuard() fiber.Handler {
 		// audit trails (manager overrides, etc.) record the real operator.
 		if uidRaw := c.Locals("user_id"); uidRaw != nil {
 			scope.UserID = uidRaw.(string)
+		}
+		// Extract display name from JWT for human-readable audit attribution
+		if nameRaw := c.Locals("user_name"); nameRaw != nil {
+			scope.UserName = nameRaw.(string)
 		}
 
 		// Determine scope type based on role

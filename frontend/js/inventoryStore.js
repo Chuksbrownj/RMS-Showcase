@@ -234,7 +234,7 @@ const SEED_INVENTORY = [
     quantity: 20,
     minThreshold: 5,
     uom: 'pcs',
-    image: 'https://images.unsplash.com/photo-1621996346565-e3d5d62817ee?w=400&auto=format&fit=crop&q=60',
+    image: '/icon-192.png',
     isRawIngredient: false,
     recipe: []
   },

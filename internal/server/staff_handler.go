@@ -2,6 +2,7 @@ package server
 
 import (
 	"errors"
+	"fmt"
 	"log"
 	"strings"
 	"github.com/gofiber/fiber/v2"
@@ -171,6 +172,14 @@ func (h *StaffHandler) Create(c *fiber.Ctx) error {
 
 	h.hub.BroadcastStaffUpdated(fiber.Map{"id": userID, "action": "created"})
 
+	if scope != nil {
+		actor := scope.UserName
+		if actor == "" {
+			actor = "System"
+		}
+		go h.db.RecordAuditLog(scope.UserID, actor, scope.WorkspaceScope, "STAFF_CREATED", fmt.Sprintf(`{"module":"System [Staff]","target_entity":"Staff: %s","target_user_id":"%s", "name":"%s", "role":"%s"}`, payload.Name, userID, payload.Name, payload.Role), "HIGH")
+	}
+
 	return c.Status(fiber.StatusCreated).JSON(fiber.Map{
 		"id":           userID,
 		"name":         payload.Name,
@@ -226,6 +235,14 @@ func (h *StaffHandler) Update(c *fiber.Ctx) error {
 
 	h.hub.BroadcastStaffUpdated(fiber.Map{"id": userID, "action": "updated"})
 
+	if scope != nil {
+		actor := scope.UserName
+		if actor == "" {
+			actor = "System"
+		}
+		go h.db.RecordAuditLog(scope.UserID, actor, scope.WorkspaceScope, "STAFF_UPDATED", fmt.Sprintf(`{"module":"System [Staff]","target_entity":"Staff: %s","target_user_id":"%s", "new_role":"%s"}`, userID, userID, payload.Role), "HIGH")
+	}
+
 	wsID := ""
 	if payload.WorkspaceID != nil {
 		wsID = *payload.WorkspaceID
@@ -262,6 +279,14 @@ func (h *StaffHandler) Delete(c *fiber.Ctx) error {
 	}
 
 	h.hub.BroadcastStaffUpdated(fiber.Map{"id": userID, "action": "deleted"})
+
+	if scope != nil {
+		actor := scope.UserName
+		if actor == "" {
+			actor = "System"
+		}
+		go h.db.RecordAuditLog(scope.UserID, actor, scope.WorkspaceScope, "STAFF_DELETED", fmt.Sprintf(`{"module":"System [Staff]","target_entity":"Staff: %s","target_user_id":"%s"}`, userID, userID), "HIGH")
+	}
 
 	return c.SendStatus(fiber.StatusNoContent)
 }

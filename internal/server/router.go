@@ -25,15 +25,23 @@ import (
 func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler *orders.Handler, wsHandler *wshub.Handler, authHandler *AuthHandler, inventoryHandler *InventoryHandler, staffHandler *StaffHandler, settingsHandler *SettingsHandler, txHandler *transactions.Handler, printerHandler *PrinterHandler, xprinterHandler *XprinterHandler, dashboardHandler *dashboard.Handler, biometricHandler *biometrics.Handler, attendanceHandler *attendance.Handler, tunnelHandler *TunnelHandler, notificationHandler *NotificationHandler, tableHandler *TableHandler, cfSup *cloudflared.Supervisor, diagnosticHandler *DiagnosticHandler) {
 	app.Get("/health", healthCheck)
 
-	// Explicitly serve manifest.json to bypass any filesystem or middleware quirks
-	app.Get("/manifest.json", func(c *fiber.Ctx) error {
-		file, err := frontend.FS.ReadFile("manifest.json")
-		if err != nil {
-			return c.SendStatus(fiber.StatusNotFound)
+	// Explicitly serve PWA assets to bypass any filesystem or middleware quirks
+	servePWAAsset := func(filename, contentType string) fiber.Handler {
+		return func(c *fiber.Ctx) error {
+			file, err := frontend.FS.ReadFile(filename)
+			if err != nil {
+				return c.SendStatus(fiber.StatusNotFound)
+			}
+			c.Set("Content-Type", contentType)
+			return c.Send(file)
 		}
-		c.Set("Content-Type", "application/manifest+json")
-		return c.Send(file)
-	})
+	}
+
+	app.Get("/manifest.json", servePWAAsset("manifest.json", "application/manifest+json"))
+	app.Get("/sw.js", servePWAAsset("sw.js", "application/javascript"))
+	app.Get("/favicon.ico", servePWAAsset("favicon.ico", "image/x-icon"))
+	app.Get("/icon-192.png", servePWAAsset("icon-192.png", "image/png"))
+	app.Get("/icon-512.png", servePWAAsset("icon-512.png", "image/png"))
 
 	// Serve the frontend UI from the embedded filesystem — skip for /api/* and /ws
 	app.Use("/", filesystem.New(filesystem.Config{
@@ -302,6 +310,13 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	// Audit Logs / Overrides (Superadmin + Admin/Manager)
 	api.Get("/overrides",
 		dashboardHandler.GetOverrides,
+	)
+	api.Post("/audit/log",
+		dashboardHandler.LogAuditAction,
+	)
+	api.Delete("/audit/logs",
+		middleware.RequireRole(models.RoleSuperadmin, models.RoleAdmin, models.RoleManager),
+		dashboardHandler.ClearAuditLogs,
 	)
 
 	// Danger Zone / Diagnostics

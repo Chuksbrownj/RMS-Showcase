@@ -85,6 +85,10 @@ func Auth(sec *security.SecurityService) fiber.Handler {
 		if sub, ok := claims["sub"].(string); ok {
 			c.Locals("user_id", sub)
 		}
+		// Extract display name from JWT
+		if name, ok := claims["name"].(string); ok && name != "" {
+			c.Locals("user_name", name)
+		}
 	}
 
 		return c.Next()
