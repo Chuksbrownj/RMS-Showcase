@@ -220,13 +220,9 @@ class PaymentProcessor {
             if (tipInput) tipInput.value = this.payers[idx].tip || '';
           }
         } else if (e.target.classList.contains('pp-payer-tip')) {
+          // Tips are optional gratuity — they do NOT affect the bill amount.
+          // Just record the tip value for receipt printing; never modify payer.amount.
           this.payers[idx].tip = Number(e.target.value) || 0;
-          if (!this.isSplit && this.payers.length === 1) {
-             const newTotal = this.orderData.total + this.payers[idx].tip;
-             this.payers[idx].amount = newTotal;
-             const amountInput = this.el.querySelector(`.pp-payer-amount[data-idx="${idx}"]`);
-             if (amountInput) amountInput.value = newTotal;
-          }
         } else if (e.target.classList.contains('pp-payer-label')) {
           this.payers[idx].label = e.target.value;
         } else if (e.target.classList.contains('pp-payer-method')) {
@@ -262,11 +258,10 @@ class PaymentProcessor {
   }
 
   evaluateBalance() {
+    // Sum tips across all payers — purely for receipt display, NOT part of the bill.
     let totalTip = 0;
     this.payers.forEach(p => totalTip += (p.tip || 0));
-    
-    const newGrandTotal = this.orderData.total + totalTip;
-    
+
     const summaryContainer = this.el.querySelector('.pp-summary');
     let tipRow = summaryContainer.querySelector('#pp-summary-tip-row');
     if (totalTip > 0) {
@@ -281,20 +276,24 @@ class PaymentProcessor {
     } else if (tipRow) {
       tipRow.remove();
     }
-    
-    this.el.querySelector('#pp-total').textContent = `₦${newGrandTotal.toFixed(2)}`;
 
-    // Validation compares sum(AMOUNT) to (baseBill + sum(TIP))
-    const targetCents = Math.round(this.orderData.total * 100) + Math.round(totalTip * 100);
+    // Grand Total on screen = order total only — tips are separate gratuity.
+    this.el.querySelector('#pp-total').textContent = `₦${this.orderData.total.toFixed(2)}`;
+
+    // Validation: payer AMOUNTS must sum to the order total (excluding tips).
+    // Tips are voluntary and do not create a "remaining" balance obligation.
+    const targetCents = Math.round(this.orderData.total * 100);
     let sumCents = 0;
     this.payers.forEach(p => {
-      sumCents += Math.round((p.amount || 0) * 100);
+      // Each payer's amount is their share of the BILL (not including their tip).
+      const billAmount = Math.round((p.amount || 0) * 100) - Math.round((p.tip || 0) * 100);
+      sumCents += Math.max(0, billAmount);
     });
-    
+
     const diffCents = targetCents - sumCents;
     const statusEl = this.el.querySelector('#pp-balance-status');
     const processBtn = this.el.querySelector('#pp-process');
-    
+
     if (diffCents === 0) {
       statusEl.textContent = 'Ready to process';
       statusEl.className = 'pp-balance-status ready';
@@ -328,9 +327,11 @@ class PaymentProcessor {
       const totalCents = Math.round(this.orderData.total * 100);
       
       const transactions = this.payers.map((payer, idx) => {
-        const grossCents = Math.round(payer.amount * 100);
+        // payer.amount = the bill share this payer covers (tips are NOT included)
+        const grossCents = Math.round((payer.amount || 0) * 100);
         const tipCents = Math.round((payer.tip || 0) * 100);
-        const payerItemCents = grossCents - tipCents;
+        // payerItemCents = payer's portion of the bill (no tip)
+        const payerItemCents = grossCents;
         const ratio = totalCents > 0 ? (payerItemCents / totalCents) : 0;
         
         let discountCents = 0;
@@ -356,7 +357,7 @@ class PaymentProcessor {
           discountType: payer.discountValue > 0 ? payer.discountType : (itemDiscountCents > 0 ? 'ITEM_LEVEL' : ''),
           netAmount: Number((netCents / 100).toFixed(2)),
           total: Number((netCents / 100).toFixed(2)), // legacy field maps to net amount
-          amountPaid: Number(((netCents + tipCents) / 100).toFixed(2)),
+          amountPaid: Number(((netCents + tipCents) / 100).toFixed(2)), // bill + tip actually handed over
           calculatedTip: Number((tipCents / 100).toFixed(2)),
           paymentMethod: payer.method,
           orderType: this.orderData.orderType,

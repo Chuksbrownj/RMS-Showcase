@@ -269,15 +269,21 @@ export async function printReceipt(orderData, workspaceId = null) {
     lines.push('\x1B\x45\x01\x1B\x47\x01' + fmtRow('Total:', displayedTotal) + '\x1B\x45\x00\x1B\x47\x00');
     addHtmlRow('Total:', displayedTotal, true);
 
-    if (receipt.showTipOnReceipt !== false && orderData.calculatedTip > 0) {
-      lines.push(fmtRow('Tip:', orderData.calculatedTip));
-      addHtmlRow('Tip:', orderData.calculatedTip);
-      
+    const tipAmount = Number(orderData.calculatedTip) || 0;
+    if (receipt.showTipOnReceipt !== false && tipAmount > 0) {
+      lines.push(fmtRow('Tip:', tipAmount));
+      addHtmlRow('Tip:', tipAmount);
+
+      const grandTotal = displayedTotal + tipAmount;
+      lines.push('\x1B\x45\x01\x1B\x47\x01' + fmtRow('Grand Total:', grandTotal) + '\x1B\x45\x00\x1B\x47\x00');
+      addHtmlRow('Grand Total:', grandTotal, true);
+
       lines.push(doubleDivider);
       htmlSummary += `<tr><td colspan="2" style="border-bottom:2px dashed #000; padding:4px 0;"></td></tr>`;
-      
-      lines.push(fmtRow('Amount Paid:', orderData.amountPaid || (displayedTotal + orderData.calculatedTip)));
-      addHtmlRow('Amount Paid:', orderData.amountPaid || (displayedTotal + orderData.calculatedTip), true);
+
+      const paidAmt = Number(orderData.amountPaid) || grandTotal;
+      lines.push(fmtRow('Amount Paid:', paidAmt));
+      addHtmlRow('Amount Paid:', paidAmt, true);
     } else {
       lines.push(doubleDivider);
       htmlSummary += `<tr><td colspan="2" style="border-bottom:2px dashed #000; padding:4px 0;"></td></tr>`;
@@ -315,8 +321,34 @@ export async function printReceipt(orderData, workspaceId = null) {
     }
     htmlFooter += `</div>`;
 
+    // ── Barcode (CODE128) ──────────────────────────────────────────────────
+    // ESC/POS GS k m d1..dk NUL  (m=73 = CODE128, must be prefixed with {B)
+    // Only printed when the 'Print Barcode on Receipt' setting is enabled.
+    if (receipt.printBarcode !== false) {
+      const barcodeValue = String(orderData.orderId || '00000').slice(-5);
+      // GS k <type> <length> <data>
+      // Type 73 = CODE128; data must start with '{B' to select charset B
+      const barcodeData = '{B' + barcodeValue;
+      // Barcode height: GS h <n>  (n=80 = ~32mm tall)
+      const barcodeHeight = String.fromCharCode(0x1D, 0x68, 80);
+      // Barcode width: GS w <n>   (n=2 = medium)
+      const barcodeWidth  = String.fromCharCode(0x1D, 0x77, 2);
+      // HRI (Human Readable Interpretation) below: GS H 2
+      const barcodeHRI    = String.fromCharCode(0x1D, 0x48, 2);
+      // Centre alignment before barcode: ESC a 1
+      const alignCenter   = String.fromCharCode(0x1B, 0x61, 1);
+      // Left alignment after: ESC a 0
+      const alignLeft     = String.fromCharCode(0x1B, 0x61, 0);
+      // GS k 73 <len> <data>  (no NUL needed when length byte is used)
+      const barcodeCmd    = String.fromCharCode(0x1D, 0x6B, 73, barcodeData.length)
+                          + barcodeData;
+      lines.push('');
+      lines.push(alignCenter + barcodeHeight + barcodeWidth + barcodeHRI + barcodeCmd + alignLeft);
+      lines.push('');
+    }
+
     // ── Trailing feed + ESC/POS partial-cut ───────────────────────────────
-    // 5 x LF advances text past the print head so the last line is visible.
+    // 3 x LF advances text past the print head so the last line is visible.
     // GS V 65 16 (0x1D 0x56 0x41 0x10) = partial cut; use 0x00 for full cut.
     const FEED_AND_CUT = '\n\n\n' + String.fromCharCode(0x1D, 0x56, 0x41, 0x10);
 

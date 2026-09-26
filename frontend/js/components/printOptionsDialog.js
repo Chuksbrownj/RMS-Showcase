@@ -68,6 +68,10 @@ class PrintOptionsDialog {
   }
 
   async handlePrintMaster() {
+    // Sum tip across all payers for the master receipt
+    const totalTip = this.recordedBatch.reduce((sum, tx) => sum + (tx.calculatedTip || 0), 0);
+    const totalAmountPaid = this.recordedBatch.reduce((sum, tx) => sum + (tx.amountPaid || 0), 0);
+
     // Master print payload represents the whole order
     const printPayload = {
       orderId: this.orderData.orderId,
@@ -78,7 +82,9 @@ class PrintOptionsDialog {
       paymentMethod: this.isSplit ? 'Split Payment' : (this.recordedBatch[0]?.paymentMethod || 'Mixed'),
       table: this.orderData.table,
       orderType: this.orderData.orderType,
-      waiter: this.orderData.waiter
+      waiter: this.orderData.waiter,
+      calculatedTip: totalTip || 0,
+      amountPaid: totalAmountPaid || this.orderData.total
     };
 
     try {

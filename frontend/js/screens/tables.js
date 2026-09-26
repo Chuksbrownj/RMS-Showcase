@@ -1861,6 +1861,9 @@ async function processTablePayment(tableId, el) {
     renderCurrentView(el);
 
     // Non-blocking Background Receipt Print (same as POS)
+    // NOTE: capture tip BEFORE it is reset to 0 on line below
+    const capturedTip = tableCalculatedTip;
+    const capturedAmountPaid = tableAmountPaid;
     const printPayload = {
       orderId,
       items: JSON.parse(JSON.stringify(fullItems)),
@@ -1870,7 +1873,9 @@ async function processTablePayment(tableId, el) {
       paymentMethod: selectedPayMethod,
       table: String(t.tableNumber),
       orderType: 'DINE_IN',
-      waiter
+      waiter,
+      calculatedTip: capturedTip || 0,
+      amountPaid: capturedAmountPaid || total
     };
     setTimeout(async () => {
       try {
