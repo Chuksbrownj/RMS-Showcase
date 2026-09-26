@@ -867,7 +867,9 @@ class PosStore {
         entityId: i.entity_id
       },
       qty: i.quantity,
-      notes: i.notes || ''
+      notes: i.notes || '',
+      printed: i.printed,
+      kitchen_status: i.printed ? 'PRINTED' : 'PENDING_PRINT'
     }));
 
     if (!this.state.tableDrafts) this.state.tableDrafts = {};

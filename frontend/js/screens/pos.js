@@ -2774,7 +2774,8 @@ async function submitOrder(el) {
       product_group: (c.item.productGroup || c.item.product_group || c.product_group || '').toUpperCase(),
       quantity: c.qty,
       discount: c.discount || 0,
-      notes: c.notes
+      notes: c.notes,
+      printed: (c.kitchen_status === 'dispatched' || c.kitchen_status === 'PRINTED' || c.kitchen_status === 'PRINTED_SILENTLY' || c.printed === true)
     }))
   };
 
@@ -3178,7 +3179,8 @@ async function submitOrder(el) {
               product_group: (c.item.productGroup || c.item.product_group || c.product_group || '').toUpperCase(),
               quantity: c.qty,
               discount: c.discount || 0,
-              notes: c.notes
+              notes: c.notes,
+              printed: (c.kitchen_status === 'dispatched' || c.kitchen_status === 'PRINTED' || c.kitchen_status === 'PRINTED_SILENTLY' || c.printed === true)
             }))
           };
           createdOrder = await updateOrderItems(orderIdToUpdate, appendReq);
@@ -3218,7 +3220,8 @@ async function submitOrder(el) {
               product_group: c.item.productGroup || '',
               quantity: c.qty,
               discount: c.discount || 0,
-              notes: c.notes
+              notes: c.notes,
+              printed: (c.kitchen_status === 'dispatched' || c.kitchen_status === 'PRINTED' || c.kitchen_status === 'PRINTED_SILENTLY' || c.printed === true)
             })) } : req;
             
           payload._offlineType = orderIdToUpdate ? 'APPEND' : 'CREATE';
@@ -3262,6 +3265,22 @@ async function submitOrder(el) {
         console.log('[POS] Walk-in Stage 1 — firing KOT. isWalkIn:', isWalkIn, 'cartStatus:', cartStatus, 'orderId:', finalOrderId);
         await triggerKitchenPrint(cart, finalOrderId, orderNumber);
         await triggerGrillPrint(cart, finalOrderId, orderNumber);
+        
+        // Sync the updated printed flags to the backend
+        const syncReq = {
+          ...req,
+          items: cart.map(c => ({
+            item_id: c.item.id,
+            name: c.item.name,
+            entity_id: c.item.entity || 'RESTAURANT',
+            product_group: (c.item.productGroup || c.item.product_group || c.product_group || '').toUpperCase(),
+            quantity: c.qty,
+            discount: c.discount || 0,
+            notes: c.notes,
+            printed: (c.kitchen_status === 'dispatched' || c.kitchen_status === 'PRINTED' || c.kitchen_status === 'PRINTED_SILENTLY' || c.printed === true)
+          }))
+        };
+        updateOrderItems(finalOrderId, syncReq).catch(e => console.warn('Failed to sync printed flags', e));
 
         // Persist orderId so the next click (Process Payment) can settle the right order.
         // We reuse saveOpenTab which also sets cartStatus='dispatched' internally.
@@ -3421,6 +3440,22 @@ async function submitOrder(el) {
         console.log('[POS] Dine-in Stage — firing KOT before modal.');
         await triggerKitchenPrint(cart, finalOrderId, orderNumber);
         await triggerGrillPrint(cart, finalOrderId, orderNumber);
+        
+        // Sync the updated printed flags to the backend
+        const syncReq = {
+          ...req,
+          items: cart.map(c => ({
+            item_id: c.item.id,
+            name: c.item.name,
+            entity_id: c.item.entity || 'RESTAURANT',
+            product_group: (c.item.productGroup || c.item.product_group || c.product_group || '').toUpperCase(),
+            quantity: c.qty,
+            discount: c.discount || 0,
+            notes: c.notes,
+            printed: (c.kitchen_status === 'dispatched' || c.kitchen_status === 'PRINTED' || c.kitchen_status === 'PRINTED_SILENTLY' || c.printed === true)
+          }))
+        };
+        updateOrderItems(finalOrderId, syncReq).catch(e => console.warn('Failed to sync printed flags', e));
       }
 
       // 4) Now show the post-kitchen modal (Settle / Pending Bills)

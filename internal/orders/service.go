@@ -122,6 +122,7 @@ func (s *OrderService) resolveItems(reqItems []models.OrderItemRequest) ([]model
 			UnitPrice:    price,
 			Quantity:     r.Quantity,
 			Notes:        r.Notes,
+			Printed:      r.Printed,
 		})
 		subtotal += price * float64(r.Quantity)
 	}

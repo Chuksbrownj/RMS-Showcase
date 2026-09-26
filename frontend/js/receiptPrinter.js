@@ -202,7 +202,7 @@ export async function printReceipt(orderData, workspaceId = null) {
       const name = c.item ? (c.item.name || c.name || 'Item') : (c.name || 'Item');
       const price = c.item
         ? (c.item.sellingPrice || c.item.price || 0)
-        : (c.price || c.unitPrice || 0);
+        : (c.sellingPrice || c.price || c.unitPrice || 0);
       const qty = c.qty || c.quantity || 1;
       const discount = c.discount || 0;
       const lineTotal = (price * qty) - discount;
@@ -269,7 +269,7 @@ export async function printReceipt(orderData, workspaceId = null) {
     lines.push('\x1B\x45\x01\x1B\x47\x01' + fmtRow('Total:', displayedTotal) + '\x1B\x45\x00\x1B\x47\x00');
     addHtmlRow('Total:', displayedTotal, true);
 
-    if (orderData.calculatedTip > 0) {
+    if (receipt.showTipOnReceipt !== false && orderData.calculatedTip > 0) {
       lines.push(fmtRow('Tip:', orderData.calculatedTip));
       addHtmlRow('Tip:', orderData.calculatedTip);
       

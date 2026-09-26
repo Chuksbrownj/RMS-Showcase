@@ -84,11 +84,13 @@ class DashboardStore {
       this.state.totalOrders += 1;
     }
 
-    for (const c of cart) {
-      const item = c.item;
-      const qty = c.qty || 1;
-      const price = item.sellingPrice || item.price || 0;
+    for (const c of cart || []) {
+      const item = c.item || c;
+      const qty = c.qty || c.quantity || 1;
+      const price = item?.sellingPrice || item?.price || 0;
       const rev = price * qty;
+
+      if (!item?.id && !item?.name) continue;
 
       const existing = this.state.topSellers.find(s => s.id === item.id || s.name === item.name);
       if (existing) {

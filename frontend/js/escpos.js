@@ -476,7 +476,7 @@ class ESCPOSClient {
           const name = c.item ? (c.item.name || c.name || 'Unknown') : (c.name || 'Unknown');
           const price = c.item
             ? (c.item.sellingPrice || c.item.price || 0)
-            : (c.price || 0);
+            : (c.sellingPrice || c.price || c.unitPrice || 0);
           const qty = c.qty || 1;
           const lineTotal = price * qty;
           
@@ -502,9 +502,11 @@ class ESCPOSClient {
         await printTotalRow(`VAT (${taxRate}%)`, orderData.tax);
         await this.writeText(divider);
         await printTotalRow('Total:', orderData.total, false);
-        await printTotalRow('Tip:', orderData.calculatedTip || 0);
-        await this.writeText(doubleDivider);
-        await printTotalRow('Total Amount Paid:', orderData.amountPaid || (orderData.total + (orderData.calculatedTip || 0)));
+        if (receipt.showTipOnReceipt !== false && (orderData.calculatedTip || 0) > 0) {
+          await printTotalRow('Tip:', orderData.calculatedTip || 0);
+          await this.writeText(doubleDivider);
+          await printTotalRow('Total Amount Paid:', orderData.amountPaid || (orderData.total + (orderData.calculatedTip || 0)));
+        }
 
         // Payment
         await this.writeText('');
@@ -519,8 +521,12 @@ class ESCPOSClient {
 
         // Barcode
         if (receipt.printBarcode !== false) {
-          const barcodeData = String(orderData.orderId).replace(/[^A-Z0-9\-.$/+% ]/gi, '').toUpperCase();
-          if (barcodeData) {
+          let rawData = String(orderData.orderId).replace(/[^A-Z0-9\-.$/+% ]/gi, '').toUpperCase();
+          if (rawData.length > 10) {
+             rawData = rawData.slice(-10);
+          }
+          if (rawData) {
+            const barcodeData = '*' + rawData + '*';
             await this._write(CMD.ALIGN_CENTER);
             const bytes = new TextEncoder().encode(barcodeData);
             const cmd = new Uint8Array([

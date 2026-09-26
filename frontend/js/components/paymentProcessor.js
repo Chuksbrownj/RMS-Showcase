@@ -284,13 +284,14 @@ class PaymentProcessor {
     
     this.el.querySelector('#pp-total').textContent = `₦${newGrandTotal.toFixed(2)}`;
 
-    const totalCents = Math.round(newGrandTotal * 100);
+    // Validation compares sum(AMOUNT) to (baseBill + sum(TIP))
+    const targetCents = Math.round(this.orderData.total * 100) + Math.round(totalTip * 100);
     let sumCents = 0;
     this.payers.forEach(p => {
       sumCents += Math.round((p.amount || 0) * 100);
     });
     
-    const diffCents = totalCents - sumCents;
+    const diffCents = targetCents - sumCents;
     const statusEl = this.el.querySelector('#pp-balance-status');
     const processBtn = this.el.querySelector('#pp-process');
     
@@ -327,29 +328,30 @@ class PaymentProcessor {
       const totalCents = Math.round(this.orderData.total * 100);
       
       const transactions = this.payers.map((payer, idx) => {
-        const payerCents = Math.round(payer.amount * 100);
-        const ratio = totalCents > 0 ? (payerCents / totalCents) : 0;
+        const grossCents = Math.round(payer.amount * 100);
+        const tipCents = Math.round((payer.tip || 0) * 100);
+        const payerItemCents = grossCents - tipCents;
+        const ratio = totalCents > 0 ? (payerItemCents / totalCents) : 0;
         
         let discountCents = 0;
         if (payer.discountValue > 0) {
           if (payer.discountType === 'percent') {
-            discountCents = Math.round(payerCents * (payer.discountValue / 100));
+            discountCents = Math.round(payerItemCents * (payer.discountValue / 100));
           } else {
             discountCents = Math.round(payer.discountValue * 100);
           }
         }
-        discountCents = Math.min(discountCents, payerCents);
+        discountCents = Math.min(discountCents, payerItemCents);
         const itemDiscountCents = Math.round((this.orderData.discountAmount || 0) * ratio * 100);
         const totalDiscountCents = discountCents + itemDiscountCents;
-        const netCents = payerCents - discountCents;
-        const tipCents = Math.round((payer.tip || 0) * 100);
+        const netCents = payerItemCents - discountCents;
         
         return {
           orderId: this.orderData.orderId,
           items: this.orderData.items, // Full cart sent for each row for transparency
           subtotal: Number((this.orderData.subtotal * ratio).toFixed(2)),
           tax: Number((this.orderData.tax * ratio).toFixed(2)),
-          grossAllocation: Number(((payerCents + itemDiscountCents) / 100).toFixed(2)),
+          grossAllocation: Number(((payerItemCents + itemDiscountCents) / 100).toFixed(2)),
           discountAmount: Number((totalDiscountCents / 100).toFixed(2)),
           discountType: payer.discountValue > 0 ? payer.discountType : (itemDiscountCents > 0 ? 'ITEM_LEVEL' : ''),
           netAmount: Number((netCents / 100).toFixed(2)),

@@ -49,6 +49,7 @@ type OrderItem struct {
 	Quantity     int          `json:"quantity"`
 	Discount     float64      `json:"discount,omitempty"`
 	Notes        string       `json:"notes,omitempty"`
+	Printed      bool         `json:"printed"`
 }
 
 type SubTicket struct {
@@ -106,6 +107,7 @@ type OrderItemRequest struct {
 	Quantity     int          `json:"quantity"`
 	Discount     float64      `json:"discount,omitempty"`
 	Notes        string       `json:"notes,omitempty"`
+	Printed      bool         `json:"printed"`
 }
 
 type InventoryRecord struct {

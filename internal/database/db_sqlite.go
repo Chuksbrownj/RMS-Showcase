@@ -3260,4 +3260,3 @@ func (s *sqliteDB) TransferOrder(orderID, newTableID, newTableName string) error
 
 	return nil
 }
-

@@ -1324,13 +1324,36 @@ async function handleDrawerAction(action, tableId, el, statusOverride, orderId) 
       // Actually, since this is in table management, and we need full order data to pass to payment processor, 
       // let's fetch the full order using GET /api/v1/orders/:id, or rely on posStore.
       
+      let fullItems = orderToSettle.items;
+      try {
+        const { getToken } = await import('../auth.js');
+        const res = await fetch(`/api/v1/orders/${orderToSettle.order_id}`, {
+          headers: { 'Authorization': `Bearer ${getToken()}` }
+        });
+        if (res.ok) {
+          const fullOrder = await res.json();
+          if (fullOrder && fullOrder.items) {
+             fullItems = fullOrder.items;
+          }
+        }
+      } catch (e) {
+        console.warn('Failed to fetch full order details:', e);
+      }
+      
+      fullItems = (fullItems || []).map(i => i.item ? i : {
+        item: { id: i.item_id, name: i.name, price: i.unit_price, sellingPrice: i.unit_price, entity: i.entity_id },
+        qty: i.quantity || 1,
+        notes: i.notes || '',
+        kitchen_status: i.printed ? 'dispatched' : 'new'
+      });
+      
       const currentServer = typeof posStore !== 'undefined' ? posStore.getServer() : { id: 'admin', role: 'ADMIN' };
       const taxRate = typeof settingsStore !== 'undefined' ? settingsStore.getTaxRate() : 0;
       const taxInclusive = typeof settingsStore !== 'undefined' ? settingsStore.isTaxInclusive() : false;
       
       const orderData = {
         orderId: orderToSettle.order_id,
-        items: orderToSettle.items,
+        items: fullItems,
         subtotal: orderToSettle.subtotal,
         tax: orderToSettle.tax,
         total: orderToSettle.total,
@@ -1366,7 +1389,11 @@ async function handleDrawerAction(action, tableId, el, statusOverride, orderId) 
           }
           
           // Re-fetch tables to get updated active orders
-          tableStore._syncFromBackend().then(() => renderCurrentView(el));
+          if (typeof tableStore.syncFromBackend === 'function') {
+            tableStore.syncFromBackend().then(() => renderCurrentView(el)).catch(() => renderCurrentView(el));
+          } else {
+            renderCurrentView(el);
+          }
         });
       });
       break;
@@ -1377,15 +1404,39 @@ async function handleDrawerAction(action, tableId, el, statusOverride, orderId) 
       renderCurrentView(el);
       
       const settleData = posStore.getSettleData(String(t.tableNumber));
-      if (!settleData || !settleData.items.length) {
+      const itemsArr = settleData?.cart || settleData?.items;
+      if (!settleData || !itemsArr || !itemsArr.length) {
         showToast(`No open tab found for Table ${t.tableNumber}.`, 'warning');
         break;
       }
       
+      let fullItems = itemsArr;
+      try {
+        const { getToken } = await import('../auth.js');
+        const res = await fetch(`/api/v1/orders/${settleData.orderId}`, {
+          headers: { 'Authorization': `Bearer ${getToken()}` }
+        });
+        if (res.ok) {
+          const fullOrder = await res.json();
+          if (fullOrder && fullOrder.items) {
+             fullItems = fullOrder.items;
+          }
+        }
+      } catch (e) {
+        console.warn('Failed to fetch full order details:', e);
+      }
+      
+      fullItems = (fullItems || []).map(i => i.item ? i : {
+        item: { id: i.item_id, name: i.name, price: i.unit_price, sellingPrice: i.unit_price, entity: i.entity_id },
+        qty: i.quantity || 1,
+        notes: i.notes || '',
+        kitchen_status: i.printed ? 'dispatched' : 'new'
+      });
+      
       const currentServer = posStore.getServer();
       const taxRate = settingsStore.getTaxRate();
       const taxInclusive = settingsStore.isTaxInclusive();
-      const rawSubtotal = settleData.items.reduce((sum, c) => sum + ((c.item?.sellingPrice || c.item?.price || 0) * (c.qty || 1)), 0);
+      const rawSubtotal = fullItems.reduce((sum, c) => sum + ((c.item?.sellingPrice || c.item?.price || 0) * (c.qty || 1)), 0);
       const discount = settleData.discount || { type: 'percent', value: 0 };
       const globalDiscountAmount = discount.value > 0
         ? (discount.type === 'percent' ? rawSubtotal * (discount.value / 100) : Math.min(discount.value, rawSubtotal))
@@ -1397,7 +1448,7 @@ async function handleDrawerAction(action, tableId, el, statusOverride, orderId) 
       
       const orderData = {
         orderId: settleData.orderId,
-        items: settleData.items,
+        items: fullItems,
         subtotal,
         tax,
         total,
@@ -1701,15 +1752,44 @@ async function processTablePayment(tableId, el) {
   if (!t) return;
 
   const settleData = posStore.getSettleData(String(t.tableNumber));
-  if (!settleData || !settleData.items.length) {
+  const itemsArr = settleData?.cart || settleData?.items;
+  if (!settleData || !itemsArr || !itemsArr.length) {
     showToast('No open tab found for this table', 'error');
     return;
   }
 
-  const items = settleData.items;
+  let fullItems = itemsArr;
+  try {
+    const { getToken } = await import('../auth.js');
+    const res = await fetch(`/api/v1/orders/${settleData.orderId}`, {
+      headers: { 'Authorization': `Bearer ${getToken()}` }
+    });
+    if (res.ok) {
+      const fullOrder = await res.json();
+      if (fullOrder && fullOrder.items) {
+         fullItems = fullOrder.items;
+      }
+    }
+  } catch (e) {
+    console.warn('Failed to fetch full order details:', e);
+  }
+  
+  fullItems = (fullItems || []).map(i => i.item ? i : {
+    item: { id: i.item_id, name: i.name, price: i.unit_price, sellingPrice: i.unit_price, entity: i.entity_id },
+    qty: i.quantity || 1,
+    notes: i.notes || '',
+    kitchen_status: i.printed ? 'dispatched' : 'new'
+  });
+
   const taxRate = settingsStore.getTaxRate();
   const taxInclusive = settingsStore.isTaxInclusive();
-  const subtotal = items.reduce((sum, c) => sum + ((c.item?.sellingPrice || c.item?.price || 0) * (c.qty || 1)), 0);
+  const rawSubtotal = fullItems.reduce((sum, c) => sum + ((c.item?.sellingPrice || c.item?.price || 0) * (c.qty || 1)), 0);
+  const discount = settleData.discount || { type: 'percent', value: 0 };
+  const globalDiscountAmount = discount.value > 0
+    ? (discount.type === 'percent' ? rawSubtotal * (discount.value / 100) : Math.min(discount.value, rawSubtotal))
+    : 0;
+  
+  const subtotal = rawSubtotal - globalDiscountAmount;
   const tax = taxInclusive ? 0 : Number((subtotal * (taxRate / 100)).toFixed(2));
   const total = Number((subtotal + tax).toFixed(2));
 
@@ -1738,10 +1818,10 @@ async function processTablePayment(tableId, el) {
     const orderNumber = settleData.orderNumber;
 
     // Record transaction (same as POS dine-in path)
-    dashboardStore.recordTransaction(items, total);
+    dashboardStore.recordTransaction(fullItems, total);
     const tx = transactionStore.recordTransaction({
       orderId,
-      items,
+      items: fullItems,
       subtotal,
       tax,
       total,
@@ -1783,7 +1863,7 @@ async function processTablePayment(tableId, el) {
     // Non-blocking Background Receipt Print (same as POS)
     const printPayload = {
       orderId,
-      items: JSON.parse(JSON.stringify(items)),
+      items: JSON.parse(JSON.stringify(fullItems)),
       subtotal,
       tax,
       total,

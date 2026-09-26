@@ -414,6 +414,7 @@ function renderReceiptsTab() {
         ${renderToggle('Print Duplicate Copy (Merchant)', 'settings-print-cust', r.printCustomerCopy)}
         ${renderToggle('Include Barcode on Receipt', 'settings-print-barcode', r.printBarcode !== false)}
         ${renderToggle('Include Server on Receipt', 'settings-print-server', r.printServer !== false)}
+        ${renderToggle('Show Tip on Receipt', 'settings-print-tip', r.showTipOnReceipt !== false)}
       </div>
 
       <!-- Receipt Preview -->
@@ -2493,6 +2494,9 @@ function applyToggleChange(id, value) {
       break;
     case 'settings-print-server':
       settingsStore.updateReceipts({ printServer: value });
+      break;
+    case 'settings-print-tip':
+      settingsStore.updateReceipts({ showTipOnReceipt: value });
       break;
     case 'settings-cash-drawer':
       settingsStore.updateHardware({ cashDrawerEnabled: value });

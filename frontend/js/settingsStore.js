@@ -94,6 +94,7 @@ const DEFAULT_SETTINGS = {
     printDuplicate: false,
     printBarcode: true,
     printServer: true,
+    showTipOnReceipt: true,
   },
 
   // ── Hardware & Printers ──
