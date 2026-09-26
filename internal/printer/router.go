@@ -119,19 +119,29 @@ func (r *Router) PrintSubTicket(ticket models.SubTicket) error {
 	}
 
 	// 2. Fallback routing: route to the default printer for the origin workspace.
-	// EXCLUSIVE items MUST fail hard if their designated printer is missing.
-	if len(targetPrinters) == 0 && !isExclusive {
+	// For exclusive items, also try the default workspace printer if the designated
+	// printer ID was not found (e.g. stale ID after printer was re-created).
+	if len(targetPrinters) == 0 {
 		printers, err := r.db.GetPrintersByWorkspace(string(ticket.OriginWorkspace))
-		if err != nil {
-			return fmt.Errorf("failed to get printers for workspace %s: %w", ticket.OriginWorkspace, err)
-		}
-
-		for _, p := range printers {
-			if p.Enabled && p.IsDefault {
-				// We need a copy of the value, otherwise we append pointers to loop var
-				pCopy := p
-				targetPrinters = append(targetPrinters, &pCopy)
-				break
+		if err == nil {
+			for _, p := range printers {
+				if p.Enabled && p.IsDefault {
+					pCopy := p
+					targetPrinters = append(targetPrinters, &pCopy)
+					log.Printf("[PRINTER] Exclusive printer ID not found in DB — falling back to default workspace printer: %s (%s)", p.Name, p.ID)
+					break
+				}
+			}
+			// If no default found, pick any enabled printer for this workspace
+			if len(targetPrinters) == 0 {
+				for _, p := range printers {
+					if p.Enabled {
+						pCopy := p
+						targetPrinters = append(targetPrinters, &pCopy)
+						log.Printf("[PRINTER] No default printer — falling back to first enabled workspace printer: %s (%s)", p.Name, p.ID)
+						break
+					}
+				}
 			}
 		}
 	}

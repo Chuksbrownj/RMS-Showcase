@@ -2825,7 +2825,22 @@ async function submitOrder(el) {
     const hw = settingsStore.getHardware();
     const mappings = hw.exclusivePrinters || {};
     const hasExclusiveMapping = (mappings[activeWs] || []).length > 0;
-    
+
+    // Auto-reset the offline flag if an exclusive printer is now properly assigned.
+    // This prevents a stale offline flag from permanently blocking auto-dispatch
+    // after the printer is reconnected or reconfigured.
+    if (hasExclusiveMapping && offlineState.offline) {
+      const mappedIds = mappings[activeWs] || [];
+      const dbPrinters = settingsStore._dbPrinters || [];
+      const exclusivePrinterInDB = dbPrinters.some(p => mappedIds.includes(p.id) && p.enabled !== false);
+      // Also accept if any enabled printer exists in this workspace (fallback)
+      const anyPrinterInWs = dbPrinters.some(p => p.workspace_id === activeWs && p.enabled !== false);
+      if (exclusivePrinterInDB || anyPrinterInWs) {
+        settingsStore.setExclusivePrinterOffline(false, null);
+        offlineState.offline = false;
+      }
+    }
+
     const needsModal = offlineState.offline || !hasExclusiveMapping;
 
     // Helper: show banner and wire retry button

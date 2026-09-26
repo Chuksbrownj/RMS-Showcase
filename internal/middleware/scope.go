@@ -345,3 +345,4 @@ func ScopeGuardFromJWT() fiber.Handler {
 		return c.Next()
 	}
 }
+
