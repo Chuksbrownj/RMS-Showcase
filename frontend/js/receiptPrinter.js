@@ -80,22 +80,23 @@ export async function printReceipt(orderData, workspaceId = null) {
     const dateStr = now.toLocaleDateString();
     const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
 
-    // fmt: keeps the live currency symbol (for HTML preview).
-    // printFmt: replaces multi-byte currency symbols (e.g. NGN sign U+20A6)
-    // with the 4-char ASCII prefix 'NGN ' so thermal printer code-page math
-    // stays exact and the symbol never corrupts to garbage like 鈧.
+    // fmt: keeps the live currency symbol for HTML preview (shows real ₦ symbol).
+    // printFmt: maps currency prefix to the custom ESC/POS Naira char (ASCII slot 0x24).
+    // Handles BOTH Unicode ₦ (U+20A6) AND the literal text 'NGN' prefix,
+    // because the user's stored currencySymbol may be either form.
     const fmt = (n) => formatCurrency(n);
-    const printFmt = (n) => fmt(n).replace(/[\u20A6\u00A3\u20AC$]/g, (sym) => {
-      if (sym === '\u20A6') return 'NGN ';
-      if (sym === '\u00A3') return 'GBP ';
-      if (sym === '\u20AC') return 'EUR ';
-      return sym + ' ';
-    });
+    const printFmt = (n) => {
+      let s = fmt(n);
+      s = s.replace(/₦/g, '$');
+      s = s.replace(/^NGN\s*/g, '$');
+      s = s.replace(/£/g, 'GBP ');
+      s = s.replace(/€/g, 'EUR ');
+      return s;
+    };
 
-    // Build receipt text lines — 42-char wide (Font A, 80mm).
-    // 48 chars overflows; 42 is the correct maximum for Font A on 80mm paper.
+    // Build receipt text lines — 48-char wide (Font A, 80mm).
     const lines = [];
-    const W = 42;
+    const W = 48;
     const divider = '-'.repeat(W);
     const doubleDivider = '='.repeat(W);
 
@@ -111,7 +112,7 @@ export async function printReceipt(orderData, workspaceId = null) {
     const trunc = (str, maxLen = W) => str ? String(str).substring(0, maxLen) : '';
 
     // Centre text within W chars, truncating first to prevent overflow.
-    const center42 = (text) => {
+    const center48 = (text) => {
       if (!text) return '';
       const t = String(text).substring(0, W);
       const pad = Math.max(0, Math.floor((W - t.length) / 2));
@@ -121,21 +122,8 @@ export async function printReceipt(orderData, workspaceId = null) {
     // ── Header ─────────────────────────────────────────────────────────────
     lines.push(doubleDivider);
 
+    // Business name used for HTML preview only; printer uses graphic logo.
     const businessNameText = 'UJ KITCHEN AND BAR';
-    // Apply ESC/POS Bold Commands
-    const CMD_BOLD_ON = String.fromCharCode(0x1B, 0x45, 0x01);
-    const CMD_BOLD_OFF = String.fromCharCode(0x1B, 0x45, 0x00);
-    // Apply ESC/POS Double Width (Normal Height)
-    const CMD_SIZE_DOUBLE = String.fromCharCode(0x1D, 0x21, 0x10);
-    const CMD_SIZE_NORMAL = String.fromCharCode(0x1D, 0x21, 0x00);
-    
-    // For double width, the text takes exactly 2x the standard character width.
-    // We pad with standard spaces BEFORE applying the size command for perfect centering.
-    const equivLen = businessNameText.length * 2;
-    const pad = Math.floor((42 - equivLen) / 2);
-    const standardSpaces = ' '.repeat(Math.max(0, pad));
-
-    lines.push(standardSpaces + CMD_SIZE_DOUBLE + CMD_BOLD_ON + businessNameText + CMD_BOLD_OFF + CMD_SIZE_NORMAL);
 
     const smartWordWrap = (str, max) => {
       if (!str) return [];
@@ -155,25 +143,25 @@ export async function printReceipt(orderData, workspaceId = null) {
     };
 
     if (receipt.tagline) {
-      smartWordWrap(receipt.tagline, W).forEach(l => lines.push(center42(l)));
+      smartWordWrap(receipt.tagline, W).forEach(l => lines.push(center48(l)));
     } else if (general.tagline) {
-      smartWordWrap(general.tagline, W).forEach(l => lines.push(center42(l)));
+      smartWordWrap(general.tagline, W).forEach(l => lines.push(center48(l)));
     }
 
     if (receipt.address) {
-      smartWordWrap(receipt.address, W).forEach(l => lines.push(center42(l)));
+      smartWordWrap(receipt.address, W).forEach(l => lines.push(center48(l)));
     } else if (general.address) {
-      smartWordWrap(general.address, W).forEach(l => lines.push(center42(l)));
+      smartWordWrap(general.address, W).forEach(l => lines.push(center48(l)));
     }
 
     const prPhone = receipt.phone || general.phone;
-    if (prPhone) lines.push(center42(trunc(prPhone)));
+    if (prPhone) lines.push(center48(trunc(prPhone)));
 
     const prEmail = receipt.email || general.email;
-    if (prEmail) lines.push(center42(trunc(prEmail)));
+    if (prEmail) lines.push(center48(trunc(prEmail)));
 
     const prSocial = receipt.socialMedia;
-    if (prSocial) lines.push(center42(trunc(prSocial)));
+    if (prSocial) lines.push(center48(trunc(prSocial)));
 
     lines.push(doubleDivider);
 
@@ -227,20 +215,21 @@ export async function printReceipt(orderData, workspaceId = null) {
       const nCol = nStr.padEnd(20);
       const qCol = qStr.padEnd(3);
       const spacesNeeded = W - nCol.length - qCol.length - aStr.length;
-      lines.push(nCol + ' ' + qCol + ' '.repeat(Math.max(1, spacesNeeded - 1)) + aStr);
+      // ESC E on/off = bold for item lines
+      lines.push('\x1B\x45\x01' + nCol + ' ' + qCol + ' '.repeat(Math.max(1, spacesNeeded - 1)) + aStr + '\x1B\x45\x00');
       
       // HTML formatting
       htmlItems += `
         <tr>
           <td style="text-align:left; padding:2px 0;">${escapeReceiptHtml(name)}</td>
           <td style="text-align:center; padding:2px 0;">${qty}</td>
-          <td style="text-align:right; padding:2px 0;">${escapeReceiptHtml(printFmt(lineTotal))}</td>
+          <td style="text-align:right; padding:2px 0;">${escapeReceiptHtml(fmt(lineTotal))}</td>
         </tr>`;
 
       if (discount > 0) {
         const discountStr = `  Less Discount: -${printFmt(discount)}`;
         lines.push(discountStr);
-        htmlItems += `<tr><td colspan="3" style="text-align:left; padding-left:8px; font-size:10px; color:#555;">Less Discount: -${escapeReceiptHtml(printFmt(discount))}</td></tr>`;
+        htmlItems += `<tr><td colspan="3" style="text-align:left; padding-left:8px; font-size:10px; color:#555;">Less Discount: -${escapeReceiptHtml(fmt(discount))}</td></tr>`;
       }
 
       if (c.notes) {
@@ -255,7 +244,7 @@ export async function printReceipt(orderData, workspaceId = null) {
     const addHtmlRow = (label, val, bold=false) => {
       htmlSummary += `<tr>
         <td style="text-align:left; padding:2px 0; ${bold ? 'font-weight:bold;' : ''}">${escapeReceiptHtml(label)}</td>
-        <td style="text-align:right; padding:2px 0; ${bold ? 'font-weight:bold;' : ''}">${escapeReceiptHtml(printFmt(val))}</td>
+        <td style="text-align:right; padding:2px 0; ${bold ? 'font-weight:bold;' : ''}">${escapeReceiptHtml(fmt(val))}</td>
       </tr>`;
     };
 
@@ -269,14 +258,15 @@ export async function printReceipt(orderData, workspaceId = null) {
       const discStr = '-' + printFmt(orderData.discountAmount);
       const dSpaces = W - 'Item Discounts'.length - discStr.length;
       lines.push('Item Discounts' + ' '.repeat(Math.max(1, dSpaces)) + discStr);
-      htmlSummary += `<tr><td style="text-align:left; padding:2px 0;">Item Discounts</td><td style="text-align:right; padding:2px 0;">${escapeReceiptHtml(discStr)}</td></tr>`;
+      htmlSummary += `<tr><td style="text-align:left; padding:2px 0;">Item Discounts</td><td style="text-align:right; padding:2px 0;">${escapeReceiptHtml('-' + fmt(orderData.discountAmount))}</td></tr>`;
     }
     
     lines.push(divider);
     htmlSummary += `<tr><td colspan="2" style="border-bottom:1px dashed #000; padding:4px 0;"></td></tr>`;
 
     const displayedTotal = orderData.total || 0;
-    lines.push(fmtRow('Total:', displayedTotal));
+    // ESC E + ESC G = bold + double-strike for Total line
+    lines.push('\x1B\x45\x01\x1B\x47\x01' + fmtRow('Total:', displayedTotal) + '\x1B\x45\x00\x1B\x47\x00');
     addHtmlRow('Total:', displayedTotal, true);
 
     if (orderData.calculatedTip > 0) {
@@ -314,12 +304,12 @@ export async function printReceipt(orderData, workspaceId = null) {
     let htmlFooter = `<div style="text-align:center; font-family:'Courier New', monospace; font-size:12px; margin-top:16px;">`;
     if (footer) {
       smartWordWrap(footer, W).forEach(l => {
-        lines.push(center42(l));
+        lines.push(center48(l));
         htmlFooter += `<div>${escapeReceiptHtml(l)}</div>`;
       });
     } else {
       smartWordWrap('Thank you for dining with us!', W).forEach(l => {
-        lines.push(center42(l));
+        lines.push(center48(l));
         htmlFooter += `<div>${escapeReceiptHtml(l)}</div>`;
       });
     }

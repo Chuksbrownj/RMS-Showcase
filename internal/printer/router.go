@@ -283,22 +283,21 @@ func (r *Router) printToConfig(cfg *models.PrinterConfig, data []byte) error {
 
 	case "BLUETOOTH":
 		// Try Windows spooler first (if address is a printer name); fall back to raw COM write
-		err = PrintViaSpooler(cfg.Address, data)
+		err = PrintViaSpooler(cfg.Address, PrependLogo(data))
 		if err != nil {
-			err = r.printViaUSB(cfg, data)
+			err = r.printViaUSB(cfg, PrependLogo(data))
 		}
 
 	case "USB":
-		// USB (Xprinter / Windows spooler) — address is the Windows printer name, e.g. "XP-80T"
-		// Convert raw ESC/POS bytes to plain text and invoke xprinter.exe
+		// USB (Xprinter / Windows spooler) — address is the Windows printer name, e.g. "Bar" or "XP-80T"
 		printerName := strings.TrimSpace(cfg.Address)
 		if printerName == "" {
 			printerName = "XP-80T"
 		}
-		// Try Windows spooler with raw bytes first
-		err = PrintViaSpooler(printerName, data)
+		// Try Windows spooler with logo prepended to raw ESC/POS bytes first
+		err = PrintViaSpooler(printerName, PrependLogo(data))
 		if err != nil {
-			// Fall back to xprinter.exe with a plain-text representation
+			// Fall back to xprinter.exe with a plain-text representation (no logo, can't do binary)
 			text := sanitiseForXprinter(data)
 			err = r.PrintXprinterTextFile(text, printerName)
 		}

@@ -70,6 +70,7 @@ type printReceiptRequest struct {
 	PrinterName  string `json:"printer_name"` // optional: target a specific printer
 	OrderID      string `json:"order_id"`
 	ItemsSummary string `json:"items_summary"`
+	LogoBase64   string `json:"logo_base64"`  // Base64-encoded ESC/POS graphic to prepend
 }
 
 // PrintReceipt sends raw receipt text to the configured thermal printer
@@ -87,6 +88,8 @@ func (h *PrinterHandler) PrintReceipt(c *fiber.Ctx) error {
 	// Sanitize: preserve ₦ and other common currency symbols
 	cleanText := sanitizeForPrinter(req.ReceiptText)
 	data := []byte(cleanText)
+
+
 
 	var targetPrinter *models.PrinterConfig
 	
