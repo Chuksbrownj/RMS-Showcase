@@ -471,13 +471,15 @@ function bindGlobalEvents() {
   if (navCfdBtn) {
     navCfdBtn.addEventListener('click', async (e) => {
       e.preventDefault();
-      let features = 'popup=yes,fullscreen=yes';
+      let features = `popup=yes,left=0,top=0,width=${window.screen.availWidth},height=${window.screen.availHeight}`;
       try {
         if ('getScreenDetails' in window) {
           const screenDetails = await window.getScreenDetails();
           const extScreen = screenDetails.screens.find(s => !s.isPrimary);
-          if (extScreen) {
-            features = `popup=yes,fullscreen=yes,left=${extScreen.left},top=${extScreen.top},width=${extScreen.width},height=${extScreen.height}`;
+          const targetScreen = extScreen || screenDetails.currentScreen || screenDetails.screens[0];
+          
+          if (targetScreen) {
+            features = `popup=yes,left=${targetScreen.availLeft},top=${targetScreen.availTop},width=${targetScreen.availWidth},height=${targetScreen.availHeight}`;
           }
         }
       } catch (err) {

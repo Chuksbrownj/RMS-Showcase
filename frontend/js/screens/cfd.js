@@ -25,6 +25,7 @@ let cfdState = 'IDLE';
 let paymentSuccessData = null;
 let successCountdownRemaining = 8;
 let successCountdownTimer = null;
+let cfdScrollTimer = null;
 
 /* ── Centralized Cart & Order Synchronizer ───────────────────────────────── */
 
@@ -46,6 +47,47 @@ function applyCartUpdate(el, payload) {
   if (orderArea) {
     orderArea.innerHTML = renderOrderArea();
     bindCfdEvents(el);
+    setTimeout(() => manageCfdAutoScroll(el), 100);
+  }
+}
+
+function manageCfdAutoScroll(el) {
+  if (cfdScrollTimer) {
+    clearInterval(cfdScrollTimer);
+    cfdScrollTimer = null;
+  }
+  
+  const listEl = (el?.querySelector ? el : document).querySelector('#cfd-item-list');
+  if (!listEl) return;
+  
+  if (cartItems.length > 3) {
+    let scrollingDown = true;
+    let pauseCounter = 0;
+    
+    cfdScrollTimer = setInterval(() => {
+      if (pauseCounter > 0) {
+        pauseCounter--;
+        return;
+      }
+      
+      if (scrollingDown) {
+        listEl.scrollTop += 1; // Smoothly pan down
+        
+        // If reached bottom
+        if (listEl.scrollTop + listEl.clientHeight >= listEl.scrollHeight - 2) {
+          scrollingDown = false;
+          pauseCounter = 150; // Pause for ~3 seconds at bottom (150 * 20ms)
+        }
+      } else {
+        // Reset to top instantly
+        listEl.scrollTop = 0;
+        scrollingDown = true;
+        pauseCounter = 100; // Pause at top before scrolling down again
+      }
+    }, 20); // 50fps
+  } else {
+    // Reset to top instantly if 3 or fewer items
+    listEl.scrollTop = 0;
   }
 }
 
@@ -82,6 +124,10 @@ export function mountCfd(el) {
   el.innerHTML = renderCfd();
   startCarousel(el);
   bindCfdEvents(el);
+  
+  if (typeof document !== 'undefined') {
+    document.title = 'Customer Display';
+  }
 
   // 1. BroadcastChannel for instant same-browser multi-window / multi-tab synchronization
   if (typeof BroadcastChannel !== 'undefined') {
@@ -397,7 +443,7 @@ function renderActiveOrderState() {
       </div>
       
       <!-- Itemized Scrollable List -->
-      <div class="staff-scroll" style="flex:1;min-height:100px;max-height:calc(100vh - 480px);overflow-y:auto;padding:16px 28px;display:flex;flex-direction:column;gap:10px;">
+      <div id="cfd-item-list" class="staff-scroll" style="flex:1;min-height:100px;max-height:calc(100vh - 480px);overflow-y:auto;padding:16px 28px;display:flex;flex-direction:column;gap:10px;scroll-behavior:auto;">
         ${cartItems.map((c) => {
           const item = c.item || c;
           const name = item.name || 'Item';
@@ -465,7 +511,7 @@ function renderActiveOrderState() {
 
           <!-- Prominent Multi-Bank Accounts Stack -->
           ${showBankDetails && bankAccounts.length > 0 ? `
-          <div class="staff-scroll" style="flex:1;min-width:0;display:flex;flex-direction:column;gap:10px;max-height:220px;overflow-y:auto;padding-right:4px;">
+          <div class="staff-scroll" style="flex:1;min-width:0;display:flex;flex-direction:column;gap:8px;padding-right:4px;">
             <div style="display:flex;align-items:center;gap:6px;">
               <span class="material-symbols-outlined" style="font-size:18px;color:#FFB703;">account_balance</span>
               <span style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:#FFB703;">
