@@ -286,7 +286,7 @@ class PaymentProcessor {
     let sumCents = 0;
     this.payers.forEach(p => {
       // Each payer's amount is their share of the BILL (not including their tip).
-      const billAmount = Math.round((p.amount || 0) * 100) - Math.round((p.tip || 0) * 100);
+      const billAmount = Math.round((p.amount || 0) * 100);
       sumCents += Math.max(0, billAmount);
     });
 

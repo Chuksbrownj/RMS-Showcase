@@ -1604,6 +1604,17 @@ function renderHeldOrdersModal(el) {
     return;
   }
 
+  const timeAgo = (ts) => {
+    if (!ts) return 'Just now';
+    const diff = Date.now() - ts;
+    if (diff < 60000) return 'Just now';
+    const mins = Math.floor(diff / 60000);
+    if (mins < 60) return `${mins}m ago`;
+    const hrs = Math.floor(mins / 60);
+    if (hrs < 24) return `${hrs}h ago`;
+    return `${Math.floor(hrs / 24)}d ago`;
+  };
+
   container.innerHTML = heldList.map(h => {
     const totalItems = h.cart.reduce((sum, c) => sum + (c.qty || 1), 0);
     const preview = h.cart.map(c => `${c.qty}x ${c.item.name}`).join(', ');
@@ -1613,8 +1624,8 @@ function renderHeldOrdersModal(el) {
         <div style="flex:1;">
           <div style="display:flex; align-items:center; gap:8px; margin-bottom:4px;">
             <span style="font-weight:700; color:var(--color-primary); font-size:15px;">Table ${h.table}</span>
-            <span class="chip" style="font-size:10px; background:var(--color-surface-container);">${h.customerName || 'Held Tab'}</span>
-            <span class="text-label-md text-on-surface-variant">${h.time}</span>
+            ${(h.customerName && h.customerName !== `Table ${h.table}` && h.customerName !== h.table) ? `<span class="chip" style="font-size:10px; background:var(--color-surface-container);">${h.customerName}</span>` : ''}
+            <span class="text-label-md text-on-surface-variant time-ago-text" data-timestamp="${h.timestamp}">${timeAgo(h.timestamp)}</span>
           </div>
           <div class="text-label-md text-on-surface-variant" style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:320px;">
             ${preview}
@@ -1635,6 +1646,14 @@ function renderHeldOrdersModal(el) {
       </div>
     `;
   }).join('');
+
+  if (window.heldOrdersInterval) clearInterval(window.heldOrdersInterval);
+  window.heldOrdersInterval = setInterval(() => {
+    container.querySelectorAll('.time-ago-text').forEach(el => {
+      const ts = parseInt(el.getAttribute('data-timestamp'));
+      if (ts) el.textContent = timeAgo(ts);
+    });
+  }, 20000);
 }
 
 /* ── Events & Barcode Handlers ───────────────────────────────────────────── */
@@ -1789,32 +1808,101 @@ function bindEvents(el) {
       return;
     }
 
-    const name = prompt('Optional reference name/note for this held tab:', `Table ${posStore.getCurrentTable()}`);
-    const held = posStore.holdCurrentOrder(name || '');
-    if (held) {
-      // Sync held cart to the table store so Floor Plan can resume it
-      const ctx = posStore.getTableContext();
-      if (ctx.tableId) {
-        tableStore.saveHeldCart(ctx.tableId, held.cart, held.total);
-        tableStore.updateTable(ctx.tableId, {
-          guestCount: held.guests || posStore.getGuests(),
-          waiter: ctx.serverName || 'Staff',
-        });
-      }
+    const orderType = posStore.getOrderType();
+    const currTable = posStore.getCurrentTable();
+    const defaultName = orderType === 'WALK_IN' ? 'Table: Takeout' : `Table ${currTable}`;
 
-      showToast(`Order for Table ${held.table} held successfully!`, 'success');
-      renderGrid(el);
-      renderCart(el);
-      updateHeldOrdersCount(el);
-      ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: posStore.getCurrentTable(), items: [] } });
-    }
+    const modalId = 'hold-order-modal';
+    let modal = document.getElementById(modalId);
+    if (modal) modal.remove();
+
+    modal = document.createElement('div');
+    modal.id = modalId;
+    modal.style.cssText = 'position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.5); display:flex; align-items:center; justify-content:center; z-index:9999;';
+
+    modal.innerHTML = `
+      <div style="background:var(--color-surface); padding:24px; border-radius:12px; width:90%; max-width:400px; box-shadow:0 10px 30px rgba(0,0,0,0.3);">
+        <h3 style="margin:0 0 16px 0;">Hold Order</h3>
+        <div style="margin-bottom:20px;">
+          <label style="display:block; margin-bottom:8px; font-size:14px; font-weight:600;">Optional reference name/note for this held tab:</label>
+          <input type="text" id="hold-order-name" value="" style="width:100%; padding:10px; border-radius:8px; border:1px solid var(--color-outline); background:var(--color-surface-container); color:var(--color-on-surface);" />
+        </div>
+        <div style="display:flex; justify-content:flex-end; gap:10px;">
+          <button id="hold-cancel-btn" class="btn btn-secondary">Cancel</button>
+          <button id="hold-confirm-btn" class="btn btn-primary" style="background:#FFB703; color:#412d00; font-weight:700;">OK</button>
+        </div>
+      </div>
+    `;
+
+    document.body.appendChild(modal);
+    
+    // Auto focus the input so they can just type
+    setTimeout(() => {
+      const input = modal.querySelector('#hold-order-name');
+      if (input) input.focus();
+    }, 10);
+
+    modal.querySelector('#hold-cancel-btn').addEventListener('click', () => {
+      modal.remove();
+      // abort holding order
+      return;
+    });
+
+    modal.querySelector('#hold-confirm-btn').addEventListener('click', () => {
+      const nameInput = modal.querySelector('#hold-order-name').value.trim();
+      modal.remove();
+
+      const held = posStore.holdCurrentOrder(nameInput);
+      if (held) {
+        // Sync held cart to the table store so Floor Plan can resume it
+        const ctx = posStore.getTableContext();
+        if (ctx.tableId) {
+          tableStore.saveHeldCart(ctx.tableId, held.cart, held.total);
+          tableStore.updateTable(ctx.tableId, {
+            guestCount: held.guests || posStore.getGuests(),
+            waiter: ctx.serverName || 'Staff',
+          });
+        }
+
+        showToast(`Order for ${held.table} held successfully!`, 'success');
+        renderGrid(el);
+        renderCart(el);
+        updateHeldOrdersCount(el);
+        ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: posStore.getCurrentTable(), items: [] } });
+      }
+    });
   });
 
   // Clear Cart Button — full order reset
   el.querySelector('#btn-clear-cart').addEventListener('click', () => {
     if (posStore.getCurrentCart().length > 0) {
-      if (confirm('Clear current order and start fresh?')) {
+      const modalId = 'clear-order-modal';
+      let modal = document.getElementById(modalId);
+      if (modal) modal.remove();
 
+      modal = document.createElement('div');
+      modal.id = modalId;
+      modal.style.cssText = 'position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.5); display:flex; align-items:center; justify-content:center; z-index:9999;';
+
+      modal.innerHTML = `
+        <div style="background:var(--color-surface); padding:24px; border-radius:12px; width:90%; max-width:400px; box-shadow:0 10px 30px rgba(0,0,0,0.3);">
+          <h3 style="margin:0 0 16px 0;">Clear Order</h3>
+          <p style="margin:0 0 24px 0; font-size:15px; color:var(--color-on-surface-variant);">Clear current order and start fresh?</p>
+          <div style="display:flex; justify-content:flex-end; gap:10px;">
+            <button id="clear-cancel-btn" class="btn btn-secondary">Cancel</button>
+            <button id="clear-confirm-btn" class="btn btn-primary" style="background:#FFB703; color:#412d00; font-weight:700;">OK</button>
+          </div>
+        </div>
+      `;
+
+      document.body.appendChild(modal);
+
+      modal.querySelector('#clear-cancel-btn').addEventListener('click', () => {
+        modal.remove();
+      });
+
+      modal.querySelector('#clear-confirm-btn').addEventListener('click', () => {
+        modal.remove();
 
         // Forcefully reset every piece of POS state
         const newOrderNum = posStore.resetOrderState();
@@ -1842,7 +1930,7 @@ function bindEvents(el) {
         updateOrderNumberDisplay(el);
         showToast(`Order cleared — new Order #${newOrderNum} started`, 'info');
         ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: posStore.getCurrentTable(), items: [] } });
-      }
+      });
     }
   });
 
@@ -3374,10 +3462,18 @@ async function submitOrder(el) {
 
           if (!isWalkIn) {
             // Settlement clears only this specific order's tab.
-            // Table status (AVAILABLE/OCCUPIED) is deliberately NOT changed here — it's manual.
             const ctx = posStore.getTableContext();
             const settledOrderId = posStore.state.editingOrderId || finalOrderId || null;
             posStore.completeSettlement(currentTable, settledOrderId);
+            
+            // Auto-clear table if no orders remain
+            const remaining = Object.values(posStore.state.openTabs || {}).filter(tab => tab.table === String(currentTable));
+            if (remaining.length === 0) {
+              const num = parseInt(currentTable, 10);
+              const tbl = !isNaN(num) ? tableStore.getTableByNumber(num) : null;
+              if (tbl && tbl.id) tableStore.updateTableStatus(tbl.id, 'AVAILABLE');
+            }
+            
             updatePendingBillsCount(el);
             renderPendingBillsModal(el);
           } else {

@@ -9,6 +9,7 @@ import { escpos, printerPool, isWebSerialSupported } from './escpos.js';
 import { formatCurrency } from './formatCurrency.js';
 import { BASE_URL } from './api.js';
 import { getToken } from './auth.js';
+import { staffStore } from './staffStore.js';
 
 /**
  * Generate and trigger printing of a receipt for a completed order.
@@ -170,8 +171,13 @@ export async function printReceipt(orderData, workspaceId = null) {
     lines.push(`Order:  #${ordId.slice(-4)}`);
     const tableString = orderData.orderType === 'WALK_IN' ? 'Takeout' : (orderData.table || 'Walk-in');
     lines.push(`Table:  ${tableString}`);
+    let serverName = orderData.waiter || 'Staff';
+    if (serverName.startsWith('emp_')) {
+      const emp = staffStore.getEmployeeById(serverName);
+      if (emp) serverName = emp.name;
+    }
     if (receipt.printServer !== false) {
-      lines.push(`Server: ${orderData.waiter || 'Staff'}`);
+      lines.push(`Server: ${serverName}`);
     }
     lines.push(`Type:   ${orderData.orderType === 'WALK_IN' ? 'Walk-in' : 'Dine-in'}`);
     lines.push(`Date:   ${dateStr}  ${timeStr}`);
@@ -368,7 +374,14 @@ export async function printReceipt(orderData, workspaceId = null) {
       <div style="font-family:'Courier New', monospace; font-size:12px; margin-bottom:12px; display:grid; grid-template-columns: auto auto; gap: 4px;">
         <div>Order:</div><div>#${escapeReceiptHtml(ordId.slice(-4))}</div>
         <div>Table:</div><div>${escapeReceiptHtml(orderData.orderType === 'WALK_IN' ? 'Takeout' : (orderData.table || 'Walk-in'))}</div>
-        ${receipt.printServer !== false ? `<div>Server:</div><div>${escapeReceiptHtml(orderData.waiter || 'Staff')}</div>` : ''}
+        ${receipt.printServer !== false ? `<div>Server:</div><div>${escapeReceiptHtml((() => {
+          let s = orderData.waiter || 'Staff';
+          if (s.startsWith('emp_')) {
+            const emp = staffStore.getEmployeeById(s);
+            if (emp) s = emp.name;
+          }
+          return s;
+        })())}</div>` : ''}
         <div>Type:</div><div>${escapeReceiptHtml(orderData.orderType === 'WALK_IN' ? 'Walk-in' : 'Dine-in')}</div>
         <div>Date:</div><div>${escapeReceiptHtml(dateStr)} ${escapeReceiptHtml(timeStr)}</div>
       </div>

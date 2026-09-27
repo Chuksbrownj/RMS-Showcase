@@ -3243,8 +3243,8 @@ func (s *sqliteDB) TransferOrder(orderID, newTableID, newTableName string) error
 	defer s.mu.Unlock()
 
 	// Update order
-	query := `UPDATE orders SET table_id = ?, table_name = ? WHERE order_id = ?`
-	_, err := s.db.Exec(query, newTableID, newTableName, orderID)
+	query := `UPDATE orders SET table_id = ? WHERE order_id = ?`
+	_, err := s.db.Exec(query, newTableID, orderID)
 	if err != nil {
 		return fmt.Errorf("failed to transfer order: %w", err)
 	}
@@ -3252,11 +3252,10 @@ func (s *sqliteDB) TransferOrder(orderID, newTableID, newTableName string) error
 	// Queue sync
 	payloadBytes, _ := json.Marshal(map[string]interface{}{
 		"table_id":   newTableID,
-		"table_name": newTableName,
 	})
 	
 	payload := fmt.Sprintf(`{"where": {"order_id": "%s"}, "data": %s}`, orderID, string(payloadBytes))
-	s.enqueueSync("orders", "UPDATE", payload)
+	go s.enqueueSync("orders", "UPDATE", payload)
 
 	return nil
 }

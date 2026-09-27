@@ -599,9 +599,13 @@ class PosStore {
   }
 
   holdCurrentOrder(customerName = '') {
-    const tbl = this.getCurrentTable();
+    let tbl = this.getCurrentTable();
     const cart = this.getCurrentCart();
     if (!cart || cart.length === 0) return null;
+
+    if (String(tbl).startsWith('Walk-in') && customerName.trim() === '') {
+      tbl = 'Takeout';
+    }
 
     const subtotal = cart.reduce((sum, c) => sum + ((c.item.sellingPrice || c.item.price || 0) * c.qty), 0);
     const total = Number((subtotal * 1.05).toFixed(2));

@@ -20,7 +20,7 @@ import { settingsStore } from '../settingsStore.js';
 import { printReceipt } from '../receiptPrinter.js';
 import { ws } from '../ws.js';
 import { listOrders } from '../api.js';
-import { getWorkspaceId } from '../auth.js';
+import { getWorkspaceId, getToken } from '../auth.js';
 
 let unsubscribe = null;
 let isEditorMode = false;
@@ -1309,6 +1309,86 @@ async function handleDrawerAction(action, tableId, el, statusOverride, orderId) 
       }
       break;
     }
+    case 'transfer-order': {
+      const orderToTransfer = t.active_orders?.find(o => o.order_id === orderId);
+      if (!orderToTransfer) {
+        showToast(`Order not found.`, 'warning');
+        break;
+      }
+
+      const modalId = 'transfer-order-modal';
+      let modal = document.getElementById(modalId);
+      if (modal) modal.remove();
+
+      const allTables = tableStore.getState().tables.filter(tbl => tbl.id !== t.id);
+
+      modal = document.createElement('div');
+      modal.id = modalId;
+      modal.style.cssText = 'position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.5); display:flex; align-items:center; justify-content:center; z-index:9999;';
+      
+      let optionsHtml = allTables.map(tbl => `<option value="${tbl.id}">Table ${tbl.tableNumber}</option>`).join('');
+
+      modal.innerHTML = `
+        <div style="background:var(--color-surface); padding:24px; border-radius:12px; width:90%; max-width:400px; box-shadow:0 10px 30px rgba(0,0,0,0.3);">
+          <h3 style="margin:0 0 16px 0;">Transfer Order #${orderToTransfer.order_number || orderToTransfer.order_id.slice(-4).toUpperCase()}</h3>
+          <div style="margin-bottom:20px;">
+            <label style="display:block; margin-bottom:8px; font-size:14px; font-weight:600;">Select Destination Table</label>
+            <select id="transfer-table-select" style="width:100%; padding:10px; border-radius:8px; border:1px solid var(--color-outline); background:var(--color-surface-container); color:var(--color-on-surface);">
+              ${optionsHtml}
+            </select>
+          </div>
+          <div style="display:flex; justify-content:flex-end; gap:10px;">
+            <button id="transfer-cancel-btn" class="btn btn-secondary">Cancel</button>
+            <button id="transfer-confirm-btn" class="btn btn-primary" style="background:#FFB703; color:#412d00; font-weight:700;">Transfer</button>
+          </div>
+        </div>
+      `;
+
+      document.body.appendChild(modal);
+
+      modal.querySelector('#transfer-cancel-btn').addEventListener('click', () => {
+        modal.remove();
+      });
+
+      modal.querySelector('#transfer-confirm-btn').addEventListener('click', async () => {
+        const selectEl = modal.querySelector('#transfer-table-select');
+        const destTableId = selectEl.value;
+        const destTable = allTables.find(tbl => String(tbl.id) === destTableId);
+        if (!destTable) return;
+
+        try {
+          const res = await fetch('/api/v1/orders/' + orderToTransfer.order_id + '/transfer', {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer ' + getToken()
+            },
+            body: JSON.stringify({
+              table_id: String(destTable.id),
+              table_name: String(destTable.tableNumber)
+            })
+          });
+
+          if (!res.ok) {
+            const err = await res.json();
+            throw new Error(err.error || 'Failed to transfer order');
+          }
+
+          showToast('Order transferred successfully!', 'success');
+          modal.remove();
+          drawerOpen = false;
+          selectedTableId = null;
+          if (typeof tableStore.syncFromBackend === 'function') {
+            tableStore.syncFromBackend().then(() => renderCurrentView(el));
+          } else {
+            renderCurrentView(el);
+          }
+        } catch (e) {
+          showToast(e.message, 'error');
+        }
+      });
+      break;
+    }
     case 'settle-order': {
       drawerOpen = false;
       selectedTableId = null;
@@ -1326,7 +1406,6 @@ async function handleDrawerAction(action, tableId, el, statusOverride, orderId) 
       
       let fullItems = orderToSettle.items;
       try {
-        const { getToken } = await import('../auth.js');
         const res = await fetch(`/api/v1/orders/${orderToSettle.order_id}`, {
           headers: { 'Authorization': `Bearer ${getToken()}` }
         });
@@ -1370,6 +1449,10 @@ async function handleDrawerAction(action, tableId, el, statusOverride, orderId) 
           
           if (typeof posStore !== 'undefined') {
             posStore.completeSettlement(String(t.tableNumber), processedOrder.orderId);
+            const remaining = Object.values(posStore.state.openTabs || {}).filter(tab => tab.table === String(t.tableNumber));
+            if (remaining.length === 0 && t.id) {
+              tableStore.updateTableStatus(t.id, 'AVAILABLE');
+            }
           }
           
           const paymentPayload = {
@@ -1412,7 +1495,6 @@ async function handleDrawerAction(action, tableId, el, statusOverride, orderId) 
       
       let fullItems = itemsArr;
       try {
-        const { getToken } = await import('../auth.js');
         const res = await fetch(`/api/v1/orders/${settleData.orderId}`, {
           headers: { 'Authorization': `Bearer ${getToken()}` }
         });
@@ -1465,6 +1547,10 @@ async function handleDrawerAction(action, tableId, el, statusOverride, orderId) 
           
           // Settlement clears only this specific order's tab. Table status remains manual.
           posStore.completeSettlement(String(t.tableNumber), settleData.orderId);
+          const remaining = Object.values(posStore.state.openTabs || {}).filter(tab => tab.table === String(t.tableNumber));
+          if (remaining.length === 0 && t.id) {
+            tableStore.updateTableStatus(t.id, 'AVAILABLE');
+          }
           
           const paymentPayload = {
             tableId: String(t.tableNumber),
@@ -1760,7 +1846,6 @@ async function processTablePayment(tableId, el) {
 
   let fullItems = itemsArr;
   try {
-    const { getToken } = await import('../auth.js');
     const res = await fetch(`/api/v1/orders/${settleData.orderId}`, {
       headers: { 'Authorization': `Bearer ${getToken()}` }
     });

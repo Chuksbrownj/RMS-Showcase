@@ -9,6 +9,7 @@
 
 import { transactionStore } from '../transactionStore.js';
 import { printQueueStore } from '../printQueueStore.js';
+import { staffStore } from '../staffStore.js';
 import { showToast } from '../main.js';
 import { printReceipt } from '../receiptPrinter.js';
 import { formatCurrency } from '../formatCurrency.js';
@@ -641,12 +642,19 @@ function renderTransactionCard(tx) {
             `}
           </div>
           <div class="text-label-md" style="color:var(--color-on-surface-variant); font-size:12px; font-weight:600; margin-top:3px;">
-            ${dateStr} • ${timeStr} • <span style="color:var(--color-on-surface); font-weight:700;">${orderTypeLabel}</span> • Server: <span style="color:var(--color-on-surface); font-weight:700;">${tx.waiter || 'Staff'}</span>
+            ${dateStr} • ${timeStr} • <span style="color:var(--color-on-surface); font-weight:700;">${orderTypeLabel}</span> • Server: <span style="color:var(--color-on-surface); font-weight:700;">${(() => {
+              const w = tx.waiter || 'Staff';
+              if (w.startsWith('emp_')) {
+                const emp = staffStore.getEmployeeById(w);
+                return emp ? emp.name : w;
+              }
+              return w;
+            })()}</span>
           </div>
         </div>
       </div>
       <div style="text-align:right;">
-        <div class="text-headline-sm" style="color:var(--color-on-surface); font-weight:900; font-size:17px; font-family:var(--font-mono);">${formatCurrency(tx.total || 0)}</div>
+        <div class="text-headline-sm" style="color:var(--color-on-surface); font-weight:900; font-size:17px; font-family:var(--font-mono);">${formatCurrency(tx.amountPaid || tx.total || 0)}</div>
         <div class="text-label-md" style="color:var(--color-on-surface-variant); font-size:11px; font-weight:700; margin-top:3px; display:flex; align-items:center; justify-content:flex-end; gap:4px;">
           <span class="material-symbols-outlined" style="font-size:14px; color:var(--color-on-surface-variant);">${payIcon}</span> ${tx.paymentMethod || 'Cash'}
         </div>

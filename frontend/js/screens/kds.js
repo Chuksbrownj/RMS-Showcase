@@ -754,7 +754,8 @@ function handleCancelOrder(ticketId, orderId, isPaid, btnElement, modalElement, 
       details: `Kitchen rejected Order #${orderNum}, sent alert to POS.`
     });
 
-    showToast(`Order #${orderNum} rejected. Items restocked.`, 'success');
+    const actionText = inventoryAction === 'THRASH' ? 'Items discarded' : 'Items restocked';
+    showToast(`Order #${orderNum} rejected. ${actionText}.`, 'success');
   } catch (err) {
     console.error('Failed to cancel order:', err);
     showToast('Failed to cancel order', 'error');
