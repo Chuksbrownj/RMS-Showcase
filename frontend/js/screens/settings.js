@@ -40,6 +40,8 @@ async function apiFetch(endpoint, options = {}) {
   return res.json().catch(() => null);
 }
 let activeTab = 'general';
+let isEditModalOpen = false;
+let activeEditPrinter = null;
 
 export async function mountSettings(el) {
   if (unsubscribe) {
@@ -1721,9 +1723,20 @@ function bindEvents(el) {
       });
       list.querySelectorAll('.btn-printer-edit').forEach(btn => {
         btn.addEventListener('click', () => { 
+          if (isEditModalOpen || btn.disabled) return;
           const id = btn.dataset.id;
           const p = settingsStore._dbPrinters.find(pr => pr.id === id);
-          if (p) openPrinterModal(p);
+          if (p) {
+            btn.disabled = true;
+            const origText = btn.innerHTML;
+            btn.innerHTML = '...';
+            activeEditPrinter = p;
+            openPrinterModal(p);
+            setTimeout(() => {
+              btn.disabled = false;
+              btn.innerHTML = origText;
+            }, 500);
+          }
         });
       });
       list.querySelectorAll('.btn-printer-delete').forEach(btn => {
@@ -2039,7 +2052,11 @@ function bindEvents(el) {
   });
 
   // Add Printer button
-  el.querySelector('#btn-add-printer')?.addEventListener('click', () => openPrinterModal(null));
+  el.querySelector('#btn-add-printer')?.addEventListener('click', () => {
+    if (isEditModalOpen) return;
+    activeEditPrinter = null;
+    openPrinterModal(null);
+  });
   
   // Assign Exclusive Printer button
   el.querySelector('#btn-add-exclusive-printer')?.addEventListener('click', () => {
@@ -2127,16 +2144,16 @@ function bindEvents(el) {
     });
   }
 
-  async function openPrinterModal(existing) {
+  function openPrinterModal(existing) {
+    const existingModal = document.getElementById('printer-config-modal');
+    if (existingModal) existingModal.remove();
+    isEditModalOpen = true;
+
     const isEdit = !!existing;
     const globalWs = getWorkspaceId() || 'ALL';
     const p = existing || { id: '', workspace_id: globalWs === 'ALL' ? 'RESTAURANT' : globalWs, name: '', transport: 'WIFI', address: '', port: 9100, is_default: false, enabled: true, proxy_client_id: '' };
     
     let proxyClients = [];
-    try {
-      const disc = await apiFetch('/api/v1/printers/discover');
-      proxyClients = disc?.proxy_clients || [];
-    } catch (e) { console.warn('Could not fetch proxy clients', e); }
 
     const modal = document.createElement('div');
     modal.id = 'printer-config-modal';
@@ -2175,9 +2192,7 @@ function bindEvents(el) {
           </label>
           <label id="pm-proxy-wrap" style="font-size:12px; font-weight:700; display:none;">Target Client / Register
             <select id="pm-proxy-client" class="settings-input" style="margin-top:4px; width:100%;">
-              ${proxyClients.length === 0 ? '<option value="">No proxy clients connected</option>' : proxyClients.map(c => `
-                <option value="${escapeHtml(c.client_id)}" ${p.proxy_client_id === c.client_id ? 'selected' : ''}>${escapeHtml(c.client_name)} (${escapeHtml(c.client_id)})</option>
-              `).join('')}
+              <option value="">Loading proxy clients...</option>
             </select>
           </label>
           <!-- Address field — label/placeholder change based on transport -->
@@ -2207,6 +2222,24 @@ function bindEvents(el) {
         </div>
       </div>`;
     document.body.appendChild(modal);
+
+    apiFetch('/api/v1/printers/discover').then(disc => {
+      proxyClients = disc?.proxy_clients || [];
+      const proxySelect = modal.querySelector('#pm-proxy-client');
+      if (proxySelect) {
+        if (proxyClients.length === 0) {
+          proxySelect.innerHTML = '<option value="">No proxy clients connected</option>';
+        } else {
+          proxySelect.innerHTML = proxyClients.map(c => 
+            `<option value="${escapeHtml(c.client_id)}" ${p.proxy_client_id === c.client_id ? 'selected' : ''}>${escapeHtml(c.client_name)} (${escapeHtml(c.client_id)})</option>`
+          ).join('');
+        }
+      }
+    }).catch(e => {
+      console.warn('Could not fetch proxy clients', e);
+      const proxySelect = modal.querySelector('#pm-proxy-client');
+      if (proxySelect) proxySelect.innerHTML = '<option value="">Failed to load proxy clients</option>';
+    });
 
     const transportSel = modal.querySelector('#pm-transport');
     const portWrap = modal.querySelector('#pm-port-wrap');
@@ -2246,7 +2279,10 @@ function bindEvents(el) {
     updateFields();
     transportSel.addEventListener('change', updateFields);
 
-    modal.querySelector('#pm-cancel').addEventListener('click', () => modal.remove());
+    modal.querySelector('#pm-cancel').addEventListener('click', () => {
+      modal.remove();
+      isEditModalOpen = false;
+    });
     modal.querySelector('#pm-save').addEventListener('click', async () => {
       const transport = modal.querySelector('#pm-transport').value;
       const payload = {
@@ -2271,6 +2307,7 @@ function bindEvents(el) {
         }
         showToast(isEdit ? 'Printer updated' : 'Printer added', 'success');
         modal.remove();
+        isEditModalOpen = false;
         loadConfiguredPrinters(currentPrinterFilter);
       } catch (err) {
         showToast(err.message || 'Save failed', 'error');

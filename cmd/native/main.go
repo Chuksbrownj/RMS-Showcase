@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"log/slog"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -77,12 +78,24 @@ func main() {
 		os.Setenv("CLOUDFLARED_EXE", cfPath)
 	}
 
-	// Setup file logger
+	// Setup structured JSON logger
+	var logWriter io.Writer = os.Stdout
 	logFile, err := os.OpenFile("rms_server.log", os.O_RDWR|os.O_CREATE|os.O_APPEND, 0666)
 	if err == nil {
 		defer logFile.Close()
-		log.SetOutput(io.MultiWriter(os.Stdout, logFile))
-	} else {
+		logWriter = io.MultiWriter(os.Stdout, logFile)
+	}
+
+	jsonHandler := slog.NewJSONHandler(logWriter, &slog.HandlerOptions{
+		Level: slog.LevelInfo,
+	})
+	slog.SetDefault(slog.New(jsonHandler))
+
+	// Redirect all existing log.Printf statements into the structured JSON logger
+	log.SetOutput(slog.NewLogLogger(jsonHandler, slog.LevelInfo).Writer())
+	log.SetFlags(0) // Remove standard log timestamps since slog provides them
+
+	if err != nil {
 		log.Printf("[RMS] Warning: could not open log file: %v", err)
 	}
 

@@ -89,79 +89,69 @@ func getLogoESCPOS() []byte {
 }
 
 // PrependLogo inserts the logo ESC/POS bitmap (centered) before the given data.
-// If the logo cannot be loaded it silently returns the original data unchanged.
-func PrependLogo(data []byte) []byte {
+// If isNaira is true, it also injects the custom Naira ESC/POS matrix at slot 0x24.
+func PrependLogo(data []byte, isNaira bool) []byte {
 	logo := getLogoESCPOS()
-	if len(logo) == 0 {
+	if len(logo) == 0 && !isNaira {
 		return data
 	}
 
 	var buf []byte
 
-	// --- Custom Naira Symbol Initialization ---
-	// ESC & 3 0x24 0x24 12 [36 bytes]
-	// Defines character '$' (0x24) in Font A (12 cols × 24 dots).
-	// 3 bytes per column, MSB = topmost dot of that column.
-	//
-	// Grid (9 active cols + 3 blank cols for micro-gap):
-	//   Cols 1-2:  full left vertical bar  (N left stroke)
-	//   Cols 3-7:  diagonal top-left→bottom-right + 2 strikethroughs
-	//              Strikethrough 1 = rows 9-10  (all cols 1-9)
-	//              Strikethrough 2 = rows 14-15 (all cols 1-9)
-	//   Cols 8-9:  full right vertical bar (N right stroke)
-	//   Cols 10-12: 0x00 — blank, bakes in the right-side micro-gap
-	buf = append(buf, 0x1B, 0x26, 0x03, 0x24, 0x24, 12)
-	buf = append(buf,
-		// Col 1 — left stroke (all 24 rows on)
-		0xFF, 0xFF, 0xFF,
-		// Col 2 — left stroke (all 24 rows on)
-		0xFF, 0xFF, 0xFF,
-		// Col 3 — diagonal rows 1-4; strikethroughs rows 9-10 and 14-15
-		// B1(rows 1-8):  rows 1-4 → 0b11110000 = 0xF0
-		// B2(rows 9-16): rows 9,10,14,15 → 0b11000110 = 0xC6
-		// B3(rows 17-24): none
-		0xF0, 0xC6, 0x00,
-		// Col 4 — diagonal rows 5-8; strikethroughs rows 9-10 and 14-15
-		// B1(rows 1-8):  rows 5-8 → 0b00001111 = 0x0F
-		// B2(rows 9-16): rows 9,10,14,15 → 0xC6
-		// B3(rows 17-24): none
-		0x0F, 0xC6, 0x00,
-		// Col 5 — diagonal rows 9-15 (merges with both strikethroughs)
-		// B1(rows 1-8):  none
-		// B2(rows 9-16): rows 9,10,11,12,13,14,15 → 0b11111110 = 0xFE
-		// B3(rows 17-24): none
-		0x00, 0xFE, 0x00,
-		// Col 6 — diagonal rows 16-19; strikethroughs rows 9-10 and 14-15
-		// B1(rows 1-8):  none
-		// B2(rows 9-16): rows 9,10,14,15,16 → 0b11000111 = 0xC7
-		// B3(rows 17-24): rows 17,18,19 → 0b11100000 = 0xE0
-		0x00, 0xC7, 0xE0,
-		// Col 7 — diagonal rows 20-24; strikethroughs rows 9-10 and 14-15
-		// B1(rows 1-8):  none
-		// B2(rows 9-16): rows 9,10,14,15 → 0xC6
-		// B3(rows 17-24): rows 20,21,22,23,24 → 0b00011111 = 0x1F
-		0x00, 0xC6, 0x1F,
-		// Col 8 — right stroke (all 24 rows on)
-		0xFF, 0xFF, 0xFF,
-		// Col 9 — right stroke (all 24 rows on)
-		0xFF, 0xFF, 0xFF,
-		// Cols 10-12 — blank (built-in micro-gap to the right)
-		0x00, 0x00, 0x00,
-		0x00, 0x00, 0x00,
-		0x00, 0x00, 0x00,
-	)
-	// Enable user-defined character set (ESC % 1)
-	buf = append(buf, 0x1B, 0x25, 0x01)
-	// ------------------------------------------
+	if isNaira {
+		// --- Custom Naira Symbol Initialization ---
+		// ESC & 3 0x24 0x24 12 [36 bytes]
+		// Defines character '$' (0x24) in Font A (12 cols × 24 dots).
+		// 3 bytes per column, MSB = topmost dot of that column.
+		//
+		// Grid (9 active cols + 3 blank cols for micro-gap):
+		//   Cols 1-2:  full left vertical bar  (N left stroke)
+		//   Cols 3-7:  diagonal top-left→bottom-right + 2 strikethroughs
+		//              Strikethrough 1 = rows 9-10  (all cols 1-9)
+		//              Strikethrough 2 = rows 14-15 (all cols 1-9)
+		//   Cols 8-9:  full right vertical bar (N right stroke)
+		//   Cols 10-12: 0x00 — blank, bakes in the right-side micro-gap
+		buf = append(buf, 0x1B, 0x26, 0x03, 0x24, 0x24, 12)
+		buf = append(buf,
+			// Col 1 — left stroke (all 24 rows on)
+			0xFF, 0xFF, 0xFF,
+			// Col 2 — left stroke (all 24 rows on)
+			0xFF, 0xFF, 0xFF,
+			// Col 3 — diagonal rows 1-4; strikethroughs rows 9-10 and 14-15
+			0xF0, 0xC6, 0x00,
+			// Col 4 — diagonal rows 5-8; strikethroughs rows 9-10 and 14-15
+			0x0F, 0xC6, 0x00,
+			// Col 5 — diagonal rows 9-15 (merges with both strikethroughs)
+			0x00, 0xFE, 0x00,
+			// Col 6 — diagonal rows 16-19; strikethroughs rows 9-10 and 14-15
+			0x00, 0xC7, 0xE0,
+			// Col 7 — diagonal rows 20-24; strikethroughs rows 9-10 and 14-15
+			0x00, 0xC6, 0x1F,
+			// Col 8 — right stroke (all 24 rows on)
+			0xFF, 0xFF, 0xFF,
+			// Col 9 — right stroke (all 24 rows on)
+			0xFF, 0xFF, 0xFF,
+			// Cols 10-12 — blank (built-in micro-gap to the right)
+			0x00, 0x00, 0x00,
+			0x00, 0x00, 0x00,
+			0x00, 0x00, 0x00,
+		)
+		// Enable user-defined character set (ESC % 1)
+		buf = append(buf, 0x1B, 0x25, 0x01)
+		// ------------------------------------------
+	}
 
-	// ESC a 1 — center alignment
-	buf = append(buf, 0x1B, 0x61, 0x01)
-	// Logo bitmap
-	buf = append(buf, logo...)
-	// Single line feed after logo — let the receipt divider be the separator
-	buf = append(buf, '\n')
-	// ESC a 0 — left alignment (restore)
-	buf = append(buf, 0x1B, 0x61, 0x00)
+	if len(logo) > 0 {
+		// ESC a 1 — center alignment
+		buf = append(buf, 0x1B, 0x61, 0x01)
+		// Logo bitmap
+		buf = append(buf, logo...)
+		// Single line feed after logo — let the receipt divider be the separator
+		buf = append(buf, '\n')
+		// ESC a 0 — left alignment (restore)
+		buf = append(buf, 0x1B, 0x61, 0x00)
+	}
+
 	// Original receipt data
 	buf = append(buf, data...)
 	return buf

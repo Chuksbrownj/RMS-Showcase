@@ -471,21 +471,23 @@ function bindGlobalEvents() {
   if (navCfdBtn) {
     navCfdBtn.addEventListener('click', async (e) => {
       e.preventDefault();
-      let features = `popup=yes,left=0,top=0,width=${window.screen.availWidth},height=${window.screen.availHeight}`;
       try {
-        if ('getScreenDetails' in window) {
-          const screenDetails = await window.getScreenDetails();
-          const extScreen = screenDetails.screens.find(s => !s.isPrimary);
-          const targetScreen = extScreen || screenDetails.currentScreen || screenDetails.screens[0];
-          
-          if (targetScreen) {
-            features = `popup=yes,left=${targetScreen.availLeft},top=${targetScreen.availTop},width=${targetScreen.availWidth},height=${targetScreen.availHeight}`;
+        const token = localStorage.getItem('rms_jwt');
+        const res = await fetch('/api/v1/system/launch-cfd', {
+          method: 'POST',
+          headers: {
+            'Authorization': 'Bearer ' + token
           }
+        });
+        if (!res.ok) {
+          throw new Error('Failed to launch CFD. Status: ' + res.status);
         }
+        showToast('Customer Display Launched on Host PC', 'success');
       } catch (err) {
-        console.warn('[CFD] Window Management API error or permission denied:', err);
+        console.warn('[CFD] Backend launch failed:', err);
+        // Fallback to window.open if the API fails or is unavailable on this platform
+        const cfdWin = window.open('#/cfd', 'cfd_window', `popup=yes,left=0,top=0,width=${window.screen.availWidth},height=${window.screen.availHeight}`);
       }
-      const cfdWin = window.open('#/cfd', 'cfd_window', features);
     });
   }
 
@@ -886,8 +888,25 @@ function updateGlobalUI() {
     header.classList.remove('header-with-sidebar');
     bottomNav.style.display = 'none';
     appContainer.classList.remove('canvas-with-sidebar');
+    // Force the main-content container itself to be zero-margin so the
+    // CFD position:fixed overlay truly starts at (0,0) of the viewport.
+    if (hash === 'cfd') {
+      appContainer.style.marginLeft = '0';
+      appContainer.style.width = '100%';
+      document.body.style.margin = '0';
+      document.body.style.padding = '0';
+      document.body.style.overflow = 'hidden';
+      document.documentElement.style.margin = '0';
+      document.documentElement.style.padding = '0';
+      document.documentElement.style.overflow = 'hidden';
+    }
     return;
   }
+  // Restore main-content margin when leaving CFD
+  appContainer.style.marginLeft = '';
+  appContainer.style.width = '';
+  document.body.style.overflow = '';
+  document.documentElement.style.overflow = '';
 
   // Show shell for POS, KDS, Dashboard
   sidebar.style.display = 'flex';

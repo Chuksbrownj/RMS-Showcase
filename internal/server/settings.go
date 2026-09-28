@@ -6,6 +6,8 @@ import (
 	"log"
 	"net"
 	"os"
+	"os/exec"
+	"runtime"
 	"strings"
 
 	"github.com/gofiber/fiber/v2"
@@ -238,4 +240,58 @@ func (h *SettingsHandler) TriggerSyncNow(c *fiber.Ctx) error {
 		"success": true,
 		"message": "Cloud sync triggered successfully in the background",
 	})
+}
+
+func (h *SettingsHandler) LaunchCFD(c *fiber.Ctx) error {
+	host := c.Hostname()
+	url := fmt.Sprintf("http://%s/?fresh=1#/cfd", host)
+
+	var launched bool
+	if runtime.GOOS == "windows" {
+		// Critical fix: `start` needs an empty title string "" as its first argument;
+		// otherwise it treats "chrome" as the window title and the flags are ignored.
+		// --kiosk <URL> (URL as positional arg, not --app=) is the most reliable
+		// combination for completely suppressing the title bar AND the URL bar.
+		chromeCmd := exec.Command("cmd", "/c", "start", "", "chrome",
+			"--kiosk",
+			"--no-first-run",
+			"--disable-infobars",
+			"--disable-translate",
+			"--disable-features=TranslateUI",
+			"--overscroll-history-navigation=0",
+			url,
+		)
+		if err := chromeCmd.Start(); err == nil {
+			launched = true
+		}
+		if !launched {
+			// Chrome not found — try Edge with the same reliable flags
+			edgeCmd := exec.Command("cmd", "/c", "start", "", "msedge",
+				"--kiosk",
+				"--no-first-run",
+				"--disable-infobars",
+				"--disable-translate",
+				"--disable-features=TranslateUI",
+				"--overscroll-history-navigation=0",
+				url,
+			)
+			if edgeErr := edgeCmd.Start(); edgeErr != nil {
+				return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": edgeErr.Error()})
+			}
+		}
+	} else if runtime.GOOS == "darwin" {
+		cmd := exec.Command("open", "-a", "Google Chrome", "--args",
+			"--kiosk", "--no-first-run", "--disable-infobars", url)
+		if err := cmd.Start(); err != nil {
+			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		}
+	} else {
+		cmd := exec.Command("google-chrome",
+			"--kiosk", "--no-first-run", "--disable-infobars", url)
+		if err := cmd.Start(); err != nil {
+			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		}
+	}
+
+	return c.JSON(fiber.Map{"success": true, "message": "CFD launched in Kiosk Mode"})
 }

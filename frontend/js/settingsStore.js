@@ -287,8 +287,13 @@ class SettingsStore {
         if (data.currency_symbol) merged.global.currencySymbol = data.currency_symbol;
         if (data.currency_code)   merged.global.currencyCode   = data.currency_code;
         if (data.tax_rate != null) {
-          merged.global.defaultTaxRate = parseFloat(data.tax_rate) || merged.global.defaultTaxRate;
-          merged.taxes.globalTaxRate  = parseFloat(data.tax_rate) || merged.taxes.globalTaxRate;
+          // Parse explicitly — a configured "0" (VAT disabled) is valid and
+          // must not be discarded by a falsy || fallback.
+          const syncedRate = parseFloat(data.tax_rate);
+          if (!Number.isNaN(syncedRate)) {
+            merged.global.defaultTaxRate = syncedRate;
+            merged.taxes.globalTaxRate  = syncedRate;
+          }
         }
         if (data.phone)            merged.global.phone          = data.phone;
         if (data.email)            merged.global.email          = data.email;
@@ -452,8 +457,18 @@ class SettingsStore {
   isCashDrawerEnabled() { return !!this.state.hardware?.cashDrawerEnabled; }
   getCurrencySymbol() { return this.state.global.currencySymbol || '₦'; }
   getTaxRate(workspaceId = null) {
+    // The VAT rate saved in Settings → VAT Configuration (state.taxes.globalTaxRate)
+    // is the single source of truth for POS, CFD, and receipt math.
+    // Read it first so the user's configured value — including an explicit
+    // 0% (no VAT) — is never shadowed by the per-workspace default (5.0).
+    const configured = Number(
+      this.state.taxes?.globalTaxRate ?? this.state.global.defaultTaxRate ?? NaN
+    );
+    if (!Number.isNaN(configured)) return configured;
+    // Fallback: per-workspace rate only when no global value exists at all.
     const ws = this.getWorkspaceSettings(workspaceId);
-    return ws.taxRate || this.state.global.defaultTaxRate || 0;
+    const wsRate = Number(ws.taxRate);
+    return Number.isNaN(wsRate) ? 0 : wsRate;
   }
   isTaxInclusive(workspaceId = null) {
     const ws = this.getWorkspaceSettings(workspaceId);

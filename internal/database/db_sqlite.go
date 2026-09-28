@@ -2015,9 +2015,33 @@ func (s *sqliteDB) enqueueSync(tableName, operation string, payload interface{})
 		}
 	}()
 
-	jsonData, err := json.Marshal(payload)
-	if err != nil {
-		log.Printf("[SYNC] marshal failed for %s: %v", tableName, err)
+	var jsonData []byte
+	var err error
+
+	// Prevent double-encoding if caller passes a string or []byte
+	switch v := payload.(type) {
+	case string:
+		jsonData = []byte(v)
+	case []byte:
+		jsonData = v
+	default:
+		jsonData, err = json.Marshal(payload)
+		if err != nil {
+			log.Printf("[SYNC] marshal failed for %s: %v", tableName, err)
+			return
+		}
+	}
+
+	// Validate that the payload is a proper, flat JSON object
+	var obj map[string]interface{}
+	if err := json.Unmarshal(jsonData, &obj); err != nil {
+		log.Printf("[SYNC] Rejected payload for %s: must be a JSON object. Error: %v", tableName, err)
+		return
+	}
+
+	// Prevent invalid wrapper payloads (like GraphQL-style {"where":..., "data":...})
+	if _, hasWhere := obj["where"]; hasWhere {
+		log.Printf("[SYNC] Rejected malformed payload for %s: 'where' wrappers are not supported by the D1 worker", tableName)
 		return
 	}
 	id := fmt.Sprintf("sq_%d", time.Now().UnixNano())
@@ -3239,23 +3263,24 @@ func (s *sqliteDB) DeletePrintJob(id string) error {
 }
 
 func (s *sqliteDB) TransferOrder(orderID, newTableID, newTableName string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	err := func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		query := `UPDATE orders SET table_id = ? WHERE order_id = ?`
+		_, err := s.db.Exec(query, newTableID, orderID)
+		return err
+	}()
 
-	// Update order
-	query := `UPDATE orders SET table_id = ? WHERE order_id = ?`
-	_, err := s.db.Exec(query, newTableID, orderID)
 	if err != nil {
 		return fmt.Errorf("failed to transfer order: %w", err)
 	}
 
-	// Queue sync
-	payloadBytes, _ := json.Marshal(map[string]interface{}{
-		"table_id":   newTableID,
-	})
-	
-	payload := fmt.Sprintf(`{"where": {"order_id": "%s"}, "data": %s}`, orderID, string(payloadBytes))
-	go s.enqueueSync("orders", "UPDATE", payload)
+	// Fetch the full updated order to queue for sync.
+	// The cloud D1 worker expects a flat row object for UPSERT operations.
+	o, err := s.GetOrder(orderID)
+	if err == nil && o != nil {
+		s.enqueueSync("orders", "UPDATE", o)
+	}
 
 	return nil
 }

@@ -124,6 +124,13 @@ export function mountCfd(el) {
   el.innerHTML = renderCfd();
   startCarousel(el);
   bindCfdEvents(el);
+
+  // Fire auto-scroll immediately on mount so pre-loaded carts scroll without
+  // needing a cart change event. The double-setTimeout ensures the browser
+  // has fully painted the DOM and computed scroll heights before we measure.
+  setTimeout(() => {
+    manageCfdAutoScroll(el);
+  }, 250);
   
   if (typeof document !== 'undefined') {
     document.title = 'Customer Display';
@@ -313,7 +320,7 @@ function renderCfd() {
   const showLogo = cfdConfig.showBusinessLogo !== false && businessLogo !== '';
 
   return `
-  <div class="cfd-layout" style="height:100vh;margin-top:-64px;padding-top:64px;gap:0;">
+  <div class="cfd-layout" style="width:100%;height:100%;gap:0;">
     
     <!-- Left Hero & Media Carousel (50%) -->
     <div class="cfd-layout__hero" style="background:var(--color-surface-container-lowest);padding:48px;display:flex;flex-direction:column;justify-content:flex-end;position:relative;overflow:hidden;border:none;">
@@ -442,8 +449,8 @@ function renderActiveOrderState() {
         </span>
       </div>
       
-      <!-- Itemized Scrollable List -->
-      <div id="cfd-item-list" class="staff-scroll" style="flex:1;min-height:100px;max-height:calc(100vh - 480px);overflow-y:auto;padding:16px 28px;display:flex;flex-direction:column;gap:10px;scroll-behavior:auto;">
+      <!-- Itemized Scrollable List (Constrained to force overflow > 3 items) -->
+      <div id="cfd-item-list" class="staff-scroll" style="flex:0 0 250px;max-height:250px;overflow-y:auto;padding:16px 28px;display:flex;flex-direction:column;gap:10px;scroll-behavior:auto;">
         ${cartItems.map((c) => {
           const item = c.item || c;
           const name = item.name || 'Item';
@@ -470,7 +477,7 @@ function renderActiveOrderState() {
       </div>
       
       <!-- Payment Details, Bank Transfer & QR Card -->
-      <div style="background:var(--color-surface-container-highest);padding:18px 28px;border-top:1px solid rgba(81,69,50,0.3);box-shadow:0 -10px 30px rgba(0,0,0,0.25);display:flex;flex-direction:column;gap:14px;">
+      <div style="margin-top:auto;background:var(--color-surface-container-highest);padding:18px 28px;border-top:1px solid rgba(81,69,50,0.3);box-shadow:0 -10px 30px rgba(0,0,0,0.25);display:flex;flex-direction:column;gap:14px;">
         
         <!-- Totals Breakdown -->
         <div>
@@ -486,10 +493,12 @@ function renderActiveOrderState() {
           </div>
           ` : ''}
 
+          ${taxRate > 0 ? `
           <div style="display:flex;justify-content:space-between;margin-bottom:6px;" class="text-body-sm text-on-surface-variant">
             <span>VAT ${taxInclusive ? '(Inclusive)' : `(${taxRate}%)`}</span>
             <span style="font-family:var(--font-mono);font-size:13px;">${formatCurrency(tax)}</span>
           </div>
+          ` : ''}
           
           <div style="height:1px;width:100%;background:rgba(81,69,50,0.3);margin:6px 0;"></div>
           

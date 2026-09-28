@@ -4,7 +4,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
+	"log/slog"
 	"math"
 	"net/http"
 	"net/url"
@@ -443,6 +445,22 @@ func main() {
 
 	appConfigDir := filepath.Join(configDir, "RMSClient")
 	appConfigPath := filepath.Join(appConfigDir, "client_config.json")
+
+	os.MkdirAll(appConfigDir, 0755)
+
+	// Setup structured JSON logger for the client
+	var logWriter io.Writer = os.Stdout
+	logFile, err := os.OpenFile(filepath.Join(appConfigDir, "rms_client.log"), os.O_RDWR|os.O_CREATE|os.O_APPEND, 0666)
+	if err == nil {
+		logWriter = io.MultiWriter(os.Stdout, logFile)
+	}
+	jsonHandler := slog.NewJSONHandler(logWriter, &slog.HandlerOptions{
+		Level: slog.LevelInfo,
+	})
+	slog.SetDefault(slog.New(jsonHandler))
+	log.SetOutput(slog.NewLogLogger(jsonHandler, slog.LevelInfo).Writer())
+	log.SetFlags(0)
+
 
 	var config ClientConfig
 

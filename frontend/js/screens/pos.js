@@ -787,22 +787,7 @@ function renderPos() {
         </div>
       </div>
 
-      <div id="pos-switch-staff-header" style="margin-bottom:10px;">
-        <span class="text-label-md text-on-surface-variant" style="text-transform:uppercase; letter-spacing:0.05em; font-size:11px;">Switch Active Staff Member</span>
-      </div>
 
-      <!-- Staff List -->
-      <div id="pos-server-switcher-list" style="display:flex; flex-direction:column; gap:8px; max-height:220px; overflow-y:auto; margin-bottom:18px;">
-        <!-- Populated dynamically -->
-      </div>
-
-      <!-- Fast Biometric Sensor Pad inside modal -->
-      <div id="pos-biometric-footer-block" style="border-top:1px solid var(--color-surface-container-high); padding-top:14px; text-align:center;">
-        <button id="btn-touch-switch-sensor" class="btn btn-full" style="background:rgba(255,183,3,0.12); border:1px dashed var(--color-primary); color:var(--color-primary); font-size:13px; font-weight:600; height:42px; border-radius:10px; display:flex; align-items:center; justify-content:center; gap:8px;">
-          <span class="material-symbols-outlined" style="font-size:20px;">fingerprint</span>
-          <span>Touch Sensor to Instant-Switch</span>
-        </button>
-      </div>
 
     </div>
   </div>
@@ -1291,10 +1276,11 @@ function renderCart(targetEl) {
         <span style="color:var(--color-error);">Discounts (Item-Level)</span>
         <span class="pos-totals-row__val" style="color:var(--color-error);">-${formatCurrency(discountAmount)}</span>
       </div>` : ''}
+      ${taxRate > 0 ? `
       <div class="pos-totals-row">
         <span>VAT ${taxInclusive ? '(Inclusive)' : `(${taxRate}%)`}</span>
         <span class="pos-totals-row__val">${formatCurrency(tax)}</span>
-      </div>
+      </div>` : ''}
       <!-- Tip Display Removed -->
       <div class="pos-total-highlight">
         <span class="pos-total-highlight__label">Total</span>
@@ -1490,7 +1476,7 @@ function getDisplayTableName(tableId, fallbackName) {
 function computeTabTotal(tab) {
   const items = Array.isArray(tab.cart) ? tab.cart : [];
   const subtotal = items.reduce((sum, c) => sum + ((c.item?.sellingPrice || c.item?.price || 0) * (c.qty || 1)), 0);
-  const vatRate = (window.settingsStore?.getSettings()?.tax_rate ?? 5) / 100;
+  const vatRate = (settingsStore?.getTaxRate() ?? 5) / 100;
   return subtotal * (1 + vatRate);
 }
 
@@ -2224,6 +2210,23 @@ function bindEvents(el) {
     heldModal.style.display = 'none';
   });
 
+  // Generic backdrop click-to-close for all modals
+  el.querySelectorAll('.modal-overlay').forEach(overlay => {
+    overlay.addEventListener('click', (e) => {
+      // Ensure we are clicking the overlay itself, not a child
+      if (e.target === overlay) {
+        overlay.style.display = 'none';
+      }
+    });
+
+    const card = overlay.querySelector('.modal-card');
+    if (card) {
+      card.addEventListener('click', (e) => {
+        e.stopPropagation();
+      });
+    }
+  });
+
   // Quick-Access Change Calculator Handlers
   el.querySelector('#btn-open-change-calculator')?.addEventListener('click', () => {
     openChangeCalculator();
@@ -2288,9 +2291,7 @@ function bindEvents(el) {
         return;
       }
 
-      if (confirm('Permanently cancel this held order?')) {
-        executeVoid();
-      }
+      executeVoid();
     }
   });
 
@@ -2413,63 +2414,8 @@ function bindEvents(el) {
   const serverSwitcherBtn = el.querySelector('#btn-pos-server-switcher');
   const serverModal = el.querySelector('#pos-server-switcher-modal');
   const closeServerModalBtn = el.querySelector('#btn-close-server-modal');
-  const serverList = el.querySelector('#pos-server-switcher-list');
-
-  const populateServerList = () => {
-    if (!serverList) return;
-    const currentServer = posStore.getServer();
-    let employees = staffStore.getActiveEmployees();
-    const role = getRole();
-    const isStandardStaff = role !== 'SUPERADMIN' && role !== 'MANAGER' && role !== 'ADMIN';
-
-    if (isStandardStaff) {
-      const user = getCurrentUser();
-      if (user && (user.id || user.sub)) {
-        const authUserId = String(user.id || user.sub);
-        employees = employees.filter(e => String(e.id) === authUserId);
-      }
-    }
-
-    if (serverSwitcherBtn) {
-      serverSwitcherBtn.style.pointerEvents = 'auto'; // Always ensure pill is clickable
-    }
-
-    const switchHeader = el.querySelector('#pos-switch-staff-header');
-    const footerBlock = el.querySelector('#pos-biometric-footer-block');
-
-    if (isStandardStaff) {
-      if (switchHeader) switchHeader.style.display = 'none';
-      if (footerBlock) footerBlock.style.display = 'none';
-    } else {
-      if (switchHeader) switchHeader.style.display = 'block';
-      if (footerBlock) footerBlock.style.display = 'block';
-    }
-
-    serverList.innerHTML = employees.map(emp => {
-      const isCurrent = emp.id === currentServer.id;
-      const empBio = biometricStore.isEnrolled(emp.id);
-      const empSales = staffStore.getStaffShiftSales(emp.id);
-      return `
-        <button class="btn-swap-server" data-id="${emp.id}" style="width:100%; display:flex; align-items:center; justify-content:space-between; padding:10px 14px; background:${isCurrent ? 'rgba(255,183,3,0.08)' : 'var(--color-surface-container-low)'}; border:1px solid ${isCurrent ? 'var(--color-primary)' : 'var(--color-surface-container-high)'}; border-radius:10px; cursor:pointer; text-align:left; transition:all 0.2s;">
-          <div style="display:flex; align-items:center; gap:10px;">
-            <div class="avatar avatar--sm avatar--initials">${getInitials(emp.name)}</div>
-            <div>
-              <div style="font-size:13px; font-weight:600; color:var(--color-on-surface);">${emp.name}</div>
-              <div class="text-label-md text-on-surface-variant" style="font-size:10px;">${emp.role} · ${formatCurrency(empSales)} sales today</div>
-            </div>
-          </div>
-          <div style="display:flex; align-items:center; gap:6px;">
-            ${empBio ? '<span class="material-symbols-outlined" style="font-size:16px; color:var(--color-tertiary);" title="Fingerprint Verified">fingerprint</span>' : ''}
-            ${isStandardStaff ? '' : `<span class="btn btn-secondary btn-sm" style="font-size:11px; padding:2px 8px; border-radius:6px; pointer-events:none;">${isCurrent ? 'Active' : 'Switch'}</span>`}
-          </div>
-        </button>
-      `;
-    }).join('');
-  };
-
   if (serverSwitcherBtn && serverModal) {
     serverSwitcherBtn.addEventListener('click', () => {
-      populateServerList();
       serverModal.style.display = 'flex';
     });
   }
@@ -2477,68 +2423,6 @@ function bindEvents(el) {
   if (closeServerModalBtn && serverModal) {
     closeServerModalBtn.addEventListener('click', () => {
       serverModal.style.display = 'none';
-    });
-  }
-
-  if (serverList) {
-    serverList.addEventListener('click', (e) => {
-      const swapBtn = e.target.closest('.btn-swap-server');
-      if (!swapBtn) return;
-      const empId = swapBtn.dataset.id;
-      const targetEmp = staffStore.getEmployeeById(empId);
-      if (targetEmp) {
-        posStore.setServer(targetEmp);
-        if (!staffStore.isClockedIn(targetEmp.id)) {
-          const validation = staffStore.validateClockInByEmployeeId(targetEmp.id);
-          if (!validation.allowed) {
-            showToast(validation.reason, 'error');
-            return;
-          }
-          if (validation.isLate) {
-            showToast(validation.reason, 'warning');
-          }
-          staffStore.clockIn(targetEmp.id, 'MANUAL', validation.shift);
-        }
-        biometricStore.playBiometricBeep(true);
-        showToast(`Active server switched to ${targetEmp.name}`, 'success');
-        updateServerPill(el);
-        updateTableInfo(el);
-        serverModal.style.display = 'none';
-      }
-    });
-  }
-
-  const sensorBtn = el.querySelector('#btn-touch-switch-sensor');
-  if (sensorBtn) {
-    sensorBtn.addEventListener('click', async () => {
-      try {
-        const result = await biometricStore.verifyBiometric();
-        if (result.success) {
-          const emp = staffStore.getEmployeeById(result.employeeId) || staffStore.getActiveEmployees()[0];
-          if (emp) {
-            posStore.setServer(emp);
-            if (!staffStore.isClockedIn(emp.id)) {
-              const validation = staffStore.validateClockInByEmployeeId(emp.id);
-              if (!validation.allowed) {
-                showToast(validation.reason, 'error');
-                return;
-              }
-              if (validation.isLate) {
-                showToast(validation.reason, 'warning');
-              }
-              staffStore.clockIn(emp.id, 'FINGERPRINT', validation.shift);
-            }
-            showToast(`Biometric match! Active server: ${emp.name}`, 'success');
-            updateServerPill(el);
-            updateTableInfo(el);
-            serverModal.style.display = 'none';
-          }
-        } else {
-          showToast('Fingerprint verification failed', 'error');
-        }
-      } catch (err) {
-        showToast('Sensor verification error', 'error');
-      }
     });
   }
 

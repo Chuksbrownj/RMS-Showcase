@@ -84,6 +84,7 @@ func (f *Formatter) FormatSubTicket(ticket models.SubTicket) []byte {
 	buf.Write(lf)
 	buf.Write(escCut)
 
-	return buf.Bytes()
+	// Append logo to the kitchen ticket (no Naira currency formatting required)
+	return PrependLogo(buf.Bytes(), false)
 }
 

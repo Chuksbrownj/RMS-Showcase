@@ -414,6 +414,19 @@
   overflow: hidden;
 }
 
+/* ---- CFD Full-Viewport Override ---- */
+/* The CFD must ignore the sidebar offset and fill all four edges */
+#screen-cfd.screen--active {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  margin: 0;
+  padding: 0;
+  z-index: 900;
+  overflow: hidden;
+}
+
 /* ---- Split Pane Layout (POS) ---- */
 .split-pane { display: flex; height: 100%; overflow: hidden; position: relative; }
 .split-pane__left  { flex: 1; min-width: 320px; overflow-y: auto; padding: var(--sp-container-margin); }

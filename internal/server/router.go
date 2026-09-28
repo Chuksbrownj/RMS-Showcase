@@ -82,6 +82,9 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	api.Get("/notifications/unread", notificationHandler.ListUnread)
 	api.Put("/notifications/:id/read", notificationHandler.MarkRead)
 
+	// System
+	api.Post("/system/launch-cfd", settingsHandler.LaunchCFD)
+
 	// Orders
 	api.Post("/orders",
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender),

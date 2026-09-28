@@ -89,7 +89,18 @@ func (h *PrinterHandler) PrintReceipt(c *fiber.Ctx) error {
 	cleanText := sanitizeForPrinter(req.ReceiptText)
 	data := []byte(cleanText)
 
-
+	// Inject the logo and Naira matrix dynamically
+	// We read global settings first. If workspace settings exist, they override.
+	isNaira := true
+	settings, err := h.db.GetSettingsScoped(req.WorkspaceID)
+	if err == nil {
+		if cur, ok := settings["general.currencySymbol"]; ok {
+			isNaira = (cur == "₦" || cur == "NGN" || cur == "")
+		} else if cur, ok := settings["global.currencySymbol"]; ok {
+			isNaira = (cur == "₦" || cur == "NGN" || cur == "")
+		}
+	}
+	data = printer.PrependLogo(data, isNaira)
 
 	var targetPrinter *models.PrinterConfig
 	
