@@ -11,7 +11,7 @@ func TestWipeQueue(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err = db.EnqueueSyncOperation("wipe_operational_data", "POST", `{"command": "WIPE_OPERATIONAL_DATA"}`)
+	err = db.EnqueueSyncOperation("wipe_operational_data", "INSERT", `{"command": "WIPE_OPERATIONAL_DATA"}`)
 	if err != nil {
 		log.Printf("ERROR queuing: %v", err)
 		t.Fatal(err)

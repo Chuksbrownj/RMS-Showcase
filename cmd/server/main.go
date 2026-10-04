@@ -1,9 +1,11 @@
 package main
 
 import (
+	"embed"
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -12,13 +14,14 @@ import (
 	"strconv"
 	"syscall"
 	"time"
-	"embed"
 
-	"github.com/joho/godotenv"
 	"github.com/gofiber/fiber/v2"
+	"github.com/joho/godotenv"
 
+	"github.com/officialmsc/rms/internal/ai"
 	"github.com/officialmsc/rms/internal/attendance"
 	"github.com/officialmsc/rms/internal/biometrics"
+	"github.com/officialmsc/rms/internal/cloudflared"
 	"github.com/officialmsc/rms/internal/config"
 	"github.com/officialmsc/rms/internal/dashboard"
 	"github.com/officialmsc/rms/internal/database"
@@ -26,7 +29,6 @@ import (
 	"github.com/officialmsc/rms/internal/middleware"
 	"github.com/officialmsc/rms/internal/orders"
 	"github.com/officialmsc/rms/internal/printer"
-	"github.com/officialmsc/rms/internal/cloudflared"
 	"github.com/officialmsc/rms/internal/security"
 	"github.com/officialmsc/rms/internal/server"
 	"github.com/officialmsc/rms/internal/transactions"
@@ -112,7 +114,7 @@ func main() {
 		log.Printf("[RMS] Sync worker warning: %v", err)
 	}
 
-	if err := db.StartBackupScheduler(6 * time.Hour, "backups"); err != nil {
+	if err := db.StartBackupScheduler(6*time.Hour, "backups"); err != nil {
 		log.Printf("[RMS] Backup scheduler warning: %v", err)
 	}
 
@@ -133,13 +135,13 @@ func main() {
 	staffHandler := server.NewStaffHandler(db, hub)
 	settingsHandler := server.NewSettingsHandler(db, hub)
 	wsHandler := wshub.NewHandler(hub, secService)
-	
+
 	// New Biometrics and Attendance
 	cwd, _ := os.Getwd() // Assuming we run from project root
 	biometricSvc := biometrics.NewService(db, cwd)
 	biometricHandler := biometrics.NewHandler(biometricSvc, db)
 	attendanceSvc := attendance.NewService(db)
-	attendanceHandler := attendance.NewHandler(attendanceSvc, biometricSvc)
+	attendanceHandler := attendance.NewHandler(attendanceSvc, biometricSvc, hub)
 
 	authHandler := server.NewAuthHandler(db, biometricSvc, hub)
 	printerHandler := server.NewPrinterHandler(pRouter, db)
@@ -164,6 +166,48 @@ func main() {
 	cfSup.Start()
 	defer cfSup.Stop()
 
+	// Launch Rust AI
+	var aiCmd *exec.Cmd
+	exePath, _ := os.Executable()
+	exeDir := filepath.Dir(exePath)
+	
+	aiBaseDir := cwd
+	if _, err := os.Stat(filepath.Join(aiBaseDir, "whatsapp_agent")); os.IsNotExist(err) {
+		aiBaseDir = filepath.Join(cwd, "..")
+	}
+	
+	aiPath := ""
+	for _, cand := range []string{
+		filepath.Join(exeDir, "whatsapp-agent-desktop.exe"),
+		filepath.Join(aiBaseDir, "whatsapp_agent", "whatsapp-agent-desktop.exe"),
+	} {
+		if _, err := os.Stat(cand); err == nil {
+			aiPath = cand
+			break
+		}
+	}
+
+	if aiPath != "" {
+		log.Printf("[RMS] Starting Rust AI (%s)", aiPath)
+		aiCmd = exec.Command(aiPath)
+		aiCmd.Dir = filepath.Join(aiBaseDir, "whatsapp_agent")
+		aiCmd.Env = append(os.Environ(), fmt.Sprintf("RESTAURANT_API_URL=http://127.0.0.1:%d", backendPort))
+		// Log AI output into the server log
+		if aiLogFile, err := os.OpenFile("rms_server.log", os.O_RDWR|os.O_CREATE|os.O_APPEND, 0666); err == nil {
+			aiCmd.Stdout = aiLogFile
+			aiCmd.Stderr = aiLogFile
+		} else {
+			aiCmd.Stdout = os.Stdout
+			aiCmd.Stderr = os.Stderr
+		}
+		if err := aiCmd.Start(); err != nil {
+			log.Printf("[RMS] Failed to start Rust AI: %v", err)
+			aiCmd = nil
+		}
+	} else {
+		log.Printf("[RMS] Rust AI not found at %s: %v", aiPath, err)
+	}
+
 	diagnostic.RunSuite(db, hub, cfg.DBPath)
 
 	app := fiber.New(fiber.Config{
@@ -177,9 +221,10 @@ func main() {
 	})
 
 	diagnosticHandler := server.NewDiagnosticHandler(db)
+	aiHandler := ai.NewAIHandler(db)
 
 	middleware.Register(app)
-	server.RegisterRoutes(app, secService, orderHandler, wsHandler, authHandler, inventoryHandler, staffHandler, settingsHandler, txHandler, printerHandler, xprinterHandler, dashboardHandler, biometricHandler, attendanceHandler, tunnelHandler, notificationHandler, tableHandler, cfSup, diagnosticHandler)
+	server.RegisterRoutes(app, secService, orderHandler, wsHandler, authHandler, inventoryHandler, staffHandler, settingsHandler, txHandler, printerHandler, xprinterHandler, dashboardHandler, biometricHandler, attendanceHandler, tunnelHandler, notificationHandler, tableHandler, cfSup, diagnosticHandler, aiHandler)
 
 	if ts := tunnelSup.Status(); ts.AccessURL != "" {
 		log.Printf("[TUNNEL] access link: %s", ts.AccessURL)
@@ -190,7 +235,12 @@ func main() {
 	go func() {
 		addr := fmt.Sprintf(":%s", cfg.Port)
 		log.Printf("[RMS] Starting on %s (env=%s)", addr, cfg.Env)
-		if err := app.Listen(addr); err != nil {
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			serverErrors <- err
+			return
+		}
+		if err := app.Listener(ln); err != nil {
 			serverErrors <- err
 		}
 	}()
@@ -215,6 +265,10 @@ func main() {
 
 	case sig := <-quit:
 		log.Printf("[RMS] Signal %s — shutting down...", sig)
+
+		if aiCmd != nil && aiCmd.Process != nil {
+			aiCmd.Process.Kill()
+		}
 
 		hub.Stop()
 		hub.Wait()

@@ -8,6 +8,24 @@ import { ws } from '../ws.js';
 import { settingsStore } from '../settingsStore.js';
 import { posStore } from '../posStore.js';
 import { formatCurrency } from '../formatCurrency.js';
+import { getToken, getWorkspaceId } from '../auth.js';
+
+/**
+ * Workspace this display belongs to. The native (Restaurant) second-monitor CFD
+ * has no session in its isolated browser profile, so it defaults to RESTAURANT.
+ */
+function getCfdWorkspace() {
+  let w = '';
+  try { w = (typeof getWorkspaceId === 'function' ? getWorkspaceId() : '') || ''; } catch (_) { w = ''; }
+  return String(w || 'RESTAURANT').toUpperCase();
+}
+
+/** True when the event is untagged, or tagged for this display's workspace. */
+function isForThisDisplay(payload) {
+  const w = payload && payload.workspace;
+  if (!w) return true;
+  return String(w).toUpperCase() === getCfdWorkspace();
+}
 
 let cartItems = [];
 let activeTableId = '12';
@@ -60,7 +78,7 @@ function manageCfdAutoScroll(el) {
   const listEl = (el?.querySelector ? el : document).querySelector('#cfd-item-list');
   if (!listEl) return;
   
-  if (cartItems.length > 3) {
+  if (cartItems.length > 4) {
     let scrollingDown = true;
     let pauseCounter = 0;
     
@@ -86,7 +104,7 @@ function manageCfdAutoScroll(el) {
       }
     }, 20); // 50fps
   } else {
-    // Reset to top instantly if 3 or fewer items
+    // Reset to top instantly if 4 or fewer items
     listEl.scrollTop = 0;
   }
 }
@@ -143,8 +161,10 @@ export function mountCfd(el) {
       broadcastChannel.onmessage = (event) => {
         const { type, payload } = event.data || {};
         if (type === 'CFD_CART_UPDATE' || type === 'CART_UPDATED') {
+          if (!isForThisDisplay(payload)) return;
           applyCartUpdate(el, payload);
         } else if (type === 'CFD_PAYMENT_SUCCESS' || type === 'PAYMENT_COMPLETED' || type === 'CHECKOUT_COMPLETE') {
+          if (!isForThisDisplay(payload)) return;
           triggerPaymentSuccess(el, payload);
         } else if (type === 'CLEAR_CART') {
           applyCartUpdate(el, { items: [] });
@@ -163,20 +183,30 @@ export function mountCfd(el) {
   });
 
   // 3. Remote WebSocket cart updates
+  // A standalone CFD window (no session / isolated profile) opens its own
+  // unauthenticated type=CFD socket so it still receives live cart updates.
+  if (!getToken() && !ws.isConnected) {
+    ws.connect({ type: 'CFD' });
+  }
+
   ws.on('CFD_CART_UPDATE', (payload) => {
+    if (!isForThisDisplay(payload)) return;
     applyCartUpdate(el, payload);
   });
 
   // 4. Remote WebSocket Payment Confirmation
   ws.on('CFD_PAYMENT_SUCCESS', (payload) => {
+    if (!isForThisDisplay(payload)) return;
     triggerPaymentSuccess(el, payload);
   });
 
   ws.on('PAYMENT_COMPLETED', (payload) => {
+    if (!isForThisDisplay(payload)) return;
     triggerPaymentSuccess(el, payload);
   });
   
   ws.on('CHECKOUT_COMPLETE', (payload) => {
+    if (!isForThisDisplay(payload)) return;
     triggerPaymentSuccess(el, payload);
   });
   
@@ -392,10 +422,7 @@ function renderIdleState() {
       </div>
       `}
       
-      <div style="display:inline-flex;align-items:center;gap:8px;padding:6px 16px;background:var(--color-surface-container-high);border-radius:99px;margin-bottom:14px;border:1px solid var(--color-surface-container-highest);">
-        <span style="width:8px;height:8px;border-radius:50%;background:#4BDCA1;box-shadow:0 0 6px #4BDCA1;"></span>
-        <span style="font-family:var(--font-mono);font-size:13px;font-weight:700;color:var(--color-on-surface);">${getTableLabel(activeTableId)}</span>
-      </div>
+
 
       <h3 class="text-headline-lg text-on-background" style="font-size:26px;margin-bottom:10px;">Welcome to ${businessName}</h3>
       <p class="text-body-md text-on-surface-variant" style="max-width:360px;font-size:14px;line-height:1.6;">

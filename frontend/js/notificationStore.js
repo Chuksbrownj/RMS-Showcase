@@ -1,6 +1,6 @@
 import { getToken } from './auth.js';
 
-const LOCAL_NOTIF_KEY = 'rms_superadmin_notifications';
+const LOCAL_NOTIF_KEY = 'rms_notifications_persist';
 
 class NotificationStore {
   constructor() {
@@ -28,7 +28,10 @@ class NotificationStore {
       });
       if (!res.ok) throw new Error('Failed to fetch notifications');
       const data = await res.json();
+      // Replace with backend notifications, then re-merge persisted local ones
+      // so workspace switches never wipe frontend-generated realtime notifications.
       this.notifications = data.notifications || [];
+      this._mergeLocalIntoLive();
       this._notify();
     } catch (err) {
       console.warn('[NotificationStore] Fetch failed:', err);
@@ -37,25 +40,35 @@ class NotificationStore {
 
   async markAsRead(id) {
     const token = getToken();
+    // Remove from localStorage first (covers local-only notifications)
+    this._removeFromLocalStorage(id);
+    this.notifications = this.notifications.filter(n => n.id !== id);
+    this._notify();
+
     if (!token) return;
     try {
-      const res = await fetch(`/api/v1/notifications/${id}/read`, {
+      // Best-effort: mark as read on server (may 404 if it was local-only, that's fine)
+      await fetch(`/api/v1/notifications/${id}/read`, {
         method: 'PUT',
         headers: { 'Authorization': `Bearer ${token}` }
       });
-      if (res.ok) {
-        this.notifications = this.notifications.filter(n => n.id !== id);
-        this._notify();
-      }
     } catch (err) {
       console.warn('[NotificationStore] Mark read failed:', err);
     }
   }
 
+  /**
+   * Add a realtime notification AND persist it to localStorage so it survives
+   * workspace switches. Deduplicates by id AND message.
+   */
   addRealtimeNotification(notif) {
-    // Avoid duplicates
-    if (!this.notifications.some(n => n.id === notif.id)) {
+    const isDuplicate = this.notifications.some(
+      n => n.id === notif.id || n.message === notif.message
+    );
+    if (!isDuplicate) {
       this.notifications.unshift(notif);
+      // Persist so it survives workspace switch / fetchUnread re-merge
+      this._saveToLocalStorage(notif);
       this._notify();
     }
   }
@@ -65,26 +78,15 @@ class NotificationStore {
   /**
    * Persist a notification to localStorage so SuperAdmin sees it even if they
    * were not online when the event (e.g. late clock-in) occurred.
-   * @param {object} notif - { id, type, title, body, timestamp, icon }
    */
   addLocalNotification(notif) {
     try {
-      const existing = this.getLocalNotifications();
-      if (!existing.some(n => n.id === notif.id)) {
-        existing.unshift({ ...notif, local: true, read: false });
-        localStorage.setItem(LOCAL_NOTIF_KEY, JSON.stringify(existing.slice(0, 50)));
-      }
-      // Also inject into the live list for immediate UI update
       this.addRealtimeNotification({ ...notif, local: true, read: false });
     } catch (err) {
       console.warn('[NotificationStore] addLocalNotification failed:', err);
     }
   }
 
-  /**
-   * Read all persisted local notifications from localStorage.
-   * @returns {Array}
-   */
   getLocalNotifications() {
     try {
       return JSON.parse(localStorage.getItem(LOCAL_NOTIF_KEY) || '[]');
@@ -93,36 +95,58 @@ class NotificationStore {
     }
   }
 
-  /**
-   * Mark a local notification as read and remove it from localStorage.
-   * @param {string} id
-   */
   clearLocalNotification(id) {
-    try {
-      const updated = this.getLocalNotifications().filter(n => n.id !== id);
-      localStorage.setItem(LOCAL_NOTIF_KEY, JSON.stringify(updated));
-      this.notifications = this.notifications.filter(n => n.id !== id);
-      this._notify();
-    } catch (err) {
-      console.warn('[NotificationStore] clearLocalNotification failed:', err);
-    }
+    this._removeFromLocalStorage(id);
+    this.notifications = this.notifications.filter(n => n.id !== id);
+    this._notify();
   }
 
   /**
-   * Merge local notifications into the live list (call on SA login).
+   * Merge persisted local notifications into the live list.
+   * Call on login and after every fetchUnread.
    */
   hydrateLocalNotifications() {
-    const local = this.getLocalNotifications();
-    for (const n of local) {
-      if (!this.notifications.some(x => x.id === n.id)) {
-        this.notifications.push(n);
-      }
-    }
-    if (local.length) this._notify();
+    this._mergeLocalIntoLive();
+    this._notify();
   }
 
   getUnreadCount() {
     return this.notifications.length;
+  }
+
+  /* ── Private helpers ─────────────────────────────────────────────────────── */
+
+  _saveToLocalStorage(notif) {
+    try {
+      const existing = this.getLocalNotifications();
+      if (!existing.some(n => n.id === notif.id)) {
+        existing.unshift(notif);
+        localStorage.setItem(LOCAL_NOTIF_KEY, JSON.stringify(existing.slice(0, 80)));
+      }
+    } catch (err) {
+      console.warn('[NotificationStore] _saveToLocalStorage failed:', err);
+    }
+  }
+
+  _removeFromLocalStorage(id) {
+    try {
+      const updated = this.getLocalNotifications().filter(n => n.id !== id);
+      localStorage.setItem(LOCAL_NOTIF_KEY, JSON.stringify(updated));
+    } catch (err) {
+      console.warn('[NotificationStore] _removeFromLocalStorage failed:', err);
+    }
+  }
+
+  _mergeLocalIntoLive() {
+    const local = this.getLocalNotifications();
+    for (const n of local) {
+      const alreadyPresent = this.notifications.some(
+        x => x.id === n.id || x.message === n.message
+      );
+      if (!alreadyPresent) {
+        this.notifications.push(n);
+      }
+    }
   }
 }
 

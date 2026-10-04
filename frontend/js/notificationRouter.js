@@ -1,90 +1,79 @@
 /**
  * notificationRouter.js
  * Centralized routing logic for deep-linking actionable notifications.
+ *
+ * Uses window.navigate (exposed by main.js from router.js) instead of the
+ * non-existent window.showView. Falls back gracefully if navigate is not yet
+ * available (shouldn't happen after boot, but safe).
  */
 
 window.NotificationRouter = {
-    /**
-     * Executes the appropriate action based on the notification's ActionContext and Type.
-     * @param {Object} notif - The notification object.
-     */
-    route: function(notif) {
-        if (!notif) return;
-        console.log("[NotificationRouter] Routing to:", notif.actionContext, notif);
+  /**
+   * Navigate to the correct screen based on the notification's actionContext / type.
+   * @param {Object} notif - The notification object from the store.
+   */
+  route: function (notif) {
+    if (!notif) return;
+    console.log('[NotificationRouter] Routing:', notif.actionContext, notif);
 
-        switch (notif.type) {
-            case "inventory":
-                this.routeInventory(notif);
-                break;
-            case "order":
-                this.routeOrder(notif);
-                break;
-            case "staff":
-                this.routeStaff(notif);
-                break;
-            default:
-                console.warn("[NotificationRouter] Unknown notification type:", notif.type);
+    const ctx = notif.actionContext || '';
+    const type = notif.type || '';
+
+    // Dispatch by actionContext first (most specific), then by type.
+    if (ctx === 'open_restock_modal' || type === 'inventory') {
+      this._go('inventory');
+      setTimeout(() => {
+        if (notif.targetId && window.showRestockModal && window.inventoryList) {
+          const item = window.inventoryList.find(i => i.item_id === notif.targetId);
+          if (item) window.showRestockModal(item.item_id, item.name);
         }
-    },
+      }, 350);
 
-    routeInventory: function(notif) {
-        // Switch view to Inventory
-        if (window.showView) {
-            window.showView("inventory");
-        }
-        
-        // Wait for view to render, then open restock modal
-        setTimeout(() => {
-            if (notif.actionContext === "open_restock_modal" && window.showRestockModal) {
-                // Find item by targetId
-                if (window.inventoryList) {
-                    const item = window.inventoryList.find(i => i.item_id === notif.targetId);
-                    if (item) {
-                        window.showRestockModal(item.item_id, item.name);
-                    }
-                }
-            }
-        }, 300);
-    },
+    } else if (ctx === 'view_kds') {
+      this._go('kds');
 
-    routeOrder: function(notif) {
-        if (notif.actionContext === "view_pending_order") {
-            // Do NOT hijack POS cart. Switch to Orders view and highlight.
-            if (window.showView) {
-                window.showView("orders");
-            }
-            setTimeout(() => {
-                const orderCard = document.querySelector(`[data-order-id="${notif.targetId}"]`);
-                if (orderCard) {
-                    orderCard.scrollIntoView({ behavior: "smooth", block: "center" });
-                    orderCard.classList.add("highlight-flash");
-                    setTimeout(() => orderCard.classList.remove("highlight-flash"), 2000);
-                }
-            }, 500);
+    } else if (ctx === 'view_pending_order') {
+      // New orders → go to KDS where staff acts on them
+      this._go('kds');
 
-        } else if (notif.actionContext === "open_refund_modal") {
-            // Kitchen rejection -> items are automatically refunded by the backend!
-            // Just take them to the order to view it.
-            if (window.showView) {
-                window.showView("orders");
-            }
-            setTimeout(() => {
-                const orderCard = document.querySelector(`[data-order-id="${notif.targetId}"]`);
-                if (orderCard) {
-                    orderCard.scrollIntoView({ behavior: "smooth", block: "center" });
-                    orderCard.classList.add("highlight-flash");
-                    setTimeout(() => orderCard.classList.remove("highlight-flash"), 2000);
-                }
-            }, 500);
-        }
-    },
+    } else if (ctx === 'open_refund_modal') {
+      // Kitchen rejection → POS has the payment context
+      this._go('kds');
 
-    routeStaff: function(notif) {
-        if (notif.actionContext === "view_overrides") {
-            if (window.showView) {
-                window.showView("staff");
-            }
-            // Switch to audit tab if exists
-        }
+    } else if (ctx === 'view_transactions') {
+      this._go('transactions');
+
+    } else if (ctx === 'view_staff' || ctx === 'view_overrides' || type === 'staff') {
+      this._go('staff');
+
+    } else if (ctx === 'view_tables' || type === 'table') {
+      this._go('tables');
+
+    } else if (ctx === 'view_printer' || type === 'printer') {
+      this._go('settings');
+
+    } else if (type === 'order') {
+      this._go('kds');
+
+    } else if (type === 'transaction') {
+      this._go('transactions');
+
+    } else {
+      console.warn('[NotificationRouter] No route for:', ctx, type);
     }
+  },
+
+  /**
+   * Navigate to a named route using the router's navigate() function.
+   * window.navigate is set by main.js after import.
+   * @param {string} route - A route name like 'kds', 'inventory', 'transactions', etc.
+   */
+  _go: function (route) {
+    if (typeof window.navigate === 'function') {
+      window.navigate(route);
+    } else {
+      // Fallback: set hash manually
+      window.location.hash = `#/${route}`;
+    }
+  }
 };

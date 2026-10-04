@@ -1,77 +1,146 @@
-const CACHE_NAME = 'rms-pwa-cache-v29';
+// ─── RMS Service Worker ──────────────────────────────────────────────────────
+// v30 — full JS/CSS/HTML pre-cache for low-end Android tablets.
+// All screen JS, store JS, utility JS, and CSS files are cached on install
+// so every subsequent launch is near-instant with no network round-trips.
+// API calls (/api/v1/*) are always network-only (never cached).
+
+const CACHE_NAME = 'rms-pwa-cache-v30';
+
 const ASSETS = [
+  // ── Shell ──────────────────────────────────────────────────────────────────
   '/',
   '/index.html',
+  '/favicon.ico',
+
+  // ── CSS ────────────────────────────────────────────────────────────────────
   '/css/tokens.css',
   '/css/base.css',
   '/css/components.css',
   '/css/layout.css',
-  '/favicon.ico'
+
+  // ── Core JS ────────────────────────────────────────────────────────────────
+  '/js/boot.js',
+  '/js/main.js',
+  '/js/router.js',
+  '/js/ws.js',
+  '/js/auth.js',
+  '/js/api.js',
+  '/js/constants.js',
+  '/js/errorBoundary.js',
+  '/js/formatCurrency.js',
+  '/js/themeStore.js',
+  '/js/notificationStore.js',
+  '/js/notificationRouter.js',
+
+  // ── Store JS ───────────────────────────────────────────────────────────────
+  '/js/aiStore.js',
+  '/js/auditStore.js',
+  '/js/biometricStore.js',
+  '/js/dashboardStore.js',
+  '/js/inventoryStore.js',
+  '/js/kdsStore.js',
+  '/js/posStore.js',
+  '/js/printQueueStore.js',
+  '/js/receiptPrinter.js',
+  '/js/escpos.js',
+  '/js/settingsStore.js',
+  '/js/staffStore.js',
+  '/js/tableStore.js',
+  '/js/transactionStore.js',
+
+  // ── Screen JS ──────────────────────────────────────────────────────────────
+  '/js/screens/login.js',
+  '/js/screens/pos.js',
+  '/js/screens/kds.js',
+  '/js/screens/inventory.js',
+  '/js/screens/staff.js',
+  '/js/screens/tables.js',
+  '/js/screens/transactions.js',
+  '/js/screens/dashboard.js',
+  '/js/screens/settings.js',
+  '/js/screens/ai_assistant.js',
+  '/js/screens/superadmin-dashboard.js',
+  '/js/screens/cfd.js',
+
+  // ── Utility JS ─────────────────────────────────────────────────────────────
+  '/js/utils/auditLogStore.js',
+  '/js/utils/categoryHelper.js',
+  '/js/utils/dashboardMetrics.js',
+  '/js/utils/formatCurrency.js',
+  '/js/utils/helpers.js',
+  '/js/utils/itemImage.js',
+  '/js/utils/themeTokens.js',
+  '/js/utils/timeSync.js',
 ];
 
+// ── Install: pre-cache everything ────────────────────────────────────────────
 self.addEventListener('install', event => {
   self.skipWaiting();
   event.waitUntil(
-    caches.open(CACHE_NAME)
-      .then(cache => {
-        // Use Promise.allSettled or catch so proxy 401s don't abort SW installation
-        return Promise.all(
-          ASSETS.map(url => cache.add(url).catch(err => console.warn('SW Precache failed for', url, err)))
-        );
-      })
-      .then(() => self.skipWaiting())
+    caches.open(CACHE_NAME).then(cache => {
+      // Use allSettled so one bad asset never aborts the whole install
+      return Promise.allSettled(
+        ASSETS.map(url =>
+          cache.add(url).catch(err =>
+            console.warn('[SW] Pre-cache failed:', url, err.message)
+          )
+        )
+      );
+    })
   );
 });
 
+// ── Activate: delete old caches ───────────────────────────────────────────────
 self.addEventListener('activate', event => {
   event.waitUntil(
-    caches.keys().then(cacheNames => {
-      return Promise.all(
-        cacheNames.map(cacheName => {
-          if (cacheName !== CACHE_NAME) {
-            return caches.delete(cacheName);
-          }
-        })
-      );
-    }).then(() => self.clients.claim())
+    caches.keys().then(keys =>
+      Promise.all(
+        keys
+          .filter(k => k !== CACHE_NAME)
+          .map(k => {
+            console.log('[SW] Deleting old cache:', k);
+            return caches.delete(k);
+          })
+      )
+    ).then(() => self.clients.claim())
   );
 });
 
+// ── Fetch: cache-first for static assets, network-only for API ───────────────
 self.addEventListener('fetch', event => {
-  // Only intercept GET requests
-  if (event.request.method !== 'GET' || event.request.url.includes('/api/v1/')) {
+  const url = event.request.url;
+
+  // Always go to network for API calls, WebSocket upgrades, and POST/PUT/DELETE
+  if (
+    event.request.method !== 'GET' ||
+    url.includes('/api/v1/') ||
+    url.includes('chrome-extension')
+  ) {
     return;
   }
 
   event.respondWith(
-    caches.match(event.request).then(response => {
-      // 1. Return exact cache match if found
-      if (response && response.status === 200) {
-        return response;
-      }
-      
-      // 2. Network fetch
-      return fetch(event.request).then(fetchRes => {
-        if (!fetchRes || fetchRes.status !== 200 || fetchRes.type !== 'basic') {
-          return fetchRes;
-        }
-        const responseToCache = fetchRes.clone();
-        caches.open(CACHE_NAME).then(cache => {
-          if (!event.request.url.includes('chrome-extension')) {
-             cache.put(event.request, responseToCache);
+    caches.match(event.request).then(cached => {
+      if (cached) return cached; // ← instant from cache
+
+      // Not in cache yet — fetch from network and cache for next time
+      return fetch(event.request)
+        .then(res => {
+          if (!res || res.status !== 200 || res.type !== 'basic') return res;
+          const clone = res.clone();
+          caches.open(CACHE_NAME).then(c => c.put(event.request, clone));
+          return res;
+        })
+        .catch(() => {
+          // Offline fallback for navigation requests → serve cached index.html
+          if (
+            event.request.mode === 'navigate' ||
+            (event.request.headers.get('accept') || '').includes('text/html')
+          ) {
+            return caches.match('/index.html');
           }
+          return new Response('', { status: 503, statusText: 'Offline' });
         });
-        return fetchRes;
-      }).catch(err => {
-         console.warn('[SW] Fetch failed:', err);
-         
-         // 3. Fallback: If it's a navigation request (like /?token=demo-token), serve the precached index.html
-         if (event.request.mode === 'navigate' || event.request.headers.get('accept').includes('text/html')) {
-           return caches.match('/index.html');
-         }
-         
-         return response || new Response('', { status: 503, statusText: 'Service Unavailable' });
-      });
     })
   );
 });

@@ -5,6 +5,7 @@
  */
 
 import { getCurrentUser, getToken, getWorkspaceId } from '../auth.js';
+import { showConfirm } from '../utils/confirm.js';
 import { api } from '../api.js';
 import { settingsStore, PRINTER_OPTIONS, CURRENCY_OPTIONS } from '../settingsStore.js';
 import { CURRENCY_OPTIONS as CONST_CURRENCY_OPTIONS } from '../constants.js';
@@ -117,7 +118,11 @@ function renderShell() {
       </div>
 
       <!-- Dynamic Right Content Panel (Fluid 100% Width) -->
-      <div class="card" style="flex:1; min-width:0; width:100%; background:var(--color-surface); border-radius:16px; padding:28px 32px; box-shadow:var(--shadow-card); display:flex; flex-direction:column;">
+      <!-- transform/will-change are neutralised: this is a static container, and
+           the .card defaults (translateZ(0) + will-change) would otherwise become
+           a containing block for the position:fixed modals rendered inside it,
+           pinning them to the card instead of the viewport. -->
+      <div class="card" style="flex:1; min-width:0; width:100%; background:var(--color-surface); border-radius:16px; padding:28px 32px; box-shadow:var(--shadow-card); display:flex; flex-direction:column; transform:none; will-change:auto;">
         <div id="settings-tab-content" style="width:100%; min-width:0;">
           ${renderTabContent()}
         </div>
@@ -1380,8 +1385,9 @@ function bindEvents(el) {
   // Reset button
   const resetBtn = el.querySelector('#btn-reset-settings');
   if (resetBtn) {
-    resetBtn.onclick = () => {
-      if (confirm('Reset all settings to defaults? This cannot be undone.')) {
+    resetBtn.onclick = async (e) => {
+      const ok = await showConfirm('Reset all settings to defaults? This cannot be undone.', e.currentTarget, { danger: true, okLabel: 'Reset' });
+      if (ok) {
         settingsStore.resetToDefaults();
         showToast('Settings reset to defaults', 'info');
         renderCurrentView(el);
@@ -1740,8 +1746,9 @@ function bindEvents(el) {
         });
       });
       list.querySelectorAll('.btn-printer-delete').forEach(btn => {
-        btn.addEventListener('click', async () => {
-          if (!confirm('Delete this printer?')) return;
+        btn.addEventListener('click', async (e) => {
+          const ok = await showConfirm('Delete this printer?', e.currentTarget, { danger: true, okLabel: 'Delete' });
+          if (!ok) return;
           const r = await fetch(`/api/v1/printers/${btn.dataset.id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${getToken()}` } });
           if (r.ok) { showToast('Printer deleted', 'success'); loadConfiguredPrinters(currentPrinterFilter); }
           else showToast('Delete failed', 'error');
@@ -2361,9 +2368,10 @@ async function loadProxyClients(el) {
     }).join('');
 
     container.querySelectorAll('.btn-delete-proxy').forEach(btn => {
-      btn.addEventListener('click', async () => {
+      btn.addEventListener('click', async (e) => {
         const id = btn.dataset.id;
-        if (!confirm(`Are you sure you want to forget proxy client "${id}"? Printers associated with it will lose their target connection.`)) return;
+        const ok = await showConfirm(`Forget proxy client "${id}"? Printers associated with it will lose their target connection.`, e.currentTarget, { danger: true, okLabel: 'Forget' });
+        if (!ok) return;
         
         try {
           const res = await fetch(`/api/v1/hardware/proxies/${id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${getToken()}` } });

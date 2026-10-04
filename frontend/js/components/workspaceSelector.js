@@ -19,6 +19,7 @@ import { staffStore } from '../staffStore.js';
 import { transactionStore } from '../transactionStore.js';
 import { settingsStore } from '../settingsStore.js';
 import { posStore } from '../posStore.js';
+import { kdsStore } from '../kdsStore.js';
 import { ws } from '../ws.js';
 
 let currentWorkspace = '';
@@ -125,6 +126,16 @@ async function switchWorkspace(workspaceId) {
     }
     if (transactionStore && typeof transactionStore.syncWithBackend === 'function') {
       syncTasks.push((async () => { try { await transactionStore.syncWithBackend(); } catch (err) { console.warn('[WS Switch] transaction sync failed:', err); } })());
+    }
+    // KDS board is workspace-scoped — drop tickets from the previous workspace
+    // and reload the board for the newly selected one.
+    if (kdsStore && typeof kdsStore.syncWithBackend === 'function') {
+      syncTasks.push((async () => {
+        try {
+          kdsStore.reset();
+          await kdsStore.syncWithBackend();
+        } catch (err) { console.warn('[WS Switch] kds sync failed:', err); }
+      })());
     }
     if (settingsStore && typeof settingsStore.syncFromBackend === 'function') {
       syncTasks.push((async () => { try { await settingsStore.syncFromBackend(); } catch (err) { console.warn('[WS Switch] settings sync failed:', err); } })());

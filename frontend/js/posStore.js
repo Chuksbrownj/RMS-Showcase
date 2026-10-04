@@ -8,6 +8,7 @@ import { isAuthenticated, getToken, getWorkspaceId, getCurrentUser } from './aut
 import { inventoryStore } from './inventoryStore.js';
 
 import { ws } from './ws.js';
+import { settingsStore } from './settingsStore.js';
 
 const STORAGE_KEY = 'rms_pos_state';
 const CFD_BROADCAST_CHANNEL = 'rms_cfd_sync';
@@ -364,15 +365,21 @@ class PosStore {
     const orderNumber = this.getCurrentOrderNumber();
     const orderType = this.getOrderType();
     const server = this.getServer();
+    // Include workspace so hardware clients (pole display) can filter by workspace
+    const workspace = (typeof getWorkspaceId === 'function' ? getWorkspaceId() : '') || '';
     
     const subtotal = items.reduce((sum, c) => sum + ((c.item?.sellingPrice || c.item?.price || 0) * (c.qty || 1)), 0);
+    // Amount due (subtotal - discounts + VAT) — what the rear LED / CFD must show.
+    const grandTotal = this.computeGrandTotal(items);
     
     const payload = {
       tableId,
       orderNumber,
       items,
-      total: subtotal,
+      subtotal,
+      total: grandTotal,
       orderType,
+      workspace,
       serverName: server?.name,
       cartStatus: this.getCartStatus(tableId),
       timestamp: Date.now(),
@@ -393,6 +400,111 @@ class PosStore {
     } catch (e) {
       console.warn('[PosStore] WebSocket broadcast error:', e);
     }
+  }
+
+  /**
+   * Grand total due for a cart: (subtotal - line discounts) + VAT.
+   * Mirrors the POS cart's Total row so every display (rear LED, CFD) shows the
+   * exact amount the customer pays, e.g. 272.00 + 5% VAT = 285.60.
+   */
+  computeGrandTotal(items) {
+    const cart = Array.isArray(items) ? items : [];
+    const subtotal = cart.reduce((sum, c) => sum + ((c.item?.sellingPrice || c.item?.price || c.price || 0) * (c.qty || c.quantity || 1)), 0);
+    const discountAmount = cart.reduce((sum, c) => sum + (c.discount || 0), 0);
+    const discounted = subtotal - discountAmount;
+    let taxRate = 0;
+    let taxInclusive = false;
+    try {
+      taxRate = Number(settingsStore.getTaxRate()) || 0;
+      taxInclusive = !!settingsStore.isTaxInclusive();
+    } catch (_) { /* settings not ready: fall back to no VAT */ }
+    const tax = taxInclusive ? 0 : Number((discounted * (taxRate / 100)).toFixed(2));
+    return Number((discounted + tax).toFixed(2));
+  }
+
+  /* ── Logout guard helpers ───────────────────────────────────────────── */
+
+  _orderCartValue(cart) {
+    if (!Array.isArray(cart)) return 0;
+    return cart.reduce((sum, c) => {
+      const price = c.item?.sellingPrice || c.item?.price || c.price || 0;
+      return sum + (price * (c.qty || c.quantity || 1)) - (c.discount || 0);
+    }, 0);
+  }
+
+  _isLiveOrderRecord(rec, cart) {
+    if (!rec || rec.deleted) return false;
+    const status = String(rec.status || rec.orderStatus || '').toUpperCase();
+    if (['PAID', 'CANCELLED', 'CANCELED', 'REJECTED', 'COMPLETED', 'VOID', 'VOIDED', 'SETTLED', 'CLOSED'].includes(status)) return false;
+    return Array.isArray(cart) && cart.length > 0 && this._orderCartValue(cart) > 0;
+  }
+
+  _belongsToCurrentSession(rec) {
+    // Workspace
+    const currentWs = typeof getWorkspaceId === 'function' ? getWorkspaceId() : '';
+    let recWs = rec.workspaceId || '';
+    if (recWs === '') recWs = 'RESTAURANT';
+    const wsOk = currentWs === '' ? (recWs === 'RESTAURANT' || recWs === 'BAR_GRILL') : recWs === currentWs;
+    if (!wsOk) return false;
+    // Staff: legacy records without an owner are treated as the current user's.
+    const owner = rec.serverStaffId || rec.staffId;
+    const user = getCurrentUser() || {};
+    if (!owner || owner === 'unknown') {
+      const waiterName = String(rec.waiter || '').trim().toLowerCase();
+      if (waiterName && waiterName !== 'staff') {
+        const me = String(this.state.activeServer?.name || user.name || '').trim().toLowerCase();
+        if (me && waiterName !== me) return false;
+      }
+      return true;
+    }
+    const ids = [user.sub, user.id, user.user_id, this.state.activeServer?.id].filter(Boolean).map(String);
+    return ids.length === 0 || ids.includes(String(owner));
+  }
+
+  /**
+   * Counts the bills that should block a staff logout: only LIVE (not paid /
+   * cancelled / rejected / completed / deleted), NON-EMPTY (>=1 line, total > 0)
+   * orders owned by the current staff member in the current workspace.
+   */
+  getLogoutBlockers() {
+    const pendingCount = Object.values(this.state.openTabs || {}).filter(tab => {
+      if (!tab || tab.orderType === 'WALK_IN') return false;
+      const cart = Array.isArray(tab.cart) ? tab.cart : (Array.isArray(tab) ? tab : []);
+      return this._isLiveOrderRecord(tab, cart) && this._belongsToCurrentSession(tab);
+    }).length;
+
+    const heldCount = (Array.isArray(this.state.heldOrders) ? this.state.heldOrders : []).filter(h =>
+      this._isLiveOrderRecord(h, h && h.cart) && this._belongsToCurrentSession(h)
+    ).length;
+
+    return { pendingCount, heldCount };
+  }
+
+  /**
+   * Physically removes zero-item / zero-value ghost records from the local
+   * open-tab and held-order collections. Soft-deleted held orders are left as
+   * sync tombstones (they are already ignored by every counter).
+   * @returns {boolean} true if anything was removed
+   */
+  purgeEmptyOrders(persist = true) {
+    let changed = false;
+    if (this.state.openTabs) {
+      for (const key of Object.keys(this.state.openTabs)) {
+        const tab = this.state.openTabs[key];
+        const cart = Array.isArray(tab?.cart) ? tab.cart : (Array.isArray(tab) ? tab : []);
+        if (!tab || cart.length === 0 || this._orderCartValue(cart) <= 0) {
+          delete this.state.openTabs[key];
+          changed = true;
+        }
+      }
+    }
+    if (Array.isArray(this.state.heldOrders)) {
+      const before = this.state.heldOrders.length;
+      this.state.heldOrders = this.state.heldOrders.filter(h => h.deleted || (Array.isArray(h.cart) && h.cart.length > 0));
+      if (this.state.heldOrders.length !== before) changed = true;
+    }
+    if (changed && persist) this._save(this.state, true);
+    return changed;
   }
 
   broadcastPaymentSuccess(payload) {
@@ -620,7 +732,8 @@ class PosStore {
       timestamp: Date.now(),
       cart: JSON.parse(JSON.stringify(cart)),
       total,
-      workspaceId: (typeof getWorkspaceId === 'function' ? getWorkspaceId() : '') || 'RESTAURANT'
+      workspaceId: (typeof getWorkspaceId === 'function' ? getWorkspaceId() : '') || 'RESTAURANT',
+      serverStaffId: this.getServer()?.id || ''
     };
 
     if (!Array.isArray(this.state.heldOrders)) {
@@ -945,6 +1058,9 @@ class PosStore {
       this.state.editingOrderId = null;
     }
 
+    // A settled / cleared / voided order must leave no empty ghost behind.
+    this.purgeEmptyOrders(false);
+
     this._notify();
     await this._save(this.state, true);
   }
@@ -1139,3 +1255,7 @@ class PosStore {
 }
 
 export const posStore = new PosStore();
+
+// Make every CFD_CART_UPDATE sent over the websocket carry the VAT-inclusive
+// amount due (consumed by the rear LED pole display in rms-client).
+ws.setCfdTotalProvider((items) => posStore.computeGrandTotal(items));

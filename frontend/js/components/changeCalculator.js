@@ -19,6 +19,13 @@ let activeMode = 'change'; // 'change' | 'calc'
 
 let modalOverlayEl = null;
 
+// Drag State
+let dragX = 0;
+let dragY = 0;
+let initialMouseX = 0;
+let initialMouseY = 0;
+let isDragging = false;
+
 /**
  * Initialize or get the singleton modal container in document.body
  */
@@ -28,7 +35,11 @@ function getModalElement() {
     if (!modalOverlayEl) {
       modalOverlayEl = document.createElement('div');
       modalOverlayEl.id = 'pos-change-calculator-overlay';
-      modalOverlayEl.className = 'modal-overlay pos-calc-overlay';
+      modalOverlayEl.className = 'pos-calc-container';
+      modalOverlayEl.style.position = 'fixed';
+      modalOverlayEl.style.bottom = '24px';
+      modalOverlayEl.style.left = '24px';
+      modalOverlayEl.style.zIndex = '99999';
       modalOverlayEl.style.display = 'none';
       document.body.appendChild(modalOverlayEl);
     }
@@ -133,16 +144,32 @@ function inputDigit(val) {
   if (tenderedAmount !== null && activeMode === 'change') {
     // If cashier was viewing change due and types a digit, start fresh input as new tendered amount
     tenderedAmount = null;
-    displayValue = val === '.' ? '0.' : val;
-  } else if (displayValue === '0' && val !== '.') {
+    displayValue = val === '.' ? '0.' : (val === '00' ? '0' : val);
+    renderCalculator();
+    return;
+  }
+
+  // Split on any operator to inspect the current trailing number segment
+  const segments = displayValue.split(/[+\-−×÷]/);
+  const lastSegment = segments[segments.length - 1] || '';
+
+  if (val === '.') {
+    // Prevent multiple decimals in the same number segment
+    if (lastSegment.includes('.')) return;
+    displayValue += '.';
+  } else if (val === '00') {
+    // '00' shortcut: only append if current segment already has digits and no decimal
+    if (lastSegment === '' || lastSegment === '0') {
+      // don't append — already zero or blank after operator
+    } else if (!lastSegment.includes('.')) {
+      displayValue += '00';
+    }
+  } else if (displayValue === '0' || displayValue === '') {
     displayValue = val;
-  } else if (displayValue === '00') {
-    displayValue = val;
+  } else if (lastSegment === '0') {
+    // Replace a bare trailing '0' after an operator with the digit
+    displayValue = displayValue.slice(0, -1) + val;
   } else {
-    // Prevent multiple decimals in current number segment
-    const segments = displayValue.split(/[+\-×÷]/);
-    const lastSegment = segments[segments.length - 1] || '';
-    if (val === '.' && lastSegment.includes('.')) return;
     displayValue += val;
   }
   renderCalculator();
@@ -156,8 +183,9 @@ function inputOperator(op) {
   tenderedAmount = null;
   activeMode = 'calc';
 
+  // Replace a trailing operator instead of doubling up
   const lastChar = displayValue.slice(-1);
-  if (['+', '-', '×', '÷'].includes(lastChar)) {
+  if (['+', '−', '×', '÷'].includes(lastChar)) {
     displayValue = displayValue.slice(0, -1) + op;
   } else {
     displayValue += op;
@@ -186,8 +214,12 @@ function handleClear() {
 
 function evaluateCalculation() {
   try {
-    const sanitized = displayValue.replace(/×/g, '*').replace(/÷/g, '/');
-    // Only allow digits, operators, dots, parentheses
+    // Normalise display operators to JS-safe operators before eval
+    const sanitized = displayValue
+      .replace(/×/g, '*')
+      .replace(/÷/g, '/')
+      .replace(/−/g, '-');  // Unicode minus → ASCII hyphen
+    // Only allow digits, operators, dots, parentheses and spaces
     if (!/^[0-9+\-*/.() ]+$/.test(sanitized)) {
       displayValue = 'Error';
       renderCalculator();
@@ -195,7 +227,7 @@ function evaluateCalculation() {
     }
     const result = Function(`'use strict'; return (${sanitized})`)();
     if (!Number.isFinite(result)) {
-      displayValue = 'Error';
+      displayValue = result === Infinity || result === -Infinity ? 'Error' : 'Error';
     } else {
       // Format cleanly (max 4 decimal places, trim trailing zeroes)
       displayValue = String(Number(result.toFixed(4)));
@@ -262,7 +294,7 @@ function renderCalculator() {
   <div class="pos-calc-card card" style="background:#141414; border:1px solid var(--color-surface-container-high); border-radius:24px; width:380px; max-width:96vw; padding:20px; box-shadow:0 25px 60px rgba(0,0,0,0.8); display:flex; flex-direction:column; gap:14px; position:relative; overflow:hidden;">
     
     <!-- Header -->
-    <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid rgba(255,255,255,0.08); padding-bottom:12px;">
+    <div id="pos-calc-header" style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid rgba(255,255,255,0.08); padding-bottom:12px; cursor:grab; touch-action:none;">
       <div style="display:flex; align-items:center; gap:10px;">
         <div style="width:36px; height:36px; border-radius:10px; background:rgba(255,183,3,0.15); display:flex; align-items:center; justify-content:center; color:#FFB703;">
           <span class="material-symbols-outlined" style="font-size:22px;">calculate</span>
@@ -365,7 +397,7 @@ function renderCalculator() {
       <button class="pos-calc-key" data-key="4" style="padding:12px 0; border-radius:12px; font-weight:700; font-size:15px; background:rgba(255,255,255,0.06); color:#FFFFFF; border:1px solid rgba(255,255,255,0.08); cursor:pointer;">4</button>
       <button class="pos-calc-key" data-key="5" style="padding:12px 0; border-radius:12px; font-weight:700; font-size:15px; background:rgba(255,255,255,0.06); color:#FFFFFF; border:1px solid rgba(255,255,255,0.08); cursor:pointer;">5</button>
       <button class="pos-calc-key" data-key="6" style="padding:12px 0; border-radius:12px; font-weight:700; font-size:15px; background:rgba(255,255,255,0.06); color:#FFFFFF; border:1px solid rgba(255,255,255,0.08); cursor:pointer;">6</button>
-      <button class="pos-calc-key" data-key="-" style="padding:12px 0; border-radius:12px; font-weight:700; font-size:16px; background:rgba(255,183,3,0.15); color:#FFB703; border:1px solid rgba(255,183,3,0.25); cursor:pointer;">−</button>
+      <button class="pos-calc-key" data-key="−" style="padding:12px 0; border-radius:12px; font-weight:700; font-size:16px; background:rgba(255,183,3,0.15); color:#FFB703; border:1px solid rgba(255,183,3,0.25); cursor:pointer;">−</button>
 
       <!-- Row 4: 1, 2, 3, Add -->
       <button class="pos-calc-key" data-key="1" style="padding:12px 0; border-radius:12px; font-weight:700; font-size:15px; background:rgba(255,255,255,0.06); color:#FFFFFF; border:1px solid rgba(255,255,255,0.08); cursor:pointer;">1</button>
@@ -391,14 +423,12 @@ function renderCalculator() {
   </div>`;
 
   bindModalEvents(el);
+  bindDragEvents(el);
 }
 
 function bindModalEvents(el) {
-  // Close buttons & overlay click
+  // Close buttons
   el.querySelector('#pos-calc-close-btn')?.addEventListener('click', closeChangeCalculator);
-  el.addEventListener('click', (e) => {
-    if (e.target === el) closeChangeCalculator();
-  });
 
   // Use Order Total button
   el.querySelector('#pos-calc-use-total-btn')?.addEventListener('click', useOrderTotalAsBase);
@@ -428,10 +458,11 @@ function bindModalEvents(el) {
         renderCalculator();
       } else if (key === 'BACKSPACE') {
         handleBackspace();
-      } else if (['+', '-', '×', '÷'].includes(key)) {
+      } else if (['+', '−', '×', '÷'].includes(key)) {
         inputOperator(key);
       } else if (key === '=') {
-        if (displayValue.includes('+') || displayValue.includes('-') || displayValue.includes('×') || displayValue.includes('÷')) {
+        // Check for any operator (includes Unicode minus '−' used by the subtract button)
+        if (['+', '−', '×', '÷'].some(op => displayValue.includes(op))) {
           evaluateCalculation();
         } else {
           // If pure number, treat = as compute change
@@ -445,9 +476,43 @@ function bindModalEvents(el) {
 
   // Bottom Compute Change Button
   el.querySelector('#pos-calc-calculate-change-btn')?.addEventListener('click', () => {
-    if (displayValue.includes('+') || displayValue.includes('-') || displayValue.includes('×') || displayValue.includes('÷')) {
-      evaluateCalculation();
+    // If the display contains an expression, evaluate it first to get a plain number
+    if (['+', '−', '×', '÷'].some(op => displayValue.includes(op))) {
+      evaluateCalculation(); // sets displayValue to the numeric result
+      if (displayValue === 'Error') return; // don't apply a bad result as tender
     }
     applyCustomTender();
   });
+}
+
+function bindDragEvents(el) {
+  const header = el.querySelector('#pos-calc-header');
+  if (!header) return;
+
+  const onPointerDown = (e) => {
+    if (e.target.closest('button')) return; // ignore close button clicks
+    isDragging = true;
+    initialMouseX = e.clientX - dragX;
+    initialMouseY = e.clientY - dragY;
+    header.style.cursor = 'grabbing';
+    e.target.setPointerCapture(e.pointerId);
+  };
+
+  const onPointerMove = (e) => {
+    if (!isDragging) return;
+    dragX = e.clientX - initialMouseX;
+    dragY = e.clientY - initialMouseY;
+    el.style.transform = `translate(${dragX}px, ${dragY}px)`;
+  };
+
+  const onPointerUp = (e) => {
+    isDragging = false;
+    header.style.cursor = 'grab';
+    e.target.releasePointerCapture(e.pointerId);
+  };
+
+  header.addEventListener('pointerdown', onPointerDown);
+  header.addEventListener('pointermove', onPointerMove);
+  header.addEventListener('pointerup', onPointerUp);
+  header.addEventListener('pointercancel', onPointerUp);
 }

@@ -8,7 +8,7 @@
  *   3. "Start Shift" → validates shift window → clocks in employee → sets active server → navigates to role home
  */
 
-import { login, defaultScreenForRole } from '../auth.js';
+import { login, defaultScreenForRole, getCurrentUser } from '../auth.js';
 import { navigate }                     from '../router.js';
 import { showToast, bootstrapApp }      from '../main.js';
 import { staffStore }                   from '../staffStore.js';
@@ -56,6 +56,26 @@ function buildStaffRoster() {
 
 let staffRoster = buildStaffRoster();
 let selectedStaff = staffRoster[0];
+
+/**
+ * Bind the active POS server (cart "Server:" label, order attribution) and the
+ * login-screen identity to the staff member the backend JUST authenticated.
+ * The JWT is the single source of truth: never fall back to a previously cached
+ * or pre-selected profile.
+ */
+function bindAuthenticatedIdentity() {
+  const claims = getCurrentUser();
+  if (!claims) return null;
+  const identity = {
+    id: claims.sub || claims.id || claims.user_id,
+    name: claims.name || claims.username || '',
+    role: claims.role,
+  };
+  if (!identity.id || !identity.name) return null;
+  posStore.setServer(identity);
+  selectedStaff = { ...(selectedStaff || {}), id: identity.id, name: identity.name, role: identity.role };
+  return identity;
+}
 
 export function mountLogin(el) {
   pin = '';
@@ -326,6 +346,7 @@ function bindLoginEvents(el) {
         const { token, role } = await auth.loginBiometric();
         
         showToast('Login successful', 'success');
+        bindAuthenticatedIdentity();
         
         // Ensure workspace is correctly set from backend role logic, or default to restaurant
         const currentWorkspace = localStorage.getItem('rms_workspace') || 'restaurant';
@@ -357,6 +378,29 @@ async function submitPin() {
     pin = '';
     const el = document.getElementById('screen-login');
     if (el) updatePinDots(el);
+    return;
+  }
+
+  // PIN not found in local store — skip local validation and let the backend
+  // authenticate. The backend is the source of truth for credentials.
+  if (clockValidation.requiresBackendAuth) {
+    try {
+      const { role } = await login(selectedStaff?.name || '', pin);
+      isPinAuthenticated = true;
+      // Identity comes from the authenticated token, not the pre-selected roster entry.
+      const who = bindAuthenticatedIdentity();
+      showToast(who ? `Welcome back, ${who.name}!` : `Welcome back!`, 'success');
+      await bootstrapApp();
+      setTimeout(() => {
+        navigate(defaultScreenForRole(role));
+      }, 600);
+    } catch (err) {
+      showToast(err.message || 'Invalid PIN', 'error');
+      isPinAuthenticated = false;
+      pin = '';
+      const el = document.getElementById('screen-login');
+      if (el) updatePinDots(el);
+    }
     return;
   }
 
@@ -403,47 +447,55 @@ async function submitPin() {
     });
   }
 
-  // Use the validated employee info from the store
-  if (clockValidation.employee) {
-    selectedStaff = {
-      name: clockValidation.employee.name,
-      shift: clockValidation.shift
-        ? `${clockValidation.shift.startTime} – ${clockValidation.shift.endTime}`
-        : selectedStaff.shift,
-      pin: clockValidation.employee.pin,
-      role: clockValidation.employee.role,
-      id: clockValidation.employee.id,
-    };
-    
-    // Clock in and set active server
-    staffStore.clockIn(selectedStaff.id, 'PIN', clockValidation.shift);
-    posStore.setServer(selectedStaff);
+  // Use the validated employee info from the store (for clock-in metadata only —
+  // do NOT reveal the name on the UI until backend authentication succeeds).
+  const validatedEmployee = clockValidation.employee || null;
 
-    // Reveal authenticated user profile
+  try {
+    // Authenticate against the backend — this is the ONLY gate that reveals identity.
+    const loginName = validatedEmployee ? validatedEmployee.name : (selectedStaff?.name || '');
+    const { role } = await login(loginName, pin);
+
+    // ── Backend auth succeeded: NOW it's safe to reveal the staff identity ──
     isPinAuthenticated = true;
+
+    if (validatedEmployee) {
+      selectedStaff = {
+        name: validatedEmployee.name,
+        shift: clockValidation.shift
+          ? `${clockValidation.shift.startTime} – ${clockValidation.shift.endTime}`
+          : selectedStaff.shift,
+        pin: validatedEmployee.pin,
+        role: validatedEmployee.role,
+        id: validatedEmployee.id,
+      };
+
+      // Clock in only after successful backend auth
+      staffStore.clockIn(selectedStaff.id, 'PIN', clockValidation.shift);
+    }
+
+    // Set the active server / header identity from the authenticated token
+    // (authoritative) rather than the locally matched roster record.
+    bindAuthenticatedIdentity();
+
+    // Reveal authenticated user profile in the UI
     const el = document.getElementById('screen-login');
     if (el) {
       const nameEl = el.querySelector('#staff-name');
       const shiftEl = el.querySelector('#staff-shift');
       const avatarEl = el.querySelector('#staff-selector .avatar');
-      
-      // Update UI with revealed staff info
       if (nameEl) nameEl.textContent = selectedStaff.name;
       if (shiftEl) shiftEl.textContent = selectedStaff.shift;
       if (avatarEl) {
         avatarEl.textContent = getInitials(selectedStaff.name);
-        avatarEl.style.background = ''; // Revert to CSS initial styles
+        avatarEl.style.background = '';
         avatarEl.style.color = '';
         avatarEl.classList.add('avatar--initials');
       }
     }
-  }
 
-  try {
-    const { role } = await login(selectedStaff.name, pin);
-    isPinAuthenticated = true;
     showToast(`Clocked in! Welcome, ${selectedStaff.name}!`, 'success');
-    
+
     // Hydrate all stores across devices
     await bootstrapApp();
 

@@ -111,8 +111,11 @@ func startKioskWorker() chan<- string {
 				continue
 			}
 
-			log.Printf("[PoleDisplay] Writing price to pole display (%s): %s", filepath.Base(exePath), price)
-			cmd := newHiddenCmd(exePath, price)
+			// Pad to the full 8-digit window and terminate the ESC Q A entry with CR so no
+			// digits of the previous value can remain on the display.
+			arg := padPoleDisplay(price)
+			log.Printf("[PoleDisplay] Writing price to pole display (%s): %q", filepath.Base(exePath), arg)
+			cmd := newHiddenCmd(exePath, arg)
 			if err := cmd.Run(); err != nil {
 				log.Printf("[PoleDisplay] Pole display writer error: %v", err)
 			}
@@ -350,10 +353,19 @@ func startCFDWebSocketListener(rawURL string, priceChan chan<- string) {
 
 			if msg.Type == "CFD_CART_UPDATE" {
 				var payload struct {
-					Total interface{}              `json:"total"`
-					Items []map[string]interface{} `json:"items"`
+					Total     interface{}              `json:"total"`
+					Items     []map[string]interface{} `json:"items"`
+					Workspace string                   `json:"workspace"`
 				}
 				if err := json.Unmarshal(msg.Payload, &payload); err == nil {
+					// Pole display is exclusively for the Bar & Grill workspace.
+					// STRICT guard: only events explicitly tagged BAR_GRILL are accepted.
+					// Untagged events (empty workspace) and any other workspace
+					// (e.g. RESTAURANT from rms-native) never reach the physical rear display.
+					if !isBarGrillWorkspace(payload.Workspace) {
+						log.Printf("[PoleDisplay] Ignoring CFD_CART_UPDATE from workspace %q (pole display is BAR_GRILL only)", payload.Workspace)
+						continue
+					}
 					var totalVal float64
 
 					switch v := payload.Total.(type) {
@@ -407,6 +419,31 @@ func startCFDWebSocketListener(rawURL string, priceChan chan<- string) {
 		}
 		time.Sleep(5 * time.Second)
 	}
+}
+
+// poleDisplayCells is the number of digit cells on the rear LED (decimal points
+// are lit on an existing cell and do not occupy one).
+const poleDisplayCells = 8
+
+// padPoleDisplay formats a price for the rear LED: thousands separators removed,
+// left-padded with spaces so the string fills all 8 digit cells (e.g. "285.60" ->
+// "   285.60"), and terminated with CR to close the ESC Q A entry. Every cell is
+// rewritten, so digits of the previous value cannot bleed through.
+func padPoleDisplay(price string) string {
+	s := strings.ReplaceAll(strings.TrimSpace(price), ",", "")
+	cells := len(strings.ReplaceAll(s, ".", ""))
+	if cells < poleDisplayCells {
+		s = strings.Repeat(" ", poleDisplayCells-cells) + s
+	}
+	return s + "\r"
+}
+
+// isBarGrillWorkspace reports whether a CFD payload workspace tag identifies the
+// Bar & Grill workspace. Empty / unknown tags are rejected on purpose.
+func isBarGrillWorkspace(ws string) bool {
+	n := strings.ToUpper(strings.TrimSpace(ws))
+	n = strings.NewReplacer(" ", "", "_", "", "&", "", "-", "").Replace(n)
+	return n == "BARGRILL"
 }
 
 // formatPrice converts a float64 total into a comma-thousand-separated string

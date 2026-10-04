@@ -22,7 +22,7 @@ func sampleOrder(id string) *models.MasterOrder {
 	return &models.MasterOrder{
 		OrderID:  id,
 		Source:   models.SourceWaitstaffTablet,
-		TableID:  "5",
+		TableID:  "tbl_05",
 		Items:    []models.OrderItem{{ItemID: "i1", Name: "Test", UnitPrice: 10, Quantity: 1}},
 		Subtotal: 10,
 		Tax:      0.85,
@@ -160,6 +160,7 @@ func TestRecordTransaction_DecoupledIDs(t *testing.T) {
 	db := openTestDB(t)
 
 	tx := &models.Transaction{
+		WorkspaceID:   "ws1",
 		OrderID:       "ord_decouple",
 		Timestamp:     1700000000000,
 		Total:         42.50,
@@ -185,6 +186,7 @@ func TestRecordTransaction_DecoupledIDs(t *testing.T) {
 
 	// Client-supplied ids are preserved verbatim.
 	kept := &models.Transaction{
+		WorkspaceID:   "ws1",
 		ID:            "keep_this_id",
 		OrderID:       "ord_keep",
 		Timestamp:     1700000000000,
@@ -213,8 +215,8 @@ func TestRecordTransactions_Batch(t *testing.T) {
 	db := openTestDB(t)
 
 	batch := []models.Transaction{
-		{OrderID: "ord_split_a", Timestamp: 1700000000000, Total: 50.00, PaymentMethod: "CASH", OrderType: "DINE_IN", Table: "T2", Waiter: "Alice", ServerStaffID: "emp_001", ServerRole: "WAITER", PayerLabel: "Payer 1", PayerIndex: 0},
-		{OrderID: "ord_split_a", Timestamp: 1700000000000, Total: 50.00, PaymentMethod: "CARD", OrderType: "DINE_IN", Table: "T2", Waiter: "Alice", ServerStaffID: "emp_001", ServerRole: "WAITER", PayerLabel: "Payer 2", PayerIndex: 1},
+		{WorkspaceID: "ws1", OrderID: "ord_split_a", Timestamp: 1700000000000, Total: 50.00, PaymentMethod: "CASH", OrderType: "DINE_IN", Table: "T2", Waiter: "Alice", ServerStaffID: "emp_001", ServerRole: "WAITER", PayerLabel: "Payer 1", PayerIndex: 0},
+		{WorkspaceID: "ws1", OrderID: "ord_split_a", Timestamp: 1700000000000, Total: 50.00, PaymentMethod: "CARD", OrderType: "DINE_IN", Table: "T2", Waiter: "Alice", ServerStaffID: "emp_001", ServerRole: "WAITER", PayerLabel: "Payer 2", PayerIndex: 1},
 	}
 	if err := db.RecordTransactions(batch); err != nil {
 		t.Fatalf("record batch: %v", err)

@@ -258,8 +258,13 @@ const SHIFT_BLOCKS = [
  * @param {number} [targetOffDays=2] Target off-days per week (0-6)
  * @returns {Array} Array of shift objects
  */
-export function generateRoster(startDate, endDate, staffList = null, targetRoles = null, customShiftConfigs = null, targetOffDays = 2) {
-  const employees = (staffList || SEED_EMPLOYEES).filter(e => e.status === 'active');
+export function generateRoster(startDate, endDate, staffList = null, targetRoles = null, customShiftConfigs = null, targetOffDays = 2, targetWorkspaceId = '') {
+  const employees = (staffList || SEED_EMPLOYEES).filter(e => {
+    if (e.status !== 'active') return false;
+    if (e.workspace_id === 'GLOBAL') return false;
+    if (targetWorkspaceId && e.workspace_id && e.workspace_id !== targetWorkspaceId && e.workspace_id !== 'GLOBAL') return false;
+    return true;
+  });
   const schedule = [];
 
   // Filter custom shift blocks (only enabled ones)
@@ -339,6 +344,7 @@ export function generateRoster(startDate, endDate, staffList = null, targetRoles
               employeeId: emp.id,
               employeeName: emp.name,
               role: emp.role,
+              workspace_id: targetWorkspaceId || emp.workspace_id || '',
               date: dateStr,
               dayOfWeek: dayName,
               shiftBlock: block.id,
@@ -396,6 +402,7 @@ export function generateRoster(startDate, endDate, staffList = null, targetRoles
         employeeId: emp.id,
         employeeName: emp.name,
         role: emp.role,
+        workspace_id: targetWorkspaceId || emp.workspace_id || '',
         date: dateStr,
         dayOfWeek: dayName,
         shiftBlock: block.id,
@@ -667,8 +674,8 @@ class StaffStore {
       employees: JSON.parse(JSON.stringify(SEED_EMPLOYEES)),
       roles: JSON.parse(JSON.stringify(SEED_ROLES)),
       schedule: [],
-      rolePermissions: JSON.parse(JSON.stringify(SEED_PERMISSIONS)),
-        rosterPublishStatus: { status: 'DRAFT', publishedAt: null, publishedBy: null, publishedById: null },
+        rolePermissions: JSON.parse(JSON.stringify(SEED_PERMISSIONS)),
+        rosterPublishStatus: {},
         rosterTargetOffDays: 2,
         clockedInStaff: {},
         completedShifts: [],
@@ -721,7 +728,7 @@ class StaffStore {
       await updateSettings({
         rms_roster_data: JSON.stringify({
           schedule: safeState.schedule ?? [],
-          rosterPublishStatus: safeState.rosterPublishStatus ?? { status: 'DRAFT', publishedAt: null, publishedBy: null, publishedById: null },
+          rosterPublishStatus: safeState.rosterPublishStatus ?? {},
           rosterTargetOffDays: safeState.rosterTargetOffDays !== undefined ? safeState.rosterTargetOffDays : 2,
           clockedInStaff: safeState.clockedInStaff ?? {},
           completedShifts: safeState.completedShifts ?? []
@@ -950,6 +957,7 @@ class StaffStore {
       employeeId: shift.employeeId,
       employeeName: shift.employeeName || '',
       role: shift.role || '',
+      workspace_id: shift.workspace_id || '',
       date: shift.date,
       dayOfWeek: shift.dayOfWeek || getWeekday(new Date(shift.date + 'T00:00:00')),
       shiftBlock: derivedShiftBlock,
@@ -1060,8 +1068,11 @@ class StaffStore {
 
   /* ── Roster Publishing Workflow ────────────────────────────────────────── */
 
-  publishRoster({ managerId, managerName } = {}) {
-    this.state.rosterPublishStatus = {
+  publishRoster({ managerId, managerName, workspaceId } = {}) {
+    if (!this.state.rosterPublishStatus) this.state.rosterPublishStatus = {};
+    const wsKey = workspaceId || 'global';
+    
+    this.state.rosterPublishStatus[wsKey] = {
       status: 'PUBLISHED',
       publishedAt: new Date().toISOString(),
       publishedBy: managerName || 'Superadmin Root',
@@ -1069,20 +1080,54 @@ class StaffStore {
     };
     this._notify();
 
+    const activeWs = workspaceId || '';
+    const scheduledEmpIds = new Set(
+      this.state.schedule
+        .filter(s => {
+          const shiftWs = s.workspace_id || '';
+          if (activeWs) return shiftWs === activeWs || shiftWs === '';
+          return true;
+        })
+        .map(s => s.employeeId)
+    );
+
+    const employeesToNotify = this.getActiveEmployees().filter(e => {
+      const eWs = e.workspace_id || '';
+      return scheduledEmpIds.has(e.id) && (activeWs === '' || eWs === activeWs || eWs === '');
+    });
+
     try {
+      employeesToNotify.forEach(emp => {
+        try {
+          ws.send({
+            type: 'SYSTEM_NOTIFICATION',
+            payload: {
+              id: `roster_pub_${Date.now()}_${emp.id}`,
+              type: 'roster',
+              message: `New roster published. Check your schedule.`,
+              targetId: emp.id,
+              severity: 'INFO',
+              created_at: new Date().toISOString()
+            }
+          });
+        } catch (e) {}
+      });
+
       auditLogStore.logMutation({
         action: 'PUBLISH',
         module: 'ROSTER',
         target: { id: 'roster_schedule', name: 'Weekly Staff Roster', entityType: 'SHIFT' },
-        details: `Published official weekly roster schedule (${this.state.schedule.length} scheduled shifts)`
+        details: `Published official weekly roster schedule for ${wsKey === 'global' ? 'all workspaces' : wsKey}`
       });
     } catch (_) {}
 
-    return this.state.rosterPublishStatus;
+    return this.state.rosterPublishStatus[wsKey];
   }
 
-  unpublishRoster() {
-    this.state.rosterPublishStatus = {
+  unpublishRoster(workspaceId) {
+    if (!this.state.rosterPublishStatus) this.state.rosterPublishStatus = {};
+    const wsKey = workspaceId || 'global';
+    this.state.rosterPublishStatus[wsKey] = {
       status: 'DRAFT',
       publishedAt: null,
       publishedBy: null,
@@ -1095,13 +1140,22 @@ class StaffStore {
         action: 'REVERT',
         module: 'ROSTER',
         target: { id: 'roster_schedule', name: 'Weekly Staff Roster', entityType: 'SHIFT' },
-        details: 'Reverted roster schedule from Published to Draft state'
+        details: `Reverted roster schedule for ${wsKey === 'global' ? 'all workspaces' : wsKey} from Published to Draft state`
       });
     } catch (_) {}
   }
 
-  getRosterPublishStatus() {
-    return this.state.rosterPublishStatus || {
+  getRosterPublishStatus(workspaceId) {
+    if (!this.state.rosterPublishStatus) this.state.rosterPublishStatus = {};
+    const wsKey = workspaceId || 'global';
+    
+    // Backwards compatibility for old format
+    if (this.state.rosterPublishStatus.status !== undefined) {
+      const old = { ...this.state.rosterPublishStatus };
+      this.state.rosterPublishStatus = { global: old };
+    }
+
+    return this.state.rosterPublishStatus[wsKey] || {
       status: 'DRAFT',
       publishedAt: null,
       publishedBy: null,
@@ -1273,20 +1327,12 @@ class StaffStore {
    * @returns {{ allowed: boolean, reason: string, employee?: object, shift?: object }}
    */
   validateClockIn(pin, currentTime = getVenueDate()) {
-    let employee = this.getEmployeeByPin(pin);
+    const employee = this.getEmployeeByPin(pin);
     if (!employee) {
-      // Default superadmin root PIN fallback
-      if (pin === '0000') {
-        employee = this.state.employees.find(e => String(e.role).toUpperCase() === 'SUPERADMIN') || {
-          id: 'emp_004',
-          name: 'Superadmin Root',
-          role: 'SUPERADMIN',
-          pin: '0000',
-          status: 'active'
-        };
-      } else {
-        return { allowed: false, reason: 'Employee not found for this PIN.' };
-      }
+      // PIN not found in local store — never resolve a name locally.
+      // Let the backend authenticate (local store may be stale after a
+      // PIN change on another device). The backend is the source of truth.
+      return { allowed: true, employee: null, requiresBackendAuth: true, shift: null };
     }
     return this.validateClockInByEmployeeId(employee.id, currentTime);
   }

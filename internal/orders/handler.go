@@ -74,7 +74,7 @@ func (h *Handler) AppendToOrder(c *fiber.Ctx) error {
 			return fiber.NewError(fiber.StatusBadRequest, "payload rejected by security layer")
 		}
 		req.Items[index].Notes = string(sanitized)
-		
+
 		if req.Items[index].Discount > 0 {
 			if roleStr, ok := c.Locals("user_role").(string); ok && strings.ToUpper(roleStr) == "STAFF" {
 				return fiber.NewError(fiber.StatusForbidden, "Staff members are not authorized to apply manual discounts.")
@@ -84,7 +84,7 @@ func (h *Handler) AppendToOrder(c *fiber.Ctx) error {
 
 	if req.IdempotencyKey != "" {
 		cacheKey := string(req.WorkspaceID) + ":" + req.IdempotencyKey
-		
+
 		// In-memory atomic lock (prevents concurrent identical requests)
 		if _, loaded := idempotencyCache.LoadOrStore(cacheKey, "PROCESSING"); loaded {
 			// If it's already processing or done, check DB. If DB has it, return it.
@@ -203,7 +203,7 @@ func (h *Handler) UpdateOrderItems(c *fiber.Ctx) error {
 
 	if req.IdempotencyKey != "" {
 		cacheKey := string(req.WorkspaceID) + ":" + req.IdempotencyKey
-		
+
 		if _, loaded := idempotencyCache.LoadOrStore(cacheKey, "PROCESSING"); loaded {
 			if dbResponse, err := h.db.GetIdempotencyResponse(cacheKey); err == nil {
 				c.Set("Content-Type", "application/json")
@@ -271,6 +271,9 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusBadRequest, "invalid request body")
 	}
 	for index := range req.Items {
+		if req.Items[index].ItemID == "" && req.Items[index].ItemIDAlt != "" {
+			req.Items[index].ItemID = req.Items[index].ItemIDAlt
+		}
 		sanitized, err := h.security.SanitizePayload([]byte(req.Items[index].Notes))
 		if err != nil {
 			return fiber.NewError(fiber.StatusBadRequest, "payload rejected by security layer")
@@ -291,13 +294,27 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		}
 	}
 
+	// Security Point 7: Enforce that identity comes from the authentication context.
+	// Client-supplied fields must not override the actual authenticated user.
+	if userName, ok := c.Locals("user_name").(string); ok && userName != "" {
+		req.WaiterName = userName
+	}
+
 	// Hard reject: orders must target a specific workspace.
 	// Empty workspace_id means the user is in the consolidated "All" view —
 	// creating orders there would produce unassigned ghost orders that
 	// bypass workspace scoping and corrupt dashboard statistics.
+	// Exception: the WhatsApp AI assistant is authenticated over loopback with
+	// no workspace in its context. Its orders default to RESTAURANT so they
+	// behave like any other dine-in order (pending bill, KDS, printing).
 	wsUpper := strings.ToUpper(strings.TrimSpace(string(req.WorkspaceID)))
 	if wsUpper == "" || wsUpper == "ALL" {
-		return fiber.NewError(fiber.StatusBadRequest, "orders cannot be created in the consolidated 'All' workspace view — please switch to a specific workspace first")
+		if roleStr, ok := c.Locals("user_role").(string); ok && roleStr == string(models.RoleAIAssistant) {
+			req.WorkspaceID = models.WorkspaceRestaurant
+			wsUpper = string(models.WorkspaceRestaurant)
+		} else {
+			return fiber.NewError(fiber.StatusBadRequest, "orders cannot be created in the consolidated 'All' workspace view — please switch to a specific workspace first")
+		}
 	}
 
 	// Validate workspace access using scope
@@ -308,9 +325,20 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		}
 	}
 
+	// AI Compatibility: Extract idempotency key from headers if missing from body
+	if req.IdempotencyKey == "" {
+		if val := c.Get("Idempotency-Key"); val != "" {
+			req.IdempotencyKey = val
+		} else if val := c.Get("X-Tool-Call-ID"); val != "" {
+			req.IdempotencyKey = val
+		} else if val := c.Get("X-Message-ID"); val != "" {
+			req.IdempotencyKey = val
+		}
+	}
+
 	if req.IdempotencyKey != "" {
 		cacheKey := string(req.WorkspaceID) + ":" + req.IdempotencyKey
-		
+
 		// In-memory atomic lock (prevents concurrent identical requests)
 		if _, loaded := idempotencyCache.LoadOrStore(cacheKey, "PROCESSING"); loaded {
 			// If it's already processing or done, check DB. If DB has it, return it.
@@ -333,8 +361,33 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		req.TableID = fmt.Sprintf("tbl_%02d", tblNum)
 	}
 
+	// AI Compatibility: the agent speaks in human table labels ("Table 2",
+	// "2", "table 02"). Resolve those to a real table row so the DINE_IN
+	// validation below passes and Pending Bills can group by table. Prefer an
+	// exact ID match first; fall back to matching by table number.
+	if roleStr, ok := c.Locals("user_role").(string); ok && roleStr == string(models.RoleAIAssistant) && req.TableID != "" {
+		if _, tblErr := h.db.GetTable(req.TableID); tblErr != nil {
+			if _, tables, listErr := h.db.GetTables(string(req.WorkspaceID)); listErr == nil {
+				numStr := strings.TrimSpace(strings.ToLower(req.TableID))
+				numStr = strings.TrimPrefix(numStr, "table ")
+				numStr = strings.TrimPrefix(numStr, "table")
+				if n, convErr := strconv.Atoi(numStr); convErr == nil {
+					for _, t := range tables {
+						if t.TableNumber == n {
+							req.TableID = t.ID
+							if req.TableLabel == "" {
+								req.TableLabel = fmt.Sprintf("Table %02d", t.TableNumber)
+							}
+							break
+						}
+					}
+				}
+			}
+		}
+	}
+
 	isWalkInTable := strings.HasPrefix(strings.ToLower(req.TableID), "walk-in") || strings.ToLower(req.TableID) == "takeout"
-	if req.OrderType == "WALK_IN" && !isWalkInTable {
+	if req.OrderType == "WALK_IN" && req.TableID != "" && !isWalkInTable {
 		return fiber.NewError(fiber.StatusBadRequest, "WALK_IN orders cannot be assigned to a physical table")
 	}
 	if req.OrderType == "DINE_IN" && (req.TableID == "" || isWalkInTable) {
@@ -346,6 +399,9 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		tbl, tblErr := h.db.GetTable(req.TableID)
 		if tblErr != nil {
 			return fiber.NewError(fiber.StatusBadRequest, "Table not found")
+		}
+		if tbl.WorkspaceID != string(req.WorkspaceID) {
+			return fiber.NewError(fiber.StatusBadRequest, "Table does not belong to the requested workspace")
 		}
 		if tbl.Status == "OCCUPIED" {
 			return fiber.NewError(fiber.StatusConflict, "Table is manually locked — unlock it before placing new orders")
@@ -370,8 +426,6 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		}
 	}
 
-
-
 	// Persist the order and reserve stock atomically
 	if err := h.persistOrderAtomic(order, order.Items); err != nil {
 		return err
@@ -379,6 +433,32 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 
 	// Automatic printing/broadcasting is disabled here.
 	// The frontend explicitly calls /api/v1/kitchen/print to handle KDS/Hardware printing with fallback logic.
+
+	// AI-created orders have no POS terminal behind them to run that
+	// dispatch, so the backend does the kitchen leg work itself: tag items
+	// with their catalog entity/product group, then route kitchen-fulfilled
+	// items (the "exclusive" menu) to the KITCHEN station — sub-ticket on
+	// the order, live KDS broadcast, and a kitchen printer run.
+	if roleStr, ok := c.Locals("user_role").(string); ok && roleStr == string(models.RoleAIAssistant) {
+		if req.Source == "" {
+			req.Source = models.SourceWhatsAppMiniApp
+			order.Source = req.Source
+		}
+		for i := range order.Items {
+			it := &order.Items[i]
+			if it.ProductGroup == "" || it.EntityID == "" {
+				if inv, invErr := h.db.GetInventoryItem(it.ItemID); invErr == nil {
+					if it.ProductGroup == "" {
+						it.ProductGroup = inv.ProductGroup
+					}
+					if it.EntityID == "" {
+						it.EntityID = models.EntityID(inv.EntityID)
+					}
+				}
+			}
+		}
+		h.dispatchAIOrderToKitchen(order)
+	}
 
 	h.broadcastStockDeductions(order.Items)
 
@@ -398,7 +478,57 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		log.Printf("[ORDER] Failed to persist incoming order notification: %v", err)
 	}
 
-	return c.Status(fiber.StatusCreated).JSON(order)
+	responseBytes, _ := json.Marshal(order)
+	if req.IdempotencyKey != "" {
+		cacheKey := string(req.WorkspaceID) + ":" + req.IdempotencyKey
+		_ = h.db.SaveIdempotencyResponse(cacheKey, responseBytes)
+	}
+
+	c.Set("Content-Type", "application/json")
+	return c.Status(fiber.StatusCreated).Send(responseBytes)
+}
+
+// dispatchAIOrderToKitchen routes kitchen-fulfilled items (product groups
+// EXCLUSIVE/STANDARD — the shared "exclusive" menu) of an AI-created order to
+// the KITCHEN station: it appends a pending sub-ticket to the order, persists
+// it, broadcasts it to live KDS screens and queues a kitchen printer run.
+// This mirrors what the POS frontend does via /api/v1/kitchen/print, which AI
+// orders have no terminal to call.
+func (h *Handler) dispatchAIOrderToKitchen(order *models.MasterOrder) {
+	kitchenItems := make([]models.OrderItem, 0, len(order.Items))
+	for _, it := range order.Items {
+		pg := strings.ToUpper(string(it.ProductGroup))
+		if pg == "EXCLUSIVE" || pg == "STANDARD" {
+			kitchenItems = append(kitchenItems, it)
+		}
+	}
+	if len(kitchenItems) == 0 {
+		return
+	}
+
+	st := models.SubTicket{
+		SubTicketID:     fmt.Sprintf("sub_%s", generateShortID()),
+		ParentOrderID:   order.OrderID,
+		TableID:         order.TableID,
+		TableLabel:      order.TableLabel,
+		OrderNumber:     order.OrderNumber,
+		OriginWorkspace: order.WorkspaceID,
+		EntityID:        models.EntityKitchen,
+		Items:           kitchenItems,
+		Status:          models.SubTicketPending,
+		CreatedAt:       time.Now(),
+	}
+	order.SubTickets = append(order.SubTickets, st)
+
+	if err := h.db.PersistOrder(order); err != nil {
+		log.Printf("[ORDER] AI order %s: failed to persist kitchen sub-ticket: %v", order.OrderID, err)
+	}
+
+	h.hub.BroadcastKDSNewSubticket(models.EntityKitchen, st)
+	if err := h.printer.PrintSubTicket(st); err != nil {
+		log.Printf("[ORDER] AI order %s: kitchen print failed for sub-ticket %s: %v", order.OrderID, st.SubTicketID, err)
+	}
+	log.Printf("[ORDER] AI order %s: dispatched %d kitchen item(s) to KDS/printer (sub-ticket %s)", order.OrderID, len(kitchenItems), st.SubTicketID)
 }
 
 // persistOrderAtomic writes the order and reserves inventory for the given lines in a
@@ -554,8 +684,8 @@ func (h *Handler) GetOrder(c *fiber.Ctx) error {
 }
 
 type updateStatusRequest struct {
-	Status         models.SubTicketStatus `json:"status"`
-	InventoryAction string                `json:"inventory_action,omitempty"`
+	Status          models.SubTicketStatus `json:"status"`
+	InventoryAction string                 `json:"inventory_action,omitempty"`
 }
 
 func (h *Handler) UpdateSubTicketStatus(c *fiber.Ctx) error {
@@ -604,7 +734,7 @@ func (h *Handler) UpdateSubTicketStatus(c *fiber.Ctx) error {
 		if err == nil && order != nil {
 			var restockItems []database.StockDeduction
 			var rejectedMap = make(map[string]int)
-			
+
 			for _, sub := range order.SubTickets {
 				if sub.SubTicketID == subTicketID {
 					for _, item := range sub.Items {
@@ -621,7 +751,7 @@ func (h *Handler) UpdateSubTicketStatus(c *fiber.Ctx) error {
 			}
 
 			if len(restockItems) > 0 {
-				if req.InventoryAction == "THRASH" {
+				if strings.ToUpper(req.InventoryAction) == "TRASH" || strings.ToUpper(req.InventoryAction) == "THRASH" {
 					log.Printf("[ORDER] sub-ticket %s thrashed; skipping restock", subTicketID)
 					// Log spoilage for each item
 					for _, rItem := range restockItems {
@@ -781,7 +911,7 @@ func (h *Handler) PrintKitchen(c *fiber.Ctx) error {
 	}
 
 	now := time.Now()
-	
+
 	subTicketsToPrint := make(map[string]*models.SubTicket)
 	needsDBUpdate := false
 
@@ -805,7 +935,7 @@ func (h *Handler) PrintKitchen(c *fiber.Ctx) error {
 					break
 				}
 			}
-			
+
 			if !foundInDB {
 				entity := models.EntityKitchen
 				unmappedItems[entity] = append(unmappedItems[entity], item)
@@ -836,7 +966,7 @@ func (h *Handler) PrintKitchen(c *fiber.Ctx) error {
 			Status:           models.SubTicketPending,
 			CreatedAt:        now,
 		}
-		
+
 		order.SubTickets = append(order.SubTickets, st)
 		subTicketsToPrint[st.SubTicketID] = &order.SubTickets[len(order.SubTickets)-1]
 		needsDBUpdate = true
@@ -868,7 +998,7 @@ func (h *Handler) PrintKitchen(c *fiber.Ctx) error {
 
 	for _, st := range subTicketsToPrint {
 		h.hub.BroadcastKDSNewSubticket(st.EntityID, *st)
-		
+
 		if err := h.printer.PrintSubTicket(*st); err != nil {
 			log.Printf("[ORDER] print failed for sub-ticket %s: %v", st.SubTicketID, err)
 			printErrors = append(printErrors, err)
@@ -981,12 +1111,32 @@ func (h *Handler) CancelOrder(c *fiber.Ctx) error {
 		"reason":   req.Reason,
 	})
 
+	// Push a bell notification for the cancellation
+	cancelNotif := models.Notification{
+		ID:            uuid.NewString(),
+		Type:          "order",
+		Message:       fmt.Sprintf("Order #%s was cancelled", orderID),
+		TargetID:      orderID,
+		ActionContext: "view_kds",
+		WorkspaceID:   func() string {
+			if order != nil {
+				return string(order.WorkspaceID)
+			}
+			return ""
+		}(),
+		Severity: "WARNING",
+	}
+	if addErr := h.db.AddNotification(&cancelNotif); addErr == nil {
+		h.hub.BroadcastNotification(cancelNotif, "")
+	}
+
 	log.Printf("[ORDER] Order %s cancelled (reason: %s)", orderID, req.Reason)
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": "cancelled", "order_id": orderID})
 }
 
 type updateOrderNotesRequest struct {
 	ServerNotes string `json:"server_notes"`
+	Notes       string `json:"notes"`
 }
 
 // UpdateOrderNotes persists the waitress notepad text attached to an order.
@@ -1013,6 +1163,9 @@ func (h *Handler) UpdateOrderNotes(c *fiber.Ctx) error {
 	}
 
 	notes := strings.TrimSpace(req.ServerNotes)
+	if notes == "" {
+		notes = strings.TrimSpace(req.Notes)
+	}
 	if err := h.db.UpdateOrderNotes(orderID, notes); err != nil {
 		log.Printf("[ORDER] notes update failed for %s: %v", orderID, err)
 		if errors.Is(err, database.ErrOrderNotFound) {
@@ -1055,7 +1208,7 @@ func (h *Handler) PrintGrill(c *fiber.Ctx) error {
 	}
 
 	now := time.Now()
-	
+
 	subTicketsToPrint := make(map[string]*models.SubTicket)
 	needsDBUpdate := false
 
@@ -1078,7 +1231,7 @@ func (h *Handler) PrintGrill(c *fiber.Ctx) error {
 					break
 				}
 			}
-			
+
 			if !foundInDB {
 				entity := models.EntityGrill
 				unmappedItems[entity] = append(unmappedItems[entity], item)
@@ -1104,7 +1257,6 @@ func (h *Handler) PrintGrill(c *fiber.Ctx) error {
 	}
 	log.Printf("[ORDER] PrintGrill resolved grillPrinterID=%s for workspace=%s, unmapped=%d", grillPrinterID, req.WorkspaceID, len(unmappedItems))
 
-
 	for entityID, items := range unmappedItems {
 		var targetPrinterIDs []string
 		if grillPrinterID != "" {
@@ -1124,7 +1276,7 @@ func (h *Handler) PrintGrill(c *fiber.Ctx) error {
 			Status:           models.SubTicketPending,
 			CreatedAt:        now,
 		}
-		
+
 		order.SubTickets = append(order.SubTickets, st)
 		subTicketsToPrint[st.SubTicketID] = &order.SubTickets[len(order.SubTickets)-1]
 		needsDBUpdate = true
@@ -1156,7 +1308,7 @@ func (h *Handler) PrintGrill(c *fiber.Ctx) error {
 
 	for _, st := range subTicketsToPrint {
 		h.hub.BroadcastKDSNewSubticket(st.EntityID, *st)
-		
+
 		if err := h.printer.PrintSubTicket(*st); err != nil {
 			log.Printf("[ORDER] print failed for sub-ticket %s: %v", st.SubTicketID, err)
 			printErrors = append(printErrors, err)
@@ -1179,12 +1331,12 @@ func (h *Handler) PrintGrill(c *fiber.Ctx) error {
 
 func (h *Handler) TransferOrder(c *fiber.Ctx) error {
 	orderID := c.Params("orderID")
-	
+
 	var req struct {
 		TableID   string `json:"table_id"`
 		TableName string `json:"table_name"`
 	}
-	
+
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid request body"})
 	}
@@ -1247,12 +1399,12 @@ func (h *Handler) GetUnpaidOrdersReport(c *fiber.Ctx) error {
 	}
 
 	type UnpaidReportItem struct {
-		OrderID     string               `json:"order_id"`
-		OrderNumber int                  `json:"order_number"`
-		CreatedAt   string               `json:"created_at"`
-		WaiterName  string               `json:"waiter_name"`
-		Total       float64              `json:"total"`
-		Items       []models.OrderItem   `json:"items"`
+		OrderID     string             `json:"order_id"`
+		OrderNumber int                `json:"order_number"`
+		CreatedAt   string             `json:"created_at"`
+		WaiterName  string             `json:"waiter_name"`
+		Total       float64            `json:"total"`
+		Items       []models.OrderItem `json:"items"`
 	}
 
 	var unpaid []UnpaidReportItem

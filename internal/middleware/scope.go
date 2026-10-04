@@ -38,6 +38,17 @@ type UserScope struct {
 
 // CanAccessWorkspace returns true if the user can access the given workspace.
 func (s *UserScope) CanAccessWorkspace(workspaceID string) bool {
+	if s.Role == models.RoleAIAssistant {
+		perms, ok := models.RolePermissions[s.Role]
+		if ok {
+			for _, allowed := range perms.WorkspaceAccess {
+				if string(allowed) == workspaceID {
+					return true
+				}
+			}
+		}
+		return false
+	}
 	if s.IsGlobal {
 		return true
 	}
@@ -173,6 +184,12 @@ func ScopeGuard() fiber.Handler {
 			// Kitchen staff: fulfillment-only access to both workspaces
 			scope.IsKitchen = true
 			scope.WorkspaceScope = "" // Empty but IsKitchen = true
+
+		case models.RoleAIAssistant:
+			// AI Assistant acts across all permitted workspaces
+			scope.IsGlobal = true
+			scope.WorkspaceScope = ""
+			log.Printf("[SCOPE CHECK] AI Assistant GLOBAL access")
 
 		case models.RoleRestaurantStaff:
 			// Restaurant staff: scoped to Restaurant workspace

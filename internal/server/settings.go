@@ -295,3 +295,31 @@ func (h *SettingsHandler) LaunchCFD(c *fiber.Ctx) error {
 
 	return c.JSON(fiber.Map{"success": true, "message": "CFD launched in Kiosk Mode"})
 }
+
+type aiToggleRequest struct {
+	Enabled bool `json:"enabled"`
+}
+
+func (h *SettingsHandler) ToggleAI(c *fiber.Ctx) error {
+	var req aiToggleRequest
+	if err := c.BodyParser(&req); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, "invalid payload")
+	}
+	err := h.db.UpdateSettingsScoped("", map[string]interface{}{"ai_enabled": req.Enabled})
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, "failed to update settings")
+	}
+	h.hub.BroadcastSettingsUpdated(map[string]interface{}{"ai_enabled": req.Enabled})
+	return c.JSON(fiber.Map{"status": "success", "ai_enabled": req.Enabled})
+}
+
+func (h *SettingsHandler) IsAIEnabled() bool {
+	settings, err := h.db.GetSettingsScoped("")
+	if err != nil {
+		return true // Default to enabled on error
+	}
+	if enabled, ok := settings["ai_enabled"].(bool); ok {
+		return enabled
+	}
+	return true // Default to enabled if not set
+}

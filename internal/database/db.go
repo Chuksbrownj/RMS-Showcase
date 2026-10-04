@@ -1,6 +1,7 @@
 package database
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"time"
@@ -177,6 +178,9 @@ type DB interface {
 	GetPrintJob(id string) (models.PrintJob, error)
 	UpdatePrintJobStatus(id string, status models.PrintJobStatus, errorMsg string) error
 	DeletePrintJob(id string) error
+
+	// Raw DB access for internal extensions
+	RawDB() *sql.DB
 
 	Close()
 }

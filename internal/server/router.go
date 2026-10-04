@@ -10,6 +10,10 @@ import (
 	"github.com/gofiber/fiber/v2/middleware/filesystem"
 
 	"github.com/officialmsc/rms/frontend"
+	"github.com/officialmsc/rms/internal/ai"
+	"github.com/officialmsc/rms/internal/attendance"
+	"github.com/officialmsc/rms/internal/biometrics"
+	"github.com/officialmsc/rms/internal/cloudflared"
 	"github.com/officialmsc/rms/internal/dashboard"
 	"github.com/officialmsc/rms/internal/middleware"
 	"github.com/officialmsc/rms/internal/models"
@@ -17,12 +21,9 @@ import (
 	"github.com/officialmsc/rms/internal/security"
 	"github.com/officialmsc/rms/internal/transactions"
 	wshub "github.com/officialmsc/rms/internal/websocket"
-	"github.com/officialmsc/rms/internal/biometrics"
-	"github.com/officialmsc/rms/internal/attendance"
-	"github.com/officialmsc/rms/internal/cloudflared"
 )
 
-func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler *orders.Handler, wsHandler *wshub.Handler, authHandler *AuthHandler, inventoryHandler *InventoryHandler, staffHandler *StaffHandler, settingsHandler *SettingsHandler, txHandler *transactions.Handler, printerHandler *PrinterHandler, xprinterHandler *XprinterHandler, dashboardHandler *dashboard.Handler, biometricHandler *biometrics.Handler, attendanceHandler *attendance.Handler, tunnelHandler *TunnelHandler, notificationHandler *NotificationHandler, tableHandler *TableHandler, cfSup *cloudflared.Supervisor, diagnosticHandler *DiagnosticHandler) {
+func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler *orders.Handler, wsHandler *wshub.Handler, authHandler *AuthHandler, inventoryHandler *InventoryHandler, staffHandler *StaffHandler, settingsHandler *SettingsHandler, txHandler *transactions.Handler, printerHandler *PrinterHandler, xprinterHandler *XprinterHandler, dashboardHandler *dashboard.Handler, biometricHandler *biometrics.Handler, attendanceHandler *attendance.Handler, tunnelHandler *TunnelHandler, notificationHandler *NotificationHandler, tableHandler *TableHandler, cfSup *cloudflared.Supervisor, diagnosticHandler *DiagnosticHandler, aiHandler *ai.AIHandler) {
 	app.Get("/health", healthCheck)
 
 	// Explicitly serve PWA assets to bypass any filesystem or middleware quirks
@@ -64,13 +65,22 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	biometricsGroup := app.Group("/api/v1/biometrics", middleware.Auth(sec))
 	biometricsGroup.Post("/enroll/:id", middleware.RequireRole(models.RoleAdmin, models.RoleSuperadmin, models.RoleManager), biometricHandler.Enroll)
 	biometricsGroup.Post("/identify", biometricHandler.Identify)
-	
+
 	timeGroup := app.Group("/api/v1/time")
 	timeGroup.Post("/clock-in", middleware.Auth(sec), attendanceHandler.ClockIn)
 	timeGroup.Post("/clock-out", middleware.Auth(sec), attendanceHandler.ClockOut)
 	timeGroup.Post("/clock-in-biometric", attendanceHandler.ClockInBiometric) // This one handles hardware so it might not need standard JWT auth until after
 
-	api := app.Group("/api/v1", middleware.Auth(sec), middleware.WorkspaceContext(), middleware.ScopeGuard())
+	aiGuard := func(c *fiber.Ctx) error {
+		if c.Locals("user_role") == string(models.RoleAIAssistant) {
+			if !settingsHandler.IsAIEnabled() {
+				return fiber.NewError(fiber.StatusForbidden, "AI Assistant has been temporarily disabled by staff")
+			}
+		}
+		return c.Next()
+	}
+
+	api := app.Group("/api/v1", middleware.Auth(sec), aiGuard, middleware.WorkspaceContext(), middleware.ScopeGuard())
 
 	// POST /auth/override validates a manager/superadmin PIN and records an audit.
 	// Brute-force protection lives inside AuthHandler (failure-only), so that a
@@ -87,7 +97,7 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 
 	// Orders
 	api.Post("/orders",
-		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender),
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender, models.RoleAIAssistant),
 		orderHandler.CreateOrder,
 	)
 	api.Post("/orders/:orderID/append",
@@ -111,15 +121,29 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 		orderHandler.PrintGrill,
 	)
 	api.Get("/orders/:orderID",
-		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender, models.RoleKitchenStaff),
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender, models.RoleKitchenStaff, models.RoleAIAssistant),
 		orderHandler.GetOrder,
 	)
 	api.Get("/orders",
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender, models.RoleKitchenStaff),
 		orderHandler.ListOrders,
 	)
+
+	// AI Management Routes
+	aiGroup := api.Group("/ai")
+	aiGroup.Post("/incoming", aiHandler.HandleIncomingMessage) // Used by Baileys bridge
+	aiGroup.Post("/outgoing", aiHandler.RecordOutgoing)        // Used by Baileys bridge
+	aiGroup.Post("/bridge-log", aiHandler.BridgeLog)           // Bridge diagnostics -> rms_server.log
+	aiGroup.Get("/conversations", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin), aiHandler.GetConversations)
+	aiGroup.Get("/conversations/:phone/messages", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin), aiHandler.GetMessages)
+	aiGroup.Post("/conversations/:phone/state", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin), aiHandler.SetHandlingState)
+	aiGroup.Post("/conversations/:phone/send", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin), aiHandler.SendMessage)
+	aiGroup.Get("/sessions/:id/status", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin), aiHandler.GetSessionStatus)
+	aiGroup.Post("/sessions/:id/start", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin), aiHandler.StartSession)
+	aiGroup.Post("/sessions/:id/logout", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin), aiHandler.LogoutSession)
+
 	api.Get("/inventory",
-		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender, models.RoleKitchenStaff),
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender, models.RoleKitchenStaff, models.RoleAIAssistant),
 		inventoryHandler.List,
 	)
 	api.Put("/inventory/:itemID",
@@ -151,7 +175,7 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 		orderHandler.RetryPrint,
 	)
 	api.Patch("/orders/:orderID/notes",
-		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender),
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender, models.RoleAIAssistant),
 		orderHandler.UpdateOrderNotes,
 	)
 	api.Get("/reports/unpaid-orders",
@@ -212,6 +236,7 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	// Settings
 	api.Get("/settings", settingsHandler.GetSettings)
 	api.Put("/settings", settingsHandler.UpdateSettings)
+	api.Post("/settings/ai-toggle", settingsHandler.ToggleAI)
 	api.Get("/settings/cloud-sync", settingsHandler.GetCloudSyncStatus)
 	api.Post("/settings/cloud-sync", settingsHandler.SetCloudSyncStatus)
 	api.Post("/settings/sync-now", settingsHandler.TriggerSyncNow)
@@ -242,7 +267,7 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
 		printerHandler.DiscoverPrinters,
 	)
-	
+
 	api.Get("/hardware/proxies",
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
 		printerHandler.ListProxyClients,
@@ -335,7 +360,7 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
 		tunnelHandler.Restart,
 	)
-	
+
 	// Cloudflare Quick Tunnel URL
 	api.Get("/tunnel/quick", func(c *fiber.Ctx) error {
 		url := ""

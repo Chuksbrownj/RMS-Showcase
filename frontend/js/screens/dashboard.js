@@ -243,10 +243,6 @@ export function mountDashboard(el) {
       }
     });
 
-    const updateOnlineStatus = () => renderDashboard(el);
-    window.addEventListener('online', updateOnlineStatus);
-    window.addEventListener('offline', updateOnlineStatus);
-
     el.dataset.eventsBound = 'true';
   }
 
@@ -308,7 +304,6 @@ function renderDashboard(el) {
   const filteredTx = getFilteredTransactions();
   const filterStats = transactionStore.getStats(filteredTx);
   const aov = filterStats.count > 0 ? filterStats.revenue / filterStats.count : 0;
-  const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
 
   if (!inventoryStore.isLoaded()) {
     temp.innerHTML = `
@@ -349,20 +344,16 @@ function renderDashboard(el) {
       </div>
       <div style="display:flex; align-items:center; gap:12px;">
         ${invMetrics.lowStockCount > 0 ? `
-          <a href="#/inventory" class="chip" style="background:rgba(255,184,0,0.15); color:#FFB703; border:1px solid rgba(255,184,0,0.4); text-decoration:none; padding:6px 12px; font-size:12px;">
+          <a href="#/inventory" id="dash-low-stock-chip" class="chip" style="background:rgba(255,184,0,0.15); color:#FFB703; border:1px solid rgba(255,184,0,0.4); text-decoration:none; padding:6px 12px; font-size:12px;">
             <span class="material-symbols-outlined" style="font-size:16px;">warning</span> ${invMetrics.lowStockCount} Low Stock
           </a>
+          <style>#dash-low-stock-chip::before { display:none; }</style>
         ` : ''}
         <button id="dash-shift-drawer-btn" class="btn btn-secondary" style="font-size:12px; gap:6px;">
           <span class="material-symbols-outlined" style="font-size:16px;">groups</span>
           Live Shift
           <span style="width:8px; height:8px; border-radius:50%; background:var(--color-tertiary); animation:pulse 2s infinite;"></span>
         </button>
-        <!-- Online/Offline Status -->
-        <div id="dash-online-status" style="display:flex; align-items:center; gap:6px; padding:6px 12px; border-radius:99px; font-size:11px; font-weight:600; background:${isOnline ? 'rgba(75,220,161,0.12)' : 'rgba(255,107,53,0.12)'}; color:${isOnline ? 'var(--color-tertiary-container)' : '#FF6B35'}; border:1px solid ${isOnline ? 'rgba(75,220,161,0.25)' : 'rgba(255,107,53,0.25)'};">
-          <span style="width:7px; height:7px; border-radius:50%; background:currentColor; ${isOnline ? 'animation:pulse 2s infinite;' : ''}"></span>
-          ${isOnline ? 'Online' : 'Offline'}
-        </div>
       </div>
     </header>
 

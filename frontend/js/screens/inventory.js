@@ -8,6 +8,8 @@ import { inventoryStore } from '../inventoryStore.js';
 import { showToast }      from '../main.js';
 import { formatCurrency, getActiveCurrencySymbol } from '../formatCurrency.js';
 import { getWorkspaceId } from '../auth.js';
+import { showConfirm } from '../utils/confirm.js';
+import { resolveItemImage, imgErrorHandler } from '../utils/itemImage.js';
 
 let activeTab = 'ALL'; // 'ALL' | 'BAR' | 'GRILL' | 'FOOD' | 'DRINKS' | 'STANDARD' | 'RAW_INGREDIENTS'
 let searchQuery = '';
@@ -635,12 +637,12 @@ function renderTableBody(el) {
     const recipeCount = Array.isArray(item.recipe) ? item.recipe.length : 0;
 
     return `
-      <tr class="inv-table-row" style="border-bottom:1px solid var(--color-surface-container-high); transition:background 0.15s;">
+      <tr class="inv-table-row" data-item-id="${item.item_id || item.id}" style="border-bottom:1px solid var(--color-surface-container-high); transition:background 0.15s;">
         
         <!-- Product Thumbnail & Name -->
         <td data-label="Product" style="padding:14px 20px;">
           <div style="display:flex; align-items:center; gap:12px;">
-            <img src="${item.image || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=400'}" style="width:44px; height:44px; border-radius:8px; object-fit:cover; border:1px solid var(--color-surface-container-highest);">
+            <img src="${resolveItemImage(item.image, item.name)}" ${imgErrorHandler(item.name)} style="width:44px; height:44px; border-radius:8px; object-fit:cover; border:1px solid var(--color-surface-container-highest);">
             <div>
               <div style="font-weight:800; color:var(--color-on-surface); font-size:14px;">${item.name}</div>
               ${item.isRawIngredient ? `<span class="chip" style="background:rgba(74,207,142,0.15); color:#043A2B; font-weight:700; font-size:10px; padding:1px 6px; border-radius:4px; margin-top:3px; display:inline-block;">Raw Prep Ingredient</span>` : ''}
@@ -844,7 +846,8 @@ function bindEvents(el) {
     const deleteBtn = e.target.closest('.btn-delete-item');
     if (deleteBtn) {
       e.preventDefault();
-      if (confirm('Are you sure you want to delete this inventory item?')) {
+      const ok = await showConfirm('Delete this inventory item?', deleteBtn, { danger: true, okLabel: 'Delete' });
+      if (ok) {
         try {
           await inventoryStore.deleteItem(deleteBtn.dataset.id);
           showToast('Item removed from inventory', 'info');

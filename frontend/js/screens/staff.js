@@ -5,8 +5,9 @@
  */
 
 import { staffStore, generateRoster } from '../staffStore.js';
+import { showConfirm } from '../utils/confirm.js';
 import { showToast } from '../main.js';
-import { getRole, Roles } from '../auth.js';
+import { getRole, Roles, getWorkspaceId } from '../auth.js';
 import { biometricStore } from '../biometricStore.js';
 import { formatCurrency, getActiveCurrencySymbol } from '../formatCurrency.js';
 import { getInitials, getStaffColor }   from '../utils/helpers.js';
@@ -71,12 +72,13 @@ export function mountStaff(el) {
     }
   });
   
-  // Listen for workspace changes and refresh data
+  // Listen for workspace changes and refresh data + roster view
   const handleWorkspaceChange = () => {
     // Re-fetch from API with new scoped JWT (overwrites existing state)
     if (typeof staffStore.syncWithBackend === 'function') {
       staffStore.syncWithBackend();
     }
+    // Immediately repaint the current view (especially roster) to reflect new workspace
     renderCurrentView(el);
   };
   window.addEventListener('rms:workspace-changed', handleWorkspaceChange);
@@ -428,6 +430,15 @@ function bindDirectoryEvents(container) {
 
 let rosterWeekOffset = 0;
 
+/** True if the shift belongs to the given workspace (legacy unscoped shifts resolve via their employee). */
+function shiftInWorkspace(s, ws) {
+  const shiftWs = s.workspace_id || '';
+  if (shiftWs) return shiftWs === ws;
+  const emp = staffStore.getEmployeeById(s.employeeId);
+  const empWs = (emp && emp.workspace_id) || '';
+  return empWs === '' || empWs === ws;
+}
+
 function getRosterWeekStart() {
   const now = new Date();
   const start = new Date(now);
@@ -448,8 +459,21 @@ function renderRoster(container) {
     days.push(d);
   }
 
-  const schedule = staffStore.getSchedule();
-  const publishInfo = staffStore.getRosterPublishStatus();
+  // Task 2: Filter roster display to the active workspace only.
+  // Shifts without a workspace_id (legacy / global) are shown everywhere.
+  const activeWorkspace = getWorkspaceId() || '';
+  const isAllView = !activeWorkspace; // 'All' pill: read-only aggregation of every workspace roster
+  const allSchedule = staffStore.getSchedule();
+  const schedule = allSchedule.filter(s => {
+    if (isAllView) return true; // temporary merged view (never written back)
+    const shiftWs = s.workspace_id || '';
+    if (shiftWs) return shiftWs === activeWorkspace;
+    // Legacy unscoped shift: resolve its workspace through the employee
+    const emp = staffStore.getEmployeeById(s.employeeId);
+    const empWs = (emp && emp.workspace_id) || '';
+    return empWs === '' || empWs === activeWorkspace;
+  });
+  const publishInfo = staffStore.getRosterPublishStatus(activeWorkspace);
   const isPublished = publishInfo.status === 'PUBLISHED';
 
   container.innerHTML = `
@@ -500,12 +524,12 @@ function renderRoster(container) {
         ` : ''}
 
         <!-- Generate Roster Trigger -->
-        <button id="btn-generate-roster" class="btn btn-primary btn-sm" style="background:#FFB703; color:#412d00; font-weight:700; border-radius:var(--radius-md); height:36px; display:flex; align-items:center; gap:6px;">
+        <button id="btn-generate-roster" class="btn btn-primary btn-sm" ${isAllView ? 'disabled title="Select Restaurant or Bar & Grill to generate a roster"' : ''} style="background:#FFB703; color:#412d00; font-weight:700; border-radius:var(--radius-md); height:36px; display:flex; align-items:center; gap:6px; ${isAllView ? 'opacity:0.45; cursor:not-allowed;' : ''}">
           <span class="material-symbols-outlined" style="font-size:18px;">auto_awesome</span>
           <span>Generate Roster</span>
         </button>
 
-        ${schedule.length > 0 ? `
+        ${schedule.length > 0 && !isAllView ? `
           <button id="btn-clear-roster" class="btn btn-danger btn-sm" style="border-radius:99px; height:36px;" title="Clear all shifts">
             <span class="material-symbols-outlined" style="font-size:16px;">delete_sweep</span> Clear
           </button>
@@ -646,25 +670,35 @@ function bindRosterEvents(container) {
   container.querySelector('#roster-today')?.addEventListener('click', () => { rosterWeekOffset = 0; renderRoster(container); });
 
   container.querySelector('#btn-generate-roster')?.addEventListener('click', () => {
+    if (!getWorkspaceId()) { showToast('Select Restaurant or Bar & Grill to generate a roster', 'error'); return; }
     openModal('generateRoster');
   });
 
-  container.querySelector('#btn-clear-roster')?.addEventListener('click', () => {
-    if (confirm('Clear all scheduled shifts?')) {
-      staffStore.clearSchedule();
+  container.querySelector('#btn-clear-roster')?.addEventListener('click', async (e) => {
+    const activeWs = getWorkspaceId() || '';
+    if (!activeWs) { showToast('Select Restaurant or Bar & Grill to clear a roster', 'error'); return; }
+    const wsLabel = activeWs === 'RESTAURANT' ? 'Restaurant' : activeWs === 'BAR_GRILL' ? 'Bar & Grill' : 'all workspaces';
+    const ok = await showConfirm(`Clear all scheduled shifts for ${wsLabel}?`, e.currentTarget, { danger: true, okLabel: 'Clear' });
+    if (ok) {
+      // Only clear shifts belonging to the active workspace.
+      const remaining = staffStore.getSchedule().filter(s => !shiftInWorkspace(s, activeWs));
+      staffStore.setSchedule(remaining);
+      staffStore.unpublishRoster(activeWs);
       showToast('Roster cleared', 'success');
     }
   });
 
   // Publishing Workflow Handlers
   container.querySelector('#btn-publish-roster')?.addEventListener('click', () => {
+    const activeWs = getWorkspaceId() || '';
     const activeUser = staffStore.getActiveEmployees().find(e => e.role === 'SUPERADMIN' || e.role === 'MANAGER') || { name: 'Manager', id: 'emp_004' };
-    staffStore.publishRoster({ managerId: activeUser.id, managerName: activeUser.name });
-    showToast('Roster published! Shift notifications dispatched to active staff.', 'success');
+    staffStore.publishRoster({ managerId: activeUser.id, managerName: activeUser.name, workspaceId: activeWs });
+    showToast(`Roster published! Shift notifications dispatched to active staff${activeWs ? ' in workspace' : ''}.`, 'success');
   });
 
   container.querySelector('#btn-unpublish-roster')?.addEventListener('click', () => {
-    staffStore.unpublishRoster();
+    const activeWs = getWorkspaceId() || '';
+    staffStore.unpublishRoster(activeWs);
     showToast('Roster reverted to draft mode.', 'info');
   });
 
@@ -1927,10 +1961,11 @@ function bindModalEvents(card, type, data) {
     });
 
     // Biometric Removal Button
-    card.querySelector('#btn-remove-bio')?.addEventListener('click', (e) => {
+    card.querySelector('#btn-remove-bio')?.addEventListener('click', async (e) => {
       const btn = e.currentTarget;
       const empId = btn.dataset.id;
-      if (confirm('Remove enrolled fingerprint for this employee?')) {
+      const ok = await showConfirm('Remove enrolled fingerprint for this employee?', btn, { danger: true, okLabel: 'Remove' });
+      if (ok) {
         biometricStore.removeEnrollment(empId);
         showToast('Fingerprint removed', 'info');
         openModal('editEmployee', staffStore.getEmployeeById(empId));
@@ -1994,6 +2029,7 @@ function bindModalEvents(card, type, data) {
         employeeId: empId,
         employeeName: emp ? emp.name : '',
         role: emp ? emp.role : '',
+        workspace_id: getWorkspaceId() || (emp && emp.workspace_id) || '',
         date: data.date,
         startTime,
         endTime,
@@ -2048,18 +2084,41 @@ function bindModalEvents(card, type, data) {
         return;
       }
 
-      const allEmployees = staffStore.getActiveEmployees().filter(e => selectedRoles.includes(e.role));
-      
+      // Task 1: Filter eligible staff to the active workspace only.
+      // Global staff (workspace_id='') are included in every workspace.
+      const activeWs = getWorkspaceId() || '';
+      if (!activeWs) { showToast('Select Restaurant or Bar & Grill to generate a roster', 'error'); return; }
+      const allEmployees = staffStore.getActiveEmployees().filter(e => {
+        if (!selectedRoles.includes(e.role)) return false;
+        if (e.workspace_id === 'GLOBAL') return false; // Task 4: Exclude Global/Bot accounts
+        if (!activeWs) return true; // global/superadmin sees all staff
+        const empWs = e.workspace_id || '';
+        return empWs === '' || empWs === activeWs;
+      });
+
+      if (allEmployees.length === 0) {
+        showToast('No eligible staff in the active workspace for the selected roles. Assign staff to this workspace first.', 'error');
+        return;
+      }
+
       const offDaysRaw = parseInt(card.querySelector('#roster-off-days')?.value, 10);
       const targetOffDays = isNaN(offDaysRaw) ? 2 : Math.max(0, Math.min(6, offDaysRaw));
       
       // Persist the selected off-days setting
       staffStore.setRosterTargetOffDays(targetOffDays);
 
-      const newSchedule = generateRoster(start, end, allEmployees, selectedRoles, shiftConfigs, targetOffDays);
+      const newSchedule = generateRoster(start, end, allEmployees, selectedRoles, shiftConfigs, targetOffDays, activeWs);
 
-      // Merge with existing non-overlapping shifts
-      const existingSchedule = staffStore.getSchedule().filter(s => s.date < start || s.date > end);
+      // Task 1: Stamp workspace_id on every generated shift so they stay scoped.
+      if (activeWs) {
+        newSchedule.forEach(s => { s.workspace_id = activeWs; });
+      }
+
+      // Keep everything outside the date range, and shifts of OTHER workspaces inside it.
+      const existingSchedule = staffStore.getSchedule().filter(s => {
+        if (s.date < start || s.date > end) return true;
+        return !shiftInWorkspace(s, activeWs);
+      });
       staffStore.setSchedule([...existingSchedule, ...newSchedule]);
 
       showToast(`Generated ${newSchedule.length} shifts for ${selectedRoles.length} role(s)`, 'success');

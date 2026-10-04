@@ -32,9 +32,17 @@ class KdsStore {
           if (order.status === 'CANCELLED' || order.status === 'COMPLETED' || order.status === 'PAID') {
             continue;
           }
+          // The API returns parsed `sub_tickets` / `items` arrays. The raw
+          // `*_json` string forms are only kept as a fallback for older responses.
           let subTickets = [];
           try {
-            subTickets = typeof order.sub_tickets_json === 'string' ? JSON.parse(order.sub_tickets_json) : (order.sub_tickets_json || order.SubTickets || []);
+            if (Array.isArray(order.sub_tickets)) {
+              subTickets = order.sub_tickets;
+            } else if (typeof order.sub_tickets_json === 'string') {
+              subTickets = JSON.parse(order.sub_tickets_json);
+            } else if (Array.isArray(order.SubTickets)) {
+              subTickets = order.SubTickets;
+            }
           } catch (_) {}
 
           if (Array.isArray(subTickets) && subTickets.length > 0) {
@@ -45,12 +53,22 @@ class KdsStore {
               this.ingestSubTicket(st);
             }
           } else {
+            let items = [];
+            try {
+              if (Array.isArray(order.items)) {
+                items = order.items;
+              } else if (typeof order.items_json === 'string') {
+                items = JSON.parse(order.items_json);
+              } else if (Array.isArray(order.Items)) {
+                items = order.Items;
+              }
+            } catch (_) {}
             this.ingestSubTicket({
               id: order.order_id,
               order_id: order.order_id,
               table_id: order.table_id,
               status: order.status,
-              items: typeof order.items_json === 'string' ? JSON.parse(order.items_json) : (order.items_json || order.Items || [])
+              items
             });
           }
         }
@@ -84,6 +102,15 @@ class KdsStore {
     return JSON.parse(JSON.stringify(DEFAULT_TICKETS));
   }
 
+  /**
+   * Clear the board. Used when switching workspace so tickets from the
+   * previous workspace are dropped before the scoped re-sync.
+   */
+  reset() {
+    this.state = JSON.parse(JSON.stringify(DEFAULT_TICKETS));
+    this._notify();
+  }
+
   _save(state) {
     try {
       if (typeof localStorage !== 'undefined') {
@@ -112,7 +139,7 @@ class KdsStore {
 
   getTicketById(id) {
     for (const list of ['pending', 'preparing', 'ready']) {
-      const t = this.state[list].find(x => x.id === id);
+      const t = this.state[list].find(x => String(x.id) === String(id));
       if (t) return t;
     }
     return null;
@@ -151,6 +178,7 @@ class KdsStore {
       id: ticketId || `sub_${Date.now().toString().slice(-6)}`,
       orderId: st.parent_order_id || st.order_id || st.orderId || (() => { const c='0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'; let s=''; for(let i=0;i<6;i++) s+=c[Math.floor(Math.random()*c.length)]; return s; })(),
       table: st.table_id || st.table || '12',
+      tableLabel: st.table_label || st.tableLabel || '',
       orderType: st.order_type || st.orderType || 'DINE_IN',
       originWorkspace: st.origin_workspace || st.originWorkspace || '',
       entity_id: st.entity_id || st.entityId || '',
@@ -165,7 +193,16 @@ class KdsStore {
       time: 'Just now',
       status: st.status || 'PENDING',
       prepStartTime: null,
-      arrivedAt: Date.now()
+      // Preserve the real order time so the waiting timer survives a re-sync
+      // (e.g. switching workspace) instead of resetting to 00m 00s.
+      arrivedAt: (() => {
+        const created = st.created_at || st.createdAt || st.created;
+        if (created) {
+          const t = new Date(created).getTime();
+          if (!isNaN(t)) return t;
+        }
+        return Date.now();
+      })()
     };
 
     if (newTicket.status === 'PREPARING') {
@@ -186,7 +223,7 @@ class KdsStore {
     let target = null;
 
     for (const listName of ['pending', 'preparing', 'ready']) {
-      const idx = this.state[listName].findIndex(t => t.id === id);
+      const idx = this.state[listName].findIndex(t => String(t.id) === String(id));
       if (idx !== -1) {
         target = this.state[listName].splice(idx, 1)[0];
         break;
@@ -249,7 +286,7 @@ class KdsStore {
   removeTicket(id) {
     let target = null;
     for (const listName of ['pending', 'preparing', 'ready']) {
-      const idx = this.state[listName].findIndex(t => t.id === id || t.orderId === id);
+      const idx = this.state[listName].findIndex(t => String(t.id) === String(id) || String(t.orderId) === String(id));
       if (idx !== -1) {
         target = this.state[listName].splice(idx, 1)[0];
         break;

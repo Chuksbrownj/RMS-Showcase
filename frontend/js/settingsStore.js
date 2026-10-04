@@ -245,26 +245,23 @@ class SettingsStore {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
       // Attempt to sync to backend only if authenticated
       if (isAuthenticated() && getToken()) {
-        // Send structured settings to backend
-        const payload = {
-          // Global settings (flat keys for backwards compatibility)
-          business_name:   state.global?.businessName,
-          currency_symbol: state.global?.currencySymbol,
-          currency_code:   state.global?.currencyCode || 'NGN',
-          tax_rate:        String(state.taxes?.globalTaxRate ?? state.global?.defaultTaxRate ?? 5),
-          phone:           state.global?.phone,
-          email:           state.global?.email,
-          address:         state.global?.address,
-          // Full structured state
-          global:          state.global,
-          workspaces:      state.workspaces,
-          kitchen:         state.kitchen,
-          taxes:           state.taxes,
-          receipts:        state.receipts,
-          hardware:        state.hardware,
-          cfd:             state.cfd,
-        };
-        updateSettings(payload).catch(() => {});
+        // Debounce backend sync to prevent rapid-fire updates
+        if (this._syncTimeout) clearTimeout(this._syncTimeout);
+        this._syncTimeout = setTimeout(() => {
+          // Only send flat keys that are safe to compare on the backend.
+          // Sending full nested objects causes false "changes" due to
+          // JSON key ordering, injected fields (tunnel URL), etc.
+          const payload = {
+            business_name:   state.global?.businessName,
+            currency_symbol: state.global?.currencySymbol,
+            currency_code:   state.global?.currencyCode || 'NGN',
+            tax_rate:        String(state.taxes?.globalTaxRate ?? state.global?.defaultTaxRate ?? 5),
+            phone:           state.global?.phone,
+            email:           state.global?.email,
+            address:         state.global?.address,
+          };
+          updateSettings(payload).catch(() => {});
+        }, 2000); // 2-second debounce
       }
     } catch (e) {
       console.warn('Failed to save settings:', e);
@@ -504,6 +501,7 @@ class SettingsStore {
   updateKitchen(updates) {
     this.state.kitchen = { ...this.state.kitchen, ...updates };
     this._notify();
+    updateSettings({ kitchen: this.state.kitchen }).catch(() => {});
   }
 
   updateTaxes(updates) {
@@ -513,21 +511,25 @@ class SettingsStore {
     if (updates.globalTaxRate != null) this.state.global.defaultTaxRate = updates.globalTaxRate;
     if (updates.taxInclusive != null) this.state.global.defaultTaxInclusive = updates.taxInclusive;
     this._notify();
+    updateSettings({ taxes: this.state.taxes }).catch(() => {});
   }
 
   updateReceipts(updates) {
     this.state.receipts = { ...this.state.receipts, ...updates };
     this._notify();
+    updateSettings({ receipts: this.state.receipts }).catch(() => {});
   }
 
   updateHardware(updates) {
     this.state.hardware = { ...this.state.hardware, ...updates };
     this._notify();
+    updateSettings({ hardware: this.state.hardware }).catch(() => {});
   }
 
   updateCFD(updates) {
     this.state.cfd = { ...this.state.cfd, ...updates };
     this._notify();
+    updateSettings({ cfd: this.state.cfd }).catch(() => {});
   }
 
   /* ── CFD Carousel Helpers ──────────────────────────────────────────────── */

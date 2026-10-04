@@ -8,6 +8,7 @@
  */
 
 import { transactionStore } from '../transactionStore.js';
+import { showConfirm } from '../utils/confirm.js';
 import { printQueueStore } from '../printQueueStore.js';
 import { staffStore } from '../staffStore.js';
 import { showToast } from '../main.js';
@@ -28,6 +29,10 @@ let selectedPaymentMethod = 'ALL';
 let selectedTransactionStatus = 'ALL';
 let customStart = '';
 let customEnd = '';
+
+// Export modal state
+let exportModalOpen = false;
+let exportRange = { start: '', end: '', startTime: '', endTime: '' };
 
 const PAYMENT_METHODS = [
   { id: 'ALL',    label: 'All Methods', icon: 'account_balance_wallet' },
@@ -375,6 +380,59 @@ function renderTransactions(el) {
         </div>
       ` : filtered.map(tx => renderTransactionCard(tx)).join('')}
     </div>
+  </div>
+
+  <!-- Export CSV Range Modal -->
+  <div id="export-modal-overlay" style="display:${exportModalOpen ? 'flex' : 'none'}; position:fixed; inset:0; z-index:200; justify-content:flex-end; pointer-events:none;">
+    <div class="modal-card" style="pointer-events:auto; width:400px; max-width:90vw; height:100%; background:var(--color-surface-container); border-left:1px solid var(--color-surface-container-high); padding:24px; overflow-y:auto; animation:slideInRight 0.25s ease-out; box-shadow:-4px 0 24px rgba(0,0,0,0.3);">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; border-bottom:1px solid var(--color-surface-container-high); padding-bottom:12px;">
+        <div style="display:flex; align-items:center; gap:8px;">
+          <span class="material-symbols-outlined" style="font-size:24px; color:#FFB703;">download</span>
+          <h3 class="text-headline-sm">Export CSV</h3>
+        </div>
+        <button class="btn-icon" id="export-modal-close"><span class="material-symbols-outlined">close</span></button>
+      </div>
+
+      <!-- Quick Presets -->
+      <div style="display:flex; flex-direction:column; gap:14px;">
+        <div>
+          <label class="text-label-md text-on-surface-variant block mb-2">Quick Range</label>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+            <button class="export-preset-btn" data-preset="today" style="padding:10px; border-radius:10px; border:1px solid var(--color-surface-container-high); background:var(--color-surface-container-low); color:var(--color-on-surface); font-size:12px; font-weight:600; cursor:pointer;">Today</button>
+            <button class="export-preset-btn" data-preset="yesterday" style="padding:10px; border-radius:10px; border:1px solid var(--color-surface-container-high); background:var(--color-surface-container-low); color:var(--color-on-surface); font-size:12px; font-weight:600; cursor:pointer;">Yesterday</button>
+            <button class="export-preset-btn" data-preset="week" style="padding:10px; border-radius:10px; border:1px solid var(--color-surface-container-high); background:var(--color-surface-container-low); color:var(--color-on-surface); font-size:12px; font-weight:600; cursor:pointer;">This Week</button>
+            <button class="export-preset-btn" data-preset="all" style="padding:10px; border-radius:10px; border:1px solid var(--color-surface-container-high); background:var(--color-surface-container-low); color:var(--color-on-surface); font-size:12px; font-weight:600; cursor:pointer;">All Time</button>
+          </div>
+        </div>
+
+        <div style="border-top:1px solid var(--color-surface-container-high); padding-top:14px;">
+          <label class="text-label-md text-on-surface-variant block mb-2">Custom Range</label>
+          <div style="display:flex; flex-direction:column; gap:10px;">
+            <div>
+              <label class="text-label-md text-on-surface-variant block mb-1" style="font-size:11px;">From Date</label>
+              <input type="date" id="export-start-date" class="input" value="${exportRange.start}" style="width:100%;">
+            </div>
+            <div>
+              <label class="text-label-md text-on-surface-variant block mb-1" style="font-size:11px;">From Time (optional)</label>
+              <input type="time" id="export-start-time" class="input" value="${exportRange.startTime}" style="width:100%;">
+            </div>
+            <div>
+              <label class="text-label-md text-on-surface-variant block mb-1" style="font-size:11px;">To Date</label>
+              <input type="date" id="export-end-date" class="input" value="${exportRange.end}" style="width:100%;">
+            </div>
+            <div>
+              <label class="text-label-md text-on-surface-variant block mb-1" style="font-size:11px;">To Time (optional)</label>
+              <input type="time" id="export-end-time" class="input" value="${exportRange.endTime}" style="width:100%;">
+            </div>
+          </div>
+        </div>
+
+        <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:16px; padding-top:14px; border-top:1px solid var(--color-surface-container-high);">
+          <button class="btn btn-secondary" id="export-modal-cancel">Cancel</button>
+          <button class="btn btn-primary" id="export-modal-confirm" style="background:#FFB703; color:#412d00; font-weight:700;">Export</button>
+        </div>
+      </div>
+    </div>
   </div>`;
 
   // Bind filter events
@@ -389,8 +447,52 @@ function bindFilterEvents(el) {
     openCashDrawerAuditModal({ mode: 'Z_REPORT' });
   });
 
-  // Export CSV trigger
-  el.querySelector('#btn-export-transactions')?.addEventListener('click', async () => {
+  // Export CSV trigger — opens range modal
+  el.querySelector('#btn-export-transactions')?.addEventListener('click', () => {
+    // Default to currently active filter range
+    const today = new Date().toISOString().split('T')[0];
+    exportRange = { start: customStart || today, end: customEnd || today, startTime: '', endTime: '' };
+    exportModalOpen = true;
+    renderTransactions(el);
+  });
+
+  // Export modal — close
+  el.querySelector('#export-modal-close')?.addEventListener('click', () => {
+    exportModalOpen = false;
+    renderTransactions(el);
+  });
+  el.querySelector('#export-modal-cancel')?.addEventListener('click', () => {
+    exportModalOpen = false;
+    renderTransactions(el);
+  });
+
+  // Export modal — preset buttons
+  el.querySelectorAll('.export-preset-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const preset = btn.dataset.preset;
+      const now = new Date();
+      const todayStr = now.toISOString().split('T')[0];
+      const yesterday = new Date(now - 86400000).toISOString().split('T')[0];
+      const weekStart = new Date(now - 7 * 86400000).toISOString().split('T')[0];
+
+      switch (preset) {
+        case 'today':     exportRange = { start: todayStr, end: todayStr, startTime: '', endTime: '' }; break;
+        case 'yesterday': exportRange = { start: yesterday, end: yesterday, startTime: '', endTime: '' }; break;
+        case 'week':      exportRange = { start: weekStart, end: todayStr, startTime: '', endTime: '' }; break;
+        case 'all':       exportRange = { start: '', end: '', startTime: '', endTime: '' }; break;
+      }
+      renderTransactions(el);
+    });
+  });
+
+  // Export modal — input tracking
+  el.querySelector('#export-start-date')?.addEventListener('input', (e) => { exportRange.start = e.target.value; });
+  el.querySelector('#export-end-date')?.addEventListener('input', (e) => { exportRange.end = e.target.value; });
+  el.querySelector('#export-start-time')?.addEventListener('input', (e) => { exportRange.startTime = e.target.value; });
+  el.querySelector('#export-end-time')?.addEventListener('input', (e) => { exportRange.endTime = e.target.value; });
+
+  // Export modal — confirm export
+  el.querySelector('#export-modal-confirm')?.addEventListener('click', async () => {
     try {
       const ws = typeof getWorkspaceId === 'function' ? getWorkspaceId() : '';
       const headers = {
@@ -399,28 +501,40 @@ function bindFilterEvents(el) {
       if (ws) {
         headers['X-Workspace-ID'] = ws;
       }
-      
-      const res = await fetch('/api/v1/transactions/export', { headers });
+
+      // Build query params for date range
+      const params = new URLSearchParams();
+      if (exportRange.start) params.set('start', exportRange.start);
+      if (exportRange.end) params.set('end', exportRange.end);
+      if (exportRange.startTime) params.set('startTime', exportRange.startTime);
+      if (exportRange.endTime) params.set('endTime', exportRange.endTime);
+      const queryString = params.toString();
+
+      const res = await fetch(`/api/v1/transactions/export${queryString ? '?' + queryString : ''}`, { headers });
       if (!res.ok) throw new Error('Export failed with status ' + res.status);
-      
+
       const blob = await res.blob();
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.style.display = 'none';
       a.href = url;
-      
+
       let filename = `transactions_export_${new Date().toISOString().split('T')[0]}.csv`;
       const contentDisposition = res.headers.get('Content-Disposition');
       if (contentDisposition) {
         const match = contentDisposition.match(/filename="?([^"]+)"?/);
         if (match && match[1]) filename = match[1];
       }
-      
+
       a.download = filename;
       document.body.appendChild(a);
       a.click();
       window.URL.revokeObjectURL(url);
       a.remove();
+
+      exportModalOpen = false;
+      renderTransactions(el);
+      showToast('CSV exported successfully', 'success');
     } catch (err) {
       if (typeof showToast === 'function') showToast('Failed to export transactions', 'error');
       console.error('[Export]', err);
@@ -503,9 +617,10 @@ function bindFilterEvents(el) {
 
   // Print Queue Dismiss
   el.querySelectorAll('.tx-btn-dismiss').forEach(btn => {
-    btn.addEventListener('click', async () => {
+    btn.addEventListener('click', async (e) => {
       const id = btn.dataset.id;
-      if (confirm('Dismiss this failed print job? It will be removed from the queue permanently.')) {
+      const ok = await showConfirm('Dismiss this failed print job? It will be removed from the queue permanently.', e.currentTarget, { danger: true, okLabel: 'Dismiss' });
+      if (ok) {
         btn.disabled = true;
         try {
           await printQueueStore.deleteJob(id);
@@ -609,7 +724,7 @@ function renderTransactionCard(tx) {
   const stationsPresent = [...new Set((tx.items || []).map(i => resolveItemCategory(i.item || i)))];
 
   return `
-  <div class="card tx-card" style="background:var(--color-surface); border-radius:16px; overflow:hidden; box-shadow:var(--shadow-card); border:1px solid var(--color-surface-container-high);">
+  <div class="card tx-card" data-order-id="${tx.orderId || tx.id}" style="background:var(--color-surface); border-radius:16px; overflow:hidden; box-shadow:var(--shadow-card); border:1px solid var(--color-surface-container-high);">
     <!-- Card Header -->
     <div style="padding:16px 20px; display:flex; justify-content:space-between; align-items:flex-start; gap:16px;">
       <div style="display:flex; align-items:center; gap:12px;">

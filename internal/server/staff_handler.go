@@ -201,20 +201,25 @@ func (h *StaffHandler) Update(c *fiber.Ctx) error {
 	// GAP-B3: Enforce workspace isolation on staff update.
 	// Fetch the target staff member's workspace and reject the update if the
 	// caller's scope does not cover that workspace.
+	// SUPERADMIN/ADMIN and self-edits are always allowed regardless of scope.
 	scope := middleware.GetScope(c)
 	if scope != nil && !scope.IsGlobal {
-		targetWS, err := h.db.GetStaffWorkspaceID(userID)
-		if err != nil {
-			return fiber.NewError(fiber.StatusNotFound, "staff member not found")
-		}
-		// Kitchen staff have no workspace — only global users or Kitchen Staff
-		// themselves can manage them. Scoped workspace managers cannot.
-		if targetWS == "" && !scope.IsKitchen {
-			// Target is a global/kitchen staff member — only global admins can edit
-			return fiber.NewError(fiber.StatusForbidden, "access denied: cannot modify global or kitchen staff from a workspace scope")
-		}
-		if targetWS != "" && !scope.CanAccessWorkspace(targetWS) {
-			return fiber.NewError(fiber.StatusForbidden, "access denied to this workspace")
+		isPrivilegedRole := scope.Role == models.RoleSuperadmin || scope.Role == models.RoleAdmin
+		isSelfEdit := scope.UserID == userID
+		if !isPrivilegedRole && !isSelfEdit {
+			targetWS, err := h.db.GetStaffWorkspaceID(userID)
+			if err != nil {
+				return fiber.NewError(fiber.StatusNotFound, "staff member not found")
+			}
+			// Kitchen staff have no workspace — only global users or Kitchen Staff
+			// themselves can manage them. Scoped workspace managers cannot.
+			if targetWS == "" && !scope.IsKitchen {
+				// Target is a global/kitchen staff member — only global admins can edit
+				return fiber.NewError(fiber.StatusForbidden, "access denied: cannot modify global or kitchen staff from a workspace scope")
+			}
+			if targetWS != "" && !scope.CanAccessWorkspace(targetWS) {
+				return fiber.NewError(fiber.StatusForbidden, "access denied to this workspace")
+			}
 		}
 	}
 
@@ -259,18 +264,22 @@ func (h *StaffHandler) Delete(c *fiber.Ctx) error {
 	// GAP-B3: Enforce workspace isolation on staff deletion.
 	// Fetch the target staff member's workspace and reject if the caller's
 	// scope does not cover that workspace.
+	// SUPERADMIN/ADMIN are always allowed regardless of scope.
 	scope := middleware.GetScope(c)
 	if scope != nil && !scope.IsGlobal {
-		targetWS, err := h.db.GetStaffWorkspaceID(userID)
-		if err != nil {
-			return fiber.NewError(fiber.StatusNotFound, "staff member not found")
-		}
-		// Global/kitchen staff can only be deleted by global admins
-		if targetWS == "" && !scope.IsKitchen {
-			return fiber.NewError(fiber.StatusForbidden, "access denied: cannot delete global or kitchen staff from a workspace scope")
-		}
-		if targetWS != "" && !scope.CanAccessWorkspace(targetWS) {
-			return fiber.NewError(fiber.StatusForbidden, "access denied to this workspace")
+		isPrivilegedRole := scope.Role == models.RoleSuperadmin || scope.Role == models.RoleAdmin
+		if !isPrivilegedRole {
+			targetWS, err := h.db.GetStaffWorkspaceID(userID)
+			if err != nil {
+				return fiber.NewError(fiber.StatusNotFound, "staff member not found")
+			}
+			// Global/kitchen staff can only be deleted by global admins
+			if targetWS == "" && !scope.IsKitchen {
+				return fiber.NewError(fiber.StatusForbidden, "access denied: cannot delete global or kitchen staff from a workspace scope")
+			}
+			if targetWS != "" && !scope.CanAccessWorkspace(targetWS) {
+				return fiber.NewError(fiber.StatusForbidden, "access denied to this workspace")
+			}
 		}
 	}
 

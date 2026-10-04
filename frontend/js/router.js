@@ -11,6 +11,7 @@ export const ROUTE_PERMISSION_MAP = {
   staff:        'Manage Staff',
   transactions: 'View Reports',
   settings:     'Manage Roles',
+  ai:           'Manage Settings', // Reuse a high-level permission or create one
   cfd:          null, // CFD display can run standalone
 };
 

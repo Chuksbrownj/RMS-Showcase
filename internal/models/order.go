@@ -102,6 +102,8 @@ type CreateOrderRequest struct {
 
 type OrderItemRequest struct {
 	ItemID       string       `json:"item_id"`
+	ItemIDAlt    string       `json:"itemID,omitempty"` // AI Agent sends this
+
 	EntityID     EntityID     `json:"entity_id"`
 	ProductGroup ProductGroup `json:"product_group,omitempty"`
 	Quantity     int          `json:"quantity"`

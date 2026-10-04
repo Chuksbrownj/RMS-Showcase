@@ -37,7 +37,18 @@ func Auth(sec *security.SecurityService) fiber.Handler {
 		}
 
 		if tokenString == "" {
-			log.Printf("[Auth] Missing authorization token")
+			// Local AI Agent Authentication
+			// The compiled Rust agent sends requests from 127.0.0.1 without a JWT.
+			ip := c.IP()
+			host := c.Hostname()
+			if ip == "127.0.0.1" || ip == "::1" || strings.HasPrefix(host, "127.0.0.1") || strings.HasPrefix(host, "localhost") {
+				c.Locals("user_id", "ai_assistant")
+				c.Locals("user_role", string(models.RoleAIAssistant))
+				c.Locals("user_name", "UJ AI Assistant")
+				return c.Next()
+			}
+
+			log.Printf("[Auth] Missing authorization token from IP: %s, Host: %s", ip, host)
 			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "Missing authorization token"})
 		}
 

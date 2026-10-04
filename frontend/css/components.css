@@ -2575,6 +2575,12 @@
   display: none;
 }
 
+/* KDS workspace origin badge — the icon already conveys the workspace,
+   so the .chip::before dot is redundant there. */
+#screen-kds .kds-ws-badge::before {
+  display: none;
+}
+
 /* Status chips also embed a literal 6px dot span in the row template
    (inline style contains border-radius:50%). Hide it too — together with
    ::before this removes the "• •" double dot. */

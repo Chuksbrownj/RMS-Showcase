@@ -119,6 +119,23 @@ func (h *AuthHandler) isStaffOnShift(staffID string) (bool, error) {
 	return h.db.IsStaffOnShift(staffID)
 }
 
+// normalizeWorkspaceID maps the various spellings a staff record may carry for
+// its assigned workspace onto the canonical workspace IDs used in JWT claims.
+// GLOBAL / ALL (or empty) mean "no single workspace" and map to "".
+func normalizeWorkspaceID(ws string) string {
+	n := strings.ToUpper(strings.TrimSpace(ws))
+	n = strings.NewReplacer(" ", "", "_", "", "&", "", "-", "").Replace(n)
+	switch n {
+	case "RESTAURANT":
+		return string(models.WorkspaceRestaurant)
+	case "BARGRILL", "BARANDGRILL":
+		return string(models.WorkspaceBarGrill)
+	case "GLOBAL", "ALL", "":
+		return ""
+	}
+	return strings.TrimSpace(ws)
+}
+
 func (h *AuthHandler) Login(c *fiber.Ctx) error {
 	var req loginRequest
 	if err := c.BodyParser(&req); err != nil {
@@ -164,6 +181,22 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 		// 3. Generate Token and Login (Existing logic)
 		// Look up workspace_id from staff record
 		workspaceID, _ := h.db.GetStaffWorkspaceID(userID)
+		workspaceID = normalizeWorkspaceID(workspaceID)
+
+		// Resolve the identity of the account that ACTUALLY authenticated.
+		// req.Username is only a hint from the login screen (it may be a stale,
+		// pre-selected staff member) and must never be trusted as the identity.
+		displayName := strings.TrimSpace(req.Username)
+		if staffList, lerr := h.db.ListStaff(); lerr == nil {
+			for _, s := range staffList {
+				if s.ID == userID {
+					if strings.TrimSpace(s.Name) != "" {
+						displayName = s.Name
+					}
+					break
+				}
+			}
+		}
 
 		// Use requested workspace if provided and valid for this user's role
 		var effectiveWorkspaceID string
@@ -202,7 +235,7 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 
 		claims := jwt.MapClaims{
 			"sub":          userID,
-			"name":         req.Username,
+			"name":         displayName,
 			"role":         role,
 			"workspace_id": effectiveWorkspaceID,
 			"exp":          time.Now().Add(12 * time.Hour).Unix(),
@@ -215,7 +248,7 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 		tokenString = signed
 		
 		// Task 1: Audit Log for Login
-		go h.db.RecordAuditLog(userID, req.Username, effectiveWorkspaceID, "LOGIN", fmt.Sprintf(`{"module":"System [Staff]","target_entity":"User: %s","username":"%s","context":"Logged in via PIN"}`, req.Username, req.Username), "LOW")
+		go h.db.RecordAuditLog(userID, displayName, effectiveWorkspaceID, "LOGIN", fmt.Sprintf(`{"module":"System [Staff]","target_entity":"User: %s","username":"%s","context":"Logged in via PIN"}`, displayName, displayName), "LOW")
 	} else {
 		// Rust path — already a valid JWT, pass through
 		tokenString = result

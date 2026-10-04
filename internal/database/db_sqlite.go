@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"github.com/google/uuid"
 	"io"
 	"log"
 	"net/http"
@@ -28,8 +29,8 @@ type sqliteDB struct {
 	syncURL        string
 	syncToken      string
 	syncDone       chan struct{}
-	syncPaused     int32            // 1 = paused (atomic)
-	syncEnabled    int32            // 1 = enabled, 0 = disabled (atomic)
+	syncPaused     int32  // 1 = paused (atomic)
+	syncEnabled    int32  // 1 = enabled, 0 = disabled (atomic)
 	encryptCleanup func() // re-encrypts the DB file on close
 }
 
@@ -69,6 +70,30 @@ func Open(path, passphrase string) (DB, error) {
 		return nil, fmt.Errorf("database: seed: %w", err)
 	}
 
+	// Repair superadmin PIN hash if it's empty or invalid but pin_plain is set.
+	// This handles cases where the name was changed but the PIN hash was cleared.
+	rows, _ := s.db.Query(`SELECT id, pin_hash, pin_plain FROM staff WHERE role='SUPERADMIN' AND status='active'`)
+	if rows != nil {
+		defer rows.Close()
+		type repairRow struct{ id, pinHash, pinPlain string }
+		var toRepair []repairRow
+		for rows.Next() {
+			var r repairRow
+			if rows.Scan(&r.id, &r.pinHash, &r.pinPlain) == nil {
+				if r.pinHash == "" && r.pinPlain != "" {
+					toRepair = append(toRepair, r)
+				}
+			}
+		}
+		rows.Close()
+		for _, r := range toRepair {
+			if hash, err := bcrypt.GenerateFromPassword([]byte(r.pinPlain), bcrypt.DefaultCost); err == nil {
+				s.db.Exec(`UPDATE staff SET pin_hash=? WHERE id=?`, string(hash), r.id)
+				log.Printf("[DB] Repaired PIN hash for superadmin %s (from pin_plain)", r.id)
+			}
+		}
+	}
+
 	if passphrase != "" {
 		log.Printf("[DB] opened encrypted pure-Go SQLite database at %s", path)
 	} else {
@@ -87,6 +112,7 @@ func (s *sqliteDB) migrate() error {
 		id                     TEXT PRIMARY KEY,
 		name                   TEXT NOT NULL,
 		role                   TEXT NOT NULL DEFAULT 'WAITER',
+		staff_type             TEXT DEFAULT 'HUMAN',
 		pin_hash               TEXT NOT NULL,
 	pin_plain              TEXT DEFAULT '',
 		email                  TEXT DEFAULT '',
@@ -237,6 +263,7 @@ func (s *sqliteDB) migrate() error {
 	}
 
 	// For existing tables that don't have fingerprint_id or refund columns
+	_, _ = s.db.Exec(`ALTER TABLE staff ADD COLUMN staff_type TEXT DEFAULT 'HUMAN'`)
 	_, _ = s.db.Exec(`ALTER TABLE staff ADD COLUMN fingerprint_id INTEGER DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE staff ADD COLUMN pin_plain TEXT DEFAULT ''`)
 	// Backfill plain PINs for existing staff — set placeholder for those without one
@@ -249,7 +276,7 @@ func (s *sqliteDB) migrate() error {
 	_, _ = s.db.Exec(`ALTER TABLE transactions ADD COLUMN refund_logs TEXT DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE transactions RENAME COLUMN cash_tip_amount TO amount_paid`)
 	_, _ = s.db.Exec(`ALTER TABLE transactions RENAME COLUMN card_tip_amount TO calculated_tip`)
-	_, _ = s.db.Exec(`ALTER TABLE transactions ADD COLUMN amount_paid REAL DEFAULT 0.0`) // fallback if it didn't exist
+	_, _ = s.db.Exec(`ALTER TABLE transactions ADD COLUMN amount_paid REAL DEFAULT 0.0`)    // fallback if it didn't exist
 	_, _ = s.db.Exec(`ALTER TABLE transactions ADD COLUMN calculated_tip REAL DEFAULT 0.0`) // fallback if it didn't exist
 
 	// --- Order-Centric Architecture Schema Updates ---
@@ -435,7 +462,7 @@ func (s *sqliteDB) migrate() error {
 
 	// Add role to printers if missing
 	_, _ = s.db.Exec(`ALTER TABLE printers ADD COLUMN role TEXT DEFAULT 'RECEIPT'`)
-	
+
 	// Add proxy_client_id to printers if missing
 	_, _ = s.db.Exec(`ALTER TABLE printers ADD COLUMN proxy_client_id TEXT DEFAULT ''`)
 
@@ -466,9 +493,15 @@ func (s *sqliteDB) migrate() error {
 		}
 
 		pk := "id"
-		if t == "orders" { pk = "order_id" }
-		if t == "inventory" { pk = "item_id" }
-		if t == "settings" { pk = "key" }
+		if t == "orders" {
+			pk = "order_id"
+		}
+		if t == "inventory" {
+			pk = "item_id"
+		}
+		if t == "settings" {
+			pk = "key"
+		}
 
 		// Recreate the trigger now that the column is guaranteed to exist
 		trigger := fmt.Sprintf(`
@@ -481,8 +514,29 @@ func (s *sqliteDB) migrate() error {
 		END;`, t, t, t, pk, pk)
 		_, _ = s.db.Exec(trigger)
 	}
-	
+
 	_, _ = s.db.Exec(`INSERT OR IGNORE INTO settings (key, value, updated_at) VALUES ('last_cloud_pull', '0', unixepoch())`)
+
+	// AI Conversations and Messages
+	_, _ = s.db.Exec(`
+		CREATE TABLE IF NOT EXISTS ai_conversations (
+			phone TEXT PRIMARY KEY,
+			customer_name TEXT DEFAULT '',
+			handling_state TEXT DEFAULT 'AI_HANDLING',
+			workspace_id TEXT DEFAULT '',
+			linked_order_id TEXT DEFAULT '',
+			last_message_text TEXT DEFAULT '',
+			last_message_at INTEGER DEFAULT 0,
+			updated_at INTEGER DEFAULT (unixepoch())
+		);
+		CREATE TABLE IF NOT EXISTS ai_messages (
+			id TEXT PRIMARY KEY,
+			phone TEXT NOT NULL,
+			is_from_me INTEGER DEFAULT 0,
+			text TEXT DEFAULT '',
+			timestamp INTEGER DEFAULT 0
+		);
+	`)
 
 	return nil
 }
@@ -512,6 +566,7 @@ func (s *sqliteDB) seed() error {
 		id         string
 		name       string
 		role       string
+		staffType  string
 		pin        string
 		payType    string
 		hourlyWage float64
@@ -520,14 +575,15 @@ func (s *sqliteDB) seed() error {
 		startDate  string
 		status     string
 	}{
-		{"emp_004", "Superadmin Root", "SUPERADMIN", "0000", "hourly", 25.00, "admin@midnight.com", "+1 555-0000", "2024-01-01", "active"},
-		{"emp_9775600", "James b", "WAITER", "6381", "monthly", 60000.00, "james@midnight.com", "+1 555-0108", "2025-01-10", "active"},
-		{"emp_6786900", "Sarah bill", "WAITER", "2847", "monthly", 90000.00, "sarah@midnight.com", "+1 555-0109", "2025-02-01", "active"},
-		{"emp_5855200", "sag gree", "WAITER", "5192", "monthly", 70000.00, "sag@midnight.com", "+1 555-0110", "2025-02-15", "active"},
-		{"emp_3226300", "Test Waiter", "WAITER", "1234", "hourly", 15.00, "testwaiter@midnight.com", "+1 555-0111", "2025-03-01", "active"},
-		{"emp_001", "Jenny Wilson", "WAITER", "1234", "hourly", 14.50, "jenny@midnight.com", "+1 555-0101", "2025-03-15", "active"},
-		{"emp_002", "Marco Esposito", "CHEF_BARTENDER", "5678", "hourly", 18.00, "marco@midnight.com", "+1 555-0102", "2024-11-01", "active"},
-		{"emp_003", "Sam Okafor", "MANAGER", "9999", "hourly", 22.00, "sam@midnight.com", "+1 555-0103", "2024-06-20", "active"},
+		{"emp_004", "Superadmin Root", "SUPERADMIN", "HUMAN", "0000", "hourly", 25.00, "admin@midnight.com", "+1 555-0000", "2024-01-01", "active"},
+		{"emp_9775600", "James b", "WAITER", "HUMAN", "6381", "monthly", 60000.00, "james@midnight.com", "+1 555-0108", "2025-01-10", "active"},
+		{"emp_6786900", "Sarah bill", "WAITER", "HUMAN", "2847", "monthly", 90000.00, "sarah@midnight.com", "+1 555-0109", "2025-02-01", "active"},
+		{"emp_5855200", "sag gree", "WAITER", "HUMAN", "5192", "monthly", 70000.00, "sag@midnight.com", "+1 555-0110", "2025-02-15", "active"},
+		{"emp_3226300", "Test Waiter", "WAITER", "HUMAN", "1234", "hourly", 15.00, "testwaiter@midnight.com", "+1 555-0111", "2025-03-01", "active"},
+		{"emp_001", "Jenny Wilson", "WAITER", "HUMAN", "1234", "hourly", 14.50, "jenny@midnight.com", "+1 555-0101", "2025-03-15", "active"},
+		{"emp_002", "Marco Esposito", "CHEF_BARTENDER", "HUMAN", "5678", "hourly", 18.00, "marco@midnight.com", "+1 555-0102", "2024-11-01", "active"},
+		{"emp_003", "Sam Okafor", "MANAGER", "HUMAN", "9999", "hourly", 22.00, "sam@midnight.com", "+1 555-0103", "2024-06-20", "active"},
+		{"ai_assistant", "UJ AI Assistant", "AI_ASSISTANT", "AI", "0000", "salaried", 0.00, "ai@midnight.com", "", "2026-09-28", "active"},
 	}
 
 	for _, emp := range seedStaff {
@@ -536,9 +592,9 @@ func (s *sqliteDB) seed() error {
 			return fmt.Errorf("seed: hash pin for %s: %w", emp.name, err)
 		}
 		_, err = s.db.Exec(`
-			INSERT OR IGNORE INTO staff (id, name, role, pin_hash, pin_plain, email, phone, pay_type, hourly_wage, start_date, status)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			emp.id, emp.name, emp.role, string(hash), emp.pin, emp.email, emp.phone, emp.payType, emp.hourlyWage, emp.startDate, emp.status,
+			INSERT OR IGNORE INTO staff (id, name, role, staff_type, pin_hash, pin_plain, email, phone, pay_type, hourly_wage, start_date, status)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			emp.id, emp.name, emp.role, emp.staffType, string(hash), emp.pin, emp.email, emp.phone, emp.payType, emp.hourlyWage, emp.startDate, emp.status,
 		)
 		if err != nil {
 			return fmt.Errorf("seed: insert staff %s: %w", emp.name, err)
@@ -638,6 +694,10 @@ func (s *sqliteDB) seed() error {
 // ─────────────────────────────────────────────────────────────
 //  Close
 // ─────────────────────────────────────────────────────────────
+
+func (s *sqliteDB) RawDB() *sql.DB {
+	return s.db
+}
 
 func (s *sqliteDB) Close() {
 	// Stop sync worker if running
@@ -1072,7 +1132,6 @@ func (s *sqliteDB) CancelOrder(orderID string) error {
 	s.enqueueSync("orders", "UPDATE", &o)
 	return nil
 }
-
 
 func (s *sqliteDB) UpdateOrderStatus(orderID string, status models.OrderStatus) error {
 	s.mu.Lock()
@@ -1597,26 +1656,50 @@ func (s *sqliteDB) UpdateSettingsScoped(scopeWorkspace string, settings map[stri
 // ─────────────────────────────────────────────────────────────
 
 func (s *sqliteDB) AuthenticateByPin(username, pin string) (string, error) {
-	var id, pinHash, role string
+	// verifyPIN checks a candidate PIN against stored hash/plain values.
+	verifyPIN := func(pinHash, pinPlain, pin string) bool {
+		if pinHash != "" {
+			if bcrypt.CompareHashAndPassword([]byte(pinHash), []byte(pin)) == nil {
+				return true
+			}
+		}
+		return pinPlain == pin
+	}
+
+	var id, pinHash, pinPlain, role string
+
+	// Try 1: lookup by name (case-insensitive, trimmed) and verify PIN.
 	err := s.db.QueryRow(
-		`SELECT id, pin_hash, role FROM staff WHERE name=? AND status='active'`, username,
-	).Scan(&id, &pinHash, &role)
-	if err == sql.ErrNoRows {
-		return "", fmt.Errorf("authentication failed: user not found")
-	}
-	if err != nil {
-		return "", err
+		`SELECT id, pin_hash, pin_plain, role FROM staff WHERE LOWER(TRIM(name))=LOWER(TRIM(?)) AND status='active'`, username,
+	).Scan(&id, &pinHash, &pinPlain, &role)
+	if err == nil && verifyPIN(pinHash, pinPlain, pin) {
+		return id + ":" + role, nil
 	}
 
-	if err := bcrypt.CompareHashAndPassword([]byte(pinHash), []byte(pin)); err != nil {
-		return "", fmt.Errorf("authentication failed: invalid PIN")
+	// Try 2: lookup by role (SUPERADMIN/ADMIN/MANAGER) and verify PIN.
+	err = s.db.QueryRow(
+		`SELECT id, pin_hash, pin_plain, role FROM staff WHERE role IN ('SUPERADMIN', 'ADMIN', 'MANAGER') AND status='active' ORDER BY CASE role WHEN 'SUPERADMIN' THEN 0 WHEN 'ADMIN' THEN 1 ELSE 2 END LIMIT 1`,
+	).Scan(&id, &pinHash, &pinPlain, &role)
+	if err == nil && verifyPIN(pinHash, pinPlain, pin) {
+		return id + ":" + role, nil
 	}
 
-	// Return a simple token identifier — the actual JWT is issued by the auth middleware.
-	// We return "id:role" so the auth layer can build a proper JWT.
-	return id + ":" + role, nil
+	// Try 3: scan all active staff for a PIN match (plain or hash).
+	rows, qerr := s.db.Query(`SELECT id, pin_hash, pin_plain, role FROM staff WHERE status='active'`)
+	if qerr == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var rID, rPinHash, rPinPlain, rRole string
+			if rows.Scan(&rID, &rPinHash, &rPinPlain, &rRole) == nil {
+				if verifyPIN(rPinHash, rPinPlain, pin) {
+					return rID + ":" + rRole, nil
+				}
+			}
+		}
+	}
+
+	return "", fmt.Errorf("authentication failed: invalid PIN")
 }
-
 // AuthenticateByFingerprint handles hardware scanner matches
 // AuthenticateManagerByPin checks if a PIN matches an active MANAGER, ADMIN, or SUPERADMIN.
 func (s *sqliteDB) AuthenticateManagerByPin(pin string) (*models.StaffEmployee, error) {
@@ -1995,7 +2078,7 @@ func (s *sqliteDB) DeleteStaff(userID string) error {
 
 const (
 	// syncBatchLimit is the max number of records pushed to D1 per hourly cycle.
-	syncBatchLimit  = 100
+	syncBatchLimit = 100
 	// syncMaxRetries is the number of D1 push attempts before a record is
 	// considered dead-letter and skipped.
 	syncMaxRetries  = 5
@@ -2044,7 +2127,7 @@ func (s *sqliteDB) enqueueSync(tableName, operation string, payload interface{})
 		log.Printf("[SYNC] Rejected malformed payload for %s: 'where' wrappers are not supported by the D1 worker", tableName)
 		return
 	}
-	id := fmt.Sprintf("sq_%d", time.Now().UnixNano())
+	id := fmt.Sprintf("sq_%s", uuid.New().String())
 	_, err = s.db.Exec(
 		`INSERT INTO sync_queue (id, table_name, operation, payload, synced, retry_count, created_at)
 		 VALUES (?, ?, ?, ?, 0, 0, unixepoch())`,
@@ -2209,7 +2292,7 @@ func (s *sqliteDB) pullFromCloud() {
 	s.mu.Lock()
 	err := s.db.QueryRow(`SELECT value FROM settings WHERE key = 'last_cloud_pull'`).Scan(&lastPullStr)
 	s.mu.Unlock()
-	
+
 	if err != nil || lastPullStr == "" {
 		lastPullStr = "0"
 	}
@@ -2283,20 +2366,24 @@ func (s *sqliteDB) pullFromCloud() {
 			columns := make([]string, 0, len(row))
 			placeholders := make([]string, 0, len(row))
 			args := make([]interface{}, 0, len(row))
-			
+
 			for col, val := range row {
 				columns = append(columns, col)
 				placeholders = append(placeholders, "?")
 				args = append(args, val)
 			}
-			
+
 			if len(columns) == 0 {
 				continue
 			}
-			
+
 			pkCol := "id"
-			if tableName == "inventory" { pkCol = "item_id" }
-			if tableName == "orders" { pkCol = "order_id" }
+			if tableName == "inventory" {
+				pkCol = "item_id"
+			}
+			if tableName == "orders" {
+				pkCol = "order_id"
+			}
 
 			setClauses := make([]string, 0, len(columns))
 			for _, col := range columns {
@@ -2313,7 +2400,7 @@ func (s *sqliteDB) pullFromCloud() {
 				query = fmt.Sprintf(`INSERT OR IGNORE INTO %s (%s) VALUES (%s)`,
 					tableName, strings.Join(columns, ", "), strings.Join(placeholders, ", "))
 			}
-			
+
 			_, err := tx.Exec(query, args...)
 			if err != nil {
 				log.Printf("[SYNC-PULL] failed to upsert into %s: %v", tableName, err)
@@ -2450,7 +2537,7 @@ func (s *sqliteDB) TriggerImmediateSync() error {
 func (s *sqliteDB) EnqueueSyncOperation(tableName, operation, payload string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	id := fmt.Sprintf("sync_%d", time.Now().UnixNano())
+	id := fmt.Sprintf("sync_%s", uuid.New().String())
 	_, err := s.db.Exec(
 		`INSERT INTO sync_queue (id, table_name, operation, payload) VALUES (?, ?, ?, ?)`,
 		id, tableName, operation, payload,
@@ -2687,25 +2774,25 @@ func (s *sqliteDB) enqueueTxSync(tx *models.Transaction) {
 		itemsJSON = []byte("[]")
 	}
 	payload := map[string]interface{}{
-		"id":              tx.ID,
-		"order_id":        tx.OrderID,
-		"timestamp":       tx.Timestamp,
-		"items_json":      string(itemsJSON),
-		"subtotal":        tx.Subtotal,
-		"tax":             tx.Tax,
-		"total":           tx.Total,
-		"amount_paid":     tx.AmountPaid,
-		"calculated_tip":  tx.CalculatedTip,
-		"payment_method":  tx.PaymentMethod,
-		"order_type":      tx.OrderType,
-		"table_name":      tx.Table,
-		"receipt_printed": receiptPrinted,
-		"waiter":          tx.Waiter,
-		"server_staff_id": tx.ServerStaffID,
-		"server_role":     tx.ServerRole,
-		"status":          tx.Status,
-		"refunded_amount": tx.RefundedAmount,
-		"refund_logs":     tx.RefundLogs,
+		"id":               tx.ID,
+		"order_id":         tx.OrderID,
+		"timestamp":        tx.Timestamp,
+		"items_json":       string(itemsJSON),
+		"subtotal":         tx.Subtotal,
+		"tax":              tx.Tax,
+		"total":            tx.Total,
+		"amount_paid":      tx.AmountPaid,
+		"calculated_tip":   tx.CalculatedTip,
+		"payment_method":   tx.PaymentMethod,
+		"order_type":       tx.OrderType,
+		"table_name":       tx.Table,
+		"receipt_printed":  receiptPrinted,
+		"waiter":           tx.Waiter,
+		"server_staff_id":  tx.ServerStaffID,
+		"server_role":      tx.ServerRole,
+		"status":           tx.Status,
+		"refunded_amount":  tx.RefundedAmount,
+		"refund_logs":      tx.RefundLogs,
 		"payer_label":      tx.PayerLabel,
 		"payer_index":      tx.PayerIndex,
 		"gross_allocation": tx.GrossAllocation,
@@ -2769,7 +2856,6 @@ func (s *sqliteDB) GetTransactions() ([]models.Transaction, error) {
 		if refundLogs != nil {
 			tx.RefundLogs = *refundLogs
 		}
-
 
 		if receiptPrinted == 1 {
 			tx.ReceiptPrinted = true
@@ -3191,7 +3277,6 @@ func (s *sqliteDB) SaveIdempotencyResponse(key string, response []byte) error {
 	_, err := s.db.Exec("INSERT OR REPLACE INTO idempotency_keys (key, response) VALUES (?, ?)", key, string(response))
 	return err
 }
-
 
 // ─────────────────────────────────────────────────────────────
 // Print Queue Methods

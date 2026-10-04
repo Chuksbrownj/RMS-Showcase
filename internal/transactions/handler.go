@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v2"
+	"github.com/google/uuid"
 
 	"github.com/officialmsc/rms/internal/database"
 	"github.com/officialmsc/rms/internal/middleware"
@@ -113,7 +114,10 @@ func (h *Handler) createSingle(c *fiber.Ctx, tx models.Transaction) error {
 			"module": "Orders [Transactions]",
 			"target_entity": tx.OrderID,
 		})
-		go h.db.RecordAuditLog(scope.UserID, actor, ws, "PAYMENT", string(paymentDetails), "LOW")
+		
+		if scope != nil {
+			go h.db.RecordAuditLog(scope.UserID, actor, ws, "PAYMENT", string(paymentDetails), "LOW")
+		}
 		
 		if tx.DiscountAmount > 0 {
 			discountDetails, _ := json.Marshal(map[string]interface{}{
@@ -124,7 +128,9 @@ func (h *Handler) createSingle(c *fiber.Ctx, tx models.Transaction) error {
 				"module": "Orders [Transactions]",
 				"target_entity": tx.OrderID,
 			})
-			go h.db.RecordAuditLog(scope.UserID, actor, ws, "DISCOUNT", string(discountDetails), "LOW")
+			if scope != nil {
+				go h.db.RecordAuditLog(scope.UserID, actor, ws, "DISCOUNT", string(discountDetails), "LOW")
+			}
 		}
 	}
 
@@ -134,6 +140,20 @@ func (h *Handler) createSingle(c *fiber.Ctx, tx models.Transaction) error {
 	}
 
 	h.hub.BroadcastTransactionRecorded(tx)
+
+	// Push a bell notification for the payment
+	payNotif := models.Notification{
+		ID:            uuid.NewString(),
+		Type:          "transaction",
+		Message:       fmt.Sprintf("Payment received for Order #%s (%.2f via %s)", tx.OrderID, tx.Total, tx.PaymentMethod),
+		TargetID:      tx.OrderID,
+		ActionContext: "view_transactions",
+		WorkspaceID:   tx.WorkspaceID,
+		Severity:      "INFO",
+	}
+	if addErr := h.db.AddNotification(&payNotif); addErr == nil {
+		h.hub.BroadcastNotification(payNotif, "MANAGEMENT")
+	}
 
 	return c.Status(fiber.StatusCreated).JSON(tx)
 }
@@ -361,8 +381,24 @@ func (h *Handler) RefundTransaction(c *fiber.Ctx) error {
 		go h.db.RecordAuditLog(scope.UserID, actor, scope.WorkspaceScope, "REFUND", string(refundDetails), "HIGH")
 	}
 
-	// We could broadcast the refund event so clients refresh transactions
-	// h.hub.Broadcast... (we can just let clients fetch again, or implement a specific event later)
+	// Push a bell notification for the refund
+	refundNotif := models.Notification{
+		ID:            uuid.NewString(),
+		Type:          "transaction",
+		Message:       fmt.Sprintf("Refund processed for transaction #%s", txID),
+		TargetID:      txID,
+		ActionContext: "view_transactions",
+		WorkspaceID:   func() string {
+			if scope != nil {
+				return scope.WorkspaceScope
+			}
+			return ""
+		}(),
+		Severity: "WARNING",
+	}
+	if addErr := h.db.AddNotification(&refundNotif); addErr == nil {
+		h.hub.BroadcastNotification(refundNotif, "MANAGEMENT")
+	}
 
 	return c.JSON(fiber.Map{"success": true})
 }
@@ -403,20 +439,40 @@ func (h *Handler) ExportTransactions(c *fiber.Ctx) error {
 	if scope != nil {
 		workspaceScope = scope.WorkspaceScope
 	}
-	
+
+	// Parse optional date range query parameters
+	startDate := c.Query("start")
+	endDate := c.Query("end")
+	startTime := c.Query("startTime")
+	endTime := c.Query("endTime")
+
 	txs, err := h.db.GetTransactionsScoped(workspaceScope)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
-	
+
+	// Filter by date range if provided
+	if startDate != "" || endDate != "" || startTime != "" || endTime != "" {
+		txs = filterTransactionsByDateRange(txs, startDate, endDate, startTime, endTime)
+	}
+
 	c.Set("Content-Type", "text/csv")
 	c.Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"sales_export_%s.csv\"", time.Now().Format("20060102")))
-	
+
 	writer := csv.NewWriter(c.Response().BodyWriter())
-	
-	writer.Write([]string{"Transaction ID", "Order ID", "Workspace", "Status", "Subtotal", "Tax", "Discount", "Total", "Payment Method", "Date"})
-	
+
+	writer.Write([]string{"Transaction ID", "Order ID", "Workspace", "Status", "Subtotal", "Tax", "Discount", "Total", "Payment Method", "Server/Staff", "Date"})
+
 	for _, tx := range txs {
+		// Resolve server/staff name
+		serverName := tx.Waiter
+		if serverName == "" {
+			serverName = tx.ServerStaffID
+		}
+		if serverName == "" {
+			serverName = "N/A"
+		}
+
 		writer.Write([]string{
 			tx.ID,
 			tx.OrderID,
@@ -427,10 +483,60 @@ func (h *Handler) ExportTransactions(c *fiber.Ctx) error {
 			fmt.Sprintf("%.2f", tx.DiscountAmount),
 			fmt.Sprintf("%.2f", tx.Total),
 			string(tx.PaymentMethod),
+			serverName,
 			time.UnixMilli(tx.Timestamp).Format(time.RFC3339),
 		})
 	}
-	
+
 	writer.Flush()
 	return nil
+}
+
+// filterTransactionsByDateRange filters transactions by date and optional time range.
+// Dates are in "2006-01-02" format, times are in "15:04" format.
+func filterTransactionsByDateRange(txs []models.Transaction, startDate, endDate, startTime, endTime string) []models.Transaction {
+	if startDate == "" && endDate == "" && startTime == "" && endTime == "" {
+		return txs
+	}
+
+	// Parse start boundary
+	var startBoundary time.Time
+	if startDate != "" {
+		if startTime != "" {
+			startBoundary, _ = time.Parse("2006-01-02 15:04", startDate+" "+startTime)
+		} else {
+			startBoundary, _ = time.Parse("2006-01-02", startDate)
+		}
+	}
+
+	// Parse end boundary
+	var endBoundary time.Time
+	if endDate != "" {
+		if endTime != "" {
+			endBoundary, _ = time.Parse("2006-01-02 15:04", endDate+" "+endTime)
+		} else {
+			// End of the specified day
+			endBoundary, _ = time.Parse("2006-01-02", endDate)
+			endBoundary = endBoundary.Add(24*time.Hour - 1*time.Second)
+		}
+	}
+
+	var filtered []models.Transaction
+	for _, tx := range txs {
+		txTime := time.UnixMilli(tx.Timestamp)
+
+		// Check start boundary
+		if !startBoundary.IsZero() && txTime.Before(startBoundary) {
+			continue
+		}
+
+		// Check end boundary
+		if !endBoundary.IsZero() && txTime.After(endBoundary) {
+			continue
+		}
+
+		filtered = append(filtered, tx)
+	}
+
+	return filtered
 }

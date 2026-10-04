@@ -9,6 +9,7 @@
  */
 
 import { tableStore } from '../tableStore.js';
+import { showConfirm } from '../utils/confirm.js';
 import { posStore } from '../posStore.js';
 import { navigate } from '../router.js';
 import { showToast } from '../main.js';
@@ -42,6 +43,12 @@ let tableCalculatedTip = 0;
 let wasDragging = false; // Persists across pointerup → click to separate drag from select
 let inlineEditZoneId = null; // Zone being inline-renamed
 let inlineEditText = '';
+let reserveModalOpen = false;
+let reserveModalTableId = null;
+let reserveForm = { name: '', guests: 2, time: '' };
+let seatModalOpen = false;
+let seatModalTableId = null;
+let seatForm = { guests: 2 };
 
 export function mountTables(el) {
   if (window.__appStatus === 'LOADING') {
@@ -225,9 +232,9 @@ function renderShell() {
     </div>
   </div>
 
-  <!-- Table Context Drawer (Live View) -->
-  <div id="table-drawer-overlay" style="display:${drawerOpen && !isEditorMode ? 'flex' : 'none'}; position:fixed; inset:0; background:rgba(0,0,0,0.6); backdrop-filter:blur(4px); z-index:100; justify-content:flex-end;">
-    <div id="table-drawer" style="width:360px; max-width:90vw; background:var(--color-surface-container); border-left:1px solid var(--color-surface-container-high); height:100%; overflow-y:auto; padding:24px; animation:slideInRight 0.25s ease-out;">
+  <!-- Table Context Drawer (Live View) — no backdrop, floor plan stays visible -->
+  <div id="table-drawer-overlay" style="display:${drawerOpen && !isEditorMode ? 'flex' : 'none'}; position:fixed; inset:0; z-index:100; justify-content:flex-end; pointer-events:none;">
+    <div id="table-drawer" style="pointer-events:auto; width:360px; max-width:90vw; background:var(--color-surface-container); border-left:1px solid var(--color-surface-container-high); height:100%; overflow-y:auto; padding:24px; animation:slideInRight 0.25s ease-out; box-shadow:-4px 0 24px rgba(0,0,0,0.3);">
       ${selectedTableId ? renderTableDrawer(selectedTableId) : ''}
     </div>
   </div>
@@ -265,6 +272,60 @@ function renderShell() {
   <div id="tbl-pay-modal-overlay" style="display:${payModalOpen ? 'flex' : 'none'}; position:fixed; inset:0; background:rgba(0,0,0,0.7); backdrop-filter:blur(8px); z-index:200; align-items:center; justify-content:center; padding:16px;">
     <div class="modal-card" style="max-width:440px; width:95%;">
       ${payModalTableId ? renderTablePaymentModal(payModalTableId) : ''}
+    </div>
+  </div>
+
+  <!-- Reserve Table Modal (right-side panel, no backdrop blur) -->
+  <div id="reserve-modal-overlay" style="display:${reserveModalOpen ? 'flex' : 'none'}; position:fixed; inset:0; z-index:200; justify-content:flex-end; pointer-events:none;">
+    <div class="modal-card" style="pointer-events:auto; width:380px; max-width:90vw; height:100%; background:var(--color-surface-container); border-left:1px solid var(--color-surface-container-high); padding:24px; overflow-y:auto; animation:slideInRight 0.25s ease-out; box-shadow:-4px 0 24px rgba(0,0,0,0.3);">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; border-bottom:1px solid var(--color-surface-container-high); padding-bottom:12px;">
+        <div style="display:flex; align-items:center; gap:8px;">
+          <span class="material-symbols-outlined" style="font-size:24px; color:#FFB703;">event</span>
+          <h3 class="text-headline-sm">Reserve Table</h3>
+        </div>
+        <button class="btn-icon" id="reserve-modal-close"><span class="material-symbols-outlined">close</span></button>
+      </div>
+      <div style="display:flex; flex-direction:column; gap:14px;">
+        <div>
+          <label class="text-label-md text-on-surface-variant block mb-1">Guest Name</label>
+          <input type="text" id="reserve-name-input" class="input" value="${reserveForm.name}" placeholder="e.g. John Smith">
+        </div>
+        <div>
+          <label class="text-label-md text-on-surface-variant block mb-1">Number of Guests</label>
+          <input type="number" id="reserve-guests-input" class="input" value="${reserveForm.guests}" min="1" max="20">
+        </div>
+        <div>
+          <label class="text-label-md text-on-surface-variant block mb-1">Reservation Time</label>
+          <input type="time" id="reserve-time-input" class="input" value="${reserveForm.time}">
+        </div>
+        <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:8px;">
+          <button class="btn btn-secondary" id="reserve-modal-cancel">Cancel</button>
+          <button class="btn btn-primary" id="reserve-modal-confirm" style="background:#FFB703; color:#412d00; font-weight:700;">Reserve</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Seat Guests Modal (right-side panel, no backdrop blur) -->
+  <div id="seat-modal-overlay" style="display:${seatModalOpen ? 'flex' : 'none'}; position:fixed; inset:0; z-index:200; justify-content:flex-end; pointer-events:none;">
+    <div class="modal-card" style="pointer-events:auto; width:340px; max-width:90vw; height:100%; background:var(--color-surface-container); border-left:1px solid var(--color-surface-container-high); padding:24px; overflow-y:auto; animation:slideInRight 0.25s ease-out; box-shadow:-4px 0 24px rgba(0,0,0,0.3);">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; border-bottom:1px solid var(--color-surface-container-high); padding-bottom:12px;">
+        <div style="display:flex; align-items:center; gap:8px;">
+          <span class="material-symbols-outlined" style="font-size:24px; color:#4ACF8E;">chair</span>
+          <h3 class="text-headline-sm">Seat Guests</h3>
+        </div>
+        <button class="btn-icon" id="seat-modal-close"><span class="material-symbols-outlined">close</span></button>
+      </div>
+      <div style="display:flex; flex-direction:column; gap:14px;">
+        <div>
+          <label class="text-label-md text-on-surface-variant block mb-1">Number of Guests</label>
+          <input type="number" id="seat-guests-input" class="input" value="${seatForm.guests}" min="1" max="20">
+        </div>
+        <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:8px;">
+          <button class="btn btn-secondary" id="seat-modal-cancel">Cancel</button>
+          <button class="btn btn-primary" id="seat-modal-confirm" style="background:#4ACF8E; color:#043A2B; font-weight:700;">Seat Guests</button>
+        </div>
+      </div>
     </div>
   </div>`;
 }
@@ -440,37 +501,37 @@ function renderTablesOnCanvas(forcedZone = undefined) {
 
     const statusColors = {
       AVAILABLE: { 
-        border: '#4BDCA1', 
-        bg: 'rgba(75,220,161,0.05)', 
-        text: '#E2E8F0', 
-        subtext: '#4BDCA1', 
-        dot: '#4BDCA1',
+        border: '#10B981', 
+        bg: 'rgba(16,185,129,0.08)', 
+        text: '#065F46', 
+        subtext: '#047857', 
+        dot: '#10B981',
         glow: 'none' 
       },
       OCCUPIED: { 
-        border: '#F59E0B', 
-        bg: 'rgba(245,158,11,0.1)', 
-        text: '#E2E8F0', 
-        subtext: '#E2E8F0', 
-        dot: '#F59E0B',
+        border: '#D97706', 
+        bg: 'rgba(217,119,6,0.12)', 
+        text: '#92400E', 
+        subtext: '#B45309', 
+        dot: '#D97706',
         glow: 'none',
-        pillBg: '#F59E0B',
-        pillText: '#000000'
+        pillBg: '#D97706',
+        pillText: '#FFFFFF'
       },
       RESERVED: { 
-        border: '#6366F1', 
-        bg: 'rgba(99,102,241,0.1)', 
-        text: '#E2E8F0', 
-        subtext: '#818CF8', 
-        dot: '#6366F1',
+        border: '#4F46E5', 
+        bg: 'rgba(79,70,229,0.1)', 
+        text: '#3730A3', 
+        subtext: '#4338CA', 
+        dot: '#4F46E5',
         glow: 'none' 
       },
       BILLED: { 
-        border: '#EF4444', 
-        bg: 'rgba(239,68,68,0.1)', 
-        text: '#E2E8F0', 
-        subtext: '#F87171', 
-        dot: '#EF4444',
+        border: '#DC2626', 
+        bg: 'rgba(220,38,38,0.1)', 
+        text: '#991B1B', 
+        subtext: '#B91C1C', 
+        dot: '#DC2626',
         glow: 'none' 
       },
     };
@@ -969,7 +1030,7 @@ function bindShellEvents(el) {
 
   // Inline zone delete — with confirmation and table reassignment
   el.querySelectorAll('.zone-pill-delete').forEach(btn => {
-    btn.addEventListener('click', (e) => {
+    btn.addEventListener('click', async (e) => {
       e.stopPropagation();
       const zoneId = btn.dataset.zoneId;
       const zoneName = btn.dataset.zoneName;
@@ -978,7 +1039,7 @@ function bindShellEvents(el) {
         showToast('You must keep at least one zone', 'error');
         return;
       }
-      if (!confirm(`Delete zone "${zoneName}"?\n\nAll tables in this zone will be moved to the first remaining zone.`)) return;
+      if (!await showConfirm(`Delete zone "${zoneName}"? All tables in this zone will be moved to the first remaining zone.`, btn, { danger: true, okLabel: 'Delete Zone' })) return;
       tableStore.deleteZone(zoneId);
       // If the user was viewing the deleted zone, reset to show all
       if (tableStore.getState().activeZone === zoneId) {
@@ -1140,10 +1201,10 @@ function bindShellEvents(el) {
     }
   });
 
-  el.querySelector('#btn-delete-table')?.addEventListener('click', () => {
+  el.querySelector('#btn-delete-table')?.addEventListener('click', async (e) => {
     if (!selectedTableId) return;
     const table = tableStore.getTableById(selectedTableId);
-    if (table && confirm(`Delete Table ${table.tableNumber}?`)) {
+    if (table && await showConfirm(`Delete Table ${table.tableNumber}?`, e.currentTarget, { danger: true, okLabel: 'Delete' })) {
       tableStore.deleteTable(selectedTableId);
       selectedTableId = null;
       unsavedLayout = true;
@@ -1285,6 +1346,68 @@ function bindShellEvents(el) {
   el.querySelector('#tbl-pay-modal-confirm')?.addEventListener('click', () => {
     const tableId = el.querySelector('#tbl-pay-modal-confirm')?.dataset.tableId;
     if (tableId) processTablePayment(tableId, el);
+  });
+
+  // Reserve Table Modal — close
+  el.querySelector('#reserve-modal-close')?.addEventListener('click', () => {
+    reserveModalOpen = false;
+    reserveModalTableId = null;
+    renderCurrentView(el);
+  });
+  el.querySelector('#reserve-modal-cancel')?.addEventListener('click', () => {
+    reserveModalOpen = false;
+    reserveModalTableId = null;
+    renderCurrentView(el);
+  });
+  // Reserve modal closes via X button or Cancel only (no overlay click)
+
+  // Reserve Table Modal — input tracking
+  el.querySelector('#reserve-name-input')?.addEventListener('input', (e) => { reserveForm.name = e.target.value; });
+  el.querySelector('#reserve-guests-input')?.addEventListener('input', (e) => { reserveForm.guests = parseInt(e.target.value) || 2; });
+  el.querySelector('#reserve-time-input')?.addEventListener('input', (e) => { reserveForm.time = e.target.value; });
+
+  // Reserve Table Modal — confirm
+  el.querySelector('#reserve-modal-confirm')?.addEventListener('click', () => {
+    if (!reserveModalTableId) return;
+    const name = reserveForm.name.trim();
+    if (!name) { showToast('Please enter a guest name', 'error'); return; }
+    const t = tableStore.getTableById(reserveModalTableId);
+    tableStore.reserveTable(reserveModalTableId, name, reserveForm.guests, reserveForm.time);
+    showToast(`Table ${t ? t.tableNumber : ''} reserved for ${name}`, 'success');
+    reserveModalOpen = false;
+    reserveModalTableId = null;
+    drawerOpen = false;
+    selectedTableId = null;
+    renderCurrentView(el);
+  });
+
+  // Seat Guests Modal — close
+  el.querySelector('#seat-modal-close')?.addEventListener('click', () => {
+    seatModalOpen = false;
+    seatModalTableId = null;
+    renderCurrentView(el);
+  });
+  el.querySelector('#seat-modal-cancel')?.addEventListener('click', () => {
+    seatModalOpen = false;
+    seatModalTableId = null;
+    renderCurrentView(el);
+  });
+  // Seat modal closes via X button or Cancel only (no overlay click)
+
+  // Seat Guests Modal — input tracking
+  el.querySelector('#seat-guests-input')?.addEventListener('input', (e) => { seatForm.guests = parseInt(e.target.value) || 2; });
+
+  // Seat Guests Modal — confirm
+  el.querySelector('#seat-modal-confirm')?.addEventListener('click', () => {
+    if (!seatModalTableId) return;
+    const t = tableStore.getTableById(seatModalTableId);
+    tableStore.seatGuests(seatModalTableId, seatForm.guests, t ? t.guestName : '');
+    showToast(`Table ${t ? t.tableNumber : ''} seated ${seatForm.guests} guests`, 'success');
+    seatModalOpen = false;
+    seatModalTableId = null;
+    drawerOpen = false;
+    selectedTableId = null;
+    renderCurrentView(el);
   });
 }
 
@@ -1628,28 +1751,18 @@ async function handleDrawerAction(action, tableId, el, statusOverride, orderId) 
     }
 
     case 'seat-guests': {
-      const count = prompt(`How many guests at Table ${t.tableNumber}?`, t.guestCount || 2);
-      if (count && !isNaN(parseInt(count))) {
-        tableStore.seatGuests(tableId, parseInt(count), t.guestName);
-        showToast(`Table ${t.tableNumber} seated ${count} guests`, 'success');
-        drawerOpen = false;
-        selectedTableId = null;
-        renderCurrentView(el);
-      }
+      seatModalTableId = tableId;
+      seatForm = { guests: t.guestCount || 2 };
+      seatModalOpen = true;
+      renderCurrentView(el);
       break;
     }
 
     case 'reserve': {
-      const name = prompt('Guest name for reservation:');
-      if (name) {
-        const count = prompt('Number of guests:') || '2';
-        const time = prompt('Reservation time (e.g. 19:00):') || '';
-        tableStore.reserveTable(tableId, name, Number(count), time);
-        showToast(`Table ${t.tableNumber} reserved for ${name}`, 'success');
-        drawerOpen = false;
-        selectedTableId = null;
-        renderCurrentView(el);
-      }
+      reserveModalTableId = tableId;
+      reserveForm = { name: '', guests: 2, time: '' };
+      reserveModalOpen = true;
+      renderCurrentView(el);
       break;
     }
 
@@ -1737,7 +1850,7 @@ async function handleDrawerAction(action, tableId, el, statusOverride, orderId) 
     }
 
     case 'delete-table':
-      if (confirm(`Delete Table ${t.tableNumber}?`)) {
+      if (await showConfirm(`Delete Table ${t.tableNumber}?`, null, { danger: true, okLabel: 'Delete' })) {
         tableStore.deleteTable(tableId);
         showToast(`Table ${t.tableNumber} deleted`, 'info');
         drawerOpen = false;
@@ -2036,8 +2149,8 @@ function bindZoneModalEvents(el) {
     renderCurrentView(el);
   });
 
-  el.querySelector('#btn-delete-zone')?.addEventListener('click', () => {
-    if (editingZone && confirm(`Delete zone "${editingZone.name}"? Tables will be moved to the first remaining zone.`)) {
+  el.querySelector('#btn-delete-zone')?.addEventListener('click', async (e) => {
+    if (editingZone && await showConfirm(`Delete zone "${editingZone.name}"? Tables will be moved to the first remaining zone.`, e.currentTarget, { danger: true, okLabel: 'Delete Zone' })) {
       tableStore.deleteZone(editingZone.id);
       showToast(`Zone "${editingZone.name}" deleted`, 'info');
       zoneModalOpen = false;

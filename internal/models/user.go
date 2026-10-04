@@ -13,6 +13,7 @@ const (
 	RoleRestaurantStaff Role = "RESTAURANT_STAFF"
 	RoleBarGrillStaff  Role = "BAR_GRILL_STAFF"
 	RoleKitchenStaff   Role = "KITCHEN_STAFF"
+	RoleAIAssistant    Role = "AI_ASSISTANT"
 )
 
 type Permissions struct {
@@ -101,5 +102,10 @@ var RolePermissions = map[Role]Permissions{
 		CanFulfillOrders: true,
 		WorkspaceAccess: []WorkspaceID{WorkspaceRestaurant, WorkspaceBarGrill},
 		EntityAccess:    []EntityID{EntityKitchen},
+	},
+	RoleAIAssistant: {
+		CanEntryOrders: true, CanViewOwnTables: false,
+		WorkspaceAccess: []WorkspaceID{WorkspaceRestaurant, WorkspaceBarGrill},
+		EntityAccess:    []EntityID{EntityRestaurant, EntityBar, EntityGrill},
 	},
 }

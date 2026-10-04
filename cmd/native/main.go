@@ -1,24 +1,30 @@
 package main
 
 import (
+	"embed"
 	"fmt"
 	"io"
 	"log"
 	"log/slog"
+	"net"
+	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
-	"embed"
 
-	"github.com/joho/godotenv"
 	"github.com/gofiber/fiber/v2"
 	"github.com/jchv/go-webview2"
+	"github.com/joho/godotenv"
 
+	"github.com/officialmsc/rms/internal/ai"
 	"github.com/officialmsc/rms/internal/attendance"
 	"github.com/officialmsc/rms/internal/biometrics"
+	"github.com/officialmsc/rms/internal/cloudflared"
 	"github.com/officialmsc/rms/internal/config"
 	"github.com/officialmsc/rms/internal/dashboard"
 	"github.com/officialmsc/rms/internal/database"
@@ -26,7 +32,6 @@ import (
 	"github.com/officialmsc/rms/internal/middleware"
 	"github.com/officialmsc/rms/internal/orders"
 	"github.com/officialmsc/rms/internal/printer"
-	"github.com/officialmsc/rms/internal/cloudflared"
 	"github.com/officialmsc/rms/internal/security"
 	"github.com/officialmsc/rms/internal/server"
 	"github.com/officialmsc/rms/internal/transactions"
@@ -46,10 +51,10 @@ func launchBrowser(url string, quit chan<- os.Signal) {
 	w.SetTitle("RMS POS System")
 	w.SetSize(1200, 800, webview2.HintNone)
 	w.Navigate(url)
-	
+
 	// webview2.Run() blocks the calling goroutine until the window is closed.
 	w.Run()
-	
+
 	// Once the native window closes, we trigger a clean server shutdown
 	quit <- syscall.SIGTERM
 }
@@ -78,9 +83,32 @@ func main() {
 		os.Setenv("CLOUDFLARED_EXE", cfPath)
 	}
 
+	// Anchor every runtime path to the executable's own directory.
+	//
+	// DB_PATH and the log file are relative paths ("rms_local.db",
+	// "rms_server.log"), so they silently resolve against the *working
+	// directory*. Launching the app from anywhere other than its install
+	// folder therefore starts it against a completely different, empty
+	// database — the live WhatsApp transcript appears to vanish and messages
+	// get written to a second file. Pin them to the executable directory so
+	// the app can only ever open one database, no matter how it is started.
+	exePath, _ := os.Executable()
+	if resolved, rErr := filepath.Abs(exePath); rErr == nil {
+		exePath = resolved
+	}
+	exeDir := filepath.Dir(exePath)
+
+	absFromExe := func(p string) string {
+		if p == "" || filepath.IsAbs(p) {
+			return p
+		}
+		return filepath.Join(exeDir, p)
+	}
+
 	// Setup structured JSON logger
+	logPath := absFromExe("rms_server.log")
 	var logWriter io.Writer = os.Stdout
-	logFile, err := os.OpenFile("rms_server.log", os.O_RDWR|os.O_CREATE|os.O_APPEND, 0666)
+	logFile, err := os.OpenFile(logPath, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0666)
 	if err == nil {
 		defer logFile.Close()
 		logWriter = io.MultiWriter(os.Stdout, logFile)
@@ -96,8 +124,9 @@ func main() {
 	log.SetFlags(0) // Remove standard log timestamps since slog provides them
 
 	if err != nil {
-		log.Printf("[RMS] Warning: could not open log file: %v", err)
+		log.Printf("[RMS] Warning: could not open log file %s: %v", logPath, err)
 	}
+	log.Printf("[RMS] Log file: %s", logPath)
 
 	cfg := config.Load()
 	if err := cfg.Validate(); err != nil {
@@ -112,6 +141,9 @@ func main() {
 	bridge := security.NewBridge()
 	secService := security.NewSecurityService(bridge)
 
+	cfg.DBPath = absFromExe(cfg.DBPath)
+	log.Printf("[RMS] Database: %s", cfg.DBPath)
+
 	db, err := database.Open(cfg.DBPath, cfg.DBPassphrase)
 	if err != nil {
 		log.Fatalf("[RMS] Failed to open database: %v", err)
@@ -122,7 +154,7 @@ func main() {
 		log.Printf("[RMS] Sync worker warning: %v", err)
 	}
 
-	if err := db.StartBackupScheduler(6 * time.Hour, "backups"); err != nil {
+	if err := db.StartBackupScheduler(6*time.Hour, "backups"); err != nil {
 		log.Printf("[RMS] Backup scheduler warning: %v", err)
 	}
 
@@ -143,13 +175,13 @@ func main() {
 	staffHandler := server.NewStaffHandler(db, hub)
 	settingsHandler := server.NewSettingsHandler(db, hub)
 	wsHandler := wshub.NewHandler(hub, secService)
-	
+
 	// New Biometrics and Attendance
 	cwd, _ := os.Getwd() // Assuming we run from project root
 	biometricSvc := biometrics.NewService(db, cwd)
 	biometricHandler := biometrics.NewHandler(biometricSvc, db)
 	attendanceSvc := attendance.NewService(db)
-	attendanceHandler := attendance.NewHandler(attendanceSvc, biometricSvc)
+	attendanceHandler := attendance.NewHandler(attendanceSvc, biometricSvc, hub)
 
 	authHandler := server.NewAuthHandler(db, biometricSvc, hub)
 	printerHandler := server.NewPrinterHandler(pRouter, db)
@@ -162,17 +194,286 @@ func main() {
 	if backendPort <= 0 {
 		backendPort = 8080
 	}
+	// Claim the backend port up front. This single bind doubles as our
+	// single-instance check, using exactly the same wildcard bind the HTTP
+	// server will use. If we get the listener, we are the primary instance and
+	// we own the child services (peer tunnel, cloudflared, WhatsApp AI agent).
+	// If the bind fails, another copy is already serving: starting a second
+	// tunnel only fights over control port 7000 (os error 10048) and spams the
+	// log, so this process stays a plain client window pointed at the primary.
+	backendAddr := fmt.Sprintf(":%s", cfg.Port)
+	backendListener, listenErr := net.Listen("tcp", backendAddr)
+	anotherInstanceRunning := listenErr != nil
+	if anotherInstanceRunning {
+		log.Printf("[RMS] Backend port %d is already in use (%v) — running as a client window; peer tunnel, cloudflared and WhatsApp AI agent left to the primary instance", backendPort, listenErr)
+	}
+
 	tunnelSup := tunnel.New(tunnel.ConfigFromEnv(backendPort))
-	tunnelSup.Start(log.Default())
-	defer tunnelSup.Stop()
+	if !anotherInstanceRunning {
+		tunnelSup.Start(log.Default())
+		defer tunnelSup.Stop()
+	}
 	tunnelHandler := server.NewTunnelHandler(tunnelSup)
 	notificationHandler := server.NewNotificationHandler(db)
 	tableHandler := server.NewTableHandler(db)
 
 	// Cloudflared Quick Tunnel supervisor
 	cfSup := cloudflared.NewSupervisor(backendPort)
-	cfSup.Start()
-	defer cfSup.Stop()
+	if !anotherInstanceRunning {
+		cfSup.Start()
+		defer cfSup.Stop()
+	}
+
+	// Launch the WhatsApp AI agent. It manages the Node/Baileys sidecar, so it
+	// must run with the `whatsapp_agent` folder (index.js, node.exe, auth) as its
+	// working directory. The agent binary is resolved from, in order:
+	//   1. next to this executable (bin/) — the build drop location
+	//   2. inside the whatsapp_agent folder
+	// exePath/exeDir are resolved near the top of main and reused here.
+	sidecarDir := ""
+	for _, cand := range []string{
+		filepath.Join(cwd, "whatsapp_agent"),
+		filepath.Join(exeDir, "whatsapp_agent"),
+		filepath.Join(cwd, "..", "whatsapp_agent"),
+	} {
+		if _, statErr := os.Stat(filepath.Join(cand, "index.js")); statErr == nil {
+			sidecarDir = cand
+			break
+		}
+	}
+
+	aiPath := ""
+	if sidecarDir != "" {
+		for _, cand := range []string{
+			filepath.Join(exeDir, "whatsapp-agent-desktop.exe"),
+			filepath.Join(sidecarDir, "whatsapp-agent-desktop.exe"),
+		} {
+			if _, statErr := os.Stat(cand); statErr == nil {
+				aiPath = cand
+				break
+			}
+		}
+	}
+
+	var aiCmd *exec.Cmd
+	if aiPath != "" && !anotherInstanceRunning {
+		log.Printf("[RMS] Starting WhatsApp AI agent (%s) [cwd=%s]", aiPath, sidecarDir)
+		aiCmd = exec.Command(aiPath)
+		aiCmd.Dir = sidecarDir
+		aiCmd.Env = append(os.Environ(), fmt.Sprintf("RESTAURANT_API_URL=http://127.0.0.1:%d", backendPort))
+
+		// Setup logging for AI stdout/stderr
+		aiLogFile, err := os.OpenFile(logPath, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0666)
+		if err == nil {
+			aiCmd.Stdout = aiLogFile
+			aiCmd.Stderr = aiLogFile
+		} else {
+			aiCmd.Stdout = os.Stdout
+			aiCmd.Stderr = os.Stderr
+		}
+
+		if err := aiCmd.Start(); err != nil {
+			log.Printf("[RMS] Failed to start WhatsApp AI agent: %v", err)
+			aiCmd = nil
+		}
+	} else if anotherInstanceRunning {
+		log.Printf("[RMS] Another instance is running — not starting a second WhatsApp AI agent")
+	} else {
+		log.Printf("[RMS] WhatsApp AI agent not found (sidecar dir: %q)", sidecarDir)
+	}
+
+	// AI agent watchdog. The prebuilt agent occasionally wedges on provider
+	// rate limits: WhatsApp messages keep arriving but no AI reply is ever
+	// generated, and it stays silent until restarted. Two detections cover it:
+	//   1. death — the agent's HTTP port stops answering
+	//   2. wedge — an AI-handled conversation received a message that got no
+	//      outgoing reply within the grace period
+	// Bouncing only the agent process is safe: the Node bridge owns the
+	// WhatsApp link, so the session stays connected through a restart.
+	//
+	// Bouncing is NOT free, though. The bridge only pushes events to the
+	// WebSocket clients connected at that instant (see whatsapp_agent/index.js),
+	// so every kill opens a window where arriving customer messages are dropped
+	// and never replayed. A watchdog that restarts on a short timer therefore
+	// *causes* the silence it is meant to cure. Hence the guard rails below:
+	//   - startupGrace: never judge the agent before it has had time to boot,
+	//     spawn the bridge and finish the WhatsApp handshake.
+	//   - wedgedFor: only treat silence as a wedge if it is sustained, not just
+	//     one slow Gemini call.
+	//   - escalating backoff: repeated kicks move further apart.
+	if aiCmd != nil && aiPath != "" && !anotherInstanceRunning {
+		go func() {
+			const (
+				checkEvery     = 30 * time.Second
+				startupGrace   = 3 * time.Minute  // let the agent finish booting
+				wedgedFor      = 3 * time.Minute  // silence must predate this to count
+				activityWindow = 15 * time.Minute // only RECENT traffic can trip us
+				minKickGap     = 5 * time.Minute  // floor between restarts
+				hardFailGap    = 90 * time.Second // faster lane for dead agent/bridge
+				maxKickGap     = 30 * time.Minute // ceiling once it keeps failing
+				agentAPI       = "http://127.0.0.1:3000/api/status"
+				bridgeAPI      = "http://127.0.0.1:8788/health"
+				agentAPIWait   = 5 * time.Second
+				strikesNeeded  = 4 // 4 * 30s = 2 min of continuous silence
+			)
+			var mu sync.Mutex
+			agent := aiCmd
+			lastKick := time.Now()
+			agentStarted := time.Now()
+			kickGap := time.Duration(minKickGap)
+			wedgeStrikes := 0
+			kickCount := 0
+
+			// The agent is a separate process, so never block the watchdog on
+			// it. net/http's default client has NO timeout: a process that
+			// accepts the connection but never answers would hang this goroutine
+			// forever and silently disable the watchdog for the rest of the
+			// session — which is exactly how the AI went mute on 2026-10-02.
+			client := &http.Client{Timeout: agentAPIWait}
+
+			// restartAgent bounces the agent, which also respawns the Node bridge.
+			// minGap lets a hard failure (process gone / bridge dead) recover quickly on
+			// its own tighter schedule, while a *suspected* wedge keeps the long
+			// escalating backoff. A dead bridge means no customer message can arrive or
+			// be sent, so waiting 5+ minutes for that is not acceptable.
+			restartAgent := func(reason string, minGap time.Duration) {
+				mu.Lock()
+				defer mu.Unlock()
+				gap := kickGap
+				if minGap > 0 && minGap < gap {
+					gap = minGap
+				}
+				if time.Since(lastKick) < gap {
+					return
+				}
+				log.Printf("[RMS] AI watchdog: restarting WhatsApp AI agent (%s)", reason)
+				if agent != nil && agent.Process != nil {
+					_ = agent.Process.Kill()
+				}
+				time.Sleep(2 * time.Second)
+				cmd := exec.Command(aiPath)
+				cmd.Dir = sidecarDir
+				cmd.Env = append(os.Environ(), fmt.Sprintf("RESTAURANT_API_URL=http://127.0.0.1:%d", backendPort))
+				if lf, err := os.OpenFile(logPath, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0666); err == nil {
+					cmd.Stdout = lf
+					cmd.Stderr = lf
+				}
+				if err := cmd.Start(); err != nil {
+					log.Printf("[RMS] AI watchdog: failed to restart agent: %v", err)
+					return
+				}
+				agent = cmd
+				aiCmd = cmd
+				lastKick = time.Now()
+				agentStarted = time.Now()
+				wedgeStrikes = 0
+				kickCount++
+				// Escalating backoff: the first few kicks stay responsive, then
+				// they spread out so a permanently broken agent is not thrashed.
+				kickGap = time.Duration(kickCount) * time.Duration(minKickGap)
+				if kickGap > time.Duration(maxKickGap) {
+					kickGap = time.Duration(maxKickGap)
+				}
+				log.Printf("[RMS] AI watchdog: agent restarted (pid=%d, kick #%d, next kick not before %s)",
+					cmd.Process.Pid, kickCount, kickGap)
+			}
+
+			for {
+				time.Sleep(checkEvery)
+
+				// 1. Death check — agent API unreachable means the process is gone.
+				resp, err := client.Get(agentAPI)
+				if err != nil || resp.StatusCode != 200 {
+					if resp != nil {
+						resp.Body.Close()
+					}
+					restartAgent(fmt.Sprintf("agent API unreachable: %v", err), hardFailGap)
+					continue
+				}
+				resp.Body.Close()
+
+				// 1b. Bridge check. The Node/Baileys bridge is what actually holds
+				// the WhatsApp link, and the agent spawns it as a child. The
+				// bridge can die on its own (silent Node exit, a bind conflict on
+				// a leftover process, a WhatsApp "conflict" logout). Nothing else
+				// restarts it, so the app sits there looking healthy on :8080
+				// while no customer message can arrive or be sent. Restarting the
+				// agent respawns the bridge, so reuse that path.
+				bridgeResp, bErr := client.Get(bridgeAPI)
+				if bErr != nil || bridgeResp.StatusCode != 200 {
+					if bridgeResp != nil {
+						bridgeResp.Body.Close()
+					}
+					restartAgent(fmt.Sprintf("WhatsApp bridge unreachable: %v", bErr), hardFailGap)
+					continue
+				}
+				bridgeResp.Body.Close()
+
+				// 2. Wedge check. A conversation only counts when its newest inbound
+				// message falls INSIDE A BAND: recent enough that we still care
+				// (within activityWindow) but old enough that a reply was
+				// due (older than wedgedFor).
+				//
+				// Both bounds matter. Without the lower bound, permanently
+				// unanswered junk — status@broadcast, block/spam numbers, chats
+				// a human already handled by phone — stays in the result set
+				// forever and the watchdog kills a perfectly healthy agent every
+				// few minutes, forever. Without the upper bound we would restart
+				// the agent for silence that started days ago.
+				//
+				// Deliberately one self-contained query. The previous version ran
+				// a nested QueryRow against the same DB while iterating an open
+				// result set, which can block on SQLite and stall this goroutine
+				// permanently.
+				tooRecent := time.Now().Add(-wedgedFor).Unix()
+				tooOld := time.Now().Add(-activityWindow).Unix()
+				rows, err := db.RawDB().Query(`
+					SELECT c.phone,
+					       MAX(CASE WHEN m.is_from_me = 0 THEN m.timestamp END) AS last_in,
+					       MAX(CASE WHEN m.is_from_me = 1 THEN m.timestamp END) AS last_out
+					FROM ai_conversations c
+					JOIN ai_messages m ON m.phone = c.phone
+					WHERE c.handling_state = 'AI_HANDLING'
+					GROUP BY c.phone
+					HAVING last_in IS NOT NULL
+					   AND (last_out IS NULL OR last_in > last_out)
+					   AND last_in < ?
+					   AND last_in > ?`, tooRecent, tooOld)
+				if err != nil {
+					log.Printf("[RMS] AI watchdog: wedge query failed: %v", err)
+					continue
+				}
+				unanswered := 0
+				for rows.Next() {
+					unanswered++
+				}
+				rows.Close()
+				if err := rows.Err(); err != nil {
+					log.Printf("[RMS] AI watchdog: wedge scan failed: %v", err)
+					continue
+				}
+
+				if unanswered == 0 {
+					wedgeStrikes = 0
+					continue
+				}
+
+				// Still booting. The agent's first seconds include spawning the
+				// bridge and the WhatsApp handshake, and the bridge has no
+				// client to deliver to until that finishes. Restarting here
+				// just restarts the whole dance.
+				if time.Since(agentStarted) < startupGrace {
+					continue
+				}
+
+				wedgeStrikes++
+				if wedgeStrikes < strikesNeeded {
+					continue
+				}
+				restartAgent(fmt.Sprintf("%d conversation(s) unanswered for over %s", unanswered, wedgedFor), 0)
+			}
+		}()
+	}
 
 	diagnostic.RunSuite(db, hub, cfg.DBPath)
 
@@ -187,9 +488,22 @@ func main() {
 	})
 
 	diagnosticHandler := server.NewDiagnosticHandler(db)
+	aiHandler := ai.NewAIHandler(db, hub)
 
 	middleware.Register(app)
-	server.RegisterRoutes(app, secService, orderHandler, wsHandler, authHandler, inventoryHandler, staffHandler, settingsHandler, txHandler, printerHandler, xprinterHandler, dashboardHandler, biometricHandler, attendanceHandler, tunnelHandler, notificationHandler, tableHandler, cfSup, diagnosticHandler)
+	server.RegisterRoutes(app, secService, orderHandler, wsHandler, authHandler, inventoryHandler, staffHandler, settingsHandler, txHandler, printerHandler, xprinterHandler, dashboardHandler, biometricHandler, attendanceHandler, tunnelHandler, notificationHandler, tableHandler, cfSup, diagnosticHandler, aiHandler)
+
+	// Native-only: launch the graphical Customer Facing Display on the secondary monitor.
+	// The frontend calls POST /api/v1/system/launch-cfd; on success it shows a success toast.
+	// On failure (browser not found) the frontend's window.open fallback fires instead.
+	app.Post("/api/v1/system/launch-cfd", func(c *fiber.Ctx) error {
+		cfdURL, err := launchCFDOnSecondaryMonitor(cfg.Port)
+		if err != nil {
+			log.Printf("[CFD] Could not launch browser for CFD — frontend fallback will handle it: %v", err)
+			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": "browser not found"})
+		}
+		return c.JSON(fiber.Map{"status": "launched", "url": cfdURL})
+	})
 
 	if ts := tunnelSup.Status(); ts.AccessURL != "" {
 		log.Printf("[TUNNEL] access link: %s", ts.AccessURL)
@@ -197,13 +511,14 @@ func main() {
 	}
 
 	serverErrors := make(chan error, 1)
-	go func() {
-		addr := fmt.Sprintf(":%s", cfg.Port)
-		log.Printf("[RMS] Starting on %s (env=%s)", addr, cfg.Env)
-		if err := app.Listen(addr); err != nil {
-			serverErrors <- err
-		}
-	}()
+	if backendListener != nil {
+		go func() {
+			log.Printf("[RMS] Starting on %s (env=%s)", backendAddr, cfg.Env)
+			if err := app.Listener(backendListener); err != nil {
+				serverErrors <- err
+			}
+		}()
+	}
 
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, os.Interrupt, syscall.SIGTERM)
@@ -219,10 +534,15 @@ func main() {
 		case err := <-serverErrors:
 			log.Printf("[RMS] Server startup failed (duplicate instance or port in use): %v", err)
 			log.Printf("[RMS] Connecting to existing instance.")
-			// DO NOT os.Exit(1) here! 
+			// DO NOT os.Exit(1) here!
 			// We want the native window to stay open and act as a client for the existing server.
 		case sig := <-quit:
 			log.Printf("[RMS] Signal %s — shutting down...", sig)
+
+			if aiCmd != nil && aiCmd.Process != nil {
+				aiCmd.Process.Kill()
+			}
+
 			hub.Stop()
 			hub.Wait()
 			if err := app.ShutdownWithTimeout(cfg.ShutdownTimeout); err != nil {

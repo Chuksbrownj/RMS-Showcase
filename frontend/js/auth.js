@@ -235,9 +235,8 @@ export async function login(username, pin, workspaceId) {
   // 2. Attempt backend authentication in browser environment
   if (typeof window !== 'undefined') {
     try {
-      // If PIN is 0000, force auth as the universal Superadmin Root account
-      // regardless of which employee was selected in the UI dropdown.
-      const loginUser = (pin === '0000') ? 'Superadmin Root' : (employee?.name || username || 'Superadmin Root');
+      // Use the actual username entered by the user, or fall back to employee name
+      const loginUser = username || employee?.name || 'Superadmin Root';
       const payload = { username: loginUser, pin };
       
       // Include workspace_id if provided (for workspace switching)
@@ -275,6 +274,10 @@ export async function login(username, pin, workspaceId) {
     throw new Error('Authentication failed: Invalid PIN or credentials');
   }
 
+  // Purge any cached identity (token + decoded user) left by a previous session in
+  // BOTH localStorage and sessionStorage, so a stale admin/default profile can never
+  // survive a successful login. The new token below is the only source of identity.
+  clearSession();
   setToken(token);
   const resolvedRole = getRole() || employee?.role || 'SUPERADMIN';
   return { token, role: resolvedRole };

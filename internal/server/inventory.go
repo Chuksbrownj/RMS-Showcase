@@ -28,11 +28,56 @@ func (h *InventoryHandler) List(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusUnauthorized, "no scope context")
 	}
 
+	workspace := scope.WorkspaceScope
+	if scope.Role == models.RoleAIAssistant {
+		if ws := c.Query("workspace_id"); ws != "" {
+			workspace = ws
+		}
+	}
+
 	// Use scope-aware query
-	items, err := h.db.ListInventoryScoped(scope.WorkspaceScope, scope.IsKitchen)
+	items, err := h.db.ListInventoryScoped(workspace, scope.IsKitchen)
 	if err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, "inventory could not be loaded")
 	}
+
+	// Format for AI Assistant
+	if scope.Role == models.RoleAIAssistant {
+		// The agent never reads settings, so the menu payload is its only
+		// source of truth about the currency. Without it the model invents
+		// one — it was quoting "$28" for a menu priced in naira.
+		//
+		// IMPORTANT: the prebuilt Rust agent deserialises this response into a
+		// fixed struct `MenuItem { id, name, price, category, in_stock }` and
+		// drops every other key. Verified empirically — extra fields such as
+		// price_display/currency_symbol never reach the model. `category` is
+		// therefore the only free-text field that survives, so the currency is
+		// carried there on every item. (The agent does not echo category
+		// strings verbatim — it invents its own section headings — so this is
+		// safe to display to customers too.)
+		currency := ResolveCurrency(h.db, workspace)
+
+		aiItems := make([]map[string]interface{}, 0, len(items))
+		for _, item := range items {
+			// Prices are stored in cents but quoted to customers in major units
+			// (naira). The order catalog bills the same way (cents/100), so the
+			// menu the agent reads must match — 2200 cents is "22.00", not 2,200.
+			major := float64(item.SellingPriceCents) / 100.0
+			group := strings.TrimSpace(string(item.ProductGroup))
+			if group == "" {
+				group = "MENU"
+			}
+			aiItems = append(aiItems, map[string]interface{}{
+				"id":       item.ItemID,
+				"name":     item.Name,
+				"price":    major,
+				"category": fmt.Sprintf("%s (all prices in %s %s)", group, currency.Code, currency.Symbol),
+				"in_stock": item.Quantity > 0,
+			})
+		}
+		return c.JSON(aiItems)
+	}
+
 	return c.JSON(fiber.Map{"items": items})
 }
 
@@ -92,7 +137,6 @@ func (h *InventoryHandler) Upsert(c *fiber.Ctx) error {
 
 	return c.Status(fiber.StatusOK).JSON(item)
 }
-
 
 func (h *InventoryHandler) Delete(c *fiber.Ctx) error {
 	itemID := c.Params("itemID")
@@ -166,7 +210,7 @@ func (h *InventoryHandler) RecordSpoilage(c *fiber.Ctx) error {
 	if scope != nil {
 		workspaceScope = scope.WorkspaceScope
 	}
-	
+
 	actor := staffID
 	if len(parts) == 2 && scope != nil {
 		// Attempt to use the logged in user name if available, otherwise fallback

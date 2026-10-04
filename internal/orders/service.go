@@ -1,9 +1,10 @@
 package orders
 
 import (
+	"crypto/rand"
 	"fmt"
 	"math"
-	"math/rand"
+	"math/big"
 	"strings"
 	"time"
 
@@ -11,11 +12,18 @@ import (
 )
 
 // generateOrderID returns a 6-character uppercase alphanumeric ID (e.g. "A3F2B1").
+// Uses crypto/rand for unpredictability and math/big to avoid modulo bias.
 func generateOrderID() string {
 	const chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	const length = 6
 	var sb strings.Builder
-	for i := 0; i < 6; i++ {
-		sb.WriteByte(chars[rand.Intn(len(chars))])
+	for i := 0; i < length; i++ {
+		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(chars))))
+		if err != nil {
+			// Fallback to timestamp-based ID if crypto/rand fails
+			return fmt.Sprintf("ORD%d", time.Now().UnixNano())
+		}
+		sb.WriteByte(chars[n.Int64()])
 	}
 	return sb.String()
 }

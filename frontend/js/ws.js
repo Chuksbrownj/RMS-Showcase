@@ -65,6 +65,15 @@ class WSClient {
     this._latencyMs    = null;     // measured round-trip latency
     this._lastPingTime = 0;
     this._latencyInterval = null;
+
+    // Optional hook that returns the grand total (subtotal - discounts + VAT) for a
+    // list of cart items; registered by posStore. Applied to CFD_CART_UPDATE sends.
+    this._cfdTotalProvider = null;
+  }
+
+  /** Register the grand-total calculator applied to outgoing CFD_CART_UPDATE messages. */
+  setCfdTotalProvider(fn) {
+    this._cfdTotalProvider = typeof fn === 'function' ? fn : null;
   }
 
   /**
@@ -72,6 +81,15 @@ class WSClient {
    * @param {{ type: string, entity_id?: string, table_id?: string }} params
    */
   connect(params = {}) {
+    // Replace any existing socket quietly (e.g. the previous staff member's
+    // connection left open across logout). The old socket is detached first so
+    // its late 'close' event is ignored: no offline banner, no duplicate reconnect.
+    clearTimeout(this._retryTimer);
+    if (this._socket) {
+      const old = this._socket;
+      this._socket = null;
+      try { old.close(); } catch (_) { /* already closed */ }
+    }
     this._params     = params;
     this._intentional = false;
     this._retries    = 0;
@@ -167,6 +185,23 @@ class WSClient {
 
   /** Send a message. Queues it if offline. */
   send(data) {
+    // Tag cart/display payloads with the active workspace so hardware clients
+    // (rms-client rear LED pole display) and the graphical CFD can filter them.
+    // Never overwrite a workspace already set by the caller (posStore does so).
+    if (data && data.type === 'CFD_CART_UPDATE' && data.payload && typeof data.payload === 'object') {
+      let p = data.payload;
+      if (!p.workspace) {
+        p = { ...p, workspace: this.getWorkspaceId() || '' };
+      }
+      // Always send the amount due (subtotal - discounts + VAT), never the bare subtotal.
+      if (this._cfdTotalProvider && Array.isArray(p.items)) {
+        try {
+          const grand = this._cfdTotalProvider(p.items);
+          if (Number.isFinite(grand)) p = { ...p, total: grand };
+        } catch (_) { /* keep caller-supplied total */ }
+      }
+      data = { ...data, payload: p };
+    }
     const payload = JSON.stringify(data);
     if (this._socket && this._socket.readyState === WebSocket.OPEN) {
       this._socket.send(payload);
@@ -244,7 +279,8 @@ class WSClient {
     }
 
     // GUARD: Prevent WebSocket connection attempt if auth token is missing/expired or user_id is unknown/undefined
-    if (!token || isExpired || !userId || userId === 'unknown' || userId === 'undefined') {
+    // (CFD display windows are unauthenticated by design — the server allows type=CFD without a JWT.)
+    if (this._params.type !== 'CFD' && (!token || isExpired || !userId || userId === 'unknown' || userId === 'undefined')) {
       console.warn('[WS] Connection guarded: missing/expired auth token or unknown user_id.');
       this._connectedAt = null;
       this._latencyMs = null;
@@ -254,14 +290,17 @@ class WSClient {
       return;
     }
 
+    let sock;
     try {
-      this._socket = new WebSocket(this._buildUrl());
+      sock = new WebSocket(this._buildUrl());
+      this._socket = sock;
     } catch (e) {
       this._scheduleReconnect();
       return;
     }
 
-    this._socket.addEventListener('open', () => {
+    sock.addEventListener('open', () => {
+      if (sock !== this._socket) return; // superseded by a newer connect()
       this._retries = 0;
       this._connectedAt = Date.now();
       this._startLatencyPing();
@@ -271,7 +310,8 @@ class WSClient {
       hideBanner();
     });
 
-    this._socket.addEventListener('message', (evt) => {
+    sock.addEventListener('message', (evt) => {
+      if (sock !== this._socket) return; // ignore stale socket traffic
       try {
         const msg = JSON.parse(evt.data);
         if (msg.type === 'UNAUTHORIZED' || msg.type === 'AUTH_ERROR' || (msg.error && String(msg.error).toLowerCase().includes('unauthorized'))) {
@@ -285,13 +325,15 @@ class WSClient {
       } catch { /* ignore malformed */ }
     });
 
-    this._socket.addEventListener('close', (evt) => {
+    sock.addEventListener('close', (evt) => {
+      if (sock !== this._socket) return; // replaced by connect(): nothing to report
       this._connectedAt = null;
       this._latencyMs = null;
       clearInterval(this._latencyInterval);
       this._emit('__disconnected', {});
       this._emit('__diagnostics', this.getDiagnostics());
-      showBanner();
+      // An intentional close (session handover) is not a network outage.
+      if (!this._intentional) showBanner();
 
       // Halt auto-reconnect on auth error close codes
       if (evt.code === 4001 || evt.code === 4003 || evt.code === 4401) {
@@ -304,8 +346,8 @@ class WSClient {
       if (!this._intentional) this._scheduleReconnect();
     });
 
-    this._socket.addEventListener('error', () => {
-      this._socket.close();
+    sock.addEventListener('error', () => {
+      try { sock.close(); } catch (_) { /* ignore */ }
     });
   }
 
@@ -313,7 +355,7 @@ class WSClient {
     if (this._intentional) return;
 
     const token = getToken();
-    if (!token) return; // Do not schedule reconnect loop if token was cleared
+    if (!token && this._params.type !== 'CFD') return; // Do not schedule reconnect loop if token was cleared
 
     const delay = Math.min(BACKOFF_BASE * Math.pow(2, this._retries), BACKOFF_MAX);
     this._retries++;

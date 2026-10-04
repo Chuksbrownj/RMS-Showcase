@@ -1,19 +1,24 @@
 package attendance
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/gofiber/fiber/v2"
+	"github.com/google/uuid"
 	"github.com/officialmsc/rms/internal/biometrics"
+	"github.com/officialmsc/rms/internal/models"
+	wshub "github.com/officialmsc/rms/internal/websocket"
 )
 
 type Handler struct {
 	svc          *Service
 	biometricSvc *biometrics.Service
+	hub          *wshub.Hub
 }
 
-func NewHandler(svc *Service, biometricSvc *biometrics.Service) *Handler {
-	return &Handler{svc: svc, biometricSvc: biometricSvc}
+func NewHandler(svc *Service, biometricSvc *biometrics.Service, hub *wshub.Hub) *Handler {
+	return &Handler{svc: svc, biometricSvc: biometricSvc, hub: hub}
 }
 
 // ClockIn performs just the clock in for a given user.
@@ -32,6 +37,20 @@ func (h *Handler) ClockIn(c *fiber.Ctx) error {
 			return c.Status(fiber.StatusConflict).JSON(fiber.Map{"error": "ALREADY_CLOCKED_IN"})
 		}
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Clock-in failed"})
+	}
+
+	// Broadcast staff clock-in notification to management
+	if h.hub != nil {
+		clockNotif := models.Notification{
+			ID:            uuid.NewString(),
+			Type:          "staff",
+			Message:       fmt.Sprintf("Staff member %s clocked in", req.UserID),
+			TargetID:      req.UserID,
+			ActionContext: "view_staff",
+			WorkspaceID:   "",
+			Severity:      "INFO",
+		}
+		h.hub.BroadcastNotification(clockNotif, "MANAGEMENT")
 	}
 
 	return c.JSON(fiber.Map{"message": "Clocked in successfully", "shift_id": shift.ID})

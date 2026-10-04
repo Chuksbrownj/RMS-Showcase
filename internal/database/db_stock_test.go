@@ -134,7 +134,7 @@ func TestPersistOrderWithDeductions_Success(t *testing.T) {
 	order := &models.MasterOrder{
 		OrderID:    "ord_atomic_ok",
 		Source:     models.SourceOnSitePOS,
-		TableID:    "T1",
+		TableID:    "tbl_01",
 		Status:     models.OrderStatusPending,
 		Items:      []models.OrderItem{{ItemID: "t_atomic_s_a", Quantity: 2}, {ItemID: "t_atomic_s_b", Quantity: 1}},
 		SubTickets: []models.SubTicket{},

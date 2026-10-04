@@ -21,7 +21,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <title>RMS</title>
-  <meta http-equiv="Content-Security-Policy" content="script-src 'self';">
+  <meta http-equiv="Content-Security-Policy" content="script-src 'self' 'unsafe-inline';">
   
   <!-- PWA Manifest & Meta Tags -->
   <link rel="manifest" href="/manifest.json">
@@ -163,7 +163,7 @@
         <div style="display:flex;align-items:center;gap:12px;padding-left:20px;border-left:1px solid var(--color-surface-container-high);">
           <div style="text-align:right;">
             <div id="header-user-name" class="text-body-sm" style="font-weight:600;">Guest</div>
-            <div id="header-user-role" class="text-label-md text-on-surface-variant">Role</div>
+            <div id="header-user-role" class="text-label-md text-on-surface-variant" style="display:none;">Role</div>
           </div>
           <div class="avatar avatar--sm avatar--initials"><span class="material-symbols-outlined">person</span></div>
         </div>
@@ -208,6 +208,9 @@
         <a href="#/settings" class="sidebar__nav-link" data-route="settings">
           <span class="material-symbols-outlined">settings</span> <span class="sidebar-text">Settings</span>
         </a>
+        <a href="#/ai" class="sidebar__nav-link" data-route="ai">
+          <span class="material-symbols-outlined">smart_toy</span> <span class="sidebar-text">AI Assistant</span>
+        </a>
         <a href="#" class="sidebar__nav-link" id="nav-cfd-btn">
           <span class="material-symbols-outlined">monitor</span> <span class="sidebar-text">Launch CFD</span>
         </a>
@@ -239,6 +242,7 @@
       <div id="screen-tables" class="screen"></div>
       <div id="screen-settings" class="screen"></div>
       <div id="screen-transactions" class="screen"></div>
+      <div id="screen-ai" class="screen"></div>
 
     </main>
     

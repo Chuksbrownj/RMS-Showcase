@@ -25,6 +25,7 @@ type mockDB struct {
 	manager    *models.StaffEmployee
 	managerErr error
 }
+func (m *mockDB) RecordAuditLog(userID, userName, workspace, action, details, severity string) error { return nil }
 func (m *mockDB) UpdateOrderStatus(id string, status models.OrderStatus) error { return nil }
 func (m *mockDB) GetSettings() (map[string]interface{}, error)                              { return nil, nil }
 func (m *mockDB) UpdateSettings(map[string]interface{}) error                              { return nil }

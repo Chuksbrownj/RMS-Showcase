@@ -1,10 +1,12 @@
 import { kdsStore } from '../kdsStore.js';
 import { updateSubTicketStatus, retrySubTicketPrint } from '../api.js';
+import { showConfirm } from '../utils/confirm.js';
 import { ws } from '../ws.js';
 import { staffStore } from '../staffStore.js';
-import { getRole } from '../auth.js';
+import { getRole, getWorkspaceId } from '../auth.js';
 import { formatCurrency } from '../formatCurrency.js';
 import { transactionStore } from '../transactionStore.js';
+import { tableStore } from '../tableStore.js';
 import { posStore } from '../posStore.js';
 import { auditLogStore } from '../utils/auditLogStore.js';
 import { showToast } from '../main.js';
@@ -16,6 +18,10 @@ let soundEnabled = true;
 let prevPendingCount = 0;
 let selectedStation = 'ALL';
 let _pendingUpdate = null;
+let activeRejectData = null;
+// Ticket id whose Reject Order button has been swapped to the inline
+// Trash / Restock choice. null = no ticket is awaiting an inventory decision.
+let rejectPromptTicketId = null;
 
 const STATIONS = [
   { id: 'ALL', label: 'All', icon: 'apps' },
@@ -27,7 +33,62 @@ const STATIONS = [
 /** Check if a ticket has any items matching the selected station */
 function ticketMatchesStation(ticket, station) {
   if (station === 'ALL') return true;
-  return (ticket.items || []).some(i => resolveItemCategory(i) === station);
+  const origin = ticket.originWorkspace || ticket.origin_workspace || ticket.workspace || '';
+  return (ticket.items || []).some(i => {
+    const cat = resolveItemCategory(i);
+    // Map item categories to station IDs
+    if (station === 'RESTAURANT') return cat === 'FOOD' || cat === 'DRINKS' || (cat === 'EXCLUSIVE' && origin !== 'BAR_GRILL');
+    if (station === 'BAR_GRILL')  return cat === 'BAR' || cat === 'GRILL' || (cat === 'EXCLUSIVE' && origin === 'BAR_GRILL');
+    if (station === 'EXCLUSIVE')  return cat === 'EXCLUSIVE';
+    return cat === station;
+  });
+}
+
+/**
+ * Human-readable table label for a ticket.
+ * Walk-in orders show "Takeout"; dine-in orders show the table number that was
+ * actually selected when the order was placed (e.g. "Table 5") — never the raw
+ * table UUID.
+ */
+function tableLabel(ticket) {
+  let label = String(ticket.tableLabel || ticket.table_label || '');
+  // Walk-in orders are packaged as takeouts — never expose the internal
+  // "Walk-in-<uuid>" placeholder to the kitchen.
+  if (/^walk-in/i.test(label)) return 'Takeout';
+  if (label) return label;
+  if (ticket.orderType === 'WALK_IN') return 'Takeout';
+  const id = String(ticket.table || '');
+  if (/^walk-in/i.test(id)) return 'Takeout';
+  // Resolve the real table number from the table registry.
+  try {
+    if (typeof tableStore !== 'undefined' && typeof tableStore.getTableById === 'function') {
+      const tbl = tableStore.getTableById(id);
+      if (tbl && tbl.tableNumber) return `Table ${parseInt(tbl.tableNumber, 10)}`;
+    }
+  } catch (_) {}
+  const m = id.match(/^tbl_(\d+)$/);
+  if (m) return `Table ${parseInt(m[1], 10)}`;
+  // UUID-style ids are walk-in/takeout placeholder tables.
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(id)) return 'Takeout';
+  return id ? `Table ${id}` : 'Takeout';
+}
+
+/** The workspace this KDS terminal is currently scoped to. Empty = global (show everything). */
+function activeWorkspace() {
+  try { return (typeof getWorkspaceId === 'function' ? getWorkspaceId() : '') || ''; } catch (_) { return ''; }
+}
+
+/**
+ * Workspace scoping for the KDS board.
+ * A terminal scoped to a workspace only shows tickets that originate from that
+ * workspace — including its exclusive orders. Another workspace's exclusive
+ * orders must never leak onto this board. A global/unscoped terminal sees all.
+ */
+function ticketInActiveWorkspace(ticket) {
+  const ws = activeWorkspace();
+  if (!ws) return true;
+  const origin = ticket.originWorkspace || ticket.origin_workspace || ticket.workspace || '';
+  return origin === ws;
 }
 
 /** Get the primary station for a ticket (most items) */
@@ -42,36 +103,6 @@ function getTicketStation(ticket) {
     if (count > max) { max = count; primary = cat; }
   }
   return primary;
-}
-
-function ticketStationBadge(ticket) {
-  const station = getTicketStation(ticket);
-  const uCase = String(station).toUpperCase();
-  const colors = {
-    RESTAURANT: { bg: 'rgba(75,220,161,0.16)', color: '#4BDCA1', border: 'rgba(75,220,161,0.35)' },
-    BAR_GRILL: { bg: 'rgba(255,184,3,0.16)', color: '#FFB703', border: 'rgba(255,184,3,0.35)' },
-    EXCLUSIVE: { bg: 'rgba(239,68,68,0.16)', color: '#EF4444', border: 'rgba(239,68,68,0.35)' },
-    KITCHEN: { bg: 'rgba(74,207,142,0.16)', color: '#4ACF8E', border: 'rgba(74,207,142,0.35)' },
-  };
-  const labelMap = {
-    RESTAURANT: 'Restaurant',
-    BAR_GRILL: 'Bar & Grill',
-    EXCLUSIVE: 'Exclusive',
-    KITCHEN: 'Kitchen',
-  };
-  const iconMap = {
-    RESTAURANT: 'restaurant',
-    BAR_GRILL: 'local_bar',
-    EXCLUSIVE: 'stars',
-    KITCHEN: 'soup_kitchen',
-  };
-  const c = colors[uCase] || colors.KITCHEN;
-  const uiLabel = labelMap[uCase] || labelMap.KITCHEN || 'Kitchen';
-  const uiIcon = iconMap[uCase] || iconMap.KITCHEN || 'soup_kitchen';
-  return `<span class="chip" style="background:${c.bg}; border:1px solid ${c.border}; color:${c.color}; font-size:9px; font-weight:900; padding:1px 6px; border-radius:4px; display:inline-flex; align-items:center; gap:3px; text-transform:uppercase;">
-    <span class="material-symbols-outlined" style="font-size:11px;">${uiIcon}</span>
-    ${uiLabel}
-  </span>`;
 }
 
 /* ── Helpers ─────────────────────────────────────────────────────────────── */
@@ -238,6 +269,7 @@ function renderKanbanSkeleton(el) {
             <span class="text-title-md" style="color:var(--color-on-surface); font-weight:800;">Pending</span>
           </div>
           <span id="kds-col-pending-header-count" class="chip" style="background:#DC2626; color:#FFF; font-weight:800;">0</span>
+          <style>#kds-col-pending-header-count::before, #kds-col-preparing-header-count::before, #kds-col-ready-header-count::before, #kds-col-history-header-count::before { display:none !important; }</style>
         </div>
         <div id="kds-col-pending-body" class="kanban__col-body" style="overflow-y:auto; flex:1; min-height:0; display:flex; flex-direction:column; gap:12px; padding:12px;">
           <div id="kds-col-pending-empty" style="display:none; text-align:center; padding:40px 20px; color:var(--color-on-surface-variant);">
@@ -297,6 +329,24 @@ function renderKanbanSkeleton(el) {
     <div id="kds-ticket-modal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.5); z-index:200; align-items:center; justify-content:center; padding:20px;">
       <div id="kds-ticket-modal-content" style="background:var(--color-surface); border-radius:16px; width:100%; max-width:480px; max-height:90vh; overflow-y:auto; box-shadow:var(--shadow-xl);"></div>
     </div>
+    <!-- Decision Modal -->
+    <div id="kds-decision-modal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.5); z-index:210; align-items:center; justify-content:center; padding:20px;">
+      <div style="background:var(--color-surface); border-radius:16px; width:100%; max-width:320px; box-shadow:var(--shadow-xl); padding:20px;">
+        <h3 class="text-title-md" style="margin-bottom:16px; font-weight:800; color:var(--color-on-surface);">Reject Order</h3>
+        <p style="font-size:13px; color:var(--color-on-surface-variant); margin-bottom:20px;">How would you like to handle the items?</p>
+        <div style="display:flex; flex-direction:column; gap:8px;">
+          <button id="kds-decision-restock" class="btn btn-full" style="height:44px; background:rgba(74,207,142,0.12); color:#043A2B; font-weight:800; border-radius:10px; font-size:14px; border:1px solid rgba(74,207,142,0.3); cursor:pointer; display:flex; align-items:center; justify-content:center; gap:6px;">
+            <span class="material-symbols-outlined" style="font-size:18px;">inventory_2</span> Restock Items
+          </button>
+          <button id="kds-decision-trash" class="btn btn-full" style="height:44px; background:rgba(239,68,68,0.12); color:#7F1D1D; font-weight:800; border-radius:10px; font-size:14px; border:1px solid rgba(239,68,68,0.3); cursor:pointer; display:flex; align-items:center; justify-content:center; gap:6px;">
+            <span class="material-symbols-outlined" style="font-size:18px;">delete</span> Trash Items
+          </button>
+          <button id="kds-decision-cancel" class="btn btn-full" style="height:44px; background:var(--color-surface-container-high); color:var(--color-on-surface); font-weight:800; border-radius:10px; font-size:14px; border:1px solid var(--color-surface-container-highest); cursor:pointer;">
+            Cancel
+          </button>
+        </div>
+      </div>
+    </div>
   </div>`;
 }
 
@@ -304,10 +354,10 @@ function updateKanban(el) {
   const { pending, preparing, ready } = kdsStore.getState();
   const fulfilledToday = kdsStore.getHistory();
 
-  const fP = pending.filter(t => ticketMatchesStation(t, selectedStation));
-  const fPr = preparing.filter(t => ticketMatchesStation(t, selectedStation));
-  const fR = ready.filter(t => ticketMatchesStation(t, selectedStation));
-  const fH = kdsStore.getHistory().filter(t => ticketMatchesStation(t, selectedStation));
+  const fP = pending.filter(t => ticketInActiveWorkspace(t) && ticketMatchesStation(t, selectedStation));
+  const fPr = preparing.filter(t => ticketInActiveWorkspace(t) && ticketMatchesStation(t, selectedStation));
+  const fR = ready.filter(t => ticketInActiveWorkspace(t) && ticketMatchesStation(t, selectedStation));
+  const fH = kdsStore.getHistory().filter(t => ticketInActiveWorkspace(t) && ticketMatchesStation(t, selectedStation));
 
   const soundBtn = el.querySelector('#kds-sound-toggle');
   if (soundBtn) {
@@ -333,8 +383,19 @@ function updateKanban(el) {
 
   const filterContainer = el.querySelector('#kds-station-filters');
   if (filterContainer) {
+    // A workspace-scoped terminal only shows its own workspace's tab — the other
+    // workspace's tab is hidden entirely rather than shown with a zero count.
+    const wsScope = activeWorkspace();
+    if (wsScope === 'RESTAURANT' && selectedStation === 'BAR_GRILL') selectedStation = 'ALL';
+    if (wsScope === 'BAR_GRILL' && selectedStation === 'RESTAURANT') selectedStation = 'ALL';
+    const visibleStations = STATIONS.filter(s => {
+      if (!wsScope) return true;
+      if (wsScope === 'RESTAURANT' && s.id === 'BAR_GRILL') return false;
+      if (wsScope === 'BAR_GRILL' && s.id === 'RESTAURANT') return false;
+      return true;
+    });
     let filterHtml = '';
-    STATIONS.forEach(s => {
+    visibleStations.forEach(s => {
       const isActive = selectedStation === s.id;
       const bg = isActive ? 'rgba(255,184,0,0.15)' : 'transparent';
       const color = isActive ? '#FFB703' : 'var(--color-on-surface-variant)';
@@ -371,7 +432,7 @@ function updateKanban(el) {
       validIds.add(ticket.id);
       const tx = transactionStore.getByOrderId(ticket.orderId);
       const isPaid = !!(tx && tx.status !== 'REFUNDED') || !!ticket.isPaid;
-      const hash = String(ticket.status) + String(ticket.items.length) + String(isUrgent(ticket)) + String(isPaid);
+      const hash = String(ticket.status) + String(ticket.items.length) + String(isUrgent(ticket)) + String(isPaid) + String(rejectPromptTicketId === ticket.id);
 
       let cardEl = el.querySelector('.kds-root').querySelector(`[data-ticket-id="${ticket.id}"]`);
 
@@ -436,13 +497,8 @@ function renderTicketCard(ticket) {
     statusBadge = `<span class="chip" style="background:var(--color-surface-container-highest); color:${tagColor}; font-size:10px; font-weight:900; padding:2px 8px; border-radius:6px; display:inline-flex; align-items:center; gap:5px; text-transform:uppercase;">${tagText}</span>`;
     actionBtns = '';
   } else if (ticket.status === 'PENDING') {
+    // No status tag on the card — the Pending column header already says it.
     accentColor = '#EF4444';
-    statusBadge = `
-      <span class="chip" style="background:rgba(239,68,68,0.14); border:1px solid rgba(239,68,68,0.35); color:#7F1D1D; font-size:10px; font-weight:900; padding:2px 8px; border-radius:6px; display:inline-flex; align-items:center; gap:5px; text-transform:uppercase; letter-spacing:0.04em;">
-        <span style="width:6px; height:6px; border-radius:50%; background:#DC2626; display:inline-block;"></span>
-        Pending
-      </span>
-    `;
     actionBtns = `
       <button class="btn btn-full kds-action-btn" data-id="${ticket.id}" data-action="PREPARING" data-order="${ticket.orderId}"
         style="height:38px; font-weight:900; font-size:13px; background:#FBAC03; color:#141210; border:none; border-radius:8px; display:flex; align-items:center; justify-content:center; gap:6px; cursor:pointer; box-shadow:0 2px 6px rgba(251,172,3,0.3);">
@@ -454,12 +510,7 @@ function renderTicketCard(ticket) {
     borderStyle = urgent
       ? 'border: 2px solid #EF4444; animation: pulse-border 1.5s infinite;'
       : 'border: 1.5px solid rgba(251,172,3,0.5);';
-    statusBadge = `
-      <span class="chip" style="background:rgba(251,172,3,0.16); border:1px solid rgba(251,172,3,0.35); color:#78350F; font-size:10px; font-weight:900; padding:2px 8px; border-radius:6px; display:inline-flex; align-items:center; gap:5px; text-transform:uppercase; letter-spacing:0.04em;">
-        <span style="width:6px; height:6px; border-radius:50%; background:#FBAC03; display:inline-block;"></span>
-        Preparing
-      </span>
-    `;
+    statusBadge = '';
     actionBtns = `
       <button class="btn btn-full kds-action-btn" data-id="${ticket.id}" data-action="READY" data-order="${ticket.orderId}"
         style="height:38px; font-weight:900; font-size:13px; background:#4ACF8E; color:#043A2B; border:none; border-radius:8px; display:flex; align-items:center; justify-content:center; gap:6px; cursor:pointer; box-shadow:0 2px 6px rgba(74,207,142,0.3);">
@@ -469,12 +520,7 @@ function renderTicketCard(ticket) {
   } else if (ticket.status === 'READY') {
     accentColor = '#4ACF8E';
     borderStyle = 'border: 1.5px solid rgba(74,207,142,0.5);';
-    statusBadge = `
-      <span class="chip" style="background:rgba(74,207,142,0.16); border:1px solid rgba(74,207,142,0.35); color:#043A2B; font-size:10px; font-weight:900; padding:2px 8px; border-radius:6px; display:inline-flex; align-items:center; gap:5px; text-transform:uppercase; letter-spacing:0.04em;">
-        <span style="width:6px; height:6px; border-radius:50%; background:#4ACF8E; display:inline-block;"></span>
-        Ready
-      </span>
-    `;
+    statusBadge = '';
     actionBtns = canFulfill ? `
       <button class="btn btn-full kds-action-btn" data-id="${ticket.id}" data-action="FULFILLED" data-order="${ticket.orderId}"
         style="height:38px; font-weight:800; font-size:13px; background:var(--color-surface-container-high); color:var(--color-on-surface); border:1px solid var(--color-surface-container-highest); border-radius:8px; display:flex; align-items:center; justify-content:center; gap:6px; cursor:pointer;">
@@ -483,17 +529,23 @@ function renderTicketCard(ticket) {
     ` : '';
   }
 
-  const orderTypeLabel = ticket.orderType === 'WALK_IN' ? 'Walk-in' : `Table ${ticket.table}`;
+  const orderTypeLabel = tableLabel(ticket);
   const orderTypeIcon = ticket.orderType === 'WALK_IN' ? 'directions_walk' : 'table_bar';
 
-  // Workspace origin badge for Kitchen KDS
-  const workspaceOrigin = ticket.originWorkspace || ticket.origin_workspace || '';
-  const workspaceBadge = workspaceOrigin ? `
-    <span class="chip" style="background:${workspaceOrigin === 'RESTAURANT' ? 'rgba(75,220,161,0.16)' : 'rgba(255,184,3,0.16)'}; border:1px solid ${workspaceOrigin === 'RESTAURANT' ? 'rgba(75,220,161,0.35)' : 'rgba(255,184,3,0.35)'}; color:${workspaceOrigin === 'RESTAURANT' ? '#4BDCA1' : '#FFB703'}; font-size:9px; font-weight:900; padding:1px 6px; border-radius:4px; display:inline-flex; align-items:center; gap:3px; text-transform:uppercase;">
-      <span class="material-symbols-outlined" style="font-size:11px;">${workspaceOrigin === 'RESTAURANT' ? 'restaurant' : 'local_bar'}</span>
-      ${workspaceOrigin === 'RESTAURANT' ? 'Restaurant' : 'Bar & Grill'}
+  // Workspace origin badge for Kitchen KDS — shows where the order came from
+  const workspaceOrigin = ticket.originWorkspace || ticket.origin_workspace || ticket.workspace || '';
+  const isRestaurant = workspaceOrigin !== 'BAR_GRILL';
+  const wsLabel = workspaceOrigin ? (isRestaurant ? 'Restaurant' : 'Bar & Grill') : 'Restaurant';
+  const wsBg = isRestaurant ? 'rgba(75,220,161,0.16)' : 'rgba(255,184,3,0.16)';
+  const wsBorder = isRestaurant ? 'rgba(75,220,161,0.35)' : 'rgba(255,184,3,0.35)';
+  const wsColor = isRestaurant ? '#4BDCA1' : '#FFB703';
+  const wsIcon = isRestaurant ? 'restaurant' : 'local_bar';
+  const workspaceBadge = `
+    <span class="chip kds-ws-badge" style="background:${wsBg}; border:1px solid ${wsBorder}; color:${wsColor}; font-size:9px; font-weight:900; padding:1px 6px; border-radius:4px; display:inline-flex; align-items:center; gap:3px; text-transform:uppercase;">
+      <span class="material-symbols-outlined" style="font-size:11px;">${wsIcon}</span>
+      ${wsLabel}
     </span>
-  ` : '';
+  `;
 
   return `
     <div class="ticket-card shadow-card kds-ticket-expand" data-ticket-id="${ticket.id}"
@@ -510,7 +562,6 @@ function renderTicketCard(ticket) {
               <span class="text-headline-sm" style="color:var(--color-on-surface); font-weight:900; font-size:18px;">#${String(ticket.orderId || '').substring(0, 6).toUpperCase()}</span>
               ${statusBadge}
               ${workspaceBadge}
-              ${ticketStationBadge(ticket)}
               ${urgent ? `<span class="chip" style="background:rgba(239,68,68,0.2); color:#DC2626; font-size:10px; font-weight:900; animation: pulse-text 1s infinite; padding:2px 6px; border-radius:4px;">⚠ URGENT</span>` : ''}
             </div>
             <div style="display:flex; align-items:center; gap:5px; color:var(--color-on-surface-variant); font-size:12px; font-weight:600;">
@@ -556,29 +607,36 @@ function renderTicketCard(ticket) {
         </div>
 
         <!-- Action Buttons Footer -->
-        <div style="display:flex; flex-direction:column; gap:6px; margin-top:4px;" onclick="event.stopPropagation()">
+        <div style="display:flex; flex-direction:column; gap:6px; margin-top:4px;">
           ${actionBtns}
-          ${(ticket.status === 'FULFILLED' || ticket.status === 'REJECTED') ? '' : `
-          <!-- Cancel / Refund Action Button -->
-          <div id="card-reject-actions-${ticket.id}" style="display:none; flex-direction:column; gap:4px;">
-            <div style="font-size:10px; font-weight:700; color:var(--color-on-surface-variant); margin-bottom:2px; text-align:center;">Why are you rejecting?</div>
-            <button class="kds-modal-reject-restock-btn" data-id="${ticket.id}" data-order="${ticket.orderId}" data-paid="${isPaid ? '1' : '0'}"
-              style="width:100%; height:32px; background:rgba(74,207,142,0.12); border:1px solid rgba(74,207,142,0.3); color:#043A2B; font-weight:800; font-size:11px; border-radius:8px; display:flex; align-items:center; justify-content:center; gap:5px; cursor:pointer;">
-              <span class="material-symbols-outlined" style="font-size:15px;">inventory_2</span>
-              Restock Items
-            </button>
-            <button class="kds-modal-reject-thrash-btn" data-id="${ticket.id}" data-order="${ticket.orderId}" data-paid="${isPaid ? '1' : '0'}"
-              style="width:100%; height:32px; background:rgba(239,68,68,0.12); border:1px solid rgba(239,68,68,0.3); color:#7F1D1D; font-weight:800; font-size:11px; border-radius:8px; display:flex; align-items:center; justify-content:center; gap:5px; cursor:pointer;">
-              <span class="material-symbols-outlined" style="font-size:15px;">delete</span>
-              Thrash Items
-            </button>
-          </div>
-          <button class="kds-cancel-btn" data-id="${ticket.id}" data-order="${ticket.orderId}" data-paid="${isPaid ? '1' : '0'}"
-            style="width:100%; height:32px; background:rgba(239,68,68,0.1); border:1px solid rgba(239,68,68,0.25); color:#7F1D1D; font-weight:800; font-size:11px; border-radius:8px; display:flex; align-items:center; justify-content:center; gap:5px; cursor:pointer; transition:all var(--duration-fast);" onmouseover="this.style.background='rgba(239,68,68,0.18)'" onmouseout="this.style.background='rgba(239,68,68,0.1)'">
-            <span class="material-symbols-outlined" style="font-size:15px; color:#DC2626;">cancel</span>
-            Reject Order
-          </button>`
-          }
+          ${(ticket.status === 'FULFILLED' || ticket.status === 'REJECTED') ? '' : (
+            rejectPromptTicketId === ticket.id ? `
+            <!-- Inline inventory decision (replaces the Reject Order button) -->
+            <div class="kds-reject-prompt" data-id="${ticket.id}" style="display:flex; flex-direction:column; gap:6px; padding:8px; border-radius:8px; background:rgba(239,68,68,0.06); border:1px dashed rgba(239,68,68,0.35);">
+              <div style="font-size:10px; font-weight:900; text-transform:uppercase; letter-spacing:0.05em; color:#DC2626; text-align:center;">Handle rejected items</div>
+              <button class="kds-reject-action" data-decision="restock" data-id="${ticket.id}" data-order="${ticket.orderId}" data-paid="${isPaid ? '1' : '0'}"
+                style="width:100%; height:32px; background:rgba(74,207,142,0.14); border:1px solid rgba(74,207,142,0.4); color:#043A2B; font-weight:800; font-size:11px; border-radius:8px; display:flex; align-items:center; justify-content:center; gap:5px; cursor:pointer; transition:all var(--duration-fast);" onmouseover="this.style.background='rgba(74,207,142,0.24)'" onmouseout="this.style.background='rgba(74,207,142,0.14)'">
+                <span class="material-symbols-outlined" style="font-size:15px; color:#059669;">inventory_2</span>
+                Restock Items
+              </button>
+              <button class="kds-reject-action" data-decision="trash" data-id="${ticket.id}" data-order="${ticket.orderId}" data-paid="${isPaid ? '1' : '0'}"
+                style="width:100%; height:32px; background:rgba(239,68,68,0.1); border:1px solid rgba(239,68,68,0.25); color:#7F1D1D; font-weight:800; font-size:11px; border-radius:8px; display:flex; align-items:center; justify-content:center; gap:5px; cursor:pointer; transition:all var(--duration-fast);" onmouseover="this.style.background='rgba(239,68,68,0.18)'" onmouseout="this.style.background='rgba(239,68,68,0.1)'">
+                <span class="material-symbols-outlined" style="font-size:15px; color:#DC2626;">delete</span>
+                Trash Items
+              </button>
+              <button class="kds-reject-cancel" data-id="${ticket.id}"
+                style="width:100%; height:28px; background:transparent; border:1px solid var(--color-surface-container-high); color:var(--color-on-surface-variant); font-weight:700; font-size:11px; border-radius:8px; cursor:pointer; transition:all var(--duration-fast);">
+                Cancel
+              </button>
+            </div>
+            ` : `
+            <!-- Cancel / Refund Action Button -->
+            <button class="kds-cancel-btn" data-id="${ticket.id}" data-order="${ticket.orderId}" data-paid="${isPaid ? '1' : '0'}"
+              style="width:100%; height:32px; background:rgba(239,68,68,0.1); border:1px solid rgba(239,68,68,0.25); color:#7F1D1D; font-weight:800; font-size:11px; border-radius:8px; display:flex; align-items:center; justify-content:center; gap:5px; cursor:pointer; transition:all var(--duration-fast);" onmouseover="this.style.background='rgba(239,68,68,0.18)'" onmouseout="this.style.background='rgba(239,68,68,0.1)'">
+              <span class="material-symbols-outlined" style="font-size:15px; color:#DC2626;">cancel</span>
+              Reject Order
+            </button>`
+          )}
         </div>
       </div>
     </div>
@@ -604,7 +662,7 @@ function updateTimers(el) {
 function renderTicketModal(ticket) {
   const elapsed = ticket.prepStartTime ? elapsedLabel(Date.now() - ticket.prepStartTime) : null;
   const total = ticketTotal(ticket);
-  const orderTypeLabel = ticket.orderType === 'WALK_IN' ? 'Walk-in Customer' : `Table ${ticket.table}`;
+  const orderTypeLabel = tableLabel(ticket);
   const canFulfillModal = staffStore.hasPermission(getRole(), 'Fulfill Orders');
   const tx = transactionStore.getByOrderId(ticket.orderId);
   const isPaid = !!(tx && tx.status !== 'REFUNDED') || !!ticket.isPaid;
@@ -676,20 +734,7 @@ function renderTicketModal(ticket) {
         </button>
       ` : ''}
 
-      <div id="reject-actions-${ticket.id}" style="display:none; flex-direction:column; gap:8px;">
-        <div style="font-size:12px; font-weight:700; color:var(--color-on-surface-variant); margin-bottom:4px; text-align:center;">Why are you rejecting?</div>
-        <button class="btn btn-full kds-modal-reject-restock-btn" data-id="${ticket.id}" data-order="${ticket.orderId}" data-paid="${isPaid ? '1' : '0'}"
-          style="height:40px; background:rgba(74,207,142,0.12); border:1px solid rgba(74,207,142,0.3); color:#043A2B; font-weight:800; border-radius:10px; font-size:13px; display:flex; align-items:center; justify-content:center; gap:6px; cursor:pointer;">
-          <span class="material-symbols-outlined" style="font-size:18px;">inventory_2</span>
-          Out of Stock (Restock)
-        </button>
-        <button class="btn btn-full kds-modal-reject-thrash-btn" data-id="${ticket.id}" data-order="${ticket.orderId}" data-paid="${isPaid ? '1' : '0'}"
-          style="height:40px; background:rgba(239,68,68,0.12); border:1px solid rgba(239,68,68,0.3); color:#7F1D1D; font-weight:800; border-radius:10px; font-size:13px; display:flex; align-items:center; justify-content:center; gap:6px; cursor:pointer;">
-          <span class="material-symbols-outlined" style="font-size:18px;">delete</span>
-          Burnt / Wasted (Thrash)
-        </button>
-      </div>
-      <button class="btn btn-full kds-modal-cancel-btn" id="reject-btn-${ticket.id}" data-id="${ticket.id}"
+      <button class="btn btn-full kds-modal-cancel-btn" id="reject-btn-${ticket.id}" data-id="${ticket.id}" data-order="${ticket.orderId}" data-paid="${isPaid ? '1' : '0'}"
         style="height:40px; background:rgba(239,68,68,0.12); border:1px solid rgba(239,68,68,0.3); color:#7F1D1D; font-weight:800; border-radius:10px; font-size:13px; display:flex; align-items:center; justify-content:center; gap:6px; cursor:pointer;">
         <span class="material-symbols-outlined" style="font-size:18px; color:#DC2626;">cancel</span>
         Reject Order
@@ -709,6 +754,9 @@ function renderTicketModal(ticket) {
 function handleCancelOrder(ticketId, orderId, isPaid, btnElement, modalElement, inventoryAction) {
   if (btnElement && btnElement.disabled) return;
   const orderNum = String(orderId || '').substring(0, 6).toUpperCase();
+
+  // Leave the inline Trash/Restock prompt state regardless of outcome.
+  rejectPromptTicketId = null;
 
   if (btnElement) {
     btnElement.disabled = true;
@@ -754,7 +802,7 @@ function handleCancelOrder(ticketId, orderId, isPaid, btnElement, modalElement, 
       details: `Kitchen rejected Order #${orderNum}, sent alert to POS.`
     });
 
-    const actionText = inventoryAction === 'THRASH' ? 'Items discarded' : 'Items restocked';
+    const actionText = inventoryAction === 'trash' ? 'Items discarded' : 'Items restocked';
     showToast(`Order #${orderNum} rejected. ${actionText}.`, 'success');
   } catch (err) {
     console.error('Failed to cancel order:', err);
@@ -766,7 +814,7 @@ function handleCancelOrder(ticketId, orderId, isPaid, btnElement, modalElement, 
 
 function bindEvents(el) {
   // We use event delegation on the root element for all dynamic clicks
-  el.addEventListener('click', (e) => {
+  el.addEventListener('click', async (e) => {
     // 1. Action Button (Start / Ready)
     const actionBtn = e.target.closest('.kds-action-btn');
     if (actionBtn) {
@@ -781,14 +829,32 @@ function bindEvents(el) {
       return;
     }
 
-    // 2. Cancel Order
+    // 2. Reject Order → swap the button to the inline Trash/Restock choice
     const cancelBtn = e.target.closest('.kds-cancel-btn');
     if (cancelBtn) {
       e.stopPropagation();
-      const id = cancelBtn.dataset.id;
-      cancelBtn.style.display = 'none';
-      const actionsDiv = el.querySelector(`#card-reject-actions-${id}`);
-      if (actionsDiv) actionsDiv.style.display = 'flex';
+      rejectPromptTicketId = cancelBtn.dataset.id;
+      updateKanban(el);
+      return;
+    }
+
+    // 2b. Inline inventory decision (Trash / Restock) on the ticket card
+    const rejectAction = e.target.closest('.kds-reject-action');
+    if (rejectAction) {
+      e.stopPropagation();
+      const decision = rejectAction.dataset.decision; // 'trash' | 'restock'
+      const { id, order, paid } = rejectAction.dataset;
+      rejectPromptTicketId = null;
+      handleCancelOrder(id, order, paid === '1', rejectAction, null, decision);
+      return;
+    }
+
+    // 2c. Cancel the pending rejection — restore the Reject Order button
+    const rejectCancel = e.target.closest('.kds-reject-cancel');
+    if (rejectCancel) {
+      e.stopPropagation();
+      rejectPromptTicketId = null;
+      updateKanban(el);
       return;
     }
 
@@ -842,26 +908,34 @@ function bindEvents(el) {
     // Modal cancel button (shows the prompt)
     const modalCancel = e.target.closest('.kds-modal-cancel-btn');
     if (modalCancel) {
-      const id = modalCancel.dataset.id;
-      modalCancel.style.display = 'none';
-      const actionsDiv = el.querySelector(`#reject-actions-${id}`);
-      if (actionsDiv) actionsDiv.style.display = 'flex';
+      activeRejectData = {
+        id: modalCancel.dataset.id,
+        order: modalCancel.dataset.order,
+        paid: modalCancel.dataset.paid
+      };
+      el.querySelector('#kds-decision-modal').style.display = 'flex';
       return;
     }
 
-    // Modal restock button
-    const modalRestock = e.target.closest('.kds-modal-reject-restock-btn');
-    if (modalRestock) {
-      const { id, order, paid } = modalRestock.dataset;
-      handleCancelOrder(id, order, paid === '1', modalRestock, el.querySelector('#kds-ticket-modal'), 'RESTOCK');
+    // New decision modal actions
+    const decisionRestock = e.target.closest('#kds-decision-restock');
+    if (decisionRestock && activeRejectData) {
+      handleCancelOrder(activeRejectData.id, activeRejectData.order, activeRejectData.paid === '1', decisionRestock, el.querySelector('#kds-decision-modal'), 'restock');
+      activeRejectData = null;
       return;
     }
 
-    // Modal thrash button
-    const modalThrash = e.target.closest('.kds-modal-reject-thrash-btn');
-    if (modalThrash) {
-      const { id, order, paid } = modalThrash.dataset;
-      handleCancelOrder(id, order, paid === '1', modalThrash, el.querySelector('#kds-ticket-modal'), 'THRASH');
+    const decisionTrash = e.target.closest('#kds-decision-trash');
+    if (decisionTrash && activeRejectData) {
+      handleCancelOrder(activeRejectData.id, activeRejectData.order, activeRejectData.paid === '1', decisionTrash, el.querySelector('#kds-decision-modal'), 'trash');
+      activeRejectData = null;
+      return;
+    }
+
+    const decisionCancel = e.target.closest('#kds-decision-cancel');
+    if (decisionCancel) {
+      el.querySelector('#kds-decision-modal').style.display = 'none';
+      activeRejectData = null;
       return;
     }
 
@@ -889,7 +963,7 @@ function bindEvents(el) {
     // Clear History Button
     const clearHist = e.target.closest('#kds-clear-history');
     if (clearHist) {
-      if (!window.confirm('Clear all history tickets from this week?')) return;
+      if (!await showConfirm('Clear all history tickets from this week?', clearHist, { danger: true, okLabel: 'Clear History' })) return;
       kdsStore.clearFulfilled();
       updateKanban(el);
       if (typeof showToast !== 'undefined') showToast('History cleared', 'info');

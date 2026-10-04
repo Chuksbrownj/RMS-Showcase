@@ -66,13 +66,22 @@ func (h *Hub) BroadcastKDSNewSubticket(entityID models.EntityID, payload interfa
 		if c.Type != ClientKDS && c.Type != ClientDashboard {
 			return false
 		}
+		// KDS only sees tickets for their specific entity (e.g. BAR sees BAR, GRILL sees GRILL), or all if no entity is set.
+		if c.Type == ClientKDS {
+			return c.EntityID == entityID || c.EntityID == ""
+		}
 		// Kitchen-first delivery: any Kitchen staff sees new subtickets.
 		if wsCtx := c.Workspace; wsCtx != nil && wsCtx.IsKitchen {
 			return true
 		}
-		// Dashboard/KDS clients see subtickets that belong to their workspace (or global).
+		// Dashboard clients see subtickets that belong to their workspace (or global).
+		// The kitchen serves every workspace, so kitchen sub-tickets are always
+		// delivered regardless of which workspace this terminal is scoped to.
 		if wsCtx := c.Workspace; wsCtx != nil {
 			if wsCtx.IsGlobal || wsCtx.IsKitchen {
+				return true
+			}
+			if entityID == models.EntityKitchen {
 				return true
 			}
 			return wsCtx.WorkspaceID == workspaceForEntity(entityID)

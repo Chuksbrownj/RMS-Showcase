@@ -118,17 +118,47 @@ func (r *Router) PrintSubTicket(ticket models.SubTicket) error {
 		}
 	}
 
-	// 2. Fallback routing: route to the default printer for the origin workspace.
-	// For exclusive items, also try the default workspace printer if the designated
-	// printer ID was not found (e.g. stale ID after printer was re-created).
+	// 2. Fallback routing: for NON-exclusive items, route to the default printer for
+	// the origin workspace. For EXCLUSIVE items, if the designated exclusive printer
+	// was not found (stale ID or unconfigured), we return an error so the frontend
+	// can show the reroute modal — this prevents silently printing on the wrong printer.
 	if len(targetPrinters) == 0 {
+		if isExclusive {
+			// Check if there was actually a mapping configured for this workspace.
+			// If there was a mapping but the printer ID is stale/missing, return error
+			// so the frontend reroute modal is triggered. Do NOT silently fall back.
+			settings, _ := r.db.GetSettings()
+			hasExclusiveMapping := false
+			if hwRaw, ok := settings["hardware"]; ok {
+				if hwMap, ok := hwRaw.(map[string]interface{}); ok {
+					if mapRaw, ok := hwMap["exclusivePrinters"]; ok {
+						if typeMap, ok := mapRaw.(map[string]interface{}); ok {
+							if ids, ok := typeMap[string(ticket.OriginWorkspace)]; ok {
+								if arr, ok := ids.([]interface{}); ok && len(arr) > 0 {
+									hasExclusiveMapping = true
+								}
+							}
+						}
+					}
+				}
+			}
+			if hasExclusiveMapping {
+				// A printer was configured but not resolvable — signal the frontend to reroute
+				log.Printf("[PRINTER] Exclusive printer configured for workspace %s but not found in DB — returning PRINTER_UNREACHABLE so frontend can reroute", ticket.OriginWorkspace)
+				return fmt.Errorf("PRINTER_UNREACHABLE: exclusive printer for workspace %s is configured but not found (stale ID — reassign in Settings)", ticket.OriginWorkspace)
+			}
+			// No explicit mapping configured at all — also error so frontend reroute modal fires
+			log.Printf("[PRINTER] No exclusive printer configured for workspace %s — returning error for frontend reroute", ticket.OriginWorkspace)
+			return fmt.Errorf("PRINTER_UNREACHABLE: no exclusive printer configured for workspace %s", ticket.OriginWorkspace)
+		}
+		// Non-exclusive items: fall back to default workspace printer
 		printers, err := r.db.GetPrintersByWorkspace(string(ticket.OriginWorkspace))
 		if err == nil {
 			for _, p := range printers {
 				if p.Enabled && p.IsDefault {
 					pCopy := p
 					targetPrinters = append(targetPrinters, &pCopy)
-					log.Printf("[PRINTER] Exclusive printer ID not found in DB — falling back to default workspace printer: %s (%s)", p.Name, p.ID)
+					log.Printf("[PRINTER] Non-exclusive fallback to default workspace printer: %s (%s)", p.Name, p.ID)
 					break
 				}
 			}
@@ -138,7 +168,7 @@ func (r *Router) PrintSubTicket(ticket models.SubTicket) error {
 					if p.Enabled {
 						pCopy := p
 						targetPrinters = append(targetPrinters, &pCopy)
-						log.Printf("[PRINTER] No default printer — falling back to first enabled workspace printer: %s (%s)", p.Name, p.ID)
+						log.Printf("[PRINTER] Non-exclusive: no default printer — falling back to first enabled workspace printer: %s (%s)", p.Name, p.ID)
 						break
 					}
 				}

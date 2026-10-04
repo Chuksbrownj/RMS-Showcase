@@ -5,6 +5,7 @@
  */
 
 import { createOrder, sendKitchenPrint, sendGrillPrint, appendToOrder, updateOrderItems } from '../api.js';
+import { showConfirm } from '../utils/confirm.js';
 import { ws } from '../ws.js';
 import { showToast } from '../main.js';
 import { inventoryStore } from '../inventoryStore.js';
@@ -13,6 +14,7 @@ import { getRole, getWorkspaceId, getCurrentUser } from '../auth.js';
 import { dashboardStore } from '../dashboardStore.js';
 import { kdsStore } from '../kdsStore.js';
 import { posStore } from '../posStore.js';
+import { resolveItemImage, imgErrorHandler } from '../utils/itemImage.js';
 import { transactionStore } from '../transactionStore.js';
 import { tableStore } from '../tableStore.js';
 import { settingsStore } from '../settingsStore.js';
@@ -1062,7 +1064,7 @@ function renderGrid(el) {
         
         <!-- Product Thumbnail & Badges -->
         <div style="height:120px; border-radius:8px; overflow:hidden; position:relative; background:var(--color-surface-container-high);">
-          <img src="${item.image || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=400'}" loading="lazy" decoding="async" style="width:100%;height:100%;object-fit:cover;" />
+          <img src="${resolveItemImage(item.image, item.name)}" ${imgErrorHandler(item.name)} loading="lazy" decoding="async" style="width:100%;height:100%;object-fit:cover;" />
           
           <!-- Out of Stock Badge Overlay -->
           ${isOutOfStock ? `
@@ -1136,6 +1138,9 @@ function renderCart(targetEl) {
   const list = container.querySelector('#pos-cart-list');
   const footer = container.querySelector('#pos-cart-footer');
   if (!list || !footer) return;
+
+  // Keep the "Order #" header in sync with the store (fresh number after settle/send)
+  updateOrderNumberDisplay(container);
 
   const cart = posStore.getCurrentCart();
   const curTable = posStore.getCurrentTable();
@@ -2103,6 +2108,8 @@ function bindEvents(el) {
       posStore.resetOrderState();
       updateTableInfo(el);
       updateOrderTypeBadge(el);
+      renderCart(el);
+      updateOrderNumberDisplay(el);
       renderGrid(el);
       // Open Pending Bills modal
       renderPendingBillsModal(el);
@@ -2428,9 +2435,9 @@ function bindEvents(el) {
 
   const clockoutBtn = el.querySelector('#btn-server-clockout');
   if (clockoutBtn) {
-    clockoutBtn.addEventListener('click', () => {
+    clockoutBtn.addEventListener('click', async (e) => {
       const activeServer = posStore.getServer();
-      if (confirm(`Clock out ${activeServer.name} for the day?`)) {
+      if (await showConfirm(`Clock out ${activeServer.name} for the day?`, e.currentTarget, { okLabel: 'Clock Out' })) {
         const summary = staffStore.clockOut(activeServer.id);
         const earnedSales = summary ? summary.shiftSales : 0;
         showToast(`${activeServer.name} clocked out (${formatCurrency(earnedSales)} total sales)`, 'info');
