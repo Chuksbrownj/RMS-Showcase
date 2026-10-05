@@ -86,7 +86,7 @@ class ESCPOSClient {
         baudRate: this._baudRate,
         savedAt: Date.now(),
       };
-      localStorage.setItem(PRINTER_PORT_KEY, JSON.stringify(data));
+      safeSetStorage(PRINTER_PORT_KEY, JSON.stringify(data));
     } catch (e) {
       console.warn('[ESC/POS] Could not save port info:', e);
     }
@@ -98,7 +98,7 @@ class ESCPOSClient {
    */
   _getLastPortInfo() {
     try {
-      const raw = localStorage.getItem(PRINTER_PORT_KEY);
+      const raw = safeGetStorage(PRINTER_PORT_KEY);
       return raw ? JSON.parse(raw) : null;
     } catch (e) {
       return null;
@@ -110,7 +110,7 @@ class ESCPOSClient {
    */
   _clearPortInfo() {
     try {
-      localStorage.removeItem(PRINTER_PORT_KEY);
+      safeRemoveStorage(PRINTER_PORT_KEY);
     } catch (e) {}
   }
 

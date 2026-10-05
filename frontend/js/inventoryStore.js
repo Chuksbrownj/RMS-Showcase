@@ -314,7 +314,7 @@ class InventoryStore {
       return JSON.parse(JSON.stringify(SEED_INVENTORY));
     }
     try {
-      const data = localStorage.getItem(STORAGE_KEY);
+      const data = safeGetStorage(STORAGE_KEY);
       if (data) {
         const parsed = JSON.parse(data);
         if (Array.isArray(parsed) && parsed.length > 0) {
@@ -328,7 +328,7 @@ class InventoryStore {
               item.costPrice = item.cost;
             }
             // Auto-calculate selling price from cost if missing
-            if (!item.sellingPrice || item.sellingPrice <= 0) {
+            if ((!item.sellingPrice || item.sellingPrice <= 0) && !item.isRawIngredient && item.productGroup !== 'RAW_INGREDIENTS') {
               item.sellingPrice = item.costPrice > 0
                 ? Math.round(item.costPrice * 1.5 * 100) / 100
                 : 1.00;
@@ -345,7 +345,7 @@ class InventoryStore {
       }
     } catch (err) {
       console.warn('[InventoryStore] Corrupted inventory state detected, resetting to seed defaults:', err);
-      try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
+      try { safeRemoveStorage(STORAGE_KEY); } catch (_) {}
     }
     this._save(SEED_INVENTORY);
     return JSON.parse(JSON.stringify(SEED_INVENTORY));
@@ -354,7 +354,7 @@ class InventoryStore {
   _save(items) {
     try {
       if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+        safeSetStorage(STORAGE_KEY, JSON.stringify(items));
       }
     } catch (err) {
       console.error('[InventoryStore] Error saving inventory to localStorage', err);

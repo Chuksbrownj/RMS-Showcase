@@ -14,7 +14,7 @@ const STORAGE_KEY = 'rms_pos_state';
 const CFD_BROADCAST_CHANNEL = 'rms_cfd_sync';
 
 function buildAuthHeaders() {
-  const token = localStorage.getItem('rms_auth_token') || localStorage.getItem('auth_token') || localStorage.getItem('token');
+  const token = safeGetStorage('rms_auth_token') || safeGetStorage('auth_token') || safeGetStorage('token');
   if (token && token !== 'undefined' && token !== 'null') {
     return { 'Authorization': `Bearer ${token}` };
   }
@@ -222,7 +222,7 @@ class PosStore {
         }
       }
       if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
+        safeSetStorage(STORAGE_KEY, JSON.stringify(this.state));
       }
     } catch (err) {
       if (err.name === 'AbortError') {
@@ -265,19 +265,34 @@ class PosStore {
          return;
        }
 
-       try {
-         await updateSettings({
-           rms_pos_data: JSON.stringify({
-             currentOrderNumber: stateToSync.currentOrderNumber,
-             currentTable: stateToSync.currentTable,
-             orderType: stateToSync.orderType,
-             guests: stateToSync.guests,
-             editingOrderId: stateToSync.editingOrderId,
-             tableDrafts: stateToSync.tableDrafts,
-             cartStatus: stateToSync.cartStatus,
-             heldOrders: stateToSync.heldOrders
-           })
+              try { 
+         const syncDrafts = { ...stateToSync.tableDrafts };
+         const syncStatuses = { ...stateToSync.cartStatus };
+
+         if (stateToSync.orderType === 'WALK_IN' && stateToSync.currentTable) {
+           delete syncDrafts[stateToSync.currentTable];
+           delete syncStatuses[stateToSync.currentTable];
+         }
+
+         Object.keys(syncDrafts).forEach(k => {
+           if (k.toLowerCase().startsWith('walk-in') || k.toLowerCase().startsWith('takeout')) {
+              delete syncDrafts[k];
+              delete syncStatuses[k];
+           }
          });
+
+         await updateSettings({ 
+           rms_pos_data: JSON.stringify({ 
+             currentOrderNumber: stateToSync.currentOrderNumber, 
+             currentTable: stateToSync.currentTable, 
+             orderType: stateToSync.orderType, 
+             guests: stateToSync.guests, 
+             editingOrderId: stateToSync.editingOrderId, 
+             tableDrafts: syncDrafts, 
+             cartStatus: syncStatuses, 
+             heldOrders: stateToSync.heldOrders 
+           }) 
+         }); 
        } catch (err) {
          console.warn('[PosStore] Failed to sync POS state to backend settings:', err);
        } finally {
@@ -301,7 +316,7 @@ class PosStore {
       return JSON.parse(JSON.stringify(DEFAULT_POS_STATE));
     }
     try {
-      const data = localStorage.getItem(STORAGE_KEY);
+      const data = safeGetStorage(STORAGE_KEY);
       if (!data || data === 'undefined' || data === 'null') {
         this._save(DEFAULT_POS_STATE);
         return JSON.parse(JSON.stringify(DEFAULT_POS_STATE));
@@ -332,7 +347,7 @@ class PosStore {
         }
     } catch (e) {
       console.warn('[PosStore] Corrupted state detected, resetting to defaults:', e);
-      try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
+      try { safeRemoveStorage(STORAGE_KEY); } catch (_) {}
     }
     this._save(DEFAULT_POS_STATE);
     return JSON.parse(JSON.stringify(DEFAULT_POS_STATE));
@@ -344,11 +359,11 @@ class PosStore {
       if (typeof localStorage !== 'undefined') {
         if (immediate) {
           if (this._saveTimeout) { clearTimeout(this._saveTimeout); this._saveTimeout = null; }
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+          safeSetStorage(STORAGE_KEY, JSON.stringify(state));
         } else {
           if (this._saveTimeout) clearTimeout(this._saveTimeout);
           this._saveTimeout = setTimeout(() => {
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
+            safeSetStorage(STORAGE_KEY, JSON.stringify(this.state));
           }, 500);
         }
       }
@@ -368,7 +383,8 @@ class PosStore {
     // Include workspace so hardware clients (pole display) can filter by workspace
     const workspace = (typeof getWorkspaceId === 'function' ? getWorkspaceId() : '') || '';
     
-    const subtotal = items.reduce((sum, c) => sum + ((c.item?.sellingPrice || c.item?.price || 0) * (c.qty || 1)), 0);
+    const totals = window.calculateCartTotals(items, null, 0, true);
+    const subtotal = totals.subtotal;
     // Amount due (subtotal - discounts + VAT) — what the rear LED / CFD must show.
     const grandTotal = this.computeGrandTotal(items);
     
@@ -409,17 +425,15 @@ class PosStore {
    */
   computeGrandTotal(items) {
     const cart = Array.isArray(items) ? items : [];
-    const subtotal = cart.reduce((sum, c) => sum + ((c.item?.sellingPrice || c.item?.price || c.price || 0) * (c.qty || c.quantity || 1)), 0);
-    const discountAmount = cart.reduce((sum, c) => sum + (c.discount || 0), 0);
-    const discounted = subtotal - discountAmount;
     let taxRate = 0;
     let taxInclusive = false;
     try {
       taxRate = Number(settingsStore.getTaxRate()) || 0;
       taxInclusive = !!settingsStore.isTaxInclusive();
     } catch (_) { /* settings not ready: fall back to no VAT */ }
-    const tax = taxInclusive ? 0 : Number((discounted * (taxRate / 100)).toFixed(2));
-    return Number((discounted + tax).toFixed(2));
+    
+    const totals = window.calculateCartTotals(cart, null, taxRate, taxInclusive);
+    return totals.total;
   }
 
   /* ── Logout guard helpers ───────────────────────────────────────────── */
@@ -537,6 +551,13 @@ class PosStore {
 
   getCurrentOrderNumber() {
     return this.state.currentOrderNumber || 101;
+  }
+
+  consumeOrderNumber() {
+    const current = this.state.currentOrderNumber || 101;
+    this.state.currentOrderNumber = current + 1;
+    this._notify(undefined, undefined, true);
+    return current;
   }
 
   getCurrentTable() {
@@ -719,8 +740,14 @@ class PosStore {
       tbl = 'Takeout';
     }
 
-    const subtotal = cart.reduce((sum, c) => sum + ((c.item.sellingPrice || c.item.price || 0) * c.qty), 0);
-    const total = Number((subtotal * 1.05).toFixed(2));
+    let taxRate = 5;
+    let taxInclusive = false;
+    try {
+      taxRate = Number(settingsStore.getTaxRate()) || 5;
+      taxInclusive = !!settingsStore.isTaxInclusive();
+    } catch(_) {}
+    const totals = window.calculateCartTotals(cart, null, taxRate, taxInclusive);
+    const total = totals.total;
 
     const heldItem = {
       id: `hold_${Date.now()}_${Math.floor(Math.random()*10000)}`,

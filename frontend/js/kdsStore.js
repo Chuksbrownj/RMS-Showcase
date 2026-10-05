@@ -83,7 +83,7 @@ class KdsStore {
       return JSON.parse(JSON.stringify(DEFAULT_TICKETS));
     }
     try {
-      const data = localStorage.getItem(STORAGE_KEY);
+      const data = safeGetStorage(STORAGE_KEY);
       if (data) {
         const parsed = JSON.parse(data);
         if (parsed && Array.isArray(parsed.pending) && Array.isArray(parsed.preparing) && Array.isArray(parsed.ready)) {
@@ -96,7 +96,7 @@ class KdsStore {
       }
     } catch (e) {
       console.warn('[KdsStore] Corrupted KDS state detected, resetting to defaults:', e);
-      try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
+      try { safeRemoveStorage(STORAGE_KEY); } catch (_) {}
     }
     this._save(DEFAULT_TICKETS);
     return JSON.parse(JSON.stringify(DEFAULT_TICKETS));
@@ -114,7 +114,7 @@ class KdsStore {
   _save(state) {
     try {
       if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+        safeSetStorage(STORAGE_KEY, JSON.stringify(state));
       }
     } catch (e) {
       console.error('[KdsStore] Error saving KDS store', e);

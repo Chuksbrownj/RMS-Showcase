@@ -13,7 +13,7 @@
 import { auditLogStore } from './utils/auditLogStore.js';
 import { listStaff, createStaff, updateStaff, deleteStaff, getSettings, updateSettings, getPublicStaffRoster } from './api.js';
 import { ws } from './ws.js';
-import { isAuthenticated, getToken } from './auth.js';
+import { isAuthenticated, getToken, getWorkspaceId } from './auth.js';
 
 const STORAGE_KEY = 'rms_staff_data_v2';
 
@@ -433,6 +433,7 @@ const PERMISSION_KEYS = [
   'View Dashboard', 'Manage Staff', 'Manage Inventory',
   'View Reports', 'Enter Orders', 'Override Prices',
   'Manage Roles', 'View Own Tables', 'Fulfill Orders',
+  'Use UJ Assistant',
 ];
 
 const SEED_PERMISSIONS = {
@@ -440,21 +441,25 @@ const SEED_PERMISSIONS = {
     'View Dashboard': true, 'Manage Staff': true, 'Manage Inventory': true,
     'View Reports': true, 'Enter Orders': true, 'Override Prices': true,
     'Manage Roles': true, 'View Own Tables': true, 'Fulfill Orders': true,
+    'Use UJ Assistant': true,
   },
   MANAGER: {
     'View Dashboard': true, 'Manage Staff': true, 'Manage Inventory': true,
     'View Reports': true, 'Enter Orders': true, 'Override Prices': true,
     'Manage Roles': false, 'View Own Tables': true, 'Fulfill Orders': false,
+    'Use UJ Assistant': true,
   },
   WAITER: {
     'View Dashboard': false, 'Manage Staff': false, 'Manage Inventory': false,
     'View Reports': false, 'Enter Orders': true, 'Override Prices': false,
     'Manage Roles': false, 'View Own Tables': true, 'Fulfill Orders': false,
+    'Use UJ Assistant': false,
   },
   CHEF_BARTENDER: {
     'View Dashboard': false, 'Manage Staff': false, 'Manage Inventory': false,
     'View Reports': false, 'Enter Orders': false, 'Override Prices': false,
     'Manage Roles': false, 'View Own Tables': false, 'Fulfill Orders': true,
+    'Use UJ Assistant': false,
   },
 };
 
@@ -504,7 +509,7 @@ class StaffStore {
       }
       if (updated) {
         if (typeof localStorage !== 'undefined') {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
+          safeSetStorage(STORAGE_KEY, JSON.stringify(this.state));
         }
         this.listeners.forEach(cb => {
           try { cb(this.state); } catch (err) { console.error(err); }
@@ -552,6 +557,12 @@ class StaffStore {
                 if (Array.isArray(rosterData.completedShifts)) {
                   this.state.completedShifts = rosterData.completedShifts;
                 }
+                if (rosterData.rostersByWorkspace && typeof rosterData.rostersByWorkspace === 'object') {
+                  this.state.rostersByWorkspace = rosterData.rostersByWorkspace;
+                }
+                if (rosterData.publishMetaByWorkspace && typeof rosterData.publishMetaByWorkspace === 'object') {
+                  this.state.publishMetaByWorkspace = rosterData.publishMetaByWorkspace;
+                }
                 updated = true;
               }
           } catch (e) {
@@ -567,6 +578,9 @@ class StaffStore {
             if (rolesData) {
               if (Array.isArray(rolesData.roles)) this.state.roles = rolesData.roles;
               if (rolesData.rolePermissions) this.state.rolePermissions = rolesData.rolePermissions;
+              if (rolesData.permissionsByWorkspace && typeof rolesData.permissionsByWorkspace === 'object') {
+                this.state.permissionsByWorkspace = rolesData.permissionsByWorkspace;
+              }
               updated = true;
             }
           } catch (e) {
@@ -577,7 +591,7 @@ class StaffStore {
 
       if (updated) {
         if (typeof localStorage !== 'undefined') {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
+          safeSetStorage(STORAGE_KEY, JSON.stringify(this.state));
         }
         this.listeners.forEach(cb => {
           try { cb(this.state); } catch (err) { console.error(err); }
@@ -626,6 +640,14 @@ class StaffStore {
               this.state.completedShifts = rosterData.completedShifts;
               updated = true;
             }
+            if (rosterData.rostersByWorkspace && typeof rosterData.rostersByWorkspace === 'object') {
+              this.state.rostersByWorkspace = rosterData.rostersByWorkspace;
+              updated = true;
+            }
+            if (rosterData.publishMetaByWorkspace && typeof rosterData.publishMetaByWorkspace === 'object') {
+              this.state.publishMetaByWorkspace = rosterData.publishMetaByWorkspace;
+              updated = true;
+            }
           }
         } catch (err) {
           console.warn('[StaffStore] Error parsing real-time roster update:', err);
@@ -639,6 +661,9 @@ class StaffStore {
         if (rolesData) {
           if (Array.isArray(rolesData.roles)) this.state.roles = rolesData.roles;
           if (rolesData.rolePermissions) this.state.rolePermissions = rolesData.rolePermissions;
+          if (rolesData.permissionsByWorkspace && typeof rolesData.permissionsByWorkspace === 'object') {
+            this.state.permissionsByWorkspace = rolesData.permissionsByWorkspace;
+          }
           updated = true;
         }
       } catch (err) {
@@ -679,12 +704,19 @@ class StaffStore {
         rosterTargetOffDays: 2,
         clockedInStaff: {},
         completedShifts: [],
+        permissionsByWorkspace: {
+          '': JSON.parse(JSON.stringify(SEED_PERMISSIONS)),
+          'RESTAURANT': JSON.parse(JSON.stringify(SEED_PERMISSIONS)),
+          'BAR_GRILL': JSON.parse(JSON.stringify(SEED_PERMISSIONS))
+        },
+        rostersByWorkspace: {},
+        publishMetaByWorkspace: {},
       };
       if (typeof localStorage === 'undefined') {
       return initial;
     }
     try {
-      const data = localStorage.getItem(STORAGE_KEY);
+      const data = safeGetStorage(STORAGE_KEY);
       if (data && data !== 'undefined' && data !== 'null') {
         const parsed = JSON.parse(data);
         if (parsed && Array.isArray(parsed.employees) && Array.isArray(parsed.roles)) {
@@ -697,12 +729,15 @@ class StaffStore {
               rosterTargetOffDays: (typeof parsed.rosterTargetOffDays === 'number') ? parsed.rosterTargetOffDays : initial.rosterTargetOffDays,
               clockedInStaff: (parsed.clockedInStaff && typeof parsed.clockedInStaff === 'object') ? parsed.clockedInStaff : initial.clockedInStaff,
               completedShifts: Array.isArray(parsed.completedShifts) ? parsed.completedShifts : initial.completedShifts,
+              permissionsByWorkspace: (parsed.permissionsByWorkspace && typeof parsed.permissionsByWorkspace === 'object') ? parsed.permissionsByWorkspace : initial.permissionsByWorkspace,
+              rostersByWorkspace: (parsed.rostersByWorkspace && typeof parsed.rostersByWorkspace === 'object') ? parsed.rostersByWorkspace : initial.rostersByWorkspace,
+              publishMetaByWorkspace: (parsed.publishMetaByWorkspace && typeof parsed.publishMetaByWorkspace === 'object') ? parsed.publishMetaByWorkspace : initial.publishMetaByWorkspace,
             };
           }
         }
     } catch (e) {
       console.warn('[StaffStore] Corrupted staff state detected, resetting to seed defaults:', e);
-      try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
+      try { safeRemoveStorage(STORAGE_KEY); } catch (_) {}
     }
     this._save(initial, false);
     return initial;
@@ -711,7 +746,7 @@ class StaffStore {
   _save(state = this.state, syncBackend = true) {
     try {
       if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+        safeSetStorage(STORAGE_KEY, JSON.stringify(state));
       }
       if (syncBackend) {
         this._syncMetadataToBackend(state);
@@ -731,11 +766,14 @@ class StaffStore {
           rosterPublishStatus: safeState.rosterPublishStatus ?? {},
           rosterTargetOffDays: safeState.rosterTargetOffDays !== undefined ? safeState.rosterTargetOffDays : 2,
           clockedInStaff: safeState.clockedInStaff ?? {},
-          completedShifts: safeState.completedShifts ?? []
+          completedShifts: safeState.completedShifts ?? [],
+          rostersByWorkspace: safeState.rostersByWorkspace ?? {},
+          publishMetaByWorkspace: safeState.publishMetaByWorkspace ?? {}
         }),
         rms_roles_data: JSON.stringify({
           roles: safeState.roles ?? [],
-          rolePermissions: safeState.rolePermissions ?? {}
+          rolePermissions: safeState.rolePermissions ?? {},
+          permissionsByWorkspace: safeState.permissionsByWorkspace ?? {}
         })
       });
     } catch (err) {
@@ -922,24 +960,48 @@ class StaffStore {
 
   /* ── Schedule / Roster ────────────────────────────────────────────────── */
 
-  getSchedule() {
-    return [...this.state.schedule];
+  _getScheduleArray(workspaceId = null) {
+    const ws = workspaceId !== null ? workspaceId : (getWorkspaceId() || '');
+    if (!this.state.rostersByWorkspace) this.state.rostersByWorkspace = {};
+    if (!this.state.rostersByWorkspace[ws]) {
+      // Migrate from flat schedule if available
+      this.state.rostersByWorkspace[ws] = (this.state.schedule || []).filter(s => (s.workspace_id || '') === ws);
+    }
+    return this.state.rostersByWorkspace[ws];
   }
 
-  getScheduleForDate(dateStr) {
-    return this.state.schedule.filter(s => s.date === dateStr);
+  _getAllSchedulesFlat() {
+    const flat = [];
+    if (this.state.rostersByWorkspace) {
+      for (const key in this.state.rostersByWorkspace) {
+        flat.push(...(this.state.rostersByWorkspace[key] || []));
+      }
+    }
+    return flat;
   }
 
-  getScheduleForEmployee(employeeId) {
-    return this.state.schedule.filter(s => s.employeeId === employeeId);
+  getSchedule(workspaceId = null) {
+    if (workspaceId === '') return this._getAllSchedulesFlat();
+    return [...this._getScheduleArray(workspaceId)];
   }
 
-  getScheduleForWeek(startDate) {
+  getScheduleForDate(dateStr, workspaceId = null) {
+    const arr = workspaceId === '' ? this._getAllSchedulesFlat() : this._getScheduleArray(workspaceId);
+    return arr.filter(s => s.date === dateStr);
+  }
+
+  getScheduleForEmployee(employeeId, workspaceId = null) {
+    const arr = workspaceId === '' ? this._getAllSchedulesFlat() : this._getScheduleArray(workspaceId);
+    return arr.filter(s => s.employeeId === employeeId);
+  }
+
+  getScheduleForWeek(startDate, workspaceId = null) {
     const start = new Date(startDate + 'T00:00:00');
     const end = addDays(start, 6);
     const startStr = toISODate(start);
     const endStr = toISODate(end);
-    return this.state.schedule.filter(s => s.date >= startStr && s.date <= endStr);
+    const arr = workspaceId === '' ? this._getAllSchedulesFlat() : this._getScheduleArray(workspaceId);
+    return arr.filter(s => s.date >= startStr && s.date <= endStr);
   }
 
   addShift(shift) {
@@ -969,7 +1031,8 @@ class StaffStore {
       isOverride: !!shift.isOverride,
       overrideReason: shift.overrideReason || '',
     };
-    this.state.schedule.push(newShift);
+    this._getScheduleArray(newShift.workspace_id).push(newShift);
+    this.state.schedule = this._getAllSchedulesFlat(); // Keep flat array in sync
     this._notify();
 
     try {
@@ -985,7 +1048,18 @@ class StaffStore {
   }
 
   removeShift(shiftId) {
-    const targetShift = this.state.schedule.find(s => s.id === shiftId);
+    let targetShift = null;
+    if (this.state.rostersByWorkspace) {
+      for (const wsKey in this.state.rostersByWorkspace) {
+        const arr = this.state.rostersByWorkspace[wsKey];
+        const idx = arr.findIndex(s => s.id === shiftId);
+        if (idx !== -1) {
+          targetShift = arr[idx];
+          arr.splice(idx, 1);
+          break;
+        }
+      }
+    }
     this.state.schedule = this.state.schedule.filter(s => s.id !== shiftId);
     this._notify();
 
@@ -1003,7 +1077,21 @@ class StaffStore {
    * Update shift properties (e.g. times, staff, role, shiftBlock).
    */
   updateShift(shiftId, updates) {
-    const shift = this.state.schedule.find(s => s.id === shiftId);
+    let shift = null;
+    let wsArray = null;
+    if (this.state.rostersByWorkspace) {
+      for (const wsKey in this.state.rostersByWorkspace) {
+        const found = this.state.rostersByWorkspace[wsKey].find(s => s.id === shiftId);
+        if (found) {
+          shift = found;
+          wsArray = this.state.rostersByWorkspace[wsKey];
+          break;
+        }
+      }
+    }
+    if (!shift) {
+      shift = this.state.schedule.find(s => s.id === shiftId);
+    }
     if (!shift) return null;
     
     if (updates.startTime && updates.endTime) {
@@ -1030,6 +1118,11 @@ class StaffStore {
     }
 
     Object.assign(shift, updates);
+    
+    // Also keep the flat array in sync
+    const flatShift = this.state.schedule.find(s => s.id === shiftId);
+    if (flatShift) Object.assign(flatShift, updates);
+    
     this._notify();
 
     try {
@@ -1048,7 +1141,14 @@ class StaffStore {
    * Cycle a shift between standard shift blocks (Morning -> Afternoon -> Night).
    */
   cycleShift(shiftId, availableBlocks = DEFAULT_SHIFT_CONFIGS) {
-    const shift = this.state.schedule.find(s => s.id === shiftId);
+    let shift = null;
+    if (this.state.rostersByWorkspace) {
+      for (const wsKey in this.state.rostersByWorkspace) {
+        shift = this.state.rostersByWorkspace[wsKey].find(s => s.id === shiftId);
+        if (shift) break;
+      }
+    }
+    if (!shift) shift = this.state.schedule.find(s => s.id === shiftId);
     if (!shift) return null;
 
     const blocks = availableBlocks.filter(b => b.enabled !== false);
@@ -1069,15 +1169,18 @@ class StaffStore {
   /* ── Roster Publishing Workflow ────────────────────────────────────────── */
 
   publishRoster({ managerId, managerName, workspaceId } = {}) {
-    if (!this.state.rosterPublishStatus) this.state.rosterPublishStatus = {};
-    const wsKey = workspaceId || 'global';
+    if (!this.state.publishMetaByWorkspace) this.state.publishMetaByWorkspace = {};
+    const wsKey = workspaceId !== undefined ? workspaceId : (getWorkspaceId() || '');
     
-    this.state.rosterPublishStatus[wsKey] = {
+    this.state.publishMetaByWorkspace[wsKey] = {
       status: 'PUBLISHED',
       publishedAt: new Date().toISOString(),
       publishedBy: managerName || 'Superadmin Root',
       publishedById: managerId || 'emp_004',
     };
+    
+    // Legacy sync
+    this.state.rosterPublishStatus[wsKey] = this.state.publishMetaByWorkspace[wsKey];
     this._notify();
 
     const activeWs = workspaceId || '';
@@ -1124,15 +1227,20 @@ class StaffStore {
     return this.state.rosterPublishStatus[wsKey];
   }
 
-  unpublishRoster(workspaceId) {
-    if (!this.state.rosterPublishStatus) this.state.rosterPublishStatus = {};
-    const wsKey = workspaceId || 'global';
-    this.state.rosterPublishStatus[wsKey] = {
+  unpublishRoster(workspaceId = null) {
+    if (!this.state.publishMetaByWorkspace) this.state.publishMetaByWorkspace = {};
+    const wsKey = workspaceId !== null ? workspaceId : (getWorkspaceId() || '');
+    
+    this.state.publishMetaByWorkspace[wsKey] = {
       status: 'DRAFT',
       publishedAt: null,
       publishedBy: null,
       publishedById: null,
     };
+    
+    // Legacy sync
+    if (!this.state.rosterPublishStatus) this.state.rosterPublishStatus = {};
+    this.state.rosterPublishStatus[wsKey] = this.state.publishMetaByWorkspace[wsKey];
     this._notify();
 
     try {
@@ -1145,17 +1253,16 @@ class StaffStore {
     } catch (_) {}
   }
 
-  getRosterPublishStatus(workspaceId) {
-    if (!this.state.rosterPublishStatus) this.state.rosterPublishStatus = {};
-    const wsKey = workspaceId || 'global';
+  getRosterPublishStatus(workspaceId = null) {
+    if (!this.state.publishMetaByWorkspace) this.state.publishMetaByWorkspace = {};
+    const wsKey = workspaceId !== null ? workspaceId : (getWorkspaceId() || '');
     
-    // Backwards compatibility for old format
-    if (this.state.rosterPublishStatus.status !== undefined) {
-      const old = { ...this.state.rosterPublishStatus };
-      this.state.rosterPublishStatus = { global: old };
+    let status = this.state.publishMetaByWorkspace[wsKey];
+    if (!status && this.state.rosterPublishStatus) {
+       status = this.state.rosterPublishStatus[wsKey];
     }
 
-    return this.state.rosterPublishStatus[wsKey] || {
+    return status || {
       status: 'DRAFT',
       publishedAt: null,
       publishedBy: null,
@@ -1169,13 +1276,24 @@ class StaffStore {
    * @returns {{ success: boolean, reason?: string }}
    */
   moveShift(shiftId, newDate) {
-    const shift = this.state.schedule.find(s => s.id === shiftId);
+    let shift = null;
+    let wsArray = null;
+    if (this.state.rostersByWorkspace) {
+      for (const wsKey in this.state.rostersByWorkspace) {
+        const found = this.state.rostersByWorkspace[wsKey].find(s => s.id === shiftId);
+        if (found) {
+          shift = found;
+          wsArray = this.state.rostersByWorkspace[wsKey];
+          break;
+        }
+      }
+    }
+    if (!shift) shift = this.state.schedule.find(s => s.id === shiftId);
     if (!shift) return { success: false, reason: 'Shift not found.' };
     if (shift.date === newDate) return { success: true }; // no-op
 
-    // Check for double-booking: same employee already has a shift on the same day
-    // with overlapping shift block
-    const conflict = this.state.schedule.find(s =>
+    // Check for double-booking
+    const conflict = (wsArray || this.state.schedule).find(s =>
       s.id !== shiftId &&
       s.employeeId === shift.employeeId &&
       s.date === newDate &&
@@ -1199,7 +1317,7 @@ class StaffStore {
     const ws = weekStart.toISOString().slice(0, 10);
     const we = weekEnd.toISOString().slice(0, 10);
 
-    const existingHours = this.state.schedule
+    const existingHours = (wsArray || this.state.schedule)
       .filter(s => s.employeeId === shift.employeeId && s.id !== shiftId && s.date >= ws && s.date <= we)
       .reduce((sum, s) => sum + (s.hours || 0), 0);
 
@@ -1240,14 +1358,26 @@ class StaffStore {
     }
 
     const move = this._moveHistory.pop();
-    const shift = this.state.schedule.find(s => s.id === move.shiftId);
+    let shift = null;
+    let wsArray = null;
+    if (this.state.rostersByWorkspace) {
+      for (const wsKey in this.state.rostersByWorkspace) {
+        const found = this.state.rostersByWorkspace[wsKey].find(s => s.id === move.shiftId);
+        if (found) {
+          shift = found;
+          wsArray = this.state.rostersByWorkspace[wsKey];
+          break;
+        }
+      }
+    }
+    if (!shift) shift = this.state.schedule.find(s => s.id === move.shiftId);
 
     if (!shift) {
       return { success: false, reason: 'Original shift no longer exists.' };
     }
 
     // Check if reverting would cause a conflict
-    const conflict = this.state.schedule.find(s =>
+    const conflict = (wsArray || this.state.schedule).find(s =>
       s.id !== move.shiftId &&
       s.employeeId === shift.employeeId &&
       s.date === move.oldDate &&
@@ -1271,7 +1401,7 @@ class StaffStore {
     const ws = weekStart.toISOString().slice(0, 10);
     const we = weekEnd.toISOString().slice(0, 10);
 
-    const existingHours = this.state.schedule
+    const existingHours = (wsArray || this.state.schedule)
       .filter(s => s.employeeId === shift.employeeId && s.id !== move.shiftId && s.date >= ws && s.date <= we)
       .reduce((sum, s) => sum + (s.hours || 0), 0);
 
@@ -1297,7 +1427,14 @@ class StaffStore {
   }
 
   updateShiftStatus(shiftId, status) {
-    const shift = this.state.schedule.find(s => s.id === shiftId);
+    let shift = null;
+    if (this.state.rostersByWorkspace) {
+      for (const wsKey in this.state.rostersByWorkspace) {
+        shift = this.state.rostersByWorkspace[wsKey].find(s => s.id === shiftId);
+        if (shift) break;
+      }
+    }
+    if (!shift) shift = this.state.schedule.find(s => s.id === shiftId);
     if (!shift) return null;
     shift.status = status;
     this._notify();
@@ -1307,13 +1444,19 @@ class StaffStore {
   /**
    * Replace the entire schedule with a newly generated one.
    */
-  setSchedule(newSchedule) {
-    this.state.schedule = newSchedule;
+  setSchedule(newSchedule, workspaceId = null) {
+    const ws = workspaceId !== null ? workspaceId : (getWorkspaceId() || '');
+    if (!this.state.rostersByWorkspace) this.state.rostersByWorkspace = {};
+    this.state.rostersByWorkspace[ws] = newSchedule;
+    this.state.schedule = this._getAllSchedulesFlat();
     this._notify();
   }
 
-  clearSchedule() {
-    this.state.schedule = [];
+  clearSchedule(workspaceId = null) {
+    const ws = workspaceId !== null ? workspaceId : (getWorkspaceId() || '');
+    if (!this.state.rostersByWorkspace) this.state.rostersByWorkspace = {};
+    this.state.rostersByWorkspace[ws] = [];
+    this.state.schedule = this._getAllSchedulesFlat();
     this._notify();
   }
 
@@ -1576,15 +1719,29 @@ class StaffStore {
   /**
    * Get the full rolePermissions map.
    */
-  getRolePermissions() {
-    return this.state.rolePermissions || JSON.parse(JSON.stringify(SEED_PERMISSIONS));
+  getRolePermissions(workspaceId = null) {
+    const ws = workspaceId !== null ? workspaceId : (getWorkspaceId() || '');
+    let savedPerms = (this.state.permissionsByWorkspace && this.state.permissionsByWorkspace[ws]) 
+                     ? this.state.permissionsByWorkspace[ws] 
+                     : this.state.rolePermissions;
+    
+    if (!savedPerms) return JSON.parse(JSON.stringify(SEED_PERMISSIONS));
+    
+    const merged = JSON.parse(JSON.stringify(SEED_PERMISSIONS));
+    for (const [role, perms] of Object.entries(savedPerms)) {
+      if (!merged[role]) merged[role] = {};
+      for (const [key, val] of Object.entries(perms)) {
+        merged[role][key] = val;
+      }
+    }
+    return merged;
   }
 
   /**
    * Get permissions for a specific role.
    */
-  getPermissionsForRole(roleName) {
-    const perms = this.state.rolePermissions || SEED_PERMISSIONS;
+  getPermissionsForRole(roleName, workspaceId = null) {
+    const perms = this.getRolePermissions(workspaceId);
     return perms[roleName] || {};
   }
 
@@ -1594,11 +1751,11 @@ class StaffStore {
    * @param {string} permissionKey
    * @returns {boolean}
    */
-  hasPermission(roleName, permissionKey) {
+  hasPermission(roleName, permissionKey, workspaceId = null) {
     if (!roleName) return false;
     const normalizedRole = String(roleName).toUpperCase().trim();
     if (normalizedRole === 'SUPERADMIN' || normalizedRole === 'ADMIN' || normalizedRole === 'ADMINISTRATOR') return true;
-    const perms = this.state.rolePermissions || SEED_PERMISSIONS;
+    const perms = this.getRolePermissions(workspaceId);
     return !!(perms[normalizedRole] && perms[normalizedRole][permissionKey]);
   }
 
@@ -1610,17 +1767,23 @@ class StaffStore {
    * @param {boolean} isGranted
    * @returns {{ success: boolean, reason?: string }}
    */
-  updateRolePermission(roleName, permissionKey, isGranted) {
+  updateRolePermission(roleName, permissionKey, isGranted, workspaceId = null) {
     if (roleName === 'SUPERADMIN') {
       return { success: false, reason: 'Cannot modify SUPERADMIN permissions — this is a failsafe to prevent system lockout.' };
     }
-    if (!this.state.rolePermissions) {
-      this.state.rolePermissions = JSON.parse(JSON.stringify(SEED_PERMISSIONS));
+    const ws = workspaceId !== null ? workspaceId : (getWorkspaceId() || '');
+    if (!this.state.permissionsByWorkspace) {
+      this.state.permissionsByWorkspace = {};
     }
-    if (!this.state.rolePermissions[roleName]) {
+    if (!this.state.permissionsByWorkspace[ws]) {
+      // Inherit from global or seed
+      this.state.permissionsByWorkspace[ws] = JSON.parse(JSON.stringify(this.getRolePermissions(ws)));
+    }
+    if (!this.state.permissionsByWorkspace[ws][roleName]) {
       return { success: false, reason: `Unknown role: ${roleName}` };
     }
-    this.state.rolePermissions[roleName][permissionKey] = !!isGranted;
+    this.state.permissionsByWorkspace[ws][roleName][permissionKey] = !!isGranted;
+    this._save();
     this._notify();
 
     try {
@@ -1628,7 +1791,7 @@ class StaffStore {
         action: 'UPDATE',
         module: 'PERMISSIONS',
         target: { id: `role_${roleName.toLowerCase()}`, name: roleName, entityType: 'ROLE' },
-        details: `${isGranted ? 'Granted' : 'Revoked'} permission '${permissionKey}' for role ${roleName}`
+        details: `${isGranted ? 'Granted' : 'Revoked'} permission '${permissionKey}' for role ${roleName} in workspace ${ws || 'global'}`
       });
     } catch (_) {}
 

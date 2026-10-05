@@ -12,7 +12,7 @@ if ('serviceWorker' in navigator) {
 // Theme Pre-Hydration (Prevents FOUC)
 (function() {
   try {
-    var theme = localStorage.getItem('rms_theme') || 'dark';
+    var theme = safeGetStorage('rms_theme') || 'dark';
     document.documentElement.setAttribute('data-theme', theme);
     document.documentElement.classList.add(theme);
   } catch (e) {}

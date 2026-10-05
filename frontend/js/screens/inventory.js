@@ -14,6 +14,7 @@ import { resolveItemImage, imgErrorHandler } from '../utils/itemImage.js';
 let activeTab = 'ALL'; // 'ALL' | 'BAR' | 'GRILL' | 'FOOD' | 'DRINKS' | 'STANDARD' | 'RAW_INGREDIENTS'
 let searchQuery = '';
 let filterLowStockOnly = false;
+let filterOutOfStockOnly = false;
 let currentEditItem = null;
 let unsubscribe = null;
 let currentWorkspace = '';
@@ -120,6 +121,13 @@ export function mountInventory(el) {
   // Get current workspace scope
   currentWorkspace = getWorkspaceId() || '';
   
+  if (sessionStorage.getItem('inv_out_of_stock_filter') === 'true') {
+    filterOutOfStockOnly = true;
+    filterLowStockOnly = false;
+    activeTab = 'ALL';
+    sessionStorage.removeItem('inv_out_of_stock_filter');
+  }
+
   unsubscribe = inventoryStore.subscribe(() => {
     renderTableBody(el);
     renderMetrics(el);
@@ -285,9 +293,14 @@ function renderInventoryShell() {
             <input type="text" id="inv-search-input" class="input" placeholder="Search by name, SKU, or barcode..." style="padding-left:38px; border-radius:99px; height:40px;" value="${searchQuery}">
           </div>
           
-          <button id="btn-toggle-lowstock" class="btn ${filterLowStockOnly ? 'btn-primary' : 'btn-secondary'}" style="white-space:nowrap; height:40px; border-radius:99px; font-size:13px;" title="Show only low / out of stock items">
-            <span class="material-symbols-outlined" style="font-size:16px;">warning</span> Low Stock Only
-          </button>
+          <div style="display:flex; gap:8px;">
+            <button id="btn-toggle-outstock" class="btn ${filterOutOfStockOnly ? 'btn-primary' : 'btn-secondary'}" style="white-space:nowrap; height:40px; border-radius:99px; font-size:13px; ${filterOutOfStockOnly ? 'background:#DC2626; color:white;' : ''}" title="Show only out of stock items">
+              <span class="material-symbols-outlined" style="font-size:16px;">block</span> Out of Stock
+            </button>
+            <button id="btn-toggle-lowstock" class="btn ${filterLowStockOnly ? 'btn-primary' : 'btn-secondary'}" style="white-space:nowrap; height:40px; border-radius:99px; font-size:13px;" title="Show only low stock items">
+              <span class="material-symbols-outlined" style="font-size:16px;">warning</span> Low Stock
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -305,7 +318,7 @@ function renderInventoryShell() {
               <th style="padding:14px 12px; background:var(--color-surface-container-high); color:var(--color-on-surface); font-weight:800;">Stock Level</th>
               <th style="padding:14px 12px; background:var(--color-surface-container-high); color:var(--color-on-surface); font-weight:800;">Status</th>
               <th style="padding:14px 12px; background:var(--color-surface-container-high); color:var(--color-on-surface); font-weight:800;">Recipe Mapping</th>
-              <th style="padding:14px 12px; background:var(--color-surface-container-high); color:var(--color-on-surface); font-weight:800;">Last Restocked</th>
+              <th style="padding:14px 12px; background:var(--color-surface-container-high); color:var(--color-on-surface); font-weight:800;">Last Restocked/Updated</th>
               <th style="padding:14px 20px; text-align:right; background:var(--color-surface-container-high); color:var(--color-on-surface); font-weight:800;">Actions</th>
             </tr>
           </thead>
@@ -412,7 +425,7 @@ function renderInventoryShell() {
           </div>
           <div>
             <label class="text-label-md text-on-surface-variant block mb-1">Selling Price (${getActiveCurrencySymbol()})</label>
-            <input type="number" step="0.01" min="0.01" id="form-selling-price" class="input" placeholder="0.00" required tabindex="7">
+            <input type="number" step="0.01" min="0" id="form-selling-price" class="input" placeholder="0.00" tabindex="7">
           </div>
           <div>
             <label class="text-label-md text-on-surface-variant block mb-1">Stock Quantity *</label>
@@ -528,7 +541,7 @@ function renderMetrics(el) {
     </div>
 
     <!-- Out of Stock -->
-    <div class="stat-card" style="background:var(--color-surface); border:1px solid ${m.outOfStockCount > 0 ? 'rgba(239,68,68,0.45)' : 'var(--color-surface-container-high)'}; border-radius:16px; padding:18px 20px; box-shadow:var(--shadow-card);">
+    <div class="stat-card out-of-stock-trigger" style="background:var(--color-surface); border:1px solid ${m.outOfStockCount > 0 ? 'rgba(239,68,68,0.45)' : 'var(--color-surface-container-high)'}; border-radius:16px; padding:18px 20px; box-shadow:var(--shadow-card); cursor:pointer;" title="Click to view out of stock items">
       <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:10px;">
         <span class="stat-card__label" style="font-weight:800; font-size:11px; text-transform:uppercase; letter-spacing:0.05em; color:#7F1D1D;">Out of Stock</span>
         <span class="material-symbols-outlined" style="color:#7F1D1D; background:rgba(239,68,68,0.14); border:1px solid rgba(239,68,68,0.35); padding:6px; border-radius:8px; font-size:18px;">block</span>
@@ -577,8 +590,10 @@ function renderTableBody(el) {
   }
   // activeTab === 'ALL' → no filter
 
-  // Low Stock Filter Toggle
-  if (filterLowStockOnly) {
+  // Low / Out of Stock Filter Toggle
+  if (filterOutOfStockOnly) {
+    items = items.filter(i => i.quantity <= 0);
+  } else if (filterLowStockOnly) {
     items = items.filter(i => i.quantity <= (i.minThreshold || 5));
   }
 
@@ -704,7 +719,7 @@ function renderTableBody(el) {
         </td>
 
         <!-- Last Restocked -->
-        <td data-label="Last Restocked" style="padding:14px 12px;">
+        <td data-label="Last Restocked/Updated" style="padding:14px 12px;">
           ${item.lastRestocked ? `
             <div style="font-size:12px; font-weight:600; color:var(--color-on-surface); white-space:nowrap;">
               ${new Date(item.lastRestocked).toLocaleDateString(undefined, {month:'short', day:'numeric', year:'numeric'})}
@@ -756,9 +771,51 @@ function bindEvents(el) {
   const lowStockBtn = el.querySelector('#btn-toggle-lowstock');
   lowStockBtn.addEventListener('click', () => {
     filterLowStockOnly = !filterLowStockOnly;
+    if (filterLowStockOnly) filterOutOfStockOnly = false;
+    
     lowStockBtn.classList.toggle('btn-primary', filterLowStockOnly);
     lowStockBtn.classList.toggle('btn-secondary', !filterLowStockOnly);
+    
+    const outStockBtn = el.querySelector('#btn-toggle-outstock');
+    if (outStockBtn) {
+      outStockBtn.classList.remove('btn-primary');
+      outStockBtn.classList.add('btn-secondary');
+      outStockBtn.style.background = '';
+      outStockBtn.style.color = '';
+    }
     renderTableBody(el);
+  });
+
+  // Out of Stock Toggle
+  const outStockBtn = el.querySelector('#btn-toggle-outstock');
+  if (outStockBtn) {
+    outStockBtn.addEventListener('click', () => {
+      filterOutOfStockOnly = !filterOutOfStockOnly;
+      if (filterOutOfStockOnly) filterLowStockOnly = false;
+      
+      outStockBtn.classList.toggle('btn-primary', filterOutOfStockOnly);
+      outStockBtn.classList.toggle('btn-secondary', !filterOutOfStockOnly);
+      if (filterOutOfStockOnly) {
+        outStockBtn.style.background = '#DC2626';
+        outStockBtn.style.color = 'white';
+      } else {
+        outStockBtn.style.background = '';
+        outStockBtn.style.color = '';
+      }
+      
+      lowStockBtn.classList.remove('btn-primary');
+      lowStockBtn.classList.add('btn-secondary');
+      renderTableBody(el);
+    });
+  }
+
+  const outStockTriggers = el.querySelectorAll('.out-of-stock-trigger');
+  outStockTriggers.forEach(t => {
+    t.addEventListener('click', () => {
+      if (!filterOutOfStockOnly && outStockBtn) {
+        outStockBtn.click();
+      }
+    });
   });
 
   // Modal Open (Add new)
@@ -1068,26 +1125,28 @@ async function saveItemForm(el) {
   const minThreshold = parseFloat(el.querySelector('#form-min-threshold').value) || 5;
   const image = el.querySelector('#form-image-data').value || undefined;
 
-  // Validate prices — all items must have both cost and selling price > 0
+  const productGroupVal = el.querySelector('#form-item-product-group').value;
+  const isRaw = productGroupVal === 'RAW_INGREDIENTS';
+
+  // Validate prices — all items must have both cost and selling price > 0, EXCEPT raw ingredients
   if (costPrice <= 0) {
     showToast('Cost Price must be greater than zero', 'error');
     el.querySelector('#form-cost-price').focus();
     return;
   }
-  if (sellingPrice <= 0) {
-    showToast('Selling Price must be greater than zero', 'error');
-    el.querySelector('#form-selling-price').focus();
-    return;
+  
+  if (!isRaw) {
+    if (sellingPrice <= 0) {
+      showToast('Selling Price must be greater than zero', 'error');
+      el.querySelector('#form-selling-price').focus();
+      return;
+    }
+    if (sellingPrice < costPrice) {
+      showToast('Warning: Selling Price is lower than Cost Price', 'error');
+      el.querySelector('#form-selling-price').focus();
+      return;
+    }
   }
-  if (sellingPrice < costPrice) {
-    showToast('Warning: Selling Price is lower than Cost Price', 'error');
-    el.querySelector('#form-selling-price').focus();
-    return;
-  }
-
-  const productGroupVal = el.querySelector('#form-item-product-group').value;
-
-  const isRaw = productGroupVal === 'RAW_INGREDIENTS';
   let entity = entityVal;
   let product_group = productGroupVal;
 

@@ -2656,7 +2656,7 @@ function bindDiagnosticsEvents(el) {
     // Clear localStorage
     const keysToPreserve = []; // preserve nothing for full clear
     const allKeys = Object.keys(localStorage);
-    allKeys.forEach(k => localStorage.removeItem(k));
+    allKeys.forEach(k => safeRemoveStorage(k));
 
     // Clear IndexedDB databases
     const dbs = ['rms_offline'];
@@ -2795,7 +2795,7 @@ function bindDiagnosticsEvents(el) {
       showToast(`Wiping ${wsUpper} workspace data…`, 'info');
 
       // Fetch the NDJSON stream directly (bypassing apiFetch to read the raw body stream)
-      const token = localStorage.getItem('rms_token');
+      const token = safeGetStorage('rms_token');
       const response = await fetch('/api/v1/diagnostics/factory-reset', {
         method: 'POST',
         headers: { 
@@ -2864,9 +2864,9 @@ function bindDiagnosticsEvents(el) {
                 const k = localStorage.key(i);
                 if (k && k.toLowerCase().includes(wsUpper.toLowerCase())) keysToRemove.push(k);
               }
-              keysToRemove.forEach(k => localStorage.removeItem(k));
+              keysToRemove.forEach(k => safeRemoveStorage(k));
               
-              localStorage.removeItem('rms_kds_tickets');
+              safeRemoveStorage('rms_kds_tickets');
 
               showToast(data.message, 'success');
               
@@ -3083,7 +3083,7 @@ function calculateStorageMetrics(el) {
     let localStorageBytes = 0;
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
-      const value = localStorage.getItem(key);
+      const value = safeGetStorage(key);
       localStorageBytes += (key.length + (value ? value.length : 0)) * 2; // UTF-16
     }
     const lsEl = el.querySelector('#diag-localStorage-size');

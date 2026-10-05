@@ -349,7 +349,7 @@ function bindLoginEvents(el) {
         bindAuthenticatedIdentity();
         
         // Ensure workspace is correctly set from backend role logic, or default to restaurant
-        const currentWorkspace = localStorage.getItem('rms_workspace') || 'restaurant';
+        const currentWorkspace = safeGetStorage('rms_workspace') || 'restaurant';
         window.dispatchEvent(new CustomEvent('app:login', { detail: { token, role, workspace: currentWorkspace } }));
         
         // Hydrate stores and navigate

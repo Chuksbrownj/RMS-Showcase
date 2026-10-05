@@ -162,7 +162,7 @@ class AuditLogStore {
       return JSON.parse(JSON.stringify(SEED_AUDIT_LOGS));
     }
     try {
-      const data = localStorage.getItem(STORAGE_KEY);
+      const data = safeGetStorage(STORAGE_KEY);
       if (data && data !== 'undefined' && data !== 'null') {
         const parsed = JSON.parse(data);
         if (Array.isArray(parsed) && parsed.length > 0) {
@@ -192,7 +192,7 @@ class AuditLogStore {
         if (Array.isArray(parsed) && parsed.length > 0) {
           this.logs = parsed;
           if (typeof localStorage !== 'undefined') {
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(this.logs));
+            safeSetStorage(STORAGE_KEY, JSON.stringify(this.logs));
           }
           this.listeners.forEach(cb => {
             try { cb(this.logs); } catch (err) { console.error(err); }
@@ -208,7 +208,7 @@ class AuditLogStore {
     const dataToSave = logs || this.logs;
     try {
       if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(dataToSave));
+        safeSetStorage(STORAGE_KEY, JSON.stringify(dataToSave));
       }
       this._syncToBackend(dataToSave);
     } catch (e) {

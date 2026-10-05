@@ -104,7 +104,7 @@ class AuditStore {
     }
 
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      const raw = safeGetStorage(STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         return {
@@ -123,7 +123,7 @@ class AuditStore {
   _save() {
     if (typeof localStorage === 'undefined') return;
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
+      safeSetStorage(STORAGE_KEY, JSON.stringify(this.state));
       this._notify();
     } catch (e) {
       console.error('[AuditStore] Failed to persist audit state:', e);

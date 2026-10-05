@@ -200,17 +200,13 @@ document.addEventListener('DOMContentLoaded', async () => {
         if(ptrIcon) ptrIcon.style.transform = 'rotate(1080deg)';
         
         try {
-          if ('caches' in window) {
-            const cacheNames = await caches.keys();
-            await Promise.all(cacheNames.map(name => caches.delete(name)));
-          }
           if (navigator.serviceWorker) {
             const reg = await navigator.serviceWorker.getRegistration();
             if (reg && reg.waiting) {
               reg.waiting.postMessage({ type: 'SKIP_WAITING' });
             }
           }
-          window.location.reload(true);
+          window.location.reload();
         } catch (err) {
           window.location.reload();
         }
@@ -478,7 +474,7 @@ function bindGlobalEvents() {
     navCfdBtn.addEventListener('click', async (e) => {
       e.preventDefault();
       try {
-        const token = localStorage.getItem('rms_jwt');
+        const token = safeGetStorage('rms_jwt');
         const res = await fetch('/api/v1/system/launch-cfd', {
           method: 'POST',
           headers: {
@@ -568,10 +564,10 @@ function bindGlobalEvents() {
       heldCount = blockers.heldCount;
     } else {
       try {
-        const rawState = localStorage.getItem('rms_pos_state');
+        const rawState = safeGetStorage('rms_pos_state');
         if (rawState) {
           const state = JSON.parse(rawState);
-          const currentWs = localStorage.getItem('rms_workspace_id') || '';
+          const currentWs = safeGetStorage('rms_workspace_id') || '';
           if (state.openTabs) {
             pendingCount = Object.keys(state.openTabs).filter(tblKey => {
               const tab = state.openTabs[tblKey];

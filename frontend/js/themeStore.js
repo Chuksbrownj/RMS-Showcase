@@ -12,7 +12,7 @@ const listeners = new Set();
  */
 export function initTheme() {
   try {
-    const saved = localStorage.getItem(THEME_KEY);
+    const saved = safeGetStorage(THEME_KEY);
     if (saved === 'light' || saved === 'dark') {
       currentTheme = saved;
     } else {
@@ -47,7 +47,7 @@ export function setTheme(theme) {
   currentTheme = theme;
   if (typeof localStorage !== 'undefined') {
     try {
-      localStorage.setItem(THEME_KEY, theme);
+      safeSetStorage(THEME_KEY, theme);
     } catch (e) {
       console.warn('[themeStore] Could not persist theme to localStorage', e);
     }

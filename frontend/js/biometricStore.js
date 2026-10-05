@@ -53,7 +53,7 @@ class BiometricStore {
         if (parsed && typeof parsed === 'object') {
           this.credentials = parsed;
           if (typeof localStorage !== 'undefined') {
-            localStorage.setItem(BIOMETRIC_KEY, JSON.stringify(this.credentials));
+            safeSetStorage(BIOMETRIC_KEY, JSON.stringify(this.credentials));
           }
           this._notify();
         }
@@ -68,7 +68,7 @@ class BiometricStore {
       if (typeof localStorage === 'undefined') {
         return JSON.parse(JSON.stringify(SEED_BIOMETRICS));
       }
-      const raw = localStorage.getItem(BIOMETRIC_KEY);
+      const raw = safeGetStorage(BIOMETRIC_KEY);
       if (raw && raw !== 'undefined' && raw !== 'null') return JSON.parse(raw);
 
       return JSON.parse(JSON.stringify(SEED_BIOMETRICS));
@@ -81,7 +81,7 @@ class BiometricStore {
   _save() {
     try {
       if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(BIOMETRIC_KEY, JSON.stringify(this.credentials));
+        safeSetStorage(BIOMETRIC_KEY, JSON.stringify(this.credentials));
       }
       this._syncToBackend(this.credentials);
       this._notify();

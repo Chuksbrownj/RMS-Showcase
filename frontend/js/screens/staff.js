@@ -7,7 +7,7 @@
 import { staffStore, generateRoster } from '../staffStore.js';
 import { showConfirm } from '../utils/confirm.js';
 import { showToast } from '../main.js';
-import { getRole, Roles, getWorkspaceId } from '../auth.js';
+import { getRole, Roles, getWorkspaceId, switchWorkspaceAuth } from '../auth.js';
 import { biometricStore } from '../biometricStore.js';
 import { formatCurrency, getActiveCurrencySymbol } from '../formatCurrency.js';
 import { getInitials, getStaffColor }   from '../utils/helpers.js';
@@ -212,6 +212,21 @@ function bindShellEvents(el) {
 function renderCurrentView(el) {
   const container = el.querySelector('#staff-view-container');
   if (!container) return;
+
+  if (activeTab === 'roster' && !getWorkspaceId()) {
+    switchWorkspaceAuth('RESTAURANT').then(() => {
+      window.dispatchEvent(new CustomEvent('rms:workspace-changed'));
+      // Update the global UI selector if it exists
+      const wsSelect = document.getElementById('global-workspace-select');
+      if (wsSelect) wsSelect.value = 'RESTAURANT';
+    }).catch(err => {
+      console.warn('Auto-switch workspace failed:', err);
+      // fallback
+      renderRoster(container);
+    });
+    return;
+  }
+
   switch (activeTab) {
     case 'directory':   renderDirectory(container); break;
     case 'roster':      renderRoster(container); break;
@@ -459,20 +474,9 @@ function renderRoster(container) {
     days.push(d);
   }
 
-  // Task 2: Filter roster display to the active workspace only.
-  // Shifts without a workspace_id (legacy / global) are shown everywhere.
   const activeWorkspace = getWorkspaceId() || '';
   const isAllView = !activeWorkspace; // 'All' pill: read-only aggregation of every workspace roster
-  const allSchedule = staffStore.getSchedule();
-  const schedule = allSchedule.filter(s => {
-    if (isAllView) return true; // temporary merged view (never written back)
-    const shiftWs = s.workspace_id || '';
-    if (shiftWs) return shiftWs === activeWorkspace;
-    // Legacy unscoped shift: resolve its workspace through the employee
-    const emp = staffStore.getEmployeeById(s.employeeId);
-    const empWs = (emp && emp.workspace_id) || '';
-    return empWs === '' || empWs === activeWorkspace;
-  });
+  const schedule = staffStore.getSchedule(activeWorkspace);
   const publishInfo = staffStore.getRosterPublishStatus(activeWorkspace);
   const isPublished = publishInfo.status === 'PUBLISHED';
 
@@ -681,8 +685,7 @@ function bindRosterEvents(container) {
     const ok = await showConfirm(`Clear all scheduled shifts for ${wsLabel}?`, e.currentTarget, { danger: true, okLabel: 'Clear' });
     if (ok) {
       // Only clear shifts belonging to the active workspace.
-      const remaining = staffStore.getSchedule().filter(s => !shiftInWorkspace(s, activeWs));
-      staffStore.setSchedule(remaining);
+      staffStore.clearSchedule(activeWs);
       staffStore.unpublishRoster(activeWs);
       showToast('Roster cleared', 'success');
     }
@@ -809,7 +812,8 @@ function renderPermissions(container) {
   const currentUserRole = getRole();
   const canEdit = currentUserRole === Roles.SUPERADMIN;
   const permNames = staffStore.getPermissionKeys();
-  const rolePerms = staffStore.getRolePermissions();
+  const activeWorkspace = getWorkspaceId() || '';
+  const rolePerms = staffStore.getRolePermissions(activeWorkspace);
   const roleDefs = staffStore.getRoles();
 
   const ROLE_COLORS = {
@@ -862,9 +866,24 @@ function renderPermissions(container) {
           </tr>
         </thead>
         <tbody>
-          ${permNames.map(perm => `
+          ${permNames.map(perm => {
+            const permModules = {
+              'View Dashboard': 'Dashboard',
+              'Manage Staff': 'Staff',
+              'Manage Inventory': 'Inventory',
+              'View Reports': 'Reports',
+              'Enter Orders': 'POS',
+              'Override Prices': 'POS',
+              'Manage Roles': 'Staff',
+              'View Own Tables': 'Tables',
+              'Fulfill Orders': 'KDS',
+              'Use UJ Assistant': 'UJ Assistant'
+            };
+            const moduleName = permModules[perm] || 'Global';
+            const labelHTML = `${perm} <span style="color:var(--color-on-surface-variant); font-size:11px; font-weight:400; margin-left:6px;">(${moduleName})</span>`;
+            return `
             <tr style="border-bottom:1px solid var(--color-surface-container-high); transition:background 0.15s;" onmouseover="this.style.background='var(--color-surface-container)'" onmouseout="this.style.background=''">
-              <td style="padding:14px 20px; text-align:left; font-weight:500; color:var(--color-on-surface);">${perm}</td>
+              <td style="padding:14px 20px; text-align:left; font-weight:500; color:var(--color-on-surface);">${labelHTML}</td>
               ${roleDefs.map(r => {
                 const isSuperadminCol = r.name === 'SUPERADMIN';
                 const isEnabled = !!(rolePerms[r.name] && rolePerms[r.name][perm]);
@@ -887,7 +906,8 @@ function renderPermissions(container) {
               `;
               }).join('')}
             </tr>
-          `).join('')}
+          `;
+          }).join('')}
         </tbody>
       </table>
     </div>
@@ -916,7 +936,7 @@ function renderPermissions(container) {
         const roleName = e.target.dataset.role;
         const permKey = e.target.dataset.perm;
         const isGranted = e.target.checked;
-        const result = staffStore.updateRolePermission(roleName, permKey, isGranted);
+        const result = staffStore.updateRolePermission(roleName, permKey, isGranted, activeWorkspace);
         if (result.success) {
           const roleDef = roleDefs.find(r => r.name === roleName);
           const label = roleDef ? roleDef.label : roleName;

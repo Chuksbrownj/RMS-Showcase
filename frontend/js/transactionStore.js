@@ -22,7 +22,7 @@ class TransactionStore {
   _loadLocal() {
     if (typeof localStorage === 'undefined') return { transactions: [] };
     try {
-      const data = localStorage.getItem(STORAGE_KEY);
+      const data = safeGetStorage(STORAGE_KEY);
       if (data) {
         const parsed = JSON.parse(data);
         if (parsed && Array.isArray(parsed.transactions) && parsed.transactions.length > 0) {
@@ -31,7 +31,7 @@ class TransactionStore {
       }
     } catch (e) {
       console.warn('[TransactionStore] Corrupted transactions state detected, resetting:', e);
-      try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
+      try { safeRemoveStorage(STORAGE_KEY); } catch (_) {}
     }
     const initial = { transactions: [] };
     this._saveLocal(initial);
@@ -41,7 +41,7 @@ class TransactionStore {
   _saveLocal(state) {
     try {
       if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+        safeSetStorage(STORAGE_KEY, JSON.stringify(state));
       }
     } catch (e) {
       console.error('[TransactionStore] Error saving transaction store', e);
@@ -132,14 +132,14 @@ class TransactionStore {
 
   getQueue() {
     try {
-       const q = localStorage.getItem(QUEUE_KEY);
+       const q = safeGetStorage(QUEUE_KEY);
        if (q) return JSON.parse(q);
     } catch (e) {}
     return [];
   }
   
   saveQueue(q) {
-    try { localStorage.setItem(QUEUE_KEY, JSON.stringify(q)); } catch (e) {}
+    try { safeSetStorage(QUEUE_KEY, JSON.stringify(q)); } catch (e) {}
   }
 
   async syncQueue() {

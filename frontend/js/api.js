@@ -38,7 +38,7 @@ function buildHeaders(endpoint, extra = {}) {
   }
 
   // Add workspace context header if available
-  const userData = localStorage.getItem('rms_user_data') || sessionStorage.getItem('rms_user_data');
+  const userData = safeGetStorage('rms_user_data') || sessionStorage.getItem('rms_user_data');
   if (userData) {
     try {
       const user = JSON.parse(userData);

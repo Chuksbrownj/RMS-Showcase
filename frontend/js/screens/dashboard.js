@@ -196,6 +196,11 @@ export function mountDashboard(el) {
         return;
       }
       const applyBtn = e.target.closest('#dash-apply-range');
+      if (e.target.closest('.out-of-stock-trigger')) {
+        sessionStorage.setItem('inv_out_of_stock_filter', 'true');
+        window.location.hash = '#/inventory';
+        return;
+      }
       if (applyBtn) {
         const startEl = el.querySelector('#dash-date-start');
         const endEl = el.querySelector('#dash-date-end');
@@ -647,7 +652,7 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
         </div>
         <div class="stat-card__value" style="color:${lowStockCount > 0 ? '#FF6B35' : ''}">${lowStockCount}</div>
       </div>
-      <div class="stat-card">
+      <div class="stat-card out-of-stock-trigger" style="cursor:pointer;" title="View out of stock items">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px;">
           <span class="stat-card__label" style="color:${outOfStockCount > 0 ? '#DC2626' : 'var(--color-on-surface-variant)'};">OUT OF STOCK</span>
           <span class="material-symbols-outlined" style="background:${outOfStockCount > 0 ? 'rgba(239,68,68,0.15)' : 'var(--color-surface-bright)'};padding:6px;border-radius:6px;font-size:20px;color:${outOfStockCount > 0 ? '#DC2626' : 'var(--color-on-surface-variant)'};">inventory_2</span>
@@ -1189,7 +1194,8 @@ function renderReportsTab(container, dashData, filterStats, invMetrics, filtered
       </div>
       <div style="display:flex; flex-direction:column; gap:12px;">
         ${actions.map(action => `
-          <div style="display:flex; align-items:flex-start; gap:14px; padding:14px 16px; background:var(--color-surface-container-low); border-radius:12px; border:1px solid var(--color-surface-container-high);">
+          <div class="${action.id && action.id.startsWith('action-out-of-stock') ? 'out-of-stock-trigger' : ''}" style="display:flex; align-items:flex-start; gap:14px; padding:14px 16px; background:var(--color-surface-container-low); border-radius:12px; border:1px solid var(--color-surface-container-high); ${action.id && action.id.startsWith('action-out-of-stock') ? 'cursor:pointer;' : ''}">
+
             <div style="width:28px; height:28px; border-radius:8px; background:${action.color}22; display:flex; align-items:center; justify-content:center; flex-shrink:0;">
               <span class="material-symbols-outlined" style="font-size:16px; color:${action.color};">${action.icon}</span>
             </div>
@@ -1280,6 +1286,7 @@ function generateActionPlan(criticalItems, profitMatrix, peakHours, filterStats,
   if (criticalItems.length > 0) {
     const outCount = criticalItems.filter(i => i.quantity <= 0).length;
     actions.push({
+      id: 'action-out-of-stock',
       icon: 'warning', color: '#FF6B35',
       title: `${criticalItems.length} inventory items need immediate attention`,
       detail: outCount > 0
@@ -1316,6 +1323,7 @@ function generateActionPlan(criticalItems, profitMatrix, peakHours, filterStats,
 
   if (invMetrics.outOfStockCount > 2) {
     actions.push({
+      id: 'action-out-of-stock-tracking',
       icon: 'delete_sweep', color: '#FF6B35',
       title: 'Implement waste tracking for perishable ingredients',
       detail: `${invMetrics.outOfStockCount} items out of stock. Track daily waste to identify patterns and adjust par levels.`
@@ -1679,7 +1687,7 @@ export async function renderAuditLogsTab(container) {
 
   try {
     const response = await fetch('/api/v1/overrides?limit=200', {
-      headers: { 'Authorization': 'Bearer ' + (localStorage.getItem('rms_auth_token') || '') }
+      headers: { 'Authorization': 'Bearer ' + (safeGetStorage('rms_auth_token') || '') }
     });
     if (!response.ok) throw new Error(`API Error: ${response.status}`);
     const rawLogs = await response.json();
@@ -1831,4 +1839,6 @@ export async function renderAuditLogsTab(container) {
     modal.addEventListener('click', (e) => { if (e.target === modal) modal.style.display = 'none'; });
   }
 }
+
+
 

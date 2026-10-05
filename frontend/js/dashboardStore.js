@@ -27,7 +27,7 @@ class DashboardStore {
       return JSON.parse(JSON.stringify(SEED_ANALYTICS));
     }
     try {
-      const data = localStorage.getItem(STORAGE_KEY);
+      const data = safeGetStorage(STORAGE_KEY);
       if (data) {
         const parsed = JSON.parse(data);
         if (parsed && typeof parsed === 'object' && Array.isArray(parsed.topSellers)) {
@@ -42,7 +42,7 @@ class DashboardStore {
       }
     } catch (e) {
       console.warn('[DashboardStore] Corrupted dashboard state detected, resetting to seed defaults:', e);
-      try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
+      try { safeRemoveStorage(STORAGE_KEY); } catch (_) {}
     }
     this._save(SEED_ANALYTICS);
     return JSON.parse(JSON.stringify(SEED_ANALYTICS));
@@ -51,7 +51,7 @@ class DashboardStore {
   _save(state) {
     try {
       if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+        safeSetStorage(STORAGE_KEY, JSON.stringify(state));
       }
     } catch (e) {
       console.error('[DashboardStore] Error saving dashboard store', e);

@@ -44,9 +44,9 @@ export function setToken(token) {
   const payload = decodeToken(token);
 
   if (typeof localStorage !== 'undefined') {
-    localStorage.setItem(AUTH_TOKEN_KEY, token);
+    safeSetStorage(AUTH_TOKEN_KEY, token);
     if (payload) {
-      localStorage.setItem(USER_DATA_KEY, JSON.stringify(payload));
+      safeSetStorage(USER_DATA_KEY, JSON.stringify(payload));
     }
   }
   if (typeof sessionStorage !== 'undefined') {
@@ -60,7 +60,7 @@ export function setToken(token) {
 export function getToken() {
   let token = null;
   if (typeof localStorage !== 'undefined') {
-    token = localStorage.getItem(AUTH_TOKEN_KEY);
+    token = safeGetStorage(AUTH_TOKEN_KEY);
   }
   if (!token && typeof sessionStorage !== 'undefined') {
     token = sessionStorage.getItem(AUTH_TOKEN_KEY);
@@ -70,8 +70,8 @@ export function getToken() {
 
 export function clearSession() {
   if (typeof localStorage !== 'undefined') {
-    localStorage.removeItem(AUTH_TOKEN_KEY);
-    localStorage.removeItem(USER_DATA_KEY);
+    safeRemoveStorage(AUTH_TOKEN_KEY);
+    safeRemoveStorage(USER_DATA_KEY);
   }
   if (typeof sessionStorage !== 'undefined') {
     sessionStorage.removeItem(AUTH_TOKEN_KEY);
@@ -85,7 +85,7 @@ export function clearSession() {
 export function getCurrentUser() {
   let raw = null;
   if (typeof localStorage !== 'undefined') {
-    raw = localStorage.getItem(USER_DATA_KEY);
+    raw = safeGetStorage(USER_DATA_KEY);
   }
   if (!raw && typeof sessionStorage !== 'undefined') {
     raw = sessionStorage.getItem(USER_DATA_KEY);

@@ -89,7 +89,7 @@ class NotificationStore {
 
   getLocalNotifications() {
     try {
-      return JSON.parse(localStorage.getItem(LOCAL_NOTIF_KEY) || '[]');
+      return JSON.parse(safeGetStorage(LOCAL_NOTIF_KEY) || '[]');
     } catch {
       return [];
     }
@@ -121,7 +121,7 @@ class NotificationStore {
       const existing = this.getLocalNotifications();
       if (!existing.some(n => n.id === notif.id)) {
         existing.unshift(notif);
-        localStorage.setItem(LOCAL_NOTIF_KEY, JSON.stringify(existing.slice(0, 80)));
+        safeSetStorage(LOCAL_NOTIF_KEY, JSON.stringify(existing.slice(0, 80)));
       }
     } catch (err) {
       console.warn('[NotificationStore] _saveToLocalStorage failed:', err);
@@ -131,7 +131,7 @@ class NotificationStore {
   _removeFromLocalStorage(id) {
     try {
       const updated = this.getLocalNotifications().filter(n => n.id !== id);
-      localStorage.setItem(LOCAL_NOTIF_KEY, JSON.stringify(updated));
+      safeSetStorage(LOCAL_NOTIF_KEY, JSON.stringify(updated));
     } catch (err) {
       console.warn('[NotificationStore] _removeFromLocalStorage failed:', err);
     }

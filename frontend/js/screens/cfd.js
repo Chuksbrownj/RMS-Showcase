@@ -442,22 +442,11 @@ function renderActiveOrderState() {
   const bankAccounts = settingsStore.getBankAccounts();
   const showBankDetails = cfdConfig.showBankDetailsOnCFD !== false;
 
-  const subtotal = cartItems.reduce((sum, c) => {
-    const p = c.item ? (c.item.sellingPrice || c.item.price || 0) : (c.price || 0);
-    const q = c.qty || c.quantity || 1;
-    return sum + (p * q);
-  }, 0);
-
-  let discountAmount = 0;
-  if (activeDiscount && activeDiscount.value > 0) {
-    discountAmount = activeDiscount.type === 'percent'
-      ? (subtotal * (activeDiscount.value / 100))
-      : activeDiscount.value;
-  }
-
-  const taxableSubtotal = Math.max(0, subtotal - discountAmount);
-  const tax = taxInclusive ? 0 : (taxableSubtotal * (taxRate / 100));
-  const total = taxableSubtotal + tax;
+  const totals = window.calculateCartTotals(cartItems, activeDiscount, taxRate, taxInclusive);
+  const subtotal = totals.subtotal;
+  const discountAmount = totals.discountAmount;
+  const tax = totals.tax;
+  const total = totals.total;
 
   return `
     <div class="cfd-fade-in" style="display:flex;flex-direction:column;height:100%;overflow:hidden;">

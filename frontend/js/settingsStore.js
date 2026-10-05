@@ -203,7 +203,7 @@ class SettingsStore {
       return JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
     }
     try {
-      const data = localStorage.getItem(STORAGE_KEY);
+      const data = safeGetStorage(STORAGE_KEY);
       if (data && data !== 'undefined') {
         const parsed = JSON.parse(data);
         if (parsed && typeof parsed === 'object') {
@@ -230,10 +230,10 @@ class SettingsStore {
       }
     } catch (e) {
       console.warn('[SettingsStore] Corrupted settings state detected, resetting:', e);
-      try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
+      try { safeRemoveStorage(STORAGE_KEY); } catch (_) {}
     }
     // Write defaults to localStorage directly (not via saveToStorage — this.state not set yet)
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(DEFAULT_SETTINGS)); } catch (_) {}
+    try { safeSetStorage(STORAGE_KEY, JSON.stringify(DEFAULT_SETTINGS)); } catch (_) {}
     return JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
   }
 
@@ -242,7 +242,7 @@ class SettingsStore {
     const state = this.state;
     if (!state || typeof state !== 'object') return;
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      safeSetStorage(STORAGE_KEY, JSON.stringify(state));
       // Attempt to sync to backend only if authenticated
       if (isAuthenticated() && getToken()) {
         // Debounce backend sync to prevent rapid-fire updates
@@ -338,7 +338,7 @@ class SettingsStore {
   }
 
   _notifyLocally() {
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state)); } catch(e) {}
+    try { safeSetStorage(STORAGE_KEY, JSON.stringify(this.state)); } catch(e) {}
     this.listeners.forEach(cb => {
       try { cb(this.state); } catch (err) { console.error(err); }
     });

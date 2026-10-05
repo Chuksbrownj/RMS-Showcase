@@ -109,7 +109,7 @@ class TableStore {
             return z;
           });
           if (typeof localStorage !== 'undefined') {
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
+            safeSetStorage(STORAGE_KEY, JSON.stringify(this.state));
           }
           this._notify();
         }
@@ -120,7 +120,7 @@ class TableStore {
       console.info('[TableStore] Backend returned empty table data — starting with clean canvas.');
       this.state.tables = [];
       this.state.zones  = [];
-      localStorage.removeItem(STORAGE_KEY);
+      safeRemoveStorage(STORAGE_KEY);
       this._notify(true);
     } catch (err) {
       if (err.name === 'AbortError') return;
@@ -145,7 +145,7 @@ class TableStore {
       return empty;
     }
     try {
-      const data = localStorage.getItem(STORAGE_KEY);
+      const data = safeGetStorage(STORAGE_KEY);
       if (data) {
         const parsed = JSON.parse(data);
         if (parsed && Array.isArray(parsed.tables) && Array.isArray(parsed.zones)) {
@@ -158,7 +158,7 @@ class TableStore {
       }
     } catch (e) {
       console.warn('[TableStore] Corrupted tables state detected, resetting to empty canvas:', e);
-      try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
+      try { safeRemoveStorage(STORAGE_KEY); } catch (_) {}
     }
     // No localStorage data — return empty; syncFromBackend will populate from DB
     return empty;
@@ -169,7 +169,7 @@ class TableStore {
       if (typeof localStorage !== 'undefined') {
         if (this._saveTimeout) clearTimeout(this._saveTimeout);
         this._saveTimeout = setTimeout(() => {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+          safeSetStorage(STORAGE_KEY, JSON.stringify(state));
         }, 500);
       }
       if (!this.isEditing && !skipBackend) {

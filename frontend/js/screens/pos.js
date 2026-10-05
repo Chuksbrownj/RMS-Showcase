@@ -86,7 +86,7 @@ function openPrintOptionsModal(printPayload, txId) {
 }
 
 let activeCategory = 'All Items';
-let catalogViewMode = localStorage.getItem('rms_catalog_view') || 'grid';
+let catalogViewMode = safeGetStorage('rms_catalog_view') || 'grid';
 let searchQuery = '';        // live search query — drives the grid when non-empty
 let _posRootEl = null;       // cached root element for external grid triggers
 let _searchDebounceTimer = null;
@@ -135,7 +135,7 @@ const STORAGE_CART_WIDTH_KEY = 'rms_pos_cart_width';
 function getSavedCartWidth() {
   try {
     if (typeof localStorage !== 'undefined') {
-      const saved = localStorage.getItem(STORAGE_CART_WIDTH_KEY);
+      const saved = safeGetStorage(STORAGE_CART_WIDTH_KEY);
       if (saved) {
         const val = parseInt(saved, 10);
         if (!isNaN(val) && val >= MIN_CART_WIDTH && val <= MAX_CART_WIDTH) {
@@ -1364,6 +1364,15 @@ function bindFooterEvents(footer, el) {
       const newType = btn.dataset.type;
       posStore.setOrderType(newType);
 
+      if (newType === 'WALK_IN') {
+        const curTable = posStore.getCurrentTable();
+        const isAlreadyWalkIn = String(curTable).toLowerCase().startsWith('walk-in') || String(curTable).toLowerCase() === 'takeout';
+        if (!isAlreadyWalkIn) {
+          const uniqueId = `Walk-in-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 1000)}`;
+          posStore.switchTable(uniqueId);
+        }
+      }
+
       // Auto-assign a random AVAILABLE table when switching to Dine-in
       // only if the current table is still a Walk-in placeholder.
       if (newType === 'DINE_IN') {
@@ -1692,7 +1701,7 @@ function bindEvents(el) {
       const mode = viewBtn.dataset.view;
       if (mode && catalogViewMode !== mode) {
         catalogViewMode = mode;
-        localStorage.setItem('rms_catalog_view', mode);
+        safeSetStorage('rms_catalog_view', mode);
         
         // Update view toggle button styles explicitly 
         el.querySelectorAll('.btn-view-toggle').forEach(b => {
@@ -2503,7 +2512,7 @@ function initCartResizer(el) {
       const finalWidth = Math.round(cartPanel.getBoundingClientRect().width);
       if (finalWidth >= MIN_CART_WIDTH && finalWidth <= MAX_CART_WIDTH) {
         try {
-          localStorage.setItem(STORAGE_CART_WIDTH_KEY, finalWidth.toString());
+          safeSetStorage(STORAGE_CART_WIDTH_KEY, finalWidth.toString());
         } catch (_) { }
       }
 
@@ -2537,7 +2546,7 @@ function initCartResizer(el) {
     cartPanel.style.width = `${DEFAULT_CART_WIDTH}px`;
     cartPanel.style.flex = `0 0 ${DEFAULT_CART_WIDTH}px`;
     try {
-      localStorage.setItem(STORAGE_CART_WIDTH_KEY, DEFAULT_CART_WIDTH.toString());
+      safeSetStorage(STORAGE_CART_WIDTH_KEY, DEFAULT_CART_WIDTH.toString());
     } catch (_) { }
     showToast(`Cart sidebar reset to ${DEFAULT_CART_WIDTH}px`, 'info');
   });
@@ -2655,13 +2664,12 @@ async function submitOrder(el) {
   const currentTable = posStore.getCurrentTable();
   const taxRate = settingsStore.getTaxRate();
   const taxInclusive = settingsStore.isTaxInclusive();
-  const subtotal = cart.reduce((sum, c) => sum + ((c.item.sellingPrice || c.item.price || 0) * c.qty), 0);
-  const discountAmount = activeDiscount.value > 0
-    ? (activeDiscount.type === 'percent' ? subtotal * (activeDiscount.value / 100) : Math.min(activeDiscount.value, subtotal))
-    : 0;
-  const discounted = subtotal - discountAmount;
-  const tax = taxInclusive ? 0 : Number((discounted * (taxRate / 100)).toFixed(2));
-  const total = Number((discounted + tax).toFixed(2));
+  const totals = window.calculateCartTotals(cart, activeDiscount, taxRate, taxInclusive);
+  const subtotal = totals.subtotal;
+  const discountAmount = totals.discountAmount;
+  const discounted = totals.taxableSubtotal;
+  const tax = totals.tax;
+  const total = totals.total;
   const isWalkIn = posStore.getOrderType() === 'WALK_IN';
   let cartStatus = posStore.getCartStatus(currentTable);
 
@@ -2697,7 +2705,9 @@ async function submitOrder(el) {
   if (posStore.state.editingOrderId) {
     posStore.state.editingOrderId = targetOrderId;
   }
-  const orderNumber = posStore.getCurrentOrderNumber() || 101;
+  
+  const isBrandNewOrder = !posStore.state.editingOrderId && !(cartStatus === 'dirty' && existingOrderId);
+  const orderNumber = isBrandNewOrder ? posStore.consumeOrderNumber() : (settleData?.orderNumber || posStore.getCurrentOrderNumber());
 
   // Get workspace from user's JWT context
   const workspaceId = getWorkspaceId();

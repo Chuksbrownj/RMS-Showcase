@@ -804,9 +804,10 @@ function renderTablePaymentModal(tableId) {
   const items = settleData.items;
   const taxRate = settingsStore.getTaxRate();
   const taxInclusive = settingsStore.isTaxInclusive();
-  const subtotal = items.reduce((sum, c) => sum + ((c.item?.sellingPrice || c.item?.price || 0) * (c.qty || 1)), 0);
-  const tax = taxInclusive ? 0 : Number((subtotal * (taxRate / 100)).toFixed(2));
-  const total = Number((subtotal + tax).toFixed(2));
+  const totals = window.calculateCartTotals(items, null, taxRate, taxInclusive);
+  const subtotal = totals.subtotal;
+  const tax = totals.tax;
+  const total = totals.total;
 
   if (tableAmountPaid === null || tableAmountPaid < total) {
     tableAmountPaid = total;
@@ -1641,15 +1642,12 @@ async function handleDrawerAction(action, tableId, el, statusOverride, orderId) 
       const currentServer = posStore.getServer();
       const taxRate = settingsStore.getTaxRate();
       const taxInclusive = settingsStore.isTaxInclusive();
-      const rawSubtotal = fullItems.reduce((sum, c) => sum + ((c.item?.sellingPrice || c.item?.price || 0) * (c.qty || 1)), 0);
       const discount = settleData.discount || { type: 'percent', value: 0 };
-      const globalDiscountAmount = discount.value > 0
-        ? (discount.type === 'percent' ? rawSubtotal * (discount.value / 100) : Math.min(discount.value, rawSubtotal))
-        : 0;
-      
-      const subtotal = rawSubtotal - globalDiscountAmount;
-      const tax = taxInclusive ? 0 : Number((subtotal * (taxRate / 100)).toFixed(2));
-      const total = Number((subtotal + tax).toFixed(2));
+      const totals = window.calculateCartTotals(fullItems, discount, taxRate, taxInclusive);
+      const globalDiscountAmount = totals.discountAmount;
+      const subtotal = totals.taxableSubtotal;
+      const tax = totals.tax;
+      const total = totals.total;
       
       const orderData = {
         orderId: settleData.orderId,
@@ -1981,15 +1979,12 @@ async function processTablePayment(tableId, el) {
 
   const taxRate = settingsStore.getTaxRate();
   const taxInclusive = settingsStore.isTaxInclusive();
-  const rawSubtotal = fullItems.reduce((sum, c) => sum + ((c.item?.sellingPrice || c.item?.price || 0) * (c.qty || 1)), 0);
   const discount = settleData.discount || { type: 'percent', value: 0 };
-  const globalDiscountAmount = discount.value > 0
-    ? (discount.type === 'percent' ? rawSubtotal * (discount.value / 100) : Math.min(discount.value, rawSubtotal))
-    : 0;
-  
-  const subtotal = rawSubtotal - globalDiscountAmount;
-  const tax = taxInclusive ? 0 : Number((subtotal * (taxRate / 100)).toFixed(2));
-  const total = Number((subtotal + tax).toFixed(2));
+  const totals = window.calculateCartTotals(fullItems, discount, taxRate, taxInclusive);
+  const globalDiscountAmount = totals.discountAmount;
+  const subtotal = totals.taxableSubtotal;
+  const tax = totals.tax;
+  const total = totals.total;
 
   if (!selectedPayMethod) {
     const activeStaffName = posStore.getServer()?.name || 'Staff';
