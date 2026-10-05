@@ -36,6 +36,7 @@ const DEFAULT_POS_STATE = {
   orderType: 'WALK_IN',
   guests: 1,
   editingOrderId: null,
+  activeWalkInKey: null,
   tableDrafts: {},
   cartStatus: {},
   openTabs: {},
@@ -377,7 +378,7 @@ class PosStore {
   _broadcastCFDUpdate(eventType = 'CFD_CART_UPDATE', extra = {}) {
     const tableId = this.getCurrentTable();
     const items = this.getCurrentCart();
-    const orderNumber = this.getCurrentOrderNumber();
+    const orderNumber = this.getCurrentDisplayOrderNumber();
     const orderType = this.getOrderType();
     const server = this.getServer();
     // Include workspace so hardware clients (pole display) can filter by workspace
@@ -551,6 +552,15 @@ class PosStore {
 
   getCurrentOrderNumber() {
     return this.state.currentOrderNumber || 101;
+  }
+
+  /** Canonical alphanumeric order number for display (matches KDS, receipts, tickets). */
+  getCurrentDisplayOrderNumber() {
+    let id = this.state.editingOrderId;
+    if (!id) {
+      try { id = this.getSettleData(this.getCurrentTable())?.orderId; } catch { id = null; }
+    }
+    return id ? String(id).substring(0, 6).toUpperCase() : 'NEW';
   }
 
   consumeOrderNumber() {
@@ -1128,7 +1138,22 @@ class PosStore {
     this._notify(tbl, 'update', true);
   }
 
+
+  getActiveWalkInKey() {
+    if (!this.state.activeWalkInKey) {
+      this.state.activeWalkInKey = `Walk-in-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 1000)}`;
+      this._save();
+    }
+    return this.state.activeWalkInKey;
+  }
+
+  clearActiveWalkInKey() {
+    this.state.activeWalkInKey = null;
+    this._save();
+  }
+
   resetOrderState() {
+    if (typeof this.clearActiveWalkInKey === 'function') this.clearActiveWalkInKey();
     // 1. Increment order number
     this.state.currentOrderNumber = (this.state.currentOrderNumber || 101) + 1;
     this.state.orderWorkspace = null;

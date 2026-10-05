@@ -112,7 +112,9 @@ function manageCfdAutoScroll(el) {
 function syncFromPosStore(el) {
   const currentCart = posStore.getCurrentCart() || [];
   const currentTable = posStore.getCurrentTable() || '12';
-  const currentOrderNumber = posStore.getCurrentOrderNumber() || 101;
+  const currentOrderNumber = (typeof posStore.getCurrentDisplayOrderNumber === 'function')
+    ? posStore.getCurrentDisplayOrderNumber()
+    : (posStore.getCurrentOrderNumber() || 101);
   applyCartUpdate(el, {
     tableId: currentTable,
     orderNumber: currentOrderNumber,

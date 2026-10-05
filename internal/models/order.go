@@ -83,6 +83,7 @@ type MasterOrder struct {
 	Total           float64     `json:"total"`
 	Status          OrderStatus `json:"status"`
 	ServerNotes     string      `json:"server_notes,omitempty"`
+	InventoryDeducted bool      `json:"inventory_deducted,omitempty"`
 	CreatedAt       time.Time   `json:"created_at"`
 }
 
@@ -96,7 +97,8 @@ type CreateOrderRequest struct {
 	TableID        string            `json:"table_id,omitempty"`
 	TableLabel     string            `json:"table_label,omitempty"`
 	Guests         int               `json:"guests,omitempty"`
-	WaiterName     string            `json:"waiter_name,omitempty"`
+	WaiterName     string             `json:"waiter_name,omitempty"`
+	DeferInventory bool               `json:"defer_inventory,omitempty"`
 	Items          []OrderItemRequest `json:"items"`
 }
 

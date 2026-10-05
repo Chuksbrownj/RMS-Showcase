@@ -780,7 +780,8 @@ function handleCancelOrder(ticketId, orderId, isPaid, btnElement, modalElement, 
       table: removed?.table,
       isPaid: isPaid,
       timestamp: Date.now(),
-      items: removed?.items
+      items: removed?.items,
+      inventoryAction: inventoryAction
     };
     ws.send({
       type: 'CFD_KITCHEN_REJECT',

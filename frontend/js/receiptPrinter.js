@@ -10,6 +10,7 @@ import { formatCurrency } from './formatCurrency.js';
 import { BASE_URL } from './api.js';
 import { getToken } from './auth.js';
 import { staffStore } from './staffStore.js';
+import { tableStore } from './tableStore.js';
 
 /**
  * Generate and trigger printing of a receipt for a completed order.
@@ -46,28 +47,7 @@ export async function printReceipt(orderData, workspaceId = null) {
     // If printer is disabled / set to 'none', skip entirely
     if (!printer || printer === 'none') return false;
 
-    // ── Route 1: Workspace-aware printerPool ──────────────────────────────
     const hasPrinters = (hw.printers || []).length > 0;
-    if (hasPrinters) {
-      const result = await printerPool.printReceipt(orderData, ws);
-      if (result.ok) return true;
-      // If WebSerial fails, we silently fall through to backend printing
-      // We removed the showToast here so we don't alarm the user when the backend succeeds
-    }
-
-    // ── Route 2: Legacy ESC/POS singleton (already connected USB) ─────────
-    if (isWebSerialSupported() && escpos.isConnected) {
-      try {
-        const success = await escpos.printReceipt(orderData, {
-          cutPaper: true,
-          openDrawer: hw.cashDrawerEnabled && hw.autoOpenDrawer,
-          feedLines: 3
-        });
-        if (success) return true;
-      } catch (err) {
-        console.warn('[ReceiptPrinter] ESC/POS singleton failed:', err);
-      }
-    }
 
     const general = settingsStore.getGeneral();
     const receipt = settingsStore.getReceipts();
@@ -168,8 +148,32 @@ export async function printReceipt(orderData, workspaceId = null) {
 
     // ── Order meta ─────────────────────────────────────────────────────────
     const ordId = String(orderData.orderId || '0000');
-    lines.push(`Order:  #${ordId.slice(-4)}`);
-    const tableString = orderData.orderType === 'WALK_IN' ? 'Takeout' : (orderData.table || 'Walk-in');
+    // Canonical order number — identical to POS, KDS, Pending Bills, Transactions & KOT.
+    const displayOrderId = ordId.substring(0, 6).toUpperCase();
+    lines.push(`Order:  #${displayOrderId}`);
+
+    // Resolve internal table IDs (tbl-xxxx, tbl_0001, UUID) to the human-readable number.
+    const resolveTableLabel = () => {
+      if (orderData.orderType === 'WALK_IN') return 'Takeout';
+      const raw = orderData.table;
+      if (!raw) return 'Walk-in';
+      const s = String(raw).trim();
+      if (/^walk-?in/i.test(s) || /^takeout$/i.test(s)) return s.toLowerCase() === 'takeout' ? 'Takeout' : 'Walk-in';
+      let tObj = null;
+      try {
+        tObj = tableStore.getTableById(s);
+        if (!tObj && /^tbl[_-]\d+$/i.test(s)) {
+          tObj = tableStore.getTableByNumber(s.replace(/^tbl[_-]/i, ''));
+        }
+      } catch { tObj = null; }
+      if (tObj && tObj.tableNumber != null) return String(tObj.tableNumber).padStart(2, '0');
+      if (/^\d+$/.test(s)) return s.padStart(2, '0');
+      const labelMatch = s.match(/^table\s+(\d+)$/i);
+      if (labelMatch) return labelMatch[1].padStart(2, '0');
+      if (/^tbl[_-]\d+$/i.test(s)) return s.replace(/^tbl[_-]0*/i, '').padStart(2, '0');
+      return s;
+    };
+    const tableString = resolveTableLabel();
     lines.push(`Table:  ${tableString}`);
     let serverName = orderData.waiter || 'Staff';
     if (serverName.startsWith('emp_')) {
@@ -331,7 +335,7 @@ export async function printReceipt(orderData, workspaceId = null) {
     // ESC/POS GS k m d1..dk NUL  (m=73 = CODE128, must be prefixed with {B)
     // Only printed when the 'Print Barcode on Receipt' setting is enabled.
     if (receipt.printBarcode !== false) {
-      const barcodeValue = String(orderData.orderId || '00000').slice(-5);
+      const barcodeValue = String(orderData.orderId || '00000').substring(0, 6).toUpperCase();
       // GS k <type> <length> <data>
       // Type 73 = CODE128; data must start with '{B' to select charset B
       const barcodeData = '{B' + barcodeValue;
@@ -359,6 +363,35 @@ export async function printReceipt(orderData, workspaceId = null) {
     const FEED_AND_CUT = '\n\n\n' + String.fromCharCode(0x1D, 0x56, 0x41, 0x10);
 
     const receiptText = lines.join('\n') + FEED_AND_CUT;
+
+    // ── Route 1 & 2: USB / WebSerial Fallback ────────────────────────────
+    const isUSB = hw.posPrinter === 'usb' || (hasPrinters && hw.printers.some(p => p.transport === 'USB' && p.workspace_id === ws));
+    if (isUSB && isWebSerialSupported()) {
+      try {
+        const token = getToken();
+        if (token) {
+          const genRes = await fetch(`${BASE_URL}/api/v1/print/generate`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+            body: JSON.stringify({ receipt_text: receiptText, workspace_id: ws })
+          });
+          if (genRes.ok) {
+            const genData = await genRes.json();
+            if (genData.data_base64) {
+              const binaryString = atob(genData.data_base64);
+              const rawBytes = new Uint8Array(binaryString.length);
+              for (let i = 0; i < binaryString.length; i++) {
+                rawBytes[i] = binaryString.charCodeAt(i);
+              }
+              const result = await printerPool.printRawBytes(rawBytes, ws);
+              if (result.ok) return true;
+            }
+          }
+        }
+      } catch (err) {
+        console.warn('[ReceiptPrinter] Failed to print via WebSerial backend payload:', err);
+      }
+    }
     
     // Construct HTML payload using the structured blocks
     let baseHtmlContent = `
@@ -372,8 +405,8 @@ export async function printReceipt(orderData, workspaceId = null) {
       </div>
       <hr style="border-top:2px dashed #000; margin:8px 0;" />
       <div style="font-family:'Courier New', monospace; font-size:12px; margin-bottom:12px; display:grid; grid-template-columns: auto auto; gap: 4px;">
-        <div>Order:</div><div>#${escapeReceiptHtml(ordId.slice(-4))}</div>
-        <div>Table:</div><div>${escapeReceiptHtml(orderData.orderType === 'WALK_IN' ? 'Takeout' : (orderData.table || 'Walk-in'))}</div>
+        <div>Order:</div><div>#${escapeReceiptHtml(displayOrderId)}</div>
+        <div>Table:</div><div>${escapeReceiptHtml(tableString)}</div>
         ${receipt.printServer !== false ? `<div>Server:</div><div>${escapeReceiptHtml((() => {
           let s = orderData.waiter || 'Staff';
           if (s.startsWith('emp_')) {
@@ -406,7 +439,7 @@ export async function printReceipt(orderData, workspaceId = null) {
       <!DOCTYPE html>
       <html>
       <head>
-        <title>Receipt #${ordId.slice(-4)}</title>
+        <title>Receipt #${displayOrderId}</title>
         <style>
           @page { size: 80mm auto; margin: 2mm; }
           @media print {

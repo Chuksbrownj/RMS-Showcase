@@ -476,3 +476,34 @@ func (h *PrinterHandler) DeletePrintJob(c *fiber.Ctx) error {
 
 	return c.SendStatus(fiber.StatusNoContent)
 }
+
+// GenerateReceiptBytes returns the raw ESC/POS bytes (including logo and custom currency matrix)
+// encoded as Base64, so that frontend WebSerial USB clients can print with 100% parity.
+func (h *PrinterHandler) GenerateReceiptBytes(c *fiber.Ctx) error {
+	var req printReceiptRequest
+	if err := c.BodyParser(&req); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, "invalid print payload")
+	}
+
+	if req.ReceiptText == "" {
+		return fiber.NewError(fiber.StatusBadRequest, "receipt_text is required")
+	}
+
+	cleanText := sanitizeForPrinter(req.ReceiptText)
+	data := []byte(cleanText)
+
+	isNaira := true
+	settings, err := h.db.GetSettingsScoped(req.WorkspaceID)
+	if err == nil {
+		if cur, ok := settings["general.currencySymbol"]; ok {
+			isNaira = (cur == "₦" || cur == "NGN" || cur == "")
+		} else if cur, ok := settings["global.currencySymbol"]; ok {
+			isNaira = (cur == "₦" || cur == "NGN" || cur == "")
+		}
+	}
+	data = printer.PrependLogo(data, isNaira)
+
+	return c.JSON(fiber.Map{
+		"data_base64": base64.StdEncoding.EncodeToString(data),
+	})
+}

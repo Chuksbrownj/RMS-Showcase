@@ -139,7 +139,7 @@ func (h *Handler) AppendToOrder(c *fiber.Ctx) error {
 	// before persisting anything so the order row and KDS tickets never describe stock
 	// that is no longer available.
 	addedItems := updatedOrder.Items[prevItemCount:]
-	if err := h.persistOrderAtomic(updatedOrder, addedItems); err != nil {
+	if err := h.persistOrderAtomic(updatedOrder, addedItems, req.DeferInventory); err != nil {
 		return err
 	}
 
@@ -235,7 +235,7 @@ func (h *Handler) UpdateOrderItems(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusUnprocessableEntity, err.Error())
 	}
 
-	if err := h.persistOrderAtomic(updatedOrder, diffItems); err != nil {
+	if err := h.persistOrderAtomic(updatedOrder, diffItems, req.DeferInventory); err != nil {
 		return err
 	}
 
@@ -251,7 +251,7 @@ func (h *Handler) UpdateOrderItems(c *fiber.Ctx) error {
 	// Automatic printing/broadcasting is disabled here.
 	// The frontend explicitly calls /api/v1/kitchen/print to handle KDS/Hardware printing with fallback logic.
 
-	h.broadcastStockDeductions(diffItems)
+	if !req.DeferInventory { h.broadcastStockDeductions(diffItems) }
 
 	h.hub.BroadcastOrderUpdated(order.OrderID, "ORDER_ITEMS_UPDATED")
 
@@ -426,8 +426,8 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		}
 	}
 
-	// Persist the order and reserve stock atomically
-	if err := h.persistOrderAtomic(order, order.Items); err != nil {
+	// Persist the order and reserve stock atomically if not deferred
+	if err := h.persistOrderAtomic(order, order.Items, req.DeferInventory); err != nil {
 		return err
 	}
 
@@ -460,7 +460,7 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		h.dispatchAIOrderToKitchen(order)
 	}
 
-	h.broadcastStockDeductions(order.Items)
+	if !req.DeferInventory { h.broadcastStockDeductions(order.Items) }
 
 	// Create and broadcast Incoming Order Notification
 	incomingNotif := models.Notification{
@@ -537,7 +537,15 @@ func (h *Handler) dispatchAIOrderToKitchen(order *models.MasterOrder) {
 // the last unit between the UI render and this request — it returns a 409 Conflict
 // with a clear message so the frontend can refresh availability and let the waiter
 // adjust the order.
-func (h *Handler) persistOrderAtomic(order *models.MasterOrder, items []models.OrderItem) error {
+func (h *Handler) persistOrderAtomic(order *models.MasterOrder, items []models.OrderItem, deferInventory bool) error {
+	if deferInventory {
+		if err := h.db.PersistOrder(order); err != nil {
+			return err
+		}
+		return nil
+	}
+
+	order.InventoryDeducted = true
 	deductions := make([]database.StockDeduction, 0, len(items))
 	names := make(map[string]string, len(items))
 	for _, it := range items {
@@ -1426,4 +1434,36 @@ func (h *Handler) GetUnpaidOrdersReport(c *fiber.Ctx) error {
 		"unpaid_orders": unpaid,
 		"count":         len(unpaid),
 	})
+}
+
+func (h *Handler) CommitInventory(c *fiber.Ctx) error {
+	orderID := c.Params("orderID")
+	if orderID == "" {
+		return fiber.NewError(fiber.StatusBadRequest, "orderID is required")
+	}
+
+	order, err := h.db.GetOrder(orderID)
+	if err != nil {
+		return fiber.NewError(fiber.StatusNotFound, "order not found")
+	}
+
+	if order.WorkspaceID != "" {
+		if err := middleware.ValidateWorkspaceAccess(c, string(order.WorkspaceID)); err != nil {
+			return err
+		}
+	}
+
+	if order.InventoryDeducted {
+		return c.SendStatus(fiber.StatusOK)
+	}
+
+	order.InventoryDeducted = true
+
+	// Calculate and deduct inventory (deferInventory = false)
+	if err := h.persistOrderAtomic(order, order.Items, false); err != nil {
+		return err
+	}
+
+	h.broadcastStockDeductions(order.Items)
+	return c.SendStatus(fiber.StatusOK)
 }

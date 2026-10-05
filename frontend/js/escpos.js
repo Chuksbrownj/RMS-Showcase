@@ -348,11 +348,14 @@ class ESCPOSClient {
       // Import settings inline to avoid circular deps
       let settingsStore;
       let formatCurrency;
+      let tableStore;
       try {
         const mod = await import('./settingsStore.js');
         settingsStore = mod.settingsStore;
         const fmtMod = await import('./formatCurrency.js');
         formatCurrency = fmtMod.formatCurrency;
+        const tblMod = await import('./tableStore.js');
+        tableStore = tblMod.tableStore;
       } catch {
         // Fallback defaults if settings store unavailable
         settingsStore = {
@@ -386,6 +389,14 @@ class ESCPOSClient {
       const dateStr = now.toLocaleDateString();
       const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
       const fmt = (n) => formatCurrency(n);
+      const printFmt = (n) => {
+        let s = formatCurrency(n);
+        s = s.replace(/₦/g, '$');
+        s = s.replace(/^NGN\s*/g, '$');
+        s = s.replace(/£/g, 'GBP ');
+        s = s.replace(/€/g, 'EUR ');
+        return s;
+      };
       const divider = '-'.repeat(42);
       const doubleDivider = '='.repeat(42);
 
@@ -414,7 +425,7 @@ class ESCPOSClient {
       };
 
       const printTotalRow = async (label, value, isDoubleHeight = false) => {
-        const valStr = fmt(value);
+        const valStr = printFmt(value);
         const spaces = 42 - label.length - valStr.length;
         const padStr = spaces > 0 ? ' '.repeat(spaces) : ' ';
         if (isDoubleHeight) await this._write(CMD.DOUBLE_HEIGHT);
@@ -458,8 +469,15 @@ class ESCPOSClient {
         await this.writeText(doubleDivider);
 
         // Order info
-        await this.writeText(`Order:  #${orderData.orderId.slice(-4)}`);
-        const tableString = orderData.orderType === 'WALK_IN' ? 'Takeout' : orderData.table;
+        await this.writeText(`Order:  #${String(orderData.orderId || '').substring(0, 6).toUpperCase()}`);
+        let resolvedTableStr = orderData.table || 'Walk-in';
+        if (orderData.orderType !== 'WALK_IN' && tableStore) {
+          const matchedTable = tableStore.getTableById(orderData.table) || tableStore.getTableByNumber(orderData.table);
+          if (matchedTable) {
+            resolvedTableStr = matchedTable.label || String(matchedTable.number).padStart(2, '0');
+          }
+        }
+        const tableString = orderData.orderType === 'WALK_IN' ? 'Takeout' : resolvedTableStr;
         await this.writeText(`Table:  ${tableString}`);
         await this.writeText(`Type:   ${orderData.orderType === 'WALK_IN' ? 'Walk-in' : 'Dine-in'}`);
         await this.writeText(`Date:   ${dateStr}  ${timeStr}`);
@@ -480,7 +498,7 @@ class ESCPOSClient {
           const qty = c.qty || 1;
           const lineTotal = price * qty;
           
-          const formattedAmt = `NGN ${Number(lineTotal).toFixed(2)}`;
+          const formattedAmt = printFmt(lineTotal);
           
           const nCol = name.length > 20 ? name.substring(0, 19) + '.' : name;
           const qCol = String(qty);
@@ -587,6 +605,17 @@ class ESCPOSClient {
     }
   }
 
+  async printRawBytes(bytes) {
+    if (!this.isConnected) return false;
+    try {
+      await this._write(bytes);
+      return true;
+    } catch (err) {
+      console.error('[ESC/POS] Failed to write raw bytes:', err);
+      return false;
+    }
+  }
+
   /**
    * Print a KDS (Kitchen Display System) ticket.
    * @param {Object} ticket - { orderId, table, orderType, items: [{name, qty, notes}] }
@@ -606,7 +635,7 @@ class ESCPOSClient {
       await this.writeText('-'.repeat(48));
 
       await this._write(CMD.BOLD_ON);
-      await this.writeText(`Order: #${ticket.orderId.slice(-4)}`);
+      await this.writeText(`Order: #${String(ticket.orderId || '').substring(0, 6).toUpperCase()}`);
       await this._write(CMD.BOLD_OFF);
       await this.writeText(`Type: ${ticket.orderType === 'WALK_IN' ? 'Walk-in' : 'Dine-in'}`);
       await this.writeText(`Table: ${ticket.table}`);
@@ -826,6 +855,40 @@ class ESCPOSClientPool {
       const msg = `Printer error for ${wsLabel}: ${err.message}`;
       console.error('[PrinterPool]', msg, err);
       return { ok: false, error: msg };
+    }
+  }
+
+  async printRawBytes(bytes, workspaceId) {
+    let settingsStore;
+    try {
+      const mod = await import('./settingsStore.js');
+      settingsStore = mod.settingsStore;
+    } catch { return { ok: false, error: 'Could not load settingsStore' }; }
+
+    const printerCfg = settingsStore.getPrinterForWorkspace(workspaceId);
+    let client;
+    if (printerCfg && printerCfg.transport === 'USB') {
+      client = this._getClient(printerCfg);
+    } else if (settingsStore.getHardware().posPrinter === 'usb') {
+      client = escpos; // Fall back to singleton
+    } else {
+      return { ok: false, error: 'Not a USB printer' };
+    }
+
+    if (!isWebSerialSupported()) {
+      return { ok: false, error: 'WebSerial not supported' };
+    }
+
+    if (!client.isConnected) {
+      const reconnected = await client.autoConnect().catch(() => false);
+      if (!reconnected) return { ok: false, error: 'Printer offline' };
+    }
+
+    try {
+      await client._write(bytes);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err.message };
     }
   }
 

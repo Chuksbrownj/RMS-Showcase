@@ -60,11 +60,13 @@ func (f *Formatter) FormatSubTicket(ticket models.SubTicket) []byte {
 	buf.Write(escBold)
 	buf.WriteString(fmt.Sprintf("[ %s ]\n", workspaceName))
 	buf.Write(escUnbold)
-	if ticket.OrderNumber > 0 {
-		buf.WriteString(fmt.Sprintf("Order #%d\n", ticket.OrderNumber))
-	} else {
-		buf.WriteString(fmt.Sprintf("Order:  %s\n", safeSlice(ticket.ParentOrderID, 8)))
+	// Canonical order number: same 6-char alphanumeric ID shown on POS, KDS,
+	// Pending Bills, Transactions and the customer receipt.
+	displayOrderID := strings.ToUpper(ticket.ParentOrderID)
+	if len(displayOrderID) > 6 {
+		displayOrderID = displayOrderID[:6]
 	}
+	buf.WriteString(fmt.Sprintf("Order #%s\n", displayOrderID))
 	buf.WriteString(fmt.Sprintf("Table:  %s\n", tableDisplay))
 	buf.WriteString(time.Now().Format("02 Jan 2006  15:04:05\n"))
 	buf.Write(escLeft)

@@ -178,6 +178,10 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender, models.RoleAIAssistant),
 		orderHandler.UpdateOrderNotes,
 	)
+	api.Post("/orders/:orderID/commit-inventory",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff),
+		orderHandler.CommitInventory,
+	)
 	api.Get("/reports/unpaid-orders",
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
 		orderHandler.GetUnpaidOrdersReport,
@@ -245,6 +249,12 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	api.Post("/print/receipt",
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender),
 		printerHandler.PrintReceipt,
+	)
+
+	// Generate ESC/POS bytes for frontend WebSerial printing
+	api.Post("/print/generate",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender),
+		printerHandler.GenerateReceiptBytes,
 	)
 
 	// Workspace-routed raw ESC/POS relay (for network/wireless printers)

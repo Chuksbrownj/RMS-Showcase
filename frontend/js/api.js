@@ -264,3 +264,7 @@ export async function sendGrillPrint(payload) {
 export async function fetchActiveTables() {
   return request('GET', '/api/v1/tables/active');
 }
+
+export async function commitInventory(orderID) {
+  return request('POST', `/api/v1/orders/${orderID}/commit-inventory`);
+}

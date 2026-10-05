@@ -115,6 +115,11 @@ function generateShortId() {
   return id;
 }
 
+/** Canonical display form of an order ID (same as KDS, Pending Bills, Transactions, receipts). */
+function toDisplayOrderNo(id) {
+  return String(id || '').substring(0, 6).toUpperCase();
+}
+
 
 const CATEGORIES = [
   { name: 'All Items', icon: 'apps', color: '#202020', text: '#FFFFFF', scope: 'GLOBAL' },
@@ -476,7 +481,7 @@ function renderPos() {
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
             <div style="display:flex; align-items:center; gap:8px;">
               <h2 style="font-size:18px; font-weight:900; color:var(--color-on-surface); letter-spacing:-0.02em; margin:0;">
-                Order <span id="pos-order-number-display">#${posStore.getCurrentOrderNumber()}</span>
+                Order <span id="pos-order-number-display">(New)</span>
               </h2>
               <span id="pos-order-type-badge" class="chip chip--dine-in" style="font-size:10px; font-weight:900; background:#FBAC03; border:1px solid #FBAC03; color:#241C06;">DINE-IN</span>
             </div>
@@ -862,7 +867,15 @@ function updateOrderTypeBadge(container = document) {
 
 function updateOrderNumberDisplay(el) {
   const numEl = el.querySelector('#pos-order-number-display');
-  if (numEl) numEl.textContent = `#${posStore.getCurrentOrderNumber()}`;
+  if (numEl) {
+    const settleData = posStore.getSettleData(posStore.getCurrentTable());
+    const existingOrderId = posStore.state.editingOrderId || (settleData ? settleData.orderId : null);
+    if (existingOrderId) {
+      numEl.textContent = `#${toDisplayOrderNo(existingOrderId)}`;
+    } else {
+      numEl.textContent = `(New)`;
+    }
+  }
 }
 
 function updateHeldOrdersCount(el) {
@@ -1368,7 +1381,14 @@ function bindFooterEvents(footer, el) {
         const curTable = posStore.getCurrentTable();
         const isAlreadyWalkIn = String(curTable).toLowerCase().startsWith('walk-in') || String(curTable).toLowerCase() === 'takeout';
         if (!isAlreadyWalkIn) {
-          const uniqueId = `Walk-in-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 1000)}`;
+          let uniqueId = typeof posStore.getActiveWalkInKey === 'function' ? posStore.getActiveWalkInKey() : null;
+          if (!uniqueId) {
+             uniqueId = `Walk-in-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 1000)}`;
+             if (typeof posStore.getActiveWalkInKey === 'function') {
+                posStore.state.activeWalkInKey = uniqueId;
+                posStore._save();
+             }
+          }
           posStore.switchTable(uniqueId);
         }
       }
@@ -1549,7 +1569,7 @@ function renderPendingBillsModal(el) {
               <div class="card" style="background:var(--color-surface); border:1px solid ${isCurrent ? '#4BDCA1' : 'var(--color-surface-container-high)'}; border-radius:12px; padding:16px; display:flex; justify-content:space-between; align-items:flex-start; gap:14px; width:100%;">
                 <div style="flex:1;">
                   <div style="display:flex; align-items:center; gap:8px; margin-bottom:6px; flex-wrap:wrap;">
-                    <span class="chip chip--dine-in" style="font-size:10px; height:20px;">● ORDER #${tab.orderNumber || '---'}</span>
+                    <span class="chip chip--dine-in" style="font-size:10px; height:20px;">● ORDER #${toDisplayOrderNo(tab.orderId) || '---'}</span>
                     <span style="color:var(--color-on-surface-variant); font-size:12px; display:flex; align-items:center; gap:4px;">
                       <span class="material-symbols-outlined" style="font-size:14px;">person</span> ${tab.guests || 1} Guest${(tab.guests || 1) > 1 ? 's' : ''}
                     </span>
@@ -2707,7 +2727,7 @@ async function submitOrder(el) {
   }
   
   const isBrandNewOrder = !posStore.state.editingOrderId && !(cartStatus === 'dirty' && existingOrderId);
-  const orderNumber = isBrandNewOrder ? posStore.consumeOrderNumber() : (settleData?.orderNumber || posStore.getCurrentOrderNumber());
+  const orderNumber = 0;
 
   // Get workspace from user's JWT context
   const workspaceId = getWorkspaceId();
@@ -2756,6 +2776,7 @@ async function submitOrder(el) {
     order_number: orderNumber,
     guests: posStore.getGuests() || 2,
     waiter_name: posStore.getServer()?.name || 'Staff',
+    defer_inventory: isWalkIn,
     items: cart.map(c => ({
       item_id: c.item.id,
       name: c.item.name,
@@ -2937,7 +2958,7 @@ async function submitOrder(el) {
       try {
         const result = await sendKitchenPrint(payload);
         console.log('[KOT] sendKitchenPrint success:', result);
-        showToast(`Kitchen Ticket #${orderNumber} sent to exclusive printer.`, 'success', 3000);
+        showToast(`Kitchen Ticket #${toDisplayOrderNo(orderId)} sent to exclusive printer.`, 'success', 3000);
       } catch (err) {
         console.error('[POS] Kitchen print API error:', err);
         const msg = (err && err.message) || '';
@@ -2963,7 +2984,7 @@ async function submitOrder(el) {
             await sendKitchenPrint(retryPayload);
             // Record the fallback printer ID in the offline state
             settingsStore.setExclusivePrinterOffline(true, reroutePrinterId);
-            showToast(`Kitchen Ticket #${orderNumber} rerouted to fallback printer.`, 'success', 3000);
+            showToast(`Kitchen Ticket #${toDisplayOrderNo(orderId)} rerouted to fallback printer.`, 'success', 3000);
           } catch (retryErr) {
             console.error('[POS] Reroute print also failed:', retryErr);
             showToast('Reroute also failed — KDS was notified but no physical ticket printed.', 'error');
@@ -3099,7 +3120,7 @@ async function submitOrder(el) {
         console.log('[GRILL] sendGrillPrint success');
         // Clear offline flag — printer is reachable
         settingsStore.setGrillPrinterOffline(false, null);
-        showToast(`Grill Ticket #${orderNumber} sent to grill printer.`, 'success', 3000);
+        showToast(`Grill Ticket #${toDisplayOrderNo(orderId)} sent to grill printer.`, 'success', 3000);
       } catch (err) {
         console.error('[POS] Grill print API error:', err);
         const msg = (err && err.message) || '';
@@ -3118,7 +3139,7 @@ async function submitOrder(el) {
           try {
             await sendGrillPrint(retryPayload);
             settingsStore.setGrillPrinterOffline(true, reroutePrinterId);
-            showToast(`Grill Ticket #${orderNumber} rerouted to fallback printer.`, 'success', 3000);
+            showToast(`Grill Ticket #${toDisplayOrderNo(orderId)} rerouted to fallback printer.`, 'success', 3000);
           } catch (retryErr) {
             console.error('[POS] Grill reroute print also failed:', retryErr);
             showToast('Grill reroute also failed — KDS was notified but no physical ticket printed.', 'error');
@@ -3259,13 +3280,17 @@ async function submitOrder(el) {
       const itemsToDeplete = cartStatus === 'dirty'
         ? cart.filter(i => i.kitchen_status === 'PENDING_PRINT' || !i.kitchen_status)
         : cart;
-      inventoryStore.depleteOrder(itemsToDeplete);
+      
+      // Defer Walk-in inventory deduction strictly until "Process Payment" is clicked.
+      if (!isWalkIn) {
+        inventoryStore.depleteOrder(itemsToDeplete);
+      }
 
       // ── Walk-In Stage 1: Checkout (cartStatus === 'new') ──────────────────
       // Fire exclusive KOT → save the orderId so Stage 2 knows which order to settle
       // → set cart to 'dispatched' → re-render button as 'Process Payment' → return.
       // Dine-in sub-tickets are handled by the backend, so we don't call here for DINE_IN.
-      if (isWalkIn && cartStatus === 'new') {
+      if (isWalkIn && (cartStatus === 'new' || cartStatus === 'dirty')) {
         console.log('[POS] Walk-in Stage 1 — firing KOT. isWalkIn:', isWalkIn, 'cartStatus:', cartStatus, 'orderId:', finalOrderId);
         await triggerKitchenPrint(cart, finalOrderId, orderNumber);
         await triggerGrillPrint(cart, finalOrderId, orderNumber);
@@ -3299,7 +3324,7 @@ async function submitOrder(el) {
         });
         posStore.setCartStatus(currentTable, 'dispatched');
 
-        ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: currentTable, orderNumber, items: cart } });
+        ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: currentTable, orderNumber: toDisplayOrderNo(finalOrderId), items: cart } });
 
         if (orderBtn) {
           orderBtn.disabled = false;
@@ -3354,6 +3379,17 @@ async function submitOrder(el) {
 
       import(`../components/paymentProcessor.js?v=${Date.now()}`).then(({ paymentProcessor }) => {
         paymentProcessor.open(orderData, async (recordedBatch, processedOrder) => {
+          
+          if (isWalkIn) {
+            try {
+              const { commitInventory } = await import('../api.js');
+              await commitInventory(finalOrderId);
+            } catch (err) {
+              console.warn('Failed to commit backend inventory for Walk-in:', err);
+            }
+            inventoryStore.depleteOrder(cart);
+          }
+
           showToast(`Order paid & processed! (Server: ${processedOrder.waiter})`, 'success');
 
           amountPaid = null;
@@ -3389,7 +3425,7 @@ async function submitOrder(el) {
 
           const paymentPayload = {
             tableId: processedOrder.table,
-            orderNumber,
+            orderNumber: toDisplayOrderNo(processedOrder.orderId || pOrderId),
             total: processedOrder.total,
             subtotal: processedOrder.subtotal,
             tax: processedOrder.tax,
@@ -3398,7 +3434,7 @@ async function submitOrder(el) {
           };
           ws.send({ type: 'CFD_PAYMENT_SUCCESS', payload: paymentPayload });
           posStore.broadcastPaymentSuccess(paymentPayload);
-          ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: processedOrder.table, orderNumber, items: [] } });
+          ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: processedOrder.table, orderNumber: paymentPayload.orderNumber, items: [] } });
           
           return didPrintKitchen;
         });
@@ -3438,7 +3474,7 @@ async function submitOrder(el) {
         showToast(`Order saved, but Table ${currentTable} isn't on the floor plan — check Pending Bills to manage it.`, 'warning');
       }
 
-      ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: currentTable, orderNumber, items: cart } });
+      ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: currentTable, orderNumber: toDisplayOrderNo(finalOrderId), items: cart } });
 
       // 3) Immediately trigger KOT for any unprinted exclusive items before showing modal
       const unprintedKOTs = cart.filter(

@@ -19,7 +19,7 @@ class PaymentProcessor {
       <div class="pp-overlay"></div>
       <div class="pp-content">
         <div class="pp-header">
-          <h2>Checkout</h2>
+          <h2 id="pp-checkout-header">Checkout</h2>
           <button class="pp-close">&times;</button>
         </div>
         <div class="pp-body">
@@ -117,6 +117,11 @@ class PaymentProcessor {
     this.onSuccess = onSuccessCb;
     this.isSplit = false;
     this.el.querySelector('#pp-split-checkbox').checked = false;
+    
+    const headerEl = this.el.querySelector('#pp-checkout-header');
+    if (headerEl) {
+      headerEl.textContent = orderData.orderId ? `Checkout — Order #${String(orderData.orderId).substring(0, 6).toUpperCase()}` : 'Checkout';
+    }
     
     this.el.querySelector('#pp-subtotal').textContent = `₦${orderData.subtotal.toFixed(2)}`;
     this.el.querySelector('#pp-tax').textContent = `₦${orderData.tax.toFixed(2)}`;

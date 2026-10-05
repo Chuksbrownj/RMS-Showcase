@@ -677,7 +677,7 @@ function renderTableDrawer(tableId) {
             ${t.active_orders.map(o => `
               <div style="padding: 12px; background: var(--color-surface); border: 1px solid var(--color-surface-container-high); border-radius: 8px;">
                 <div style="display:flex; justify-content:space-between; margin-bottom: 8px;">
-                  <span style="font-weight: 700; font-size: 14px;">Order #${o.order_number || o.order_id.slice(-4).toUpperCase()}</span>
+                  <span style="font-weight: 700; font-size: 14px;">Order #${o.order_id}</span>
                   <span style="font-family: var(--font-mono); font-weight: 700;">${formatCurrency(o.total)}</span>
                 </div>
                 <div style="font-size: 12px; color: var(--color-on-surface-variant); margin-bottom: 10px;">
@@ -1454,7 +1454,7 @@ async function handleDrawerAction(action, tableId, el, statusOverride, orderId) 
 
       modal.innerHTML = `
         <div style="background:var(--color-surface); padding:24px; border-radius:12px; width:90%; max-width:400px; box-shadow:0 10px 30px rgba(0,0,0,0.3);">
-          <h3 style="margin:0 0 16px 0;">Transfer Order #${orderToTransfer.order_number || orderToTransfer.order_id.slice(-4).toUpperCase()}</h3>
+          <h3 style="margin:0 0 16px 0;">Transfer Order #${orderToTransfer.order_id}</h3>
           <div style="margin-bottom:20px;">
             <label style="display:block; margin-bottom:8px; font-size:14px; font-weight:600;">Select Destination Table</label>
             <select id="transfer-table-select" style="width:100%; padding:10px; border-radius:8px; border:1px solid var(--color-outline); background:var(--color-surface-container); color:var(--color-on-surface);">
@@ -1569,7 +1569,7 @@ async function handleDrawerAction(action, tableId, el, statusOverride, orderId) 
 
       import(`../components/paymentProcessor.js?v=${Date.now()}`).then(({ paymentProcessor }) => {
         paymentProcessor.open(orderData, (recordedBatch, processedOrder) => {
-          showToast(`Payment processed for Order #${processedOrder.orderId.slice(-4).toUpperCase()}!`, 'success');
+          showToast(`Payment processed for Order #${String(processedOrder.orderId || '').substring(0, 6).toUpperCase()}!`, 'success');
           
           if (typeof posStore !== 'undefined') {
             posStore.completeSettlement(String(t.tableNumber), processedOrder.orderId);
@@ -1726,7 +1726,7 @@ async function handleDrawerAction(action, tableId, el, statusOverride, orderId) 
         posStore.switchTable(String(t.tableNumber));
         posStore.setGuests(guests);
         posStore.hydrateFromExistingOrder(tableOrders[0]);
-        showToast(`Loaded active order #${tableOrders[0].order_number} for Table ${t.tableNumber}`, 'success');
+        showToast(`Loaded active order #${tableOrders[0].order_id} for Table ${t.tableNumber}`, 'success');
       } else {
         // No active orders — start fresh
         posStore.switchTable(String(t.tableNumber));
@@ -1875,10 +1875,10 @@ function showTableOrderPicker(t, orders, el) {
     const total = typeof o.total === 'number' ? formatCurrency(o.total) : '';
     const itemCount = Array.isArray(o.items) ? o.items.reduce((s, i) => s + (i.quantity || 1), 0) : '?';
     return `
-      <button class="picker-order-btn" data-order-id="${o.order_id}" data-order-num="${o.order_number}"
+      <button class="picker-order-btn" data-order-id="${o.order_id}" data-order-num="${o.order_id}"
         style="width:100%;text-align:left;padding:14px 16px;background:var(--color-surface-container-low);border:1.5px solid var(--color-surface-container-high);border-radius:12px;cursor:pointer;transition:border-color 0.15s,background 0.15s;display:flex;justify-content:space-between;align-items:center;">
         <div>
-          <div style="font-weight:800;font-size:15px;color:var(--color-on-surface);">Order #${o.order_number}</div>
+          <div style="font-weight:800;font-size:15px;color:var(--color-on-surface);">Order #${o.order_id}</div>
           <div style="font-size:12px;color:var(--color-on-surface-variant);margin-top:2px;">${itemCount} item${itemCount !== 1 ? 's' : ''} · ${o.waiter_name || 'Staff'}</div>
         </div>
         <div style="text-align:right;">
@@ -1926,7 +1926,7 @@ function showTableOrderPicker(t, orders, el) {
       posStore.switchTable(String(t.tableNumber));
       posStore.setGuests(t.guestCount || 2);
       posStore.hydrateFromExistingOrder(order);
-      showToast(`Loaded Order #${order.order_number} for Table ${t.tableNumber}`, 'success');
+      showToast(`Loaded Order #${order.order_id} for Table ${t.tableNumber}`, 'success');
       navigate('pos');
     });
   });

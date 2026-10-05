@@ -689,7 +689,7 @@ function bindGlobalEvents() {
         const searchInput = document.getElementById('top-search-input');
         if (scanInput) scanInput.focus();
         else if (searchInput) searchInput.focus();
-        showToast(`New Order #${orderNum} started — Walk-in`, 'success');
+        showToast(`New Order started — Walk-in`, 'success');
       }, 180);
     };
 
@@ -1153,6 +1153,12 @@ function initRealtime() {
     if (typeof window.posStore !== 'undefined') {
       window.posStore.addRejectedOrder(data.payload || data);
       updateNotificationUI();
+    }
+    
+    if ((data.payload?.inventoryAction || data.inventoryAction) === 'restock') {
+      if (typeof window.inventoryStore !== 'undefined') {
+        window.inventoryStore.syncWithBackend();
+      }
     }
 
     const orderNum = (data.payload?.order_id || '').split('_').pop();

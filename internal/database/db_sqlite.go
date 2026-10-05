@@ -154,6 +154,7 @@ func (s *sqliteDB) migrate() error {
 		tax              REAL DEFAULT 0,
 		total            REAL DEFAULT 0,
 		status           TEXT DEFAULT 'PENDING',
+		inventory_deducted INTEGER DEFAULT 0,
 		items_json       TEXT DEFAULT '[]',
 		sub_tickets_json TEXT DEFAULT '[]',
 		created_at       DATETIME DEFAULT CURRENT_TIMESTAMP
@@ -271,6 +272,7 @@ func (s *sqliteDB) migrate() error {
 	// Repair any legacy rows that fell below zero before deductions were guarded —
 	// stock is clamped to 0 and the conditional deduction below prevents new negatives.
 	_, _ = s.db.Exec(`UPDATE inventory SET quantity = 0 WHERE quantity < 0`)
+	_, _ = s.db.Exec(`ALTER TABLE orders ADD COLUMN inventory_deducted INTEGER DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE transactions ADD COLUMN status TEXT DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE transactions ADD COLUMN refunded_amount REAL DEFAULT 0.0`)
 	_, _ = s.db.Exec(`ALTER TABLE transactions ADD COLUMN refund_logs TEXT DEFAULT ''`)
@@ -742,13 +744,17 @@ func insertOrderExec(q interface {
 		return fmt.Errorf("database: marshal subtickets: %w", err)
 	}
 
+	var invDeducted int
+	if order.InventoryDeducted {
+		invDeducted = 1
+	}
 	_, err = q.Exec(`
 		INSERT OR REPLACE INTO orders
-			(order_id, order_number, order_type, workspace_id, source, table_id, table_label, guests, waiter_name, subtotal, tax, total, status, server_notes, items_json, sub_tickets_json, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			(order_id, order_number, order_type, workspace_id, source, table_id, table_label, guests, waiter_name, subtotal, tax, total, status, server_notes, inventory_deducted, items_json, sub_tickets_json, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		order.OrderID, order.OrderNumber, order.OrderType, string(order.WorkspaceID), string(order.Source), order.TableID, order.TableLabel, order.Guests, order.WaiterName,
 		order.Subtotal, order.Tax, order.Total, string(order.Status),
-		order.ServerNotes,
+		order.ServerNotes, invDeducted,
 		string(itemsJSON), string(subJSON),
 		order.CreatedAt.UTC().Format(time.RFC3339),
 	)
@@ -840,7 +846,7 @@ func (s *sqliteDB) persistOrderWithDeductionsLocked(order *models.MasterOrder, d
 
 func (s *sqliteDB) ListOrders() ([]models.MasterOrder, error) {
 	rows, err := s.db.Query(`
-		SELECT order_id, order_number, order_type, workspace_id, source, table_id, table_label, guests, waiter_name, subtotal, tax, total, status, server_notes, items_json, sub_tickets_json, created_at
+		SELECT order_id, order_number, order_type, workspace_id, source, table_id, table_label, guests, waiter_name, subtotal, tax, total, status, server_notes, inventory_deducted, items_json, sub_tickets_json, created_at
 		FROM orders ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, err
@@ -852,10 +858,12 @@ func (s *sqliteDB) ListOrders() ([]models.MasterOrder, error) {
 		var o models.MasterOrder
 		var wsID, src, tableID, tableLabel, status, serverNotes, itemsJSON, subJSON, createdAt, orderType, waiterName string
 		var orderNumber, guests int
+		var invDeducted bool
 		if err := rows.Scan(&o.OrderID, &orderNumber, &orderType, &wsID, &src, &tableID, &tableLabel, &guests, &waiterName, &o.Subtotal, &o.Tax, &o.Total,
-			&status, &serverNotes, &itemsJSON, &subJSON, &createdAt); err != nil {
+			&status, &serverNotes, &invDeducted, &itemsJSON, &subJSON, &createdAt); err != nil {
 			return nil, err
 		}
+		o.InventoryDeducted = invDeducted
 		o.WorkspaceID = models.WorkspaceID(wsID)
 		o.OrderNumber = orderNumber
 		o.OrderType = orderType
@@ -884,7 +892,7 @@ func (s *sqliteDB) ListOrders() ([]models.MasterOrder, error) {
 
 func (s *sqliteDB) ListOrdersByWorkspace(workspaceID string) ([]models.MasterOrder, error) {
 	rows, err := s.db.Query(`
-		SELECT order_id, order_number, order_type, workspace_id, source, table_id, table_label, guests, waiter_name, subtotal, tax, total, status, server_notes, items_json, sub_tickets_json, created_at
+		SELECT order_id, order_number, order_type, workspace_id, source, table_id, table_label, guests, waiter_name, subtotal, tax, total, status, server_notes, inventory_deducted, items_json, sub_tickets_json, created_at
 		FROM orders WHERE workspace_id = ? ORDER BY created_at DESC`, workspaceID)
 	if err != nil {
 		return nil, err
@@ -896,10 +904,12 @@ func (s *sqliteDB) ListOrdersByWorkspace(workspaceID string) ([]models.MasterOrd
 		var o models.MasterOrder
 		var wsID, src, tableID, tableLabel, status, serverNotes, itemsJSON, subJSON, createdAt, orderType, waiterName string
 		var orderNumber, guests int
+		var invDeducted bool
 		if err := rows.Scan(&o.OrderID, &orderNumber, &orderType, &wsID, &src, &tableID, &tableLabel, &guests, &waiterName, &o.Subtotal, &o.Tax, &o.Total,
-			&status, &serverNotes, &itemsJSON, &subJSON, &createdAt); err != nil {
+			&status, &serverNotes, &invDeducted, &itemsJSON, &subJSON, &createdAt); err != nil {
 			return nil, err
 		}
+		o.InventoryDeducted = invDeducted
 		o.WorkspaceID = models.WorkspaceID(wsID)
 		o.OrderNumber = orderNumber
 		o.OrderType = orderType
@@ -1011,11 +1021,12 @@ func (s *sqliteDB) GetOrder(orderID string) (*models.MasterOrder, error) {
 	var o models.MasterOrder
 	var wsID, src, tableID, tableLabel, status, serverNotes, itemsJSON, subJSON, createdAt, orderType, waiterName string
 	var orderNumber, guests int
+	var invDeducted bool
 	err := s.db.QueryRow(`
-		SELECT order_id, order_number, order_type, workspace_id, source, table_id, table_label, guests, waiter_name, subtotal, tax, total, status, server_notes, items_json, sub_tickets_json, created_at
+		SELECT order_id, order_number, order_type, workspace_id, source, table_id, table_label, guests, waiter_name, subtotal, tax, total, status, server_notes, inventory_deducted, items_json, sub_tickets_json, created_at
 		FROM orders WHERE order_id=?`, orderID).Scan(
 		&o.OrderID, &orderNumber, &orderType, &wsID, &src, &tableID, &tableLabel, &guests, &waiterName, &o.Subtotal, &o.Tax, &o.Total,
-		&status, &serverNotes, &itemsJSON, &subJSON, &createdAt,
+		&status, &serverNotes, &invDeducted, &itemsJSON, &subJSON, &createdAt,
 	)
 	if err == sql.ErrNoRows {
 		return nil, ErrOrderNotFound
@@ -1023,6 +1034,7 @@ func (s *sqliteDB) GetOrder(orderID string) (*models.MasterOrder, error) {
 	if err != nil {
 		return nil, err
 	}
+	o.InventoryDeducted = invDeducted
 	o.WorkspaceID = models.WorkspaceID(wsID)
 	o.OrderNumber = orderNumber
 	o.OrderType = orderType
@@ -3036,6 +3048,13 @@ func (s *sqliteDB) refundTransactionLocked(txID string, req models.RefundRequest
 	var refundSubtotal float64
 	var restockItems []StockDeduction
 	refundedNames := []string{}
+	
+	// Create a quick lookup map for specific restock items
+	restockMap := make(map[int]bool)
+	for _, ridx := range req.RestockItems {
+		restockMap[ridx] = true
+	}
+
 	for _, idx := range req.RefundedItems {
 		if idx >= 0 && idx < len(tx.Items) {
 			item := &tx.Items[idx]
@@ -3043,7 +3062,9 @@ func (s *sqliteDB) refundTransactionLocked(txID string, req models.RefundRequest
 				item.Refunded = true
 				refundSubtotal += item.Price * float64(item.Quantity)
 				refundedNames = append(refundedNames, fmt.Sprintf("%dx %s", item.Quantity, item.Name))
-				if req.Restock && item.ID != "" {
+				
+				shouldRestock := req.Restock || restockMap[idx]
+				if shouldRestock && item.ID != "" {
 					restockItems = append(restockItems, StockDeduction{
 						ItemID:   item.ID,
 						Quantity: float64(item.Quantity),
