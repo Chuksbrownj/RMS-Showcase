@@ -866,6 +866,7 @@ class PosStore {
   }
 
   getCartStatus(table) {
+    if (!this.state.editingOrderId) return 'new';
     return this.state.cartStatus?.[table] || 'new';
   }
 
