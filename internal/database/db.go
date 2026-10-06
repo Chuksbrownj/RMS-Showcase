@@ -100,6 +100,7 @@ type DB interface {
 	SetSyncEnabled(enabled bool) error
 	IsSyncEnabled() bool
 	TriggerImmediateSync() error
+	ExecuteSyncCycle() (pulled int, pushed int, err error)
 
 	// Diagnostics & Danger Zone
 	WipeLocalOperationalData() error

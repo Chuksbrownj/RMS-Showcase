@@ -113,7 +113,7 @@ func (h *DiagnosticHandler) FactoryReset(c *fiber.Ctx) error {
 			log.Printf("[DANGER] Cloud wipe confirmed for workspace %s", wsUpper)
 		} else {
 			syncPayload := fmt.Sprintf(`{"command": "WIPE_WORKSPACE_DATA", "workspace_id": "%s"}`, wsUpper)
-			if err := h.db.EnqueueSyncOperation("wipe_workspace_data", "DELETE", syncPayload); err != nil {
+			if err := h.db.EnqueueSyncOperation("wipe_workspace_data", "INSERT", syncPayload); err != nil {
 				log.Printf("[DANGER] Failed to enqueue cloud wipe: %v", err)
 				sendEvent("error", "Failed to queue cloud wipe")
 				return

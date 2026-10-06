@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 
@@ -246,15 +247,28 @@ func (h *SettingsHandler) TriggerSyncNow(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "Cloud synchronization is disabled. Please enable it first."})
 	}
 
-	err := h.db.TriggerImmediateSync()
+	pulled, pushed, err := h.db.ExecuteSyncCycle()
 	if err != nil {
 		log.Printf("[SYNC-HANDLER] Error triggering manual sync: %v", err)
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to trigger sync"})
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
+			"error": fmt.Sprintf("Failed to sync: %v", err),
+		})
+	}
+
+	// Notify active UI via WebSocket that cloud sync completed
+	if h.hub != nil {
+		h.hub.BroadcastSettingsUpdated(fiber.Map{
+			"event":  "cloud_sync_completed",
+			"pulled": pulled,
+			"pushed": pushed,
+		})
 	}
 
 	return c.JSON(fiber.Map{
 		"success": true,
-		"message": "Cloud sync triggered successfully in the background",
+		"pulled":  pulled,
+		"pushed":  pushed,
+		"message": fmt.Sprintf("Cloud sync completed: %d records pulled, %d records pushed", pulled, pushed),
 	})
 }
 
@@ -282,7 +296,10 @@ func (h *SettingsHandler) LaunchCFD(c *fiber.Ctx) error {
 	if runtime.GOOS == "windows" {
 		edgeCmd := exec.Command("cmd", "/c", "start", "", "msedge",
 			"--app="+url,
+			"--window-position=1366,0",
+			"--start-fullscreen",
 			"--disable-infobars",
+			"--user-data-dir="+filepath.Join(os.TempDir(), "rms_cfd_profile"),
 		)
 		if err := edgeCmd.Start(); err == nil {
 			launched = true
@@ -290,7 +307,10 @@ func (h *SettingsHandler) LaunchCFD(c *fiber.Ctx) error {
 		if !launched {
 			chromeCmd := exec.Command("cmd", "/c", "start", "", "chrome",
 				"--app="+url,
+				"--window-position=1366,0",
+				"--start-fullscreen",
 				"--disable-infobars",
+				"--user-data-dir="+filepath.Join(os.TempDir(), "rms_cfd_profile"),
 			)
 			if chromeErr := chromeCmd.Start(); chromeErr != nil {
 				return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": chromeErr.Error()})

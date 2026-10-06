@@ -785,24 +785,31 @@ func (s *sqliteDB) persistOrderLocked(order *models.MasterOrder) error {
 // unit) or the order write fails, the whole transaction rolls back so stock levels
 // are unchanged and no order row is created.
 func (s *sqliteDB) PersistOrderWithDeductions(order *models.MasterOrder, deductions []StockDeduction) error {
-	if err := s.persistOrderWithDeductionsLocked(order, deductions); err != nil {
+	updatedItems, err := s.persistOrderWithDeductionsLocked(order, deductions)
+	if err != nil {
 		return err
 	}
 	// Enqueue only after commit and after the mutex is released (enqueueSync takes
 	// the lock itself and must never be called from a locked context).
 	s.enqueueSync("orders", "INSERT", order)
+	
+	for _, item := range updatedItems {
+		s.enqueueSync("inventory", "UPDATE", item)
+	}
 	return nil
 }
 
-func (s *sqliteDB) persistOrderWithDeductionsLocked(order *models.MasterOrder, deductions []StockDeduction) error {
+func (s *sqliteDB) persistOrderWithDeductionsLocked(order *models.MasterOrder, deductions []StockDeduction) ([]models.InventoryRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	tx, err := s.db.Begin()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer tx.Rollback() //nolint:errcheck // rolled back on any error path
+
+	var updatedItems []models.InventoryRecord
 
 	for _, it := range deductions {
 		if it.Quantity > 0 {
@@ -811,16 +818,16 @@ func (s *sqliteDB) persistOrderWithDeductionsLocked(order *models.MasterOrder, d
 				it.Quantity, it.ItemID, it.Quantity,
 			)
 			if err != nil {
-				return fmt.Errorf("deduct %s: %w", it.ItemID, err)
+				return nil, fmt.Errorf("deduct %s: %w", it.ItemID, err)
 			}
 			n, _ := res.RowsAffected()
 			if n == 0 {
 				var available float64
 				qerr := tx.QueryRow(`SELECT quantity FROM inventory WHERE item_id = ?`, it.ItemID).Scan(&available)
 				if qerr == sql.ErrNoRows {
-					return fmt.Errorf("%w: %s", ErrInventoryNotFound, it.ItemID)
+					return nil, fmt.Errorf("%w: %s", ErrInventoryNotFound, it.ItemID)
 				}
-				return &InsufficientStockError{ItemID: it.ItemID, Available: available, Requested: it.Quantity}
+				return nil, &InsufficientStockError{ItemID: it.ItemID, Available: available, Requested: it.Quantity}
 			}
 		} else if it.Quantity < 0 {
 			restockAmt := -it.Quantity
@@ -829,19 +836,35 @@ func (s *sqliteDB) persistOrderWithDeductionsLocked(order *models.MasterOrder, d
 				restockAmt, it.ItemID,
 			)
 			if err != nil {
-				return fmt.Errorf("restock %s: %w", it.ItemID, err)
+				return nil, fmt.Errorf("restock %s: %w", it.ItemID, err)
 			}
 			n, _ := res.RowsAffected()
 			if n == 0 {
-				return fmt.Errorf("%w: %s", ErrInventoryNotFound, it.ItemID)
+				return nil, fmt.Errorf("%w: %s", ErrInventoryNotFound, it.ItemID)
 			}
+		}
+		
+		// Fetch updated record for cloud sync
+		var item models.InventoryRecord
+		var isRaw int
+		qerr := tx.QueryRow(`
+			SELECT item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold,
+				sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json
+			FROM inventory WHERE item_id = ?`, it.ItemID).Scan(
+			&item.ItemID, &item.EntityID, &item.ProductGroup, &item.Name, &item.Quantity, &item.Unit,
+			&item.LowStockThreshold, &item.SKU, &item.CostPriceCents, &item.SellingPriceCents,
+			&item.Image, &isRaw, &item.RecipeJSON,
+		)
+		if qerr == nil {
+			item.IsRawIngredient = isRaw == 1
+			updatedItems = append(updatedItems, item)
 		}
 	}
 
 	if err := insertOrderExec(tx, order); err != nil {
-		return err
+		return nil, err
 	}
-	return tx.Commit()
+	return updatedItems, tx.Commit()
 }
 
 func (s *sqliteDB) ListOrders() ([]models.MasterOrder, error) {
@@ -1458,6 +1481,8 @@ func (s *sqliteDB) DeductInventoryBatch(items []StockDeduction) error {
 	}
 	defer tx.Rollback() //nolint:errcheck // rolled back on any error path
 
+	var updatedItems []models.InventoryRecord
+
 	for _, it := range items {
 		if it.Quantity < 0 {
 			return fmt.Errorf("inventory deduction quantity for %s must be non-negative", it.ItemID)
@@ -1478,8 +1503,37 @@ func (s *sqliteDB) DeductInventoryBatch(items []StockDeduction) error {
 			}
 			return &InsufficientStockError{ItemID: it.ItemID, Available: available, Requested: it.Quantity}
 		}
+
+		// Fetch updated record for cloud sync
+		var item models.InventoryRecord
+		var isRaw int
+		qerr := tx.QueryRow(`
+			SELECT item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold,
+				sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json
+			FROM inventory WHERE item_id = ?`, it.ItemID).Scan(
+			&item.ItemID, &item.EntityID, &item.ProductGroup, &item.Name, &item.Quantity, &item.Unit,
+			&item.LowStockThreshold, &item.SKU, &item.CostPriceCents, &item.SellingPriceCents,
+			&item.Image, &isRaw, &item.RecipeJSON,
+		)
+		if qerr == nil {
+			item.IsRawIngredient = isRaw == 1
+			updatedItems = append(updatedItems, item)
+		}
 	}
-	return tx.Commit()
+	
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+
+	// Enqueue in a goroutine so it runs AFTER s.mu.Unlock() runs via defer.
+	// This prevents a mutex deadlock since enqueueSync acquires the same lock.
+	go func(records []models.InventoryRecord) {
+		for _, record := range records {
+			s.enqueueSync("inventory", "UPDATE", record)
+		}
+	}(updatedItems)
+
+	return nil
 }
 
 // RestockInventoryBatch returns stock for an entire order inside one transaction.
@@ -1495,6 +1549,8 @@ func (s *sqliteDB) RestockInventoryBatch(items []StockDeduction) error {
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck
+
+	var updatedItems []models.InventoryRecord
 
 	for _, it := range items {
 		if it.Quantity < 0 {
@@ -1512,8 +1568,36 @@ func (s *sqliteDB) RestockInventoryBatch(items []StockDeduction) error {
 			// Item not found, could just ignore or return error. Returning error to be safe.
 			return fmt.Errorf("%w: %s", ErrInventoryNotFound, it.ItemID)
 		}
+
+		// Fetch updated record for cloud sync
+		var item models.InventoryRecord
+		var isRaw int
+		qerr := tx.QueryRow(`
+			SELECT item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold,
+				sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json
+			FROM inventory WHERE item_id = ?`, it.ItemID).Scan(
+			&item.ItemID, &item.EntityID, &item.ProductGroup, &item.Name, &item.Quantity, &item.Unit,
+			&item.LowStockThreshold, &item.SKU, &item.CostPriceCents, &item.SellingPriceCents,
+			&item.Image, &isRaw, &item.RecipeJSON,
+		)
+		if qerr == nil {
+			item.IsRawIngredient = isRaw == 1
+			updatedItems = append(updatedItems, item)
+		}
 	}
-	return tx.Commit()
+	
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+
+	// Enqueue in a goroutine so it runs AFTER s.mu.Unlock() runs via defer.
+	go func(records []models.InventoryRecord) {
+		for _, record := range records {
+			s.enqueueSync("inventory", "UPDATE", record)
+		}
+	}(updatedItems)
+
+	return nil
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -1946,35 +2030,80 @@ func (s *sqliteDB) GetStaffWorkspaceID(staffID string) (string, error) {
 }
 
 func (s *sqliteDB) CreateStaff(payload models.CreateStaffPayload) (string, error) {
+	id, syncPayload, err := s.createStaffLocked(payload)
+	if err != nil {
+		return "", err
+	}
+	if syncPayload != nil {
+		s.enqueueSync("staff", "INSERT", syncPayload)
+	}
+	return id, nil
+}
+
+func (s *sqliteDB) createStaffLocked(payload models.CreateStaffPayload) (string, map[string]interface{}, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	hash, err := bcrypt.GenerateFromPassword([]byte(payload.Pin), bcrypt.DefaultCost)
 	if err != nil {
-		return "", fmt.Errorf("create staff: hash pin: %w", err)
+		return "", nil, fmt.Errorf("create staff: hash pin: %w", err)
 	}
 
 	id := fmt.Sprintf("emp_%d", time.Now().UnixNano()%10000000)
+	nowEpoch := time.Now().Unix()
 	_, err = s.db.Exec(`
 		INSERT INTO staff
 			(id, name, role, pin_hash, pin_plain, email, phone, pay_type, hourly_wage,
 			 start_date, date_of_birth, address,
-			 emergency_contact_name, emergency_contact_phone, status, fingerprint_id, fingerprint_template, workspace_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`,
+			 emergency_contact_name, emergency_contact_phone, status, fingerprint_id, fingerprint_template, workspace_id, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)`,
 		id, payload.Name, payload.Role, string(hash), payload.Pin,
 		payload.Email, payload.Phone, payload.PayType, payload.HourlyWage,
 		payload.StartDate, payload.DateOfBirth, payload.Address,
 		payload.EmergencyContactName, payload.EmergencyContactPhone, payload.FingerprintID, payload.FingerprintTemplate,
-		payload.WorkspaceID,
+		payload.WorkspaceID, nowEpoch,
 	)
 	log.Printf("[DB] CreateStaff: id=%s, workspace_id=%s", id, payload.WorkspaceID)
 	if err != nil {
-		return "", fmt.Errorf("create staff: insert: %w", err)
+		return "", nil, fmt.Errorf("create staff: insert: %w", err)
 	}
-	return id, nil
+
+	syncPayload := map[string]interface{}{
+		"id":                      id,
+		"name":                    payload.Name,
+		"role":                    payload.Role,
+		"pin_hash":                string(hash),
+		"pin_plain":               payload.Pin,
+		"email":                   payload.Email,
+		"phone":                   payload.Phone,
+		"pay_type":                payload.PayType,
+		"hourly_wage":             payload.HourlyWage,
+		"start_date":              payload.StartDate,
+		"date_of_birth":           payload.DateOfBirth,
+		"address":                 payload.Address,
+		"emergency_contact_name":  payload.EmergencyContactName,
+		"emergency_contact_phone": payload.EmergencyContactPhone,
+		"status":                  "active",
+		"fingerprint_id":          payload.FingerprintID,
+		"workspace_id":            payload.WorkspaceID,
+		"updated_at":              nowEpoch,
+	}
+
+	return id, syncPayload, nil
 }
 
 func (s *sqliteDB) UpdateStaff(userID string, payload models.UpdateStaffPayload) error {
+	syncPayload, err := s.updateStaffLocked(userID, payload)
+	if err != nil {
+		return err
+	}
+	if syncPayload != nil {
+		s.enqueueSync("staff", "UPDATE", syncPayload)
+	}
+	return nil
+}
+
+func (s *sqliteDB) updateStaffLocked(userID string, payload models.UpdateStaffPayload) (map[string]interface{}, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -2029,7 +2158,7 @@ func (s *sqliteDB) UpdateStaff(userID string, payload models.UpdateStaffPayload)
 	if payload.Pin != "" {
 		hash, err := bcrypt.GenerateFromPassword([]byte(payload.Pin), bcrypt.DefaultCost)
 		if err != nil {
-			return fmt.Errorf("update staff: hash pin: %w", err)
+			return nil, fmt.Errorf("update staff: hash pin: %w", err)
 		}
 		cols = append(cols, col{"pin_hash", string(hash)})
 		cols = append(cols, col{"pin_plain", payload.Pin})
@@ -2044,7 +2173,7 @@ func (s *sqliteDB) UpdateStaff(userID string, payload models.UpdateStaffPayload)
 	}
 
 	if len(cols) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	query := "UPDATE staff SET "
@@ -2061,16 +2190,60 @@ func (s *sqliteDB) UpdateStaff(userID string, payload models.UpdateStaffPayload)
 
 	res, err := s.db.Exec(query, args...)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return fmt.Errorf("staff member %s not found", userID)
+		return nil, fmt.Errorf("staff member %s not found", userID)
 	}
-	return nil
+
+	var syncPayload map[string]interface{}
+	var e models.StaffEmployee
+	var pinHash string
+	if scanErr := s.db.QueryRow(`
+		SELECT id, name, role, pin_hash, pin_plain, email, phone, pay_type, hourly_wage,
+		       start_date, date_of_birth, address, emergency_contact_name, emergency_contact_phone,
+		       avatar, status, fingerprint_id, workspace_id
+		FROM staff WHERE id = ?`, userID).Scan(
+		&e.ID, &e.Name, &e.Role, &pinHash, &e.Pin, &e.Email, &e.Phone, &e.PayType, &e.HourlyWage,
+		&e.StartDate, &e.DateOfBirth, &e.Address, &e.EmergencyContactName, &e.EmergencyContactPhone,
+		&e.Avatar, &e.Status, &e.FingerprintID, &e.WorkspaceID,
+	); scanErr == nil {
+		syncPayload = map[string]interface{}{
+			"id":                      e.ID,
+			"name":                    e.Name,
+			"role":                    e.Role,
+			"pin_hash":                pinHash,
+			"pin_plain":               e.Pin,
+			"email":                   e.Email,
+			"phone":                   e.Phone,
+			"pay_type":                e.PayType,
+			"hourly_wage":             e.HourlyWage,
+			"start_date":              e.StartDate,
+			"date_of_birth":           e.DateOfBirth,
+			"address":                 e.Address,
+			"emergency_contact_name":  e.EmergencyContactName,
+			"emergency_contact_phone": e.EmergencyContactPhone,
+			"avatar":                  e.Avatar,
+			"status":                  e.Status,
+			"fingerprint_id":          e.FingerprintID,
+			"workspace_id":            e.WorkspaceID,
+			"updated_at":              time.Now().Unix(),
+		}
+	}
+
+	return syncPayload, nil
 }
 
 func (s *sqliteDB) DeleteStaff(userID string) error {
+	if err := s.deleteStaffLocked(userID); err != nil {
+		return err
+	}
+	s.enqueueSync("staff", "DELETE", map[string]string{"id": userID})
+	return nil
+}
+
+func (s *sqliteDB) deleteStaffLocked(userID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	res, err := s.db.Exec(`DELETE FROM staff WHERE id=?`, userID)
@@ -2139,6 +2312,39 @@ func (s *sqliteDB) enqueueSync(tableName, operation string, payload interface{})
 		log.Printf("[SYNC] Rejected malformed payload for %s: 'where' wrappers are not supported by the D1 worker", tableName)
 		return
 	}
+
+	// Ensure updated_at is always present in payload for D1 sync tracking
+	if _, hasUpdated := obj["updated_at"]; !hasUpdated {
+		obj["updated_at"] = time.Now().Unix()
+	}
+
+	// For orders, ensure items_json and sub_tickets_json are explicitly formatted
+	if tableName == "orders" {
+		// Do not push active (unsettled) orders to the cloud.
+		// This includes Pending bills, Held bills, and any order still active in a Table.
+		status, _ := obj["status"].(string)
+		if status == "PENDING" || status == "PROCESSING" || status == "HELD" {
+			return
+		}
+
+		if _, hasItemsJSON := obj["items_json"]; !hasItemsJSON {
+			if items, ok := obj["items"]; ok {
+				b, _ := json.Marshal(items)
+				obj["items_json"] = string(b)
+			}
+		}
+		if _, hasSubJSON := obj["sub_tickets_json"]; !hasSubJSON {
+			if subs, ok := obj["sub_tickets"]; ok {
+				b, _ := json.Marshal(subs)
+				obj["sub_tickets_json"] = string(b)
+			}
+		}
+	}
+
+	if reEncoded, err := json.Marshal(obj); err == nil {
+		jsonData = reEncoded
+	}
+
 	id := fmt.Sprintf("sq_%s", uuid.New().String())
 	_, err = s.db.Exec(
 		`INSERT INTO sync_queue (id, table_name, operation, payload, synced, retry_count, created_at)
@@ -2170,18 +2376,22 @@ func checkConnectivity() bool {
 // syncPending pushes all unsynced rows to the Cloudflare Worker and marks them synced.
 // Implements: batching, retry limits, exponential backoff tracking, and connectivity gates.
 func (s *sqliteDB) syncPending() {
+	_, _ = s.syncPendingWithCount()
+}
+
+func (s *sqliteDB) syncPendingWithCount() (int, error) {
 	// Gate: Do not push while a wipe operation is in progress
 	if atomic.LoadInt32(&s.syncPaused) == 1 {
 		log.Printf("[SYNC] paused — skipping push cycle")
-		return
+		return 0, nil
 	}
 	if !s.IsSyncEnabled() {
-		return
+		return 0, nil
 	}
 	// Gate 1: Check internet connectivity before attempting sync
 	if !checkConnectivity() {
 		log.Printf("[SYNC] no internet connectivity — skipping sync cycle")
-		return
+		return 0, fmt.Errorf("no internet connectivity")
 	}
 
 	s.mu.Lock()
@@ -2192,7 +2402,7 @@ func (s *sqliteDB) syncPending() {
 	if err != nil {
 		s.mu.Unlock()
 		log.Printf("[SYNC] query pending failed: %v", err)
-		return
+		return 0, err
 	}
 
 	type pendingRow struct {
@@ -2214,7 +2424,7 @@ func (s *sqliteDB) syncPending() {
 	s.mu.Unlock()
 
 	if len(pending) == 0 {
-		return
+		return 0, nil
 	}
 
 	log.Printf("[SYNC] pushing %d pending records to D1", len(pending))
@@ -2267,6 +2477,7 @@ func (s *sqliteDB) syncPending() {
 	}
 
 	log.Printf("[SYNC] cycle complete: %d succeeded, %d failed, %d pending", succeeded, failed, s.pendingSyncCount())
+	return succeeded, nil
 }
 
 func (s *sqliteDB) markSynced(id string) {
@@ -2286,17 +2497,21 @@ func (s *sqliteDB) incRetryCount(id string) {
 // ─────────────────────────────────────────────────────────────
 
 func (s *sqliteDB) pullFromCloud() {
+	_, _ = s.pullFromCloudWithCount()
+}
+
+func (s *sqliteDB) pullFromCloudWithCount() (int, error) {
 	// Gate: Do not pull while a wipe operation is in progress
 	if atomic.LoadInt32(&s.syncPaused) == 1 {
 		log.Printf("[SYNC-PULL] paused — skipping pull cycle")
-		return
+		return 0, nil
 	}
 	if !s.IsSyncEnabled() {
-		return
+		return 0, nil
 	}
 	if !checkConnectivity() {
 		log.Printf("[SYNC-PULL] no internet connectivity — skipping pull cycle")
-		return
+		return 0, fmt.Errorf("no internet connectivity")
 	}
 
 	// 1. Get last_cloud_pull timestamp
@@ -2315,7 +2530,7 @@ func (s *sqliteDB) pullFromCloud() {
 	req, err := http.NewRequest("GET", pullURL, nil)
 	if err != nil {
 		log.Printf("[SYNC-PULL] failed to create pull request: %v", err)
-		return
+		return 0, err
 	}
 	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", s.syncToken))
 
@@ -2323,14 +2538,14 @@ func (s *sqliteDB) pullFromCloud() {
 	resp, err := client.Do(req)
 	if err != nil {
 		log.Printf("[SYNC-PULL] network error: %v", err)
-		return
+		return 0, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
 		log.Printf("[SYNC-PULL] failed with status %d: %s", resp.StatusCode, string(body))
-		return
+		return 0, fmt.Errorf("remote pull error status %d", resp.StatusCode)
 	}
 
 	// 3. Parse JSON
@@ -2341,12 +2556,12 @@ func (s *sqliteDB) pullFromCloud() {
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
 		log.Printf("[SYNC-PULL] failed to decode json: %v", err)
-		return
+		return 0, err
 	}
 
 	if !payload.Success {
 		log.Printf("[SYNC-PULL] worker returned unsuccessful status")
-		return
+		return 0, fmt.Errorf("worker returned unsuccessful status")
 	}
 
 	// Count how many records we are about to pull
@@ -2356,7 +2571,7 @@ func (s *sqliteDB) pullFromCloud() {
 	}
 
 	if recordCount == 0 {
-		return // Nothing to pull
+		return 0, nil // Nothing to pull
 	}
 
 	log.Printf("[SYNC-PULL] pulling %d records from cloud since %s...", recordCount, lastPullStr)
@@ -2368,12 +2583,57 @@ func (s *sqliteDB) pullFromCloud() {
 	tx, err := s.db.Begin()
 	if err != nil {
 		log.Printf("[SYNC-PULL] failed to start tx: %v", err)
-		return
+		return 0, err
 	}
 	defer tx.Rollback()
 
 	for tableName, rows := range payload.Data {
 		for _, row := range rows {
+			// Ingestion field backfills & sanitization
+			if tableName == "orders" {
+				// Do not pull active (unsettled) orders from the cloud.
+				// This prevents overwriting local Pending/Processing/Held bills and active Table orders.
+				status, _ := row["status"].(string)
+				upperStatus := strings.ToUpper(status)
+				if upperStatus == "PENDING" || upperStatus == "PROCESSING" || upperStatus == "HELD" {
+					continue
+				}
+
+				wsID, _ := row["workspace_id"].(string)
+				if wsID == "" || strings.ToUpper(wsID) == "GLOBAL" || strings.ToUpper(wsID) == "ALL" {
+					itemsStr, _ := row["items_json"].(string)
+					if strings.Contains(itemsStr, "BAR") || strings.Contains(itemsStr, "GRILL") {
+						row["workspace_id"] = "BAR_GRILL"
+					} else {
+						row["workspace_id"] = "RESTAURANT"
+					}
+				}
+				ot, _ := row["order_type"].(string)
+				if ot == "" {
+					row["order_type"] = "DINE_IN"
+				}
+			} else if tableName == "inventory" {
+				pg, _ := row["product_group"].(string)
+				if pg == "" || pg == "STANDARD" {
+					entity, _ := row["entity_id"].(string)
+					switch entity {
+					case "RESTAURANT":
+						row["product_group"] = "FOOD"
+					case "BAR":
+						row["product_group"] = "BAR"
+					case "GRILL":
+						row["product_group"] = "GRILL"
+					default:
+						row["product_group"] = "FOOD"
+					}
+				}
+			} else if tableName == "transactions" {
+				wsID, _ := row["workspace_id"].(string)
+				if wsID == "" {
+					row["workspace_id"] = "RESTAURANT"
+				}
+			}
+
 			// Construct dynamic UPSERT query
 			columns := make([]string, 0, len(row))
 			placeholders := make([]string, 0, len(row))
@@ -2396,6 +2656,9 @@ func (s *sqliteDB) pullFromCloud() {
 			if tableName == "orders" {
 				pkCol = "order_id"
 			}
+			if tableName == "settings" {
+				pkCol = "key"
+			}
 
 			setClauses := make([]string, 0, len(columns))
 			for _, col := range columns {
@@ -2406,8 +2669,21 @@ func (s *sqliteDB) pullFromCloud() {
 
 			var query string
 			if len(setClauses) > 0 {
-				query = fmt.Sprintf(`INSERT INTO %s (%s) VALUES (%s) ON CONFLICT(%s) DO UPDATE SET %s`,
-					tableName, strings.Join(columns, ", "), strings.Join(placeholders, ", "), pkCol, strings.Join(setClauses, ", "))
+				hasUpdatedAt := false
+				for _, col := range columns {
+					if col == "updated_at" {
+						hasUpdatedAt = true
+						break
+					}
+				}
+
+				if hasUpdatedAt {
+					query = fmt.Sprintf(`INSERT INTO %s (%s) VALUES (%s) ON CONFLICT(%s) DO UPDATE SET %s WHERE EXCLUDED.updated_at >= %s.updated_at`,
+						tableName, strings.Join(columns, ", "), strings.Join(placeholders, ", "), pkCol, strings.Join(setClauses, ", "), tableName)
+				} else {
+					query = fmt.Sprintf(`INSERT INTO %s (%s) VALUES (%s) ON CONFLICT(%s) DO UPDATE SET %s`,
+						tableName, strings.Join(columns, ", "), strings.Join(placeholders, ", "), pkCol, strings.Join(setClauses, ", "))
+				}
 			} else {
 				query = fmt.Sprintf(`INSERT OR IGNORE INTO %s (%s) VALUES (%s)`,
 					tableName, strings.Join(columns, ", "), strings.Join(placeholders, ", "))
@@ -2430,9 +2706,35 @@ func (s *sqliteDB) pullFromCloud() {
 
 	if err := tx.Commit(); err != nil {
 		log.Printf("[SYNC-PULL] commit failed: %v", err)
-	} else {
-		log.Printf("[SYNC-PULL] successfully pulled and saved %d records. New last_sync=%d", recordCount, payload.LastSync)
+		return 0, err
 	}
+
+	log.Printf("[SYNC-PULL] successfully pulled and saved %d records. New last_sync=%d", recordCount, payload.LastSync)
+	return recordCount, nil
+}
+
+func (s *sqliteDB) ExecuteSyncCycle() (int, int, error) {
+	if atomic.LoadInt32(&s.syncPaused) == 1 {
+		return 0, 0, fmt.Errorf("sync is paused for maintenance")
+	}
+	if !s.IsSyncEnabled() {
+		return 0, 0, fmt.Errorf("cloud synchronization is disabled")
+	}
+	if !checkConnectivity() {
+		return 0, 0, fmt.Errorf("no internet connectivity to Cloudflare")
+	}
+
+	pulled, pErr := s.pullFromCloudWithCount()
+	pushed, sErr := s.syncPendingWithCount()
+
+	if pErr != nil {
+		return pulled, pushed, fmt.Errorf("pull error: %w", pErr)
+	}
+	if sErr != nil {
+		return pulled, pushed, fmt.Errorf("push error: %w", sErr)
+	}
+
+	return pulled, pushed, nil
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -2457,16 +2759,26 @@ func (s *sqliteDB) StartSyncWorker(syncURL, syncToken string) error {
 	s.syncToken = syncToken
 	s.syncDone = make(chan struct{})
 
-	// Load initial state from settings
+	// Load initial state from settings.
+	// If SYNC_URL is configured and the setting has not been explicitly toggled off,
+	// default cloud_sync_enabled to true so fresh installs catch up automatically.
 	var settingsJSON string
+	explicitlyDisabled := false
 	err := s.db.QueryRow(`SELECT value FROM settings WHERE key = 'global'`).Scan(&settingsJSON)
 	if err == nil && settingsJSON != "" {
 		var st map[string]interface{}
 		if json.Unmarshal([]byte(settingsJSON), &st) == nil {
-			if cloudSync, ok := st["cloud_sync_enabled"].(bool); ok && cloudSync {
-				atomic.StoreInt32(&s.syncEnabled, 1)
+			if cloudSync, ok := st["cloud_sync_enabled"].(bool); ok {
+				if cloudSync {
+					atomic.StoreInt32(&s.syncEnabled, 1)
+				} else {
+					explicitlyDisabled = true
+				}
 			}
 		}
+	}
+	if !explicitlyDisabled && syncURL != "" {
+		atomic.StoreInt32(&s.syncEnabled, 1)
 	}
 
 	go func() {
@@ -2788,8 +3100,10 @@ func (s *sqliteDB) enqueueTxSync(tx *models.Transaction) {
 	payload := map[string]interface{}{
 		"id":               tx.ID,
 		"order_id":         tx.OrderID,
+		"workspace_id":     string(tx.WorkspaceID),
 		"timestamp":        tx.Timestamp,
 		"items_json":       string(itemsJSON),
+		"updated_at":       time.Now().Unix(),
 		"subtotal":         tx.Subtotal,
 		"tax":              tx.Tax,
 		"total":            tx.Total,

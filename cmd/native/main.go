@@ -39,18 +39,31 @@ import (
 	wshub "github.com/officialmsc/rms/internal/websocket"
 )
 
-//go:embed .env
 var embeddedEnv string
 
-//go:embed binaries/*
+//binaries
 var bundledBinaries embed.FS
 
-func launchBrowser(url string, quit chan<- os.Signal) {
+func launchBrowser(url string, quit chan<- os.Signal, isCFD bool) {
 	w := webview2.New(true)
 	defer w.Destroy()
 	w.SetTitle("RMS POS System")
 	w.SetSize(1200, 800, webview2.HintNone)
 	w.Navigate(url)
+
+	if isCFD {
+		w.Dispatch(func() {
+			hwnd := w.Window()
+			if hwnd != nil {
+				user32 := syscall.NewLazyDLL("user32.dll")
+				setWindowPos := user32.NewProc("SetWindowPos")
+				showWindow := user32.NewProc("ShowWindow")
+
+				setWindowPos.Call(uintptr(hwnd), 0, 1366, 0, 1366, 768, 4)
+				showWindow.Call(uintptr(hwnd), 3)
+			}
+		})
+	}
 
 	// webview2.Run() blocks the calling goroutine until the window is closed.
 	w.Run()
@@ -71,11 +84,23 @@ func main() {
 	if cfdMode {
 		quit := make(chan os.Signal, 1)
 		signal.Notify(quit, os.Interrupt, syscall.SIGTERM)
-		go launchBrowser("http://localhost:8080/?fresh=1#/cfd", quit)
+		go launchBrowser("http://localhost:8080/?fresh=1#/cfd", quit, true)
 		<-quit
 		return
 	}
 
+	// Anchor every runtime path to the executable's own directory.
+	exePath, _ := os.Executable()
+	if resolved, rErr := filepath.Abs(exePath); rErr == nil {
+		exePath = resolved
+	}
+	exeDir := filepath.Dir(exePath)
+
+	// 1. Try loading .env from next to the executable
+	_ = godotenv.Load(filepath.Join(exeDir, ".env"))
+	// 2. Fallback to current working directory .env
+	_ = godotenv.Load(".env")
+	// 3. Fallback to embeddedEnv if present
 	if envMap, err := godotenv.Unmarshal(embeddedEnv); err == nil {
 		for k, v := range envMap {
 			if os.Getenv(k) == "" {
@@ -98,21 +123,6 @@ func main() {
 		os.WriteFile(cfPath, data, 0777)
 		os.Setenv("CLOUDFLARED_EXE", cfPath)
 	}
-
-	// Anchor every runtime path to the executable's own directory.
-	//
-	// DB_PATH and the log file are relative paths ("rms_local.db",
-	// "rms_server.log"), so they silently resolve against the *working
-	// directory*. Launching the app from anywhere other than its install
-	// folder therefore starts it against a completely different, empty
-	// database — the live WhatsApp transcript appears to vanish and messages
-	// get written to a second file. Pin them to the executable directory so
-	// the app can only ever open one database, no matter how it is started.
-	exePath, _ := os.Executable()
-	if resolved, rErr := filepath.Abs(exePath); rErr == nil {
-		exePath = resolved
-	}
-	exeDir := filepath.Dir(exePath)
 
 	absFromExe := func(p string) string {
 		if p == "" || filepath.IsAbs(p) {
@@ -569,5 +579,5 @@ func main() {
 	}()
 
 	// This blocks the main thread until the window is closed
-	launchBrowser(fmt.Sprintf("http://localhost:%s", cfg.Port), quit)
+	launchBrowser(fmt.Sprintf("http://localhost:%s", cfg.Port), quit, false)
 }
