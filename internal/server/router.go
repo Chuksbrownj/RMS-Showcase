@@ -44,6 +44,31 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	app.Get("/icon-192.png", servePWAAsset("icon-192.png", "image/png"))
 	app.Get("/icon-512.png", servePWAAsset("icon-512.png", "image/png"))
 
+	appVersion := time.Now().Format("20060102150405")
+	serveIndex := func(c *fiber.Ctx) error {
+		file, err := frontend.FS.ReadFile("index.html")
+		if err != nil {
+			return c.SendStatus(fiber.StatusNotFound)
+		}
+		
+		html := string(file)
+		// Inject cache-buster into main assets
+		html = strings.ReplaceAll(html, `src="js/main.js"`, `src="js/main.js?v=`+appVersion+`"`)
+		html = strings.ReplaceAll(html, `href="/css/tokens.css"`, `href="/css/tokens.css?v=`+appVersion+`"`)
+		html = strings.ReplaceAll(html, `href="/css/base.css"`, `href="/css/base.css?v=`+appVersion+`"`)
+		html = strings.ReplaceAll(html, `href="/css/components.css"`, `href="/css/components.css?v=`+appVersion+`"`)
+		html = strings.ReplaceAll(html, `href="/css/layout.css"`, `href="/css/layout.css?v=`+appVersion+`"`)
+		html = strings.ReplaceAll(html, `src="/js/boot.js"`, `src="/js/boot.js?v=`+appVersion+`"`)
+		html = strings.ReplaceAll(html, `src="/js/notificationRouter.js"`, `src="/js/notificationRouter.js?v=`+appVersion+`"`)
+		
+		c.Set("Content-Type", "text/html; charset=utf-8")
+		c.Set("Cache-Control", "no-cache, no-store, must-revalidate")
+		return c.SendString(html)
+	}
+
+	app.Get("/", serveIndex)
+	app.Get("/index.html", serveIndex)
+
 	// Serve the frontend UI from the embedded filesystem — skip for /api/* and /ws
 	app.Use("/", filesystem.New(filesystem.Config{
 		Root: http.FS(frontend.FS),

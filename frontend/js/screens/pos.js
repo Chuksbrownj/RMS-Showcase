@@ -399,12 +399,12 @@ function renderPos() {
           <button id="btn-pos-server-switcher" class="btn btn-secondary btn-sm" style="border-radius:99px; height:36px; padding:0 12px; background:var(--color-surface-container); border:1px solid var(--color-surface-container-high); font-weight:600; display:flex; align-items:center; gap:8px; cursor:pointer;" title="Tap to switch server or clock out">
             <span class="avatar avatar--sm avatar--initials" style="width:24px; height:24px; font-size:10px; background:rgba(255,183,3,0.18); color:var(--color-primary);">${getInitials(activeServer.name)}</span>
             <span style="font-size:12px; color:var(--color-on-surface); font-weight:600;">${activeServer.name.split(' ')[0]}</span>
-            <span class="chip" style="font-size:10px; padding:1px 6px; background:rgba(75,220,161,0.12); color:#4BDCA1; font-weight:700;">${formatCurrency(shiftSales)}</span>
+            <span class="chip" style="font-size:10px; padding:1px 6px; background:var(--color-tertiary-container); color:var(--color-on-tertiary-container); font-weight:700;">${formatCurrency(shiftSales)}</span>
             ${getRole() === 'SUPERADMIN' ? `<span class="material-symbols-outlined" style="font-size:15px; color:${isBioEnrolled ? 'var(--color-primary)' : 'var(--color-on-surface-variant)'};">${isBioEnrolled ? 'fingerprint' : 'badge'}</span>` : ''}
           </button>
 
           <!-- Pending Bills Pill Trigger -->
-          <button id="btn-open-pending-bills" class="btn btn-secondary btn-sm" style="border-radius:99px; height:36px; padding:0 14px; background:rgba(75,220,161,0.12); color:#4BDCA1; border:1px solid rgba(75,220,161,0.4); font-weight:600; display:flex; align-items:center; gap:6px;">
+          <button id="btn-open-pending-bills" class="btn btn-secondary btn-sm" style="border-radius:99px; height:36px; padding:0 14px; background:var(--color-tertiary-container); color:var(--color-on-tertiary-container); border:1px solid var(--color-tertiary-container); font-weight:600; display:flex; align-items:center; gap:6px;">
             <span class="material-symbols-outlined" style="font-size:18px;">receipt_long</span>
             <span id="pos-pending-bills-count-label">Pending Bills (${pendingCount})</span>
           </button>

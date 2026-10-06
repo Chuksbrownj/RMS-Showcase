@@ -185,11 +185,12 @@ class WSClient {
 
   /** Send a message. Queues it if offline. */
   send(data) {
-    // GUARD: Only the local EPOS system should broadcast CFD cart updates.
+    // GUARD: Only the local EPOS system (or client EPOS) should broadcast CFD cart updates.
     // Tablets connected via tunneling must not overwrite the CFD or pole display.
     if (data && data.type === 'CFD_CART_UPDATE') {
       const host = window.location.hostname;
-      if (host !== 'localhost' && host !== '127.0.0.1') {
+      const isEpos = new URLSearchParams(window.location.search).get('is_epos') === '1';
+      if (host !== 'localhost' && host !== '127.0.0.1' && !isEpos) {
         return; // Drop silently
       }
     }

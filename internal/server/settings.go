@@ -259,45 +259,46 @@ func (h *SettingsHandler) TriggerSyncNow(c *fiber.Ctx) error {
 }
 
 func (h *SettingsHandler) LaunchCFD(c *fiber.Ctx) error {
+	ws := c.Locals("workspace_id")
+	if wsStr, ok := ws.(string); !ok || (strings.ToUpper(wsStr) != "RESTAURANT" && strings.ToUpper(wsStr) != "ALL") {
+		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "CFD launch is only permitted from the RESTAURANT workspace."})
+	}
+
+	exe, err := os.Executable()
+	if err == nil && (strings.Contains(strings.ToLower(exe), "rms-native") || strings.Contains(strings.ToLower(exe), "rms-native-standalone")) {
+		cmd := exec.Command(exe, "-cfd")
+		if cmd.Start() == nil {
+			return c.JSON(fiber.Map{
+				"success": true,
+				"message": "CFD Launched natively without URL bar",
+			})
+		}
+	}
+
 	host := c.Hostname()
 	url := fmt.Sprintf("http://%s/?fresh=1#/cfd", host)
 
 	var launched bool
 	if runtime.GOOS == "windows" {
-		// Critical fix: `start` needs an empty title string "" as its first argument;
-		// otherwise it treats "chrome" as the window title and the flags are ignored.
-		// --kiosk <URL> (URL as positional arg, not --app=) is the most reliable
-		// combination for completely suppressing the title bar AND the URL bar.
-		chromeCmd := exec.Command("cmd", "/c", "start", "", "chrome",
-			"--kiosk",
-			"--no-first-run",
+		edgeCmd := exec.Command("cmd", "/c", "start", "", "msedge",
+			"--app="+url,
 			"--disable-infobars",
-			"--disable-translate",
-			"--disable-features=TranslateUI",
-			"--overscroll-history-navigation=0",
-			url,
 		)
-		if err := chromeCmd.Start(); err == nil {
+		if err := edgeCmd.Start(); err == nil {
 			launched = true
 		}
 		if !launched {
-			// Chrome not found — try Edge with the same reliable flags
-			edgeCmd := exec.Command("cmd", "/c", "start", "", "msedge",
-				"--kiosk",
-				"--no-first-run",
+			chromeCmd := exec.Command("cmd", "/c", "start", "", "chrome",
+				"--app="+url,
 				"--disable-infobars",
-				"--disable-translate",
-				"--disable-features=TranslateUI",
-				"--overscroll-history-navigation=0",
-				url,
 			)
-			if edgeErr := edgeCmd.Start(); edgeErr != nil {
-				return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": edgeErr.Error()})
+			if chromeErr := chromeCmd.Start(); chromeErr != nil {
+				return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": chromeErr.Error()})
 			}
 		}
 	} else if runtime.GOOS == "darwin" {
 		cmd := exec.Command("open", "-a", "Google Chrome", "--args",
-			"--kiosk", "--no-first-run", "--disable-infobars", url)
+			"--app="+url, "--no-first-run", "--disable-infobars")
 		if err := cmd.Start(); err != nil {
 			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 		}

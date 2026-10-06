@@ -360,8 +360,7 @@ func startCFDWebSocketListener(rawURL string, priceChan chan<- string) {
 				if err := json.Unmarshal(msg.Payload, &payload); err == nil {
 					// Pole display is exclusively for the Bar & Grill workspace.
 					// STRICT guard: only events explicitly tagged BAR_GRILL are accepted.
-					// Untagged events (empty workspace) and any other workspace
-					// (e.g. RESTAURANT from rms-native) never reach the physical rear display.
+					// Untagged events and other workspaces never reach the physical rear display.
 					if !isBarGrillWorkspace(payload.Workspace) {
 						log.Printf("[PoleDisplay] Ignoring CFD_CART_UPDATE from workspace %q (pole display is BAR_GRILL only)", payload.Workspace)
 						continue
@@ -564,9 +563,16 @@ func main() {
 	go startCFDWebSocketListener(config.TunnelURL, priceChan)
 	go startProxyWebSocketListener(config.TunnelURL, config)
 
-	cmd := newHiddenCmd("cmd", "/c", "start", "chrome", "--app="+config.TunnelURL, "--start-fullscreen")
+	launchURL := config.TunnelURL
+	if strings.Contains(launchURL, "?") {
+		launchURL += "&is_epos=1"
+	} else {
+		launchURL += "/?is_epos=1"
+	}
+
+	cmd := newHiddenCmd("cmd", "/c", "start", "chrome", "--app="+launchURL, "--start-fullscreen")
 	if err := cmd.Run(); err != nil {
-		newHiddenCmd("cmd", "/c", "start", "msedge", "--app="+config.TunnelURL, "--start-fullscreen").Run()
+		newHiddenCmd("cmd", "/c", "start", "msedge", "--app="+launchURL, "--start-fullscreen").Run()
 	}
 
 	select {}

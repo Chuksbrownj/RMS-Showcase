@@ -1526,28 +1526,28 @@ export async function renderAuditLogsTab(container) {
   `;
 
   const actionBadges = {
-    REFUND:               { bg: 'rgba(248, 113, 113, 0.16)', text: '#F87171' },
-    FAILED_LOGIN:         { bg: 'rgba(248, 113, 113, 0.25)', text: '#FF4444' },
-    VOID:                 { bg: 'rgba(251, 191, 36, 0.16)',  text: '#FBBF24' },
-    DISCOUNT:             { bg: 'rgba(96, 165, 250, 0.16)',  text: '#60A5FA' },
-    PAYMENT:              { bg: 'rgba(52, 211, 153, 0.16)',  text: '#34D399' },
-    ORDER_CREATED:        { bg: 'rgba(52, 211, 153, 0.10)',  text: '#6EE7B7' },
-    ORDER_APPENDED:       { bg: 'rgba(52, 211, 153, 0.10)',  text: '#6EE7B7' },
-    RECEIPT_REPRINT:      { bg: 'rgba(192, 132, 252, 0.16)', text: '#C084FC' },
-    PRICE_OVERRIDE:       { bg: 'rgba(192, 132, 252, 0.16)', text: '#C084FC' },
-    INVENTORY_ADJUSTMENT: { bg: 'rgba(45, 212, 191, 0.16)',  text: '#2DD4BF' },
-    INVENTORY_SPOILAGE:   { bg: 'rgba(45, 212, 191, 0.16)',  text: '#2DD4BF' },
-    INVENTORY_DELETED:    { bg: 'rgba(248, 113, 113, 0.16)', text: '#F87171' },
-    STAFF_CREATED:        { bg: 'rgba(251, 191, 36, 0.12)',  text: '#FDE68A' },
-    STAFF_UPDATED:        { bg: 'rgba(251, 191, 36, 0.12)',  text: '#FDE68A' },
-    STAFF_DELETED:        { bg: 'rgba(248, 113, 113, 0.16)', text: '#F87171' },
-    CLOCK_IN:             { bg: 'rgba(52, 211, 153, 0.10)',  text: '#6EE7B7' },
-    CLOCK_OUT:            { bg: 'rgba(100, 116, 139, 0.20)', text: '#94A3B8' },
-    KDS_STATUS_UPDATE:    { bg: 'rgba(100, 116, 139, 0.15)', text: '#94A3B8' },
-    SETTINGS_CHANGED:     { bg: 'rgba(251, 191, 36, 0.16)',  text: '#FCD34D' },
-    TABLE_LOCKED:         { bg: 'rgba(248, 113, 113, 0.16)', text: '#F87171' },
-    TABLE_UNLOCKED:       { bg: 'rgba(52, 211, 153, 0.16)',  text: '#34D399' },
-    LOGIN:                { bg: 'rgba(100, 116, 139, 0.15)', text: '#CBD5E1' },
+    REFUND:               { class: 'chip chip--cancelled' },
+    FAILED_LOGIN:         { class: 'chip chip--cancelled' },
+    VOID:                 { class: 'chip chip--cancelled' },
+    DISCOUNT:             { class: 'chip chip--walk-in' },
+    PAYMENT:              { class: 'chip chip--ready' },
+    ORDER_CREATED:        { class: 'chip chip--ready' },
+    ORDER_APPENDED:       { class: 'chip chip--ready' },
+    RECEIPT_REPRINT:      { class: 'chip chip--exclusive' },
+    PRICE_OVERRIDE:       { class: 'chip chip--exclusive' },
+    INVENTORY_ADJUSTMENT: { class: 'chip chip--exclusive' },
+    INVENTORY_SPOILAGE:   { class: 'chip chip--exclusive' },
+    INVENTORY_DELETED:    { class: 'chip chip--cancelled' },
+    STAFF_CREATED:        { class: 'chip chip--preparing' },
+    STAFF_UPDATED:        { class: 'chip chip--preparing' },
+    STAFF_DELETED:        { class: 'chip chip--cancelled' },
+    CLOCK_IN:             { class: 'chip chip--ready' },
+    CLOCK_OUT:            { class: 'chip chip--raw' },
+    KDS_STATUS_UPDATE:    { class: 'chip chip--raw' },
+    SETTINGS_CHANGED:     { class: 'chip chip--preparing' },
+    TABLE_LOCKED:         { class: 'chip chip--cancelled' },
+    TABLE_UNLOCKED:       { class: 'chip chip--ready' },
+    LOGIN:                { class: 'chip chip--raw' },
   };
 
   function humanizeDetails(action, rawDetails) {
@@ -1651,7 +1651,7 @@ export async function renderAuditLogsTab(container) {
       const niceDetail = humanizeDetails(action, rawDetail);
       const { mod, target } = extractModuleAndTarget(action, rawDetail);
       const actorName = log?.user_name || log?.manager_name || 'System';
-      const b = actionBadges[action] || { bg: 'rgba(255,255,255,0.08)', text: '#CBD5E1' };
+      const b = actionBadges[action] || { class: 'chip chip--raw' };
       const ts = log?.timestamp && !String(log.timestamp).startsWith('0001')
         ? new Date(log.timestamp).toLocaleString('en-US', { hour12: false }) : 'N/A';
 
@@ -1660,7 +1660,7 @@ export async function renderAuditLogsTab(container) {
         <tr ${isSecurityAlert ? 'data-is-alert="true"' : ''} style="border-bottom:1px solid var(--color-surface-container-high); transition: background-color 0.5s;">
           <td style="padding:12px 18px; font-size:12px; color:var(--color-on-surface-variant);">${ts}</td>
           <td style="padding:12px 18px;">
-            <span style="display:inline-flex; align-items:center; padding:3px 8px; border-radius:6px; font-size:11px; font-weight:800; background:${b.bg}; color:${b.text};">
+            <span class="${b.class}" style="display:inline-flex; align-items:center; padding:3px 8px; border-radius:6px; font-size:11px; font-weight:800; border:none;">
               ${b.icon || ''}${action.replace(/_/g, ' ')}
             </span>
           </td>

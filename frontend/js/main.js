@@ -468,47 +468,52 @@ function bindGlobalEvents() {
     });
   }
 
-  // CFD Launch Button
+    // CFD Launch Button
   const navCfdBtn = document.getElementById('nav-cfd-btn');
   if (navCfdBtn) {
-    // Only allow launching CFD from the local EPOS machine
-    const host = window.location.hostname;
-    if (host !== 'localhost' && host !== '127.0.0.1') {
-      navCfdBtn.style.display = 'none';
-    }
+    // Show the button to everyone (do not hide)
+    navCfdBtn.style.display = '';
 
     navCfdBtn.addEventListener('click', async (e) => {
       e.preventDefault();
-      try {
-        const token = safeGetStorage('rms_jwt');
-        const res = await fetch('/api/v1/system/launch-cfd', {
-          method: 'POST',
-          headers: {
-            'Authorization': 'Bearer ' + token
+      
+      const host = window.location.hostname;
+      const isEpos = new URLSearchParams(window.location.search).get('is_epos') === '1';
+      
+      // Only hit the backend API if we are the actual Native server (localhost/127.0.0.1 and not the client proxy)
+      const isNativeServer = (host === 'localhost' || host === '127.0.0.1') && !isEpos;
+
+      if (isNativeServer) {
+        try {
+          const token = safeGetStorage('rms_jwt');
+          const res = await fetch('/api/v1/system/launch-cfd', {
+            method: 'POST',
+            headers: {
+              'Authorization': 'Bearer ' + token
+            }
+          });
+          if (!res.ok) {
+            throw new Error('Failed to launch CFD. Status: ' + res.status);
           }
-        });
-        if (!res.ok) {
-          throw new Error('Failed to launch CFD. Status: ' + res.status);
+          showToast('Customer Display Launched on Host PC', 'success');
+          return; // Stop here, backend handled it.
+        } catch (err) {
+          console.warn('[CFD] Backend launch failed, falling back to local window:', err);
         }
-        showToast('Customer Display Launched on Host PC', 'success');
-      } catch (err) {
-        console.warn('[CFD] Backend launch failed:', err);
-        // Fallback: open CFD on the secondary monitor.
-        // On Windows with dual screens, the second display begins at x = screen.width.
-        // We open the popup there and let the browser maximise it on that screen.
-        const secondLeft = window.screen.width;
-        const secondTop  = 0;
-        const secondW    = window.screen.availWidth;
-        const secondH    = window.screen.availHeight;
-        const cfdWin = window.open(
-          '#/cfd',
-          'cfd_window',
-          `popup=yes,left=${secondLeft},top=${secondTop},width=${secondW},height=${secondH}`
-        );
-        if (cfdWin) {
-          // Give the window a moment to load then attempt to go fullscreen on that monitor
-          setTimeout(() => { try { cfdWin.moveTo(secondLeft, secondTop); cfdWin.resizeTo(secondW, secondH); } catch(_) {} }, 500);
-        }
+      }
+
+      // For all tablets, clients, or fallback: open locally on the device itself
+      const secondLeft = window.screen.width;
+      const secondTop  = 0;
+      const secondW    = window.screen.availWidth;
+      const secondH    = window.screen.availHeight;
+      const cfdWin = window.open(
+        '#/cfd',
+        'cfd_window',
+        `popup=yes,left=${secondLeft},top=${secondTop},width=${secondW},height=${secondH}`
+      );
+      if (cfdWin) {
+        setTimeout(() => { try { cfdWin.moveTo(secondLeft, secondTop); cfdWin.resizeTo(secondW, secondH); } catch(_) {} }, 500);
       }
     });
   }
@@ -878,7 +883,7 @@ function updateSidebarPermissions() {
   // 3. "Launch CFD" external link in Sidebar
   const cfdLink = document.getElementById('nav-cfd-btn');
   if (cfdLink) {
-    cfdLink.style.display = ''; // Unrestricted for all staff
+    cfdLink.style.display = ''; // Show for everyone
   }
 
   // 4. Mobile Bottom Navigation Tabs

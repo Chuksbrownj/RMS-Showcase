@@ -60,6 +60,22 @@ func launchBrowser(url string, quit chan<- os.Signal) {
 }
 
 func main() {
+	cfdMode := false
+	for _, arg := range os.Args[1:] {
+		if arg == "-cfd" {
+			cfdMode = true
+			break
+		}
+	}
+
+	if cfdMode {
+		quit := make(chan os.Signal, 1)
+		signal.Notify(quit, os.Interrupt, syscall.SIGTERM)
+		go launchBrowser("http://localhost:8080/?fresh=1#/cfd", quit)
+		<-quit
+		return
+	}
+
 	if envMap, err := godotenv.Unmarshal(embeddedEnv); err == nil {
 		for k, v := range envMap {
 			if os.Getenv(k) == "" {
