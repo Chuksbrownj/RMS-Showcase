@@ -7,7 +7,7 @@
 import { staffStore, generateRoster } from '../staffStore.js';
 import { showConfirm } from '../utils/confirm.js';
 import { showToast } from '../main.js';
-import { getRole, Roles, getWorkspaceId, switchWorkspaceAuth } from '../auth.js';
+import { getRole, Roles, getWorkspaceId, switchWorkspaceAuth, getCurrentUser } from '../auth.js';
 import { biometricStore } from '../biometricStore.js';
 import { formatCurrency, getActiveCurrencySymbol } from '../formatCurrency.js';
 import { getInitials, getStaffColor }   from '../utils/helpers.js';
@@ -172,6 +172,11 @@ function renderShell() {
       <button class="staff-tab-btn ${activeTab === 'timecards' ? 'staff-tab-btn--active' : ''}" data-tab="timecards">
         <span class="material-symbols-outlined" style="font-size:18px;">timer</span> Timecards
       </button>
+      ${staffStore.hasPermission(userRole, 'View Salary Tab') ? `
+      <button class="staff-tab-btn ${activeTab === 'salary' ? 'staff-tab-btn--active' : ''}" data-tab="salary">
+        <span class="material-symbols-outlined" style="font-size:18px;">payments</span> Salary & Lateness
+      </button>
+      ` : ''}
 
     </div>
 
@@ -199,9 +204,12 @@ function bindShellEvents(el) {
   });
 
   // Add Staff button
-  el.querySelector('#btn-add-staff').addEventListener('click', () => {
-    openModal('addEmployee');
-  });
+  const addStaffBtn = el.querySelector('#btn-add-staff');
+  if (addStaffBtn) {
+    addStaffBtn.addEventListener('click', () => {
+      openModal('addEmployee');
+    });
+  }
 
   // Modal close
   el.querySelector('#staff-modal-overlay').addEventListener('click', (e) => {
@@ -232,7 +240,9 @@ function renderCurrentView(el) {
     case 'roster':      renderRoster(container); break;
     case 'permissions': renderPermissions(container); break;
     case 'timecards':   renderTimecards(container); break;
-
+    case 'salary':      
+      if (staffStore.hasPermission(getRole(), 'View Salary Tab')) renderSalary(container); 
+      break;
   }
 }
 
@@ -244,7 +254,16 @@ let directoryFilter = 'ALL';
 let directorySearch = '';
 
 function renderDirectory(container) {
-  const employees = staffStore.getEmployees();
+  let employees = staffStore.getEmployees();
+  
+  const roleStr = getRole();
+  const isSuperadmin = (roleStr === 'SUPERADMIN');
+  const canManageStaff = staffStore.hasPermission(roleStr, 'Manage Staff');
+  if (!canManageStaff) {
+    const currentUser = getCurrentUser() || {};
+    const myId = currentUser.id || currentUser.user_id || currentUser.sub || '';
+    employees = employees.filter(e => e.id === myId);
+  }
   const filtered = employees.filter(e => {
     if (directoryFilter !== 'ALL' && e.role !== directoryFilter) return false;
     if (directorySearch) {
@@ -369,6 +388,7 @@ function renderDirectory(container) {
                 </span>
               </td>
               <td style="padding:14px 20px; text-align:right;">
+                ${isSuperadmin ? `
                 <div style="display:flex; gap:4px; justify-content:flex-end;">
                   <button class="btn-icon dir-edit-btn" data-id="${emp.id}" title="Edit">
                     <span class="material-symbols-outlined" style="font-size:18px;">edit</span>
@@ -376,7 +396,11 @@ function renderDirectory(container) {
                   <button class="btn-icon dir-toggle-btn" data-id="${emp.id}" title="${isActive ? 'Deactivate' : 'Activate'}">
                     <span class="material-symbols-outlined" style="font-size:18px; color:${isActive ? 'var(--color-error)' : 'var(--color-tertiary-container)'};">${isActive ? 'person_off' : 'person_add'}</span>
                   </button>
+                  <button class="btn-icon dir-delete-btn" data-id="${emp.id}" title="Delete Staff">
+                    <span class="material-symbols-outlined" style="font-size:18px; color:var(--color-error);">delete</span>
+                  </button>
                 </div>
+                ` : '<span style="font-size:11px; color:var(--color-on-surface-variant);">-</span>'}
               </td>
             </tr>`;
           }).join('')}
@@ -423,6 +447,20 @@ function bindDirectoryEvents(container) {
     });
   });
 
+  // Delete employee
+  container.querySelectorAll('.dir-delete-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const empId = btn.dataset.id;
+      const emp = staffStore.getEmployeeById(empId);
+      if (!emp) return;
+      showConfirm(`Are you sure you want to permanently delete ${emp.name}?`, () => {
+        staffStore.deleteEmployee(empId);
+        showToast(`${emp.name} has been deleted.`, 'success');
+        renderDirectory(container);
+      });
+    });
+  });
+
   // Copy PIN
   container.querySelectorAll('.dir-copy-pin-btn').forEach(btn => {
     btn.addEventListener('click', (e) => {
@@ -437,6 +475,200 @@ function bindDirectoryEvents(container) {
       }
     });
   });
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+   SALARY & LATENESS VIEW
+   ════════════════════════════════════════════════════════════════════════════ */
+
+function renderSalary(container) {
+  const role = getRole();
+  const isSuperadmin = (role === 'SUPERADMIN');
+  const activeWorkspace = getWorkspaceId() || '';
+  const now = new Date();
+  const periodId = `${now.getFullYear()}-${now.getMonth()+1}`;
+  
+  let employees = staffStore.getEmployees();
+  
+  // Guardrail 1: Strict Workspace & Role Isolation
+  if (!isSuperadmin) {
+    // Non-Superadmins only see themselves
+    const currentUser = getCurrentUser() || {};
+    const myId = currentUser.id || currentUser.user_id || currentUser.sub || '';
+    employees = employees.filter(e => e.id === myId);
+  } else if (activeWorkspace) {
+    // Superadmins can see everyone, but if a workspace pill is selected, filter by workspace
+    employees = employees.filter(e => {
+       const empWs = e.workspace_id || '';
+       return empWs === '' || empWs === activeWorkspace;
+    });
+  }
+  
+  // Guardrail 2: Active + Completed shifts for current month lateness
+  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1).toISOString();
+  const monthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59).toISOString();
+  
+  const completedShifts = staffStore.getCompletedShifts() || [];
+  const clockedInStaff = staffStore.getClockedInStaff() || [];
+  const salaryAdjustments = staffStore.getSalaryAdjustments(periodId);
+  
+  const allShiftsForMonth = [
+    ...completedShifts.filter(s => s.clockInTime >= monthStart && s.clockInTime <= monthEnd),
+    ...clockedInStaff.filter(s => s.clockInTime >= monthStart && s.clockInTime <= monthEnd)
+  ];
+  
+  container.innerHTML = `
+  <div class="card" style="background:var(--color-surface); border-radius:16px; overflow:hidden; box-shadow:var(--shadow-card);">
+    <div style="padding:16px 20px; border-bottom:1px solid var(--color-surface-container-high); background:var(--color-surface-container-low);">
+      <h2 class="text-headline-sm">Salary & Lateness (Current Month)</h2>
+      <p class="text-label-md text-on-surface-variant">Review automatic deductions for late clock-ins.</p>
+    </div>
+    
+    <div style="overflow-x:auto;">
+      <table style="width:100%; border-collapse:collapse; text-align:left; font-size:var(--text-body-sm-size);">
+        <thead>
+          <tr style="background:var(--color-surface-container-high); color:var(--color-on-surface-variant); font-family:var(--font-mono); text-transform:uppercase; font-size:11px; letter-spacing:0.05em; border-bottom:1px solid var(--color-outline-variant);">
+            <th style="padding:14px 20px;">Employee</th>
+            <th style="padding:14px 12px;">Pay Basis</th>
+            <th style="padding:14px 12px;">Base Pay</th>
+            <th style="padding:14px 12px;">Exp. Hours</th>
+            <th style="padding:14px 12px;">Mins Late</th>
+            <th style="padding:14px 12px;">Late Dates</th>
+            <th style="padding:14px 12px;">Deduction</th>
+            <th style="padding:14px 12px;">Final Pay</th>
+            ${isSuperadmin ? '<th style="padding:14px 20px; text-align:right;">Actions</th>' : ''}
+          </tr>
+        </thead>
+          ${employees.length === 0 ? `
+            <tr><td colspan="${isSuperadmin ? 9 : 8}">
+              <div class="empty-state" style="padding:48px 0;">
+                <span class="material-symbols-outlined">money_off</span>
+                <p>No staff salary records found.</p>
+              </div>
+            </td></tr>
+          ` : employees.map(emp => {
+            const roleTokens = getRoleTokens(emp.role);
+            const payType = emp.payType || 'hourly';
+            const payRate = Number(emp.payRate || emp.hourlyWage || 0);
+            const expectedHours = Number(emp.expectedHours) || (payType === 'weekly' ? 40 : 160);
+            
+            // Calculate lateness
+            const myShifts = allShiftsForMonth.filter(s => s.employeeId === emp.id && s.isLate && s.latenessMins > 0);
+            const totalMinsLate = myShifts.reduce((sum, s) => sum + s.latenessMins, 0);
+            
+            // Guardrail 3: Integer Kobo/Cent Math
+            let autoDeduction = 0;
+            if (payType.toLowerCase() === 'hourly') {
+              autoDeduction = Math.round((totalMinsLate * (payRate / 60)) * 100) / 100;
+            } else {
+              autoDeduction = Math.round((totalMinsLate * (payRate / (expectedHours * 60))) * 100) / 100;
+            }
+            
+            const hasOverride = salaryAdjustments[emp.id] !== undefined;
+            const effectiveDeduction = hasOverride ? Number(salaryAdjustments[emp.id]) : autoDeduction;
+            const finalPay = Math.max(0, Math.round((payRate - effectiveDeduction) * 100) / 100);
+            
+            const rowCount = Math.max(1, myShifts.length);
+            return Array.from({length: rowCount}).map((_, i) => {
+              const shift = myShifts[i];
+              const isFirst = i === 0;
+              const minsLate = shift ? shift.latenessMins : 0;
+              const lateDate = shift ? new Date(shift.clockInTime).toLocaleDateString(undefined, {year: 'numeric', month: 'short', day: 'numeric'}) : '-';
+              
+              let rowHTML = `<tr style="border-bottom:${i === rowCount - 1 ? '1px solid var(--color-surface-container-high)' : 'none'}; transition:background 0.15s;" onmouseover="this.style.background='var(--color-surface-container)'" onmouseout="this.style.background=''">`;
+              
+              if (isFirst) {
+                rowHTML += `
+                <td style="padding:14px 20px;" rowspan="${rowCount}">
+                  <div style="display:flex; align-items:center; gap:12px;">
+                    <div class="avatar avatar--sm avatar--initials" style="background:${roleTokens.light.avatarBg}; color:${roleTokens.light.avatarText}; border:1px solid ${roleTokens.light.badgeBorder}; font-weight:700;">
+                      ${getInitials(emp.name)}
+                    </div>
+                    <div>
+                      <div style="font-weight:600; color:var(--color-on-surface);">${emp.name}</div>
+                      <div class="text-label-md" style="color:var(--color-on-surface-variant);">${emp.role}</div>
+                    </div>
+                  </div>
+                </td>
+                <td style="padding:14px 12px;" rowspan="${rowCount}">
+                  <span class="chip chip--pending" style="font-size:10px; text-transform:capitalize;">
+                    ${payType}
+                  </span>
+                </td>
+                <td style="padding:14px 12px; font-family:var(--font-mono); font-weight:500;" rowspan="${rowCount}">
+                  ₦${payRate.toLocaleString('en-NG', {minimumFractionDigits: 2, maximumFractionDigits: 2})}
+                </td>
+                <td style="padding:14px 12px; font-family:var(--font-mono);" rowspan="${rowCount}">
+                  ${payType.toLowerCase() === 'hourly' ? 'N/A' : expectedHours}
+                </td>`;
+              }
+              
+              rowHTML += `
+                <td style="padding:14px 12px; font-family:var(--font-mono); color:${minsLate > 0 ? 'var(--color-error)' : 'inherit'}; font-weight:${minsLate > 0 ? '700' : '500'};">
+                  ${minsLate > 0 ? minsLate : (myShifts.length > 0 ? '-' : '0')}
+                </td>
+                <td style="padding:14px 12px; font-size:11px; color:var(--color-on-surface-variant);">
+                  ${lateDate}
+                </td>`;
+                
+              if (isFirst) {
+                rowHTML += `
+                <td style="padding:14px 12px; font-family:var(--font-mono); color:${effectiveDeduction > 0 ? 'var(--color-error)' : 'inherit'};" rowspan="${rowCount}">
+                  <div style="display:flex; align-items:center; gap:6px;">
+                    ₦${effectiveDeduction.toLocaleString('en-NG', {minimumFractionDigits: 2, maximumFractionDigits: 2})}
+                    ${totalMinsLate > 0 ? `<button onclick="const el = document.getElementById('calc-details-${emp.id}'); if(el){el.style.display = el.style.display === 'none' ? 'table-row' : 'none';}" style="background:transparent; border:none; cursor:pointer; padding:2px; display:flex; align-items:center; border-radius:4px; color:inherit; opacity:0.7;" title="View calculation details" onmouseover="this.style.opacity='1'; this.style.background='rgba(128,128,128,0.1)'" onmouseout="this.style.opacity='0.7'; this.style.background='transparent'"><span class="material-symbols-outlined" style="font-size:16px;">info</span></button>` : ''}
+                    ${hasOverride ? '<span class="material-symbols-outlined" style="font-size:14px; color:var(--color-error);" title="Manually overridden">edit_note</span>' : ''}
+                  </div>
+                </td>
+                <td style="padding:14px 12px; font-family:var(--font-mono); font-weight:700; font-size:14px; color:#4ACF8E;" rowspan="${rowCount}">
+                  ₦${finalPay.toLocaleString('en-NG', {minimumFractionDigits: 2, maximumFractionDigits: 2})}
+                </td>
+                ${isSuperadmin ? `
+                <td style="padding:14px 20px; text-align:right;" rowspan="${rowCount}">
+                  <button class="btn btn-secondary btn-sm edit-salary-btn" data-id="${emp.id}" data-autodeduction="${autoDeduction}">
+                    Edit Setup & Override
+                  </button>
+                </td>
+                ` : ''}`;
+              }
+              
+              rowHTML += `</tr>`;
+              
+              if (i === rowCount - 1 && totalMinsLate > 0) {
+                 const formula = payType.toLowerCase() === 'hourly' 
+                    ? `Total Mins Late (${totalMinsLate}) × (Hourly Rate (₦${payRate}) ÷ 60 mins)`
+                    : `Total Mins Late (${totalMinsLate}) × (Pay Rate (₦${payRate}) ÷ (Expected Hours (${expectedHours}) × 60 mins))`;
+                    
+                 rowHTML += `
+                 <tr class="lateness-details-row" id="calc-details-${emp.id}" style="display:none; background:var(--color-surface-container-lowest); border-bottom:1px solid var(--color-surface-container-high);">
+                   <td colspan="${isSuperadmin ? '9' : '8'}" style="padding:12px 20px; border-left:3px solid var(--color-primary);">
+                     <div style="display:flex; align-items:center; gap:8px; font-size:12px; color:var(--color-on-surface-variant); font-family:var(--font-mono);">
+                       <span class="material-symbols-outlined" style="font-size:18px; color:var(--color-primary);">calculate</span>
+                       <strong>Auto-Deduction Formula:</strong> ${formula} = ₦${autoDeduction.toLocaleString('en-NG', {minimumFractionDigits: 2})}
+                       ${hasOverride ? `<span style="margin-left:12px; color:var(--color-error); font-weight:700;">(Manually Overridden to ₦${effectiveDeduction.toLocaleString('en-NG', {minimumFractionDigits: 2})})</span>` : ''}
+                     </div>
+                   </td>
+                 </tr>
+                 `;
+              }
+              
+              return rowHTML;
+            }).join('');
+          }).join('')}
+        </tbody>
+      </table>
+    </div>
+  </div>`;
+  
+  if (isSuperadmin) {
+    container.querySelectorAll('.edit-salary-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const emp = staffStore.getEmployeeById(btn.dataset.id);
+        const autoDed = btn.dataset.autodeduction;
+        if (emp) openModal('editSalary', { emp, autoDed, periodId });
+      });
+    });
+  }
 }
 
 /* ════════════════════════════════════════════════════════════════════════════
@@ -956,7 +1188,16 @@ function renderPermissions(container) {
    ════════════════════════════════════════════════════════════════════════════ */
 
 function renderTimecards(container) {
-  const employees = staffStore.getActiveEmployees();
+  let employees = staffStore.getActiveEmployees();
+  
+  const roleStr = getRole();
+  const canManageStaff = staffStore.hasPermission(roleStr, 'Manage Staff');
+  if (!canManageStaff) {
+    const currentUser = getCurrentUser() || {};
+    const myId = currentUser.id || currentUser.user_id || currentUser.sub || '';
+    employees = employees.filter(e => e.id === myId);
+  }
+
   const schedule = staffStore.getSchedule();
   const today = toISODate(new Date());
 
@@ -975,8 +1216,24 @@ function renderTimecards(container) {
       s => s.employeeId === emp.id && s.date >= weekStartStr && s.date <= weekEndStr
     );
     const totalHours = empShifts.reduce((sum, s) => sum + (s.hours || 0), 0);
-    const estimatedPay = totalHours * emp.hourlyWage;
-    return { employee: emp, shifts: empShifts, totalHours, estimatedPay };
+    
+    const payType = (emp.payType || 'hourly').toLowerCase();
+    const payRate = Number(emp.payRate || emp.hourlyWage || 0);
+    const expectedHours = Number(emp.expectedHours) || (payType === 'weekly' ? 40 : 160);
+    
+    let hourlyEquivalent = payRate;
+    let rateDisplay = `${formatCurrency(payRate)}/hr`;
+    
+    if (payType === 'monthly') {
+      hourlyEquivalent = payRate / expectedHours;
+      rateDisplay = `${formatCurrency(payRate)}/mo`;
+    } else if (payType === 'weekly') {
+      hourlyEquivalent = payRate / expectedHours;
+      rateDisplay = `${formatCurrency(payRate)}/wk`;
+    }
+    
+    const estimatedPay = totalHours * hourlyEquivalent;
+    return { employee: emp, shifts: empShifts, totalHours, estimatedPay, hourlyEquivalent, rateDisplay, payType };
   });
 
   container.innerHTML = `
@@ -1020,7 +1277,7 @@ function renderTimecards(container) {
                   <p class="text-xs font-semibold" style="color:${roleColor}; font-size:12px; margin-top:2px; display:flex; align-items:center; gap:6px;">
                     <span>${roleLabel}</span>
                     <span>•</span>
-                    <span>${formatCurrency(tc.employee.hourlyWage)}/hr</span>
+                    <span>${tc.rateDisplay}</span>
                   </p>
                 </div>
               </div>
@@ -1073,7 +1330,7 @@ function renderTimecards(container) {
                       </div>
                       <div style="text-align:right;">
                         <div style="font-family:var(--font-mono); font-size:13px; font-weight:600; color:var(--color-on-surface);">${s.hours}h</div>
-                        <div style="font-family:var(--font-mono); font-size:11px; color:var(--color-on-surface-variant);">${formatCurrency(s.hours * tc.employee.hourlyWage)}</div>
+                        <div style="font-family:var(--font-mono); font-size:11px; color:var(--color-on-surface-variant);">${tc.payType === 'hourly' ? formatCurrency(s.hours * tc.hourlyEquivalent) : '-'}</div>
                       </div>
                     </div>`;
                   }).join('')}
@@ -1135,6 +1392,7 @@ function openModal(type, data = null) {
     case 'editShift':      card.innerHTML = renderEditShiftModal(data); break;
     case 'addShiftToDate': card.innerHTML = renderAddShiftToDateModal(data); break;
     case 'inspectAudit':   card.innerHTML = renderInspectAuditModal(data); break;
+    case 'editSalary':     card.innerHTML = renderEditSalaryModal(data); break;
   }
 
   bindModalEvents(card, type, data);
@@ -1808,6 +2066,83 @@ function renderInspectAuditModal(entry) {
   </div>`;
 }
 
+function renderEditSalaryModal(data) {
+  const { emp, autoDed, periodId } = data;
+  const payType = emp.payType || 'hourly';
+  const payRate = Number(emp.payRate || emp.hourlyWage || 0);
+  const expectedHours = Number(emp.expectedHours) || (payType === 'weekly' ? 40 : 160);
+  const salaryAdjustments = staffStore.getSalaryAdjustments(periodId);
+  const hasOverride = salaryAdjustments[emp.id] !== undefined;
+  const currentDeduction = hasOverride ? Number(salaryAdjustments[emp.id]) : Number(autoDed);
+
+  return `
+  <div style="max-width:500px; width:95%;">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:20px; border-bottom:1px solid var(--color-surface-container-high); padding-bottom:14px;">
+      <div style="display:flex; align-items:center; gap:10px;">
+        <span class="material-symbols-outlined text-primary" style="font-size:24px;">payments</span>
+        <h2 class="text-headline-sm" style="font-size:18px;">Edit Salary setup: ${emp.name}</h2>
+      </div>
+      <button class="btn-icon modal-close-btn"><span class="material-symbols-outlined">close</span></button>
+    </div>
+
+    <form id="form-edit-salary" style="display:flex; flex-direction:column; gap:16px;">
+      <input type="hidden" id="edit-salary-emp-id" value="${emp.id}">
+      <input type="hidden" id="edit-salary-period" value="${periodId}">
+      <input type="hidden" id="edit-salary-autoded" value="${autoDed}">
+
+      <!-- Pay Configuration -->
+      <div style="padding:12px; background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px; display:flex; flex-direction:column; gap:12px;">
+        <h3 class="text-label-md text-on-surface-variant" style="font-weight:700; text-transform:uppercase; font-size:11px;">Pay Configuration</h3>
+        
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+          <div>
+            <label class="text-label-md text-on-surface-variant block mb-1">Pay Type</label>
+            <select id="edit-salary-paytype" class="input" style="width:100%;">
+              <option value="hourly" ${payType.toLowerCase() === 'hourly' ? 'selected' : ''}>Hourly</option>
+              <option value="weekly" ${payType.toLowerCase() === 'weekly' ? 'selected' : ''}>Weekly</option>
+              <option value="monthly" ${payType.toLowerCase() === 'monthly' ? 'selected' : ''}>Monthly</option>
+            </select>
+          </div>
+          <div>
+            <label class="text-label-md text-on-surface-variant block mb-1">Pay Rate (₦)</label>
+            <input type="number" step="0.01" id="edit-salary-payrate" class="input" value="${payRate}" style="width:100%; font-family:var(--font-mono);">
+          </div>
+        </div>
+
+        <div>
+          <label class="text-label-md text-on-surface-variant block mb-1">Expected Hours (per Period)</label>
+          <input type="number" id="edit-salary-hours" class="input" value="${expectedHours}" style="width:100%; font-family:var(--font-mono);">
+          <div style="font-size:10px; color:var(--color-on-surface-variant); margin-top:4px;">Not used for hourly staff. Default: 160/mo, 40/wk.</div>
+        </div>
+      </div>
+
+      <!-- Deduction Override -->
+      <div style="padding:12px; background:rgba(248, 113, 113, 0.05); border:1px solid rgba(248, 113, 113, 0.2); border-radius:12px; display:flex; flex-direction:column; gap:12px;">
+        <h3 class="text-label-md text-on-surface-variant" style="font-weight:700; text-transform:uppercase; font-size:11px; color:#F87171;">Deduction Override</h3>
+        
+        <div style="display:flex; justify-content:space-between; align-items:center; background:var(--color-surface-container); padding:8px 12px; border-radius:8px;">
+          <span style="font-size:12px; color:var(--color-on-surface-variant);">Auto-Calculated Lateness Deduction</span>
+          <span style="font-family:var(--font-mono); font-weight:700; font-size:14px; color:var(--color-on-surface);">₦${Number(autoDed).toLocaleString('en-NG', {minimumFractionDigits: 2, maximumFractionDigits: 2})}</span>
+        </div>
+
+        <div>
+          <label class="text-label-md text-on-surface-variant block mb-1">Applied Deduction (₦)</label>
+          <div style="display:flex; gap:10px;">
+            <input type="number" step="0.01" id="edit-salary-deduction" class="input" value="${currentDeduction}" style="width:100%; font-family:var(--font-mono); color:#F87171; font-weight:700;">
+            <button type="button" id="btn-reset-deduction" class="btn btn-secondary btn-sm" style="white-space:nowrap;">Reset to Auto</button>
+          </div>
+          ${hasOverride ? '<div style="font-size:10px; color:var(--color-primary); margin-top:4px;">Currently manually overridden.</div>' : ''}
+        </div>
+      </div>
+
+      <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:8px; border-top:1px solid var(--color-surface-container-high); padding-top:14px;">
+        <button type="button" class="btn btn-secondary modal-close-btn">Cancel</button>
+        <button type="submit" class="btn btn-primary" style="background:#FFB703; color:#412d00; font-weight:700;">Save Configuration</button>
+      </div>
+    </form>
+  </div>`;
+}
+
 function bindModalEvents(card, type, data) {
   // Close buttons
   card.querySelectorAll('.modal-close-btn').forEach(btn => {
@@ -2143,6 +2478,43 @@ function bindModalEvents(card, type, data) {
 
       showToast(`Generated ${newSchedule.length} shifts for ${selectedRoles.length} role(s)`, 'success');
       closeModal();
+    });
+  }
+
+  // Edit Salary Setup & Override
+  if (type === 'editSalary') {
+    card.querySelector('#btn-reset-deduction')?.addEventListener('click', () => {
+      const autoDed = card.querySelector('#edit-salary-autoded').value;
+      card.querySelector('#edit-salary-deduction').value = autoDed;
+    });
+
+    card.querySelector('#form-edit-salary')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const empId = card.querySelector('#edit-salary-emp-id').value;
+      const periodId = card.querySelector('#edit-salary-period').value;
+      const autoDed = Number(card.querySelector('#edit-salary-autoded').value);
+      
+      const payType = card.querySelector('#edit-salary-paytype').value;
+      const payRate = Number(card.querySelector('#edit-salary-payrate').value);
+      const expectedHours = Number(card.querySelector('#edit-salary-hours').value);
+      const appliedDed = Number(card.querySelector('#edit-salary-deduction').value);
+      
+      // Update employee properties
+      staffStore.updateEmployee(empId, { payType, payRate, expectedHours, hourlyWage: payRate });
+      
+      // Update or clear deduction override
+      if (Math.abs(appliedDed - autoDed) < 0.01) {
+        staffStore.setSalaryAdjustment(periodId, empId, null); // Clear override if matches auto
+      } else {
+        staffStore.setSalaryAdjustment(periodId, empId, appliedDed);
+      }
+      
+      showToast('Salary setup saved successfully', 'success');
+      closeModal();
+      
+      // Rerender salary view immediately
+      const container = document.getElementById('staff-view-container');
+      if (container) renderSalary(container);
     });
   }
 }

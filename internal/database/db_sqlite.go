@@ -1999,8 +1999,8 @@ func (s *sqliteDB) UpdateStaff(userID string, payload models.UpdateStaffPayload)
 	if payload.PayType != "" {
 		cols = append(cols, col{"pay_type", payload.PayType})
 	}
-	if payload.HourlyWage != 0 {
-		cols = append(cols, col{"hourly_wage", payload.HourlyWage})
+	if payload.HourlyWage != nil {
+		cols = append(cols, col{"hourly_wage", *payload.HourlyWage})
 	}
 	if payload.StartDate != "" {
 		cols = append(cols, col{"start_date", payload.StartDate})

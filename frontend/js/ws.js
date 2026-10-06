@@ -185,6 +185,15 @@ class WSClient {
 
   /** Send a message. Queues it if offline. */
   send(data) {
+    // GUARD: Only the local EPOS system should broadcast CFD cart updates.
+    // Tablets connected via tunneling must not overwrite the CFD or pole display.
+    if (data && data.type === 'CFD_CART_UPDATE') {
+      const host = window.location.hostname;
+      if (host !== 'localhost' && host !== '127.0.0.1') {
+        return; // Drop silently
+      }
+    }
+
     // Tag cart/display payloads with the active workspace so hardware clients
     // (rms-client rear LED pole display) and the graphical CFD can filter them.
     // Never overwrite a workspace already set by the caller (posStore does so).

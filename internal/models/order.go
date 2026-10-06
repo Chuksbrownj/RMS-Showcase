@@ -180,7 +180,7 @@ type UpdateStaffPayload struct {
 	Email                  string  `json:"email,omitempty"`
 	Phone                  string  `json:"phone,omitempty"`
 	PayType                string  `json:"payType,omitempty"`
-	HourlyWage             float64 `json:"hourlyWage,omitempty"`
+	HourlyWage             *float64 `json:"hourlyWage,omitempty"`
 	StartDate              string  `json:"startDate,omitempty"`
 	DateOfBirth            string  `json:"dateOfBirth,omitempty"`
 	Address                string  `json:"address,omitempty"`

@@ -8,7 +8,7 @@ export const ROUTE_PERMISSION_MAP = {
   kds:          'Fulfill Orders',
   dashboard:    'View Dashboard',
   inventory:    'Manage Inventory',
-  staff:        'Manage Staff',
+  staff:        null,
   transactions: 'View Reports',
   settings:     'Manage Roles',
   ai:           'Manage Settings', // Reuse a high-level permission or create one

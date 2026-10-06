@@ -40,7 +40,7 @@ let unsubscribeStaff = null;
 let unsubscribeSettings = null;
 
 // Local state
-let activeDashTab = 'overview';
+let activeDashTab = sessionStorage.getItem('rms_activeDashTab') || 'overview';
 let dashDateFilter = 'today';
 let dashCategory = 'ALL';
 let dashCustomStart = '';
@@ -180,6 +180,7 @@ export function mountDashboard(el) {
       const tabBtn = e.target.closest('.dash-tab-btn');
       if (tabBtn) {
         activeDashTab = tabBtn.dataset.dashTab;
+        sessionStorage.setItem('rms_activeDashTab', activeDashTab);
         renderDashboard(el);
         return;
       }
@@ -1564,14 +1565,29 @@ export async function renderAuditLogsTab(container) {
           if (p.name) return `Voided ${p.quantity}× ${p.name} from order ${p.order_id}`;
           return `Voided order ${p.order_id}${p.reason ? ' — ' + p.reason : ''}`;
         case 'STAFF_CREATED':
-          return `Created staff: ${p.name} (${p.role})`;
+          return `Created new staff member: ${p.name} (${p.role}).`;
         case 'STAFF_UPDATED':
-          return `Updated staff role → ${p.new_role}`;
+          return p.new_role ? `Updated staff role to ${p.new_role}.` : `Updated staff details.`;
         case 'STAFF_DELETED':
-          return `Deleted staff ID: ${p.target_user_id}`;
+          return `Removed staff record (ID: ${p.target_user_id}).`;
+        case 'SETTINGS_CHANGED':
+          const keys = Array.isArray(p.keys) ? p.keys.join(', ') : 'system settings';
+          return `Modified ${keys} within the ${p.target_entity || 'configuration module'}.`;
+        case 'ORDER_CREATED':
+          return `Created new order ${p.order_id || ''}.`;
+        case 'CLOCK_IN':
+          return `Clocked in for shift.`;
+        case 'CLOCK_OUT':
+          return `Clocked out of shift.`;
+        case 'LOGIN':
+          return `User logged into the system.`;
         default:
           if (typeof p === 'object' && !Array.isArray(p)) {
-            return Object.entries(p).map(([k,v]) => `${k}: ${v}`).join(' · ');
+             const pairs = Object.entries(p).filter(([k,v]) => k !== 'module' && k !== 'target_entity');
+             if (pairs.length > 0) {
+               return `Action performed: ` + pairs.map(([k,v]) => `${k.replace(/_/g, ' ')} was set to ${v}`).join(', ') + '.';
+             }
+             return `Action performed on ${p.target_entity || 'system entity'}.`;
           }
       }
     } catch(e) {}
@@ -1654,7 +1670,7 @@ export async function renderAuditLogsTab(container) {
           <td class="audit-target-cell" style="padding:12px 18px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:0; cursor:pointer;" title="Click to expand">${target}</td>
           <td style="padding:12px 18px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:0; cursor:pointer; color:var(--color-on-surface-variant);" 
               title="Click to view full details"
-              data-raw="${encodeURIComponent(rawDetail)}"
+              data-nice="${encodeURIComponent(niceDetail)}"
               class="audit-detail-cell">${niceDetail}</td>
         </tr>
       `;
@@ -1666,12 +1682,15 @@ export async function renderAuditLogsTab(container) {
         const modal = document.getElementById('audit-detail-modal');
         const body  = document.getElementById('audit-detail-body');
         if (!modal || !body) return;
-        const rawText = decodeURIComponent(cell.dataset.raw || '');
-        try {
-          body.textContent = JSON.stringify(JSON.parse(rawText), null, 2);
-        } catch(e) {
-          body.textContent = rawText || '(no details)';
-        }
+        const niceText = decodeURIComponent(cell.dataset.nice || '');
+        body.innerHTML = '';
+        const pTag = document.createElement('p');
+        pTag.style.fontFamily = 'var(--font-sans)';
+        pTag.style.fontSize = '15px';
+        pTag.style.lineHeight = '1.6';
+        pTag.style.color = 'var(--color-on-surface)';
+        pTag.textContent = niceText || '(no details)';
+        body.appendChild(pTag);
         modal.style.display = 'flex';
       });
     });

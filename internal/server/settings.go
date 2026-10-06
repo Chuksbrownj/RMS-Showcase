@@ -135,17 +135,33 @@ func (h *SettingsHandler) UpdateSettings(c *fiber.Ctx) error {
 
 	// Compare payload with currentSettings to find actual modifications
 	var changedKeys []string
+	var auditKeys []string
+	
+	// Keys that shouldn't spam the audit log (frequent automated syncs)
+	ignoredAuditKeys := map[string]bool{
+		"rms_pos_data":     true,
+		"rms_roles_data":   true,
+		"rms_audit_logs":   true,
+		"rms_staff_data":   true,
+		"rms_pos_state":    true,
+		"rms_kds_tickets":  true,
+		"rms_transactions": true,
+	}
+
 	for k, v := range payload {
 		// Serialize both to JSON strings to easily compare nested maps/arrays
 		oldValBytes, _ := json.Marshal(currentSettings[k])
 		newValBytes, _ := json.Marshal(v)
 		if string(oldValBytes) != string(newValBytes) {
 			changedKeys = append(changedKeys, k)
+			if !ignoredAuditKeys[k] {
+				auditKeys = append(auditKeys, k)
+			}
 		}
 	}
 
-	// Only log an audit event if something actually changed
-	if scope != nil && len(changedKeys) > 0 {
+	// Only log an audit event if something actually changed that is NOT an ignored key
+	if scope != nil && len(auditKeys) > 0 {
 		actor := scope.UserName
 		if actor == "" {
 			actor = "System"
@@ -154,7 +170,7 @@ func (h *SettingsHandler) UpdateSettings(c *fiber.Ctx) error {
 		detailsMap := map[string]interface{}{
 			"module": "System [Settings]",
 			"target_entity": "Global POS Config",
-			"keys": changedKeys,
+			"keys": auditKeys,
 		}
 		detailsBytes, _ := json.Marshal(detailsMap)
 		

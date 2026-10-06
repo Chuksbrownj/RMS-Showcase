@@ -433,7 +433,7 @@ const PERMISSION_KEYS = [
   'View Dashboard', 'Manage Staff', 'Manage Inventory',
   'View Reports', 'Enter Orders', 'Override Prices',
   'Manage Roles', 'View Own Tables', 'Fulfill Orders',
-  'Use UJ Assistant',
+  'Use UJ Assistant', 'View Salary Tab'
 ];
 
 const SEED_PERMISSIONS = {
@@ -441,25 +441,25 @@ const SEED_PERMISSIONS = {
     'View Dashboard': true, 'Manage Staff': true, 'Manage Inventory': true,
     'View Reports': true, 'Enter Orders': true, 'Override Prices': true,
     'Manage Roles': true, 'View Own Tables': true, 'Fulfill Orders': true,
-    'Use UJ Assistant': true,
+    'Use UJ Assistant': true, 'View Salary Tab': true,
   },
   MANAGER: {
     'View Dashboard': true, 'Manage Staff': true, 'Manage Inventory': true,
     'View Reports': true, 'Enter Orders': true, 'Override Prices': true,
     'Manage Roles': false, 'View Own Tables': true, 'Fulfill Orders': false,
-    'Use UJ Assistant': true,
+    'Use UJ Assistant': true, 'View Salary Tab': true,
   },
   WAITER: {
     'View Dashboard': false, 'Manage Staff': false, 'Manage Inventory': false,
     'View Reports': false, 'Enter Orders': true, 'Override Prices': false,
     'Manage Roles': false, 'View Own Tables': true, 'Fulfill Orders': false,
-    'Use UJ Assistant': false,
+    'Use UJ Assistant': false, 'View Salary Tab': true,
   },
   CHEF_BARTENDER: {
     'View Dashboard': false, 'Manage Staff': false, 'Manage Inventory': false,
     'View Reports': false, 'Enter Orders': false, 'Override Prices': false,
     'Manage Roles': false, 'View Own Tables': false, 'Fulfill Orders': true,
-    'Use UJ Assistant': false,
+    'Use UJ Assistant': false, 'View Salary Tab': true,
   },
 };
 
@@ -562,6 +562,9 @@ class StaffStore {
                 }
                 if (rosterData.publishMetaByWorkspace && typeof rosterData.publishMetaByWorkspace === 'object') {
                   this.state.publishMetaByWorkspace = rosterData.publishMetaByWorkspace;
+                }
+                if (rosterData.salaryAdjustments && typeof rosterData.salaryAdjustments === 'object') {
+                  this.state.salaryAdjustments = rosterData.salaryAdjustments;
                 }
                 updated = true;
               }
@@ -768,7 +771,8 @@ class StaffStore {
           clockedInStaff: safeState.clockedInStaff ?? {},
           completedShifts: safeState.completedShifts ?? [],
           rostersByWorkspace: safeState.rostersByWorkspace ?? {},
-          publishMetaByWorkspace: safeState.publishMetaByWorkspace ?? {}
+          publishMetaByWorkspace: safeState.publishMetaByWorkspace ?? {},
+          salaryAdjustments: safeState.salaryAdjustments ?? {}
         }),
         rms_roles_data: JSON.stringify({
           roles: safeState.roles ?? [],
@@ -1675,6 +1679,38 @@ class StaffStore {
    */
   getClockedInStaff() {
     return Object.values(this.state.clockedInStaff || {});
+  }
+
+  /**
+   * Get completed shifts.
+   */
+  getCompletedShifts() {
+    return this.state.completedShifts || [];
+  }
+
+  /**
+   * Get salary adjustments for a period.
+   */
+  getSalaryAdjustments(periodId) {
+    if (!this.state.salaryAdjustments) this.state.salaryAdjustments = {};
+    return this.state.salaryAdjustments[periodId] || {};
+  }
+
+  /**
+   * Set manual override for salary deduction.
+   */
+  setSalaryAdjustment(periodId, employeeId, amount) {
+    if (!this.state.salaryAdjustments) this.state.salaryAdjustments = {};
+    if (!this.state.salaryAdjustments[periodId]) this.state.salaryAdjustments[periodId] = {};
+    
+    if (amount === null) {
+      delete this.state.salaryAdjustments[periodId][employeeId];
+    } else {
+      this.state.salaryAdjustments[periodId][employeeId] = Number(amount);
+    }
+    
+    this._save();
+    this._notify();
   }
 
   /**

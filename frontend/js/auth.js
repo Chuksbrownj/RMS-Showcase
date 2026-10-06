@@ -189,7 +189,7 @@ export function defaultScreenForRole(role) {
       tables:       'View Own Tables',
       kds:          'Fulfill Orders',
       inventory:    'Manage Inventory',
-      staff:        'Manage Staff',
+      staff:        null,
       transactions: 'View Reports',
       settings:     'Manage Roles',
     };

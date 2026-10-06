@@ -13,7 +13,7 @@ import { kdsStore } from './kdsStore.js';
 window.kdsStore = kdsStore;
 import { transactionStore } from './transactionStore.js';
 import { addItemToActiveCart, setGridSearch } from './screens/pos.js';
-import { staffStore } from './staffStore.js';
+import { staffStore } from './staffStore.js?v=20261006_5';
 import { showConfirm } from './utils/confirm.js';
 import { formatCurrency } from './formatCurrency.js';
 import { setupGlobalErrorBoundary } from './errorBoundary.js';
@@ -36,7 +36,7 @@ import { mountKds } from './screens/kds.js?v=2';
 import { mountCfd } from './screens/cfd.js';
 import { mountDashboard } from './screens/dashboard.js';
 import { mountInventory } from './screens/inventory.js';
-import { mountStaff } from './screens/staff.js';
+import { mountStaff } from './screens/staff.js?v=20261006_5';
 import { mountTables } from './screens/tables.js';
 import { mountSettings } from './screens/settings.js';
 import { mountTransactions } from './screens/transactions.js';
@@ -95,7 +95,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   route('cfd', mountCfd);      // Public/Display
   route('dashboard', mountDashboard, [Roles.MANAGER, Roles.SUPERADMIN]);
   route('inventory', mountInventory, [Roles.MANAGER, Roles.SUPERADMIN]);
-  route('staff', mountStaff, [Roles.MANAGER, Roles.SUPERADMIN]);
+  route('staff', mountStaff);
   route('tables', mountTables, [Roles.WAITER, Roles.MANAGER, Roles.SUPERADMIN]);
   route('settings', mountSettings, [Roles.SUPERADMIN]);
   route('transactions', mountTransactions, [Roles.MANAGER, Roles.SUPERADMIN]);
@@ -471,6 +471,12 @@ function bindGlobalEvents() {
   // CFD Launch Button
   const navCfdBtn = document.getElementById('nav-cfd-btn');
   if (navCfdBtn) {
+    // Only allow launching CFD from the local EPOS machine
+    const host = window.location.hostname;
+    if (host !== 'localhost' && host !== '127.0.0.1') {
+      navCfdBtn.style.display = 'none';
+    }
+
     navCfdBtn.addEventListener('click', async (e) => {
       e.preventDefault();
       try {
@@ -843,7 +849,7 @@ export const SIDEBAR_ROUTE_PERMS = {
   kds: 'Fulfill Orders',
   dashboard: 'View Dashboard',
   inventory: 'Manage Inventory',
-  staff: 'Manage Staff',
+  staff: null,
   transactions: 'View Reports',
   settings: 'Manage Roles',
 };
