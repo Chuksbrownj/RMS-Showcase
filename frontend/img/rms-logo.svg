@@ -1,0 +1,8 @@
+<svg width="220" height="220" viewBox="0 0 220 220" xmlns="http://www.w3.org/2000/svg">
+  <rect width="220" height="220" rx="44" fill="#0F0F12" stroke="#26262E" stroke-width="4"/>
+  <circle cx="110" cy="50" r="9" fill="none" stroke="#F5B700" stroke-width="6"/>
+  <path d="M 46 130 A 64 64 0 0 1 174 130" fill="none" stroke="#FFFFFF" stroke-width="8" stroke-linecap="round"/>
+  <polyline points="68,110 92,110 102,88 118,124 128,110 152,110" fill="none" stroke="#F5B700" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <line x1="36" y1="145" x2="184" y2="145" stroke="#F5B700" stroke-width="8" stroke-linecap="round"/>
+  <text x="110" y="184" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="26" font-weight="800" fill="#FFFFFF" letter-spacing="8" text-anchor="middle">RMS</text>
+</svg>

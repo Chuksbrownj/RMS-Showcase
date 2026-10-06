@@ -46,3 +46,7 @@ whatsapp_agent/auth_info_*/
 
 # Scratch folder
 scratch/
+
+# Node Modules
+node_modules/
+

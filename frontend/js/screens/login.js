@@ -141,7 +141,7 @@ function renderLogin() {
         </div>
         <div style="position:relative;z-index:1;max-width:400px;">
           <div style="display:flex;align-items:center;gap:12px;color:var(--color-primary);margin-bottom:20px;">
-            <span class="material-symbols-outlined" style="font-size:40px;">restaurant_menu</span>
+            <img src="/img/rms-logo.svg" alt="RMS Logo" style="width:44px;height:44px;border-radius:10px;display:block;flex-shrink:0;">
             <span style="font-size:28px;font-weight:700;letter-spacing:-0.02em;">RMS</span>
           </div>
           <blockquote style="font-size:var(--text-headline-sm-size);color:var(--color-on-surface-variant);font-style:italic;line-height:1.6;">
