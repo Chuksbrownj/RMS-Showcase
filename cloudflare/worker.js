@@ -22,7 +22,7 @@
 const TABLE_CONFIG = {
   orders: {
     primaryKey: "order_id",
-    columns: ["order_id", "source", "table_id", "subtotal", "tax", "total", "status", "server_notes", "items_json", "sub_tickets_json", "created_at", "updated_at"],
+    columns: ["order_id", "order_number", "order_type", "workspace_id", "source", "table_id", "table_label", "guests", "waiter_name", "subtotal", "tax", "total", "status", "server_notes", "items_json", "sub_tickets_json", "created_at", "updated_at"],
   },
   order_items: {
     primaryKey: "id",
@@ -32,21 +32,29 @@ const TABLE_CONFIG = {
     primaryKey: "id",
     columns: ["id", "entity_id", "username", "password_hash", "pin_hash", "role", "is_active", "created_at", "updated_at"],
   },
-      inventory: {
-      primaryKey: "item_id",
-      columns: ["item_id", "entity_id", "product_group", "name", "quantity", "unit", "low_stock_threshold", "sku", "cost_price_cents", "selling_price_cents", "image", "is_raw_ingredient", "recipe_json", "workspace_id", "last_restocked", "updated_at"],
-    },
-      staff: {
-      primaryKey: "id",
-      columns: ["id", "name", "role", "pin_hash", "pin_plain", "email", "phone", "pay_type", "hourly_wage", "start_date", "date_of_birth", "address", "emergency_contact_name", "emergency_contact_phone", "avatar", "status", "fingerprint_id", "created_at", "updated_at"],
-    },
+  inventory: {
+    primaryKey: "item_id",
+    columns: ["item_id", "entity_id", "product_group", "name", "quantity", "unit", "low_stock_threshold", "sku", "cost_price_cents", "selling_price_cents", "image", "is_raw_ingredient", "recipe_json", "workspace_id", "last_restocked", "updated_at"],
+  },
+  staff: {
+    primaryKey: "id",
+    columns: ["id", "name", "role", "pin_hash", "pin_plain", "email", "phone", "pay_type", "hourly_wage", "start_date", "date_of_birth", "address", "emergency_contact_name", "emergency_contact_phone", "avatar", "status", "fingerprint_id", "workspace_id", "created_at", "updated_at"],
+  },
   settings: {
     primaryKey: "key",
     columns: ["key", "value", "updated_at"],
   },
   transactions: {
     primaryKey: "id",
-    columns: ["id", "order_id", "timestamp", "items_json", "subtotal", "tax", "total", "amount_paid", "calculated_tip", "payment_method", "order_type", "table_name", "receipt_printed", "waiter", "server_staff_id", "server_role", "status", "refunded_amount", "refund_logs", "payer_label", "payer_index", "payment_batch_id", "updated_at"],
+    columns: ["id", "order_id", "workspace_id", "timestamp", "items_json", "subtotal", "tax", "total", "amount_paid", "calculated_tip", "payment_method", "order_type", "table_name", "receipt_printed", "waiter", "server_staff_id", "server_role", "status", "refunded_amount", "refund_logs", "payer_label", "payer_index", "payment_batch_id", "gross_allocation", "discount_amount", "discount_type", "net_amount", "updated_at"],
+  },
+  table_zones: {
+    primaryKey: "id",
+    columns: ["id", "workspace_id", "name", "created_at", "updated_at"],
+  },
+  tables: {
+    primaryKey: "id",
+    columns: ["id", "workspace_id", "zone_id", "name", "table_number", "capacity", "status", "shape", "x", "y", "width", "height", "rotation", "enabled", "created_at", "updated_at"],
   },
 };
 
@@ -63,6 +71,11 @@ export default {
     // Health check endpoint
     if (url.pathname === "/health") {
       return jsonResponse({ status: "ok", timestamp: Date.now() }, 200);
+    }
+
+    // ─── D1 Schema Auto-Migration: /sync/migrate ───
+    if (url.pathname === "/sync/migrate" && (request.method === "POST" || request.method === "GET")) {
+      return handleMigrate(env);
     }
 
     // ─── Pull records: /sync/pull?since=<timestamp> ───
@@ -235,11 +248,56 @@ async function handleBatchSync(request, env, tableName) {
 }
 
 /**
+ * Normalize and auto-populate payloads before inserting into D1.
+ * Ensures items -> items_json conversion and assigns updated_at if missing.
+ */
+function normalizePayload(tableName, data) {
+  const normalized = { ...data };
+
+  // For orders: auto-convert items -> items_json and sub_tickets -> sub_tickets_json
+  if (tableName === "orders") {
+    if (normalized.items !== undefined && normalized.items_json === undefined) {
+      normalized.items_json = typeof normalized.items === "string" 
+        ? normalized.items 
+        : JSON.stringify(normalized.items);
+    }
+    if (normalized.sub_tickets !== undefined && normalized.sub_tickets_json === undefined) {
+      normalized.sub_tickets_json = typeof normalized.sub_tickets === "string" 
+        ? normalized.sub_tickets 
+        : JSON.stringify(normalized.sub_tickets);
+    }
+  }
+
+  // For transactions: ensure items_json is stringified
+  if (tableName === "transactions" && normalized.items !== undefined && normalized.items_json === undefined) {
+    normalized.items_json = typeof normalized.items === "string" 
+      ? normalized.items 
+      : JSON.stringify(normalized.items);
+  }
+
+  // SQLite D1 does not support binding boolean types natively. Convert them to 1 or 0.
+  for (const key of Object.keys(normalized)) {
+    if (typeof normalized[key] === 'boolean') {
+      normalized[key] = normalized[key] ? 1 : 0;
+    }
+  }
+
+  // Ensure updated_at is always present (unix seconds)
+  if (!normalized.updated_at || normalized.updated_at === 0) {
+    normalized.updated_at = Math.floor(Date.now() / 1000);
+  }
+
+  return normalized;
+}
+
+/**
  * Build an INSERT OR REPLACE statement for idempotent upsert.
  * This is the industry standard for offline-first sync —
  * the client is the source of truth, so we overwrite on conflict.
  */
-function buildUpsertStatement(config, data) {
+function buildUpsertStatement(config, rawData) {
+  const tableName = getTableName(config);
+  const data = normalizePayload(tableName, rawData);
   const keys = Object.keys(data).filter((k) => config.columns.includes(k));
   if (keys.length === 0) {
     throw new Error("No valid columns in payload");
@@ -249,7 +307,7 @@ function buildUpsertStatement(config, data) {
   const columns = keys.join(", ");
   const values = keys.map((k) => data[k]);
 
-  const sql = `INSERT OR REPLACE INTO ${getTableName(config)} (${columns}) VALUES (${placeholders})`;
+  const sql = `INSERT OR REPLACE INTO ${tableName} (${columns}) VALUES (${placeholders})`;
   return { sql, args: values };
 }
 
@@ -266,7 +324,9 @@ function getTableName(config) {
 /**
  * Upsert a single record using INSERT OR REPLACE.
  */
-async function upsertRecord(db, config, data) {
+async function upsertRecord(db, config, rawData) {
+  const tableName = getTableName(config);
+  const data = normalizePayload(tableName, rawData);
   const keys = Object.keys(data).filter((k) => config.columns.includes(k));
   if (keys.length === 0) {
     return jsonResponse({ error: "No valid columns in payload" }, 400);
@@ -276,7 +336,7 @@ async function upsertRecord(db, config, data) {
   const columns = keys.join(", ");
   const values = keys.map((k) => data[k]);
 
-  const sql = `INSERT OR REPLACE INTO ${getTableName(config)} (${columns}) VALUES (${placeholders})`;
+  const sql = `INSERT OR REPLACE INTO ${tableName} (${columns}) VALUES (${placeholders})`;
   const stmt = db.prepare(sql).bind(...values);
   const result = await stmt.run();
 
@@ -308,30 +368,34 @@ function jsonResponse(body, status = 200) {
 async function handlePull(env, since) {
   try {
     const results = {};
-    const statements = [];
     const tables = Object.keys(TABLE_CONFIG);
-    
-    // Prepare batched SELECT queries for all tables
-    for (const tableName of tables) {
-      statements.push(env.DB.prepare(`SELECT * FROM ${tableName} WHERE updated_at > ?`).bind(since));
-    }
-    
-    const batchResult = await env.DB.batch(statements);
     let maxTimestamp = since;
 
-    for (let i = 0; i < tables.length; i++) {
-      const tableName = tables[i];
-      const res = batchResult[i];
-      if (res.error) {
-        throw new Error(res.error);
-      }
-      results[tableName] = res.results;
-
-      // Calculate the maximum updated_at to return as last_sync
-      for (const record of res.results) {
-        if (record.updated_at && record.updated_at > maxTimestamp) {
-          maxTimestamp = record.updated_at;
+    for (const tableName of tables) {
+      try {
+        let stmt;
+        if (since === 0) {
+          // Fresh install / initial pull: pull everything including legacy rows where updated_at is NULL or 0
+          stmt = env.DB.prepare(`SELECT * FROM ${tableName} WHERE updated_at > 0 OR updated_at IS NULL OR updated_at = 0 ORDER BY updated_at ASC`);
+        } else {
+          stmt = env.DB.prepare(`SELECT * FROM ${tableName} WHERE updated_at > ? ORDER BY updated_at ASC`).bind(since);
         }
+        const res = await stmt.all();
+        if (res.error) {
+          results[tableName] = [];
+          continue;
+        }
+        const rows = res.results || [];
+        results[tableName] = rows;
+
+        for (const record of rows) {
+          if (record.updated_at && record.updated_at > maxTimestamp) {
+            maxTimestamp = record.updated_at;
+          }
+        }
+      } catch (tableErr) {
+        // Table may not exist yet in D1 — skip gracefully without failing the entire sync pull
+        results[tableName] = [];
       }
     }
 
@@ -343,4 +407,91 @@ async function handlePull(env, since) {
   } catch (error) {
     return jsonResponse({ error: "Failed to pull data", details: error.message }, 500);
   }
+}
+
+/**
+ * Run safe D1 database migrations to ensure all required tables and columns exist.
+ */
+async function handleMigrate(env) {
+  const migrations = [
+    // Orders columns
+    `ALTER TABLE orders ADD COLUMN workspace_id TEXT;`,
+    `ALTER TABLE orders ADD COLUMN order_number INTEGER;`,
+    `ALTER TABLE orders ADD COLUMN order_type TEXT;`,
+    `ALTER TABLE orders ADD COLUMN table_label TEXT;`,
+    `ALTER TABLE orders ADD COLUMN waiter_name TEXT;`,
+    // Transactions columns
+    `ALTER TABLE transactions ADD COLUMN workspace_id TEXT;`,
+    `ALTER TABLE transactions ADD COLUMN gross_allocation REAL;`,
+    `ALTER TABLE transactions ADD COLUMN discount_amount REAL;`,
+    `ALTER TABLE transactions ADD COLUMN discount_type TEXT;`,
+    `ALTER TABLE transactions ADD COLUMN net_amount REAL;`,
+    // Staff table
+    `CREATE TABLE IF NOT EXISTS staff (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      role TEXT NOT NULL,
+      pin_hash TEXT,
+      pin_plain TEXT,
+      email TEXT,
+      phone TEXT,
+      pay_type TEXT,
+      hourly_wage REAL,
+      start_date TEXT,
+      date_of_birth TEXT,
+      address TEXT,
+      emergency_contact_name TEXT,
+      emergency_contact_phone TEXT,
+      avatar TEXT,
+      status TEXT,
+      fingerprint_id TEXT,
+      workspace_id TEXT,
+      created_at INTEGER,
+      updated_at INTEGER
+    );`,
+    `ALTER TABLE staff ADD COLUMN workspace_id TEXT;`,
+    // Table zones & tables
+    `CREATE TABLE IF NOT EXISTS table_zones (
+      id TEXT PRIMARY KEY,
+      workspace_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      created_at INTEGER,
+      updated_at INTEGER
+    );`,
+    `CREATE TABLE IF NOT EXISTS tables (
+      id TEXT PRIMARY KEY,
+      workspace_id TEXT NOT NULL,
+      zone_id TEXT,
+      name TEXT,
+      table_number INTEGER,
+      capacity INTEGER,
+      status TEXT,
+      shape TEXT,
+      x INTEGER,
+      y INTEGER,
+      width INTEGER,
+      height INTEGER,
+      rotation INTEGER,
+      enabled INTEGER,
+      created_at INTEGER,
+      updated_at INTEGER
+    );`,
+    // Backfill updated_at on existing records if NULL or 0
+    `UPDATE orders SET updated_at = unixepoch() WHERE updated_at IS NULL OR updated_at = 0;`,
+    `UPDATE transactions SET updated_at = unixepoch() WHERE updated_at IS NULL OR updated_at = 0;`,
+    `UPDATE inventory SET updated_at = unixepoch() WHERE updated_at IS NULL OR updated_at = 0;`,
+    `UPDATE staff SET updated_at = unixepoch() WHERE updated_at IS NULL OR updated_at = 0;`
+  ];
+
+  const results = [];
+  for (const sql of migrations) {
+    try {
+      await env.DB.prepare(sql).run();
+      results.push({ sql: sql.slice(0, 45) + "...", status: "applied" });
+    } catch (err) {
+      results.push({ sql: sql.slice(0, 45) + "...", status: "info", message: err.message });
+    }
+  }
+
+  return jsonResponse({ success: true, message: "D1 schema migration completed", results }, 200);
 }

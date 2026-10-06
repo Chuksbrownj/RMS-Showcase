@@ -28,6 +28,12 @@ jobs:
         shell: pwsh
         run: New-Item -ItemType File -Force -Path cmd/server/.env | Out-Null
 
+      - name: Create dummy binaries for embedding
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path cmd/server/binaries | Out-Null
+          New-Item -ItemType File -Force -Path cmd/server/binaries/.keep | Out-Null
+
       - name: Build rms-server.exe (pure-Go SQLite)
         shell: pwsh
         run: |
