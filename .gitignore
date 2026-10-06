@@ -40,3 +40,9 @@ login details
 
 # Local scratch
 *.exe~
+
+# WhatsApp Auth
+whatsapp_agent/auth_info_*/
+
+# Scratch folder
+scratch/
