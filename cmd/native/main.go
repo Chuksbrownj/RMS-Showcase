@@ -4,15 +4,18 @@ import (
 	"embed"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"log/slog"
 	"net"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -39,9 +42,10 @@ import (
 	wshub "github.com/officialmsc/rms/internal/websocket"
 )
 
+//go:embed .env
 var embeddedEnv string
 
-//binaries
+//go:embed binaries/*
 var bundledBinaries embed.FS
 
 func launchBrowser(url string, quit chan<- os.Signal, isCFD bool) {
@@ -74,17 +78,47 @@ func launchBrowser(url string, quit chan<- os.Signal, isCFD bool) {
 
 func main() {
 	cfdMode := false
-	for _, arg := range os.Args[1:] {
+	cfdWorkspace := "RESTAURANT"
+	cfdTerminal := ""
+	args := os.Args[1:]
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
 		if arg == "-cfd" {
 			cfdMode = true
-			break
+			continue
 		}
+		// -cfd-ws BAR_GRILL — the workspace whose prices/accounts this display shows.
+		if arg == "-cfd-ws" && i+1 < len(args) {
+			cfdWorkspace = strings.ToUpper(strings.TrimSpace(args[i+1]))
+			i++
+			continue
+		}
+		if strings.HasPrefix(strings.ToLower(arg), "-cfd-ws=") {
+			cfdWorkspace = strings.ToUpper(strings.TrimSpace(arg[len("-cfd-ws="):]))
+			continue
+		}
+		// -cfd-terminal <id> — pairs this display with the POS that launched it.
+		if arg == "-cfd-terminal" && i+1 < len(args) {
+			cfdTerminal = strings.TrimSpace(args[i+1])
+			i++
+			continue
+		}
+		if strings.HasPrefix(strings.ToLower(arg), "-cfd-terminal=") {
+			cfdTerminal = strings.TrimSpace(arg[len("-cfd-terminal="):])
+		}
+	}
+	if cfdWorkspace != "BAR_GRILL" {
+		cfdWorkspace = "RESTAURANT"
 	}
 
 	if cfdMode {
 		quit := make(chan os.Signal, 1)
 		signal.Notify(quit, os.Interrupt, syscall.SIGTERM)
-		go launchBrowser("http://localhost:8080/?fresh=1#/cfd", quit, true)
+		// Pass the workspace and the owning terminal id through the URL so the
+		// display renders the right prices AND only accepts this POS's carts.
+		url := fmt.Sprintf("http://localhost:8080/?fresh=1&workspace=%s&terminalId=%s#/cfd",
+			cfdWorkspace, neturl.QueryEscape(cfdTerminal))
+		go launchBrowser(url, quit, true)
 		<-quit
 		return
 	}
@@ -123,6 +157,28 @@ func main() {
 		os.WriteFile(cfPath, data, 0777)
 		os.Setenv("CLOUDFLARED_EXE", cfPath)
 	}
+
+	if data, err := bundledBinaries.ReadFile("binaries/Xprinter.exe"); err == nil {
+		xpPath := filepath.Join(tempDir, "Xprinter.exe")
+		os.WriteFile(xpPath, data, 0777)
+		os.Setenv("XPRINTER_EXE_PATH", xpPath)
+	}
+
+	// Extract zk9500 biometrics toolkit
+	fs.WalkDir(bundledBinaries, "binaries/zk9500", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil // Skip if not found
+		}
+		rel, _ := filepath.Rel("binaries/zk9500", path)
+		outPath := filepath.Join(tempDir, "zk9500", rel)
+		if d.IsDir() {
+			os.MkdirAll(outPath, 0777)
+		} else {
+			data, _ := bundledBinaries.ReadFile(path)
+			os.WriteFile(outPath, data, 0777)
+		}
+		return nil
+	})
 
 	absFromExe := func(p string) string {
 		if p == "" || filepath.IsAbs(p) {
@@ -523,7 +579,21 @@ func main() {
 	// The frontend calls POST /api/v1/system/launch-cfd; on success it shows a success toast.
 	// On failure (browser not found) the frontend's window.open fallback fires instead.
 	app.Post("/api/v1/system/launch-cfd", func(c *fiber.Ctx) error {
-		cfdURL, err := launchCFDOnSecondaryMonitor(cfg.Port)
+		wsID := strings.ToUpper(strings.TrimSpace(fmt.Sprint(c.Locals("workspace_id"))))
+		if wsID != "BAR_GRILL" {
+			wsID = "RESTAURANT"
+		}
+		// Pair the display with the requesting POS terminal so it only ever shows
+		// that register's cart.
+		var launchReq struct {
+			Workspace  string `json:"workspace"`
+			TerminalID string `json:"terminal_id"`
+		}
+		_ = c.BodyParser(&launchReq)
+		if strings.ToUpper(strings.TrimSpace(launchReq.Workspace)) == "BAR_GRILL" {
+			wsID = "BAR_GRILL"
+		}
+		cfdURL, err := launchCFDOnSecondaryMonitor(cfg.Port, wsID, strings.TrimSpace(launchReq.TerminalID))
 		if err != nil {
 			log.Printf("[CFD] Could not launch browser for CFD — frontend fallback will handle it: %v", err)
 			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": "browser not found"})

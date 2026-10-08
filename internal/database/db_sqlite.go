@@ -371,6 +371,17 @@ func (s *sqliteDB) migrate() error {
 	// Add product_group to inventory (RESTAURANT | BAR_GRILL | EXCLUSIVE)
 	_, _ = s.db.Exec(`ALTER TABLE inventory ADD COLUMN product_group TEXT DEFAULT 'RESTAURANT'`)
 
+	// Lateness recorded on the shift itself, so the Salary & Lateness figures are
+	// identical on every device instead of living only in one browser profile.
+	// ALTER errors are ignored so this is a no-op once the column exists.
+	_, _ = s.db.Exec(`ALTER TABLE shifts ADD COLUMN lateness_mins INTEGER DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE shifts ADD COLUMN is_late INTEGER DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE shifts ADD COLUMN shift_label TEXT DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE shifts ADD COLUMN scheduled_start TEXT DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE shifts ADD COLUMN scheduled_end TEXT DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE shifts ADD COLUMN early_leave_mins INTEGER DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE shifts ADD COLUMN is_early_leave INTEGER DEFAULT 0`)
+
 	// Add workspace_id to inventory (empty = global visibility via product_group rules)
 	_, _ = s.db.Exec(`ALTER TABLE inventory ADD COLUMN workspace_id TEXT DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE inventory ADD COLUMN last_restocked TEXT DEFAULT ''`)
@@ -1387,12 +1398,37 @@ func (s *sqliteDB) UpsertInventory(item models.InventoryRecord) error {
 
 	item.LastRestocked = time.Now().Format(time.RFC3339)
 
+	existing, err := s.GetInventoryItem(item.ItemID)
 	if err := s.upsertInventoryLocked(item); err != nil {
 		return err
 	}
-	// Enqueue for D1 sync (async, non-blocking) — the mutex is released by the time
-	// the locked helper returns, so no manual unlock/relock is needed here.
-	s.enqueueSync("inventory", "INSERT", item)
+
+	if err == nil && existing != nil {
+		delta := make(map[string]interface{})
+		delta["item_id"] = item.ItemID
+		if existing.EntityID != item.EntityID { delta["entity_id"] = item.EntityID }
+		if existing.ProductGroup != item.ProductGroup { delta["product_group"] = item.ProductGroup }
+		if existing.Name != item.Name { delta["name"] = item.Name }
+		if existing.Quantity != item.Quantity {
+			delta["delta_quantity"] = item.Quantity - existing.Quantity
+		}
+		if existing.Unit != item.Unit { delta["unit"] = item.Unit }
+		if existing.LowStockThreshold != item.LowStockThreshold { delta["low_stock_threshold"] = item.LowStockThreshold }
+		if existing.SKU != item.SKU { delta["sku"] = item.SKU }
+		if existing.CostPriceCents != item.CostPriceCents { delta["cost_price_cents"] = item.CostPriceCents }
+		if existing.SellingPriceCents != item.SellingPriceCents { delta["selling_price_cents"] = item.SellingPriceCents }
+		if existing.Image != item.Image { delta["image"] = item.Image }
+		if existing.IsRawIngredient != item.IsRawIngredient { delta["is_raw_ingredient"] = item.IsRawIngredient }
+		if existing.RecipeJSON != item.RecipeJSON { delta["recipe_json"] = item.RecipeJSON }
+		if existing.WorkspaceID != item.WorkspaceID { delta["workspace_id"] = item.WorkspaceID }
+		
+		if len(delta) > 1 {
+			s.enqueueSync("inventory", "UPDATE", delta)
+		}
+	} else {
+		s.enqueueSync("inventory", "INSERT", item)
+	}
+
 	return nil
 }
 
@@ -1527,11 +1563,15 @@ func (s *sqliteDB) DeductInventoryBatch(items []StockDeduction) error {
 
 	// Enqueue in a goroutine so it runs AFTER s.mu.Unlock() runs via defer.
 	// This prevents a mutex deadlock since enqueueSync acquires the same lock.
-	go func(records []models.InventoryRecord) {
-		for _, record := range records {
-			s.enqueueSync("inventory", "UPDATE", record)
+	go func(records []models.InventoryRecord, deductions []StockDeduction) {
+		for _, deduction := range deductions {
+			delta := map[string]interface{}{
+				"item_id":        deduction.ItemID,
+				"delta_quantity": -deduction.Quantity,
+			}
+			s.enqueueSync("inventory", "UPDATE", delta)
 		}
-	}(updatedItems)
+	}(updatedItems, items)
 
 	return nil
 }
@@ -1591,11 +1631,15 @@ func (s *sqliteDB) RestockInventoryBatch(items []StockDeduction) error {
 	}
 
 	// Enqueue in a goroutine so it runs AFTER s.mu.Unlock() runs via defer.
-	go func(records []models.InventoryRecord) {
-		for _, record := range records {
-			s.enqueueSync("inventory", "UPDATE", record)
+	go func(records []models.InventoryRecord, restocks []StockDeduction) {
+		for _, restock := range restocks {
+			delta := map[string]interface{}{
+				"item_id":        restock.ItemID,
+				"delta_quantity": restock.Quantity,
+			}
+			s.enqueueSync("inventory", "UPDATE", delta)
 		}
-	}(updatedItems)
+	}(updatedItems, items)
 
 	return nil
 }
@@ -1848,6 +1892,318 @@ func (s *sqliteDB) AuthenticateByFingerprint(fingerprintID int) (string, error) 
 	return id + ":" + role, nil
 }
 
+// scheduledShift is one roster entry, normalised out of whichever storage the
+// schedule currently lives in (the `roster` table or the settings blob).
+type scheduledShift struct {
+	ID        string
+	StaffID   string
+	Date      string // YYYY-MM-DD
+	StartTime string // HH:MM
+	EndTime   string // HH:MM
+	Label     string
+}
+
+// rosterShiftsFromSettings reads the schedule the roster editor writes to
+// settings["rms_roster_data"]. This is the authoritative source when the SQL
+// `roster` table has not been populated yet (it starts empty on a fresh install).
+func (s *sqliteDB) rosterShiftsFromSettings() []scheduledShift {
+	settings, err := s.GetSettings()
+	if err != nil || settings == nil {
+		return nil
+	}
+
+	rosterVal, exists := settings["rms_roster_data"]
+	if !exists || rosterVal == nil {
+		return nil
+	}
+
+	var rosterRaw []byte
+	switch v := rosterVal.(type) {
+	case string:
+		rosterRaw = []byte(v)
+	case []byte:
+		rosterRaw = v
+	default:
+		if b, err := json.Marshal(v); err == nil {
+			rosterRaw = b
+		}
+	}
+
+	if len(rosterRaw) == 0 {
+		return nil
+	}
+
+	var rosterData struct {
+		Schedule []struct {
+			ID         string `json:"id"`
+			EmployeeID string `json:"employeeId"`
+			Date       string `json:"date"`
+			StartTime  string `json:"startTime"`
+			EndTime    string `json:"endTime"`
+			ShiftLabel string `json:"shiftLabel"`
+		} `json:"schedule"`
+	}
+
+	if err := json.Unmarshal(rosterRaw, &rosterData); err != nil {
+		return nil
+	}
+
+	out := make([]scheduledShift, 0, len(rosterData.Schedule))
+	for _, sh := range rosterData.Schedule {
+		if sh.Date == "" || sh.StartTime == "" || sh.EndTime == "" {
+			continue
+		}
+		id := sh.ID
+		if id == "" {
+			// Entries without an id still need a stable PK for the mirror table.
+			id = fmt.Sprintf("roster_%s_%s_%s_%s", sh.EmployeeID, sh.Date, sh.StartTime, sh.EndTime)
+		}
+		out = append(out, scheduledShift{
+			ID:        id,
+			StaffID:   sh.EmployeeID,
+			Date:      sh.Date,
+			StartTime: sh.StartTime,
+			EndTime:   sh.EndTime,
+			Label:     sh.ShiftLabel,
+		})
+	}
+	return out
+}
+
+// rosterShiftsForStaff returns the staff member's scheduled shifts on the given
+// dates.
+//
+// settings["rms_roster_data"] is the authority: it is the only thing the roster
+// editor ever writes, and it can change at any moment. The SQL `roster` table is
+// consulted ONLY as a fallback for databases where nothing has been published to
+// settings yet. It is deliberately never written here — a derived cache with no
+// invalidation would let a stale shift keep granting (or refusing) login after a
+// manager edited the roster, which is worse than the extra read.
+func (s *sqliteDB) rosterShiftsForStaff(staffID string, dates []string) []scheduledShift {
+	if staffID == "" || len(dates) == 0 {
+		return nil
+	}
+
+	want := make(map[string]bool, len(dates))
+	for _, d := range dates {
+		want[d] = true
+	}
+
+	// 1. The published schedule (authoritative, always current).
+	var published []scheduledShift
+	for _, sh := range s.rosterShiftsFromSettings() {
+		if sh.StaffID == staffID && want[sh.Date] {
+			published = append(published, sh)
+		}
+	}
+	if len(published) > 0 {
+		return published
+	}
+
+	// 2. Fall back to the SQL table for rows that were never published.
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(dates)), ",")
+	args := make([]any, 0, len(dates)+1)
+	args = append(args, staffID)
+	for _, d := range dates {
+		args = append(args, d)
+	}
+
+	rows, err := s.db.Query(
+		`SELECT id, staff_id, shift_date, shift_start, shift_end FROM roster
+		 WHERE staff_id = ? AND shift_date IN (`+placeholders+`)
+		 ORDER BY shift_date, shift_start`, args...)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+
+	var out []scheduledShift
+	for rows.Next() {
+		var sh scheduledShift
+		if rows.Scan(&sh.ID, &sh.StaffID, &sh.Date, &sh.StartTime, &sh.EndTime) == nil {
+			out = append(out, sh)
+		}
+	}
+	return out
+}
+
+// shiftWindowFor computes the clock-in window for a single scheduled shift.
+// The window opens ClockInGraceMinutes before the start and closes at the end
+// of the shift, so a staff member may clock in early and may log in at any
+// point during the shift (arriving after the start is simply recorded as late).
+func shiftWindowFor(sh scheduledShift, now time.Time) models.ShiftWindow {
+	day, err := time.ParseInLocation("2006-01-02", sh.Date, now.Location())
+	if err != nil {
+		return models.ShiftWindow{}
+	}
+	startH, startM, startErr := parseHHMM(sh.StartTime)
+	endH, endM, endErr := parseHHMM(sh.EndTime)
+	if startErr != nil || endErr != nil {
+		return models.ShiftWindow{}
+	}
+
+	start := time.Date(day.Year(), day.Month(), day.Day(), startH, startM, 0, 0, now.Location())
+	end := time.Date(day.Year(), day.Month(), day.Day(), endH, endM, 0, 0, now.Location())
+
+	startMins := startH*60 + startM
+	endMins := endH*60 + endM
+	if endMins < startMins {
+		// Overnight shift — it runs past midnight into the next calendar day.
+		end = end.AddDate(0, 0, 1)
+	}
+
+	label := sh.Label
+
+	return models.ShiftWindow{
+		HasShift:     true,
+		Date:         sh.Date,
+		StartTime:    sh.StartTime,
+		EndTime:      sh.EndTime,
+		Label:        label,
+		ShiftStart:   start,
+		ShiftEnd:     end,
+		WindowOpens:  start.Add(-models.ClockInGraceMinutes * time.Minute),
+		WindowCloses: end,
+	}
+}
+
+// describeWindow renders a window as "Morning Shift (08:00–16:00)", falling back
+// to the raw times when the roster carries no label (the SQL roster table does
+// not store one).
+func describeWindow(label, startTime, endTime string) string {
+	if label != "" {
+		return fmt.Sprintf("%s (%s–%s)", label, startTime, endTime)
+	}
+	return fmt.Sprintf("shift %s–%s", startTime, endTime)
+}
+
+func parseHHMM(s string) (int, int, error) {
+	var h, m int
+	if _, err := fmt.Sscanf(strings.TrimSpace(s), "%d:%d", &h, &m); err != nil {
+		return 0, 0, err
+	}
+	if h < 0 || h > 23 || m < 0 || m > 59 {
+		return 0, 0, fmt.Errorf("invalid time %q", s)
+	}
+	return h, m, nil
+}
+
+// GetStaffShiftWindow answers "may this person log in right now?" for staffID.
+//
+// Login is permitted from ClockInGraceMinutes before the scheduled start until
+// the end of the shift. With no scheduled shift at all, Allowed is false and the
+// caller must refuse the login — a staff member cannot open the app outside their
+// roster. Arriving after the start is still permitted; it is reported through
+// IsLate/LatenessMins so the lateness log and salary deductions keep working.
+func (s *sqliteDB) GetStaffShiftWindow(staffID string, now time.Time) (*models.ShiftWindow, error) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+
+	// Yesterday is included so a shift that started yesterday and runs past
+	// midnight still counts as "during the shift".
+	today := now.Format("2006-01-02")
+	yesterday := now.AddDate(0, 0, -1).Format("2006-01-02")
+
+	shifts := s.rosterShiftsForStaff(staffID, []string{yesterday, today})
+	if len(shifts) == 0 {
+		return &models.ShiftWindow{
+			HasShift: false,
+			Allowed:  false,
+			Reason:   "Access Denied: You are not scheduled for a shift today.",
+		}, nil
+	}
+
+	var (
+		open      *models.ShiftWindow // a window that is open right now
+		nextOpen  *models.ShiftWindow // the soonest window that has not opened yet
+		todayRows []scheduledShift
+	)
+
+	for _, sh := range shifts {
+		w := shiftWindowFor(sh, now)
+		if !w.HasShift {
+			continue
+		}
+		if sh.Date == today {
+			todayRows = append(todayRows, sh)
+		}
+
+		if now.Before(w.WindowOpens) {
+			// Too early — remember the soonest one so the denial message can tell
+			// the staff member exactly when they can come in.
+			if nextOpen == nil || w.WindowOpens.Before(nextOpen.WindowOpens) {
+				wc := w
+				nextOpen = &wc
+			}
+			continue
+		}
+		if now.After(w.WindowCloses) {
+			continue
+		}
+		if open == nil || w.ShiftStart.After(open.ShiftStart) {
+			// Prefer the most recently started shift when windows overlap.
+			wc := w
+			open = &wc
+		}
+	}
+
+	if open != nil {
+		open.Allowed = true
+		if now.After(open.ShiftStart) {
+			// Lateness is an integer number of whole minutes, floored, and only
+			// recorded once it is BEYOND the grace period. Arriving up to
+			// LatenessGraceMinutes late is on time for payroll purposes.
+			late := int(now.Sub(open.ShiftStart) / time.Minute)
+			if late > models.LatenessGraceMinutes {
+				open.IsLate = true
+				open.LatenessMins = late
+			}
+		}
+		if open.IsLate {
+			open.Reason = fmt.Sprintf(
+				"Late Clock-In: You are %d minutes late for your %s. This has been logged.",
+				open.LatenessMins, describeWindow(open.Label, open.StartTime, open.EndTime))
+		} else {
+			open.Reason = fmt.Sprintf("On time for your %s.", describeWindow(open.Label, open.StartTime, open.EndTime))
+		}
+		return open, nil
+	}
+
+	// Nothing open right now. Build a denial message that says why.
+	deny := &models.ShiftWindow{HasShift: true, Allowed: false}
+	if nextOpen != nil {
+		deny.Date = nextOpen.Date
+		deny.StartTime = nextOpen.StartTime
+		deny.EndTime = nextOpen.EndTime
+		deny.Label = nextOpen.Label
+		deny.ShiftStart = nextOpen.ShiftStart
+		deny.ShiftEnd = nextOpen.ShiftEnd
+		deny.WindowOpens = nextOpen.WindowOpens
+		deny.WindowCloses = nextOpen.WindowCloses
+		opens := nextOpen.WindowOpens
+		deny.NextWindowOpens = &opens
+		deny.Reason = fmt.Sprintf(
+			"Too Early: Your shift starts at %s. You can log in %d minutes before.",
+			nextOpen.StartTime, models.ClockInGraceMinutes)
+		return deny, nil
+	}
+
+	// Rostered, but every window has closed for today.
+	if len(todayRows) > 0 {
+		labels := make([]string, 0, len(todayRows))
+		for _, sh := range todayRows {
+			labels = append(labels, fmt.Sprintf("%s–%s", sh.StartTime, sh.EndTime))
+		}
+		deny.Reason = fmt.Sprintf(
+			"Access Denied: Your shift (%s) has ended. Contact your manager if you need to be let in.",
+			strings.Join(labels, ", "))
+	} else {
+		deny.Reason = "Access Denied: You are not scheduled for a shift today."
+	}
+	return deny, nil
+}
+
 // IsStaffOnShift queries the database to verify if a staff member has an active shift right now
 func (s *sqliteDB) IsStaffOnShift(staffID string) (bool, error) {
 	currentTime := time.Now()
@@ -1856,8 +2212,8 @@ func (s *sqliteDB) IsStaffOnShift(staffID string) (bool, error) {
 
 	// 1. Query the SQL roster table first
 	query := `
-		SELECT shift_start, shift_end 
-		FROM roster 
+		SELECT shift_start, shift_end
+		FROM roster
 		WHERE staff_id = ? AND shift_date = ?
 	`
 	rows, err := s.db.Query(query, staffID, currentDate)
@@ -1879,59 +2235,23 @@ func (s *sqliteDB) IsStaffOnShift(staffID string) (bool, error) {
 	}
 
 	// 2. Query the settings table (rms_roster_data) fallback and sync to roster table
-	settings, err := s.GetSettings()
-	if err != nil || settings == nil {
-		return false, nil
-	}
-
-	rosterVal, exists := settings["rms_roster_data"]
-	if !exists || rosterVal == nil {
-		return false, nil
-	}
-
-	var rosterRaw []byte
-	switch v := rosterVal.(type) {
-	case string:
-		rosterRaw = []byte(v)
-	case []byte:
-		rosterRaw = v
-	default:
-		if b, err := json.Marshal(v); err == nil {
-			rosterRaw = b
-		}
-	}
-
-	if len(rosterRaw) == 0 {
-		return false, nil
-	}
-
-	var rosterData struct {
-		Schedule []struct {
-			ID         string `json:"id"`
-			EmployeeID string `json:"employeeId"`
-			Date       string `json:"date"`
-			StartTime  string `json:"startTime"`
-			EndTime    string `json:"endTime"`
-		} `json:"schedule"`
-	}
-
-	if err := json.Unmarshal(rosterRaw, &rosterData); err != nil {
-		return false, nil
-	}
-
-	for _, shift := range rosterData.Schedule {
-		if shift.Date == currentDate {
+	var mine []scheduledShift
+	for _, sh := range s.rosterShiftsFromSettings() {
+		if sh.Date == currentDate {
 			// Sync shift to SQL roster table
 			_, _ = s.db.Exec(`
 				INSERT OR REPLACE INTO roster (id, staff_id, shift_date, shift_start, shift_end)
 				VALUES (?, ?, ?, ?, ?)
-			`, shift.ID, shift.EmployeeID, shift.Date, shift.StartTime, shift.EndTime)
+			`, sh.ID, sh.StaffID, sh.Date, sh.StartTime, sh.EndTime)
 		}
+		if sh.StaffID == staffID && sh.Date == currentDate {
+			mine = append(mine, sh)
+		}
+	}
 
-		if shift.EmployeeID == staffID && shift.Date == currentDate {
-			if isShiftActive(shift.StartTime, shift.EndTime, nowMinutes) {
-				return true, nil
-			}
+	for _, sh := range mine {
+		if isShiftActive(sh.StartTime, sh.EndTime, nowMinutes) {
+			return true, nil
 		}
 	}
 
@@ -3493,12 +3813,17 @@ func (s *sqliteDB) GetActiveShift(staffID string) (*models.Shift, error) {
 	var shift models.Shift
 	var clockInTime int64
 	var clockOutTime sql.NullInt64
+	var isLate int
+	var isEarlyLeave int
 
 	err := s.db.QueryRow(`
-		SELECT id, staff_id, clock_in_time, clock_out_time, status
+		SELECT id, staff_id, clock_in_time, clock_out_time, status, lateness_mins, is_late,
+		       shift_label, scheduled_start, scheduled_end, early_leave_mins, is_early_leave
 		FROM shifts WHERE staff_id = ? AND status = 'OPEN'
 		ORDER BY clock_in_time DESC LIMIT 1`, staffID).Scan(
 		&shift.ID, &shift.StaffID, &clockInTime, &clockOutTime, &shift.Status,
+		&shift.LatenessMins, &isLate, &shift.ShiftLabel, &shift.ScheduledStart, &shift.ScheduledEnd,
+		&shift.EarlyLeaveMins, &isEarlyLeave,
 	)
 	if err == sql.ErrNoRows {
 		return nil, nil // No active shift
@@ -3507,6 +3832,8 @@ func (s *sqliteDB) GetActiveShift(staffID string) (*models.Shift, error) {
 		return nil, err
 	}
 
+	shift.IsLate = isLate == 1
+	shift.IsEarlyLeave = isEarlyLeave == 1
 	shift.ClockInTime = time.Unix(clockInTime, 0)
 	if clockOutTime.Valid {
 		t := time.Unix(clockOutTime.Int64, 0)
@@ -3514,6 +3841,19 @@ func (s *sqliteDB) GetActiveShift(staffID string) (*models.Shift, error) {
 	}
 
 	return &shift, nil
+}
+
+func (s *sqliteDB) HasCompletedShiftToday(staffID string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	todayStart := time.Now().Format("2006-01-02") + "T00:00:00Z"
+	todayEnd := time.Now().Format("2006-01-02") + "T23:59:59Z"
+	var count int
+	err := s.db.QueryRow("SELECT COUNT(*) FROM shifts WHERE staff_id = ? AND clock_out_time IS NOT NULL AND clock_in_time >= ? AND clock_in_time <= ?", staffID, todayStart, todayEnd).Scan(&count)
+	if err != nil {
+		return false, err
+	}
+	return count > 0, nil
 }
 
 func (s *sqliteDB) CreateShift(shift *models.Shift) error {
@@ -3526,10 +3866,19 @@ func (s *sqliteDB) CreateShift(shift *models.Shift) error {
 		clockOutTime = &t
 	}
 
+	// Lateness is fixed here, on the genuine first clock-in, and never touched
+	// again on a resume.
+	isLate := 0
+	if shift.IsLate {
+		isLate = 1
+	}
+
 	_, err := s.db.Exec(`
-		INSERT INTO shifts (id, staff_id, clock_in_time, clock_out_time, status)
-		VALUES (?, ?, ?, ?, ?)`,
+		INSERT INTO shifts (id, staff_id, clock_in_time, clock_out_time, status,
+		                    lateness_mins, is_late, shift_label, scheduled_start, scheduled_end)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		shift.ID, shift.StaffID, shift.ClockInTime.Unix(), clockOutTime, shift.Status,
+		shift.LatenessMins, isLate, shift.ShiftLabel, shift.ScheduledStart, shift.ScheduledEnd,
 	)
 	if err != nil {
 		return fmt.Errorf("create shift: %w", err)
@@ -3537,14 +3886,70 @@ func (s *sqliteDB) CreateShift(shift *models.Shift) error {
 	return nil
 }
 
-func (s *sqliteDB) CloseShift(shiftID string, clockOutTime time.Time) error {
+// ListShiftsWithLateness returns every shift recorded in [fromUnix, toUnix] that
+// carries lateness, scoped to a workspace exactly like ListStaffScoped: a scoped
+// caller sees shifts for staff assigned to that workspace plus global staff.
+//
+// This is what makes a late clock-in visible to a superadmin on another device:
+// the figure lives in the database, not in one browser's localStorage.
+func (s *sqliteDB) ListShiftsWithLateness(scopeWorkspace string, fromUnix, toUnix int64) ([]models.Shift, error) {
+	query := `
+		SELECT sh.id, sh.staff_id, sh.clock_in_time, sh.clock_out_time, sh.status,
+		       sh.lateness_mins, sh.is_late, sh.shift_label, sh.scheduled_start, sh.scheduled_end, sh.early_leave_mins, sh.is_early_leave
+		FROM shifts sh
+		JOIN staff st ON st.id = sh.staff_id
+		WHERE (sh.lateness_mins > 0 OR sh.early_leave_mins > 0)
+		  AND sh.clock_in_time >= ? AND sh.clock_in_time <= ?`
+	args := []any{fromUnix, toUnix}
+
+	if scopeWorkspace != "" {
+		query += ` AND (st.workspace_id = ? OR st.workspace_id = '' OR st.workspace_id IS NULL)`
+		args = append(args, scopeWorkspace)
+	}
+	query += ` ORDER BY sh.clock_in_time DESC`
+
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []models.Shift{}
+	for rows.Next() {
+		var sh models.Shift
+		var clockInTime int64
+		var clockOutTime sql.NullInt64
+		var isLate int
+		var isEarlyLeave int
+		if err := rows.Scan(&sh.ID, &sh.StaffID, &clockInTime, &clockOutTime, &sh.Status,
+			&sh.LatenessMins, &isLate, &sh.ShiftLabel, &sh.ScheduledStart, &sh.ScheduledEnd, &sh.EarlyLeaveMins, &isEarlyLeave); err != nil {
+			return nil, err
+		}
+		sh.IsLate = isLate == 1
+		sh.IsEarlyLeave = isEarlyLeave == 1
+		sh.ClockInTime = time.Unix(clockInTime, 0)
+		if clockOutTime.Valid {
+			t := time.Unix(clockOutTime.Int64, 0)
+			sh.ClockOutTime = &t
+		}
+		out = append(out, sh)
+	}
+	return out, rows.Err()
+}
+
+func (s *sqliteDB) CloseShift(shiftID string, clockOutTime time.Time, earlyLeaveMins int, isEarlyLeave bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	var earlyLeaveInt int
+	if isEarlyLeave {
+		earlyLeaveInt = 1
+	}
+
 	_, err := s.db.Exec(`
-		UPDATE shifts SET status = 'CLOSED', clock_out_time = ?
+		UPDATE shifts SET status = 'CLOSED', clock_out_time = ?, early_leave_mins = ?, is_early_leave = ?
 		WHERE id = ?`,
-		clockOutTime.Unix(), shiftID,
+		clockOutTime.Unix(), earlyLeaveMins, earlyLeaveInt, shiftID,
 	)
 	if err != nil {
 		return fmt.Errorf("close shift: %w", err)

@@ -15,6 +15,13 @@ import { listStaff, createStaff, updateStaff, deleteStaff, getSettings, updateSe
 import { ws } from './ws.js';
 import { isAuthenticated, getToken, getWorkspaceId } from './auth.js';
 
+/** Toast helper injected globally by main.js. Guarded so this module also loads standalone. */
+function showToast(message, type = 'info') {
+  if (typeof window !== 'undefined' && typeof window.showToast === 'function') {
+    window.showToast(message, type);
+  }
+}
+
 const STORAGE_KEY = 'rms_staff_data_v2';
 
 /* ── Seed Data ──────────────────────────────────────────────────────────── */
@@ -26,156 +33,21 @@ const SEED_ROLES = [
   { id: 'role_superadmin',    name: 'SUPERADMIN',      label: 'Superadmin',  color: '#B7C4FF', hourlyWage: 25.00 },
 ];
 
-const SEED_EMPLOYEES = [
-  {
-    id: 'emp_004',
-    name: 'Superadmin Root',
-    role: 'SUPERADMIN',
-    pin: '0000',
-    hourlyWage: 25.00,
-    email: 'admin@midnight.com',
-    phone: '+1 555-0000',
-    startDate: '2024-01-01',
-    status: 'active',
-    avatar: null,
-  },
-  {
-    id: 'emp_9775600',
-    name: 'James b',
-    role: 'WAITER',
-    pin: '6381',
-    payType: 'monthly',
-    hourlyWage: 60000.00,
-    email: 'james@midnight.com',
-    phone: '+1 555-0108',
-    startDate: '2025-01-10',
-    status: 'active',
-    avatar: null,
-  },
-  {
-    id: 'emp_6786900',
-    name: 'Sarah bill',
-    role: 'WAITER',
-    pin: '2847',
-    payType: 'monthly',
-    hourlyWage: 90000.00,
-    email: 'sarah@midnight.com',
-    phone: '+1 555-0109',
-    startDate: '2025-02-01',
-    status: 'active',
-    avatar: null,
-  },
-  {
-    id: 'emp_5855200',
-    name: 'sag gree',
-    role: 'WAITER',
-    pin: '5192',
-    payType: 'monthly',
-    hourlyWage: 70000.00,
-    email: 'sag@midnight.com',
-    phone: '+1 555-0110',
-    startDate: '2025-02-15',
-    status: 'active',
-    avatar: null,
-  },
-  {
-    id: 'emp_3226300',
-    name: 'Test Waiter',
-    role: 'WAITER',
-    pin: '1234',
-    payType: 'hourly',
-    hourlyWage: 15.00,
-    email: 'testwaiter@midnight.com',
-    phone: '+1 555-0111',
-    startDate: '2025-03-01',
-    status: 'active',
-    avatar: null,
-  },
-  {
-    id: 'emp_001',
-    name: 'Jenny Wilson',
-    role: 'WAITER',
-    pin: '1234',
-    hourlyWage: 14.50,
-    email: 'jenny@midnight.com',
-    phone: '+1 555-0101',
-    startDate: '2025-03-15',
-    status: 'active',
-    avatar: null,
-  },
-  {
-    id: 'emp_002',
-    name: 'Marco Esposito',
-    role: 'CHEF_BARTENDER',
-    pin: '5678',
-    hourlyWage: 18.00,
-    email: 'marco@midnight.com',
-    phone: '+1 555-0102',
-    startDate: '2024-11-01',
-    status: 'active',
-    avatar: null,
-  },
-  {
-    id: 'emp_003',
-    name: 'Sam Okafor',
-    role: 'MANAGER',
-    pin: '9999',
-    hourlyWage: 22.00,
-    email: 'sam@midnight.com',
-    phone: '+1 555-0103',
-    startDate: '2024-06-20',
-    status: 'active',
-    avatar: null,
-  },
-  {
-    id: 'emp_005',
-    name: 'Luca Ferretti',
-    role: 'WAITER',
-    pin: '2345',
-    hourlyWage: 14.50,
-    email: 'luca@midnight.com',
-    phone: '+1 555-0104',
-    startDate: '2025-06-01',
-    status: 'active',
-    avatar: null,
-  },
-  {
-    id: 'emp_006',
-    name: 'Aisha Patel',
-    role: 'WAITER',
-    pin: '3456',
-    hourlyWage: 14.50,
-    email: 'aisha@midnight.com',
-    phone: '+1 555-0105',
-    startDate: '2025-07-10',
-    status: 'active',
-    avatar: null,
-  },
-  {
-    id: 'emp_007',
-    name: 'Diego Morales',
-    role: 'CHEF_BARTENDER',
-    pin: '4567',
-    hourlyWage: 18.00,
-    email: 'diego@midnight.com',
-    phone: '+1 555-0106',
-    startDate: '2025-01-15',
-    status: 'active',
-    avatar: null,
-  },
-  {
-    id: 'emp_008',
-    name: 'Nina Kowalski',
-    role: 'WAITER',
-    pin: '6789',
-    hourlyWage: 14.50,
-    email: 'nina@midnight.com',
-    phone: '+1 555-0107',
-    startDate: '2025-08-01',
-    status: 'inactive',
-    avatar: null,
-  },
-];
+/* ── Staff Roster: no local seed ─────────────────────────────────────────── */
+/*
+ * There is deliberately no SEED_EMPLOYEES list.
+ *
+ * The previous build shipped 12 hard-coded placeholder employees (Jenny Wilson,
+ * Marco Esposito, Sam Okafor, ...) and used them as the initial value of
+ * state.employees. Any client that started with an empty localStorage therefore
+ * rendered those invented people in Staff Management > Directory even though
+ * they do not exist in the database — most visibly on the Android APK, whose
+ * WebView profile is wiped on every reinstall.
+ *
+ * The backend database is the single source of truth for staff. The frontend
+ * starts empty and is populated by syncWithBackend() / syncPublicRoster().
+ * `generateRoster()` therefore also defaults to an empty staff list.
+ */
 
 /* ── Helpers ─────────────────────────────────────────────────────────────── */
 
@@ -259,7 +131,9 @@ const SHIFT_BLOCKS = [
  * @returns {Array} Array of shift objects
  */
 export function generateRoster(startDate, endDate, staffList = null, targetRoles = null, customShiftConfigs = null, targetOffDays = 2, targetWorkspaceId = '') {
-  const employees = (staffList || SEED_EMPLOYEES).filter(e => {
+  // Default to an empty list (not a hard-coded seed): the roster generator must
+  // only ever schedule real staff loaded from the backend.
+  const employees = (staffList || []).filter(e => {
     if (e.status !== 'active') return false;
     if (e.workspace_id === 'GLOBAL') return false;
     if (targetWorkspaceId && e.workspace_id && e.workspace_id !== targetWorkspaceId && e.workspace_id !== 'GLOBAL') return false;
@@ -467,11 +341,19 @@ const SEED_PERMISSIONS = {
 
 const MAX_MOVE_HISTORY = 50;
 
+// Late-arrival grace period in whole minutes. Arriving up to this many minutes
+// after a scheduled shift start is NOT recorded as lateness, so it never appears
+// in the Salary & Lateness tab and never produces a pay deduction.
+// Must stay in step with the backend's models.LatenessGraceMinutes.
+const LATENESS_GRACE_MINUTES = 10;
+
 class StaffStore {
   constructor() {
+    this.LATENESS_GRACE_MINUTES = LATENESS_GRACE_MINUTES;
     this.listeners = new Set();
     this.state = this._load();
     this._moveHistory = [];
+    this.isHydrating = false;
     
     ws.on('STAFF_UPDATED', (payload) => this.handleRealtimeUpdate(payload));
     ws.on('SETTINGS_UPDATED', (payload) => this.handleSettingsUpdate(payload));
@@ -485,14 +367,33 @@ class StaffStore {
       let updated = false;
       if (Array.isArray(data.staff) && data.staff.length > 0) {
         const currentPins = {};
+        const existingById = new Map();
         (this.state.employees || []).forEach(e => {
-          if (e.id && e.pin) currentPins[e.id] = e.pin;
+          if (!e || !e.id) return;
+          existingById.set(e.id, e);
+          if (e.pin) currentPins[e.id] = e.pin;
         });
 
-        this.state.employees = data.staff.map(remote => ({
-          ...remote,
-          pin: currentPins[remote.id] || remote.pin || '',
-        }));
+        // The public roster endpoint is intentionally narrow (id, name, role,
+        // status, avatar) so it can be served without authentication. It does
+        // NOT carry workspace_id. Replacing the employee list with it wholesale
+        // therefore wiped every workspace assignment and made the Directory fall
+        // back to "GLOBAL" on the next refresh.
+        //
+        // Merge instead: start from the record we already know about, then overlay
+        // only the fields the server actually sent. Local fields the narrow
+        // endpoint omits (workspace_id, payType, hourlyWage, contact details,
+        // fingerprint_template, ...) survive the round trip.
+        this.state.employees = data.staff.map(remote => {
+          const known = existingById.get(remote.id) || {};
+          const merged = { ...known, ...remote };
+          // Never let the narrow payload blank a field we already had.
+          if (remote.workspace_id === undefined && known.workspace_id !== undefined) {
+            merged.workspace_id = known.workspace_id;
+          }
+          merged.pin = currentPins[remote.id] || remote.pin || known.pin || '';
+          return merged;
+        });
         updated = true;
       }
       if (Array.isArray(data.schedule)) {
@@ -533,7 +434,21 @@ class StaffStore {
       let updated = false;
 
       if (staffList && Array.isArray(staffList.staff) && staffList.staff.length > 0) {
-        this.state.employees = staffList.staff;
+        // The backend is the source of truth for the staff roster. Merge over the
+        // local records so that a server row that omits workspace_id (or carries
+        // it as NULL) does not silently blank a workspace that is already stored.
+        const existingById = new Map(
+          (this.state.employees || []).filter(e => e && e.id).map(e => [e.id, e])
+        );
+        this.state.employees = staffList.staff.map(remote => {
+          const known = existingById.get(remote.id) || {};
+          const merged = { ...known, ...remote };
+          if ((remote.workspace_id === undefined || remote.workspace_id === null)
+              && known.workspace_id !== undefined && known.workspace_id !== null) {
+            merged.workspace_id = known.workspace_id;
+          }
+          return merged;
+        });
         updated = true;
       }
 
@@ -699,7 +614,10 @@ class StaffStore {
 
   _load() {
     const initial = {
-      employees: JSON.parse(JSON.stringify(SEED_EMPLOYEES)),
+      // Start empty — the backend roster replaces this on the first sync. Any
+      // cached copy that survived a reload wins below and is refreshed from the
+      // server by syncWithBackend().
+      employees: [],
       roles: JSON.parse(JSON.stringify(SEED_ROLES)),
       schedule: [],
         rolePermissions: JSON.parse(JSON.stringify(SEED_PERMISSIONS)),
@@ -860,6 +778,14 @@ class StaffStore {
     return emp;
   }
 
+  /**
+   * Optimistically applies an edit, then persists it to the backend.
+   *
+   * workspace_id is always included in the request — including when it is being
+   * cleared to "Global" (empty string). Go models it as *string precisely so an
+   * explicit empty value is distinguishable from "field omitted"; omitting it
+   * would make the assignment impossible to clear.
+   */
   updateEmployee(id, updates) {
     const idx = this.state.employees.findIndex(e => e.id === id);
     if (idx === -1) return null;
@@ -867,7 +793,24 @@ class StaffStore {
     this.state.employees[idx] = { ...this.state.employees[idx], ...updates };
     this._notify();
 
-    updateStaff(id, updates).catch(e => console.warn('Failed to update staff to backend:', e));
+    const payload = { ...updates };
+    if (payload.workspace_id === undefined || payload.workspace_id === null) {
+      // Preserve whatever the record currently holds so the column is never
+      // dropped from the payload.
+      payload.workspace_id = this.state.employees[idx].workspace_id || '';
+    }
+
+    updateStaff(id, payload).catch(e => {
+      console.warn('Failed to update staff to backend:', e);
+      showToast(`Could not save changes for ${oldEmp.name}. Reverting.`, 'error');
+      // The server rejected or never received the edit — roll the optimistic
+      // local change back so the UI cannot claim a value the DB does not hold.
+      const back = this.state.employees.findIndex(e => e.id === id);
+      if (back !== -1) {
+        this.state.employees[back] = oldEmp;
+        this._notifyLocally();
+      }
+    });
 
     try {
       const changedKeys = Object.keys(updates).filter(k => oldEmp[k] !== updates[k]);
@@ -1571,9 +1514,13 @@ class StaffStore {
       }
 
       if (now >= graceStart && now <= shiftEnd) {
-        const isLate = now > shiftStart;
-        const latenessMins = isLate ? Math.floor((now - shiftStart) / 60000) : 0;
-        
+        // Lateness is whole minutes (floored) and only counts once it is BEYOND
+        // the grace period — mirroring the backend's LatenessGraceMinutes so the
+        // number recorded here and the number the server returns always agree.
+        const rawLateMins = now > shiftStart ? Math.floor((now - shiftStart) / 60000) : 0;
+        const isLate = rawLateMins > staffStore.LATENESS_GRACE_MINUTES;
+        const latenessMins = isLate ? rawLateMins : 0;
+
         const enrichedShift = { ...shift, isLate, latenessMins };
 
         return {
@@ -1600,41 +1547,86 @@ class StaffStore {
   }
 
   /**
-   * Clock in an employee for their active shift.
-   * @param {string} employeeId 
-   * @param {string} method - 'FINGERPRINT' | 'PIN'
-   * @param {object} shift - optional shift info
-   */
+ * Clock in an employee for their active shift.
+ *
+ * IMPORTANT — this is only ever a *first* clock-in for the day.
+ *
+ * A staff member logging in again (inactivity lock, screen wake, switching screens,
+ * switching workspaces) is a SESSION RESUME, not a new shift. If an active,
+ * not-yet-clocked-out shift already exists we return it untouched:
+ *   - clockInTime      — preserved (never reset to the re-login time)
+ *   - isLate/latenessMins — preserved (permanent for the day; never recomputed)
+ *   - scheduled* context    — preserved
+ * and report `isResume: true` so the caller can skip lateness UI/notifications.
+ *
+ * The record only becomes non-active on an explicit clockOut(), which is what makes
+ * the employee eligible for a genuine new clock-in on their next shift.
+ *
+ * @param {string} employeeId
+ * @param {string} method - 'FINGERPRINT' | 'PIN'
+ * @param {object} shift - optional shift info
+ * @returns {object} the active record, with { isResume, isLate, latenessMins }
+ */
   clockIn(employeeId, method = 'FINGERPRINT', shift = null) {
     if (!this.state.clockedInStaff) {
       this.state.clockedInStaff = {};
     }
 
     const existing = this.state.clockedInStaff[employeeId];
+
+    // ── Session resume ──────────────────────────────────────────────────
+    // An open shift for this employee already exists. Keep every field as-is; only
+    // bump lastActiveTime so inactivity timers still work.
+    if (existing && !existing.clockOutTime && existing.status !== 'CLOSED') {
+      existing.lastActiveTime = new Date().toISOString();
+      existing.resumeCount = (existing.resumeCount || 0) + 1;
+      this._save();
+      return { ...existing, isResume: true };
+    }
+
+    // ── First clock-in of the shift ─────────────────────────────────────
     const clockInTime = new Date().toISOString();
+
+    // Lateness is normalised HERE, on the way into the record, so everything
+    // downstream (the late modal, the superadmin notification, the Salary &
+    // Lateness tab and its deductions) sees the same integer:
+    //   - whole minutes only (no floating-point drift)
+    //   - 0 while inside the grace period, so no deduction is ever applied
+    // The resume branch above is untouched, so lateness never moves mid-shift.
+    const rawLateMins = shift && shift.isLate
+      ? Math.floor(Number(shift.latenessMins) || 0)
+      : 0;
+    const latenessMins = rawLateMins > LATENESS_GRACE_MINUTES ? rawLateMins : 0;
+    const isLate = latenessMins > 0;
 
     this.state.clockedInStaff[employeeId] = {
       employeeId,
-      clockInTime:          existing ? existing.clockInTime : clockInTime,
+      status: 'OPEN',
+      clockInTime,
       lastActiveTime:       clockInTime,
       method,
       shiftId:              shift ? shift.id : null,
-      isLate:               existing ? existing.isLate        : (shift ? !!shift.isLate        : false),
-      latenessMins:         existing ? existing.latenessMins  : (shift ? (shift.latenessMins  || 0) : 0),
+      isLate,
+      latenessMins,
       // Schedule context — used by late modal and SA notification
-      scheduledShiftLabel:  existing ? existing.scheduledShiftLabel : (shift ? (shift.shiftLabel || shift.label || '') : ''),
-      scheduledStart:       existing ? existing.scheduledStart      : (shift ? (shift.startTime || '') : ''),
-      scheduledEnd:         existing ? existing.scheduledEnd        : (shift ? (shift.endTime   || '') : ''),
-      shiftSales:           existing ? existing.shiftSales  : 0,
-      orderCount:           existing ? existing.orderCount  : 0,
+      scheduledShiftLabel:  shift ? (shift.shiftLabel || shift.label || '') : '',
+      scheduledStart:       shift ? (shift.startTime || '') : '',
+      scheduledEnd:         shift ? (shift.endTime   || '') : '',
+      shiftSales:           0,
+      orderCount:           0,
+      resumeCount:          0,
     };
 
     this._save();
-    return this.state.clockedInStaff[employeeId];
+    return { ...this.state.clockedInStaff[employeeId], isResume: false };
   }
 
   /**
-   * Clock out an active employee.
+   * Clock out an active employee, ending the shift.
+   *
+   * This is the ONLY thing that makes a shift non-active. Until it runs, subsequent
+   * logins are treated as session resumes (see clockIn) and the original
+   * clock-in time / lateness stay intact.
    * @param {string} employeeId
    */
   clockOut(employeeId) {
@@ -1655,11 +1647,26 @@ class StaffStore {
   }
 
   /**
-   * Check if employee is currently clocked in.
+   * Check if employee is currently clocked in (i.e. has an OPEN shift).
+   *
+   * A record only stops counting as clocked in after an explicit clockOut(), which
+   * is what makes the employee eligible for a genuine new clock-in.
    * @param {string} employeeId
    */
   isClockedIn(employeeId) {
-    return !!(this.state.clockedInStaff && this.state.clockedInStaff[employeeId]);
+    const rec = this.state.clockedInStaff && this.state.clockedInStaff[employeeId];
+    if (!rec) return false;
+    if (rec.clockOutTime) return false;
+    return rec.status !== 'CLOSED';
+  }
+
+  /**
+   * True when this employee already has an open shift — i.e. a PIN entry now is a
+   * session resume, not a first clock-in, and must not recompute lateness.
+   * @param {string} employeeId
+   */
+  hasActiveShift(employeeId) {
+    return this.isClockedIn(employeeId);
   }
 
   /**
@@ -1736,8 +1743,14 @@ class StaffStore {
       this.state.clockedInStaff = {};
     }
 
-    // Auto-clock in if not already clocked in
-    if (!this.state.clockedInStaff[employeeId]) {
+    // Auto-clock in only when there is genuinely no open shift. hasActiveShift()
+    // (not a bare key check) means a closed/clocked-out shift still allows a fresh
+    // clock-in, while an open one is preserved.
+    if (!this.hasActiveShift(employeeId)) {
+      const existingRec = this.state.clockedInStaff[employeeId];
+      if (existingRec && (existingRec.clockOutTime || existingRec.status === 'CLOSED')) {
+        delete this.state.clockedInStaff[employeeId];
+      }
       this.clockIn(employeeId, 'AUTO');
     }
 
@@ -1865,6 +1878,18 @@ class StaffStore {
 
     return { active, inactive, scheduledToday, totalHoursThisWeek };
   }
+
+  // NOTE: syncWithBackend() and syncPublicRoster() are defined once, earlier in
+  // this class. Previously a second copy of each was declared at the end of the
+  // class body. In JS the LAST definition wins, so those broken copies silently
+  // shadowed the working ones. They expected `listStaff()` / `getPublicStaffRoster()`
+  // to return a bare array, but both endpoints return an object envelope
+  // ({ staff: [...] }), so `Array.isArray(...)` was always false and the backend
+  // roster was NEVER applied. That left the Directory rendering stale local
+  // state (workspace reverting to GLOBAL) and, on a fresh profile, the SEED_EMPLOYEES
+  // placeholders that do not exist in the database.
+  //
+  // Never redeclare these methods here — extend the single canonical definition.
 }
 
 export const staffStore = new StaffStore();

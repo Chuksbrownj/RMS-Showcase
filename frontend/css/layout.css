@@ -419,12 +419,14 @@
 #screen-cfd.screen--active {
   position: fixed;
   inset: 0;
-  width: 100vw;
-  height: 100vh;
-  margin: 0;
-  padding: 0;
+  width: 100vw !important;
+  max-width: none !important;
+  height: 100vh !important;
+  margin: 0 !important;
+  padding: 0 !important;
   z-index: 900;
   overflow: hidden;
+  background: var(--color-background);
 }
 
 /* ---- Split Pane Layout (POS) ---- */
@@ -646,8 +648,8 @@ body.pos-resizing * {
 }
 
 /* ---- CFD Layout ---- */
-.cfd-layout { display: flex; height: 100vh; overflow: hidden; gap: 0; }
-.cfd-layout__hero { flex: 1; position: relative; overflow: hidden; border: none; }
+.cfd-layout { display: flex; height: 100vh; overflow: hidden; gap: 0; width: 100%; max-width: none !important; margin: 0; padding: 0; }
+.cfd-layout__hero { flex: 1; position: relative; overflow: hidden; border: none; min-width: 0; }
 .cfd-layout__order {
   width: 50%;
   min-width: 480px;
@@ -1447,14 +1449,58 @@ body.cart-drawer-open .mobile-backdrop {
 }
 
 /* ---- CFD module: responsive --------------------------------------------- */
+@media (max-width: 1024px) {
+  /* Force CFD to cover all empty spaces on APK */
+  #screen-cfd.screen--active {
+    width: 100% !important;
+    height: 100% !important;
+    min-width: 100% !important;
+    min-height: 100% !important;
+    top: 0 !important;
+    left: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    inset: 0 !important;
+  }
+  
+  .cfd-layout {
+    width: 100% !important;
+    height: 100% !important;
+    min-width: 100% !important;
+    min-height: 100% !important;
+  }
+  
+  .cfd-layout__order {
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+  .cfd-layout__order::-webkit-scrollbar {
+    width: 6px;
+  }
+  .cfd-layout__order::-webkit-scrollbar-thumb {
+    background: rgba(255,183,3,0.5);
+    border-radius: 4px;
+  }
+  .cfd-layout__order > .cfd-fade-in {
+    height: auto !important;
+    overflow: visible !important;
+    min-height: 100%;
+  }
+}
+
 @media (max-width: 1024px) and (orientation: portrait), (max-width: 767px) {
   .cfd-layout {
     flex-direction: column;
   }
+  .cfd-layout__hero {
+    max-height: 40vh;
+    flex: 0 0 40vh;
+  }
   .cfd-layout__order {
     width: 100% !important;
     min-width: 0 !important;
-    max-height: 40vh;
+    max-height: none;
+    flex: 1;
   }
   .cfd-hero-edge-blend {
     display: none;

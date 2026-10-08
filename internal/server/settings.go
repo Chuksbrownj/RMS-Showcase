@@ -129,6 +129,34 @@ func (h *SettingsHandler) UpdateSettings(c *fiber.Ctx) error {
 	// Fetch current settings BEFORE updating to compare what actually changed
 	currentSettings, _ := h.db.GetSettingsScoped(scopeWorkspace)
 
+	// Merge settingsByWorkspace if present to prevent race conditions
+	if sw, ok := payload["settingsByWorkspace"].(map[string]interface{}); ok {
+		var existing map[string]interface{}
+		if ext, extOk := currentSettings["settingsByWorkspace"].(map[string]interface{}); extOk {
+			existing = ext
+		} else {
+			existing = make(map[string]interface{})
+		}
+		for wsKey, wsVal := range sw {
+			if wsValMap, wsValMapOk := wsVal.(map[string]interface{}); wsValMapOk {
+				// merge nested map
+				var existingWsMap map[string]interface{}
+				if extWs, extWsOk := existing[wsKey].(map[string]interface{}); extWsOk {
+					existingWsMap = extWs
+				} else {
+					existingWsMap = make(map[string]interface{})
+				}
+				for k, v := range wsValMap {
+					existingWsMap[k] = v
+				}
+				existing[wsKey] = existingWsMap
+			} else {
+				existing[wsKey] = wsVal
+			}
+		}
+		payload["settingsByWorkspace"] = existing
+	}
+
 	if err := h.db.UpdateSettingsScoped(scopeWorkspace, payload); err != nil {
 		log.Printf("[ERROR] UpdateSettingsScoped failed: %v", err)
 		return fiber.NewError(fiber.StatusInternalServerError, "failed to update settings")
@@ -272,25 +300,64 @@ func (h *SettingsHandler) TriggerSyncNow(c *fiber.Ctx) error {
 	})
 }
 
+// LaunchCFD opens a customer-facing display window for the caller's workspace.
+//
+// The launch is no longer restricted to the RESTAURANT workspace: a second user
+// working in BAR_GRILL must be able to open their own display so customers there
+// see that workspace's prices and account numbers too.
 func (h *SettingsHandler) LaunchCFD(c *fiber.Ctx) error {
-	ws := c.Locals("workspace_id")
-	if wsStr, ok := ws.(string); !ok || (strings.ToUpper(wsStr) != "RESTAURANT" && strings.ToUpper(wsStr) != "ALL") {
-		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "CFD launch is only permitted from the RESTAURANT workspace."})
+	// The calling POS declares which workspace AND which terminal it is, so the
+	// display we open is paired 1-to-1 with this register. Two staff in the same
+	// workspace therefore each get their own screen showing only their own cart.
+	var req struct {
+		Workspace  string `json:"workspace"`
+		TerminalID string `json:"terminal_id"`
 	}
+	_ = c.BodyParser(&req) // best-effort; body is optional
+
+	workspace := strings.ToUpper(strings.TrimSpace(req.Workspace))
+	if workspace == "" {
+		workspace = strings.ToUpper(strings.TrimSpace(fmt.Sprint(c.Locals("workspace_id"))))
+	}
+	switch workspace {
+	case "RESTAURANT", "BAR_GRILL":
+		// valid
+	case "", "ALL", "GLOBAL", "<nil>":
+		// Global/admin caller with no explicit workspace — use the default.
+		workspace = "RESTAURANT"
+	default:
+		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "CFD launch is not permitted for this workspace."})
+	}
+
+	// Sanitise the terminal id: it is interpolated into a URL that a browser loads,
+	// so strip anything that could alter the query string.
+	terminalID := strings.TrimSpace(req.TerminalID)
+	terminalID = strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			return r
+		}
+		return -1
+	}, terminalID)
 
 	exe, err := os.Executable()
 	if err == nil && (strings.Contains(strings.ToLower(exe), "rms-native") || strings.Contains(strings.ToLower(exe), "rms-native-standalone")) {
-		cmd := exec.Command(exe, "-cfd")
+		args := []string{"-cfd", "-cfd-ws", workspace}
+		if terminalID != "" {
+			args = append(args, "-cfd-terminal", terminalID)
+		}
+		cmd := exec.Command(exe, args...)
 		if cmd.Start() == nil {
 			return c.JSON(fiber.Map{
-				"success": true,
-				"message": "CFD Launched natively without URL bar",
+				"success":    true,
+				"message":    "CFD Launched natively without URL bar",
+				"workspace":  workspace,
+				"terminal_id": terminalID,
 			})
 		}
 	}
 
 	host := c.Hostname()
-	url := fmt.Sprintf("http://%s/?fresh=1#/cfd", host)
+	url := fmt.Sprintf("http://%s/?fresh=1&workspace=%s&terminalId=%s#/cfd", host, workspace, terminalID)
 
 	var launched bool
 	if runtime.GOOS == "windows" {

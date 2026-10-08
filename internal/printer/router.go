@@ -23,6 +23,13 @@ import (
 	"github.com/officialmsc/rms/internal/websocket"
 )
 
+var printerLocks sync.Map
+
+func getPrinterLock(id string) *sync.Mutex {
+	l, _ := printerLocks.LoadOrStore(id, &sync.Mutex{})
+	return l.(*sync.Mutex)
+}
+
 type Router struct {
 	db        database.DB
 	formatter *Formatter
@@ -265,14 +272,6 @@ func (r *Router) PrintRaw(data []byte) error {
 }
 
 func (r *Router) PrintToPrinter(printerID string, data []byte) error {
-	r.mu.Lock()
-	defer func() {
-		// Add a short delay before unlocking to give Windows COM port drivers
-		// time to fully release the file handle.
-		time.Sleep(500 * time.Millisecond)
-		r.mu.Unlock()
-	}()
-
 	if r.db == nil {
 		return fmt.Errorf("database not initialized")
 	}
@@ -284,6 +283,19 @@ func (r *Router) PrintToPrinter(printerID string, data []byte) error {
 	if !p.Enabled {
 		return fmt.Errorf("printer %s is disabled", p.Name)
 	}
+
+	lockID := p.Address
+	if lockID == "" {
+		lockID = printerID
+	}
+	mu := getPrinterLock(lockID)
+	mu.Lock()
+	defer func() {
+		// Add a short delay before unlocking to give Windows COM port drivers
+		// time to fully release the file handle.
+		time.Sleep(500 * time.Millisecond)
+		mu.Unlock()
+	}()
 
 	return r.printToConfig(&p, data)
 }

@@ -155,17 +155,23 @@ function renderLogin() {
       <section class="login-layout__panel">
         <div style="width:100%;max-width:380px;display:flex;flex-direction:column;align-items:center;gap:24px;">
 
-          <!-- Header -->
-          <div style="text-align:center;">
+          <!-- Tabs -->
+          <div style="display:flex; width:100%; margin-bottom:16px; background:var(--color-surface-container); border-radius:var(--radius-lg); overflow:hidden;">
+            <button id="tab-login" class="auth-tab active" style="flex:1; padding:12px; font-weight:600; background:var(--color-primary); color:var(--color-on-primary); border:none; cursor:pointer; transition:all 0.2s;">Login to POS</button>
+            <button id="tab-timeclock" class="auth-tab" style="flex:1; padding:12px; font-weight:600; background:transparent; color:var(--color-on-surface-variant); border:none; cursor:pointer; transition:all 0.2s;">Timeclock</button>
+          </div>
+
+          <!-- Header (Hidden in Timeclock mode) -->
+          <div id="login-header" style="text-align:center;">
             <div style="width:64px;height:64px;margin:0 auto 12px;background:var(--color-surface-container-high);border-radius:50%;display:flex;align-items:center;justify-content:center;border:1px solid var(--color-outline-variant);">
               <span class="material-symbols-outlined" style="font-size:32px;color:var(--color-primary);">lock</span>
             </div>
-            <h1 style="font-size:var(--text-headline-xl-size);font-weight:700;color:var(--color-primary);">Staff Sign In & Clock-In</h1>
-            <p style="font-size:var(--text-body-sm-size);color:var(--color-on-surface-variant);margin-top:4px;">Enter your 4-digit PIN to begin your shift.</p>
+            <h1 style="font-size:var(--text-headline-xl-size);font-weight:700;color:var(--color-primary);">Staff Sign In</h1>
+            <p style="font-size:var(--text-body-sm-size);color:var(--color-on-surface-variant);margin-top:4px;">Enter your 4-digit PIN to access the POS.</p>
           </div>
 
-          <!-- Staff Selector -->
-          <div style="position:relative;width:100%;">
+          <!-- Staff Selector (Visible only in Login mode) -->
+          <div id="login-staff-selector" style="position:relative;width:100%;">
             <button id="staff-selector" style="width:100%;display:flex;align-items:center;justify-content:space-between;padding:14px 16px;background:var(--color-surface-container-high);border-radius:var(--radius-xl);border:1px solid var(--color-surface-variant);cursor:pointer;transition:background var(--duration-base);" aria-haspopup="listbox">
               <div style="display:flex;align-items:center;gap:14px;">
                 <div class="avatar avatar--md avatar--initials" id="staff-avatar">
@@ -195,8 +201,8 @@ function renderLogin() {
             </div>
           </div>
 
-          <!-- PIN Entry -->
-          <div style="width:100%;">
+          <!-- PIN Entry (Visible only in Login mode) -->
+          <div id="login-pin-entry" style="width:100%;">
             <!-- PIN Dots -->
             <div style="display:flex;justify-content:center;gap:12px;margin-bottom:20px;" id="pin-dots">
               ${Array.from({ length: PIN_LENGTH }, (_, i) => `
@@ -211,24 +217,24 @@ function renderLogin() {
               `).join('')}
             </div>
 
-            <!-- Start Shift Button -->
-            <button id="start-shift-btn" class="btn btn-primary btn-full" style="font-size:15px; font-weight:600; background: #FFB703; color: #412d00; height:46px; margin-bottom: 12px;">
-              Start Shift (PIN)
+            <!-- Login Button -->
+            <button id="login-btn" class="btn btn-primary btn-full" style="font-size:15px; font-weight:600; background: #FFB703; color: #412d00; height:46px; margin-bottom: 12px;">
+              Login to POS (PIN)
             </button>
-            
-            <div style="display: flex; gap: 8px;">
-              <!-- Fingerprint Clock In Button -->
-              <button id="bio-clock-in-btn" class="btn btn-secondary btn-full" style="font-size:15px; font-weight:600; height:46px; display:flex; align-items:center; justify-content:center; gap:8px; flex: 1;">
-                <span class="material-symbols-outlined" style="font-size: 20px;">fingerprint</span>
-                Clock In
-              </button>
+          </div>
 
-              <!-- Biometric Login Button -->
-              <button id="bio-login-btn" class="btn btn-secondary btn-full" style="font-size:15px; font-weight:600; height:46px; display:flex; align-items:center; justify-content:center; gap:8px; flex: 1; background: var(--color-surface-container-high); border-color: var(--color-primary); color: var(--color-primary);">
-                <span class="material-symbols-outlined" style="font-size: 20px;">login</span>
-                Biometric Login
-              </button>
+          <!-- Timeclock Mode (Hidden by default) -->
+          <div id="mode-timeclock" style="width:100%; display:none; text-align:center;">
+            <div style="width:80px;height:80px;margin:10px auto 20px;background:var(--color-surface-container-high);border-radius:50%;display:flex;align-items:center;justify-content:center;border:1px solid var(--color-outline-variant);">
+              <span class="material-symbols-outlined" style="font-size:40px;color:var(--color-primary);">fingerprint</span>
             </div>
+            <h1 style="font-size:var(--text-headline-xl-size);font-weight:700;color:var(--color-primary); margin-bottom:12px;">Clock In / Out</h1>
+            <p style="font-size:var(--text-body-md-size);color:var(--color-on-surface-variant);margin-bottom:32px;">Place your finger on the scanner to record your attendance.</p>
+            
+            <button id="bio-timeclock-btn" class="btn btn-primary btn-full" style="font-size:16px; font-weight:600; height:56px; display:flex; align-items:center; justify-content:center; gap:8px;">
+              <span class="material-symbols-outlined" style="font-size: 24px;">fingerprint</span>
+              Scan Fingerprint
+            </button>
           </div>
 
         </div>
@@ -283,16 +289,48 @@ function bindLoginEvents(el) {
     }
   });
 
-  // Start Shift PIN Submit
-  el.querySelector('#start-shift-btn').addEventListener('click', submitPin);
+  // Login Button Submit
+  el.querySelector('#login-btn').addEventListener('click', submitPin);
 
-  // Fingerprint Clock In
-  const bioBtn = el.querySelector('#bio-clock-in-btn');
+  // Tab Switching
+  const tabLogin = el.querySelector('#tab-login');
+  const tabTimeclock = el.querySelector('#tab-timeclock');
+  const loginHeader = el.querySelector('#login-header');
+  const loginSelector = el.querySelector('#login-staff-selector');
+  const loginPin = el.querySelector('#login-pin-entry');
+  const modeTimeclock = el.querySelector('#mode-timeclock');
+
+  tabLogin.addEventListener('click', () => {
+    tabLogin.style.background = 'var(--color-primary)';
+    tabLogin.style.color = 'var(--color-on-primary)';
+    tabTimeclock.style.background = 'transparent';
+    tabTimeclock.style.color = 'var(--color-on-surface-variant)';
+    
+    loginHeader.style.display = 'block';
+    loginSelector.style.display = 'block';
+    loginPin.style.display = 'block';
+    modeTimeclock.style.display = 'none';
+  });
+
+  tabTimeclock.addEventListener('click', () => {
+    tabTimeclock.style.background = 'var(--color-primary)';
+    tabTimeclock.style.color = 'var(--color-on-primary)';
+    tabLogin.style.background = 'transparent';
+    tabLogin.style.color = 'var(--color-on-surface-variant)';
+    
+    loginHeader.style.display = 'none';
+    loginSelector.style.display = 'none';
+    loginPin.style.display = 'none';
+    modeTimeclock.style.display = 'block';
+  });
+
+  // Fingerprint Clock In/Out (Timeclock)
+  const bioBtn = el.querySelector('#bio-timeclock-btn');
   if (bioBtn) {
     bioBtn.addEventListener('click', async () => {
       bioBtn.disabled = true;
       const origText = bioBtn.innerHTML;
-      bioBtn.innerHTML = '<span class="material-symbols-outlined" style="font-size: 20px; animation: spin 1s linear infinite;">hourglass_empty</span> Scanning... Place finger now';
+      bioBtn.innerHTML = '<span class="material-symbols-outlined" style="font-size: 24px; animation: spin 1s linear infinite;">hourglass_empty</span> Scanning...';
       bioBtn.style.color = 'var(--color-primary)';
       
       showToast('Hardware Scanner Active: Place your finger firmly on the ZKTeco scanner.', 'info', 5000);
@@ -302,24 +340,15 @@ function bindLoginEvents(el) {
           method: 'POST'
         });
         const data = await res.json();
-        
-        if (res.status === 409) {
-          showToast('You are already clocked in.', 'warning', 4000);
-          return;
-        }
 
         if (!res.ok) {
-          throw new Error(data.error || data.message || 'Biometric clock-in failed');
+          throw new Error(data.error || data.message || 'Biometric scan failed');
         }
         
-        showToast(`${data.message || 'Clocked in successfully.'} Please enter your PIN to login.`, 'success', 6000);
-        
-        // Auto-select the identified staff if found in roster
-        if (data.staff && data.staff.name) {
-          const idx = staffRoster.findIndex(s => s.name === data.staff.name);
-          if (idx !== -1) {
-            handleStaffSelect(idx, el);
-          }
+        if (data.clocked_out) {
+          showToast(`Clocked out successfully for ${data.staff?.name || ''}.`, 'success', 6000);
+        } else {
+          showToast(`Clocked in successfully for ${data.staff?.name || ''}. Please switch to the Login tab to access the POS.`, 'success', 6000);
         }
       } catch (err) {
         showToast(err.message, 'error', 6000);
@@ -327,39 +356,6 @@ function bindLoginEvents(el) {
         bioBtn.disabled = false;
         bioBtn.innerHTML = origText;
         bioBtn.style.color = '';
-      }
-    });
-  }
-
-  // Biometric Login
-  const bioLoginBtn = el.querySelector('#bio-login-btn');
-  if (bioLoginBtn) {
-    bioLoginBtn.addEventListener('click', async () => {
-      bioLoginBtn.disabled = true;
-      const origText = bioLoginBtn.innerHTML;
-      bioLoginBtn.innerHTML = '<span class="material-symbols-outlined" style="font-size: 20px; animation: spin 1s linear infinite;">hourglass_empty</span> Scanning... Place finger now';
-      
-      showToast('Hardware Scanner Active: Place your finger firmly on the ZKTeco scanner.', 'info', 5000);
-      
-      try {
-        const auth = await import('../auth.js');
-        const { token, role } = await auth.loginBiometric();
-        
-        showToast('Login successful', 'success');
-        bindAuthenticatedIdentity();
-        
-        // Ensure workspace is correctly set from backend role logic, or default to restaurant
-        const currentWorkspace = safeGetStorage('rms_workspace') || 'restaurant';
-        window.dispatchEvent(new CustomEvent('app:login', { detail: { token, role, workspace: currentWorkspace } }));
-        
-        // Hydrate stores and navigate
-        await bootstrapApp();
-        navigate(defaultScreenForRole(role));
-      } catch (err) {
-        showToast(err.message, 'error', 6000);
-      } finally {
-        bioLoginBtn.disabled = false;
-        bioLoginBtn.innerHTML = origText;
       }
     });
   }
@@ -371,146 +367,42 @@ async function submitPin() {
     return;
   }
 
-  // Validate clock-in strictly against schedule
-  const clockValidation = staffStore.validateClockIn(pin, new Date());
-  if (!clockValidation.allowed) {
-    showToast(clockValidation.reason || 'Login denied: You are not scheduled for a shift at this time.', 'error');
-    pin = '';
-    const el = document.getElementById('screen-login');
-    if (el) updatePinDots(el);
-    return;
-  }
-
-  // PIN not found in local store — skip local validation and let the backend
-  // authenticate. The backend is the source of truth for credentials.
-  if (clockValidation.requiresBackendAuth) {
-    try {
-      const { role } = await login(selectedStaff?.name || '', pin);
-      isPinAuthenticated = true;
-      // Identity comes from the authenticated token, not the pre-selected roster entry.
-      const who = bindAuthenticatedIdentity();
-      showToast(who ? `Welcome back, ${who.name}!` : `Welcome back!`, 'success');
-      await bootstrapApp();
-      setTimeout(() => {
-        navigate(defaultScreenForRole(role));
-      }, 600);
-    } catch (err) {
-      showToast(err.message || 'Invalid PIN', 'error');
-      isPinAuthenticated = false;
-      pin = '';
-      const el = document.getElementById('screen-login');
-      if (el) updatePinDots(el);
-    }
-    return;
-  }
-
-  if (clockValidation.isLate) {
-    const emp    = clockValidation.employee;
-    const shift  = clockValidation.shift;
-    const mins   = clockValidation.shift?.latenessMins || 0;
-    const actual = new Date().toLocaleTimeString('en-NG', { hour: '2-digit', minute: '2-digit', hour12: false });
-
-    // ── Extended toast for the staff member ────────────────────────────
-    showToast(
-      `⚠️ Late Clock-In: You are ${mins} min late for ${shift?.shiftLabel || 'your shift'} (${shift?.startTime}–${shift?.endTime}). This has been logged.`,
-      'warning',
-      8000   // 8 seconds so staff actually reads it
-    );
-
-    // ── Set sessionStorage flag so main.js shows the late modal ────────
-    // Stores all details needed for the modal; cleared on browser close so
-    // it reappears on the next session (next login).
-    try {
-      sessionStorage.setItem('rms_late_clockin', JSON.stringify({
-        employeeId:   emp?.id,
-        employeeName: emp?.name,
-        shiftLabel:   shift?.shiftLabel || '',
-        scheduledStart: shift?.startTime || '',
-        scheduledEnd:   shift?.endTime   || '',
-        actualTime:   actual,
-        latenessMins: mins,
-        timestamp:    new Date().toISOString(),
-      }));
-    } catch (_) {}
-
-    // ── Persist SA notification to localStorage ─────────────────────────
-    // Survives SA logout/login cycles so they see it in the bell panel.
-    const notifId = `late_${emp?.id}_${Date.now()}`;
-    notificationStore.addLocalNotification({
-      id:        notifId,
-      type:      'LATE_CLOCK_IN',
-      title:     '⏰ Late Clock-In Alert',
-      body:      `${emp?.name || 'A staff member'} clocked in ${mins} min late for ${shift?.shiftLabel || 'their shift'} (${shift?.startTime}–${shift?.endTime}). Actual time: ${actual}.`,
-      timestamp: new Date().toISOString(),
-      icon:      'schedule',
-      employeeId: emp?.id,
-    });
-  }
-
-  // Use the validated employee info from the store (for clock-in metadata only —
-  // do NOT reveal the name on the UI until backend authentication succeeds).
-  const validatedEmployee = clockValidation.employee || null;
-
   try {
-    // Authenticate against the backend — this is the ONLY gate that reveals identity.
-    const loginName = validatedEmployee ? validatedEmployee.name : (selectedStaff?.name || '');
+    // Authenticate against the backend. The backend strictly enforces that
+    // only users with an active shift (or superadmins) can login.
+    const loginName = selectedStaff?.name || '';
     const { role } = await login(loginName, pin);
 
-    // ── Backend auth succeeded: NOW it's safe to reveal the staff identity ──
+    // ── Backend auth succeeded ──
     isPinAuthenticated = true;
-
-    if (validatedEmployee) {
-      selectedStaff = {
-        name: validatedEmployee.name,
-        shift: clockValidation.shift
-          ? `${clockValidation.shift.startTime} – ${clockValidation.shift.endTime}`
-          : selectedStaff.shift,
-        pin: validatedEmployee.pin,
-        role: validatedEmployee.role,
-        id: validatedEmployee.id,
-      };
-
-      // Clock in only after successful backend auth
-      staffStore.clockIn(selectedStaff.id, 'PIN', clockValidation.shift);
-    }
-
-    // Set the active server / header identity from the authenticated token
-    // (authoritative) rather than the locally matched roster record.
+    
+    // Save to global app state and navigate
+    showToast('Login successful', 'success');
     bindAuthenticatedIdentity();
-
-    // Reveal authenticated user profile in the UI
-    const el = document.getElementById('screen-login');
-    if (el) {
-      const nameEl = el.querySelector('#staff-name');
-      const shiftEl = el.querySelector('#staff-shift');
-      const avatarEl = el.querySelector('#staff-selector .avatar');
-      if (nameEl) nameEl.textContent = selectedStaff.name;
-      if (shiftEl) shiftEl.textContent = selectedStaff.shift;
-      if (avatarEl) {
-        avatarEl.textContent = getInitials(selectedStaff.name);
-        avatarEl.style.background = '';
-        avatarEl.style.color = '';
-        avatarEl.classList.add('avatar--initials');
-      }
-    }
-
-    showToast(`Clocked in! Welcome, ${selectedStaff.name}!`, 'success');
-
-    // Hydrate all stores across devices
+    
+    const currentWorkspace = safeGetStorage('rms_workspace') || 'restaurant';
+    window.dispatchEvent(new CustomEvent('app:login', { detail: { role, workspace: currentWorkspace } }));
+    
     await bootstrapApp();
+    navigate(defaultScreenForRole(role));
 
-    // Delay navigation so the user can see their revealed profile block
-    setTimeout(() => {
-      navigate(defaultScreenForRole(role));
-    }, 1200);
   } catch (err) {
-    showToast(err.message || 'Invalid PIN', 'error');
-    isPinAuthenticated = false;
     pin = '';
     const el = document.getElementById('screen-login');
     if (el) updatePinDots(el);
+    
+    // Handle specific errors cleanly
+    let errMsg = err.message || 'Login failed';
+    if (errMsg.includes('403') || errMsg.includes('NOT_CLOCKED_IN') || errMsg.includes('clock in via the Timeclock')) {
+      errMsg = 'You must clock in via the Timeclock before logging into the POS.';
+    } else if (errMsg.includes('401') || errMsg.toLowerCase().includes('invalid')) {
+      errMsg = 'Invalid PIN.';
+    }
+    
+    showToast(errMsg, 'error', 6000);
   }
 }
+
 
 function updatePinDots(el) {
   for (let i = 0; i < PIN_LENGTH; i++) {

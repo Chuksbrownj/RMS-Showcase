@@ -298,16 +298,50 @@ function normalizePayload(tableName, data) {
 function buildUpsertStatement(config, rawData) {
   const tableName = getTableName(config);
   const data = normalizePayload(tableName, rawData);
+  
+  let deltaQuantity = undefined;
+  if (data.delta_quantity !== undefined) {
+    deltaQuantity = data.delta_quantity;
+    delete data.delta_quantity;
+    delete data.quantity;
+  }
+
   const keys = Object.keys(data).filter((k) => config.columns.includes(k));
-  if (keys.length === 0) {
+  const pk = config.primaryKey;
+
+  if (keys.length === 0 && deltaQuantity === undefined) {
     throw new Error("No valid columns in payload");
+  }
+
+  if (keys.length === 0 && deltaQuantity !== undefined) {
+      return {
+          sql: `UPDATE ${tableName} SET quantity = quantity + ?, updated_at = ? WHERE ${pk} = ?`,
+          args: [deltaQuantity, Math.floor(Date.now() / 1000), data[pk] || rawData[pk]]
+      };
   }
 
   const placeholders = keys.map(() => "?").join(", ");
   const columns = keys.join(", ");
   const values = keys.map((k) => data[k]);
 
-  const sql = `INSERT OR REPLACE INTO ${tableName} (${columns}) VALUES (${placeholders})`;
+  let sql = `INSERT INTO ${tableName} (${columns}) VALUES (${placeholders}) ON CONFLICT(${pk}) DO UPDATE SET `;
+  const updateSet = [];
+  for (const k of keys) {
+    if (k !== pk) {
+      updateSet.push(`${k} = excluded.${k}`);
+    }
+  }
+  
+  if (deltaQuantity !== undefined) {
+     updateSet.push(`quantity = ${tableName}.quantity + ${deltaQuantity}`);
+  }
+  
+  if (updateSet.length === 0) {
+      sql = `INSERT OR IGNORE INTO ${tableName} (${columns}) VALUES (${placeholders})`;
+  } else {
+      sql += updateSet.join(", ");
+  }
+
   return { sql, args: values };
 }
 
@@ -325,26 +359,19 @@ function getTableName(config) {
  * Upsert a single record using INSERT OR REPLACE.
  */
 async function upsertRecord(db, config, rawData) {
-  const tableName = getTableName(config);
-  const data = normalizePayload(tableName, rawData);
-  const keys = Object.keys(data).filter((k) => config.columns.includes(k));
-  if (keys.length === 0) {
-    return jsonResponse({ error: "No valid columns in payload" }, 400);
+  try {
+    const { sql, args } = buildUpsertStatement(config, rawData);
+    const stmt = db.prepare(sql).bind(...args);
+    const result = await stmt.run();
+
+    if (result.error) {
+      return jsonResponse({ error: result.error }, 500);
+    }
+
+    return jsonResponse({ success: true, meta: result.meta }, 200);
+  } catch (err) {
+    return jsonResponse({ error: err.message }, 400);
   }
-
-  const placeholders = keys.map(() => "?").join(", ");
-  const columns = keys.join(", ");
-  const values = keys.map((k) => data[k]);
-
-  const sql = `INSERT OR REPLACE INTO ${tableName} (${columns}) VALUES (${placeholders})`;
-  const stmt = db.prepare(sql).bind(...values);
-  const result = await stmt.run();
-
-  if (result.error) {
-    return jsonResponse({ error: result.error }, 500);
-  }
-
-  return jsonResponse({ success: true, meta: result.meta }, 200);
 }
 
 /**

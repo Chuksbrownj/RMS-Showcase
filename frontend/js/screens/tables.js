@@ -683,6 +683,9 @@ function renderTableDrawer(tableId) {
                 <div style="font-size: 12px; color: var(--color-on-surface-variant); margin-bottom: 10px;">
                   ${o.items ? o.items.length : 0} items
                 </div>
+                <button class="btn btn-secondary btn-sm btn-full drawer-action" data-action="view-order-items" data-order-id="${o.order_id}" data-table-id="${t.id}" style="margin-bottom:4px;">
+                  <span class="material-symbols-outlined" style="font-size:16px; margin-right:4px; vertical-align:middle;">receipt_long</span> View Items
+                </button>
                 <button class="btn btn-primary btn-sm btn-full drawer-action" data-action="settle-order" data-order-id="${o.order_id}" data-table-id="${t.id}" style="background:#FFB703; color:#412d00; font-weight:700;">
                   <span class="material-symbols-outlined" style="font-size:16px; margin-right:4px; vertical-align:middle;">payments</span> Settle Order
                 </button>
@@ -1511,6 +1514,58 @@ async function handleDrawerAction(action, tableId, el, statusOverride, orderId) 
           showToast(e.message, 'error');
         }
       });
+      break;
+    }
+    case 'view-order-items': {
+      const o = t.active_orders?.find(ord => ord.order_id === orderId);
+      if (!o || !o.items || o.items.length === 0) {
+        showToast(`No items found for this order.`, 'warning');
+        break;
+      }
+      
+      let itemsHtml = o.items.map(i => `
+        <div style="display:flex; justify-content:space-between; padding:8px 0; border-bottom:1px solid var(--color-surface-container-high);">
+          <div>
+            <div style="font-weight:700; color:var(--color-on-surface); font-size:14px;">${i.qty || i.quantity || 1}x ${i.name || i.item?.name || 'Item'}</div>
+            ${i.notes ? `<div style="font-size:11px; color:var(--color-on-surface-variant); font-style:italic;">Note: ${i.notes}</div>` : ''}
+          </div>
+          <div style="font-family:var(--font-mono); font-weight:700; color:var(--color-on-surface);">
+            ${formatCurrency(((i.unit_price || i.price || i.sellingPrice || i.item?.sellingPrice || 0) * (i.qty || i.quantity || 1)) - (i.discount || 0))}
+          </div>
+        </div>
+      `).join('');
+
+      const modalHtml = `
+        <div class="modal-overlay" id="view-items-modal" style="position:fixed; top:0; left:0; right:0; bottom:0; background:rgba(0,0,0,0.5); display:flex; align-items:center; justify-content:center; z-index:9999;" onclick="if(event.target === this) this.remove()">
+          <div style="background:var(--color-surface); padding:24px; border-radius:16px; width:90%; max-width:400px; max-height:80vh; overflow-y:auto; box-shadow: 0 10px 30px rgba(0,0,0,0.5);">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
+              <h3 style="margin:0; font-weight:800; color:var(--color-on-surface);">Order #${o.order_id} Items</h3>
+              <button class="btn-icon" onclick="document.getElementById('view-items-modal').remove()">
+                <span class="material-symbols-outlined">close</span>
+              </button>
+            </div>
+            <div style="margin-bottom:16px;">
+              ${itemsHtml}
+            </div>
+            ${o.tax > 0 ? `
+              <div style="display:flex; justify-content:space-between; align-items:center; padding-top:16px; border-top:2px dashed var(--color-surface-container-high);">
+                <span style="font-weight:600; font-size:14px; color:var(--color-on-surface-variant);">Subtotal</span>
+                <span style="font-family:var(--font-mono); font-weight:700; font-size:14px;">${formatCurrency(o.subtotal || o.total - o.tax)}</span>
+              </div>
+              <div style="display:flex; justify-content:space-between; align-items:center; padding-top:8px;">
+                <span style="font-weight:600; font-size:14px; color:var(--color-on-surface-variant);">VAT/Tax</span>
+                <span style="font-family:var(--font-mono); font-weight:700; font-size:14px;">${formatCurrency(o.tax)}</span>
+              </div>
+            ` : ''}
+            <div style="display:flex; justify-content:space-between; align-items:center; padding-top:16px; ${o.tax > 0 ? 'margin-top:8px; border-top:1px solid var(--color-surface-container-high);' : 'border-top:2px dashed var(--color-surface-container-high);'}">
+              <span style="font-weight:700;">Total</span>
+              <span style="font-family:var(--font-mono); font-weight:900; font-size:18px;">${formatCurrency(o.total)}</span>
+            </div>
+            <button class="btn btn-primary btn-full" onclick="document.getElementById('view-items-modal').remove()" style="margin-top:16px;">Close</button>
+          </div>
+        </div>
+      `;
+      document.body.insertAdjacentHTML('beforeend', modalHtml);
       break;
     }
     case 'settle-order': {

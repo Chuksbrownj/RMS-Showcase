@@ -39,10 +39,10 @@
   <script src="/js/boot.js"></script>
 
   <!-- CSS -->
-  <link rel="stylesheet" href="/css/tokens.css">
-  <link rel="stylesheet" href="/css/base.css">
-  <link rel="stylesheet" href="/css/components.css">
-  <link rel="stylesheet" href="/css/layout.css">
+  <link rel="stylesheet" href="/css/tokens.css?v=2">
+  <link rel="stylesheet" href="/css/base.css?v=2">
+  <link rel="stylesheet" href="/css/components.css?v=2">
+  <link rel="stylesheet" href="/css/layout.css?v=2">
   
 
 
@@ -162,6 +162,11 @@
           Offline
         </div>
         <div id="header-clock" class="top-header__clock">--:--</div>
+        
+        <button id="header-timeclock-btn" title="Clock In/Out via Fingerprint" style="background:transparent; border:none; color:var(--color-on-surface-variant); cursor:pointer; padding:8px; display:flex; align-items:center; justify-content:center; border-radius:50%; margin-left:8px; transition: transform 0.2s, color 0.2s;">
+          <span class="material-symbols-outlined" style="font-size:22px;">fingerprint</span>
+        </button>
+
         <div id="workspace-selector-container" style="display:flex;align-items:center;gap:12px;padding-left:20px;border-left:1px solid var(--color-surface-container-high);"></div>
         <div style="display:flex;align-items:center;gap:12px;padding-left:20px;border-left:1px solid var(--color-surface-container-high);">
           <div style="text-align:right;">
@@ -225,9 +230,9 @@
           <img id="sidebar-brand-badge-img" src="" alt="" style="display:none;">
           <span id="sidebar-brand-badge-name" class="sidebar-text"></span>
         </div>
-        <a href="#" id="logout-btn" class="sidebar__nav-link">
+        <button type="button" id="logout-btn" class="sidebar__nav-link" style="border:none; background:none; cursor:pointer; font-family:inherit; text-align:left; width:100%;">
           <span class="material-symbols-outlined">logout</span> <span class="sidebar-text">End Shift</span>
-        </a>
+        </button>
       </div>
     </aside>
 
@@ -276,10 +281,10 @@
         <span class="material-symbols-outlined">monitor</span>
         <span>CFD</span>
       </a>
-      <a href="#" class="bottom-nav__item" id="mobile-logout-btn">
+      <button type="button" class="bottom-nav__item" id="mobile-logout-btn" style="border:none; background:none; cursor:pointer; font-family:inherit;">
         <span class="material-symbols-outlined">logout</span>
         <span>Exit</span>
-      </a>
+      </button>
     </nav>
 
   </div>
@@ -299,7 +304,7 @@
     import './js/utils/storage.js';
     import './js/utils/cartMath.js';
   </script>
-  <script type="module" src="js/main.js"></script>
+  <script type="module" src="js/main.js?v=3"></script>
 
 </body>
 </html>

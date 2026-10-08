@@ -47,7 +47,7 @@ func NewOrderService(catalog PriceCatalog) *OrderService {
 	return &OrderService{catalog: catalog, taxRate: defaultTaxRate}
 }
 
-func (s *OrderService) CreateOrder(req models.CreateOrderRequest) (*models.MasterOrder, error) {
+func (s *OrderService) CreateOrder(req models.CreateOrderRequest, taxRate float64) (*models.MasterOrder, error) {
 	if len(req.Items) == 0 {
 		return nil, fmt.Errorf("order must contain at least one item")
 	}
@@ -144,7 +144,7 @@ func (s *OrderService) splitIntoSubTickets(orderID string, workspaceID models.Wo
 	return nil
 }
 
-func (s *OrderService) AppendItemsToOrder(order *models.MasterOrder, reqItems []models.OrderItemRequest) (*models.MasterOrder, []models.SubTicket, error) {
+func (s *OrderService) AppendItemsToOrder(order *models.MasterOrder, reqItems []models.OrderItemRequest, taxRate float64) (*models.MasterOrder, []models.SubTicket, error) {
 	if len(reqItems) == 0 {
 		return nil, nil, fmt.Errorf("must provide items to append")
 	}
@@ -162,13 +162,13 @@ func (s *OrderService) AppendItemsToOrder(order *models.MasterOrder, reqItems []
 	order.SubTickets = append(order.SubTickets, newSubTickets...)
 
 	order.Subtotal = round2(order.Subtotal + addedSubtotal)
-	order.Tax = round2(order.Subtotal * s.taxRate)
+	order.Tax = round2(order.Subtotal * taxRate)
 	order.Total = round2(order.Subtotal + order.Tax)
 
 	return order, newSubTickets, nil
 }
 
-func (s *OrderService) UpdateOrderItems(order *models.MasterOrder, newItems []models.OrderItemRequest) (*models.MasterOrder, []models.SubTicket, []models.OrderItem, error) {
+func (s *OrderService) UpdateOrderItems(order *models.MasterOrder, newItems []models.OrderItemRequest, taxRate float64) (*models.MasterOrder, []models.SubTicket, []models.OrderItem, error) {
 	if len(newItems) == 0 {
 		return nil, nil, nil, fmt.Errorf("must provide items to update")
 	}
@@ -241,7 +241,7 @@ func (s *OrderService) UpdateOrderItems(order *models.MasterOrder, newItems []mo
 	}
 
 	order.Subtotal = round2(newSubtotal)
-	order.Tax = round2(order.Subtotal * s.taxRate)
+	order.Tax = round2(order.Subtotal * taxRate)
 	order.Total = round2(order.Subtotal + order.Tax)
 
 	return order, newSubTickets, diffItems, nil

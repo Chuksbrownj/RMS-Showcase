@@ -40,9 +40,10 @@ const DEFAULT_SETTINGS = {
   },
 
   // ── Workspace Settings (per-workspace configuration) ──
-  workspaces: {
+  settingsByWorkspace: {
     // Restaurant workspace settings
     RESTAURANT: {
+      businessName: 'Midnight Service (Restaurant)',
       taxRate: 5.0,
       taxInclusive: false,
       printer: 'epson_tm_t88',
@@ -51,9 +52,15 @@ const DEFAULT_SETTINGS = {
       operationalPreferences: {},
       tablesVisible: true,
       kdsConfig: {},
+      bankDetails: {
+        bankName: 'Midnight Bank',
+        accountName: 'Midnight Service Ltd',
+        accountNumber: '0123456789'
+      }
     },
     // Bar & Grill workspace settings
     BAR_GRILL: {
+      businessName: 'Midnight Service (Bar)',
       taxRate: 5.0,
       taxInclusive: false,
       printer: 'epson_tm_t88',
@@ -62,6 +69,11 @@ const DEFAULT_SETTINGS = {
       operationalPreferences: {},
       tablesVisible: true,
       kdsConfig: {},
+      bankDetails: {
+        bankName: 'Midnight Bank',
+        accountName: 'Midnight Service Ltd',
+        accountNumber: '0123456789'
+      }
     },
   },
 
@@ -182,8 +194,7 @@ class SettingsStore {
     this.state = this._load();
     this._isBatching = false;
     ws.on('SETTINGS_UPDATED', (payload) => {
-      this.state = { ...this.state, ...payload };
-      this._notifyLocally();
+      this.syncFromBackend().catch(err => console.warn(err));
     });
 
     // ── Workspace-change listener ───────────────────────────────────────────
@@ -209,13 +220,13 @@ class SettingsStore {
         if (parsed && typeof parsed === 'object') {
           // Merge with defaults to handle new fields added in updates
           // Support legacy flat structure and new structured structure
-          const workspaceSettings = parsed.workspaces || {};
+          const workspaceSettings = parsed.settingsByWorkspace || parsed.workspaces || {};
           return {
             global: { ...DEFAULT_SETTINGS.global, ...(parsed.global || parsed.general || {}) },
-            workspaces: {
-              ...DEFAULT_SETTINGS.workspaces,
-              RESTAURANT: { ...DEFAULT_SETTINGS.workspaces.RESTAURANT, ...(workspaceSettings.RESTAURANT || parsed.workspace_restaurant || {}) },
-              BAR_GRILL: { ...DEFAULT_SETTINGS.workspaces.BAR_GRILL, ...(workspaceSettings.BAR_GRILL || parsed.workspace_bar_grill || {}) },
+            settingsByWorkspace: {
+              ...DEFAULT_SETTINGS.settingsByWorkspace,
+              RESTAURANT: { ...DEFAULT_SETTINGS.settingsByWorkspace.RESTAURANT, ...(workspaceSettings.RESTAURANT || parsed.workspace_restaurant || {}) },
+              BAR_GRILL: { ...DEFAULT_SETTINGS.settingsByWorkspace.BAR_GRILL, ...(workspaceSettings.BAR_GRILL || parsed.workspace_bar_grill || {}) },
             },
             kitchen: { ...DEFAULT_SETTINGS.kitchen, ...(parsed.kitchen || parsed.hardware || {}) },
             taxes: { ...DEFAULT_SETTINGS.taxes, ...(parsed.taxes || {}) },
@@ -248,9 +259,7 @@ class SettingsStore {
         // Debounce backend sync to prevent rapid-fire updates
         if (this._syncTimeout) clearTimeout(this._syncTimeout);
         this._syncTimeout = setTimeout(() => {
-          // Only send flat keys that are safe to compare on the backend.
-          // Sending full nested objects causes false "changes" due to
-          // JSON key ordering, injected fields (tunnel URL), etc.
+          // Send all nested objects to backend to ensure global sync across all workspaces
           const payload = {
             business_name:   state.global?.businessName,
             currency_symbol: state.global?.currencySymbol,
@@ -259,6 +268,13 @@ class SettingsStore {
             phone:           state.global?.phone,
             email:           state.global?.email,
             address:         state.global?.address,
+            global:          state.global,
+            settingsByWorkspace: state.settingsByWorkspace,
+            kitchen:         state.kitchen,
+            taxes:           state.taxes,
+            receipts:        state.receipts,
+            hardware:        state.hardware,
+            cfd:             state.cfd,
           };
           updateSettings(payload).catch(() => {});
         }, 2000); // 2-second debounce
@@ -299,12 +315,13 @@ class SettingsStore {
 
         // Also handle nested blobs if full settings were previously saved
         if (data.global)   merged.global   = { ...merged.global, ...data.global };
-        if (data.workspaces) {
-          if (data.workspaces.RESTAURANT) {
-            merged.workspaces.RESTAURANT = { ...merged.workspaces.RESTAURANT, ...data.workspaces.RESTAURANT };
+        if (data.settingsByWorkspace || data.workspaces) {
+          const wsData = data.settingsByWorkspace || data.workspaces;
+          if (wsData.RESTAURANT) {
+            merged.settingsByWorkspace.RESTAURANT = { ...merged.settingsByWorkspace.RESTAURANT, ...wsData.RESTAURANT };
           }
-          if (data.workspaces.BAR_GRILL) {
-            merged.workspaces.BAR_GRILL = { ...merged.workspaces.BAR_GRILL, ...data.workspaces.BAR_GRILL };
+          if (wsData.BAR_GRILL) {
+            merged.settingsByWorkspace.BAR_GRILL = { ...merged.settingsByWorkspace.BAR_GRILL, ...wsData.BAR_GRILL };
           }
         }
         if (data.kitchen) merged.kitchen = { ...merged.kitchen, ...data.kitchen };
@@ -391,11 +408,11 @@ class SettingsStore {
 
   getWorkspaceSettings(workspaceId = null) {
     const ws = workspaceId || this.getCurrentWorkspace();
-    if (!ws || !this.state.workspaces[ws]) {
+    if (!ws || !this.state.settingsByWorkspace[ws]) {
       // Fall back to RESTAURANT settings if workspace not found
-      return { ...this.state.workspaces.RESTAURANT };
+      return { ...this.state.settingsByWorkspace.RESTAURANT };
     }
-    return { ...this.state.workspaces[ws] };
+    return { ...this.state.settingsByWorkspace[ws] };
   }
 
   getKitchen() { return { ...this.state.kitchen }; }
@@ -439,33 +456,36 @@ class SettingsStore {
     };
   }
 
-  getCFD() {
-    const cfd = { ...this.state.cfd };
-    cfd.carouselImages = [...(cfd.carouselImages || [])];
-    cfd.bankAccounts = (cfd.bankAccounts || []).map(b => ({ ...b }));
-    return cfd;
+  getCFD(workspaceId = null) {
+    // Per-workspace CFD overrides win so a BAR_GRILL display can carry its own
+    // welcome message, QR code and bank accounts (needed when two users run
+    // displays for different workspaces at the same time).
+    const wsSettings = this.getWorkspaceSettings(workspaceId);
+    const wsCFD = wsSettings.cfd && typeof wsSettings.cfd === 'object' ? wsSettings.cfd : null;
+    const base = wsCFD ? { ...this.state.cfd, ...wsCFD } : { ...this.state.cfd };
+    base.carouselImages = [...(base.carouselImages || [])];
+    base.bankAccounts = (base.bankAccounts || []).map(b => ({ ...b }));
+    return base;
   }
 
   // Legacy getters for backwards compatibility
-  getBankDetails() { return this.state.global.bankDetails || { bankName: '', accountName: '', accountNumber: '' }; }
-  getBusinessName() { return this.state.global.businessName || 'Restaurant'; }
+  getBankDetails() {
+    const wsSettings = this.getWorkspaceSettings();
+    return wsSettings.bankDetails || this.state.global.bankDetails || { bankName: '', accountName: '', accountNumber: '' };
+  }
+  getBusinessName() {
+    const wsSettings = this.getWorkspaceSettings();
+    return wsSettings.businessName || this.state.global.businessName || 'Restaurant';
+  }
   getReceiptHeader() { return this.state.receipts?.headerMessage || ''; }
   getReceiptFooter() { return this.state.receipts?.footerMessage || ''; }
   isCashDrawerEnabled() { return !!this.state.hardware?.cashDrawerEnabled; }
   getCurrencySymbol() { return this.state.global.currencySymbol || '₦'; }
   getTaxRate(workspaceId = null) {
-    // The VAT rate saved in Settings → VAT Configuration (state.taxes.globalTaxRate)
-    // is the single source of truth for POS, CFD, and receipt math.
-    // Read it first so the user's configured value — including an explicit
-    // 0% (no VAT) — is never shadowed by the per-workspace default (5.0).
-    const configured = Number(
-      this.state.taxes?.globalTaxRate ?? this.state.global.defaultTaxRate ?? NaN
-    );
-    if (!Number.isNaN(configured)) return configured;
-    // Fallback: per-workspace rate only when no global value exists at all.
     const ws = this.getWorkspaceSettings(workspaceId);
     const wsRate = Number(ws.taxRate);
-    return Number.isNaN(wsRate) ? 0 : wsRate;
+    if (!Number.isNaN(wsRate)) return wsRate;
+    return Number(this.state.global.defaultTaxRate ?? 5.0);
   }
   isTaxInclusive(workspaceId = null) {
     const ws = this.getWorkspaceSettings(workspaceId);
@@ -490,11 +510,11 @@ class SettingsStore {
 
   updateWorkspaceSettings(workspaceId, updates) {
     if (!workspaceId) workspaceId = this.getCurrentWorkspace();
-    if (!workspaceId || !this.state.workspaces[workspaceId]) {
+    if (!workspaceId || !this.state.settingsByWorkspace[workspaceId]) {
       console.warn('[SettingsStore] Cannot update settings for unknown workspace:', workspaceId);
       return;
     }
-    this.state.workspaces[workspaceId] = { ...this.state.workspaces[workspaceId], ...updates };
+    this.state.settingsByWorkspace[workspaceId] = { ...this.state.settingsByWorkspace[workspaceId], ...updates };
     this._notify();
   }
 
@@ -573,16 +593,19 @@ class SettingsStore {
 
   /* ── Convenience Getters for Other Modules ─────────────────────────────── */
 
-  getCFDCarouselImages() {
-    return [...(this.state.cfd.carouselImages || [])].sort((a, b) => (a.order || 0) - (b.order || 0));
+  getCFDCarouselImages(workspaceId = null) {
+    const cfd = this.getCFD(workspaceId);
+    return [...(cfd.carouselImages || [])].sort((a, b) => (a.order || 0) - (b.order || 0));
   }
 
-  getCFDWelcomeMessage() {
-    return this.state.cfd.welcomeMessage || 'Welcome';
+  getCFDWelcomeMessage(workspaceId = null) {
+    const cfd = this.getCFD(workspaceId);
+    return cfd.welcomeMessage || this.state.cfd.welcomeMessage || 'Welcome';
   }
 
-  getCFDTransitionSpeed() {
-    return this.state.cfd.transitionSpeed || 5000;
+  getCFDTransitionSpeed(workspaceId = null) {
+    const cfd = this.getCFD(workspaceId);
+    return cfd.transitionSpeed || this.state.cfd.transitionSpeed || 5000;
   }
 
   isCFDQREnabled() {
@@ -590,6 +613,16 @@ class SettingsStore {
   }
 
   getBankDetails() {
+    const wsSettings = this.getWorkspaceSettings();
+    if (wsSettings && wsSettings.bankDetails && wsSettings.bankDetails.bankName) {
+      return {
+        bankName: wsSettings.bankDetails.bankName || '',
+        accountNumber: wsSettings.bankDetails.accountNumber || '',
+        accountName: wsSettings.bankDetails.accountName || '',
+        showBankDetailsOnCFD: this.state.cfd.showBankDetailsOnCFD !== false,
+        bankAccounts: [wsSettings.bankDetails],
+      };
+    }
     const accounts = this.getBankAccounts();
     const primary = accounts[0] || {};
     return {
@@ -601,8 +634,17 @@ class SettingsStore {
     };
   }
 
-  getBankAccounts() {
-    const cfd = this.state.cfd || {};
+  getBankAccounts(workspaceId = null) {
+    // Workspace-specific accounts take precedence so each workspace's display
+    // shows the account customers should actually transfer to.
+    const wsSettings = this.getWorkspaceSettings(workspaceId);
+    const wsAccounts = wsSettings.cfd && Array.isArray(wsSettings.cfd.bankAccounts)
+      ? wsSettings.cfd.bankAccounts
+      : null;
+    if (wsAccounts && wsAccounts.length > 0) {
+      return wsAccounts.map(b => ({ ...b }));
+    }
+    const cfd = this.getCFD(workspaceId) || {};
     if (Array.isArray(cfd.bankAccounts) && cfd.bankAccounts.length > 0) {
       return cfd.bankAccounts.map(b => ({ ...b }));
     }

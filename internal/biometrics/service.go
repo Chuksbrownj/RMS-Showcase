@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -36,11 +37,36 @@ type Service struct {
 }
 
 func NewService(db database.DB, projectRoot string) *Service {
-	// The executable must be in the specified path
-	exePath := filepath.Join(projectRoot, "zk900-win-test-full", "zk9500-win-test-full", "zk9500-attendance.exe")
+	// Robustly locate the executable
+	exePathStr := ""
+	exeSelf, err := os.Executable()
+	var exeDir string
+	if err == nil {
+		exeDir = filepath.Dir(exeSelf)
+	}
+
+	for _, cand := range []string{
+		filepath.Join(os.TempDir(), "rms_bin", "zk9500"),
+		filepath.Join(projectRoot, "zk900-win-test-full", "zk9500-win-test-full"),
+		filepath.Join(exeDir, "zk900-win-test-full", "zk9500-win-test-full"),
+		filepath.Join(projectRoot, "..", "zk900-win-test-full", "zk9500-win-test-full"),
+		filepath.Join(exeDir, "..", "zk900-win-test-full", "zk9500-win-test-full"),
+	} {
+		testPath := filepath.Join(cand, "zk9500-attendance.exe")
+		if _, statErr := os.Stat(testPath); statErr == nil {
+			exePathStr = testPath
+			break
+		}
+	}
+
+	if exePathStr == "" {
+		// Fallback to the original default if we really can't find it
+		exePathStr = filepath.Join(projectRoot, "zk900-win-test-full", "zk9500-win-test-full", "zk9500-attendance.exe")
+	}
+
 	return &Service{
 		db:      db,
-		exePath: exePath,
+		exePath: exePathStr,
 	}
 }
 

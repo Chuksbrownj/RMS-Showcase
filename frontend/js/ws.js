@@ -21,6 +21,7 @@
  */
 
 import { getToken, getCurrentUser, getWorkspaceId as authGetWorkspaceId } from './auth.js';
+import { tagCfdPayload } from './utils/cfdSession.js';
 
 const WS_DEFAULT_BACKEND_PORT = '8080';
 
@@ -185,19 +186,42 @@ class WSClient {
 
   /** Send a message. Queues it if offline. */
   send(data) {
-    // GUARD: Only the local EPOS system (or client EPOS) should broadcast CFD cart updates.
-    // Tablets connected via tunneling must not overwrite the CFD or pole display.
-    if (data && data.type === 'CFD_CART_UPDATE') {
-      const host = window.location.hostname;
+    // GUARD: only a genuine POS register may broadcast cart updates, so a kiosk
+    // or viewer page cannot inject fake carts. Previously this compared the
+    // hostname against localhost, which rejected every remote POS terminal
+    // (peer-tunnelled register, tablet) and silently made multi-user CFD
+    // impossible. The register itself proves identity with its JWT, so key the
+    // guard off an authenticated session instead of the host.
+    if (data && (data.type === 'CFD_CART_UPDATE' || data.type === 'CLEAR_CART' || data.type === 'CART_UPDATED')) {
       const isEpos = new URLSearchParams(window.location.search).get('is_epos') === '1';
-      if (host !== 'localhost' && host !== '127.0.0.1' && !isEpos) {
-        return; // Drop silently
+      const host = window.location.hostname;
+      const isLocal = host === 'localhost' || host === '127.0.0.1';
+      const hasRegisterSession = !!(getToken() && getCurrentUser());
+      if (!isEpos && !isLocal && !hasRegisterSession) {
+        return; // Drop silently — not a POS terminal
       }
     }
 
     // Tag cart/display payloads with the active workspace so hardware clients
     // (rms-client rear LED pole display) and the graphical CFD can filter them.
     // Never overwrite a workspace already set by the caller (posStore does so).
+    // Tag every payload that can move or clear a customer display with the owning POS
+    // terminalId (+ sessionId and workspace). A CFD ignores anything whose
+    // terminalId is not the one it was launched with, which is what keeps two
+    // registers in the same workspace from overwriting each other's display.
+    //
+    // Payment events are included: they retire a cart, so they must obey the same
+    // pairing — otherwise one terminal's payment could blank another's screen.
+    const CFD_PAIRED_TYPES = [
+      'CFD_CART_UPDATE', 'CLEAR_CART', 'CART_UPDATED',
+      'CFD_PAYMENT_SUCCESS', 'PAYMENT_COMPLETED', 'CHECKOUT_COMPLETE',
+    ];
+
+    if (data && CFD_PAIRED_TYPES.includes(data.type)
+        && data.payload && typeof data.payload === 'object') {
+      data = { ...data, payload: tagCfdPayload(data.payload, this.getWorkspaceId() || '') };
+    }
+
     if (data && data.type === 'CFD_CART_UPDATE' && data.payload && typeof data.payload === 'object') {
       let p = data.payload;
       if (!p.workspace) {

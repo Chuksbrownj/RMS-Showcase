@@ -41,8 +41,26 @@ func (h *Handler) Upgrade(c *fiber.Ctx) error {
 	if clientType == "CFD" || clientType == "PROXY" {
 		log.Printf("[WS Upgrade] Allowing bypass for clientType: %s", clientType)
 		wsCtx := &ClientWorkspace{IsGlobal: true, Role: models.RoleWaiter}
+
+		// A customer display is unauthenticated (it lives in an isolated browser
+		// profile), so it cannot carry a JWT. It does, however, declare WHICH
+		// workspace it is displaying via ?ws=RESTAURANT|BAR_GRILL. Honour that so a
+		// Restaurant screen never shows Bar & Grill prices — without it the
+		// multi-session cart fan-out below would leak across workspaces.
+		if clientType == "CFD" {
+			requested := strings.ToUpper(strings.TrimSpace(c.Query("ws", "")))
+			if requested == "" {
+				requested = strings.ToUpper(strings.TrimSpace(c.Query("workspace_id", "")))
+			}
+			if models.IsValidWorkspace(models.WorkspaceID(requested)) {
+				wsCtx.WorkspaceID = models.WorkspaceID(requested)
+				wsCtx.IsGlobal = false
+			}
+		}
+
 		c.Locals("ws_workspace_ctx", wsCtx)
 		c.Locals("user_role", string(wsCtx.Role))
+		c.Locals("workspace_id", string(wsCtx.WorkspaceID))
 		return c.Next()
 	}
 

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -34,6 +35,8 @@ const (
 	EventPrinterDiscover       EventType = "PRINTER_DISCOVER_REQUEST"
 	EventPrinterDiscoverResp   EventType = "PRINTER_DISCOVER_RESPONSE"
 	EventPrinterProxyJob       EventType = "PRINTER_JOB_PROXY"
+	EventUserClockedOut        EventType = "USER_CLOCKED_OUT"
+
 )
 
 type Event struct {
@@ -56,6 +59,19 @@ func (h *Hub) BroadcastCFDCartUpdate(tableID string, payload interface{}) {
 		// Don't accidentally leak Restaurant carts to Bar & Grill clients.
 		if c.Workspace.WorkspaceID == models.WorkspaceBarGrill && c.Type == ClientCFD {
 			return false
+		}
+		// A customer display shows the whole workspace, so it must receive carts
+		// from EVERY table — that is the point of a shared display when several
+		// servers are collecting orders at once. It stays workspace-scoped: the
+		// Restaurant/Bar-Grill check above rejects the wrong workspace, and the
+		// client separates carts per session. Tablet/dashboard clients keep their
+		// tighter table affinity.
+		if c.Type == ClientCFD {
+			wsID := c.Workspace.WorkspaceID
+			if wsID == "" || c.Workspace.IsGlobal {
+				return true
+			}
+			return payloadWorkspaceOfPayload(payload) == wsID
 		}
 		return c.TargetID == tableID || c.TargetID == "" || tableID == ""
 	})
@@ -457,6 +473,21 @@ func orderWorkspaceOfPayload(payload interface{}) models.WorkspaceID {
 	return ""
 }
 
+// payloadWorkspaceOfPayload resolves the originating workspace of a CFD cart
+// broadcast. The frontend tags cart payloads with `workspace`; older clients used
+// `workspace_id`, so both are accepted. An untagged payload is treated as
+// unscoped ("") and reaches every display.
+func payloadWorkspaceOfPayload(payload interface{}) models.WorkspaceID {
+	if m, ok := payload.(map[string]interface{}); ok {
+		for _, key := range []string{"workspace", "workspace_id"} {
+			if w, ok := m[key].(string); ok && strings.TrimSpace(w) != "" {
+				return models.WorkspaceID(strings.ToUpper(strings.TrimSpace(w)))
+			}
+		}
+	}
+	return ""
+}
+
 func inventoryWorkspaceOfPayload(payload interface{}) models.WorkspaceID {
 	if payload == nil {
 		return ""
@@ -570,6 +601,12 @@ func (h *Hub) BroadcastTableUpdated(payload interface{}) {
 	}
 	h.broadcast(b, func(c *Client) bool {
 		return c.Type == ClientTablet || c.Type == ClientDashboard
+	})
+}
+
+func (h *Hub) BroadcastUserClockedOut(userID string) {
+	h.dispatchEvent(EventUserClockedOut, f.Map{"user_id": userID}, func(c *Client) bool {
+		return true // Broadcast to all connected clients
 	})
 }
 

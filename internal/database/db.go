@@ -145,8 +145,18 @@ type DB interface {
 
 	// Time & Attendance
 	GetActiveShift(staffID string) (*models.Shift, error)
+	HasCompletedShiftToday(staffID string) (bool, error)
 	CreateShift(shift *models.Shift) error
-	CloseShift(shiftID string, clockOutTime time.Time) error
+	CloseShift(shiftID string, clockOutTime time.Time, earlyLeaveMins int, isEarlyLeave bool) error
+	// ListShiftsWithLateness returns lateness-recorded shifts in a time window,
+	// scoped by workspace (empty scope = all workspaces). Backs the
+	// Salary & Lateness tab so late clock-ins are visible on every device.
+	ListShiftsWithLateness(scopeWorkspace string, fromUnix, toUnix int64) ([]models.Shift, error)
+	// GetStaffShiftWindow resolves whether staffID may clock in / log in at `now`.
+	// The window opens ClockInGraceMinutes before the scheduled start and stays
+	// open for the remainder of the shift. A staff member with no scheduled shift
+	// gets Allowed=false, HasShift=false.
+	GetStaffShiftWindow(staffID string, now time.Time) (*models.ShiftWindow, error)
 
 	// Workspaces
 	GetStaffWorkspaceID(staffID string) (string, error)

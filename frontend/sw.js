@@ -4,7 +4,9 @@
 // so every subsequent launch is near-instant with no network round-trips.
 // API calls (/api/v1/*) are always network-only (never cached).
 
-const CACHE_NAME = 'rms-pwa-cache-v30';
+// v34 — server-persisted late clock-ins so Salary & Lateness updates live and
+// without a refresh, plus the "Mins Late (H:MM:00)" column format.
+const CACHE_NAME = 'rms-pwa-cache-v34';
 
 const ASSETS = [
   // ── Shell ──────────────────────────────────────────────────────────────────
@@ -65,6 +67,7 @@ const ASSETS = [
   // ── Utility JS ─────────────────────────────────────────────────────────────
   '/js/utils/auditLogStore.js',
   '/js/utils/categoryHelper.js',
+  '/js/utils/cfdSession.js',
   '/js/utils/dashboardMetrics.js',
   '/js/utils/formatCurrency.js',
   '/js/utils/helpers.js',

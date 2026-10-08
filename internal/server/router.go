@@ -244,6 +244,11 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 		txHandler.RefundTransaction,
 	)
 
+	// Recorded lateness for the Salary & Lateness tab. Registered on `api` so it
+	// inherits the same Auth + WorkspaceContext + ScopeGuard chain as /staff,
+	// which is what scopes the rows to Restaurant or Bar & Grill.
+	api.Get("/time/lateness", attendanceHandler.Lateness)
+
 	// Staff CRUD (Admin/Manager only)
 	api.Get("/staff",
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender, models.RoleKitchenStaff),

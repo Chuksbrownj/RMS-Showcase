@@ -9,6 +9,7 @@ import { inventoryStore } from './inventoryStore.js';
 
 import { ws } from './ws.js';
 import { settingsStore } from './settingsStore.js';
+import { getSessionId, getTerminalId } from './utils/cfdSession.js';
 
 const STORAGE_KEY = 'rms_pos_state';
 const CFD_BROADCAST_CHANNEL = 'rms_cfd_sync';
@@ -376,46 +377,64 @@ class PosStore {
   }
 
   _broadcastCFDUpdate(eventType = 'CFD_CART_UPDATE', extra = {}) {
-    const tableId = this.getCurrentTable();
-    const items = this.getCurrentCart();
-    const orderNumber = this.getCurrentDisplayOrderNumber();
-    const orderType = this.getOrderType();
-    const server = this.getServer();
-    // Include workspace so hardware clients (pole display) can filter by workspace
-    const workspace = (typeof getWorkspaceId === 'function' ? getWorkspaceId() : '') || '';
-    
-    const totals = window.calculateCartTotals(items, null, 0, true);
-    const subtotal = totals.subtotal;
-    // Amount due (subtotal - discounts + VAT) — what the rear LED / CFD must show.
-    const grandTotal = this.computeGrandTotal(items);
-    
-    const payload = {
-      tableId,
-      orderNumber,
-      items,
-      subtotal,
-      total: grandTotal,
-      orderType,
-      workspace,
-      serverName: server?.name,
-      cartStatus: this.getCartStatus(tableId),
-      timestamp: Date.now(),
-      ...extra
-    };
-
-    if (cfdBroadcastChannel) {
-      try {
-        cfdBroadcastChannel.postMessage({ type: eventType, payload });
-      } catch (e) {
-        console.warn('[PosStore] Broadcast postMessage error:', e);
-      }
-    }
-
-    // Broadcast to backend via WebSocket for hardware kiosk (pole display) clients
     try {
-      ws.send({ type: eventType, payload });
-    } catch (e) {
-      console.warn('[PosStore] WebSocket broadcast error:', e);
+      const tableId = this.getCurrentTable();
+      const items = this.getCurrentCart();
+      const orderNumber = this.getCurrentDisplayOrderNumber();
+      const orderType = this.getOrderType();
+      const server = this.getServer();
+      // Include workspace so hardware clients (pole display) can filter by workspace
+      const workspace = (typeof getWorkspaceId === 'function' ? getWorkspaceId() : '') || '';
+
+      const totals = window.calculateCartTotals(items, null, 0, true);
+      const subtotal = totals.subtotal;
+      // Amount due (subtotal - discounts + VAT) — what the rear LED / CFD must show.
+      const grandTotal = this.computeGrandTotal(items);
+
+      // terminalId is the pairing key: the CFD window launched from THIS register only
+      // accepts broadcasts carrying this exact value, so a colleague's cart on another
+      // device can never take over this customer display.
+      // sessionId (operator + terminal) is kept for display labelling and for the
+      // rarer case of two operators sharing one terminal.
+      // deviceId IS the terminal id — one browser/WebView profile == one register.
+      const terminalId = getTerminalId();
+      const sessionId = getSessionId();
+
+      const payload = {
+        terminalId,
+        sessionId,
+        serverStaffId: server?.id,
+        tableId,
+        orderNumber,
+        items,
+        subtotal,
+        total: grandTotal,
+        orderType,
+        workspace,
+        serverName: server?.name,
+        cartStatus: this.getCartStatus(tableId),
+        timestamp: Date.now(),
+        deviceId: terminalId,
+        ...extra
+      };
+
+      if (cfdBroadcastChannel) {
+        try {
+          cfdBroadcastChannel.postMessage({ type: eventType, payload });
+        } catch (e) {
+          console.warn('[PosStore] Broadcast postMessage error:', e);
+        }
+      }
+
+      // Broadcast to backend via WebSocket for hardware kiosk (pole display) clients
+      try {
+        ws.send({ type: eventType, payload });
+      } catch (e) {
+        console.warn('[PosStore] WebSocket broadcast error:', e);
+      }
+    } catch (err) {
+      // Never let a display-side failure escape into a cart or login operation.
+      console.warn('[PosStore] CFD broadcast aborted:', err);
     }
   }
 
@@ -522,19 +541,36 @@ class PosStore {
     return changed;
   }
 
+  /**
+ * Announce a completed payment to the customer display(s) of THIS terminal only.
+   * Tagged with terminalId so another register's CFD ignores it and keeps its own
+   * on-screen order.
+   */
   broadcastPaymentSuccess(payload) {
-    if (cfdBroadcastChannel) {
-      try {
-        cfdBroadcastChannel.postMessage({ type: 'CFD_PAYMENT_SUCCESS', payload });
-      } catch (e) {
-        console.warn('[PosStore] Broadcast payment success error:', e);
-      }
+    if (!cfdBroadcastChannel) return;
+    const tagged = {
+      ...payload,
+      terminalId: getTerminalId(),
+      sessionId: getSessionId(),
+      workspace: (typeof getWorkspaceId === 'function' ? (getWorkspaceId() || '') : ''),
+    };
+    try {
+      cfdBroadcastChannel.postMessage({ type: 'CFD_PAYMENT_SUCCESS', payload: tagged });
+    } catch (e) {
+      console.warn('[PosStore] Broadcast payment success error:', e);
     }
   }
 
   _notify(eventType = 'CFD_CART_UPDATE', extra = {}, immediate = false) {
     this._save(this.state, immediate);
-    this._broadcastCFDUpdate(eventType, extra);
+    // Broadcasting to the customer display is a side effect. If it throws (a bad
+    // payload, a missing helper, a closed socket) the cart operation itself must
+    // still succeed — otherwise a display bug would block login and ordering.
+    try {
+      this._broadcastCFDUpdate(eventType, extra);
+    } catch (err) {
+      console.warn('[PosStore] CFD broadcast failed (cart unaffected):', err);
+    }
     if (this.isHydrating) return;
     this.listeners.forEach(cb => {
       try { cb(this.state); } catch (err) { console.error(err); }

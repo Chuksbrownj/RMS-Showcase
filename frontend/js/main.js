@@ -23,6 +23,7 @@ import { escpos, isWebSerialSupported } from './escpos.js';
 
 import { tableStore } from './tableStore.js';
 import { auditLogStore } from './utils/auditLogStore.js';
+import { getTerminalId } from './utils/cfdSession.js';
 import { biometricStore } from './biometricStore.js';
 import { notificationStore } from './notificationStore.js';
 
@@ -120,18 +121,46 @@ document.addEventListener('DOMContentLoaded', async () => {
             reg.waiting.postMessage({ type: 'SKIP_WAITING' });
           }
         }
-        // Reload the page bypassing cache
         window.location.reload(true);
       } catch (err) {
-        console.error('Hard refresh failed:', err);
-        window.location.reload(); // Fallback reload
-      } finally {
-        setTimeout(() => {
-          globalRefreshBtn.style.transform = '';
-        }, 500);
+        console.warn('Refresh failed:', err);
+        window.location.reload();
       }
     });
   }
+
+  // 2b. Setup Header Timeclock Button
+  const headerTimeclockBtn = document.getElementById('header-timeclock-btn');
+  if (headerTimeclockBtn) {
+    headerTimeclockBtn.addEventListener('click', async () => {
+      headerTimeclockBtn.disabled = true;
+      const origText = headerTimeclockBtn.innerHTML;
+      headerTimeclockBtn.innerHTML = '<span class="material-symbols-outlined" style="font-size: 18px; animation: spin 1s linear infinite;">hourglass_empty</span> Scanning...';
+      
+      showToast('Hardware Scanner Active: Place your finger firmly on the ZKTeco scanner.', 'info', 5000);
+      
+      try {
+        const res = await fetch('/api/v1/time/clock-in-biometric', { method: 'POST' });
+        const data = await res.json();
+
+        if (!res.ok) {
+          throw new Error(data.error || data.message || 'Biometric scan failed');
+        }
+        
+        if (data.clocked_out) {
+          showToast(`Clocked out successfully for ${data.staff?.name || ''}.`, 'success', 6000);
+        } else {
+          showToast(`Clocked in successfully for ${data.staff?.name || ''}.`, 'success', 6000);
+        }
+      } catch (err) {
+        showToast(err.message, 'error', 6000);
+      } finally {
+        headerTimeclockBtn.disabled = false;
+        headerTimeclockBtn.innerHTML = origText;
+      }
+    });
+  }
+
 
   // 3. Setup Pull-to-Refresh Gesture
   let touchStartY = 0;
@@ -461,8 +490,14 @@ function updateBrandUI() {
 function bindGlobalEvents() {
   // Theme Toggle Button
   const themeBtn = document.getElementById('theme-toggle-btn');
+  let lastThemeToggle = 0;
   if (themeBtn) {
-    themeBtn.addEventListener('click', () => {
+    themeBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      const now = Date.now();
+      if (now - lastThemeToggle < 300) return; // debounce double-fires
+      lastThemeToggle = now;
       const newTheme = toggleTheme();
       showToast(`Switched to ${newTheme === 'dark' ? 'Dark Mode' : 'Light Mode'}`, 'info');
     });
@@ -483,6 +518,15 @@ function bindGlobalEvents() {
       // Only hit the backend API if we are the actual Native server (localhost/127.0.0.1 and not the client proxy)
       const isNativeServer = (host === 'localhost' || host === '127.0.0.1') && !isEpos;
 
+      // Carry the active workspace AND this terminal's id into the display URL.
+      //
+      // terminalId is what pairs the CFD to the register that spawned it: the CFD
+      // ignores every broadcast that does not come from this terminal, so two staff
+      // in the same workspace each get their own independent display. Without it,
+      // James's cart overwrites Chidera's screen and vice versa.
+      const cfdWorkspace = (typeof getWorkspaceId === 'function' ? (getWorkspaceId() || '') : '').toUpperCase() || 'RESTAURANT';
+      const terminalId = getTerminalId();
+
       if (isNativeServer) {
         try {
           const token = safeGetStorage('rms_jwt');
@@ -490,7 +534,8 @@ function bindGlobalEvents() {
             method: 'POST',
             headers: {
               'Authorization': 'Bearer ' + token
-            }
+            },
+            body: JSON.stringify({ workspace: cfdWorkspace, terminal_id: terminalId })
           });
           if (!res.ok) {
             throw new Error('Failed to launch CFD. Status: ' + res.status);
@@ -502,14 +547,19 @@ function bindGlobalEvents() {
         }
       }
 
-      // For all tablets, clients, or fallback: open locally on the device itself
+      // For all tablets, clients, or fallback: open locally on the device itself.
+      // The URL carries workspace + terminalId so the display is bound to THIS
+      // register, and the window name is per-terminal so repeated launches reuse
+      // the same display instead of stacking new ones.
       const secondLeft = window.screen.width;
       const secondTop  = 0;
       const secondW    = window.screen.availWidth;
       const secondH    = window.screen.availHeight;
+
+      const cfdUrl = `${window.location.pathname}?workspace=${encodeURIComponent(cfdWorkspace)}&terminalId=${encodeURIComponent(terminalId)}#/cfd`;
       const cfdWin = window.open(
-        '#/cfd',
-        'cfd_window',
+        cfdUrl,
+        `cfd_window_${terminalId}`,
         `popup=yes,left=${secondLeft},top=${secondTop},width=${secondW},height=${secondH}`
       );
       if (cfdWin) {
@@ -523,8 +573,8 @@ function bindGlobalEvents() {
   if (mobileLogoutBtn) {
     mobileLogoutBtn.addEventListener('click', (e) => {
       e.preventDefault();
-      const logoutBtn = document.getElementById('logout-btn');
-      if (logoutBtn) logoutBtn.click();
+      e.stopImmediatePropagation();
+      handleLogoutAttempt();
     });
   }
 
@@ -559,17 +609,21 @@ function bindGlobalEvents() {
     });
   });
 
-  document.getElementById('logout-btn').addEventListener('click', (e) => {
-    e.preventDefault();
+  const logoutBtn = document.getElementById('logout-btn');
+  if (logoutBtn) {
+    logoutBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      handleLogoutAttempt();
+    });
+  }
 
+  function handleLogoutAttempt() {
     let pendingCount = 0;
     let heldCount = 0;
 
     if (typeof window.posStore !== 'undefined') {
-      // Drop zero-item ghost records first so they can never block a logout.
       try { window.posStore.purgeEmptyOrders(); } catch (err) { console.warn('[Logout] ghost purge failed', err); }
-      // Count only LIVE (not paid/cancelled/rejected/completed), NON-EMPTY orders
-      // belonging to the current staff member and workspace.
       const blockers = window.posStore.getLogoutBlockers();
       pendingCount = blockers.pendingCount;
       heldCount = blockers.heldCount;
@@ -599,10 +653,6 @@ function bindGlobalEvents() {
     const doLogout = () => {
       document.body.classList.remove('sidebar-open');
       clearSession();
-      // NOTE: the websocket is deliberately NOT closed here. Closing it dropped the
-      // terminal into an "Offline" state until the app was refreshed. The next
-      // login (initRealtime -> ws.connect) replaces it with a freshly authenticated
-      // socket for the new staff member.
       navigate('login');
     };
 
@@ -654,12 +704,13 @@ function bindGlobalEvents() {
         navigate('pos');
       }
       setTimeout(() => {
-        const pendingBtn = document.getElementById('btn-open-pending-bills');
-        if (pendingBtn) {
-          pendingBtn.click();
+        const targetBtnId = pendingCount > 0 ? 'btn-open-pending-bills' : 'btn-open-held-orders';
+        const targetBtn = document.getElementById(targetBtnId);
+        if (targetBtn) {
+          targetBtn.click();
         } else {
           const checkExist = setInterval(() => {
-            const btn = document.getElementById('btn-open-pending-bills');
+            const btn = document.getElementById(targetBtnId);
             if (btn) {
               btn.click();
               clearInterval(checkExist);
@@ -674,7 +725,7 @@ function bindGlobalEvents() {
       modal.style.display = 'none';
       doLogout();
     });
-  });
+  }
 
   // Global 401 Unauthorized Session Guard
   window.addEventListener('rms:unauthorized', () => {
@@ -1547,6 +1598,19 @@ function initRealtime() {
   });
 
   // Handle system notifications (live alerts)
+  ws.on('USER_CLOCKED_OUT', (payload) => {
+    if (payload && payload.user_id) {
+      const currentUser = getCurrentUser();
+      if (currentUser && currentUser.id === payload.user_id) {
+        showToast("You have been clocked out remotely.", "warning");
+        setTimeout(() => {
+          import('./auth.js').then(auth => auth.clearSession());
+          window.location.reload();
+        }, 1500);
+      }
+    }
+  });
+
   ws.on('SYSTEM_NOTIFICATION', (payload) => {
     if (payload) {
       if (window.notificationStore) {

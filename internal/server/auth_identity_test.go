@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/golang-jwt/jwt/v5"
@@ -32,6 +33,12 @@ func (d *identityDB) GetStaffWorkspaceID(id string) (string, error) {
 	return "", nil
 }
 func (d *identityDB) RecordAuditLog(_, _, _, _, _, _ string) error { return nil }
+
+// GetStaffShiftWindow keeps this test focused on token identity: Sarah is treated
+// as inside her clock-in window so the roster gate does not mask the assertions.
+func (d *identityDB) GetStaffShiftWindow(_ string, _ time.Time) (*models.ShiftWindow, error) {
+	return &models.ShiftWindow{HasShift: true, Allowed: true}, nil
+}
 
 func TestLoginIssuesAuthenticatedStaffIdentity(t *testing.T) {
 	m := newMockDB()

@@ -58,6 +58,60 @@ func NewHandler(
 	}
 }
 
+func getTaxRate(db database.DB, workspaceID string) float64 {
+	settings, err := db.GetSettingsScoped(workspaceID)
+	if err != nil || settings == nil {
+		return 0.0
+	}
+
+	// The frontend saves settings as: key="taxes" value={"globalTaxRate": 5.0}
+	// It also sends a flat key "tax_rate" string. Check both.
+
+	// 1. Try nested taxes.globalTaxRate (primary path)
+	if taxesRaw, ok := settings["taxes"]; ok {
+		if taxesMap, ok := taxesRaw.(map[string]interface{}); ok {
+			if tr, ok := taxesMap["globalTaxRate"]; ok {
+				switch v := tr.(type) {
+				case float64:
+					return v / 100.0
+				case int:
+					return float64(v) / 100.0
+				case string:
+					if f, err := strconv.ParseFloat(v, 64); err == nil {
+						return f / 100.0
+					}
+				}
+			}
+		}
+	}
+
+	// 2. Try flat "tax_rate" key (legacy/secondary path)
+	if tr, ok := settings["tax_rate"]; ok {
+		switch v := tr.(type) {
+		case float64:
+			return v / 100.0
+		case string:
+			if f, err := strconv.ParseFloat(v, 64); err == nil {
+				return f / 100.0
+			}
+		}
+	}
+
+	// 3. Try flat "globalTaxRate" key
+	if tr, ok := settings["globalTaxRate"]; ok {
+		switch v := tr.(type) {
+		case float64:
+			return v / 100.0
+		case string:
+			if f, err := strconv.ParseFloat(v, 64); err == nil {
+				return f / 100.0
+			}
+		}
+	}
+
+	return 0.0 // Default to 0% - no tax if not configured
+}
+
 func (h *Handler) AppendToOrder(c *fiber.Ctx) error {
 	orderID := c.Params("orderID")
 	if orderID == "" {
@@ -129,7 +183,7 @@ func (h *Handler) AppendToOrder(c *fiber.Ctx) error {
 
 	prevItemCount := len(order.Items)
 
-	updatedOrder, newSubTickets, err := h.service.AppendItemsToOrder(order, req.Items)
+	updatedOrder, newSubTickets, err := h.service.AppendItemsToOrder(order, req.Items, getTaxRate(h.db, string(order.WorkspaceID)))
 	if err != nil {
 		return fiber.NewError(fiber.StatusUnprocessableEntity, err.Error())
 	}
@@ -230,7 +284,7 @@ func (h *Handler) UpdateOrderItems(c *fiber.Ctx) error {
 		}
 	}
 
-	updatedOrder, _, diffItems, err := h.service.UpdateOrderItems(order, req.Items)
+	updatedOrder, _, diffItems, err := h.service.UpdateOrderItems(order, req.Items, getTaxRate(h.db, string(order.WorkspaceID)))
 	if err != nil {
 		return fiber.NewError(fiber.StatusUnprocessableEntity, err.Error())
 	}
@@ -266,6 +320,25 @@ func (h *Handler) UpdateOrderItems(c *fiber.Ctx) error {
 }
 
 func (h *Handler) CreateOrder(c *fiber.Ctx) error {
+	// Strict Backend Middleware Gating: Ensure the user still has an active shift
+	userID, ok := c.Locals("user_id").(string)
+	if !ok || userID == "" {
+		return fiber.NewError(fiber.StatusUnauthorized, "invalid session identity")
+	}
+
+	roleStr, _ := c.Locals("user_role").(string)
+	roleUpper := strings.ToUpper(roleStr)
+	if roleUpper != string(models.RoleAdmin) && roleUpper != string(models.RoleSuperadmin) && roleUpper != string(models.RoleAIAssistant) && userID != "system_bypass" {
+		shift, err := h.db.GetActiveShift(userID)
+		if err != nil || shift == nil {
+			// Returning 401 triggers the frontend's api.js to auto-logout the user and clear the session
+			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
+				"error":   "Shift Ended",
+				"message": "You have clocked out. You cannot create orders until you clock back in.",
+			})
+		}
+	}
+
 	var req models.CreateOrderRequest
 	if err := json.Unmarshal(c.Body(), &req); err != nil {
 		return fiber.NewError(fiber.StatusBadRequest, "invalid request body")
@@ -412,7 +485,7 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		}
 	}
 
-	order, err := h.service.CreateOrder(req)
+	order, err := h.service.CreateOrder(req, getTaxRate(h.db, string(req.WorkspaceID)))
 	if err != nil {
 		return fiber.NewError(fiber.StatusUnprocessableEntity, err.Error())
 	}
@@ -804,7 +877,8 @@ func (h *Handler) UpdateSubTicketStatus(c *fiber.Ctx) error {
 					newSubtotal += item.UnitPrice * float64(item.Quantity)
 				}
 				order.Subtotal = newSubtotal
-				order.Tax = float64(int(newSubtotal*0.10*100+0.5)) / 100 // round to 2 decimals
+				taxRate := getTaxRate(h.db, string(order.WorkspaceID))
+				order.Tax = float64(int(newSubtotal*taxRate*100+0.5)) / 100 // round to 2 decimals
 				order.Total = float64(int((order.Subtotal+order.Tax)*100+0.5)) / 100
 
 				// 4. Update the sub-ticket status directly in the order object so it persists correctly

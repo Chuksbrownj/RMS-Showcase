@@ -10,21 +10,74 @@ import { posStore } from '../posStore.js';
 import { formatCurrency } from '../formatCurrency.js';
 import { getToken, getWorkspaceId } from '../auth.js';
 
+/* ── POS pairing (read once, at module load) ───────────────────────────────── */
+
 /**
- * Workspace this display belongs to. The native (Restaurant) second-monitor CFD
- * has no session in its isolated browser profile, so it defaults to RESTAURANT.
+ * The terminal id this display is bound to, taken from the launch URL:
+ *   /?workspace=RESTAURANT&terminalId=dev_xxx#/cfd
+ *
+ * A CFD is owned by exactly one register. Only broadcasts tagged with this same
+ * terminalId may update it — that is what stops two staff in the same workspace
+ * from overwriting each other's customer display.
+ *
+ * `null` means "unpaired" (opened without going through the Launch CFD button,
+ * e.g. a bookmarked #/cfd). In that case we fall back to workspace matching so the
+ * display still works instead of going permanently blank.
+ */
+const MY_TERMINAL_ID = (() => {
+  try {
+    const raw = new URLSearchParams(window.location.search).get('terminalId');
+    return raw && raw.trim() !== '' ? raw.trim() : null;
+  } catch (_) {
+    return null;
+  }
+})();
+
+/** True when this payload came from the POS terminal that launched this display. */
+function isFromMyTerminal(payload) {
+  if (!MY_TERMINAL_ID) return true;          // unpaired → workspace filtering only
+  const t = payload && payload.terminalId;
+  if (t === undefined || t === null || t === '') return false; // untagged broadcast
+  return String(t) === MY_TERMINAL_ID;
+}
+
+/**
+ * True when the event may update THIS display.
+ *
+ * Two independent gates, both required:
+ *   1. Terminal pairing — the payload's terminalId must equal the terminalId this
+ *      display was launched with. This is the fix for cross-talk: staff on separate
+ *      devices each own their display, so James's cart can never land on Chidera's
+ *      screen.
+ *   2. Workspace — a Restaurant display never shows Bar & Grill carts.
+ */
+function isForThisDisplay(payload) {
+  if (!isFromMyTerminal(payload)) return false;
+  const w = payload && payload.workspace;
+  if (w && String(w).toUpperCase() !== getCfdWorkspace()) return false;
+  return true;
+}
+
+/**
+ * The workspace this display serves.
+ *
+ * Defaults to RESTAURANT because the native second-monitor CFD runs in an
+ * isolated browser profile with no session. A global/admin operator can launch
+ * their own display for either workspace by appending ?ws=BAR_GRILL to the URL,
+ * which is what lets two users on different workspaces each show their prices
+ * and account number at the same time.
  */
 function getCfdWorkspace() {
   let w = '';
   try { w = (typeof getWorkspaceId === 'function' ? getWorkspaceId() : '') || ''; } catch (_) { w = ''; }
+  if (!w && typeof window !== 'undefined' && typeof URLSearchParams !== 'undefined') {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      // `workspace` is what the Launch CFD button writes; `ws` is the older param.
+      w = params.get('workspace') || params.get('ws') || '';
+    } catch (_) { /* ignore */ }
+  }
   return String(w || 'RESTAURANT').toUpperCase();
-}
-
-/** True when the event is untagged, or tagged for this display's workspace. */
-function isForThisDisplay(payload) {
-  const w = payload && payload.workspace;
-  if (!w) return true;
-  return String(w).toUpperCase() === getCfdWorkspace();
 }
 
 let cartItems = [];
@@ -47,12 +100,104 @@ let cfdScrollTimer = null;
 
 /* ── Centralized Cart & Order Synchronizer ───────────────────────────────── */
 
+/**
+ * Tracks the live cart(s) shown on this display, keyed by terminal/session id.
+ *
+ * The display is bound to ONE POS terminal (see MY_TERMINAL_ID). Broadcasts from
+ * other terminals are rejected before they ever reach this map, so in the normal
+ * single-register case there is exactly one entry. The map is kept per-session so
+ * that a terminal shared by two operators (one tablet, two logins) still keeps
+ * their orders apart, and so clearing one session never blanks another.
+ */
+const sessionCarts = new Map();
+
+/**
+ * Resolve the session that produced a payload.
+ *
+ * terminalId leads because it is the terminal that actually owns this display;
+ * the remaining ids are fallbacks for broadcasts that pre-date terminal tagging.
+ */
+function resolveSessionKey(payload) {
+  const p = payload || {};
+  const candidates = [p.terminalId, p.sessionId, p.deviceId, p.serverStaffId, p.staffId, p.serverId];
+  for (const c of candidates) {
+    if (c !== undefined && c !== null && String(c).trim() !== '' && String(c) !== 'unknown') {
+      return String(c);
+    }
+  }
+  return p.tableId !== undefined ? `table:${p.tableId}` : 'default';
+}
+
+/** The session the display is currently showing (sticky once chosen by the user). */
+let activeSessionKey = null;
+
+/** Snapshot of the session being displayed: the pinned one, else the newest. */
+function getMostRecentSession() {
+  if (activeSessionKey && sessionCarts.has(activeSessionKey)) {
+    return sessionCarts.get(activeSessionKey);
+  }
+  let best = null;
+  for (const entry of sessionCarts.values()) {
+    if (!best || entry.receivedAt > best.receivedAt) best = entry;
+  }
+  return best;
+}
+
 function applyCartUpdate(el, payload) {
   if (!payload) return;
-  if (payload.tableId !== undefined) activeTableId = String(payload.tableId);
-  if (payload.orderNumber !== undefined) activeOrderNumber = String(payload.orderNumber);
-  if (payload.discount !== undefined) activeDiscount = payload.discount;
-  cartItems = Array.isArray(payload.items) ? payload.items : (payload.cart || []);
+  if (!isForThisDisplay(payload)) return;
+
+  const key = resolveSessionKey(payload);
+  // One terminal can work a different table than the one that was last broadcast
+  // (server switches mid-order). An "empty" update must therefore retire this
+  // session's *current* table entry, not just the key derived from the new table.
+  const staleTableKey = `table:${payload.tableId}`;
+  const items = Array.isArray(payload.items) ? payload.items : (Array.isArray(payload.cart) ? payload.cart : []);
+
+  // An empty cart is a "this session no longer has an order" signal, not a
+  // request to wipe the shared display.
+  if (items.length === 0) {
+    // Retire this session only. Any entry that still belongs to it (e.g. under a
+    // table-scoped key from before it was tagged) goes with it.
+    for (const k of [...sessionCarts.keys()]) {
+      if (k === key || k === staleTableKey) sessionCarts.delete(k);
+    }
+  } else {
+    // Same cleanup on a non-empty update: the session is now authoritative for
+    // this table, so drop any stale duplicate it left behind.
+    for (const k of [...sessionCarts.keys()]) {
+      if (k !== key && k === staleTableKey) sessionCarts.delete(k);
+    }
+    sessionCarts.set(key, {
+      key,
+      sessionId: payload.sessionId || key,
+      tableId: payload.tableId !== undefined ? String(payload.tableId) : '',
+      orderNumber: payload.orderNumber !== undefined ? String(payload.orderNumber) : '',
+      discount: payload.discount !== undefined ? payload.discount : { type: 'percent', value: 0 },
+      serverName: payload.serverName || '',
+      workspace: payload.workspace || '',
+      items,
+      receivedAt: Date.now(),
+    });
+  }
+
+  // If the pinned session just went away (that user cleared/settled), fall back
+  // to whatever is still live rather than blanking the screen.
+  if (activeSessionKey && !sessionCarts.has(activeSessionKey)) {
+    activeSessionKey = null;
+  }
+
+  // Render whichever live session is selected (newest by default).
+  const active = getMostRecentSession();
+  if (active) {
+    activeSessionKey = active.key;
+    activeTableId = active.tableId;
+    activeOrderNumber = active.orderNumber;
+    activeDiscount = active.discount;
+    cartItems = active.items;
+  } else {
+    cartItems = [];
+  }
 
   // If order items were added/modified, exit success state and go to active/idle
   if (cfdState === 'SUCCESS' && cartItems.length > 0) {
@@ -65,6 +210,7 @@ function applyCartUpdate(el, payload) {
   if (orderArea) {
     orderArea.innerHTML = renderOrderArea();
     bindCfdEvents(el);
+    bindSessionTabs(el);
     setTimeout(() => manageCfdAutoScroll(el), 100);
   }
 }
@@ -115,10 +261,17 @@ function syncFromPosStore(el) {
   const currentOrderNumber = (typeof posStore.getCurrentDisplayOrderNumber === 'function')
     ? posStore.getCurrentDisplayOrderNumber()
     : (posStore.getCurrentOrderNumber() || 101);
+
+  // When the CFD runs inside the POS window itself (e.g. #/cfd opened from the same
+  // origin without a terminalId), seed the display from that POS's own cart. The
+  // payload is stamped with the pairing keys so it passes isForThisDisplay().
   applyCartUpdate(el, {
+    terminalId: MY_TERMINAL_ID || 'local-pos',
+    sessionId: 'local-pos',
+    workspace: getCfdWorkspace(),
     tableId: currentTable,
     orderNumber: currentOrderNumber,
-    items: currentCart
+    items: currentCart,
   });
 }
 
@@ -137,6 +290,14 @@ export function mountCfd(el) {
     window.removeEventListener('storage', storageListener);
     storageListener = null;
   }
+
+  // Drop any carts left over from a previous mount so a remount (hash change /
+  // workspace switch) never resurrects another session's stale order.
+  sessionCarts.clear();
+  activeSessionKey = null;
+  cartItems = [];
+  cfdState = 'IDLE';
+  paymentSuccessData = null;
 
   // Initial Sync from posStore state
   syncFromPosStore(el);
@@ -163,13 +324,33 @@ export function mountCfd(el) {
       broadcastChannel.onmessage = (event) => {
         const { type, payload } = event.data || {};
         if (type === 'CFD_CART_UPDATE' || type === 'CART_UPDATED') {
-          if (!isForThisDisplay(payload)) return;
           applyCartUpdate(el, payload);
         } else if (type === 'CFD_PAYMENT_SUCCESS' || type === 'PAYMENT_COMPLETED' || type === 'CHECKOUT_COMPLETE') {
           if (!isForThisDisplay(payload)) return;
+          if (payload && payload.tableId !== undefined) sessionCarts.delete(`table:${payload.tableId}`);
+          sessionCarts.delete(resolveSessionKey(payload));
           triggerPaymentSuccess(el, payload);
         } else if (type === 'CLEAR_CART') {
-          applyCartUpdate(el, { items: [] });
+          // Terminal pairing applies to clears too: another register clearing its
+          // cart must never blank this display. Then only the requesting session
+          // is retired — a global wipe here is what made one user's "clear cart"
+          // blank everyone else's order.
+          if (!isForThisDisplay(payload)) return;
+          const key = resolveSessionKey(payload);
+          if (payload && payload.tableId !== undefined) {
+            sessionCarts.delete(`table:${payload.tableId}`);
+          }
+          sessionCarts.delete(key);
+          const active = getMostRecentSession();
+          cartItems = active ? active.items : [];
+          cfdState = cartItems.length > 0 ? 'ACTIVE' : 'IDLE';
+          if (cfdState === 'IDLE') {
+            const orderArea = el.querySelector('#cfd-order-area');
+            if (orderArea) {
+              orderArea.innerHTML = renderOrderArea();
+              bindCfdEvents(el);
+            }
+          }
         }
       };
     } catch (e) {
@@ -192,28 +373,54 @@ export function mountCfd(el) {
   }
 
   ws.on('CFD_CART_UPDATE', (payload) => {
-    if (!isForThisDisplay(payload)) return;
     applyCartUpdate(el, payload);
   });
 
   // 4. Remote WebSocket Payment Confirmation
+  // Payment only retires the paying session's own cart. Terminal pairing is enforced
+  // by the isForThisDisplay() guard each handler runs before calling this.
+  const clearSessionCart = (payload) => {
+    if (!payload) return;
+    if (payload.tableId !== undefined) sessionCarts.delete(`table:${payload.tableId}`);
+    sessionCarts.delete(resolveSessionKey(payload));
+  };
+
   ws.on('CFD_PAYMENT_SUCCESS', (payload) => {
     if (!isForThisDisplay(payload)) return;
+    clearSessionCart(payload);
     triggerPaymentSuccess(el, payload);
   });
 
   ws.on('PAYMENT_COMPLETED', (payload) => {
     if (!isForThisDisplay(payload)) return;
+    clearSessionCart(payload);
     triggerPaymentSuccess(el, payload);
   });
-  
+
   ws.on('CHECKOUT_COMPLETE', (payload) => {
     if (!isForThisDisplay(payload)) return;
+    clearSessionCart(payload);
     triggerPaymentSuccess(el, payload);
   });
   
   ws.on('CLEAR_CART', (payload) => {
-    applyCartUpdate(el, { items: [] });
+    // Another terminal's clear must not touch this display (terminal pairing),
+    // and within a terminal only the requesting session is retired.
+    if (!isForThisDisplay(payload)) return;
+    if (payload && payload.tableId !== undefined) {
+      sessionCarts.delete(`table:${payload.tableId}`);
+    }
+    sessionCarts.delete(resolveSessionKey(payload));
+    const active = getMostRecentSession();
+    cartItems = active ? active.items : [];
+    activeTableId = active ? active.tableId : activeTableId;
+    activeOrderNumber = active ? active.orderNumber : activeOrderNumber;
+    cfdState = cartItems.length > 0 ? 'ACTIVE' : 'IDLE';
+    const orderArea = el.querySelector('#cfd-order-area');
+    if (orderArea) {
+      orderArea.innerHTML = renderOrderArea();
+      bindCfdEvents(el);
+    }
   });
 }
 
@@ -315,10 +522,11 @@ function resetToIdle(el) {
 
 function startCarousel(el) {
   if (carouselTimer) clearInterval(carouselTimer);
-  const images = settingsStore.getCFDCarouselImages();
+  const cfdWS = getCfdWorkspace();
+  const images = settingsStore.getCFDCarouselImages(cfdWS);
   if (images.length <= 1) return;
 
-  const speed = settingsStore.getCFDTransitionSpeed() || 5000;
+  const speed = settingsStore.getCFDTransitionSpeed(cfdWS) || 5000;
   carouselTimer = setInterval(() => {
     currentSlideIndex = (currentSlideIndex + 1) % images.length;
     const heroImg = el.querySelector('#cfd-hero-image');
@@ -339,16 +547,19 @@ function startCarousel(el) {
 /* ── CFD Shell Renderer ──────────────────────────────────────────────────── */
 
 function renderCfd() {
-  const images = settingsStore.getCFDCarouselImages();
+  // Resolve everything against this display's workspace so a BAR_GRILL screen
+  // shows that workspace's branding, welcome text, QR and bank accounts.
+  const cfdWS = getCfdWorkspace();
+  const images = settingsStore.getCFDCarouselImages(cfdWS);
   const currentImg = images[currentSlideIndex] || images[0] || {
     url: 'https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?w=1200&auto=format&fit=crop&q=80',
     alt: 'Midnight Dining Experience'
   };
-  const welcomeMsg = settingsStore.getCFDWelcomeMessage();
-  const businessName = settingsStore.getBusinessName();
+  const welcomeMsg = settingsStore.getCFDWelcomeMessage(cfdWS);
+  const businessName = settingsStore.getBusinessName(cfdWS);
   const general = settingsStore.getGeneral();
   const businessLogo = (general.businessLogo || '').trim();
-  const cfdConfig = settingsStore.getCFD();
+  const cfdConfig = settingsStore.getCFD(cfdWS);
   const showLogo = cfdConfig.showBusinessLogo !== false && businessLogo !== '';
 
   return `
@@ -406,10 +617,11 @@ function renderOrderArea() {
 /* ── State 1: Idle Screen ────────────────────────────────────────────────── */
 
 function renderIdleState() {
-  const businessName = settingsStore.getBusinessName();
+  const idleWS = getCfdWorkspace();
+  const businessName = settingsStore.getBusinessName(idleWS);
   const general = settingsStore.getGeneral();
   const businessLogo = (general.businessLogo || '').trim();
-  const cfdConfig = settingsStore.getCFD();
+  const cfdConfig = settingsStore.getCFD(idleWS);
   const showLogo = cfdConfig.showBusinessLogo !== false && businessLogo !== '';
 
   return `
@@ -434,14 +646,67 @@ function renderIdleState() {
   `;
 }
 
+/**
+ * When several users are collecting orders in this workspace at once, the display
+ * shows the most recently updated one. Render a compact tab strip so staff can
+ * switch which order the customer is looking at — without one user's cart or
+ * clear action wiping another's.
+ */
+function renderSessionTabs() {
+  if (sessionCarts.size < 2) return '';
+  const entries = Array.from(sessionCarts.values()).sort((a, b) => b.receivedAt - a.receivedAt);
+  return `
+    <div id="cfd-session-tabs" style="display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end;max-width:420px;">
+      ${entries.map((e) => {
+        const isActive = activeSessionKey === e.key;
+        const label = e.serverName
+          ? `${escapeHtml(e.serverName)} · ${getTableLabel(e.tableId)}`
+          : getTableLabel(e.tableId);
+        return `
+          <button type="button" class="chip cfd-session-tab" data-session-key="${escapeHtml(e.key)}"
+            style="font-size:10px;font-weight:700;cursor:pointer;padding:3px 8px;border-radius:99px;
+              background:${isActive ? 'rgba(255,183,3,0.22)' : 'var(--color-surface-container-highest)'};
+              color:${isActive ? '#FFB703' : 'var(--color-on-surface-variant)'};
+              border:1px solid ${isActive ? 'rgba(255,183,3,0.45)' : 'rgba(81,69,50,0.3)'};">
+            ${label}
+          </button>`;
+      }).join('')}
+    </div>`;
+}
+
+function bindSessionTabs(el) {
+  el.querySelectorAll('.cfd-session-tab').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const key = btn.dataset.sessionKey;
+      const entry = sessionCarts.get(key);
+      if (!entry) return;
+      // Mark it most-recent so it stays selected after the next broadcast.
+      entry.receivedAt = Date.now() + 1;
+      activeSessionKey = key;
+      activeTableId = entry.tableId;
+      activeOrderNumber = entry.orderNumber;
+      activeDiscount = entry.discount;
+      cartItems = entry.items;
+      cfdState = 'ACTIVE';
+      const orderArea = el.querySelector('#cfd-order-area');
+      if (orderArea) {
+        orderArea.innerHTML = renderOrderArea();
+        bindCfdEvents(el);
+        setTimeout(() => manageCfdAutoScroll(el), 100);
+      }
+    });
+  });
+}
+
 /* ── State 2: Active Order & Payment Screen ──────────────────────────────── */
 
 function renderActiveOrderState() {
-  const taxRate = settingsStore.getTaxRate();
-  const taxInclusive = settingsStore.isTaxInclusive();
-  const businessName = settingsStore.getBusinessName();
-  const cfdConfig = settingsStore.getCFD();
-  const bankAccounts = settingsStore.getBankAccounts();
+  const cfdWS = getCfdWorkspace();
+  const taxRate = settingsStore.getTaxRate(cfdWS);
+  const taxInclusive = settingsStore.isTaxInclusive(cfdWS);
+  const businessName = settingsStore.getBusinessName(cfdWS);
+  const cfdConfig = settingsStore.getCFD(cfdWS);
+  const bankAccounts = settingsStore.getBankAccounts(cfdWS);
   const showBankDetails = cfdConfig.showBankDetailsOnCFD !== false;
 
   const totals = window.calculateCartTotals(cartItems, activeDiscount, taxRate, taxInclusive);
@@ -462,9 +727,12 @@ function renderActiveOrderState() {
           </div>
           <p class="text-body-sm text-on-surface-variant mt-1" style="font-size:12px;">${getTableLabel(activeTableId)} • ${escapeHtml(businessName)}</p>
         </div>
-        <span class="chip" style="background:var(--color-surface-container-highest);font-size:12px;font-weight:600;color:var(--color-on-surface);">
-          ${cartItems.length} ${cartItems.length === 1 ? 'Item' : 'Items'}
-        </span>
+        <div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px;">
+          <span class="chip" style="background:var(--color-surface-container-highest);font-size:12px;font-weight:600;color:var(--color-on-surface);">
+            ${cartItems.length} ${cartItems.length === 1 ? 'Item' : 'Items'}
+          </span>
+          ${renderSessionTabs()}
+        </div>
       </div>
       
       <!-- Itemized Scrollable List (Constrained to force overflow > 3 items) -->
@@ -600,7 +868,7 @@ function renderActiveOrderState() {
 /* ── State 3: Payment Success Celebration Screen ─────────────────────────── */
 
 function renderSuccessState() {
-  const businessName = settingsStore.getBusinessName();
+  const businessName = settingsStore.getBusinessName(getCfdWorkspace());
   const d = paymentSuccessData || { orderNumber: activeOrderNumber, tableId: activeTableId, total: 0, time: 'Just now' };
 
   return `

@@ -241,9 +241,51 @@ function renderCurrentView(el) {
     case 'permissions': renderPermissions(container); break;
     case 'timecards':   renderTimecards(container); break;
     case 'salary':      
-      if (staffStore.hasPermission(getRole(), 'View Salary Tab')) renderSalary(container); 
+      if (staffStore.hasPermission(getRole(), 'View Salary Tab')) {
+        renderSalary(container);
+        // Prime the cache from the backend, then poll so a late clock-in on
+        // another terminal appears without a refresh. Polling only runs while
+        // this tab is the active view.
+        startSalaryLiveness(container);
+      }
       break;
+    default:
+      stopSalaryLiveness();
   }
+}
+
+// ── Salary & Lateness live refresh ─────────────────────────────────────────
+// A late clock-in is recorded on the staff member's own device. Without this the
+// superadmin's Salary & Lateness tab would only ever show shifts that happened
+// on the terminal it was rendered from, and only after they navigated away and
+// back. The poll re-reads the server-side log and redraws on change.
+
+const SALARY_LIVENESS_POLL_MS = 15000;
+let salaryLivenessTimer = null;
+
+function stopSalaryLiveness() {
+  if (salaryLivenessTimer) {
+    clearInterval(salaryLivenessTimer);
+    salaryLivenessTimer = null;
+  }
+}
+
+function startSalaryLiveness(container) {
+  stopSalaryLiveness();
+
+  // First read is awaited by the caller path; fire it immediately and let the
+  // redraw happen inside once data lands.
+  refreshSalaryLateness(container);
+
+  if (typeof setInterval !== 'function') return; // non-browser render (tests)
+  salaryLivenessTimer = setInterval(() => {
+    if (!container || !container.isConnected) {
+      // Tab was unmounted — stop polling rather than leak a timer.
+      stopSalaryLiveness();
+      return;
+    }
+    refreshSalaryLateness(container);
+  }, SALARY_LIVENESS_POLL_MS);
 }
 
 /* ════════════════════════════════════════════════════════════════════════════
@@ -481,6 +523,119 @@ function bindDirectoryEvents(container) {
    SALARY & LATENESS VIEW
    ════════════════════════════════════════════════════════════════════════════ */
 
+/* ════════════════════════════════════════════════════════════════════════════
+   SALARY & LATENESS — SERVER-SIDE LATENESS
+   ════════════════════════════════════════════════════════════════════════════ */
+
+/**
+ * Late clock-ins last read from the backend, keyed by shift id so a local record
+ * (same shift, already on this terminal) is never double-counted.
+ */
+const salaryLatenessCache = new Map();
+
+/**
+ * Combines the local shift records with the ones read from the backend.
+ *
+ * Local records win on id: they carry the richer per-device detail (clock-in
+ * method, sales). Backend rows fill in every late clock-in that happened on any
+ * other device, which is what makes the tab complete rather than terminal-local.
+ */
+function mergeLatenessRows(localShifts, serverRows) {
+  const seen = new Set();
+  const out = [];
+
+  for (const s of localShifts || []) {
+    if (s && s.id) seen.add(s.id);
+    out.push(s);
+  }
+
+  for (const [id, row] of salaryLatenessCache) {
+    if (seen.has(id)) continue;
+    // Backend shape -> the same shape the local store uses.
+    out.push({
+      id,
+      employeeId: row.staff_id,
+      clockInTime: row.clock_in_time,
+      clockOutTime: row.clock_out_time || null,
+      status: row.status,
+      isLate: !!row.is_late,
+      latenessMins: Math.floor(Number(row.lateness_mins)) || 0,
+      isEarlyLeave: !!row.is_early_leave,
+      earlyLeaveMins: Math.floor(Number(row.early_leave_mins)) || 0,
+      shiftLabel: row.shift_label || '',
+      scheduledStart: row.scheduled_start || '',
+      scheduledEnd: row.scheduled_end || '',
+      fromBackend: true,
+    });
+  }
+
+  return out;
+}
+
+/**
+ * Pulls recorded lateness from the backend for the current month and redraws the
+ * tab when something changed, so a late clock-in shows up for a superadmin
+ * without them having to refresh or navigate away and back.
+ *
+ * Scoping is done server-side (the caller's workspace), so this works
+ * identically in Restaurant and Bar & Grill.
+ */
+async function refreshSalaryLateness(container, { redraw = true } = {}) {
+  const role = getRole();
+  if (!staffStore.hasPermission(role, 'View Salary Tab')) return;
+  if (!container || !container.isConnected) return;
+
+  const now = new Date();
+  const month = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+
+  try {
+    const { fetchLateness } = await import('../api.js');
+    const res = await fetchLateness(month);
+    if (!res) return;
+
+    // request() returns the parsed body directly and throws on a non-OK status.
+    const entries = Array.isArray(res.entries) ? res.entries : [];
+    const before = signatureOfLateness(salaryLatenessCache);
+    for (const e of entries) {
+      if (e && e.shift_id) salaryLatenessCache.set(e.shift_id, e);
+    }
+    const after = signatureOfLateness(salaryLatenessCache);
+
+    if (redraw && before !== after && container.isConnected) {
+      renderSalary(container);
+    }
+  } catch (e) {
+    // Offline / backend down: fall back to whatever is already cached and keep the
+    // local records. Never let a poll failure blank the tab.
+    console.warn('[Salary] lateness refresh failed:', e?.message || e);
+  }
+}
+
+function signatureOfLateness(map) {
+  let total = 0;
+  for (const v of map.values()) total += Math.floor(Number(v.lateness_mins)) || 0;
+  return `${map.size}:${total}`;
+}
+
+/**
+ * Formats a whole-minute lateness figure as `[TotalMins] ([H]:[MM]:00)`.
+ *
+ * The raw integer is hard to scan at a glance, so the hour/minute breakdown is
+ * shown next to it. Lateness is always whole minutes, hence the literal `:00`
+ * seconds.
+ *
+ *   0   -> "0 (0:00:00)"
+ *   60  -> "60 (1:00:00)"
+ *   65  -> "65 (1:05:00)"
+ *   251 -> "251 (4:11:00)"
+ */
+function formatMinsLate(mins) {
+  const total = Math.floor(Number(mins)) || 0;
+  const h = Math.floor(total / 60);
+  const m = total % 60;
+  return `${total} (${h}:${String(m).padStart(2, '0')}:00)`;
+}
+
 function renderSalary(container) {
   const role = getRole();
   const isSuperadmin = (role === 'SUPERADMIN');
@@ -512,10 +667,15 @@ function renderSalary(container) {
   const clockedInStaff = staffStore.getClockedInStaff() || [];
   const salaryAdjustments = staffStore.getSalaryAdjustments(periodId);
   
-  const allShiftsForMonth = [
+  // Lateness recorded server-side. The local records below only cover the
+  // browser profile this terminal happens to be; a late clock-in by a staff
+  // member on another device (or after a restart) lives only in the database, so
+  // the tab has to read it or it will show nothing until a manual refresh.
+  const localShifts = [
     ...completedShifts.filter(s => s.clockInTime >= monthStart && s.clockInTime <= monthEnd),
     ...clockedInStaff.filter(s => s.clockInTime >= monthStart && s.clockInTime <= monthEnd)
   ];
+  const allShiftsForMonth = mergeLatenessRows(localShifts, salaryLatenessCache);
   
   container.innerHTML = `
   <div class="card" style="background:var(--color-surface); border-radius:16px; overflow:hidden; box-shadow:var(--shadow-card);">
@@ -532,8 +692,8 @@ function renderSalary(container) {
             <th style="padding:14px 12px;">Pay Basis</th>
             <th style="padding:14px 12px;">Base Pay</th>
             <th style="padding:14px 12px;">Exp. Hours</th>
-            <th style="padding:14px 12px;">Mins Late</th>
-            <th style="padding:14px 12px;">Late Dates</th>
+            <th style="padding:14px 12px;">Penalty Mins</th>
+            <th style="padding:14px 12px;">Penalty Dates</th>
             <th style="padding:14px 12px;">Deduction</th>
             <th style="padding:14px 12px;">Final Pay</th>
             ${isSuperadmin ? '<th style="padding:14px 20px; text-align:right;">Actions</th>' : ''}
@@ -550,29 +710,38 @@ function renderSalary(container) {
             const roleTokens = getRoleTokens(emp.role);
             const payType = emp.payType || 'hourly';
             const payRate = Number(emp.payRate || emp.hourlyWage || 0);
-            const expectedHours = Number(emp.expectedHours) || (payType === 'weekly' ? 40 : 160);
+            const expectedHours = Number(emp.expectedHours) || 160;
             
-            // Calculate lateness
-            const myShifts = allShiftsForMonth.filter(s => s.employeeId === emp.id && s.isLate && s.latenessMins > 0);
-            const totalMinsLate = myShifts.reduce((sum, s) => sum + s.latenessMins, 0);
+            // Calculate lateness & early leave — whole minutes only, summed as an integer.
+            const myShifts = allShiftsForMonth.filter(s => s.employeeId === emp.id && ((s.isLate && s.latenessMins > 0) || (s.isEarlyLeave && s.earlyLeaveMins > 0)));
+            const totalMinsLate = myShifts.reduce((sum, s) => sum + (Math.floor(Number(s.latenessMins)) || 0), 0);
+            const totalMinsEarly = myShifts.reduce((sum, s) => sum + (Math.floor(Number(s.earlyLeaveMins)) || 0), 0);
+            const totalPenaltyMins = totalMinsLate + totalMinsEarly;
             
-            // Guardrail 3: Integer Kobo/Cent Math
+            // Guardrail 3: Integer Kobo/Cent Math.
+            // Work in kobo (x100) and round once at the end so floating-point
+            // drift can never leak into a currency figure.
+            //   Hourly:  (mins / 60) * payRate
+            //   Weekly / Monthly: (mins / (expectedHours * 60)) * payRate
             let autoDeduction = 0;
             if (payType.toLowerCase() === 'hourly') {
-              autoDeduction = Math.round((totalMinsLate * (payRate / 60)) * 100) / 100;
+              autoDeduction = Math.round((totalPenaltyMins / 60) * payRate * 100) / 100;
             } else {
-              autoDeduction = Math.round((totalMinsLate * (payRate / (expectedHours * 60))) * 100) / 100;
+              autoDeduction = Math.round((totalPenaltyMins / (expectedHours * 60)) * payRate * 100) / 100;
             }
             
             const hasOverride = salaryAdjustments[emp.id] !== undefined;
             const effectiveDeduction = hasOverride ? Number(salaryAdjustments[emp.id]) : autoDeduction;
-            const finalPay = Math.max(0, Math.round((payRate - effectiveDeduction) * 100) / 100);
+            // Final pay can never drop below ₦0.00.
+            const basePay = Math.round(payRate * 100) / 100;
+            const finalPay = Math.max(0, Math.round((basePay - effectiveDeduction) * 100) / 100);
             
             const rowCount = Math.max(1, myShifts.length);
             return Array.from({length: rowCount}).map((_, i) => {
               const shift = myShifts[i];
               const isFirst = i === 0;
               const minsLate = shift ? shift.latenessMins : 0;
+              const minsEarly = shift ? shift.earlyLeaveMins : 0;
               const lateDate = shift ? new Date(shift.clockInTime).toLocaleDateString(undefined, {year: 'numeric', month: 'short', day: 'numeric'}) : '-';
               
               let rowHTML = `<tr style="border-bottom:${i === rowCount - 1 ? '1px solid var(--color-surface-container-high)' : 'none'}; transition:background 0.15s;" onmouseover="this.style.background='var(--color-surface-container)'" onmouseout="this.style.background=''">`;
@@ -604,8 +773,8 @@ function renderSalary(container) {
               }
               
               rowHTML += `
-                <td style="padding:14px 12px; font-family:var(--font-mono); color:${minsLate > 0 ? 'var(--color-error)' : 'inherit'}; font-weight:${minsLate > 0 ? '700' : '500'};">
-                  ${minsLate > 0 ? minsLate : (myShifts.length > 0 ? '-' : '0')}
+                <td style="padding:14px 12px; font-family:var(--font-mono); color:${(minsLate + minsEarly) > 0 ? 'var(--color-error)' : 'inherit'}; font-weight:${(minsLate + minsEarly) > 0 ? '700' : '500'};">
+                  ${(minsLate + minsEarly) > 0 ? `${formatMinsLate(minsLate + minsEarly)} <br><span style="font-size:10px; font-weight:normal; color:var(--color-on-surface-variant);">(L: ${minsLate}, E: ${minsEarly})</span>` : (myShifts.length > 0 ? '-' : '0')}
                 </td>
                 <td style="padding:14px 12px; font-size:11px; color:var(--color-on-surface-variant);">
                   ${lateDate}
@@ -634,10 +803,10 @@ function renderSalary(container) {
               
               rowHTML += `</tr>`;
               
-              if (i === rowCount - 1 && totalMinsLate > 0) {
+              if (i === rowCount - 1 && totalPenaltyMins > 0) {
                  const formula = payType.toLowerCase() === 'hourly' 
-                    ? `Total Mins Late (${totalMinsLate}) × (Hourly Rate (₦${payRate}) ÷ 60 mins)`
-                    : `Total Mins Late (${totalMinsLate}) × (Pay Rate (₦${payRate}) ÷ (Expected Hours (${expectedHours}) × 60 mins))`;
+                    ? `Total Penalty Mins (${totalPenaltyMins}) × (Hourly Rate (₦${payRate}) ÷ 60 mins)`
+                    : `Total Penalty Mins (${totalPenaltyMins}) × (Pay Rate (₦${payRate}) ÷ (Expected Hours (${expectedHours}) × 60 mins))`;
                     
                  rowHTML += `
                  <tr class="lateness-details-row" id="calc-details-${emp.id}" style="display:none; background:var(--color-surface-container-lowest); border-bottom:1px solid var(--color-surface-container-high);">

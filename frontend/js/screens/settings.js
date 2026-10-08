@@ -1243,10 +1243,11 @@ function formatTimeAgo(timestamp) {
    ════════════════════════════════════════════════════════════════════════════ */
 
 function renderField(label, id, value, type = 'text', placeholder = '', span = '', step = '', min = '') {
+  const displayValue = value !== undefined && value !== null && value !== '' ? String(value) : '';
   return `
     <div ${span === 'full' ? 'style="grid-column:1/-1;"' : ''}>
       <label class="settings-label">${label}</label>
-      <input type="${type}" id="${id}" class="settings-input" value="${escapeHtml(String(value || ''))}" placeholder="${placeholder}"
+      <input type="${type}" id="${id}" class="settings-input" value="${escapeHtml(displayValue)}" placeholder="${placeholder}"
         ${step ? `step="${step}"` : ''} ${min !== '' ? `min="${min}"` : ''}>
     </div>`;
 }
@@ -2420,10 +2421,26 @@ function collectFormData(el) {
   const bankName = el.querySelector('#settings-bank-name')?.value;
   const accountName = el.querySelector('#settings-bank-account-name')?.value;
   const accountNumber = el.querySelector('#settings-bank-account-number')?.value;
+  const taxRate = el.querySelector('#settings-tax-rate')?.value;
 
-  if (bName !== undefined || curr !== undefined || phone !== undefined || email !== undefined || addr !== undefined || bankName !== undefined) {
+  if (bName !== undefined || bankName !== undefined || taxRate !== undefined) {
+    const wsUpdates = {};
+    if (bName !== undefined) wsUpdates.businessName = bName.trim();
+    if (taxRate !== undefined && taxRate !== '') wsUpdates.taxRate = parseFloat(taxRate) || 0;
+    if (bankName !== undefined) {
+      wsUpdates.bankDetails = {
+        bankName: bankName.trim(),
+        accountName: accountName?.trim() || '',
+        accountNumber: accountNumber?.trim() || ''
+      };
+    }
+    if (Object.keys(wsUpdates).length > 0) {
+      settingsStore.updateWorkspaceSettings(null, wsUpdates);
+    }
+  }
+
+  if (curr !== undefined || phone !== undefined || email !== undefined || addr !== undefined) {
     settingsStore.updateGeneral({
-      ...(bName !== undefined && { businessName: bName.trim() }),
       ...(curr !== undefined && { currencySymbol: curr.trim() }),
       ...(phone !== undefined && { phone: phone.trim() }),
       ...(email !== undefined && { email: email.trim() }),
@@ -2431,20 +2448,7 @@ function collectFormData(el) {
       ...(logoUrl !== undefined && { businessLogo: logoUrl.trim() }),
       ...(localUrl !== undefined && { localAccessUrl: localUrl.trim() }),
       ...(remoteUrl !== undefined && { remoteAccessUrl: remoteUrl.trim() }),
-      ...(bankName !== undefined && { 
-        bankDetails: {
-          bankName: bankName.trim(),
-          accountName: accountName?.trim() || '',
-          accountNumber: accountNumber?.trim() || ''
-        }
-      }),
     });
-  }
-
-  // Taxes Tab
-  const taxRate = el.querySelector('#settings-tax-rate')?.value;
-  if (taxRate !== undefined && taxRate !== '') {
-    settingsStore.updateTaxes({ globalTaxRate: parseFloat(taxRate) || 0 });
   }
 
   // Receipts Tab

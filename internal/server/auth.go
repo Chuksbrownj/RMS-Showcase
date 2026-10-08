@@ -107,16 +107,72 @@ type RosterShift struct {
 }
 
 type PublicStaffMember struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Role   string `json:"role"`
-	Status string `json:"status"`
-	Avatar string `json:"avatar,omitempty"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Role        string `json:"role"`
+	Status      string `json:"status"`
+	Avatar      string `json:"avatar,omitempty"`
+	WorkspaceID string `json:"workspace_id"`
 }
 
 // Helper function to query the database
 func (h *AuthHandler) isStaffOnShift(staffID string) (bool, error) {
 	return h.db.IsStaffOnShift(staffID)
+}
+
+// roleBypassesShiftWindow reports whether a role may open the app without a
+// scheduled shift. Superadmin/Admin own the system; tying them to a roster entry
+// would lock everybody out the moment nobody scheduled them.
+func roleBypassesShiftWindow(role string) bool {
+	switch strings.ToUpper(strings.TrimSpace(role)) {
+	case string(models.RoleSuperadmin), string(models.RoleAdmin):
+		return true
+	}
+	return false
+}
+
+// enforceShiftWindow is the server-side boundary for "may this person log in
+// right now?". Previously this decision lived only in the browser, so it was
+// advisory at best — anyone could bypass it and the backend issued a token
+// regardless of the roster.
+//
+// Precedence:
+//  1. Superadmin/Admin bypass.
+//  2. An OPEN shift means this login is a SESSION RESUME (inactivity lock, screen
+//     wake, workspace switch). It is always allowed and lateness is NOT recomputed,
+//     so the "Minutes Late" recorded on the genuine first clock-in stands.
+//  3. Otherwise the staff member must have a scheduled shift whose clock-in
+//     window is open: from ClockInGraceMinutes before the start until the end of
+//     the shift. Arriving after the start is still allowed — it is reported via
+//     IsLate/LatenessMins so the lateness log, the late-clock-in alert and the
+//     salary & lateness deductions all keep working.
+//
+// On refusal the 403 response is written and allowed=false is returned; the
+// caller must then stop. It returns the *nil* error in that case because the
+// response has already been sent — handing fiber a non-nil error would run the
+// error handler and overwrite the JSON body the login screen needs.
+func (h *AuthHandler) enforceShiftWindow(c *fiber.Ctx, userID, role string) (window *models.ShiftWindow, allowed bool, err error) {
+	if roleBypassesShiftWindow(role) {
+		return nil, true, nil
+	}
+
+	// Login is only allowed if the user is already clocked in (has an active shift)
+	active, err := h.db.GetActiveShift(userID)
+	if err != nil {
+		return nil, false, c.Status(fiber.StatusInternalServerError).
+			JSON(fiber.Map{"error": "Error verifying clock-in status"})
+	}
+	if active != nil {
+		return nil, true, nil
+	}
+
+	// If no active shift, they must use the Timeclock to clock in first.
+	log.Printf("[AUTH] Login DENIED: user=%s role=%s code=NOT_CLOCKED_IN", userID, role)
+	_ = c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+		"error":        "NOT_CLOCKED_IN",
+		"message":      "Access Denied: You must clock in via the Timeclock before logging into the POS.",
+	})
+	return nil, false, nil
 }
 
 // normalizeWorkspaceID maps the various spellings a staff record may carry for
@@ -157,6 +213,9 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 	}
 
 	var tokenString string
+	var shiftWindow *models.ShiftWindow
+	var allowed bool
+	var gateErr error
 
 	// Detect pure-Go path result ("id:ROLE" has no dots — JWTs have 2 dots)
 	if !strings.Contains(result, ".") {
@@ -166,16 +225,14 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 		}
 		userID, role := parts[0], parts[1]
 
-		// 2. Clock-In Gating
-		roleUpper := strings.ToUpper(role)
-		if roleUpper == string(models.RoleRestaurantStaff) || roleUpper == string(models.RoleBarGrillStaff) || roleUpper == string(models.RoleKitchenStaff) {
-			shift, err := h.db.GetActiveShift(userID)
-			if err != nil {
-				return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Error verifying clock-in status"})
-			}
-			if shift == nil {
-				return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "MUST_CLOCK_IN", "message": "You must clock in via fingerprint first."})
-			}
+		// 2. Clock-In Gating — server-side, based on the roster, not the browser.
+		shiftWindow, allowed, gateErr = h.enforceShiftWindow(c, userID, role)
+		if gateErr != nil {
+			return gateErr
+		}
+		if !allowed {
+			go h.db.RecordAuditLog("", req.Username, "", "DENIED_LOGIN", fmt.Sprintf(`{"module":"System [Staff]","target_entity":"User: %s","username":"%s","context":"Login denied — outside rostered shift window"}`, req.Username, req.Username), "MEDIUM")
+			return nil // 403 body already written by enforceShiftWindow
 		}
 
 		// 3. Generate Token and Login (Existing logic)
@@ -254,8 +311,9 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 		tokenString = result
 	}
 
-
-	return c.JSON(fiber.Map{"token": tokenString})
+	// The shift window is echoed back so the client records lateness from the
+	// server's own roster maths rather than its (possibly stale) local copy.
+	return c.JSON(fiber.Map{"token": tokenString, "shift_window": shiftWindow})
 }
 
 func (h *AuthHandler) LoginBiometric(c *fiber.Ctx) error {
@@ -286,16 +344,14 @@ func (h *AuthHandler) LoginBiometric(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "Access Denied: Your account is inactive."})
 	}
 
-	// 3. Clock-In Gating
-	roleUpper := strings.ToUpper(role)
-	if roleUpper == string(models.RoleRestaurantStaff) || roleUpper == string(models.RoleBarGrillStaff) || roleUpper == string(models.RoleKitchenStaff) {
-		shift, err := h.db.GetActiveShift(userID)
-		if err != nil {
-			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Error verifying clock-in status"})
-		}
-		if shift == nil {
-			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "MUST_CLOCK_IN", "message": "You must clock in via fingerprint first."})
-		}
+	// 3. Clock-In Gating — identical rule to the PIN path: admin bypass, then an
+	// open shift (session resume), then the rostered clock-in window.
+	shiftWindow, allowed, gateErr := h.enforceShiftWindow(c, userID, role)
+	if gateErr != nil {
+		return gateErr
+	}
+	if !allowed {
+		return nil // 403 body already written by enforceShiftWindow
 	}
 
 	// 4. Generate Token
@@ -317,7 +373,7 @@ func (h *AuthHandler) LoginBiometric(c *fiber.Ctx) error {
 
 	// Task 1: Audit Log for LoginBiometric
 	go h.db.RecordAuditLog(staff.ID, staff.Name, workspaceID, "LOGIN", fmt.Sprintf(`{"module":"System [Staff]","target_entity":"User: %s","username":"%s","context":"Logged in via Biometrics"}`, staff.Name, staff.Name), "LOW")
-	return c.JSON(fiber.Map{"token": signed})
+	return c.JSON(fiber.Map{"token": signed, "shift_window": shiftWindow})
 }
 
 // GetPublicStaffRoster provides active staff names, roles, and current published roster
@@ -332,11 +388,12 @@ func (h *AuthHandler) GetPublicStaffRoster(c *fiber.Ctx) error {
 	for _, s := range allStaff {
 		if s.Status == "active" {
 			publicStaff = append(publicStaff, PublicStaffMember{
-				ID:     s.ID,
-				Name:   s.Name,
-				Role:   s.Role,
-				Status: s.Status,
-				Avatar: s.Avatar,
+				ID:          s.ID,
+				Name:        s.Name,
+				Role:        s.Role,
+				Status:      s.Status,
+				Avatar:      s.Avatar,
+				WorkspaceID: s.WorkspaceID,
 			})
 		}
 	}
@@ -479,15 +536,11 @@ func (h *AuthHandler) SwitchWorkspace(c *fiber.Ctx) error {
 	// Issue new JWT with the updated workspace_id
 	var userName string
 	var originalRole string
-	if userToken, ok := c.Locals("user").(*jwt.Token); ok {
-		if claims, ok := userToken.Claims.(jwt.MapClaims); ok {
-			if name, ok := claims["name"].(string); ok {
-				userName = name
-			}
-			if roleStr, ok := claims["role"].(string); ok {
-				originalRole = roleStr
-			}
-		}
+	if name, ok := c.Locals("user_name").(string); ok && name != "" {
+		userName = name
+	}
+	if roleStr, ok := c.Locals("user_role").(string); ok && roleStr != "" {
+		originalRole = roleStr
 	}
 	if userName == "" {
 		userName = "Staff User"

@@ -216,7 +216,7 @@ export function defaultScreenForRole(role) {
  * @param {string} username
  * @param {string} pin
  * @param {string} [workspaceId] - Optional: request a specific workspace scope (for workspace switching)
- * @returns {Promise<{ token: string, role: string }>}
+ * @returns {Promise<{ token: string, role: string, shiftWindow: object|null }>}
  */
 export async function login(username, pin, workspaceId) {
   // 1. Resolve employee from staffStore to determine role & permissions
@@ -231,6 +231,7 @@ export async function login(username, pin, workspaceId) {
     } : null);
 
   let token = null;
+  let shiftWindow = null;
 
   // 2. Attempt backend authentication in browser environment
   if (typeof window !== 'undefined') {
@@ -254,11 +255,17 @@ export async function login(username, pin, workspaceId) {
         const data = await response.json();
         if (data.token && typeof data.token === 'string' && data.token.includes('.')) {
           token = data.token;
+          // The backend is the authority on the rostered shift window, so its
+          // verdict (including lateness) is what gets logged.
+          shiftWindow = data.shift_window || null;
         }
       } else {
         const errData = await response.json().catch(() => ({}));
         console.warn('[Auth] Backend login returned error:', response.status, errData);
-        throw new Error(errData.error || errData.message || `Login failed (${response.status})`);
+        // `error` is a machine code (NO_SHIFT_SCHEDULED, OUTSIDE_SHIFT_WINDOW,
+        // ...) and `message` is the sentence meant for the login screen, so
+        // prefer the message when both are present.
+        throw new Error(errData.message || errData.error || `Login failed (${response.status})`);
       }
     } catch (err) {
       if (err.message && !err.message.toLowerCase().includes('failed to fetch') && !err.message.toLowerCase().includes('networkerror')) {
@@ -280,17 +287,34 @@ export async function login(username, pin, workspaceId) {
   clearSession();
   setToken(token);
   const resolvedRole = getRole() || employee?.role || 'SUPERADMIN';
-  return { token, role: resolvedRole };
+  
+  if (typeof window !== 'undefined') {
+    try {
+      const { settingsStore } = await import('./settingsStore.js');
+      if (settingsStore && typeof settingsStore.syncFromBackend === 'function') {
+        await settingsStore.syncFromBackend();
+      }
+      const { staffStore } = await import('./staffStore.js');
+      if (staffStore && typeof staffStore.syncWithBackend === 'function') {
+        await staffStore.syncWithBackend();
+      }
+    } catch (e) {
+      console.warn('Failed to hydrate state after login:', e);
+    }
+  }
+
+  return { token, role: resolvedRole, shiftWindow };
 }
 
 /**
  * Authenticates user via physical ZKTeco biometric scanner.
  * Expects the backend to identify the user and return a JWT if successful.
  * 
- * @returns {Promise<{ token: string, role: string }>}
+ * @returns {Promise<{ token: string, role: string, shiftWindow: object|null }>}
  */
 export async function loginBiometric() {
   let token = null;
+  let shiftWindow = null;
 
   if (typeof window !== 'undefined') {
     try {
@@ -302,10 +326,11 @@ export async function loginBiometric() {
         const data = await response.json();
         if (data.token && typeof data.token === 'string' && data.token.includes('.')) {
           token = data.token;
+          shiftWindow = data.shift_window || null;
         }
       } else {
         const errData = await response.json().catch(() => ({}));
-        throw new Error(errData.error || errData.message || `Biometric login failed (${response.status})`);
+        throw new Error(errData.message || errData.error || `Biometric login failed (${response.status})`);
       }
     } catch (err) {
       if (err.message && !err.message.toLowerCase().includes('failed to fetch') && !err.message.toLowerCase().includes('networkerror')) {
@@ -322,7 +347,23 @@ export async function loginBiometric() {
 
   setToken(token);
   const resolvedRole = getRole() || 'SUPERADMIN';
-  return { token, role: resolvedRole };
+
+  if (typeof window !== 'undefined') {
+    try {
+      const { settingsStore } = await import('./settingsStore.js');
+      if (settingsStore && typeof settingsStore.syncFromBackend === 'function') {
+        await settingsStore.syncFromBackend();
+      }
+      const { staffStore } = await import('./staffStore.js');
+      if (staffStore && typeof staffStore.syncWithBackend === 'function') {
+        await staffStore.syncWithBackend();
+      }
+    } catch (e) {
+      console.warn('Failed to hydrate state after biometric login:', e);
+    }
+  }
+
+  return { token, role: resolvedRole, shiftWindow };
 }
 
 

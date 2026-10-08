@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"log"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -109,7 +110,10 @@ var (
 // --kiosk even if another Chrome/Edge instance is already running (otherwise the
 // request is forwarded to the existing instance, which ignores those flags and
 // opens the window on the cashier's primary screen).
-func launchCFDOnSecondaryMonitor(port string) (string, error) {
+func launchCFDOnSecondaryMonitor(port string, workspace string, terminalID string) (string, error) {
+	if workspace != "BAR_GRILL" {
+		workspace = "RESTAURANT"
+	}
 	cfdMu.Lock()
 	defer cfdMu.Unlock()
 
@@ -131,7 +135,10 @@ func launchCFDOnSecondaryMonitor(port string) (string, error) {
 		return "", fmt.Errorf("cannot create CFD profile dir: %w", err)
 	}
 
-	cfdURL := fmt.Sprintf("http://localhost:%s/?fresh=1#/cfd", port)
+	// terminalID pairs this display with the POS that launched it: the CFD ignores
+	// every broadcast not carrying this value, so a colleague's cart on another
+	// device cannot overwrite this screen.
+	cfdURL := fmt.Sprintf("http://localhost:%s/?fresh=1&workspace=%s&terminalId=%s#/cfd", port, workspace, url.QueryEscape(terminalID))
 
 	args := []string{
 		"--user-data-dir=" + profileDir,

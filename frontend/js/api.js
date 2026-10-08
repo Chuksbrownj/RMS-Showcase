@@ -233,6 +233,30 @@ export async function getPublicStaffRoster() {
   return request('GET', '/api/v1/auth/staff-roster');
 }
 
+/* ── Attendance ─────────────────────────────────────────────────────────── */
+
+/**
+ * POST /api/v1/time/clock-in — persist a clock-in (and its lateness) server-side.
+ *
+ * Without this the lateness only exists in the browser profile where the staff
+ * member clocked in, so a superadmin on another device sees nothing until the
+ * record is manually copied. The backend re-normalises lateness (whole minutes,
+ * grace period applied) so the figure that becomes a pay deduction cannot be
+ * inflated by the client.
+ */
+export async function recordClockIn(payload) {
+  return request('POST', '/api/v1/time/clock-in', payload);
+}
+
+/**
+ * GET /api/v1/time/lateness?month=YYYY-MM — recorded late clock-ins for a month,
+ * scoped server-side to the caller's workspace (Restaurant or Bar & Grill).
+ */
+export async function fetchLateness(month) {
+  const q = month ? `?month=${encodeURIComponent(month)}` : '';
+  return request('GET', `/api/v1/time/lateness${q}`);
+}
+
 /* ── Transactions ───────────────────────────────────────────────────────── */
 
 /**

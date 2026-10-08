@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"os"
 
@@ -23,6 +24,58 @@ type e2eBridge struct{}
 func (e2eBridge) ValidateJWT(string) (string, bool, error) { return "ADMIN", true, nil }
 func (e2eBridge) SanitizeInput(s string) (string, error)   { return s, nil }
 func (e2eBridge) SignTransaction([]byte) (string, error)   { return "", nil }
+
+// rosterToday writes a shift that is open right now for each named staff member,
+// mirroring what the roster editor stores in settings["rms_roster_data"].
+func rosterToday(t *testing.T, db database.DB, staff map[string]struct {
+	role string
+	ws   string
+}) {
+	t.Helper()
+
+	byName := map[string]models.StaffEmployee{}
+	list, err := db.ListStaff()
+	if err != nil {
+		t.Fatalf("list staff for roster: %v", err)
+	}
+	for _, s := range list {
+		byName[s.Name] = s
+	}
+
+	now := time.Now()
+	day := now.Format("2006-01-02")
+	start := now.Add(-30 * time.Minute)
+	end := now.Add(4 * time.Hour)
+
+	entries := make([]map[string]any, 0, len(staff))
+	for name, meta := range staff {
+		rec, ok := byName[name]
+		if !ok {
+			t.Fatalf("roster: staff %q not found", name)
+		}
+		entries = append(entries, map[string]any{
+			"id":           "e2e_shift_" + rec.ID,
+			"employeeId":   rec.ID,
+			"employeeName": name,
+			"role":         meta.role,
+			"workspace_id": meta.ws,
+			"date":         day,
+			"shiftBlock":   "e2e",
+			"shiftLabel":   "E2E Shift",
+			"startTime":    start.Format("15:04"),
+			"endTime":      end.Format("15:04"),
+			"status":       "scheduled",
+		})
+	}
+
+	blob, err := json.Marshal(map[string]any{"schedule": entries})
+	if err != nil {
+		t.Fatalf("roster marshal: %v", err)
+	}
+	if err := db.UpdateSettings(map[string]any{"rms_roster_data": string(blob)}); err != nil {
+		t.Fatalf("roster settings write: %v", err)
+	}
+}
 
 func e2eErrorHandler() fiber.ErrorHandler {
 	return func(c *fiber.Ctx, err error) error {
@@ -63,6 +116,18 @@ func buildOverrideStack(t *testing.T) (database.DB, *fiber.App) {
 	create("BG Mgr E2E", "MANAGER", "2222", "BAR_GRILL")
 	create("Ghost Super E2E", "SUPERADMIN", "4321", "")
 	create("Test Waiter E2E", "WAITER", "1234", "RESTAURANT")
+
+	// Every non-admin login is gated on the roster (must be 30 min before the
+	// shift start through to the end of the shift), so the managers and the
+	// waiter need shifts covering right now.
+	rosterToday(t, db, map[string]struct {
+		role string
+		ws   string
+	}{
+		"Rest Mgr E2E":    {"MANAGER", "RESTAURANT"},
+		"BG Mgr E2E":      {"MANAGER", "BAR_GRILL"},
+		"Test Waiter E2E": {"WAITER", "RESTAURANT"},
+	})
 
 	// Deactivate the ghost SUPERADMIN so test "inactive superadmin rejected" holds.
 	staff, err := db.ListStaff()
