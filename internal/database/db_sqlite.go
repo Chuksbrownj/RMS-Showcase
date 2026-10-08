@@ -3846,8 +3846,9 @@ func (s *sqliteDB) GetActiveShift(staffID string) (*models.Shift, error) {
 func (s *sqliteDB) HasCompletedShiftToday(staffID string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	todayStart := time.Now().Format("2006-01-02") + "T00:00:00Z"
-	todayEnd := time.Now().Format("2006-01-02") + "T23:59:59Z"
+	now := time.Now()
+	todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).Unix()
+	todayEnd := time.Date(now.Year(), now.Month(), now.Day(), 23, 59, 59, 0, now.Location()).Unix()
 	var count int
 	err := s.db.QueryRow("SELECT COUNT(*) FROM shifts WHERE staff_id = ? AND clock_out_time IS NOT NULL AND clock_in_time >= ? AND clock_in_time <= ?", staffID, todayStart, todayEnd).Scan(&count)
 	if err != nil {

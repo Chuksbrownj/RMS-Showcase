@@ -1394,7 +1394,7 @@ function renderShiftDrawer() {
               <div class="text-label-md text-on-surface-variant">elapsed</div>
             </div>
             <button class="btn btn-danger btn-sm shift-clockout-btn" data-emp-id="${s.employeeId}" style="font-size:10px; padding:4px 10px; min-height:28px;">
-              <span class="material-symbols-outlined" style="font-size:14px;">logout</span> Clock Out
+              <span class="material-symbols-outlined" style="font-size:14px;">logout</span> Log Out
             </button>
           </div>
         </div>`;

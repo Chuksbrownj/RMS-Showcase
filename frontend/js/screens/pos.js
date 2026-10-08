@@ -396,7 +396,7 @@ function renderPos() {
         
         <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
           <!-- Active Server & Live Shift Sales Pill -->
-          <button id="btn-pos-server-switcher" class="btn btn-secondary btn-sm" style="border-radius:99px; height:36px; padding:0 12px; background:var(--color-surface-container); border:1px solid var(--color-surface-container-high); font-weight:600; display:flex; align-items:center; gap:8px; cursor:pointer;" title="Tap to switch server or clock out">
+          <button id="btn-pos-server-switcher" class="btn btn-secondary btn-sm" style="border-radius:99px; height:36px; padding:0 12px; background:var(--color-surface-container); border:1px solid var(--color-surface-container-high); font-weight:600; display:flex; align-items:center; gap:8px; cursor:pointer;" title="Tap to switch server or log out">
             <span class="avatar avatar--sm avatar--initials" style="width:24px; height:24px; font-size:10px; background:rgba(255,183,3,0.18); color:var(--color-primary);">${getInitials(activeServer.name)}</span>
             <span style="font-size:12px; color:var(--color-on-surface); font-weight:600;">${activeServer.name.split(' ')[0]}</span>
             <span class="chip" style="font-size:10px; padding:1px 6px; background:var(--color-tertiary-container); color:var(--color-on-tertiary-container); font-weight:700;">${formatCurrency(shiftSales)}</span>
@@ -766,7 +766,7 @@ function renderPos() {
           <span class="material-symbols-outlined text-primary" style="font-size:24px;">fingerprint</span>
           <div>
             <h3 class="text-headline-sm" style="font-size:18px;">Active Server & Shift</h3>
-            <p class="text-body-sm text-on-surface-variant" style="font-size:12px;">Switch active cashier or clock out</p>
+            <p class="text-body-sm text-on-surface-variant" style="font-size:12px;">Switch active cashier or log out</p>
           </div>
         </div>
         <button class="btn-icon" id="btn-close-server-modal"><span class="material-symbols-outlined">close</span></button>
@@ -785,7 +785,7 @@ function renderPos() {
         </div>
         <div style="display:flex; gap:8px;">
           <button id="btn-server-clockout" class="btn btn-secondary btn-sm" style="flex:1; border-radius:8px; font-size:11px; background:rgba(220,38,38,0.15); color:var(--color-error); border:1px solid rgba(220,38,38,0.3); font-weight:600;">
-            Clock Out
+            Log Out
           </button>
           <button id="btn-server-end-shift-audit" class="btn btn-primary btn-sm" style="flex:1.4; border-radius:8px; font-size:11px; background:#FFB703; color:#141210; font-weight:700; display:flex; align-items:center; justify-content:center; gap:4px;">
             <span class="material-symbols-outlined" style="font-size:15px;">account_balance</span>
@@ -2466,10 +2466,10 @@ function bindEvents(el) {
   if (clockoutBtn) {
     clockoutBtn.addEventListener('click', async (e) => {
       const activeServer = posStore.getServer();
-      if (await showConfirm(`Clock out ${activeServer.name} for the day?`, e.currentTarget, { okLabel: 'Clock Out' })) {
+      if (await showConfirm(`Log out ${activeServer.name}?`, e.currentTarget, { okLabel: 'Log Out' })) {
         const summary = staffStore.clockOut(activeServer.id);
         const earnedSales = summary ? summary.shiftSales : 0;
-        showToast(`${activeServer.name} clocked out (${formatCurrency(earnedSales)} total sales)`, 'info');
+        showToast(`${activeServer.name} logged out (${formatCurrency(earnedSales)} session sales)`, 'info');
         serverModal.style.display = 'none';
         navigate('login');
       }

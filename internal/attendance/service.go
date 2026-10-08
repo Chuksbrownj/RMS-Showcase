@@ -62,7 +62,14 @@ func (s *Service) ClockIn(userID string, meta models.ClockInMeta) (*models.Shift
 	if activeShift != nil {
 		return activeShift, ErrAlreadyClockedIn
 	}
-
+	// Check if they already completed a shift today
+	completed, err := s.db.HasCompletedShiftToday(userID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to check completed shifts: %w", err)
+	}
+	if completed {
+		return nil, errors.New("ALREADY_COMPLETED_SHIFT")
+	}
 	// Lateness is computed HERE, from the roster, rather than taken from the
 	// request. This number becomes a pay deduction, so it must not be something a
 	// client can inflate; GetStaffShiftWindow already applies the grace period and
