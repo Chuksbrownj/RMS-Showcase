@@ -852,10 +852,11 @@ function renderTablePaymentModal(tableId) {
         <span>Subtotal</span>
         <span style="font-family:var(--font-mono); font-weight:600;">${formatCurrency(subtotal)}</span>
       </div>
+      ${tax > 0 ? `
       <div style="display:flex; justify-content:space-between; font-size:13px; color:var(--color-on-surface-variant);">
         <span>VAT ${taxInclusive ? '(Inclusive)' : `(${taxRate}%)`}</span>
         <span style="font-family:var(--font-mono); font-weight:600;">${formatCurrency(tax)}</span>
-      </div>
+      </div>` : ''}
         <!-- Tip Display -->
         ${tableCalculatedTip > 0 ? `
         <div style="display:flex; justify-content:space-between; font-size:13px; color:#4BDCA1;">

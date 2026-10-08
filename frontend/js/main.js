@@ -1319,7 +1319,7 @@ function initRealtime() {
       }[notif.type] || (notif.type || 'ALERT').toUpperCase();
 
       return `
-          <div class="notification-item" data-id="${notif.id}" style="padding:12px 16px; border-bottom:1px solid var(--color-surface-container-high); cursor:pointer; display:flex; gap:12px; align-items:flex-start; transition:background 0.2s; position:relative; overflow:hidden; touch-action:pan-y;">
+          <div class="notification-item" data-id="${notif.id}" style="padding:12px 16px; border-bottom:1px solid var(--color-surface-container-high); cursor:pointer; display:flex; gap:12px; align-items:flex-start; transition:background 0.2s; position:relative; overflow:hidden; touch-action:pan-y; flex-shrink: 0;">
             <div style="width:36px; height:36px; border-radius:50%; background:${bg}; color:${color}; display:flex; align-items:center; justify-content:center; flex-shrink:0;">
               <span class="material-symbols-outlined" style="font-size:18px;">${icon}</span>
             </div>

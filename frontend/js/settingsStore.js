@@ -482,6 +482,10 @@ class SettingsStore {
   isCashDrawerEnabled() { return !!this.state.hardware?.cashDrawerEnabled; }
   getCurrencySymbol() { return this.state.global.currencySymbol || '₦'; }
   getTaxRate(workspaceId = null) {
+    if (this.state.taxes && this.state.taxes.globalTaxRate != null) {
+      const gRate = Number(this.state.taxes.globalTaxRate);
+      if (!Number.isNaN(gRate)) return gRate;
+    }
     const ws = this.getWorkspaceSettings(workspaceId);
     const wsRate = Number(ws.taxRate);
     if (!Number.isNaN(wsRate)) return wsRate;

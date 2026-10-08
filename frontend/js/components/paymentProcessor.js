@@ -25,7 +25,7 @@ class PaymentProcessor {
         <div class="pp-body">
           <div class="pp-summary">
             <div class="pp-row"><span>Subtotal:</span> <span id="pp-subtotal">₦0.00</span></div>
-            <div class="pp-row"><span>Tax:</span> <span id="pp-tax">₦0.00</span></div>
+            <div class="pp-row" id="pp-tax-row"><span>Tax:</span> <span id="pp-tax">₦0.00</span></div>
             <div class="pp-row pp-total"><span>Grand Total:</span> <span id="pp-total">₦0.00</span></div>
           </div>
           
@@ -125,6 +125,11 @@ class PaymentProcessor {
     
     this.el.querySelector('#pp-subtotal').textContent = `₦${orderData.subtotal.toFixed(2)}`;
     this.el.querySelector('#pp-tax').textContent = `₦${orderData.tax.toFixed(2)}`;
+    if (orderData.tax === 0) {
+      this.el.querySelector('#pp-tax-row').style.display = 'none';
+    } else {
+      this.el.querySelector('#pp-tax-row').style.display = 'flex';
+    }
     this.el.querySelector('#pp-total').textContent = `₦${orderData.total.toFixed(2)}`;
     
     // Remove any previous dynamic tip rows when opening
