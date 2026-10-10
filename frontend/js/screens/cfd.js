@@ -224,7 +224,8 @@ function manageCfdAutoScroll(el) {
   const listEl = (el?.querySelector ? el : document).querySelector('#cfd-item-list');
   if (!listEl) return;
   
-  if (cartItems.length > 4) {
+  // Use dynamic overflow detection instead of a hardcoded item count
+  if (listEl.scrollHeight > listEl.clientHeight + 5) {
     let scrollingDown = true;
     let pauseCounter = 0;
     
@@ -250,7 +251,7 @@ function manageCfdAutoScroll(el) {
       }
     }, 20); // 50fps
   } else {
-    // Reset to top instantly if 4 or fewer items
+    // Reset to top instantly if no overflow
     listEl.scrollTop = 0;
   }
 }
@@ -278,6 +279,10 @@ function syncFromPosStore(el) {
 /* ── Mount ───────────────────────────────────────────────────────────────── */
 
 export function mountCfd(el) {
+  // Ensure the CFD explicitly fetches its configuration (logo, name, bank details) immediately, 
+  // bypassing the POS auth checks since the CFD endpoint is now public.
+  settingsStore.syncFromBackend().catch(err => console.warn('[CFD] Initial settings sync failed:', err));
+
   if (unsubscribeSettings) unsubscribeSettings();
   if (unsubscribePos) unsubscribePos();
   if (carouselTimer) clearInterval(carouselTimer);
@@ -560,6 +565,7 @@ function renderCfd() {
   const general = settingsStore.getGeneral();
   const businessLogo = (general.businessLogo || '').trim();
   const cfdConfig = settingsStore.getCFD(cfdWS);
+  const displayCompanyName = cfdConfig.companyName || businessName;
   const showLogo = cfdConfig.showBusinessLogo !== false && businessLogo !== '';
 
   return `
@@ -586,7 +592,7 @@ function renderCfd() {
             <span class="material-symbols-outlined text-primary" style="font-size:22px;">restaurant</span>
           </div>
           `}
-          <span class="text-label-md text-primary" style="letter-spacing:0.12em;text-transform:uppercase;font-weight:700;text-shadow:0 1px 4px rgba(0,0,0,0.8);">${businessName}</span>
+          <span class="text-label-md text-primary" style="letter-spacing:0.12em;text-transform:uppercase;font-weight:700;text-shadow:0 1px 4px rgba(0,0,0,0.8);">${displayCompanyName}</span>
         </div>
         <h2 id="cfd-hero-title" class="text-headline-xl text-primary mb-3" style="font-size:40px;line-height:1.15;letter-spacing:-0.02em;text-shadow:0 2px 8px rgba(0,0,0,0.85);">${currentImg.alt || welcomeMsg}</h2>
         <p class="text-body-md" style="font-size:15px;line-height:1.5;color:rgba(255,255,255,0.85);text-shadow:0 1px 4px rgba(0,0,0,0.8);">${welcomeMsg}</p>
@@ -622,6 +628,7 @@ function renderIdleState() {
   const general = settingsStore.getGeneral();
   const businessLogo = (general.businessLogo || '').trim();
   const cfdConfig = settingsStore.getCFD(idleWS);
+  const displayCompanyName = cfdConfig.companyName || businessName;
   const showLogo = cfdConfig.showBusinessLogo !== false && businessLogo !== '';
 
   return `
@@ -638,7 +645,7 @@ function renderIdleState() {
       
 
 
-      <h3 class="text-headline-lg text-on-background" style="font-size:26px;margin-bottom:10px;">Welcome to ${businessName}</h3>
+      <h3 class="text-headline-lg text-on-background" style="font-size:26px;margin-bottom:10px;">Welcome to ${displayCompanyName}</h3>
       <p class="text-body-md text-on-surface-variant" style="max-width:360px;font-size:14px;line-height:1.6;">
         Your order items, bill breakdown, and instant scan-to-pay options will appear here in real-time as your waiter enters them.
       </p>
@@ -706,6 +713,7 @@ function renderActiveOrderState() {
   const taxInclusive = settingsStore.isTaxInclusive(cfdWS);
   const businessName = settingsStore.getBusinessName(cfdWS);
   const cfdConfig = settingsStore.getCFD(cfdWS);
+  const displayCompanyName = cfdConfig.companyName || businessName;
   const bankAccounts = settingsStore.getBankAccounts(cfdWS);
   const showBankDetails = cfdConfig.showBankDetailsOnCFD !== false;
 
@@ -725,7 +733,7 @@ function renderActiveOrderState() {
             <h3 class="text-headline-lg text-on-background" style="font-size:20px;">Order Summary</h3>
             <span class="chip" style="background:rgba(255,183,3,0.15);color:#FFB703;border:1px solid rgba(255,183,3,0.3);font-family:var(--font-mono);font-weight:700;">#${activeOrderNumber}</span>
           </div>
-          <p class="text-body-sm text-on-surface-variant mt-1" style="font-size:12px;">${getTableLabel(activeTableId)} • ${escapeHtml(businessName)}</p>
+          <p class="text-body-sm text-on-surface-variant mt-1" style="font-size:12px;">${getTableLabel(activeTableId)} • ${escapeHtml(displayCompanyName)}</p>
         </div>
         <div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px;">
           <span class="chip" style="background:var(--color-surface-container-highest);font-size:12px;font-weight:600;color:var(--color-on-surface);">
@@ -735,8 +743,8 @@ function renderActiveOrderState() {
         </div>
       </div>
       
-      <!-- Itemized Scrollable List (Constrained to force overflow > 3 items) -->
-      <div id="cfd-item-list" class="staff-scroll" style="flex:0 0 250px;max-height:250px;overflow-y:auto;padding:16px 28px;display:flex;flex-direction:column;gap:10px;scroll-behavior:auto;">
+      <!-- Itemized Scrollable List (Expands to fill available space) -->
+      <div id="cfd-item-list" class="staff-scroll" style="flex:1;min-height:220px;overflow-y:auto;padding:12px 28px;display:flex;flex-direction:column;gap:8px;scroll-behavior:auto;mask-image:linear-gradient(to bottom, black 90%, transparent 100%);">
         ${cartItems.map((c) => {
           const item = c.item || c;
           const name = item.name || 'Item';
@@ -744,7 +752,7 @@ function renderActiveOrderState() {
           const qty = c.qty || c.quantity || 1;
           const lineTotal = price * qty;
           return `
-            <div style="background:var(--color-surface);padding:12px 16px;border-radius:12px;border:1px solid rgba(81,69,50,0.2);display:flex;justify-content:space-between;align-items:center;">
+            <div style="background:var(--color-surface);padding:8px 14px;border-radius:12px;border:1px solid rgba(81,69,50,0.2);display:flex;justify-content:space-between;align-items:center;">
               <div style="display:flex;gap:12px;align-items:center;">
                 <div style="width:34px;height:34px;background:rgba(255,183,3,0.12);color:#FFB703;border-radius:8px;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:14px;border:1px solid rgba(255,183,3,0.25);flex-shrink:0;">
                   ${qty}x
@@ -795,10 +803,10 @@ function renderActiveOrderState() {
         </div>
 
         <!-- Enlarged Bank Transfer & QR Box -->
-        <div style="display:flex;align-items:center;gap:20px;background:#181818;padding:16px 20px;border-radius:14px;border:1px solid rgba(255,183,3,0.35);box-shadow:0 8px 24px rgba(0,0,0,0.35);">
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:20px;background:#181818;padding:16px 20px;border-radius:14px;border:1px solid rgba(255,183,3,0.35);box-shadow:0 8px 24px rgba(0,0,0,0.35);">
           
           <!-- High-Visibility QR Code Container (148px / w-40 h-40) -->
-          <div style="width:148px;height:148px;background:white;border-radius:12px;padding:6px;display:flex;align-items:center;justify-content:center;flex-shrink:0;box-shadow:0 6px 20px rgba(0,0,0,0.4);border:3px solid #FFB703;overflow:hidden;">
+          <div style="width:148px;height:148px;background:white;border-radius:12px;padding:6px;display:flex;align-items:center;justify-content:center;flex-shrink:0;box-shadow:0 6px 20px rgba(0,0,0,0.4);border:3px solid #FFB703;overflow:hidden;margin:0 auto;">
             ${cfdConfig.qrDisplayMode === 'image' && cfdConfig.cfdQrImage ? `
               <img src="${cfdConfig.cfdQrImage}" alt="Payment QR" style="width:100%;height:100%;object-fit:contain;border-radius:6px;">
             ` : renderQRCodeSVG()}
@@ -806,7 +814,7 @@ function renderActiveOrderState() {
 
           <!-- Prominent Multi-Bank Accounts Stack -->
           ${showBankDetails && bankAccounts.length > 0 ? `
-          <div class="staff-scroll" style="flex:1;min-width:0;display:flex;flex-direction:column;gap:8px;padding-right:4px;">
+          <div class="staff-scroll" style="flex:1 1 250px;min-width:0;display:flex;flex-direction:column;gap:8px;padding-right:4px;">
             <div style="display:flex;align-items:center;gap:6px;">
               <span class="material-symbols-outlined" style="font-size:18px;color:#FFB703;">account_balance</span>
               <span style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:#FFB703;">

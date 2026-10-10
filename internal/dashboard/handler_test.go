@@ -63,7 +63,7 @@ func (m *mockDashboardDB) ListAuditLogs(workspaceID string, limit, offset int) (
 		{ID: "2", WorkspaceID: "RESTAURANT", Action: "VOID"},
 		{ID: "3", WorkspaceID: "BAR_GRILL", Action: "PRICE_OVERRIDE"},
 	}
-	
+
 	for _, l := range logs {
 		if workspaceID == "" || workspaceID == l.WorkspaceID {
 			result = append(result, l)
@@ -82,26 +82,36 @@ func (m *mockDashboardDB) ListInventoryScoped(scopeWorkspace string, isKitchen b
 	return nil, nil
 }
 func (m *mockDashboardDB) UpsertInventory(item models.InventoryRecord) error { return nil }
-func (m *mockDashboardDB) DeleteInventory(id string) error                       { return nil }
-func (m *mockDashboardDB) GetInventoryItem(id string) (*models.InventoryRecord, error) { return nil, nil }
-func (m *mockDashboardDB) DeductInventory(id string, qty float64) error          { return nil }
+func (m *mockDashboardDB) DeleteInventory(id string) error                   { return nil }
+func (m *mockDashboardDB) GetInventoryItem(id string) (*models.InventoryRecord, error) {
+	return nil, nil
+}
+func (m *mockDashboardDB) DeductInventory(id string, qty float64) error               { return nil }
 func (m *mockDashboardDB) DeductInventoryBatch(items []database.StockDeduction) error { return nil }
-func (m *mockDashboardDB) UpdateSubTicketStatus(orderID, subTicketID, status string) error { return nil }
-func (m *mockDashboardDB) CancelOrder(orderID string) error { return nil }
-func (m *mockDashboardDB) GetSettings() (map[string]interface{}, error) { return nil, nil }
+func (m *mockDashboardDB) UpdateSubTicketStatus(orderID, subTicketID, status string) error {
+	return nil
+}
+func (m *mockDashboardDB) CancelOrder(orderID string) error                     { return nil }
+func (m *mockDashboardDB) GetSettings() (map[string]interface{}, error)         { return nil, nil }
 func (m *mockDashboardDB) UpdateSettings(settings map[string]interface{}) error { return nil }
-func (m *mockDashboardDB) GetSettingsScoped(scopeWorkspace string) (map[string]interface{}, error) { return nil, nil }
-func (m *mockDashboardDB) UpdateSettingsScoped(scopeWorkspace string, settings map[string]interface{}) error { return nil }
-func (m *mockDashboardDB) StartSyncWorker(syncURL, syncToken string) error { return nil }
+func (m *mockDashboardDB) GetSettingsScoped(scopeWorkspace string) (map[string]interface{}, error) {
+	return nil, nil
+}
+func (m *mockDashboardDB) UpdateSettingsScoped(scopeWorkspace string, settings map[string]interface{}) error {
+	return nil
+}
+func (m *mockDashboardDB) StartSyncWorker(syncURL, syncToken string) error        { return nil }
 func (m *mockDashboardDB) AuthenticateByPin(username, pin string) (string, error) { return "", nil }
-func (m *mockDashboardDB) AuthenticateByFingerprint(fingerprintID int) (string, error) { return "", nil }
-func (m *mockDashboardDB) IsStaffOnShift(staffID string) (bool, error) { return false, nil }
-func (m *mockDashboardDB) GetActiveShift(_ string) (*models.Shift, error) { return nil, nil }
-func (m *mockDashboardDB) CreateShift(_ *models.Shift) error { return nil }
-func (m *mockDashboardDB) CloseShift(_ string, _ time.Time) error { return nil }
-func (m *mockDashboardDB) RecordTransaction(tx *models.Transaction) error { return nil }
-func (m *mockDashboardDB) RecordTransactions(txs []models.Transaction) error { return nil }
-func (m *mockDashboardDB) GetTransactions() ([]models.Transaction, error) { return m.transactions, nil }
+func (m *mockDashboardDB) AuthenticateByFingerprint(fingerprintID int) (string, error) {
+	return "", nil
+}
+func (m *mockDashboardDB) IsStaffOnShift(staffID string) (bool, error)           { return false, nil }
+func (m *mockDashboardDB) GetActiveShift(_ string) (*models.Shift, error)        { return nil, nil }
+func (m *mockDashboardDB) CreateShift(_ *models.Shift) error                     { return nil }
+func (m *mockDashboardDB) CloseShift(_ string, _ time.Time, _ int, _ bool) error { return nil }
+func (m *mockDashboardDB) RecordTransaction(tx *models.Transaction) error        { return nil }
+func (m *mockDashboardDB) RecordTransactions(txs []models.Transaction) error     { return nil }
+func (m *mockDashboardDB) GetTransactions() ([]models.Transaction, error)        { return m.transactions, nil }
 func (m *mockDashboardDB) GetTransactionsByWorkspace(workspaceID string) ([]models.Transaction, error) {
 	var result []models.Transaction
 	for _, t := range m.transactions {
@@ -124,21 +134,33 @@ func (m *mockDashboardDB) GetTransactionsScoped(scopeWorkspace string) ([]models
 	return result, nil
 }
 func (m *mockDashboardDB) RefundTransaction(txID string, req models.RefundRequest) error { return nil }
-func (m *mockDashboardDB) ListStaff() ([]models.StaffEmployee, error) { return nil, nil }
-func (m *mockDashboardDB) ListStaffByWorkspace(workspaceID string) ([]models.StaffEmployee, error) { return nil, nil }
-func (m *mockDashboardDB) ListStaffScoped(scopeWorkspace string) ([]models.StaffEmployee, error) { return nil, nil }
-func (m *mockDashboardDB) CreateStaff(payload models.CreateStaffPayload) (string, error) { return "", nil }
-func (m *mockDashboardDB) UpdateStaff(userID string, payload models.UpdateStaffPayload) error { return nil }
-func (m *mockDashboardDB) DeleteStaff(userID string) error { return nil }
+func (m *mockDashboardDB) ListStaff() ([]models.StaffEmployee, error)                    { return nil, nil }
+func (m *mockDashboardDB) ListStaffByWorkspace(workspaceID string) ([]models.StaffEmployee, error) {
+	return nil, nil
+}
+func (m *mockDashboardDB) ListStaffScoped(scopeWorkspace string) ([]models.StaffEmployee, error) {
+	return nil, nil
+}
+func (m *mockDashboardDB) CreateStaff(payload models.CreateStaffPayload) (string, error) {
+	return "", nil
+}
+func (m *mockDashboardDB) UpdateStaff(userID string, payload models.UpdateStaffPayload) error {
+	return nil
+}
+func (m *mockDashboardDB) DeleteStaff(userID string) error                    { return nil }
 func (m *mockDashboardDB) GetStaffWorkspaceID(staffID string) (string, error) { return "", nil }
 func (m *mockDashboardDB) GetOrderWorkspaceID(orderID string) (string, error) { return "", nil }
-func (m *mockDashboardDB) SavePrinter(models.PrinterConfig) error { return nil }
-func (m *mockDashboardDB) GetPrinter(string) (models.PrinterConfig, error) { return models.PrinterConfig{}, nil }
-func (m *mockDashboardDB) GetPrintersByWorkspace(string) ([]models.PrinterConfig, error) { return nil, nil }
+func (m *mockDashboardDB) SavePrinter(models.PrinterConfig) error             { return nil }
+func (m *mockDashboardDB) GetPrinter(string) (models.PrinterConfig, error) {
+	return models.PrinterConfig{}, nil
+}
+func (m *mockDashboardDB) GetPrintersByWorkspace(string) ([]models.PrinterConfig, error) {
+	return nil, nil
+}
 func (m *mockDashboardDB) ListPrintersConfig() ([]models.PrinterConfig, error) { return nil, nil }
-func (m *mockDashboardDB) UpdatePrinter(models.PrinterConfig) error { return nil }
-func (m *mockDashboardDB) DeletePrinter(string) error { return nil }
-func (m *mockDashboardDB) Close() {}
+func (m *mockDashboardDB) UpdatePrinter(models.PrinterConfig) error            { return nil }
+func (m *mockDashboardDB) DeletePrinter(string) error                          { return nil }
+func (m *mockDashboardDB) Close()                                              {}
 
 // newTestApp creates a test Fiber app with scope middleware
 func newTestAppWithGlobalScope() *fiber.App {
@@ -302,8 +324,8 @@ func TestDashboardHandler_Aggregation_ExcludesRefundedTransactions(t *testing.T)
 			createTestOrder("ord_res_001", "RESTAURANT", 100.00),
 		},
 		transactions: []models.Transaction{
-			createTestTransaction("tx_res_001", "ord_res_001", "RESTAURANT", 100.00, ""),          // Not refunded
-			createTestTransaction("tx_res_002", "ord_res_001", "RESTAURANT", 50.00, "REFUNDED"),    // Refunded (should be excluded)
+			createTestTransaction("tx_res_001", "ord_res_001", "RESTAURANT", 100.00, ""),        // Not refunded
+			createTestTransaction("tx_res_002", "ord_res_001", "RESTAURANT", 50.00, "REFUNDED"), // Refunded (should be excluded)
 		},
 	}
 
@@ -396,30 +418,36 @@ func TestDashboardHandler_Aggregation_CombinedEqualsSumOfWorkspaces(t *testing.T
 	assert.Equal(t, result.Restaurant.Orders+result.BarGrill.Orders, result.Combined.TotalOrders)
 }
 
-func (m *mockDashboardDB) AuthenticateManagerByPin(pin string) (*models.StaffEmployee, error) { return nil, nil }
-func (m *mockDashboardDB) RecordManagerOverride(managerID, operatorID, workspaceID, action, context string) error { return nil }
+func (m *mockDashboardDB) AuthenticateManagerByPin(pin string) (*models.StaffEmployee, error) {
+	return nil, nil
+}
+func (m *mockDashboardDB) RecordManagerOverride(managerID, operatorID, workspaceID, action, context string) error {
+	return nil
+}
 
 func (m *mockDashboardDB) AddNotification(n *models.Notification) error { return nil }
-func (m *mockDashboardDB) GetUnreadNotifications(workspaceID, userID, role string) ([]models.Notification, error) { return nil, nil }
+func (m *mockDashboardDB) GetUnreadNotifications(workspaceID, userID, role string) ([]models.Notification, error) {
+	return nil, nil
+}
 func (m *mockDashboardDB) MarkNotificationRead(notificationID, userID string) error { return nil }
 
 func (m *mockDashboardDB) ListManagerOverrides(workspaceID string, limit int, offset int) ([]models.ManagerOverride, error) {
 	// Mock implementation
 	var result []models.ManagerOverride
-	
+
 	// Create some dummy records
 	overrides := []models.ManagerOverride{
 		{ID: "1", WorkspaceID: "RESTAURANT", ManagerID: "m1", Action: "DISCOUNT"},
 		{ID: "2", WorkspaceID: "RESTAURANT", ManagerID: "m2", Action: "VOID"},
 		{ID: "3", WorkspaceID: "BAR_GRILL", ManagerID: "m1", Action: "PRICE_OVERRIDE"},
 	}
-	
+
 	for _, o := range overrides {
 		if workspaceID == "" || workspaceID == o.WorkspaceID {
 			result = append(result, o)
 		}
 	}
-	
+
 	return result, nil
 }
 
@@ -449,7 +477,7 @@ func TestDashboardHandler_GetOverrides_GlobalAdmin(t *testing.T) {
 func TestDashboardHandler_GetOverrides_WorkspaceManager(t *testing.T) {
 	db := &mockDashboardDB{}
 	handler := NewHandler(db)
-	
+
 	app := fiber.New()
 	app.Use(func(c *fiber.Ctx) error {
 		c.Locals("user_role", string(models.RoleManager))
@@ -480,7 +508,7 @@ func TestDashboardHandler_GetOverrides_WorkspaceManager(t *testing.T) {
 func TestDashboardHandler_GetOverrides_Forbidden(t *testing.T) {
 	db := &mockDashboardDB{}
 	handler := NewHandler(db)
-	
+
 	app := fiber.New()
 	app.Use(func(c *fiber.Ctx) error {
 		c.Locals("user_role", string(models.RoleWaiter))

@@ -152,6 +152,7 @@ const DEFAULT_SETTINGS = {
     transitionEffect: 'fade',      // 'fade' | 'slide' | 'zoom'
 
     // Display Options
+    companyName: 'Midnight Service',
     welcomeMessage: 'Welcome to Midnight Service',
     showBusinessLogo: true,
     idleScreenEnabled: true,
@@ -285,11 +286,21 @@ class SettingsStore {
   }
 
   async syncFromBackend() {
+    const isCfd = window.location.hash.includes('cfd');
     if (!isAuthenticated() || !getToken()) {
-      return;
+      if (!isCfd) return;
     }
     try {
-      const data = await getSettings();
+      let data;
+      if (isCfd) {
+        const urlParams = new URLSearchParams(window.location.search);
+        const cfdWs = urlParams.get('workspace') || '';
+        const res = await fetch(`/api/v1/public/settings?workspace=${encodeURIComponent(cfdWs)}`);
+        if (res.ok) data = await res.json();
+      } else {
+        data = await getSettings();
+      }
+      
       if (data && typeof data === 'object') {
         // The backend returns settings data.
         // We map the data into the nested frontend settings structure.
@@ -332,13 +343,16 @@ class SettingsStore {
 
       // Also dynamically grab the live Cloudflare Quick Tunnel URL
       try {
-        const tunnelRes = await fetch('/api/v1/tunnel/quick', {
-          headers: { 'Authorization': `Bearer ${getToken()}` }
-        });
-        if (tunnelRes.ok) {
-          const tunnelData = await tunnelRes.json();
-          if (tunnelData.url) {
-            merged.global.remoteAccessUrl = tunnelData.url;
+        const token = getToken();
+        if (token) {
+          const tunnelRes = await fetch('/api/v1/tunnel/quick', {
+            headers: { 'Authorization': `Bearer ${token}` }
+          });
+          if (tunnelRes.ok) {
+            const tunnelData = await tunnelRes.json();
+            if (tunnelData.url) {
+              merged.global.remoteAccessUrl = tunnelData.url;
+            }
           }
         }
       } catch (tunnelErr) {
@@ -469,12 +483,12 @@ class SettingsStore {
   }
 
   // Legacy getters for backwards compatibility
-  getBankDetails() {
-    const wsSettings = this.getWorkspaceSettings();
+  getBankDetails(workspaceId = null) {
+    const wsSettings = this.getWorkspaceSettings(workspaceId);
     return wsSettings.bankDetails || this.state.global.bankDetails || { bankName: '', accountName: '', accountNumber: '' };
   }
-  getBusinessName() {
-    const wsSettings = this.getWorkspaceSettings();
+  getBusinessName(workspaceId = null) {
+    const wsSettings = this.getWorkspaceSettings(workspaceId);
     return wsSettings.businessName || this.state.global.businessName || 'Restaurant';
   }
   getReceiptHeader() { return this.state.receipts?.headerMessage || ''; }
@@ -520,6 +534,7 @@ class SettingsStore {
     }
     this.state.settingsByWorkspace[workspaceId] = { ...this.state.settingsByWorkspace[workspaceId], ...updates };
     this._notify();
+    updateSettings({ settingsByWorkspace: this.state.settingsByWorkspace }).catch(() => {});
   }
 
   updateKitchen(updates) {

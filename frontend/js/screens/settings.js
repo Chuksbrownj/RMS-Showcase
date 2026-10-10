@@ -380,13 +380,13 @@ function renderReceiptsTab() {
             <span style="color:var(--color-on-surface); font-family:var(--font-mono); font-weight:700;">${formatCurrency(samplePrice)}</span>
           </div>
           <div style="display:flex; justify-content:space-between;">
-            <span style="color:var(--color-on-surface-variant); font-weight:600;">VAT (${t.globalTaxRate}%)</span>
-            <span style="color:#78350F; font-family:var(--font-mono); font-weight:800;">${formatCurrency(sampleTax)}</span>
+            <span id="vat-preview-label" style="color:var(--color-on-surface-variant); font-weight:600;">VAT (${t.globalTaxRate}%)</span>
+            <span id="vat-preview-amount" style="color:#78350F; font-family:var(--font-mono); font-weight:800;">${formatCurrency(sampleTax)}</span>
           </div>
           <div style="height:1px; background:var(--color-surface-container-high); margin:4px 0;"></div>
           <div style="display:flex; justify-content:space-between; font-weight:800;">
-            <span style="color:var(--color-on-surface);">${t.taxInclusive ? 'Total (VAT included)' : 'Total'}</span>
-            <span style="color:var(--color-on-surface); font-family:var(--font-mono); font-size:15px;">${formatCurrency(sampleTotal)}</span>
+            <span id="vat-preview-total-label" style="color:var(--color-on-surface);">${t.taxInclusive ? 'Total (VAT included)' : 'Total'}</span>
+            <span id="vat-preview-total" style="color:var(--color-on-surface); font-family:var(--font-mono); font-size:15px;">${formatCurrency(sampleTotal)}</span>
           </div>
         </div>
       </div>
@@ -680,6 +680,7 @@ function renderCFDTab() {
           </div>
         </div>
 
+        ${renderField('Company Name', 'cfd-company-name', c.companyName || 'Midnight Service', 'text', 'Enter the company name to display on CFD')}
         ${renderField('Welcome Message', 'cfd-welcome-msg', c.welcomeMessage, 'text', 'Welcome to our restaurant')}
 
         <div style="display:flex; flex-direction:column; gap:12px; margin-top:12px; width:100%;">
@@ -1383,6 +1384,22 @@ function bindEvents(el) {
     showToast(`Global currency updated to ${e.target.value}`, 'info');
   });
 
+  // VAT live preview update
+  el.querySelector('#settings-tax-rate')?.addEventListener('input', (e) => {
+    const val = parseFloat(e.target.value) || 0;
+    const isInclusive = settingsStore.getTaxes().taxInclusive;
+    const samplePrice = 25.00;
+    const sampleTax = samplePrice * (val / 100);
+    const sampleTotal = isInclusive ? samplePrice : (samplePrice + sampleTax);
+
+    const lbl = el.querySelector('#vat-preview-label');
+    const amt = el.querySelector('#vat-preview-amount');
+    const tot = el.querySelector('#vat-preview-total');
+    if (lbl) lbl.textContent = `VAT (${val}%)`;
+    if (amt) amt.textContent = window.formatCurrency ? window.formatCurrency(sampleTax) : `₦${sampleTax.toFixed(2)}`;
+    if (tot) tot.textContent = window.formatCurrency ? window.formatCurrency(sampleTotal) : `₦${sampleTotal.toFixed(2)}`;
+  });
+
   // Reset button
   const resetBtn = el.querySelector('#btn-reset-settings');
   if (resetBtn) {
@@ -1529,6 +1546,11 @@ function bindEvents(el) {
   // CFD welcome message (sync on blur)
   el.querySelector('#cfd-welcome-msg')?.addEventListener('blur', (e) => {
     settingsStore.updateCFD({ welcomeMessage: e.target.value.trim() });
+  });
+
+  // CFD company name (sync on blur)
+  el.querySelector('#cfd-company-name')?.addEventListener('blur', (e) => {
+    settingsStore.updateCFD({ companyName: e.target.value.trim() });
   });
 
   // CFD QR Mode Selector (Dynamic URL vs Manual Image Upload)
@@ -2423,10 +2445,9 @@ function collectFormData(el) {
   const accountNumber = el.querySelector('#settings-bank-account-number')?.value;
   const taxRate = el.querySelector('#settings-tax-rate')?.value;
 
-  if (bName !== undefined || bankName !== undefined || taxRate !== undefined) {
+  if (bName !== undefined || bankName !== undefined) {
     const wsUpdates = {};
     if (bName !== undefined) wsUpdates.businessName = bName.trim();
-    if (taxRate !== undefined && taxRate !== '') wsUpdates.taxRate = parseFloat(taxRate) || 0;
     if (bankName !== undefined) {
       wsUpdates.bankDetails = {
         bankName: bankName.trim(),
@@ -2437,6 +2458,10 @@ function collectFormData(el) {
     if (Object.keys(wsUpdates).length > 0) {
       settingsStore.updateWorkspaceSettings(null, wsUpdates);
     }
+  }
+
+  if (taxRate !== undefined && taxRate !== '') {
+    settingsStore.updateTaxes({ globalTaxRate: parseFloat(taxRate) || 0 });
   }
 
   if (curr !== undefined || phone !== undefined || email !== undefined || addr !== undefined) {

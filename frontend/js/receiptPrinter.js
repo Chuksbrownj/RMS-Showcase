@@ -633,7 +633,10 @@ function escapeReceiptHtml(str) {
  */
 export async function printZReport(zReport) {
   if (!zReport) return false;
-  const businessName = settingsStore.getBusinessName();
+  const global = settingsStore.getGlobal();
+  const globalBusinessName = global.businessName || 'Midnight Service';
+  const wsLabel = zReport.workspaceId === 'BAR_GRILL' ? '(Bar & Grill)' : '(Restaurant)';
+  const businessName = `${globalBusinessName} ${wsLabel}`;
   const general = settingsStore.getGeneral();
   const fmt = (n) => formatCurrency(n || 0);
 
@@ -680,6 +683,22 @@ export async function printZReport(zReport) {
   lines.push(fmtRow('Cash:', pay.cash || 0));
   lines.push(fmtRow('Card:', pay.card || 0));
   lines.push(fmtRow('Transfer/Mobile:', pay.mobile || 0));
+  lines.push(divider);
+
+  lines.push('WAITSTAFF TIP PAYOUT BREAKDOWN');
+  lines.push(divider);
+  lines.push(fmtRow('Total Tips Declared:', zReport.totalTips || 0));
+  if (zReport.staffTips && Object.keys(zReport.staffTips).length > 0) {
+    Object.entries(zReport.staffTips).forEach(([name, tips]) => {
+      lines.push(`  ${name}:`);
+      lines.push(fmtRow(`    Total Payout Owed:`, tips.total));
+      if (tips.nonCash > 0) {
+        lines.push(fmtRow(`    (Digital portion:`, tips.nonCash) + ')');
+      }
+    });
+  } else {
+    lines.push('  (No tips recorded)');
+  }
   lines.push(divider);
 
   lines.push('CASH DRAWER RECONCILIATION');
@@ -731,14 +750,27 @@ export async function printZReport(zReport) {
           white-space: pre-wrap;
           width: 72mm;
         }
+        .logo-container { text-align: center; margin-bottom: 8px; }
+        .logo-img { max-height: 60px; max-width: 100%; object-fit: contain; }
       </style>
     </head>
-    <body>${escapeReceiptHtml(lines.join('\n'))}</body>
+    <body>
+      <div class="logo-container">
+        <img src="/assets/logo.png" class="logo-img" alt="" onerror="this.style.display='none'">
+      </div>
+      ${escapeReceiptHtml(lines.join('\n'))}
+    </body>
     </html>
   `;
 
+  if (zReport._returnHtmlOnly) {
+    return receiptHtml;
+  }
+
+  const textContent = lines.join('\n');
+
   try {
-    const backendPrinted = await printViaBackend(lines.join('\n'));
+    const backendPrinted = await printViaBackend(textContent, zReport.workspaceId || '', { id: `Z-${zReport.reportNumber}`, items: [] });
     if (backendPrinted) return true;
   } catch (_) { }
   return false; // Silent printing only, fallback disabled
@@ -750,7 +782,10 @@ export async function printZReport(zReport) {
  */
 export async function printXReport(xReport) {
   if (!xReport) return false;
-  const businessName = settingsStore.getBusinessName();
+  const global = settingsStore.getGlobal();
+  const globalBusinessName = global.businessName || 'Midnight Service';
+  const wsLabel = xReport.workspaceId === 'BAR_GRILL' ? '(Bar & Grill)' : '(Restaurant)';
+  const businessName = `${globalBusinessName} ${wsLabel}`;
   const general = settingsStore.getGeneral();
   const fmt = (n) => formatCurrency(n || 0);
 
@@ -796,6 +831,22 @@ export async function printXReport(xReport) {
   lines.push(fmtRow('Transfer/Mobile:', xReport.mobileSales));
   lines.push(divider);
 
+  lines.push('WAITSTAFF TIP PAYOUT BREAKDOWN');
+  lines.push(divider);
+  lines.push(fmtRow('Total Tips Declared:', xReport.totalTips || 0));
+  if (xReport.staffTips && Object.keys(xReport.staffTips).length > 0) {
+    Object.entries(xReport.staffTips).forEach(([name, tips]) => {
+      lines.push(`  ${name}:`);
+      lines.push(fmtRow(`    Total Payout Owed:`, tips.total));
+      if (tips.nonCash > 0) {
+        lines.push(fmtRow(`    (Digital portion:`, tips.nonCash) + ')');
+      }
+    });
+  } else {
+    lines.push('  (No tips recorded)');
+  }
+  lines.push(divider);
+
   lines.push('CASH POSITION');
   lines.push(divider);
   lines.push(fmtRow('Opening Float:', xReport.openingFloat));
@@ -824,14 +875,28 @@ export async function printXReport(xReport) {
           white-space: pre-wrap;
           width: 72mm;
         }
+        .logo-container { text-align: center; margin-bottom: 8px; }
+        .logo-img { max-height: 60px; max-width: 100%; object-fit: contain; }
       </style>
     </head>
-    <body>${escapeReceiptHtml(lines.join('\n'))}</body>
+    <body>
+      <div class="logo-container">
+        <img src="/assets/logo.png" class="logo-img" alt="" onerror="this.style.display='none'">
+      </div>
+      ${escapeReceiptHtml(lines.join('\n'))}
+    </body>
     </html>
   `;
 
+  if (xReport._returnHtmlOnly) {
+    return receiptHtml;
+  }
+
+  const textContent = lines.join('\n');
+
+
   try {
-    const backendPrinted = await printViaBackend(lines.join('\n'));
+    const backendPrinted = await printViaBackend(textContent, xReport.workspaceId || '', { id: `X-Report`, items: [] });
     if (backendPrinted) return true;
   } catch (_) { }
   return false; // Silent printing only, fallback disabled

@@ -5,8 +5,9 @@ import "time"
 type ShiftStatus string
 
 const (
-	ShiftStatusOpen   ShiftStatus = "OPEN"
-	ShiftStatusClosed ShiftStatus = "CLOSED"
+	ShiftStatusOpen          ShiftStatus = "OPEN"
+	ShiftStatusClosed        ShiftStatus = "CLOSED"
+	ShiftStatusResumePending ShiftStatus = "RESUME_PENDING"
 )
 
 type Shift struct {
@@ -27,6 +28,7 @@ type Shift struct {
 	ScheduledEnd   string `json:"scheduled_end,omitempty"`   // "HH:MM"
 	EarlyLeaveMins int    `json:"early_leave_mins"`
 	IsEarlyLeave   bool   `json:"is_early_leave"`
+	IsResume       bool   `json:"is_resume,omitempty"`
 }
 
 // ClockInMeta is the lateness context a client reports when it records a genuine

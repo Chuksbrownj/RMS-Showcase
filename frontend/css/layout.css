@@ -2,6 +2,26 @@
    Layout — App Shell, Sidebar, Header, Main Panels
    ========================================================================== */
 
+/* ---- Global Desktop Zoom (80%) ---- */
+@media (min-width: 1025px) {
+  html {
+    overflow: hidden;
+  }
+  body {
+    margin: 0;
+    transform: scale(0.8) !important;
+    transform-origin: top left !important;
+    width: 125vw !important;
+    height: 125vh !important;
+    max-width: none !important;
+  }
+  .app-shell {
+    width: 100% !important;
+    height: 100% !important;
+    max-width: none !important;
+  }
+}
+
 /* ---- App Shell ---- */
 .app-shell {
   display: flex;
@@ -54,8 +74,21 @@
   font-weight: var(--text-headline-sm-weight);
   color: var(--color-on-surface);
   letter-spacing: -0.01em;
+  white-space: nowrap;
 }
-.top-header__actions { display: flex; align-items: center; gap: 14px; }
+.top-header__actions { 
+  display: flex; 
+  align-items: center; 
+  gap: 14px; 
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  max-width: 100%;
+}
+.top-header__actions::-webkit-scrollbar {
+  display: none;
+}
 .top-header__clock {
   font-family: var(--font-mono);
   font-size: var(--text-label-md-size);
@@ -419,9 +452,9 @@
 #screen-cfd.screen--active {
   position: fixed;
   inset: 0;
-  width: 100vw !important;
+  width: 100% !important;
   max-width: none !important;
-  height: 100vh !important;
+  height: 100% !important;
   margin: 0 !important;
   padding: 0 !important;
   z-index: 900;
@@ -648,7 +681,7 @@ body.pos-resizing * {
 }
 
 /* ---- CFD Layout ---- */
-.cfd-layout { display: flex; height: 100vh; overflow: hidden; gap: 0; width: 100%; max-width: none !important; margin: 0; padding: 0; }
+.cfd-layout { display: flex; height: 100%; overflow: hidden; gap: 0; width: 100%; max-width: none !important; margin: 0; padding: 0; }
 .cfd-layout__hero { flex: 1; position: relative; overflow: hidden; border: none; min-width: 0; }
 .cfd-layout__order {
   width: 50%;
@@ -1126,15 +1159,6 @@ body.cart-drawer-open .mobile-backdrop {
 
 /* ---- POS Mobile Header: compact buttons, no overflow -------------------- */
 @media (max-width: 1024px) and (orientation: portrait), (max-width: 767px) {
-  /* Hide full user info on mobile — just show avatar */
-  .top-header__actions > div:last-child {
-    border-left: none !important;
-    padding-left: 0 !important;
-  }
-  .top-header__actions > div:last-child > div:first-child {
-    display: none !important;
-  }
-
   /* Clock hidden on very small screens */
   .top-header__clock {
     display: none;
@@ -1493,8 +1517,9 @@ body.cart-drawer-open .mobile-backdrop {
     flex-direction: column;
   }
   .cfd-layout__hero {
-    max-height: 40vh;
-    flex: 0 0 40vh;
+    max-height: 25vh;
+    flex: 0 0 25vh;
+    padding: 16px !important;
   }
   .cfd-layout__order {
     width: 100% !important;

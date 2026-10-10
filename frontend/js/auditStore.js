@@ -11,6 +11,8 @@
 import { transactionStore } from './transactionStore.js';
 import { settingsStore } from './settingsStore.js';
 import { staffStore } from './staffStore.js';
+import { getCurrentUser, getToken, getWorkspaceId } from './auth.js';
+import { api } from './api.js';
 
 const STORAGE_KEY = 'rms_audit_state';
 
@@ -151,12 +153,19 @@ class AuditStore {
     return this.state.activeShift?.openingFloat || 0;
   }
 
+  isFloatSetManually() {
+    return this.state.activeShift?.floatSetManually === true;
+  }
+
   setOpeningFloat(amount, cashierId = null) {
     if (!this.state.activeShift) {
       this.openShift({ cashierId, openingFloat: amount });
+      this.state.activeShift.floatSetManually = true;
+      this._save();
       return;
     }
     this.state.activeShift.openingFloat = Math.max(0, Number(amount) || 0);
+    this.state.activeShift.floatSetManually = true;
     this._save();
   }
 
@@ -168,6 +177,7 @@ class AuditStore {
       cashierId: cashierId || 'emp_001',
       cashierName: cashierName || (cashier ? cashier.name : 'Active Staff'),
       openingFloat: Math.max(0, Number(openingFloat) || 0),
+      floatSetManually: false,
       status: 'OPEN',
       cashMovements: []
     };
@@ -196,10 +206,13 @@ class AuditStore {
    * Generates a live mid-shift reading (X-Report) without closing or resetting the register.
    */
   generateXReport() {
+    const currentUser = getCurrentUser();
+    const activeName = currentUser && currentUser.name ? currentUser.name : (this.state.activeShift?.cashierName || 'Staff');
+    
     const shift = this.state.activeShift || {
       openedAt: new Date().toISOString(),
       openingFloat: 0,
-      cashierName: 'Staff',
+      cashierName: activeName,
       cashMovements: []
     };
 
@@ -217,6 +230,9 @@ class AuditStore {
     let mobileSales = 0;
     let tipTotal = 0;
     let cashTipTotal = 0;
+    
+    // Tip breakdown by staff
+    const staffTips = {}; // { staffName: { cash: 0, nonCash: 0, total: 0 } }
 
     shiftTxs.forEach(tx => {
       grossSales += (tx.subtotal || 0) + (tx.discount || 0);
@@ -224,16 +240,31 @@ class AuditStore {
       netSales += (tx.subtotal || 0);
       taxTotal += (tx.tax || 0);
       
-      tipTotal += (tx.calculatedTip || 0);
+      const tipAmount = (tx.calculatedTip || 0);
+      tipTotal += tipAmount;
 
       const payMethod = (tx.paymentMethod || 'Cash').toLowerCase();
+      let isCash = false;
+      
       if (payMethod.includes('card')) {
         cardSales += (tx.total || 0);
       } else if (payMethod.includes('mobile') || payMethod.includes('transfer')) {
         mobileSales += (tx.total || 0);
       } else {
         cashSales += (tx.total || 0);
-        cashTipTotal += (tx.calculatedTip || 0);
+        cashTipTotal += tipAmount;
+        isCash = true;
+      }
+      
+      if (tipAmount > 0) {
+        const staffName = tx.serverName || 'Unknown Staff';
+        if (!staffTips[staffName]) staffTips[staffName] = { cash: 0, nonCash: 0, total: 0 };
+        staffTips[staffName].total += tipAmount;
+        if (isCash) {
+          staffTips[staffName].cash += tipAmount;
+        } else {
+          staffTips[staffName].nonCash += tipAmount;
+        }
       }
     });
 
@@ -247,7 +278,11 @@ class AuditStore {
       }
     });
 
-    const expectedCash = Number((shift.openingFloat + cashSales + netMovements + cashTipTotal).toFixed(2));
+    const nonCashTipTotal = tipTotal - cashTipTotal;
+    // Expected cash assumes Cash Handler pays out ALL tips (including card/transfer tips) from the physical drawer
+    // Cash Tips received aren't company revenue, so we don't add them. 
+    // Non-Cash Tips weren't received in cash, but are paid out in cash, so we subtract them.
+    const expectedCash = Number((shift.openingFloat + cashSales + netMovements - nonCashTipTotal).toFixed(2));
     const grandTotal = Number((netSales + taxTotal).toFixed(2));
 
     return {
@@ -255,7 +290,7 @@ class AuditStore {
       title: 'MID-SHIFT AUDIT READ (X-REPORT)',
       generatedAt: new Date().toISOString(),
       shiftOpenedAt: shift.openedAt,
-      cashierName: shift.cashierName,
+      cashierName: activeName,
       openingFloat: shift.openingFloat,
       grossSales: Number(grossSales.toFixed(2)),
       discountTotal: Number(discountTotal.toFixed(2)),
@@ -268,9 +303,12 @@ class AuditStore {
       netMovements: Number(netMovements.toFixed(2)),
       totalTips: Number(tipTotal.toFixed(2)),
       cashTipTotal: Number(cashTipTotal.toFixed(2)),
+      cardTipTotal: Number(nonCashTipTotal.toFixed(2)), // renaming for generic non-cash
+      staffTips, // breakdown for UI
       expectedCash,
       orderCount: new Set(shiftTxs.map(tx => tx.orderId)).size,
-      shiftTxs
+      shiftTxs,
+      workspaceId: getWorkspaceId() || 'RESTAURANT'
     };
   }
 
@@ -288,6 +326,7 @@ class AuditStore {
 
     const zReport = {
       id: `zrep_${Date.now()}`,
+      workspaceId: getWorkspaceId() || 'RESTAURANT',
       reportNumber: this.state.nextReportNumber++,
       type: 'Z_REPORT',
       title: 'END-OF-DAY SHIFT CLOSE (Z-REPORT)',
@@ -313,16 +352,22 @@ class AuditStore {
       totalTips: xData.totalTips,
       cashTipTotal: xData.cashTipTotal,
       cardTipTotal: xData.cardTipTotal,
+      staffTips: xData.staffTips,
       expectedCash: xData.expectedCash,
       actualCash,
       variance,
       varianceStatus,
       denominations: denominationBreakdown,
+      workspaceId: getWorkspaceId() || 'RESTAURANT',
       note: note || (varianceStatus === 'BALANCED' ? 'Drawer balanced.' : `Variance of ${variance > 0 ? '+' : ''}${variance} reported.`)
     };
 
-    // Prepend to shift audit history
+    // Prepend to shift audit history locally
     this.state.shiftAudits.unshift(zReport);
+
+    // Send to backend database permanently
+    api.post('/audit/z-report', zReport)
+      .catch(err => console.error('[AuditStore] Failed to sync Z-Report to backend:', err));
 
     // Open a fresh new shift session
     this.openShift({

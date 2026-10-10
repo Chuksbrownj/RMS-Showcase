@@ -15,6 +15,7 @@ import { posStore } from '../posStore.js';
 import { printZReport, printXReport } from '../receiptPrinter.js';
 import { requestManagerApproval } from './managerApproval.js';
 import { showToast } from '../main.js';
+import { getCurrentUser } from '../auth.js';
 
 let modalOverlayEl = null;
 let activeMode = 'Z_REPORT'; // 'Z_REPORT' | 'X_REPORT'
@@ -30,6 +31,11 @@ function getModalElement() {
       modalOverlayEl.id = 'pos-cash-drawer-audit-overlay';
       modalOverlayEl.className = 'modal-overlay pos-audit-overlay';
       modalOverlayEl.style.display = 'none';
+      modalOverlayEl.style.background = 'rgba(0,0,0,0.4)';
+      modalOverlayEl.style.backdropFilter = 'none';
+      modalOverlayEl.style.webkitBackdropFilter = 'none';
+      modalOverlayEl.style.alignItems = 'center';
+      modalOverlayEl.style.justifyContent = 'center';
       document.body.appendChild(modalOverlayEl);
     }
   }
@@ -64,7 +70,10 @@ function getDenominationList() {
  * @param {Function} [options.onComplete] Callback when shift is closed
  */
 export function openCashDrawerAuditModal({ mode = 'Z_REPORT', onComplete } = {}) {
-  activeMode = mode;
+  const user = getCurrentUser() || {};
+  const isCashHandler = user.is_cash_manager || ['SUPERADMIN', 'MANAGER'].includes((user.role || user.Role || '').toUpperCase());
+
+  activeMode = isCashHandler ? mode : 'X_REPORT';
   onAuditComplete = onComplete || null;
   closingNote = '';
 
@@ -96,21 +105,44 @@ function renderAuditModal() {
   const el = getModalElement();
   if (!el) return;
 
+  // Save scroll state
+  let currentScrollTop = 0;
+  const existingCard = el.querySelector('.pos-audit-card');
+  if (existingCard) {
+    currentScrollTop = existingCard.scrollTop;
+  }
+
+  // Save focus state
+  let activeFocusKey = null;
+  let activeFocusStart = null;
+  let activeFocusEnd = null;
+  if (document.activeElement && document.activeElement.classList.contains('pos-audit-denom-input')) {
+    activeFocusKey = document.activeElement.dataset.key;
+    try {
+      activeFocusStart = document.activeElement.selectionStart;
+      activeFocusEnd = document.activeElement.selectionEnd;
+    } catch(e) {} // selection API might fail on some input types
+  }
+
+  const user = getCurrentUser() || {};
+  const isCashHandler = user.is_cash_manager || ['SUPERADMIN', 'MANAGER'].includes((user.role || user.Role || '').toUpperCase());
+
   const xData = auditStore.generateXReport();
   const countedCash = calculateCountedCash();
   const variance = Number((countedCash - xData.expectedCash).toFixed(2));
   const denoms = getDenominationList();
 
   let varianceBadge = '';
-  if (Math.abs(variance) < 0.05) {      varianceBadge = `<span class="chip" style="background:rgba(75,220,161,0.18); color:#4BDCA1; font-weight:700; font-size:12px; padding:4px 12px; border:1px solid rgba(75,220,161,0.4);">
+  if (Math.abs(variance) < 0.05) {
+      varianceBadge = `<span class="chip" style="background:rgba(255,255,255,0.1); color:var(--color-on-surface); font-weight:700; font-size:12px; padding:4px 12px; border:1px solid rgba(255,255,255,0.3);">
       <span class="material-symbols-outlined" style="font-size:16px;">check_circle</span> BALANCED (${formatCurrency(0)})
     </span>`;
   } else if (variance > 0) {
-    varianceBadge = `<span class="chip" style="background:rgba(255,183,3,0.18); color:#FFB703; font-weight:700; font-size:12px; padding:4px 12px; border:1px solid rgba(255,183,3,0.4);">
+    varianceBadge = `<span class="chip" style="background:rgba(75,220,161,0.18); color:#4BDCA1; font-weight:700; font-size:12px; padding:4px 12px; border:1px solid rgba(75,220,161,0.4);">
       <span class="material-symbols-outlined" style="font-size:16px;">arrow_upward</span> OVER (+${formatCurrency(variance)})
     </span>`;
   } else {
-    varianceBadge = `<span class="chip" style="background:rgba(220,38,38,0.18); color:var(--color-error); font-weight:700; font-size:12px; padding:4px 12px; border:1px solid rgba(220,38,38,0.4);">
+    varianceBadge = `<span class="chip" style="background:rgba(220,38,38,0.18); color:#EF4444; font-weight:700; font-size:12px; padding:4px 12px; border:1px solid rgba(220,38,38,0.4);">
       <span class="material-symbols-outlined" style="font-size:16px;">warning</span> SHORT (-${formatCurrency(Math.abs(variance))})
     </span>`;
   }
@@ -143,7 +175,8 @@ function renderAuditModal() {
       </div>
     </div>
 
-    <!-- Mode Selector Tabs -->
+    <!-- Mode Selector Tabs (Hidden for X_REPORT only users) -->
+    ${isCashHandler ? `
     <div style="display:flex; gap:6px; background:rgba(255,255,255,0.04); padding:4px; border-radius:14px; border:1px solid rgba(255,255,255,0.08);">
       <button id="tab-mode-z" class="btn btn-sm ${activeMode === 'Z_REPORT' ? 'btn-primary' : 'btn-secondary'}" style="flex:1; border-radius:10px; font-weight:700; height:36px; ${activeMode === 'Z_REPORT' ? 'background:#FFB703; color:#141210;' : ''}">
         <span class="material-symbols-outlined" style="font-size:16px;">lock_clock</span> Z-Report (Shift Close & Reset)
@@ -151,7 +184,7 @@ function renderAuditModal() {
       <button id="tab-mode-x" class="btn btn-sm ${activeMode === 'X_REPORT' ? 'btn-primary' : 'btn-secondary'}" style="flex:1; border-radius:10px; font-weight:700; height:36px; ${activeMode === 'X_REPORT' ? 'background:#FFB703; color:#141210;' : ''}">
         <span class="material-symbols-outlined" style="font-size:16px;">visibility</span> X-Report (Live Mid-Shift Read)
       </button>
-    </div>
+    </div>` : ''}
 
     <!-- 4-Column Financial Summary Cards -->
     <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:12px;">
@@ -191,7 +224,25 @@ function renderAuditModal() {
         </div>
       </div>
     </div>
-
+    
+    ${Object.keys(xData.staffTips || {}).length > 0 ? `
+    <div style="background:rgba(255,183,3,0.05); border:1px dashed rgba(255,183,3,0.2); border-radius:14px; padding:12px 16px; margin-top:12px;">
+      <span class="text-label-md" style="font-size:11px; text-transform:uppercase; color:#FFB703; font-weight:700;">Waitstaff Tip Payout Breakdown</span>
+      <div style="display:flex; flex-wrap:wrap; gap:12px; margin-top:8px;">
+        ${Object.entries(xData.staffTips).map(([name, tips]) => `
+          <div style="display:flex; align-items:center; gap:8px; background:rgba(0,0,0,0.4); padding:6px 12px; border-radius:8px; border:1px solid rgba(255,255,255,0.05);">
+            <span class="material-symbols-outlined" style="font-size:16px; color:#FFB703;">person</span>
+            <div style="display:flex; flex-direction:column;">
+              <span style="font-size:12px; font-weight:600; color:#FFFFFF;">${name}</span>
+              <span style="font-size:10px; color:var(--color-on-surface-variant);">Total Owed: <strong style="color:#FFB703;">${formatCurrency(tips.total)}</strong> <span style="opacity:0.6;">(Card/Trans: ${formatCurrency(tips.nonCash)})</span></span>
+            </div>
+          </div>
+        `).join('')}
+      </div>
+    </div>
+    ` : ''}
+    
+    ${activeMode === 'Z_REPORT' ? `
     <!-- Cash Drawer Reconciliation Box -->
     <div style="background:#0a0a0a; border:1px solid rgba(255,255,255,0.12); border-radius:18px; padding:16px 20px; display:flex; flex-direction:column; gap:12px; box-shadow:inset 0 2px 6px rgba(0,0,0,0.5);">
       <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid rgba(255,255,255,0.08); padding-bottom:10px;">
@@ -213,11 +264,11 @@ function renderAuditModal() {
           <div style="font-family:var(--font-mono); font-size:18px; font-weight:800; color:#FFB703; margin-top:2px;">
             ${formatCurrency(xData.expectedCash)}
           </div>
-          <span style="font-size:10px; color:var(--color-on-surface-variant);">(Float + Cash Sales)</span>
+          <span style="font-size:10px; color:var(--color-on-surface-variant);">(Float + Cash Sales - Digital Tips Payout)</span>
         </div>
         <div>
           <span class="text-label-md text-on-surface-variant" style="font-size:11px;">Actual Counted Cash</span>
-          <div style="font-family:var(--font-mono); font-size:18px; font-weight:800; color:${Math.abs(variance) < 0.05 ? '#4BDCA1' : variance > 0 ? '#FFB703' : 'var(--color-error)'}; margin-top:2px;">
+          <div style="font-family:var(--font-mono); font-size:18px; font-weight:800; color:${Math.abs(variance) < 0.05 ? 'var(--color-on-surface)' : variance > 0 ? '#4BDCA1' : '#EF4444'}; margin-top:2px;">
             ${formatCurrency(countedCash)}
           </div>
           <span style="font-size:10px; color:var(--color-on-surface-variant);">(From Denominations)</span>
@@ -248,20 +299,21 @@ function renderAuditModal() {
                   = ${formatCurrency(subtotal)}
                 </div>
               </div>
-              <input type="number" min="0" class="input pos-denom-input" data-key="${d.key}" value="${count || ''}" placeholder="0" style="width:70px; padding:6px 8px; font-size:14px; font-weight:700; text-align:center; background:#000000; border-color:rgba(255,255,255,0.2); color:#FFFFFF; border-radius:8px;">
+              <input type="number" min="0" class="input pos-audit-denom-input" data-key="${d.key}" value="${count || ''}" placeholder="0" style="width:70px; padding:6px 8px; font-size:14px; font-weight:700; text-align:center; background:#000000; border-color:rgba(255,255,255,0.2); color:#FFFFFF; border-radius:8px;">
             </div>
           `;
         }).join('')}
       </div>
-    </div>
+    </div>` : ''}
 
     <!-- Closing Notes -->
+    ${activeMode === 'Z_REPORT' ? `
     <div>
       <label class="text-label-md text-on-surface-variant block mb-1" style="font-size:11px; text-transform:uppercase; font-weight:600;">
         Shift Closing Notes / Variance Explanation
       </label>
       <textarea id="pos-audit-note-input" class="input" rows="2"      placeholder="e.g. Register balanced perfectly / ${getActiveCurrencySymbol()}10 over due to tip drop..." style="width:100%; font-size:12px; padding:8px 12px; background:#181818; color:#FFFFFF; border-radius:10px;">${closingNote}</textarea>
-    </div>
+    </div>` : ''}
 
     <!-- Modal Action Buttons -->
     <div style="display:flex; justify-content:flex-end; gap:10px; border-top:1px solid rgba(255,255,255,0.08); padding-top:16px;">
@@ -283,11 +335,35 @@ function renderAuditModal() {
   </div>`;
 
   bindModalEvents(el);
+
+  // Restore focus state
+  if (activeFocusKey) {
+    const input = el.querySelector(`.pos-audit-denom-input[data-key="${activeFocusKey}"]`);
+    if (input) {
+      input.focus();
+      if (activeFocusStart !== null) {
+        try {
+          input.setSelectionRange(activeFocusStart, activeFocusEnd);
+        } catch(e) {}
+      }
+    }
+  }
+
+  // Restore scroll state
+  const newCard = el.querySelector('.pos-audit-card');
+  if (newCard && currentScrollTop > 0) {
+    newCard.scrollTop = currentScrollTop;
+  }
 }
 
 function bindModalEvents(el) {
   el.querySelector('#pos-audit-close-btn')?.addEventListener('click', closeCashDrawerAuditModal);
   el.querySelector('#pos-audit-done-btn')?.addEventListener('click', closeCashDrawerAuditModal);
+
+  // Click outside to close
+  el.addEventListener('click', (e) => {
+    if (e.target === el) closeCashDrawerAuditModal();
+  });
 
   // Tab mode switching
   el.querySelector('#tab-mode-z')?.addEventListener('click', () => {
@@ -305,7 +381,7 @@ function bindModalEvents(el) {
   });
 
   // Denomination input changes
-  el.querySelectorAll('.pos-denom-input').forEach(input => {
+  el.querySelectorAll('.pos-audit-denom-input').forEach(input => {
     input.addEventListener('input', () => {
       const key = input.dataset.key;
       denominationCounts[key] = Math.max(0, parseInt(input.value, 10) || 0);

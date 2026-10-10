@@ -20,7 +20,7 @@ func TestCreateOrder_WithWorkspace(t *testing.T) {
 		},
 	}
 
-	order, err := svc.CreateOrder(req)
+	order, err := svc.CreateOrder(req, 0)
 	if err != nil {
 		t.Fatalf("CreateOrder failed: %v", err)
 	}
@@ -43,7 +43,7 @@ func TestCreateOrder_BarGrillWorkspace(t *testing.T) {
 		},
 	}
 
-	order, err := svc.CreateOrder(req)
+	order, err := svc.CreateOrder(req, 0)
 	if err != nil {
 		t.Fatalf("CreateOrder failed: %v", err)
 	}
@@ -65,7 +65,7 @@ func TestCreateOrder_InvalidWorkspace(t *testing.T) {
 		},
 	}
 
-	_, err := svc.CreateOrder(req)
+	_, err := svc.CreateOrder(req, 0)
 	if err == nil {
 		t.Fatal("expected error for invalid workspace")
 	}
@@ -225,7 +225,7 @@ func TestOrderWorkspacePreservedOnAppend(t *testing.T) {
 		},
 	}
 
-	order, err := svc.CreateOrder(req)
+	order, err := svc.CreateOrder(req, 0)
 	if err != nil {
 		t.Fatalf("CreateOrder failed: %v", err)
 	}
@@ -235,7 +235,7 @@ func TestOrderWorkspacePreservedOnAppend(t *testing.T) {
 		{ItemID: "pasta_bolognese", EntityID: models.EntityRestaurant, Quantity: 1},
 	}
 
-	updatedOrder, _, err := svc.AppendItemsToOrder(order, appendItems)
+	updatedOrder, _, err := svc.AppendItemsToOrder(order, appendItems, 0)
 	if err != nil {
 		t.Fatalf("AppendItemsToOrder failed: %v", err)
 	}

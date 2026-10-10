@@ -432,6 +432,9 @@ function renderDirectory(container) {
               <td style="padding:14px 20px; text-align:right;">
                 ${isSuperadmin ? `
                 <div style="display:flex; gap:4px; justify-content:flex-end;">
+                  <button class="btn-icon dir-resume-shift-btn" data-id="${emp.id}" title="Resume Shift (Allow Re-entry)" style="color:var(--color-primary);">
+                    <span class="material-symbols-outlined" style="font-size:18px;">restart_alt</span>
+                  </button>
                   <button class="btn-icon dir-edit-btn" data-id="${emp.id}" title="Edit">
                     <span class="material-symbols-outlined" style="font-size:18px;">edit</span>
                   </button>
@@ -481,6 +484,24 @@ function bindDirectoryEvents(container) {
     });
   });
 
+  // Resume Shift
+  container.querySelectorAll('.dir-resume-shift-btn').forEach(btn => {
+    btn.addEventListener('click', async (e) => {
+      const emp = staffStore.getEmployeeById(btn.dataset.id);
+      if (!emp) return;
+      const ok = await showConfirm(`Are you sure you want to resume the shift for ${emp.name}? This will allow them to clock in again without triggering a new late clock-in penalty.`, e.currentTarget);
+      if (ok) {
+        try {
+          const { api } = await import('../api.js');
+          await api.post('/time/override-reentry', { staff_id: emp.id });
+          showToast(`Shift resumed for ${emp.name}. They can now re-enter.`, 'success');
+        } catch (err) {
+          showToast(err.message || 'Failed to resume shift', 'error');
+        }
+      }
+    });
+  });
+
   // Toggle status
   container.querySelectorAll('.dir-toggle-btn').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -491,15 +512,16 @@ function bindDirectoryEvents(container) {
 
   // Delete employee
   container.querySelectorAll('.dir-delete-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', async (e) => {
       const empId = btn.dataset.id;
       const emp = staffStore.getEmployeeById(empId);
       if (!emp) return;
-      showConfirm(`Are you sure you want to permanently delete ${emp.name}?`, () => {
+      const ok = await showConfirm(`Are you sure you want to permanently delete ${emp.name}?`, e.currentTarget, { danger: true, okLabel: 'Delete' });
+      if (ok) {
         staffStore.deleteEmployee(empId);
         showToast(`${emp.name} has been deleted.`, 'success');
         renderDirectory(container);
-      });
+      }
     });
   });
 
@@ -541,16 +563,31 @@ const salaryLatenessCache = new Map();
  * other device, which is what makes the tab complete rather than terminal-local.
  */
 function mergeLatenessRows(localShifts, serverRows) {
-  const seen = new Set();
+  const seen = new Map();
   const out = [];
 
   for (const s of localShifts || []) {
-    if (s && s.id) seen.add(s.id);
-    out.push(s);
+    // Make a shallow copy so we don't mutate staffStore state directly
+    const shiftCopy = { ...s };
+    if (s && s.id) {
+      seen.set(s.id, shiftCopy);
+    }
+    out.push(shiftCopy);
   }
 
   for (const [id, row] of salaryLatenessCache) {
-    if (seen.has(id)) continue;
+    if (seen.has(id)) {
+      // Enrich the local shift with authoritative backend lateness and early leave data
+      const existing = seen.get(id);
+      existing.isLate = !!row.is_late;
+      existing.latenessMins = Math.floor(Number(row.lateness_mins)) || 0;
+      existing.isEarlyLeave = !!row.is_early_leave;
+      existing.earlyLeaveMins = Math.floor(Number(row.early_leave_mins)) || 0;
+      existing.status = row.status;
+      if (row.scheduled_start) existing.scheduledStart = row.scheduled_start;
+      if (row.scheduled_end) existing.scheduledEnd = row.scheduled_end;
+      continue;
+    }
     // Backend shape -> the same shape the local store uses.
     out.push({
       id,
@@ -613,7 +650,10 @@ async function refreshSalaryLateness(container, { redraw = true } = {}) {
 
 function signatureOfLateness(map) {
   let total = 0;
-  for (const v of map.values()) total += Math.floor(Number(v.lateness_mins)) || 0;
+  for (const v of map.values()) {
+    total += Math.floor(Number(v.lateness_mins)) || 0;
+    total += Math.floor(Number(v.early_leave_mins)) || 0;
+  }
   return `${map.size}:${total}`;
 }
 
@@ -692,8 +732,9 @@ function renderSalary(container) {
             <th style="padding:14px 12px;">Pay Basis</th>
             <th style="padding:14px 12px;">Base Pay</th>
             <th style="padding:14px 12px;">Exp. Hours</th>
-            <th style="padding:14px 12px;">Penalty Mins</th>
-            <th style="padding:14px 12px;">Penalty Dates</th>
+            <th style="padding:14px 12px;">Shift Info</th>
+            <th style="padding:14px 12px;">Actual Punch</th>
+            <th style="padding:14px 12px;">Penalty</th>
             <th style="padding:14px 12px;">Deduction</th>
             <th style="padding:14px 12px;">Final Pay</th>
             ${isSuperadmin ? '<th style="padding:14px 20px; text-align:right;">Actions</th>' : ''}
@@ -714,6 +755,10 @@ function renderSalary(container) {
             
             // Calculate lateness & early leave — whole minutes only, summed as an integer.
             const myShifts = allShiftsForMonth.filter(s => s.employeeId === emp.id && ((s.isLate && s.latenessMins > 0) || (s.isEarlyLeave && s.earlyLeaveMins > 0)));
+            
+            // SORT DESCENDING by clockInTime so the newest is first
+            myShifts.sort((a, b) => new Date(b.clockInTime) - new Date(a.clockInTime));
+
             const totalMinsLate = myShifts.reduce((sum, s) => sum + (Math.floor(Number(s.latenessMins)) || 0), 0);
             const totalMinsEarly = myShifts.reduce((sum, s) => sum + (Math.floor(Number(s.earlyLeaveMins)) || 0), 0);
             const totalPenaltyMins = totalMinsLate + totalMinsEarly;
@@ -736,19 +781,19 @@ function renderSalary(container) {
             const basePay = Math.round(payRate * 100) / 100;
             const finalPay = Math.max(0, Math.round((basePay - effectiveDeduction) * 100) / 100);
             
-            const rowCount = Math.max(1, myShifts.length);
-            return Array.from({length: rowCount}).map((_, i) => {
-              const shift = myShifts[i];
-              const isFirst = i === 0;
-              const minsLate = shift ? shift.latenessMins : 0;
-              const minsEarly = shift ? shift.earlyLeaveMins : 0;
-              const lateDate = shift ? new Date(shift.clockInTime).toLocaleDateString(undefined, {year: 'numeric', month: 'short', day: 'numeric'}) : '-';
-              
-              let rowHTML = `<tr style="border-bottom:${i === rowCount - 1 ? '1px solid var(--color-surface-container-high)' : 'none'}; transition:background 0.15s;" onmouseover="this.style.background='var(--color-surface-container)'" onmouseout="this.style.background=''">`;
-              
-              if (isFirst) {
-                rowHTML += `
-                <td style="padding:14px 20px;" rowspan="${rowCount}">
+            const latestShift = myShifts.length > 0 ? myShifts[0] : null;
+            const minsLate = latestShift ? latestShift.latenessMins : 0;
+            const minsEarly = latestShift ? latestShift.earlyLeaveMins : 0;
+            
+            const shiftDateStr = latestShift ? new Date(latestShift.clockInTime).toLocaleDateString(undefined, {year: 'numeric', month: 'short', day: 'numeric'}) : '-';
+            const schedStr = (latestShift && latestShift.scheduledStart) ? `${latestShift.scheduledStart} - ${latestShift.scheduledEnd || 'Open'}` : 'Unscheduled';
+            const punchIn = latestShift ? new Date(latestShift.clockInTime).toLocaleTimeString(undefined, {hour: '2-digit', minute:'2-digit', hour12: false}) : '-';
+            const punchOut = (latestShift && latestShift.clockOutTime) ? new Date(latestShift.clockOutTime).toLocaleTimeString(undefined, {hour: '2-digit', minute:'2-digit', hour12: false}) : 'Active/Missed';
+            
+            let rowHTML = `<tr style="border-bottom:${myShifts.length <= 1 ? '1px solid var(--color-surface-container-high)' : 'none'}; transition:background 0.15s;" onmouseover="this.style.background='var(--color-surface-container)'" onmouseout="this.style.background=''">`;
+            
+            rowHTML += `
+                <td style="padding:14px 20px;">
                   <div style="display:flex; align-items:center; gap:12px;">
                     <div class="avatar avatar--sm avatar--initials" style="background:${roleTokens.light.avatarBg}; color:${roleTokens.light.avatarText}; border:1px solid ${roleTokens.light.badgeBorder}; font-weight:700;">
                       ${getInitials(emp.name)}
@@ -759,58 +804,109 @@ function renderSalary(container) {
                     </div>
                   </div>
                 </td>
-                <td style="padding:14px 12px;" rowspan="${rowCount}">
+                <td style="padding:14px 12px;">
                   <span class="chip chip--pending" style="font-size:10px; text-transform:capitalize;">
                     ${payType}
                   </span>
                 </td>
-                <td style="padding:14px 12px; font-family:var(--font-mono); font-weight:500;" rowspan="${rowCount}">
+                <td style="padding:14px 12px; font-family:var(--font-mono); font-weight:500;">
                   ₦${payRate.toLocaleString('en-NG', {minimumFractionDigits: 2, maximumFractionDigits: 2})}
                 </td>
-                <td style="padding:14px 12px; font-family:var(--font-mono);" rowspan="${rowCount}">
+                <td style="padding:14px 12px; font-family:var(--font-mono);">
                   ${payType.toLowerCase() === 'hourly' ? 'N/A' : expectedHours}
                 </td>`;
-              }
-              
-              rowHTML += `
-                <td style="padding:14px 12px; font-family:var(--font-mono); color:${(minsLate + minsEarly) > 0 ? 'var(--color-error)' : 'inherit'}; font-weight:${(minsLate + minsEarly) > 0 ? '700' : '500'};">
-                  ${(minsLate + minsEarly) > 0 ? `${formatMinsLate(minsLate + minsEarly)} <br><span style="font-size:10px; font-weight:normal; color:var(--color-on-surface-variant);">(L: ${minsLate}, E: ${minsEarly})</span>` : (myShifts.length > 0 ? '-' : '0')}
+            
+            rowHTML += `
+                <td style="padding:14px 12px; font-size:11px; color:var(--color-on-surface-variant);">
+                  <div style="font-weight:600; color:var(--color-on-surface); margin-bottom:2px;">${shiftDateStr}</div>
+                  <div style="font-family:var(--font-mono);">${schedStr}</div>
+                  ${myShifts.length > 1 ? `<button onclick="const rows = document.querySelectorAll('.history-${emp.id}'); const isHidden = rows[0].style.display === 'none'; rows.forEach(r => r.style.display = isHidden ? 'table-row' : 'none'); this.innerHTML = isHidden ? '<span class=\\'material-symbols-outlined\\' style=\\'font-size:14px;\\'>expand_less</span> Hide Older' : '<span class=\\'material-symbols-outlined\\' style=\\'font-size:14px;\\'>expand_more</span> ${myShifts.length - 1} Older';" style="margin-top:6px; background:transparent; border:none; color:var(--color-primary); cursor:pointer; font-size:10px; font-weight:700; text-transform:uppercase; display:flex; align-items:center; gap:2px; padding:0;"><span class="material-symbols-outlined" style="font-size:14px;">expand_more</span> ${myShifts.length - 1} Older</button>` : ''}
                 </td>
                 <td style="padding:14px 12px; font-size:11px; color:var(--color-on-surface-variant);">
-                  ${lateDate}
+                  <div style="display:flex; justify-content:space-between; max-width:110px;"><span>In:</span> <span style="font-family:var(--font-mono); color:var(--color-on-surface); font-weight:600;">${punchIn}</span></div>
+                  <div style="display:flex; justify-content:space-between; max-width:110px; margin-top:2px;"><span>Out:</span> <span style="font-family:var(--font-mono); color:var(--color-on-surface); font-weight:600;">${punchOut}</span></div>
+                </td>
+                <td style="padding:14px 12px; font-family:var(--font-mono); color:${(minsLate + minsEarly) > 0 ? 'var(--color-error)' : 'inherit'}; font-weight:${(minsLate + minsEarly) > 0 ? '700' : '500'};">
+                  ${(minsLate + minsEarly) > 0 ? `${formatMinsLate(minsLate + minsEarly)} <br><span style="font-size:10px; font-weight:normal; color:var(--color-on-surface-variant);">${minsLate > 0 ? `Late In: ${minsLate}m` : ''}${minsLate > 0 && minsEarly > 0 ? '<br>' : ''}${minsEarly > 0 ? `Early Out: ${minsEarly}m` : ''}</span>` : (myShifts.length > 0 ? '-' : '0')}
                 </td>`;
-                
-              if (isFirst) {
-                rowHTML += `
-                <td style="padding:14px 12px; font-family:var(--font-mono); color:${effectiveDeduction > 0 ? 'var(--color-error)' : 'inherit'};" rowspan="${rowCount}">
+              
+            rowHTML += `
+                <td style="padding:14px 12px; font-family:var(--font-mono); color:${effectiveDeduction > 0 ? 'var(--color-error)' : 'inherit'};">
                   <div style="display:flex; align-items:center; gap:6px;">
                     ₦${effectiveDeduction.toLocaleString('en-NG', {minimumFractionDigits: 2, maximumFractionDigits: 2})}
-                    ${totalMinsLate > 0 ? `<button onclick="const el = document.getElementById('calc-details-${emp.id}'); if(el){el.style.display = el.style.display === 'none' ? 'table-row' : 'none';}" style="background:transparent; border:none; cursor:pointer; padding:2px; display:flex; align-items:center; border-radius:4px; color:inherit; opacity:0.7;" title="View calculation details" onmouseover="this.style.opacity='1'; this.style.background='rgba(128,128,128,0.1)'" onmouseout="this.style.opacity='0.7'; this.style.background='transparent'"><span class="material-symbols-outlined" style="font-size:16px;">info</span></button>` : ''}
+                    ${totalPenaltyMins > 0 ? `<button onclick="const el = document.getElementById('calc-details-${emp.id}'); if(el){el.style.display = el.style.display === 'none' ? 'table-row' : 'none';}" style="background:transparent; border:none; cursor:pointer; padding:2px; display:flex; align-items:center; border-radius:4px; color:inherit; opacity:0.7;" title="View calculation details" onmouseover="this.style.opacity='1'; this.style.background='rgba(128,128,128,0.1)'" onmouseout="this.style.opacity='0.7'; this.style.background='transparent'"><span class="material-symbols-outlined" style="font-size:16px;">info</span></button>` : ''}
                     ${hasOverride ? '<span class="material-symbols-outlined" style="font-size:14px; color:var(--color-error);" title="Manually overridden">edit_note</span>' : ''}
                   </div>
                 </td>
-                <td style="padding:14px 12px; font-family:var(--font-mono); font-weight:700; font-size:14px; color:#4ACF8E;" rowspan="${rowCount}">
+                <td style="padding:14px 12px; font-family:var(--font-mono); font-weight:700; font-size:14px; color:#4ACF8E;">
                   ₦${finalPay.toLocaleString('en-NG', {minimumFractionDigits: 2, maximumFractionDigits: 2})}
                 </td>
                 ${isSuperadmin ? `
-                <td style="padding:14px 20px; text-align:right;" rowspan="${rowCount}">
-                  <button class="btn btn-secondary btn-sm edit-salary-btn" data-id="${emp.id}" data-autodeduction="${autoDeduction}">
-                    Edit Setup & Override
-                  </button>
+                <td style="padding:14px 20px; text-align:right;">
+                  <div style="display:flex; flex-direction:column; gap:8px; align-items:flex-end;">
+                    <button class="btn btn-secondary btn-sm edit-salary-btn" data-id="${emp.id}" data-autodeduction="${autoDeduction}">
+                      Edit Setup & Override
+                    </button>
+                    ${(() => {
+                      const today = new Date();
+                      today.setHours(0,0,0,0);
+                      const todayIso = today.toISOString();
+                      const leftEarlyToday = allShiftsForMonth.some(s => {
+                        if (s.employeeId !== emp.id || s.clockInTime < todayIso || s.earlyLeaveMins <= 0) return false;
+                        if (!s.scheduledEnd) return true;
+                        const [hh, mm] = s.scheduledEnd.split(':').map(Number);
+                        const end = new Date();
+                        end.setHours(hh, mm, 0, 0);
+                        return new Date() < end;
+                      });
+                      return leftEarlyToday ? `<button class="btn btn-outline btn-sm salary-resume-shift-btn" data-id="${emp.id}" style="color:var(--color-primary); border-color:var(--color-primary); height:28px; padding:0 12px;">
+                        <span class="material-symbols-outlined" style="font-size:16px; margin-right:4px; vertical-align:middle;">restart_alt</span> Resume Shift
+                      </button>` : '';
+                    })()}
+                  </div>
                 </td>
-                ` : ''}`;
+                ` : ''}
+              </tr>`;
+              
+            // Add hidden historical rows
+            if (myShifts.length > 1) {
+              for (let i = 1; i < myShifts.length; i++) {
+                const shift = myShifts[i];
+                const hMinsLate = shift.latenessMins || 0;
+                const hMinsEarly = shift.earlyLeaveMins || 0;
+                const hDateStr = new Date(shift.clockInTime).toLocaleDateString(undefined, {year: 'numeric', month: 'short', day: 'numeric'});
+                const hSchedStr = shift.scheduledStart ? `${shift.scheduledStart} - ${shift.scheduledEnd || 'Open'}` : 'Unscheduled';
+                const hPunchIn = new Date(shift.clockInTime).toLocaleTimeString(undefined, {hour: '2-digit', minute:'2-digit', hour12: false});
+                const hPunchOut = shift.clockOutTime ? new Date(shift.clockOutTime).toLocaleTimeString(undefined, {hour: '2-digit', minute:'2-digit', hour12: false}) : 'Active/Missed';
+                
+                rowHTML += `
+                  <tr class="history-${emp.id}" style="display:none; background:var(--color-surface-container-lowest); border-bottom:${i === myShifts.length - 1 ? '1px solid var(--color-surface-container-high)' : 'none'};">
+                    <td colspan="4" style="border:none;"></td>
+                    <td style="padding:10px 12px; font-size:11px; color:var(--color-on-surface-variant); border-left:1px dashed var(--color-surface-container-high);">
+                      <div style="font-weight:600; color:var(--color-on-surface); margin-bottom:2px;">${hDateStr}</div>
+                      <div style="font-family:var(--font-mono);">${hSchedStr}</div>
+                    </td>
+                    <td style="padding:10px 12px; font-size:11px; color:var(--color-on-surface-variant);">
+                      <div style="display:flex; justify-content:space-between; max-width:110px;"><span>In:</span> <span style="font-family:var(--font-mono); color:var(--color-on-surface); font-weight:600;">${hPunchIn}</span></div>
+                      <div style="display:flex; justify-content:space-between; max-width:110px; margin-top:2px;"><span>Out:</span> <span style="font-family:var(--font-mono); color:var(--color-on-surface); font-weight:600;">${hPunchOut}</span></div>
+                    </td>
+                    <td style="padding:10px 12px; font-family:var(--font-mono); color:${(hMinsLate + hMinsEarly) > 0 ? 'var(--color-error)' : 'inherit'}; font-weight:${(hMinsLate + hMinsEarly) > 0 ? '700' : '500'};">
+                      ${(hMinsLate + hMinsEarly) > 0 ? `${formatMinsLate(hMinsLate + hMinsEarly)} <br><span style="font-size:10px; font-weight:normal; color:var(--color-on-surface-variant);">${hMinsLate > 0 ? `Late In: ${hMinsLate}m` : ''}${hMinsLate > 0 && hMinsEarly > 0 ? '<br>' : ''}${hMinsEarly > 0 ? `Early Out: ${hMinsEarly}m` : ''}</span>` : '-'}
+                    </td>
+                    <td colspan="${isSuperadmin ? 3 : 2}" style="border:none;"></td>
+                  </tr>
+                `;
               }
+            }
               
-              rowHTML += `</tr>`;
-              
-              if (i === rowCount - 1 && totalPenaltyMins > 0) {
+            if (totalPenaltyMins > 0) {
                  const formula = payType.toLowerCase() === 'hourly' 
-                    ? `Total Penalty Mins (${totalPenaltyMins}) × (Hourly Rate (₦${payRate}) ÷ 60 mins)`
-                    : `Total Penalty Mins (${totalPenaltyMins}) × (Pay Rate (₦${payRate}) ÷ (Expected Hours (${expectedHours}) × 60 mins))`;
+                    ? `Penalty Mins (${totalPenaltyMins} = ${totalMinsLate} Late In + ${totalMinsEarly} Early Out) × (Hourly Rate (₦${payRate}) ÷ 60 mins)`
+                    : `Penalty Mins (${totalPenaltyMins} = ${totalMinsLate} Late In + ${totalMinsEarly} Early Out) × (Pay Rate (₦${payRate}) ÷ (Expected Hours (${expectedHours}) × 60 mins))`;
                     
                  rowHTML += `
                  <tr class="lateness-details-row" id="calc-details-${emp.id}" style="display:none; background:var(--color-surface-container-lowest); border-bottom:1px solid var(--color-surface-container-high);">
-                   <td colspan="${isSuperadmin ? '9' : '8'}" style="padding:12px 20px; border-left:3px solid var(--color-primary);">
+                   <td colspan="${isSuperadmin ? '10' : '9'}" style="padding:12px 20px; border-left:3px solid var(--color-primary);">
                      <div style="display:flex; align-items:center; gap:8px; font-size:12px; color:var(--color-on-surface-variant); font-family:var(--font-mono);">
                        <span class="material-symbols-outlined" style="font-size:18px; color:var(--color-primary);">calculate</span>
                        <strong>Auto-Deduction Formula:</strong> ${formula} = ₦${autoDeduction.toLocaleString('en-NG', {minimumFractionDigits: 2})}
@@ -819,10 +915,9 @@ function renderSalary(container) {
                    </td>
                  </tr>
                  `;
-              }
+            }
               
-              return rowHTML;
-            }).join('');
+            return rowHTML;
           }).join('')}
         </tbody>
       </table>
@@ -835,6 +930,24 @@ function renderSalary(container) {
         const emp = staffStore.getEmployeeById(btn.dataset.id);
         const autoDed = btn.dataset.autodeduction;
         if (emp) openModal('editSalary', { emp, autoDed, periodId });
+      });
+    });
+
+    container.querySelectorAll('.salary-resume-shift-btn').forEach(btn => {
+      btn.addEventListener('click', async (e) => {
+        const emp = staffStore.getEmployeeById(btn.dataset.id);
+        if (!emp) return;
+        
+        const ok = await showConfirm(`Are you sure you want to resume the shift for ${emp.name}? This will allow them to clock in again without triggering a new late clock-in penalty.`, e.currentTarget);
+        if (ok) {
+          try {
+            const { api } = await import('../api.js');
+            await api.post('/time/override-reentry', { staff_id: emp.id });
+            showToast(`Shift resumed for ${emp.name}. They can now re-enter.`, 'success');
+          } catch (err) {
+            showToast(err.message || 'Failed to resume shift', 'error');
+          }
+        }
       });
     });
   }
@@ -880,6 +993,7 @@ function renderRoster(container) {
   const schedule = staffStore.getSchedule(activeWorkspace);
   const publishInfo = staffStore.getRosterPublishStatus(activeWorkspace);
   const isPublished = publishInfo.status === 'PUBLISHED';
+  const canEdit = getRole() === Roles.SUPERADMIN || getRole() === Roles.MANAGER;
 
   container.innerHTML = `
   <div style="display:flex; flex-direction:column; gap:20px;">
@@ -911,7 +1025,7 @@ function renderRoster(container) {
             <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:currentColor; box-shadow:0 0 6px currentColor;"></span>
             <span style="font-size:11px; font-weight:700;">PUBLISHED</span>
             <span style="font-size:11px; opacity:0.85;">· ${publishInfo.publishedBy}</span>
-            <button id="btn-unpublish-roster" class="btn btn-ghost btn-sm" style="height:22px; padding:0 6px; font-size:10px; text-decoration:underline; cursor:pointer;" title="Revert back to editable draft">Revert</button>
+            ${canEdit ? `<button id="btn-unpublish-roster" class="btn btn-ghost btn-sm" style="height:22px; padding:0 6px; font-size:10px; text-decoration:underline; cursor:pointer;" title="Revert back to editable draft">Revert</button>` : ''}
           </div>
         ` : `
           <div class="roster-publish-badge roster-publish-badge--draft">
@@ -921,7 +1035,7 @@ function renderRoster(container) {
         `}
 
         <!-- Publish Action Button -->
-        ${schedule.length > 0 && !isPublished ? `
+        ${canEdit && schedule.length > 0 && !isPublished ? `
           <button id="btn-publish-roster" class="btn btn-sm" style="background:#4ACF8E; color:#052E16; font-weight:700; border-radius:var(--radius-md); display:flex; align-items:center; gap:6px; box-shadow:0 2px 10px rgba(74,207,142,0.3);">
             <span class="material-symbols-outlined" style="font-size:16px;">send</span>
             <span>Publish & Notify Staff</span>
@@ -929,12 +1043,14 @@ function renderRoster(container) {
         ` : ''}
 
         <!-- Generate Roster Trigger -->
+        ${canEdit ? `
         <button id="btn-generate-roster" class="btn btn-primary btn-sm" ${isAllView ? 'disabled title="Select Restaurant or Bar & Grill to generate a roster"' : ''} style="background:#FFB703; color:#412d00; font-weight:700; border-radius:var(--radius-md); height:36px; display:flex; align-items:center; gap:6px; ${isAllView ? 'opacity:0.45; cursor:not-allowed;' : ''}">
           <span class="material-symbols-outlined" style="font-size:18px;">auto_awesome</span>
           <span>Generate Roster</span>
         </button>
+        ` : ''}
 
-        ${schedule.length > 0 && !isAllView ? `
+        ${canEdit && schedule.length > 0 && !isAllView ? `
           <button id="btn-clear-roster" class="btn btn-danger btn-sm" style="border-radius:99px; height:36px;" title="Clear all shifts">
             <span class="material-symbols-outlined" style="font-size:16px;">delete_sweep</span> Clear
           </button>
@@ -942,7 +1058,7 @@ function renderRoster(container) {
       </div>
     </div>
 
-    ${schedule.length > 0 ? `
+    ${canEdit && schedule.length > 0 ? `
       <div style="display:flex; align-items:center; gap:6px; color:var(--color-on-surface-variant); font-size:11px; opacity:0.75; margin-top:-8px;">
         <span class="material-symbols-outlined" style="font-size:14px;">touch_app</span>
         Click any shift card to edit hours/staff · Drag between days to reschedule · Click "+" to add single shift
@@ -951,7 +1067,8 @@ function renderRoster(container) {
 
     <!-- Calendar Grid -->
     <div class="card" style="background:var(--color-surface); border-radius:16px; overflow:hidden; box-shadow:var(--shadow-card); width:100%;">
-      <div class="roster-grid" style="display:grid; grid-template-columns:repeat(7, 1fr); width:100%;">
+      <div style="width:100%; overflow-x:auto; -webkit-overflow-scrolling:touch; scrollbar-width:none;">
+        <div class="roster-grid" style="display:grid; grid-template-columns:repeat(7, 1fr); width:100%; min-width:800px;">
         ${days.map((day, i) => {
           const dateStr = toISODate(day);
           const isToday = dateStr === toISODate(new Date());
@@ -1007,7 +1124,7 @@ function renderRoster(container) {
                   const overrideReason = s.overrideReason || 'Coverage Override';
 
                   return `
-                  <div class="roster-shift-card ${isOverride ? 'roster-shift-card--override' : ''}" draggable="true" data-shift-id="${s.id}" data-date="${dateStr}" data-role="${s.role}" style="border-left:4px solid ${staffColor}; border-radius:8px; padding:8px 10px; font-size:12px; position:relative; cursor:pointer; transition:opacity 0.15s, transform 0.15s, box-shadow 0.15s;" title="${isOverride ? (overrideReason + ' • Click to edit') : 'Click to edit shift details'}">
+                  <div class="roster-shift-card ${isOverride ? 'roster-shift-card--override' : ''}" draggable="${canEdit ? 'true' : 'false'}" data-shift-id="${s.id}" data-date="${dateStr}" data-role="${s.role}" style="border-left:4px solid ${staffColor}; border-radius:8px; padding:8px 10px; font-size:12px; position:relative; ${canEdit ? 'cursor:pointer;' : ''} transition:opacity 0.15s, transform 0.15s, box-shadow 0.15s;" title="${isOverride ? overrideReason : 'Shift details'}">
                     <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:4px;">
                       <div style="flex:1; min-width:0;">
                         <div style="display:flex; align-items:center; justify-content:space-between; gap:4px;">
@@ -1028,15 +1145,17 @@ function renderRoster(container) {
                           </div>
                         ` : ''}
                       </div>
+                      ${canEdit ? `
                       <button class="roster-remove-shift btn-icon" data-shift-id="${s.id}" style="width:20px; height:20px; min-height:unset; margin:-4px -4px 0 0; cursor:pointer;" title="Remove shift">
                         <span class="material-symbols-outlined" style="font-size:14px; color:var(--color-on-surface-variant);">close</span>
                       </button>
+                      ` : ''}
                     </div>
                   </div>
                 `;
                 }).join('');
               }).join('')}
-              ${isEmpty ? `
+              ${isEmpty && canEdit ? `
                 <div class="roster-drop-placeholder" data-date="${dateStr}" style="flex:1; display:flex; align-items:center; justify-content:center; color:var(--color-on-surface-variant); font-size:10px; opacity:0.4; border:2px dashed transparent; border-radius:8px; transition:all 0.15s; cursor:pointer;" title="Click to add shift">
                   <span class="material-symbols-outlined" style="font-size:16px;">add</span>
                 </div>
@@ -1044,6 +1163,7 @@ function renderRoster(container) {
             </div>
           </div>`;
         }).join('')}
+        </div>
       </div>
     </div>
 
@@ -1107,16 +1227,19 @@ function bindRosterEvents(container) {
   });
 
   // Click-to-Edit Shift Card
-  container.querySelectorAll('.roster-shift-card').forEach(card => {
-    card.addEventListener('click', (e) => {
-      if (e.target.closest('.roster-remove-shift')) return;
-      const shiftId = card.dataset.shiftId;
-      const shift = staffStore.getSchedule().find(s => s.id === shiftId);
-      if (shift) {
-        openModal('editShift', shift);
-      }
+  const canEdit = getRole() === Roles.SUPERADMIN || getRole() === Roles.MANAGER;
+  if (canEdit) {
+    container.querySelectorAll('.roster-shift-card').forEach(card => {
+      card.addEventListener('click', (e) => {
+        if (e.target.closest('.roster-remove-shift')) return;
+        const shiftId = card.dataset.shiftId;
+        const shift = staffStore.getSchedule().find(s => s.id === shiftId);
+        if (shift) {
+          openModal('editShift', shift);
+        }
+      });
     });
-  });
+  }
 
   // Click "+" to Add Single Shift to Date
   container.querySelectorAll('.roster-add-shift-btn, .roster-drop-placeholder').forEach(btn => {
@@ -1685,6 +1808,18 @@ function renderAddEmployeeModal() {
         </div>
       </div>
 
+      <!-- Row 9: Cash Handler Toggle -->
+      <div style="display:flex; align-items:center; justify-content:space-between; padding:12px; background:var(--color-surface-container-low); border-radius:8px;">
+        <div>
+          <div class="text-label-md text-on-surface">Handle Cash / Z-Report Manager</div>
+          <div class="text-body-sm text-on-surface-variant">Can process cash and submit Z-reports</div>
+        </div>
+        <label class="toggle-switch">
+          <input type="checkbox" id="emp-cash-manager">
+          <span class="toggle-slider"></span>
+        </label>
+      </div>
+
       <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:8px; position:sticky; bottom:0; background:var(--color-surface-container); padding-top:12px; border-top:1px solid var(--color-surface-container-high);">
         <button type="button" class="btn btn-secondary modal-close-btn">Cancel</button>
         <button type="submit" class="btn btn-primary" style="background:#FFB703; color:#412d00; font-weight:700;">
@@ -1793,8 +1928,8 @@ function renderEditEmployeeModal(emp) {
            Assigns the staff member to a specific business workspace. Kitchen Staff should be left as Global.
          </div>
        </div>
- 
-       <!-- Row 8: Emergency Contact -->
+
+       <!-- Row 8: Emergency Contact Name + Phone -->
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:14px;">
         <div>
           <label class="text-label-md text-on-surface-variant block mb-1">Emergency Contact Name</label>
@@ -1805,6 +1940,19 @@ function renderEditEmployeeModal(emp) {
           <input type="tel" id="edit-emp-emergency-phone" class="input" value="${emp.emergencyContactPhone || ''}" placeholder="+1 555-0200">
         </div>
       </div>
+
+       <!-- Row 9: Cash Handler Toggle -->
+       <div style="display:flex; align-items:center; justify-content:space-between; padding:12px; background:var(--color-surface-container-low); border-radius:8px;">
+         <div>
+           <div class="text-label-md text-on-surface">Handle Cash / Z-Report Manager</div>
+           <div class="text-body-sm text-on-surface-variant">Can process cash and submit Z-reports</div>
+         </div>
+         <label class="toggle-switch">
+           <input type="checkbox" id="edit-emp-cash-manager" ${emp.is_cash_manager ? 'checked' : ''}>
+           <span class="toggle-slider"></span>
+         </label>
+       </div>
+
 
       <!-- Row 8: Biometric Fingerprint Management -->
       <div style="background:var(--color-surface-container-low); border-radius:12px; padding:14px 16px; border:1px solid var(--color-surface-container-high); display:flex; justify-content:space-between; align-items:center;">
@@ -2374,6 +2522,8 @@ function bindModalEvents(card, type, data) {
          ? ''
          : card.querySelector('#emp-workspace')?.value || '';
 
+      const isCashManager = card.querySelector('#emp-cash-manager')?.checked || false;
+
       if (!name) { showToast('Name is required', 'error'); return; }
       if (!pin) {
         pin = String(Math.floor(1000 + Math.random() * 9000));
@@ -2391,6 +2541,7 @@ function bindModalEvents(card, type, data) {
          email, phone, dateOfBirth: dob, address, startDate,
          emergencyContactName: emergencyName, emergencyContactPhone: emergencyPhone,
          workspace_id: workspaceId,
+         is_cash_manager: isCashManager,
        });
       showToast(`${emp.name} added successfully (PIN: ${emp.pin})`, 'success');
       closeModal();
@@ -2446,7 +2597,10 @@ function bindModalEvents(card, type, data) {
        const emergencyPhone = card.querySelector('#edit-emp-emergency-phone').value.trim();
  
        // Get workspace assignment from the dropdown value.
-       const workspaceId = card.querySelector('#edit-emp-workspace')?.value || '';        if (!name) { showToast('Name is required', 'error'); return; }
+       const workspaceId = card.querySelector('#edit-emp-workspace')?.value || '';        
+       const isCashManager = card.querySelector('#edit-emp-cash-manager')?.checked || false;
+       
+       if (!name) { showToast('Name is required', 'error'); return; }
         if (pin && (pin.length !== 4 || !/^\d{4}$/.test(pin))) {
           showToast('PIN must be 4 digits', 'error'); return;
         }       staffStore.updateEmployee(id, {
@@ -2455,6 +2609,7 @@ function bindModalEvents(card, type, data) {
          email, phone, dateOfBirth: dob, address, startDate,
          emergencyContactName: emergencyName, emergencyContactPhone: emergencyPhone,
          workspace_id: workspaceId,
+         is_cash_manager: isCashManager,
        });
       showToast(`${name} updated`, 'success');
       closeModal();
@@ -2712,3 +2867,4 @@ function addDays(d, n) {
   r.setDate(r.getDate() + n);
   return r;
 }
+

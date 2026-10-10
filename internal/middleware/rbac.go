@@ -14,6 +14,12 @@ func RequireRole(roles ...models.Role) fiber.Handler {
 		}
 
 		role := models.Role(raw.(string))
+		
+		// Superadmin can do everything.
+		if role == models.RoleSuperadmin {
+			return c.Next()
+		}
+		
 		for _, r := range roles {
 			if role == r {
 				return c.Next()

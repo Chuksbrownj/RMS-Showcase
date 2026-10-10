@@ -153,6 +153,7 @@ type StaffEmployee struct {
 	FingerprintID          int     `json:"fingerprintId"`
 	FingerprintTemplate    string  `json:"fingerprint_template,omitempty"`
 	WorkspaceID            string  `json:"workspace_id"` // Empty = global (all workspaces)
+	IsCashManager          bool    `json:"is_cash_manager"`
 }
 
 type CreateStaffPayload struct {
@@ -171,6 +172,7 @@ type CreateStaffPayload struct {
 	FingerprintID          int     `json:"fingerprintId"`
 	FingerprintTemplate    string  `json:"fingerprint_template,omitempty"`
 	WorkspaceID            string  `json:"workspace_id"`
+	IsCashManager          bool    `json:"is_cash_manager"`
 }
 
 type UpdateStaffPayload struct {
@@ -190,4 +192,5 @@ type UpdateStaffPayload struct {
 	FingerprintID          *int    `json:"fingerprintId,omitempty"` // pointer to allow 0
 	FingerprintTemplate    string  `json:"fingerprint_template,omitempty"`
 	WorkspaceID            *string `json:"workspace_id"`
+	IsCashManager          *bool   `json:"is_cash_manager,omitempty"`
 }

@@ -43,7 +43,7 @@ func (s *stubDB) AuthenticateByFingerprint(int) (string, error)           { retu
 func (s *stubDB) IsStaffOnShift(string) (bool, error)                     { return true, nil }
 func (s *stubDB) GetActiveShift(_ string) (*models.Shift, error)          { return nil, nil }
 func (s *stubDB) CreateShift(_ *models.Shift) error                       { return nil }
-func (s *stubDB) CloseShift(_ string, _ time.Time) error                  { return nil }
+func (s *stubDB) CloseShift(_ string, _ time.Time, _ int, _ bool) error                  { return nil }
 func (s *stubDB) RecordTransaction(*models.Transaction) error             { return nil }
 func (s *stubDB) RecordTransactions([]models.Transaction) error           { return nil }
 func (s *stubDB) GetTransactions() ([]models.Transaction, error)          { return nil, nil }

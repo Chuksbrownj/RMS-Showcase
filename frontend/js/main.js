@@ -3,7 +3,7 @@
  * Bootstraps router, WebSocket, and handles global UI (sidebar, header, toasts).
  */
 
-import { initRouter, route, navigate } from './router.js';
+import { initRouter, route, navigate } from './router.js?v=2';
 import { ws } from './ws.js';
 import { getCurrentUser, clearSession, Roles, isAuthenticated, getToken } from './auth.js';
 import { inventoryStore } from './inventoryStore.js';
@@ -339,7 +339,12 @@ document.addEventListener('DOMContentLoaded', async () => {
   updateGlobalUI();
 
   // Auto-sync when WebSocket reconnects
+  let hasConnectedOnce = false;
   ws.on('OPEN', () => {
+    if (!hasConnectedOnce) {
+      hasConnectedOnce = true;
+      return; // Skip bootstrap on first connection
+    }
     if (isAuthenticated()) {
       bootstrapApp().then(handleAppReady).catch(handleAppError);
     }
@@ -529,21 +534,30 @@ function bindGlobalEvents() {
 
       if (isNativeServer) {
         try {
-          const token = safeGetStorage('rms_jwt');
-          const res = await fetch('/api/v1/system/launch-cfd', {
-            method: 'POST',
-            headers: {
-              'Authorization': 'Bearer ' + token
-            },
-            body: JSON.stringify({ workspace: cfdWorkspace, terminal_id: terminalId })
-          });
-          if (!res.ok) {
-            throw new Error('Failed to launch CFD. Status: ' + res.status);
-          }
+          const { api } = await import('./api.js');
+          await api.post('/system/launch-cfd', { workspace: cfdWorkspace, terminal_id: terminalId });
           showToast('Customer Display Launched on Host PC', 'success');
+          
+          // The CFD browser takes a moment to boot up and connect. 
+          // Broadcast our cart multiple times to ensure the CFD receives it once online.
+          const { posStore } = await import('./posStore.js');
+          let syncCount = 0;
+          const syncInterval = setInterval(() => {
+            try { 
+              const cart = posStore.getCurrentCart();
+              if (cart.length > 0) {
+                ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: posStore.getCurrentTable(), items: cart } }); 
+              }
+            } catch(err) {}
+            syncCount++;
+            if (syncCount >= 5) clearInterval(syncInterval);
+          }, 1500);
+          
           return; // Stop here, backend handled it.
         } catch (err) {
-          console.warn('[CFD] Backend launch failed, falling back to local window:', err);
+          console.error('[CFD] Backend launch failed:', err);
+          showToast('Failed to launch native CFD: ' + err.message, 'error');
+          return;
         }
       }
 
@@ -1185,6 +1199,9 @@ if (isAuthenticated()) {
 /* ── Realtime ───────────────────────────────────────────────────────────── */
 
 function initRealtime() {
+  if (window._globalRealtimeBound) return;
+  window._globalRealtimeBound = true;
+
   const user = getCurrentUser();
   if (!user) return;
 
@@ -1206,9 +1223,6 @@ function initRealtime() {
     user_id: user.sub || user.user_id || user.id || user.staff_id || 'unknown',
     workspace_id: wsWorkspace || undefined
   });
-
-  if (window._globalRealtimeBound) return;
-  window._globalRealtimeBound = true;
 
   // Global Kitchen Rejection Listener
   ws.on('CFD_KITCHEN_REJECT', (data) => {

@@ -127,6 +127,7 @@ func (s *sqliteDB) migrate() error {
 		avatar                 TEXT DEFAULT '',
 		status                 TEXT DEFAULT 'active',
 		fingerprint_id         INTEGER DEFAULT 0,
+		is_cash_manager        INTEGER DEFAULT 0,
 		created_at             DATETIME DEFAULT CURRENT_TIMESTAMP
 	);
 
@@ -251,6 +252,38 @@ func (s *sqliteDB) migrate() error {
 		created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 	);
 
+	CREATE TABLE IF NOT EXISTS zreports (
+		id TEXT PRIMARY KEY,
+		report_number INTEGER NOT NULL,
+		type TEXT NOT NULL,
+		title TEXT NOT NULL,
+		opened_at TEXT NOT NULL,
+		closed_at TEXT NOT NULL,
+		cashier_id TEXT NOT NULL,
+		cashier_name TEXT NOT NULL,
+		manager_id TEXT NOT NULL,
+		manager_name TEXT NOT NULL,
+		opening_float REAL NOT NULL,
+		gross_sales REAL NOT NULL,
+		discount_total REAL NOT NULL,
+		net_sales REAL NOT NULL,
+		tax_total REAL NOT NULL,
+		grand_total REAL NOT NULL,
+		payment_breakdown_json TEXT NOT NULL,
+		order_count INTEGER NOT NULL,
+		net_movements REAL NOT NULL,
+		total_tips REAL NOT NULL,
+		cash_tip_total REAL NOT NULL,
+		card_tip_total REAL NOT NULL,
+		expected_cash REAL NOT NULL,
+		actual_cash REAL NOT NULL,
+		variance REAL NOT NULL,
+		variance_status TEXT NOT NULL,
+		denominations_json TEXT NOT NULL,
+		note TEXT NOT NULL,
+		workspace_id TEXT DEFAULT ''
+	);
+
 	CREATE TABLE IF NOT EXISTS notification_reads (
 		notification_id TEXT NOT NULL,
 		user_id TEXT NOT NULL,
@@ -359,6 +392,9 @@ func (s *sqliteDB) migrate() error {
 	// ── Phase 3: Biometrics & Time/Attendance ───────────────────
 	_, _ = s.db.Exec(`ALTER TABLE staff ADD COLUMN fingerprint_template TEXT DEFAULT ''`)
 
+	// ── Phase 3: Unified Master Drawer ──────────────────────────
+	_, _ = s.db.Exec(`ALTER TABLE staff ADD COLUMN is_cash_manager INTEGER DEFAULT 0`)
+
 	_, _ = s.db.Exec(`
 		CREATE TABLE IF NOT EXISTS shifts (
 			id TEXT PRIMARY KEY,
@@ -385,6 +421,7 @@ func (s *sqliteDB) migrate() error {
 	// Add workspace_id to inventory (empty = global visibility via product_group rules)
 	_, _ = s.db.Exec(`ALTER TABLE inventory ADD COLUMN workspace_id TEXT DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE inventory ADD COLUMN last_restocked TEXT DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE zreports ADD COLUMN workspace_id TEXT DEFAULT ''`)
 
 	// Backfill product_group from entity_id for existing inventory items
 	// BAR/GRILL → BAR_GRILL, RESTAURANT → RESTAURANT (already default)
@@ -1846,18 +1883,36 @@ func (s *sqliteDB) AuthenticateManagerByPin(pin string) (*models.StaffEmployee, 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	rows, err := s.db.Query(`SELECT id, name, role, workspace_id, pin_hash FROM staff WHERE status='active' AND role IN ('SUPERADMIN', 'ADMIN', 'MANAGER')`)
+	rows, err := s.db.Query(`SELECT id, name, role, workspace_id, pin_hash, pin_plain FROM staff WHERE status='active' AND role IN ('SUPERADMIN', 'ADMIN', 'MANAGER')`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
 	for rows.Next() {
-		var id, name, role, workspaceID, pinHash string
-		if err := rows.Scan(&id, &name, &role, &workspaceID, &pinHash); err != nil {
+		var id, name, role, workspaceID, pinHash, pinPlain string
+		if err := rows.Scan(&id, &name, &role, &workspaceID, &pinHash, &pinPlain); err != nil {
 			continue
 		}
-		if bcrypt.CompareHashAndPassword([]byte(pinHash), []byte(pin)) == nil {
+		
+		matched := false
+		if pinHash != "" {
+			if bcrypt.CompareHashAndPassword([]byte(pinHash), []byte(pin)) == nil {
+				matched = true
+			}
+		} else if pinPlain == pin {
+			matched = true
+		} else if pinPlain != "" && pinPlain == pin {
+			matched = true // Just in case pinHash is present but invalid, though technically it shouldn't be plain
+		}
+		// Better logic matching AuthenticateByPin:
+		if pinHash != "" && bcrypt.CompareHashAndPassword([]byte(pinHash), []byte(pin)) == nil {
+			matched = true
+		} else if pinPlain == pin {
+			matched = true
+		}
+
+		if matched {
 			return &models.StaffEmployee{
 				ID:          id,
 				Name:        name,
@@ -2286,7 +2341,7 @@ func (s *sqliteDB) ListStaff() ([]models.StaffEmployee, error) {
 		SELECT id, name, role, pin_plain, email, phone, pay_type, hourly_wage,
 		       start_date, date_of_birth, address,
 		       emergency_contact_name, emergency_contact_phone, avatar, status, fingerprint_id,
-		       fingerprint_template, workspace_id
+		       fingerprint_template, workspace_id, is_cash_manager
 		FROM staff ORDER BY name`)
 	if err != nil {
 		return nil, err
@@ -2300,7 +2355,7 @@ func (s *sqliteDB) ListStaff() ([]models.StaffEmployee, error) {
 			&e.ID, &e.Name, &e.Role, &e.Pin, &e.Email, &e.Phone, &e.PayType, &e.HourlyWage,
 			&e.StartDate, &e.DateOfBirth, &e.Address,
 			&e.EmergencyContactName, &e.EmergencyContactPhone, &e.Avatar, &e.Status, &e.FingerprintID,
-			&e.FingerprintTemplate, &e.WorkspaceID,
+			&e.FingerprintTemplate, &e.WorkspaceID, &e.IsCashManager,
 		); err != nil {
 			return nil, err
 		}
@@ -2314,7 +2369,7 @@ func (s *sqliteDB) ListStaffByWorkspace(workspaceID string) ([]models.StaffEmplo
 		SELECT id, name, role, pin_plain, email, phone, pay_type, hourly_wage,
 		       start_date, date_of_birth, address,
 		       emergency_contact_name, emergency_contact_phone, avatar, status, fingerprint_id,
-		       fingerprint_template, workspace_id
+		       fingerprint_template, workspace_id, is_cash_manager
 		FROM staff WHERE workspace_id = ? OR workspace_id = '' ORDER BY name`, workspaceID)
 	if err != nil {
 		return nil, err
@@ -2328,7 +2383,7 @@ func (s *sqliteDB) ListStaffByWorkspace(workspaceID string) ([]models.StaffEmplo
 			&e.ID, &e.Name, &e.Role, &e.Pin, &e.Email, &e.Phone, &e.PayType, &e.HourlyWage,
 			&e.StartDate, &e.DateOfBirth, &e.Address,
 			&e.EmergencyContactName, &e.EmergencyContactPhone, &e.Avatar, &e.Status, &e.FingerprintID,
-			&e.FingerprintTemplate, &e.WorkspaceID,
+			&e.FingerprintTemplate, &e.WorkspaceID, &e.IsCashManager,
 		); err != nil {
 			return nil, err
 		}
@@ -2375,13 +2430,13 @@ func (s *sqliteDB) createStaffLocked(payload models.CreateStaffPayload) (string,
 		INSERT INTO staff
 			(id, name, role, pin_hash, pin_plain, email, phone, pay_type, hourly_wage,
 			 start_date, date_of_birth, address,
-			 emergency_contact_name, emergency_contact_phone, status, fingerprint_id, fingerprint_template, workspace_id, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)`,
+			 emergency_contact_name, emergency_contact_phone, status, fingerprint_id, fingerprint_template, workspace_id, updated_at, is_cash_manager)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)`,
 		id, payload.Name, payload.Role, string(hash), payload.Pin,
 		payload.Email, payload.Phone, payload.PayType, payload.HourlyWage,
 		payload.StartDate, payload.DateOfBirth, payload.Address,
 		payload.EmergencyContactName, payload.EmergencyContactPhone, payload.FingerprintID, payload.FingerprintTemplate,
-		payload.WorkspaceID, nowEpoch,
+		payload.WorkspaceID, nowEpoch, payload.IsCashManager,
 	)
 	log.Printf("[DB] CreateStaff: id=%s, workspace_id=%s", id, payload.WorkspaceID)
 	if err != nil {
@@ -2407,6 +2462,7 @@ func (s *sqliteDB) createStaffLocked(payload models.CreateStaffPayload) (string,
 		"fingerprint_id":          payload.FingerprintID,
 		"workspace_id":            payload.WorkspaceID,
 		"updated_at":              nowEpoch,
+		"is_cash_manager":         payload.IsCashManager,
 	}
 
 	return id, syncPayload, nil
@@ -2483,6 +2539,10 @@ func (s *sqliteDB) updateStaffLocked(userID string, payload models.UpdateStaffPa
 		cols = append(cols, col{"pin_hash", string(hash)})
 		cols = append(cols, col{"pin_plain", payload.Pin})
 	}
+	if payload.IsCashManager != nil {
+		cols = append(cols, col{"is_cash_manager", *payload.IsCashManager})
+	}
+
 	// Always include workspace_id in the update so the field can be set to empty (Global)
 	// or changed to a specific workspace. The frontend always sends the current value.
 	if payload.WorkspaceID != nil {
@@ -2523,11 +2583,11 @@ func (s *sqliteDB) updateStaffLocked(userID string, payload models.UpdateStaffPa
 	if scanErr := s.db.QueryRow(`
 		SELECT id, name, role, pin_hash, pin_plain, email, phone, pay_type, hourly_wage,
 		       start_date, date_of_birth, address, emergency_contact_name, emergency_contact_phone,
-		       avatar, status, fingerprint_id, workspace_id
+		       avatar, status, fingerprint_id, workspace_id, is_cash_manager
 		FROM staff WHERE id = ?`, userID).Scan(
 		&e.ID, &e.Name, &e.Role, &pinHash, &e.Pin, &e.Email, &e.Phone, &e.PayType, &e.HourlyWage,
 		&e.StartDate, &e.DateOfBirth, &e.Address, &e.EmergencyContactName, &e.EmergencyContactPhone,
-		&e.Avatar, &e.Status, &e.FingerprintID, &e.WorkspaceID,
+		&e.Avatar, &e.Status, &e.FingerprintID, &e.WorkspaceID, &e.IsCashManager,
 	); scanErr == nil {
 		syncPayload = map[string]interface{}{
 			"id":                      e.ID,
@@ -2548,6 +2608,7 @@ func (s *sqliteDB) updateStaffLocked(userID string, payload models.UpdateStaffPa
 			"status":                  e.Status,
 			"fingerprint_id":          e.FingerprintID,
 			"workspace_id":            e.WorkspaceID,
+			"is_cash_manager":         e.IsCashManager,
 			"updated_at":              time.Now().Unix(),
 		}
 	}
@@ -3850,10 +3911,30 @@ func (s *sqliteDB) HasCompletedShiftToday(staffID string) (bool, error) {
 	todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).Unix()
 	todayEnd := time.Date(now.Year(), now.Month(), now.Day(), 23, 59, 59, 0, now.Location()).Unix()
 	var count int
-	err := s.db.QueryRow("SELECT COUNT(*) FROM shifts WHERE staff_id = ? AND clock_out_time IS NOT NULL AND clock_in_time >= ? AND clock_in_time <= ?", staffID, todayStart, todayEnd).Scan(&count)
+	err := s.db.QueryRow("SELECT COUNT(*) FROM shifts WHERE staff_id = ? AND status = 'CLOSED' AND clock_in_time >= ? AND clock_in_time <= ?", staffID, todayStart, todayEnd).Scan(&count)
 	if err != nil {
 		return false, err
 	}
+	return count > 0, nil
+}
+
+func (s *sqliteDB) HasCompletedSpecificShiftToday(staffID, schedStart, schedEnd string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).Unix()
+	todayEnd := time.Date(now.Year(), now.Month(), now.Day(), 23, 59, 59, 0, now.Location()).Unix()
+	var count int
+	err := s.db.QueryRow(`
+		SELECT COUNT(*) FROM shifts 
+		WHERE staff_id = ? AND status = 'CLOSED' 
+		AND clock_in_time >= ? AND clock_in_time <= ?
+		AND scheduled_start = ? AND scheduled_end = ?`,
+		staffID, todayStart, todayEnd, schedStart, schedEnd).Scan(&count)
+	if err != nil {
+		return false, err
+	}
+	log.Printf("[DB] HasCompletedSpecificShiftToday for %s (sched: %s-%s): count=%d", staffID, schedStart, schedEnd, count)
 	return count > 0, nil
 }
 
@@ -3947,14 +4028,43 @@ func (s *sqliteDB) CloseShift(shiftID string, clockOutTime time.Time, earlyLeave
 		earlyLeaveInt = 1
 	}
 
+	status := "CLOSED"
+
 	_, err := s.db.Exec(`
-		UPDATE shifts SET status = 'CLOSED', clock_out_time = ?, early_leave_mins = ?, is_early_leave = ?
+		UPDATE shifts SET status = ?, clock_out_time = ?, early_leave_mins = ?, is_early_leave = ?
 		WHERE id = ?`,
-		clockOutTime.Unix(), earlyLeaveMins, earlyLeaveInt, shiftID,
+		status, clockOutTime.Unix(), earlyLeaveMins, earlyLeaveInt, shiftID,
 	)
 	if err != nil {
 		return fmt.Errorf("close shift: %w", err)
 	}
+	return nil
+}
+
+func (s *sqliteDB) ResumeShiftToday(staffID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	now := time.Now()
+	todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).Unix()
+	todayEnd := time.Date(now.Year(), now.Month(), now.Day(), 23, 59, 59, 0, now.Location()).Unix()
+
+	res, err := s.db.Exec(`
+		UPDATE shifts 
+		SET status = 'RESUME_PENDING'
+		WHERE id = (
+			SELECT id FROM shifts 
+			WHERE staff_id = ? AND status = 'CLOSED' AND clock_in_time >= ? AND clock_in_time <= ?
+			ORDER BY clock_in_time DESC 
+			LIMIT 1
+		)`,
+		staffID, todayStart, todayEnd,
+	)
+	if err != nil {
+		return fmt.Errorf("resume shift: %w", err)
+	}
+	rowsAffected, _ := res.RowsAffected()
+	log.Printf("[DB] ResumeShiftToday for %s: updated %d rows", staffID, rowsAffected)
 	return nil
 }
 
@@ -4110,3 +4220,62 @@ func (s *sqliteDB) TransferOrder(orderID, newTableID, newTableName string) error
 
 	return nil
 }
+
+func (s *sqliteDB) ActivatePendingResumeShift(staffID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	now := time.Now()
+	todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).Unix()
+	todayEnd := time.Date(now.Year(), now.Month(), now.Day(), 23, 59, 59, 0, now.Location()).Unix()
+
+	_, err := s.db.Exec(`
+		UPDATE shifts 
+		SET status = 'OPEN', clock_out_time = NULL, early_leave_mins = 0, is_early_leave = 0
+		WHERE staff_id = ? AND clock_in_time >= ? AND clock_in_time <= ? AND status = 'RESUME_PENDING'`,
+		staffID, todayStart, todayEnd,
+	)
+	if err != nil {
+		return fmt.Errorf("activate pending resume shift: %w", err)
+	}
+	return nil
+}
+
+func (s *sqliteDB) GetResumePendingShiftToday(staffID string) (*models.Shift, error) {
+	var shift models.Shift
+	var clockInTime int64
+	var clockOutTime sql.NullInt64
+	var isLate int
+	var isEarlyLeave int
+
+	now := time.Now()
+	todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).Unix()
+	todayEnd := time.Date(now.Year(), now.Month(), now.Day(), 23, 59, 59, 0, now.Location()).Unix()
+
+	err := s.db.QueryRow(`
+		SELECT id, staff_id, clock_in_time, clock_out_time, status, lateness_mins, is_late,
+		       shift_label, scheduled_start, scheduled_end, early_leave_mins, is_early_leave
+		FROM shifts WHERE staff_id = ? AND status = 'RESUME_PENDING' AND clock_in_time >= ? AND clock_in_time <= ?
+		ORDER BY clock_in_time DESC LIMIT 1`, staffID, todayStart, todayEnd).Scan(
+		&shift.ID, &shift.StaffID, &clockInTime, &clockOutTime, &shift.Status,
+		&shift.LatenessMins, &isLate, &shift.ShiftLabel, &shift.ScheduledStart, &shift.ScheduledEnd,
+		&shift.EarlyLeaveMins, &isEarlyLeave,
+	)
+	if err == sql.ErrNoRows {
+		return nil, nil // No pending shift
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	shift.IsLate = isLate == 1
+	shift.IsEarlyLeave = isEarlyLeave == 1
+	shift.ClockInTime = time.Unix(clockInTime, 0)
+	if clockOutTime.Valid {
+		t := time.Unix(clockOutTime.Int64, 0)
+		shift.ClockOutTime = &t
+	}
+
+	return &shift, nil
+}
+

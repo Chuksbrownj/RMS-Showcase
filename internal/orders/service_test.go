@@ -57,7 +57,7 @@ func TestOrderService_CreateOrder_Success(t *testing.T) {
 		},
 	}
 
-	order, err := svc.CreateOrder(req)
+	order, err := svc.CreateOrder(req, 0)
 	if err != nil {
 		t.Fatalf("CreateOrder: %v", err)
 	}
@@ -106,7 +106,7 @@ func TestOrderService_CreateOrder_EmptyItems(t *testing.T) {
 		Items:  []models.OrderItemRequest{},
 	}
 
-	_, err := svc.CreateOrder(req)
+	_, err := svc.CreateOrder(req, 0)
 	if err == nil {
 		t.Fatal("expected error for empty items")
 	}
@@ -123,7 +123,7 @@ func TestOrderService_CreateOrder_InvalidQuantity(t *testing.T) {
 		},
 	}
 
-	_, err := svc.CreateOrder(req)
+	_, err := svc.CreateOrder(req, 0)
 	if err == nil {
 		t.Fatal("expected error for zero quantity")
 	}
@@ -143,7 +143,7 @@ func TestOrderService_CreateOrder_SubTicketsSplitByEntity(t *testing.T) {
 		},
 	}
 
-	order, err := svc.CreateOrder(req)
+	order, err := svc.CreateOrder(req, 0)
 	if err != nil {
 		t.Fatalf("CreateOrder: %v", err)
 	}

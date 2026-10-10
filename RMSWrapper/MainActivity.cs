@@ -14,7 +14,7 @@ using System.Text;
 
 namespace RMSWrapper;
 
-[Activity(Label = "@string/app_name", MainLauncher = true, Theme = "@android:style/Theme.NoTitleBar.Fullscreen", ConfigurationChanges = Android.Content.PM.ConfigChanges.Orientation | Android.Content.PM.ConfigChanges.ScreenSize)]
+[Activity(Label = "@string/app_name", MainLauncher = true, ResizeableActivity = true, Theme = "@android:style/Theme.NoTitleBar.Fullscreen", ConfigurationChanges = Android.Content.PM.ConfigChanges.Orientation | Android.Content.PM.ConfigChanges.ScreenSize | Android.Content.PM.ConfigChanges.SmallestScreenSize | Android.Content.PM.ConfigChanges.ScreenLayout)]
 public class MainActivity : Activity
 {
     private WebView? _webView;
@@ -42,6 +42,11 @@ public class MainActivity : Activity
             SystemUiFlags.LayoutFullscreen |
             SystemUiFlags.LayoutStable
         );
+
+        if (Build.VERSION.SdkInt >= BuildVersionCodes.P)
+        {
+            Window!.Attributes!.LayoutInDisplayCutoutMode = LayoutInDisplayCutoutMode.ShortEdges;
+        }
 
         SetContentView(Resource.Layout.activity_main);
 
@@ -146,6 +151,8 @@ public class MainActivity : Activity
         _webView.Settings.DomStorageEnabled = true;
         _webView.Settings.SetSupportMultipleWindows(false);
         _webView.Settings.MediaPlaybackRequiresUserGesture = false;
+        _webView.Settings.UseWideViewPort = true;
+        _webView.Settings.LoadWithOverviewMode = true;
 
         _webView.SetWebChromeClient(new WebChromeClient());
         _webView.SetWebViewClient(new RMSWebViewClient(this));

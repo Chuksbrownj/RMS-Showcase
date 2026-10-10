@@ -1528,7 +1528,7 @@ func (h *Handler) CommitInventory(c *fiber.Ctx) error {
 	}
 
 	if order.InventoryDeducted {
-		return c.SendStatus(fiber.StatusOK)
+		return c.JSON(fiber.Map{"status": "ok"})
 	}
 
 	order.InventoryDeducted = true
@@ -1539,5 +1539,5 @@ func (h *Handler) CommitInventory(c *fiber.Ctx) error {
 	}
 
 	h.broadcastStockDeductions(order.Items)
-	return c.SendStatus(fiber.StatusOK)
+	return c.JSON(fiber.Map{"status": "ok"})
 }

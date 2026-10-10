@@ -62,18 +62,26 @@ func (s *Service) ClockIn(userID string, meta models.ClockInMeta) (*models.Shift
 	if activeShift != nil {
 		return activeShift, ErrAlreadyClockedIn
 	}
-	// Check if they already completed a shift today
-	completed, err := s.db.HasCompletedShiftToday(userID)
+
+	// Check if they have a pending resume from Superadmin
+	pendingResume, err := s.db.GetResumePendingShiftToday(userID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to check completed shifts: %w", err)
+		return nil, fmt.Errorf("failed to check pending resume: %w", err)
 	}
-	if completed {
-		return nil, errors.New("ALREADY_COMPLETED_SHIFT")
+	if pendingResume != nil {
+		// Update it to OPEN and clear the clock-out fields
+		err = s.db.ActivatePendingResumeShift(userID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to apply resume shift: %w", err)
+		}
+		pendingResume.Status = models.ShiftStatusOpen
+		pendingResume.ClockOutTime = nil
+		pendingResume.IsEarlyLeave = false
+		pendingResume.EarlyLeaveMins = 0
+		pendingResume.IsResume = true
+		return pendingResume, nil
 	}
-	// Lateness is computed HERE, from the roster, rather than taken from the
-	// request. This number becomes a pay deduction, so it must not be something a
-	// client can inflate; GetStaffShiftWindow already applies the grace period and
-	// floors to whole minutes.
+
 	now := time.Now()
 	latenessMins := 0
 	schedStart, schedEnd, label := "", "", ""
@@ -82,9 +90,7 @@ func (s *Service) ClockIn(userID string, meta models.ClockInMeta) (*models.Shift
 		latenessMins = win.LatenessMins
 		schedStart, schedEnd, label = win.StartTime, win.EndTime, win.Label
 	} else {
-		// No resolvable roster (a caller outside the normal clock-in path, or a
-		// roster read that failed). Fall back to the reported value, still
-		// normalised to whole minutes with the grace period applied.
+		// No resolvable roster
 		latenessMins = int(meta.LatenessMins)
 		if latenessMins < 0 {
 			latenessMins = 0
@@ -93,6 +99,15 @@ func (s *Service) ClockIn(userID string, meta models.ClockInMeta) (*models.Shift
 			latenessMins = 0
 		}
 		schedStart, schedEnd, label = meta.ScheduledStart, meta.ScheduledEnd, meta.ShiftLabel
+	}
+
+	// Check if they already completed THIS SPECIFIC shift today
+	completed, err := s.db.HasCompletedSpecificShiftToday(userID, schedStart, schedEnd)
+	if err != nil {
+		return nil, fmt.Errorf("failed to check completed shifts: %w", err)
+	}
+	if completed {
+		return nil, errors.New("ALREADY_COMPLETED_SHIFT")
 	}
 
 	shift := &models.Shift{
@@ -120,13 +135,13 @@ func (s *Service) ClockIn(userID string, meta models.ClockInMeta) (*models.Shift
 //
 // This is the only thing that makes a shift non-active. Until it runs, later logins
 // are session resumes and the original clock-in time / lateness remain authoritative.
-func (s *Service) ClockOut(userID string) error {
+func (s *Service) ClockOut(userID string) (*models.Shift, error) {
 	activeShift, err := s.db.GetActiveShift(userID)
 	if err != nil {
-		return fmt.Errorf("failed to check active shift: %w", err)
+		return nil, fmt.Errorf("failed to check active shift: %w", err)
 	}
 	if activeShift == nil {
-		return ErrNotClockedIn
+		return nil, ErrNotClockedIn
 	}
 
 	now := time.Now()
@@ -154,10 +169,18 @@ func (s *Service) ClockOut(userID string) error {
 	}
 
 	if err := s.db.CloseShift(activeShift.ID, now, earlyLeaveMins, isEarlyLeave); err != nil {
-		return fmt.Errorf("failed to close shift: %w", err)
+		return nil, fmt.Errorf("failed to close shift: %w", err)
 	}
+
+	activeShift.EarlyLeaveMins = earlyLeaveMins
+	activeShift.IsEarlyLeave = isEarlyLeave
 
 	go s.db.RecordAuditLog(userID, "System", "SYSTEM", "CLOCK_OUT", fmt.Sprintf(`{"module":"System [Staff]","target_entity":"Staff: %s","context":"Staff member clocked out"}`, userID), "LOW")
 
-	return nil
+	return activeShift, nil
+}
+
+
+func (s *Service) ResumeShiftToday(userID string) error {
+	return s.db.ResumeShiftToday(userID)
 }

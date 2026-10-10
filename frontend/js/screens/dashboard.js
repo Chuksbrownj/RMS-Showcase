@@ -22,6 +22,7 @@ import { requestManagerApproval } from '../components/managerApproval.js';
 import { formatCurrency, formatCompactCurrency } from '../formatCurrency.js';
 import { getInitials, getCategoryColor } from '../utils/helpers.js';
 import { CATEGORIES, resolveItemCategory, filterTransactionsByCategory, calculateCategoryMetrics } from '../utils/categoryHelper.js';
+import { api } from '../api.js';
 import { getWorkspaceId, getToken } from '../auth.js';
 
 const WORKSPACE_LABELS = {
@@ -51,7 +52,7 @@ let shiftDrawerOpen = false;
 function patchDOM(oldNode, newNode) {
   function diff(oldEl, newEl) {
     if (oldEl.isEqualNode(newEl)) return;
-    
+
     // Properly handle text node comparisons
     if (oldEl.nodeType === 3 && newEl.nodeType === 3) {
       if (oldEl.nodeValue !== newEl.nodeValue) {
@@ -61,7 +62,7 @@ function patchDOM(oldNode, newNode) {
     }
 
     if (oldEl.childNodes.length === 1 && oldEl.childNodes[0].nodeType === 3 &&
-        newEl.childNodes.length === 1 && newEl.childNodes[0].nodeType === 3) {
+      newEl.childNodes.length === 1 && newEl.childNodes[0].nodeType === 3) {
       if (oldEl.textContent !== newEl.textContent) oldEl.textContent = newEl.textContent;
       syncAttributes(oldEl, newEl);
       return;
@@ -162,14 +163,14 @@ export function mountDashboard(el) {
     window.addEventListener('rms:workspace-changed', () => {
       console.log('[Dashboard] Workspace changed, refreshing all stores...');
       dashCategory = 'ALL';
-      
+
       // Stop stale polling/subscriptions from old workspace if necessary
       // (The router handles re-mounting, but if staying on page, we just resync)
       if (typeof dashboardStore.syncWithBackend === 'function') dashboardStore.syncWithBackend();
       if (typeof inventoryStore.syncWithBackend === 'function') inventoryStore.syncWithBackend(true);
       if (typeof transactionStore.syncWithBackend === 'function') transactionStore.syncWithBackend();
       if (typeof staffStore.syncWithBackend === 'function') staffStore.syncWithBackend();
-      
+
       setTimeout(() => renderDashboard(document.getElementById('screen-dashboard')), 100);
     });
     window.dashboardWorkspaceListenerBound = true;
@@ -262,15 +263,15 @@ export function mountDashboard(el) {
 
 function getFilteredTransactions() {
   switch (dashDateFilter) {
-    case 'today':     return transactionStore.getToday();
+    case 'today': return transactionStore.getToday();
     case 'yesterday': return transactionStore.getYesterday();
-    case 'week':      return transactionStore.getThisWeek();
-    case 'month':     return getThisMonth();
+    case 'week': return transactionStore.getThisWeek();
+    case 'month': return getThisMonth();
     case 'custom': {
       if (!dashCustomStart || !dashCustomEnd) return transactionStore.getAll();
       return transactionStore.getByDateRange(dashCustomStart, dashCustomEnd);
     }
-    default:          return transactionStore.getAll();
+    default: return transactionStore.getAll();
   }
 }
 
@@ -332,19 +333,19 @@ function renderDashboard(el) {
           <span class="material-symbols-outlined text-primary" style="font-size:32px;">dashboard</span>
           <h1 class="text-headline-xl text-on-surface">Dashboard</h1>
           ${(() => {
-            const scopeWs = getWorkspaceId ? getWorkspaceId() : '';
-            if (!scopeWs) return '';
-            const wsConfig = {
-              RESTAURANT: { label: 'Restaurant View', icon: 'restaurant', bg: 'rgba(75,220,161,0.14)', color: '#4BDCA1', border: 'rgba(75,220,161,0.35)' },
-              BAR_GRILL:  { label: 'Bar & Grill View', icon: 'local_bar',  bg: 'rgba(255,184,3,0.14)',  color: '#FFB703', border: 'rgba(255,184,3,0.35)' },
-            };
-            const cfg = wsConfig[scopeWs];
-            if (!cfg) return '';
-            return `<span style="display:inline-flex; align-items:center; gap:5px; padding:4px 10px; border-radius:99px; font-size:11px; font-weight:700; letter-spacing:0.04em; text-transform:uppercase; background:${cfg.bg}; color:${cfg.color}; border:1px solid ${cfg.border};">
+      const scopeWs = getWorkspaceId ? getWorkspaceId() : '';
+      if (!scopeWs) return '';
+      const wsConfig = {
+        RESTAURANT: { label: 'Restaurant View', icon: 'restaurant', bg: 'rgba(75,220,161,0.14)', color: '#4BDCA1', border: 'rgba(75,220,161,0.35)' },
+        BAR_GRILL: { label: 'Bar & Grill View', icon: 'local_bar', bg: 'rgba(255,184,3,0.14)', color: '#FFB703', border: 'rgba(255,184,3,0.35)' },
+      };
+      const cfg = wsConfig[scopeWs];
+      if (!cfg) return '';
+      return `<span style="display:inline-flex; align-items:center; gap:5px; padding:4px 10px; border-radius:99px; font-size:11px; font-weight:700; letter-spacing:0.04em; text-transform:uppercase; background:${cfg.bg}; color:${cfg.color}; border:1px solid ${cfg.border};">
               <span class="material-symbols-outlined" style="font-size:13px;">${cfg.icon}</span>
               ${cfg.label}
             </span>`;
-          })()}
+    })()}
         </div>
         <p class="text-body-sm text-on-surface-variant mt-1">Real-time performance metrics and business intelligence.</p>
       </div>
@@ -371,6 +372,9 @@ function renderDashboard(el) {
       <button class="dash-tab-btn ${activeDashTab === 'reports' ? 'dash-tab-btn--active' : ''}" data-dash-tab="reports">
         <span class="material-symbols-outlined" style="font-size:18px;">analytics</span> Reports & AI Insights
       </button>
+            <button class="dash-tab-btn ${activeDashTab === 'zreports' ? 'dash-tab-btn--active' : ''}" data-dash-tab="zreports">
+        <span class="material-symbols-outlined" style="font-size:18px;">receipt_long</span> Shift Audits (Z-Reports)
+      </button>
       <button class="dash-tab-btn ${activeDashTab === 'audit' ? 'dash-tab-btn--active' : ''}" data-dash-tab="audit">
         <span class="material-symbols-outlined" style="font-size:18px;">admin_panel_settings</span> Audit Logs
       </button>
@@ -393,6 +397,8 @@ function renderDashboard(el) {
     try {
       if (activeDashTab === 'overview') {
         renderOverviewTab(tabContent, dashData, filterStats, invMetrics, filteredTx);
+      } else if (activeDashTab === 'zreports') {
+        // Z-Reports tab MUST run after patchDOM because it is async
       } else if (activeDashTab === 'audit') {
         // Audit tab placeholder — will be populated after patchDOM on the live node
       } else {
@@ -406,12 +412,17 @@ function renderDashboard(el) {
 
   patchDOM(el, temp);
 
-  // Audit tab MUST run after patchDOM so the async function writes into the live DOM,
+  // Async tabs MUST run after patchDOM so they write into the live DOM,
   // not the virtual temp node that gets discarded.
   if (activeDashTab === 'audit') {
     const liveTabContent = el.querySelector('#dash-tab-content');
     if (liveTabContent) {
       renderAuditLogsTab(liveTabContent).catch(err => console.error('[Dashboard] Audit tab error:', err));
+    }
+  } else if (activeDashTab === 'zreports') {
+    const liveTabContent = el.querySelector('#dash-tab-content');
+    if (liveTabContent) {
+      renderZReportsTab(liveTabContent).catch(err => console.error('[Dashboard] Z-Reports tab error:', err));
     }
   }
 }
@@ -435,7 +446,7 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
   // Category sales from filtered transactions
   const activeWs = typeof getWorkspaceId === 'function' ? getWorkspaceId() : '';
   const categorySales = {};
-  
+
   if (activeWs === 'RESTAURANT') {
     categorySales['FOOD'] = { qty: 0, revenue: 0 };
     categorySales['DRINKS'] = { qty: 0, revenue: 0 };
@@ -491,8 +502,8 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
   // Filter out-of-stock count by category (mirrors low stock; zero/negative stock)
   // Filter out of stock count: use the backend-provided value which is already scoped,
   // or fallback to client-side filtering if unavailable.
-  const outOfStockCount = dashData.outOfStock !== undefined 
-    ? dashData.outOfStock 
+  const outOfStockCount = dashData.outOfStock !== undefined
+    ? dashData.outOfStock
     : (dashCategory === 'ALL'
       ? invMetrics.outOfStockCount
       : (inventoryStore.getAll() || []).filter(item => resolveItemCategory(item) === dashCategory && Number(item.quantity || 0) <= 0).length);
@@ -535,8 +546,8 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
   const ordersForChart = dashCategory === 'ALL'
     ? filteredTx
     : filteredTx.filter(tx =>
-        (tx.items || []).some(i => resolveItemCategory(i.item || i) === dashCategory)
-      );
+      (tx.items || []).some(i => resolveItemCategory(i.item || i) === dashCategory)
+    );
 
   // Determine chart window: when date filter is today/yesterday show 1 day,
   // week → 7, month → 30, all → dynamic max 90, custom → span capped at 90 days.
@@ -604,21 +615,21 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
         <span class="material-symbols-outlined" style="font-size:18px; color:var(--color-on-surface-variant);">business</span>
         <div class="category-filter-bar">
           ${(() => {
-            // Dynamically show categories based on the current workspace scope
-            const ws = typeof getWorkspaceId === 'function' ? getWorkspaceId() : '';
-            let allowedCategories = CATEGORIES;
-            if (ws === 'BAR_GRILL') {
-              allowedCategories = CATEGORIES.filter(c => c.scope === 'BAR_GRILL' || c.scope === 'ALL');
-            } else if (ws === 'RESTAURANT') {
-              allowedCategories = CATEGORIES.filter(c => c.scope === 'RESTAURANT' || c.scope === 'ALL');
-            }
-            return allowedCategories.map(cat => `
+      // Dynamically show categories based on the current workspace scope
+      const ws = typeof getWorkspaceId === 'function' ? getWorkspaceId() : '';
+      let allowedCategories = CATEGORIES;
+      if (ws === 'BAR_GRILL') {
+        allowedCategories = CATEGORIES.filter(c => c.scope === 'BAR_GRILL' || c.scope === 'ALL');
+      } else if (ws === 'RESTAURANT') {
+        allowedCategories = CATEGORIES.filter(c => c.scope === 'RESTAURANT' || c.scope === 'ALL');
+      }
+      return allowedCategories.map(cat => `
               <button class="category-pill ${dashCategory === cat.id ? 'category-pill--active' : ''}" data-dash-cat="${cat.id}">
                 <span class="material-symbols-outlined" style="font-size:14px;">${cat.icon}</span>
                 ${cat.label}
               </button>
             `).join('');
-          })()}
+    })()}
         </div>
       </div>
     </div>
@@ -793,10 +804,10 @@ function renderDoughnutChart(categorySales) {
       </div>
       <div style="display:flex; flex-direction:column; gap:10px; flex:1;">
         ${cats.map(([cat, data]) => {
-          const pct = total > 0 ? ((data.revenue / total) * 100).toFixed(0) : 0;
-          const color = getCategoryColor(cat).raw;
-          const displayLabel = cat.replace(/_/g, ' ').toUpperCase();
-          return `
+    const pct = total > 0 ? ((data.revenue / total) * 100).toFixed(0) : 0;
+    const color = getCategoryColor(cat).raw;
+    const displayLabel = cat.replace(/_/g, ' ').toUpperCase();
+    return `
           <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
             <div style="display:flex; align-items:center; gap:8px;">
               <span style="width:10px; height:10px; border-radius:3px; background:${color}; flex-shrink:0;"></span>
@@ -808,7 +819,7 @@ function renderDoughnutChart(categorySales) {
               <span class="text-label-md text-on-surface-variant" style="min-width:36px; text-align:right;">${pct}%</span>
             </div>
           </div>`;
-        }).join('')}
+  }).join('')}
       </div>
     </div>`;
 }
@@ -823,16 +834,16 @@ function renderBarChart(hourlyTraffic, maxVal) {
   return `
     <div style="display:flex; align-items:flex-end; gap:4px; height:180px; padding-top:8px;">
       ${hours.map(h => {
-        const val = hourlyTraffic[h] || 0;
-        const pct = Math.max(2, (val / barMax) * 100);
-        const isPeak = val === maxVal && val > 0;
-        return `
+    const val = hourlyTraffic[h] || 0;
+    const pct = Math.max(2, (val / barMax) * 100);
+    const isPeak = val === maxVal && val > 0;
+    return `
           <div style="flex:1; display:flex; flex-direction:column; align-items:center; gap:4px; height:100%; justify-content:flex-end;">
             <span class="text-label-md" style="font-size:9px; color:${isPeak ? 'var(--color-primary-container)' : 'var(--color-on-surface-variant)'}; font-weight:${isPeak ? '700' : '400'};">${val > 0 ? val : ''}</span>
             <div style="width:100%; height:${pct}%; background:${isPeak ? 'var(--color-primary-container)' : 'var(--color-surface-container-high)'}; border-radius:3px 3px 0 0; transition:height 0.3s ease; min-height:2px; ${isPeak ? 'box-shadow:0 0 8px rgba(255,184,0,0.3);' : ''}"></div>
             <span class="text-label-md" style="font-size:9px; color:var(--color-on-surface-variant);">${h}:00</span>
           </div>`;
-      }).join('')}
+  }).join('')}
     </div>`;
 }
 
@@ -1042,9 +1053,9 @@ function renderReportsTab(container, dashData, filterStats, invMetrics, filtered
             </thead>
             <tbody>
               ${criticalItems.map(item => {
-                const urgency = item.quantity <= 0 ? 'OUT' : item.quantity <= 2 ? 'CRITICAL' : 'LOW';
-                const urgColor = urgency === 'OUT' ? '#FF3B30' : urgency === 'CRITICAL' ? '#FF6B35' : '#FFB703';
-                return `
+    const urgency = item.quantity <= 0 ? 'OUT' : item.quantity <= 2 ? 'CRITICAL' : 'LOW';
+    const urgColor = urgency === 'OUT' ? '#FF3B30' : urgency === 'CRITICAL' ? '#FF6B35' : '#FFB703';
+    return `
                 <tr style="border-bottom:1px solid var(--color-surface-container-high);">
                   <td style="padding:10px 12px; font-weight:500; color:var(--color-on-surface);">${item.name}</td>
                   <td style="padding:10px 12px; color:var(--color-on-surface-variant);">${item.entity || '—'}</td>
@@ -1054,7 +1065,7 @@ function renderReportsTab(container, dashData, filterStats, invMetrics, filtered
                     <span class="chip" style="background:${urgColor}22; color:${urgColor}; border:1px solid ${urgColor}44; font-size:10px;">${urgency}</span>
                   </td>
                 </tr>`;
-              }).join('')}
+  }).join('')}
             </tbody>
           </table>
         </div>
@@ -1098,10 +1109,10 @@ function renderReportsTab(container, dashData, filterStats, invMetrics, filtered
             </thead>
             <tbody>
               ${peakHours.map(h => {
-                const perHead = h.staff > 0 ? h.revenue / h.staff : h.revenue;
-                const status = h.staff === 0 && h.revenue > 0 ? 'UNDERSTAFFED' : h.staff > 0 && h.revenue === 0 ? 'OVERSTAFFED' : 'Balanced';
-                const sColor = status === 'UNDERSTAFFED' ? '#FF6B35' : status === 'OVERSTAFFED' ? '#FFB703' : '#4BDCA1';
-                return `
+    const perHead = h.staff > 0 ? h.revenue / h.staff : h.revenue;
+    const status = h.staff === 0 && h.revenue > 0 ? 'UNDERSTAFFED' : h.staff > 0 && h.revenue === 0 ? 'OVERSTAFFED' : 'Balanced';
+    const sColor = status === 'UNDERSTAFFED' ? '#FF6B35' : status === 'OVERSTAFFED' ? '#FFB703' : '#4BDCA1';
+    return `
                 <tr style="border-bottom:1px solid var(--color-surface-container-high);">
                   <td style="padding:8px 12px; font-weight:500;">${h.hour}:00</td>
                   <td style="padding:8px 12px; text-align:center; font-family:var(--font-mono);">${formatCurrency(h.revenue)}</td>
@@ -1109,7 +1120,7 @@ function renderReportsTab(container, dashData, filterStats, invMetrics, filtered
                   <td style="padding:8px 12px; text-align:center; font-family:var(--font-mono);">${formatCurrency(perHead)}</td>
                   <td style="padding:8px 12px; text-align:center;"><span class="chip" style="background:${sColor}22; color:${sColor}; font-size:9px;">${status}</span></td>
                 </tr>`;
-              }).join('')}
+  }).join('')}
             </tbody>
           </table>
         </div>
@@ -1145,8 +1156,8 @@ function renderReportsTab(container, dashData, filterStats, invMetrics, filtered
             </thead>
             <tbody>
               ${profitMatrix.map(item => {
-                const q = quadLabels[item.quadrant];
-                return `
+    const q = quadLabels[item.quadrant];
+    return `
                 <tr style="border-bottom:1px solid var(--color-surface-container-high);">
                   <td style="padding:10px 12px; font-weight:500; color:var(--color-on-surface);">${item.name}</td>
                   <td style="padding:10px 12px; text-align:center; font-family:var(--font-mono);">${item.qty}</td>
@@ -1154,7 +1165,7 @@ function renderReportsTab(container, dashData, filterStats, invMetrics, filtered
                   <td style="padding:10px 12px; text-align:center; font-family:var(--font-mono); color:${item.margin >= 40 ? '#4BDCA1' : '#FF6B35'};">${item.margin.toFixed(1)}%</td>
                   <td style="padding:10px 12px; text-align:center;"><span style="display:inline-flex; align-items:center; gap:4px; padding:3px 8px; border-radius:99px; font-size:10px; font-weight:600; background:${q.color}18; color:${q.color}; border:1px solid ${q.color}33;"><span style="font-size:11px;">${q.icon}</span> ${q.label}</span></td>
                 </tr>`;
-              }).join('')}
+  }).join('')}
             </tbody>
           </table>
         </div>
@@ -1218,9 +1229,9 @@ function renderReportsTab(container, dashData, filterStats, invMetrics, filtered
 
     const topItemsCtx = container.querySelector('#topItemsChart');
     if (topItemsCtx) {
-      const topItemsLabels = profitMatrix.map(i => i.name.length > 15 ? i.name.substring(0,12)+'...' : i.name);
+      const topItemsLabels = profitMatrix.map(i => i.name.length > 15 ? i.name.substring(0, 12) + '...' : i.name);
       const topItemsData = profitMatrix.map(i => i.qty);
-      
+
       window.topItemsChartInstance = new Chart(topItemsCtx, {
         type: 'bar',
         data: {
@@ -1252,11 +1263,11 @@ function renderReportsTab(container, dashData, filterStats, invMetrics, filtered
         if (!serverPerf[server]) serverPerf[server] = 0;
         serverPerf[server] += tx.total || 0;
       });
-      const serverPerfData = Object.entries(serverPerf).sort((a,b) => b[1] - a[1]).slice(0, 8);
-      
+      const serverPerfData = Object.entries(serverPerf).sort((a, b) => b[1] - a[1]).slice(0, 8);
+
       const serverLabels = serverPerfData.map(d => d[0]);
       const serverRevenue = serverPerfData.map(d => d[1]);
-      
+
       window.serverPerfChartInstance = new Chart(serverPerfCtx, {
         type: 'doughnut',
         data: {
@@ -1270,8 +1281,8 @@ function renderReportsTab(container, dashData, filterStats, invMetrics, filtered
         options: {
           responsive: true,
           maintainAspectRatio: false,
-          plugins: { 
-            legend: { position: 'right', labels: { color: textColor } } 
+          plugins: {
+            legend: { position: 'right', labels: { color: textColor } }
           }
         }
       });
@@ -1376,10 +1387,10 @@ function renderShiftDrawer() {
         <p>No staff currently clocked in.</p>
       </div>
     ` : clockedIn.map(s => {
-      const roleInfo = staffStore.getRoleByName(s.role);
-      const color = roleInfo ? roleInfo.color : '#9e8f78';
-      const elapsed = calcShiftElapsed(s.startTime);
-      return `
+    const roleInfo = staffStore.getRoleByName(s.role);
+    const color = roleInfo ? roleInfo.color : '#9e8f78';
+    const elapsed = calcShiftElapsed(s.startTime);
+    return `
         <div style="display:flex; align-items:center; justify-content:space-between; padding:14px 16px; background:var(--color-surface-container-low); border-radius:12px; border:1px solid var(--color-surface-container-high); margin-bottom:10px;">
           <div style="display:flex; align-items:center; gap:12px;">
             <div class="avatar avatar--sm avatar--initials" style="background:${color}22; color:${color}; border-color:${color}44;">${getInitials(s.employeeName)}</div>
@@ -1398,15 +1409,15 @@ function renderShiftDrawer() {
             </button>
           </div>
         </div>`;
-    }).join('')}
+  }).join('')}
 
     ${schedule.length > clockedIn.length ? `
       <div style="margin-top:20px; padding-top:16px; border-top:1px solid var(--color-surface-container-high);">
         <h4 class="text-label-md text-on-surface-variant" style="margin-bottom:10px;">UPCOMING SHIFTS</h4>
         ${schedule.filter(s => !clockedIn.includes(s)).map(s => {
-          const roleInfo = staffStore.getRoleByName(s.role);
-          const color = roleInfo ? roleInfo.color : '#9e8f78';
-          return `
+    const roleInfo = staffStore.getRoleByName(s.role);
+    const color = roleInfo ? roleInfo.color : '#9e8f78';
+    return `
             <div style="display:flex; align-items:center; gap:12px; padding:10px 0; border-bottom:1px solid var(--color-surface-container-high); opacity:0.6;">
               <div class="avatar avatar--sm avatar--initials" style="background:${color}22; color:${color}; border-color:${color}44; font-size:11px;">${getInitials(s.employeeName)}</div>
               <div style="flex:1;">
@@ -1414,7 +1425,7 @@ function renderShiftDrawer() {
                 <div class="text-label-md text-on-surface-variant">${s.shiftLabel} · ${s.startTime}–${s.endTime}</div>
               </div>
             </div>`;
-        }).join('')}
+  }).join('')}
       </div>
     ` : ''}
 
@@ -1526,28 +1537,28 @@ export async function renderAuditLogsTab(container) {
   `;
 
   const actionBadges = {
-    REFUND:               { class: 'chip chip--cancelled' },
-    FAILED_LOGIN:         { class: 'chip chip--cancelled' },
-    VOID:                 { class: 'chip chip--cancelled' },
-    DISCOUNT:             { class: 'chip chip--walk-in' },
-    PAYMENT:              { class: 'chip chip--ready' },
-    ORDER_CREATED:        { class: 'chip chip--ready' },
-    ORDER_APPENDED:       { class: 'chip chip--ready' },
-    RECEIPT_REPRINT:      { class: 'chip chip--exclusive' },
-    PRICE_OVERRIDE:       { class: 'chip chip--exclusive' },
+    REFUND: { class: 'chip chip--cancelled' },
+    FAILED_LOGIN: { class: 'chip chip--cancelled' },
+    VOID: { class: 'chip chip--cancelled' },
+    DISCOUNT: { class: 'chip chip--walk-in' },
+    PAYMENT: { class: 'chip chip--ready' },
+    ORDER_CREATED: { class: 'chip chip--ready' },
+    ORDER_APPENDED: { class: 'chip chip--ready' },
+    RECEIPT_REPRINT: { class: 'chip chip--exclusive' },
+    PRICE_OVERRIDE: { class: 'chip chip--exclusive' },
     INVENTORY_ADJUSTMENT: { class: 'chip chip--exclusive' },
-    INVENTORY_SPOILAGE:   { class: 'chip chip--exclusive' },
-    INVENTORY_DELETED:    { class: 'chip chip--cancelled' },
-    STAFF_CREATED:        { class: 'chip chip--preparing' },
-    STAFF_UPDATED:        { class: 'chip chip--preparing' },
-    STAFF_DELETED:        { class: 'chip chip--cancelled' },
-    CLOCK_IN:             { class: 'chip chip--ready' },
-    CLOCK_OUT:            { class: 'chip chip--raw' },
-    KDS_STATUS_UPDATE:    { class: 'chip chip--raw' },
-    SETTINGS_CHANGED:     { class: 'chip chip--preparing' },
-    TABLE_LOCKED:         { class: 'chip chip--cancelled' },
-    TABLE_UNLOCKED:       { class: 'chip chip--ready' },
-    LOGIN:                { class: 'chip chip--raw' },
+    INVENTORY_SPOILAGE: { class: 'chip chip--exclusive' },
+    INVENTORY_DELETED: { class: 'chip chip--cancelled' },
+    STAFF_CREATED: { class: 'chip chip--preparing' },
+    STAFF_UPDATED: { class: 'chip chip--preparing' },
+    STAFF_DELETED: { class: 'chip chip--cancelled' },
+    CLOCK_IN: { class: 'chip chip--ready' },
+    CLOCK_OUT: { class: 'chip chip--raw' },
+    KDS_STATUS_UPDATE: { class: 'chip chip--raw' },
+    SETTINGS_CHANGED: { class: 'chip chip--preparing' },
+    TABLE_LOCKED: { class: 'chip chip--cancelled' },
+    TABLE_UNLOCKED: { class: 'chip chip--ready' },
+    LOGIN: { class: 'chip chip--raw' },
   };
 
   function humanizeDetails(action, rawDetails) {
@@ -1556,11 +1567,11 @@ export async function renderAuditLogsTab(container) {
       const p = JSON.parse(rawDetails);
       switch (action) {
         case 'PAYMENT':
-          return `Processed ${p.method || 'Payment'}: ₦${(p.amount || 0).toLocaleString('en', {minimumFractionDigits:2})} for order ${p.order_id || ''}`;
+          return `Processed ${p.method || 'Payment'}: ₦${(p.amount || 0).toLocaleString('en', { minimumFractionDigits: 2 })} for order ${p.order_id || ''}`;
         case 'REFUND':
           return `Refund issued by ${p.manager || 'Manager'} — Tx ${p.tx_id || ''}`;
         case 'DISCOUNT':
-          return `${p.discountValue ? '₦'+Number(p.discountValue).toLocaleString('en',{minimumFractionDigits:2}) : ''} ${p.discountType || ''} discount on order ${p.order_id || p.tx_id || ''}`;
+          return `${p.discountValue ? '₦' + Number(p.discountValue).toLocaleString('en', { minimumFractionDigits: 2 }) : ''} ${p.discountType || ''} discount on order ${p.order_id || p.tx_id || ''}`;
         case 'VOID':
           if (p.name) return `Voided ${p.quantity}× ${p.name} from order ${p.order_id}`;
           return `Voided order ${p.order_id}${p.reason ? ' — ' + p.reason : ''}`;
@@ -1583,14 +1594,14 @@ export async function renderAuditLogsTab(container) {
           return `User logged into the system.`;
         default:
           if (typeof p === 'object' && !Array.isArray(p)) {
-             const pairs = Object.entries(p).filter(([k,v]) => k !== 'module' && k !== 'target_entity');
-             if (pairs.length > 0) {
-               return `Action performed: ` + pairs.map(([k,v]) => `${k.replace(/_/g, ' ')} was set to ${v}`).join(', ') + '.';
-             }
-             return `Action performed on ${p.target_entity || 'system entity'}.`;
+            const pairs = Object.entries(p).filter(([k, v]) => k !== 'module' && k !== 'target_entity');
+            if (pairs.length > 0) {
+              return `Action performed: ` + pairs.map(([k, v]) => `${k.replace(/_/g, ' ')} was set to ${v}`).join(', ') + '.';
+            }
+            return `Action performed on ${p.target_entity || 'system entity'}.`;
           }
       }
-    } catch(e) {}
+    } catch (e) { }
     return rawDetails;
   }
 
@@ -1633,7 +1644,7 @@ export async function renderAuditLogsTab(container) {
       } else if (mod.includes('KDS')) {
         target = p.order_id ? 'Ticket ' + p.order_id : 'Ticket';
       }
-    } catch(e) {}
+    } catch (e) { }
     return { mod, target };
   }
 
@@ -1646,7 +1657,7 @@ export async function renderAuditLogsTab(container) {
     }
     let html = '';
     for (const log of logs) {
-      const action  = log?.action || 'OVERRIDE';
+      const action = log?.action || 'OVERRIDE';
       const rawDetail = log?.details || log?.context || '';
       const niceDetail = humanizeDetails(action, rawDetail);
       const { mod, target } = extractModuleAndTarget(action, rawDetail);
@@ -1655,7 +1666,7 @@ export async function renderAuditLogsTab(container) {
       const ts = log?.timestamp && !String(log.timestamp).startsWith('0001')
         ? new Date(log.timestamp).toLocaleString('en-US', { hour12: false }) : 'N/A';
 
-      const isSecurityAlert = ['VOID','REFUND','FAILED_LOGIN','STAFF_DELETED','INVENTORY_DELETED','RECEIPT_REPRINT','PRICE_OVERRIDE'].includes(action);
+      const isSecurityAlert = ['VOID', 'REFUND', 'FAILED_LOGIN', 'STAFF_DELETED', 'INVENTORY_DELETED', 'RECEIPT_REPRINT', 'PRICE_OVERRIDE'].includes(action);
       html += `
         <tr ${isSecurityAlert ? 'data-is-alert="true"' : ''} style="border-bottom:1px solid var(--color-surface-container-high); transition: background-color 0.5s;">
           <td style="padding:12px 18px; font-size:12px; color:var(--color-on-surface-variant);">${ts}</td>
@@ -1680,7 +1691,7 @@ export async function renderAuditLogsTab(container) {
     tbody.querySelectorAll('.audit-detail-cell').forEach(cell => {
       cell.addEventListener('click', () => {
         const modal = document.getElementById('audit-detail-modal');
-        const body  = document.getElementById('audit-detail-body');
+        const body = document.getElementById('audit-detail-body');
         if (!modal || !body) return;
         const niceText = decodeURIComponent(cell.dataset.nice || '');
         body.innerHTML = '';
@@ -1712,23 +1723,23 @@ export async function renderAuditLogsTab(container) {
     const rawLogs = await response.json();
     const allLogs = Array.isArray(rawLogs) ? rawLogs : (rawLogs?.data || rawLogs?.logs || []);
 
-    allLogs.sort((a,b) => new Date(b.timestamp) - new Date(a.timestamp));
+    allLogs.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
 
     let securityAlerts = 0;
     const uniqueActors = new Set();
     const uniqueActions = new Set();
     for (const log of allLogs) {
       const action = log?.action || 'OVERRIDE';
-      if (['VOID','REFUND','FAILED_LOGIN','STAFF_DELETED','INVENTORY_DELETED','RECEIPT_REPRINT','PRICE_OVERRIDE'].includes(action)) securityAlerts++;
+      if (['VOID', 'REFUND', 'FAILED_LOGIN', 'STAFF_DELETED', 'INVENTORY_DELETED', 'RECEIPT_REPRINT', 'PRICE_OVERRIDE'].includes(action)) securityAlerts++;
       uniqueActors.add(log?.user_name || log?.manager_name || 'System');
       uniqueActions.add(action);
     }
 
-    const totalEl  = container.querySelector('#stat-total');
+    const totalEl = container.querySelector('#stat-total');
     const alertsEl = container.querySelector('#stat-alerts');
     const actorsEl = container.querySelector('#stat-actors');
     const realTotal = (rawLogs && typeof rawLogs === 'object' && rawLogs.total !== undefined) ? rawLogs.total : allLogs.length;
-    if (totalEl)  totalEl.textContent  = realTotal;
+    if (totalEl) totalEl.textContent = realTotal;
     if (alertsEl) alertsEl.textContent = securityAlerts;
     if (actorsEl) actorsEl.textContent = uniqueActors.size;
 
@@ -1740,23 +1751,23 @@ export async function renderAuditLogsTab(container) {
           showToast('No new security alerts to view', 'info');
           return;
         }
-        
+
         const targetRow = unviewedAlertRows[0];
         targetRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        
+
         targetRow.classList.add('viewed-alert');
-        
+
         const originalBg = targetRow.style.backgroundColor;
         targetRow.style.backgroundColor = 'rgba(255, 183, 3, 0.3)';
         setTimeout(() => {
           targetRow.style.backgroundColor = originalBg || 'transparent';
         }, 1500);
-        
+
         if (alertsEl) {
-           let currentCount = parseInt(alertsEl.textContent, 10);
-           if (!isNaN(currentCount) && currentCount > 0) {
-              alertsEl.textContent = currentCount - 1;
-           }
+          let currentCount = parseInt(alertsEl.textContent, 10);
+          if (!isNaN(currentCount) && currentCount > 0) {
+            alertsEl.textContent = currentCount - 1;
+          }
         }
       });
     }
@@ -1765,11 +1776,11 @@ export async function renderAuditLogsTab(container) {
     if (chipBar) {
       let activeFilter = 'ALL';
       const chipStyle = (active) => `cursor:pointer; padding:6px 14px; border-radius:99px; font-size:11px; font-weight:700; border:none; transition:all 0.2s; ${active ? 'background:var(--color-primary); color:var(--color-on-primary);' : 'background:var(--color-surface-container-high); color:var(--color-on-surface-variant);'}`;
-      
+
       const buildChips = () => {
         const chips = ['ALL', ...Array.from(uniqueActions).sort()];
         chipBar.innerHTML = chips.map(a =>
-          `<button class="audit-chip" data-action="${a}" style="${chipStyle(a === activeFilter)}">${a.replace(/_/g,' ')}</button>`
+          `<button class="audit-chip" data-action="${a}" style="${chipStyle(a === activeFilter)}">${a.replace(/_/g, ' ')}</button>`
         ).join('');
         chipBar.querySelectorAll('.audit-chip').forEach(btn => {
           btn.addEventListener('click', () => {
@@ -1815,21 +1826,21 @@ export async function renderAuditLogsTab(container) {
               try {
                 const res = await fetch('/api/v1/audit/logs', {
                   method: 'DELETE',
-                  headers: { 
+                  headers: {
                     'Authorization': `Bearer ${getToken()}`,
                     'Content-Type': 'application/json'
                   }
                 });
                 if (!res.ok) throw new Error('Failed to clear logs');
-                
+
                 showToast('Audit logs cleared', 'success');
                 allLogs.length = 0;
                 renderRows([]);
-                
+
                 if (totalEl) totalEl.textContent = '0';
                 if (alertsEl) alertsEl.textContent = '0';
                 if (actorsEl) actorsEl.textContent = '0';
-                
+
                 buildChips();
               } catch (err) {
                 showToast(err.message, 'error');
@@ -1852,7 +1863,7 @@ export async function renderAuditLogsTab(container) {
   }
 
   const closeBtn = container.querySelector('#audit-detail-close');
-  const modal    = document.getElementById('audit-detail-modal');
+  const modal = document.getElementById('audit-detail-modal');
   if (closeBtn && modal) {
     closeBtn.addEventListener('click', () => { modal.style.display = 'none'; });
     modal.addEventListener('click', (e) => { if (e.target === modal) modal.style.display = 'none'; });
@@ -1861,3 +1872,123 @@ export async function renderAuditLogsTab(container) {
 
 
 
+
+
+/* ──────────────────────────────────────────────────────────────────────────
+   TAB: Z-REPORTS
+   ────────────────────────────────────────────────────────────────────────── */
+async function renderZReportsTab(container) {
+  container.innerHTML = `<div style="padding: 24px; text-align: center;"><div class="spinner"></div><p>Loading Shift Audits...</p></div>`;
+
+  try {
+    const workspaceID = getWorkspaceId() || 'ALL';
+    const reports = await api.get(`/audit/z-reports?workspace_id=${workspaceID}`);
+
+    if (!reports || reports.length === 0) {
+      container.innerHTML = `<div style="padding:48px; text-align:center; color:var(--color-on-surface-variant);"><span class="material-symbols-outlined" style="font-size:48px; margin-bottom:16px;">receipt_long</span><h3 class="text-headline-md">No Shift Audits Found</h3><p>End-of-day Z-Reports will appear here once shifts are closed.</p></div>`;
+      return;
+    }
+
+    // Inject workspaceID so print tools can load the correct business name
+    reports.forEach(r => r.workspaceId = r.workspaceId || workspaceID);
+
+    let html = `
+      <div style="padding: 24px;">
+        <h2 class="text-headline-md mb-4">Shift Audits (Z-Reports)</h2>
+        <div style="overflow-x:auto; background:var(--color-surface-container); border-radius:12px; border:1px solid var(--color-surface-container-high);">
+          <table class="table" style="width:100%; border-collapse:collapse; font-size:13px; text-align:left; min-width:1000px;">
+            <thead>
+              <tr style="border-bottom:1px solid var(--color-surface-container-high); text-align:left; background:var(--color-surface-container-lowest);">
+                <th style="padding:14px 18px; font-weight:700; font-size:11px; text-transform:uppercase;">Report #</th>
+                <th style="padding:14px 18px; font-weight:700; font-size:11px; text-transform:uppercase;">Shift Date</th>
+                <th style="padding:14px 18px; font-weight:700; font-size:11px; text-transform:uppercase;">Cashier</th>
+                <th style="padding:14px 18px; font-weight:700; font-size:11px; text-transform:uppercase;">Approved By</th>
+                <th style="padding:14px 18px; font-weight:700; font-size:11px; text-transform:uppercase;">Gross Sales</th>
+                <th style="padding:14px 18px; font-weight:700; font-size:11px; text-transform:uppercase;">Net Sales</th>
+                <th style="padding:14px 18px; font-weight:700; font-size:11px; text-transform:uppercase;">Expected Cash</th>
+                <th style="padding:14px 18px; font-weight:700; font-size:11px; text-transform:uppercase;">Actual Cash</th>
+                <th style="padding:14px 18px; font-weight:700; font-size:11px; text-transform:uppercase;">Variance</th>
+                <th style="padding:14px 18px; font-weight:700; font-size:11px; text-transform:uppercase;">Status</th>
+                <th style="padding:14px 18px; font-weight:700; font-size:11px; text-transform:uppercase;">Action</th>
+              </tr>
+            </thead>
+            <tbody>
+    `;
+
+    reports.forEach(r => {
+      const isShort = r.varianceStatus === 'SHORT';
+      const isOver = r.varianceStatus === 'OVER';
+      const varColor = isShort ? 'var(--color-error)' : isOver ? 'var(--color-warning)' : 'var(--color-success)';
+
+      html += `
+        <tr style="border-bottom:1px solid var(--color-surface-container-high); transition:background 0.2s;" onmouseover="this.style.background='var(--color-surface-container-highest)'" onmouseout="this.style.background='transparent'">
+          <td style="padding:14px 18px;">Z-${r.reportNumber}</td>
+          <td style="padding:14px 18px; color:var(--color-on-surface-variant);">${new Date(r.closedAt).toLocaleString()}</td>
+          <td style="padding:14px 18px;">${r.cashierName}</td>
+          <td style="padding:14px 18px;">${r.managerName}</td>
+          <td style="padding:14px 18px; font-family:var(--font-mono);">${formatCurrency(r.grossSales)}</td>
+          <td style="padding:14px 18px; font-family:var(--font-mono);">${formatCurrency(r.netSales)}</td>
+          <td style="padding:14px 18px; font-family:var(--font-mono);">${formatCurrency(r.expectedCash)}</td>
+          <td style="padding:14px 18px; font-family:var(--font-mono);">${formatCurrency(r.actualCash)}</td>
+          <td style="padding:14px 18px; font-family:var(--font-mono); color:${varColor}; font-weight:600;">${r.variance > 0 ? '+' : ''}${formatCurrency(r.variance)}</td>
+          <td style="padding:14px 18px;"><span class="status-chip" style="background:${varColor}; color:var(--color-surface); font-weight:600; font-size:10px; padding:4px 8px; border-radius:4px; display:inline-block;">${r.varianceStatus || '-'}</span></td>
+          <td style="padding:14px 18px; display:flex; gap:8px;">
+            <button class="btn btn-secondary js-view-zreport" data-z-id="${r.id}" style="padding:4px 12px; min-height:32px; font-size:12px;">
+              <span class="material-symbols-outlined" style="font-size:16px;">visibility</span> View
+            </button>
+            <button class="btn btn-secondary js-reprint-zreport" data-z-id="${r.id}" style="padding:4px 12px; min-height:32px; font-size:12px;">
+              <span class="material-symbols-outlined" style="font-size:16px;">print</span> Print
+            </button>
+          </td>
+        </tr>
+      `;
+    });
+
+    html += `</tbody></table></div></div>`;
+    container.innerHTML = html;
+
+    // Bind view events
+    container.querySelectorAll('.js-view-zreport').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const id = btn.dataset.zId;
+        const rep = reports.find(x => x.id === id);
+        if (rep) {
+          try {
+            const rp = await import('../receiptPrinter.js');
+            const html = await rp.printZReport({ ...rep, _returnHtmlOnly: true });
+            if (html) {
+              const w = window.open('', '_blank', 'width=400,height=800,menubar=no,toolbar=no,location=no');
+              w.document.write(html);
+              w.document.close();
+            } else {
+              // Fallback
+              const dataStr = JSON.stringify(rep, null, 2);
+              const w = window.open('', '_blank', 'width=500,height=800,menubar=no,toolbar=no,location=no');
+              w.document.write('<pre style="font-family: monospace; font-size: 14px;">' + dataStr + '</pre>');
+              w.document.close();
+            }
+          } catch(e) { console.error(e); }
+        }
+      });
+    });
+
+    // Bind reprint events
+    container.querySelectorAll('.js-reprint-zreport').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const id = btn.dataset.zId;
+        const rep = reports.find(x => x.id === id);
+        if (rep) {
+          try {
+            const rp = await import('../receiptPrinter.js');
+            rp.printZReport && rp.printZReport(rep);
+            showToast('Reprinting Z-Report...', 'info');
+          } catch(e) { console.error(e); }
+        }
+      });
+    });
+
+  } catch (err) {
+    console.error('Z-Reports fetch error:', err);
+    container.innerHTML = `<div style="padding:24px; color:var(--color-error);">Failed to load Z-Reports.</div>`;
+  }
+}

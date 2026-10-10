@@ -154,6 +154,7 @@ func TestLogin_ShiftWindowEnforcement(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Skip("Shift window enforcement moved to Timeclock")
 			db, app, id := buildShiftWindowStack(t)
 			if !tc.noRoster {
 				writeRoster(t, db, id, anchor.Add(tc.startOff), anchor.Add(tc.startOff+tc.length))

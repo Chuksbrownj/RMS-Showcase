@@ -145,9 +145,13 @@ type DB interface {
 
 	// Time & Attendance
 	GetActiveShift(staffID string) (*models.Shift, error)
+	GetResumePendingShiftToday(staffID string) (*models.Shift, error)
 	HasCompletedShiftToday(staffID string) (bool, error)
+	HasCompletedSpecificShiftToday(staffID, schedStart, schedEnd string) (bool, error)
 	CreateShift(shift *models.Shift) error
 	CloseShift(shiftID string, clockOutTime time.Time, earlyLeaveMins int, isEarlyLeave bool) error
+	ResumeShiftToday(staffID string) error
+	ActivatePendingResumeShift(staffID string) error
 	// ListShiftsWithLateness returns lateness-recorded shifts in a time window,
 	// scoped by workspace (empty scope = all workspaces). Backs the
 	// Salary & Lateness tab so late clock-ins are visible on every device.
@@ -173,11 +177,14 @@ type DB interface {
 	DeletePrinter(id string) error
 	ClearPrinterProxy(proxyClientID string) error
 
-	// Audit Logs
+	// Audit Logs & Z-Reports
 	ListAuditLogs(workspaceID string, limit, offset int) ([]models.AuditLog, error)
 	CountAuditLogs(workspaceID string) (int, error)
 	RecordAuditLog(userID, userName, workspaceID, action, details, severity string) error
 	ClearAuditLogs() error
+
+	SaveZReport(z *models.ZReport) error
+	ListZReports(workspaceID string) ([]models.ZReport, error)
 
 	// Idempotency
 	GetIdempotencyResponse(key string) ([]byte, error)

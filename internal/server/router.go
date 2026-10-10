@@ -25,6 +25,7 @@ import (
 
 func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler *orders.Handler, wsHandler *wshub.Handler, authHandler *AuthHandler, inventoryHandler *InventoryHandler, staffHandler *StaffHandler, settingsHandler *SettingsHandler, txHandler *transactions.Handler, printerHandler *PrinterHandler, xprinterHandler *XprinterHandler, dashboardHandler *dashboard.Handler, biometricHandler *biometrics.Handler, attendanceHandler *attendance.Handler, tunnelHandler *TunnelHandler, notificationHandler *NotificationHandler, tableHandler *TableHandler, cfSup *cloudflared.Supervisor, diagnosticHandler *DiagnosticHandler, aiHandler *ai.AIHandler) {
 	app.Get("/health", healthCheck)
+	app.Get("/api/v1/public/settings", settingsHandler.GetSettings)
 
 	// Explicitly serve PWA assets to bypass any filesystem or middleware quirks
 	servePWAAsset := func(filename, contentType string) fiber.Handler {
@@ -95,6 +96,7 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	timeGroup.Post("/clock-in", middleware.Auth(sec), attendanceHandler.ClockIn)
 	timeGroup.Post("/clock-out", middleware.Auth(sec), attendanceHandler.ClockOut)
 	timeGroup.Post("/clock-in-biometric", attendanceHandler.ClockInBiometric) // This one handles hardware so it might not need standard JWT auth until after
+	timeGroup.Post("/override-reentry", middleware.Auth(sec), middleware.RequireRole(models.RoleSuperadmin), attendanceHandler.ResumeShiftOverride)
 
 	aiGuard := func(c *fiber.Ctx) error {
 		if c.Locals("user_role") == string(models.RoleAIAssistant) {
@@ -105,7 +107,7 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 		return c.Next()
 	}
 
-	api := app.Group("/api/v1", middleware.Auth(sec), aiGuard, middleware.WorkspaceContext(), middleware.ScopeGuard())
+	api := app.Group("/api/v1", middleware.Auth(sec), aiGuard, middleware.WorkspaceContext(), middleware.ScopeGuard(), middleware.RequireActiveShift(authHandler.GetDB()))
 
 	// POST /auth/override validates a manager/superadmin PIN and records an audit.
 	// Brute-force protection lives inside AuthHandler (failure-only), so that a
@@ -385,6 +387,12 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	api.Delete("/audit/logs",
 		middleware.RequireRole(models.RoleSuperadmin, models.RoleAdmin, models.RoleManager),
 		dashboardHandler.ClearAuditLogs,
+	)
+	api.Post("/audit/z-report",
+		dashboardHandler.SaveZReport,
+	)
+	api.Get("/audit/z-reports",
+		dashboardHandler.ListZReports,
 	)
 
 	// Danger Zone / Diagnostics

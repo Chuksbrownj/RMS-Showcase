@@ -42,6 +42,14 @@ func (s *Service) shiftGate(userID string) error {
 		return nil // session resume — always allowed
 	}
 
+	pendingResume, err := s.db.GetResumePendingShiftToday(userID)
+	if err != nil {
+		return fmt.Errorf("failed to check pending resume shift: %w", err)
+	}
+	if pendingResume != nil {
+		return nil // pending resume — always allowed to bypass shift gate
+	}
+
 	win, err := s.db.GetStaffShiftWindow(userID, time.Now())
 	if err != nil {
 		return fmt.Errorf("failed to resolve shift window: %w", err)
@@ -112,6 +120,9 @@ func (h *Handler) ClockIn(c *fiber.Ctx) error {
 		})
 	}
 	if err != nil {
+		if err.Error() == "ALREADY_COMPLETED_SHIFT" {
+			return c.Status(fiber.StatusConflict).JSON(fiber.Map{"error": "ALREADY_COMPLETED_SHIFT"})
+		}
 		if strings.Contains(err.Error(), "ALREADY_CLOCKED_IN") {
 			return c.Status(fiber.StatusConflict).JSON(fiber.Map{"error": "ALREADY_CLOCKED_IN"})
 		}
@@ -163,12 +174,23 @@ func (h *Handler) ClockOut(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid payload"})
 	}
 
-	err := h.svc.ClockOut(req.UserID)
+	shift, err := h.svc.ClockOut(req.UserID)
 	if err != nil {
 		if errors.Is(err, ErrNotClockedIn) || strings.Contains(err.Error(), "NOT_CLOCKED_IN") {
 			return c.Status(fiber.StatusConflict).JSON(fiber.Map{"error": "NOT_CLOCKED_IN"})
 		}
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Clock-out failed"})
+	}
+
+	if shift != nil && shift.IsEarlyLeave {
+		if h.hub != nil {
+			h.hub.BroadcastStaffUpdated(fiber.Map{
+				"reason":        "EARLY_CLOCK_OUT",
+				"staff_id":      req.UserID,
+				"early_leave_mins": shift.EarlyLeaveMins,
+				"shift_id":      shift.ID,
+			})
+		}
 	}
 
 	return c.JSON(fiber.Map{"message": "Clocked out successfully"})
@@ -200,7 +222,7 @@ func (h *Handler) ClockInBiometric(c *fiber.Ctx) error {
 	active, err := h.svc.db.GetActiveShift(staff.ID)
 	if err == nil && active != nil {
 		// Clock out!
-		errOut := h.svc.ClockOut(staff.ID)
+		shiftOut, errOut := h.svc.ClockOut(staff.ID)
 		if errOut != nil {
 			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to clock out: " + errOut.Error()})
 		}
@@ -208,6 +230,15 @@ func (h *Handler) ClockInBiometric(c *fiber.Ctx) error {
 		// Broadcast WebSocket event so frontend instantly logs them out of the POS interface
 		if h.hub != nil {
 			h.hub.BroadcastUserClockedOut(staff.ID)
+			
+			if shiftOut != nil && shiftOut.IsEarlyLeave {
+				h.hub.BroadcastStaffUpdated(fiber.Map{
+					"reason":           "EARLY_CLOCK_OUT",
+					"staff_id":         staff.ID,
+					"early_leave_mins": shiftOut.EarlyLeaveMins,
+					"shift_id":         shiftOut.ID,
+				})
+			}
 		}
 
 		return c.JSON(fiber.Map{
@@ -219,17 +250,6 @@ func (h *Handler) ClockInBiometric(c *fiber.Ctx) error {
 				"role": staff.Role,
 			},
 		})
-	}
-
-	// 2.5 Has this user already clocked in and out today?
-	if staff.Role != string(models.RoleSuperadmin) {
-		completed, err := h.svc.db.HasCompletedShiftToday(staff.ID)
-		if err == nil && completed {
-			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
-				"error": "ALREADY_COMPLETED_SHIFT",
-				"message": "You have already completed your shift for today. You cannot clock in again.",
-			})
-		}
 	}
 
 	// 3. Roster gate for Clock In — a fingerprint must not be a way around the shift window.
@@ -250,12 +270,18 @@ func (h *Handler) ClockInBiometric(c *fiber.Ctx) error {
 	// 4. Clock them in
 	shift, err := h.svc.ClockIn(staff.ID, models.ClockInMeta{})
 	if err != nil {
+		if err.Error() == "ALREADY_COMPLETED_SHIFT" {
+			return c.Status(fiber.StatusConflict).JSON(fiber.Map{"error": "You have already completed this shift. A superadmin must resume your shift to re-enter."})
+		}
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Clock-in failed after identification"})
 	}
 
 	return c.JSON(fiber.Map{
 		"message": "Clocked in successfully",
 		"shift_id": shift.ID,
+		"lateness_mins": shift.LatenessMins,
+		"is_late": shift.IsLate,
+		"is_resume": shift.IsResume,
 		"staff": fiber.Map{
 			"id": staff.ID,
 			"name": staff.Name,
@@ -263,3 +289,28 @@ func (h *Handler) ClockInBiometric(c *fiber.Ctx) error {
 		},
 	})
 }
+
+func (h *Handler) ResumeShiftOverride(c *fiber.Ctx) error {
+	var req struct {
+		StaffID string `json:"staff_id"`
+	}
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid payload"})
+	}
+
+	err := h.svc.ResumeShiftToday(req.StaffID)
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to resume shift: " + err.Error()})
+	}
+
+	if h.hub != nil {
+		h.hub.BroadcastStaffUpdated(fiber.Map{
+			"reason":   "RESUME_SHIFT_OVERRIDE",
+			"staff_id": req.StaffID,
+		})
+	}
+
+	return c.JSON(fiber.Map{"message": "Shift resumed successfully"})
+}
+
+

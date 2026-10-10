@@ -148,7 +148,7 @@ func (m *mockDB) IsStaffOnShift(staffID string) (bool, error) {
 }
 func (m *mockDB) GetActiveShift(_ string) (*models.Shift, error)   { return nil, nil }
 func (m *mockDB) CreateShift(_ *models.Shift) error                { return nil }
-func (m *mockDB) CloseShift(_ string, _ time.Time) error            { return nil }
+func (m *mockDB) CloseShift(_ string, _ time.Time, _ int, _ bool) error            { return nil }
 func (m *mockDB) RecordTransaction(tx *models.Transaction) error { return nil }
 func (m *mockDB) RecordTransactions(txs []models.Transaction) error {
 	return nil

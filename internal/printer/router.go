@@ -3,17 +3,13 @@ package printer
 import (
 	"encoding/base64"
 	"fmt"
-	"io"
 	"log"
 	"net"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -187,7 +183,6 @@ func (r *Router) PrintSubTicket(ticket models.SubTicket) error {
 		log.Printf("[PRINTER] PrintSubTicket returning error! len(ticket.TargetPrinterIDs)=%d, targetPrinters empty. isExclusive=%v, Workspace=%s", len(ticket.TargetPrinterIDs), isExclusive, ticket.OriginWorkspace)
 		return fmt.Errorf("no explicit route or default printer configured for workspace %s", ticket.OriginWorkspace)
 	}
-
 
 	data := r.formatter.FormatSubTicket(ticket)
 
@@ -420,52 +415,17 @@ func (r *Router) PrintXprinterTextFile(text string, printerName string) error {
 	if text == "" {
 		return fmt.Errorf("xprinter text is empty")
 	}
-	if runtime.GOOS != "windows" {
-		return fmt.Errorf("xprinter.exe is only supported on windows")
-	}
-
-	base := os.Getenv("XPRINTER_EXE_PATH")
-	if base == "" {
-		if wd, err := os.Getwd(); err == nil {
-			base = filepath.Join(wd, "xprinter.exe")
-		} else {
-			base = "xprinter.exe"
-		}
-	}
 
 	cleanName := strings.TrimSpace(printerName)
 	if cleanName == "" {
 		cleanName = "XP-80T"
 	}
 
-	tmp, err := os.CreateTemp("", "rms-xprinter-*.txt")
-	if err != nil {
-		return fmt.Errorf("xprinter temp file: %w", err)
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := io.WriteString(tmp, text); err != nil {
-		tmp.Close()
-		return fmt.Errorf("xprinter temp file write: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("xprinter temp file close: %w", err)
+	if runtime.GOOS == "windows" {
+		return PrintTextViaSpooler(cleanName, text)
 	}
 
-	cmd := exec.Command(base, tmp.Name(), cleanName)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	cmd.Stderr = os.Stderr
-	out, err := cmd.Output()
-	if err != nil {
-		if exitErr, ok := err.(*exec.Error); ok {
-			return fmt.Errorf("xprinter.exe failed: %v", exitErr)
-		}
-		if exitErr, ok := err.(*exec.ExitError); ok {
-			return fmt.Errorf("xprinter.exe failed: %v | stdout: %s", exitErr, string(out))
-		}
-		return fmt.Errorf("xprinter.exe failed: %v", err)
-	}
-
-	return nil
+	return fmt.Errorf("text fallback is only supported on windows")
 }
 
 func (r *Router) describeConfig(cfg *models.PrinterConfig) string {
@@ -487,6 +447,21 @@ func sanitiseForXprinter(data []byte) string {
 	i := 0
 	for i < len(data) {
 		b := data[i]
+		
+		// Handle GS v 0 raster bit image (Logo)
+		if b == 0x1D && i+7 < len(data) && data[i+1] == 0x76 && data[i+2] == 0x30 {
+			// GS v 0 m xL xH yL yH
+			xL := int(data[i+4])
+			xH := int(data[i+5])
+			yL := int(data[i+6])
+			yH := int(data[i+7])
+			xBytes := xL + xH*256
+			yDots := yL + yH*256
+			imageSize := xBytes * yDots
+			i += 8 + imageSize
+			continue
+		}
+
 		switch {
 		case b == 0x1B || b == 0x1D: // ESC or GS — skip command sequence
 			i += 2 // skip ESC/GS + command byte; parameters handled next iteration

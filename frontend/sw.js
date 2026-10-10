@@ -6,7 +6,7 @@
 
 // v34 — server-persisted late clock-ins so Salary & Lateness updates live and
 // without a refresh, plus the "Mins Late (H:MM:00)" column format.
-const CACHE_NAME = 'rms-pwa-cache-v34';
+const CACHE_NAME = 'rms-pwa-cache-v35';
 
 const ASSETS = [
   // ── Shell ──────────────────────────────────────────────────────────────────
@@ -123,7 +123,7 @@ self.addEventListener('fetch', event => {
   }
 
   event.respondWith(
-    caches.match(event.request).then(cached => {
+    caches.match(event.request, { ignoreSearch: true }).then(cached => {
       if (cached) return cached; // ← instant from cache
 
       // Not in cache yet — fetch from network and cache for next time

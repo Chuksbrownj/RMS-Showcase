@@ -759,8 +759,8 @@ function renderPos() {
   </div>
 
   <!-- Fast Server Switcher & Shift Clock-Out Modal -->
-  <div id="pos-server-switcher-modal" class="modal-overlay" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.8); backdrop-filter:blur(8px); z-index:999; align-items:center; justify-content:center; padding:16px;">
-    <div class="modal-card" style="max-width:440px; width:95%; background:var(--color-surface); border-radius:20px; padding:24px; border:1px solid var(--color-surface-container-high); box-shadow:0 20px 50px rgba(0,0,0,0.5);">
+  <div id="pos-server-switcher-modal" class="modal-overlay" style="display:none; position:fixed; inset:0; background:transparent; z-index:999;">
+    <div class="modal-card" id="pos-server-switcher-card" style="position:absolute; max-width:440px; width:95%; background:var(--color-surface); border-radius:20px; padding:24px; border:1px solid var(--color-surface-container-high); box-shadow:0 10px 40px rgba(0,0,0,0.5);">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; border-bottom:1px solid var(--color-surface-container-high); padding-bottom:12px;">
         <div style="display:flex; align-items:center; gap:10px;">
           <span class="material-symbols-outlined text-primary" style="font-size:24px;">fingerprint</span>
@@ -789,13 +789,33 @@ function renderPos() {
           </button>
           <button id="btn-server-end-shift-audit" class="btn btn-primary btn-sm" style="flex:1.4; border-radius:8px; font-size:11px; background:#FFB703; color:#141210; font-weight:700; display:flex; align-items:center; justify-content:center; gap:4px;">
             <span class="material-symbols-outlined" style="font-size:15px;">account_balance</span>
-            Audit & Close (Z-Report)
+            ${staffStore.getEmployeeById(activeServer?.id)?.is_cash_manager ? 'Audit & Close (Z-Report)' : 'Shift Summary (X-Report)'}
           </button>
         </div>
+        ${staffStore.getEmployeeById(activeServer?.id)?.is_cash_manager ? `
+        <div style="margin-top:8px;">
+          <button id="btn-server-set-float" class="btn btn-secondary btn-sm btn-full" style="border-radius:8px; font-size:11px; font-weight:600; display:flex; align-items:center; justify-content:center; gap:6px;">
+            <span class="material-symbols-outlined" style="font-size:15px;">payments</span>
+            Set Opening Float (Current: ${formatCurrency(auditStore.getOpeningFloat())})
+          </button>
+        </div>` : ''}
       </div>
 
 
 
+    </div>
+  </div>
+
+  <!-- Custom Float Input Modal -->
+  <div id="pos-float-modal" class="modal-overlay" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.3); z-index:1060; align-items:center; justify-content:center; padding:16px;">
+    <div class="modal-card" style="width:340px; background:var(--color-surface); border-radius:16px; padding:20px; border:1px solid var(--color-surface-container-high); box-shadow:0 10px 40px rgba(0,0,0,0.5);">
+      <h3 class="text-headline-sm" style="margin-bottom:8px; font-size:16px;">Set Opening Float</h3>
+      <p class="text-body-sm text-on-surface-variant" style="margin-bottom:16px;">Enter new opening float for this shift:</p>
+      <input type="number" id="pos-float-input" class="input" style="width:100%; font-size:16px; font-family:var(--font-mono); padding:10px; margin-bottom:16px;" placeholder="0.00" min="0" step="0.01">
+      <div style="display:flex; gap:10px; justify-content:flex-end;">
+        <button id="pos-float-cancel" class="btn btn-secondary btn-sm" style="min-width:80px;">Cancel</button>
+        <button id="pos-float-confirm" class="btn btn-primary btn-sm" style="min-width:80px; background:#FFB703; color:#141210;">Set Float</button>
+      </div>
     </div>
   </div>
 
@@ -1638,12 +1658,13 @@ function renderHeldOrdersModal(el) {
   container.innerHTML = heldList.map(h => {
     const totalItems = h.cart.reduce((sum, c) => sum + (c.qty || 1), 0);
     const preview = h.cart.map(c => `${c.qty}x ${c.item.name}`).join(', ');
+    const displayTable = h.table && h.table.startsWith('Walk-in-') ? 'Table: Takeout' : `Table ${h.table}`;
 
     return `
       <div class="card" style="background:var(--color-surface); border:1px solid var(--color-surface-container-high); border-radius:12px; padding:14px; display:flex; justify-content:space-between; align-items:center; gap:12px;">
         <div style="flex:1;">
           <div style="display:flex; align-items:center; gap:8px; margin-bottom:4px;">
-            <span style="font-weight:700; color:var(--color-primary); font-size:15px;">Table ${h.table}</span>
+            <span style="font-weight:700; color:var(--color-primary); font-size:15px;">${displayTable}</span>
             ${(h.customerName && h.customerName !== `Table ${h.table}` && h.customerName !== h.table) ? `<span class="chip" style="font-size:10px; background:var(--color-surface-container);">${h.customerName}</span>` : ''}
             <span class="text-label-md text-on-surface-variant time-ago-text" data-timestamp="${h.timestamp}">${timeAgo(h.timestamp)}</span>
           </div>
@@ -2185,21 +2206,29 @@ function bindEvents(el) {
           requesterId: posStore.getServer()?.id || '',
           onApproved: async ({ manager, reason }) => {
             try {
+              // Optimistically remove the tab from local state and update UI instantly
+              const openTabs = posStore.getState().openTabs;
+              if (openTabs && openTabs[orderId]) {
+                delete openTabs[orderId];
+              }
+              updatePendingBillsCount(el);
+              renderPendingBillsModal(el);
+              renderGrid(el);
+
               // Restore inventory
               if (window.inventoryStore && inventoryStore.restoreOrder) {
                 inventoryStore.restoreOrder(tab.cart);
               } else if (window.inventoryStore && inventoryStore.increment) {
                 tab.cart.forEach(c => inventoryStore.increment(c.item.id, c.qty));
               }
+              
               // Send cancel to backend with override PIN
               await posStore.cancelOrder(orderId, { overridePin: manager.pin || '', reason });
+              
               if (posStore.getCurrentTable() === String(table)) {
                 posStore.resetOrderState();
               }
               showToast(`Order #${orderNum} cancelled by ${manager.name}`, 'success');
-              updatePendingBillsCount(el);
-              renderPendingBillsModal(el);
-              renderGrid(el);
             } catch (err) {
               console.error('[POS] Cancel order failed:', err);
               showToast(`Cancel failed: ${err.message}`, 'error');
@@ -2452,7 +2481,16 @@ function bindEvents(el) {
   const closeServerModalBtn = el.querySelector('#btn-close-server-modal');
   if (serverSwitcherBtn && serverModal) {
     serverSwitcherBtn.addEventListener('click', () => {
-      serverModal.style.display = 'flex';
+      const rect = serverSwitcherBtn.getBoundingClientRect();
+      const card = serverModal.querySelector('#pos-server-switcher-card');
+      if (card) {
+        card.style.top = (rect.bottom + 8) + 'px';
+        card.style.left = rect.left + 'px';
+      }
+      serverModal.style.display = 'block';
+    });
+    serverModal.addEventListener('click', (e) => {
+      if (e.target === serverModal) serverModal.style.display = 'none';
     });
   }
 
@@ -2466,13 +2504,41 @@ function bindEvents(el) {
   if (clockoutBtn) {
     clockoutBtn.addEventListener('click', async (e) => {
       const activeServer = posStore.getServer();
-      if (await showConfirm(`Log out ${activeServer.name}?`, e.currentTarget, { okLabel: 'Log Out' })) {
-        const summary = staffStore.clockOut(activeServer.id);
-        const earnedSales = summary ? summary.shiftSales : 0;
-        showToast(`${activeServer.name} logged out (${formatCurrency(earnedSales)} session sales)`, 'info');
-        serverModal.style.display = 'none';
-        navigate('login');
+      const blockers = posStore.getLogoutBlockers();
+      
+      const emp = staffStore.getEmployeeById(activeServer.id);
+      const isCashManager = emp?.is_cash_manager || false;
+      
+      if (isCashManager) {
+        // Check if last clocked-in cash handler
+        const clockedIn = staffStore.getState().clockedInStaff || {};
+        const activeCashHandlers = Object.entries(clockedIn)
+            .filter(([id, data]) => !data.clockOutTime && data.status !== 'CLOSED')
+            .filter(([id]) => staffStore.getEmployeeById(id)?.is_cash_manager)
+            .map(([id]) => id);
+            
+        if (activeCashHandlers.length <= 1 && activeCashHandlers.includes(activeServer.id)) {
+            showToast("You are the last Z-Report Manager on duty. You must use 'Audit & Close (Z-Report)' to submit the Z-Report and end your shift.", "error");
+            return;
+        }
       }
+      
+      const totalPending = blockers.pendingCount + blockers.heldCount;
+      if (totalPending > 0) {
+        if (!await showConfirm(`shea you no go clear those bills first? You have ${totalPending} pending/held orders. If you log out now, they will remain active for the rest of the team.`, e.currentTarget, { okLabel: 'I go run am later', cancelLabel: 'Cancel' })) {
+          return;
+        }
+      } else {
+        if (!await showConfirm(`Log out ${activeServer.name}?`, e.currentTarget, { okLabel: 'Log Out' })) {
+          return;
+        }
+      }
+      
+      const summary = staffStore.clockOut(activeServer.id);
+      const earnedSales = summary ? summary.shiftSales : 0;
+      showToast(`${activeServer.name} logged out (${formatCurrency(earnedSales)} session sales)`, 'info');
+      serverModal.style.display = 'none';
+      navigate('login');
     });
   }
 
@@ -2480,12 +2546,65 @@ function bindEvents(el) {
   if (endShiftAuditBtn) {
     endShiftAuditBtn.addEventListener('click', () => {
       serverModal.style.display = 'none';
+      const activeServer = posStore.getServer();
+      const emp = staffStore.getEmployeeById(activeServer?.id);
+      const isCashManager = emp?.is_cash_manager || false;
+      
       openCashDrawerAuditModal({
-        mode: 'Z_REPORT',
+        mode: isCashManager ? 'Z_REPORT' : 'X_REPORT',
         onComplete: () => {
           navigate('login');
         }
       });
+    });
+  }
+
+  const setFloatBtn = el.querySelector('#btn-server-set-float');
+  const floatModal = el.querySelector('#pos-float-modal');
+  const floatInput = el.querySelector('#pos-float-input');
+  
+  if (setFloatBtn && floatModal && floatInput) {
+    const doSetFloat = () => {
+      serverModal.style.display = 'none';
+      floatInput.value = auditStore.getOpeningFloat() || '';
+      floatModal.style.display = 'flex';
+      setTimeout(() => floatInput.focus(), 100);
+    };
+
+    setFloatBtn.addEventListener('click', () => {
+      if (auditStore.isFloatSetManually()) {
+        requestManagerApproval({
+          title: 'Manager Approval Required',
+          actionDesc: 'authorize changing the opening float mid-shift',
+          onApprove: () => doSetFloat()
+        });
+      } else {
+        doSetFloat();
+      }
+    });
+
+    el.querySelector('#pos-float-cancel').addEventListener('click', () => {
+      floatModal.style.display = 'none';
+    });
+
+    el.querySelector('#pos-float-confirm').addEventListener('click', () => {
+      const num = parseFloat(floatInput.value);
+      if (!isNaN(num) && num >= 0) {
+        auditStore.setOpeningFloat(num, posStore.getServer()?.id);
+        showToast(`Opening float set to ${formatCurrency(num)}`);
+        floatModal.style.display = 'none';
+        
+        // Also update the button text if server modal is reopened
+        if (setFloatBtn) {
+           setFloatBtn.innerHTML = `<span class="material-symbols-outlined" style="font-size:15px;">payments</span> Set Opening Float (Current: ${formatCurrency(num)})`;
+        }
+      } else {
+        showToast("Invalid float amount", "error");
+      }
+    });
+
+    floatModal.addEventListener('click', (e) => {
+      if (e.target === floatModal) floatModal.style.display = 'none';
     });
   }
 
@@ -3422,6 +3541,7 @@ async function submitOrder(el) {
           updateOrderTypeBadge(el);
           updateServerPill(el);
           renderCart(el);
+          renderGrid(el);
 
           const paymentPayload = {
             tableId: processedOrder.table,

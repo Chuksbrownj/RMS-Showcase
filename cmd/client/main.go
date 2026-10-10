@@ -290,6 +290,32 @@ func handlePrintJob(c *websocket.Conn, payload json.RawMessage) {
 		}
 	} else {
 		err = printer.PrintViaSpooler(job.PrinterName, data)
+		if err != nil {
+			log.Printf("Spooler failed for %s, falling back to embedded Xprinter...", job.PrinterName)
+			cleanData := make([]byte, 0, len(data))
+			for _, b := range data {
+				if b >= 32 || b == '\n' || b == '\r' {
+					cleanData = append(cleanData, b)
+				}
+			}
+
+			tmpFile := filepath.Join(os.TempDir(), "rms_usb_print.txt")
+			if writeErr := os.WriteFile(tmpFile, cleanData, 0644); writeErr == nil {
+				exePath := filepath.Join(os.TempDir(), "Xprinter_Embedded.exe")
+				if errStat := os.WriteFile(exePath, xprinterExe, 0755); errStat == nil {
+					cmd := newHiddenCmd(exePath, job.PrinterName, "--file", tmpFile)
+					out, errCmd := cmd.CombinedOutput()
+					if errCmd == nil {
+						log.Printf("Successfully wrote to %s via fallback embedded Xprinter.exe", job.PrinterName)
+						err = nil
+					} else {
+						log.Printf("Fallback embedded Xprinter.exe failed: %v\nOutput: %s", errCmd, string(out))
+					}
+					os.Remove(exePath)
+				}
+				os.Remove(tmpFile)
+			}
+		}
 	}
 
 	// Send acknowledgment back

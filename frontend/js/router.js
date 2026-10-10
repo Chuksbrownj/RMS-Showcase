@@ -44,7 +44,7 @@ function _handleRoute() {
   const hash = window.location.hash.replace(/^#\/?/, '') || 'login';
 
   // Auth gate — unauthenticated users always go to login
-  if (hash !== 'login' && !isAuthenticated()) {
+  if (hash !== 'login' && hash !== 'cfd' && !isAuthenticated()) {
     navigate('login');
     return;
   }

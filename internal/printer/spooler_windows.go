@@ -117,3 +117,31 @@ func ListWindowsPrinters() ([]string, error) {
 }
 
 func isWindows() bool { return true }
+
+// PrintTextViaSpooler sends plain text to a named Windows printer
+// using the TEXT datatype (GDI rendering).
+func PrintTextViaSpooler(printerName string, text string) error {
+	p, err := printer.Open(printerName)
+	if err != nil {
+		return fmt.Errorf("cannot open printer %q: %w", printerName, err)
+	}
+	defer p.Close()
+
+	if err := p.StartDocument("RMS Receipt Text", "TEXT"); err != nil {
+		return err
+	}
+	if err := p.StartPage(); err != nil {
+		p.EndDocument()
+		return err
+	}
+	if _, err := p.Write([]byte(text)); err != nil {
+		p.EndPage()
+		p.EndDocument()
+		return err
+	}
+	if err := p.EndPage(); err != nil {
+		p.EndDocument()
+		return err
+	}
+	return p.EndDocument()
+}

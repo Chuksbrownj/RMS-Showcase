@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	neturl "net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -114,12 +113,10 @@ func main() {
 	if cfdMode {
 		quit := make(chan os.Signal, 1)
 		signal.Notify(quit, os.Interrupt, syscall.SIGTERM)
-		// Pass the workspace and the owning terminal id through the URL so the
-		// display renders the right prices AND only accepts this POS's carts.
-		url := fmt.Sprintf("http://localhost:8080/?fresh=1&workspace=%s&terminalId=%s#/cfd",
-			cfdWorkspace, neturl.QueryEscape(cfdTerminal))
-		go launchBrowser(url, quit, true)
-		<-quit
+		_, err := launchCFDOnSecondaryMonitor("8080", cfdWorkspace, cfdTerminal)
+		if err != nil {
+			log.Printf("[CFD] Failed to launch Chrome/Edge: %v", err)
+		}
 		return
 	}
 
@@ -649,5 +646,5 @@ func main() {
 	}()
 
 	// This blocks the main thread until the window is closed
-	launchBrowser(fmt.Sprintf("http://localhost:%s", cfg.Port), quit, false)
+	launchBrowser(fmt.Sprintf("http://localhost:%s/?cb=%d", cfg.Port, time.Now().UnixNano()), quit, false)
 }

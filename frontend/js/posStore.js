@@ -480,9 +480,13 @@ class PosStore {
     if (recWs === '') recWs = 'RESTAURANT';
     const wsOk = currentWs === '' ? (recWs === 'RESTAURANT' || recWs === 'BAR_GRILL') : recWs === currentWs;
     if (!wsOk) return false;
+    
+    const user = getCurrentUser() || {};
+    // If user is superadmin/admin, they are responsible for everything in the workspace
+    if (user.role === 'SUPERADMIN' || user.role === 'ADMIN') return true;
+
     // Staff: legacy records without an owner are treated as the current user's.
     const owner = rec.serverStaffId || rec.staffId;
-    const user = getCurrentUser() || {};
     if (!owner || owner === 'unknown') {
       const waiterName = String(rec.waiter || '').trim().toLowerCase();
       if (waiterName && waiterName !== 'staff') {

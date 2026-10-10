@@ -327,3 +327,41 @@ func (h *Handler) ClearAuditLogs(c *fiber.Ctx) error {
 
 	return c.SendStatus(fiber.StatusOK)
 }
+
+// SaveZReport handles the submission of a new End-of-Day Z-Report
+func (h *Handler) SaveZReport(c *fiber.Ctx) error {
+	var z models.ZReport
+	if err := c.BodyParser(&z); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid payload"})
+	}
+
+	if z.ID == "" {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Missing ID"})
+	}
+
+	if err := h.db.SaveZReport(&z); err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to save Z-Report"})
+	}
+
+	return c.JSON(fiber.Map{"message": "Z-Report saved successfully"})
+}
+
+// ListZReports returns all saved Z-Reports
+func (h *Handler) ListZReports(c *fiber.Ctx) error {
+	workspaceID := c.Query("workspace_id")
+	if workspaceID == "" {
+		workspaceID = "ALL" // default to all if none provided
+	}
+
+	reports, err := h.db.ListZReports(workspaceID)
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to retrieve Z-Reports"})
+	}
+
+	if reports == nil {
+		reports = []models.ZReport{}
+	}
+
+	return c.JSON(reports)
+}
+

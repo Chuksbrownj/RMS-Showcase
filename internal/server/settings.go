@@ -85,6 +85,8 @@ func (h *SettingsHandler) GetSettings(c *fiber.Ctx) error {
 	scopeWorkspace := ""
 	if scope != nil && !scope.IsGlobal && scope.WorkspaceScope != "" {
 		scopeWorkspace = scope.WorkspaceScope
+	} else if c.Query("workspace") != "" {
+		scopeWorkspace = c.Query("workspace")
 	}
 
 	settings, err := h.db.GetSettingsScoped(scopeWorkspace)
@@ -362,22 +364,22 @@ func (h *SettingsHandler) LaunchCFD(c *fiber.Ctx) error {
 	var launched bool
 	if runtime.GOOS == "windows" {
 		edgeCmd := exec.Command("cmd", "/c", "start", "", "msedge",
-			"--app="+url,
 			"--window-position=1366,0",
-			"--start-fullscreen",
+			"--kiosk",
 			"--disable-infobars",
 			"--user-data-dir="+filepath.Join(os.TempDir(), "rms_cfd_profile"),
+			url,
 		)
 		if err := edgeCmd.Start(); err == nil {
 			launched = true
 		}
 		if !launched {
 			chromeCmd := exec.Command("cmd", "/c", "start", "", "chrome",
-				"--app="+url,
 				"--window-position=1366,0",
-				"--start-fullscreen",
+				"--kiosk",
 				"--disable-infobars",
 				"--user-data-dir="+filepath.Join(os.TempDir(), "rms_cfd_profile"),
+				url,
 			)
 			if chromeErr := chromeCmd.Start(); chromeErr != nil {
 				return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": chromeErr.Error()})

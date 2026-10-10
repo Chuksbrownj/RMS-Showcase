@@ -62,7 +62,7 @@ func Auth(sec *security.SecurityService) fiber.Handler {
 		})
 
 		if err != nil || !token.Valid {
-			log.Printf("[Auth] JWT validation failed: %v", err)
+			log.Printf("[Auth] JWT validation failed (token=%s): %v", tokenString, err)
 			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "Invalid or expired token"})
 		}
 
@@ -70,7 +70,9 @@ func Auth(sec *security.SecurityService) fiber.Handler {
 		if role, ok := claims["role"].(string); ok {
 			roleStr := strings.ToUpper(strings.TrimSpace(role))
 			switch roleStr {
-			case "ADMIN", "ADMINISTRATOR", "SUPERADMIN":
+			case "SUPERADMIN":
+				c.Locals("user_role", string(models.RoleSuperadmin))
+			case "ADMIN", "ADMINISTRATOR":
 				c.Locals("user_role", string(models.RoleAdmin))
 			case "MANAGER":
 				c.Locals("user_role", string(models.RoleManager))

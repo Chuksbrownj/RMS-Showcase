@@ -7,9 +7,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -122,15 +122,10 @@ func launchCFDOnSecondaryMonitor(port string, workspace string, terminalID strin
 		return "", err
 	}
 
-	// Close a previously launched CFD window so relaunching always repositions it.
-	profileDir := filepath.Join(os.TempDir(), "rms-cfd-profile")
-	if cfdPID != 0 {
-		kill := exec.Command("taskkill", "/F", "/T", "/PID", strconv.Itoa(cfdPID))
-		kill.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-		_ = kill.Run()
-		cfdPID = 0
-	}
-	_ = os.RemoveAll(profileDir)
+	// Use a unique profile directory for every launch to guarantee a fresh, isolated
+	// browser process that respects --kiosk, even if an old one is still running.
+	profileDir := filepath.Join(os.TempDir(), fmt.Sprintf("rms-cfd-profile-%d", time.Now().UnixNano()))
+	
 	if err := os.MkdirAll(profileDir, 0o755); err != nil {
 		return "", fmt.Errorf("cannot create CFD profile dir: %w", err)
 	}
@@ -154,14 +149,15 @@ func launchCFDOnSecondaryMonitor(port string, workspace string, terminalID strin
 		args = append(args,
 			fmt.Sprintf("--window-position=%d,%d", sec.X, sec.Y),
 			fmt.Sprintf("--window-size=%d,%d", sec.W, sec.H),
-			"--kiosk",
 		)
 		log.Printf("[CFD] Secondary monitor detected at (%d,%d) %dx%d", sec.X, sec.Y, sec.W, sec.H)
 	} else {
-		// Single-monitor setup: never take over the cashier screen with a kiosk window.
-		log.Printf("[CFD] No secondary monitor detected — opening CFD as a normal window on the primary display")
+		log.Printf("[CFD] No secondary monitor detected — opening CFD in fullscreen on the primary display")
 	}
-	args = append(args, "--app="+cfdURL)
+	
+	// ALWAYS use kiosk mode to prevent Chrome/Edge from showing the "localhost" origin warning bar
+	args = append(args, "--kiosk")
+	args = append(args, cfdURL)
 
 	cmd := exec.Command(browser, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: false}

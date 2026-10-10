@@ -26,6 +26,10 @@ type AuthHandler struct {
 	hub        *websocket.Hub
 }
 
+func (h *AuthHandler) GetDB() database.DB {
+	return h.db
+}
+
 // pinFailureGuard blocks only REPEATED failed PIN verifications (brute-force),
 // never legitimate successful overrides. A successful verification clears the
 // counter, so a valid PIN can always be used again immediately.

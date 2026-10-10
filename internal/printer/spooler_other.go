@@ -16,3 +16,8 @@ func listWindowsPrinters() ([]string, error) {
 
 // isWindows returns false on non-Windows platforms.
 func isWindows() bool { return false }
+
+// PrintTextViaSpooler is not available on non-Windows platforms.
+func PrintTextViaSpooler(printerName string, text string) error {
+	return fmt.Errorf("Windows print spooler not available on this platform")
+}

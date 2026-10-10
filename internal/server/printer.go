@@ -39,8 +39,8 @@ func sanitizeForPrinter(s string) string {
 				b.WriteRune('\'')
 			case '\u201C', '\u201D': // " "
 				b.WriteRune('"')
-			case '\u20a6': // ₦ Naira sign — keep as-is (UTF-8 safe for modern spoolers)
-				b.WriteRune(r)
+			case '\u20a6': // ₦ Naira sign
+				b.WriteRune('$')
 			case '\u00a3': // £
 				b.WriteRune(r)
 			case '\u20ac': // €
@@ -101,6 +101,8 @@ func (h *PrinterHandler) PrintReceipt(c *fiber.Ctx) error {
 		}
 	}
 	data = printer.PrependLogo(data, isNaira)
+	// Append newlines and ESC/POS partial cut command
+	data = append(data, []byte("\n\n\n\n\x1dV\x00")...)
 
 	var targetPrinter *models.PrinterConfig
 	

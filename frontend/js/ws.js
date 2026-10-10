@@ -35,13 +35,17 @@ const getWsBaseUrl = () => {
   // Prefer the port explicitly configured for the RMS backend.
   const configuredPort = window.__RMS_WS_PORT || WS_DEFAULT_BACKEND_PORT;
 
-  // If the page is served from the same port as the WS backend,
-  // connect to the same origin.
-  if (window.location.port === configuredPort) {
+  // If using HTTPS (e.g. Cloudflare tunnel), the proxy handles port forwarding. Use origin host.
+  if (protocol === 'wss:') {
     return `${protocol}//${window.location.host}/ws`;
   }
 
-  // Otherwise connect to the configured backend port on the same host.
+  // If the page is served from the same port as the WS backend, connect to the same origin.
+  if (window.location.port === configuredPort || window.location.port === '') {
+    return `${protocol}//${window.location.host}/ws`;
+  }
+
+  // Otherwise connect to the configured backend port on the same host (e.g. local dev).
   return `${protocol}//${window.location.hostname}:${configuredPort}/ws`;
 };
 

@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/officialmsc/rms/internal/database"
@@ -77,6 +78,7 @@ func (s *Service) Enroll(name string) (string, error) {
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, s.exePath, "enroll", name)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	cmd.Dir = filepath.Dir(s.exePath) // CRITICAL: Run in the directory of the exe so it finds ZKFPSensors/
 	
 	var stdout bytes.Buffer
@@ -146,6 +148,7 @@ func (s *Service) Identify() (*models.StaffEmployee, error) {
 	
 	// 3. Call executable
 	cmd := exec.Command(s.exePath, "identify", "-")
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	cmd.Dir = filepath.Dir(s.exePath) // CRITICAL: Run in the directory of the exe so it finds ZKFPSensors/
 	
 	cmd.Stdin = bytes.NewReader(inputJSON)

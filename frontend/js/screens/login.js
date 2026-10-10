@@ -130,7 +130,7 @@ function updateStaffListAndUI(el) {
 
 function renderLogin() {
   return `
-  <div style="display:flex;align-items:center;justify-content:center;min-height:100vh;padding:16px;background:var(--color-background);">
+  <div style="position:fixed;inset:0;z-index:999999;display:flex;align-items:center;justify-content:center;padding:16px;background:var(--color-background);overflow-y:auto;">
     <div class="login-layout">
 
       <!-- Left: Hero Panel -->
@@ -272,6 +272,47 @@ function handleStaffSelect(idx, el) {
   updatePinDots(el);
 }
 
+function showLateModal(staffName, latenessMins) {
+  const overlay = document.createElement('div');
+  overlay.style.position = 'fixed';
+  overlay.style.top = '0'; overlay.style.left = '0'; overlay.style.width = '100vw'; overlay.style.height = '100vh';
+  overlay.style.background = 'rgba(0,0,0,0.6)';
+  overlay.style.backdropFilter = 'blur(4px)';
+  overlay.style.zIndex = '99999';
+  overlay.style.display = 'flex';
+  overlay.style.alignItems = 'center';
+  overlay.style.justifyContent = 'center';
+
+  const modal = document.createElement('div');
+  modal.style.background = 'var(--color-surface)';
+  modal.style.borderRadius = 'var(--radius-xl)';
+  modal.style.padding = '32px';
+  modal.style.maxWidth = '400px';
+  modal.style.width = '90%';
+  modal.style.boxShadow = 'var(--shadow-modal)';
+  modal.style.textAlign = 'center';
+  
+  modal.innerHTML = `
+    <span class="material-symbols-outlined" style="font-size:48px; color:var(--color-error); margin-bottom:16px;">schedule</span>
+    <h2 style="font-size:20px; font-weight:700; color:var(--color-on-surface); margin-bottom:8px;">Late Clock In</h2>
+    <p style="color:var(--color-on-surface-variant); margin-bottom:16px;">
+      <b>${staffName}</b>, you are clocking in <b>${latenessMins} minutes late</b>.
+    </p>
+    <div style="background:rgba(255,183,3,0.15); color:#d99b00; padding:12px; border-radius:var(--radius-md); font-size:13px; margin-bottom:24px;">
+      <span class="material-symbols-outlined" style="font-size:16px; vertical-align:middle; margin-right:6px;">campaign</span>
+      The Superadmin has been notified of this lateness, and a penalty may be applied.
+    </div>
+    <button class="btn btn-primary btn-full" id="late-modal-ack" style="font-size:15px;">I Understand</button>
+  `;
+
+  overlay.appendChild(modal);
+  document.body.appendChild(overlay);
+
+  modal.querySelector('#late-modal-ack').addEventListener('click', () => {
+    overlay.remove();
+  });
+}
+
 function bindLoginEvents(el) {
   // Dropdown listeners removed because staff selection is now anonymous via PIN
   el.querySelector('#keypad').addEventListener('click', (e) => {
@@ -349,6 +390,9 @@ function bindLoginEvents(el) {
           showToast(`Clocked out successfully for ${data.staff?.name || ''}.`, 'success', 6000);
         } else {
           showToast(`Clocked in successfully for ${data.staff?.name || ''}. Please switch to the Login tab to access the POS.`, 'success', 6000);
+          if (data.is_late && data.lateness_mins > 0 && !data.is_resume) {
+            showLateModal(data.staff?.name || '', data.lateness_mins);
+          }
         }
       } catch (err) {
         showToast(err.message, 'error', 6000);
@@ -371,10 +415,14 @@ async function submitPin() {
     // Authenticate against the backend. The backend strictly enforces that
     // only users with an active shift (or superadmins) can login.
     const loginName = selectedStaff?.name || '';
-    const { role } = await login(loginName, pin);
+    const { role, shiftWindow } = await login(loginName, pin);
 
     // ── Backend auth succeeded ──
     isPinAuthenticated = true;
+    
+    if (shiftWindow && shiftWindow.is_late && shiftWindow.lateness_mins > 0) {
+      showLateModal(loginName, shiftWindow.lateness_mins);
+    }
     
     // Save to global app state and navigate
     showToast('Login successful', 'success');

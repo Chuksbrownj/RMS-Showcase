@@ -358,6 +358,42 @@ class StaffStore {
     ws.on('STAFF_UPDATED', (payload) => this.handleRealtimeUpdate(payload));
     ws.on('SETTINGS_UPDATED', (payload) => this.handleSettingsUpdate(payload));
     ws.on('ROSTER_UPDATED', (payload) => this.handleRosterUpdate(payload));
+    
+    // Auto-clockout and Z-Report reminders polling
+    this._startAutoClockoutPolling();
+  }
+
+  _startAutoClockoutPolling() {
+    setInterval(() => {
+      const now = new Date();
+      const clockedIn = this.state.clockedInStaff || {};
+      
+      Object.entries(clockedIn).forEach(([id, data]) => {
+        if (data.clockOutTime || data.status === 'CLOSED') return;
+        
+        const emp = this.getEmployeeById(id);
+        if (!emp) return;
+        
+        const lastActive = new Date(data.lastActiveTime || data.clockInTime);
+        const minsInactive = (now - lastActive) / 60000;
+        
+        if (minsInactive >= 20) {
+          if (emp.is_cash_manager) {
+            // Toast every 3 mins for cash handlers
+            if (!data._lastToastTime || (now - new Date(data._lastToastTime)) / 60000 >= 3) {
+              if (typeof window.showToast === 'function') {
+                window.showToast(`Reminder for ${emp.name}: Please submit the Z-Report!`, 'warning');
+              }
+              data._lastToastTime = now.toISOString();
+            }
+          } else {
+            // Auto clock-out regular staff
+            console.log(`[AutoClockout] Clocking out ${emp.name} after 20+ mins of inactivity.`);
+            this.clockOut(id);
+          }
+        }
+      });
+    }, 60000); // Check every minute
   }
 
   async syncPublicRoster() {
