@@ -109,6 +109,7 @@ func (m *mockDashboardDB) IsStaffOnShift(staffID string) (bool, error)          
 func (m *mockDashboardDB) GetActiveShift(_ string) (*models.Shift, error)        { return nil, nil }
 func (m *mockDashboardDB) CreateShift(_ *models.Shift) error                     { return nil }
 func (m *mockDashboardDB) CloseShift(_ string, _ time.Time, _ int, _ bool) error { return nil }
+func (m *mockDashboardDB) GetOpenShifts() ([]models.Shift, error)                       { return nil, nil }
 func (m *mockDashboardDB) RecordTransaction(tx *models.Transaction) error        { return nil }
 func (m *mockDashboardDB) RecordTransactions(txs []models.Transaction) error     { return nil }
 func (m *mockDashboardDB) GetTransactions() ([]models.Transaction, error)        { return m.transactions, nil }

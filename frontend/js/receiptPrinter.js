@@ -799,16 +799,17 @@ export async function printXReport(xReport) {
   };
   const lines = [];
 
+  const personal = !!xReport.personal;
   lines.push(doubleDivider);
   lines.push(centerText(businessName));
   if (general.phone) lines.push(centerText(general.phone));
-  lines.push(centerText('MID-SHIFT X-REPORT'));
-  lines.push(centerText('(NON-RESET AUDIT READ)'));
+  lines.push(centerText(personal ? 'MY SHIFT SUMMARY' : 'MID-SHIFT X-REPORT'));
+  lines.push(centerText(personal ? '(PERSONAL - NOT A Z-REPORT)' : '(NON-RESET AUDIT READ)'));
   lines.push(doubleDivider);
 
   lines.push(`Generated:  ${new Date().toLocaleDateString()} ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}`);
-  lines.push(`Shift Open: ${new Date(xReport.shiftOpenedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}`);
-  lines.push(`Cashier:    ${xReport.cashierName || 'Staff'}`);
+  lines.push(`${personal ? 'Since:     ' : 'Shift Open:'} ${new Date(xReport.shiftOpenedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}`);
+  lines.push(`${personal ? 'Server:   ' : 'Cashier:  '}  ${xReport.cashierName || 'Staff'}`);
   lines.push(`Orders:     ${xReport.orderCount || 0}`);
   lines.push(divider);
 
@@ -831,10 +832,13 @@ export async function printXReport(xReport) {
   lines.push(fmtRow('Transfer/Mobile:', xReport.mobileSales));
   lines.push(divider);
 
-  lines.push('WAITSTAFF TIP PAYOUT BREAKDOWN');
+  lines.push(personal ? 'MY TIPS' : 'WAITSTAFF TIP PAYOUT BREAKDOWN');
   lines.push(divider);
   lines.push(fmtRow('Total Tips Declared:', xReport.totalTips || 0));
-  if (xReport.staffTips && Object.keys(xReport.staffTips).length > 0) {
+  if (personal) {
+    lines.push(fmtRow('  Cash tips (you keep):', xReport.cashTipTotal || 0));
+    lines.push(fmtRow('  Card/Transfer tips owed:', xReport.cardTipTotal || 0));
+  } else if (xReport.staffTips && Object.keys(xReport.staffTips).length > 0) {
     Object.entries(xReport.staffTips).forEach(([name, tips]) => {
       lines.push(`  ${name}:`);
       lines.push(fmtRow(`    Total Payout Owed:`, tips.total));
@@ -847,14 +851,21 @@ export async function printXReport(xReport) {
   }
   lines.push(divider);
 
-  lines.push('CASH POSITION');
-  lines.push(divider);
-  lines.push(fmtRow('Opening Float:', xReport.openingFloat));
-  lines.push(fmtRow('+ Cash Sales:', xReport.cashSales));
-  lines.push(fmtRow('Expected Cash:', xReport.expectedCash));
-  lines.push(doubleDivider);
-  lines.push(centerText('SHIFT REMAINS OPEN'));
-  lines.push(doubleDivider);
+  if (personal) {
+    lines.push('HAND OVER');
+    lines.push(divider);
+    lines.push(fmtRow('Cash to cash handler:', xReport.cashToHandOver || 0));
+    lines.push(doubleDivider);
+  } else {
+    lines.push('CASH POSITION');
+    lines.push(divider);
+    lines.push(fmtRow('Opening Float:', xReport.openingFloat));
+    lines.push(fmtRow('+ Cash Sales:', xReport.cashSales));
+    lines.push(fmtRow('Expected Cash:', xReport.expectedCash));
+    lines.push(doubleDivider);
+    lines.push(centerText('SHIFT REMAINS OPEN'));
+    lines.push(doubleDivider);
+  }
 
   const receiptHtml = `
     <!DOCTYPE html>

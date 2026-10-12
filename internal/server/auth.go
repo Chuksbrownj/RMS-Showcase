@@ -172,6 +172,7 @@ func (h *AuthHandler) enforceShiftWindow(c *fiber.Ctx, userID, role string) (win
 
 	// If no active shift, they must use the Timeclock to clock in first.
 	log.Printf("[AUTH] Login DENIED: user=%s role=%s code=NOT_CLOCKED_IN", userID, role)
+	c.Set("Clear-Site-Data", "\"cache\"") // Bust old SW caches holding old CSS/JS
 	_ = c.Status(fiber.StatusForbidden).JSON(fiber.Map{
 		"error":        "NOT_CLOCKED_IN",
 		"message":      "Access Denied: You must clock in via the Timeclock before logging into the POS.",
@@ -212,7 +213,14 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 	//   Rust path:     a pre-signed JWT string
 	result, err := h.db.AuthenticateByPin(req.Username, req.Pin)
 	if err != nil {
+		if strings.Contains(err.Error(), "ACCOUNT_INACTIVE") {
+			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+				"error":   "ACCOUNT_INACTIVE",
+				"message": "Access Denied: Your account is inactive. Please contact the administrator.",
+			})
+		}
 		go h.db.RecordAuditLog("", req.Username, "", "FAILED_LOGIN", fmt.Sprintf(`{"module":"System [Staff]","target_entity":"User: %s","username":"%s","context":"Failed PIN login"}`, req.Username, req.Username), "HIGH")
+		c.Set("Clear-Site-Data", "\"cache\"") // Bust old SW caches holding old CSS/JS
 		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "Invalid credentials"})
 	}
 
@@ -228,6 +236,21 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Internal auth error"})
 		}
 		userID, role := parts[0], parts[1]
+
+		// Defense-in-depth: Verify staff member is active
+		if staffList, lerr := h.db.ListStaff(); lerr == nil {
+			for _, s := range staffList {
+				if s.ID == userID {
+					if s.Status != "active" {
+						return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+							"error":   "ACCOUNT_INACTIVE",
+							"message": "Access Denied: Your account is inactive. Please contact the administrator.",
+						})
+					}
+					break
+				}
+			}
+		}
 
 		// 2. Clock-In Gating — server-side, based on the roster, not the browser.
 		shiftWindow, allowed, gateErr = h.enforceShiftWindow(c, userID, role)
@@ -270,7 +293,16 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 			roleForPermissions = models.RoleAdmin
 			log.Printf("[AUTH] Login: NORMALIZED SUPERADMIN/ADMIN→%s for permissions lookup", roleForPermissions)
 		}
-		if req.WorkspaceID != "" {
+		if role == string(models.RoleManager) {
+			// Managers are strictly scoped to their assigned workspace from staff record.
+			if workspaceID != "" && workspaceID != "GLOBAL" {
+				effectiveWorkspaceID = workspaceID
+			} else if req.WorkspaceID != "" {
+				effectiveWorkspaceID = req.WorkspaceID
+			} else {
+				effectiveWorkspaceID = workspaceID
+			}
+		} else if req.WorkspaceID != "" {
 			// Validate the requested workspace against the user's role permissions
 			perms := models.RolePermissions[models.Role(roleForPermissions)]
 			log.Printf("[AUTH] Login: role=%s, role_permissions_workspace_access=%v", roleForPermissions, perms.WorkspaceAccess)
@@ -295,6 +327,8 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 		log.Printf("[AUTH] Login: effectiveWorkspaceID=%s", effectiveWorkspaceID)
 
 		claims := jwt.MapClaims{
+			"id":           userID,
+			"user_id":      userID,
 			"sub":          userID,
 			"name":         displayName,
 			"role":         role,
@@ -363,6 +397,8 @@ func (h *AuthHandler) LoginBiometric(c *fiber.Ctx) error {
 
 	// For biometric login, use the workspace from staff record
 	claims := jwt.MapClaims{
+		"id":           userID,
+		"user_id":      userID,
 		"sub":          userID,
 		"name":         staff.Name,
 		"role":         role,
@@ -527,6 +563,14 @@ func (h *AuthHandler) SwitchWorkspace(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "Insufficient privileges to switch workspace"})
 	}
 
+	if role == models.RoleManager {
+		staffWS, _ := h.db.GetStaffWorkspaceID(scope.UserID)
+		staffWS = normalizeWorkspaceID(staffWS)
+		if staffWS != "" && staffWS != "GLOBAL" && staffWS != req.WorkspaceID {
+			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "Managers are strictly scoped to their assigned workspace: " + staffWS})
+		}
+	}
+
 	// Validate requested workspace
 	if req.WorkspaceID != "" && req.WorkspaceID != "RESTAURANT" && req.WorkspaceID != "BAR_GRILL" && req.WorkspaceID != "BAR_AND_GRILL" {
 		// Normalise BAR_AND_GRILL to BAR_GRILL if necessary, or just reject
@@ -554,6 +598,8 @@ func (h *AuthHandler) SwitchWorkspace(c *fiber.Ctx) error {
 	}
 
 	claims := jwt.MapClaims{
+		"id":           scope.UserID,
+		"user_id":      scope.UserID,
 		"sub":          scope.UserID,
 		"name":         userName,
 		"role":         originalRole,

@@ -417,6 +417,9 @@ func (s *sqliteDB) migrate() error {
 	_, _ = s.db.Exec(`ALTER TABLE shifts ADD COLUMN scheduled_end TEXT DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE shifts ADD COLUMN early_leave_mins INTEGER DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE shifts ADD COLUMN is_early_leave INTEGER DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE shifts ADD COLUMN manual_override INTEGER DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE shifts ADD COLUMN override_reason TEXT DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE shifts ADD COLUMN override_by TEXT DEFAULT ''`)
 
 	// Add workspace_id to inventory (empty = global visibility via product_group rules)
 	_, _ = s.db.Exec(`ALTER TABLE inventory ADD COLUMN workspace_id TEXT DEFAULT ''`)
@@ -1845,6 +1848,17 @@ func (s *sqliteDB) AuthenticateByPin(username, pin string) (string, error) {
 
 	var id, pinHash, pinPlain, role string
 
+	// Check if this username matches an inactive staff member
+	if username != "" {
+		var inID, inHash, inPlain string
+		errIn := s.db.QueryRow(
+			`SELECT id, pin_hash, pin_plain FROM staff WHERE LOWER(TRIM(name))=LOWER(TRIM(?)) AND status!='active'`, username,
+		).Scan(&inID, &inHash, &inPlain)
+		if errIn == nil && verifyPIN(inHash, inPlain, pin) {
+			return "", fmt.Errorf("ACCOUNT_INACTIVE: Your account is inactive. Please contact the administrator.")
+		}
+	}
+
 	// Try 1: lookup by name (case-insensitive, trimmed) and verify PIN.
 	err := s.db.QueryRow(
 		`SELECT id, pin_hash, pin_plain, role FROM staff WHERE LOWER(TRIM(name))=LOWER(TRIM(?)) AND status='active'`, username,
@@ -1870,6 +1884,20 @@ func (s *sqliteDB) AuthenticateByPin(username, pin string) (string, error) {
 			if rows.Scan(&rID, &rPinHash, &rPinPlain, &rRole) == nil {
 				if verifyPIN(rPinHash, rPinPlain, pin) {
 					return rID + ":" + rRole, nil
+				}
+			}
+		}
+	}
+
+	// Try 4: Check if any inactive staff matches this PIN
+	rowsIn, qerrIn := s.db.Query(`SELECT id, pin_hash, pin_plain FROM staff WHERE status!='active'`)
+	if qerrIn == nil {
+		defer rowsIn.Close()
+		for rowsIn.Next() {
+			var rID, rPinHash, rPinPlain string
+			if rowsIn.Scan(&rID, &rPinHash, &rPinPlain) == nil {
+				if verifyPIN(rPinHash, rPinPlain, pin) {
+					return "", fmt.Errorf("ACCOUNT_INACTIVE: Your account is inactive. Please contact the administrator.")
 				}
 			}
 		}
@@ -3877,14 +3905,19 @@ func (s *sqliteDB) GetActiveShift(staffID string) (*models.Shift, error) {
 	var isLate int
 	var isEarlyLeave int
 
+	var isManualOverride int
+	var overrideReason, overrideBy sql.NullString
+
 	err := s.db.QueryRow(`
 		SELECT id, staff_id, clock_in_time, clock_out_time, status, lateness_mins, is_late,
-		       shift_label, scheduled_start, scheduled_end, early_leave_mins, is_early_leave
+		       shift_label, scheduled_start, scheduled_end, early_leave_mins, is_early_leave,
+		       COALESCE(manual_override, 0), COALESCE(override_reason, ''), COALESCE(override_by, '')
 		FROM shifts WHERE staff_id = ? AND status = 'OPEN'
 		ORDER BY clock_in_time DESC LIMIT 1`, staffID).Scan(
 		&shift.ID, &shift.StaffID, &clockInTime, &clockOutTime, &shift.Status,
 		&shift.LatenessMins, &isLate, &shift.ShiftLabel, &shift.ScheduledStart, &shift.ScheduledEnd,
 		&shift.EarlyLeaveMins, &isEarlyLeave,
+		&isManualOverride, &overrideReason, &overrideBy,
 	)
 	if err == sql.ErrNoRows {
 		return nil, nil // No active shift
@@ -3895,6 +3928,13 @@ func (s *sqliteDB) GetActiveShift(staffID string) (*models.Shift, error) {
 
 	shift.IsLate = isLate == 1
 	shift.IsEarlyLeave = isEarlyLeave == 1
+	shift.ManualOverride = isManualOverride == 1
+	if overrideReason.Valid {
+		shift.OverrideReason = overrideReason.String
+	}
+	if overrideBy.Valid {
+		shift.OverrideBy = overrideBy.String
+	}
 	shift.ClockInTime = time.Unix(clockInTime, 0)
 	if clockOutTime.Valid {
 		t := time.Unix(clockOutTime.Int64, 0)
@@ -3902,6 +3942,53 @@ func (s *sqliteDB) GetActiveShift(staffID string) (*models.Shift, error) {
 	}
 
 	return &shift, nil
+}
+
+func (s *sqliteDB) GetOpenShifts() ([]models.Shift, error) {
+	rows, err := s.db.Query(`
+		SELECT id, staff_id, clock_in_time, clock_out_time, status, lateness_mins, is_late,
+		       shift_label, scheduled_start, scheduled_end, early_leave_mins, is_early_leave,
+		       COALESCE(manual_override, 0), COALESCE(override_reason, ''), COALESCE(override_by, '')
+		FROM shifts WHERE status = 'OPEN'
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var list []models.Shift
+	for rows.Next() {
+		var sh models.Shift
+		var clockInTime int64
+		var clockOutTime sql.NullInt64
+		var isLate, isEarlyLeave, isManualOverride int
+		var overrideReason, overrideBy sql.NullString
+
+		if err := rows.Scan(
+			&sh.ID, &sh.StaffID, &clockInTime, &clockOutTime, &sh.Status,
+			&sh.LatenessMins, &isLate, &sh.ShiftLabel, &sh.ScheduledStart, &sh.ScheduledEnd,
+			&sh.EarlyLeaveMins, &isEarlyLeave,
+			&isManualOverride, &overrideReason, &overrideBy,
+		); err != nil {
+			continue
+		}
+		sh.IsLate = isLate == 1
+		sh.IsEarlyLeave = isEarlyLeave == 1
+		sh.ManualOverride = isManualOverride == 1
+		if overrideReason.Valid {
+			sh.OverrideReason = overrideReason.String
+		}
+		if overrideBy.Valid {
+			sh.OverrideBy = overrideBy.String
+		}
+		sh.ClockInTime = time.Unix(clockInTime, 0)
+		if clockOutTime.Valid {
+			t := time.Unix(clockOutTime.Int64, 0)
+			sh.ClockOutTime = &t
+		}
+		list = append(list, sh)
+	}
+	return list, nil
 }
 
 func (s *sqliteDB) HasCompletedShiftToday(staffID string) (bool, error) {
@@ -3955,12 +4042,19 @@ func (s *sqliteDB) CreateShift(shift *models.Shift) error {
 		isLate = 1
 	}
 
+	manualOverrideInt := 0
+	if shift.ManualOverride {
+		manualOverrideInt = 1
+	}
+
 	_, err := s.db.Exec(`
 		INSERT INTO shifts (id, staff_id, clock_in_time, clock_out_time, status,
-		                    lateness_mins, is_late, shift_label, scheduled_start, scheduled_end)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		                    lateness_mins, is_late, shift_label, scheduled_start, scheduled_end,
+		                    manual_override, override_reason, override_by)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		shift.ID, shift.StaffID, shift.ClockInTime.Unix(), clockOutTime, shift.Status,
 		shift.LatenessMins, isLate, shift.ShiftLabel, shift.ScheduledStart, shift.ScheduledEnd,
+		manualOverrideInt, shift.OverrideReason, shift.OverrideBy,
 	)
 	if err != nil {
 		return fmt.Errorf("create shift: %w", err)
@@ -3977,10 +4071,11 @@ func (s *sqliteDB) CreateShift(shift *models.Shift) error {
 func (s *sqliteDB) ListShiftsWithLateness(scopeWorkspace string, fromUnix, toUnix int64) ([]models.Shift, error) {
 	query := `
 		SELECT sh.id, sh.staff_id, sh.clock_in_time, sh.clock_out_time, sh.status,
-		       sh.lateness_mins, sh.is_late, sh.shift_label, sh.scheduled_start, sh.scheduled_end, sh.early_leave_mins, sh.is_early_leave
+		       sh.lateness_mins, sh.is_late, sh.shift_label, sh.scheduled_start, sh.scheduled_end, sh.early_leave_mins, sh.is_early_leave,
+		       COALESCE(sh.manual_override, 0), COALESCE(sh.override_reason, ''), COALESCE(sh.override_by, '')
 		FROM shifts sh
 		JOIN staff st ON st.id = sh.staff_id
-		WHERE (sh.lateness_mins > 0 OR sh.early_leave_mins > 0)
+		WHERE (sh.lateness_mins > 0 OR sh.early_leave_mins > 0 OR sh.manual_override = 1)
 		  AND sh.clock_in_time >= ? AND sh.clock_in_time <= ?`
 	args := []any{fromUnix, toUnix}
 
@@ -4003,12 +4098,22 @@ func (s *sqliteDB) ListShiftsWithLateness(scopeWorkspace string, fromUnix, toUni
 		var clockOutTime sql.NullInt64
 		var isLate int
 		var isEarlyLeave int
+		var isManualOverride int
+		var overrideReason, overrideBy sql.NullString
 		if err := rows.Scan(&sh.ID, &sh.StaffID, &clockInTime, &clockOutTime, &sh.Status,
-			&sh.LatenessMins, &isLate, &sh.ShiftLabel, &sh.ScheduledStart, &sh.ScheduledEnd, &sh.EarlyLeaveMins, &isEarlyLeave); err != nil {
+			&sh.LatenessMins, &isLate, &sh.ShiftLabel, &sh.ScheduledStart, &sh.ScheduledEnd, &sh.EarlyLeaveMins, &isEarlyLeave,
+			&isManualOverride, &overrideReason, &overrideBy); err != nil {
 			return nil, err
 		}
 		sh.IsLate = isLate == 1
 		sh.IsEarlyLeave = isEarlyLeave == 1
+		sh.ManualOverride = isManualOverride == 1
+		if overrideReason.Valid {
+			sh.OverrideReason = overrideReason.String
+		}
+		if overrideBy.Valid {
+			sh.OverrideBy = overrideBy.String
+		}
 		sh.ClockInTime = time.Unix(clockInTime, 0)
 		if clockOutTime.Valid {
 			t := time.Unix(clockOutTime.Int64, 0)
@@ -4252,14 +4357,19 @@ func (s *sqliteDB) GetResumePendingShiftToday(staffID string) (*models.Shift, er
 	todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).Unix()
 	todayEnd := time.Date(now.Year(), now.Month(), now.Day(), 23, 59, 59, 0, now.Location()).Unix()
 
+	var isManualOverride int
+	var overrideReason, overrideBy sql.NullString
+
 	err := s.db.QueryRow(`
 		SELECT id, staff_id, clock_in_time, clock_out_time, status, lateness_mins, is_late,
-		       shift_label, scheduled_start, scheduled_end, early_leave_mins, is_early_leave
+		       shift_label, scheduled_start, scheduled_end, early_leave_mins, is_early_leave,
+		       COALESCE(manual_override, 0), COALESCE(override_reason, ''), COALESCE(override_by, '')
 		FROM shifts WHERE staff_id = ? AND status = 'RESUME_PENDING' AND clock_in_time >= ? AND clock_in_time <= ?
 		ORDER BY clock_in_time DESC LIMIT 1`, staffID, todayStart, todayEnd).Scan(
 		&shift.ID, &shift.StaffID, &clockInTime, &clockOutTime, &shift.Status,
 		&shift.LatenessMins, &isLate, &shift.ShiftLabel, &shift.ScheduledStart, &shift.ScheduledEnd,
 		&shift.EarlyLeaveMins, &isEarlyLeave,
+		&isManualOverride, &overrideReason, &overrideBy,
 	)
 	if err == sql.ErrNoRows {
 		return nil, nil // No pending shift
@@ -4270,6 +4380,13 @@ func (s *sqliteDB) GetResumePendingShiftToday(staffID string) (*models.Shift, er
 
 	shift.IsLate = isLate == 1
 	shift.IsEarlyLeave = isEarlyLeave == 1
+	shift.ManualOverride = isManualOverride == 1
+	if overrideReason.Valid {
+		shift.OverrideReason = overrideReason.String
+	}
+	if overrideBy.Valid {
+		shift.OverrideBy = overrideBy.String
+	}
 	shift.ClockInTime = time.Unix(clockInTime, 0)
 	if clockOutTime.Valid {
 		t := time.Unix(clockOutTime.Int64, 0)

@@ -3,10 +3,14 @@ package attendance
 import (
 	"errors"
 	"fmt"
+	"log"
+	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/officialmsc/rms/internal/database"
 	"github.com/officialmsc/rms/internal/models"
+	wshub "github.com/officialmsc/rms/internal/websocket"
 )
 
 type Service struct {
@@ -120,15 +124,46 @@ func (s *Service) ClockIn(userID string, meta models.ClockInMeta) (*models.Shift
 		ShiftLabel:     label,
 		ScheduledStart: schedStart,
 		ScheduledEnd:   schedEnd,
+		ManualOverride: meta.ManualOverride,
+		OverrideReason: meta.OverrideReason,
+		OverrideBy:     meta.OverrideBy,
 	}
 
 	if err := s.db.CreateShift(shift); err != nil {
 		return nil, fmt.Errorf("failed to create shift: %w", err)
 	}
 
-	go s.db.RecordAuditLog(userID, "System", "SYSTEM", "CLOCK_IN", fmt.Sprintf(`{"module":"System [Staff]","target_entity":"Staff: %s","context":"Staff member clocked in"}`, userID), "LOW")
+	if meta.ManualOverride {
+		author := meta.OverrideBy
+		if author == "" {
+			author = "Superadmin"
+		}
+		go s.db.RecordAuditLog(userID, author, "SUPERADMIN", "MANUAL_CLOCK_IN_OVERRIDE", fmt.Sprintf(`{"module":"Staff [Attendance]","target_entity":"Staff: %s","reason":"%s","override_by":"%s"}`, userID, meta.OverrideReason, author), "MEDIUM")
+	} else {
+		go s.db.RecordAuditLog(userID, "System", "SYSTEM", "CLOCK_IN", fmt.Sprintf(`{"module":"System [Staff]","target_entity":"Staff: %s","context":"Staff member clocked in"}`, userID), "LOW")
+	}
 
 	return shift, nil
+}
+
+// ForceClockOut closes an active shift without blocking on Z-Report enforcement,
+// used when Superadmin administratively kicks or closes a staff member's shift.
+func (s *Service) ForceClockOut(userID string) (*models.Shift, error) {
+	activeShift, err := s.db.GetActiveShift(userID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to check active shift: %w", err)
+	}
+	if activeShift == nil {
+		return nil, ErrNotClockedIn
+	}
+
+	now := time.Now()
+	if err := s.db.CloseShift(activeShift.ID, now, 0, false); err != nil {
+		return nil, fmt.Errorf("failed to close shift: %w", err)
+	}
+	activeShift.Status = "CLOSED"
+	activeShift.ClockOutTime = &now
+	return activeShift, nil
 }
 
 // ClockOut closes the staff member's open shift.
@@ -142,6 +177,11 @@ func (s *Service) ClockOut(userID string) (*models.Shift, error) {
 	}
 	if activeShift == nil {
 		return nil, ErrNotClockedIn
+	}
+
+	// Z-Report Enforcement for Cash Handlers
+	if err := s.db.CanCashManagerClockOut(userID); err != nil {
+		return nil, err
 	}
 
 	now := time.Now()
@@ -184,3 +224,119 @@ func (s *Service) ClockOut(userID string) (*models.Shift, error) {
 func (s *Service) ResumeShiftToday(userID string) error {
 	return s.db.ResumeShiftToday(userID)
 }
+
+// StartAutoClockoutWorker starts a background worker that checks open shifts periodically.
+// If a staff member's shift ended >= 20 minutes ago and they haven't clocked out,
+// it automatically closes the shift and notifies the clients to kick the staff to login.
+func (s *Service) StartAutoClockoutWorker(hub *wshub.Hub) {
+	ticker := time.NewTicker(20 * time.Second)
+	go func() {
+		for range ticker.C {
+			s.CheckAndAutoClockOut(hub)
+		}
+	}()
+}
+
+func (s *Service) CheckAndAutoClockOut(hub *wshub.Hub) {
+	shifts, err := s.db.GetOpenShifts()
+	if err != nil || len(shifts) == 0 {
+		return
+	}
+
+	now := time.Now()
+	for _, shift := range shifts {
+		schedEnd := strings.TrimSpace(shift.ScheduledEnd)
+		schedStart := strings.TrimSpace(shift.ScheduledStart)
+
+		// If scheduled_end is missing from shift record, try to resolve from roster window
+		if schedEnd == "" {
+			win, err := s.db.GetStaffShiftWindow(shift.StaffID, shift.ClockInTime)
+			if err == nil && win != nil && win.EndTime != "" {
+				schedEnd = win.EndTime
+				schedStart = win.StartTime
+			}
+		}
+
+		if schedEnd == "" {
+			continue
+		}
+
+		endH, endM, err := parseHHMM(schedEnd)
+		if err != nil {
+			continue
+		}
+
+		shiftDay := shift.ClockInTime
+		shiftEndDate := time.Date(shiftDay.Year(), shiftDay.Month(), shiftDay.Day(), endH, endM, 0, 0, now.Location())
+
+		if schedStart != "" {
+			startH, startM, serr := parseHHMM(schedStart)
+			if serr == nil {
+				startMins := startH*60 + startM
+				endMins := endH*60 + endM
+				if endMins < startMins {
+					// Overnight shift
+					shiftEndDate = shiftEndDate.AddDate(0, 0, 1)
+				}
+			}
+		}
+
+		// Grace period is 20 minutes past shift end
+		graceDeadline := shiftEndDate.Add(20 * time.Minute)
+		if now.Before(graceDeadline) {
+			continue
+		}
+
+		// Staff shift ended >= 20 minutes ago!
+		// Check if blocked by Z-Report for cash managers
+		if zErr := s.db.CanCashManagerClockOut(shift.StaffID); zErr != nil {
+			// Cash manager owes Z-report, send notification reminder instead of kicking blindly
+			if hub != nil {
+				hub.BroadcastNotification(models.Notification{
+					ID:            uuid.NewString(),
+					Type:          "staff",
+					Message:       fmt.Sprintf("Reminder: Staff member %s shift ended at %s (>20m ago). Please submit Z-Report!", shift.StaffID, schedEnd),
+					TargetID:      shift.StaffID,
+					ActionContext: "view_staff",
+					Severity:      "WARNING",
+				}, "MANAGEMENT")
+			}
+			continue
+		}
+
+		// Auto clock out the staff member
+		log.Printf("[AUTO-CLOCKOUT] Automatically clocking out staff %s (shift ended %s, deadline %s passed)", shift.StaffID, schedEnd, graceDeadline.Format("15:04"))
+		if err := s.db.CloseShift(shift.ID, now, 0, false); err != nil {
+			log.Printf("[AUTO-CLOCKOUT] Failed to close shift %s: %v", shift.ID, err)
+			continue
+		}
+
+		go s.db.RecordAuditLog(shift.StaffID, "System", "SYSTEM", "AUTO_CLOCK_OUT",
+			fmt.Sprintf(`{"module":"System [Staff]","target_entity":"Staff: %s","context":"Staff member auto-clocked out after shift end (%s) + 20min grace period expired"}`, shift.StaffID, schedEnd), "LOW")
+
+		if hub != nil {
+			hub.BroadcastUserClockedOut(shift.StaffID)
+			hub.BroadcastForceLogout(shift.StaffID, fmt.Sprintf("Your shift ended at %s and the 20-minute grace period has passed. You have been clocked out.", schedEnd))
+			hub.BroadcastNotification(models.Notification{
+				ID:            uuid.NewString(),
+				Type:          "staff",
+				Message:       fmt.Sprintf("Staff member %s was automatically clocked out after shift ended at %s.", shift.StaffID, schedEnd),
+				TargetID:      shift.StaffID,
+				ActionContext: "view_staff",
+				Severity:      "INFO",
+			}, "MANAGEMENT")
+		}
+	}
+}
+
+func parseHHMM(s string) (int, int, error) {
+	var h, m int
+	if _, err := fmt.Sscanf(strings.TrimSpace(s), "%d:%d", &h, &m); err != nil {
+		return 0, 0, err
+	}
+	if h < 0 || h > 23 || m < 0 || m > 59 {
+		return 0, 0, fmt.Errorf("hour or minute out of range: %q", s)
+	}
+	return h, m, nil
+}
+

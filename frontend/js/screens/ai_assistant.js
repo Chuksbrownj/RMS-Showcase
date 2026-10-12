@@ -9,54 +9,94 @@ let waStateInterval = null;
 export async function mountAiAssistant(el) {
   container = el;
   el.innerHTML = `
-    <div class="screen-header" style="display: flex; justify-content: space-between; align-items: center; width: 100%;">
-      <h1 class="text-heading-lg">AI Assistant</h1>
-      <div style="display: flex; gap: 8px; align-items: center;">
-        <span id="wa-connection-pill" class="text-body-sm" style="display: none;"></span>
-        <button id="btn-disconnect-wa" class="btn btn-ghost" style="display: none; color:#E63946;">
-          <span class="material-symbols-outlined">link_off</span> Disconnect
-        </button>
-        <button id="btn-reconnect-wa" class="btn btn-secondary">
-          <span class="material-symbols-outlined">qr_code_scanner</span> Reconnect WhatsApp
-        </button>
-      </div>
-    </div>
-
-    <!-- QR Code Modal (Hidden by default) -->
-    <div id="wa-qr-modal" style="display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.5); z-index: 1000; align-items: center; justify-content: center;">
-      <div style="background: var(--color-surface); padding: 24px; border-radius: 12px; text-align: center; max-width: 400px; width: 100%;">
-        <h2 class="text-heading-md" style="margin-bottom: 16px;">WhatsApp Login</h2>
-        <div id="wa-qr-container" style="min-height: 250px; display: flex; align-items: center; justify-content: center;">
-           <div class="spinner"></div>
-        </div>
-        <p id="wa-qr-status" style="margin-top: 16px; color: var(--color-on-surface-variant);"></p>
-        <button id="btn-close-wa-modal" class="btn btn-primary" style="margin-top: 16px; width: 100%;">Close</button>
-      </div>
-    </div>
-
-    <div style="display: flex; gap: 24px; padding: 24px; height: calc(100vh - 100px); box-sizing: border-box;">
-      <div style="flex: 1; background: var(--color-surface); border-radius: 12px; border: 1px solid var(--color-surface-container-high); display: flex; flex-direction: column; overflow: hidden;">
-        <div style="padding: 16px; border-bottom: 1px solid var(--color-surface-container-high); background: var(--color-surface-container-low);">
-          <h2 class="text-heading-md">Conversations</h2>
-        </div>
-        <div id="ai-conversation-list" style="flex: 1; overflow-y: auto;">
-          <!-- Loaded dynamically -->
-        </div>
-      </div>
-      <div style="flex: 2; background: var(--color-surface); border-radius: 12px; border: 1px solid var(--color-surface-container-high); display: flex; flex-direction: column; overflow: hidden;">
-        <div id="ai-conversation-header" style="padding: 16px; border-bottom: 1px solid var(--color-surface-container-high); background: var(--color-surface-container-low); display: flex; justify-content: space-between; align-items: center;">
-          <h2 class="text-heading-md">Select a conversation</h2>
-          <div id="ai-handling-controls" style="display: none; gap: 8px;">
-            <button id="btn-takeover" class="btn btn-secondary">Take Over (Staff Handling)</button>
-            <button id="btn-return-ai" class="btn btn-primary">Return to AI</button>
+    <div class="ai-assistant-root" style="display:flex; flex-direction:column; height:100%; width:100%; min-height:0; flex:1; overflow:hidden; box-sizing:border-box;">
+      <!-- Top Header -->
+      <div style="display:flex; justify-content:space-between; align-items:center; padding:12px 24px 10px; border-bottom:1px solid var(--color-surface-container-high); background:var(--color-surface); flex-shrink:0;">
+        <div style="display:flex; align-items:center; gap:10px;">
+          <span class="material-symbols-outlined" style="color:#00a884; font-size:28px;">chat</span>
+          <div>
+            <h1 class="text-headline-sm" style="font-weight:800; color:var(--color-on-surface); margin:0;">AI Assistant</h1>
+            <div class="text-label-md text-on-surface-variant" style="font-weight:600; font-size:11px;">Live WhatsApp Customer Bridge</div>
           </div>
         </div>
-        <div id="ai-message-list" style="flex: 1; overflow-y: auto; padding: 4px; display: flex; flex-direction: column; gap: 1px;">
-          <!-- Messages -->
+        <div style="display:flex; gap:10px; align-items:center;">
+          <span id="wa-connection-pill" class="text-body-sm" style="display:none; font-weight:700; font-size:12px; padding:3px 10px; border-radius:99px; background:rgba(0,168,132,0.1); border:1px solid rgba(0,168,132,0.25);"></span>
+          <button id="btn-disconnect-wa" class="btn btn-ghost btn-sm" style="display:none; color:#E63946; font-size:11px; font-weight:700; height:32px; border-radius:8px;">
+            <span class="material-symbols-outlined" style="font-size:16px;">link_off</span> Disconnect
+          </button>
+          <button id="btn-reconnect-wa" class="btn btn-secondary btn-sm" style="font-size:11px; font-weight:700; height:32px; border-radius:8px; display:flex; align-items:center; gap:5px;">
+            <span class="material-symbols-outlined" style="font-size:16px;">qr_code_scanner</span> Reconnect WhatsApp
+          </button>
         </div>
-        <div id="ai-message-input-area" style="padding: 16px; border-top: 1px solid var(--color-surface-container-high); display: none; gap: 8px;">
-          <input type="text" id="ai-message-input" class="input" placeholder="Type message to customer..." style="flex: 1;" />
-          <button id="btn-send-message" class="btn btn-primary">Send</button>
+      </div>
+
+      <!-- QR Code Modal (Hidden by default) -->
+      <div id="wa-qr-modal" style="display:none; position:fixed; top:0; left:0; right:0; bottom:0; background:rgba(0,0,0,0.65); backdrop-filter:blur(4px); z-index:1000; align-items:center; justify-content:center;">
+        <div style="background:#111b21; border:1px solid #222d34; padding:24px; border-radius:16px; text-align:center; max-width:400px; width:90%; box-shadow:0 12px 32px rgba(0,0,0,0.5);">
+          <h2 class="text-heading-md" style="margin-bottom:16px; color:#e9edef; font-weight:700;">WhatsApp Login</h2>
+          <div id="wa-qr-container" style="min-height:250px; display:flex; align-items:center; justify-content:center;">
+             <div class="spinner"></div>
+          </div>
+          <p id="wa-qr-status" style="margin-top:16px; color:#8696a0; font-size:13px;"></p>
+          <button id="btn-close-wa-modal" class="btn btn-primary" style="margin-top:16px; width:100%; background:#00a884; color:#111b21; font-weight:700; border-radius:10px;">Close</button>
+        </div>
+      </div>
+
+      <!-- Main Full-Height Chat Workspace -->
+      <div style="display:flex; gap:16px; padding:14px 24px 20px; flex:1; min-height:0; height:calc(100% - 64px); box-sizing:border-box; overflow:hidden;">
+        <!-- Conversations List (WhatsApp styled sidebar) -->
+        <div style="flex:0 0 340px; width:340px; background:#111b21; border-radius:12px; border:1px solid #222d34; display:flex; flex-direction:column; overflow:hidden; box-shadow:0 4px 20px rgba(0,0,0,0.3);">
+          <div style="padding:14px 16px; border-bottom:1px solid #222d34; background:#202c33; display:flex; align-items:center; justify-content:space-between; flex-shrink:0;">
+            <h2 style="font-size:15px; font-weight:700; color:#e9edef; margin:0; display:flex; align-items:center; gap:8px;">
+              <span class="material-symbols-outlined" style="color:#00a884; font-size:20px;">chat</span> Conversations
+            </h2>
+          </div>
+          <div id="ai-conversation-list" style="flex:1; overflow-y:auto; background:#111b21;">
+            <!-- Loaded dynamically -->
+          </div>
+        </div>
+
+        <!-- Active Chat Area (WhatsApp styled conversation pane) -->
+        <div style="flex:1; min-width:0; background:#0b141a; border-radius:12px; border:1px solid #222d34; display:flex; flex-direction:column; overflow:hidden; box-shadow:0 4px 20px rgba(0,0,0,0.3);">
+          <!-- Chat Header -->
+          <div id="ai-conversation-header" style="padding:12px 18px; border-bottom:1px solid #222d34; background:#202c33; display:flex; justify-content:space-between; align-items:center; flex-shrink:0;">
+            <div style="display:flex; align-items:center; gap:12px;">
+              <div id="ai-convo-header-avatar" style="width:38px; height:38px; border-radius:50%; background:#2a3942; display:flex; align-items:center; justify-content:center; color:#8696a0; flex-shrink:0;">
+                <span class="material-symbols-outlined" style="font-size:22px;">person</span>
+              </div>
+              <div>
+                <h2 id="ai-convo-header-title" style="font-size:15px; font-weight:600; color:#e9edef; margin:0; line-height:1.2;">Select a conversation</h2>
+                <div id="ai-convo-header-sub" style="font-size:12px; color:#8696a0; margin-top:2px;">WhatsApp Customer</div>
+              </div>
+            </div>
+            <div id="ai-handling-controls" style="display:none; gap:8px; align-items:center;">
+              <button id="btn-takeover" class="btn btn-sm" style="background:#2a3942; color:#e9edef; border:1px solid #3b4a54; font-size:12px; font-weight:600; border-radius:8px; height:32px; padding:0 12px; display:flex; align-items:center; gap:6px; cursor:pointer;">
+                <span class="material-symbols-outlined" style="font-size:16px; color:#f59e0b;">support_agent</span> Take Over
+              </button>
+              <button id="btn-return-ai" class="btn btn-sm" style="background:#00a884; color:#111b21; border:none; font-size:12px; font-weight:700; border-radius:8px; height:32px; padding:0 12px; display:flex; align-items:center; gap:6px; cursor:pointer;">
+                <span class="material-symbols-outlined" style="font-size:16px;">smart_toy</span> Return to AI
+              </button>
+            </div>
+          </div>
+
+          <!-- Chat Messages List -->
+          <div id="ai-message-list" style="flex:1; min-height:0; overflow-y:auto; padding:16px 20px; display:flex; flex-direction:column; gap:6px; background-color:#0b141a; background-image:radial-gradient(rgba(255,255,255,0.03) 1px, transparent 1px); background-size:24px 24px;">
+            <div style="display:flex; flex-direction:column; align-items:center; justify-content:center; height:100%; color:#8696a0; gap:14px; padding:40px; text-align:center;">
+              <div style="width:72px; height:72px; border-radius:50%; background:#202c33; display:flex; align-items:center; justify-content:center;">
+                <span class="material-symbols-outlined" style="font-size:38px; color:#00a884;">chat</span>
+              </div>
+              <h3 style="font-size:18px; color:#e9edef; margin:0; font-weight:600;">WhatsApp for UJ Assistant</h3>
+              <p style="font-size:13px; max-width:360px; line-height:1.5; margin:0; color:#8696a0;">Select a conversation from the left to view customer messages and take over chat handling.</p>
+            </div>
+          </div>
+
+          <!-- Chat Input Area -->
+          <div id="ai-message-input-area" style="padding:10px 16px; border-top:1px solid #222d34; background:#202c33; display:none; align-items:center; gap:10px; flex-shrink:0;">
+            <input type="text" id="ai-message-input" style="flex:1; height:42px; background:#2a3942; border:1px solid #3b4a54; border-radius:24px; padding:0 18px; color:#e9edef; font-size:14px; outline:none; box-sizing:border-box;" placeholder="Type message to customer..." />
+            <button id="btn-send-message" style="width:40px; height:40px; border-radius:50%; background:#00a884; border:none; color:#111b21; display:flex; align-items:center; justify-content:center; cursor:pointer; flex-shrink:0; transition:transform 0.15s;">
+              <span class="material-symbols-outlined" style="font-size:20px; font-weight:700;">send</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -91,6 +131,16 @@ export async function mountAiAssistant(el) {
       alert('Failed to send message');
     }
   });
+
+  const msgInput = document.getElementById('ai-message-input');
+  if (msgInput) {
+    msgInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        document.getElementById('btn-send-message').click();
+      }
+    });
+  }
 
   // ---- QR / WhatsApp connection modal ----
   let qrPollInterval = null;
@@ -338,26 +388,35 @@ async function loadConversations() {
   if (!listEl) return;
 
   if (convos.length === 0) {
-    listEl.innerHTML = '<div style="padding:24px;text-align:center;color:var(--color-on-surface-variant);">No conversations found.</div>';
+    listEl.innerHTML = '<div style="padding:32px 16px;text-align:center;color:#8696a0;font-size:13px;">No conversations found.</div>';
     return;
   }
 
   listEl.innerHTML = convos.map(c => `
-    <div class="ai-convo-item ${c.phone === currentPhone ? 'active' : ''}" data-phone="${c.phone}" style="padding:16px;border-bottom:1px solid var(--color-surface-container-high);cursor:pointer;transition:background 0.2s;">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-        <strong>${c.customer_name || c.phone}</strong>
-        <span style="font-size:12px;padding:2px 6px;border-radius:4px;background:${c.handling_state === 'AI_HANDLING' ? '#10B981' : '#F59E0B'};color:white;">${c.handling_state === 'AI_HANDLING' ? 'AI' : 'STAFF'}</span>
+    <div class="ai-convo-item ${c.phone === currentPhone ? 'active' : ''}" data-phone="${c.phone}" style="padding:12px 16px;border-bottom:1px solid #202c33;cursor:pointer;display:flex;align-items:center;gap:12px;background:${c.phone === currentPhone ? '#2a3942' : 'transparent'};transition:background 0.15s;">
+      <div style="width:40px;height:40px;border-radius:50%;background:#2a3942;display:flex;align-items:center;justify-content:center;color:#8696a0;flex-shrink:0;">
+        <span class="material-symbols-outlined" style="font-size:22px;">person</span>
       </div>
-      <div style="font-size:13px;color:var(--color-on-surface-variant);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:0.95;">
-        ${c.last_message_text}
+      <div style="flex:1;min-width:0;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:3px;">
+          <span style="color:#e9edef;font-weight:600;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${c.customer_name || c.phone}</span>
+          <span style="font-size:10px;font-weight:800;padding:2px 6px;border-radius:4px;background:${c.handling_state === 'AI_HANDLING' ? 'rgba(0,168,132,0.18)' : 'rgba(245,158,11,0.18)'};color:${c.handling_state === 'AI_HANDLING' ? '#00a884' : '#F59E0B'};border:1px solid ${c.handling_state === 'AI_HANDLING' ? 'rgba(0,168,132,0.4)' : 'rgba(245,158,11,0.4)'};">${c.handling_state === 'AI_HANDLING' ? 'AI' : 'STAFF'}</span>
+        </div>
+        <div style="font-size:12.5px;color:#8696a0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+          ${c.last_message_text || ''}
+        </div>
       </div>
     </div>
   `).join('');
 
   listEl.querySelectorAll('.ai-convo-item').forEach(el => {
     el.addEventListener('click', () => {
-      listEl.querySelectorAll('.ai-convo-item').forEach(x => x.style.background = 'transparent');
-      el.style.background = 'var(--color-surface-container-low)';
+      listEl.querySelectorAll('.ai-convo-item').forEach(x => {
+        x.classList.remove('active');
+        x.style.background = 'transparent';
+      });
+      el.classList.add('active');
+      el.style.background = '#2a3942';
       currentPhone = el.dataset.phone;
       loadConversation(currentPhone);
     });
@@ -377,20 +436,23 @@ async function loadConversation(phone, silent = false) {
   if (!headerEl || !listEl) return;
 
   if (convo) {
-    headerEl.querySelector('h2').textContent = convo.customer_name || convo.phone;
+    const titleEl = document.getElementById('ai-convo-header-title') || headerEl.querySelector('h2');
+    if (titleEl) titleEl.textContent = convo.customer_name || convo.phone;
+    const subEl = document.getElementById('ai-convo-header-sub');
+    if (subEl) subEl.textContent = convo.customer_name ? convo.phone : 'WhatsApp Customer';
     controlsEl.style.display = 'flex';
     if (convo.handling_state === 'AI_HANDLING') {
-      document.getElementById('btn-takeover').style.display = 'block';
+      document.getElementById('btn-takeover').style.display = 'flex';
       document.getElementById('btn-return-ai').style.display = 'none';
       inputAreaEl.style.display = 'none';
     } else {
       document.getElementById('btn-takeover').style.display = 'none';
-      document.getElementById('btn-return-ai').style.display = 'block';
+      document.getElementById('btn-return-ai').style.display = 'flex';
       inputAreaEl.style.display = 'flex';
     }
   }
 
-  const isScrolledToBottom = listEl.scrollHeight - listEl.clientHeight <= listEl.scrollTop + 10;
+  const isScrolledToBottom = listEl.scrollHeight - listEl.clientHeight <= listEl.scrollTop + 20;
 
   const fmtTime = ts => {
     if (!ts) return '';
@@ -399,15 +461,17 @@ async function loadConversation(phone, silent = false) {
 
   listEl.innerHTML = msgs.map(m => {
     const mine = !!m.is_from_me;
-    const bubbleStyle = mine
-      ? 'background:var(--color-primary-container);color:var(--color-on-primary-container);border-radius:18px 18px 4px 18px;'
-      : 'background:var(--color-surface-container-highest);color:var(--color-on-surface);border-radius:18px 18px 18px 4px;';
+    const bubbleBg = mine ? '#005c4b' : '#202c33';
+    const bubbleRadius = mine ? '8px 8px 2px 8px' : '8px 8px 8px 2px';
     const timeStr = fmtTime(m.timestamp);
     return `
-    <div class="ai-msg-wrap" data-msg-id="${m.id || ''}" style="align-self:${mine ? 'flex-end' : 'flex-start'};max-width:75%;display:flex;flex-direction:column;gap:0;position:relative;">
-      <div class="ai-bubble" style="padding:1px 8px 1px 10px;${bubbleStyle}white-space:pre-wrap;word-break:break-word;font-size:15px;line-height:1.15;display:inline-block;cursor:pointer;" title="Click to reply">
-        ${m.text}
-        <span style="font-size:10px;opacity:0.6;margin-left:6px;">${timeStr}</span>
+    <div class="ai-msg-wrap" data-msg-id="${m.id || ''}" style="align-self:${mine ? 'flex-end' : 'flex-start'};max-width:72%;display:flex;flex-direction:column;position:relative;">
+      <div class="ai-bubble" style="padding:6px 12px 6px 12px;background:${bubbleBg};color:#e9edef;border-radius:${bubbleRadius};box-shadow:0 1px 1px rgba(0,0,0,0.25);white-space:pre-wrap;word-break:break-word;font-size:14px;line-height:1.35;display:inline-block;cursor:pointer;" title="Click to reply">
+        <span>${m.text}</span>
+        <span style="font-size:10.5px;color:${mine ? 'rgba(233,237,239,0.65)' : '#8696a0'};margin-left:8px;display:inline-flex;align-items:center;gap:3px;float:right;margin-top:4px;">
+          ${timeStr}
+          ${mine ? '<span class="material-symbols-outlined" style="font-size:14px;color:#53bdeb;">done_all</span>' : ''}
+        </span>
       </div>
     </div>
   `;

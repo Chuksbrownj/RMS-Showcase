@@ -27,6 +27,9 @@ type LatenessEntry struct {
 	ScheduledEnd   string   `json:"scheduled_end,omitempty"`
 	EarlyLeaveMins int      `json:"early_leave_mins"`
 	IsEarlyLeave   bool     `json:"is_early_leave"`
+	ManualOverride bool     `json:"manual_override"`
+	OverrideReason string   `json:"override_reason,omitempty"`
+	OverrideBy     string   `json:"override_by,omitempty"`
 }
 
 // Lateness lists recorded late clock-ins for a month, scoped to the caller's
@@ -92,6 +95,9 @@ func (h *Handler) Lateness(c *fiber.Ctx) error {
 			ScheduledEnd:   sh.ScheduledEnd,
 			EarlyLeaveMins: sh.EarlyLeaveMins,
 			IsEarlyLeave:   sh.IsEarlyLeave,
+			ManualOverride: sh.ManualOverride,
+			OverrideReason: sh.OverrideReason,
+			OverrideBy:     sh.OverrideBy,
 		})
 	}
 

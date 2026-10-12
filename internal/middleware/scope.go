@@ -49,6 +49,15 @@ func (s *UserScope) CanAccessWorkspace(workspaceID string) bool {
 		}
 		return false
 	}
+	if s.Role == models.RoleManager {
+		if s.WorkspaceScope != "" && s.WorkspaceScope != "GLOBAL" {
+			return s.WorkspaceScope == workspaceID
+		}
+		if s.WorkspaceScope == "GLOBAL" || s.IsGlobal {
+			return true
+		}
+		return false
+	}
 	if s.IsGlobal {
 		return true
 	}
@@ -154,7 +163,7 @@ func ScopeGuard() fiber.Handler {
 
 		// Determine scope type based on role
 		switch scope.Role {
-		case models.RoleSuperadmin, models.RoleAdmin, models.RoleManager:
+		case models.RoleSuperadmin, models.RoleAdmin:
 			log.Printf("[SCOPE CHECK] Role: %s, Workspace: %s (from JWT)", scope.Role, scope.WorkspaceScope)
 			
 			// Global roles: can access all workspaces
@@ -164,11 +173,11 @@ func ScopeGuard() fiber.Handler {
 			if reqWsID != "" && models.IsValidWorkspace(models.WorkspaceID(reqWsID)) {
 				scope.IsGlobal = false
 				scope.WorkspaceScope = reqWsID
-				log.Printf("[SCOPE CHECK] Super Admin/Manager dynamically SCOPED to requested workspace via header: %s", scope.WorkspaceScope)
+				log.Printf("[SCOPE CHECK] Super Admin dynamically SCOPED to requested workspace via header: %s", scope.WorkspaceScope)
 			} else if scope.WorkspaceScope != "" {
 				// Workspace explicitly set in JWT - scope to that workspace for strict isolation
 				scope.IsGlobal = false
-				log.Printf("[SCOPE CHECK] Super Admin/Manager SCOPED to workspace: %s", scope.WorkspaceScope)
+				log.Printf("[SCOPE CHECK] Super Admin SCOPED to workspace: %s", scope.WorkspaceScope)
 				// Validate the workspace_id
 				if !models.IsValidWorkspace(models.WorkspaceID(scope.WorkspaceScope)) {
 					return fiber.NewError(fiber.StatusForbidden, "invalid workspace_id in token")
@@ -177,7 +186,33 @@ func ScopeGuard() fiber.Handler {
 				// No workspace_id in JWT - full global access
 				scope.IsGlobal = true
 				scope.WorkspaceScope = "" // Empty = global
-				log.Printf("[SCOPE CHECK] Super Admin/Manager GLOBAL access (no workspace in JWT)")
+				log.Printf("[SCOPE CHECK] Super Admin GLOBAL access (no workspace in JWT)")
+			}
+
+		case models.RoleManager:
+			log.Printf("[SCOPE CHECK] Manager Role: %s, Workspace: %s (from JWT)", scope.Role, scope.WorkspaceScope)
+			// Manager role is strictly scoped to their assigned workspace.
+			// A manager assigned to a specific workspace (e.g., "Restaurant") must only see
+			// and access data for that workspace.
+			if scope.WorkspaceScope != "" && scope.WorkspaceScope != "GLOBAL" {
+				scope.IsGlobal = false
+				// If a header was passed requesting another workspace, strictly reject it
+				reqWsID := c.Get("X-Workspace-ID")
+				if reqWsID != "" && reqWsID != scope.WorkspaceScope {
+					log.Printf("[SCOPE CHECK] Manager attempted access to unauthorized workspace %s (assigned: %s)", reqWsID, scope.WorkspaceScope)
+					return fiber.NewError(fiber.StatusForbidden, "access denied: manager is strictly scoped to workspace "+scope.WorkspaceScope)
+				}
+			} else if scope.WorkspaceScope == "GLOBAL" {
+				reqWsID := c.Get("X-Workspace-ID")
+				if reqWsID != "" && models.IsValidWorkspace(models.WorkspaceID(reqWsID)) {
+					scope.IsGlobal = false
+					scope.WorkspaceScope = reqWsID
+				} else {
+					scope.IsGlobal = true
+					scope.WorkspaceScope = ""
+				}
+			} else {
+				scope.IsGlobal = false
 			}
 
 		case models.RoleKitchenStaff:

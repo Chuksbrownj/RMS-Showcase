@@ -96,8 +96,19 @@ func (h *StaffHandler) List(c *fiber.Ctx) error {
 	log.Printf("[STAFF_HANDLER] List called! scope.Role=%s, callerID=%s", scope.Role, callerID)
 
 	switch scope.Role {
-	case models.RoleAdmin, models.RoleSuperadmin, models.RoleManager:
-		// full roster
+	case models.RoleAdmin, models.RoleSuperadmin:
+		// full roster with all profiles
+	case models.RoleManager:
+		// Managers see all regular staff members, but the superadmin profile must be
+		// filtered out and completely invisible to anyone with a manager role.
+		filtered := make([]models.StaffEmployee, 0, len(staff))
+		for _, s := range staff {
+			r := strings.ToUpper(strings.TrimSpace(s.Role))
+			if r != string(models.RoleAdmin) && r != string(models.RoleSuperadmin) {
+				filtered = append(filtered, s)
+			}
+		}
+		staff = filtered
 	default:
 		if callerID != "" {
 			for _, s := range staff {
@@ -110,28 +121,22 @@ func (h *StaffHandler) List(c *fiber.Ctx) error {
 	}
 
 	// Redact plaintext PINs before the list leaves the API.
-	// Management roles see every PIN (staff administration UI needs them);
-	// everyone else keeps only their own PIN so the client-side PIN-pad
-	// login/clock-in flow keeps working without exposing co-workers' PINs.
+	// Superadmin / Admin see every PIN; for managers and other staff,
+	// staff login PINs are completely hidden/omitted.
 	redactStaffPins(staff, callerID, scope.Role)
 
 	return c.JSON(fiber.Map{"staff": staff})
 }
 
 // redactStaffPins zeroes out plaintext PINs for staff the caller is not allowed
-// to see. Management roles (ADMIN/SUPERADMIN/MANAGER) may view every PIN;
-// everyone else keeps only their own record's PIN (needed for the client-side
-// PIN-pad login/clock-in flow) and cannot see co-workers' PINs. Empty strings
-// are omitted from the JSON response via the `pin,omitempty` tag.
+// to see. Superadmin / Admin may view PINs.
+// When a manager views the staff list, staff login PINs must be completely hidden/omitted.
 func redactStaffPins(staff []models.StaffEmployee, callerID string, callerRole models.Role) {
-	switch callerRole {
-	case models.RoleAdmin, models.RoleSuperadmin, models.RoleManager:
+	if callerRole == models.RoleAdmin || callerRole == models.RoleSuperadmin {
 		return
 	}
 	for i := range staff {
-		if callerID == "" || staff[i].ID != callerID {
-			staff[i].Pin = ""
-		}
+		staff[i].Pin = ""
 	}
 }
 

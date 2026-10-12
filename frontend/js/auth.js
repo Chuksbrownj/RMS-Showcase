@@ -91,7 +91,13 @@ export function getCurrentUser() {
     raw = sessionStorage.getItem(USER_DATA_KEY);
   }
   if (!raw) return null;
-  try { return JSON.parse(raw); } catch { return null; }
+  try {
+    const user = JSON.parse(raw);
+    if (user && !user.id && (user.sub || user.user_id)) {
+      user.id = user.sub || user.user_id;
+    }
+    return user;
+  } catch { return null; }
 }
 
 export function getRole() {
@@ -131,6 +137,7 @@ function decodeToken(token) {
       if (claims.role) {
         claims.role = ROLE_MAP[claims.role.toLowerCase()] || claims.role.toUpperCase();
       }
+      claims.id = claims.id || claims.sub || claims.user_id;
       return claims;
     }
     return null;
@@ -229,6 +236,10 @@ export async function login(username, pin, workspaceId) {
       pin: '0000',
       status: 'active'
     } : null);
+
+  if (employee && employee.status === 'inactive') {
+    throw new Error('Access Denied: Your account is inactive. Please contact the administrator.');
+  }
 
   let token = null;
   let shiftWindow = null;

@@ -13,7 +13,7 @@
 import { auditLogStore } from './utils/auditLogStore.js';
 import { listStaff, createStaff, updateStaff, deleteStaff, getSettings, updateSettings, getPublicStaffRoster } from './api.js';
 import { ws } from './ws.js';
-import { isAuthenticated, getToken, getWorkspaceId } from './auth.js';
+import { isAuthenticated, getToken, getWorkspaceId, getRole, Roles, getCurrentUser, clearSession } from './auth.js';
 
 /** Toast helper injected globally by main.js. Guarded so this module also loads standalone. */
 function showToast(message, type = 'info') {
@@ -358,6 +358,15 @@ class StaffStore {
     ws.on('STAFF_UPDATED', (payload) => this.handleRealtimeUpdate(payload));
     ws.on('SETTINGS_UPDATED', (payload) => this.handleSettingsUpdate(payload));
     ws.on('ROSTER_UPDATED', (payload) => this.handleRosterUpdate(payload));
+    ws.on('USER_CLOCKED_OUT', (payload) => {
+      if (payload && payload.user_id) {
+        if (this.state.clockedInStaff && this.state.clockedInStaff[payload.user_id]) {
+          delete this.state.clockedInStaff[payload.user_id];
+          this._save();
+          this._notify();
+        }
+      }
+    });
     
     // Auto-clockout and Z-Report reminders polling
     this._startAutoClockoutPolling();
@@ -367,9 +376,11 @@ class StaffStore {
     setInterval(() => {
       const now = new Date();
       const clockedIn = this.state.clockedInStaff || {};
+      const todayStr = now.toISOString().slice(0, 10);
+      const todaySchedule = this.getScheduleForDate(todayStr) || [];
       
       Object.entries(clockedIn).forEach(([id, data]) => {
-        if (data.clockOutTime || data.status === 'CLOSED') return;
+        if (!data || data.clockOutTime || data.status === 'CLOSED') return;
         
         const emp = this.getEmployeeById(id);
         if (!emp) return;
@@ -377,23 +388,115 @@ class StaffStore {
         const lastActive = new Date(data.lastActiveTime || data.clockInTime);
         const minsInactive = (now - lastActive) / 60000;
         
-        if (minsInactive >= 20) {
-          if (emp.is_cash_manager) {
+        // Resolve scheduled shift end
+        let scheduledEnd = data.scheduledEnd;
+        let scheduledStart = data.scheduledStart;
+        if (!scheduledEnd) {
+          const empShift = todaySchedule.find(s => s.employeeId === id || s.employeeName === emp.name);
+          if (empShift && empShift.endTime) {
+            scheduledEnd = empShift.endTime;
+            scheduledStart = empShift.startTime;
+          }
+        }
+        
+        let minsPastShiftEnd = 0;
+        if (scheduledEnd) {
+          const [eh, em] = scheduledEnd.split(':').map(Number);
+          const end = new Date(now);
+          end.setHours(eh, em, 0, 0);
+          if (scheduledStart) {
+            const [sh, sm] = scheduledStart.split(':').map(Number);
+            if (eh < sh || (eh === sh && em < sm)) {
+              // Overnight shift that crosses midnight
+              end.setDate(end.getDate() + 1);
+            }
+          }
+          if (now > end) {
+            minsPastShiftEnd = (now - end) / 60000;
+          }
+        }
+        
+        const shouldAutoClockout = minsPastShiftEnd >= 20 || minsInactive >= 20;
+        
+        if (shouldAutoClockout) {
+          if (this.isCashHandler(id)) {
+            // Only nag while a Z-Report is genuinely still owed. Once it is
+            // submitted, the only thing left is the fingerprint clock-out.
+            if (this._zReportPendingProbe && !this._zReportPendingProbe()) return;
             // Toast every 3 mins for cash handlers
             if (!data._lastToastTime || (now - new Date(data._lastToastTime)) / 60000 >= 3) {
               if (typeof window.showToast === 'function') {
-                window.showToast(`Reminder for ${emp.name}: Please submit the Z-Report!`, 'warning');
+                window.showToast(`Reminder for ${emp.name}: Shift ended over 20m ago. Please submit the Z-Report!`, 'warning');
               }
               data._lastToastTime = now.toISOString();
             }
           } else {
             // Auto clock-out regular staff
-            console.log(`[AutoClockout] Clocking out ${emp.name} after 20+ mins of inactivity.`);
+            console.log(`[AutoClockout] Clocking out ${emp.name} (Inactivity: ${Math.round(minsInactive)}m, Past End: ${Math.round(minsPastShiftEnd)}m)`);
             this.clockOut(id);
+            this._save();
+            this._notify();
+            
+            // 1. Tell backend to close shift
+            const token = getToken();
+            if (token) {
+              fetch('/api/v1/time/clock-out', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'Authorization': `Bearer ${token}`
+                },
+                body: JSON.stringify({ user_id: id, force: true })
+              }).catch(() => {});
+            }
+
+            // 2. Broadcast across WebSocket so remote terminals log out this staff member
+            try {
+              ws.send({
+                type: 'FORCE_LOGOUT',
+                payload: {
+                  user_id: id,
+                  reason: `Your shift ended at ${scheduledEnd || 'scheduled time'} and 20 minutes grace period has passed. You have been clocked out.`
+                }
+              });
+              ws.send({
+                type: 'USER_CLOCKED_OUT',
+                payload: { user_id: id }
+              });
+            } catch (_) {}
+            
+            // 3. Log them out of the POS terminal if active server
+            if (typeof window.posStore !== 'undefined' && window.posStore.getServer()?.id === id) {
+              window.posStore.clearServer();
+              const serverModal = document.getElementById('pos-server-switcher-modal');
+              if (serverModal) serverModal.style.display = 'none';
+              
+              const posEl = document.getElementById('screen-pos');
+              if (posEl && posEl.classList.contains('screen--active')) {
+                if (typeof window.updateServerPill === 'function') window.updateServerPill(posEl);
+                if (typeof window.updateTableInfo === 'function') window.updateTableInfo(posEl);
+              }
+            }
+
+            // 4. If current device is logged in as this staff member, kick out immediately to login screen!
+            const currentUser = getCurrentUser();
+            const currentId = currentUser?.id || currentUser?.sub || currentUser?.user_id;
+            if (currentId === id) {
+              if (typeof window.showToast === 'function') {
+                window.showToast(`Your shift ended at ${scheduledEnd || 'scheduled time'}. You have been automatically clocked out.`, 'error');
+              }
+              setTimeout(() => {
+                import('./auth.js').then(auth => {
+                  auth.clearSession();
+                  window.location.hash = '#/login';
+                  window.location.reload();
+                });
+              }, 400);
+            }
           }
         }
       });
-    }, 60000); // Check every minute
+    }, 15000); // Check every 15 seconds
   }
 
   async syncPublicRoster() {
@@ -535,6 +638,9 @@ class StaffStore {
               if (rolesData.permissionsByWorkspace && typeof rolesData.permissionsByWorkspace === 'object') {
                 this.state.permissionsByWorkspace = rolesData.permissionsByWorkspace;
               }
+              if (rolesData.staffPermissionOverrides && typeof rolesData.staffPermissionOverrides === 'object') {
+                this.state.staffPermissionOverrides = rolesData.staffPermissionOverrides;
+              }
               updated = true;
             }
           } catch (e) {
@@ -557,6 +663,22 @@ class StaffStore {
   }
 
   handleRealtimeUpdate(payload) {
+    if (!payload) return;
+    if (payload.reason === 'MANUAL_CLOCK_IN_OVERRIDE' && payload.staff_id) {
+      if (!this.state.clockedInStaff) this.state.clockedInStaff = {};
+      const todayStr = new Date().toISOString().slice(0, 10);
+      const todayShifts = this.getScheduleForDate(todayStr).filter(s => s.employeeId === payload.staff_id);
+      const shift = todayShifts[0] || null;
+      this.clockIn(payload.staff_id, 'OVERRIDE', shift);
+      if (this.state.clockedInStaff[payload.staff_id]) {
+        this.state.clockedInStaff[payload.staff_id].manualOverride = true;
+        this.state.clockedInStaff[payload.staff_id].overrideReason = payload.override_reason || 'Superadmin Manual Override';
+        this.state.clockedInStaff[payload.staff_id].overrideBy = payload.override_by || 'Superadmin';
+      }
+      this._save();
+      this._notify();
+      return;
+    }
     if (payload.action === 'deleted') {
       this.state.employees = this.state.employees.filter(e => e.id !== payload.id);
     } else {
@@ -618,6 +740,9 @@ class StaffStore {
           if (rolesData.permissionsByWorkspace && typeof rolesData.permissionsByWorkspace === 'object') {
             this.state.permissionsByWorkspace = rolesData.permissionsByWorkspace;
           }
+          if (rolesData.staffPermissionOverrides && typeof rolesData.staffPermissionOverrides === 'object') {
+            this.state.staffPermissionOverrides = rolesData.staffPermissionOverrides;
+          }
           updated = true;
         }
       } catch (err) {
@@ -668,6 +793,7 @@ class StaffStore {
         },
         rostersByWorkspace: {},
         publishMetaByWorkspace: {},
+        staffPermissionOverrides: {},
       };
       if (typeof localStorage === 'undefined') {
       return initial;
@@ -689,6 +815,7 @@ class StaffStore {
               permissionsByWorkspace: (parsed.permissionsByWorkspace && typeof parsed.permissionsByWorkspace === 'object') ? parsed.permissionsByWorkspace : initial.permissionsByWorkspace,
               rostersByWorkspace: (parsed.rostersByWorkspace && typeof parsed.rostersByWorkspace === 'object') ? parsed.rostersByWorkspace : initial.rostersByWorkspace,
               publishMetaByWorkspace: (parsed.publishMetaByWorkspace && typeof parsed.publishMetaByWorkspace === 'object') ? parsed.publishMetaByWorkspace : initial.publishMetaByWorkspace,
+              staffPermissionOverrides: (parsed.staffPermissionOverrides && typeof parsed.staffPermissionOverrides === 'object') ? parsed.staffPermissionOverrides : {},
             };
           }
         }
@@ -731,7 +858,8 @@ class StaffStore {
         rms_roles_data: JSON.stringify({
           roles: safeState.roles ?? [],
           rolePermissions: safeState.rolePermissions ?? {},
-          permissionsByWorkspace: safeState.permissionsByWorkspace ?? {}
+          permissionsByWorkspace: safeState.permissionsByWorkspace ?? {},
+          staffPermissionOverrides: safeState.staffPermissionOverrides ?? {}
         })
       });
     } catch (err) {
@@ -767,6 +895,20 @@ class StaffStore {
 
   getEmployeeById(id) {
     return this.state.employees.find(e => e.id === id) || null;
+  }
+
+  /**
+   * True when the staff member was marked Cash Handler / Z-Report Manager in the
+   * Staff Directory AND that designation applies to the given workspace
+   * (defaults to the active one). A Restaurant cash handler is not a cash handler
+   * in Bar & Grill; staff with no workspace or 'GLOBAL' apply everywhere.
+   */
+  isCashHandler(id, workspaceId = getWorkspaceId()) {
+    const emp = this.getEmployeeById(id);
+    if (!emp?.is_cash_manager) return false;
+    const ws = emp.workspace_id;
+    if (!ws || ws === 'GLOBAL' || !workspaceId) return true;
+    return ws === workspaceId;
   }
 
   getEmployeeByPin(pin) {
@@ -890,19 +1032,8 @@ class StaffStore {
   toggleEmployeeStatus(id) {
     const emp = this.getEmployeeById(id);
     if (!emp) return null;
-    emp.status = emp.status === 'active' ? 'inactive' : 'active';
-    this._notify();
-
-    try {
-      auditLogStore.logMutation({
-        action: 'UPDATE',
-        module: 'DIRECTORY',
-        target: { id, name: emp.name, entityType: 'EMPLOYEE' },
-        details: `Changed status to '${emp.status}'`
-      });
-    } catch (_) {}
-
-    return emp;
+    const nextStatus = emp.status === 'active' ? 'inactive' : 'active';
+    return this.updateEmployee(id, { status: nextStatus });
   }
 
   /* ── Roles ────────────────────────────────────────────────────────────── */
@@ -1044,6 +1175,7 @@ class StaffStore {
       }
     }
     this.state.schedule = this.state.schedule.filter(s => s.id !== shiftId);
+    this._save();
     this._notify();
 
     try {
@@ -1054,6 +1186,59 @@ class StaffStore {
         details: `Removed scheduled shift on ${targetShift ? targetShift.date : ''} for ${targetShift ? targetShift.employeeName : 'Staff'}`
       });
     } catch (_) {}
+
+    const empId = targetShift ? (targetShift.employeeId || targetShift.staff_id) : null;
+    const isSuperAdmin = getRole() === Roles.SUPERADMIN;
+
+    if (empId && isSuperAdmin) {
+      // 1. Clock out in local staff store if clocked in
+      if (this.isClockedIn(empId)) {
+        this.clockOut(empId);
+        this._save();
+      }
+
+      // 2. Broadcast FORCE_LOGOUT and USER_CLOCKED_OUT across WebSocket to kick remote sessions
+      try {
+        ws.send({
+          type: 'FORCE_LOGOUT',
+          payload: {
+            user_id: empId,
+            reason: 'Your shift was removed by Superadmin. You have been logged out.'
+          }
+        });
+        ws.send({
+          type: 'USER_CLOCKED_OUT',
+          payload: { user_id: empId }
+        });
+      } catch (_) {}
+
+      // 3. Close open shift on backend as well
+      const token = getToken();
+      if (token) {
+        fetch('/api/v1/time/clock-out', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${token}`
+          },
+          body: JSON.stringify({ user_id: empId, force: true })
+        }).catch(() => {});
+      }
+
+      // 4. If current device is logged in as this staff member, kick out immediately
+      const currentUser = getCurrentUser();
+      const currentId = currentUser?.id || currentUser?.sub || currentUser?.user_id;
+      if (currentId === empId) {
+        clearSession();
+        if (typeof window !== 'undefined' && window.posStore && typeof window.posStore.clearServer === 'function') {
+          window.posStore.clearServer();
+        }
+        if (typeof window !== 'undefined') {
+          window.location.hash = '#/login';
+          window.location.reload();
+        }
+      }
+    }
   }
 
   /**
@@ -1658,6 +1843,52 @@ class StaffStore {
   }
 
   /**
+   * Superadmin manual clock-in override.
+   * Clocks in an employee when biometric hardware is down or unreadable.
+   * @param {string} employeeId
+   * @param {string} reason
+   * @param {string} pin - optional 4-digit PIN when called from locked terminal
+   */
+  async overrideClockIn(employeeId, reason = 'Superadmin Manual Override', pin = '') {
+    if (!employeeId) throw new Error('Employee ID is required');
+    const { getToken } = await import('./auth.js');
+    const token = getToken();
+    const headers = { 'Content-Type': 'application/json' };
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+
+    const res = await fetch('/api/v1/time/clock-in-override', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        staff_id: employeeId,
+        reason: reason || 'Superadmin Manual Override',
+        superadmin_pin: pin || ''
+      })
+    });
+
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.message || data.error || 'Manual override failed');
+    }
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayShifts = this.getScheduleForDate(todayStr).filter(s => s.employeeId === employeeId);
+    const shift = todayShifts[0] || null;
+
+    if (!this.state.clockedInStaff) this.state.clockedInStaff = {};
+    this.clockIn(employeeId, 'OVERRIDE', shift);
+    if (this.state.clockedInStaff[employeeId]) {
+      this.state.clockedInStaff[employeeId].manualOverride = true;
+      this.state.clockedInStaff[employeeId].overrideReason = data.reason || reason || 'Superadmin Manual Override';
+      this.state.clockedInStaff[employeeId].overrideBy = data.override_by || 'Superadmin';
+    }
+    this._save();
+    this._notify();
+
+    return data;
+  }
+
+  /**
    * Clock out an active employee, ending the shift.
    *
    * This is the ONLY thing that makes a shift non-active. Until it runs, subsequent
@@ -1768,6 +1999,47 @@ class StaffStore {
   }
 
   /**
+   * Registers a probe the store can ask "is a Z-Report still owed?". Supplied by
+   * auditStore (which imports this store, so the dependency must point this way).
+   * @param {() => boolean} fn
+   */
+  setZReportPendingProbe(fn) {
+    this._zReportPendingProbe = typeof fn === 'function' ? fn : null;
+  }
+
+  /**
+   * Zero the shift-sales pill after a Z-Report closes the shift.
+   *
+   * The Z-Report covers the shared drawer, so the closing cash handler AND any
+   * other clocked-in cash handlers are reset. Regular waiters keep their personal
+   * tallies. The employee's clock-in record is kept: ending attendance is done
+   * with the fingerprint scanner, never here.
+   * @param {string[]} employeeIds Extra employee ids to reset (e.g. the closer)
+   */
+  resetShiftSalesForZReport(employeeIds = []) {
+    const clockedIn = this.state.clockedInStaff || {};
+    const targets = new Set((employeeIds || []).filter(Boolean));
+    Object.keys(clockedIn).forEach(id => {
+      if (this.isCashHandler(id)) targets.add(id);
+    });
+
+    const stamp = new Date().toISOString();
+    let changed = false;
+    targets.forEach(id => {
+      const rec = clockedIn[id];
+      if (!rec || rec.clockOutTime || rec.status === 'CLOSED') return;
+      rec.shiftSales = 0;
+      rec.orderCount = 0;
+      rec.lastZReportAt = stamp;
+      delete rec._lastToastTime;
+      changed = true;
+    });
+
+    if (changed) this._notify();
+    return changed;
+  }
+
+  /**
    * Record a sale amount under the active employee.
    * @param {string} employeeId
    * @param {number} amount
@@ -1842,6 +2114,101 @@ class StaffStore {
     if (normalizedRole === 'SUPERADMIN' || normalizedRole === 'ADMIN' || normalizedRole === 'ADMINISTRATOR') return true;
     const perms = this.getRolePermissions(workspaceId);
     return !!(perms[normalizedRole] && perms[normalizedRole][permissionKey]);
+  }
+
+  /**
+   * Per-person permission check: true when the person's ROLE has the permission
+   * (Roles & Permissions matrix) OR the superadmin granted it to this individual
+   * in the Staff Directory for the active workspace. Used e.g. to let one waiter
+   * (James) use the UJ Assistant without opening it to every waiter.
+   */
+  /**
+   * Per-person permission check:
+   * 1. Superadmin role always has all permissions (failsafe).
+   * 2. If the employee has an explicit override (true or false), that override
+   *    takes precedence over the role's default permission.
+   * 3. Otherwise, falls back to role-level permission matrix.
+   */
+  hasStaffPermission(employeeId, roleName, permissionKey, workspaceId = null) {
+    let resolvedId = employeeId ? String(employeeId) : '';
+    if (employeeId && !roleName) {
+      const emp = this.getEmployeeById(employeeId) || this.getActiveEmployees().find(e => e.name === employeeId);
+      if (emp) {
+        roleName = emp.role;
+        resolvedId = String(emp.id);
+      }
+    }
+    const normalizedRole = String(roleName || '').toUpperCase().trim();
+    if (normalizedRole === 'SUPERADMIN' || normalizedRole === 'ADMIN' || normalizedRole === 'ADMINISTRATOR') return true;
+
+    // Check specific employee override first (explicit true OR explicit false)
+    const override = this.getStaffPermissionOverride(resolvedId, permissionKey, workspaceId);
+    if (typeof override === 'boolean') {
+      return override;
+    }
+
+    // Fall back to role-level permission matrix
+    return this.hasPermission(roleName, permissionKey, workspaceId);
+  }
+
+  getStaffPermissionOverride(employeeId, permissionKey, workspaceId = null) {
+    if (!employeeId) return undefined;
+    const empIdStr = String(employeeId);
+    const ws = workspaceId !== null ? workspaceId : (getWorkspaceId() || '');
+    const overrides = this.state.staffPermissionOverrides || {};
+
+    // 1. Check workspace-specific override first if set
+    if (ws && overrides[ws]) {
+      const wsEmp = overrides[ws][empIdStr] || overrides[ws][employeeId];
+      if (wsEmp && typeof wsEmp[permissionKey] === 'boolean') {
+        return wsEmp[permissionKey];
+      }
+    }
+    // 2. Check direct employee-level override
+    const directEmp = overrides[empIdStr] || overrides[employeeId];
+    if (directEmp && typeof directEmp[permissionKey] === 'boolean') {
+      return directEmp[permissionKey];
+    }
+    // 3. Check empty string / global workspace
+    if (overrides['']) {
+      const globalEmp = overrides[''][empIdStr] || overrides[''][employeeId];
+      if (globalEmp && typeof globalEmp[permissionKey] === 'boolean') {
+        return globalEmp[permissionKey];
+      }
+    }
+    return undefined;
+  }
+
+  setStaffPermissionOverride(employeeId, permissionKey, isGranted, workspaceId = null) {
+    if (!employeeId) return;
+    const empIdStr = String(employeeId);
+    const ws = workspaceId !== null ? workspaceId : (getWorkspaceId() || '');
+    if (!this.state.staffPermissionOverrides) this.state.staffPermissionOverrides = {};
+
+    const granted = !!isGranted;
+
+    // Store in root employee map (so it is accessible anywhere)
+    if (!this.state.staffPermissionOverrides[empIdStr]) {
+      this.state.staffPermissionOverrides[empIdStr] = {};
+    }
+    this.state.staffPermissionOverrides[empIdStr][permissionKey] = granted;
+    if (employeeId !== empIdStr) {
+      if (!this.state.staffPermissionOverrides[employeeId]) this.state.staffPermissionOverrides[employeeId] = {};
+      this.state.staffPermissionOverrides[employeeId][permissionKey] = granted;
+    }
+
+    // Also store in workspace-nested map
+    if (ws) {
+      if (!this.state.staffPermissionOverrides[ws]) this.state.staffPermissionOverrides[ws] = {};
+      if (!this.state.staffPermissionOverrides[ws][empIdStr]) this.state.staffPermissionOverrides[ws][empIdStr] = {};
+      this.state.staffPermissionOverrides[ws][empIdStr][permissionKey] = granted;
+    }
+    if (!this.state.staffPermissionOverrides['']) this.state.staffPermissionOverrides[''] = {};
+    if (!this.state.staffPermissionOverrides[''][empIdStr]) this.state.staffPermissionOverrides[''][empIdStr] = {};
+    this.state.staffPermissionOverrides[''][empIdStr][permissionKey] = granted;
+
+    this._save();
+    this._notify();
   }
 
   /**

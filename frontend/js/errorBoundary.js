@@ -38,7 +38,7 @@ export async function clearAppCacheAndReload() {
   }
 
   window.location.hash = '#/login';
-  window.location.reload();
+  window.location.href = window.location.origin + window.location.pathname + '?fresh=' + Date.now() + window.location.hash;
 }
 
 /**

@@ -977,6 +977,31 @@ class PosStore {
     this._notify();
   }
 
+  clearServer() {
+    this.state.activeServer = null;
+    this.state._serverName = null;
+    
+    // Attempt to pick another active staff if one exists
+    if (typeof staffStore !== 'undefined' && staffStore) {
+      const clockedIn = staffStore.getState().clockedInStaff || {};
+      const activeStaff = Object.values(clockedIn).filter(s => !s.clockOutTime && s.status !== 'CLOSED');
+      if (activeStaff.length > 0) {
+        const next = activeStaff[0];
+        const emp = staffStore.getEmployeeById(next.employeeId);
+        if (emp) {
+          this.state.activeServer = {
+            id: emp.id,
+            name: emp.name,
+            role: emp.role,
+          };
+          this.state._serverName = emp.name;
+        }
+      }
+    }
+    
+    this._notify();
+  }
+
   getServer() {
     if (this.state.activeServer) return this.state.activeServer;
 

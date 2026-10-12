@@ -194,3 +194,32 @@
   /* --- Touch Targets --- */
   --hit-target: 44px;
 }
+
+/* --- Mobile Typography & Spacing Optimization --- */
+@media (max-width: 767px) {
+  :root {
+    --text-headline-xl-size:   24px;
+    --text-headline-xl-lh:     32px;
+    --text-headline-lg-size:   20px;
+    --text-headline-lg-lh:     28px;
+    --text-headline-sm-size:   16px;
+    --text-headline-sm-lh:     24px;
+    --text-body-md-size:       14px;
+    --text-body-md-lh:         20px;
+    --text-body-sm-size:       12px;
+    --text-body-sm-lh:         16px;
+    --text-label-md-size:      10px;
+    --text-label-md-lh:        14px;
+    --text-price-size:         16px;
+    --text-price-lh:           20px;
+
+    --sp-container-margin: 12px;
+    --sp-gutter:           12px;
+    --sp-card-padding:     12px;
+    --sp-gap-sm:           6px;
+    --sp-gap-md:           10px;
+    --sp-gap-lg:           16px;
+
+    --hit-target:          36px;
+  }
+}

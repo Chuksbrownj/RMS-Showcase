@@ -29,6 +29,11 @@ type Shift struct {
 	EarlyLeaveMins int    `json:"early_leave_mins"`
 	IsEarlyLeave   bool   `json:"is_early_leave"`
 	IsResume       bool   `json:"is_resume,omitempty"`
+
+	// Manual override fields
+	ManualOverride bool   `json:"manual_override"`
+	OverrideReason string `json:"override_reason,omitempty"`
+	OverrideBy     string `json:"override_by,omitempty"`
 }
 
 // ClockInMeta is the lateness context a client reports when it records a genuine
@@ -40,6 +45,11 @@ type ClockInMeta struct {
 	ShiftLabel     string `json:"shift_label,omitempty"`
 	ScheduledStart string `json:"scheduled_start,omitempty"`
 	ScheduledEnd   string `json:"scheduled_end,omitempty"`
+
+	// Manual override metadata
+	ManualOverride bool   `json:"manual_override"`
+	OverrideReason string `json:"override_reason,omitempty"`
+	OverrideBy     string `json:"override_by,omitempty"`
 }
 
 // ClockInGraceMinutes is how long BEFORE a scheduled shift start a staff member

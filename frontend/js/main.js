@@ -4,6 +4,19 @@
  */
 
 import { initRouter, route, navigate } from './router.js?v=2';
+
+// Global fetch override to always send cookies for Cloudflare quick tunnels
+const originalFetch = window.fetch;
+window.fetch = async function(resource, config) {
+  if (resource instanceof Request) {
+    return originalFetch.call(this, resource, config);
+  }
+  const newConfig = config ? { ...config } : {};
+  if (!newConfig.credentials) {
+    newConfig.credentials = 'same-origin';
+  }
+  return originalFetch.call(this, resource, newConfig);
+};
 import { ws } from './ws.js';
 import { getCurrentUser, clearSession, Roles, isAuthenticated, getToken } from './auth.js';
 import { inventoryStore } from './inventoryStore.js';
@@ -12,8 +25,8 @@ window.posStore = posStore; // Expose globally for notification listeners
 import { kdsStore } from './kdsStore.js';
 window.kdsStore = kdsStore;
 import { transactionStore } from './transactionStore.js';
-import { addItemToActiveCart, setGridSearch } from './screens/pos.js';
-import { staffStore } from './staffStore.js?v=20261006_5';
+import { addItemToActiveCart, setGridSearch } from './screens/pos.js?v=20261011_2';
+import { staffStore } from './staffStore.js?v=20261012_2';
 import { showConfirm } from './utils/confirm.js';
 import { formatCurrency } from './formatCurrency.js';
 import { setupGlobalErrorBoundary } from './errorBoundary.js';
@@ -31,18 +44,18 @@ import { notificationStore } from './notificationStore.js';
 window.navigate = navigate;
 
 // Screens
-import { mountLogin } from './screens/login.js';
-import { mountPos } from './screens/pos.js';
-import { mountKds } from './screens/kds.js?v=2';
+import { mountLogin } from './screens/login.js?v=20261012_2';
+import { mountPos } from './screens/pos.js?v=20261011_2';
+import { mountKds } from './screens/kds.js?v=20261011_3';
 import { mountCfd } from './screens/cfd.js';
 import { mountDashboard } from './screens/dashboard.js';
 import { mountInventory } from './screens/inventory.js';
-import { mountStaff } from './screens/staff.js?v=20261006_5';
-import { mountTables } from './screens/tables.js';
+import { mountStaff } from './screens/staff.js?v=20261012_2';
+import { mountTables } from './screens/tables.js?v=20261011_3';
 import { mountSettings } from './screens/settings.js';
 import { mountTransactions } from './screens/transactions.js';
 import { mountSuperAdminDashboard } from './screens/superadmin-dashboard.js';
-import { mountAiAssistant } from './screens/ai_assistant.js';
+import { mountAiAssistant } from './screens/ai_assistant.js?v=20261011_3';
 // Components
 import { mountWorkspaceSelector } from './components/workspaceSelector.js';
 
@@ -101,7 +114,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   route('settings', mountSettings, [Roles.SUPERADMIN]);
   route('transactions', mountTransactions, [Roles.MANAGER, Roles.SUPERADMIN]);
   route('superadmin-dashboard', mountSuperAdminDashboard, [Roles.SUPERADMIN]);
-  route('ai', mountAiAssistant, [Roles.MANAGER, Roles.SUPERADMIN]);
+  route('ai', mountAiAssistant);
 
   // 2. Setup Global Refresh Button
   const globalRefreshBtn = document.getElementById('global-refresh-btn');
@@ -137,7 +150,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       const origText = headerTimeclockBtn.innerHTML;
       headerTimeclockBtn.innerHTML = '<span class="material-symbols-outlined" style="font-size: 18px; animation: spin 1s linear infinite;">hourglass_empty</span> Scanning...';
       
-      showToast('Hardware Scanner Active: Place your finger firmly on the ZKTeco scanner.', 'info', 5000);
+      showToast('Hardware Scanner Active: Place your finger firmly on the ZKTeco scanner.', 'info');
       
       try {
         const res = await fetch('/api/v1/time/clock-in-biometric', { method: 'POST' });
@@ -148,12 +161,12 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
         
         if (data.clocked_out) {
-          showToast(`Clocked out successfully for ${data.staff?.name || ''}.`, 'success', 6000);
+          showToast(`Clocked out successfully for ${data.staff?.name || ''}.`, 'success');
         } else {
-          showToast(`Clocked in successfully for ${data.staff?.name || ''}.`, 'success', 6000);
+          showToast(`Clocked in successfully for ${data.staff?.name || ''}.`, 'success');
         }
       } catch (err) {
-        showToast(err.message, 'error', 6000);
+        showToast(err.message, 'error');
       } finally {
         headerTimeclockBtn.disabled = false;
         headerTimeclockBtn.innerHTML = origText;
@@ -163,12 +176,27 @@ document.addEventListener('DOMContentLoaded', async () => {
 
 
   // 3. Setup Pull-to-Refresh Gesture
-  let touchStartY = 0;
-  let touchMoveY = 0;
-  const ptrIndicator = document.getElementById('ptr-indicator');
-  const ptrIcon = document.getElementById('ptr-icon');
-  const PTR_THRESHOLD = 80;
+  let dragStartY = 0;
+  let currentDragY = 0;
+  let isDragging = false;
   let isPtrTriggered = false;
+  const PTR_THRESHOLD = 75;
+
+  const ptrIndicator = document.getElementById('ptr-indicator');
+  const ptrPill = document.getElementById('ptr-pill');
+  const ptrIcon = document.getElementById('ptr-icon');
+  const ptrText = document.getElementById('ptr-text');
+  const ptrBrand = document.getElementById('ptr-brand');
+  const ptrLogoImg = document.getElementById('ptr-logo-img');
+
+  function getAnimatableContainers() {
+    const containers = [];
+    const shell = document.querySelector('.app-shell');
+    if (shell) containers.push(shell);
+    const skeleton = document.getElementById('app-skeleton');
+    if (skeleton && skeleton.style.display !== 'none') containers.push(skeleton);
+    return containers;
+  }
 
   function isAtTop(el) {
     let current = el;
@@ -180,110 +208,263 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   function handlePtrStart(y) {
-    touchStartY = y;
+    dragStartY = y;
+    currentDragY = y;
+    isDragging = true;
     isPtrTriggered = false;
+
+    // Reset transitions for instantaneous, snappy touch/drag tracking
+    const containers = getAnimatableContainers();
+    containers.forEach(el => {
+      el.style.transition = 'none';
+    });
     if (ptrIndicator) {
-      document.body.style.transition = 'none';
       ptrIndicator.style.transition = 'none';
-      if(ptrIcon) ptrIcon.style.transition = 'none';
+    }
+    if (ptrIcon) {
+      ptrIcon.style.transition = 'none';
+      ptrIcon.classList.remove('ptr-icon--spinning');
+    }
+    if (ptrPill) {
+      ptrPill.classList.remove('ptr-pill--active');
+    }
+    if (ptrText) {
+      ptrText.textContent = 'Pull down to refresh';
+      ptrText.style.color = '#ffffff';
     }
   }
 
   function handlePtrMove(y, e) {
-    if (touchStartY === 0) return;
-    touchMoveY = y;
-    const pullDistance = touchMoveY - touchStartY;
+    if (!isDragging || dragStartY === 0) return;
+    currentDragY = y;
+    const pullDistance = currentDragY - dragStartY;
 
     if (pullDistance > 0 && isAtTop(e.target)) {
       if (e.cancelable) e.preventDefault();
-      
-      const limitedDistance = Math.min(pullDistance * 0.4, 120);
-      
-      // Move the ENTIRE APP down
-      document.body.style.transform = `translateY(${limitedDistance}px)`;
 
+      // Smooth damped curve for dragging the whole app down
+      const limitedAppDistance = Math.min(pullDistance * 0.45, 95);
+
+      // 1. Visually drag the ENTIRE APP down!
+      const containers = getAnimatableContainers();
+      containers.forEach(el => {
+        el.style.transform = `translateY(${limitedAppDistance}px)`;
+      });
+
+      // 2. Animate the UJ Kitchen pill indicator dropping into view
       if (ptrIndicator) {
-        ptrIndicator.style.opacity = Math.min(pullDistance / PTR_THRESHOLD, 1);
-        // Do not move the indicator's Top because it moves with the body!
-        // We just rotate the icon.
-        if(ptrIcon) ptrIcon.style.transform = `rotate(${limitedDistance * 4}deg)`;
+        const progress = Math.min(pullDistance / PTR_THRESHOLD, 1);
+        // Indicator starts at -80px and slides smoothly into view (+12px)
+        const indicatorY = -80 + (progress * 92) + Math.max(0, (pullDistance - PTR_THRESHOLD) * 0.15);
+        ptrIndicator.style.transform = `translateY(${Math.min(indicatorY, 32)}px)`;
+        ptrIndicator.style.opacity = `${Math.min(progress * 1.25, 1)}`;
       }
 
-      if (pullDistance > PTR_THRESHOLD) {
-        isPtrTriggered = true;
-      } else {
-        isPtrTriggered = false;
+      // 3. Rotate refresh icon smoothly
+      if (ptrIcon) {
+        ptrIcon.style.transform = `rotate(${pullDistance * 3.6}deg)`;
       }
+
+      // 4. Threshold trigger state
+      if (pullDistance >= PTR_THRESHOLD) {
+        if (!isPtrTriggered) {
+          isPtrTriggered = true;
+          if (ptrText) {
+            ptrText.textContent = 'Release to refresh';
+            ptrText.style.color = '#FFB703';
+          }
+          if (ptrPill) {
+            ptrPill.classList.add('ptr-pill--active');
+          }
+        }
+      } else {
+        if (isPtrTriggered) {
+          isPtrTriggered = false;
+          if (ptrText) {
+            ptrText.textContent = 'Pull down to refresh';
+            ptrText.style.color = '#ffffff';
+          }
+          if (ptrPill) {
+            ptrPill.classList.remove('ptr-pill--active');
+          }
+        }
+      }
+    } else if (pullDistance < 0) {
+      // Swiped up while dragging: reset
+      isDragging = false;
+      dragStartY = 0;
+      resetPtrVisuals();
     }
   }
 
   async function handlePtrEnd() {
-    if (touchStartY === 0) return;
+    if (!isDragging && dragStartY === 0) return;
+    isDragging = false;
 
-    document.body.style.transition = 'transform 0.3s cubic-bezier(0.25, 0.8, 0.25, 1)';
-    if (ptrIndicator) {
-      ptrIndicator.style.transition = 'opacity 0.3s';
-      if(ptrIcon) ptrIcon.style.transition = 'transform 0.3s';
-      
-      if (isPtrTriggered) {
-        if(ptrIcon) ptrIcon.style.transform = 'rotate(1080deg)';
-        
-        try {
-          if (navigator.serviceWorker) {
-            const reg = await navigator.serviceWorker.getRegistration();
-            if (reg && reg.waiting) {
-              reg.waiting.postMessage({ type: 'SKIP_WAITING' });
-            }
-          }
-          window.location.reload();
-        } catch (err) {
-          window.location.reload();
-        }
-      } else {
-        document.body.style.transform = 'translateY(0px)';
-        ptrIndicator.style.opacity = '0';
+    const containers = getAnimatableContainers();
+
+    if (isPtrTriggered) {
+      // Hold app in refreshing state
+      containers.forEach(el => {
+        el.style.transition = 'transform 0.25s cubic-bezier(0.2, 0.9, 0.3, 1)';
+        el.style.transform = 'translateY(65px)';
+      });
+
+      if (ptrIndicator) {
+        ptrIndicator.style.transition = 'transform 0.25s cubic-bezier(0.2, 0.9, 0.3, 1), opacity 0.25s ease';
+        ptrIndicator.style.transform = 'translateY(14px)';
+        ptrIndicator.style.opacity = '1';
       }
+
+      if (ptrPill) {
+        ptrPill.classList.add('ptr-pill--active');
+      }
+
+      if (ptrText) {
+        ptrText.textContent = 'Refreshing UJ Kitchen...';
+        ptrText.style.color = '#FFB703';
+      }
+
+      if (ptrIcon) {
+        ptrIcon.classList.add('ptr-icon--spinning');
+      }
+
+      try {
+        if ('caches' in window) {
+          const cacheNames = await caches.keys();
+          await Promise.all(cacheNames.map(name => caches.delete(name)));
+        }
+        if (navigator.serviceWorker) {
+          const reg = await navigator.serviceWorker.getRegistration();
+          if (reg && reg.waiting) {
+            reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+          }
+        }
+      } catch (err) {
+        console.warn('PTR refresh cache error:', err);
+      }
+
+      setTimeout(() => {
+        window.location.reload();
+      }, 450);
+
     } else {
-       document.body.style.transform = 'translateY(0px)';
+      // Smoothly spring back to normal
+      resetPtrVisuals();
     }
-    
-    touchStartY = 0;
-    touchMoveY = 0;
+
+    dragStartY = 0;
+    currentDragY = 0;
     isPtrTriggered = false;
   }
 
-    // Touch Events
+  function resetPtrVisuals() {
+    const containers = getAnimatableContainers();
+    containers.forEach(el => {
+      el.style.transition = 'transform 0.35s cubic-bezier(0.175, 0.885, 0.32, 1.275)';
+      el.style.transform = 'translateY(0px)';
+    });
+
+    if (ptrIndicator) {
+      ptrIndicator.style.transition = 'transform 0.3s ease-out, opacity 0.25s ease-out';
+      ptrIndicator.style.transform = 'translateY(-80px)';
+      ptrIndicator.style.opacity = '0';
+    }
+
+    if (ptrIcon) {
+      ptrIcon.style.transition = 'transform 0.3s ease-out';
+      ptrIcon.style.transform = 'rotate(0deg)';
+      ptrIcon.classList.remove('ptr-icon--spinning');
+    }
+
+    if (ptrPill) {
+      ptrPill.classList.remove('ptr-pill--active');
+    }
+
+    if (ptrText) {
+      ptrText.textContent = 'Pull down to refresh';
+      ptrText.style.color = '#ffffff';
+    }
+  }
+
+  // Touch Events
   document.addEventListener('touchstart', (e) => {
-    if (isAtTop(e.target)) {
+    if (e.touches.length === 1 && isAtTop(e.target)) {
       handlePtrStart(e.touches[0].clientY);
     } else {
-      touchStartY = 0;
+      dragStartY = 0;
+      isDragging = false;
     }
   }, { passive: true });
 
   document.addEventListener('touchmove', (e) => {
-    handlePtrMove(e.touches[0].clientY, e);
+    if (isDragging && e.touches.length === 1) {
+      handlePtrMove(e.touches[0].clientY, e);
+    }
   }, { passive: false });
 
-  document.addEventListener('touchend', handlePtrEnd);
+  document.addEventListener('touchend', () => {
+    if (isDragging) {
+      handlePtrEnd();
+    }
+  });
 
-  // Wheel Events (Trackpad "pull down" using two fingers)
+  document.addEventListener('touchcancel', () => {
+    if (isDragging) {
+      isDragging = false;
+      dragStartY = 0;
+      resetPtrVisuals();
+    }
+  });
+
+  // Mouse Drag Events (Desktop click-and-drag down)
+  let isMouseDragging = false;
+  document.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    if (e.target.closest('button, input, select, textarea, a, .modal, .modal-backdrop, #notification-dropdown, [contenteditable="true"]')) {
+      return;
+    }
+    if (isAtTop(e.target) && e.clientY <= 150) {
+      isMouseDragging = true;
+      handlePtrStart(e.clientY);
+    }
+  });
+
+  document.addEventListener('mousemove', (e) => {
+    if (isMouseDragging) {
+      handlePtrMove(e.clientY, e);
+    }
+  });
+
+  document.addEventListener('mouseup', () => {
+    if (isMouseDragging) {
+      isMouseDragging = false;
+      handlePtrEnd();
+    }
+  });
+
+  // Trackpad Two-Finger Pull Down
   let wheelAccumulator = 0;
   let wheelTimer = null;
   document.addEventListener('wheel', (e) => {
-    // e.deltaY is negative when scrolling up (pulling down on trackpad)
     if (e.deltaY < 0 && isAtTop(e.target)) {
-      if (touchStartY === 0) {
+      if (!isDragging) {
         handlePtrStart(0);
         wheelAccumulator = 0;
       }
-      wheelAccumulator += Math.abs(e.deltaY);
+      wheelAccumulator += Math.abs(e.deltaY) * 0.7;
       handlePtrMove(wheelAccumulator, e);
 
       clearTimeout(wheelTimer);
       wheelTimer = setTimeout(() => {
         handlePtrEnd();
-      }, 150);
+        wheelAccumulator = 0;
+      }, 180);
+    } else if (e.deltaY > 0 && isDragging) {
+      clearTimeout(wheelTimer);
+      isDragging = false;
+      wheelAccumulator = 0;
+      resetPtrVisuals();
     }
   }, { passive: false });
 
@@ -337,6 +518,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   // 4. Bind Global UI
   bindGlobalEvents();
   updateGlobalUI();
+  updateNotificationUI();
 
   // Auto-sync when WebSocket reconnects
   let hasConnectedOnce = false;
@@ -488,7 +670,213 @@ function updateBrandUI() {
       badge.style.display = 'none';
     }
   }
+
+  // ── Pull-to-Refresh Brand Badge ──
+  const ptrBrand = document.getElementById('ptr-brand');
+  const ptrLogoImg = document.getElementById('ptr-logo-img');
+  if (ptrBrand) {
+    ptrBrand.textContent = hasName ? name : 'UJ Kitchen & Bar';
+  }
+  if (ptrLogoImg) {
+    ptrLogoImg.src = hasLogo ? logo : '/img/uj-logo.png';
+  }
 }
+
+/* ── Notification UI ────────────────────────────────────────────────────── */
+
+export const updateNotificationUI = function () {
+  if (typeof window.notificationStore === 'undefined') return;
+
+  const notifications = window.notificationStore.notifications || [];
+  const badge = document.getElementById('notification-badge');
+  const countText = document.getElementById('notification-count-text');
+  const listEl = document.getElementById('notification-list');
+
+  if (!badge || !listEl || !countText) return;
+
+  if (notifications.length > 0) {
+    badge.style.display = 'flex';
+    badge.textContent = notifications.length;
+    countText.textContent = `${notifications.length} New`;
+  } else {
+    badge.style.display = 'none';
+    countText.textContent = `0 New`;
+  }
+
+  if (notifications.length === 0) {
+    listEl.innerHTML = `<div style="padding:24px; text-align:center; color:var(--color-on-surface-variant); font-size:12px;">No new notifications.</div>`;
+    return;
+  }
+
+  listEl.innerHTML = notifications.map(notif => {
+    const timeStr = new Date(notif.created_at || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+
+    // ── Icon & colour by type / severity ─────────────────────────────────
+    const typeIconMap = {
+      order:       { icon: 'receipt_long',   color: '#3B82F6', bg: 'rgba(59,130,246,0.1)' },
+      inventory:   { icon: 'inventory_2',    color: '#FFB703', bg: 'rgba(255,184,3,0.1)' },
+      staff:       { icon: 'badge',          color: '#8B5CF6', bg: 'rgba(139,92,246,0.1)' },
+      transaction: { icon: 'payments',       color: '#10B981', bg: 'rgba(16,185,129,0.1)' },
+      table:       { icon: 'table_bar',      color: '#F59E0B', bg: 'rgba(245,158,11,0.1)' },
+      printer:     { icon: 'print',          color: '#EF4444', bg: 'rgba(239,68,68,0.1)' },
+    };
+
+    const typeMeta = typeIconMap[notif.type] || { icon: 'notifications', color: 'var(--color-primary)', bg: 'rgba(74,207,142,0.1)' };
+    let { icon, color, bg } = typeMeta;
+
+    // Severity overrides colour
+    if (notif.severity === 'WARNING') { color = '#FFB703'; bg = 'rgba(255,184,3,0.1)'; icon = icon || 'warning'; }
+    if (notif.severity === 'CRITICAL') { color = '#EF4444'; bg = 'rgba(239,68,68,0.1)'; icon = 'error'; }
+
+    // Human-readable type label
+    const typeLabel = {
+      order:       'ORDER',
+      inventory:   'INVENTORY',
+      staff:       'STAFF',
+      transaction: 'TRANSACTION',
+      table:       'TABLE',
+      printer:     'PRINTER',
+    }[notif.type] || (notif.type || 'ALERT').toUpperCase();
+
+    return `
+        <div class="notification-item" data-id="${notif.id}" style="padding:12px 16px; border-bottom:1px solid var(--color-surface-container-high); cursor:pointer; display:flex; gap:12px; align-items:flex-start; transition:background 0.2s; position:relative; overflow:hidden; touch-action:pan-y; flex-shrink: 0;">
+          <div style="width:36px; height:36px; border-radius:50%; background:${bg}; color:${color}; display:flex; align-items:center; justify-content:center; flex-shrink:0;">
+            <span class="material-symbols-outlined" style="font-size:18px;">${icon}</span>
+          </div>
+          <div style="flex:1;">
+            <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+              <span style="font-weight:700; font-size:13px; color:var(--color-on-surface);">${typeLabel}</span>
+              <span style="font-size:10px; color:var(--color-on-surface-variant);">${timeStr}</span>
+            </div>
+            <div style="font-size:12px; color:var(--color-on-surface-variant); margin-bottom:8px;">${notif.message}</div>
+          </div>
+          <div class="notification-close" data-id="${notif.id}" style="color:var(--color-on-surface-variant); font-size:16px; cursor:pointer; padding:4px;">
+            <span class="material-symbols-outlined" style="font-size:16px;">close</span>
+          </div>
+        </div>
+      `;
+  }).join('');
+
+  // Bind interactions on each notification item
+  listEl.querySelectorAll('.notification-item').forEach(itemEl => {
+    // ── Hover tint ──────────────────────────────────────────────────────
+    itemEl.addEventListener('mouseover', () => {
+      if (!itemEl._swiping) itemEl.style.background = 'var(--color-surface-container-low)';
+    });
+    itemEl.addEventListener('mouseout', () => {
+      if (!itemEl._swiping) itemEl.style.background = 'transparent';
+    });
+
+    // ── Click → route & dismiss ─────────────────────────────────────────
+    itemEl.addEventListener('click', (e) => {
+      if (itemEl._swipeDismissed) return;
+      if (e.target.closest('.notification-close')) return;
+      document.getElementById('notification-dropdown').style.display = 'none';
+      const id = itemEl.dataset.id;
+      const notif = notifications.find(n => n.id === id);
+      if (notif && window.NotificationRouter) {
+        window.NotificationRouter.route(notif);
+        window.notificationStore.markAsRead(id);
+      }
+    });
+
+    // ── Close button ────────────────────────────────────────────────────
+    const closeBtn = itemEl.querySelector('.notification-close');
+    if (closeBtn) {
+      closeBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        _dismissNotifEl(itemEl, closeBtn.dataset.id);
+      });
+    }
+
+    // ── Swipe-to-dismiss (pointer events — works on touch & mouse) ───────
+    const SWIPE_THRESHOLD = 70;   // px needed to confirm dismiss
+    const SWIPE_SPEED     = 0.25; // transition seconds for the slide-out
+    let startX = 0;
+    let currentX = 0;
+    let isDragging = false;
+
+    itemEl.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('.notification-close')) return;
+      startX = e.clientX;
+      currentX = 0;
+      isDragging = true;
+      itemEl._swiping = false;
+      itemEl.setPointerCapture(e.pointerId);
+      itemEl.style.transition = 'none';
+      itemEl.style.userSelect = 'none';
+    });
+
+    itemEl.addEventListener('pointermove', (e) => {
+      if (!isDragging) return;
+      currentX = e.clientX - startX;
+      if (Math.abs(currentX) > 8) {
+        itemEl._swiping = true;
+        itemEl.style.background = 'transparent';
+        itemEl.style.transform = `translateX(${currentX}px)`;
+        // Fade as it moves out
+        const ratio = Math.min(Math.abs(currentX) / SWIPE_THRESHOLD, 1);
+        itemEl.style.opacity = String(1 - ratio * 0.6);
+      }
+    });
+
+    itemEl.addEventListener('pointerup', () => {
+      if (!isDragging) return;
+      isDragging = false;
+      itemEl.style.userSelect = '';
+
+      if (Math.abs(currentX) >= SWIPE_THRESHOLD) {
+        // Crossed threshold — slide fully off and dismiss
+        const dir = currentX > 0 ? 1 : -1;
+        itemEl.style.transition = `transform ${SWIPE_SPEED}s ease, opacity ${SWIPE_SPEED}s ease`;
+        itemEl.style.transform = `translateX(${dir * 120}%)`;
+        itemEl.style.opacity = '0';
+        setTimeout(() => {
+          _dismissNotifEl(itemEl, itemEl.dataset.id);
+        }, SWIPE_SPEED * 1000);
+      } else {
+        // Snap back
+        itemEl.style.transition = `transform 0.2s ease, opacity 0.2s ease`;
+        itemEl.style.transform = 'translateX(0)';
+        itemEl.style.opacity = '1';
+        setTimeout(() => {
+          itemEl._swiping = false;
+          itemEl.style.transition = '';
+        }, 220);
+      }
+    });
+
+    itemEl.addEventListener('pointercancel', () => {
+      isDragging = false;
+      itemEl._swiping = false;
+      itemEl.style.transform = 'translateX(0)';
+      itemEl.style.opacity = '1';
+      itemEl.style.transition = '';
+      itemEl.style.userSelect = '';
+    });
+  });
+
+  // Helper: animate height-collapse then mark as read
+  function _dismissNotifEl(el, id) {
+    if (el._swipeDismissed) return;
+    el._swipeDismissed = true;
+    el.style.transition = 'max-height 0.22s ease, padding 0.22s ease, opacity 0.15s ease';
+    el.style.overflow  = 'hidden';
+    el.style.maxHeight = el.offsetHeight + 'px';
+    el.style.opacity   = '0';
+    // Force reflow then collapse
+    requestAnimationFrame(() => {
+      el.style.maxHeight = '0';
+      el.style.padding   = '0';
+    });
+    setTimeout(() => {
+      el.remove();
+      window.notificationStore.markAsRead(id);
+    }, 230);
+  }
+};
+
+window.updateNotificationUI = updateNotificationUI;
 
 /* ── Global UI State ────────────────────────────────────────────────────── */
 
@@ -907,6 +1295,27 @@ function bindGlobalEvents() {
       }
     });
   }
+
+  // Notification Bell with Dropdown
+  const bellBtn = document.getElementById('notification-bell-btn');
+  const notifDropdown = document.getElementById('notification-dropdown');
+  if (bellBtn && notifDropdown) {
+    bellBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const isOpen = notifDropdown.style.display === 'block';
+      notifDropdown.style.display = isOpen ? 'none' : 'block';
+      if (!isOpen && typeof window.updateNotificationUI === 'function') {
+        window.updateNotificationUI();
+      }
+    });
+
+    document.addEventListener('click', (e) => {
+      if (!notifDropdown.contains(e.target) && !bellBtn.contains(e.target)) {
+        notifDropdown.style.display = 'none';
+      }
+    });
+  }
 }
 
 /* ── Sidebar Permission Map ──────────────────────────────────────────────── */
@@ -922,26 +1331,28 @@ export const SIDEBAR_ROUTE_PERMS = {
   staff: null,
   transactions: 'View Reports',
   settings: 'Manage Roles',
+  ai: 'Use UJ Assistant',
 };
 
 function updateSidebarPermissions() {
   const user = getCurrentUser();
   if (!user) return;
   const userRole = user.role || user.Role;
+  const userId = user.id || user.sub || user.user_id;
 
   // 1. Desktop sidebar navigation links
   document.querySelectorAll('.sidebar__nav-link[data-route]').forEach(link => {
     const route = link.dataset.route;
     const requiredPerm = SIDEBAR_ROUTE_PERMS[route];
     if (!requiredPerm) return;
-    const allowed = staffStore.hasPermission(userRole, requiredPerm);
+    const allowed = staffStore.hasStaffPermission(userId, userRole, requiredPerm);
     link.style.display = allowed ? '' : 'none';
   });
 
   // 2. "+ New Order" Primary CTA Button in Sidebar
   const newOrderBtn = document.getElementById('btn-new-order');
   if (newOrderBtn) {
-    const canOrder = staffStore.hasPermission(userRole, 'Enter Orders');
+    const canOrder = staffStore.hasStaffPermission(userId, userRole, 'Enter Orders');
     newOrderBtn.style.display = canOrder ? '' : 'none';
   }
 
@@ -957,10 +1368,10 @@ function updateSidebarPermissions() {
     const route = href.replace(/^#\/?/, '');
     const requiredPerm = SIDEBAR_ROUTE_PERMS[route];
     if (requiredPerm) {
-      const allowed = staffStore.hasPermission(userRole, requiredPerm);
+      const allowed = staffStore.hasStaffPermission(userId, userRole, requiredPerm);
       item.style.display = allowed ? '' : 'none';
     } else if (href.includes('cfd')) {
-      const canCfd = staffStore.hasPermission(userRole, 'View Dashboard');
+      const canCfd = staffStore.hasStaffPermission(userId, userRole, 'View Dashboard');
       item.style.display = canCfd ? '' : 'none';
     }
   });
@@ -1260,217 +1671,7 @@ function initRealtime() {
     } catch (e) { }
   });
 
-  const bellBtn = document.getElementById('notification-bell-btn');
-  const dropdown = document.getElementById('notification-dropdown');
-  if (bellBtn && dropdown) {
-    bellBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const isOpen = dropdown.style.display === 'block';
-      dropdown.style.display = isOpen ? 'none' : 'block';
-      if (!isOpen) updateNotificationUI();
-    });
-
-    document.addEventListener('click', (e) => {
-      if (!dropdown.contains(e.target) && !bellBtn.contains(e.target)) {
-        dropdown.style.display = 'none';
-      }
-    });
-  }
-
   // Expose update UI so components can trigger it
-  const updateNotificationUI = function () {
-    if (typeof window.notificationStore === 'undefined') return;
-
-    const notifications = window.notificationStore.notifications || [];
-    const badge = document.getElementById('notification-badge');
-    const countText = document.getElementById('notification-count-text');
-    const listEl = document.getElementById('notification-list');
-
-    if (!badge || !listEl || !countText) return;
-
-    if (notifications.length > 0) {
-      badge.style.display = 'flex';
-      badge.textContent = notifications.length;
-      countText.textContent = `${notifications.length} New`;
-    } else {
-      badge.style.display = 'none';
-      countText.textContent = `0 New`;
-    }
-
-    if (notifications.length === 0) {
-      listEl.innerHTML = `<div style="padding:24px; text-align:center; color:var(--color-on-surface-variant); font-size:12px;">No new notifications.</div>`;
-      return;
-    }
-
-    listEl.innerHTML = notifications.map(notif => {
-      const timeStr = new Date(notif.created_at || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
-
-      // ── Icon & colour by type / severity ─────────────────────────────────
-      const typeIconMap = {
-        order:       { icon: 'receipt_long',   color: '#3B82F6', bg: 'rgba(59,130,246,0.1)' },
-        inventory:   { icon: 'inventory_2',    color: '#FFB703', bg: 'rgba(255,184,3,0.1)' },
-        staff:       { icon: 'badge',          color: '#8B5CF6', bg: 'rgba(139,92,246,0.1)' },
-        transaction: { icon: 'payments',       color: '#10B981', bg: 'rgba(16,185,129,0.1)' },
-        table:       { icon: 'table_bar',      color: '#F59E0B', bg: 'rgba(245,158,11,0.1)' },
-        printer:     { icon: 'print',          color: '#EF4444', bg: 'rgba(239,68,68,0.1)' },
-      };
-
-      const typeMeta = typeIconMap[notif.type] || { icon: 'notifications', color: 'var(--color-primary)', bg: 'rgba(74,207,142,0.1)' };
-      let { icon, color, bg } = typeMeta;
-
-      // Severity overrides colour
-      if (notif.severity === 'WARNING') { color = '#FFB703'; bg = 'rgba(255,184,3,0.1)'; icon = icon || 'warning'; }
-      if (notif.severity === 'CRITICAL') { color = '#EF4444'; bg = 'rgba(239,68,68,0.1)'; icon = 'error'; }
-
-      // Human-readable type label
-      const typeLabel = {
-        order:       'ORDER',
-        inventory:   'INVENTORY',
-        staff:       'STAFF',
-        transaction: 'TRANSACTION',
-        table:       'TABLE',
-        printer:     'PRINTER',
-      }[notif.type] || (notif.type || 'ALERT').toUpperCase();
-
-      return `
-          <div class="notification-item" data-id="${notif.id}" style="padding:12px 16px; border-bottom:1px solid var(--color-surface-container-high); cursor:pointer; display:flex; gap:12px; align-items:flex-start; transition:background 0.2s; position:relative; overflow:hidden; touch-action:pan-y; flex-shrink: 0;">
-            <div style="width:36px; height:36px; border-radius:50%; background:${bg}; color:${color}; display:flex; align-items:center; justify-content:center; flex-shrink:0;">
-              <span class="material-symbols-outlined" style="font-size:18px;">${icon}</span>
-            </div>
-            <div style="flex:1;">
-              <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
-                <span style="font-weight:700; font-size:13px; color:var(--color-on-surface);">${typeLabel}</span>
-                <span style="font-size:10px; color:var(--color-on-surface-variant);">${timeStr}</span>
-              </div>
-              <div style="font-size:12px; color:var(--color-on-surface-variant); margin-bottom:8px;">${notif.message}</div>
-            </div>
-            <div class="notification-close" data-id="${notif.id}" style="color:var(--color-on-surface-variant); font-size:16px; cursor:pointer; padding:4px;">
-              <span class="material-symbols-outlined" style="font-size:16px;">close</span>
-            </div>
-          </div>
-        `;
-    }).join('');
-
-    // Bind interactions on each notification item
-    listEl.querySelectorAll('.notification-item').forEach(itemEl => {
-      // ── Hover tint ──────────────────────────────────────────────────────
-      itemEl.addEventListener('mouseover', () => {
-        if (!itemEl._swiping) itemEl.style.background = 'var(--color-surface-container-low)';
-      });
-      itemEl.addEventListener('mouseout', () => {
-        if (!itemEl._swiping) itemEl.style.background = 'transparent';
-      });
-
-      // ── Click → route & dismiss ─────────────────────────────────────────
-      itemEl.addEventListener('click', (e) => {
-        if (itemEl._swipeDismissed) return;
-        if (e.target.closest('.notification-close')) return;
-        document.getElementById('notification-dropdown').style.display = 'none';
-        const id = itemEl.dataset.id;
-        const notif = notifications.find(n => n.id === id);
-        if (notif && window.NotificationRouter) {
-          window.NotificationRouter.route(notif);
-          window.notificationStore.markAsRead(id);
-        }
-      });
-
-      // ── Close button ────────────────────────────────────────────────────
-      const closeBtn = itemEl.querySelector('.notification-close');
-      if (closeBtn) {
-        closeBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          _dismissNotifEl(itemEl, closeBtn.dataset.id);
-        });
-      }
-
-      // ── Swipe-to-dismiss (pointer events — works on touch & mouse) ───────
-      const SWIPE_THRESHOLD = 70;   // px needed to confirm dismiss
-      const SWIPE_SPEED     = 0.25; // transition seconds for the slide-out
-      let startX = 0;
-      let currentX = 0;
-      let isDragging = false;
-
-      itemEl.addEventListener('pointerdown', (e) => {
-        if (e.target.closest('.notification-close')) return;
-        startX = e.clientX;
-        currentX = 0;
-        isDragging = true;
-        itemEl._swiping = false;
-        itemEl.setPointerCapture(e.pointerId);
-        itemEl.style.transition = 'none';
-        itemEl.style.userSelect = 'none';
-      });
-
-      itemEl.addEventListener('pointermove', (e) => {
-        if (!isDragging) return;
-        currentX = e.clientX - startX;
-        if (Math.abs(currentX) > 8) {
-          itemEl._swiping = true;
-          itemEl.style.background = 'transparent';
-          itemEl.style.transform = `translateX(${currentX}px)`;
-          // Fade as it moves out
-          const ratio = Math.min(Math.abs(currentX) / SWIPE_THRESHOLD, 1);
-          itemEl.style.opacity = String(1 - ratio * 0.6);
-        }
-      });
-
-      itemEl.addEventListener('pointerup', () => {
-        if (!isDragging) return;
-        isDragging = false;
-        itemEl.style.userSelect = '';
-
-        if (Math.abs(currentX) >= SWIPE_THRESHOLD) {
-          // Crossed threshold — slide fully off and dismiss
-          const dir = currentX > 0 ? 1 : -1;
-          itemEl.style.transition = `transform ${SWIPE_SPEED}s ease, opacity ${SWIPE_SPEED}s ease`;
-          itemEl.style.transform = `translateX(${dir * 120}%)`;
-          itemEl.style.opacity = '0';
-          setTimeout(() => {
-            _dismissNotifEl(itemEl, itemEl.dataset.id);
-          }, SWIPE_SPEED * 1000);
-        } else {
-          // Snap back
-          itemEl.style.transition = `transform 0.2s ease, opacity 0.2s ease`;
-          itemEl.style.transform = 'translateX(0)';
-          itemEl.style.opacity = '1';
-          setTimeout(() => {
-            itemEl._swiping = false;
-            itemEl.style.transition = '';
-          }, 220);
-        }
-      });
-
-      itemEl.addEventListener('pointercancel', () => {
-        isDragging = false;
-        itemEl._swiping = false;
-        itemEl.style.transform = 'translateX(0)';
-        itemEl.style.opacity = '1';
-        itemEl.style.transition = '';
-        itemEl.style.userSelect = '';
-      });
-    });
-
-    // Helper: animate height-collapse then mark as read
-    function _dismissNotifEl(el, id) {
-      if (el._swipeDismissed) return;
-      el._swipeDismissed = true;
-      el.style.transition = 'max-height 0.22s ease, padding 0.22s ease, opacity 0.15s ease';
-      el.style.overflow  = 'hidden';
-      el.style.maxHeight = el.offsetHeight + 'px';
-      el.style.opacity   = '0';
-      // Force reflow then collapse
-      requestAnimationFrame(() => {
-        el.style.maxHeight = '0';
-        el.style.padding   = '0';
-      });
-      setTimeout(() => {
-        el.remove();
-        window.notificationStore.markAsRead(id);
-      }, 230);
-    }
-
-  };
-
   window.updateNotificationUI = updateNotificationUI;
 
   // Call on boot to initialize the badge
@@ -1615,12 +1816,39 @@ function initRealtime() {
   ws.on('USER_CLOCKED_OUT', (payload) => {
     if (payload && payload.user_id) {
       const currentUser = getCurrentUser();
-      if (currentUser && currentUser.id === payload.user_id) {
+      const currentId = currentUser?.id || currentUser?.sub || currentUser?.user_id;
+      if (currentId === payload.user_id) {
         showToast("You have been clocked out remotely.", "warning");
+        if (window.posStore && typeof window.posStore.clearServer === 'function') {
+          window.posStore.clearServer();
+        }
         setTimeout(() => {
-          import('./auth.js').then(auth => auth.clearSession());
-          window.location.reload();
-        }, 1500);
+          import('./auth.js').then(auth => {
+            auth.clearSession();
+            window.location.hash = '#/login';
+            window.location.reload();
+          });
+        }, 800);
+      }
+    }
+  });
+
+  ws.on('FORCE_LOGOUT', (payload) => {
+    if (payload && payload.user_id) {
+      const currentUser = getCurrentUser();
+      const currentId = currentUser?.id || currentUser?.sub || currentUser?.user_id;
+      if (currentId === payload.user_id) {
+        showToast(payload.reason || "Your shift was removed by Superadmin. You have been logged out.", "error");
+        if (window.posStore && typeof window.posStore.clearServer === 'function') {
+          window.posStore.clearServer();
+        }
+        setTimeout(() => {
+          import('./auth.js').then(auth => {
+            auth.clearSession();
+            window.location.hash = '#/login';
+            window.location.reload();
+          });
+        }, 500);
       }
     }
   });
@@ -1641,9 +1869,15 @@ function initRealtime() {
 
 /* ── Toasts ─────────────────────────────────────────────────────────────── */
 
-export function showToast(message, type = 'info') {
+export function showToast(message, type = 'info', duration = 2400) {
   const container = document.getElementById('toast-container');
   if (!container) return;
+
+  // Guarantee toasts render above every overlay (login screen, modals) even if
+  // an ancestor creates a stacking context or a stylesheet is stale.
+  if (container.parentElement !== document.body) document.body.appendChild(container);
+  container.style.zIndex = '2147483647';
+  container.style.position = 'fixed';
 
   // Deduplicate: Check if a toast with this exact message is already displayed
   const existingToasts = container.querySelectorAll('.toast span:last-child');
@@ -1657,6 +1891,7 @@ export function showToast(message, type = 'info') {
   let icon = 'info';
   if (type === 'success') icon = 'check_circle';
   if (type === 'error') icon = 'error';
+  if (type === 'warning') icon = 'warning';
 
   el.innerHTML = `
     <span class="material-symbols-outlined">${icon}</span>
@@ -1666,8 +1901,9 @@ export function showToast(message, type = 'info') {
   container.appendChild(el);
   setTimeout(() => {
     el.style.opacity = '0';
+    el.style.transform = 'translateY(-10px) scale(0.97)';
     setTimeout(() => el.remove(), 300);
-  }, 4000);
+  }, Number(duration) > 0 ? Number(duration) : 2400);
 }
 
 // Expose global toast helper

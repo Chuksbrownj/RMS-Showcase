@@ -6,7 +6,9 @@
 
 // v34 — server-persisted late clock-ins so Salary & Lateness updates live and
 // without a refresh, plus the "Mins Late (H:MM:00)" column format.
-const CACHE_NAME = 'rms-pwa-cache-v35';
+// v38 — bypass the HTTP cache for every SW fetch so a rebuilt binary can never
+// be shadowed by a stale ES module (e.g. an old pos.js importing a removed export).
+const CACHE_NAME = 'rms-pwa-cache-v45';
 
 const ASSETS = [
   // ── Shell ──────────────────────────────────────────────────────────────────
@@ -84,7 +86,7 @@ self.addEventListener('install', event => {
       // Use allSettled so one bad asset never aborts the whole install
       return Promise.allSettled(
         ASSETS.map(url =>
-          cache.add(url).catch(err =>
+          cache.add(new Request(url, { cache: 'reload' })).catch(err =>
             console.warn('[SW] Pre-cache failed:', url, err.message)
           )
         )
@@ -122,19 +124,20 @@ self.addEventListener('fetch', event => {
     return;
   }
 
+  // Network-first: always pick up freshly rebuilt JS/CSS/HTML; fall back to the
+  // cache only when offline.
   event.respondWith(
-    caches.match(event.request, { ignoreSearch: true }).then(cached => {
-      if (cached) return cached; // ← instant from cache
-
-      // Not in cache yet — fetch from network and cache for next time
-      return fetch(event.request)
-        .then(res => {
-          if (!res || res.status !== 200 || res.type !== 'basic') return res;
+    fetch(event.request, { cache: 'no-store' })
+      .then(res => {
+        if (res && res.status === 200 && res.type === 'basic') {
           const clone = res.clone();
           caches.open(CACHE_NAME).then(c => c.put(event.request, clone));
-          return res;
-        })
-        .catch(() => {
+        }
+        return res;
+      })
+      .catch(() =>
+        caches.match(event.request, { ignoreSearch: true }).then(cached => {
+          if (cached) return cached;
           // Offline fallback for navigation requests → serve cached index.html
           if (
             event.request.mode === 'navigate' ||
@@ -143,7 +146,7 @@ self.addEventListener('fetch', event => {
             return caches.match('/index.html');
           }
           return new Response('', { status: 503, statusText: 'Offline' });
-        });
-    })
+        })
+      )
   );
 });

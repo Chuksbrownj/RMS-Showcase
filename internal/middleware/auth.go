@@ -107,3 +107,55 @@ func Auth(sec *security.SecurityService) fiber.Handler {
 		return c.Next()
 	}
 }
+
+// OptionalAuth parses Authorization header if present, populating locals (user_role, user_id, user_name)
+// but allows unauthenticated callers to pass through.
+func OptionalAuth(sec *security.SecurityService) fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		tokenString := ""
+		authHeader := c.Get("Authorization")
+		if authHeader != "" && strings.HasPrefix(authHeader, "Bearer ") {
+			tokenString = strings.TrimPrefix(authHeader, "Bearer ")
+		} else if c.Query("token") != "" {
+			tokenString = c.Query("token")
+		}
+
+		if tokenString != "" {
+			token, err := jwt.Parse(tokenString, func(t *jwt.Token) (interface{}, error) {
+				if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
+					return nil, jwt.ErrSignatureInvalid
+				}
+				return auth.GetJWTSecret(), nil
+			})
+			if err == nil && token != nil && token.Valid {
+				if claims, ok := token.Claims.(jwt.MapClaims); ok {
+					if role, ok := claims["role"].(string); ok {
+						roleStr := strings.ToUpper(strings.TrimSpace(role))
+						switch roleStr {
+						case "SUPERADMIN":
+							c.Locals("user_role", string(models.RoleSuperadmin))
+						case "ADMIN", "ADMINISTRATOR":
+							c.Locals("user_role", string(models.RoleAdmin))
+						case "MANAGER":
+							c.Locals("user_role", string(models.RoleManager))
+						case "WAITER":
+							c.Locals("user_role", string(models.RoleWaiter))
+						default:
+							c.Locals("user_role", role)
+						}
+					}
+					if wsID, ok := claims["workspace_id"].(string); ok && wsID != "" {
+						c.Locals("workspace_id", wsID)
+					}
+					if sub, ok := claims["sub"].(string); ok {
+						c.Locals("user_id", sub)
+					}
+					if name, ok := claims["name"].(string); ok && name != "" {
+						c.Locals("user_name", name)
+					}
+				}
+			}
+		}
+		return c.Next()
+	}
+}

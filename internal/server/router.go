@@ -35,6 +35,7 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 				return c.SendStatus(fiber.StatusNotFound)
 			}
 			c.Set("Content-Type", contentType)
+			c.Set("Cache-Control", "no-cache, no-store, must-revalidate")
 			return c.Send(file)
 		}
 	}
@@ -70,9 +71,23 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	app.Get("/", serveIndex)
 	app.Get("/index.html", serveIndex)
 
+	// Never let the browser/WebView2 HTTP cache keep a stale JS/CSS module: the
+	// embedded filesystem handler below sends no Cache-Control of its own, so a
+	// rebuilt binary could otherwise keep serving old ES modules from disk cache.
+	app.Use("/", func(c *fiber.Ctx) error {
+		p := c.Path()
+		if !strings.HasPrefix(p, "/api/") && !strings.HasPrefix(p, "/ws") {
+			c.Set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+			c.Set("Pragma", "no-cache")
+			c.Set("Expires", "0")
+		}
+		return c.Next()
+	})
+
 	// Serve the frontend UI from the embedded filesystem — skip for /api/* and /ws
 	app.Use("/", filesystem.New(filesystem.Config{
-		Root: http.FS(frontend.FS),
+		Root:   http.FS(frontend.FS),
+		MaxAge: 0, // Let the Service Worker handle caching; prevent HTTP cache from serving stale assets
 		Next: func(c *fiber.Ctx) bool {
 			return strings.HasPrefix(c.Path(), "/api/") || strings.HasPrefix(c.Path(), "/ws")
 		},
@@ -97,6 +112,7 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	timeGroup.Post("/clock-out", middleware.Auth(sec), attendanceHandler.ClockOut)
 	timeGroup.Post("/clock-in-biometric", attendanceHandler.ClockInBiometric) // This one handles hardware so it might not need standard JWT auth until after
 	timeGroup.Post("/override-reentry", middleware.Auth(sec), middleware.RequireRole(models.RoleSuperadmin), attendanceHandler.ResumeShiftOverride)
+	timeGroup.Post("/clock-in-override", middleware.OptionalAuth(sec), attendanceHandler.ClockInOverride)
 
 	aiGuard := func(c *fiber.Ctx) error {
 		if c.Locals("user_role") == string(models.RoleAIAssistant) {

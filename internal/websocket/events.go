@@ -610,3 +610,10 @@ func (h *Hub) BroadcastUserClockedOut(userID string) {
 	})
 }
 
+func (h *Hub) BroadcastForceLogout(userID string, reason string) {
+	h.dispatchEvent("FORCE_LOGOUT", f.Map{"user_id": userID, "reason": reason}, func(c *Client) bool {
+		return true // Broadcast to all connected clients
+	})
+}
+
+

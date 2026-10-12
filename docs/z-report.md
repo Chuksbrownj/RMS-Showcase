@@ -25,6 +25,13 @@ The system completely ignores which tablet processed the cash payment. If any st
 5. **Simultaneous Clock-Outs:** If multiple Cash Handlers share the exact same shift block, the **LAST** Cash Handler to clock out is responsible for the Global Z-Report.
 6. **Emergency Override:** If a Cash Handler leaves abruptly, a Superadmin/Manager can use the dashboard to override the Z-Report or instantly re-assign the Cash Handler toggle to another active staff member.
 
+### Opening Float & Close-Shift Flow
+1. **Opening Float (no default):** There is no pre-filled float. The first time a Cash Handler opens the POS for a shift (including right after a Z-Report resets it) they are prompted for the opening float; entering `0` is allowed. Changing it mid-shift needs manager approval.
+2. **Float is mandatory to close:** A shift cannot be closed while the opening float was never entered. The Close Shift modal blocks and asks for the float first.
+3. **Single Close Shift button:** The last Cash Handler on duty sees only **Close Shift (Z-Report)** (no Log Out). Waiters, and a Cash Handler handing off to another on-duty Cash Handler, still see Log Out.
+4. **Manager PIN every time:** Closing a shift always needs a Superadmin/Manager PIN, balanced or not.
+5. **Result:** The Cash Handler's shift-sales pill returns to zero and one full-screen message says to clock out with the fingerprint scanner. It also confirms the Z-Report reached the server, which refuses the fingerprint clock-out until it has it.
+
 ## 4. Tips & Financials
 - **Personal Reports:** Show exactly what the individual earned in tips.
 - **Global Z-Report:** Aggregates all cash, card, mobile transfers, and tips across the entire workspace for that shift block. Tips can be broken down per staff member within the Global Z-Report.

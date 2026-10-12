@@ -130,7 +130,7 @@ function renderShell() {
   const stats = tableStore.getStats(activeZone);
 
   return `
-  <div class="staff-scroll" style="width:100%; padding:20px 28px; display:flex; flex-direction:column; gap:20px; overflow-y:auto; min-height:0;">
+  <div class="staff-scroll" style="width:100%; height:100%; padding:20px 28px; display:flex; flex-direction:column; gap:20px; overflow-y:auto; min-height:0; box-sizing:border-box;">
 
     <!-- Header -->
     <header style="display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:16px; flex-shrink:0;">
@@ -219,11 +219,11 @@ function renderShell() {
     </div>
 
     <!-- Main Content Area: Canvas + Editor Side Panel -->
-    <div style="display:flex; gap:16px; flex:1; min-height:450px;">
+    <div style="display:flex; gap:16px; flex:1; min-height:540px; height:calc(100% - 130px); box-sizing:border-box;">
 
       <!-- Floor Plan Canvas -->
-      <div id="floor-canvas-wrapper" style="position:relative; flex:1; min-height:450px; background:var(--color-surface-container-lowest); border-radius:16px; border:1px solid var(--color-surface-container-high); overflow:hidden; background-image:radial-gradient(circle, var(--color-outline-variant) 1.2px, transparent 1.2px); background-size:24px 24px; box-shadow:var(--shadow-card);">
-        <div id="floor-canvas" style="position:relative; width:100%; height:100%; min-height:450px;">
+      <div id="floor-canvas-wrapper" style="position:relative; flex:1; min-height:540px; height:100%; background:var(--color-surface-container-lowest); border-radius:16px; border:1px solid var(--color-surface-container-high); overflow:hidden; background-image:radial-gradient(circle, var(--color-outline-variant) 1.2px, transparent 1.2px); background-size:24px 24px; box-shadow:var(--shadow-card);">
+        <div id="floor-canvas" style="position:relative; width:100%; height:100%; min-height:100%;">
           ${renderTablesOnCanvas(activeZone)}
         </div>
       </div>
@@ -344,7 +344,7 @@ function renderEditorSidePanel() {
   }
 
   return `
-  <div id="editor-panel" style="width:300px; min-width:300px; background:var(--color-surface-container); border:1px solid var(--color-surface-container-high); border-radius:16px; padding:20px; display:flex; flex-direction:column; gap:16px; overflow-y:auto; max-height:600px;">
+  <div id="editor-panel" style="width:340px; min-width:340px; background:var(--color-surface-container); border:1px solid var(--color-surface-container-high); border-radius:16px; padding:20px; display:flex; flex-direction:column; gap:16px; overflow-y:auto; overflow-x:hidden; height:100%; max-height:100%; box-sizing:border-box;">
 
     <!-- Panel Tabs -->
     <div style="display:flex; gap:4px; background:var(--color-surface-container-low); padding:3px; border-radius:var(--radius-xl);">
@@ -381,7 +381,7 @@ function renderAddTablePanel(zones) {
         <label class="text-label-md text-on-surface-variant block mb-1">Shape</label>
         <div style="display:flex; gap:6px;">
           ${['ROUND','SQUARE','RECTANGLE'].map(s => `
-            <button class="btn btn-ghost btn-sm add-shape-btn ${addTableForm.shape === s ? 'btn-primary' : ''}" data-shape="${s}" style="flex:1; font-size:11px;">
+            <button class="btn btn-ghost btn-sm add-shape-btn ${addTableForm.shape === s ? 'btn-primary' : ''}" data-shape="${s}" style="flex:1; font-size:11px; padding:6px 2px; white-space:nowrap; display:flex; align-items:center; justify-content:center; gap:3px;">
               <span class="material-symbols-outlined" style="font-size:14px;">${s === 'ROUND' ? 'radio_button_unchecked' : s === 'SQUARE' ? 'square' : 'crop_landscape'}</span> ${s}
             </button>
           `).join('')}
@@ -393,8 +393,8 @@ function renderAddTablePanel(zones) {
         <input type="number" id="add-tbl-capacity" class="input" value="${addTableForm.capacity}" min="1" max="20" style="font-size:13px;">
       </div>
 
-      <button id="btn-add-table-confirm" class="btn btn-primary" style="background:#FFB703; color:#412d00; font-weight:700; margin-top:4px;">
-        <span class="material-symbols-outlined" style="font-size:16px;">add</span> Add to Canvas
+      <button id="btn-add-table-confirm" class="btn btn-primary" style="background:#FFB703; color:#412d00; font-weight:700; height:38px; border-radius:10px; margin-top:6px; display:flex; align-items:center; justify-content:center; gap:6px;">
+        <span class="material-symbols-outlined" style="font-size:18px;">add</span> Add to Canvas
       </button>
     </div>`;
 }
@@ -438,7 +438,7 @@ function renderInspectorPanel(table, zones) {
         <label class="text-label-md text-on-surface-variant block mb-1">Shape</label>
         <div style="display:flex; gap:6px;">
           ${['ROUND','SQUARE','RECTANGLE'].map(s => `
-            <button class="btn btn-ghost btn-sm inspect-shape-btn ${table.shape === s ? 'btn-primary' : ''}" data-shape="${s}" style="flex:1; font-size:11px;">
+            <button class="btn btn-ghost btn-sm inspect-shape-btn ${table.shape === s ? 'btn-primary' : ''}" data-shape="${s}" style="flex:1; font-size:11px; padding:6px 2px; white-space:nowrap; display:flex; align-items:center; justify-content:center; gap:3px;">
               <span class="material-symbols-outlined" style="font-size:14px;">${s === 'ROUND' ? 'radio_button_unchecked' : s === 'SQUARE' ? 'square' : 'crop_landscape'}</span> ${s}
             </button>
           `).join('')}
@@ -458,18 +458,18 @@ function renderInspectorPanel(table, zones) {
 
       <div>
         <label class="text-label-md text-on-surface-variant block mb-1">Rotation: <span id="inspect-rot-val">${table.rotation || 0}°</span></label>
-        <div style="display:flex; gap:6px; align-items:center;">
+        <div style="display:flex; gap:8px; align-items:center;">
           <input type="range" id="inspect-tbl-rotation" min="0" max="360" step="15" value="${table.rotation || 0}" style="flex:1;">
-          <button id="btn-rotate-45" class="btn btn-ghost btn-sm" style="font-size:11px;" title="Rotate 45°">+45°</button>
+          <button id="btn-rotate-45" class="btn btn-ghost btn-sm" style="font-size:11px; padding:4px 8px;" title="Rotate 45°">+45°</button>
         </div>
       </div>
 
-      <div style="display:flex; gap:8px; margin-top:8px;">
-        <button id="btn-duplicate-table" class="btn btn-secondary btn-sm" style="flex:1; font-size:11px;">
-          <span class="material-symbols-outlined" style="font-size:14px;">content_copy</span> Duplicate
+      <div style="display:flex; gap:10px; margin-top:10px; padding-bottom:8px;">
+        <button id="btn-duplicate-table" class="btn btn-secondary" style="flex:1; height:38px; font-size:12px; font-weight:700; border-radius:10px; display:flex; align-items:center; justify-content:center; gap:6px;">
+          <span class="material-symbols-outlined" style="font-size:16px;">content_copy</span> Duplicate
         </button>
-        <button id="btn-delete-table" class="btn btn-danger btn-sm" style="flex:1; font-size:11px;">
-          <span class="material-symbols-outlined" style="font-size:14px;">delete</span> Delete
+        <button id="btn-delete-table" class="btn btn-danger" style="flex:1; height:38px; font-size:12px; font-weight:700; border-radius:10px; background:rgba(239,68,68,0.15); border:1px solid rgba(239,68,68,0.4); color:#EF4444; display:flex; align-items:center; justify-content:center; gap:6px; cursor:pointer;">
+          <span class="material-symbols-outlined" style="font-size:16px;">delete</span> Delete
         </button>
       </div>
     </div>`;

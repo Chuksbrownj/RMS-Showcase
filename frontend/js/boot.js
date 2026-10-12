@@ -37,8 +37,32 @@ if ('serviceWorker' in navigator) {
 window.clearAppCacheAndReload = function() {
   try { localStorage.clear(); } catch(e) {}
   try { sessionStorage.clear(); } catch(e) {}
-  window.location.hash = '#/login';
-  window.location.reload();
+
+  var jobs = [];
+  try {
+    if ('serviceWorker' in navigator) {
+      jobs.push(navigator.serviceWorker.getRegistrations().then(function(regs) {
+        return Promise.all(regs.map(function(r) { return r.unregister(); }));
+      }));
+    }
+  } catch(e) {}
+  try {
+    if (window.caches) {
+      jobs.push(caches.keys().then(function(keys) {
+        return Promise.all(keys.map(function(k) { return caches.delete(k); }));
+      }));
+    }
+  } catch(e) {}
+
+  var go = function() {
+    window.location.hash = '#/login';
+    window.location.href = window.location.origin + window.location.pathname + '?fresh=' + Date.now() + window.location.hash;
+  };
+  // Never hang the reload if a cleanup promise stalls.
+  Promise.race([
+    Promise.all(jobs),
+    new Promise(function(res) { setTimeout(res, 2500); })
+  ]).then(go, go);
 };
 
 window.__showBootCrash = function(err) {

@@ -218,8 +218,14 @@ function renderLogin() {
             </div>
 
             <!-- Login Button -->
-            <button id="login-btn" class="btn btn-primary btn-full" style="font-size:15px; font-weight:600; background: #FFB703; color: #412d00; height:46px; margin-bottom: 12px;">
+            <button id="login-btn" class="btn btn-primary btn-full" style="font-size:15px; font-weight:600; background: #FFB703; color: #412d00; height:46px; margin-bottom: 10px;">
               Login to POS (PIN)
+            </button>
+
+            <!-- Superadmin Manual Override Clock-In Button -->
+            <button id="login-admin-override-btn" type="button" class="btn btn-secondary btn-full" style="font-size:13px; font-weight:600; height:42px; display:flex; align-items:center; justify-content:center; gap:8px; border:1px solid rgba(255,183,3,0.35); color:#FFB703; background:rgba(255,183,3,0.08);">
+              <span class="material-symbols-outlined" style="font-size:18px;">vpn_key</span>
+              Superadmin Clock-In Override
             </button>
           </div>
 
@@ -234,6 +240,11 @@ function renderLogin() {
             <button id="bio-timeclock-btn" class="btn btn-primary btn-full" style="font-size:16px; font-weight:600; height:56px; display:flex; align-items:center; justify-content:center; gap:8px;">
               <span class="material-symbols-outlined" style="font-size: 24px;">fingerprint</span>
               Scan Fingerprint
+            </button>
+
+            <button id="admin-override-clockin-btn" class="btn btn-secondary btn-full" style="font-size:14px; font-weight:600; height:46px; margin-top:12px; display:flex; align-items:center; justify-content:center; gap:8px;">
+              <span class="material-symbols-outlined" style="font-size: 20px;">vpn_key</span>
+              Admin Override Clock-In
             </button>
           </div>
 
@@ -374,7 +385,7 @@ function bindLoginEvents(el) {
       bioBtn.innerHTML = '<span class="material-symbols-outlined" style="font-size: 24px; animation: spin 1s linear infinite;">hourglass_empty</span> Scanning...';
       bioBtn.style.color = 'var(--color-primary)';
       
-      showToast('Hardware Scanner Active: Place your finger firmly on the ZKTeco scanner.', 'info', 5000);
+      showToast('Hardware Scanner Active: Place your finger firmly on the ZKTeco scanner.', 'info');
       
       try {
         const res = await fetch('/api/v1/time/clock-in-biometric', {
@@ -387,21 +398,32 @@ function bindLoginEvents(el) {
         }
         
         if (data.clocked_out) {
-          showToast(`Clocked out successfully for ${data.staff?.name || ''}.`, 'success', 6000);
+          showToast(`Clocked out successfully for ${data.staff?.name || ''}.`, 'success');
         } else {
-          showToast(`Clocked in successfully for ${data.staff?.name || ''}. Please switch to the Login tab to access the POS.`, 'success', 6000);
+          showToast(`Clocked in successfully for ${data.staff?.name || ''}. Please switch to the Login tab to access the POS.`, 'success');
           if (data.is_late && data.lateness_mins > 0 && !data.is_resume) {
             showLateModal(data.staff?.name || '', data.lateness_mins);
           }
         }
       } catch (err) {
-        showToast(err.message, 'error', 6000);
+        showToast(err.message, 'error');
       } finally {
         bioBtn.disabled = false;
         bioBtn.innerHTML = origText;
         bioBtn.style.color = '';
       }
     });
+  }
+
+  // Admin Override Clock-In Buttons (both Login panel and Timeclock panel)
+  const openOverride = () => showAdminOverrideModal(el);
+  const loginOverrideBtn = el.querySelector('#login-admin-override-btn');
+  if (loginOverrideBtn) {
+    loginOverrideBtn.addEventListener('click', openOverride);
+  }
+  const overrideBtn = el.querySelector('#admin-override-clockin-btn');
+  if (overrideBtn) {
+    overrideBtn.addEventListener('click', openOverride);
   }
 }
 
@@ -441,13 +463,15 @@ async function submitPin() {
     
     // Handle specific errors cleanly
     let errMsg = err.message || 'Login failed';
-    if (errMsg.includes('403') || errMsg.includes('NOT_CLOCKED_IN') || errMsg.includes('clock in via the Timeclock')) {
+    if (errMsg.includes('ACCOUNT_INACTIVE') || errMsg.toLowerCase().includes('inactive')) {
+      errMsg = 'Access Denied: Your account is inactive. Please contact the administrator.';
+    } else if (errMsg.includes('403') || errMsg.includes('NOT_CLOCKED_IN') || errMsg.includes('clock in via the Timeclock')) {
       errMsg = 'You must clock in via the Timeclock before logging into the POS.';
     } else if (errMsg.includes('401') || errMsg.toLowerCase().includes('invalid')) {
       errMsg = 'Invalid PIN.';
     }
     
-    showToast(errMsg, 'error', 6000);
+    showToast(errMsg, 'error');
   }
 }
 
@@ -464,5 +488,113 @@ function updatePinDots(el) {
 
 export function getPin() {
   return pin;
+}
+
+function showAdminOverrideModal(el) {
+  const overlay = document.createElement('div');
+  overlay.className = 'modal-backdrop';
+  overlay.style.position = 'fixed';
+  overlay.style.inset = '0';
+  overlay.style.background = 'rgba(0,0,0,0.7)';
+  overlay.style.backdropFilter = 'blur(4px)';
+  overlay.style.zIndex = '9999999';
+  overlay.style.display = 'flex';
+  overlay.style.alignItems = 'center';
+  overlay.style.justifyContent = 'center';
+  overlay.style.padding = '16px';
+
+  const modal = document.createElement('div');
+  modal.className = 'modal-card';
+  modal.style.background = 'var(--color-surface)';
+  modal.style.border = '1px solid var(--color-surface-container-high)';
+  modal.style.borderRadius = 'var(--radius-xl)';
+  modal.style.padding = '24px';
+  modal.style.maxWidth = '380px';
+  modal.style.width = '100%';
+  modal.style.boxShadow = 'var(--shadow-modal)';
+
+  modal.innerHTML = `
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
+      <div style="display:flex; align-items:center; gap:8px;">
+        <span class="material-symbols-outlined" style="color:var(--color-primary); font-size:24px;">vpn_key</span>
+        <h3 style="font-size:17px; font-weight:700; color:var(--color-on-surface); margin:0;">Superadmin Override</h3>
+      </div>
+      <button class="modal-close-btn btn-icon" style="background:transparent; border:none; color:var(--color-on-surface-variant); cursor:pointer;">
+        <span class="material-symbols-outlined">close</span>
+      </button>
+    </div>
+
+    <p style="font-size:12px; color:var(--color-on-surface-variant); margin-bottom:16px;">
+      Manual clock-in when fingerprint hardware is offline or unreadable.
+    </p>
+
+    <div style="margin-bottom:14px;">
+      <label style="display:block; font-size:11px; font-weight:600; text-transform:uppercase; color:var(--color-on-surface-variant); margin-bottom:6px;">Staff Member</label>
+      <select id="override-staff-select" class="form-input" style="width:100%; height:42px; border-radius:8px; padding:0 12px; background:var(--color-surface-container-high); color:var(--color-on-surface); border:1px solid var(--color-surface-variant); font-size:14px;">
+        ${staffRoster.map(s => `
+          <option value="${s.id}">${s.name} (${s.role})</option>
+        `).join('')}
+      </select>
+    </div>
+
+    <div style="margin-bottom:18px;">
+      <label style="display:block; font-size:11px; font-weight:600; text-transform:uppercase; color:var(--color-on-surface-variant); margin-bottom:6px;">Superadmin 4-Digit PIN</label>
+      <input type="password" id="override-admin-pin" maxlength="4" placeholder="••••" autocomplete="off" style="width:100%; height:46px; border-radius:8px; padding:0 12px; background:var(--color-surface-container-high); color:var(--color-on-surface); border:1px solid var(--color-surface-variant); font-size:20px; font-family:var(--font-mono); text-align:center; letter-spacing:8px;">
+    </div>
+
+    <div style="display:flex; gap:10px;">
+      <button id="override-cancel-btn" class="btn btn-secondary" style="flex:1; height:42px;">Cancel</button>
+      <button id="override-submit-btn" class="btn btn-primary" style="flex:1; height:42px; background:#FFB703; color:#412d00; font-weight:700;">Clock In</button>
+    </div>
+  `;
+
+  overlay.appendChild(modal);
+  document.body.appendChild(overlay);
+
+  const close = () => overlay.remove();
+  modal.querySelector('.modal-close-btn').addEventListener('click', close);
+  modal.querySelector('#override-cancel-btn').addEventListener('click', close);
+
+  const pinInput = modal.querySelector('#override-admin-pin');
+  pinInput.focus();
+
+  const submitBtn = modal.querySelector('#override-submit-btn');
+  submitBtn.addEventListener('click', async () => {
+    const staffId = modal.querySelector('#override-staff-select').value;
+    const adminPin = pinInput.value.trim();
+
+    if (!staffId) {
+      showToast('Select a staff member', 'error');
+      return;
+    }
+    if (adminPin.length !== 4) {
+      showToast('Enter 4-digit Superadmin PIN', 'error');
+      pinInput.focus();
+      return;
+    }
+
+    submitBtn.disabled = true;
+    submitBtn.innerHTML = '<span class="material-symbols-outlined" style="font-size:16px; animation:spin 1s linear infinite;">hourglass_empty</span>';
+
+    try {
+      const data = await staffStore.overrideClockIn(staffId, 'Superadmin Manual Override', adminPin);
+      close();
+      showToast(data.message || 'Clocked in successfully via override', 'success');
+
+      // Select this staff and flip back to Login tab for immediate POS entry
+      const idx = staffRoster.findIndex(s => s.id === staffId);
+      if (idx !== -1) {
+        handleStaffSelect(idx, el);
+      }
+      const tabLogin = el.querySelector('#tab-login');
+      if (tabLogin) tabLogin.click();
+    } catch (err) {
+      showToast(err.message || 'Override failed', 'error');
+      submitBtn.disabled = false;
+      submitBtn.innerHTML = 'Clock In';
+      pinInput.value = '';
+      pinInput.focus();
+    }
+  });
 }
 

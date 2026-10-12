@@ -10,7 +10,7 @@ class PrintQueueStore {
     // Listen for real-time queue updates from the server
     ws.on('PRINT_JOB_QUEUED', (data) => {
       console.log('[PrintQueueStore] Received PRINT_JOB_QUEUED event:', data);
-      window.showToast('Printer offline! Job queued in Transactions.', 'error', 5000);
+      window.showToast('Printer offline! Job queued in Transactions.', 'error');
       this.fetchJobs().catch(() => {});
     });
   }

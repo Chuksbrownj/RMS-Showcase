@@ -150,6 +150,7 @@ type DB interface {
 	HasCompletedSpecificShiftToday(staffID, schedStart, schedEnd string) (bool, error)
 	CreateShift(shift *models.Shift) error
 	CloseShift(shiftID string, clockOutTime time.Time, earlyLeaveMins int, isEarlyLeave bool) error
+	GetOpenShifts() ([]models.Shift, error)
 	ResumeShiftToday(staffID string) error
 	ActivatePendingResumeShift(staffID string) error
 	// ListShiftsWithLateness returns lateness-recorded shifts in a time window,
@@ -185,6 +186,8 @@ type DB interface {
 
 	SaveZReport(z *models.ZReport) error
 	ListZReports(workspaceID string) ([]models.ZReport, error)
+	CanCashManagerClockOut(staffID string) error
+
 
 	// Idempotency
 	GetIdempotencyResponse(key string) ([]byte, error)

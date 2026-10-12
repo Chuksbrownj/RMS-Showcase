@@ -83,6 +83,24 @@ class AuditStore {
   constructor() {
     this.listeners = new Set();
     this.state = this._load();
+    this._lastZSync = null;
+
+    // Let the staff store's Z-Report reminder know whether a Z-Report is actually
+    // still owed (sales since the last Z), so it stops nagging once submitted.
+    try {
+      if (typeof staffStore.setZReportPendingProbe === 'function') {
+        staffStore.setZReportPendingProbe(() => this.hasUnreportedSales());
+      }
+    } catch (_) {}
+
+    // Make sure the server has every Z-Report we closed locally (including ones
+    // closed before sync tracking existed). The backend blocks the cash handler's
+    // fingerprint clock-out until it has the report.
+    if (typeof setTimeout === 'function') {
+      setTimeout(() => {
+        if (getToken()) this.reconcileZReports();
+      }, 5000);
+    }
   }
 
   _load() {
@@ -92,13 +110,16 @@ class AuditStore {
         openedAt: new Date(Date.now() - 6 * 3600 * 1000).toISOString(),
         cashierId: 'emp_001',
         cashierName: 'Jenny Wilson',
-        openingFloat: 200.00,
+        // No default float: the cash handler must enter it when they log in.
+        openingFloat: 0,
+        floatSetManually: false,
         status: 'OPEN',
         cashMovements: [] // { type: 'PAYOUT'|'DROP'|'FLOAT_ADD', amount, reason, timestamp, staffId }
       },
       shiftAudits: JSON.parse(JSON.stringify(SEED_SHIFT_AUDITS)),
       overrideLogs: JSON.parse(JSON.stringify(SEED_OVERRIDE_LOGS)),
-      nextReportNumber: 102
+      nextReportNumber: 102,
+      unsyncedZReports: []
     };
 
     if (typeof localStorage === 'undefined') {
@@ -113,7 +134,8 @@ class AuditStore {
           activeShift: parsed.activeShift || defaultState.activeShift,
           shiftAudits: Array.isArray(parsed.shiftAudits) ? parsed.shiftAudits : defaultState.shiftAudits,
           overrideLogs: Array.isArray(parsed.overrideLogs) ? parsed.overrideLogs : defaultState.overrideLogs,
-          nextReportNumber: parsed.nextReportNumber || defaultState.nextReportNumber
+          nextReportNumber: parsed.nextReportNumber || defaultState.nextReportNumber,
+          unsyncedZReports: Array.isArray(parsed.unsyncedZReports) ? parsed.unsyncedZReports : []
         };
       }
     } catch (e) {
@@ -157,6 +179,27 @@ class AuditStore {
     return this.state.activeShift?.floatSetManually === true;
   }
 
+  /** True while the current shift's opening float has not been entered by a cash handler. */
+  isFloatPending() {
+    return !this.isFloatSetManually();
+  }
+
+  /**
+   * True when there are sales since the last Z-Report (i.e. a Z-Report is still
+   * owed). Right after a Z-Report closes the shift this is false, which is what
+   * frees the cash handler to log out / clock out with their fingerprint.
+   */
+  hasUnreportedSales() {
+    try {
+      const shift = this.state.activeShift;
+      if (!shift) return false;
+      const start = new Date(shift.openedAt).getTime();
+      return transactionStore.getAll().some(tx => new Date(tx.timestamp).getTime() >= start);
+    } catch (_) {
+      return true; // fail safe: never let a Z-Report be skipped on a read error
+    }
+  }
+
   setOpeningFloat(amount, cashierId = null) {
     if (!this.state.activeShift) {
       this.openShift({ cashierId, openingFloat: amount });
@@ -169,7 +212,7 @@ class AuditStore {
     this._save();
   }
 
-  openShift({ cashierId, cashierName, openingFloat = 200.00 }) {
+  openShift({ cashierId, cashierName, openingFloat = 0 }) {
     const cashier = cashierId ? staffStore.getEmployeeById(cashierId) : null;
     this.state.activeShift = {
       id: `shift_${Date.now()}`,
@@ -177,6 +220,7 @@ class AuditStore {
       cashierId: cashierId || 'emp_001',
       cashierName: cashierName || (cashier ? cashier.name : 'Active Staff'),
       openingFloat: Math.max(0, Number(openingFloat) || 0),
+      // Always false on a fresh shift: the cash handler is prompted for the float.
       floatSetManually: false,
       status: 'OPEN',
       cashMovements: []
@@ -204,10 +248,18 @@ class AuditStore {
 
   /**
    * Generates a live mid-shift reading (X-Report) without closing or resetting the register.
+   *
+   * @param {Object} [options]
+   * @param {string} [options.staffId] When given, produces that staff member's PERSONAL
+   *   summary instead of the global drawer read: only transactions they processed since
+   *   they clocked in, only their own tips, and no drawer / expected-cash figures. Waiters
+   *   get this; the global X-Report and the Z-Report are for cash handlers and managers.
    */
-  generateXReport() {
+  generateXReport({ staffId = null } = {}) {
     const currentUser = getCurrentUser();
-    const activeName = currentUser && currentUser.name ? currentUser.name : (this.state.activeShift?.cashierName || 'Staff');
+    const personalEmp = staffId ? staffStore.getEmployeeById(staffId) : null;
+    const activeName = personalEmp?.name
+      || (currentUser && currentUser.name ? currentUser.name : (this.state.activeShift?.cashierName || 'Staff'));
     
     const shift = this.state.activeShift || {
       openedAt: new Date().toISOString(),
@@ -216,10 +268,22 @@ class AuditStore {
       cashMovements: []
     };
 
-    // Filter transactions that occurred during this active shift
-    const shiftStartTime = new Date(shift.openedAt).getTime();
+    // Global: everything since the register shift opened.
+    // Personal: this person's own session, i.e. since they clocked in.
+    let startIso = shift.openedAt;
+    if (staffId) {
+      const rec = (staffStore.getState().clockedInStaff || {})[staffId];
+      if (rec && rec.clockInTime) startIso = rec.clockInTime;
+    }
+    const shiftStartTime = new Date(startIso).getTime();
     const allTxs = transactionStore.getAll();
-    const shiftTxs = allTxs.filter(tx => new Date(tx.timestamp).getTime() >= shiftStartTime);
+    let shiftTxs = allTxs.filter(tx => new Date(tx.timestamp).getTime() >= shiftStartTime);
+    if (staffId) {
+      shiftTxs = shiftTxs.filter(tx =>
+        tx.serverStaffId === staffId ||
+        (!tx.serverStaffId && personalEmp && tx.waiter && tx.waiter === personalEmp.name)
+      );
+    }
 
     let grossSales = 0;
     let netSales = 0;
@@ -257,7 +321,7 @@ class AuditStore {
       }
       
       if (tipAmount > 0) {
-        const staffName = tx.serverName || 'Unknown Staff';
+        const staffName = tx.serverName || tx.waiter || 'Unknown Staff';
         if (!staffTips[staffName]) staffTips[staffName] = { cash: 0, nonCash: 0, total: 0 };
         staffTips[staffName].total += tipAmount;
         if (isCash) {
@@ -285,13 +349,18 @@ class AuditStore {
     const expectedCash = Number((shift.openingFloat + cashSales + netMovements - nonCashTipTotal).toFixed(2));
     const grandTotal = Number((netSales + taxTotal).toFixed(2));
 
+    const personal = !!staffId;
     return {
-      reportType: 'X_REPORT',
-      title: 'MID-SHIFT AUDIT READ (X-REPORT)',
+      reportType: personal ? 'MY_SHIFT_SUMMARY' : 'X_REPORT',
+      title: personal ? 'MY SHIFT SUMMARY' : 'MID-SHIFT AUDIT READ (X-REPORT)',
+      personal,
+      // What this person collected in cash and must hand to the cash handler.
+      // (Cash tips stay with the waiter and are not part of the bill.)
+      cashToHandOver: personal ? Number(cashSales.toFixed(2)) : null,
       generatedAt: new Date().toISOString(),
-      shiftOpenedAt: shift.openedAt,
+      shiftOpenedAt: startIso,
       cashierName: activeName,
-      openingFloat: shift.openingFloat,
+      openingFloat: personal ? 0 : shift.openingFloat,
       grossSales: Number(grossSales.toFixed(2)),
       discountTotal: Number(discountTotal.toFixed(2)),
       netSales: Number(netSales.toFixed(2)),
@@ -305,7 +374,7 @@ class AuditStore {
       cashTipTotal: Number(cashTipTotal.toFixed(2)),
       cardTipTotal: Number(nonCashTipTotal.toFixed(2)), // renaming for generic non-cash
       staffTips, // breakdown for UI
-      expectedCash,
+      expectedCash: personal ? null : expectedCash,
       orderCount: new Set(shiftTxs.map(tx => tx.orderId)).size,
       shiftTxs,
       workspaceId: getWorkspaceId() || 'RESTAURANT'
@@ -315,7 +384,7 @@ class AuditStore {
   /**
    * Closes the active shift, calculates cash over/short variance, and archives the official Z-Report.
    */
-  closeShiftAndGenerateZReport({ actualCashCount, note, managerId, managerName, denominationBreakdown = {} }) {
+  closeShiftAndGenerateZReport({ actualCashCount, note, managerId, managerName, denominationBreakdown = {}, closedByEmployeeId = null }) {
     const xData = this.generateXReport();
     const actualCash = Math.max(0, Number(actualCashCount) || 0);
     const variance = Number((actualCash - xData.expectedCash).toFixed(2));
@@ -365,19 +434,92 @@ class AuditStore {
     // Prepend to shift audit history locally
     this.state.shiftAudits.unshift(zReport);
 
-    // Send to backend database permanently
-    api.post('/audit/z-report', zReport)
-      .catch(err => console.error('[AuditStore] Failed to sync Z-Report to backend:', err));
+    // Keep it queued locally until the server confirms it, then send it. The
+    // backend refuses the cash handler's fingerprint clock-out (Z_REPORT_REQUIRED)
+    // until it has this report, so a silent failure here must never go unnoticed.
+    if (!Array.isArray(this.state.unsyncedZReports)) this.state.unsyncedZReports = [];
+    this.state.unsyncedZReports.push(zReport);
 
-    // Open a fresh new shift session
+    // Open a fresh shift session. No default float: the next cash handler to log
+    // in is prompted to enter it.
     this.openShift({
       cashierId: this.state.activeShift?.cashierId,
       cashierName: this.state.activeShift?.cashierName,
-      openingFloat: 200.00
+      openingFloat: 0
     });
 
     this._save();
+    this._lastZSync = this._syncZReport(zReport);
+
+    // Zero the cash handler's shift-sales pill: the Z-Report has taken those
+    // sales off the books, so all that is left is the fingerprint clock-out.
+    try {
+      if (typeof staffStore.resetShiftSalesForZReport === 'function') {
+        const ids = [closedByEmployeeId, getCurrentUser()?.id].filter(Boolean);
+        staffStore.resetShiftSalesForZReport(ids);
+      }
+    } catch (e) {
+      console.warn('[AuditStore] Could not reset shift sales after Z-Report:', e);
+    }
+
     return zReport;
+  }
+
+  /** POST one Z-Report to the backend. Resolves { ok } and never rejects. */
+  _syncZReport(zReport) {
+    return api.post('/audit/z-report', zReport)
+      .then(() => {
+        this.state.unsyncedZReports = (this.state.unsyncedZReports || []).filter(z => z.id !== zReport.id);
+        this._save();
+        return { ok: true };
+      })
+      .catch(err => {
+        console.error('[AuditStore] Failed to sync Z-Report to backend:', err);
+        return { ok: false, error: err };
+      });
+  }
+
+  /** Resolves when the most recent Z-Report's backend save has finished. */
+  waitForZReportSync() {
+    return this._lastZSync || Promise.resolve({ ok: true });
+  }
+
+  /** Retry every locally-saved Z-Report the server has not confirmed. Resolves the number still unsynced. */
+  async retryUnsyncedZReports() {
+    const queue = [...(this.state.unsyncedZReports || [])];
+    for (const z of queue) {
+      await this._syncZReport(z);
+    }
+    return (this.state.unsyncedZReports || []).length;
+  }
+
+  /**
+   * Make the server's Z-Report table match what was closed locally. Re-sends the
+   * queued ones and any real (non-demo) local report the server doesn't list.
+   * Resolves the number of reports still missing from the server.
+   */
+  async reconcileZReports() {
+    try {
+      const ws = getWorkspaceId() || 'ALL';
+      const remote = await api.get(`/audit/z-reports?workspace_id=${encodeURIComponent(ws)}`);
+      const remoteIds = new Set((Array.isArray(remote) ? remote : []).map(r => r.id));
+
+      const queued = this.state.unsyncedZReports || [];
+      const local = (this.state.shiftAudits || []).filter(z => /^zrep_\d+$/.test(String(z.id)));
+      const byId = new Map();
+      [...queued, ...local].forEach(z => byId.set(z.id, z));
+
+      const missing = [...byId.values()].filter(z => !remoteIds.has(z.id));
+      for (const z of missing) {
+        await this._syncZReport(z);
+      }
+      // Anything the server already has no longer needs to be queued.
+      this.state.unsyncedZReports = (this.state.unsyncedZReports || []).filter(z => !remoteIds.has(z.id));
+      return (this.state.unsyncedZReports || []).length;
+    } catch (err) {
+      console.warn('[AuditStore] Z-Report reconcile skipped:', err);
+      return (this.state.unsyncedZReports || []).length;
+    }
   }
 
   getShiftAudits() {

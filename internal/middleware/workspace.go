@@ -66,8 +66,8 @@ func RequireWorkspace() fiber.Handler {
 
 		userRole := models.Role(role.(string))
 
-		// Global roles can access any workspace
-		if userRole == models.RoleAdmin || userRole == models.RoleManager {
+		// Global roles (Super Admin, Admin) can access any workspace
+		if userRole == models.RoleAdmin || userRole == models.RoleSuperadmin {
 			return c.Next()
 		}
 

@@ -2,6 +2,9 @@ package database
 
 import (
 	"encoding/json"
+	"errors"
+	"time"
+
 	"github.com/officialmsc/rms/internal/models"
 )
 
@@ -9,7 +12,7 @@ func (db *sqliteDB) SaveZReport(z *models.ZReport) error {
 	paymentBreakdownJSON, _ := json.Marshal(z.PaymentBreakdown)
 	denominationsJSON, _ := json.Marshal(z.Denominations)
 
-	query := `INSERT INTO zreports (
+	query := `INSERT OR REPLACE INTO zreports (
 		id, report_number, type, title, opened_at, closed_at,
 		cashier_id, cashier_name, manager_id, manager_name,
 		opening_float, gross_sales, discount_total, net_sales,
@@ -89,4 +92,66 @@ func (db *sqliteDB) ListZReports(workspaceID string) ([]models.ZReport, error) {
 	}
 
 	return reports, nil
+}
+
+// CanCashManagerClockOut checks if a cash manager is allowed to clock out.
+// They are blocked if they are the *last* cash manager clocked in for their workspace
+// AND there have been transactions since the last Z-Report.
+func (db *sqliteDB) CanCashManagerClockOut(staffID string) error {
+	var isCashManager int
+	var workspaceID string
+	err := db.db.QueryRow(`SELECT is_cash_manager, workspace_id FROM staff WHERE id = ?`, staffID).Scan(&isCashManager, &workspaceID)
+	if err != nil {
+		return err
+	}
+	if isCashManager == 0 {
+		return nil // Not a cash manager, allowed
+	}
+
+	var otherManagers int
+	err = db.db.QueryRow(`
+		SELECT COUNT(*) 
+		FROM shifts s 
+		JOIN staff st ON s.staff_id = st.id 
+		WHERE st.workspace_id = ? 
+		  AND st.is_cash_manager = 1 
+		  AND s.status = 'OPEN' 
+		  AND s.staff_id != ?
+	`, workspaceID, staffID).Scan(&otherManagers)
+	if err != nil {
+		return err
+	}
+	if otherManagers > 0 {
+		return nil // Another manager is still here, they take the baton
+	}
+
+	// We are the LAST cash manager. Check if a Z-report is needed.
+	var lastZReportTime string
+	err = db.db.QueryRow(`SELECT COALESCE(MAX(closed_at), '') FROM zreports WHERE workspace_id = ?`, workspaceID).Scan(&lastZReportTime)
+	if err != nil {
+		return err
+	}
+
+	var txCount int
+	if lastZReportTime == "" {
+		err = db.db.QueryRow(`SELECT COUNT(*) FROM transactions WHERE workspace_id = ? AND status != 'REFUNDED'`, workspaceID).Scan(&txCount)
+	} else {
+		t, err := time.Parse(time.RFC3339, lastZReportTime)
+		if err == nil {
+			lastZReportMs := t.UnixMilli()
+			err = db.db.QueryRow(`SELECT COUNT(*) FROM transactions WHERE workspace_id = ? AND timestamp > ? AND status != 'REFUNDED'`, workspaceID, lastZReportMs).Scan(&txCount)
+		} else {
+			// fallback if time parsing fails
+			txCount = 1
+		}
+	}
+	if err != nil {
+		return err
+	}
+
+	if txCount > 0 {
+		return errors.New("Z_REPORT_REQUIRED")
+	}
+
+	return nil
 }

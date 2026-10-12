@@ -23,6 +23,29 @@ let denominationCounts = {};
 let closingNote = '';
 let onAuditComplete = null;
 
+/**
+ * Cash handler / Z-Report manager = marked as such in the Staff Directory for the
+ * ACTIVE workspace (a Restaurant handler is not a Bar & Grill handler). The
+ * superadmin is always allowed.
+ */
+function isCashHandlerNow() {
+  const user = getCurrentUser() || {};
+  if ((user.role || user.Role || '').toUpperCase() === 'SUPERADMIN') return true;
+  const serverId = posStore.getServer()?.id || user.id;
+  return !!serverId && staffStore.isCashHandler(serverId);
+}
+
+/**
+ * Everyone who is not a cash handler only ever sees their own summary: their
+ * orders, sales and tips, and the cash they must hand over.
+ * Returns the staff id to scope the report to, or null for the global (drawer) view.
+ */
+function getPersonalStaffId() {
+  if (isCashHandlerNow()) return null;
+  const user = getCurrentUser() || {};
+  return posStore.getServer()?.id || user.id || null;
+}
+
 function getModalElement() {
   if (!modalOverlayEl) {
     modalOverlayEl = document.getElementById('pos-cash-drawer-audit-overlay');
@@ -70,8 +93,7 @@ function getDenominationList() {
  * @param {Function} [options.onComplete] Callback when shift is closed
  */
 export function openCashDrawerAuditModal({ mode = 'Z_REPORT', onComplete } = {}) {
-  const user = getCurrentUser() || {};
-  const isCashHandler = user.is_cash_manager || ['SUPERADMIN', 'MANAGER'].includes((user.role || user.Role || '').toUpperCase());
+  const isCashHandler = isCashHandlerNow();
 
   activeMode = isCashHandler ? mode : 'X_REPORT';
   onAuditComplete = onComplete || null;
@@ -124,13 +146,16 @@ function renderAuditModal() {
     } catch(e) {} // selection API might fail on some input types
   }
 
-  const user = getCurrentUser() || {};
-  const isCashHandler = user.is_cash_manager || ['SUPERADMIN', 'MANAGER'].includes((user.role || user.Role || '').toUpperCase());
+  const isCashHandler = isCashHandlerNow();
 
-  const xData = auditStore.generateXReport();
+  const personalStaffId = isCashHandler ? null : getPersonalStaffId();
+  const isPersonal = !!personalStaffId;
+  const xData = auditStore.generateXReport(isPersonal ? { staffId: personalStaffId } : {});
   const countedCash = calculateCountedCash();
   const variance = Number((countedCash - xData.expectedCash).toFixed(2));
   const denoms = getDenominationList();
+  // Opening float must be on record before a shift can be closed (accounting).
+  const floatPending = auditStore.isFloatPending();
 
   let varianceBadge = '';
   if (Math.abs(variance) < 0.05) {
@@ -160,10 +185,10 @@ function renderAuditModal() {
         </div>
         <div>
           <h2 class="text-headline-sm" style="font-size:18px; color:#FFFFFF; margin:0; font-weight:700;">
-            ${activeMode === 'Z_REPORT' ? 'End-of-Day Shift Close (Z-Report)' : 'Mid-Shift Financial Audit (X-Report)'}
+            ${isPersonal ? 'My Shift Summary' : (activeMode === 'Z_REPORT' ? 'End-of-Day Shift Close (Z-Report)' : 'Mid-Shift Financial Audit (X-Report)')}
           </h2>
           <p class="text-label-md text-on-surface-variant" style="margin:0; font-size:11px;">
-            Cashier: <strong>${xData.cashierName}</strong> · Opened: <strong>${shiftOpenedStr}</strong> · Orders: <strong>${xData.orderCount}</strong>
+            ${isPersonal ? 'Server' : 'Cashier'}: <strong>${xData.cashierName}</strong> · ${isPersonal ? 'Since clock-in' : 'Opened'}: <strong>${shiftOpenedStr}</strong> · Orders: <strong>${xData.orderCount}</strong>
           </p>
         </div>
       </div>
@@ -224,8 +249,21 @@ function renderAuditModal() {
         </div>
       </div>
     </div>
+
+    ${isPersonal ? `
+    <!-- Personal hand-over: the one number a waiter has to act on -->
+    <div id="pos-audit-handover" style="background:rgba(75,220,161,0.08); border:1px solid rgba(75,220,161,0.4); border-radius:16px; padding:14px 18px; display:flex; justify-content:space-between; align-items:center; gap:12px;">
+      <div style="display:flex; align-items:center; gap:10px;">
+        <span class="material-symbols-outlined" style="font-size:26px; color:#4BDCA1;">payments</span>
+        <div>
+          <div style="font-weight:700; font-size:14px; color:#FFFFFF;">Cash to hand to the cash handler</div>
+          <div style="font-size:11px; color:var(--color-on-surface-variant);">Cash you collected on your orders. Cash tips stay with you.</div>
+        </div>
+      </div>
+      <div style="font-family:var(--font-mono); font-size:22px; font-weight:800; color:#4BDCA1;">${formatCurrency(xData.cashToHandOver || 0)}</div>
+    </div>` : ''}
     
-    ${Object.keys(xData.staffTips || {}).length > 0 ? `
+    ${!isPersonal && Object.keys(xData.staffTips || {}).length > 0 ? `
     <div style="background:rgba(255,183,3,0.05); border:1px dashed rgba(255,183,3,0.2); border-radius:14px; padding:12px 16px; margin-top:12px;">
       <span class="text-label-md" style="font-size:11px; text-transform:uppercase; color:#FFB703; font-weight:700;">Waitstaff Tip Payout Breakdown</span>
       <div style="display:flex; flex-wrap:wrap; gap:12px; margin-top:8px;">
@@ -242,6 +280,22 @@ function renderAuditModal() {
     </div>
     ` : ''}
     
+    ${activeMode === 'Z_REPORT' && floatPending ? `
+    <!-- Opening float gate: shift cannot be closed until the float is on record -->
+    <div id="pos-audit-float-gate" style="background:rgba(255,183,3,0.08); border:1px solid rgba(255,183,3,0.45); border-radius:16px; padding:14px 18px; display:flex; flex-direction:column; gap:10px;">
+      <div style="display:flex; align-items:center; gap:10px;">
+        <span class="material-symbols-outlined" style="font-size:24px; color:#FFB703;">payments</span>
+        <div>
+          <div style="font-weight:700; font-size:14px; color:#FFFFFF;">Enter the opening float first</div>
+          <div style="font-size:11px; color:var(--color-on-surface-variant);">The opening float was never entered for this shift. It is required for the Z-Report and accounting before the shift can be closed.</div>
+        </div>
+      </div>
+      <div style="display:flex; gap:8px;">
+        <input id="pos-audit-float-input" type="number" min="0" step="0.01" class="input" placeholder="Opening float (0 if drawer was empty)" style="flex:1; font-family:var(--font-mono); font-size:14px; padding:10px 12px; background:#000; color:#fff; border-radius:10px;">
+        <button id="pos-audit-float-save" class="btn btn-primary" style="height:42px; border-radius:10px; font-weight:700; background:#FFB703; color:#141210; padding:0 18px;">Save Float</button>
+      </div>
+    </div>` : ''}
+
     ${activeMode === 'Z_REPORT' ? `
     <!-- Cash Drawer Reconciliation Box -->
     <div style="background:#0a0a0a; border:1px solid rgba(255,255,255,0.12); border-radius:18px; padding:16px 20px; display:flex; flex-direction:column; gap:12px; box-shadow:inset 0 2px 6px rgba(0,0,0,0.5);">
@@ -283,7 +337,7 @@ function renderAuditModal() {
           Physical Bill & Coin Count
         </span>
         <button id="pos-audit-auto-fill-exact" style="background:none; border:none; color:#FFB703; font-size:11px; font-weight:600; cursor:pointer; padding:0;">
-          Auto-Fill Exact Expected
+          Cash is exact — fill expected
         </button>
       </div>
 
@@ -318,16 +372,16 @@ function renderAuditModal() {
     <!-- Modal Action Buttons -->
     <div style="display:flex; justify-content:flex-end; gap:10px; border-top:1px solid rgba(255,255,255,0.08); padding-top:16px;">
       <button id="pos-audit-print-x-btn" class="btn btn-secondary" style="height:44px; border-radius:12px; font-weight:600; font-size:13px; display:flex; align-items:center; gap:6px;">
-        <span class="material-symbols-outlined" style="font-size:18px;">print</span> Print X-Report
+        <span class="material-symbols-outlined" style="font-size:18px;">print</span> ${isPersonal ? 'Print My Summary' : 'Print X-Report'}
       </button>
 
       ${activeMode === 'Z_REPORT' ? `
-        <button id="pos-audit-close-z-btn" class="btn btn-primary" style="height:44px; border-radius:12px; font-weight:700; font-size:13px; background:#FFB703; color:#141210; display:flex; align-items:center; gap:6px; box-shadow:0 4px 14px rgba(255,183,3,0.35);">
+        <button id="pos-audit-close-z-btn" class="btn btn-primary" ${floatPending ? 'disabled title="Enter the opening float first"' : ''} style="height:44px; border-radius:12px; font-weight:700; font-size:13px; background:#FFB703; color:#141210; display:flex; align-items:center; gap:6px; box-shadow:0 4px 14px rgba(255,183,3,0.35); ${floatPending ? 'opacity:0.4; cursor:not-allowed; box-shadow:none;' : ''}">
           <span class="material-symbols-outlined" style="font-size:20px;">receipt_long</span> Close Shift & Print Z-Report
         </button>
       ` : `
         <button id="pos-audit-done-btn" class="btn btn-secondary" style="height:44px; border-radius:12px; font-weight:600; font-size:13px;">
-          Done (Keep Shift Open)
+          ${isPersonal ? 'Close' : 'Done (Keep Shift Open)'}
         </button>
       `}
     </div>
@@ -404,41 +458,146 @@ function bindModalEvents(el) {
 
   // Print X-Report button
   el.querySelector('#pos-audit-print-x-btn')?.addEventListener('click', () => {
-    const xData = auditStore.generateXReport();
+    const staffId = getPersonalStaffId();
+    const xData = auditStore.generateXReport(staffId ? { staffId } : {});
     printXReport(xData);
-    showToast('X-Report sent to printer', 'success');
+    showToast(staffId ? 'Shift summary sent to printer' : 'X-Report sent to printer', 'success');
+  });
+
+  // Opening float entry (required before a shift can be closed)
+  const saveFloat = () => {
+    const input = el.querySelector('#pos-audit-float-input');
+    const num = parseFloat(input?.value);
+    if (isNaN(num) || num < 0) {
+      showToast('Enter the opening float amount (0 or more)', 'error');
+      input?.focus();
+      return;
+    }
+    auditStore.setOpeningFloat(num, posStore.getServer()?.id);
+    showToast(`Opening float recorded: ${formatCurrency(num)}`, 'success');
+    renderAuditModal();
+  };
+  el.querySelector('#pos-audit-float-save')?.addEventListener('click', saveFloat);
+  el.querySelector('#pos-audit-float-input')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); saveFloat(); }
   });
 
   // Close Shift & Print Z-Report
   el.querySelector('#pos-audit-close-z-btn')?.addEventListener('click', () => {
+    // Hard stop: no float on record means no valid Z-Report.
+    if (auditStore.isFloatPending()) {
+      showToast('Enter the opening float first, then close the shift.', 'error');
+      renderAuditModal();
+      el.querySelector('#pos-audit-float-input')?.focus();
+      return;
+    }
+
     const countedCash = calculateCountedCash();
     const xData = auditStore.generateXReport();
     const variance = Number((countedCash - xData.expectedCash).toFixed(2));
 
     // Request manager authorization for closing shift & auditing cash drawer
+    // (always required, balanced or not).
     requestManagerApproval({
       action: 'SECURITY_OVERRIDE',
       title: 'Manager Approval for Shift Close (Z-Report)',
       details: `Closing shift with Expected: ${formatCurrency(xData.expectedCash)}, Counted: ${formatCurrency(countedCash)}, Variance: ${variance >= 0 ? '+' : ''}${formatCurrency(variance)}`,
-      onApproved: ({ manager }) => {
+      onApproved: async ({ manager }) => {
+        const closer = getCurrentUser() || {};
         const zReport = auditStore.closeShiftAndGenerateZReport({
           actualCashCount: countedCash,
           note: closingNote,
           managerId: manager.id,
           managerName: manager.name,
-          denominationBreakdown: denominationCounts
+          denominationBreakdown: denominationCounts,
+          closedByEmployeeId: posStore.getServer()?.id || closer.id || null
         });
 
         // Trigger official Z-Report printing
         printZReport(zReport);
 
-        showToast(`Shift closed successfully by ${manager.name}! Z-Report #${zReport.reportNumber} created.`, 'success');
         closeCashDrawerAuditModal();
+
+        // One clear result screen instead of a stack of toasts.
+        const screen = showShiftClosedScreen(zReport);
 
         if (onAuditComplete) {
           onAuditComplete(zReport);
         }
+
+        // The server only lets a cash handler clock out with the fingerprint once
+        // it holds the Z-Report, so confirm the save landed (retry once if not).
+        let sync = await auditStore.waitForZReportSync();
+        if (!sync.ok) {
+          const stillUnsynced = await auditStore.retryUnsyncedZReports();
+          sync = { ok: stillUnsynced === 0 };
+        }
+        screen.setSyncStatus(sync.ok);
       }
     });
   });
+}
+
+/**
+ * Full-screen result shown after a Z-Report closes the shift: the only thing left
+ * for the cash handler is the fingerprint scanner. Dismissed by the Done button
+ * or automatically after 45 seconds.
+ */
+function showShiftClosedScreen(zReport) {
+  document.getElementById('rms-shift-closed-screen')?.remove();
+
+  const variance = Number(zReport.variance || 0);
+  const varianceColor = Math.abs(variance) < 0.05 ? '#4BDCA1' : (variance > 0 ? '#4BDCA1' : '#EF4444');
+  const varianceText = Math.abs(variance) < 0.05
+    ? 'Balanced'
+    : `${variance > 0 ? 'Over +' : 'Short -'}${formatCurrency(Math.abs(variance))}`;
+
+  const overlay = document.createElement('div');
+  overlay.id = 'rms-shift-closed-screen';
+  overlay.style.cssText = 'position:fixed; inset:0; z-index:12000; background:rgba(8,8,8,0.97); display:flex; align-items:center; justify-content:center; padding:24px;';
+  overlay.innerHTML = `
+    <style>
+      @keyframes rmsFingerPulse { 0% { box-shadow:0 0 0 0 rgba(255,183,3,0.45); } 70% { box-shadow:0 0 0 28px rgba(255,183,3,0); } 100% { box-shadow:0 0 0 0 rgba(255,183,3,0); } }
+    </style>
+    <div style="background:#141414; border:1px solid rgba(255,255,255,0.1); border-radius:28px; padding:36px 40px; width:460px; max-width:96vw; text-align:center; box-shadow:0 30px 80px rgba(0,0,0,0.9);">
+      <div style="display:flex; align-items:center; justify-content:center; gap:10px; margin-bottom:6px;">
+        <span class="material-symbols-outlined" style="font-size:30px; color:#4BDCA1;">check_circle</span>
+        <h2 style="margin:0; font-size:24px; font-weight:800; color:#fff;">Shift closed</h2>
+      </div>
+      <p style="margin:0 0 22px; font-size:13px; color:var(--color-on-surface-variant);">Z-Report #${zReport.reportNumber} printed</p>
+
+      <div style="width:104px; height:104px; margin:0 auto 14px; border-radius:50%; background:rgba(255,183,3,0.12); border:2px solid rgba(255,183,3,0.5); display:flex; align-items:center; justify-content:center; animation:rmsFingerPulse 1.8s infinite;">
+        <span class="material-symbols-outlined" style="font-size:58px; color:#FFB703;">fingerprint</span>
+      </div>
+      <div style="font-size:17px; font-weight:700; color:#fff; margin-bottom:20px;">Place your finger on the scanner to clock out</div>
+
+      <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px; background:#0a0a0a; border:1px solid rgba(255,255,255,0.08); border-radius:14px; padding:12px; margin-bottom:14px;">
+        <div><div style="font-size:10px; text-transform:uppercase; color:var(--color-on-surface-variant);">Expected</div><div style="font-family:var(--font-mono); font-weight:700; color:#FFB703;">${formatCurrency(zReport.expectedCash)}</div></div>
+        <div><div style="font-size:10px; text-transform:uppercase; color:var(--color-on-surface-variant);">Counted</div><div style="font-family:var(--font-mono); font-weight:700; color:#fff;">${formatCurrency(zReport.actualCash)}</div></div>
+        <div><div style="font-size:10px; text-transform:uppercase; color:var(--color-on-surface-variant);">Result</div><div style="font-weight:700; color:${varianceColor};">${varianceText}</div></div>
+      </div>
+
+      <div id="rms-shift-closed-sync" style="font-size:12px; color:var(--color-on-surface-variant); margin-bottom:18px; min-height:16px;">Saving to server…</div>
+
+      <button id="rms-shift-closed-done" class="btn btn-secondary" style="height:44px; border-radius:12px; width:100%; font-weight:700;">Done</button>
+    </div>`;
+  document.body.appendChild(overlay);
+
+  const dismiss = () => { clearTimeout(timer); overlay.remove(); };
+  const timer = setTimeout(dismiss, 45000);
+  overlay.querySelector('#rms-shift-closed-done').addEventListener('click', dismiss);
+
+  return {
+    setSyncStatus(ok) {
+      const node = overlay.querySelector('#rms-shift-closed-sync');
+      if (!node) return;
+      if (ok) {
+        node.style.color = '#4BDCA1';
+        node.textContent = 'Saved to server ✔ — you can clock out now';
+      } else {
+        node.style.color = '#EF4444';
+        node.textContent = 'Not saved to the server yet — it will keep retrying. Check the connection before clocking out.';
+      }
+    }
+  };
 }

@@ -212,7 +212,7 @@ function getProductGroupOptions(workspaceValue) {
 
 function renderInventoryShell() {
   return `
-  <div class="staff-scroll" style="width:100%; padding:20px 28px; display:flex; flex-direction:column; gap:24px; overflow-y:auto; min-height:0;">
+  <div class="staff-scroll" style="width:100%; padding:20px 28px; display:flex; flex-direction:column; gap:24px; overflow-y:auto; flex: 1; min-height: 0;">
     
     <!-- Top Header -->
     <header style="display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:16px;">
@@ -250,7 +250,7 @@ function renderInventoryShell() {
     </section>
 
     <!-- Navigation Tabs & Search Controls -->
-    <div class="card" style="background:var(--color-surface); padding:16px 20px; border-radius:16px; display:flex; flex-direction:column; gap:16px; width:100%;">
+    <div class="card" style="background:var(--color-surface); padding:16px 20px; border-radius:16px; display:flex; flex-direction:column; gap:16px; width:100%; flex-shrink: 0;">
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:16px;">
         
         <!-- Entity Tabs: rendered dynamically per workspace -->
@@ -306,8 +306,8 @@ function renderInventoryShell() {
     </div>
 
     <!-- Data Table Card -->
-    <div class="card" style="background:var(--color-surface); padding:0; border-radius:16px; overflow:hidden; box-shadow:var(--shadow-card); width:100%; display:flex; flex-direction:column; border:1px solid var(--color-surface-container-high);">
-      <div class="staff-scroll" style="overflow-x:auto; overflow-y:auto; width:100%; min-height:300px; max-height:calc(100vh - 360px);">
+    <div class="card" style="background:var(--color-surface); padding:0; border-radius:16px; overflow:hidden; box-shadow:var(--shadow-card); width:100%; display:flex; flex-direction:column; border:1px solid var(--color-surface-container-high); flex: 1; min-height: 0;">
+      <div class="staff-scroll" style="overflow-x:auto; overflow-y:auto; width:100%; flex: 1; min-height: 0;">
         <table class="responsive-card-table" style="width:100%; border-collapse:collapse; text-align:left; font-size:var(--text-body-sm-size);">
           <thead style="position:sticky; top:0; z-index:10;">
             <tr style="background:var(--color-surface-container-high); color:var(--color-on-surface); font-family:var(--font-mono); text-transform:uppercase; font-size:11px; font-weight:800; letter-spacing:0.06em; border-bottom:2px solid var(--color-surface-container-highest);">

@@ -20,6 +20,9 @@ type Handler struct {
 }
 
 func NewHandler(svc *Service, biometricSvc *biometrics.Service, hub *wshub.Hub) *Handler {
+	if svc != nil && hub != nil {
+		svc.StartAutoClockoutWorker(hub)
+	}
 	return &Handler{svc: svc, biometricSvc: biometricSvc, hub: hub}
 }
 
@@ -88,6 +91,18 @@ func (h *Handler) ClockIn(c *fiber.Ctx) error {
 	}
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid payload"})
+	}
+
+	// Inactive check
+	if staffList, lerr := h.svc.db.ListStaff(); lerr == nil {
+		for _, s := range staffList {
+			if s.ID == req.UserID && s.Status != "active" {
+				return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+					"error":   "ACCOUNT_INACTIVE",
+					"message": "Access Denied: Your account is inactive. Please contact the administrator.",
+				})
+			}
+		}
 	}
 
 	// Roster gate — a PIN must not be a way around the shift window.
@@ -169,17 +184,37 @@ func (h *Handler) ClockIn(c *fiber.Ctx) error {
 func (h *Handler) ClockOut(c *fiber.Ctx) error {
 	var req struct {
 		UserID string `json:"user_id"`
+		Force  bool   `json:"force"`
 	}
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid payload"})
 	}
 
-	shift, err := h.svc.ClockOut(req.UserID)
+	userRole, _ := c.Locals("user_role").(string)
+	isSuperadmin := userRole == string(models.RoleAdmin) || userRole == string(models.RoleSuperadmin)
+
+	var shift *models.Shift
+	var err error
+	if req.Force && isSuperadmin {
+		shift, err = h.svc.ForceClockOut(req.UserID)
+	} else {
+		shift, err = h.svc.ClockOut(req.UserID)
+	}
 	if err != nil {
 		if errors.Is(err, ErrNotClockedIn) || strings.Contains(err.Error(), "NOT_CLOCKED_IN") {
 			return c.Status(fiber.StatusConflict).JSON(fiber.Map{"error": "NOT_CLOCKED_IN"})
 		}
+		if strings.Contains(err.Error(), "Z_REPORT_REQUIRED") {
+			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+				"error": "Z_REPORT_REQUIRED",
+				"message": "You are the last Cash Handler on shift. You must submit a Z-Report before clocking out.",
+			})
+		}
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Clock-out failed"})
+	}
+
+	if h.hub != nil {
+		h.hub.BroadcastUserClockedOut(req.UserID)
 	}
 
 	if shift != nil && shift.IsEarlyLeave {
@@ -218,12 +253,26 @@ func (h *Handler) ClockInBiometric(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": errMsg})
 	}
 
+	// Inactive check
+	if staff.Status != "active" {
+		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+			"error":   "ACCOUNT_INACTIVE",
+			"message": "Access Denied: Your account is inactive. Please contact the administrator.",
+		})
+	}
+
 	// 2. Toggle behavior: Are they already clocked in?
 	active, err := h.svc.db.GetActiveShift(staff.ID)
 	if err == nil && active != nil {
 		// Clock out!
 		shiftOut, errOut := h.svc.ClockOut(staff.ID)
 		if errOut != nil {
+			if strings.Contains(errOut.Error(), "Z_REPORT_REQUIRED") {
+				return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+					"error": "Z_REPORT_REQUIRED",
+					"message": "You are the last Cash Handler on shift. You must submit a Z-Report before clocking out.",
+				})
+			}
 			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to clock out: " + errOut.Error()})
 		}
 
@@ -312,5 +361,146 @@ func (h *Handler) ResumeShiftOverride(c *fiber.Ctx) error {
 
 	return c.JSON(fiber.Map{"message": "Shift resumed successfully"})
 }
+
+func (h *Handler) ClockInOverride(c *fiber.Ctx) error {
+	var req struct {
+		StaffID       string `json:"staff_id"`
+		Reason        string `json:"reason"`
+		SuperadminPIN string `json:"superadmin_pin"`
+	}
+	if err := c.BodyParser(&req); err != nil || strings.TrimSpace(req.StaffID) == "" {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid payload: staff_id is required"})
+	}
+
+	req.StaffID = strings.TrimSpace(req.StaffID)
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" {
+		reason = "Superadmin Manual Override"
+	}
+
+	authorName := ""
+	userRole, _ := c.Locals("user_role").(string)
+	isAuthorizedSession := userRole == string(models.RoleSuperadmin) || userRole == string(models.RoleAdmin)
+
+	if isAuthorizedSession {
+		if name, ok := c.Locals("user_name").(string); ok && name != "" {
+			authorName = name
+		} else {
+			authorName = "Superadmin"
+		}
+	} else {
+		// Fallback for kiosk terminal without active Superadmin session
+		pin := strings.TrimSpace(req.SuperadminPIN)
+		if pin == "" {
+			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
+				"error":   "UNAUTHORIZED",
+				"message": "Superadmin authentication or 4-digit PIN required",
+			})
+		}
+		manager, err := h.svc.db.AuthenticateManagerByPin(pin)
+		if err != nil || manager == nil {
+			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
+				"error":   "INVALID_PIN",
+				"message": "Invalid Superadmin PIN",
+			})
+		}
+		if manager.Role != string(models.RoleSuperadmin) && manager.Role != string(models.RoleAdmin) {
+			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+				"error":   "FORBIDDEN",
+				"message": "Only Superadmin or Admin can authorize a manual clock-in override",
+			})
+		}
+		authorName = manager.Name
+		if authorName == "" {
+			authorName = "Superadmin (" + manager.Role + ")"
+		}
+	}
+
+	// 2. Validate target staff member exists and is active
+	staffList, err := h.svc.db.ListStaff()
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to verify staff"})
+	}
+	var targetStaff *models.StaffEmployee
+	for _, s := range staffList {
+		if s.ID == req.StaffID {
+			targetStaff = &s
+			break
+		}
+	}
+	if targetStaff == nil {
+		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "Staff member not found"})
+	}
+	if targetStaff.Status != "active" {
+		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+			"error":   "ACCOUNT_INACTIVE",
+			"message": "Cannot clock in inactive staff member",
+		})
+	}
+
+	// 3. Check if already clocked in
+	active, _ := h.svc.db.GetActiveShift(targetStaff.ID)
+	if active != nil {
+		return c.Status(fiber.StatusConflict).JSON(fiber.Map{
+			"error":    "ALREADY_CLOCKED_IN",
+			"message":  "Staff member is already clocked in",
+			"shift_id": active.ID,
+		})
+	}
+
+	// 4. Clock them in with override metadata
+	shift, err := h.svc.ClockIn(targetStaff.ID, models.ClockInMeta{
+		ManualOverride: true,
+		OverrideReason: reason,
+		OverrideBy:     authorName,
+	})
+	if err != nil {
+		if err.Error() == "ALREADY_COMPLETED_SHIFT" {
+			return c.Status(fiber.StatusConflict).JSON(fiber.Map{
+				"error":   "ALREADY_COMPLETED_SHIFT",
+				"message": "Staff member has already completed their shift today.",
+			})
+		}
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
+			"error": "Failed to clock in: " + err.Error(),
+		})
+	}
+
+	// 5. Broadcast real-time events across WebSocket
+	if h.hub != nil {
+		h.hub.BroadcastStaffUpdated(fiber.Map{
+			"reason":          "MANUAL_CLOCK_IN_OVERRIDE",
+			"staff_id":        targetStaff.ID,
+			"staff_name":      targetStaff.Name,
+			"override_by":     authorName,
+			"override_reason": reason,
+			"shift_id":        shift.ID,
+		})
+
+		clockNotif := models.Notification{
+			ID:            uuid.NewString(),
+			Type:          "staff",
+			Message:       fmt.Sprintf("%s manually clocked in by %s (Reason: %s)", targetStaff.Name, authorName, reason),
+			TargetID:      targetStaff.ID,
+			ActionContext: "view_staff",
+			Severity:      "INFO",
+		}
+		h.hub.BroadcastNotification(clockNotif, "MANAGEMENT")
+	}
+
+	return c.JSON(fiber.Map{
+		"success":     true,
+		"message":     fmt.Sprintf("Clocked in %s via Superadmin override", targetStaff.Name),
+		"shift_id":    shift.ID,
+		"staff": fiber.Map{
+			"id":   targetStaff.ID,
+			"name": targetStaff.Name,
+			"role": targetStaff.Role,
+		},
+		"override_by": authorName,
+		"reason":      reason,
+	})
+}
+
 
 

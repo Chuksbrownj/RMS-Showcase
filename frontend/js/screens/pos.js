@@ -4,10 +4,10 @@
  * Barcode Scanner listener, Table Draft Auto-Saving, and Hold / Resume Order system.
  */
 
-import { createOrder, sendKitchenPrint, sendGrillPrint, appendToOrder, updateOrderItems } from '../api.js';
+import { api, createOrder, sendKitchenPrint, sendGrillPrint, appendToOrder, updateOrderItems } from '../api.js';
 import { showConfirm } from '../utils/confirm.js';
 import { ws } from '../ws.js';
-import { showToast } from '../main.js';
+import { showToast } from '../main.js?v=20261011_3';
 import { inventoryStore } from '../inventoryStore.js';
 import { staffStore } from '../staffStore.js';
 import { getRole, getWorkspaceId, getCurrentUser } from '../auth.js';
@@ -28,6 +28,7 @@ import { requestManagerApproval } from '../components/managerApproval.js';
 import { openCashDrawerAuditModal } from '../components/cashDrawerAuditModal.js';
 import { auditStore } from '../auditStore.js';
 import { openRefundManager } from '../components/refundManager.js';
+import { safeGetStorage, safeSetStorage } from '../utils/storage.js';
 
 function requestManagerRefundApproval(orderId) {
   if (typeof window.openRefundManagerModal === 'function') {
@@ -132,23 +133,30 @@ const CATEGORIES = [
 
 /* ── Resizable Cart Constants & Helpers ───────────────────────────────────── */
 
-const MIN_CART_WIDTH = 300;
-const MAX_CART_WIDTH = 650;
+const MIN_CART_WIDTH = 280;
+const MAX_CART_WIDTH = 750;
 const DEFAULT_CART_WIDTH = 400;
 const STORAGE_CART_WIDTH_KEY = 'rms_pos_cart_width';
 
 function getSavedCartWidth() {
   try {
-    if (typeof localStorage !== 'undefined') {
-      const saved = safeGetStorage(STORAGE_CART_WIDTH_KEY);
-      if (saved) {
-        const val = parseInt(saved, 10);
-        if (!isNaN(val) && val >= MIN_CART_WIDTH && val <= MAX_CART_WIDTH) {
-          return val;
+    let saved = safeGetStorage(STORAGE_CART_WIDTH_KEY);
+    if (!saved && typeof localStorage !== 'undefined') {
+      saved = localStorage.getItem(STORAGE_CART_WIDTH_KEY);
+    }
+    if (saved) {
+      const val = parseInt(saved, 10);
+      if (!isNaN(val) && val >= MIN_CART_WIDTH && val <= MAX_CART_WIDTH) {
+        if (typeof document !== 'undefined' && document.documentElement) {
+          document.documentElement.style.setProperty('--pos-cart-width', `${val}px`);
         }
+        return val;
       }
     }
   } catch (_) { }
+  if (typeof document !== 'undefined' && document.documentElement) {
+    document.documentElement.style.setProperty('--pos-cart-width', `${DEFAULT_CART_WIDTH}px`);
+  }
   return DEFAULT_CART_WIDTH;
 }
 
@@ -291,8 +299,11 @@ export function mountPos(el) {
   };
   window.addEventListener('rms:workspace-changed', handleWorkspaceChange);
 
-  // Set initial active category based on workspace scope (default to workspace category, not 'All Items')
-  if (currentWorkspace === 'RESTAURANT') {
+  // Set initial active category based on saved state or workspace scope
+  const savedCategory = safeGetStorage('rms_pos_active_category');
+  if (savedCategory && CATEGORIES.some(c => c.name === savedCategory)) {
+    activeCategory = savedCategory;
+  } else if (currentWorkspace === 'RESTAURANT') {
     activeCategory = 'Food';
   } else if (currentWorkspace === 'BAR_GRILL') {
     activeCategory = 'Bar';
@@ -358,6 +369,20 @@ function getFilteredItems() {
   if (activeCategory === 'Grill') return allItems.filter(i => (i.productGroup || i.product_group || '').toUpperCase() === 'GRILL');
   
   return allItems;
+}
+
+/**
+ * True when this cash handler is the only cash handler currently clocked in, i.e.
+ * they are the one responsible for submitting the Z-Report. If another cash
+ * handler is still on shift this is false (it is a handoff: they just log out).
+ */
+function isLastCashHandler(serverId) {
+  if (!staffStore.isCashHandler(serverId)) return false;
+  const clockedIn = staffStore.getState().clockedInStaff || {};
+  const others = Object.entries(clockedIn)
+    .filter(([id, data]) => id !== serverId && !data.clockOutTime && data.status !== 'CLOSED')
+    .filter(([id]) => staffStore.isCashHandler(id));
+  return others.length === 0;
 }
 
 function renderPos() {
@@ -783,20 +808,28 @@ function renderPos() {
             </div>
           </div>
         </div>
-        <div style="display:flex; gap:8px;">
-          <button id="btn-server-clockout" class="btn btn-secondary btn-sm" style="flex:1; border-radius:8px; font-size:11px; background:rgba(220,38,38,0.15); color:var(--color-error); border:1px solid rgba(220,38,38,0.3); font-weight:600;">
-            Log Out
-          </button>
-          <button id="btn-server-end-shift-audit" class="btn btn-primary btn-sm" style="flex:1.4; border-radius:8px; font-size:11px; background:#FFB703; color:#141210; font-weight:700; display:flex; align-items:center; justify-content:center; gap:4px;">
-            <span class="material-symbols-outlined" style="font-size:15px;">account_balance</span>
-            ${staffStore.getEmployeeById(activeServer?.id)?.is_cash_manager ? 'Audit & Close (Z-Report)' : 'Shift Summary (X-Report)'}
-          </button>
-        </div>
-        ${staffStore.getEmployeeById(activeServer?.id)?.is_cash_manager ? `
+        ${(() => {
+          const isCash = staffStore.isCashHandler(activeServer?.id);
+          // Last cash handler: one button only. Closing the shift IS the way out —
+          // afterwards the only step left is the fingerprint scanner.
+          if (isCash && isLastCashHandler(activeServer.id)) {
+            return `
+          <button id="btn-server-end-shift-audit" class="btn btn-primary btn-sm btn-full" style="border-radius:8px; font-size:13px; height:42px; background:#FFB703; color:#141210; font-weight:700; display:flex; align-items:center; justify-content:center; gap:6px;">
+            <span class="material-symbols-outlined" style="font-size:18px;">account_balance</span>
+            Close Shift (Z-Report)
+          </button>`;
+          }
+          return `
+          <button id="btn-server-end-shift-audit" class="btn btn-primary btn-sm btn-full" style="border-radius:8px; font-size:13px; height:42px; background:#FFB703; color:#141210; font-weight:700; display:flex; align-items:center; justify-content:center; gap:6px;">
+            <span class="material-symbols-outlined" style="font-size:18px;">account_balance</span>
+            ${isCash ? 'Audit & Close (Z-Report)' : 'My Shift Summary'}
+          </button>`;
+        })()}
+        ${staffStore.isCashHandler(activeServer?.id) ? `
         <div style="margin-top:8px;">
           <button id="btn-server-set-float" class="btn btn-secondary btn-sm btn-full" style="border-radius:8px; font-size:11px; font-weight:600; display:flex; align-items:center; justify-content:center; gap:6px;">
             <span class="material-symbols-outlined" style="font-size:15px;">payments</span>
-            Set Opening Float (Current: ${formatCurrency(auditStore.getOpeningFloat())})
+            Set Opening Float (${auditStore.isFloatPending() ? 'Not set' : 'Current: ' + formatCurrency(auditStore.getOpeningFloat())})
           </button>
         </div>` : ''}
       </div>
@@ -1723,6 +1756,7 @@ function bindEvents(el) {
     const catBtn = e.target.closest('.pos-cat-btn');
     if (catBtn) {
       activeCategory = catBtn.dataset.cat;
+      try { safeSetStorage('rms_pos_active_category', activeCategory); } catch (_) {}
       el.querySelectorAll('.pos-cat-btn').forEach(b => {
         b.classList.remove('card--active');
         const lbl = b.querySelector('.pos-cat-label');
@@ -2506,20 +2540,31 @@ function bindEvents(el) {
       const activeServer = posStore.getServer();
       const blockers = posStore.getLogoutBlockers();
       
-      const emp = staffStore.getEmployeeById(activeServer.id);
-      const isCashManager = emp?.is_cash_manager || false;
+      const isCashManager = staffStore.isCashHandler(activeServer.id);
       
       if (isCashManager) {
-        // Check if last clocked-in cash handler
+        // Check if last clocked-in cash handler (in this workspace)
         const clockedIn = staffStore.getState().clockedInStaff || {};
         const activeCashHandlers = Object.entries(clockedIn)
             .filter(([id, data]) => !data.clockOutTime && data.status !== 'CLOSED')
-            .filter(([id]) => staffStore.getEmployeeById(id)?.is_cash_manager)
+            .filter(([id]) => staffStore.isCashHandler(id))
             .map(([id]) => id);
             
         if (activeCashHandlers.length <= 1 && activeCashHandlers.includes(activeServer.id)) {
-            showToast("You are the last Z-Report Manager on duty. You must use 'Audit & Close (Z-Report)' to submit the Z-Report and end your shift.", "error");
-            return;
+            // Only force the Z-Report while one is actually owed. Once Audit & Close
+            // has been submitted there are no unreported sales, so they may log out
+            // and finish with the fingerprint scanner.
+            if (auditStore.hasUnreportedSales()) {
+                showToast("You are the last Z-Report Manager on duty. You must use 'Audit & Close (Z-Report)' to submit the Z-Report and end your shift.", "error");
+                return;
+            }
+            // Z-Report is done: make sure the server actually has it, because it
+            // refuses the fingerprint clock-out until it does.
+            const stillUnsynced = await auditStore.retryUnsyncedZReports();
+            if (stillUnsynced > 0) {
+                showToast("Your Z-Report has not reached the server yet. Check the connection and try again.", "error");
+                return;
+            }
         }
       }
       
@@ -2534,11 +2579,16 @@ function bindEvents(el) {
         }
       }
       
+      // The "Log Out" button on POS just locks the session, but we do NOT clock them out 
+      // of attendance because attendance uses fingerprint. We just clear the active server.
+      // However, we still need to clear their local session summary.
       const summary = staffStore.clockOut(activeServer.id);
       const earnedSales = summary ? summary.shiftSales : 0;
-      showToast(`${activeServer.name} logged out (${formatCurrency(earnedSales)} session sales)`, 'info');
+      showToast(`${activeServer.name} logged out of terminal (${formatCurrency(earnedSales)} session sales). Scan fingerprint to clock out of attendance.`, 'info', 6000);
       serverModal.style.display = 'none';
-      navigate('login');
+      posStore.clearServer();
+      updateServerPill(el);
+      updateTableInfo(el);
     });
   }
 
@@ -2547,13 +2597,16 @@ function bindEvents(el) {
     endShiftAuditBtn.addEventListener('click', () => {
       serverModal.style.display = 'none';
       const activeServer = posStore.getServer();
-      const emp = staffStore.getEmployeeById(activeServer?.id);
-      const isCashManager = emp?.is_cash_manager || false;
+      const isCashManager = staffStore.isCashHandler(activeServer?.id);
       
       openCashDrawerAuditModal({
         mode: isCashManager ? 'Z_REPORT' : 'X_REPORT',
-        onComplete: () => {
-          navigate('login');
+        onComplete: async (zReport) => {
+          // The audit modal shows the single "Shift closed — place your finger on
+          // the scanner" screen. Underneath it, we clear the active server and stay on POS.
+          posStore.clearServer();
+          updateServerPill(el);
+          updateTableInfo(el);
         }
       });
     });
@@ -2564,34 +2617,54 @@ function bindEvents(el) {
   const floatInput = el.querySelector('#pos-float-input');
   
   if (setFloatBtn && floatModal && floatInput) {
-    const doSetFloat = () => {
+    // When true the float modal cannot be dismissed: the cash handler must enter
+    // the opening float (0 is allowed) before using the register.
+    let floatMandatory = false;
+    const floatCancelBtn = el.querySelector('#pos-float-cancel');
+    const floatTitle = floatModal.querySelector('h3');
+    const floatDesc = floatModal.querySelector('p');
+
+    const showFloatModal = (mandatory) => {
+      floatMandatory = mandatory;
       serverModal.style.display = 'none';
-      floatInput.value = auditStore.getOpeningFloat() || '';
+      floatInput.value = mandatory ? '' : (auditStore.getOpeningFloat() || '');
+      if (floatCancelBtn) floatCancelBtn.style.display = mandatory ? 'none' : '';
+      if (floatTitle) floatTitle.textContent = mandatory ? 'Enter Opening Float' : 'Set Opening Float';
+      if (floatDesc) {
+        floatDesc.textContent = mandatory
+          ? 'Enter the cash in the drawer to start this shift (enter 0 if the drawer is empty):'
+          : 'Enter new opening float for this shift:';
+      }
       floatModal.style.display = 'flex';
       setTimeout(() => floatInput.focus(), 100);
     };
 
+    const doSetFloat = () => showFloatModal(false);
+
     setFloatBtn.addEventListener('click', () => {
       if (auditStore.isFloatSetManually()) {
         requestManagerApproval({
+          action: 'SECURITY_OVERRIDE',
           title: 'Manager Approval Required',
-          actionDesc: 'authorize changing the opening float mid-shift',
-          onApprove: () => doSetFloat()
+          details: 'Authorize changing the opening float mid-shift',
+          onApproved: () => doSetFloat()
         });
       } else {
-        doSetFloat();
+        showFloatModal(true);
       }
     });
 
-    el.querySelector('#pos-float-cancel').addEventListener('click', () => {
+    floatCancelBtn?.addEventListener('click', () => {
+      if (floatMandatory) return;
       floatModal.style.display = 'none';
     });
 
-    el.querySelector('#pos-float-confirm').addEventListener('click', () => {
+    const confirmFloat = () => {
       const num = parseFloat(floatInput.value);
       if (!isNaN(num) && num >= 0) {
         auditStore.setOpeningFloat(num, posStore.getServer()?.id);
         showToast(`Opening float set to ${formatCurrency(num)}`);
+        floatMandatory = false;
         floatModal.style.display = 'none';
         
         // Also update the button text if server modal is reopened
@@ -2599,13 +2672,24 @@ function bindEvents(el) {
            setFloatBtn.innerHTML = `<span class="material-symbols-outlined" style="font-size:15px;">payments</span> Set Opening Float (Current: ${formatCurrency(num)})`;
         }
       } else {
-        showToast("Invalid float amount", "error");
+        showToast("Enter the opening float amount (0 or more)", "error");
       }
+    };
+    el.querySelector('#pos-float-confirm').addEventListener('click', confirmFloat);
+    floatInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); confirmFloat(); }
     });
 
     floatModal.addEventListener('click', (e) => {
-      if (e.target === floatModal) floatModal.style.display = 'none';
+      if (e.target === floatModal && !floatMandatory) floatModal.style.display = 'none';
     });
+
+    // No default float: the first time a cash handler is on the register for a
+    // shift (fresh login, or right after a Z-Report reset it) they are prompted
+    // to enter it before anything else.
+    if (auditStore.isFloatPending()) {
+      showFloatModal(true);
+    }
   }
 
   // Initialize Draggable Resizer Edge
@@ -2623,69 +2707,104 @@ function initCartResizer(el) {
   let startX = 0;
   let startWidth = 0;
 
-  const onPointerDown = (clientX) => {
+  const onPointerDown = (clientX, pointerId) => {
     isDragging = true;
     startX = clientX;
     startWidth = cartPanel.getBoundingClientRect().width || getSavedCartWidth();
 
     resizer.classList.add('pos-cart-resizer--dragging');
     document.body.classList.add('pos-resizing');
-
-    const onPointerMove = (e) => {
-      if (!isDragging) return;
-      const currentX = e.touches ? e.touches[0].clientX : e.clientX;
-      const deltaX = startX - currentX;
-      const maxAllowedWidth = Math.min(MAX_CART_WIDTH, Math.floor(window.innerWidth * 0.55));
-      const newWidth = Math.min(Math.max(startWidth + deltaX, MIN_CART_WIDTH), maxAllowedWidth);
-
-      cartPanel.style.width = `${newWidth}px`;
-      cartPanel.style.flex = `0 0 ${newWidth}px`;
-    };
-
-    const onPointerUp = () => {
-      if (!isDragging) return;
-      isDragging = false;
-      resizer.classList.remove('pos-cart-resizer--dragging');
-      document.body.classList.remove('pos-resizing');
-
-      const finalWidth = Math.round(cartPanel.getBoundingClientRect().width);
-      if (finalWidth >= MIN_CART_WIDTH && finalWidth <= MAX_CART_WIDTH) {
-        try {
-          safeSetStorage(STORAGE_CART_WIDTH_KEY, finalWidth.toString());
-        } catch (_) { }
-      }
-
-      window.removeEventListener('mousemove', onPointerMove);
-      window.removeEventListener('mouseup', onPointerUp);
-      window.removeEventListener('touchmove', onPointerMove);
-      window.removeEventListener('touchend', onPointerUp);
-      window.removeEventListener('touchcancel', onPointerUp);
-    };
-
-    window.addEventListener('mousemove', onPointerMove, { passive: false });
-    window.addEventListener('mouseup', onPointerUp);
-    window.addEventListener('touchmove', onPointerMove, { passive: false });
-    window.addEventListener('touchend', onPointerUp);
-    window.addEventListener('touchcancel', onPointerUp);
+    if (pointerId !== undefined && resizer.setPointerCapture) {
+      try { resizer.setPointerCapture(pointerId); } catch (_) {}
+    }
   };
 
-  resizer.addEventListener('mousedown', (e) => {
-    e.preventDefault();
-    onPointerDown(e.clientX);
-  });
+  const onPointerMove = (clientX) => {
+    if (!isDragging) return;
+    const deltaX = startX - clientX;
+    const maxAllowedWidth = Math.min(MAX_CART_WIDTH, Math.floor(window.innerWidth * 0.65));
+    const newWidth = Math.min(Math.max(startWidth + deltaX, MIN_CART_WIDTH), maxAllowedWidth);
 
-  resizer.addEventListener('touchstart', (e) => {
-    if (e.touches && e.touches[0]) {
-      onPointerDown(e.touches[0].clientX);
+    cartPanel.style.width = `${newWidth}px`;
+    cartPanel.style.flex = `0 0 ${newWidth}px`;
+    if (document.documentElement) {
+      document.documentElement.style.setProperty('--pos-cart-width', `${newWidth}px`);
     }
-  }, { passive: true });
+  };
 
-  // Double-click to reset to default 400px width
+  const onPointerUp = (pointerId) => {
+    if (!isDragging) return;
+    isDragging = false;
+    resizer.classList.remove('pos-cart-resizer--dragging');
+    document.body.classList.remove('pos-resizing');
+    if (pointerId !== undefined && resizer.releasePointerCapture) {
+      try { resizer.releasePointerCapture(pointerId); } catch (_) {}
+    }
+
+    const currentActualWidth = cartPanel.getBoundingClientRect().width;
+    const finalWidth = Math.min(Math.max(Math.round(currentActualWidth), MIN_CART_WIDTH), MAX_CART_WIDTH);
+    try {
+      safeSetStorage(STORAGE_CART_WIDTH_KEY, String(finalWidth));
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(STORAGE_CART_WIDTH_KEY, String(finalWidth));
+      }
+    } catch (_) { }
+  };
+
+  // Pointer Events (Unified Mouse, Touch & Stylus for Desktop and Tablets)
+  if (window.PointerEvent) {
+    resizer.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      onPointerDown(e.clientX, e.pointerId);
+    });
+
+    resizer.addEventListener('pointermove', (e) => {
+      if (!isDragging) return;
+      e.preventDefault();
+      onPointerMove(e.clientX);
+    });
+
+    resizer.addEventListener('pointerup', (e) => onPointerUp(e.pointerId));
+    resizer.addEventListener('pointercancel', (e) => onPointerUp(e.pointerId));
+  } else {
+    // Fallback for legacy environments
+    resizer.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      onPointerDown(e.clientX);
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (isDragging) onPointerMove(e.clientX);
+    });
+    window.addEventListener('mouseup', () => onPointerUp());
+
+    resizer.addEventListener('touchstart', (e) => {
+      if (e.touches && e.touches[0]) {
+        e.preventDefault();
+        onPointerDown(e.touches[0].clientX);
+      }
+    }, { passive: false });
+    window.addEventListener('touchmove', (e) => {
+      if (isDragging && e.touches && e.touches[0]) {
+        e.preventDefault();
+        onPointerMove(e.touches[0].clientX);
+      }
+    }, { passive: false });
+    window.addEventListener('touchend', () => onPointerUp());
+    window.addEventListener('touchcancel', () => onPointerUp());
+  }
+
+  // Double-click or double-tap to reset to default width
   resizer.addEventListener('dblclick', () => {
     cartPanel.style.width = `${DEFAULT_CART_WIDTH}px`;
     cartPanel.style.flex = `0 0 ${DEFAULT_CART_WIDTH}px`;
+    if (document.documentElement) {
+      document.documentElement.style.setProperty('--pos-cart-width', `${DEFAULT_CART_WIDTH}px`);
+    }
     try {
-      safeSetStorage(STORAGE_CART_WIDTH_KEY, DEFAULT_CART_WIDTH.toString());
+      safeSetStorage(STORAGE_CART_WIDTH_KEY, String(DEFAULT_CART_WIDTH));
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(STORAGE_CART_WIDTH_KEY, String(DEFAULT_CART_WIDTH));
+      }
     } catch (_) { }
     showToast(`Cart sidebar reset to ${DEFAULT_CART_WIDTH}px`, 'info');
   });

@@ -7,7 +7,7 @@
 import { staffStore, generateRoster } from '../staffStore.js';
 import { showConfirm } from '../utils/confirm.js';
 import { showToast } from '../main.js';
-import { getRole, Roles, getWorkspaceId, switchWorkspaceAuth, getCurrentUser } from '../auth.js';
+import { getRole, Roles, getWorkspaceId, switchWorkspaceAuth, getCurrentUser, isAuthenticated } from '../auth.js';
 import { biometricStore } from '../biometricStore.js';
 import { formatCurrency, getActiveCurrencySymbol } from '../formatCurrency.js';
 import { getInitials, getStaffColor }   from '../utils/helpers.js';
@@ -114,11 +114,11 @@ export function mountStaff(el) {
 function renderShell() {
   const stats = staffStore.getStats();
   const userRole = getRole();
-  const canManageRoles = staffStore.hasPermission(userRole, 'Manage Roles');
+  const isSuperAdmin = userRole === Roles.SUPERADMIN;
   const canManageStaff = staffStore.hasPermission(userRole, 'Manage Staff');
 
-  // Prevent unauthorized tab state
-  if ((activeTab === 'permissions' || activeTab === 'audit') && !canManageRoles) {
+  // Prevent unauthorized tab state — only Superadmin can access permissions
+  if ((activeTab === 'permissions' || activeTab === 'audit') && !isSuperAdmin) {
     activeTab = 'directory';
   }
 
@@ -147,7 +147,7 @@ function renderShell() {
             ● ${stats.totalHoursThisWeek}H THIS WEEK
           </span>
         </div>
-        ${canManageStaff ? `
+        ${isSuperAdmin ? `
           <button id="btn-add-staff" class="btn btn-primary" style="background:#FFB703; color:#412d00; font-weight:700;">
             <span class="material-symbols-outlined">person_add</span>
             <span>Add Employee</span>
@@ -164,7 +164,7 @@ function renderShell() {
       <button class="staff-tab-btn ${activeTab === 'roster' ? 'staff-tab-btn--active' : ''}" data-tab="roster">
         <span class="material-symbols-outlined" style="font-size:18px;">calendar_month</span> Roster
       </button>
-      ${canManageRoles ? `
+      ${isSuperAdmin ? `
         <button class="staff-tab-btn ${activeTab === 'permissions' ? 'staff-tab-btn--active' : ''}" data-tab="permissions">
           <span class="material-symbols-outlined" style="font-size:18px;">shield</span> Permissions
         </button>
@@ -221,7 +221,7 @@ function renderCurrentView(el) {
   const container = el.querySelector('#staff-view-container');
   if (!container) return;
 
-  if (activeTab === 'roster' && !getWorkspaceId()) {
+  if (activeTab === 'roster' && !getWorkspaceId() && isAuthenticated()) {
     switchWorkspaceAuth('RESTAURANT').then(() => {
       window.dispatchEvent(new CustomEvent('rms:workspace-changed'));
       // Update the global UI selector if it exists
@@ -238,7 +238,14 @@ function renderCurrentView(el) {
   switch (activeTab) {
     case 'directory':   renderDirectory(container); break;
     case 'roster':      renderRoster(container); break;
-    case 'permissions': renderPermissions(container); break;
+    case 'permissions': 
+      if (getRole() === Roles.SUPERADMIN) {
+        renderPermissions(container);
+      } else {
+        activeTab = 'directory';
+        renderDirectory(container);
+      }
+      break;
     case 'timecards':   renderTimecards(container); break;
     case 'salary':      
       if (staffStore.hasPermission(getRole(), 'View Salary Tab')) {
@@ -299,18 +306,26 @@ function renderDirectory(container) {
   let employees = staffStore.getEmployees();
   
   const roleStr = getRole();
-  const isSuperadmin = (roleStr === 'SUPERADMIN');
+  const isSuperadmin = (roleStr === 'SUPERADMIN' || roleStr === 'ADMIN');
+  const isManager = (roleStr === 'MANAGER');
   const canManageStaff = staffStore.hasPermission(roleStr, 'Manage Staff');
-  if (!canManageStaff) {
+  if (!canManageStaff && !isManager) {
     const currentUser = getCurrentUser() || {};
     const myId = currentUser.id || currentUser.user_id || currentUser.sub || '';
     employees = employees.filter(e => e.id === myId);
   }
+
+  // For manager role: superadmin profile must be filtered out and completely invisible
+  if (isManager) {
+    employees = employees.filter(e => e.role !== 'SUPERADMIN' && e.role !== 'ADMIN');
+  }
+
   const filtered = employees.filter(e => {
     if (directoryFilter !== 'ALL' && e.role !== directoryFilter) return false;
     if (directorySearch) {
       const q = directorySearch.toLowerCase();
-      return e.name.toLowerCase().includes(q) || e.pin.includes(q) || e.role.toLowerCase().includes(q);
+      const pinMatch = !isManager && e.pin && e.pin.includes(q);
+      return e.name.toLowerCase().includes(q) || pinMatch || e.role.toLowerCase().includes(q);
     }
     return true;
   });
@@ -322,7 +337,7 @@ function renderDirectory(container) {
     <div style="display:flex; justify-content:space-between; align-items:center; padding:16px 20px; border-bottom:1px solid var(--color-surface-container-high); flex-wrap:wrap; gap:12px;">
       <div style="display:flex; gap:8px; background:var(--color-surface-container-low); padding:4px; border-radius:var(--radius-xl); border:1px solid var(--color-surface-container-high);">
         <button class="inv-tab-btn ${directoryFilter === 'ALL' ? 'inv-tab-btn--active' : ''}" data-dir-filter="ALL">All</button>
-        ${staffStore.getRoles().map(r => `
+        ${staffStore.getRoles().filter(r => !isManager || (r.name !== 'SUPERADMIN' && r.name !== 'ADMIN')).map(r => `
           <button class="inv-tab-btn ${directoryFilter === r.name ? 'inv-tab-btn--active' : ''}" data-dir-filter="${r.name}">
             <span style="width:8px; height:8px; border-radius:50%; background:${r.color}; display:inline-block;"></span> ${r.label}
           </button>
@@ -365,6 +380,7 @@ function renderDirectory(container) {
             const roleLabel = roleTokens.label;
             const isActive = emp.status === 'active';
             const isBio = biometricStore.isEnrolled(emp.id);
+            const canUseAi = staffStore.hasStaffPermission(emp.id, emp.role, 'Use UJ Assistant', emp.workspace_id);
             // Resolve workspace display badge
             const wsID = emp.workspace_id || '';
             let wsBadgeLabel = 'Global';
@@ -386,9 +402,16 @@ function renderDirectory(container) {
                 </div>
               </td>
               <td style="padding:14px 12px;">
-                <span class="chip" style="background:${roleTokens.light.badgeBg}; color:${roleTokens.light.text}; border:1px solid ${roleTokens.light.badgeBorder}; font-size:11px; font-weight:700;">
-                  ${roleLabel}
-                </span>
+                <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                  <span class="chip" style="background:${roleTokens.light.badgeBg}; color:${roleTokens.light.text}; border:1px solid ${roleTokens.light.badgeBorder}; font-size:11px; font-weight:700;">
+                    ${roleLabel}
+                  </span>
+                  ${canUseAi ? `
+                    <span class="chip" style="background:rgba(255,183,3,0.15); color:var(--color-primary); border:1px solid rgba(255,183,3,0.3); font-size:9px; font-weight:700; padding:2px 6px; display:inline-flex; align-items:center; gap:3px;" title="Authorized to use UJ Assistant">
+                      <span class="material-symbols-outlined" style="font-size:12px;">smart_toy</span> AI
+                    </span>
+                  ` : ''}
+                </div>
               </td>
               <td style="padding:14px 12px;">
                 <span class="chip ${wsBadgeClass}" style="font-size:10px;">
@@ -396,16 +419,22 @@ function renderDirectory(container) {
                 </span>
               </td>
               <td style="padding:14px 12px;">
-                <div style="display:inline-flex; align-items:center; gap:6px;">
-                  <span style="font-family:var(--font-mono); font-size:14px; font-weight:700; letter-spacing:0.18em; color:var(--color-primary, #FFB703); background:rgba(255,183,3,0.12); padding:4px 10px; border-radius:6px;">
-                    ${emp.pin || '—'}
+                ${isManager ? `
+                  <span style="font-family:var(--font-mono); font-size:14px; font-weight:700; letter-spacing:0.18em; color:var(--color-on-surface-variant); opacity:0.5;">
+                    ••••
                   </span>
-                  ${emp.pin ? `
-                    <button class="btn-icon dir-copy-pin-btn" data-pin="${emp.pin}" title="Copy PIN" style="width:26px; height:26px; border-radius:6px; background:var(--color-surface-container-high); cursor:pointer;">
-                      <span class="material-symbols-outlined" style="font-size:14px; color:var(--color-on-surface-variant);">content_copy</span>
-                    </button>
-                  ` : ''}
-                </div>
+                ` : `
+                  <div style="display:inline-flex; align-items:center; gap:6px;">
+                    <span style="font-family:var(--font-mono); font-size:14px; font-weight:700; letter-spacing:0.18em; color:var(--color-primary, #FFB703); background:rgba(255,183,3,0.12); padding:4px 10px; border-radius:6px;">
+                      ${emp.pin || '—'}
+                    </span>
+                    ${emp.pin ? `
+                      <button class="btn-icon dir-copy-pin-btn" data-pin="${emp.pin}" title="Copy PIN" style="width:26px; height:26px; border-radius:6px; background:var(--color-surface-container-high); cursor:pointer;">
+                        <span class="material-symbols-outlined" style="font-size:14px; color:var(--color-on-surface-variant);">content_copy</span>
+                      </button>
+                    ` : ''}
+                  </div>
+                `}
               </td>
               <td style="padding:14px 12px;">
                 <span class="chip ${isBio ? 'chip--ready' : 'chip--pending'}" style="font-size:10px;">
@@ -431,7 +460,16 @@ function renderDirectory(container) {
               </td>
               <td style="padding:14px 20px; text-align:right;">
                 ${isSuperadmin ? `
-                <div style="display:flex; gap:4px; justify-content:flex-end;">
+                <div style="display:flex; gap:4px; justify-content:flex-end; align-items:center;">
+                  ${isActive && !staffStore.isClockedIn(emp.id) ? `
+                    <button class="btn-icon dir-override-clockin-btn" data-id="${emp.id}" data-name="${emp.name}" title="Manual Override: Clock In ${emp.name}" style="color:#FFB703; border:1px solid rgba(255,183,3,0.3); border-radius:6px; width:28px; height:28px;">
+                      <span class="material-symbols-outlined" style="font-size:18px;">bolt</span>
+                    </button>
+                  ` : (isActive && staffStore.isClockedIn(emp.id) ? `
+                    <span title="Clocked In" style="color:#10B981; display:inline-flex; align-items:center; margin-right:4px;">
+                      <span class="material-symbols-outlined" style="font-size:18px;">check_circle</span>
+                    </span>
+                  ` : '')}
                   <button class="btn-icon dir-resume-shift-btn" data-id="${emp.id}" title="Resume Shift (Allow Re-entry)" style="color:var(--color-primary);">
                     <span class="material-symbols-outlined" style="font-size:18px;">restart_alt</span>
                   </button>
@@ -481,6 +519,28 @@ function bindDirectoryEvents(container) {
     btn.addEventListener('click', () => {
       const emp = staffStore.getEmployeeById(btn.dataset.id);
       if (emp) openModal('editEmployee', emp);
+    });
+  });
+
+  // 1-Click Override Clock-In from Directory
+  container.querySelectorAll('.dir-override-clockin-btn').forEach(btn => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const empId = btn.dataset.id;
+      const empName = btn.dataset.name;
+      if (!empId) return;
+      btn.disabled = true;
+      const origHtml = btn.innerHTML;
+      btn.innerHTML = '<span class="material-symbols-outlined" style="font-size:14px; animation:spin 1s linear infinite;">hourglass_empty</span>';
+      try {
+        await staffStore.overrideClockIn(empId, 'Superadmin Manual Override');
+        showToast(`Clocked in ${empName} via Superadmin override`, 'success');
+        renderDirectory(container);
+      } catch (err) {
+        showToast(err.message || 'Failed to clock in staff', 'error');
+        btn.disabled = false;
+        btn.innerHTML = origHtml;
+      }
     });
   });
 
@@ -825,6 +885,11 @@ function renderSalary(container) {
                 <td style="padding:14px 12px; font-size:11px; color:var(--color-on-surface-variant);">
                   <div style="display:flex; justify-content:space-between; max-width:110px;"><span>In:</span> <span style="font-family:var(--font-mono); color:var(--color-on-surface); font-weight:600;">${punchIn}</span></div>
                   <div style="display:flex; justify-content:space-between; max-width:110px; margin-top:2px;"><span>Out:</span> <span style="font-family:var(--font-mono); color:var(--color-on-surface); font-weight:600;">${punchOut}</span></div>
+                  ${(latestShift && (latestShift.manualOverride || latestShift.manual_override)) ? `
+                    <div style="display:inline-flex; align-items:center; gap:2px; margin-top:4px; padding:1px 5px; border-radius:4px; background:rgba(255,183,3,0.15); border:1px solid rgba(255,183,3,0.45); color:#FFB703; font-size:9.5px; font-weight:700;" title="Superadmin Override by ${latestShift.overrideBy || latestShift.override_by || 'Superadmin'}: ${latestShift.overrideReason || latestShift.override_reason || 'Manual'}">
+                      <span class="material-symbols-outlined" style="font-size:11px;">bolt</span> OVERRIDE
+                    </div>
+                  ` : ''}
                 </td>
                 <td style="padding:14px 12px; font-family:var(--font-mono); color:${(minsLate + minsEarly) > 0 ? 'var(--color-error)' : 'inherit'}; font-weight:${(minsLate + minsEarly) > 0 ? '700' : '500'};">
                   ${(minsLate + minsEarly) > 0 ? `${formatMinsLate(minsLate + minsEarly)} <br><span style="font-size:10px; font-weight:normal; color:var(--color-on-surface-variant);">${minsLate > 0 ? `Late In: ${minsLate}m` : ''}${minsLate > 0 && minsEarly > 0 ? '<br>' : ''}${minsEarly > 0 ? `Early Out: ${minsEarly}m` : ''}</span>` : (myShifts.length > 0 ? '-' : '0')}
@@ -889,6 +954,11 @@ function renderSalary(container) {
                     <td style="padding:10px 12px; font-size:11px; color:var(--color-on-surface-variant);">
                       <div style="display:flex; justify-content:space-between; max-width:110px;"><span>In:</span> <span style="font-family:var(--font-mono); color:var(--color-on-surface); font-weight:600;">${hPunchIn}</span></div>
                       <div style="display:flex; justify-content:space-between; max-width:110px; margin-top:2px;"><span>Out:</span> <span style="font-family:var(--font-mono); color:var(--color-on-surface); font-weight:600;">${hPunchOut}</span></div>
+                      ${(shift && (shift.manualOverride || shift.manual_override)) ? `
+                        <div style="display:inline-flex; align-items:center; gap:2px; margin-top:4px; padding:1px 5px; border-radius:4px; background:rgba(255,183,3,0.15); border:1px solid rgba(255,183,3,0.45); color:#FFB703; font-size:9.5px; font-weight:700;" title="Superadmin Override by ${shift.overrideBy || shift.override_by || 'Superadmin'}: ${shift.overrideReason || shift.override_reason || 'Manual'}">
+                          <span class="material-symbols-outlined" style="font-size:11px;">bolt</span> OVERRIDE
+                        </div>
+                      ` : ''}
                     </td>
                     <td style="padding:10px 12px; font-family:var(--font-mono); color:${(hMinsLate + hMinsEarly) > 0 ? 'var(--color-error)' : 'inherit'}; font-weight:${(hMinsLate + hMinsEarly) > 0 ? '700' : '500'};">
                       ${(hMinsLate + hMinsEarly) > 0 ? `${formatMinsLate(hMinsLate + hMinsEarly)} <br><span style="font-size:10px; font-weight:normal; color:var(--color-on-surface-variant);">${hMinsLate > 0 ? `Late In: ${hMinsLate}m` : ''}${hMinsLate > 0 && hMinsEarly > 0 ? '<br>' : ''}${hMinsEarly > 0 ? `Early Out: ${hMinsEarly}m` : ''}</span>` : '-'}
@@ -1042,6 +1112,14 @@ function renderRoster(container) {
           </button>
         ` : ''}
 
+        <!-- Manual Override Action Trigger -->
+        ${canEdit ? `
+        <button id="btn-roster-manual-override" class="btn btn-secondary btn-sm" style="border:1px solid #FFB703; color:#FFB703; font-weight:700; border-radius:var(--radius-md); height:36px; display:flex; align-items:center; gap:6px;" title="Manually clock in any staff member">
+          <span class="material-symbols-outlined" style="font-size:18px;">bolt</span>
+          <span>Manual Clock-In</span>
+        </button>
+        ` : ''}
+
         <!-- Generate Roster Trigger -->
         ${canEdit ? `
         <button id="btn-generate-roster" class="btn btn-primary btn-sm" ${isAllView ? 'disabled title="Select Restaurant or Bar & Grill to generate a roster"' : ''} style="background:#FFB703; color:#412d00; font-weight:700; border-radius:var(--radius-md); height:36px; display:flex; align-items:center; gap:6px; ${isAllView ? 'opacity:0.45; cursor:not-allowed;' : ''}">
@@ -1138,6 +1216,21 @@ function renderRoster(container) {
                         <div class="roster-shift-time" style="font-family:var(--font-mono); font-size:11px; font-weight:500; margin-top:3px; color:var(--color-on-surface-variant);">
                           ${s.startTime}–${s.endTime} (${s.hours || 8}h)
                         </div>
+                        ${isToday ? (
+                          staffStore.isClockedIn(s.employeeId) ? `
+                            <div style="display:inline-flex; align-items:center; gap:3px; margin-top:5px; padding:2px 6px; border-radius:4px; background:rgba(16,185,129,0.15); border:1px solid rgba(16,185,129,0.4); color:#10B981; font-size:10px; font-weight:700;">
+                              <span class="material-symbols-outlined" style="font-size:12px;">check_circle</span>
+                              <span>Clocked In</span>
+                            </div>
+                          ` : (canEdit ? `
+                            <div style="margin-top:5px;">
+                              <button class="roster-override-clockin-btn" data-emp-id="${s.employeeId}" data-emp-name="${s.employeeName}" style="width:100%; padding:4px 8px; font-size:10.5px; font-weight:700; border-radius:6px; background:rgba(255,183,3,0.18); border:1px solid #FFB703; color:#FFB703; display:flex; align-items:center; justify-content:center; gap:4px; cursor:pointer; transition:all 0.15s;" title="Manual Override: Clock in ${s.employeeName}">
+                                <span class="material-symbols-outlined" style="font-size:13px;">bolt</span>
+                                Override Clock-In
+                              </button>
+                            </div>
+                          ` : '')
+                        ) : ''}
                         ${isOverride ? `
                           <div style="display:inline-flex; align-items:center; gap:3px; margin-top:4px; padding:2px 5px; border-radius:4px; background:rgba(245,158,11,0.18); border:1px solid rgba(245,158,11,0.45); color:#F59E0B; font-size:9.5px; font-weight:700; letter-spacing:0.02em;" title="${overrideReason}">
                             <span class="material-symbols-outlined" style="font-size:12px;">warning</span>
@@ -1194,6 +1287,10 @@ function bindRosterEvents(container) {
   container.querySelector('#roster-next')?.addEventListener('click', () => { rosterWeekOffset++; renderRoster(container); });
   container.querySelector('#roster-today')?.addEventListener('click', () => { rosterWeekOffset = 0; renderRoster(container); });
 
+  container.querySelector('#btn-roster-manual-override')?.addEventListener('click', () => {
+    openModal('overrideClockIn');
+  });
+
   container.querySelector('#btn-generate-roster')?.addEventListener('click', () => {
     if (!getWorkspaceId()) { showToast('Select Restaurant or Bar & Grill to generate a roster', 'error'); return; }
     openModal('generateRoster');
@@ -1231,11 +1328,35 @@ function bindRosterEvents(container) {
   if (canEdit) {
     container.querySelectorAll('.roster-shift-card').forEach(card => {
       card.addEventListener('click', (e) => {
-        if (e.target.closest('.roster-remove-shift')) return;
+        if (e.target.closest('.roster-remove-shift') || e.target.closest('.roster-override-clockin-btn')) return;
         const shiftId = card.dataset.shiftId;
         const shift = staffStore.getSchedule().find(s => s.id === shiftId);
         if (shift) {
           openModal('editShift', shift);
+        }
+      });
+    });
+
+    // 1-Click Superadmin Override Clock-In on Roster
+    container.querySelectorAll('.roster-override-clockin-btn').forEach(btn => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const empId = btn.dataset.empId;
+        const empName = btn.dataset.empName;
+        if (!empId) return;
+
+        btn.disabled = true;
+        const origHtml = btn.innerHTML;
+        btn.innerHTML = '<span class="material-symbols-outlined" style="font-size:12px; animation:spin 1s linear infinite;">hourglass_empty</span> Clocking in...';
+
+        try {
+          await staffStore.overrideClockIn(empId, 'Superadmin Manual Override');
+          showToast(`Clocked in ${empName} via Superadmin override`, 'success');
+          renderRoster(container);
+        } catch (err) {
+          showToast(err.message || 'Failed to clock in staff', 'error');
+          btn.disabled = false;
+          btn.innerHTML = origHtml;
         }
       });
     });
@@ -1334,11 +1455,15 @@ function bindRosterEvents(container) {
 
 function renderPermissions(container) {
   const currentUserRole = getRole();
-  const canEdit = currentUserRole === Roles.SUPERADMIN;
+  const canEdit = currentUserRole === Roles.SUPERADMIN || currentUserRole === 'ADMIN';
+  const isManagerRole = currentUserRole === Roles.MANAGER;
   const permNames = staffStore.getPermissionKeys();
   const activeWorkspace = getWorkspaceId() || '';
   const rolePerms = staffStore.getRolePermissions(activeWorkspace);
-  const roleDefs = staffStore.getRoles();
+  let roleDefs = staffStore.getRoles();
+  if (isManagerRole) {
+    roleDefs = roleDefs.filter(r => r.name !== 'SUPERADMIN' && r.name !== 'ADMIN');
+  }
 
   const ROLE_COLORS = {
     SUPERADMIN: '#B7C4FF',
@@ -1670,6 +1795,7 @@ function renderTimecards(container) {
    ════════════════════════════════════════════════════════════════════════════ */
 
 function openModal(type, data = null) {
+  if (type === 'addEmployee' && getRole() !== Roles.SUPERADMIN) return;
   modalState = { open: true, type, data };
   const overlay = document.getElementById('staff-modal-overlay');
   const card = document.getElementById('staff-modal-card');
@@ -1685,6 +1811,7 @@ function openModal(type, data = null) {
     case 'addShiftToDate': card.innerHTML = renderAddShiftToDateModal(data); break;
     case 'inspectAudit':   card.innerHTML = renderInspectAuditModal(data); break;
     case 'editSalary':     card.innerHTML = renderEditSalaryModal(data); break;
+    case 'overrideClockIn': card.innerHTML = renderOverrideClockInModal(); break;
   }
 
   bindModalEvents(card, type, data);
@@ -1694,6 +1821,47 @@ function closeModal() {
   modalState = { open: false, type: null, data: null };
   const overlay = document.getElementById('staff-modal-overlay');
   if (overlay) overlay.style.display = 'none';
+}
+
+function renderOverrideClockInModal() {
+  const employees = staffStore.getActiveEmployees();
+  return `
+  <div style="max-width:480px; width:95%; padding:20px;">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
+      <div style="display:flex; align-items:center; gap:8px;">
+        <span class="material-symbols-outlined" style="color:var(--color-primary); font-size:26px;">bolt</span>
+        <h3 class="text-headline-sm" style="margin:0;">Manual Clock-In Override</h3>
+      </div>
+      <button class="modal-close-btn btn-icon"><span class="material-symbols-outlined">close</span></button>
+    </div>
+    <p class="text-body-sm text-on-surface-variant mb-4">
+      Instantly clock in a staff member for today who cannot use the biometric scanner.
+    </p>
+    <form id="override-clockin-form" style="display:flex; flex-direction:column; gap:16px;">
+      <div>
+        <label class="form-label" style="display:block; margin-bottom:6px; font-size:12px; font-weight:600; text-transform:uppercase;">Select Staff Member</label>
+        <select id="override-emp-select" class="input" style="width:100%; height:44px; font-size:14px;" required>
+          ${employees.map(e => {
+            const isClocked = staffStore.isClockedIn(e.id);
+            return `<option value="${e.id}" ${isClocked ? 'disabled' : ''}>
+              ${e.name} (${e.role}) ${isClocked ? '— [Already Clocked In]' : ''}
+            </option>`;
+          }).join('')}
+        </select>
+      </div>
+      <div>
+        <label class="form-label" style="display:block; margin-bottom:6px; font-size:12px; font-weight:600; text-transform:uppercase;">Override Reason</label>
+        <input type="text" id="override-emp-reason" class="input" value="Superadmin Manual Override" style="width:100%; height:42px;">
+      </div>
+      <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:10px;">
+        <button type="button" class="btn btn-secondary modal-close-btn">Cancel</button>
+        <button type="submit" class="btn btn-primary" style="background:#FFB703; color:#412d00; font-weight:700; height:42px;">
+          <span class="material-symbols-outlined" style="font-size:18px;">bolt</span>
+          Clock In Now
+        </button>
+      </div>
+    </form>
+  </div>`;
 }
 
 function renderAddEmployeeModal() {
@@ -1819,6 +1987,19 @@ function renderAddEmployeeModal() {
           <span class="toggle-slider"></span>
         </label>
       </div>
+
+      ${canManageRoles ? `
+      <!-- Row 9b: Can use UJ Assistant Toggle -->
+      <div style="display:flex; align-items:center; justify-content:space-between; padding:12px; background:var(--color-surface-container-low); border-radius:8px;">
+        <div>
+          <div class="text-label-md text-on-surface">Can use UJ Assistant</div>
+          <div class="text-body-sm text-on-surface-variant" id="add-emp-ai-subtitle">Allow this staff member to access the UJ AI Assistant</div>
+        </div>
+        <label class="toggle-switch">
+          <input type="checkbox" id="emp-ai-access">
+          <span class="toggle-slider"></span>
+        </label>
+      </div>` : ''}
 
       <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:8px; position:sticky; bottom:0; background:var(--color-surface-container); padding-top:12px; border-top:1px solid var(--color-surface-container-high);">
         <button type="button" class="btn btn-secondary modal-close-btn">Cancel</button>
@@ -1953,6 +2134,28 @@ function renderEditEmployeeModal(emp) {
          </label>
        </div>
 
+
+       ${canManageRoles ? `
+       <!-- Row 9b: Per-staff UJ Assistant access (on top of the role toggle) -->
+       <div style="display:flex; align-items:center; justify-content:space-between; padding:12px; background:var(--color-surface-container-low); border-radius:8px;">
+         <div>
+           <div class="text-label-md text-on-surface">Can use UJ Assistant</div>
+           <div class="text-body-sm text-on-surface-variant" id="edit-emp-ai-subtitle">${
+             (() => {
+               const override = staffStore.getStaffPermissionOverride(emp.id, 'Use UJ Assistant', emp.workspace_id);
+               const roleHas = staffStore.hasPermission(emp.role, 'Use UJ Assistant', emp.workspace_id);
+               if (override === true) return 'Explicitly enabled for this staff member (overrides role default)';
+               if (override === false) return 'Explicitly disabled for this staff member (overrides role default)';
+               if (roleHas) return `Allowed by role default (${emp.role}) — toggle to restrict`;
+               return `Disabled by role default (${emp.role}) — toggle to grant individual access`;
+             })()
+           }</div>
+         </div>
+         <label class="toggle-switch">
+           <input type="checkbox" id="edit-emp-ai-access" ${staffStore.hasStaffPermission(emp.id, emp.role, 'Use UJ Assistant', emp.workspace_id) ? 'checked' : ''}>
+           <span class="toggle-slider"></span>
+         </label>
+       </div>` : ''}
 
       <!-- Row 8: Biometric Fingerprint Management -->
       <div style="background:var(--color-surface-container-low); border-radius:12px; padding:14px 16px; border:1px solid var(--color-surface-container-high); display:flex; justify-content:space-between; align-items:center;">
@@ -2501,6 +2704,35 @@ function bindModalEvents(card, type, data) {
       updateAge();
     }
 
+    // Auto sync AI toggle with role default
+    const addRoleSelect = card.querySelector('#emp-role');
+    const addAiToggle = card.querySelector('#emp-ai-access');
+    const addAiSubtitle = card.querySelector('#add-emp-ai-subtitle');
+    const updateAddAiSubtitle = () => {
+      if (!addAiSubtitle || !addAiToggle || !addRoleSelect) return;
+      const role = addRoleSelect.value;
+      const ws = card.querySelector('#emp-workspace')?.value || '';
+      const roleAllowed = staffStore.hasPermission(role, 'Use UJ Assistant', ws);
+      if (addAiToggle.checked) {
+        addAiSubtitle.textContent = roleAllowed
+          ? `Enabled for this staff member (matches role default: ${role})`
+          : `Explicitly enabled for this staff member (grants access outside role default)`;
+      } else {
+        addAiSubtitle.textContent = roleAllowed
+          ? `Explicitly disabled for this staff member (restricts access despite role default)`
+          : `Disabled for this staff member (matches role default: ${role})`;
+      }
+    };
+    if (addRoleSelect && addAiToggle) {
+      addAiToggle.checked = staffStore.hasPermission(addRoleSelect.value, 'Use UJ Assistant');
+      updateAddAiSubtitle();
+      addRoleSelect.addEventListener('change', () => {
+        addAiToggle.checked = staffStore.hasPermission(addRoleSelect.value, 'Use UJ Assistant');
+        updateAddAiSubtitle();
+      });
+      addAiToggle.addEventListener('change', updateAddAiSubtitle);
+    }
+
     // Auto-generate / Regenerate PIN in Add modal
     card.querySelector('#add-employee-form')?.addEventListener('submit', (e) => {
       e.preventDefault();       const name = card.querySelector('#emp-name').value.trim();
@@ -2543,6 +2775,10 @@ function bindModalEvents(card, type, data) {
          workspace_id: workspaceId,
          is_cash_manager: isCashManager,
        });
+      const aiToggle = card.querySelector('#emp-ai-access');
+      if (aiToggle && emp && emp.id) {
+        staffStore.setStaffPermissionOverride(emp.id, 'Use UJ Assistant', aiToggle.checked, workspaceId);
+      }
       showToast(`${emp.name} added successfully (PIN: ${emp.pin})`, 'success');
       closeModal();
     });
@@ -2581,6 +2817,28 @@ function bindModalEvents(card, type, data) {
       updateAge();
     }
 
+    // Live feedback on AI access toggle
+    const aiToggle = card.querySelector('#edit-emp-ai-access');
+    const aiSubtitle = card.querySelector('#edit-emp-ai-subtitle');
+    const roleSelect = card.querySelector('#edit-emp-role');
+    const updateAiSubtitle = () => {
+      if (!aiSubtitle || !aiToggle) return;
+      const currentRole = roleSelect?.value || 'WAITER';
+      const currentWs = card.querySelector('#edit-emp-workspace')?.value || '';
+      const roleAllowed = staffStore.hasPermission(currentRole, 'Use UJ Assistant', currentWs);
+      if (aiToggle.checked) {
+        aiSubtitle.textContent = roleAllowed
+          ? `Enabled for this staff member (matches role default: ${currentRole})`
+          : `Explicitly enabled for this staff member (grants access outside role default)`;
+      } else {
+        aiSubtitle.textContent = roleAllowed
+          ? `Explicitly disabled for this staff member (restricts access despite role default)`
+          : `Disabled for this staff member (matches role default: ${currentRole})`;
+      }
+    };
+    if (aiToggle) aiToggle.addEventListener('change', updateAiSubtitle);
+    if (roleSelect) roleSelect.addEventListener('change', updateAiSubtitle);
+
     card.querySelector('#edit-employee-form')?.addEventListener('submit', (e) => {
       e.preventDefault();
       const id = card.querySelector('#edit-emp-id').value;       const name = card.querySelector('#edit-emp-name').value.trim();
@@ -2611,6 +2869,8 @@ function bindModalEvents(card, type, data) {
          workspace_id: workspaceId,
          is_cash_manager: isCashManager,
        });
+      const aiToggle = card.querySelector('#edit-emp-ai-access');
+      if (aiToggle) staffStore.setStaffPermissionOverride(id, 'Use UJ Assistant', aiToggle.checked, workspaceId);
       showToast(`${name} updated`, 'success');
       closeModal();
     });
@@ -2839,6 +3099,37 @@ function bindModalEvents(card, type, data) {
       // Rerender salary view immediately
       const container = document.getElementById('staff-view-container');
       if (container) renderSalary(container);
+    });
+  }
+
+  // Override Clock-In Form Submit Handler
+  if (type === 'overrideClockIn') {
+    card.querySelector('#override-clockin-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const empId = card.querySelector('#override-emp-select')?.value;
+      const reason = card.querySelector('#override-emp-reason')?.value || 'Superadmin Manual Override';
+      const emp = staffStore.getEmployeeById(empId);
+      const submitBtn = card.querySelector('button[type="submit"]');
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.innerHTML = '<span class="material-symbols-outlined" style="font-size:16px; animation:spin 1s linear infinite;">hourglass_empty</span> Clocking in...';
+      }
+      try {
+        await staffStore.overrideClockIn(empId, reason);
+        showToast(`Clocked in ${emp?.name || 'staff'} via manual override`, 'success');
+        closeModal();
+        const container = document.getElementById('staff-view-container');
+        if (container) {
+          if (activeTab === 'roster') renderRoster(container);
+          else if (activeTab === 'directory') renderDirectory(container);
+        }
+      } catch (err) {
+        showToast(err.message || 'Failed to clock in', 'error');
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.innerHTML = '<span class="material-symbols-outlined" style="font-size:18px;">bolt</span> Clock In Now';
+        }
+      }
     });
   }
 }

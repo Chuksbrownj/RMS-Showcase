@@ -1,4 +1,4 @@
-import { isAuthenticated, defaultScreenForRole, getRole, hasRole, Roles } from './auth.js';
+import { isAuthenticated, defaultScreenForRole, getRole, hasRole, Roles, getCurrentUser } from './auth.js';
 import { staffStore } from './staffStore.js';
 import { renderScreenCrashFallback } from './errorBoundary.js';
 
@@ -11,7 +11,7 @@ export const ROUTE_PERMISSION_MAP = {
   staff:        null,
   transactions: 'View Reports',
   settings:     'Manage Roles',
-  ai:           'Manage Settings', // Reuse a high-level permission or create one
+  ai:           'Use UJ Assistant', // toggled per role in Staff > Roles & Permissions
   cfd:          null, // CFD display can run standalone
 };
 
@@ -49,8 +49,15 @@ function _handleRoute() {
     return;
   }
 
-  // Already on login but authenticated → redirect to role home
+  // Already on login but authenticated → restore last route or redirect to role home
   if (hash === 'login' && isAuthenticated()) {
+    try {
+      const savedRoute = localStorage.getItem('rms_current_route');
+      if (savedRoute && routes[savedRoute] && savedRoute !== 'login' && savedRoute !== 'cfd') {
+        navigate(savedRoute);
+        return;
+      }
+    } catch (_) {}
     navigate(defaultScreenForRole(getRole()));
     return;
   }
@@ -58,11 +65,21 @@ function _handleRoute() {
   const matched = routes[hash];
   if (!matched) { navigate('login'); return; }
 
+  // Remember active screen across refreshes
+  if (hash !== 'login' && hash !== 'cfd') {
+    try {
+      localStorage.setItem('rms_current_route', hash);
+    } catch (_) {}
+  }
+
   // Dynamic RBAC Permission Gate
   const userRole = getRole();
   const requiredPerm = ROUTE_PERMISSION_MAP[hash];
+  const curUser = getCurrentUser();
+  const userId = curUser?.id || curUser?.sub || curUser?.user_id;
+  const canAccess = (perm) => staffStore.hasStaffPermission(userId, userRole, perm);
   if (requiredPerm && staffStore && typeof staffStore.hasPermission === 'function') {
-    if (!staffStore.hasPermission(userRole, requiredPerm)) {
+    if (!canAccess(requiredPerm)) {
       console.warn(`[Router] Access Denied: Role '${userRole}' lacks permission '${requiredPerm}' for route #${hash}`);
       if (typeof window.showToast === 'function') {
         window.showToast(`Access Denied: You do not have permission to view ${hash.toUpperCase()}`, 'warning');
@@ -73,7 +90,7 @@ function _handleRoute() {
   }
 
   // Fallback Static Role gate (if route specified allowedRoles)
-  if (matched.allowedRoles.length > 0 && !hasRole(...matched.allowedRoles) && (!requiredPerm || !staffStore.hasPermission(userRole, requiredPerm))) {
+  if (matched.allowedRoles.length > 0 && !hasRole(...matched.allowedRoles) && (!requiredPerm || !canAccess(requiredPerm))) {
     if (typeof window.showToast === 'function') {
       window.showToast(`Access Denied: You do not have permission to view ${hash.toUpperCase()}`, 'warning');
     }

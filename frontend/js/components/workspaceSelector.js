@@ -31,8 +31,8 @@ export function mountWorkspaceSelector(el) {
     return;
   }
   const userRole = user.role || user.Role;
-  // Only show for global users (Super Admin and Manager can switch workspaces)
-  const isGlobalUser = userRole === Roles.SUPERADMIN || userRole === Roles.MANAGER || userRole === 'ADMIN';
+  // Only show for global users (Super Admin only can switch workspaces)
+  const isGlobalUser = userRole === Roles.SUPERADMIN || userRole === 'ADMIN';
   if (!isGlobalUser) {
     el.innerHTML = '';
     return;

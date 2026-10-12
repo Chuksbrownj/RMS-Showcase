@@ -47,7 +47,43 @@ var embeddedEnv string
 //go:embed binaries/*
 var bundledBinaries embed.FS
 
+// purgeWebViewCaches deletes WebView2's on-disk HTTP cache, compiled-code cache
+// and Service Worker store for this executable's profile. The UI is embedded in
+// the binary, so these caches add no value and a stale entry (e.g. an old
+// pos.js importing an export that no longer exists) bricks startup even after a
+// rebuild. Local Storage / IndexedDB / cookies are intentionally left alone so
+// sessions and drafts survive.
+func purgeWebViewCaches() {
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	appData := os.Getenv("APPDATA")
+	if appData == "" {
+		return
+	}
+	profile := filepath.Join(appData, filepath.Base(exe), "EBWebView", "Default")
+	for _, sub := range []string{
+		"Cache",
+		"Code Cache",
+		"GPUCache",
+		"Service Worker",
+		filepath.Join("Network", "Cache"),
+	} {
+		p := filepath.Join(profile, sub)
+		if _, statErr := os.Stat(p); statErr != nil {
+			continue
+		}
+		if rmErr := os.RemoveAll(p); rmErr != nil {
+			log.Printf("[RMS] WebView cache purge: could not remove %s: %v", p, rmErr)
+		} else {
+			log.Printf("[RMS] WebView cache purged: %s", p)
+		}
+	}
+}
+
 func launchBrowser(url string, quit chan<- os.Signal, isCFD bool) {
+	purgeWebViewCaches()
 	w := webview2.New(true)
 	defer w.Destroy()
 	w.SetTitle("RMS POS System")

@@ -385,7 +385,7 @@ function renderDashboard(el) {
   </div>
 
   <!-- Live Shift Drawer Overlay -->
-  <div id="shift-drawer-overlay" style="display:${shiftDrawerOpen ? 'flex' : 'none'}; position:fixed; inset:0; background:rgba(0,0,0,0.6); backdrop-filter:blur(4px); z-index:100; justify-content:flex-end;">
+  <div id="shift-drawer-overlay" style="display:${shiftDrawerOpen ? 'flex' : 'none'}; position:fixed; inset:0; background:rgba(0,0,0,0.5); z-index:100; justify-content:flex-end;">
     <div id="shift-drawer" style="width:380px; max-width:90vw; background:var(--color-surface-container); border-left:1px solid var(--color-surface-container-high); height:100%; overflow-y:auto; padding:24px; animation:slideInRight 0.25s ease-out;">
       ${renderShiftDrawer()}
     </div>
@@ -1363,12 +1363,9 @@ function renderShiftDrawer() {
   const employees = staffStore.getActiveEmployees();
 
   const clockedIn = schedule.filter(s => {
-    const now = new Date();
-    const [sh, sm] = s.startTime.split(':').map(Number);
-    const [eh, em] = s.endTime.split(':').map(Number);
-    const nowMin = now.getHours() * 60 + now.getMinutes();
-    return nowMin >= sh * 60 + sm - 15 && nowMin <= eh * 60 + em + 15;
+    return staffStore.isClockedIn(s.employeeId);
   });
+
 
   return `
     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:20px;">
@@ -1399,14 +1396,9 @@ function renderShiftDrawer() {
               <div class="text-label-md" style="color:${color};">${s.shiftLabel} · ${s.startTime}–${s.endTime}</div>
             </div>
           </div>
-          <div style="display:flex; align-items:center; gap:12px;">
-            <div style="text-align:right;">
-              <div style="font-family:var(--font-mono); font-size:12px; color:var(--color-primary-container); font-weight:600;">${elapsed}</div>
-              <div class="text-label-md text-on-surface-variant">elapsed</div>
-            </div>
-            <button class="btn btn-danger btn-sm shift-clockout-btn" data-emp-id="${s.employeeId}" style="font-size:10px; padding:4px 10px; min-height:28px;">
-              <span class="material-symbols-outlined" style="font-size:14px;">logout</span> Log Out
-            </button>
+          <div style="text-align:right;">
+            <div style="font-family:var(--font-mono); font-size:12px; color:var(--color-primary-container); font-weight:600;">${elapsed}</div>
+            <div class="text-label-md text-on-surface-variant">elapsed</div>
           </div>
         </div>`;
   }).join('')}

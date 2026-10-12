@@ -225,7 +225,7 @@ let isInitialKdsRender = true;
 
 function renderKanbanSkeleton(el) {
   el.innerHTML = `
-  <div class="kds-root" style="display:flex; flex-direction:column; height:100%; padding-top:0;">
+  <div class="kds-root" style="display:flex; flex-direction:column; height:100%; width:100%; min-height:0; flex:1; padding-top:0;">
     <!-- KDS Top Bar -->
     <div style="display:flex; align-items:center; justify-content:space-between; padding:12px 20px 10px; border-bottom:1px solid var(--color-surface-container-high); background:var(--color-surface); flex-shrink:0;">
       <div style="display:flex; align-items:center; gap:12px;">
@@ -260,9 +260,9 @@ function renderKanbanSkeleton(el) {
       <span class="material-symbols-outlined" style="font-size:16px; color:var(--color-on-surface-variant);">filter_list</span>
       <div id="kds-station-filters" style="display:flex; gap:6px;"></div>
     </div>
-    <!-- Kanban Board -->
-    <div style="flex:1; min-height:0; display:flex; background:var(--color-surface-container-lowest); overflow-x:auto;">
-      <div class="kanban__col" style="flex:1; min-width:320px; border-right:1px dashed var(--color-surface-container-high); display:flex; flex-direction:column; background:rgba(220,38,38,0.02);">
+    <!-- Kanban Board (Full Height Stretch) -->
+    <div style="flex:1; min-height:0; height:calc(100% - 105px); display:flex; background:var(--color-surface-container-lowest); overflow-x:auto;">
+      <div class="kanban__col" style="flex:1; min-width:300px; height:100%; max-height:none; border-radius:0; border-right:1px dashed var(--color-surface-container-high); display:flex; flex-direction:column; background:rgba(220,38,38,0.02);">
         <div class="kanban__col-header" style="padding:14px 20px; border-bottom:2px solid #DC2626; display:flex; align-items:center; justify-content:space-between; background:var(--color-surface);">
           <div style="display:flex; align-items:center; gap:8px;">
             <span class="material-symbols-outlined" style="color:#DC2626; font-size:20px;">receipt_long</span>
@@ -278,7 +278,7 @@ function renderKanbanSkeleton(el) {
           </div>
         </div>
       </div>
-      <div class="kanban__col" style="flex:1; min-width:320px; border-right:1px dashed var(--color-surface-container-high); display:flex; flex-direction:column; background:rgba(245,158,11,0.02);">
+      <div class="kanban__col" style="flex:1; min-width:300px; height:100%; max-height:none; border-radius:0; border-right:1px dashed var(--color-surface-container-high); display:flex; flex-direction:column; background:rgba(245,158,11,0.02);">
         <div class="kanban__col-header" style="padding:14px 20px; border-bottom:2px solid #F59E0B; display:flex; align-items:center; justify-content:space-between; background:var(--color-surface);">
           <div style="display:flex; align-items:center; gap:8px;">
             <span class="material-symbols-outlined" style="color:#F59E0B; font-size:20px;">outdoor_grill</span>
@@ -293,7 +293,7 @@ function renderKanbanSkeleton(el) {
           </div>
         </div>
       </div>
-      <div class="kanban__col" style="flex:1; min-width:320px; display:flex; flex-direction:column; background:rgba(16,185,129,0.02);">
+      <div class="kanban__col" style="flex:1; min-width:300px; height:100%; max-height:none; border-radius:0; border-right:1px dashed var(--color-surface-container-high); display:flex; flex-direction:column; background:rgba(16,185,129,0.02);">
         <div class="kanban__col-header" style="padding:14px 20px; border-bottom:2px solid #10B981; display:flex; align-items:center; justify-content:space-between; background:var(--color-surface);">
           <div style="display:flex; align-items:center; gap:8px;">
             <span class="material-symbols-outlined" style="color:#10B981; font-size:20px;">room_service</span>
@@ -308,7 +308,7 @@ function renderKanbanSkeleton(el) {
           </div>
         </div>
       </div>
-      <div class="kanban__col" style="flex:1; min-width:320px; display:flex; flex-direction:column; background:rgba(0,0,0,0.02);">
+      <div class="kanban__col" style="flex:1; min-width:300px; height:100%; max-height:none; border-radius:0; display:flex; flex-direction:column; background:rgba(0,0,0,0.02);">
         <div class="kanban__col-header" style="padding:14px 20px; border-bottom:2px solid var(--color-surface-container-highest); display:flex; align-items:center; justify-content:space-between; background:var(--color-surface);">
           <div style="display:flex; align-items:center; gap:8px;">
             <span class="material-symbols-outlined" style="color:var(--color-on-surface-variant); font-size:20px;">history</span>
