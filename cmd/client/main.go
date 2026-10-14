@@ -1,18 +1,19 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"log/slog"
-	"math"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -27,6 +28,17 @@ func newHiddenCmd(name string, arg ...string) *exec.Cmd {
 	cmd := exec.Command(name, arg...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	return cmd
+}
+
+func newHiddenCmdContext(ctx context.Context, name string, arg ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, name, arg...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	return cmd
+}
+
+func killLingeringDrivers() {
+	cmd := newHiddenCmd("taskkill", "/F", "/T", "/IM", "epos-rear-display.exe", "/IM", "epos_rear_display.exe", "/IM", "Display.exe", "/IM", "Epos_Display.exe")
+	_ = cmd.Run()
 }
 
 //go:embed Xprinter.exe
@@ -80,48 +92,46 @@ End If
 	return strings.TrimSpace(string(out))
 }
 
-func startKioskWorker() chan<- string {
-	priceChan := make(chan string, 100)
-	go func() {
-		for price := range priceChan {
-			for len(priceChan) > 0 {
-				price = <-priceChan
-			}
-
-			// Resolve the display exe — try all expected names per README guidance.
-			// The POS system may invoke it as Epos_Display, Display, or epos_rear_display.
-			exeDir := filepath.Dir(os.Args[0])
-			candidates := []string{
-				filepath.Join(exeDir, "Epos_Display.exe"),
-				filepath.Join(exeDir, "Display.exe"),
-				filepath.Join(exeDir, "epos_rear_display.exe"),
-				"Epos_Display.exe",
-				"Display.exe",
-				"epos_rear_display.exe",
-			}
-			exePath := ""
-			for _, candidate := range candidates {
-				if _, err := os.Stat(candidate); err == nil {
-					exePath = candidate
-					break
-				}
-			}
-			if exePath == "" {
-				log.Printf("[PoleDisplay] No display exe found (tried Epos_Display.exe, Display.exe, epos_rear_display.exe) — skipping price update: %s", price)
-				continue
-			}
-
-			// Pad to the full 8-digit window and terminate the ESC Q A entry with CR so no
-			// digits of the previous value can remain on the display.
-			arg := padPoleDisplay(price)
-			log.Printf("[PoleDisplay] Writing price to pole display (%s): %q", filepath.Base(exePath), arg)
-			cmd := newHiddenCmd(exePath, arg)
-			if err := cmd.Run(); err != nil {
-				log.Printf("[PoleDisplay] Pole display writer error: %v", err)
+func findBrowser() string {
+	for _, env := range []string{"ProgramFiles", "ProgramFiles(x86)", "LocalAppData"} {
+		base := os.Getenv(env)
+		if base == "" {
+			continue
+		}
+		for _, sub := range []string{
+			filepath.Join("Google", "Chrome", "Application", "chrome.exe"),
+			filepath.Join("Microsoft", "Edge", "Application", "msedge.exe"),
+		} {
+			p := filepath.Join(base, sub)
+			if _, err := os.Stat(p); err == nil {
+				return p
 			}
 		}
-	}()
-	return priceChan
+	}
+	for _, name := range []string{"chrome.exe", "msedge.exe"} {
+		if p, err := exec.LookPath(name); err == nil {
+			return p
+		}
+	}
+	return ""
+}
+
+func launchBrowserClient(targetURL string) {
+	browser := findBrowser()
+	if browser != "" {
+		// Chromium keeps Web Audio muted until the first click; without this switch
+		// the frontend's launch chime and ready beep never sound on a fresh window.
+		cmd := exec.Command(browser,
+			"--app="+targetURL,
+			"--start-fullscreen",
+			"--autoplay-policy=no-user-gesture-required",
+		)
+		if err := cmd.Start(); err == nil {
+			log.Printf("Successfully launched browser %s with URL: %s", filepath.Base(browser), targetURL)
+			return
+		}
+	}
+	exec.Command("rundll32", "url.dll,FileProtocolHandler", targetURL).Start()
 }
 
 func startProxyWebSocketListener(rawURL string, config ClientConfig) {
@@ -141,6 +151,9 @@ func startProxyWebSocketListener(rawURL string, config ClientConfig) {
 	q := u.Query()
 	q.Set("type", "PROXY")
 	q.Set("target", config.ClientID)
+	if q.Get("token") == "" {
+		q.Set("token", "demo-token")
+	}
 	u.RawQuery = q.Encode()
 
 	wsURL := u.String()
@@ -335,10 +348,72 @@ func handlePrintJob(c *websocket.Conn, payload json.RawMessage) {
 	c.WriteJSON(ack)
 }
 
-func startCFDWebSocketListener(rawURL string, priceChan chan<- string) {
-	u, err := url.Parse(rawURL)
+func isExplicitFalse(v interface{}) bool {
+	if v == nil {
+		return false
+	}
+	if b, ok := v.(bool); ok {
+		return !b
+	}
+	if s, ok := v.(string); ok {
+		return s == "0" || strings.ToLower(s) == "false"
+	}
+	if f, ok := v.(float64); ok {
+		return f == 0
+	}
+	return false
+}
+
+func isExplicitTrue(v interface{}) bool {
+	if v == nil {
+		return false
+	}
+	if b, ok := v.(bool); ok {
+		return b
+	}
+	if s, ok := v.(string); ok {
+		return s == "1" || strings.ToLower(s) == "true"
+	}
+	if f, ok := v.(float64); ok {
+		return f > 0
+	}
+	return false
+}
+
+func parsePrice(v interface{}) float64 {
+	if v == nil {
+		return 0
+	}
+	switch val := v.(type) {
+	case float64:
+		return val
+	case float32:
+		return float64(val)
+	case int:
+		return float64(val)
+	case int64:
+		return float64(val)
+	case json.Number:
+		f, _ := val.Float64()
+		return f
+	case string:
+		var clean strings.Builder
+		for _, r := range val {
+			if (r >= '0' && r <= '9') || r == '.' || r == '-' {
+				clean.WriteRune(r)
+			}
+		}
+		if f, err := strconv.ParseFloat(clean.String(), 64); err == nil {
+			return f
+		}
+	}
+	return 0
+}
+
+func startCFDWebSocketListener(config ClientConfig, priceChan chan<- string) {
+	u, err := url.Parse(config.TunnelURL)
 	if err != nil {
-		log.Printf("Invalid URL %s: %v", rawURL, err)
+		log.Printf("[CFD WebSocket] Invalid URL %s: %v", config.TunnelURL, err)
 		return
 	}
 
@@ -351,20 +426,31 @@ func startCFDWebSocketListener(rawURL string, priceChan chan<- string) {
 	u.Path = "/ws"
 	q := u.Query()
 	q.Set("type", "CFD")
+	if q.Get("token") == "" {
+		q.Set("token", "demo-token")
+	}
+	if config.ClientID != "" {
+		q.Set("terminal_id", config.ClientID)
+	}
 	u.RawQuery = q.Encode()
 
 	wsURL := u.String()
 
 	for {
+		log.Printf("[CFD WebSocket] Connecting to %s...", wsURL)
 		c, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
 		if err != nil {
+			log.Printf("[CFD WebSocket] Dial error to %s: %v (retrying in 5s)", wsURL, err)
 			time.Sleep(5 * time.Second)
 			continue
 		}
 
+		log.Printf("[CFD WebSocket] Connected successfully.")
+
 		for {
 			_, message, err := c.ReadMessage()
 			if err != nil {
+				log.Printf("[CFD WebSocket] Disconnected: %v", err)
 				c.Close()
 				break
 			}
@@ -377,61 +463,90 @@ func startCFDWebSocketListener(rawURL string, priceChan chan<- string) {
 				continue
 			}
 
-			if msg.Type == "CFD_CART_UPDATE" {
+			switch msg.Type {
+			case "CLEAR_CART", "CFD_PAYMENT_SUCCESS", "PAYMENT_COMPLETED", "CHECKOUT_COMPLETE":
 				var payload struct {
-					Total     interface{}              `json:"total"`
-					Items     []map[string]interface{} `json:"items"`
-					Workspace string                   `json:"workspace"`
+					Workspace string      `json:"workspace"`
+					IsTablet  interface{} `json:"is_tablet"`
+					IsTABLET  interface{} `json:"isTablet"`
 				}
 				if err := json.Unmarshal(msg.Payload, &payload); err == nil {
-					// Pole display is exclusively for the Bar & Grill workspace.
-					// STRICT guard: only events explicitly tagged BAR_GRILL are accepted.
-					// Untagged events and other workspaces never reach the physical rear display.
-					if !isBarGrillWorkspace(payload.Workspace) {
-						log.Printf("[PoleDisplay] Ignoring CFD_CART_UPDATE from workspace %q (pole display is BAR_GRILL only)", payload.Workspace)
+					if payload.Workspace != "" && !isBarGrillWorkspace(payload.Workspace) {
 						continue
 					}
-					var totalVal float64
+					if isExplicitTrue(payload.IsTablet) || isExplicitTrue(payload.IsTABLET) {
+						continue
+					}
+				}
+				log.Printf("[PoleDisplay] Cart cleared / settled (%s) — updating pole display to 0.00", msg.Type)
+				priceChan <- "0.00"
 
-					switch v := payload.Total.(type) {
-					case float64:
-						totalVal = v
-					case string:
-						// Already formatted — send directly
-						if v != "" {
-							priceChan <- v
-						}
+			case "CFD_CART_UPDATE", "CART_UPDATED", "CART_UPDATE":
+				var payload struct {
+					Total      interface{}              `json:"total"`
+					Subtotal   interface{}              `json:"subtotal"`
+					Items      []map[string]interface{} `json:"items"`
+					Workspace  string                   `json:"workspace"`
+					TerminalID string                   `json:"terminalId"`
+					TerminalId string                   `json:"terminal_id"`
+					IsEpos     interface{}              `json:"is_epos"`
+					IsEPOS     interface{}              `json:"isEpos"`
+					IsTablet   interface{}              `json:"is_tablet"`
+					IsTABLET   interface{}              `json:"isTablet"`
+				}
+				if err := json.Unmarshal(msg.Payload, &payload); err == nil {
+					// 1. Workspace check: Pole display is strictly for the Bar & Grill counter!
+					// Reject carts from other workspaces (e.g. Restaurant carts).
+					if payload.Workspace != "" && !isBarGrillWorkspace(payload.Workspace) {
+						log.Printf("[PoleDisplay] Ignoring %s from workspace %q (pole display is BAR_GRILL only)", msg.Type, payload.Workspace)
 						continue
 					}
 
-					// If total is absent or zero, compute from items.
-					// Mirrors posStore formula: (item.sellingPrice || item.price) * qty
+					// 2. Reject if explicitly marked as tablet
+					if isExplicitTrue(payload.IsTablet) || isExplicitTrue(payload.IsTABLET) {
+						log.Printf("[PoleDisplay] Ignoring %s: sender is tablet", msg.Type)
+						continue
+					}
+
+					senderTerminal := strings.TrimSpace(payload.TerminalID)
+					if senderTerminal == "" {
+						senderTerminal = strings.TrimSpace(payload.TerminalId)
+					}
+
+					totalVal := parsePrice(payload.Total)
+					if totalVal == 0 && payload.Subtotal != nil {
+						totalVal = parsePrice(payload.Subtotal)
+					}
+
+					// If total is absent or zero, dynamically compute from items
 					if totalVal == 0 && len(payload.Items) > 0 {
 						for _, item := range payload.Items {
 							qty := 1.0
-							if q, ok := item["qty"].(float64); ok {
+							if q := parsePrice(item["qty"]); q > 0 {
 								qty = q
 							}
 							var unitPrice float64
 							// Try nested item object first
 							if inner, ok := item["item"].(map[string]interface{}); ok {
-								if p, ok := inner["sellingPrice"].(float64); ok && p > 0 {
+								if p := parsePrice(inner["sellingPrice"]); p > 0 {
 									unitPrice = p
-								} else if p, ok := inner["price"].(float64); ok {
+								} else if p := parsePrice(inner["price"]); p > 0 {
 									unitPrice = p
 								}
 							}
 							// Flat fields fallback
 							if unitPrice == 0 {
-								if p, ok := item["unit_price"].(float64); ok {
+								if p := parsePrice(item["unit_price"]); p > 0 {
 									unitPrice = p
-								} else if p, ok := item["price"].(float64); ok {
+								} else if p := parsePrice(item["price"]); p > 0 {
 									unitPrice = p
 								}
 							}
 							totalVal += unitPrice * qty
 						}
 					}
+
+					log.Printf("[PoleDisplay] Accepted cart update from terminal %q (workspace=%s): totalVal=%.2f, items=%d", senderTerminal, payload.Workspace, totalVal, len(payload.Items))
 
 					if totalVal > 0 {
 						priceChan <- formatPrice(totalVal)
@@ -446,60 +561,12 @@ func startCFDWebSocketListener(rawURL string, priceChan chan<- string) {
 	}
 }
 
-// poleDisplayCells is the number of digit cells on the rear LED (decimal points
-// are lit on an existing cell and do not occupy one).
-const poleDisplayCells = 8
-
-// padPoleDisplay formats a price for the rear LED: thousands separators removed,
-// left-padded with spaces so the string fills all 8 digit cells (e.g. "285.60" ->
-// "   285.60"), and terminated with CR to close the ESC Q A entry. Every cell is
-// rewritten, so digits of the previous value cannot bleed through.
-func padPoleDisplay(price string) string {
-	s := strings.ReplaceAll(strings.TrimSpace(price), ",", "")
-	cells := len(strings.ReplaceAll(s, ".", ""))
-	if cells < poleDisplayCells {
-		s = strings.Repeat(" ", poleDisplayCells-cells) + s
-	}
-	return s + "\r"
-}
-
-// isBarGrillWorkspace reports whether a CFD payload workspace tag identifies the
-// Bar & Grill workspace. Empty / unknown tags are rejected on purpose.
-func isBarGrillWorkspace(ws string) bool {
-	n := strings.ToUpper(strings.TrimSpace(ws))
-	n = strings.NewReplacer(" ", "", "_", "", "&", "", "-", "").Replace(n)
-	return n == "BARGRILL"
-}
-
-// formatPrice converts a float64 total into a comma-thousand-separated string
-// with 2 decimal places, e.g. 17004.79 → "17,004.79".
-// This matches the format the epos_rear_display.exe hardware driver expects.
-func formatPrice(amount float64) string {
-	// Round to 2 decimal places first
-	amount = math.Round(amount*100) / 100
-	intPart := int64(amount)
-	frac := int64(math.Round((amount-float64(intPart))*100))
-
-	// Format integer part with comma separators
-	s := fmt.Sprintf("%d", intPart)
-	if intPart < 0 {
-		s = s[1:] // strip leading minus for processing
-	}
-	var result []byte
-	for i, c := range s {
-		if i > 0 && (len(s)-i)%3 == 0 {
-			result = append(result, ',')
-		}
-		result = append(result, byte(c))
-	}
-	formatted := string(result)
-	if intPart < 0 {
-		formatted = "-" + formatted
-	}
-	return fmt.Sprintf("%s.%02d", formatted, frac)
-}
-
 func main() {
+	// Console window suppressed at link-time via -H windowsgui.
+
+	// Release COM2 if any previous driver instance was left hanging
+	killLingeringDrivers()
+
 	configDir, err := os.UserConfigDir()
 	if err != nil {
 		configDir = os.TempDir()
@@ -510,11 +577,11 @@ func main() {
 
 	os.MkdirAll(appConfigDir, 0755)
 
-	// Setup structured JSON logger for the client
-	var logWriter io.Writer = os.Stdout
+	// Setup structured JSON logger for the client — file only, no console
+	var logWriter io.Writer = io.Discard
 	logFile, err := os.OpenFile(filepath.Join(appConfigDir, "rms_client.log"), os.O_RDWR|os.O_CREATE|os.O_APPEND, 0666)
 	if err == nil {
-		logWriter = io.MultiWriter(os.Stdout, logFile)
+		logWriter = logFile
 	}
 	jsonHandler := slog.NewJSONHandler(logWriter, &slog.HandlerOptions{
 		Level: slog.LevelInfo,
@@ -559,10 +626,26 @@ func main() {
 			}
 		}
 
-		log.Printf("Validating server reachability at %s...", config.TunnelURL)
+		// Validate reachability directly against the tunnel URL
+		statusURL := config.TunnelURL
+		log.Printf("Validating server reachability at %s...", statusURL)
 		client := http.Client{Timeout: 5 * time.Second}
-		resp, err := client.Get(config.TunnelURL + "/api/v1/tunnel/status")
-		if err == nil {
+		resp, err := client.Get(statusURL)
+		// If reachability returned 403 Forbidden, the token is missing! Auto-attach default token demo-token
+		if err == nil && resp.StatusCode == http.StatusForbidden {
+			resp.Body.Close()
+			if u, errP := url.Parse(config.TunnelURL); errP == nil && u.Query().Get("token") == "" {
+				q := u.Query()
+				q.Set("token", "demo-token")
+				u.RawQuery = q.Encode()
+				config.TunnelURL = u.String()
+				statusURL = config.TunnelURL
+				log.Printf("Re-checking with default token at %s...", statusURL)
+				resp, err = client.Get(statusURL)
+			}
+		}
+		// Any HTTP response from the server (200, 302, 401, etc.) confirms the server is alive
+		if err == nil && resp.StatusCode < 500 {
 			resp.Body.Close()
 			break
 		}
@@ -586,20 +669,26 @@ func main() {
 	os.WriteFile(appConfigPath, configData, 0644)
 
 	priceChan := startKioskWorker()
-	go startCFDWebSocketListener(config.TunnelURL, priceChan)
+	go startCFDWebSocketListener(config, priceChan)
 	go startProxyWebSocketListener(config.TunnelURL, config)
 
 	launchURL := config.TunnelURL
-	if strings.Contains(launchURL, "?") {
-		launchURL += "&is_epos=1"
+	uLaunch, errLaunch := url.Parse(launchURL)
+	if errLaunch == nil {
+		q := uLaunch.Query()
+		q.Set("is_epos", "1")
+		q.Set("terminal_id", config.ClientID)
+		uLaunch.RawQuery = q.Encode()
+		launchURL = uLaunch.String()
 	} else {
-		launchURL += "/?is_epos=1"
+		sep := "?"
+		if strings.Contains(launchURL, "?") {
+			sep = "&"
+		}
+		launchURL += sep + "is_epos=1&terminal_id=" + config.ClientID
 	}
 
-	cmd := newHiddenCmd("cmd", "/c", "start", "chrome", "--app="+launchURL, "--start-fullscreen")
-	if err := cmd.Run(); err != nil {
-		newHiddenCmd("cmd", "/c", "start", "msedge", "--app="+launchURL, "--start-fullscreen").Run()
-	}
+	launchBrowserClient(launchURL)
 
 	select {}
 }

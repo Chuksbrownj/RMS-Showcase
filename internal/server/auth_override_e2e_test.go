@@ -140,6 +140,15 @@ func buildOverrideStack(t *testing.T) (database.DB, *fiber.App) {
 				t.Fatalf("deactivate ghost: %v", err)
 			}
 		}
+		if s.Role != string(models.RoleSuperadmin) {
+			_ = db.CreateShift(&models.Shift{
+				ID:          "e2e_shift_" + s.ID,
+				StaffID:     s.ID,
+				ClockInTime: time.Now(),
+				Status:      models.ShiftStatusOpen,
+				ShiftLabel:  "E2E Shift",
+			})
+		}
 	}
 
 	sec := security.NewSecurityService(e2eBridge{})

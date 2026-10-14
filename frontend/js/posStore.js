@@ -9,7 +9,7 @@ import { inventoryStore } from './inventoryStore.js';
 
 import { ws } from './ws.js';
 import { settingsStore } from './settingsStore.js';
-import { getSessionId, getTerminalId } from './utils/cfdSession.js';
+import { getSessionId, getTerminalId, isEposDevice } from './utils/cfdSession.js';
 
 const STORAGE_KEY = 'rms_pos_state';
 const CFD_BROADCAST_CHANNEL = 'rms_cfd_sync';
@@ -399,9 +399,11 @@ class PosStore {
       // deviceId IS the terminal id — one browser/WebView profile == one register.
       const terminalId = getTerminalId();
       const sessionId = getSessionId();
+      const isEpos = isEposDevice();
 
       const payload = {
         terminalId,
+        terminal_id: terminalId,
         sessionId,
         serverStaffId: server?.id,
         tableId,
@@ -415,6 +417,8 @@ class PosStore {
         cartStatus: this.getCartStatus(tableId),
         timestamp: Date.now(),
         deviceId: terminalId,
+        isEpos: isEpos,
+        is_epos: isEpos,
         ...extra
       };
 

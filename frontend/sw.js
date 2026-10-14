@@ -8,22 +8,27 @@
 // without a refresh, plus the "Mins Late (H:MM:00)" column format.
 // v38 — bypass the HTTP cache for every SW fetch so a rebuilt binary can never
 // be shadowed by a stale ES module (e.g. an old pos.js importing a removed export).
-const CACHE_NAME = 'rms-pwa-cache-v45';
+const CACHE_NAME = 'rms-pwa-cache-v46';
 
 const ASSETS = [
   // ── Shell ──────────────────────────────────────────────────────────────────
   '/',
   '/index.html',
   '/favicon.ico',
+  '/img/uj-kitchen-bar-logo.png',
+  '/img/uj-logo.png',
+  '/audio/welcome.wav',
 
   // ── CSS ────────────────────────────────────────────────────────────────────
   '/css/tokens.css',
   '/css/base.css',
   '/css/components.css',
   '/css/layout.css',
+  '/css/splash.css',
 
   // ── Core JS ────────────────────────────────────────────────────────────────
   '/js/boot.js',
+  '/js/splash.js',
   '/js/main.js',
   '/js/router.js',
   '/js/ws.js',

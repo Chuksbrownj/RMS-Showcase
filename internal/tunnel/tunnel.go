@@ -276,7 +276,12 @@ func (s *Supervisor) spawn(parent *log.Logger) (*procInfo, error) {
 	}
 	cmd := exec.Command(s.cfg.ExePath, args...)
 	cmd.Env = append(os.Environ(), "UJ_TUNNEL_SECRET="+s.cfg.Secret)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	// CREATE_NO_WINDOW as well as HideWindow: the peer tunnel is a
+	// console-subsystem binary and would otherwise get its own console window.
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: 0x08000000, // CREATE_NO_WINDOW
+	}
 
 	w := &prefixedWriter{parent: parent, prefix: "[TUNNEL] "}
 	cmd.Stdout = w

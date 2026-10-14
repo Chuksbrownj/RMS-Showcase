@@ -237,14 +237,79 @@ func (s *Service) StartAutoClockoutWorker(hub *wshub.Hub) {
 	}()
 }
 
+// staffNames builds a staff ID → display name lookup once per pass so alerts and
+// toasts can name the employee instead of leaking a raw emp_###### identifier.
+func (s *Service) staffNames() map[string]string {
+	names := map[string]string{}
+	staff, err := s.db.ListStaff()
+	if err != nil {
+		return names
+	}
+	for _, st := range staff {
+		if n := strings.TrimSpace(st.Name); n != "" {
+			names[st.ID] = n
+		}
+	}
+	return names
+}
+
+// staffName resolves a single staff member's display name, falling back to the
+// raw ID only when the record genuinely cannot be found.
+func (s *Service) staffName(staffID string) string {
+	if name := s.staffNames()[staffID]; name != "" {
+		return name
+	}
+	return staffID
+}
+
+// shiftDateLabel renders the calendar day a shift ended on, so the toast says
+// which day's shift is in question rather than only the wall-clock time.
+func shiftDateLabel(endDate time.Time) string {
+	return endDate.Format("02 Jan 2006")
+}
+
+// shiftEndedReminderMessage is the management toast shown when a cash handler
+// still owes a Z-Report past their shift end. It names the employee and the
+// shift's date instead of echoing a raw emp_###### identifier.
+func shiftEndedReminderMessage(name, endTime string, endDate time.Time) string {
+	return fmt.Sprintf("Reminder: Staff member %s shift ended at %s on %s (>20m ago). Please submit Z-Report!", name, endTime, shiftDateLabel(endDate))
+}
+
+// shiftAutoClockoutMessage is the management toast shown after the grace period
+// expired and the staff member was clocked out automatically.
+func shiftAutoClockoutMessage(name, endTime string, endDate time.Time) string {
+	return fmt.Sprintf("Staff member %s was automatically clocked out after shift ended at %s on %s.", name, endTime, shiftDateLabel(endDate))
+}
+
+// shiftEndedForceLogoutMessage is the toast pushed to the staff member's own
+// terminal when their session is ended after the grace period.
+func shiftEndedForceLogoutMessage(endTime string, endDate time.Time) string {
+	return fmt.Sprintf("Your shift ended at %s on %s and the 20-minute grace period has passed. You have been clocked out.", endTime, shiftDateLabel(endDate))
+}
+
+// staffClockInMessage is the management toast for a clock-in, naming the
+// employee rather than echoing their emp_###### identifier.
+func staffClockInMessage(name string, isLate bool, latenessMins int) string {
+	if isLate {
+		return fmt.Sprintf("Staff member %s clocked in %d min late", name, latenessMins)
+	}
+	return fmt.Sprintf("Staff member %s clocked in", name)
+}
+
 func (s *Service) CheckAndAutoClockOut(hub *wshub.Hub) {
 	shifts, err := s.db.GetOpenShifts()
 	if err != nil || len(shifts) == 0 {
 		return
 	}
 
+	names := s.staffNames()
+
 	now := time.Now()
 	for _, shift := range shifts {
+		staffName := names[shift.StaffID]
+		if staffName == "" {
+			staffName = shift.StaffID
+		}
 		schedEnd := strings.TrimSpace(shift.ScheduledEnd)
 		schedStart := strings.TrimSpace(shift.ScheduledStart)
 
@@ -295,7 +360,7 @@ func (s *Service) CheckAndAutoClockOut(hub *wshub.Hub) {
 				hub.BroadcastNotification(models.Notification{
 					ID:            uuid.NewString(),
 					Type:          "staff",
-					Message:       fmt.Sprintf("Reminder: Staff member %s shift ended at %s (>20m ago). Please submit Z-Report!", shift.StaffID, schedEnd),
+					Message:       shiftEndedReminderMessage(staffName, schedEnd, shiftEndDate),
 					TargetID:      shift.StaffID,
 					ActionContext: "view_staff",
 					Severity:      "WARNING",
@@ -316,11 +381,11 @@ func (s *Service) CheckAndAutoClockOut(hub *wshub.Hub) {
 
 		if hub != nil {
 			hub.BroadcastUserClockedOut(shift.StaffID)
-			hub.BroadcastForceLogout(shift.StaffID, fmt.Sprintf("Your shift ended at %s and the 20-minute grace period has passed. You have been clocked out.", schedEnd))
+			hub.BroadcastForceLogout(shift.StaffID, shiftEndedForceLogoutMessage(schedEnd, shiftEndDate))
 			hub.BroadcastNotification(models.Notification{
 				ID:            uuid.NewString(),
 				Type:          "staff",
-				Message:       fmt.Sprintf("Staff member %s was automatically clocked out after shift ended at %s.", shift.StaffID, schedEnd),
+				Message:       shiftAutoClockoutMessage(staffName, schedEnd, shiftEndDate),
 				TargetID:      shift.StaffID,
 				ActionContext: "view_staff",
 				Severity:      "INFO",

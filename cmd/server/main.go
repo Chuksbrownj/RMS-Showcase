@@ -39,17 +39,31 @@ import (
 //go:embed .env
 var embeddedEnv string
 
+// hideWindowAttr detaches a spawned helper from any console so background
+// services (whatsapp-agent-desktop.exe) never pop a window over the POS UI.
+// CREATE_NO_WINDOW is required as well as HideWindow: a console-subsystem child
+// of a GUI process otherwise gets a fresh console allocated on screen.
+func hideWindowAttr() *syscall.SysProcAttr {
+	return &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: 0x08000000, // CREATE_NO_WINDOW
+	}
+}
+
 //go:embed binaries/*
 var bundledBinaries embed.FS
 
 func launchBrowser(url string) {
 	var cmd *exec.Cmd
+	// Chromium keeps Web Audio muted until the first click; without this switch
+	// the frontend's launch chime and ready beep never sound on a fresh window.
+	const autoplay = "--autoplay-policy=no-user-gesture-required"
 	switch runtime.GOOS {
 	case "windows":
-		cmd = exec.Command("cmd", "/c", "start", "chrome", "--app="+url)
+		cmd = exec.Command("cmd", "/c", "start", "chrome", autoplay, "--app="+url)
 		if err := cmd.Run(); err != nil {
 			// Fallback if Chrome is not in PATH or not installed
-			exec.Command("cmd", "/c", "start", "msedge", "--app="+url).Run()
+			exec.Command("cmd", "/c", "start", "msedge", autoplay, "--app="+url).Run()
 		}
 	case "darwin":
 		exec.Command("open", url).Start()
@@ -190,6 +204,7 @@ func main() {
 	if aiPath != "" {
 		log.Printf("[RMS] Starting Rust AI (%s)", aiPath)
 		aiCmd = exec.Command(aiPath)
+		aiCmd.SysProcAttr = hideWindowAttr()
 		aiCmd.Dir = filepath.Join(aiBaseDir, "whatsapp_agent")
 		aiCmd.Env = append(os.Environ(), fmt.Sprintf("RESTAURANT_API_URL=http://127.0.0.1:%d", backendPort))
 		// Log AI output into the server log

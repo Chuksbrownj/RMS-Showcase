@@ -38,6 +38,18 @@
 /** The device this browser/POS is running on. Created once and persisted. */
 export function getDeviceId() {
   try {
+    if (typeof window !== 'undefined' && window.location) {
+      const urlParams = new URLSearchParams(window.location.search);
+      const urlTerminal = urlParams.get('terminal_id') || urlParams.get('terminalId');
+      if (urlTerminal) {
+        localStorage.setItem('rms_terminal_id', urlTerminal);
+        localStorage.setItem('rms_device_id', urlTerminal);
+        return urlTerminal;
+      }
+    }
+    const savedTerm = (typeof localStorage !== 'undefined') && localStorage.getItem('rms_terminal_id');
+    if (savedTerm) return savedTerm;
+
     let id = localStorage.getItem('rms_device_id');
     if (!id) {
       id = 'dev_' + Date.now() + '_' + Math.random().toString(36).slice(2, 9);
@@ -46,6 +58,49 @@ export function getDeviceId() {
     return id;
   } catch (_) {
     return 'nodevice';
+  }
+}
+
+/** Check if this device is a handheld mobile/tablet device (iOS / Android / phone). */
+export function isTabletDevice() {
+  try {
+    const ua = (typeof navigator !== 'undefined' && navigator.userAgent) || '';
+    return /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile/i.test(ua);
+  } catch (_) {
+    return false;
+  }
+}
+
+/** Check if this browser instance is the designated physical EPOS terminal. */
+export function isEposDevice() {
+  try {
+    if (typeof window !== 'undefined' && window.location) {
+      const isEposParam = new URLSearchParams(window.location.search).get('is_epos');
+      if (isEposParam === '1') {
+        localStorage.setItem('rms_is_epos', '1');
+        sessionStorage.setItem('is_epos', '1');
+        return true;
+      }
+      if (isEposParam === '0') {
+        localStorage.setItem('rms_is_epos', '0');
+        sessionStorage.setItem('is_epos', '0');
+        return false;
+      }
+    }
+    const saved = (typeof localStorage !== 'undefined' && localStorage.getItem('rms_is_epos')) ||
+                  (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('is_epos'));
+    if (saved === '1') return true;
+    if (saved === '0') return false;
+
+    // Handheld mobile tablets and phones are tablets, not the physical EPOS terminal
+    if (isTabletDevice()) {
+      return false;
+    }
+
+    // Any desktop PC / Windows / WebView2 running the register defaults to EPOS
+    return true;
+  } catch (_) {
+    return false;
   }
 }
 
@@ -93,10 +148,18 @@ export function getSessionId() {
  */
 export function tagCfdPayload(payload, workspace = '') {
   if (!payload || typeof payload !== 'object') return payload;
+  const isEpos = isEposDevice();
+  const isTablet = isTabletDevice();
+  const termId = getTerminalId();
   const tagged = {
     ...payload,
-    terminalId: getTerminalId(),
+    terminalId: termId,
+    terminal_id: termId,
     sessionId: getSessionId(),
+    isEpos: isEpos,
+    is_epos: isEpos,
+    isTablet: isTablet,
+    is_tablet: isTablet,
   };
   if (!tagged.workspace && workspace) tagged.workspace = workspace;
   return tagged;
