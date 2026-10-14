@@ -580,6 +580,7 @@ func (s *sqliteDB) migrate() error {
 			linked_order_id TEXT DEFAULT '',
 			last_message_text TEXT DEFAULT '',
 			last_message_at INTEGER DEFAULT 0,
+			jid TEXT DEFAULT '',
 			updated_at INTEGER DEFAULT (unixepoch())
 		);
 		CREATE TABLE IF NOT EXISTS ai_messages (
@@ -589,6 +590,15 @@ func (s *sqliteDB) migrate() error {
 			text TEXT DEFAULT '',
 			timestamp INTEGER DEFAULT 0
 		);
+	`)
+	// Ensure jid column exists if table was created in an earlier schema version
+	_, _ = s.db.Exec(`ALTER TABLE ai_conversations ADD COLUMN jid TEXT DEFAULT ''`)
+	// Backfill any orphaned conversations from ai_messages
+	_, _ = s.db.Exec(`
+		INSERT OR IGNORE INTO ai_conversations (phone, customer_name, handling_state, last_message_text, last_message_at, updated_at)
+		SELECT phone, '', 'AI_HANDLING', text, timestamp, timestamp
+		FROM ai_messages
+		GROUP BY phone
 	`)
 
 	return nil
@@ -628,15 +638,15 @@ func (s *sqliteDB) seed() error {
 		startDate  string
 		status     string
 	}{
-		{"emp_004", "Superadmin Root", "SUPERADMIN", "HUMAN", "0000", "hourly", 25.00, "admin@midnight.com", "+1 555-0000", "2024-01-01", "active"},
-		{"emp_9775600", "James b", "WAITER", "HUMAN", "6381", "monthly", 60000.00, "james@midnight.com", "+1 555-0108", "2025-01-10", "active"},
-		{"emp_6786900", "Sarah bill", "WAITER", "HUMAN", "2847", "monthly", 90000.00, "sarah@midnight.com", "+1 555-0109", "2025-02-01", "active"},
-		{"emp_5855200", "sag gree", "WAITER", "HUMAN", "5192", "monthly", 70000.00, "sag@midnight.com", "+1 555-0110", "2025-02-15", "active"},
-		{"emp_3226300", "Test Waiter", "WAITER", "HUMAN", "1234", "hourly", 15.00, "testwaiter@midnight.com", "+1 555-0111", "2025-03-01", "active"},
-		{"emp_001", "Jenny Wilson", "WAITER", "HUMAN", "1234", "hourly", 14.50, "jenny@midnight.com", "+1 555-0101", "2025-03-15", "active"},
-		{"emp_002", "Marco Esposito", "CHEF_BARTENDER", "HUMAN", "5678", "hourly", 18.00, "marco@midnight.com", "+1 555-0102", "2024-11-01", "active"},
-		{"emp_003", "Sam Okafor", "MANAGER", "HUMAN", "9999", "hourly", 22.00, "sam@midnight.com", "+1 555-0103", "2024-06-20", "active"},
-		{"ai_assistant", "UJ AI Assistant", "AI_ASSISTANT", "AI", "0000", "salaried", 0.00, "ai@midnight.com", "", "2026-09-28", "active"},
+		{"emp_004", "Superadmin Root", "SUPERADMIN", "HUMAN", "0000", "hourly", 25.00, "admin@ujkitchen.com", "+1 555-0000", "2024-01-01", "active"},
+		{"emp_9775600", "James b", "WAITER", "HUMAN", "6381", "monthly", 60000.00, "james@ujkitchen.com", "+1 555-0108", "2025-01-10", "active"},
+		{"emp_6786900", "Sarah bill", "WAITER", "HUMAN", "2847", "monthly", 90000.00, "sarah@ujkitchen.com", "+1 555-0109", "2025-02-01", "active"},
+		{"emp_5855200", "sag gree", "WAITER", "HUMAN", "5192", "monthly", 70000.00, "sag@ujkitchen.com", "+1 555-0110", "2025-02-15", "active"},
+		{"emp_3226300", "Test Waiter", "WAITER", "HUMAN", "1234", "hourly", 15.00, "testwaiter@ujkitchen.com", "+1 555-0111", "2025-03-01", "active"},
+		{"emp_001", "Jenny Wilson", "WAITER", "HUMAN", "1234", "hourly", 14.50, "jenny@ujkitchen.com", "+1 555-0101", "2025-03-15", "active"},
+		{"emp_002", "Marco Esposito", "CHEF_BARTENDER", "HUMAN", "5678", "hourly", 18.00, "marco@ujkitchen.com", "+1 555-0102", "2024-11-01", "active"},
+		{"emp_003", "Sam Okafor", "MANAGER", "HUMAN", "9999", "hourly", 22.00, "sam@ujkitchen.com", "+1 555-0103", "2024-06-20", "active"},
+		{"ai_assistant", "UJ AI Assistant", "AI_ASSISTANT", "AI", "0000", "salaried", 0.00, "ai@ujkitchen.com", "", "2026-09-28", "active"},
 	}
 
 	for _, emp := range seedStaff {
@@ -676,10 +686,10 @@ func (s *sqliteDB) seed() error {
 		{"raw_gin_01", "BAR", "RAW_INGREDIENTS", "Artisanal Dry Gin", 14, "L", 4, "RAW-GIN-01", 1650, 2475, "https://images.unsplash.com/photo-1527061011665-3652c757a4d4?w=400&auto=format&fit=crop&q=60", 1, "[]"},
 		{"raw_tonic_01", "BAR", "RAW_INGREDIENTS", "Premium Tonic Water", 48, "pcs", 12, "RAW-TONIC-01", 120, 180, "https://images.unsplash.com/photo-1622483767028-3f66f32aef97?w=400&auto=format&fit=crop&q=60", 1, "[]"},
 		// Menu items
-		{"item_burger_01", "GRILL", "GRILL", "Signature Midnight Burger", 30, "pcs", 10, "ITEM-BURGER-01", 450, 1450, "https://images.unsplash.com/photo-1568901346375-23c9450c58cd?w=400&auto=format&fit=crop&q=60", 0, `[{"ingredientId":"raw_patty_01","quantity":1,"uom":"pcs"},{"ingredientId":"raw_bun_01","quantity":1,"uom":"pcs"}]`},
-		{"item_gintonic_01", "BAR", "BAR", "Midnight G&T Cocktail", 25, "pcs", 8, "ITEM-GT-01", 250, 1200, "https://images.unsplash.com/photo-1551024506-0bccd828d307?w=400&auto=format&fit=crop&q=60", 0, `[{"ingredientId":"raw_gin_01","quantity":0.05,"uom":"L"},{"ingredientId":"raw_tonic_01","quantity":1,"uom":"pcs"}]`},
+		{"item_burger_01", "GRILL", "GRILL", "Signature UJ Burger", 30, "pcs", 10, "ITEM-BURGER-01", 450, 1450, "https://images.unsplash.com/photo-1568901346375-23c9450c58cd?w=400&auto=format&fit=crop&q=60", 0, `[{"ingredientId":"raw_patty_01","quantity":1,"uom":"pcs"},{"ingredientId":"raw_bun_01","quantity":1,"uom":"pcs"}]`},
+		{"item_gintonic_01", "BAR", "BAR", "UJ G&T Cocktail", 25, "pcs", 8, "ITEM-GT-01", 250, 1200, "https://images.unsplash.com/photo-1551024506-0bccd828d307?w=400&auto=format&fit=crop&q=60", 0, `[{"ingredientId":"raw_gin_01","quantity":0.05,"uom":"L"},{"ingredientId":"raw_tonic_01","quantity":1,"uom":"pcs"}]`},
 		{"beer_pint_01", "BAR", "BAR", "Craft IPA (Pint)", 48, "pcs", 12, "BAR-001-IPA", 210, 650, "https://images.unsplash.com/photo-1608270586620-248524c67de9?w=400&auto=format&fit=crop&q=60", 0, "[]"},
-		{"cocktail_01", "BAR", "BAR", "Midnight Negroni", 32, "pcs", 8, "BAR-002-NEG", 420, 1400, "https://lh3.googleusercontent.com/aida-public/AB6AXuCw7lq7O044v7CwARgEATF9rmyPZJRQ2hYpqyAeFZ8T95HiKKa8goZ3G6r0PhqJhpbYc_031pskaRoz89ybt3LP1sgmwU4j5LWK5SjS73LPN0HovzcbpPdcb02ImdYUWak6C5U3_28KToNg81CCbu_rcGPHmnSd_OArB4V6jnWqzL9kPmOoy2Arud-r6b-lNcxj3Y7EIUKYrXnXAbNAVekRrVSKYJqh-wublWc1o0iO8vqOBBPbBQkxkA", 0, `[{"ingredientId":"raw_gin_01","quantity":0.05,"uom":"L"}]`},
+		{"cocktail_01", "BAR", "BAR", "UJ Negroni", 32, "pcs", 8, "BAR-002-NEG", 420, 1400, "https://lh3.googleusercontent.com/aida-public/AB6AXuCw7lq7O044v7CwARgEATF9rmyPZJRQ2hYpqyAeFZ8T95HiKKa8goZ3G6r0PhqJhpbYc_031pskaRoz89ybt3LP1sgmwU4j5LWK5SjS73LPN0HovzcbpPdcb02ImdYUWak6C5U3_28KToNg81CCbu_rcGPHmnSd_OArB4V6jnWqzL9kPmOoy2Arud-r6b-lNcxj3Y7EIUKYrXnXAbNAVekRrVSKYJqh-wublWc1o0iO8vqOBBPbBQkxkA", 0, `[{"ingredientId":"raw_gin_01","quantity":0.05,"uom":"L"}]`},
 		{"soft_drink_01", "BAR", "DRINKS", "San Pellegrino Sparkling", 6, "pcs", 10, "BAR-003-SP", 110, 400, "https://images.unsplash.com/photo-1551024709-8f23befc6f87?w=400&auto=format&fit=crop&q=60", 0, "[]"},
 		{"wine_01", "BAR", "DRINKS", "Reserve Pinot Noir", 18, "pcs", 5, "BAR-004-PIN", 850, 1600, "https://images.unsplash.com/photo-1510812431401-41d2bd2722f3?w=400&auto=format&fit=crop&q=60", 0, "[]"},
 		{"burger_classic", "GRILL", "GRILL", "Truffle Angus Burger", 24, "pcs", 8, "GRL-001-BGR", 580, 1850, "https://images.unsplash.com/photo-1568901346375-23c9450c58cd?w=400&auto=format&fit=crop&q=60", 0, `[{"ingredientId":"raw_patty_01","quantity":1,"uom":"pcs"},{"ingredientId":"raw_bun_01","quantity":1,"uom":"pcs"}]`},
@@ -725,10 +735,10 @@ func (s *sqliteDB) seed() error {
 
 	// Seed default settings if not already present
 	defaultSettings := map[string]string{
-		"business_name":   "Midnight Kitchen & Lounge",
-		"currency_code":   "USD",
-		"currency_symbol": "$",
-		"tax_rate":        "8.5",
+		"business_name":   "UJ Kitchen & Bar",
+		"currency_code":   "NGN",
+		"currency_symbol": "₦",
+		"tax_rate":        "5.0",
 		"rms_tables_data": `{"zones":[{"id":"zone_main","name":"Main Dining","color":"#4BDCA1"},{"id":"zone_bar","name":"Bar","color":"#FFB703"},{"id":"zone_patio","name":"Patio","color":"#B7C4FF"}],"tables":[{"id":"tbl_01","tableNumber":1,"zoneId":"zone_main","seats":4,"shape":"ROUND","status":"AVAILABLE","x":60,"y":80,"width":70,"height":70,"rotation":0,"currentOrderId":null,"waiter":null,"guestName":null,"guestCount":null,"reservedTime":null},{"id":"tbl_02","tableNumber":2,"zoneId":"zone_main","seats":4,"shape":"ROUND","status":"OCCUPIED","x":200,"y":80,"width":70,"height":70,"rotation":0,"currentOrderId":"ord_001","waiter":"Jenny Wilson","guestName":null,"guestCount":2,"reservedTime":null,"occupiedAt":"2026-09-04T07:00:00Z","orderTotal":42.5},{"id":"tbl_03","tableNumber":3,"zoneId":"zone_main","seats":6,"shape":"RECTANGLE","status":"OCCUPIED","x":340,"y":70,"width":120,"height":60,"rotation":0,"currentOrderId":"ord_010","waiter":"Marco Diaz","guestName":null,"guestCount":4,"reservedTime":null,"occupiedAt":"2026-09-04T07:10:00Z","orderTotal":67.8},{"id":"tbl_04","tableNumber":4,"zoneId":"zone_main","seats":2,"shape":"SQUARE","status":"RESERVED","x":60,"y":220,"width":60,"height":60,"rotation":0,"currentOrderId":null,"waiter":null,"guestName":"Johnson","guestCount":2,"reservedTime":"19:00"},{"id":"tbl_05","tableNumber":5,"zoneId":"zone_main","seats":4,"shape":"ROUND","status":"OCCUPIED","x":200,"y":220,"width":70,"height":70,"rotation":0,"currentOrderId":"ord_011","waiter":"Jenny Wilson","guestName":null,"guestCount":3,"reservedTime":null,"occupiedAt":"2026-09-04T06:50:00Z","orderTotal":89.25},{"id":"tbl_06","tableNumber":6,"zoneId":"zone_main","seats":8,"shape":"RECTANGLE","status":"OCCUPIED","x":340,"y":210,"width":140,"height":60,"rotation":0,"currentOrderId":"ord_002","waiter":"Luca Ferretti","guestCount":6,"occupiedAt":"2026-09-04T06:40:00Z","orderTotal":124.5},{"id":"tbl_07","tableNumber":7,"zoneId":"zone_bar","seats":2,"shape":"SQUARE","status":"AVAILABLE","x":60,"y":80,"width":50,"height":50,"rotation":0,"currentOrderId":null,"waiter":null,"guestName":null,"guestCount":null,"reservedTime":null},{"id":"tbl_08","tableNumber":8,"zoneId":"zone_bar","seats":2,"shape":"SQUARE","status":"OCCUPIED","x":160,"y":80,"width":50,"height":50,"rotation":0,"currentOrderId":"ord_003","waiter":"Aisha Patel","guestCount":1,"occupiedAt":"2026-09-04T07:20:00Z","orderTotal":18.75},{"id":"tbl_09","tableNumber":9,"zoneId":"zone_bar","seats":2,"shape":"SQUARE","status":"AVAILABLE","x":260,"y":80,"width":50,"height":50,"rotation":0,"currentOrderId":null,"waiter":null,"guestName":null,"guestCount":null,"reservedTime":null},{"id":"tbl_10","tableNumber":10,"zoneId":"zone_bar","seats":2,"shape":"SQUARE","status":"BILLED","x":360,"y":80,"width":50,"height":50,"rotation":0,"currentOrderId":"ord_004","waiter":"Aisha Patel","guestCount":2,"occupiedAt":null,"orderTotal":34}],"activeZone":null}`,
 		"rms_pos_data":    `{"currentOrderNumber":104,"currentTable":"12","orderType":"DINE_IN","guests":2,"tableDrafts":{},"cartStatus":{},"openTabs":{},"heldOrders":[]}`,
 	}
@@ -737,6 +747,15 @@ func (s *sqliteDB) seed() error {
 			log.Println("[DB] Settings seed error for", k, ":", err)
 		}
 	}
+
+	// Migrate legacy "Midnight" settings and items to "UJ Kitchen & Bar"
+	s.db.Exec(`UPDATE settings SET value = 'UJ Kitchen & Bar' WHERE key = 'business_name' AND (value LIKE '%Midnight%' OR value = 'Restaurant')`)
+	s.db.Exec(`UPDATE settings SET value = REPLACE(value, 'midnightservice.com', 'ujkitchen.com') WHERE value LIKE '%midnightservice.com%'`)
+	s.db.Exec(`UPDATE settings SET value = 'info@ujkitchen.com' WHERE key = 'email' AND (value LIKE '%midnight%' OR value = 'info@example.com')`)
+	s.db.Exec(`UPDATE staff SET email = REPLACE(email, '@midnight.com', '@ujkitchen.com') WHERE email LIKE '%@midnight.com'`)
+	s.db.Exec(`UPDATE inventory SET name = 'Signature UJ Burger' WHERE item_id = 'item_burger_01'`)
+	s.db.Exec(`UPDATE inventory SET name = 'UJ G&T Cocktail' WHERE item_id = 'item_gintonic_01'`)
+	s.db.Exec(`UPDATE inventory SET name = 'UJ Negroni' WHERE item_id = 'cocktail_01'`)
 
 	setupOrderCentricTables(s.db)
 
@@ -1735,7 +1754,7 @@ func (s *sqliteDB) UpdateSettings(settings map[string]interface{}) error {
 }
 
 // workspaceSpecificKeys defines which setting keys can differ per workspace.
-// All other settings (hardware, printers, business profile, CFD) are global only.
+// Hardware and CFD core engine settings remain global, while store profile and banking are scoped per workspace.
 var workspaceSpecificKeys = map[string]bool{
 	"tax_rate":                true,
 	"tax_inclusive":           true,
@@ -1748,8 +1767,22 @@ var workspaceSpecificKeys = map[string]bool{
 	"tables_visible":          true,
 	"menu_config":             true,
 	"operational_preferences": true,
+	// Workspace-scoped store details, bank transfer details & business logo
+	"business_name":           true,
+	"businessName":            true,
+	"phone":                   true,
+	"phone_number":            true,
+	"email":                   true,
+	"bank_name":               true,
+	"account_name":            true,
+	"account_number":          true,
+	"bankDetails":             true,
+	"bank_details":            true,
+	"business_logo":           true,
+	"businessLogo":            true,
 	// Full workspace settings blob sent by the frontend
-	"workspaces": true,
+	"workspaces":              true,
+	"settingsByWorkspace":    true,
 }
 
 // GetSettingsScoped returns settings merged for the given workspace scope.

@@ -40,30 +40,45 @@ type Service struct {
 func NewService(db database.DB, projectRoot string) *Service {
 	// Robustly locate the executable
 	exePathStr := ""
-	exeSelf, err := os.Executable()
-	var exeDir string
-	if err == nil {
-		exeDir = filepath.Dir(exeSelf)
-	}
-
-	for _, cand := range []string{
-		filepath.Join(os.TempDir(), "rms_bin", "zk9500"),
-		filepath.Join(projectRoot, "zk900-win-test-full", "zk9500-win-test-full"),
-		filepath.Join(exeDir, "zk900-win-test-full", "zk9500-win-test-full"),
-		filepath.Join(projectRoot, "..", "zk900-win-test-full", "zk9500-win-test-full"),
-		filepath.Join(exeDir, "..", "zk900-win-test-full", "zk9500-win-test-full"),
-	} {
-		testPath := filepath.Join(cand, "zk9500-attendance.exe")
-		if _, statErr := os.Stat(testPath); statErr == nil {
-			exePathStr = testPath
-			break
+	if envPath := os.Getenv("ZK9500_EXE"); envPath != "" {
+		if _, statErr := os.Stat(envPath); statErr == nil {
+			exePathStr = envPath
 		}
 	}
 
 	if exePathStr == "" {
-		// Fallback to the original default if we really can't find it
+		exeSelf, err := os.Executable()
+		var exeDir string
+		if err == nil {
+			exeDir = filepath.Dir(exeSelf)
+		}
+
+		candidates := []string{
+			filepath.Join(os.TempDir(), "rms-binaries", "zk9500"),
+			filepath.Join(os.TempDir(), "rms_bin", "zk9500"),
+			filepath.Join(projectRoot, "zk900-win-test-full", "zk9500-win-test-full"),
+			filepath.Join(exeDir, "zk900-win-test-full", "zk9500-win-test-full"),
+			filepath.Join(projectRoot, "cmd", "native", "binaries", "zk9500"),
+			filepath.Join(exeDir, "binaries", "zk9500"),
+			filepath.Join(projectRoot, "..", "zk900-win-test-full", "zk9500-win-test-full"),
+			filepath.Join(exeDir, "..", "zk900-win-test-full", "zk9500-win-test-full"),
+		}
+
+		for _, cand := range candidates {
+			testPath := filepath.Join(cand, "zk9500-attendance.exe")
+			if _, statErr := os.Stat(testPath); statErr == nil {
+				exePathStr = testPath
+				break
+			}
+		}
+	}
+
+	if exePathStr == "" {
+		// Fallback to the default if not found
 		exePathStr = filepath.Join(projectRoot, "zk900-win-test-full", "zk9500-win-test-full", "zk9500-attendance.exe")
 	}
+
+	log.Printf("[BIOMETRICS] Using scanner bridge binary: %s", exePathStr)
 
 	return &Service{
 		db:      db,

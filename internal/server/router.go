@@ -15,6 +15,7 @@ import (
 	"github.com/officialmsc/rms/internal/biometrics"
 	"github.com/officialmsc/rms/internal/cloudflared"
 	"github.com/officialmsc/rms/internal/dashboard"
+	"github.com/officialmsc/rms/internal/license"
 	"github.com/officialmsc/rms/internal/middleware"
 	"github.com/officialmsc/rms/internal/models"
 	"github.com/officialmsc/rms/internal/orders"
@@ -23,7 +24,7 @@ import (
 	wshub "github.com/officialmsc/rms/internal/websocket"
 )
 
-func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler *orders.Handler, wsHandler *wshub.Handler, authHandler *AuthHandler, inventoryHandler *InventoryHandler, staffHandler *StaffHandler, settingsHandler *SettingsHandler, txHandler *transactions.Handler, printerHandler *PrinterHandler, xprinterHandler *XprinterHandler, dashboardHandler *dashboard.Handler, biometricHandler *biometrics.Handler, attendanceHandler *attendance.Handler, tunnelHandler *TunnelHandler, notificationHandler *NotificationHandler, tableHandler *TableHandler, cfSup *cloudflared.Supervisor, diagnosticHandler *DiagnosticHandler, aiHandler *ai.AIHandler) {
+func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler *orders.Handler, wsHandler *wshub.Handler, authHandler *AuthHandler, inventoryHandler *InventoryHandler, staffHandler *StaffHandler, settingsHandler *SettingsHandler, txHandler *transactions.Handler, printerHandler *PrinterHandler, xprinterHandler *XprinterHandler, dashboardHandler *dashboard.Handler, biometricHandler *biometrics.Handler, attendanceHandler *attendance.Handler, tunnelHandler *TunnelHandler, notificationHandler *NotificationHandler, tableHandler *TableHandler, cfSup *cloudflared.Supervisor, diagnosticHandler *DiagnosticHandler, aiHandler *ai.AIHandler, licenseHandler *license.Handler, licenseSvc *license.Service) {
 	app.Get("/health", healthCheck)
 	app.Get("/api/v1/public/settings", settingsHandler.GetSettings)
 
@@ -96,6 +97,11 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	app.Use("/ws", wsHandler.Upgrade)
 	app.Get("/ws", fws.New(wsHandler.Handle))
 
+	// License Management Endpoints (Public status & activation)
+	licenseGroup := app.Group("/api/v1/license")
+	licenseGroup.Get("/status", licenseHandler.GetStatus)
+	licenseGroup.Post("/activate", licenseHandler.Activate)
+
 	authGroup := app.Group("/api/v1/auth")
 	authGroup.Post("/login", authHandler.Login)
 	authGroup.Post("/login/biometric", authHandler.LoginBiometric)
@@ -123,7 +129,7 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 		return c.Next()
 	}
 
-	api := app.Group("/api/v1", middleware.Auth(sec), aiGuard, middleware.WorkspaceContext(), middleware.ScopeGuard(), middleware.RequireActiveShift(authHandler.GetDB()))
+	api := app.Group("/api/v1", middleware.LicenseGuard(licenseSvc), middleware.Auth(sec), aiGuard, middleware.WorkspaceContext(), middleware.ScopeGuard(), middleware.RequireActiveShift(authHandler.GetDB()))
 
 	// POST /auth/override validates a manager/superadmin PIN and records an audit.
 	// Brute-force protection lives inside AuthHandler (failure-only), so that a

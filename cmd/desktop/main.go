@@ -43,7 +43,6 @@ func getSecondaryMonitorPos() (int, int) {
 	return 0, 0
 }
 
-//go:embed .env
 var embeddedEnv string
 
 func launchBrowser(url string) {

@@ -221,39 +221,90 @@ function manageCfdAutoScroll(el) {
     cfdScrollTimer = null;
   }
   
-  const listEl = (el?.querySelector ? el : document).querySelector('#cfd-item-list');
+  const root = (el?.querySelector ? el : document);
+  const listEl = root.querySelector('#cfd-item-list');
   if (!listEl) return;
   
-  // Use dynamic overflow detection instead of a hardcoded item count
-  if (listEl.scrollHeight > listEl.clientHeight + 5) {
+  if (listEl._cfdAutoScrollCleanup) {
+    listEl._cfdAutoScrollCleanup();
+    listEl._cfdAutoScrollCleanup = null;
+  }
+
+  // Use requestAnimationFrame so browser layout, fonts, and images have completed measuring
+  requestAnimationFrame(() => {
+    const list = root.querySelector('#cfd-item-list');
+    if (!list) return;
+
+    // Check if content overflows with reasonable margin
+    const canScroll = list.scrollHeight > (list.clientHeight + 6);
+    if (!canScroll) {
+      list.scrollTop = 0;
+      return;
+    }
+
+    let isUserInteracting = false;
+    const onEnter = () => { isUserInteracting = true; };
+    const onLeave = () => { isUserInteracting = false; };
+    list.addEventListener('mouseenter', onEnter);
+    list.addEventListener('mouseleave', onLeave);
+    list.addEventListener('touchstart', onEnter, { passive: true });
+    list.addEventListener('touchend', onLeave, { passive: true });
+
+    list._cfdAutoScrollCleanup = () => {
+      list.removeEventListener('mouseenter', onEnter);
+      list.removeEventListener('mouseleave', onLeave);
+      list.removeEventListener('touchstart', onEnter);
+      list.removeEventListener('touchend', onLeave);
+    };
+
     let scrollingDown = true;
-    let pauseCounter = 0;
-    
+    let pauseCounter = 90; // Pause ~1.8s at top before starting to scroll down
+    let stuckCount = 0;
+
     cfdScrollTimer = setInterval(() => {
+      if (isUserInteracting) return;
+
       if (pauseCounter > 0) {
         pauseCounter--;
         return;
       }
-      
+
       if (scrollingDown) {
-        listEl.scrollTop += 1; // Smoothly pan down
-        
-        // If reached bottom
-        if (listEl.scrollTop + listEl.clientHeight >= listEl.scrollHeight - 2) {
+        const prev = list.scrollTop;
+        list.scrollTop += 1;
+        const current = list.scrollTop;
+
+        // Check if reached the bottom (including subpixel rounding or scroll stop)
+        const maxScroll = list.scrollHeight - list.clientHeight;
+        const atBottom = current >= maxScroll - 3;
+        const stuck = (current === prev && current > 0);
+
+        if (stuck) {
+          stuckCount++;
+        } else {
+          stuckCount = 0;
+        }
+
+        if (atBottom || stuckCount >= 4) {
           scrollingDown = false;
-          pauseCounter = 150; // Pause for ~3 seconds at bottom (150 * 20ms)
+          stuckCount = 0;
+          pauseCounter = 130; // Pause for ~2.6s at bottom so customer reads final items
         }
       } else {
-        // Reset to top instantly
-        listEl.scrollTop = 0;
-        scrollingDown = true;
-        pauseCounter = 100; // Pause at top before scrolling down again
+        // Smoothly roll back up to top
+        if (list.scrollTop > 0) {
+          list.scrollTop = Math.max(0, list.scrollTop - 4);
+          if (list.scrollTop === 0) {
+            scrollingDown = true;
+            pauseCounter = 100; // Pause ~2s at top before next cycle
+          }
+        } else {
+          scrollingDown = true;
+          pauseCounter = 100;
+        }
       }
-    }, 20); // 50fps
-  } else {
-    // Reset to top instantly if no overflow
-    listEl.scrollTop = 0;
-  }
+    }, 20); // 50fps smooth motion
+  });
 }
 
 function syncFromPosStore(el) {
@@ -287,6 +338,7 @@ export function mountCfd(el) {
   if (unsubscribePos) unsubscribePos();
   if (carouselTimer) clearInterval(carouselTimer);
   if (successCountdownTimer) clearInterval(successCountdownTimer);
+  if (cfdScrollTimer) { clearInterval(cfdScrollTimer); cfdScrollTimer = null; }
   if (broadcastChannel) {
     try { broadcastChannel.close(); } catch (_) {}
     broadcastChannel = null;
@@ -368,6 +420,7 @@ export function mountCfd(el) {
     el.innerHTML = renderCfd();
     startCarousel(el);
     bindCfdEvents(el);
+    setTimeout(() => manageCfdAutoScroll(el), 100);
   });
 
   // 3. Remote WebSocket cart updates
@@ -477,6 +530,7 @@ function bindCfdEvents(el) {
 
 function triggerPaymentSuccess(el, payload) {
   if (successCountdownTimer) clearInterval(successCountdownTimer);
+  if (cfdScrollTimer) { clearInterval(cfdScrollTimer); cfdScrollTimer = null; }
 
   paymentSuccessData = {
     orderNumber: payload?.orderNumber || activeOrderNumber,
@@ -513,6 +567,7 @@ function triggerPaymentSuccess(el, payload) {
 
 function resetToIdle(el) {
   if (successCountdownTimer) clearInterval(successCountdownTimer);
+  if (cfdScrollTimer) { clearInterval(cfdScrollTimer); cfdScrollTimer = null; }
   cfdState = 'IDLE';
   cartItems = [];
   paymentSuccessData = null;
@@ -558,7 +613,7 @@ function renderCfd() {
   const images = settingsStore.getCFDCarouselImages(cfdWS);
   const currentImg = images[currentSlideIndex] || images[0] || {
     url: 'https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?w=1200&auto=format&fit=crop&q=80',
-    alt: 'Midnight Dining Experience'
+    alt: 'UJ Kitchen & Bar Dining Experience'
   };
   const welcomeMsg = settingsStore.getCFDWelcomeMessage(cfdWS);
   const businessName = settingsStore.getBusinessName(cfdWS);
@@ -724,7 +779,7 @@ function renderActiveOrderState() {
   const total = totals.total;
 
   return `
-    <div class="cfd-fade-in" style="display:flex;flex-direction:column;height:100%;overflow:hidden;">
+    <div class="cfd-fade-in" style="display:flex;flex-direction:column;height:100%;min-height:0;overflow:hidden;flex:1;">
       
       <!-- Order Header -->
       <div style="padding:22px 28px;border-bottom:1px solid rgba(81,69,50,0.25);background:var(--color-surface-container-high);display:flex;justify-content:space-between;align-items:center;">
@@ -744,7 +799,7 @@ function renderActiveOrderState() {
       </div>
       
       <!-- Itemized Scrollable List (Expands to fill available space) -->
-      <div id="cfd-item-list" class="staff-scroll" style="flex:1;min-height:220px;overflow-y:auto;padding:12px 28px;display:flex;flex-direction:column;gap:8px;scroll-behavior:auto;mask-image:linear-gradient(to bottom, black 90%, transparent 100%);">
+      <div id="cfd-item-list" class="staff-scroll" style="flex:1 1 0%;min-height:0;overflow-y:auto;overflow-x:hidden;padding:12px 28px;display:flex;flex-direction:column;gap:8px;scroll-behavior:auto;mask-image:linear-gradient(to bottom, black 90%, transparent 100%);">
         ${cartItems.map((c) => {
           const item = c.item || c;
           const name = item.name || 'Item';

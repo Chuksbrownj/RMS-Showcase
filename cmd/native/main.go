@@ -26,13 +26,16 @@ import (
 	"github.com/officialmsc/rms/internal/ai"
 	"github.com/officialmsc/rms/internal/attendance"
 	"github.com/officialmsc/rms/internal/biometrics"
+	"github.com/officialmsc/rms/internal/cfd"
 	"github.com/officialmsc/rms/internal/cloudflared"
 	"github.com/officialmsc/rms/internal/config"
 	"github.com/officialmsc/rms/internal/dashboard"
 	"github.com/officialmsc/rms/internal/database"
 	"github.com/officialmsc/rms/internal/diagnostic"
+	"github.com/officialmsc/rms/internal/license"
 	"github.com/officialmsc/rms/internal/middleware"
 	"github.com/officialmsc/rms/internal/orders"
+	"github.com/officialmsc/rms/internal/poledisplay"
 	"github.com/officialmsc/rms/internal/printer"
 	"github.com/officialmsc/rms/internal/security"
 	"github.com/officialmsc/rms/internal/server"
@@ -41,7 +44,6 @@ import (
 	wshub "github.com/officialmsc/rms/internal/websocket"
 )
 
-//go:embed .env
 var embeddedEnv string
 
 //go:embed binaries/*
@@ -84,10 +86,24 @@ func purgeWebViewCaches() {
 
 func launchBrowser(url string, quit chan<- os.Signal, isCFD bool) {
 	purgeWebViewCaches()
-	w := webview2.New(true)
+	debug := strings.EqualFold(os.Getenv("RMS_DEBUG"), "true")
+	w := webview2.New(debug)
 	defer w.Destroy()
 	w.SetTitle("RMS POS System")
 	w.SetSize(1200, 800, webview2.HintNone)
+
+	priceChan := poledisplay.StartWorker()
+	_ = w.Bind("launchClientCFD", func(cfdTargetURL string) error {
+		return cfd.LaunchBrowserKiosk(cfdTargetURL)
+	})
+	_ = w.Bind("updatePoleDisplayPrice", func(price string) error {
+		log.Printf("[PoleDisplay] Direct local POS cart price update: %s", price)
+		if price != "" {
+			priceChan <- price
+		}
+		return nil
+	})
+
 	w.Navigate(url)
 
 	if isCFD {
@@ -146,16 +162,6 @@ func main() {
 		cfdWorkspace = "RESTAURANT"
 	}
 
-	if cfdMode {
-		quit := make(chan os.Signal, 1)
-		signal.Notify(quit, os.Interrupt, syscall.SIGTERM)
-		_, err := launchCFDOnSecondaryMonitor("8080", cfdWorkspace, cfdTerminal)
-		if err != nil {
-			log.Printf("[CFD] Failed to launch Chrome/Edge: %v", err)
-		}
-		return
-	}
-
 	// Anchor every runtime path to the executable's own directory.
 	exePath, _ := os.Executable()
 	if resolved, rErr := filepath.Abs(exePath); rErr == nil {
@@ -174,6 +180,18 @@ func main() {
 				os.Setenv(k, v)
 			}
 		}
+	}
+
+	if cfdMode {
+		cfdPort := os.Getenv("PORT")
+		if cfdPort == "" {
+			cfdPort = "8080"
+		}
+		_, err := launchCFDOnSecondaryMonitor(cfdPort, cfdWorkspace, cfdTerminal)
+		if err != nil {
+			log.Printf("[CFD] Failed to launch Chrome/Edge: %v", err)
+		}
+		return
 	}
 
 	tempDir := filepath.Join(os.TempDir(), "rms-binaries")
@@ -212,6 +230,12 @@ func main() {
 		}
 		return nil
 	})
+
+	zkPath := filepath.Join(tempDir, "zk9500", "zk9500-attendance.exe")
+	if _, err := os.Stat(zkPath); err == nil {
+		os.Setenv("ZK9500_EXE", zkPath)
+		log.Printf("[RMS] ZK9500 Biometrics bridge located at: %s", zkPath)
+	}
 
 	absFromExe := func(p string) string {
 		if p == "" || filepath.IsAbs(p) {
@@ -303,6 +327,11 @@ func main() {
 	xprinterHandler := server.NewXprinterHandler(pRouter)
 
 	dashboardHandler := dashboard.NewHandler(db)
+	licenseSvc, err := license.NewService(db.RawDB())
+	if err != nil {
+		log.Fatalf("[RMS] Failed to initialize license service: %v", err)
+	}
+	licenseHandler := license.NewHandler(licenseSvc)
 	// Peer tunnel supervisor: keeps uj-peer-tunneling.exe alive for the whole
 	// server lifecycle, restarting it whenever it drops.
 	backendPort, _ := strconv.Atoi(cfg.Port)
@@ -375,7 +404,8 @@ func main() {
 		log.Printf("[RMS] Starting WhatsApp AI agent (%s) [cwd=%s]", aiPath, sidecarDir)
 		aiCmd = exec.Command(aiPath)
 		aiCmd.Dir = sidecarDir
-		aiCmd.Env = append(os.Environ(), fmt.Sprintf("RESTAURANT_API_URL=http://127.0.0.1:%d", backendPort))
+		aiCmd.Env = buildAiEnv(sidecarDir, backendPort)
+		aiCmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 
 		// Setup logging for AI stdout/stderr
 		aiLogFile, err := os.OpenFile(logPath, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0666)
@@ -468,7 +498,8 @@ func main() {
 				time.Sleep(2 * time.Second)
 				cmd := exec.Command(aiPath)
 				cmd.Dir = sidecarDir
-				cmd.Env = append(os.Environ(), fmt.Sprintf("RESTAURANT_API_URL=http://127.0.0.1:%d", backendPort))
+				cmd.Env = buildAiEnv(sidecarDir, backendPort)
+				cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 				if lf, err := os.OpenFile(logPath, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0666); err == nil {
 					cmd.Stdout = lf
 					cmd.Stderr = lf
@@ -606,33 +637,9 @@ func main() {
 	aiHandler := ai.NewAIHandler(db, hub)
 
 	middleware.Register(app)
-	server.RegisterRoutes(app, secService, orderHandler, wsHandler, authHandler, inventoryHandler, staffHandler, settingsHandler, txHandler, printerHandler, xprinterHandler, dashboardHandler, biometricHandler, attendanceHandler, tunnelHandler, notificationHandler, tableHandler, cfSup, diagnosticHandler, aiHandler)
+	server.RegisterRoutes(app, secService, orderHandler, wsHandler, authHandler, inventoryHandler, staffHandler, settingsHandler, txHandler, printerHandler, xprinterHandler, dashboardHandler, biometricHandler, attendanceHandler, tunnelHandler, notificationHandler, tableHandler, cfSup, diagnosticHandler, aiHandler, licenseHandler, licenseSvc)
 
-	// Native-only: launch the graphical Customer Facing Display on the secondary monitor.
-	// The frontend calls POST /api/v1/system/launch-cfd; on success it shows a success toast.
-	// On failure (browser not found) the frontend's window.open fallback fires instead.
-	app.Post("/api/v1/system/launch-cfd", func(c *fiber.Ctx) error {
-		wsID := strings.ToUpper(strings.TrimSpace(fmt.Sprint(c.Locals("workspace_id"))))
-		if wsID != "BAR_GRILL" {
-			wsID = "RESTAURANT"
-		}
-		// Pair the display with the requesting POS terminal so it only ever shows
-		// that register's cart.
-		var launchReq struct {
-			Workspace  string `json:"workspace"`
-			TerminalID string `json:"terminal_id"`
-		}
-		_ = c.BodyParser(&launchReq)
-		if strings.ToUpper(strings.TrimSpace(launchReq.Workspace)) == "BAR_GRILL" {
-			wsID = "BAR_GRILL"
-		}
-		cfdURL, err := launchCFDOnSecondaryMonitor(cfg.Port, wsID, strings.TrimSpace(launchReq.TerminalID))
-		if err != nil {
-			log.Printf("[CFD] Could not launch browser for CFD — frontend fallback will handle it: %v", err)
-			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": "browser not found"})
-		}
-		return c.JSON(fiber.Map{"status": "launched", "url": cfdURL})
-	})
+
 
 	if ts := tunnelSup.Status(); ts.AccessURL != "" {
 		log.Printf("[TUNNEL] access link: %s", ts.AccessURL)
@@ -674,13 +681,38 @@ func main() {
 
 			hub.Stop()
 			hub.Wait()
-			if err := app.ShutdownWithTimeout(cfg.ShutdownTimeout); err != nil {
-				os.Exit(1)
-			}
+			_ = app.ShutdownWithTimeout(cfg.ShutdownTimeout)
 			os.Exit(0)
 		}
 	}()
 
 	// This blocks the main thread until the window is closed
 	launchBrowser(fmt.Sprintf("http://localhost:%s/?cb=%d", cfg.Port, time.Now().UnixNano()), quit, false)
+}
+
+func buildAiEnv(sidecarDir string, backendPort int) []string {
+	env := os.Environ()
+	var filtered []string
+	pathFound := false
+	sep := string(filepath.ListSeparator)
+
+	for _, e := range env {
+		if idx := strings.Index(e, "="); idx != -1 {
+			k := strings.ToUpper(e[:idx])
+			if k == "PATH" {
+				val := e[idx+1:]
+				filtered = append(filtered, "PATH="+sidecarDir+sep+val)
+				pathFound = true
+				continue
+			}
+		}
+		filtered = append(filtered, e)
+	}
+
+	if !pathFound {
+		filtered = append(filtered, "PATH="+sidecarDir)
+	}
+
+	filtered = append(filtered, fmt.Sprintf("RESTAURANT_API_URL=http://127.0.0.1:%d", backendPort))
+	return filtered
 }

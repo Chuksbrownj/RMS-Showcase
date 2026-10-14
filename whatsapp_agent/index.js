@@ -22,6 +22,10 @@ const logger = pino({ level: "warn" });
  * so without this there is no server-side record of why the AI went quiet.
  * Fire-and-forget: never let logging failures affect message handling.
  */
+function getBackendUrl() {
+  return (process.env.RESTAURANT_API_URL || "http://127.0.0.1:8080").replace(/\/+$/, "");
+}
+
 function reportToServer(level, message, err) {
   const payload = JSON.stringify({
     component: "whatsapp_bridge",
@@ -31,7 +35,7 @@ function reportToServer(level, message, err) {
     time: new Date().toISOString(),
   });
   try {
-    fetch("http://127.0.0.1:8080/api/v1/ai/bridge-log", {
+    fetch(`${getBackendUrl()}/api/v1/ai/bridge-log`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: payload,
@@ -408,10 +412,20 @@ async function startSessionInner(sessionId, opts = {}) {
         continue;
       }
 
-      // ---- Plain text ----
+      // ---- Plain text & Captions (including ephemeral / viewOnce messages) ----
+      const m = msg.message?.ephemeralMessage?.message ||
+                msg.message?.viewOnceMessage?.message ||
+                msg.message?.viewOnceMessageV2?.message ||
+                msg.message;
       const text =
-        msg.message?.conversation ??
-        msg.message?.extendedTextMessage?.text ??
+        m?.conversation ??
+        m?.extendedTextMessage?.text ??
+        m?.imageMessage?.caption ??
+        m?.videoMessage?.caption ??
+        m?.documentMessage?.caption ??
+        m?.buttonsResponseMessage?.selectedDisplayText ??
+        m?.templateButtonReplyMessage?.selectedDisplayText ??
+        m?.listResponseMessage?.title ??
         null;
       if (!text) continue;
 
@@ -422,11 +436,12 @@ async function startSessionInner(sessionId, opts = {}) {
         const payload = {
           sessionId,
           from: senderJid,
+          name: msg.pushName || "",
           text,
           messageId: msg.key.id,
           timestamp: Number(msg.messageTimestamp),
         };
-        const resp = await fetch("http://127.0.0.1:8080/api/v1/ai/incoming", {
+        const resp = await fetch(`${getBackendUrl()}/api/v1/ai/incoming`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
@@ -535,7 +550,7 @@ app.post("/simulate", async (req, res) => {
  *  stays complete. Fire-and-forget: never blocks or fails the send itself. */
 async function reportOutgoing(sessionId, to, text, messageId, source) {
   try {
-    await fetch("http://127.0.0.1:8080/api/v1/ai/outgoing", {
+    await fetch(`${getBackendUrl()}/api/v1/ai/outgoing`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({

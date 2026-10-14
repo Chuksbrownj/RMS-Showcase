@@ -104,7 +104,7 @@ export async function printReceipt(orderData, workspaceId = null) {
     lines.push(doubleDivider);
 
     // Business name used for HTML preview only; printer uses graphic logo.
-    const businessNameText = 'UJ KITCHEN AND BAR';
+    const businessNameText = (receipt.businessName || businessName || 'UJ Kitchen & Bar').toUpperCase();
 
     const smartWordWrap = (str, max) => {
       if (!str) return [];
@@ -634,7 +634,7 @@ function escapeReceiptHtml(str) {
 export async function printZReport(zReport) {
   if (!zReport) return false;
   const global = settingsStore.getGlobal();
-  const globalBusinessName = global.businessName || 'Midnight Service';
+  const globalBusinessName = global.businessName || 'UJ Kitchen & Bar';
   const wsLabel = zReport.workspaceId === 'BAR_GRILL' ? '(Bar & Grill)' : '(Restaurant)';
   const businessName = `${globalBusinessName} ${wsLabel}`;
   const general = settingsStore.getGeneral();
@@ -783,7 +783,7 @@ export async function printZReport(zReport) {
 export async function printXReport(xReport) {
   if (!xReport) return false;
   const global = settingsStore.getGlobal();
-  const globalBusinessName = global.businessName || 'Midnight Service';
+  const globalBusinessName = global.businessName || 'UJ Kitchen & Bar';
   const wsLabel = xReport.workspaceId === 'BAR_GRILL' ? '(Bar & Grill)' : '(Restaurant)';
   const businessName = `${globalBusinessName} ${wsLabel}`;
   const general = settingsStore.getGeneral();

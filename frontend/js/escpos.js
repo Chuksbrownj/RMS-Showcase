@@ -359,15 +359,15 @@ class ESCPOSClient {
       } catch {
         // Fallback defaults if settings store unavailable
         settingsStore = {
-          getGeneral: () => ({ businessName: 'Restaurant', phone: '', email: '' }),
+          getGeneral: () => ({ businessName: 'UJ Kitchen & Bar', phone: '', email: '' }),
           getReceipts: () => ({ showWifiPassword: false, wifiPassword: '', headerMessage: '', footerMessage: '' }),
           getTaxRate: () => 5,
-          getCurrencySymbol: () => '$',
-          getBusinessName: () => 'Restaurant',
+          getCurrencySymbol: () => '₦',
+          getBusinessName: () => 'UJ Kitchen & Bar',
           getReceiptHeader: () => '',
           getReceiptFooter: () => 'Thank you!',
         };
-        formatCurrency = (n) => `$${Number(n || 0).toFixed(2)}`;
+        formatCurrency = (n) => `₦${Number(n || 0).toFixed(2)}`;
       }
 
       const general = settingsStore.getGeneral();
@@ -375,7 +375,7 @@ class ESCPOSClient {
       const taxRate = settingsStore.getTaxRate();
       const currency = settingsStore.getCurrencySymbol();
       
-      const businessName = receipt.businessName || general.businessName || 'Restaurant';
+      const businessName = receipt.businessName || general.businessName || settingsStore.getBusinessName() || 'UJ Kitchen & Bar';
       const tagline = receipt.tagline || '';
       const address = receipt.address || general.address || '';
       const phone = receipt.phone || general.phone || '';
@@ -448,7 +448,7 @@ class ESCPOSClient {
         await this._write(CMD.DOUBLE_HEIGHT);
         const boldOn = '\x1B\x45\x01';
         const boldOff = '\x1B\x45\x00';
-        await this.writeText(boldOn + doubleCenter('UJ KITCHEN AND BAR') + boldOff);
+        await this.writeText(boldOn + doubleCenter(businessName.toUpperCase()) + boldOff);
         await this._write(CMD.NORMAL);
 
         // Print wrapped dynamic fields

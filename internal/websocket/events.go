@@ -165,8 +165,10 @@ func (h *Hub) BroadcastNotification(notification models.Notification, requiredRo
 		}
 
 		// Filter by Workspace
-		if notification.WorkspaceID != "" && !client.Workspace.IsGlobal {
-			if string(client.Workspace.WorkspaceID) != notification.WorkspaceID {
+		if notification.WorkspaceID != "" {
+			targetWS := strings.ToUpper(strings.TrimSpace(notification.WorkspaceID))
+			clientWS := strings.ToUpper(strings.TrimSpace(string(client.Workspace.WorkspaceID)))
+			if !client.Workspace.IsGlobal && clientWS != targetWS {
 				continue // Mismatch workspace
 			}
 		}
@@ -465,9 +467,18 @@ func orderWorkspaceOfPayload(payload interface{}) models.WorkspaceID {
 	if payload == nil {
 		return ""
 	}
+	if m, ok := payload.(f.Map); ok {
+		for _, key := range []string{"workspace_id", "workspace", "origin_workspace"} {
+			if w, ok := m[key].(string); ok && strings.TrimSpace(w) != "" {
+				return models.WorkspaceID(strings.ToUpper(strings.TrimSpace(w)))
+			}
+		}
+	}
 	if m, ok := payload.(map[string]interface{}); ok {
-		if w, ok := m["workspace_id"].(string); ok && w != "" {
-			return models.WorkspaceID(w)
+		for _, key := range []string{"workspace_id", "workspace", "origin_workspace"} {
+			if w, ok := m[key].(string); ok && strings.TrimSpace(w) != "" {
+				return models.WorkspaceID(strings.ToUpper(strings.TrimSpace(w)))
+			}
 		}
 	}
 	return ""
@@ -551,14 +562,23 @@ func transactionWorkspaceOfPayload(payload interface{}) models.WorkspaceID {
 		return ""
 	}
 	if tx, ok := payload.(models.Transaction); ok {
-		return models.WorkspaceID(tx.WorkspaceID)
+		return models.WorkspaceID(strings.ToUpper(strings.TrimSpace(tx.WorkspaceID)))
 	}
-	if tx, ok := payload.(*models.Transaction); ok {
-		return models.WorkspaceID(tx.WorkspaceID)
+	if tx, ok := payload.(*models.Transaction); ok && tx != nil {
+		return models.WorkspaceID(strings.ToUpper(strings.TrimSpace(tx.WorkspaceID)))
+	}
+	if m, ok := payload.(f.Map); ok {
+		for _, key := range []string{"workspace_id", "workspace", "WorkspaceID"} {
+			if w, ok := m[key].(string); ok && strings.TrimSpace(w) != "" {
+				return models.WorkspaceID(strings.ToUpper(strings.TrimSpace(w)))
+			}
+		}
 	}
 	if m, ok := payload.(map[string]interface{}); ok {
-		if w, ok := m["workspace_id"].(string); ok && w != "" {
-			return models.WorkspaceID(w)
+		for _, key := range []string{"workspace_id", "workspace", "WorkspaceID"} {
+			if w, ok := m[key].(string); ok && strings.TrimSpace(w) != "" {
+				return models.WorkspaceID(strings.ToUpper(strings.TrimSpace(w)))
+			}
 		}
 	}
 	return ""
@@ -568,12 +588,18 @@ func subticketWorkspaceOfPayload(payload interface{}) models.WorkspaceID {
 	if payload == nil {
 		return ""
 	}
-	if m, ok := payload.(map[string]interface{}); ok {
-		if w, ok := m["origin_workspace"].(string); ok && w != "" {
-			return models.WorkspaceID(w)
+	if m, ok := payload.(f.Map); ok {
+		for _, key := range []string{"origin_workspace", "workspace_id", "workspace"} {
+			if w, ok := m[key].(string); ok && strings.TrimSpace(w) != "" {
+				return models.WorkspaceID(strings.ToUpper(strings.TrimSpace(w)))
+			}
 		}
-		if w, ok := m["workspace_id"].(string); ok && w != "" {
-			return models.WorkspaceID(w)
+	}
+	if m, ok := payload.(map[string]interface{}); ok {
+		for _, key := range []string{"origin_workspace", "workspace_id", "workspace"} {
+			if w, ok := m[key].(string); ok && strings.TrimSpace(w) != "" {
+				return models.WorkspaceID(strings.ToUpper(strings.TrimSpace(w)))
+			}
 		}
 	}
 	return ""
@@ -600,6 +626,24 @@ func (h *Hub) BroadcastTableUpdated(payload interface{}) {
 		return
 	}
 	h.broadcast(b, func(c *Client) bool {
+		if wsCtx := c.Workspace; wsCtx != nil {
+			if wsCtx.IsGlobal {
+				return true
+			}
+			var wsStr string
+			if m, ok := payload.(f.Map); ok {
+				if w, ok := m["workspace_id"].(string); ok {
+					wsStr = w
+				}
+			} else if m, ok := payload.(map[string]interface{}); ok {
+				if w, ok := m["workspace_id"].(string); ok {
+					wsStr = w
+				}
+			}
+			if wsStr != "" {
+				return models.WorkspaceID(strings.ToUpper(strings.TrimSpace(wsStr))) == wsCtx.WorkspaceID
+			}
+		}
 		return c.Type == ClientTablet || c.Type == ClientDashboard
 	})
 }

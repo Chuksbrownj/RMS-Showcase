@@ -9,6 +9,7 @@ type AIConversation struct {
 	LastMessageText string `json:"last_message_text"`
 	LastMessageAt   int64  `json:"last_message_at"`
 	UpdatedAt       int64  `json:"updated_at"`
+	JID             string `json:"jid"`
 }
 
 type AIMessage struct {
@@ -22,6 +23,7 @@ type AIMessage struct {
 type AIIncomingRequest struct {
 	SessionID string `json:"sessionId"`
 	From      string `json:"from"`
+	Name      string `json:"name"`
 	Text      string `json:"text"`
 	MessageID string `json:"messageId"`
 	Timestamp int64  `json:"timestamp"`

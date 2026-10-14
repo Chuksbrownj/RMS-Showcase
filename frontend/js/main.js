@@ -18,7 +18,7 @@ window.fetch = async function(resource, config) {
   return originalFetch.call(this, resource, newConfig);
 };
 import { ws } from './ws.js';
-import { getCurrentUser, clearSession, Roles, isAuthenticated, getToken } from './auth.js';
+import { getCurrentUser, clearSession, Roles, isAuthenticated, getToken, getWorkspaceId } from './auth.js';
 import { inventoryStore } from './inventoryStore.js';
 import { posStore } from './posStore.js';
 window.posStore = posStore; // Expose globally for notification listeners
@@ -42,6 +42,7 @@ import { notificationStore } from './notificationStore.js';
 
 // Expose navigate globally so notificationRouter.js can use it without a module import
 window.navigate = navigate;
+
 
 // Screens
 import { mountLogin } from './screens/login.js?v=20261012_2';
@@ -101,6 +102,7 @@ export async function bootstrapApp() {
 document.addEventListener('DOMContentLoaded', async () => {
   const loadingOverlay = document.getElementById('loading-overlay');
   if (loadingOverlay) loadingOverlay.style.display = 'flex';
+
 
   // 1. Setup Routes
   route('login', mountLogin);
@@ -321,7 +323,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
 
       if (ptrText) {
-        ptrText.textContent = 'Refreshing UJ Kitchen...';
+        const brandName = (window.settingsStore ? (window.settingsStore.getBusinessName() || window.settingsStore.getGeneral()?.businessName) : '') || 'UJ Kitchen & Bar';
+        ptrText.textContent = `Refreshing ${brandName}...`;
         ptrText.style.color = '#FFB703';
       }
 
@@ -682,6 +685,9 @@ function updateBrandUI() {
   }
 }
 
+window.updateHeaderBrand = updateBrandUI;
+window.updateBrandUI = updateBrandUI;
+
 /* ── Notification UI ────────────────────────────────────────────────────── */
 
 export const updateNotificationUI = function () {
@@ -898,76 +904,90 @@ function bindGlobalEvents() {
 
     // CFD Launch Button
   const navCfdBtn = document.getElementById('nav-cfd-btn');
+  let isLaunchingCfd = false;
   if (navCfdBtn) {
     // Show the button to everyone (do not hide)
     navCfdBtn.style.display = '';
 
     navCfdBtn.addEventListener('click', async (e) => {
       e.preventDefault();
-      
-      const host = window.location.hostname;
-      const isEpos = new URLSearchParams(window.location.search).get('is_epos') === '1';
-      
-      // Only hit the backend API if we are the actual Native server (localhost/127.0.0.1 and not the client proxy)
-      const isNativeServer = (host === 'localhost' || host === '127.0.0.1') && !isEpos;
+      e.stopImmediatePropagation();
+      if (isLaunchingCfd) return;
+      isLaunchingCfd = true;
 
       // Carry the active workspace AND this terminal's id into the display URL.
-      //
-      // terminalId is what pairs the CFD to the register that spawned it: the CFD
-      // ignores every broadcast that does not come from this terminal, so two staff
-      // in the same workspace each get their own independent display. Without it,
-      // James's cart overwrites Chidera's screen and vice versa.
       const cfdWorkspace = (typeof getWorkspaceId === 'function' ? (getWorkspaceId() || '') : '').toUpperCase() || 'RESTAURANT';
       const terminalId = getTerminalId();
 
-      if (isNativeServer) {
-        try {
-          const { api } = await import('./api.js');
-          await api.post('/system/launch-cfd', { workspace: cfdWorkspace, terminal_id: terminalId });
-          showToast('Customer Display Launched on Host PC', 'success');
-          
-          // The CFD browser takes a moment to boot up and connect. 
-          // Broadcast our cart multiple times to ensure the CFD receives it once online.
-          const { posStore } = await import('./posStore.js');
-          let syncCount = 0;
-          const syncInterval = setInterval(() => {
-            try { 
-              const cart = posStore.getCurrentCart();
-              if (cart.length > 0) {
-                ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: posStore.getCurrentTable(), items: cart } }); 
-              }
-            } catch(err) {}
-            syncCount++;
-            if (syncCount >= 5) clearInterval(syncInterval);
-          }, 1500);
-          
-          return; // Stop here, backend handled it.
-        } catch (err) {
-          console.error('[CFD] Backend launch failed:', err);
-          showToast('Failed to launch native CFD: ' + err.message, 'error');
+      const cfdUrl = `${window.location.pathname}?fresh=1&cfd=1&workspace=${encodeURIComponent(cfdWorkspace)}&terminalId=${encodeURIComponent(terminalId)}#/cfd`;
+      const fullCfdUrl = new URL(cfdUrl, window.location.href).href;
+
+      try {
+        // 1. Direct native WebView2 binding (RMS-NATIVE.exe or RMS-Client.exe)
+        if (typeof window.launchClientCFD === 'function') {
+          await window.launchClientCFD(fullCfdUrl);
+          showToast('Customer Display Launched on Second Monitor', 'success');
+          broadcastCartToCFD();
           return;
         }
-      }
 
-      // For all tablets, clients, or fallback: open locally on the device itself.
-      // The URL carries workspace + terminalId so the display is bound to THIS
-      // register, and the window name is per-terminal so repeated launches reuse
-      // the same display instead of stacking new ones.
-      const secondLeft = window.screen.width;
-      const secondTop  = 0;
-      const secondW    = window.screen.availWidth;
-      const secondH    = window.screen.availHeight;
+        // 2. Native backend API fallback (when viewed through web browser)
+        const host = window.location.hostname;
+        const isEpos = new URLSearchParams(window.location.search).get('is_epos') === '1';
+        const isNativeServer = (host === 'localhost' || host === '127.0.0.1') && !isEpos;
 
-      const cfdUrl = `${window.location.pathname}?workspace=${encodeURIComponent(cfdWorkspace)}&terminalId=${encodeURIComponent(terminalId)}#/cfd`;
-      const cfdWin = window.open(
-        cfdUrl,
-        `cfd_window_${terminalId}`,
-        `popup=yes,left=${secondLeft},top=${secondTop},width=${secondW},height=${secondH}`
-      );
-      if (cfdWin) {
-        setTimeout(() => { try { cfdWin.moveTo(secondLeft, secondTop); cfdWin.resizeTo(secondW, secondH); } catch(_) {} }, 500);
+        if (isNativeServer) {
+          try {
+            const { api } = await import('./api.js');
+            await api.post('/system/launch-cfd', { workspace: cfdWorkspace, terminal_id: terminalId });
+            showToast('Customer Display Launched on Host PC', 'success');
+            broadcastCartToCFD();
+            return;
+          } catch (err) {
+            console.warn('[CFD] Backend launch failed, trying window.open:', err);
+          }
+        }
+
+        // 3. Browser popup fallback for tablets / remote browser tabs
+        const secondLeft = window.screen.width;
+        const secondTop  = 0;
+        const secondW    = window.screen.availWidth;
+        const secondH    = window.screen.availHeight;
+
+        const cfdWin = window.open(
+          cfdUrl,
+          `cfd_window_${terminalId}`,
+          `popup=yes,left=${secondLeft},top=${secondTop},width=${secondW},height=${secondH}`
+        );
+        if (cfdWin) {
+          setTimeout(() => { try { cfdWin.moveTo(secondLeft, secondTop); cfdWin.resizeTo(secondW, secondH); } catch(_) {} }, 500);
+          showToast('Customer Display Opened in New Window', 'success');
+        } else {
+          showToast('Popup blocked. Please allow popups for Customer Display.', 'warning');
+        }
+      } catch (err) {
+        console.error('[CFD] Launch failed:', err);
+        showToast('Failed to launch Customer Display: ' + err.message, 'error');
+      } finally {
+        setTimeout(() => { isLaunchingCfd = false; }, 2000);
       }
     });
+
+    function broadcastCartToCFD() {
+      import('./posStore.js').then(({ posStore }) => {
+        let syncCount = 0;
+        const syncInterval = setInterval(() => {
+          try {
+            const cart = posStore.getCurrentCart();
+            if (cart.length > 0) {
+              ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: posStore.getCurrentTable(), items: cart } });
+            }
+          } catch (_) {}
+          syncCount++;
+          if (syncCount >= 4) clearInterval(syncInterval);
+        }, 1200);
+      }).catch(() => {});
+    }
   }
 
   // Mobile Logout Button
@@ -1387,7 +1407,9 @@ function updateSidebarPermissions() {
 
 function updateGlobalUI() {
   const isAuth = isAuthenticated();
-  const hash = window.location.hash.replace(/^#\/?/, '') || 'login';
+  const urlParams = new URLSearchParams(window.location.search);
+  const isCfdMode = urlParams.get('cfd') === '1' || urlParams.get('is_cfd') === '1' || urlParams.get('mode') === 'cfd';
+  const hash = isCfdMode ? 'cfd' : (window.location.hash.replace(/^#\/?/, '') || 'login');
 
   // Strict POS Route Guarding for Cart Trigger
   document.body.setAttribute('data-route', hash);
@@ -1398,23 +1420,27 @@ function updateGlobalUI() {
   const appContainer = document.getElementById('app-container');
 
   // Hide shell elements for Login and CFD
-  if (!isAuth || hash === 'cfd') {
-    sidebar.style.display = 'none';
-    header.style.display = 'none';
-    header.classList.remove('header-with-sidebar');
-    bottomNav.style.display = 'none';
-    appContainer.classList.remove('canvas-with-sidebar');
-    // Force the main-content container itself to be zero-margin so the
-    // CFD position:fixed overlay truly starts at (0,0) of the viewport.
-    if (hash === 'cfd') {
-      appContainer.style.marginLeft = '0';
-      appContainer.style.width = '100%';
-      document.body.style.margin = '0';
-      document.body.style.padding = '0';
-      document.body.style.overflow = 'hidden';
-      document.documentElement.style.margin = '0';
-      document.documentElement.style.padding = '0';
-      document.documentElement.style.overflow = 'hidden';
+  if (!isAuth || hash === 'cfd' || isCfdMode) {
+    if (sidebar) sidebar.style.display = 'none';
+    if (header) {
+      header.style.display = 'none';
+      header.classList.remove('header-with-sidebar');
+    }
+    if (bottomNav) bottomNav.style.display = 'none';
+    if (appContainer) {
+      appContainer.classList.remove('canvas-with-sidebar');
+      // Force the main-content container itself to be zero-margin so the
+      // CFD position:fixed overlay truly starts at (0,0) of the viewport.
+      if (hash === 'cfd' || isCfdMode) {
+        appContainer.style.marginLeft = '0';
+        appContainer.style.width = '100%';
+        document.body.style.margin = '0';
+        document.body.style.padding = '0';
+        document.body.style.overflow = 'hidden';
+        document.documentElement.style.margin = '0';
+        document.documentElement.style.padding = '0';
+        document.documentElement.style.overflow = 'hidden';
+      }
     }
     return;
   }
@@ -1475,6 +1501,7 @@ function updateClock() {
     el.textContent = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
   }
 }
+window.updateGlobalUI = updateGlobalUI;
 
 function getGreeting() {
   const hour = new Date().getHours();
@@ -1649,7 +1676,8 @@ function initRealtime() {
     }
 
     const orderNum = (data.payload?.order_id || '').split('_').pop();
-    showToast(`Kitchen rejected Order #${orderNum}!`, 'error');
+    const wsId = data.payload?.workspace_id || data.workspace_id || data.payload?.origin_workspace || '';
+    showToast(`Kitchen rejected Order #${orderNum}!`, 'error', 3000, { workspace: wsId });
 
     // Play a distinct alert sound
     try {
@@ -1683,8 +1711,16 @@ function initRealtime() {
   ws.on('KDS_NEW_SUBTICKET', (payload) => {
     if (payload) {
       kdsStore.ingestSubTicket(payload);
-      if (user.role === Roles.CHEF_BARTENDER) {
-        showToast(`🔥 New order ticket arrived!`, 'info');
+      const ticketWs = payload.origin_workspace || payload.workspace_id || payload.workspace ||
+        (payload.entity_id === 'BAR' || payload.entity_id === 'GRILL' ? 'BAR_GRILL' :
+         payload.entity_id === 'RESTAURANT' ? 'RESTAURANT' : '');
+      const currentUser = typeof getCurrentUser === 'function' ? getCurrentUser() : null;
+      const currentRole = currentUser?.role;
+      if (currentRole === Roles.CHEF_BARTENDER || currentRole === Roles.MANAGER || currentRole === Roles.SUPERADMIN) {
+        showToast(`🔥 New order ticket arrived!`, 'info', 2400, {
+          workspace: ticketWs,
+          role: Roles.CHEF_BARTENDER
+        });
       }
     }
   });
@@ -1695,34 +1731,51 @@ function initRealtime() {
     const orderId = (payload.order_id || payload.orderId || '').slice(-6).toUpperCase();
     const rawId   = payload.order_id || payload.orderId || '';
     const status = payload.status || 'UPDATED';
+    
+    let orderWs = payload.workspace_id || payload.workspace || payload.origin_workspace || '';
+    let staffId = payload.waiter_id || payload.staff_id || payload.user_id || '';
+    if (!orderWs && window.posStore) {
+      try {
+        const tab = window.posStore.state?.openTabs ? Object.values(window.posStore.state.openTabs).find(t => t.orderId === rawId || (t.id && t.id === rawId)) : null;
+        if (tab) {
+          orderWs = tab.workspaceId || tab.workspace || '';
+          staffId = tab.waiterId || staffId;
+        }
+      } catch (_) {}
+    }
+
+    const toastOpts = { workspace: orderWs, staffId: staffId };
+
     if (status === 'READY') {
-      showToast(`🔔 Order #${orderId} is READY to serve!`, 'success');
+      showToast(`🔔 Order #${orderId} is READY to serve!`, 'success', 3000, toastOpts);
       if (window.notificationStore) {
         window.notificationStore.addRealtimeNotification({
           id: `kds_ready_${rawId}`,
           type: 'order',
           message: `Order #${orderId} is ready to serve`,
           targetId: rawId,
+          workspaceId: orderWs,
           actionContext: 'view_kds',
           severity: 'INFO',
           created_at: new Date().toISOString(),
         });
       }
     } else if (status === 'FULFILLED') {
-      showToast(`✅ Order #${orderId} fulfilled!`, 'info');
+      showToast(`✅ Order #${orderId} fulfilled!`, 'info', 2400, toastOpts);
       if (window.notificationStore) {
         window.notificationStore.addRealtimeNotification({
           id: `kds_fulfilled_${rawId}`,
           type: 'order',
           message: `Order #${orderId} fulfilled and cleared`,
           targetId: rawId,
+          workspaceId: orderWs,
           actionContext: 'view_kds',
           severity: 'INFO',
           created_at: new Date().toISOString(),
         });
       }
     } else if (status === 'CANCELLED') {
-      showToast(`❌ Order #${orderId} was cancelled`, 'error');
+      showToast(`❌ Order #${orderId} was cancelled`, 'error', 2400, toastOpts);
       // Bell notification comes from backend SYSTEM_NOTIFICATION for cancelled orders
     }
   });
@@ -1731,7 +1784,12 @@ function initRealtime() {
   ws.on('TRANSACTION_RECORDED', (payload) => {
     if (!payload) return;
     const orderId = (payload.order_id || payload.OrderID || '').slice(-6).toUpperCase();
-    showToast(`💳 Payment recorded for Order #${orderId}`, 'success');
+    const wsId = payload.workspace_id || payload.WorkspaceID || payload.workspace || payload.Workspace || '';
+    const staffId = payload.staff_id || payload.cashier_id || payload.user_id || payload.StaffID || '';
+    showToast(`💳 Payment recorded for Order #${orderId}`, 'success', 2400, {
+      workspace: wsId,
+      staffId: staffId
+    });
     // Bell notification comes from backend SYSTEM_NOTIFICATION
   });
 
@@ -1741,13 +1799,23 @@ function initRealtime() {
     const label = payload.tableLabel || payload.table_label || `Table ${payload.table_id || ''}`;
     const status = (payload.status || '').toLowerCase();
     const msgs = { occupied: `🪑 ${label} is now occupied`, reserved: `📋 ${label} reserved`, available: `✅ ${label} freed` };
-    showToast(msgs[status] || `${label} status: ${status}`, 'info');
+    let tableWs = payload.workspace_id || payload.workspace || '';
+    if (!tableWs && window.tableStore && payload.table_id) {
+      try {
+        const tbl = window.tableStore.tables?.find?.(t => t.id === payload.table_id);
+        if (tbl) tableWs = tbl.workspace_id || tbl.workspace || '';
+      } catch (_) {}
+    }
+    showToast(msgs[status] || `${label} status: ${status}`, 'info', 2400, {
+      workspace: tableWs
+    });
     if (window.notificationStore) {
       window.notificationStore.addRealtimeNotification({
         id: `table_${payload.table_id || ''}_${status}`,
         type: 'table',
         message: msgs[status] || `${label} status changed to ${status}`,
         targetId: payload.table_id || '',
+        workspaceId: tableWs,
         actionContext: 'view_tables',
         severity: 'INFO',
         created_at: new Date().toISOString(),
@@ -1759,13 +1827,24 @@ function initRealtime() {
   ws.on('STAFF_CLOCK_IN', (payload) => {
     if (!payload) return;
     const name = payload.name || payload.user_id || 'A staff member';
-    showToast(`👤 ${name} clocked in`, 'info');
+    let staffWs = payload.workspace_id || payload.workspace || '';
+    if (!staffWs && window.staffStore) {
+      try {
+        const emp = window.staffStore.getEmployeeById ? window.staffStore.getEmployeeById(payload.user_id) : null;
+        if (emp) staffWs = emp.workspace || emp.workspace_id || '';
+      } catch (_) {}
+    }
+    showToast(`👤 ${name} clocked in`, 'info', 2400, {
+      workspace: staffWs,
+      staffId: payload.user_id
+    });
     if (window.notificationStore) {
       window.notificationStore.addRealtimeNotification({
         id: `clockin_${payload.user_id || name}`,
         type: 'staff',
         message: `${name} clocked in`,
         targetId: payload.user_id || '',
+        workspaceId: staffWs,
         actionContext: 'view_staff',
         severity: 'INFO',
         created_at: new Date().toISOString(),
@@ -1778,13 +1857,24 @@ function initRealtime() {
     if (!payload) return;
     const name = payload.name || payload.user_id || 'A staff member';
     const mins = payload.latenessMins || '?';
-    showToast(`⚠️ ${name} clocked in ${mins} min(s) late!`, 'error');
+    let staffWs = payload.workspace_id || payload.workspace || '';
+    if (!staffWs && window.staffStore) {
+      try {
+        const emp = window.staffStore.getEmployeeById ? window.staffStore.getEmployeeById(payload.user_id) : null;
+        if (emp) staffWs = emp.workspace || emp.workspace_id || '';
+      } catch (_) {}
+    }
+    showToast(`⚠️ ${name} clocked in ${mins} min(s) late!`, 'error', 3000, {
+      workspace: staffWs,
+      staffId: payload.user_id
+    });
     if (window.notificationStore) {
       window.notificationStore.addRealtimeNotification({
         id: `late_${payload.user_id || name}`,
         type: 'staff',
         message: `${name} clocked in ${mins} minute(s) late`,
         targetId: payload.user_id || '',
+        workspaceId: staffWs,
         actionContext: 'view_staff',
         severity: 'WARNING',
         created_at: new Date().toISOString(),
@@ -1797,13 +1887,23 @@ function initRealtime() {
     if (!payload) return;
     if (payload.status === 'FAILED' || payload.error) {
       const errMsg = payload.error || 'Printer unreachable';
-      showToast(`🖨️ Printer error: ${errMsg}`, 'error');
+      let prtWs = payload.workspace_id || payload.workspace || '';
+      if (!prtWs && window.settingsStore && payload.printer_id) {
+        try {
+          const prt = window.settingsStore.getPrinter ? window.settingsStore.getPrinter(payload.printer_id) : null;
+          if (prt) prtWs = prt.workspace_id || '';
+        } catch (_) {}
+      }
+      showToast(`🖨️ Printer error: ${errMsg}`, 'error', 3000, {
+        workspace: prtWs
+      });
       if (window.notificationStore) {
         window.notificationStore.addRealtimeNotification({
           id: `printer_${payload.printer_id || 'default'}_err`,
           type: 'printer',
           message: `Printer error: ${errMsg}`,
           targetId: payload.printer_id || '',
+          workspaceId: prtWs,
           actionContext: 'view_printer',
           severity: 'CRITICAL',
           created_at: new Date().toISOString(),
@@ -1818,7 +1918,7 @@ function initRealtime() {
       const currentUser = getCurrentUser();
       const currentId = currentUser?.id || currentUser?.sub || currentUser?.user_id;
       if (currentId === payload.user_id) {
-        showToast("You have been clocked out remotely.", "warning");
+        showToast("You have been clocked out remotely.", "warning", 2400, { staffId: payload.user_id, staffOnly: true });
         if (window.posStore && typeof window.posStore.clearServer === 'function') {
           window.posStore.clearServer();
         }
@@ -1838,7 +1938,7 @@ function initRealtime() {
       const currentUser = getCurrentUser();
       const currentId = currentUser?.id || currentUser?.sub || currentUser?.user_id;
       if (currentId === payload.user_id) {
-        showToast(payload.reason || "Your shift was removed by Superadmin. You have been logged out.", "error");
+        showToast(payload.reason || "Your shift was removed by Superadmin. You have been logged out.", "error", 2400, { staffId: payload.user_id, staffOnly: true });
         if (window.posStore && typeof window.posStore.clearServer === 'function') {
           window.posStore.clearServer();
         }
@@ -1861,15 +1961,110 @@ function initRealtime() {
       
       // Suppress 'New order' toasts to prevent redundant popups for the cashier making the order
       if (!payload.message || !payload.message.includes('New order')) {
-        showToast(`Alert: ${payload.message}`, payload.severity === 'CRITICAL' ? 'error' : 'info');
+        showToast(`Alert: ${payload.message}`, payload.severity === 'CRITICAL' ? 'error' : 'info', 2400, {
+          workspace: payload.workspace_id || payload.workspace || '',
+          staffId: payload.target_user_id || payload.recipient_id || payload.user_id || '',
+          role: payload.target_role || payload.role || '',
+        });
+      }
+
+      if (payload.type === 'whatsapp' || payload.action_context === 'view_ai' || payload.ActionContext === 'view_ai') {
+        window.dispatchEvent(new CustomEvent('rms:whatsapp_message', { detail: payload }));
       }
     }
   });
 }
 
+/* ── Workspace & Staff Scoped Toast Helpers ────────────────────────────── */
+
+export function normalizeWorkspace(ws) {
+  if (!ws || typeof ws !== 'string') return '';
+  const s = ws.trim().toUpperCase();
+  if (s === 'ALL' || s === 'GLOBAL') return '';
+  const clean = s.replace(/&/g, 'AND').replace(/[^A-Z0-9]/g, '_').replace(/_+/g, '_');
+  if (clean.includes('BAR') || clean.includes('GRILL')) return 'BAR_GRILL';
+  if (clean.includes('REST') || clean.includes('KITCHEN')) return 'RESTAURANT';
+  return clean;
+}
+
+export function getActiveWorkspace() {
+  try {
+    if (typeof getWorkspaceId === 'function') {
+      const ws = getWorkspaceId();
+      if (ws) return normalizeWorkspace(ws);
+    }
+    const stored = (typeof localStorage !== 'undefined' && localStorage.getItem('rms_workspace_id')) ||
+      (typeof sessionStorage !== 'undefined' && (sessionStorage.getItem('rms_workspace_id') || sessionStorage.getItem('rms_workspace')));
+    if (stored) return normalizeWorkspace(stored);
+    if (window.currentWorkspace) return normalizeWorkspace(window.currentWorkspace);
+  } catch (_) {}
+  return '';
+}
+
+export function extractWorkspaceFromMessage(msg) {
+  if (!msg || typeof msg !== 'string') return '';
+  if (/(?:\[|\()(?:BAR\s*(?:&|AND)\s*GRILL|BAR_GRILL)(?:\]|\))/i.test(msg) ||
+      /\b(?:Bar\s*&\s*Grill|Bar\s+and\s+Grill)\b/i.test(msg)) {
+    if (!/\bRestaurant\b/i.test(msg)) {
+      return 'BAR_GRILL';
+    }
+  }
+  if (/(?:\[|\()(?:RESTAURANT)(?:\]|\))/i.test(msg) ||
+      /\b(?:Restaurant)\b/i.test(msg)) {
+    if (!/\b(?:Bar\s*&\s*Grill|Bar\s+and\s+Grill)\b/i.test(msg)) {
+      return 'RESTAURANT';
+    }
+  }
+  return '';
+}
+
 /* ── Toasts ─────────────────────────────────────────────────────────────── */
 
-export function showToast(message, type = 'info', duration = 2400) {
+export function showToast(message, type = 'info', duration = 2400, options = {}) {
+  // Support options object as 3rd param (e.g. showToast(msg, type, options))
+  if (typeof duration === 'object' && duration !== null) {
+    options = duration;
+    duration = 2400;
+  }
+  options = options || {};
+
+  // Workspace and staff scoping
+  const currentWs = getActiveWorkspace();
+  const currentUser = typeof getCurrentUser === 'function' ? getCurrentUser() : null;
+  const currentUserId = currentUser?.id || currentUser?.sub || currentUser?.user_id || currentUser?.staff_id || '';
+  const currentRole = currentUser?.role || currentUser?.Role || '';
+  const isSuperadmin = currentRole === 'SUPERADMIN' || currentRole === 'ADMIN';
+
+  // 1. Workspace filter: Toasts from Bar & Grill must not show on Restaurant (and vice versa)
+  let targetWs = normalizeWorkspace(options.workspace || options.workspace_id || options.workspaceId || options.scope);
+  if (!targetWs) {
+    targetWs = extractWorkspaceFromMessage(message);
+  }
+  if (targetWs && currentWs && targetWs !== currentWs) {
+    return; // Suppressed: workspace mismatch
+  }
+
+  // 2. Staff filter: personal toasts are delivered only to the targeted staff member
+  const targetStaffId = options.staffId || options.staff_id || options.userId || options.user_id || options.recipientId || options.recipient_id || options.target_user_id || '';
+  if (targetStaffId && currentUserId) {
+    if (currentUserId !== targetStaffId) {
+      const isManagerOrAdmin = currentRole === 'MANAGER' || isSuperadmin;
+      if (!isManagerOrAdmin || options.private || options.staffOnly) {
+        return; // Suppressed: targeted to different staff member
+      }
+    }
+  }
+
+  // 3. Role filter: restrict to specific roles
+  const targetRole = options.role || options.target_role || '';
+  if (targetRole && currentRole) {
+    const roles = Array.isArray(targetRole) ? targetRole : [targetRole];
+    const roleMatches = roles.some(r => String(r).toUpperCase() === String(currentRole).toUpperCase());
+    if (!roleMatches && !isSuperadmin) {
+      return; // Suppressed: role mismatch
+    }
+  }
+
   const container = document.getElementById('toast-container');
   if (!container) return;
 

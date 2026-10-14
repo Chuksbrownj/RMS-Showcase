@@ -43,12 +43,15 @@ async function apiFetch(endpoint, options = {}) {
 let activeTab = 'general';
 let isEditModalOpen = false;
 let activeEditPrinter = null;
+let selectedGeneralWorkspace = (getWorkspaceId() && getWorkspaceId() !== 'ALL') ? getWorkspaceId() : 'RESTAURANT';
 
 export async function mountSettings(el) {
   if (unsubscribe) {
     unsubscribe();
     unsubscribe = null;
   }
+
+  selectedGeneralWorkspace = (getWorkspaceId() && getWorkspaceId() !== 'ALL') ? getWorkspaceId() : (selectedGeneralWorkspace || 'RESTAURANT');
 
   // Hydrate UI with true database state
   try {
@@ -162,8 +165,15 @@ function renderTabButton(tabId, icon, label) {
    ════════════════════════════════════════════════════════════════════════════ */
 
 function renderGeneralTab() {
-  const g = settingsStore.getGeneral();
+  const ws = selectedGeneralWorkspace;
+  const g = settingsStore.getGeneral(ws);
+  const bank = settingsStore.getBankDetails(ws);
   const curSymbol = g.currencySymbol || '₦';
+  const wsLabel = ws === 'BAR_GRILL' ? 'Bar & Grill' : 'Restaurant';
+  const wsBadge = `<span class="chip" style="font-size:10px; padding:2px 8px; background:rgba(34,197,94,0.15); color:#22c55e; font-weight:700; text-transform:uppercase; letter-spacing:0.04em;">• WORKSPACE: ${escapeHtml(wsLabel.toUpperCase())}</span>`;
+  const globalBadge = `<span class="chip" style="font-size:10px; padding:2px 8px; background:rgba(255,184,0,0.15); color:#FFB703; font-weight:700; text-transform:uppercase; letter-spacing:0.04em;">• GLOBAL</span>`;
+  const defaultWsName = ws === 'BAR_GRILL' ? 'UJ Bar & Grill' : 'UJ Kitchen & Bar';
+
   return `
     <div style="display:flex; flex-direction:column; gap:24px;">
       
@@ -205,20 +215,41 @@ function renderGeneralTab() {
       </div>
       ` : ''}
 
-      <div>
-        <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px;">Store Details & Currency</h3>
-        <p class="text-body-sm text-on-surface-variant">Business information and global currency symbol displayed on receipts, POS, CFD, and reports.</p>
+      <!-- Header with Workspace Tabs Switcher -->
+      <div style="display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:16px;">
+        <div>
+          <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px;">Store Details & Currency</h3>
+          <p class="text-body-sm text-on-surface-variant">Business information, bank details, and logo are scoped per workspace. Currency symbol is global.</p>
+        </div>
+        ${(!getWorkspaceId() || getWorkspaceId() === 'ALL') ? `
+        <div class="general-ws-tabs" style="display:flex; gap:6px; background:var(--color-surface-container-low); padding:4px; border-radius:12px; border:1px solid var(--color-surface-container-high);">
+          <button type="button" class="general-ws-tab-btn ${ws === 'RESTAURANT' ? 'general-ws-tab-btn--active' : ''}" data-ws="RESTAURANT"
+            style="display:flex; align-items:center; gap:6px; padding:8px 16px; border-radius:8px; border:none; cursor:pointer; font-size:12px; font-weight:700; transition:all 0.15s;
+                   ${ws === 'RESTAURANT' ? 'background:#FFB703; color:#412d00;' : 'background:transparent; color:var(--color-on-surface-variant);'}">
+            <span>🍽️</span> Restaurant
+          </button>
+          <button type="button" class="general-ws-tab-btn ${ws === 'BAR_GRILL' ? 'general-ws-tab-btn--active' : ''}" data-ws="BAR_GRILL"
+            style="display:flex; align-items:center; gap:6px; padding:8px 16px; border-radius:8px; border:none; cursor:pointer; font-size:12px; font-weight:700; transition:all 0.15s;
+                   ${ws === 'BAR_GRILL' ? 'background:#FFB703; color:#412d00;' : 'background:transparent; color:var(--color-on-surface-variant);'}">
+            <span>🍸</span> Bar &amp; Grill
+          </button>
+        </div>
+        ` : `
+        <div style="background:rgba(255,183,3,0.12); color:#FFB703; padding:6px 14px; border-radius:99px; font-weight:700; font-size:12px; display:flex; align-items:center; gap:6px; border:1px solid rgba(255,183,3,0.25);">
+          <span>🏢</span> Workspace: ${escapeHtml(wsLabel)}
+        </div>
+        `}
       </div>
 
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px;">
-        ${renderField('Business Name', 'settings-business-name', g.businessName, 'text', 'Midnight Service')}
+        ${renderField('Business Name', 'settings-business-name', g.businessName || defaultWsName, 'text', defaultWsName, '', '', '', wsBadge)}
         
         <div>
-          <label class="settings-label" style="display:flex; align-items:center; gap:6px;">
+          <label class="settings-label" style="display:flex; align-items:center; justify-content:space-between; margin-bottom:6px;">
             <span>Currency Symbol & Code</span>
-            <span class="chip" style="font-size:10px; padding:1px 6px; background:rgba(255,184,0,0.15); color:#FFB703; font-weight:700;">Global</span>
+            ${globalBadge}
           </label>
-          <select id="settings-currency" class="settings-input" style="height:44px; margin-top:6px; cursor:pointer; font-weight:600;">
+          <select id="settings-currency" class="settings-input" style="height:44px; margin-top:0px; cursor:pointer; font-weight:600;">
             ${(CURRENCY_OPTIONS || CONST_CURRENCY_OPTIONS || []).map(c => `
               <option value="${c.symbol}" ${curSymbol === c.symbol ? 'selected' : ''}>
                 ${c.label || `${c.symbol} (${c.code} - ${c.name})`}
@@ -227,8 +258,8 @@ function renderGeneralTab() {
           </select>
         </div>
 
-        ${renderField('Phone', 'settings-phone', g.phone, 'tel', '+1 555-0100')}
-        ${renderField('Email', 'settings-email', g.email, 'email', 'info@example.com')}
+        ${renderField('Phone', 'settings-phone', g.phone, 'tel', '+1 555-0100', '', '', '', wsBadge)}
+        ${renderField('Email', 'settings-email', g.email, 'email', 'info@ujkitchen.com', '', '', '', wsBadge)}
       </div>
 
       ${renderField('Address', 'settings-address', g.address, 'text', '123 Main St, City, State', 'full')}
@@ -236,37 +267,43 @@ function renderGeneralTab() {
       <!-- Bank Details -->
       <div style="height:1px; background:var(--color-surface-container-high); margin:4px 0;"></div>
       <div>
-        <h4 class="text-headline-sm text-on-surface" style="font-size:16px; margin-bottom:4px;">Bank Transfer Details</h4>
-        <p class="text-body-sm text-on-surface-variant" style="margin-bottom:12px;">This account information will be printed on the Pre-Bill (Customer Order ticket) to allow customers to pay via transfer.</p>
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+          <h4 class="text-headline-sm text-on-surface" style="font-size:16px; margin:0;">Bank Transfer Details</h4>
+          ${wsBadge}
+        </div>
+        <p class="text-body-sm text-on-surface-variant" style="margin-bottom:12px;">This account information will be printed on the Pre-Bill (Customer Order ticket) for <strong>${escapeHtml(wsLabel)}</strong>.</p>
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px;">
-          ${renderField('Bank Name', 'settings-bank-name', settingsStore.getBankDetails().bankName, 'text', 'e.g. Midnight Bank')}
-          ${renderField('Account Name', 'settings-bank-account-name', settingsStore.getBankDetails().accountName, 'text', 'e.g. Midnight Service Ltd')}
+          ${renderField('Bank Name', 'settings-bank-name', bank.bankName, 'text', 'e.g. First Bank PLC', '', '', '', wsBadge)}
+          ${renderField('Account Name', 'settings-bank-account-name', bank.accountName, 'text', `e.g. ${defaultWsName} Ltd`, '', '', '', wsBadge)}
         </div>
         <div style="margin-top:16px;">
-          ${renderField('Account Number', 'settings-bank-account-number', settingsStore.getBankDetails().accountNumber, 'text', 'e.g. 0123456789', 'full')}
+          ${renderField('Account Number', 'settings-bank-account-number', bank.accountNumber, 'text', 'e.g. 0123456789', 'full', '', '', wsBadge)}
         </div>
       </div>
 
       <!-- Business Logo Upload -->
       <div style="height:1px; background:var(--color-surface-container-high); margin:4px 0;"></div>
       <div>
-        <h4 class="text-headline-sm text-on-surface" style="font-size:16px; margin-bottom:4px;">Business Logo</h4>
-        <p class="text-body-sm text-on-surface-variant" style="margin-bottom:12px;">Upload a logo image displayed in the sidebar and top header. Leave empty to show the default icon.</p>
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+          <h4 class="text-headline-sm text-on-surface" style="font-size:16px; margin:0;">Business Logo</h4>
+          ${wsBadge}
+        </div>
+        <p class="text-body-sm text-on-surface-variant" style="margin-bottom:12px;">Logo displayed in the sidebar, header, and CFD for <strong>${escapeHtml(wsLabel)}</strong>. Leave empty to show default icon.</p>
         <div id="settings-logo-dropzone" style="border:2px dashed ${g.businessLogo ? '#FFB703' : 'var(--color-surface-container-high)'}; border-radius:12px; padding:22px; text-align:center; background:var(--color-surface-container-low); cursor:pointer; transition:all 0.2s;">
           <input type="file" id="settings-logo-file-input" accept="image/*" style="display:none;">
           ${g.businessLogo ? `
             <div style="display:flex; flex-direction:column; align-items:center; gap:10px;">
               <img src="${escapeHtml(g.businessLogo)}" alt="Current Logo" style="width:64px; height:64px; border-radius:12px; object-fit:cover; border:2px solid rgba(255,183,3,0.4);">
               <div style="display:flex; align-items:center; gap:8px;">
-                <span style="font-size:11px; color:#FFB703; font-weight:700;">Logo Active</span>
-                <button type="button" id="btn-remove-business-logo" style="background:none; border:none; color:var(--color-error); cursor:pointer; padding:0; display:flex; align-items:center;">
+                <span style="font-size:11px; color:#FFB703; font-weight:700;">Logo Active (${escapeHtml(wsLabel)})</span>
+                <button type="button" id="btn-remove-business-logo" style="background:none; border:none; color:var(--color-error); cursor:pointer; padding:0; display:flex; align-items:center;" title="Remove logo for ${escapeHtml(wsLabel)}">
                   <span class="material-symbols-outlined" style="font-size:16px;">cancel</span>
                 </button>
               </div>
             </div>
           ` : `
             <span class="material-symbols-outlined" style="font-size:36px; color:#FFB703; display:block; margin-bottom:8px;">add_photo_alternate</span>
-            <p style="font-size:13px; font-weight:600; color:var(--color-on-surface); margin-bottom:4px;">Click or drag & drop your store logo</p>
+            <p style="font-size:13px; font-weight:600; color:var(--color-on-surface); margin-bottom:4px;">Click or drag & drop store logo for ${escapeHtml(wsLabel)}</p>
             <p style="font-size:11px; color:var(--color-on-surface-variant);">Supports PNG, JPG, SVG, WEBP (Max 2MB)</p>
           `}
         </div>
@@ -277,7 +314,7 @@ function renderGeneralTab() {
 
       <div style="display:flex; align-items:center; gap:12px; padding:14px 16px; background:rgba(251,172,3,0.14); border:1px solid rgba(251,172,3,0.35); border-radius:12px;">
         <span class="material-symbols-outlined" style="font-size:20px; color:#B45309;">info</span>
-        <span style="font-size:12px; font-weight:600; color:#78350F;">Selecting a currency updates all prices, totals, reports, CFD screens, and receipts dynamically across the entire app. Bank transfer details are configured in the CFD Display tab.</span>
+        <span style="font-size:12px; font-weight:600; color:#78350F;">Selecting a currency updates all prices, totals, reports, CFD screens, and receipts dynamically across the entire app. Store details and banking details are configured per workspace.</span>
       </div>
     </div>`;
 }
@@ -680,7 +717,7 @@ function renderCFDTab() {
           </div>
         </div>
 
-        ${renderField('Company Name', 'cfd-company-name', c.companyName || 'Midnight Service', 'text', 'Enter the company name to display on CFD')}
+        ${renderField('Company Name', 'cfd-company-name', c.companyName || 'UJ Kitchen & Bar', 'text', 'Enter the company name to display on CFD')}
         ${renderField('Welcome Message', 'cfd-welcome-msg', c.welcomeMessage, 'text', 'Welcome to our restaurant')}
 
         <div style="display:flex; flex-direction:column; gap:12px; margin-top:12px; width:100%;">
@@ -729,7 +766,7 @@ function renderCFDTab() {
 
           <!-- Dynamic URL Input (Visible when URL mode active) -->
           <div id="cfd-qr-url-container" style="display:${c.qrDisplayMode !== 'image' ? 'block' : 'none'}; margin-top:16px; width:100%;">
-            ${renderField('Payment URL', 'cfd-qr-url', c.qrPaymentUrl, 'url', 'https://pay.midnightservice.com/')}
+            ${renderField('Payment URL', 'cfd-qr-url', c.qrPaymentUrl, 'url', 'https://pay.ujkitchen.com/')}
           </div>
 
           <!-- Manual Image Upload Zone (Visible when Image mode active) -->
@@ -840,7 +877,7 @@ function renderCFDTab() {
                 </div>
                 <div>
                   <label class="settings-label" style="font-size:11px; margin-bottom:4px; display:block;">Account Name</label>
-                  <input type="text" class="settings-input cfd-bank-input-holder" data-bank-id="${b.id}" value="${escapeHtml(b.accountName || '')}" placeholder="e.g. Midnight Lounge & Dining Ltd" style="height:40px; font-size:13px;">
+                  <input type="text" class="settings-input cfd-bank-input-holder" data-bank-id="${b.id}" value="${escapeHtml(b.accountName || '')}" placeholder="e.g. UJ Kitchen & Bar Ltd" style="height:40px; font-size:13px;">
                 </div>
               </div>
             </div>
@@ -1243,11 +1280,14 @@ function formatTimeAgo(timestamp) {
    REUSABLE FORM COMPONENTS
    ════════════════════════════════════════════════════════════════════════════ */
 
-function renderField(label, id, value, type = 'text', placeholder = '', span = '', step = '', min = '') {
+function renderField(label, id, value, type = 'text', placeholder = '', span = '', step = '', min = '', badge = '') {
   const displayValue = value !== undefined && value !== null && value !== '' ? String(value) : '';
   return `
     <div ${span === 'full' ? 'style="grid-column:1/-1;"' : ''}>
-      <label class="settings-label">${label}</label>
+      <label class="settings-label" style="display:flex; align-items:center; justify-content:space-between; margin-bottom:6px;">
+        <span>${label}</span>
+        ${badge ? badge : ''}
+      </label>
       <input type="${type}" id="${id}" class="settings-input" value="${escapeHtml(displayValue)}" placeholder="${placeholder}"
         ${step ? `step="${step}"` : ''} ${min !== '' ? `min="${min}"` : ''}>
     </div>`;
@@ -1315,6 +1355,24 @@ function bindEvents(el) {
     });
   });
 
+  // General tab workspace switcher
+  el.querySelectorAll('.general-ws-tab-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const targetWs = btn.dataset.ws;
+      if (targetWs === selectedGeneralWorkspace) return;
+      // Capture current inputs into store before switching workspace
+      collectGeneralFormData(el, selectedGeneralWorkspace);
+      selectedGeneralWorkspace = targetWs;
+      const tabContentEl = el.querySelector('#settings-tab-content');
+      if (tabContentEl) {
+        tabContentEl.innerHTML = renderTabContent();
+        bindEvents(el);
+      } else {
+        renderCurrentView(el);
+      }
+    });
+  });
+
   // Copy URL buttons
   el.querySelector('#btn-copy-local-url')?.addEventListener('click', async () => {
     const input = el.querySelector('#settings-local-url');
@@ -1370,12 +1428,29 @@ function bindEvents(el) {
   // Save button
   const saveBtn = el.querySelector('#btn-save-settings');
   if (saveBtn) {
-    saveBtn.onclick = () => {
-      settingsStore.batchUpdate(() => {
-        collectFormData(el);
-      });
-      showToast('Settings saved successfully', 'success');
-      renderCurrentView(el);
+    saveBtn.onclick = async () => {
+      const origHtml = saveBtn.innerHTML;
+      saveBtn.disabled = true;
+      saveBtn.innerHTML = `<span class="material-symbols-outlined" style="font-size:18px; animation:spin 1s linear infinite;">sync</span> Saving...`;
+
+      try {
+        settingsStore.batchUpdate(() => {
+          collectFormData(el);
+        });
+        await settingsStore.syncToBackendNow();
+        if (typeof window.updateHeaderBrand === 'function') {
+          window.updateHeaderBrand();
+        }
+        showToast('Settings saved successfully', 'success');
+        renderCurrentView(el);
+      } catch (err) {
+        console.error('Failed to save settings:', err);
+        showToast('Settings saved locally. Server sync: ' + (err.message || 'error'), 'warning');
+        renderCurrentView(el);
+      } finally {
+        saveBtn.disabled = false;
+        saveBtn.innerHTML = origHtml;
+      }
     };
   }
   // Currency select instant update
@@ -1446,12 +1521,13 @@ function bindEvents(el) {
   }
   el.querySelector('#btn-remove-business-logo')?.addEventListener('click', (e) => {
     e.stopPropagation();
-    settingsStore.updateGeneral({ businessLogo: '' });
-    showToast('Logo removed', 'info');
+    const ws = selectedGeneralWorkspace;
+    settingsStore.updateGeneralForWorkspace(ws, { businessLogo: '' });
+    showToast(`Logo removed for ${ws === 'BAR_GRILL' ? 'Bar & Grill' : 'Restaurant'}`, 'info');
     renderCurrentView(el);
   });
   el.querySelector('#settings-business-logo')?.addEventListener('blur', (e) => {
-    settingsStore.updateGeneral({ businessLogo: e.target.value.trim() });
+    settingsStore.updateGeneralForWorkspace(selectedGeneralWorkspace, { businessLogo: e.target.value.trim() });
   });
 
   // Receipt live preview input event listeners
@@ -2422,15 +2498,15 @@ function handleLogoFile(file, rootEl) {
   }
   const reader = new FileReader();
   reader.onload = (evt) => {
-    settingsStore.updateGeneral({ businessLogo: evt.target.result });
-    showToast('Logo uploaded successfully!', 'success');
+    const ws = selectedGeneralWorkspace;
+    settingsStore.updateGeneralForWorkspace(ws, { businessLogo: evt.target.result });
+    showToast(`Logo uploaded for ${ws === 'BAR_GRILL' ? 'Bar & Grill' : 'Restaurant'}!`, 'success');
     renderCurrentView(rootEl);
   };
   reader.readAsDataURL(file);
 }
 
-function collectFormData(el) {
-  // General Tab
+function collectGeneralFormData(el, targetWorkspace = selectedGeneralWorkspace) {
   const bName = el.querySelector('#settings-business-name')?.value;
   const curr = el.querySelector('#settings-currency')?.value;
   const phone = el.querySelector('#settings-phone')?.value;
@@ -2443,37 +2519,41 @@ function collectFormData(el) {
   const bankName = el.querySelector('#settings-bank-name')?.value;
   const accountName = el.querySelector('#settings-bank-account-name')?.value;
   const accountNumber = el.querySelector('#settings-bank-account-number')?.value;
-  const taxRate = el.querySelector('#settings-tax-rate')?.value;
 
-  if (bName !== undefined || bankName !== undefined) {
-    const wsUpdates = {};
-    if (bName !== undefined) wsUpdates.businessName = bName.trim();
-    if (bankName !== undefined) {
-      wsUpdates.bankDetails = {
-        bankName: bankName.trim(),
-        accountName: accountName?.trim() || '',
-        accountNumber: accountNumber?.trim() || ''
-      };
-    }
-    if (Object.keys(wsUpdates).length > 0) {
-      settingsStore.updateWorkspaceSettings(null, wsUpdates);
-    }
-  }
-
-  if (taxRate !== undefined && taxRate !== '') {
-    settingsStore.updateTaxes({ globalTaxRate: parseFloat(taxRate) || 0 });
-  }
-
-  if (curr !== undefined || phone !== undefined || email !== undefined || addr !== undefined) {
+  // Global settings
+  if (curr !== undefined || addr !== undefined || localUrl !== undefined || remoteUrl !== undefined) {
     settingsStore.updateGeneral({
       ...(curr !== undefined && { currencySymbol: curr.trim() }),
-      ...(phone !== undefined && { phone: phone.trim() }),
-      ...(email !== undefined && { email: email.trim() }),
       ...(addr !== undefined && { address: addr.trim() }),
-      ...(logoUrl !== undefined && { businessLogo: logoUrl.trim() }),
       ...(localUrl !== undefined && { localAccessUrl: localUrl.trim() }),
       ...(remoteUrl !== undefined && { remoteAccessUrl: remoteUrl.trim() }),
     });
+  }
+
+  // Workspace scoped settings: Business Name, Phone, Email, Bank Name, Account Name, Account Number, Business Logo
+  if (bName !== undefined || phone !== undefined || email !== undefined || logoUrl !== undefined ||
+      bankName !== undefined || accountName !== undefined || accountNumber !== undefined) {
+    settingsStore.updateGeneralForWorkspace(targetWorkspace, {
+      ...(bName !== undefined && { businessName: bName.trim() }),
+      ...(phone !== undefined && { phone: phone.trim() }),
+      ...(email !== undefined && { email: email.trim() }),
+      ...(logoUrl !== undefined && { businessLogo: logoUrl.trim() }),
+      ...(bankName !== undefined || accountName !== undefined || accountNumber !== undefined ? {
+        bankName: bankName !== undefined ? bankName.trim() : undefined,
+        accountName: accountName !== undefined ? accountName.trim() : undefined,
+        accountNumber: accountNumber !== undefined ? accountNumber.trim() : undefined,
+      } : {})
+    });
+  }
+}
+
+function collectFormData(el) {
+  // General Tab
+  collectGeneralFormData(el, selectedGeneralWorkspace);
+
+  const taxRate = el.querySelector('#settings-tax-rate')?.value;
+  if (taxRate !== undefined && taxRate !== '') {
+    settingsStore.updateTaxes({ globalTaxRate: parseFloat(taxRate) || 0 });
   }
 
   // Receipts Tab
@@ -2528,11 +2608,13 @@ function collectFormData(el) {
   }
 
   // CFD Tab
+  const companyName = el.querySelector('#cfd-company-name')?.value;
   const welcomeMsg = el.querySelector('#cfd-welcome-msg')?.value;
   const qrUrl = el.querySelector('#cfd-qr-url')?.value;
   const showBankCFDTab = el.querySelector('#cfd-show-bank-details')?.checked;
-  if (welcomeMsg !== undefined || qrUrl !== undefined || showBankCFDTab !== undefined) {
+  if (companyName !== undefined || welcomeMsg !== undefined || qrUrl !== undefined || showBankCFDTab !== undefined) {
     settingsStore.updateCFD({
+      ...(companyName !== undefined && { companyName: companyName.trim() }),
       ...(welcomeMsg !== undefined && { welcomeMessage: welcomeMsg.trim() }),
       ...(qrUrl !== undefined && { qrPaymentUrl: qrUrl.trim() }),
       ...(showBankCFDTab !== undefined && { showBankDetailsOnCFD: !!showBankCFDTab }),

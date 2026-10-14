@@ -798,10 +798,20 @@ func (h *Handler) UpdateSubTicketStatus(c *fiber.Ctx) error {
 		go h.db.RecordAuditLog(scope.UserID, scope.UserName, scope.WorkspaceScope, "KDS_STATUS_UPDATE", fmt.Sprintf(`{"module":"System [KDS]","target_entity":"Ticket %s","context":"Updated ticket to %s"}`, subTicketID, req.Status), "LOW")
 	}
 
+	order, _ = h.db.GetOrder(orderID)
+	wsID := ""
+	waiterName := ""
+	if order != nil {
+		wsID = string(order.WorkspaceID)
+		waiterName = order.WaiterName
+	}
+
 	payload := fiber.Map{
 		"order_id":      orderID,
 		"sub_ticket_id": subTicketID,
 		"status":        req.Status,
+		"workspace_id":  wsID,
+		"waiter_name":   waiterName,
 	}
 
 	if req.Status == models.SubTicketReady || req.Status == models.SubTicketFulfilled {
@@ -895,8 +905,9 @@ func (h *Handler) UpdateSubTicketStatus(c *fiber.Ctx) error {
 				} else {
 					// Broadcast that the entire order has changed so the UI reflects the removed items
 					h.hub.BroadcastOrderStatusChanged(fiber.Map{
-						"order_id": orderID,
-						"status":   "UPDATED_REJECTED",
+						"order_id":     orderID,
+						"status":       "UPDATED_REJECTED",
+						"workspace_id": string(order.WorkspaceID),
 					})
 				}
 			}
@@ -1186,11 +1197,17 @@ func (h *Handler) CancelOrder(c *fiber.Ctx) error {
 		}
 	}
 
+	wsID := ""
+	if order != nil {
+		wsID = string(order.WorkspaceID)
+	}
+
 	// Broadcast status change to all clients
 	h.hub.BroadcastOrderStatusChanged(fiber.Map{
-		"order_id": orderID,
-		"status":   "CANCELLED",
-		"reason":   req.Reason,
+		"order_id":     orderID,
+		"status":       "CANCELLED",
+		"reason":       req.Reason,
+		"workspace_id": wsID,
 	})
 
 	// Push a bell notification for the cancellation

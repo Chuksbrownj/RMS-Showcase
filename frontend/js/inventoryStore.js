@@ -71,7 +71,7 @@ const SEED_INVENTORY = [
   // ── Bar Menu Items ──
   {
     id: 'item_gintonic_01',
-    name: 'Midnight G&T Cocktail',
+    name: 'UJ G&T Cocktail',
     entity: 'BAR',
     sku: 'ITEM-GT-01',
     costPrice: 2.50,
@@ -102,7 +102,7 @@ const SEED_INVENTORY = [
   },
   {
     id: 'cocktail_01',
-    name: 'Midnight Negroni',
+    name: 'UJ Negroni',
     entity: 'BAR',
     sku: 'BAR-002-NEG',
     costPrice: 4.20,
@@ -148,7 +148,7 @@ const SEED_INVENTORY = [
   // ── Grill Menu Items ──
   {
     id: 'item_burger_01',
-    name: 'Signature Midnight Burger',
+    name: 'Signature UJ Burger',
     entity: 'GRILL',
     sku: 'ITEM-BURGER-01',
     costPrice: 4.50,

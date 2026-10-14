@@ -31,6 +31,28 @@ try {
   console.warn('[PosStore] BroadcastChannel not supported:', e);
 }
 
+export function triggerDirectPoleDisplay(displayPrice) {
+  const pStr = String(displayPrice || "0.00").trim();
+  if (typeof window.updatePoleDisplayPrice === 'function') {
+    try { window.updatePoleDisplayPrice(pStr); } catch (_) {}
+  }
+  for (const port of [18181, 18182]) {
+    try {
+      fetch(`http://127.0.0.1:${port}/display?price=${encodeURIComponent(pStr)}`, {
+        mode: 'no-cors',
+        cache: 'no-store'
+      }).catch(() => {});
+    } catch (_) {}
+    try {
+      const img = new Image();
+      img.src = `http://127.0.0.1:${port}/display?price=${encodeURIComponent(pStr)}&_t=${Date.now()}`;
+    } catch (_) {}
+  }
+}
+if (typeof window !== 'undefined') {
+  window.triggerDirectPoleDisplay = triggerDirectPoleDisplay;
+}
+
 const DEFAULT_POS_STATE = {
   currentOrderNumber: 104,
   currentTable: '',
@@ -426,6 +448,12 @@ class PosStore {
         }
       }
 
+      // Direct local update for RMS-Client.exe hardware pole display (zero latency, instant on local PC, zero tunnel)
+      const displayPrice = (typeof grandTotal === 'number' && grandTotal > 0)
+        ? grandTotal.toFixed(2)
+        : (items && items.length === 0 ? "0.00" : String(grandTotal || "0.00"));
+      triggerDirectPoleDisplay(displayPrice);
+
       // Broadcast to backend via WebSocket for hardware kiosk (pole display) clients
       try {
         ws.send({ type: eventType, payload });
@@ -563,6 +591,7 @@ class PosStore {
     } catch (e) {
       console.warn('[PosStore] Broadcast payment success error:', e);
     }
+    triggerDirectPoleDisplay("0.00");
   }
 
   _notify(eventType = 'CFD_CART_UPDATE', extra = {}, immediate = false) {

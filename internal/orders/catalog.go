@@ -18,7 +18,7 @@ func NewInMemoryCatalog() *InMemoryCatalog {
 			price float64
 		}{
 			"beer_pint_01":    {"Craft IPA (Pint)", 6.50},
-			"cocktail_01":     {"Midnight Negroni", 14.00},
+			"cocktail_01":     {"UJ Negroni", 14.00},
 			"soft_drink_01":   {"San Pellegrino Sparkling", 4.00},
 			"wine_01":         {"Reserve Pinot Noir", 16.00},
 			"burger_classic":  {"Truffle Angus Burger", 18.50},

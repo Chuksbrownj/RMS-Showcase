@@ -726,6 +726,9 @@ body.pos-resizing * {
   border: none;
   background: var(--color-surface-container);
   position: relative;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .cfd-hero-edge-blend {
@@ -1573,20 +1576,17 @@ body.cart-drawer-open .mobile-backdrop {
   }
   
   .cfd-layout__order {
-    overflow-y: auto;
-    scrollbar-width: thin;
-  }
-  .cfd-layout__order::-webkit-scrollbar {
-    width: 6px;
-  }
-  .cfd-layout__order::-webkit-scrollbar-thumb {
-    background: rgba(255,183,3,0.5);
-    border-radius: 4px;
+    height: 100% !important;
+    min-height: 0 !important;
+    overflow: hidden !important;
   }
   .cfd-layout__order > .cfd-fade-in {
-    height: auto !important;
-    overflow: visible !important;
-    min-height: 100%;
+    height: 100% !important;
+    min-height: 0 !important;
+    overflow: hidden !important;
+    display: flex !important;
+    flex-direction: column !important;
+    flex: 1 !important;
   }
 }
 

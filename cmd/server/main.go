@@ -26,6 +26,7 @@ import (
 	"github.com/officialmsc/rms/internal/dashboard"
 	"github.com/officialmsc/rms/internal/database"
 	"github.com/officialmsc/rms/internal/diagnostic"
+	"github.com/officialmsc/rms/internal/license"
 	"github.com/officialmsc/rms/internal/middleware"
 	"github.com/officialmsc/rms/internal/orders"
 	"github.com/officialmsc/rms/internal/printer"
@@ -223,8 +224,14 @@ func main() {
 	diagnosticHandler := server.NewDiagnosticHandler(db)
 	aiHandler := ai.NewAIHandler(db)
 
+	licenseSvc, err := license.NewService(db.RawDB())
+	if err != nil {
+		log.Fatalf("[RMS] Failed to initialize license service: %v", err)
+	}
+	licenseHandler := license.NewHandler(licenseSvc)
+
 	middleware.Register(app)
-	server.RegisterRoutes(app, secService, orderHandler, wsHandler, authHandler, inventoryHandler, staffHandler, settingsHandler, txHandler, printerHandler, xprinterHandler, dashboardHandler, biometricHandler, attendanceHandler, tunnelHandler, notificationHandler, tableHandler, cfSup, diagnosticHandler, aiHandler)
+	server.RegisterRoutes(app, secService, orderHandler, wsHandler, authHandler, inventoryHandler, staffHandler, settingsHandler, txHandler, printerHandler, xprinterHandler, dashboardHandler, biometricHandler, attendanceHandler, tunnelHandler, notificationHandler, tableHandler, cfSup, diagnosticHandler, aiHandler, licenseHandler, licenseSvc)
 
 	if ts := tunnelSup.Status(); ts.AccessURL != "" {
 		log.Printf("[TUNNEL] access link: %s", ts.AccessURL)

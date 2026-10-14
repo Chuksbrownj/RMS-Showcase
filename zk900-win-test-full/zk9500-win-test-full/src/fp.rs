@@ -78,6 +78,8 @@ impl FpDevice {
             let fn_close_device: unsafe extern "C" fn(HDevice) -> c_int =
                 sym!(b"ZKFPM_CloseDevice", _);
             let fn_terminate: unsafe extern "C" fn() -> c_int = sym!(b"ZKFPM_Terminate", _);
+            let fn_set_parameters: unsafe extern "C" fn(HDevice, c_int, *const u8, c_uint) -> c_int =
+                sym!(b"ZKFPM_SetParameters", _);
             let fn_get_parameters: unsafe extern "C" fn(HDevice, c_int, *mut u8, *mut c_uint) -> c_int =
                 sym!(b"ZKFPM_GetParameters", _);
             let fn_acquire_fingerprint: unsafe extern "C" fn(
@@ -116,6 +118,15 @@ impl FpDevice {
                 fn_terminate();
                 return Err("ZKFPM_OpenDevice(0) returned NULL".to_string());
             }
+
+            // Matches ZKTeco's own working demo -- FakeFunOn=1.
+            let fake_fun_on: i32 = 1;
+            fn_set_parameters(
+                h_device,
+                2002,
+                &fake_fun_on as *const i32 as *const u8,
+                std::mem::size_of::<i32>() as c_uint,
+            );
 
             let mut width: i32 = 0;
             let mut height: i32 = 0;

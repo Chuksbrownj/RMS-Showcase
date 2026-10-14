@@ -461,7 +461,7 @@ function renderDirectory(container) {
               <td style="padding:14px 20px; text-align:right;">
                 ${isSuperadmin ? `
                 <div style="display:flex; gap:4px; justify-content:flex-end; align-items:center;">
-                  ${isActive && !staffStore.isClockedIn(emp.id) ? `
+                  ${isActive && String(emp.role || '').toUpperCase() !== 'SUPERADMIN' && !staffStore.isClockedIn(emp.id) ? `
                     <button class="btn-icon dir-override-clockin-btn" data-id="${emp.id}" data-name="${emp.name}" title="Manual Override: Clock In ${emp.name}" style="color:#FFB703; border:1px solid rgba(255,183,3,0.3); border-radius:6px; width:28px; height:28px;">
                       <span class="material-symbols-outlined" style="font-size:18px;">bolt</span>
                     </button>
@@ -1222,7 +1222,7 @@ function renderRoster(container) {
                               <span class="material-symbols-outlined" style="font-size:12px;">check_circle</span>
                               <span>Clocked In</span>
                             </div>
-                          ` : (canEdit ? `
+                          ` : (canEdit && String(s.role || '').toUpperCase() !== 'SUPERADMIN' ? `
                             <div style="margin-top:5px;">
                               <button class="roster-override-clockin-btn" data-emp-id="${s.employeeId}" data-emp-name="${s.employeeName}" style="width:100%; padding:4px 8px; font-size:10.5px; font-weight:700; border-radius:6px; background:rgba(255,183,3,0.18); border:1px solid #FFB703; color:#FFB703; display:flex; align-items:center; justify-content:center; gap:4px; cursor:pointer; transition:all 0.15s;" title="Manual Override: Clock in ${s.employeeName}">
                                 <span class="material-symbols-outlined" style="font-size:13px;">bolt</span>
@@ -1824,7 +1824,7 @@ function closeModal() {
 }
 
 function renderOverrideClockInModal() {
-  const employees = staffStore.getActiveEmployees();
+  const employees = staffStore.getActiveEmployees().filter(e => String(e.role || '').toUpperCase() !== 'SUPERADMIN');
   return `
   <div style="max-width:480px; width:95%; padding:20px;">
     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
@@ -1841,12 +1841,12 @@ function renderOverrideClockInModal() {
       <div>
         <label class="form-label" style="display:block; margin-bottom:6px; font-size:12px; font-weight:600; text-transform:uppercase;">Select Staff Member</label>
         <select id="override-emp-select" class="input" style="width:100%; height:44px; font-size:14px;" required>
-          ${employees.map(e => {
+          ${employees.length > 0 ? employees.map(e => {
             const isClocked = staffStore.isClockedIn(e.id);
             return `<option value="${e.id}" ${isClocked ? 'disabled' : ''}>
               ${e.name} (${e.role}) ${isClocked ? '— [Already Clocked In]' : ''}
             </option>`;
-          }).join('')}
+          }).join('') : '<option value="" disabled selected>No eligible staff available</option>'}
         </select>
       </div>
       <div>
@@ -1944,7 +1944,7 @@ function renderAddEmployeeModal() {
       <!-- Row 5: Email (full width) -->
       <div>
         <label class="text-label-md text-on-surface-variant block mb-1">Email</label>
-        <input type="email" id="emp-email" class="input" placeholder="sarah@midnight.com">
+        <input type="email" id="emp-email" class="input" placeholder="sarah@ujkitchen.com">
       </div>       <!-- Row 6: Address (full width) -->
        <div>
          <label class="text-label-md text-on-surface-variant block mb-1">Home Address</label>

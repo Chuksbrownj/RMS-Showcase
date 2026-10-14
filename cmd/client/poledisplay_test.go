@@ -1,6 +1,14 @@
 package main
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/officialmsc/rms/internal/poledisplay"
+)
+
+func padPoleDisplay(price string) string {
+	return poledisplay.PadPrice(price)
+}
 
 func TestPadPoleDisplay(t *testing.T) {
 	// Every value must fill all 8 digit cells (decimal points don't take a cell)

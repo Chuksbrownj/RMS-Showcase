@@ -380,6 +380,13 @@ export async function mountAiAssistant(el) {
     loadConversations();
     if (currentPhone) loadConversation(currentPhone, true);
   }, 3000);
+
+  // Real-time update whenever a WhatsApp message arrives via WebSocket
+  const onWhatsAppMsg = () => {
+    loadConversations();
+    if (currentPhone) loadConversation(currentPhone, true);
+  };
+  window.addEventListener('rms:whatsapp_message', onWhatsAppMsg);
 }
 
 async function loadConversations() {
@@ -392,22 +399,33 @@ async function loadConversations() {
     return;
   }
 
-  listEl.innerHTML = convos.map(c => `
+  // Auto-select first conversation if none selected yet
+  if (!currentPhone && convos.length > 0) {
+    currentPhone = convos[0].phone;
+    loadConversation(currentPhone);
+  }
+
+  listEl.innerHTML = convos.map(c => {
+    const hasName = c.customer_name && c.customer_name.trim() !== '' && c.customer_name !== c.phone;
+    const displayName = hasName ? c.customer_name : c.phone;
+    const subText = hasName ? `<span style="color:#00a884;font-size:11px;margin-right:4px;">${c.phone}</span> • ${c.last_message_text || ''}` : (c.last_message_text || '');
+    return `
     <div class="ai-convo-item ${c.phone === currentPhone ? 'active' : ''}" data-phone="${c.phone}" style="padding:12px 16px;border-bottom:1px solid #202c33;cursor:pointer;display:flex;align-items:center;gap:12px;background:${c.phone === currentPhone ? '#2a3942' : 'transparent'};transition:background 0.15s;">
       <div style="width:40px;height:40px;border-radius:50%;background:#2a3942;display:flex;align-items:center;justify-content:center;color:#8696a0;flex-shrink:0;">
         <span class="material-symbols-outlined" style="font-size:22px;">person</span>
       </div>
       <div style="flex:1;min-width:0;">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:3px;">
-          <span style="color:#e9edef;font-weight:600;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${c.customer_name || c.phone}</span>
+          <span style="color:#e9edef;font-weight:600;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${displayName}</span>
           <span style="font-size:10px;font-weight:800;padding:2px 6px;border-radius:4px;background:${c.handling_state === 'AI_HANDLING' ? 'rgba(0,168,132,0.18)' : 'rgba(245,158,11,0.18)'};color:${c.handling_state === 'AI_HANDLING' ? '#00a884' : '#F59E0B'};border:1px solid ${c.handling_state === 'AI_HANDLING' ? 'rgba(0,168,132,0.4)' : 'rgba(245,158,11,0.4)'};">${c.handling_state === 'AI_HANDLING' ? 'AI' : 'STAFF'}</span>
         </div>
         <div style="font-size:12.5px;color:#8696a0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
-          ${c.last_message_text || ''}
+          ${subText}
         </div>
       </div>
     </div>
-  `).join('');
+  `;
+  }).join('');
 
   listEl.querySelectorAll('.ai-convo-item').forEach(el => {
     el.addEventListener('click', () => {

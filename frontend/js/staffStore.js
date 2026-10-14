@@ -426,7 +426,12 @@ class StaffStore {
             // Toast every 3 mins for cash handlers
             if (!data._lastToastTime || (now - new Date(data._lastToastTime)) / 60000 >= 3) {
               if (typeof window.showToast === 'function') {
-                window.showToast(`Reminder for ${emp.name}: Shift ended over 20m ago. Please submit the Z-Report!`, 'warning');
+                window.showToast(`Reminder for ${emp.name}: Shift ended over 20m ago. Please submit the Z-Report!`, 'warning', 3000, {
+                  workspace: emp.workspace || emp.workspace_id || '',
+                  staffId: id,
+                  staffOnly: true,
+                  private: true
+                });
               }
               data._lastToastTime = now.toISOString();
             }
@@ -483,7 +488,12 @@ class StaffStore {
             const currentId = currentUser?.id || currentUser?.sub || currentUser?.user_id;
             if (currentId === id) {
               if (typeof window.showToast === 'function') {
-                window.showToast(`Your shift ended at ${scheduledEnd || 'scheduled time'}. You have been automatically clocked out.`, 'error');
+                window.showToast(`Your shift ended at ${scheduledEnd || 'scheduled time'}. You have been automatically clocked out.`, 'error', 3000, {
+                  workspace: emp.workspace || emp.workspace_id || '',
+                  staffId: id,
+                  staffOnly: true,
+                  private: true
+                });
               }
               setTimeout(() => {
                 import('./auth.js').then(auth => {

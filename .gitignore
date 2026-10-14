@@ -1,8 +1,21 @@
 # Go build artifacts
-bin/
 *.exe
+*.exe~
 *.test
 *.out
+
+# Build output directories
+bin/
+tools/
+release/
+
+# Specific root binaries
+/server.exe
+/server_fixed.exe
+/desktop.exe
+/native.exe
+/client.exe
+/rms-*.exe
 
 # Go workspace
 go.work
@@ -12,6 +25,7 @@ go.work.sum
 .env
 .env.*
 !.env.example
+!cmd/server/.env
 
 # OS files
 .DS_Store
@@ -23,12 +37,21 @@ Thumbs.db
 
 # Rust build artifacts
 epos_core/target/
+cmd/native/binaries/zk9500/target/
+
+# Embedded binaries required for Go compilation
+!cmd/server/binaries/*.exe
+!cmd/client/binaries/*.exe
+!cmd/native/binaries/*.exe
+!internal/poledisplay/binaries/*.exe
+
 
 # Local runtime artifacts and credentials
 /rms-server
 /server
 rms_local.db
 rms_local.db-*
+rms.db
 cgo/lib/*.so
 cgo/lib/*.dylib
 cgo/lib/*.dll
@@ -36,7 +59,13 @@ cgo/lib/*.dll
 uj-peer-tunneling/target/
 uj-peer-tunneling/.env
 db_backup/
+backups/
 login details
+
+# Binary artifacts in bin/
+bin/*.log
+bin/*.db
+bin/*.exe
 
 # Local scratch
 *.exe~

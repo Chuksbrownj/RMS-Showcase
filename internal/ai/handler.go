@@ -51,6 +51,8 @@ func (h *AIHandler) RecordOutgoing(c *fiber.Ctx) error {
 	}
 
 	phone := strings.Split(req.To, "@")[0]
+	phone = strings.Split(phone, ":")[0]
+	phone = strings.TrimPrefix(phone, "+")
 
 	// Skip echoes of messages the dashboard itself sent — those were already
 	// recorded by SendMessage with source "staff".
@@ -67,9 +69,15 @@ func (h *AIHandler) RecordOutgoing(c *fiber.Ctx) error {
 		VALUES (?, ?, 1, ?, ?)`,
 		id, phone, req.Text, req.Timestamp)
 
+	// Ensure conversation exists and update latest message
 	_, _ = h.db.RawDB().Exec(`
-		UPDATE ai_conversations SET last_message_text = ?, last_message_at = ?, updated_at = unixepoch() WHERE phone = ?`,
-		req.Text, req.Timestamp, phone)
+		INSERT INTO ai_conversations (phone, customer_name, handling_state, last_message_text, last_message_at, jid)
+		VALUES (?, '', 'AI_HANDLING', ?, ?, ?)
+		ON CONFLICT(phone) DO UPDATE SET
+			last_message_text = excluded.last_message_text,
+			last_message_at = excluded.last_message_at,
+			updated_at = unixepoch()`,
+		phone, req.Text, req.Timestamp, req.To)
 
 	log.Printf("[AI] outgoing (source=%s) recorded for %s", req.Source, phone)
 
@@ -84,6 +92,10 @@ func (h *AIHandler) HandleIncomingMessage(c *fiber.Ctx) error {
 	}
 
 	phone := strings.Split(req.From, "@")[0]
+	phone = strings.Split(phone, ":")[0]
+	phone = strings.TrimPrefix(phone, "+")
+
+	custName := strings.TrimSpace(req.Name)
 
 	// Get or create conversation
 	var state string
@@ -91,15 +103,21 @@ func (h *AIHandler) HandleIncomingMessage(c *fiber.Ctx) error {
 	if err == sql.ErrNoRows {
 		state = "AI_HANDLING"
 		if _, insErr := h.db.RawDB().Exec(`
-			INSERT INTO ai_conversations (phone, handling_state, last_message_text, last_message_at, jid)
-			VALUES (?, ?, ?, ?, ?)`,
-			phone, state, req.Text, req.Timestamp, req.From); insErr != nil {
+			INSERT INTO ai_conversations (phone, customer_name, handling_state, last_message_text, last_message_at, jid)
+			VALUES (?, ?, ?, ?, ?, ?)`,
+			phone, custName, state, req.Text, req.Timestamp, req.From); insErr != nil {
 			log.Printf("[AI] HandleIncomingMessage: failed to create conversation for %s: %v", phone, insErr)
 		}
 	} else if err == nil {
 		if _, updErr := h.db.RawDB().Exec(`
-			UPDATE ai_conversations SET last_message_text = ?, last_message_at = ?, updated_at = unixepoch(), jid = ? WHERE phone = ?`,
-			req.Text, req.Timestamp, req.From, phone); updErr != nil {
+			UPDATE ai_conversations 
+			SET last_message_text = ?, 
+			    last_message_at = ?, 
+			    updated_at = unixepoch(), 
+			    jid = ?,
+			    customer_name = CASE WHEN (customer_name = '' OR customer_name = phone) AND ? != '' THEN ? ELSE customer_name END
+			WHERE phone = ?`,
+			req.Text, req.Timestamp, req.From, custName, custName, phone); updErr != nil {
 			log.Printf("[AI] HandleIncomingMessage: failed to update conversation %s: %v", phone, updErr)
 		}
 	} else {
@@ -116,46 +134,87 @@ func (h *AIHandler) HandleIncomingMessage(c *fiber.Ctx) error {
 
 	log.Printf("[AI] incoming from %s (state=%s, id=%s)", phone, state, req.MessageID)
 
+	if h.hub != nil {
+		h.hub.BroadcastNotification(models.Notification{
+			ID:            fmt.Sprintf("wa_%d", time.Now().UnixNano()),
+			Type:          "whatsapp",
+			Message:       fmt.Sprintf("WhatsApp message from %s: %s", phone, req.Text),
+			TargetID:      phone,
+			ActionContext: "view_ai",
+			Severity:      "INFO",
+		}, "")
+	}
+
 	return c.JSON(fiber.Map{"handling": state})
 }
 
 func (h *AIHandler) GetConversations(c *fiber.Ctx) error {
-	rows, err := h.db.RawDB().Query("SELECT phone, customer_name, handling_state, workspace_id, linked_order_id, last_message_text, last_message_at FROM ai_conversations ORDER BY last_message_at DESC")
+	rows, err := h.db.RawDB().Query(`
+		SELECT 
+			phone, 
+			COALESCE(customer_name, ''), 
+			COALESCE(handling_state, 'AI_HANDLING'), 
+			COALESCE(workspace_id, ''), 
+			COALESCE(linked_order_id, ''), 
+			COALESCE(last_message_text, ''), 
+			COALESCE(last_message_at, 0),
+			COALESCE(jid, '')
+		FROM ai_conversations 
+		ORDER BY last_message_at DESC`)
 	if err != nil {
+		log.Printf("[AI] GetConversations query error: %v", err)
 		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
 	}
 	defer rows.Close()
 
-	var convos []models.AIConversation
+	convos := make([]models.AIConversation, 0)
 	for rows.Next() {
 		var conv models.AIConversation
-		if err := rows.Scan(&conv.Phone, &conv.CustomerName, &conv.HandlingState, &conv.WorkspaceID, &conv.LinkedOrderID, &conv.LastMessageText, &conv.LastMessageAt); err == nil {
-			convos = append(convos, conv)
+		if err := rows.Scan(&conv.Phone, &conv.CustomerName, &conv.HandlingState, &conv.WorkspaceID, &conv.LinkedOrderID, &conv.LastMessageText, &conv.LastMessageAt, &conv.JID); err != nil {
+			log.Printf("[AI] GetConversations scan error: %v", err)
+			continue
 		}
+		convos = append(convos, conv)
 	}
 	return c.JSON(convos)
 }
 
 func (h *AIHandler) GetMessages(c *fiber.Ctx) error {
-	phone := c.Params("phone")
-	rows, err := h.db.RawDB().Query("SELECT id, phone, is_from_me, text, timestamp FROM ai_messages WHERE phone = ? ORDER BY timestamp ASC", phone)
+	phone := strings.Split(c.Params("phone"), ":")[0]
+	phone = strings.TrimPrefix(phone, "+")
+
+	rows, err := h.db.RawDB().Query(`
+		SELECT 
+			id, 
+			phone, 
+			is_from_me, 
+			COALESCE(text, ''), 
+			COALESCE(timestamp, 0) 
+		FROM ai_messages 
+		WHERE phone = ? OR phone = ? OR phone = ?
+		ORDER BY timestamp ASC`, phone, "+"+phone, phone+"@s.whatsapp.net")
 	if err != nil {
+		log.Printf("[AI] GetMessages query error: %v", err)
 		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
 	}
 	defer rows.Close()
 
-	var msgs []models.AIMessage
+	msgs := make([]models.AIMessage, 0)
 	for rows.Next() {
 		var m models.AIMessage
-		if err := rows.Scan(&m.ID, &m.Phone, &m.IsFromMe, &m.Text, &m.Timestamp); err == nil {
-			msgs = append(msgs, m)
+		if err := rows.Scan(&m.ID, &m.Phone, &m.IsFromMe, &m.Text, &m.Timestamp); err != nil {
+			log.Printf("[AI] GetMessages scan error: %v", err)
+			continue
 		}
+		msgs = append(msgs, m)
 	}
 	return c.JSON(msgs)
 }
 
 func (h *AIHandler) SetHandlingState(c *fiber.Ctx) error {
-	phone := c.Params("phone")
+	phone := strings.Split(c.Params("phone"), ":")[0]
+	phone = strings.TrimPrefix(phone, "+")
+
 	var req struct {
 		State string `json:"state"`
 	}
@@ -176,7 +235,8 @@ func (h *AIHandler) SetHandlingState(c *fiber.Ctx) error {
 }
 
 func (h *AIHandler) SendMessage(c *fiber.Ctx) error {
-	phone := c.Params("phone")
+	phone := strings.Split(c.Params("phone"), ":")[0]
+	phone = strings.TrimPrefix(phone, "+")
 	var req struct {
 		Text string `json:"text"`
 	}

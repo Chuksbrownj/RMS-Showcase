@@ -3,7 +3,8 @@
 <head>
   <script>
     (async function() {
-      if (!window.location.search.includes('fresh=')) {
+      var isCfd = window.location.search.includes('cfd=') || window.location.hash.includes('cfd');
+      if (!window.location.search.includes('fresh=') && !isCfd) {
         try {
           if (navigator.serviceWorker) {
             const regs = await navigator.serviceWorker.getRegistrations();
@@ -14,7 +15,8 @@
             for (const k of keys) await caches.delete(k);
           }
         } catch(e){}
-        window.location.search = '?fresh=' + Date.now();
+        var hash = window.location.hash || '';
+        window.location.href = window.location.pathname + '?fresh=' + Date.now() + hash;
       }
     })();
   </script>
@@ -60,7 +62,7 @@
   <div id="ptr-indicator" class="ptr-container">
     <div id="ptr-pill" class="ptr-pill">
       <div class="ptr-logo-wrap">
-        <img id="ptr-logo-img" class="ptr-logo-img" src="/img/uj-logo.png" alt="UJ Kitchen" onerror="this.src='/img/rms-logo.svg'">
+        <img id="ptr-logo-img" class="ptr-logo-img" src="/img/uj-logo.png" alt="UJ Kitchen &amp; Bar" onerror="this.src='/img/rms-logo.svg'">
       </div>
       <div class="ptr-info">
         <span id="ptr-brand" class="ptr-brand">UJ Kitchen &amp; Bar</span>
@@ -131,7 +133,7 @@
           <div id="header-brand-logo" class="top-header__brand-logo" style="display:none;">
             <img src="" alt="Store Logo" id="header-brand-logo-img">
           </div>
-          <span id="header-brand-name" class="top-header__brand">Midnight Service</span>
+          <span id="header-brand-name" class="top-header__brand">UJ Kitchen &amp; Bar</span>
         </div>
         <div class="top-header__search">
           <span class="material-symbols-outlined top-header__search-icon">search</span>
@@ -312,7 +314,7 @@
     import './js/utils/storage.js';
     import './js/utils/cartMath.js';
   </script>
-  <script type="module" src="js/main.js?v=20261012_2"></script>
+  <script type="module" src="js/main.js?v=20261012_4"></script>
 
 </body>
 </html>

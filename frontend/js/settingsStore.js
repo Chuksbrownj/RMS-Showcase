@@ -18,11 +18,11 @@ const STORAGE_KEY = 'rms_settings';
 const DEFAULT_SETTINGS = {
   // ── Global Settings (apply to entire business) ──
   global: {
-    businessName: 'Midnight Service',
-    businessLogo: '',
+    businessName: 'UJ Kitchen & Bar',
+    businessLogo: '/img/uj-logo.png',
     address: '123 Main St, New York, NY 10001',
     phone: '+1 555-0100',
-    email: 'info@midnightservice.com',
+    email: 'info@ujkitchen.com',
     currencySymbol: '₦',
     currencyCode: 'NGN',
     localAccessUrl: 'http://192.168.137.153:8080',
@@ -32,8 +32,8 @@ const DEFAULT_SETTINGS = {
     defaultTaxInclusive: false,
     // Bank details for printed orders/pre-bills
     bankDetails: {
-      bankName: 'Midnight Bank',
-      accountName: 'Midnight Service Ltd',
+      bankName: 'First Bank PLC',
+      accountName: 'UJ Kitchen & Bar Ltd',
       accountNumber: '0123456789'
     },
     cloud_sync_enabled: false,
@@ -43,7 +43,10 @@ const DEFAULT_SETTINGS = {
   settingsByWorkspace: {
     // Restaurant workspace settings
     RESTAURANT: {
-      businessName: 'Midnight Service (Restaurant)',
+      businessName: 'UJ Kitchen & Bar (Restaurant)',
+      phone: '+1 555-0100',
+      email: 'info@ujkitchen.com',
+      businessLogo: '',
       taxRate: 5.0,
       taxInclusive: false,
       printer: 'epson_tm_t88',
@@ -53,14 +56,17 @@ const DEFAULT_SETTINGS = {
       tablesVisible: true,
       kdsConfig: {},
       bankDetails: {
-        bankName: 'Midnight Bank',
-        accountName: 'Midnight Service Ltd',
+        bankName: 'First Bank PLC',
+        accountName: 'UJ Kitchen & Bar Ltd',
         accountNumber: '0123456789'
       }
     },
     // Bar & Grill workspace settings
     BAR_GRILL: {
-      businessName: 'Midnight Service (Bar)',
+      businessName: 'UJ Kitchen & Bar (Bar)',
+      phone: '+1 555-0100',
+      email: 'info@ujkitchen.com',
+      businessLogo: '',
       taxRate: 5.0,
       taxInclusive: false,
       printer: 'epson_tm_t88',
@@ -70,8 +76,8 @@ const DEFAULT_SETTINGS = {
       tablesVisible: true,
       kdsConfig: {},
       bankDetails: {
-        bankName: 'Midnight Bank',
-        accountName: 'Midnight Service Ltd',
+        bankName: 'First Bank PLC',
+        accountName: 'UJ Kitchen & Bar Ltd',
         accountNumber: '0123456789'
       }
     },
@@ -94,15 +100,15 @@ const DEFAULT_SETTINGS = {
 
   // ── Receipt Templates ──
   receipts: {
-    businessName: 'Midnight Kitchen & Lounge',
+    businessName: 'UJ Kitchen & Bar',
     tagline: 'Your home of healthy meals',
     address: '123 Main St, New York, NY 10001',
     phone: '+1 555-0100',
-    email: 'info@midnightservice.com',
-    socialMedia: '@MidnightService',
+    email: 'info@ujkitchen.com',
+    socialMedia: '@UJKitchenBar',
     footerMessage: 'Thank you for dining with us!',
     showWifiPassword: true,
-    wifiPassword: 'midnight2024',
+    wifiPassword: 'ujkitchen2024',
     printDuplicate: false,
     printBarcode: true,
     printServer: true,
@@ -152,8 +158,8 @@ const DEFAULT_SETTINGS = {
     transitionEffect: 'fade',      // 'fade' | 'slide' | 'zoom'
 
     // Display Options
-    companyName: 'Midnight Service',
-    welcomeMessage: 'Welcome to Midnight Service',
+    companyName: 'UJ Kitchen & Bar',
+    welcomeMessage: 'Welcome to UJ Kitchen & Bar',
     showBusinessLogo: true,
     idleScreenEnabled: true,
     idleTimeout: 30,               // seconds of inactivity before idle screen
@@ -161,15 +167,15 @@ const DEFAULT_SETTINGS = {
     // Payment QR Mode & Custom Upload
     qrEnabled: true,
     qrDisplayMode: 'url',          // 'url' | 'image'
-    qrPaymentUrl: 'https://pay.midnightservice.com/',
+    qrPaymentUrl: 'https://pay.ujkitchen.com/',
     cfdQrImage: null,              // string (Base64 or image URL) | null
     qrDisplayTrigger: 'checkout',  // 'checkout' | 'idle' | 'always'
     qrSize: 'medium',             // 'small' | 'medium' | 'large'
 
     // Multi-Bank Accounts Configuration
     bankAccounts: [
-      { id: 'bank_1', bankName: 'First City Monument Bank', accountName: 'Midnight Lounge & Dining Ltd', accountNumber: '1029384756' },
-      { id: 'bank_2', bankName: 'Zenith Bank PLC', accountName: 'Midnight Lounge & Dining Ltd', accountNumber: '2019283746' },
+      { id: 'bank_1', bankName: 'First City Monument Bank', accountName: 'UJ Kitchen & Bar Ltd', accountNumber: '1029384756' },
+      { id: 'bank_2', bankName: 'Zenith Bank PLC', accountName: 'UJ Kitchen & Bar Ltd', accountNumber: '2019283746' },
     ],
     showBankDetailsOnCFD: true,
   },
@@ -222,7 +228,7 @@ class SettingsStore {
           // Merge with defaults to handle new fields added in updates
           // Support legacy flat structure and new structured structure
           const workspaceSettings = parsed.settingsByWorkspace || parsed.workspaces || {};
-          return {
+          const loaded = {
             global: { ...DEFAULT_SETTINGS.global, ...(parsed.global || parsed.general || {}) },
             settingsByWorkspace: {
               ...DEFAULT_SETTINGS.settingsByWorkspace,
@@ -238,6 +244,31 @@ class SettingsStore {
               bankAccounts: Array.isArray(parsed.cfd?.bankAccounts) && parsed.cfd.bankAccounts.length > 0 ? parsed.cfd.bankAccounts : DEFAULT_SETTINGS.cfd.bankAccounts,
             },
           };
+          if (typeof loaded.global?.businessName === 'string' && loaded.global.businessName.includes('Midnight')) {
+            loaded.global.businessName = 'UJ Kitchen & Bar';
+          }
+          if (typeof loaded.receipts?.businessName === 'string' && loaded.receipts.businessName.includes('Midnight')) {
+            loaded.receipts.businessName = 'UJ Kitchen & Bar';
+          }
+          if (typeof loaded.settingsByWorkspace?.RESTAURANT?.businessName === 'string' && loaded.settingsByWorkspace.RESTAURANT.businessName.includes('Midnight')) {
+            loaded.settingsByWorkspace.RESTAURANT.businessName = 'UJ Kitchen & Bar (Restaurant)';
+          }
+          if (typeof loaded.settingsByWorkspace?.BAR_GRILL?.businessName === 'string' && loaded.settingsByWorkspace.BAR_GRILL.businessName.includes('Midnight')) {
+            loaded.settingsByWorkspace.BAR_GRILL.businessName = 'UJ Kitchen & Bar (Bar)';
+          }
+          if (typeof loaded.cfd?.companyName === 'string' && loaded.cfd.companyName.includes('Midnight')) {
+            loaded.cfd.companyName = 'UJ Kitchen & Bar';
+          }
+          if (typeof loaded.cfd?.welcomeMessage === 'string' && loaded.cfd.welcomeMessage.includes('Midnight')) {
+            loaded.cfd.welcomeMessage = 'Welcome to UJ Kitchen & Bar';
+          }
+          if (typeof loaded.global?.email === 'string' && (loaded.global.email.includes('midnight') || loaded.global.email === 'info@example.com')) {
+            loaded.global.email = 'info@ujkitchen.com';
+          }
+          if (typeof loaded.receipts?.email === 'string' && (loaded.receipts.email.includes('midnight') || loaded.receipts.email === 'info@example.com')) {
+            loaded.receipts.email = 'info@ujkitchen.com';
+          }
+          return loaded;
         }
       }
     } catch (e) {
@@ -260,28 +291,46 @@ class SettingsStore {
         // Debounce backend sync to prevent rapid-fire updates
         if (this._syncTimeout) clearTimeout(this._syncTimeout);
         this._syncTimeout = setTimeout(() => {
-          // Send all nested objects to backend to ensure global sync across all workspaces
-          const payload = {
-            business_name:   state.global?.businessName,
-            currency_symbol: state.global?.currencySymbol,
-            currency_code:   state.global?.currencyCode || 'NGN',
-            tax_rate:        String(state.taxes?.globalTaxRate ?? state.global?.defaultTaxRate ?? 5),
-            phone:           state.global?.phone,
-            email:           state.global?.email,
-            address:         state.global?.address,
-            global:          state.global,
-            settingsByWorkspace: state.settingsByWorkspace,
-            kitchen:         state.kitchen,
-            taxes:           state.taxes,
-            receipts:        state.receipts,
-            hardware:        state.hardware,
-            cfd:             state.cfd,
-          };
-          updateSettings(payload).catch(() => {});
-        }, 2000); // 2-second debounce
+          this.syncToBackendNow().catch(() => {});
+        }, 1500);
       }
     } catch (e) {
       console.warn('Failed to save settings:', e);
+    }
+  }
+
+  async syncToBackendNow() {
+    const state = this.state;
+    if (!state || typeof state !== 'object') return;
+    try {
+      safeSetStorage(STORAGE_KEY, JSON.stringify(state));
+      if (this._syncTimeout) clearTimeout(this._syncTimeout);
+
+      const payload = {
+        business_name:       state.global?.businessName,
+        currency_symbol:     state.global?.currencySymbol,
+        currency_code:       state.global?.currencyCode || 'NGN',
+        tax_rate:            String(state.taxes?.globalTaxRate ?? state.global?.defaultTaxRate ?? 5),
+        phone:               state.global?.phone,
+        email:               state.global?.email,
+        address:             state.global?.address,
+        local_access_url:    state.global?.localAccessUrl,
+        global:              state.global,
+        settingsByWorkspace: state.settingsByWorkspace,
+        kitchen:             state.kitchen,
+        taxes:               state.taxes,
+        receipts:            state.receipts,
+        hardware:            state.hardware,
+        cfd:                 state.cfd,
+      };
+
+      if (isAuthenticated() && getToken()) {
+        const res = await updateSettings(payload);
+        return res;
+      }
+    } catch (e) {
+      console.warn('[SettingsStore] syncToBackendNow failed:', e);
+      throw e;
     }
   }
 
@@ -307,7 +356,9 @@ class SettingsStore {
         const merged = JSON.parse(JSON.stringify(this.state)); // deep clone
 
         // Map flat keys to global settings
-        if (data.business_name)   merged.global.businessName   = data.business_name;
+        if (data.business_name) {
+          merged.global.businessName = data.business_name.includes('Midnight') ? 'UJ Kitchen & Bar' : data.business_name;
+        }
         if (data.currency_symbol) merged.global.currencySymbol = data.currency_symbol;
         if (data.currency_code)   merged.global.currencyCode   = data.currency_code;
         if (data.tax_rate != null) {
@@ -334,6 +385,14 @@ class SettingsStore {
           if (wsData.BAR_GRILL) {
             merged.settingsByWorkspace.BAR_GRILL = { ...merged.settingsByWorkspace.BAR_GRILL, ...wsData.BAR_GRILL };
           }
+        }
+        for (const ws of ['RESTAURANT', 'BAR_GRILL']) {
+          if (!merged.settingsByWorkspace[ws]) merged.settingsByWorkspace[ws] = {};
+          if (data[`${ws}.business_name`]) merged.settingsByWorkspace[ws].businessName = data[`${ws}.business_name`];
+          if (data[`${ws}.phone`]) merged.settingsByWorkspace[ws].phone = data[`${ws}.phone`];
+          if (data[`${ws}.email`]) merged.settingsByWorkspace[ws].email = data[`${ws}.email`];
+          if (data[`${ws}.business_logo`]) merged.settingsByWorkspace[ws].businessLogo = data[`${ws}.business_logo`];
+          if (data[`${ws}.bankDetails`]) merged.settingsByWorkspace[ws].bankDetails = data[`${ws}.bankDetails`];
         }
         if (data.kitchen) merged.kitchen = { ...merged.kitchen, ...data.kitchen };
         if (data.taxes)    merged.taxes    = { ...merged.taxes, ...data.taxes };
@@ -415,10 +474,26 @@ class SettingsStore {
   getGlobal() { return { ...this.state.global }; }
 
   /**
-   * Legacy/alias getter used by header brand, CFD, receipt printer, escpos, settings screen.
-   * Returns the same data as getGlobal() for backwards compatibility.
+   * Workspace-scoped getter for store details.
+   * Resolves businessName, phone, email, businessLogo, and bankDetails from workspace settings,
+   * with fallback to global settings.
    */
-  getGeneral() { return { ...this.state.global }; }
+  getGeneral(workspaceId = null) {
+    const ws = workspaceId || this.getCurrentWorkspace() || 'RESTAURANT';
+    const wsSettings = this.state.settingsByWorkspace[ws] || {};
+    const bank = wsSettings.bankDetails || this.state.global.bankDetails || {};
+    return {
+      ...this.state.global,
+      businessName: wsSettings.businessName || this.state.global.businessName || 'UJ Kitchen & Bar',
+      phone: wsSettings.phone || this.state.global.phone || '',
+      email: wsSettings.email || this.state.global.email || '',
+      businessLogo: wsSettings.businessLogo !== undefined ? wsSettings.businessLogo : (this.state.global.businessLogo || ''),
+      bankDetails: bank,
+      bankName: bank.bankName || this.state.global.bankName || '',
+      accountName: bank.accountName || this.state.global.accountName || '',
+      accountNumber: bank.accountNumber || this.state.global.accountNumber || '',
+    };
+  }
 
   getWorkspaceSettings(workspaceId = null) {
     const ws = workspaceId || this.getCurrentWorkspace();
@@ -482,14 +557,60 @@ class SettingsStore {
     return base;
   }
 
-  // Legacy getters for backwards compatibility
+  // Workspace-aware getters
   getBankDetails(workspaceId = null) {
-    const wsSettings = this.getWorkspaceSettings(workspaceId);
-    return wsSettings.bankDetails || this.state.global.bankDetails || { bankName: '', accountName: '', accountNumber: '' };
+    const ws = workspaceId || this.getCurrentWorkspace();
+    const wsSettings = this.getWorkspaceSettings(ws);
+    if (wsSettings && wsSettings.bankDetails && (wsSettings.bankDetails.bankName || wsSettings.bankDetails.accountNumber)) {
+      return {
+        bankName: wsSettings.bankDetails.bankName || '',
+        accountNumber: wsSettings.bankDetails.accountNumber || '',
+        accountName: wsSettings.bankDetails.accountName || '',
+        showBankDetailsOnCFD: this.state.cfd?.showBankDetailsOnCFD !== false,
+        bankAccounts: [wsSettings.bankDetails],
+      };
+    }
+    const accounts = this.getBankAccounts(ws);
+    const primary = accounts[0] || {};
+    return {
+      bankName: primary.bankName || this.state.global.bankName || this.state.global.bankDetails?.bankName || '',
+      accountNumber: primary.accountNumber || this.state.global.accountNumber || this.state.global.bankDetails?.accountNumber || '',
+      accountName: primary.accountName || this.state.global.accountName || this.state.global.bankDetails?.accountName || '',
+      showBankDetailsOnCFD: this.state.cfd?.showBankDetailsOnCFD !== false,
+      bankAccounts: accounts,
+    };
   }
+
   getBusinessName(workspaceId = null) {
-    const wsSettings = this.getWorkspaceSettings(workspaceId);
-    return wsSettings.businessName || this.state.global.businessName || 'Restaurant';
+    const ws = workspaceId || this.getCurrentWorkspace();
+    if (ws && this.state.settingsByWorkspace[ws]?.businessName) {
+      return this.state.settingsByWorkspace[ws].businessName;
+    }
+    return this.state.global?.businessName || this.getWorkspaceSettings(ws)?.businessName || 'UJ Kitchen & Bar';
+  }
+
+  getPhone(workspaceId = null) {
+    const ws = workspaceId || this.getCurrentWorkspace();
+    if (ws && this.state.settingsByWorkspace[ws]?.phone) {
+      return this.state.settingsByWorkspace[ws].phone;
+    }
+    return this.state.global?.phone || '';
+  }
+
+  getEmail(workspaceId = null) {
+    const ws = workspaceId || this.getCurrentWorkspace();
+    if (ws && this.state.settingsByWorkspace[ws]?.email) {
+      return this.state.settingsByWorkspace[ws].email;
+    }
+    return this.state.global?.email || '';
+  }
+
+  getBusinessLogo(workspaceId = null) {
+    const ws = workspaceId || this.getCurrentWorkspace();
+    if (ws && this.state.settingsByWorkspace[ws]?.businessLogo) {
+      return this.state.settingsByWorkspace[ws].businessLogo;
+    }
+    return this.state.global?.businessLogo || '';
   }
   getReceiptHeader() { return this.state.receipts?.headerMessage || ''; }
   getReceiptFooter() { return this.state.receipts?.footerMessage || ''; }
@@ -527,8 +648,17 @@ class SettingsStore {
   }
 
   updateWorkspaceSettings(workspaceId, updates) {
-    if (!workspaceId) workspaceId = this.getCurrentWorkspace();
-    if (!workspaceId || !this.state.settingsByWorkspace[workspaceId]) {
+    if (!workspaceId || workspaceId === 'ALL' || workspaceId === 'GLOBAL') {
+      for (const ws of ['RESTAURANT', 'BAR_GRILL']) {
+        if (this.state.settingsByWorkspace[ws]) {
+          this.state.settingsByWorkspace[ws] = { ...this.state.settingsByWorkspace[ws], ...updates };
+        }
+      }
+      this._notify();
+      updateSettings({ settingsByWorkspace: this.state.settingsByWorkspace }).catch(() => {});
+      return;
+    }
+    if (!this.state.settingsByWorkspace[workspaceId]) {
       console.warn('[SettingsStore] Cannot update settings for unknown workspace:', workspaceId);
       return;
     }
@@ -631,26 +761,50 @@ class SettingsStore {
     return !!this.state.cfd.qrEnabled;
   }
 
-  getBankDetails() {
-    const wsSettings = this.getWorkspaceSettings();
-    if (wsSettings && wsSettings.bankDetails && wsSettings.bankDetails.bankName) {
-      return {
-        bankName: wsSettings.bankDetails.bankName || '',
-        accountNumber: wsSettings.bankDetails.accountNumber || '',
-        accountName: wsSettings.bankDetails.accountName || '',
-        showBankDetailsOnCFD: this.state.cfd.showBankDetailsOnCFD !== false,
-        bankAccounts: [wsSettings.bankDetails],
+  /**
+   * Workspace-scoped update for store details (businessName, phone, email, businessLogo, bankDetails).
+   */
+  updateGeneralForWorkspace(workspaceId, updates = {}) {
+    const ws = workspaceId || this.getCurrentWorkspace() || 'RESTAURANT';
+    if (!this.state.settingsByWorkspace[ws]) {
+      this.state.settingsByWorkspace[ws] = {};
+    }
+    const existing = this.state.settingsByWorkspace[ws];
+    const existingBank = existing.bankDetails || this.state.global.bankDetails || {};
+    
+    let bankDetails = existing.bankDetails || { ...existingBank };
+    if (updates.bankDetails) {
+      bankDetails = { ...updates.bankDetails };
+    } else if (updates.bankName !== undefined || updates.accountName !== undefined || updates.accountNumber !== undefined) {
+      bankDetails = {
+        bankName: updates.bankName !== undefined ? updates.bankName : (existingBank.bankName || ''),
+        accountName: updates.accountName !== undefined ? updates.accountName : (existingBank.accountName || ''),
+        accountNumber: updates.accountNumber !== undefined ? updates.accountNumber : (existingBank.accountNumber || ''),
       };
     }
-    const accounts = this.getBankAccounts();
-    const primary = accounts[0] || {};
-    return {
-      bankName: primary.bankName || this.state.global.bankName || '',
-      accountNumber: primary.accountNumber || this.state.global.accountNumber || '',
-      accountName: primary.accountName || this.state.global.accountName || '',
-      showBankDetailsOnCFD: this.state.cfd.showBankDetailsOnCFD !== false,
-      bankAccounts: accounts,
+
+    const wsUpdates = {
+      ...(updates.businessName !== undefined && { businessName: updates.businessName }),
+      ...(updates.phone !== undefined && { phone: updates.phone }),
+      ...(updates.email !== undefined && { email: updates.email }),
+      ...(updates.businessLogo !== undefined && { businessLogo: updates.businessLogo }),
+      bankDetails,
     };
+
+    this.state.settingsByWorkspace[ws] = {
+      ...this.state.settingsByWorkspace[ws],
+      ...wsUpdates,
+    };
+
+    // If updating current active workspace or RESTAURANT, keep global state in sync for fallbacks
+    if (ws === (this.getCurrentWorkspace() || 'RESTAURANT')) {
+      this.state.global = {
+        ...this.state.global,
+        ...wsUpdates,
+      };
+    }
+    this._notify();
+    updateSettings({ settingsByWorkspace: this.state.settingsByWorkspace }).catch(() => {});
   }
 
   getBankAccounts(workspaceId = null) {

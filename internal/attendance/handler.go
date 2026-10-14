@@ -431,6 +431,12 @@ func (h *Handler) ClockInOverride(c *fiber.Ctx) error {
 	if targetStaff == nil {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "Staff member not found"})
 	}
+	if strings.EqualFold(targetStaff.Role, string(models.RoleSuperadmin)) {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"error":   "CANNOT_OVERRIDE_SUPERADMIN",
+			"message": "Superadmin profile cannot be overridden for clock-in",
+		})
+	}
 	if targetStaff.Status != "active" {
 		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
 			"error":   "ACCOUNT_INACTIVE",

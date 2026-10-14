@@ -1,6 +1,6 @@
 /**
  * screens/login.js — Employee PIN Login Screen
- * Design source: employee_pin_login/code.html (Midnight Service Design DNA)
+ * Design source: employee_pin_login/code.html (UJ Kitchen & Bar Design DNA)
  *
  * Flow:
  *   1. User selector (dropdown list of staff with shift schedule)
@@ -513,6 +513,9 @@ function showAdminOverrideModal(el) {
   modal.style.width = '100%';
   modal.style.boxShadow = 'var(--shadow-modal)';
 
+  const currentRoster = buildStaffRoster();
+  const overrideCandidates = currentRoster.filter(s => String(s.role || '').toUpperCase() !== 'SUPERADMIN');
+
   modal.innerHTML = `
     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
       <div style="display:flex; align-items:center; gap:8px;">
@@ -531,9 +534,9 @@ function showAdminOverrideModal(el) {
     <div style="margin-bottom:14px;">
       <label style="display:block; font-size:11px; font-weight:600; text-transform:uppercase; color:var(--color-on-surface-variant); margin-bottom:6px;">Staff Member</label>
       <select id="override-staff-select" class="form-input" style="width:100%; height:42px; border-radius:8px; padding:0 12px; background:var(--color-surface-container-high); color:var(--color-on-surface); border:1px solid var(--color-surface-variant); font-size:14px;">
-        ${staffRoster.map(s => `
+        ${overrideCandidates.length > 0 ? overrideCandidates.map(s => `
           <option value="${s.id}">${s.name} (${s.role})</option>
-        `).join('')}
+        `).join('') : '<option value="" disabled selected>No eligible staff available</option>'}
       </select>
     </div>
 

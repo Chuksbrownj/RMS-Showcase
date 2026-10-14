@@ -13,7 +13,7 @@ import { staffStore } from '../staffStore.js';
 import { getRole, getWorkspaceId, getCurrentUser } from '../auth.js';
 import { dashboardStore } from '../dashboardStore.js';
 import { kdsStore } from '../kdsStore.js';
-import { posStore } from '../posStore.js';
+import { posStore, triggerDirectPoleDisplay } from '../posStore.js';
 import { resolveItemImage, imgErrorHandler } from '../utils/itemImage.js';
 import { transactionStore } from '../transactionStore.js';
 import { tableStore } from '../tableStore.js';
@@ -1227,6 +1227,7 @@ function renderCart(targetEl) {
       ${hasOpenTab ? `<button id="pos-settle-bill-btn" class="btn btn-secondary btn-full" style="margin-top:8px; color:#FFB703; border-color:rgba(255,184,0,0.4);"><span class="material-symbols-outlined" style="font-size:18px;">receipt_long</span> Settle Open Bill</button>` : ''}
     `;
     bindFooterEvents(footer, container);
+    triggerDirectPoleDisplay("0.00");
     return;
   }
 
@@ -1263,6 +1264,10 @@ function renderCart(targetEl) {
   const discounted = subtotal - discountAmount;
   const tax = taxInclusive ? 0 : Number((discounted * (taxRate / 100)).toFixed(2));
   const total = Number((discounted + tax).toFixed(2));
+
+  // Direct hardware pole display update for local EPOS station
+  const pStr = total > 0 ? total.toFixed(2) : (cart.length === 0 ? "0.00" : String(total || "0.00"));
+  triggerDirectPoleDisplay(pStr);
 
   if (amountPaid === null || amountPaid < total) {
     amountPaid = total;

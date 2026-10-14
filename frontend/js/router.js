@@ -41,16 +41,27 @@ export function initRouter() {
 /* ── Private ─────────────────────────────────────────────────────────── */
 
 function _handleRoute() {
-  const hash = window.location.hash.replace(/^#\/?/, '') || 'login';
+  const urlParams = new URLSearchParams(window.location.search);
+  const isCfdMode = urlParams.get('cfd') === '1' || urlParams.get('is_cfd') === '1' || urlParams.get('mode') === 'cfd';
+  
+  let hash = window.location.hash.replace(/^#\/?/, '');
+  if (isCfdMode) {
+    hash = 'cfd';
+    if (window.location.hash !== '#/cfd') {
+      window.location.hash = '#/cfd';
+    }
+  } else if (!hash) {
+    hash = 'login';
+  }
 
-  // Auth gate — unauthenticated users always go to login
+  // Auth gate — unauthenticated users always go to login (CFD is public)
   if (hash !== 'login' && hash !== 'cfd' && !isAuthenticated()) {
     navigate('login');
     return;
   }
 
   // Already on login but authenticated → restore last route or redirect to role home
-  if (hash === 'login' && isAuthenticated()) {
+  if (hash === 'login' && isAuthenticated() && !isCfdMode) {
     try {
       const savedRoute = localStorage.getItem('rms_current_route');
       if (savedRoute && routes[savedRoute] && savedRoute !== 'login' && savedRoute !== 'cfd') {
@@ -111,6 +122,11 @@ function _handleRoute() {
   } catch (err) {
     console.error(`[Router] Error mounting screen #${hash}:`, err);
     renderScreenCrashFallback(screenEl, hash, err);
+  }
+
+  // Ensure global UI shell elements (sidebar, top-header) adapt immediately to active route
+  if (typeof window.updateGlobalUI === 'function') {
+    window.updateGlobalUI();
   }
 
   // Update sidebar nav active state

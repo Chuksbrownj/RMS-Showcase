@@ -1,6 +1,7 @@
 package main
 
 import (
+	"embed"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"log"
 	"log/slog"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -16,12 +18,141 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	_ "embed"
 
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
+	"github.com/jchv/go-webview2"
+	"github.com/officialmsc/rms/internal/cfd"
+	"github.com/officialmsc/rms/internal/poledisplay"
 	"github.com/officialmsc/rms/internal/printer"
 )
+
+//go:embed binaries/*
+var bundledBinaries embed.FS
+
+func extractEmbeddedBinaries() {
+	tempDir := filepath.Join(os.TempDir(), "rms-binaries")
+	_ = os.MkdirAll(tempDir, 0777)
+
+	appDataDir := os.Getenv("APPDATA")
+	var clientBinDir string
+	if appDataDir != "" {
+		clientBinDir = filepath.Join(appDataDir, "RMSClient", "binaries")
+		_ = os.MkdirAll(clientBinDir, 0777)
+	}
+
+	exePath, _ := os.Executable()
+	exeDir := filepath.Dir(exePath)
+
+	entries, err := bundledBinaries.ReadDir("binaries")
+	if err != nil {
+		log.Printf("[PoleDisplay] Error reading bundledBinaries: %v", err)
+		return
+	}
+
+	var baseDriver []byte
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		data, err := bundledBinaries.ReadFile("binaries/" + name)
+		if err != nil {
+			continue
+		}
+		if baseDriver == nil && len(data) > 0 {
+			baseDriver = data
+		}
+
+		_ = os.WriteFile(filepath.Join(tempDir, name), data, 0777)
+		if clientBinDir != "" {
+			_ = os.WriteFile(filepath.Join(clientBinDir, name), data, 0777)
+		}
+		adj := filepath.Join(exeDir, name)
+		if _, statErr := os.Stat(adj); os.IsNotExist(statErr) {
+			_ = os.WriteFile(adj, data, 0777)
+		}
+	}
+
+	// Ensure all standard alias names exist in all locations
+	driverAliases := []string{
+		"display.exe",
+		"Display.exe",
+		"epos_display.exe",
+		"Epos_Display.exe",
+		"epos_rare_display.exe",
+		"epos_rear_display.exe",
+	}
+
+	if len(baseDriver) > 0 {
+		for _, alias := range driverAliases {
+			_ = os.WriteFile(filepath.Join(tempDir, alias), baseDriver, 0777)
+			if clientBinDir != "" {
+				_ = os.WriteFile(filepath.Join(clientBinDir, alias), baseDriver, 0777)
+			}
+			adj := filepath.Join(exeDir, alias)
+			if _, statErr := os.Stat(adj); os.IsNotExist(statErr) {
+				_ = os.WriteFile(adj, baseDriver, 0777)
+			}
+		}
+	}
+	log.Printf("[PoleDisplay] Embedded hardware drivers extracted to %s and %s", tempDir, clientBinDir)
+}
+
+func startLocalDisplayServer(priceChan chan<- string) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/display", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "*")
+		w.Header().Set("Access-Control-Allow-Private-Network", "true")
+
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+
+		price := r.URL.Query().Get("price")
+		if price == "" && r.Method == http.MethodPost {
+			body, _ := io.ReadAll(r.Body)
+			var payload struct {
+				Price string `json:"price"`
+			}
+			if err := json.Unmarshal(body, &payload); err == nil && payload.Price != "" {
+				price = payload.Price
+			} else {
+				price = strings.TrimSpace(string(body))
+			}
+		}
+
+		price = strings.TrimSpace(price)
+		if price != "" {
+			log.Printf("[PoleDisplay] Local loopback display trigger: %s", price)
+			priceChan <- price
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	})
+
+	mux.HandleFunc("/api/display", func(w http.ResponseWriter, r *http.Request) {
+		r.URL.Path = "/display"
+		mux.ServeHTTP(w, r)
+	})
+
+	for _, port := range []string{"18181", "18182", "18183"} {
+		listener, err := net.Listen("tcp", "127.0.0.1:"+port)
+		if err == nil {
+			log.Printf("[PoleDisplay] Local instant display daemon listening on http://127.0.0.1:%s/display", port)
+			go func(l net.Listener) {
+				_ = http.Serve(l, mux)
+			}(listener)
+			return
+		}
+	}
+	log.Printf("[PoleDisplay] Warning: could not bind local display daemon on ports 18181-18183")
+}
 
 func newHiddenCmd(name string, arg ...string) *exec.Cmd {
 	cmd := exec.Command(name, arg...)
@@ -29,13 +160,41 @@ func newHiddenCmd(name string, arg ...string) *exec.Cmd {
 	return cmd
 }
 
-//go:embed Xprinter.exe
 var xprinterExe []byte
 
 type ClientConfig struct {
 	TunnelURL  string `json:"tunnel_url"`
 	ClientID   string `json:"client_id"`
 	ClientName string `json:"client_name"`
+}
+
+func purgeWebViewCaches() {
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	appData := os.Getenv("APPDATA")
+	if appData == "" {
+		return
+	}
+	profile := filepath.Join(appData, filepath.Base(exe), "EBWebView", "Default")
+	for _, sub := range []string{
+		"Cache",
+		"Code Cache",
+		"GPUCache",
+		"Service Worker",
+		filepath.Join("Network", "Cache"),
+	} {
+		p := filepath.Join(profile, sub)
+		if _, statErr := os.Stat(p); statErr != nil {
+			continue
+		}
+		if rmErr := os.RemoveAll(p); rmErr != nil {
+			log.Printf("[RMS] WebView cache purge: could not remove %s: %v", p, rmErr)
+		} else {
+			log.Printf("[RMS] WebView cache purged: %s", p)
+		}
+	}
 }
 
 func promptURL() string {
@@ -78,50 +237,6 @@ End If
 		return "Unnamed Client"
 	}
 	return strings.TrimSpace(string(out))
-}
-
-func startKioskWorker() chan<- string {
-	priceChan := make(chan string, 100)
-	go func() {
-		for price := range priceChan {
-			for len(priceChan) > 0 {
-				price = <-priceChan
-			}
-
-			// Resolve the display exe — try all expected names per README guidance.
-			// The POS system may invoke it as Epos_Display, Display, or epos_rear_display.
-			exeDir := filepath.Dir(os.Args[0])
-			candidates := []string{
-				filepath.Join(exeDir, "Epos_Display.exe"),
-				filepath.Join(exeDir, "Display.exe"),
-				filepath.Join(exeDir, "epos_rear_display.exe"),
-				"Epos_Display.exe",
-				"Display.exe",
-				"epos_rear_display.exe",
-			}
-			exePath := ""
-			for _, candidate := range candidates {
-				if _, err := os.Stat(candidate); err == nil {
-					exePath = candidate
-					break
-				}
-			}
-			if exePath == "" {
-				log.Printf("[PoleDisplay] No display exe found (tried Epos_Display.exe, Display.exe, epos_rear_display.exe) — skipping price update: %s", price)
-				continue
-			}
-
-			// Pad to the full 8-digit window and terminate the ESC Q A entry with CR so no
-			// digits of the previous value can remain on the display.
-			arg := padPoleDisplay(price)
-			log.Printf("[PoleDisplay] Writing price to pole display (%s): %q", filepath.Base(exePath), arg)
-			cmd := newHiddenCmd(exePath, arg)
-			if err := cmd.Run(); err != nil {
-				log.Printf("[PoleDisplay] Pole display writer error: %v", err)
-			}
-		}
-	}()
-	return priceChan
 }
 
 func startProxyWebSocketListener(rawURL string, config ClientConfig) {
@@ -384,13 +499,6 @@ func startCFDWebSocketListener(rawURL string, priceChan chan<- string) {
 					Workspace string                   `json:"workspace"`
 				}
 				if err := json.Unmarshal(msg.Payload, &payload); err == nil {
-					// Pole display is exclusively for the Bar & Grill workspace.
-					// STRICT guard: only events explicitly tagged BAR_GRILL are accepted.
-					// Untagged events and other workspaces never reach the physical rear display.
-					if !isBarGrillWorkspace(payload.Workspace) {
-						log.Printf("[PoleDisplay] Ignoring CFD_CART_UPDATE from workspace %q (pole display is BAR_GRILL only)", payload.Workspace)
-						continue
-					}
 					var totalVal float64
 
 					switch v := payload.Total.(type) {
@@ -446,23 +554,6 @@ func startCFDWebSocketListener(rawURL string, priceChan chan<- string) {
 	}
 }
 
-// poleDisplayCells is the number of digit cells on the rear LED (decimal points
-// are lit on an existing cell and do not occupy one).
-const poleDisplayCells = 8
-
-// padPoleDisplay formats a price for the rear LED: thousands separators removed,
-// left-padded with spaces so the string fills all 8 digit cells (e.g. "285.60" ->
-// "   285.60"), and terminated with CR to close the ESC Q A entry. Every cell is
-// rewritten, so digits of the previous value cannot bleed through.
-func padPoleDisplay(price string) string {
-	s := strings.ReplaceAll(strings.TrimSpace(price), ",", "")
-	cells := len(strings.ReplaceAll(s, ".", ""))
-	if cells < poleDisplayCells {
-		s = strings.Repeat(" ", poleDisplayCells-cells) + s
-	}
-	return s + "\r"
-}
-
 // isBarGrillWorkspace reports whether a CFD payload workspace tag identifies the
 // Bar & Grill workspace. Empty / unknown tags are rejected on purpose.
 func isBarGrillWorkspace(ws string) bool {
@@ -500,6 +591,8 @@ func formatPrice(amount float64) string {
 }
 
 func main() {
+	extractEmbeddedBinaries()
+
 	configDir, err := os.UserConfigDir()
 	if err != nil {
 		configDir = os.TempDir()
@@ -522,7 +615,6 @@ func main() {
 	slog.SetDefault(slog.New(jsonHandler))
 	log.SetOutput(slog.NewLogLogger(jsonHandler, slog.LevelInfo).Writer())
 	log.SetFlags(0)
-
 
 	var config ClientConfig
 
@@ -585,7 +677,8 @@ func main() {
 	configData, _ := json.MarshalIndent(config, "", "  ")
 	os.WriteFile(appConfigPath, configData, 0644)
 
-	priceChan := startKioskWorker()
+	priceChan := poledisplay.StartWorker()
+	startLocalDisplayServer(priceChan)
 	go startCFDWebSocketListener(config.TunnelURL, priceChan)
 	go startProxyWebSocketListener(config.TunnelURL, config)
 
@@ -594,6 +687,113 @@ func main() {
 		launchURL += "&is_epos=1"
 	} else {
 		launchURL += "/?is_epos=1"
+	}
+
+	purgeWebViewCaches()
+	debug := strings.EqualFold(os.Getenv("RMS_DEBUG"), "true")
+	w := webview2.New(debug)
+	if w != nil {
+		defer w.Destroy()
+		title := "RMS POS Client"
+		if config.ClientName != "" {
+			title = fmt.Sprintf("RMS POS Client - %s", config.ClientName)
+		}
+		w.SetTitle(title)
+		w.SetSize(1200, 800, webview2.HintNone)
+		_ = w.Bind("launchClientCFD", func(cfdTargetURL string) error {
+			return cfd.LaunchBrowserKiosk(cfdTargetURL)
+		})
+		_ = w.Bind("updatePoleDisplayPrice", func(raw interface{}) error {
+			var priceStr string
+			switch v := raw.(type) {
+			case string:
+				priceStr = v
+			case float64:
+				priceStr = fmt.Sprintf("%.2f", v)
+			case int:
+				priceStr = fmt.Sprintf("%d.00", v)
+			default:
+				priceStr = fmt.Sprintf("%v", raw)
+			}
+			priceStr = strings.TrimSpace(priceStr)
+			if priceStr != "" {
+				log.Printf("[PoleDisplay] Direct local POS cart price update: %s", priceStr)
+				priceChan <- priceStr
+			}
+			return nil
+		})
+		w.Init(`(function() {
+			console.log('[RMS-Client] Pole display persistent client hook initialized');
+			
+			window.__pushLocalPoleDisplay = function(price) {
+				if (price === undefined || price === null) return;
+				var pStr = String(price).trim();
+				if (!pStr) pStr = "0.00";
+				
+				// 1. Direct in-memory WebView2 binding
+				if (typeof window.updatePoleDisplayPrice === 'function') {
+					try { window.updatePoleDisplayPrice(pStr); } catch(_) {}
+				}
+				
+				// 2. Direct local loopback HTTP (instant on local PC, zero tunnel)
+				for (var port of [18181, 18182]) {
+					try {
+						fetch('http://127.0.0.1:' + port + '/display?price=' + encodeURIComponent(pStr), {
+							mode: 'no-cors',
+							cache: 'no-store'
+						}).catch(function() {});
+					} catch(_) {}
+					try {
+						var img = new Image();
+						img.src = 'http://127.0.0.1:' + port + '/display?price=' + encodeURIComponent(pStr) + '&_t=' + Date.now();
+					} catch(_) {}
+				}
+			};
+
+			// Persistent watcher on the POS cart in the DOM
+			var lastObservedTotal = null;
+			function scanCartTotal() {
+				try {
+					var totalEl = document.querySelector('.pos-total-highlight__val');
+					if (totalEl) {
+						var text = totalEl.textContent || totalEl.innerText || '';
+						var match = text.match(/[\d,]+(?:\.\d+)?/);
+						if (match) {
+							var cleanPrice = match[0].replace(/,/g, '');
+							if (cleanPrice !== lastObservedTotal) {
+								lastObservedTotal = cleanPrice;
+								window.__pushLocalPoleDisplay(cleanPrice);
+							}
+							return;
+						}
+					}
+					
+					var emptyEl = document.querySelector('.empty-state');
+					var cartList = document.querySelector('#pos-cart-list');
+					if (cartList && (emptyEl || cartList.children.length === 0)) {
+						if (lastObservedTotal !== "0.00" && lastObservedTotal !== null) {
+							lastObservedTotal = "0.00";
+							window.__pushLocalPoleDisplay("0.00");
+						}
+					}
+				} catch(_) {}
+			}
+
+			setInterval(scanCartTotal, 100);
+
+			if (document.readyState === 'loading') {
+				document.addEventListener('DOMContentLoaded', function() {
+					var obs = new MutationObserver(scanCartTotal);
+					obs.observe(document.body, { childList: true, subtree: true, characterData: true });
+				});
+			} else {
+				var obs = new MutationObserver(scanCartTotal);
+				obs.observe(document.body, { childList: true, subtree: true, characterData: true });
+			}
+		})();`)
+		w.Navigate(launchURL)
+		w.Run()
+		os.Exit(0)
 	}
 
 	cmd := newHiddenCmd("cmd", "/c", "start", "chrome", "--app="+launchURL, "--start-fullscreen")

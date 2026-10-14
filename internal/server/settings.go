@@ -6,13 +6,11 @@ import (
 	"log"
 	"net"
 	"os"
-	"os/exec"
-	"path/filepath"
-	"runtime"
 	"strings"
 
 	"github.com/gofiber/fiber/v2"
 
+	"github.com/officialmsc/rms/internal/cfd"
 	"github.com/officialmsc/rms/internal/database"
 	"github.com/officialmsc/rms/internal/middleware"
 	wshub "github.com/officialmsc/rms/internal/websocket"
@@ -341,65 +339,24 @@ func (h *SettingsHandler) LaunchCFD(c *fiber.Ctx) error {
 		return -1
 	}, terminalID)
 
-	exe, err := os.Executable()
-	if err == nil && (strings.Contains(strings.ToLower(exe), "rms-native") || strings.Contains(strings.ToLower(exe), "rms-native-standalone")) {
-		args := []string{"-cfd", "-cfd-ws", workspace}
-		if terminalID != "" {
-			args = append(args, "-cfd-terminal", terminalID)
-		}
-		cmd := exec.Command(exe, args...)
-		if cmd.Start() == nil {
-			return c.JSON(fiber.Map{
-				"success":    true,
-				"message":    "CFD Launched natively without URL bar",
-				"workspace":  workspace,
-				"terminal_id": terminalID,
-			})
-		}
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8080"
+	}
+	cfdURL, err := cfd.LaunchNativeCFD(port, workspace, terminalID)
+	if err != nil {
+		log.Printf("[CFD] LaunchNativeCFD failed: %v", err)
+		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": err.Error()})
 	}
 
-	host := c.Hostname()
-	url := fmt.Sprintf("http://%s/?fresh=1&workspace=%s&terminalId=%s#/cfd", host, workspace, terminalID)
-
-	var launched bool
-	if runtime.GOOS == "windows" {
-		edgeCmd := exec.Command("cmd", "/c", "start", "", "msedge",
-			"--window-position=1366,0",
-			"--kiosk",
-			"--disable-infobars",
-			"--user-data-dir="+filepath.Join(os.TempDir(), "rms_cfd_profile"),
-			url,
-		)
-		if err := edgeCmd.Start(); err == nil {
-			launched = true
-		}
-		if !launched {
-			chromeCmd := exec.Command("cmd", "/c", "start", "", "chrome",
-				"--window-position=1366,0",
-				"--kiosk",
-				"--disable-infobars",
-				"--user-data-dir="+filepath.Join(os.TempDir(), "rms_cfd_profile"),
-				url,
-			)
-			if chromeErr := chromeCmd.Start(); chromeErr != nil {
-				return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": chromeErr.Error()})
-			}
-		}
-	} else if runtime.GOOS == "darwin" {
-		cmd := exec.Command("open", "-a", "Google Chrome", "--args",
-			"--app="+url, "--no-first-run", "--disable-infobars")
-		if err := cmd.Start(); err != nil {
-			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
-		}
-	} else {
-		cmd := exec.Command("google-chrome",
-			"--kiosk", "--no-first-run", "--disable-infobars", url)
-		if err := cmd.Start(); err != nil {
-			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
-		}
-	}
-
-	return c.JSON(fiber.Map{"success": true, "message": "CFD launched in Kiosk Mode"})
+	return c.JSON(fiber.Map{
+		"success":     true,
+		"status":      "launched",
+		"message":     "CFD launched cleanly in Kiosk Mode",
+		"url":         cfdURL,
+		"workspace":   workspace,
+		"terminal_id": terminalID,
+	})
 }
 
 type aiToggleRequest struct {
