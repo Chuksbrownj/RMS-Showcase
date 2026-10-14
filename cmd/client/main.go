@@ -691,6 +691,12 @@ func main() {
 
 	purgeWebViewCaches()
 	debug := strings.EqualFold(os.Getenv("RMS_DEBUG"), "true")
+	// WebView2 follows Chromium's autoplay policy, which keeps Web Audio muted
+	// until the operator clicks. Set this before the environment is created so
+	// the frontend's launch chime and ready beep can play unattended.
+	if os.Getenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") == "" {
+		os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--autoplay-policy=no-user-gesture-required")
+	}
 	w := webview2.New(debug)
 	if w != nil {
 		defer w.Destroy()
@@ -796,9 +802,11 @@ func main() {
 		os.Exit(0)
 	}
 
-	cmd := newHiddenCmd("cmd", "/c", "start", "chrome", "--app="+launchURL, "--start-fullscreen")
+	// The external-browser fallback renders the same UI, so it needs the same
+	// autoplay relaxation or the launch chime stays muted until the first click.
+	cmd := newHiddenCmd("cmd", "/c", "start", "chrome", "--app="+launchURL, "--start-fullscreen", "--autoplay-policy=no-user-gesture-required")
 	if err := cmd.Run(); err != nil {
-		newHiddenCmd("cmd", "/c", "start", "msedge", "--app="+launchURL, "--start-fullscreen").Run()
+		newHiddenCmd("cmd", "/c", "start", "msedge", "--app="+launchURL, "--start-fullscreen", "--autoplay-policy=no-user-gesture-required").Run()
 	}
 
 	select {}

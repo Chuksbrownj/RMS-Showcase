@@ -148,10 +148,8 @@ func (h *Handler) ClockIn(c *fiber.Ctx) error {
 	// Staff Management / Salary & Lateness view to redraw immediately instead of
 	// waiting for the superadmin to navigate or refresh.
 	if h.hub != nil {
-		msg := fmt.Sprintf("Staff member %s clocked in", req.UserID)
-		if shift.IsLate {
-			msg = fmt.Sprintf("Staff member %s clocked in %d min late", req.UserID, shift.LatenessMins)
-		}
+		staffName := h.svc.staffName(req.UserID)
+		msg := staffClockInMessage(staffName, shift.IsLate, shift.LatenessMins)
 		clockNotif := models.Notification{
 			ID:            uuid.NewString(),
 			Type:          "staff",
@@ -166,6 +164,7 @@ func (h *Handler) ClockIn(c *fiber.Ctx) error {
 			h.hub.BroadcastStaffUpdated(fiber.Map{
 				"reason":        "LATE_CLOCK_IN",
 				"staff_id":      req.UserID,
+				"staff_name":    staffName,
 				"lateness_mins": shift.LatenessMins,
 				"shift_id":      shift.ID,
 			})

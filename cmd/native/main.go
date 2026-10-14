@@ -46,6 +46,18 @@ import (
 
 var embeddedEnv string
 
+// hideWindowAttr detaches a spawned helper from any console. The app itself is
+// built with -H windowsgui (no console), so any console-subsystem child
+// (whatsapp-agent-desktop.exe, node.exe, cloudflared.exe) would otherwise get a
+// fresh console window allocated on screen. HideWindow alone is not enough on
+// every Windows build, hence CREATE_NO_WINDOW as well.
+func hideWindowAttr() *syscall.SysProcAttr {
+	return &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: 0x08000000, // CREATE_NO_WINDOW
+	}
+}
+
 //go:embed binaries/*
 var bundledBinaries embed.FS
 
@@ -90,6 +102,7 @@ func launchBrowser(url string, quit chan<- os.Signal, isCFD bool) {
 	w := webview2.New(debug)
 	defer w.Destroy()
 	w.SetTitle("RMS POS System")
+	// Start with a reasonable size; will be maximized below via Win32 ShowWindow.
 	w.SetSize(1200, 800, webview2.HintNone)
 
 	priceChan := poledisplay.StartWorker()
@@ -106,16 +119,25 @@ func launchBrowser(url string, quit chan<- os.Signal, isCFD bool) {
 
 	w.Navigate(url)
 
+	user32 := syscall.NewLazyDLL("user32.dll")
+	setWindowPos := user32.NewProc("SetWindowPos")
+	showWindow := user32.NewProc("ShowWindow")
+
 	if isCFD {
 		w.Dispatch(func() {
 			hwnd := w.Window()
 			if hwnd != nil {
-				user32 := syscall.NewLazyDLL("user32.dll")
-				setWindowPos := user32.NewProc("SetWindowPos")
-				showWindow := user32.NewProc("ShowWindow")
-
 				setWindowPos.Call(uintptr(hwnd), 0, 1366, 0, 1366, 768, 4)
-				showWindow.Call(uintptr(hwnd), 3)
+				showWindow.Call(uintptr(hwnd), 3) // SW_MAXIMIZE
+			}
+		})
+	} else {
+		// Normal POS mode: maximise the window on the primary monitor immediately.
+		// SW_MAXIMIZE = 3 — fills the screen excluding the taskbar.
+		w.Dispatch(func() {
+			hwnd := w.Window()
+			if hwnd != nil {
+				showWindow.Call(uintptr(hwnd), 3) // SW_MAXIMIZE = 3
 			}
 		})
 	}
@@ -127,7 +149,19 @@ func launchBrowser(url string, quit chan<- os.Signal, isCFD bool) {
 	quit <- syscall.SIGTERM
 }
 
+
 func main() {
+	// Console window is suppressed at link-time via -H windowsgui (see build command).
+	// No runtime console-hide hack needed.
+
+	// WebView2 follows Chromium's autoplay policy, which keeps Web Audio muted
+	// until the operator clicks. That would swallow the launch chime and the
+	// ready beep on an unattended terminal, so allow audio without a gesture.
+	// Must be set before the WebView2 environment is created (webview2.New).
+	if os.Getenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") == "" {
+		os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--autoplay-policy=no-user-gesture-required")
+	}
+
 	cfdMode := false
 	cfdWorkspace := "RESTAURANT"
 	cfdTerminal := ""
@@ -244,13 +278,39 @@ func main() {
 		return filepath.Join(exeDir, p)
 	}
 
-	// Setup structured JSON logger
+	// Setup structured JSON logger — log to file only. The app runs windowless,
+	// so this file is the ONLY record of what happened; open it in Notepad when
+	// troubleshooting. Every startup writes its own path as the first line.
+	openAppend := func(path string) *os.File {
+		if dir := filepath.Dir(path); dir != "" && dir != "." {
+			if mkErr := os.MkdirAll(dir, 0755); mkErr != nil {
+				return nil
+			}
+		}
+		f, openErr := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0666)
+		if openErr != nil {
+			return nil
+		}
+		return f
+	}
+
 	logPath := absFromExe("rms_server.log")
-	var logWriter io.Writer = os.Stdout
-	logFile, err := os.OpenFile(logPath, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0666)
-	if err == nil {
+	logFile := openAppend(logPath)
+	if logFile == nil {
+		// Read-only install folder (e.g. Program Files) — fall back to the
+		// per-user app data folder so errors are never silently discarded.
+		if cfgDir, cerr := os.UserConfigDir(); cerr == nil {
+			fallback := filepath.Join(cfgDir, "RMS", "rms_server.log")
+			if f := openAppend(fallback); f != nil {
+				logFile, logPath = f, fallback
+			}
+		}
+	}
+
+	var logWriter io.Writer = io.Discard
+	if logFile != nil {
 		defer logFile.Close()
-		logWriter = io.MultiWriter(os.Stdout, logFile)
+		logWriter = logFile
 	}
 
 	jsonHandler := slog.NewJSONHandler(logWriter, &slog.HandlerOptions{
@@ -262,10 +322,9 @@ func main() {
 	log.SetOutput(slog.NewLogLogger(jsonHandler, slog.LevelInfo).Writer())
 	log.SetFlags(0) // Remove standard log timestamps since slog provides them
 
-	if err != nil {
-		log.Printf("[RMS] Warning: could not open log file %s: %v", logPath, err)
+	if logFile != nil {
+		log.Printf("[RMS] Log file: %s", logPath)
 	}
-	log.Printf("[RMS] Log file: %s", logPath)
 
 	cfg := config.Load()
 	if err := cfg.Validate(); err != nil {
@@ -403,6 +462,7 @@ func main() {
 	if aiPath != "" && !anotherInstanceRunning {
 		log.Printf("[RMS] Starting WhatsApp AI agent (%s) [cwd=%s]", aiPath, sidecarDir)
 		aiCmd = exec.Command(aiPath)
+		aiCmd.SysProcAttr = hideWindowAttr()
 		aiCmd.Dir = sidecarDir
 		aiCmd.Env = buildAiEnv(sidecarDir, backendPort)
 		aiCmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
@@ -497,6 +557,7 @@ func main() {
 				}
 				time.Sleep(2 * time.Second)
 				cmd := exec.Command(aiPath)
+				cmd.SysProcAttr = hideWindowAttr()
 				cmd.Dir = sidecarDir
 				cmd.Env = buildAiEnv(sidecarDir, backendPort)
 				cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
@@ -687,7 +748,7 @@ func main() {
 	}()
 
 	// This blocks the main thread until the window is closed
-	launchBrowser(fmt.Sprintf("http://localhost:%s/?cb=%d", cfg.Port, time.Now().UnixNano()), quit, false)
+	launchBrowser(fmt.Sprintf("http://localhost:%s/?is_epos=1&cb=%d", cfg.Port, time.Now().UnixNano()), quit, false)
 }
 
 func buildAiEnv(sidecarDir string, backendPort int) []string {

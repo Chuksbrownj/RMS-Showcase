@@ -56,10 +56,6 @@ func (h *Hub) BroadcastCFDCartUpdate(tableID string, payload interface{}) {
 		if !c.Workspace.CanAccessWorkspace(c.Workspace.WorkspaceID) && c.Workspace.WorkspaceID == "" {
 			return false
 		}
-		// Don't accidentally leak Restaurant carts to Bar & Grill clients.
-		if c.Workspace.WorkspaceID == models.WorkspaceBarGrill && c.Type == ClientCFD {
-			return false
-		}
 		// A customer display shows the whole workspace, so it must receive carts
 		// from EVERY table — that is the point of a shared display when several
 		// servers are collecting orders at once. It stays workspace-scoped: the

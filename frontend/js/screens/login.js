@@ -140,14 +140,17 @@ function renderLogin() {
           <div style="position:absolute;inset:0;background:linear-gradient(to top,var(--color-background) 0%,rgba(19,19,19,0.4) 60%,transparent 100%);"></div>
         </div>
         <div style="position:relative;z-index:1;max-width:400px;">
-          <div style="display:flex;align-items:center;gap:12px;color:var(--color-primary);margin-bottom:20px;">
-            <img src="/img/rms-logo.svg" alt="RMS Logo" style="width:44px;height:44px;border-radius:10px;display:block;flex-shrink:0;">
-            <span style="font-size:28px;font-weight:700;letter-spacing:-0.02em;">RMS</span>
+          <div style="display:flex;align-items:center;gap:14px;color:var(--color-primary);margin-bottom:20px;">
+            <img src="/img/uj-kitchen-bar-logo.png" alt="UJ Kitchen & Bar Logo" style="height:56px;width:auto;object-fit:contain;display:block;flex-shrink:0;filter:drop-shadow(0 0 16px rgba(255,183,3,0.4));">
+            <div>
+              <div style="font-size:24px;font-weight:800;letter-spacing:-0.01em;color:#FFB703;line-height:1.2;">UJ Kitchen &amp; Bar</div>
+              <div style="font-size:12px;color:var(--color-on-surface-variant);font-weight:500;">POS &amp; Restaurant Operations</div>
+            </div>
           </div>
-          <blockquote style="font-size:var(--text-headline-sm-size);color:var(--color-on-surface-variant);font-style:italic;line-height:1.6;">
-            "Serve customers the best food with prompt and friendly service in a welcoming atmosphere."
+          <blockquote style="font-size:var(--text-headline-sm-size);color:var(--color-on-surface);font-style:italic;line-height:1.6;font-weight:500;">
+            "Your home of healthy meals and premium entertainment."
           </blockquote>
-          <p style="font-size:var(--text-body-sm-size);color:var(--color-on-surface-variant);margin-top:16px;">— Restaurant Management System</p>
+          <p style="font-size:var(--text-body-sm-size);color:#FFB703;margin-top:16px;font-weight:600;">— Welcome to UJ Kitchen &amp; Bar</p>
         </div>
       </section>
 

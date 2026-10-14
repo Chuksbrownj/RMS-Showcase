@@ -3,8 +3,11 @@
 <head>
   <script>
     (async function() {
+      var params = new URLSearchParams(window.location.search);
       var isCfd = window.location.search.includes('cfd=') || window.location.hash.includes('cfd');
-      if (!window.location.search.includes('fresh=') && !isCfd) {
+      // Skip the cache-busting reload when a fresh= or cb= (native launch
+      // timestamp) marker is already present, and never reload a CFD display.
+      if (!params.has('fresh') && !params.has('cb') && !isCfd) {
         try {
           if (navigator.serviceWorker) {
             const regs = await navigator.serviceWorker.getRegistrations();
@@ -15,8 +18,10 @@
             for (const k of keys) await caches.delete(k);
           }
         } catch(e){}
-        var hash = window.location.hash || '';
-        window.location.href = window.location.pathname + '?fresh=' + Date.now() + hash;
+        // Preserve all existing query params, just add fresh=
+        // (assigning .search keeps the current #hash intact)
+        params.set('fresh', Date.now());
+        window.location.search = params.toString();
       }
     })();
   </script>
@@ -37,16 +42,17 @@
   <meta name="apple-mobile-web-app-title" content="RMS POS">
   
   <!-- Service Worker Registration -->
-  <!-- Boot Scripts (SW, Theme, Error Boundary) -->
+  <!-- Boot Scripts (SW, Theme, Error Boundary, Splash) -->
   <script src="/js/boot.js?v=3"></script>
+  <script src="/js/splash.js?v=5"></script>
 
   <!-- CSS -->
   <link rel="stylesheet" href="/css/tokens.css?v=3">
   <link rel="stylesheet" href="/css/base.css?v=3">
   <link rel="stylesheet" href="/css/components.css?v=4">
   <link rel="stylesheet" href="/css/layout.css?v=3">
+  <link rel="stylesheet" href="/css/splash.css?v=2">
   
-
 
   <!-- Preload fonts to prevent FOUC -->
   <link rel="preload" as="font" type="font/woff2" href="/fonts/kJEPBvYX7BgnkSrUwT8OhrdQw4oELdPIeeII9v6oDMzBwG-RpA6RzaxHMPdY40KH8nGzv3fzfVJO1Q.woff2" crossorigin>
@@ -57,6 +63,51 @@
 
 </head>
 <body>
+
+  <!-- App Launch Cinematic Splash Screen (UJ Kitchen & Bar) -->
+  <div id="app-splash-screen" class="app-splash-overlay">
+
+    <!-- Film grain texture overlay -->
+    <div class="splash-grain"></div>
+
+    <!-- Spotlight / ambient glow -->
+    <div class="splash-bg-glow"></div>
+
+    <!-- Ember particle canvas -->
+    <canvas class="splash-canvas" id="splash-canvas"></canvas>
+
+    <!-- White impact flash (fires when logo slams in) -->
+    <div class="splash-impact-flash" id="splash-flash"></div>
+
+    <div class="splash-card">
+
+      <div class="splash-logo-container">
+        <div class="splash-shockwave" id="splash-shockwave"></div>
+        <div class="splash-logo-halo"></div>
+        <img class="splash-logo-img" id="splash-logo"
+             src="/img/uj-kitchen-bar-logo.png" alt="UJ Kitchen &amp; Bar">
+        <div class="splash-light-sweep" id="splash-sweep"></div>
+      </div>
+
+      <div class="splash-text-wrap">
+        <!-- Letter spans injected by splash.js -->
+        <h1 class="splash-brand-heading" id="splash-brand-heading" aria-label="UJ Kitchen and Bar"></h1>
+        <p class="splash-tagline" id="splash-tagline">
+          Your home of <span class="highlight">healthy meals</span> and <span class="highlight">premium entertainment</span>
+        </p>
+      </div>
+
+    </div>
+
+    <div class="splash-progress-track">
+      <div class="splash-progress-bar"></div>
+    </div>
+    <div class="splash-tap-hint">Tap anywhere to enter</div>
+
+    <!-- Iris wipe exit: black circle expands from centre -->
+    <div class="splash-iris-wipe" id="splash-iris"></div>
+
+  </div>
 
   <!-- Pull to Refresh Indicator -->
   <div id="ptr-indicator" class="ptr-container">

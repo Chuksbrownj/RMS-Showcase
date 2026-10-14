@@ -38,3 +38,35 @@ func TestIsBarGrillWorkspace(t *testing.T) {
 		}
 	}
 }
+
+func TestFormatPrice(t *testing.T) {
+	cases := map[float64]string{
+		285.60:   "285.60",
+		2.00:     "2.00",
+		17004.79: "17,004.79",
+		0.00:     "0.00",
+	}
+	for in, want := range cases {
+		if got := formatPrice(in); got != want {
+			t.Errorf("formatPrice(%f)=%q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestDiscoverCOMPorts(t *testing.T) {
+	ports := poledisplay.FindAvailableComPorts()
+	t.Logf("Discovered COM ports on system: %v", ports)
+	if len(ports) == 0 {
+		t.Errorf("expected at least one probed or discovered COM port, got 0")
+	}
+}
+
+func TestFindDriverExecutable(t *testing.T) {
+	driver := poledisplay.GetDriverExe()
+	t.Logf("GetDriverExe found: %s", driver)
+	// The embedded driver is extracted to %TEMP%\\rms-binaries\\ when present.
+	if driver == "" {
+		t.Logf("Note: No driver executable found in test directory (normal if run from isolated temp dir)")
+	}
+}
+

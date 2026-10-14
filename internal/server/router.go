@@ -102,6 +102,10 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	licenseGroup.Get("/status", licenseHandler.GetStatus)
 	licenseGroup.Post("/activate", licenseHandler.Activate)
 
+	app.Get("/api/v1/health", func(c *fiber.Ctx) error {
+		return c.JSON(fiber.Map{"status": "ok", "time": time.Now().Unix()})
+	})
+
 	authGroup := app.Group("/api/v1/auth")
 	authGroup.Post("/login", authHandler.Login)
 	authGroup.Post("/login/biometric", authHandler.LoginBiometric)

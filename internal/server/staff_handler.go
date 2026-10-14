@@ -136,6 +136,9 @@ func redactStaffPins(staff []models.StaffEmployee, callerID string, callerRole m
 		return
 	}
 	for i := range staff {
+		if callerID != "" && staff[i].ID == callerID {
+			continue
+		}
 		staff[i].Pin = ""
 	}
 }
