@@ -1,3 +1,5 @@
+import { safeGetStorage, safeSetStorage } from './utils/storage.js';
+
 /**
  * themeStore.js — Theme Management & Persistence
  * Manages global Light/Dark Mode state with localStorage persistence.

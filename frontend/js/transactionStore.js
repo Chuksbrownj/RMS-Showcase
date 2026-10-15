@@ -5,6 +5,7 @@
 import { ws } from './ws.js';
 import { listTransactions, createTransaction } from './api.js';
 import { isAuthenticated, getToken } from './auth.js';
+import { safeGetStorage, safeSetStorage, safeRemoveStorage } from './utils/storage.js';
 
 function hasValidAuthToken() {
   return (typeof isAuthenticated === 'function' && isAuthenticated()) && !!getToken();

@@ -4,6 +4,7 @@
  */
 
 import { initRouter, route, navigate } from './router.js?v=2';
+import { safeGetStorage } from './utils/storage.js';
 
 // Global fetch override to always send cookies for Cloudflare quick tunnels
 const originalFetch = window.fetch;
@@ -1962,7 +1963,9 @@ function initRealtime() {
       // Suppress 'New order' toasts to prevent redundant popups for the cashier making the order
       if (!payload.message || !payload.message.includes('New order')) {
         showToast(`Alert: ${payload.message}`, payload.severity === 'CRITICAL' ? 'error' : 'info', 2400, {
-          workspace: payload.workspace_id || payload.workspace || '',
+          // The Go struct serialises the workspace as `workspaceId`; without it
+          // the toast fell back to guessing the workspace from the message text.
+          workspace: payload.workspace_id || payload.workspaceId || payload.workspace || '',
           staffId: payload.target_user_id || payload.recipient_id || payload.user_id || '',
           role: payload.target_role || payload.role || '',
         });

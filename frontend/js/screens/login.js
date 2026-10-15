@@ -15,6 +15,7 @@ import { staffStore }                   from '../staffStore.js';
 import { posStore }                     from '../posStore.js';
 import { notificationStore }            from '../notificationStore.js';
 import { getInitials }                 from '../utils/helpers.js';
+import { safeGetStorage } from '../utils/storage.js';
 
 let pin = '';
 const PIN_LENGTH = 4;

@@ -21,9 +21,21 @@ import (
 
 var printerLocks sync.Map
 
-func getPrinterLock(id string) *sync.Mutex {
-	l, _ := printerLocks.LoadOrStore(id, &sync.Mutex{})
-	return l.(*sync.Mutex)
+// printerCooldown is the gap Windows COM and serial drivers need to release a
+// port handle before the next print reopens it.
+const printerCooldown = 500 * time.Millisecond
+
+// printerLock serialises prints to one device and remembers when the last one
+// finished, so the cooldown can be waited out at the START of the next print
+// rather than at the end of this one.
+type printerLock struct {
+	mu        sync.Mutex
+	lastPrint time.Time
+}
+
+func getPrinterLock(id string) *printerLock {
+	l, _ := printerLocks.LoadOrStore(id, &printerLock{})
+	return l.(*printerLock)
 }
 
 type Router struct {
@@ -283,16 +295,29 @@ func (r *Router) PrintToPrinter(printerID string, data []byte) error {
 	if lockID == "" {
 		lockID = printerID
 	}
-	mu := getPrinterLock(lockID)
-	mu.Lock()
-	defer func() {
-		// Add a short delay before unlocking to give Windows COM port drivers
-		// time to fully release the file handle.
-		time.Sleep(500 * time.Millisecond)
-		mu.Unlock()
-	}()
+	lock := getPrinterLock(lockID)
+	lock.mu.Lock()
+	defer lock.mu.Unlock()
 
-	return r.printToConfig(&p, data)
+	// Wait out the driver's release time BEFORE printing, not after.
+	//
+	// Sleeping on the way out kept the request blocked for half a second per
+	// print, so an order that fans out to two stations cost the caller a full
+	// second — and `POST /orders` measured a steady 870ms while every other
+	// endpoint sat under 50ms. That is long enough for the WhatsApp assistant's
+	// HTTP client to give up on the call: the order landed in the kitchen and
+	// the guest never heard about it, then sent "hello?" into the void.
+	//
+	// The gap itself is unchanged. It is simply charged to the next print
+	// instead of to this request, so a caller now returns as soon as its own
+	// print is done.
+	if wait := printerCooldown - time.Since(lock.lastPrint); wait > 0 {
+		time.Sleep(wait)
+	}
+
+	err = r.printToConfig(&p, data)
+	lock.lastPrint = time.Now()
+	return err
 }
 
 // printToConfig routes to the best available transport for a given config.
@@ -447,7 +472,7 @@ func sanitiseForXprinter(data []byte) string {
 	i := 0
 	for i < len(data) {
 		b := data[i]
-		
+
 		// Handle GS v 0 raster bit image (Logo)
 		if b == 0x1D && i+7 < len(data) && data[i+1] == 0x76 && data[i+2] == 0x30 {
 			// GS v 0 m xL xH yL yH

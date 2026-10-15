@@ -815,6 +815,59 @@ body.pos-resizing * {
   to   { opacity: 1; transform: translateY(0); }
 }
 
+/* ---- No screen transition on tablets / touch devices ---------------------
+   Tablets sit in landscape, so the viewport-width rules further down never
+   matched them and every screen change (launching the customer display,
+   coming back to the app) played the slide-in. Flagged from the device in
+   boot.js via <html data-device="touch">; screens then mount instantly.
+   Deliberately narrow: spinners, pulsing status dots and the CFD celebration
+   keep their animations, which are feedback rather than decoration.        */
+html[data-device="touch"] .screen {
+  animation: none;
+}
+html[data-device="touch"] .cfd-fade-in {
+  animation: none;
+}
+
+/* ---- WhatsApp transcript: freshly arrived messages ------------------------
+   A message that lands while staff are reading older history is highlighted so
+   it cannot be scrolled past unnoticed. The highlight persists across the
+   transcript's periodic re-render and is cleared the moment the message is
+   clicked. A soft outline (not a colour swap) keeps the WhatsApp bubble
+   styling intact and stays legible in both themes. */
+.ai-msg-wrap--unseen > .ai-bubble {
+  box-shadow: 0 0 0 2px rgba(0, 168, 132, 0.75), 0 1px 1px rgba(0, 0, 0, 0.25) !important;
+  animation: ai-msg-unseen 1.8s ease-in-out infinite;
+}
+
+.ai-msg-wrap--unseen::after {
+  content: "New";
+  position: absolute;
+  top: -8px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #00a884;
+  color: #06231c;
+  pointer-events: none;
+}
+
+.ai-msg-wrap--unseen[style*="flex-end"]::after {
+  right: 0;
+}
+
+.ai-msg-wrap--unseen[style*="flex-start"]::after {
+  left: 0;
+}
+
+@keyframes ai-msg-unseen {
+  0%, 100% { box-shadow: 0 0 0 2px rgba(0, 168, 132, 0.75), 0 1px 1px rgba(0, 0, 0, 0.25); }
+  50%      { box-shadow: 0 0 0 4px rgba(0, 168, 132, 0.35), 0 1px 1px rgba(0, 0, 0, 0.25); }
+}
+
 /* ---- Scrollbar for kanban columns ---- */
 .kanban__col-body::-webkit-scrollbar { width: 6px; }
 .kanban__col-body::-webkit-scrollbar-track { background: var(--color-surface-container); }
@@ -1785,6 +1838,36 @@ body.cart-drawer-open .mobile-backdrop {
 .ai-convo-item.active,
 .ai-convo-item.active:hover {
   background: #2a3942 !important;
+}
+
+/* A chat the assistant has handed to a person — for payment, or to bring the
+   order. It has to outrank the ordinary selected/unselected styling above, so
+   the amber is not flattened the moment the row is clicked, and it has to
+   announce itself without anyone having to read the text. */
+.ai-convo-item.needs-handover:hover {
+  background: rgba(245, 158, 11, 0.18) !important;
+}
+.ai-convo-item.needs-handover.active,
+.ai-convo-item.needs-handover.active:hover {
+  background: #3a2f22 !important;
+}
+
+@keyframes handover-pulse {
+  0%, 100% { opacity: 1;   transform: scale(1); }
+  50%      { opacity: 0.45; transform: scale(0.82); }
+}
+
+.handover-dot {
+  animation: handover-pulse 1.6s ease-in-out infinite;
+}
+
+/* A pulsing dot is an alarm, and an alarm that flashes at someone who has asked
+   their system not to animate is a problem, not a feature. */
+@media (prefers-reduced-motion: reduce) {
+  .handover-dot {
+    animation: none;
+    opacity: 1;
+  }
 }
 
 #ai-conversation-list::-webkit-scrollbar,

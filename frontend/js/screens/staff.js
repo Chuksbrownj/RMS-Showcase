@@ -2884,7 +2884,10 @@ function bindModalEvents(card, type, data) {
       
       // Update UI for local ZKTeco middleware
       const originalHTML = btn.innerHTML;
-      btn.innerHTML = '<span class="material-symbols-outlined" style="animation: spin 1s linear infinite;">fingerprint</span> Please place finger on ZKTeco scanner...';
+      // The server captures the finger (3 scans) and then asks the scanner to
+      // confirm the same finger does not already belong to another staff
+      // member, so a shared fingerprint is refused.
+      btn.innerHTML = '<span class="material-symbols-outlined" style="animation: spin 1s linear infinite;">fingerprint</span> Scanning — keep the same finger on the scanner for all 4 scans...';
       btn.style.background = 'var(--color-primary-container)';
 
       const result = await biometricStore.enrollEmployee(empId, empName);

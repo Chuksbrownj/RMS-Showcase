@@ -1543,7 +1543,11 @@ function bindFooterEvents(footer, el) {
  */
 function getDisplayTableName(tableId, fallbackName) {
   if (fallbackName && !fallbackName.match(/^Table [a-z0-9]{6,}$/i)) return fallbackName; // already clean
-  if (!tableId) return fallbackName || 'Unknown';
+  // An order with no table is a takeaway, not an unknown. Labelling it
+  // "Unknown" told staff the bill had lost its table when in fact the guest
+  // never gave one, and it buried the takeaway bills inside a panel titled
+  // "Active Dine-in Bills" where they do not belong.
+  if (!tableId) return fallbackName || 'Takeout / Walk-In';
   const s = String(tableId);
   if (s.toLowerCase().startsWith('walk-in') || s === 'Takeout') return s;
   // Try tableStore lookup: UUID → tbl_XX → numeric
@@ -2245,31 +2249,36 @@ function bindEvents(el) {
           requesterId: posStore.getServer()?.id || '',
           onApproved: async ({ manager, reason }) => {
             try {
-              // Optimistically remove the tab from local state and update UI instantly
-              const openTabs = posStore.getState().openTabs;
-              if (openTabs && openTabs[orderId]) {
-                delete openTabs[orderId];
-              }
+              // Cancel on the server FIRST, then update the screen.
+              //
+              // Doing it the other way round made a failed cancel look exactly
+              // like a successful one: the bill vanished from the list, the
+              // stock was handed back locally, and the operator carried on —
+              // while the server still held the order and the kitchen still had
+              // it. A manager PIN that is wrong, or belongs to someone without
+              // the authority to void, is a common enough case that this had to
+              // stop lying about it.
+              await posStore.cancelOrder(orderId, {
+                overridePin: manager.pin || '',
+                overrideApproval: manager.approval || '',
+                reason,
+              });
+
               updatePendingBillsCount(el);
               renderPendingBillsModal(el);
               renderGrid(el);
 
-              // Restore inventory
-              if (window.inventoryStore && inventoryStore.restoreOrder) {
-                inventoryStore.restoreOrder(tab.cart);
-              } else if (window.inventoryStore && inventoryStore.increment) {
-                tab.cart.forEach(c => inventoryStore.increment(c.item.id, c.qty));
-              }
-              
-              // Send cancel to backend with override PIN
-              await posStore.cancelOrder(orderId, { overridePin: manager.pin || '', reason });
-              
               if (posStore.getCurrentTable() === String(table)) {
                 posStore.resetOrderState();
               }
               showToast(`Order #${orderNum} cancelled by ${manager.name}`, 'success');
             } catch (err) {
+              // Put the screen back in step with the server rather than leaving
+              // a bill that is still open hidden from view.
               console.error('[POS] Cancel order failed:', err);
+              updatePendingBillsCount(el);
+              renderPendingBillsModal(el);
+              renderGrid(el);
               showToast(`Cancel failed: ${err.message}`, 'error');
             }
           }

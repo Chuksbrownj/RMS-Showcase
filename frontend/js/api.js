@@ -6,6 +6,7 @@
 
 import { clearSession, getToken } from './auth.js';
 import { ws } from './ws.js';
+import { safeGetStorage } from './utils/storage.js';
 
 export const BASE_URL = (typeof window !== 'undefined' && window.location) ? window.location.origin : '';
 
@@ -206,6 +207,59 @@ export async function getSettings() {
 
 export async function updateSettings(settings) {
   return request('PUT', '/api/v1/settings', settings);
+}
+
+/* ── CFD media (customer-facing display carousel) ───────────────────────── */
+
+// The media library deliberately does NOT go through request(): that helper
+// JSON-stringifies the body and hardcodes a JSON content type, neither of which
+// works for a multipart upload. FormData must be passed through untouched so
+// the browser sets the multipart boundary itself.
+
+/**
+ * Upload pictures/videos picked from the operator's machine.
+ *
+ * @param {File[]} files
+ * @param {string} [workspace]
+ * @returns {Promise<{files: Array, rejected: Array}>}
+ */
+export async function uploadCFDMedia(files, workspace) {
+  const fd = new FormData();
+  for (const f of files) fd.append('files', f, f.name);
+
+  const headers = { ...buildHeaders('/api/v1/cfd/media') };
+  delete headers['Content-Type']; // the browser sets the multipart boundary
+  if (workspace) headers['X-Workspace-ID'] = workspace;
+
+  const query = workspace ? `?workspace=${encodeURIComponent(workspace)}` : '';
+  const res = await fetch(`${apiOrigin()}/api/v1/cfd/media${query}`, {
+    method: 'POST',
+    headers,
+    body: fd,
+    cache: 'no-store',
+    credentials: 'same-origin',
+  });
+
+  const payload = await res.json().catch(() => ({ files: [], rejected: [] }));
+  if (!res.ok) {
+    const errorObj = new Error(payload.error || `HTTP ${res.status}`);
+    errorObj.status = res.status;
+    errorObj.rejected = payload.rejected || [];
+    throw errorObj;
+  }
+  return payload;
+}
+
+/** List media already uploaded for a workspace. */
+export async function listCFDMedia(workspace) {
+  const query = workspace ? `?workspace=${encodeURIComponent(workspace)}` : '';
+  return request('GET', `/api/v1/cfd/media${query}`);
+}
+
+/** Delete one uploaded file by its stored name. */
+export async function deleteCFDMedia(name, workspace) {
+  const query = workspace ? `?workspace=${encodeURIComponent(workspace)}` : '';
+  return request('DELETE', `/api/v1/cfd/media/${encodeURIComponent(name)}${query}`);
 }
 
 /* ── Staff ──────────────────────────────────────────────────────────────── */

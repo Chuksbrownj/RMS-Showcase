@@ -1,4 +1,4 @@
-package server
+package currency
 
 import (
 	"fmt"
@@ -35,10 +35,15 @@ func cleanCurrencyToken(v interface{}) string {
 // never silently fall back to dollars just because settings were written by an
 // older build.
 //
-// Defaults to NGN/₦ because every menu price in this product is stored in
+// Defaults to NNG/₦ because every menu price in this product is stored in
 // kobo and has always been quoted to customers in naira.
 func ResolveCurrency(db database.DB, scopeWorkspace string) CurrencyInfo {
 	info := CurrencyInfo{Code: "NGN", Symbol: "₦"}
+
+	// Never let a missing store take an order response down over a price label.
+	if db == nil {
+		return info
+	}
 
 	settings, err := db.GetSettingsScoped(scopeWorkspace)
 	if err != nil || settings == nil {
@@ -119,4 +124,17 @@ func codeForSymbol(sym string) string {
 // present — otherwise the model reaches for "$" out of habit.
 func (c CurrencyInfo) FormatPrice(major float64) string {
 	return fmt.Sprintf("%s%.2f", c.Symbol, major)
+}
+
+// FormatPricePlain renders the amount with the currency CODE and no glyph:
+// "NGN 2500.00".
+//
+// This is what the WhatsApp assistant is quoted. A glyph is unreliable over
+// WhatsApp — it depends on the model reproducing a multi-byte character, and
+// when it does guess instead it invents the wrong one (this menu was being
+// quoted back to customers as ₹, Indian rupees). "NGN 2500.00" is plain ASCII
+// that the model can copy verbatim, and it comes from the app's own settings
+// rather than being invented.
+func (c CurrencyInfo) FormatPricePlain(major float64) string {
+	return fmt.Sprintf("%s %.2f", strings.ToUpper(c.Code), major)
 }

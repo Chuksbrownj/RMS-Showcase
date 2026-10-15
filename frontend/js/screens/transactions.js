@@ -18,6 +18,7 @@ import { CATEGORIES, resolveItemCategory, calculateCategoryMetrics } from '../ut
 import { getCategoryColor } from '../utils/helpers.js';
 import { openCashDrawerAuditModal } from '../components/cashDrawerAuditModal.js';
 import { getWorkspaceId, getToken } from '../auth.js';
+import { safeGetStorage } from '../utils/storage.js';
 
 let unsubscribe = null;
 let unsubscribeQueue = null;

@@ -41,10 +41,17 @@ func (w *ClientWorkspace) CanAccessWorkspace(workspaceID models.WorkspaceID) boo
 }
 
 type Client struct {
-	conn           *fws.Conn
-	Type           ClientType
-	EntityID       models.EntityID
-	TargetID       string
+	conn     *fws.Conn
+	Type     ClientType
+	EntityID models.EntityID
+	TargetID string
+	// TerminalID is the POS terminal this client physically belongs to. It is
+	// declared as ?terminal_id= on the socket and matched against the
+	// `terminalId` carried by every cart broadcast, so a hardware customer
+	// display (the rms-client rear pole display) only ever renders the cart of
+	// the register it is bolted to and never another tablet's cart.
+	// Empty means "unscoped" and keeps the historical workspace-wide delivery.
+	TerminalID     string
 	send           chan []byte
 	Workspace      *ClientWorkspace
 	rawWorkspaceID string // keep for legacy logging only; filtering uses Workspace

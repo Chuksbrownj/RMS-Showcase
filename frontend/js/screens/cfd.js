@@ -21,12 +21,15 @@ import { getToken, getWorkspaceId } from '../auth.js';
  * from overwriting each other's customer display.
  *
  * `null` means "unpaired" (opened without going through the Launch CFD button,
- * e.g. a bookmarked #/cfd). In that case we fall back to workspace matching so the
- * display still works instead of going permanently blank.
+ * e.g. a bookmarked #/cfd). An unpaired display accepts NO remote cart: nothing
+ * says whose order it would be showing, and guessing (taking the whole workspace)
+ * is what made one register's screen display another register's bill. It still
+ * renders the carousel/settings and whatever this window's own POS seeds.
  */
 const MY_TERMINAL_ID = (() => {
   try {
-    const raw = new URLSearchParams(window.location.search).get('terminalId');
+    const params = new URLSearchParams(window.location.search);
+    const raw = params.get('terminalId') || params.get('terminal_id');
     return raw && raw.trim() !== '' ? raw.trim() : null;
   } catch (_) {
     return null;
@@ -35,8 +38,11 @@ const MY_TERMINAL_ID = (() => {
 
 /** True when this payload came from the POS terminal that launched this display. */
 function isFromMyTerminal(payload) {
-  if (!MY_TERMINAL_ID) return true;          // unpaired → workspace filtering only
-  const t = payload && payload.terminalId;
+  if (!MY_TERMINAL_ID) {
+    // Unpaired: only accept the cart this window's own POS seeded locally.
+    return !!(payload && payload.__localSeed);
+  }
+  const t = payload && (payload.terminalId || payload.terminal_id);
   if (t === undefined || t === null || t === '') return false; // untagged broadcast
   return String(t) === MY_TERMINAL_ID;
 }
@@ -317,6 +323,8 @@ function syncFromPosStore(el) {
   // When the CFD runs inside the POS window itself (e.g. #/cfd opened from the same
   // origin without a terminalId), seed the display from that POS's own cart. The
   // payload is stamped with the pairing keys so it passes isForThisDisplay().
+  // __localSeed marks it as this window's own cart, so it is still accepted when
+  // the display is unpaired and every remote cart is rejected.
   applyCartUpdate(el, {
     terminalId: MY_TERMINAL_ID || 'local-pos',
     sessionId: 'local-pos',
@@ -324,6 +332,7 @@ function syncFromPosStore(el) {
     tableId: currentTable,
     orderNumber: currentOrderNumber,
     items: currentCart,
+    __localSeed: true,
   });
 }
 
@@ -337,6 +346,7 @@ export function mountCfd(el) {
   if (unsubscribeSettings) unsubscribeSettings();
   if (unsubscribePos) unsubscribePos();
   if (carouselTimer) clearInterval(carouselTimer);
+  if (carouselWatchdog) { clearTimeout(carouselWatchdog); carouselWatchdog = null; }
   if (successCountdownTimer) clearInterval(successCountdownTimer);
   if (cfdScrollTimer) { clearInterval(cfdScrollTimer); cfdScrollTimer = null; }
   if (broadcastChannel) {
@@ -426,8 +436,13 @@ export function mountCfd(el) {
   // 3. Remote WebSocket cart updates
   // A standalone CFD window (no session / isolated profile) opens its own
   // unauthenticated type=CFD socket so it still receives live cart updates.
+  //
+  // terminal_id tells the server which register owns this display, so carts from
+  // every OTHER tablet/EPOS in the workspace are never even delivered. Without
+  // it the socket was workspace-wide and this screen showed whichever register
+  // happened to broadcast last.
   if (!getToken() && !ws.isConnected) {
-    ws.connect({ type: 'CFD' });
+    ws.connect(MY_TERMINAL_ID ? { type: 'CFD', terminal_id: MY_TERMINAL_ID } : { type: 'CFD' });
   }
 
   ws.on('CFD_CART_UPDATE', (payload) => {
@@ -580,27 +595,113 @@ function resetToIdle(el) {
 
 /* ── Carousel Slider ─────────────────────────────────────────────────────── */
 
+// A clip that fails to play must not freeze the display for the rest of the
+// night. If a <video> neither ends nor errors within this long, move on.
+const VIDEO_SLIDE_WATCHDOG_MS = 120000;
+// Images advance on the configured transition speed; videos advance when they
+// finish, because cutting a promo off mid-sentence looks broken.
+let carouselWatchdog = null;
+
+/** Is this carousel entry a video? Falls back to sniffing the extension. */
+function isVideoEntry(entry) {
+  if (!entry) return false;
+  if (entry.type) return entry.type === 'video';
+  if (typeof settingsStore.inferMediaType === 'function') {
+    return settingsStore.inferMediaType(entry.url) === 'video';
+  }
+  return /\.(mp4|webm|ogv|m4v|mov|avi|mkv)(\?|#|$)/i.test(String(entry.url || ''));
+}
+
+/**
+ * Markup for the hero pane.
+ *
+ * A <video> cannot be produced by swapping `src` on an <img>, so the element is
+ * rebuilt per slide instead. `muted` is not optional: every current browser
+ * blocks autoplay with sound, and a display that silently never plays its video
+ * is worse than no video at all.
+ */
+function heroMediaMarkup(entry) {
+  const base = 'width:100%;height:100%;object-fit:cover;opacity:1;filter:brightness(0.90);transition:opacity 0.4s ease-in-out;';
+  if (isVideoEntry(entry)) {
+    return `<video id="cfd-hero-media" src="${escapeHtml(entry.url)}" autoplay muted loop playsinline
+              preload="auto" disablepictureinpicture style="${base}"></video>`;
+  }
+  return `<img id="cfd-hero-media" src="${escapeHtml(entry.url)}" alt="" style="${base}"
+           onerror="this.onerror=null; this.style.opacity='0.25';">`;
+}
+
+function clearCarouselWatchdog() {
+  if (carouselWatchdog) {
+    clearTimeout(carouselWatchdog);
+    carouselWatchdog = null;
+  }
+}
+
 function startCarousel(el) {
   if (carouselTimer) clearInterval(carouselTimer);
+  clearCarouselWatchdog();
+
   const cfdWS = getCfdWorkspace();
-  const images = settingsStore.getCFDCarouselImages(cfdWS);
-  if (images.length <= 1) return;
+  const slides = settingsStore.getCFDCarouselImages(cfdWS);
+  if (!slides || slides.length === 0) return;
 
   const speed = settingsStore.getCFDTransitionSpeed(cfdWS) || 5000;
-  carouselTimer = setInterval(() => {
-    currentSlideIndex = (currentSlideIndex + 1) % images.length;
-    const heroImg = el.querySelector('#cfd-hero-image');
-    const heroTitle = el.querySelector('#cfd-hero-title');
-    if (heroImg && images[currentSlideIndex]) {
-      heroImg.style.opacity = '0';
-      setTimeout(() => {
-        heroImg.src = images[currentSlideIndex].url;
-        if (heroTitle && images[currentSlideIndex].alt) {
-          heroTitle.textContent = images[currentSlideIndex].alt;
+  const welcomeMsg = settingsStore.getCFDWelcomeMessage(cfdWS);
+  const container = el.querySelector('#cfd-hero-media-wrap');
+  const heroTitle = el.querySelector('#cfd-hero-title');
+
+  const showSlide = (index) => {
+    const entry = slides[index];
+    if (!entry || !container) return;
+
+    const paint = () => {
+      container.innerHTML = heroMediaMarkup(entry);
+      if (heroTitle) heroTitle.textContent = entry.alt || welcomeMsg;
+
+      const node = container.querySelector('#cfd-hero-media');
+      if (node) {
+        node.style.opacity = '0';
+        // rAF so the transition actually runs; setting opacity in the same
+        // tick as insertion is coalesced away and the slide appears instantly.
+        requestAnimationFrame(() => { node.style.opacity = '1'; });
+      }
+
+      clearCarouselWatchdog();
+
+      if (isVideoEntry(entry)) {
+        const video = container.querySelector('video');
+        if (video) {
+          video.addEventListener('ended', () => showSlide((index + 1) % slides.length), { once: true });
+          // A codec the display cannot decode, or a file deleted off disk,
+          // fires `error` — advance instead of showing a dead frame.
+          video.addEventListener('error', () => {
+            console.warn('[CFD] Carousel video failed to load:', entry.url);
+            showSlide((index + 1) % slides.length);
+          }, { once: true });
         }
-        heroImg.style.opacity = '1';
-      }, 300);
+        carouselWatchdog = setTimeout(() => showSlide((index + 1) % slides.length), VIDEO_SLIDE_WATCHDOG_MS);
+      }
+    };
+
+    const current = container.querySelector('#cfd-hero-media');
+    if (current) {
+      current.style.opacity = '0';
+      setTimeout(paint, 300); // match the CSS crossfade
+    } else {
+      paint();
     }
+  };
+
+  if (slides.length === 1) {
+    // Nothing to rotate, but the single slide still has to be painted.
+    showSlide(0);
+    return;
+  }
+
+  showSlide(currentSlideIndex);
+  carouselTimer = setInterval(() => {
+    currentSlideIndex = (currentSlideIndex + 1) % slides.length;
+    showSlide(currentSlideIndex);
   }, speed);
 }
 
@@ -613,7 +714,8 @@ function renderCfd() {
   const images = settingsStore.getCFDCarouselImages(cfdWS);
   const currentImg = images[currentSlideIndex] || images[0] || {
     url: 'https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?w=1200&auto=format&fit=crop&q=80',
-    alt: 'UJ Kitchen & Bar Dining Experience'
+    alt: 'UJ Kitchen & Bar Dining Experience',
+    type: 'image'
   };
   const welcomeMsg = settingsStore.getCFDWelcomeMessage(cfdWS);
   const businessName = settingsStore.getBusinessName(cfdWS);
@@ -628,8 +730,8 @@ function renderCfd() {
     
     <!-- Left Hero & Media Carousel (50%) -->
     <div class="cfd-layout__hero" style="background:var(--color-surface-container-lowest);padding:48px;display:flex;flex-direction:column;justify-content:flex-end;position:relative;overflow:hidden;border:none;">
-      <div style="position:absolute;inset:0;z-index:0;">
-        <img id="cfd-hero-image" src="${currentImg.url}" style="width:100%;height:100%;object-fit:cover;opacity:1;filter:brightness(0.90);transition:opacity 0.4s ease-in-out;">
+      <div id="cfd-hero-media-wrap" style="position:absolute;inset:0;z-index:0;">
+        ${heroMediaMarkup(currentImg)}
         <!-- Soft horizontal edge blend into the right cart pane (seamless flush transition) -->
         <div class="cfd-hero-edge-blend"></div>
         <!-- Targeted bottom gradient to ensure text legibility while keeping images bright, vivid, and colorful -->

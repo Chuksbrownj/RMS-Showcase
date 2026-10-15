@@ -1,6 +1,7 @@
 package biometrics
 
 import (
+	"fmt"
 	"log"
 	"strings"
 
@@ -68,25 +69,28 @@ func (h *Handler) Enroll(c *fiber.Ctx) error {
 			"details": errStr,
 		})
 	}
+
+	// The captured finger must belong to this staff member and nobody else,
+	// otherwise two staff could share one finger and clock in as each other.
+	if err := h.claimFingerprint(userID, templateBase64); err != nil {
+		log.Printf("[BIOMETRICS] Enrollment refused for %s: %v", user.Name, err)
+		return err
+	}
 	
 	// Update database
 	updatePayload := models.UpdateStaffPayload{
 		FingerprintTemplate: templateBase64,
 	}
-	
+
 	if user.FingerprintID == 0 {
-		// Generate a simple positive integer for ZKTeco SDK (max 9999)
-		// For simplicity, we can use the sum of characters in their userID
-		var newID int
-		for _, char := range userID {
-			newID += int(char)
-		}
-		if newID == 0 {
-			newID = 1
-		}
-		updatePayload.FingerprintID = &newID
+		// ZKTeco slot IDs must be unique across staff: the scanner answers with
+		// an ID, not a person, so two staff sharing a slot would make every scan
+		// resolve to whoever happens to be first in the list. The previous
+		// "sum of the characters in the staff id" scheme collided constantly.
+		newSlot := nextFingerprintID(staffList, userID)
+		updatePayload.FingerprintID = &newSlot
 	}
-	
+
 	if err := h.db.UpdateStaff(userID, updatePayload); err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to save template"})
 	}
@@ -96,6 +100,98 @@ func (h *Handler) Enroll(c *fiber.Ctx) error {
 	// Alternatively, a dedicated audit log. For now, we use RecordManagerOverride or skip if not strictly enforced.
 	
 	return c.JSON(fiber.Map{"message": "Enrolled successfully"})
+}
+
+// nextFingerprintID returns the lowest ZK9500 slot id (1..9999) that no other
+// staff member is using, skipping excludeStaffID's own slot.
+func nextFingerprintID(staffList []models.StaffEmployee, excludeStaffID string) int {
+	used := make(map[int]bool, len(staffList))
+	for _, st := range staffList {
+		if st.ID == excludeStaffID || st.FingerprintID <= 0 {
+			continue
+		}
+		used[st.FingerprintID] = true
+	}
+	for id := 1; id <= maxFingerprintID; id++ {
+		if !used[id] {
+			return id
+		}
+	}
+	// Every slot is taken (absurd for a venue, but never hand out 0: it means
+	// "no fingerprint" and would make AuthenticateByFingerprint ambiguous).
+	return maxFingerprintID
+}
+
+// maxFingerprintID is the highest slot id the ZKTeco SDK accepts.
+const maxFingerprintID = 9999
+
+// sameFingerprintTemplate reports whether two stored templates are the same
+// bytes. Re-scanning a finger does not reproduce identical bytes, so this only
+// catches exact replays — the fuzzy check is the scanner's own matcher in
+// claimFingerprint.
+func sameFingerprintTemplate(a, b string) bool {
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	return a != "" && a == b
+}
+
+// fingerprintOwner returns the staff member who already holds this exact
+// template, ignoring excludeStaffID (the record being enrolled) and deleted
+// records.
+func fingerprintOwner(staffList []models.StaffEmployee, excludeStaffID string, template string) (models.StaffEmployee, bool) {
+	for _, other := range staffList {
+		if other.ID == excludeStaffID || strings.EqualFold(other.Status, "deleted") {
+			continue
+		}
+		if sameFingerprintTemplate(other.FingerprintTemplate, template) {
+			return other, true
+		}
+	}
+	return models.StaffEmployee{}, false
+}
+
+// fingerprintClaimedError renders the 409 shown when a finger is already
+// registered to a different staff member.
+func fingerprintClaimedError(owner models.StaffEmployee) error {
+	return fiber.NewError(fiber.StatusConflict, fmt.Sprintf(
+		"This fingerprint is already registered to %s. Every staff member must use a different finger — a shared fingerprint lets anyone clock in as that person.",
+		strings.TrimSpace(owner.Name),
+	))
+}
+
+// claimFingerprint verifies the freshly captured template is not already owned
+// by another staff member.
+//
+// Two passes:
+//  1. An exact template match against existing records — free, no extra scan.
+//  2. One confirming scan matched by the ZKTeco engine against everybody else,
+//     which is the only reliable "same finger?" test.
+//
+// A hardware failure in pass 2 must never block the venue from enrolling staff,
+// so it is logged and the enrollment proceeds; pass 1 still applies.
+func (h *Handler) claimFingerprint(staffID string, templateBase64 string) error {
+	staffList, err := h.db.ListStaff()
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, "Failed to verify the fingerprint")
+	}
+
+	if owner, taken := fingerprintOwner(staffList, staffID, templateBase64); taken {
+		return fingerprintClaimedError(owner)
+	}
+
+	match, err := h.svc.IdentifyExcluding(staffID)
+	if err != nil {
+		// Nobody else is enrolled yet, or the scanned finger belongs to none of
+		// them: the template is unclaimed.
+		if strings.Contains(err.Error(), "NO_MATCH") || strings.Contains(err.Error(), "no fingerprint templates") {
+			return nil
+		}
+		log.Printf("[BIOMETRICS] Could not run duplicate-fingerprint check for %s: %v (enrolling anyway)", staffID, err)
+		return nil
+	}
+	if match != nil {
+		return fingerprintClaimedError(*match)
+	}
+	return nil
 }
 
 func (h *Handler) Identify(c *fiber.Ctx) error {

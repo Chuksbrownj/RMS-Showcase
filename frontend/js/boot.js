@@ -32,6 +32,24 @@ if ('serviceWorker' in navigator) {
   } catch (e) {}
 })();
 
+// Touch-device flag, used to switch OFF screen transition animations.
+//
+// Tablets are almost always in landscape (1280x800, 1024x768, ...), so the
+// existing max-width:767px / portrait media queries never matched and every
+// screen change — including launching the customer display and coming back to
+// the app — played the slide-in animation. Staff asked for those to load
+// directly, so the flag is set from the device itself rather than the viewport.
+(function() {
+  try {
+    var ua = navigator.userAgent || '';
+    var isTabletUA = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile/i.test(ua);
+    var isCoarsePointer = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+    if (isTabletUA || isCoarsePointer) {
+      document.documentElement.setAttribute('data-device', 'touch');
+    }
+  } catch (e) {}
+})();
+
 
 // Root Boot Error Boundary
 window.clearAppCacheAndReload = function() {

@@ -10,6 +10,7 @@ import { inventoryStore } from './inventoryStore.js';
 import { ws } from './ws.js';
 import { settingsStore } from './settingsStore.js';
 import { getSessionId, getTerminalId, isEposDevice } from './utils/cfdSession.js';
+import { safeGetStorage, safeSetStorage, safeRemoveStorage } from './utils/storage.js';
 
 const STORAGE_KEY = 'rms_pos_state';
 const CFD_BROADCAST_CHANNEL = 'rms_cfd_sync';
@@ -1305,7 +1306,7 @@ class PosStore {
   /**
    * Cancel an order with a manager override PIN.
    */
-  async cancelOrder(orderId, { overridePin, reason }) {
+  async cancelOrder(orderId, { overridePin, overrideApproval, reason }) {
     let apiFailed = false;
     let apiErrorMsg = 'Failed to cancel order';
 
@@ -1316,7 +1317,10 @@ class PosStore {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${getToken()}`
         },
-        body: JSON.stringify({ overridePin, reason })
+        // overrideApproval is the signed approval from /auth/override. It is what a
+        // fingerprint authorisation carries — there is no PIN in that flow — so
+        // without sending it the void failed immediately after visibly succeeding.
+        body: JSON.stringify({ override_pin: overridePin, override_approval: overrideApproval || '', reason })
       });
       
       if (!res.ok) {
@@ -1329,7 +1333,18 @@ class PosStore {
       apiErrorMsg = err.message;
     }
 
-    // Always clean up local state to prevent "resurrecting" of discarded bills
+    // Only drop the bill locally once the server has actually cancelled it.
+    //
+    // Hiding it on failure was worse than doing nothing: the operator watched
+    // the row disappear, believed the void had gone through, and served the
+    // table against an order the server still held — and the stock they had
+    // been given back had never been taken. A failed cancel must look failed.
+    const isLocalOnly = String(orderId).startsWith('local_');
+    if (apiFailed && !isLocalOnly) {
+      // Nothing was changed locally; the next sync keeps showing the truth.
+      throw new Error(apiErrorMsg);
+    }
+
     if (this.state.openTabs && this.state.openTabs[orderId]) {
       const table = this.state.openTabs[orderId].table;
       delete this.state.openTabs[orderId];
@@ -1354,15 +1369,7 @@ class PosStore {
     }
 
     this._notify(undefined, undefined, true);
-    
-    // If it was a purely local order, or the network is offline, we consider the local cleanup a success.
-    // If it was an established server order and it failed to cancel, we should still throw so the user knows
-    // the server might still hold the order, but locally it's hidden.
-    // Actually, if it's purely local (e.g. starts with "local_"), don't throw.
-    if (apiFailed && !orderId.startsWith('local_')) {
-      throw new Error(apiErrorMsg);
-    }
-    
+
     return { status: 'cancelled' };
   }
 

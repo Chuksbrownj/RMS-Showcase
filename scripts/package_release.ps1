@@ -22,10 +22,10 @@ New-Item -ItemType Directory -Force -Path $binDir | Out-Null
 
 # 2. Build Native Main App (Server + POS GUI)
 Write-Host "[2/6] Compiling Main Station (cmd/native -> RMS-NATIVE.exe)..." -ForegroundColor Yellow
-Write-Host "      - Subsystem: windowsgui (NO console / server terminal window)" -ForegroundColor Gray
+Write-Host "      - Subsystem: console (server window opens alongside the POS - live logs)" -ForegroundColor Gray
 Write-Host "      - Stripping debug symbols: -s -w" -ForegroundColor Gray
 
-go build -ldflags="-H windowsgui -s -w" -o $serverExePath ./cmd/native
+go build -ldflags="-s -w" -o $serverExePath ./cmd/native
 if ($LASTEXITCODE -ne 0) {
     Write-Error "Main Station compilation failed with exit code $LASTEXITCODE"
     exit $LASTEXITCODE
@@ -88,14 +88,84 @@ if (Test-Path ".env") {
     Write-Host "      Created default .env from .env.example (marked as Hidden)" -ForegroundColor Green
 }
 
+# The WhatsApp bot only replies to customers if the WHOLE sidecar ships:
+#   index.js + package.json  - the bridge itself
+#   node.exe                 - the runtime the bridge runs on
+#   node_modules\            - express / ws / pino / @whiskeysockets/baileys.
+#                              Without these the bridge throws "Cannot find
+#                              package" on the first import and the AI goes mute.
+#   auth_info_*\             - creds.json, i.e. the linked WhatsApp account.
+#                              Without it the bot boots to a QR code instead of
+#                              replying, and the venue has to re-scan every install.
+#   whatsapp-agent-desktop.exe - the AI agent that generates and sends replies.
 if (Test-Path "whatsapp_agent\index.js") {
     $destWa = Join-Path $releaseDir "whatsapp_agent"
+    if (Test-Path $destWa) { Remove-Item -Recurse -Force $destWa -ErrorAction SilentlyContinue }
     New-Item -ItemType Directory -Force -Path $destWa | Out-Null
-    Copy-Item "whatsapp_agent\index.js" -Destination $destWa -Force
-    if (Test-Path "whatsapp_agent\package.json") { Copy-Item "whatsapp_agent\package.json" -Destination $destWa -Force }
-    if (Test-Path "whatsapp_agent\node.exe") { Copy-Item "whatsapp_agent\node.exe" -Destination $destWa -Force }
-    if (Test-Path "whatsapp_agent\whatsapp-agent-desktop.exe") { Copy-Item "whatsapp_agent\whatsapp-agent-desktop.exe" -Destination $destWa -Force }
+
+    foreach ($f in @("index.js", "package.json", "node.exe", "whatsapp-agent-desktop.exe")) {
+        if (Test-Path "whatsapp_agent\$f") {
+            Copy-Item "whatsapp_agent\$f" -Destination $destWa -Force
+        }
+    }
+    if (Test-Path "whatsapp_agent\node_modules") {
+        Copy-Item "whatsapp_agent\node_modules" -Destination $destWa -Recurse -Force
+    } else {
+        Write-Host "      (Warning) whatsapp_agent\node_modules is missing - the AI bridge WILL NOT START without it" -ForegroundColor Red
+    }
+
+    # Linked WhatsApp session(s).
+    Get-ChildItem "whatsapp_agent" -Directory -Filter "auth_info_*" -ErrorAction SilentlyContinue | ForEach-Object {
+        Copy-Item $_.FullName -Destination $destWa -Recurse -Force
+        Write-Host "      Bundled linked WhatsApp session: $($_.Name)" -ForegroundColor Green
+    }
+
     Write-Host "      Bundled WhatsApp AI sidecar" -ForegroundColor Green
+}
+
+# Embed the sidecar inside RMS-NATIVE.exe as well, so a machine that receives
+# only the executable can still run the AI bot (it is unpacked automatically on
+# first start). Excludes logs and the linked session, which stay on disk.
+# The archive MUST live in cmd\native\binaries\ — that is the directory
+# //go:embed binaries/* reads from.
+$waArchive = Join-Path $rootDir "cmd\native\binaries\whatsapp_agent.zip"
+if (Test-Path "whatsapp_agent") {
+    $stageDir = Join-Path $env:TEMP "rms-wa-sidecar"
+    if (Test-Path $stageDir) { Remove-Item -Recurse -Force $stageDir -ErrorAction SilentlyContinue }
+    New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+    foreach ($f in @("index.js", "package.json", "node.exe", "whatsapp-agent-desktop.exe")) {
+        if (Test-Path "whatsapp_agent\$f") { Copy-Item "whatsapp_agent\$f" -Destination $stageDir -Force }
+    }
+    if (Test-Path "whatsapp_agent\node_modules") {
+        Copy-Item "whatsapp_agent\node_modules" -Destination $stageDir -Recurse -Force
+    }
+    if (Test-Path $waArchive) { Remove-Item -Force $waArchive }
+    # tar (not Compress-Archive) is deliberate: PowerShell 5.1's Compress-Archive
+    # silently drops every node_modules/@scope\package directory. That removes
+    # @whiskeysockets/baileys — the one import index.js cannot start without — so
+    # the embedded copy produced a bridge that died on launch. tar writes a
+    # spec-compliant zip with forward-slash entry names.
+    Push-Location $stageDir
+    tar -a -c -f $waArchive .
+    $tarExit = $LASTEXITCODE
+    Pop-Location
+    if ($tarExit -ne 0) {
+        Write-Error "Failed to build the embedded WhatsApp sidecar archive (tar exit $tarExit)"
+        exit $tarExit
+    }
+    Remove-Item -Recurse -Force $stageDir -ErrorAction SilentlyContinue
+    $waMB = [math]::Round(((Get-Item $waArchive).Length / 1MB), 2)
+    Write-Host "      Staged embedded WhatsApp sidecar archive: $waMB MB (recompiling to include it)" -ForegroundColor Green
+    # The archive must exist BEFORE RMS-NATIVE.exe is compiled, because it is
+    # pulled in by //go:embed binaries/*. Rebuild the main station now.
+    go build -ldflags="-s -w" -o $serverExePath ./cmd/native
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "Main Station recompile (with embedded WhatsApp sidecar) failed with exit code $LASTEXITCODE"
+        exit $LASTEXITCODE
+    }
+    Copy-Item $serverExePath -Destination (Join-Path $releaseDir "RMS-NATIVE.exe") -Force
+    $sSizeMB = [math]::Round(((Get-Item $serverExePath).Length / 1MB), 2)
+    Write-Host "      RMS-NATIVE.exe rebuilt with embedded AI sidecar: $sSizeMB MB" -ForegroundColor Green
 }
 
 # Bundle Staff Training Manual & Operations Guide (.docx)

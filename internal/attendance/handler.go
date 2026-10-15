@@ -156,8 +156,10 @@ func (h *Handler) ClockIn(c *fiber.Ctx) error {
 			Message:       msg,
 			TargetID:      req.UserID,
 			ActionContext: "view_staff",
-			WorkspaceID:   "",
-			Severity:      "INFO",
+			// The bell belongs to the workspace this employee works in, so a
+			// Bar & Grill clock-in never lands in the Restaurant notification bell.
+			WorkspaceID: h.svc.staffWorkspace(req.UserID),
+			Severity:    "INFO",
 		}
 		h.hub.BroadcastNotification(clockNotif, "MANAGEMENT")
 		if shift.IsLate {
@@ -488,7 +490,9 @@ func (h *Handler) ClockInOverride(c *fiber.Ctx) error {
 			Message:       fmt.Sprintf("%s manually clocked in by %s (Reason: %s)", targetStaff.Name, authorName, reason),
 			TargetID:      targetStaff.ID,
 			ActionContext: "view_staff",
-			Severity:      "INFO",
+			// Routed to the target employee's own workspace only.
+			WorkspaceID: strings.ToUpper(strings.TrimSpace(targetStaff.WorkspaceID)),
+			Severity:    "INFO",
 		}
 		h.hub.BroadcastNotification(clockNotif, "MANAGEMENT")
 	}

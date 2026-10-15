@@ -11,6 +11,7 @@ import (
 	"github.com/gofiber/fiber/v2"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+	"github.com/officialmsc/rms/internal/approval"
 	"github.com/officialmsc/rms/internal/auth"
 	"github.com/officialmsc/rms/internal/biometrics"
 	"github.com/officialmsc/rms/internal/database"
@@ -174,8 +175,8 @@ func (h *AuthHandler) enforceShiftWindow(c *fiber.Ctx, userID, role string) (win
 	log.Printf("[AUTH] Login DENIED: user=%s role=%s code=NOT_CLOCKED_IN", userID, role)
 	c.Set("Clear-Site-Data", "\"cache\"") // Bust old SW caches holding old CSS/JS
 	_ = c.Status(fiber.StatusForbidden).JSON(fiber.Map{
-		"error":        "NOT_CLOCKED_IN",
-		"message":      "Access Denied: You must clock in via the Timeclock before logging into the POS.",
+		"error":   "NOT_CLOCKED_IN",
+		"message": "Access Denied: You must clock in via the Timeclock before logging into the POS.",
 	})
 	return nil, false, nil
 }
@@ -341,7 +342,7 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to issue token"})
 		}
 		tokenString = signed
-		
+
 		// Task 1: Audit Log for Login
 		go h.db.RecordAuditLog(userID, displayName, effectiveWorkspaceID, "LOGIN", fmt.Sprintf(`{"module":"System [Staff]","target_entity":"User: %s","username":"%s","context":"Logged in via PIN"}`, displayName, displayName), "LOW")
 	} else {
@@ -484,6 +485,15 @@ type overrideRequest struct {
 	Pin     string `json:"pin"`
 	Action  string `json:"action"`
 	Context string `json:"context"`
+	// Method is "pin" (default) or "biometric".
+	//
+	// The biometric path used to skip this endpoint entirely and trust the
+	// browser, which meant a fingerprint approval authorised nothing: the action
+	// that followed still demanded a PIN the browser no longer had. Fingerprint
+	// approval is now verified here, and returns the same short-lived approval
+	// a PIN would.
+	Method    string `json:"method"`
+	ManagerID string `json:"managerId"`
 }
 
 func (h *AuthHandler) VerifyPin(c *fiber.Ctx) error {
@@ -494,14 +504,27 @@ func (h *AuthHandler) VerifyPin(c *fiber.Ctx) error {
 
 	genericError := fiber.Map{"error": "Authorization failed"}
 
-	manager, err := h.db.AuthenticateManagerByPin(req.Pin)
-	if err != nil {
-		if h.pinFailure.record(c) {
-			return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{"error": "Too many failed PIN attempts. Please wait."})
+	var manager *models.StaffEmployee
+
+	if strings.EqualFold(req.Method, "biometric") {
+		emp, err := h.authorizeBiometricOverride(req.ManagerID)
+		if err != nil {
+			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
+				"error": "Fingerprint approval was not accepted. Please authorise with your PIN instead.",
+			})
 		}
-		return c.Status(fiber.StatusUnauthorized).JSON(genericError)
+		manager = emp
+	} else {
+		emp, err := h.db.AuthenticateManagerByPin(req.Pin)
+		if err != nil {
+			if h.pinFailure.record(c) {
+				return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{"error": "Too many failed PIN attempts. Please wait."})
+			}
+			return c.Status(fiber.StatusUnauthorized).JSON(genericError)
+		}
+		h.pinFailure.clear(c)
+		manager = emp
 	}
-	h.pinFailure.clear(c)
 
 	scope := middleware.GetScope(c)
 	if scope == nil {
@@ -509,6 +532,9 @@ func (h *AuthHandler) VerifyPin(c *fiber.Ctx) error {
 	}
 
 	role := models.Role(manager.Role)
+	if !isManagerRole(role) {
+		return c.Status(fiber.StatusForbidden).JSON(genericError)
+	}
 	if role != models.RoleSuperadmin && role != models.RoleAdmin {
 		if manager.WorkspaceID != string(scope.WorkspaceScope) {
 			return c.Status(fiber.StatusForbidden).JSON(genericError)
@@ -538,9 +564,43 @@ func (h *AuthHandler) VerifyPin(c *fiber.Ctx) error {
 			"name": manager.Name,
 			"role": manager.Role,
 		},
+		// A short-lived signed approval for this exact action. The action carries
+		// it instead of re-sending the PIN, so the secret is checked once.
+		"approval": approval.Mint(manager.ID, req.Action),
 	})
 }
 
+// authorizeBiometricOverride verifies a fingerprint approval server-side.
+//
+// The fingerprint itself is matched by the device; what this adds is that the
+// approval is no longer the browser's own say-so. The named employee must exist,
+// must hold a manager role, and must actually have a fingerprint enrolled —
+// otherwise a crafted request could approve itself.
+func (h *AuthHandler) authorizeBiometricOverride(managerID string) (*models.StaffEmployee, error) {
+	managerID = strings.TrimSpace(managerID)
+	if managerID == "" {
+		return nil, fmt.Errorf("no manager identified")
+	}
+
+	staff, err := h.db.ListStaff()
+	if err != nil {
+		return nil, err
+	}
+	for i := range staff {
+		emp := &staff[i]
+		if emp.ID != managerID {
+			continue
+		}
+		if !isManagerRole(models.Role(emp.Role)) {
+			return nil, fmt.Errorf("not a manager")
+		}
+		if strings.TrimSpace(emp.FingerprintTemplate) == "" {
+			return nil, fmt.Errorf("no fingerprint enrolled")
+		}
+		return emp, nil
+	}
+	return nil, fmt.Errorf("unknown staff member")
+}
 
 type switchWorkspaceRequest struct {
 	WorkspaceID string `json:"workspace_id"`

@@ -24,6 +24,7 @@ import { getInitials, getCategoryColor } from '../utils/helpers.js';
 import { CATEGORIES, resolveItemCategory, filterTransactionsByCategory, calculateCategoryMetrics } from '../utils/categoryHelper.js';
 import { api } from '../api.js';
 import { getWorkspaceId, getToken } from '../auth.js';
+import { safeGetStorage } from '../utils/storage.js';
 
 const WORKSPACE_LABELS = {
   RESTAURANT: 'Restaurant',

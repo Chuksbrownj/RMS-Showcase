@@ -74,8 +74,19 @@ const BACKLOG_MAX = 500;
 const BACKLOG_MAX_AGE_MS = Number(process.env.BACKLOG_MAX_AGE_MS ?? 15 * 60 * 1000);
 const backlog = [];
 
+/**
+ * Every connected AI agent, across BOTH listening ports.
+ *
+ * The agent binary has its bridge WebSocket URL compiled in as
+ * ws://127.0.0.1:8787/ws, while the Go backend and its watchdog speak to this
+ * bridge on 8788. Serving both ports off one shared registry means the agent
+ * finds its bridge no matter which port it was compiled against, and
+ * hasReadyClient() sees an agent attached on either.
+ */
+const agentClients = new Set();
+
 function hasReadyClient() {
-  for (const client of wss.clients) {
+  for (const client of agentClients) {
     if (client.readyState === 1) return true;
   }
   return false;
@@ -103,15 +114,94 @@ function flushBacklog(ws) {
     (expired ? ` (${expired} too old to answer)` : ""));
 }
 
+/**
+ * True when a WhatsApp message is a Status/story update rather than a chat.
+ *
+ * A contact's status reaches us in two shapes: broadcasts from the
+ * `status@broadcast` JID (optionally carrying a `broadcast` list), and reactions
+ * delivered as `reactionMessage` to a status JID. Neither is a customer, so
+ * neither may create a conversation, reach the AI, or be answered.
+ */
+function isStatusUpdate(msg) {
+  const remote = String(msg?.key?.remoteJid || "");
+  const participant = String(msg?.key?.participant || "");
+
+  if (remote.startsWith("status@")) return true;
+  if (participant.startsWith("status@")) return true;
+
+  // Protocol-level statuses (Facebook itself posting an account notice).
+  const inner = msg?.message;
+  if (inner?.protocolMessage || inner?.senderKeyDistributionMessage) return true;
+
+  return false;
+}
+
+/**
+ * Is this message from a group chat?
+ *
+ * The business does not want group conversations at all. Ignoring them is not a
+ * nicety — without this filter a group message is actively harmful, because
+ * Baileys reports the *participant* as the sender and the conversation key is
+ * the sender's own phone number. A line typed in a group chat would therefore
+ * be filed into that person's private thread, be answered by the assistant, and
+ * the reply would be addressed to them personally about something they said in
+ * front of a dozen other people.
+ *
+ * Group JIDs end in `@g.us`. The sender is carried separately in
+ * `key.participant`, which is what makes the leak possible, so the check has to
+ * be on `remoteJid` and not on the sender.
+ */
+function isGroupChat(msg) {
+  // Normalised first: JIDs arrive with inconsistent casing and padding, and a
+  // case-sensitive endsWith would let "@G.US" straight through to be filed and
+  // answered as if it were a person.
+  const remote = String(msg?.key?.remoteJid || "").trim().toLowerCase();
+
+  if (remote.endsWith("@g.us") || remote.endsWith("@newsletter")) return true;
+
+  // A broadcast list reaches many people at once. Status broadcasts are
+  // personal and are handled by isStatusUpdate instead, so they are excluded
+  // here rather than swallowed.
+  if (remote.endsWith("@broadcast") && !remote.startsWith("status@")) {
+    return true;
+  }
+
+  return false;
+}
+
 const httpServer = createServer(app);
 const wss = new WebSocketServer({ server: httpServer, path: "/ws" });
 
-wss.on('connection', (ws) => {
-  console.log('[BRIDGE] WebSocket client connected');
+/** Register a freshly connected agent regardless of which port it arrived on. */
+function trackAgent(ws) {
+  agentClients.add(ws);
+  console.log(`[BRIDGE] AI agent connected (${agentClients.size} attached)`);
   flushBacklog(ws);
-  ws.on('close', () => console.log('[BRIDGE] WebSocket client disconnected'));
+  ws.on('close', () => {
+    agentClients.delete(ws);
+    console.log(`[BRIDGE] AI agent disconnected (${agentClients.size} attached)`);
+  });
   ws.on('error', (err) => console.error('[BRIDGE] WebSocket error:', err));
-});
+}
+
+wss.on('connection', trackAgent);
+
+// The agent binary hardcodes 8787 for its WebSocket, while the Go backend uses
+// 8788 for /health and /sessions/*. A second listener shares the same handler and
+// the same agent registry so both sides reach the one bridge. Port 8787 is
+// best-effort: if it is taken, 8788 alone still serves the backend.
+const AGENT_PORT = Number(process.env.BRIDGE_AGENT_PORT ?? 8787);
+if (AGENT_PORT && AGENT_PORT !== PORT) {
+  const agentServer = createServer(app);
+  const agentWss = new WebSocketServer({ server: agentServer, path: "/ws" });
+  agentWss.on('connection', trackAgent);
+  agentServer.on('error', (err) => {
+    console.warn(`[BRIDGE] agent port ${AGENT_PORT} unavailable (${err && err.code}) - continuing on ${PORT}`);
+  });
+  agentServer.listen(AGENT_PORT, "127.0.0.1", () => {
+    console.log(`[BRIDGE] agent listener ready on 127.0.0.1:${AGENT_PORT}`);
+  });
+}
 
 /**
  * @typedef {Object} SessionEntry
@@ -127,7 +217,7 @@ const sessions = new Map();
 function broadcast(event) {
   const payload = JSON.stringify(event);
   const ready = hasReadyClient();
-  console.log(`[BRIDGE] Broadcasting event type=${event.type} to ${wss.clients.size} clients (ready: ${ready}). Payload snippet: ${payload.substring(0, 100)}...`);
+  console.log(`[BRIDGE] Broadcasting event type=${event.type} to ${agentClients.size} clients (ready: ${ready}). Payload snippet: ${payload.substring(0, 100)}...`);
 
   if (!ready && event.type === "message") {
     // No agent listening — hold the message so it can be answered once the
@@ -138,7 +228,7 @@ function broadcast(event) {
     return;
   }
 
-  for (const client of wss.clients) {
+  for (const client of agentClients) {
     if (client.readyState === 1) client.send(payload);
   }
 }
@@ -367,6 +457,19 @@ async function startSessionInner(sessionId, opts = {}) {
     for (const msg of messages) {
       if (msg.key.fromMe) continue;
 
+      // ---- Group chats are ignored entirely ----
+      // Checked before anything else, and before the sender is read. A group
+      // message must not be filed under the participant's phone number, must
+      // not reach the AI, must not reach the staff inbox, and must never draw
+      // a reply.
+      if (isGroupChat(msg)) continue;
+
+      // ---- Status updates are not conversations ----
+      // Contacts posting a "status" (their WhatsApp story) arrive here as
+      // ordinary messages. They are never a customer asking about a table, so
+      // they must not create a conversation, reach the AI, or trigger a reply.
+      if (isStatusUpdate(msg)) continue;
+
       // ---- Voice notes (and audio files) ----
       // Baileys hands us an encrypted media reference; downloadMediaMessage
       // fetches and decrypts it. The bytes go to Rust as base64 in the same
@@ -567,6 +670,62 @@ async function reportOutgoing(sessionId, to, text, messageId, source) {
   }
 }
 
+/**
+ * Strip raw model tool-call syntax out of a customer-facing reply.
+ *
+ * When the agent's model returns a tool call as PLAIN TEXT instead of a
+ * structured one, the markup (DeepSeek's DSML, `*tool_call: ...*`, and
+ * friends) ends up in the message body and the customer reads
+ * "<| | DSML | | invoke name="get_menu">" as if it were an answer. That is worse
+ * than saying nothing: it looks like the bot is broken and confuses the guest.
+ *
+ * This never hides a real answer — it only removes protocol noise. If stripping
+ * leaves nothing but noise, the send is refused outright rather than delivering
+ * an empty message.
+ */
+function stripToolMarkup(text) {
+  if (typeof text !== "string" || !text) return { text: text ?? "", removed: false, empty: !text };
+
+  let out = text;
+  const before = out;
+
+  // DeepSeek DSML tokens, e.g.
+  //   <｜tool▁calls▁begin｜> ... <｜tool▁calls▁end｜>
+  //   <｜tool▁call▁begin｜>get_menu<｜tool▁sep｜>{...}<｜tool▁call▁end｜>
+  // U+FF5C (｜) and U+2581 (▁) never occur in an ordinary customer message, so
+  // any line containing them is protocol noise by definition.
+  //
+  // Order matters: drop those lines BEFORE removing the bracket tokens, because
+  // removing the tokens first erases the very characters this test looks for and
+  // leaves the payload ("get_menu{}") behind as if it were prose.
+  out = out
+    .split("\n")
+    .filter((line) => !/[｜\u2581]/.test(line))
+    .join("\n");
+  out = out.replace(/<[｜|][^>]*>/g, "");
+
+  // Generic tool-call shapes from other providers.
+  out = out.replace(/<[|]?\s*tool_call>[\s\S]*?<\/[|]?\s*tool_call>/gi, "");
+  out = out.replace(/<[|]?\s*tool_call\s*\/?>/gi, "");
+  out = out.replace(/```[a-z_]*tool[a-z_]*\n?[\s\S]*?```/gi, "");
+  out = out.replace(/\*{0,2}tool_call\s*:\s*[^\n*]*/gi, "");
+  out = out.replace(/\binvoke\s+name\s*=\s*["'][^"']*["']/gi, "");
+  out = out.replace(/function_call\s*\{[\s\S]*?\}/gi, "");
+  out = out.replace(/[a-z_]*tool_call(?:s)?(?:_begin|_end|_sep)?\b/gi, "");
+
+  // Orphan angle brackets / pipes left behind by the removals.
+  out = out.replace(/^[<|>\s·_-]+$/gm, "");
+  out = out.replace(/[<|]\s*[|]/g, "");
+  // A line that was nothing but emphasis around a tool call leaves a bare "*".
+  out = out.replace(/^\s*\*+\s*$/gm, "");
+
+  // Collapse whitespace the removals disturbed.
+  out = out.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+
+  const removed = out !== before.trim();
+  return { text: out, removed, empty: out.length === 0 };
+}
+
 app.post("/sessions/:id/send", async (req, res) => {
   const entry = sessions.get(req.params.id);
   if (!entry || entry.status !== "open") {
@@ -596,11 +755,36 @@ app.post("/sessions/:id/send", async (req, res) => {
   if (!to || !text) {
     return res.status(400).json({ error: "to and text are required" });
   }
-  fs.appendFileSync('ai_replies.log', "AI REPLIED: " + text + "\n");
+
+  // Group chats are out of scope in both directions. Incoming group messages are
+  // dropped at the source, but a conversation recorded before this filter
+  // existed could still carry a group key, and the assistant must not be able to
+  // answer into a room full of people — or, worse, back out onto a private
+  // number because the group's participants were once filed under their own.
+  if (isGroupChat({ key: { remoteJid: String(to) } })) {
+    console.error(`[BRIDGE] refusing to send to a group chat (${to})`);
+    reportToServer("error", "refused to send an AI reply to a group chat", null);
+    return res.status(422).json({ error: "group chats are not supported" });
+  }
+
+  // Never let model protocol noise reach a guest.
+  const cleaned = stripToolMarkup(text);
+  if (cleaned.removed) {
+    console.warn(`[BRIDGE] stripped model tool markup from a reply to ${to}`);
+    reportToServer("warn", "stripped raw model tool markup from an outgoing reply", null);
+  }
+  if (cleaned.empty) {
+    // The reply was pure protocol noise — say nothing rather than send junk.
+    console.error(`[BRIDGE] refusing to send an empty/tool-only reply to ${to}`);
+    reportToServer("error", "refused to send a reply that was entirely model tool markup", null);
+    return res.status(422).json({ error: "reply contained only model tool markup; nothing sent" });
+  }
+
+  fs.appendFileSync('ai_replies.log', "AI REPLIED: " + cleaned.text + "\n");
   try {
-    const sent = await entry.sock.sendMessage(to, { text });
+    const sent = await entry.sock.sendMessage(to, { text: cleaned.text });
     // Record the outgoing message in RMS (skipped for staff echoes).
-    reportOutgoing(req.params.id, to, text, sent?.key?.id ?? null, source);
+    reportOutgoing(req.params.id, to, cleaned.text, sent?.key?.id ?? null, source);
     res.json({ ok: true, messageId: sent?.key?.id ?? null });
   } catch (err) {
     logger.error(err);
@@ -753,8 +937,18 @@ app.post("/sessions/:id/logout", async (req, res) => {
   });
 });
 
+// `agents` and `pid` let a freshly spawned bridge decide whether the process
+// already holding this port is a healthy peer or an orphan left behind by a
+// previous agent. Without them the POS looked healthy while every customer
+// message went nowhere.
 app.get("/health", (_req, res) => {
-  res.json({ ok: true, sessions: sessions.size });
+  res.json({
+    ok: true,
+    sessions: sessions.size,
+    agents: agentClients.size,
+    backlog: backlog.length,
+    pid: process.pid,
+  });
 });
 
 const DEFAULT_SESSION_ID = process.env.BRIDGE_SESSION_ID || "default_restaurant_line";
@@ -810,20 +1004,156 @@ async function autoStartSessions() {
   }
 }
 
-httpServer.listen(PORT, "127.0.0.1", () => {
+/**
+ * Bind the control port, retrying briefly if it is still held by the previous
+ * bridge.
+ *
+ * A supervisor restart (the POS watchdog bounces the agent, and the agent
+ * respawns this bridge) can land while the old process is still shutting down.
+ * The old code treated EADDRINUSE as fatal and exited, which left the WhatsApp
+ * link down until something restarted the bridge again — the AI simply stopped
+ * replying with no error anywhere the staff could see. Retry instead, and only
+ * give up when the port is genuinely owned by a healthy bridge.
+ */
+const LISTEN_MAX_ATTEMPTS = 12;
+const LISTEN_RETRY_MS = 1500;
+
+let listenAttempts = 0;
+let retryScheduled = false;
+
+/**
+ * Ask whoever holds our control port who it is.
+ * @returns {Promise<{agents:number, backlog:number, pid:number}|null>}
+ */
+async function probePortOwner(port) {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/health`, {
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch (_) {
+    return null; // held by something that is not a bridge
+  }
+}
+
+/**
+ * Reclaim the control port from an orphaned bridge.
+ *
+ * The agent spawns this bridge, but it does not always reap it: replacing or
+ * crashing the agent leaves its `node index.js` child running, still holding
+ * 8788 and still logged into WhatsApp. The new agent then starts a bridge that
+ * can never bind, so every customer message is received by the orphan and
+ * buffered against an agent that will never connect — the bot goes silent while
+ * /health still answers 200 and the POS looks fine.
+ *
+ * An orphan is identifiable: it reports zero connected agents. If the port
+ * holder has no agent, it owns the WhatsApp link but can do nothing with it, so
+ * take the port over. Credentials live on disk, so the incoming bridge reconnects
+ * silently.
+ */
+async function reclaimOrphanedPort(port) {
+  const owner = await probePortOwner(port);
+  if (!owner || typeof owner.pid !== "number") return false;
+
+  if (owner.agents > 0) {
+    console.log(
+      `[BRIDGE] port ${port} is held by a bridge with ${owner.agents} agent(s) connected - leaving it alone`
+    );
+    return false;
+  }
+
+  console.warn(
+    `[BRIDGE] port ${port} is held by an ORPHANED bridge (pid ${owner.pid}, ` +
+      `${owner.agents} agents, ${owner.backlog} unanswered messages) - taking the port over`
+  );
+  reportToServer(
+    "warn",
+    `reclaiming bridge port ${port} from orphaned bridge pid ${owner.pid}`,
+    null
+  );
+
+  try {
+    // SIGKILL on Windows maps to TerminateProcess, which is what we want here:
+    // the orphan has no children to clean up and must release the socket now.
+    process.kill(owner.pid, "SIGKILL");
+  } catch (err) {
+    console.error(`[BRIDGE] could not kill orphaned bridge ${owner.pid}:`, err && err.message);
+    return false;
+  }
+
+  // Give the OS a moment to release the listening socket.
+  await new Promise((r) => setTimeout(r, 1500));
+  return true;
+}
+
+// `ws` is constructed with our http server and forwards the server's 'error'
+// events onto the WebSocketServer as well. An EventEmitter 'error' with no
+// listener THROWS, which is exactly how a busy port produced the unhandled
+// 'error' event and a dead bridge. Attach one handler to each emitter, once.
+function handleListenError(err) {
+  if (retryScheduled) return; // both emitters fire for the same failure
+
+  if (!err || err.code !== "EADDRINUSE") {
+    console.error("[BRIDGE] fatal listen error:", err && err.message);
+    reportToServer("error", "bridge failed to bind its control port", err);
+    process.exit(1);
+    return;
+  }
+
+  listenAttempts += 1;
+  retryScheduled = true;
+
+  const retry = () => {
+    retryScheduled = false;
+    httpServer.listen(PORT, "127.0.0.1", onListening);
+  };
+
+  // First chance on every attempt: take the port back if the holder is dead
+  // weight. This is the path that makes "restart the agent" always work.
+  reclaimOrphanedPort(PORT)
+    .then((tookOver) => {
+      if (tookOver) {
+        listenAttempts = 0; // fresh start, the port is ours now
+        retry();
+        return;
+      }
+
+      if (listenAttempts >= LISTEN_MAX_ATTEMPTS) {
+        // A live agent owns this port, so the WhatsApp link is already being
+        // served. Exiting quietly is correct — and this process never had the
+        // link to begin with.
+        console.error(
+          `[BRIDGE] port ${PORT} still held by a live agent after ${LISTEN_MAX_ATTEMPTS} ` +
+            `attempts - another bridge already owns the WhatsApp link`
+        );
+        reportToServer(
+          "warn",
+          `bridge port ${PORT} is held by a live agent; this bridge exited`,
+          null
+        );
+        process.exit(0);
+        return;
+      }
+
+      console.warn(
+        `[BRIDGE] port ${PORT} busy (attempt ${listenAttempts}/${LISTEN_MAX_ATTEMPTS}) - ` +
+          `retrying in ${LISTEN_RETRY_MS}ms`
+      );
+      setTimeout(retry, LISTEN_RETRY_MS);
+    })
+    .catch((e) => {
+      console.warn(`[BRIDGE] orphan probe failed (${e && e.message}) - retrying`);
+      setTimeout(retry, LISTEN_RETRY_MS);
+    });
+}
+
+function onListening() {
   console.log(`[BRIDGE] listening on 127.0.0.1:${PORT}`);
   // Give the socket a moment to settle before dialling WhatsApp.
   setTimeout(autoStartSessions, 1500);
-});
+}
 
-httpServer.on("error", (err) => {
-  if (err.code === "EADDRINUSE") {
-    // console.error(
-    //   `Port ${PORT} is already in use — a previous bridge process is ` +
-    //   `probably still running. Kill it first: ` +
-    //   `\`lsof -ti:${PORT} | xargs kill\` (or fuser -k ${PORT}/tcp), then restart.`
-    // );
-    process.exit(1);
-  }
-  throw err;
-});
+httpServer.on("error", handleListenError);
+wss.on("error", handleListenError);
+httpServer.listen(PORT, "127.0.0.1", onListening);

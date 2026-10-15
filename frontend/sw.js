@@ -8,7 +8,12 @@
 // without a refresh, plus the "Mins Late (H:MM:00)" column format.
 // v38 — bypass the HTTP cache for every SW fetch so a rebuilt binary can never
 // be shadowed by a stale ES module (e.g. an old pos.js importing a removed export).
-const CACHE_NAME = 'rms-pwa-cache-v46';
+// v47 — staff rules enforced server-side: duplicate staff passwords are refused
+// and reported, and fingerprint enrollment verifies the finger is unclaimed.
+// v48 — customer displays are bound to the terminal that launched them (no
+// cross-talk between registers) and tablets load screens without the transition
+// animation.
+const CACHE_NAME = 'rms-pwa-cache-v49';
 
 const ASSETS = [
   // ── Shell ──────────────────────────────────────────────────────────────────
@@ -126,6 +131,18 @@ self.addEventListener('fetch', event => {
     url.includes('/api/v1/') ||
     url.includes('chrome-extension')
   ) {
+    return;
+  }
+
+  // Locally uploaded CFD media is handled entirely by the browser's HTTP cache,
+  // which already honours the Cache-Control the server sends.
+  //
+  // Routing it through the Service Worker would be actively harmful: the
+  // network-first handler below copies every 200 response into Cache Storage, so
+  // each promo clip (up to ~56 MB) would be duplicated into the browser profile
+  // and could exhaust the origin quota. It would also swallow Range requests,
+  // falling back to a whole-file 200 and breaking seeking inside <video>.
+  if (url.includes('/media/')) {
     return;
   }
 

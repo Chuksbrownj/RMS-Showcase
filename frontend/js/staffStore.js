@@ -14,6 +14,7 @@ import { auditLogStore } from './utils/auditLogStore.js';
 import { listStaff, createStaff, updateStaff, deleteStaff, getSettings, updateSettings, getPublicStaffRoster } from './api.js';
 import { ws } from './ws.js';
 import { isAuthenticated, getToken, getWorkspaceId, getRole, Roles, getCurrentUser, clearSession } from './auth.js';
+import { safeGetStorage, safeSetStorage, safeRemoveStorage } from './utils/storage.js';
 
 /** Toast helper injected globally by main.js. Guarded so this module also loads standalone. */
 function showToast(message, type = 'info') {
@@ -945,11 +946,20 @@ class StaffStore {
       avatar: null,
     };
     
-    // Attempt backend sync
+    // Attempt backend sync.
+    // The server is the authority on staff rules (a PIN already owned by
+    // another staff member is refused), so a rejection must undo the local
+    // record and tell the manager why — otherwise the roster would show a
+    // staff member the database never accepted.
     createStaff(emp).then(res => {
       emp.id = res.id;
       this._notify();
-    }).catch(e => console.warn('Failed to save staff to backend:', e));
+    }).catch(e => {
+      console.warn('Failed to save staff to backend:', e);
+      this.state.employees = this.state.employees.filter(x => x !== emp);
+      this._notify();
+      showToast(e?.message || 'Could not save the new staff member.', 'error');
+    });
 
     this.state.employees.push(emp);
     this._notify();
@@ -990,9 +1000,11 @@ class StaffStore {
 
     updateStaff(id, payload).catch(e => {
       console.warn('Failed to update staff to backend:', e);
-      showToast(`Could not save changes for ${oldEmp.name}. Reverting.`, 'error');
-      // The server rejected or never received the edit — roll the optimistic
-      // local change back so the UI cannot claim a value the DB does not hold.
+      // Surface the server's reason (e.g. "Password unavailable: ... already
+      // uses this password") instead of a generic failure, then roll the
+      // optimistic local change back so the UI cannot claim a value the DB
+      // does not hold.
+      showToast(e?.message || `Could not save changes for ${oldEmp.name}. Reverting.`, 'error');
       const back = this.state.employees.findIndex(e => e.id === id);
       if (back !== -1) {
         this.state.employees[back] = oldEmp;

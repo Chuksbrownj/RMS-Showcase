@@ -164,12 +164,13 @@ func (h *Handler) Handle(c *fws.Conn) {
 	}
 
 	client := &Client{
-		conn:     c,
-		Type:     ClientType(c.Query("type", string(ClientTablet))),
-		EntityID: models.EntityID(c.Query("entity", "")),
-		TargetID: c.Query("target", ""),
-		send:     make(chan []byte, 256),
-		Workspace: wsCtx,
+		conn:       c,
+		Type:       ClientType(c.Query("type", string(ClientTablet))),
+		EntityID:   models.EntityID(c.Query("entity", "")),
+		TargetID:   c.Query("target", ""),
+		TerminalID: strings.TrimSpace(c.Query("terminal_id", "")),
+		send:       make(chan []byte, 256),
+		Workspace:  wsCtx,
 	}
 
 	// Legacy clients sometimes send ?entity= with BAR/GRILL/KITCHEN/etc.

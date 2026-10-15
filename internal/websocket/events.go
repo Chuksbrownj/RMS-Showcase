@@ -49,6 +49,15 @@ func (h *Hub) BroadcastCFDCartUpdate(tableID string, payload interface{}) {
 		if c.Type != ClientCFD && c.Type != ClientTablet && c.Type != ClientDashboard {
 			return false
 		}
+		// Cart ownership comes before every workspace/table rule. A hardware pole
+		// display is not a shared screen: it is wired to ONE register (rms-client
+		// declares ?terminal_id=), so it must only ever show that register's cart.
+		// Otherwise a colleague's tablet in the same workspace keeps overwriting
+		// the amount the customer reads. Browser CFDs declare no terminal_id and
+		// keep the shared-display behaviour below.
+		if c.Type == ClientCFD && c.TerminalID != "" {
+			return payloadTerminalIDOfPayload(payload) == c.TerminalID
+		}
 		if c.Workspace == nil {
 			// Legacy client without workspace context: allow by table affinity only.
 			return c.TargetID == tableID || c.TargetID == "" || tableID == ""
@@ -160,12 +169,18 @@ func (h *Hub) BroadcastNotification(notification models.Notification, requiredRo
 			continue // Unauthenticated clients shouldn't receive generic notifications
 		}
 
-		// Filter by Workspace
-		if notification.WorkspaceID != "" {
+		// Filter by Workspace.
+		//
+		// Strict isolation: a notification reaches a workspace-scoped client only
+		// when it carries that exact workspace. A notification with NO workspace is
+		// venue-wide information and goes to global clients alone — filtering only
+		// when WorkspaceID was set (the old behaviour) is what let a Bar & Grill
+		// clock-in surface in the Restaurant bell and vice versa.
+		if !client.Workspace.IsGlobal {
 			targetWS := strings.ToUpper(strings.TrimSpace(notification.WorkspaceID))
 			clientWS := strings.ToUpper(strings.TrimSpace(string(client.Workspace.WorkspaceID)))
-			if !client.Workspace.IsGlobal && clientWS != targetWS {
-				continue // Mismatch workspace
+			if targetWS == "" || clientWS != targetWS {
+				continue // Unscoped notification, or another workspace
 			}
 		}
 
@@ -489,6 +504,20 @@ func payloadWorkspaceOfPayload(payload interface{}) models.WorkspaceID {
 		for _, key := range []string{"workspace", "workspace_id"} {
 			if w, ok := m[key].(string); ok && strings.TrimSpace(w) != "" {
 				return models.WorkspaceID(strings.ToUpper(strings.TrimSpace(w)))
+			}
+		}
+	}
+	return ""
+}
+
+// payloadTerminalIDOfPayload resolves the POS terminal that owns a cart
+// broadcast. The frontend tags cart payloads with `terminalId` (and mirrors it
+// as `terminal_id`); both spellings are accepted.
+func payloadTerminalIDOfPayload(payload interface{}) string {
+	if m, ok := payload.(map[string]interface{}); ok {
+		for _, key := range []string{"terminalId", "terminal_id"} {
+			if t, ok := m[key].(string); ok && strings.TrimSpace(t) != "" {
+				return strings.TrimSpace(t)
 			}
 		}
 	}

@@ -13,6 +13,7 @@ import (
 	"github.com/officialmsc/rms/internal/ai"
 	"github.com/officialmsc/rms/internal/attendance"
 	"github.com/officialmsc/rms/internal/biometrics"
+	"github.com/officialmsc/rms/internal/cfdmedia"
 	"github.com/officialmsc/rms/internal/cloudflared"
 	"github.com/officialmsc/rms/internal/dashboard"
 	"github.com/officialmsc/rms/internal/license"
@@ -53,7 +54,7 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 		if err != nil {
 			return c.SendStatus(fiber.StatusNotFound)
 		}
-		
+
 		html := string(file)
 		// Inject cache-buster into main assets
 		html = strings.ReplaceAll(html, `src="js/main.js"`, `src="js/main.js?v=`+appVersion+`"`)
@@ -63,7 +64,7 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 		html = strings.ReplaceAll(html, `href="/css/layout.css"`, `href="/css/layout.css?v=`+appVersion+`"`)
 		html = strings.ReplaceAll(html, `src="/js/boot.js"`, `src="/js/boot.js?v=`+appVersion+`"`)
 		html = strings.ReplaceAll(html, `src="/js/notificationRouter.js"`, `src="/js/notificationRouter.js?v=`+appVersion+`"`)
-		
+
 		c.Set("Content-Type", "text/html; charset=utf-8")
 		c.Set("Cache-Control", "no-cache, no-store, must-revalidate")
 		return c.SendString(html)
@@ -93,6 +94,24 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 			return strings.HasPrefix(c.Path(), "/api/") || strings.HasPrefix(c.Path(), "/ws")
 		},
 	}))
+
+	// Locally uploaded CFD pictures and clips.
+	//
+	// The mount prefix must line up with cfdmedia.Root(), which already ends in
+	// "media/cfd". Mounting at "/media" instead would make the mount look for
+	// media/cfd/cfd/<workspace>/<file> and 404 every upload.
+	mediaMount := "/media/cfd"
+	mediaFiles := mediaStatic(cfdmedia.Root(), mediaMount)
+	// Registered as explicit GET/HEAD routes rather than app.Use.
+	//
+	// Fiber treats `use` handlers as fall-through: after one runs, the router
+	// keeps looking for another matching route and, finding none, raises
+	// "Cannot GET ..." — which lands in the error handler and stamps 404 over a
+	// response whose headers and body stream were already correct. An exact
+	// route ends the chain instead, so the status written here is the status
+	// that goes out.
+	app.Get(mediaMount+"/*", mediaFiles)
+	app.Head(mediaMount+"/*", mediaFiles)
 
 	app.Use("/ws", wsHandler.Upgrade)
 	app.Get("/ws", fws.New(wsHandler.Handle))
@@ -190,7 +209,11 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	aiGroup.Get("/conversations", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin), aiHandler.GetConversations)
 	aiGroup.Get("/conversations/:phone/messages", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin), aiHandler.GetMessages)
 	aiGroup.Post("/conversations/:phone/state", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin), aiHandler.SetHandlingState)
+	aiGroup.Post("/conversations/:phone/handover", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin), aiHandler.RaiseHandover)
+	aiGroup.Post("/conversations/:phone/handover/acknowledge", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin), aiHandler.ClearHandover)
 	aiGroup.Post("/conversations/:phone/send", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin), aiHandler.SendMessage)
+	aiGroup.Delete("/conversations/:phone/messages/:messageID", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin), aiHandler.DeleteMessage)
+	aiGroup.Delete("/conversations/:phone/messages", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin), aiHandler.ClearConversation)
 	aiGroup.Get("/sessions/:id/status", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin), aiHandler.GetSessionStatus)
 	aiGroup.Post("/sessions/:id/start", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin), aiHandler.StartSession)
 	aiGroup.Post("/sessions/:id/logout", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin), aiHandler.LogoutSession)
@@ -227,7 +250,15 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender),
 		orderHandler.RetryPrint,
 	)
+	// Kitchen notes. The POS notepad uses PATCH; the WhatsApp AI agent's
+	// add_kitchen_notes tool uses POST on the same path, so both verbs are
+	// registered — with only PATCH the agent's call 405s and the instruction
+	// (an allergy, "no onions") is silently dropped.
 	api.Patch("/orders/:orderID/notes",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender, models.RoleAIAssistant),
+		orderHandler.UpdateOrderNotes,
+	)
+	api.Post("/orders/:orderID/notes",
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender, models.RoleAIAssistant),
 		orderHandler.UpdateOrderNotes,
 	)
@@ -302,6 +333,13 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	api.Get("/settings/cloud-sync", settingsHandler.GetCloudSyncStatus)
 	api.Post("/settings/cloud-sync", settingsHandler.SetCloudSyncStatus)
 	api.Post("/settings/sync-now", settingsHandler.TriggerSyncNow)
+
+	// CFD media library — upload / list / delete the pictures and clips the
+	// customer-facing display plays.
+	mediaHandler := NewCFDMediaHandler()
+	api.Get("/cfd/media", mediaHandler.List)
+	api.Post("/cfd/media", mediaHandler.Upload)
+	api.Delete("/cfd/media/:name", mediaHandler.Delete)
 
 	// Silent Receipt Printing
 	api.Post("/print/receipt",

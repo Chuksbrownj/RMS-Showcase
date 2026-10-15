@@ -450,7 +450,38 @@ func handlePrintJob(c *websocket.Conn, payload json.RawMessage) {
 	c.WriteJSON(ack)
 }
 
-func startCFDWebSocketListener(rawURL string, priceChan chan<- string) {
+// cartOwnerGate decides whether an incoming cart broadcast belongs to THIS
+// terminal's rear pole display.
+//
+// Every POS/tablet tags its cart broadcasts with its own terminalId, and the
+// pole display is physically wired to one register, so a cart carrying another
+// terminalId must never reach the hardware. Untagged (legacy) payloads are
+// honoured only until the first tagged one arrives: from then on the workspace
+// clearly tags its carts and an untagged payload is just an unknown sender.
+type cartOwnerGate struct {
+	terminalID string
+	sawTagged  bool
+}
+
+func newCartOwnerGate(terminalID string) *cartOwnerGate {
+	return &cartOwnerGate{terminalID: strings.TrimSpace(terminalID)}
+}
+
+// owns reports whether a payload terminalId may drive this terminal's display.
+func (g *cartOwnerGate) owns(payloadTerminalID string) bool {
+	payloadTerminalID = strings.TrimSpace(payloadTerminalID)
+	if payloadTerminalID == "" {
+		return !g.sawTagged
+	}
+	g.sawTagged = true
+	if g.terminalID == "" {
+		// No local identity (should not happen): keep the legacy behaviour.
+		return true
+	}
+	return payloadTerminalID == g.terminalID
+}
+
+func startCFDWebSocketListener(rawURL string, terminalID string, priceChan chan<- string) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		log.Printf("Invalid URL %s: %v", rawURL, err)
@@ -466,9 +497,17 @@ func startCFDWebSocketListener(rawURL string, priceChan chan<- string) {
 	u.Path = "/ws"
 	q := u.Query()
 	q.Set("type", "CFD")
+	// Tell the server which register this display belongs to, so it can stop
+	// delivering other terminals' carts in the first place.
+	if terminalID = strings.TrimSpace(terminalID); terminalID != "" {
+		q.Set("terminal_id", terminalID)
+	}
 	u.RawQuery = q.Encode()
 
 	wsURL := u.String()
+
+	owner := newCartOwnerGate(terminalID)
+	log.Printf("[PoleDisplay] Customer-display stream %s (this terminal only: %s)", wsURL, terminalID)
 
 	for {
 		c, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
@@ -494,11 +533,25 @@ func startCFDWebSocketListener(rawURL string, priceChan chan<- string) {
 
 			if msg.Type == "CFD_CART_UPDATE" {
 				var payload struct {
-					Total     interface{}              `json:"total"`
-					Items     []map[string]interface{} `json:"items"`
-					Workspace string                   `json:"workspace"`
+					Total          interface{}              `json:"total"`
+					Items          []map[string]interface{} `json:"items"`
+					Workspace      string                   `json:"workspace"`
+					TerminalID     string                   `json:"terminalId"`
+					TerminalIDSnak string                   `json:"terminal_id"`
 				}
 				if err := json.Unmarshal(msg.Payload, &payload); err == nil {
+					payloadTerminal := payload.TerminalID
+					if strings.TrimSpace(payloadTerminal) == "" {
+						payloadTerminal = payload.TerminalIDSnak
+					}
+
+					// Cart ownership: another tablet's cart must never move THIS
+					// register's rear display.
+					if !owner.owns(payloadTerminal) {
+						log.Printf("[PoleDisplay] Ignored cart from terminal %q (this terminal is %q)", payloadTerminal, terminalID)
+						continue
+					}
+
 					var totalVal float64
 
 					switch v := payload.Total.(type) {
@@ -607,7 +660,11 @@ func main() {
 	var logWriter io.Writer = os.Stdout
 	logFile, err := os.OpenFile(filepath.Join(appConfigDir, "rms_client.log"), os.O_RDWR|os.O_CREATE|os.O_APPEND, 0666)
 	if err == nil {
-		logWriter = io.MultiWriter(os.Stdout, logFile)
+		// The log file goes FIRST: io.MultiWriter stops at the first writer that
+		// errors, and a shortcut-launched client (no console, -H windowsgui) has
+		// no valid stdout handle. With stdout first, every pole/WS line was being
+		// dropped before it reached the file the operator uses to troubleshoot.
+		logWriter = io.MultiWriter(logFile, os.Stdout)
 	}
 	jsonHandler := slog.NewJSONHandler(logWriter, &slog.HandlerOptions{
 		Level: slog.LevelInfo,
@@ -634,10 +691,20 @@ func main() {
 		}
 	}
 
-	// Generate ClientID if missing
+	// Generate ClientID if missing. It doubles as this register's terminal id:
+	// one physical PC == one terminal == one rear pole display, and the cart
+	// broadcasts it sends are tagged with this exact value.
 	if config.ClientID == "" {
 		config.ClientID = uuid.NewString()
 	}
+	terminalID := config.ClientID
+
+	// Bring the pole display up before we touch the network. The worker
+	// initialises the rear LED and the loopback daemon the POS UI pushes prices
+	// to, so an unreachable server (or the URL prompt below, which blocks) can no
+	// longer leave the customer display dead for the whole session.
+	priceChan := poledisplay.StartWorker()
+	startLocalDisplayServer(priceChan)
 
 	for {
 		if config.TunnelURL == "" {
@@ -677,17 +744,25 @@ func main() {
 	configData, _ := json.MarshalIndent(config, "", "  ")
 	os.WriteFile(appConfigPath, configData, 0644)
 
-	priceChan := poledisplay.StartWorker()
-	startLocalDisplayServer(priceChan)
-	go startCFDWebSocketListener(config.TunnelURL, priceChan)
+	go startCFDWebSocketListener(config.TunnelURL, terminalID, priceChan)
 	go startProxyWebSocketListener(config.TunnelURL, config)
+
+	// terminal_id pins the WebView's POS identity to this PC. The frontend reads
+	// it in getDeviceId(), so the cart broadcasts sent from this register — and
+	// the customer display it launches — carry the very id this pole display
+	// filters on. Without it the WebView would invent a random id per profile and
+	// the display would then ignore its own cart.
+	launchQuery := url.Values{}
+	launchQuery.Set("is_epos", "1")
+	launchQuery.Set("terminal_id", terminalID)
 
 	launchURL := config.TunnelURL
 	if strings.Contains(launchURL, "?") {
-		launchURL += "&is_epos=1"
+		launchURL += "&" + launchQuery.Encode()
 	} else {
-		launchURL += "/?is_epos=1"
+		launchURL += "/?" + launchQuery.Encode()
 	}
+	log.Printf("[PoleDisplay] POS terminal id for this register: %s", terminalID)
 
 	purgeWebViewCaches()
 	debug := strings.EqualFold(os.Getenv("RMS_DEBUG"), "true")

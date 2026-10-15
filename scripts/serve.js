@@ -4,7 +4,7 @@ const path = require('path');
 
 const PORT = 8082;
 const BACKEND_TARGET = { host: '127.0.0.1', port: 8080 };
-const DIR = path.join(__dirname, 'frontend');
+const DIR = path.join(__dirname, '..', 'frontend');
 
 const MIME = {
   '.html': 'text/html',

@@ -6,7 +6,7 @@
 
 import { getCurrentUser, getToken, getWorkspaceId } from '../auth.js';
 import { showConfirm } from '../utils/confirm.js';
-import { api } from '../api.js';
+import { api, uploadCFDMedia, listCFDMedia, deleteCFDMedia } from '../api.js';
 import { settingsStore, PRINTER_OPTIONS, CURRENCY_OPTIONS } from '../settingsStore.js';
 import { CURRENCY_OPTIONS as CONST_CURRENCY_OPTIONS } from '../constants.js';
 import { showToast } from '../main.js';
@@ -18,6 +18,7 @@ import { inventoryStore } from '../inventoryStore.js';
 import { staffStore } from '../staffStore.js';
 import { tableStore } from '../tableStore.js';
 import { posStore } from '../posStore.js';
+import { safeGetStorage, safeRemoveStorage } from '../utils/storage.js';
 
 let unsubscribe = null;
 
@@ -601,9 +602,284 @@ function renderHardwareTab() {
    TAB 5 — CFD / CUSTOMER FACING DISPLAY
    ════════════════════════════════════════════════════════════════════════════ */
 
+/**
+ * One row in the carousel list.
+ *
+ * The thumbnail is an <img> for pictures and a <video> for clips — the same
+ * distinction the display itself makes, so what the operator sees in settings
+ * is what customers will see. An <img> pointed at an .mp4 shows a permanently
+ * broken frame, which looks like a bug and hides the real content.
+ */
+function renderCarouselRow(img, idx) {
+  const isVideo = (img.type || settingsStore.inferMediaType(img.url)) === 'video';
+  const thumb = isVideo
+    ? `<video src="${escapeHtml(img.url)}" muted playsinline preload="metadata"
+         style="width:80px; height:48px; object-fit:cover; border-radius:6px; border:1px solid var(--color-surface-container-high); background:#111; flex-shrink:0;"
+         onerror="this.onerror=null; this.replaceWith(Object.assign(document.createElement('div'),{textContent:'▶',style:'width:80px;height:48px;display:flex;align-items:center;justify-content:center;color:#888;background:#111;border-radius:6px'}))"></video>`
+    : `<img src="${escapeHtml(img.url)}" alt="${escapeHtml(img.alt || '')}"
+         style="width:80px; height:48px; object-fit:cover; border-radius:6px; border:1px solid var(--color-surface-container-high); background:#222; flex-shrink:0;"
+         onerror="this.onerror=null; this.style.opacity='0.4';">`;
+
+  const source = img.fileName || img.url;
+  const badge = isVideo
+    ? `<span class="material-symbols-outlined" title="Video" style="font-size:14px; color:var(--color-on-surface-variant);">movie</span>`
+    : '';
+
+  return `
+    <div class="cfd-carousel-item" data-image-id="${escapeHtml(img.id)}" draggable="true"
+      style="display:flex; align-items:center; gap:12px; padding:10px 14px; background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:10px; transition:border-color 0.15s; cursor:grab;">
+      <span style="font-size:11px; font-weight:600; color:var(--color-on-surface-variant); min-width:20px; text-align:center; user-select:none;">${idx + 1}</span>
+      ${thumb}
+      <div style="flex:1; min-width:0;">
+        <input type="text" class="settings-input cfd-image-alt" data-image-id="${escapeHtml(img.id)}" value="${escapeHtml(img.alt || '')}" placeholder="Caption"
+          style="padding:6px 10px; font-size:12px; border:none; background:transparent; width:100%;">
+        <div style="display:flex; align-items:center; gap:4px; font-size:10px; color:var(--color-on-surface-variant); margin-top:2px;">
+          ${badge}
+          <span style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(source)}</span>
+        </div>
+      </div>
+      <button class="btn-icon cfd-remove-image" data-image-id="${escapeHtml(img.id)}" title="Remove from carousel"
+        style="width:28px; height:28px; min-height:unset; flex-shrink:0;">
+        <span class="material-symbols-outlined" style="font-size:16px; color:var(--color-error);">delete</span>
+      </button>
+    </div>`;
+}
+
+/** The workspace whose media folder new uploads land in. */
+function currentSettingsWorkspace() {
+  try {
+    // Same resolution the store uses for CFD settings, so a media folder and
+    // the carousel that points into it always agree.
+    return settingsStore.getCurrentWorkspace?.() || getWorkspaceId() || null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/** Human-readable workspace name for the "showing X only" badge. */
+function workspaceLabel(workspaceId) {
+  const ws = String(workspaceId || '').toUpperCase();
+  if (ws === 'BAR_GRILL' || ws === 'BARGRILL' || ws === 'BAR') return 'Bar & Grill';
+  if (ws === 'RESTAURANT') return 'Restaurant';
+  return ws || 'All workspaces';
+}
+
+/**
+ * Upload picked files and append them to the carousel.
+ *
+ * Kept separate from the DOM wiring so it can be reasoned about (and re-run
+ * after a failure) without touching markup: the upload is the part that can go
+ * wrong, and it must not be entangled with event registration.
+ */
+async function uploadMediaFiles(el, files) {
+  const list = Array.from(files || []).filter(Boolean);
+  if (list.length === 0) return;
+
+  const status = el.querySelector('#cfd-media-dropzone-status');
+  const setStatus = (text, color) => {
+    if (!status) return;
+    status.textContent = text;
+    status.style.color = color || 'var(--color-on-surface-variant)';
+  };
+
+  setStatus(`Uploading ${list.length} file${list.length > 1 ? 's' : ''}…`, 'var(--color-primary)');
+  try {
+    const res = await uploadCFDMedia(list, currentSettingsWorkspace());
+
+    const { added } = settingsStore.addCarouselImages(currentSettingsWorkspace(), res.files || []);
+    settingsStore.persistCFD();
+
+    const rejected = res.rejected || [];
+    if (rejected.length > 0) {
+      showToast(
+        `Added ${added.length}; skipped ${rejected.length} (${rejected[0].reason || 'unsupported file'})`,
+        'error'
+      );
+    } else {
+      showToast(`${added.length} file${added.length === 1 ? '' : 's'} added to the carousel`, 'success');
+    }
+  } catch (err) {
+    // A rejection here is usually "not a picture or video" or "too large";
+    // surface the server's wording rather than a generic failure.
+    const reason = err.rejected?.[0]?.reason || err.message || 'upload failed';
+    showToast(`Upload failed: ${reason}`, 'error');
+    setStatus(`Upload failed: ${reason}`, 'var(--color-error)');
+    return;
+  }
+
+  setStatus('');
+  renderCurrentView(el);
+}
+
+/** Draws the "already on this machine" picker. */
+function renderMediaLibrary(el, files) {
+  const wrap = el.querySelector('#cfd-media-library');
+  const grid = el.querySelector('#cfd-media-library-grid');
+  if (!wrap || !grid) return;
+
+  if (!files || files.length === 0) {
+    wrap.style.display = 'none';
+    grid.innerHTML = '';
+    return;
+  }
+
+  wrap.style.display = 'block';
+  grid.innerHTML = files.map(f => {
+    const isVideo = f.type === 'video';
+    const thumb = isVideo
+      ? `<video src="${escapeHtml(f.url)}" muted playsinline preload="metadata"
+           style="width:100%; height:64px; object-fit:cover; border-radius:6px; background:#111; display:block;"></video>`
+      : `<img src="${escapeHtml(f.url)}" alt=""
+           style="width:100%; height:64px; object-fit:cover; border-radius:6px; background:#222; display:block;"
+           onerror="this.style.opacity='0.4';">`;
+
+    return `
+      <button class="cfd-library-item" data-media-url="${escapeHtml(f.url)}"
+              data-media-type="${escapeHtml(f.type)}" data-media-name="${escapeHtml(f.name || '')}"
+        title="${escapeHtml(f.originalName || f.name || '')}"
+        style="border:1px solid var(--color-surface-container-high); border-radius:8px; padding:0; overflow:hidden; cursor:pointer; background:var(--color-surface-container-low);">
+        ${thumb}
+        <span style="display:block; font-size:9px; padding:4px 6px; color:var(--color-on-surface-variant);
+                     white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-align:left;">
+          ${isVideo ? '▶ ' : ''}${escapeHtml(f.name || '')}
+        </span>
+      </button>`;
+  }).join('');
+
+  grid.querySelectorAll('.cfd-library-item').forEach(btn => {
+    btn.addEventListener('click', () => {
+      settingsStore.addCarouselEntry(
+        currentSettingsWorkspace(),
+        btn.dataset.mediaUrl,
+        btn.dataset.mediaName || '',
+        { type: btn.dataset.mediaType, fileName: btn.dataset.mediaName }
+      );
+      settingsStore.persistCFD();
+      showToast('Added to carousel', 'success');
+      renderCurrentView(el);
+    });
+  });
+}
+
+/** Wires the dropzone, the file picker, and the already-uploaded library. */
+function bindCFDMediaUpload(el) {
+  const zone = el.querySelector('#cfd-media-dropzone');
+  const input = el.querySelector('#cfd-media-file-input');
+  if (!zone || !input) return;
+
+  el.querySelector('#btn-add-cfd-image')?.addEventListener('click', () => input.click());
+
+  zone.addEventListener('click', (e) => {
+    if (e.target.closest('video, img')) return;
+    input.click();
+  });
+  zone.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); input.click(); }
+  });
+
+  input.addEventListener('change', () => {
+    uploadMediaFiles(el, input.files);
+    input.value = ''; // allow re-picking the same file
+  });
+
+  // A naive implementation has to preventDefault on dragover for the drop event
+  // to fire at all; without it the browser just opens the file.
+  ['dragenter', 'dragover'].forEach(evt => {
+    zone.addEventListener(evt, (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      zone.style.borderColor = 'var(--color-primary)';
+      zone.style.background = 'var(--color-surface-container)';
+    });
+  });
+
+  ['dragleave', 'drop'].forEach(evt => {
+    zone.addEventListener(evt, (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      zone.style.borderColor = '';
+      zone.style.background = '';
+    });
+  });
+
+  zone.addEventListener('drop', (e) => {
+    const files = e.dataTransfer?.files;
+    if (files && files.length > 0) uploadMediaFiles(el, files);
+  });
+
+  // Loading the library is best-effort: an older backend without the route must
+  // not break the whole settings tab.
+  listCFDMedia(currentSettingsWorkspace())
+    .then(res => renderMediaLibrary(el, res?.files || []))
+    .catch(() => {
+      const wrap = el.querySelector('#cfd-media-library');
+      if (wrap) wrap.style.display = 'none';
+    });
+}
+
+/**
+ * Drag-to-reorder the carousel.
+ *
+ * The rows already carried draggable="true" but nothing was listening, so the
+ * order could not be changed at all even though reorderCarouselImages existed.
+ */
+function bindCFDCarouselReorder(el) {
+  const list = el.querySelector('#cfd-carousel-list');
+  if (!list) return;
+
+  let draggedId = null;
+
+  list.querySelectorAll('.cfd-carousel-item').forEach(row => {
+    row.addEventListener('dragstart', (e) => {
+      draggedId = row.dataset.imageId;
+      row.style.opacity = '0.4';
+      e.dataTransfer.effectAllowed = 'move';
+      // Firefox refuses to start a drag without payload.
+      e.dataTransfer.setData('text/plain', draggedId);
+    });
+
+    row.addEventListener('dragend', () => {
+      row.style.opacity = '';
+      draggedId = null;
+    });
+
+    row.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      if (!draggedId || row.dataset.imageId === draggedId) return;
+
+      const dragged = list.querySelector(`[data-image-id="${draggedId}"]`);
+      if (!dragged) return;
+
+      // Insert before or after depending on which half of the row is hovered,
+      // so the item lands where the operator is actually pointing.
+      const box = row.getBoundingClientRect();
+      const after = (e.clientY - box.top) > box.height / 2;
+      row.parentNode.insertBefore(dragged, after ? row.nextSibling : row);
+    });
+
+    row.addEventListener('drop', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!draggedId) return;
+
+      const ids = Array.from(list.querySelectorAll('.cfd-carousel-item'))
+        .map(n => n.dataset.imageId);
+      if (ids.length === 0) return;
+
+      settingsStore.reorderCarouselImages(currentSettingsWorkspace(), ids);
+      settingsStore.persistCFD();
+      showToast('Carousel order updated', 'success');
+      renderCurrentView(el);
+    });
+  });
+}
+
 function renderCFDTab() {
   const c = settingsStore.getCFD();
-  const images = c.carouselImages || [];
+  // This workspace's carousel only — uploading in the Restaurant must not put
+  // that file in the Bar & Grill display's rotation, and the reverse.
+  const images = settingsStore.getCFDCarouselImages(currentSettingsWorkspace());
   const speeds = [
     { value: 3000, label: '3s' },
     { value: 5000, label: '5s' },
@@ -635,22 +911,52 @@ function renderCFDTab() {
         <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:4px;">
           <div>
             <h3 class="text-headline-sm text-on-surface">Media Carousel</h3>
-            <p class="text-body-sm text-on-surface-variant">Idle state promo images for Screen B (Customer Facing Display).</p>
+            <p class="text-body-sm text-on-surface-variant">
+              Pictures and videos shown on the Customer Facing Display. Files are stored on this
+              machine and served by the app itself, so the screen keeps working with no internet.
+            </p>
+            <p style="font-size:11px; color:var(--color-on-surface-variant); margin-top:4px;">
+              Showing
+              <span class="cfd-media-workspace-badge" style="font-weight:700; color:var(--color-primary);">${escapeHtml(workspaceLabel(currentSettingsWorkspace()))}</span>
+              only — each workspace keeps its own carousel and its own files.
+            </p>
           </div>
           <button id="btn-add-cfd-image" class="btn btn-secondary btn-sm" style="font-size:12px; gap:4px;">
-            <span class="material-symbols-outlined" style="font-size:16px;">add_photo_alternate</span> Add Image
+            <span class="material-symbols-outlined" style="font-size:16px;">add_photo_alternate</span>
+            Add from this device
           </button>
         </div>
 
-        <!-- Add Image Form (hidden by default) -->
+        <!-- Drag & drop / picker -->
+        <div id="cfd-media-dropzone" role="button" tabindex="0" aria-label="Add pictures or videos to the carousel"
+          style="margin-top:16px; padding:28px 16px; text-align:center; cursor:pointer;
+                 border:2px dashed var(--color-surface-container-high); border-radius:12px;
+                 background:var(--color-surface-container-low); transition:border-color 0.15s, background 0.15s;">
+          <span class="material-symbols-outlined" style="font-size:36px; opacity:0.4; display:block; margin-bottom:6px;">cloud_upload</span>
+          <p style="font-size:13px; font-weight:600;">Drag pictures or videos here</p>
+          <p style="font-size:11px; color:var(--color-on-surface-variant); margin-top:2px;">
+            or click to browse — JPG, PNG, GIF, WEBP, BMP, MP4, WEBM, MOV, M4V, OGV
+          </p>
+          <p id="cfd-media-dropzone-status" style="font-size:11px; margin-top:8px; color:var(--color-on-surface-variant);"></p>
+          <input type="file" id="cfd-media-file-input" accept="image/*,video/*" multiple hidden>
+        </div>
+
+        <!-- Add by URL (kept for anyone who genuinely hosts media elsewhere) -->
+        <div style="display:flex; justify-content:flex-end; margin-top:8px;">
+          <button id="btn-toggle-cfd-url-form" class="btn btn-ghost btn-sm" style="font-size:11px;">
+            <span class="material-symbols-outlined" style="font-size:14px;">link</span>
+            Add by link instead
+          </button>
+        </div>
+
         <div id="cfd-add-image-form" style="display:none; padding:16px; background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px; margin-bottom:16px;">
           <div style="display:flex; gap:12px; align-items:flex-end;">
             <div style="flex:2;">
-              <label class="settings-label">Image URL</label>
-              <input type="url" id="cfd-new-image-url" class="settings-input" placeholder="https://example.com/image.jpg">
+              <label class="settings-label">Media link</label>
+              <input type="url" id="cfd-new-image-url" class="settings-input" placeholder="https://example.com/promo.jpg">
             </div>
             <div style="flex:1;">
-              <label class="settings-label">Alt Text</label>
+              <label class="settings-label">Caption</label>
               <input type="text" id="cfd-new-image-alt" class="settings-input" placeholder="Description">
             </div>
             <div style="display:flex; gap:6px; flex-shrink:0; padding-bottom:1px;">
@@ -660,31 +966,21 @@ function renderCFDTab() {
           </div>
         </div>
 
-        <!-- Image List -->
-        <div id="cfd-carousel-list" style="display:flex; flex-direction:column; gap:8px;">
+        <!-- Already-uploaded library -->
+        <div id="cfd-media-library" style="display:none; margin-bottom:16px;">
+          <label class="settings-label">Already on this machine</label>
+          <div id="cfd-media-library-grid"
+            style="display:grid; grid-template-columns:repeat(auto-fill, minmax(96px, 1fr)); gap:8px; margin-top:6px;"></div>
+        </div>
+
+        <!-- Media List -->
+        <div id="cfd-carousel-list" style="display:flex; flex-direction:column; gap:8px; margin-top:16px;">
           ${images.length === 0 ? `
             <div style="text-align:center; padding:40px 16px; color:var(--color-on-surface-variant);">
-              <span class="material-symbols-outlined" style="font-size:40px; opacity:0.3; display:block; margin-bottom:8px;">image</span>
-              <p style="font-size:13px;">No carousel images. Add one to start.</p>
+              <span class="material-symbols-outlined" style="font-size:40px; opacity:0.3; display:block; margin-bottom:8px;">perm_media</span>
+              <p style="font-size:13px;">Nothing in the carousel yet. Drop a file above to start.</p>
             </div>
-          ` : images.map((img, idx) => `
-            <div class="cfd-carousel-item" data-image-id="${img.id}" draggable="true"
-              style="display:flex; align-items:center; gap:12px; padding:10px 14px; background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:10px; transition:border-color 0.15s; cursor:grab;">
-              <span style="font-size:11px; font-weight:600; color:var(--color-on-surface-variant); min-width:20px; text-align:center; user-select:none;">${idx + 1}</span>
-              <img src="${escapeHtml(img.url)}" alt="${escapeHtml(img.alt || '')}"
-                style="width:80px; height:48px; object-fit:cover; border-radius:6px; border:1px solid var(--color-surface-container-high); background:#222; flex-shrink:0;"
-                onerror="this.onerror=null; this.style.opacity='0.4';">
-              <div style="flex:1; min-width:0;">
-                <input type="text" class="settings-input cfd-image-alt" data-image-id="${img.id}" value="${escapeHtml(img.alt || '')}" placeholder="Alt text"
-                  style="padding:6px 10px; font-size:12px; border:none; background:transparent; width:100%;">
-                <div style="font-size:10px; color:var(--color-on-surface-variant); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin-top:2px;">${escapeHtml(img.url)}</div>
-              </div>
-              <button class="btn-icon cfd-remove-image" data-image-id="${img.id}"
-                style="width:28px; height:28px; min-height:unset; flex-shrink:0;">
-                <span class="material-symbols-outlined" style="font-size:16px; color:var(--color-error);">delete</span>
-              </button>
-            </div>
-          `).join('')}
+          ` : images.map((img, idx) => renderCarouselRow(img, idx)).join('')}
         </div>
       </div>
 
@@ -1564,8 +1860,11 @@ function bindEvents(el) {
 
   // ── CFD Carousel Events ─────────────────────────────────────────────────
 
-  // Add Image button
-  el.querySelector('#btn-add-cfd-image')?.addEventListener('click', () => {
+  bindCFDMediaUpload(el);
+  bindCFDCarouselReorder(el);
+
+  // "Add by link instead" — the fallback for genuinely externally hosted media.
+  el.querySelector('#btn-toggle-cfd-url-form')?.addEventListener('click', () => {
     const form = el.querySelector('#cfd-add-image-form');
     if (form) {
       form.style.display = form.style.display === 'none' ? 'block' : 'none';
@@ -1579,12 +1878,13 @@ function bindEvents(el) {
   el.querySelector('#btn-confirm-add-image')?.addEventListener('click', () => {
     const url = el.querySelector('#cfd-new-image-url')?.value.trim();
     const alt = el.querySelector('#cfd-new-image-alt')?.value.trim();
-    if (!url) { showToast('Image URL is required', 'error'); return; }
+    if (!url) { showToast('Media link is required', 'error'); return; }
     if (!url.startsWith('http://') && !url.startsWith('https://') && !url.startsWith('data:')) {
-      showToast('Please enter a valid URL (https://...)', 'error'); return;
+      showToast('Please enter a valid link (https://...)', 'error'); return;
     }
-    settingsStore.addCarouselImage(url, alt);
-    showToast('Image added to carousel', 'success');
+    settingsStore.addCarouselEntry(currentSettingsWorkspace(), url, alt);
+    settingsStore.persistCFD();
+    showToast('Added to carousel', 'success');
     renderCurrentView(el);
   });
 
@@ -1594,20 +1894,36 @@ function bindEvents(el) {
     if (form) form.style.display = 'none';
   });
 
-  // Remove Image buttons
+  // Remove entries. Only a locally uploaded file is deleted from disk too —
+// a linked image is not ours to delete, and deleting its bytes would be
+// destroying something that lives on a third-party host.
   el.querySelectorAll('.cfd-remove-image').forEach(btn => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', async () => {
       const id = btn.dataset.imageId;
-      settingsStore.removeCarouselImage(id);
-      showToast('Image removed', 'info');
+      const entry = settingsStore.getCFDCarouselImages(currentSettingsWorkspace()).find(i => i.id === id);
+
+      settingsStore.removeCarouselImage(currentSettingsWorkspace(), id);
+      settingsStore.persistCFD();
+      showToast('Removed from carousel', 'info');
       renderCurrentView(el);
+
+      if (entry && entry.fileName) {
+        try {
+          await deleteCFDMedia(entry.fileName, currentSettingsWorkspace());
+        } catch (err) {
+          // The entry is already gone from the carousel, so this is a leftover
+          // file rather than a broken display. Say so without undoing the removal.
+          showToast(`Removed from carousel, but the file could not be deleted (${err.message})`, 'error');
+        }
+      }
     });
   });
 
-  // Inline alt text editing (sync on blur)
+  // Inline caption editing (sync on blur)
   el.querySelectorAll('.cfd-image-alt').forEach(input => {
     input.addEventListener('blur', () => {
-      settingsStore.updateCarouselImage(input.dataset.imageId, { alt: input.value.trim() });
+      settingsStore.updateCarouselImage(currentSettingsWorkspace(), input.dataset.imageId, { alt: input.value.trim() });
+      settingsStore.persistCFD();
     });
   });
 

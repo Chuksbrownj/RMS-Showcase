@@ -32,7 +32,10 @@ func (s *sqliteDB) GetUnreadNotifications(workspaceID, userID, role string) ([]m
 	// Logic:
 	// A user sees a notification IF:
 	// 1. It hasn't been read by them (not in notification_reads).
-	// 2. AND (notification.workspace_id = '' OR notification.workspace_id = user.workspaceID OR user.workspaceID = '' [superadmin])
+	// 2. AND it belongs to their workspace. A workspace-scoped user sees ONLY
+	//    notifications stamped with that workspace — an unscoped row is venue-wide
+	//    information reserved for global users, not something both Restaurant and
+	//    Bar & Grill should see in their bell.
 	// 3. AND (if type == "staff", user.role IN ('SUPERADMIN', 'MANAGER', 'ADMIN'))
 
 	query := `
@@ -45,9 +48,10 @@ func (s *sqliteDB) GetUnreadNotifications(workspaceID, userID, role string) ([]m
 	var args []interface{}
 	args = append(args, userID)
 
-	// Filter by workspace
+	// Filter by workspace. An empty workspaceID means the caller is global
+	// (superadmin) and legitimately sees every workspace's notifications.
 	if workspaceID != "" {
-		query += ` AND (n.workspace_id = '' OR n.workspace_id = ?)`
+		query += ` AND n.workspace_id = ?`
 		args = append(args, workspaceID)
 	}
 

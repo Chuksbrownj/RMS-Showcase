@@ -13,6 +13,12 @@
  *   on exit Quick "ready" beep confirms the app has loaded and the login
  *           screen is live
  *
+ * A refresh (F5, or the app reloading itself inside the same session) plays a
+ * compressed ~1s version of the same beats followed by the standard iris wipe,
+ * so re-entering the POS takes about 1.8s. Only a cold launch — the native /
+ * client start (cb= stamp) or the first load of a browser session — plays the
+ * full cinematic above.
+ *
  * Ready-beep variants can be auditioned at /sound-preview.html — set the chosen
  * key in READY_BEEP_VARIANT below.
  */
@@ -308,12 +314,13 @@
     });
   }
 
-  function revealLetters(container) {
+  function revealLetters(container, stepMs) {
+    var step = stepMs || 58;
     var letters = container.querySelectorAll('.splash-letter');
     letters.forEach(function (el, i) {
       setTimeout(function () {
         el.classList.add('splash-letter-visible');
-      }, i * 58);
+      }, i * step);
     });
   }
 
@@ -337,6 +344,40 @@
   }
 
   // ── Main orchestrator ─────────────────────────────────────────────────────
+  // ── Cold launch vs. refresh ───────────────────────────────────────────────
+  // The full cinematic belongs to a cold launch: the native/client start (the
+  // launcher stamps cb=) and the first load of a browser session. Anything
+  // after that in the same session — the operator hitting refresh, or the app
+  // reloading itself — is a refresh and gets the short timeline instead.
+  var SPLASH_SEEN_KEY = 'rms_splash_played';
+  var splashBootToken = '';   // the launcher's cb= stamp for this load, if any
+
+  function isRefreshLaunch() {
+    // A browser reload is unambiguous.
+    var navType = '';
+    try {
+      var nav = performance.getEntriesByType && performance.getEntriesByType('navigation')[0];
+      if (nav && nav.type) navType = nav.type;
+    } catch (e) { /* fall through to the session checks */ }
+    if (navType === 'reload') return true;
+
+    try {
+      splashBootToken = new URLSearchParams(window.location.search || '').get('cb') || '';
+      var seen = sessionStorage.getItem(SPLASH_SEEN_KEY);
+      if (seen === null) return false;                              // first load of this session
+      if (splashBootToken && splashBootToken !== seen) return false; // launcher started the app again
+      return true;                                                  // reloaded inside the session
+    } catch (e) {
+      return false;   // no storage: play it safe and play the full cinematic
+    }
+  }
+
+  // Stamped once the long cinematic has actually finished, so an interrupted
+  // cold launch (the cache-busting reload) still gets its full animation.
+  function markSplashSeen() {
+    try { sessionStorage.setItem(SPLASH_SEEN_KEY, splashBootToken || '1'); } catch (e) { /* cosmetic */ }
+  }
+
   function initSplashScreen() {
     var splashEl   = document.getElementById('app-splash-screen');
     if (!splashEl) return;
@@ -353,6 +394,15 @@
     // Build letter spans immediately (they start invisible)
     if (headingEl) buildLetters(headingEl);
 
+    var isRefresh = isRefreshLaunch();
+    if (isRefresh) splashEl.classList.add('splash-quick');
+
+    // One sequence, two speeds. Cold launch keeps the full cinematic; a refresh
+    // runs the same beats in ~1s and then the standard ~0.8s iris wipe.
+    var T = isRefresh
+      ? { chime: null, slam: 50,  embers: 150, letters: 200, letterStep: 18, sweep: 350, tagline: 450, exit: 700, skip: 400 }
+      : { chime: 200,  slam: 300, embers: 450, letters: 650, letterStep: 58, sweep: 950, tagline: 1150, exit: 3500, skip: 1500 };
+
     var stopEmbers = null;
     var dismissed  = false;
 
@@ -362,6 +412,7 @@
       if (stopEmbers) stopEmbers();
       irisExit(splashEl, irisEl, function () {
         if (splashEl.parentNode) splashEl.parentNode.removeChild(splashEl);
+        if (!isRefresh) markSplashSeen();
         // Login screen is now on screen — confirm the app is loaded and ready.
         playReadyBeep();
         window.dispatchEvent(new CustomEvent('rms:splash-complete'));
@@ -369,7 +420,7 @@
     }
 
     // t=200ms → chime
-    setTimeout(playWelcomeChime, 200);
+    if (T.chime !== null) setTimeout(playWelcomeChime, T.chime);
 
     // t=300ms → logo SLAMS in
     setTimeout(function () {
@@ -385,34 +436,34 @@
 
       // Shockwave burst
       if (shockEl) shockEl.classList.add('splash-shockwave-burst');
-    }, 300);
+    }, T.slam);
 
     // t=450ms → ember particles ignite
     setTimeout(function () {
       stopEmbers = startEmbers(canvasEl);
-    }, 450);
+    }, T.embers);
 
     // t=650ms → letters reveal one by one
     setTimeout(function () {
-      if (headingEl) revealLetters(headingEl);
-    }, 650);
+      if (headingEl) revealLetters(headingEl, T.letterStep);
+    }, T.letters);
 
     // t=950ms → light sweep crosses logo
     setTimeout(function () {
       if (sweepEl) sweepEl.classList.add('splash-sweep-active');
-    }, 950);
+    }, T.sweep);
 
     // t=1150ms → tagline glides in
     setTimeout(function () {
       if (taglineEl) taglineEl.classList.add('splash-tagline-visible');
-    }, 1150);
+    }, T.tagline);
 
     // t=3500ms → iris wipe exit
-    setTimeout(dismissSplash, 3500);
+    setTimeout(dismissSplash, T.exit);
 
     // Tap/click to skip (enabled after 1.5s)
     var skipReady = false;
-    setTimeout(function () { skipReady = true; }, 1500);
+    setTimeout(function () { skipReady = true; }, T.skip);
     splashEl.addEventListener('click', function () {
       if (skipReady) dismissSplash();
     });

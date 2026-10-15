@@ -276,6 +276,18 @@
   animation: splashFadeInSlow 1.2s ease 2s forwards;
 }
 
+/* ── Quick (refresh) launch ──────────────────────────────────────────────── */
+/* splash.js compresses its timeline to ~1.8s when the app is reloaded in the
+   same session. The cold-launch animation keeps the original durations, so
+   only the refresh path is re-timed here. */
+.app-splash-overlay.splash-quick .splash-progress-bar {
+  animation-duration: 0.95s;
+  animation-delay: 0.05s;
+}
+.app-splash-overlay.splash-quick .splash-tap-hint {
+  display: none;   /* nobody needs a skip hint on a 1.8s splash */
+}
+
 /* ── Iris Wipe Exit ───────────────────────────────────────────────────────── */
 /* A dark circle expands from the centre, covering the splash like a camera shutter */
 .splash-iris-wipe {

@@ -143,6 +143,45 @@ func redactStaffPins(staff []models.StaffEmployee, callerID string, callerRole m
 	}
 }
 
+// pinOwner returns the staff member who already uses this PIN, ignoring
+// excludeID (the record being edited), deleted records and the AI service
+// account (which shares the superadmin PIN by design and is never clocked in
+// by a person).
+//
+// Uniqueness is enforced across the whole staff book on purpose: PINs are typed
+// on a shared keypad to clock in, so the same PIN in Restaurant and Bar & Grill
+// is just as much a collision as two waiters sharing one.
+func pinOwner(staff []models.StaffEmployee, pin string, excludeID string) (models.StaffEmployee, bool) {
+	pin = strings.TrimSpace(pin)
+	if pin == "" {
+		return models.StaffEmployee{}, false
+	}
+	for _, st := range staff {
+		if st.ID == excludeID || strings.EqualFold(st.Status, "deleted") {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(st.Role), "AI_ASSISTANT") {
+			continue
+		}
+		if strings.TrimSpace(st.Pin) == pin {
+			return st, true
+		}
+	}
+	return models.StaffEmployee{}, false
+}
+
+// passwordUnavailableError is the 409 returned when a PIN is already taken.
+func passwordUnavailableError(owner models.StaffEmployee) error {
+	name := strings.TrimSpace(owner.Name)
+	if name == "" {
+		name = "another staff member"
+	}
+	return fiber.NewError(fiber.StatusConflict, fmt.Sprintf(
+		"Password unavailable: %s already uses this password. Each staff member needs their own so attendance and approvals can be traced to the right person — please choose a different one.",
+		name,
+	))
+}
+
 func (h *StaffHandler) Create(c *fiber.Ctx) error {
 	var payload models.CreateStaffPayload
 	if err := c.BodyParser(&payload); err != nil {
@@ -150,6 +189,17 @@ func (h *StaffHandler) Create(c *fiber.Ctx) error {
 	}
 	if payload.Name == "" || payload.Pin == "" || payload.Role == "" {
 		return fiber.NewError(fiber.StatusBadRequest, "name, pin, and role are required")
+	}
+
+	// A PIN that belongs to another staff member is refused: with a shared PIN
+	// anyone can clock in as a colleague, and the login screen cannot say who
+	// actually checked in.
+	staffList, err := h.db.ListStaff()
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, "failed to verify the password")
+	}
+	if owner, taken := pinOwner(staffList, payload.Pin, ""); taken {
+		return passwordUnavailableError(owner)
 	}
 
 	// GAP-B3: Enforce workspace isolation on staff creation.
@@ -239,6 +289,18 @@ func (h *StaffHandler) Update(c *fiber.Ctx) error {
 		}
 		if err := validateStaffWorkspace(payload.Role, wsToValidate); err != nil {
 			return fiber.NewError(fiber.StatusBadRequest, err.Error())
+		}
+	}
+
+	// Changing a PIN to one that already belongs to a colleague is refused.
+	// excludeID is the staff being edited, so keeping their own PIN is allowed.
+	if payload.Pin != "" {
+		staffList, err := h.db.ListStaff()
+		if err != nil {
+			return fiber.NewError(fiber.StatusInternalServerError, "failed to verify the password")
+		}
+		if owner, taken := pinOwner(staffList, payload.Pin, userID); taken {
+			return passwordUnavailableError(owner)
 		}
 	}
 

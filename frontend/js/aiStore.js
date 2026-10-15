@@ -1,10 +1,25 @@
 import { api } from './api.js';
 
 export const aiStore = {
+  /**
+   * List WhatsApp conversations.
+   *
+   * A 403 is re-thrown rather than swallowed. Reading customer conversations is
+   * restricted to admin/manager/superadmin, and the assistant screen used to
+   * treat a refusal as "no conversations": it showed an empty list and carried
+   * on polling every three seconds, so a waiter who opened the screen filled
+   * the server log with a 403 every three seconds for as long as they sat
+   * there. The caller needs to know the difference between "no messages" and
+   * "not allowed to see them".
+   */
   async getConversations() {
     try {
       return await api.get('/ai/conversations');
     } catch (err) {
+      if (err && err.status === 403) {
+        err.forbidden = true;
+        throw err;
+      }
       console.error('Failed to get AI conversations:', err);
       return [];
     }
@@ -14,6 +29,10 @@ export const aiStore = {
     try {
       return await api.get(`/ai/conversations/${phone}/messages`);
     } catch (err) {
+      if (err && err.status === 403) {
+        err.forbidden = true;
+        throw err;
+      }
       console.error('Failed to get AI messages:', err);
       return [];
     }
@@ -28,11 +47,51 @@ export const aiStore = {
     }
   },
 
+  /**
+   * "I've got this one" — clears the handover flag once a member of staff has
+   * picked the chat up. Without this the badge stays lit after the work is done
+   * and staff learn to ignore it.
+   */
+  async acknowledgeHandover(phone) {
+    try {
+      return await api.post(`/ai/conversations/${phone}/handover/acknowledge`, {});
+    } catch (err) {
+      console.error('Failed to acknowledge handover:', err);
+      throw err;
+    }
+  },
+
   async sendMessage(phone, text) {
     try {
       return await api.post(`/ai/conversations/${phone}/send`, { text });
     } catch (err) {
       console.error('Failed to send message:', err);
+      throw err;
+    }
+  },
+
+  /**
+   * Remove one message from the POS transcript.
+   *
+   * This only clears it from the staff-facing transcript — the message remains
+   * on the customer's phone, because WhatsApp "delete for everyone" is a
+   * separate protocol this app does not perform.
+   */
+  async deleteMessage(phone, messageId) {
+    try {
+      return await api.delete(`/ai/conversations/${phone}/messages/${encodeURIComponent(messageId)}`);
+    } catch (err) {
+      console.error('Failed to delete message:', err);
+      throw err;
+    }
+  },
+
+  /** Clear an entire conversation transcript and its list entry. */
+  async clearConversation(phone) {
+    try {
+      return await api.delete(`/ai/conversations/${phone}/messages`);
+    } catch (err) {
+      console.error('Failed to clear conversation:', err);
       throw err;
     }
   },

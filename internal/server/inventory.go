@@ -55,30 +55,63 @@ func (h *InventoryHandler) List(c *fiber.Ctx) error {
 		// carried there on every item. (The agent does not echo category
 		// strings verbatim — it invents its own section headings — so this is
 		// safe to display to customers too.)
-		currency := ResolveCurrency(h.db, workspace)
-
-		aiItems := make([]map[string]interface{}, 0, len(items))
-		for _, item := range items {
-			// Prices are stored in cents but quoted to customers in major units
-			// (naira). The order catalog bills the same way (cents/100), so the
-			// menu the agent reads must match — 2200 cents is "22.00", not 2,200.
-			major := float64(item.SellingPriceCents) / 100.0
-			group := strings.TrimSpace(string(item.ProductGroup))
-			if group == "" {
-				group = "MENU"
-			}
-			aiItems = append(aiItems, map[string]interface{}{
-				"id":       item.ItemID,
-				"name":     item.Name,
-				"price":    major,
-				"category": fmt.Sprintf("%s (all prices in %s %s)", group, currency.Code, currency.Symbol),
-				"in_stock": item.Quantity > 0,
-			})
-		}
+		money := ResolveCurrency(h.db, workspace)
+		aiItems := aiMenuFor(items, money)
 		return c.JSON(aiItems)
 	}
 
 	return c.JSON(fiber.Map{"items": items})
+}
+
+// aiMenuFor shapes the inventory rows into the payload the WhatsApp agent reads.
+//
+// This is separated from the handler because it encodes a contract with a
+// compiled binary that cannot be seen from here: get one field's JSON type
+// wrong and the HTTP call still returns 200 while the assistant reports an empty
+// menu. Keeping it a pure function makes that contract testable.
+//
+// Contract, verified against the shipped agent:
+//   - `price` is a JSON NUMBER in major units (naira), not a formatted string.
+//   - `category` is free text and is the only field that survives the agent's
+//     deserialisation, so it carries the currency and the side-of-house prompt.
+//   - `in_stock` is a bool; raw ingredients are excluded entirely.
+func aiMenuFor(items []models.InventoryRecord, money CurrencyInfo) []map[string]interface{} {
+	out := make([]map[string]interface{}, 0, len(items))
+	for _, item := range items {
+		// Raw ingredients are stock, not menu. Quoting "Prime Beef Patty (180g)"
+		// or "Artisan Brioche Buns" to a guest is nonsense, and was the most
+		// visible sign that the AI was reading the whole stock ledger.
+		if item.IsRawIngredient {
+			continue
+		}
+		// An item with no name cannot be quoted.
+		if strings.TrimSpace(item.Name) == "" {
+			continue
+		}
+
+		// Stored in cents, quoted in major units (naira). The order catalog
+		// bills the same way (cents/100), so the menu the agent reads matches —
+		// 2200 cents is 22.00, not 2,200.
+		major := float64(item.SellingPriceCents) / 100.0
+
+		out = append(out, map[string]interface{}{
+			"id":   item.ItemID,
+			"name": item.Name,
+			// MUST stay a JSON number.
+			//
+			// The agent's MenuItem.price is numeric. Sending a pre-formatted
+			// string ("NGN 700.00") makes the whole array fail to parse, the tool
+			// return zero items, and the assistant tell the customer it cannot
+			// load the menu — while the HTTP call itself returns 200.
+			"price":    major,
+			"category": aiMenuCategory(item.EntityID, string(item.ProductGroup), money, item.Name, major),
+			"in_stock": item.Quantity > 0,
+			// Extra keys are dropped by the agent's struct; kept because a future
+			// build may use them, and because they cost nothing.
+			"in_stock_note": stockNote(item.Quantity),
+		})
+	}
+	return out
 }
 
 func (h *InventoryHandler) Upsert(c *fiber.Ctx) error {

@@ -16,7 +16,7 @@ Write-Host "[1/2] Compiling standalone Windows Desktop application (cmd/native).
 # Flags:
 # -H windowsgui: Suppresses command prompt / console window (no server terminal appears)
 # -s -w: Strips debug symbols to reduce binary size and optimize performance
-go build -ldflags="-H windowsgui -s -w" -o "bin\RMS-NATIVE.exe" ./cmd/native
+go build -ldflags="-s -w" -o "bin\RMS-NATIVE.exe" ./cmd/native
 
 if ($LASTEXITCODE -ne 0) {
     Write-Error "Build failed with exit code $LASTEXITCODE"

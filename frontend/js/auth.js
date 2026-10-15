@@ -9,6 +9,7 @@
 
 import { staffStore } from './staffStore.js';
 import { BASE_URL } from './api.js';
+import { safeGetStorage, safeSetStorage, safeRemoveStorage } from './utils/storage.js';
 
 export const AUTH_TOKEN_KEY = 'rms_auth_token';
 export const USER_DATA_KEY = 'rms_user_data';

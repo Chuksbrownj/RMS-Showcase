@@ -296,7 +296,7 @@ type MasterOrder struct {
 - 1 SUPERADMIN (emp_004, PIN 0000)
 - 1 MANAGER (emp_003, PIN 9999)
 - 2 CHEF_BARTENDER (emp_002 PIN 5678, emp_007 PIN 4567)
-- 4 WAITER (emp_001 PIN 1234, emp_9775600 PIN 6381, emp_6786900 PIN 2847, emp_5855200 PIN 5192, emp_3226300 PIN 1234, emp_005 PIN 2345, emp_006 PIN 3456, emp_008 PIN 6789 — inactive)
+- 4 WAITER (emp_001 PIN 1234, emp_9775600 PIN 6381, emp_6786900 PIN 2847, emp_5855200 PIN 5192, emp_3226300 PIN 1235, emp_005 PIN 2345, emp_006 PIN 3456, emp_008 PIN 6789 — inactive)
 
 **Inventory (16 items):**
 | Item ID | Name | entity_id | Type |

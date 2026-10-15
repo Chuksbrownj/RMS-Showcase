@@ -1,6 +1,7 @@
 import { getSettings, updateSettings } from './api.js';
 import { isAuthenticated, getToken, getWorkspaceId, Workspaces } from './auth.js';
 import { ws } from './ws.js';
+import { safeGetStorage, safeSetStorage, safeRemoveStorage } from './utils/storage.js';
 
 const STORAGE_KEY = 'rms_tables';
 

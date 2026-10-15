@@ -306,6 +306,12 @@ func (s *sqliteDB) migrate() error {
 	// stock is clamped to 0 and the conditional deduction below prevents new negatives.
 	_, _ = s.db.Exec(`UPDATE inventory SET quantity = 0 WHERE quantity < 0`)
 	_, _ = s.db.Exec(`ALTER TABLE orders ADD COLUMN inventory_deducted INTEGER DEFAULT 0`)
+	// A conversation the assistant has handed to a person — payment, or bringing
+	// the order — has to be visible on the dashboard, not buried in a transcript
+	// nobody is watching.
+	_, _ = s.db.Exec(`ALTER TABLE ai_conversations ADD COLUMN needs_handover INTEGER DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE ai_conversations ADD COLUMN handover_reason TEXT DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE ai_conversations ADD COLUMN handover_at INTEGER DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE transactions ADD COLUMN status TEXT DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE transactions ADD COLUMN refunded_amount REAL DEFAULT 0.0`)
 	_, _ = s.db.Exec(`ALTER TABLE transactions ADD COLUMN refund_logs TEXT DEFAULT ''`)
@@ -581,6 +587,9 @@ func (s *sqliteDB) migrate() error {
 			last_message_text TEXT DEFAULT '',
 			last_message_at INTEGER DEFAULT 0,
 			jid TEXT DEFAULT '',
+			needs_handover INTEGER DEFAULT 0,
+			handover_reason TEXT DEFAULT '',
+			handover_at INTEGER DEFAULT 0,
 			updated_at INTEGER DEFAULT (unixepoch())
 		);
 		CREATE TABLE IF NOT EXISTS ai_messages (
@@ -588,7 +597,21 @@ func (s *sqliteDB) migrate() error {
 			phone TEXT NOT NULL,
 			is_from_me INTEGER DEFAULT 0,
 			text TEXT DEFAULT '',
-			timestamp INTEGER DEFAULT 0
+			timestamp INTEGER DEFAULT 0		);
+		-- What this guest has actually ordered.
+		--
+		-- A WhatsApp order carries no phone number, so the link is recovered from
+		-- the order number the assistant quotes in its own confirmation. Staff
+		-- opening a chat need to see what was bought and what it came to, not
+		-- just that the word "order" appeared.
+		CREATE TABLE IF NOT EXISTS ai_conversation_orders (
+			phone TEXT NOT NULL,
+			order_id TEXT NOT NULL,
+			workspace_id TEXT DEFAULT '',
+			total REAL DEFAULT 0,
+			status TEXT DEFAULT '',
+			linked_at INTEGER DEFAULT 0,
+			PRIMARY KEY (phone, order_id)
 		);
 	`)
 	// Ensure jid column exists if table was created in an earlier schema version
@@ -642,7 +665,7 @@ func (s *sqliteDB) seed() error {
 		{"emp_9775600", "James b", "WAITER", "HUMAN", "6381", "monthly", 60000.00, "james@ujkitchen.com", "+1 555-0108", "2025-01-10", "active"},
 		{"emp_6786900", "Sarah bill", "WAITER", "HUMAN", "2847", "monthly", 90000.00, "sarah@ujkitchen.com", "+1 555-0109", "2025-02-01", "active"},
 		{"emp_5855200", "sag gree", "WAITER", "HUMAN", "5192", "monthly", 70000.00, "sag@ujkitchen.com", "+1 555-0110", "2025-02-15", "active"},
-		{"emp_3226300", "Test Waiter", "WAITER", "HUMAN", "1234", "hourly", 15.00, "testwaiter@ujkitchen.com", "+1 555-0111", "2025-03-01", "active"},
+		{"emp_3226300", "Test Waiter", "WAITER", "HUMAN", "1235", "hourly", 15.00, "testwaiter@ujkitchen.com", "+1 555-0111", "2025-03-01", "active"},
 		{"emp_001", "Jenny Wilson", "WAITER", "HUMAN", "1234", "hourly", 14.50, "jenny@ujkitchen.com", "+1 555-0101", "2025-03-15", "active"},
 		{"emp_002", "Marco Esposito", "CHEF_BARTENDER", "HUMAN", "5678", "hourly", 18.00, "marco@ujkitchen.com", "+1 555-0102", "2024-11-01", "active"},
 		{"emp_003", "Sam Okafor", "MANAGER", "HUMAN", "9999", "hourly", 22.00, "sam@ujkitchen.com", "+1 555-0103", "2024-06-20", "active"},
@@ -862,7 +885,7 @@ func (s *sqliteDB) PersistOrderWithDeductions(order *models.MasterOrder, deducti
 	// Enqueue only after commit and after the mutex is released (enqueueSync takes
 	// the lock itself and must never be called from a locked context).
 	s.enqueueSync("orders", "INSERT", order)
-	
+
 	for _, item := range updatedItems {
 		s.enqueueSync("inventory", "UPDATE", item)
 	}
@@ -913,7 +936,7 @@ func (s *sqliteDB) persistOrderWithDeductionsLocked(order *models.MasterOrder, d
 				return nil, fmt.Errorf("%w: %s", ErrInventoryNotFound, it.ItemID)
 			}
 		}
-		
+
 		// Fetch updated record for cloud sync
 		var item models.InventoryRecord
 		var isRaw int
@@ -1465,22 +1488,46 @@ func (s *sqliteDB) UpsertInventory(item models.InventoryRecord) error {
 	if err == nil && existing != nil {
 		delta := make(map[string]interface{})
 		delta["item_id"] = item.ItemID
-		if existing.EntityID != item.EntityID { delta["entity_id"] = item.EntityID }
-		if existing.ProductGroup != item.ProductGroup { delta["product_group"] = item.ProductGroup }
-		if existing.Name != item.Name { delta["name"] = item.Name }
+		if existing.EntityID != item.EntityID {
+			delta["entity_id"] = item.EntityID
+		}
+		if existing.ProductGroup != item.ProductGroup {
+			delta["product_group"] = item.ProductGroup
+		}
+		if existing.Name != item.Name {
+			delta["name"] = item.Name
+		}
 		if existing.Quantity != item.Quantity {
 			delta["delta_quantity"] = item.Quantity - existing.Quantity
 		}
-		if existing.Unit != item.Unit { delta["unit"] = item.Unit }
-		if existing.LowStockThreshold != item.LowStockThreshold { delta["low_stock_threshold"] = item.LowStockThreshold }
-		if existing.SKU != item.SKU { delta["sku"] = item.SKU }
-		if existing.CostPriceCents != item.CostPriceCents { delta["cost_price_cents"] = item.CostPriceCents }
-		if existing.SellingPriceCents != item.SellingPriceCents { delta["selling_price_cents"] = item.SellingPriceCents }
-		if existing.Image != item.Image { delta["image"] = item.Image }
-		if existing.IsRawIngredient != item.IsRawIngredient { delta["is_raw_ingredient"] = item.IsRawIngredient }
-		if existing.RecipeJSON != item.RecipeJSON { delta["recipe_json"] = item.RecipeJSON }
-		if existing.WorkspaceID != item.WorkspaceID { delta["workspace_id"] = item.WorkspaceID }
-		
+		if existing.Unit != item.Unit {
+			delta["unit"] = item.Unit
+		}
+		if existing.LowStockThreshold != item.LowStockThreshold {
+			delta["low_stock_threshold"] = item.LowStockThreshold
+		}
+		if existing.SKU != item.SKU {
+			delta["sku"] = item.SKU
+		}
+		if existing.CostPriceCents != item.CostPriceCents {
+			delta["cost_price_cents"] = item.CostPriceCents
+		}
+		if existing.SellingPriceCents != item.SellingPriceCents {
+			delta["selling_price_cents"] = item.SellingPriceCents
+		}
+		if existing.Image != item.Image {
+			delta["image"] = item.Image
+		}
+		if existing.IsRawIngredient != item.IsRawIngredient {
+			delta["is_raw_ingredient"] = item.IsRawIngredient
+		}
+		if existing.RecipeJSON != item.RecipeJSON {
+			delta["recipe_json"] = item.RecipeJSON
+		}
+		if existing.WorkspaceID != item.WorkspaceID {
+			delta["workspace_id"] = item.WorkspaceID
+		}
+
 		if len(delta) > 1 {
 			s.enqueueSync("inventory", "UPDATE", delta)
 		}
@@ -1615,7 +1662,7 @@ func (s *sqliteDB) DeductInventoryBatch(items []StockDeduction) error {
 			updatedItems = append(updatedItems, item)
 		}
 	}
-	
+
 	if err := tx.Commit(); err != nil {
 		return err
 	}
@@ -1684,7 +1731,7 @@ func (s *sqliteDB) RestockInventoryBatch(items []StockDeduction) error {
 			updatedItems = append(updatedItems, item)
 		}
 	}
-	
+
 	if err := tx.Commit(); err != nil {
 		return err
 	}
@@ -1768,21 +1815,21 @@ var workspaceSpecificKeys = map[string]bool{
 	"menu_config":             true,
 	"operational_preferences": true,
 	// Workspace-scoped store details, bank transfer details & business logo
-	"business_name":           true,
-	"businessName":            true,
-	"phone":                   true,
-	"phone_number":            true,
-	"email":                   true,
-	"bank_name":               true,
-	"account_name":            true,
-	"account_number":          true,
-	"bankDetails":             true,
-	"bank_details":            true,
-	"business_logo":           true,
-	"businessLogo":            true,
+	"business_name":  true,
+	"businessName":   true,
+	"phone":          true,
+	"phone_number":   true,
+	"email":          true,
+	"bank_name":      true,
+	"account_name":   true,
+	"account_number": true,
+	"bankDetails":    true,
+	"bank_details":   true,
+	"business_logo":  true,
+	"businessLogo":   true,
 	// Full workspace settings blob sent by the frontend
-	"workspaces":              true,
-	"settingsByWorkspace":    true,
+	"workspaces":          true,
+	"settingsByWorkspace": true,
 }
 
 // GetSettingsScoped returns settings merged for the given workspace scope.
@@ -1938,6 +1985,7 @@ func (s *sqliteDB) AuthenticateByPin(username, pin string) (string, error) {
 
 	return "", fmt.Errorf("authentication failed: invalid PIN")
 }
+
 // AuthenticateByFingerprint handles hardware scanner matches
 // AuthenticateManagerByPin checks if a PIN matches an active MANAGER, ADMIN, or SUPERADMIN.
 func (s *sqliteDB) AuthenticateManagerByPin(pin string) (*models.StaffEmployee, error) {
@@ -1955,7 +2003,7 @@ func (s *sqliteDB) AuthenticateManagerByPin(pin string) (*models.StaffEmployee, 
 		if err := rows.Scan(&id, &name, &role, &workspaceID, &pinHash, &pinPlain); err != nil {
 			continue
 		}
-		
+
 		matched := false
 		if pinHash != "" {
 			if bcrypt.CompareHashAndPassword([]byte(pinHash), []byte(pin)) == nil {
@@ -3804,7 +3852,7 @@ func (s *sqliteDB) refundTransactionLocked(txID string, req models.RefundRequest
 	var refundSubtotal float64
 	var restockItems []StockDeduction
 	refundedNames := []string{}
-	
+
 	// Create a quick lookup map for specific restock items
 	restockMap := make(map[int]bool)
 	for _, ridx := range req.RestockItems {
@@ -3818,7 +3866,7 @@ func (s *sqliteDB) refundTransactionLocked(txID string, req models.RefundRequest
 				item.Refunded = true
 				refundSubtotal += item.Price * float64(item.Quantity)
 				refundedNames = append(refundedNames, fmt.Sprintf("%dx %s", item.Quantity, item.Name))
-				
+
 				shouldRestock := req.Restock || restockMap[idx]
 				if shouldRestock && item.ID != "" {
 					restockItems = append(restockItems, StockDeduction{
@@ -4428,4 +4476,3 @@ func (s *sqliteDB) GetResumePendingShiftToday(staffID string) (*models.Shift, er
 
 	return &shift, nil
 }
-

@@ -1,3 +1,5 @@
+import { safeGetStorage, safeSetStorage, safeRemoveStorage } from './utils/storage.js';
+
 /**
  * escpos.js — ESC/POS Thermal Printer via WebSerial API
  *

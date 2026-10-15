@@ -139,6 +139,30 @@ func (s *Service) Enroll(name string) (string, error) {
 
 // Identify sends all stored templates to the executable and waits for a match.
 func (s *Service) Identify() (*models.StaffEmployee, error) {
+	return s.identifyMatching(nil)
+}
+
+// IdentifyExcluding performs a live scan and matches it against every enrolled
+// template EXCEPT the ones belonging to excludeStaffID.
+//
+// This is what proves a fingerprint is not already claimed by somebody else:
+// the scanner's own matcher is the only authority on "is this the same finger",
+// so enrollment asks for one confirming scan and refuses the registration if it
+// comes back as another staff member.
+func (s *Service) IdentifyExcluding(excludeStaffID string) (*models.StaffEmployee, error) {
+	excludeStaffID = strings.TrimSpace(excludeStaffID)
+	if excludeStaffID == "" {
+		return nil, fmt.Errorf("IdentifyExcluding: staff id is required")
+	}
+	return s.identifyMatching(func(st models.StaffEmployee) bool {
+		return st.ID != excludeStaffID
+	})
+}
+
+// identifyMatching runs the identify bridge command over the staff whose
+// templates pass include (nil = everybody) and resolves the match back to a
+// staff record.
+func (s *Service) identifyMatching(include func(models.StaffEmployee) bool) (*models.StaffEmployee, error) {
 	// 1. Get all staff
 	staffList, err := s.db.ListStaff()
 	if err != nil {
@@ -147,14 +171,20 @@ func (s *Service) Identify() (*models.StaffEmployee, error) {
 	
 	// 2. Build templates JSON
 	var templates []Template
+	var candidates []models.StaffEmployee
 	for _, st := range staffList {
-		if st.FingerprintTemplate != "" {
-			templates = append(templates, Template{
-				ID:             st.FingerprintID,
-				Name:           st.Name,
-				TemplateBase64: st.FingerprintTemplate,
-			})
+		if st.FingerprintTemplate == "" {
+			continue
 		}
+		if include != nil && !include(st) {
+			continue
+		}
+		templates = append(templates, Template{
+			ID:             st.FingerprintID,
+			Name:           st.Name,
+			TemplateBase64: st.FingerprintTemplate,
+		})
+		candidates = append(candidates, st)
 	}
 	
 	if len(templates) == 0 {
@@ -216,7 +246,7 @@ func (s *Service) Identify() (*models.StaffEmployee, error) {
 	}
 	
 	// 5. Find matched staff
-	for _, st := range staffList {
+	for _, st := range candidates {
 		if st.FingerprintID == ev.ID {
 			return &st, nil
 		}

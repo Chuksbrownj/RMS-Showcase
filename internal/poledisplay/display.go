@@ -137,8 +137,33 @@ func PadPrice(price string) string {
 	return s + "\r"
 }
 
+// PinnedPorts returns the COM ports explicitly configured for the pole display
+// through the RMS_POLE_COM environment variable (comma separated, e.g.
+// "COM2"). An empty result means "probe the machine" — the historical behaviour.
+func PinnedPorts() []string {
+	raw := strings.TrimSpace(os.Getenv("RMS_POLE_COM"))
+	if raw == "" {
+		return nil
+	}
+	var ports []string
+	for _, p := range strings.Split(raw, ",") {
+		p = strings.ToUpper(strings.TrimSpace(p))
+		if p != "" {
+			ports = append(ports, p)
+		}
+	}
+	return ports
+}
+
 // FindAvailableComPorts queries the serial API, Windows Registry, and static fallbacks.
+// When RMS_POLE_COM pins the port (the EPOS register wires the rear display to
+// COM2) only that port is used, so the price packet can never be sprayed onto an
+// unrelated port such as a Bluetooth receipt printer.
 func FindAvailableComPorts() []string {
+	if pinned := PinnedPorts(); len(pinned) > 0 {
+		return pinned
+	}
+
 	portMap := make(map[string]bool)
 	var ports []string
 
@@ -200,6 +225,10 @@ func WriteDirect(price string, explicitPort string) bool {
 
 	wroteAny := false
 	for _, port := range ports {
+		// Track success per port: a shared flag would let the first lucky port
+		// suppress the copy /b fallback on every port that follows it, which is
+		// exactly how a display on COM2 stays dark when COM1 happens to open.
+		wrote := false
 		for _, baud := range []int{2400, 9600} {
 			mode := &serial.Mode{
 				BaudRate: baud,
@@ -214,14 +243,14 @@ func WriteDirect(price string, explicitPort string) bool {
 				p.Close()
 				if wErr == nil && n > 0 {
 					log.Printf("[PoleDisplay] Successfully wrote %d bytes to %s @ %d baud", n, port, baud)
-					wroteAny = true
+					wrote = true
 					break
 				}
 			}
 		}
 
 		// Fallback: mode & copy /b if serial port could not be opened via serial.Open
-		if !wroteAny {
+		if !wrote {
 			cmd := newHiddenCmd("cmd", "/c", "mode", port, "BAUD=2400", "PARITY=n", "DATA=8", "STOP=1")
 			_ = cmd.Run()
 			tmpBin := filepath.Join(os.TempDir(), fmt.Sprintf("rms_pole_%s.bin", port))
@@ -229,11 +258,13 @@ func WriteDirect(price string, explicitPort string) bool {
 				copyCmd := newHiddenCmd("cmd", "/c", "copy", "/b", tmpBin, port)
 				if errCopy := copyCmd.Run(); errCopy == nil {
 					log.Printf("[PoleDisplay] Fallback copy /b wrote to %s @ 2400 baud", port)
-					wroteAny = true
+					wrote = true
 				}
 				os.Remove(tmpBin)
 			}
 		}
+
+		wroteAny = wroteAny || wrote
 	}
 	return wroteAny
 }
@@ -274,6 +305,7 @@ func StartWorker() chan<- string {
 	priceChan := make(chan string, 100)
 	go func() {
 		// Initialize digital pole display on startup with 0.00
+		log.Printf("[PoleDisplay] Starting on ports %v (set RMS_POLE_COM=COM2 to pin the rear display)", FindAvailableComPorts())
 		UpdateHardwarePrice("0.00")
 
 		for price := range priceChan {

@@ -200,6 +200,9 @@ async function verifyPinAuth() {
 
     // Attach pin so callers can pass it to backend actions if needed
     manager.pin = enteredPin;
+    // And the signed approval, which is what the action actually presents. It
+    // covers the fingerprint path too, where there is no PIN to send.
+    manager.approval = data.approval || '';
 
     // Successful Authorization
     completeAuthorization(manager, 'PIN_AUTH');
@@ -209,36 +212,58 @@ async function verifyPinAuth() {
   }
 }
 
-async function triggerBiometricAuth() {
-  try {
-    const creds = biometricStore.getAllCredentials();
-    const managerCred = creds.find(c => {
-      const emp = staffStore.getEmployeeById(c.employeeId);
-      return emp && (emp.role === 'SUPERADMIN' || emp.role === 'MANAGER' || emp.role === 'ADMIN');
-    });
+  async function triggerBiometricAuth() {
+    try {
+      const creds = biometricStore.getAllCredentials();
+      const managerCred = creds.find(c => {
+        const emp = staffStore.getEmployeeById(c.employeeId);
+        return emp && (emp.role === 'SUPERADMIN' || emp.role === 'MANAGER' || emp.role === 'ADMIN');
+      });
 
-    if (!managerCred) {
-      // If no biometric enrolled, use default Superadmin biometric.
-      // pin is the seeded Superadmin PIN so downstream actions (e.g. refunds)
-      // can re-validate the manager credential server-side.
-      const superadmin = staffStore.getEmployees().find(e => e.role === 'SUPERADMIN') || {
-        id: 'emp_004',
-        name: 'Superadmin Root',
-        role: 'SUPERADMIN',
-        pin: '0000'
-      };
-      superadmin.pin = superadmin.pin || '0000';
-      completeAuthorization(superadmin, 'BIOMETRIC');
-      return;
+      if (!managerCred) {
+        showToast('No manager fingerprint enrolled - enter your PIN instead', 'error');
+        return;
+      }
+
+      const emp = staffStore.getEmployeeById(managerCred.employeeId);
+
+      // The device has matched the finger; the server still has to be told, and
+      // to hand back a signed approval for the action.
+      //
+      // Skipping this is what made a fingerprint approval worthless: the action
+      // that followed still demanded a PIN the browser no longer held, so the
+      // override visibly succeeded and the void failed anyway.
+      const res = await fetch('/api/v1/auth/override', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${getToken()}` },
+        body: JSON.stringify({
+          method: 'biometric',
+          managerId: emp.id,
+          action: currentApprovalRequest?.action || 'SECURITY_OVERRIDE',
+          context: currentApprovalRequest?.details || ''
+        })
+      });
+
+      if (!res.ok) {
+        let errMsg = 'Fingerprint approval was not accepted';
+        try {
+          const d = await res.json();
+          if (d.error) errMsg = d.error;
+        } catch (_) { }
+        showToast(`${errMsg} - enter your PIN instead`, 'error');
+        enteredPin = '';
+        renderPinDisplay();
+        return;
+      }
+
+      const data = await res.json();
+      const manager = { ...emp, approval: data.approval || '' };
+      completeAuthorization(manager, 'BIOMETRIC');
+    } catch (err) {
+      console.error('[ManagerApproval] Biometric error:', err);
+      showToast('Biometric verification failed - enter PIN instead', 'error');
     }
-
-    const emp = staffStore.getEmployeeById(managerCred.employeeId);
-    completeAuthorization(emp, 'BIOMETRIC');
-  } catch (err) {
-    console.error('[ManagerApproval] Biometric error:', err);
-    showToast('Biometric verification failed — enter PIN instead', 'error');
   }
-}
 
 function completeAuthorization(manager, authorizedVia) {
   if (!currentApprovalRequest) return;

@@ -185,12 +185,12 @@ func main() {
 	var aiCmd *exec.Cmd
 	exePath, _ := os.Executable()
 	exeDir := filepath.Dir(exePath)
-	
+
 	aiBaseDir := cwd
 	if _, err := os.Stat(filepath.Join(aiBaseDir, "whatsapp_agent")); os.IsNotExist(err) {
 		aiBaseDir = filepath.Join(cwd, "..")
 	}
-	
+
 	aiPath := ""
 	for _, cand := range []string{
 		filepath.Join(exeDir, "whatsapp-agent-desktop.exe"),
@@ -227,6 +227,11 @@ func main() {
 	diagnostic.RunSuite(db, hub, cfg.DBPath)
 
 	app := fiber.New(fiber.Config{
+		// Raised from Fiber's 4 MB default so the CFD media manager can upload
+		// promo pictures and clips from the operator's machine (see
+		// internal/cfdmedia for the per-type ceilings, which are the real
+		// limit).
+		BodyLimit: 64 << 20,
 		ErrorHandler: func(c *fiber.Ctx, err error) error {
 			code := fiber.StatusInternalServerError
 			if e, ok := err.(*fiber.Error); ok {

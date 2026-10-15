@@ -6,6 +6,7 @@
 import { getInventory, upsertInventory, deleteInventory } from './api.js';
 import { ws } from './ws.js';
 import { isAuthenticated, getToken, getWorkspaceId, Workspaces } from './auth.js';
+import { safeGetStorage, safeSetStorage, safeRemoveStorage } from './utils/storage.js';
 
 const STORAGE_KEY = 'rms_inventory_items';
 

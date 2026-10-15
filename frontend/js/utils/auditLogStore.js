@@ -9,6 +9,7 @@
 
 import { getCurrentUser, isAuthenticated, getToken } from '../auth.js';
 import { getSettings, updateSettings } from '../api.js';
+import { safeGetStorage, safeSetStorage } from './storage.js';
 
 const STORAGE_KEY = 'rms_staff_audit_log';
 

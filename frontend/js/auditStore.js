@@ -13,6 +13,7 @@ import { settingsStore } from './settingsStore.js';
 import { staffStore } from './staffStore.js';
 import { getCurrentUser, getToken, getWorkspaceId } from './auth.js';
 import { api } from './api.js';
+import { safeGetStorage, safeSetStorage } from './utils/storage.js';
 
 const STORAGE_KEY = 'rms_audit_state';
 

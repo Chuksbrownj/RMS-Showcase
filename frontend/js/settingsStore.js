@@ -12,6 +12,7 @@
 import { getSettings, updateSettings } from './api.js';
 import { ws } from './ws.js';
 import { isAuthenticated, getToken, getWorkspaceId, Workspaces } from './auth.js';
+import { safeGetStorage, safeSetStorage, safeRemoveStorage } from './utils/storage.js';
 
 const STORAGE_KEY = 'rms_settings';
 
@@ -240,7 +241,13 @@ class SettingsStore {
             receipts: { ...DEFAULT_SETTINGS.receipts, ...(parsed.receipts || {}) },
             hardware: { ...DEFAULT_SETTINGS.hardware, ...(parsed.hardware || {}) },
             cfd: { ...DEFAULT_SETTINGS.cfd, ...(parsed.cfd || {}),
-              carouselImages: Array.isArray(parsed.cfd?.carouselImages) ? parsed.cfd.carouselImages : DEFAULT_SETTINGS.cfd.carouselImages,
+              // Backfill `type` on entries saved before videos existed, so a
+              // clip uploaded by a newer build still renders as a <video> on a
+              // client reading an older settings blob.
+              carouselImages: (Array.isArray(parsed.cfd?.carouselImages)
+                ? parsed.cfd.carouselImages
+                : DEFAULT_SETTINGS.cfd.carouselImages
+              ).map(img => (img && !img.type ? { ...img, type: this.inferMediaType(img.url) } : img)),
               bankAccounts: Array.isArray(parsed.cfd?.bankAccounts) && parsed.cfd.bankAccounts.length > 0 ? parsed.cfd.bankAccounts : DEFAULT_SETTINGS.cfd.bankAccounts,
             },
           };
@@ -701,50 +708,141 @@ class SettingsStore {
     updateSettings({ cfd: this.state.cfd }).catch(() => {});
   }
 
-  /* ── CFD Carousel Helpers ──────────────────────────────────────────────── */
+  /* ── CFD Carousel (workspace-scoped) ──────────────────────────────────── */
 
-  addCarouselImage(url, alt = '') {
-    if (!url) return;
-    const images = this.state.cfd.carouselImages || [];
-    const maxOrder = images.reduce((max, img) => Math.max(max, img.order || 0), 0);
-    images.push({
-      id: `img_${Date.now().toString(36)}`,
-      url,
-      alt: alt || `Slide ${images.length + 1}`,
-      order: maxOrder + 1,
+  /**
+   * The carousel this workspace owns, seeding it on first use.
+   *
+   * Carousel entries are per-workspace, not global: the Restaurant's and the
+   * Bar & Grill's promos must not appear on each other's screen. Storage lives
+   * at settingsByWorkspace[ws].cfd.carouselImages, which the backend already
+   * treats as workspace-scoped.
+   *
+   * On first touch the workspace inherits the shared brand list — the seeded
+   * photos and any link the owner configured for everyone — but never another
+   * workspace's uploads. An entry pointing at /media/ is a file this machine
+   * stored for one specific workspace; seeding it into a second workspace would
+   * be exactly the leak this scoping exists to prevent.
+   */
+  getCarouselScope(workspaceId = null) {
+    const ws = workspaceId || this.getCurrentWorkspace() || 'RESTAURANT';
+
+    if (!this.state.settingsByWorkspace[ws]) this.state.settingsByWorkspace[ws] = {};
+    const wsSettings = this.state.settingsByWorkspace[ws];
+    if (!wsSettings.cfd) wsSettings.cfd = {};
+
+    if (!Array.isArray(wsSettings.cfd.carouselImages)) {
+      wsSettings.cfd.carouselImages = (this.state.cfd?.carouselImages || [])
+        .filter(img => !String(img?.url || '').startsWith('/media/'))
+        .map(img => ({ ...img, type: img.type || this.inferMediaType(img.url) }));
+    }
+
+    return { ws, list: wsSettings.cfd.carouselImages };
+  }
+
+  /**
+   * Append entries to this workspace's carousel.
+   *
+   * An entry is `{ id, url, alt, order, type }`. `type` is "image" or "video"
+   * and decides which element the display renders — without it the CFD would
+   * try to load an .mp4 into an <img> and show a broken frame to customers.
+   * It is inferred from the URL rather than trusted from the caller, so an
+   * entry saved by an older version starts working without a migration.
+   */
+  addCarouselImages(workspaceId, list) {
+    const { ws, list: images } = this.getCarouselScope(workspaceId);
+    let maxOrder = images.reduce((max, img) => Math.max(max, img.order || 0), 0);
+
+    const added = [];
+    (list || []).forEach(item => {
+      const url = item?.url;
+      if (!url) return;
+      const entry = {
+        id: `img_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+        url,
+        alt: item.alt ?? item.originalName ?? item.fileName ?? '',
+        order: ++maxOrder,
+        type: item.type || this.inferMediaType(url),
+        ...(item.fileName ? { fileName: item.fileName } : {}),
+      };
+      images.push(entry);
+      added.push(entry);
     });
-    this.state.cfd.carouselImages = images;
+
+    this._notify();
+    return { workspace: ws, added };
+  }
+
+  /** Add a single entry from a link or a picked-from-library file. */
+  addCarouselEntry(workspaceId, url, alt = '', extra = {}) {
+    const res = this.addCarouselImages(workspaceId, [{ url, alt, ...extra }]);
+    return res.added[0] || null;
+  }
+
+  /** Guess image vs video from a URL. */
+  inferMediaType(url) {
+    if (typeof url !== 'string') return 'image';
+    const withoutQuery = url.split(/[?#]/)[0].toLowerCase();
+    if (/\.(mp4|webm|ogv|m4v|mov|avi|mkv)$/.test(withoutQuery)) return 'video';
+    return 'image';
+  }
+
+  removeCarouselImage(workspaceId, id) {
+    const { ws, list } = this.getCarouselScope(workspaceId);
+    this.state.settingsByWorkspace[ws].cfd.carouselImages = list.filter(img => img.id !== id);
     this._notify();
   }
 
-  removeCarouselImage(id) {
-    this.state.cfd.carouselImages = (this.state.cfd.carouselImages || []).filter(img => img.id !== id);
-    this._notify();
-  }
-
-  updateCarouselImage(id, updates) {
-    const images = this.state.cfd.carouselImages || [];
-    const idx = images.findIndex(img => img.id === id);
+  updateCarouselImage(workspaceId, id, updates) {
+    const { ws, list } = this.getCarouselScope(workspaceId);
+    const idx = list.findIndex(img => img.id === id);
     if (idx !== -1) {
-      images[idx] = { ...images[idx], ...updates };
+      list[idx] = { ...list[idx], ...updates };
       this._notify();
     }
   }
 
-  reorderCarouselImages(orderedIds) {
-    const images = this.state.cfd.carouselImages || [];
-    const map = new Map(images.map(img => [img.id, img]));
-    this.state.cfd.carouselImages = orderedIds
+  reorderCarouselImages(workspaceId, orderedIds) {
+    const { ws, list } = this.getCarouselScope(workspaceId);
+    const map = new Map(list.map(img => [img.id, img]));
+    const reordered = orderedIds
       .map((id, i) => { const img = map.get(id); return img ? { ...img, order: i + 1 } : null; })
       .filter(Boolean);
+
+    // Anything the caller did not mention keeps its relative position at the
+    // end rather than silently disappearing from the carousel.
+    const seen = new Set(orderedIds);
+    const leftovers = list
+      .filter(img => !seen.has(img.id))
+      .map((img, i) => ({ ...img, order: reordered.length + i + 1 }));
+
+    this.state.settingsByWorkspace[ws].cfd.carouselImages = [...reordered, ...leftovers];
     this._notify();
+  }
+
+  /**
+   * Push the carousel to the backend right away.
+   *
+   * The CFD reads its config at launch and has no login, so it only ever sees
+   * what the backend last stored — a change left in the debounced save would
+   * mean launching the display and getting yesterday's menu.
+   */
+  persistCFD() {
+    updateSettings({
+      settingsByWorkspace: this.state.settingsByWorkspace,
+      cfd: this.state.cfd,
+    }).catch(() => {});
   }
 
   /* ── Convenience Getters for Other Modules ─────────────────────────────── */
 
   getCFDCarouselImages(workspaceId = null) {
-    const cfd = this.getCFD(workspaceId);
-    return [...(cfd.carouselImages || [])].sort((a, b) => (a.order || 0) - (b.order || 0));
+    // Resolved through getCarouselScope rather than getCFD: this display's
+    // workspace must see that workspace's uploads and nothing else. getCFD
+    // merges the global blob, which would put the Restaurant's promo on the
+    // Bar & Grill screen.
+    const { list } = this.getCarouselScope(workspaceId);
+    return [...list].sort((a, b) => (a.order || 0) - (b.order || 0));
   }
 
   getCFDWelcomeMessage(workspaceId = null) {

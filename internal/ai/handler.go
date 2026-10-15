@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -81,7 +82,192 @@ func (h *AIHandler) RecordOutgoing(c *fiber.Ctx) error {
 
 	log.Printf("[AI] outgoing (source=%s) recorded for %s", req.Source, phone)
 
+	// The assistant quotes the order number in its confirmation — we put it
+	// there — so the transcript is where the order can be recovered from.
+	//
+	// The order request itself carries no phone number, so there is no other way
+	// to tie a WhatsApp order to the guest who placed it. Without this, staff
+	// looking at a chat can see that an order was mentioned but not what was
+	// ordered, what it came to, or whether it was paid — which is the whole
+	// reason to open the transcript.
+	h.linkOrdersInMessage(phone, req.Text)
+
+	// Did the assistant just hand this guest to a person?
+	if reason, handed := handoverReason(req.Text); handed {
+		h.raiseHandover(phone, reason)
+	}
+
 	return c.JSON(fiber.Map{"ok": true, "recorded": true})
+}
+
+// orderIDPattern finds candidates in the assistant's own wording. Every hit is
+// then checked against the orders table, so a false positive costs a query and
+// nothing else.
+var orderIDPattern = regexp.MustCompile(`\b[A-Z0-9]{6}\b`)
+
+// linkOrdersInMessage records any real order whose number appears in text.
+//
+// It is idempotent: the assistant quotes the same order number more than once
+// (the confirmation, then "any questions about YOEZJM?"), and re-recording must
+// not duplicate the guest's history.
+func (h *AIHandler) linkOrdersInMessage(phone, text string) {
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+
+	seen := map[string]bool{}
+	for _, candidate := range orderIDPattern.FindAllString(strings.ToUpper(text), -1) {
+		if seen[candidate] {
+			continue
+		}
+		seen[candidate] = true
+
+		var orderID, workspace, status string
+		var total float64
+		err := h.db.RawDB().QueryRow(`
+			SELECT order_id, COALESCE(workspace_id, ''), COALESCE(status, ''), COALESCE(total, 0)
+			FROM orders WHERE order_id = ?`, candidate).
+			Scan(&orderID, &workspace, &status, &total)
+		if err != nil {
+			continue // not an order number, just six capitals
+		}
+
+		if _, err := h.db.RawDB().Exec(`
+			INSERT OR IGNORE INTO ai_conversation_orders
+				(phone, order_id, workspace_id, total, status, linked_at)
+			VALUES (?, ?, ?, ?, ?, ?)`,
+			phone, orderID, workspace, total, status, time.Now().Unix()); err != nil {
+			log.Printf("[AI] linkOrdersInMessage: %s -> %s: %v", phone, orderID, err)
+			continue
+		}
+
+		// Keep the conversation's denormalised pointer in step, for the
+		// dashboard and for anything already reading linked_order_id.
+		if _, err := h.db.RawDB().Exec(`
+			UPDATE ai_conversations
+			SET linked_order_id = ?, updated_at = unixepoch()
+			WHERE phone = ?`, orderID, phone); err != nil {
+			log.Printf("[AI] linkOrdersInMessage pointer update %s: %v", phone, err)
+		}
+
+		log.Printf("[AI] conversation %s linked to order %s (%s, %s, %.2f)",
+			phone, orderID, workspace, status, total)
+	}
+}
+
+// handoverPhrases are the ways an assistant says "a human has to do this now".
+//
+// The assistant cannot take a payment, cannot carry a tray and cannot resolve a
+// complaint. When it tells a guest that, a member of staff is now on the hook —
+// and until something is done about it the guest is sitting there waiting. The
+// phrase list is the only signal available: the agent is a compiled binary we
+// cannot change to raise a flag itself, so its own wording is what we read.
+//
+// These are deliberately about a PERSON acting, not about the kitchen working.
+// "Our team is working on it" is routine; "a member of staff will come to your
+// table" is a request for someone to walk over.
+var handoverPhrases = []string{
+	"take payment",
+	"payment is taken",
+	"payment will be taken",
+	"payment taken by",
+	"member of staff",
+	"staff member",
+	"our staff",
+	"staff will",
+	"cashier",
+	"pay at the table",
+	"come to your table",
+	"i'll have someone",
+	"i will have someone",
+	"transfer you",
+	"speak to someone",
+	"human colleague",
+}
+
+// handoverReason reports whether text hands the conversation to a person, and
+// what they are being asked to do.
+func handoverReason(text string) (string, bool) {
+	t := strings.ToLower(text)
+	for _, p := range handoverPhrases {
+		if strings.Contains(t, p) {
+			if strings.Contains(t, "payment") || strings.Contains(t, "pay ") {
+				return "Assistant asked a staff member to take payment", true
+			}
+			return "Assistant asked for a staff member", true
+		}
+	}
+	return "", false
+}
+
+// raiseHandover flags a conversation as needing a person and pushes a
+// notification, so the request is seen even if nobody has the screen open.
+//
+// An upsert, not an update: a handover can be raised for a guest the transcript
+// has never recorded — someone walks in, is upset, and needs a manager — and an
+// UPDATE that matches no row would silently drop it.
+func (h *AIHandler) raiseHandover(phone, reason string) {
+	now := time.Now().Unix()
+	if _, err := h.db.RawDB().Exec(`
+		INSERT INTO ai_conversations (phone, customer_name, handling_state, last_message_text, last_message_at, needs_handover, handover_reason, handover_at)
+		VALUES (?, '', 'AI_HANDLING', '', ?, 1, ?, ?)
+		ON CONFLICT(phone) DO UPDATE SET
+			needs_handover = 1,
+			handover_reason = excluded.handover_reason,
+			handover_at = excluded.handover_at,
+			updated_at = unixepoch()`,
+		phone, now, reason, now); err != nil {
+		log.Printf("[AI] raiseHandover failed for %s: %v", phone, err)
+		return
+	}
+	log.Printf("[AI] HANDOVER RAISED for %s — %s", phone, reason)
+
+	if h.hub != nil {
+		h.hub.BroadcastNotification(models.Notification{
+			ID:            fmt.Sprintf("wa_handover_%d", time.Now().UnixNano()),
+			Type:          "whatsapp",
+			Message:       fmt.Sprintf("WhatsApp: %s needs a staff member — %s", phone, reason),
+			TargetID:      phone,
+			ActionContext: "view_ai",
+			Severity:      "WARNING",
+		}, "")
+	}
+}
+
+// ClearHandover is staff saying "I have got this one".
+func (h *AIHandler) ClearHandover(c *fiber.Ctx) error {
+	phone := strings.TrimPrefix(strings.Split(c.Params("phone"), ":")[0], "+")
+
+	if _, err := h.db.RawDB().Exec(`
+		UPDATE ai_conversations
+		SET needs_handover = 0,
+		    handover_reason = '',
+		    handover_at = 0,
+		    updated_at = unixepoch()
+		WHERE phone = ?`, phone); err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	log.Printf("[AI] handover acknowledged for %s", phone)
+	return c.JSON(fiber.Map{"ok": true, "phone": phone, "needs_handover": false})
+}
+
+// RaiseHandover lets the assistant (or any client) flag a conversation
+// explicitly, for cases the wording cannot reveal — a guest in distress, a
+// complaint, a table that needs looking at.
+func (h *AIHandler) RaiseHandover(c *fiber.Ctx) error {
+	phone := strings.TrimPrefix(strings.Split(c.Params("phone"), ":")[0], "+")
+
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	_ = c.BodyParser(&req)
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" {
+		reason = "Assistant asked for a staff member"
+	}
+
+	h.raiseHandover(phone, reason)
+	return c.JSON(fiber.Map{"ok": true, "phone": phone, "needs_handover": true, "handover_reason": reason})
 }
 
 // Intercept incoming messages from Baileys bridge
@@ -89,6 +275,22 @@ func (h *AIHandler) HandleIncomingMessage(c *fiber.Ctx) error {
 	var req models.AIIncomingRequest
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(400).JSON(fiber.Map{"error": "invalid payload"})
+	}
+
+	// Status/story updates are not customer conversations. The bridge already
+	// drops them; this is the second gate, because a status that slips through
+	// would create a phantom conversation and make the AI reply to nobody.
+	if isWhatsAppStatusJID(req.From) {
+		log.Printf("[AI] ignored WhatsApp status update from %s", req.From)
+		return c.JSON(fiber.Map{"handling": "IGNORED_STATUS", "reason": "status_update"})
+	}
+
+	// Group chats are not customer conversations and must not be recorded, let
+	// alone answered. The bridge drops them first; this is the gate that holds
+	// even if it is bypassed.
+	if isWhatsAppGroupJID(req.From) {
+		log.Printf("[AI] ignored WhatsApp group message from %s", req.From)
+		return c.JSON(fiber.Map{"handling": "IGNORED_GROUP", "reason": "group_chat"})
 	}
 
 	phone := strings.Split(req.From, "@")[0]
@@ -149,6 +351,9 @@ func (h *AIHandler) HandleIncomingMessage(c *fiber.Ctx) error {
 }
 
 func (h *AIHandler) GetConversations(c *fiber.Ctx) error {
+	// Anything waiting on a person sorts to the top of the list. The whole point
+	// of raising the flag is that it gets seen, and a request buried under a
+	// screenful of quiet conversations is not seen.
 	rows, err := h.db.RawDB().Query(`
 		SELECT 
 			phone, 
@@ -158,9 +363,12 @@ func (h *AIHandler) GetConversations(c *fiber.Ctx) error {
 			COALESCE(linked_order_id, ''), 
 			COALESCE(last_message_text, ''), 
 			COALESCE(last_message_at, 0),
-			COALESCE(jid, '')
+			COALESCE(jid, ''),
+			COALESCE(needs_handover, 0),
+			COALESCE(handover_reason, ''),
+			COALESCE(handover_at, 0)
 		FROM ai_conversations 
-		ORDER BY last_message_at DESC`)
+		ORDER BY needs_handover DESC, last_message_at DESC`)
 	if err != nil {
 		log.Printf("[AI] GetConversations query error: %v", err)
 		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
@@ -170,13 +378,71 @@ func (h *AIHandler) GetConversations(c *fiber.Ctx) error {
 	convos := make([]models.AIConversation, 0)
 	for rows.Next() {
 		var conv models.AIConversation
-		if err := rows.Scan(&conv.Phone, &conv.CustomerName, &conv.HandlingState, &conv.WorkspaceID, &conv.LinkedOrderID, &conv.LastMessageText, &conv.LastMessageAt, &conv.JID); err != nil {
+		var handover int
+		if err := rows.Scan(&conv.Phone, &conv.CustomerName, &conv.HandlingState, &conv.WorkspaceID, &conv.LinkedOrderID, &conv.LastMessageText, &conv.LastMessageAt, &conv.JID, &handover, &conv.HandoverReason, &conv.HandoverAt); err != nil {
 			log.Printf("[AI] GetConversations scan error: %v", err)
 			continue
 		}
+		conv.NeedsHandover = handover != 0
 		convos = append(convos, conv)
 	}
+
+	// Attach what each guest has ordered. One extra query for the whole page
+	// rather than one per row — this list is polled every three seconds.
+	attachOrderHistory(h.db, convos)
+
 	return c.JSON(convos)
+}
+
+// AIConversationOrder lives in models — it is part of the conversation payload
+// the dashboard reads.
+func attachOrderHistory(db database.DB, convos []models.AIConversation) {
+	if len(convos) == 0 {
+		return
+	}
+
+	phones := make([]string, 0, len(convos))
+	for _, c := range convos {
+		phones = append(phones, c.Phone)
+	}
+
+	placeholders := make([]string, len(phones))
+	for i := range phones {
+		placeholders[i] = "?"
+	}
+
+	rows, err := db.RawDB().Query(`
+		SELECT phone, order_id, COALESCE(workspace_id,''), COALESCE(total,0), COALESCE(status,''), COALESCE(linked_at,0)
+		FROM ai_conversation_orders
+		WHERE phone IN (`+strings.Join(placeholders, ",")+`)
+		ORDER BY linked_at DESC`, toAny(phones)...)
+	if err != nil {
+		log.Printf("[AI] attachOrderHistory: %v", err)
+		return
+	}
+	defer rows.Close()
+
+	byPhone := map[string][]models.AIConversationOrder{}
+	for rows.Next() {
+		var phone string
+		var o models.AIConversationOrder
+		if err := rows.Scan(&phone, &o.OrderID, &o.WorkspaceID, &o.Total, &o.Status, &o.LinkedAt); err != nil {
+			continue
+		}
+		byPhone[phone] = append(byPhone[phone], o)
+	}
+
+	for i := range convos {
+		convos[i].Orders = byPhone[convos[i].Phone]
+	}
+}
+
+func toAny(ss []string) []any {
+	out := make([]any, len(ss))
+	for i, s := range ss {
+		out[i] = s
+	}
+	return out
 }
 
 func (h *AIHandler) GetMessages(c *fiber.Ctx) error {
@@ -229,6 +495,17 @@ func (h *AIHandler) SetHandlingState(c *fiber.Ctx) error {
 	_, err := h.db.RawDB().Exec("UPDATE ai_conversations SET handling_state = ?, updated_at = unixepoch() WHERE phone = ?", req.State, phone)
 	if err != nil {
 		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	// A person taking the chat IS the answer to a handover request. Leaving the
+	// flag lit after someone has taken over would train staff to ignore it.
+	if req.State == "STAFF_HANDLING" || req.State == "RESOLVED" {
+		if _, err := h.db.RawDB().Exec(`
+			UPDATE ai_conversations
+			SET needs_handover = 0, handover_reason = '', handover_at = 0
+			WHERE phone = ?`, phone); err != nil {
+			log.Printf("[AI] clearing handover on takeover for %s: %v", phone, err)
+		}
 	}
 
 	return c.JSON(fiber.Map{"ok": true, "state": req.State})
@@ -320,6 +597,125 @@ func (h *AIHandler) SendMessage(c *fiber.Ctx) error {
 	}
 
 	return c.JSON(fiber.Map{"ok": true, "messageId": id, "delivered_to": target})
+}
+
+// isWhatsAppStatusJID reports whether a JID identifies a Status/story broadcast
+// rather than a person. Contacts posting a status must never open a
+// conversation, reach the AI, or be answered as if they were a customer.
+func isWhatsAppStatusJID(jid string) bool {
+	j := strings.ToLower(strings.TrimSpace(jid))
+	return j == "status@broadcast" || strings.HasPrefix(j, "status@")
+}
+
+// isWhatsAppGroupJID reports whether a JID identifies a group rather than a
+// person.
+//
+// Group traffic is out of scope entirely. This gate exists because Baileys
+// reports a group's *participant* as the sender, and this handler keys
+// conversations on the sender: a line typed in a group chat would otherwise be
+// filed into that person's private thread and answered personally about
+// something they said in front of a room. Group JIDs end in "@g.us"; broadcast
+// lists and channel posts are group-like and are refused too.
+func isWhatsAppGroupJID(jid string) bool {
+	j := strings.ToLower(strings.TrimSpace(jid))
+	if j == "" {
+		return false
+	}
+	if strings.HasSuffix(j, "@g.us") || strings.HasSuffix(j, "@newsletter") {
+		return true
+	}
+	// A broadcast list reaches many people at once. Status broadcasts are
+	// handled by their own gate and are not a group conversation.
+	return strings.HasSuffix(j, "@broadcast") && !strings.HasPrefix(j, "status@")
+}
+
+// DeleteMessage removes a single message from a conversation transcript.
+//
+// This is a local delete in the POS transcript only. WhatsApp's own "delete for
+// everyone" is a separate protocol and is not attempted — the message stays on
+// the customer's phone, which is stated plainly in the response so staff are
+// never misled into thinking it was retracted from the customer.
+func (h *AIHandler) DeleteMessage(c *fiber.Ctx) error {
+	phone := normalizeAIPhone(c.Params("phone"))
+	messageID := strings.TrimSpace(c.Params("messageID"))
+	if phone == "" || messageID == "" {
+		return c.Status(400).JSON(fiber.Map{"error": "phone and message id are required"})
+	}
+
+	// Scope the delete to the conversation so one phone's id cannot remove a row
+	// that happens to share an id in another transcript.
+	res, err := h.db.RawDB().Exec(`DELETE FROM ai_messages WHERE id = ? AND phone = ?`, messageID, phone)
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": "failed to delete the message"})
+	}
+	deleted, _ := res.RowsAffected()
+	if deleted == 0 {
+		return c.Status(404).JSON(fiber.Map{"error": "message not found"})
+	}
+
+	// Keep the conversation's preview honest: it must show the newest surviving
+	// message, not the one that was just deleted.
+	if err := h.refreshConversationPreview(phone); err != nil {
+		log.Printf("[AI] DeleteMessage: could not refresh preview for %s: %v", phone, err)
+	}
+
+	log.Printf("[AI] message %s deleted from transcript for %s", messageID, phone)
+	return c.JSON(fiber.Map{
+		"ok":                   true,
+		"deleted":              deleted,
+		"deleted_for_everyone": false,
+		"note":                 "Removed from the POS transcript only; the message remains on the customer's phone.",
+	})
+}
+
+// ClearConversation wipes an entire transcript (messages + conversation row).
+func (h *AIHandler) ClearConversation(c *fiber.Ctx) error {
+	phone := normalizeAIPhone(c.Params("phone"))
+	if phone == "" {
+		return c.Status(400).JSON(fiber.Map{"error": "phone is required"})
+	}
+
+	if _, err := h.db.RawDB().Exec(`DELETE FROM ai_messages WHERE phone = ?`, phone); err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": "failed to clear the conversation"})
+	}
+	if _, err := h.db.RawDB().Exec(`DELETE FROM ai_conversations WHERE phone = ?`, phone); err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": "failed to clear the conversation"})
+	}
+
+	log.Printf("[AI] conversation %s cleared", phone)
+	return c.JSON(fiber.Map{"ok": true})
+}
+
+// refreshConversationPreview re-points the conversation preview at the newest
+// surviving message, or drops the conversation once the transcript is empty.
+func (h *AIHandler) refreshConversationPreview(phone string) error {
+	var text string
+	var ts int64
+	err := h.db.RawDB().QueryRow(`
+		SELECT text, timestamp FROM ai_messages
+		WHERE phone = ?
+		ORDER BY timestamp DESC, rowid DESC
+		LIMIT 1`, phone).Scan(&text, &ts)
+	if err == sql.ErrNoRows {
+		_, delErr := h.db.RawDB().Exec(`DELETE FROM ai_conversations WHERE phone = ?`, phone)
+		return delErr
+	}
+	if err != nil {
+		return err
+	}
+	_, err = h.db.RawDB().Exec(`
+		UPDATE ai_conversations
+		SET last_message_text = ?, last_message_at = ?, updated_at = unixepoch()
+		WHERE phone = ?`,
+		text, ts, phone)
+	return err
+}
+
+// normalizeAIPhone strips the WhatsApp JID decoration from a route parameter.
+func normalizeAIPhone(raw string) string {
+	phone := strings.Split(raw, "@")[0]
+	phone = strings.Split(phone, ":")[0]
+	return strings.TrimPrefix(strings.TrimSpace(phone), "+")
 }
 
 // BridgeLog receives diagnostics forwarded by the Node/Baileys bridge. The AI

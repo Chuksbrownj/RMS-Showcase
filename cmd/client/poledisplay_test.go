@@ -53,6 +53,44 @@ func TestFormatPrice(t *testing.T) {
 	}
 }
 
+func TestCartOwnerGate(t *testing.T) {
+	gate := newCartOwnerGate("register-1")
+
+	// The register's own cart drives the display.
+	if !gate.owns("register-1") {
+		t.Error("own terminal cart must drive this register's pole display")
+	}
+	// A colleague's tablet must never touch it.
+	if gate.owns("tablet-7") {
+		t.Error("another terminal's cart must not drive this register's pole display")
+	}
+	// Once tagged payloads have been seen, untagged ones are unknown senders.
+	if gate.owns("") {
+		t.Error("untagged payload must be dropped after tagged payloads were seen")
+	}
+}
+
+func TestCartOwnerGateAllowsLegacyUntilTagged(t *testing.T) {
+	gate := newCartOwnerGate("register-1")
+	// A workspace whose POS clients do not tag yet still updates the display.
+	if !gate.owns("") {
+		t.Error("legacy untagged payload should be honoured until a tagged one arrives")
+	}
+	if !gate.owns("register-1") {
+		t.Error("tagged own payload must be accepted")
+	}
+	if gate.owns("tablet-7") {
+		t.Error("foreign tagged payload must be rejected")
+	}
+}
+
+func TestCartOwnerGateWithoutLocalIdentity(t *testing.T) {
+	gate := newCartOwnerGate("")
+	if !gate.owns("tablet-7") {
+		t.Error("without a local terminal id the legacy behaviour must be kept")
+	}
+}
+
 func TestDiscoverCOMPorts(t *testing.T) {
 	ports := poledisplay.FindAvailableComPorts()
 	t.Logf("Discovered COM ports on system: %v", ports)

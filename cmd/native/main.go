@@ -1,6 +1,8 @@
 package main
 
 import (
+	"archive/zip"
+	"bytes"
 	"embed"
 	"fmt"
 	"io"
@@ -46,8 +48,8 @@ import (
 
 var embeddedEnv string
 
-// hideWindowAttr detaches a spawned helper from any console. The app itself is
-// built with -H windowsgui (no console), so any console-subsystem child
+// hideWindowAttr detaches a spawned helper from any console. The app itself
+// owns the server console window, so any console-subsystem child
 // (whatsapp-agent-desktop.exe, node.exe, cloudflared.exe) would otherwise get a
 // fresh console window allocated on screen. HideWindow alone is not enough on
 // every Windows build, hence CREATE_NO_WINDOW as well.
@@ -60,6 +62,94 @@ func hideWindowAttr() *syscall.SysProcAttr {
 
 //go:embed binaries/*
 var bundledBinaries embed.FS
+
+// whatsappSidecarArchive is the zipped whatsapp_agent\ folder produced by
+// scripts\package_release.ps1. It is deliberately optional: a build made without
+// the archive simply keeps using whatever folder is deployed next to the exe.
+const whatsappSidecarArchive = "binaries/whatsapp_agent.zip"
+
+// whatsappSidecarReady makes sure a usable whatsapp_agent\ folder exists at
+// targetDir, unpacking the embedded archive if it does not.
+//
+// A sidecar is only considered usable when index.js, the agent executable AND
+// node_modules are all present. index.js imports express/ws/pino/baileys at
+// runtime, so a folder without node_modules starts and then dies immediately —
+// which is how the AI goes silent without any error on the POS.
+func whatsappSidecarReady(targetDir string) {
+	usable := func(dir string) bool {
+		if _, err := os.Stat(filepath.Join(dir, "index.js")); err != nil {
+			return false
+		}
+		if _, err := os.Stat(filepath.Join(dir, "node_modules")); err != nil {
+			return false
+		}
+		return true
+	}
+
+	if usable(targetDir) {
+		return
+	}
+
+	data, err := bundledBinaries.ReadFile(whatsappSidecarArchive)
+	if err != nil {
+		log.Printf("[RMS] WhatsApp AI sidecar incomplete at %s and no embedded archive to repair it (sidecar dir: %q)", targetDir, targetDir)
+		return
+	}
+
+	log.Printf("[RMS] WhatsApp AI sidecar missing/incomplete at %s — unpacking the embedded copy", targetDir)
+	// Never clobber a folder that holds the linked WhatsApp session; only fill
+	// in what is missing (node_modules in particular).
+	if err := os.MkdirAll(targetDir, 0777); err != nil {
+		log.Printf("[RMS] Could not create WhatsApp AI sidecar dir %s: %v", targetDir, err)
+		return
+	}
+
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		log.Printf("[RMS] Embedded WhatsApp AI archive is unreadable: %v", err)
+		return
+	}
+
+	extracted := 0
+	for _, f := range zr.File {
+		// Zip-slip guard: an embedded path must never escape targetDir.
+		name := filepath.FromSlash(f.Name)
+		if name == "" || strings.Contains(name, "..") || filepath.IsAbs(name) {
+			continue
+		}
+		out := filepath.Join(targetDir, name)
+
+		if f.FileInfo().IsDir() {
+			_ = os.MkdirAll(out, 0777)
+			continue
+		}
+		// Keep anything already present — auth_info_* holds the linked WhatsApp
+		// account and must survive a repair.
+		if _, statErr := os.Stat(out); statErr == nil {
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(out), 0777); err != nil {
+			continue
+		}
+		rc, openErr := f.Open()
+		if openErr != nil {
+			continue
+		}
+		buf, readErr := io.ReadAll(rc)
+		rc.Close()
+		if readErr != nil {
+			continue
+		}
+		if os.WriteFile(out, buf, 0777) == nil {
+			extracted++
+		}
+	}
+
+	log.Printf("[RMS] WhatsApp AI sidecar unpacked to %s (%d files)", targetDir, extracted)
+	if !usable(targetDir) {
+		log.Printf("[RMS] WhatsApp AI sidecar still incomplete after unpacking — the AI bot will not reply until the full whatsapp_agent folder is deployed")
+	}
+}
 
 // purgeWebViewCaches deletes WebView2's on-disk HTTP cache, compiled-code cache
 // and Service Worker store for this executable's profile. The UI is embedded in
@@ -149,10 +239,11 @@ func launchBrowser(url string, quit chan<- os.Signal, isCFD bool) {
 	quit <- syscall.SIGTERM
 }
 
-
 func main() {
-	// Console window is suppressed at link-time via -H windowsgui (see build command).
-	// No runtime console-hide hack needed.
+	// Built as a CONSOLE subsystem app (no -H windowsgui): the server window
+	// opens alongside the POS and shows the live log. That is deliberate — when
+	// a sidecar misbehaves (bridge/AI agent/port binding) the window is the only
+	// place the reason is visible without opening a file.
 
 	// WebView2 follows Chromium's autoplay policy, which keeps Web Audio muted
 	// until the operator clicks. That would swallow the launch chime and the
@@ -270,6 +361,13 @@ func main() {
 		os.Setenv("ZK9500_EXE", zkPath)
 		log.Printf("[RMS] ZK9500 Biometrics bridge located at: %s", zkPath)
 	}
+
+	// WhatsApp AI sidecar. It ships as a whatsapp_agent\ folder next to the
+	// executable; when that folder is absent (someone copied only the .exe, or
+	// the folder was wiped) unpack the copy embedded in binaries\ so the bot
+	// still starts and keeps replying to customers instead of failing on a
+	// missing index.js.
+	whatsappSidecarReady(filepath.Join(exeDir, "whatsapp_agent"))
 
 	absFromExe := func(p string) string {
 		if p == "" || filepath.IsAbs(p) {
@@ -429,10 +527,7 @@ func main() {
 
 	// Launch the WhatsApp AI agent. It manages the Node/Baileys sidecar, so it
 	// must run with the `whatsapp_agent` folder (index.js, node.exe, auth) as its
-	// working directory. The agent binary is resolved from, in order:
-	//   1. next to this executable (bin/) — the build drop location
-	//   2. inside the whatsapp_agent folder
-	// exePath/exeDir are resolved near the top of main and reused here.
+	// working directory.
 	sidecarDir := ""
 	for _, cand := range []string{
 		filepath.Join(cwd, "whatsapp_agent"),
@@ -445,15 +540,30 @@ func main() {
 		}
 	}
 
+	// The agent binary MUST live inside the sidecar folder, next to index.js and
+	// node.exe: it resolves the bridge by looking "next to the app exe" (or in
+	// ../baileys-bridge). Running it from bin\ instead makes it log
+	// "bridge index.js not found", skip spawning the bridge entirely, and never
+	// connect to it — WhatsApp messages then arrive at the bridge and are buffered
+	// against an agent that will never answer. So the in-sidecar copy wins, and a
+	// copy sitting next to the POS executable is only a source to install from.
 	aiPath := ""
 	if sidecarDir != "" {
-		for _, cand := range []string{
-			filepath.Join(exeDir, "whatsapp-agent-desktop.exe"),
-			filepath.Join(sidecarDir, "whatsapp-agent-desktop.exe"),
-		} {
-			if _, statErr := os.Stat(cand); statErr == nil {
-				aiPath = cand
-				break
+		sidecarAgent := filepath.Join(sidecarDir, "whatsapp-agent-desktop.exe")
+		looseAgent := filepath.Join(exeDir, "whatsapp-agent-desktop.exe")
+
+		if _, statErr := os.Stat(sidecarAgent); statErr == nil {
+			aiPath = sidecarAgent
+		} else if _, statErr := os.Stat(looseAgent); statErr == nil {
+			// A newer agent dropped next to the POS exe is still usable — install
+			// it into the sidecar so it can find its own bridge.
+			if data, readErr := os.ReadFile(looseAgent); readErr == nil {
+				if writeErr := os.WriteFile(sidecarAgent, data, 0777); writeErr == nil {
+					log.Printf("[RMS] Installed WhatsApp AI agent from %s into %s", looseAgent, sidecarAgent)
+					aiPath = sidecarAgent
+				} else {
+					aiPath = looseAgent
+				}
 			}
 		}
 	}
@@ -485,6 +595,15 @@ func main() {
 		log.Printf("[RMS] Another instance is running — not starting a second WhatsApp AI agent")
 	} else {
 		log.Printf("[RMS] WhatsApp AI agent not found (sidecar dir: %q)", sidecarDir)
+		if sidecarDir != "" {
+			// The folder is there but the bridge cannot run: index.js imports
+			// express/ws/pino/baileys from node_modules at startup, and without
+			// them it dies on the first line. Say so plainly — a silent AI is
+			// indistinguishable from a disabled one.
+			if _, statErr := os.Stat(filepath.Join(sidecarDir, "node_modules")); statErr != nil {
+				log.Printf("[RMS] WhatsApp AI agent EXE missing and node_modules missing in %s — customer messages will NOT be answered", sidecarDir)
+			}
+		}
 	}
 
 	// AI agent watchdog. The prebuilt agent occasionally wedges on provider
@@ -685,6 +804,12 @@ func main() {
 	diagnostic.RunSuite(db, hub, cfg.DBPath)
 
 	app := fiber.New(fiber.Config{
+		// Raised from Fiber's 4 MB default so the CFD media manager can upload
+		// promo pictures and clips from the operator's machine (see
+		// internal/cfdmedia for the per-type ceilings, which are the real
+		// limit). Body size is a per-request memory cost, so this is kept as
+		// low as a usable promo clip allows.
+		BodyLimit: 64 << 20,
 		ErrorHandler: func(c *fiber.Ctx, err error) error {
 			code := fiber.StatusInternalServerError
 			if e, ok := err.(*fiber.Error); ok {
@@ -699,8 +824,6 @@ func main() {
 
 	middleware.Register(app)
 	server.RegisterRoutes(app, secService, orderHandler, wsHandler, authHandler, inventoryHandler, staffHandler, settingsHandler, txHandler, printerHandler, xprinterHandler, dashboardHandler, biometricHandler, attendanceHandler, tunnelHandler, notificationHandler, tableHandler, cfSup, diagnosticHandler, aiHandler, licenseHandler, licenseSvc)
-
-
 
 	if ts := tunnelSup.Status(); ts.AccessURL != "" {
 		log.Printf("[TUNNEL] access link: %s", ts.AccessURL)

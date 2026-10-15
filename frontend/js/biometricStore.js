@@ -6,6 +6,7 @@
 
 import { getSettings, updateSettings } from './api.js';
 import { isAuthenticated, getToken } from './auth.js';
+import { safeGetStorage, safeSetStorage } from './utils/storage.js';
 
 const BIOMETRIC_KEY = 'rms_biometric_credentials';
 

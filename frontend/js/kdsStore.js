@@ -6,6 +6,7 @@
 
 import { listOrders } from './api.js';
 import { isAuthenticated, getToken } from './auth.js';
+import { safeGetStorage, safeSetStorage, safeRemoveStorage } from './utils/storage.js';
 
 const STORAGE_KEY = 'rms_kds_tickets';
 

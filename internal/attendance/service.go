@@ -237,20 +237,38 @@ func (s *Service) StartAutoClockoutWorker(hub *wshub.Hub) {
 	}()
 }
 
-// staffNames builds a staff ID → display name lookup once per pass so alerts and
-// toasts can name the employee instead of leaking a raw emp_###### identifier.
-func (s *Service) staffNames() map[string]string {
-	names := map[string]string{}
+// staffDirectory builds a staff ID → record lookup once per pass so alerts and
+// toasts can name the employee instead of leaking a raw emp_###### identifier,
+// and can carry the employee's workspace so a Bar & Grill clock-in never shows
+// up in the Restaurant notification bell.
+func (s *Service) staffDirectory() map[string]models.StaffEmployee {
+	dir := map[string]models.StaffEmployee{}
 	staff, err := s.db.ListStaff()
 	if err != nil {
-		return names
+		return dir
 	}
 	for _, st := range staff {
+		dir[st.ID] = st
+	}
+	return dir
+}
+
+// staffNames builds a staff ID → display name lookup.
+func (s *Service) staffNames() map[string]string {
+	names := map[string]string{}
+	for id, st := range s.staffDirectory() {
 		if n := strings.TrimSpace(st.Name); n != "" {
-			names[st.ID] = n
+			names[id] = n
 		}
 	}
 	return names
+}
+
+// staffWorkspace resolves the workspace a staff member belongs to, so the
+// alerts about them are only delivered inside that workspace. Unknown staff
+// members resolve to "" (venue-wide) rather than guessing a workspace.
+func (s *Service) staffWorkspace(staffID string) string {
+	return strings.ToUpper(strings.TrimSpace(s.staffDirectory()[staffID].WorkspaceID))
 }
 
 // staffName resolves a single staff member's display name, falling back to the
@@ -302,14 +320,16 @@ func (s *Service) CheckAndAutoClockOut(hub *wshub.Hub) {
 		return
 	}
 
-	names := s.staffNames()
+	dir := s.staffDirectory()
 
 	now := time.Now()
 	for _, shift := range shifts {
-		staffName := names[shift.StaffID]
+		staffName := strings.TrimSpace(dir[shift.StaffID].Name)
 		if staffName == "" {
 			staffName = shift.StaffID
 		}
+		// The employee's own workspace decides which bell this alert belongs to.
+		staffWS := strings.ToUpper(strings.TrimSpace(dir[shift.StaffID].WorkspaceID))
 		schedEnd := strings.TrimSpace(shift.ScheduledEnd)
 		schedStart := strings.TrimSpace(shift.ScheduledStart)
 
@@ -363,6 +383,7 @@ func (s *Service) CheckAndAutoClockOut(hub *wshub.Hub) {
 					Message:       shiftEndedReminderMessage(staffName, schedEnd, shiftEndDate),
 					TargetID:      shift.StaffID,
 					ActionContext: "view_staff",
+					WorkspaceID:   staffWS,
 					Severity:      "WARNING",
 				}, "MANAGEMENT")
 			}
@@ -388,6 +409,7 @@ func (s *Service) CheckAndAutoClockOut(hub *wshub.Hub) {
 				Message:       shiftAutoClockoutMessage(staffName, schedEnd, shiftEndDate),
 				TargetID:      shift.StaffID,
 				ActionContext: "view_staff",
+				WorkspaceID:   staffWS,
 				Severity:      "INFO",
 			}, "MANAGEMENT")
 		}
