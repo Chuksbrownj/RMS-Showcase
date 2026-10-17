@@ -211,6 +211,13 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	aiGroup.Post("/conversations/:phone/state", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin), aiHandler.SetHandlingState)
 	aiGroup.Post("/conversations/:phone/handover", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin), aiHandler.RaiseHandover)
 	aiGroup.Post("/conversations/:phone/handover/acknowledge", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin), aiHandler.ClearHandover)
+	// Consulted by the bridge before anything leaves the device. Deliberately
+	// not role-gated: the bridge authenticates with the agent placeholder
+	// credential, and the answer is only ever "may we send", which reveals
+	// nothing a holder of the phone number could not read from the transcript
+	// they are already being sent.
+	aiGroup.Get("/conversations/:phone/guard", aiHandler.NudgeGuard)
+	aiGroup.Post("/conversations/:phone/read", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin), aiHandler.MarkConversationRead)
 	aiGroup.Post("/conversations/:phone/send", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin), aiHandler.SendMessage)
 	aiGroup.Delete("/conversations/:phone/messages/:messageID", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin), aiHandler.DeleteMessage)
 	aiGroup.Delete("/conversations/:phone/messages", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin), aiHandler.ClearConversation)

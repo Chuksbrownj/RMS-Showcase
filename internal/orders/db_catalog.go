@@ -15,9 +15,9 @@ type DBCatalog struct {
 	db    database.DB
 	mu    sync.RWMutex
 	items map[string]struct {
-		name           string
+		name              string
 		sellingPriceCents int64
-		entityID       string
+		entityID          string
 	}
 }
 
@@ -35,20 +35,20 @@ func (c *DBCatalog) Refresh() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.items = make(map[string]struct {
-		name           string
+		name              string
 		sellingPriceCents int64
-		entityID       string
+		entityID          string
 	}, len(records))
 
 	for _, r := range records {
 		c.items[r.ItemID] = struct {
-			name           string
+			name              string
 			sellingPriceCents int64
-			entityID       string
+			entityID          string
 		}{
-			name:           r.Name,
+			name:              r.Name,
 			sellingPriceCents: r.SellingPriceCents,
-			entityID:       r.EntityID,
+			entityID:          r.EntityID,
 		}
 	}
 	return nil

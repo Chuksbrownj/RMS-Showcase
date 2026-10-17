@@ -86,6 +86,24 @@ class PosStore {
         this.syncFromBackend().catch(() => {});
       }
     });
+
+    // A bill can be created by something other than this terminal: the
+    // WhatsApp assistant taking an order from a guest at a table, the KDS, or
+    // another till. Previously nothing told this terminal, so the bill only
+    // appeared after a staff member happened to refresh the screen — which in
+    // practice meant the guest's order was on the kitchen printer and nowhere
+    // else, with no bill to settle.
+    //
+    // Re-reading the whole active list rather than patching in the new tab is
+    // deliberate: the tab shape (table label, workspace, kitchen status, VAT)
+    // is derived server-side, and a hand-built local tab is how a terminal ends
+    // up showing a total the guest is not actually going to be charged.
+    ws.on('ORDER_CREATED', (payload) => {
+      if (!payload) return;
+      this.syncFromBackend().catch((err) => {
+        console.warn('[PosStore] ORDER_CREATED re-sync failed:', err);
+      });
+    });
   }
 
   async syncFromBackend() {

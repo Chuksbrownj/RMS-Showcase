@@ -30,7 +30,7 @@ func TestConfirmationGivesNumberPlacementAndOnsiteAssurance(t *testing.T) {
 		},
 	}
 
-	msg := buildAIOrderConfirmation(order, testMoney(), venuesForOrder(order))
+	msg := buildAIOrderConfirmation(order, testMoney(), venuesForOrder(order), PaymentDetails{})
 
 	t.Run("gives the order number", func(t *testing.T) {
 		if !strings.Contains(msg, "YOEZJM") {
@@ -109,7 +109,7 @@ func TestConfirmationGivesNumberAndAssuranceForEveryOrderShape(t *testing.T) {
 	}
 
 	for name, order := range shapes {
-		msg := buildAIOrderConfirmation(order, testMoney(), venuesForOrder(order))
+		msg := buildAIOrderConfirmation(order, testMoney(), venuesForOrder(order), PaymentDetails{})
 		lower := strings.ToLower(msg)
 
 		if !strings.Contains(msg, order.OrderID) {

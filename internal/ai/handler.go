@@ -18,10 +18,13 @@ import (
 	wshub "github.com/officialmsc/rms/internal/websocket"
 )
 
-const (
-	bridgeBaseURL   = "http://127.0.0.1:8788"
-	bridgeSessionID = "default_restaurant_line"
-)
+// bridgeBaseURL is a var, not a const, purely so tests can point it at a stub
+// bridge. The read-receipt and send paths are the two places where a mistake
+// means a customer is told the wrong thing, and neither can be exercised
+// without a socket to talk to.
+var bridgeBaseURL = "http://127.0.0.1:8788"
+
+const bridgeSessionID = "default_restaurant_line"
 
 // bridgeClient always has a timeout. The default http.Client would hang
 // forever if the bridge accepted the connection and then stalled, which is how
@@ -355,19 +358,26 @@ func (h *AIHandler) GetConversations(c *fiber.Ctx) error {
 	// of raising the flag is that it gets seen, and a request buried under a
 	// screenful of quiet conversations is not seen.
 	rows, err := h.db.RawDB().Query(`
-		SELECT 
-			phone, 
-			COALESCE(customer_name, ''), 
-			COALESCE(handling_state, 'AI_HANDLING'), 
-			COALESCE(workspace_id, ''), 
-			COALESCE(linked_order_id, ''), 
-			COALESCE(last_message_text, ''), 
+		SELECT
+			phone,
+			COALESCE(customer_name, ''),
+			COALESCE(handling_state, 'AI_HANDLING'),
+			COALESCE(workspace_id, ''),
+			COALESCE(linked_order_id, ''),
+			COALESCE(last_message_text, ''),
 			COALESCE(last_message_at, 0),
 			COALESCE(jid, ''),
 			COALESCE(needs_handover, 0),
 			COALESCE(handover_reason, ''),
 			COALESCE(handover_at, 0)
-		FROM ai_conversations 
+		FROM ai_conversations
+		WHERE LOWER(COALESCE(jid, '')) NOT LIKE '%@g.us'
+		  AND LOWER(COALESCE(jid, '')) NOT LIKE '%@newsletter'
+		  AND NOT (
+			length(phone) >= 15
+			AND phone GLOB '120363*'
+			AND phone NOT GLOB '*[^0-9]*'
+		  )
 		ORDER BY needs_handover DESC, last_message_at DESC`)
 	if err != nil {
 		log.Printf("[AI] GetConversations query error: %v", err)

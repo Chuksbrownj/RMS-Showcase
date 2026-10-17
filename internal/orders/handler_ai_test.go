@@ -360,7 +360,7 @@ func TestAIConfirmationClosesWarmly(t *testing.T) {
 		Total:       3106.40,
 	}
 
-	msg := buildAIOrderConfirmation(order, testMoney(), map[string]bool{"Bar & Grill": true})
+	msg := buildAIOrderConfirmation(order, testMoney(), map[string]bool{"Bar & Grill": true}, PaymentDetails{})
 
 	tail := msg
 	if i := strings.LastIndex(msg, "Total:"); i >= 0 {
@@ -387,7 +387,7 @@ func TestAIConfirmationLeadsWithTheNumber(t *testing.T) {
 		},
 	}
 
-	msg := buildAIOrderConfirmation(order, testMoney(), map[string]bool{"Restaurant": true})
+	msg := buildAIOrderConfirmation(order, testMoney(), map[string]bool{"Restaurant": true}, PaymentDetails{})
 
 	idx := strings.Index(msg, "YOEZJM")
 	if idx < 0 || idx > 120 {
@@ -440,7 +440,7 @@ func TestConfirmationAlwaysCarriesTheOrderNumber(t *testing.T) {
 	}
 
 	for _, s := range shapes {
-		msg := buildAIOrderConfirmation(s.order, testMoney(), venuesForOrder(s.order))
+		msg := buildAIOrderConfirmation(s.order, testMoney(), venuesForOrder(s.order), PaymentDetails{})
 
 		if !containsAll(msg, "YOEZJM") {
 			t.Errorf("%s: the guest would not be given their order number, got %q", s.name, msg)

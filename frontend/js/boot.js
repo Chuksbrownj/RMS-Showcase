@@ -10,9 +10,27 @@ if ('serviceWorker' in navigator) {
 }
 
 // Theme Pre-Hydration (Prevents FOUC)
+//
+// This file is a CLASSIC script in <head>, so it runs before any ES module —
+// before utils/storage.js has executed and defined window.safeGetStorage. It
+// used to call safeGetStorage here, which threw ReferenceError, was swallowed by
+// the empty catch below, and left the theme un-hydrated. The visible symptom was
+// a flash of the wrong theme on every launch: the page painted with `data-theme`
+// unset and only corrected itself once themeStore ran, after first paint.
+//
+// An import is not an option — module scripts are deferred by definition, so
+// anything they define arrives too late to prevent a flash. The read has to
+// happen here, inline. It mirrors safeGetStorage for this key: themeStore writes
+// the bare string 'light' or 'dark', not JSON.
 (function() {
   try {
-    var theme = safeGetStorage('rms_theme') || 'dark';
+    var theme = null;
+    try {
+      theme = window.localStorage ? window.localStorage.getItem('rms_theme') : null;
+    } catch (storageBlocked) {
+      // Private browsing, or storage denied. 'dark' is a fine answer.
+    }
+    if (theme !== 'light' && theme !== 'dark') theme = 'dark';
     document.documentElement.setAttribute('data-theme', theme);
     document.documentElement.classList.add(theme);
   } catch (e) {}
@@ -144,3 +162,66 @@ if ('fonts' in document) {
     console.warn('Font preload error:', e);
   });
 }
+
+// ============================================================================
+// Full Application Native Experience:
+// Disable context menu, inspect options, copy & paste, and keyboard shortcuts
+// ============================================================================
+(function() {
+  // 1. Disable Right-Click Context Menu (removes "Inspect Element", "Copy", "Paste")
+  document.addEventListener('contextmenu', function(e) {
+    e.preventDefault();
+    return false;
+  }, true);
+
+  // 2. Disable Clipboard Operations: Copy, Cut, Paste
+  document.addEventListener('copy', function(e) {
+    e.preventDefault();
+    return false;
+  }, true);
+
+  document.addEventListener('cut', function(e) {
+    e.preventDefault();
+    return false;
+  }, true);
+
+  document.addEventListener('paste', function(e) {
+    e.preventDefault();
+    return false;
+  }, true);
+
+  // 3. Disable DevTools & Clipboard Keyboard Shortcuts
+  document.addEventListener('keydown', function(e) {
+    var k = e.key;
+    var ctrl = e.ctrlKey || e.metaKey;
+    var shift = e.shiftKey;
+
+    // F12 or DevTools inspect combinations (Ctrl+Shift+I, Ctrl+Shift+J, Ctrl+Shift+C, Ctrl+Shift+K)
+    if (k === 'F12' || (ctrl && shift && (k === 'I' || k === 'i' || k === 'J' || k === 'j' || k === 'C' || k === 'c' || k === 'K' || k === 'k'))) {
+      e.preventDefault();
+      e.stopPropagation();
+      return false;
+    }
+    // Ctrl+U (View Source)
+    if (ctrl && (k === 'u' || k === 'U')) {
+      e.preventDefault();
+      e.stopPropagation();
+      return false;
+    }
+    // Disable Copy, Paste, Cut keyboard shortcuts (Ctrl+C, Ctrl+V, Ctrl+X)
+    if (ctrl && (k === 'c' || k === 'C' || k === 'v' || k === 'V' || k === 'x' || k === 'X')) {
+      e.preventDefault();
+      e.stopPropagation();
+      return false;
+    }
+  }, true);
+
+  // 4. Disable text selection drag across UI elements
+  document.addEventListener('selectstart', function(e) {
+    var tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : '';
+    if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
+      e.preventDefault();
+      return false;
+    }
+  }, true);
+})();

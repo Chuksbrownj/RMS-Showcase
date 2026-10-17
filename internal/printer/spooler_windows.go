@@ -9,51 +9,23 @@ import (
 	"github.com/alexbrainman/printer"
 )
 
-// printViaSpooler sends raw ESC/POS data to a named Windows printer
+// PrintViaSpooler sends raw ESC/POS data to a named Windows printer
 // through the Windows print spooler.
-// Tries StartRawDocument first, falls back to StartDocument with "RAW" datatype.
+// Uses StartDocument with "RAW" datatype first, which is standard for thermal printers.
 func PrintViaSpooler(printerName string, data []byte) error {
 	if printerName == "" {
 		return fmt.Errorf("printer name is required for Windows spooler")
 	}
 
-	// Fast pre-check using PowerShell removed to fix 2s printing delay.
-	// We rely on the Windows Spooler to manage offline queueing natively.
+	// Try 1 (Primary): StartDocument with explicit "RAW" datatype.
+	// For POS thermal receipt printers (ESC/POS), "RAW" is the required datatype.
+	err := func() error {
+		p, err := printer.Open(printerName)
+		if err != nil {
+			return fmt.Errorf("cannot open printer %q: %w", printerName, err)
+		}
+		defer p.Close()
 
-	p, err := printer.Open(printerName)
-	if err != nil {
-		return fmt.Errorf("cannot open printer %q: %w", printerName, err)
-	}
-	defer p.Close()
-
-	// Try 1: StartRawDocument — uses RAW or XPS_PASS depending on driver
-	err = func() error {
-		if err := p.StartRawDocument("RMS Receipt"); err != nil {
-			return err
-		}
-		if err := p.StartPage(); err != nil {
-			p.EndDocument()
-			return err
-		}
-		if _, err := p.Write(data); err != nil {
-			p.EndPage()
-			p.EndDocument()
-			return err
-		}
-		if err := p.EndPage(); err != nil {
-			p.EndDocument()
-			return err
-		}
-		return p.EndDocument()
-	}()
-	if err == nil {
-		log.Printf("[PRINTER] Sent %d bytes to %q via StartRawDocument", len(data), printerName)
-		return nil
-	}
-	log.Printf("[PRINTER] StartRawDocument failed for %q: %v", printerName, err)
-
-	// Try 2: StartDocument with explicit "RAW" datatype
-	err = func() error {
 		if err := p.StartDocument("RMS Receipt", "RAW"); err != nil {
 			return err
 		}
@@ -78,8 +50,46 @@ func PrintViaSpooler(printerName string, data []byte) error {
 	}
 	log.Printf("[PRINTER] StartDocument(RAW) failed for %q: %v", printerName, err)
 
-	// Try 3: StartDocument with "TEXT" datatype (plain text passthrough)
+	// Try 2 (Fallback): StartRawDocument with fresh handle
 	err = func() error {
+		p, err := printer.Open(printerName)
+		if err != nil {
+			return fmt.Errorf("cannot open printer %q: %w", printerName, err)
+		}
+		defer p.Close()
+
+		if err := p.StartRawDocument("RMS Receipt"); err != nil {
+			return err
+		}
+		if err := p.StartPage(); err != nil {
+			p.EndDocument()
+			return err
+		}
+		if _, err := p.Write(data); err != nil {
+			p.EndPage()
+			p.EndDocument()
+			return err
+		}
+		if err := p.EndPage(); err != nil {
+			p.EndDocument()
+			return err
+		}
+		return p.EndDocument()
+	}()
+	if err == nil {
+		log.Printf("[PRINTER] Sent %d bytes to %q via StartRawDocument", len(data), printerName)
+		return nil
+	}
+	log.Printf("[PRINTER] StartRawDocument failed for %q: %v", printerName, err)
+
+	// Try 3 (Fallback): StartDocument with "TEXT" datatype on fresh handle
+	err = func() error {
+		p, err := printer.Open(printerName)
+		if err != nil {
+			return fmt.Errorf("cannot open printer %q: %w", printerName, err)
+		}
+		defer p.Close()
+
 		if err := p.StartDocument("RMS Receipt", "TEXT"); err != nil {
 			return err
 		}

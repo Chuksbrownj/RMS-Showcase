@@ -108,6 +108,13 @@ let selectedPaymentMethod = null;
 let amountPaid = null;
 let calculatedTip = 0;
 
+// Fingerprint of the bill list as last drawn in the Active Dine-in Bills drawer.
+// The drawer now refreshes itself when a bill appears from elsewhere (the
+// WhatsApp assistant taking an order at the table), and posStore notifies on
+// every cart keystroke — so without this the list would be rebuilt constantly
+// while someone was in the middle of settling a bill.
+let lastRenderedBillsSignature = '';
+
 /** Generate a 6-character uppercase alphanumeric ID (e.g. "9F2A7B") */
 function generateShortId() {
   const chars = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
@@ -266,6 +273,27 @@ export function mountPos(el) {
     updatePendingBillsCount(el);
     updateTableInfo(el);
     updateOrderTypeBadge(el);
+
+    // An order placed from another source — the WhatsApp assistant taking it
+    // from a guest at the table — lands in the store without anyone clicking
+    // anything, so the drawer has to pick it up on its own.
+    //
+    // Gated on the drawer being open AND the set of bills having actually
+    // changed. posStore notifies on every cart keystroke, and rebuilding this
+    // list each time would be both wasteful and visibly disruptive to someone
+    // halfway through settling the bill they are looking at.
+    const pendingOverlay = el.querySelector('#pos-pending-bills-modal-overlay');
+    if (pendingOverlay && pendingOverlay.style.display !== 'none') {
+      const tabs = posStore.state?.openTabs || {};
+      const signature = Object.keys(tabs)
+        .map(k => `${k}:${tabs[k]?.cart?.length ?? 0}`)
+        .sort()
+        .join('|');
+      if (signature !== lastRenderedBillsSignature) {
+        lastRenderedBillsSignature = signature;
+        renderPendingBillsModal(el);
+      }
+    }
   });
 
   unsubscribeStaff = staffStore.subscribe(() => {
@@ -1595,16 +1623,48 @@ function renderPendingBillsModal(el) {
 
   const groupedTabs = {};
   openTabs.forEach(tab => {
-    const key = tab.table || 'Walk-In';
-    if (!groupedTabs[key]) {
-      groupedTabs[key] = { tableName: getDisplayTableName(tab.table, tab.tableName), tabs: [] };
+    // Resolve display name for the table
+    let displayName = getDisplayTableName(tab.table, tab.tableName);
+    if (!displayName || typeof displayName !== 'string') {
+      displayName = 'Takeout / Walk-In';
     }
-    groupedTabs[key].tabs.push(tab);
+    displayName = displayName.trim();
+
+    // Standardize numeric table formats e.g. "Table 1" -> "Table 01"
+    const tableMatch = displayName.match(/^table\s+(\d+)$/i);
+    if (tableMatch) {
+      const num = parseInt(tableMatch[1], 10);
+      if (!isNaN(num)) {
+        displayName = `Table ${String(num).padStart(2, '0')}`;
+      }
+    } else if (/^table\s+/i.test(displayName)) {
+      displayName = displayName.replace(/^table\s+/i, 'Table ');
+    }
+
+    // Critical: Sanitize the table name during the grouping phase by using .trim().toUpperCase()
+    // so that "Table 01", "table 01", and "Table 01 " all resolve to the exact same grouping key
+    const groupKey = displayName.trim().toUpperCase();
+
+    if (!groupedTabs[groupKey]) {
+      groupedTabs[groupKey] = {
+        tableName: displayName,
+        tableKeys: new Set(),
+        tabs: []
+      };
+    }
+    if (tab.table) {
+      groupedTabs[groupKey].tableKeys.add(String(tab.table).trim().toUpperCase());
+    }
+    groupedTabs[groupKey].tabs.push(tab);
   });
 
-  container.innerHTML = Object.keys(groupedTabs).map(tableKey => {
-    const group = groupedTabs[tableKey];
-    const isCurrent = String(tableKey) === String(posStore.getCurrentTable());
+  const curTableRaw = String(posStore.getCurrentTable() || '').trim().toUpperCase();
+
+  container.innerHTML = Object.keys(groupedTabs).map(groupKey => {
+    const group = groupedTabs[groupKey];
+    const isCurrent = groupKey === curTableRaw ||
+      group.tableKeys.has(curTableRaw) ||
+      group.tabs.some(t => String(t.table || '').trim().toUpperCase() === curTableRaw);
     
     return `
       <div style="margin-bottom: 24px;">
@@ -2216,6 +2276,9 @@ function bindEvents(el) {
   const openPendingBtn = el.querySelector('#btn-open-pending-bills');
   if (openPendingBtn && pendingModal) {
     openPendingBtn.addEventListener('click', () => {
+      // Force a fresh draw: the signature may be unchanged since the drawer was
+      // last closed, but the bill may have been settled while it was shut.
+      lastRenderedBillsSignature = '';
       renderPendingBillsModal(el);
       pendingModal.style.display = 'flex';
     });

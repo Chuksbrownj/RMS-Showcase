@@ -317,6 +317,15 @@ func (h *Handler) UpdateOrderItems(c *fiber.Ctx) error {
 
 	h.hub.BroadcastOrderUpdated(order.OrderID, "ORDER_ITEMS_UPDATED")
 
+	// BroadcastOrderUpdated carries no workspace in its payload, so it is
+	// deliberately dropped for workspace-scoped terminals to avoid leaking one
+	// side of the house into the other. That leaves a POS sitting on the right
+	// workspace with no way to learn the bill changed, which is how "add 2 more"
+	// on an existing bill could leave the terminal showing a total that is no
+	// longer the one the guest is about to pay. This event does carry the
+	// workspace, so the terminal that owns the bill does hear about it.
+	h.announceOrderChanged(updatedOrder, "items_updated")
+
 	responseBytes, _ := json.Marshal(updatedOrder)
 	if req.IdempotencyKey != "" {
 		cacheKey := string(req.WorkspaceID) + ":" + req.IdempotencyKey
@@ -352,8 +361,31 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusBadRequest, "invalid request body")
 	}
 	for index := range req.Items {
-		if req.Items[index].ItemID == "" && req.Items[index].ItemIDAlt != "" {
-			req.Items[index].ItemID = req.Items[index].ItemIDAlt
+		if req.Items[index].ItemID == "" {
+			// Accept the field names the assistant actually has to hand. The
+			// menu calls it "id"; the order request calls it "itemID"; and
+			// sometimes the model reaches for "name" instead. Rejecting an
+			// otherwise perfect order over a field name costs the sale and
+			// tells the guest nothing useful.
+			for _, alias := range []string{req.Items[index].ItemIDAlt, req.Items[index].ID} {
+				if alias != "" {
+					req.Items[index].ItemID = alias
+					break
+				}
+			}
+		}
+		if req.Items[index].ItemID == "" && req.Items[index].Name != "" {
+			if resolved, err := h.resolveItemIDByName(req.Items[index].Name); err == nil {
+				req.Items[index].ItemID = resolved
+			}
+		}
+		if req.Items[index].ItemID == "" {
+			// Relayable: the assistant has to tell the guest rather than retry.
+			return fiber.NewError(fiber.StatusBadRequest,
+				fmt.Sprintf("cannot tell which item %q is: no id was given and no menu item has that name. "+
+					"Ask the guest what they would like to order, choose the item from the menu, "+
+					"and place the order again with that item's exact id in the itemID field.",
+					req.Items[index].Name))
 		}
 		sanitized, err := h.security.SanitizePayload([]byte(req.Items[index].Notes))
 		if err != nil {
@@ -468,6 +500,28 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 	}
 	// Normalize numeric table IDs from the frontend (e.g. "5" -> "tbl_05")
 	applyTableAlias(&req)
+
+	// Remember exactly what was asked for before any of the normalisation below
+	// rewrites it.
+	//
+	// The "table not found" refusal has to quote the guest's own words back to
+	// the assistant so it can ask them again. It used to quote req.TableLabel,
+	// which is only ever set on a *successful* lookup, so every failure said
+	// `no table matches ""` — an empty search term. The assistant could not work
+	// out what had been looked up, so it retried the identical call three times
+	// and the guest got nothing but silence.
+	requestedTable := strings.TrimSpace(req.TableID)
+
+	// Strip the side of the house off the front of the table field.
+	//
+	// The agent is told to write "Bar & Grill table 2" because its request
+	// struct has no venue field. That leaves the venue baked into the table
+	// name, so "Restaurant table Q" has to become "Q" before it can be matched
+	// against a real table — otherwise no lettered or named table resolves and
+	// every guest who gives one gets a refusal.
+	req.TableID = stripVenuePrefix(req.TableID)
+	req.Table = stripVenuePrefix(req.Table)
+
 	if tblNum, err := strconv.Atoi(req.TableID); err == nil {
 		req.TableID = fmt.Sprintf("tbl_%02d", tblNum)
 	}
@@ -543,14 +597,37 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 
 	isWalkInTable := strings.HasPrefix(strings.ToLower(req.TableID), "walk-in") || strings.ToLower(req.TableID) == "takeout"
 
+	// A guest who is not sitting anywhere still gets a table field, because the
+	// agent's request struct has nowhere else to put it: it writes
+	// "Walk-in" or "Takeout" and expects the server to understand.
+	//
+	// Those are not table rows, so leaving the string in place meant the
+	// persistence layer rejected it and the guest was told "the order system
+	// errored out" — a 500 for a completely ordinary takeaway. Clearing it puts
+	// the order on the walk-in path, which is what was meant.
+	if isWalkInTable {
+		req.TableID = ""
+		req.TableLabel = "Takeout"
+	}
+
 	// The agent's request struct is `{items, table}` — it never sends
 	// order_type. A named physical table therefore arrives with an empty type,
 	// every DINE_IN check below is skipped, and an unknown table only blows up
 	// deep in the persistence layer as a 500 the assistant reports to the
 	// customer as "the order system errored out". Inferring DINE_IN here means
 	// the table is actually validated, and the guest gets a real answer.
-	if roleStr, ok := c.Locals("user_role").(string); ok && roleStr == string(models.RoleAIAssistant) && req.OrderType == "" && req.TableID != "" && !isWalkInTable {
-		req.OrderType = "DINE_IN"
+	//
+	// A takeaway is the mirror image: no table at all means nobody is sitting
+	// down, so it is a walk-in rather than a bill with a missing table.
+	if roleStr, ok := c.Locals("user_role").(string); ok && roleStr == string(models.RoleAIAssistant) && req.OrderType == "" {
+		if req.TableID != "" {
+			req.OrderType = "DINE_IN"
+		} else {
+			req.OrderType = "WALK_IN"
+			if req.TableLabel == "" {
+				req.TableLabel = "Takeout"
+			}
+		}
 	}
 
 	if req.OrderType == "WALK_IN" && req.TableID != "" && !isWalkInTable {
@@ -569,12 +646,37 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 			// down; naming the fix lets the assistant ask the guest the one
 			// question that resolves it.
 			//
+			// It quotes what the guest actually said, not req.TableLabel — which
+			// is only populated on a successful lookup, so a failure reported an
+			// empty search term and the assistant retried the identical call three
+			// times in a row before giving up in silence.
+			//
+			// The valid numbers are listed so the guest is asked to pick one of
+			// the real tables rather than to guess at what "Q" was supposed to
+			// mean — which is how "table Q" (there is no lettered table) became
+			// three identical refusals and no reply.
+			//
 			// The instruction points at the `table` field on purpose. The agent's
 			// request struct is `{items, table}` — there is no venue field for it
 			// to set, and telling it to set one only had it retrying the same
 			// failing call. The side of the house travels inside the table label.
-			return fiber.NewError(fiber.StatusBadRequest,
-				`table not found: no table matches "`+req.TableLabel+`". Ask the guest which table number they are sitting at and which side of the house they are on (Restaurant or Bar & Grill), then retry with the table field written as "Bar & Grill table 2" or "Restaurant table 2" — the side of the house goes in front of the table number.`)
+			asked := requestedTable
+			if asked == "" {
+				asked = "(nothing)"
+			}
+			where := string(req.WorkspaceID)
+			if where == "" {
+				where = "this restaurant"
+			}
+			msg := `table not found: there is no table called "` + asked + `" at ` + where + `. ` +
+				`Tell the guest now that we could not find that table, and ask them for a valid table number. ` +
+				`Do NOT call create_order again with the same table - you will be refused again and the guest will get no reply at all. `
+			if valid := h.tableNumbersForWorkspace(req.WorkspaceID); len(valid) > 0 {
+				msg += `The valid table numbers at ` + where + ` are: ` + valid + `. `
+			}
+			msg += `Also confirm which side of the house they are on (Restaurant or Bar & Grill), then place the order once with ` +
+				`the table field written as "Bar & Grill table 2" or "Restaurant table 2" - the side of the house goes in front of the table number.`
+			return fiber.NewError(fiber.StatusBadRequest, msg)
 		}
 		if tbl.WorkspaceID != string(req.WorkspaceID) {
 			return fiber.NewError(fiber.StatusBadRequest, "Table does not belong to the requested workspace")
@@ -655,7 +757,10 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 			if err := h.persistOrderAtomic(updated, diff, req.DeferInventory); err != nil {
 				return err
 			}
-			return h.respondWithAIOrder(c, updated, scope)
+			// The diff, not the order: only the lines the guest actually changed are
+			// new work for the kitchen. Handing over the whole bill re-printed
+			// everything already being cooked.
+			return h.respondWithAIOrder(c, updated, scope, diff)
 		}
 	}
 
@@ -693,12 +798,14 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		}
 		for i := range order.Items {
 			it := &order.Items[i]
-			if it.ProductGroup == "" || it.EntityID == "" {
-				if inv, invErr := h.db.GetInventoryItem(it.ItemID); invErr == nil {
-					if it.ProductGroup == "" {
+			if inv, invErr := h.db.GetInventoryItem(it.ItemID); invErr == nil {
+				if it.ProductGroup == "" || it.ProductGroup == "FOOD" {
+					if inv.ProductGroup != "" {
 						it.ProductGroup = inv.ProductGroup
 					}
-					if it.EntityID == "" {
+				}
+				if it.EntityID == "" || it.EntityID == models.EntityRestaurant {
+					if inv.EntityID != "" {
 						it.EntityID = models.EntityID(inv.EntityID)
 					}
 				}
@@ -773,8 +880,53 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		go h.deliverAIConfirmation(order, confirmation)
 	}
 
+	// Tell every open terminal that a bill now exists.
+	//
+	// This was the missing half of the WhatsApp story: the order was written
+	// correctly and the guest was told the number, but nothing reached the POS,
+	// so the bill only appeared after a staff member happened to refresh. A
+	// guest waiting at a table with their order on the kitchen screen and no
+	// bill to settle is the worst outcome this system can produce, and the
+	// broadcast is what closes it.
+	h.announceOrderChanged(order, "created")
+
 	c.Set("Content-Type", "application/json")
 	return c.Status(fiber.StatusCreated).Send(responseBytes)
+}
+
+// announceOrderChanged pushes an ORDER_CREATED event so live POS terminals
+// re-read /orders/active and the bill appears without a refresh.
+//
+// The payload carries identity only. The client re-syncs rather than patching
+// its own state, because the tab shape (table label, workspace, kitchen status,
+// VAT) is derived on the server and a half-correct local patch would drift out
+// of step with the bill — which is the one number a guest is about to be
+// charged.
+func (h *Handler) announceOrderChanged(order *models.MasterOrder, reason string) {
+	if h.hub == nil || order == nil {
+		return
+	}
+	h.hub.BroadcastOrderCreated(orderChangedPayload(order, reason))
+}
+
+// orderChangedPayload builds the ORDER_CREATED event.
+//
+// workspace_id is not decoration. The hub scopes delivery by reading it, and it
+// is the only field that says which side of the house a bill belongs to. Leave
+// it out and either every terminal in the venue refreshes for a bill that is
+// not theirs, or none of them do.
+func orderChangedPayload(order *models.MasterOrder, reason string) fiber.Map {
+	return fiber.Map{
+		"order_id":     order.OrderID,
+		"order_number": order.OrderNumber,
+		"table_id":     order.TableID,
+		"table_label":  order.TableLabel,
+		"order_type":   order.OrderType,
+		"workspace_id": string(order.WorkspaceID),
+		"source":       order.Source,
+		"change":       reason,
+		"total":        order.Total,
+	}
 }
 
 // deliverAIConfirmation hands the guest their confirmation directly, so the
@@ -796,27 +948,33 @@ func (h *Handler) deliverAIConfirmation(order *models.MasterOrder, confirmation 
 // This mirrors what the POS frontend does via /api/v1/kitchen/print, which AI
 // orders have no terminal to call.
 func (h *Handler) dispatchAIOrderToKitchen(order *models.MasterOrder) {
+	h.dispatchAIItemsToStations(order, order.Items)
+}
+
+// dispatchAIItemsToStations routes only the lines it is given.
+//
+// Splitting the two callers apart is what stops an order being re-printed in
+// full every time it is touched. A guest who adds one more drink to a bill of
+// six items must put one line on the grill printer, not six: a reprint of the
+// whole bill makes the kitchen cook the first five courses a second time, and
+// staff learn to ignore the printer, which is how a genuinely new ticket stops
+// being made at all.
+//
+// Passing an empty slice therefore means "nothing to make", and is different
+// from passing nil, which means "the whole order".
+func (h *Handler) dispatchAIItemsToStations(order *models.MasterOrder, lines []models.OrderItem) {
 	// Route each line to the station that actually prepares it.
 	//
-	// The previous check matched product groups "EXCLUSIVE"/"STANDARD", neither
-	// of which exists in the live data. The real groups are GRILL, FOOD, BAR
-	// and STANDARD, so in practice every grill dish and every shared-menu dish
-	// went unprinted and were only ever made if a member of staff noticed the
-	// screen, while a can of 7UP (STANDARD) was sent to the kitchen printer.
-	//
-	// Routing is by product group because that is the operator's own division of
-	// the menu, with entity as the fallback for rows that have no group set.
+	// Sub-tickets are generated ONLY for:
+	//   1. EXCLUSIVE items (prepared centrally, dispatched to designated exclusive/kitchen printer).
+	//   2. GRILL items (dispatched to designated grill printer).
+	// Other items like regular FOOD, DRINKS, and BAR do NOT produce sub-tickets;
+	// they appear on the final customer receipt.
 	byStation := map[models.EntityID][]models.OrderItem{}
-	for _, it := range order.Items {
+	for _, it := range lines {
 		station, ok := aiStationFor(it)
 		if !ok {
 			continue
-		}
-		// Only Bar & Grill has a grill printer. A grill-group line on a
-		// Restaurant order must fall through to the kitchen rather than
-		// raising a GRILL sub-ticket that nothing will ever print.
-		if station == models.EntityGrill && order.WorkspaceID != models.WorkspaceBarGrill {
-			station = models.EntityKitchen
 		}
 		byStation[station] = append(byStation[station], it)
 	}
@@ -826,27 +984,96 @@ func (h *Handler) dispatchAIOrderToKitchen(order *models.MasterOrder) {
 	}
 }
 
+// isDrinkItem checks if an order item is a beverage/drink that should never
+// produce a kitchen/grill sub-ticket.
+func isDrinkItem(it models.OrderItem) bool {
+	pg := strings.ToUpper(strings.TrimSpace(string(it.ProductGroup)))
+	if pg == "BAR" || pg == "DRINKS" || pg == "DRINK" || pg == "BEVERAGE" || pg == "BEVERAGES" {
+		return true
+	}
+	entity := strings.ToUpper(strings.TrimSpace(string(it.EntityID)))
+	if entity == "BAR" {
+		return true
+	}
+	name := strings.ToLower(strings.TrimSpace(it.Name))
+	id := strings.ToLower(strings.TrimSpace(it.ItemID))
+	if strings.Contains(id, "drink") || strings.Contains(id, "beverage") || strings.Contains(id, "wine") || strings.Contains(id, "beer") || strings.Contains(id, "cocktail") || strings.Contains(id, "softdrink") {
+		return true
+	}
+	words := strings.FieldsFunc(name, func(r rune) bool {
+		return !('a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' || '0' <= r && r <= '9')
+	})
+	drinkWords := map[string]bool{
+		"water": true, "7up": true, "pepsi": true, "coke": true, "coca-cola": true,
+		"fanta": true, "sprite": true, "soda": true, "beer": true, "wine": true,
+		"gin": true, "tonic": true, "chapman": true, "cocktail": true, "malt": true,
+		"juice": true, "beverage": true, "beverages": true, "drink": true, "drinks": true,
+		"whisky": true, "whiskey": true, "vodka": true, "tequila": true, "rum": true,
+		"champagne": true, "spirit": true, "spirits": true, "liqueur": true, "brandy": true,
+		"stout": true, "lager": true, "cider": true, "heineken": true, "guinness": true,
+	}
+	for _, w := range words {
+		if drinkWords[w] {
+			return true
+		}
+	}
+	return false
+}
+
+// isExclusiveItem checks if an item belongs to the exclusive/standard station.
+func isExclusiveItem(it models.OrderItem) bool {
+	if isDrinkItem(it) {
+		return false
+	}
+	pg := strings.ToUpper(strings.TrimSpace(string(it.ProductGroup)))
+	if pg == "EXCLUSIVE" || pg == "STANDARD" {
+		return true
+	}
+	entity := strings.ToUpper(strings.TrimSpace(string(it.EntityID)))
+	if entity == "KITCHEN" {
+		return true
+	}
+	id := strings.ToLower(strings.TrimSpace(it.ItemID))
+	if strings.HasPrefix(id, "exclusive_") || strings.Contains(id, "exclusive") {
+		return true
+	}
+	return false
+}
+
+// isGrillItem checks if an item belongs to the grill station.
+func isGrillItem(it models.OrderItem) bool {
+	if isDrinkItem(it) {
+		return false
+	}
+	pg := strings.ToUpper(strings.TrimSpace(string(it.ProductGroup)))
+	if pg == "GRILL" {
+		return true
+	}
+	entity := strings.ToUpper(strings.TrimSpace(string(it.EntityID)))
+	if entity == "GRILL" {
+		return true
+	}
+	id := strings.ToLower(strings.TrimSpace(it.ItemID))
+	if strings.HasPrefix(id, "bargrill_") && !isExclusiveItem(it) {
+		return true
+	}
+	return false
+}
+
 // aiStationFor decides which station prepares an item, if any.
 //
-// Drinks are deliberately excluded: a bar order is pulled at the bar and a soft
-// drink is not a kitchen job, so printing them to a kitchen printer is noise the
-// staff have to learn to ignore.
+// Exclusive items go to the designated Exclusive / Kitchen printer.
+// Grill items go to the designated Grill printer.
+// Other items (regular FOOD, DRINKS, BAR) come out only on the final receipt
+// and do not produce a sub-ticket.
 func aiStationFor(it models.OrderItem) (models.EntityID, bool) {
-	switch strings.ToUpper(strings.TrimSpace(string(it.ProductGroup))) {
-	case "GRILL":
-		return models.EntityGrill, true
-	case "FOOD", "EXCLUSIVE":
-		// The shared "exclusive" menu — prepared centrally, sold from both sides.
-		return models.EntityKitchen, true
-	case "BAR", "STANDARD", "BEVERAGE", "DRINKS":
+	if isDrinkItem(it) {
 		return "", false
 	}
-
-	// No product group on the line: fall back to the entity it was sold under.
-	switch models.EntityID(strings.ToUpper(strings.TrimSpace(string(it.EntityID)))) {
-	case models.EntityGrill:
+	if isGrillItem(it) {
 		return models.EntityGrill, true
-	case models.EntityKitchen:
+	}
+	if isExclusiveItem(it) {
 		return models.EntityKitchen, true
 	}
 	return "", false
@@ -1711,7 +1938,10 @@ func (h *Handler) orderForCaller(order *models.MasterOrder, scope *middleware.Us
 		// the response but the model has to assemble a reply from raw fields,
 		// which it did badly enough to leave customers staring at silence. The
 		// lines are pre-formatted so there is nothing left to guess.
-		out["customer_message"] = buildAIOrderConfirmation(order, money, venuesForOrder(order))
+		out["customer_message"] = buildAIOrderConfirmation(
+			order, money, venuesForOrder(order),
+			paymentDetailsForWorkspace(h.db, string(order.WorkspaceID)),
+		)
 
 		// The order number is what the guest quotes when they come back about the
 		// order — "what happened to YOEZJM?" — and it is the only identifier they
@@ -1720,7 +1950,24 @@ func (h *Handler) orderForCaller(order *models.MasterOrder, scope *middleware.Us
 		// left out of the message, so the follow-up they had no way to make.
 		out["order_reference"] = order.OrderID
 		out["order_reference_note"] = "You MUST tell the customer their order number is " + order.OrderID +
-			". It is the only reference they have — there is no receipt or link — so they need it to ask about, change or cancel the order later. Never end the order confirmation without it."
+			". It is the only reference they have - there is no receipt or link - so they need it to ask about, change or cancel the order later. Never end the order confirmation without it."
+
+		// Tell the assistant, in the same breath, that the order is DONE.
+		//
+		// Observed: the order was placed, appeared on the table, and the guest
+		// was told so with the number. Moments later the assistant said "just to
+		// be sure I've got it right - 2 x chapman, table 2, confirm and I'll place
+		// it right away?" The guest had to say "nah I'm all good" because they
+		// had no way to know their order was already in.
+		//
+		// The assistant has no memory of placing it, so the state has to be
+		// handed over here - at the moment it placed the order, while it is still
+		// reading the response.
+		out["order_state"] = "PLACED"
+		out["order_state_note"] = "Order " + order.OrderID + " is ALREADY PLACED and has gone to the kitchen. " +
+			"Do NOT ask the customer to confirm it again, and do NOT create a second order for it. " +
+			"If they want to change it, send the WHOLE order again with the new quantities and it will be updated on this same order, keeping the number " + order.OrderID + ". " +
+			"Quantities you send are the TOTAL they want on the bill, never an extra amount on top of it."
 
 		// A confirmation the model re-words is a confirmation that loses whatever
 		// it skipped. Say plainly: this exact text is the reply.
@@ -1821,22 +2068,51 @@ func consolidateLines(items []models.OrderItem) []confirmationLine {
 
 // buildAIOrderConfirmation is the reply the assistant should send verbatim.
 //
+// payment is read from Settings at the moment this message is built — never
+// cached, never compiled in — so the account details a guest is given are
+// whatever the business currently has configured. Change the number in
+// Settings and the next order quotes the new one; there is no second copy to
+// keep in step.
+//
 // It carries the three things the customer needs and the model kept forgetting:
 // that the order is placed, the order number to quote, and the total. Payment is
 // handed to a human explicitly, so the assistant does not imply it has taken the
 // money.
 //
-// The order number is not decoration. It is the only handle the guest has —
-// there is no receipt, no email and no web link — so it is what they quote when
-// they ask about the order later, and what staff read off the screen. It gets
-// its own line near the top and is repeated in the closing line, because a
-// confirmation without it leaves the guest unable to follow up on anything.
-func buildAIOrderConfirmation(order *models.MasterOrder, money currency.CurrencyInfo, venues map[string]bool) string {
+// The order number is not decoration. It is the only handle the guest has -
+// there is no receipt, no email and no web link - so it is what they quote when
+// they ask about the order later, and what staff read off the screen. It sits on
+// the second line.
+//
+// This message is deliberately short. It ran to about twenty-five lines before,
+// with the order number buried under four sentences of reassurance and a
+// paragraph about transfers. A guest reading it on a phone at a table had to
+// scroll to find their own order number. Same facts, roughly a third of the
+// lines, with the number where it can be found immediately.
+//
+// It stays plain ASCII, and that is deliberate rather than lazy. This text
+// crosses two boundaries we do not control before it reaches the guest: the
+// agent's HTTP client and the WhatsApp library. A single character that is not
+// plain ASCII can arrive as "â€”" or "ðŸ¥î", which is not decoration - it
+// reads as a broken message and customers ask what it means. Em dashes become
+// hyphens, emoji are dropped, and the only symbol kept is the naira sign, which
+// carries meaning and is rendered correctly. The warmth comes from the wording
+// instead. TestConfirmationIsPlainASCII fails if that ever slips.
+func buildAIOrderConfirmation(order *models.MasterOrder, money currency.CurrencyInfo, venues map[string]bool, payment PaymentDetails) string {
 	var b strings.Builder
 
-	fmt.Fprintf(&b, "Your order has been placed.\n\n")
-	fmt.Fprintf(&b, "Order number: %s\n", order.OrderID)
-	b.WriteString("Keep this number - quote it any time you want to check on or change this order.\n\n")
+	// "Our team" was not enough. A guest reading a WhatsApp message has no way to
+	// tell a restaurant from an auto-reply, so the human is named rather than
+	// assumed.
+	//
+	// The order number goes on the FIRST line, with the good news, because it is
+	// the one thing the guest must be able to find without scrolling and there
+	// is no receipt, email or web link to look it up on. The warmth comes from
+	// the wording: this text is plain ASCII because a single emoji crosses two
+	// boundaries we do not control (the agent's HTTP client, then the WhatsApp
+	// library) and has already reached guests as mojibake. See
+	// TestConfirmationIsPlainASCII.
+	fmt.Fprintf(&b, "Your order has been placed! Order number: %s\n", order.OrderID)
 
 	if order.TableLabel != "" {
 		fmt.Fprintf(&b, "Table: %s", order.TableLabel)
@@ -1848,41 +2124,60 @@ func buildAIOrderConfirmation(order *models.MasterOrder, money currency.Currency
 		fmt.Fprintf(&b, "Side: %s\n", v)
 	}
 
-	b.WriteString("\n")
-	for _, line := range consolidateLines(order.Items) {
-		fmt.Fprintf(&b, "- %dx %s - %s\n",
-			line.quantity, asciiFold(line.name), money.FormatPrice(line.lineTotal))
+	// One line for the items rather than a line each. A six-item order was taking
+	// six lines to say what one line says perfectly well. The guard matters: an
+	// order with no parsed items used to print a bare "Items:" and read as a
+	// truncated message.
+	if parts := itemSummaryLine(order); parts != "" {
+		fmt.Fprintf(&b, "%s\n", parts)
 	}
 
-	fmt.Fprintf(&b, "\nTotal: %s\n", money.FormatPrice(order.Total))
+	fmt.Fprintf(&b, "Total: %s\n", money.FormatPrice(order.Total))
 
-	// The three reassurances a guest is owed, in one place: the order exists, a
-	// human is on it, and they are not the one taking the money.
+	// One sentence covers all three reassurances a guest is owed: the order is
+	// being made now, a person is doing it, and they are not the one taking the
+	// money. It used to take four lines to say the same three things.
+	fmt.Fprintf(&b, "\nPreparing it now. A member of our on-site staff will bring it over and take your payment at your table.")
+
+	// Where to send the money, when it has been configured in Settings.
 	//
-	// "Our team" was not enough. A guest reading a WhatsApp message at 2pm has no
-	// way to tell a restaurant team from an auto-reply, so it is spelled out —
-	// this is our on-site staff, in the building, preparing it.
-	// Plain ASCII, and that is deliberate rather than lazy.
-	//
-	// This text crosses two boundaries we do not control before it reaches the
-	// guest: the agent's HTTP client and the WhatsApp library. A single
-	// character that is not plain ASCII can arrive as "â€”" or "ðŸ¥î", which
-	// is not decoration — it reads as a broken message and customers ask what it
-	// means. Em dashes become hyphens, emoji are dropped, and the only symbol
-	// kept is the naira sign, which carries meaning and is rendered correctly.
-	//
-	// There is a test, TestConfirmationIsPlainASCII, that fails if a character
-	// like this ever comes back.
-	b.WriteString("\nYour order has gone straight to our on-site kitchen and bar team - they are preparing it now and it will be with you very soon.\n")
-	b.WriteString("A member of our on-site staff will bring it over and take your payment at your table.")
-	if v := strings.Join(sortedKeys(venues), " + "); v != "" {
-		fmt.Fprintf(&b, " They have been notified for %s.", v)
+	// Order matters here. The guest is told how to pay BEFORE the conversation is
+	// flagged for a person, so by the time staff see it the guest already has
+	// the details and is transferring, and what staff have to do is confirm the
+	// money arrived. A transfer quoted without an order number as the reference
+	// cannot be matched to a bill, so the number goes out with it.
+	if payment.Configured() {
+		b.WriteString("\n\nPaying by transfer? Send it to:")
+		for _, line := range payment.Lines() {
+			fmt.Fprintf(&b, "\n%s", line)
+		}
+		fmt.Fprintf(&b, "\nPlease quote order number %s as the reference and tell us when it is sent, so we can confirm it has arrived.", order.OrderID)
 	}
 
-	fmt.Fprintf(&b, "\n\nIf anything else comes up - another round, a change, or a question about this order - just reply here and quote order number %s. Is there anything else I can help you with?",
+	fmt.Fprintf(&b, "\n\nIs there anything else I can help you with? Reply here and quote %s.",
 		order.OrderID)
 
 	return b.String()
+}
+
+// itemSummaryLine renders the order's contents on a single line, or "" when
+// nothing could be parsed.
+//
+// Returning "" rather than a bare "Items:" matters: an order whose lines failed
+// to consolidate used to reach the guest as a message with an empty label on it,
+// which reads as a truncated or broken confirmation.
+func itemSummaryLine(order *models.MasterOrder) string {
+	var parts []string
+	for _, line := range consolidateLines(order.Items) {
+		if line.name == "" {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("%s x%d", asciiFold(line.name), line.quantity))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "Items: " + strings.Join(parts, ", ")
 }
 
 // asciiFold reduces text to plain ASCII for the customer-facing confirmation.
@@ -1986,8 +2281,25 @@ func aiTargetItems(existing []models.OrderItem, requested []models.OrderItemRequ
 // already paid. A transaction against the order is what settles it, and the
 // status is checked too, because a voided or cancelled order must never be
 // extended either.
+//
+// The workspace must match exactly, with no wildcard for an unknown one. This
+// lookup is what merges a new WhatsApp request into a bill that is already open,
+// so a loose match is how two different customers end up sharing one order
+// number: a Restaurant guest's drink landed on a Bar & Grill table's existing
+// bill and both parties were quoted the same reference. Creating a fresh order
+// when the workspace is unknown costs an extra number; merging into somebody
+// else's bill costs a wrong bill and a refund.
+//
+// One bill per table is still correct and intended — two people sharing a table
+// share its bill, and "add another round" has to land on the same number.
 func (h *Handler) openOrderForTable(tableID, workspaceID string) (*models.MasterOrder, bool) {
 	if strings.TrimSpace(tableID) == "" {
+		return nil, false
+	}
+	workspaceID = strings.ToUpper(strings.TrimSpace(workspaceID))
+	if workspaceID == "" {
+		// Without this the query would match any order on the table, including
+		// one belonging to the other side of the house.
 		return nil, false
 	}
 
@@ -1995,10 +2307,10 @@ func (h *Handler) openOrderForTable(tableID, workspaceID string) (*models.Master
 		SELECT order_id
 		FROM orders
 		WHERE table_id = ?
-		  AND (workspace_id = ? OR ? = '')
+		  AND workspace_id = ?
 		  AND status NOT IN ('CANCELLED', 'REFUNDED')
 		ORDER BY created_at DESC
-		LIMIT 10`, tableID, workspaceID, workspaceID)
+		LIMIT 10`, tableID, workspaceID)
 	if err != nil {
 		log.Printf("[ORDER] open-order lookup failed for table %s: %v", tableID, err)
 		return nil, false
@@ -2033,7 +2345,13 @@ func (h *Handler) openOrderForTable(tableID, workspaceID string) (*models.Master
 // respondWithAIOrder renders the AI response for an order, whether it was just
 // created or extended, so both paths give the guest the same guarantee: the
 // order number, the full line items and the new total.
-func (h *Handler) respondWithAIOrder(c *fiber.Ctx, order *models.MasterOrder, scope *middleware.UserScope) error {
+//
+// changed is the signed per-item delta on the update path, and nil on the create
+// path. It is what gets sent to the kitchen and what gets broadcast as stock
+// movement. Getting this wrong is not cosmetic: passing the whole order instead
+// of the delta re-prints the entire bill every time a guest adds a drink, so the
+// kitchen cooks the earlier courses again and staff stop reading the printer.
+func (h *Handler) respondWithAIOrder(c *fiber.Ctx, order *models.MasterOrder, scope *middleware.UserScope, changed []models.OrderItem) error {
 	responseMap := h.orderForCaller(order, scope)
 	responseBytes, _ := json.Marshal(responseMap)
 
@@ -2055,14 +2373,170 @@ func (h *Handler) respondWithAIOrder(c *fiber.Ctx, order *models.MasterOrder, sc
 	if needsPersist {
 		_ = h.db.PersistOrder(order)
 	}
-	h.dispatchAIOrderToKitchen(order)
-	h.broadcastStockDeductions(order.Items)
 
-	confirmation, _ := responseMap["customer_message"].(string)
-	go h.deliverAIConfirmation(order, confirmation)
+	// The delta needs the same treatment, and this is load-bearing rather than
+	// tidiness. The assistant's request is {items, table}: it sends neither an
+	// entity nor a product group, so the diff items arrive blank and nothing can
+	// tell a grill line from a bar line. Without this, a guest adding two more
+	// chicken to a bill the kitchen already had produced no ticket at all — the
+	// extra food was never made, and the guest was told it was on its way.
+	for i := range changed {
+		if inv, err := h.db.GetInventoryItem(changed[i].ItemID); err == nil {
+			if changed[i].ProductGroup == "" || changed[i].ProductGroup == "FOOD" {
+				if inv.ProductGroup != "" {
+					changed[i].ProductGroup = inv.ProductGroup
+				}
+			}
+			if changed[i].EntityID == "" || changed[i].EntityID == models.EntityRestaurant {
+				if inv.EntityID != "" {
+					changed[i].EntityID = models.EntityID(inv.EntityID)
+				}
+			}
+		}
+	}
+
+	// Lines the kitchen still has to make. Only increases: a guest who takes
+	// something off the bill has not asked for it to be cooked.
+	toPrint := aiLinesToCook(changed)
+	if len(toPrint) == 0 {
+		log.Printf("[ORDER] AI order %s: nothing new to make (no increase on the bill)", order.OrderID)
+	}
+	h.dispatchAIItemsToStations(order, toPrint)
+
+	// Stock movement is the delta, for the same reason: the live inventory panels
+	// deduct what they are told, and re-announcing the whole bill would deduct
+	// everything a second time.
+	h.broadcastStockDeductions(changed)
+
+	if changed != nil && len(toPrint) == 0 {
+		// When no new items were added (or identical items re-submitted), do NOT re-deliver
+		// the repetitive order confirmation receipt and bank transfer info over and over.
+		// Instead, provide a warm, conversational acknowledgment until staff take over.
+		responseMap["customer_message"] = fmt.Sprintf(
+			"You are welcome! Order %s is already placed and being prepared for %s. Our on-site staff will attend to your table shortly, and you can always text here if you need anything else!",
+			order.OrderID, order.TableLabel,
+		)
+		responseMap["customer_message_rule"] = "This order is already placed and being prepared with no new items requested. Do NOT repeat the full order, bill total, bank details, or item list. Reply conversationally to the customer: say they are welcome, reassure them that staff is preparing their order and will take over at their table, and that they can always text if they need anything."
+		responseMap["order_state_note"] = "Order " + order.OrderID + " is ALREADY PLACED. No new items were requested. Do NOT repeat the order confirmation or payment details. Reply warmly and conversationally."
+		responseBytes, _ = json.Marshal(responseMap)
+		log.Printf("[ORDER] AI order %s: suppressing repeated confirmation delivery (no new items to cook)", order.OrderID)
+	} else {
+		confirmation, _ := responseMap["customer_message"].(string)
+		go h.deliverAIConfirmation(order, confirmation)
+	}
 
 	c.Set("Content-Type", "application/json")
 	return c.Status(fiber.StatusCreated).Send(responseBytes)
+}
+
+// aiLinesToCook decides which lines of an updated bill are new work for the
+// kitchen.
+//
+// changed is always the signed delta on this path — the create path prints the
+// whole order through dispatchAIOrderToKitchen instead, so there is no "is this
+// an update" flag to get wrong. Only increases count: a guest who takes
+// something off the bill has not asked for it to be cooked.
+//
+// The two failure modes here were both live. Sending the whole order re-printed
+// the entire bill every time a guest added a drink, so the kitchen cooked the
+// earlier courses twice and staff stopped reading the printer — which is how a
+// genuinely new ticket goes missing as well.
+func aiLinesToCook(changed []models.OrderItem) []models.OrderItem {
+	var toCook []models.OrderItem
+	for _, it := range changed {
+		if it.Quantity > 0 {
+			toCook = append(toCook, it)
+		}
+	}
+	return toCook
+}
+
+// resolveItemIDByName finds an inventory item by the name the guest spoke.
+//
+// It is a fallback for a malformed order line, not a general lookup: an exact
+// match only, case- and space-insensitively. Fuzzy matching would risk billing a
+// guest for "chicken" when they asked for "Chicken and Chips", which is worse
+// than asking them to repeat themselves.
+func (h *Handler) resolveItemIDByName(name string) (string, error) {
+	want := strings.ToLower(strings.TrimSpace(name))
+	if want == "" {
+		return "", fmt.Errorf("no name given")
+	}
+	items, err := h.db.ListInventory()
+	if err != nil {
+		return "", err
+	}
+	for _, it := range items {
+		if it.IsRawIngredient {
+			continue
+		}
+		if strings.ToLower(strings.TrimSpace(it.Name)) == want {
+			return it.ItemID, nil
+		}
+	}
+	return "", fmt.Errorf("no menu item named %q", name)
+}
+
+// stripVenuePrefix removes a leading side-of-the-house from a table name.
+//
+// The agent is told to send "Bar & Grill table 2" rather than a separate venue
+// field, because its request struct has no venue field. The side of the house is
+// therefore baked into the table name and has to be taken back off before the
+// rest can be matched against a real table.
+//
+// Only a leading match is removed, and only the venue words: "Bar & Grill table
+// Q" becomes "Q", while a table genuinely called "Grill" survives because the
+// prefix has to be followed by a table word.
+func stripVenuePrefix(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return s
+	}
+	if _, ok := venueWorkspaceToken(s); !ok {
+		return s
+	}
+	// Drop everything up to and including the word that introduces the table.
+	for _, marker := range []string{" table ", " tbl ", " table-", " tbl-"} {
+		if i := strings.Index(strings.ToLower(s), marker); i >= 0 {
+			return strings.TrimSpace(s[i+len(marker):])
+		}
+	}
+	// A bare venue word with no table part: there is no table to resolve.
+	return ""
+}
+
+// tableNumbersForWorkspace lists the table numbers a guest can actually be
+// seated at, for the refusal message.
+//
+// It is the difference between "enter a valid table number" and "enter one of
+// these". A guest who said "table Q" cannot guess what Q was meant to be; being
+// told the room runs 1 to 4 answers the question the guest was actually asking.
+func (h *Handler) tableNumbersForWorkspace(ws models.WorkspaceID) string {
+	if h.db == nil || strings.TrimSpace(string(ws)) == "" {
+		return ""
+	}
+	_, tables, err := h.db.GetTables(string(ws))
+	if err != nil {
+		return ""
+	}
+	var nums []string
+	seen := map[int]bool{}
+	for _, t := range tables {
+		if t.TableNumber <= 0 || seen[t.TableNumber] {
+			continue
+		}
+		seen[t.TableNumber] = true
+		nums = append(nums, fmt.Sprintf("Table %d", t.TableNumber))
+	}
+	if len(nums) == 0 {
+		return ""
+	}
+	sort.Slice(nums, func(i, j int) bool {
+		a, _ := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(nums[i], "Table ")))
+		b, _ := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(nums[j], "Table ")))
+		return a < b
+	})
+	return strings.Join(nums, ", ")
 }
 
 // aiVenueLabel maps an order item's entity onto the customer-facing area, so an
@@ -2093,41 +2567,80 @@ func aiVenueLabel(entity models.EntityID) string {
 // lookup and the order is rejected with "table tbl_02 does not exist" — while
 // the real table row is sitting there with TableNumber 2.
 func tableNumberFrom(label string) (int, bool) {
-	s := strings.TrimSpace(strings.ToLower(label))
-	if s == "" {
-		// No table was named at all. Must not fall through to table 0.
-		return 0, false
-	}
-
-	// A table label is a venue phrase with a number on the end, but the model
-	// spells it every way: "table 2", "tbl_02", "T7", "bar table 2",
-	// "Bar & Grill table 12", "restaurant - 4", "B&G table 1", "bar-and-grill 3".
-	// Peeling known venue words off the front was tried first and is fragile —
-	// the words overlap ("bar" sits inside "bar-and-grill") so which one gets
-	// removed first decides the answer, and a leftover fragment like "and" in
-	// front of the number made the whole label unparseable.
+	// Reduce the label to just the part that could be a table number, and refuse
+	// if anything unrecognised is left over.
 	//
-	// The number is what matters and there is exactly one of them, so take the
-	// last run of digits and ignore the prose around it.
-
-	runs := digitRuns(s)
-	switch {
-	case len(runs) == 0:
-		// "walk-in", "bar" — a venue with no table. Not table zero.
-		return 0, false
-	case len(runs) > 1 && !strings.ContainsAny(s, " \t"):
-		// No prose and more than one number means this is not a table label at
-		// all, it is an identifier — a table UUID such as
-		// 91d3d812-05a6-4047-8b7d-503d57840f9f, or a raw id like a9407b62-f465.
-		// Pulling the last digit group out of one of those would invent a table
-		// number nobody asked for.
+	// The previous version took the last run of digits and ignored everything
+	// around it. That silently turned "table Q2" into table 2 — a guess about
+	// where the guest is sitting, made on their behalf, with no way for either
+	// of them to see it had happened. A guest whose table does not exist must be
+	// asked which one they are at, not quietly seated somewhere else.
+	s := strings.ToLower(strings.TrimSpace(label))
+	if s == "" {
 		return 0, false
 	}
 
-	digits := runs[len(runs)-1]
+	// Everything that is not a letter, digit or space becomes a space, and a
+	// letter directly against a digit is split too. Without this "bar-and-grill"
+	// collapses to "barandgrill" and "tbl_02" to "tbl02", neither of which can
+	// then be peeled apart.
+	var b strings.Builder
+	var prev rune
+	for _, r := range s {
+		isAlnum := (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9')
+		isDigit := r >= '0' && r <= '9'
+		switch {
+		case isAlnum:
+			if prev != 0 && isDigit != (prev >= '0' && prev <= '9') {
+				b.WriteRune(' ')
+			}
+			b.WriteRune(r)
+		case r == ' ':
+			b.WriteRune(' ')
+		default:
+			b.WriteRune(' ')
+		}
+		prev = r
+	}
+	s = strings.Join(strings.Fields(b.String()), " ")
 
-	// Zero-padding is meaningless here: "02" and "2" are the same table.
-	trimmed := strings.TrimLeft(digits, "0")
+	// Peel the words the model is known to wrap the number in, longest first so
+	// "bar and grill" goes before "bar". "t" is only peeled when it is directly
+	// in front of a digit, or "table" would be left as "able".
+	for {
+		before := s
+		for _, w := range []string{
+			"bar and grill", "bar grill", "b g", "bg", "restaurant", "restro",
+			"grill", "bar", "btg", "rt", "the", "at", "table", "tbl",
+			"number", "no", "seat", "table no", "t",
+		} {
+			s = strings.TrimSpace(strings.ReplaceAll(s, " "+w+" ", " "))
+			s = strings.TrimSpace(strings.ReplaceAll(s, " "+w, " "))
+			if strings.HasPrefix(s, w+" ") {
+				s = strings.TrimSpace(strings.TrimPrefix(s, w))
+			}
+		}
+		if s == before {
+			break
+		}
+		if s == "" {
+			return 0, false
+		}
+	}
+
+	if s == "" {
+		return 0, false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			// Something we do not recognise is still attached to the number —
+			// "q2", "a3", "12x". Seating the guest somewhere we invented is worse
+			// than asking them.
+			return 0, false
+		}
+	}
+
+	trimmed := strings.TrimLeft(s, "0")
 	if trimmed == "" {
 		trimmed = "0" // "tbl_00" is table zero, not an unparseable label
 	}

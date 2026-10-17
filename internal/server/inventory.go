@@ -103,8 +103,9 @@ func aiMenuFor(items []models.InventoryRecord, money CurrencyInfo) []map[string]
 			// string ("NGN 700.00") makes the whole array fail to parse, the tool
 			// return zero items, and the assistant tell the customer it cannot
 			// load the menu — while the HTTP call itself returns 200.
-			"price":    major,
-			"category": aiMenuCategory(item.EntityID, string(item.ProductGroup), money, item.Name, major),
+			"price": major,
+			"category": aiMenuCategory(item.ItemID, item.EntityID, string(item.ProductGroup),
+				money, item.Name, major, item.Quantity > 0),
 			"in_stock": item.Quantity > 0,
 			// Extra keys are dropped by the agent's struct; kept because a future
 			// build may use them, and because they cost nothing.

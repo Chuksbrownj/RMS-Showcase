@@ -76,41 +76,73 @@ const whatsappSidecarArchive = "binaries/whatsapp_agent.zip"
 // runtime, so a folder without node_modules starts and then dies immediately —
 // which is how the AI goes silent without any error on the POS.
 func whatsappSidecarReady(targetDir string) {
-	usable := func(dir string) bool {
-		if _, err := os.Stat(filepath.Join(dir, "index.js")); err != nil {
-			return false
-		}
-		if _, err := os.Stat(filepath.Join(dir, "node_modules")); err != nil {
-			return false
-		}
-		return true
-	}
-
-	if usable(targetDir) {
-		return
-	}
-
 	data, err := bundledBinaries.ReadFile(whatsappSidecarArchive)
 	if err != nil {
-		log.Printf("[RMS] WhatsApp AI sidecar incomplete at %s and no embedded archive to repair it (sidecar dir: %q)", targetDir, targetDir)
+		// No archive in this build. Nothing to install and nothing to compare
+		// against, so the deployed folder is all there is.
+		if !sidecarUsable(targetDir) {
+			log.Printf("[RMS] WhatsApp AI sidecar incomplete at %s and no embedded archive to repair it (sidecar dir: %q)", targetDir, targetDir)
+		}
 		return
 	}
+	installWhatsappSidecar(targetDir, data)
+}
 
-	log.Printf("[RMS] WhatsApp AI sidecar missing/incomplete at %s — unpacking the embedded copy", targetDir)
-	// Never clobber a folder that holds the linked WhatsApp session; only fill
-	// in what is missing (node_modules in particular).
-	if err := os.MkdirAll(targetDir, 0777); err != nil {
-		log.Printf("[RMS] Could not create WhatsApp AI sidecar dir %s: %v", targetDir, err)
-		return
+// sidecarUsable reports whether a folder can actually run the bridge.
+func sidecarUsable(dir string) bool {
+	if _, err := os.Stat(filepath.Join(dir, "index.js")); err != nil {
+		return false
 	}
+	if _, err := os.Stat(filepath.Join(dir, "node_modules")); err != nil {
+		return false
+	}
+	return true
+}
 
+// installWhatsappSidecar unpacks the shipped bridge, and upgrades a folder that
+// was deployed by an older build.
+//
+// The original version of this returned early the moment index.js and
+// node_modules both existed. That made the terminal permanently pinned to
+// whatever shipped first: rebuilding RMS-NATIVE with a fixed bridge changed
+// nothing on a machine that had been installed weeks earlier, and the only
+// symptom was a fix that appeared to be deployed and was not. Comparing the
+// shipped index.js against the deployed one is a cheap fingerprint of "is this
+// the build I am running?", and answering it wrongly in either direction is
+// expensive — false "same" and the fix never lands, false "different" and we
+// rewrite several thousand files on every start.
+//
+// auth_info_* is never written, in either mode. It holds the linked WhatsApp
+// account, and re-pairing a number by QR code because someone upgraded is not
+// an acceptable price for shipping a bug fix.
+func installWhatsappSidecar(targetDir string, data []byte) (unpacked, refreshed int) {
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
 		log.Printf("[RMS] Embedded WhatsApp AI archive is unreadable: %v", err)
-		return
+		return 0, 0
 	}
 
-	extracted := 0
+	shippedIndex := archiveFile(zr, "index.js")
+	upgrade := false
+	if sidecarUsable(targetDir) {
+		if onDisk, readErr := os.ReadFile(filepath.Join(targetDir, "index.js")); readErr != nil {
+			upgrade = true
+		} else if shippedIndex != nil && !bytes.Equal(onDisk, shippedIndex) {
+			upgrade = true
+		}
+	}
+
+	if upgrade {
+		log.Printf("[RMS] WhatsApp AI sidecar at %s is from an older build - refreshing it", targetDir)
+	} else if !sidecarUsable(targetDir) {
+		log.Printf("[RMS] WhatsApp AI sidecar missing/incomplete at %s - unpacking the embedded copy", targetDir)
+	}
+
+	if err := os.MkdirAll(targetDir, 0777); err != nil {
+		log.Printf("[RMS] Could not create WhatsApp AI sidecar dir %s: %v", targetDir, err)
+		return 0, 0
+	}
+
 	for _, f := range zr.File {
 		// Zip-slip guard: an embedded path must never escape targetDir.
 		name := filepath.FromSlash(f.Name)
@@ -123,32 +155,67 @@ func whatsappSidecarReady(targetDir string) {
 			_ = os.MkdirAll(out, 0777)
 			continue
 		}
-		// Keep anything already present — auth_info_* holds the linked WhatsApp
-		// account and must survive a repair.
-		if _, statErr := os.Stat(out); statErr == nil {
+		// The linked WhatsApp session lives here and is not ours to replace.
+		if strings.HasPrefix(filepath.ToSlash(f.Name), "auth_info_") {
+			continue
+		}
+		// Repair mode fills in only what is missing. Upgrade mode replaces what
+		// differs, so a dependency a new release added is actually installed.
+		if _, statErr := os.Stat(out); statErr == nil && !upgrade {
 			continue
 		}
 		if err := os.MkdirAll(filepath.Dir(out), 0777); err != nil {
 			continue
 		}
-		rc, openErr := f.Open()
-		if openErr != nil {
-			continue
-		}
-		buf, readErr := io.ReadAll(rc)
-		rc.Close()
+		buf, readErr := readZipFile(f)
 		if readErr != nil {
 			continue
 		}
+		if upgrade {
+			if existing, err := os.ReadFile(out); err == nil && bytes.Equal(existing, buf) {
+				continue
+			}
+		}
 		if os.WriteFile(out, buf, 0777) == nil {
-			extracted++
+			if upgrade {
+				refreshed++
+			} else {
+				unpacked++
+			}
 		}
 	}
 
-	log.Printf("[RMS] WhatsApp AI sidecar unpacked to %s (%d files)", targetDir, extracted)
-	if !usable(targetDir) {
-		log.Printf("[RMS] WhatsApp AI sidecar still incomplete after unpacking — the AI bot will not reply until the full whatsapp_agent folder is deployed")
+	if !upgrade {
+		log.Printf("[RMS] WhatsApp AI sidecar unpacked to %s (%d files)", targetDir, unpacked)
+	} else {
+		log.Printf("[RMS] WhatsApp AI sidecar refreshed at %s (%d files updated)", targetDir, refreshed)
 	}
+	if !sidecarUsable(targetDir) {
+		log.Printf("[RMS] WhatsApp AI sidecar still incomplete after unpacking - the AI bot will not reply until the full whatsapp_agent folder is deployed")
+	}
+	return unpacked, refreshed
+}
+
+// archiveFile returns the contents of a named file in the archive, or nil.
+func archiveFile(zr *zip.Reader, name string) []byte {
+	for _, f := range zr.File {
+		if f.Name == name {
+			if buf, err := readZipFile(f); err == nil {
+				return buf
+			}
+			return nil
+		}
+	}
+	return nil
+}
+
+func readZipFile(f *zip.File) ([]byte, error) {
+	rc, err := f.Open()
+	if err != nil {
+		return nil, err
+	}
+	defer rc.Close()
+	return io.ReadAll(rc)
 }
 
 // purgeWebViewCaches deletes WebView2's on-disk HTTP cache, compiled-code cache
@@ -188,12 +255,49 @@ func purgeWebViewCaches() {
 
 func launchBrowser(url string, quit chan<- os.Signal, isCFD bool) {
 	purgeWebViewCaches()
+	// DevTools (F12, Right-Click -> Inspect, Ctrl+Shift+I) disabled by default for full application kiosk experience.
 	debug := strings.EqualFold(os.Getenv("RMS_DEBUG"), "true")
 	w := webview2.New(debug)
+	if w == nil {
+		log.Printf("[RMS] Warning: webview2.New returned nil. Opening in default browser as fallback.")
+		exec.Command("cmd", "/c", "start", url).Start()
+		quit <- syscall.SIGTERM
+		return
+	}
 	defer w.Destroy()
 	w.SetTitle("RMS POS System")
 	// Start with a reasonable size; will be maximized below via Win32 ShowWindow.
 	w.SetSize(1200, 800, webview2.HintNone)
+
+	// Full application lockdown: disable context menu, inspect, copy & paste
+	w.Init(`
+		(function() {
+			document.addEventListener('contextmenu', function(e) { e.preventDefault(); return false; }, true);
+			document.addEventListener('copy', function(e) { e.preventDefault(); return false; }, true);
+			document.addEventListener('cut', function(e) { e.preventDefault(); return false; }, true);
+			document.addEventListener('paste', function(e) { e.preventDefault(); return false; }, true);
+			document.addEventListener('keydown', function(e) {
+				var k = e.key;
+				var ctrl = e.ctrlKey || e.metaKey;
+				var shift = e.shiftKey;
+				if (k === 'F12' || (ctrl && shift && (k === 'I' || k === 'i' || k === 'J' || k === 'j' || k === 'C' || k === 'c' || k === 'K' || k === 'k'))) {
+					e.preventDefault(); e.stopPropagation(); return false;
+				}
+				if (ctrl && (k === 'u' || k === 'U')) {
+					e.preventDefault(); e.stopPropagation(); return false;
+				}
+				if (ctrl && (k === 'c' || k === 'C' || k === 'v' || k === 'V' || k === 'x' || k === 'X')) {
+					e.preventDefault(); e.stopPropagation(); return false;
+				}
+			}, true);
+			document.addEventListener('selectstart', function(e) {
+				var tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : '';
+				if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
+					e.preventDefault(); return false;
+				}
+			}, true);
+		})();
+	`)
 
 	priceChan := poledisplay.StartWorker()
 	_ = w.Bind("launchClientCFD", func(cfdTargetURL string) error {
@@ -240,18 +344,37 @@ func launchBrowser(url string, quit chan<- os.Signal, isCFD bool) {
 }
 
 func main() {
-	// Built as a CONSOLE subsystem app (no -H windowsgui): the server window
-	// opens alongside the POS and shows the live log. That is deliberate — when
-	// a sidecar misbehaves (bridge/AI agent/port binding) the window is the only
-	// place the reason is visible without opening a file.
+	// Hide console window immediately if running in console mode or if started from explorer
+	kernel32 := syscall.NewLazyDLL("kernel32.dll")
+	user32 := syscall.NewLazyDLL("user32.dll")
+	getConsoleWindow := kernel32.NewProc("GetConsoleWindow")
+	showWindow := user32.NewProc("ShowWindow")
+	if hwnd, _, _ := getConsoleWindow.Call(); hwnd != 0 {
+		showWindow.Call(hwnd, 0) // SW_HIDE = 0
+	}
 
 	// WebView2 follows Chromium's autoplay policy, which keeps Web Audio muted
 	// until the operator clicks. That would swallow the launch chime and the
 	// ready beep on an unattended terminal, so allow audio without a gesture.
 	// Must be set before the WebView2 environment is created (webview2.New).
-	if os.Getenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") == "" {
-		os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--autoplay-policy=no-user-gesture-required")
+	browserArgs := "--autoplay-policy=no-user-gesture-required --disable-features=msEdgeDevTools"
+	if strings.EqualFold(os.Getenv("RMS_DEVTOOLS"), "true") || strings.EqualFold(os.Getenv("RMS_AUTO_DEVTOOLS"), "true") {
+		browserArgs = "--autoplay-policy=no-user-gesture-required --auto-open-devtools-for-tabs"
 	}
+	for _, a := range os.Args[1:] {
+		if a == "-devtools" || a == "--devtools" {
+			browserArgs = "--autoplay-policy=no-user-gesture-required --auto-open-devtools-for-tabs"
+			break
+		}
+	}
+	if existing := os.Getenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"); existing != "" {
+		if !strings.Contains(existing, "--autoplay-policy") {
+			browserArgs = existing + " " + browserArgs
+		} else {
+			browserArgs = existing
+		}
+	}
+	os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", browserArgs)
 
 	cfdMode := false
 	cfdWorkspace := "RESTAURANT"

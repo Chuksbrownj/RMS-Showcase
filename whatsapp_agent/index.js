@@ -16,6 +16,10 @@ import makeWASocket, {
 const PORT = process.env.BRIDGE_PORT ? Number(process.env.BRIDGE_PORT) : 8788;
 const logger = pino({ level: "warn" });
 
+// Track recent order confirmations sent per recipient to prevent repetitive spam.
+// Key: `${phone}_${orderId}`, Value: timestamp (ms)
+const recentOrderConfirmations = new Map();
+
 /**
  * Report a bridge problem to the Go backend so it lands in rms_server.log next
  * to everything else. The agent binary is prebuilt and swallows its own errors,
@@ -509,6 +513,10 @@ async function startSessionInner(sessionId, opts = {}) {
               base64: buffer.toString("base64"),
             },
           });
+
+          // A voice note is as much a customer waiting for an answer as a
+          // typed message is, so it gets its blue tick on the same terms.
+          markReadAsync(sock, msg.key, sessionId);
         } catch (err) {
           logger.error({ err }, "voice note download failed");
         }
@@ -556,6 +564,11 @@ async function startSessionInner(sessionId, opts = {}) {
             continue;
           }
         }
+
+        // The message is in the POS inbox now, so it has genuinely been seen.
+        // Send the blue tick. Done after the sync rather than before, so a
+        // guest is never told "read" about a message that failed to reach us.
+        markReadAsync(sock, msg.key, sessionId);
       } catch (err) {
         logger.error("Failed to sync message with RMS: " + err);
         reportToServer("error", `failed to sync inbound message from ${senderJid} with RMS`, err);
@@ -726,6 +739,100 @@ function stripToolMarkup(text) {
   return { text: out, removed, empty: out.length === 0 };
 }
 
+/**
+ * Send WhatsApp's "read" receipt for a message we have just taken in. This is
+ * what turns the customer's grey ticks blue.
+ *
+ * "Delivered" needs no code at all — WhatsApp sets it the moment the message
+ * reaches this session. Only "read" has to be asked for, per message key, and
+ * it is the single clearest signal a guest has that the restaurant has their
+ * order and is working on it rather than ignoring them.
+ *
+ * Deliberately not awaited by the caller. The receipt is a courtesy signal: a
+ * guest whose message arrived one second late should not have had their order
+ * held up for it, and a receipt that WhatsApp declines to register must never
+ * stop the message itself being handled. Failures are logged, never thrown.
+ */
+function markReadAsync(sock, key, sessionId) {
+  if (!sock || !key || !key.id || !key.remoteJid) return;
+
+  setTimeout(async () => {
+    try {
+      await sock.readMessages([
+        { remoteJid: key.remoteJid, id: key.id, fromMe: false },
+      ]);
+      console.log(`[BRIDGE] marked ${key.id} read for ${key.remoteJid} (${sessionId})`);
+    } catch (err) {
+      // Non-fatal. The message is already handled; a missing blue tick is a
+      // cosmetic loss, not a reason to fail the inbound path.
+      logger.warn(`read receipt failed for ${key.id}: ${err && err.message}`);
+    }
+  }, 1200);
+}
+
+/**
+ * Ask RMS whether this guest is still engaging, before anything is sent.
+ *
+ * WhatsApp bans numbers that keep messaging someone who has stopped replying,
+ * and this is a business number that is the only channel taking orders when the
+ * internet goes down — it is not worth risking to follow up twice. RMS counts
+ * the run of unanswered messages at the end of the transcript; the agent
+ * decides *what* to say and will happily keep saying it, so the ceiling is
+ * enforced here, at the last moment before the message leaves the device.
+ *
+ * Staff messages are exempt. A member of staff replying to a guest who asked
+ * something is a person answering a question, not the assistant chasing an
+ * unresponsive number, and blocking it would take away the one channel that is
+ * legitimately allowed to follow up.
+ *
+ * If RMS cannot be reached at all we allow the send and say so loudly. The
+ * backend being down already breaks ordering, menu and everything else the
+ * assistant does; silently muting every reply on top of that would turn a
+ * clear outage into an unexplained silence.
+ */
+async function checkNudgeGuard(to, source) {
+  if (source === "staff") return { allowed: true, skipped: "staff" };
+
+  const phone = String(to || "").split("@")[0].split(":")[0].replace(/^\+/, "").trim();
+  if (!/^\d{6,}$/.test(phone)) {
+    return { allowed: false, reason: "not a direct customer number" };
+  }
+
+  let resp;
+  try {
+    resp = await fetch(
+      `${getBackendUrl()}/api/v1/ai/conversations/${encodeURIComponent(phone)}/guard`,
+      { method: "GET" }
+    );
+  } catch (err) {
+    console.error(`[BRIDGE] nudge guard unreachable for ${phone}: ${err && err.message}`);
+    reportToServer("error", `nudge guard unreachable for ${phone}; send allowed`, err);
+    return { allowed: true, degraded: true };
+  }
+
+  let body;
+  try {
+    body = await resp.json();
+  } catch (err) {
+    console.error(`[BRIDGE] nudge guard gave an unreadable answer for ${phone}`);
+    reportToServer("error", `nudge guard gave an unreadable answer for ${phone}`, err);
+    return { allowed: true, degraded: true };
+  }
+
+  // Any answer the server gave is authoritative, including the 503 it returns
+  // when it cannot read the transcript itself. Only a failure to ask at all is
+  // treated as permission.
+  if (body && body.allowed === false) {
+    return {
+      allowed: false,
+      reason: body.reason || "the guest has stopped replying",
+      unanswered: body.unanswered,
+      limit: body.limit,
+    };
+  }
+  return { allowed: true, unanswered: body?.unanswered ?? 0 };
+}
+
 app.post("/sessions/:id/send", async (req, res) => {
   const entry = sessions.get(req.params.id);
   if (!entry || entry.status !== "open") {
@@ -780,11 +887,51 @@ app.post("/sessions/:id/send", async (req, res) => {
     return res.status(422).json({ error: "reply contained only model tool markup; nothing sent" });
   }
 
+  // The ceiling on unanswered messages, checked after the group and markup
+  // gates but before anything reaches WhatsApp.
+  const guard = await checkNudgeGuard(to, source);
+  if (!guard.allowed) {
+    console.error(`[BRIDGE] nudge guard blocked a send to ${to}: ${guard.reason}`);
+    reportToServer(
+      "warn",
+      `nudge guard blocked an assistant message to ${to}: ${guard.reason}`,
+      null
+    );
+    return res.status(429).JSON({
+      error: guard.reason,
+      nudgeGuard: {
+        unanswered: guard.unanswered ?? null,
+        limit: guard.limit ?? null,
+      },
+    });
+  }
+
+  // If the agent repeats the full order confirmation for an order already confirmed to this recipient,
+  // do not spam the customer with the full receipt and payment details over and over.
+  // Transform it into a warm, conversational acknowledgment until staff take over.
+  const orderConfMatch = cleaned.text.match(/Order number:\s*([A-Z0-9]+)/i);
+  if (orderConfMatch && cleaned.text.includes("Your order has been placed!")) {
+    const orderId = orderConfMatch[1].toUpperCase();
+    const cleanPhone = String(to || "").split("@")[0].split(":")[0].replace(/^\+/, "").trim();
+    const key = `${cleanPhone}_${orderId}`;
+    const now = Date.now();
+    const prevTime = recentOrderConfirmations.get(key);
+    if (prevTime && (now - prevTime) < 30 * 60 * 1000) {
+      console.log(`[BRIDGE] Duplicate order confirmation for ${orderId} to ${cleanPhone} intercepted; sending conversational reply`);
+      cleaned.text = "You are welcome! Our on-site staff is preparing your order and will attend to your table shortly. Feel free to text here if you need anything else!";
+    } else {
+      recentOrderConfirmations.set(key, now);
+    }
+  }
+
   fs.appendFileSync('ai_replies.log', "AI REPLIED: " + cleaned.text + "\n");
   try {
     const sent = await entry.sock.sendMessage(to, { text: cleaned.text });
-    // Record the outgoing message in RMS (skipped for staff echoes).
-    reportOutgoing(req.params.id, to, cleaned.text, sent?.key?.id ?? null, source);
+    // Awaited, not fired and forgotten. The transcript is what the nudge guard
+    // counts, so a reply that has left the device but has not been recorded
+    // yet would be invisible to the next check — and the guard would let the
+    // following message through as if it were the first.
+    await reportOutgoing(req.params.id, to, cleaned.text, sent?.key?.id ?? null, source);
     res.json({ ok: true, messageId: sent?.key?.id ?? null });
   } catch (err) {
     logger.error(err);
@@ -880,14 +1027,15 @@ app.post("/sessions/:id/read", async (req, res) => {
     // message this route is ever called for is one we received, not sent
     // — Baileys' WAMessageKey type expects it set, and leaving it
     // undefined risks the receipt silently not registering.
-    //  await new Promise((r) => setTimeout(r, 1500));
-    // await entry.sock.readMessages([
-    //   { remoteJid, id: messageId, participant: participant ?? undefined, fromMe: false },
-    // ]);
-    // console.log(`[read] marked ${messageId} as read for ${remoteJid}`);
+    await new Promise((r) => setTimeout(r, 1200));
+    await entry.sock.readMessages([
+      { remoteJid, id: messageId, participant: participant ?? undefined, fromMe: false },
+    ]);
+    console.log(`[read] marked ${messageId} as read for ${remoteJid}`);
     res.json({ ok: true });
   } catch (err) {
     logger.error(err);
+    reportToServer("error", `read receipt failed for ${messageId}`, err);
     res.status(500).json({ error: String(err) });
   }
 });

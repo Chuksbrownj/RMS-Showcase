@@ -39,7 +39,7 @@ func TestConfirmationIsPlainASCII(t *testing.T) {
 	const allowed = "₦"
 
 	for name, order := range shapes {
-		msg := buildAIOrderConfirmation(order, testMoney(), venuesForOrder(order))
+		msg := buildAIOrderConfirmation(order, testMoney(), venuesForOrder(order), PaymentDetails{})
 
 		if !utf8.ValidString(msg) {
 			t.Errorf("%s: the confirmation is not valid UTF-8", name)
@@ -75,7 +75,7 @@ func TestConfirmationSanitisesItemNames(t *testing.T) {
 		},
 	}
 
-	msg := buildAIOrderConfirmation(order, testMoney(), venuesForOrder(order))
+	msg := buildAIOrderConfirmation(order, testMoney(), venuesForOrder(order), PaymentDetails{})
 	if strings.ContainsAny(msg, "“”—😀") {
 		t.Errorf("a dish name with smart punctuation must not reach the guest verbatim, got %q", msg)
 	}

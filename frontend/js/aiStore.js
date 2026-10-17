@@ -1,5 +1,10 @@
 import { api } from './api.js';
 
+// Which guest message each conversation has already had a read receipt sent
+// for. Lives here rather than in the screen so a re-render, or a second screen
+// instance, cannot tick the same message twice.
+const lastReadTick = new Map();
+
 export const aiStore = {
   /**
    * List WhatsApp conversations.
@@ -67,6 +72,35 @@ export const aiStore = {
     } catch (err) {
       console.error('Failed to send message:', err);
       throw err;
+    }
+  },
+
+  /**
+   * Turn the guest's grey ticks blue, because a member of staff has opened
+   * their chat.
+   *
+   * The bridge only ticks messages the *assistant* handles, on arrival. A
+   * conversation a person has taken over is left alone on purpose — "read"
+   * should mean someone actually looked, and the assistant reading it proves
+   * nothing. This is that moment.
+   *
+   * Guarded by `lastReadTick`: the transcript reloads on a poll every few
+   * seconds, and sending a fresh receipt each time would be pointless traffic to
+   * WhatsApp for no visible gain. The guest's own message is the only thing that
+   * can change the outcome, so that is what we remember.
+   */
+  async markConversationRead(phone, latestGuestMessageId) {
+    if (!phone || !latestGuestMessageId) return;
+    const key = `${phone}:${latestGuestMessageId}`;
+    if (lastReadTick.get(phone) === key) return;
+    // Set before the request, not after: if the bridge is down, a retry on the
+    // next poll would hammer a broken endpoint for as long as the tab is open.
+    lastReadTick.set(phone, key);
+    try {
+      await api.post(`/ai/conversations/${phone}/read`, {});
+    } catch (err) {
+      lastReadTick.delete(phone);
+      console.error('Failed to send read receipt:', err);
     }
   },
 

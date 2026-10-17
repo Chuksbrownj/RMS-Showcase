@@ -4,7 +4,9 @@
 **From:** RMS POS backend team
 **Date:** 15 October 2026
 **Agent build tested:** 9,685,245 bytes, 15 Oct 2026 00:02, `api.deepseek.com` / `deepseek-chat`
-**Status:** menu retrieval and ordering **now work**. Three defects remain open (section 5).
+**Status:** menu retrieval works. **Ordering cannot work at all** — see section 5.0, a
+schema/struct mismatch inside the binary that no server-side change can work around
+permanently. Workaround live; three further defects remain open (section 5).
 
 ---
 
@@ -184,6 +186,81 @@ The 15 Oct build fixes this — it sends `tools` and `tool_choice` and parses
 ---
 
 ## 5. Open defects — all three are on your side
+
+### 5.0 `create_order` can never succeed — your schema and your struct disagree
+
+**This is the blocker. Until it is fixed the assistant cannot place a single order, and
+it tells the customer the restaurant is down.**
+
+The customer sees:
+
+> Tried again — same error: **"bad items payload: missing field `itemID`"**. It's still
+> failing on the system side, so I really can't get the order through right now.
+> Please order that 1x chapman with the bartender at table 1 — it'll get to you way
+> faster than waiting on me.
+
+**No HTTP request is ever made.** Our access log for a full session of ordering attempts
+shows exactly two calls per customer message — `POST /api/v1/ai/incoming` and
+`POST /api/v1/ai/outgoing` — and not one `POST /api/v1/orders`. The argument is rejected
+inside your process.
+
+The cause, recovered from the shipped binary:
+
+```
+strings whatsapp-agent-desktop.exe
+```
+
+**What you tell the model** (the tool schema):
+
+```
+create_order  "Place a new order. Only call this once you've confirmed the exact
+               items and quantities with the customer — this creates a real order
+               on the POS."
+  properties → items → array → item_id → string → "Menu item id from get_menu"
+               table  → integer  → "Table number, if dine-in. Omit for takeout/delivery."
+```
+
+**What you actually deserialise with:**
+
+```
+struct OrderItemRequest with 2 elements → itemID, quantity
+```
+
+The model obeys the schema and sends `item_id`. Serde is looking for `itemID`. Every
+order dies at `"bad items payload: "` + the serde error, before a socket is opened.
+
+Serde ignores unrecognised fields — which is why the message reads *missing field* and
+not *unknown field*. That is the detail that made this diagnosable at all.
+
+**The fix is one line in the schema, or one `#[serde(alias)]`:**
+
+```rust
+#[derive(Deserialize)]
+struct OrderItemRequest {
+    #[serde(alias = "item_id")]
+    itemID: String,
+    quantity: i64,
+}
+```
+
+Add `#[serde(alias = "item_id")]` to the existing field, or rename the schema property
+to `itemID`. Please do both so the schema and the struct cannot drift apart again — the
+whole failure was that nobody checked they matched.
+
+We confirmed the identical defect in `whatsapp-agent-desktop.exe.deepseek-broken`
+(9,660,514 bytes, 14 Oct 2026): same schema, same struct. Rolling back does not help.
+
+**Interim workaround, live now.** Because unknown fields are ignored, we ship a menu
+whose copyable order line carries both spellings with the same value:
+
+```json
+[{"itemID": "bargrill_bbq_chicken", "item_id": "bargrill_bbq_chicken", "quantity": 1}]
+```
+
+That satisfies your schema and your struct at once, and it rides on `MenuItem.category`
+— the only free-text field your `MenuItem { id, name, price, category, in_stock }`
+deserialisation preserves. **Once 5.0 is genuinely fixed, please tell us and we will
+drop the duplicate key**; it is a workaround for your defect, not a contract.
 
 ### 5.1 Duplicate orders (highest severity — customers can be billed twice)
 

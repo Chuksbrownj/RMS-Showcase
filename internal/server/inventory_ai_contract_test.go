@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/officialmsc/rms/internal/models"
@@ -95,8 +96,11 @@ func TestAIMenuCategoryCarriesCurrencyAndVenue(t *testing.T) {
 			t.Errorf("item %v has an empty category", item["id"])
 			continue
 		}
-		if !containsFold(category, "ngn") {
-			t.Errorf("item %q category %q does not name the currency", item["name"], category)
+		if !strings.Contains(category, "₦") {
+			// The guest is shown the naira sign, never the letters NGN. "price"
+			// is a bare JSON number by contract and says nothing about the unit,
+			// so this field is the only place the unit can be stated.
+			t.Errorf("item %q category does not carry the naira sign", item["name"])
 		}
 	}
 

@@ -765,7 +765,9 @@ func main() {
 	log.Printf("[PoleDisplay] POS terminal id for this register: %s", terminalID)
 
 	purgeWebViewCaches()
-	debug := strings.EqualFold(os.Getenv("RMS_DEBUG"), "true")
+	// DevTools (F12, Right-Click -> Inspect, Ctrl+Shift+I) is enabled by default
+	// so developers can inspect and debug the UI. Can be disabled with RMS_DEBUG=false.
+	debug := !strings.EqualFold(os.Getenv("RMS_DEBUG"), "false")
 	// WebView2 follows Chromium's autoplay policy, which keeps Web Audio muted
 	// until the operator clicks. Set this before the environment is created so
 	// the frontend's launch chime and ready beep can play unattended.

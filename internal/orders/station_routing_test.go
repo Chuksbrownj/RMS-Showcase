@@ -67,35 +67,42 @@ func TestWrongWorkspaceIsRefused(t *testing.T) {
 
 func TestAIStationFor(t *testing.T) {
 	cases := []struct {
+		name     string
 		group    string
 		entity   models.EntityID
 		want     models.EntityID
 		dispatch bool
 	}{
-		{"GRILL", models.EntityGrill, models.EntityGrill, true},
-		{"grill", models.EntityGrill, models.EntityGrill, true},
-		{"FOOD", models.EntityKitchen, models.EntityKitchen, true},
-		{"EXCLUSIVE", models.EntityKitchen, models.EntityKitchen, true},
-		{"BAR", models.EntityBar, "", false},
+		{"GRILL", "GRILL", models.EntityGrill, models.EntityGrill, true},
+		{"grill lower", "grill", models.EntityGrill, models.EntityGrill, true},
+		{"EXCLUSIVE Kitchen", "EXCLUSIVE", models.EntityKitchen, models.EntityKitchen, true},
+		{"STANDARD Kitchen (e.g. BBQ Chicken)", "STANDARD", models.EntityKitchen, models.EntityKitchen, true},
+		{"FOOD Kitchen (e.g. Nkwobi/Peppersoup)", "FOOD", models.EntityKitchen, models.EntityKitchen, true},
+		{"Regular Restaurant Food (e.g. Steak/Pasta)", "FOOD", models.EntityRestaurant, "", false},
+		{"BAR", "BAR", models.EntityBar, "", false},
 		// 7UP is a drink. It must never reach a kitchen printer.
-		{"STANDARD", models.EntityKitchen, "", false},
-		{"BEVERAGE", models.EntityKitchen, "", false},
+		{"7UP Soft Drink", "STANDARD", models.EntityKitchen, "", false},
+		{"BEVERAGE", "BEVERAGE", models.EntityKitchen, "", false},
 		// No product group: fall back to the entity the item was sold under.
-		{"", models.EntityGrill, models.EntityGrill, true},
-		{"", models.EntityKitchen, models.EntityKitchen, true},
-		{"", models.EntityRestaurant, "", false},
-		{"", models.EntityBar, "", false},
-		{"  ", "", "", false},
+		{"Fallback Grill", "", models.EntityGrill, models.EntityGrill, true},
+		{"Fallback Kitchen", "", models.EntityKitchen, models.EntityKitchen, true},
+		{"Fallback Restaurant", "", models.EntityRestaurant, "", false},
+		{"Fallback Bar", "", models.EntityBar, "", false},
+		{"Empty item", "  ", "", "", false},
 	}
 
 	for _, c := range cases {
-		got, ok := aiStationFor(models.OrderItem{
+		it := models.OrderItem{
 			ProductGroup: models.ProductGroup(c.group),
 			EntityID:     c.entity,
-		})
+		}
+		if c.name == "7UP Soft Drink" {
+			it.Name = "7UP"
+		}
+		got, ok := aiStationFor(it)
 		if ok != c.dispatch || got != c.want {
-			t.Errorf("group=%q entity=%q -> %q,%v want %q,%v",
-				c.group, c.entity, got, ok, c.want, c.dispatch)
+			t.Errorf("name=%q group=%q entity=%q -> %q,%v want %q,%v",
+				c.name, c.group, c.entity, got, ok, c.want, c.dispatch)
 		}
 	}
 }

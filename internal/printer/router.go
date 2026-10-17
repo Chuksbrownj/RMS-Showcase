@@ -86,11 +86,17 @@ func (r *Router) PrintSubTicket(ticket models.SubTicket) error {
 
 	// 2. Centralized Hardware Routing based on entity/product group
 	isExclusive := false
-	for _, item := range ticket.Items {
-		pg := strings.ToUpper(string(item.ProductGroup))
-		if pg == "STANDARD" || pg == "EXCLUSIVE" || item.ProductGroup == models.ProductGroupStandard {
-			isExclusive = true
-			break
+	if ticket.EntityID == models.EntityKitchen {
+		isExclusive = true
+	} else {
+		for _, item := range ticket.Items {
+			pg := strings.ToUpper(strings.TrimSpace(string(item.ProductGroup)))
+			entity := strings.ToUpper(strings.TrimSpace(string(item.EntityID)))
+			id := strings.ToLower(strings.TrimSpace(item.ItemID))
+			if pg == "STANDARD" || pg == "EXCLUSIVE" || item.ProductGroup == models.ProductGroupStandard || entity == "KITCHEN" || strings.HasPrefix(id, "exclusive_") {
+				isExclusive = true
+				break
+			}
 		}
 	}
 
@@ -103,6 +109,8 @@ func (r *Router) PrintSubTicket(ticket models.SubTicket) error {
 
 				if isExclusive {
 					mappingKey = "exclusivePrinters"
+				} else if ticket.EntityID == models.EntityGrill {
+					mappingKey = "grillPrinters"
 				} else if ticket.EntityID == models.EntityKitchen {
 					mappingKey = "kitchenPrinters"
 				} else if ticket.EntityID == models.EntityBar {
@@ -127,6 +135,78 @@ func (r *Router) PrintSubTicket(ticket models.SubTicket) error {
 								}
 							}
 						}
+					}
+				}
+			}
+		}
+	}
+
+	// For GRILL sub-tickets, if not mapped in hardware settings, look for designated GRILL printer
+	if len(targetPrinters) == 0 && ticket.EntityID == models.EntityGrill {
+		allPrinters, err := r.db.ListPrintersConfig()
+		if err == nil {
+			for _, p := range allPrinters {
+				if p.Enabled && strings.EqualFold(p.Role, "GRILL") {
+					pCopy := p
+					targetPrinters = append(targetPrinters, &pCopy)
+					log.Printf("[PRINTER] Found designated GRILL printer by role: %s (%s)", p.Name, p.ID)
+					break
+				}
+			}
+		}
+		if len(targetPrinters) == 0 {
+			bgPrinters, err := r.db.GetPrintersByWorkspace(string(models.WorkspaceBarGrill))
+			if err == nil {
+				for _, p := range bgPrinters {
+					if p.Enabled {
+						pCopy := p
+						targetPrinters = append(targetPrinters, &pCopy)
+						log.Printf("[PRINTER] Fallback to BAR_GRILL workspace printer: %s (%s)", p.Name, p.ID)
+						break
+					}
+				}
+			}
+		}
+	}
+
+	// For EXCLUSIVE sub-tickets, if not found under ticket's workspace, check other workspaces or Role == KITCHEN
+	if len(targetPrinters) == 0 && isExclusive {
+		settings, _ := r.db.GetSettings()
+		if hwRaw, ok := settings["hardware"]; ok {
+			if hwMap, ok := hwRaw.(map[string]interface{}); ok {
+				if mapRaw, ok := hwMap["exclusivePrinters"]; ok {
+					if typeMap, ok := mapRaw.(map[string]interface{}); ok {
+						for _, idsRaw := range typeMap {
+							if arr, ok := idsRaw.([]interface{}); ok {
+								for _, idRaw := range arr {
+									if idStr, ok := idRaw.(string); ok {
+										p, err := r.db.GetPrinter(idStr)
+										if err == nil && p.Enabled {
+											pCopy := p
+											targetPrinters = append(targetPrinters, &pCopy)
+											log.Printf("[PRINTER] Found exclusive printer from workspace map: %s (%s)", p.Name, p.ID)
+											break
+										}
+									}
+								}
+							}
+							if len(targetPrinters) > 0 {
+								break
+							}
+						}
+					}
+				}
+			}
+		}
+		if len(targetPrinters) == 0 {
+			allPrinters, err := r.db.ListPrintersConfig()
+			if err == nil {
+				for _, p := range allPrinters {
+					if p.Enabled && strings.EqualFold(p.Role, "KITCHEN") {
+						pCopy := p
+						targetPrinters = append(targetPrinters, &pCopy)
+						log.Printf("[PRINTER] Found designated KITCHEN printer by role: %s (%s)", p.Name, p.ID)
+						break
 					}
 				}
 			}

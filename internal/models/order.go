@@ -112,6 +112,13 @@ type CreateOrderRequest struct {
 type OrderItemRequest struct {
 	ItemID    string `json:"item_id"`
 	ItemIDAlt string `json:"itemID,omitempty"` // AI Agent sends this
+	// ID and Name are further aliases, accepted because the menu hands the
+	// assistant an item's identifier as "id" and its label as "name", and the
+	// order request wants "itemID". The model has to bridge that gap itself, and
+	// when it mis-picks the field the guest is told the order could not be
+	// placed at all. Refusing on a field name is not worth losing the sale.
+	ID   string `json:"id,omitempty"`
+	Name string `json:"name,omitempty"`
 
 	EntityID     EntityID     `json:"entity_id"`
 	ProductGroup ProductGroup `json:"product_group,omitempty"`

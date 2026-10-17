@@ -764,6 +764,18 @@ async function loadConversation(phone, silent = false) {
   const convos = (await aiStore.getConversations()) || [];
   const convo = convos.find(c => c.phone === phone);
 
+  // Someone is looking at this chat, so the guest's message gets its blue tick.
+  // Sorted rather than taking the last element because the transcript's order
+  // is not something to rely on, and deduplicated by message id inside the store
+  // so this screen's polling does not resend a receipt.
+  const newestFromGuest = msgs
+    .filter(m => !m.is_from_me)
+    .sort((a, b) => (a.timestamp - b.timestamp))
+    .pop();
+  if (newestFromGuest) {
+    aiStore.markConversationRead(phone, newestFromGuest.id);
+  }
+
   const headerEl = document.getElementById('ai-conversation-header');
   const listEl = document.getElementById('ai-message-list');
   const controlsEl = document.getElementById('ai-handling-controls');
