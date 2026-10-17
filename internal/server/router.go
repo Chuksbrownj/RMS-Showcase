@@ -468,6 +468,10 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	api.Get("/audit/z-reports",
 		dashboardHandler.ListZReports,
 	)
+	api.Delete("/audit/z-reports/:id",
+		middleware.RequireRole(models.RoleSuperadmin, models.RoleAdmin, models.RoleManager),
+		dashboardHandler.DeleteZReport,
+	)
 
 	// Danger Zone / Diagnostics
 	api.Post("/diagnostics/factory-reset", diagnosticHandler.FactoryReset)

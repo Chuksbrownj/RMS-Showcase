@@ -18,6 +18,7 @@ import { transactionStore } from '../transactionStore.js';
 import { staffStore } from '../staffStore.js';
 import { settingsStore } from '../settingsStore.js';
 import { showToast } from '../main.js';
+import { showConfirm } from '../utils/confirm.js';
 import { requestManagerApproval } from '../components/managerApproval.js';
 import { formatCurrency, formatCompactCurrency } from '../formatCurrency.js';
 import { getInitials, getCategoryColor } from '../utils/helpers.js';
@@ -109,7 +110,37 @@ function patchDOM(oldNode, newNode) {
   }
 }
 
-export function mountDashboard(el) {
+export function mountDashboard(el, routeInfo) {
+  // Restore / sync active tab from URL query (?tab=zreports) or sessionStorage
+  const validDashTabs = ['overview', 'reports', 'zreports', 'audit'];
+  let requestedTab = null;
+
+  const hash = window.location.hash || '';
+  if (hash.includes('?')) {
+    const params = new URLSearchParams(hash.split('?')[1]);
+    requestedTab = params.get('tab');
+  } else if (routeInfo && routeInfo.fullHash && routeInfo.fullHash.includes('?')) {
+    const params = new URLSearchParams(routeInfo.fullHash.split('?')[1]);
+    requestedTab = params.get('tab');
+  }
+
+  if (requestedTab && validDashTabs.includes(requestedTab.toLowerCase())) {
+    activeDashTab = requestedTab.toLowerCase();
+    sessionStorage.setItem('rms_activeDashTab', activeDashTab);
+  } else {
+    const saved = sessionStorage.getItem('rms_activeDashTab');
+    if (saved && validDashTabs.includes(saved)) {
+      activeDashTab = saved;
+    }
+  }
+
+  try {
+    localStorage.setItem('rms_current_route', `dashboard?tab=${activeDashTab}`);
+    if (!window.location.hash.includes(`tab=${activeDashTab}`)) {
+      window.history.replaceState(null, '', `#/dashboard?tab=${activeDashTab}`);
+    }
+  } catch (_) {}
+
   if (window.__appStatus === 'LOADING') {
     el.innerHTML = `
       <div style="padding:28px; height:100%; display:flex; flex-direction:column; gap:24px;">
@@ -183,6 +214,10 @@ export function mountDashboard(el) {
       if (tabBtn) {
         activeDashTab = tabBtn.dataset.dashTab;
         sessionStorage.setItem('rms_activeDashTab', activeDashTab);
+        try {
+          localStorage.setItem('rms_current_route', `dashboard?tab=${activeDashTab}`);
+          window.history.replaceState(null, '', `#/dashboard?tab=${activeDashTab}`);
+        } catch (_) {}
         renderDashboard(el);
         return;
       }
@@ -1911,7 +1946,24 @@ async function renderZReportsTab(container) {
     reports.forEach(r => {
       const isShort = r.varianceStatus === 'SHORT';
       const isOver = r.varianceStatus === 'OVER';
-      const varColor = isShort ? 'var(--color-error)' : isOver ? 'var(--color-warning)' : 'var(--color-success)';
+      let statusBg, statusColor, statusBorder, statusIcon;
+      if (isShort) {
+        statusBg = 'rgba(239, 68, 68, 0.16)';
+        statusColor = '#F87171';
+        statusBorder = 'rgba(239, 68, 68, 0.4)';
+        statusIcon = 'trending_down';
+      } else if (isOver) {
+        statusBg = 'rgba(255, 184, 0, 0.16)';
+        statusColor = '#FFB703';
+        statusBorder = 'rgba(255, 184, 0, 0.4)';
+        statusIcon = 'trending_up';
+      } else {
+        statusBg = 'rgba(74, 207, 142, 0.16)';
+        statusColor = '#4ACF8E';
+        statusBorder = 'rgba(74, 207, 142, 0.4)';
+        statusIcon = 'check_circle';
+      }
+      const varColor = isShort ? '#F87171' : isOver ? '#FFB703' : '#4ACF8E';
 
       html += `
         <tr style="border-bottom:1px solid var(--color-surface-container-high); transition:background 0.2s;" onmouseover="this.style.background='var(--color-surface-container-highest)'" onmouseout="this.style.background='transparent'">
@@ -1924,13 +1976,21 @@ async function renderZReportsTab(container) {
           <td style="padding:14px 18px; font-family:var(--font-mono);">${formatCurrency(r.expectedCash)}</td>
           <td style="padding:14px 18px; font-family:var(--font-mono);">${formatCurrency(r.actualCash)}</td>
           <td style="padding:14px 18px; font-family:var(--font-mono); color:${varColor}; font-weight:600;">${r.variance > 0 ? '+' : ''}${formatCurrency(r.variance)}</td>
-          <td style="padding:14px 18px;"><span class="status-chip" style="background:${varColor}; color:var(--color-surface); font-weight:600; font-size:10px; padding:4px 8px; border-radius:4px; display:inline-block;">${r.varianceStatus || '-'}</span></td>
-          <td style="padding:14px 18px; display:flex; gap:8px;">
-            <button class="btn btn-secondary js-view-zreport" data-z-id="${r.id}" style="padding:4px 12px; min-height:32px; font-size:12px;">
-              <span class="material-symbols-outlined" style="font-size:16px;">visibility</span> View
+          <td style="padding:14px 18px;">
+            <span style="background:${statusBg}; color:${statusColor}; border:1px solid ${statusBorder}; font-weight:700; font-size:11px; padding:4px 10px; border-radius:6px; display:inline-flex; align-items:center; gap:5px; letter-spacing:0.04em;">
+              <span class="material-symbols-outlined" style="font-size:13px;">${statusIcon}</span>
+              ${r.varianceStatus || 'BALANCED'}
+            </span>
+          </td>
+          <td style="padding:14px 18px; display:flex; gap:8px; align-items:center;">
+            <button class="btn btn-secondary js-view-zreport" data-z-id="${r.id}" style="padding:4px 10px; min-height:30px; font-size:12px; gap:4px;">
+              <span class="material-symbols-outlined" style="font-size:15px;">visibility</span> View
             </button>
-            <button class="btn btn-secondary js-reprint-zreport" data-z-id="${r.id}" style="padding:4px 12px; min-height:32px; font-size:12px;">
-              <span class="material-symbols-outlined" style="font-size:16px;">print</span> Print
+            <button class="btn btn-secondary js-reprint-zreport" data-z-id="${r.id}" style="padding:4px 10px; min-height:30px; font-size:12px; gap:4px;">
+              <span class="material-symbols-outlined" style="font-size:15px;">print</span> Print
+            </button>
+            <button class="btn js-delete-zreport" data-z-id="${r.id}" data-report-no="${r.reportNumber}" style="padding:4px 10px; min-height:30px; font-size:12px; gap:4px; background:rgba(239,68,68,0.12); color:#F87171; border:1px solid rgba(239,68,68,0.3); border-radius:var(--radius-md); cursor:pointer; transition:all 0.15s ease;" onmouseover="this.style.background='rgba(239,68,68,0.24)'" onmouseout="this.style.background='rgba(239,68,68,0.12)'">
+              <span class="material-symbols-outlined" style="font-size:15px;">delete</span> Delete
             </button>
           </td>
         </tr>
@@ -1976,6 +2036,33 @@ async function renderZReportsTab(container) {
             rp.printZReport && rp.printZReport(rep);
             showToast('Reprinting Z-Report...', 'info');
           } catch(e) { console.error(e); }
+        }
+      });
+    });
+
+    // Bind delete events
+    container.querySelectorAll('.js-delete-zreport').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const id = btn.dataset.zId;
+        const reportNo = btn.dataset.reportNo;
+        const ok = await showConfirm(
+          `Delete Z-Report #Z-${reportNo}?`,
+          btn,
+          { danger: true, okLabel: 'Delete' }
+        );
+        if (!ok) return;
+
+        try {
+          btn.disabled = true;
+          btn.innerHTML = '<span class="material-symbols-outlined" style="font-size:14px; animation:spin 1s linear infinite;">progress_activity</span>';
+          await api.delete('/audit/z-reports/' + encodeURIComponent(id));
+          showToast(`Z-Report #Z-${reportNo} deleted`, 'success');
+          renderZReportsTab(container).catch(e => console.error(e));
+        } catch (err) {
+          console.error('Failed to delete Z-Report:', err);
+          showToast(`Failed to delete Z-Report: ${err.message || err}`, 'error');
+          btn.disabled = false;
+          btn.innerHTML = '<span class="material-symbols-outlined" style="font-size:15px;">delete</span> Delete';
         }
       });
     });

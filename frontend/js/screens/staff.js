@@ -22,7 +22,32 @@ let undoKeyHandler = null;
 
 
 
-export function mountStaff(el) {
+export function mountStaff(el, routeInfo) {
+  const validStaffTabs = ['directory', 'roster', 'permissions', 'timecards', 'salary'];
+  let requestedStaffTab = null;
+  const staffHash = window.location.hash || '';
+  if (staffHash.includes('?')) {
+    const params = new URLSearchParams(staffHash.split('?')[1]);
+    requestedStaffTab = params.get('tab');
+  } else if (routeInfo && routeInfo.fullHash && routeInfo.fullHash.includes('?')) {
+    const params = new URLSearchParams(routeInfo.fullHash.split('?')[1]);
+    requestedStaffTab = params.get('tab');
+  }
+  if (requestedStaffTab && validStaffTabs.includes(requestedStaffTab.toLowerCase())) {
+    activeTab = requestedStaffTab.toLowerCase();
+    sessionStorage.setItem('rms_staff_active_tab', activeTab);
+  } else {
+    const savedStaffTab = sessionStorage.getItem('rms_staff_active_tab');
+    if (savedStaffTab && validStaffTabs.includes(savedStaffTab)) {
+      activeTab = savedStaffTab;
+    }
+  }
+  try {
+    localStorage.setItem('rms_current_route', `staff?tab=${activeTab}`);
+    if (!window.location.hash.includes(`tab=${activeTab}`)) {
+      window.history.replaceState(null, '', `#/staff?tab=${activeTab}`);
+    }
+  } catch (_) {}
   if (window.__appStatus === 'LOADING') {
     el.innerHTML = `
       <div style="padding:28px; height:100%; display:flex; flex-direction:column; gap:24px;">
@@ -197,6 +222,11 @@ function bindShellEvents(el) {
     const tabBtn = e.target.closest('.staff-tab-btn');
     if (tabBtn) {
       activeTab = tabBtn.dataset.tab;
+      sessionStorage.setItem('rms_staff_active_tab', activeTab);
+      try {
+        localStorage.setItem('rms_current_route', `staff?tab=${activeTab}`);
+        window.history.replaceState(null, '', `#/staff?tab=${activeTab}`);
+      } catch (_) {}
       el.querySelectorAll('.staff-tab-btn').forEach(b => b.classList.remove('staff-tab-btn--active'));
       tabBtn.classList.add('staff-tab-btn--active');
       renderCurrentView(el);

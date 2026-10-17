@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"encoding/json"
+	"fmt"
 	"github.com/gofiber/fiber/v2"
 	"github.com/officialmsc/rms/internal/database"
 	"github.com/officialmsc/rms/internal/middleware"
@@ -363,5 +364,35 @@ func (h *Handler) ListZReports(c *fiber.Ctx) error {
 	}
 
 	return c.JSON(reports)
+}
+
+// DeleteZReport deletes a specific Z-Report by ID
+func (h *Handler) DeleteZReport(c *fiber.Ctx) error {
+	id := c.Params("id")
+	if id == "" {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Z-Report ID is required"})
+	}
+
+	if err := h.db.DeleteZReport(id); err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to delete Z-Report"})
+	}
+
+	scope := middleware.GetScope(c)
+	actor := "Manager"
+	userID := ""
+	workspaceID := "ALL"
+	if scope != nil {
+		if scope.UserName != "" {
+			actor = scope.UserName
+		}
+		userID = scope.UserID
+		if scope.WorkspaceScope != "" {
+			workspaceID = scope.WorkspaceScope
+		}
+	}
+
+	go h.db.RecordAuditLog(userID, actor, workspaceID, "DELETE_Z_REPORT", fmt.Sprintf(`{"target":"Z-Report","id":"%s"}`, id), "WARNING")
+
+	return c.JSON(fiber.Map{"message": "Z-Report deleted successfully", "id": id})
 }
 

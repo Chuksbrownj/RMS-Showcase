@@ -3059,7 +3059,19 @@ async function submitOrder(el) {
 
   let actualTableId = currentTable;
   if (!isWalkIn) {
-    const tObj = tableStore.getTableByNumber(Number(currentTable)) || tableStore.getTableByNumber(String(currentTable).replace(/^0+/, ''));
+    const effectiveWs = posStore.state.orderWorkspace || workspaceId || null;
+    let tObj = null;
+    if (posStore.state._tableId) {
+      const t = tableStore.getTableById(posStore.state._tableId);
+      if (t && (!effectiveWs || (t.workspace_id || t.workspaceId) === effectiveWs)) {
+        tObj = t;
+      }
+    }
+    if (!tObj) {
+      tObj = tableStore.getTableByNumber(Number(currentTable), effectiveWs) ||
+             tableStore.getTableByNumber(String(currentTable).replace(/^0+/, ''), effectiveWs) ||
+             tableStore.getTableById(currentTable);
+    }
     if (tObj) {
       actualTableId = tObj.id;
     } else if (posStore.state.originalTableId) {
@@ -3081,7 +3093,10 @@ async function submitOrder(el) {
       // Use resolved name if clean, else build from tableNumber
       if (ctx.tableName && !ctx.tableName.match(/^Table [a-z0-9]{6,}$/i)) return ctx.tableName;
       if (!isWalkIn) {
-        const tObj = tableStore.getTableByNumber(Number(currentTable)) || tableStore.getTableByNumber(Number(String(currentTable).replace(/^0+/, '')));
+        const effectiveWs = posStore.state.orderWorkspace || workspaceId || null;
+        const tObj = tableStore.getTableByNumber(Number(currentTable), effectiveWs) ||
+                     tableStore.getTableByNumber(Number(String(currentTable).replace(/^0+/, '')), effectiveWs) ||
+                     tableStore.getTableById(currentTable);
         if (tObj) return `Table ${String(tObj.tableNumber).padStart(2, '0')}`;
         const n = parseInt(currentTable, 10);
         if (!isNaN(n)) return `Table ${String(n).padStart(2, '0')}`;
@@ -3575,7 +3590,7 @@ async function submitOrder(el) {
           showToast("Offline mode. Order saved locally.", "info");
           // Proceed with local depletion and rendering so the POS isn't blocked
         } else {
-          showToast("Failed to save order to database", "error");
+          showToast(message || "Failed to save order to database", "error");
           if (orderBtn) {
             orderBtn.disabled = false;
             orderBtn.textContent = isWalkIn ? 'Checkout' : (cartStatus === 'dirty' ? 'Update Tab & Send to Kitchen' : 'Send to Kitchen');

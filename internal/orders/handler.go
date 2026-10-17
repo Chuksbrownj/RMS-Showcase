@@ -640,26 +640,44 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		// Only block if staff has manually locked this table (status = OCCUPIED).
 		// Multiple simultaneous orders on the same table are allowed.
 		tbl, tblErr := h.db.GetTable(req.TableID)
-		if tblErr != nil {
-			// Spelled out because this text is read by the AI assistant, not just
-			// logged. "Table not found" made the customer believe the system was
-			// down; naming the fix lets the assistant ask the guest the one
-			// question that resolves it.
-			//
-			// It quotes what the guest actually said, not req.TableLabel — which
-			// is only populated on a successful lookup, so a failure reported an
-			// empty search term and the assistant retried the identical call three
-			// times in a row before giving up in silence.
-			//
-			// The valid numbers are listed so the guest is asked to pick one of
-			// the real tables rather than to guess at what "Q" was supposed to
-			// mean — which is how "table Q" (there is no lettered table) became
-			// three identical refusals and no reply.
-			//
-			// The instruction points at the `table` field on purpose. The agent's
-			// request struct is `{items, table}` — there is no venue field for it
-			// to set, and telling it to set one only had it retrying the same
-			// failing call. The side of the house travels inside the table label.
+
+		// Resilient Table Resolution:
+		// If table lookup failed by ID, or if the table found belongs to another workspace (e.g. tablet sent
+		// table number or a table ID from a sister workspace with identical table number), resolve the
+		// target physical table within req.WorkspaceID.
+		if tbl == nil || tblErr != nil || tbl.WorkspaceID != string(req.WorkspaceID) {
+			targetNum := 0
+			if tbl != nil && tbl.TableNumber > 0 {
+				targetNum = tbl.TableNumber
+			} else {
+				if n, ok := tableNumberFrom(req.TableID); ok {
+					targetNum = n
+				} else if n, ok := tableNumberFrom(req.Table); ok {
+					targetNum = n
+				} else if n, ok := tableNumberFrom(req.TableLabel); ok {
+					targetNum = n
+				}
+			}
+
+			if targetNum > 0 && req.WorkspaceID != "" {
+				_, wsTables, listErr := h.db.GetTables(string(req.WorkspaceID))
+				if listErr == nil {
+					for _, t := range wsTables {
+						if t.TableNumber == targetNum {
+							tbl = &t
+							tblErr = nil
+							req.TableID = t.ID
+							if req.TableLabel == "" {
+								req.TableLabel = fmt.Sprintf("Table %02d", t.TableNumber)
+							}
+							break
+						}
+					}
+				}
+			}
+		}
+
+		if tblErr != nil || tbl == nil {
 			asked := requestedTable
 			if asked == "" {
 				asked = "(nothing)"
@@ -2835,6 +2853,28 @@ func entityServesWorkspace(entity models.EntityID, ws models.WorkspaceID) bool {
 	}
 }
 
+// itemServesWorkspace reports whether an inventory item can be ordered from the
+// given workspace. It checks product_group first (e.g. DRINKS, STANDARD/EXCLUSIVE
+// are available everywhere, BAR/GRILL for Bar & Grill, FOOD for Restaurant)
+// and falls back to entityServesWorkspace.
+func itemServesWorkspace(rec *models.InventoryRecord, ws models.WorkspaceID) bool {
+	if rec == nil {
+		return true
+	}
+	pg := strings.ToUpper(strings.TrimSpace(string(rec.ProductGroup)))
+	// STANDARD / EXCLUSIVE and DRINKS are served across both Restaurant and Bar & Grill
+	if pg == "STANDARD" || pg == "EXCLUSIVE" || pg == "DRINKS" {
+		return true
+	}
+	if ws == models.WorkspaceBarGrill && (pg == "BAR" || pg == "GRILL") {
+		return true
+	}
+	if ws == models.WorkspaceRestaurant && pg == "FOOD" {
+		return true
+	}
+	return entityServesWorkspace(models.EntityID(rec.EntityID), ws)
+}
+
 // validateItemsForWorkspace refuses an order that names items the chosen side of
 // the house does not sell.
 //
@@ -2858,7 +2898,7 @@ func (h *Handler) validateItemsForWorkspace(req *models.CreateOrderRequest) erro
 			unavailable = append(unavailable, fmt.Sprintf("%s (not on the menu)", id))
 			continue
 		}
-		if !entityServesWorkspace(models.EntityID(rec.EntityID), req.WorkspaceID) {
+		if !itemServesWorkspace(rec, req.WorkspaceID) {
 			unavailable = append(unavailable, fmt.Sprintf("%s (%s only)", rec.Name, aiVenueLabel(models.EntityID(rec.EntityID))))
 			continue
 		}

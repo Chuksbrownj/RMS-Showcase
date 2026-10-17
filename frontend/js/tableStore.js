@@ -266,8 +266,17 @@ class TableStore {
     return this.state.tables.find(t => t.id === id) || null;
   }
 
-  getTableByNumber(num) {
+  getTableByNumber(num, workspaceId = null) {
     const n = parseInt(num, 10);
+    if (isNaN(n)) return null;
+    const targetWs = workspaceId || (typeof getWorkspaceId === 'function' ? getWorkspaceId() : null);
+    if (targetWs && targetWs !== 'GLOBAL' && targetWs !== 'ALL') {
+      const found = this.state.tables.find(t => {
+        const tWs = t.workspace_id || t.workspaceId;
+        return parseInt(t.tableNumber, 10) === n && tWs === targetWs;
+      });
+      if (found) return found;
+    }
     return this.state.tables.find(t => parseInt(t.tableNumber, 10) === n) || null;
   }
 
@@ -435,9 +444,9 @@ class TableStore {
   getTablesForWorkspace(workspaceId = null) {
     const ws = workspaceId || getWorkspaceId();
     // Global users (empty workspace_id) see all tables
-    if (!ws) return [...this.state.tables];
+    if (!ws || ws === 'GLOBAL' || ws === 'ALL') return [...this.state.tables];
     // Filter tables by workspace
-    return this.state.tables.filter(t => t.workspace_id === ws);
+    return this.state.tables.filter(t => (t.workspace_id || t.workspaceId) === ws);
   }
 
   /**

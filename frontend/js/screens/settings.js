@@ -764,16 +764,25 @@ function renderMediaLibrary(el, files) {
            onerror="this.style.opacity='0.4';">`;
 
     return `
-      <button class="cfd-library-item" data-media-url="${escapeHtml(f.url)}"
-              data-media-type="${escapeHtml(f.type)}" data-media-name="${escapeHtml(f.name || '')}"
-        title="${escapeHtml(f.originalName || f.name || '')}"
-        style="border:1px solid var(--color-surface-container-high); border-radius:8px; padding:0; overflow:hidden; cursor:pointer; background:var(--color-surface-container-low);">
-        ${thumb}
-        <span style="display:block; font-size:9px; padding:4px 6px; color:var(--color-on-surface-variant);
-                     white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-align:left;">
-          ${isVideo ? '▶ ' : ''}${escapeHtml(f.name || '')}
-        </span>
-      </button>`;
+      <div class="cfd-library-card" style="position:relative; width:100%; display:block;">
+        <button class="cfd-library-item" data-media-url="${escapeHtml(f.url)}"
+                data-media-type="${escapeHtml(f.type)}" data-media-name="${escapeHtml(f.name || '')}"
+          title="Click to add to carousel: ${escapeHtml(f.originalName || f.name || '')}"
+          style="width:100%; border:1px solid var(--color-surface-container-high); border-radius:8px; padding:0; overflow:hidden; cursor:pointer; background:var(--color-surface-container-low); display:block; text-align:left;">
+          ${thumb}
+          <span style="display:block; font-size:9px; padding:4px 6px; color:var(--color-on-surface-variant);
+                       white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-align:left;">
+            ${isVideo ? '▶ ' : ''}${escapeHtml(f.name || '')}
+          </span>
+        </button>
+        <button class="cfd-library-delete-btn" data-media-name="${escapeHtml(f.name || '')}"
+          title="Remove from this machine"
+          style="position:absolute; top:4px; right:4px; width:22px; height:22px; border-radius:50%; background:rgba(0,0,0,0.75); border:1px solid rgba(255,255,255,0.3); color:#fff; display:flex; align-items:center; justify-content:center; cursor:pointer; padding:0; transition:all 0.15s ease; z-index:5;"
+          onmouseover="this.style.background='rgba(239,68,68,0.9)'; this.style.borderColor='#ef4444'; this.style.transform='scale(1.1)';"
+          onmouseout="this.style.background='rgba(0,0,0,0.75)'; this.style.borderColor='rgba(255,255,255,0.3)'; this.style.transform='scale(1)';">
+          <span class="material-symbols-outlined" style="font-size:14px; line-height:1; pointer-events:none;">close</span>
+        </button>
+      </div>`;
   }).join('');
 
   grid.querySelectorAll('.cfd-library-item').forEach(btn => {
@@ -787,6 +796,37 @@ function renderMediaLibrary(el, files) {
       settingsStore.persistCFD();
       showToast('Added to carousel', 'success');
       renderCurrentView(el);
+    });
+  });
+
+  grid.querySelectorAll('.cfd-library-delete-btn').forEach(delBtn => {
+    delBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      const fileName = delBtn.dataset.mediaName;
+      if (!fileName) return;
+
+      const ok = await showConfirm(
+        `Remove "${fileName}" from this machine?`,
+        delBtn,
+        { danger: true, okLabel: 'Remove' }
+      );
+      if (!ok) return;
+
+      try {
+        delBtn.disabled = true;
+        delBtn.innerHTML = '<span class="material-symbols-outlined" style="font-size:12px; animation:spin 1s linear infinite;">progress_activity</span>';
+        await deleteCFDMedia(fileName, currentSettingsWorkspace());
+        showToast('Media removed from this machine', 'success');
+
+        const updated = await listCFDMedia(currentSettingsWorkspace()).catch(() => ({ files: [] }));
+        renderMediaLibrary(el, updated?.files || []);
+      } catch (err) {
+        console.error('Failed to delete CFD media:', err);
+        showToast(`Failed to remove media: ${err.message || err}`, 'error');
+        delBtn.disabled = false;
+        delBtn.innerHTML = '<span class="material-symbols-outlined" style="font-size:14px; line-height:1; pointer-events:none;">close</span>';
+      }
     });
   });
 }

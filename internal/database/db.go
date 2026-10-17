@@ -186,6 +186,7 @@ type DB interface {
 
 	SaveZReport(z *models.ZReport) error
 	ListZReports(workspaceID string) ([]models.ZReport, error)
+	DeleteZReport(id string) error
 	CanCashManagerClockOut(staffID string) error
 
 

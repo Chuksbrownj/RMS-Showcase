@@ -823,7 +823,21 @@ func insertOrderExec(q interface {
 		var exists int
 		err := q.QueryRow(`SELECT 1 FROM tables WHERE id = ?`, order.TableID).Scan(&exists)
 		if err == sql.ErrNoRows {
-			return fmt.Errorf("invalid table_id: table %s does not exist", order.TableID)
+			// Resilient fallback: Check if order.TableID is a table number (e.g. "tbl_0001", "tbl_01", "1") within order.WorkspaceID
+			clean := strings.TrimPrefix(strings.ToLower(order.TableID), "tbl_")
+			clean = strings.TrimPrefix(clean, "table ")
+			clean = strings.TrimPrefix(clean, "t")
+			clean = strings.TrimLeft(clean, "0")
+			if clean == "" {
+				clean = "0"
+			}
+			var resolvedID string
+			resolveErr := q.QueryRow(`SELECT id FROM tables WHERE (table_number = ? OR id = ?) AND (workspace_id = ? OR ? = '') LIMIT 1`, clean, order.TableID, string(order.WorkspaceID), string(order.WorkspaceID)).Scan(&resolvedID)
+			if resolveErr == nil && resolvedID != "" {
+				order.TableID = resolvedID
+			} else {
+				return fmt.Errorf("invalid table_id: table %s does not exist", order.TableID)
+			}
 		} else if err != nil {
 			return fmt.Errorf("database: verify table_id: %w", err)
 		}

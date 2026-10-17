@@ -806,12 +806,16 @@ class PosStore {
     
     // Multi-strategy table lookup: try UUID → tbl_XX → numeric
     if (window.tableStore && !isTakeout) {
+      const currentWs = this.state.orderWorkspace || (typeof getWorkspaceId === 'function' ? getWorkspaceId() : null);
       let tbl = window.tableStore.getTableById(cleanTable); // exact UUID match
+      if (tbl && currentWs && (tbl.workspace_id || tbl.workspaceId) && (tbl.workspace_id || tbl.workspaceId) !== currentWs) {
+        tbl = window.tableStore.getTableByNumber(tbl.tableNumber, currentWs);
+      }
       if (!tbl) {
         const n = parseInt(cleanTable, 10);
         if (!isNaN(n)) {
-          tbl = window.tableStore.getTableById(`tbl_${String(n).padStart(2, '0')}`)
-             || window.tableStore.getTableByNumber(n);
+          tbl = window.tableStore.getTableByNumber(n, currentWs)
+             || window.tableStore.getTableById(`tbl_${String(n).padStart(2, '0')}`);
         }
       }
       if (tbl) {

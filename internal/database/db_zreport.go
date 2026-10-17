@@ -155,3 +155,9 @@ func (db *sqliteDB) CanCashManagerClockOut(staffID string) error {
 
 	return nil
 }
+
+// DeleteZReport deletes a specific Z-Report record from the database.
+func (db *sqliteDB) DeleteZReport(id string) error {
+	_, err := db.db.Exec(`DELETE FROM zreports WHERE id = ?`, id)
+	return err
+}
