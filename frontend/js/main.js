@@ -54,7 +54,7 @@ import { mountDashboard } from './screens/dashboard.js';
 import { mountInventory } from './screens/inventory.js';
 import { mountStaff } from './screens/staff.js?v=20261012_2';
 import { mountTables } from './screens/tables.js?v=20261011_3';
-import { mountSettings } from './screens/settings.js';
+import { mountSettings, openSettingsTab } from './screens/settings.js';
 import { mountTransactions } from './screens/transactions.js';
 import { mountSuperAdminDashboard } from './screens/superadmin-dashboard.js';
 import { mountAiAssistant } from './screens/ai_assistant.js?v=20261011_3';
@@ -523,6 +523,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   bindGlobalEvents();
   updateGlobalUI();
   updateNotificationUI();
+  window.__RMS_APP_BOOTED = true;
 
   // Auto-sync when WebSocket reconnects
   let hasConnectedOnce = false;
@@ -1446,15 +1447,19 @@ function updateGlobalUI() {
     return;
   }
   // Restore main-content margin when leaving CFD
-  appContainer.style.marginLeft = '';
-  appContainer.style.width = '';
-  document.body.style.overflow = '';
-  document.documentElement.style.overflow = '';
+  if (appContainer) {
+    appContainer.style.marginLeft = '';
+    appContainer.style.width = '';
+  }
+  if (document.body) document.body.style.overflow = '';
+  if (document.documentElement) document.documentElement.style.overflow = '';
 
   // Show shell for POS, KDS, Dashboard
-  sidebar.style.display = 'flex';
-  header.style.display = 'flex';
-  header.classList.add('header-with-sidebar');
+  if (sidebar) sidebar.style.display = 'flex';
+  if (header) {
+    header.style.display = 'flex';
+    header.classList.add('header-with-sidebar');
+  }
 
   // Mobile nav logic (hide on desktop via CSS, but toggle active state here)
   document.querySelectorAll('.bottom-nav__item').forEach(link => {
@@ -1462,7 +1467,7 @@ function updateGlobalUI() {
   });
 
   // Desktop sidebar layout
-  if (window.innerWidth >= 768) {
+  if (window.innerWidth >= 768 && appContainer) {
     appContainer.classList.add('canvas-with-sidebar');
   }
 
@@ -1471,7 +1476,8 @@ function updateGlobalUI() {
   if (user) {
     const userName = user.name || user.sub || 'Staff';
     const greeting = getGreeting();
-    document.getElementById('header-user-name').textContent = `${greeting}, ${userName}`;
+    const headerUserName = document.getElementById('header-user-name');
+    if (headerUserName) headerUserName.textContent = `${greeting}, ${userName}`;
     const roleEl = document.getElementById('header-user-role');
     if (roleEl) roleEl.style.display = 'none';
   }
@@ -1511,75 +1517,336 @@ function getGreeting() {
   return 'Good evening';
 }
 
-/* ── Printer Status Indicator ────────────────────────────────────────────── */
+/* ── Printer & Hardware Status Header Indicator ─────────────────────────── */
 
 let printerStatusCache = null;
 let printerStatusInterval = null;
 
-async function updatePrinterStatus() {
-  const dot = document.getElementById('printer-status-dot');
-  const text = document.getElementById('printer-status-text');
-  const badge = document.getElementById('printer-status-badge');
-  const container = document.getElementById('sidebar-printer-status');
+function escStr(s) {
+  return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
 
-  if (!dot || !text || !badge) return;
-  if (!isAuthenticated() || !getToken()) return;
+export async function updatePrinterStatus() {
+  const headerDot = document.getElementById('header-printer-dot');
+  const headerLabel = document.getElementById('header-printer-label');
+  const headerBtn = document.getElementById('header-printer-btn');
+  const stationsList = document.getElementById('header-printer-stations-list');
+  const queueBar = document.getElementById('header-printer-queue-bar');
+  const queueText = document.getElementById('header-printer-queue-text');
+  const wsLabel = document.getElementById('header-printer-ws-label');
+
+  // Legacy elements if present in sidebar/modals
+  const legacyDot = document.getElementById('printer-status-dot');
+  const legacyText = document.getElementById('printer-status-text');
+  const legacyBadge = document.getElementById('printer-status-badge');
+
+  const token = (typeof getToken === 'function') ? getToken() : null;
+  const curWs = (typeof getWorkspaceId === 'function') ? getWorkspaceId() : '';
+  const headers = {};
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+  if (curWs) {
+    headers['X-Workspace-ID'] = curWs;
+  }
+
+  const queryUrl = (curWs && curWs !== 'ALL')
+    ? `/api/v1/printers/status?workspace_id=${encodeURIComponent(curWs)}`
+    : '/api/v1/printers/status';
 
   try {
-    const res = await fetch('/api/v1/printers', {
-      headers: { 'Authorization': `Bearer ${getToken()}` }
-    });
-    const data = await res.json();
-    const printers = data.printers || [];
+    const res = await fetch(queryUrl, { headers });
 
-    const hw = settingsStore.getHardware();
-    const selectedPrinter = hw.selectedDiscoveredPrinter || '';
-    const escposConnected = escpos.isConnected;
-
-    if (escposConnected) {
-      // ESC/POS direct connection (highest priority)
-      dot.style.background = '#059669';
-      dot.style.boxShadow = '0 0 6px #059669';
-      text.textContent = 'ESC/POS Connected';
-      text.style.color = '#059669';
-      badge.textContent = 'ON';
-      badge.style.background = 'rgba(74,207,142,0.15)';
-      badge.style.color = '#059669';
-      printerStatusCache = { status: 'connected', type: 'escpos' };
-    } else if (printers.length > 0 || selectedPrinter) {
-      // Backend printer available
-      const printerName = selectedPrinter || printers[0] || 'Printer';
-      dot.style.background = '#FFB703';
-      dot.style.boxShadow = '0 0 6px #FFB703';
-      text.textContent = printerName.length > 16 ? printerName.substring(0, 14) + '...' : printerName;
-      text.style.color = 'var(--color-on-surface)';
-      badge.textContent = 'RDY';
-      badge.style.background = 'rgba(255,184,0,0.15)';
-      badge.style.color = '#FFB703';
-      printerStatusCache = { status: 'ready', type: 'backend', name: printerName };
+    let data;
+    if (res.ok) {
+      data = await res.json();
     } else {
-      // No printer
-      dot.style.background = '#DC2626';
-      dot.style.boxShadow = 'none';
-      text.textContent = 'No printer';
-      text.style.color = 'var(--color-on-surface-variant)';
-      badge.textContent = 'OFF';
-      badge.style.background = 'rgba(239,68,68,0.15)';
-      badge.style.color = '#DC2626';
-      printerStatusCache = { status: 'off' };
+      data = {
+        status: 'offline',
+        queue_count: 0,
+        printers: [],
+        stations: {},
+        all_reachable: false,
+        total_printers: 0
+      };
     }
+
+    const printerItems = (data.printers && data.printers.length > 0) ? data.printers : [];
+    const pendingJobs = data.queue_count || 0;
+    const isEscposPrinting = typeof escpos !== 'undefined' && escpos.isPrinting;
+    const isEscposConnected = typeof escpos !== 'undefined' && escpos.isConnected;
+
+    // Check if any enabled printer is offline
+    let anyEnabledOffline = false;
+    let enabledCount = 0;
+    for (const p of printerItems) {
+      if (p.enabled !== false) {
+        enabledCount++;
+        if (!p.online) {
+          anyEnabledOffline = true;
+          break;
+        }
+      }
+    }
+    if (printerItems.length === 0 && !data.all_reachable && !isEscposConnected) {
+      anyEnabledOffline = true;
+    }
+
+    // Reset transient session failure flags if reachability confirmed
+    if (data.all_reachable && !anyEnabledOffline) {
+      if (typeof settingsStore !== 'undefined') {
+        if (typeof settingsStore.setExclusivePrinterOffline === 'function') settingsStore.setExclusivePrinterOffline(false);
+        if (typeof settingsStore.setGrillPrinterOffline === 'function') settingsStore.setGrillPrinterOffline(false);
+      }
+    }
+
+    // Session-based offline flags from settingsStore
+    const exclusiveOffline = (typeof settingsStore !== 'undefined' && settingsStore.getExclusivePrinterOffline) ? settingsStore.getExclusivePrinterOffline().offline : false;
+    const grillOffline = (typeof settingsStore !== 'undefined' && settingsStore.getGrillPrinterOffline) ? settingsStore.getGrillPrinterOffline().offline : false;
+
+    let finalStatus = 'ready'; // 'ready' (green), 'queue_active' (yellow), 'offline' (red)
+    if (data.status === 'offline' || anyEnabledOffline || exclusiveOffline || grillOffline) {
+      finalStatus = 'offline';
+    } else if (data.status === 'queue_active' || pendingJobs > 0 || isEscposPrinting) {
+      finalStatus = 'queue_active';
+    } else {
+      finalStatus = 'ready';
+    }
+
+    printerStatusCache = {
+      status: finalStatus,
+      queue_count: pendingJobs,
+      printers: printerItems,
+      updatedAt: Date.now()
+    };
+
+    // Update Header Badge (Clean UI: only color dot + icon, no text label)
+    if (headerLabel) {
+      headerLabel.textContent = '';
+      headerLabel.style.display = 'none';
+    }
+
+    if (headerDot) {
+      if (finalStatus === 'offline') {
+        headerDot.style.background = '#EF4444';
+        headerDot.style.boxShadow = '0 0 8px rgba(239, 68, 68, 0.8)';
+        headerDot.style.animation = 'pulse 1.4s infinite';
+        if (headerBtn) headerBtn.title = 'Printer offline or disconnected (Click for status & test prints)';
+      } else if (finalStatus === 'queue_active') {
+        headerDot.style.background = '#F59E0B';
+        headerDot.style.boxShadow = '0 0 8px rgba(245, 158, 11, 0.8)';
+        headerDot.style.animation = 'pulse 1.8s infinite';
+        if (headerBtn) headerBtn.title = pendingJobs > 0 ? `${pendingJobs} print job(s) pending in queue` : 'Printer transmitting...';
+      } else {
+        headerDot.style.background = '#10B981';
+        headerDot.style.boxShadow = '0 0 6px rgba(16, 185, 129, 0.6)';
+        headerDot.style.animation = 'none';
+        if (headerBtn) headerBtn.title = 'Printers online & ready (Click for status & test prints)';
+      }
+    }
+
+    // Update Workspace Scope Label in Popover footer
+    if (wsLabel) {
+      const displayWs = curWs === 'BAR_GRILL' ? 'Bar & Grill' : (curWs === 'RESTAURANT' ? 'Restaurant' : 'All Workspaces');
+      wsLabel.textContent = `Scope: ${displayWs}`;
+    }
+
+    // Update Popover Station / Printer List with Individual Test Buttons
+    if (stationsList) {
+      if (printerItems.length === 0) {
+        stationsList.innerHTML = `
+          <div style="text-align:center; padding:16px 8px; color:var(--color-on-surface-variant); font-size:11px;">
+            <span class="material-symbols-outlined" style="font-size:24px; opacity:0.3; display:block; margin-bottom:4px;">print_disabled</span>
+            <p style="margin:0; font-weight:600;">No printers configured for this workspace.</p>
+            <p style="margin:4px 0 0; font-size:10px; opacity:0.8;">Click "Manage Settings" below to add one.</p>
+          </div>
+        `;
+      } else {
+        stationsList.innerHTML = printerItems.map(p => {
+          const isOnline = p.online;
+          const isEnabled = p.enabled !== false;
+          let dotColor = isOnline ? '#10B981' : '#EF4444';
+          let badgeBg = isOnline ? 'rgba(16,185,129,0.12)' : 'rgba(239,68,68,0.12)';
+          let textColor = isOnline ? '#059669' : '#DC2626';
+          let statusLabel = isOnline ? 'Online' : 'Offline';
+
+          if (!isEnabled) {
+            dotColor = '#9CA3AF';
+            badgeBg = 'rgba(156,163,175,0.15)';
+            textColor = '#6B7280';
+            statusLabel = 'Disabled';
+          }
+
+          let transportIcon = 'print';
+          const tUpper = (p.transport || '').toUpperCase();
+          if (tUpper.includes('WIFI') || tUpper.includes('LAN') || tUpper.includes('NET')) {
+            transportIcon = 'wifi';
+          } else if (tUpper.includes('BLUE') || tUpper.includes('SERIAL') || tUpper.includes('COM')) {
+            transportIcon = 'bluetooth';
+          } else if (tUpper.includes('USB')) {
+            transportIcon = 'usb';
+          }
+
+          return `
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:7px 10px; background:var(--color-surface-container-low, #f9fafb); border-radius:8px; border:1px solid var(--color-surface-container-high, #e5e7eb);">
+              <div style="display:flex; align-items:center; gap:8px; min-width:0; flex:1;">
+                <span class="material-symbols-outlined" style="font-size:18px; color:var(--color-on-surface-variant, #6b7280); flex-shrink:0;">${transportIcon}</span>
+                <div style="min-width:0; flex:1;">
+                  <div style="font-size:12px; font-weight:700; color:var(--color-on-surface, #111827); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; display:flex; align-items:center; gap:4px;">
+                    <span style="overflow:hidden; text-overflow:ellipsis;">${escStr(p.name || 'Printer')}</span>
+                    ${p.is_default ? '<span style="font-size:9px; background:#22c55e; color:#fff; padding:0 4px; border-radius:4px; font-weight:800; flex-shrink:0;">DEF</span>' : ''}
+                  </div>
+                  <div style="font-size:10px; color:var(--color-on-surface-variant, #6b7280); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${escStr(p.reason || '')}">
+                    ${escStr(p.address || p.transport || 'SYS')} · ${escStr(p.role || 'POS')}
+                  </div>
+                </div>
+              </div>
+
+              <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
+                <button type="button" class="header-printer-row-test-btn" data-id="${p.id || ''}" data-name="${escStr(p.name || '')}" style="background:var(--color-surface-container-high, #e5e7eb); border:none; padding:3px 8px; border-radius:6px; font-size:10px; font-weight:700; cursor:pointer; color:var(--color-on-surface, #374151); transition:all 0.15s;" title="Send test print to this printer">
+                  Test
+                </button>
+                <div style="display:inline-flex; align-items:center; gap:4px; padding:2px 7px; border-radius:10px; background:${badgeBg}; color:${textColor}; font-size:10px; font-weight:800;">
+                  <span style="width:6px; height:6px; border-radius:50%; background:${dotColor};"></span>
+                  ${statusLabel}
+                </div>
+              </div>
+            </div>
+          `;
+        }).join('');
+
+        // Wire each printer's individual Test button!
+        stationsList.querySelectorAll('.header-printer-row-test-btn').forEach(tBtn => {
+          tBtn.addEventListener('click', async (e) => {
+            e.stopPropagation();
+            const pId = tBtn.dataset.id;
+            const origLabel = tBtn.textContent;
+            tBtn.disabled = true;
+            tBtn.textContent = '...';
+            try {
+              const res = await fetch('/api/v1/printers/test', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${getToken()}` },
+                body: JSON.stringify({ printer_id: pId })
+              });
+              if (res.ok) {
+                showToast(`Test page sent to ${tBtn.dataset.name || 'printer'}!`, 'success');
+                tBtn.textContent = 'OK!';
+                setTimeout(() => { tBtn.textContent = origLabel; tBtn.disabled = false; }, 2000);
+              } else {
+                const err = await res.json().catch(() => ({}));
+                showToast('Test failed: ' + (err.error || res.statusText), 'error');
+                tBtn.textContent = 'Err';
+                setTimeout(() => { tBtn.textContent = origLabel; tBtn.disabled = false; }, 2500);
+              }
+            } catch (err) {
+              showToast('Test failed: ' + err.message, 'error');
+              tBtn.textContent = 'Err';
+              setTimeout(() => { tBtn.textContent = origLabel; tBtn.disabled = false; }, 2500);
+            }
+          });
+        });
+      }
+    }
+
+    // Update Popover Queue Bar
+    if (queueBar && queueText) {
+      if (pendingJobs > 0) {
+        queueBar.style.display = 'flex';
+        queueText.textContent = `${pendingJobs} print job${pendingJobs > 1 ? 's' : ''} pending in queue`;
+      } else if (isEscposPrinting) {
+        queueBar.style.display = 'flex';
+        queueText.textContent = 'Transmitting order receipt...';
+      } else {
+        queueBar.style.display = 'none';
+      }
+    }
+
+    // Legacy Element updates
+    if (legacyDot) {
+      legacyDot.style.background = finalStatus === 'offline' ? '#DC2626' : (finalStatus === 'queue_active' ? '#FFB703' : '#059669');
+      legacyDot.style.boxShadow = finalStatus === 'offline' ? 'none' : (finalStatus === 'queue_active' ? '0 0 6px #FFB703' : '0 0 6px #059669');
+    }
+    if (legacyText) {
+      legacyText.textContent = finalStatus === 'offline' ? 'Printer offline' : (finalStatus === 'queue_active' ? 'Printing...' : 'Printers Ready');
+      legacyText.style.color = finalStatus === 'offline' ? 'var(--color-on-surface-variant)' : 'var(--color-on-surface)';
+    }
+    if (legacyBadge) {
+      legacyBadge.textContent = finalStatus === 'offline' ? 'OFF' : (finalStatus === 'queue_active' ? 'QUE' : 'ON');
+      legacyBadge.style.color = finalStatus === 'offline' ? '#DC2626' : (finalStatus === 'queue_active' ? '#FFB703' : '#059669');
+      legacyBadge.style.background = finalStatus === 'offline' ? 'rgba(239,68,68,0.15)' : (finalStatus === 'queue_active' ? 'rgba(255,184,0,0.15)' : 'rgba(74,207,142,0.15)');
+    }
+
   } catch (err) {
-    // Fetch failed — show offline state
-    dot.style.background = '#DC2626';
-    dot.style.boxShadow = 'none';
-    text.textContent = 'Printer unknown';
-    text.style.color = 'var(--color-on-surface-variant)';
-    badge.textContent = 'ERR';
-    badge.style.background = 'rgba(239,68,68,0.15)';
-    badge.style.color = '#DC2626';
-    printerStatusCache = { status: 'error' };
+    if (headerDot) {
+      headerDot.style.background = '#EF4444';
+      headerDot.style.boxShadow = 'none';
+      headerDot.style.animation = 'none';
+    }
+    if (headerLabel) {
+      headerLabel.textContent = '';
+      headerLabel.style.display = 'none';
+    }
+    if (headerBtn) headerBtn.title = 'Cannot reach printer service: ' + err.message;
   }
 }
+
+// Wire Header Printer Button popover & test controls
+function initHeaderPrinterControls() {
+  const container = document.getElementById('header-printer-status');
+  const btn = document.getElementById('header-printer-btn');
+  const popover = document.getElementById('header-printer-popover');
+  const refreshBtn = document.getElementById('header-printer-refresh-btn');
+  const manageLink = document.getElementById('header-printer-manage-link');
+
+  if (!container || !btn || !popover) return;
+  if (container._controlsInitialized) return;
+  container._controlsInitialized = true;
+
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const isVisible = popover.style.display === 'block';
+    popover.style.display = isVisible ? 'none' : 'block';
+    if (!isVisible) {
+      updatePrinterStatus();
+    }
+  });
+
+  if (refreshBtn) {
+    refreshBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      refreshBtn.style.transform = 'rotate(180deg)';
+      refreshBtn.style.transition = 'transform 0.3s ease';
+      await updatePrinterStatus();
+      setTimeout(() => {
+        refreshBtn.style.transform = 'none';
+      }, 300);
+    });
+  }
+
+  if (manageLink) {
+    manageLink.addEventListener('click', (e) => {
+      popover.style.display = 'none';
+      if (typeof openSettingsTab === 'function') {
+        openSettingsTab('hardware');
+      }
+    });
+  }
+
+  // Close popover when clicking outside or pressing Escape
+  document.addEventListener('click', (e) => {
+    if (!container.contains(e.target)) {
+      popover.style.display = 'none';
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && popover.style.display === 'block') {
+      popover.style.display = 'none';
+    }
+  });
+}
+
 
 // Click sidebar printer status → test print
 document.addEventListener('click', (e) => {
@@ -1592,48 +1859,52 @@ document.addEventListener('click', (e) => {
 
 async function testPrinterFromSidebar() {
   const text = document.getElementById('printer-status-text');
-  if (!text) return;
-
-  const originalText = text.textContent;
-  text.textContent = 'Testing...';
+  const originalText = text ? text.textContent : '';
+  if (text) text.textContent = 'Testing...';
 
   try {
     const res = await fetch('/api/v1/printers/test', {
       method: 'POST',
-      headers: { 'Authorization': `Bearer ${getToken()}` }
+      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${getToken()}` },
+      body: JSON.stringify({})
     });
     if (res.ok) {
       showToast('Test page sent to printer!', 'success');
-      text.textContent = 'Test OK!';
-      setTimeout(() => { text.textContent = originalText; }, 2000);
+      if (text) text.textContent = 'Test OK!';
+      setTimeout(() => { if (text) text.textContent = originalText; }, 2000);
     } else {
-      const err = await res.json();
+      const err = await res.json().catch(() => ({}));
       showToast('Test failed: ' + (err.error || 'No printer'), 'error');
-      text.textContent = originalText;
+      if (text) text.textContent = originalText;
     }
   } catch (err) {
     showToast('Test failed: ' + err.message, 'error');
-    text.textContent = originalText;
+    if (text) text.textContent = originalText;
+  } finally {
+    updatePrinterStatus();
   }
 }
 
-// Refresh printer status every 30 seconds
+// Refresh printer status every 20 seconds
 function startPrinterStatusPolling() {
   if (printerStatusInterval) clearInterval(printerStatusInterval);
-  printerStatusInterval = setInterval(updatePrinterStatus, 30000);
+  initHeaderPrinterControls();
+  updatePrinterStatus();
+  printerStatusInterval = setInterval(updatePrinterStatus, 20000);
 }
 
-// Subscribe to ESC/POS connection changes
-if (typeof escpos !== 'undefined' && escpos.subscribe) {
-  escpos.subscribe(() => {
-    if (isAuthenticated()) updatePrinterStatus();
-  });
-}
+// Window focus triggers immediate check
+window.addEventListener('focus', () => {
+  if (isAuthenticated()) updatePrinterStatus();
+});
 
-// Start polling only if authenticated
-if (isAuthenticated()) {
-  setTimeout(startPrinterStatusPolling, 2000);
-}
+// Listen for workspace switch to immediately refresh printer status
+window.addEventListener('rms:workspace-changed', () => {
+  updatePrinterStatus();
+});
+
+// Start polling on boot
+setTimeout(startPrinterStatusPolling, 1500);
 
 /* ── Realtime ───────────────────────────────────────────────────────────── */
 

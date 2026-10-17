@@ -370,8 +370,11 @@ class PosStore {
           const rawDrafts = (parsed.tableDrafts && typeof parsed.tableDrafts === 'object') ? parsed.tableDrafts : DEFAULT_POS_STATE.tableDrafts;
           const sanitizedDrafts = {};
           for (const [key, cart] of Object.entries(rawDrafts)) {
-            if (Array.isArray(cart) && cart.every(c => c.item && c.item.id)) {
-              sanitizedDrafts[key] = cart;
+            if (Array.isArray(cart)) {
+              const validItems = cart.filter(c => c && c.item && c.item.id);
+              if (validItems.length > 0) {
+                sanitizedDrafts[key] = validItems;
+              }
             }
           }
 

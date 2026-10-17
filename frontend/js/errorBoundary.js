@@ -62,7 +62,7 @@ export function renderGlobalCrashUI(error, contextInfo = 'Application') {
 
         <h2 style="font-size:22px; font-weight:700; margin-bottom:8px; color:#fff;">Application Error Encountered</h2>
         <p style="font-size:13px; color:#a1a1aa; line-height:1.6; margin-bottom:20px;">
-          An unexpected error occurred in <strong>${contextInfo}</strong>. This is often caused by corrupted local storage state or interrupted render tasks. You can safely clear the local cache to restore standard operation.
+          An unexpected error occurred in <strong>${contextInfo}</strong>. You can try reloading the application or clear the local cache to restore standard operation.
         </p>
 
         <!-- Error Message Card -->
@@ -81,13 +81,14 @@ export function renderGlobalCrashUI(error, contextInfo = 'Application') {
 
         <!-- Action Buttons -->
         <div style="display:flex; flex-direction:column; gap:10px;">
-          <button id="btn-crash-clear-reload" style="background:#FFB703; color:#412d00; border:none; border-radius:12px; padding:14px 24px; font-size:14px; font-weight:700; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:8px; width:100%; transition:transform 0.1s, background 0.15s;">
-            <span class="material-symbols-outlined" style="font-size:20px;">delete_sweep</span>
-            Clear App Cache & Reload
+          <button id="btn-crash-reload" style="background:#FFB703; color:#412d00; border:none; border-radius:12px; padding:14px 24px; font-size:14px; font-weight:700; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:8px; width:100%; transition:transform 0.1s, background 0.15s;">
+            <span class="material-symbols-outlined" style="font-size:20px;">refresh</span>
+            Try Reloading Page
           </button>
           
-          <button id="btn-crash-reload" style="background:rgba(255,255,255,0.06); color:#e4e4e7; border:1px solid rgba(255,255,255,0.12); border-radius:12px; padding:12px 24px; font-size:13px; font-weight:600; cursor:pointer; width:100%;">
-            Try Reloading Page
+          <button id="btn-crash-clear-reload" style="background:rgba(255,255,255,0.06); color:#e4e4e7; border:1px solid rgba(255,255,255,0.12); border-radius:12px; padding:12px 24px; font-size:13px; font-weight:600; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:8px; width:100%;">
+            <span class="material-symbols-outlined" style="font-size:18px;">delete_sweep</span>
+            Clear App Cache &amp; Reload
           </button>
         </div>
 
@@ -154,6 +155,28 @@ export function renderScreenCrashFallback(screenEl, screenName, error) {
   if (reloadBtn) reloadBtn.addEventListener('click', () => window.location.reload());
 }
 
+function isOperationalError(err) {
+  if (!err) return true;
+  const msg = err?.message || String(err || '');
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes('failed to fetch') ||
+    lower.includes('networkerror') ||
+    lower.includes('network request failed') ||
+    lower.includes('abort') ||
+    lower.includes('load failed') ||
+    lower.includes('notallowederror') ||
+    lower.includes('play() failed') ||
+    lower.includes('resizeobserver') ||
+    lower.includes('printer') ||
+    lower.includes('usb') ||
+    lower.includes('serial') ||
+    lower.includes('timeout') ||
+    lower.includes('econnrefused') ||
+    lower.includes('connection refused')
+  );
+}
+
 /**
  * Initialize global window-level unhandled exception and rejection handlers.
  */
@@ -162,16 +185,28 @@ export function setupGlobalErrorBoundary() {
   window.clearAppCacheAndReload = clearAppCacheAndReload;
 
   window.addEventListener('error', (event) => {
-    console.error('[GlobalErrorBoundary] Unhandled Window Error:', event.error || event.message);
     // Avoid triggering crash overlay for non-critical resource loading errors (like images)
     if (event.target && event.target.tagName && event.target.tagName !== 'SCRIPT') return;
+    if (isOperationalError(event.error || event.message)) {
+      console.warn('[GlobalErrorBoundary] Suppressed operational error:', event.error || event.message);
+      return;
+    }
+    console.error('[GlobalErrorBoundary] Unhandled Window Error:', event.error || event.message);
     renderGlobalCrashUI(event.error || event.message, 'Runtime Execution');
   });
 
   window.addEventListener('unhandledrejection', (event) => {
+    // Don't crash full UI for network/device/audio operational failures
+    if (isOperationalError(event.reason)) {
+      console.warn('[GlobalErrorBoundary] Suppressed operational rejection:', event.reason);
+      return;
+    }
+    // Once app is booted, never block active POS interface for background promise rejections
+    if (window.__RMS_APP_BOOTED) {
+      console.warn('[GlobalErrorBoundary] Background Promise Rejection:', event.reason);
+      return;
+    }
     console.error('[GlobalErrorBoundary] Unhandled Promise Rejection:', event.reason);
-    // Don't crash full UI for network offline fetch failures
-    if (event.reason && String(event.reason).includes('Failed to fetch')) return;
     renderGlobalCrashUI(event.reason, 'Async Promise Operation');
   });
 }

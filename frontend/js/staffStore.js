@@ -131,7 +131,7 @@ const SHIFT_BLOCKS = [
  * @param {number} [targetOffDays=2] Target off-days per week (0-6)
  * @returns {Array} Array of shift objects
  */
-export function generateRoster(startDate, endDate, staffList = null, targetRoles = null, customShiftConfigs = null, targetOffDays = 2, targetWorkspaceId = '') {
+export function generateRoster(startDate, endDate, staffList = null, targetRoles = null, customShiftConfigs = null, targetOffDays = 2, targetWorkspaceId = '', maxWeeklyHours = 40) {
   // Default to an empty list (not a hard-coded seed): the roster generator must
   // only ever schedule real staff loaded from the backend.
   const employees = (staffList || []).filter(e => {
@@ -141,6 +141,7 @@ export function generateRoster(startDate, endDate, staffList = null, targetRoles
     return true;
   });
   const schedule = [];
+  const weeklyHoursLimit = (typeof maxWeeklyHours === 'number' && maxWeeklyHours > 0) ? maxWeeklyHours : 40;
 
   // Filter custom shift blocks (only enabled ones)
   const activeBlocks = (customShiftConfigs && customShiftConfigs.filter(b => b.enabled).length > 0)
@@ -201,7 +202,7 @@ export function generateRoster(startDate, endDate, staffList = null, targetRoles
           const eligible = employees.filter(e =>
             e.role === roleName &&
             !dailyAssignments[dateStr].has(e.id) &&
-            (hoursWorked[e.id] + block.hours <= 40) &&
+            (hoursWorked[e.id] + block.hours <= weeklyHoursLimit) &&
             (daysWorked[e.id] < maxWorkingDays)
           );
 
@@ -260,14 +261,14 @@ export function generateRoster(startDate, endDate, staffList = null, targetRoles
       });
 
       const emp = candidates[0];
-      const willExceedHours = (hoursWorked[emp.id] + block.hours > 40);
+      const willExceedHours = (hoursWorked[emp.id] + block.hours > weeklyHoursLimit);
       const willExceedDays = (daysWorked[emp.id] >= maxWorkingDays);
       
       let overrideReason = '⚠️ Coverage Override';
       if (willExceedHours && willExceedDays) {
         overrideReason = '⚠️ Overtime & Off-Day Override';
       } else if (willExceedHours) {
-        overrideReason = '⚠️ Overtime Override (>40h)';
+        overrideReason = `⚠️ Overtime Override (>${weeklyHoursLimit}h)`;
       } else if (willExceedDays) {
         overrideReason = '⚠️ Off-Day Override';
       }
@@ -558,6 +559,10 @@ class StaffStore {
         this.state.rosterTargetOffDays = data.rosterTargetOffDays;
         updated = true;
       }
+      if (typeof data.rosterTargetMaxHours === 'number') {
+        this.state.rosterTargetMaxHours = data.rosterTargetMaxHours;
+        updated = true;
+      }
       if (updated) {
         if (typeof localStorage !== 'undefined') {
           safeSetStorage(STORAGE_KEY, JSON.stringify(this.state));
@@ -719,6 +724,10 @@ class StaffStore {
             this.state.rosterTargetOffDays = rosterData.rosterTargetOffDays;
             updated = true;
           }
+          if (typeof rosterData.rosterTargetMaxHours === 'number') {
+            this.state.rosterTargetMaxHours = rosterData.rosterTargetMaxHours;
+            updated = true;
+          }
             if (rosterData.clockedInStaff && typeof rosterData.clockedInStaff === 'object') {
               this.state.clockedInStaff = rosterData.clockedInStaff;
               updated = true;
@@ -795,6 +804,7 @@ class StaffStore {
         rolePermissions: JSON.parse(JSON.stringify(SEED_PERMISSIONS)),
         rosterPublishStatus: {},
         rosterTargetOffDays: 2,
+        rosterTargetMaxHours: 40,
         clockedInStaff: {},
         completedShifts: [],
         permissionsByWorkspace: {
@@ -821,6 +831,7 @@ class StaffStore {
             rolePermissions: (parsed.rolePermissions && typeof parsed.rolePermissions === 'object') ? parsed.rolePermissions : initial.rolePermissions,
             rosterPublishStatus: (parsed.rosterPublishStatus && typeof parsed.rosterPublishStatus === 'object') ? parsed.rosterPublishStatus : initial.rosterPublishStatus,
               rosterTargetOffDays: (typeof parsed.rosterTargetOffDays === 'number') ? parsed.rosterTargetOffDays : initial.rosterTargetOffDays,
+              rosterTargetMaxHours: (typeof parsed.rosterTargetMaxHours === 'number') ? parsed.rosterTargetMaxHours : initial.rosterTargetMaxHours,
               clockedInStaff: (parsed.clockedInStaff && typeof parsed.clockedInStaff === 'object') ? parsed.clockedInStaff : initial.clockedInStaff,
               completedShifts: Array.isArray(parsed.completedShifts) ? parsed.completedShifts : initial.completedShifts,
               permissionsByWorkspace: (parsed.permissionsByWorkspace && typeof parsed.permissionsByWorkspace === 'object') ? parsed.permissionsByWorkspace : initial.permissionsByWorkspace,
@@ -860,6 +871,7 @@ class StaffStore {
           schedule: safeState.schedule ?? [],
           rosterPublishStatus: safeState.rosterPublishStatus ?? {},
           rosterTargetOffDays: safeState.rosterTargetOffDays !== undefined ? safeState.rosterTargetOffDays : 2,
+          rosterTargetMaxHours: safeState.rosterTargetMaxHours !== undefined ? safeState.rosterTargetMaxHours : 40,
           clockedInStaff: safeState.clockedInStaff ?? {},
           completedShifts: safeState.completedShifts ?? [],
           rostersByWorkspace: safeState.rostersByWorkspace ?? {},
@@ -1091,6 +1103,12 @@ class StaffStore {
 
   setRosterTargetOffDays(val) {
     this.state.rosterTargetOffDays = val;
+    this._notify();
+  }
+
+  setRosterTargetMaxHours(val) {
+    const num = Number(val);
+    this.state.rosterTargetMaxHours = isNaN(num) ? 40 : Math.max(1, Math.min(168, num));
     this._notify();
   }
 
@@ -1496,7 +1514,8 @@ class StaffStore {
       };
     }
 
-    // Check total hours cap (40h/week)
+    // Check total hours cap
+    const maxHoursCap = (typeof this.state.rosterTargetMaxHours === 'number' && this.state.rosterTargetMaxHours > 0) ? this.state.rosterTargetMaxHours : 40;
     const targetDay = new Date(newDate + 'T00:00:00');
     const weekStart = new Date(targetDay);
     weekStart.setDate(targetDay.getDate() - targetDay.getDay() + 1);
@@ -1511,10 +1530,10 @@ class StaffStore {
       .filter(s => s.employeeId === shift.employeeId && s.id !== shiftId && s.date >= ws && s.date <= we)
       .reduce((sum, s) => sum + (s.hours || 0), 0);
 
-    if (existingHours + shift.hours > 40) {
+    if (existingHours + shift.hours > maxHoursCap) {
       return {
         success: false,
-        reason: `${shift.employeeName} would exceed 40h/week (${existingHours + shift.hours}h).`,
+        reason: `${shift.employeeName} would exceed ${maxHoursCap}h/week (${existingHours + shift.hours}h).`,
       };
     }
 
@@ -1581,6 +1600,7 @@ class StaffStore {
     }
 
     // Check weekly hours cap on revert
+    const maxHoursCap = (typeof this.state.rosterTargetMaxHours === 'number' && this.state.rosterTargetMaxHours > 0) ? this.state.rosterTargetMaxHours : 40;
     const targetDay = new Date(move.oldDate + 'T00:00:00');
     const weekStart = new Date(targetDay);
     weekStart.setDate(targetDay.getDate() - targetDay.getDay() + 1);
@@ -1595,10 +1615,10 @@ class StaffStore {
       .filter(s => s.employeeId === shift.employeeId && s.id !== move.shiftId && s.date >= ws && s.date <= we)
       .reduce((sum, s) => sum + (s.hours || 0), 0);
 
-    if (existingHours + shift.hours > 40) {
+    if (existingHours + shift.hours > maxHoursCap) {
       return {
         success: false,
-        reason: `Cannot undo: ${shift.employeeName} would exceed 40h/week on revert.`,
+        reason: `Cannot undo: ${shift.employeeName} would exceed ${maxHoursCap}h/week on revert.`,
       };
     }
 

@@ -72,6 +72,41 @@ class ESCPOSClient {
     this._connected = false;
     this._printerInfo = null;
     this._baudRate = 9600;
+    this._isPrinting = false;
+    this._listeners = new Set();
+
+    if (isWebSerialSupported() && typeof navigator !== 'undefined' && navigator.serial) {
+      try {
+        navigator.serial.addEventListener('connect', () => {
+          this.autoConnect().catch(() => {});
+          this._notify();
+        });
+        navigator.serial.addEventListener('disconnect', (e) => {
+          if (this._port && e.port === this._port) {
+            this._connected = false;
+          }
+          this._notify();
+        });
+      } catch (e) {}
+    }
+  }
+
+  subscribe(fn) {
+    if (typeof fn === 'function') {
+      this._listeners.add(fn);
+      return () => this._listeners.delete(fn);
+    }
+    return () => {};
+  }
+
+  _notify() {
+    for (const fn of this._listeners) {
+      try { fn(this); } catch (e) { console.error('[ESC/POS] Listener error:', e); }
+    }
+  }
+
+  get isPrinting() {
+    return !!this._isPrinting;
   }
 
   /* ── Port Persistence (Auto-Reconnect) ─────────────────────────────────── */
@@ -176,10 +211,12 @@ class ESCPOSClient {
       await this._write(CMD.NORMAL);
 
       console.log('[ESC/POS] Connected to printer:', this._printerInfo);
+      this._notify();
       return true;
     } catch (err) {
       console.error('[ESC/POS] Connection failed:', err);
       this._connected = false;
+      this._notify();
       return false;
     }
   }
@@ -260,11 +297,13 @@ class ESCPOSClient {
       this._savePortInfo(match);
 
       console.log('[ESC/POS] Auto-reconnected to printer:', this._printerInfo);
+      this._notify();
       return true;
     } catch (err) {
       console.warn('[ESC/POS] Auto-reconnect failed:', err.message);
       this._connected = false;
       this._clearPortInfo();
+      this._notify();
       return false;
     }
   }
@@ -292,6 +331,7 @@ class ESCPOSClient {
     this._connected = false;
     this._printerInfo = null;
     this._clearPortInfo();
+    this._notify();
   }
 
   /**
@@ -343,6 +383,9 @@ class ESCPOSClient {
    */
   async printReceipt(orderData, options = {}) {
     if (!this.isConnected) return false;
+
+    this._isPrinting = true;
+    this._notify();
 
     const { cutPaper = true, openDrawer = false, feedLines = 3 } = options;
 
@@ -604,17 +647,25 @@ class ESCPOSClient {
     } catch (err) {
       console.error('[ESC/POS] Print error:', err);
       return false;
+    } finally {
+      this._isPrinting = false;
+      this._notify();
     }
   }
 
   async printRawBytes(bytes) {
     if (!this.isConnected) return false;
+    this._isPrinting = true;
+    this._notify();
     try {
       await this._write(bytes);
       return true;
     } catch (err) {
       console.error('[ESC/POS] Failed to write raw bytes:', err);
       return false;
+    } finally {
+      this._isPrinting = false;
+      this._notify();
     }
   }
 
@@ -624,6 +675,9 @@ class ESCPOSClient {
    */
   async printKDSTicket(ticket) {
     if (!this.isConnected) return false;
+
+    this._isPrinting = true;
+    this._notify();
 
     try {
       const now = new Date();
@@ -661,6 +715,9 @@ class ESCPOSClient {
     } catch (err) {
       console.error('[ESC/POS] KDS print error:', err);
       return false;
+    } finally {
+      this._isPrinting = false;
+      this._notify();
     }
   }
 
@@ -701,6 +758,9 @@ class ESCPOSClient {
   async printTestPage() {
     if (!this.isConnected) return false;
 
+    this._isPrinting = true;
+    this._notify();
+
     try {
       await this._write(CMD.INIT);
       await this._write(CMD.ALIGN_CENTER);
@@ -738,6 +798,9 @@ class ESCPOSClient {
     } catch (err) {
       console.error('[ESC/POS] Test page error:', err);
       return false;
+    } finally {
+      this._isPrinting = false;
+      this._notify();
     }
   }
 }

@@ -125,6 +125,9 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 		return c.JSON(fiber.Map{"status": "ok", "time": time.Now().Unix()})
 	})
 
+	// Hardware & Printers status (accessible by all roles, loopback, and header polling)
+	app.Get("/api/v1/printers/status", middleware.OptionalAuth(sec), printerHandler.GetPrintersStatus)
+
 	authGroup := app.Group("/api/v1/auth")
 	authGroup.Post("/login", authHandler.Login)
 	authGroup.Post("/login/biometric", authHandler.LoginBiometric)
@@ -367,11 +370,11 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	)
 
 	api.Get("/printers",
-		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender, models.RoleKitchenStaff),
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender, models.RoleKitchenStaff, models.RoleAIAssistant),
 		printerHandler.ListPrinters,
 	)
 	api.Post("/printers/test",
-		middleware.RequireRole(models.RoleAdmin, models.RoleManager),
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender, models.RoleKitchenStaff, models.RoleAIAssistant),
 		printerHandler.TestPrinter,
 	)
 
@@ -398,7 +401,7 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 		printerHandler.TestPrintTo,
 	)
 	api.Get("/printers/config",
-		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender, models.RoleKitchenStaff),
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender, models.RoleKitchenStaff, models.RoleAIAssistant),
 		printerHandler.ListPrintersConfig,
 	)
 	api.Post("/printers",

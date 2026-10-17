@@ -3,6 +3,8 @@ package server
 import (
 	"encoding/base64"
 	"fmt"
+	"net"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -177,24 +179,43 @@ func (h *PrinterHandler) ListPrinters(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"printers": names})
 }
 
-// TestPrinter sends a test page to a specific printer by its ID.
+// TestPrinter sends a test page to a specific printer by its ID (or default if omitted).
 func (h *PrinterHandler) TestPrinter(c *fiber.Ctx) error {
 	var req struct {
 		PrinterID string `json:"printer_id"`
 	}
-	if err := c.BodyParser(&req); err != nil {
-		return fiber.NewError(fiber.StatusBadRequest, "invalid payload")
+	_ = c.BodyParser(&req)
+
+	if req.PrinterID == "" {
+		// Fallback to default or first enabled printer
+		allPrinters, err := h.db.ListPrintersConfig()
+		if err == nil {
+			for _, p := range allPrinters {
+				if p.Enabled && p.IsDefault {
+					req.PrinterID = p.ID
+					break
+				}
+			}
+			if req.PrinterID == "" {
+				for _, p := range allPrinters {
+					if p.Enabled {
+						req.PrinterID = p.ID
+						break
+					}
+				}
+			}
+		}
 	}
 
 	if req.PrinterID == "" {
-		return fiber.NewError(fiber.StatusBadRequest, "printer_id is required")
+		return fiber.NewError(fiber.StatusBadRequest, "no configured printer available to test")
 	}
 
 	if err := h.router.TestPrinter(req.PrinterID); err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, "test print failed: "+err.Error())
 	}
 
-	return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": "test_printed"})
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": "test_printed", "printer_id": req.PrinterID})
 }
 
 // DiscoverPrinters scans all transports (USB, WiFi, Bluetooth, LAN) for available printers.
@@ -509,3 +530,265 @@ func (h *PrinterHandler) GenerateReceiptBytes(c *fiber.Ctx) error {
 		"data_base64": base64.StdEncoding.EncodeToString(data),
 	})
 }
+
+// StationHealth represents the health status of a configured printer station.
+type StationHealth struct {
+	ID          string `json:"id,omitempty"`
+	WorkspaceID string `json:"workspace_id,omitempty"`
+	Name        string `json:"name"`
+	Role        string `json:"role"`
+	Online      bool   `json:"online"`
+	Transport   string `json:"transport"`
+	Address     string `json:"address,omitempty"`
+	Port        int    `json:"port,omitempty"`
+	IsDefault   bool   `json:"is_default"`
+	Enabled     bool   `json:"enabled"`
+	Reason      string `json:"reason,omitempty"`
+}
+
+// GetPrintersStatus evaluates real-time reachability of configured printers for the active workspace
+// and pending job queue count for header status badges.
+func (h *PrinterHandler) GetPrintersStatus(c *fiber.Ctx) error {
+	installedPrinters, _ := h.router.ListPrinters()
+	installedMap := make(map[string]bool)
+	for _, name := range installedPrinters {
+		installedMap[strings.ToLower(strings.TrimSpace(name))] = true
+	}
+
+	liveProxiesRaw := h.router.GetProxyPrinters()
+	liveProxyIDs := make(map[string]bool)
+	for _, pRaw := range liveProxiesRaw {
+		if pMap, ok := pRaw.(map[string]interface{}); ok {
+			if id, ok := pMap["id"].(string); ok && id != "" {
+				liveProxyIDs[id] = true
+			}
+		}
+	}
+
+	// 1. Check Print Queue for pending jobs
+	pendingJobsCount := 0
+	if jobs, err := h.db.ListPrintJobs(50); err == nil {
+		for _, j := range jobs {
+			if j.Status == models.PrintJobStatusPending {
+				pendingJobsCount++
+			}
+		}
+	}
+
+	// 2. Determine requested workspace scope (from query, header, or JWT)
+	reqWs := strings.ToUpper(strings.TrimSpace(c.Query("workspace_id")))
+	if reqWs == "" {
+		reqWs = strings.ToUpper(strings.TrimSpace(c.Get("X-Workspace-ID")))
+	}
+	if reqWs == "" {
+		if raw := c.Locals("workspace_id"); raw != nil {
+			reqWs = strings.ToUpper(strings.TrimSpace(raw.(string)))
+		}
+	}
+
+	// 3. Query configured printers from DB
+	allConfigs, _ := h.db.ListPrintersConfig()
+
+	// Filter by workspace if specified and not 'ALL'
+	var scopedConfigs []models.PrinterConfig
+	for _, p := range allConfigs {
+		if reqWs == "" || reqWs == "ALL" || strings.EqualFold(p.WorkspaceID, reqWs) {
+			scopedConfigs = append(scopedConfigs, p)
+		}
+	}
+
+	checkReachability := func(p *models.PrinterConfig) (bool, string) {
+		if !p.Enabled {
+			return false, "Disabled in settings"
+		}
+		switch strings.ToUpper(strings.TrimSpace(p.Transport)) {
+		case "NETWORK", "LAN", "WIFI":
+			addr := p.Address
+			if addr == "" {
+				return false, "Missing network IP/port"
+			}
+			if !strings.Contains(addr, ":") {
+				if p.Port > 0 {
+					addr = fmt.Sprintf("%s:%d", addr, p.Port)
+				} else {
+					addr = addr + ":9100"
+				}
+			}
+			conn, err := net.DialTimeout("tcp", addr, 400*time.Millisecond)
+			if err != nil {
+				return false, "Network printer unreachable: " + err.Error()
+			}
+			_ = conn.Close()
+			return true, "Reachable via LAN"
+
+		case "BLUETOOTH", "SERIAL":
+			addr := strings.ToUpper(strings.TrimSpace(p.Address))
+			name := strings.ToLower(strings.TrimSpace(p.Name))
+			// Check if mapped in Windows spooler driver
+			if installedMap[strings.ToLower(addr)] || installedMap[name] {
+				return true, "Bluetooth printer ready"
+			}
+			for installedName := range installedMap {
+				if strings.Contains(installedName, name) || (addr != "" && strings.Contains(installedName, strings.ToLower(addr))) {
+					return true, "Bluetooth printer ready"
+				}
+			}
+			// Check COM port availability on Windows
+			portName := addr
+			if strings.HasPrefix(portName, "COM") || regexpMatchNumber(portName) {
+				if !strings.HasPrefix(portName, "COM") {
+					portName = "COM" + portName
+				}
+				f, err := os.OpenFile(`\\.\`+portName, os.O_RDWR, 0)
+				if err == nil {
+					_ = f.Close()
+					return true, "Bluetooth/Serial COM port ready"
+				}
+				if os.IsPermission(err) || strings.Contains(strings.ToLower(err.Error()), "access is denied") {
+					return true, "Bluetooth/Serial COM port in use (active)"
+				}
+				return false, "Bluetooth COM port (" + portName + ") not detected or turned off"
+			}
+			return false, "Bluetooth printer not detected"
+
+		case "PROXY":
+			if p.ProxyClientID != "" && liveProxyIDs[p.ProxyClientID] {
+				return true, "Proxy client connected"
+			}
+			return false, "Proxy client offline"
+
+		default: // WINDOWS / USB
+			targetNames := []string{}
+			if addr := strings.ToLower(strings.TrimSpace(p.Address)); addr != "" {
+				targetNames = append(targetNames, addr)
+			}
+			if name := strings.ToLower(strings.TrimSpace(p.Name)); name != "" {
+				targetNames = append(targetNames, name)
+			}
+
+			for _, target := range targetNames {
+				if installedMap[target] {
+					return true, "Windows printer ready"
+				}
+				for installedName := range installedMap {
+					if strings.Contains(installedName, target) || strings.Contains(target, installedName) {
+						return true, "Windows printer ready"
+					}
+				}
+			}
+			return false, "USB / Windows printer not detected"
+		}
+	}
+
+	var printerList []StationHealth
+	stationsMap := make(map[string]StationHealth)
+	allReachable := true
+	enabledPrinterCount := 0
+
+	for _, p := range scopedConfigs {
+		online, reason := checkReachability(&p)
+		sh := StationHealth{
+			ID:          p.ID,
+			WorkspaceID: p.WorkspaceID,
+			Name:        p.Name,
+			Role:        p.Role,
+			Online:      online,
+			Transport:   p.Transport,
+			Address:     p.Address,
+			Port:        p.Port,
+			IsDefault:   p.IsDefault,
+			Enabled:     p.Enabled,
+			Reason:      reason,
+		}
+		printerList = append(printerList, sh)
+
+		if p.Enabled {
+			enabledPrinterCount++
+			if !online {
+				allReachable = false
+			}
+		}
+
+		// Also populate legacy station roles for compatibility
+		roleUpper := strings.ToUpper(p.Role)
+		if strings.Contains(roleUpper, "RECEIPT") || p.IsDefault {
+			if _, exists := stationsMap["receipt"]; !exists || p.IsDefault {
+				stationsMap["receipt"] = sh
+			}
+		}
+		if strings.Contains(roleUpper, "GRILL") {
+			if _, exists := stationsMap["grill"]; !exists {
+				stationsMap["grill"] = sh
+			}
+		}
+		if strings.Contains(roleUpper, "KITCHEN") {
+			if _, exists := stationsMap["kitchen"]; !exists {
+				stationsMap["kitchen"] = sh
+			}
+		}
+	}
+
+	// If no configured printers in this workspace, fallback to default Windows printer
+	if len(scopedConfigs) == 0 {
+		if len(installedPrinters) > 0 {
+			def := StationHealth{
+				Name:      installedPrinters[0],
+				Role:      "SYSTEM",
+				Online:    true,
+				Transport: "WINDOWS",
+				Reason:    "Default system printer online",
+				Enabled:   true,
+			}
+			printerList = append(printerList, def)
+			stationsMap["receipt"] = def
+			stationsMap["grill"] = def
+			stationsMap["kitchen"] = def
+		} else {
+			allReachable = false
+			none := StationHealth{
+				Name:      "No Printer Found",
+				Role:      "NONE",
+				Online:    false,
+				Transport: "NONE",
+				Reason:    "No printers installed or detected",
+				Enabled:   false,
+			}
+			printerList = append(printerList, none)
+			stationsMap["receipt"] = none
+			stationsMap["grill"] = none
+			stationsMap["kitchen"] = none
+		}
+	}
+
+	overallStatus := "ready"
+	if enabledPrinterCount > 0 && !allReachable {
+		overallStatus = "offline"
+	} else if len(scopedConfigs) == 0 && len(installedPrinters) == 0 {
+		overallStatus = "offline"
+	} else if pendingJobsCount > 0 {
+		overallStatus = "queue_active"
+	}
+
+	return c.JSON(fiber.Map{
+		"status":         overallStatus, // "ready" (green), "queue_active" (yellow), "offline" (red)
+		"workspace_id":   reqWs,
+		"queue_count":    pendingJobsCount,
+		"printers":       printerList,   // The actual configured printers for this workspace
+		"stations":       stationsMap,   // Backward-compatible stations map
+		"all_reachable":  allReachable,
+		"total_printers": len(scopedConfigs),
+	})
+}
+
+func regexpMatchNumber(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+

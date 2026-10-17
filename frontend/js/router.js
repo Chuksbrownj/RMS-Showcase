@@ -44,56 +44,62 @@ function _handleRoute() {
   const urlParams = new URLSearchParams(window.location.search);
   const isCfdMode = urlParams.get('cfd') === '1' || urlParams.get('is_cfd') === '1' || urlParams.get('mode') === 'cfd';
   
-  let hash = window.location.hash.replace(/^#\/?/, '');
+  let fullHash = window.location.hash.replace(/^#\/?/, '');
+  let baseRoute = fullHash.split('?')[0].split('/')[0];
   if (isCfdMode) {
-    hash = 'cfd';
+    baseRoute = 'cfd';
+    fullHash = 'cfd';
     if (window.location.hash !== '#/cfd') {
       window.location.hash = '#/cfd';
     }
-  } else if (!hash) {
-    hash = 'login';
+  } else if (!baseRoute) {
+    baseRoute = 'login';
+    fullHash = 'login';
   }
 
   // Auth gate — unauthenticated users always go to login (CFD is public)
-  if (hash !== 'login' && hash !== 'cfd' && !isAuthenticated()) {
+  if (baseRoute !== 'login' && baseRoute !== 'cfd' && !isAuthenticated()) {
     navigate('login');
     return;
   }
 
   // Already on login but authenticated → restore last route or redirect to role home
-  if (hash === 'login' && isAuthenticated() && !isCfdMode) {
+  if (baseRoute === 'login' && isAuthenticated() && !isCfdMode) {
     try {
       const savedRoute = localStorage.getItem('rms_current_route');
-      if (savedRoute && routes[savedRoute] && savedRoute !== 'login' && savedRoute !== 'cfd') {
-        navigate(savedRoute);
-        return;
+      if (savedRoute && savedRoute !== 'login' && savedRoute !== 'cfd') {
+        const savedBase = savedRoute.split('?')[0].split('/')[0];
+        if (routes[savedBase]) {
+          window.location.hash = `#/${savedRoute}`;
+          return;
+        }
       }
     } catch (_) {}
     navigate(defaultScreenForRole(getRole()));
     return;
   }
 
-  const matched = routes[hash];
+  const matched = routes[baseRoute];
   if (!matched) { navigate('login'); return; }
 
-  // Remember active screen across refreshes
-  if (hash !== 'login' && hash !== 'cfd') {
+  // Remember active screen across refreshes (persisting subtabs/query params)
+  if (baseRoute !== 'login' && baseRoute !== 'cfd') {
     try {
-      localStorage.setItem('rms_current_route', hash);
+      localStorage.setItem('rms_current_route', fullHash);
     } catch (_) {}
   }
 
   // Dynamic RBAC Permission Gate
   const userRole = getRole();
-  const requiredPerm = ROUTE_PERMISSION_MAP[hash];
+  const requiredPerm = ROUTE_PERMISSION_MAP[baseRoute];
   const curUser = getCurrentUser();
   const userId = curUser?.id || curUser?.sub || curUser?.user_id;
   const canAccess = (perm) => staffStore.hasStaffPermission(userId, userRole, perm);
   if (requiredPerm && staffStore && typeof staffStore.hasPermission === 'function') {
     if (!canAccess(requiredPerm)) {
-      console.warn(`[Router] Access Denied: Role '${userRole}' lacks permission '${requiredPerm}' for route #${hash}`);
+      console.warn(`[Router] Access Denied: Role '${userRole}' lacks permission '${requiredPerm}' for route #${baseRoute}`);
       if (typeof window.showToast === 'function') {
-        window.showToast(`Access Denied: You do not have permission to view ${hash.toUpperCase()}`, 'warning');
+        window.showToast(`Access Denied: You do not have permission to view ${baseRoute.toUpperCase()}`, 'warning');
       }
       navigate(defaultScreenForRole(userRole));
       return;
@@ -103,7 +109,7 @@ function _handleRoute() {
   // Fallback Static Role gate (if route specified allowedRoles)
   if (matched.allowedRoles.length > 0 && !hasRole(...matched.allowedRoles) && (!requiredPerm || !canAccess(requiredPerm))) {
     if (typeof window.showToast === 'function') {
-      window.showToast(`Access Denied: You do not have permission to view ${hash.toUpperCase()}`, 'warning');
+      window.showToast(`Access Denied: You do not have permission to view ${baseRoute.toUpperCase()}`, 'warning');
     }
     navigate(defaultScreenForRole(userRole));
     return;
@@ -113,15 +119,15 @@ function _handleRoute() {
   document.querySelectorAll('.screen').forEach(s => s.classList.remove('screen--active'));
 
   // Activate target screen
-  const screenEl = document.getElementById(`screen-${hash}`);
+  const screenEl = document.getElementById(`screen-${baseRoute}`);
   if (screenEl) screenEl.classList.add('screen--active');
 
   // Mount the screen safely
   try {
-    matched.mountFn(screenEl);
+    matched.mountFn(screenEl, { baseRoute, fullHash });
   } catch (err) {
-    console.error(`[Router] Error mounting screen #${hash}:`, err);
-    renderScreenCrashFallback(screenEl, hash, err);
+    console.error(`[Router] Error mounting screen #${baseRoute}:`, err);
+    renderScreenCrashFallback(screenEl, baseRoute, err);
   }
 
   // Ensure global UI shell elements (sidebar, top-header) adapt immediately to active route
@@ -131,6 +137,6 @@ function _handleRoute() {
 
   // Update sidebar nav active state
   document.querySelectorAll('.sidebar__nav-link').forEach(link => {
-    link.classList.toggle('sidebar__nav-link--active', link.dataset.route === hash);
+    link.classList.toggle('sidebar__nav-link--active', link.dataset.route === baseRoute);
   });
 }

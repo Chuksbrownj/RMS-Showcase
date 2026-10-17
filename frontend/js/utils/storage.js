@@ -105,16 +105,38 @@ function internalSet(key, value) {
 
 function emergencyPrune() {
   if (typeof localStorage === 'undefined') return;
-  // Aggressively trim
-  ['rms_staff_audit_log', 'rms_notifications_persist'].forEach(key => {
-    try {
-      const val = localStorage.getItem(key);
-      if (val) {
-        // Cut to 50 on emergency
-        localStorage.setItem(key, pruneArray(val, 50));
-      }
-    } catch(e) {}
-  });
+  // Aggressively trim bounded logs and lists to free up quota immediately
+  try {
+    const auditVal = localStorage.getItem('rms_staff_audit_log');
+    if (auditVal) localStorage.setItem('rms_staff_audit_log', pruneArray(auditVal, 50));
+  } catch(e) {}
+
+  try {
+    const notifVal = localStorage.getItem('rms_notifications_persist');
+    if (notifVal) localStorage.setItem('rms_notifications_persist', pruneArray(notifVal, 30));
+  } catch(e) {}
+
+  try {
+    const txVal = localStorage.getItem('rms_transactions');
+    if (txVal) {
+      // Cut settled transactions to 50 (never prune PENDING or HELD orders)
+      localStorage.setItem('rms_transactions', pruneArray(txVal, 50, (tx) => {
+        const st = tx && tx.status ? tx.status.toUpperCase() : '';
+        return st !== 'PENDING' && st !== 'HELD';
+      }));
+    }
+  } catch(e) {}
+
+  try {
+    const kdsVal = localStorage.getItem('rms_kds_tickets');
+    if (kdsVal) {
+      // Cut settled KDS tickets to 30 (never prune active/in-progress tickets)
+      localStorage.setItem('rms_kds_tickets', pruneArray(kdsVal, 30, (ticket) => {
+        const st = ticket && ticket.status ? ticket.status.toUpperCase() : '';
+        return st === 'COMPLETED' || st === 'REJECTED' || st === 'CANCELLED';
+      }));
+    }
+  } catch(e) {}
 }
 
 export function safeSetStorage(key, value) {

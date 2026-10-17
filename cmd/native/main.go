@@ -35,6 +35,7 @@ import (
 	"github.com/officialmsc/rms/internal/database"
 	"github.com/officialmsc/rms/internal/diagnostic"
 	"github.com/officialmsc/rms/internal/license"
+	"github.com/officialmsc/rms/internal/logger"
 	"github.com/officialmsc/rms/internal/middleware"
 	"github.com/officialmsc/rms/internal/orders"
 	"github.com/officialmsc/rms/internal/poledisplay"
@@ -272,6 +273,7 @@ func launchBrowser(url string, quit chan<- os.Signal, isCFD bool) {
 	// Full application lockdown: disable context menu, inspect, copy & paste
 	w.Init(`
 		(function() {
+			window.__RMS_NATIVE_CONTAINER = true;
 			document.addEventListener('contextmenu', function(e) { e.preventDefault(); return false; }, true);
 			document.addEventListener('copy', function(e) { e.preventDefault(); return false; }, true);
 			document.addEventListener('cut', function(e) { e.preventDefault(); return false; }, true);
@@ -502,36 +504,28 @@ func main() {
 	// Setup structured JSON logger — log to file only. The app runs windowless,
 	// so this file is the ONLY record of what happened; open it in Notepad when
 	// troubleshooting. Every startup writes its own path as the first line.
-	openAppend := func(path string) *os.File {
-		if dir := filepath.Dir(path); dir != "" && dir != "." {
-			if mkErr := os.MkdirAll(dir, 0755); mkErr != nil {
-				return nil
-			}
-		}
-		f, openErr := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0666)
-		if openErr != nil {
-			return nil
-		}
-		return f
-	}
+	// Setup structured JSON logger with automatic log rotation (10MB max, retain 3 historical archives).
+	// Unbounded log files degrade disk performance on POS hardware.
+	const maxLogSize = 10 * 1024 * 1024 // 10MB
+	const maxLogBackups = 3
 
 	logPath := absFromExe("rms_server.log")
-	logFile := openAppend(logPath)
-	if logFile == nil {
+	rotWriter, err := logger.NewRotatingLogWriter(logPath, maxLogSize, maxLogBackups)
+	if err != nil {
 		// Read-only install folder (e.g. Program Files) — fall back to the
 		// per-user app data folder so errors are never silently discarded.
 		if cfgDir, cerr := os.UserConfigDir(); cerr == nil {
 			fallback := filepath.Join(cfgDir, "RMS", "rms_server.log")
-			if f := openAppend(fallback); f != nil {
-				logFile, logPath = f, fallback
+			if fw, ferr := logger.NewRotatingLogWriter(fallback, maxLogSize, maxLogBackups); ferr == nil {
+				rotWriter, logPath = fw, fallback
 			}
 		}
 	}
 
 	var logWriter io.Writer = io.Discard
-	if logFile != nil {
-		defer logFile.Close()
-		logWriter = logFile
+	if rotWriter != nil {
+		defer rotWriter.Close()
+		logWriter = rotWriter
 	}
 
 	jsonHandler := slog.NewJSONHandler(logWriter, &slog.HandlerOptions{
@@ -543,8 +537,8 @@ func main() {
 	log.SetOutput(slog.NewLogLogger(jsonHandler, slog.LevelInfo).Writer())
 	log.SetFlags(0) // Remove standard log timestamps since slog provides them
 
-	if logFile != nil {
-		log.Printf("[RMS] Log file: %s", logPath)
+	if rotWriter != nil {
+		log.Printf("[RMS] Rotating log file initialized: %s (max %d MB, %d backups)", logPath, maxLogSize/(1024*1024), maxLogBackups)
 	}
 
 	cfg := config.Load()

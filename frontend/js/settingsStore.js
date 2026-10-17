@@ -247,7 +247,7 @@ class SettingsStore {
               carouselImages: (Array.isArray(parsed.cfd?.carouselImages)
                 ? parsed.cfd.carouselImages
                 : DEFAULT_SETTINGS.cfd.carouselImages
-              ).map(img => (img && !img.type ? { ...img, type: this.inferMediaType(img.url) } : img)),
+              ).map(img => (img && typeof img === 'object' && !img.type ? { ...img, type: this.inferMediaType(img.url) } : img)),
               bankAccounts: Array.isArray(parsed.cfd?.bankAccounts) && parsed.cfd.bankAccounts.length > 0 ? parsed.cfd.bankAccounts : DEFAULT_SETTINGS.cfd.bankAccounts,
             },
           };

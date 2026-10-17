@@ -218,6 +218,42 @@
           <button type="button" id="theme-toggle-btn"  class="theme-toggle-btn" title="Toggle Light/Dark Theme" aria-label="Toggle Light/Dark Theme">
           <span id="theme-toggle-icon" class="material-symbols-outlined theme-icon">light_mode</span>
         </button>
+
+        <!-- Printer & Hardware Status Header Badge -->
+        <div id="header-printer-status" class="header-printer-status" style="position:relative; display:flex; align-items:center; margin-left:8px;">
+          <button type="button" id="header-printer-btn" class="header-printer-btn" title="Printers & Hardware Status" aria-label="Printer Status" style="display:inline-flex; align-items:center; gap:6px; background:var(--color-surface-container-low, rgba(0,0,0,0.04)); border:1px solid var(--color-surface-container-high, rgba(0,0,0,0.08)); padding:6px 10px; border-radius:20px; cursor:pointer; color:var(--color-on-surface, #1f2937); transition:all 0.2s ease;">
+            <span id="header-printer-dot" style="width:9px; height:9px; border-radius:50%; background:#10B981; box-shadow:0 0 6px rgba(16,185,129,0.6); display:inline-block; transition:all 0.3s cubic-bezier(0.4,0,0.2,1); flex-shrink:0;"></span>
+            <span class="material-symbols-outlined" style="font-size:18px; color:var(--color-on-surface-variant, #6b7280);">print</span>
+          </button>
+          
+          <!-- Dropdown Popover showing Station Health -->
+          <div id="header-printer-popover" style="display:none; position:absolute; top:calc(100% + 8px); right:0; width:340px; background:var(--color-surface, #ffffff); border:1px solid var(--color-surface-container-high, rgba(0,0,0,0.12)); border-radius:12px; box-shadow:0 12px 30px rgba(0,0,0,0.18); z-index:100000; overflow:hidden;">
+            <div style="padding:12px 14px; border-bottom:1px solid var(--color-surface-container-high, rgba(0,0,0,0.08)); display:flex; justify-content:space-between; align-items:center; background:var(--color-surface-container-low, rgba(0,0,0,0.02));">
+              <div style="display:flex; align-items:center; gap:6px;">
+                <span class="material-symbols-outlined" style="font-size:18px; color:var(--color-primary, #2563eb);">print</span>
+                <span id="header-printer-popover-title" style="font-weight:700; font-size:12px; color:var(--color-on-surface, #111827);">Printers &amp; Hardware</span>
+              </div>
+              <button type="button" id="header-printer-refresh-btn" title="Check connection now" style="background:transparent; border:none; cursor:pointer; padding:4px; display:flex; align-items:center; justify-content:center; border-radius:6px; color:var(--color-on-surface-variant, #6b7280);">
+                <span class="material-symbols-outlined" style="font-size:16px;">refresh</span>
+              </button>
+            </div>
+            
+            <div id="header-printer-stations-list" style="padding:10px 14px; display:flex; flex-direction:column; gap:8px; max-height:360px; overflow-y:auto;">
+              <!-- Dynamic configured printers for active workspace with individual test buttons -->
+            </div>
+
+            <div id="header-printer-queue-bar" style="display:none; padding:8px 14px; background:rgba(245,158,11,0.1); border-top:1px solid rgba(245,158,11,0.2); font-size:11px; color:#b45309; font-weight:600; align-items:center; gap:6px;">
+              <span class="material-symbols-outlined" style="font-size:16px;">hourglass_top</span>
+              <span id="header-printer-queue-text">1 job pending in queue</span>
+            </div>
+
+            <div style="padding:8px 14px; border-top:1px solid var(--color-surface-container-high, rgba(0,0,0,0.06)); background:var(--color-surface-container-lowest, #fafafa); display:flex; justify-content:space-between; align-items:center;">
+              <span id="header-printer-ws-label" style="font-size:11px; font-weight:600; color:var(--color-on-surface-variant, #6b7280);">Workspace: Restaurant</span>
+              <a href="#/settings?tab=hardware" id="header-printer-manage-link" style="font-size:11px; font-weight:700; color:var(--color-primary, #2563eb); text-decoration:none; display:inline-flex; align-items:center; gap:3px;">Manage Settings &rarr;</a>
+            </div>
+          </div>
+        </div>
+
         <div id="offline-indicator" style="display:none; align-items:center; gap:6px; background:#FEE2E2; color:#DC2626; padding:6px 12px; border-radius:20px; font-weight:700; font-size:12px; margin-left:12px; border:1px solid #FCA5A5;" title="No fear, you dey offline mode now. Be patient  you no say 9ja we dey!">
           <span class="material-symbols-outlined" style="font-size:16px;">cloud_off</span>
           Offline

@@ -27,6 +27,7 @@ import (
 	"github.com/officialmsc/rms/internal/database"
 	"github.com/officialmsc/rms/internal/diagnostic"
 	"github.com/officialmsc/rms/internal/license"
+	"github.com/officialmsc/rms/internal/logger"
 	"github.com/officialmsc/rms/internal/middleware"
 	"github.com/officialmsc/rms/internal/orders"
 	"github.com/officialmsc/rms/internal/printer"
@@ -97,11 +98,11 @@ func main() {
 		os.Setenv("CLOUDFLARED_EXE", cfPath)
 	}
 
-	// Setup file logger
-	logFile, err := os.OpenFile("rms_server.log", os.O_RDWR|os.O_CREATE|os.O_APPEND, 0666)
+	// Setup file logger with automatic log rotation (10MB max, retain 3 historical archives).
+	logWriter, err := logger.NewRotatingLogWriter("rms_server.log", 10*1024*1024, 3)
 	if err == nil {
-		defer logFile.Close()
-		log.SetOutput(io.MultiWriter(os.Stdout, logFile))
+		defer logWriter.Close()
+		log.SetOutput(io.MultiWriter(os.Stdout, logWriter))
 	} else {
 		log.Printf("[RMS] Warning: could not open log file: %v", err)
 	}

@@ -42,6 +42,18 @@ async function apiFetch(endpoint, options = {}) {
   return res.json().catch(() => null);
 }
 let activeTab = 'general';
+
+export function openSettingsTab(tabName) {
+  const validTabs = ['general', 'receipts', 'cfd', 'hardware', 'diagnostics', 'cloud'];
+  if (validTabs.includes(tabName)) {
+    activeTab = tabName;
+    try {
+      sessionStorage.setItem('rms_settings_active_tab', tabName);
+      localStorage.setItem('rms_current_route', `settings?tab=${tabName}`);
+    } catch (_) {}
+    window.location.hash = `#/settings?tab=${tabName}`;
+  }
+}
 let isEditModalOpen = false;
 let activeEditPrinter = null;
 let selectedGeneralWorkspace = (getWorkspaceId() && getWorkspaceId() !== 'ALL') ? getWorkspaceId() : 'RESTAURANT';
@@ -51,6 +63,24 @@ export async function mountSettings(el) {
     unsubscribe();
     unsubscribe = null;
   }
+
+  try {
+    const hash = window.location.hash || '';
+    const queryPart = hash.includes('?') ? hash.split('?')[1] : '';
+    const params = new URLSearchParams(queryPart);
+    const requestedTab = params.get('tab');
+    const validTabs = ['general', 'receipts', 'cfd', 'hardware', 'diagnostics', 'cloud'];
+    if (requestedTab && validTabs.includes(requestedTab.toLowerCase())) {
+      activeTab = requestedTab.toLowerCase();
+      sessionStorage.setItem('rms_settings_active_tab', activeTab);
+      localStorage.setItem('rms_current_route', `settings?tab=${activeTab}`);
+    } else {
+      const savedTab = sessionStorage.getItem('rms_settings_active_tab');
+      if (savedTab && validTabs.includes(savedTab)) {
+        activeTab = savedTab;
+      }
+    }
+  } catch (_) {}
 
   selectedGeneralWorkspace = (getWorkspaceId() && getWorkspaceId() !== 'ALL') ? getWorkspaceId() : (selectedGeneralWorkspace || 'RESTAURANT');
 
@@ -1635,6 +1665,11 @@ function bindEvents(el) {
   el.querySelectorAll('[data-settings-tab]').forEach(btn => {
     btn.addEventListener('click', () => {
       activeTab = btn.dataset.settingsTab;
+      try {
+        sessionStorage.setItem('rms_settings_active_tab', activeTab);
+        history.replaceState(null, '', `#/settings?tab=${activeTab}`);
+        localStorage.setItem('rms_current_route', `settings?tab=${activeTab}`);
+      } catch (_) {}
       el.querySelectorAll('[data-settings-tab]').forEach(b => {
         const isActive = b.dataset.settingsTab === activeTab;
         b.classList.toggle('settings-tab-btn--active', isActive);

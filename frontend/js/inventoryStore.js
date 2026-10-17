@@ -319,29 +319,32 @@ class InventoryStore {
       if (data) {
         const parsed = JSON.parse(data);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          // Normalize and fix any items with missing/0 prices from old localStorage data
-          return parsed.map(item => {
-            // Handle legacy field names: 'price' → 'sellingPrice', 'cost' → 'costPrice'
-            if ((!item.sellingPrice || item.sellingPrice <= 0) && item.price > 0) {
-              item.sellingPrice = item.price;
-            }
-            if ((!item.costPrice || item.costPrice <= 0) && item.cost > 0) {
-              item.costPrice = item.cost;
-            }
-            // Auto-calculate selling price from cost if missing
-            if ((!item.sellingPrice || item.sellingPrice <= 0) && !item.isRawIngredient && item.productGroup !== 'RAW_INGREDIENTS') {
-              item.sellingPrice = item.costPrice > 0
-                ? Math.round(item.costPrice * 1.5 * 100) / 100
-                : 1.00;
-            }
-            if (!item.costPrice || item.costPrice <= 0) {
-              item.costPrice = 0.50;
-            }
-            // Ensure IDs exist
-            if (!item.id && item.item_id) item.id = item.item_id;
-            if (!item.item_id && item.id) item.item_id = item.id;
-            return item;
-          });
+          const validItems = parsed.filter(item => item && typeof item === 'object');
+          if (validItems.length > 0) {
+            // Normalize and fix any items with missing/0 prices from old localStorage data
+            return validItems.map(item => {
+              // Handle legacy field names: 'price' → 'sellingPrice', 'cost' → 'costPrice'
+              if ((!item.sellingPrice || item.sellingPrice <= 0) && item.price > 0) {
+                item.sellingPrice = item.price;
+              }
+              if ((!item.costPrice || item.costPrice <= 0) && item.cost > 0) {
+                item.costPrice = item.cost;
+              }
+              // Auto-calculate selling price from cost if missing
+              if ((!item.sellingPrice || item.sellingPrice <= 0) && !item.isRawIngredient && item.productGroup !== 'RAW_INGREDIENTS') {
+                item.sellingPrice = item.costPrice > 0
+                  ? Math.round(item.costPrice * 1.5 * 100) / 100
+                  : 1.00;
+              }
+              if (!item.costPrice || item.costPrice <= 0) {
+                item.costPrice = 0.50;
+              }
+              // Ensure IDs exist
+              if (!item.id && item.item_id) item.id = item.item_id;
+              if (!item.item_id && item.id) item.item_id = item.id;
+              return item;
+            });
+          }
         }
       }
     } catch (err) {

@@ -1,13 +1,31 @@
 // Service Worker Registration
-if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').then(registration => {
-      console.log('SW registered: ', registration.scope);
-    }).catch(registrationError => {
-      console.log('SW registration failed: ', registrationError);
-    });
-  });
-}
+(function() {
+  var isNativeDesktop = !!(
+    (window.chrome && window.chrome.webview) ||
+    window.__RMS_NATIVE_CONTAINER ||
+    (new URLSearchParams(window.location.search).get('is_epos') === '1') ||
+    (/localhost|127\.0\.0\.1/.test(window.location.hostname) && /Edg\//.test(navigator.userAgent) && /WebView/i.test(navigator.userAgent))
+  );
+
+  if ('serviceWorker' in navigator) {
+    if (isNativeDesktop) {
+      // In native desktop mode, unregister any service workers to ensure freshly compiled native assets are always used
+      navigator.serviceWorker.getRegistrations().then(function(registrations) {
+        for (var i = 0; i < registrations.length; i++) {
+          registrations[i].unregister();
+        }
+      }).catch(function() {});
+    } else {
+      window.addEventListener('load', function() {
+        navigator.serviceWorker.register('/sw.js').then(function(registration) {
+          console.log('SW registered: ', registration.scope);
+        }).catch(function(registrationError) {
+          console.log('SW registration failed: ', registrationError);
+        });
+      });
+    }
+  }
+})();
 
 // Theme Pre-Hydration (Prevents FOUC)
 //
@@ -101,6 +119,28 @@ window.clearAppCacheAndReload = function() {
   ]).then(go, go);
 };
 
+function isOperationalError(err) {
+  if (!err) return true;
+  var msg = (err && err.message) ? err.message : String(err);
+  var lower = msg.toLowerCase();
+  return (
+    lower.indexOf('failed to fetch') !== -1 ||
+    lower.indexOf('networkerror') !== -1 ||
+    lower.indexOf('network request failed') !== -1 ||
+    lower.indexOf('abort') !== -1 ||
+    lower.indexOf('load failed') !== -1 ||
+    lower.indexOf('notallowederror') !== -1 ||
+    lower.indexOf('play() failed') !== -1 ||
+    lower.indexOf('resizeobserver') !== -1 ||
+    lower.indexOf('printer') !== -1 ||
+    lower.indexOf('usb') !== -1 ||
+    lower.indexOf('serial') !== -1 ||
+    lower.indexOf('timeout') !== -1 ||
+    lower.indexOf('econnrefused') !== -1 ||
+    lower.indexOf('connection refused') !== -1
+  );
+}
+
 window.__showBootCrash = function(err) {
   if (document.getElementById('rms-crash-overlay')) return;
   var msg = (err && err.message) || String(err || 'Unknown startup error');
@@ -109,10 +149,13 @@ window.__showBootCrash = function(err) {
   div.style.cssText = 'position:fixed;inset:0;z-index:999999;background:#121212;display:flex;align-items:center;justify-content:center;padding:24px;font-family:sans-serif;color:#fff;';
   div.innerHTML = '<div style="background:#1E1E1E;border:1px solid rgba(255,107,53,0.4);border-radius:20px;padding:36px 32px;max-width:520px;width:100%;text-align:center;box-shadow:0 20px 60px rgba(0,0,0,0.8);">' +
     '<div style="width:64px;height:64px;border-radius:50%;background:rgba(255,107,53,0.15);display:flex;align-items:center;justify-content:center;margin:0 auto 16px;font-size:32px;color:#FF6B35;">⚠️</div>' +
-    '<h2 style="font-size:20px;margin-bottom:8px;">Application Startup Error</h2>' +
-    '<p style="font-size:13px;color:#a1a1aa;line-height:1.6;margin-bottom:16px;">The application encountered an error while hydrating state. Clear the local cache to restore standard operation.</p>' +
+    '<h2 style="font-size:20px;margin-bottom:8px;">Application Error Encountered</h2>' +
+    '<p style="font-size:13px;color:#a1a1aa;line-height:1.6;margin-bottom:16px;">The application encountered an unexpected runtime issue. You can reload or clear the local cache to restore standard operation.</p>' +
     '<div style="background:#141414;border:1px solid rgba(255,255,255,0.08);border-radius:10px;padding:12px;font-family:monospace;font-size:11px;color:#ffb4ab;margin-bottom:20px;text-align:left;word-break:break-all;">' + msg + '</div>' +
+    '<div style="display:flex;flex-direction:column;gap:10px;">' +
     '<button id="crash-reload-btn" style="background:#FFB703;color:#412d00;border:none;border-radius:12px;padding:14px 24px;font-size:14px;font-weight:700;cursor:pointer;width:100%;">Clear App Cache &amp; Reload</button>' +
+    '<button id="crash-retry-btn" style="background:rgba(255,255,255,0.08);color:#fff;border:1px solid rgba(255,255,255,0.15);border-radius:12px;padding:12px 24px;font-size:13px;font-weight:600;cursor:pointer;width:100%;">Reload Application</button>' +
+    '</div>' +
     '</div>';
   document.body ? document.body.appendChild(div) : document.documentElement.appendChild(div);
   
@@ -120,15 +163,31 @@ window.__showBootCrash = function(err) {
   if (btn) {
     btn.addEventListener('click', window.clearAppCacheAndReload);
   }
+  var retryBtn = document.getElementById('crash-retry-btn');
+  if (retryBtn) {
+    retryBtn.addEventListener('click', function() { window.location.reload(); });
+  }
 };
 
 window.addEventListener('error', function(e) {
   if (e.target && e.target.tagName && e.target.tagName !== 'SCRIPT') return;
+  if (isOperationalError(e.error || e.message)) {
+    console.warn('[RMS Non-fatal Script Error]:', e.error || e.message);
+    return;
+  }
   window.__showBootCrash(e.error || e.message);
 });
 
 window.addEventListener('unhandledrejection', function(e) {
-  if (e.reason && String(e.reason).includes('Failed to fetch')) return;
+  if (isOperationalError(e.reason)) {
+    console.warn('[RMS Non-fatal Promise Rejection]:', e.reason);
+    return;
+  }
+  // Once the app has booted, do not take down the entire POS UI for background promise failures
+  if (window.__RMS_APP_BOOTED) {
+    console.warn('[RMS Background Promise Rejection]:', e.reason);
+    return;
+  }
   window.__showBootCrash(e.reason);
 });
 

@@ -2221,20 +2221,40 @@ function renderGenerateRosterModal() {
         </div>
       </div>
 
-      <!-- Target Off-Days per Week -->
-      <div style="background:var(--color-surface-container-lowest); border:1px solid var(--color-surface-container-high); border-radius:12px; padding:12px 14px; display:flex; align-items:center; justify-content:space-between; gap:16px;">
-        <div>
-          <div style="font-size:13px; font-weight:700; color:var(--color-on-surface); display:flex; align-items:center; gap:6px;">
-            <span class="material-symbols-outlined" style="font-size:18px; color:#FFB703;">event_available</span>
-            Target Off-Days per Week
+      <!-- Target Off-Days & Max Hours per Week -->
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+        <!-- Target Off-Days -->
+        <div style="background:var(--color-surface-container-lowest); border:1px solid var(--color-surface-container-high); border-radius:12px; padding:12px 14px; display:flex; align-items:center; justify-content:space-between; gap:10px;">
+          <div>
+            <div style="font-size:13px; font-weight:700; color:var(--color-on-surface); display:flex; align-items:center; gap:6px;">
+              <span class="material-symbols-outlined" style="font-size:18px; color:#FFB703;">event_available</span>
+              Off-Days / Week
+            </div>
+            <div class="text-label-md text-on-surface-variant" style="font-size:11px; margin-top:2px;">
+              Min days off (e.g. 2 off = 5 work)
+            </div>
           </div>
-          <div class="text-label-md text-on-surface-variant" style="font-size:11px; margin-top:2px;">
-            Enforces working limits (e.g. 2 off-days = 5 working days max per week).
+          <div style="display:flex; align-items:center; gap:6px;">
+            <input type="number" id="roster-off-days" class="input" value="${staffStore.state.rosterTargetOffDays !== undefined ? staffStore.state.rosterTargetOffDays : 2}" min="0" max="6" style="width:58px; text-align:center; font-weight:700; font-size:14px; color-scheme:dark;">
+            <span style="font-size:11px; color:var(--color-on-surface-variant);">days</span>
           </div>
         </div>
-        <div style="display:flex; align-items:center; gap:8px;">
-          <input type="number" id="roster-off-days" class="input" value="${staffStore.state.rosterTargetOffDays !== undefined ? staffStore.state.rosterTargetOffDays : 2}" min="0" max="6" style="width:72px; text-align:center; font-weight:700; font-size:14px; color-scheme:dark;">
-          <span style="font-size:12px; color:var(--color-on-surface-variant);">days</span>
+
+        <!-- Max Hours per Week -->
+        <div style="background:var(--color-surface-container-lowest); border:1px solid var(--color-surface-container-high); border-radius:12px; padding:12px 14px; display:flex; align-items:center; justify-content:space-between; gap:10px;">
+          <div>
+            <div style="font-size:13px; font-weight:700; color:var(--color-on-surface); display:flex; align-items:center; gap:6px;">
+              <span class="material-symbols-outlined" style="font-size:18px; color:#FFB703;">schedule</span>
+              Max Hours / Week
+            </div>
+            <div class="text-label-md text-on-surface-variant" style="font-size:11px; margin-top:2px;">
+              Cap before overtime trigger
+            </div>
+          </div>
+          <div style="display:flex; align-items:center; gap:6px;">
+            <input type="number" id="roster-max-hours" class="input" value="${staffStore.state.rosterTargetMaxHours !== undefined ? staffStore.state.rosterTargetMaxHours : 40}" min="1" max="168" style="width:58px; text-align:center; font-weight:700; font-size:14px; color-scheme:dark;">
+            <span style="font-size:11px; color:var(--color-on-surface-variant);">hrs</span>
+          </div>
         </div>
       </div>
 
@@ -2323,7 +2343,7 @@ function renderGenerateRosterModal() {
         <span class="material-symbols-outlined" style="color:var(--color-primary-container); font-size:20px; margin-top:1px;">info</span>
         <p class="text-body-sm text-on-surface-variant" style="line-height:1.6;">
           The generator assigns active staff to enabled shift blocks with their custom start/end times.
-          It enforces a 40-hour weekly cap per employee and prevents double-booking.
+          It enforces your configured weekly hours and off-days limits per employee and prevents double-booking.
         </p>
       </div>
 
@@ -3049,7 +3069,13 @@ function bindModalEvents(card, type, data) {
       // Persist the selected off-days setting
       staffStore.setRosterTargetOffDays(targetOffDays);
 
-      const newSchedule = generateRoster(start, end, allEmployees, selectedRoles, shiftConfigs, targetOffDays, activeWs);
+      const maxHoursRaw = parseInt(card.querySelector('#roster-max-hours')?.value, 10);
+      const targetMaxHours = isNaN(maxHoursRaw) ? 40 : Math.max(1, Math.min(168, maxHoursRaw));
+      
+      // Persist the selected weekly max hours setting
+      staffStore.setRosterTargetMaxHours(targetMaxHours);
+
+      const newSchedule = generateRoster(start, end, allEmployees, selectedRoles, shiftConfigs, targetOffDays, activeWs, targetMaxHours);
 
       // Task 1: Stamp workspace_id on every generated shift so they stay scoped.
       if (activeWs) {
