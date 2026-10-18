@@ -780,6 +780,12 @@ func (s *sqliteDB) seed() error {
 	s.db.Exec(`UPDATE inventory SET name = 'UJ G&T Cocktail' WHERE item_id = 'item_gintonic_01'`)
 	s.db.Exec(`UPDATE inventory SET name = 'UJ Negroni' WHERE item_id = 'cocktail_01'`)
 
+	// Clean up poisoned scoped settingsByWorkspace keys so they don't overwrite workspace settings
+	s.db.Exec(`DELETE FROM settings WHERE key IN ('RESTAURANT.settingsByWorkspace', 'BAR_GRILL.settingsByWorkspace', 'RESTAURANT.workspaces', 'BAR_GRILL.workspaces')`)
+	// Clean up legacy "Midnight" bank details from BAR_GRILL so user changes take clean effect
+	s.db.Exec(`UPDATE settings SET value = REPLACE(value, 'Midnight Service Ltd', 'UJ Bar & Grill Ltd') WHERE value LIKE '%Midnight Service Ltd%'`)
+	s.db.Exec(`UPDATE settings SET value = REPLACE(value, 'Midnight Bank', 'Zenith Bank PLC') WHERE value LIKE '%Midnight Bank%'`)
+
 	setupOrderCentricTables(s.db)
 
 	log.Println("[DB] Seeded default staff members, inventory, and settings successfully")
@@ -1815,7 +1821,7 @@ func (s *sqliteDB) UpdateSettings(settings map[string]interface{}) error {
 }
 
 // workspaceSpecificKeys defines which setting keys can differ per workspace.
-// Hardware and CFD core engine settings remain global, while store profile and banking are scoped per workspace.
+// Hardware core engine settings remain global, while store profile, CFD, and banking are scoped per workspace.
 var workspaceSpecificKeys = map[string]bool{
 	"tax_rate":                true,
 	"tax_inclusive":           true,
@@ -1839,17 +1845,19 @@ var workspaceSpecificKeys = map[string]bool{
 	"account_number": true,
 	"bankDetails":    true,
 	"bank_details":   true,
+	"bankAccounts":   true,
+	"bank_accounts":  true,
 	"business_logo":  true,
 	"businessLogo":   true,
-	// Full workspace settings blob sent by the frontend
-	"workspaces":          true,
-	"settingsByWorkspace": true,
+	"cfd":            true,
+	// Note: workspaces and settingsByWorkspace MUST NOT be in workspaceSpecificKeys
+	// because they are the root container for ALL workspaces, not a single workspace.
 }
 
 // GetSettingsScoped returns settings merged for the given workspace scope.
 //   - All global (unprefixed) keys are returned as the base.
 //   - Workspace-specific keys stored as "WORKSPACE_ID.key" are overlaid on top.
-//   - Empty scopeWorkspace returns only global keys (consolidated view).
+//   - Empty scopeWorkspace returns global keys and all workspace-prefixed keys (consolidated view).
 func (s *sqliteDB) GetSettingsScoped(scopeWorkspace string) (map[string]interface{}, error) {
 	rows, err := s.db.Query(`SELECT key, value FROM settings`)
 	if err != nil {
@@ -1873,24 +1881,81 @@ func (s *sqliteDB) GetSettingsScoped(scopeWorkspace string) (map[string]interfac
 		if jsonErr := json.Unmarshal([]byte(v), &parsed); jsonErr != nil {
 			parsed = v
 		}
+
+		// Always keep all keys in result so workspace-prefixed keys (e.g. RESTAURANT.cfd, BAR_GRILL.cfd)
+		// are accessible to downstream logic
+		result[k] = parsed
+
 		if wsPrefix != "" && strings.HasPrefix(k, wsPrefix) {
 			// Workspace-specific override: strip prefix, collect for overlay
 			baseKey := strings.TrimPrefix(k, wsPrefix)
 			wsOverrides[baseKey] = parsed
-		} else if !strings.Contains(k, ".") {
-			// Global (unprefixed) key — always include
-			result[k] = parsed
 		}
-		// Keys with a different workspace prefix are silently skipped
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 
-	// Overlay workspace-specific values on top of globals
+	// Overlay workspace-specific values on top of globals for the requested workspace
 	for k, v := range wsOverrides {
-		result[k] = v
+		if k != "settingsByWorkspace" && k != "workspaces" {
+			result[k] = v
+		}
 	}
+
+	// Ensure settingsByWorkspace map in result reflects the latest workspace overrides for all workspaces
+	var sw map[string]interface{}
+	if existing, ok := result["settingsByWorkspace"].(map[string]interface{}); ok {
+		sw = existing
+	} else {
+		sw = make(map[string]interface{})
+	}
+	for _, ws := range []string{"RESTAURANT", "BAR_GRILL"} {
+		var wsMap map[string]interface{}
+		if existingWs, okExisting := sw[ws].(map[string]interface{}); okExisting {
+			wsMap = existingWs
+		} else {
+			wsMap = make(map[string]interface{})
+		}
+		if cfdVal, okCfd := result[ws+".cfd"]; okCfd {
+			wsMap["cfd"] = cfdVal
+		}
+		if bdVal, okBd := result[ws+".bankDetails"]; okBd {
+			wsMap["bankDetails"] = bdVal
+		}
+		if accNum, okNum := result[ws+".account_number"]; okNum {
+			wsMap["accountNumber"] = accNum
+			if bd, ok := wsMap["bankDetails"].(map[string]interface{}); ok {
+				bd["accountNumber"] = accNum
+			}
+		}
+		if bName, okName := result[ws+".bank_name"]; okName {
+			wsMap["bankName"] = bName
+			if bd, ok := wsMap["bankDetails"].(map[string]interface{}); ok {
+				bd["bankName"] = bName
+			}
+		}
+		if accName, okAccName := result[ws+".account_name"]; okAccName {
+			wsMap["accountName"] = accName
+			if bd, ok := wsMap["bankDetails"].(map[string]interface{}); ok {
+				bd["accountName"] = accName
+			}
+		}
+		if bName, okBn := result[ws+".business_name"]; okBn {
+			wsMap["businessName"] = bName
+		}
+		if ph, okPh := result[ws+".phone"]; okPh {
+			wsMap["phone"] = ph
+		}
+		if em, okEm := result[ws+".email"]; okEm {
+			wsMap["email"] = em
+		}
+		if logo, okLogo := result[ws+".business_logo"]; okLogo {
+			wsMap["businessLogo"] = logo
+		}
+		sw[ws] = wsMap
+	}
+	result["settingsByWorkspace"] = sw
 
 	log.Printf("[DB] GetSettingsScoped: scope=%q, total=%d keys (%d workspace overrides)", scopeWorkspace, len(result), len(wsOverrides))
 	return result, nil
@@ -1909,17 +1974,75 @@ func (s *sqliteDB) UpdateSettingsScoped(scopeWorkspace string, settings map[stri
 	}
 	defer dbTx.Rollback() //nolint
 
-	for k, v := range settings {
-		encoded, err := json.Marshal(v)
+	saveKey := func(key string, val interface{}) error {
+		encoded, err := json.Marshal(val)
 		if err != nil {
-			return fmt.Errorf("settings: marshal %q: %w", k, err)
+			return fmt.Errorf("settings: marshal %q: %w", key, err)
 		}
+		if _, err := dbTx.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)`, key, string(encoded)); err != nil {
+			return err
+		}
+		return nil
+	}
+
+	for k, v := range settings {
 		storageKey := k
 		if scopeWorkspace != "" && workspaceSpecificKeys[k] {
 			storageKey = scopeWorkspace + "." + k
 		}
-		if _, err := dbTx.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)`, storageKey, string(encoded)); err != nil {
+		if err := saveKey(storageKey, v); err != nil {
 			return err
+		}
+
+		// Explode settingsByWorkspace / workspaces so individual workspace keys are consistently updated
+		if k == "settingsByWorkspace" || k == "workspaces" {
+			if sw, ok := v.(map[string]interface{}); ok {
+				for wsKey, wsVal := range sw {
+					wsMap, okMap := wsVal.(map[string]interface{})
+					if !okMap {
+						continue
+					}
+					for prop, propVal := range wsMap {
+						if workspaceSpecificKeys[prop] {
+							if err := saveKey(wsKey+"."+prop, propVal); err != nil {
+								return err
+							}
+						}
+					}
+					if bd, okBd := wsMap["bankDetails"].(map[string]interface{}); okBd {
+						if err := saveKey(wsKey+".bankDetails", bd); err != nil {
+							return err
+						}
+						if bName, ok := bd["bankName"]; ok {
+							_ = saveKey(wsKey+".bank_name", bName)
+						}
+						if accNum, ok := bd["accountNumber"]; ok {
+							_ = saveKey(wsKey+".account_number", accNum)
+						}
+						if accName, ok := bd["accountName"]; ok {
+							_ = saveKey(wsKey+".account_name", accName)
+						}
+					}
+					if cfdVal, okCfd := wsMap["cfd"].(map[string]interface{}); okCfd {
+						if err := saveKey(wsKey+".cfd", cfdVal); err != nil {
+							return err
+						}
+						if bAccs, okAccs := cfdVal["bankAccounts"].([]interface{}); okAccs && len(bAccs) > 0 {
+							if firstAcc, okFirst := bAccs[0].(map[string]interface{}); okFirst {
+								primaryBd := map[string]interface{}{
+									"bankName":      firstAcc["bankName"],
+									"accountNumber": firstAcc["accountNumber"],
+									"accountName":   firstAcc["accountName"],
+								}
+								_ = saveKey(wsKey+".bankDetails", primaryBd)
+								_ = saveKey(wsKey+".bank_name", firstAcc["bankName"])
+								_ = saveKey(wsKey+".account_number", firstAcc["accountNumber"])
+								_ = saveKey(wsKey+".account_name", firstAcc["accountName"])
+							}
+						}
+					}
+				}
+			}
 		}
 	}
 	return dbTx.Commit()

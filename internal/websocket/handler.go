@@ -72,12 +72,7 @@ func (h *Handler) Upgrade(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusUnauthorized, "missing auth token")
 	}
 
-	parsedToken, err := jwt.Parse(token, func(t *jwt.Token) (interface{}, error) {
-		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
-			return nil, jwt.ErrSignatureInvalid
-		}
-		return auth.GetJWTSecret(), nil
-	})
+	parsedToken, err := auth.ParseToken(token)
 
 	if err != nil || !parsedToken.Valid {
 		log.Printf("[WS Upgrade Error] token=%s error=%v", token, err)

@@ -149,10 +149,15 @@ public class MainActivity : Activity
     {
         _webView!.Settings.JavaScriptEnabled = true;
         _webView.Settings.DomStorageEnabled = true;
+        _webView.Settings.DatabaseEnabled = true;
         _webView.Settings.SetSupportMultipleWindows(false);
         _webView.Settings.MediaPlaybackRequiresUserGesture = false;
         _webView.Settings.UseWideViewPort = true;
         _webView.Settings.LoadWithOverviewMode = true;
+        _webView.Settings.CacheMode = CacheModes.Normal;
+
+        // Hardware acceleration for low-end EPOS / Android devices
+        _webView.SetLayerType(LayerType.Hardware, null);
 
         _webView.SetWebChromeClient(new WebChromeClient());
         _webView.SetWebViewClient(new RMSWebViewClient(this));
@@ -169,7 +174,7 @@ public class MainActivity : Activity
             EncryptAndSaveUrl(url);
         }
 
-        _webView.ClearCache(true);
+        // Retain local cache for blazing-fast subsequent launches on low-end APK hardware
         _webView.LoadUrl(url);
     }
 

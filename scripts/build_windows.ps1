@@ -12,24 +12,74 @@ if (-not (Test-Path "bin")) {
     New-Item -ItemType Directory -Force -Path "bin" | Out-Null
 }
 
-Write-Host "[1/2] Compiling standalone Windows Desktop application (cmd/native)..." -ForegroundColor Yellow
-# Flags:
-# -H windowsgui: Suppresses command prompt / console window (no server terminal appears)
-# -s -w: Strips debug symbols to reduce binary size and optimize performance
+# Ensure .env is copied to bin so binaries in bin/ always find the configuration and secrets
+if (Test-Path ".env") {
+    Copy-Item ".env" "bin\.env" -Force
+}
+
+Write-Host "[1/3] Compiling RMS-NATIVE.exe (server console visible on screen)..." -ForegroundColor Yellow
 go build -ldflags="-s -w" -o "bin\RMS-NATIVE.exe" ./cmd/native
 
 if ($LASTEXITCODE -ne 0) {
-    Write-Error "Build failed with exit code $LASTEXITCODE"
+    Write-Error "RMS-NATIVE build failed with exit code $LASTEXITCODE"
     exit $LASTEXITCODE
 }
 
-Write-Host "[2/2] Done! Native Desktop application 'bin\RMS-NATIVE.exe' created." -ForegroundColor Green
-Write-Host ""
-Write-Host "Application Features:" -ForegroundColor White
-Write-Host "  * No command prompt / server terminal pops up (-H windowsgui)" -ForegroundColor Gray
-Write-Host "  * Native Windows Desktop window (Microsoft Edge WebView2)" -ForegroundColor Gray
-Write-Host "  * Embedded frontend UI and SQLite engine" -ForegroundColor Gray
-Write-Host "  * Embedded application icon" -ForegroundColor Gray
-Write-Host ""
-Write-Host "Double click 'bin\RMS-NATIVE.exe' to launch the application." -ForegroundColor Cyan
+Write-Host "[2/3] Compiling rms-native-standalone.exe (server runs hidden, no console window)..." -ForegroundColor Yellow
+go build -ldflags="-H windowsgui -s -w" -o "bin\rms-native-standalone.exe" ./cmd/native
+
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "rms-native-standalone build failed with exit code $LASTEXITCODE"
+    exit $LASTEXITCODE
+}
+
+Write-Host "[3/5] Compiling client.exe (subsystem: windowsgui, no server/console window showing)..." -ForegroundColor Yellow
+go build -ldflags="-H windowsgui -s -w" -o "bin\client.exe" ./cmd/client
+
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "client.exe build failed with exit code $LASTEXITCODE"
+    exit $LASTEXITCODE
+}
+Copy-Item "bin\client.exe" "bin\RMS-Client.exe" -Force
+
+Write-Host "[4/5] Compiling rms-server.exe (headless dedicated server)..." -ForegroundColor Yellow
+go build -ldflags="-s -w" -o "bin\rms-server.exe" ./cmd/server
+
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "rms-server build failed with exit code $LASTEXITCODE"
+    exit $LASTEXITCODE
+}
+
+Write-Host "[5/5] Compiling Android APK for low-end tablets and EPOS handhelds..." -ForegroundColor Yellow
+dotnet build RMSWrapper\RMSWrapper.csproj -c Release | Out-Null
+
+$apkCandidates = @(
+    "RMSWrapper\bin\Release\net10.0-android\publish\com.companyname.RMSWrapper-Signed.apk",
+    "RMSWrapper\bin\Release\net10.0-android\com.companyname.RMSWrapper-Signed.apk",
+    "RMSWrapper\bin\Release\net10.0-android\android-arm64\publish\com.companyname.RMSWrapper-Signed.apk"
+)
+
+$apkFound = $false
+foreach ($apk in $apkCandidates) {
+    if (Test-Path $apk) {
+        Copy-Item $apk "bin\RMS-POS-Android.apk" -Force
+        Copy-Item $apk "bin\com.companyname.RMSWrapper-Signed.apk" -Force
+        $apkSizeMB = [math]::Round(((Get-Item "bin\RMS-POS-Android.apk").Length / 1MB), 2)
+        Write-Host "      Bundled Android APK to bin\RMS-POS-Android.apk ($apkSizeMB MB)" -ForegroundColor Green
+        $apkFound = $true
+        break
+    }
+}
+
+if (-not $apkFound) {
+    Write-Warning "Android APK file not found to copy to bin\"
+}
+
+Write-Host "Done! Applications created in bin\:" -ForegroundColor Green
+Write-Host "  * bin\RMS-NATIVE.exe             -> Server terminal window shows on screen" -ForegroundColor White
+Write-Host "  * bin\rms-native-standalone.exe  -> Server runs hidden, only RMS window shows" -ForegroundColor White
+Write-Host "  * bin\client.exe                 -> Remote EPOS register (No server/console showing)" -ForegroundColor White
+Write-Host "  * bin\rms-server.exe             -> Headless backend server" -ForegroundColor White
+Write-Host "  * bin\RMS-POS-Android.apk        -> Low-end Android APK with hardware acceleration" -ForegroundColor White
 Write-Host "=========================================" -ForegroundColor Cyan
+

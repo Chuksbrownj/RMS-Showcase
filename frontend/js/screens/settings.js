@@ -4,7 +4,7 @@
  * Dark mode aesthetic with amber accents.
  */
 
-import { getCurrentUser, getToken, getWorkspaceId } from '../auth.js';
+import { getCurrentUser, getToken, getWorkspaceId, hasRole } from '../auth.js';
 import { showConfirm } from '../utils/confirm.js';
 import { api, uploadCFDMedia, listCFDMedia, deleteCFDMedia } from '../api.js';
 import { settingsStore, PRINTER_OPTIONS, CURRENCY_OPTIONS } from '../settingsStore.js';
@@ -28,18 +28,26 @@ async function apiFetch(endpoint, options = {}) {
     ...options.headers,
     'Authorization': `Bearer ${token}`
   };
-  const res = await fetch(endpoint, { ...options, headers });
-  if (!res.ok) {
-    let errStr = res.statusText;
-    try {
-      const errData = await res.json();
-      errStr = errData.error || errStr;
-    } catch (e) { }
-    throw new Error(`API Error: ${errStr}`);
+  try {
+    const res = await fetch(endpoint, { ...options, headers });
+    if (!res.ok) {
+      let errStr = res.statusText;
+      try {
+        const errData = await res.json();
+        errStr = errData.error || errStr;
+      } catch (e) { }
+      throw new Error(`API Error: ${errStr}`);
+    }
+    // Return JSON if not 204 No Content
+    if (res.status === 204) return null;
+    return res.json().catch(() => null);
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      console.debug(`[Settings] apiFetch aborted for ${endpoint}`);
+      return null;
+    }
+    throw err;
   }
-  // Return JSON if not 204 No Content
-  if (res.status === 204) return null;
-  return res.json().catch(() => null);
 }
 let activeTab = 'general';
 
@@ -57,6 +65,7 @@ export function openSettingsTab(tabName) {
 let isEditModalOpen = false;
 let activeEditPrinter = null;
 let selectedGeneralWorkspace = (getWorkspaceId() && getWorkspaceId() !== 'ALL') ? getWorkspaceId() : 'RESTAURANT';
+let selectedCfdWorkspace = (getWorkspaceId() && getWorkspaceId() !== 'ALL') ? getWorkspaceId() : 'RESTAURANT';
 
 export async function mountSettings(el) {
   if (unsubscribe) {
@@ -83,11 +92,13 @@ export async function mountSettings(el) {
   } catch (_) {}
 
   selectedGeneralWorkspace = (getWorkspaceId() && getWorkspaceId() !== 'ALL') ? getWorkspaceId() : (selectedGeneralWorkspace || 'RESTAURANT');
+  selectedCfdWorkspace = (getWorkspaceId() && getWorkspaceId() !== 'ALL') ? getWorkspaceId() : (selectedCfdWorkspace || 'RESTAURANT');
 
   // Hydrate UI with true database state
   try {
     await settingsStore.syncFromBackend();
   } catch (err) {
+    if (err?.name === 'AbortError') return;
     console.warn('[Settings] Failed to hydrate initial state:', err);
   }
 
@@ -252,7 +263,7 @@ function renderGeneralTab() {
           <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px;">Store Details & Currency</h3>
           <p class="text-body-sm text-on-surface-variant">Business information, bank details, and logo are scoped per workspace. Currency symbol is global.</p>
         </div>
-        ${(!getWorkspaceId() || getWorkspaceId() === 'ALL') ? `
+        ${(!getWorkspaceId() || getWorkspaceId() === 'ALL' || hasRole('SUPERADMIN', 'ADMIN')) ? `
         <div class="general-ws-tabs" style="display:flex; gap:6px; background:var(--color-surface-container-low); padding:4px; border-radius:12px; border:1px solid var(--color-surface-container-high);">
           <button type="button" class="general-ws-tab-btn ${ws === 'RESTAURANT' ? 'general-ws-tab-btn--active' : ''}" data-ws="RESTAURANT"
             style="display:flex; align-items:center; gap:6px; padding:8px 16px; border-radius:8px; border:none; cursor:pointer; font-size:12px; font-weight:700; transition:all 0.15s;
@@ -675,14 +686,18 @@ function renderCarouselRow(img, idx) {
     </div>`;
 }
 
-/** The workspace whose media folder new uploads land in. */
+/** The workspace whose media folder new uploads and CFD settings belong to. */
 function currentSettingsWorkspace() {
   try {
-    // Same resolution the store uses for CFD settings, so a media folder and
-    // the carousel that points into it always agree.
-    return settingsStore.getCurrentWorkspace?.() || getWorkspaceId() || null;
+    if (selectedCfdWorkspace) {
+      return selectedCfdWorkspace;
+    }
+    if (getWorkspaceId() && getWorkspaceId() !== 'ALL') {
+      return getWorkspaceId();
+    }
+    return 'RESTAURANT';
   } catch (_) {
-    return null;
+    return 'RESTAURANT';
   }
 }
 
@@ -946,10 +961,11 @@ function bindCFDCarouselReorder(el) {
 }
 
 function renderCFDTab() {
-  const c = settingsStore.getCFD();
-  // This workspace's carousel only — uploading in the Restaurant must not put
-  // that file in the Bar & Grill display's rotation, and the reverse.
-  const images = settingsStore.getCFDCarouselImages(currentSettingsWorkspace());
+  const ws = currentSettingsWorkspace();
+  const c = settingsStore.getCFD(ws);
+  const images = settingsStore.getCFDCarouselImages(ws);
+  const wsLabel = ws === 'BAR_GRILL' ? 'Bar & Grill' : 'Restaurant';
+  const wsBadge = `<span class="chip" style="font-size:10px; padding:2px 8px; background:rgba(34,197,94,0.15); color:#22c55e; font-weight:700; text-transform:uppercase; letter-spacing:0.04em;">• WORKSPACE: ${escapeHtml(wsLabel.toUpperCase())}</span>`;
   const speeds = [
     { value: 3000, label: '3s' },
     { value: 5000, label: '5s' },
@@ -976,6 +992,32 @@ function renderCFDTab() {
   return `
     <div style="display:flex; flex-direction:column; gap:28px;">
 
+      <!-- Header with Workspace Tabs Switcher for CFD -->
+      <div style="display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:16px;">
+        <div>
+          <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px;">Customer Facing Display (CFD)</h3>
+          <p class="text-body-sm text-on-surface-variant">Configure media carousel, payment QR, and bank transfer accounts for <strong>${escapeHtml(wsLabel)}</strong>.</p>
+        </div>
+        ${(!getWorkspaceId() || getWorkspaceId() === 'ALL' || hasRole('SUPERADMIN', 'ADMIN')) ? `
+        <div class="cfd-ws-tabs" style="display:flex; gap:6px; background:var(--color-surface-container-low); padding:4px; border-radius:12px; border:1px solid var(--color-surface-container-high);">
+          <button type="button" class="cfd-ws-tab-btn ${ws === 'RESTAURANT' ? 'cfd-ws-tab-btn--active' : ''}" data-ws="RESTAURANT"
+            style="display:flex; align-items:center; gap:6px; padding:8px 16px; border-radius:8px; border:none; cursor:pointer; font-size:12px; font-weight:700; transition:all 0.15s;
+                   ${ws === 'RESTAURANT' ? 'background:#FFB703; color:#412d00;' : 'background:transparent; color:var(--color-on-surface-variant);'}">
+            <span>🍽️</span> Restaurant
+          </button>
+          <button type="button" class="cfd-ws-tab-btn ${ws === 'BAR_GRILL' ? 'cfd-ws-tab-btn--active' : ''}" data-ws="BAR_GRILL"
+            style="display:flex; align-items:center; gap:6px; padding:8px 16px; border-radius:8px; border:none; cursor:pointer; font-size:12px; font-weight:700; transition:all 0.15s;
+                   ${ws === 'BAR_GRILL' ? 'background:#FFB703; color:#412d00;' : 'background:transparent; color:var(--color-on-surface-variant);'}">
+            <span>🍸</span> Bar &amp; Grill
+          </button>
+        </div>
+        ` : `
+        <div style="background:rgba(255,183,3,0.12); color:#FFB703; padding:6px 14px; border-radius:99px; font-weight:700; font-size:12px; display:flex; align-items:center; gap:6px; border:1px solid rgba(255,183,3,0.25);">
+          <span>🏢</span> Workspace: ${escapeHtml(wsLabel)}
+        </div>
+        `}
+      </div>
+
       <!-- Media Carousel Manager -->
       <div>
         <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:4px;">
@@ -987,7 +1029,7 @@ function renderCFDTab() {
             </p>
             <p style="font-size:11px; color:var(--color-on-surface-variant); margin-top:4px;">
               Showing
-              <span class="cfd-media-workspace-badge" style="font-weight:700; color:var(--color-primary);">${escapeHtml(workspaceLabel(currentSettingsWorkspace()))}</span>
+              <span class="cfd-media-workspace-badge" style="font-weight:700; color:var(--color-primary);">${escapeHtml(workspaceLabel(ws))}</span>
               only — each workspace keeps its own carousel and its own files.
             </p>
           </div>
@@ -1201,8 +1243,11 @@ function renderCFDTab() {
       <div style="border-top:1px solid var(--color-surface-container-high); padding-top:24px;">
         <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:4px; flex-wrap:wrap; gap:12px;">
           <div>
-            <h3 class="text-headline-sm text-on-surface">Bank Details Configuration</h3>
-            <p class="text-body-sm text-on-surface-variant">Configure one or multiple bank accounts for customer direct transfers on the CFD second screen.</p>
+            <div style="display:flex; align-items:center; gap:10px;">
+              <h3 class="text-headline-sm text-on-surface">Bank Details Configuration</h3>
+              ${wsBadge}
+            </div>
+            <p class="text-body-sm text-on-surface-variant">Configure one or multiple bank accounts for customer direct transfers on the CFD second screen for <strong>${escapeHtml(wsLabel)}</strong>.</p>
           </div>
           <button type="button" id="btn-add-cfd-bank" class="btn btn-secondary btn-sm" style="font-size:12px; gap:6px; background:rgba(255,184,0,0.12); color:#FFB703; border:1px solid rgba(255,184,0,0.3); font-weight:700;">
             <span class="material-symbols-outlined" style="font-size:16px;">add</span> + Add Another Bank
@@ -1215,7 +1260,7 @@ function renderCFDTab() {
 
         <!-- Bank Accounts List -->
         <div id="cfd-bank-accounts-list" style="display:flex; flex-direction:column; gap:14px; margin-top:16px;">
-          ${(settingsStore.getBankAccounts() || []).map((b, idx) => `
+          ${(settingsStore.getBankAccounts(ws) || []).map((b, idx) => `
             <div class="card cfd-bank-account-card" data-bank-id="${b.id}"
               style="background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px; padding:16px 20px; display:flex; flex-direction:column; gap:12px;">
               <div style="display:flex; justify-content:space-between; align-items:center;">
@@ -1223,7 +1268,7 @@ function renderCFDTab() {
                   <span class="chip" style="font-size:10px; background:rgba(255,184,0,0.15); color:#FFB703; font-weight:700;">Account #${idx + 1}</span>
                   <span class="cfd-bank-card-title" style="font-size:13px; font-weight:700; color:var(--color-on-surface);">${escapeHtml(b.bankName || 'New Bank')}</span>
                 </div>
-                ${(settingsStore.getBankAccounts() || []).length > 1 ? `
+                ${(settingsStore.getBankAccounts(ws) || []).length > 1 ? `
                   <button type="button" class="btn-icon btn-remove-cfd-bank" data-bank-id="${b.id}" style="width:28px; height:28px; color:var(--color-error); cursor:pointer;" title="Remove this bank account">
                     <span class="material-symbols-outlined" style="font-size:18px;">delete</span>
                   </button>
@@ -1718,10 +1763,14 @@ function bindEvents(el) {
       });
       const tabContentEl = el.querySelector('#settings-tab-content');
       if (tabContentEl) {
-        tabContentEl.innerHTML = renderTabContent();
-        bindEvents(el);
+        requestAnimationFrame(() => {
+          tabContentEl.innerHTML = renderTabContent();
+          bindEvents(el);
+        });
       } else {
-        renderCurrentView(el);
+        requestAnimationFrame(() => {
+          renderCurrentView(el);
+        });
       }
     });
   });
@@ -1734,6 +1783,24 @@ function bindEvents(el) {
       // Capture current inputs into store before switching workspace
       collectGeneralFormData(el, selectedGeneralWorkspace);
       selectedGeneralWorkspace = targetWs;
+      const tabContentEl = el.querySelector('#settings-tab-content');
+      if (tabContentEl) {
+        tabContentEl.innerHTML = renderTabContent();
+        bindEvents(el);
+      } else {
+        renderCurrentView(el);
+      }
+    });
+  });
+
+  // CFD tab workspace switcher
+  el.querySelectorAll('.cfd-ws-tab-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const targetWs = btn.dataset.ws;
+      if (targetWs === selectedCfdWorkspace) return;
+      // Capture current CFD bank inputs into store before switching workspace
+      collectCfdFormData(el, selectedCfdWorkspace);
+      selectedCfdWorkspace = targetWs;
       const tabContentEl = el.querySelector('#settings-tab-content');
       if (tabContentEl) {
         tabContentEl.innerHTML = renderTabContent();
@@ -2115,7 +2182,8 @@ function bindEvents(el) {
 
   // Add Bank Account
   el.querySelector('#btn-add-cfd-bank')?.addEventListener('click', () => {
-    settingsStore.addBankAccount({ bankName: '', accountName: '', accountNumber: '' });
+    const cfdWs = currentSettingsWorkspace();
+    settingsStore.addBankAccount({ bankName: '', accountName: '', accountNumber: '' }, cfdWs);
     showToast('New bank account added', 'success');
     renderCurrentView(el);
   });
@@ -2123,8 +2191,9 @@ function bindEvents(el) {
   // Remove Bank Account
   el.querySelectorAll('.btn-remove-cfd-bank').forEach(btn => {
     btn.addEventListener('click', () => {
+      const cfdWs = currentSettingsWorkspace();
       const bankId = btn.dataset.bankId;
-      settingsStore.removeBankAccount(bankId);
+      settingsStore.removeBankAccount(bankId, cfdWs);
       showToast('Bank account removed', 'info');
       renderCurrentView(el);
     });
@@ -2144,13 +2213,14 @@ function bindEvents(el) {
   // Bank inputs sync on blur (no layout destruction on typing)
   el.querySelectorAll('.cfd-bank-input-name, .cfd-bank-input-number, .cfd-bank-input-holder').forEach(input => {
     input.addEventListener('blur', () => {
+      const cfdWs = currentSettingsWorkspace();
       const bankId = input.dataset.bankId;
       const card = input.closest('.cfd-bank-account-card');
       if (card) {
         const bankName = card.querySelector('.cfd-bank-input-name')?.value || '';
         const accountNumber = card.querySelector('.cfd-bank-input-number')?.value || '';
         const accountName = card.querySelector('.cfd-bank-input-holder')?.value || '';
-        settingsStore.updateBankAccount(bankId, { bankName, accountNumber, accountName });
+        settingsStore.updateBankAccount(bankId, { bankName, accountNumber, accountName }, cfdWs);
       }
     });
   });
@@ -2938,6 +3008,23 @@ function collectGeneralFormData(el, targetWorkspace = selectedGeneralWorkspace) 
   }
 }
 
+function collectCfdFormData(el, targetWs = currentSettingsWorkspace()) {
+  if (!el) return;
+  const ws = (targetWs || currentSettingsWorkspace() || 'RESTAURANT').toUpperCase();
+  const bankCards = el.querySelectorAll('.cfd-bank-account-card');
+  if (bankCards.length > 0) {
+    const accounts = [];
+    bankCards.forEach(card => {
+      const id = card.dataset.bankId;
+      const bankName = card.querySelector('.cfd-bank-input-name')?.value || '';
+      const accountNumber = card.querySelector('.cfd-bank-input-number')?.value || '';
+      const accountName = card.querySelector('.cfd-bank-input-holder')?.value || '';
+      accounts.push({ id, bankName, accountNumber, accountName });
+    });
+    settingsStore.setBankAccounts(accounts, ws);
+  }
+}
+
 function collectFormData(el) {
   // General Tab
   collectGeneralFormData(el, selectedGeneralWorkspace);
@@ -3009,22 +3096,11 @@ function collectFormData(el) {
       ...(welcomeMsg !== undefined && { welcomeMessage: welcomeMsg.trim() }),
       ...(qrUrl !== undefined && { qrPaymentUrl: qrUrl.trim() }),
       ...(showBankCFDTab !== undefined && { showBankDetailsOnCFD: !!showBankCFDTab }),
-    });
+    }, currentSettingsWorkspace());
   }
 
-  // Collect Multi-Bank Accounts
-  const bankCards = el.querySelectorAll('.cfd-bank-account-card');
-  if (bankCards.length > 0) {
-    const accounts = [];
-    bankCards.forEach(card => {
-      const id = card.dataset.bankId;
-      const bankName = card.querySelector('.cfd-bank-input-name')?.value || '';
-      const accountNumber = card.querySelector('.cfd-bank-input-number')?.value || '';
-      const accountName = card.querySelector('.cfd-bank-input-holder')?.value || '';
-      accounts.push({ id, bankName, accountNumber, accountName });
-    });
-    settingsStore.setBankAccounts(accounts);
-  }
+  // Collect Multi-Bank Accounts for active CFD workspace
+  collectCfdFormData(el, currentSettingsWorkspace());
 }
 
 function applyToggleChange(id, value) {

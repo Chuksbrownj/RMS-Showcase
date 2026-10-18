@@ -644,6 +644,15 @@ func formatPrice(amount float64) string {
 }
 
 func main() {
+	// Hide console window immediately so client.exe runs completely clean without any server/terminal window showing
+	kernel32 := syscall.NewLazyDLL("kernel32.dll")
+	user32 := syscall.NewLazyDLL("user32.dll")
+	getConsoleWindow := kernel32.NewProc("GetConsoleWindow")
+	showWindow := user32.NewProc("ShowWindow")
+	if hwnd, _, _ := getConsoleWindow.Call(); hwnd != 0 {
+		showWindow.Call(hwnd, 0) // SW_HIDE = 0
+	}
+
 	extractEmbeddedBinaries()
 
 	configDir, err := os.UserConfigDir()

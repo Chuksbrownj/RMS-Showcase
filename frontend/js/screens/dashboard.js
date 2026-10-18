@@ -190,20 +190,30 @@ export function mountDashboard(el, routeInfo) {
   // Re-render dashboard when currency symbol changes (e.g. after syncFromBackend)
   unsubscribeSettings = settingsStore.subscribe(() => renderDashboard(el));
 
+  // Proactively ensure inventory and transaction data are loaded
+  if (typeof inventoryStore.syncWithBackend === 'function' && !inventoryStore.isLoaded()) {
+    inventoryStore.syncWithBackend().catch(err => console.warn('[Dashboard] inv sync warning:', err));
+  }
+  if (typeof transactionStore.fetchTransactions === 'function' && (!transactionStore.getAll() || transactionStore.getAll().length === 0)) {
+    transactionStore.fetchTransactions().catch(err => console.warn('[Dashboard] tx sync warning:', err));
+  }
+
   // Ensure global listener is bound only once
   if (!window.dashboardWorkspaceListenerBound) {
     window.addEventListener('rms:workspace-changed', () => {
       console.log('[Dashboard] Workspace changed, refreshing all stores...');
       dashCategory = 'ALL';
 
-      // Stop stale polling/subscriptions from old workspace if necessary
-      // (The router handles re-mounting, but if staying on page, we just resync)
+      // Refresh stores for the new workspace without destructively wiping local data before server responds
       if (typeof dashboardStore.syncWithBackend === 'function') dashboardStore.syncWithBackend();
-      if (typeof inventoryStore.syncWithBackend === 'function') inventoryStore.syncWithBackend(true);
+      if (typeof inventoryStore.syncWithBackend === 'function') inventoryStore.syncWithBackend(false);
       if (typeof transactionStore.syncWithBackend === 'function') transactionStore.syncWithBackend();
       if (typeof staffStore.syncWithBackend === 'function') staffStore.syncWithBackend();
 
-      setTimeout(() => renderDashboard(document.getElementById('screen-dashboard')), 100);
+      setTimeout(() => {
+        const dashEl = document.getElementById('screen-dashboard');
+        if (dashEl) renderDashboard(dashEl);
+      }, 100);
     });
     window.dashboardWorkspaceListenerBound = true;
   }
@@ -348,7 +358,8 @@ function renderDashboard(el) {
   const filterStats = transactionStore.getStats(filteredTx);
   const aov = filterStats.count > 0 ? filterStats.revenue / filterStats.count : 0;
 
-  if (!inventoryStore.isLoaded()) {
+  const isAlreadyRendered = !!el.querySelector('.staff-scroll');
+  if (!inventoryStore.isLoaded() && !isAlreadyRendered) {
     temp.innerHTML = `
       <div style="width:100%; height:100%; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:16px; color:var(--color-on-surface-variant);">
         <span class="material-symbols-outlined" style="font-size:32px; animation:spin 1s linear infinite;">sync</span>

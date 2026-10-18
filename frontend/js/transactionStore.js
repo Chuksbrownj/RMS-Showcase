@@ -4,7 +4,7 @@
  */
 import { ws } from './ws.js';
 import { listTransactions, createTransaction } from './api.js';
-import { isAuthenticated, getToken } from './auth.js';
+import { isAuthenticated, getToken, getWorkspaceId } from './auth.js';
 import { safeGetStorage, safeSetStorage, safeRemoveStorage } from './utils/storage.js';
 
 function hasValidAuthToken() {
@@ -68,6 +68,10 @@ class TransactionStore {
         console.info('[TransactionStore] Server returned 0 transactions, keeping local cache');
       }
     } catch (err) {
+      if (err?.name === 'AbortError') {
+        console.debug('[TransactionStore] Fetch aborted due to tab switch');
+        return;
+      }
       console.error('[TransactionStore] Failed to fetch remote transactions:', err);
     }
 
@@ -89,9 +93,6 @@ class TransactionStore {
       console.warn("Skipping TransactionStore fetch: User is not logged in yet.");
       return;
     }
-    // Workspace-safe: always clear local state before re-fetching
-    // so stale data from the previous workspace is never merged in
-    this.state.transactions = [];
     return this.initRealtime();
   }
 
@@ -113,20 +114,25 @@ class TransactionStore {
       console.warn('[TransactionStore] syncWithBackend: not authenticated, skipping');
       return;
     }
-    console.info('[TransactionStore] syncWithBackend: clearing cache and re-fetching for new workspace scope');
-    // Clear immediately so the UI stops showing stale workspace data
-    this.state.transactions = [];
-    this._notify();
 
     try {
       const res = await listTransactions();
       if (res && Array.isArray(res.transactions)) {
-        // Replace — no merge. The server already returned the correct workspace scope.
-        this.state.transactions = res.transactions;
+        // Keep any recent local transactions (e.g. from the last 2 minutes) that might not be on the server yet
+        const serverIds = new Set(res.transactions.map(t => t.id));
+        const now = Date.now();
+        const pendingLocal = (Array.isArray(this.state.transactions) ? this.state.transactions : []).filter(t => 
+          !serverIds.has(t.id) && t.timestamp && (now - t.timestamp < 120000)
+        );
+        this.state.transactions = [...pendingLocal, ...res.transactions];
         this._notify();
-        console.info(`[TransactionStore] syncWithBackend: loaded ${res.transactions.length} transactions for current scope`);
+        console.info(`[TransactionStore] syncWithBackend: loaded ${res.transactions.length} transactions for current scope (kept ${pendingLocal.length} pending local)`);
       }
     } catch (err) {
+      if (err?.name === 'AbortError') {
+        console.debug('[TransactionStore] syncWithBackend aborted due to tab switch');
+        return;
+      }
       console.error('[TransactionStore] syncWithBackend failed:', err);
     }
   }
@@ -204,6 +210,7 @@ class TransactionStore {
       return {
         ...tx,
         id: `tx_${now}_${idx}`,
+        workspace_id: tx.workspace_id || (typeof getWorkspaceId === 'function' ? getWorkspaceId() : '') || 'RESTAURANT',
         timestamp: now,
         items: formattedItems,
         paymentBatchId: batchId,
@@ -270,7 +277,10 @@ class TransactionStore {
    * Get all transactions.
    */
   getAll() {
-    return Array.isArray(this.state.transactions) ? this.state.transactions : [];
+    const list = Array.isArray(this.state.transactions) ? this.state.transactions : [];
+    const currentWs = typeof getWorkspaceId === 'function' ? getWorkspaceId() : '';
+    if (!currentWs) return list;
+    return list.filter(tx => !tx.workspace_id || tx.workspace_id === currentWs);
   }
 
   /**
@@ -298,21 +308,30 @@ class TransactionStore {
    * Convenience: get transactions for today.
    */
   getToday() {
-    const now = new Date();
-    const localDate = new Date(now.getTime() - (now.getTimezoneOffset() * 60000));
-    const todayStr = localDate.toISOString().slice(0, 10);
-    return this.getByDateRange(todayStr, todayStr);
+    const start = new Date();
+    start.setHours(0, 0, 0, 0);
+    const end = new Date();
+    end.setHours(23, 59, 59, 999);
+    return this.getAll().filter(tx => {
+      const ts = tx.timestamp || 0;
+      return ts >= start.getTime() && ts <= end.getTime();
+    });
   }
 
   /**
    * Convenience: get transactions for yesterday.
    */
   getYesterday() {
-    const d = new Date();
-    d.setDate(d.getDate() - 1);
-    const localDate = new Date(d.getTime() - (d.getTimezoneOffset() * 60000));
-    const yesterdayStr = localDate.toISOString().slice(0, 10);
-    return this.getByDateRange(yesterdayStr, yesterdayStr);
+    const start = new Date();
+    start.setDate(start.getDate() - 1);
+    start.setHours(0, 0, 0, 0);
+    const end = new Date();
+    end.setDate(end.getDate() - 1);
+    end.setHours(23, 59, 59, 999);
+    return this.getAll().filter(tx => {
+      const ts = tx.timestamp || 0;
+      return ts >= start.getTime() && ts <= end.getTime();
+    });
   }
 
   /**
@@ -321,13 +340,17 @@ class TransactionStore {
   getThisWeek() {
     const now = new Date();
     const day = now.getDay();
+    const diff = now.getDate() - day + (day === 0 ? -6 : 1);
     const monday = new Date(now);
-    monday.setDate(now.getDate() - day + 1);
+    monday.setDate(diff);
     monday.setHours(0, 0, 0, 0);
     const sunday = new Date(monday);
     sunday.setDate(monday.getDate() + 6);
     sunday.setHours(23, 59, 59, 999);
-    return this.getByDateRange(monday, sunday);
+    return this.getAll().filter(tx => {
+      const ts = tx.timestamp || 0;
+      return ts >= monday.getTime() && ts <= sunday.getTime();
+    });
   }
 
   /**

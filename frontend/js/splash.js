@@ -352,6 +352,16 @@
   var SPLASH_SEEN_KEY = 'rms_splash_played';
   var splashBootToken = '';   // the launcher's cb= stamp for this load, if any
 
+  function isCfdLaunch() {
+    try {
+      var search = window.location.search || '';
+      var hash = window.location.hash || '';
+      return search.includes('cfd=') || search.includes('is_cfd=') || search.includes('mode=cfd') || hash.includes('cfd');
+    } catch (e) {
+      return false;
+    }
+  }
+
   function isRefreshLaunch() {
     // A browser reload is unambiguous.
     var navType = '';
@@ -375,12 +385,26 @@
   // Stamped once the long cinematic has actually finished, so an interrupted
   // cold launch (the cache-busting reload) still gets its full animation.
   function markSplashSeen() {
-    try { sessionStorage.setItem(SPLASH_SEEN_KEY, splashBootToken || '1'); } catch (e) { /* cosmetic */ }
+    try { sessionStorage.setItem(SPLASH_SEEN_KEY, splashBootToken || Date.now().toString()); } catch (e) { /* cosmetic */ }
   }
 
   function initSplashScreen() {
     var splashEl   = document.getElementById('app-splash-screen');
     if (!splashEl) return;
+
+    var isCfd = isCfdLaunch();
+    var isRefresh = isRefreshLaunch();
+
+    // ── Direct launch on refresh or CFD: completely remove splash with no animation ──
+    if (isCfd || isRefresh) {
+      if (splashEl.parentNode) {
+        splashEl.parentNode.removeChild(splashEl);
+      } else {
+        splashEl.style.display = 'none';
+      }
+      window.dispatchEvent(new CustomEvent('rms:splash-complete'));
+      return;
+    }
 
     var logoEl     = document.getElementById('splash-logo');
     var flashEl    = document.getElementById('splash-flash');
@@ -394,14 +418,8 @@
     // Build letter spans immediately (they start invisible)
     if (headingEl) buildLetters(headingEl);
 
-    var isRefresh = isRefreshLaunch();
-    if (isRefresh) splashEl.classList.add('splash-quick');
-
-    // One sequence, two speeds. Cold launch keeps the full cinematic; a refresh
-    // runs the same beats in ~1s and then the standard ~0.8s iris wipe.
-    var T = isRefresh
-      ? { chime: null, slam: 50,  embers: 150, letters: 200, letterStep: 18, sweep: 350, tagline: 450, exit: 700, skip: 400 }
-      : { chime: 200,  slam: 300, embers: 450, letters: 650, letterStep: 58, sweep: 950, tagline: 1150, exit: 3500, skip: 1500 };
+    // Cold launch keeps the full cinematic sequence
+    var T = { chime: 200,  slam: 300, embers: 450, letters: 650, letterStep: 58, sweep: 950, tagline: 1150, exit: 3500, skip: 1500 };
 
     var stopEmbers = null;
     var dismissed  = false;
@@ -412,7 +430,7 @@
       if (stopEmbers) stopEmbers();
       irisExit(splashEl, irisEl, function () {
         if (splashEl.parentNode) splashEl.parentNode.removeChild(splashEl);
-        if (!isRefresh) markSplashSeen();
+        markSplashSeen();
         // Login screen is now on screen — confirm the app is loaded and ready.
         playReadyBeep();
         window.dispatchEvent(new CustomEvent('rms:splash-complete'));

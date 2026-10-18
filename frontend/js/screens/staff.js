@@ -229,7 +229,7 @@ function bindShellEvents(el) {
       } catch (_) {}
       el.querySelectorAll('.staff-tab-btn').forEach(b => b.classList.remove('staff-tab-btn--active'));
       tabBtn.classList.add('staff-tab-btn--active');
-      renderCurrentView(el);
+      requestAnimationFrame(() => renderCurrentView(el));
     }
   });
 

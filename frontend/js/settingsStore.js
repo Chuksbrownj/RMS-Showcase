@@ -60,6 +60,11 @@ const DEFAULT_SETTINGS = {
         bankName: 'First Bank PLC',
         accountName: 'UJ Kitchen & Bar Ltd',
         accountNumber: '0123456789'
+      },
+      cfd: {
+        bankAccounts: [
+          { id: 'bank_restaurant_1', bankName: 'First Bank PLC', accountName: 'UJ Kitchen & Bar Ltd', accountNumber: '0123456789' }
+        ]
       }
     },
     // Bar & Grill workspace settings
@@ -77,9 +82,14 @@ const DEFAULT_SETTINGS = {
       tablesVisible: true,
       kdsConfig: {},
       bankDetails: {
-        bankName: 'First Bank PLC',
-        accountName: 'UJ Kitchen & Bar Ltd',
-        accountNumber: '0123456789'
+        bankName: 'Zenith Bank PLC',
+        accountName: 'UJ Bar & Grill Ltd',
+        accountNumber: '2019283746'
+      },
+      cfd: {
+        bankAccounts: [
+          { id: 'bank_bar_1', bankName: 'Zenith Bank PLC', accountName: 'UJ Bar & Grill Ltd', accountNumber: '2019283746' }
+        ]
       }
     },
   },
@@ -331,6 +341,23 @@ class SettingsStore {
         cfd:                 state.cfd,
       };
 
+      for (const ws of ['RESTAURANT', 'BAR_GRILL']) {
+        const wsObj = state.settingsByWorkspace?.[ws] || {};
+        if (wsObj.bankDetails) {
+          payload[`${ws}.bankDetails`] = wsObj.bankDetails;
+          payload[`${ws}.bank_name`] = wsObj.bankDetails.bankName || '';
+          payload[`${ws}.account_number`] = wsObj.bankDetails.accountNumber || '';
+          payload[`${ws}.account_name`] = wsObj.bankDetails.accountName || '';
+        }
+        if (wsObj.cfd) {
+          payload[`${ws}.cfd`] = wsObj.cfd;
+        }
+        if (wsObj.businessName) payload[`${ws}.business_name`] = wsObj.businessName;
+        if (wsObj.phone) payload[`${ws}.phone`] = wsObj.phone;
+        if (wsObj.email) payload[`${ws}.email`] = wsObj.email;
+        if (wsObj.businessLogo !== undefined) payload[`${ws}.business_logo`] = wsObj.businessLogo;
+      }
+
       if (isAuthenticated() && getToken()) {
         const res = await updateSettings(payload);
         return res;
@@ -348,9 +375,10 @@ class SettingsStore {
     }
     try {
       let data;
+      let cfdWs = '';
       if (isCfd) {
         const urlParams = new URLSearchParams(window.location.search);
-        const cfdWs = urlParams.get('workspace') || '';
+        cfdWs = urlParams.get('workspace') || '';
         const res = await fetch(`/api/v1/public/settings?workspace=${encodeURIComponent(cfdWs)}`);
         if (res.ok) data = await res.json();
       } else {
@@ -400,12 +428,88 @@ class SettingsStore {
           if (data[`${ws}.email`]) merged.settingsByWorkspace[ws].email = data[`${ws}.email`];
           if (data[`${ws}.business_logo`]) merged.settingsByWorkspace[ws].businessLogo = data[`${ws}.business_logo`];
           if (data[`${ws}.bankDetails`]) merged.settingsByWorkspace[ws].bankDetails = data[`${ws}.bankDetails`];
+          if (data[`${ws}.cfd`]) merged.settingsByWorkspace[ws].cfd = { ...(merged.settingsByWorkspace[ws].cfd || {}), ...data[`${ws}.cfd`] };
+          if (data[`${ws}.bank_name`] || data[`${ws}.account_number`]) {
+            merged.settingsByWorkspace[ws].bankDetails = {
+              bankName: data[`${ws}.bank_name`] || merged.settingsByWorkspace[ws].bankDetails?.bankName || '',
+              accountNumber: data[`${ws}.account_number`] || merged.settingsByWorkspace[ws].bankDetails?.accountNumber || '',
+              accountName: data[`${ws}.account_name`] || merged.settingsByWorkspace[ws].bankDetails?.accountName || '',
+            };
+          }
+
+          // Cross-sync bankDetails and cfd.bankAccounts for this workspace
+          const wsBank = merged.settingsByWorkspace[ws].bankDetails;
+          const wsCfd = merged.settingsByWorkspace[ws].cfd;
+          if (wsCfd && Array.isArray(wsCfd.bankAccounts) && wsCfd.bankAccounts.length > 0) {
+            const firstAcc = wsCfd.bankAccounts[0];
+            if (!wsBank || !wsBank.bankName) {
+              merged.settingsByWorkspace[ws].bankDetails = {
+                bankName: firstAcc.bankName || '',
+                accountNumber: firstAcc.accountNumber || '',
+                accountName: firstAcc.accountName || '',
+              };
+            }
+          } else if (wsBank && (wsBank.bankName || wsBank.accountNumber)) {
+            if (!merged.settingsByWorkspace[ws].cfd) merged.settingsByWorkspace[ws].cfd = {};
+            merged.settingsByWorkspace[ws].cfd.bankAccounts = [{
+              id: `bank_${ws.toLowerCase()}_1`,
+              bankName: wsBank.bankName || '',
+              accountNumber: wsBank.accountNumber || '',
+              accountName: wsBank.accountName || '',
+            }];
+          }
         }
         if (data.kitchen) merged.kitchen = { ...merged.kitchen, ...data.kitchen };
         if (data.taxes)    merged.taxes    = { ...merged.taxes, ...data.taxes };
         if (data.receipts) merged.receipts = { ...merged.receipts, ...data.receipts };
         if (data.hardware) merged.hardware = { ...merged.hardware, ...data.hardware };
         if (data.cfd)      merged.cfd      = { ...merged.cfd, ...data.cfd };
+
+        if (isCfd && cfdWs) {
+          const upperCfdWs = cfdWs.toUpperCase();
+          if (!merged.settingsByWorkspace[upperCfdWs]) merged.settingsByWorkspace[upperCfdWs] = {};
+          if (data.business_name) merged.settingsByWorkspace[upperCfdWs].businessName = data.business_name;
+          if (data.phone) merged.settingsByWorkspace[upperCfdWs].phone = data.phone;
+          if (data.email) merged.settingsByWorkspace[upperCfdWs].email = data.email;
+          if (data.cfd) {
+            merged.settingsByWorkspace[upperCfdWs].cfd = { ...(merged.settingsByWorkspace[upperCfdWs].cfd || {}), ...data.cfd };
+          }
+          if (data.bankDetails) {
+            merged.settingsByWorkspace[upperCfdWs].bankDetails = { ...(merged.settingsByWorkspace[upperCfdWs].bankDetails || {}), ...data.bankDetails };
+          }
+          if (data.bank_name || data.account_number) {
+            merged.settingsByWorkspace[upperCfdWs].bankDetails = {
+              bankName: data.bank_name || merged.settingsByWorkspace[upperCfdWs].bankDetails?.bankName || '',
+              accountNumber: data.account_number || merged.settingsByWorkspace[upperCfdWs].bankDetails?.accountNumber || '',
+              accountName: data.account_name || merged.settingsByWorkspace[upperCfdWs].bankDetails?.accountName || '',
+            };
+          }
+
+          const cfdBank = merged.settingsByWorkspace[upperCfdWs].bankDetails;
+          const cfdCfdObj = merged.settingsByWorkspace[upperCfdWs].cfd;
+          if (cfdCfdObj && Array.isArray(cfdCfdObj.bankAccounts) && cfdCfdObj.bankAccounts.length > 0) {
+            if (cfdBank && (cfdBank.accountNumber || cfdBank.bankName)) {
+              cfdCfdObj.bankAccounts[0] = {
+                ...cfdCfdObj.bankAccounts[0],
+                bankName: cfdBank.bankName || cfdCfdObj.bankAccounts[0].bankName || '',
+                accountNumber: cfdBank.accountNumber || cfdCfdObj.bankAccounts[0].accountNumber || '',
+                accountName: cfdBank.accountName || cfdCfdObj.bankAccounts[0].accountName || '',
+              };
+            }
+          } else if (cfdBank && (cfdBank.bankName || cfdBank.accountNumber)) {
+            if (!merged.settingsByWorkspace[upperCfdWs].cfd) merged.settingsByWorkspace[upperCfdWs].cfd = {};
+            merged.settingsByWorkspace[upperCfdWs].cfd.bankAccounts = [{
+              id: `bank_${upperCfdWs.toLowerCase()}_1`,
+              bankName: cfdBank.bankName || '',
+              accountNumber: cfdBank.accountNumber || '',
+              accountName: cfdBank.accountName || '',
+            }];
+          }
+
+          if (merged.settingsByWorkspace[upperCfdWs]?.cfd) {
+            merged.cfd = { ...merged.cfd, ...merged.settingsByWorkspace[upperCfdWs].cfd };
+          }
+        }
 
       // Also dynamically grab the live Cloudflare Quick Tunnel URL
       try {
@@ -503,10 +607,10 @@ class SettingsStore {
   }
 
   getWorkspaceSettings(workspaceId = null) {
-    const ws = workspaceId || this.getCurrentWorkspace();
-    if (!ws || !this.state.settingsByWorkspace[ws]) {
+    const ws = (workspaceId || this.getCurrentWorkspace() || 'RESTAURANT').toUpperCase();
+    if (!this.state.settingsByWorkspace || !this.state.settingsByWorkspace[ws]) {
       // Fall back to RESTAURANT settings if workspace not found
-      return { ...this.state.settingsByWorkspace.RESTAURANT };
+      return { ...(this.state.settingsByWorkspace?.RESTAURANT || {}) };
     }
     return { ...this.state.settingsByWorkspace[ws] };
   }
@@ -702,10 +806,16 @@ class SettingsStore {
     updateSettings({ hardware: this.state.hardware }).catch(() => {});
   }
 
-  updateCFD(updates) {
+  updateCFD(updates, workspaceId = null) {
+    const ws = (workspaceId || this.getCurrentWorkspace() || 'RESTAURANT').toUpperCase();
+    if (!this.state.settingsByWorkspace[ws]) this.state.settingsByWorkspace[ws] = {};
+    if (!this.state.settingsByWorkspace[ws].cfd) this.state.settingsByWorkspace[ws].cfd = {};
+    this.state.settingsByWorkspace[ws].cfd = { ...this.state.settingsByWorkspace[ws].cfd, ...updates };
     this.state.cfd = { ...this.state.cfd, ...updates };
     this._notify();
-    updateSettings({ cfd: this.state.cfd }).catch(() => {});
+    if (!this._isBatching) {
+      updateSettings({ cfd: this.state.cfd, [`${ws}.cfd`]: this.state.settingsByWorkspace[ws].cfd }).catch(() => {});
+    }
   }
 
   /* ── CFD Carousel (workspace-scoped) ──────────────────────────────────── */
@@ -863,7 +973,7 @@ class SettingsStore {
    * Workspace-scoped update for store details (businessName, phone, email, businessLogo, bankDetails).
    */
   updateGeneralForWorkspace(workspaceId, updates = {}) {
-    const ws = workspaceId || this.getCurrentWorkspace() || 'RESTAURANT';
+    const ws = (workspaceId || this.getCurrentWorkspace() || 'RESTAURANT').toUpperCase();
     if (!this.state.settingsByWorkspace[ws]) {
       this.state.settingsByWorkspace[ws] = {};
     }
@@ -881,12 +991,41 @@ class SettingsStore {
       };
     }
 
+    if (!this.state.settingsByWorkspace[ws].cfd) {
+      this.state.settingsByWorkspace[ws].cfd = {};
+    }
+    const curAccounts = Array.isArray(this.state.settingsByWorkspace[ws].cfd.bankAccounts)
+      ? [...this.state.settingsByWorkspace[ws].cfd.bankAccounts]
+      : [];
+    if (curAccounts.length > 0) {
+      curAccounts[0] = {
+        ...curAccounts[0],
+        bankName: bankDetails.bankName,
+        accountName: bankDetails.accountName,
+        accountNumber: bankDetails.accountNumber,
+      };
+    } else {
+      curAccounts.push({
+        id: `bank_${ws.toLowerCase()}_1`,
+        bankName: bankDetails.bankName,
+        accountName: bankDetails.accountName,
+        accountNumber: bankDetails.accountNumber,
+      });
+    }
+
     const wsUpdates = {
       ...(updates.businessName !== undefined && { businessName: updates.businessName }),
       ...(updates.phone !== undefined && { phone: updates.phone }),
       ...(updates.email !== undefined && { email: updates.email }),
       ...(updates.businessLogo !== undefined && { businessLogo: updates.businessLogo }),
       bankDetails,
+      bankName: bankDetails.bankName,
+      accountName: bankDetails.accountName,
+      accountNumber: bankDetails.accountNumber,
+      cfd: {
+        ...(this.state.settingsByWorkspace[ws].cfd || {}),
+        bankAccounts: curAccounts,
+      },
     };
 
     this.state.settingsByWorkspace[ws] = {
@@ -902,22 +1041,39 @@ class SettingsStore {
       };
     }
     this._notify();
-    updateSettings({ settingsByWorkspace: this.state.settingsByWorkspace }).catch(() => {});
+    updateSettings({
+      settingsByWorkspace: this.state.settingsByWorkspace,
+      [`${ws}.bankDetails`]: bankDetails,
+      [`${ws}.bank_name`]: bankDetails.bankName,
+      [`${ws}.account_number`]: bankDetails.accountNumber,
+      [`${ws}.account_name`]: bankDetails.accountName,
+      [`${ws}.cfd`]: wsUpdates.cfd,
+    }).catch(() => {});
   }
 
   getBankAccounts(workspaceId = null) {
     // Workspace-specific accounts take precedence so each workspace's display
     // shows the account customers should actually transfer to.
-    const wsSettings = this.getWorkspaceSettings(workspaceId);
+    const ws = (workspaceId || this.getCurrentWorkspace() || 'RESTAURANT').toUpperCase();
+    const wsSettings = this.getWorkspaceSettings(ws);
     const wsAccounts = wsSettings.cfd && Array.isArray(wsSettings.cfd.bankAccounts)
       ? wsSettings.cfd.bankAccounts
       : null;
     if (wsAccounts && wsAccounts.length > 0) {
       return wsAccounts.map(b => ({ ...b }));
     }
-    const cfd = this.getCFD(workspaceId) || {};
+    const cfd = this.getCFD(ws) || {};
     if (Array.isArray(cfd.bankAccounts) && cfd.bankAccounts.length > 0) {
       return cfd.bankAccounts.map(b => ({ ...b }));
+    }
+    // Check workspace bankDetails before falling back
+    if (wsSettings.bankDetails && (wsSettings.bankDetails.bankName || wsSettings.bankDetails.accountNumber)) {
+      return [{
+        id: `bank_${ws.toLowerCase()}_1`,
+        bankName: wsSettings.bankDetails.bankName || '',
+        accountName: wsSettings.bankDetails.accountName || '',
+        accountNumber: wsSettings.bankDetails.accountNumber || '',
+      }];
     }
     // Fallback if global bank details exist
     if (this.state.global.bankName || this.state.global.accountNumber) {
@@ -931,48 +1087,82 @@ class SettingsStore {
     return [...DEFAULT_SETTINGS.cfd.bankAccounts];
   }
 
-  setBankAccounts(accounts) {
+  setBankAccounts(accounts, workspaceId = null) {
     if (!Array.isArray(accounts)) return;
-    this.state.cfd.bankAccounts = accounts.map((a, i) => ({
-      id: a.id || `bank_${Date.now()}_${i}`,
+    const ws = (workspaceId || this.getCurrentWorkspace() || 'RESTAURANT').toUpperCase();
+    const sanitized = accounts.map((a, i) => ({
+      id: a.id || `bank_${ws.toLowerCase()}_${Date.now()}_${i}`,
       bankName: (a.bankName || '').trim(),
       accountName: (a.accountName || '').trim(),
       accountNumber: (a.accountNumber || '').trim(),
     }));
-    // Sync first bank to global state for backwards compatibility
-    if (this.state.cfd.bankAccounts.length > 0) {
-      const first = this.state.cfd.bankAccounts[0];
-      this.state.global.bankName = first.bankName;
-      this.state.global.accountNumber = first.accountNumber;
-      this.state.global.accountName = first.accountName;
+
+    if (!this.state.settingsByWorkspace[ws]) {
+      this.state.settingsByWorkspace[ws] = {};
+    }
+    if (!this.state.settingsByWorkspace[ws].cfd) {
+      this.state.settingsByWorkspace[ws].cfd = {};
+    }
+    this.state.settingsByWorkspace[ws].cfd.bankAccounts = sanitized.map(b => ({ ...b }));
+
+    // Also update primary bank in workspace bankDetails
+    if (sanitized.length > 0) {
+      const first = sanitized[0];
+      this.state.settingsByWorkspace[ws].bankDetails = {
+        bankName: first.bankName,
+        accountName: first.accountName,
+        accountNumber: first.accountNumber,
+      };
+      this.state.settingsByWorkspace[ws].bankName = first.bankName;
+      this.state.settingsByWorkspace[ws].accountNumber = first.accountNumber;
+      this.state.settingsByWorkspace[ws].accountName = first.accountName;
+    }
+
+    // Keep global/fallback cfd in sync if active workspace is RESTAURANT or matches current
+    if (ws === 'RESTAURANT' || ws === (this.getCurrentWorkspace() || 'RESTAURANT')) {
+      this.state.cfd.bankAccounts = sanitized.map(b => ({ ...b }));
+      if (sanitized.length > 0) {
+        const first = sanitized[0];
+        this.state.global.bankName = first.bankName;
+        this.state.global.accountNumber = first.accountNumber;
+        this.state.global.accountName = first.accountName;
+        this.state.global.bankDetails = {
+          bankName: first.bankName,
+          accountName: first.accountName,
+          accountNumber: first.accountNumber,
+        };
+      }
     }
     this._notify();
   }
 
-  addBankAccount(account = {}) {
-    const accounts = this.getBankAccounts();
+  addBankAccount(account = {}, workspaceId = null) {
+    const ws = (workspaceId || this.getCurrentWorkspace() || 'RESTAURANT').toUpperCase();
+    const accounts = this.getBankAccounts(ws);
     accounts.push({
-      id: `bank_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+      id: `bank_${ws.toLowerCase()}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
       bankName: account.bankName || '',
       accountName: account.accountName || '',
       accountNumber: account.accountNumber || '',
     });
-    this.setBankAccounts(accounts);
+    this.setBankAccounts(accounts, ws);
   }
 
-  removeBankAccount(id) {
-    const accounts = this.getBankAccounts();
+  removeBankAccount(id, workspaceId = null) {
+    const ws = (workspaceId || this.getCurrentWorkspace() || 'RESTAURANT').toUpperCase();
+    const accounts = this.getBankAccounts(ws);
     if (accounts.length <= 1) return; // Cannot delete the final remaining account
     const filtered = accounts.filter(a => a.id !== id);
-    this.setBankAccounts(filtered);
+    this.setBankAccounts(filtered, ws);
   }
 
-  updateBankAccount(id, patch) {
-    const accounts = this.getBankAccounts();
+  updateBankAccount(id, patch, workspaceId = null) {
+    const ws = (workspaceId || this.getCurrentWorkspace() || 'RESTAURANT').toUpperCase();
+    const accounts = this.getBankAccounts(ws);
     const idx = accounts.findIndex(a => a.id === id);
     if (idx !== -1) {
       accounts[idx] = { ...accounts[idx], ...patch };
-      this.setBankAccounts(accounts);
+      this.setBankAccounts(accounts, ws);
     }
   }
 

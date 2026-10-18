@@ -10,6 +10,7 @@ import { dashboardStore } from '../dashboardStore.js';
 import { staffStore } from '../staffStore.js';
 import { ws } from '../ws.js';
 import { printOptionsDialog } from './printOptionsDialog.js';
+import { getWorkspaceId } from '../auth.js';
 
 class PaymentProcessor {
   constructor() {
@@ -359,6 +360,7 @@ class PaymentProcessor {
         
         return {
           orderId: this.orderData.orderId,
+          workspace_id: this.orderData.workspace_id || (typeof getWorkspaceId === 'function' ? getWorkspaceId() : '') || 'RESTAURANT',
           items: this.orderData.items, // Full cart sent for each row for transparency
           subtotal: Number((this.orderData.subtotal * ratio).toFixed(2)),
           tax: Number((this.orderData.tax * ratio).toFixed(2)),

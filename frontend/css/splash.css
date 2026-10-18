@@ -3,6 +3,15 @@
    Dramatic Impact · Letter Reveal · Ember Particles · Iris Wipe Exit
    ========================================================================== */
 
+/* ── Direct Bypass on Refresh & CFD ───────────────────────────────────────── */
+html.splash-bypass #app-splash-screen,
+body.splash-bypass #app-splash-screen {
+  display: none !important;
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
 /* ── Overlay ──────────────────────────────────────────────────────────────── */
 .app-splash-overlay {
   position: fixed;

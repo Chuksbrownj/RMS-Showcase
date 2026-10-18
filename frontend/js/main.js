@@ -3,10 +3,11 @@
  * Bootstraps router, WebSocket, and handles global UI (sidebar, header, toasts).
  */
 
-import { initRouter, route, navigate } from './router.js?v=2';
+import { initRouter, route, navigate } from './router.js';
 import { safeGetStorage } from './utils/storage.js';
 
 // Global fetch override to always send cookies for Cloudflare quick tunnels
+// and auto-attach navigation AbortSignal to in-flight GET requests
 const originalFetch = window.fetch;
 window.fetch = async function(resource, config) {
   if (resource instanceof Request) {
@@ -15,6 +16,14 @@ window.fetch = async function(resource, config) {
   const newConfig = config ? { ...config } : {};
   if (!newConfig.credentials) {
     newConfig.credentials = 'same-origin';
+  }
+  if (!newConfig.signal && (!newConfig.method || newConfig.method.toUpperCase() === 'GET')) {
+    if (typeof window !== 'undefined' && typeof window.getNavigationSignal === 'function') {
+      const navSignal = window.getNavigationSignal();
+      if (navSignal && !navSignal.aborted) {
+        newConfig.signal = navSignal;
+      }
+    }
   }
   return originalFetch.call(this, resource, newConfig);
 };

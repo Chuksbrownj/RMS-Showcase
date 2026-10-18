@@ -79,12 +79,7 @@ func Auth(sec *security.SecurityService) fiber.Handler {
 			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "Missing authorization token"})
 		}
 
-		token, err := jwt.Parse(tokenString, func(t *jwt.Token) (interface{}, error) {
-			if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
-				return nil, jwt.ErrSignatureInvalid
-			}
-			return auth.GetJWTSecret(), nil
-		})
+		token, err := auth.ParseToken(tokenString)
 
 		if err != nil || !token.Valid {
 			// The compiled AI agent sends a placeholder credential ("demo-token")
@@ -164,12 +159,7 @@ func OptionalAuth(sec *security.SecurityService) fiber.Handler {
 		}
 
 		if tokenString != "" {
-			token, err := jwt.Parse(tokenString, func(t *jwt.Token) (interface{}, error) {
-				if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
-					return nil, jwt.ErrSignatureInvalid
-				}
-				return auth.GetJWTSecret(), nil
-			})
+			token, err := auth.ParseToken(tokenString)
 			if err == nil && token != nil && token.Valid {
 				if claims, ok := token.Claims.(jwt.MapClaims); ok {
 					if role, ok := claims["role"].(string); ok {

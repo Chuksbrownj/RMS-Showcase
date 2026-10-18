@@ -24,12 +24,7 @@ func (b *goBridge) ValidateJWT(tokenString string) (string, bool, error) {
 		return "", false, nil
 	}
 
-	token, err := jwt.Parse(tokenString, func(t *jwt.Token) (interface{}, error) {
-		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
-			return nil, jwt.ErrSignatureInvalid
-		}
-		return auth.GetJWTSecret(), nil
-	})
+	token, err := auth.ParseToken(tokenString)
 	if err != nil || !token.Valid {
 		return "", false, nil
 	}

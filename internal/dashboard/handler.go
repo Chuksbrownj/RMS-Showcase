@@ -75,7 +75,7 @@ func (h *Handler) GetConsolidatedDashboard(c *fiber.Ctx) error {
 
 	// Only ADMIN (Super Admin) can access consolidated dashboard
 	// MANAGER role can access workspace-scoped dashboards but not consolidated view
-	if scope.Role != models.RoleAdmin {
+	if scope.Role != models.RoleAdmin && scope.Role != models.RoleSuperadmin {
 		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
 			"error": "access denied: consolidated dashboard requires Super Admin access",
 		})

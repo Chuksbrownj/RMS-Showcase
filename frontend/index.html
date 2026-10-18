@@ -25,6 +25,38 @@
       }
     })();
   </script>
+  <script>
+    (function() {
+      var search = window.location.search || '';
+      var hash = window.location.hash || '';
+      var isCfd = search.includes('cfd=') || search.includes('is_cfd=') || search.includes('mode=cfd') || hash.includes('cfd');
+      var isRefresh = false;
+      try {
+        var nav = performance.getEntriesByType && performance.getEntriesByType('navigation')[0];
+        if (nav && nav.type === 'reload') isRefresh = true;
+      } catch (e) {}
+      if (!isRefresh) {
+        try {
+          var cb = new URLSearchParams(search).get('cb') || '';
+          var seen = sessionStorage.getItem('rms_splash_played');
+          if (seen !== null && (!cb || cb === seen)) {
+            isRefresh = true;
+          }
+        } catch (e) {}
+      }
+      if (isCfd || isRefresh) {
+        document.documentElement.classList.add('splash-bypass');
+      }
+    })();
+  </script>
+  <style id="splash-direct-bypass">
+    html.splash-bypass #app-splash-screen {
+      display: none !important;
+      opacity: 0 !important;
+      visibility: hidden !important;
+      pointer-events: none !important;
+    }
+  </style>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <title>RMS</title>
@@ -44,14 +76,14 @@
   <!-- Service Worker Registration -->
   <!-- Boot Scripts (SW, Theme, Error Boundary, Splash) -->
   <script src="/js/boot.js?v=4"></script>
-  <script src="/js/splash.js?v=6"></script>
+  <script src="/js/splash.js?v=7"></script>
 
   <!-- CSS -->
   <link rel="stylesheet" href="/css/tokens.css?v=3">
   <link rel="stylesheet" href="/css/base.css?v=3">
   <link rel="stylesheet" href="/css/components.css?v=4">
   <link rel="stylesheet" href="/css/layout.css?v=3">
-  <link rel="stylesheet" href="/css/splash.css?v=3">
+  <link rel="stylesheet" href="/css/splash.css?v=4">
   
 
   <!-- Preload fonts to prevent FOUC -->

@@ -259,13 +259,16 @@ class InventoryStore {
   constructor() {
     this.listeners = new Set();
     this.items = this._load();
-    this._isLoaded = false;
+    this._isLoaded = Array.isArray(this.items) && this.items.length > 0;
     
     ws.on('INVENTORY_UPDATED', (payload) => this.handleRealtimeUpdate(payload));
   }
 
   async syncWithBackend(forceClear = false) {
-    if (!isAuthenticated() || !getToken()) return;
+    if (!isAuthenticated() || !getToken()) {
+      this._isLoaded = true;
+      return;
+    }
     try {
       const data = await getInventory();
       // Backend returns { items: [...] } with backend field names
@@ -273,8 +276,7 @@ class InventoryStore {
       if (rawItems && Array.isArray(rawItems)) {
         const backendItems = rawItems.map(rec => this._fromBackend(rec));
         
-        // Always clear existing items to ensure strict workspace isolation when forceClear is true
-        // When switching workspaces, old data MUST NOT persist
+        // When switching workspaces, atomically replace items without intermediate empty flicker
         if (forceClear) {
           this.items = [];
         }
@@ -284,7 +286,13 @@ class InventoryStore {
         this._notify();
       }
     } catch (err) {
+      if (err?.name === 'AbortError') {
+        console.debug('[InventoryStore] syncWithBackend aborted due to tab switch');
+        return;
+      }
       console.warn('[InventoryStore] syncWithBackend failed:', err);
+    } finally {
+      this._isLoaded = true;
     }
   }
 
@@ -657,7 +665,7 @@ class InventoryStore {
   }
 
   isLoaded() {
-    return this._isLoaded;
+    return this._isLoaded || (Array.isArray(this.items) && this.items.length > 0);
   }
 }
 

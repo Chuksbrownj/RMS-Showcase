@@ -73,31 +73,57 @@ function handle401Unauthorized() {
 }
 
 /** Core fetch wrapper with error normalization & 401 interceptor */
-async function request(method, path, body = null) {
-  const opts = { method, headers: buildHeaders(path), cache: 'no-store', credentials: 'same-origin' };
+async function request(method, path, body = null, options = {}) {
+  let signal = options?.signal;
+  if (!signal && options instanceof AbortSignal) {
+    signal = options;
+  }
+  // For GET (read) requests, auto-attach active navigation signal if available
+  if (!signal && method === 'GET' && typeof window !== 'undefined' && typeof window.getNavigationSignal === 'function') {
+    const navSignal = window.getNavigationSignal();
+    if (navSignal && !navSignal.aborted) {
+      signal = navSignal;
+    }
+  }
+
+  const opts = {
+    method,
+    headers: buildHeaders(path, options?.headers),
+    cache: 'no-store',
+    credentials: 'same-origin',
+    ...(signal ? { signal } : {})
+  };
   if (body) opts.body = JSON.stringify(body);
 
-  const res = await fetch(`${apiOrigin()}${path}`, opts);
-  if (res.status === 401) {
-    handle401Unauthorized();
-    const err = await res.json().catch(() => ({ message: 'Unauthorized' }));
-    throw new Error(err.message || 'HTTP 401');
+  try {
+    const res = await fetch(`${apiOrigin()}${path}`, opts);
+    if (res.status === 401) {
+      handle401Unauthorized();
+      const err = await res.json().catch(() => ({ message: 'Unauthorized' }));
+      throw new Error(err.message || 'HTTP 401');
+    }
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ message: res.statusText }));
+      const errorObj = new Error(err.message || err.error || `HTTP ${res.status}`);
+      errorObj.status = res.status;
+      throw errorObj;
+    }
+    return res.status === 204 ? null : res.json();
+  } catch (err) {
+    if (err.name === 'AbortError') {
+      console.debug(`[API] In-flight request to ${path} aborted`);
+      throw err;
+    }
+    throw err;
   }
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ message: res.statusText }));
-    const errorObj = new Error(err.message || err.error || `HTTP ${res.status}`);
-    errorObj.status = res.status;
-    throw errorObj;
-  }
-  return res.status === 204 ? null : res.json();
 }
 
 export const api = {
-  get: (path) => request('GET', '/api/v1' + path),
-  post: (path, body) => request('POST', '/api/v1' + path, body),
-  put: (path, body) => request('PUT', '/api/v1' + path, body),
-  patch: (path, body) => request('PATCH', '/api/v1' + path, body),
-  delete: (path) => request('DELETE', '/api/v1' + path)
+  get: (path, options) => request('GET', '/api/v1' + path, null, options),
+  post: (path, body, options) => request('POST', '/api/v1' + path, body, options),
+  put: (path, body, options) => request('PUT', '/api/v1' + path, body, options),
+  patch: (path, body, options) => request('PATCH', '/api/v1' + path, body, options),
+  delete: (path, options) => request('DELETE', '/api/v1' + path, null, options)
 };
 
 /* ── Health ─────────────────────────────────────────────────────────────── */

@@ -17,6 +17,30 @@ export const ROUTE_PERMISSION_MAP = {
 
 const routes = {};
 
+// Navigation AbortController management
+let currentNavAbortController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+
+export function getNavigationSignal() {
+  if (!currentNavAbortController) {
+    currentNavAbortController = new AbortController();
+  }
+  return currentNavAbortController.signal;
+}
+if (typeof window !== 'undefined') {
+  window.getNavigationSignal = getNavigationSignal;
+  window.abortCurrentNavigation = abortCurrentNavigation;
+}
+
+export function abortCurrentNavigation(reason = 'tab_switch') {
+  if (currentNavAbortController) {
+    try {
+      currentNavAbortController.abort(reason);
+    } catch (_) {}
+  }
+  currentNavAbortController = new AbortController();
+  return currentNavAbortController.signal;
+}
+
 /**
  * Define a route.
  * @param {string} path  e.g. 'login', 'pos', 'kds'
@@ -29,11 +53,61 @@ export function route(path, mountFn, allowedRoles = []) {
 
 /** Navigate to a route programmatically. */
 export function navigate(path) {
+  abortCurrentNavigation(`navigate_to_${path}`);
   window.location.hash = `#/${path}`;
+}
+
+/** Update visual active state of navigation links immediately */
+export function updateNavActiveState(baseRoute) {
+  if (!baseRoute) return;
+  document.querySelectorAll('.sidebar__nav-link[data-route]').forEach(link => {
+    link.classList.toggle('sidebar__nav-link--active', link.dataset.route === baseRoute);
+  });
+  document.querySelectorAll('.bottom-nav__item').forEach(item => {
+    const href = item.getAttribute('href') || '';
+    const r = href.replace(/^#\/?/, '').split('?')[0].split('/')[0];
+    item.classList.toggle('bottom-nav__item--active', r === baseRoute);
+  });
+}
+
+let routeDebounceTimer = null;
+let navGeneration = 0;
+let isInitialBoot = true;
+const ROUTE_DEBOUNCE_MS = 180; // Debounce window (150ms-250ms range)
+
+function setupTabClickProtection() {
+  if (typeof document === 'undefined') return;
+
+  // Capture phase listener: on the very first touch/click event on any navigation link,
+  // abort any in-flight requests from the previous tab immediately and update active indicators.
+  document.addEventListener('click', (e) => {
+    const navLink = e.target.closest('.sidebar__nav-link[data-route], .bottom-nav__item[href^="#/"], a[href^="#/"]');
+    if (!navLink) return;
+
+    // Skip special actions
+    if (navLink.id === 'logout-btn' || navLink.id === 'mobile-logout-btn' || navLink.id === 'nav-cfd-btn') {
+      return;
+    }
+
+    let targetRoute = navLink.dataset?.route;
+    if (!targetRoute) {
+      const href = navLink.getAttribute('href') || '';
+      targetRoute = href.replace(/^#\/?/, '').split('?')[0].split('/')[0];
+    }
+
+    if (!targetRoute) return;
+
+    // Immediately abort previous tab's pending fetches
+    abortCurrentNavigation(`switched_to_${targetRoute}`);
+
+    // Immediately reflect active styling on tabs so UI feels instant & responsive
+    updateNavActiveState(targetRoute);
+  }, true);
 }
 
 /** Bootstrap the router — call once at app startup. */
 export function initRouter() {
+  setupTabClickProtection();
   window.addEventListener('hashchange', _handleRoute);
   _handleRoute(); // resolve current URL on load
 }
@@ -115,6 +189,47 @@ function _handleRoute() {
     return;
   }
 
+  // Update visual active state immediately
+  updateNavActiveState(baseRoute);
+
+  // Abort any in-flight navigation fetches
+  abortCurrentNavigation(`route_to_${baseRoute}`);
+
+  const currentGen = ++navGeneration;
+
+  // On initial app boot, execute immediately so app startup is instant
+  if (isInitialBoot) {
+    isInitialBoot = false;
+    _executeMount(baseRoute, fullHash, matched, currentGen);
+    return;
+  }
+
+  // Debounce rapid tab clicks (180ms)
+  if (routeDebounceTimer) {
+    clearTimeout(routeDebounceTimer);
+  }
+
+  routeDebounceTimer = setTimeout(() => {
+    _executeMount(baseRoute, fullHash, matched, currentGen);
+  }, ROUTE_DEBOUNCE_MS);
+}
+
+async function _executeMount(baseRoute, fullHash, matched, expectedGen) {
+  if (expectedGen !== navGeneration) {
+    return; // Navigation superceded by a newer tab switch
+  }
+
+  // Thread Yielding: yield to browser paint frame before performing heavy DOM rendering
+  await new Promise(resolve => {
+    requestAnimationFrame(() => {
+      setTimeout(resolve, 0);
+    });
+  });
+
+  if (expectedGen !== navGeneration) {
+    return; // Superceded during thread yield
+  }
+
   // Deactivate all screens
   document.querySelectorAll('.screen').forEach(s => s.classList.remove('screen--active'));
 
@@ -122,10 +237,16 @@ function _handleRoute() {
   const screenEl = document.getElementById(`screen-${baseRoute}`);
   if (screenEl) screenEl.classList.add('screen--active');
 
+  const signal = getNavigationSignal();
+
   // Mount the screen safely
   try {
-    matched.mountFn(screenEl, { baseRoute, fullHash });
+    matched.mountFn(screenEl, { baseRoute, fullHash, signal });
   } catch (err) {
+    if (err?.name === 'AbortError') {
+      console.debug(`[Router] Screen #${baseRoute} mount aborted`);
+      return;
+    }
     console.error(`[Router] Error mounting screen #${baseRoute}:`, err);
     renderScreenCrashFallback(screenEl, baseRoute, err);
   }
@@ -136,7 +257,5 @@ function _handleRoute() {
   }
 
   // Update sidebar nav active state
-  document.querySelectorAll('.sidebar__nav-link').forEach(link => {
-    link.classList.toggle('sidebar__nav-link--active', link.dataset.route === baseRoute);
-  });
+  updateNavActiveState(baseRoute);
 }

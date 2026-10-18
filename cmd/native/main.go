@@ -256,13 +256,13 @@ func purgeWebViewCaches() {
 
 func launchBrowser(url string, quit chan<- os.Signal, isCFD bool) {
 	purgeWebViewCaches()
-	// DevTools (F12, Right-Click -> Inspect, Ctrl+Shift+I) disabled by default for full application kiosk experience.
-	debug := strings.EqualFold(os.Getenv("RMS_DEBUG"), "true")
+	// Enable DevTools and inspection by default unless explicitly disabled
+	debug := !strings.EqualFold(os.Getenv("RMS_DEBUG"), "false")
 	w := webview2.New(debug)
 	if w == nil {
 		log.Printf("[RMS] Warning: webview2.New returned nil. Opening in default browser as fallback.")
 		exec.Command("cmd", "/c", "start", url).Start()
-		quit <- syscall.SIGTERM
+		// Keep server running so the fallback browser can connect cleanly!
 		return
 	}
 	defer w.Destroy()
@@ -270,36 +270,44 @@ func launchBrowser(url string, quit chan<- os.Signal, isCFD bool) {
 	// Start with a reasonable size; will be maximized below via Win32 ShowWindow.
 	w.SetSize(1200, 800, webview2.HintNone)
 
-	// Full application lockdown: disable context menu, inspect, copy & paste
-	w.Init(`
-		(function() {
-			window.__RMS_NATIVE_CONTAINER = true;
-			document.addEventListener('contextmenu', function(e) { e.preventDefault(); return false; }, true);
-			document.addEventListener('copy', function(e) { e.preventDefault(); return false; }, true);
-			document.addEventListener('cut', function(e) { e.preventDefault(); return false; }, true);
-			document.addEventListener('paste', function(e) { e.preventDefault(); return false; }, true);
-			document.addEventListener('keydown', function(e) {
-				var k = e.key;
-				var ctrl = e.ctrlKey || e.metaKey;
-				var shift = e.shiftKey;
-				if (k === 'F12' || (ctrl && shift && (k === 'I' || k === 'i' || k === 'J' || k === 'j' || k === 'C' || k === 'c' || k === 'K' || k === 'k'))) {
-					e.preventDefault(); e.stopPropagation(); return false;
-				}
-				if (ctrl && (k === 'u' || k === 'U')) {
-					e.preventDefault(); e.stopPropagation(); return false;
-				}
-				if (ctrl && (k === 'c' || k === 'C' || k === 'v' || k === 'V' || k === 'x' || k === 'X')) {
-					e.preventDefault(); e.stopPropagation(); return false;
-				}
-			}, true);
-			document.addEventListener('selectstart', function(e) {
-				var tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : '';
-				if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
-					e.preventDefault(); return false;
-				}
-			}, true);
-		})();
-	`)
+	if !debug {
+		// Only lock down contextmenu and F12 if debug is explicitly disabled
+		w.Init(`
+			(function() {
+				window.__RMS_NATIVE_CONTAINER = true;
+				document.addEventListener('contextmenu', function(e) { e.preventDefault(); return false; }, true);
+				document.addEventListener('copy', function(e) { e.preventDefault(); return false; }, true);
+				document.addEventListener('cut', function(e) { e.preventDefault(); return false; }, true);
+				document.addEventListener('paste', function(e) { e.preventDefault(); return false; }, true);
+				document.addEventListener('keydown', function(e) {
+					var k = e.key;
+					var ctrl = e.ctrlKey || e.metaKey;
+					var shift = e.shiftKey;
+					if (k === 'F12' || (ctrl && shift && (k === 'I' || k === 'i' || k === 'J' || k === 'j' || k === 'C' || k === 'c' || k === 'K' || k === 'k'))) {
+						e.preventDefault(); e.stopPropagation(); return false;
+					}
+					if (ctrl && (k === 'u' || k === 'U')) {
+						e.preventDefault(); e.stopPropagation(); return false;
+					}
+					if (ctrl && (k === 'c' || k === 'C' || k === 'v' || k === 'V' || k === 'x' || k === 'X')) {
+						e.preventDefault(); e.stopPropagation(); return false;
+					}
+				}, true);
+				document.addEventListener('selectstart', function(e) {
+					var tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : '';
+					if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
+						e.preventDefault(); return false;
+					}
+				}, true);
+			})();
+		`)
+	} else {
+		w.Init(`
+			(function() {
+				window.__RMS_NATIVE_CONTAINER = true;
+			})();
+		`)
+	}
 
 	priceChan := poledisplay.StartWorker()
 	_ = w.Bind("launchClientCFD", func(cfdTargetURL string) error {
@@ -346,13 +354,19 @@ func launchBrowser(url string, quit chan<- os.Signal, isCFD bool) {
 }
 
 func main() {
-	// Hide console window immediately if running in console mode or if started from explorer
-	kernel32 := syscall.NewLazyDLL("kernel32.dll")
-	user32 := syscall.NewLazyDLL("user32.dll")
-	getConsoleWindow := kernel32.NewProc("GetConsoleWindow")
-	showWindow := user32.NewProc("ShowWindow")
-	if hwnd, _, _ := getConsoleWindow.Call(); hwnd != 0 {
-		showWindow.Call(hwnd, 0) // SW_HIDE = 0
+	exePath, _ := os.Executable()
+	exeName := strings.ToLower(filepath.Base(exePath))
+
+	// Standalone binary or explicit RMS_HIDE_CONSOLE hides the server console window.
+	// RMS-NATIVE keeps the server console visible on screen as requested.
+	if strings.Contains(exeName, "standalone") || strings.EqualFold(os.Getenv("RMS_HIDE_CONSOLE"), "true") {
+		kernel32 := syscall.NewLazyDLL("kernel32.dll")
+		user32 := syscall.NewLazyDLL("user32.dll")
+		getConsoleWindow := kernel32.NewProc("GetConsoleWindow")
+		showWindow := user32.NewProc("ShowWindow")
+		if hwnd, _, _ := getConsoleWindow.Call(); hwnd != 0 {
+			showWindow.Call(hwnd, 0) // SW_HIDE = 0
+		}
 	}
 
 	// WebView2 follows Chromium's autoplay policy, which keeps Web Audio muted
@@ -413,7 +427,7 @@ func main() {
 	}
 
 	// Anchor every runtime path to the executable's own directory.
-	exePath, _ := os.Executable()
+	exePath, _ = os.Executable()
 	if resolved, rErr := filepath.Abs(exePath); rErr == nil {
 		exePath = resolved
 	}
@@ -421,7 +435,9 @@ func main() {
 
 	// 1. Try loading .env from next to the executable
 	_ = godotenv.Load(filepath.Join(exeDir, ".env"))
-	// 2. Fallback to current working directory .env
+	// 2. Try loading .env from parent directory (e.g. workspace root when running from bin/)
+	_ = godotenv.Load(filepath.Join(exeDir, "..", ".env"))
+	// 3. Fallback to current working directory .env
 	_ = godotenv.Load(".env")
 	// 3. Fallback to embeddedEnv if present
 	if envMap, err := godotenv.Unmarshal(embeddedEnv); err == nil {
@@ -522,10 +538,10 @@ func main() {
 		}
 	}
 
-	var logWriter io.Writer = io.Discard
+	var logWriter io.Writer = os.Stdout
 	if rotWriter != nil {
 		defer rotWriter.Close()
-		logWriter = rotWriter
+		logWriter = io.MultiWriter(os.Stdout, rotWriter)
 	}
 
 	jsonHandler := slog.NewJSONHandler(logWriter, &slog.HandlerOptions{
