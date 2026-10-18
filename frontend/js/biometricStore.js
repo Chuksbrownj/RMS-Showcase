@@ -255,7 +255,15 @@ class BiometricStore {
       if (typeof window === 'undefined') return;
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (!AudioCtx) return;
-      const ctx = new AudioCtx();
+      let ctx = null;
+      if (typeof window.getRMSAudioContext === 'function') {
+        ctx = window.getRMSAudioContext();
+      } else {
+        if (!window.__rmsAudioContext) window.__rmsAudioContext = new AudioCtx();
+        ctx = window.__rmsAudioContext;
+      }
+      if (!ctx) return;
+      if (ctx.state === 'suspended') ctx.resume().catch(() => {});
 
       if (success) {
         // High-frequency dual rising chime (1200Hz -> 1800Hz)

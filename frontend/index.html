@@ -1,30 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <script>
-    (async function() {
-      var params = new URLSearchParams(window.location.search);
-      var isCfd = window.location.search.includes('cfd=') || window.location.hash.includes('cfd');
-      // Skip the cache-busting reload when a fresh= or cb= (native launch
-      // timestamp) marker is already present, and never reload a CFD display.
-      if (!params.has('fresh') && !params.has('cb') && !isCfd) {
-        try {
-          if (navigator.serviceWorker) {
-            const regs = await navigator.serviceWorker.getRegistrations();
-            for (const r of regs) await r.unregister();
-          }
-          if (window.caches) {
-            const keys = await caches.keys();
-            for (const k of keys) await caches.delete(k);
-          }
-        } catch(e){}
-        // Preserve all existing query params, just add fresh=
-        // (assigning .search keeps the current #hash intact)
-        params.set('fresh', Date.now());
-        window.location.search = params.toString();
-      }
-    })();
-  </script>
+
   <script>
     (function() {
       var search = window.location.search || '';

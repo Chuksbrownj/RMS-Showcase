@@ -690,6 +690,10 @@ body.pos-resizing * {
 .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: var(--sp-gap-sm); }
 .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--sp-gap-md); }
 .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
+#pos-items-grid {
+  transform: translateZ(0);
+  contain: content;
+}
 .grid-12 { display: grid; grid-template-columns: repeat(12, 1fr); gap: 24px; width: 100%; align-items: start; }
 .col-span-8 { grid-column: span 8; }
 .col-span-4 { grid-column: span 4; }
@@ -1769,9 +1773,7 @@ body.cart-drawer-open .mobile-backdrop {
   display: flex;
   align-items: center;
   gap: 12px;
-  background: rgba(18, 18, 22, 0.94);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  background: rgba(18, 18, 22, 0.96);
   border: 1.5px solid rgba(255, 183, 3, 0.4);
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5), 0 0 16px rgba(255, 183, 3, 0.15);
   border-radius: 40px;

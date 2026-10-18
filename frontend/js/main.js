@@ -87,6 +87,7 @@ export async function bootstrapApp() {
   console.log("Session active. Hydrating all stores from backend...");
 
   try {
+    // Tier 1: Critical Operational Stores required for instant UI rendering
     await Promise.all([
       settingsStore.syncFromBackend().catch(err => console.warn('settingsStore sync failed', err)),
       settingsStore.loadPrintersFromDB().catch(err => console.warn('printers load failed', err)),
@@ -95,14 +96,19 @@ export async function bootstrapApp() {
       tableStore.syncFromBackend().catch(err => console.warn('tableStore sync failed', err)),
       posStore.syncFromBackend().catch(err => console.warn('posStore sync failed', err)),
       kdsStore.syncWithBackend().catch(err => console.warn('kdsStore sync failed', err)),
-      auditLogStore.syncFromBackend().catch(err => console.warn('auditLogStore sync failed', err)),
-      biometricStore.syncFromBackend().catch(err => console.warn('biometricStore sync failed', err)),
       transactionStore.initRealtime().catch(err => console.warn('transactionStore sync failed', err)),
       notificationStore.fetchUnread().catch(err => console.warn('notificationStore sync failed', err)),
     ]);
 
     initRealtime();
     updateGlobalUI();
+
+    // Tier 2: Deferred non-blocking background hydration (idle time)
+    const deferSync = window.requestIdleCallback || ((cb) => setTimeout(cb, 400));
+    deferSync(() => {
+      auditLogStore.syncFromBackend().catch(err => console.warn('auditLogStore sync failed', err));
+      biometricStore.syncFromBackend().catch(err => console.warn('biometricStore sync failed', err));
+    });
 
   } catch (error) {
     console.error("Failed to hydrate stores:", error);
@@ -1962,9 +1968,18 @@ function initRealtime() {
 
     // Play a distinct alert sound
     try {
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (AudioCtx) {
-        const ctx = new AudioCtx();
+      let ctx = null;
+      if (typeof window.getRMSAudioContext === 'function') {
+        ctx = window.getRMSAudioContext();
+      } else {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (AudioCtx) {
+          if (!window.__rmsAudioContext) window.__rmsAudioContext = new AudioCtx();
+          ctx = window.__rmsAudioContext;
+        }
+      }
+      if (ctx) {
+        if (ctx.state === 'suspended') ctx.resume().catch(() => {});
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
         osc.type = 'square';

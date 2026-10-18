@@ -55,6 +55,9 @@ func Open(path, passphrase string) (DB, error) {
 		"PRAGMA foreign_keys=ON;",
 		"PRAGMA synchronous=NORMAL;",
 		"PRAGMA busy_timeout=5000;",
+		"PRAGMA cache_size = -64000;",   // 64MB RAM cache for instant queries (negative = KiB)
+		"PRAGMA temp_store = MEMORY;",   // Temp tables & sorting in RAM, eliminating slow eMMC disk I/O
+		"PRAGMA mmap_size = 268435456;", // 256MB memory-mapped I/O to accelerate reads
 	}
 	for _, p := range pragmas {
 		if _, err := db.Exec(p); err != nil {
@@ -458,6 +461,15 @@ func (s *sqliteDB) migrate() error {
 	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_transactions_workspace ON transactions(workspace_id)`)
 	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_staff_workspace ON staff(workspace_id)`)
 	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_inventory_product_group ON inventory(product_group)`)
+
+	// Composite high-performance indexes for low-end hardware
+	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_tx_ws_time ON transactions(workspace_id, timestamp)`)
+	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_tx_timestamp ON transactions(timestamp)`)
+	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_tx_order_id ON transactions(order_id)`)
+	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_orders_status_created ON orders(status, created_at)`)
+	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_orders_ws_status ON orders(workspace_id, status)`)
+	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_inventory_entity ON inventory(entity_id)`)
+	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_notifications_ws_created ON notifications(workspace_id, created_at)`)
 
 	// ── Phase 2: Exclusive item backfill ───────────────────────────────────────
 	// Any inventory item with entity_id=KITCHEN that was created without a
@@ -1916,6 +1928,19 @@ func (s *sqliteDB) GetSettingsScoped(scopeWorkspace string) (map[string]interfac
 			wsMap = existingWs
 		} else {
 			wsMap = make(map[string]interface{})
+		}
+		if wsBlobVal, okBlob := result[ws+".settingsByWorkspace"]; okBlob {
+			if wsBlobMap, okM := wsBlobVal.(map[string]interface{}); okM {
+				if inner, okInner := wsBlobMap[ws].(map[string]interface{}); okInner {
+					for ik, iv := range inner {
+						wsMap[ik] = iv
+					}
+				} else {
+					for ik, iv := range wsBlobMap {
+						wsMap[ik] = iv
+					}
+				}
+			}
 		}
 		if cfdVal, okCfd := result[ws+".cfd"]; okCfd {
 			wsMap["cfd"] = cfdVal

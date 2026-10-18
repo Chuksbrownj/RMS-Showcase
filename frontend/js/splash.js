@@ -29,20 +29,22 @@
   // ── Web Audio chime (no user gesture required for AudioContext) ──────────
   var audioCtx = null;
 
-  // One AudioContext for the whole splash. Autoplay policy keeps it suspended
+  // One AudioContext for the whole app. Autoplay policy keeps it suspended
   // until the first user gesture, so every sound reuses this instance instead of
-  // creating a fresh (also-suspended) one.
+  // creating fresh (also-suspended) ones that exhaust hardware audio channels on Android.
   function ensureAudio() {
     try {
       var AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return null;
-      if (!audioCtx) audioCtx = new AC();
+      if (!window.__rmsAudioContext) window.__rmsAudioContext = new AC();
+      audioCtx = window.__rmsAudioContext;
       if (audioCtx.state === 'suspended') audioCtx.resume().catch(function () {});
       return audioCtx;
     } catch (e) {
       return null;
     }
   }
+  window.getRMSAudioContext = ensureAudio;
 
   // ── Ready beep ───────────────────────────────────────────────────────────
   // Fired the instant the splash clears and the login screen is live, so the

@@ -110,9 +110,17 @@ function getTicketStation(ticket) {
 function playNewTicketSound() {
   if (!soundEnabled) return;
   try {
-    const AudioCtxClass = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtxClass) return;
-    const ctx = new AudioCtxClass();
+    let ctx = null;
+    if (typeof window.getRMSAudioContext === 'function') {
+      ctx = window.getRMSAudioContext();
+    } else {
+      const AudioCtxClass = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtxClass) return;
+      if (!window.__rmsAudioContext) window.__rmsAudioContext = new AudioCtxClass();
+      ctx = window.__rmsAudioContext;
+    }
+    if (!ctx) return;
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
 
     // Two-tone ascending chime (ding-dong)
     const now = ctx.currentTime;

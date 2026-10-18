@@ -169,11 +169,29 @@ function getSavedCartWidth() {
 
 /* ── Audio Feedback ──────────────────────────────────────────────────────── */
 
+function getSharedAudioContext() {
+  try {
+    if (typeof window.getRMSAudioContext === 'function') {
+      return window.getRMSAudioContext();
+    }
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass) return null;
+    if (!window.__rmsAudioContext) {
+      window.__rmsAudioContext = new AudioContextClass();
+    }
+    if (window.__rmsAudioContext.state === 'suspended') {
+      window.__rmsAudioContext.resume().catch(() => {});
+    }
+    return window.__rmsAudioContext;
+  } catch (err) {
+    return null;
+  }
+}
+
 function playScanBeep() {
   try {
-    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-    if (!AudioContextClass) return;
-    const ctx = new AudioContextClass();
+    const ctx = getSharedAudioContext();
+    if (!ctx) return;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
 
@@ -242,7 +260,7 @@ export function addItemToActiveCart(item) {
 
   const screenPos = document.getElementById('screen-pos');
   if (screenPos && screenPos.classList.contains('screen--active')) {
-    renderGrid(screenPos);
+    updateCardDOM(screenPos, item.id);
     renderCart(screenPos);
   }
 

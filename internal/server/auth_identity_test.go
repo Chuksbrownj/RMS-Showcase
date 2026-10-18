@@ -40,6 +40,10 @@ func (d *identityDB) GetStaffShiftWindow(_ string, _ time.Time) (*models.ShiftWi
 	return &models.ShiftWindow{HasShift: true, Allowed: true}, nil
 }
 
+func (d *identityDB) GetActiveShift(userID string) (*models.Shift, error) {
+	return &models.Shift{ID: "shift_" + userID, StaffID: userID, Status: "OPEN"}, nil
+}
+
 func TestLoginIssuesAuthenticatedStaffIdentity(t *testing.T) {
 	m := newMockDB()
 	m.staff = []models.StaffEmployee{
