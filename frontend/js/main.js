@@ -1536,12 +1536,36 @@ function getGreeting() {
 
 let printerStatusCache = null;
 let printerStatusInterval = null;
+let lastPrinterStatusFetchTime = 0;
+let inFlightPrinterStatusPromise = null;
 
 function escStr(s) {
   return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-export async function updatePrinterStatus() {
+export async function updatePrinterStatus(force = false) {
+  const now = Date.now();
+  if (!force && (now - lastPrinterStatusFetchTime) < 1500) {
+    if (inFlightPrinterStatusPromise) return inFlightPrinterStatusPromise;
+    return;
+  }
+  if (inFlightPrinterStatusPromise) {
+    return inFlightPrinterStatusPromise;
+  }
+
+  inFlightPrinterStatusPromise = (async () => {
+    try {
+      lastPrinterStatusFetchTime = Date.now();
+      await _performUpdatePrinterStatus();
+    } finally {
+      inFlightPrinterStatusPromise = null;
+    }
+  })();
+
+  return inFlightPrinterStatusPromise;
+}
+
+async function _performUpdatePrinterStatus() {
   const headerDot = document.getElementById('header-printer-dot');
   const headerLabel = document.getElementById('header-printer-label');
   const headerBtn = document.getElementById('header-printer-btn');

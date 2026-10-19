@@ -1931,6 +1931,41 @@ class StaffStore {
   }
 
   /**
+   * Superadmin manual clock-out override.
+   * Administratively ends a staff member's shift without requiring their presence.
+   * @param {string} employeeId
+   * @param {string} reason
+   * @param {string} pin - optional 4-digit PIN when called without active session
+   */
+  async overrideClockOut(employeeId, reason = 'Superadmin Manual Override', pin = '') {
+    if (!employeeId) throw new Error('Employee ID is required');
+    const { getToken } = await import('./auth.js');
+    const token = getToken();
+    const headers = { 'Content-Type': 'application/json' };
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+
+    const res = await fetch('/api/v1/time/clock-out-override', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        staff_id: employeeId,
+        reason: reason || 'Superadmin Manual Override',
+        superadmin_pin: pin || ''
+      })
+    });
+
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.message || data.error || 'Manual clock-out override failed');
+    }
+
+    this.clockOut(employeeId);
+    this._notify();
+
+    return data;
+  }
+
+  /**
    * Clock out an active employee, ending the shift.
    *
    * This is the ONLY thing that makes a shift non-active. Until it runs, subsequent

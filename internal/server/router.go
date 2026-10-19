@@ -145,6 +145,7 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	timeGroup.Post("/clock-in-biometric", attendanceHandler.ClockInBiometric) // This one handles hardware so it might not need standard JWT auth until after
 	timeGroup.Post("/override-reentry", middleware.Auth(sec), middleware.RequireRole(models.RoleSuperadmin), attendanceHandler.ResumeShiftOverride)
 	timeGroup.Post("/clock-in-override", middleware.OptionalAuth(sec), attendanceHandler.ClockInOverride)
+	timeGroup.Post("/clock-out-override", middleware.OptionalAuth(sec), attendanceHandler.ClockOutOverride)
 
 	aiGuard := func(c *fiber.Ctx) error {
 		if c.Locals("user_role") == string(models.RoleAIAssistant) {

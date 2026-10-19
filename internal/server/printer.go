@@ -7,6 +7,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -57,13 +58,30 @@ func sanitizeForPrinter(s string) string {
 	return b.String()
 }
 
+type printerStatusCacheEntry struct {
+	data      fiber.Map
+	timestamp time.Time
+}
+
 type PrinterHandler struct {
-	router *printer.Router
-	db     database.DB
+	router      *printer.Router
+	db          database.DB
+	statusMu    sync.RWMutex
+	statusCache map[string]printerStatusCacheEntry
+}
+
+func (h *PrinterHandler) InvalidateStatusCache() {
+	h.statusMu.Lock()
+	h.statusCache = make(map[string]printerStatusCacheEntry)
+	h.statusMu.Unlock()
 }
 
 func NewPrinterHandler(router *printer.Router, db database.DB) *PrinterHandler {
-	return &PrinterHandler{router: router, db: db}
+	return &PrinterHandler{
+		router:      router,
+		db:          db,
+		statusCache: make(map[string]printerStatusCacheEntry),
+	}
 }
 
 type printReceiptRequest struct {
@@ -324,6 +342,7 @@ func (h *PrinterHandler) CreatePrinter(c *fiber.Ctx) error {
 	if err := h.db.SavePrinter(p); err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, "failed to save printer: "+err.Error())
 	}
+	h.InvalidateStatusCache()
 
 	return c.Status(fiber.StatusCreated).JSON(p)
 }
@@ -351,6 +370,7 @@ func (h *PrinterHandler) UpdatePrinter(c *fiber.Ctx) error {
 	if err := h.db.UpdatePrinter(p); err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, "failed to update printer: "+err.Error())
 	}
+	h.InvalidateStatusCache()
 
 	return c.JSON(p)
 }
@@ -361,6 +381,7 @@ func (h *PrinterHandler) DeletePrinter(c *fiber.Ctx) error {
 	if err := h.db.DeletePrinter(id); err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, "failed to delete printer: "+err.Error())
 	}
+	h.InvalidateStatusCache()
 	return c.SendStatus(fiber.StatusNoContent)
 }
 
@@ -549,6 +570,25 @@ type StationHealth struct {
 // GetPrintersStatus evaluates real-time reachability of configured printers for the active workspace
 // and pending job queue count for header status badges.
 func (h *PrinterHandler) GetPrintersStatus(c *fiber.Ctx) error {
+	// 1. Determine requested workspace scope (from query, header, or JWT)
+	reqWs := strings.ToUpper(strings.TrimSpace(c.Query("workspace_id")))
+	if reqWs == "" {
+		reqWs = strings.ToUpper(strings.TrimSpace(c.Get("X-Workspace-ID")))
+	}
+	if reqWs == "" {
+		if raw := c.Locals("workspace_id"); raw != nil {
+			reqWs = strings.ToUpper(strings.TrimSpace(raw.(string)))
+		}
+	}
+
+	// Fast path: In-memory TTL cache (3 seconds) to eliminate spooler API and socket polling thrashing on low-end hardware
+	h.statusMu.RLock()
+	if entry, ok := h.statusCache[reqWs]; ok && time.Since(entry.timestamp) < 3*time.Second {
+		h.statusMu.RUnlock()
+		return c.JSON(entry.data)
+	}
+	h.statusMu.RUnlock()
+
 	installedPrinters, _ := h.router.ListPrinters()
 	installedMap := make(map[string]bool)
 	for _, name := range installedPrinters {
@@ -565,24 +605,13 @@ func (h *PrinterHandler) GetPrintersStatus(c *fiber.Ctx) error {
 		}
 	}
 
-	// 1. Check Print Queue for pending jobs
+	// 2. Check Print Queue for pending jobs
 	pendingJobsCount := 0
 	if jobs, err := h.db.ListPrintJobs(50); err == nil {
 		for _, j := range jobs {
 			if j.Status == models.PrintJobStatusPending {
 				pendingJobsCount++
 			}
-		}
-	}
-
-	// 2. Determine requested workspace scope (from query, header, or JWT)
-	reqWs := strings.ToUpper(strings.TrimSpace(c.Query("workspace_id")))
-	if reqWs == "" {
-		reqWs = strings.ToUpper(strings.TrimSpace(c.Get("X-Workspace-ID")))
-	}
-	if reqWs == "" {
-		if raw := c.Locals("workspace_id"); raw != nil {
-			reqWs = strings.ToUpper(strings.TrimSpace(raw.(string)))
 		}
 	}
 
@@ -769,7 +798,7 @@ func (h *PrinterHandler) GetPrintersStatus(c *fiber.Ctx) error {
 		overallStatus = "queue_active"
 	}
 
-	return c.JSON(fiber.Map{
+	res := fiber.Map{
 		"status":         overallStatus, // "ready" (green), "queue_active" (yellow), "offline" (red)
 		"workspace_id":   reqWs,
 		"queue_count":    pendingJobsCount,
@@ -777,7 +806,19 @@ func (h *PrinterHandler) GetPrintersStatus(c *fiber.Ctx) error {
 		"stations":       stationsMap,   // Backward-compatible stations map
 		"all_reachable":  allReachable,
 		"total_printers": len(scopedConfigs),
-	})
+	}
+
+	h.statusMu.Lock()
+	if h.statusCache == nil {
+		h.statusCache = make(map[string]printerStatusCacheEntry)
+	}
+	h.statusCache[reqWs] = printerStatusCacheEntry{
+		data:      res,
+		timestamp: time.Now(),
+	}
+	h.statusMu.Unlock()
+
+	return c.JSON(res)
 }
 
 func regexpMatchNumber(s string) bool {

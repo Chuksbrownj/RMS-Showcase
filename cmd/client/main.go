@@ -871,16 +871,27 @@ func main() {
 				} catch(_) {}
 			}
 
-			setInterval(scanCartTotal, 100);
+			var scanScheduled = false;
+			function scheduleScan() {
+				if (scanScheduled) return;
+				scanScheduled = true;
+				setTimeout(function() {
+					scanScheduled = false;
+					scanCartTotal();
+				}, 200);
+			}
+
+			setInterval(scanCartTotal, 500);
+
+			var observerInit = function() {
+				var obs = new MutationObserver(scheduleScan);
+				obs.observe(document.body, { childList: true, subtree: true });
+			};
 
 			if (document.readyState === 'loading') {
-				document.addEventListener('DOMContentLoaded', function() {
-					var obs = new MutationObserver(scanCartTotal);
-					obs.observe(document.body, { childList: true, subtree: true, characterData: true });
-				});
+				document.addEventListener('DOMContentLoaded', observerInit);
 			} else {
-				var obs = new MutationObserver(scanCartTotal);
-				obs.observe(document.body, { childList: true, subtree: true, characterData: true });
+				observerInit();
 			}
 		})();`)
 		w.Navigate(launchURL)

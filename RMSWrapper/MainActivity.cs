@@ -33,6 +33,7 @@ public class MainActivity : Activity
     protected override void OnCreate(Bundle? savedInstanceState)
     {
         base.OnCreate(savedInstanceState);
+        Window?.SetFlags(WindowManagerFlags.HardwareAccelerated, WindowManagerFlags.HardwareAccelerated);
         
         Window!.DecorView.SystemUiVisibility = (StatusBarVisibility)(
             SystemUiFlags.ImmersiveSticky |
@@ -155,6 +156,7 @@ public class MainActivity : Activity
         _webView.Settings.UseWideViewPort = true;
         _webView.Settings.LoadWithOverviewMode = true;
         _webView.Settings.CacheMode = CacheModes.Normal;
+        _webView.Settings.OffscreenPreRaster = true;
 
         // Hardware acceleration for low-end EPOS / Android devices
         _webView.SetLayerType(LayerType.Hardware, null);

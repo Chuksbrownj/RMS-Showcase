@@ -1142,11 +1142,15 @@ function renderRoster(container) {
           </button>
         ` : ''}
 
-        <!-- Manual Override Action Trigger -->
+        <!-- Manual Override Action Triggers -->
         ${canEdit ? `
         <button id="btn-roster-manual-override" class="btn btn-secondary btn-sm" style="border:1px solid #FFB703; color:#FFB703; font-weight:700; border-radius:var(--radius-md); height:36px; display:flex; align-items:center; gap:6px;" title="Manually clock in any staff member">
           <span class="material-symbols-outlined" style="font-size:18px;">bolt</span>
           <span>Manual Clock-In</span>
+        </button>
+        <button id="btn-roster-manual-override-out" class="btn btn-secondary btn-sm" style="border:1px solid #EF4444; color:#EF4444; font-weight:700; border-radius:var(--radius-md); height:36px; display:flex; align-items:center; gap:6px;" title="Manually clock out any staff member">
+          <span class="material-symbols-outlined" style="font-size:18px;">logout</span>
+          <span>Manual Clock-Out</span>
         </button>
         ` : ''}
 
@@ -1246,21 +1250,34 @@ function renderRoster(container) {
                         <div class="roster-shift-time" style="font-family:var(--font-mono); font-size:11px; font-weight:500; margin-top:3px; color:var(--color-on-surface-variant);">
                           ${s.startTime}–${s.endTime} (${s.hours || 8}h)
                         </div>
-                        ${isToday ? (
-                          staffStore.isClockedIn(s.employeeId) ? `
-                            <div style="display:inline-flex; align-items:center; gap:3px; margin-top:5px; padding:2px 6px; border-radius:4px; background:rgba(16,185,129,0.15); border:1px solid rgba(16,185,129,0.4); color:#10B981; font-size:10px; font-weight:700;">
-                              <span class="material-symbols-outlined" style="font-size:12px;">check_circle</span>
-                              <span>Clocked In</span>
+                        ${isToday && canEdit && String(s.role || '').toUpperCase() !== 'SUPERADMIN' ? (() => {
+                          const isClocked = staffStore.isClockedIn(s.employeeId);
+                          return `
+                            <div style="margin-top:6px; display:flex; flex-direction:column; gap:4px;">
+                              <div style="display:flex; align-items:center; justify-content:space-between; gap:4px;">
+                                <div style="display:inline-flex; align-items:center; gap:3px; padding:1px 6px; border-radius:4px; font-size:9.5px; font-weight:700; background:${isClocked ? 'rgba(16,185,129,0.15)' : 'rgba(156,163,175,0.15)'}; border:1px solid ${isClocked ? 'rgba(16,185,129,0.4)' : 'rgba(156,163,175,0.3)'}; color:${isClocked ? '#10B981' : '#9CA3AF'};">
+                                  <span class="material-symbols-outlined" style="font-size:11px;">${isClocked ? 'check_circle' : 'schedule'}</span>
+                                  <span>${isClocked ? 'Clocked In' : 'Off Duty'}</span>
+                                </div>
+                              </div>
+                              <div style="display:grid; grid-template-columns:1fr 1fr; gap:4px;">
+                                <button class="roster-override-clockin-btn" data-emp-id="${s.employeeId}" data-emp-name="${s.employeeName}" ${isClocked ? 'disabled style="padding:4px 4px; font-size:10px; font-weight:700; border-radius:6px; background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.08); color:var(--color-on-surface-variant); display:flex; align-items:center; justify-content:center; gap:2px; opacity:0.4; cursor:not-allowed;"' : 'style="padding:4px 4px; font-size:10px; font-weight:700; border-radius:6px; background:rgba(255,183,3,0.18); border:1px solid #FFB703; color:#FFB703; display:flex; align-items:center; justify-content:center; gap:2px; cursor:pointer; transition:all 0.15s;"'} title="${isClocked ? 'Staff is already clocked in' : 'Manual Override: Clock in ' + s.employeeName}">
+                                  <span class="material-symbols-outlined" style="font-size:12px;">bolt</span>
+                                  Clock In
+                                </button>
+                                <button class="roster-override-clockout-btn" data-emp-id="${s.employeeId}" data-emp-name="${s.employeeName}" ${!isClocked ? 'disabled style="padding:4px 4px; font-size:10px; font-weight:700; border-radius:6px; background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.08); color:var(--color-on-surface-variant); display:flex; align-items:center; justify-content:center; gap:2px; opacity:0.4; cursor:not-allowed;"' : 'style="padding:4px 4px; font-size:10px; font-weight:700; border-radius:6px; background:rgba(239,68,68,0.18); border:1px solid #EF4444; color:#EF4444; display:flex; align-items:center; justify-content:center; gap:2px; cursor:pointer; transition:all 0.15s;"'} title="${!isClocked ? 'Staff is not clocked in' : 'Manual Override: Clock out ' + s.employeeName}">
+                                  <span class="material-symbols-outlined" style="font-size:12px;">logout</span>
+                                  Clock Out
+                                </button>
+                              </div>
                             </div>
-                          ` : (canEdit && String(s.role || '').toUpperCase() !== 'SUPERADMIN' ? `
-                            <div style="margin-top:5px;">
-                              <button class="roster-override-clockin-btn" data-emp-id="${s.employeeId}" data-emp-name="${s.employeeName}" style="width:100%; padding:4px 8px; font-size:10.5px; font-weight:700; border-radius:6px; background:rgba(255,183,3,0.18); border:1px solid #FFB703; color:#FFB703; display:flex; align-items:center; justify-content:center; gap:4px; cursor:pointer; transition:all 0.15s;" title="Manual Override: Clock in ${s.employeeName}">
-                                <span class="material-symbols-outlined" style="font-size:13px;">bolt</span>
-                                Override Clock-In
-                              </button>
-                            </div>
-                          ` : '')
-                        ) : ''}
+                          `;
+                        })() : (isToday && staffStore.isClockedIn(s.employeeId) ? `
+                          <div style="display:inline-flex; align-items:center; gap:3px; margin-top:5px; padding:2px 6px; border-radius:4px; background:rgba(16,185,129,0.15); border:1px solid rgba(16,185,129,0.4); color:#10B981; font-size:10px; font-weight:700;">
+                            <span class="material-symbols-outlined" style="font-size:12px;">check_circle</span>
+                            <span>Clocked In</span>
+                          </div>
+                        ` : '')}
                         ${isOverride ? `
                           <div style="display:inline-flex; align-items:center; gap:3px; margin-top:4px; padding:2px 5px; border-radius:4px; background:rgba(245,158,11,0.18); border:1px solid rgba(245,158,11,0.45); color:#F59E0B; font-size:9.5px; font-weight:700; letter-spacing:0.02em;" title="${overrideReason}">
                             <span class="material-symbols-outlined" style="font-size:12px;">warning</span>
@@ -1321,6 +1338,10 @@ function bindRosterEvents(container) {
     openModal('overrideClockIn');
   });
 
+  container.querySelector('#btn-roster-manual-override-out')?.addEventListener('click', () => {
+    openModal('overrideClockOut');
+  });
+
   container.querySelector('#btn-generate-roster')?.addEventListener('click', () => {
     if (!getWorkspaceId()) { showToast('Select Restaurant or Bar & Grill to generate a roster', 'error'); return; }
     openModal('generateRoster');
@@ -1358,7 +1379,7 @@ function bindRosterEvents(container) {
   if (canEdit) {
     container.querySelectorAll('.roster-shift-card').forEach(card => {
       card.addEventListener('click', (e) => {
-        if (e.target.closest('.roster-remove-shift') || e.target.closest('.roster-override-clockin-btn')) return;
+        if (e.target.closest('.roster-remove-shift') || e.target.closest('.roster-override-clockin-btn') || e.target.closest('.roster-override-clockout-btn')) return;
         const shiftId = card.dataset.shiftId;
         const shift = staffStore.getSchedule().find(s => s.id === shiftId);
         if (shift) {
@@ -1373,7 +1394,7 @@ function bindRosterEvents(container) {
         e.stopPropagation();
         const empId = btn.dataset.empId;
         const empName = btn.dataset.empName;
-        if (!empId) return;
+        if (!empId || btn.disabled) return;
 
         btn.disabled = true;
         const origHtml = btn.innerHTML;
@@ -1385,6 +1406,30 @@ function bindRosterEvents(container) {
           renderRoster(container);
         } catch (err) {
           showToast(err.message || 'Failed to clock in staff', 'error');
+          btn.disabled = false;
+          btn.innerHTML = origHtml;
+        }
+      });
+    });
+
+    // 1-Click Superadmin Override Clock-Out on Roster
+    container.querySelectorAll('.roster-override-clockout-btn').forEach(btn => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const empId = btn.dataset.empId;
+        const empName = btn.dataset.empName;
+        if (!empId || btn.disabled) return;
+
+        btn.disabled = true;
+        const origHtml = btn.innerHTML;
+        btn.innerHTML = '<span class="material-symbols-outlined" style="font-size:12px; animation:spin 1s linear infinite;">hourglass_empty</span> Clocking out...';
+
+        try {
+          await staffStore.overrideClockOut(empId, 'Superadmin Manual Override');
+          showToast(`Clocked out ${empName} via Superadmin override`, 'success');
+          renderRoster(container);
+        } catch (err) {
+          showToast(err.message || 'Failed to clock out staff', 'error');
           btn.disabled = false;
           btn.innerHTML = origHtml;
         }
@@ -1842,6 +1887,7 @@ function openModal(type, data = null) {
     case 'inspectAudit':   card.innerHTML = renderInspectAuditModal(data); break;
     case 'editSalary':     card.innerHTML = renderEditSalaryModal(data); break;
     case 'overrideClockIn': card.innerHTML = renderOverrideClockInModal(); break;
+    case 'overrideClockOut': card.innerHTML = renderOverrideClockOutModal(); break;
   }
 
   bindModalEvents(card, type, data);
@@ -1888,6 +1934,47 @@ function renderOverrideClockInModal() {
         <button type="submit" class="btn btn-primary" style="background:#FFB703; color:#412d00; font-weight:700; height:42px;">
           <span class="material-symbols-outlined" style="font-size:18px;">bolt</span>
           Clock In Now
+        </button>
+      </div>
+    </form>
+  </div>`;
+}
+
+function renderOverrideClockOutModal() {
+  const employees = staffStore.getActiveEmployees().filter(e => String(e.role || '').toUpperCase() !== 'SUPERADMIN');
+  const clockedInEmployees = employees.filter(e => staffStore.isClockedIn(e.id));
+  return `
+  <div style="max-width:480px; width:95%; padding:20px;">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
+      <div style="display:flex; align-items:center; gap:8px;">
+        <span class="material-symbols-outlined" style="color:#EF4444; font-size:26px;">logout</span>
+        <h3 class="text-headline-sm" style="margin:0;">Manual Clock-Out Override</h3>
+      </div>
+      <button class="modal-close-btn btn-icon"><span class="material-symbols-outlined">close</span></button>
+    </div>
+    <p class="text-body-sm text-on-surface-variant mb-4">
+      Administratively end the shift for a staff member who forgot to clock out or cannot use hardware.
+    </p>
+    <form id="override-clockout-form" style="display:flex; flex-direction:column; gap:16px;">
+      <div>
+        <label class="form-label" style="display:block; margin-bottom:6px; font-size:12px; font-weight:600; text-transform:uppercase;">Select Staff Member</label>
+        <select id="override-out-emp-select" class="input" style="width:100%; height:44px; font-size:14px;" required>
+          ${clockedInEmployees.length > 0 ? clockedInEmployees.map(e => `
+            <option value="${e.id}">
+              ${e.name} (${e.role}) — [Clocked In]
+            </option>
+          `).join('') : '<option value="" disabled selected>No staff currently clocked in</option>'}
+        </select>
+      </div>
+      <div>
+        <label class="form-label" style="display:block; margin-bottom:6px; font-size:12px; font-weight:600; text-transform:uppercase;">Override Reason</label>
+        <input type="text" id="override-out-emp-reason" class="input" value="Superadmin Manual Clock-Out Override" style="width:100%; height:42px;">
+      </div>
+      <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:10px;">
+        <button type="button" class="btn btn-secondary modal-close-btn">Cancel</button>
+        <button type="submit" class="btn btn-danger" ${clockedInEmployees.length === 0 ? 'disabled' : ''} style="background:#EF4444; color:#fff; font-weight:700; height:42px;">
+          <span class="material-symbols-outlined" style="font-size:18px;">logout</span>
+          Clock Out Now
         </button>
       </div>
     </form>
@@ -3187,6 +3274,37 @@ function bindModalEvents(card, type, data) {
         if (submitBtn) {
           submitBtn.disabled = false;
           submitBtn.innerHTML = '<span class="material-symbols-outlined" style="font-size:18px;">bolt</span> Clock In Now';
+        }
+      }
+    });
+  }
+
+  // Override Clock-Out Form Submit Handler
+  if (type === 'overrideClockOut') {
+    card.querySelector('#override-clockout-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const empId = card.querySelector('#override-out-emp-select')?.value;
+      const reason = card.querySelector('#override-out-emp-reason')?.value || 'Superadmin Manual Clock-Out Override';
+      const emp = staffStore.getEmployeeById(empId);
+      const submitBtn = card.querySelector('button[type="submit"]');
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.innerHTML = '<span class="material-symbols-outlined" style="font-size:16px; animation:spin 1s linear infinite;">hourglass_empty</span> Clocking out...';
+      }
+      try {
+        await staffStore.overrideClockOut(empId, reason);
+        showToast(`Clocked out ${emp?.name || 'staff'} via manual override`, 'success');
+        closeModal();
+        const container = document.getElementById('staff-view-container');
+        if (container) {
+          if (activeTab === 'roster') renderRoster(container);
+          else if (activeTab === 'directory') renderDirectory(container);
+        }
+      } catch (err) {
+        showToast(err.message || 'Failed to clock out', 'error');
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.innerHTML = '<span class="material-symbols-outlined" style="font-size:18px;">logout</span> Clock Out Now';
         }
       }
     });

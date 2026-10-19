@@ -511,5 +511,133 @@ func (h *Handler) ClockInOverride(c *fiber.Ctx) error {
 	})
 }
 
+// ClockOutOverride allows Superadmin/Admin to administratively clock out a staff member
+// even without their physical presence or biometric hardware.
+func (h *Handler) ClockOutOverride(c *fiber.Ctx) error {
+	var req struct {
+		StaffID       string `json:"staff_id"`
+		Reason        string `json:"reason"`
+		SuperadminPIN string `json:"superadmin_pin"`
+	}
+	if err := c.BodyParser(&req); err != nil || strings.TrimSpace(req.StaffID) == "" {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid payload: staff_id is required"})
+	}
+
+	req.StaffID = strings.TrimSpace(req.StaffID)
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" {
+		reason = "Superadmin Manual Clock-Out Override"
+	}
+
+	authorName := ""
+	userRole, _ := c.Locals("user_role").(string)
+	isAuthorizedSession := userRole == string(models.RoleSuperadmin) || userRole == string(models.RoleAdmin)
+
+	if isAuthorizedSession {
+		if name, ok := c.Locals("user_name").(string); ok && name != "" {
+			authorName = name
+		} else {
+			authorName = "Superadmin"
+		}
+	} else {
+		// Fallback for kiosk terminal without active Superadmin session
+		pin := strings.TrimSpace(req.SuperadminPIN)
+		if pin == "" {
+			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
+				"error":   "UNAUTHORIZED",
+				"message": "Superadmin authentication or 4-digit PIN required",
+			})
+		}
+		manager, err := h.svc.db.AuthenticateManagerByPin(pin)
+		if err != nil || manager == nil {
+			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
+				"error":   "INVALID_PIN",
+				"message": "Invalid Superadmin PIN",
+			})
+		}
+		if manager.Role != string(models.RoleSuperadmin) && manager.Role != string(models.RoleAdmin) {
+			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+				"error":   "FORBIDDEN",
+				"message": "Only Superadmin or Admin can authorize a manual clock-out override",
+			})
+		}
+		authorName = manager.Name
+		if authorName == "" {
+			authorName = "Superadmin (" + manager.Role + ")"
+		}
+	}
+
+	// 2. Validate target staff member exists
+	staffList, err := h.svc.db.ListStaff()
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to verify staff"})
+	}
+	var targetStaff *models.StaffEmployee
+	for _, s := range staffList {
+		if s.ID == req.StaffID {
+			targetStaff = &s
+			break
+		}
+	}
+	if targetStaff == nil {
+		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "Staff member not found"})
+	}
+
+	// 3. Check if currently clocked in
+	active, _ := h.svc.db.GetActiveShift(targetStaff.ID)
+	if active == nil {
+		return c.Status(fiber.StatusConflict).JSON(fiber.Map{
+			"error":   "NOT_CLOCKED_IN",
+			"message": "Staff member is not currently clocked in",
+		})
+	}
+
+	// 4. Administratively close the active shift
+	shift, err := h.svc.ForceClockOut(targetStaff.ID)
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
+			"error": "Failed to clock out: " + err.Error(),
+		})
+	}
+
+	// 5. Broadcast real-time events across WebSocket
+	if h.hub != nil {
+		h.hub.BroadcastUserClockedOut(targetStaff.ID)
+
+		h.hub.BroadcastStaffUpdated(fiber.Map{
+			"reason":          "MANUAL_CLOCK_OUT_OVERRIDE",
+			"staff_id":        targetStaff.ID,
+			"staff_name":      targetStaff.Name,
+			"override_by":     authorName,
+			"override_reason": reason,
+			"shift_id":        shift.ID,
+		})
+
+		clockNotif := models.Notification{
+			ID:            uuid.NewString(),
+			Type:          "staff",
+			Message:       fmt.Sprintf("%s manually clocked out by %s (Reason: %s)", targetStaff.Name, authorName, reason),
+			TargetID:      targetStaff.ID,
+			ActionContext: "view_staff",
+			WorkspaceID:   strings.ToUpper(strings.TrimSpace(targetStaff.WorkspaceID)),
+			Severity:      "INFO",
+		}
+		h.hub.BroadcastNotification(clockNotif, "MANAGEMENT")
+	}
+
+	return c.JSON(fiber.Map{
+		"success":     true,
+		"message":     fmt.Sprintf("Clocked out %s via Superadmin override", targetStaff.Name),
+		"shift_id":    shift.ID,
+		"staff": fiber.Map{
+			"id":   targetStaff.ID,
+			"name": targetStaff.Name,
+			"role": targetStaff.Role,
+		},
+		"override_by": authorName,
+		"reason":      reason,
+	})
+}
+
 
 

@@ -694,6 +694,11 @@ body.pos-resizing * {
   transform: translateZ(0);
   contain: content;
 }
+#pos-items-grid .card,
+#pos-items-grid .list-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 240px;
+}
 .grid-12 { display: grid; grid-template-columns: repeat(12, 1fr); gap: 24px; width: 100%; align-items: start; }
 .col-span-8 { grid-column: span 8; }
 .col-span-4 { grid-column: span 4; }
