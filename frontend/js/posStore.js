@@ -772,6 +772,50 @@ class PosStore {
     return true;
   }
 
+  setItemQty(itemId, quantity) {
+    if (!itemId) return false;
+    const targetQty = parseInt(quantity, 10);
+    if (isNaN(targetQty) || targetQty <= 0) {
+      this.removeFromCart(itemId);
+      return true;
+    }
+
+    const liveItem = inventoryStore.getById(itemId);
+    const available = (liveItem && typeof liveItem.quantity === 'number' && !Number.isNaN(liveItem.quantity))
+      ? liveItem.quantity
+      : null;
+
+    let finalQty = targetQty;
+    if (available !== null && available >= 0 && targetQty > available) {
+      finalQty = available;
+      if (typeof window.showToast === 'function') {
+        window.showToast(`Quantity capped to maximum available stock (${available})`, 'warning');
+      }
+    }
+
+    if (finalQty <= 0) {
+      if (typeof window.showToast === 'function') {
+        window.showToast('Item is out of stock', 'error');
+      }
+      this.removeFromCart(itemId);
+      return false;
+    }
+
+    const cart = this.getCurrentCart();
+    const existing = cart.find(c => String(c.item.id) === String(itemId));
+    let newCart;
+    if (existing) {
+      newCart = cart.map(c =>
+        String(c.item.id) === String(itemId) ? { ...c, qty: finalQty } : c
+      );
+    } else {
+      const item = liveItem || { id: itemId };
+      newCart = [...cart, { item, qty: finalQty, notes: '', kitchen_status: 'PENDING_PRINT' }];
+    }
+    this.updateCurrentCart(newCart);
+    return true;
+  }
+
   decrementItem(itemId) {
     const cart = this.getCurrentCart();
     const existing = cart.find(c => c.item.id === itemId);

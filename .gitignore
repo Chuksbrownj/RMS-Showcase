@@ -79,3 +79,7 @@ scratch/
 # Node Modules
 node_modules/
 
+# .NET / Android build artifacts
+RMSWrapper/bin/
+RMSWrapper/obj/
+

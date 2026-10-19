@@ -96,6 +96,9 @@ let unsubscribePos = null;
 let unsubscribeStaff = null;
 let currentWorkspace = '';
 let posClickHandler = null;
+let posFocusInHandler = null;
+let posChangeHandler = null;
+let posKeyDownHandler = null;
 let barcodeBuffer = '';
 let lastKeyTime = 0;
 let lastScannedItemId = null;
@@ -1023,10 +1026,21 @@ function updateCardDOM(el, id) {
   if (inCart) card.classList.add('card--active');
   else card.classList.remove('card--active');
 
+  const setDisplayVal = (targetEl, val) => {
+    if (!targetEl) return;
+    if (targetEl.tagName === 'INPUT') {
+      if (document.activeElement !== targetEl) {
+        targetEl.value = val;
+      }
+    } else {
+      targetEl.textContent = val;
+    }
+  };
+
   if (card.classList.contains('list-item')) {
     const qtyDisplay = card.querySelector('.qty-display');
     const plusBtn = card.querySelector('.pos-inc-btn');
-    if (qtyDisplay) qtyDisplay.textContent = inCart ? inCart.qty : '0';
+    setDisplayVal(qtyDisplay, inCart ? inCart.qty : '0');
     if (plusBtn) {
       if (isOutOfStock || (inCart && inCart.qty >= item.quantity)) {
         plusBtn.disabled = true;
@@ -1051,7 +1065,7 @@ function updateCardDOM(el, id) {
       if (outBtn) outBtn.style.display = 'none';
       if (addBtn) addBtn.style.display = 'none';
       if (qtyCounter) qtyCounter.style.display = 'flex';
-      if (qtyDisplay) qtyDisplay.textContent = inCart.qty;
+      setDisplayVal(qtyDisplay, inCart.qty);
       if (plusBtn) {
         if (inCart.qty >= item.quantity) {
           plusBtn.disabled = true;
@@ -1065,6 +1079,7 @@ function updateCardDOM(el, id) {
       if (outBtn) outBtn.style.display = 'none';
       if (qtyCounter) qtyCounter.style.display = 'none';
       if (addBtn) addBtn.style.display = 'block';
+      setDisplayVal(qtyDisplay, '1');
     }
   }
 }
@@ -1134,7 +1149,7 @@ function renderGrid(el) {
           
           <div class="qty-controller" style="display:flex; align-items:center; gap:8px; background:var(--color-surface-container-high); border-radius:99px; padding:4px;">
             <button type="button" class="qty-counter__btn qty-counter__btn--minus pos-dec-btn" data-id="${item.id}" ${isOutOfStock ? 'disabled' : ''} style="width:28px;height:28px;border-radius:50%;border:none;display:flex;align-items:center;justify-content:center;cursor:pointer;"><span class="material-symbols-outlined" style="font-size:16px;">remove</span></button>
-            <span class="qty-display" style="width:24px; text-align:center; font-weight:700; font-size:14px;">${inCart ? inCart.qty : 0}</span>
+            <input type="number" min="1" max="${item.quantity}" class="qty-display pos-qty-input" data-id="${item.id}" value="${inCart ? inCart.qty : 1}" style="width:36px; height:28px; text-align:center; font-weight:800; font-size:14px; background:transparent; border:none; color:var(--color-on-surface); outline:none; -moz-appearance:textfield;" />
             <button type="button" class="qty-counter__btn qty-counter__btn--plus pos-inc-btn" data-id="${item.id}" ${isOutOfStock || (inCart && inCart.qty >= item.quantity) ? 'disabled style="opacity:0.4;"' : ''} style="width:28px;height:28px;border-radius:50%;border:none;display:flex;align-items:center;justify-content:center;cursor:pointer;"><span class="material-symbols-outlined" style="font-size:16px;">add</span></button>
           </div>
         </div>`;
@@ -1234,7 +1249,7 @@ function renderGrid(el) {
           <button class="btn btn-secondary btn-full pos-out-btn" disabled style="display:${isOutOfStock ? 'block' : 'none'}; opacity:0.4; cursor:not-allowed; font-size:13px;">Add to Order</button>
           <div class="qty-counter" style="width:100%; justify-content:space-between; display:${(!isOutOfStock && inCart) ? 'flex' : 'none'};">
              <button class="qty-counter__btn qty-counter__btn--minus pos-dec-btn" data-id="${item.id}">-</button>
-             <span class="qty-counter__value qty-display">${inCart ? inCart.qty : 0}</span>
+             <input type="number" min="1" max="${item.quantity}" class="qty-counter__input qty-display pos-qty-input" data-id="${item.id}" value="${inCart ? inCart.qty : 1}" />
              <button class="qty-counter__btn qty-counter__btn--plus pos-inc-btn" data-id="${item.id}" ${inCart && inCart.qty >= item.quantity ? 'disabled style="opacity:0.4;"' : ''}>+</button>
           </div>
           <button class="btn btn-secondary btn-full pos-add-btn" data-id="${item.id}" style="display:${(!isOutOfStock && !inCart) ? 'block' : 'none'};">Add to Order</button>
@@ -1284,7 +1299,7 @@ function renderCart(targetEl) {
     return `
       <div class="cart-entry-card ${isHighlighted ? 'cart-item--highlight' : ''}">
         <div style="display:flex; align-items:center; gap:12px;">
-          <div class="cart-entry-card__qty">${c.qty}</div>
+          <input type="number" min="1" max="${c.item.quantity || 9999}" class="cart-entry-card__qty pos-cart-qty-input" data-id="${c.item.id}" value="${c.qty}" title="Click or tap to edit quantity" />
           <div>
             <div class="cart-entry-card__name">${c.item.name}</div>
             ${c.notes ? `<div style="font-size:11px; color:var(--color-on-surface-variant); margin-top:2px;">${c.notes}</div>` : ''}
@@ -1837,9 +1852,14 @@ function triggerScannerBadgeFlash() {
 function bindEvents(el) {
   // Prevent handler stacking: remove previous click handler before adding new one
   if (posClickHandler) el.removeEventListener('click', posClickHandler);
+  if (posFocusInHandler) el.removeEventListener('focusin', posFocusInHandler);
+  if (posChangeHandler) el.removeEventListener('change', posChangeHandler);
+  if (posKeyDownHandler) el.removeEventListener('keydown', posKeyDownHandler);
 
   // Category switching
   posClickHandler = (e) => {
+    const qtyInput = e.target.closest('.pos-qty-input, .pos-cart-qty-input');
+    if (qtyInput) return;
     const catBtn = e.target.closest('.pos-cat-btn');
     if (catBtn) {
       activeCategory = catBtn.dataset.cat;
@@ -1961,6 +1981,84 @@ function bindEvents(el) {
     if (orderBtn) submitOrder(el);
   };
   el.addEventListener('click', posClickHandler);
+
+  // Helper to commit direct manual quantity changes
+  const commitQtyInput = (input) => {
+    const itemId = input.dataset.id;
+    if (!itemId) return;
+
+    const rawVal = input.value.trim();
+    if (rawVal === '') {
+      const cart = posStore.getCurrentCart();
+      const existing = cart.find(x => String(x.item.id) === String(itemId));
+      input.value = existing ? existing.qty : 1;
+      return;
+    }
+
+    const newQty = parseInt(rawVal, 10);
+    if (isNaN(newQty)) {
+      const cart = posStore.getCurrentCart();
+      const existing = cart.find(x => String(x.item.id) === String(itemId));
+      input.value = existing ? existing.qty : 1;
+      return;
+    }
+
+    posStore.setItemQty(itemId, newQty);
+
+    // Sync input value with store's actual resulting quantity (e.g. if capped by available stock)
+    const cart = posStore.getCurrentCart();
+    const existing = cart.find(x => String(x.item.id) === String(itemId));
+    if (existing) {
+      input.value = existing.qty;
+    }
+
+    updateCardDOM(el, itemId);
+    renderCart(el);
+    ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: posStore.getCurrentTable(), items: posStore.getCurrentCart() } });
+  };
+
+  // Auto-select text on focus so user can type e.g. "22" without having to backspace "1"
+  posFocusInHandler = (e) => {
+    const input = e.target.closest('.pos-qty-input, .pos-cart-qty-input');
+    if (input) {
+      setTimeout(() => {
+        try {
+          input.select();
+        } catch (_) {
+          try { input.setSelectionRange(0, input.value.length); } catch (_) {}
+        }
+      }, 30);
+    }
+  };
+  el.addEventListener('focusin', posFocusInHandler);
+
+  // Commit manual quantity edits on change (blur or enter)
+  posChangeHandler = (e) => {
+    const input = e.target.closest('.pos-qty-input, .pos-cart-qty-input');
+    if (input) {
+      commitQtyInput(input);
+    }
+  };
+  el.addEventListener('change', posChangeHandler);
+
+  // Keyboard navigation for quantity inputs (Enter commits & blurs; Escape cancels)
+  posKeyDownHandler = (e) => {
+    const input = e.target.closest('.pos-qty-input, .pos-cart-qty-input');
+    if (!input) return;
+
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      input.blur();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      const itemId = input.dataset.id;
+      const cart = posStore.getCurrentCart();
+      const existing = cart.find(x => String(x.item.id) === String(itemId));
+      input.value = existing ? existing.qty : 1;
+      input.blur();
+    }
+  };
+  el.addEventListener('keydown', posKeyDownHandler);
 
   // Hold Active Order Button
   el.querySelector('#btn-hold-active-order').addEventListener('click', () => {
