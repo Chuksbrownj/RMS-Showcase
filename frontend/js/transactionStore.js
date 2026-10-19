@@ -335,21 +335,34 @@ class TransactionStore {
   }
 
   /**
-   * Convenience: get transactions for the current week (Mon–Sun).
+   * Convenience: get transactions for the past 7 days (including today).
+   * Spans a complete 7-day operational window (today - 6 days through end of today).
    */
   getThisWeek() {
     const now = new Date();
-    const day = now.getDay();
-    const diff = now.getDate() - day + (day === 0 ? -6 : 1);
-    const monday = new Date(now);
-    monday.setDate(diff);
-    monday.setHours(0, 0, 0, 0);
-    const sunday = new Date(monday);
-    sunday.setDate(monday.getDate() + 6);
-    sunday.setHours(23, 59, 59, 999);
+    const start = new Date(now);
+    start.setDate(now.getDate() - 6);
+    start.setHours(0, 0, 0, 0);
+    const end = new Date(now);
+    end.setHours(23, 59, 59, 999);
     return this.getAll().filter(tx => {
       const ts = tx.timestamp || 0;
-      return ts >= monday.getTime() && ts <= sunday.getTime();
+      return ts >= start.getTime() && ts <= end.getTime();
+    });
+  }
+
+  /**
+   * Convenience: get transactions for the current calendar month.
+   */
+  getThisMonth() {
+    const now = new Date();
+    const first = new Date(now.getFullYear(), now.getMonth(), 1);
+    first.setHours(0, 0, 0, 0);
+    const last = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+    last.setHours(23, 59, 59, 999);
+    return this.getAll().filter(tx => {
+      const ts = tx.timestamp || 0;
+      return ts >= first.getTime() && ts <= last.getTime();
     });
   }
 
@@ -390,14 +403,13 @@ class TransactionStore {
         return this.getByDateRange(s, s);
       }
       case 'week': {
-        const day = now.getDay();
-        const lastMon = new Date(now);
-        lastMon.setDate(now.getDate() - day + 1 - 7);
-        lastMon.setHours(0, 0, 0, 0);
-        const lastSun = new Date(lastMon);
-        lastSun.setDate(lastMon.getDate() + 6);
-        lastSun.setHours(23, 59, 59, 999);
-        return this.getByDateRange(lastMon, lastSun);
+        const start = new Date(now);
+        start.setDate(now.getDate() - 13);
+        start.setHours(0, 0, 0, 0);
+        const end = new Date(now);
+        end.setDate(now.getDate() - 7);
+        end.setHours(23, 59, 59, 999);
+        return this.getByDateRange(start, end);
       }
       case 'month': {
         const lastMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1);

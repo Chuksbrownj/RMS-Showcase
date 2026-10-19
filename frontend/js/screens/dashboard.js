@@ -322,9 +322,14 @@ function getFilteredTransactions() {
 }
 
 function getThisMonth() {
+  if (typeof transactionStore.getThisMonth === 'function') {
+    return transactionStore.getThisMonth();
+  }
   const now = new Date();
   const first = new Date(now.getFullYear(), now.getMonth(), 1);
+  first.setHours(0, 0, 0, 0);
   const last = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+  last.setHours(23, 59, 59, 999);
   return transactionStore.getByDateRange(first, last);
 }
 
@@ -917,13 +922,13 @@ function renderLeaderboard(txList = []) {
     }
   });
 
-  // 2. Calculate shift hours and combine with sales
+  // 2. Calculate shift hours and combine with sales (7-day window)
   const now = new Date();
   const weekStart = new Date(now);
-  weekStart.setDate(now.getDate() - now.getDay() + 1);
+  weekStart.setDate(now.getDate() - 6);
   weekStart.setHours(0, 0, 0, 0);
-  const weekEnd = new Date(weekStart);
-  weekEnd.setDate(weekStart.getDate() + 6);
+  const weekEnd = new Date(now);
+  weekEnd.setHours(23, 59, 59, 999);
   const ws = weekStart.toISOString().slice(0, 10);
   const we = weekEnd.toISOString().slice(0, 10);
 
