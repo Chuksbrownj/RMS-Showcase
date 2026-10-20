@@ -94,29 +94,70 @@ export async function mountSettings(el) {
   selectedGeneralWorkspace = (getWorkspaceId() && getWorkspaceId() !== 'ALL') ? getWorkspaceId() : (selectedGeneralWorkspace || 'RESTAURANT');
   selectedCfdWorkspace = (getWorkspaceId() && getWorkspaceId() !== 'ALL') ? getWorkspaceId() : (selectedCfdWorkspace || 'RESTAURANT');
 
-  // Hydrate UI with true database state
-  try {
-    await settingsStore.syncFromBackend();
-  } catch (err) {
+  const onWsChanged = () => {
+    selectedGeneralWorkspace = (getWorkspaceId() && getWorkspaceId() !== 'ALL') ? getWorkspaceId() : 'RESTAURANT';
+    selectedCfdWorkspace = (getWorkspaceId() && getWorkspaceId() !== 'ALL') ? getWorkspaceId() : 'RESTAURANT';
+    renderCurrentView(el);
+  };
+  window.addEventListener('rms:workspace-changed', onWsChanged);
+  unsubscribe = () => {
+    window.removeEventListener('rms:workspace-changed', onWsChanged);
+  };
+
+  // Paint instantly from the cached store, then refresh from the backend in
+  // the background (never block the screen on the network).
+  renderCurrentView(el);
+
+  settingsStore.syncFromBackend().then(() => {
+    if (!el.isConnected || !el.classList.contains('screen--active')) return;
+    // Don't clobber a form the user has started editing.
+    const ae = document.activeElement;
+    if (ae && el.contains(ae) && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) return;
+    renderCurrentView(el);
+  }).catch(err => {
     if (err?.name === 'AbortError') return;
     console.warn('[Settings] Failed to hydrate initial state:', err);
-  }
-
-  // Decouple background store notifications from active user form editing
-  renderCurrentView(el);
+  });
 }
 
 function renderCurrentView(el) {
-  const scrollContainer = el.querySelector('.staff-scroll');
-  const savedScrollTop = scrollContainer ? scrollContainer.scrollTop : 0;
+  if (!el) return;
+  const contentEl = el.querySelector('#settings-tab-content');
+  if (!contentEl) {
+    const scrollContainer = el.querySelector('.staff-scroll');
+    const savedScrollTop = scrollContainer ? scrollContainer.scrollTop : 0;
 
-  el.innerHTML = renderShell();
-  bindEvents(el);
+    el.innerHTML = renderShell();
+    bindShellEvents(el);
 
-  const newScrollContainer = el.querySelector('.staff-scroll');
-  if (newScrollContainer && savedScrollTop > 0) {
-    newScrollContainer.scrollTop = savedScrollTop;
+    const newScrollContainer = el.querySelector('.staff-scroll');
+    if (newScrollContainer && savedScrollTop > 0) {
+      newScrollContainer.scrollTop = savedScrollTop;
+    }
   }
+  renderTabPanel(el, activeTab);
+}
+
+function renderTabPanel(el, tabId) {
+  if (!el) return;
+  if (tabId) activeTab = tabId;
+  const contentEl = el.querySelector('#settings-tab-content');
+  if (!contentEl) {
+    renderCurrentView(el);
+    return;
+  }
+
+  // Update left tab buttons highlighting instantly without shell recreation
+  el.querySelectorAll('[data-settings-tab]').forEach(b => {
+    const isActive = b.dataset.settingsTab === activeTab;
+    b.classList.toggle('settings-tab-btn--active', isActive);
+    b.style.background = isActive ? 'rgba(255,184,0,0.12)' : 'transparent';
+    b.style.color = isActive ? '#FFB703' : 'var(--color-on-surface-variant)';
+  });
+
+  // Only swap right-hand tab panel and bind its tab events
+  contentEl.innerHTML = renderTabContent();
+  bindTabEvents(el, activeTab);
 }
 
 /* ════════════════════════════════════════════════════════════════════════════
@@ -207,7 +248,7 @@ function renderTabButton(tabId, icon, label) {
    ════════════════════════════════════════════════════════════════════════════ */
 
 function renderGeneralTab() {
-  const ws = selectedGeneralWorkspace;
+  const ws = currentGeneralWorkspace();
   const g = settingsStore.getGeneral(ws);
   const bank = settingsStore.getBankDetails(ws);
   const curSymbol = g.currencySymbol || '₦';
@@ -215,6 +256,8 @@ function renderGeneralTab() {
   const wsBadge = `<span class="chip" style="font-size:10px; padding:2px 8px; background:rgba(34,197,94,0.15); color:#22c55e; font-weight:700; text-transform:uppercase; letter-spacing:0.04em;">• WORKSPACE: ${escapeHtml(wsLabel.toUpperCase())}</span>`;
   const globalBadge = `<span class="chip" style="font-size:10px; padding:2px 8px; background:rgba(255,184,0,0.15); color:#FFB703; font-weight:700; text-transform:uppercase; letter-spacing:0.04em;">• GLOBAL</span>`;
   const defaultWsName = ws === 'BAR_GRILL' ? 'UJ Bar & Grill' : 'UJ Kitchen & Bar';
+  const activeAppWs = (getWorkspaceId() || '').toUpperCase();
+  const isAllView = !activeAppWs || activeAppWs === 'ALL';
 
   return `
     <div style="display:flex; flex-direction:column; gap:24px;">
@@ -263,7 +306,7 @@ function renderGeneralTab() {
           <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px;">Store Details & Currency</h3>
           <p class="text-body-sm text-on-surface-variant">Business information, bank details, and logo are scoped per workspace. Currency symbol is global.</p>
         </div>
-        ${(!getWorkspaceId() || getWorkspaceId() === 'ALL' || hasRole('SUPERADMIN', 'ADMIN')) ? `
+        ${isAllView ? `
         <div class="general-ws-tabs" style="display:flex; gap:6px; background:var(--color-surface-container-low); padding:4px; border-radius:12px; border:1px solid var(--color-surface-container-high);">
           <button type="button" class="general-ws-tab-btn ${ws === 'RESTAURANT' ? 'general-ws-tab-btn--active' : ''}" data-ws="RESTAURANT"
             style="display:flex; align-items:center; gap:6px; padding:8px 16px; border-radius:8px; border:none; cursor:pointer; font-size:12px; font-weight:700; transition:all 0.15s;
@@ -276,11 +319,21 @@ function renderGeneralTab() {
             <span>🍸</span> Bar &amp; Grill
           </button>
         </div>
-        ` : `
-        <div style="background:rgba(255,183,3,0.12); color:#FFB703; padding:6px 14px; border-radius:99px; font-weight:700; font-size:12px; display:flex; align-items:center; gap:6px; border:1px solid rgba(255,183,3,0.25);">
-          <span>🏢</span> Workspace: ${escapeHtml(wsLabel)}
+        ` : (ws === 'BAR_GRILL' ? `
+        <div class="general-ws-tabs" style="display:flex; gap:6px; background:var(--color-surface-container-low); padding:4px; border-radius:12px; border:1px solid var(--color-surface-container-high);">
+          <button type="button" class="general-ws-tab-btn general-ws-tab-btn--active" data-ws="BAR_GRILL"
+            style="display:flex; align-items:center; gap:6px; padding:8px 16px; border-radius:8px; border:none; cursor:default; font-size:12px; font-weight:700; background:#FFB703; color:#412d00;">
+            <span>🍸</span> Bar &amp; Grill
+          </button>
         </div>
-        `}
+        ` : `
+        <div class="general-ws-tabs" style="display:flex; gap:6px; background:var(--color-surface-container-low); padding:4px; border-radius:12px; border:1px solid var(--color-surface-container-high);">
+          <button type="button" class="general-ws-tab-btn general-ws-tab-btn--active" data-ws="RESTAURANT"
+            style="display:flex; align-items:center; gap:6px; padding:8px 16px; border-radius:8px; border:none; cursor:default; font-size:12px; font-weight:700; background:#FFB703; color:#412d00;">
+            <span>🍽️</span> Restaurant
+          </button>
+        </div>
+        `)}
       </div>
 
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px;">
@@ -689,11 +742,28 @@ function renderCarouselRow(img, idx) {
 /** The workspace whose media folder new uploads and CFD settings belong to. */
 function currentSettingsWorkspace() {
   try {
+    const activeWs = (getWorkspaceId() || '').toUpperCase();
+    if (activeWs && activeWs !== 'ALL') {
+      return activeWs;
+    }
     if (selectedCfdWorkspace) {
       return selectedCfdWorkspace;
     }
-    if (getWorkspaceId() && getWorkspaceId() !== 'ALL') {
-      return getWorkspaceId();
+    return 'RESTAURANT';
+  } catch (_) {
+    return 'RESTAURANT';
+  }
+}
+
+/** The active workspace for Store Details & Currency settings. */
+function currentGeneralWorkspace() {
+  try {
+    const activeWs = (getWorkspaceId() || '').toUpperCase();
+    if (activeWs && activeWs !== 'ALL') {
+      return activeWs;
+    }
+    if (selectedGeneralWorkspace) {
+      return selectedGeneralWorkspace;
     }
     return 'RESTAURANT';
   } catch (_) {
@@ -989,6 +1059,9 @@ function renderCFDTab() {
     { value: 'large', label: 'Large' },
   ];
 
+  const activeAppWs = (getWorkspaceId() || '').toUpperCase();
+  const isAllView = !activeAppWs || activeAppWs === 'ALL';
+
   return `
     <div style="display:flex; flex-direction:column; gap:28px;">
 
@@ -998,7 +1071,7 @@ function renderCFDTab() {
           <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px;">Customer Facing Display (CFD)</h3>
           <p class="text-body-sm text-on-surface-variant">Configure media carousel, payment QR, and bank transfer accounts for <strong>${escapeHtml(wsLabel)}</strong>.</p>
         </div>
-        ${(!getWorkspaceId() || getWorkspaceId() === 'ALL' || hasRole('SUPERADMIN', 'ADMIN')) ? `
+        ${isAllView ? `
         <div class="cfd-ws-tabs" style="display:flex; gap:6px; background:var(--color-surface-container-low); padding:4px; border-radius:12px; border:1px solid var(--color-surface-container-high);">
           <button type="button" class="cfd-ws-tab-btn ${ws === 'RESTAURANT' ? 'cfd-ws-tab-btn--active' : ''}" data-ws="RESTAURANT"
             style="display:flex; align-items:center; gap:6px; padding:8px 16px; border-radius:8px; border:none; cursor:pointer; font-size:12px; font-weight:700; transition:all 0.15s;
@@ -1011,11 +1084,21 @@ function renderCFDTab() {
             <span>🍸</span> Bar &amp; Grill
           </button>
         </div>
-        ` : `
-        <div style="background:rgba(255,183,3,0.12); color:#FFB703; padding:6px 14px; border-radius:99px; font-weight:700; font-size:12px; display:flex; align-items:center; gap:6px; border:1px solid rgba(255,183,3,0.25);">
-          <span>🏢</span> Workspace: ${escapeHtml(wsLabel)}
+        ` : (ws === 'BAR_GRILL' ? `
+        <div class="cfd-ws-tabs" style="display:flex; gap:6px; background:var(--color-surface-container-low); padding:4px; border-radius:12px; border:1px solid var(--color-surface-container-high);">
+          <button type="button" class="cfd-ws-tab-btn cfd-ws-tab-btn--active" data-ws="BAR_GRILL"
+            style="display:flex; align-items:center; gap:6px; padding:8px 16px; border-radius:8px; border:none; cursor:default; font-size:12px; font-weight:700; background:#FFB703; color:#412d00;">
+            <span>🍸</span> Bar &amp; Grill
+          </button>
         </div>
-        `}
+        ` : `
+        <div class="cfd-ws-tabs" style="display:flex; gap:6px; background:var(--color-surface-container-low); padding:4px; border-radius:12px; border:1px solid var(--color-surface-container-high);">
+          <button type="button" class="cfd-ws-tab-btn cfd-ws-tab-btn--active" data-ws="RESTAURANT"
+            style="display:flex; align-items:center; gap:6px; padding:8px 16px; border-radius:8px; border:none; cursor:default; font-size:12px; font-weight:700; background:#FFB703; color:#412d00;">
+            <span>🍽️</span> Restaurant
+          </button>
+        </div>
+        `)}
       </div>
 
       <!-- Media Carousel Manager -->
@@ -1745,70 +1828,89 @@ function escapeHtml(str) {
    EVENT BINDINGS
    ════════════════════════════════════════════════════════════════════════════ */
 
-function bindEvents(el) {
-  // Tab switching (preserves outer shell and scroll position)
+function bindShellEvents(el) {
+  // Tab switching: instant panel swap without rebuilding the shell
   el.querySelectorAll('[data-settings-tab]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      activeTab = btn.dataset.settingsTab;
+    btn.onclick = (e) => {
+      e.preventDefault();
+      const nextTab = btn.dataset.settingsTab;
+      if (nextTab === activeTab) return;
+      activeTab = nextTab;
       try {
         sessionStorage.setItem('rms_settings_active_tab', activeTab);
         history.replaceState(null, '', `#/settings?tab=${activeTab}`);
         localStorage.setItem('rms_current_route', `settings?tab=${activeTab}`);
       } catch (_) {}
-      el.querySelectorAll('[data-settings-tab]').forEach(b => {
-        const isActive = b.dataset.settingsTab === activeTab;
-        b.classList.toggle('settings-tab-btn--active', isActive);
-        b.style.background = isActive ? 'rgba(255,184,0,0.12)' : 'transparent';
-        b.style.color = isActive ? '#FFB703' : 'var(--color-on-surface-variant)';
-      });
-      const tabContentEl = el.querySelector('#settings-tab-content');
-      if (tabContentEl) {
-        requestAnimationFrame(() => {
-          tabContentEl.innerHTML = renderTabContent();
-          bindEvents(el);
-        });
-      } else {
-        requestAnimationFrame(() => {
-          renderCurrentView(el);
-        });
-      }
-    });
+      renderTabPanel(el, activeTab);
+    };
   });
 
+  // Save button
+  const saveBtn = el.querySelector('#btn-save-settings');
+  if (saveBtn) {
+    saveBtn.onclick = async () => {
+      const origHtml = saveBtn.innerHTML;
+      saveBtn.disabled = true;
+      saveBtn.innerHTML = `<span class="material-symbols-outlined" style="font-size:18px; animation:spin 1s linear infinite;">sync</span> Saving...`;
+
+      try {
+        settingsStore.batchUpdate(() => {
+          collectFormData(el);
+        });
+        await settingsStore.syncToBackendNow();
+        if (typeof window.updateHeaderBrand === 'function') {
+          window.updateHeaderBrand();
+        }
+        showToast('Settings saved successfully', 'success');
+        renderTabPanel(el, activeTab);
+      } catch (err) {
+        console.error('Failed to save settings:', err);
+        showToast('Settings saved locally. Server sync: ' + (err.message || 'error'), 'warning');
+        renderTabPanel(el, activeTab);
+      } finally {
+        saveBtn.disabled = false;
+        saveBtn.innerHTML = origHtml;
+      }
+    };
+  }
+
+  // Reset button
+  const resetBtn = el.querySelector('#btn-reset-settings');
+  if (resetBtn) {
+    resetBtn.onclick = async (e) => {
+      const ok = await showConfirm('Reset all settings to defaults? This cannot be undone.', e.currentTarget, { danger: true, okLabel: 'Reset' });
+      if (ok) {
+        settingsStore.resetToDefaults();
+        showToast('Settings reset to defaults', 'info');
+        renderTabPanel(el, activeTab);
+      }
+    };
+  }
+}
+
+function bindTabEvents(el, tab) {
   // General tab workspace switcher
   el.querySelectorAll('.general-ws-tab-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
+    btn.onclick = () => {
       const targetWs = btn.dataset.ws;
       if (targetWs === selectedGeneralWorkspace) return;
       // Capture current inputs into store before switching workspace
       collectGeneralFormData(el, selectedGeneralWorkspace);
       selectedGeneralWorkspace = targetWs;
-      const tabContentEl = el.querySelector('#settings-tab-content');
-      if (tabContentEl) {
-        tabContentEl.innerHTML = renderTabContent();
-        bindEvents(el);
-      } else {
-        renderCurrentView(el);
-      }
-    });
+      renderTabPanel(el, 'general');
+    };
   });
 
   // CFD tab workspace switcher
   el.querySelectorAll('.cfd-ws-tab-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
+    btn.onclick = () => {
       const targetWs = btn.dataset.ws;
       if (targetWs === selectedCfdWorkspace) return;
       // Capture current CFD bank inputs into store before switching workspace
       collectCfdFormData(el, selectedCfdWorkspace);
       selectedCfdWorkspace = targetWs;
-      const tabContentEl = el.querySelector('#settings-tab-content');
-      if (tabContentEl) {
-        tabContentEl.innerHTML = renderTabContent();
-        bindEvents(el);
-      } else {
-        renderCurrentView(el);
-      }
-    });
+      renderTabPanel(el, 'cfd');
+    };
   });
 
   // Copy URL buttons
@@ -1838,7 +1940,7 @@ function bindEvents(el) {
 
   // Toggle switches
   el.querySelectorAll('.settings-toggle').forEach(toggle => {
-    toggle.addEventListener('click', () => {
+    toggle.onclick = () => {
       const id = toggle.dataset.toggleId;
       const isOn = toggle.classList.contains('settings-toggle--on');
       const newState = !isOn;
@@ -1846,51 +1948,26 @@ function bindEvents(el) {
       // Update visual
       toggle.classList.toggle('settings-toggle--on', newState);
       toggle.style.background = newState ? '#FFB703' : 'var(--color-surface-container-high)';
-      toggle.querySelector('div').style.left = newState ? 'auto' : '2px';
-      toggle.querySelector('div').style.right = newState ? '2px' : 'auto';
+      const ind = toggle.querySelector('div');
+      if (ind) {
+        ind.style.left = newState ? 'auto' : '2px';
+        ind.style.right = newState ? '2px' : 'auto';
+      }
 
       // Update store
       applyToggleChange(id, newState);
-    });
+    };
   });
 
   // Tax mode segment buttons
   el.querySelectorAll('[data-tax-mode]').forEach(btn => {
-    btn.addEventListener('click', () => {
+    btn.onclick = () => {
       const mode = btn.dataset.taxMode;
       settingsStore.updateTaxes({ taxInclusive: mode === 'inclusive' });
-      renderCurrentView(el);
-    });
+      renderTabPanel(el, 'receipts');
+    };
   });
 
-  // Save button
-  const saveBtn = el.querySelector('#btn-save-settings');
-  if (saveBtn) {
-    saveBtn.onclick = async () => {
-      const origHtml = saveBtn.innerHTML;
-      saveBtn.disabled = true;
-      saveBtn.innerHTML = `<span class="material-symbols-outlined" style="font-size:18px; animation:spin 1s linear infinite;">sync</span> Saving...`;
-
-      try {
-        settingsStore.batchUpdate(() => {
-          collectFormData(el);
-        });
-        await settingsStore.syncToBackendNow();
-        if (typeof window.updateHeaderBrand === 'function') {
-          window.updateHeaderBrand();
-        }
-        showToast('Settings saved successfully', 'success');
-        renderCurrentView(el);
-      } catch (err) {
-        console.error('Failed to save settings:', err);
-        showToast('Settings saved locally. Server sync: ' + (err.message || 'error'), 'warning');
-        renderCurrentView(el);
-      } finally {
-        saveBtn.disabled = false;
-        saveBtn.innerHTML = origHtml;
-      }
-    };
-  }
   // Currency select instant update
   el.querySelector('#settings-currency')?.addEventListener('change', (e) => {
     settingsStore.updateGeneral({ currencySymbol: e.target.value });
@@ -1912,19 +1989,6 @@ function bindEvents(el) {
     if (amt) amt.textContent = window.formatCurrency ? window.formatCurrency(sampleTax) : `₦${sampleTax.toFixed(2)}`;
     if (tot) tot.textContent = window.formatCurrency ? window.formatCurrency(sampleTotal) : `₦${sampleTotal.toFixed(2)}`;
   });
-
-  // Reset button
-  const resetBtn = el.querySelector('#btn-reset-settings');
-  if (resetBtn) {
-    resetBtn.onclick = async (e) => {
-      const ok = await showConfirm('Reset all settings to defaults? This cannot be undone.', e.currentTarget, { danger: true, okLabel: 'Reset' });
-      if (ok) {
-        settingsStore.resetToDefaults();
-        showToast('Settings reset to defaults', 'info');
-        renderCurrentView(el);
-      }
-    };
-  }
 
   // ── Business Logo Upload Events ──────────────────────────────────────
   const logoDropzone = el.querySelector('#settings-logo-dropzone');
@@ -1959,13 +2023,13 @@ function bindEvents(el) {
   }
   el.querySelector('#btn-remove-business-logo')?.addEventListener('click', (e) => {
     e.stopPropagation();
-    const ws = selectedGeneralWorkspace;
+    const ws = currentGeneralWorkspace();
     settingsStore.updateGeneralForWorkspace(ws, { businessLogo: '' });
     showToast(`Logo removed for ${ws === 'BAR_GRILL' ? 'Bar & Grill' : 'Restaurant'}`, 'info');
     renderCurrentView(el);
   });
   el.querySelector('#settings-business-logo')?.addEventListener('blur', (e) => {
-    settingsStore.updateGeneralForWorkspace(selectedGeneralWorkspace, { businessLogo: e.target.value.trim() });
+    settingsStore.updateGeneralForWorkspace(currentGeneralWorkspace(), { businessLogo: e.target.value.trim() });
   });
 
   // Receipt live preview input event listeners
@@ -2882,17 +2946,24 @@ function bindEvents(el) {
     });
   }
 
-  // Load printers on mount
-  loadConfiguredPrinters(currentPrinterFilter);
-
-  // Load Proxy Clients
-  loadProxyClients(el);
-  el.querySelector('#btn-refresh-proxies')?.addEventListener('click', () => {
+  // Load printers and proxy clients only when on Hardware tab
+  if (activeTab === 'hardware') {
+    loadConfiguredPrinters(currentPrinterFilter);
     loadProxyClients(el);
-  });
+    el.querySelector('#btn-refresh-proxies')?.addEventListener('click', () => {
+      loadProxyClients(el);
+    });
+  }
 
-  // ── Diagnostics Tab Events ───────────────────────────────────────────
-  bindDiagnosticsEvents(el);
+  // Diagnostics Tab Events (only when on Diagnostics tab)
+  if (activeTab === 'diagnostics') {
+    bindDiagnosticsEvents(el);
+  }
+}
+
+function bindEvents(el) {
+  bindShellEvents(el);
+  bindTabEvents(el, activeTab);
 }
 
 async function loadProxyClients(el) {
@@ -2959,7 +3030,7 @@ function handleLogoFile(file, rootEl) {
   }
   const reader = new FileReader();
   reader.onload = (evt) => {
-    const ws = selectedGeneralWorkspace;
+    const ws = currentGeneralWorkspace();
     settingsStore.updateGeneralForWorkspace(ws, { businessLogo: evt.target.result });
     showToast(`Logo uploaded for ${ws === 'BAR_GRILL' ? 'Bar & Grill' : 'Restaurant'}!`, 'success');
     renderCurrentView(rootEl);
@@ -2967,7 +3038,7 @@ function handleLogoFile(file, rootEl) {
   reader.readAsDataURL(file);
 }
 
-function collectGeneralFormData(el, targetWorkspace = selectedGeneralWorkspace) {
+function collectGeneralFormData(el, targetWorkspace = currentGeneralWorkspace()) {
   const bName = el.querySelector('#settings-business-name')?.value;
   const curr = el.querySelector('#settings-currency')?.value;
   const phone = el.querySelector('#settings-phone')?.value;
@@ -3027,7 +3098,7 @@ function collectCfdFormData(el, targetWs = currentSettingsWorkspace()) {
 
 function collectFormData(el) {
   // General Tab
-  collectGeneralFormData(el, selectedGeneralWorkspace);
+  collectGeneralFormData(el, currentGeneralWorkspace());
 
   const taxRate = el.querySelector('#settings-tax-rate')?.value;
   if (taxRate !== undefined && taxRate !== '') {
@@ -3154,19 +3225,27 @@ function subscribeToDiagnostics(el) {
 }
 
 function bindDiagnosticsEvents(el) {
+  if (activeTab !== 'diagnostics') return;
   // Force Reconnect
   el.querySelector('#btn-force-reconnect')?.addEventListener('click', () => {
     ws.forceReconnect();
     showToast('Reconnecting...', 'info');
     // Re-render after a short delay to update status
-    setTimeout(() => renderCurrentView(el), 800);
+    setTimeout(() => renderTabPanel(el, 'diagnostics'), 800);
   });
 
-  // Detect local IP via WebRTC
-  detectLocalIp().then(ip => {
+  // Detect local IP via WebRTC (only once per session)
+  if (!el._localIpResolved) {
+    detectLocalIp().then(ip => {
+      el._localIpResolved = true;
+      el._cachedLocalIp = ip;
+      const ipEl = el.querySelector('#diag-local-ip');
+      if (ipEl) ipEl.textContent = ip;
+    });
+  } else {
     const ipEl = el.querySelector('#diag-local-ip');
-    if (ipEl) ipEl.textContent = ip;
-  });
+    if (ipEl && el._cachedLocalIp) ipEl.textContent = el._cachedLocalIp;
+  }
 
   // Populate system info asynchronously
   populateSystemInfo(el);
@@ -3656,6 +3735,7 @@ function formatDuration(seconds) {
  * Calculate localStorage and IndexedDB storage metrics.
  */
 function calculateStorageMetrics(el) {
+  if (activeTab !== 'diagnostics') return;
   // localStorage size
   try {
     let localStorageBytes = 0;
@@ -3712,6 +3792,7 @@ function formatBytes(bytes) {
  * Populate async system info fields (User Agent, Service Worker).
  */
 function populateSystemInfo(el) {
+  if (activeTab !== 'diagnostics') return;
   // User Agent (truncated for readability)
   const ua = navigator.userAgent || 'N/A';
   const uaShort = ua.length > 60 ? ua.substring(0, 57) + '...' : ua;
@@ -3766,11 +3847,12 @@ function populateSystemInfo(el) {
  * Detect local IP address using WebRTC trick.
  */
 function detectLocalIp() {
+  if (activeTab !== 'diagnostics') return Promise.resolve('N/A');
   return new Promise((resolve) => {
     try {
       const pc = new RTCPeerConnection({ iceServers: [] });
       pc.createDataChannel('');
-      pc.createOffer().then(offer => pc.setLocalDescription(offer));
+      pc.createOffer().then(offer => pc.setLocalDescription(offer)).catch(() => { pc.close(); resolve('N/A'); });
       pc.onicecandidate = (e) => {
         if (!e.candidate || !e.candidate.candidate) return;
         const match = e.candidate.candidate.match(/(\d+\.\d+\.\d+\.\d+)/);

@@ -39,6 +39,14 @@ type UserScope struct {
 // CanAccessWorkspace returns true if the user can access the given workspace.
 func (s *UserScope) CanAccessWorkspace(workspaceID string) bool {
 	if s.Role == models.RoleAIAssistant {
+		// ScopeGuard sets IsGlobal=true for the AI assistant — honour it so
+		// that get_order_status calls succeed regardless of which workspace the
+		// order belongs to. Without this the AI gets a 403 when looking up an
+		// order and tells the customer it cannot find it, even though the order
+		// was placed successfully moments before.
+		if s.IsGlobal {
+			return true
+		}
 		perms, ok := models.RolePermissions[s.Role]
 		if ok {
 			for _, allowed := range perms.WorkspaceAccess {

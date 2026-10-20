@@ -839,7 +839,7 @@ body.pos-resizing * {
   min-height: 0;
   overflow: hidden;
   flex-direction: column;
-  animation: screen-in var(--duration-slow) var(--ease-out-expo);
+  animation: screen-in 80ms ease-out;
 }
 .screen--active {
   display: flex;
@@ -847,8 +847,8 @@ body.pos-resizing * {
   min-height: 0;
 }
 @keyframes screen-in {
-  from { opacity: 0; transform: translateY(8px); }
-  to   { opacity: 1; transform: translateY(0); }
+  from { opacity: 0.6; }
+  to   { opacity: 1; }
 }
 
 /* ---- No screen transition on tablets / touch devices ---------------------

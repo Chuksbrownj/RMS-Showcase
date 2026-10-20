@@ -19,6 +19,7 @@
       window.addEventListener('load', function() {
         navigator.serviceWorker.register('/sw.js').then(function(registration) {
           console.log('SW registered: ', registration.scope);
+          try { registration.update(); } catch(e) {}
         }).catch(function(registrationError) {
           console.log('SW registration failed: ', registrationError);
         });

@@ -54,7 +54,12 @@ export function route(path, mountFn, allowedRoles = []) {
 /** Navigate to a route programmatically. */
 export function navigate(path) {
   abortCurrentNavigation(`navigate_to_${path}`);
-  window.location.hash = `#/${path}`;
+  const targetHash = `#/${path}`;
+  if (window.location.hash === targetHash) {
+    _handleRoute();
+  } else {
+    window.location.hash = targetHash;
+  }
 }
 
 /** Update visual active state of navigation links immediately */
@@ -197,37 +202,19 @@ function _handleRoute() {
 
   const currentGen = ++navGeneration;
 
-  // On initial app boot, execute immediately so app startup is instant
-  if (isInitialBoot) {
-    isInitialBoot = false;
-    _executeMount(baseRoute, fullHash, matched, currentGen);
-    return;
-  }
-
-  // Debounce rapid tab clicks (180ms)
+  // Mount immediately (no debounce): rapid clicks are still safe because each
+  // route bumps navGeneration and _executeMount drops superseded generations.
+  isInitialBoot = false;
   if (routeDebounceTimer) {
     clearTimeout(routeDebounceTimer);
+    routeDebounceTimer = null;
   }
-
-  routeDebounceTimer = setTimeout(() => {
-    _executeMount(baseRoute, fullHash, matched, currentGen);
-  }, ROUTE_DEBOUNCE_MS);
+  _executeMount(baseRoute, fullHash, matched, currentGen);
 }
 
-async function _executeMount(baseRoute, fullHash, matched, expectedGen) {
+function _executeMount(baseRoute, fullHash, matched, expectedGen) {
   if (expectedGen !== navGeneration) {
     return; // Navigation superceded by a newer tab switch
-  }
-
-  // Thread Yielding: yield to browser paint frame before performing heavy DOM rendering
-  await new Promise(resolve => {
-    requestAnimationFrame(() => {
-      setTimeout(resolve, 0);
-    });
-  });
-
-  if (expectedGen !== navGeneration) {
-    return; // Superceded during thread yield
   }
 
   // Deactivate all screens

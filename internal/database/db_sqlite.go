@@ -2,6 +2,7 @@ package database
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -22,6 +23,11 @@ import (
 // ─────────────────────────────────────────────────────────────
 //  sqliteDB — pure-Go SQLite implementation of database.DB
 // ─────────────────────────────────────────────────────────────
+
+// pinVerifiedCache remembers (hash,pin) pairs that already passed bcrypt so
+// repeat logins skip the expensive compare. Memory-only; keyed by a SHA-256 of
+// the pair, so a changed PIN (new hash) never matches a stale entry.
+var pinVerifiedCache sync.Map
 
 type sqliteDB struct {
 	mu             sync.Mutex
@@ -2079,9 +2085,25 @@ func (s *sqliteDB) UpdateSettingsScoped(scopeWorkspace string, settings map[stri
 
 func (s *sqliteDB) AuthenticateByPin(username, pin string) (string, error) {
 	// verifyPIN checks a candidate PIN against stored hash/plain values.
+	// Cheap plaintext match first, then a memoized bcrypt compare (each bcrypt
+	// call costs ~100ms+ on low-end CPUs and the passes below repeat them).
+	tried := map[string]bool{}
 	verifyPIN := func(pinHash, pinPlain, pin string) bool {
+		if pinPlain != "" && pinPlain == pin {
+			return true
+		}
 		if pinHash != "" {
+			if tried[pinHash] {
+				return false
+			}
+			tried[pinHash] = true
+			sum := sha256.Sum256([]byte(pinHash + "\x00" + pin))
+			key := string(sum[:])
+			if _, ok := pinVerifiedCache.Load(key); ok {
+				return true
+			}
 			if bcrypt.CompareHashAndPassword([]byte(pinHash), []byte(pin)) == nil {
+				pinVerifiedCache.Store(key, struct{}{})
 				return true
 			}
 		}

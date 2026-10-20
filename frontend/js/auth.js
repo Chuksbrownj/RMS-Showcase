@@ -301,18 +301,12 @@ export async function login(username, pin, workspaceId) {
   const resolvedRole = getRole() || employee?.role || 'SUPERADMIN';
   
   if (typeof window !== 'undefined') {
-    try {
-      const { settingsStore } = await import('./settingsStore.js');
-      if (settingsStore && typeof settingsStore.syncFromBackend === 'function') {
-        await settingsStore.syncFromBackend();
-      }
-      const { staffStore } = await import('./staffStore.js');
-      if (staffStore && typeof staffStore.syncWithBackend === 'function') {
-        await staffStore.syncWithBackend();
-      }
-    } catch (e) {
-      console.warn('Failed to hydrate state after login:', e);
-    }
+    // Fire-and-forget, in parallel: the caller's bootstrapApp() hydrates the full
+    // store set, so login must not hold the PIN screen waiting on the network.
+    Promise.all([
+      import('./settingsStore.js').then(m => m.settingsStore?.syncFromBackend?.()),
+      import('./staffStore.js').then(m => m.staffStore?.syncWithBackend?.()),
+    ]).catch(e => console.warn('Failed to hydrate state after login:', e));
   }
 
   return { token, role: resolvedRole, shiftWindow };

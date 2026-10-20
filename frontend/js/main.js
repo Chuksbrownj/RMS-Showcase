@@ -63,7 +63,7 @@ import { mountDashboard } from './screens/dashboard.js';
 import { mountInventory } from './screens/inventory.js';
 import { mountStaff } from './screens/staff.js?v=20261012_2';
 import { mountTables } from './screens/tables.js?v=20261011_3';
-import { mountSettings, openSettingsTab } from './screens/settings.js';
+import { mountSettings, openSettingsTab } from './screens/settings.js?v=20261020_1';
 import { mountTransactions } from './screens/transactions.js';
 import { mountSuperAdminDashboard } from './screens/superadmin-dashboard.js';
 import { mountAiAssistant } from './screens/ai_assistant.js?v=20261011_3';

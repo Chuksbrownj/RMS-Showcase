@@ -368,7 +368,17 @@ class SettingsStore {
     }
   }
 
-  async syncFromBackend() {
+  syncFromBackend() {
+    // Share one in-flight request: bursts of callers (tab switches, WS
+    // SETTINGS_UPDATED, login hydration) must not stack identical GETs.
+    if (this._syncInFlight) return this._syncInFlight;
+    this._syncInFlight = this._syncFromBackendImpl().finally(() => {
+      this._syncInFlight = null;
+    });
+    return this._syncInFlight;
+  }
+
+  async _syncFromBackendImpl() {
     const isCfd = window.location.hash.includes('cfd');
     if (!isAuthenticated() || !getToken()) {
       if (!isCfd) return;
@@ -627,9 +637,15 @@ class SettingsStore {
    * @param {string|null} fallbackId - the printer ID being used as fallback
    */
   setExclusivePrinterOffline(offline, fallbackId = null) {
-    this.state.hardware.isExclusivePrinterOffline = !!offline;
-    this.state.hardware.exclusivePrinterOfflineFallbackId = offline ? (fallbackId || null) : null;
-    this._notify();
+    const nextOffline = !!offline;
+    const nextFallback = offline ? (fallbackId || null) : null;
+    if (!!this.state.hardware.isExclusivePrinterOffline === nextOffline &&
+        (this.state.hardware.exclusivePrinterOfflineFallbackId || null) === nextFallback) {
+      return; // unchanged — nothing to notify or persist
+    }
+    this.state.hardware.isExclusivePrinterOffline = nextOffline;
+    this.state.hardware.exclusivePrinterOfflineFallbackId = nextFallback;
+    this._notifyLocally(); // session flag: local only, never PUT to the backend
   }
 
   /**
@@ -644,9 +660,15 @@ class SettingsStore {
   }
 
   setGrillPrinterOffline(offline, fallbackId = null) {
-    this.state.hardware.isGrillPrinterOffline = !!offline;
-    this.state.hardware.grillPrinterOfflineFallbackId = offline ? (fallbackId || null) : null;
-    this._notify();
+    const nextOffline = !!offline;
+    const nextFallback = offline ? (fallbackId || null) : null;
+    if (!!this.state.hardware.isGrillPrinterOffline === nextOffline &&
+        (this.state.hardware.grillPrinterOfflineFallbackId || null) === nextFallback) {
+      return; // unchanged — nothing to notify or persist
+    }
+    this.state.hardware.isGrillPrinterOffline = nextOffline;
+    this.state.hardware.grillPrinterOfflineFallbackId = nextFallback;
+    this._notifyLocally(); // session flag: local only, never PUT to the backend
   }
 
   getGrillPrinterOffline() {

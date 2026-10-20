@@ -17,8 +17,21 @@ const PORT = process.env.BRIDGE_PORT ? Number(process.env.BRIDGE_PORT) : 8788;
 const logger = pino({ level: "warn" });
 
 // Track recent order confirmations sent per recipient to prevent repetitive spam.
-// Key: `${phone}_${orderId}`, Value: timestamp (ms)
+// Keys: `${phone}_${orderId}` (exact) and `${phone}_any` (any order, same phone).
+// Value: timestamp (ms)
 const recentOrderConfirmations = new Map();
+
+// Prune expired entries hourly so a long-running bridge doesn't accumulate stale
+// confirmation records for every customer who ever ordered.
+const ORDER_CONF_MAX_AGE_MS = 60 * 60 * 1000; // 1 hour
+setInterval(() => {
+  const now = Date.now();
+  for (const [key, ts] of recentOrderConfirmations) {
+    if (now - ts > ORDER_CONF_MAX_AGE_MS) {
+      recentOrderConfirmations.delete(key);
+    }
+  }
+}, ORDER_CONF_MAX_AGE_MS);
 
 /**
  * Report a bridge problem to the Go backend so it lands in rms_server.log next
@@ -909,18 +922,44 @@ app.post("/sessions/:id/send", async (req, res) => {
   // If the agent repeats the full order confirmation for an order already confirmed to this recipient,
   // do not spam the customer with the full receipt and payment details over and over.
   // Transform it into a warm, conversational acknowledgment until staff take over.
+  //
+  // Two guards:
+  //  1. Same phone + same order ID within 30 min  → definitely a duplicate replay
+  //  2. Same phone + ANY order confirmation within 45 min → agent re-placed an order
+  //     because the customer said "that will be all" and it looped. Intercept and
+  //     acknowledge warmly instead of letting a second order reach the kitchen.
   const orderConfMatch = cleaned.text.match(/Order number:\s*([A-Z0-9]+)/i);
   if (orderConfMatch && cleaned.text.includes("Your order has been placed!")) {
     const orderId = orderConfMatch[1].toUpperCase();
     const cleanPhone = String(to || "").split("@")[0].split(":")[0].replace(/^\+/, "").trim();
-    const key = `${cleanPhone}_${orderId}`;
+
+    const keyExact  = `${cleanPhone}_${orderId}`;          // same order, same phone
+    const keyPhone  = `${cleanPhone}_any`;                 // any order, same phone
     const now = Date.now();
-    const prevTime = recentOrderConfirmations.get(key);
-    if (prevTime && (now - prevTime) < 30 * 60 * 1000) {
-      console.log(`[BRIDGE] Duplicate order confirmation for ${orderId} to ${cleanPhone} intercepted; sending conversational reply`);
-      cleaned.text = "You are welcome! Our on-site staff is preparing your order and will attend to your table shortly. Feel free to text here if you need anything else!";
+    const EXACT_WINDOW_MS = 30 * 60 * 1000;   // 30 minutes
+    const PHONE_WINDOW_MS = 45 * 60 * 1000;   // 45 minutes
+
+    const prevExact = recentOrderConfirmations.get(keyExact);
+    const prevPhone = recentOrderConfirmations.get(keyPhone);
+
+    const isDuplicate = (prevExact && (now - prevExact) < EXACT_WINDOW_MS) ||
+                        (prevPhone && (now - prevPhone) < PHONE_WINDOW_MS);
+
+    if (isDuplicate) {
+      const reason = prevExact ? `duplicate of order ${orderId}` : `repeat order for ${cleanPhone} within 45 min`;
+      console.log(`[BRIDGE] Intercepted repeat order confirmation to ${cleanPhone} (${reason}); sending acknowledgment`);
+      reportToServer("warn", `Intercepted repeat order confirmation to ${cleanPhone}: ${reason}`, null);
+      // Replace the full receipt with a relaxed, human acknowledgment.
+      const acks = [
+        "You're all set! Our on-site staff is taking care of it and will be with you shortly. Let us know if you need anything else!",
+        "Got it, you're sorted! Staff are on it — just sit tight and they'll be right over. Feel free to message if anything comes up!",
+        "All good! Your order is with the team and someone will be over to you soon. Enjoy!",
+      ];
+      cleaned.text = acks[Math.floor(Math.random() * acks.length)];
     } else {
-      recentOrderConfirmations.set(key, now);
+      // First confirmation for this order and phone — record both keys.
+      recentOrderConfirmations.set(keyExact, now);
+      recentOrderConfirmations.set(keyPhone, now);
     }
   }
 

@@ -13,7 +13,8 @@
 // v48 — customer displays are bound to the terminal that launched them (no
 // cross-talk between registers) and tablets load screens without the transition
 // animation.
-const CACHE_NAME = 'rms-pwa-cache-v55';
+// v58 — instant zero-freeze settings tabs with segregated events and shell preservation.
+const CACHE_NAME = 'rms-pwa-cache-v58';
 
 const ASSETS = [
   // ── Shell ──────────────────────────────────────────────────────────────────

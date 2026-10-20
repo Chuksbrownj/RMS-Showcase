@@ -457,8 +457,10 @@ async function submitPin() {
     const currentWorkspace = safeGetStorage('rms_workspace') || 'restaurant';
     window.dispatchEvent(new CustomEvent('app:login', { detail: { role, workspace: currentWorkspace } }));
     
-    await bootstrapApp();
+    // Enter the app instantly; screens subscribe to stores (which start from
+    // their cached state) and re-render as the background hydration lands.
     navigate(defaultScreenForRole(role));
+    bootstrapApp().catch(e => console.warn('Background hydration failed', e));
 
   } catch (err) {
     pin = '';
