@@ -1,6 +1,7 @@
 ; ==========================================================
-; Inno Setup Script for RMS POS System
-; Builds a complete Windows Installer (RMS-POS-Setup-v1.0.exe)
+; Inno Setup Script for RMS POS System Suite
+; Builds a complete Windows Installer with component selection
+; (Main Station, Silent Standalone, Remote Client, Android APK)
 ; ==========================================================
 
 #define MyAppName "RMS POS System"
@@ -17,7 +18,7 @@ AppPublisher={#MyAppPublisher}
 DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 UninstallDisplayIcon={app}\{#MyAppExeName}
-SetupIconFile=..\frontend\favicon.ico
+; SetupIconFile=..\frontend\favicon.ico
 
 ; Output Settings
 OutputDir=..\release
@@ -32,26 +33,64 @@ ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=yes
 RestartApplications=no
 
-[Languages]
-Name: "english"; MessagesFile: "compiler:Default.isl"
+[Types]
+Name: "full"; Description: "Full Suite (Main Station + Remote Client + Android Tablet Package)"
+Name: "main_station"; Description: "Main Station Only (Central Server & Cashier EPOS)"
+Name: "client_only"; Description: "Remote Client Terminal Only (Bar / Register 2 EPOS)"
+Name: "custom"; Description: "Custom Installation"; Flags: iscustom
+
+[Components]
+Name: "main_station"; Description: "RMS Main Station (Server + POS with Live Terminal Window)"; Types: full main_station; Flags: checkablealone
+Name: "standalone"; Description: "RMS Standalone (Server + POS in Silent Background Mode)"; Types: full main_station; Flags: checkablealone
+Name: "client"; Description: "RMS Remote Register Client (Connects to Main Station via Network/Tunnel)"; Types: full client_only; Flags: checkablealone
+Name: "apk"; Description: "RMS Android POS Tablet Package (APK for Waiter Handhelds)"; Types: full; Flags: checkablealone
 
 [Tasks]
-Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
+Name: "desktopicon\main"; Description: "Main Station Desktop Shortcut"; Components: main_station; Flags: checkedonce
+Name: "desktopicon\standalone"; Description: "Standalone Station Desktop Shortcut"; Components: standalone; Flags: unchecked
+Name: "desktopicon\client"; Description: "Remote Client Desktop Shortcut"; Components: client; Flags: checkedonce
+Name: "desktopicon\apk"; Description: "Place Android Tablet APK on Desktop for easy copying"; Components: apk; Flags: checkedonce
+Name: "autostart"; Description: "Automatically launch RMS Main Station when Windows turns on"; Components: main_station standalone; Flags: unchecked
 
 [Files]
-; Main Native Executable
-Source: "..\release\RMS-POS-v1.0\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
-; Configuration template if present
-Source: "..\release\RMS-POS-v1.0\.env"; DestDir: "{app}"; Flags: ignoreversion onlyifdoesntexist; Permissions: users-modify
-; Sidecars and assets (if present in release folder)
-Source: "..\release\RMS-POS-v1.0\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "{#MyAppExeName},.env"
+; Main Station (Console)
+Source: "..\bin\RMS-NATIVE.exe"; DestDir: "{app}"; Components: main_station; Flags: ignoreversion
+; Main Station (Silent Standalone)
+Source: "..\bin\rms-native-standalone.exe"; DestDir: "{app}"; Components: standalone; Flags: ignoreversion
+; Remote Client
+Source: "..\bin\RMS-Client.exe"; DestDir: "{app}"; Components: client; Flags: ignoreversion
+; Dedicated Server
+Source: "..\bin\rms-server.exe"; DestDir: "{app}"; Components: main_station standalone; Flags: ignoreversion
+; Android APK
+Source: "..\bin\RMS-POS-Android.apk"; DestDir: "{app}"; Components: apk; Flags: ignoreversion
+; Configuration template (.env)
+Source: "..\bin\.env"; DestDir: "{app}"; Flags: ignoreversion onlyifdoesntexist; Permissions: users-modify
+; Helper display drivers and utilities
+Source: "..\bin\xprinter.exe"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "..\bin\cloudflared.exe"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+; WhatsApp sidecar if present
+Source: "..\bin\whatsapp_agent\*"; DestDir: "{app}\whatsapp_agent"; Components: main_station standalone; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist; Excludes: "*.log,*.log.*,*.deepseek-broken"
+Source: "..\bin\whatsapp-agent-desktop.exe"; DestDir: "{app}"; Components: main_station standalone; Flags: ignoreversion skipifsourcedoesntexist
 
 [Icons]
-Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
-Name: "{group}\RMS POS Remote Client"; Filename: "{app}\RMS-Client.exe"
+; Start Menu Icons
+Name: "{group}\RMS POS Main Station"; Filename: "{app}\RMS-NATIVE.exe"; Components: main_station
+Name: "{group}\RMS POS Standalone"; Filename: "{app}\rms-native-standalone.exe"; Components: standalone
+Name: "{group}\RMS POS Remote Client"; Filename: "{app}\RMS-Client.exe"; Components: client
 Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
-Name: "{autodesktop}\RMS POS Remote Client"; Filename: "{app}\RMS-Client.exe"; Tasks: desktopicon
+
+; Desktop Icons
+Name: "{autodesktop}\RMS POS Main Station"; Filename: "{app}\RMS-NATIVE.exe"; Tasks: desktopicon\main
+Name: "{autodesktop}\RMS POS Standalone"; Filename: "{app}\rms-native-standalone.exe"; Tasks: desktopicon\standalone
+Name: "{autodesktop}\RMS POS Remote Client"; Filename: "{app}\RMS-Client.exe"; Tasks: desktopicon\client
+Name: "{autodesktop}\RMS-POS-Android.apk"; Filename: "{app}\RMS-POS-Android.apk"; Tasks: desktopicon\apk
+
+; Auto-Start on Windows Boot (if task selected)
+Name: "{commonstartup}\RMS POS Main Station"; Filename: "{app}\RMS-NATIVE.exe"; Tasks: autostart; Components: main_station
+Name: "{commonstartup}\RMS POS Standalone"; Filename: "{app}\rms-native-standalone.exe"; Tasks: autostart; Components: standalone
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\RMS-NATIVE.exe"; Description: "Launch RMS Main Station now"; Flags: nowait postinstall skipifsilent; Components: main_station
+Filename: "{app}\rms-native-standalone.exe"; Description: "Launch RMS Standalone now"; Flags: nowait postinstall skipifsilent unchecked; Components: standalone
+Filename: "{app}\RMS-Client.exe"; Description: "Launch RMS Remote Client now"; Flags: nowait postinstall skipifsilent unchecked; Components: client

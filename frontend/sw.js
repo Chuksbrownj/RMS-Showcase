@@ -13,8 +13,8 @@
 // v48 — customer displays are bound to the terminal that launched them (no
 // cross-talk between registers) and tablets load screens without the transition
 // animation.
-// v58 — instant zero-freeze settings tabs with segregated events and shell preservation.
-const CACHE_NAME = 'rms-pwa-cache-v58';
+// v60 — locked in Option 1: Minimalist Slate clean startup.
+const CACHE_NAME = 'rms-pwa-cache-v60';
 
 const ASSETS = [
   // ── Shell ──────────────────────────────────────────────────────────────────

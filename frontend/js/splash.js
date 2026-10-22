@@ -1,37 +1,18 @@
 /**
- * splash.js — UJ Kitchen & Bar Cinematic Launch Experience v3
+ * splash.js — UJ Kitchen & Bar Clean Fast Picture/Logo Splash
  *
- * Sequence:
- *   0.05s  Spotlight opens / film grain starts
- *   0.20s  Welcome chime (Web Audio API)
- *   0.30s  Logo SLAMS in from above — white flash — shockwave ring bursts
- *   0.45s  Ember particles ignite on canvas
- *   0.65s  Brand letters drop in one by one (UJ KITCHEN & BAR)
- *   0.95s  Light sweep crosses the logo
- *   1.15s  Tagline glides in
- *   3.50s  Iris wipe closes (dark circle expands from centre → reveals login)
- *   on exit Quick "ready" beep confirms the app has loaded and the login
- *           screen is live
- *
- * A refresh (F5, or the app reloading itself inside the same session) plays a
- * compressed ~1s version of the same beats followed by the standard iris wipe,
- * so re-entering the POS takes about 1.8s. Only a cold launch — the native /
- * client start (cb= stamp) or the first load of a browser session — plays the
- * full cinematic above.
- *
- * Ready-beep variants can be auditioned at /sound-preview.html — set the chosen
- * key in READY_BEEP_VARIANT below.
+ * Fast, lightweight startup:
+ * - High-speed zero-latency rendering (zero canvas loops, zero heavy keyframes)
+ * - Retains sound audition APIs for /sound-preview.html
+ * - Auto-dismisses immediately when RMS finishes hydrating (rms:app-hydrated)
+ * - Safe fallback dismiss if hydration takes <600ms or on user tap
  */
 
 (function () {
   'use strict';
 
-  // ── Web Audio chime (no user gesture required for AudioContext) ──────────
+  // ── Web Audio helper (retained for sound-preview.html and ready-beep) ──────
   var audioCtx = null;
-
-  // One AudioContext for the whole app. Autoplay policy keeps it suspended
-  // until the first user gesture, so every sound reuses this instance instead of
-  // creating fresh (also-suspended) ones that exhaust hardware audio channels on Android.
   function ensureAudio() {
     try {
       var AC = window.AudioContext || window.webkitAudioContext;
@@ -46,12 +27,6 @@
   }
   window.getRMSAudioContext = ensureAudio;
 
-  // ── Ready beep ───────────────────────────────────────────────────────────
-  // Fired the instant the splash clears and the login screen is live, so the
-  // operator hears that the terminal has finished loading and is ready.
-  //
-  // Audition every variant at /sound-preview.html, then put the winning key in
-  // READY_BEEP_VARIANT (the key is also the label shown on the preview page).
   var READY_BEEP_VARIANT = 'rising';
 
   var READY_BEEP_VARIANTS = {
@@ -92,7 +67,7 @@
       hint: 'Softer single ping with harmonic',
       notes: [
         { freq: 660.00, at: 0.00, dur: 0.32, gain: 0.22, type: 'sine' },
-        { freq: 990.00, at: 0.00, dur: 0.22, gain: 0.09, type: 'sine' }
+        { freq: 990.00, at: 0.22, dur: 0.09, gain: 0.22, type: 'sine' }
       ]
     },
     twoPing: {
@@ -105,11 +80,9 @@
     }
   };
 
-  var pendingBeepVariant = null;   // armed while the AudioContext is still suspended
+  var pendingBeepVariant = null;
   var unlockListenersBound = false;
 
-  // Renders one variant on the shared context. Returns false (never throws) when
-  // the browser has not let us start audio yet.
   function renderBeep(variantKey) {
     try {
       var variant = READY_BEEP_VARIANTS[variantKey];
@@ -134,29 +107,22 @@
       });
       return true;
     } catch (e) {
-      return false; // beep is cosmetic — never break the launch over audio
+      return false;
     }
   }
 
-  // Play a variant now, or the moment the browser permits audio (first gesture).
   function playBeepVariant(variantKey) {
     if (renderBeep(variantKey)) return true;
-
     var ctx = ensureAudio();
     if (!ctx) return false;
-
     pendingBeepVariant = variantKey;
     bindAudioUnlock();
-
-    // resume() settles on the gesture that just happened (e.g. the preview page
-    // button) or stays pending until the operator's first interaction.
     ctx.resume().then(function () {
       if (ctx.state === 'running' && pendingBeepVariant === variantKey) {
         pendingBeepVariant = null;
         renderBeep(variantKey);
       }
     }).catch(function () {});
-
     return false;
   }
 
@@ -164,12 +130,9 @@
     playBeepVariant(READY_BEEP_VARIANT);
   }
 
-  // Resumes the shared AudioContext on the operator's first tap/key press and
-  // flushes a beep that was armed while the context was still suspended.
   function bindAudioUnlock() {
     if (unlockListenersBound) return;
     unlockListenersBound = true;
-
     var unlock = function () {
       var ctx = ensureAudio();
       if (!ctx) return;
@@ -185,174 +148,25 @@
       if (ctx.state === 'running') settle();
       else ctx.resume().then(settle).catch(function () {});
     };
-
     var unbind = function () {
       window.removeEventListener('pointerdown', unlock);
       window.removeEventListener('keydown', unlock);
       window.removeEventListener('touchstart', unlock);
     };
-
     window.addEventListener('pointerdown', unlock, { passive: true });
     window.addEventListener('keydown', unlock, { passive: true });
     window.addEventListener('touchstart', unlock, { passive: true });
   }
 
-  // Exposed so /sound-preview.html can enumerate and audition the variants.
   window.rmsReadyBeep = {
     variants: READY_BEEP_VARIANTS,
     current: function () { return READY_BEEP_VARIANT; },
     play: function (key) { return playBeepVariant(key); }
   };
 
-  function playWelcomeChime() {
-    try {
-      var ctx = ensureAudio();
-      if (!ctx) return;
-
-      var now = ctx.currentTime;
-      // Warm pentatonic chord — C5, E5, G5, C6
-      [523.25, 659.25, 783.99, 1046.5].forEach(function (freq, i) {
-        var osc  = ctx.createOscillator();
-        var gain = ctx.createGain();
-        osc.type = i === 3 ? 'sine' : 'triangle';
-        osc.frequency.setValueAtTime(freq, now + i * 0.08);
-        gain.gain.setValueAtTime(0,    now + i * 0.08);
-        gain.gain.linearRampToValueAtTime(0.18, now + i * 0.08 + 0.04);
-        gain.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.08 + 1.7);
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start(now + i * 0.08);
-        osc.stop(now  + i * 0.08 + 1.8);
-      });
-    } catch (e) { /* ignore — chime is cosmetic */ }
-  }
-
-  // ── Ember / spark particle canvas ────────────────────────────────────────
-  function startEmbers(canvas) {
-    if (!canvas || !canvas.getContext) return function () {};
-    var ctx = canvas.getContext('2d');
-    canvas.width  = window.innerWidth;
-    canvas.height = window.innerHeight;
-
-    var cx = canvas.width  / 2;
-    var cy = canvas.height / 2 + 30;   // slightly below logo centre
-
-    function newParticle(staggerLife) {
-      var spread = (Math.random() - 0.5) * 110;
-      var spd    = 0.6 + Math.random() * 2.8;
-      var ang    = -(Math.PI / 2) + (Math.random() - 0.5) * 0.65;
-      return {
-        x:     cx + spread,
-        y:     cy + (Math.random() * 30),
-        vx:    Math.cos(ang) * spd,
-        vy:    Math.sin(ang) * spd,
-        life:  staggerLife !== undefined ? staggerLife : 1.0,
-        decay: 0.007 + Math.random() * 0.011,
-        r:     1.4 + Math.random() * 2.8,
-        hue:   22 + Math.random() * 34   // orange → yellow
-      };
-    }
-
-    var parts = [];
-    for (var i = 0; i < 40; i++) {
-      parts.push(newParticle(Math.random()));
-    }
-
-    var running = true;
-    var raf;
-    var tick = 0;
-
-    function frame() {
-      if (!running) return;
-      raf = requestAnimationFrame(frame);
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      tick++;
-
-      // Spawn new embers continuously
-      if (tick % 3 === 0 && parts.length < 55) {
-        parts.push(newParticle());
-      }
-
-      for (var j = parts.length - 1; j >= 0; j--) {
-        var p = parts[j];
-        p.x  += p.vx + (Math.random() - 0.5) * 0.35;
-        p.y  += p.vy;
-        p.vy -= 0.025;   // upward acceleration
-        p.vx *= 0.988;
-        p.r  *= 0.998;
-        p.life -= p.decay;
-
-        if (p.life <= 0) { parts.splice(j, 1); continue; }
-
-        var a = p.life;
-        var g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r * 2.2);
-        g.addColorStop(0,   'hsla(' + p.hue + ',100%,82%,'  + a + ')');
-        g.addColorStop(0.5, 'hsla(' + p.hue + ',100%,55%,'  + (a * 0.55) + ')');
-        g.addColorStop(1,   'hsla(' + p.hue + ',100%,28%, 0)');
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.r * 2.2, 0, Math.PI * 2);
-        ctx.fillStyle = g;
-        ctx.fill();
-      }
-    }
-
-    frame();
-    return function stop() { running = false; cancelAnimationFrame(raf); };
-  }
-
-  // ── Letter-by-letter brand name reveal ───────────────────────────────────
-  var BRAND_TEXT = 'UJ KITCHEN \u0026 BAR';   // & encoded as entity
-
-  function buildLetters(container) {
-    container.innerHTML = '';
-    // Split on actual characters — keep & as its own token
-    var chars = BRAND_TEXT.split('');
-    chars.forEach(function (ch) {
-      var span = document.createElement('span');
-      span.className   = 'splash-letter';
-      // Non-breaking space for real spaces so they take up width
-      span.textContent = ch === ' ' ? '\u00A0' : ch;
-      container.appendChild(span);
-    });
-  }
-
-  function revealLetters(container, stepMs) {
-    var step = stepMs || 58;
-    var letters = container.querySelectorAll('.splash-letter');
-    letters.forEach(function (el, i) {
-      setTimeout(function () {
-        el.classList.add('splash-letter-visible');
-      }, i * step);
-    });
-  }
-
-  // ── Iris wipe exit ────────────────────────────────────────────────────────
-  function irisExit(splashEl, irisEl, onDone) {
-    if (irisEl) {
-      irisEl.classList.add('splash-iris-active');
-      setTimeout(function () {
-        splashEl.style.display = 'none';
-        onDone();
-      }, 820);
-    } else {
-      // Fallback: simple fade
-      splashEl.style.transition = 'opacity 0.5s';
-      splashEl.style.opacity    = '0';
-      setTimeout(function () {
-        splashEl.style.display = 'none';
-        onDone();
-      }, 550);
-    }
-  }
-
-  // ── Main orchestrator ─────────────────────────────────────────────────────
-  // ── Cold launch vs. refresh ───────────────────────────────────────────────
-  // The full cinematic belongs to a cold launch: the native/client start (the
-  // launcher stamps cb=) and the first load of a browser session. Anything
-  // after that in the same session — the operator hitting refresh, or the app
-  // reloading itself — is a refresh and gets the short timeline instead.
+  // ── Session tracking ──────────────────────────────────────────────────────
   var SPLASH_SEEN_KEY = 'rms_splash_played';
-  var splashBootToken = '';   // the launcher's cb= stamp for this load, if any
+  var splashBootToken = '';
 
   function isCfdLaunch() {
     try {
@@ -365,39 +179,37 @@
   }
 
   function isRefreshLaunch() {
-    // A browser reload is unambiguous.
     var navType = '';
     try {
       var nav = performance.getEntriesByType && performance.getEntriesByType('navigation')[0];
       if (nav && nav.type) navType = nav.type;
-    } catch (e) { /* fall through to the session checks */ }
+    } catch (e) {}
     if (navType === 'reload') return true;
 
     try {
       splashBootToken = new URLSearchParams(window.location.search || '').get('cb') || '';
       var seen = sessionStorage.getItem(SPLASH_SEEN_KEY);
-      if (seen === null) return false;                              // first load of this session
-      if (splashBootToken && splashBootToken !== seen) return false; // launcher started the app again
-      return true;                                                  // reloaded inside the session
+      if (seen === null) return false;
+      if (splashBootToken && splashBootToken !== seen) return false;
+      return true;
     } catch (e) {
-      return false;   // no storage: play it safe and play the full cinematic
+      return false;
     }
   }
 
-  // Stamped once the long cinematic has actually finished, so an interrupted
-  // cold launch (the cache-busting reload) still gets its full animation.
   function markSplashSeen() {
-    try { sessionStorage.setItem(SPLASH_SEEN_KEY, splashBootToken || Date.now().toString()); } catch (e) { /* cosmetic */ }
+    try { sessionStorage.setItem(SPLASH_SEEN_KEY, splashBootToken || Date.now().toString()); } catch (e) {}
   }
 
+  // ── Splash Lifecycle ──────────────────────────────────────────────────────
   function initSplashScreen() {
-    var splashEl   = document.getElementById('app-splash-screen');
+    var splashEl = document.getElementById('app-splash-screen');
     if (!splashEl) return;
 
     var isCfd = isCfdLaunch();
-    var isRefresh = isRefreshLaunch();
+    var isPreview = window.location.href.indexOf('preview') !== -1;
+    var isRefresh = !isPreview && isRefreshLaunch();
 
-    // ── Direct launch on refresh or CFD: completely remove splash with no animation ──
     if (isCfd || isRefresh) {
       if (splashEl.parentNode) {
         splashEl.parentNode.removeChild(splashEl);
@@ -408,85 +220,41 @@
       return;
     }
 
-    var logoEl     = document.getElementById('splash-logo');
-    var flashEl    = document.getElementById('splash-flash');
-    var shockEl    = document.getElementById('splash-shockwave');
-    var sweepEl    = document.getElementById('splash-sweep');
-    var headingEl  = document.getElementById('splash-brand-heading');
-    var taglineEl  = document.getElementById('splash-tagline');
-    var canvasEl   = document.getElementById('splash-canvas');
-    var irisEl     = document.getElementById('splash-iris');
-
-    // Build letter spans immediately (they start invisible)
-    if (headingEl) buildLetters(headingEl);
-
-    // Cold launch keeps the full cinematic sequence
-    var T = { chime: 200,  slam: 300, embers: 450, letters: 650, letterStep: 58, sweep: 950, tagline: 1150, exit: 3500, skip: 1500 };
-
-    var stopEmbers = null;
-    var dismissed  = false;
+    var startTime = Date.now();
+    var minDisplayMs = 500; // brief display time to avoid single-frame flash
+    var dismissed = false;
 
     function dismissSplash() {
       if (dismissed) return;
       dismissed = true;
-      if (stopEmbers) stopEmbers();
-      irisExit(splashEl, irisEl, function () {
+
+      splashEl.classList.add('splash-fade-out');
+      setTimeout(function () {
         if (splashEl.parentNode) splashEl.parentNode.removeChild(splashEl);
         markSplashSeen();
-        // Login screen is now on screen — confirm the app is loaded and ready.
         playReadyBeep();
         window.dispatchEvent(new CustomEvent('rms:splash-complete'));
-      });
+      }, 250);
     }
 
-    // t=200ms → chime
-    if (T.chime !== null) setTimeout(playWelcomeChime, T.chime);
+    function scheduleDismiss() {
+      var elapsed = Date.now() - startTime;
+      var remaining = Math.max(0, minDisplayMs - elapsed);
+      setTimeout(dismissSplash, remaining);
+    }
 
-    // t=300ms → logo SLAMS in
-    setTimeout(function () {
-      if (logoEl) logoEl.classList.add('splash-logo-slam');
+    // Dismiss when app finishes hydrating
+    if (window.__appStatus === 'SUCCESS' || window.__appStatus === 'ERROR') {
+      scheduleDismiss();
+    } else {
+      window.addEventListener('rms:app-hydrated', scheduleDismiss, { once: true });
+    }
 
-      // Impact flash
-      if (flashEl) {
-        flashEl.classList.add('splash-flash-active');
-        setTimeout(function () {
-          flashEl.classList.remove('splash-flash-active');
-        }, 450);
-      }
+    // Fallback dismiss after 1.2s max if hydration event is missed
+    setTimeout(dismissSplash, 1200);
 
-      // Shockwave burst
-      if (shockEl) shockEl.classList.add('splash-shockwave-burst');
-    }, T.slam);
-
-    // t=450ms → ember particles ignite
-    setTimeout(function () {
-      stopEmbers = startEmbers(canvasEl);
-    }, T.embers);
-
-    // t=650ms → letters reveal one by one
-    setTimeout(function () {
-      if (headingEl) revealLetters(headingEl, T.letterStep);
-    }, T.letters);
-
-    // t=950ms → light sweep crosses logo
-    setTimeout(function () {
-      if (sweepEl) sweepEl.classList.add('splash-sweep-active');
-    }, T.sweep);
-
-    // t=1150ms → tagline glides in
-    setTimeout(function () {
-      if (taglineEl) taglineEl.classList.add('splash-tagline-visible');
-    }, T.tagline);
-
-    // t=3500ms → iris wipe exit
-    setTimeout(dismissSplash, T.exit);
-
-    // Tap/click to skip (enabled after 1.5s)
-    var skipReady = false;
-    setTimeout(function () { skipReady = true; }, T.skip);
-    splashEl.addEventListener('click', function () {
-      if (skipReady) dismissSplash();
-    });
+    // Immediate dismiss on click/tap
+    splashEl.addEventListener('click', dismissSplash, { once: true });
   }
 
   if (document.readyState === 'loading') {
@@ -495,7 +263,6 @@
     initSplashScreen();
   }
 
-  // Allow manual replay from browser console
   window.replaySplashAnimation = function () { window.location.reload(); };
 
 })();

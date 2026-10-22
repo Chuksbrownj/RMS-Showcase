@@ -53,14 +53,14 @@
   <!-- Service Worker Registration -->
   <!-- Boot Scripts (SW, Theme, Error Boundary, Splash) -->
   <script src="/js/boot.js?v=4"></script>
-  <script src="/js/splash.js?v=7"></script>
+  <script src="/js/splash.js?v=9"></script>
 
   <!-- CSS -->
   <link rel="stylesheet" href="/css/tokens.css?v=3">
   <link rel="stylesheet" href="/css/base.css?v=3">
   <link rel="stylesheet" href="/css/components.css?v=4">
   <link rel="stylesheet" href="/css/layout.css?v=3">
-  <link rel="stylesheet" href="/css/splash.css?v=4">
+  <link rel="stylesheet" href="/css/splash.css?v=6">
   
 
   <!-- Preload fonts to prevent FOUC -->
@@ -73,49 +73,25 @@
 </head>
 <body>
 
-  <!-- App Launch Cinematic Splash Screen (UJ Kitchen & Bar) -->
+  <!-- App Launch Clean Fast Splash Screen (UJ Kitchen & Bar) -->
   <div id="app-splash-screen" class="app-splash-overlay">
-
-    <!-- Film grain texture overlay -->
-    <div class="splash-grain"></div>
-
-    <!-- Spotlight / ambient glow -->
-    <div class="splash-bg-glow"></div>
-
-    <!-- Ember particle canvas -->
-    <canvas class="splash-canvas" id="splash-canvas"></canvas>
-
-    <!-- White impact flash (fires when logo slams in) -->
-    <div class="splash-impact-flash" id="splash-flash"></div>
-
     <div class="splash-card">
-
       <div class="splash-logo-container">
-        <div class="splash-shockwave" id="splash-shockwave"></div>
-        <div class="splash-logo-halo"></div>
         <img class="splash-logo-img" id="splash-logo"
              src="/img/uj-kitchen-bar-logo.png" alt="UJ Kitchen &amp; Bar">
-        <div class="splash-light-sweep" id="splash-sweep"></div>
       </div>
 
       <div class="splash-text-wrap">
-        <!-- Letter spans injected by splash.js -->
-        <h1 class="splash-brand-heading" id="splash-brand-heading" aria-label="UJ Kitchen and Bar"></h1>
+        <h1 class="splash-brand-heading" id="splash-brand-heading">UJ Kitchen &amp; Bar</h1>
         <p class="splash-tagline" id="splash-tagline">
           Your home of <span class="highlight">healthy meals</span> and <span class="highlight">premium entertainment</span>
         </p>
       </div>
 
+      <div class="splash-loader-bar">
+        <div class="splash-loader-fill"></div>
+      </div>
     </div>
-
-    <div class="splash-progress-track">
-      <div class="splash-progress-bar"></div>
-    </div>
-    <div class="splash-tap-hint">Tap anywhere to enter</div>
-
-    <!-- Iris wipe exit: black circle expands from centre -->
-    <div class="splash-iris-wipe" id="splash-iris"></div>
-
   </div>
 
   <!-- Pull to Refresh Indicator -->

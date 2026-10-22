@@ -1,0 +1,708 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>UJ Kitchen & Bar — Startup Screen Showcase</title>
+  <link rel="stylesheet" href="css/tokens.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;600;700;800;900&display=swap" rel="stylesheet">
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #090a0d;
+      font-family: 'Outfit', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      color: #fff;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* ── Floating Controls Dock ─────────────────────────────────────────────── */
+    .showcase-toolbar {
+      position: fixed;
+      top: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 99999999;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 14px;
+      background: rgba(20, 24, 32, 0.88);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 999px;
+      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 183, 3, 0.15);
+      max-width: 95vw;
+      overflow-x: auto;
+    }
+
+    .toolbar-label {
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 1.5px;
+      text-transform: uppercase;
+      color: #ffb703;
+      padding: 0 8px;
+      white-space: nowrap;
+    }
+
+    .btn-style {
+      background: rgba(255, 255, 255, 0.06);
+      color: rgba(255, 255, 255, 0.85);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      padding: 7px 14px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: all 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .btn-style:hover {
+      background: rgba(255, 255, 255, 0.14);
+      color: #fff;
+      border-color: rgba(255, 255, 255, 0.25);
+    }
+
+    .btn-style.active {
+      background: #ffb703;
+      color: #0b0d11;
+      border-color: #ffb703;
+      box-shadow: 0 0 18px rgba(255, 183, 3, 0.45);
+      font-weight: 700;
+    }
+
+    .btn-action {
+      background: rgba(255, 255, 255, 0.1);
+      color: #fff;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      padding: 7px 12px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      white-space: nowrap;
+      transition: background 0.15s;
+    }
+    .btn-action:hover {
+      background: rgba(255, 255, 255, 0.2);
+    }
+
+    /* ── Bottom Info Banner ─────────────────────────────────────────────────── */
+    .bottom-info-banner {
+      position: fixed;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 99999990;
+      background: rgba(15, 18, 25, 0.88);
+      backdrop-filter: blur(14px);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      padding: 10px 22px;
+      border-radius: 12px;
+      font-size: 13px;
+      color: rgba(255, 255, 255, 0.85);
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+      pointer-events: auto;
+    }
+    .bottom-info-banner strong {
+      color: #ffb703;
+    }
+
+    /* ── The POS App Simulation (Revealed under splash) ───────────────────────── */
+    .mock-pos-app {
+      width: 100%;
+      height: 100%;
+      background: #11141a;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .mock-pos-header {
+      height: 64px;
+      background: #171b22;
+      border-bottom: 1px solid rgba(255,255,255,0.08);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 24px;
+    }
+    .mock-brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 17px;
+      font-weight: 700;
+      letter-spacing: 0.5px;
+    }
+    .mock-brand img {
+      width: 34px;
+      height: 34px;
+      object-fit: contain;
+    }
+    .mock-grid {
+      flex: 1;
+      padding: 24px;
+      display: grid;
+      grid-template-columns: 2fr 1fr;
+      gap: 20px;
+      overflow: hidden;
+    }
+    .mock-catalog {
+      background: #161920;
+      border-radius: 14px;
+      border: 1px solid rgba(255,255,255,0.06);
+      padding: 20px;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 14px;
+      align-content: start;
+    }
+    .mock-card {
+      background: #1f242e;
+      border-radius: 10px;
+      padding: 14px;
+      border: 1px solid rgba(255,255,255,0.05);
+    }
+    .mock-card-img {
+      height: 80px;
+      background: rgba(255, 183, 3, 0.1);
+      border-radius: 8px;
+      margin-bottom: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 24px;
+    }
+    .mock-card h4 { margin: 0 0 4px; font-size: 14px; }
+    .mock-card span { font-size: 13px; color: #ffb703; font-weight: 700; }
+    .mock-order-panel {
+      background: #161920;
+      border-radius: 14px;
+      border: 1px solid rgba(255,255,255,0.06);
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* ═════════════════════════════════════════════════════════════════════════
+       SPLASH OVERLAY CORE (Shared Wrapper)
+       ═════════════════════════════════════════════════════════════════════════ */
+    .splash-stage {
+      position: fixed;
+      inset: 0;
+      z-index: 100000;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      user-select: none;
+      transition: opacity 0.3s cubic-bezier(0.4, 0, 0.2, 1), transform 0.35s cubic-bezier(0.4, 0, 0.2, 1);
+    }
+    .splash-stage.is-exiting {
+      opacity: 0 !important;
+      pointer-events: none !important;
+    }
+
+    /* ─── VARIANT 1: MINIMALIST SLATE ───────────────────────────────────────── */
+    .style-1 {
+      background: #0d0f13;
+    }
+    .style-1 .v1-card {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      animation: v1Fade 0.4s ease-out forwards;
+    }
+    @keyframes v1Fade {
+      from { opacity: 0; transform: scale(0.96); }
+      to { opacity: 1; transform: scale(1); }
+    }
+    .style-1 .v1-logo {
+      width: 220px;
+      max-width: 65vw;
+      height: auto;
+      margin-bottom: 20px;
+      filter: drop-shadow(0 10px 25px rgba(0,0,0,0.5));
+    }
+    .style-1 .v1-title {
+      font-size: 26px;
+      font-weight: 800;
+      letter-spacing: 4px;
+      text-transform: uppercase;
+      margin: 0 0 8px;
+      color: #f8fafc;
+    }
+    .style-1 .v1-tagline {
+      font-size: 13.5px;
+      color: rgba(241, 245, 249, 0.65);
+      margin: 0 0 24px;
+      letter-spacing: 0.4px;
+    }
+    .style-1 .v1-tagline .hl { color: #ffb703; font-weight: 600; }
+    .style-1 .v1-loader-track {
+      width: 140px;
+      height: 3px;
+      background: rgba(255, 255, 255, 0.08);
+      border-radius: 99px;
+      overflow: hidden;
+      position: relative;
+    }
+    .style-1 .v1-loader-bar {
+      width: 45%;
+      height: 100%;
+      background: #ffb703;
+      border-radius: 99px;
+      animation: v1Slide 1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    }
+    @keyframes v1Slide {
+      0% { transform: translateX(-100%); }
+      100% { transform: translateX(250%); }
+    }
+
+    /* ─── VARIANT 2: WARM AMBER LOUNGE ─────────────────────────────────────── */
+    .style-2 {
+      background: radial-gradient(ellipse 70% 60% at 50% 48%, rgba(255, 140, 10, 0.16) 0%, rgba(200, 50, 15, 0.08) 45%, #07090d 80%);
+    }
+    .style-2 .v2-glow-halo {
+      position: absolute;
+      width: 380px;
+      height: 380px;
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(255, 183, 3, 0.35) 0%, rgba(255, 90, 0, 0.15) 45%, transparent 70%);
+      filter: blur(40px);
+      animation: v2Breathe 2.8s ease-in-out infinite alternate;
+      pointer-events: none;
+    }
+    @keyframes v2Breathe {
+      0% { transform: scale(0.9); opacity: 0.6; }
+      100% { transform: scale(1.15); opacity: 1; }
+    }
+    .style-2 .v2-card {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      padding: 38px 44px;
+      background: rgba(22, 26, 35, 0.55);
+      border: 1px solid rgba(255, 183, 3, 0.22);
+      backdrop-filter: blur(24px);
+      -webkit-backdrop-filter: blur(24px);
+      border-radius: 28px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65), 0 0 40px rgba(255, 183, 3, 0.12);
+      animation: v2CardIn 0.5s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+    @keyframes v2CardIn {
+      from { opacity: 0; transform: translateY(18px) scale(0.95); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    .style-2 .v2-logo {
+      width: 200px;
+      max-width: 60vw;
+      height: auto;
+      margin-bottom: 20px;
+      filter: drop-shadow(0 12px 28px rgba(0,0,0,0.6));
+    }
+    .style-2 .v2-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(255, 183, 3, 0.14);
+      color: #ffb703;
+      border: 1px solid rgba(255, 183, 3, 0.35);
+      padding: 4px 14px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 2px;
+      text-transform: uppercase;
+      margin-bottom: 12px;
+    }
+    .style-2 .v2-title {
+      font-size: 24px;
+      font-weight: 800;
+      letter-spacing: 3px;
+      margin: 0 0 6px;
+      color: #ffffff;
+      text-shadow: 0 2px 10px rgba(0,0,0,0.5);
+    }
+    .style-2 .v2-tagline {
+      font-size: 13px;
+      color: rgba(255, 255, 255, 0.7);
+      margin: 0 0 22px;
+    }
+    .style-2 .v2-tagline span { color: #ffb703; font-weight: 600; }
+    .style-2 .v2-spinner-ring {
+      width: 24px;
+      height: 24px;
+      border: 2.5px solid rgba(255, 183, 3, 0.18);
+      border-top-color: #ffb703;
+      border-radius: 50%;
+      animation: v2Spin 0.75s linear infinite;
+    }
+    @keyframes v2Spin {
+      to { transform: rotate(360deg); }
+    }
+
+    /* ─── VARIANT 3: MODERN FINTECH POS ─────────────────────────────────────── */
+    .style-3 {
+      background: #0a0c10;
+    }
+    .style-3 .v3-card {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      animation: v3Entry 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+    }
+    @keyframes v3Entry {
+      from { opacity: 0; transform: translateY(-12px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .style-3 .v3-logo-wrap {
+      position: relative;
+      width: 170px;
+      height: 170px;
+      display: grid;
+      place-items: center;
+      margin-bottom: 22px;
+    }
+    .style-3 .v3-orbit-ring {
+      position: absolute;
+      inset: 0;
+      border-radius: 50%;
+      border: 2px dashed rgba(255, 183, 3, 0.25);
+      animation: v3Orbit 12s linear infinite;
+    }
+    .style-3 .v3-orbit-dot {
+      position: absolute;
+      top: -4px;
+      left: 50%;
+      width: 8px;
+      height: 8px;
+      margin-left: -4px;
+      background: #ffb703;
+      border-radius: 50%;
+      box-shadow: 0 0 10px #ffb703;
+    }
+    @keyframes v3Orbit {
+      to { transform: rotate(360deg); }
+    }
+    .style-3 .v3-logo {
+      width: 130px;
+      height: auto;
+      object-fit: contain;
+      filter: drop-shadow(0 6px 18px rgba(0,0,0,0.6));
+    }
+    .style-3 .v3-status-pill {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      background: #141820;
+      border: 1px solid rgba(255,255,255,0.1);
+      padding: 6px 16px;
+      border-radius: 99px;
+      margin-bottom: 14px;
+    }
+    .style-3 .v3-live-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #10b981;
+      box-shadow: 0 0 8px #10b981;
+      animation: v3Blink 1.4s ease-in-out infinite;
+    }
+    @keyframes v3Blink {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.3; transform: scale(0.8); }
+    }
+    .style-3 .v3-status-text {
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 1px;
+      text-transform: uppercase;
+      color: rgba(255,255,255,0.85);
+    }
+    .style-3 .v3-title {
+      font-size: 26px;
+      font-weight: 900;
+      letter-spacing: 2px;
+      margin: 0 0 4px;
+      color: #fff;
+    }
+    .style-3 .v3-sub {
+      font-size: 13px;
+      color: rgba(255,255,255,0.5);
+      margin: 0;
+    }
+
+    /* ─── VARIANT 4: CINEMATIC IMPACT (Original Restored) ───────────────────── */
+    .style-4 {
+      background: #000;
+    }
+    .style-4 .v4-grain {
+      position: absolute;
+      inset: -100px;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='300'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.75' numOctaves='4' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='300' height='300' filter='url(%23n)' opacity='0.18'/%3E%3C/svg%3E");
+      opacity: 0.04;
+      pointer-events: none;
+    }
+    .style-4 .v4-spotlight {
+      position: absolute;
+      inset: 0;
+      background: radial-gradient(ellipse 65% 58% at 50% 46%, rgba(255, 140, 10, 0.32) 0%, rgba(220, 60, 20, 0.18) 30%, transparent 75%);
+    }
+    .style-4 .v4-shockwave {
+      position: absolute;
+      width: 260px;
+      height: 260px;
+      border-radius: 50%;
+      border: 3px solid rgba(255, 183, 3, 0.9);
+      animation: v4Shock 0.65s cubic-bezier(0.15, 0, 0.35, 1) forwards;
+    }
+    @keyframes v4Shock {
+      0% { transform: scale(0.3); opacity: 0; }
+      20% { opacity: 1; }
+      100% { transform: scale(1.8); opacity: 0; }
+    }
+    .style-4 .v4-card {
+      position: relative;
+      z-index: 10;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+    }
+    .style-4 .v4-logo {
+      width: 250px;
+      max-width: 70vw;
+      height: auto;
+      animation: v4Slam 0.5s cubic-bezier(0.18, 1.5, 0.38, 1) forwards;
+    }
+    @keyframes v4Slam {
+      0% { transform: translateY(-200px) scale(1.4); opacity: 0; }
+      100% { transform: translateY(0) scale(1); opacity: 1; }
+    }
+    .style-4 .v4-title {
+      font-size: 32px;
+      font-weight: 900;
+      letter-spacing: 4px;
+      color: #FFD166;
+      margin: 20px 0 8px;
+      text-shadow: 0 0 20px rgba(255, 183, 3, 0.7);
+    }
+    .style-4 .v4-tagline {
+      font-size: 14px;
+      color: rgba(255,255,255,0.8);
+      margin: 0;
+    }
+    .style-4 .v4-tagline .hl { color: #ffb703; font-weight: 700; }
+    .style-4 .v4-iris {
+      position: absolute;
+      inset: 0;
+      background: radial-gradient(circle at center, transparent 0%, #000 0%);
+      pointer-events: none;
+      z-index: 20;
+    }
+
+  </style>
+</head>
+<body>
+
+  <!-- Floating Navigation / Audition Toolbar -->
+  <header class="showcase-toolbar">
+    <span class="toolbar-label">Startup Style:</span>
+    <button class="btn-style active" onclick="switchStyle(1)">1. Minimalist Slate</button>
+    <button class="btn-style" onclick="switchStyle(2)">2. Amber Lounge</button>
+    <button class="btn-style" onclick="switchStyle(3)">3. Modern FinTech</button>
+    <button class="btn-style" onclick="switchStyle(4)">4. Cinematic Fire</button>
+    <button class="btn-action" onclick="replayCurrent()">▶ Replay</button>
+  </header>
+
+  <!-- Bottom Info Notification -->
+  <footer class="bottom-info-banner" id="bottom-info">
+    <span id="style-desc"><strong>Option 1: Minimalist Slate</strong> — Super snappy (~0.5s), zero lag, clean store branding.</span>
+    <button class="btn-action" style="background:#ffb703;color:#111;font-weight:800;border:none;" onclick="alertUserSelection()">Apply This Style</button>
+  </footer>
+
+  <!-- Splash Screen Render Container -->
+  <div id="splash-stage" class="splash-stage style-1">
+    <!-- Injected dynamically by JS -->
+  </div>
+
+  <!-- Background App Dashboard (Revealed after transition) -->
+  <main class="mock-pos-app">
+    <div class="mock-pos-header">
+      <div class="mock-brand">
+        <img src="img/uj-kitchen-bar-logo.png" alt="Logo">
+        <span>UJ Kitchen &amp; Bar — POS Terminal 01</span>
+      </div>
+      <div style="font-size: 13px; color: rgba(255,255,255,0.6); display: flex; align-items: center; gap: 8px;">
+        <span style="display:inline-block;width:8px;height:8px;background:#10b981;border-radius:50%;"></span>
+        Cashier: Active • Cloud Sync: Live
+      </div>
+    </div>
+    <div class="mock-grid">
+      <div class="mock-catalog">
+        <div class="mock-card"><div class="mock-card-img">🍔</div><h4>Gourmet Beef Burger</h4><span>₦ 4,500</span></div>
+        <div class="mock-card"><div class="mock-card-img">🍕</div><h4>Pepperoni Special</h4><span>₦ 6,800</span></div>
+        <div class="mock-card"><div class="mock-card-img">🍹</div><h4>Mojito Passion</h4><span>₦ 3,200</span></div>
+        <div class="mock-card"><div class="mock-card-img">🍗</div><h4>Crispy Fried Wings</h4><span>₦ 3,800</span></div>
+        <div class="mock-card"><div class="mock-card-img">🥗</div><h4>Caesar Salad Bowl</h4><span>₦ 2,900</span></div>
+        <div class="mock-card"><div class="mock-card-img">🥩</div><h4>T-Bone Steak</h4><span>₦ 9,500</span></div>
+      </div>
+      <div class="mock-order-panel">
+        <h3 style="margin-top:0; font-size:16px; border-bottom:1px solid rgba(255,255,255,0.08); padding-bottom:12px;">Active Ticket #104</h3>
+        <p style="color:rgba(255,255,255,0.5); font-size:13px;">Table 04 • 2 Guests</p>
+        <div style="flex:1;"></div>
+        <button style="background:#ffb703;color:#111;border:none;padding:12px;border-radius:8px;font-weight:800;cursor:pointer;">Send to Kitchen</button>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    var currentStyle = 1;
+    var exitTimer = null;
+    var stage = document.getElementById('splash-stage');
+
+    var DESCRIPTIONS = {
+      1: "<strong>Option 1: Minimalist Slate</strong> — Super snappy (~0.6s), clean store logo, razor-thin gold loader. Perfect for cashier speed.",
+      2: "<strong>Option 2: Amber Lounge</strong> — Warm glowing aura & frosted glass card (~0.9s). Upscale restaurant aesthetic.",
+      3: "<strong>Option 3: Modern FinTech POS</strong> — Orbit indicator with live green status beacon (~0.8s). High-tech enterprise vibe.",
+      4: "<strong>Option 4: Cinematic Fire</strong> — Original dramatic logo slam & ambient smoke/sound (~3.0s). Full impact."
+    };
+
+    function renderStyleContent(styleNum) {
+      if (styleNum === 1) {
+        return `
+          <div class="v1-card">
+            <img class="v1-logo" src="img/uj-kitchen-bar-logo.png" alt="UJ Kitchen & Bar">
+            <h1 class="v1-title">UJ Kitchen &amp; Bar</h1>
+            <p class="v1-tagline">Your home of <span class="hl">healthy meals</span> and <span class="hl">premium entertainment</span></p>
+            <div class="v1-loader-track"><div class="v1-loader-bar"></div></div>
+          </div>
+        `;
+      } else if (styleNum === 2) {
+        return `
+          <div class="v2-glow-halo"></div>
+          <div class="v2-card">
+            <div class="v2-badge">POS Terminal</div>
+            <img class="v2-logo" src="img/uj-kitchen-bar-logo.png" alt="UJ Kitchen & Bar">
+            <h1 class="v2-title">UJ Kitchen &amp; Bar</h1>
+            <p class="v2-tagline">Healthy meals • Premium entertainment</p>
+            <div class="v2-spinner-ring"></div>
+          </div>
+        `;
+      } else if (styleNum === 3) {
+        return `
+          <div class="v3-card">
+            <div class="v3-logo-wrap">
+              <div class="v3-orbit-ring"><div class="v3-orbit-dot"></div></div>
+              <img class="v3-logo" src="img/uj-kitchen-bar-logo.png" alt="UJ Kitchen & Bar">
+            </div>
+            <div class="v3-status-pill">
+              <span class="v3-live-dot"></span>
+              <span class="v3-status-text">Terminal Engine Online</span>
+            </div>
+            <h1 class="v3-title">UJ Kitchen &amp; Bar</h1>
+            <p class="v3-sub">Hospitality Management System</p>
+          </div>
+        `;
+      } else if (styleNum === 4) {
+        return `
+          <div class="v4-grain"></div>
+          <div class="v4-spotlight"></div>
+          <div class="v4-shockwave"></div>
+          <div class="v4-card">
+            <img class="v4-logo" src="img/uj-kitchen-bar-logo.png" alt="UJ Kitchen & Bar">
+            <h1 class="v4-title">UJ KITCHEN &amp; BAR</h1>
+            <p class="v4-tagline">Your home of <span class="hl">healthy meals</span> and <span class="hl">premium entertainment</span></p>
+          </div>
+        `;
+      }
+    }
+
+    function playSoundChime() {
+      try {
+        var AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        var ctx = new AC();
+        var now = ctx.currentTime;
+        [523.25, 659.25, 783.99, 1046.5].forEach(function (freq, i) {
+          var osc = ctx.createOscillator();
+          var gain = ctx.createGain();
+          osc.type = i === 3 ? 'sine' : 'triangle';
+          osc.frequency.setValueAtTime(freq, now + i * 0.08);
+          gain.gain.setValueAtTime(0, now + i * 0.08);
+          gain.gain.linearRampToValueAtTime(0.18, now + i * 0.08 + 0.04);
+          gain.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.08 + 1.2);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(now + i * 0.08);
+          osc.stop(now + i * 0.08 + 1.3);
+        });
+      } catch (e) {}
+    }
+
+    function switchStyle(styleNum) {
+      currentStyle = styleNum;
+      if (exitTimer) clearTimeout(exitTimer);
+
+      // Update button highlights
+      var buttons = document.querySelectorAll('.btn-style');
+      buttons.forEach(function (btn, idx) {
+        if (idx === styleNum - 1) btn.classList.add('active');
+        else btn.classList.remove('active');
+      });
+
+      // Update description banner
+      document.getElementById('style-desc').innerHTML = DESCRIPTIONS[styleNum];
+
+      // Re-render stage
+      stage.className = 'splash-stage style-' + styleNum;
+      stage.innerHTML = renderStyleContent(styleNum);
+
+      if (styleNum === 4) {
+        playSoundChime();
+      }
+
+      // Exit timings for demonstration
+      var duration = (styleNum === 1) ? 650 : (styleNum === 2) ? 950 : (styleNum === 3) ? 850 : 2800;
+
+      exitTimer = setTimeout(function () {
+        stage.classList.add('is-exiting');
+      }, duration);
+    }
+
+    function replayCurrent() {
+      switchStyle(currentStyle);
+    }
+
+    function alertUserSelection() {
+      alert("To set this as your default app startup, just reply in chat with: 'Use Option " + currentStyle + "'!");
+    }
+
+    // Auto-start with Style 1
+    switchStyle(1);
+  </script>
+</body>
+</html>
