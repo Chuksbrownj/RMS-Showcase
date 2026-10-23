@@ -613,13 +613,117 @@ func startSmartClientServer(backend *BackendConnection, terminalID string) (int,
 		proxy.ServeHTTP(w, r)
 	})
 
+	var clientWsUpgrader = websocket.Upgrader{
+		CheckOrigin: func(r *http.Request) bool {
+			return true // Allow all local webview / smart client origins
+		},
+		ReadBufferSize:  65536,
+		WriteBufferSize: 65536,
+	}
+
 	mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
-		targetURL, _, _ := backend.GetActiveURL()
-		if targetURL == nil {
+		targetURL, rawURL, mode := backend.GetActiveURL()
+		if targetURL == nil || rawURL == "" {
 			http.Error(w, "Main Station offline", http.StatusServiceUnavailable)
 			return
 		}
-		proxy.ServeHTTP(w, r)
+
+		// Upgrade client connection from Webview
+		clientConn, err := clientWsUpgrader.Upgrade(w, r, nil)
+		if err != nil {
+			log.Printf("[SmartClientWS] Client upgrade failed: %v", err)
+			return
+		}
+		defer clientConn.Close()
+
+		// Parse active backend URL
+		u, err := url.Parse(rawURL)
+		if err != nil {
+			log.Printf("[SmartClientWS] Invalid active URL %s: %v", rawURL, err)
+			return
+		}
+
+		if u.Scheme == "https" {
+			u.Scheme = "wss"
+		} else {
+			u.Scheme = "ws"
+		}
+
+		u.Path = "/ws"
+
+		// Merge query parameters:
+		// Start with target query params (e.g. ?token=demo-token for peer tunnel or cloudflare)
+		q := u.Query()
+		// Overlay client's query parameters (auth_token, type, workspace_id, etc.)
+		for k, vs := range r.URL.Query() {
+			for _, v := range vs {
+				q.Set(k, v)
+			}
+		}
+		u.RawQuery = q.Encode()
+		backendWSURL := u.String()
+
+		dialHeaders := http.Header{}
+		for _, h := range []string{"Authorization", "Cookie", "User-Agent", "Accept-Language"} {
+			if val := r.Header.Get(h); val != "" {
+				dialHeaders.Set(h, val)
+			}
+		}
+		// Always set Origin to match target server to satisfy strict server origin checks
+		targetOrigin := fmt.Sprintf("%s://%s", targetURL.Scheme, targetURL.Host)
+		dialHeaders.Set("Origin", targetOrigin)
+
+		dialer := *websocket.DefaultDialer
+		dialer.HandshakeTimeout = 7 * time.Second
+
+		backendConn, resp, err := dialer.Dial(backendWSURL, dialHeaders)
+		if err != nil {
+			status := "unknown"
+			if resp != nil {
+				status = resp.Status
+			}
+			log.Printf("[SmartClientWS] Dial to %s failed (status=%s): %v", backendWSURL, status, err)
+			_ = clientConn.WriteControl(websocket.CloseMessage,
+				websocket.FormatCloseMessage(websocket.CloseInternalServerErr, "Backend station WS unavailable"),
+				time.Now().Add(2*time.Second))
+			return
+		}
+		defer backendConn.Close()
+
+		log.Printf("[SmartClientWS] Proxy stream established (mode=%s): %s", mode, backendWSURL)
+
+		errCh := make(chan struct{}, 2)
+
+		// Client -> Backend
+		go func() {
+			defer func() { errCh <- struct{}{} }()
+			for {
+				msgType, msg, err := clientConn.ReadMessage()
+				if err != nil {
+					return
+				}
+				if err := backendConn.WriteMessage(msgType, msg); err != nil {
+					return
+				}
+			}
+		}()
+
+		// Backend -> Client
+		go func() {
+			defer func() { errCh <- struct{}{} }()
+			for {
+				msgType, msg, err := backendConn.ReadMessage()
+				if err != nil {
+					return
+				}
+				if err := clientConn.WriteMessage(msgType, msg); err != nil {
+					return
+				}
+			}
+		}()
+
+		<-errCh
+		log.Printf("[SmartClientWS] Proxy stream closed cleanly")
 	})
 
 	// Client Internal Management Endpoints
