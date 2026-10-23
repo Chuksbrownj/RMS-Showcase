@@ -197,31 +197,42 @@ async fn proxy_request(
     session_cookie: Option<&str>,
 ) -> Result<()> {
     let mut backend = TcpStream::connect(("127.0.0.1", backend_port)).await?;
-    // Send the original request to backend
-    backend.write_all(&buffer[..header_end]).await?;
-    // If there was any body bytes already read, send them too
-    if buffer.len() > header_end {
-        backend.write_all(&buffer[header_end..]).await?;
+    // Send the original request (headers + any initial body bytes) to backend
+    backend.write_all(&buffer).await?;
+
+    // If there is a Content-Length, ensure the remaining request body is forwarded
+    // before waiting for the backend response headers.
+    let request_str = String::from_utf8_lossy(&buffer[..header_end]);
+    let content_length = get_content_length(&request_str).unwrap_or(0);
+    let mut body_read = buffer.len().saturating_sub(header_end);
+
+    while body_read < content_length {
+        let mut tmp = [0u8; 4096];
+        let to_read = (content_length - body_read).min(tmp.len());
+        let n = stream.read(&mut tmp[..to_read]).await?;
+        if n == 0 { break; }
+        backend.write_all(&tmp[..n]).await?;
+        body_read += n;
     }
 
-    // Read the backend's response headers so we can (optionally) inject a
-    // Set-Cookie before relaying everything to the client.
-    let mut resp = Vec::new();
-    let mut tmp = [0u8; 4096];
-    let resp_header_end = loop {
-        let n = backend.read(&mut tmp).await?;
-        if n == 0 { break 0; }
-        resp.extend_from_slice(&tmp[..n]);
-        if let Some(pos) = find_header_end(&resp) {
-            break pos;
-        }
-        if resp.len() > 65536 {
-            // Give up on injection, relay raw
-            break 0;
-        }
-    };
-
     if let Some(cookie) = session_cookie {
+        // Read the backend's response headers so we can (optionally) inject a
+        // Set-Cookie before relaying everything to the client.
+        let mut resp = Vec::new();
+        let mut tmp = [0u8; 4096];
+        let resp_header_end = loop {
+            let n = backend.read(&mut tmp).await?;
+            if n == 0 { break 0; }
+            resp.extend_from_slice(&tmp[..n]);
+            if let Some(pos) = find_header_end(&resp) {
+                break pos;
+            }
+            if resp.len() > 65536 {
+                // Give up on injection, relay raw
+                break 0;
+            }
+        };
+
         if resp_header_end >= 2 {
             let lower = String::from_utf8_lossy(&resp[..resp_header_end]).to_lowercase();
             if lower.contains("content-type: text/html") {
@@ -240,13 +251,26 @@ async fn proxy_request(
                 resp = modified;
             }
         }
+
+        stream.write_all(&resp).await?;
     }
 
-    stream.write_all(&resp).await?;
     // Now copy bidirectionally between client and backend
     let mut client = stream;
     tokio::io::copy_bidirectional(&mut client, &mut backend).await?;
     Ok(())
+}
+
+fn get_content_length(headers: &str) -> Option<usize> {
+    for line in headers.split("\r\n") {
+        let lower = line.to_lowercase();
+        if let Some(rest) = lower.strip_prefix("content-length:") {
+            if let Ok(len) = rest.trim().parse::<usize>() {
+                return Some(len);
+            }
+        }
+    }
+    None
 }
 
 fn find_header_end(buffer: &[u8]) -> Option<usize> {

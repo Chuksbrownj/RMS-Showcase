@@ -332,6 +332,87 @@ func checkEndpoint(targetURL string, timeout time.Duration) bool {
 	return ok
 }
 
+// autoDiscoverLANStation scans for the active RMS Main Station on the local machine
+// and local network subnet so the client can connect automatically on any system.
+func autoDiscoverLANStation(tunnelURL string) string {
+	// 1. Probe local loopback (if client and server run on the same system)
+	for _, cand := range []string{"http://127.0.0.1:8080", "http://localhost:8080"} {
+		if checkEndpoint(cand, 500*time.Millisecond) {
+			return cand
+		}
+	}
+
+	// 2. Probe host IP extracted from Tunnel URL on standard port 8080
+	if tunnelURL != "" {
+		if u, err := url.Parse(tunnelURL); err == nil {
+			host := u.Hostname()
+			if host != "" && host != "127.0.0.1" && host != "localhost" {
+				candidate := fmt.Sprintf("http://%s:8080", host)
+				if checkEndpoint(candidate, 800*time.Millisecond) {
+					return candidate
+				}
+			}
+		}
+	}
+
+	// 3. Concurrently probe the active LAN subnet(s) on port 8080
+	ifaces, err := net.Interfaces()
+	if err == nil {
+		for _, iface := range ifaces {
+			if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+				continue
+			}
+			addrs, err := iface.Addrs()
+			if err != nil {
+				continue
+			}
+			for _, addr := range addrs {
+				ipnet, ok := addr.(*net.IPNet)
+				if !ok || ipnet.IP.To4() == nil {
+					continue
+				}
+				ipv4 := ipnet.IP.To4()
+				if !ipv4.IsPrivate() {
+					continue
+				}
+
+				base := fmt.Sprintf("%d.%d.%d", ipv4[0], ipv4[1], ipv4[2])
+				foundCh := make(chan string, 1)
+				var wg sync.WaitGroup
+
+				for i := 1; i <= 254; i++ {
+					target := fmt.Sprintf("http://%s.%d:8080", base, i)
+					wg.Add(1)
+					go func(urlStr string) {
+						defer wg.Done()
+						if checkEndpoint(urlStr, 400*time.Millisecond) {
+							select {
+							case foundCh <- urlStr:
+							default:
+							}
+						}
+					}(target)
+				}
+
+				doneCh := make(chan struct{})
+				go func() {
+					wg.Wait()
+					close(doneCh)
+				}()
+
+				select {
+				case found := <-foundCh:
+					return found
+				case <-doneCh:
+				case <-time.After(1500 * time.Millisecond):
+				}
+			}
+		}
+	}
+
+	return ""
+}
+
 func (b *BackendConnection) UpdateConfig(lanURL, tunnelURL, name string) {
 	b.mu.Lock()
 	lanURL = strings.TrimSpace(lanURL)
@@ -378,6 +459,25 @@ func (b *BackendConnection) checkConnectionOnce() {
 			newMode = "LAN"
 			newRaw = lan
 			newURL = u
+		}
+	}
+
+	// 1b. If configured LAN unreachable or empty, auto-discover live LAN station on local network
+	if newMode == "OFFLINE" {
+		if discovered := autoDiscoverLANStation(tunnel); discovered != "" {
+			if u, err := url.Parse(discovered); err == nil {
+				newMode = "LAN"
+				newRaw = discovered
+				newURL = u
+				// Auto-heal configuration so future startups use this live LAN station
+				b.mu.Lock()
+				b.config.LanURL = discovered
+				cfgCopy := b.config
+				b.mu.Unlock()
+				data, _ := json.MarshalIndent(cfgCopy, "", "  ")
+				_ = os.WriteFile(b.configPath, data, 0644)
+				log.Printf("[SmartClient] Auto-healed LAN Station to live endpoint: %s", discovered)
+			}
 		}
 	}
 
@@ -800,6 +900,13 @@ func startSmartClientServer(backend *BackendConnection, terminalID string) (int,
 
 		wg.Wait()
 
+		lanSuggestion := ""
+		if !lanRes.OK {
+			if disc := autoDiscoverLANStation(tunnel); disc != "" && disc != lan {
+				lanSuggestion = disc
+			}
+		}
+
 		recMode := "OFFLINE"
 		if lanRes.OK {
 			recMode = "LAN"
@@ -811,8 +918,22 @@ func startSmartClientServer(backend *BackendConnection, terminalID string) (int,
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"lan":              lanRes,
 			"tunnel":           tunnelRes,
+			"lan_suggestion":   lanSuggestion,
 			"recommended_mode": recMode,
 		})
+	})
+
+	mux.HandleFunc("/client-api/discover", func(w http.ResponseWriter, r *http.Request) {
+		backend.mu.RLock()
+		tunnel := backend.config.TunnelURL
+		backend.mu.RUnlock()
+		disc := autoDiscoverLANStation(tunnel)
+		w.Header().Set("Content-Type", "application/json")
+		if disc != "" {
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"found": true, "url": disc})
+		} else {
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"found": false})
+		}
 	})
 
 	mux.HandleFunc("/client-api/config", func(w http.ResponseWriter, r *http.Request) {
@@ -877,7 +998,7 @@ func startSmartClientServer(backend *BackendConnection, terminalID string) (int,
 		'<div style="font-size:12px; color:#94a3b8; margin-bottom:16px; line-height:1.4;">Embedded offline UI loaded locally. Real-time orders and printers synchronize with the central Main Station.</div>' +
 		'<div style="margin-bottom:12px;">' +
 			'<label style="display:block; font-size:11px; font-weight:700; text-transform:uppercase; margin-bottom:4px; color:#cbd5e1;">LAN Address (Fast Local Wi-Fi / Ethernet)</label>' +
-			'<input id="rms-input-lan" placeholder="e.g. http://192.168.137.23:8080" style="width:100%; box-sizing:border-box; padding:8px 12px; background:#1e293b; border:1px solid #475569; border-radius:8px; color:#fff; font-size:13px; outline:none;" />' +
+			'<input id="rms-input-lan" placeholder="e.g. http://192.168.137.171:8080" style="width:100%; box-sizing:border-box; padding:8px 12px; background:#1e293b; border:1px solid #475569; border-radius:8px; color:#fff; font-size:13px; outline:none;" />' +
 		'</div>' +
 		'<div style="margin-bottom:12px;">' +
 			'<label style="display:block; font-size:11px; font-weight:700; text-transform:uppercase; margin-bottom:4px; color:#cbd5e1;">Cloudflare Tunnel Link (Remote / Fallback)</label>' +
@@ -888,9 +1009,12 @@ func startSmartClientServer(backend *BackendConnection, terminalID string) (int,
 			'<input id="rms-input-name" placeholder="e.g. client 1" style="width:100%; box-sizing:border-box; padding:8px 12px; background:#1e293b; border:1px solid #475569; border-radius:8px; color:#fff; font-size:13px; outline:none;" />' +
 		'</div>' +
 		'<div id="rms-smart-results" style="display:none; margin-bottom:16px; padding:12px; border-radius:8px; background:#1e293b; border:1px solid #334155; font-size:12px;"></div>' +
-		'<div style="display:flex; justify-content:space-between; align-items:center; margin-top:16px; gap:12px;">' +
-			'<button id="rms-smart-recheck" type="button" style="padding:10px 16px; border-radius:8px; border:1px solid #475569; background:#334155; color:#fff; font-weight:700; font-size:12px; cursor:pointer; display:flex; align-items:center; gap:6px; transition:all 0.2s;">🔄 Test Connection</button>' +
-			'<button id="rms-smart-save" type="button" style="padding:10px 22px; border-radius:8px; border:none; background:#22c55e; color:#052e16; font-weight:800; font-size:13px; cursor:pointer; display:flex; align-items:center; gap:6px; transition:all 0.2s;">Save & Connect</button>' +
+		'<div style="display:flex; justify-content:space-between; align-items:center; margin-top:16px; gap:8px;">' +
+			'<div style="display:flex; gap:8px;">' +
+				'<button id="rms-smart-detect" type="button" style="padding:10px 12px; border-radius:8px; border:1px solid #475569; background:#1e293b; color:#cbd5e1; font-weight:700; font-size:12px; cursor:pointer; display:flex; align-items:center; gap:5px; transition:all 0.2s;" title="Scan local network for Main Station">🔍 Auto-Detect</button>' +
+				'<button id="rms-smart-recheck" type="button" style="padding:10px 14px; border-radius:8px; border:1px solid #475569; background:#334155; color:#fff; font-weight:700; font-size:12px; cursor:pointer; display:flex; align-items:center; gap:5px; transition:all 0.2s;">🔄 Test</button>' +
+			'</div>' +
+			'<button id="rms-smart-save" type="button" style="padding:10px 20px; border-radius:8px; border:none; background:#22c55e; color:#052e16; font-weight:800; font-size:13px; cursor:pointer; display:flex; align-items:center; gap:6px; transition:all 0.2s;">Save & Connect</button>' +
 		'</div>' +
 	'</div>';
 	document.body.appendChild(modal);
@@ -899,8 +1023,10 @@ func startSmartClientServer(backend *BackendConnection, terminalID string) (int,
 
 	function setBusy(busy) {
 		isBusy = busy;
+		var bDetect = document.getElementById('rms-smart-detect');
 		var bTest = document.getElementById('rms-smart-recheck');
 		var bSave = document.getElementById('rms-smart-save');
+		if (bDetect) bDetect.disabled = busy;
 		if (bTest) bTest.disabled = busy;
 		if (bSave) bSave.disabled = busy;
 	}
@@ -951,6 +1077,33 @@ func startSmartClientServer(backend *BackendConnection, terminalID string) (int,
 	pill.onclick = function() { openModal(); };
 	document.getElementById('rms-smart-close').onclick = function() { modal.style.display = 'none'; };
 
+	document.getElementById('rms-smart-detect').onclick = function() {
+		if (isBusy) return;
+		var resBox = document.getElementById('rms-smart-results');
+		var btn = document.getElementById('rms-smart-detect');
+		setBusy(true);
+		btn.innerHTML = '🔍 Scanning...';
+		resBox.style.display = 'block';
+		resBox.innerHTML = '<div style="color:#38bdf8; font-weight:600;">🔍 Scanning local network for RMS Main Station (port 8080)...</div>';
+		fetch('/client-api/discover')
+			.then(function(r) { return r.json(); })
+			.then(function(data) {
+				setBusy(false);
+				btn.innerHTML = '🔍 Auto-Detect';
+				if (data.found && data.url) {
+					document.getElementById('rms-input-lan').value = data.url;
+					resBox.innerHTML = '<div style="color:#22c55e; font-weight:700;">✓ Found Main Station at ' + data.url + '! Testing connection...</div>';
+					setTimeout(function() { document.getElementById('rms-smart-recheck').click(); }, 300);
+				} else {
+					resBox.innerHTML = '<div style="color:#f87171; font-weight:600;">✗ No station detected on local subnet. Ensure Main Station is running on port 8080.</div>';
+				}
+			}).catch(function(err) {
+				setBusy(false);
+				btn.innerHTML = '🔍 Auto-Detect';
+				resBox.innerHTML = '<div style="color:#ef4444;">Scan error: ' + (err.message || 'Failed') + '</div>';
+			});
+	};
+
 	document.getElementById('rms-smart-recheck').onclick = function() {
 		if (isBusy) return;
 		var lan = document.getElementById('rms-input-lan').value.trim();
@@ -970,7 +1123,7 @@ func startSmartClientServer(backend *BackendConnection, terminalID string) (int,
 		}).then(function(r) { return r.json(); })
 		.then(function(data) {
 			setBusy(false);
-			btn.innerHTML = '🔄 Test Connection';
+			btn.innerHTML = '🔄 Test';
 
 			var html = '';
 			if (data.lan && data.lan.url) {
@@ -993,6 +1146,12 @@ func startSmartClientServer(backend *BackendConnection, terminalID string) (int,
 				}
 			}
 
+			if (data.lan_suggestion) {
+				html += '<div style="display:flex; justify-content:space-between; align-items:center; padding:8px 10px; border-radius:6px; background:rgba(234,179,8,0.15); border:1px solid rgba(234,179,8,0.3); color:#fde047; margin-top:8px; font-size:11px;">' +
+					'<span>💡 Live Station found at <b>' + data.lan_suggestion + '</b></span>' +
+					'<button type="button" id="rms-btn-apply-sug" style="padding:4px 10px; border-radius:4px; border:none; background:#eab308; color:#422006; font-weight:800; cursor:pointer;">Use This</button></div>';
+			}
+
 			if (data.recommended_mode === 'LAN') {
 				html += '<div style="font-size:11px; color:#22c55e; margin-top:6px; font-weight:700;">✓ Ready to connect via high-speed LAN! Click "Save & Connect".</div>';
 			} else if (data.recommended_mode === 'TUNNEL') {
@@ -1002,9 +1161,17 @@ func startSmartClientServer(backend *BackendConnection, terminalID string) (int,
 			}
 
 			resBox.innerHTML = html;
+
+			var sugBtn = document.getElementById('rms-btn-apply-sug');
+			if (sugBtn && data.lan_suggestion) {
+				sugBtn.onclick = function() {
+					document.getElementById('rms-input-lan').value = data.lan_suggestion;
+					document.getElementById('rms-smart-recheck').click();
+				};
+			}
 		}).catch(function(err) {
 			setBusy(false);
-			btn.innerHTML = '🔄 Test Connection';
+			btn.innerHTML = '🔄 Test';
 			resBox.innerHTML = '<div style="color:#ef4444; font-weight:600;">Test error: ' + (err.message || 'Check inputs') + '</div>';
 		});
 	};

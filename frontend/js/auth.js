@@ -247,21 +247,31 @@ export async function login(username, pin, workspaceId) {
 
   // 2. Attempt backend authentication in browser environment
   if (typeof window !== 'undefined') {
-    try {
-      // Use the actual username entered by the user, or fall back to employee name
-      const loginUser = username || employee?.name || 'Superadmin Root';
-      const payload = { username: loginUser, pin };
+      // Use the actual username entered by the user if explicitly provided, else authenticate by PIN
+      const payload = { pin };
+      if (username && username.trim() !== '' && username !== 'Staff Member') {
+        payload.username = username.trim();
+      }
       
       // Include workspace_id if provided (for workspace switching)
       if (workspaceId) {
         payload.workspace_id = workspaceId;
       }
       
-      const response = await fetch(`${BASE_URL}/api/v1/auth/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timeoutId = controller ? setTimeout(() => controller.abort(), 10000) : null;
+
+      let response;
+      try {
+        response = await fetch(`${BASE_URL}/api/v1/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          signal: controller ? controller.signal : undefined
+        });
+      } finally {
+        if (timeoutId) clearTimeout(timeoutId);
+      }
 
       if (response.ok) {
         const data = await response.json();
@@ -280,6 +290,9 @@ export async function login(username, pin, workspaceId) {
         throw new Error(errData.message || errData.error || `Login failed (${response.status})`);
       }
     } catch (err) {
+      if (err.name === 'AbortError') {
+        throw new Error('Connection timed out. Please check your Main Station LAN or Tunnel connection.');
+      }
       if (err.message && !err.message.toLowerCase().includes('failed to fetch') && !err.message.toLowerCase().includes('networkerror')) {
         throw err;
       }

@@ -204,8 +204,9 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid request payload"})
 	}
 
-	if req.Username == "" || req.Pin == "" {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Username and pin are required"})
+	req.Pin = strings.TrimSpace(req.Pin)
+	if req.Pin == "" {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "PIN is required"})
 	}
 
 	// 1. Verify PIN and get Staff details
@@ -220,7 +221,11 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 				"message": "Access Denied: Your account is inactive. Please contact the administrator.",
 			})
 		}
-		go h.db.RecordAuditLog("", req.Username, "", "FAILED_LOGIN", fmt.Sprintf(`{"module":"System [Staff]","target_entity":"User: %s","username":"%s","context":"Failed PIN login"}`, req.Username, req.Username), "HIGH")
+		auditUser := strings.TrimSpace(req.Username)
+		if auditUser == "" {
+			auditUser = "[PIN Login]"
+		}
+		go h.db.RecordAuditLog("", auditUser, "", "FAILED_LOGIN", fmt.Sprintf(`{"module":"System [Staff]","target_entity":"User: %s","username":"%s","context":"Failed PIN login"}`, auditUser, auditUser), "HIGH")
 		c.Set("Clear-Site-Data", "\"cache\"") // Bust old SW caches holding old CSS/JS
 		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "Invalid credentials"})
 	}

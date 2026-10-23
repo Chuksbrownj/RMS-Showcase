@@ -84,6 +84,7 @@ function bindAuthenticatedIdentity() {
 export function mountLogin(el) {
   pin = '';
   isPinAuthenticated = false;
+  isSubmitting = false;
   staffRoster = buildStaffRoster();
   if (!staffRoster.find(s => s.id === selectedStaff?.id)) {
     selectedStaff = staffRoster[0];
@@ -331,9 +332,12 @@ function showLateModal(staffName, latenessMins) {
   });
 }
 
+let isSubmitting = false;
+
 function bindLoginEvents(el) {
   // Dropdown listeners removed because staff selection is now anonymous via PIN
   el.querySelector('#keypad').addEventListener('click', (e) => {
+    if (isSubmitting) return;
     const btn = e.target.closest('.keypad-btn');
     if (!btn) return;
     const key = btn.dataset.key;
@@ -343,13 +347,15 @@ function bindLoginEvents(el) {
       pin += key;
     }
     updatePinDots(el);
-    if (pin.length === PIN_LENGTH) {
+    if (pin.length === PIN_LENGTH && !isSubmitting) {
       submitPin();
     }
   });
 
   // Login Button Submit
-  el.querySelector('#login-btn').addEventListener('click', submitPin);
+  el.querySelector('#login-btn').addEventListener('click', () => {
+    if (!isSubmitting) submitPin();
+  });
 
   // Tab Switching
   const tabLogin = el.querySelector('#tab-login');
@@ -435,22 +441,32 @@ function bindLoginEvents(el) {
 }
 
 async function submitPin() {
+  if (isSubmitting) return;
   if (pin.length < PIN_LENGTH) {
     showToast('Please enter a 4-digit PIN', 'error');
     return;
   }
 
+  isSubmitting = true;
+  const loginBtn = document.getElementById('login-btn');
+  const origBtnText = loginBtn ? loginBtn.innerHTML : '';
+  if (loginBtn) {
+    loginBtn.disabled = true;
+    loginBtn.innerHTML = '<span class="material-symbols-outlined" style="font-size:18px; animation: spin 1s linear infinite; vertical-align:middle; margin-right:6px;">sync</span> Authenticating...';
+  }
+
   try {
-    // Authenticate against the backend. The backend strictly enforces that
-    // only users with an active shift (or superadmins) can login.
-    const loginName = selectedStaff?.name || '';
+    // Authenticate against the backend.
+    // Anonymous PIN login: if the user hasn't explicitly authenticated/selected someone,
+    // we pass empty loginName so backend matches by PIN across active staff.
+    const loginName = isPinAuthenticated ? (selectedStaff?.name || '') : '';
     const { role, shiftWindow } = await login(loginName, pin);
 
     // ── Backend auth succeeded ──
     isPinAuthenticated = true;
     
     if (shiftWindow && shiftWindow.is_late && shiftWindow.lateness_mins > 0) {
-      showLateModal(loginName, shiftWindow.lateness_mins);
+      showLateModal(selectedStaff?.name || loginName || 'Staff Member', shiftWindow.lateness_mins);
     }
     
     // Save to global app state and navigate
@@ -467,7 +483,7 @@ async function submitPin() {
 
   } catch (err) {
     pin = '';
-    const el = document.getElementById('screen-login');
+    const el = document.getElementById('screen-login') || document.querySelector('.login-layout') || document;
     if (el) updatePinDots(el);
     
     // Handle specific errors cleanly
@@ -481,13 +497,21 @@ async function submitPin() {
     }
     
     showToast(errMsg, 'error');
+  } finally {
+    isSubmitting = false;
+    if (loginBtn) {
+      loginBtn.disabled = false;
+      loginBtn.innerHTML = origBtnText || 'Login to POS (PIN)';
+    }
+    const el = document.getElementById('screen-login') || document.querySelector('.login-layout') || document;
+    if (el && pin.length < PIN_LENGTH) updatePinDots(el);
   }
 }
 
-
 function updatePinDots(el) {
+  const container = el || document.getElementById('screen-login') || document.querySelector('.login-layout') || document;
   for (let i = 0; i < PIN_LENGTH; i++) {
-    const dot = el.querySelector(`#dot-${i} .pin-dot__fill`);
+    const dot = container.querySelector(`#dot-${i} .pin-dot__fill`);
     if (dot) {
       const filled = i < pin.length;
       dot.style.background = filled ? 'var(--color-on-surface)' : 'var(--color-surface-variant)';
