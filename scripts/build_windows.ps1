@@ -75,11 +75,35 @@ if (-not $apkFound) {
     Write-Warning "Android APK file not found to copy to bin\"
 }
 
+Write-Host "[6/6] Compiling Inno Setup Windows Installer..." -ForegroundColor Yellow
+$isccPaths = @(
+    "iscc.exe",
+    (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe"),
+    (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"),
+    (Join-Path ${env:ProgramFiles} "Inno Setup 6\ISCC.exe")
+)
+$foundIscc = $null
+foreach ($p in $isccPaths) {
+    if (Get-Command $p -ErrorAction SilentlyContinue) { $foundIscc = $p; break }
+    elseif (Test-Path $p) { $foundIscc = $p; break }
+}
+if ($foundIscc) {
+    & $foundIscc (Join-Path $rootDir "packaging\RMS-Setup.iss") | Out-Null
+    if (Test-Path "release\RMS-POS-Setup-v1.0.exe") {
+        Copy-Item "release\RMS-POS-Setup-v1.0.exe" "bin\RMS-POS-Setup-v1.0.exe" -Force
+        $setupSizeMB = [math]::Round(((Get-Item "bin\RMS-POS-Setup-v1.0.exe").Length / 1MB), 2)
+        Write-Host "      Windows Installer created at bin\RMS-POS-Setup-v1.0.exe ($setupSizeMB MB)" -ForegroundColor Green
+    }
+} else {
+    Write-Warning "Inno Setup (ISCC.exe) not found; installer skipped."
+}
+
 Write-Host "Done! Applications created in bin\:" -ForegroundColor Green
 Write-Host "  * bin\RMS-NATIVE.exe             -> Server terminal window shows on screen" -ForegroundColor White
 Write-Host "  * bin\rms-native-standalone.exe  -> Server runs hidden, only RMS window shows" -ForegroundColor White
-Write-Host "  * bin\client.exe                 -> Remote EPOS register (No server/console showing)" -ForegroundColor White
+Write-Host "  * bin\RMS-Client.exe             -> Smart Thin Client with embedded offline UI" -ForegroundColor White
 Write-Host "  * bin\rms-server.exe             -> Headless backend server" -ForegroundColor White
 Write-Host "  * bin\RMS-POS-Android.apk        -> Low-end Android APK with hardware acceleration" -ForegroundColor White
+Write-Host "  * bin\RMS-POS-Setup-v1.0.exe     -> Complete Windows Inno Setup Suite Installer" -ForegroundColor White
 Write-Host "=========================================" -ForegroundColor Cyan
 
