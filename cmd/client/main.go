@@ -1,6 +1,8 @@
 package main
 
 import (
+	"archive/zip"
+	"bytes"
 	"embed"
 	"encoding/base64"
 	"encoding/json"
@@ -9,19 +11,24 @@ import (
 	"log"
 	"log/slog"
 	"math"
+	"mime"
 	"net"
 	"net/http"
+	"net/http/httputil"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 	"github.com/jchv/go-webview2"
+	"github.com/officialmsc/rms/frontend"
 	"github.com/officialmsc/rms/internal/cfd"
 	"github.com/officialmsc/rms/internal/poledisplay"
 	"github.com/officialmsc/rms/internal/printer"
@@ -163,12 +170,17 @@ func newHiddenCmd(name string, arg ...string) *exec.Cmd {
 var xprinterExe []byte
 
 type ClientConfig struct {
+	LanURL     string `json:"lan_url"`
 	TunnelURL  string `json:"tunnel_url"`
 	ClientID   string `json:"client_id"`
 	ClientName string `json:"client_name"`
+	UIVersion  string `json:"ui_version"`
 }
 
 func purgeWebViewCaches() {
+	if !strings.EqualFold(os.Getenv("RMS_PURGE_CACHE"), "true") {
+		return
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return
@@ -197,89 +209,609 @@ func purgeWebViewCaches() {
 	}
 }
 
-func promptURL() string {
-	vbs := `
-Dim url
-url = InputBox("Please enter the RMS Tunnel Link (e.g. https://your-tunnel.trycloudflare.com):", "RMS POS Client Setup")
-If IsEmpty(url) Then
-    WScript.Echo ""
-Else
-    WScript.Echo url
-End If
-`
-	tmpScript := filepath.Join(os.TempDir(), "rms_prompt.vbs")
-	os.WriteFile(tmpScript, []byte(vbs), 0644)
-	defer os.Remove(tmpScript)
+// ─────────────────────────────────────────────────────────────────────────────
+// Connection Manager (Dual Backend: LAN First, Tunnel as Fallback)
+// ─────────────────────────────────────────────────────────────────────────────
 
-	out, err := newHiddenCmd("cscript", "//nologo", tmpScript).Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(out))
+type BackendConnection struct {
+	mu           sync.RWMutex
+	activeURL    *url.URL
+	activeRaw    string
+	mode         string // "LAN", "TUNNEL", "OFFLINE"
+	lastError    string
+	lastChecked  time.Time
+	config       ClientConfig
+	configPath   string
+	uiCacheDir   string
+	uiStagingDir string
+	versionCheck atomic.Bool
+	isCartActive atomic.Bool
 }
 
-func promptName() string {
-	vbs := `
-Dim name
-name = InputBox("Please enter a name for this register/client (e.g. Bar Register 1):", "RMS POS Client Setup")
-If IsEmpty(name) Then
-    WScript.Echo "Unnamed Client"
-Else
-    WScript.Echo name
-End If
-`
-	tmpScript := filepath.Join(os.TempDir(), "rms_prompt_name.vbs")
-	os.WriteFile(tmpScript, []byte(vbs), 0644)
-	defer os.Remove(tmpScript)
-
-	out, err := newHiddenCmd("cscript", "//nologo", tmpScript).Output()
-	if err != nil {
-		return "Unnamed Client"
+func newBackendConnection(cfg ClientConfig, configPath, cacheDir, stagingDir string) *BackendConnection {
+	return &BackendConnection{
+		config:       cfg,
+		configPath:   configPath,
+		uiCacheDir:   cacheDir,
+		uiStagingDir: stagingDir,
+		mode:         "OFFLINE",
 	}
-	return strings.TrimSpace(string(out))
 }
 
-func startProxyWebSocketListener(rawURL string, config ClientConfig) {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		log.Printf("Invalid URL %s: %v", rawURL, err)
+func (b *BackendConnection) GetActiveURL() (*url.URL, string, string) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.activeURL, b.activeRaw, b.mode
+}
+
+func (b *BackendConnection) UpdateConfig(lanURL, tunnelURL, name string) {
+	b.mu.Lock()
+	if lanURL != "" {
+		if !strings.HasPrefix(lanURL, "http://") && !strings.HasPrefix(lanURL, "https://") {
+			lanURL = "http://" + lanURL
+		}
+		b.config.LanURL = strings.TrimRight(lanURL, "/")
+	} else {
+		b.config.LanURL = ""
+	}
+
+	if tunnelURL != "" {
+		if !strings.HasPrefix(tunnelURL, "http://") && !strings.HasPrefix(tunnelURL, "https://") {
+			tunnelURL = "https://" + tunnelURL
+		}
+		b.config.TunnelURL = strings.TrimRight(tunnelURL, "/")
+	} else {
+		b.config.TunnelURL = ""
+	}
+
+	if name != "" {
+		b.config.ClientName = name
+	}
+	cfgCopy := b.config
+	b.mu.Unlock()
+
+	data, _ := json.MarshalIndent(cfgCopy, "", "  ")
+	_ = os.WriteFile(b.configPath, data, 0644)
+	b.checkConnectionOnce()
+}
+
+func checkEndpoint(targetURL string, timeout time.Duration) bool {
+	if targetURL == "" {
+		return false
+	}
+	c := http.Client{Timeout: timeout}
+	resp, err := c.Get(targetURL + "/api/v1/health")
+	if err == nil && resp.StatusCode == http.StatusOK {
+		resp.Body.Close()
+		return true
+	}
+	// Fallback check on /api/v1/tunnel/status or root in case /health was filtered
+	resp2, err2 := c.Get(targetURL + "/api/v1/tunnel/status")
+	if err2 == nil {
+		resp2.Body.Close()
+		return true
+	}
+	return false
+}
+
+func (b *BackendConnection) checkConnectionOnce() {
+	b.mu.RLock()
+	lan := b.config.LanURL
+	tunnel := b.config.TunnelURL
+	prevRaw := b.activeRaw
+	b.mu.RUnlock()
+
+	newMode := "OFFLINE"
+	newRaw := ""
+	var newURL *url.URL
+
+	// 1. Prioritize LAN (Fastest ping, 0 tunnel latency)
+	if lan != "" && checkEndpoint(lan, 1400*time.Millisecond) {
+		if u, err := url.Parse(lan); err == nil {
+			newMode = "LAN"
+			newRaw = lan
+			newURL = u
+		}
+	}
+
+	// 2. Fall back to Tunnel if LAN unreachable
+	if newMode == "OFFLINE" && tunnel != "" && checkEndpoint(tunnel, 3500*time.Millisecond) {
+		if u, err := url.Parse(tunnel); err == nil {
+			newMode = "TUNNEL"
+			newRaw = tunnel
+			newURL = u
+		}
+	}
+
+	b.mu.Lock()
+	b.mode = newMode
+	b.activeRaw = newRaw
+	b.activeURL = newURL
+	b.lastChecked = time.Now()
+	b.mu.Unlock()
+
+	if newRaw != prevRaw {
+		if newMode != "OFFLINE" {
+			log.Printf("[SmartClient] Main Station connection established: mode=%s, endpoint=%s", newMode, newRaw)
+			go b.syncUIVersionInBackground(newRaw)
+		} else {
+			log.Printf("[SmartClient] Main Station offline (checked LAN=%q, Tunnel=%q)", lan, tunnel)
+		}
+	}
+}
+
+func (b *BackendConnection) StartHealthMonitor(stopCh <-chan struct{}) {
+	b.checkConnectionOnce()
+	ticker := time.NewTicker(3500 * time.Millisecond)
+	go func() {
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				b.checkConnectionOnce()
+			case <-stopCh:
+				return
+			}
+		}
+	}()
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Version Check & Background UI Hot-Update
+// ─────────────────────────────────────────────────────────────────────────────
+
+func (b *BackendConnection) syncUIVersionInBackground(serverRaw string) {
+	if b.versionCheck.Swap(true) {
+		return // already checking
+	}
+	defer b.versionCheck.Store(false)
+
+	client := http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Get(serverRaw + "/api/v1/ui/version")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		return
+	}
+	defer resp.Body.Close()
+
+	var verResp struct {
+		Version string `json:"version"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&verResp); err != nil || verResp.Version == "" {
 		return
 	}
 
-	if u.Scheme == "https" {
-		u.Scheme = "wss"
-	} else {
-		u.Scheme = "ws"
+	b.mu.RLock()
+	currentVer := b.config.UIVersion
+	b.mu.RUnlock()
+
+	if currentVer != "" && currentVer == verResp.Version {
+		// UI is fully up to date
+		return
 	}
 
-	u.Path = "/ws"
-	q := u.Query()
-	q.Set("type", "PROXY")
-	q.Set("target", config.ClientID)
-	u.RawQuery = q.Encode()
+	log.Printf("[SmartClient] Newer UI detected on server (server=%s, client=%s). Downloading bundle...", verResp.Version, currentVer)
 
-	wsURL := u.String()
+	// Download zip bundle
+	bundleResp, err := client.Get(serverRaw + "/api/v1/ui/bundle")
+	if err != nil || bundleResp.StatusCode != http.StatusOK {
+		log.Printf("[SmartClient] UI bundle download failed: %v", err)
+		return
+	}
+	defer bundleResp.Body.Close()
 
-	for {
-		log.Printf("Connecting proxy to %s...", wsURL)
-		c, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	bundleData, err := io.ReadAll(bundleResp.Body)
+	if err != nil {
+		log.Printf("[SmartClient] UI bundle read error: %v", err)
+		return
+	}
+
+	zr, err := zip.NewReader(bytes.NewReader(bundleData), int64(len(bundleData)))
+	if err != nil {
+		log.Printf("[SmartClient] UI bundle zip unpack error: %v", err)
+		return
+	}
+
+	// Unpack to staging first
+	_ = os.RemoveAll(b.uiStagingDir)
+	_ = os.MkdirAll(b.uiStagingDir, 0755)
+
+	for _, f := range zr.File {
+		cleanName := filepath.Clean(filepath.FromSlash(f.Name))
+		if strings.HasPrefix(cleanName, "..") {
+			continue
+		}
+		target := filepath.Join(b.uiStagingDir, cleanName)
+		if f.FileInfo().IsDir() {
+			_ = os.MkdirAll(target, 0755)
+			continue
+		}
+		_ = os.MkdirAll(filepath.Dir(target), 0755)
+		rc, err := f.Open()
 		if err != nil {
-			log.Printf("Proxy Dial error: %v", err)
-			time.Sleep(5 * time.Second)
+			continue
+		}
+		out, err := os.Create(target)
+		if err == nil {
+			_, _ = io.Copy(out, rc)
+			out.Close()
+		}
+		rc.Close()
+	}
+
+	// Swap in at a quiet moment (when no cart items are actively changing)
+	for i := 0; i < 30; i++ {
+		if !b.isCartActive.Load() {
+			break
+		}
+		time.Sleep(1 * time.Second)
+	}
+
+	// Copy staging files to uiCacheDir
+	_ = os.MkdirAll(b.uiCacheDir, 0755)
+	_ = filepath.Walk(b.uiStagingDir, func(path string, info os.FileInfo, err error) error {
+		if err != nil || info.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(b.uiStagingDir, path)
+		if err != nil {
+			return nil
+		}
+		dest := filepath.Join(b.uiCacheDir, rel)
+		_ = os.MkdirAll(filepath.Dir(dest), 0755)
+		data, err := os.ReadFile(path)
+		if err == nil {
+			_ = os.WriteFile(dest, data, 0644)
+		}
+		return nil
+	})
+
+	_ = os.RemoveAll(b.uiStagingDir)
+
+	b.mu.Lock()
+	b.config.UIVersion = verResp.Version
+	cfgCopy := b.config
+	b.mu.Unlock()
+
+	cfgData, _ := json.MarshalIndent(cfgCopy, "", "  ")
+	_ = os.WriteFile(b.configPath, cfgData, 0644)
+	log.Printf("[SmartClient] UI seamlessly upgraded to version %s on local disk", verResp.Version)
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Embedded Smart Client Web Server
+// ─────────────────────────────────────────────────────────────────────────────
+
+func startSmartClientServer(backend *BackendConnection, terminalID string) (int, error) {
+	mux := http.NewServeMux()
+
+	// Reverse Proxy for /api/*, /ws, /media/*
+	proxy := &httputil.ReverseProxy{
+		Director: func(req *http.Request) {
+			targetURL, _, _ := backend.GetActiveURL()
+			if targetURL != nil {
+				req.URL.Scheme = targetURL.Scheme
+				req.URL.Host = targetURL.Host
+				req.Host = targetURL.Host
+			}
+		},
+		ErrorHandler: func(w http.ResponseWriter, req *http.Request, err error) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"error":   "Main Station not reachable",
+				"offline": true,
+				"detail":  err.Error(),
+			})
+		},
+	}
+
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		targetURL, _, _ := backend.GetActiveURL()
+		if targetURL == nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"error":   "Main Station is currently offline",
+				"offline": true,
+			})
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	})
+
+	mux.HandleFunc("/media/", func(w http.ResponseWriter, r *http.Request) {
+		targetURL, _, _ := backend.GetActiveURL()
+		if targetURL == nil {
+			http.NotFound(w, r)
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	})
+
+	mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
+		targetURL, _, _ := backend.GetActiveURL()
+		if targetURL == nil {
+			http.Error(w, "Main Station offline", http.StatusServiceUnavailable)
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	})
+
+	// Client Internal Management Endpoints
+	mux.HandleFunc("/client-api/status", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		backend.mu.RLock()
+		defer backend.mu.RUnlock()
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"connected":   backend.mode != "OFFLINE",
+			"mode":        backend.mode,
+			"active_url":  backend.activeRaw,
+			"lan_url":     backend.config.LanURL,
+			"tunnel_url":  backend.config.TunnelURL,
+			"client_name": backend.config.ClientName,
+			"client_id":   backend.config.ClientID,
+			"ui_version":  backend.config.UIVersion,
+		})
+	})
+
+	mux.HandleFunc("/client-api/config", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var payload struct {
+			LanURL     string `json:"lan_url"`
+			TunnelURL  string `json:"tunnel_url"`
+			ClientName string `json:"client_name"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			http.Error(w, "Invalid json", http.StatusBadRequest)
+			return
+		}
+		backend.UpdateConfig(payload.LanURL, payload.TunnelURL, payload.ClientName)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "ok"})
+	})
+
+	mux.HandleFunc("/client-api/recheck", func(w http.ResponseWriter, r *http.Request) {
+		go backend.checkConnectionOnce()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "checking"})
+	})
+
+	// Static Asset Serving (ui_cache overrides embedded frontend.FS)
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		reqPath := strings.TrimPrefix(r.URL.Path, "/")
+		if reqPath == "" || reqPath == "index.html" {
+			// Serve modified index.html with injected client overlay bridge
+			var htmlBytes []byte
+			cacheIndex := filepath.Join(backend.uiCacheDir, "index.html")
+			if data, err := os.ReadFile(cacheIndex); err == nil {
+				htmlBytes = data
+			} else if data, err := frontend.FS.ReadFile("index.html"); err == nil {
+				htmlBytes = data
+			} else {
+				http.NotFound(w, r)
+				return
+			}
+
+			htmlStr := string(htmlBytes)
+			bridgeScript := `<script>
+// RMS Smart Client Auto-Bridge & Connection Pill
+(function() {
+	var pill = document.createElement('div');
+	pill.id = 'rms-smart-client-pill';
+	pill.style.cssText = 'position:fixed; top:8px; right:70px; z-index:999999; display:flex; align-items:center; gap:6px; padding:4px 12px; border-radius:20px; font-family:sans-serif; font-size:11px; font-weight:700; cursor:pointer; box-shadow:0 2px 8px rgba(0,0,0,0.25); transition:all 0.3s; user-select:none; background:#1e293b; color:#94a3b8; border:1px solid #334155;';
+	pill.innerHTML = '<span id="rms-smart-dot" style="width:8px; height:8px; border-radius:50%; background:#f59e0b;"></span><span id="rms-smart-text">Connecting...</span>';
+	document.body.appendChild(pill);
+
+	var modal = document.createElement('div');
+	modal.id = 'rms-smart-client-modal';
+	modal.style.cssText = 'display:none; position:fixed; inset:0; z-index:1000000; background:rgba(0,0,0,0.6); align-items:center; justify-content:center; font-family:sans-serif;';
+	modal.innerHTML = '<div style="background:#0f172a; color:#f8fafc; border:1px solid #334155; border-radius:16px; width:480px; max-width:92vw; padding:24px; box-shadow:0 12px 32px rgba(0,0,0,0.5);">' +
+		'<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">' +
+			'<h3 style="margin:0; font-size:16px; font-weight:800; display:flex; align-items:center; gap:8px;">⚡ RMS Smart Client Station</h3>' +
+			'<button id="rms-smart-close" style="background:transparent; border:none; color:#94a3b8; font-size:18px; cursor:pointer;">✕</button>' +
+		'</div>' +
+		'<div style="font-size:12px; color:#94a3b8; margin-bottom:16px;">Embedded offline UI loaded locally. Real-time orders and printers synchronize with the central Main Station.</div>' +
+		'<div style="margin-bottom:12px;">' +
+			'<label style="display:block; font-size:11px; font-weight:700; text-transform:uppercase; margin-bottom:4px; color:#cbd5e1;">LAN Address (Fast Local Wi-Fi / Ethernet)</label>' +
+			'<input id="rms-input-lan" placeholder="e.g. http://192.168.1.50:8080" style="width:100%; box-sizing:border-box; padding:8px 12px; background:#1e293b; border:1px solid #475569; border-radius:8px; color:#fff; font-size:13px;" />' +
+		'</div>' +
+		'<div style="margin-bottom:12px;">' +
+			'<label style="display:block; font-size:11px; font-weight:700; text-transform:uppercase; margin-bottom:4px; color:#cbd5e1;">Cloudflare Tunnel Link (Remote / Fallback)</label>' +
+			'<input id="rms-input-tunnel" placeholder="e.g. https://xxxx.trycloudflare.com" style="width:100%; box-sizing:border-box; padding:8px 12px; background:#1e293b; border:1px solid #475569; border-radius:8px; color:#fff; font-size:13px;" />' +
+		'</div>' +
+		'<div style="margin-bottom:16px;">' +
+			'<label style="display:block; font-size:11px; font-weight:700; text-transform:uppercase; margin-bottom:4px; color:#cbd5e1;">Terminal / Register Name</label>' +
+			'<input id="rms-input-name" placeholder="e.g. Bar Register 1" style="width:100%; box-sizing:border-box; padding:8px 12px; background:#1e293b; border:1px solid #475569; border-radius:8px; color:#fff; font-size:13px;" />' +
+		'</div>' +
+		'<div style="display:flex; justify-content:space-between; align-items:center; margin-top:20px;">' +
+			'<button id="rms-smart-recheck" style="padding:8px 16px; border-radius:8px; border:1px solid #475569; background:#334155; color:#fff; font-weight:700; font-size:12px; cursor:pointer;">🔄 Test Connection</button>' +
+			'<button id="rms-smart-save" style="padding:8px 20px; border-radius:8px; border:none; background:#22c55e; color:#052e16; font-weight:800; font-size:12px; cursor:pointer;">Save & Connect</button>' +
+		'</div>' +
+	'</div>';
+	document.body.appendChild(modal);
+
+	function updateStatus() {
+		fetch('/client-api/status')
+			.then(function(r) { return r.json(); })
+			.then(function(data) {
+				var dot = document.getElementById('rms-smart-dot');
+				var txt = document.getElementById('rms-smart-text');
+				if (!dot || !txt) return;
+				if (data.mode === 'LAN') {
+					dot.style.background = '#22c55e';
+					txt.textContent = 'Main Station (LAN)';
+					pill.style.borderColor = '#166534';
+				} else if (data.mode === 'TUNNEL') {
+					dot.style.background = '#38bdf8';
+					txt.textContent = 'Main Station (Tunnel)';
+					pill.style.borderColor = '#075985';
+				} else {
+					dot.style.background = '#ef4444';
+					txt.textContent = 'Station Offline (Click)';
+					pill.style.borderColor = '#991b1b';
+					if (!data.lan_url && !data.tunnel_url && modal.style.display !== 'flex') {
+						openModal(data);
+					}
+				}
+			}).catch(function() {});
+	}
+
+	function openModal(data) {
+		modal.style.display = 'flex';
+		if (data) {
+			document.getElementById('rms-input-lan').value = data.lan_url || '';
+			document.getElementById('rms-input-tunnel').value = data.tunnel_url || '';
+			document.getElementById('rms-input-name').value = data.client_name || '';
+		} else {
+			fetch('/client-api/status').then(function(r){return r.json();}).then(function(d){
+				document.getElementById('rms-input-lan').value = d.lan_url || '';
+				document.getElementById('rms-input-tunnel').value = d.tunnel_url || '';
+				document.getElementById('rms-input-name').value = d.client_name || '';
+			});
+		}
+	}
+
+	pill.onclick = function() { openModal(); };
+	document.getElementById('rms-smart-close').onclick = function() { modal.style.display = 'none'; };
+	document.getElementById('rms-smart-recheck').onclick = function() {
+		fetch('/client-api/recheck').then(function(){ setTimeout(updateStatus, 800); });
+	};
+	document.getElementById('rms-smart-save').onclick = function() {
+		var lan = document.getElementById('rms-input-lan').value.trim();
+		var tunnel = document.getElementById('rms-input-tunnel').value.trim();
+		var name = document.getElementById('rms-input-name').value.trim();
+		fetch('/client-api/config', {
+			method: 'POST',
+			headers: {'Content-Type': 'application/json'},
+			body: JSON.stringify({lan_url: lan, tunnel_url: tunnel, client_name: name})
+		}).then(function() {
+			modal.style.display = 'none';
+			setTimeout(updateStatus, 1000);
+		});
+	};
+
+	setInterval(updateStatus, 3000);
+	setTimeout(updateStatus, 500);
+})();
+</script>`
+			if strings.Contains(htmlStr, "</body>") {
+				htmlStr = strings.Replace(htmlStr, "</body>", bridgeScript+"</body>", 1)
+			} else {
+				htmlStr += bridgeScript
+			}
+
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
+			_, _ = w.Write([]byte(htmlStr))
+			return
+		}
+
+		// Try disk cache first
+		cachePath := filepath.Join(backend.uiCacheDir, filepath.FromSlash(reqPath))
+		if data, err := os.ReadFile(cachePath); err == nil {
+			ctype := mime.TypeByExtension(filepath.Ext(reqPath))
+			if ctype == "" {
+				ctype = "application/octet-stream"
+			}
+			w.Header().Set("Content-Type", ctype)
+			w.Header().Set("Cache-Control", "no-cache")
+			_, _ = w.Write(data)
+			return
+		}
+
+		// Fallback to embedded filesystem
+		data, err := frontend.FS.ReadFile(reqPath)
+		if err == nil {
+			ctype := mime.TypeByExtension(filepath.Ext(reqPath))
+			if ctype == "" {
+				ctype = "application/octet-stream"
+			}
+			w.Header().Set("Content-Type", ctype)
+			w.Header().Set("Cache-Control", "public, max-age=3600")
+			_, _ = w.Write(data)
+			return
+		}
+
+		http.NotFound(w, r)
+	})
+
+	// Bind to an available port, trying 18180 first
+	for _, port := range []string{"18180", "18184", "18185"} {
+		l, err := net.Listen("tcp", "127.0.0.1:"+port)
+		if err == nil {
+			p := l.Addr().(*net.TCPAddr).Port
+			log.Printf("[SmartClient] Local high-speed embedded UI server listening on http://127.0.0.1:%d", p)
+			go func() {
+				_ = http.Serve(l, mux)
+			}()
+			return p, nil
+		}
+	}
+
+	// Dynamic fallback
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return 0, err
+	}
+	p := l.Addr().(*net.TCPAddr).Port
+	log.Printf("[SmartClient] Local high-speed embedded UI server listening on http://127.0.0.1:%d", p)
+	go func() {
+		_ = http.Serve(l, mux)
+	}()
+	return p, nil
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Hardware Proxy & Pole Display Listeners
+// ─────────────────────────────────────────────────────────────────────────────
+
+func startProxyWebSocketListener(backend *BackendConnection, config ClientConfig) {
+	for {
+		targetURL, rawURL, _ := backend.GetActiveURL()
+		if targetURL == nil || rawURL == "" {
+			time.Sleep(2 * time.Second)
 			continue
 		}
 
-		log.Printf("Proxy WebSocket connected.")
+		u, err := url.Parse(rawURL)
+		if err != nil {
+			time.Sleep(3 * time.Second)
+			continue
+		}
 
-		// Send initial discovery automatically
+		if u.Scheme == "https" {
+			u.Scheme = "wss"
+		} else {
+			u.Scheme = "ws"
+		}
+
+		u.Path = "/ws"
+		q := u.Query()
+		q.Set("type", "PROXY")
+		q.Set("target", config.ClientID)
+		u.RawQuery = q.Encode()
+
+		wsURL := u.String()
+		log.Printf("[PrinterProxy] Connecting proxy to %s...", wsURL)
+		c, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+		if err != nil {
+			time.Sleep(4 * time.Second)
+			continue
+		}
+
+		log.Printf("[PrinterProxy] Connected to %s", wsURL)
 		sendPrinters(c, config)
 
-		// Periodically rescan and push updates to the server every 10 seconds
 		done := make(chan struct{})
 		go func(conn *websocket.Conn, done chan struct{}) {
+			ticker := time.NewTicker(10 * time.Second)
+			defer ticker.Stop()
 			for {
 				select {
-				case <-time.After(10 * time.Second):
+				case <-ticker.C:
 					sendPrinters(conn, config)
 				case <-done:
 					return
@@ -290,7 +822,6 @@ func startProxyWebSocketListener(rawURL string, config ClientConfig) {
 		for {
 			_, message, err := c.ReadMessage()
 			if err != nil {
-				log.Printf("Proxy Read error: %v", err)
 				close(done)
 				c.Close()
 				break
@@ -311,14 +842,13 @@ func startProxyWebSocketListener(rawURL string, config ClientConfig) {
 			}
 		}
 
-		time.Sleep(5 * time.Second)
+		time.Sleep(3 * time.Second)
 	}
 }
 
 func sendPrinters(c *websocket.Conn, config ClientConfig) {
 	printersList, err := printer.ListWindowsPrinters()
 	if err != nil {
-		log.Printf("Failed to list local printers: %v", err)
 		printersList = []string{}
 	}
 
@@ -330,7 +860,7 @@ func sendPrinters(c *websocket.Conn, config ClientConfig) {
 			"printers":    printersList,
 		},
 	}
-	c.WriteJSON(resp)
+	_ = c.WriteJSON(resp)
 }
 
 func handlePrintJob(c *websocket.Conn, payload json.RawMessage) {
@@ -340,42 +870,28 @@ func handlePrintJob(c *websocket.Conn, payload json.RawMessage) {
 		DataBase64  string `json:"data_base64"`
 	}
 	if err := json.Unmarshal(payload, &job); err != nil {
-		log.Printf("Invalid proxy print job: %v", err)
 		return
 	}
 
 	data, err := base64.StdEncoding.DecodeString(job.DataBase64)
 	if err != nil {
-		log.Printf("Invalid base64 in print job: %v", err)
 		return
 	}
 
-	log.Printf("Executing print job %s on %s...", job.JobID, job.PrinterName)
-	
+	log.Printf("[PrinterProxy] Executing print job %s on %s...", job.JobID, job.PrinterName)
+
 	if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(job.PrinterName)), "COM") {
-		// Bluetooth virtual COM port: bypass Spooler and write directly to ensure it flushes
 		portName := strings.TrimSpace(job.PrinterName)
-		
-		log.Printf("Attempting native copy /b for Bluetooth printing on %s...", portName)
 		newHiddenCmd("cmd", "/c", "mode", portName, "BAUD=9600", "PARITY=n", "DATA=8").Run()
-		
+
 		tmpBin := filepath.Join(os.TempDir(), "rms_bt_print.bin")
 		err = os.WriteFile(tmpBin, data, 0644)
 		if err == nil {
 			err = newHiddenCmd("cmd", "/c", "copy", "/b", tmpBin, portName).Run()
 			os.Remove(tmpBin)
-			if err == nil {
-				log.Printf("Successfully wrote to %s via native copy /b", job.PrinterName)
-			} else {
-				log.Printf("Native copy /b failed: %v", err)
-			}
 		}
 
-		// Fallback to Xprinter Bluetooth.exe if native method fails
 		if err != nil {
-			log.Println("Native method failed. Falling back to embedded Xprinter.exe...")
-			
-			// Clean data for Xprinter
 			cleanData := make([]byte, 0, len(data))
 			for _, b := range data {
 				if b >= 32 || b == '\n' || b == '\r' {
@@ -388,17 +904,11 @@ func handlePrintJob(c *websocket.Conn, payload json.RawMessage) {
 				exePath := filepath.Join(os.TempDir(), "Xprinter_Embedded.exe")
 				if errStat := os.WriteFile(exePath, xprinterExe, 0755); errStat == nil {
 					cmd := newHiddenCmd(exePath, portName, "--file", tmpFile)
-					out, errCmd := cmd.CombinedOutput()
+					_, errCmd := cmd.CombinedOutput()
 					if errCmd == nil {
-						log.Printf("Successfully wrote to %s via fallback embedded Xprinter.exe", job.PrinterName)
-						err = nil // Clear the original error since fallback succeeded
-					} else {
-						log.Printf("Fallback embedded Xprinter.exe failed: %v\nOutput: %s", errCmd, string(out))
-						err = fmt.Errorf("bluetooth print error (all methods failed): %v", errCmd)
+						err = nil
 					}
 					os.Remove(exePath)
-				} else {
-					log.Printf("Failed to extract embedded Xprinter.exe: %v", errStat)
 				}
 				os.Remove(tmpFile)
 			}
@@ -406,7 +916,6 @@ func handlePrintJob(c *websocket.Conn, payload json.RawMessage) {
 	} else {
 		err = printer.PrintViaSpooler(job.PrinterName, data)
 		if err != nil {
-			log.Printf("Spooler failed for %s, falling back to embedded Xprinter...", job.PrinterName)
 			cleanData := make([]byte, 0, len(data))
 			for _, b := range data {
 				if b >= 32 || b == '\n' || b == '\r' {
@@ -419,12 +928,9 @@ func handlePrintJob(c *websocket.Conn, payload json.RawMessage) {
 				exePath := filepath.Join(os.TempDir(), "Xprinter_Embedded.exe")
 				if errStat := os.WriteFile(exePath, xprinterExe, 0755); errStat == nil {
 					cmd := newHiddenCmd(exePath, job.PrinterName, "--file", tmpFile)
-					out, errCmd := cmd.CombinedOutput()
+					_, errCmd := cmd.CombinedOutput()
 					if errCmd == nil {
-						log.Printf("Successfully wrote to %s via fallback embedded Xprinter.exe", job.PrinterName)
 						err = nil
-					} else {
-						log.Printf("Fallback embedded Xprinter.exe failed: %v\nOutput: %s", errCmd, string(out))
 					}
 					os.Remove(exePath)
 				}
@@ -433,7 +939,6 @@ func handlePrintJob(c *websocket.Conn, payload json.RawMessage) {
 		}
 	}
 
-	// Send acknowledgment back
 	ack := map[string]interface{}{
 		"type": "PRINTER_JOB_ACK",
 		"payload": map[string]interface{}{
@@ -447,17 +952,9 @@ func handlePrintJob(c *websocket.Conn, payload json.RawMessage) {
 			}(),
 		},
 	}
-	c.WriteJSON(ack)
+	_ = c.WriteJSON(ack)
 }
 
-// cartOwnerGate decides whether an incoming cart broadcast belongs to THIS
-// terminal's rear pole display.
-//
-// Every POS/tablet tags its cart broadcasts with its own terminalId, and the
-// pole display is physically wired to one register, so a cart carrying another
-// terminalId must never reach the hardware. Untagged (legacy) payloads are
-// honoured only until the first tagged one arrives: from then on the workspace
-// clearly tags its carts and an untagged payload is just an unknown sender.
 type cartOwnerGate struct {
 	terminalID string
 	sawTagged  bool
@@ -467,7 +964,6 @@ func newCartOwnerGate(terminalID string) *cartOwnerGate {
 	return &cartOwnerGate{terminalID: strings.TrimSpace(terminalID)}
 }
 
-// owns reports whether a payload terminalId may drive this terminal's display.
 func (g *cartOwnerGate) owns(payloadTerminalID string) bool {
 	payloadTerminalID = strings.TrimSpace(payloadTerminalID)
 	if payloadTerminalID == "" {
@@ -475,44 +971,45 @@ func (g *cartOwnerGate) owns(payloadTerminalID string) bool {
 	}
 	g.sawTagged = true
 	if g.terminalID == "" {
-		// No local identity (should not happen): keep the legacy behaviour.
 		return true
 	}
 	return payloadTerminalID == g.terminalID
 }
 
-func startCFDWebSocketListener(rawURL string, terminalID string, priceChan chan<- string) {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		log.Printf("Invalid URL %s: %v", rawURL, err)
-		return
-	}
-
-	if u.Scheme == "https" {
-		u.Scheme = "wss"
-	} else {
-		u.Scheme = "ws"
-	}
-
-	u.Path = "/ws"
-	q := u.Query()
-	q.Set("type", "CFD")
-	// Tell the server which register this display belongs to, so it can stop
-	// delivering other terminals' carts in the first place.
-	if terminalID = strings.TrimSpace(terminalID); terminalID != "" {
-		q.Set("terminal_id", terminalID)
-	}
-	u.RawQuery = q.Encode()
-
-	wsURL := u.String()
-
-	owner := newCartOwnerGate(terminalID)
-	log.Printf("[PoleDisplay] Customer-display stream %s (this terminal only: %s)", wsURL, terminalID)
-
+func startCFDWebSocketListener(backend *BackendConnection, terminalID string, priceChan chan<- string) {
 	for {
+		targetURL, rawURL, _ := backend.GetActiveURL()
+		if targetURL == nil || rawURL == "" {
+			time.Sleep(2 * time.Second)
+			continue
+		}
+
+		u, err := url.Parse(rawURL)
+		if err != nil {
+			time.Sleep(3 * time.Second)
+			continue
+		}
+
+		if u.Scheme == "https" {
+			u.Scheme = "wss"
+		} else {
+			u.Scheme = "ws"
+		}
+
+		u.Path = "/ws"
+		q := u.Query()
+		q.Set("type", "CFD")
+		if terminalID = strings.TrimSpace(terminalID); terminalID != "" {
+			q.Set("terminal_id", terminalID)
+		}
+		u.RawQuery = q.Encode()
+
+		wsURL := u.String()
+		owner := newCartOwnerGate(terminalID)
+
 		c, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
 		if err != nil {
-			time.Sleep(5 * time.Second)
+			time.Sleep(4 * time.Second)
 			continue
 		}
 
@@ -535,7 +1032,6 @@ func startCFDWebSocketListener(rawURL string, terminalID string, priceChan chan<
 				var payload struct {
 					Total          interface{}              `json:"total"`
 					Items          []map[string]interface{} `json:"items"`
-					Workspace      string                   `json:"workspace"`
 					TerminalID     string                   `json:"terminalId"`
 					TerminalIDSnak string                   `json:"terminal_id"`
 				}
@@ -545,28 +1041,21 @@ func startCFDWebSocketListener(rawURL string, terminalID string, priceChan chan<
 						payloadTerminal = payload.TerminalIDSnak
 					}
 
-					// Cart ownership: another tablet's cart must never move THIS
-					// register's rear display.
 					if !owner.owns(payloadTerminal) {
-						log.Printf("[PoleDisplay] Ignored cart from terminal %q (this terminal is %q)", payloadTerminal, terminalID)
 						continue
 					}
 
 					var totalVal float64
-
 					switch v := payload.Total.(type) {
 					case float64:
 						totalVal = v
 					case string:
-						// Already formatted — send directly
 						if v != "" {
 							priceChan <- v
 						}
 						continue
 					}
 
-					// If total is absent or zero, compute from items.
-					// Mirrors posStore formula: (item.sellingPrice || item.price) * qty
 					if totalVal == 0 && len(payload.Items) > 0 {
 						for _, item := range payload.Items {
 							qty := 1.0
@@ -574,7 +1063,6 @@ func startCFDWebSocketListener(rawURL string, terminalID string, priceChan chan<
 								qty = q
 							}
 							var unitPrice float64
-							// Try nested item object first
 							if inner, ok := item["item"].(map[string]interface{}); ok {
 								if p, ok := inner["sellingPrice"].(float64); ok && p > 0 {
 									unitPrice = p
@@ -582,7 +1070,6 @@ func startCFDWebSocketListener(rawURL string, terminalID string, priceChan chan<
 									unitPrice = p
 								}
 							}
-							// Flat fields fallback
 							if unitPrice == 0 {
 								if p, ok := item["unit_price"].(float64); ok {
 									unitPrice = p
@@ -595,39 +1082,28 @@ func startCFDWebSocketListener(rawURL string, terminalID string, priceChan chan<
 					}
 
 					if totalVal > 0 {
+						backend.isCartActive.Store(true)
 						priceChan <- formatPrice(totalVal)
 					} else if len(payload.Items) == 0 {
-						// Cart cleared
+						backend.isCartActive.Store(false)
 						priceChan <- "0.00"
 					}
 				}
 			}
 		}
-		time.Sleep(5 * time.Second)
+
+		time.Sleep(3 * time.Second)
 	}
 }
 
-// isBarGrillWorkspace reports whether a CFD payload workspace tag identifies the
-// Bar & Grill workspace. Empty / unknown tags are rejected on purpose.
-func isBarGrillWorkspace(ws string) bool {
-	n := strings.ToUpper(strings.TrimSpace(ws))
-	n = strings.NewReplacer(" ", "", "_", "", "&", "", "-", "").Replace(n)
-	return n == "BARGRILL"
-}
-
-// formatPrice converts a float64 total into a comma-thousand-separated string
-// with 2 decimal places, e.g. 17004.79 → "17,004.79".
-// This matches the format the epos_rear_display.exe hardware driver expects.
 func formatPrice(amount float64) string {
-	// Round to 2 decimal places first
 	amount = math.Round(amount*100) / 100
 	intPart := int64(amount)
 	frac := int64(math.Round((amount-float64(intPart))*100))
 
-	// Format integer part with comma separators
 	s := fmt.Sprintf("%d", intPart)
 	if intPart < 0 {
-		s = s[1:] // strip leading minus for processing
+		s = s[1:]
 	}
 	var result []byte
 	for i, c := range s {
@@ -643,8 +1119,11 @@ func formatPrice(amount float64) string {
 	return fmt.Sprintf("%s.%02d", formatted, frac)
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Main Application Entrypoint
+// ─────────────────────────────────────────────────────────────────────────────
+
 func main() {
-	// Hide console window immediately so client.exe runs completely clean without any server/terminal window showing
 	kernel32 := syscall.NewLazyDLL("kernel32.dll")
 	user32 := syscall.NewLazyDLL("user32.dll")
 	getConsoleWindow := kernel32.NewProc("GetConsoleWindow")
@@ -662,17 +1141,15 @@ func main() {
 
 	appConfigDir := filepath.Join(configDir, "RMSClient")
 	appConfigPath := filepath.Join(appConfigDir, "client_config.json")
+	uiCacheDir := filepath.Join(appConfigDir, "ui_cache")
+	uiStagingDir := filepath.Join(appConfigDir, "ui_staging")
 
-	os.MkdirAll(appConfigDir, 0755)
+	_ = os.MkdirAll(appConfigDir, 0755)
+	_ = os.MkdirAll(uiCacheDir, 0755)
 
-	// Setup structured JSON logger for the client
 	var logWriter io.Writer = os.Stdout
 	logFile, err := os.OpenFile(filepath.Join(appConfigDir, "rms_client.log"), os.O_RDWR|os.O_CREATE|os.O_APPEND, 0666)
 	if err == nil {
-		// The log file goes FIRST: io.MultiWriter stops at the first writer that
-		// errors, and a shortcut-launched client (no console, -H windowsgui) has
-		// no valid stdout handle. With stdout first, every pole/WS line was being
-		// dropped before it reached the file the operator uses to troubleshoot.
 		logWriter = io.MultiWriter(logFile, os.Stdout)
 	}
 	jsonHandler := slog.NewJSONHandler(logWriter, &slog.HandlerOptions{
@@ -683,7 +1160,6 @@ func main() {
 	log.SetFlags(0)
 
 	var config ClientConfig
-
 	resetServer := false
 	for _, arg := range os.Args[1:] {
 		if arg == "--reset-server" {
@@ -693,105 +1169,61 @@ func main() {
 	}
 
 	if resetServer {
-		os.Remove(appConfigPath)
+		_ = os.Remove(appConfigPath)
 	} else {
 		if data, err := os.ReadFile(appConfigPath); err == nil {
-			json.Unmarshal(data, &config)
+			_ = json.Unmarshal(data, &config)
 		}
 	}
 
-	// Generate ClientID if missing. It doubles as this register's terminal id:
-	// one physical PC == one terminal == one rear pole display, and the cart
-	// broadcasts it sends are tagged with this exact value.
 	if config.ClientID == "" {
 		config.ClientID = uuid.NewString()
+		cfgData, _ := json.MarshalIndent(config, "", "  ")
+		_ = os.WriteFile(appConfigPath, cfgData, 0644)
 	}
 	terminalID := config.ClientID
 
-	// Bring the pole display up before we touch the network. The worker
-	// initialises the rear LED and the loopback daemon the POS UI pushes prices
-	// to, so an unreachable server (or the URL prompt below, which blocks) can no
-	// longer leave the customer display dead for the whole session.
+	// Start Pole Display daemons immediately
 	priceChan := poledisplay.StartWorker()
 	startLocalDisplayServer(priceChan)
 
-	for {
-		if config.TunnelURL == "" {
-			config.TunnelURL = promptURL()
-			if config.TunnelURL != "" {
-				if !strings.HasPrefix(config.TunnelURL, "http://") && !strings.HasPrefix(config.TunnelURL, "https://") {
-					config.TunnelURL = "https://" + config.TunnelURL
-				}
-			} else {
-				return
-			}
-		}
+	// Initialize Dual-Backend Connection Manager (LAN first, Tunnel fallback)
+	backend := newBackendConnection(config, appConfigPath, uiCacheDir, uiStagingDir)
+	stopHealth := make(chan struct{})
+	backend.StartHealthMonitor(stopHealth)
 
-		log.Printf("Validating server reachability at %s...", config.TunnelURL)
-		client := http.Client{Timeout: 5 * time.Second}
-		resp, err := client.Get(config.TunnelURL + "/api/v1/tunnel/status")
-		if err == nil {
-			resp.Body.Close()
-			break
-		}
-
-		log.Printf("Failed to reach server: %v", err)
-		config.TunnelURL = ""
-		vbs := `MsgBox "Failed to reach server. Please check the URL and try again.", 48, "Connection Error"`
-		tmpScript := filepath.Join(os.TempDir(), "rms_error.vbs")
-		os.WriteFile(tmpScript, []byte(vbs), 0644)
-		newHiddenCmd("cscript", "//nologo", tmpScript).Run()
-		os.Remove(tmpScript)
+	// Start Embedded Smart Client Web Server
+	localPort, err := startSmartClientServer(backend, terminalID)
+	if err != nil {
+		log.Fatalf("[SmartClient] Failed to start local server: %v", err)
 	}
 
-	// Prompt for ClientName if missing
-	if config.ClientName == "" {
-		config.ClientName = promptName()
-	}
+	// Start background hardware proxy listeners (dynamically follow active backend)
+	go startCFDWebSocketListener(backend, terminalID, priceChan)
+	go startProxyWebSocketListener(backend, config)
 
-	os.MkdirAll(appConfigDir, 0755)
-	configData, _ := json.MarshalIndent(config, "", "  ")
-	os.WriteFile(appConfigPath, configData, 0644)
-
-	go startCFDWebSocketListener(config.TunnelURL, terminalID, priceChan)
-	go startProxyWebSocketListener(config.TunnelURL, config)
-
-	// terminal_id pins the WebView's POS identity to this PC. The frontend reads
-	// it in getDeviceId(), so the cart broadcasts sent from this register — and
-	// the customer display it launches — carry the very id this pole display
-	// filters on. Without it the WebView would invent a random id per profile and
-	// the display would then ignore its own cart.
+	// Launch URL points to local high-speed embedded server: ZERO NETWORK LATENCY
 	launchQuery := url.Values{}
 	launchQuery.Set("is_epos", "1")
 	launchQuery.Set("terminal_id", terminalID)
-
-	launchURL := config.TunnelURL
-	if strings.Contains(launchURL, "?") {
-		launchURL += "&" + launchQuery.Encode()
-	} else {
-		launchURL += "/?" + launchQuery.Encode()
-	}
-	log.Printf("[PoleDisplay] POS terminal id for this register: %s", terminalID)
+	launchURL := fmt.Sprintf("http://127.0.0.1:%d/?%s", localPort, launchQuery.Encode())
 
 	purgeWebViewCaches()
-	// DevTools (F12, Right-Click -> Inspect, Ctrl+Shift+I) is enabled by default
-	// so developers can inspect and debug the UI. Can be disabled with RMS_DEBUG=false.
 	debug := !strings.EqualFold(os.Getenv("RMS_DEBUG"), "false")
-	// WebView2 follows Chromium's autoplay policy, which keeps Web Audio muted
-	// until the operator clicks. Set this before the environment is created so
-	// the frontend's launch chime and ready beep can play unattended.
 	if os.Getenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") == "" {
-		os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--autoplay-policy=no-user-gesture-required")
+		_ = os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--autoplay-policy=no-user-gesture-required")
 	}
+
 	w := webview2.New(debug)
 	if w != nil {
 		defer w.Destroy()
-		title := "RMS POS Client"
+		title := "RMS POS Smart Client"
 		if config.ClientName != "" {
-			title = fmt.Sprintf("RMS POS Client - %s", config.ClientName)
+			title = fmt.Sprintf("RMS POS Smart Client - %s", config.ClientName)
 		}
 		w.SetTitle(title)
 		w.SetSize(1200, 800, webview2.HintNone)
+
 		_ = w.Bind("launchClientCFD", func(cfdTargetURL string) error {
 			return cfd.LaunchBrowserKiosk(cfdTargetURL)
 		})
@@ -809,25 +1241,20 @@ func main() {
 			}
 			priceStr = strings.TrimSpace(priceStr)
 			if priceStr != "" {
-				log.Printf("[PoleDisplay] Direct local POS cart price update: %s", priceStr)
 				priceChan <- priceStr
 			}
 			return nil
 		})
+
 		w.Init(`(function() {
-			console.log('[RMS-Client] Pole display persistent client hook initialized');
-			
+			console.log('[RMS-Client] Smart Client local bridge active');
 			window.__pushLocalPoleDisplay = function(price) {
 				if (price === undefined || price === null) return;
 				var pStr = String(price).trim();
 				if (!pStr) pStr = "0.00";
-				
-				// 1. Direct in-memory WebView2 binding
 				if (typeof window.updatePoleDisplayPrice === 'function') {
 					try { window.updatePoleDisplayPrice(pStr); } catch(_) {}
 				}
-				
-				// 2. Direct local loopback HTTP (instant on local PC, zero tunnel)
 				for (var port of [18181, 18182]) {
 					try {
 						fetch('http://127.0.0.1:' + port + '/display?price=' + encodeURIComponent(pStr), {
@@ -835,14 +1262,9 @@ func main() {
 							cache: 'no-store'
 						}).catch(function() {});
 					} catch(_) {}
-					try {
-						var img = new Image();
-						img.src = 'http://127.0.0.1:' + port + '/display?price=' + encodeURIComponent(pStr) + '&_t=' + Date.now();
-					} catch(_) {}
 				}
 			};
 
-			// Persistent watcher on the POS cart in the DOM
 			var lastObservedTotal = null;
 			function scanCartTotal() {
 				try {
@@ -859,7 +1281,6 @@ func main() {
 							return;
 						}
 					}
-					
 					var emptyEl = document.querySelector('.empty-state');
 					var cartList = document.querySelector('#pos-cart-list');
 					if (cartList && (emptyEl || cartList.children.length === 0)) {
@@ -871,39 +1292,21 @@ func main() {
 				} catch(_) {}
 			}
 
-			var scanScheduled = false;
-			function scheduleScan() {
-				if (scanScheduled) return;
-				scanScheduled = true;
-				setTimeout(function() {
-					scanScheduled = false;
-					scanCartTotal();
-				}, 200);
-			}
-
 			setInterval(scanCartTotal, 500);
-
-			var observerInit = function() {
-				var obs = new MutationObserver(scheduleScan);
-				obs.observe(document.body, { childList: true, subtree: true });
-			};
-
 			if (document.readyState === 'loading') {
-				document.addEventListener('DOMContentLoaded', observerInit);
-			} else {
-				observerInit();
+				document.addEventListener('DOMContentLoaded', scanCartTotal);
 			}
 		})();`)
+
 		w.Navigate(launchURL)
 		w.Run()
 		os.Exit(0)
 	}
 
-	// The external-browser fallback renders the same UI, so it needs the same
-	// autoplay relaxation or the launch chime stays muted until the first click.
+	// External browser fallback
 	cmd := newHiddenCmd("cmd", "/c", "start", "chrome", "--app="+launchURL, "--start-fullscreen", "--autoplay-policy=no-user-gesture-required")
 	if err := cmd.Run(); err != nil {
-		newHiddenCmd("cmd", "/c", "start", "msedge", "--app="+launchURL, "--start-fullscreen", "--autoplay-policy=no-user-gesture-required").Run()
+		_ = newHiddenCmd("cmd", "/c", "start", "msedge", "--app="+launchURL, "--start-fullscreen", "--autoplay-policy=no-user-gesture-required").Run()
 	}
 
 	select {}

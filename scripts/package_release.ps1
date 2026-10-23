@@ -210,6 +210,7 @@ $p86 = ${env:ProgramFiles(x86)}
 $p64 = ${env:ProgramFiles}
 $isccPaths = @(
     "iscc.exe",
+    (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe"),
     (Join-Path $p86 "Inno Setup 6\ISCC.exe"),
     (Join-Path $p64 "Inno Setup 6\ISCC.exe")
 )

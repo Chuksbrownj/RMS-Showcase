@@ -1,6 +1,9 @@
 package server
 
 import (
+	"archive/zip"
+	"bytes"
+	"io/fs"
 	"net/http"
 	"strings"
 	"time"
@@ -49,6 +52,42 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	app.Get("/icon-512.png", servePWAAsset("icon-512.png", "image/png"))
 
 	appVersion := time.Now().Format("20060102150405")
+
+	app.Get("/api/v1/ui/version", func(c *fiber.Ctx) error {
+		return c.JSON(fiber.Map{
+			"version": appVersion,
+			"status":  "ok",
+		})
+	})
+
+	app.Get("/api/v1/ui/bundle", func(c *fiber.Ctx) error {
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		err := fs.WalkDir(frontend.FS, ".", func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			data, err := frontend.FS.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			w, err := zw.Create(path)
+			if err != nil {
+				return err
+			}
+			_, err = w.Write(data)
+			return err
+		})
+		if err != nil {
+			return c.Status(fiber.StatusInternalServerError).SendString(err.Error())
+		}
+		if err := zw.Close(); err != nil {
+			return c.Status(fiber.StatusInternalServerError).SendString(err.Error())
+		}
+		c.Set("Content-Type", "application/zip")
+		c.Set("Content-Disposition", `attachment; filename="rms-ui-bundle.zip"`)
+		return c.Send(buf.Bytes())
+	})
 	serveIndex := func(c *fiber.Ctx) error {
 		file, err := frontend.FS.ReadFile("index.html")
 		if err != nil {

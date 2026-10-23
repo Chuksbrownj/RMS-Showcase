@@ -14,7 +14,8 @@
 // cross-talk between registers) and tablets load screens without the transition
 // animation.
 // v60 — locked in Option 1: Minimalist Slate clean startup.
-const CACHE_NAME = 'rms-pwa-cache-v60';
+// v62 — smart client cache-first for static assets (0ms local load), network-only for API.
+const CACHE_NAME = 'rms-pwa-cache-v62';
 
 const ASSETS = [
   // ── Shell ──────────────────────────────────────────────────────────────────
@@ -147,8 +148,27 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // Network-first: always pick up freshly rebuilt JS/CSS/HTML; fall back to the
-  // cache only when offline.
+  // 1. Static assets (JS, CSS, fonts, icons, sounds): Cache-first with background revalidation.
+  // Delivers instant 0ms screen loading from disk/memory on remote clients & Android tablets.
+  const isStatic = /\.(js|css|png|jpg|jpeg|gif|svg|ico|woff2?|ttf|eot|mp3|wav)(\?.*)?$/i.test(url);
+  if (isStatic) {
+    event.respondWith(
+      caches.match(event.request, { ignoreSearch: false }).then(cached => {
+        const networkFetch = fetch(event.request).then(res => {
+          if (res && res.status === 200 && res.type === 'basic') {
+            const clone = res.clone();
+            caches.open(CACHE_NAME).then(c => c.put(event.request, clone));
+          }
+          return res;
+        }).catch(() => cached);
+
+        return cached || networkFetch;
+      })
+    );
+    return;
+  }
+
+  // 2. Navigation / HTML requests: Stale-while-revalidate / network-first with instant offline fallback
   event.respondWith(
     fetch(event.request, { cache: 'no-store' })
       .then(res => {
@@ -161,7 +181,6 @@ self.addEventListener('fetch', event => {
       .catch(() =>
         caches.match(event.request, { ignoreSearch: true }).then(cached => {
           if (cached) return cached;
-          // Offline fallback for navigation requests → serve cached index.html
           if (
             event.request.mode === 'navigate' ||
             (event.request.headers.get('accept') || '').includes('text/html')

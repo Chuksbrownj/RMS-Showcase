@@ -64,7 +64,7 @@ export function openSettingsTab(tabName) {
 }
 let isEditModalOpen = false;
 let activeEditPrinter = null;
-let selectedGeneralWorkspace = (getWorkspaceId() && getWorkspaceId() !== 'ALL') ? getWorkspaceId() : 'RESTAURANT';
+let selectedGeneralWorkspace = (getWorkspaceId() && getWorkspaceId() !== 'ALL') ? getWorkspaceId() : 'ALL';
 let selectedCfdWorkspace = (getWorkspaceId() && getWorkspaceId() !== 'ALL') ? getWorkspaceId() : 'RESTAURANT';
 
 export async function mountSettings(el) {
@@ -91,11 +91,11 @@ export async function mountSettings(el) {
     }
   } catch (_) {}
 
-  selectedGeneralWorkspace = (getWorkspaceId() && getWorkspaceId() !== 'ALL') ? getWorkspaceId() : (selectedGeneralWorkspace || 'RESTAURANT');
+  selectedGeneralWorkspace = (getWorkspaceId() && getWorkspaceId() !== 'ALL') ? getWorkspaceId() : (selectedGeneralWorkspace || 'ALL');
   selectedCfdWorkspace = (getWorkspaceId() && getWorkspaceId() !== 'ALL') ? getWorkspaceId() : (selectedCfdWorkspace || 'RESTAURANT');
 
   const onWsChanged = () => {
-    selectedGeneralWorkspace = (getWorkspaceId() && getWorkspaceId() !== 'ALL') ? getWorkspaceId() : 'RESTAURANT';
+    selectedGeneralWorkspace = (getWorkspaceId() && getWorkspaceId() !== 'ALL') ? getWorkspaceId() : 'ALL';
     selectedCfdWorkspace = (getWorkspaceId() && getWorkspaceId() !== 'ALL') ? getWorkspaceId() : 'RESTAURANT';
     renderCurrentView(el);
   };
@@ -249,23 +249,25 @@ function renderTabButton(tabId, icon, label) {
 
 function renderGeneralTab() {
   const ws = currentGeneralWorkspace();
-  const g = settingsStore.getGeneral(ws);
-  const bank = settingsStore.getBankDetails(ws);
-  const curSymbol = g.currencySymbol || '₦';
-  const wsLabel = ws === 'BAR_GRILL' ? 'Bar & Grill' : 'Restaurant';
-  const wsBadge = `<span class="chip" style="font-size:10px; padding:2px 8px; background:rgba(34,197,94,0.15); color:#22c55e; font-weight:700; text-transform:uppercase; letter-spacing:0.04em;">• WORKSPACE: ${escapeHtml(wsLabel.toUpperCase())}</span>`;
-  const globalBadge = `<span class="chip" style="font-size:10px; padding:2px 8px; background:rgba(255,184,0,0.15); color:#FFB703; font-weight:700; text-transform:uppercase; letter-spacing:0.04em;">• GLOBAL</span>`;
-  const defaultWsName = ws === 'BAR_GRILL' ? 'UJ Bar & Grill' : 'UJ Kitchen & Bar';
   const activeAppWs = (getWorkspaceId() || '').toUpperCase();
   const isAllView = !activeAppWs || activeAppWs === 'ALL';
+  const curSymbol = settingsStore.getCurrencySymbol() || '₦';
+  const globalBadge = `<span class="chip" style="font-size:10px; padding:2px 8px; background:rgba(255,184,0,0.15); color:#FFB703; font-weight:700; text-transform:uppercase; letter-spacing:0.04em;">• GLOBAL</span>`;
 
-  return `
+  // 1. ALL WORKSPACES — GLOBAL VENUE OVERVIEW
+  if (isAllView && ws === 'ALL') {
+    const restGeneral = settingsStore.getGeneral('RESTAURANT');
+    const restBank = settingsStore.getBankDetails('RESTAURANT');
+    const barGeneral = settingsStore.getGeneral('BAR_GRILL');
+    const barBank = settingsStore.getBankDetails('BAR_GRILL');
+    const globalAddr = restGeneral.address || '123 Main St, City, State';
+
+    return `
     <div style="display:flex; flex-direction:column; gap:24px;">
       
       ${getCurrentUser()?.role === 'SUPERADMIN' ? `
       <div style="background:var(--color-surface-container-low); padding:16px; border-radius:12px; border:1px solid var(--color-surface-container-high);">
         <h3 class="text-headline-sm text-on-surface" style="margin-bottom:8px; display:flex; align-items:center; gap:8px;">
-          
           System Access Links
         </h3>
         <p class="text-body-sm text-on-surface-variant" style="margin-bottom:16px;">Share these links with staff to access the POS system from other devices.</p>
@@ -277,7 +279,7 @@ function renderGeneralTab() {
               <div class="text-body-sm text-on-surface-variant">Use this link for all devices connected to the same Wi-Fi network.</div>
             </div>
             <div style="flex:1; display:flex; gap:8px;">
-              <input id="settings-local-url" type="url" class="settings-input" style="flex:1; font-family:var(--font-mono); font-size:13px;" value="${escapeHtml(g.localAccessUrl || 'http://192.168.137.153:8080')}">
+              <input id="settings-local-url" type="url" class="settings-input" style="flex:1; font-family:var(--font-mono); font-size:13px;" value="${escapeHtml(restGeneral.localAccessUrl || 'http://192.168.137.153:8080')}">
               <button type="button" id="btn-copy-local-url" class="btn btn-secondary" style="padding:0 12px; height:44px;" title="Copy to clipboard">
                 <span class="material-symbols-outlined" style="font-size:20px;">content_copy</span>
               </button>
@@ -290,7 +292,7 @@ function renderGeneralTab() {
               <div class="text-body-sm text-on-surface-variant">Automatically managed by the server. Share this link for internet access.</div>
             </div>
             <div style="flex:1; display:flex; gap:8px;">
-              <input id="settings-remote-url" type="url" class="settings-input" style="flex:1; font-family:var(--font-mono); font-size:13px; background:var(--color-surface-container); color:var(--color-on-surface-variant);" value="${escapeHtml(g.remoteAccessUrl || 'Fetching live Quick Tunnel URL...')}" readonly>
+              <input id="settings-remote-url" type="url" class="settings-input" style="flex:1; font-family:var(--font-mono); font-size:13px; background:var(--color-surface-container); color:var(--color-on-surface-variant);" value="${escapeHtml(restGeneral.remoteAccessUrl || 'Fetching live Quick Tunnel URL...')}" readonly>
               <button type="button" id="btn-copy-remote-url" class="btn btn-secondary" style="padding:0 12px; height:44px;" title="Copy to clipboard">
                 <span class="material-symbols-outlined" style="font-size:20px;">content_copy</span>
               </button>
@@ -303,11 +305,146 @@ function renderGeneralTab() {
       <!-- Header with Workspace Tabs Switcher -->
       <div style="display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:16px;">
         <div>
+          <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px; display:flex; align-items:center; gap:8px;">
+            <span>Store Details & Currency</span>
+            <span class="chip" style="font-size:10px; padding:2px 8px; background:rgba(255,184,0,0.15); color:#FFB703; font-weight:700; text-transform:uppercase;">GLOBAL OVERVIEW</span>
+          </h3>
+          <p class="text-body-sm text-on-surface-variant">Venue-wide currency and network settings. Individual business info, logos, and pre-bill bank details are scoped per operational entity.</p>
+        </div>
+        <div class="general-ws-tabs" style="display:flex; gap:6px; background:var(--color-surface-container-low); padding:4px; border-radius:12px; border:1px solid var(--color-surface-container-high);">
+          <button type="button" class="general-ws-tab-btn general-ws-tab-btn--active" data-ws="ALL"
+            style="display:flex; align-items:center; gap:6px; padding:8px 16px; border-radius:8px; border:none; cursor:pointer; font-size:12px; font-weight:700; background:#FFB703; color:#412d00;">
+            <span>🌐</span> Global
+          </button>
+          <button type="button" class="general-ws-tab-btn" data-ws="RESTAURANT"
+            style="display:flex; align-items:center; gap:6px; padding:8px 16px; border-radius:8px; border:none; cursor:pointer; font-size:12px; font-weight:700; background:transparent; color:var(--color-on-surface-variant);">
+            <span>🍽️</span> Restaurant
+          </button>
+          <button type="button" class="general-ws-tab-btn" data-ws="BAR_GRILL"
+            style="display:flex; align-items:center; gap:6px; padding:8px 16px; border-radius:8px; border:none; cursor:pointer; font-size:12px; font-weight:700; background:transparent; color:var(--color-on-surface-variant);">
+            <span>🍸</span> Bar &amp; Grill
+          </button>
+        </div>
+      </div>
+
+      <!-- Venue Global Settings (Currency & Base Address) -->
+      <div style="background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px; padding:20px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+          <h4 class="text-headline-sm text-on-surface" style="font-size:15px; margin:0; display:flex; align-items:center; gap:8px;">
+            <span>Venue-Wide Settings</span>
+            ${globalBadge}
+          </h4>
+          <span style="font-size:11px; color:var(--color-on-surface-variant);">Applies to all registers, reports, and receipts</span>
+        </div>
+
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px;">
+          <div>
+            <label class="settings-label" style="display:flex; align-items:center; justify-content:space-between; margin-bottom:6px;">
+              <span>Currency Symbol & Code</span>
+              ${globalBadge}
+            </label>
+            <select id="settings-currency" class="settings-input" style="height:44px; margin-top:0px; cursor:pointer; font-weight:600;">
+              ${(CURRENCY_OPTIONS || CONST_CURRENCY_OPTIONS || []).map(c => `
+                <option value="${c.symbol}" ${curSymbol === c.symbol ? 'selected' : ''}>
+                  ${c.label || `${c.symbol} (${c.code} - ${c.name})`}
+                </option>
+              `).join('')}
+            </select>
+          </div>
+          ${renderField('Venue Address', 'settings-address', globalAddr, 'text', '123 Main St, City, State', '', '', '', globalBadge)}
+        </div>
+      </div>
+
+      <!-- Operational Entities Cards Grid -->
+      <div>
+        <div style="margin-bottom:12px;">
+          <h4 class="text-headline-sm text-on-surface" style="font-size:16px; margin:0 0 4px 0;">Operational Entities &amp; Pre-Bill Banking</h4>
+          <p class="text-body-sm text-on-surface-variant" style="margin:0;">Select an operational entity below to configure its store details, phone, logo, and printed bank transfer account:</p>
+        </div>
+
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); gap:16px;">
+          <!-- Restaurant Entity Card -->
+          <div style="background:var(--color-surface); border:1px solid var(--color-surface-container-high); border-radius:14px; padding:20px; display:flex; flex-direction:column; justify-content:space-between; gap:16px; box-shadow:0 2px 8px rgba(0,0,0,0.04);">
+            <div>
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+                <span style="font-size:18px; font-weight:800; color:var(--color-on-surface); display:flex; align-items:center; gap:8px;">
+                  <span>🍽️</span> Restaurant
+                </span>
+                <span class="chip" style="font-size:10px; padding:2px 8px; background:rgba(34,197,94,0.15); color:#22c55e; font-weight:700;">WORKSPACE: RESTAURANT</span>
+              </div>
+              <div style="display:flex; flex-direction:column; gap:8px; font-size:13px; color:var(--color-on-surface-variant);">
+                <div><strong>Store Name:</strong> <span style="color:var(--color-on-surface); font-weight:600;">${escapeHtml(restGeneral.businessName || 'UJ Kitchen & Bar')}</span></div>
+                <div><strong>Phone:</strong> ${escapeHtml(restGeneral.phone || 'Not set')}</div>
+                <div><strong>Email:</strong> ${escapeHtml(restGeneral.email || 'Not set')}</div>
+                <div style="padding-top:8px; border-top:1px dashed var(--color-surface-container-high);">
+                  <div style="font-size:11px; text-transform:uppercase; font-weight:700; color:var(--color-on-surface); margin-bottom:2px;">Pre-Bill Bank Account:</div>
+                  <div style="color:var(--color-on-surface); font-weight:600;">${escapeHtml(restBank.bankName || 'No bank set')} — ${escapeHtml(restBank.accountNumber || 'No account #')}</div>
+                  <div style="font-size:11px;">(${escapeHtml(restBank.accountName || 'UJ Kitchen & Bar Ltd')})</div>
+                </div>
+              </div>
+            </div>
+            <button type="button" class="btn btn-secondary general-ws-tab-btn" data-ws="RESTAURANT" style="width:100%; justify-content:center; gap:8px; font-weight:700; height:42px;">
+              <span>✏️</span> Configure Restaurant Entity ➔
+            </button>
+          </div>
+
+          <!-- Bar & Grill Entity Card -->
+          <div style="background:var(--color-surface); border:1px solid var(--color-surface-container-high); border-radius:14px; padding:20px; display:flex; flex-direction:column; justify-content:space-between; gap:16px; box-shadow:0 2px 8px rgba(0,0,0,0.04);">
+            <div>
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+                <span style="font-size:18px; font-weight:800; color:var(--color-on-surface); display:flex; align-items:center; gap:8px;">
+                  <span>🍸</span> Bar &amp; Grill
+                </span>
+                <span class="chip" style="font-size:10px; padding:2px 8px; background:rgba(34,197,94,0.15); color:#22c55e; font-weight:700;">WORKSPACE: BAR_GRILL</span>
+              </div>
+              <div style="display:flex; flex-direction:column; gap:8px; font-size:13px; color:var(--color-on-surface-variant);">
+                <div><strong>Store Name:</strong> <span style="color:var(--color-on-surface); font-weight:600;">${escapeHtml(barGeneral.businessName || 'UJ Bar & Grill')}</span></div>
+                <div><strong>Phone:</strong> ${escapeHtml(barGeneral.phone || 'Not set')}</div>
+                <div><strong>Email:</strong> ${escapeHtml(barGeneral.email || 'Not set')}</div>
+                <div style="padding-top:8px; border-top:1px dashed var(--color-surface-container-high);">
+                  <div style="font-size:11px; text-transform:uppercase; font-weight:700; color:var(--color-on-surface); margin-bottom:2px;">Pre-Bill Bank Account:</div>
+                  <div style="color:var(--color-on-surface); font-weight:600;">${escapeHtml(barBank.bankName || 'No bank set')} — ${escapeHtml(barBank.accountNumber || 'No account #')}</div>
+                  <div style="font-size:11px;">(${escapeHtml(barBank.accountName || 'UJ Bar & Grill Ltd')})</div>
+                </div>
+              </div>
+            </div>
+            <button type="button" class="btn btn-secondary general-ws-tab-btn" data-ws="BAR_GRILL" style="width:100%; justify-content:center; gap:8px; font-weight:700; height:42px;">
+              <span>✏️</span> Configure Bar &amp; Grill Entity ➔
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div style="display:flex; align-items:center; gap:12px; padding:14px 16px; background:rgba(251,172,3,0.14); border:1px solid rgba(251,172,3,0.35); border-radius:12px;">
+        <span class="material-symbols-outlined" style="font-size:20px; color:#B45309;">info</span>
+        <span style="font-size:12px; font-weight:600; color:#78350F;">In "All Workspaces" view, currency and access URLs apply globally across the venue. Click any entity card above to edit its specific store name, contact info, logo, and bank account.</span>
+      </div>
+    </div>`;
+  }
+
+  // 2. CONCRETE ENTITY EDITING (RESTAURANT or BAR_GRILL)
+  const g = settingsStore.getGeneral(ws);
+  const bank = settingsStore.getBankDetails(ws);
+  const wsLabel = ws === 'BAR_GRILL' ? 'Bar & Grill' : 'Restaurant';
+  const wsBadge = `<span class="chip" style="font-size:10px; padding:2px 8px; background:rgba(34,197,94,0.15); color:#22c55e; font-weight:700; text-transform:uppercase; letter-spacing:0.04em;">• WORKSPACE: ${escapeHtml(wsLabel.toUpperCase())}</span>`;
+  const defaultWsName = ws === 'BAR_GRILL' ? 'UJ Bar & Grill' : 'UJ Kitchen & Bar';
+
+  return `
+    <div style="display:flex; flex-direction:column; gap:24px;">
+      
+      <!-- Header with Workspace Tabs Switcher -->
+      <div style="display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:16px;">
+        <div>
           <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px;">Store Details & Currency</h3>
           <p class="text-body-sm text-on-surface-variant">Business information, bank details, and logo are scoped per workspace. Currency symbol is global.</p>
         </div>
         ${isAllView ? `
         <div class="general-ws-tabs" style="display:flex; gap:6px; background:var(--color-surface-container-low); padding:4px; border-radius:12px; border:1px solid var(--color-surface-container-high);">
+          <button type="button" class="general-ws-tab-btn ${ws === 'ALL' ? 'general-ws-tab-btn--active' : ''}" data-ws="ALL"
+            style="display:flex; align-items:center; gap:6px; padding:8px 16px; border-radius:8px; border:none; cursor:pointer; font-size:12px; font-weight:700; transition:all 0.15s;
+                   ${ws === 'ALL' ? 'background:#FFB703; color:#412d00;' : 'background:transparent; color:var(--color-on-surface-variant);'}">
+            <span>🌐</span> Global
+          </button>
           <button type="button" class="general-ws-tab-btn ${ws === 'RESTAURANT' ? 'general-ws-tab-btn--active' : ''}" data-ws="RESTAURANT"
             style="display:flex; align-items:center; gap:6px; padding:8px 16px; border-radius:8px; border:none; cursor:pointer; font-size:12px; font-weight:700; transition:all 0.15s;
                    ${ws === 'RESTAURANT' ? 'background:#FFB703; color:#412d00;' : 'background:transparent; color:var(--color-on-surface-variant);'}">
@@ -335,6 +472,26 @@ function renderGeneralTab() {
         </div>
         `)}
       </div>
+
+      ${isAllView ? `
+      <!-- Context Banner showing active entity being edited -->
+      <div style="display:flex; justify-content:space-between; align-items:center; background:rgba(34,197,94,0.08); border:1px solid rgba(34,197,94,0.25); padding:12px 18px; border-radius:12px;">
+        <div style="display:flex; align-items:center; gap:10px;">
+          <span style="font-size:20px;">${ws === 'BAR_GRILL' ? '🍸' : '🍽️'}</span>
+          <div>
+            <div style="font-size:13px; font-weight:800; color:#15803d; text-transform:uppercase; letter-spacing:0.02em;">
+              Editing Operational Entity: ${escapeHtml(wsLabel)}
+            </div>
+            <div style="font-size:11px; color:var(--color-on-surface-variant);">
+              Changes made below apply strictly to ${escapeHtml(wsLabel)}.
+            </div>
+          </div>
+        </div>
+        <button type="button" class="btn btn-sm btn-secondary general-ws-tab-btn" data-ws="ALL" style="font-size:11px; font-weight:700; padding:6px 14px; height:auto; gap:4px;">
+          <span class="material-symbols-outlined" style="font-size:14px;">arrow_back</span> Back to Global Overview
+        </button>
+      </div>
+      ` : ''}
 
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px;">
         ${renderField('Business Name', 'settings-business-name', g.businessName || defaultWsName, 'text', defaultWsName, '', '', '', wsBadge)}
@@ -765,9 +922,9 @@ function currentGeneralWorkspace() {
     if (selectedGeneralWorkspace) {
       return selectedGeneralWorkspace;
     }
-    return 'RESTAURANT';
+    return 'ALL';
   } catch (_) {
-    return 'RESTAURANT';
+    return 'ALL';
   }
 }
 
@@ -3063,19 +3220,21 @@ function collectGeneralFormData(el, targetWorkspace = currentGeneralWorkspace())
   }
 
   // Workspace scoped settings: Business Name, Phone, Email, Bank Name, Account Name, Account Number, Business Logo
-  if (bName !== undefined || phone !== undefined || email !== undefined || logoUrl !== undefined ||
-      bankName !== undefined || accountName !== undefined || accountNumber !== undefined) {
-    settingsStore.updateGeneralForWorkspace(targetWorkspace, {
-      ...(bName !== undefined && { businessName: bName.trim() }),
-      ...(phone !== undefined && { phone: phone.trim() }),
-      ...(email !== undefined && { email: email.trim() }),
-      ...(logoUrl !== undefined && { businessLogo: logoUrl.trim() }),
-      ...(bankName !== undefined || accountName !== undefined || accountNumber !== undefined ? {
-        bankName: bankName !== undefined ? bankName.trim() : undefined,
-        accountName: accountName !== undefined ? accountName.trim() : undefined,
-        accountNumber: accountNumber !== undefined ? accountNumber.trim() : undefined,
-      } : {})
-    });
+  if (targetWorkspace && targetWorkspace !== 'ALL') {
+    if (bName !== undefined || phone !== undefined || email !== undefined || logoUrl !== undefined ||
+        bankName !== undefined || accountName !== undefined || accountNumber !== undefined) {
+      settingsStore.updateGeneralForWorkspace(targetWorkspace, {
+        ...(bName !== undefined && { businessName: bName.trim() }),
+        ...(phone !== undefined && { phone: phone.trim() }),
+        ...(email !== undefined && { email: email.trim() }),
+        ...(logoUrl !== undefined && { businessLogo: logoUrl.trim() }),
+        ...(bankName !== undefined || accountName !== undefined || accountNumber !== undefined ? {
+          bankName: bankName !== undefined ? bankName.trim() : undefined,
+          accountName: accountName !== undefined ? accountName.trim() : undefined,
+          accountNumber: accountNumber !== undefined ? accountNumber.trim() : undefined,
+        } : {})
+      });
+    }
   }
 }
 
