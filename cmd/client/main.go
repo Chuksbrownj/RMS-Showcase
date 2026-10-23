@@ -244,22 +244,108 @@ func (b *BackendConnection) GetActiveURL() (*url.URL, string, string) {
 	return b.activeURL, b.activeRaw, b.mode
 }
 
+func normalizeEndpointURL(raw string, defaultScheme string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if !strings.HasPrefix(raw, "http://") && !strings.HasPrefix(raw, "https://") {
+		if strings.HasPrefix(raw, "192.168.") || strings.HasPrefix(raw, "127.") || strings.HasPrefix(raw, "localhost") || strings.HasPrefix(raw, "10.") || strings.HasPrefix(raw, "172.") {
+			raw = "http://" + raw
+		} else {
+			raw = defaultScheme + "://" + raw
+		}
+	}
+	return strings.TrimRight(raw, "/")
+}
+
+func buildEndpointURL(rawURL string, subpath string) string {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return ""
+	}
+	if !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
+		rawURL = "http://" + rawURL
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return strings.TrimRight(rawURL, "/") + "/" + strings.TrimPrefix(subpath, "/")
+	}
+
+	basePath := strings.TrimRight(u.Path, "/")
+	cleanSub := "/" + strings.TrimPrefix(subpath, "/")
+	u.Path = basePath + cleanSub
+
+	return u.String()
+}
+
+func pingEndpoint(rawURL string, timeout time.Duration) (bool, int64, string) {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return false, 0, "URL is empty"
+	}
+	targetHealth := buildEndpointURL(rawURL, "/api/v1/health")
+	if targetHealth == "" {
+		return false, 0, "Invalid URL format"
+	}
+
+	start := time.Now()
+	c := http.Client{Timeout: timeout}
+
+	resp, err := c.Get(targetHealth)
+	elapsed := time.Since(start).Milliseconds()
+	if err == nil {
+		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			return true, elapsed, ""
+		}
+	}
+
+	// Fallback check on /api/v1/tunnel/status or root in case /health was filtered
+	targetTunnel := buildEndpointURL(rawURL, "/api/v1/tunnel/status")
+	resp2, err2 := c.Get(targetTunnel)
+	elapsed2 := time.Since(start).Milliseconds()
+	if err2 == nil {
+		defer resp2.Body.Close()
+		if resp2.StatusCode == http.StatusOK || resp2.StatusCode == http.StatusUnauthorized {
+			return true, elapsed2, ""
+		}
+		return false, elapsed2, fmt.Sprintf("HTTP %d", resp2.StatusCode)
+	}
+
+	if err != nil {
+		errStr := err.Error()
+		if strings.Contains(errStr, "Client.Timeout") || strings.Contains(errStr, "deadline exceeded") {
+			return false, elapsed, "Connection timed out"
+		}
+		if strings.Contains(errStr, "connect: connection refused") || strings.Contains(errStr, "No connection could be made") {
+			return false, elapsed, "Connection refused (Station offline)"
+		}
+		return false, elapsed, errStr
+	}
+
+	return false, elapsed, fmt.Sprintf("HTTP %d", resp.StatusCode)
+}
+
+func checkEndpoint(targetURL string, timeout time.Duration) bool {
+	ok, _, _ := pingEndpoint(targetURL, timeout)
+	return ok
+}
+
 func (b *BackendConnection) UpdateConfig(lanURL, tunnelURL, name string) {
 	b.mu.Lock()
+	lanURL = strings.TrimSpace(lanURL)
+	tunnelURL = strings.TrimSpace(tunnelURL)
+	name = strings.TrimSpace(name)
+
 	if lanURL != "" {
-		if !strings.HasPrefix(lanURL, "http://") && !strings.HasPrefix(lanURL, "https://") {
-			lanURL = "http://" + lanURL
-		}
-		b.config.LanURL = strings.TrimRight(lanURL, "/")
+		b.config.LanURL = normalizeEndpointURL(lanURL, "http")
 	} else {
 		b.config.LanURL = ""
 	}
 
 	if tunnelURL != "" {
-		if !strings.HasPrefix(tunnelURL, "http://") && !strings.HasPrefix(tunnelURL, "https://") {
-			tunnelURL = "https://" + tunnelURL
-		}
-		b.config.TunnelURL = strings.TrimRight(tunnelURL, "/")
+		b.config.TunnelURL = normalizeEndpointURL(tunnelURL, "https")
 	} else {
 		b.config.TunnelURL = ""
 	}
@@ -272,26 +358,7 @@ func (b *BackendConnection) UpdateConfig(lanURL, tunnelURL, name string) {
 
 	data, _ := json.MarshalIndent(cfgCopy, "", "  ")
 	_ = os.WriteFile(b.configPath, data, 0644)
-	b.checkConnectionOnce()
-}
-
-func checkEndpoint(targetURL string, timeout time.Duration) bool {
-	if targetURL == "" {
-		return false
-	}
-	c := http.Client{Timeout: timeout}
-	resp, err := c.Get(targetURL + "/api/v1/health")
-	if err == nil && resp.StatusCode == http.StatusOK {
-		resp.Body.Close()
-		return true
-	}
-	// Fallback check on /api/v1/tunnel/status or root in case /health was filtered
-	resp2, err2 := c.Get(targetURL + "/api/v1/tunnel/status")
-	if err2 == nil {
-		resp2.Body.Close()
-		return true
-	}
-	return false
+	go b.checkConnectionOnce()
 }
 
 func (b *BackendConnection) checkConnectionOnce() {
@@ -367,7 +434,8 @@ func (b *BackendConnection) syncUIVersionInBackground(serverRaw string) {
 	defer b.versionCheck.Store(false)
 
 	client := http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Get(serverRaw + "/api/v1/ui/version")
+	verURL := buildEndpointURL(serverRaw, "/api/v1/ui/version")
+	resp, err := client.Get(verURL)
 	if err != nil || resp.StatusCode != http.StatusOK {
 		return
 	}
@@ -392,7 +460,8 @@ func (b *BackendConnection) syncUIVersionInBackground(serverRaw string) {
 	log.Printf("[SmartClient] Newer UI detected on server (server=%s, client=%s). Downloading bundle...", verResp.Version, currentVer)
 
 	// Download zip bundle
-	bundleResp, err := client.Get(serverRaw + "/api/v1/ui/bundle")
+	bundleURL := buildEndpointURL(serverRaw, "/api/v1/ui/bundle")
+	bundleResp, err := client.Get(bundleURL)
 	if err != nil || bundleResp.StatusCode != http.StatusOK {
 		log.Printf("[SmartClient] UI bundle download failed: %v", err)
 		return
@@ -492,6 +561,22 @@ func startSmartClientServer(backend *BackendConnection, terminalID string) (int,
 				req.URL.Scheme = targetURL.Scheme
 				req.URL.Host = targetURL.Host
 				req.Host = targetURL.Host
+
+				// Merge query parameters if targetURL has tokens (e.g. ?token=demo-token)
+				if targetURL.RawQuery != "" {
+					targetVals, err := url.ParseQuery(targetURL.RawQuery)
+					if err == nil {
+						origVals := req.URL.Query()
+						for k, vs := range targetVals {
+							if _, exists := origVals[k]; !exists {
+								for _, v := range vs {
+									origVals.Add(k, v)
+								}
+							}
+						}
+						req.URL.RawQuery = origVals.Encode()
+					}
+				}
 			}
 		},
 		ErrorHandler: func(w http.ResponseWriter, req *http.Request, err error) {
@@ -554,6 +639,78 @@ func startSmartClientServer(backend *BackendConnection, terminalID string) (int,
 		})
 	})
 
+	mux.HandleFunc("/client-api/test", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var payload struct {
+			LanURL    string `json:"lan_url"`
+			TunnelURL string `json:"tunnel_url"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+
+		lan := strings.TrimSpace(payload.LanURL)
+		tunnel := strings.TrimSpace(payload.TunnelURL)
+
+		backend.mu.RLock()
+		if lan == "" {
+			lan = backend.config.LanURL
+		}
+		if tunnel == "" {
+			tunnel = backend.config.TunnelURL
+		}
+		backend.mu.RUnlock()
+
+		type EndpointResult struct {
+			URL       string `json:"url"`
+			OK        bool   `json:"ok"`
+			LatencyMs int64  `json:"latency_ms"`
+			Error     string `json:"error"`
+		}
+
+		var lanRes, tunnelRes EndpointResult
+		var wg sync.WaitGroup
+
+		if lan != "" {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				ok, lat, errStr := pingEndpoint(lan, 2500*time.Millisecond)
+				lanRes = EndpointResult{URL: lan, OK: ok, LatencyMs: lat, Error: errStr}
+			}()
+		} else {
+			lanRes = EndpointResult{URL: "", OK: false, Error: "No LAN address entered"}
+		}
+
+		if tunnel != "" {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				ok, lat, errStr := pingEndpoint(tunnel, 4500*time.Millisecond)
+				tunnelRes = EndpointResult{URL: tunnel, OK: ok, LatencyMs: lat, Error: errStr}
+			}()
+		} else {
+			tunnelRes = EndpointResult{URL: "", OK: false, Error: "No Tunnel/Peer address entered"}
+		}
+
+		wg.Wait()
+
+		recMode := "OFFLINE"
+		if lanRes.OK {
+			recMode = "LAN"
+		} else if tunnelRes.OK {
+			recMode = "TUNNEL"
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"lan":              lanRes,
+			"tunnel":           tunnelRes,
+			"recommended_mode": recMode,
+		})
+	})
+
 	mux.HandleFunc("/client-api/config", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -607,31 +764,42 @@ func startSmartClientServer(backend *BackendConnection, terminalID string) (int,
 
 	var modal = document.createElement('div');
 	modal.id = 'rms-smart-client-modal';
-	modal.style.cssText = 'display:none; position:fixed; inset:0; z-index:1000000; background:rgba(0,0,0,0.6); align-items:center; justify-content:center; font-family:sans-serif;';
+	modal.style.cssText = 'display:none; position:fixed; inset:0; z-index:1000000; background:rgba(0,0,0,0.65); backdrop-filter:blur(3px); align-items:center; justify-content:center; font-family:sans-serif;';
 	modal.innerHTML = '<div style="background:#0f172a; color:#f8fafc; border:1px solid #334155; border-radius:16px; width:480px; max-width:92vw; padding:24px; box-shadow:0 12px 32px rgba(0,0,0,0.5);">' +
-		'<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">' +
+		'<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">' +
 			'<h3 style="margin:0; font-size:16px; font-weight:800; display:flex; align-items:center; gap:8px;">⚡ RMS Smart Client Station</h3>' +
-			'<button id="rms-smart-close" style="background:transparent; border:none; color:#94a3b8; font-size:18px; cursor:pointer;">✕</button>' +
+			'<button id="rms-smart-close" style="background:transparent; border:none; color:#94a3b8; font-size:18px; cursor:pointer; padding:4px;">✕</button>' +
 		'</div>' +
-		'<div style="font-size:12px; color:#94a3b8; margin-bottom:16px;">Embedded offline UI loaded locally. Real-time orders and printers synchronize with the central Main Station.</div>' +
+		'<div style="font-size:12px; color:#94a3b8; margin-bottom:16px; line-height:1.4;">Embedded offline UI loaded locally. Real-time orders and printers synchronize with the central Main Station.</div>' +
 		'<div style="margin-bottom:12px;">' +
 			'<label style="display:block; font-size:11px; font-weight:700; text-transform:uppercase; margin-bottom:4px; color:#cbd5e1;">LAN Address (Fast Local Wi-Fi / Ethernet)</label>' +
-			'<input id="rms-input-lan" placeholder="e.g. http://192.168.1.50:8080" style="width:100%; box-sizing:border-box; padding:8px 12px; background:#1e293b; border:1px solid #475569; border-radius:8px; color:#fff; font-size:13px;" />' +
+			'<input id="rms-input-lan" placeholder="e.g. http://192.168.137.23:8080" style="width:100%; box-sizing:border-box; padding:8px 12px; background:#1e293b; border:1px solid #475569; border-radius:8px; color:#fff; font-size:13px; outline:none;" />' +
 		'</div>' +
 		'<div style="margin-bottom:12px;">' +
 			'<label style="display:block; font-size:11px; font-weight:700; text-transform:uppercase; margin-bottom:4px; color:#cbd5e1;">Cloudflare Tunnel Link (Remote / Fallback)</label>' +
-			'<input id="rms-input-tunnel" placeholder="e.g. https://xxxx.trycloudflare.com" style="width:100%; box-sizing:border-box; padding:8px 12px; background:#1e293b; border:1px solid #475569; border-radius:8px; color:#fff; font-size:13px;" />' +
+			'<input id="rms-input-tunnel" placeholder="e.g. https://xxxx.trycloudflare.com or http://192.168.137.171:8083/?token=demo-token" style="width:100%; box-sizing:border-box; padding:8px 12px; background:#1e293b; border:1px solid #475569; border-radius:8px; color:#fff; font-size:13px; outline:none;" />' +
 		'</div>' +
-		'<div style="margin-bottom:16px;">' +
+		'<div style="margin-bottom:14px;">' +
 			'<label style="display:block; font-size:11px; font-weight:700; text-transform:uppercase; margin-bottom:4px; color:#cbd5e1;">Terminal / Register Name</label>' +
-			'<input id="rms-input-name" placeholder="e.g. Bar Register 1" style="width:100%; box-sizing:border-box; padding:8px 12px; background:#1e293b; border:1px solid #475569; border-radius:8px; color:#fff; font-size:13px;" />' +
+			'<input id="rms-input-name" placeholder="e.g. client 1" style="width:100%; box-sizing:border-box; padding:8px 12px; background:#1e293b; border:1px solid #475569; border-radius:8px; color:#fff; font-size:13px; outline:none;" />' +
 		'</div>' +
-		'<div style="display:flex; justify-content:space-between; align-items:center; margin-top:20px;">' +
-			'<button id="rms-smart-recheck" style="padding:8px 16px; border-radius:8px; border:1px solid #475569; background:#334155; color:#fff; font-weight:700; font-size:12px; cursor:pointer;">🔄 Test Connection</button>' +
-			'<button id="rms-smart-save" style="padding:8px 20px; border-radius:8px; border:none; background:#22c55e; color:#052e16; font-weight:800; font-size:12px; cursor:pointer;">Save & Connect</button>' +
+		'<div id="rms-smart-results" style="display:none; margin-bottom:16px; padding:12px; border-radius:8px; background:#1e293b; border:1px solid #334155; font-size:12px;"></div>' +
+		'<div style="display:flex; justify-content:space-between; align-items:center; margin-top:16px; gap:12px;">' +
+			'<button id="rms-smart-recheck" type="button" style="padding:10px 16px; border-radius:8px; border:1px solid #475569; background:#334155; color:#fff; font-weight:700; font-size:12px; cursor:pointer; display:flex; align-items:center; gap:6px; transition:all 0.2s;">🔄 Test Connection</button>' +
+			'<button id="rms-smart-save" type="button" style="padding:10px 22px; border-radius:8px; border:none; background:#22c55e; color:#052e16; font-weight:800; font-size:13px; cursor:pointer; display:flex; align-items:center; gap:6px; transition:all 0.2s;">Save & Connect</button>' +
 		'</div>' +
 	'</div>';
 	document.body.appendChild(modal);
+
+	var isBusy = false;
+
+	function setBusy(busy) {
+		isBusy = busy;
+		var bTest = document.getElementById('rms-smart-recheck');
+		var bSave = document.getElementById('rms-smart-save');
+		if (bTest) bTest.disabled = busy;
+		if (bSave) bSave.disabled = busy;
+	}
 
 	function updateStatus() {
 		fetch('/client-api/status')
@@ -661,6 +829,8 @@ func startSmartClientServer(backend *BackendConnection, terminalID string) (int,
 
 	function openModal(data) {
 		modal.style.display = 'flex';
+		var resBox = document.getElementById('rms-smart-results');
+		if (resBox) resBox.style.display = 'none';
 		if (data) {
 			document.getElementById('rms-input-lan').value = data.lan_url || '';
 			document.getElementById('rms-input-tunnel').value = data.tunnel_url || '';
@@ -670,31 +840,104 @@ func startSmartClientServer(backend *BackendConnection, terminalID string) (int,
 				document.getElementById('rms-input-lan').value = d.lan_url || '';
 				document.getElementById('rms-input-tunnel').value = d.tunnel_url || '';
 				document.getElementById('rms-input-name').value = d.client_name || '';
-			});
+			}).catch(function(){});
 		}
 	}
 
 	pill.onclick = function() { openModal(); };
 	document.getElementById('rms-smart-close').onclick = function() { modal.style.display = 'none'; };
+
 	document.getElementById('rms-smart-recheck').onclick = function() {
-		fetch('/client-api/recheck').then(function(){ setTimeout(updateStatus, 800); });
+		if (isBusy) return;
+		var lan = document.getElementById('rms-input-lan').value.trim();
+		var tunnel = document.getElementById('rms-input-tunnel').value.trim();
+		var resBox = document.getElementById('rms-smart-results');
+		var btn = document.getElementById('rms-smart-recheck');
+
+		setBusy(true);
+		btn.innerHTML = '⏳ Testing...';
+		resBox.style.display = 'block';
+		resBox.innerHTML = '<div style="color:#38bdf8; font-weight:600; display:flex; align-items:center; gap:8px;">⏳ Testing connection to endpoints concurrently...</div>';
+
+		fetch('/client-api/test', {
+			method: 'POST',
+			headers: {'Content-Type': 'application/json'},
+			body: JSON.stringify({lan_url: lan, tunnel_url: tunnel})
+		}).then(function(r) { return r.json(); })
+		.then(function(data) {
+			setBusy(false);
+			btn.innerHTML = '🔄 Test Connection';
+
+			var html = '';
+			if (data.lan && data.lan.url) {
+				if (data.lan.ok) {
+					html += '<div style="display:flex; justify-content:space-between; align-items:center; padding:6px 10px; border-radius:6px; background:rgba(34,197,94,0.15); border:1px solid rgba(34,197,94,0.3); color:#4ade80; margin-bottom:6px;">' +
+						'<span><b>✓ LAN Station Online</b> (' + data.lan.url + ')</span><span style="font-weight:700;">' + data.lan.latency_ms + ' ms</span></div>';
+				} else {
+					html += '<div style="display:flex; justify-content:space-between; align-items:center; padding:6px 10px; border-radius:6px; background:rgba(239,68,68,0.15); border:1px solid rgba(239,68,68,0.3); color:#f87171; margin-bottom:6px;">' +
+						'<span><b>✗ LAN Station Offline</b></span><span style="font-size:11px; max-width:210px; text-align:right; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="' + (data.lan.error || '') + '">' + (data.lan.error || 'Failed') + '</span></div>';
+				}
+			}
+
+			if (data.tunnel && data.tunnel.url) {
+				if (data.tunnel.ok) {
+					html += '<div style="display:flex; justify-content:space-between; align-items:center; padding:6px 10px; border-radius:6px; background:rgba(56,189,248,0.15); border:1px solid rgba(56,189,248,0.3); color:#38bdf8; margin-bottom:6px;">' +
+						'<span><b>✓ Tunnel / Peer Online</b></span><span style="font-weight:700;">' + data.tunnel.latency_ms + ' ms</span></div>';
+				} else {
+					html += '<div style="display:flex; justify-content:space-between; align-items:center; padding:6px 10px; border-radius:6px; background:rgba(239,68,68,0.15); border:1px solid rgba(239,68,68,0.3); color:#f87171; margin-bottom:6px;">' +
+						'<span><b>✗ Tunnel / Peer Offline</b></span><span style="font-size:11px; max-width:210px; text-align:right; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="' + (data.tunnel.error || '') + '">' + (data.tunnel.error || 'Failed') + '</span></div>';
+				}
+			}
+
+			if (data.recommended_mode === 'LAN') {
+				html += '<div style="font-size:11px; color:#22c55e; margin-top:6px; font-weight:700;">✓ Ready to connect via high-speed LAN! Click "Save & Connect".</div>';
+			} else if (data.recommended_mode === 'TUNNEL') {
+				html += '<div style="font-size:11px; color:#38bdf8; margin-top:6px; font-weight:700;">✓ Ready to connect via Tunnel / Fallback! Click "Save & Connect".</div>';
+			} else {
+				html += '<div style="font-size:11px; color:#f87171; margin-top:6px; font-weight:700;">⚠ Both addresses unreachable. Check network, ports, and token.</div>';
+			}
+
+			resBox.innerHTML = html;
+		}).catch(function(err) {
+			setBusy(false);
+			btn.innerHTML = '🔄 Test Connection';
+			resBox.innerHTML = '<div style="color:#ef4444; font-weight:600;">Test error: ' + (err.message || 'Check inputs') + '</div>';
+		});
 	};
+
 	document.getElementById('rms-smart-save').onclick = function() {
+		if (isBusy) return;
 		var lan = document.getElementById('rms-input-lan').value.trim();
 		var tunnel = document.getElementById('rms-input-tunnel').value.trim();
 		var name = document.getElementById('rms-input-name').value.trim();
+		var resBox = document.getElementById('rms-smart-results');
+		var btn = document.getElementById('rms-smart-save');
+
+		setBusy(true);
+		btn.innerHTML = '⏳ Saving...';
+		resBox.style.display = 'block';
+		resBox.innerHTML = '<div style="color:#22c55e; font-weight:700;">✓ Saving connection and linking with Main Station...</div>';
+
 		fetch('/client-api/config', {
 			method: 'POST',
 			headers: {'Content-Type': 'application/json'},
 			body: JSON.stringify({lan_url: lan, tunnel_url: tunnel, client_name: name})
-		}).then(function() {
-			modal.style.display = 'none';
-			setTimeout(updateStatus, 1000);
+		}).then(function(r) { return r.json(); })
+		.then(function() {
+			btn.innerHTML = '✓ Saved!';
+			setTimeout(function() {
+				modal.style.display = 'none';
+				window.location.reload();
+			}, 500);
+		}).catch(function(err) {
+			setBusy(false);
+			btn.innerHTML = 'Save & Connect';
+			resBox.innerHTML = '<div style="color:#ef4444; font-weight:600;">Save error: ' + (err.message || 'Failed') + '</div>';
 		});
 	};
 
 	setInterval(updateStatus, 3000);
-	setTimeout(updateStatus, 500);
+	setTimeout(updateStatus, 400);
 })();
 </script>`
 			if strings.Contains(htmlStr, "</body>") {

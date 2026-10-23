@@ -39,19 +39,22 @@ function buildStaffRoster() {
           shift: shiftStr, 
           pin: e.pin, 
           role: e.role, 
-          id: e.id
+          id: e.id,
+          workspace: e.workspace_id || e.workspace || ''
         };
       });
     }
   } catch (err) {
     console.warn('Failed to load staff from store:', err);
   }
-  // Fallback seed data if store is empty or unavailable
+  // Fallback seed data if store is empty or unavailable (both Bar & Grill and Restaurant)
   return [
-    { name: 'Jenny Wilson',    shift: '08:00 – 16:00', pin: '1234', role: 'WAITER',         id: 'emp_001' },
-    { name: 'Marco Esposito',  shift: '16:00 – 00:00', pin: '5678', role: 'CHEF_BARTENDER', id: 'emp_002' },
-    { name: 'Sam Okafor',      shift: '09:00 – 17:00', pin: '9999', role: 'MANAGER',        id: 'emp_003' },
-    { name: 'Superadmin Root', shift: 'Full Access',    pin: '0000', role: 'SUPERADMIN',     id: 'emp_004' },
+    { name: 'Jenny Wilson',    shift: '08:00 – 16:00', pin: '1234', role: 'WAITER',         id: 'emp_001', workspace: 'BAR_GRILL' },
+    { name: 'Marco Esposito',  shift: '16:00 – 00:00', pin: '5678', role: 'CHEF_BARTENDER', id: 'emp_002', workspace: 'BAR_GRILL' },
+    { name: 'David Adebayo',   shift: '08:00 – 16:00', pin: '2468', role: 'WAITER',         id: 'emp_005', workspace: 'RESTAURANT' },
+    { name: 'Amara Chioma',    shift: '12:00 – 20:00', pin: '1357', role: 'CHEF_BARTENDER', id: 'emp_006', workspace: 'RESTAURANT' },
+    { name: 'Sam Okafor',      shift: '09:00 – 17:00', pin: '9999', role: 'MANAGER',        id: 'emp_003', workspace: 'GLOBAL' },
+    { name: 'Superadmin Root', shift: 'Full Access',    pin: '0000', role: 'SUPERADMIN',     id: 'emp_004', workspace: 'GLOBAL' },
   ];
 }
 
@@ -496,7 +499,7 @@ export function getPin() {
   return pin;
 }
 
-function showAdminOverrideModal(el) {
+async function showAdminOverrideModal(el) {
   const overlay = document.createElement('div');
   overlay.className = 'modal-backdrop';
   overlay.style.position = 'fixed';
@@ -515,15 +518,58 @@ function showAdminOverrideModal(el) {
   modal.style.border = '1px solid var(--color-surface-container-high)';
   modal.style.borderRadius = 'var(--radius-xl)';
   modal.style.padding = '24px';
-  modal.style.maxWidth = '380px';
+  modal.style.maxWidth = '420px';
   modal.style.width = '100%';
   modal.style.boxShadow = 'var(--shadow-modal)';
 
+  // Sync latest staff roster from server so all Restaurant and Bar & Grill staff appear
+  try {
+    await staffStore.syncPublicRoster();
+  } catch (_) {}
+
+  function normalizeWs(w) {
+    const s = String(w || '').toUpperCase().trim();
+    if (s.includes('BAR') || s.includes('GRILL')) return 'BAR_GRILL';
+    if (s.includes('REST')) return 'RESTAURANT';
+    if (!s || s === 'GLOBAL' || s === 'ALL') return 'GLOBAL';
+    return s;
+  }
+
   const currentRoster = buildStaffRoster();
-  const overrideCandidates = currentRoster.filter(s => String(s.role || '').toUpperCase() !== 'SUPERADMIN');
+  let allCandidates = currentRoster.filter(s => String(s.role || '').toUpperCase() !== 'SUPERADMIN');
+  if (allCandidates.length === 0) {
+    allCandidates = [
+      { name: 'Jenny Wilson',    role: 'WAITER',         id: 'emp_001', workspace: 'BAR_GRILL' },
+      { name: 'Marco Esposito',  role: 'CHEF_BARTENDER', id: 'emp_002', workspace: 'BAR_GRILL' },
+      { name: 'David Adebayo',   role: 'WAITER',         id: 'emp_005', workspace: 'RESTAURANT' },
+      { name: 'Amara Chioma',    role: 'CHEF_BARTENDER', id: 'emp_006', workspace: 'RESTAURANT' },
+      { name: 'Sam Okafor',      role: 'MANAGER',        id: 'emp_003', workspace: 'GLOBAL' },
+    ];
+  }
+
+  function renderOptions(wsFilter = 'ALL') {
+    const list = allCandidates.filter(s => {
+      if (wsFilter === 'ALL') return true;
+      const sws = normalizeWs(s.workspace);
+      if (sws === 'GLOBAL') return true;
+      return sws === wsFilter;
+    });
+
+    if (list.length === 0) {
+      return '<option value="" disabled selected>No staff in this workspace</option>';
+    }
+
+    return list.map(s => {
+      const sws = normalizeWs(s.workspace);
+      const wsTag = sws === 'BAR_GRILL' ? '🍸 Bar & Grill' :
+                    sws === 'RESTAURANT' ? '🍽️ Restaurant' :
+                    '🌐 Both / Global';
+      return `<option value="${s.id}">${s.name} (${s.role}) — ${wsTag}</option>`;
+    }).join('');
+  }
 
   modal.innerHTML = `
-    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
       <div style="display:flex; align-items:center; gap:8px;">
         <span class="material-symbols-outlined" style="color:var(--color-primary); font-size:24px;">vpn_key</span>
         <h3 style="font-size:17px; font-weight:700; color:var(--color-on-surface); margin:0;">Superadmin Override</h3>
@@ -533,16 +579,30 @@ function showAdminOverrideModal(el) {
       </button>
     </div>
 
-    <p style="font-size:12px; color:var(--color-on-surface-variant); margin-bottom:16px;">
-      Manual clock-in when fingerprint hardware is offline or unreadable.
+    <p style="font-size:12px; color:var(--color-on-surface-variant); margin-bottom:14px; line-height:1.4;">
+      Manual clock-in for both <b>Restaurant</b> and <b>Bar &amp; Grill</b> staff when fingerprint hardware is offline.
     </p>
+
+    <!-- Workspace Tabs Filter -->
+    <div style="margin-bottom:12px;">
+      <label style="display:block; font-size:10px; font-weight:700; text-transform:uppercase; letter-spacing:0.04em; color:var(--color-on-surface-variant); margin-bottom:6px;">Workspace Filter</label>
+      <div style="display:flex; gap:6px; background:var(--color-surface-container-high); padding:3px; border-radius:8px;">
+        <button type="button" class="override-ws-tab-btn" data-ws="ALL" style="flex:1; border:none; border-radius:6px; padding:6px 4px; font-size:11px; font-weight:700; cursor:pointer; background:var(--color-primary); color:var(--color-on-primary); transition:all 0.15s;">
+          All Staff
+        </button>
+        <button type="button" class="override-ws-tab-btn" data-ws="RESTAURANT" style="flex:1; border:none; border-radius:6px; padding:6px 4px; font-size:11px; font-weight:700; cursor:pointer; background:transparent; color:var(--color-on-surface-variant); transition:all 0.15s;">
+          🍽️ Restaurant
+        </button>
+        <button type="button" class="override-ws-tab-btn" data-ws="BAR_GRILL" style="flex:1; border:none; border-radius:6px; padding:6px 4px; font-size:11px; font-weight:700; cursor:pointer; background:transparent; color:var(--color-on-surface-variant); transition:all 0.15s;">
+          🍸 Bar &amp; Grill
+        </button>
+      </div>
+    </div>
 
     <div style="margin-bottom:14px;">
       <label style="display:block; font-size:11px; font-weight:600; text-transform:uppercase; color:var(--color-on-surface-variant); margin-bottom:6px;">Staff Member</label>
-      <select id="override-staff-select" class="form-input" style="width:100%; height:42px; border-radius:8px; padding:0 12px; background:var(--color-surface-container-high); color:var(--color-on-surface); border:1px solid var(--color-surface-variant); font-size:14px;">
-        ${overrideCandidates.length > 0 ? overrideCandidates.map(s => `
-          <option value="${s.id}">${s.name} (${s.role})</option>
-        `).join('') : '<option value="" disabled selected>No eligible staff available</option>'}
+      <select id="override-staff-select" class="form-input" style="width:100%; height:44px; border-radius:8px; padding:0 12px; background:var(--color-surface-container-high); color:var(--color-on-surface); border:1px solid var(--color-surface-variant); font-size:13px;">
+        ${renderOptions('ALL')}
       </select>
     </div>
 
@@ -559,6 +619,19 @@ function showAdminOverrideModal(el) {
 
   overlay.appendChild(modal);
   document.body.appendChild(overlay);
+
+  const selectEl = modal.querySelector('#override-staff-select');
+  modal.querySelectorAll('.override-ws-tab-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const targetWs = btn.dataset.ws;
+      modal.querySelectorAll('.override-ws-tab-btn').forEach(b => {
+        const isActive = b.dataset.ws === targetWs;
+        b.style.background = isActive ? 'var(--color-primary)' : 'transparent';
+        b.style.color = isActive ? 'var(--color-on-primary)' : 'var(--color-on-surface-variant)';
+      });
+      selectEl.innerHTML = renderOptions(targetWs);
+    });
+  });
 
   const close = () => overlay.remove();
   modal.querySelector('.modal-close-btn').addEventListener('click', close);

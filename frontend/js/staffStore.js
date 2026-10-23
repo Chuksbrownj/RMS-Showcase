@@ -913,7 +913,7 @@ class StaffStore {
   }
 
   getActiveEmployees() {
-    return this.state.employees.filter(e => e.status === 'active');
+    return this.state.employees.filter(e => !e.status || e.status === 'active');
   }
 
   getEmployeeById(id) {
