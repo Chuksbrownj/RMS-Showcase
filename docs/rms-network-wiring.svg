@@ -1,0 +1,238 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="1200" viewBox="0 0 1800 1200">
+  <defs>
+    <style>
+      .title { font-family: 'Segoe UI', Arial, sans-serif; font-size: 30px; font-weight: 800; fill: #0f172a; }
+      .subtitle { font-family: 'Segoe UI', Arial, sans-serif; font-size: 15px; fill: #475569; }
+      .location { font-family: 'Segoe UI', Arial, sans-serif; font-size: 18px; font-weight: 800; fill: #0f172a; letter-spacing: .5px; }
+      .box-title { font-family: 'Segoe UI', Arial, sans-serif; font-size: 18px; font-weight: 800; fill: #0f172a; }
+      .box-sub { font-family: 'Segoe UI', Arial, sans-serif; font-size: 13px; font-weight: 600; fill: #334155; }
+      .small { font-family: 'Segoe UI', Arial, sans-serif; font-size: 12px; fill: #475569; }
+      .tiny { font-family: 'Segoe UI', Arial, sans-serif; font-size: 11px; fill: #64748b; }
+      .label { font-family: 'Segoe UI', Arial, sans-serif; font-size: 13px; font-weight: 700; fill: #1e293b; }
+      .footer-title { font-family: 'Segoe UI', Arial, sans-serif; font-size: 17px; font-weight: 800; fill: #ffffff; }
+      .footer { font-family: 'Segoe UI', Arial, sans-serif; font-size: 13px; fill: #e2e8f0; }
+      .legend { font-family: 'Segoe UI', Arial, sans-serif; font-size: 12px; font-weight: 600; fill: #334155; }
+      .box { fill: #ffffff; stroke: #334155; stroke-width: 2; }
+      .box-blue { fill: #eff6ff; stroke: #2563eb; stroke-width: 2; }
+      .box-green { fill: #ecfdf5; stroke: #059669; stroke-width: 2; }
+      .box-purple { fill: #f5f3ff; stroke: #7c3aed; stroke-width: 2; }
+      .box-orange { fill: #fff7ed; stroke: #ea580c; stroke-width: 2; }
+      .box-cyan { fill: #ecfeff; stroke: #0891b2; stroke-width: 2; }
+      .panel { fill: #ffffff; fill-opacity: .55; stroke: #94a3b8; stroke-width: 2; stroke-dasharray: 8 8; }
+      .eth { stroke: #2563eb; stroke-width: 3.5; fill: none; stroke-linejoin: round; stroke-linecap: round; }
+      .usb { stroke: #16a34a; stroke-width: 3.5; fill: none; stroke-dasharray: 9 7; stroke-linejoin: round; stroke-linecap: round; }
+      .bt { stroke: #9333ea; stroke-width: 3.5; fill: none; stroke-dasharray: 5 8; stroke-linejoin: round; stroke-linecap: round; }
+      .wifi { stroke: #0d9488; stroke-width: 2.5; fill: none; stroke-dasharray: 3 7; stroke-linejoin: round; stroke-linecap: round; }
+      .outdoor { stroke: #ea580c; stroke-width: 9; fill: none; stroke-linecap: round; }
+      .outdoor-inner { stroke: #ffffff; stroke-width: 2; fill: none; stroke-dasharray: 10 10; stroke-linecap: round; }
+      .dot { fill: #ffffff; stroke: #1e293b; stroke-width: 2; }
+      .spd { fill: #ffedd5; stroke: #c2410c; stroke-width: 2; }
+    </style>
+  </defs>
+
+  <rect width="1800" height="1200" fill="#f8fafc"/>
+
+  <!-- Header -->
+  <text x="40" y="42" class="title">RMS POS — Complete Wired Network &amp; Printer Diagram</text>
+  <text x="40" y="70" class="subtitle">One router + core switch + wired APs. Printers stay local to their EPOS. Tablets use WiFi; grill printer is wired LAN.</text>
+
+  <!-- Legend -->
+  <g transform="translate(1090, 22)">
+    <rect x="0" y="0" width="670" height="58" rx="10" fill="#ffffff" stroke="#cbd5e1"/>
+    <line x1="18" y1="20" x2="52" y2="20" class="eth"/>
+    <text x="60" y="25" class="legend">Cat6 Ethernet</text>
+    <line x1="170" y1="20" x2="204" y2="20" class="usb"/>
+    <text x="212" y="25" class="legend">USB</text>
+    <line x1="270" y1="20" x2="304" y2="20" class="bt"/>
+    <text x="312" y="25" class="legend">Bluetooth</text>
+    <line x1="400" y1="20" x2="434" y2="20" class="outdoor"/>
+    <text x="442" y="25" class="legend">Outdoor link</text>
+    <line x1="550" y1="20" x2="584" y2="20" class="wifi"/>
+    <text x="592" y="25" class="legend">WiFi</text>
+    <text x="18" y="46" class="tiny">Solid blue = Cat6 copper · Green dashed = USB · Purple dashed = Bluetooth · Orange = 90 m outdoor Cat6</text>
+  </g>
+
+  <!-- Location panels -->
+  <rect x="36" y="96" width="838" height="914" rx="18" class="panel"/>
+  <rect x="926" y="96" width="838" height="914" rx="18" class="panel"/>
+  <text x="58" y="126" class="location">LOCATION 1 — RESTAURANT / KITCHEN</text>
+  <text x="948" y="130" class="location">LOCATION 2 — BAR &amp; GRILL (≈ 90 m away)</text>
+
+  <!-- Internet cloud -->
+  <g transform="translate(0,24)">
+    <path d="M 115 178
+             C 105 178 98 170 98 160
+             C 98 150 106 142 116 142
+             C 120 128 134 120 148 120
+             C 164 120 178 130 182 146
+             C 196 146 208 156 208 170
+             C 208 184 196 194 182 194
+             L 115 194
+             C 106 194 98 188 98 180
+             C 98 178 102 178 115 178 Z"
+          fill="#e0f2fe" stroke="#0284c7" stroke-width="2"/>
+    <text x="153" y="166" text-anchor="middle" class="box-sub">4G / Internet</text>
+  </g>
+  <line x1="153" y1="218" x2="153" y2="252" class="eth"/>
+  <circle cx="153" cy="252" r="5" class="dot"/>
+
+  <!-- Airtel router -->
+  <rect x="70" y="252" width="300" height="118" rx="14" class="box-blue"/>
+  <text x="90" y="282" class="box-title">AIRTEL 4G ROUTER</text>
+  <text x="90" y="307" class="box-sub">LAN IP: 192.168.10.1</text>
+  <text x="90" y="329" class="box-sub">DHCP ON — the only DHCP server</text>
+  <text x="90" y="351" class="small">WiFi for restaurant tablets (5 GHz)</text>
+
+  <!-- Core switch -->
+  <rect x="470" y="230" width="300" height="200" rx="14" class="box-green"/>
+  <text x="490" y="262" class="box-title">CORE SWITCH</text>
+  <text x="490" y="286" class="box-sub">5-port Gigabit</text>
+  <text x="490" y="306" class="tiny">Recommended: add a 2nd 5-port Gigabit switch</text>
+  <text x="490" y="334" class="small">P1   Airtel router</text>
+  <text x="490" y="354" class="small">P2   Restaurant EPOS / server</text>
+  <text x="490" y="374" class="small">P3   Outdoor cable → Bar</text>
+  <text x="490" y="394" class="small">P4   Grill printer (LAN)</text>
+  <text x="490" y="414" class="small">P5   Restaurant AP / spare</text>
+
+  <!-- Router to core switch -->
+  <line x1="370" y1="310" x2="470" y2="310" class="eth"/>
+  <text x="385" y="300" class="label">LAN 1</text>
+
+  <!-- Core switch to restaurant EPOS -->
+  <polyline points="470,370 420,370 420,520 380,520" class="eth"/>
+  <text x="426" y="450" class="label">LAN</text>
+
+  <!-- Restaurant EPOS -->
+  <rect x="70" y="450" width="310" height="150" rx="14" class="box-blue"/>
+  <text x="90" y="482" class="box-title">RESTAURANT EPOS</text>
+  <text x="90" y="507" class="box-sub">Windows PC — runs RMS-NATIVE</text>
+  <text x="90" y="531" class="box-sub">Main Server: 192.168.10.10:8080</text>
+  <text x="90" y="554" class="small">Only one server instance may run</text>
+  <text x="90" y="576" class="small">Wire it to the core switch</text>
+
+  <!-- Restaurant printer -->
+  <rect x="70" y="650" width="280" height="120" rx="14" class="box-green"/>
+  <text x="90" y="682" class="box-title">RESTAURANT PRINTER</text>
+  <text x="90" y="707" class="box-sub">USB / local Windows printer</text>
+  <text x="90" y="730" class="box-sub">Role: RECEIPT or KITCHEN</text>
+  <text x="90" y="752" class="small">Address = exact Windows printer name</text>
+
+  <!-- USB server to restaurant printer -->
+  <line x1="210" y1="600" x2="210" y2="650" class="usb"/>
+  <text x="220" y="628" class="label">USB</text>
+
+  <!-- Grill printer -->
+  <rect x="70" y="830" width="310" height="140" rx="14" class="box-orange"/>
+  <text x="90" y="862" class="box-title">GRILL PRINTER</text>
+  <text x="90" y="887" class="box-sub">Role: GRILL</text>
+  <text x="90" y="910" class="box-sub">Preferred: LAN → core switch P4</text>
+  <text x="90" y="933" class="box-sub">Alternative: Bluetooth → server</text>
+  <text x="90" y="955" class="small">LAN IP if used: 192.168.10.32:9100</text>
+
+  <!-- Grill printer LAN (preferred) -->
+  <polyline points="550,430 440,430 440,900 380,900" class="eth"/>
+
+  <!-- Grill printer Bluetooth alternative -->
+  <polyline points="380,560 410,560 410,800 300,800 300,830" class="bt"/>
+
+  <!-- Optional restaurant AP -->
+  <rect x="470" y="650" width="240" height="120" rx="14" class="box-purple"/>
+  <text x="490" y="682" class="box-title">RESTAURANT AP</text>
+  <text x="490" y="707" class="box-sub">Optional — 5 GHz</text>
+  <text x="490" y="730" class="box-sub">For restaurant tablets</text>
+  <text x="490" y="752" class="small">Disable client isolation</text>
+
+  <!-- Core switch to restaurant AP -->
+  <line x1="690" y1="430" x2="690" y2="650" class="eth"/>
+  <text x="700" y="545" class="label">LAN</text>
+
+  <!-- Optional restaurant tablets -->
+  <rect x="470" y="830" width="240" height="120" rx="14" class="box-cyan"/>
+  <text x="490" y="862" class="box-title">RESTAURANT TABLETS</text>
+  <text x="490" y="887" class="box-sub">Optional — WiFi 5 GHz</text>
+  <text x="490" y="910" class="small">Server: http://192.168.10.10:8080</text>
+  <text x="490" y="932" class="small">Airtel WiFi or the AP above</text>
+  <path d="M 560 770 Q 590 790 620 770" class="wifi"/>
+  <path d="M 550 785 Q 590 812 630 785" class="wifi"/>
+  <text x="640" y="795" class="label">WiFi</text>
+
+  <!-- Outdoor link -->
+  <line x1="770" y1="320" x2="1150" y2="320" class="outdoor"/>
+  <line x1="770" y1="320" x2="1150" y2="320" class="outdoor-inner"/>
+  <rect x="820" y="300" width="46" height="40" rx="6" class="spd"/>
+  <text x="843" y="325" text-anchor="middle" class="tiny">SPD</text>
+  <rect x="1054" y="300" width="46" height="40" rx="6" class="spd"/>
+  <text x="1077" y="325" text-anchor="middle" class="tiny">SPD</text>
+  <line x1="843" y1="340" x2="843" y2="358" stroke="#c2410c" stroke-width="2"/>
+  <line x1="835" y1="358" x2="851" y2="358" stroke="#c2410c" stroke-width="2"/>
+  <line x1="838" y1="364" x2="848" y2="364" stroke="#c2410c" stroke-width="2"/>
+  <line x1="1077" y1="340" x2="1077" y2="358" stroke="#c2410c" stroke-width="2"/>
+  <line x1="1069" y1="358" x2="1085" y2="358" stroke="#c2410c" stroke-width="2"/>
+  <line x1="1072" y1="364" x2="1082" y2="364" stroke="#c2410c" stroke-width="2"/>
+  <text x="960" y="366" text-anchor="middle" class="label">90 m OUTDOOR CAT6</text>
+  <text x="960" y="386" text-anchor="middle" class="tiny">surge protector at each building entry — both must be grounded</text>
+  <text x="960" y="404" text-anchor="middle" class="tiny">UV conduit · drip loops · keep total copper run ≤ 100 m</text>
+
+  <!-- Bar switch -->
+  <rect x="1150" y="230" width="300" height="200" rx="14" class="box-green"/>
+  <text x="1170" y="262" class="box-title">BAR SWITCH</text>
+  <text x="1170" y="286" class="box-sub">5-port Gigabit</text>
+  <text x="1170" y="314" class="small">P1   Outdoor from Restaurant</text>
+  <text x="1170" y="334" class="small">P2   Bar AP (LAN port)</text>
+  <text x="1170" y="354" class="small">P3   Bar EPOS</text>
+  <text x="1170" y="374" class="small">P4   Spare / LAN printer</text>
+  <text x="1170" y="394" class="small">P5   Spare</text>
+
+  <!-- Bar AP -->
+  <rect x="1150" y="520" width="250" height="120" rx="14" class="box-purple"/>
+  <text x="1170" y="552" class="box-title">BAR AP ROUTER</text>
+  <text x="1170" y="576" class="box-sub">AP MODE — DHCP OFF</text>
+  <text x="1170" y="598" class="small">5 GHz ch 149 · 2.4 GHz ch 11</text>
+  <text x="1170" y="620" class="small">LAN port → switch P2 (not WAN)</text>
+  <line x1="1250" y1="430" x2="1250" y2="520" class="eth"/>
+  <text x="1260" y="478" class="label">LAN</text>
+
+  <!-- Bar EPOS -->
+  <rect x="1470" y="500" width="250" height="130" rx="14" class="box-blue"/>
+  <text x="1490" y="532" class="box-title">BAR EPOS</text>
+  <text x="1490" y="557" class="box-sub">Windows PC — RMS-Client</text>
+  <text x="1490" y="580" class="box-sub">IP: 192.168.10.20</text>
+  <text x="1490" y="603" class="small">Server: http://192.168.10.10:8080</text>
+  <polyline points="1450,340 1600,340 1600,500" class="eth"/>
+  <text x="1608" y="425" class="label">LAN</text>
+
+  <!-- Bar printer -->
+  <rect x="1470" y="720" width="250" height="120" rx="14" class="box-green"/>
+  <text x="1490" y="752" class="box-title">BAR PRINTER</text>
+  <text x="1490" y="777" class="box-sub">USB / local to Bar EPOS</text>
+  <text x="1490" y="800" class="box-sub">Configure as Remote Proxy</text>
+  <text x="1490" y="822" class="small">Proxy address = Windows printer name</text>
+  <line x1="1595" y1="630" x2="1595" y2="720" class="usb"/>
+  <text x="1605" y="680" class="label">USB</text>
+
+  <!-- Bar tablets -->
+  <rect x="1150" y="820" width="250" height="130" rx="14" class="box-cyan"/>
+  <text x="1170" y="852" class="box-title">BAR TABLETS</text>
+  <text x="1170" y="877" class="box-sub">WiFi 5 GHz — RMS-POS</text>
+  <text x="1170" y="900" class="small">Server: http://192.168.10.10:8080</text>
+  <text x="1170" y="922" class="small">Auto-discovery or manual IP</text>
+  <path d="M 1220 660 Q 1275 630 1330 660" class="wifi"/>
+  <path d="M 1205 680 Q 1275 638 1345 680" class="wifi"/>
+  <text x="1350" y="675" class="label">WiFi</text>
+  <line x1="1275" y1="680" x2="1220" y2="820" class="wifi"/>
+  <line x1="1275" y1="680" x2="1275" y2="820" class="wifi"/>
+  <line x1="1275" y1="680" x2="1330" y2="820" class="wifi"/>
+
+  <!-- Footer -->
+  <rect x="36" y="1035" width="1728" height="130" rx="16" fill="#0f172a"/>
+  <text x="58" y="1065" class="footer-title">IP PLAN &amp; RULES</text>
+  <text x="58" y="1092" class="footer">Router 192.168.10.1  ·  Server/EPOS 192.168.10.10  ·  Bar AP 192.168.10.11  ·  Bar EPOS 192.168.10.20</text>
+  <text x="58" y="1114" class="footer">LAN printers: Restaurant .30  ·  Bar .31  ·  Grill .32 — only if network; USB/BT use Windows printer name or COM port, not an IP.</text>
+  <text x="58" y="1136" class="footer">Tablets 192.168.10.100–149  ·  DHCP pool .150–200  ·  Only one DHCP server (Airtel)  ·  Bar AP = AP mode, DHCP OFF</text>
+  <text x="58" y="1158" class="footer">All clients use http://192.168.10.10:8080  ·  Outdoor copper ≤ 100 m  ·  Ground both Ethernet surge protectors  ·  Put server, switches, APs, EPOS on UPS</text>
+  <text x="1190" y="1092" class="footer">Printing:</text>
+  <text x="1190" y="1114" class="footer">Restaurant printer = local USB/WiFi</text>
+  <text x="1190" y="1136" class="footer">Bar printer = Remote Proxy → Bar EPOS</text>
+  <text x="1190" y="1158" class="footer">Grill printer = GRILL + Grill Item Routing</text>
+</svg>

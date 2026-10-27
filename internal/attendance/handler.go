@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v2"
-	"github.com/google/uuid"
 	"github.com/officialmsc/rms/internal/biometrics"
 	"github.com/officialmsc/rms/internal/models"
 	wshub "github.com/officialmsc/rms/internal/websocket"
@@ -144,24 +143,12 @@ func (h *Handler) ClockIn(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Clock-in failed"})
 	}
 
-	// Genuine first clock-in of the shift — notify management, and tell any open
-	// Staff Management / Salary & Lateness view to redraw immediately instead of
-	// waiting for the superadmin to navigate or refresh.
+	// Genuine first clock-in of the shift — tell any open
+	// Staff Management / Salary & Lateness view to redraw immediately.
+	// Task 3: Bell notifications are reserved exclusively for orders. Staff activities
+	// are recorded in audit logs and omitted from the bell.
 	if h.hub != nil {
 		staffName := h.svc.staffName(req.UserID)
-		msg := staffClockInMessage(staffName, shift.IsLate, shift.LatenessMins)
-		clockNotif := models.Notification{
-			ID:            uuid.NewString(),
-			Type:          "staff",
-			Message:       msg,
-			TargetID:      req.UserID,
-			ActionContext: "view_staff",
-			// The bell belongs to the workspace this employee works in, so a
-			// Bar & Grill clock-in never lands in the Restaurant notification bell.
-			WorkspaceID: h.svc.staffWorkspace(req.UserID),
-			Severity:    "INFO",
-		}
-		h.hub.BroadcastNotification(clockNotif, "MANAGEMENT")
 		if shift.IsLate {
 			h.hub.BroadcastStaffUpdated(fiber.Map{
 				"reason":        "LATE_CLOCK_IN",
@@ -474,6 +461,8 @@ func (h *Handler) ClockInOverride(c *fiber.Ctx) error {
 	}
 
 	// 5. Broadcast real-time events across WebSocket
+	// Task 3: Bell notifications are reserved exclusively for orders.
+	// Staff activities are recorded in audit logs and omitted from the bell.
 	if h.hub != nil {
 		h.hub.BroadcastStaffUpdated(fiber.Map{
 			"reason":          "MANUAL_CLOCK_IN_OVERRIDE",
@@ -483,18 +472,6 @@ func (h *Handler) ClockInOverride(c *fiber.Ctx) error {
 			"override_reason": reason,
 			"shift_id":        shift.ID,
 		})
-
-		clockNotif := models.Notification{
-			ID:            uuid.NewString(),
-			Type:          "staff",
-			Message:       fmt.Sprintf("%s manually clocked in by %s (Reason: %s)", targetStaff.Name, authorName, reason),
-			TargetID:      targetStaff.ID,
-			ActionContext: "view_staff",
-			// Routed to the target employee's own workspace only.
-			WorkspaceID: strings.ToUpper(strings.TrimSpace(targetStaff.WorkspaceID)),
-			Severity:    "INFO",
-		}
-		h.hub.BroadcastNotification(clockNotif, "MANAGEMENT")
 	}
 
 	return c.JSON(fiber.Map{
@@ -601,6 +578,8 @@ func (h *Handler) ClockOutOverride(c *fiber.Ctx) error {
 	}
 
 	// 5. Broadcast real-time events across WebSocket
+	// Task 3: Bell notifications are reserved exclusively for orders.
+	// Staff activities are recorded in audit logs and omitted from the bell.
 	if h.hub != nil {
 		h.hub.BroadcastUserClockedOut(targetStaff.ID)
 
@@ -612,18 +591,17 @@ func (h *Handler) ClockOutOverride(c *fiber.Ctx) error {
 			"override_reason": reason,
 			"shift_id":        shift.ID,
 		})
-
-		clockNotif := models.Notification{
-			ID:            uuid.NewString(),
-			Type:          "staff",
-			Message:       fmt.Sprintf("%s manually clocked out by %s (Reason: %s)", targetStaff.Name, authorName, reason),
-			TargetID:      targetStaff.ID,
-			ActionContext: "view_staff",
-			WorkspaceID:   strings.ToUpper(strings.TrimSpace(targetStaff.WorkspaceID)),
-			Severity:      "INFO",
-		}
-		h.hub.BroadcastNotification(clockNotif, "MANAGEMENT")
 	}
+
+	authorID, _ := c.Locals("user_id").(string)
+	go h.svc.db.RecordAuditLog(
+		authorID,
+		authorName,
+		strings.ToUpper(strings.TrimSpace(targetStaff.WorkspaceID)),
+		"MANUAL_CLOCK_OUT_OVERRIDE",
+		fmt.Sprintf(`{"module":"Staff [Attendance]","target_entity":"Staff: %s","reason":"%s","override_by":"%s"}`, targetStaff.Name, reason, authorName),
+		"MEDIUM",
+	)
 
 	return c.JSON(fiber.Map{
 		"success":     true,

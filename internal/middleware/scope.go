@@ -38,6 +38,11 @@ type UserScope struct {
 
 // CanAccessWorkspace returns true if the user can access the given workspace.
 func (s *UserScope) CanAccessWorkspace(workspaceID string) bool {
+	// Superadmin and Admin have root access across all workspaces
+	if s.Role == models.RoleSuperadmin || s.Role == models.RoleAdmin {
+		return true
+	}
+
 	if s.Role == models.RoleAIAssistant {
 		// ScopeGuard sets IsGlobal=true for the AI assistant — honour it so
 		// that get_order_status calls succeed regardless of which workspace the
@@ -73,8 +78,22 @@ func (s *UserScope) CanAccessWorkspace(workspaceID string) bool {
 		// Kitchen staff can access both workspaces for fulfillment
 		return true
 	}
-	// Workspace-specific roles can only access their assigned workspace
-	return s.WorkspaceScope == workspaceID
+	// Direct match with assigned workspace scope
+	if s.WorkspaceScope == workspaceID {
+		return true
+	}
+
+	// Check role permissions: if the role is allowed to access this workspace
+	perms, ok := models.RolePermissions[s.Role]
+	if ok {
+		for _, allowed := range perms.WorkspaceAccess {
+			if string(allowed) == workspaceID {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 // CanAccessFinancials returns true if the user can access financial data
@@ -85,13 +104,16 @@ func (s *UserScope) CanAccessFinancials() bool {
 	if s.IsKitchen {
 		return false
 	}
+	if s.Role == models.RoleSuperadmin || s.Role == models.RoleAdmin {
+		return true
+	}
 	if s.IsGlobal {
 		return true
 	}
 	// Workspace-scoped management roles (Admin/Manager with a workspace set) can
 	// access financials within their workspace scope.
 	return s.WorkspaceScope != "" &&
-		(s.Role == models.RoleAdmin || s.Role == models.RoleManager)
+		(s.Role == models.RoleAdmin || s.Role == models.RoleSuperadmin || s.Role == models.RoleManager)
 }
 
 // CanManageStaff returns true if the user can manage staff within their scope.
@@ -100,11 +122,14 @@ func (s *UserScope) CanManageStaff() bool {
 	if s.IsKitchen {
 		return false
 	}
+	if s.Role == models.RoleSuperadmin || s.Role == models.RoleAdmin {
+		return true
+	}
 	if s.IsGlobal {
 		return true
 	}
 	return s.WorkspaceScope != "" &&
-		(s.Role == models.RoleAdmin || s.Role == models.RoleManager)
+		(s.Role == models.RoleAdmin || s.Role == models.RoleSuperadmin || s.Role == models.RoleManager)
 }
 
 // CanManageSettings returns true if the user can manage settings within their scope.
@@ -113,15 +138,21 @@ func (s *UserScope) CanManageSettings() bool {
 	if s.IsKitchen {
 		return false
 	}
+	if s.Role == models.RoleSuperadmin || s.Role == models.RoleAdmin {
+		return true
+	}
 	if s.IsGlobal {
 		return true
 	}
 	return s.WorkspaceScope != "" &&
-		(s.Role == models.RoleAdmin || s.Role == models.RoleManager)
+		(s.Role == models.RoleAdmin || s.Role == models.RoleSuperadmin || s.Role == models.RoleManager)
 }
 
 // CanManageInventory returns true if the user can manage inventory.
 func (s *UserScope) CanManageInventory() bool {
+	if s.Role == models.RoleSuperadmin || s.Role == models.RoleAdmin {
+		return true
+	}
 	return s.IsGlobal || s.Role == models.RoleManager
 }
 

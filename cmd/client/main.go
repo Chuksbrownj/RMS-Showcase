@@ -332,30 +332,46 @@ func checkEndpoint(targetURL string, timeout time.Duration) bool {
 	return ok
 }
 
+var (
+	lastAutoDiscoverMu sync.Mutex
+	lastAutoDiscover   time.Time
+)
+
 // autoDiscoverLANStation scans for the active RMS Main Station on the local machine
 // and local network subnet so the client can connect automatically on any system.
+// Bounded to at most once per 60 seconds when completely offline to eliminate hangs and socket leaks.
 func autoDiscoverLANStation(tunnelURL string) string {
-	// 1. Probe local loopback (if client and server run on the same system)
-	for _, cand := range []string{"http://127.0.0.1:8080", "http://localhost:8080"} {
-		if checkEndpoint(cand, 500*time.Millisecond) {
+	lastAutoDiscoverMu.Lock()
+	if !lastAutoDiscover.IsZero() && time.Since(lastAutoDiscover) < 60*time.Second {
+		lastAutoDiscoverMu.Unlock()
+		return ""
+	}
+	lastAutoDiscover = time.Now()
+	lastAutoDiscoverMu.Unlock()
+
+	// 1. Probe local loopback on standard ports (8083 is RMS default, 8080 fallback)
+	for _, cand := range []string{"http://127.0.0.1:8083", "http://localhost:8083", "http://127.0.0.1:8080", "http://localhost:8080"} {
+		if checkEndpoint(cand, 300*time.Millisecond) {
 			return cand
 		}
 	}
 
-	// 2. Probe host IP extracted from Tunnel URL on standard port 8080
+	// 2. Probe host IP extracted from Tunnel URL
 	if tunnelURL != "" {
 		if u, err := url.Parse(tunnelURL); err == nil {
 			host := u.Hostname()
 			if host != "" && host != "127.0.0.1" && host != "localhost" {
-				candidate := fmt.Sprintf("http://%s:8080", host)
-				if checkEndpoint(candidate, 800*time.Millisecond) {
-					return candidate
+				for _, port := range []string{"8083", "8080"} {
+					candidate := fmt.Sprintf("http://%s:%s", host, port)
+					if checkEndpoint(candidate, 500*time.Millisecond) {
+						return candidate
+					}
 				}
 			}
 		}
 	}
 
-	// 3. Concurrently probe the active LAN subnet(s) on port 8080
+	// 3. Probing LAN subnet with a bounded worker pool of 8 workers (avoids spawning 254 goroutines at once)
 	ifaces, err := net.Interfaces()
 	if err == nil {
 		for _, iface := range ifaces {
@@ -378,21 +394,30 @@ func autoDiscoverLANStation(tunnelURL string) string {
 
 				base := fmt.Sprintf("%d.%d.%d", ipv4[0], ipv4[1], ipv4[2])
 				foundCh := make(chan string, 1)
-				var wg sync.WaitGroup
+				jobs := make(chan string, 254)
 
-				for i := 1; i <= 254; i++ {
-					target := fmt.Sprintf("http://%s.%d:8080", base, i)
+				var wg sync.WaitGroup
+				workerCount := 8
+				for w := 0; w < workerCount; w++ {
 					wg.Add(1)
-					go func(urlStr string) {
+					go func() {
 						defer wg.Done()
-						if checkEndpoint(urlStr, 400*time.Millisecond) {
-							select {
-							case foundCh <- urlStr:
-							default:
+						for target := range jobs {
+							if checkEndpoint(target, 250*time.Millisecond) {
+								select {
+								case foundCh <- target:
+								default:
+								}
+								return
 							}
 						}
-					}(target)
+					}()
 				}
+
+				for i := 1; i <= 254; i++ {
+					jobs <- fmt.Sprintf("http://%s.%d:8083", base, i)
+				}
+				close(jobs)
 
 				doneCh := make(chan struct{})
 				go func() {
@@ -404,7 +429,7 @@ func autoDiscoverLANStation(tunnelURL string) string {
 				case found := <-foundCh:
 					return found
 				case <-doneCh:
-				case <-time.After(1500 * time.Millisecond):
+				case <-time.After(2 * time.Second):
 				}
 			}
 		}
@@ -462,7 +487,16 @@ func (b *BackendConnection) checkConnectionOnce() {
 		}
 	}
 
-	// 1b. If configured LAN unreachable or empty, auto-discover live LAN station on local network
+	// 2. Fall back to Tunnel if LAN unreachable
+	if newMode == "OFFLINE" && tunnel != "" && checkEndpoint(tunnel, 3500*time.Millisecond) {
+		if u, err := url.Parse(tunnel); err == nil {
+			newMode = "TUNNEL"
+			newRaw = tunnel
+			newURL = u
+		}
+	}
+
+	// 3. Only if completely OFFLINE (both LAN and Tunnel unavailable), attempt rate-limited LAN auto-discovery
 	if newMode == "OFFLINE" {
 		if discovered := autoDiscoverLANStation(tunnel); discovered != "" {
 			if u, err := url.Parse(discovered); err == nil {
@@ -478,15 +512,6 @@ func (b *BackendConnection) checkConnectionOnce() {
 				_ = os.WriteFile(b.configPath, data, 0644)
 				log.Printf("[SmartClient] Auto-healed LAN Station to live endpoint: %s", discovered)
 			}
-		}
-	}
-
-	// 2. Fall back to Tunnel if LAN unreachable
-	if newMode == "OFFLINE" && tunnel != "" && checkEndpoint(tunnel, 3500*time.Millisecond) {
-		if u, err := url.Parse(tunnel); err == nil {
-			newMode = "TUNNEL"
-			newRaw = tunnel
-			newURL = u
 		}
 	}
 
@@ -981,6 +1006,13 @@ func startSmartClientServer(backend *BackendConnection, terminalID string) (int,
 			bridgeScript := `<script>
 // RMS Smart Client Auto-Bridge & Connection Pill
 (function() {
+	var isInitialCfd = window.location.search.indexOf('cfd') !== -1 || 
+	                   window.location.hash.indexOf('cfd') !== -1 ||
+	                   window.location.pathname.indexOf('cfd') !== -1;
+	if (isInitialCfd) {
+		return; // Never inject or display station pill on Customer Facing Display (CFD)
+	}
+
 	var pill = document.createElement('div');
 	pill.id = 'rms-smart-client-pill';
 	pill.style.cssText = 'position:fixed; top:8px; right:70px; z-index:999999; display:flex; align-items:center; gap:6px; padding:4px 12px; border-radius:20px; font-family:sans-serif; font-size:11px; font-weight:700; cursor:pointer; box-shadow:0 2px 8px rgba(0,0,0,0.25); transition:all 0.3s; user-select:none; background:#1e293b; color:#94a3b8; border:1px solid #334155;';
@@ -1207,6 +1239,36 @@ func startSmartClientServer(backend *BackendConnection, terminalID string) (int,
 		});
 	};
 
+	function updateVisibility() {
+		var isCfd = window.location.search.indexOf('cfd') !== -1 ||
+		            window.location.hash.indexOf('cfd') !== -1 ||
+		            window.location.pathname.indexOf('cfd') !== -1 ||
+		            document.body.getAttribute('data-route') === 'cfd' ||
+		            (document.getElementById('screen-cfd') && document.getElementById('screen-cfd').classList.contains('screen--active'));
+		if (isCfd) {
+			pill.style.display = 'none';
+			modal.style.display = 'none';
+			return;
+		}
+
+		var loginEl = document.getElementById('screen-login');
+		var isLoginPage = loginEl && loginEl.classList.contains('screen--active');
+		var token = localStorage.getItem('token') || localStorage.getItem('rms_auth_token');
+		// When staff is logged in and not on the login screen, hide the floating pill
+		// so it never obstructs the staff member's username or avatar in the top header.
+		if (token && !isLoginPage) {
+			pill.style.display = 'none';
+		} else {
+			pill.style.display = 'flex';
+		}
+	}
+
+	window.openSmartClientModal = function() { openModal(); };
+
+	setInterval(updateVisibility, 400);
+	window.addEventListener('hashchange', updateVisibility);
+	setTimeout(updateVisibility, 100);
+
 	setInterval(updateStatus, 3000);
 	setTimeout(updateStatus, 400);
 })();
@@ -1317,11 +1379,12 @@ func startProxyWebSocketListener(backend *BackendConnection, config ClientConfig
 		}
 
 		log.Printf("[PrinterProxy] Connected to %s", wsURL)
-		sendPrinters(c, config)
+		safeConn := &safeWSConn{conn: c}
+		sendPrinters(safeConn, config)
 
 		done := make(chan struct{})
-		go func(conn *websocket.Conn, done chan struct{}) {
-			ticker := time.NewTicker(10 * time.Second)
+		go func(conn *safeWSConn, done chan struct{}) {
+			ticker := time.NewTicker(30 * time.Second)
 			defer ticker.Stop()
 			for {
 				select {
@@ -1331,7 +1394,7 @@ func startProxyWebSocketListener(backend *BackendConnection, config ClientConfig
 					return
 				}
 			}
-		}(c, done)
+		}(safeConn, done)
 
 		for {
 			_, message, err := c.ReadMessage()
@@ -1350,9 +1413,9 @@ func startProxyWebSocketListener(backend *BackendConnection, config ClientConfig
 			}
 
 			if msg.Type == "PRINTER_DISCOVER_REQUEST" {
-				sendPrinters(c, config)
+				sendPrinters(safeConn, config)
 			} else if msg.Type == "PRINTER_JOB_PROXY" {
-				handlePrintJob(c, msg.Payload)
+				handlePrintJob(safeConn, msg.Payload)
 			}
 		}
 
@@ -1360,7 +1423,18 @@ func startProxyWebSocketListener(backend *BackendConnection, config ClientConfig
 	}
 }
 
-func sendPrinters(c *websocket.Conn, config ClientConfig) {
+type safeWSConn struct {
+	conn *websocket.Conn
+	mu   sync.Mutex
+}
+
+func (s *safeWSConn) WriteJSON(v interface{}) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.conn.WriteJSON(v)
+}
+
+func sendPrinters(c *safeWSConn, config ClientConfig) {
 	printersList, err := printer.ListWindowsPrinters()
 	if err != nil {
 		printersList = []string{}
@@ -1377,7 +1451,7 @@ func sendPrinters(c *websocket.Conn, config ClientConfig) {
 	_ = c.WriteJSON(resp)
 }
 
-func handlePrintJob(c *websocket.Conn, payload json.RawMessage) {
+func handlePrintJob(c *safeWSConn, payload json.RawMessage) {
 	var job struct {
 		JobID       string `json:"job_id"`
 		PrinterName string `json:"printer_name"`
@@ -1484,7 +1558,7 @@ func (g *cartOwnerGate) owns(payloadTerminalID string) bool {
 		return !g.sawTagged
 	}
 	g.sawTagged = true
-	if g.terminalID == "" {
+	if g.terminalID == "" || strings.HasPrefix(g.terminalID, "RMS-CLIENT") {
 		return true
 	}
 	return payloadTerminalID == g.terminalID
@@ -1762,21 +1836,31 @@ func main() {
 
 		w.Init(`(function() {
 			console.log('[RMS-Client] Smart Client local bridge active');
+			var __lastPolePrice = null;
 			window.__pushLocalPoleDisplay = function(price) {
 				if (price === undefined || price === null) return;
 				var pStr = String(price).trim();
 				if (!pStr) pStr = "0.00";
+				// Every cart render and the 500ms total scanner call this function;
+				// suppress repeats so one change means one hardware write.
+				if (pStr === __lastPolePrice) return;
+
+				var sent = false;
 				if (typeof window.updatePoleDisplayPrice === 'function') {
-					try { window.updatePoleDisplayPrice(pStr); } catch(_) {}
+					try { window.updatePoleDisplayPrice(pStr); sent = true; } catch(_) {}
 				}
-				for (var port of [18181, 18182]) {
-					try {
-						fetch('http://127.0.0.1:' + port + '/display?price=' + encodeURIComponent(pStr), {
-							mode: 'no-cors',
-							cache: 'no-store'
-						}).catch(function() {});
-					} catch(_) {}
+				if (!sent) {
+					// Fallback for shell builds without the native bridge.
+					for (var port of [18181, 18182]) {
+						try {
+							fetch('http://127.0.0.1:' + port + '/display?price=' + encodeURIComponent(pStr), {
+								mode: 'no-cors',
+								cache: 'no-store'
+							}).catch(function() {});
+						} catch(_) {}
+					}
 				}
+				__lastPolePrice = pStr;
 			};
 
 			var lastObservedTotal = null;

@@ -26,6 +26,7 @@ import (
 	"github.com/officialmsc/rms/internal/dashboard"
 	"github.com/officialmsc/rms/internal/database"
 	"github.com/officialmsc/rms/internal/diagnostic"
+	"github.com/officialmsc/rms/internal/discovery"
 	"github.com/officialmsc/rms/internal/license"
 	"github.com/officialmsc/rms/internal/logger"
 	"github.com/officialmsc/rms/internal/middleware"
@@ -164,6 +165,7 @@ func main() {
 	xprinterHandler := server.NewXprinterHandler(pRouter)
 
 	dashboardHandler := dashboard.NewHandler(db)
+	dashboardHandler.SetHub(hub)
 	// Peer tunnel supervisor: keeps uj-peer-tunneling.exe alive for the whole
 	// server lifecycle, restarting it whenever it drops.
 	backendPort, _ := strconv.Atoi(cfg.Port)
@@ -254,9 +256,18 @@ func main() {
 	middleware.Register(app)
 	server.RegisterRoutes(app, secService, orderHandler, wsHandler, authHandler, inventoryHandler, staffHandler, settingsHandler, txHandler, printerHandler, xprinterHandler, dashboardHandler, biometricHandler, attendanceHandler, tunnelHandler, notificationHandler, tableHandler, cfSup, diagnosticHandler, aiHandler, licenseHandler, licenseSvc)
 
+	portInt, _ := strconv.Atoi(cfg.Port)
+	if portInt == 0 {
+		portInt = 8080
+	}
+	discServer := discovery.NewServer(portInt, "RMS Main Station", "")
 	if ts := tunnelSup.Status(); ts.AccessURL != "" {
 		log.Printf("[TUNNEL] access link: %s", ts.AccessURL)
 		log.Printf("[TUNNEL] private tunnel: %s", ts.PrivateTunnel)
+		discServer.SetTunnelURL(ts.AccessURL)
+	}
+	if err := discServer.Start(); err != nil {
+		log.Printf("[DISCOVERY] Warning: %v", err)
 	}
 
 	serverErrors := make(chan error, 1)
@@ -298,6 +309,7 @@ func main() {
 			aiCmd.Process.Kill()
 		}
 
+		discServer.Stop()
 		hub.Stop()
 		hub.Wait()
 

@@ -32,23 +32,99 @@ try {
   console.warn('[PosStore] BroadcastChannel not supported:', e);
 }
 
-export function triggerDirectPoleDisplay(displayPrice) {
-  const pStr = String(displayPrice || "0.00").trim();
-  if (typeof window.updatePoleDisplayPrice === 'function') {
-    try { window.updatePoleDisplayPrice(pStr); } catch (_) {}
+// WebSocket CFD updates are coalesced to the newest cart. BroadcastChannel is
+// still immediate, but sending a full cart over the socket on every individual
+// "+" click saturated both the WebView and the server during fast order entry.
+const CFD_WS_THROTTLE_MS = 60;
+let _cfdWsTimer = null;
+let _cfdWsPending = null;
+
+function queueCfdWsMessage(eventType, payload) {
+  _cfdWsPending = { eventType, payload };
+  if (_cfdWsTimer) return;
+  _cfdWsTimer = setTimeout(flushCfdBroadcasts, CFD_WS_THROTTLE_MS);
+}
+
+/** Send the newest queued CFD cart update immediately (used before payment/clear
+ * events so a delayed cart update can never arrive after them). */
+export function flushCfdBroadcasts() {
+  if (_cfdWsTimer) {
+    clearTimeout(_cfdWsTimer);
+    _cfdWsTimer = null;
   }
-  for (const port of [18181, 18182]) {
+  const pending = _cfdWsPending;
+  _cfdWsPending = null;
+  if (!pending) return;
+  try {
+    ws.send({ type: pending.eventType, payload: pending.payload });
+  } catch (e) {
+    console.warn('[PosStore] WebSocket broadcast error:', e);
+  }
+}
+
+let _lastSentPolePrice = null;
+let _lastBridgePolePrice = null;
+let _poleDisplayDebounceTimer = null;
+
+export function triggerDirectPoleDisplay(displayPrice) {
+  const pStr = String(displayPrice || "0.00").trim() || "0.00";
+
+  // 1. Local hardware bridge (native / smart-client shells). Call it at most
+  // once per distinct amount: the shell already coalesces hardware writes.
+  let bridgeSent = false;
+  if (pStr === _lastBridgePolePrice) {
+    bridgeSent = true;
+  } else if (typeof window.__pushLocalPoleDisplay === 'function') {
+    try { window.__pushLocalPoleDisplay(pStr); bridgeSent = true; } catch (_) {}
+  } else if (typeof window.updatePoleDisplayPrice === 'function') {
+    try { window.updatePoleDisplayPrice(pStr); bridgeSent = true; } catch (_) {}
+  }
+  if (bridgeSent) _lastBridgePolePrice = pStr;
+
+  // When the native bridge handled the write, do not also hit three HTTP
+  // endpoints: that duplicated every hardware write and stalled the WebView
+  // under rapid "+" taps.
+  if (bridgeSent) {
+    _lastSentPolePrice = pStr;
+    if (_poleDisplayDebounceTimer) {
+      clearTimeout(_poleDisplayDebounceTimer);
+      _poleDisplayDebounceTimer = null;
+    }
+    return;
+  }
+
+  // 2. Debounce and deduplicate network fallback requests to prevent socket
+  // exhaustion during rapid clicks. Clear any pending timer BEFORE the equality
+  // check so a newer price that matches the last sent one cannot leave an older
+  // price queued on the display.
+  if (_poleDisplayDebounceTimer) {
+    clearTimeout(_poleDisplayDebounceTimer);
+    _poleDisplayDebounceTimer = null;
+  }
+  if (pStr === _lastSentPolePrice) return;
+
+  _poleDisplayDebounceTimer = setTimeout(() => {
+    _poleDisplayDebounceTimer = null;
+    if (pStr === _lastSentPolePrice) return;
+    _lastSentPolePrice = pStr;
+
+    // Hit same-origin RMS server endpoint (handled in router.go)
     try {
-      fetch(`http://127.0.0.1:${port}/display?price=${encodeURIComponent(pStr)}`, {
-        mode: 'no-cors',
+      fetch(`/api/v1/display?price=${encodeURIComponent(pStr)}`, {
+        method: 'GET',
         cache: 'no-store'
       }).catch(() => {});
     } catch (_) {}
-    try {
-      const img = new Image();
-      img.src = `http://127.0.0.1:${port}/display?price=${encodeURIComponent(pStr)}&_t=${Date.now()}`;
-    } catch (_) {}
-  }
+
+    for (const port of [18181, 18182]) {
+      try {
+        fetch(`http://127.0.0.1:${port}/display?price=${encodeURIComponent(pStr)}`, {
+          mode: 'no-cors',
+          cache: 'no-store'
+        }).catch(() => {});
+      } catch (_) {}
+    }
+  }, 120);
 }
 if (typeof window !== 'undefined') {
   window.triggerDirectPoleDisplay = triggerDirectPoleDisplay;
@@ -83,6 +159,10 @@ class PosStore {
 
     ws.on('SETTINGS_UPDATED', (payload) => {
       if (payload && (payload.rms_pos_data || payload.rms_tables_data)) {
+        // If this update was purely rms_pos_data from our own terminal within the last 2.5s, skip echo-resync
+        if (payload.rms_pos_data && !payload.rms_tables_data && (Date.now() - (this._lastOwnSyncTime || 0) < 2500)) {
+          return;
+        }
         this.syncFromBackend().catch(() => {});
       }
     });
@@ -98,15 +178,19 @@ class PosStore {
     // deliberate: the tab shape (table label, workspace, kitchen status, VAT)
     // is derived server-side, and a hand-built local tab is how a terminal ends
     // up showing a total the guest is not actually going to be charged.
-    ws.on('ORDER_CREATED', (payload) => {
-      if (!payload) return;
-      this.syncFromBackend().catch((err) => {
-        console.warn('[PosStore] ORDER_CREATED re-sync failed:', err);
+    const triggerSync = (evtName) => {
+      this.syncFromBackend(true).catch((err) => {
+        console.warn(`[PosStore] ${evtName} re-sync failed:`, err);
       });
-    });
+    };
+
+    ws.on('ORDER_CREATED', () => triggerSync('ORDER_CREATED'));
+    ws.on('ORDER_STATUS_CHANGED', () => triggerSync('ORDER_STATUS_CHANGED'));
+    ws.on('TRANSACTION_RECORDED', () => triggerSync('TRANSACTION_RECORDED'));
+    ws.on('SUBTICKET_UPDATED', () => triggerSync('SUBTICKET_UPDATED'));
   }
 
-  async syncFromBackend() {
+  async syncFromBackend(immediate = false) {
     if (!isAuthenticated() || !getToken()) {
       this.isHydrating = false;
       return;
@@ -116,6 +200,7 @@ class PosStore {
       clearTimeout(this._syncFromBackendTimeout);
     }
 
+    const delay = immediate ? 0 : 60;
     return new Promise((resolve) => {
       this._syncFromBackendTimeout = setTimeout(async () => {
         if (this._activeSyncController) {
@@ -279,7 +364,7 @@ class PosStore {
       });
       resolve();
     }
-  }, 300); // 300ms debounce
+  }, delay);
 });
   }
 
@@ -324,6 +409,7 @@ class PosStore {
            }
          });
 
+         this._lastOwnSyncTime = Date.now();
          await updateSettings({ 
            rms_pos_data: JSON.stringify({ 
              currentOrderNumber: stateToSync.currentOrderNumber, 
@@ -430,10 +516,17 @@ class PosStore {
       // Include workspace so hardware clients (pole display) can filter by workspace
       const workspace = (typeof getWorkspaceId === 'function' ? getWorkspaceId() : '') || '';
 
-      const totals = window.calculateCartTotals(items, null, 0, true);
+      let taxRate = 0;
+      let taxInclusive = false;
+      try {
+        taxRate = Number(settingsStore.getTaxRate()) || 0;
+        taxInclusive = !!settingsStore.isTaxInclusive();
+      } catch (_) { /* settings not ready: fall back to no VAT */ }
+
+      const totals = window.calculateCartTotals(items, null, taxRate, taxInclusive);
       const subtotal = totals.subtotal;
       // Amount due (subtotal - discounts + VAT) — what the rear LED / CFD must show.
-      const grandTotal = this.computeGrandTotal(items);
+      const grandTotal = totals.total;
 
       // terminalId is the pairing key: the CFD window launched from THIS register only
       // accepts broadcasts carrying this exact value, so a colleague's cart on another
@@ -480,9 +573,14 @@ class PosStore {
         : (items && items.length === 0 ? "0.00" : String(grandTotal || "0.00"));
       triggerDirectPoleDisplay(displayPrice);
 
-      // Broadcast to backend via WebSocket for hardware kiosk (pole display) clients
+      // Broadcast to backend via WebSocket for hardware kiosk (pole display) clients.
+      // Cart updates are coalesced; other event types must be delivered immediately.
       try {
-        ws.send({ type: eventType, payload });
+        if (eventType === 'CFD_CART_UPDATE' || eventType === 'CART_UPDATED') {
+          queueCfdWsMessage(eventType, payload);
+        } else {
+          ws.send({ type: eventType, payload });
+        }
       } catch (e) {
         console.warn('[PosStore] WebSocket broadcast error:', e);
       }
@@ -711,13 +809,12 @@ class PosStore {
     this.state.tableDrafts[tbl] = Array.isArray(cart) ? cart : [];
     if (this.getCartStatus(tbl) === 'dispatched') {
       const dispatchedCart = this.state.lastDispatchedCarts?.[tbl];
-      if (dispatchedCart) {
-        const isDirty = !this._isCartEqual(cart, dispatchedCart);
-        if (isDirty) {
-          this.setCartStatus(tbl, 'dirty');
-        }
-      } else {
-        this.setCartStatus(tbl, 'dirty');
+      const isDirty = !dispatchedCart || !this._isCartEqual(cart, dispatchedCart);
+      if (isDirty) {
+        // Set the status directly: setCartStatus() notifies, which would cause a
+        // second full store notification/render for the same click.
+        if (!this.state.cartStatus) this.state.cartStatus = {};
+        this.state.cartStatus[tbl] = 'dirty';
       }
     }
     this._notify();
@@ -1161,7 +1258,6 @@ class PosStore {
     if (!this.state.lastDispatchedCarts) this.state.lastDispatchedCarts = {};
     this.state.lastDispatchedCarts[table] = JSON.parse(JSON.stringify(clonedCart));
     
-    this._save(this.state, true);
     this._notify('CFD_CART_UPDATE', {}, true);
   }
 
@@ -1200,7 +1296,8 @@ class PosStore {
     if (!this.state.lastDispatchedCarts) this.state.lastDispatchedCarts = {};
     this.state.lastDispatchedCarts[actualTable] = JSON.parse(JSON.stringify(cartItems));
     
-    this.setCartStatus(actualTable, 'dispatched');
+    if (!this.state.cartStatus) this.state.cartStatus = {};
+    this.state.cartStatus[actualTable] = 'dispatched';
     this._notify(undefined, undefined, true);
   }
 
@@ -1224,7 +1321,8 @@ class PosStore {
     this.state.tableDrafts[actualTable] = JSON.parse(JSON.stringify(tabData.cart));
     if (!this.state.lastDispatchedCarts) this.state.lastDispatchedCarts = {};
     this.state.lastDispatchedCarts[actualTable] = JSON.parse(JSON.stringify(tabData.cart));
-    this.setCartStatus(actualTable, 'dispatched');
+    if (!this.state.cartStatus) this.state.cartStatus = {};
+    this.state.cartStatus[actualTable] = 'dispatched';
     this._notify(undefined, undefined, true);
     return tabData;
   }
@@ -1253,7 +1351,8 @@ class PosStore {
       if (this.state.tableDrafts) {
         this.state.tableDrafts[table] = [];
       }
-      this.setCartStatus(table, 'new');
+      if (!this.state.cartStatus) this.state.cartStatus = {};
+      this.state.cartStatus[table] = 'new';
     }
 
     if (orderId && Array.isArray(this.state.heldOrders)) {
@@ -1281,7 +1380,12 @@ class PosStore {
     return tab;
   }
 
-  reloadWorkspaceState() {
+  reloadWorkspaceState(newWs) {
+    const ws = newWs || (typeof getWorkspaceId === 'function' ? getWorkspaceId() : null) || null;
+    this.state.orderWorkspace = ws;
+    this.state.editingOrderId = null;
+    this.state.originalTableId = null;
+    this.state.openTabs = {};
     this.state.tableDrafts = {};
     this.state.cartStatus = {};
     
@@ -1295,16 +1399,16 @@ class PosStore {
     this.state.tableDrafts[uniqueId] = [];
     this.state.cartStatus[uniqueId] = 'new';
     
-    this._save();
-    this._notify();
+    this._notify(undefined, undefined, true);
   }
   clearCart() {
     const tbl = this.getCurrentTable();
     if (this.state.tableDrafts) {
       this.state.tableDrafts[tbl] = [];
     }
+    if (!this.state.cartStatus) this.state.cartStatus = {};
     this.state.cartStatus[tbl] = 'new';
-    this._notify(tbl, 'update', true);
+    this._notify('CFD_CART_UPDATE', {}, true);
   }
 
 
@@ -1325,8 +1429,9 @@ class PosStore {
     if (typeof this.clearActiveWalkInKey === 'function') this.clearActiveWalkInKey();
     // 1. Increment order number
     this.state.currentOrderNumber = (this.state.currentOrderNumber || 101) + 1;
-    this.state.orderWorkspace = null;
+    this.state.orderWorkspace = (typeof getWorkspaceId === 'function' ? getWorkspaceId() : null) || null;
     this.state.originalTableId = null;
+    this.state.editingOrderId = null;
 
     // 2. Clear the current table's draft cart
     const tbl = this.getCurrentTable();
@@ -1337,17 +1442,17 @@ class PosStore {
     // 3. Reset table context back to Walk-in defaults
     const uniqueId = `Walk-in-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 1000)}`;
     this.state.currentTable = uniqueId;
+    if (!this.state.tableDrafts) this.state.tableDrafts = {};
     this.state.tableDrafts[uniqueId] = [];
     this.state.guests = 1;
 
     // 4. Clear all table metadata set by the Tables module
     this.state._tableName = 'Walk-in';
     this.state._orderType = 'WALK_IN';
+    if (!this.state.cartStatus) this.state.cartStatus = {};
     this.state.cartStatus[uniqueId] = 'new';
-    this.state.editingOrderId = null;
 
     // 6. Clear Walk-in draft
-    if (!this.state.tableDrafts) this.state.tableDrafts = {};
     this.state.tableDrafts['Walk-in'] = [];
 
     this._notify(undefined, undefined, true);

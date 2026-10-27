@@ -1,6 +1,8 @@
 package server
 
 import (
+	"strings"
+
 	"github.com/gofiber/fiber/v2"
 	"github.com/officialmsc/rms/internal/database"
 	"github.com/officialmsc/rms/internal/middleware"
@@ -24,7 +26,14 @@ func (h *NotificationHandler) ListUnread(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "Unauthorized"})
 	}
 
-	notifications, err := h.db.GetUnreadNotifications(string(userScope.WorkspaceScope), userScope.UserID, string(userScope.Role))
+	ws := string(userScope.WorkspaceScope)
+	if reqWS := strings.TrimSpace(c.Query("workspace")); reqWS != "" {
+		ws = reqWS
+	} else if reqHeaderWS := strings.TrimSpace(c.Get("X-Workspace-ID")); reqHeaderWS != "" {
+		ws = reqHeaderWS
+	}
+
+	notifications, err := h.db.GetUnreadNotifications(ws, userScope.UserID, string(userScope.Role))
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to fetch notifications"})
 	}

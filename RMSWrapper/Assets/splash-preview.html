@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>RMS — Splash Screen Preview</title>
+  <link rel="stylesheet" href="css/tokens.css">
+  <link rel="stylesheet" href="css/splash.css">
+  <style>
+    body {
+      margin: 0;
+      padding: 0;
+      background: #181a20;
+      color: #fff;
+      font-family: 'Outfit', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+    }
+    .preview-dashboard {
+      text-align: center;
+      padding: 40px;
+      background: #20242c;
+      border-radius: 16px;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      box-shadow: 0 10px 40px rgba(0,0,0,0.5);
+      max-width: 440px;
+      width: 90%;
+    }
+    .preview-dashboard h2 {
+      margin-top: 0;
+      color: #ffb703;
+      font-size: 22px;
+    }
+    .preview-dashboard p {
+      color: rgba(255,255,255,0.7);
+      font-size: 14px;
+      line-height: 1.5;
+    }
+    .btn-replay {
+      margin-top: 15px;
+      background: #ffb703;
+      color: #121212;
+      border: none;
+      padding: 12px 24px;
+      font-weight: 700;
+      font-size: 15px;
+      border-radius: 8px;
+      cursor: pointer;
+      transition: background 0.15s, transform 0.15s;
+    }
+    .btn-replay:hover {
+      background: #e0a000;
+      transform: translateY(-1px);
+    }
+  </style>
+</head>
+<body>
+
+  <!-- The Splash Screen Under Test -->
+  <div id="app-splash-screen" class="app-splash-overlay">
+    <div class="splash-card">
+      <div class="splash-logo-container">
+        <img class="splash-logo-img" id="splash-logo" src="img/uj-kitchen-bar-logo.png" alt="UJ Kitchen &amp; Bar">
+      </div>
+      <div class="splash-text-wrap">
+        <h1 class="splash-brand-heading" id="splash-brand-heading">UJ Kitchen &amp; Bar</h1>
+        <p class="splash-tagline" id="splash-tagline">
+          Your home of <span class="highlight">healthy meals</span> and <span class="highlight">premium entertainment</span>
+        </p>
+      </div>
+      <div class="splash-loader-bar">
+        <div class="splash-loader-fill"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Background Content (revealed once splash finishes) -->
+  <div class="preview-dashboard">
+    <h2>App Successfully Loaded!</h2>
+    <p>This is the screen your cashiers see once the splash finishes. Notice how fast and clean the startup felt without frozen delays or stutter.</p>
+    <button class="btn-replay" onclick="window.location.reload()">Replay Startup</button>
+  </div>
+
+  <script src="js/splash.js"></script>
+</body>
+</html>

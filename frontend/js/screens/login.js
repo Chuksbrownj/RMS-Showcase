@@ -81,7 +81,17 @@ function bindAuthenticatedIdentity() {
   return identity;
 }
 
+let activeLoginKeydownHandler = null;
+
+export function cleanupLoginKeyHandler() {
+  if (activeLoginKeydownHandler) {
+    window.removeEventListener('keydown', activeLoginKeydownHandler);
+    activeLoginKeydownHandler = null;
+  }
+}
+
 export function mountLogin(el) {
+  cleanupLoginKeyHandler();
   pin = '';
   isPinAuthenticated = false;
   isSubmitting = false;
@@ -352,6 +362,68 @@ function bindLoginEvents(el) {
     }
   });
 
+  // Physical Keyboard Entry (strictly one number at a time: 0-9, backspace, enter, escape)
+  cleanupLoginKeyHandler();
+
+  const handlePhysicalKey = (e) => {
+    // Ignore key repeat bursts from held keys
+    if (e.repeat) return;
+
+    if (!document.body.contains(el)) {
+      cleanupLoginKeyHandler();
+      return;
+    }
+    const modalOpen = document.querySelector(
+      '.modal-overlay[style*="display: flex"], .modal-overlay[style*="display:flex"], .modal-overlay[style*="display: block"], #rms-confirm-popover'
+    );
+    if (modalOpen && modalOpen.style.display !== 'none') return;
+    if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) {
+      return;
+    }
+
+    if (isSubmitting) return;
+
+    if (e.key >= '0' && e.key <= '9') {
+      e.preventDefault();
+      // Strictly one digit at a time until 4 are complete
+      if (pin.length < PIN_LENGTH) {
+        pin += e.key;
+        updatePinDots(el);
+        if (pin.length === PIN_LENGTH && !isSubmitting) {
+          submitPin();
+        }
+      }
+      return;
+    }
+
+    if (e.key === 'Backspace') {
+      e.preventDefault();
+      if (pin.length > 0) {
+        pin = pin.slice(0, -1);
+        updatePinDots(el);
+      }
+      return;
+    }
+
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      pin = '';
+      updatePinDots(el);
+      return;
+    }
+
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (!isSubmitting && pin.length === PIN_LENGTH) {
+        submitPin();
+      }
+      return;
+    }
+  };
+
+  activeLoginKeydownHandler = handlePhysicalKey;
+  window.addEventListener('keydown', activeLoginKeydownHandler);
+
   // Login Button Submit
   el.querySelector('#login-btn').addEventListener('click', () => {
     if (!isSubmitting) submitPin();
@@ -470,6 +542,7 @@ async function submitPin() {
     }
     
     // Save to global app state and navigate
+    cleanupLoginKeyHandler();
     showToast('Login successful', 'success');
     bindAuthenticatedIdentity();
     

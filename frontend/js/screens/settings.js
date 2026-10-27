@@ -1058,10 +1058,21 @@ function renderMediaLibrary(el, files) {
       try {
         delBtn.disabled = true;
         delBtn.innerHTML = '<span class="material-symbols-outlined" style="font-size:12px; animation:spin 1s linear infinite;">progress_activity</span>';
-        await deleteCFDMedia(fileName, currentSettingsWorkspace());
+        const curWs = currentSettingsWorkspace();
+        await deleteCFDMedia(fileName, curWs);
+
+        // Also clean up any carousel entries referencing this deleted file
+        const existingCarousel = settingsStore.getCFDCarouselImages(curWs);
+        existingCarousel.forEach(img => {
+          if (img.url && (img.url.includes(fileName) || img.fileName === fileName)) {
+            settingsStore.removeCarouselImage(curWs, img.id);
+          }
+        });
+        settingsStore.persistCFD(curWs);
+
         showToast('Media removed from this machine', 'success');
 
-        const updated = await listCFDMedia(currentSettingsWorkspace()).catch(() => ({ files: [] }));
+        const updated = await listCFDMedia(curWs).catch(() => ({ files: [] }));
         renderMediaLibrary(el, updated?.files || []);
       } catch (err) {
         console.error('Failed to delete CFD media:', err);
@@ -1572,7 +1583,7 @@ function renderDiagnosticsTab() {
           <!-- Status Badge -->
           <div style="padding:20px; background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px; display:flex; align-items:center; gap:14px;">
             <div style="position:relative; width:40px; height:40px; display:flex; align-items:center; justify-content:center;">
-              <div style="width:16px; height:16px; border-radius:50%; background:${dotColor}; ${dotPulse}"></div>
+              <div id="diag-status-dot" style="width:16px; height:16px; border-radius:50%; background:${dotColor}; ${dotPulse}"></div>
               <style>
                 @keyframes pulse {
                   0%, 100% { box-shadow: 0 0 0 0 rgba(75, 220, 161, 0.5); }
@@ -1581,8 +1592,8 @@ function renderDiagnosticsTab() {
               </style>
             </div>
             <div>
-              <div style="font-size:15px; font-weight:700; color:var(--color-on-surface);">${statusText}</div>
-              <div style="font-size:11px; color:var(--color-on-surface-variant); margin-top:2px;">WebSocket · ${connectedAgo !== '—' ? `up ${connectedAgo}` : 'Not connected'}</div>
+              <div id="diag-status-text" style="font-size:15px; font-weight:700; color:var(--color-on-surface);">${statusText}</div>
+              <div id="diag-status-subtext" style="font-size:11px; color:var(--color-on-surface-variant); margin-top:2px;">WebSocket · ${connectedAgo !== '—' ? `up ${connectedAgo}` : 'Not connected'}</div>
             </div>
           </div>
 
@@ -1592,7 +1603,7 @@ function renderDiagnosticsTab() {
               <span class="material-symbols-outlined" style="font-size:22px; color:#FFB703;">speed</span>
             </div>
             <div>
-              <div style="font-size:15px; font-weight:700; color:var(--color-on-surface); font-family:var(--font-mono);">${latencyDisplay}</div>
+              <div id="diag-latency-text" style="font-size:15px; font-weight:700; color:var(--color-on-surface); font-family:var(--font-mono);">${latencyDisplay}</div>
               <div style="font-size:11px; color:var(--color-on-surface-variant); margin-top:2px;">Round-trip latency</div>
             </div>
           </div>
@@ -1643,6 +1654,58 @@ function renderDiagnosticsTab() {
 
         <div id="diag-tunnel-status" style="margin-top:16px;">
           <div style="padding:14px 16px; background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px; font-size:12px; color:var(--color-on-surface-variant);">Checking tunnel status…</div>
+        </div>
+      </div>
+
+      <!-- Section 1.75: Main Station Link (Smart Client) -->
+      <div id="section-smart-client-station" style="border-top:1px solid var(--color-surface-container-high); padding-top:24px;">
+        <div style="display:flex; align-items:flex-start; justify-content:space-between; gap:12px;">
+          <div>
+            <div style="display:flex; align-items:center; gap:10px;">
+              <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px;">Main Station Connection (Smart Client)</h3>
+              <span id="diag-smart-badge" style="font-size:11px; font-weight:700; padding:3px 10px; border-radius:20px; display:inline-flex; align-items:center; gap:5px; background:var(--color-surface-container-high); color:var(--color-on-surface-variant); border:1px solid var(--color-surface-container-highest);">
+                <span id="diag-smart-badge-dot" style="width:7px; height:7px; border-radius:50%; background:#f59e0b;"></span>
+                <span id="diag-smart-badge-text">Checking...</span>
+              </span>
+            </div>
+            <p class="text-body-sm text-on-surface-variant">Links the smart client station to the central RMS Main Station for real-time POS, KDS synchronization, and cloud tunnel fallback.</p>
+          </div>
+          <div style="display:flex; gap:8px;">
+            <button id="btn-smart-auto-detect" type="button" class="btn btn-secondary" style="font-size:12px; gap:6px; flex-shrink:0; font-weight:700;">
+              <span class="material-symbols-outlined" style="font-size:16px;">search</span> Auto-Detect
+            </button>
+            <button id="btn-smart-test" type="button" class="btn btn-secondary" style="font-size:12px; gap:6px; flex-shrink:0; font-weight:700;">
+              <span class="material-symbols-outlined" style="font-size:16px;">network_check</span> Test Connection
+            </button>
+          </div>
+        </div>
+
+        <div id="diag-smart-station-card" style="margin-top:16px; padding:16px; background:var(--color-surface-container-low); border:1.5px solid var(--color-surface-container-high); border-radius:12px;">
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px;">
+            <div>
+              <label style="display:block; font-size:11px; font-weight:800; text-transform:uppercase; letter-spacing:0.04em; color:var(--color-on-surface-variant); margin-bottom:6px;">LAN Station Address (Local Network)</label>
+              <input id="diag-smart-input-lan" type="text" placeholder="e.g. http://192.168.137.171:8080 or http://127.0.0.1:8083" style="width:100%; box-sizing:border-box; font-family:var(--font-mono); font-size:12px; padding:8px 12px; background:var(--color-surface-container); border:1px solid var(--color-surface-container-highest); border-radius:8px; color:var(--color-on-surface);" />
+              <div style="font-size:11px; color:var(--color-on-surface-variant); margin-top:4px;">Direct local subnet IP for instant order syncing and printing.</div>
+            </div>
+            <div>
+              <label style="display:block; font-size:11px; font-weight:800; text-transform:uppercase; letter-spacing:0.04em; color:var(--color-on-surface-variant); margin-bottom:6px;">Cloudflare Tunnel / Remote Link (Fallback)</label>
+              <input id="diag-smart-input-tunnel" type="text" placeholder="e.g. https://xxxx.trycloudflare.com or http://192.168.137.171:8083/?token=demo-token" style="width:100%; box-sizing:border-box; font-family:var(--font-mono); font-size:12px; padding:8px 12px; background:var(--color-surface-container); border:1px solid var(--color-surface-container-highest); border-radius:8px; color:var(--color-on-surface);" />
+              <div style="font-size:11px; color:var(--color-on-surface-variant); margin-top:4px;">Encrypted tunnel link when operating off-premises or over mobile hotspot.</div>
+            </div>
+          </div>
+
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-top:16px; padding-top:14px; border-top:1px solid var(--color-surface-container-high); flex-wrap:wrap; gap:12px;">
+            <div style="display:flex; align-items:center; gap:12px;">
+              <label style="font-size:11px; font-weight:800; text-transform:uppercase; letter-spacing:0.04em; color:var(--color-on-surface-variant);">Register Name:</label>
+              <input id="diag-smart-input-name" type="text" placeholder="e.g. Client Register 1" style="width:180px; box-sizing:border-box; font-size:12px; padding:6px 10px; background:var(--color-surface-container); border:1px solid var(--color-surface-container-highest); border-radius:8px; color:var(--color-on-surface);" />
+              <span id="diag-smart-active-endpoint" style="font-size:11px; color:var(--color-on-surface-variant); font-family:var(--font-mono);"></span>
+            </div>
+            <button id="btn-smart-save-connect" type="button" class="btn btn-primary" style="background:#FFB703; color:#1E1200; font-weight:800; font-size:13px; gap:6px;">
+              <span class="material-symbols-outlined" style="font-size:16px;">save</span> Save & Connect
+            </button>
+          </div>
+
+          <div id="diag-smart-feedback" style="display:none; margin-top:12px; padding:10px 14px; border-radius:8px; font-size:12px;"></div>
         </div>
       </div>
 
@@ -3385,12 +3448,36 @@ function subscribeToDiagnostics(el) {
 
 function bindDiagnosticsEvents(el) {
   if (activeTab !== 'diagnostics') return;
+
+  // Real-time WebSocket connection state observer
+  const updateDiagLiveBadge = (d) => {
+    const diag = d || ws.getDiagnostics();
+    const isConn = diag.connected;
+    const dot = el.querySelector('#diag-status-dot');
+    const text = el.querySelector('#diag-status-text');
+    const subtext = el.querySelector('#diag-status-subtext');
+    const latency = el.querySelector('#diag-latency-text');
+    if (dot) {
+      dot.style.background = isConn ? '#4BDCA1' : '#FF5252';
+      dot.style.animation = isConn ? 'pulse 2s infinite' : '';
+    }
+    if (text) text.textContent = isConn ? 'Connected' : 'Disconnected';
+    if (subtext) subtext.textContent = `WebSocket · ${diag.connectedAt ? formatTimeAgo(diag.connectedAt) : 'Not connected'}`;
+    if (latency) latency.textContent = diag.latencyMs !== null ? `${diag.latencyMs}ms` : '—';
+  };
+  ws.on('__diagnostics', updateDiagLiveBadge);
+  ws.on('__connected', updateDiagLiveBadge);
+  ws.on('__disconnected', updateDiagLiveBadge);
+  updateDiagLiveBadge();
+
   // Force Reconnect
   el.querySelector('#btn-force-reconnect')?.addEventListener('click', () => {
     ws.forceReconnect();
     showToast('Reconnecting...', 'info');
-    // Re-render after a short delay to update status
-    setTimeout(() => renderTabPanel(el, 'diagnostics'), 800);
+    setTimeout(() => {
+      updateDiagLiveBadge();
+      renderTabPanel(el, 'diagnostics');
+    }, 400);
   });
 
   // Detect local IP via WebRTC (only once per session)
@@ -3424,6 +3511,7 @@ function bindDiagnosticsEvents(el) {
     }
   });
   loadTunnelStatus(el);
+  loadSmartStationStatus(el);
 
   // Force Sync Pending Orders
   el.querySelector('#btn-force-sync')?.addEventListener('click', async () => {
@@ -3878,6 +3966,196 @@ async function loadTunnelStatus(el) {
         showToast('Copy failed: ' + err.message, 'error');
       }
     });
+  }
+}
+
+async function loadSmartStationStatus(el) {
+  const section = el.querySelector('#section-smart-client-station');
+  if (!section) return;
+
+  const badge = el.querySelector('#diag-smart-badge');
+  const badgeDot = el.querySelector('#diag-smart-badge-dot');
+  const badgeText = el.querySelector('#diag-smart-badge-text');
+  const inputLan = el.querySelector('#diag-smart-input-lan');
+  const inputTunnel = el.querySelector('#diag-smart-input-tunnel');
+  const inputName = el.querySelector('#diag-smart-input-name');
+  const activeEndpoint = el.querySelector('#diag-smart-active-endpoint');
+  const feedback = el.querySelector('#diag-smart-feedback');
+
+  try {
+    const res = await fetch('/client-api/status');
+    if (!res.ok) throw new Error('Not running in client');
+    const data = await res.json();
+
+    if (inputLan) inputLan.value = data.lan_url || '';
+    if (inputTunnel) inputTunnel.value = data.tunnel_url || '';
+    if (inputName) inputName.value = data.client_name || '';
+
+    if (data.mode === 'LAN') {
+      if (badgeDot) badgeDot.style.background = '#22c55e';
+      if (badgeText) badgeText.textContent = 'Main Station (LAN)';
+      if (badge) {
+        badge.style.background = 'rgba(34, 197, 94, 0.15)';
+        badge.style.color = '#4ade80';
+        badge.style.borderColor = 'rgba(34, 197, 94, 0.4)';
+      }
+    } else if (data.mode === 'TUNNEL') {
+      if (badgeDot) badgeDot.style.background = '#38bdf8';
+      if (badgeText) badgeText.textContent = 'Main Station (Tunnel)';
+      if (badge) {
+        badge.style.background = 'rgba(56, 189, 248, 0.15)';
+        badge.style.color = '#38bdf8';
+        badge.style.borderColor = 'rgba(56, 189, 248, 0.4)';
+      }
+    } else {
+      if (badgeDot) badgeDot.style.background = '#ef4444';
+      if (badgeText) badgeText.textContent = 'Station Offline';
+      if (badge) {
+        badge.style.background = 'rgba(239, 68, 68, 0.15)';
+        badge.style.color = '#f87171';
+        badge.style.borderColor = 'rgba(239, 68, 68, 0.4)';
+      }
+    }
+
+    if (activeEndpoint && data.active_url) {
+      activeEndpoint.textContent = `Active: ${data.active_url}`;
+    }
+
+    // Auto-Detect handler
+    el.querySelector('#btn-smart-auto-detect')?.addEventListener('click', async () => {
+      const btn = el.querySelector('#btn-smart-auto-detect');
+      if (btn) btn.disabled = true;
+      if (feedback) {
+        feedback.style.display = 'block';
+        feedback.style.background = 'rgba(56, 189, 248, 0.12)';
+        feedback.style.color = '#38bdf8';
+        feedback.innerHTML = '🔍 Scanning local network for RMS Main Station (port 8083 / 8080)...';
+      }
+      try {
+        const discRes = await fetch('/client-api/discover');
+        const discData = await discRes.json();
+        if (discData.found && discData.url) {
+          if (inputLan) inputLan.value = discData.url;
+          if (feedback) {
+            feedback.style.background = 'rgba(34, 197, 94, 0.12)';
+            feedback.style.color = '#22c55e';
+            feedback.innerHTML = `✓ Found Main Station at <b>${discData.url}</b>!`;
+          }
+          showToast(`Found Main Station: ${discData.url}`, 'success');
+        } else {
+          if (feedback) {
+            feedback.style.background = 'rgba(239, 68, 68, 0.12)';
+            feedback.style.color = '#f87171';
+            feedback.innerHTML = '✗ No Main Station detected on local subnet. Ensure Main Station is running.';
+          }
+          showToast('No Main Station detected automatically', 'warning');
+        }
+      } catch (err) {
+        if (feedback) {
+          feedback.style.background = 'rgba(239, 68, 68, 0.12)';
+          feedback.style.color = '#f87171';
+          feedback.innerHTML = 'Scan error: ' + err.message;
+        }
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
+    // Test handler
+    el.querySelector('#btn-smart-test')?.addEventListener('click', async () => {
+      const btn = el.querySelector('#btn-smart-test');
+      if (btn) btn.disabled = true;
+      if (feedback) {
+        feedback.style.display = 'block';
+        feedback.style.background = 'rgba(56, 189, 248, 0.12)';
+        feedback.style.color = '#38bdf8';
+        feedback.innerHTML = '⏳ Testing connection to LAN & Tunnel endpoints...';
+      }
+      try {
+        const lan = (inputLan?.value || '').trim();
+        const tunnel = (inputTunnel?.value || '').trim();
+        const testRes = await fetch('/client-api/test', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ lan_url: lan, tunnel_url: tunnel })
+        });
+        const testData = await testRes.json();
+        let msg = '';
+        if (testData.lan && testData.lan.ok) {
+          msg += `<div style="color:#22c55e;">✓ LAN (${testData.lan.url}): Connected (${testData.lan.latency_ms}ms)</div>`;
+        } else {
+          msg += `<div style="color:#f87171;">✗ LAN: ${testData.lan?.error || 'Unavailable'}</div>`;
+        }
+        if (testData.tunnel && testData.tunnel.ok) {
+          msg += `<div style="color:#38bdf8; margin-top:4px;">✓ Tunnel: Connected (${testData.tunnel.latency_ms}ms)</div>`;
+        } else {
+          msg += `<div style="color:#94a3b8; margin-top:4px;">- Tunnel: ${testData.tunnel?.error || 'No tunnel configured'}</div>`;
+        }
+        if (feedback) {
+          feedback.style.background = 'var(--color-surface-container-high)';
+          feedback.innerHTML = msg;
+        }
+      } catch (err) {
+        if (feedback) {
+          feedback.style.background = 'rgba(239, 68, 68, 0.12)';
+          feedback.style.color = '#f87171';
+          feedback.innerHTML = 'Test failed: ' + err.message;
+        }
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
+    // Save & Connect handler
+    el.querySelector('#btn-smart-save-connect')?.addEventListener('click', async () => {
+      const btn = el.querySelector('#btn-smart-save-connect');
+      if (btn) btn.disabled = true;
+      const lan = (inputLan?.value || '').trim();
+      const tunnel = (inputTunnel?.value || '').trim();
+      const name = (inputName?.value || '').trim();
+
+      try {
+        await fetch('/client-api/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ lan_url: lan, tunnel_url: tunnel, client_name: name })
+        });
+        await fetch('/client-api/recheck');
+        showToast('Station settings saved. Reconnecting...', 'success');
+        if (feedback) {
+          feedback.style.display = 'block';
+          feedback.style.background = 'rgba(34, 197, 94, 0.12)';
+          feedback.style.color = '#22c55e';
+          feedback.innerHTML = '✓ Saved! Establishing connection to Main Station...';
+        }
+        setTimeout(() => loadSmartStationStatus(el), 1200);
+      } catch (err) {
+        showToast('Failed to save station configuration: ' + err.message, 'error');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
+  } catch (_) {
+    // Not running inside client.exe proxy — show direct host info
+    if (section) {
+      const card = el.querySelector('#diag-smart-station-card');
+      if (badgeDot) badgeDot.style.background = '#22c55e';
+      if (badgeText) badgeText.textContent = 'Server Host / Direct';
+      if (badge) {
+        badge.style.background = 'rgba(34, 197, 94, 0.15)';
+        badge.style.color = '#4ade80';
+        badge.style.borderColor = 'rgba(34, 197, 94, 0.4)';
+      }
+      if (card) {
+        card.innerHTML = `
+          <div style="font-size:12px; color:var(--color-on-surface-variant); line-height:1.6;">
+            This instance is operating as a <b>Direct Server Host / Native Station</b>. Smart Client remote station linking applies when running the standalone RMS Smart Client (<span style="font-family:var(--font-mono); color:var(--color-on-surface);">RMS-Client.exe</span>).
+          </div>`;
+      }
+      el.querySelector('#btn-smart-auto-detect')?.remove();
+      el.querySelector('#btn-smart-test')?.remove();
+    }
   }
 }
 

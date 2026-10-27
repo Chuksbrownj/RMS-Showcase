@@ -11,6 +11,7 @@ import { staffStore } from '../staffStore.js';
 import { ws } from '../ws.js';
 import { printOptionsDialog } from './printOptionsDialog.js';
 import { getWorkspaceId } from '../auth.js';
+import { printReceipt } from '../receiptPrinter.js';
 
 class PaymentProcessor {
   constructor() {
@@ -412,23 +413,21 @@ class PaymentProcessor {
         }
       } else if (!skipReceipt) {
         // Single payer: auto-print master receipt silently — no dialog needed
-        import('../receiptPrinter.js').then(({ printReceipt }) => {
-          const printPayload = {
-            orderId: this.orderData.orderId,
-            items: this.orderData.items,
-            subtotal: this.orderData.subtotal,
-            tax: this.orderData.tax,
-            total: this.orderData.total,
-            paymentMethod: recordedBatch[0]?.paymentMethod || 'Cash',
-            table: this.orderData.table,
-            orderType: this.orderData.orderType,
-            waiter: this.orderData.waiter,
-            calculatedTip: recordedBatch[0]?.calculatedTip || 0,
-            amountPaid: recordedBatch[0]?.amountPaid || this.orderData.total
-          };
-          printReceipt(printPayload).catch(err => {
-            console.warn('[PaymentProcessor] Auto-print error (printer may be offline):', err);
-          });
+        const printPayload = {
+          orderId: this.orderData.orderId,
+          items: this.orderData.items,
+          subtotal: this.orderData.subtotal,
+          tax: this.orderData.tax,
+          total: this.orderData.total,
+          paymentMethod: recordedBatch[0]?.paymentMethod || 'Cash',
+          table: this.orderData.table,
+          orderType: this.orderData.orderType,
+          waiter: this.orderData.waiter,
+          calculatedTip: recordedBatch[0]?.calculatedTip || 0,
+          amountPaid: recordedBatch[0]?.amountPaid || this.orderData.total
+        };
+        printReceipt(printPayload).catch(err => {
+          console.warn('[PaymentProcessor] Auto-print error (printer may be offline):', err);
         });
       }
       

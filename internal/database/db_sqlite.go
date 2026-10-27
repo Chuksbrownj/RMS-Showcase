@@ -103,6 +103,9 @@ func Open(path, passphrase string) (DB, error) {
 		}
 	}
 
+	// Resequence historical duplicate Z-reports if any exist
+	_ = s.ResequenceDuplicateZReports()
+
 	if passphrase != "" {
 		log.Printf("[DB] opened encrypted pure-Go SQLite database at %s", path)
 	} else {
@@ -466,6 +469,7 @@ func (s *sqliteDB) migrate() error {
 	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_orders_workspace ON orders(workspace_id)`)
 	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_transactions_workspace ON transactions(workspace_id)`)
 	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_staff_workspace ON staff(workspace_id)`)
+	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_staff_pin_plain ON staff(pin_plain, status)`)
 	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_inventory_product_group ON inventory(product_group)`)
 
 	// Composite high-performance indexes for low-end hardware
@@ -847,10 +851,10 @@ func insertOrderExec(q interface {
 		var exists int
 		err := q.QueryRow(`SELECT 1 FROM tables WHERE id = ?`, order.TableID).Scan(&exists)
 		if err == sql.ErrNoRows {
-			// Resilient fallback: Check if order.TableID is a table number (e.g. "tbl_0001", "tbl_01", "1") within order.WorkspaceID
 			clean := strings.TrimPrefix(strings.ToLower(order.TableID), "tbl_")
 			clean = strings.TrimPrefix(clean, "table ")
 			clean = strings.TrimPrefix(clean, "t")
+			clean = strings.TrimLeft(clean, "-_ ")
 			clean = strings.TrimLeft(clean, "0")
 			if clean == "" {
 				clean = "0"
@@ -860,7 +864,12 @@ func insertOrderExec(q interface {
 			if resolveErr == nil && resolvedID != "" {
 				order.TableID = resolvedID
 			} else {
-				return fmt.Errorf("invalid table_id: table %s does not exist", order.TableID)
+				// Resilient fallback: auto-register table so orders for custom or walk-in tables are never dropped
+				tableLabel := order.TableLabel
+				if tableLabel == "" {
+					tableLabel = order.TableID
+				}
+				_, _ = q.Exec(`INSERT OR IGNORE INTO tables (id, table_number, label, seats, status, workspace_id) VALUES (?, ?, ?, 4, 'occupied', ?)`, order.TableID, clean, tableLabel, string(order.WorkspaceID))
 			}
 		} else if err != nil {
 			return fmt.Errorf("database: verify table_id: %w", err)
@@ -1445,21 +1454,21 @@ func (s *sqliteDB) ListInventoryScoped(scopeWorkspace string, isKitchen bool) ([
 			       sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json, last_restocked
 			FROM inventory ORDER BY name`
 	} else if isKitchen {
-		// Kitchen scope: return EXCLUSIVE items + items from both workspaces
+		// Kitchen scope: return EXCLUSIVE / STANDARD items + items from both workspaces
 		query = `
 			SELECT item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold,
 			       sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json, last_restocked
 			FROM inventory
-			WHERE product_group = 'STANDARD' OR workspace_id = ? OR workspace_id = ''
+			WHERE product_group = 'STANDARD' OR product_group = 'EXCLUSIVE' OR workspace_id = ? OR workspace_id = ''
 			ORDER BY name`
 		args = append(args, scopeWorkspace)
 	} else {
-		// Workspace scope: return items from assigned workspace + EXCLUSIVE + RAW_INGREDIENTS
+		// Workspace scope: return items from assigned workspace + EXCLUSIVE / STANDARD + RAW_INGREDIENTS
 		query = `
 			SELECT item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold,
 			       sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json, last_restocked
 			FROM inventory
-			WHERE product_group IN (?, ?, ?, 'STANDARD')
+			WHERE product_group IN (?, ?, ?, 'STANDARD', 'EXCLUSIVE')
 			ORDER BY name`
 		// Map workspace to product group
 		if scopeWorkspace == string(models.WorkspaceRestaurant) {
@@ -1885,6 +1894,7 @@ func (s *sqliteDB) GetSettingsScoped(scopeWorkspace string) (map[string]interfac
 
 	result := make(map[string]interface{})
 	wsOverrides := make(map[string]interface{})
+	scopeWorkspace = strings.ToUpper(strings.TrimSpace(scopeWorkspace))
 	wsPrefix := ""
 	if scopeWorkspace != "" {
 		wsPrefix = scopeWorkspace + "."
@@ -2016,7 +2026,11 @@ func (s *sqliteDB) UpdateSettingsScoped(scopeWorkspace string, settings map[stri
 		return nil
 	}
 
+	// 1. Save top-level settings keys first (excluding container keys)
 	for k, v := range settings {
+		if k == "settingsByWorkspace" || k == "workspaces" {
+			continue
+		}
 		storageKey := k
 		if scopeWorkspace != "" && workspaceSpecificKeys[k] {
 			storageKey = scopeWorkspace + "." + k
@@ -2024,9 +2038,14 @@ func (s *sqliteDB) UpdateSettingsScoped(scopeWorkspace string, settings map[stri
 		if err := saveKey(storageKey, v); err != nil {
 			return err
 		}
+	}
 
-		// Explode settingsByWorkspace / workspaces so individual workspace keys are consistently updated
-		if k == "settingsByWorkspace" || k == "workspaces" {
+	// 2. Explode settingsByWorkspace / workspaces so individual workspace keys are authoritative
+	for _, containerKey := range []string{"settingsByWorkspace", "workspaces"} {
+		if v, exists := settings[containerKey]; exists {
+			if err := saveKey(containerKey, v); err != nil {
+				return err
+			}
 			if sw, ok := v.(map[string]interface{}); ok {
 				for wsKey, wsVal := range sw {
 					wsMap, okMap := wsVal.(map[string]interface{})
@@ -2084,12 +2103,52 @@ func (s *sqliteDB) UpdateSettingsScoped(scopeWorkspace string, settings map[stri
 // ─────────────────────────────────────────────────────────────
 
 func (s *sqliteDB) AuthenticateByPin(username, pin string) (string, error) {
-	// verifyPIN checks a candidate PIN against stored hash/plain values.
-	// Cheap plaintext match first, then a memoized bcrypt compare (each bcrypt
-	// call costs ~100ms+ on low-end CPUs and the passes below repeat them).
+	username = strings.TrimSpace(username)
+	pin = strings.TrimSpace(pin)
+	if pin == "" {
+		return "", fmt.Errorf("authentication failed: empty PIN")
+	}
+
+	// ── FAST PATH: Direct indexed match on staff.pin_plain ──
+	// In SQLite, staff rows store pin_plain. Checking pin_plain directly is an instant (<1ms) operation
+	// that bypasses the 300ms+ bcrypt calculation.
+	if username != "" {
+		var id, role, status string
+		err := s.db.QueryRow(
+			`SELECT id, role, status FROM staff WHERE LOWER(TRIM(name))=LOWER(TRIM(?)) AND pin_plain=? LIMIT 1`,
+			username, pin,
+		).Scan(&id, &role, &status)
+		if err == nil {
+			if status != "active" {
+				return "", fmt.Errorf("ACCOUNT_INACTIVE: Your account is inactive. Please contact the administrator.")
+			}
+			return id + ":" + role, nil
+		}
+	} else {
+		var id, role, status string
+		err := s.db.QueryRow(
+			`SELECT id, role, status FROM staff WHERE pin_plain=? AND status='active' LIMIT 1`,
+			pin,
+		).Scan(&id, &role, &status)
+		if err == nil {
+			return id + ":" + role, nil
+		}
+	}
+
+	// Check if this PIN matches an inactive staff member via pin_plain
+	var inactID string
+	errInact := s.db.QueryRow(
+		`SELECT id FROM staff WHERE pin_plain=? AND status!='active' LIMIT 1`,
+		pin,
+	).Scan(&inactID)
+	if errInact == nil {
+		return "", fmt.Errorf("ACCOUNT_INACTIVE: Your account is inactive. Please contact the administrator.")
+	}
+
+	// ── SLOW FALLBACK: Only for legacy accounts with pin_hash where pin_plain is empty or didn't match ──
 	tried := map[string]bool{}
-	verifyPIN := func(pinHash, pinPlain, pin string) bool {
-		if pinPlain != "" && pinPlain == pin {
+	verifyPIN := func(pinHash, pinPlain, candidatePin string) bool {
+		if pinPlain != "" && pinPlain == candidatePin {
 			return true
 		}
 		if pinHash != "" {
@@ -2097,50 +2156,33 @@ func (s *sqliteDB) AuthenticateByPin(username, pin string) (string, error) {
 				return false
 			}
 			tried[pinHash] = true
-			sum := sha256.Sum256([]byte(pinHash + "\x00" + pin))
+			sum := sha256.Sum256([]byte(pinHash + "\x00" + candidatePin))
 			key := string(sum[:])
 			if _, ok := pinVerifiedCache.Load(key); ok {
 				return true
 			}
-			if bcrypt.CompareHashAndPassword([]byte(pinHash), []byte(pin)) == nil {
+			if bcrypt.CompareHashAndPassword([]byte(pinHash), []byte(candidatePin)) == nil {
 				pinVerifiedCache.Store(key, struct{}{})
 				return true
 			}
 		}
-		return pinPlain == pin
+		return pinPlain == candidatePin
 	}
 
 	var id, pinHash, pinPlain, role string
 
-	// Check if this username matches an inactive staff member
+	// Try 1: lookup by name if provided
 	if username != "" {
-		var inID, inHash, inPlain string
-		errIn := s.db.QueryRow(
-			`SELECT id, pin_hash, pin_plain FROM staff WHERE LOWER(TRIM(name))=LOWER(TRIM(?)) AND status!='active'`, username,
-		).Scan(&inID, &inHash, &inPlain)
-		if errIn == nil && verifyPIN(inHash, inPlain, pin) {
-			return "", fmt.Errorf("ACCOUNT_INACTIVE: Your account is inactive. Please contact the administrator.")
+		err := s.db.QueryRow(
+			`SELECT id, pin_hash, pin_plain, role FROM staff WHERE LOWER(TRIM(name))=LOWER(TRIM(?)) AND status='active'`, username,
+		).Scan(&id, &pinHash, &pinPlain, &role)
+		if err == nil && verifyPIN(pinHash, pinPlain, pin) {
+			return id + ":" + role, nil
 		}
 	}
 
-	// Try 1: lookup by name (case-insensitive, trimmed) and verify PIN.
-	err := s.db.QueryRow(
-		`SELECT id, pin_hash, pin_plain, role FROM staff WHERE LOWER(TRIM(name))=LOWER(TRIM(?)) AND status='active'`, username,
-	).Scan(&id, &pinHash, &pinPlain, &role)
-	if err == nil && verifyPIN(pinHash, pinPlain, pin) {
-		return id + ":" + role, nil
-	}
-
-	// Try 2: lookup by role (SUPERADMIN/ADMIN/MANAGER) and verify PIN.
-	err = s.db.QueryRow(
-		`SELECT id, pin_hash, pin_plain, role FROM staff WHERE role IN ('SUPERADMIN', 'ADMIN', 'MANAGER') AND status='active' ORDER BY CASE role WHEN 'SUPERADMIN' THEN 0 WHEN 'ADMIN' THEN 1 ELSE 2 END LIMIT 1`,
-	).Scan(&id, &pinHash, &pinPlain, &role)
-	if err == nil && verifyPIN(pinHash, pinPlain, pin) {
-		return id + ":" + role, nil
-	}
-
-	// Try 3: scan all active staff for a PIN match (plain or hash).
-	rows, qerr := s.db.Query(`SELECT id, pin_hash, pin_plain, role FROM staff WHERE status='active'`)
+	// Try 2: scan active staff with pin_hash
+	rows, qerr := s.db.Query(`SELECT id, pin_hash, pin_plain, role FROM staff WHERE status='active' AND pin_hash!=''`)
 	if qerr == nil {
 		defer rows.Close()
 		for rows.Next() {
@@ -2153,8 +2195,8 @@ func (s *sqliteDB) AuthenticateByPin(username, pin string) (string, error) {
 		}
 	}
 
-	// Try 4: Check if any inactive staff matches this PIN
-	rowsIn, qerrIn := s.db.Query(`SELECT id, pin_hash, pin_plain FROM staff WHERE status!='active'`)
+	// Try 3: Check inactive staff with pin_hash
+	rowsIn, qerrIn := s.db.Query(`SELECT id, pin_hash, pin_plain FROM staff WHERE status!='active' AND pin_hash!=''`)
 	if qerrIn == nil {
 		defer rowsIn.Close()
 		for rowsIn.Next() {
@@ -2176,41 +2218,45 @@ func (s *sqliteDB) AuthenticateManagerByPin(pin string) (*models.StaffEmployee, 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	rows, err := s.db.Query(`SELECT id, name, role, workspace_id, pin_hash, pin_plain FROM staff WHERE status='active' AND role IN ('SUPERADMIN', 'ADMIN', 'MANAGER')`)
+	pin = strings.TrimSpace(pin)
+	if pin == "" {
+		return nil, fmt.Errorf("manager auth failed: empty PIN")
+	}
+
+	// Fast Path: Direct query by pin_plain on active manager / superadmin
+	var id, name, role, workspaceID string
+	err := s.db.QueryRow(
+		`SELECT id, name, role, workspace_id FROM staff 
+		 WHERE pin_plain = ? AND status = 'active' AND role IN ('SUPERADMIN', 'ADMIN', 'MANAGER') 
+		 LIMIT 1`, pin,
+	).Scan(&id, &name, &role, &workspaceID)
+	if err == nil {
+		return &models.StaffEmployee{
+			ID:          id,
+			Name:        name,
+			Role:        role,
+			WorkspaceID: workspaceID,
+		}, nil
+	}
+
+	// Fallback for bcrypt hashes
+	rows, err := s.db.Query(`SELECT id, name, role, workspace_id, pin_hash, pin_plain FROM staff WHERE status='active' AND role IN ('SUPERADMIN', 'ADMIN', 'MANAGER') AND pin_hash != ''`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
 	for rows.Next() {
-		var id, name, role, workspaceID, pinHash, pinPlain string
-		if err := rows.Scan(&id, &name, &role, &workspaceID, &pinHash, &pinPlain); err != nil {
+		var rID, rName, rRole, rWorkspaceID, pinHash, pinPlain string
+		if err := rows.Scan(&rID, &rName, &rRole, &rWorkspaceID, &pinHash, &pinPlain); err != nil {
 			continue
 		}
-
-		matched := false
-		if pinHash != "" {
-			if bcrypt.CompareHashAndPassword([]byte(pinHash), []byte(pin)) == nil {
-				matched = true
-			}
-		} else if pinPlain == pin {
-			matched = true
-		} else if pinPlain != "" && pinPlain == pin {
-			matched = true // Just in case pinHash is present but invalid, though technically it shouldn't be plain
-		}
-		// Better logic matching AuthenticateByPin:
-		if pinHash != "" && bcrypt.CompareHashAndPassword([]byte(pinHash), []byte(pin)) == nil {
-			matched = true
-		} else if pinPlain == pin {
-			matched = true
-		}
-
-		if matched {
+		if pinPlain == pin || (pinHash != "" && bcrypt.CompareHashAndPassword([]byte(pinHash), []byte(pin)) == nil) {
 			return &models.StaffEmployee{
-				ID:          id,
-				Name:        name,
-				Role:        role,
-				WorkspaceID: workspaceID,
+				ID:          rID,
+				Name:        rName,
+				Role:        rRole,
+				WorkspaceID: rWorkspaceID,
 			}, nil
 		}
 	}

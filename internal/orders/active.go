@@ -4,13 +4,16 @@ import (
 	"log"
 
 	"github.com/gofiber/fiber/v2"
+	"github.com/officialmsc/rms/internal/middleware"
 )
 
 // GetActiveOrders fetches pending walk-in and dine-in orders based on workspace and table
 func (h *Handler) GetActiveOrders(c *fiber.Ctx) error {
-	workspaceID := ""
-	if val, ok := c.Locals("workspace_id").(string); ok {
-		workspaceID = val
+	workspaceID := middleware.GetScopeWorkspaceID(c)
+	if workspaceID == "" {
+		if val, ok := c.Locals("workspace_id").(string); ok {
+			workspaceID = val
+		}
 	}
 	tableID := c.Query("table_id")
 	orderType := c.Query("order_type")

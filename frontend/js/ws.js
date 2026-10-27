@@ -25,7 +25,23 @@ import { tagCfdPayload } from './utils/cfdSession.js';
 
 const WS_DEFAULT_BACKEND_PORT = '8080';
 
-const getWsBaseUrl = () => {
+export const getWsBaseUrl = () => {
+  let server = '';
+  if (typeof window !== 'undefined') {
+    if (window.__RMS_SERVER_URL__) server = window.__RMS_SERVER_URL__;
+    else {
+      try { server = localStorage.getItem('rms_server_url') || ''; } catch (_) {}
+    }
+  }
+
+  if (server) {
+    try {
+      const u = new URL(server.startsWith('http') ? server : `http://${server}`);
+      const wsProto = u.protocol === 'https:' ? 'wss:' : 'ws:';
+      return `${wsProto}//${u.host}/ws`;
+    } catch (_) {}
+  }
+
   if (typeof window === 'undefined' || !window.location) {
     return `ws://localhost:${WS_DEFAULT_BACKEND_PORT}/ws`;
   }
@@ -48,8 +64,6 @@ const getWsBaseUrl = () => {
   // Otherwise connect to the configured backend port on the same host (e.g. local dev).
   return `${protocol}//${window.location.hostname}:${configuredPort}/ws`;
 };
-
-const WS_BASE_URL = getWsBaseUrl();
 
 /* Reconnect backoff: 2s → 4s → 8s → 16s … max 60s */
 const BACKOFF_BASE  = 2000;
@@ -123,6 +137,7 @@ class WSClient {
     clearTimeout(this._retryTimer);
     clearInterval(this._latencyInterval);
     this._retries = 0;
+    this._intentional = false;
     if (this._socket) {
       try { this._socket.close(); } catch {}
     }
@@ -132,27 +147,33 @@ class WSClient {
   }
 
   /**
-   * Reconnect with a new workspace context after a workspace switch.
+   * Reconnect or update workspace context after a workspace switch.
    *
-   * Called by the workspace selector AFTER:
-   *   1. A new scoped JWT has been written to localStorage by re-auth, AND
-   *   2. All data stores have been pre-fetched with the new token.
-   *
-   * This drops the current socket and opens a fresh one. The backend
-   * reads the new JWT from the ?token= query param at upgrade time and
-   * derives the correct ClientWorkspace (workspace_id, IsGlobal flag etc.)
-   * for all subsequent broadcast filtering.
+   * If the socket is already open and connected, we update workspace context
+   * dynamically via CLIENT_WORKSPACE_SWITCH without dropping TCP/WebSocket
+   * connection, ensuring the connection stays live seamlessly.
    *
    * @param {string} workspaceId — empty string for global/consolidated view
    */
   reconnectForWorkspace(workspaceId) {
-    // Update the workspace param so _buildUrl() picks up the new value.
-    // The JWT (token) is always read fresh from localStorage in _buildUrl(),
-    // so the new scoped token is automatically included.
     this._params = {
       ...this._params,
       workspace_id: workspaceId || undefined,
     };
+
+    if (this.isConnected) {
+      console.info(`[WS] Seamlessly switching workspace scope to "${workspaceId || 'global'}" without disconnect`);
+      this.send({
+        type: 'CLIENT_WORKSPACE_SWITCH',
+        payload: {
+          workspace_id: workspaceId || '',
+          token: getToken() || '',
+        },
+      });
+      this._emit('__diagnostics', this.getDiagnostics());
+      return;
+    }
+
     console.info(`[WS] Reconnecting for workspace scope: "${workspaceId || 'global'}"`);
     this.forceReconnect();
   }
@@ -163,7 +184,7 @@ class WSClient {
   getDiagnostics() {
     return {
       connected: this.isConnected,
-      endpoint: WS_BASE_URL,
+      endpoint: getWsBaseUrl(),
       params: { ...this._params },
       connectedAt: this._connectedAt,
       latencyMs: this._latencyMs,
@@ -297,8 +318,9 @@ class WSClient {
       delete params.workspace_id;
     }
     
+    const baseUrl = getWsBaseUrl();
     const qs = new URLSearchParams(params).toString();
-    return qs ? `${WS_BASE_URL}?${qs}` : WS_BASE_URL;
+    return qs ? `${baseUrl}?${qs}` : baseUrl;
   }
 
   _open() {
@@ -437,12 +459,29 @@ class WSClient {
 /* ── Singleton Export ────────────────────────────────────────────────────── */
 export const ws = new WSClient();
 
-/* ── Offline Banner Helpers ──────────────────────────────────────────────── */
+/* ── Offline Banner Helpers (Debounced for Tunneling & Connection Stability) ── */
+let bannerDebounceTimer = null;
+
 function showBanner() {
+  if (bannerDebounceTimer) return;
   const el = document.getElementById('offline-banner');
-  if (el) el.classList.add('visible');
+  if (el && el.classList.contains('visible')) return;
+
+  // Wait 3.5 seconds before displaying offline banner.
+  // If the tunnel / socket re-handshakes within this window, hideBanner cancels the timer
+  // and the banner never flickers on the screen.
+  bannerDebounceTimer = setTimeout(() => {
+    const banner = document.getElementById('offline-banner');
+    if (banner) banner.classList.add('visible');
+    bannerDebounceTimer = null;
+  }, 3500);
 }
+
 function hideBanner() {
+  if (bannerDebounceTimer) {
+    clearTimeout(bannerDebounceTimer);
+    bannerDebounceTimer = null;
+  }
   const el = document.getElementById('offline-banner');
   if (el) el.classList.remove('visible');
 }

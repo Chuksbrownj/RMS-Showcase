@@ -1,0 +1,186 @@
+/* ==========================================================================
+   Base Reset & Global Styles
+   ========================================================================== */
+@import url('fonts.css');
+
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+html { font-size: 16px; -webkit-text-size-adjust: 100%; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+
+body {
+  background-color: var(--color-background);
+  color: var(--color-on-background);
+  font-family: var(--font-primary);
+  font-size: var(--text-body-md-size);
+  line-height: var(--text-body-md-lh);
+  font-weight: var(--text-body-md-weight);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overflow-x: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+a { color: inherit; text-decoration: none; touch-action: manipulation; }
+button { 
+  font-family: inherit; 
+  cursor: pointer; 
+  border: none; 
+  background: none;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+/* Also apply to all cards/clickable areas to prevent text selection lag on touch */
+.card, .btn, [role="button"], .pos-cat-btn, .pos-add-btn, .pos-inc-btn, .pos-dec-btn, .zone-pill, .cart-entry-card, .table-node, .table-card, .modal-close-btn, .chip, .staff-tab-btn, .nav-item {
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+input, textarea { font-family: inherit; }
+img { display: block; max-width: 100%; }
+ul, ol { list-style: none; }
+
+/* --- Material Symbols --- */
+.material-symbols-outlined {
+  font-family: 'Material Symbols Outlined';
+  font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+  font-style: normal;
+  user-select: none;
+  vertical-align: middle;
+  display: inline-flex;
+  line-height: 1;
+}
+.material-symbols-outlined.fill {
+  font-variation-settings: 'FILL' 1, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+}
+
+/* --- Scrollbar Styling --- */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: var(--color-surface-container); }
+::-webkit-scrollbar-thumb { background: var(--color-surface-variant); border-radius: var(--radius-full); }
+::-webkit-scrollbar-thumb:hover { background: var(--color-outline); }
+
+/* --- Selection --- */
+::selection { background: var(--color-primary-container); color: var(--color-on-primary-fixed); }
+
+/* --- Focus Visible --- */
+:focus-visible {
+  outline: 2px solid var(--color-primary-container);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+
+/* --- Typography Utility Classes --- */
+.text-headline-xl { font-size: var(--text-headline-xl-size); line-height: var(--text-headline-xl-lh); font-weight: var(--text-headline-xl-weight); }
+.text-headline-lg { font-size: var(--text-headline-lg-size); line-height: var(--text-headline-lg-lh); font-weight: var(--text-headline-lg-weight); }
+.text-headline-sm { font-size: var(--text-headline-sm-size); line-height: var(--text-headline-sm-lh); font-weight: var(--text-headline-sm-weight); }
+.text-body-md     { font-size: var(--text-body-md-size);     line-height: var(--text-body-md-lh);     font-weight: var(--text-body-md-weight); }
+.text-body-sm     { font-size: var(--text-body-sm-size);     line-height: var(--text-body-sm-lh);     font-weight: var(--text-body-sm-weight); }
+.text-label-md    { font-family: var(--font-mono); font-size: var(--text-label-md-size); line-height: var(--text-label-md-lh); font-weight: var(--text-label-md-weight); letter-spacing: var(--text-label-md-tracking); }
+.text-price       { font-size: var(--text-price-size);       line-height: var(--text-price-lh);       font-weight: var(--text-price-weight); }
+
+/* --- Color Utility Classes --- */
+.text-primary          { color: var(--color-primary); }
+.text-primary-container{ color: var(--color-primary-container); }
+.text-primary-fixed-dim{ color: var(--color-primary-fixed-dim); }
+.text-on-surface       { color: var(--color-on-surface); }
+.text-on-surface-variant { color: var(--color-on-surface-variant); }
+.text-tertiary-container { color: var(--color-tertiary-container); }
+.text-error            { color: var(--color-error); }
+.text-entity-bar       { color: var(--color-entity-bar); }
+.text-entity-grill     { color: var(--color-entity-grill); }
+.text-entity-restaurant{ color: var(--color-entity-restaurant); }
+
+/* --- Screen Shell --- */
+#app {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ---- APK Build Native Tablet Scaling ---- */
+body.apk-build {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+}
+
+body.apk-build .app-shell {
+  transform: scale(0.70) !important;
+  transform-origin: top left !important;
+  /* Use % instead of vh/vw to prevent mobile browser chrome from breaking the height */
+  width: 142.857% !important;
+  height: 142.857% !important;
+  max-width: none !important;
+}
+
+body.apk-build .card {
+  max-width: 100%;
+}
+
+/* Portrait APK: Ensure hamburger is visible and fix Tables visibility */
+@media (max-width: 1024px) and (orientation: portrait), (max-width: 767px) {
+  body.apk-build #mobile-menu-btn {
+    display: flex !important;
+  }
+  
+  /* The floor canvas is normally hidden in portrait, but since the APK scales perfectly, we must force it visible */
+  body.apk-build #floor-canvas-wrapper {
+    display: flex !important;
+  }
+}
+
+/* Fix cart drawer getting blurred due to CSS transform z-index flattening */
+body.apk-build.cart-drawer-open::after {
+  display: none !important; 
+}
+
+/* Landscape APK: Mini-variant sidebar with tooltips */
+@media (min-width: 768px) and (orientation: landscape) {
+  /* Lock sidebar to icon-only size and allow tooltips to overflow outside it */
+  body.apk-build .sidebar {
+    width: 64px !important;
+    overflow: visible !important;
+  }
+
+  /* Make nav links relative anchors for absolute tooltips */
+  body.apk-build .sidebar__nav-link,
+  body.apk-build .sidebar__cta {
+    position: relative;
+    overflow: visible !important;
+  }
+
+  /* Hide typography natively */
+  body.apk-build .sidebar-text {
+    display: none !important;
+  }
+
+  /* Reveal typography as floating tooltips on hover */
+  body.apk-build .sidebar__nav-link:hover .sidebar-text,
+  body.apk-build .sidebar__cta:hover .sidebar-text {
+    display: block !important;
+    position: absolute !important;
+    left: 100% !important;
+    top: 50% !important;
+    transform: translateY(-50%) !important;
+    background: var(--color-surface-container-high, #2a2a3c) !important;
+    color: var(--color-on-surface, #ffffff) !important;
+    padding: 10px 16px !important;
+    border-radius: 8px !important;
+    z-index: 10000 !important;
+    white-space: nowrap !important;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.5) !important;
+    border: 1px solid rgba(255, 255, 255, 0.1) !important;
+    margin-left: 12px !important;
+    opacity: 1 !important;
+    font-size: 14px !important;
+    font-weight: 600 !important;
+  }
+}

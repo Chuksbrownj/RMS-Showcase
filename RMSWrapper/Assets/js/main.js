@@ -1,0 +1,2720 @@
+/**
+ * main.js — App Entry Point
+ * Bootstraps router, WebSocket, and handles global UI (sidebar, header, toasts).
+ */
+
+import { initRouter, route, navigate, refreshCurrentRoute } from './router.js';
+import { safeGetStorage } from './utils/storage.js';
+import { apiOrigin } from './api.js';
+
+// Global fetch override to always send cookies for Cloudflare quick tunnels
+// and auto-attach navigation AbortSignal to in-flight GET requests
+const originalFetch = window.fetch;
+window.fetch = async function(resource, config) {
+  if (resource instanceof Request) {
+    return originalFetch.call(this, resource, config);
+  }
+
+  // On the Android APK the page is served from a local asset origin, so a
+  // relative /api/... request would otherwise go through the native
+  // ShouldInterceptRequest bridge. That bridge creates a new HttpClient per
+  // call, cannot forward request bodies, and blocks the WebView request
+  // thread. Send API traffic straight to the configured RMS server instead;
+  // on RMS-Client/browser/native the resolved origin is already the local
+  // proxy, so this is a no-op there.
+  if (typeof resource === 'string' && resource.startsWith('/api/')) {
+    resource = apiOrigin() + resource;
+  }
+
+  const newConfig = config ? { ...config } : {};
+  if (!newConfig.credentials) {
+    newConfig.credentials = 'same-origin';
+  }
+  if (!newConfig.signal && (!newConfig.method || newConfig.method.toUpperCase() === 'GET')) {
+    if (typeof window !== 'undefined' && typeof window.getNavigationSignal === 'function') {
+      const navSignal = window.getNavigationSignal();
+      if (navSignal && !navSignal.aborted) {
+        newConfig.signal = navSignal;
+      }
+    }
+  }
+  return originalFetch.call(this, resource, newConfig);
+};
+import { ws } from './ws.js';
+import { getCurrentUser, clearSession, Roles, isAuthenticated, getToken, getWorkspaceId } from './auth.js';
+import { inventoryStore } from './inventoryStore.js';
+import { posStore } from './posStore.js';
+window.posStore = posStore; // Expose globally for notification listeners
+import { kdsStore } from './kdsStore.js';
+window.kdsStore = kdsStore;
+import { transactionStore } from './transactionStore.js';
+import { addItemToActiveCart, setGridSearch } from './screens/pos.js?v=20261011_2';
+import { staffStore } from './staffStore.js?v=20261012_2';
+import { showConfirm } from './utils/confirm.js';
+import { formatCurrency } from './formatCurrency.js';
+import { setupGlobalErrorBoundary } from './errorBoundary.js';
+import { initTheme, toggleTheme, getTheme } from './themeStore.js';
+import { settingsStore } from './settingsStore.js';
+import { auditStore } from './auditStore.js';
+window.auditStore = auditStore;
+import { escpos, isWebSerialSupported } from './escpos.js';
+
+import { tableStore } from './tableStore.js';
+import { auditLogStore } from './utils/auditLogStore.js';
+import { getTerminalId } from './utils/cfdSession.js';
+import { biometricStore } from './biometricStore.js';
+import { notificationStore } from './notificationStore.js';
+
+// Expose navigate globally so notificationRouter.js can use it without a module import
+window.navigate = navigate;
+
+
+// Screens
+import { mountLogin } from './screens/login.js?v=20261012_2';
+import { mountPos } from './screens/pos.js?v=20261011_2';
+import { mountKds } from './screens/kds.js?v=20261011_3';
+import { mountCfd } from './screens/cfd.js';
+import { mountDashboard } from './screens/dashboard.js';
+import { mountInventory } from './screens/inventory.js';
+import { mountStaff } from './screens/staff.js?v=20261012_2';
+import { mountTables } from './screens/tables.js?v=20261011_3';
+import { mountSettings, openSettingsTab } from './screens/settings.js?v=20261020_1';
+import { mountTransactions } from './screens/transactions.js';
+import { mountSuperAdminDashboard } from './screens/superadmin-dashboard.js';
+import { mountAiAssistant } from './screens/ai_assistant.js?v=20261011_3';
+// Components
+import { mountWorkspaceSelector } from './components/workspaceSelector.js';
+
+/* ── Bootstrap ──────────────────────────────────────────────────────────── */
+
+// Initialize error boundary before anything else
+setupGlobalErrorBoundary();
+
+export async function bootstrapApp() {
+  const token = getToken(); // Retrieve from localStorage
+
+  if (!token || !isAuthenticated()) {
+    console.log("No valid session found on boot. Syncing public roster for login screen...");
+    await staffStore.syncPublicRoster().catch(() => { });
+    return;
+  }
+
+  console.log("Session active. Hydrating all stores from backend...");
+
+  try {
+    // Tier 1: Critical Operational Stores required for instant UI rendering
+    await Promise.all([
+      settingsStore.syncFromBackend().catch(err => console.warn('settingsStore sync failed', err)),
+      settingsStore.loadPrintersFromDB().catch(err => console.warn('printers load failed', err)),
+      staffStore.syncWithBackend().catch(err => console.warn('staffStore sync failed', err)),
+      inventoryStore.syncWithBackend().catch(err => console.warn('inventoryStore sync failed', err)),
+      tableStore.syncFromBackend().catch(err => console.warn('tableStore sync failed', err)),
+      posStore.syncFromBackend().catch(err => console.warn('posStore sync failed', err)),
+      kdsStore.syncWithBackend().catch(err => console.warn('kdsStore sync failed', err)),
+      transactionStore.initRealtime().catch(err => console.warn('transactionStore sync failed', err)),
+      notificationStore.fetchUnread().catch(err => console.warn('notificationStore sync failed', err)),
+      auditStore.syncCurrentShiftFromBackend().catch(err => console.warn('auditStore sync failed', err)),
+    ]);
+
+    initRealtime();
+    updateGlobalUI();
+
+    // Tier 2: Deferred non-blocking background hydration (idle time)
+    const deferSync = window.requestIdleCallback || ((cb) => setTimeout(cb, 400));
+    deferSync(() => {
+      auditLogStore.syncFromBackend().catch(err => console.warn('auditLogStore sync failed', err));
+      biometricStore.syncFromBackend().catch(err => console.warn('biometricStore sync failed', err));
+    });
+
+  } catch (error) {
+    console.error("Failed to hydrate stores:", error);
+  }
+}
+
+document.addEventListener('DOMContentLoaded', async () => {
+  const loadingOverlay = document.getElementById('loading-overlay');
+  if (loadingOverlay) loadingOverlay.style.display = 'flex';
+
+
+  // 1. Setup Routes
+  route('login', mountLogin);
+  route('pos', mountPos, [Roles.WAITER, Roles.MANAGER, Roles.SUPERADMIN]);
+  route('kds', mountKds, [Roles.CHEF_BARTENDER, Roles.MANAGER, Roles.SUPERADMIN]);
+  route('cfd', mountCfd);      // Public/Display
+  route('dashboard', mountDashboard, [Roles.MANAGER, Roles.SUPERADMIN]);
+  route('inventory', mountInventory, [Roles.MANAGER, Roles.SUPERADMIN]);
+  route('staff', mountStaff);
+  route('tables', mountTables, [Roles.WAITER, Roles.MANAGER, Roles.SUPERADMIN]);
+  route('settings', mountSettings, [Roles.SUPERADMIN]);
+  route('transactions', mountTransactions, [Roles.MANAGER, Roles.SUPERADMIN]);
+  route('superadmin-dashboard', mountSuperAdminDashboard, [Roles.SUPERADMIN]);
+  route('ai', mountAiAssistant);
+
+  // Direction Key and Enter Navigation for All Modals
+  document.addEventListener('keydown', (e) => {
+    // Check if there is an active/visible modal or dialog
+    const modalOverlays = Array.from(document.querySelectorAll(
+      '.modal-overlay, .modal-card, [role="dialog"], .dialog-overlay, #pos-float-modal, #pos-server-switcher-modal, #pos-discount-modal'
+    )).filter(m => {
+      if (m.id === 'rms-confirm-popover') return false;
+      const s = window.getComputedStyle(m);
+      return s.display !== 'none' && s.visibility !== 'hidden' && m.offsetHeight > 0;
+    });
+
+    if (modalOverlays.length === 0) return;
+    const topModal = modalOverlays[modalOverlays.length - 1];
+
+    const focusable = Array.from(topModal.querySelectorAll(
+      'button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    )).filter(el => {
+      const s = window.getComputedStyle(el);
+      return s.display !== 'none' && s.visibility !== 'hidden' && el.offsetWidth > 0;
+    });
+
+    if (focusable.length === 0) return;
+
+    const currentFocused = document.activeElement;
+    const currentIndex = focusable.indexOf(currentFocused);
+
+    if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
+      if (currentFocused && currentFocused.tagName === 'INPUT' && e.key === 'ArrowRight') {
+        if (currentFocused.selectionStart !== currentFocused.selectionEnd || currentFocused.selectionStart !== currentFocused.value.length) {
+          return;
+        }
+      }
+      e.preventDefault();
+      const nextIdx = currentIndex < 0 ? 0 : (currentIndex + 1) % focusable.length;
+      focusable[nextIdx].focus();
+      return;
+    }
+
+    if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
+      if (currentFocused && currentFocused.tagName === 'INPUT' && e.key === 'ArrowLeft') {
+        if (currentFocused.selectionStart !== currentFocused.selectionEnd || currentFocused.selectionStart !== 0) {
+          return;
+        }
+      }
+      e.preventDefault();
+      const prevIdx = currentIndex <= 0 ? focusable.length - 1 : currentIndex - 1;
+      focusable[prevIdx].focus();
+      return;
+    }
+
+    if (e.key === 'Enter') {
+      if (currentFocused && currentFocused.tagName === 'BUTTON') {
+        e.preventDefault();
+        currentFocused.click();
+        return;
+      }
+      if (currentFocused && (currentFocused.tagName === 'INPUT' || currentFocused.tagName === 'TEXTAREA')) {
+        return;
+      }
+      const primaryBtn = topModal.querySelector('.btn-primary, [id*="confirm"], [id*="set-float"], [id*="submit"], button[type="submit"]');
+      if (primaryBtn && !primaryBtn.disabled) {
+        e.preventDefault();
+        primaryBtn.click();
+      }
+    }
+  });
+
+  // 2. Setup Fast In-Memory Refresh
+  let isFastRefreshing = false;
+
+  async function fastRefreshAppData(options = { showFeedback: true }) {
+    if (isFastRefreshing) return;
+    isFastRefreshing = true;
+
+    const refreshBtn = document.getElementById('global-refresh-btn');
+    if (refreshBtn) {
+      refreshBtn.classList.add('ptr-icon--spinning');
+      refreshBtn.style.transition = 'transform 0.4s ease';
+      refreshBtn.style.transform = 'rotate(360deg)';
+    }
+
+    if (options.showFeedback && typeof window.showToast === 'function') {
+      window.showToast('Refreshing data...', 'info', 1000);
+    }
+
+    try {
+      if (isAuthenticated() && getToken()) {
+        await Promise.allSettled([
+          inventoryStore?.syncWithBackend ? inventoryStore.syncWithBackend(true) : null,
+          posStore?.syncFromBackend ? posStore.syncFromBackend(true) : null,
+          tableStore?.syncFromBackend ? tableStore.syncFromBackend(true) : null,
+          staffStore?.syncWithBackend ? staffStore.syncWithBackend() : null,
+          auditStore?.syncCurrentShiftFromBackend ? auditStore.syncCurrentShiftFromBackend() : null,
+          kdsStore?.syncWithBackend ? kdsStore.syncWithBackend() : null,
+          transactionStore?.syncWithBackend ? transactionStore.syncWithBackend() : null,
+          notificationStore?.fetchUnread ? notificationStore.fetchUnread() : null,
+          settingsStore?.syncFromBackend ? settingsStore.syncFromBackend() : null,
+        ]);
+      } else {
+        if (staffStore?.syncPublicRoster) {
+          await staffStore.syncPublicRoster().catch(() => {});
+        }
+      }
+
+      // Re-render the active screen cleanly with refreshed data
+      if (typeof refreshCurrentRoute === 'function') {
+        refreshCurrentRoute();
+      }
+      if (typeof updateGlobalUI === 'function') {
+        updateGlobalUI();
+      }
+
+      if (options.showFeedback && typeof window.showToast === 'function') {
+        window.showToast('Updated!', 'success', 1200);
+      }
+    } catch (err) {
+      console.warn('[FastRefresh] error during fast sync:', err);
+    } finally {
+      isFastRefreshing = false;
+      if (refreshBtn) {
+        setTimeout(() => {
+          refreshBtn.classList.remove('ptr-icon--spinning');
+          refreshBtn.style.transform = '';
+        }, 350);
+      }
+    }
+  }
+
+  if (typeof window !== 'undefined') {
+    window.fastRefreshAppData = fastRefreshAppData;
+  }
+
+  // Setup Global Refresh Button
+  const globalRefreshBtn = document.getElementById('global-refresh-btn');
+  if (globalRefreshBtn) {
+    globalRefreshBtn.addEventListener('click', async (e) => {
+      // If user holds Shift, execute a full hard reload clearing all caches
+      if (e.shiftKey) {
+        if (typeof window.showToast === 'function') {
+          window.showToast('Clearing cache and reloading...', 'info', 1500);
+        }
+        try {
+          if ('caches' in window) {
+            const cacheNames = await caches.keys();
+            await Promise.all(cacheNames.map(name => caches.delete(name)));
+          }
+          if (navigator.serviceWorker) {
+            const reg = await navigator.serviceWorker.getRegistration();
+            if (reg && reg.waiting) {
+              reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+            }
+          }
+        } catch (_) {}
+        window.location.reload(true);
+        return;
+      }
+
+      // Fast, zero-white-screen operational sync (<200ms)
+      await fastRefreshAppData({ showFeedback: true });
+    });
+  }
+
+  // 2b. Setup Header Timeclock Button
+  const headerTimeclockBtn = document.getElementById('header-timeclock-btn');
+  if (headerTimeclockBtn) {
+    headerTimeclockBtn.addEventListener('click', async () => {
+      headerTimeclockBtn.disabled = true;
+      const origText = headerTimeclockBtn.innerHTML;
+      headerTimeclockBtn.innerHTML = '<span class="material-symbols-outlined" style="font-size: 18px; animation: spin 1s linear infinite;">hourglass_empty</span> Scanning...';
+      
+      showToast('Hardware Scanner Active: Place your finger firmly on the ZKTeco scanner.', 'info');
+      
+      try {
+        const res = await fetch('/api/v1/time/clock-in-biometric', { method: 'POST' });
+        const data = await res.json();
+
+        if (!res.ok) {
+          throw new Error(data.error || data.message || 'Biometric scan failed');
+        }
+        
+        if (data.clocked_out) {
+          showToast(`Clocked out successfully for ${data.staff?.name || ''}.`, 'success');
+        } else {
+          showToast(`Clocked in successfully for ${data.staff?.name || ''}.`, 'success');
+        }
+      } catch (err) {
+        showToast(err.message, 'error');
+      } finally {
+        headerTimeclockBtn.disabled = false;
+        headerTimeclockBtn.innerHTML = origText;
+      }
+    });
+  }
+
+
+  // 3. Setup Pull-to-Refresh Gesture
+  let dragStartY = 0;
+  let currentDragY = 0;
+  let isDragging = false;
+  let isPtrTriggered = false;
+  const PTR_THRESHOLD = 75;
+
+  const ptrIndicator = document.getElementById('ptr-indicator');
+  const ptrPill = document.getElementById('ptr-pill');
+  const ptrIcon = document.getElementById('ptr-icon');
+  const ptrText = document.getElementById('ptr-text');
+  const ptrBrand = document.getElementById('ptr-brand');
+  const ptrLogoImg = document.getElementById('ptr-logo-img');
+
+  function getAnimatableContainers() {
+    const containers = [];
+    const shell = document.querySelector('.app-shell');
+    if (shell) containers.push(shell);
+    const skeleton = document.getElementById('app-skeleton');
+    if (skeleton && skeleton.style.display !== 'none') containers.push(skeleton);
+    return containers;
+  }
+
+  function isAtTop(el) {
+    let current = el;
+    while (current && current !== document.body && current !== document.documentElement) {
+      if (current.scrollTop > 0) return false;
+      current = current.parentElement;
+    }
+    return window.scrollY === 0;
+  }
+
+  function handlePtrStart(y) {
+    dragStartY = y;
+    currentDragY = y;
+    isDragging = true;
+    isPtrTriggered = false;
+
+    // Reset transitions for instantaneous, snappy touch/drag tracking
+    const containers = getAnimatableContainers();
+    containers.forEach(el => {
+      el.style.transition = 'none';
+    });
+    if (ptrIndicator) {
+      ptrIndicator.style.transition = 'none';
+    }
+    if (ptrIcon) {
+      ptrIcon.style.transition = 'none';
+      ptrIcon.classList.remove('ptr-icon--spinning');
+    }
+    if (ptrPill) {
+      ptrPill.classList.remove('ptr-pill--active');
+    }
+    if (ptrText) {
+      ptrText.textContent = 'Pull down to refresh';
+      ptrText.style.color = '#ffffff';
+    }
+  }
+
+  function handlePtrMove(y, e) {
+    if (!isDragging || dragStartY === 0) return;
+    currentDragY = y;
+    const pullDistance = currentDragY - dragStartY;
+
+    if (pullDistance > 0 && isAtTop(e.target)) {
+      if (e.cancelable) e.preventDefault();
+
+      // Smooth damped curve for dragging the whole app down
+      const limitedAppDistance = Math.min(pullDistance * 0.45, 95);
+
+      // 1. Visually drag the ENTIRE APP down!
+      const containers = getAnimatableContainers();
+      containers.forEach(el => {
+        el.style.transform = `translateY(${limitedAppDistance}px)`;
+      });
+
+      // 2. Animate the UJ Kitchen pill indicator dropping into view
+      if (ptrIndicator) {
+        const progress = Math.min(pullDistance / PTR_THRESHOLD, 1);
+        // Indicator starts at -80px and slides smoothly into view (+12px)
+        const indicatorY = -80 + (progress * 92) + Math.max(0, (pullDistance - PTR_THRESHOLD) * 0.15);
+        ptrIndicator.style.transform = `translateY(${Math.min(indicatorY, 32)}px)`;
+        ptrIndicator.style.opacity = `${Math.min(progress * 1.25, 1)}`;
+      }
+
+      // 3. Rotate refresh icon smoothly
+      if (ptrIcon) {
+        ptrIcon.style.transform = `rotate(${pullDistance * 3.6}deg)`;
+      }
+
+      // 4. Threshold trigger state
+      if (pullDistance >= PTR_THRESHOLD) {
+        if (!isPtrTriggered) {
+          isPtrTriggered = true;
+          if (ptrText) {
+            ptrText.textContent = 'Release to refresh';
+            ptrText.style.color = '#FFB703';
+          }
+          if (ptrPill) {
+            ptrPill.classList.add('ptr-pill--active');
+          }
+        }
+      } else {
+        if (isPtrTriggered) {
+          isPtrTriggered = false;
+          if (ptrText) {
+            ptrText.textContent = 'Pull down to refresh';
+            ptrText.style.color = '#ffffff';
+          }
+          if (ptrPill) {
+            ptrPill.classList.remove('ptr-pill--active');
+          }
+        }
+      }
+    } else if (pullDistance < 0) {
+      // Swiped up while dragging: reset
+      isDragging = false;
+      dragStartY = 0;
+      resetPtrVisuals();
+    }
+  }
+
+  async function handlePtrEnd() {
+    if (!isDragging && dragStartY === 0) return;
+    isDragging = false;
+
+    const containers = getAnimatableContainers();
+
+    if (isPtrTriggered) {
+      // Hold app in refreshing state
+      containers.forEach(el => {
+        el.style.transition = 'transform 0.25s cubic-bezier(0.2, 0.9, 0.3, 1)';
+        el.style.transform = 'translateY(65px)';
+      });
+
+      if (ptrIndicator) {
+        ptrIndicator.style.transition = 'transform 0.25s cubic-bezier(0.2, 0.9, 0.3, 1), opacity 0.25s ease';
+        ptrIndicator.style.transform = 'translateY(14px)';
+        ptrIndicator.style.opacity = '1';
+      }
+
+      if (ptrPill) {
+        ptrPill.classList.add('ptr-pill--active');
+      }
+
+      if (ptrText) {
+        const brandName = (window.settingsStore ? (window.settingsStore.getBusinessName() || window.settingsStore.getGeneral()?.businessName) : '') || 'UJ Kitchen & Bar';
+        ptrText.textContent = `Refreshing ${brandName}...`;
+        ptrText.style.color = '#FFB703';
+      }
+
+      if (ptrIcon) {
+        ptrIcon.classList.add('ptr-icon--spinning');
+      }
+
+      // Fast in-memory refresh without destroying static asset caches or white-screen reload
+      await fastRefreshAppData({ showFeedback: false });
+
+      if (ptrText) {
+        ptrText.textContent = 'Updated!';
+        ptrText.style.color = '#10B981';
+      }
+
+      setTimeout(() => {
+        resetPtrVisuals();
+      }, 350);
+
+    } else {
+      // Smoothly spring back to normal
+      resetPtrVisuals();
+    }
+
+    dragStartY = 0;
+    currentDragY = 0;
+    isPtrTriggered = false;
+  }
+
+  function resetPtrVisuals() {
+    const containers = getAnimatableContainers();
+    containers.forEach(el => {
+      el.style.transition = 'transform 0.35s cubic-bezier(0.175, 0.885, 0.32, 1.275)';
+      el.style.transform = 'translateY(0px)';
+    });
+
+    if (ptrIndicator) {
+      ptrIndicator.style.transition = 'transform 0.3s ease-out, opacity 0.25s ease-out';
+      ptrIndicator.style.transform = 'translateY(-80px)';
+      ptrIndicator.style.opacity = '0';
+    }
+
+    if (ptrIcon) {
+      ptrIcon.style.transition = 'transform 0.3s ease-out';
+      ptrIcon.style.transform = 'rotate(0deg)';
+      ptrIcon.classList.remove('ptr-icon--spinning');
+    }
+
+    if (ptrPill) {
+      ptrPill.classList.remove('ptr-pill--active');
+    }
+
+    if (ptrText) {
+      ptrText.textContent = 'Pull down to refresh';
+      ptrText.style.color = '#ffffff';
+    }
+  }
+
+  // Touch Events (Defer isAtTop check until actual downward drag occurs)
+  let candidateTouchStartY = 0;
+  let candidateTouchTarget = null;
+
+  document.addEventListener('touchstart', (e) => {
+    if (e.touches.length === 1) {
+      candidateTouchStartY = e.touches[0].clientY;
+      candidateTouchTarget = e.target;
+    } else {
+      candidateTouchStartY = 0;
+      candidateTouchTarget = null;
+      dragStartY = 0;
+      isDragging = false;
+    }
+  }, { passive: true });
+
+  document.addEventListener('touchmove', (e) => {
+    if (!isDragging && candidateTouchStartY > 0 && e.touches.length === 1) {
+      const dy = e.touches[0].clientY - candidateTouchStartY;
+      if (dy > 8 && isAtTop(candidateTouchTarget)) {
+        handlePtrStart(candidateTouchStartY);
+      }
+    }
+    if (isDragging && e.touches.length === 1) {
+      handlePtrMove(e.touches[0].clientY, e);
+    }
+  }, { passive: false });
+
+  document.addEventListener('touchend', () => {
+    candidateTouchStartY = 0;
+    candidateTouchTarget = null;
+    if (isDragging) {
+      handlePtrEnd();
+    }
+  });
+
+  document.addEventListener('touchcancel', () => {
+    candidateTouchStartY = 0;
+    candidateTouchTarget = null;
+    if (isDragging) {
+      isDragging = false;
+      dragStartY = 0;
+      resetPtrVisuals();
+    }
+  });
+
+  // Mouse Drag Events (Desktop click-and-drag down)
+  let isMouseDragging = false;
+  let candidateMouseStartY = 0;
+  let candidateMouseTarget = null;
+
+  document.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    if (e.target.closest('button, input, select, textarea, a, .modal, .modal-backdrop, #notification-dropdown, [contenteditable="true"]')) {
+      return;
+    }
+    if (e.clientY <= 150) {
+      candidateMouseStartY = e.clientY;
+      candidateMouseTarget = e.target;
+    }
+  });
+
+  document.addEventListener('mousemove', (e) => {
+    if (!isMouseDragging && candidateMouseStartY > 0) {
+      const dy = e.clientY - candidateMouseStartY;
+      if (dy > 8 && isAtTop(candidateMouseTarget)) {
+        isMouseDragging = true;
+        handlePtrStart(candidateMouseStartY);
+      }
+    }
+    if (isMouseDragging) {
+      handlePtrMove(e.clientY, e);
+    }
+  });
+
+  document.addEventListener('mouseup', () => {
+    candidateMouseStartY = 0;
+    candidateMouseTarget = null;
+    if (isMouseDragging) {
+      isMouseDragging = false;
+      handlePtrEnd();
+    }
+  });
+
+  // Trackpad Two-Finger Pull Down
+  let wheelAccumulator = 0;
+  let wheelTimer = null;
+  document.addEventListener('wheel', (e) => {
+    if (e.deltaY < 0 && isAtTop(e.target)) {
+      if (!isDragging) {
+        handlePtrStart(0);
+        wheelAccumulator = 0;
+      }
+      wheelAccumulator += Math.abs(e.deltaY) * 0.7;
+      handlePtrMove(wheelAccumulator, e);
+
+      clearTimeout(wheelTimer);
+      wheelTimer = setTimeout(() => {
+        handlePtrEnd();
+        wheelAccumulator = 0;
+      }, 180);
+    } else if (e.deltaY > 0 && isDragging) {
+      clearTimeout(wheelTimer);
+      isDragging = false;
+      wheelAccumulator = 0;
+      resetPtrVisuals();
+    }
+  }, { passive: false });
+
+
+  // 4. Hydrate App State in background so screens can mount immediately (and show skeletons)
+  window.__appStatus = 'LOADING';
+  window.__appError = null;
+  
+  const skeletonEl = document.getElementById('app-skeleton');
+  const errorEl = document.getElementById('app-error');
+  const shellEl = document.querySelector('.app-shell');
+  const retryBtn = document.getElementById('app-error-retry');
+  
+  if (retryBtn) {
+    retryBtn.addEventListener('click', () => window.location.reload());
+  }
+  
+  const handleAppReady = () => {
+    window.__appStatus = 'SUCCESS';
+    if (skeletonEl) skeletonEl.style.display = 'none';
+    if (errorEl) errorEl.style.display = 'none';
+    if (shellEl) {
+      shellEl.style.display = '';
+      // Small delay to allow browser to paint display before fading in
+      setTimeout(() => shellEl.style.opacity = '1', 50);
+    }
+    window.dispatchEvent(new Event('rms:app-hydrated'));
+
+    if (typeof notificationStore !== 'undefined' && notificationStore.hydrateLocalNotifications) {
+      notificationStore.hydrateLocalNotifications();
+    }
+    checkAndShowLateModal();
+  };
+
+  const handleAppError = (err) => {
+    window.__appStatus = 'ERROR';
+    window.__appError = err;
+    if (skeletonEl) skeletonEl.style.display = 'none';
+    if (shellEl) shellEl.style.display = 'none';
+    if (errorEl) errorEl.style.display = 'flex';
+    window.dispatchEvent(new Event('rms:app-hydrated'));
+  };
+
+  bootstrapApp().then(handleAppReady).catch(handleAppError);
+
+  // 4. Init Router - mounts the screen
+  initRouter();
+
+  if (loadingOverlay) loadingOverlay.style.display = 'none';
+
+  // 4. Bind Global UI
+  bindGlobalEvents();
+  updateGlobalUI();
+  updateNotificationUI();
+  window.__RMS_APP_BOOTED = true;
+
+  // Auto-sync when WebSocket reconnects.
+  // ws.js emits '__connected' (not 'OPEN') on every successful WS open.
+  // On reconnect after a drop we do a lightweight re-sync of inventory and
+  // transactions so any native-side changes made while offline are instantly
+  // reflected on the smart client without a full page reload.
+  let hasConnectedOnce = false;
+  ws.on('__connected', () => {
+    if (!hasConnectedOnce) {
+      hasConnectedOnce = true;
+      return; // First connection — bootstrap already handled initial sync
+    }
+    if (!isAuthenticated()) return;
+    // Lightweight catch-up: re-fetch inventory and transactions.
+    // A full bootstrapApp() would unmount and remount the entire screen which
+    // is disruptive. These two stores cover the most time-sensitive data.
+    Promise.allSettled([
+      inventoryStore.syncWithBackend().catch(err => console.warn('[WS:reconnect] inventory sync:', err)),
+      transactionStore.syncWithBackend
+        ? transactionStore.syncWithBackend().catch(err => console.warn('[WS:reconnect] tx sync:', err))
+        : Promise.resolve(),
+    ]);
+  });
+
+  // Re-run on hash change to update UI shell
+  window.addEventListener('hashchange', () => {
+    updateGlobalUI();
+    if (isAuthenticated() && !ws.isConnected) initRealtime();
+    checkAndShowLateModal();
+  });
+
+  // Offline UI Logic
+  const offlineIndicator = document.getElementById('offline-indicator');
+  let offlineToastShown = false;
+  
+  const handleConnectivityChange = () => {
+    if (!navigator.onLine) {
+      if (offlineIndicator) offlineIndicator.style.display = 'flex';
+      if (!offlineToastShown) {
+        if (typeof window.showToast === 'function') {
+          window.showToast("No fear, you dey offline mode now. Be patient  you no say 9ja we dey!", "error", 8000);
+        }
+        offlineToastShown = true;
+      }
+    } else {
+      if (offlineIndicator) offlineIndicator.style.display = 'none';
+      if (offlineToastShown) {
+        if (typeof window.showToast === 'function') {
+          window.showToast("We Back Online!!", "success", 4000);
+        }
+        offlineToastShown = false;
+      }
+      
+      // Flush offline orders
+      Promise.all([
+        import('./ws.js'),
+        import('./api.js')
+      ]).then(([{ flushOfflineOrders }, apiFns]) => {
+        if (flushOfflineOrders) flushOfflineOrders(apiFns);
+      }).catch(err => console.error('[Offline] Failed to flush queue', err));
+    }
+  };
+
+  window.addEventListener('online', handleConnectivityChange);
+  window.addEventListener('offline', handleConnectivityChange);
+  // Initial check
+  handleConnectivityChange();
+
+  // 5. Subscribe to staffStore so sidebar updates when permissions change live
+  staffStore.subscribe(() => {
+    if (isAuthenticated()) updateSidebarPermissions();
+  });
+
+  notificationStore.subscribe(() => {
+    if (typeof window.updateNotificationUI === 'function') {
+      window.updateNotificationUI();
+    }
+  });
+
+  // 5b. Auto-reconnect ESC/POS printer if a previously authorized port exists
+  if (isAuthenticated() && isWebSerialSupported()) {
+    const hw = settingsStore.getHardware();
+    if (hw.posPrinter && hw.posPrinter !== 'none') {
+      escpos.autoConnect().then(ok => {
+        if (ok) console.log('[Main] ESC/POS printer auto-reconnected');
+      });
+    }
+  }
+
+  // 6. Subscribe to settingsStore for live brand UI updates
+  settingsStore.subscribe(() => {
+    updateBrandUI();
+  });
+  // Initial brand render
+  updateBrandUI();
+});/* ── Brand UI (Dynamic Store Name & Logo — Header Only) ──────────────────── */
+
+function updateBrandUI() {
+  const general = settingsStore.getGeneral();
+  const name = (general.businessName || '').trim();
+  const logo = (general.businessLogo || '').trim();
+  const hasLogo = logo !== '';
+  const hasName = name !== '';
+
+  // ── Top Header Brand ──
+  const headerLogo = document.getElementById('header-brand-logo');
+  const headerLogoImg = document.getElementById('header-brand-logo-img');
+  const headerName = document.getElementById('header-brand-name');
+
+  if (headerLogo && headerLogoImg && headerName) {
+    // Hide logo completely in the top header, as requested by user
+    headerLogo.style.display = 'none';
+    
+    // Conditional Name: hide text label entirely when no name provided
+    if (hasName) {
+      headerName.textContent = name;
+      headerName.style.display = '';
+    } else {
+      headerName.style.display = 'none';
+    }
+  }
+
+  // ── Sidebar Header Brand ──
+  const sidebarDefaultIcon = document.getElementById('sidebar-default-icon');
+  const sidebarCustomLogo = document.getElementById('sidebar-custom-logo');
+  if (sidebarDefaultIcon && sidebarCustomLogo) {
+    if (hasLogo) {
+      sidebarDefaultIcon.style.display = 'none';
+      sidebarCustomLogo.src = logo;
+      sidebarCustomLogo.style.display = '';
+    } else {
+      sidebarDefaultIcon.style.display = '';
+      sidebarCustomLogo.style.display = 'none';
+    }
+  }
+
+  // ── Sidebar Footer Brand Badge ──
+  const badge = document.getElementById('sidebar-brand-badge');
+  const badgeImg = document.getElementById('sidebar-brand-badge-img');
+  const badgeName = document.getElementById('sidebar-brand-badge-name');
+
+  if (badge && badgeImg && badgeName) {
+    if (hasLogo) {
+      badgeImg.src = logo;
+      badgeImg.alt = name || '';
+      badgeImg.style.display = '';
+    } else {
+      badgeImg.style.display = 'none';
+    }
+    if (hasName) {
+      badgeName.textContent = name;
+      badgeName.style.display = '';
+      badge.style.display = '';
+    } else if (hasLogo) {
+      // Logo only, no name — still show badge with just the image
+      badgeName.style.display = 'none';
+      badge.style.display = '';
+    } else {
+      // Neither logo nor name — hide the entire badge
+      badge.style.display = 'none';
+    }
+  }
+
+  // ── Pull-to-Refresh Brand Badge ──
+  const ptrBrand = document.getElementById('ptr-brand');
+  const ptrLogoImg = document.getElementById('ptr-logo-img');
+  if (ptrBrand) {
+    ptrBrand.textContent = hasName ? name : 'UJ Kitchen & Bar';
+  }
+  if (ptrLogoImg) {
+    ptrLogoImg.src = hasLogo ? logo : '/img/uj-logo.png';
+  }
+}
+
+window.updateHeaderBrand = updateBrandUI;
+window.updateBrandUI = updateBrandUI;
+
+/* ── Notification UI ────────────────────────────────────────────────────── */
+
+export const updateNotificationUI = function () {
+  if (typeof window.notificationStore === 'undefined') return;
+
+  const rawNotifications = window.notificationStore.notifications || [];
+  // Task 3: Bell notifications should ONLY be for orders in the active workspace
+  const notifications = rawNotifications.filter(n => {
+    if (!n) return false;
+    const type = String(n.type || '').toLowerCase();
+    if (type !== 'order') return false;
+    if (typeof window.notificationStore.isForActiveWorkspace === 'function') {
+      return window.notificationStore.isForActiveWorkspace(n);
+    }
+    return true;
+  });
+
+  const badge = document.getElementById('notification-badge');
+  const countText = document.getElementById('notification-count-text');
+  const listEl = document.getElementById('notification-list');
+
+  if (!badge || !listEl || !countText) return;
+
+  if (notifications.length > 0) {
+    badge.style.display = 'flex';
+    badge.textContent = notifications.length;
+    countText.textContent = `${notifications.length} New`;
+  } else {
+    badge.style.display = 'none';
+    countText.textContent = `0 New`;
+  }
+
+  if (notifications.length === 0) {
+    listEl.innerHTML = `<div style="padding:24px; text-align:center; color:var(--color-on-surface-variant); font-size:12px;">No new notifications.</div>`;
+    return;
+  }
+
+  listEl.innerHTML = notifications.map(notif => {
+    const timeStr = new Date(notif.created_at || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+
+    // ── Icon & colour by type / severity ─────────────────────────────────
+    const typeIconMap = {
+      order:       { icon: 'receipt_long',   color: '#3B82F6', bg: 'rgba(59,130,246,0.1)' },
+      inventory:   { icon: 'inventory_2',    color: '#FFB703', bg: 'rgba(255,184,3,0.1)' },
+      staff:       { icon: 'badge',          color: '#8B5CF6', bg: 'rgba(139,92,246,0.1)' },
+      transaction: { icon: 'payments',       color: '#10B981', bg: 'rgba(16,185,129,0.1)' },
+      table:       { icon: 'table_bar',      color: '#F59E0B', bg: 'rgba(245,158,11,0.1)' },
+      printer:     { icon: 'print',          color: '#EF4444', bg: 'rgba(239,68,68,0.1)' },
+    };
+
+    const typeMeta = typeIconMap[notif.type] || { icon: 'notifications', color: 'var(--color-primary)', bg: 'rgba(74,207,142,0.1)' };
+    let { icon, color, bg } = typeMeta;
+
+    // Severity overrides colour
+    if (notif.severity === 'WARNING') { color = '#FFB703'; bg = 'rgba(255,184,3,0.1)'; icon = icon || 'warning'; }
+    if (notif.severity === 'CRITICAL') { color = '#EF4444'; bg = 'rgba(239,68,68,0.1)'; icon = 'error'; }
+
+    // Human-readable type label
+    const typeLabel = {
+      order:       'ORDER',
+      inventory:   'INVENTORY',
+      staff:       'STAFF',
+      transaction: 'TRANSACTION',
+      table:       'TABLE',
+      printer:     'PRINTER',
+    }[notif.type] || (notif.type || 'ALERT').toUpperCase();
+
+    return `
+        <div class="notification-item" data-id="${notif.id}" style="padding:12px 16px; border-bottom:1px solid var(--color-surface-container-high); cursor:pointer; display:flex; gap:12px; align-items:flex-start; transition:background 0.2s; position:relative; overflow:hidden; touch-action:pan-y; flex-shrink: 0;">
+          <div style="width:36px; height:36px; border-radius:50%; background:${bg}; color:${color}; display:flex; align-items:center; justify-content:center; flex-shrink:0;">
+            <span class="material-symbols-outlined" style="font-size:18px;">${icon}</span>
+          </div>
+          <div style="flex:1;">
+            <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+              <span style="font-weight:700; font-size:13px; color:var(--color-on-surface);">${typeLabel}</span>
+              <span style="font-size:10px; color:var(--color-on-surface-variant);">${timeStr}</span>
+            </div>
+            <div style="font-size:12px; color:var(--color-on-surface-variant); margin-bottom:8px;">${notif.message}</div>
+          </div>
+          <div class="notification-close" data-id="${notif.id}" style="color:var(--color-on-surface-variant); font-size:16px; cursor:pointer; padding:4px;">
+            <span class="material-symbols-outlined" style="font-size:16px;">close</span>
+          </div>
+        </div>
+      `;
+  }).join('');
+
+  // Bind interactions on each notification item
+  listEl.querySelectorAll('.notification-item').forEach(itemEl => {
+    // ── Hover tint ──────────────────────────────────────────────────────
+    itemEl.addEventListener('mouseover', () => {
+      if (!itemEl._swiping) itemEl.style.background = 'var(--color-surface-container-low)';
+    });
+    itemEl.addEventListener('mouseout', () => {
+      if (!itemEl._swiping) itemEl.style.background = 'transparent';
+    });
+
+    // ── Click → route & dismiss ─────────────────────────────────────────
+    itemEl.addEventListener('click', (e) => {
+      if (itemEl._swipeDismissed) return;
+      if (e.target.closest('.notification-close')) return;
+      document.getElementById('notification-dropdown').style.display = 'none';
+      const id = itemEl.dataset.id;
+      const notif = notifications.find(n => n.id === id);
+      if (notif && window.NotificationRouter) {
+        window.NotificationRouter.route(notif);
+        window.notificationStore.markAsRead(id);
+      }
+    });
+
+    // ── Close button ────────────────────────────────────────────────────
+    const closeBtn = itemEl.querySelector('.notification-close');
+    if (closeBtn) {
+      closeBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        _dismissNotifEl(itemEl, closeBtn.dataset.id);
+      });
+    }
+
+    // ── Swipe-to-dismiss (pointer events — works on touch & mouse) ───────
+    const SWIPE_THRESHOLD = 70;   // px needed to confirm dismiss
+    const SWIPE_SPEED     = 0.25; // transition seconds for the slide-out
+    let startX = 0;
+    let currentX = 0;
+    let isDragging = false;
+
+    itemEl.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('.notification-close')) return;
+      startX = e.clientX;
+      currentX = 0;
+      isDragging = true;
+      itemEl._swiping = false;
+      itemEl.setPointerCapture(e.pointerId);
+      itemEl.style.transition = 'none';
+      itemEl.style.userSelect = 'none';
+    });
+
+    itemEl.addEventListener('pointermove', (e) => {
+      if (!isDragging) return;
+      currentX = e.clientX - startX;
+      if (Math.abs(currentX) > 8) {
+        itemEl._swiping = true;
+        itemEl.style.background = 'transparent';
+        itemEl.style.transform = `translateX(${currentX}px)`;
+        // Fade as it moves out
+        const ratio = Math.min(Math.abs(currentX) / SWIPE_THRESHOLD, 1);
+        itemEl.style.opacity = String(1 - ratio * 0.6);
+      }
+    });
+
+    itemEl.addEventListener('pointerup', () => {
+      if (!isDragging) return;
+      isDragging = false;
+      itemEl.style.userSelect = '';
+
+      if (Math.abs(currentX) >= SWIPE_THRESHOLD) {
+        // Crossed threshold — slide fully off and dismiss
+        const dir = currentX > 0 ? 1 : -1;
+        itemEl.style.transition = `transform ${SWIPE_SPEED}s ease, opacity ${SWIPE_SPEED}s ease`;
+        itemEl.style.transform = `translateX(${dir * 120}%)`;
+        itemEl.style.opacity = '0';
+        setTimeout(() => {
+          _dismissNotifEl(itemEl, itemEl.dataset.id);
+        }, SWIPE_SPEED * 1000);
+      } else {
+        // Snap back
+        itemEl.style.transition = `transform 0.2s ease, opacity 0.2s ease`;
+        itemEl.style.transform = 'translateX(0)';
+        itemEl.style.opacity = '1';
+        setTimeout(() => {
+          itemEl._swiping = false;
+          itemEl.style.transition = '';
+        }, 220);
+      }
+    });
+
+    itemEl.addEventListener('pointercancel', () => {
+      isDragging = false;
+      itemEl._swiping = false;
+      itemEl.style.transform = 'translateX(0)';
+      itemEl.style.opacity = '1';
+      itemEl.style.transition = '';
+      itemEl.style.userSelect = '';
+    });
+  });
+
+  // Helper: animate height-collapse then mark as read
+  function _dismissNotifEl(el, id) {
+    if (el._swipeDismissed) return;
+    el._swipeDismissed = true;
+    el.style.transition = 'max-height 0.22s ease, padding 0.22s ease, opacity 0.15s ease';
+    el.style.overflow  = 'hidden';
+    el.style.maxHeight = el.offsetHeight + 'px';
+    el.style.opacity   = '0';
+    // Force reflow then collapse
+    requestAnimationFrame(() => {
+      el.style.maxHeight = '0';
+      el.style.padding   = '0';
+    });
+    setTimeout(() => {
+      el.remove();
+      window.notificationStore.markAsRead(id);
+    }, 230);
+  }
+};
+
+window.updateNotificationUI = updateNotificationUI;
+
+/* ── Global UI State ────────────────────────────────────────────────────── */
+
+function bindGlobalEvents() {
+  // Theme Toggle Button
+  const themeBtn = document.getElementById('theme-toggle-btn');
+  let lastThemeToggle = 0;
+  if (themeBtn) {
+    themeBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      const now = Date.now();
+      if (now - lastThemeToggle < 300) return; // debounce double-fires
+      lastThemeToggle = now;
+      const newTheme = toggleTheme();
+      showToast(`Switched to ${newTheme === 'dark' ? 'Dark Mode' : 'Light Mode'}`, 'info');
+    });
+  }
+
+    // CFD Launch Button
+  const navCfdBtn = document.getElementById('nav-cfd-btn');
+  let isLaunchingCfd = false;
+  if (navCfdBtn) {
+    // Show the button to everyone (do not hide)
+    navCfdBtn.style.display = '';
+
+    navCfdBtn.addEventListener('click', async (e) => {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (isLaunchingCfd) return;
+      isLaunchingCfd = true;
+
+      // Carry the active workspace AND this terminal's id into the display URL.
+      const cfdWorkspace = (typeof getWorkspaceId === 'function' ? (getWorkspaceId() || '') : '').toUpperCase() || 'RESTAURANT';
+      const terminalId = getTerminalId();
+
+      const cfdUrl = `${window.location.pathname}?fresh=1&cfd=1&workspace=${encodeURIComponent(cfdWorkspace)}&terminalId=${encodeURIComponent(terminalId)}#/cfd`;
+      const fullCfdUrl = new URL(cfdUrl, window.location.href).href;
+
+      try {
+        // 1. Direct native WebView2 binding (RMS-NATIVE.exe or RMS-Client.exe)
+        if (typeof window.launchClientCFD === 'function') {
+          await window.launchClientCFD(fullCfdUrl);
+          showToast('Customer Display Launched on Second Monitor', 'success');
+          broadcastCartToCFD();
+          return;
+        }
+
+        // 2. Native backend API fallback (when viewed through web browser)
+        const host = window.location.hostname;
+        const isEpos = new URLSearchParams(window.location.search).get('is_epos') === '1';
+        const isNativeServer = (host === 'localhost' || host === '127.0.0.1') && !isEpos;
+
+        if (isNativeServer) {
+          try {
+            const { api } = await import('./api.js');
+            await api.post('/system/launch-cfd', { workspace: cfdWorkspace, terminal_id: terminalId });
+            showToast('Customer Display Launched on Host PC', 'success');
+            broadcastCartToCFD();
+            return;
+          } catch (err) {
+            console.warn('[CFD] Backend launch failed, trying window.open:', err);
+          }
+        }
+
+        // 3. Browser popup fallback for tablets / remote browser tabs
+        const secondLeft = window.screen.width;
+        const secondTop  = 0;
+        const secondW    = window.screen.availWidth;
+        const secondH    = window.screen.availHeight;
+
+        const cfdWin = window.open(
+          cfdUrl,
+          `cfd_window_${terminalId}`,
+          `popup=yes,left=${secondLeft},top=${secondTop},width=${secondW},height=${secondH}`
+        );
+        if (cfdWin) {
+          setTimeout(() => { try { cfdWin.moveTo(secondLeft, secondTop); cfdWin.resizeTo(secondW, secondH); } catch(_) {} }, 500);
+          showToast('Customer Display Opened in New Window', 'success');
+        } else {
+          showToast('Popup blocked. Please allow popups for Customer Display.', 'warning');
+        }
+      } catch (err) {
+        console.error('[CFD] Launch failed:', err);
+        showToast('Failed to launch Customer Display: ' + err.message, 'error');
+      } finally {
+        setTimeout(() => { isLaunchingCfd = false; }, 2000);
+      }
+    });
+
+    function broadcastCartToCFD() {
+      import('./posStore.js').then(({ posStore }) => {
+        let syncCount = 0;
+        const syncInterval = setInterval(() => {
+          try {
+            const cart = posStore.getCurrentCart();
+            if (cart.length > 0) {
+              ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: posStore.getCurrentTable(), items: cart } });
+            }
+          } catch (_) {}
+          syncCount++;
+          if (syncCount >= 4) clearInterval(syncInterval);
+        }, 1200);
+      }).catch(() => {});
+    }
+  }
+
+  // Mobile Logout Button
+  const mobileLogoutBtn = document.getElementById('mobile-logout-btn');
+  if (mobileLogoutBtn) {
+    mobileLogoutBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      handleLogoutAttempt();
+    });
+  }
+
+  // Mobile Menu, Cart FAB, & Backdrop Interactions
+  const mobileMenuBtn = document.getElementById('mobile-menu-btn');
+  const mobileCartFab = document.getElementById('mobile-cart-fab');
+  const mobileBackdrop = document.getElementById('mobile-backdrop');
+
+  if (mobileMenuBtn) {
+    mobileMenuBtn.addEventListener('click', () => {
+      document.body.classList.add('sidebar-open');
+    });
+  }
+
+  if (mobileCartFab) {
+    mobileCartFab.addEventListener('click', () => {
+      document.body.classList.add('cart-drawer-open');
+    });
+  }
+
+  if (mobileBackdrop) {
+    mobileBackdrop.addEventListener('click', () => {
+      document.body.classList.remove('sidebar-open');
+      document.body.classList.remove('cart-drawer-open');
+    });
+  }
+
+  // Close sidebar on nav click for mobile
+  document.querySelectorAll('.sidebar__nav-link').forEach(link => {
+    link.addEventListener('click', () => {
+      document.body.classList.remove('sidebar-open');
+    });
+  });
+
+  const logoutBtn = document.getElementById('logout-btn');
+  if (logoutBtn) {
+    logoutBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      handleLogoutAttempt();
+    });
+  }
+
+  function handleLogoutAttempt() {
+    let pendingCount = 0;
+    let heldCount = 0;
+
+    if (typeof window.posStore !== 'undefined') {
+      try { window.posStore.purgeEmptyOrders(); } catch (err) { console.warn('[Logout] ghost purge failed', err); }
+      const blockers = window.posStore.getLogoutBlockers();
+      pendingCount = blockers.pendingCount;
+      heldCount = blockers.heldCount;
+    } else {
+      try {
+        const rawState = safeGetStorage('rms_pos_state');
+        if (rawState) {
+          const state = JSON.parse(rawState);
+          const currentWs = safeGetStorage('rms_workspace_id') || '';
+          if (state.openTabs) {
+            pendingCount = Object.keys(state.openTabs).filter(tblKey => {
+              const tab = state.openTabs[tblKey];
+              if (!tab || !Array.isArray(tab.cart) || tab.cart.length === 0) return false;
+              let tabWs = tab.workspaceId || '';
+              if (tabWs === '') tabWs = 'RESTAURANT';
+              if (currentWs === '') return tabWs === 'RESTAURANT' || tabWs === 'BAR_GRILL';
+              return tabWs === currentWs;
+            }).length;
+          }
+          if (state.heldOrders) {
+            heldCount = state.heldOrders.filter(h => !h.deleted && Array.isArray(h.cart) && h.cart.length > 0).length;
+          }
+        }
+      } catch (err) {}
+    }
+
+    const doLogout = () => {
+      document.body.classList.remove('sidebar-open');
+      clearSession();
+      navigate('login');
+    };
+
+    if (pendingCount === 0 && heldCount === 0) {
+      doLogout();
+      return;
+    }
+
+    let modal = document.getElementById('logout-warning-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'logout-warning-modal';
+      modal.className = 'modal-overlay';
+      modal.style.display = 'none';
+      modal.style.zIndex = '99999';
+      modal.innerHTML = `
+        <div class="modal card" style="max-width:400px; text-align:center;">
+          <span class="material-symbols-outlined" style="font-size:48px; color:#FFB703; margin-bottom:16px;">warning</span>
+          <h3 class="text-headline-sm text-on-surface" style="margin-bottom:8px;">Active Bills Remaining</h3>
+          <p id="logout-warning-text" class="text-body-md text-on-surface-variant" style="margin-bottom:24px;"></p>
+          <div style="display:flex; flex-direction:column; gap:12px;">
+            <button id="btn-logout-cancel" class="btn btn-primary" style="width:100%;">shey you no go clear those bills first</button>
+            <button id="btn-logout-confirm" class="btn btn-ghost" style="width:100%; color:#E63946;">i go run am later</button>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(modal);
+    }
+
+    const textEl = modal.querySelector('#logout-warning-text');
+    let msgParts = [];
+    if (pendingCount > 0) msgParts.push(`${pendingCount} pending bill${pendingCount > 1 ? 's' : ''}`);
+    if (heldCount > 0) msgParts.push(`${heldCount} held order${heldCount > 1 ? 's' : ''}`);
+    textEl.textContent = `You still have ${msgParts.join(' and ')} active.`;
+
+    modal.style.display = 'flex';
+
+    const cancelBtn = modal.querySelector('#btn-logout-cancel');
+    const confirmBtn = modal.querySelector('#btn-logout-confirm');
+
+    const newCancelBtn = cancelBtn.cloneNode(true);
+    const newConfirmBtn = confirmBtn.cloneNode(true);
+    cancelBtn.parentNode.replaceChild(newCancelBtn, cancelBtn);
+    confirmBtn.parentNode.replaceChild(newConfirmBtn, confirmBtn);
+
+    newCancelBtn.addEventListener('click', () => {
+      modal.style.display = 'none';
+      if (window.location.hash !== '#/pos') {
+        navigate('pos');
+      }
+      setTimeout(() => {
+        const targetBtnId = pendingCount > 0 ? 'btn-open-pending-bills' : 'btn-open-held-orders';
+        const targetBtn = document.getElementById(targetBtnId);
+        if (targetBtn) {
+          targetBtn.click();
+        } else {
+          const checkExist = setInterval(() => {
+            const btn = document.getElementById(targetBtnId);
+            if (btn) {
+              btn.click();
+              clearInterval(checkExist);
+            }
+          }, 100);
+          setTimeout(() => clearInterval(checkExist), 2000);
+        }
+      }, 100);
+    });
+
+    newConfirmBtn.addEventListener('click', () => {
+      modal.style.display = 'none';
+      doLogout();
+    });
+  }
+
+  // Global 401 Unauthorized Session Guard
+  window.addEventListener('rms:unauthorized', () => {
+    document.body.classList.remove('sidebar-open');
+    clearSession();
+    ws.disconnect();
+    navigate('login');
+    showToast('Session expired or unauthorized. Please re-enter your PIN.', 'warning');
+  });
+
+  // ── + New Order Button ───────────────────────────────────────────────
+  document.getElementById('btn-new-order').addEventListener('click', async () => {
+    const currentCart = posStore.getCurrentCart();
+    const hasItems = currentCart && currentCart.length > 0;
+
+    const startFresh = () => {
+      const orderNum = posStore.resetOrderState();
+      navigate('pos');
+      // Auto-focus the scanner / search input once POS mounts
+      // Use a short delay so the POS screen has time to render
+      setTimeout(() => {
+        const scanInput = document.getElementById('pos-scanner-manual-input');
+        const searchInput = document.getElementById('top-search-input');
+        if (scanInput) scanInput.focus();
+        else if (searchInput) searchInput.focus();
+        showToast(`New Order started — Walk-in`, 'success');
+      }, 180);
+    };
+
+    if (hasItems) {
+      // Use custom in-app confirm instead of native browser confirm()
+      const tableLabel = posStore.getCurrentTable();
+      const triggerEl = document.getElementById('btn-new-order') || document.querySelector('[data-action="new-order"]');
+      const choice = await showConfirm(
+        `Table ${tableLabel} has an active order. Put it on hold and start a new one?`,
+        triggerEl,
+        { okLabel: 'Hold & Start New' }
+      );
+      if (choice) {
+        posStore.holdCurrentOrder(`Table ${tableLabel} (auto-held)`);
+        startFresh();
+      }
+      // If the user cancels, do nothing — keep current cart intact
+    } else {
+      startFresh();
+    }
+  });
+
+  // Mobile Bottom Nav
+  document.querySelectorAll('.bottom-nav__item').forEach(el => {
+    el.addEventListener('click', (e) => {
+      e.preventDefault();
+      const target = el.getAttribute('href').replace('#/', '');
+      navigate(target);
+    });
+  });
+
+  // Top Header Live Inventory Search & Autocomplete
+  const searchInput = document.getElementById('top-search-input');
+  const searchDropdown = document.getElementById('top-search-dropdown');
+
+  if (searchInput && searchDropdown) {
+    // Debounce timer for grid search
+    let _gridSearchTimer = null;
+
+    searchInput.addEventListener('input', (e) => {
+      const q = e.target.value.trim().toLowerCase();
+      if (!q) {
+        searchDropdown.style.display = 'none';
+        searchDropdown.innerHTML = '';
+        // Restore grid immediately when cleared
+        setGridSearch('');
+        return;
+      }
+
+      // ── Debounced grid filter (200ms) ───────────────────────────────
+      clearTimeout(_gridSearchTimer);
+      _gridSearchTimer = setTimeout(() => setGridSearch(q), 200);
+
+      const allItems = inventoryStore.getAll();
+      const matches = allItems.filter(i =>
+        i.name.toLowerCase().includes(q) ||
+        (i.sku && i.sku.toLowerCase().includes(q))
+      ).slice(0, 6);
+
+      if (matches.length === 0) {
+        searchDropdown.innerHTML = `
+          <div style="padding:12px; text-align:center; color:var(--color-on-surface-variant); font-size:12px;">
+            No items found matching "${q}"
+          </div>
+        `;
+        searchDropdown.style.display = 'flex';
+        return;
+      }
+
+      searchDropdown.innerHTML = matches.map((item, idx) => {
+        const isOutOfStock = item.quantity <= 0;
+        const isLowStock = item.quantity > 0 && item.quantity <= (item.minThreshold || 6);
+        const uom = (item.uom || 'pcs').toUpperCase();
+
+        let badge = `<span class="chip" style="background:rgba(75,220,161,0.15); color:var(--color-tertiary-container); font-size:10px;">${item.quantity} ${uom}</span>`;
+        if (isOutOfStock) {
+          badge = `<span class="chip" style="background:rgba(147,0,10,0.3); color:var(--color-error); font-size:10px;">OUT OF STOCK</span>`;
+        } else if (isLowStock) {
+          badge = `<span class="chip" style="background:rgba(255,184,0,0.2); color:#FFB703; font-size:10px;">LOW: ${item.quantity} ${uom}</span>`;
+        }
+
+        return `
+          <div class="search-suggest-item" data-id="${item.id}" style="${isOutOfStock ? 'opacity:0.6;' : ''}">
+            <div style="display:flex; align-items:center; gap:10px;">
+              <img src="${item.image || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=400'}" style="width:36px; height:36px; border-radius:6px; object-fit:cover;">
+              <div>
+                <div style="font-size:13px; font-weight:600; color:var(--color-on-surface);">${item.name}</div>
+                <div style="font-size:11px; font-family:var(--font-mono); color:var(--color-on-surface-variant);">${item.sku || 'SKU-N/A'}</div>
+              </div>
+            </div>
+            <div style="text-align:right;">
+              <div class="text-price text-primary" style="font-size:13px;">${formatCurrency(item.sellingPrice || item.price || 0)}</div>
+              <div class="mt-1">${badge}</div>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      searchDropdown.style.display = 'flex';
+    });
+
+    // Click item in dropdown to add directly to active POS cart
+    searchDropdown.addEventListener('click', (e) => {
+      const suggestRow = e.target.closest('.search-suggest-item');
+      if (suggestRow) {
+        const id = suggestRow.dataset.id;
+        const item = inventoryStore.getById(id);
+        if (item) {
+          // If not currently on POS screen, route there first
+          const currentHash = window.location.hash.replace(/^#\/?/, '');
+          if (currentHash !== 'pos') {
+            navigate('pos');
+          }
+          addItemToActiveCart(item);
+          searchInput.value = '';
+          searchDropdown.style.display = 'none';
+          setGridSearch('');  // restore grid after selection
+        }
+      }
+    });
+
+    // Close dropdown on outside click — but keep the input text and grid filter state!
+    document.addEventListener('click', (e) => {
+      if (!searchInput.contains(e.target) && !searchDropdown.contains(e.target)) {
+        searchDropdown.style.display = 'none';
+      }
+    });
+
+    // Enter key hides the dropdown (locks in the grid search); Escape clears everything
+    searchInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        searchDropdown.style.display = 'none';
+      } else if (e.key === 'Escape') {
+        searchInput.value = '';
+        searchDropdown.style.display = 'none';
+        searchDropdown.innerHTML = '';
+        setGridSearch('');
+      }
+    });
+  }
+
+  // Notification Bell with Dropdown
+  const bellBtn = document.getElementById('notification-bell-btn');
+  const notifDropdown = document.getElementById('notification-dropdown');
+  if (bellBtn && notifDropdown) {
+    bellBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const isOpen = notifDropdown.style.display === 'block';
+      notifDropdown.style.display = isOpen ? 'none' : 'block';
+      if (!isOpen && typeof window.updateNotificationUI === 'function') {
+        window.updateNotificationUI();
+      }
+    });
+
+    document.addEventListener('click', (e) => {
+      if (!notifDropdown.contains(e.target) && !bellBtn.contains(e.target)) {
+        notifDropdown.style.display = 'none';
+      }
+    });
+  }
+}
+
+/* ── Sidebar Permission Map ──────────────────────────────────────────────── */
+
+/** Maps sidebar data-route values to the permission key required to see them.
+ *  Any route not granted is completely hidden. */
+export const SIDEBAR_ROUTE_PERMS = {
+  pos: 'Enter Orders',
+  tables: 'View Own Tables',
+  kds: 'Fulfill Orders',
+  dashboard: 'View Dashboard',
+  inventory: 'Manage Inventory',
+  staff: 'Manage Staff',
+  transactions: 'View Reports',
+  settings: 'Manage Roles',
+  ai: 'Use UJ Assistant',
+};
+
+function updateSidebarPermissions() {
+  const user = getCurrentUser();
+  if (!user) return;
+  const userRole = user.role || user.Role;
+  const userId = user.id || user.sub || user.user_id;
+
+  // 1. Desktop sidebar navigation links
+  document.querySelectorAll('.sidebar__nav-link[data-route]').forEach(link => {
+    const route = link.dataset.route;
+    const requiredPerm = SIDEBAR_ROUTE_PERMS[route];
+    if (!requiredPerm) return;
+    const allowed = staffStore.hasStaffPermission(userId, userRole, requiredPerm);
+    link.style.display = allowed ? '' : 'none';
+  });
+
+  // 2. "+ New Order" Primary CTA Button in Sidebar
+  const newOrderBtn = document.getElementById('btn-new-order');
+  if (newOrderBtn) {
+    const canOrder = staffStore.hasStaffPermission(userId, userRole, 'Enter Orders');
+    newOrderBtn.style.display = canOrder ? '' : 'none';
+  }
+
+  // 3. "Launch CFD" external link in Sidebar
+  const cfdLink = document.getElementById('nav-cfd-btn');
+  if (cfdLink) {
+    cfdLink.style.display = ''; // Show for everyone
+  }
+
+  // 4. Mobile Bottom Navigation Tabs
+  document.querySelectorAll('.bottom-nav__item').forEach(item => {
+    const href = item.getAttribute('href') || '';
+    const route = href.replace(/^#\/?/, '').split('?')[0].split('/')[0];
+    const requiredPerm = SIDEBAR_ROUTE_PERMS[route];
+    if (requiredPerm) {
+      const allowed = staffStore.hasStaffPermission(userId, userRole, requiredPerm);
+      item.style.display = allowed ? '' : 'none';
+    } else if (href.includes('cfd')) {
+      const canCfd = staffStore.hasStaffPermission(userId, userRole, 'View Dashboard');
+      item.style.display = canCfd ? '' : 'none';
+    }
+  });
+
+  // 5. Header Search Bar (hide if user cannot order or manage inventory)
+  const searchContainer = document.querySelector('.top-header__search');
+  if (searchContainer) {
+    const canSearch = staffStore.hasPermission(userRole, 'Enter Orders') ||
+      staffStore.hasPermission(userRole, 'Manage Inventory');
+    searchContainer.style.display = canSearch ? '' : 'none';
+  }
+}
+
+function updateGlobalUI() {
+  const isAuth = isAuthenticated();
+  const urlParams = new URLSearchParams(window.location.search);
+  const isCfdMode = urlParams.get('cfd') === '1' || urlParams.get('is_cfd') === '1' || urlParams.get('mode') === 'cfd';
+  const hash = isCfdMode ? 'cfd' : (window.location.hash.replace(/^#\/?/, '') || 'login');
+
+  // Strict POS Route Guarding for Cart Trigger
+  document.body.setAttribute('data-route', hash);
+
+  const sidebar = document.getElementById('sidebar');
+  const header = document.getElementById('top-header');
+  const bottomNav = document.getElementById('bottom-nav');
+  const appContainer = document.getElementById('app-container');
+
+  // Hide shell elements for Login and CFD
+  if (!isAuth || hash === 'cfd' || isCfdMode) {
+    if (sidebar) sidebar.style.display = 'none';
+    if (header) {
+      header.style.display = 'none';
+      header.classList.remove('header-with-sidebar');
+    }
+    if (bottomNav) bottomNav.style.display = 'none';
+    if (appContainer) {
+      appContainer.classList.remove('canvas-with-sidebar');
+      // Force the main-content container itself to be zero-margin so the
+      // CFD position:fixed overlay truly starts at (0,0) of the viewport.
+      if (hash === 'cfd' || isCfdMode) {
+        appContainer.style.marginLeft = '0';
+        appContainer.style.width = '100%';
+        document.body.style.margin = '0';
+        document.body.style.padding = '0';
+        document.body.style.overflow = 'hidden';
+        document.documentElement.style.margin = '0';
+        document.documentElement.style.padding = '0';
+        document.documentElement.style.overflow = 'hidden';
+      }
+    }
+    if (hash === 'cfd' || isCfdMode) {
+      const smartPill = document.getElementById('rms-smart-client-pill');
+      if (smartPill) smartPill.style.display = 'none';
+      const smartModal = document.getElementById('rms-smart-client-modal');
+      if (smartModal) smartModal.style.display = 'none';
+    }
+    return;
+  }
+  // Restore main-content margin when leaving CFD
+  if (appContainer) {
+    appContainer.style.marginLeft = '';
+    appContainer.style.width = '';
+  }
+  if (document.body) document.body.style.overflow = '';
+  if (document.documentElement) document.documentElement.style.overflow = '';
+
+  // Show shell for POS, KDS, Dashboard
+  if (sidebar) sidebar.style.display = 'flex';
+  if (header) {
+    header.style.display = 'flex';
+    header.classList.add('header-with-sidebar');
+  }
+
+  // Mobile nav logic (hide on desktop via CSS, but toggle active state here)
+  document.querySelectorAll('.bottom-nav__item').forEach(link => {
+    link.classList.toggle('bottom-nav__item--active', link.getAttribute('href') === `#/${hash}`);
+  });
+
+  // Desktop sidebar layout
+  if (window.innerWidth >= 768 && appContainer) {
+    appContainer.classList.add('canvas-with-sidebar');
+  }
+
+  // Update Header User Info with time-based greeting
+  const user = getCurrentUser();
+  if (user) {
+    const userName = user.name || user.sub || 'Staff';
+    const greeting = getGreeting();
+    const headerUserName = document.getElementById('header-user-name');
+    if (headerUserName) headerUserName.textContent = `${greeting}, ${userName}`;
+    const roleEl = document.getElementById('header-user-role');
+    if (roleEl) roleEl.style.display = 'none';
+  }
+
+  // Mount workspace selector for global users
+  const wsSelectorContainer = document.getElementById('workspace-selector-container');
+  if (wsSelectorContainer) {
+    mountWorkspaceSelector(wsSelectorContainer);
+  }
+
+  // Enforce sidebar permissions from live state
+  updateSidebarPermissions();
+
+  // Update printer status in sidebar
+  updatePrinterStatus();
+
+  // Live Clock
+  updateClock();
+  if (!window.clockInterval) {
+    window.clockInterval = setInterval(updateClock, 1000);
+  }
+}
+
+function updateClock() {
+  const el = document.getElementById('header-clock');
+  if (el) {
+    const d = new Date();
+    el.textContent = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+  }
+}
+window.updateGlobalUI = updateGlobalUI;
+
+function getGreeting() {
+  const hour = new Date().getHours();
+  if (hour < 12) return 'Good morning';
+  if (hour < 17) return 'Good afternoon';
+  return 'Good evening';
+}
+
+/* ── Printer & Hardware Status Header Indicator ─────────────────────────── */
+
+let printerStatusCache = null;
+let printerStatusInterval = null;
+let lastPrinterStatusFetchTime = 0;
+let inFlightPrinterStatusPromise = null;
+
+function escStr(s) {
+  return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+export async function updatePrinterStatus(force = false) {
+  const now = Date.now();
+  if (!force && (now - lastPrinterStatusFetchTime) < 1500) {
+    if (inFlightPrinterStatusPromise) return inFlightPrinterStatusPromise;
+    return;
+  }
+  if (inFlightPrinterStatusPromise) {
+    return inFlightPrinterStatusPromise;
+  }
+
+  inFlightPrinterStatusPromise = (async () => {
+    try {
+      lastPrinterStatusFetchTime = Date.now();
+      await _performUpdatePrinterStatus();
+    } finally {
+      inFlightPrinterStatusPromise = null;
+    }
+  })();
+
+  return inFlightPrinterStatusPromise;
+}
+
+async function _performUpdatePrinterStatus() {
+  const headerDot = document.getElementById('header-printer-dot');
+  const headerLabel = document.getElementById('header-printer-label');
+  const headerBtn = document.getElementById('header-printer-btn');
+  const stationsList = document.getElementById('header-printer-stations-list');
+  const queueBar = document.getElementById('header-printer-queue-bar');
+  const queueText = document.getElementById('header-printer-queue-text');
+  const wsLabel = document.getElementById('header-printer-ws-label');
+
+  // Legacy elements if present in sidebar/modals
+  const legacyDot = document.getElementById('printer-status-dot');
+  const legacyText = document.getElementById('printer-status-text');
+  const legacyBadge = document.getElementById('printer-status-badge');
+
+  const token = (typeof getToken === 'function') ? getToken() : null;
+  const curWs = (typeof getWorkspaceId === 'function') ? getWorkspaceId() : '';
+  const headers = {};
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+  if (curWs) {
+    headers['X-Workspace-ID'] = curWs;
+  }
+
+  const queryUrl = (curWs && curWs !== 'ALL')
+    ? `/api/v1/printers/status?workspace_id=${encodeURIComponent(curWs)}`
+    : '/api/v1/printers/status';
+
+  try {
+    const res = await fetch(queryUrl, { headers });
+
+    let data;
+    if (res.ok) {
+      data = await res.json();
+    } else {
+      data = {
+        status: 'offline',
+        queue_count: 0,
+        printers: [],
+        stations: {},
+        all_reachable: false,
+        total_printers: 0
+      };
+    }
+
+    const printerItems = (data.printers && data.printers.length > 0) ? data.printers : [];
+    const pendingJobs = data.queue_count || 0;
+    const isEscposPrinting = typeof escpos !== 'undefined' && escpos.isPrinting;
+    const isEscposConnected = typeof escpos !== 'undefined' && escpos.isConnected;
+
+    // Check if any enabled printer is offline
+    let anyEnabledOffline = false;
+    let enabledCount = 0;
+    for (const p of printerItems) {
+      if (p.enabled !== false) {
+        enabledCount++;
+        if (!p.online) {
+          anyEnabledOffline = true;
+          break;
+        }
+      }
+    }
+    if (printerItems.length === 0 && !data.all_reachable && !isEscposConnected) {
+      anyEnabledOffline = true;
+    }
+
+    // Reset transient session failure flags if reachability confirmed
+    if (data.all_reachable && !anyEnabledOffline) {
+      if (typeof settingsStore !== 'undefined') {
+        if (typeof settingsStore.setExclusivePrinterOffline === 'function') settingsStore.setExclusivePrinterOffline(false);
+        if (typeof settingsStore.setGrillPrinterOffline === 'function') settingsStore.setGrillPrinterOffline(false);
+      }
+    }
+
+    // Session-based offline flags from settingsStore
+    const exclusiveOffline = (typeof settingsStore !== 'undefined' && settingsStore.getExclusivePrinterOffline) ? settingsStore.getExclusivePrinterOffline().offline : false;
+    const grillOffline = (typeof settingsStore !== 'undefined' && settingsStore.getGrillPrinterOffline) ? settingsStore.getGrillPrinterOffline().offline : false;
+
+    let finalStatus = 'ready'; // 'ready' (green), 'queue_active' (yellow), 'offline' (red)
+    if (data.status === 'offline' || anyEnabledOffline || exclusiveOffline || grillOffline) {
+      finalStatus = 'offline';
+    } else if (data.status === 'queue_active' || pendingJobs > 0 || isEscposPrinting) {
+      finalStatus = 'queue_active';
+    } else {
+      finalStatus = 'ready';
+    }
+
+    printerStatusCache = {
+      status: finalStatus,
+      queue_count: pendingJobs,
+      printers: printerItems,
+      updatedAt: Date.now()
+    };
+
+    // Update Header Badge (Clean UI: only color dot + icon, no text label)
+    if (headerLabel) {
+      headerLabel.textContent = '';
+      headerLabel.style.display = 'none';
+    }
+
+    if (headerDot) {
+      if (finalStatus === 'offline') {
+        headerDot.style.background = '#EF4444';
+        headerDot.style.boxShadow = '0 0 8px rgba(239, 68, 68, 0.8)';
+        headerDot.style.animation = 'pulse 1.4s infinite';
+        if (headerBtn) headerBtn.title = 'Printer offline or disconnected (Click for status & test prints)';
+      } else if (finalStatus === 'queue_active') {
+        headerDot.style.background = '#F59E0B';
+        headerDot.style.boxShadow = '0 0 8px rgba(245, 158, 11, 0.8)';
+        headerDot.style.animation = 'pulse 1.8s infinite';
+        if (headerBtn) headerBtn.title = pendingJobs > 0 ? `${pendingJobs} print job(s) pending in queue` : 'Printer transmitting...';
+      } else {
+        headerDot.style.background = '#10B981';
+        headerDot.style.boxShadow = '0 0 6px rgba(16, 185, 129, 0.6)';
+        headerDot.style.animation = 'none';
+        if (headerBtn) headerBtn.title = 'Printers online & ready (Click for status & test prints)';
+      }
+    }
+
+    // Update Workspace Scope Label in Popover footer
+    if (wsLabel) {
+      const displayWs = curWs === 'BAR_GRILL' ? 'Bar & Grill' : (curWs === 'RESTAURANT' ? 'Restaurant' : 'All Workspaces');
+      wsLabel.textContent = `Scope: ${displayWs}`;
+    }
+
+    // Update Popover Station / Printer List with Individual Test Buttons
+    if (stationsList) {
+      if (printerItems.length === 0) {
+        stationsList.innerHTML = `
+          <div style="text-align:center; padding:16px 8px; color:var(--color-on-surface-variant); font-size:11px;">
+            <span class="material-symbols-outlined" style="font-size:24px; opacity:0.3; display:block; margin-bottom:4px;">print_disabled</span>
+            <p style="margin:0; font-weight:600;">No printers configured for this workspace.</p>
+            <p style="margin:4px 0 0; font-size:10px; opacity:0.8;">Click "Manage Settings" below to add one.</p>
+          </div>
+        `;
+      } else {
+        stationsList.innerHTML = printerItems.map(p => {
+          const isOnline = p.online;
+          const isEnabled = p.enabled !== false;
+          let dotColor = isOnline ? '#10B981' : '#EF4444';
+          let badgeBg = isOnline ? 'rgba(16,185,129,0.12)' : 'rgba(239,68,68,0.12)';
+          let textColor = isOnline ? '#059669' : '#DC2626';
+          let statusLabel = isOnline ? 'Online' : 'Offline';
+
+          if (!isEnabled) {
+            dotColor = '#9CA3AF';
+            badgeBg = 'rgba(156,163,175,0.15)';
+            textColor = '#6B7280';
+            statusLabel = 'Disabled';
+          }
+
+          let transportIcon = 'print';
+          const tUpper = (p.transport || '').toUpperCase();
+          if (tUpper.includes('WIFI') || tUpper.includes('LAN') || tUpper.includes('NET')) {
+            transportIcon = 'wifi';
+          } else if (tUpper.includes('BLUE') || tUpper.includes('SERIAL') || tUpper.includes('COM')) {
+            transportIcon = 'bluetooth';
+          } else if (tUpper.includes('USB')) {
+            transportIcon = 'usb';
+          }
+
+          return `
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:7px 10px; background:var(--color-surface-container-low, #f9fafb); border-radius:8px; border:1px solid var(--color-surface-container-high, #e5e7eb);">
+              <div style="display:flex; align-items:center; gap:8px; min-width:0; flex:1;">
+                <span class="material-symbols-outlined" style="font-size:18px; color:var(--color-on-surface-variant, #6b7280); flex-shrink:0;">${transportIcon}</span>
+                <div style="min-width:0; flex:1;">
+                  <div style="font-size:12px; font-weight:700; color:var(--color-on-surface, #111827); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; display:flex; align-items:center; gap:4px;">
+                    <span style="overflow:hidden; text-overflow:ellipsis;">${escStr(p.name || 'Printer')}</span>
+                    ${p.is_default ? '<span style="font-size:9px; background:#22c55e; color:#fff; padding:0 4px; border-radius:4px; font-weight:800; flex-shrink:0;">DEF</span>' : ''}
+                  </div>
+                  <div style="font-size:10px; color:var(--color-on-surface-variant, #6b7280); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${escStr(p.reason || '')}">
+                    ${escStr(p.address || p.transport || 'SYS')} · ${escStr(p.role || 'POS')}
+                  </div>
+                </div>
+              </div>
+
+              <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
+                <button type="button" class="header-printer-row-test-btn" data-id="${p.id || ''}" data-name="${escStr(p.name || '')}" style="background:var(--color-surface-container-high, #e5e7eb); border:none; padding:3px 8px; border-radius:6px; font-size:10px; font-weight:700; cursor:pointer; color:var(--color-on-surface, #374151); transition:all 0.15s;" title="Send test print to this printer">
+                  Test
+                </button>
+                <div style="display:inline-flex; align-items:center; gap:4px; padding:2px 7px; border-radius:10px; background:${badgeBg}; color:${textColor}; font-size:10px; font-weight:800;">
+                  <span style="width:6px; height:6px; border-radius:50%; background:${dotColor};"></span>
+                  ${statusLabel}
+                </div>
+              </div>
+            </div>
+          `;
+        }).join('');
+
+        // Wire each printer's individual Test button!
+        stationsList.querySelectorAll('.header-printer-row-test-btn').forEach(tBtn => {
+          tBtn.addEventListener('click', async (e) => {
+            e.stopPropagation();
+            const pId = tBtn.dataset.id;
+            const origLabel = tBtn.textContent;
+            tBtn.disabled = true;
+            tBtn.textContent = '...';
+            try {
+              const res = await fetch('/api/v1/printers/test', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${getToken()}` },
+                body: JSON.stringify({ printer_id: pId })
+              });
+              if (res.ok) {
+                showToast(`Test page sent to ${tBtn.dataset.name || 'printer'}!`, 'success');
+                tBtn.textContent = 'OK!';
+                setTimeout(() => { tBtn.textContent = origLabel; tBtn.disabled = false; }, 2000);
+              } else {
+                const err = await res.json().catch(() => ({}));
+                showToast('Test failed: ' + (err.error || res.statusText), 'error');
+                tBtn.textContent = 'Err';
+                setTimeout(() => { tBtn.textContent = origLabel; tBtn.disabled = false; }, 2500);
+              }
+            } catch (err) {
+              showToast('Test failed: ' + err.message, 'error');
+              tBtn.textContent = 'Err';
+              setTimeout(() => { tBtn.textContent = origLabel; tBtn.disabled = false; }, 2500);
+            }
+          });
+        });
+      }
+    }
+
+    // Update Popover Queue Bar
+    if (queueBar && queueText) {
+      if (pendingJobs > 0) {
+        queueBar.style.display = 'flex';
+        queueText.textContent = `${pendingJobs} print job${pendingJobs > 1 ? 's' : ''} pending in queue`;
+      } else if (isEscposPrinting) {
+        queueBar.style.display = 'flex';
+        queueText.textContent = 'Transmitting order receipt...';
+      } else {
+        queueBar.style.display = 'none';
+      }
+    }
+
+    // Legacy Element updates
+    if (legacyDot) {
+      legacyDot.style.background = finalStatus === 'offline' ? '#DC2626' : (finalStatus === 'queue_active' ? '#FFB703' : '#059669');
+      legacyDot.style.boxShadow = finalStatus === 'offline' ? 'none' : (finalStatus === 'queue_active' ? '0 0 6px #FFB703' : '0 0 6px #059669');
+    }
+    if (legacyText) {
+      legacyText.textContent = finalStatus === 'offline' ? 'Printer offline' : (finalStatus === 'queue_active' ? 'Printing...' : 'Printers Ready');
+      legacyText.style.color = finalStatus === 'offline' ? 'var(--color-on-surface-variant)' : 'var(--color-on-surface)';
+    }
+    if (legacyBadge) {
+      legacyBadge.textContent = finalStatus === 'offline' ? 'OFF' : (finalStatus === 'queue_active' ? 'QUE' : 'ON');
+      legacyBadge.style.color = finalStatus === 'offline' ? '#DC2626' : (finalStatus === 'queue_active' ? '#FFB703' : '#059669');
+      legacyBadge.style.background = finalStatus === 'offline' ? 'rgba(239,68,68,0.15)' : (finalStatus === 'queue_active' ? 'rgba(255,184,0,0.15)' : 'rgba(74,207,142,0.15)');
+    }
+
+  } catch (err) {
+    if (headerDot) {
+      headerDot.style.background = '#EF4444';
+      headerDot.style.boxShadow = 'none';
+      headerDot.style.animation = 'none';
+    }
+    if (headerLabel) {
+      headerLabel.textContent = '';
+      headerLabel.style.display = 'none';
+    }
+    if (headerBtn) headerBtn.title = 'Cannot reach printer service: ' + err.message;
+  }
+}
+
+// Wire Header Printer Button popover & test controls
+function initHeaderPrinterControls() {
+  const container = document.getElementById('header-printer-status');
+  const btn = document.getElementById('header-printer-btn');
+  const popover = document.getElementById('header-printer-popover');
+  const refreshBtn = document.getElementById('header-printer-refresh-btn');
+  const manageLink = document.getElementById('header-printer-manage-link');
+
+  if (!container || !btn || !popover) return;
+  if (container._controlsInitialized) return;
+  container._controlsInitialized = true;
+
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const isVisible = popover.style.display === 'block';
+    popover.style.display = isVisible ? 'none' : 'block';
+    if (!isVisible) {
+      updatePrinterStatus();
+    }
+  });
+
+  if (refreshBtn) {
+    refreshBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      refreshBtn.style.transform = 'rotate(180deg)';
+      refreshBtn.style.transition = 'transform 0.3s ease';
+      await updatePrinterStatus();
+      setTimeout(() => {
+        refreshBtn.style.transform = 'none';
+      }, 300);
+    });
+  }
+
+  if (manageLink) {
+    manageLink.addEventListener('click', (e) => {
+      popover.style.display = 'none';
+      if (typeof openSettingsTab === 'function') {
+        openSettingsTab('hardware');
+      }
+    });
+  }
+
+  // Close popover when clicking outside or pressing Escape
+  document.addEventListener('click', (e) => {
+    if (!container.contains(e.target)) {
+      popover.style.display = 'none';
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && popover.style.display === 'block') {
+      popover.style.display = 'none';
+    }
+  });
+}
+
+
+// Click sidebar printer status → test print
+document.addEventListener('click', (e) => {
+  const container = document.getElementById('sidebar-printer-status');
+  if (container && container.contains(e.target)) {
+    e.preventDefault();
+    testPrinterFromSidebar();
+  }
+});
+
+async function testPrinterFromSidebar() {
+  const text = document.getElementById('printer-status-text');
+  const originalText = text ? text.textContent : '';
+  if (text) text.textContent = 'Testing...';
+
+  try {
+    const res = await fetch('/api/v1/printers/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${getToken()}` },
+      body: JSON.stringify({})
+    });
+    if (res.ok) {
+      showToast('Test page sent to printer!', 'success');
+      if (text) text.textContent = 'Test OK!';
+      setTimeout(() => { if (text) text.textContent = originalText; }, 2000);
+    } else {
+      const err = await res.json().catch(() => ({}));
+      showToast('Test failed: ' + (err.error || 'No printer'), 'error');
+      if (text) text.textContent = originalText;
+    }
+  } catch (err) {
+    showToast('Test failed: ' + err.message, 'error');
+    if (text) text.textContent = originalText;
+  } finally {
+    updatePrinterStatus();
+  }
+}
+
+// Refresh printer status every 20 seconds
+function startPrinterStatusPolling() {
+  if (printerStatusInterval) clearInterval(printerStatusInterval);
+  initHeaderPrinterControls();
+  updatePrinterStatus();
+  printerStatusInterval = setInterval(updatePrinterStatus, 20000);
+}
+
+// Window focus triggers immediate check
+window.addEventListener('focus', () => {
+  if (isAuthenticated()) updatePrinterStatus();
+});
+
+// Listen for workspace switch to immediately refresh printer status
+window.addEventListener('rms:workspace-changed', () => {
+  updatePrinterStatus();
+});
+
+// Start polling on boot
+setTimeout(startPrinterStatusPolling, 1500);
+
+/* ── Realtime ───────────────────────────────────────────────────────────── */
+
+function initRealtime() {
+  if (window._globalRealtimeBound) return;
+  window._globalRealtimeBound = true;
+
+  const user = getCurrentUser();
+  if (!user) return;
+
+  // Determine WS client type based on role/screen
+  const typeMap = {
+    [Roles.WAITER]: 'TABLET',
+    [Roles.CHEF_BARTENDER]: 'KDS',
+    [Roles.MANAGER]: 'DASHBOARD',
+    [Roles.SUPERADMIN]: 'DASHBOARD'
+  };
+
+  const wsType = typeMap[user.role] || 'TABLET';
+
+  // Include workspace context so backend can scope realtime streams
+  // where it is meaningful (for example KDS by originating workspace).
+  const wsWorkspace = typeof getWorkspaceId === 'function' ? getWorkspaceId() : '';
+  ws.connect({
+    type: wsType,
+    user_id: user.sub || user.user_id || user.id || user.staff_id || 'unknown',
+    workspace_id: wsWorkspace || undefined
+  });
+
+  // Global Kitchen Rejection Listener
+  ws.on('CFD_KITCHEN_REJECT', (data) => {
+    if (typeof window.posStore !== 'undefined') {
+      window.posStore.addRejectedOrder(data.payload || data);
+      updateNotificationUI();
+    }
+    
+    if ((data.payload?.inventoryAction || data.inventoryAction) === 'restock') {
+      if (typeof window.inventoryStore !== 'undefined') {
+        window.inventoryStore.syncWithBackend();
+      }
+    }
+
+    const orderNum = (data.payload?.order_id || '').split('_').pop();
+    const wsId = data.payload?.workspace_id || data.workspace_id || data.payload?.origin_workspace || '';
+    showToast(`Kitchen rejected Order #${orderNum}!`, 'error', 3000, { workspace: wsId });
+
+    // Play a distinct alert sound
+    try {
+      let ctx = null;
+      if (typeof window.getRMSAudioContext === 'function') {
+        ctx = window.getRMSAudioContext();
+      } else {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (AudioCtx) {
+          if (!window.__rmsAudioContext) window.__rmsAudioContext = new AudioCtx();
+          ctx = window.__rmsAudioContext;
+        }
+      }
+      if (ctx) {
+        if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'square';
+        osc.frequency.setValueAtTime(400, ctx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(800, ctx.currentTime + 0.3);
+        gain.gain.setValueAtTime(0.3, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.5);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.5);
+      }
+    } catch (e) { }
+  });
+
+  // Expose update UI so components can trigger it
+  window.updateNotificationUI = updateNotificationUI;
+
+  // Call on boot to initialize the badge
+  updateNotificationUI();
+
+
+
+  // Handle incoming KDS sub-tickets from other terminals
+  ws.on('KDS_NEW_SUBTICKET', (payload) => {
+    if (payload) {
+      kdsStore.ingestSubTicket(payload);
+      const ticketWs = payload.origin_workspace || payload.workspace_id || payload.workspace ||
+        (payload.entity_id === 'BAR' || payload.entity_id === 'GRILL' ? 'BAR_GRILL' :
+         payload.entity_id === 'RESTAURANT' ? 'RESTAURANT' : '');
+      const currentUser = typeof getCurrentUser === 'function' ? getCurrentUser() : null;
+      const currentRole = currentUser?.role;
+      if (currentRole === Roles.CHEF_BARTENDER || currentRole === Roles.MANAGER || currentRole === Roles.SUPERADMIN) {
+        showToast(`🔥 New order ticket arrived!`, 'info', 2400, {
+          workspace: ticketWs,
+          role: Roles.CHEF_BARTENDER
+        });
+      }
+    }
+  });
+
+  // Handle live order status notifications (e.g. ticket ready to serve)
+  ws.on('ORDER_STATUS_CHANGED', (payload) => {
+    if (!payload) return;
+    const orderId = (payload.order_id || payload.orderId || '').slice(-6).toUpperCase();
+    const rawId   = payload.order_id || payload.orderId || '';
+    const status = payload.status || 'UPDATED';
+    
+    let orderWs = payload.workspace_id || payload.workspace || payload.origin_workspace || '';
+    let staffId = payload.waiter_id || payload.staff_id || payload.user_id || '';
+    if (!orderWs && window.posStore) {
+      try {
+        const tab = window.posStore.state?.openTabs ? Object.values(window.posStore.state.openTabs).find(t => t.orderId === rawId || (t.id && t.id === rawId)) : null;
+        if (tab) {
+          orderWs = tab.workspaceId || tab.workspace || '';
+          staffId = tab.waiterId || staffId;
+        }
+      } catch (_) {}
+    }
+
+    const toastOpts = { workspace: orderWs, staffId: staffId };
+
+    if (status === 'READY') {
+      showToast(`🔔 Order #${orderId} is READY to serve!`, 'success', 3000, toastOpts);
+      if (window.notificationStore) {
+        window.notificationStore.addRealtimeNotification({
+          id: `kds_ready_${rawId}`,
+          type: 'order',
+          message: `Order #${orderId} is ready to serve`,
+          targetId: rawId,
+          workspaceId: orderWs,
+          actionContext: 'view_kds',
+          severity: 'INFO',
+          created_at: new Date().toISOString(),
+        });
+      }
+    } else if (status === 'FULFILLED') {
+      showToast(`✅ Order #${orderId} fulfilled!`, 'info', 2400, toastOpts);
+      if (window.notificationStore) {
+        window.notificationStore.addRealtimeNotification({
+          id: `kds_fulfilled_${rawId}`,
+          type: 'order',
+          message: `Order #${orderId} fulfilled and cleared`,
+          targetId: rawId,
+          workspaceId: orderWs,
+          actionContext: 'view_kds',
+          severity: 'INFO',
+          created_at: new Date().toISOString(),
+        });
+      }
+    } else if (status === 'CANCELLED') {
+      showToast(`❌ Order #${orderId} was cancelled`, 'error', 2400, toastOpts);
+      // Bell notification comes from backend SYSTEM_NOTIFICATION for cancelled orders
+    }
+  });
+
+  // Handle payment received (transaction recorded)
+  ws.on('TRANSACTION_RECORDED', (payload) => {
+    if (!payload) return;
+    const orderId = (payload.order_id || payload.OrderID || '').slice(-6).toUpperCase();
+    const wsId = payload.workspace_id || payload.WorkspaceID || payload.workspace || payload.Workspace || '';
+    const staffId = payload.staff_id || payload.cashier_id || payload.user_id || payload.StaffID || '';
+    showToast(`💳 Payment recorded for Order #${orderId}`, 'success', 2400, {
+      workspace: wsId,
+      staffId: staffId
+    });
+    // Bell notification comes from backend SYSTEM_NOTIFICATION
+  });
+
+  // Handle table status changes (broadcast locally from tableStore mutations)
+  ws.on('TABLE_STATUS_CHANGED', (payload) => {
+    if (!payload) return;
+    const label = payload.tableLabel || payload.table_label || `Table ${payload.table_id || ''}`;
+    const status = (payload.status || '').toLowerCase();
+    const msgs = { occupied: `🪑 ${label} is now occupied`, reserved: `📋 ${label} reserved`, available: `✅ ${label} freed` };
+    let tableWs = payload.workspace_id || payload.workspace || '';
+    if (!tableWs && window.tableStore && payload.table_id) {
+      try {
+        const tbl = window.tableStore.tables?.find?.(t => t.id === payload.table_id);
+        if (tbl) tableWs = tbl.workspace_id || tbl.workspace || '';
+      } catch (_) {}
+    }
+    showToast(msgs[status] || `${label} status: ${status}`, 'info', 2400, {
+      workspace: tableWs
+    });
+  });
+
+  // Handle staff clock-in (logged to Audit Logs, not bell notification)
+  ws.on('STAFF_CLOCK_IN', (payload) => {
+    if (!payload) return;
+    const name = payload.name || payload.user_id || 'A staff member';
+    let staffWs = payload.workspace_id || payload.workspace || '';
+    if (!staffWs && window.staffStore) {
+      try {
+        const emp = window.staffStore.getEmployeeById ? window.staffStore.getEmployeeById(payload.user_id) : null;
+        if (emp) staffWs = emp.workspace || emp.workspace_id || '';
+      } catch (_) {}
+    }
+    showToast(`👤 ${name} clocked in`, 'info', 2400, {
+      workspace: staffWs,
+      staffId: payload.user_id
+    });
+    if (window.auditLogStore) {
+      window.auditLogStore.logMutation({
+        action: 'UPDATE',
+        module: 'TIMECARDS',
+        details: `${name} clocked in`,
+        target: { id: payload.user_id || '', name: name, entityType: 'EMPLOYEE' }
+      });
+    }
+  });
+
+  // Handle late clock-in (logged to Audit Logs, not bell notification)
+  ws.on('STAFF_LATE_CLOCK_IN', (payload) => {
+    if (!payload) return;
+    const name = payload.name || payload.user_id || 'A staff member';
+    const mins = payload.latenessMins || '?';
+    let staffWs = payload.workspace_id || payload.workspace || '';
+    if (!staffWs && window.staffStore) {
+      try {
+        const emp = window.staffStore.getEmployeeById ? window.staffStore.getEmployeeById(payload.user_id) : null;
+        if (emp) staffWs = emp.workspace || emp.workspace_id || '';
+      } catch (_) {}
+    }
+    showToast(`⚠️ ${name} clocked in ${mins} min(s) late!`, 'error', 3000, {
+      workspace: staffWs,
+      staffId: payload.user_id
+    });
+    if (window.auditLogStore) {
+      window.auditLogStore.logMutation({
+        action: 'OVERRIDE',
+        module: 'TIMECARDS',
+        details: `${name} clocked in ${mins} minute(s) late`,
+        target: { id: payload.user_id || '', name: name, entityType: 'EMPLOYEE' }
+      });
+    }
+  });
+
+  // Handle printer errors
+  ws.on('PRINT_JOB_QUEUED', (payload) => {
+    if (!payload) return;
+    if (payload.status === 'FAILED' || payload.error) {
+      const errMsg = payload.error || 'Printer unreachable';
+      let prtWs = payload.workspace_id || payload.workspace || '';
+      if (!prtWs && window.settingsStore && payload.printer_id) {
+        try {
+          const prt = window.settingsStore.getPrinter ? window.settingsStore.getPrinter(payload.printer_id) : null;
+          if (prt) prtWs = prt.workspace_id || '';
+        } catch (_) {}
+      }
+      showToast(`🖨️ Printer error: ${errMsg}`, 'error', 3000, {
+        workspace: prtWs
+      });
+    }
+  });
+
+  // Handle system notifications (live alerts)
+  ws.on('USER_CLOCKED_OUT', (payload) => {
+    if (payload && payload.user_id) {
+      if (window.auditLogStore) {
+        window.auditLogStore.logMutation({
+          action: 'UPDATE',
+          module: 'TIMECARDS',
+          details: `Staff member (${payload.user_id}) clocked out`,
+          target: { id: payload.user_id, name: 'Staff', entityType: 'EMPLOYEE' }
+        });
+      }
+      const currentUser = getCurrentUser();
+      const currentId = currentUser?.id || currentUser?.sub || currentUser?.user_id;
+      if (currentId === payload.user_id) {
+        showToast("You have been clocked out remotely.", "warning", 2400, { staffId: payload.user_id, staffOnly: true });
+        if (window.posStore && typeof window.posStore.clearServer === 'function') {
+          window.posStore.clearServer();
+        }
+        setTimeout(() => {
+          import('./auth.js').then(auth => {
+            auth.clearSession();
+            window.location.hash = '#/login';
+            window.location.reload();
+          });
+        }, 800);
+      }
+    }
+  });
+
+  ws.on('FORCE_LOGOUT', (payload) => {
+    if (payload && payload.user_id) {
+      const currentUser = getCurrentUser();
+      const currentId = currentUser?.id || currentUser?.sub || currentUser?.user_id;
+      if (currentId === payload.user_id) {
+        showToast(payload.reason || "Your shift was removed by Superadmin. You have been logged out.", "error", 2400, { staffId: payload.user_id, staffOnly: true });
+        if (window.posStore && typeof window.posStore.clearServer === 'function') {
+          window.posStore.clearServer();
+        }
+        setTimeout(() => {
+          import('./auth.js').then(auth => {
+            auth.clearSession();
+            window.location.hash = '#/login';
+            window.location.reload();
+          });
+        }, 500);
+      }
+    }
+  });
+
+  ws.on('SYSTEM_NOTIFICATION', (payload) => {
+    if (payload) {
+      if (window.notificationStore) {
+        window.notificationStore.addRealtimeNotification(payload);
+      }
+      
+      // Suppress 'New order' toasts to prevent redundant popups for the cashier making the order
+      if (!payload.message || !payload.message.includes('New order')) {
+        showToast(`Alert: ${payload.message}`, payload.severity === 'CRITICAL' ? 'error' : 'info', 2400, {
+          // The Go struct serialises the workspace as `workspaceId`; without it
+          // the toast fell back to guessing the workspace from the message text.
+          workspace: payload.workspace_id || payload.workspaceId || payload.workspace || '',
+          staffId: payload.target_user_id || payload.recipient_id || payload.user_id || '',
+          role: payload.target_role || payload.role || '',
+        });
+      }
+
+      if (payload.type === 'whatsapp' || payload.action_context === 'view_ai' || payload.ActionContext === 'view_ai') {
+        window.dispatchEvent(new CustomEvent('rms:whatsapp_message', { detail: payload }));
+      }
+    }
+  });
+}
+
+/* ── Workspace & Staff Scoped Toast Helpers ────────────────────────────── */
+
+export function normalizeWorkspace(ws) {
+  if (!ws || typeof ws !== 'string') return '';
+  const s = ws.trim().toUpperCase();
+  if (s === 'ALL' || s === 'GLOBAL') return '';
+  const clean = s.replace(/&/g, 'AND').replace(/[^A-Z0-9]/g, '_').replace(/_+/g, '_');
+  if (clean.includes('BAR') || clean.includes('GRILL')) return 'BAR_GRILL';
+  if (clean.includes('REST') || clean.includes('KITCHEN')) return 'RESTAURANT';
+  return clean;
+}
+
+export function getActiveWorkspace() {
+  try {
+    if (typeof getWorkspaceId === 'function') {
+      const ws = getWorkspaceId();
+      if (ws) return normalizeWorkspace(ws);
+    }
+    const stored = (typeof localStorage !== 'undefined' && localStorage.getItem('rms_workspace_id')) ||
+      (typeof sessionStorage !== 'undefined' && (sessionStorage.getItem('rms_workspace_id') || sessionStorage.getItem('rms_workspace')));
+    if (stored) return normalizeWorkspace(stored);
+    if (window.currentWorkspace) return normalizeWorkspace(window.currentWorkspace);
+  } catch (_) {}
+  return '';
+}
+
+export function extractWorkspaceFromMessage(msg) {
+  if (!msg || typeof msg !== 'string') return '';
+  if (/(?:\[|\()(?:BAR\s*(?:&|AND)\s*GRILL|BAR_GRILL)(?:\]|\))/i.test(msg) ||
+      /\b(?:Bar\s*&\s*Grill|Bar\s+and\s+Grill)\b/i.test(msg)) {
+    if (!/\bRestaurant\b/i.test(msg)) {
+      return 'BAR_GRILL';
+    }
+  }
+  if (/(?:\[|\()(?:RESTAURANT)(?:\]|\))/i.test(msg) ||
+      /\b(?:Restaurant)\b/i.test(msg)) {
+    if (!/\b(?:Bar\s*&\s*Grill|Bar\s+and\s+Grill)\b/i.test(msg)) {
+      return 'RESTAURANT';
+    }
+  }
+  return '';
+}
+
+/* ── Toasts ─────────────────────────────────────────────────────────────── */
+
+export function showToast(message, type = 'info', duration = 2400, options = {}) {
+  // Support options object as 3rd param (e.g. showToast(msg, type, options))
+  if (typeof duration === 'object' && duration !== null) {
+    options = duration;
+    duration = 2400;
+  }
+  options = options || {};
+
+  // Workspace and staff scoping
+  const currentWs = getActiveWorkspace();
+  const currentUser = typeof getCurrentUser === 'function' ? getCurrentUser() : null;
+  const currentUserId = currentUser?.id || currentUser?.sub || currentUser?.user_id || currentUser?.staff_id || '';
+  const currentRole = currentUser?.role || currentUser?.Role || '';
+  const isSuperadmin = currentRole === 'SUPERADMIN' || currentRole === 'ADMIN';
+
+  // 1. Workspace filter: Toasts from Bar & Grill must not show on Restaurant (and vice versa)
+  let targetWs = normalizeWorkspace(options.workspace || options.workspace_id || options.workspaceId || options.scope);
+  if (!targetWs) {
+    targetWs = extractWorkspaceFromMessage(message);
+  }
+  if (targetWs && currentWs && targetWs !== currentWs) {
+    return; // Suppressed: workspace mismatch
+  }
+
+  // 2. Staff filter: personal toasts are delivered only to the targeted staff member
+  const targetStaffId = options.staffId || options.staff_id || options.userId || options.user_id || options.recipientId || options.recipient_id || options.target_user_id || '';
+  if (targetStaffId && currentUserId) {
+    if (currentUserId !== targetStaffId) {
+      const isManagerOrAdmin = currentRole === 'MANAGER' || isSuperadmin;
+      if (!isManagerOrAdmin || options.private || options.staffOnly) {
+        return; // Suppressed: targeted to different staff member
+      }
+    }
+  }
+
+  // 3. Role filter: restrict to specific roles
+  const targetRole = options.role || options.target_role || '';
+  if (targetRole && currentRole) {
+    const roles = Array.isArray(targetRole) ? targetRole : [targetRole];
+    const roleMatches = roles.some(r => String(r).toUpperCase() === String(currentRole).toUpperCase());
+    if (!roleMatches && !isSuperadmin) {
+      return; // Suppressed: role mismatch
+    }
+  }
+
+  const container = document.getElementById('toast-container');
+  if (!container) return;
+
+  // Guarantee toasts render above every overlay (login screen, modals) even if
+  // an ancestor creates a stacking context or a stylesheet is stale.
+  if (container.parentElement !== document.body) document.body.appendChild(container);
+  container.style.zIndex = '2147483647';
+  container.style.position = 'fixed';
+
+  // Deduplicate: Check if a toast with this exact message is already displayed
+  const existingToasts = container.querySelectorAll('.toast span:last-child');
+  for (const span of existingToasts) {
+    if (span.textContent === message) return;
+  }
+
+  const el = document.createElement('div');
+  el.className = `toast toast--${type}`;
+
+  let icon = 'info';
+  if (type === 'success') icon = 'check_circle';
+  if (type === 'error') icon = 'error';
+  if (type === 'warning') icon = 'warning';
+
+  el.innerHTML = `
+    <span class="material-symbols-outlined">${icon}</span>
+    <span>${message}</span>
+  `;
+
+  container.appendChild(el);
+  setTimeout(() => {
+    el.style.opacity = '0';
+    el.style.transform = 'translateY(-10px) scale(0.97)';
+    setTimeout(() => el.remove(), 300);
+  }, Number(duration) > 0 ? Number(duration) : 2400);
+}
+
+// Expose global toast helper
+window.showToast = showToast;
+
+
+/* ── Late Clock-In Modal ───────────────────────────────────────────────── */
+
+export function checkAndShowLateModal() {
+  try {
+    const rawData = sessionStorage.getItem('rms_late_clockin');
+    if (!rawData) return;
+    
+    const data = JSON.parse(rawData);
+    
+    // Check if current user matches the late employee 
+    // (if they switched users on same device without closing browser)
+    const activeStaffId = staffStore.getClockedInStaff()?.[0]?.employeeId;
+    if (activeStaffId !== data.employeeId) return;
+    
+    const dismissKey = `late_modal_dismissed_${data.employeeId}`;
+    if (sessionStorage.getItem(dismissKey)) return; // Already dismissed this session
+
+    // Avoid duplicate modals
+    if (document.getElementById('late-clockin-modal')) return;
+
+    const overlay = document.createElement('div');
+    overlay.id = 'late-clockin-modal';
+    overlay.style.cssText = `
+      position: fixed; inset: 0; background: rgba(0,0,0,0.65); backdrop-filter: blur(4px);
+      display: flex; align-items: center; justify-content: center; z-index: 9999;
+    `;
+
+    overlay.innerHTML = `
+      <div style="background: var(--color-surface-container-high); border: 1px solid var(--color-outline-variant); border-radius: 12px; width: 400px; max-width: 90vw; overflow: hidden; box-shadow: 0 12px 24px rgba(0,0,0,0.4);">
+        <div style="background: #EF4444; color: white; padding: 16px; display: flex; align-items: center; gap: 12px;">
+          <span class="material-symbols-outlined" style="font-size: 28px;">schedule</span>
+          <div>
+            <h3 style="margin: 0; font-size: 16px; font-weight: 700;">Late Clock-In</h3>
+            <div style="font-size: 12px; opacity: 0.9;">Action Logged</div>
+          </div>
+        </div>
+        <div style="padding: 24px;">
+          <div style="display: grid; gap: 12px; margin-bottom: 24px;">
+            <div style="display: flex; justify-content: space-between; border-bottom: 1px solid var(--color-outline-variant); padding-bottom: 8px;">
+              <span style="color: var(--color-on-surface-variant); font-size: 13px;">Name:</span>
+              <span style="color: var(--color-on-surface); font-weight: 600;">${data.employeeName}</span>
+            </div>
+            <div style="display: flex; justify-content: space-between; border-bottom: 1px solid var(--color-outline-variant); padding-bottom: 8px;">
+              <span style="color: var(--color-on-surface-variant); font-size: 13px;">Scheduled:</span>
+              <span style="color: var(--color-on-surface); font-weight: 600;">${data.shiftLabel} (${data.scheduledStart}–${data.scheduledEnd})</span>
+            </div>
+            <div style="display: flex; justify-content: space-between; border-bottom: 1px solid var(--color-outline-variant); padding-bottom: 8px;">
+              <span style="color: var(--color-on-surface-variant); font-size: 13px;">Actual Time:</span>
+              <span style="color: #EF4444; font-weight: 700;">${data.actualTime}</span>
+            </div>
+            <div style="display: flex; justify-content: space-between;">
+              <span style="color: var(--color-on-surface-variant); font-size: 13px;">Minutes Late:</span>
+              <span style="color: #EF4444; font-weight: 700;">${data.latenessMins} mins</span>
+            </div>
+          </div>
+          
+          <div style="background: var(--color-surface-container); padding: 12px; border-radius: 8px; font-size: 12px; color: var(--color-on-surface-variant); margin-bottom: 24px; display: flex; gap: 8px;">
+            <span class="material-symbols-outlined" style="font-size: 16px; color: #FFB703;">info</span>
+            This has been recorded in the attendance log and notified to management.
+          </div>
+
+          <button id="late-modal-dismiss-btn" class="btn btn-primary btn-full">I Understand</button>
+        </div>
+      </div>
+    `;
+
+    document.body.appendChild(overlay);
+
+    document.getElementById('late-modal-dismiss-btn').addEventListener('click', () => {
+      sessionStorage.setItem(dismissKey, 'true');
+      overlay.remove();
+    });
+  } catch (err) {
+    console.error('[LateModal] Failed to render', err);
+  }
+}
+window.checkAndShowLateModal = checkAndShowLateModal;
+
+
+// --- POS Inactivity Timeout (Global) ---
+let inactivityTimer;
+let lastInactivityReset = 0;
+const INACTIVITY_LIMIT_MS = 5 * 60 * 1000; // 5 minutes
+
+function resetInactivityTimer(force = false) {
+  const now = Date.now();
+  // Throttle idle timer reset to at most once per 3s to prevent event-loop stutter on mousemove
+  if (!force && (now - lastInactivityReset < 3000)) return;
+  lastInactivityReset = now;
+
+  clearTimeout(inactivityTimer);
+  // Only apply idle timeout if authenticated and not already on the login screen
+  if (isAuthenticated() && window.location.hash !== '#/login' && window.location.hash !== '') {
+    inactivityTimer = setTimeout(() => {
+      console.log('[Security] Inactivity timeout reached. Locking POS session.');
+      if (typeof window.showToast === 'function') {
+        window.showToast('Session locked due to inactivity', 'warning');
+      }
+      clearSession();
+      // Keep the realtime link up: the next login replaces it with a fresh socket.
+      navigate('login');
+    }, INACTIVITY_LIMIT_MS);
+  }
+}
+
+// Bind to global activity events
+['click', 'mousemove', 'keypress', 'scroll', 'touchstart'].forEach(evt => {
+  document.addEventListener(evt, resetInactivityTimer, { passive: true });
+});
+
+// Start the timer once initially
+window.addEventListener('rms:app-hydrated', resetInactivityTimer);
+window.addEventListener('hashchange', resetInactivityTimer);
+

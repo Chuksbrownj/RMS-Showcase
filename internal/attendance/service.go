@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/officialmsc/rms/internal/database"
 	"github.com/officialmsc/rms/internal/models"
 	wshub "github.com/officialmsc/rms/internal/websocket"
@@ -138,9 +137,17 @@ func (s *Service) ClockIn(userID string, meta models.ClockInMeta) (*models.Shift
 		if author == "" {
 			author = "Superadmin"
 		}
-		go s.db.RecordAuditLog(userID, author, "SUPERADMIN", "MANUAL_CLOCK_IN_OVERRIDE", fmt.Sprintf(`{"module":"Staff [Attendance]","target_entity":"Staff: %s","reason":"%s","override_by":"%s"}`, userID, meta.OverrideReason, author), "MEDIUM")
+		go s.db.RecordAuditLog(userID, author, s.staffWorkspace(userID), "MANUAL_CLOCK_IN_OVERRIDE", fmt.Sprintf(`{"module":"Staff [Attendance]","target_entity":"Staff: %s","reason":"%s","override_by":"%s"}`, s.staffName(userID), meta.OverrideReason, author), "MEDIUM")
 	} else {
-		go s.db.RecordAuditLog(userID, "System", "SYSTEM", "CLOCK_IN", fmt.Sprintf(`{"module":"System [Staff]","target_entity":"Staff: %s","context":"Staff member clocked in"}`, userID), "LOW")
+		act := "CLOCK_IN"
+		sev := "LOW"
+		ctx := fmt.Sprintf("Staff member clocked in (%s)", s.staffName(userID))
+		if shift.IsLate {
+			act = "LATE_CLOCK_IN"
+			sev = "MEDIUM"
+			ctx = fmt.Sprintf("Staff member clocked in %d minutes late (%s)", shift.LatenessMins, s.staffName(userID))
+		}
+		go s.db.RecordAuditLog(userID, s.staffName(userID), s.staffWorkspace(userID), act, fmt.Sprintf(`{"module":"Staff [Attendance]","target_entity":"Staff: %s","context":"%s","lateness_mins":%d}`, s.staffName(userID), ctx, shift.LatenessMins), sev)
 	}
 
 	return shift, nil
@@ -215,7 +222,7 @@ func (s *Service) ClockOut(userID string) (*models.Shift, error) {
 	activeShift.EarlyLeaveMins = earlyLeaveMins
 	activeShift.IsEarlyLeave = isEarlyLeave
 
-	go s.db.RecordAuditLog(userID, "System", "SYSTEM", "CLOCK_OUT", fmt.Sprintf(`{"module":"System [Staff]","target_entity":"Staff: %s","context":"Staff member clocked out"}`, userID), "LOW")
+	go s.db.RecordAuditLog(userID, "System", s.staffWorkspace(userID), "CLOCK_OUT", fmt.Sprintf(`{"module":"Staff [Attendance]","target_entity":"Staff: %s","context":"Staff member clocked out"}`, s.staffName(userID)), "LOW")
 
 	return activeShift, nil
 }
@@ -375,18 +382,8 @@ func (s *Service) CheckAndAutoClockOut(hub *wshub.Hub) {
 		// Staff shift ended >= 20 minutes ago!
 		// Check if blocked by Z-Report for cash managers
 		if zErr := s.db.CanCashManagerClockOut(shift.StaffID); zErr != nil {
-			// Cash manager owes Z-report, send notification reminder instead of kicking blindly
-			if hub != nil {
-				hub.BroadcastNotification(models.Notification{
-					ID:            uuid.NewString(),
-					Type:          "staff",
-					Message:       shiftEndedReminderMessage(staffName, schedEnd, shiftEndDate),
-					TargetID:      shift.StaffID,
-					ActionContext: "view_staff",
-					WorkspaceID:   staffWS,
-					Severity:      "WARNING",
-				}, "MANAGEMENT")
-			}
+			go s.db.RecordAuditLog(shift.StaffID, staffName, staffWS, "AUTO_CLOCKOUT_BLOCKED",
+				fmt.Sprintf(`{"module":"Staff [Attendance]","target_entity":"Staff: %s","context":"Auto-clockout blocked: cash manager owes Z-Report"}`, staffName), "WARNING")
 			continue
 		}
 
@@ -397,21 +394,12 @@ func (s *Service) CheckAndAutoClockOut(hub *wshub.Hub) {
 			continue
 		}
 
-		go s.db.RecordAuditLog(shift.StaffID, "System", "SYSTEM", "AUTO_CLOCK_OUT",
-			fmt.Sprintf(`{"module":"System [Staff]","target_entity":"Staff: %s","context":"Staff member auto-clocked out after shift end (%s) + 20min grace period expired"}`, shift.StaffID, schedEnd), "LOW")
+		go s.db.RecordAuditLog(shift.StaffID, "System", staffWS, "AUTO_CLOCK_OUT",
+			fmt.Sprintf(`{"module":"Staff [Attendance]","target_entity":"Staff: %s","context":"Staff member auto-clocked out after shift end (%s) + 20min grace period expired"}`, staffName, schedEnd), "LOW")
 
 		if hub != nil {
 			hub.BroadcastUserClockedOut(shift.StaffID)
 			hub.BroadcastForceLogout(shift.StaffID, shiftEndedForceLogoutMessage(schedEnd, shiftEndDate))
-			hub.BroadcastNotification(models.Notification{
-				ID:            uuid.NewString(),
-				Type:          "staff",
-				Message:       shiftAutoClockoutMessage(staffName, schedEnd, shiftEndDate),
-				TargetID:      shift.StaffID,
-				ActionContext: "view_staff",
-				WorkspaceID:   staffWS,
-				Severity:      "INFO",
-			}, "MANAGEMENT")
 		}
 	}
 }

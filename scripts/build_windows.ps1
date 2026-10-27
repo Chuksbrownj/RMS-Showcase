@@ -64,6 +64,7 @@ foreach ($apk in $apkCandidates) {
     if (Test-Path $apk) {
         Copy-Item $apk "bin\RMS-POS-Android.apk" -Force
         Copy-Item $apk "bin\com.companyname.RMSWrapper-Signed.apk" -Force
+        Copy-Item $apk "bin\RMSWrapper.apk" -Force
         $apkSizeMB = [math]::Round(((Get-Item "bin\RMS-POS-Android.apk").Length / 1MB), 2)
         Write-Host "      Bundled Android APK to bin\RMS-POS-Android.apk ($apkSizeMB MB)" -ForegroundColor Green
         $apkFound = $true

@@ -113,6 +113,26 @@ export function calculateShiftHours(start, end) {
 }
 
 /**
+ * Checks whether two shift time intervals overlap.
+ * Correctly accounts for shifts that cross midnight.
+ */
+export function timesOverlap(startA, endA, startB, endB) {
+  if (!startA || !endA || !startB || !endB) return true;
+  const parseMin = (t) => {
+    const parts = String(t).split(':').map(Number);
+    return (parts[0] || 0) * 60 + (parts[1] || 0);
+  };
+  let sA = parseMin(startA);
+  let eA = parseMin(endA);
+  if (eA <= sA) eA += 24 * 60; // overnight crossing midnight
+  let sB = parseMin(startB);
+  let eB = parseMin(endB);
+  if (eB <= sB) eB += 24 * 60; // overnight crossing midnight
+
+  return Math.max(sA, sB) < Math.min(eA, eB);
+}
+
+/**
  * Standard shift time blocks fallback.
  */
 const SHIFT_BLOCKS = [
@@ -123,6 +143,7 @@ const SHIFT_BLOCKS = [
 
 /**
  * Generates a roster for the given date range with customizable shift times and role targets.
+ * Guarantees that no staff member ever receives double/overlapping shifts on the same day.
  * @param {string} startDate ISO date string (YYYY-MM-DD)
  * @param {string} endDate   ISO date string (YYYY-MM-DD)
  * @param {Array}  [staffList] Array of employee objects (or uses seed data)
@@ -184,7 +205,7 @@ export function generateRoster(startDate, endDate, staffList = null, targetRoles
 
     const unassignedSlots = [];
 
-    // PASS 1: Ideal Scenario
+    // PASS 1: Ideal Scenario (1 shift per employee per day within normal weekly limits)
     for (const d of daysInWeek) {
       const dayName = getWeekday(d);
       const dateStr = toISODate(d);
@@ -202,6 +223,7 @@ export function generateRoster(startDate, endDate, staffList = null, targetRoles
           const eligible = employees.filter(e =>
             e.role === roleName &&
             !dailyAssignments[dateStr].has(e.id) &&
+            !schedule.some(s => s.employeeId === e.id && s.date === dateStr && timesOverlap(s.startTime, s.endTime, block.start, block.end)) &&
             (hoursWorked[e.id] + block.hours <= weeklyHoursLimit) &&
             (daysWorked[e.id] < maxWorkingDays)
           );
@@ -243,16 +265,27 @@ export function generateRoster(startDate, endDate, staffList = null, targetRoles
       }
     }
 
-    // PASS 2: Coverage Override
+    // PASS 2: Coverage Override (Assign off-duty staff on overtime/off-day, but NEVER double-book or overlap)
     for (const slot of unassignedSlots) {
       const { dateStr, dayName, roleName, block } = slot;
       
       const roleEmployees = employees.filter(e => e.role === roleName);
       if (roleEmployees.length === 0) continue; // No staff of this role exists
 
-      // Prioritize staff not already working this day
-      let candidates = roleEmployees.filter(e => !dailyAssignments[dateStr].has(e.id));
-      if (candidates.length === 0) candidates = roleEmployees; // Fallback to all if everyone is working
+      // Prioritize staff of this role who do NOT already have a shift scheduled on this date
+      const candidates = roleEmployees.filter(e => {
+        // Must not already be assigned on this date
+        if (dailyAssignments[dateStr].has(e.id)) return false;
+        // Strict guard: must never overlap with any existing shift
+        const hasOverlap = schedule.some(s => s.employeeId === e.id && s.date === dateStr && timesOverlap(s.startTime, s.endTime, block.start, block.end));
+        return !hasOverlap;
+      });
+
+      if (candidates.length === 0) {
+        // No staff available without double-booking or working two shifts at once.
+        // Skip slot instead of creating duplicate impossible shifts.
+        continue;
+      }
 
       // Pick candidate with lowest current hours for the week
       candidates.sort((a, b) => {
@@ -360,6 +393,7 @@ class StaffStore {
     ws.on('STAFF_UPDATED', (payload) => this.handleRealtimeUpdate(payload));
     ws.on('SETTINGS_UPDATED', (payload) => this.handleSettingsUpdate(payload));
     ws.on('ROSTER_UPDATED', (payload) => this.handleRosterUpdate(payload));
+    ws.on('PERMISSIONS_UPDATED', (payload) => this.handlePermissionsUpdate(payload));
     ws.on('USER_CLOCKED_OUT', (payload) => {
       if (payload && payload.user_id) {
         if (this.state.clockedInStaff && this.state.clockedInStaff[payload.user_id]) {
@@ -418,7 +452,10 @@ class StaffStore {
           }
         }
         
-        const shouldAutoClockout = minsPastShiftEnd >= 20 || minsInactive >= 20;
+        // Auto-clockout MUST only occur when the staff member's scheduled shift has genuinely ended
+        // AND the 20-minute grace period has passed (matching the backend attendance service).
+        // Inactivity at a terminal during an active shift must NEVER clock staff out or close their shift.
+        const shouldAutoClockout = scheduledEnd ? (minsPastShiftEnd >= 20) : false;
         
         if (shouldAutoClockout) {
           if (this.isCashHandler(id)) {
@@ -636,6 +673,7 @@ class StaffStore {
                 if (rosterData.salaryAdjustments && typeof rosterData.salaryAdjustments === 'object') {
                   this.state.salaryAdjustments = rosterData.salaryAdjustments;
                 }
+                this.deduplicateSchedule();
                 updated = true;
               }
           } catch (e) {
@@ -1132,6 +1170,36 @@ class StaffStore {
       }
     }
     return flat;
+  }
+
+  /**
+   * Cleans any duplicate shifts with identical employeeId, date, and start/end time.
+   */
+  deduplicateSchedule() {
+    const seen = new Set();
+    const clean = [];
+    (this.state.schedule || []).forEach(s => {
+      if (!s || !s.employeeId || !s.date) return;
+      const key = `${s.employeeId}_${s.date}_${s.startTime}_${s.endTime}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        clean.push(s);
+      }
+    });
+    this.state.schedule = clean;
+
+    if (this.state.rostersByWorkspace) {
+      for (const wsKey in this.state.rostersByWorkspace) {
+        const wsSeen = new Set();
+        this.state.rostersByWorkspace[wsKey] = (this.state.rostersByWorkspace[wsKey] || []).filter(s => {
+          if (!s || !s.employeeId || !s.date) return false;
+          const key = `${s.employeeId}_${s.date}_${s.startTime}_${s.endTime}`;
+          if (wsSeen.has(key)) return false;
+          wsSeen.add(key);
+          return true;
+        });
+      }
+    }
   }
 
   getSchedule(workspaceId = null) {
@@ -1657,15 +1725,26 @@ class StaffStore {
   setSchedule(newSchedule, workspaceId = null) {
     const ws = workspaceId !== null ? workspaceId : (getWorkspaceId() || '');
     if (!this.state.rostersByWorkspace) this.state.rostersByWorkspace = {};
-    this.state.rostersByWorkspace[ws] = newSchedule;
+    if (ws) {
+      this.state.rostersByWorkspace[ws] = newSchedule || [];
+    } else {
+      this.state.rostersByWorkspace = { '': newSchedule || [] };
+    }
     this.state.schedule = this._getAllSchedulesFlat();
+    this.deduplicateSchedule();
     this._notify();
   }
 
   clearSchedule(workspaceId = null) {
     const ws = workspaceId !== null ? workspaceId : (getWorkspaceId() || '');
     if (!this.state.rostersByWorkspace) this.state.rostersByWorkspace = {};
-    this.state.rostersByWorkspace[ws] = [];
+    if (ws) {
+      this.state.rostersByWorkspace[ws] = [];
+      this.state.schedule = (this.state.schedule || []).filter(s => (s.workspace_id || '') !== ws);
+    } else {
+      this.state.rostersByWorkspace = {};
+      this.state.schedule = [];
+    }
     this.state.schedule = this._getAllSchedulesFlat();
     this._notify();
   }
@@ -1924,6 +2003,15 @@ class StaffStore {
       this.state.clockedInStaff[employeeId].overrideReason = data.reason || reason || 'Superadmin Manual Override';
       this.state.clockedInStaff[employeeId].overrideBy = data.override_by || 'Superadmin';
     }
+    try {
+      const emp = this.getEmployeeById(employeeId);
+      auditLogStore.logMutation({
+        action: 'OVERRIDE',
+        module: 'TIMECARDS',
+        details: `${emp ? emp.name : employeeId} manually clocked in by ${data.override_by || 'Superadmin'} (Reason: ${reason})`,
+        target: { id: employeeId, name: emp ? emp.name : 'Employee', entityType: 'EMPLOYEE' }
+      });
+    } catch (_) {}
     this._save();
     this._notify();
 
@@ -1958,6 +2046,16 @@ class StaffStore {
     if (!res.ok) {
       throw new Error(data.message || data.error || 'Manual clock-out override failed');
     }
+
+    try {
+      const emp = this.getEmployeeById(employeeId);
+      auditLogStore.logMutation({
+        action: 'OVERRIDE',
+        module: 'TIMECARDS',
+        details: `${emp ? emp.name : employeeId} manually clocked out by ${data.override_by || 'Superadmin'} (Reason: ${reason})`,
+        target: { id: employeeId, name: emp ? emp.name : 'Employee', entityType: 'EMPLOYEE' }
+      });
+    } catch (_) {}
 
     this.clockOut(employeeId);
     this._notify();
@@ -2316,6 +2414,19 @@ class StaffStore {
     this._notify();
 
     try {
+      ws.send({
+        type: 'PERMISSIONS_UPDATED',
+        payload: {
+          roleName,
+          permissionKey,
+          isGranted: !!isGranted,
+          workspaceId: ws,
+          permissionsByWorkspace: this.state.permissionsByWorkspace
+        }
+      });
+    } catch (_) {}
+
+    try {
       auditLogStore.logMutation({
         action: 'UPDATE',
         module: 'PERMISSIONS',
@@ -2325,6 +2436,14 @@ class StaffStore {
     } catch (_) {}
 
     return { success: true };
+  }
+
+  handlePermissionsUpdate(payload) {
+    if (payload && payload.permissionsByWorkspace) {
+      this.state.permissionsByWorkspace = payload.permissionsByWorkspace;
+      this._save();
+      this._notify();
+    }
   }
 
   /**

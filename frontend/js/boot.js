@@ -1,5 +1,53 @@
+// Server URL Pre-Hydration (Immediate initialization before ES modules load)
+(function() {
+  try {
+    var params = new URLSearchParams(window.location.search);
+    var serverParam = params.get('server');
+    if (serverParam) {
+      window.__RMS_SERVER_URL__ = serverParam.replace(/\/+$/, '');
+      try { localStorage.setItem('rms_server_url', window.__RMS_SERVER_URL__); } catch(_) {}
+    } else if (window.RMSNativeBridge && typeof window.RMSNativeBridge.getServerUrl === 'function') {
+      var bridgeServer = window.RMSNativeBridge.getServerUrl();
+      if (bridgeServer) {
+        window.__RMS_SERVER_URL__ = bridgeServer.replace(/\/+$/, '');
+        try { localStorage.setItem('rms_server_url', window.__RMS_SERVER_URL__); } catch(_) {}
+      }
+    }
+  } catch(e) {}
+})();
+
+// Native APK & Embedded Environment fetch router:
+// Redirects relative /api/, /health, and /media/ requests to the remote RMS server
+// when running under the virtual embedded origin (appassets.androidplatform.net)
+(function() {
+  var origFetch = window.fetch;
+  if (!origFetch) return;
+  window.fetch = function(input, init) {
+    try {
+      var isApk = (window.location && window.location.hostname === 'appassets.androidplatform.net');
+      var server = window.__RMS_SERVER_URL__ || (function(){ try { return localStorage.getItem('rms_server_url') || ''; } catch(e){ return ''; } })();
+      if (server && (isApk || (window.location && server !== window.location.origin))) {
+        server = server.replace(/\/+$/, '');
+        if (typeof input === 'string') {
+          if (input.startsWith('/api/') || input.startsWith('/health') || input.startsWith('/media/')) {
+            input = server + input;
+          }
+        } else if (input instanceof Request) {
+          var url = input.url;
+          if (url && (url.includes('appassets.androidplatform.net/api/') || url.includes('appassets.androidplatform.net/health') || url.includes('appassets.androidplatform.net/media/'))) {
+            var newUrl = url.replace(/https?:\/\/appassets\.androidplatform\.net/, server);
+            input = new Request(newUrl, input);
+          }
+        }
+      }
+    } catch (_) {}
+    return origFetch.apply(this, arguments);
+  };
+})();
+
 // Service Worker Registration
 (function() {
+  var isApk = (typeof window !== 'undefined' && window.location && window.location.hostname === 'appassets.androidplatform.net');
   var isNativeDesktop = !!(
     (window.chrome && window.chrome.webview) ||
     window.__RMS_NATIVE_CONTAINER ||
@@ -8,8 +56,8 @@
   );
 
   if ('serviceWorker' in navigator) {
-    if (isNativeDesktop) {
-      // In native desktop mode, unregister any service workers to ensure freshly compiled native assets are always used
+    if (isNativeDesktop || isApk) {
+      // In native desktop or APK embedded mode, unregister any service workers
       navigator.serviceWorker.getRegistrations().then(function(registrations) {
         for (var i = 0; i < registrations.length; i++) {
           registrations[i].unregister();

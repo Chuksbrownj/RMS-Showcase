@@ -15,7 +15,8 @@ import { posStore } from '../posStore.js';
 import { printZReport, printXReport } from '../receiptPrinter.js';
 import { requestManagerApproval } from './managerApproval.js';
 import { showToast } from '../main.js';
-import { getCurrentUser } from '../auth.js';
+import { getCurrentUser, clearSession } from '../auth.js';
+import { navigate } from '../router.js';
 
 let modalOverlayEl = null;
 let activeMode = 'Z_REPORT'; // 'Z_REPORT' | 'X_REPORT'
@@ -559,19 +560,20 @@ function showShiftClosedScreen(zReport) {
     <style>
       @keyframes rmsFingerPulse { 0% { box-shadow:0 0 0 0 rgba(255,183,3,0.45); } 70% { box-shadow:0 0 0 28px rgba(255,183,3,0); } 100% { box-shadow:0 0 0 0 rgba(255,183,3,0); } }
     </style>
-    <div style="background:#141414; border:1px solid rgba(255,255,255,0.1); border-radius:28px; padding:36px 40px; width:460px; max-width:96vw; text-align:center; box-shadow:0 30px 80px rgba(0,0,0,0.9);">
+    <div style="background:#141414; border:1px solid rgba(255,255,255,0.1); border-radius:28px; padding:36px 40px; width:480px; max-width:96vw; text-align:center; box-shadow:0 30px 80px rgba(0,0,0,0.9);">
       <div style="display:flex; align-items:center; justify-content:center; gap:10px; margin-bottom:6px;">
         <span class="material-symbols-outlined" style="font-size:30px; color:#4BDCA1;">check_circle</span>
         <h2 style="margin:0; font-size:24px; font-weight:800; color:#fff;">Shift closed</h2>
       </div>
-      <p style="margin:0 0 22px; font-size:13px; color:var(--color-on-surface-variant);">Z-Report #${zReport.reportNumber} printed</p>
+      <p style="margin:0 0 20px; font-size:13px; color:var(--color-on-surface-variant);">Z-Report #${zReport.reportNumber} printed</p>
 
-      <div style="width:104px; height:104px; margin:0 auto 14px; border-radius:50%; background:rgba(255,183,3,0.12); border:2px solid rgba(255,183,3,0.5); display:flex; align-items:center; justify-content:center; animation:rmsFingerPulse 1.8s infinite;">
-        <span class="material-symbols-outlined" style="font-size:58px; color:#FFB703;">fingerprint</span>
+      <div style="width:96px; height:96px; margin:0 auto 14px; border-radius:50%; background:rgba(255,183,3,0.12); border:2px solid rgba(255,183,3,0.5); display:flex; align-items:center; justify-content:center; animation:rmsFingerPulse 1.8s infinite;">
+        <span class="material-symbols-outlined" style="font-size:52px; color:#FFB703;">fingerprint</span>
       </div>
-      <div style="font-size:17px; font-weight:700; color:#fff; margin-bottom:20px;">Place your finger on the scanner to clock out</div>
+      <div style="font-size:16px; font-weight:700; color:#fff; margin-bottom:18px;">Place your finger on scanner or click below to clock out</div>
 
-      <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px; background:#0a0a0a; border:1px solid rgba(255,255,255,0.08); border-radius:14px; padding:12px; margin-bottom:14px;">
+      <div style="display:grid; grid-template-columns:1fr 1fr 1fr 1fr; gap:8px; background:#0a0a0a; border:1px solid rgba(255,255,255,0.08); border-radius:14px; padding:12px; margin-bottom:14px; text-align:center;">
+        <div><div style="font-size:10px; text-transform:uppercase; color:var(--color-on-surface-variant);">Opening Float</div><div style="font-family:var(--font-mono); font-weight:700; color:#FFB703;">${formatCurrency(zReport.openingFloat || 0)}</div></div>
         <div><div style="font-size:10px; text-transform:uppercase; color:var(--color-on-surface-variant);">Expected</div><div style="font-family:var(--font-mono); font-weight:700; color:#FFB703;">${formatCurrency(zReport.expectedCash)}</div></div>
         <div><div style="font-size:10px; text-transform:uppercase; color:var(--color-on-surface-variant);">Counted</div><div style="font-family:var(--font-mono); font-weight:700; color:#fff;">${formatCurrency(zReport.actualCash)}</div></div>
         <div><div style="font-size:10px; text-transform:uppercase; color:var(--color-on-surface-variant);">Result</div><div style="font-weight:700; color:${varianceColor};">${varianceText}</div></div>
@@ -579,13 +581,47 @@ function showShiftClosedScreen(zReport) {
 
       <div id="rms-shift-closed-sync" style="font-size:12px; color:var(--color-on-surface-variant); margin-bottom:18px; min-height:16px;">Saving to server…</div>
 
-      <button id="rms-shift-closed-done" class="btn btn-secondary" style="height:44px; border-radius:12px; width:100%; font-weight:700;">Done</button>
+      <div style="display:flex; flex-direction:column; gap:10px;">
+        <button id="rms-shift-closed-clockout" class="btn btn-primary" style="height:46px; border-radius:12px; width:100%; font-weight:800; background:#FFB703; color:#1E1200; border:none; display:flex; align-items:center; justify-content:center; gap:8px; cursor:pointer;">
+          <span class="material-symbols-outlined" style="font-size:20px;">fingerprint</span> Clock Out &amp; Log Out
+        </button>
+        <button id="rms-shift-closed-logout" class="btn btn-secondary" style="height:44px; border-radius:12px; width:100%; font-weight:700; display:flex; align-items:center; justify-content:center; gap:8px; cursor:pointer;">
+          <span class="material-symbols-outlined" style="font-size:18px;">logout</span> Log Out of Terminal
+        </button>
+      </div>
     </div>`;
   document.body.appendChild(overlay);
 
-  const dismiss = () => { clearTimeout(timer); overlay.remove(); };
-  const timer = setTimeout(dismiss, 45000);
-  overlay.querySelector('#rms-shift-closed-done').addEventListener('click', dismiss);
+  const executeLogout = (alsoClockOutStaff = false) => {
+    clearTimeout(timer);
+    try {
+      const activeServer = posStore.getServer();
+      const currentU = getCurrentUser();
+      const staffIdToClockOut = activeServer?.id || zReport.cashierId || currentU?.id;
+      if (alsoClockOutStaff && staffIdToClockOut) {
+        try {
+          staffStore.clockOut(staffIdToClockOut);
+        } catch (e) {
+          console.warn('[AuditModal] Staff clock-out failed:', e);
+        }
+      }
+      posStore.clearServer();
+      clearSession();
+    } catch (e) {
+      console.warn('[AuditModal] Logout cleanup error:', e);
+    }
+    overlay.remove();
+    try {
+      navigate('login');
+    } catch (_) {
+      window.location.hash = '#/login';
+      window.location.reload();
+    }
+  };
+
+  const timer = setTimeout(() => executeLogout(false), 45000);
+  overlay.querySelector('#rms-shift-closed-clockout')?.addEventListener('click', () => executeLogout(true));
+  overlay.querySelector('#rms-shift-closed-logout')?.addEventListener('click', () => executeLogout(false));
 
   return {
     setSyncStatus(ok) {

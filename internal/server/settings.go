@@ -82,9 +82,9 @@ func (h *SettingsHandler) GetSettings(c *fiber.Ctx) error {
 	// Determine scope workspace — empty means global/consolidated view
 	scopeWorkspace := ""
 	if scope != nil && !scope.IsGlobal && scope.WorkspaceScope != "" {
-		scopeWorkspace = scope.WorkspaceScope
+		scopeWorkspace = strings.ToUpper(strings.TrimSpace(scope.WorkspaceScope))
 	} else if c.Query("workspace") != "" {
-		scopeWorkspace = c.Query("workspace")
+		scopeWorkspace = strings.ToUpper(strings.TrimSpace(c.Query("workspace")))
 	}
 
 	settings, err := h.db.GetSettingsScoped(scopeWorkspace)

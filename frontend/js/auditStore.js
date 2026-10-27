@@ -13,9 +13,28 @@ import { settingsStore } from './settingsStore.js';
 import { staffStore } from './staffStore.js';
 import { getCurrentUser, getToken, getWorkspaceId } from './auth.js';
 import { api } from './api.js';
+import { ws } from './ws.js';
 import { safeGetStorage, safeSetStorage } from './utils/storage.js';
 
-const STORAGE_KEY = 'rms_audit_state';
+const _STORAGE_KEY_BASE = 'rms_audit_state';
+
+/**
+ * Returns a workspace-scoped localStorage key so each workspace's shift/float
+ * state is completely isolated from every other workspace.
+ * SUPERADMIN users are scoped by the currently active workspace so their float
+ * entry in the Restaurant register does not appear in Bar & Grill.
+ */
+function getStorageKey() {
+  try {
+    const ws = (typeof getWorkspaceId === 'function' ? getWorkspaceId() : '') || '';
+    if (!ws || ws === 'ALL' || ws === 'GLOBAL') {
+      return `${_STORAGE_KEY_BASE}_ALL`;
+    }
+    return `${_STORAGE_KEY_BASE}_${ws.toUpperCase()}`;
+  } catch (_) {
+    return `${_STORAGE_KEY_BASE}_RESTAURANT`;
+  }
+}
 
 const SEED_SHIFT_AUDITS = [
   {
@@ -86,6 +105,42 @@ class AuditStore {
     this.state = this._load();
     this._lastZSync = null;
 
+    // Listen for WebSocket shift float updates across all devices (Native, Client, Tablets)
+    ws.on('SHIFT_FLOAT_UPDATED', (payload) => {
+      if (!payload || !payload.workspace_id) return;
+      const currentWs = (typeof getWorkspaceId === 'function' ? getWorkspaceId() : '') || 'RESTAURANT';
+      if (payload.workspace_id.toUpperCase() === currentWs.toUpperCase() || currentWs.toUpperCase() === 'ALL') {
+        if (!this.state.activeShift) {
+          this.openShift({
+            cashierId: payload.set_by_id,
+            cashierName: payload.set_by_name,
+            openingFloat: payload.opening_float,
+          });
+        }
+        this.state.activeShift.openingFloat = Number(payload.opening_float) || 0;
+        this.state.activeShift.floatSetManually = !!payload.float_set_manually;
+        this.state.activeShift.status = payload.status || 'OPEN';
+        this.state.shiftClosed = payload.status === 'CLOSED';
+        this._save();
+        this._notify();
+      }
+    });
+
+    ws.on('SHIFT_RESET', (payload) => {
+      if (!payload || !payload.workspace_id) return;
+      const currentWs = (typeof getWorkspaceId === 'function' ? getWorkspaceId() : '') || 'RESTAURANT';
+      if (payload.workspace_id.toUpperCase() === currentWs.toUpperCase()) {
+        if (this.state.activeShift) {
+          this.state.activeShift.floatSetManually = false;
+          this.state.activeShift.openingFloat = 0;
+          this.state.activeShift.status = 'CLOSED';
+        }
+        this.state.shiftClosed = true;
+        this._save();
+        this._notify();
+      }
+    });
+
     // Let the staff store's Z-Report reminder know whether a Z-Report is actually
     // still owed (sales since the last Z), so it stops nagging once submitted.
     try {
@@ -99,8 +154,11 @@ class AuditStore {
     // fingerprint clock-out until it has the report.
     if (typeof setTimeout === 'function') {
       setTimeout(() => {
-        if (getToken()) this.reconcileZReports();
-      }, 5000);
+        if (getToken()) {
+          this.syncCurrentShiftFromBackend();
+          this.reconcileZReports();
+        }
+      }, 1000);
     }
   }
 
@@ -128,11 +186,13 @@ class AuditStore {
     }
 
     try {
-      const raw = safeGetStorage(STORAGE_KEY);
+      const raw = safeGetStorage(getStorageKey());
       if (raw) {
         const parsed = JSON.parse(raw);
+        const shiftClosed = !!parsed.shiftClosed || parsed.activeShift === null;
         return {
-          activeShift: parsed.activeShift || defaultState.activeShift,
+          activeShift: shiftClosed ? null : (parsed.activeShift !== undefined ? parsed.activeShift : defaultState.activeShift),
+          shiftClosed,
           shiftAudits: Array.isArray(parsed.shiftAudits) ? parsed.shiftAudits : defaultState.shiftAudits,
           overrideLogs: Array.isArray(parsed.overrideLogs) ? parsed.overrideLogs : defaultState.overrideLogs,
           nextReportNumber: parsed.nextReportNumber || defaultState.nextReportNumber,
@@ -148,7 +208,7 @@ class AuditStore {
   _save() {
     if (typeof localStorage === 'undefined') return;
     try {
-      safeSetStorage(STORAGE_KEY, JSON.stringify(this.state));
+      safeSetStorage(getStorageKey(), JSON.stringify(this.state));
       this._notify();
     } catch (e) {
       console.error('[AuditStore] Failed to persist audit state:', e);
@@ -166,6 +226,16 @@ class AuditStore {
     });
   }
 
+  /**
+   * Reload shift state from the new workspace's key after a workspace switch.
+   * Called by the workspace selector so each workspace starts from its own
+   * float/shift, not from the previous workspace's register state.
+   */
+  reloadForWorkspace() {
+    this.state = this._load();
+    this._notify();
+  }
+
   /* ── Active Shift & Float Management ───────────────────────────────────── */
 
   getActiveShift() {
@@ -180,9 +250,32 @@ class AuditStore {
     return this.state.activeShift?.floatSetManually === true;
   }
 
+  /** True if current workspace is 'ALL' or global consolidated view */
+  isAllWorkspace(wsOverride) {
+    try {
+      const ws = (wsOverride !== undefined ? wsOverride : (typeof getWorkspaceId === 'function' ? getWorkspaceId() : '')) || '';
+      return !ws || ws === 'ALL' || ws === 'GLOBAL';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /** True if there is an active open shift with a confirmed opening float. */
+  isShiftOpen() {
+    // The "ALL" workspace does not take orders and has no shift/opening float.
+    if (this.isAllWorkspace()) {
+      return true;
+    }
+    return !!(this.state.activeShift && this.state.activeShift.status === 'OPEN' && this.state.activeShift.floatSetManually);
+  }
+
   /** True while the current shift's opening float has not been entered by a cash handler. */
   isFloatPending() {
-    return !this.isFloatSetManually();
+    // The "ALL" workspace does not take orders and does NOT need an opening float.
+    if (this.isAllWorkspace()) {
+      return false;
+    }
+    return !this.isShiftOpen();
   }
 
   /**
@@ -202,15 +295,30 @@ class AuditStore {
   }
 
   setOpeningFloat(amount, cashierId = null) {
-    if (!this.state.activeShift) {
+    if (!this.state.activeShift || this.state.activeShift.status !== 'OPEN') {
       this.openShift({ cashierId, openingFloat: amount });
-      this.state.activeShift.floatSetManually = true;
-      this._save();
-      return;
     }
-    this.state.activeShift.openingFloat = Math.max(0, Number(amount) || 0);
+    const num = Math.max(0, Number(amount) || 0);
+    this.state.activeShift.openingFloat = num;
     this.state.activeShift.floatSetManually = true;
+    this.state.shiftClosed = false;
     this._save();
+    this._notify();
+
+    // Sync to backend and broadcast to all devices (Native, Smart Client, Tablets)
+    const wsScope = (typeof getWorkspaceId === 'function' ? getWorkspaceId() : '') || 'RESTAURANT';
+    const user = typeof getCurrentUser === 'function' ? getCurrentUser() : null;
+    const staffId = cashierId || user?.sub || user?.id || '';
+    const staffName = user?.name || user?.username || 'Staff';
+
+    api.post('/api/v1/audit/shift/float', {
+      workspace_id: wsScope,
+      opening_float: num,
+      staff_id: staffId,
+      staff_name: staffName,
+    }).catch(err => {
+      console.warn('[AuditStore] Failed to sync opening float to backend:', err);
+    });
   }
 
   openShift({ cashierId, cashierName, openingFloat = 0 }) {
@@ -226,6 +334,7 @@ class AuditStore {
       status: 'OPEN',
       cashMovements: []
     };
+    this.state.shiftClosed = false;
     this._save();
   }
 
@@ -394,10 +503,22 @@ class AuditStore {
     if (variance > 0.05) varianceStatus = 'OVER';
     else if (variance < -0.05) varianceStatus = 'SHORT';
 
+    // Ensure unique, monotonically increasing reportNumber across all shift audits
+    let highestReportNumber = 100;
+    const history = this.state.shiftAudits || [];
+    for (const r of history) {
+      const num = parseInt(r.reportNumber, 10);
+      if (!isNaN(num) && num > highestReportNumber) {
+        highestReportNumber = num;
+      }
+    }
+    const assignedReportNumber = Math.max(Number(this.state.nextReportNumber) || 101, highestReportNumber + 1);
+    this.state.nextReportNumber = assignedReportNumber + 1;
+
     const zReport = {
       id: `zrep_${Date.now()}`,
       workspaceId: getWorkspaceId() || 'RESTAURANT',
-      reportNumber: this.state.nextReportNumber++,
+      reportNumber: assignedReportNumber,
       type: 'Z_REPORT',
       title: 'END-OF-DAY SHIFT CLOSE (Z-REPORT)',
       openedAt: xData.shiftOpenedAt,
@@ -441,13 +562,14 @@ class AuditStore {
     if (!Array.isArray(this.state.unsyncedZReports)) this.state.unsyncedZReports = [];
     this.state.unsyncedZReports.push(zReport);
 
-    // Open a fresh shift session. No default float: the next cash handler to log
-    // in is prompted to enter it.
-    this.openShift({
-      cashierId: this.state.activeShift?.cashierId,
-      cashierName: this.state.activeShift?.cashierName,
-      openingFloat: 0
-    });
+    // Close the current shift session. A fresh shift will only be opened when
+    // staff explicitly sets an opening float.
+    if (this.state.activeShift) {
+      this.state.activeShift.status = 'CLOSED';
+      this.state.activeShift.closedAt = zReport.closedAt;
+    }
+    this.state.shiftClosed = true;
+    this.state.activeShift = null;
 
     this._save();
     this._lastZSync = this._syncZReport(zReport);
@@ -469,7 +591,12 @@ class AuditStore {
   /** POST one Z-Report to the backend. Resolves { ok } and never rejects. */
   _syncZReport(zReport) {
     return api.post('/audit/z-report', zReport)
-      .then(() => {
+      .then((res) => {
+        if (res && res.report_number && res.report_number !== zReport.reportNumber) {
+          zReport.reportNumber = res.report_number;
+          const local = (this.state.shiftAudits || []).find(z => z.id === zReport.id);
+          if (local) local.reportNumber = res.report_number;
+        }
         this.state.unsyncedZReports = (this.state.unsyncedZReports || []).filter(z => z.id !== zReport.id);
         this._save();
         return { ok: true };
@@ -503,7 +630,22 @@ class AuditStore {
     try {
       const ws = getWorkspaceId() || 'ALL';
       const remote = await api.get(`/audit/z-reports?workspace_id=${encodeURIComponent(ws)}`);
-      const remoteIds = new Set((Array.isArray(remote) ? remote : []).map(r => r.id));
+      const remoteList = Array.isArray(remote) ? remote : [];
+      const remoteIds = new Set(remoteList.map(r => r.id));
+
+      // Keep nextReportNumber strictly ahead of all remote and local reports
+      let maxNum = 100;
+      remoteList.forEach(r => {
+        const n = parseInt(r.reportNumber || r.report_number, 10);
+        if (!isNaN(n) && n > maxNum) maxNum = n;
+      });
+      (this.state.shiftAudits || []).forEach(r => {
+        const n = parseInt(r.reportNumber, 10);
+        if (!isNaN(n) && n > maxNum) maxNum = n;
+      });
+      if (maxNum >= (this.state.nextReportNumber || 100)) {
+        this.state.nextReportNumber = maxNum + 1;
+      }
 
       const queued = this.state.unsyncedZReports || [];
       const local = (this.state.shiftAudits || []).filter(z => /^zrep_\d+$/.test(String(z.id)));
@@ -516,6 +658,7 @@ class AuditStore {
       }
       // Anything the server already has no longer needs to be queued.
       this.state.unsyncedZReports = (this.state.unsyncedZReports || []).filter(z => !remoteIds.has(z.id));
+      this._save();
       return (this.state.unsyncedZReports || []).length;
     } catch (err) {
       console.warn('[AuditStore] Z-Report reconcile skipped:', err);
@@ -557,6 +700,57 @@ class AuditStore {
 
   getOverrideLogs() {
     return this.state.overrideLogs || [];
+  }
+
+  /**
+   * Reload audit and shift state when switching workspace context.
+   */
+  reloadForWorkspace() {
+    this.state = this._load();
+    const wsScope = (typeof getWorkspaceId === 'function' ? getWorkspaceId() : '') || 'RESTAURANT';
+    this.syncCurrentShiftFromBackend(wsScope);
+    this._notify();
+  }
+
+  /**
+   * Synchronize the current financial shift and opening float from the backend.
+   */
+  async syncCurrentShiftFromBackend(workspaceId) {
+    const wsScope = workspaceId || (typeof getWorkspaceId === 'function' ? getWorkspaceId() : '') || 'RESTAURANT';
+    if (this.isAllWorkspace(wsScope)) {
+      return;
+    }
+    try {
+      const data = await api.get(`/audit/shift/current?workspace=${encodeURIComponent(wsScope)}`);
+      if (data && data.workspace_id) {
+        if (data.status === 'CLOSED') {
+          if (this.state.activeShift) {
+            this.state.activeShift.floatSetManually = false;
+            this.state.activeShift.openingFloat = 0;
+            this.state.activeShift.status = 'CLOSED';
+          }
+          this.state.shiftClosed = true;
+        } else if (data.status === 'OPEN') {
+          if (!this.state.activeShift) {
+            this.openShift({
+              cashierId: data.set_by_id,
+              cashierName: data.set_by_name,
+              openingFloat: data.opening_float,
+            });
+          }
+          this.state.activeShift.id = data.shift_id || this.state.activeShift.id;
+          this.state.activeShift.openedAt = data.opened_at || this.state.activeShift.openedAt;
+          this.state.activeShift.openingFloat = Number(data.opening_float) || 0;
+          this.state.activeShift.floatSetManually = !!data.float_set_manually;
+          this.state.activeShift.status = 'OPEN';
+          this.state.shiftClosed = false;
+        }
+        this._save();
+        this._notify();
+      }
+    } catch (err) {
+      console.warn('[AuditStore] Failed to sync shift state from backend:', err);
+    }
   }
 }
 

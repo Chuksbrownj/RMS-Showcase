@@ -10,7 +10,6 @@ import (
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/google/uuid"
 	"github.com/officialmsc/rms/internal/approval"
 	"github.com/officialmsc/rms/internal/auth"
 	"github.com/officialmsc/rms/internal/biometrics"
@@ -243,19 +242,21 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 		}
 		userID, role := parts[0], parts[1]
 
-		// Defense-in-depth: Verify staff member is active
+		// Defense-in-depth: Resolve staff member record (active check + display name)
+		var activeStaff *models.StaffEmployee
 		if staffList, lerr := h.db.ListStaff(); lerr == nil {
-			for _, s := range staffList {
-				if s.ID == userID {
-					if s.Status != "active" {
-						return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
-							"error":   "ACCOUNT_INACTIVE",
-							"message": "Access Denied: Your account is inactive. Please contact the administrator.",
-						})
-					}
+			for i := range staffList {
+				if staffList[i].ID == userID {
+					activeStaff = &staffList[i]
 					break
 				}
 			}
+		}
+		if activeStaff != nil && activeStaff.Status != "active" {
+			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+				"error":   "ACCOUNT_INACTIVE",
+				"message": "Access Denied: Your account is inactive. Please contact the administrator.",
+			})
 		}
 
 		// 2. Clock-In Gating — server-side, based on the roster, not the browser.
@@ -274,18 +275,9 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 		workspaceID = normalizeWorkspaceID(workspaceID)
 
 		// Resolve the identity of the account that ACTUALLY authenticated.
-		// req.Username is only a hint from the login screen (it may be a stale,
-		// pre-selected staff member) and must never be trusted as the identity.
 		displayName := strings.TrimSpace(req.Username)
-		if staffList, lerr := h.db.ListStaff(); lerr == nil {
-			for _, s := range staffList {
-				if s.ID == userID {
-					if strings.TrimSpace(s.Name) != "" {
-						displayName = s.Name
-					}
-					break
-				}
-			}
+		if activeStaff != nil && strings.TrimSpace(activeStaff.Name) != "" {
+			displayName = activeStaff.Name
 		}
 
 		// Use requested workspace if provided and valid for this user's role
@@ -550,18 +542,14 @@ func (h *AuthHandler) VerifyPin(c *fiber.Ctx) error {
 		log.Printf("[AUTH] Failed to record manager override audit: %v", err)
 	}
 
-	overrideNotif := models.Notification{
-		ID:            uuid.NewString(),
-		Type:          "staff",
-		Message:       fmt.Sprintf("Manager %s performed override: %s", manager.Name, req.Action),
-		TargetID:      manager.ID,
-		ActionContext: "view_overrides",
-		WorkspaceID:   string(scope.WorkspaceScope),
-		Severity:      "WARNING", // Because overrides are sensitive
-	}
-	if err := h.db.AddNotification(&overrideNotif); err == nil && h.hub != nil {
-		h.hub.BroadcastNotification(overrideNotif, "MANAGEMENT")
-	}
+	go h.db.RecordAuditLog(
+		manager.ID,
+		manager.Name,
+		string(scope.WorkspaceScope),
+		"MANAGER_OVERRIDE",
+		fmt.Sprintf(`{"module":"Staff [Auth]","target_entity":"Manager: %s","action":"%s","context":"%s"}`, manager.Name, req.Action, req.Context),
+		"MEDIUM",
+	)
 
 	return c.JSON(fiber.Map{
 		"manager": fiber.Map{
@@ -622,28 +610,50 @@ func (h *AuthHandler) SwitchWorkspace(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "Unauthorized"})
 	}
 
-	// Only Superadmin and Manager can switch workspaces
-	role := models.Role(scope.Role)
-	if role != models.RoleSuperadmin && role != models.RoleManager && role != models.RoleAdmin {
-		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "Insufficient privileges to switch workspace"})
-	}
-
-	if role == models.RoleManager {
-		staffWS, _ := h.db.GetStaffWorkspaceID(scope.UserID)
-		staffWS = normalizeWorkspaceID(staffWS)
-		if staffWS != "" && staffWS != "GLOBAL" && staffWS != req.WorkspaceID {
-			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "Managers are strictly scoped to their assigned workspace: " + staffWS})
-		}
-	}
-
 	// Validate requested workspace
 	if req.WorkspaceID != "" && req.WorkspaceID != "RESTAURANT" && req.WorkspaceID != "BAR_GRILL" && req.WorkspaceID != "BAR_AND_GRILL" {
-		// Normalise BAR_AND_GRILL to BAR_GRILL if necessary, or just reject
-		if req.WorkspaceID == "BAR_AND_GRILL" {
-			req.WorkspaceID = "BAR_GRILL"
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid workspace ID"})
+	}
+	if req.WorkspaceID == "BAR_AND_GRILL" {
+		req.WorkspaceID = "BAR_GRILL"
+	}
+
+	role := models.Role(scope.Role)
+	allowed := false
+	if role == models.RoleSuperadmin || role == models.RoleAdmin {
+		allowed = true
+	} else {
+		// Check staff record workspace assignment
+		staffWS, _ := h.db.GetStaffWorkspaceID(scope.UserID)
+		staffWS = normalizeWorkspaceID(staffWS)
+		if staffWS != "" && staffWS != "GLOBAL" {
+			// Staff explicitly assigned to a single workspace
+			if req.WorkspaceID != staffWS {
+				return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+					"error": fmt.Sprintf("Staff is assigned to %s and cannot switch to %s", staffWS, req.WorkspaceID),
+				})
+			}
+			allowed = true
 		} else {
-			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid workspace ID"})
+			// Unpinned / global staff: check role permissions
+			perms, ok := models.RolePermissions[role]
+			if ok {
+				if req.WorkspaceID == "" {
+					allowed = true
+				} else {
+					for _, ws := range perms.WorkspaceAccess {
+						if string(ws) == req.WorkspaceID {
+							allowed = true
+							break
+						}
+					}
+				}
+			}
 		}
+	}
+
+	if !allowed {
+		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "Insufficient privileges to switch workspace"})
 	}
 
 	// Issue new JWT with the updated workspace_id

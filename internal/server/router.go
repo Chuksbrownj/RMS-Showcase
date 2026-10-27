@@ -3,6 +3,8 @@ package server
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/sha256"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"strings"
@@ -23,6 +25,7 @@ import (
 	"github.com/officialmsc/rms/internal/middleware"
 	"github.com/officialmsc/rms/internal/models"
 	"github.com/officialmsc/rms/internal/orders"
+	"github.com/officialmsc/rms/internal/poledisplay"
 	"github.com/officialmsc/rms/internal/security"
 	"github.com/officialmsc/rms/internal/transactions"
 	wshub "github.com/officialmsc/rms/internal/websocket"
@@ -51,7 +54,16 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	app.Get("/icon-192.png", servePWAAsset("icon-192.png", "image/png"))
 	app.Get("/icon-512.png", servePWAAsset("icon-512.png", "image/png"))
 
-	appVersion := time.Now().Format("20060102150405")
+	h := sha256.New()
+	_ = fs.WalkDir(frontend.FS, ".", func(path string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			if data, err := frontend.FS.ReadFile(path); err == nil {
+				h.Write(data)
+			}
+		}
+		return nil
+	})
+	appVersion := fmt.Sprintf("%x", h.Sum(nil))[:16]
 
 	app.Get("/api/v1/ui/version", func(c *fiber.Ctx) error {
 		return c.JSON(fiber.Map{
@@ -125,32 +137,22 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 		return c.Next()
 	})
 
-	// Serve the frontend UI from the embedded filesystem — skip for /api/* and /ws
+	// Locally uploaded CFD pictures and clips.
+	// Mounted before embedded frontend FS so CFD requests bypass index.html routing.
+	mediaMount := "/media/cfd"
+	mediaFiles := mediaStatic(cfdmedia.Root(), mediaMount)
+	app.Get(mediaMount+"/*", mediaFiles)
+	app.Head(mediaMount+"/*", mediaFiles)
+
+	// Serve the frontend UI from the embedded filesystem — skip for /api/*, /ws, and /media/*
 	app.Use("/", filesystem.New(filesystem.Config{
 		Root:   http.FS(frontend.FS),
 		MaxAge: 0, // Let the Service Worker handle caching; prevent HTTP cache from serving stale assets
 		Next: func(c *fiber.Ctx) bool {
-			return strings.HasPrefix(c.Path(), "/api/") || strings.HasPrefix(c.Path(), "/ws")
+			p := c.Path()
+			return strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/ws") || strings.HasPrefix(p, "/media/")
 		},
 	}))
-
-	// Locally uploaded CFD pictures and clips.
-	//
-	// The mount prefix must line up with cfdmedia.Root(), which already ends in
-	// "media/cfd". Mounting at "/media" instead would make the mount look for
-	// media/cfd/cfd/<workspace>/<file> and 404 every upload.
-	mediaMount := "/media/cfd"
-	mediaFiles := mediaStatic(cfdmedia.Root(), mediaMount)
-	// Registered as explicit GET/HEAD routes rather than app.Use.
-	//
-	// Fiber treats `use` handlers as fall-through: after one runs, the router
-	// keeps looking for another matching route and, finding none, raises
-	// "Cannot GET ..." — which lands in the error handler and stamps 404 over a
-	// response whose headers and body stream were already correct. An exact
-	// route ends the chain instead, so the status written here is the status
-	// that goes out.
-	app.Get(mediaMount+"/*", mediaFiles)
-	app.Head(mediaMount+"/*", mediaFiles)
 
 	app.Use("/ws", wsHandler.Upgrade)
 	app.Get("/ws", fws.New(wsHandler.Handle))
@@ -163,6 +165,31 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	app.Get("/api/v1/health", func(c *fiber.Ctx) error {
 		return c.JSON(fiber.Map{"status": "ok", "time": time.Now().Unix()})
 	})
+
+	// Hardware Pole Rear Display endpoint (accessible same-origin by POS & smart client)
+	handleDisplayPrice := func(c *fiber.Ctx) error {
+		price := strings.TrimSpace(c.Query("price"))
+		if price == "" {
+			var body struct {
+				Price string `json:"price"`
+			}
+			if err := c.BodyParser(&body); err == nil && body.Price != "" {
+				price = strings.TrimSpace(body.Price)
+			} else {
+				price = strings.TrimSpace(string(c.Body()))
+			}
+		}
+		if price != "" {
+			// Coalesced, non-blocking: rapid cart taps must never spawn a
+			// concurrent driver process per request.
+			poledisplay.QueueHardwarePrice(price)
+		}
+		return c.JSON(fiber.Map{"status": "ok", "price": price})
+	}
+	app.Get("/display", handleDisplayPrice)
+	app.Post("/display", handleDisplayPrice)
+	app.Get("/api/v1/display", handleDisplayPrice)
+	app.Post("/api/v1/display", handleDisplayPrice)
 
 	// Hardware & Printers status (accessible by all roles, loopback, and header polling)
 	app.Get("/api/v1/printers/status", middleware.OptionalAuth(sec), printerHandler.GetPrintersStatus)
@@ -501,6 +528,12 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	api.Delete("/audit/logs",
 		middleware.RequireRole(models.RoleSuperadmin, models.RoleAdmin, models.RoleManager),
 		dashboardHandler.ClearAuditLogs,
+	)
+	api.Get("/audit/shift/current",
+		dashboardHandler.GetCurrentShiftState,
+	)
+	api.Post("/audit/shift/float",
+		dashboardHandler.SetOpeningFloat,
 	)
 	api.Post("/audit/z-report",
 		dashboardHandler.SaveZReport,

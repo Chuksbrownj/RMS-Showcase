@@ -7,7 +7,8 @@
 import { staffStore, generateRoster } from '../staffStore.js';
 import { showConfirm } from '../utils/confirm.js';
 import { showToast } from '../main.js';
-import { getRole, Roles, getWorkspaceId, switchWorkspaceAuth, getCurrentUser, isAuthenticated } from '../auth.js';
+import { getRole, Roles, getWorkspaceId, switchWorkspaceAuth, getCurrentUser, isAuthenticated, defaultScreenForRole } from '../auth.js';
+import { navigate } from '../router.js';
 import { biometricStore } from '../biometricStore.js';
 import { formatCurrency, getActiveCurrencySymbol } from '../formatCurrency.js';
 import { getInitials, getStaffColor }   from '../utils/helpers.js';
@@ -19,10 +20,22 @@ let unsubscribe = null;
 let unsubscribeAudit = null;
 let modalState = { open: false, type: null, data: null };
 let undoKeyHandler = null;
+let staffWorkspaceHandler = null;
 
 
 
 export function mountStaff(el, routeInfo) {
+  const curUser = getCurrentUser();
+  const userRole = getRole();
+  const userId = curUser?.id || curUser?.sub || curUser?.user_id;
+  if (!staffStore.hasStaffPermission(userId, userRole, 'Manage Staff')) {
+    if (typeof window.showToast === 'function') {
+      window.showToast('Access Denied: You do not have permission to manage staff', 'warning');
+    }
+    navigate(defaultScreenForRole(userRole));
+    return;
+  }
+
   const validStaffTabs = ['directory', 'roster', 'permissions', 'timecards', 'salary'];
   let requestedStaffTab = null;
   const staffHash = window.location.hash || '';
@@ -106,7 +119,13 @@ export function mountStaff(el, routeInfo) {
     // Immediately repaint the current view (especially roster) to reflect new workspace
     renderCurrentView(el);
   };
-  window.addEventListener('rms:workspace-changed', handleWorkspaceChange);
+
+  if (staffWorkspaceHandler) {
+    window.removeEventListener('rms:workspace-changed', staffWorkspaceHandler);
+    staffWorkspaceHandler = null;
+  }
+  staffWorkspaceHandler = handleWorkspaceChange;
+  window.addEventListener('rms:workspace-changed', staffWorkspaceHandler);
   
   // Ensure staff directory is up to date with backend DB
   if (typeof staffStore.syncWithBackend === 'function') {
@@ -216,9 +235,12 @@ function renderShell() {
   </div>`;
 }
 
+let staffClickHandler = null;
+
 function bindShellEvents(el) {
   // Tab switching
-  el.addEventListener('click', (e) => {
+  if (staffClickHandler) el.removeEventListener('click', staffClickHandler);
+  staffClickHandler = (e) => {
     const tabBtn = e.target.closest('.staff-tab-btn');
     if (tabBtn) {
       activeTab = tabBtn.dataset.tab;
@@ -231,7 +253,8 @@ function bindShellEvents(el) {
       tabBtn.classList.add('staff-tab-btn--active');
       requestAnimationFrame(() => renderCurrentView(el));
     }
-  });
+  };
+  el.addEventListener('click', staffClickHandler);
 
   // Add Staff button
   const addStaffBtn = el.querySelector('#btn-add-staff');
@@ -345,8 +368,8 @@ function renderDirectory(container) {
     employees = employees.filter(e => e.id === myId);
   }
 
-  // For manager role: superadmin profile must be filtered out and completely invisible
-  if (isManager) {
+  // For non-superadmin roles: superadmin profile must be filtered out and completely invisible
+  if (!isSuperadmin) {
     employees = employees.filter(e => e.role !== 'SUPERADMIN' && e.role !== 'ADMIN');
   }
 
@@ -354,7 +377,7 @@ function renderDirectory(container) {
     if (directoryFilter !== 'ALL' && e.role !== directoryFilter) return false;
     if (directorySearch) {
       const q = directorySearch.toLowerCase();
-      const pinMatch = !isManager && e.pin && e.pin.includes(q);
+      const pinMatch = isSuperadmin && e.pin && e.pin.includes(q);
       return e.name.toLowerCase().includes(q) || pinMatch || e.role.toLowerCase().includes(q);
     }
     return true;
@@ -449,7 +472,7 @@ function renderDirectory(container) {
                 </span>
               </td>
               <td style="padding:14px 12px;">
-                ${isManager ? `
+                ${!isSuperadmin ? `
                   <span style="font-family:var(--font-mono); font-size:14px; font-weight:700; letter-spacing:0.18em; color:var(--color-on-surface-variant); opacity:0.5;">
                     ••••
                   </span>
@@ -1093,7 +1116,7 @@ function renderRoster(container) {
   const schedule = staffStore.getSchedule(activeWorkspace);
   const publishInfo = staffStore.getRosterPublishStatus(activeWorkspace);
   const isPublished = publishInfo.status === 'PUBLISHED';
-  const canEdit = getRole() === Roles.SUPERADMIN || getRole() === Roles.MANAGER;
+  const canEdit = getRole() === Roles.SUPERADMIN || getRole() === Roles.MANAGER || String(getRole()).toUpperCase() === 'SUPERADMIN' || String(getRole()).toUpperCase() === 'MANAGER';
 
   container.innerHTML = `
   <div style="display:flex; flex-direction:column; gap:20px;">
@@ -1209,9 +1232,11 @@ function renderRoster(container) {
                 <span class="text-label-md" style="color:var(--color-on-surface-variant); font-size:10px;">
                   ${daySchedule.length} shift${daySchedule.length === 1 ? '' : 's'}
                 </span>
+                ${canEdit && !isAllView ? `
                 <button class="roster-add-shift-btn btn-icon" data-date="${dateStr}" style="width:20px; height:20px; min-height:unset; cursor:pointer;" title="Add shift to ${dateStr}">
                   <span class="material-symbols-outlined" style="font-size:14px; color:var(--color-primary);">add</span>
                 </button>
+                ` : ''}
               </div>
             </div>
 
@@ -1357,6 +1382,7 @@ function bindRosterEvents(container) {
       staffStore.clearSchedule(activeWs);
       staffStore.unpublishRoster(activeWs);
       showToast('Roster cleared', 'success');
+      renderRoster(container);
     }
   });
 
@@ -1374,8 +1400,8 @@ function bindRosterEvents(container) {
     showToast('Roster reverted to draft mode.', 'info');
   });
 
-  // Click-to-Edit Shift Card
-  const canEdit = getRole() === Roles.SUPERADMIN || getRole() === Roles.MANAGER;
+  // Roster Editing & Interactions (Manager & Superadmin Only)
+  const canEdit = getRole() === Roles.SUPERADMIN || getRole() === Roles.MANAGER || String(getRole()).toUpperCase() === 'SUPERADMIN' || String(getRole()).toUpperCase() === 'MANAGER';
   if (canEdit) {
     container.querySelectorAll('.roster-shift-card').forEach(card => {
       card.addEventListener('click', (e) => {
@@ -1435,93 +1461,93 @@ function bindRosterEvents(container) {
         }
       });
     });
-  }
 
-  // Click "+" to Add Single Shift to Date
-  container.querySelectorAll('.roster-add-shift-btn, .roster-drop-placeholder').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const dateStr = btn.dataset.date || btn.closest('.roster-day-col')?.dataset.date;
-      if (dateStr) {
-        openModal('addShiftToDate', { date: dateStr });
-      }
-    });
-  });
-
-  // Remove Single Shift
-  container.querySelectorAll('.roster-remove-shift').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      staffStore.removeShift(btn.dataset.shiftId);
-      showToast('Shift removed', 'info');
-    });
-  });
-
-  /* ── Drag & Drop ─────────────────────────────────────────────────────── */
-  let draggedShiftId = null;
-  let draggedSourceDate = null;
-
-  // Make shift cards draggable
-  container.querySelectorAll('.roster-shift-card[draggable]').forEach(card => {
-    card.addEventListener('dragstart', (e) => {
-      draggedShiftId = card.dataset.shiftId;
-      draggedSourceDate = card.dataset.date;
-      card.classList.add('roster-shift-card--dragging');
-      e.dataTransfer.effectAllowed = 'move';
-      e.dataTransfer.setData('text/plain', draggedShiftId);
+    // Click "+" to Add Single Shift to Date
+    container.querySelectorAll('.roster-add-shift-btn, .roster-drop-placeholder').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const dateStr = btn.dataset.date || btn.closest('.roster-day-col')?.dataset.date;
+        if (dateStr) {
+          openModal('addShiftToDate', { date: dateStr });
+        }
+      });
     });
 
-    card.addEventListener('dragend', () => {
-      card.classList.remove('roster-shift-card--dragging');
-      draggedShiftId = null;
-      draggedSourceDate = null;
-      // Remove all drop highlights
-      container.querySelectorAll('.roster-drop-zone--over').forEach(z => z.classList.remove('roster-drop-zone--over'));
-      container.querySelectorAll('.roster-drop-placeholder--active').forEach(p => p.classList.remove('roster-drop-placeholder--active'));
-    });
-  });
-
-  // Make drop zones accept shifts
-  container.querySelectorAll('.roster-drop-zone').forEach(zone => {
-    zone.addEventListener('dragover', (e) => {
-      e.preventDefault();
-      e.dataTransfer.dropEffect = 'move';
-      zone.classList.add('roster-drop-zone--over');
-      // Activate placeholder in empty columns
-      const placeholder = zone.querySelector('.roster-drop-placeholder');
-      if (placeholder) placeholder.classList.add('roster-drop-placeholder--active');
+    // Remove Single Shift
+    container.querySelectorAll('.roster-remove-shift').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        staffStore.removeShift(btn.dataset.shiftId);
+        showToast('Shift removed', 'info');
+      });
     });
 
-    zone.addEventListener('dragleave', (e) => {
-      // Only remove if actually leaving the zone (not entering a child)
-      if (!zone.contains(e.relatedTarget)) {
+    /* ── Drag & Drop ─────────────────────────────────────────────────────── */
+    let draggedShiftId = null;
+    let draggedSourceDate = null;
+
+    // Make shift cards draggable
+    container.querySelectorAll('.roster-shift-card[draggable]').forEach(card => {
+      card.addEventListener('dragstart', (e) => {
+        draggedShiftId = card.dataset.shiftId;
+        draggedSourceDate = card.dataset.date;
+        card.classList.add('roster-shift-card--dragging');
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', draggedShiftId);
+      });
+
+      card.addEventListener('dragend', () => {
+        card.classList.remove('roster-shift-card--dragging');
+        draggedShiftId = null;
+        draggedSourceDate = null;
+        // Remove all drop highlights
+        container.querySelectorAll('.roster-drop-zone--over').forEach(z => z.classList.remove('roster-drop-zone--over'));
+        container.querySelectorAll('.roster-drop-placeholder--active').forEach(p => p.classList.remove('roster-drop-placeholder--active'));
+      });
+    });
+
+    // Make drop zones accept shifts
+    container.querySelectorAll('.roster-drop-zone').forEach(zone => {
+      zone.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+        zone.classList.add('roster-drop-zone--over');
+        // Activate placeholder in empty columns
+        const placeholder = zone.querySelector('.roster-drop-placeholder');
+        if (placeholder) placeholder.classList.add('roster-drop-placeholder--active');
+      });
+
+      zone.addEventListener('dragleave', (e) => {
+        // Only remove if actually leaving the zone (not entering a child)
+        if (!zone.contains(e.relatedTarget)) {
+          zone.classList.remove('roster-drop-zone--over');
+          const placeholder = zone.querySelector('.roster-drop-placeholder');
+          if (placeholder) placeholder.classList.remove('roster-drop-placeholder--active');
+        }
+      });
+
+      zone.addEventListener('drop', (e) => {
+        e.preventDefault();
         zone.classList.remove('roster-drop-zone--over');
         const placeholder = zone.querySelector('.roster-drop-placeholder');
         if (placeholder) placeholder.classList.remove('roster-drop-placeholder--active');
-      }
-    });
 
-    zone.addEventListener('drop', (e) => {
-      e.preventDefault();
-      zone.classList.remove('roster-drop-zone--over');
-      const placeholder = zone.querySelector('.roster-drop-placeholder');
-      if (placeholder) placeholder.classList.remove('roster-drop-placeholder--active');
+        const shiftId = e.dataTransfer.getData('text/plain');
+        const targetDate = zone.dataset.date;
 
-      const shiftId = e.dataTransfer.getData('text/plain');
-      const targetDate = zone.dataset.date;
+        if (!shiftId || !targetDate) return;
 
-      if (!shiftId || !targetDate) return;
-
-      const result = staffStore.moveShift(shiftId, targetDate);
-      if (result.success) {
-        if (targetDate !== draggedSourceDate) {
-          showToast('Shift moved', 'success');
+        const result = staffStore.moveShift(shiftId, targetDate);
+        if (result.success) {
+          if (targetDate !== draggedSourceDate) {
+            showToast('Shift moved', 'success');
+          }
+        } else {
+          showToast(result.reason || 'Cannot move shift', 'error');
         }
-      } else {
-        showToast(result.reason || 'Cannot move shift', 'error');
-      }
+      });
     });
-  });
+  }
 }
 
 /* ════════════════════════════════════════════════════════════════════════════
@@ -1595,13 +1621,14 @@ function renderPermissions(container) {
               'View Dashboard': 'Dashboard',
               'Manage Staff': 'Staff',
               'Manage Inventory': 'Inventory',
-              'View Reports': 'Reports',
+              'View Reports': 'Transactions',
               'Enter Orders': 'POS',
-              'Override Prices': 'POS',
-              'Manage Roles': 'Staff',
+              'Override Prices': 'Inventory',
+              'Manage Roles': 'Settings',
               'View Own Tables': 'Tables',
               'Fulfill Orders': 'KDS',
-              'Use UJ Assistant': 'UJ Assistant'
+              'Use UJ Assistant': 'UJ Assistant',
+              'View Salary Tab': 'Staff'
             };
             const moduleName = permModules[perm] || 'Global';
             const labelHTML = `${perm} <span style="color:var(--color-on-surface-variant); font-size:11px; font-weight:400; margin-left:6px;">(${moduleName})</span>`;
@@ -1870,7 +1897,13 @@ function renderTimecards(container) {
    ════════════════════════════════════════════════════════════════════════════ */
 
 function openModal(type, data = null) {
-  if (type === 'addEmployee' && getRole() !== Roles.SUPERADMIN) return;
+  const role = getRole();
+  const isSuperAdmin = role === Roles.SUPERADMIN || String(role).toUpperCase() === 'SUPERADMIN';
+  const isManagerOrAdmin = isSuperAdmin || role === Roles.MANAGER || String(role).toUpperCase() === 'MANAGER';
+  if (type === 'addEmployee' && !isSuperAdmin) return;
+  if (['generateRoster', 'editShift', 'addShiftToDate', 'overrideClockIn', 'overrideClockOut'].includes(type) && !isManagerOrAdmin) {
+    return;
+  }
   modalState = { open: true, type, data };
   const overlay = document.getElementById('staff-modal-overlay');
   const card = document.getElementById('staff-modal-card');
@@ -3199,12 +3232,9 @@ function bindModalEvents(card, type, data) {
         newSchedule.forEach(s => { s.workspace_id = activeWs; });
       }
 
-      // Keep everything outside the date range, and shifts of OTHER workspaces inside it.
-      const existingSchedule = staffStore.getSchedule().filter(s => {
-        if (s.date < start || s.date > end) return true;
-        return !shiftInWorkspace(s, activeWs);
-      });
-      staffStore.setSchedule([...existingSchedule, ...newSchedule]);
+      // Keep existing shifts for this workspace that are OUTSIDE the generation date range
+      const existingInWs = (staffStore.getSchedule(activeWs) || []).filter(s => s.date < start || s.date > end);
+      staffStore.setSchedule([...existingInWs, ...newSchedule], activeWs);
 
       showToast(`Generated ${newSchedule.length} shifts for ${selectedRoles.length} role(s)`, 'success');
       closeModal();

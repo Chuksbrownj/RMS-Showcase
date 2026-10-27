@@ -36,14 +36,21 @@ class TableStore {
     this._activeSyncController = null;
     this._saveTimeout = null;
 
+    const triggerSync = () => {
+      this.syncFromBackend(true).catch(() => {});
+    };
+
     ws.on('SETTINGS_UPDATED', (payload) => {
-      if (payload && (payload.rms_tables_data || payload.rms_pos_data)) {
-        this.syncFromBackend().catch(() => {});
+      if (payload && payload.rms_tables_data) {
+        triggerSync();
       }
     });
+    ws.on('ORDER_CREATED', triggerSync);
+    ws.on('ORDER_STATUS_CHANGED', triggerSync);
+    ws.on('TRANSACTION_RECORDED', triggerSync);
   }
 
-  async syncFromBackend() {
+  async syncFromBackend(immediate = false) {
     if (!isAuthenticated() || !getToken()) return;
     if (this._syncTimeout) {
       return;
@@ -53,6 +60,7 @@ class TableStore {
       clearTimeout(this._syncFromBackendTimeout);
     }
 
+    const delay = immediate ? 0 : 60;
     return new Promise((resolve) => {
       this._syncFromBackendTimeout = setTimeout(async () => {
         if (this._activeSyncController) {
@@ -129,7 +137,7 @@ class TableStore {
     } finally {
       resolve();
     }
-  }, 300);
+  }, delay);
 });
   }
 

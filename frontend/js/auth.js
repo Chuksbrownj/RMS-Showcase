@@ -8,7 +8,7 @@
  */
 
 import { staffStore } from './staffStore.js';
-import { BASE_URL } from './api.js';
+import { BASE_URL, apiOrigin } from './api.js';
 import { safeGetStorage, safeSetStorage, safeRemoveStorage } from './utils/storage.js';
 
 export const AUTH_TOKEN_KEY = 'rms_auth_token';
@@ -37,12 +37,23 @@ function safeAtob(b64) {
 }
 
 
-/* ── Token Storage (localStorage + sessionStorage Sync) ───────────────── */
+/* ── In-Memory Auth Cache ──────────────────────────────────────────────── */
+let _cachedToken = null;
+let _cachedUser = null;
 
-/* ── Token Storage (localStorage + sessionStorage Sync) ───────────────── */
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (e) => {
+    if (e.key === AUTH_TOKEN_KEY || e.key === USER_DATA_KEY) {
+      _cachedToken = null;
+      _cachedUser = null;
+    }
+  });
+}
 
 export function setToken(token) {
   const payload = decodeToken(token);
+  _cachedToken = token || null;
+  _cachedUser = payload ? { ...payload } : null;
 
   if (typeof localStorage !== 'undefined') {
     safeSetStorage(AUTH_TOKEN_KEY, token);
@@ -59,6 +70,7 @@ export function setToken(token) {
 }
 
 export function getToken() {
+  if (_cachedToken) return _cachedToken;
   let token = null;
   if (typeof localStorage !== 'undefined') {
     token = safeGetStorage(AUTH_TOKEN_KEY);
@@ -66,10 +78,13 @@ export function getToken() {
   if (!token && typeof sessionStorage !== 'undefined') {
     token = sessionStorage.getItem(AUTH_TOKEN_KEY);
   }
-  return token || null;
+  _cachedToken = token || null;
+  return _cachedToken;
 }
 
 export function clearSession() {
+  _cachedToken = null;
+  _cachedUser = null;
   if (typeof localStorage !== 'undefined') {
     safeRemoveStorage(AUTH_TOKEN_KEY);
     safeRemoveStorage(USER_DATA_KEY);
@@ -84,6 +99,7 @@ export function clearSession() {
 
 /** Returns the decoded JWT payload or null */
 export function getCurrentUser() {
+  if (_cachedUser) return _cachedUser;
   let raw = null;
   if (typeof localStorage !== 'undefined') {
     raw = safeGetStorage(USER_DATA_KEY);
@@ -97,6 +113,7 @@ export function getCurrentUser() {
     if (user && !user.id && (user.sub || user.user_id)) {
       user.id = user.sub || user.user_id;
     }
+    _cachedUser = user;
     return user;
   } catch { return null; }
 }
@@ -197,7 +214,7 @@ export function defaultScreenForRole(role) {
       tables:       'View Own Tables',
       kds:          'Fulfill Orders',
       inventory:    'Manage Inventory',
-      staff:        null,
+      staff:        'Manage Staff',
       transactions: 'View Reports',
       settings:     'Manage Roles',
     };
@@ -247,10 +264,13 @@ export async function login(username, pin, workspaceId) {
 
   // 2. Attempt backend authentication in browser environment
   if (typeof window !== 'undefined') {
+    try {
       // Use the actual username entered by the user if explicitly provided, else authenticate by PIN
       const payload = { pin };
       if (username && username.trim() !== '' && username !== 'Staff Member') {
         payload.username = username.trim();
+      } else if (employee && employee.name) {
+        payload.username = employee.name;
       }
       
       // Include workspace_id if provided (for workspace switching)
@@ -263,7 +283,7 @@ export async function login(username, pin, workspaceId) {
 
       let response;
       try {
-        response = await fetch(`${BASE_URL}/api/v1/auth/login`, {
+        response = await fetch(`${apiOrigin()}/api/v1/auth/login`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
@@ -319,6 +339,8 @@ export async function login(username, pin, workspaceId) {
     Promise.all([
       import('./settingsStore.js').then(m => m.settingsStore?.syncFromBackend?.()),
       import('./staffStore.js').then(m => m.staffStore?.syncWithBackend?.()),
+      import('./inventoryStore.js').then(m => m.inventoryStore?.syncWithBackend?.()),
+      import('./auditStore.js').then(m => m.auditStore?.syncCurrentShiftFromBackend?.()),
     ]).catch(e => console.warn('Failed to hydrate state after login:', e));
   }
 
@@ -337,7 +359,7 @@ export async function loginBiometric() {
 
   if (typeof window !== 'undefined') {
     try {
-      const response = await fetch(`${BASE_URL}/api/v1/auth/login/biometric`, {
+      const response = await fetch(`${apiOrigin()}/api/v1/auth/login/biometric`, {
         method: 'POST'
       });
 
@@ -401,7 +423,7 @@ export async function switchWorkspaceAuth(workspaceId) {
         throw new Error("No active session to switch workspace");
       }
 
-      const response = await fetch(`${BASE_URL}/api/v1/auth/switch-workspace`, {
+      const response = await fetch(`${apiOrigin()}/api/v1/auth/switch-workspace`, {
         method: 'POST',
         headers: { 
           'Content-Type': 'application/json',

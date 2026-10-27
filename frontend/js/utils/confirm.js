@@ -171,13 +171,38 @@ export function showConfirm(message, anchor, opts = {}) {
     setTimeout(() => document.addEventListener('click', onClickOutside), 0);
     const offClick = () => document.removeEventListener('click', onClickOutside);
 
-    // Escape key to cancel
+    // Direction keys (ArrowLeft, ArrowRight, ArrowUp, ArrowDown) and Escape
+    const okBtn = popover.querySelector('.rms-confirm-ok');
+    const cancelBtn = popover.querySelector('.rms-confirm-cancel');
     const onKey = (e) => {
-      if (e.key === 'Escape') { finish(false); document.removeEventListener('keydown', onKey); }
+      if (e.key === 'Escape') {
+        finish(false);
+        document.removeEventListener('keydown', onKey);
+        return;
+      }
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        cancelBtn?.focus();
+        return;
+      }
+      if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        okBtn?.focus();
+        return;
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (document.activeElement === cancelBtn) {
+          finish(false);
+        } else {
+          finish(true);
+        }
+        document.removeEventListener('keydown', onKey);
+      }
     };
     document.addEventListener('keydown', onKey);
 
     // Focus the OK button
-    popover.querySelector('.rms-confirm-ok').focus();
+    okBtn.focus();
   });
 }

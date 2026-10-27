@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+
+  <script>
+    (function() {
+      var search = window.location.search || '';
+      var hash = window.location.hash || '';
+      var isCfd = search.includes('cfd=') || search.includes('is_cfd=') || search.includes('mode=cfd') || hash.includes('cfd');
+      var isRefresh = false;
+      try {
+        var nav = performance.getEntriesByType && performance.getEntriesByType('navigation')[0];
+        if (nav && nav.type === 'reload') isRefresh = true;
+      } catch (e) {}
+      if (!isRefresh) {
+        try {
+          var cb = new URLSearchParams(search).get('cb') || '';
+          var seen = sessionStorage.getItem('rms_splash_played');
+          if (seen !== null && (!cb || cb === seen)) {
+            isRefresh = true;
+          }
+        } catch (e) {}
+      }
+      if (isCfd || isRefresh) {
+        document.documentElement.classList.add('splash-bypass');
+      }
+    })();
+  </script>
+  <style id="splash-direct-bypass">
+    html.splash-bypass #app-splash-screen {
+      display: none !important;
+      opacity: 0 !important;
+      visibility: hidden !important;
+      pointer-events: none !important;
+    }
+  </style>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>RMS</title>
+  <meta http-equiv="Content-Security-Policy" content="script-src 'self' 'unsafe-inline';">
+  
+  <!-- PWA Manifest & Meta Tags -->
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="alternate icon" href="/favicon.ico">
+  <link rel="apple-touch-icon" href="/img/rms-logo.svg">
+  <meta name="theme-color" content="#121212">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="RMS POS">
+  
+  <!-- Service Worker Registration -->
+  <!-- Boot Scripts (SW, Theme, Error Boundary, Splash) -->
+  <script src="/js/boot.js?v=4"></script>
+  <script src="/js/splash.js?v=9"></script>
+
+  <!-- CSS -->
+  <link rel="stylesheet" href="/css/tokens.css?v=3">
+  <link rel="stylesheet" href="/css/base.css?v=3">
+  <link rel="stylesheet" href="/css/components.css?v=4">
+  <link rel="stylesheet" href="/css/layout.css?v=3">
+  <link rel="stylesheet" href="/css/splash.css?v=6">
+  
+
+  <!-- Preload fonts to prevent FOUC -->
+  <link rel="preload" as="font" type="font/woff2" href="/fonts/kJEPBvYX7BgnkSrUwT8OhrdQw4oELdPIeeII9v6oDMzBwG-RpA6RzaxHMPdY40KH8nGzv3fzfVJO1Q.woff2" crossorigin>
+
+  <!-- Theme Pre-Hydration (Prevents FOUC) -->
+
+  <!-- Root Boot Error Boundary -->
+
+</head>
+<body>
+
+  <!-- App Launch Clean Fast Splash Screen (UJ Kitchen & Bar) -->
+  <div id="app-splash-screen" class="app-splash-overlay">
+    <div class="splash-card">
+      <div class="splash-logo-container">
+        <img class="splash-logo-img" id="splash-logo"
+             src="/img/uj-kitchen-bar-logo.png" alt="UJ Kitchen &amp; Bar">
+      </div>
+
+      <div class="splash-text-wrap">
+        <h1 class="splash-brand-heading" id="splash-brand-heading">UJ Kitchen &amp; Bar</h1>
+        <p class="splash-tagline" id="splash-tagline">
+          Your home of <span class="highlight">healthy meals</span> and <span class="highlight">premium entertainment</span>
+        </p>
+      </div>
+
+      <div class="splash-loader-bar">
+        <div class="splash-loader-fill"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Pull to Refresh Indicator -->
+  <div id="ptr-indicator" class="ptr-container">
+    <div id="ptr-pill" class="ptr-pill">
+      <div class="ptr-logo-wrap">
+        <img id="ptr-logo-img" class="ptr-logo-img" src="/img/uj-logo.png" alt="UJ Kitchen &amp; Bar" onerror="this.src='/img/rms-logo.svg'">
+      </div>
+      <div class="ptr-info">
+        <span id="ptr-brand" class="ptr-brand">UJ Kitchen &amp; Bar</span>
+        <span id="ptr-text" class="ptr-text">Pull down to refresh</span>
+      </div>
+      <span class="material-symbols-outlined ptr-icon" id="ptr-icon">refresh</span>
+    </div>
+  </div>
+
+
+  <!-- Offline Banner -->
+  <div id="offline-banner" class="offline-banner">
+    <span class="material-symbols-outlined">wifi_off</span>
+    <span>You are offline. Operating in local mode.</span>
+  </div>
+
+  <!-- App Global Error State -->
+  <div id="app-error" class="app-error" style="display: none;">
+    <div class="app-error-content">
+      <span class="material-symbols-outlined app-error-icon">error</span>
+      <h2 id="app-error-title">Startup Failed</h2>
+      <p id="app-error-message">Could not connect to RMS Backend.</p>
+      <button id="app-error-retry" class="btn btn-primary">Retry Connection</button>
+    </div>
+  </div>
+
+  <!-- App Skeleton State -->
+  <div id="app-skeleton" class="app-skeleton">
+    <!-- Sidebar Skeleton -->
+    <div class="skeleton-sidebar">
+      <div class="skeleton-logo skeleton-pulse"></div>
+      <div class="skeleton-nav-item skeleton-pulse"></div>
+      <div class="skeleton-nav-item skeleton-pulse"></div>
+      <div class="skeleton-nav-item skeleton-pulse"></div>
+      <div class="skeleton-nav-item skeleton-pulse"></div>
+    </div>
+    
+    <!-- Main Content Skeleton -->
+    <div class="skeleton-main">
+      <!-- Header Skeleton -->
+      <div class="skeleton-header">
+        <div class="skeleton-search skeleton-pulse"></div>
+        <div class="skeleton-user skeleton-pulse"></div>
+      </div>
+      
+      <!-- Grid Skeleton -->
+      <div class="skeleton-content">
+        <div class="skeleton-card skeleton-pulse"></div>
+        <div class="skeleton-card skeleton-pulse"></div>
+        <div class="skeleton-card skeleton-pulse"></div>
+        <div class="skeleton-card skeleton-pulse"></div>
+        <div class="skeleton-card skeleton-pulse"></div>
+        <div class="skeleton-card skeleton-pulse"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main App Shell -->
+  <div class="app-shell" style="display: none; opacity: 0; transition: opacity 0.3s ease;">
+    
+    <!-- Top Header (Hidden on Login/CFD) -->
+    <header id="top-header" class="top-header" style="display:none;">
+      <div style="display:flex;align-items:center;">
+        <button id="mobile-menu-btn" class="mobile-menu-btn" style="display:none;" aria-label="Open menu">
+          <span class="material-symbols-outlined">menu</span>
+        </button>
+        <div id="top-header-brand" class="top-header__brand-container">
+          <div id="header-brand-logo" class="top-header__brand-logo" style="display:none;">
+            <img src="" alt="Store Logo" id="header-brand-logo-img">
+          </div>
+          <span id="header-brand-name" class="top-header__brand">UJ Kitchen &amp; Bar</span>
+        </div>
+        <div class="top-header__search">
+          <span class="material-symbols-outlined top-header__search-icon">search</span>
+          <input type="text" id="top-search-input" class="top-header__search-input" placeholder="Search orders, items, tables..." autocomplete="off">
+          <div id="top-search-dropdown" class="search-autocomplete-dropdown" style="display:none;"></div>
+        </div>
+      </div>
+      <div class="top-header__actions">
+        <!-- Theme Toggle Button (Light/Dark Mode) -->
+        <button type="button" id="global-refresh-btn" title="Refresh App State" style="background:transparent; border:none; color:var(--color-on-surface-variant); cursor:pointer; padding:8px; display:flex; align-items:center; justify-content:center; border-radius:50%; margin-right:8px; transition: transform 0.2s, color 0.2s;">
+          <span class="material-symbols-outlined" style="font-size:22px;">refresh</span>
+        </button>
+        <!-- Notification Bell with Dropdown -->
+        <div style="position:relative; margin-right:8px; display:flex; align-items:center;" id="notification-container">
+          <button type="button" id="notification-bell-btn" title="Notifications" style="background:transparent; border:none; color:var(--color-on-surface-variant); cursor:pointer; padding:8px; display:flex; align-items:center; justify-content:center; border-radius:50%; position:relative;">
+            <span class="material-symbols-outlined" style="font-size:22px; pointer-events:none;">notifications</span>
+            <span id="notification-badge" style="display:none; position:absolute; top:0; right:0; min-width:16px; height:16px; background-color:#EF4444; color:white; font-size:10px; font-weight:bold; border-radius:10px; align-items:center; justify-content:center; padding:0 4px; border:2px solid var(--color-surface); pointer-events:none;">0</span>
+          </button>
+              
+          <!-- Dropdown Menu -->
+          <div id="notification-dropdown" style="display:none; position:absolute; top:100%; right:0; margin-top:8px; width:320px; background:var(--color-surface); border:1px solid var(--color-surface-container-high); border-radius:12px; box-shadow:0 10px 25px rgba(0,0,0,0.2); z-index:100000; overflow:hidden;">
+                <div style="padding:12px 16px; border-bottom:1px solid var(--color-surface-container-high); display:flex; justify-content:space-between; align-items:center; background:var(--color-surface-container-low);">
+                  <span style="font-weight:700; color:var(--color-on-surface);">Notifications</span>
+                  <span id="notification-count-text" style="font-size:11px; background:rgba(239,68,68,0.1); color:#EF4444; padding:2px 6px; border-radius:10px; font-weight:800;">0 New</span>
+                </div>
+                <div id="notification-list" style="max-height:300px; overflow-y:auto; display:flex; flex-direction:column;">
+                  <!-- Items injected dynamically -->
+                </div>
+              </div>
+            </div>
+          <button type="button" id="theme-toggle-btn"  class="theme-toggle-btn" title="Toggle Light/Dark Theme" aria-label="Toggle Light/Dark Theme">
+          <span id="theme-toggle-icon" class="material-symbols-outlined theme-icon">light_mode</span>
+        </button>
+
+        <!-- Printer & Hardware Status Header Badge -->
+        <div id="header-printer-status" class="header-printer-status" style="position:relative; display:flex; align-items:center; margin-left:8px;">
+          <button type="button" id="header-printer-btn" class="header-printer-btn" title="Printers & Hardware Status" aria-label="Printer Status" style="display:inline-flex; align-items:center; gap:6px; background:var(--color-surface-container-low, rgba(0,0,0,0.04)); border:1px solid var(--color-surface-container-high, rgba(0,0,0,0.08)); padding:6px 10px; border-radius:20px; cursor:pointer; color:var(--color-on-surface, #1f2937); transition:all 0.2s ease;">
+            <span id="header-printer-dot" style="width:9px; height:9px; border-radius:50%; background:#10B981; box-shadow:0 0 6px rgba(16,185,129,0.6); display:inline-block; transition:all 0.3s cubic-bezier(0.4,0,0.2,1); flex-shrink:0;"></span>
+            <span class="material-symbols-outlined" style="font-size:18px; color:var(--color-on-surface-variant, #6b7280);">print</span>
+          </button>
+          
+          <!-- Dropdown Popover showing Station Health -->
+          <div id="header-printer-popover" style="display:none; position:absolute; top:calc(100% + 8px); right:0; width:340px; background:var(--color-surface, #ffffff); border:1px solid var(--color-surface-container-high, rgba(0,0,0,0.12)); border-radius:12px; box-shadow:0 12px 30px rgba(0,0,0,0.18); z-index:100000; overflow:hidden;">
+            <div style="padding:12px 14px; border-bottom:1px solid var(--color-surface-container-high, rgba(0,0,0,0.08)); display:flex; justify-content:space-between; align-items:center; background:var(--color-surface-container-low, rgba(0,0,0,0.02));">
+              <div style="display:flex; align-items:center; gap:6px;">
+                <span class="material-symbols-outlined" style="font-size:18px; color:var(--color-primary, #2563eb);">print</span>
+                <span id="header-printer-popover-title" style="font-weight:700; font-size:12px; color:var(--color-on-surface, #111827);">Printers &amp; Hardware</span>
+              </div>
+              <button type="button" id="header-printer-refresh-btn" title="Check connection now" style="background:transparent; border:none; cursor:pointer; padding:4px; display:flex; align-items:center; justify-content:center; border-radius:6px; color:var(--color-on-surface-variant, #6b7280);">
+                <span class="material-symbols-outlined" style="font-size:16px;">refresh</span>
+              </button>
+            </div>
+            
+            <div id="header-printer-stations-list" style="padding:10px 14px; display:flex; flex-direction:column; gap:8px; max-height:360px; overflow-y:auto;">
+              <!-- Dynamic configured printers for active workspace with individual test buttons -->
+            </div>
+
+            <div id="header-printer-queue-bar" style="display:none; padding:8px 14px; background:rgba(245,158,11,0.1); border-top:1px solid rgba(245,158,11,0.2); font-size:11px; color:#b45309; font-weight:600; align-items:center; gap:6px;">
+              <span class="material-symbols-outlined" style="font-size:16px;">hourglass_top</span>
+              <span id="header-printer-queue-text">1 job pending in queue</span>
+            </div>
+
+            <div style="padding:8px 14px; border-top:1px solid var(--color-surface-container-high, rgba(0,0,0,0.06)); background:var(--color-surface-container-lowest, #fafafa); display:flex; justify-content:space-between; align-items:center;">
+              <span id="header-printer-ws-label" style="font-size:11px; font-weight:600; color:var(--color-on-surface-variant, #6b7280);">Workspace: Restaurant</span>
+              <a href="#/settings?tab=hardware" id="header-printer-manage-link" style="font-size:11px; font-weight:700; color:var(--color-primary, #2563eb); text-decoration:none; display:inline-flex; align-items:center; gap:3px;">Manage Settings &rarr;</a>
+            </div>
+          </div>
+        </div>
+
+        <div id="offline-indicator" style="display:none; align-items:center; gap:6px; background:#FEE2E2; color:#DC2626; padding:6px 12px; border-radius:20px; font-weight:700; font-size:12px; margin-left:12px; border:1px solid #FCA5A5;" title="No fear, you dey offline mode now. Be patient  you no say 9ja we dey!">
+          <span class="material-symbols-outlined" style="font-size:16px;">cloud_off</span>
+          Offline
+        </div>
+        <div id="header-clock" class="top-header__clock">--:--</div>
+        
+        <button id="header-timeclock-btn" title="Clock In/Out via Fingerprint" style="background:transparent; border:none; color:var(--color-on-surface-variant); cursor:pointer; padding:8px; display:flex; align-items:center; justify-content:center; border-radius:50%; margin-left:8px; transition: transform 0.2s, color 0.2s;">
+          <span class="material-symbols-outlined" style="font-size:22px;">fingerprint</span>
+        </button>
+
+        <div id="workspace-selector-container" style="display:flex;align-items:center;gap:12px;padding-left:20px;border-left:1px solid var(--color-surface-container-high);"></div>
+        <div style="display:flex;align-items:center;gap:12px;padding-left:20px;border-left:1px solid var(--color-surface-container-high);">
+          <div style="text-align:right;">
+            <div id="header-user-name" class="text-body-sm" style="font-weight:600;">Guest</div>
+            <div id="header-user-role" class="text-label-md text-on-surface-variant" style="display:none;">Role</div>
+          </div>
+          <div class="avatar avatar--sm avatar--initials"><span class="material-symbols-outlined">person</span></div>
+        </div>
+      </div>
+    </header>
+
+    <!-- Sidebar (Hidden on Login/CFD) -->
+    <aside id="sidebar" class="sidebar" style="display:none;">
+      <div class="sidebar__header">
+        <div class="sidebar__logo">
+          <div id="sidebar-default-icon" style="width:36px;height:36px;border-radius:10px;display:flex;align-items:center;justify-content:center;flex-shrink:0;overflow:hidden;">
+            <img src="/img/rms-logo.svg" alt="RMS" style="width:36px;height:36px;border-radius:10px;display:block;">
+          </div>
+          <img id="sidebar-custom-logo" src="" alt="Brand Logo" style="display:none; max-width:100%; max-height:36px; object-fit:contain; border-radius:4px;">
+        </div>
+      </div>
+      <div class="sidebar__cta">
+        <button id="btn-new-order" class="btn btn-primary btn-full"><span class="material-symbols-outlined">add</span> <span class="sidebar-text">New Order</span></button>
+      </div>
+      <nav class="sidebar__nav">
+        <a href="#/pos" class="sidebar__nav-link" data-route="pos">
+          <span class="material-symbols-outlined">point_of_sale</span> <span class="sidebar-text">POS</span>
+        </a>
+        <a href="#/transactions" class="sidebar__nav-link" data-route="transactions">
+          <span class="material-symbols-outlined">receipt_long</span> <span class="sidebar-text">Transactions</span>
+        </a>
+        <a href="#/kds" class="sidebar__nav-link" data-route="kds">
+          <span class="material-symbols-outlined">soup_kitchen</span> <span class="sidebar-text">KDS</span>
+        </a>
+        <a href="#/dashboard" class="sidebar__nav-link" data-route="dashboard">
+          <span class="material-symbols-outlined">dashboard</span> <span class="sidebar-text">Dashboard</span>
+        </a>
+        <a href="#/inventory" class="sidebar__nav-link" data-route="inventory">
+          <span class="material-symbols-outlined">inventory_2</span> <span class="sidebar-text">Inventory</span>
+        </a>
+        <a href="#/staff" class="sidebar__nav-link" data-route="staff">
+          <span class="material-symbols-outlined">group</span> <span class="sidebar-text">Staff</span>
+        </a>
+        <a href="#/tables" class="sidebar__nav-link" data-route="tables">
+          <span class="material-symbols-outlined">grid_view</span> <span class="sidebar-text">Tables</span>
+        </a>
+        <a href="#/settings" class="sidebar__nav-link" data-route="settings">
+          <span class="material-symbols-outlined">settings</span> <span class="sidebar-text">Settings</span>
+        </a>
+        <a href="#/ai" class="sidebar__nav-link" data-route="ai">
+          <span class="material-symbols-outlined">smart_toy</span> <span class="sidebar-text">AI Assistant</span>
+        </a>
+        <a href="#" class="sidebar__nav-link" id="nav-cfd-btn">
+          <span class="material-symbols-outlined">monitor</span> <span class="sidebar-text">Launch CFD</span>
+        </a>
+      </nav>
+
+
+      <div class="sidebar__footer">
+        <div id="sidebar-brand-badge" class="sidebar__brand-badge">
+          <img id="sidebar-brand-badge-img" src="" alt="" style="display:none;">
+          <span id="sidebar-brand-badge-name" class="sidebar-text"></span>
+        </div>
+        <button type="button" id="logout-btn" class="sidebar__nav-link" style="border:none; background:none; cursor:pointer; font-family:inherit; text-align:left; width:100%;">
+          <span class="material-symbols-outlined">logout</span> <span class="sidebar-text">Log Out</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Content Container -->
+    <main id="app-container" class="main-content">
+      
+      <!-- Screen Mount Points -->
+      <div id="screen-login" class="screen"></div>
+      <div id="screen-pos" class="screen"></div>
+      <div id="screen-kds" class="screen"></div>
+      <div id="screen-cfd" class="screen"></div>
+      <div id="screen-dashboard" class="screen"></div>
+      <div id="screen-inventory" class="screen"></div>
+      <div id="screen-staff" class="screen"></div>
+      <div id="screen-tables" class="screen"></div>
+      <div id="screen-settings" class="screen"></div>
+      <div id="screen-transactions" class="screen"></div>
+      <div id="screen-ai" class="screen"></div>
+
+    </main>
+    
+    <!-- Mobile Backdrop -->
+    <div id="mobile-backdrop" class="mobile-backdrop"></div>
+
+    <!-- Mobile Cart FAB -->
+    <button id="mobile-cart-fab" class="mobile-cart-fab">
+      <span class="material-symbols-outlined">shopping_cart</span>
+      <span id="mobile-cart-fab-text">View Cart</span>
+    </button>
+    
+    <!-- Mobile Bottom Nav -->
+    <nav id="bottom-nav" class="bottom-nav" style="display:none;">
+      <a href="#/dashboard" class="bottom-nav__item">
+        <span class="material-symbols-outlined">dashboard</span>
+        <span>Dash</span>
+      </a>
+      <a href="#/kds" class="bottom-nav__item">
+        <span class="material-symbols-outlined">soup_kitchen</span>
+        <span>KDS</span>
+      </a>
+      <a href="#/pos" class="bottom-nav__item" style="position:relative;">
+        <div class="bottom-nav__fab"><span class="material-symbols-outlined">add</span></div>
+        <span style="margin-top:12px;">POS</span>
+      </a>
+      <a href="#/cfd" class="bottom-nav__item" target="_blank">
+        <span class="material-symbols-outlined">monitor</span>
+        <span>CFD</span>
+      </a>
+      <button type="button" class="bottom-nav__item" id="mobile-logout-btn" style="border:none; background:none; cursor:pointer; font-family:inherit;">
+        <span class="material-symbols-outlined">logout</span>
+        <span>Exit</span>
+      </button>
+    </nav>
+
+  </div>
+
+  <!-- Global Toast Container -->
+  <div id="toast-container" class="toast-container"></div>
+  <div id="loading-overlay" class="loading-overlay"><div class="spinner"></div></div>
+
+  <!-- JavaScript Modules -->
+
+  <script src="/js/notificationRouter.js"></script>
+  <!-- Chart.js Dependency (Local Bundled) -->
+  <script src="js/lib/chart.umd.js"></script>
+
+  <!-- Main Entry Point -->
+  <script type="module">
+    import './js/utils/storage.js';
+    import './js/utils/cartMath.js';
+  </script>
+  <script type="module" src="js/main.js?v=20261020_1"></script>
+
+</body>
+</html>
+

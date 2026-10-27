@@ -212,6 +212,13 @@ class SettingsStore {
     this.state = this._load();
     this._isBatching = false;
     ws.on('SETTINGS_UPDATED', (payload) => {
+      // Ignore sub-store updates (POS cart drafts, tables, roster) that don't affect general settings/taxes/printers
+      if (payload && typeof payload === 'object') {
+        const keys = Object.keys(payload);
+        if (keys.length > 0 && keys.every(k => k === 'rms_pos_data' || k === 'rms_tables_data' || k === 'rms_roster_data')) {
+          return;
+        }
+      }
       this.syncFromBackend().catch(err => console.warn(err));
     });
 
@@ -388,7 +395,7 @@ class SettingsStore {
       let cfdWs = '';
       if (isCfd) {
         const urlParams = new URLSearchParams(window.location.search);
-        cfdWs = urlParams.get('workspace') || '';
+        cfdWs = (urlParams.get('workspace') || urlParams.get('ws') || (typeof getWorkspaceId === 'function' ? getWorkspaceId() : '') || 'RESTAURANT').toUpperCase();
         const res = await fetch(`/api/v1/public/settings?workspace=${encodeURIComponent(cfdWs)}`);
         if (res.ok) data = await res.json();
       } else {
@@ -865,7 +872,6 @@ class SettingsStore {
 
     if (!Array.isArray(wsSettings.cfd.carouselImages)) {
       wsSettings.cfd.carouselImages = (this.state.cfd?.carouselImages || [])
-        .filter(img => !String(img?.url || '').startsWith('/media/'))
         .map(img => ({ ...img, type: img.type || this.inferMediaType(img.url) }));
     }
 
@@ -901,6 +907,10 @@ class SettingsStore {
       added.push(entry);
     });
 
+    if (this.state.cfd) {
+      this.state.cfd.carouselImages = [...images];
+    }
+
     this._notify();
     return { workspace: ws, added };
   }
@@ -921,7 +931,11 @@ class SettingsStore {
 
   removeCarouselImage(workspaceId, id) {
     const { ws, list } = this.getCarouselScope(workspaceId);
-    this.state.settingsByWorkspace[ws].cfd.carouselImages = list.filter(img => img.id !== id);
+    const updated = list.filter(img => img.id !== id);
+    this.state.settingsByWorkspace[ws].cfd.carouselImages = updated;
+    if (this.state.cfd) {
+      this.state.cfd.carouselImages = [...updated];
+    }
     this._notify();
   }
 
@@ -930,6 +944,9 @@ class SettingsStore {
     const idx = list.findIndex(img => img.id === id);
     if (idx !== -1) {
       list[idx] = { ...list[idx], ...updates };
+      if (this.state.cfd) {
+        this.state.cfd.carouselImages = [...list];
+      }
       this._notify();
     }
   }
@@ -948,18 +965,25 @@ class SettingsStore {
       .filter(img => !seen.has(img.id))
       .map((img, i) => ({ ...img, order: reordered.length + i + 1 }));
 
-    this.state.settingsByWorkspace[ws].cfd.carouselImages = [...reordered, ...leftovers];
+    const merged = [...reordered, ...leftovers];
+    this.state.settingsByWorkspace[ws].cfd.carouselImages = merged;
+    if (this.state.cfd) {
+      this.state.cfd.carouselImages = [...merged];
+    }
     this._notify();
   }
 
-  /**
-   * Push the carousel to the backend right away.
-   *
-   * The CFD reads its config at launch and has no login, so it only ever sees
-   * what the backend last stored — a change left in the debounced save would
-   * mean launching the display and getting yesterday's menu.
-   */
-  persistCFD() {
+  persistCFD(workspaceId = null) {
+    const ws = (workspaceId || this.getCurrentWorkspace() || 'RESTAURANT').toUpperCase();
+    if (!this.state.settingsByWorkspace[ws]) this.state.settingsByWorkspace[ws] = {};
+    if (!this.state.settingsByWorkspace[ws].cfd) this.state.settingsByWorkspace[ws].cfd = {};
+
+    this.state.cfd = {
+      ...(this.state.cfd || {}),
+      ...(this.state.settingsByWorkspace[ws].cfd || {}),
+      carouselImages: [...(this.state.settingsByWorkspace[ws].cfd.carouselImages || [])],
+    };
+
     updateSettings({
       settingsByWorkspace: this.state.settingsByWorkspace,
       cfd: this.state.cfd,

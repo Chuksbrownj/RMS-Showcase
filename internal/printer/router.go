@@ -585,11 +585,12 @@ func sanitiseForXprinter(data []byte) string {
 
 func (r *Router) printViaTCP(cfg *models.PrinterConfig, data []byte) error {
 	addr := net.JoinHostPort(cfg.Address, strconv.Itoa(cfg.Port))
-	conn, err := net.DialTimeout("tcp", addr, 5*time.Second)
+	conn, err := net.DialTimeout("tcp", addr, 1500*time.Millisecond)
 	if err != nil {
 		return fmt.Errorf("printer unreachable at %s: %w", addr, err)
 	}
 	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
 	_, err = conn.Write(data)
 	return err
 }
@@ -599,11 +600,27 @@ func (r *Router) printViaUSB(cfg *models.PrinterConfig, data []byte) error {
 	if runtime.GOOS == "windows" && strings.HasPrefix(strings.ToUpper(address), "COM") && !strings.HasPrefix(address, `\\.\`) {
 		address = `\\.\` + address
 	}
-	f, err := os.OpenFile(address, os.O_WRONLY, 0600)
-	if err != nil {
-		return fmt.Errorf("cannot open USB/COM device %s: %w", address, err)
+
+	type openResult struct {
+		f   *os.File
+		err error
 	}
-	defer f.Close()
-	_, err = f.Write(data)
-	return err
+	ch := make(chan openResult, 1)
+
+	go func() {
+		f, err := os.OpenFile(address, os.O_WRONLY, 0600)
+		ch <- openResult{f: f, err: err}
+	}()
+
+	select {
+	case res := <-ch:
+		if res.err != nil {
+			return fmt.Errorf("cannot open USB/COM device %s: %w", address, res.err)
+		}
+		defer res.f.Close()
+		_, err := res.f.Write(data)
+		return err
+	case <-time.After(2 * time.Second):
+		return fmt.Errorf("timeout opening USB/COM device %s after 2s (device offline or busy)", address)
+	}
 }

@@ -3,20 +3,30 @@ package dashboard
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
+	"time"
+
 	"github.com/gofiber/fiber/v2"
 	"github.com/officialmsc/rms/internal/database"
 	"github.com/officialmsc/rms/internal/middleware"
 	"github.com/officialmsc/rms/internal/models"
+	"github.com/officialmsc/rms/internal/websocket"
 )
 
 // Handler provides consolidated dashboard endpoints for Super Admin.
 type Handler struct {
-	db database.DB
+	db  database.DB
+	hub *websocket.Hub
 }
 
 // NewHandler creates a new dashboard handler.
 func NewHandler(db database.DB) *Handler {
 	return &Handler{db: db}
+}
+
+// SetHub attaches the WebSocket hub for real-time broadcasts.
+func (h *Handler) SetHub(hub *websocket.Hub) {
+	h.hub = hub
 }
 
 // ConsolidatedDashboard represents the aggregated dashboard data for Super Admin.
@@ -344,7 +354,115 @@ func (h *Handler) SaveZReport(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to save Z-Report"})
 	}
 
-	return c.JSON(fiber.Map{"message": "Z-Report saved successfully"})
+	if z.WorkspaceID != "" {
+		_ = h.db.SaveRegisterShiftState(&models.RegisterShiftState{
+			WorkspaceID:      strings.ToUpper(strings.TrimSpace(z.WorkspaceID)),
+			Status:           "CLOSED",
+			FloatSetManually: false,
+			OpeningFloat:     0,
+		})
+	}
+
+	if h.hub != nil && z.WorkspaceID != "" {
+		h.hub.BroadcastShiftReset(fiber.Map{
+			"workspace_id":  z.WorkspaceID,
+			"closed_at":     z.ClosedAt,
+			"report_number": z.ReportNumber,
+		})
+	}
+
+	return c.JSON(fiber.Map{
+		"message":       "Z-Report saved successfully",
+		"id":            z.ID,
+		"report_number": z.ReportNumber,
+	})
+}
+
+// GetCurrentShiftState returns the current shift register state and opening float for the requested workspace.
+func (h *Handler) GetCurrentShiftState(c *fiber.Ctx) error {
+	workspaceID := c.Query("workspace")
+	if workspaceID == "" {
+		workspaceID = c.Query("workspace_id")
+	}
+	if workspaceID == "" {
+		workspaceID = "RESTAURANT"
+	}
+
+	state, err := h.db.GetRegisterShiftState(workspaceID)
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to retrieve register shift state"})
+	}
+
+	return c.JSON(state)
+}
+
+// SetOpeningFloat sets the opening float for the workspace register shift.
+// Both Super Admin and Cash Handlers can set the float for that shift for the day.
+func (h *Handler) SetOpeningFloat(c *fiber.Ctx) error {
+	var req struct {
+		WorkspaceID  string  `json:"workspace_id"`
+		OpeningFloat float64 `json:"opening_float"`
+		StaffID      string  `json:"staff_id"`
+		StaffName    string  `json:"staff_name"`
+	}
+
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid payload"})
+	}
+
+	ws := strings.ToUpper(strings.TrimSpace(req.WorkspaceID))
+	if ws == "" || ws == "ALL" || ws == "GLOBAL" {
+		ws = "RESTAURANT"
+	}
+
+	// Extract actor from middleware scope if not provided in payload
+	scope := middleware.GetScope(c)
+	actorID := req.StaffID
+	actorName := req.StaffName
+	if scope != nil {
+		if actorID == "" {
+			actorID = scope.UserID
+		}
+		if actorName == "" {
+			actorName = scope.UserName
+		}
+	}
+
+	existing, _ := h.db.GetRegisterShiftState(ws)
+	shiftID := fmt.Sprintf("shift_%d", time.Now().Unix())
+	openedAt := time.Now().Format(time.RFC3339)
+	if existing != nil && existing.ShiftID != "" && existing.Status == "OPEN" {
+		shiftID = existing.ShiftID
+		if existing.OpenedAt != "" {
+			openedAt = existing.OpenedAt
+		}
+	}
+
+	state := &models.RegisterShiftState{
+		WorkspaceID:      ws,
+		ShiftID:          shiftID,
+		OpenedAt:         openedAt,
+		OpeningFloat:     req.OpeningFloat,
+		FloatSetManually: true,
+		SetByID:          actorID,
+		SetByName:        actorName,
+		SetAt:            time.Now().Format(time.RFC3339),
+		Status:           "OPEN",
+	}
+
+	if err := h.db.SaveRegisterShiftState(state); err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to save register shift state"})
+	}
+
+	// Broadcast via WebSocket to Native, Smart Client, Tablets
+	if h.hub != nil {
+		h.hub.BroadcastShiftFloatUpdated(state)
+	}
+
+	return c.JSON(fiber.Map{
+		"message": "Opening float set successfully",
+		"state":   state,
+	})
 }
 
 // ListZReports returns all saved Z-Reports

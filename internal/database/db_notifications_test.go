@@ -32,7 +32,7 @@ func TestGetUnreadNotificationsIsWorkspaceScoped(t *testing.T) {
 		WorkspaceID: string(models.WorkspaceBarGrill), Severity: "INFO",
 	}
 	venueWideNotif := models.Notification{
-		ID: uuid.NewString(), Type: "whatsapp", Message: "Unattributed message",
+		ID: uuid.NewString(), Type: "order", Message: "Unattributed order",
 		WorkspaceID: "", Severity: "INFO",
 	}
 	for _, n := range []models.Notification{restaurantNotif, barGrillNotif, venueWideNotif} {

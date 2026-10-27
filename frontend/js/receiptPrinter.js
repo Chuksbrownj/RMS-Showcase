@@ -7,7 +7,7 @@
 import { settingsStore } from './settingsStore.js';
 import { escpos, printerPool, isWebSerialSupported } from './escpos.js';
 import { formatCurrency } from './formatCurrency.js';
-import { BASE_URL } from './api.js';
+import { BASE_URL, apiOrigin } from './api.js';
 import { getToken } from './auth.js';
 import { staffStore } from './staffStore.js';
 import { tableStore } from './tableStore.js';
@@ -370,7 +370,7 @@ export async function printReceipt(orderData, workspaceId = null) {
       try {
         const token = getToken();
         if (token) {
-          const genRes = await fetch(`${BASE_URL}/api/v1/print/generate`, {
+          const genRes = await fetch(`${apiOrigin()}/api/v1/print/generate`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
             body: JSON.stringify({ receipt_text: receiptText, workspace_id: ws })
@@ -558,7 +558,7 @@ async function printViaBackend(receiptText, workspaceId = '', orderData = {}) {
   }
 
   try {
-    const res = await fetch(`${BASE_URL}/api/v1/print/receipt`, {
+    const res = await fetch(`${apiOrigin()}/api/v1/print/receipt`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

@@ -8,18 +8,61 @@ import { clearSession, getToken } from './auth.js';
 import { ws } from './ws.js';
 import { safeGetStorage } from './utils/storage.js';
 
-export const BASE_URL = (typeof window !== 'undefined' && window.location) ? window.location.origin : '';
-
-// Normalize origin when served from a non-standard scheme (some IDE preview proxies use http on an otherwise https-like origin).
-export function apiOrigin() {
-  if (!BASE_URL) return '';
-  try {
-    const url = new URL(BASE_URL);
-    if (url.protocol === 'http:') return url.origin;
-    return url.origin;
-  } catch (_) {
-    return BASE_URL;
+export function getServerUrl() {
+  if (typeof window !== 'undefined') {
+    if (window.__RMS_SERVER_URL__) return window.__RMS_SERVER_URL__;
+    try {
+      const urlParams = new URLSearchParams(window.location.search);
+      const serverParam = urlParams.get('server');
+      if (serverParam && (serverParam.startsWith('http://') || serverParam.startsWith('https://'))) {
+        window.__RMS_SERVER_URL__ = serverParam.replace(/\/+$/, '');
+        try { localStorage.setItem('rms_server_url', window.__RMS_SERVER_URL__); } catch (_) {}
+        return window.__RMS_SERVER_URL__;
+      }
+    } catch (_) {}
+    try {
+      const stored = localStorage.getItem('rms_server_url');
+      if (stored && stored.startsWith('http')) return stored;
+    } catch (_) {}
+    if (window.location && window.location.origin) {
+      const origin = window.location.origin;
+      if (!origin.includes('androidplatform.net') && !origin.startsWith('file:') && origin !== 'null') {
+        return origin;
+      }
+    }
   }
+  return '';
+}
+
+// Normalize origin when served from a non-standard scheme or embedded in APK
+export function apiOrigin() {
+  const server = getServerUrl();
+  if (server) return server.replace(/\/+$/, '');
+  if (typeof window !== 'undefined' && window.location && window.location.origin) {
+    return window.location.origin.replace(/\/+$/, '');
+  }
+  return '';
+}
+
+export function getBaseUrl() {
+  return apiOrigin();
+}
+
+export const BASE_URL = apiOrigin();
+
+if (typeof window !== 'undefined') {
+  window.__setRmsServer = function(url) {
+    if (!url) return;
+    url = url.trim().replace(/\/+$/, '');
+    if (!url.startsWith('http://') && !url.startsWith('https://')) {
+      url = 'http://' + url;
+    }
+    window.__RMS_SERVER_URL__ = url;
+    try {
+      localStorage.setItem('rms_server_url', url);
+    } catch (_) {}
+    console.log('[RMS] Active server URL configured to:', url);
+  };
 }
 
 /** Build standard request headers */
@@ -90,7 +133,6 @@ async function request(method, path, body = null, options = {}) {
     method,
     headers: buildHeaders(path, options?.headers),
     cache: 'no-store',
-    credentials: 'same-origin',
     ...(signal ? { signal } : {})
   };
   if (body) opts.body = JSON.stringify(body);
@@ -118,12 +160,14 @@ async function request(method, path, body = null, options = {}) {
   }
 }
 
+const normalizePath = (path) => path.startsWith('/api/v1') ? path : '/api/v1' + (path.startsWith('/') ? path : '/' + path);
+
 export const api = {
-  get: (path, options) => request('GET', '/api/v1' + path, null, options),
-  post: (path, body, options) => request('POST', '/api/v1' + path, body, options),
-  put: (path, body, options) => request('PUT', '/api/v1' + path, body, options),
-  patch: (path, body, options) => request('PATCH', '/api/v1' + path, body, options),
-  delete: (path, options) => request('DELETE', '/api/v1' + path, null, options)
+  get: (path, options) => request('GET', normalizePath(path), null, options),
+  post: (path, body, options) => request('POST', normalizePath(path), body, options),
+  put: (path, body, options) => request('PUT', normalizePath(path), body, options),
+  patch: (path, body, options) => request('PATCH', normalizePath(path), body, options),
+  delete: (path, options) => request('DELETE', normalizePath(path), null, options)
 };
 
 /* ── Health ─────────────────────────────────────────────────────────────── */

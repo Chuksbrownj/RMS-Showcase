@@ -133,6 +133,22 @@ func Root() string {
 		}
 	}
 
+	// 1. If an existing media/cfd folder already exists in base or bin, use it
+	if info, err := os.Stat(filepath.Join(base, "media", "cfd")); err == nil && info.IsDir() {
+		return filepath.Join(base, "media", "cfd")
+	}
+	if info, err := os.Stat(filepath.Join(base, "bin", "media", "cfd")); err == nil && info.IsDir() {
+		return filepath.Join(base, "bin", "media", "cfd")
+	}
+	if wd, err := os.Getwd(); err == nil {
+		if info, err := os.Stat(filepath.Join(wd, "bin", "media", "cfd")); err == nil && info.IsDir() {
+			return filepath.Join(wd, "bin", "media", "cfd")
+		}
+		if info, err := os.Stat(filepath.Join(wd, "media", "cfd")); err == nil && info.IsDir() {
+			return filepath.Join(wd, "media", "cfd")
+		}
+	}
+
 	candidate := filepath.Join(base, "media", "cfd")
 	if err := os.MkdirAll(candidate, 0o755); err == nil {
 		return candidate

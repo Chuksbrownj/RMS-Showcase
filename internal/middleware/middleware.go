@@ -84,6 +84,6 @@ func Register(app *fiber.App) {
 	app.Use(cors.New(cors.Config{
 		AllowOrigins: "*",
 		AllowMethods: "GET,POST,PUT,PATCH,DELETE,OPTIONS",
-		AllowHeaders: "Origin,Content-Type,Authorization,X-Request-ID",
+		AllowHeaders: "Origin,Content-Type,Authorization,X-Request-ID,X-Workspace-ID",
 	}))
 }

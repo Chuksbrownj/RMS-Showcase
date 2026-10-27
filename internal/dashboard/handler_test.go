@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +20,29 @@ type mockDashboardDB struct {
 	database.DB
 	orders       []models.MasterOrder
 	transactions []models.Transaction
+	shiftState   map[string]*models.RegisterShiftState
+}
+
+func (m *mockDashboardDB) SaveRegisterShiftState(state *models.RegisterShiftState) error {
+	if m.shiftState == nil {
+		m.shiftState = make(map[string]*models.RegisterShiftState)
+	}
+	m.shiftState[state.WorkspaceID] = state
+	return nil
+}
+
+func (m *mockDashboardDB) GetRegisterShiftState(ws string) (*models.RegisterShiftState, error) {
+	if m.shiftState != nil {
+		if s, ok := m.shiftState[ws]; ok {
+			return s, nil
+		}
+	}
+	return &models.RegisterShiftState{
+		WorkspaceID:      ws,
+		Status:           "CLOSED",
+		FloatSetManually: false,
+		OpeningFloat:     0,
+	}, nil
 }
 
 func (m *mockDashboardDB) PersistOrder(order *models.MasterOrder) error { return nil }
@@ -523,4 +547,48 @@ func TestDashboardHandler_GetOverrides_Forbidden(t *testing.T) {
 	resp, _ := app.Test(req, -1)
 
 	assert.Equal(t, fiber.StatusForbidden, resp.StatusCode)
+}
+
+func TestDashboardHandler_ShiftFloatLifecycle(t *testing.T) {
+	db := &mockDashboardDB{}
+	handler := NewHandler(db)
+
+	app := fiber.New()
+	app.Get("/audit/shift/current", handler.GetCurrentShiftState)
+	app.Post("/audit/shift/float", handler.SetOpeningFloat)
+
+	// 1. Initial state should be CLOSED
+	req1 := httptest.NewRequest("GET", "/audit/shift/current?workspace=RESTAURANT", nil)
+	resp1, err := app.Test(req1, -1)
+	assert.NoError(t, err)
+	assert.Equal(t, fiber.StatusOK, resp1.StatusCode)
+
+	var state1 models.RegisterShiftState
+	b1, _ := io.ReadAll(resp1.Body)
+	_ = json.Unmarshal(b1, &state1)
+	assert.Equal(t, "RESTAURANT", state1.WorkspaceID)
+	assert.False(t, state1.FloatSetManually)
+	assert.Equal(t, 0.0, state1.OpeningFloat)
+
+	// 2. Set Opening Float
+	payload := `{"workspace_id":"RESTAURANT","opening_float":250.0,"staff_id":"emp_6786900","staff_name":"Sarah bill"}`
+	req2 := httptest.NewRequest("POST", "/audit/shift/float", strings.NewReader(payload))
+	req2.Header.Set("Content-Type", "application/json")
+	resp2, err := app.Test(req2, -1)
+	assert.NoError(t, err)
+	assert.Equal(t, fiber.StatusOK, resp2.StatusCode)
+
+	// 3. Current shift should now reflect Sarah bill's float
+	req3 := httptest.NewRequest("GET", "/audit/shift/current?workspace=RESTAURANT", nil)
+	resp3, err := app.Test(req3, -1)
+	assert.NoError(t, err)
+	assert.Equal(t, fiber.StatusOK, resp3.StatusCode)
+
+	var state3 models.RegisterShiftState
+	b3, _ := io.ReadAll(resp3.Body)
+	_ = json.Unmarshal(b3, &state3)
+	assert.Equal(t, "RESTAURANT", state3.WorkspaceID)
+	assert.True(t, state3.FloatSetManually)
+	assert.Equal(t, 250.0, state3.OpeningFloat)
+	assert.Equal(t, "Sarah bill", state3.SetByName)
 }

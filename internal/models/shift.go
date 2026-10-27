@@ -103,3 +103,17 @@ type ShiftWindow struct {
 	// Reason is a human-readable explanation suitable for the login screen.
 	Reason string `json:"reason,omitempty"`
 }
+
+// RegisterShiftState holds the live financial register shift and opening float
+// scoped to a specific workspace (e.g. RESTAURANT or BAR_GRILL).
+type RegisterShiftState struct {
+	WorkspaceID      string  `json:"workspace_id"`
+	ShiftID          string  `json:"shift_id"`
+	OpenedAt         string  `json:"opened_at"`
+	OpeningFloat     float64 `json:"opening_float"`
+	FloatSetManually bool    `json:"float_set_manually"`
+	SetByID          string  `json:"set_by_id,omitempty"`
+	SetByName        string  `json:"set_by_name,omitempty"`
+	SetAt            string  `json:"set_at,omitempty"`
+	Status           string  `json:"status"` // "OPEN" | "CLOSED"
+}

@@ -3,8 +3,9 @@
  * Bootstraps router, WebSocket, and handles global UI (sidebar, header, toasts).
  */
 
-import { initRouter, route, navigate } from './router.js';
+import { initRouter, route, navigate, refreshCurrentRoute } from './router.js';
 import { safeGetStorage } from './utils/storage.js';
+import { apiOrigin } from './api.js';
 
 // Global fetch override to always send cookies for Cloudflare quick tunnels
 // and auto-attach navigation AbortSignal to in-flight GET requests
@@ -13,6 +14,18 @@ window.fetch = async function(resource, config) {
   if (resource instanceof Request) {
     return originalFetch.call(this, resource, config);
   }
+
+  // On the Android APK the page is served from a local asset origin, so a
+  // relative /api/... request would otherwise go through the native
+  // ShouldInterceptRequest bridge. That bridge creates a new HttpClient per
+  // call, cannot forward request bodies, and blocks the WebView request
+  // thread. Send API traffic straight to the configured RMS server instead;
+  // on RMS-Client/browser/native the resolved origin is already the local
+  // proxy, so this is a no-op there.
+  if (typeof resource === 'string' && resource.startsWith('/api/')) {
+    resource = apiOrigin() + resource;
+  }
+
   const newConfig = config ? { ...config } : {};
   if (!newConfig.credentials) {
     newConfig.credentials = 'same-origin';
@@ -42,6 +55,8 @@ import { formatCurrency } from './formatCurrency.js';
 import { setupGlobalErrorBoundary } from './errorBoundary.js';
 import { initTheme, toggleTheme, getTheme } from './themeStore.js';
 import { settingsStore } from './settingsStore.js';
+import { auditStore } from './auditStore.js';
+window.auditStore = auditStore;
 import { escpos, isWebSerialSupported } from './escpos.js';
 
 import { tableStore } from './tableStore.js';
@@ -98,6 +113,7 @@ export async function bootstrapApp() {
       kdsStore.syncWithBackend().catch(err => console.warn('kdsStore sync failed', err)),
       transactionStore.initRealtime().catch(err => console.warn('transactionStore sync failed', err)),
       notificationStore.fetchUnread().catch(err => console.warn('notificationStore sync failed', err)),
+      auditStore.syncCurrentShiftFromBackend().catch(err => console.warn('auditStore sync failed', err)),
     ]);
 
     initRealtime();
@@ -134,29 +150,165 @@ document.addEventListener('DOMContentLoaded', async () => {
   route('superadmin-dashboard', mountSuperAdminDashboard, [Roles.SUPERADMIN]);
   route('ai', mountAiAssistant);
 
-  // 2. Setup Global Refresh Button
+  // Direction Key and Enter Navigation for All Modals
+  document.addEventListener('keydown', (e) => {
+    // Check if there is an active/visible modal or dialog
+    const modalOverlays = Array.from(document.querySelectorAll(
+      '.modal-overlay, .modal-card, [role="dialog"], .dialog-overlay, #pos-float-modal, #pos-server-switcher-modal, #pos-discount-modal'
+    )).filter(m => {
+      if (m.id === 'rms-confirm-popover') return false;
+      const s = window.getComputedStyle(m);
+      return s.display !== 'none' && s.visibility !== 'hidden' && m.offsetHeight > 0;
+    });
+
+    if (modalOverlays.length === 0) return;
+    const topModal = modalOverlays[modalOverlays.length - 1];
+
+    const focusable = Array.from(topModal.querySelectorAll(
+      'button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    )).filter(el => {
+      const s = window.getComputedStyle(el);
+      return s.display !== 'none' && s.visibility !== 'hidden' && el.offsetWidth > 0;
+    });
+
+    if (focusable.length === 0) return;
+
+    const currentFocused = document.activeElement;
+    const currentIndex = focusable.indexOf(currentFocused);
+
+    if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
+      if (currentFocused && currentFocused.tagName === 'INPUT' && e.key === 'ArrowRight') {
+        if (currentFocused.selectionStart !== currentFocused.selectionEnd || currentFocused.selectionStart !== currentFocused.value.length) {
+          return;
+        }
+      }
+      e.preventDefault();
+      const nextIdx = currentIndex < 0 ? 0 : (currentIndex + 1) % focusable.length;
+      focusable[nextIdx].focus();
+      return;
+    }
+
+    if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
+      if (currentFocused && currentFocused.tagName === 'INPUT' && e.key === 'ArrowLeft') {
+        if (currentFocused.selectionStart !== currentFocused.selectionEnd || currentFocused.selectionStart !== 0) {
+          return;
+        }
+      }
+      e.preventDefault();
+      const prevIdx = currentIndex <= 0 ? focusable.length - 1 : currentIndex - 1;
+      focusable[prevIdx].focus();
+      return;
+    }
+
+    if (e.key === 'Enter') {
+      if (currentFocused && currentFocused.tagName === 'BUTTON') {
+        e.preventDefault();
+        currentFocused.click();
+        return;
+      }
+      if (currentFocused && (currentFocused.tagName === 'INPUT' || currentFocused.tagName === 'TEXTAREA')) {
+        return;
+      }
+      const primaryBtn = topModal.querySelector('.btn-primary, [id*="confirm"], [id*="set-float"], [id*="submit"], button[type="submit"]');
+      if (primaryBtn && !primaryBtn.disabled) {
+        e.preventDefault();
+        primaryBtn.click();
+      }
+    }
+  });
+
+  // 2. Setup Fast In-Memory Refresh
+  let isFastRefreshing = false;
+
+  async function fastRefreshAppData(options = { showFeedback: true }) {
+    if (isFastRefreshing) return;
+    isFastRefreshing = true;
+
+    const refreshBtn = document.getElementById('global-refresh-btn');
+    if (refreshBtn) {
+      refreshBtn.classList.add('ptr-icon--spinning');
+      refreshBtn.style.transition = 'transform 0.4s ease';
+      refreshBtn.style.transform = 'rotate(360deg)';
+    }
+
+    if (options.showFeedback && typeof window.showToast === 'function') {
+      window.showToast('Refreshing data...', 'info', 1000);
+    }
+
+    try {
+      if (isAuthenticated() && getToken()) {
+        await Promise.allSettled([
+          inventoryStore?.syncWithBackend ? inventoryStore.syncWithBackend(true) : null,
+          posStore?.syncFromBackend ? posStore.syncFromBackend(true) : null,
+          tableStore?.syncFromBackend ? tableStore.syncFromBackend(true) : null,
+          staffStore?.syncWithBackend ? staffStore.syncWithBackend() : null,
+          auditStore?.syncCurrentShiftFromBackend ? auditStore.syncCurrentShiftFromBackend() : null,
+          kdsStore?.syncWithBackend ? kdsStore.syncWithBackend() : null,
+          transactionStore?.syncWithBackend ? transactionStore.syncWithBackend() : null,
+          notificationStore?.fetchUnread ? notificationStore.fetchUnread() : null,
+          settingsStore?.syncFromBackend ? settingsStore.syncFromBackend() : null,
+        ]);
+      } else {
+        if (staffStore?.syncPublicRoster) {
+          await staffStore.syncPublicRoster().catch(() => {});
+        }
+      }
+
+      // Re-render the active screen cleanly with refreshed data
+      if (typeof refreshCurrentRoute === 'function') {
+        refreshCurrentRoute();
+      }
+      if (typeof updateGlobalUI === 'function') {
+        updateGlobalUI();
+      }
+
+      if (options.showFeedback && typeof window.showToast === 'function') {
+        window.showToast('Updated!', 'success', 1200);
+      }
+    } catch (err) {
+      console.warn('[FastRefresh] error during fast sync:', err);
+    } finally {
+      isFastRefreshing = false;
+      if (refreshBtn) {
+        setTimeout(() => {
+          refreshBtn.classList.remove('ptr-icon--spinning');
+          refreshBtn.style.transform = '';
+        }, 350);
+      }
+    }
+  }
+
+  if (typeof window !== 'undefined') {
+    window.fastRefreshAppData = fastRefreshAppData;
+  }
+
+  // Setup Global Refresh Button
   const globalRefreshBtn = document.getElementById('global-refresh-btn');
   if (globalRefreshBtn) {
-    globalRefreshBtn.addEventListener('click', async () => {
-      globalRefreshBtn.style.transform = 'rotate(180deg)';
-      try {
-        // Clear all Service Worker caches (Hard Refresh)
-        if ('caches' in window) {
-          const cacheNames = await caches.keys();
-          await Promise.all(cacheNames.map(name => caches.delete(name)));
+    globalRefreshBtn.addEventListener('click', async (e) => {
+      // If user holds Shift, execute a full hard reload clearing all caches
+      if (e.shiftKey) {
+        if (typeof window.showToast === 'function') {
+          window.showToast('Clearing cache and reloading...', 'info', 1500);
         }
-        // If a new service worker is waiting, force it to activate
-        if (navigator.serviceWorker) {
-          const reg = await navigator.serviceWorker.getRegistration();
-          if (reg && reg.waiting) {
-            reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+        try {
+          if ('caches' in window) {
+            const cacheNames = await caches.keys();
+            await Promise.all(cacheNames.map(name => caches.delete(name)));
           }
-        }
+          if (navigator.serviceWorker) {
+            const reg = await navigator.serviceWorker.getRegistration();
+            if (reg && reg.waiting) {
+              reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+            }
+          }
+        } catch (_) {}
         window.location.reload(true);
-      } catch (err) {
-        console.warn('Refresh failed:', err);
-        window.location.reload();
+        return;
       }
+
+      // Fast, zero-white-screen operational sync (<200ms)
+      await fastRefreshAppData({ showFeedback: true });
     });
   }
 
@@ -348,24 +500,17 @@ document.addEventListener('DOMContentLoaded', async () => {
         ptrIcon.classList.add('ptr-icon--spinning');
       }
 
-      try {
-        if ('caches' in window) {
-          const cacheNames = await caches.keys();
-          await Promise.all(cacheNames.map(name => caches.delete(name)));
-        }
-        if (navigator.serviceWorker) {
-          const reg = await navigator.serviceWorker.getRegistration();
-          if (reg && reg.waiting) {
-            reg.waiting.postMessage({ type: 'SKIP_WAITING' });
-          }
-        }
-      } catch (err) {
-        console.warn('PTR refresh cache error:', err);
+      // Fast in-memory refresh without destroying static asset caches or white-screen reload
+      await fastRefreshAppData({ showFeedback: false });
+
+      if (ptrText) {
+        ptrText.textContent = 'Updated!';
+        ptrText.style.color = '#10B981';
       }
 
       setTimeout(() => {
-        window.location.reload();
-      }, 450);
+        resetPtrVisuals();
+      }, 350);
 
     } else {
       // Smoothly spring back to normal
@@ -406,29 +551,45 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   }
 
-  // Touch Events
+  // Touch Events (Defer isAtTop check until actual downward drag occurs)
+  let candidateTouchStartY = 0;
+  let candidateTouchTarget = null;
+
   document.addEventListener('touchstart', (e) => {
-    if (e.touches.length === 1 && isAtTop(e.target)) {
-      handlePtrStart(e.touches[0].clientY);
+    if (e.touches.length === 1) {
+      candidateTouchStartY = e.touches[0].clientY;
+      candidateTouchTarget = e.target;
     } else {
+      candidateTouchStartY = 0;
+      candidateTouchTarget = null;
       dragStartY = 0;
       isDragging = false;
     }
   }, { passive: true });
 
   document.addEventListener('touchmove', (e) => {
+    if (!isDragging && candidateTouchStartY > 0 && e.touches.length === 1) {
+      const dy = e.touches[0].clientY - candidateTouchStartY;
+      if (dy > 8 && isAtTop(candidateTouchTarget)) {
+        handlePtrStart(candidateTouchStartY);
+      }
+    }
     if (isDragging && e.touches.length === 1) {
       handlePtrMove(e.touches[0].clientY, e);
     }
   }, { passive: false });
 
   document.addEventListener('touchend', () => {
+    candidateTouchStartY = 0;
+    candidateTouchTarget = null;
     if (isDragging) {
       handlePtrEnd();
     }
   });
 
   document.addEventListener('touchcancel', () => {
+    candidateTouchStartY = 0;
+    candidateTouchTarget = null;
     if (isDragging) {
       isDragging = false;
       dragStartY = 0;
@@ -438,24 +599,36 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // Mouse Drag Events (Desktop click-and-drag down)
   let isMouseDragging = false;
+  let candidateMouseStartY = 0;
+  let candidateMouseTarget = null;
+
   document.addEventListener('mousedown', (e) => {
     if (e.button !== 0) return;
     if (e.target.closest('button, input, select, textarea, a, .modal, .modal-backdrop, #notification-dropdown, [contenteditable="true"]')) {
       return;
     }
-    if (isAtTop(e.target) && e.clientY <= 150) {
-      isMouseDragging = true;
-      handlePtrStart(e.clientY);
+    if (e.clientY <= 150) {
+      candidateMouseStartY = e.clientY;
+      candidateMouseTarget = e.target;
     }
   });
 
   document.addEventListener('mousemove', (e) => {
+    if (!isMouseDragging && candidateMouseStartY > 0) {
+      const dy = e.clientY - candidateMouseStartY;
+      if (dy > 8 && isAtTop(candidateMouseTarget)) {
+        isMouseDragging = true;
+        handlePtrStart(candidateMouseStartY);
+      }
+    }
     if (isMouseDragging) {
       handlePtrMove(e.clientY, e);
     }
   });
 
   document.addEventListener('mouseup', () => {
+    candidateMouseStartY = 0;
+    candidateMouseTarget = null;
     if (isMouseDragging) {
       isMouseDragging = false;
       handlePtrEnd();
@@ -540,16 +713,27 @@ document.addEventListener('DOMContentLoaded', async () => {
   updateNotificationUI();
   window.__RMS_APP_BOOTED = true;
 
-  // Auto-sync when WebSocket reconnects
+  // Auto-sync when WebSocket reconnects.
+  // ws.js emits '__connected' (not 'OPEN') on every successful WS open.
+  // On reconnect after a drop we do a lightweight re-sync of inventory and
+  // transactions so any native-side changes made while offline are instantly
+  // reflected on the smart client without a full page reload.
   let hasConnectedOnce = false;
-  ws.on('OPEN', () => {
+  ws.on('__connected', () => {
     if (!hasConnectedOnce) {
       hasConnectedOnce = true;
-      return; // Skip bootstrap on first connection
+      return; // First connection — bootstrap already handled initial sync
     }
-    if (isAuthenticated()) {
-      bootstrapApp().then(handleAppReady).catch(handleAppError);
-    }
+    if (!isAuthenticated()) return;
+    // Lightweight catch-up: re-fetch inventory and transactions.
+    // A full bootstrapApp() would unmount and remount the entire screen which
+    // is disruptive. These two stores cover the most time-sensitive data.
+    Promise.allSettled([
+      inventoryStore.syncWithBackend().catch(err => console.warn('[WS:reconnect] inventory sync:', err)),
+      transactionStore.syncWithBackend
+        ? transactionStore.syncWithBackend().catch(err => console.warn('[WS:reconnect] tx sync:', err))
+        : Promise.resolve(),
+    ]);
   });
 
   // Re-run on hash change to update UI shell
@@ -710,7 +894,18 @@ window.updateBrandUI = updateBrandUI;
 export const updateNotificationUI = function () {
   if (typeof window.notificationStore === 'undefined') return;
 
-  const notifications = window.notificationStore.notifications || [];
+  const rawNotifications = window.notificationStore.notifications || [];
+  // Task 3: Bell notifications should ONLY be for orders in the active workspace
+  const notifications = rawNotifications.filter(n => {
+    if (!n) return false;
+    const type = String(n.type || '').toLowerCase();
+    if (type !== 'order') return false;
+    if (typeof window.notificationStore.isForActiveWorkspace === 'function') {
+      return window.notificationStore.isForActiveWorkspace(n);
+    }
+    return true;
+  });
+
   const badge = document.getElementById('notification-badge');
   const countText = document.getElementById('notification-count-text');
   const listEl = document.getElementById('notification-list');
@@ -1365,7 +1560,7 @@ export const SIDEBAR_ROUTE_PERMS = {
   kds: 'Fulfill Orders',
   dashboard: 'View Dashboard',
   inventory: 'Manage Inventory',
-  staff: null,
+  staff: 'Manage Staff',
   transactions: 'View Reports',
   settings: 'Manage Roles',
   ai: 'Use UJ Assistant',
@@ -1402,7 +1597,7 @@ function updateSidebarPermissions() {
   // 4. Mobile Bottom Navigation Tabs
   document.querySelectorAll('.bottom-nav__item').forEach(item => {
     const href = item.getAttribute('href') || '';
-    const route = href.replace(/^#\/?/, '');
+    const route = href.replace(/^#\/?/, '').split('?')[0].split('/')[0];
     const requiredPerm = SIDEBAR_ROUTE_PERMS[route];
     if (requiredPerm) {
       const allowed = staffStore.hasStaffPermission(userId, userRole, requiredPerm);
@@ -1458,6 +1653,12 @@ function updateGlobalUI() {
         document.documentElement.style.padding = '0';
         document.documentElement.style.overflow = 'hidden';
       }
+    }
+    if (hash === 'cfd' || isCfdMode) {
+      const smartPill = document.getElementById('rms-smart-client-pill');
+      if (smartPill) smartPill.style.display = 'none';
+      const smartModal = document.getElementById('rms-smart-client-modal');
+      if (smartModal) smartModal.style.display = 'none';
     }
     return;
   }
@@ -2129,21 +2330,9 @@ function initRealtime() {
     showToast(msgs[status] || `${label} status: ${status}`, 'info', 2400, {
       workspace: tableWs
     });
-    if (window.notificationStore) {
-      window.notificationStore.addRealtimeNotification({
-        id: `table_${payload.table_id || ''}_${status}`,
-        type: 'table',
-        message: msgs[status] || `${label} status changed to ${status}`,
-        targetId: payload.table_id || '',
-        workspaceId: tableWs,
-        actionContext: 'view_tables',
-        severity: 'INFO',
-        created_at: new Date().toISOString(),
-      });
-    }
   });
 
-  // Handle staff clock-in
+  // Handle staff clock-in (logged to Audit Logs, not bell notification)
   ws.on('STAFF_CLOCK_IN', (payload) => {
     if (!payload) return;
     const name = payload.name || payload.user_id || 'A staff member';
@@ -2158,21 +2347,17 @@ function initRealtime() {
       workspace: staffWs,
       staffId: payload.user_id
     });
-    if (window.notificationStore) {
-      window.notificationStore.addRealtimeNotification({
-        id: `clockin_${payload.user_id || name}`,
-        type: 'staff',
-        message: `${name} clocked in`,
-        targetId: payload.user_id || '',
-        workspaceId: staffWs,
-        actionContext: 'view_staff',
-        severity: 'INFO',
-        created_at: new Date().toISOString(),
+    if (window.auditLogStore) {
+      window.auditLogStore.logMutation({
+        action: 'UPDATE',
+        module: 'TIMECARDS',
+        details: `${name} clocked in`,
+        target: { id: payload.user_id || '', name: name, entityType: 'EMPLOYEE' }
       });
     }
   });
 
-  // Handle late clock-in
+  // Handle late clock-in (logged to Audit Logs, not bell notification)
   ws.on('STAFF_LATE_CLOCK_IN', (payload) => {
     if (!payload) return;
     const name = payload.name || payload.user_id || 'A staff member';
@@ -2188,16 +2373,12 @@ function initRealtime() {
       workspace: staffWs,
       staffId: payload.user_id
     });
-    if (window.notificationStore) {
-      window.notificationStore.addRealtimeNotification({
-        id: `late_${payload.user_id || name}`,
-        type: 'staff',
-        message: `${name} clocked in ${mins} minute(s) late`,
-        targetId: payload.user_id || '',
-        workspaceId: staffWs,
-        actionContext: 'view_staff',
-        severity: 'WARNING',
-        created_at: new Date().toISOString(),
+    if (window.auditLogStore) {
+      window.auditLogStore.logMutation({
+        action: 'OVERRIDE',
+        module: 'TIMECARDS',
+        details: `${name} clocked in ${mins} minute(s) late`,
+        target: { id: payload.user_id || '', name: name, entityType: 'EMPLOYEE' }
       });
     }
   });
@@ -2217,24 +2398,20 @@ function initRealtime() {
       showToast(`🖨️ Printer error: ${errMsg}`, 'error', 3000, {
         workspace: prtWs
       });
-      if (window.notificationStore) {
-        window.notificationStore.addRealtimeNotification({
-          id: `printer_${payload.printer_id || 'default'}_err`,
-          type: 'printer',
-          message: `Printer error: ${errMsg}`,
-          targetId: payload.printer_id || '',
-          workspaceId: prtWs,
-          actionContext: 'view_printer',
-          severity: 'CRITICAL',
-          created_at: new Date().toISOString(),
-        });
-      }
     }
   });
 
   // Handle system notifications (live alerts)
   ws.on('USER_CLOCKED_OUT', (payload) => {
     if (payload && payload.user_id) {
+      if (window.auditLogStore) {
+        window.auditLogStore.logMutation({
+          action: 'UPDATE',
+          module: 'TIMECARDS',
+          details: `Staff member (${payload.user_id}) clocked out`,
+          target: { id: payload.user_id, name: 'Staff', entityType: 'EMPLOYEE' }
+        });
+      }
       const currentUser = getCurrentUser();
       const currentId = currentUser?.id || currentUser?.sub || currentUser?.user_id;
       if (currentId === payload.user_id) {
@@ -2508,9 +2685,15 @@ window.checkAndShowLateModal = checkAndShowLateModal;
 
 // --- POS Inactivity Timeout (Global) ---
 let inactivityTimer;
+let lastInactivityReset = 0;
 const INACTIVITY_LIMIT_MS = 5 * 60 * 1000; // 5 minutes
 
-function resetInactivityTimer() {
+function resetInactivityTimer(force = false) {
+  const now = Date.now();
+  // Throttle idle timer reset to at most once per 3s to prevent event-loop stutter on mousemove
+  if (!force && (now - lastInactivityReset < 3000)) return;
+  lastInactivityReset = now;
+
   clearTimeout(inactivityTimer);
   // Only apply idle timeout if authenticated and not already on the login screen
   if (isAuthenticated() && window.location.hash !== '#/login' && window.location.hash !== '') {

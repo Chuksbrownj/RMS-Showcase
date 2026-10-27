@@ -1,16 +1,41 @@
 package database
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/officialmsc/rms/internal/models"
 )
 
 func (db *sqliteDB) SaveZReport(z *models.ZReport) error {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+
 	paymentBreakdownJSON, _ := json.Marshal(z.PaymentBreakdown)
 	denominationsJSON, _ := json.Marshal(z.Denominations)
+
+	// Check if this specific report ID already exists in zreports
+	var existingNum int
+	err := db.db.QueryRow("SELECT report_number FROM zreports WHERE id = ?", z.ID).Scan(&existingNum)
+	if err == nil && existingNum > 0 {
+		// Existing report being updated or re-synced — preserve its assigned number
+		z.ReportNumber = existingNum
+	} else {
+		// New report: ensure strictly unique, monotonically increasing report number
+		var maxNum sql.NullInt64
+		_ = db.db.QueryRow("SELECT MAX(report_number) FROM zreports").Scan(&maxNum)
+		highest := 100
+		if maxNum.Valid && maxNum.Int64 > 100 {
+			highest = int(maxNum.Int64)
+		}
+		if z.ReportNumber <= highest {
+			z.ReportNumber = highest + 1
+		}
+	}
 
 	query := `INSERT OR REPLACE INTO zreports (
 		id, report_number, type, title, opened_at, closed_at,
@@ -30,7 +55,7 @@ func (db *sqliteDB) SaveZReport(z *models.ZReport) error {
 		?, ?, ?
 	)`
 
-	_, err := db.db.Exec(query,
+	_, err = db.db.Exec(query,
 		z.ID, z.ReportNumber, z.Type, z.Title, z.OpenedAt, z.ClosedAt,
 		z.CashierID, z.CashierName, z.ManagerID, z.ManagerName,
 		z.OpeningFloat, z.GrossSales, z.DiscountTotal, z.NetSales,
@@ -39,7 +64,58 @@ func (db *sqliteDB) SaveZReport(z *models.ZReport) error {
 		z.ExpectedCash, z.ActualCash, z.Variance, z.VarianceStatus,
 		string(denominationsJSON), z.Note, z.WorkspaceID,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+
+	// When Z-Report is successfully saved, mark register shift as CLOSED and clear opening float
+	if z.WorkspaceID != "" {
+		wsKey := strings.ToUpper(strings.TrimSpace(z.WorkspaceID))
+		closedState := &models.RegisterShiftState{
+			WorkspaceID:      wsKey,
+			ShiftID:          "",
+			OpenedAt:         "",
+			OpeningFloat:     0,
+			FloatSetManually: false,
+			Status:           "CLOSED",
+		}
+		_ = db.SaveRegisterShiftState(closedState)
+	}
+
+	return nil
+}
+
+// ResequenceDuplicateZReports fixes historical duplicates by assigning clean sequential numbers ordered by closed_at ASC.
+func (db *sqliteDB) ResequenceDuplicateZReports() error {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+
+	var dupCount int
+	err := db.db.QueryRow(`SELECT COUNT(*) FROM (SELECT report_number FROM zreports GROUP BY report_number HAVING COUNT(*) > 1)`).Scan(&dupCount)
+	if err != nil || dupCount == 0 {
+		return nil
+	}
+
+	rows, err := db.db.Query("SELECT id FROM zreports ORDER BY closed_at ASC, id ASC")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err == nil {
+			ids = append(ids, id)
+		}
+	}
+
+	nextNum := 101
+	for _, id := range ids {
+		_, _ = db.db.Exec("UPDATE zreports SET report_number = ? WHERE id = ?", nextNum, id)
+		nextNum++
+	}
+	return nil
 }
 
 func (db *sqliteDB) ListZReports(workspaceID string) ([]models.ZReport, error) {
@@ -158,6 +234,57 @@ func (db *sqliteDB) CanCashManagerClockOut(staffID string) error {
 
 // DeleteZReport deletes a specific Z-Report record from the database.
 func (db *sqliteDB) DeleteZReport(id string) error {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+
 	_, err := db.db.Exec(`DELETE FROM zreports WHERE id = ?`, id)
 	return err
+}
+
+// SaveRegisterShiftState persists the live financial register shift and opening float for a workspace.
+func (db *sqliteDB) SaveRegisterShiftState(state *models.RegisterShiftState) error {
+	if state == nil || state.WorkspaceID == "" {
+		return errors.New("invalid register shift state: workspace_id required")
+	}
+	wsKey := strings.ToUpper(strings.TrimSpace(state.WorkspaceID))
+	key := fmt.Sprintf("register_shift_state_%s", wsKey)
+	bytes, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	_, err = db.db.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)`, key, string(bytes))
+	return err
+}
+
+// GetRegisterShiftState retrieves the live financial register shift and opening float for a workspace.
+func (db *sqliteDB) GetRegisterShiftState(workspaceID string) (*models.RegisterShiftState, error) {
+	wsKey := strings.ToUpper(strings.TrimSpace(workspaceID))
+	if wsKey == "" {
+		wsKey = "RESTAURANT"
+	}
+	key := fmt.Sprintf("register_shift_state_%s", wsKey)
+	var val string
+	err := db.db.QueryRow(`SELECT value FROM settings WHERE key = ?`, key).Scan(&val)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return &models.RegisterShiftState{
+				WorkspaceID:      wsKey,
+				Status:           "CLOSED",
+				FloatSetManually: false,
+				OpeningFloat:     0,
+			}, nil
+		}
+		return nil, err
+	}
+
+	var state models.RegisterShiftState
+	if err := json.Unmarshal([]byte(val), &state); err != nil {
+		return &models.RegisterShiftState{
+			WorkspaceID:      wsKey,
+			Status:           "CLOSED",
+			FloatSetManually: false,
+			OpeningFloat:     0,
+		}, nil
+	}
+	return &state, nil
 }

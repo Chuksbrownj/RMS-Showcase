@@ -36,7 +36,8 @@ const (
 	EventPrinterDiscoverResp   EventType = "PRINTER_DISCOVER_RESPONSE"
 	EventPrinterProxyJob       EventType = "PRINTER_JOB_PROXY"
 	EventUserClockedOut        EventType = "USER_CLOCKED_OUT"
-
+	EventShiftFloatUpdated     EventType = "SHIFT_FLOAT_UPDATED"
+	EventShiftReset            EventType = "SHIFT_RESET"
 )
 
 type Event struct {
@@ -132,24 +133,17 @@ func (h *Hub) BroadcastOrderStatusChanged(payload interface{}) {
 
 func (h *Hub) BroadcastInventoryUpdated(payload interface{}) {
 	h.dispatchEvent(EventInventoryUpdated, payload, func(c *Client) bool {
-		if wsCtx := c.Workspace; wsCtx != nil {
-			if wsCtx.IsKitchen {
-				return true // Kitchen sees all inventory for recipes/fulfillment
-			}
-			if wsCtx.IsGlobal {
-				return true
-			}
-			// Workspace-scoped clients only see their own workspace inventory.
-			if inventoryWorkspaceOfPayload(payload) == wsCtx.WorkspaceID {
-				return true
-			}
-			return false
-		}
-		return c.Type == ClientTablet || c.Type == ClientDashboard || c.Type == ClientCFD
+		return true // Broadcast to all connected clients (Native, Smart Client, Tablets, CFD, KDS)
 	})
 }
 
 func (h *Hub) BroadcastNotification(notification models.Notification, requiredRole string) {
+	// Task 3: Bell notifications should ONLY be for orders in a workspace.
+	// Other notifications (e.g. staff activities) belong in audit logs.
+	if strings.ToLower(strings.TrimSpace(notification.Type)) != "order" {
+		return
+	}
+
 	msg := Event{
 		Type:    EventSystemNotification,
 		Payload: notification,
@@ -170,15 +164,17 @@ func (h *Hub) BroadcastNotification(notification models.Notification, requiredRo
 		}
 
 		// Filter by Workspace.
-		//
 		// Strict isolation: a notification reaches a workspace-scoped client only
-		// when it carries that exact workspace. A notification with NO workspace is
-		// venue-wide information and goes to global clients alone — filtering only
-		// when WorkspaceID was set (the old behaviour) is what let a Bar & Grill
-		// clock-in surface in the Restaurant bell and vice versa.
+		// when it carries that exact workspace. Bar & Grill shouldn't see notification
+		// from Restaurant.
+		targetWS := strings.ToUpper(strings.TrimSpace(notification.WorkspaceID))
+		clientWS := strings.ToUpper(strings.TrimSpace(string(client.Workspace.WorkspaceID)))
+
+		if clientWS != "" && targetWS != "" && clientWS != targetWS {
+			continue // Workspace mismatch: Bar & Grill never sees Restaurant notifications
+		}
+
 		if !client.Workspace.IsGlobal {
-			targetWS := strings.ToUpper(strings.TrimSpace(notification.WorkspaceID))
-			clientWS := strings.ToUpper(strings.TrimSpace(string(client.Workspace.WorkspaceID)))
 			if targetWS == "" || clientWS != targetWS {
 				continue // Unscoped notification, or another workspace
 			}
@@ -345,6 +341,48 @@ func (h *Hub) HandleClientMessage(c *Client, raw []byte) {
 			case c.send <- pongMsg:
 			default:
 			}
+		}
+
+	case "CLIENT_WORKSPACE_SWITCH", "SET_WORKSPACE":
+		var p struct {
+			WorkspaceID string `json:"workspace_id"`
+			Token       string `json:"token"`
+		}
+		if len(in.Payload) > 0 {
+			_ = json.Unmarshal(in.Payload, &p)
+		}
+		if p.WorkspaceID == "" {
+			var rawMap map[string]interface{}
+			_ = json.Unmarshal(raw, &rawMap)
+			if payload, ok := rawMap["payload"].(map[string]interface{}); ok {
+				if ws, ok := payload["workspace_id"].(string); ok {
+					p.WorkspaceID = ws
+				}
+			}
+		}
+		targetWs := strings.ToUpper(strings.TrimSpace(p.WorkspaceID))
+		if c.Workspace != nil {
+			c.Workspace.WorkspaceID = models.WorkspaceID(targetWs)
+			if targetWs == "" || targetWs == "ALL" {
+				if c.Workspace.Role == models.RoleAdmin || c.Workspace.Role == models.RoleManager {
+					c.Workspace.IsGlobal = true
+				}
+			} else {
+				if c.Workspace.Role != models.RoleAdmin {
+					c.Workspace.IsGlobal = false
+				}
+			}
+		}
+		ack, _ := json.Marshal(map[string]interface{}{
+			"type": "CLIENT_WORKSPACE_SWITCH_ACK",
+			"payload": map[string]interface{}{
+				"workspace_id": targetWs,
+				"status":       "ok",
+			},
+		})
+		select {
+		case c.send <- ack:
+		default:
 		}
 
 	case string(EventCFDCartUpdate):
@@ -528,20 +566,37 @@ func inventoryWorkspaceOfPayload(payload interface{}) models.WorkspaceID {
 	if payload == nil {
 		return ""
 	}
-	if m, ok := payload.(map[string]interface{}); ok {
+	switch v := payload.(type) {
+	case models.InventoryRecord:
+		if v.WorkspaceID != "" {
+			return models.WorkspaceID(v.WorkspaceID)
+		}
+		if v.EntityID != "" {
+			return workspaceForEntity(models.EntityID(v.EntityID))
+		}
+	case *models.InventoryRecord:
+		if v != nil {
+			if v.WorkspaceID != "" {
+				return models.WorkspaceID(v.WorkspaceID)
+			}
+			if v.EntityID != "" {
+				return workspaceForEntity(models.EntityID(v.EntityID))
+			}
+		}
+	case map[string]interface{}:
 		// Direct workspace_id field (explicit)
-		if w, ok := m["workspace_id"].(string); ok && w != "" {
+		if w, ok := v["workspace_id"].(string); ok && w != "" {
 			return models.WorkspaceID(w)
 		}
 		// Derive workspace from entity_id (inventory items use this)
-		if e, ok := m["entity_id"].(string); ok && e != "" {
+		if e, ok := v["entity_id"].(string); ok && e != "" {
 			ws := workspaceForEntity(models.EntityID(e))
 			if ws != "" {
 				return ws
 			}
 		}
 		// Inventory items may carry workspace_id under item-level keys.
-		if items, ok := m["items"].([]interface{}); ok && len(items) > 0 {
+		if items, ok := v["items"].([]interface{}); ok && len(items) > 0 {
 			if first, ok := items[0].(map[string]interface{}); ok {
 				if w, ok := first["workspace_id"].(string); ok && w != "" {
 					return models.WorkspaceID(w)
@@ -682,6 +737,18 @@ func (h *Hub) BroadcastUserClockedOut(userID string) {
 func (h *Hub) BroadcastForceLogout(userID string, reason string) {
 	h.dispatchEvent("FORCE_LOGOUT", f.Map{"user_id": userID, "reason": reason}, func(c *Client) bool {
 		return true // Broadcast to all connected clients
+	})
+}
+
+func (h *Hub) BroadcastShiftFloatUpdated(payload interface{}) {
+	h.dispatchEvent(EventShiftFloatUpdated, payload, func(c *Client) bool {
+		return true // Broadcast to all connected clients (Native, Smart Client, Tablets)
+	})
+}
+
+func (h *Hub) BroadcastShiftReset(payload interface{}) {
+	h.dispatchEvent(EventShiftReset, payload, func(c *Client) bool {
+		return true
 	})
 }
 

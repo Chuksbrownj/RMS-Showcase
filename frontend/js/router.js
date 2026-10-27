@@ -8,7 +8,7 @@ export const ROUTE_PERMISSION_MAP = {
   kds:          'Fulfill Orders',
   dashboard:    'View Dashboard',
   inventory:    'Manage Inventory',
-  staff:        null,
+  staff:        'Manage Staff',
   transactions: 'View Reports',
   settings:     'Manage Roles',
   ai:           'Use UJ Assistant', // toggled per role in Staff > Roles & Permissions
@@ -168,8 +168,11 @@ function _handleRoute() {
     } catch (_) {}
   }
 
-  // Dynamic RBAC Permission Gate
   const userRole = getRole();
+
+
+
+  // Dynamic RBAC Permission Gate
   const requiredPerm = ROUTE_PERMISSION_MAP[baseRoute];
   const curUser = getCurrentUser();
   const userId = curUser?.id || curUser?.sub || curUser?.user_id;
@@ -245,4 +248,13 @@ function _executeMount(baseRoute, fullHash, matched, expectedGen) {
 
   // Update sidebar nav active state
   updateNavActiveState(baseRoute);
+}
+
+/** Force a re-render of the currently active route */
+export function refreshCurrentRoute() {
+  _handleRoute();
+}
+
+if (typeof window !== 'undefined') {
+  window.refreshCurrentRoute = refreshCurrentRoute;
 }

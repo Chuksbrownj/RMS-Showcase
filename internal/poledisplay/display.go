@@ -1,6 +1,7 @@
 package poledisplay
 
 import (
+	"context"
 	_ "embed"
 	"fmt"
 	"log"
@@ -139,11 +140,12 @@ func PadPrice(price string) string {
 
 // PinnedPorts returns the COM ports explicitly configured for the pole display
 // through the RMS_POLE_COM environment variable (comma separated, e.g.
-// "COM2"). An empty result means "probe the machine" — the historical behaviour.
+// "COM2"). Defaults to COM2 which is where the physical EPOS rear pole display is wired.
 func PinnedPorts() []string {
 	raw := strings.TrimSpace(os.Getenv("RMS_POLE_COM"))
 	if raw == "" {
-		return nil
+		// Default to COM2 as the physical EPOS rear pole display port
+		return []string{"COM2"}
 	}
 	var ports []string
 	for _, p := range strings.Split(raw, ",") {
@@ -197,9 +199,20 @@ func FindAvailableComPorts() []string {
 		}
 	}
 
-	// 3. Fallback ports
-	for _, p := range []string{"COM1", "COM2", "COM3", "COM4"} {
+	// 3. Fallback ports — COM2 first since the EPOS rear display is wired there
+	for _, p := range []string{"COM2", "COM1", "COM3", "COM4"} {
 		addPort(p)
+	}
+
+	// Promote COM2 to the front so it is always tried before other ports,
+	// matching the hardware wiring on the EPOS register.
+	if len(ports) > 1 {
+		for i, p := range ports {
+			if strings.EqualFold(p, "COM2") && i != 0 {
+				ports = append([]string{p}, append(ports[:i], ports[i+1:]...)...)
+				break
+			}
+		}
 	}
 
 	return ports
@@ -225,9 +238,6 @@ func WriteDirect(price string, explicitPort string) bool {
 
 	wroteAny := false
 	for _, port := range ports {
-		// Track success per port: a shared flag would let the first lucky port
-		// suppress the copy /b fallback on every port that follows it, which is
-		// exactly how a display on COM2 stays dark when COM1 happens to open.
 		wrote := false
 		for _, baud := range []int{2400, 9600} {
 			mode := &serial.Mode{
@@ -249,8 +259,8 @@ func WriteDirect(price string, explicitPort string) bool {
 			}
 		}
 
-		// Fallback: mode & copy /b if serial port could not be opened via serial.Open
-		if !wrote {
+		// Fallback: mode & copy /b only for COM2 or COM1 if serial.Open failed
+		if !wrote && (strings.EqualFold(port, "COM2") || strings.EqualFold(port, "COM1")) {
 			cmd := newHiddenCmd("cmd", "/c", "mode", port, "BAUD=2400", "PARITY=n", "DATA=8", "STOP=1")
 			_ = cmd.Run()
 			tmpBin := filepath.Join(os.TempDir(), fmt.Sprintf("rms_pole_%s.bin", port))
@@ -264,40 +274,128 @@ func WriteDirect(price string, explicitPort string) bool {
 			}
 		}
 
-		wroteAny = wroteAny || wrote
+		if wrote {
+			wroteAny = true
+			break // Successfully written to pole display on this port — stop scanning other ports!
+		}
 	}
 	return wroteAny
 }
 
 // UpdateHardwarePrice sends the price to the digital pole display directly on this PC.
 // It executes BOTH:
-// 1. Direct serial COM write (COM1/COM2 @ 2400 baud) for instant <1ms response.
-// 2. Dedicated vendor driver executable (display.exe / epos_display.exe / epos_rare_display.exe).
+// 1. Dedicated vendor driver executable (epos_rear_display.exe on COM2 @ 2400 baud).
+// 2. Direct serial COM write (COM2 @ 2400 baud) for instant <1ms response.
 func UpdateHardwarePrice(price string) bool {
 	cleaned := strings.TrimSpace(price)
 	if cleaned == "" {
 		cleaned = "0.00"
 	}
 
-	// 1. Direct serial write to physical register COM ports
-	serialSuccess := WriteDirect(cleaned, "")
-
-	// 2. Run the dedicated embedded hardware driver executable (passing price as string)
+	// 1. Run the dedicated embedded hardware driver executable (epos_rear_display.exe) first,
+	// pre-configured specifically for the EPOS rear pole display on COM2 @ 2400 baud.
 	driverSuccess := false
 	driver := GetDriverExe()
 	if driver != "" {
-		cmd := newHiddenCmd(driver, cleaned)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		cmd := exec.CommandContext(ctx, driver, cleaned)
+		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 		cmd.Dir = filepath.Dir(driver)
 		out, err := cmd.CombinedOutput()
-		if err == nil {
-			log.Printf("[PoleDisplay] %s %q: %s", filepath.Base(driver), cleaned, strings.TrimSpace(string(out)))
+		cancel()
+		if ctx.Err() == context.DeadlineExceeded {
+			log.Printf("[PoleDisplay] Driver %s timed out (2s) — falling back to serial write", filepath.Base(driver))
+		} else if err == nil {
+			log.Printf("[PoleDisplay] Driver %s %q: %s", filepath.Base(driver), cleaned, strings.TrimSpace(string(out)))
 			driverSuccess = true
 		} else {
-			log.Printf("[PoleDisplay] Driver %s exited with %v (%s)", filepath.Base(driver), err, strings.TrimSpace(string(out)))
+			log.Printf("[PoleDisplay] Driver %s exited with %v (%s) — falling back to serial write", filepath.Base(driver), err, strings.TrimSpace(string(out)))
 		}
 	}
 
-	return serialSuccess || driverSuccess
+	if driverSuccess {
+		return true
+	}
+
+	// 2. Direct serial write fallback to physical register COM ports (COM2 first)
+	serialSuccess := WriteDirect(cleaned, "")
+	return serialSuccess
+}
+
+// hardwareQueue coalesces rapid price updates into a single trailing write.
+//
+// The pole display is a slow serial device (and the vendor driver can take up to
+// two seconds to time out). Previously every cart tap spawned its own driver
+// process, so a cashier clicking "+" quickly created a process/serial-port storm
+// that blocked the POS. Everything now funnels through one worker that keeps only
+// the newest price and never runs two hardware writes at once.
+var (
+	hardwareQueueMu      sync.Mutex
+	hardwareQueueCond    = sync.NewCond(&hardwareQueueMu)
+	hardwareQueueStarted bool
+	hardwareQueuePending bool
+	hardwareQueuePrice   string
+	hardwareQueueLast    string
+)
+
+// QueueHardwarePrice schedules the latest price for the physical display and
+// returns immediately. Bursts of updates are collapsed into the final amount.
+func QueueHardwarePrice(price string) {
+	cleaned := strings.TrimSpace(price)
+	if cleaned == "" {
+		cleaned = "0.00"
+	}
+
+	hardwareQueueMu.Lock()
+	if !hardwareQueueStarted {
+		hardwareQueueStarted = true
+		go hardwareQueueWorker()
+	}
+
+	// Nothing to do if this exact price is already waiting to be written.
+	if hardwareQueuePending && hardwareQueuePrice == cleaned {
+		hardwareQueueMu.Unlock()
+		return
+	}
+
+	hardwareQueuePrice = cleaned
+	hardwareQueuePending = true
+	hardwareQueueCond.Signal()
+	hardwareQueueMu.Unlock()
+}
+
+func hardwareQueueWorker() {
+	for {
+		hardwareQueueMu.Lock()
+		for !hardwareQueuePending {
+			hardwareQueueCond.Wait()
+		}
+		price := hardwareQueuePrice
+		hardwareQueuePending = false
+		hardwareQueueMu.Unlock()
+
+		// Settle window: a rapid burst of taps always ends with the final total,
+		// and intermediate totals never reach the serial port.
+		time.Sleep(60 * time.Millisecond)
+
+		hardwareQueueMu.Lock()
+		if hardwareQueuePending {
+			price = hardwareQueuePrice
+			hardwareQueuePending = false
+		}
+		last := hardwareQueueLast
+		hardwareQueueMu.Unlock()
+
+		if price == last {
+			continue
+		}
+
+		UpdateHardwarePrice(price)
+
+		hardwareQueueMu.Lock()
+		hardwareQueueLast = price
+		hardwareQueueMu.Unlock()
+	}
 }
 
 // StartWorker starts a thread-safe background consumer for price updates.
@@ -306,7 +404,7 @@ func StartWorker() chan<- string {
 	go func() {
 		// Initialize digital pole display on startup with 0.00
 		log.Printf("[PoleDisplay] Starting on ports %v (set RMS_POLE_COM=COM2 to pin the rear display)", FindAvailableComPorts())
-		UpdateHardwarePrice("0.00")
+		QueueHardwarePrice("0.00")
 
 		for price := range priceChan {
 			// Drain buffered updates to keep only the latest cart total
@@ -314,7 +412,7 @@ func StartWorker() chan<- string {
 				price = <-priceChan
 			}
 
-			UpdateHardwarePrice(price)
+			QueueHardwarePrice(price)
 		}
 	}()
 	return priceChan

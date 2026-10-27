@@ -1944,3 +1944,13 @@ body.cart-drawer-open .mobile-backdrop {
   background: rgba(255, 183, 3, 0.5);
 }
 
+/* Hide Smart Client connection pill and modal on Customer Facing Display (CFD) */
+body[data-route="cfd"] #rms-smart-client-pill,
+body[data-route="cfd"] #rms-smart-client-modal,
+#screen-cfd.screen--active ~ #rms-smart-client-pill,
+#screen-cfd.screen--active ~ #rms-smart-client-modal,
+.cfd-active #rms-smart-client-pill,
+.cfd-active #rms-smart-client-modal {
+  display: none !important;
+}
+

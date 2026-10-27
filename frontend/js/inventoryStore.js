@@ -297,9 +297,11 @@ class InventoryStore {
   }
 
   handleRealtimeUpdate(payload) {
+    if (!payload) return;
     if (payload.deleted_item_id) {
       const delId = payload.deleted_item_id;
       this.items = this.items.filter(i => i.id !== delId && i.item_id !== delId);
+      this._notify();
     } else if (payload.deducted_item_id) {
       // Re-sync from backend to get consistent data
       this.syncWithBackend();
@@ -310,12 +312,24 @@ class InventoryStore {
       const id = item.id || item.item_id;
       const index = this.items.findIndex(i => i.id === id || i.item_id === id);
       if (index >= 0) {
-        this.items[index] = item;
+        this.items[index] = { ...this.items[index], ...item };
       } else {
         this.items.unshift(item);
       }
+      this._notify();
+    } else if (Array.isArray(payload)) {
+      payload.forEach(p => {
+        const item = p.item_id ? this._fromBackend(p) : p;
+        const id = item.id || item.item_id;
+        const index = this.items.findIndex(i => i.id === id || i.item_id === id);
+        if (index >= 0) {
+          this.items[index] = { ...this.items[index], ...item };
+        } else {
+          this.items.unshift(item);
+        }
+      });
+      this._notify();
     }
-    this._notify();
   }
 
   _load() {
@@ -416,25 +430,42 @@ class InventoryStore {
    */
   getByWorkspace(workspaceId) {
     const ws = workspaceId || getWorkspaceId();
-    if (!ws) {
-      // No workspace context: return all menu items (global admin)
+    if (!ws || ws.toUpperCase() === 'ALL' || ws.toUpperCase() === 'GLOBAL') {
+      // No workspace context or global/ALL: return all menu items
       return this.getMenuItems();
     }
     const wsUpper = ws.toUpperCase();
     return this.items.filter(i => {
       if (i.isRawIngredient) return false;
-      const pg = (i.productGroup || i.product_group || '').toUpperCase();
-      if (pg === 'RAW_INGREDIENTS') return false;
-      if (i.sellingPrice <= 0) return false;
-      // STANDARD items (formerly EXCLUSIVE) appear in all workspace POS views
-      if (pg === 'STANDARD') return true;
-      // Map workspace to its product groups
-      if (wsUpper === 'BAR_GRILL') return pg === 'BAR' || pg === 'GRILL' || pg === 'DRINKS';
-      if (wsUpper === 'RESTAURANT') return pg === 'FOOD' || pg === 'DRINKS';
-      // Fallback: match by entity
-      const entity = (i.entity || '').toUpperCase();
-      return entity === wsUpper ||
-        (wsUpper === 'BAR_GRILL' && (entity === 'BAR' || entity === 'GRILL'));
+      const itemPrice = i.sellingPrice || i.price || 0;
+      if (itemPrice <= 0) return false;
+
+      const explicitPg = (i.productGroup || i.product_group || '').toUpperCase();
+      if (explicitPg === 'RAW_INGREDIENTS') return false;
+      // STANDARD / EXCLUSIVE items appear in all workspace POS views
+      if (explicitPg === 'STANDARD' || explicitPg === 'EXCLUSIVE') return true;
+
+      const pg = explicitPg || (this.getProductGroup(i) || '').toUpperCase();
+      const entity = (i.entity || i.entity_id || '').toUpperCase();
+      const itemWs = (i.workspace_id || i.workspace || '').toUpperCase();
+
+      // Explicit workspace ID match
+      if (itemWs === wsUpper) return true;
+
+      // Map workspace to its product groups and entities
+      if (wsUpper === 'RESTAURANT') {
+        if (pg === 'FOOD' || pg === 'DRINKS' || pg === 'RESTAURANT') return true;
+        if (entity === 'RESTAURANT' || entity === 'KITCHEN') return true;
+        return false;
+      }
+
+      if (wsUpper === 'BAR_GRILL') {
+        if (pg === 'BAR' || pg === 'GRILL' || pg === 'DRINKS') return true;
+        if (entity === 'BAR' || entity === 'GRILL') return true;
+        return false;
+      }
+
+      return entity === wsUpper;
     });
   }
 

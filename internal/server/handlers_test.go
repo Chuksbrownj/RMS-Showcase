@@ -547,3 +547,4 @@ func TestVerifyPinHandler(t *testing.T) {
 func (m *mockDB) AddNotification(n *models.Notification) error { return nil }
 func (m *mockDB) GetUnreadNotifications(workspaceID, userID, role string) ([]models.Notification, error) { return nil, nil }
 func (m *mockDB) MarkNotificationRead(notificationID, userID string) error { return nil }
+func (m *mockDB) RecordAuditLog(userID, userName, workspaceID, action, details, severity string) error { return nil }

@@ -1306,7 +1306,24 @@ func (h *Handler) broadcastStockDeductions(items []models.OrderItem) {
 			continue
 		}
 		seen[it.ItemID] = true
-		h.hub.BroadcastInventoryUpdated(fiber.Map{"deducted_item_id": it.ItemID})
+		if rec, err := h.db.GetInventoryItem(it.ItemID); err == nil && rec != nil {
+			h.hub.BroadcastInventoryUpdated(*rec)
+			if rec.RecipeJSON != "" && rec.RecipeJSON != "{}" && rec.RecipeJSON != "[]" {
+				var recipe map[string]float64
+				if err := json.Unmarshal([]byte(rec.RecipeJSON), &recipe); err == nil {
+					for ingredientID := range recipe {
+						if !seen[ingredientID] {
+							seen[ingredientID] = true
+							if ingRec, ingErr := h.db.GetInventoryItem(ingredientID); ingErr == nil && ingRec != nil {
+								h.hub.BroadcastInventoryUpdated(*ingRec)
+							}
+						}
+					}
+				}
+			}
+		} else {
+			h.hub.BroadcastInventoryUpdated(fiber.Map{"deducted_item_id": it.ItemID})
+		}
 	}
 }
 

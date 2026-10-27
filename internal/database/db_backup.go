@@ -30,6 +30,10 @@ func (s *sqliteDB) StartBackupScheduler(interval time.Duration, backupDir string
 				timestamp := time.Now().Format("2006-01-02_15-04-05")
 				backupFile := filepath.Join(backupDir, fmt.Sprintf("rms_backup_%s.db", timestamp))
 				
+				// Housekeeping: purge already-synced cloud records older than 7 days and stale idempotency keys
+				_, _ = s.db.Exec(`DELETE FROM sync_queue WHERE synced = 1 AND created_at < unixepoch() - 604800`)
+				_, _ = s.db.Exec(`DELETE FROM idempotency_keys WHERE created_at < datetime('now', '-7 days')`)
+
 				// VACUUM INTO is a safe way to backup a live SQLite database
 				query := fmt.Sprintf("VACUUM INTO '%s'", backupFile)
 				

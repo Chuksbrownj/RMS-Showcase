@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>RMS — Ready Beep Audition</title>
+<style>
+  :root {
+    --bg: #07100c;
+    --panel: #101a15;
+    --line: rgba(255, 255, 255, 0.09);
+    --amber: #ffb703;
+    --text: #f1f5f9;
+    --muted: rgba(241, 245, 249, 0.62);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 28px 20px 60px;
+    background: radial-gradient(ellipse 70% 55% at 50% -10%, rgba(255, 140, 10, 0.16), transparent 70%), var(--bg);
+    color: var(--text);
+    font-family: 'Outfit', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  h1 { font-size: 22px; margin: 0 0 4px; letter-spacing: 0.5px; }
+  h1 span { color: var(--amber); }
+  .sub { color: var(--muted); font-size: 13px; margin: 0 0 22px; line-height: 1.6; }
+  .sub code {
+    background: rgba(255, 183, 3, 0.14);
+    color: var(--amber);
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 12px;
+  }
+  .grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); max-width: 1060px; }
+  .card {
+    display: flex; align-items: center; gap: 14px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 14px 16px;
+    transition: border-color 0.15s, transform 0.15s;
+  }
+  .card:hover { border-color: rgba(255, 183, 3, 0.45); }
+  .card.is-current { border-color: var(--amber); box-shadow: 0 0 0 1px rgba(255, 183, 3, 0.35); }
+  .idx {
+    flex: 0 0 30px; height: 30px; border-radius: 50%;
+    display: grid; place-items: center;
+    background: rgba(255, 183, 3, 0.14); color: var(--amber);
+    font-size: 12px; font-weight: 700;
+  }
+  .meta { flex: 1; min-width: 0; }
+  .meta b { display: block; font-size: 14px; font-weight: 700; }
+  .meta small { display: block; color: var(--muted); font-size: 12px; margin-top: 3px; }
+  .tag {
+    display: inline-block; margin-top: 6px;
+    font-size: 10px; letter-spacing: 1px; text-transform: uppercase;
+    color: #07100c; background: var(--amber);
+    padding: 2px 7px; border-radius: 20px; font-weight: 800;
+  }
+  button {
+    flex: 0 0 auto;
+    font: inherit; font-size: 13px; font-weight: 700;
+    color: var(--amber);
+    background: rgba(255, 183, 3, 0.10);
+    border: 1px solid rgba(255, 183, 3, 0.40);
+    border-radius: 8px;
+    padding: 9px 16px;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s;
+  }
+  button:hover { background: var(--amber); color: #07100c; }
+  button:active { transform: translateY(1px); }
+  .toolbar { display: flex; gap: 10px; margin: 24px 0 4px; max-width: 1060px; }
+  .note {
+    margin-top: 26px; max-width: 1060px;
+    border-left: 3px solid var(--amber);
+    background: rgba(255, 183, 3, 0.06);
+    padding: 12px 16px; border-radius: 0 8px 8px 0;
+    color: var(--muted); font-size: 12.5px; line-height: 1.7;
+  }
+  .note b { color: var(--text); }
+</style>
+</head>
+<body>
+
+  <h1>Ready Beep <span>Audition</span></h1>
+  <p class="sub">
+    These play at the moment the splash clears and the login screen appears.
+    Click a button to hear it, then tell me which one you want — I'll set it as the default.<br>
+    Current default: <code id="current-pick">…</code>
+  </p>
+
+  <div class="grid" id="grid"></div>
+
+  <div class="toolbar">
+    <button id="play-all">Play all in sequence</button>
+  </div>
+
+  <div class="note">
+    <b>Note:</b> browsers block sound until the first click on the page — that first click
+    unlocks audio, so if the very first click seems silent just press it again.
+  </div>
+
+  <script src="js/splash.js"></script>
+  <script>
+    (function () {
+      'use strict';
+
+      var api = window.rmsReadyBeep;
+      var grid = document.getElementById('grid');
+      var pickEl = document.getElementById('current-pick');
+
+      if (!api) {
+        grid.innerHTML = '<p class="sub">Could not load js/splash.js — open this page from the app folder.</p>';
+        return;
+      }
+
+      var keys = Object.keys(api.variants);
+      pickEl.textContent = api.current();
+
+      keys.forEach(function (key, i) {
+        var v = api.variants[key];
+        var card = document.createElement('div');
+        card.className = 'card' + (key === api.current() ? ' is-current' : '');
+
+        var idx = document.createElement('div');
+        idx.className = 'idx';
+        idx.textContent = String(i + 1);
+
+        var meta = document.createElement('div');
+        meta.className = 'meta';
+        meta.innerHTML = '<b></b><small></small>';
+        meta.querySelector('b').textContent = v.label;
+        meta.querySelector('small').textContent = v.hint || '';
+        if (key === api.current()) {
+          var tag = document.createElement('span');
+          tag.className = 'tag';
+          tag.textContent = 'in use';
+          meta.appendChild(tag);
+        }
+
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = 'Play';
+        btn.addEventListener('click', function () { api.play(key); });
+
+        card.appendChild(idx);
+        card.appendChild(meta);
+        card.appendChild(btn);
+        grid.appendChild(card);
+      });
+
+      // Play them back to back so the options can be compared in one listen.
+      document.getElementById('play-all').addEventListener('click', function () {
+        var i = 0;
+        (function next() {
+          if (i >= keys.length) return;
+          var key = keys[i++];
+          api.play(key);
+          var span = (api.variants[key].notes.length * 0.16) + 0.75;
+          setTimeout(next, span * 1000);
+        })();
+      });
+    })();
+  </script>
+</body>
+</html>

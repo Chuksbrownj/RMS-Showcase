@@ -339,9 +339,14 @@ function syncFromPosStore(el) {
 /* ── Mount ───────────────────────────────────────────────────────────────── */
 
 export function mountCfd(el) {
-  // Ensure the CFD explicitly fetches its configuration (logo, name, bank details) immediately, 
-  // bypassing the POS auth checks since the CFD endpoint is now public.
-  settingsStore.syncFromBackend().catch(err => console.warn('[CFD] Initial settings sync failed:', err));
+  // Ensure the CFD explicitly fetches its configuration (slides, logo, name, bank details) immediately.
+  settingsStore.syncFromBackend().then(() => {
+    const cfdWS = getCfdWorkspace();
+    const slides = settingsStore.getCFDCarouselImages(cfdWS);
+    if (slides && slides.length > 0) {
+      startCarousel(el);
+    }
+  }).catch(err => console.warn('[CFD] Initial settings sync failed:', err));
 
   if (unsubscribeSettings) unsubscribeSettings();
   if (unsubscribePos) unsubscribePos();
@@ -626,8 +631,9 @@ function heroMediaMarkup(entry) {
     return `<video id="cfd-hero-media" src="${escapeHtml(entry.url)}" autoplay muted loop playsinline
               preload="auto" disablepictureinpicture style="${base}"></video>`;
   }
+  const fallbackImg = 'https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?w=1200&auto=format&fit=crop&q=80';
   return `<img id="cfd-hero-media" src="${escapeHtml(entry.url)}" alt="" style="${base}"
-           onerror="this.onerror=null; this.style.opacity='0.25';">`;
+           onerror="this.onerror=null; this.src='${fallbackImg}'; this.style.opacity='1';">`;
 }
 
 function clearCarouselWatchdog() {
@@ -680,6 +686,16 @@ function startCarousel(el) {
           }, { once: true });
         }
         carouselWatchdog = setTimeout(() => showSlide((index + 1) % slides.length), VIDEO_SLIDE_WATCHDOG_MS);
+      } else {
+        const img = container.querySelector('img');
+        if (img) {
+          img.addEventListener('error', () => {
+            console.warn('[CFD] Carousel image failed to load:', entry.url);
+            if (slides.length > 1) {
+              setTimeout(() => showSlide((index + 1) % slides.length), 600);
+            }
+          }, { once: true });
+        }
       }
     };
 

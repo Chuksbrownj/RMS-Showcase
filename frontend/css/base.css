@@ -34,7 +34,7 @@ button {
   -webkit-tap-highlight-color: transparent;
 }
 /* Also apply to all cards/clickable areas to prevent text selection lag on touch */
-.card, .pos-cat-btn, .pos-add-btn, .pos-inc-btn, .pos-dec-btn, .zone-pill, .cart-entry-card {
+.card, .btn, [role="button"], .pos-cat-btn, .pos-add-btn, .pos-inc-btn, .pos-dec-btn, .zone-pill, .cart-entry-card, .table-node, .table-card, .modal-close-btn, .chip, .staff-tab-btn, .nav-item {
   touch-action: manipulation;
   user-select: none;
   -webkit-user-select: none;

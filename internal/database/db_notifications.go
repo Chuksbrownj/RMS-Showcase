@@ -42,22 +42,17 @@ func (s *sqliteDB) GetUnreadNotifications(workspaceID, userID, role string) ([]m
 		SELECT n.id, n.type, n.message, n.target_id, n.action_context, n.workspace_id, n.severity, n.created_at
 		FROM notifications n
 		LEFT JOIN notification_reads nr ON n.id = nr.notification_id AND nr.user_id = ?
-		WHERE nr.read_at IS NULL
+		WHERE nr.read_at IS NULL AND LOWER(n.type) = 'order'
 	`
 
 	var args []interface{}
 	args = append(args, userID)
 
-	// Filter by workspace. An empty workspaceID means the caller is global
-	// (superadmin) and legitimately sees every workspace's notifications.
+	// Filter by workspace. Bell notifications should only be for orders in a workspace
+	// (bar & grill shouldn't see notification from restaurant).
 	if workspaceID != "" {
-		query += ` AND n.workspace_id = ?`
+		query += ` AND UPPER(TRIM(n.workspace_id)) = UPPER(TRIM(?))`
 		args = append(args, workspaceID)
-	}
-
-	// Filter by role for sensitive alerts
-	if role != "SUPERADMIN" && role != "MANAGER" && role != "ADMIN" {
-		query += ` AND n.type != 'staff'` // Regular staff don't see manager overrides
 	}
 
 	query += ` ORDER BY n.created_at DESC LIMIT 100`

@@ -1945,8 +1945,10 @@ async function renderZReportsTab(container) {
               <tr style="border-bottom:1px solid var(--color-surface-container-high); text-align:left; background:var(--color-surface-container-lowest);">
                 <th style="padding:14px 18px; font-weight:700; font-size:11px; text-transform:uppercase;">Report #</th>
                 <th style="padding:14px 18px; font-weight:700; font-size:11px; text-transform:uppercase;">Shift Date</th>
+                <th style="padding:14px 18px; font-weight:700; font-size:11px; text-transform:uppercase;">Submitted At</th>
                 <th style="padding:14px 18px; font-weight:700; font-size:11px; text-transform:uppercase;">Cashier</th>
                 <th style="padding:14px 18px; font-weight:700; font-size:11px; text-transform:uppercase;">Approved By</th>
+                <th style="padding:14px 18px; font-weight:700; font-size:11px; text-transform:uppercase;">Opening Float</th>
                 <th style="padding:14px 18px; font-weight:700; font-size:11px; text-transform:uppercase;">Gross Sales</th>
                 <th style="padding:14px 18px; font-weight:700; font-size:11px; text-transform:uppercase;">Net Sales</th>
                 <th style="padding:14px 18px; font-weight:700; font-size:11px; text-transform:uppercase;">Expected Cash</th>
@@ -1983,10 +1985,12 @@ async function renderZReportsTab(container) {
 
       html += `
         <tr style="border-bottom:1px solid var(--color-surface-container-high); transition:background 0.2s;" onmouseover="this.style.background='var(--color-surface-container-highest)'" onmouseout="this.style.background='transparent'">
-          <td style="padding:14px 18px;">Z-${r.reportNumber}</td>
-          <td style="padding:14px 18px; color:var(--color-on-surface-variant);">${new Date(r.closedAt).toLocaleString()}</td>
+          <td style="padding:14px 18px; font-weight:700; font-family:var(--font-mono);">Z-${r.reportNumber}</td>
+          <td style="padding:14px 18px; color:var(--color-on-surface-variant);">${r.openedAt ? new Date(r.openedAt).toLocaleString() : '—'}</td>
+          <td style="padding:14px 18px; color:var(--color-on-surface); font-weight:600;">${r.closedAt ? new Date(r.closedAt).toLocaleString() : '—'}</td>
           <td style="padding:14px 18px;">${r.cashierName}</td>
           <td style="padding:14px 18px;">${r.managerName}</td>
+          <td style="padding:14px 18px; font-family:var(--font-mono); font-weight:600; color:#FFB703;">${formatCurrency(r.openingFloat || 0)}</td>
           <td style="padding:14px 18px; font-family:var(--font-mono);">${formatCurrency(r.grossSales)}</td>
           <td style="padding:14px 18px; font-family:var(--font-mono);">${formatCurrency(r.netSales)}</td>
           <td style="padding:14px 18px; font-family:var(--font-mono);">${formatCurrency(r.expectedCash)}</td>

@@ -188,6 +188,8 @@ type DB interface {
 	ListZReports(workspaceID string) ([]models.ZReport, error)
 	DeleteZReport(id string) error
 	CanCashManagerClockOut(staffID string) error
+	SaveRegisterShiftState(state *models.RegisterShiftState) error
+	GetRegisterShiftState(workspaceID string) (*models.RegisterShiftState, error)
 
 
 	// Idempotency

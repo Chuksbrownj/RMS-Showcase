@@ -822,6 +822,9 @@ function handleCancelOrder(ticketId, orderId, isPaid, btnElement, modalElement, 
 /* ── Event Bindings ──────────────────────────────────────────────────────── */
 
 function bindEvents(el) {
+  if (el._kdsEventsBound) return;
+  el._kdsEventsBound = true;
+
   // We use event delegation on the root element for all dynamic clicks
   el.addEventListener('click', async (e) => {
     // 1. Action Button (Start / Ready)

@@ -10,7 +10,7 @@
 
 import { tableStore } from '../tableStore.js';
 import { showConfirm } from '../utils/confirm.js';
-import { posStore } from '../posStore.js';
+import { posStore, flushCfdBroadcasts } from '../posStore.js';
 import { navigate } from '../router.js';
 import { showToast } from '../main.js';
 import { formatCurrency } from '../formatCurrency.js';
@@ -936,19 +936,22 @@ function bindShellEvents(el) {
     renderCurrentView(el);
   });
 
-  window.addEventListener('beforeunload', () => {
-    if (unsavedLayout) {
-      tableStore.state.tables.forEach(t => {
-        if (String(t.id).startsWith('temp-')) {
-          t.id = t.id.replace('temp-', 'tbl_');
+  if (!window._tablesBeforeUnloadBound) {
+    window._tablesBeforeUnloadBound = true;
+    window.addEventListener('beforeunload', () => {
+      if (unsavedLayout) {
+        tableStore.state.tables.forEach(t => {
+          if (String(t.id).startsWith('temp-')) {
+            t.id = t.id.replace('temp-', 'tbl_');
+          }
+        });
+        tableStore._save(tableStore.state);
+        if (typeof tableStore._syncToBackend === 'function') {
+          tableStore._syncToBackend(tableStore.state, true);
         }
-      });
-      tableStore._save(tableStore.state);
-      if (typeof tableStore._syncToBackend === 'function') {
-        tableStore._syncToBackend(tableStore.state, true);
       }
-    }
-  });
+    });
+  }
 
   // Save Layout
   el.querySelector('#btn-save-layout')?.addEventListener('click', () => {
@@ -1645,6 +1648,7 @@ async function handleDrawerAction(action, tableId, el, statusOverride, orderId) 
             change: 0
           };
           if (typeof ws !== 'undefined') {
+            flushCfdBroadcasts();
             ws.send({ type: 'CFD_PAYMENT_SUCCESS', payload: paymentPayload });
           }
           if (typeof posStore !== 'undefined') {
@@ -1736,6 +1740,7 @@ async function handleDrawerAction(action, tableId, el, statusOverride, orderId) 
             paymentMethod: recordedBatch.length > 1 ? 'Split' : (recordedBatch[0]?.paymentMethod || 'Mixed'),
             change: 0
           };
+          flushCfdBroadcasts();
           ws.send({ type: 'CFD_PAYMENT_SUCCESS', payload: paymentPayload });
           posStore.broadcastPaymentSuccess(paymentPayload);
           
@@ -2097,6 +2102,7 @@ async function processTablePayment(tableId, el) {
       paymentMethod: selectedPayMethod,
       change: 0
     };
+    flushCfdBroadcasts();
     ws.send({ type: 'CFD_PAYMENT_SUCCESS', payload: paymentPayload });
     posStore.broadcastPaymentSuccess(paymentPayload);
 

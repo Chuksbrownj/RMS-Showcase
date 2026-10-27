@@ -77,7 +77,33 @@ func mediaStatic(root, mountPrefix string) fiber.Handler {
 		full := filepath.Join(root, clean)
 		info, err := os.Stat(full)
 		if err != nil || info.IsDir() {
-			return c.SendStatus(fiber.StatusNotFound)
+			// Check fallback candidate paths so media works whether binary runs from root, bin, or packaged install
+			found := false
+			var candidates []string
+			if wd, err := os.Getwd(); err == nil {
+				candidates = append(candidates,
+					filepath.Join(wd, "media", "cfd", clean),
+					filepath.Join(wd, "bin", "media", "cfd", clean),
+				)
+			}
+			if exe, err := os.Executable(); err == nil {
+				exeDir := filepath.Dir(exe)
+				candidates = append(candidates,
+					filepath.Join(exeDir, "media", "cfd", clean),
+					filepath.Join(exeDir, "bin", "media", "cfd", clean),
+				)
+			}
+			for _, cand := range candidates {
+				if candInfo, candErr := os.Stat(cand); candErr == nil && !candInfo.IsDir() {
+					full = cand
+					info = candInfo
+					found = true
+					break
+				}
+			}
+			if !found {
+				return c.SendStatus(fiber.StatusNotFound)
+			}
 		}
 
 		size := info.Size()

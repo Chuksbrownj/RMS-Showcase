@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"embed"
+	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
@@ -254,6 +255,61 @@ func purgeWebViewCaches() {
 	}
 }
 
+func startLocalDisplayServer(priceChan chan<- string) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/display", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "*")
+		w.Header().Set("Access-Control-Allow-Private-Network", "true")
+
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+
+		price := r.URL.Query().Get("price")
+		if price == "" && r.Method == http.MethodPost {
+			body, _ := io.ReadAll(r.Body)
+			var payload struct {
+				Price string `json:"price"`
+			}
+			if err := json.Unmarshal(body, &payload); err == nil && payload.Price != "" {
+				price = payload.Price
+			} else {
+				price = strings.TrimSpace(string(body))
+			}
+		}
+
+		price = strings.TrimSpace(price)
+		if price != "" {
+			log.Printf("[PoleDisplay] Local loopback display trigger: %s", price)
+			priceChan <- price
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	})
+
+	mux.HandleFunc("/api/display", func(w http.ResponseWriter, r *http.Request) {
+		r.URL.Path = "/display"
+		mux.ServeHTTP(w, r)
+	})
+
+	for _, port := range []string{"18181", "18182", "18183"} {
+		listener, err := net.Listen("tcp", "127.0.0.1:"+port)
+		if err == nil {
+			log.Printf("[PoleDisplay] Local instant display daemon listening on http://127.0.0.1:%s/display", port)
+			go func(l net.Listener) {
+				_ = http.Serve(l, mux)
+			}(listener)
+			return
+		}
+	}
+	log.Printf("[PoleDisplay] Warning: could not bind local display daemon on ports 18181-18183")
+}
+
 func launchBrowser(url string, quit chan<- os.Signal, isCFD bool) {
 	purgeWebViewCaches()
 	// Enable DevTools and inspection by default unless explicitly disabled
@@ -270,11 +326,78 @@ func launchBrowser(url string, quit chan<- os.Signal, isCFD bool) {
 	// Start with a reasonable size; will be maximized below via Win32 ShowWindow.
 	w.SetSize(1200, 800, webview2.HintNone)
 
+	poleDisplayInitJS := `
+		window.__RMS_NATIVE_CONTAINER = true;
+		var __lastPolePrice = null;
+		window.__pushLocalPoleDisplay = function(price) {
+			if (price === undefined || price === null) return;
+			var pStr = String(price).trim();
+			if (!pStr) pStr = "0.00";
+			// Every cart render and the 500ms total scanner call this function;
+			// suppress repeats so one change means one hardware write.
+			if (pStr === __lastPolePrice) return;
+
+			var sent = false;
+			if (typeof window.updatePoleDisplayPrice === 'function') {
+				try { window.updatePoleDisplayPrice(pStr); sent = true; } catch(_) {}
+			}
+			if (!sent) {
+				// Fallback for shell builds without the native bridge.
+				for (var port of [18181, 18182]) {
+					try {
+						fetch('http://127.0.0.1:' + port + '/display?price=' + encodeURIComponent(pStr), {
+							mode: 'no-cors',
+							cache: 'no-store'
+						}).catch(function() {});
+					} catch(_) {}
+				}
+				try {
+					fetch('/api/v1/display?price=' + encodeURIComponent(pStr), {
+						cache: 'no-store'
+					}).catch(function() {});
+				} catch(_) {}
+			}
+			__lastPolePrice = pStr;
+		};
+
+		var lastObservedTotal = null;
+		function scanCartTotal() {
+			try {
+				var totalEl = document.querySelector('.pos-total-highlight__val');
+				if (totalEl) {
+					var text = totalEl.textContent || totalEl.innerText || '';
+					var match = text.match(/[\d,]+(?:\.\d+)?/);
+					if (match) {
+						var cleanPrice = match[0].replace(/,/g, '');
+						if (cleanPrice !== lastObservedTotal) {
+							lastObservedTotal = cleanPrice;
+							window.__pushLocalPoleDisplay(cleanPrice);
+						}
+						return;
+					}
+				}
+				var emptyEl = document.querySelector('.empty-state');
+				var cartList = document.querySelector('#pos-cart-list');
+				if (cartList && (emptyEl || cartList.children.length === 0)) {
+					if (lastObservedTotal !== "0.00" && lastObservedTotal !== null) {
+						lastObservedTotal = "0.00";
+						window.__pushLocalPoleDisplay("0.00");
+					}
+				}
+			} catch(_) {}
+		}
+
+		setInterval(scanCartTotal, 500);
+		if (document.readyState === 'loading') {
+			document.addEventListener('DOMContentLoaded', scanCartTotal);
+		}
+	`
+
 	if !debug {
 		// Only lock down contextmenu and F12 if debug is explicitly disabled
 		w.Init(`
 			(function() {
-				window.__RMS_NATIVE_CONTAINER = true;
+				` + poleDisplayInitJS + `
 				document.addEventListener('contextmenu', function(e) { e.preventDefault(); return false; }, true);
 				document.addEventListener('copy', function(e) { e.preventDefault(); return false; }, true);
 				document.addEventListener('cut', function(e) { e.preventDefault(); return false; }, true);
@@ -304,19 +427,32 @@ func launchBrowser(url string, quit chan<- os.Signal, isCFD bool) {
 	} else {
 		w.Init(`
 			(function() {
-				window.__RMS_NATIVE_CONTAINER = true;
+				` + poleDisplayInitJS + `
 			})();
 		`)
 	}
 
 	priceChan := poledisplay.StartWorker()
+	startLocalDisplayServer(priceChan)
+
 	_ = w.Bind("launchClientCFD", func(cfdTargetURL string) error {
 		return cfd.LaunchBrowserKiosk(cfdTargetURL)
 	})
-	_ = w.Bind("updatePoleDisplayPrice", func(price string) error {
-		log.Printf("[PoleDisplay] Direct local POS cart price update: %s", price)
-		if price != "" {
-			priceChan <- price
+	_ = w.Bind("updatePoleDisplayPrice", func(raw interface{}) error {
+		var priceStr string
+		switch v := raw.(type) {
+		case string:
+			priceStr = v
+		case float64:
+			priceStr = fmt.Sprintf("%.2f", v)
+		case int:
+			priceStr = fmt.Sprintf("%d.00", v)
+		default:
+			priceStr = fmt.Sprintf("%v", raw)
+		}
+		priceStr = strings.TrimSpace(priceStr)
+		if priceStr != "" {
+			priceChan <- priceStr
 		}
 		return nil
 	})
@@ -617,6 +753,7 @@ func main() {
 	xprinterHandler := server.NewXprinterHandler(pRouter)
 
 	dashboardHandler := dashboard.NewHandler(db)
+	dashboardHandler.SetHub(hub)
 	licenseSvc, err := license.NewService(db.RawDB())
 	if err != nil {
 		log.Fatalf("[RMS] Failed to initialize license service: %v", err)

@@ -28,17 +28,6 @@ func TestPadPoleDisplay(t *testing.T) {
 	}
 }
 
-func TestIsBarGrillWorkspace(t *testing.T) {
-	for in, want := range map[string]bool{
-		"BAR_GRILL": true, "Bar & Grill": true, "bar_grill": true,
-		"": false, "RESTAURANT": false, "ALL": false,
-	} {
-		if got := isBarGrillWorkspace(in); got != want {
-			t.Errorf("isBarGrillWorkspace(%q)=%v want %v", in, got, want)
-		}
-	}
-}
-
 func TestFormatPrice(t *testing.T) {
 	cases := map[float64]string{
 		285.60:   "285.60",

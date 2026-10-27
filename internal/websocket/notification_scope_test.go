@@ -43,7 +43,7 @@ func TestBroadcastNotificationIsWorkspaceScoped(t *testing.T) {
 	time.Sleep(10 * time.Millisecond)
 
 	hub.BroadcastNotification(models.Notification{
-		ID: "n1", Type: "staff", Message: "Bar & Grill staff clocked in",
+		ID: "n1", Type: "order", Message: "Bar & Grill order #1",
 		WorkspaceID: string(models.WorkspaceBarGrill), Severity: "INFO",
 	}, "")
 
@@ -77,7 +77,7 @@ func TestBroadcastNotificationUnscopedGoesToGlobalOnly(t *testing.T) {
 	// A notification with no workspace cannot be attributed to one workspace,
 	// so it belongs to the whole-venue (superadmin) view alone.
 	hub.BroadcastNotification(models.Notification{
-		ID: "n2", Type: "whatsapp", Message: "WhatsApp message", Severity: "INFO",
+		ID: "n2", Type: "order", Message: "Global order #2", Severity: "INFO",
 	}, "")
 
 	select {

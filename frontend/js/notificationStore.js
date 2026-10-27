@@ -1,34 +1,62 @@
-import { getToken, getWorkspaceId } from './auth.js';
+import { getToken, getWorkspaceId, getCurrentUser } from './auth.js';
 import { safeGetStorage, safeSetStorage } from './utils/storage.js';
 
 const LOCAL_NOTIF_KEY = 'rms_notifications_persist';
 
-/** The workspace the bell is currently showing, or '' for a global user. */
-function activeWorkspace() {
+export function normalizeWorkspace(ws) {
+  if (!ws || typeof ws !== 'string') return '';
+  const s = ws.trim().toUpperCase();
+  if (s === 'ALL' || s === 'GLOBAL') return '';
+  const clean = s.replace(/&/g, 'AND').replace(/[^A-Z0-9]/g, '_').replace(/_+/g, '_');
+  if (clean.includes('BAR') || clean.includes('GRILL')) return 'BAR_GRILL';
+  if (clean.includes('REST') || clean.includes('KITCHEN')) return 'RESTAURANT';
+  return clean;
+}
+
+/** The workspace the bell is currently showing, or '' if entirely unset. */
+export function activeWorkspace() {
   try {
-    return (getWorkspaceId() || '').toUpperCase();
+    const user = getCurrentUser();
+    const ws = (typeof window !== 'undefined' && typeof window.getActiveWorkspace === 'function' ? window.getActiveWorkspace() : '') ||
+      user?.workspace_id ||
+      (typeof localStorage !== 'undefined' ? localStorage.getItem('rms_workspace_id') : '') ||
+      (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('rms_workspace_id') : '') ||
+      getWorkspaceId() ||
+      '';
+    return normalizeWorkspace(ws);
   } catch (_) {
     return '';
   }
 }
 
 /** A notification's workspace, accepting both the snake and camel spellings. */
-function notifWorkspace(n) {
+export function notifWorkspace(n) {
   if (!n) return '';
-  return String(n.workspace_id || n.workspace || n.workspaceId || '').toUpperCase();
+  const ws = n.workspace_id || n.workspace || n.workspaceId || n.origin_workspace || '';
+  return normalizeWorkspace(ws);
 }
 
 /**
  * Whether a notification belongs in the bell right now.
  *
- * A workspace-scoped user only sees their own workspace: Restaurant and Bar &
- * Grill bells are separate. A global user (no workspace) sees everything,
- * which is what makes the superadmin view whole-venue.
+ * Task 3: Bell notifications should ONLY be for orders in a workspace.
+ * Bar & Grill shouldn't see notification from Restaurant.
  */
 export function isForActiveWorkspace(n) {
+  if (!n) return false;
+
+  // 1. MUST be an order notification
+  const type = String(n.type || '').toLowerCase();
+  if (type !== 'order') return false;
+
+  // 2. Strict Workspace Isolation
   const active = activeWorkspace();
-  if (active === '') return true;
-  return notifWorkspace(n) === active;
+  const nw = notifWorkspace(n);
+
+  if (active) {
+    return nw === active;
+  }
+  return true;
 }
 
 class NotificationStore {
@@ -52,21 +80,22 @@ class NotificationStore {
     const token = getToken();
     if (!token) return;
     try {
-      const res = await fetch('/api/v1/notifications/unread', {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
+      const activeWs = activeWorkspace();
+      const url = activeWs
+        ? `/api/v1/notifications/unread?workspace=${encodeURIComponent(activeWs)}`
+        : '/api/v1/notifications/unread';
+      const headers = { 'Authorization': `Bearer ${token}` };
+      if (activeWs) {
+        headers['X-Workspace-ID'] = activeWs;
+      }
+      const res = await fetch(url, { headers });
       if (!res.ok) throw new Error('Failed to fetch notifications');
       const data = await res.json();
-      // Replace with backend notifications, then re-merge persisted local ones
-      // so workspace switches never wipe frontend-generated realtime notifications.
-      // GET /notifications/unread answers with a bare JSON array; older builds
-      // wrapped it in { notifications: [...] }. Reading only the wrapper meant
-      // every server-side unread was dropped and the bell showed realtime
-      // entries alone.
       const fromServer = Array.isArray(data)
         ? data
         : (data && Array.isArray(data.notifications) ? data.notifications : []);
-      this.notifications = fromServer;
+      // Filter out any non-order notifications and notifications from other workspaces
+      this.notifications = fromServer.filter(isForActiveWorkspace);
       this._mergeLocalIntoLive();
       this._notify();
     } catch (err) {
@@ -97,14 +126,35 @@ class NotificationStore {
    * Add a realtime notification AND persist it to localStorage so it survives
    * workspace switches. Deduplicates by id AND message.
    *
-   * The notification is stamped with the workspace that produced it, so
-   * switching workspaces can hide the other workspace's bell entries instead of
-   * replaying them.
+   * Task 3: Bell notifications are ONLY for orders in a workspace.
+   * Other staff activity alerts are diverted to the audit logs.
    */
   addRealtimeNotification(notif) {
-    if (!isForActiveWorkspace(notif)) return; // Another workspace's alert
+    if (!notif) return;
+    const notifType = String(notif.type || '').toLowerCase();
+
+    // Divert any staff activity notifications to the Enterprise Audit Log
+    if (notifType !== 'order') {
+      if (notifType === 'staff') {
+        try {
+          if (typeof window !== 'undefined' && window.auditLogStore) {
+            window.auditLogStore.logMutation({
+              action: notif.severity === 'WARNING' ? 'OVERRIDE' : 'UPDATE',
+              module: 'TIMECARDS',
+              details: notif.message,
+              target: { id: notif.targetId || notif.target_id || '', name: notif.message, entityType: 'TIMECARD' }
+            });
+          }
+        } catch (_) {}
+      }
+      return; // Never place non-order notifications into the bell
+    }
+
+    if (!isForActiveWorkspace(notif)) return; // Another workspace's order alert
+
     const stamped = {
       ...notif,
+      type: 'order',
       workspace_id: notifWorkspace(notif) || activeWorkspace(),
     };
     const isDuplicate = this.notifications.some(
@@ -120,10 +170,6 @@ class NotificationStore {
 
   /* ── Local (cross-session) Notifications ────────────────────────────────── */
 
-  /**
-   * Persist a notification to localStorage so SuperAdmin sees it even if they
-   * were not online when the event (e.g. late clock-in) occurred.
-   */
   addLocalNotification(notif) {
     try {
       this.addRealtimeNotification({ ...notif, local: true, read: false });
@@ -134,7 +180,13 @@ class NotificationStore {
 
   getLocalNotifications() {
     try {
-      return JSON.parse(safeGetStorage(LOCAL_NOTIF_KEY) || '[]');
+      const items = JSON.parse(safeGetStorage(LOCAL_NOTIF_KEY) || '[]');
+      // Strip any non-order notifications from localStorage so old staff alerts are permanently cleaned up
+      const orderItems = items.filter(n => String(n.type || '').toLowerCase() === 'order');
+      if (orderItems.length !== items.length) {
+        safeSetStorage(LOCAL_NOTIF_KEY, JSON.stringify(orderItems));
+      }
+      return orderItems;
     } catch {
       return [];
     }
@@ -151,8 +203,7 @@ class NotificationStore {
    * Call on login and after every fetchUnread.
    */
   hydrateLocalNotifications() {
-    // A workspace switch must not leave the previous workspace's entries in the
-    // bell: drop them first, then merge back only this workspace's.
+    // Drop any non-order notifications and any notification from another workspace
     this.notifications = this.notifications.filter(isForActiveWorkspace);
     this._mergeLocalIntoLive();
     this._notify();
@@ -185,14 +236,6 @@ class NotificationStore {
     }
   }
 
-  /**
-   * Merge persisted local notifications into the live list.
-   * Call on login and after every fetchUnread.
-   *
-   * Only the active workspace's entries are merged — the rest stay in
-   * localStorage and reappear when that workspace is opened again, instead of
-   * leaking Bar & Grill alerts into the Restaurant bell.
-   */
   _mergeLocalIntoLive() {
     const local = this.getLocalNotifications();
     for (const n of local) {

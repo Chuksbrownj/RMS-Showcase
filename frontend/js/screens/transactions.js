@@ -22,6 +22,7 @@ import { safeGetStorage } from '../utils/storage.js';
 
 let unsubscribe = null;
 let unsubscribeQueue = null;
+let txWorkspaceHandler = null;
 
 // Filter state
 let activeFilter = 'today';
@@ -98,8 +99,9 @@ export function mountTransactions(el) {
     }
     renderTransactions(el);
   };
-  window.removeEventListener('rms:workspace-changed', handleWorkspaceChange);
-  window.addEventListener('rms:workspace-changed', handleWorkspaceChange);
+  if (txWorkspaceHandler) { window.removeEventListener('rms:workspace-changed', txWorkspaceHandler); }
+  txWorkspaceHandler = handleWorkspaceChange;
+  window.addEventListener('rms:workspace-changed', txWorkspaceHandler);
 
   if (typeof transactionStore.fetchTransactions === 'function') {
     transactionStore.fetchTransactions().catch(() => {});

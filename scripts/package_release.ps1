@@ -52,6 +52,10 @@ Copy-Item $clientExePath -Destination (Join-Path $releaseDir "RMS-Client.exe") -
 # 4. Bundle Android Tablet / Handheld APK
 Write-Host "[4/6] Bundling Android APK (RMSWrapper)..." -ForegroundColor Yellow
 $apkCandidates = @(
+    "bin\RMS-SmartPOS-Latest.apk",
+    "bin\RMS-POS-Android.apk",
+    "RMSWrapper\bin\Release\net10.0-android\com.companyname.RMSWrapper-Signed.apk",
+    "RMSWrapper\bin\Release\net10.0-android\publish\com.companyname.RMSWrapper-Signed.apk",
     "bin\net10.0-android\publish\com.companyname.RMSWrapper-Signed.apk",
     "bin\net10.0-android\com.companyname.RMSWrapper-Signed.apk",
     "bin\net10.0-android\com.companyname.RMSWrapper.apk"

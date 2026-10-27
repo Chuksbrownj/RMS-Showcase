@@ -20,6 +20,7 @@ import { transactionStore } from '../transactionStore.js';
 import { settingsStore } from '../settingsStore.js';
 import { posStore } from '../posStore.js';
 import { kdsStore } from '../kdsStore.js';
+import { auditStore } from '../auditStore.js';
 import { ws } from '../ws.js';
 
 let currentWorkspace = '';
@@ -142,11 +143,20 @@ async function switchWorkspace(workspaceId) {
     }
     if (posStore) {
       if (typeof posStore.reloadWorkspaceState === 'function') {
-        try { posStore.reloadWorkspaceState(); } catch (err) { console.warn('[WS Switch] pos reload failed:', err); }
+        try { posStore.reloadWorkspaceState(targetWs); } catch (err) { console.warn('[WS Switch] pos reload failed:', err); }
+      }
+      if (typeof posStore.resetOrderState === 'function') {
+        try { posStore.resetOrderState(); } catch (err) { console.warn('[WS Switch] pos resetOrderState failed:', err); }
       }
       if (typeof posStore.syncFromBackend === 'function') {
         syncTasks.push((async () => { try { await posStore.syncFromBackend(); } catch (err) { console.warn('[WS Switch] pos sync failed:', err); } })());
       }
+    }
+
+    // Reload audit/shift state for the new workspace so each workspace's
+    // opening float and shift are completely isolated.
+    if (auditStore && typeof auditStore.reloadForWorkspace === 'function') {
+      try { auditStore.reloadForWorkspace(); } catch (err) { console.warn('[WS Switch] audit reload failed:', err); }
     }
 
     await Promise.allSettled(syncTasks);
