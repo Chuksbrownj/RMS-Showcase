@@ -1,4 +1,4 @@
-/**
+﻿/**
  * receiptPrinter.js — Shared Receipt Printing Utility
  * Generates formatted receipts for thermal printers and triggers browser print.
  * Non-blocking hidden iframe architecture prevents UI freeze and thread locking.
@@ -271,6 +271,24 @@ export async function printReceipt(orderData, workspaceId = null) {
       htmlSummary += `<tr><td style="text-align:left; padding:2px 0;">Item Discounts</td><td style="text-align:right; padding:2px 0;">${escapeReceiptHtml('-' + fmt(orderData.discountAmount))}</td></tr>`;
     }
     
+    const extraCharges = Array.isArray(orderData.extraCharges) ? orderData.extraCharges : [];
+    if (extraCharges.length > 0) {
+      for (const charge of extraCharges) {
+        if (!charge || !charge.name) continue;
+        let amt = Number(charge.amount) || 0;
+        if (charge.type === 'percent') {
+          amt = ((orderData.subtotal || 0) - (orderData.discountAmount || 0)) * (amt / 100);
+        }
+        if (amt > 0) {
+          lines.push(fmtRow(charge.name, amt));
+          addHtmlRow(charge.name, amt);
+        }
+      }
+    } else if (orderData.extraChargesTotal > 0) {
+      lines.push(fmtRow('Extra Charges / Fees', orderData.extraChargesTotal));
+      addHtmlRow('Extra Charges / Fees', orderData.extraChargesTotal);
+    }
+
     lines.push(divider);
     htmlSummary += `<tr><td colspan="2" style="border-bottom:1px dashed #000; padding:4px 0;"></td></tr>`;
 

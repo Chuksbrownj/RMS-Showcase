@@ -65,8 +65,9 @@ func (s *OrderService) CreateOrder(req models.CreateOrderRequest, taxRate float6
 		return nil, err
 	}
 
-	tax := round2(subtotal * s.taxRate)
-	total := round2(subtotal + tax)
+	tax := round2(subtotal * taxRate)
+	extraTotal := round2(req.ExtraChargesTotal)
+	total := round2(subtotal + tax + extraTotal)
 
 	var status models.OrderStatus = models.OrderStatusPending
 	var subTickets []models.SubTicket
@@ -76,29 +77,32 @@ func (s *OrderService) CreateOrder(req models.CreateOrderRequest, taxRate float6
 		orderNumber = 101 // Fallback
 	}
 
-	if req.OrderType == "WALK_IN" {
+	if req.OrderType == "WALK_IN" || req.OrderType == "DELIVERY" {
 		status = models.OrderStatusFulfilled
 	} else {
 		subTickets = s.splitIntoSubTickets(orderID, req.WorkspaceID, req.TableID, req.TableLabel, orderNumber, resolvedItems, now)
 	}
 
 	order := &models.MasterOrder{
-		OrderID:     orderID,
-		OrderNumber: orderNumber,
-		OrderType:   req.OrderType,
-		WorkspaceID: req.WorkspaceID,
-		Source:      req.Source,
-		TableID:     req.TableID,
-		TableLabel:  req.TableLabel,
-		Guests:      req.Guests,
-		WaiterName:  req.WaiterName,
-		Items:       resolvedItems,
-		SubTickets:  subTickets,
-		Subtotal:    subtotal,
-		Tax:         tax,
-		Total:       total,
-		Status:      status,
-		CreatedAt:   now,
+		OrderID:           orderID,
+		OrderNumber:       orderNumber,
+		OrderType:         req.OrderType,
+		WorkspaceID:       req.WorkspaceID,
+		Source:            req.Source,
+		TableID:           req.TableID,
+		TableLabel:        req.TableLabel,
+		Guests:            req.Guests,
+		WaiterName:        req.WaiterName,
+		Items:             resolvedItems,
+		SubTickets:        subTickets,
+		Subtotal:          subtotal,
+		Tax:               tax,
+		ExtraCharges:      req.ExtraCharges,
+		ExtraChargesTotal: extraTotal,
+		Total:             total,
+		Status:            status,
+		ServerNotes:       req.ServerNotes,
+		CreatedAt:         now,
 	}
 
 	return order, nil
@@ -163,7 +167,7 @@ func (s *OrderService) AppendItemsToOrder(order *models.MasterOrder, reqItems []
 
 	order.Subtotal = round2(order.Subtotal + addedSubtotal)
 	order.Tax = round2(order.Subtotal * taxRate)
-	order.Total = round2(order.Subtotal + order.Tax)
+	order.Total = round2(order.Subtotal + order.Tax + order.ExtraChargesTotal)
 
 	return order, newSubTickets, nil
 }
@@ -242,7 +246,7 @@ func (s *OrderService) UpdateOrderItems(order *models.MasterOrder, newItems []mo
 
 	order.Subtotal = round2(newSubtotal)
 	order.Tax = round2(order.Subtotal * taxRate)
-	order.Total = round2(order.Subtotal + order.Tax)
+	order.Total = round2(order.Subtotal + order.Tax + order.ExtraChargesTotal)
 
 	return order, newSubTickets, diffItems, nil
 }

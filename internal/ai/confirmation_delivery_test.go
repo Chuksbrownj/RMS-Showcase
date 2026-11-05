@@ -59,7 +59,7 @@ func TestSingleWaitingGuestIsFound(t *testing.T) {
 	phone := "2348000000304"
 	seedIncoming(t, db, phone, time.Now().Unix(), "yes go ahead")
 
-	got, reason := resolveGuestForOrder(db)
+	got, reason := ResolveGuestForOrder(db)
 	if got != phone {
 		t.Errorf("the single waiting guest should be found, got %q (%s)", got, reason)
 	}
@@ -76,7 +76,7 @@ func TestAnsweredConversationIsNotAWaitingGuest(t *testing.T) {
 	seedIncoming(t, db, phone, now-10, "what do you have?")
 	seedAssistantReply(t, db, phone, now-5)
 
-	got, _ := resolveGuestForOrder(db)
+	got, _ := ResolveGuestForOrder(db)
 	if got == phone {
 		t.Error("a conversation the assistant already replied to is not waiting for an answer")
 	}
@@ -87,7 +87,7 @@ func TestAnsweredConversationIsNotAWaitingGuest(t *testing.T) {
 func TestNoWaitingGuestMeansNoGuess(t *testing.T) {
 	_, db := newHandoverTestApp(t)
 
-	got, reason := resolveGuestForOrder(db)
+	got, reason := ResolveGuestForOrder(db)
 	if got != "" {
 		t.Errorf("with no waiting guest the server must not pick one, got %q", got)
 	}
@@ -106,7 +106,7 @@ func TestTwoWaitingGuestsMeansNoGuess(t *testing.T) {
 	seedIncoming(t, db, "2348000000301", now, "go ahead")
 	seedIncoming(t, db, "2348000000302", now-1, "go ahead")
 
-	got, reason := resolveGuestForOrder(db)
+	got, reason := ResolveGuestForOrder(db)
 	if got != "" {
 		t.Errorf("with two guests waiting the server must not choose, got %q", got)
 	}
@@ -125,7 +125,7 @@ func TestOldUnansweredThreadIsTooOld(t *testing.T) {
 	stale := time.Now().Unix() - int64(ConfirmWindow.Seconds()) - 600
 	seedIncoming(t, db, phone, stale, "hello?")
 
-	got, _ := resolveGuestForOrder(db)
+	got, _ := ResolveGuestForOrder(db)
 	if got != "" {
 		t.Errorf("a thread from hours ago must not claim a new order, got %q", got)
 	}

@@ -4,45 +4,31 @@
       "0000": [
         "rms-logo.png"
       ]
+    },
+    "#1": {
+      "0000": [
+        "rms-logo.png"
+      ]
     }
   },
   "RT_VERSION": {
-    "VS_VERSION_INFO": {
+    "#1": {
       "0000": {
-        "FixedFileInfo": {
-          "FileVersion": {
-            "Major": 1,
-            "Minor": 0,
-            "Patch": 0,
-            "Build": 0
-          },
-          "ProductVersion": {
-            "Major": 1,
-            "Minor": 0,
-            "Patch": 0,
-            "Build": 0
-          },
-          "FileFlagsMask": "3f",
-          "FileFlags ": "00",
-          "FileOS": "040004",
-          "FileType": "01",
-          "FileSubType": "00"
+        "fixed": {
+          "file_version": "1.0.0.0",
+          "product_version": "1.0.0.0"
         },
-        "StringFileInfo": {
-          "Comments": "",
-          "CompanyName": "RMS",
-          "FileDescription": "RMS Client",
-          "FileVersion": "1.0.0.0",
-          "InternalName": "rms-client",
-          "LegalCopyright": "2026 RMS",
-          "OriginalFilename": "rms-client.exe",
-          "ProductName": "RMS Client",
-          "ProductVersion": "1.0.0.0"
-        },
-        "VarFileInfo": {
-          "Translation": {
-            "LangID": "0409",
-            "CharsetID": "04B0"
+        "info": {
+          "0409": {
+            "Comments": "RMS smart thin client",
+            "CompanyName": "RMS",
+            "FileDescription": "RMS Client",
+            "FileVersion": "1.0.0.0",
+            "InternalName": "rms-client",
+            "LegalCopyright": "2026 RMS",
+            "OriginalFilename": "RMS-Client.exe",
+            "ProductName": "RMS Client",
+            "ProductVersion": "1.0.0.0"
           }
         }
       }

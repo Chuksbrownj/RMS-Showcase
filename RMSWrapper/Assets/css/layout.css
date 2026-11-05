@@ -488,9 +488,9 @@
 .split-pane { display: flex; height: 100%; overflow: hidden; position: relative; }
 .split-pane__left  { flex: 1; min-width: 320px; overflow-y: auto; padding: var(--sp-container-margin); }
 .split-pane__right {
-  width: var(--pos-cart-width, 400px);
-  min-width: 300px;
-  max-width: 650px;
+  width: var(--pos-cart-width, 480px);
+  min-width: 280px;
+  max-width: 750px;
   flex-shrink: 0;
   background: var(--color-surface-container-low);
   border-left: 1px solid var(--color-surface-container-high);
@@ -502,9 +502,9 @@
 
 /* ---- POS Cart Resizer (Draggable Edge) ---- */
 .pos-cart-resizer {
-  width: 18px;
-  margin-left: -9px;
-  margin-right: -9px;
+  width: 32px;          /* wider for easier touch on tablets */
+  margin-left: -16px;
+  margin-right: -16px;
   cursor: col-resize;
   z-index: 50;
   display: flex;
@@ -939,10 +939,10 @@ html[data-device="touch"] .cfd-fade-in {
   .header-with-sidebar { margin-left: 64px !important; width: calc(100% - 64px) !important; }
   .split-pane__left { flex: 1; min-width: 280px; }
   .split-pane__right {
-    width: var(--pos-cart-width, 360px);
-    flex: 0 0 var(--pos-cart-width, 360px);
+    width: var(--pos-cart-width, 480px);
+    flex: 0 0 var(--pos-cart-width, 480px);
     min-width: 280px;
-    max-width: 580px;
+    max-width: 750px;
   }
   .pos-cart-resizer { display: flex !important; }
 }
@@ -1060,10 +1060,10 @@ html[data-device="touch"] .cfd-fade-in {
 
   /* POS layout for tablet */
   .split-pane__right {
-    width: var(--pos-cart-width, 360px);
-    flex: 0 0 var(--pos-cart-width, 360px);
+    width: var(--pos-cart-width, 480px);
+    flex: 0 0 var(--pos-cart-width, 480px);
     min-width: 280px;
-    max-width: 580px;
+    max-width: 750px;
   }
   .pos-cart-resizer { display: flex !important; }
 }
@@ -1849,7 +1849,9 @@ body.cart-drawer-open .mobile-backdrop {
 }
 
 .ptr-icon--spinning {
-  animation: ptr-spin 0.75s linear infinite !important;
+  /* Finite safety cap: JS removes the class as soon as refresh completes, but
+     if a script error ever prevents that, the icon must not spin forever. */
+  animation: ptr-spin 0.75s linear 6 !important;
 }
 
 /* ==========================================================================

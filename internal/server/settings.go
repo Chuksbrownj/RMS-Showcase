@@ -11,6 +11,7 @@ import (
 	"github.com/gofiber/fiber/v2"
 
 	"github.com/officialmsc/rms/internal/cfd"
+	"github.com/officialmsc/rms/internal/cloudflared"
 	"github.com/officialmsc/rms/internal/database"
 	"github.com/officialmsc/rms/internal/middleware"
 	wshub "github.com/officialmsc/rms/internal/websocket"
@@ -25,6 +26,38 @@ func NewSettingsHandler(db database.DB, hub *wshub.Hub) *SettingsHandler {
 	return &SettingsHandler{db: db, hub: hub}
 }
 
+// withRuntimeSettings overlays values that are owned by the running process
+// (the live sync flag and the current Quick Tunnel URL) so the UI never shows a
+// stale persisted value after a restart.
+func (h *SettingsHandler) withRuntimeSettings(settings map[string]interface{}) map[string]interface{} {
+	if settings == nil {
+		settings = make(map[string]interface{})
+	}
+
+	// Use a narrow optional interface rather than the wide database.DB one:
+	// several handler tests use a mock that embeds a nil DB, and calling a
+	// promoted method on it would panic.
+	syncEnabled := true
+	if state, ok := h.db.(interface{ SyncEnabledState() bool }); ok {
+		syncEnabled = state.SyncEnabledState()
+	} else if raw, ok := settings["cloud_sync_enabled"].(bool); ok {
+		syncEnabled = raw
+	}
+	settings["cloud_sync_enabled"] = syncEnabled
+
+	// The tunnel URL is owned by the running cloudflared process. Overwrite the
+	// persisted value even when empty: showing a URL from a previous process is
+	// worse than showing "starting...", because users copy it and it 404s.
+	tunnelURL := cloudflared.CurrentURL()
+	settings["remoteAccessUrl"] = tunnelURL
+
+	if global, ok := settings["global"].(map[string]interface{}); ok {
+		global["cloud_sync_enabled"] = syncEnabled
+		global["remoteAccessUrl"] = tunnelURL
+	}
+	return settings
+}
+
 // getLocalIP attempts to find the true physical IPv4 address of the host machine,
 // explicitly filtering out loopback and common virtual interfaces.
 func getLocalIP() string {
@@ -37,17 +70,17 @@ func getLocalIP() string {
 		if i.Flags&net.FlagUp == 0 || i.Flags&net.FlagLoopback != 0 {
 			continue
 		}
-		
+
 		name := strings.ToLower(i.Name)
 		// Filter out common virtual adapters
-		if strings.Contains(name, "vethernet") || 
-		   strings.Contains(name, "wsl") || 
-		   strings.Contains(name, "virtual") || 
-		   strings.Contains(name, "vmware") || 
-		   strings.Contains(name, "vbox") || 
-		   strings.Contains(name, "docker") || 
-		   strings.Contains(name, "tailscale") || 
-		   strings.Contains(name, "zerotier") {
+		if strings.Contains(name, "vethernet") ||
+			strings.Contains(name, "wsl") ||
+			strings.Contains(name, "virtual") ||
+			strings.Contains(name, "vmware") ||
+			strings.Contains(name, "vbox") ||
+			strings.Contains(name, "docker") ||
+			strings.Contains(name, "tailscale") ||
+			strings.Contains(name, "zerotier") {
 			continue
 		}
 
@@ -103,7 +136,7 @@ func (h *SettingsHandler) GetSettings(c *fiber.Ctx) error {
 	settings["workspace_scope"] = scopeWorkspace
 	settings["is_global_view"] = scopeWorkspace == ""
 
-	return c.JSON(settings)
+	return c.JSON(h.withRuntimeSettings(settings))
 }
 
 // UpdateSettings stores settings with workspace-prefix for workspace-specific keys.
@@ -165,7 +198,7 @@ func (h *SettingsHandler) UpdateSettings(c *fiber.Ctx) error {
 	// Compare payload with currentSettings to find actual modifications
 	var changedKeys []string
 	var auditKeys []string
-	
+
 	// Keys that shouldn't spam the audit log (frequent automated syncs)
 	ignoredAuditKeys := map[string]bool{
 		"rms_pos_data":     true,
@@ -195,14 +228,14 @@ func (h *SettingsHandler) UpdateSettings(c *fiber.Ctx) error {
 		if actor == "" {
 			actor = "System"
 		}
-		
+
 		detailsMap := map[string]interface{}{
-			"module": "System [Settings]",
+			"module":        "System [Settings]",
 			"target_entity": "Global POS Config",
-			"keys": auditKeys,
+			"keys":          auditKeys,
 		}
 		detailsBytes, _ := json.Marshal(detailsMap)
-		
+
 		go h.db.RecordAuditLog(scope.UserID, actor, scopeWorkspace, "SETTINGS_CHANGED", string(detailsBytes), "HIGH")
 	}
 
@@ -220,10 +253,11 @@ func (h *SettingsHandler) UpdateSettings(c *fiber.Ctx) error {
 	if err == nil {
 		updatedSettings["workspace_scope"] = scopeWorkspace
 		updatedSettings["is_global_view"] = scopeWorkspace == ""
+		updatedSettings = h.withRuntimeSettings(updatedSettings)
 		return c.JSON(fiber.Map{
-			"status": "success",
+			"status":          "success",
 			"workspace_scope": scopeWorkspace,
-			"settings": updatedSettings,
+			"settings":        updatedSettings,
 		})
 	}
 

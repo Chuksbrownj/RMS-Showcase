@@ -81,9 +81,17 @@ func Register(app *fiber.App) {
 		EnableStackTrace: true,
 	}))
 
+	// Android WebView fetches from appassets.androidplatform.net to a private
+	// LAN address are subject to Chrome's Private Network Access preflight.
+	// Without this header the request never reaches Fiber even though CORS is *.
+	app.Use(func(c *fiber.Ctx) error {
+		c.Set("Access-Control-Allow-Private-Network", "true")
+		return c.Next()
+	})
+
 	app.Use(cors.New(cors.Config{
 		AllowOrigins: "*",
 		AllowMethods: "GET,POST,PUT,PATCH,DELETE,OPTIONS",
-		AllowHeaders: "Origin,Content-Type,Authorization,X-Request-ID,X-Workspace-ID",
+		AllowHeaders: "Origin,Content-Type,Authorization,X-Request-ID,X-Workspace-ID,Access-Control-Request-Private-Network",
 	}))
 }

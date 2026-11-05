@@ -52,6 +52,7 @@ cmd/native/binaries/zk9500/target/
 rms_local.db
 rms_local.db-*
 rms.db
+rms.db-*
 cgo/lib/*.so
 cgo/lib/*.dylib
 cgo/lib/*.dll

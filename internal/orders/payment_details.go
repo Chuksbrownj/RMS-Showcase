@@ -61,6 +61,10 @@ func (p PaymentDetails) Lines() []string {
 // (settingsByWorkspace.BAR_GRILL.bankDetails) — and staff have used both over
 // the years. Reading only one means the details silently vanish for anyone whose
 // workspace was set up the other way, so both are consulted, flat first.
+func PaymentDetailsForWorkspace(db database.DB, workspaceID string) PaymentDetails {
+	return paymentDetailsForWorkspace(db, workspaceID)
+}
+
 func paymentDetailsForWorkspace(db database.DB, workspaceID string) PaymentDetails {
 	var out PaymentDetails
 	if db == nil || strings.TrimSpace(workspaceID) == "" {

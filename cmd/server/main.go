@@ -1,4 +1,4 @@
-package main
+﻿package main
 
 import (
 	"embed"
@@ -162,6 +162,7 @@ func main() {
 
 	authHandler := server.NewAuthHandler(db, biometricSvc, hub)
 	printerHandler := server.NewPrinterHandler(pRouter, db)
+	go printerHandler.StartPrintRetryWorker()
 	xprinterHandler := server.NewXprinterHandler(pRouter)
 
 	dashboardHandler := dashboard.NewHandler(db)
@@ -245,6 +246,7 @@ func main() {
 	})
 
 	diagnosticHandler := server.NewDiagnosticHandler(db)
+	diagnosticHandler.SetHub(hub)
 	aiHandler := ai.NewAIHandler(db)
 
 	licenseSvc, err := license.NewService(db.RawDB())
@@ -264,11 +266,33 @@ func main() {
 	if ts := tunnelSup.Status(); ts.AccessURL != "" {
 		log.Printf("[TUNNEL] access link: %s", ts.AccessURL)
 		log.Printf("[TUNNEL] private tunnel: %s", ts.PrivateTunnel)
-		discServer.SetTunnelURL(ts.AccessURL)
 	}
+	// Advertise every usable route so clients can pick LAN first, then the
+	// token-gated LAN-only uj-peer proxy, then the public Cloudflare Quick
+	// Tunnel. The peer host is rewritten per request to the interface facing
+	// the caller, and its token is preserved.
+	updateDiscoveryURLs := func() {
+		if ts := tunnelSup.Status(); ts.Enabled && ts.AccessURL != "" {
+			discServer.SetPeerURL(ts.AccessURL)
+		} else {
+			discServer.SetPeerURL("")
+		}
+		discServer.SetCloudflareURL(cfSup.GetURL())
+	}
+	updateDiscoveryURLs()
 	if err := discServer.Start(); err != nil {
 		log.Printf("[DISCOVERY] Warning: %v", err)
 	}
+	// Keep the beacon current, especially for ephemeral quick tunnels that
+	// receive a new hostname after every restart. Clear dead URLs so clients
+	// do not keep retrying stale links.
+	go func() {
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			updateDiscoveryURLs()
+		}
+	}()
 
 	serverErrors := make(chan error, 1)
 	go func() {

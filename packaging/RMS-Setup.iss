@@ -18,7 +18,7 @@ AppPublisher={#MyAppPublisher}
 DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 UninstallDisplayIcon={app}\{#MyAppExeName}
-; SetupIconFile=..\frontend\favicon.ico
+SetupIconFile=..\winres\APP_0000.ico
 
 ; Output Settings
 OutputDir=..\release
@@ -70,7 +70,7 @@ Source: "..\bin\.env"; DestDir: "{app}"; Flags: ignoreversion onlyifdoesntexist;
 Source: "..\bin\xprinter.exe"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\bin\cloudflared.exe"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 ; WhatsApp sidecar if present
-Source: "..\bin\whatsapp_agent\*"; DestDir: "{app}\whatsapp_agent"; Components: main_station standalone; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist; Excludes: "*.log,*.log.*,*.deepseek-broken"
+Source: "..\bin\whatsapp_agent\*"; DestDir: "{app}\whatsapp_agent"; Components: main_station standalone; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist; Excludes: "*.log,*.log.*,*.deepseek-broken,auth_info_*"
 Source: "..\bin\whatsapp-agent-desktop.exe"; DestDir: "{app}"; Components: main_station standalone; Flags: ignoreversion skipifsourcedoesntexist
 
 [Icons]
@@ -91,6 +91,17 @@ Name: "{commonstartup}\RMS POS Main Station"; Filename: "{app}\RMS-NATIVE.exe"; 
 Name: "{commonstartup}\RMS POS Standalone"; Filename: "{app}\rms-native-standalone.exe"; Tasks: autostart; Components: standalone
 
 [Run]
+; Allow LAN clients/tablets to reach the server and its UDP discovery beacon
+; without a Windows Firewall prompt. Rules are limited to private/domain
+; networks; the RMS port is never opened on the public profile.
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""RMS Main Station TCP"""; Flags: runhidden; Components: main_station or standalone
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""RMS Discovery UDP"""; Flags: runhidden; Components: main_station or standalone
+Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""RMS Main Station TCP"" dir=in action=allow protocol=TCP localport=8080 profile=private,domain"; Flags: runhidden; Components: main_station or standalone
+Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""RMS Discovery UDP"" dir=in action=allow protocol=UDP localport=8089 profile=private,domain"; Flags: runhidden; Components: main_station or standalone
 Filename: "{app}\RMS-NATIVE.exe"; Description: "Launch RMS Main Station now"; Flags: nowait postinstall skipifsilent; Components: main_station
 Filename: "{app}\rms-native-standalone.exe"; Description: "Launch RMS Standalone now"; Flags: nowait postinstall skipifsilent unchecked; Components: standalone
 Filename: "{app}\RMS-Client.exe"; Description: "Launch RMS Remote Client now"; Flags: nowait postinstall skipifsilent unchecked; Components: client
+
+[UninstallRun]
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""RMS Main Station TCP"""; Flags: runhidden; Components: main_station or standalone
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""RMS Discovery UDP"""; Flags: runhidden; Components: main_station or standalone

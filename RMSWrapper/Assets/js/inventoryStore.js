@@ -442,11 +442,13 @@ class InventoryStore {
 
       const explicitPg = (i.productGroup || i.product_group || '').toUpperCase();
       if (explicitPg === 'RAW_INGREDIENTS') return false;
+      const entity = (i.entity || i.entity_id || '').toUpperCase();
+      const sku = (i.sku || '').toUpperCase();
+      const id = String(i.id || i.item_id || '').toLowerCase();
       // STANDARD / EXCLUSIVE items appear in all workspace POS views
-      if (explicitPg === 'STANDARD' || explicitPg === 'EXCLUSIVE') return true;
+      if (explicitPg === 'STANDARD' || explicitPg === 'EXCLUSIVE' || entity === 'KITCHEN' || sku.startsWith('EXCL-') || id.startsWith('exclusive_')) return true;
 
       const pg = explicitPg || (this.getProductGroup(i) || '').toUpperCase();
-      const entity = (i.entity || i.entity_id || '').toUpperCase();
       const itemWs = (i.workspace_id || i.workspace || '').toUpperCase();
 
       // Explicit workspace ID match
@@ -474,13 +476,17 @@ class InventoryStore {
    * Maps entity to product group if not explicitly set.
    */
   getProductGroup(item) {
+    if (!item) return 'STANDARD';
+    const entity = (item.entity || item.entity_id || '').toUpperCase();
+    const sku = (item.sku || '').toUpperCase();
+    const id = String(item.id || item.item_id || '').toLowerCase();
+    if (entity === 'KITCHEN' || sku.startsWith('EXCL-') || id.startsWith('exclusive_')) return 'STANDARD';
     if (item.productGroup) return item.productGroup;
     if (item.product_group) return item.product_group;
     // Fallback: infer from entity
-    if (item.entity === 'RESTAURANT') return 'FOOD';
-    if (item.entity === 'BAR') return 'BAR';
-    if (item.entity === 'GRILL') return 'GRILL';
-    if (item.entity === 'KITCHEN') return 'STANDARD';
+    if (entity === 'RESTAURANT') return 'FOOD';
+    if (entity === 'BAR') return 'BAR';
+    if (entity === 'GRILL') return 'GRILL';
     return 'STANDARD';
   }
 
@@ -533,6 +539,7 @@ class InventoryStore {
       item_id: rec.item_id,
       entity: rec.entity_id,
       productGroup: rec.product_group || '',
+      product_group: rec.product_group || '',
       name: rec.name,
       quantity: rec.quantity,
       uom: rec.unit,

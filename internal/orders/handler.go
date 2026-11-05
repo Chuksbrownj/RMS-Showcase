@@ -290,6 +290,11 @@ func (h *Handler) UpdateOrderItems(c *fiber.Ctx) error {
 		}
 	}
 
+	if req.ExtraCharges != nil || req.ExtraChargesTotal > 0 {
+		order.ExtraCharges = req.ExtraCharges
+		order.ExtraChargesTotal = req.ExtraChargesTotal
+	}
+
 	updatedOrder, _, diffItems, err := h.service.UpdateOrderItems(order, req.Items, getTaxRate(h.db, string(order.WorkspaceID)))
 	if err != nil {
 		return fiber.NewError(fiber.StatusUnprocessableEntity, err.Error())
@@ -512,6 +517,65 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 	// and the guest got nothing but silence.
 	requestedTable := strings.TrimSpace(req.TableID)
 
+	// AI Delivery & Walk-In / Takeaway parsing:
+	// The agent's request struct is {items, table} and has no separate order_type
+	// or delivery_address field, so it passes "Delivery: <address>" for delivery
+	// or "Restaurant Walk-in" / "Bar & Grill Walk-in" for on-site walk-in.
+	aiHandledOrderType := false
+	if isAIRequest(c) && requestedTable == "" &&
+		strings.TrimSpace(req.Venue) == "" &&
+		strings.TrimSpace(req.Workspace) == "" &&
+		strings.TrimSpace(req.OrderType) == "" {
+		return fiber.NewError(fiber.StatusBadRequest,
+			"cannot place this order yet because the \"table\" field was left empty. "+
+				"FOLLOW THESE RULES: "+
+				"1) If the guest chose DELIVERY (outside the business premises): NEVER ask whether they are in the Restaurant or at Bar & Grill! "+
+				"If they already gave a FULL delivery address in this chat (house or plot number, street, area, and the nearest landmark), call create_order right now with \"table\" set to \"Delivery: <their full address>\". "+
+				"If the address is missing or incomplete, ask ONLY for the missing parts of the delivery address (do NOT ask for Restaurant or Bar & Grill) and tell them the delivery fee will be added to the bill before payment, then call create_order with \"table\" set to \"Delivery: <their full address>\". "+
+				"2) If the guest is DINE-IN on the premises: ask whether they are in the Restaurant or at Bar & Grill and their table number, then set \"table\" to \"Restaurant table <N>\" or \"Bar & Grill table <N>\". "+
+				"3) If the guest is WALK-IN / TAKEAWAY on the premises: ask whether they are at the Restaurant or Bar & Grill, then set \"table\" to \"Restaurant Walk-in\" or \"Bar & Grill Walk-in\".")
+	}
+	if isAIRequest(c) && requestedTable != "" {
+		if aiType, aiAddr, matched := parseAIDeliveryOrTakeaway(requestedTable); matched {
+			aiHandledOrderType = true
+			if aiType == "DELIVERY" {
+				if aiAddr == "" {
+					return fiber.NewError(fiber.StatusBadRequest,
+						"cannot place this delivery order yet: no delivery address was given. "+
+							"Do NOT ask whether the guest is in the Restaurant or at Bar & Grill (delivery is outside the business premises). "+
+							"Ask ONLY for the guest's FULL delivery address now: house or plot number, street, area, and the nearest landmark. "+
+							"Tell them the delivery fee will be added to the bill before payment. "+
+							"Once they give the full address, place the order again with the table field set to \"Delivery: <full address>\".")
+				}
+				if !deliveryAddressLooksComplete(aiAddr) {
+					return fiber.NewError(fiber.StatusBadRequest,
+						"cannot place this delivery order yet: the delivery address is incomplete. "+
+							"Ask the guest for their FULL delivery address, including house or plot number, street, area, and the nearest landmark. "+
+							"Do NOT ask whether they are in the Restaurant or at Bar & Grill. "+
+							"Then place the order again with the table field set to \"Delivery: <full address>\".")
+				}
+				venueKnown = true
+				req.OrderType = "DELIVERY"
+				req.TableID = ""
+				req.Table = ""
+				req.TableLabel = "Delivery: " + aiAddr
+				if req.ServerNotes == "" {
+					req.ServerNotes = "Delivery Address: " + aiAddr
+				} else if !strings.Contains(req.ServerNotes, aiAddr) {
+					req.ServerNotes += " | Delivery Address: " + aiAddr
+				}
+			} else if aiType == "WALK_IN" {
+				venueKnown = true
+				req.OrderType = "WALK_IN"
+				req.TableID = ""
+				req.Table = ""
+				if req.TableLabel == "" {
+					req.TableLabel = "Takeout"
+				}
+			}
+		}
+	}
+
 	// Strip the side of the house off the front of the table field.
 	//
 	// The agent is told to write "Bar & Grill table 2" because its request
@@ -519,11 +583,13 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 	// name, so "Restaurant table Q" has to become "Q" before it can be matched
 	// against a real table — otherwise no lettered or named table resolves and
 	// every guest who gives one gets a refusal.
-	req.TableID = stripVenuePrefix(req.TableID)
-	req.Table = stripVenuePrefix(req.Table)
+	if !aiHandledOrderType {
+		req.TableID = stripVenuePrefix(req.TableID)
+		req.Table = stripVenuePrefix(req.Table)
 
-	if tblNum, err := strconv.Atoi(req.TableID); err == nil {
-		req.TableID = fmt.Sprintf("tbl_%02d", tblNum)
+		if tblNum, err := strconv.Atoi(req.TableID); err == nil {
+			req.TableID = fmt.Sprintf("tbl_%02d", tblNum)
+		}
 	}
 
 	// AI Compatibility: the agent speaks in human table labels ("Table 2",
@@ -595,7 +661,11 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		}
 	}
 
-	isWalkInTable := strings.HasPrefix(strings.ToLower(req.TableID), "walk-in") || strings.ToLower(req.TableID) == "takeout"
+	isWalkInTable := strings.HasPrefix(strings.ToLower(req.TableID), "walk-in") ||
+		strings.HasPrefix(strings.ToLower(req.TableID), "walk in") ||
+		strings.ToLower(req.TableID) == "takeout" ||
+		strings.ToLower(req.TableID) == "takeaway" ||
+		(strings.ToLower(req.TableID) == "delivery" && req.OrderType != "DINE_IN")
 
 	// A guest who is not sitting anywhere still gets a table field, because the
 	// agent's request struct has nowhere else to put it: it writes
@@ -606,8 +676,15 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 	// errored out" — a 500 for a completely ordinary takeaway. Clearing it puts
 	// the order on the walk-in path, which is what was meant.
 	if isWalkInTable {
+		isDeliv := strings.ToLower(req.TableID) == "delivery" || req.OrderType == "DELIVERY"
 		req.TableID = ""
-		req.TableLabel = "Takeout"
+		if isDeliv {
+			if req.TableLabel == "" {
+				req.TableLabel = "Delivery"
+			}
+		} else {
+			req.TableLabel = "Takeout"
+		}
 	}
 
 	// The agent's request struct is `{items, table}` — it never sends
@@ -712,13 +789,19 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 	// send an idempotency key, so its tool loop re-issuing create_order would
 	// otherwise create a second bill for the same conversation.
 	aiDedupeKey := ""
-	if isAIRequest(c) && req.IdempotencyKey == "" && req.TableID != "" {
-		aiDedupeKey = aiOrderSignature(&req) + "@" + req.TableID
-		if handled, err := h.dedupeRepeatedAIOrder(c, &req, aiDedupeKey); handled {
-			if err != nil {
-				return err
+	if isAIRequest(c) && req.IdempotencyKey == "" {
+		dedupeTarget := req.TableID
+		if dedupeTarget == "" && req.OrderType == "DELIVERY" && req.TableLabel != "" {
+			dedupeTarget = req.TableLabel
+		}
+		if dedupeTarget != "" {
+			aiDedupeKey = aiOrderSignature(&req) + "@" + dedupeTarget
+			if handled, err := h.dedupeRepeatedAIOrder(c, &req, aiDedupeKey); handled {
+				if err != nil {
+					return err
+				}
+				return nil
 			}
-			return nil
 		}
 	}
 
@@ -729,7 +812,7 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 	// terminal's pending bills, or nowhere they look, while the customer is told it
 	// is on its way. Most of the menu is sold from both sides, so there is often
 	// nothing to infer from — which makes holding the order the only honest option.
-	if isAIRequest(c) && !venueKnown {
+	if isAIRequest(c) && !venueKnown && req.OrderType != "DELIVERY" && req.OrderType != "WALK_IN" {
 		return fiber.NewError(fiber.StatusBadRequest,
 			"cannot place this order yet: I do not know whether the guest is in the Restaurant or at Bar & Grill. "+
 				"Ask the guest which side they are on, then place the order again with \"venue\" set to RESTAURANT or BAR_GRILL. "+
@@ -737,7 +820,8 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 	}
 
 	// An order may only contain items that side of the house actually sells.
-	if err := h.validateItemsForWorkspace(&req); err != nil {
+	if err := h.validateItemsForWorkspace(&req, isAIRequest(c)); err != nil {
+		log.Printf("[AI-ORDER] CreateOrder validation error: %v, table=%q, items=%+v", err, requestedTable, req.Items)
 		return err
 	}
 
@@ -756,7 +840,19 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 	// Only an unpaid order is extended. Once staff settle the bill, the next
 	// drink is a new round, and a new number is right.
 	if isAIRequest(c) {
-		if open, found := h.openOrderForTable(req.TableID, string(req.WorkspaceID)); found {
+		open, found := h.openOrderForTable(req.TableID, string(req.WorkspaceID))
+		if !found && req.OrderType == "DELIVERY" && req.TableLabel != "" {
+			open, found = h.openOrderForDelivery(req.TableLabel, string(req.WorkspaceID))
+		}
+		if !found {
+			var stagedErr error
+			open, found, stagedErr = h.openStagedOrderForAI(c, &req)
+			if stagedErr != nil {
+				// Order exists but is finalised (receipt printed) — tell the guest.
+				return fiber.NewError(fiber.StatusConflict, stagedErr.Error())
+			}
+		}
+		if found {
 			desired := aiTargetItems(open.Items, req.Items)
 			if len(desired) == 0 {
 				return fiber.NewError(fiber.StatusBadRequest,
@@ -764,7 +860,11 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 			}
 
 			before := totalsByItem(open.Items)
-			updated, _, diff, err := h.service.UpdateOrderItems(open, desired, getTaxRate(h.db, string(req.WorkspaceID)))
+			openWS := string(open.WorkspaceID)
+			if openWS == "" {
+				openWS = string(req.WorkspaceID)
+			}
+			updated, _, diff, err := h.service.UpdateOrderItems(open, desired, getTaxRate(h.db, openWS))
 			if err != nil {
 				return fiber.NewError(fiber.StatusUnprocessableEntity, err.Error())
 			}
@@ -785,6 +885,12 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 	order, err := h.service.CreateOrder(req, getTaxRate(h.db, string(req.WorkspaceID)))
 	if err != nil {
 		return fiber.NewError(fiber.StatusUnprocessableEntity, err.Error())
+	}
+	if isAIRequest(c) {
+		// Every WhatsApp order - delivery, dine-in and walk-in - is prepaid.
+		// Stage it: do NOT send it to KDS, the printer, dispatch, or active
+		// bills until staff confirm the payment.
+		order.Status = models.OrderStatusStaged
 	}
 
 	if scope != nil {
@@ -829,7 +935,9 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 				}
 			}
 		}
-		h.dispatchAIOrderToKitchen(order)
+		if order.Status != models.OrderStatusStaged {
+			h.dispatchAIOrderToKitchen(order)
+		}
 	}
 
 	if !req.DeferInventory {
@@ -850,6 +958,13 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		h.hub.BroadcastNotification(incomingNotif, "")
 	} else {
 		log.Printf("[ORDER] Failed to persist incoming order notification: %v", err)
+	}
+
+	if isAIRequest(c) && order.Status == models.OrderStatusStaged {
+		guestPhone := ai.LinkStagedOrderToGuest(h.db, order.OrderID)
+		if guestPhone != "" {
+			log.Printf("[ORDER] staged order %s linked to conversation %s", order.OrderID, guestPhone)
+		}
 	}
 
 	responseMap := h.orderForCaller(order, scope)
@@ -906,7 +1021,9 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 	// guest waiting at a table with their order on the kitchen screen and no
 	// bill to settle is the worst outcome this system can produce, and the
 	// broadcast is what closes it.
-	h.announceOrderChanged(order, "created")
+	if order.Status != models.OrderStatusStaged {
+		h.announceOrderChanged(order, "created")
+	}
 
 	c.Set("Content-Type", "application/json")
 	return c.Status(fiber.StatusCreated).Send(responseBytes)
@@ -920,6 +1037,19 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 // VAT) is derived on the server and a half-correct local patch would drift out
 // of step with the bill — which is the one number a guest is about to be
 // charged.
+func (h *Handler) DispatchAIOrderToKitchen(order *models.MasterOrder) {
+	h.dispatchAIOrderToKitchen(order)
+}
+
+func (h *Handler) AnnounceOrderChanged(order *models.MasterOrder, reason string) {
+	h.announceOrderChanged(order, reason)
+}
+
+func (h *Handler) GetPaymentLines(workspaceID string) []string {
+	p := paymentDetailsForWorkspace(h.db, workspaceID)
+	return p.Lines()
+}
+
 func (h *Handler) announceOrderChanged(order *models.MasterOrder, reason string) {
 	if h.hub == nil || order == nil {
 		return
@@ -1143,6 +1273,9 @@ func (h *Handler) dispatchAIStationSubTicket(order *models.MasterOrder, station 
 // printSubTicketAsync prints a sub-ticket off the request path. The sub-ticket
 // is passed by value so the caller cannot mutate it while the print runs.
 func (h *Handler) printSubTicketAsync(orderID string, station models.EntityID, st models.SubTicket) {
+	if h == nil || h.printer == nil {
+		return
+	}
 	if err := h.printer.PrintSubTicket(st); err != nil {
 		log.Printf("[ORDER] order %s: %s print failed for sub-ticket %s: %v", orderID, station, st.SubTicketID, err)
 	}
@@ -1924,25 +2057,72 @@ func (h *Handler) CancelOrder(c *fiber.Ctx) error {
 // The same struct carries no currency field, so the totals are also rendered as
 // display strings in the APP's configured currency. Without them the model is
 // left to guess from a bare number and reaches for "$" by habit.
+func callerTableString(order *models.MasterOrder) string {
+	if order == nil {
+		return ""
+	}
+	if order.TableLabel != "" {
+		return order.TableLabel
+	}
+	return order.TableID
+}
+
+// callerOrderItems formats order line items so both the browser POS (snake_case
+// `item_id`, `unit_price`) and the prebuilt Rust WhatsApp agent (`itemID`,
+// `price`, unsigned `quantity`, non-null `items` array) deserialise cleanly.
+func callerOrderItems(items []models.OrderItem) []fiber.Map {
+	out := make([]fiber.Map, 0, len(items))
+	for _, it := range items {
+		qty := it.Quantity
+		if qty < 0 {
+			qty = 0
+		}
+		m := fiber.Map{
+			"item_id":    it.ItemID,
+			"itemID":     it.ItemID,
+			"entity_id":  it.EntityID,
+			"name":       it.Name,
+			"unit_price": it.UnitPrice,
+			"price":      it.UnitPrice,
+			"quantity":   qty,
+			"printed":    it.Printed,
+		}
+		if it.ProductGroup != "" {
+			m["product_group"] = it.ProductGroup
+		}
+		if it.Discount != 0 {
+			m["discount"] = it.Discount
+		}
+		if it.Notes != "" {
+			m["notes"] = it.Notes
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
 func (h *Handler) orderForCaller(order *models.MasterOrder, scope *middleware.UserScope) fiber.Map {
 	out := fiber.Map{
-		"order_id":     order.OrderID,
-		"orderID":      order.OrderID,
-		"order_number": order.OrderNumber,
-		"order_type":   order.OrderType,
-		"workspace_id": string(order.WorkspaceID),
-		"source":       string(order.Source),
-		"table_id":     order.TableID,
-		"table_label":  order.TableLabel,
-		"waiter_name":  order.WaiterName,
-		"items":        order.Items,
-		"subtickets":   order.SubTickets,
-		"subtotal":     order.Subtotal,
-		"tax":          order.Tax,
-		"total":        order.Total,
-		"status":       string(order.Status),
-		"server_notes": order.ServerNotes,
-		"created_at":   order.CreatedAt,
+		"order_id":            order.OrderID,
+		"orderID":             order.OrderID,
+		"order_number":        order.OrderNumber,
+		"order_type":          order.OrderType,
+		"workspace_id":        string(order.WorkspaceID),
+		"source":              string(order.Source),
+		"table_id":            order.TableID,
+		"table_label":         order.TableLabel,
+		"table":               callerTableString(order),
+		"waiter_name":         order.WaiterName,
+		"items":               callerOrderItems(order.Items),
+		"subtickets":          order.SubTickets,
+		"subtotal":            order.Subtotal,
+		"tax":                 order.Tax,
+		"extra_charges":       order.ExtraCharges,
+		"extra_charges_total": order.ExtraChargesTotal,
+		"total":               order.Total,
+		"status":              string(order.Status),
+		"server_notes":        order.ServerNotes,
+		"created_at":          order.CreatedAt,
 	}
 
 	if scope != nil && scope.Role == models.RoleAIAssistant {
@@ -1952,19 +2132,32 @@ func (h *Handler) orderForCaller(order *models.MasterOrder, scope *middleware.Us
 		out["currency_note"] = "Every amount in this order is in " + money.Code + " (" + money.Symbol + "). Quote them exactly as written."
 		out["subtotal_display"] = money.FormatPrice(order.Subtotal)
 		out["total_display"] = money.FormatPrice(order.Total)
+		if order.Tax <= 0 {
+			out["tax_note"] = "Tax is 0 (0% VAT). Do NOT mention or add any tax to the bill or order confirmation."
+		}
 
-		// Which side of the house the guest is on. The menu asks for this before
-		// ordering, so echo it back on the order: it is what tells staff which POS
-		// / station has to process it.
-		venues := venuesForOrder(order)
-		out["venue"] = strings.Join(sortedKeys(venues), " + ")
-		out["venue_note"] = "Tell the customer which side their order is going to and that staff will confirm."
+		isDelivery := order.OrderType == "DELIVERY"
+		deliveryAddr := strings.TrimSpace(order.TableLabel)
+		if strings.HasPrefix(strings.ToLower(deliveryAddr), "delivery:") {
+			deliveryAddr = strings.TrimSpace(deliveryAddr[len("delivery:"):])
+		}
 
-		// Payment is a staff action. Say so in the response the agent reads, so
-		// its next message to the customer asks a human to settle the bill
-		// instead of pretending to take the money.
-		out["payment_status"] = "AWAITING_STAFF"
-		out["payment_note"] = "Payment is not handled here. Tell the customer a staff member will come to take payment, and ask them to confirm."
+		// Which side of the house the guest is on (for on-premises orders), or
+		// Delivery when the customer ordered for outside the business premises.
+		if isDelivery {
+			out["venue"] = "Delivery"
+			out["venue_note"] = "This is a delivery order outside the business premises. Do NOT ask whether the customer is in the Restaurant or at Bar & Grill."
+			out["delivery_address"] = deliveryAddr
+			out["delivery_address_note"] = "Use this exact address for dispatch. If it is missing a house/plot number, street, area or nearest landmark, ask the customer for the missing detail before staff send the bill."
+			out["payment_status"] = "AWAITING_STAFF"
+			out["payment_note"] = "Payment is not handled by you. Do NOT accept or promise cash on delivery. Tell the customer our team is preparing the bill with the delivery fee, that the bill will be sent here, and that the order will only be prepared and dispatched after payment is confirmed."
+		} else {
+			venues := venuesForOrder(order)
+			out["venue"] = strings.Join(sortedKeys(venues), " + ")
+			out["venue_note"] = "Tell the customer which side their order is going to and that staff will confirm."
+			out["payment_status"] = "AWAITING_STAFF"
+			out["payment_note"] = "Payment is not handled by you. Tell the customer the bill will be sent here and the kitchen will only start after payment is confirmed. They may also pay cash or card at the counter."
+		}
 
 		// What to tell the customer, now that the order actually exists.
 		//
@@ -1973,10 +2166,58 @@ func (h *Handler) orderForCaller(order *models.MasterOrder, scope *middleware.Us
 		// the response but the model has to assemble a reply from raw fields,
 		// which it did badly enough to leave customers staring at silence. The
 		// lines are pre-formatted so there is nothing left to guess.
-		out["customer_message"] = buildAIOrderConfirmation(
-			order, money, venuesForOrder(order),
-			paymentDetailsForWorkspace(h.db, string(order.WorkspaceID)),
-		)
+		if order.Status == models.OrderStatusStaged {
+			var orderStage string
+			if h.db != nil {
+				_ = h.db.RawDB().QueryRow("SELECT order_stage FROM ai_conversations WHERE staged_order_id = ? LIMIT 1", order.OrderID).Scan(&orderStage)
+			}
+			out["payment_status"] = "STAGED_AWAITING_CHARGES"
+			if orderStage == "AWAITING_PAYMENT" {
+				out["status_description"] = "Bill sent to customer; awaiting payment receipt"
+				out["status_instruction"] = "The bill has already been sent to this customer with bank account details. Do NOT offer to confirm or place the order yourself, and do NOT call create_order again for the same items. Even if the customer says 'Done' or claims they have paid, ONLY staff clicking 'Confirm Payment' in the POS is the source of truth before an order can be processed. Tell the customer to transfer and send their payment receipt screenshot here, or pay cash/card at the counter."
+				if isDelivery {
+					out["customer_message"] = fmt.Sprintf("Your bill for order #%s has been sent with the delivery fee included. Please transfer to the account details and reply with your payment receipt screenshot. Once our staff confirm your payment, your order will be prepared for dispatch.", order.OrderID)
+				} else {
+					out["customer_message"] = fmt.Sprintf("Your order #%s is ready and the bill has been sent. Please transfer to the account details and reply with your payment receipt screenshot so our team can confirm it. If you prefer cash or card, please see a staff member at the counter.", order.OrderID)
+				}
+			} else if orderStage == "PAYMENT_SUBMITTED" {
+				out["status_description"] = "Payment receipt submitted; awaiting staff verification"
+				out["status_instruction"] = "The customer has uploaded their payment receipt. Staff are currently verifying it in the POS. Even if the customer says 'Done' or claims they have paid, ONLY staff clicking 'Confirm Payment' in the POS is the source of truth. Do NOT tell them it is confirmed yet and do NOT call create_order again."
+				if isDelivery {
+					out["customer_message"] = fmt.Sprintf("We have received your payment receipt for order #%s! Our team is verifying it now. Once confirmed, your order will be prepared for dispatch and the rider will contact you.", order.OrderID)
+				} else {
+					out["customer_message"] = fmt.Sprintf("We have received your payment receipt for order #%s! Our team is verifying it right now. Once confirmed, your order will be sent straight to the kitchen.", order.OrderID)
+				}
+			} else {
+				out["status_description"] = "Order staged; awaiting staff extra charges and bill"
+				if isDelivery {
+					out["status_instruction"] = "This delivery order is noted. Our staff are preparing the bill with the delivery fee. Tell the customer the bill will be sent here shortly and that payment confirmation by staff is required before dispatch. Even if the customer says 'Done' or claims they have paid, ONLY staff clicking 'Confirm Payment' in the POS is the source of truth. Do NOT say the order is on the way and do NOT call create_order again for the same items."
+					out["customer_message"] = fmt.Sprintf("Your delivery order #%s has been noted for:\nDelivery address: %s\n\nOur team is preparing your bill with the delivery fee and will send it here shortly. Payment is required before we dispatch, so please keep your line active.", order.OrderID, deliveryAddr)
+				} else {
+					out["status_instruction"] = "This order is noted. Our staff are preparing the bill with any extra charges. Tell the customer the bill will be sent here shortly and that payment confirmation by staff is required before the kitchen starts. Even if the customer says 'Done' or claims they have paid, ONLY staff clicking 'Confirm Payment' in the POS is the source of truth."
+					out["customer_message"] = fmt.Sprintf("Your order #%s has been noted! Our team is preparing your bill with any extra charges and will send it here shortly. Payment is required before the kitchen starts.", order.OrderID)
+				}
+			}
+			out["order_state"] = "STAGED"
+			out["order_state_note"] = "Order " + order.OrderID + " is STAGED and awaiting bill preparation and staff payment confirmation in the POS. Even if the customer claims they have paid, ONLY staff clicking 'Confirm Payment' in the POS is the source of truth. Do NOT create a duplicate order for the same items, and do NOT tell the customer it has gone to the kitchen, is on the way, or has been handed to a rider."
+			out["order_confirmed"] = false
+		} else {
+			out["customer_message"] = buildAIOrderConfirmation(
+				order, money, venuesForOrder(order),
+				paymentDetailsForWorkspace(h.db, string(order.WorkspaceID)),
+			)
+			if isDelivery && (order.Status == models.OrderStatusPending || order.Status == models.OrderStatusProcessing) {
+				out["order_state"] = "PAID"
+				out["order_state_note"] = "Order " + order.OrderID + " is PAID and is being prepared for dispatch. Do NOT ask for payment again and do NOT tell the customer it has been delivered; staff will mark it Delivered once the rider hands it over."
+			} else {
+				out["order_state"] = "PLACED"
+				out["order_state_note"] = "Order " + order.OrderID + " is ALREADY PLACED and has gone to the kitchen. " +
+					"Do NOT ask the customer to confirm it again, and do NOT create a second order for it. " +
+					"If they want to change it, send the WHOLE order again with the new quantities and it will be updated on this same order, keeping the number " + order.OrderID + ". " +
+					"Quantities you send are the TOTAL they want on the bill, never an extra amount on top of it."
+			}
+			out["order_confirmed"] = true
+		}
 
 		// The order number is what the guest quotes when they come back about the
 		// order — "what happened to YOEZJM?" — and it is the only identifier they
@@ -1987,27 +2228,9 @@ func (h *Handler) orderForCaller(order *models.MasterOrder, scope *middleware.Us
 		out["order_reference_note"] = "You MUST tell the customer their order number is " + order.OrderID +
 			". It is the only reference they have - there is no receipt or link - so they need it to ask about, change or cancel the order later. Never end the order confirmation without it."
 
-		// Tell the assistant, in the same breath, that the order is DONE.
-		//
-		// Observed: the order was placed, appeared on the table, and the guest
-		// was told so with the number. Moments later the assistant said "just to
-		// be sure I've got it right - 2 x chapman, table 2, confirm and I'll place
-		// it right away?" The guest had to say "nah I'm all good" because they
-		// had no way to know their order was already in.
-		//
-		// The assistant has no memory of placing it, so the state has to be
-		// handed over here - at the moment it placed the order, while it is still
-		// reading the response.
-		out["order_state"] = "PLACED"
-		out["order_state_note"] = "Order " + order.OrderID + " is ALREADY PLACED and has gone to the kitchen. " +
-			"Do NOT ask the customer to confirm it again, and do NOT create a second order for it. " +
-			"If they want to change it, send the WHOLE order again with the new quantities and it will be updated on this same order, keeping the number " + order.OrderID + ". " +
-			"Quantities you send are the TOTAL they want on the bill, never an extra amount on top of it."
-
 		// A confirmation the model re-words is a confirmation that loses whatever
 		// it skipped. Say plainly: this exact text is the reply.
 		out["customer_message_rule"] = "Send customer_message to the customer word for word. Do not summarise it, do not rewrite it, do not drop any line, and do not ask a further question before the order number has been given."
-		out["order_confirmed"] = true
 	}
 	return out
 }
@@ -2149,8 +2372,16 @@ func buildAIOrderConfirmation(order *models.MasterOrder, money currency.Currency
 	// TestConfirmationIsPlainASCII.
 	fmt.Fprintf(&b, "Your order has been placed! Order number: %s\n", order.OrderID)
 
-	if order.TableLabel != "" {
-		fmt.Fprintf(&b, "Table: %s", order.TableLabel)
+	if order.OrderType == "DELIVERY" {
+		addr := strings.TrimSpace(order.TableLabel)
+		if strings.HasPrefix(strings.ToLower(addr), "delivery:") {
+			addr = strings.TrimSpace(addr[len("delivery:"):])
+		}
+		if addr != "" {
+			fmt.Fprintf(&b, "Delivery address: %s\n", asciiFold(addr))
+		}
+	} else if order.TableLabel != "" {
+		fmt.Fprintf(&b, "Table: %s", asciiFold(order.TableLabel))
 		if v := strings.Join(sortedKeys(venues), " + "); v != "" {
 			fmt.Fprintf(&b, " (%s)", v)
 		}
@@ -2172,7 +2403,12 @@ func buildAIOrderConfirmation(order *models.MasterOrder, money currency.Currency
 	// One sentence covers all three reassurances a guest is owed: the order is
 	// being made now, a person is doing it, and they are not the one taking the
 	// money. It used to take four lines to say the same three things.
-	fmt.Fprintf(&b, "\nPreparing it now. A member of our on-site staff will bring it over and take your payment at your table.")
+	if order.OrderType == "DELIVERY" {
+		fmt.Fprintf(&b, "\nPreparing it now. A member of our on-site staff will follow up shortly to arrange delivery and take your payment.")
+	} else {
+		fmt.Fprintf(&b, "\nPreparing it now. A member of our on-site staff will bring it over and take your payment at your table.")
+	}
+	fmt.Fprintf(&b, "\nNote: Delivery fees or extra charges may be applied to your order after everything is settled.")
 
 	// Where to send the money, when it has been configured in Settings.
 	//
@@ -2327,6 +2563,107 @@ func aiTargetItems(existing []models.OrderItem, requested []models.OrderItemRequ
 //
 // One bill per table is still correct and intended — two people sharing a table
 // share its bill, and "add another round" has to land on the same number.
+func (h *Handler) openStagedOrderForAI(c *fiber.Ctx, req *models.CreateOrderRequest) (*models.MasterOrder, bool, error) {
+	// 1. Explicit order_id in the request — trust it if we can find the order.
+	cleanOrderID := strings.TrimSpace(strings.TrimPrefix(req.OrderID, "#"))
+	if cleanOrderID != "" {
+		if o, err := h.db.GetOrder(cleanOrderID); err == nil && o != nil {
+			if open, finalised := h.checkActiveOrderForAI(o); open {
+				return finalised, true, nil
+			} else if finalised == nil {
+				// Cancelled/refunded — do not block with a finalised error; fall through.
+			} else {
+				return nil, false, fmt.Errorf(
+					"order #%s has already been finalised and the receipt has been printed. "+
+						"Tell the customer that order #%s is closed and offer to start a fresh new order so there won't be any mix-up.",
+					o.OrderID, o.OrderID,
+				)
+			}
+		}
+	}
+
+	// 2. Identify the guest by the conversation state (most recently unanswered phone).
+	guestPhone, _ := ai.ResolveGuestForOrder(h.db)
+	if guestPhone != "" {
+		var stagedID, linkedID, stage string
+		err := h.db.RawDB().QueryRow(
+			`SELECT COALESCE(staged_order_id,''), COALESCE(linked_order_id,''), COALESCE(order_stage,'')
+			   FROM ai_conversations WHERE phone = ?`, guestPhone,
+		).Scan(&stagedID, &linkedID, &stage)
+		if err == nil {
+			// 2a. Staged (pre-confirmation) order path.
+			if stagedID != "" && stage != "CONFIRMED" {
+				if o, err := h.db.GetOrder(stagedID); err == nil && o != nil {
+					if open, ret := h.checkActiveOrderForAI(o); open {
+						return ret, true, nil
+					}
+				}
+			}
+			// 2b. Active / confirmed order path — payment confirmed but receipt not yet printed.
+			//     linked_order_id is set when staff confirm payment on a staged order.
+			//
+			// That pointer outlives the order it names. A guest who ordered last
+			// week still has linked_order_id set, and refusing the new order
+			// because the OLD one is settled is not a correction — it is a
+			// returning customer who can never order again. Observed: one
+			// closed order on a chat, then every later create_order answered
+			// with "the order has already been finalised" and the guest told
+			// the restaurant's system was down.
+			//
+			// So a settled link is dropped here and a fresh order is allowed. The
+			// link only keeps its meaning while the order it points at is still
+			// open, which is exactly the case where adding items belongs on it.
+			if linkedID != "" {
+				if o, err := h.db.GetOrder(linkedID); err == nil && o != nil {
+					if open, ret := h.checkActiveOrderForAI(o); open {
+						return ret, true, nil
+					} else if ret != nil {
+						if _, unlinkErr := h.db.RawDB().Exec(
+							`UPDATE ai_conversations SET linked_order_id = '', updated_at = unixepoch()
+							   WHERE phone = ? AND linked_order_id = ?`, guestPhone, linkedID); unlinkErr != nil {
+							log.Printf("[ORDER] could not clear settled conversation link %s on %s: %v", linkedID, guestPhone, unlinkErr)
+						}
+						log.Printf("[ORDER] guest %s: order %s is settled — starting a new order instead of refusing it", guestPhone, o.OrderID)
+					}
+				}
+			}
+		}
+	}
+	return nil, false, nil
+}
+
+// checkActiveOrderForAI returns (true, order) when the order is open and its
+// final receipt has NOT yet been printed, making it legal to add items.
+// It returns (false, nil) when the order is closed/cancelled/not found.
+// It returns (false, order) when the receipt has already been printed and the
+// order is finalised — the caller should surface an error to the guest.
+func (h *Handler) checkActiveOrderForAI(o *models.MasterOrder) (bool, *models.MasterOrder) {
+	if o == nil {
+		return false, nil
+	}
+	// Cancelled orders cannot be extended.
+	if o.Status == models.OrderStatusCancelled {
+		return false, nil
+	}
+	// FULFILLED orders have had their receipt printed — signal finalised.
+	if o.Status == models.OrderStatusFulfilled {
+		return false, o
+	}
+	// Also check the transactions table for a printed receipt even if Status is
+	// still PENDING (which can happen when the stock is deducted but the receipt
+	// has not been formally marked on the order row yet).
+	var printed int
+	_ = h.db.RawDB().QueryRow(
+		`SELECT COUNT(*) FROM transactions WHERE order_id = ? AND receipt_printed = 1`, o.OrderID,
+	).Scan(&printed)
+	if printed > 0 {
+		// Signal finalised — caller can surface this as an error.
+		return false, o
+	}
+	// Order is open and receipt has not been printed — safe to add.
+	return true, o
+}
+
 func (h *Handler) openOrderForTable(tableID, workspaceID string) (*models.MasterOrder, bool) {
 	if strings.TrimSpace(tableID) == "" {
 		return nil, false
@@ -2370,6 +2707,10 @@ func (h *Handler) openOrderForTable(tableID, workspaceID string) (*models.Master
 
 		order, err := h.db.GetOrder(id)
 		if err != nil || order == nil {
+			continue
+		}
+		// Skip fulfilled / cancelled orders.
+		if order.Status == models.OrderStatusCancelled || order.Status == models.OrderStatusFulfilled {
 			continue
 		}
 		return order, true
@@ -2436,21 +2777,167 @@ func (h *Handler) respondWithAIOrder(c *fiber.Ctx, order *models.MasterOrder, sc
 	if len(toPrint) == 0 {
 		log.Printf("[ORDER] AI order %s: nothing new to make (no increase on the bill)", order.OrderID)
 	}
-	h.dispatchAIItemsToStations(order, toPrint)
 
-	// Stock movement is the delta, for the same reason: the live inventory panels
-	// deduct what they are told, and re-announcing the whole bill would deduct
-	// everything a second time.
-	h.broadcastStockDeductions(changed)
+	isStaged := order.Status == models.OrderStatusStaged
+	if !isStaged {
+		// A staged order is not work for the kitchen or the rider yet. It only
+		// becomes work after staff confirm the payment. Sending it here was how
+		// an unpaid WhatsApp order could reach the KDS just because the guest
+		// added a drink while waiting for the bill.
+		h.dispatchAIItemsToStations(order, toPrint)
 
-	if changed != nil && len(toPrint) == 0 {
+		// Stock movement is the delta, for the same reason: the live inventory
+		// panels deduct what they are told, and re-announcing the whole bill would
+		// deduct everything a second time.
+		h.broadcastStockDeductions(changed)
+	}
+
+	billChanged := false
+	for _, it := range changed {
+		if it.Quantity != 0 {
+			billChanged = true
+			break
+		}
+	}
+
+	// Announce the order card update so active-bill panels refresh immediately.
+	if !isStaged && billChanged {
+		h.announceOrderChanged(order, "updated")
+		// Update the ai_conversation_orders total so the conversation panel
+		// shows the correct amount after additions.
+		_, _ = h.db.RawDB().Exec(
+			`UPDATE ai_conversation_orders SET total = ? WHERE order_id = ?`,
+			order.Total, order.OrderID,
+		)
+	}
+
+	if isStaged {
+		if billChanged {
+			// The bill the customer may already be looking at is now stale. Put
+			// the conversation back to "build the bill" so staff re-send the
+			// updated total before any payment is checked, and clear the old
+			// receipt so a receipt for the old amount cannot be confirmed.
+			if _, err := h.db.RawDB().Exec(`
+				UPDATE ai_conversations
+				SET order_stage = 'AWAITING_CHARGES', receipt_url = '', updated_at = unixepoch()
+				WHERE staged_order_id = ? AND order_stage != 'CONFIRMED'`, order.OrderID); err != nil {
+				log.Printf("[ORDER] AI staged order %s: could not reset order_stage after item change: %v", order.OrderID, err)
+			}
+
+			responseMap["order_stage"] = "AWAITING_CHARGES"
+			responseMap["payment_status"] = "STAGED_AWAITING_CHARGES"
+			responseMap["status_description"] = "Order updated; revised bill required"
+			responseMap["status_instruction"] = "The customer changed this unpaid order. Do NOT tell them the order is with the kitchen or on the way. Staff must re-send the revised bill with any delivery fee before payment is confirmed."
+			if order.OrderType == "DELIVERY" {
+				responseMap["customer_message"] = fmt.Sprintf(
+					"Got it! Your delivery order #%s has been updated. Our team is revising your bill with the delivery fee and will send the updated total here shortly. Payment is still required before we dispatch.",
+					order.OrderID,
+				)
+			} else {
+				responseMap["customer_message"] = fmt.Sprintf(
+					"Got it! Your order #%s has been updated. Our team is revising your bill and will send the updated total here shortly. Payment is still required before the kitchen starts.",
+					order.OrderID,
+				)
+			}
+			responseMap["customer_message_rule"] = "Send customer_message word for word. Do NOT repeat the old total or old bank details; the revised bill will be sent separately by staff."
+			responseMap["order_state"] = "STAGED"
+			responseMap["order_state_note"] = "Order " + order.OrderID + " is STAGED and its bill is being revised after the customer changed items. Do NOT tell the customer it has gone to the kitchen, is on the way, or has been handed to a rider."
+			responseMap["order_confirmed"] = false
+			confirmation, _ := responseMap["customer_message"].(string)
+			go h.deliverAIConfirmation(order, confirmation)
+		} else if changed != nil {
+			// No bill change: the customer or assistant submitted the exact same items
+			// while their initial order is still unpaid/staged. Do NOT create a duplicate
+			// order; ask the customer whether they meant to place a duplicate order or
+			// are following up on their initial order, and remind them that staff must
+			// click Confirm Payment in the POS before anything is processed.
+			responseMap["duplicate_order_prevented"] = true
+			responseMap["status_instruction"] = fmt.Sprintf(
+				"DUPLICATE ORDER BLOCKED: The customer already has unpaid staged order #%s for these exact items. "+
+					"Do NOT process or create a second order. Ask the customer first whether they actually want to place a separate duplicate order; "+
+					"if not, remind them that their initial order #%s is already noted so they can complete payment for #%s first. "+
+					"Even if the customer says 'Done' or claims they have paid, the sole source of truth is our staff clicking 'Confirm Payment' in the POS before anything can be processed.",
+				order.OrderID, order.OrderID, order.OrderID,
+			)
+			if order.OrderType == "DELIVERY" {
+				responseMap["customer_message"] = fmt.Sprintf(
+					"You already have delivery order #%s noted for these exact items, which is awaiting payment confirmation. Did you want to place a separate order again, or are you following up on order #%s? If you are keeping order #%s, please make payment first (and send your payment receipt screenshot here if you have transferred) — our staff must confirm your payment on our system before the order can be processed and dispatched.",
+					order.OrderID, order.OrderID, order.OrderID,
+				)
+			} else {
+				responseMap["customer_message"] = fmt.Sprintf(
+					"You already have order #%s noted for these exact items, which is awaiting payment confirmation. Did you want to place a separate order again, or are you following up on order #%s? If you are keeping order #%s, please make payment first (and send your payment receipt screenshot here if you have transferred) — our staff must confirm your payment on our system before the order is sent to the kitchen.",
+					order.OrderID, order.OrderID, order.OrderID,
+				)
+			}
+			responseMap["customer_message_rule"] = "This order is still awaiting staff payment confirmation with the exact same items. Ask the customer if they meant to place a duplicate order or are referring to their initial order, and remind them that staff must confirm their payment before the order is processed. Do NOT repeat bank details or pretend payment is confirmed."
+			responseMap["order_state"] = "STAGED"
+			responseMap["order_state_note"] = "Order " + order.OrderID + " is STAGED and awaiting staff payment confirmation in the POS. No new items were requested. Even if the customer says they have paid, ONLY staff clicking 'Confirm Payment' in the POS is the source of truth."
+			responseMap["order_confirmed"] = false
+			responseBytes, _ = json.Marshal(responseMap)
+			log.Printf("[ORDER] AI staged order %s: suppressing duplicate order creation (same items, awaiting payment)", order.OrderID)
+		} else {
+			confirmation, _ := responseMap["customer_message"].(string)
+			go h.deliverAIConfirmation(order, confirmation)
+		}
+	} else if changed != nil && billChanged && len(toPrint) > 0 {
+		// Items were added to an ACTIVE (already-confirmed) order.
+		// Calculate how much the customer has already paid and the remaining balance.
+		var alreadyPaid float64
+		_ = h.db.RawDB().QueryRow(
+			`SELECT COALESCE(SUM(amount_paid),0) FROM transactions WHERE order_id = ?`, order.OrderID,
+		).Scan(&alreadyPaid)
+
+		currencySymbol := "₦"
+		balanceDue := order.Total - alreadyPaid
+		if balanceDue < 0 {
+			balanceDue = 0
+		}
+
+		// Build the added-items summary for the customer message.
+		var addedLines []string
+		for _, it := range toPrint {
+			addedLines = append(addedLines, fmt.Sprintf("- %s × %d — %s%.2f", it.Name, it.Quantity, currencySymbol, it.UnitPrice*float64(it.Quantity)))
+		}
+		addedSummary := strings.Join(addedLines, "\n")
+
+		responseMap["order_stage"] = "CONFIRMED"
+		responseMap["payment_status"] = "ACTIVE_ADDITION"
+		responseMap["already_paid"] = alreadyPaid
+		responseMap["balance_due"] = balanceDue
+		if alreadyPaid > 0 {
+			responseMap["customer_message"] = fmt.Sprintf(
+				"Done! I've noted the addition to order **%s**:\n\n%s\n\nTotal Order Amount: %s%.2f\nAlready Paid: %s%.2f\n*Balance to settle: %s%.2f*\n\nYou can settle the %s%.2f balance at the counter (Cash/Card) or via bank transfer. Enjoy! 😊",
+				order.OrderID, addedSummary,
+				currencySymbol, order.Total,
+				currencySymbol, alreadyPaid,
+				currencySymbol, balanceDue,
+				currencySymbol, balanceDue,
+			)
+		} else {
+			responseMap["customer_message"] = fmt.Sprintf(
+				"Done! I've added to your order **%s**:\n\n%s\n\nNew Total: %s%.2f\n\nOur team will update your bill. Enjoy! 😊",
+				order.OrderID, addedSummary, currencySymbol, order.Total,
+			)
+		}
+		responseMap["customer_message_rule"] = "Send customer_message word for word to the customer."
+		confirmation, _ := responseMap["customer_message"].(string)
+		go h.deliverAIConfirmation(order, confirmation)
+	} else if changed != nil && len(toPrint) == 0 {
 		// When no new items were added (or identical items re-submitted), do NOT re-deliver
 		// the repetitive order confirmation receipt and bank transfer info over and over.
 		// Instead, provide a warm, conversational acknowledgment until staff take over.
-		responseMap["customer_message"] = fmt.Sprintf(
-			"You are welcome! Order %s is already placed and being prepared for %s. Our on-site staff will attend to your table shortly, and you can always text here if you need anything else!",
-			order.OrderID, order.TableLabel,
-		)
+		if order.OrderType == "DELIVERY" {
+			responseMap["customer_message"] = fmt.Sprintf(
+				"You are welcome! Order %s is already placed and being prepared (%s). Our on-site staff will follow up shortly to arrange delivery, and you can always text here if you need anything else!",
+				order.OrderID, order.TableLabel,
+			)
+		} else {
+			responseMap["customer_message"] = fmt.Sprintf(
+				"You are welcome! Order %s is already placed and being prepared for %s. Our on-site staff will attend to your table shortly, and you can always text here if you need anything else!",
+				order.OrderID, order.TableLabel,
+			)
+		}
 		responseMap["customer_message_rule"] = "This order is already placed and being prepared with no new items requested. Do NOT repeat the full order, bill total, bank details, or item list. Reply conversationally to the customer: say they are welcome, reassure them that staff is preparing their order and will take over at their table, and that they can always text if they need anything."
 		responseMap["order_state_note"] = "Order " + order.OrderID + " is ALREADY PLACED. No new items were requested. Do NOT repeat the order confirmation or payment details. Reply warmly and conversationally."
 		responseBytes, _ = json.Marshal(responseMap)
@@ -2510,6 +2997,232 @@ func (h *Handler) resolveItemIDByName(name string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("no menu item named %q", name)
+}
+
+func normalizeDeliveryLabelForMatch(s string) string {
+	lower := strings.ToLower(strings.TrimSpace(s))
+	if strings.HasPrefix(lower, "delivery:") {
+		lower = strings.TrimSpace(lower[len("delivery:"):])
+	}
+	var b strings.Builder
+	lastSpace := true
+	for _, r := range lower {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			lastSpace = false
+		} else if !lastSpace {
+			b.WriteRune(' ')
+			lastSpace = true
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// openOrderForDelivery finds an unpaid delivery order already open for the same
+// delivery address so follow-up additions land on the same bill (even if the
+// follow-up item comes from the other workspace).
+func (h *Handler) openOrderForDelivery(tableLabel, workspaceID string) (*models.MasterOrder, bool) {
+	if h.db == nil || strings.TrimSpace(tableLabel) == "" {
+		return nil, false
+	}
+	workspaceID = strings.ToUpper(strings.TrimSpace(workspaceID))
+	wantNorm := normalizeDeliveryLabelForMatch(tableLabel)
+
+	rows, err := h.db.RawDB().Query(`
+		SELECT order_id, COALESCE(table_label, '')
+		FROM orders
+		WHERE order_type = 'DELIVERY'
+		  AND status NOT IN ('CANCELLED', 'REFUNDED', 'FULFILLED')
+		ORDER BY CASE WHEN table_label = ? THEN 0 ELSE 1 END,
+		         CASE WHEN workspace_id = ? THEN 0 ELSE 1 END,
+		         created_at DESC
+		LIMIT 20`, strings.TrimSpace(tableLabel), workspaceID)
+	if err != nil {
+		return nil, false
+	}
+	defer rows.Close()
+
+	var ids []string
+	for rows.Next() {
+		var id, lbl string
+		if err := rows.Scan(&id, &lbl); err != nil {
+			continue
+		}
+		if strings.TrimSpace(lbl) == strings.TrimSpace(tableLabel) ||
+			(wantNorm != "" && normalizeDeliveryLabelForMatch(lbl) == wantNorm) {
+			ids = append(ids, id)
+		}
+	}
+
+	for _, id := range ids {
+		var settled int
+		if err := h.db.RawDB().QueryRow(
+			`SELECT COUNT(*) FROM transactions WHERE order_id = ?`, id).Scan(&settled); err == nil && settled > 0 {
+			continue
+		}
+		order, err := h.db.GetOrder(id)
+		if err != nil || order == nil {
+			continue
+		}
+		// Skip finalised status.
+		if order.Status == models.OrderStatusCancelled || order.Status == models.OrderStatusFulfilled {
+			continue
+		}
+		return order, true
+	}
+	return nil, false
+}
+
+// parseAIDeliveryOrTakeaway detects when the WhatsApp AI assistant passes a
+// delivery order (e.g. "Delivery: 15 Admiralty Way, Lekki") or a walk-in/takeaway
+// order (e.g. "Restaurant Walk-in" or "Bar & Grill Takeaway") inside the `table` field.
+func parseAIDeliveryOrTakeaway(raw string) (orderType string, deliveryAddress string, matched bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", "", false
+	}
+
+	// Strip any leading venue prefix ("Bar & Grill", "Restaurant", etc.)
+	rest := stripLeadingVenueName(s)
+	// Strip optional leading "table" / "tbl" word if the model wrote "Restaurant table Delivery: ..."
+	lowerRest := strings.ToLower(rest)
+	hadTableWord := false
+	for _, tp := range []string{"table ", "tbl ", "table-", "tbl-"} {
+		if strings.HasPrefix(lowerRest, tp) {
+			rest = strings.TrimSpace(rest[len(tp):])
+			lowerRest = strings.ToLower(rest)
+			hadTableWord = true
+			break
+		}
+	}
+
+	// Check for Walk-In / Takeaway
+	switch lowerRest {
+	case "walk-in", "walk in", "walkin", "takeaway", "take-away", "take away", "takeout", "take-out", "take out", "pickup", "pick-up", "pick up":
+		return "WALK_IN", "", true
+	}
+
+	// Check for Delivery
+	for _, dp := range []string{"home delivery", "delivery to", "deliver to", "delivery address", "delivery", "deliver"} {
+		if strings.HasPrefix(lowerRest, dp) {
+			after := rest[len(dp):]
+			// Must be end of string or followed by space/punctuation so a hypothetical word starting with "deliver" is safe
+			if after != "" {
+				first := after[0]
+				if (first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z') || (first >= '0' && first <= '9') {
+					continue
+				}
+			}
+			addr := strings.TrimSpace(strings.TrimLeft(after, " \t:-,;.|/"))
+			lowerAddr := strings.ToLower(addr)
+			for _, ap := range []string{"address:", "address -", "address ", "to:", "to ", "at "} {
+				if strings.HasPrefix(lowerAddr, ap) {
+					addr = strings.TrimSpace(strings.TrimLeft(addr[len(ap):], " \t:-,;.|/"))
+					lowerAddr = strings.ToLower(addr)
+				}
+			}
+			addr = strings.Trim(addr, " \t\"'()")
+			switch strings.ToLower(addr) {
+			case "", "none", "n/a", "na", "unknown", "tbd", "not provided", "no address", "null", "nil", "?":
+				return "DELIVERY", "", true
+			}
+			return "DELIVERY", addr, true
+		}
+	}
+
+	// Fallback: if the AI put a full street address directly into `table` without
+	// writing "Delivery:" in front (e.g. "1 Oyebola Tiamiyu Street, Oshin Welder Bus-Stop Ayobo-Ishefun"),
+	// treat it as DELIVERY rather than failing table lookup.
+	if !hadTableWord && looksLikeDeliveryAddress(s) {
+		return "DELIVERY", strings.Trim(s, " \t\"'()"), true
+	}
+
+	return "", "", false
+}
+
+// deliveryAddressLooksComplete is the server-side half of the address gate.
+//
+// The assistant is told to collect a full delivery address (house/plot number,
+// street, area and a landmark), but a model under pressure will happily send
+// "Lagos" or "my house" through as the table label. A one-word answer is never
+// dispatchable, so refusing it here is preferable to sending a rider out with
+// nothing to find. This is deliberately a weak check: it only rejects obviously
+// incomplete answers, and staff can still correct a valid-but-imperfect address
+// from the staging panel.
+func deliveryAddressLooksComplete(raw string) bool {
+	addr := strings.TrimSpace(raw)
+	if addr == "" {
+		return false
+	}
+	if len(strings.Fields(addr)) < 3 {
+		return false
+	}
+	lower := strings.ToLower(addr)
+	switch lower {
+	case "my house", "my place", "my address", "home", "office", "lagos", "abuja", "nigeria", "unknown", "none":
+		return false
+	}
+	return true
+}
+
+func looksLikeDeliveryAddress(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	lower := strings.ToLower(s)
+	fields := strings.Fields(lower)
+	if len(fields) < 3 {
+		return false
+	}
+	for _, f := range fields {
+		clean := strings.Trim(f, ",.;:!?\"'()-/")
+		if clean == "table" || clean == "tbl" || strings.HasPrefix(clean, "tbl_") {
+			return false
+		}
+	}
+	if strings.Contains(lower, "bus-stop") || strings.Contains(lower, "bus stop") {
+		return true
+	}
+	addrWords := map[string]bool{
+		"street": true, "st": true, "road": true, "rd": true,
+		"avenue": true, "ave": true, "close": true, "crescent": true,
+		"estate": true, "junction": true, "expressway": true, "highway": true,
+		"lane": true, "boulevard": true, "drive": true, "way": true,
+	}
+	for _, f := range fields {
+		for _, tok := range strings.FieldsFunc(f, func(r rune) bool {
+			return (r < 'a' || r > 'z') && (r < '0' || r > '9')
+		}) {
+			if addrWords[tok] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// stripLeadingVenueName removes a leading "Restaurant" or "Bar & Grill" prefix
+// and any separator immediately after it.
+func stripLeadingVenueName(raw string) string {
+	s := strings.TrimSpace(raw)
+	for _, prefix := range []string{
+		"bar & grill", "bar and grill", "bar-and-grill", "bar/grill", "bar_grill", "bar grill", "b&g",
+		"restaurant", "restro", "dining", "grill", "bar", "rest",
+	} {
+		if len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix) {
+			rem := s[len(prefix):]
+			if rem == "" {
+				return ""
+			}
+			first := rem[0]
+			if (first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z') || (first >= '0' && first <= '9') {
+				continue
+			}
+			return strings.TrimSpace(strings.TrimLeft(rem, " \t:-,;.|/"))
+		}
+	}
+	return s
 }
 
 // stripVenuePrefix removes a leading side-of-the-house from a table name.
@@ -2797,6 +3510,20 @@ func venueWorkspaceToken(raw string) (models.WorkspaceID, bool) {
 	).Replace(s)
 	norm = strings.Join(strings.Fields(norm), " ")
 
+	// If the string opens with an explicit side-of-the-house prefix followed by
+	// "delivery" or "walk-in"/"takeaway", honour that leading prefix before
+	// scanning words inside a street address.
+	for _, bgPrefix := range []string{"BAR GRILL DELIVERY", "BAR AND GRILL DELIVERY", "BAR DELIVERY", "GRILL DELIVERY"} {
+		if strings.HasPrefix(norm, bgPrefix) {
+			return models.WorkspaceBarGrill, true
+		}
+	}
+	for _, restPrefix := range []string{"RESTAURANT DELIVERY", "REST DELIVERY", "DINING DELIVERY"} {
+		if strings.HasPrefix(norm, restPrefix) {
+			return models.WorkspaceRestaurant, true
+		}
+	}
+
 	// Restaurant first: "bar" must not win on a string that also says
 	// "restaurant", and "rest" is a prefix of "restaurant" so both are matched
 	// as whole words.
@@ -2901,7 +3628,7 @@ func itemServesWorkspace(rec *models.InventoryRecord, ws models.WorkspaceID) boo
 // at all. The rejection is written for the assistant to relay, and it lists what
 // IS available so the customer is advised rather than left waiting on an order
 // that was never going to be fulfilled.
-func (h *Handler) validateItemsForWorkspace(req *models.CreateOrderRequest) error {
+func (h *Handler) validateItemsForWorkspace(req *models.CreateOrderRequest, isAI bool) error {
 	var unavailable []string
 	var outOfStock []string
 
@@ -2915,7 +3642,7 @@ func (h *Handler) validateItemsForWorkspace(req *models.CreateOrderRequest) erro
 			unavailable = append(unavailable, fmt.Sprintf("%s (not on the menu)", id))
 			continue
 		}
-		if !itemServesWorkspace(rec, req.WorkspaceID) {
+		if !isAI && req.OrderType != "DELIVERY" && req.OrderType != "WALK_IN" && !itemServesWorkspace(rec, req.WorkspaceID) {
 			unavailable = append(unavailable, fmt.Sprintf("%s (%s only)", rec.Name, aiVenueLabel(models.EntityID(rec.EntityID))))
 			continue
 		}
@@ -3021,6 +3748,23 @@ func (h *Handler) dedupeRepeatedAIOrder(c *fiber.Ctx, req *models.CreateOrderReq
 
 	if id, _ := existing["order_id"].(string); id != "" {
 		log.Printf("[ORDER] collapsed a repeated AI order for table %s onto existing order %s", req.TableLabel, id)
+		if status, _ := existing["status"].(string); status == string(models.OrderStatusStaged) {
+			existing["duplicate_order_prevented"] = true
+			existing["status_instruction"] = fmt.Sprintf(
+				"DUPLICATE ORDER BLOCKED: The customer already has unpaid staged order #%s for these exact items. "+
+					"Do NOT process or create a second order. Ask the customer first whether they actually want to place a separate duplicate order; "+
+					"if not, remind them that their initial order #%s is already noted so they can complete payment for #%s first. "+
+					"Even if the customer says 'Done' or claims they have paid, the sole source of truth is our staff clicking 'Confirm Payment' in the POS before anything can be processed.",
+				id, id, id,
+			)
+			existing["customer_message"] = fmt.Sprintf(
+				"You already have order #%s noted for these exact items, which is awaiting payment confirmation. Did you want to place a separate order again, or are you following up on order #%s? If you are keeping order #%s, please make payment first (and send your payment receipt screenshot here if you have transferred) — our staff must confirm your payment on our system before the order can be processed.",
+				id, id, id,
+			)
+			if updatedBytes, mErr := json.Marshal(existing); mErr == nil {
+				cached = updatedBytes
+			}
+		}
 	}
 
 	c.Set("Content-Type", "application/json")
@@ -3094,11 +3838,8 @@ func (h *Handler) UpdateOrderNotes(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusInternalServerError, "server notes could not be persisted")
 	}
 
-	return c.Status(fiber.StatusOK).JSON(fiber.Map{
-		"order_id":     orderID,
-		"orderID":      orderID, // camelCase alias for the WhatsApp AI agent
-		"server_notes": notes,
-	})
+	order.ServerNotes = notes
+	return c.Status(fiber.StatusOK).JSON(h.orderForCaller(order, middleware.GetScope(c)))
 }
 
 // PrintGrill routes grill items to the designated grill printer

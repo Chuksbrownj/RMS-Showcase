@@ -11,6 +11,8 @@ import makeWASocket, {
   useMultiFileAuthState,
   DisconnectReason,
   downloadMediaMessage,
+  downloadContentFromMessage,
+  jidNormalizedUser,
 } from "@whiskeysockets/baileys";
 
 const PORT = process.env.BRIDGE_PORT ? Number(process.env.BRIDGE_PORT) : 8788;
@@ -72,9 +74,11 @@ const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
 const STATUS_MIN_INTERVAL_MS = Number(process.env.STATUS_MIN_INTERVAL_MS ?? 30 * 60 * 1000);
 const MAX_STATUS_MEDIA_BYTES = 16 * 1024 * 1024;
 const lastStatusPost = new Map(); // sessionId -> { at: number, text: string }
+const serverConfirmedTurn = new Map(); // cleanPhone -> { orderId: string, at: number, messageId: string | null }
 
 const app = express();
-app.use(express.json());
+app.use(express.json({ limit: "100mb" }));
+app.use(express.urlencoded({ extended: true, limit: "100mb" }));
 
 // Inbound messages that arrive while the AI agent is restarting would
 // otherwise be lost forever: the agent only receives events pushed over the
@@ -184,6 +188,76 @@ function isGroupChat(msg) {
   }
 
   return false;
+}
+
+/**
+ * The sender's real phone number, as digits, or "" when WhatsApp has not said.
+ *
+ * Newer WhatsApp accounts are addressed by an opaque "@lid" identifier. The
+ * digits in front of "@lid" LOOK like a very long phone number but are not one,
+ * which is how the staff inbox ended up listing chats as "78576628052161".
+ * WhatsApp attaches the real number to the message envelope for most of these
+ * chats (`senderPn` / `participantPn`, or the `*Alt` JIDs on newer builds), so it
+ * is read from there. A plain "@s.whatsapp.net" address already IS the number.
+ *
+ * Returns "" rather than guessing: a wrong phone number is worse than none.
+ */
+function resolveSenderPhone(msg) {
+  const key = msg?.key || {};
+  const digitsOf = (jid) => {
+    const s = String(jid || "").trim();
+    if (!s) return "";
+    const lower = s.toLowerCase();
+    if (lower.endsWith("@lid")) return "";
+    const user = s.split("@")[0].split(":")[0].replace(/^\+/, "");
+    return /^\d{7,15}$/.test(user) ? user : "";
+  };
+
+  const candidates = [
+    key.senderPn,
+    key.participantPn,
+    key.remoteJidAlt,
+    key.participantAlt,
+    key.remoteJid,
+    key.participant,
+  ];
+  for (const c of candidates) {
+    const d = digitsOf(c);
+    if (d) return d;
+  }
+  return "";
+}
+
+/**
+ * Reliably download inbound media (images, voice notes, videos, documents).
+ * Tries downloadContentFromMessage first (which handles directPath properly for modern WhatsApp),
+ * then falls back to downloadMediaMessage.
+ */
+async function fetchMediaBuffer(unwrappedMsg, mediaMsg, mediaType, sock) {
+  if (mediaMsg && (mediaMsg.mediaKey || mediaMsg.directPath || mediaMsg.url)) {
+    try {
+      const stream = await downloadContentFromMessage(mediaMsg, mediaType);
+      let buffer = Buffer.from([]);
+      for await (const chunk of stream) {
+        buffer = Buffer.concat([buffer, chunk]);
+      }
+      if (buffer && buffer.length > 0) return buffer;
+    } catch (e1) {
+      logger.warn(`downloadContentFromMessage failed for ${mediaType}: ${e1?.message || e1}`);
+    }
+  }
+  try {
+    const buffer = await downloadMediaMessage(
+      unwrappedMsg,
+      "buffer",
+      {},
+      { logger, reuploadRequest: sock?.updateMediaMessage }
+    );
+    if (buffer && buffer.length > 0) return buffer;
+  } catch (e2) {
+    logger.warn(`downloadMediaMessage fallback failed for ${mediaType}: ${e2?.message || e2}`);
+  }
+  return null;
 }
 
 const httpServer = createServer(app);
@@ -487,60 +561,57 @@ async function startSessionInner(sessionId, opts = {}) {
       // they must not create a conversation, reach the AI, or trigger a reply.
       if (isStatusUpdate(msg)) continue;
 
+      // ---- Plain text, Media & Captions (including ephemeral / viewOnce messages) ----
+      const m = msg.message?.ephemeralMessage?.message ||
+                msg.message?.viewOnceMessage?.message ||
+                msg.message?.viewOnceMessageV2?.message ||
+                msg.message?.documentWithCaptionMessage?.message ||
+                msg.message;
+      if (!m) continue;
+
+      const unwrappedMsg = {
+        key: msg.key,
+        message: m,
+      };
+
+      let mediaPayload = null;
+      let voiceBuffer = null;
+
       // ---- Voice notes (and audio files) ----
-      // Baileys hands us an encrypted media reference; downloadMediaMessage
-      // fetches and decrypts it. The bytes go to Rust as base64 in the same
-      // `message` event, with empty `text` — Rust transcribes it and then
-      // treats the transcript like a typed message.
-      const audioMsg = msg.message?.audioMessage;
+      const audioMsg = m?.audioMessage;
       if (audioMsg) {
+        const audioPhone = String((msg.key.participant || msg.key.remoteJid) || "")
+          .split("@")[0].split(":")[0].replace(/^\+/, "").trim();
+        if (audioPhone) serverConfirmedTurn.delete(audioPhone);
         try {
           const declaredSize = Number(audioMsg.fileLength ?? 0);
           if (declaredSize > MAX_AUDIO_BYTES) {
             logger.warn(
               `voice note ${msg.key.id} skipped: ${declaredSize} bytes exceeds limit`
             );
-            continue;
+          } else {
+            const buffer = await fetchMediaBuffer(unwrappedMsg, audioMsg, "audio", sock);
+
+            if (buffer && buffer.length > 0 && buffer.length <= MAX_AUDIO_BYTES) {
+              voiceBuffer = buffer;
+              const audioMime = audioMsg.mimetype || "audio/ogg; codecs=opus";
+              mediaPayload = {
+                mimetype: audioMime,
+                base64: buffer.toString("base64"),
+                // Keep the extension honest: a WebM/Opus recording saved as
+                // .ogg is served back with the wrong content type and will not
+                // play in the POS transcript.
+                filename: String(audioMime).includes("webm")
+                  ? "voice_note.webm"
+                  : (String(audioMime).includes("mp4") ? "voice_note.m4a" : "voice_note.ogg"),
+              };
+            }
           }
-
-          const buffer = await downloadMediaMessage(
-            msg,
-            "buffer",
-            {},
-            { logger, reuploadRequest: sock.updateMediaMessage }
-          );
-
-          if (!buffer || buffer.length === 0 || buffer.length > MAX_AUDIO_BYTES) {
-            continue;
-          }
-
-          broadcast({
-            type: "message",
-            sessionId,
-            from: msg.key.remoteJid,
-            text: "",
-            messageId: msg.key.id,
-            timestamp: Number(msg.messageTimestamp),
-            audio: {
-              mimetype: audioMsg.mimetype || "audio/ogg; codecs=opus",
-              base64: buffer.toString("base64"),
-            },
-          });
-
-          // A voice note is as much a customer waiting for an answer as a
-          // typed message is, so it gets its blue tick on the same terms.
-          markReadAsync(sock, msg.key, sessionId);
         } catch (err) {
           logger.error({ err }, "voice note download failed");
         }
-        continue;
       }
 
-      // ---- Plain text & Captions (including ephemeral / viewOnce messages) ----
-      const m = msg.message?.ephemeralMessage?.message ||
-                msg.message?.viewOnceMessage?.message ||
-                msg.message?.viewOnceMessageV2?.message ||
-                msg.message;
       const text =
         m?.conversation ??
         m?.extendedTextMessage?.text ??
@@ -551,19 +622,86 @@ async function startSessionInner(sessionId, opts = {}) {
         m?.templateButtonReplyMessage?.selectedDisplayText ??
         m?.listResponseMessage?.title ??
         null;
-      if (!text) continue;
+
+      const imageMsg = m?.imageMessage;
+      if (imageMsg && !mediaPayload) {
+        try {
+          const buffer = await fetchMediaBuffer(unwrappedMsg, imageMsg, "image", sock);
+          if (buffer && buffer.length > 0) {
+            mediaPayload = {
+              mimetype: imageMsg.mimetype || "image/jpeg",
+              base64: buffer.toString("base64"),
+              filename: "image.jpg",
+            };
+          }
+        } catch (err) {
+          logger.error({ err }, "image download failed");
+        }
+      }
+
+      const videoMsg = m?.videoMessage;
+      if (videoMsg && !mediaPayload) {
+        try {
+          const buffer = await fetchMediaBuffer(unwrappedMsg, videoMsg, "video", sock);
+          if (buffer && buffer.length > 0) {
+            mediaPayload = {
+              mimetype: videoMsg.mimetype || "video/mp4",
+              base64: buffer.toString("base64"),
+              filename: "video.mp4",
+            };
+          }
+        } catch (err) {
+          logger.error({ err }, "video download failed");
+        }
+      }
+
+      const docMsg = m?.documentMessage;
+      if (docMsg && !mediaPayload) {
+        try {
+          const buffer = await fetchMediaBuffer(unwrappedMsg, docMsg, "document", sock);
+          if (buffer && buffer.length > 0) {
+            mediaPayload = {
+              mimetype: docMsg.mimetype || "application/pdf",
+              base64: buffer.toString("base64"),
+              filename: docMsg.fileName || "document.pdf",
+            };
+          }
+        } catch (err) {
+          logger.error({ err }, "document download failed");
+        }
+      }
+
+      const hasAnyMedia = !!(audioMsg || imageMsg || videoMsg || docMsg);
+      if (!text && !mediaPayload && !hasAnyMedia) continue;
+
+      let effectiveText = text || "";
+      if (!effectiveText) {
+        if (audioMsg) {
+          effectiveText = "[Voice Note]";
+        } else if (imageMsg) {
+          effectiveText = "[Payment Receipt Screenshot]";
+        } else if (videoMsg) {
+          effectiveText = "[Video]";
+        } else if (docMsg) {
+          effectiveText = `[Document: ${docMsg.fileName || "file"}]`;
+        }
+      }
 
       // Ask RMS if we should forward this to AI, or if a human took over.
       const senderJid = msg.key.participant || msg.key.remoteJid;
+      const incomingPhone = String(senderJid || "").split("@")[0].split(":")[0].replace(/^\+/, "").trim();
+      if (incomingPhone) serverConfirmedTurn.delete(incomingPhone);
       
       try {
         const payload = {
           sessionId,
           from: senderJid,
           name: msg.pushName || "",
-          text,
+          phoneNumber: resolveSenderPhone(msg),
+          text: effectiveText,
           messageId: msg.key.id,
           timestamp: Number(msg.messageTimestamp),
+          media: mediaPayload,
         };
         const resp = await fetch(`${getBackendUrl()}/api/v1/ai/incoming`, {
           method: "POST",
@@ -574,6 +712,20 @@ async function startSessionInner(sessionId, opts = {}) {
           const data = await resp.json();
           if (data.handling === "STAFF_HANDLING") {
             // Do NOT forward to AI. Kept in RMS for staff.
+            broadcast({
+              type: "message",
+              sessionId,
+              from: senderJid,
+              text: effectiveText,
+              messageId: msg.key.id,
+              timestamp: Number(msg.messageTimestamp),
+              media: mediaPayload,
+              audio: voiceBuffer ? {
+                mimetype: audioMsg?.mimetype || "audio/ogg; codecs=opus",
+                base64: voiceBuffer.toString("base64"),
+              } : undefined,
+            });
+            markReadAsync(sock, msg.key, sessionId);
             continue;
           }
         }
@@ -591,7 +743,12 @@ async function startSessionInner(sessionId, opts = {}) {
         type: "message",
         sessionId,
         from: senderJid,
-        text,
+        text: effectiveText,
+        media: mediaPayload,
+        audio: voiceBuffer ? {
+          mimetype: audioMsg?.mimetype || "audio/ogg; codecs=opus",
+          base64: voiceBuffer.toString("base64"),
+        } : undefined,
         messageId: msg.key.id,
         timestamp: Number(msg.messageTimestamp),
       });
@@ -871,9 +1028,9 @@ app.post("/sessions/:id/send", async (req, res) => {
       detail: "WhatsApp link is down; reconnecting. Retry in a few seconds.",
     });
   }
-  const { to, text, source } = req.body;
-  if (!to || !text) {
-    return res.status(400).json({ error: "to and text are required" });
+  const { to, text, source, media } = req.body;
+  if (!to || (!text && !media)) {
+    return res.status(400).json({ error: "to and either text or media are required" });
   }
 
   // Group chats are out of scope in both directions. Incoming group messages are
@@ -888,12 +1045,12 @@ app.post("/sessions/:id/send", async (req, res) => {
   }
 
   // Never let model protocol noise reach a guest.
-  const cleaned = stripToolMarkup(text);
-  if (cleaned.removed) {
+  const cleaned = text ? stripToolMarkup(text) : { text: "", empty: false, removed: false };
+  if (text && cleaned.removed) {
     console.warn(`[BRIDGE] stripped model tool markup from a reply to ${to}`);
     reportToServer("warn", "stripped raw model tool markup from an outgoing reply", null);
   }
-  if (cleaned.empty) {
+  if (text && cleaned.empty && !media) {
     // The reply was pure protocol noise — say nothing rather than send junk.
     console.error(`[BRIDGE] refusing to send an empty/tool-only reply to ${to}`);
     reportToServer("error", "refused to send a reply that was entirely model tool markup", null);
@@ -910,7 +1067,7 @@ app.post("/sessions/:id/send", async (req, res) => {
       `nudge guard blocked an assistant message to ${to}: ${guard.reason}`,
       null
     );
-    return res.status(429).JSON({
+    return res.status(429).json({
       error: guard.reason,
       nudgeGuard: {
         unanswered: guard.unanswered ?? null,
@@ -928,10 +1085,25 @@ app.post("/sessions/:id/send", async (req, res) => {
   //  2. Same phone + ANY order confirmation within 45 min → agent re-placed an order
   //     because the customer said "that will be all" and it looped. Intercept and
   //     acknowledge warmly instead of letting a second order reach the kitchen.
+  const cleanPhone = String(to || "").split("@")[0].split(":")[0].replace(/^\+/, "").trim();
+
+  // Deduplicate same-turn AI confirmation when the RMS server (`source: "agent"`)
+  // has already delivered the authoritative order confirmation receipt moments ago.
+  if (!source || source === "ai") {
+    const turnConf = serverConfirmedTurn.get(cleanPhone);
+    if (turnConf && (Date.now() - turnConf.at) < 30000) {
+      console.log(
+        `[BRIDGE] Suppressed redundant same-turn AI reply after server order confirmation (${turnConf.orderId}) to ${cleanPhone}`
+      );
+      serverConfirmedTurn.delete(cleanPhone);
+      return res.json({ ok: true, messageId: turnConf.messageId, deduplicated: true });
+    }
+  }
+
   const orderConfMatch = cleaned.text.match(/Order number:\s*([A-Z0-9]+)/i);
+  let markServerConfirmedOrderId = null;
   if (orderConfMatch && cleaned.text.includes("Your order has been placed!")) {
     const orderId = orderConfMatch[1].toUpperCase();
-    const cleanPhone = String(to || "").split("@")[0].split(":")[0].replace(/^\+/, "").trim();
 
     const keyExact  = `${cleanPhone}_${orderId}`;          // same order, same phone
     const keyPhone  = `${cleanPhone}_any`;                 // any order, same phone
@@ -942,6 +1114,13 @@ app.post("/sessions/:id/send", async (req, res) => {
     const prevExact = recentOrderConfirmations.get(keyExact);
     const prevPhone = recentOrderConfirmations.get(keyPhone);
 
+    // If the AI already sent this exact order confirmation moments ago and the server's
+    // background delivery (`source: "agent"`) arrives right behind it, silently skip.
+    if (source === "agent" && prevExact && (now - prevExact) < 30000) {
+      console.log(`[BRIDGE] Suppressed duplicate server confirmation for ${orderId} to ${cleanPhone}`);
+      return res.json({ ok: true, deduplicated: true });
+    }
+
     const isDuplicate = (prevExact && (now - prevExact) < EXACT_WINDOW_MS) ||
                         (prevPhone && (now - prevPhone) < PHONE_WINDOW_MS);
 
@@ -949,28 +1128,89 @@ app.post("/sessions/:id/send", async (req, res) => {
       const reason = prevExact ? `duplicate of order ${orderId}` : `repeat order for ${cleanPhone} within 45 min`;
       console.log(`[BRIDGE] Intercepted repeat order confirmation to ${cleanPhone} (${reason}); sending acknowledgment`);
       reportToServer("warn", `Intercepted repeat order confirmation to ${cleanPhone}: ${reason}`, null);
-      // Replace the full receipt with a relaxed, human acknowledgment.
       const acks = [
         "You're all set! Our on-site staff is taking care of it and will be with you shortly. Let us know if you need anything else!",
-        "Got it, you're sorted! Staff are on it — just sit tight and they'll be right over. Feel free to message if anything comes up!",
+        "Got it, you're sorted! Staff are on it - just sit tight and they'll be right over. Feel free to message if anything comes up!",
         "All good! Your order is with the team and someone will be over to you soon. Enjoy!",
       ];
       cleaned.text = acks[Math.floor(Math.random() * acks.length)];
     } else {
-      // First confirmation for this order and phone — record both keys.
+      // First confirmation for this order and phone - record both keys.
       recentOrderConfirmations.set(keyExact, now);
       recentOrderConfirmations.set(keyPhone, now);
+      if (source === "agent") {
+        markServerConfirmedOrderId = orderId;
+      }
     }
   }
 
-  fs.appendFileSync('ai_replies.log', "AI REPLIED: " + cleaned.text + "\n");
+  fs.appendFileSync('ai_replies.log', "AI REPLIED: " + (cleaned.text || "[Media]") + "\n");
   try {
-    const sent = await entry.sock.sendMessage(to, { text: cleaned.text });
-    // Awaited, not fired and forgotten. The transcript is what the nudge guard
-    // counts, so a reply that has left the device but has not been recorded
-    // yet would be invisible to the next check — and the guard would let the
-    // following message through as if it were the first.
-    await reportOutgoing(req.params.id, to, cleaned.text, sent?.key?.id ?? null, source);
+    let sendContent;
+    if (media && media.base64) {
+      const buffer = Buffer.from(media.base64, 'base64');
+      let mime = String(media.mimetype || '').toLowerCase();
+      const filename = String(media.filename || '').toLowerCase();
+      if (!mime || mime === 'application/octet-stream') {
+        if (filename.endsWith('.jpg') || filename.endsWith('.jpeg')) mime = 'image/jpeg';
+        else if (filename.endsWith('.png')) mime = 'image/png';
+        else if (filename.endsWith('.webp')) mime = 'image/webp';
+        else if (filename.endsWith('.pdf')) mime = 'application/pdf';
+        else if (filename.endsWith('.ogg') || filename.endsWith('.opus')) mime = 'audio/ogg; codecs=opus';
+      }
+
+      if (mime.startsWith('image/')) {
+        sendContent = {
+          image: buffer,
+          caption: cleaned.text || undefined,
+          mimetype: mime || 'image/jpeg',
+        };
+      } else if (mime.startsWith('audio/')) {
+        // Do not relabel every recording as Ogg/Opus. Chromium (and the
+        // Windows wrapper) records WebM/Opus, and telling WhatsApp that a WebM
+        // container is Ogg is how a voice note arrives unplayable. Ogg/Opus is
+        // the only container WhatsApp reliably treats as a push-to-talk voice
+        // note; WebM is still sent as audio, just not flagged as PTT.
+        const audioMime = mime || 'audio/ogg; codecs=opus';
+        const isOggOpus = audioMime.includes('ogg');
+        sendContent = {
+          audio: buffer,
+          mimetype: audioMime,
+          ptt: isOggOpus,
+          seconds: Number(media.duration || 2),
+        };
+      } else {
+        sendContent = {
+          document: buffer,
+          mimetype: mime || 'application/pdf',
+          fileName: media.filename || 'document.pdf',
+          caption: cleaned.text || undefined,
+        };
+      }
+    } else {
+      sendContent = { text: cleaned.text };
+    }
+
+    const destJid = jidNormalizedUser(String(to || ""));
+    const sendPromise = entry.sock.sendMessage(destJid, sendContent);
+    const timeoutMs = (media && media.base64) ? 45000 : 10000;
+    const timeoutPromise = new Promise((_, reject) =>
+      setTimeout(() => reject(new Error(`WhatsApp send timed out after ${timeoutMs}ms`)), timeoutMs)
+    );
+    const sent = await Promise.race([sendPromise, timeoutPromise]);
+    if (markServerConfirmedOrderId && cleanPhone) {
+      serverConfirmedTurn.set(cleanPhone, {
+        orderId: markServerConfirmedOrderId,
+        at: Date.now(),
+        messageId: sent?.key?.id ?? null,
+      });
+    }
+    // Only report outgoing if not staff (staff sends are recorded directly in Go backend).
+    if (source !== 'staff') {
+      reportOutgoing(req.params.id, to, cleaned.text, sent?.key?.id ?? null, source).catch(err => {
+        logger.error('Non-blocking reportOutgoing error: ' + err);
+      });
+    }
     res.json({ ok: true, messageId: sent?.key?.id ?? null });
   } catch (err) {
     logger.error(err);
@@ -1340,6 +1580,14 @@ function onListening() {
   // Give the socket a moment to settle before dialling WhatsApp.
   setTimeout(autoStartSessions, 1500);
 }
+
+app.use((err, req, res, next) => {
+  if (err) {
+    logger.error({ err }, "Express unhandled middleware error");
+    return res.status(err.status || 500).json({ error: err.message || "Bridge error" });
+  }
+  next();
+});
 
 httpServer.on("error", handleListenError);
 wss.on("error", handleListenError);

@@ -11,6 +11,17 @@ import { safeGetStorage } from './utils/storage.js';
 export function getServerUrl() {
   if (typeof window !== 'undefined') {
     if (window.__RMS_SERVER_URL__) return window.__RMS_SERVER_URL__;
+    // Native APK fallback: the injected JS variable normally exists, but the
+    // bridge survives page reloads and is the source of truth on Android.
+    try {
+      if (window.RMSNativeBridge && typeof window.RMSNativeBridge.getServerUrl === 'function') {
+        const nativeUrl = window.RMSNativeBridge.getServerUrl();
+        if (nativeUrl && nativeUrl.startsWith('http')) {
+          window.__RMS_SERVER_URL__ = nativeUrl.replace(/\/+$/, '');
+          return window.__RMS_SERVER_URL__;
+        }
+      }
+    } catch (_) {}
     try {
       const urlParams = new URLSearchParams(window.location.search);
       const serverParam = urlParams.get('server');
@@ -393,12 +404,12 @@ export async function listTransactions() {
 /**
  * POST /api/v1/transactions
  */
-export async function createTransaction(payload) {
-  return request('POST', '/api/v1/transactions', payload);
+export async function createTransaction(payload, options = {}) {
+  return request('POST', '/api/v1/transactions', payload, options);
 }
 
-export async function refundTransaction(transactionId, payload) {
-  return request('POST', `/api/v1/transactions/${transactionId}/refund`, payload);
+export async function refundTransaction(transactionId, payload, options = {}) {
+  return request('POST', `/api/v1/transactions/${transactionId}/refund`, payload, options);
 }
 
 export async function sendKitchenPrint(payload) {

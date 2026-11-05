@@ -10,6 +10,7 @@
 import { getCurrentUser, isAuthenticated, getToken } from '../auth.js';
 import { getSettings, updateSettings } from '../api.js';
 import { safeGetStorage, safeSetStorage } from './storage.js';
+import { ws } from '../ws.js';
 
 const STORAGE_KEY = 'rms_staff_audit_log';
 
@@ -160,26 +161,20 @@ class AuditLogStore {
 
   _load() {
     if (typeof localStorage === 'undefined') {
-      return JSON.parse(JSON.stringify(SEED_AUDIT_LOGS));
+      return [];
     }
     try {
       const data = safeGetStorage(STORAGE_KEY);
       if (data && data !== 'undefined' && data !== 'null') {
         const parsed = JSON.parse(data);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed;
+        if (Array.isArray(parsed)) {
+          return parsed; // Accept empty array — don't fall back to seed
         }
       }
     } catch (e) {
-      console.warn('[AuditLogStore] Corrupted audit log detected, resetting to seeds:', e);
+      console.warn('[AuditLogStore] Corrupted audit log detected, resetting to empty:', e);
     }
-    const initial = JSON.parse(JSON.stringify(SEED_AUDIT_LOGS));
-    // Defer the seed persistence out of module evaluation: auth.js bindings
-    // (AUTH_TOKEN_KEY etc.) are still uninitialized while the circular
-    // import chain (auth -> staffStore -> auditLogStore -> auth) is settling,
-    // so _save -> _syncToBackend -> isAuthenticated() would throw a TDZ error.
-    setTimeout(() => this._save(initial), 0);
-    return initial;
+    return [];
   }
 
   async syncFromBackend() {
@@ -233,6 +228,19 @@ class AuditLogStore {
     this.listeners.forEach(cb => {
       try { cb(this.logs); } catch (err) { console.error(err); }
     });
+  }
+
+  /**
+   * Wipe all local audit log entries (called on data wipe).
+   */
+  clearAll() {
+    this.logs = [];
+    try {
+      if (typeof localStorage !== 'undefined') {
+        safeSetStorage(STORAGE_KEY, '[]');
+      }
+    } catch (_) {}
+    this.listeners.forEach(cb => { try { cb(this.logs); } catch (err) { console.error(err); } });
   }
 
   subscribe(listener) {
@@ -450,3 +458,15 @@ class AuditLogStore {
 }
 
 export const auditLogStore = new AuditLogStore();
+
+// Listen for wipe broadcasts and clear audit log
+ws.on('ORDER_STATUS_CHANGED', (payload) => {
+  if (payload && payload.action === 'WIPE') {
+    auditLogStore.clearAll();
+  }
+});
+ws.on('SETTINGS_UPDATED', (payload) => {
+  if (payload && payload.action === 'WIPE') {
+    auditLogStore.clearAll();
+  }
+});

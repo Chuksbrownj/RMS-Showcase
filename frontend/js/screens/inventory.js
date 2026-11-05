@@ -573,7 +573,7 @@ function renderTableBody(el) {
   // Tab Filtering — uses new product group constants
   const pg = i => (i.productGroup || i.product_group || '');
   const isRaw = i => i.isRawIngredient || pg(i) === 'RAW_INGREDIENTS';
-  const isStandard = i => pg(i) === 'STANDARD' || i.entity === 'KITCHEN';
+  const isStandard = i => pg(i) === 'STANDARD' || pg(i) === 'EXCLUSIVE' || i.entity === 'KITCHEN' || (i.sku && i.sku.toUpperCase().startsWith('EXCL-')) || (i.id && String(i.id).toLowerCase().startsWith('exclusive_'));
 
   if (activeTab === 'RAW_INGREDIENTS') {
     items = items.filter(i => isRaw(i));
@@ -668,7 +668,7 @@ function renderTableBody(el) {
         <td data-label="Category / SKU" style="padding:14px 12px;">
           <div style="display:flex; flex-direction:column; gap:4px;">
             ${(() => {
-              const g = item.productGroup || item.product_group || '';
+              const g = isStandard(item) ? 'STANDARD' : (item.productGroup || item.product_group || '');
               const chipStyles = {
                 BAR:             { cls: 'chip--bar',        label: 'Bar' },
                 GRILL:           { cls: 'chip--bar',        label: 'Grill' },
@@ -980,14 +980,18 @@ function openItemModal(el, item) {
     el.querySelector('#form-item-name').value = item.name;
     // Map backend entity → workspace dropdown value
     const pg = item.productGroup || item.product_group || '';
+    const entity = (item.entity || item.entity_id || '').toUpperCase();
+    const sku = (item.sku || '').toUpperCase();
+    const id = String(item.id || item.item_id || '').toLowerCase();
+    const isExcl = pg === 'STANDARD' || pg === 'EXCLUSIVE' || entity === 'KITCHEN' || sku.startsWith('EXCL-') || id.startsWith('exclusive_');
     let wsVal = item.entity || '';
-    if (pg === 'STANDARD' || item.entity === 'KITCHEN') {
+    if (isExcl) {
       wsVal = 'EXCLUSIVE'; // Exclusive items show as "Exclusive (both workspaces)"
     } else if (['BAR', 'GRILL', 'DRINKS', 'RAW_INGREDIENTS'].includes(pg) &&
-               (item.entity === 'BAR' || item.entity === 'GRILL')) {
+               (entity === 'BAR' || entity === 'GRILL')) {
       wsVal = 'BAR_GRILL';
     } else if (['FOOD', 'DRINKS', 'RAW_INGREDIENTS'].includes(pg) &&
-               item.entity === 'RESTAURANT') {
+               entity === 'RESTAURANT') {
       wsVal = 'RESTAURANT';
     }
     el.querySelector('#form-item-entity').value = wsVal;
@@ -1048,7 +1052,8 @@ function openItemModal(el, item) {
 
   // When editing, restore the saved product group after options are refreshed
   if (item) {
-    const savedPg = item.productGroup || item.product_group || '';
+    const isExcl = item.productGroup === 'STANDARD' || item.product_group === 'STANDARD' || (item.entity && item.entity.toUpperCase() === 'KITCHEN') || (item.sku && item.sku.toUpperCase().startsWith('EXCL-')) || (item.id && String(item.id).toLowerCase().startsWith('exclusive_'));
+    const savedPg = isExcl ? 'STANDARD' : (item.productGroup || item.product_group || '');
     if (savedPg && pgSelect.querySelector(`option[value="${savedPg}"]`)) {
       pgSelect.value = savedPg;
     }

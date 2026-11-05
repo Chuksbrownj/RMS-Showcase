@@ -1,4 +1,4 @@
-import { getSettings, updateSettings } from './api.js';
+﻿import { getSettings, updateSettings } from './api.js';
 import { isAuthenticated, getToken, getWorkspaceId, Workspaces } from './auth.js';
 import { ws } from './ws.js';
 import { safeGetStorage, safeSetStorage, safeRemoveStorage } from './utils/storage.js';
@@ -40,14 +40,24 @@ class TableStore {
       this.syncFromBackend(true).catch(() => {});
     };
 
-    ws.on('SETTINGS_UPDATED', (payload) => {
-      if (payload && payload.rms_tables_data) {
+    ws.on('ORDER_CREATED', triggerSync);
+    ws.on('ORDER_STATUS_CHANGED', (payload) => {
+      if (payload && payload.action === 'WIPE') {
+        this.resetWorkspaceTables(payload.workspace_id || 'ALL');
+      } else {
         triggerSync();
       }
     });
-    ws.on('ORDER_CREATED', triggerSync);
-    ws.on('ORDER_STATUS_CHANGED', triggerSync);
     ws.on('TRANSACTION_RECORDED', triggerSync);
+
+    // Listen for wipe via settings update
+    ws.on('SETTINGS_UPDATED', (payload) => {
+      if (payload && payload.action === 'WIPE') {
+        this.resetWorkspaceTables(payload.workspace_id || 'ALL');
+      } else if (payload && payload.rms_tables_data) {
+        triggerSync();
+      }
+    });
   }
 
   async syncFromBackend(immediate = false) {
@@ -321,6 +331,28 @@ class TableStore {
     return table;
   }
 
+  resetWorkspaceTables(workspaceId) {
+    const ws = (workspaceId || '').toUpperCase().trim();
+    if (Array.isArray(this.state.tables)) {
+      this.state.tables.forEach(t => {
+        const tw = (t.workspace_id || t.workspaceId || '').toUpperCase().trim();
+        if (!ws || tw === ws) {
+          t.status = 'AVAILABLE';
+          t.currentOrderId = null;
+          t.orderTotal = 0;
+          t.occupiedAt = null;
+          t.waiter = null;
+          t.guestName = null;
+          t.guestCount = null;
+          t.reservedTime = null;
+          t.activeOrders = [];
+        }
+      });
+      this._save();
+      this._notify();
+    }
+  }
+
   updateTable(id, updates) {
     const idx = this.state.tables.findIndex(t => t.id === id);
     if (idx === -1) return null;
@@ -549,6 +581,37 @@ class TableStore {
   setActiveZone(zoneId) {
     this.state.activeZone = zoneId;
     this._notify();
+  }
+
+  /* ── Wipe ──────────────────────────────────────────────────────────────── */
+
+  /**
+   * Reset all tables for a workspace back to AVAILABLE status and clear any
+   * held carts, guest info and notes. Called after a data wipe.
+   * @param {string} workspaceId - 'ALL' / '' to reset all, or specific workspace
+   */
+  resetWorkspaceTables(workspaceId) {
+    const wsUpper = workspaceId ? workspaceId.toUpperCase().trim() : 'ALL';
+    const isGlobal = !wsUpper || wsUpper === 'ALL' || wsUpper === 'GLOBAL';
+
+    this.state.tables = this.state.tables.map(t => {
+      const tws = (t.workspace_id || t.workspaceId || '').toUpperCase();
+      if (isGlobal || tws === wsUpper) {
+        return {
+          ...t,
+          status: 'AVAILABLE',
+          heldCart: null,
+          orderTotal: 0,
+          guestCount: null,
+          guestName: null,
+          reservedTime: null,
+          notes: [],
+        };
+      }
+      return t;
+    });
+    this._notify(true); // skipBackend: don't re-upload just-wiped tables
+    console.info(`[TableStore] Reset tables to AVAILABLE for workspace: ${wsUpper}`);
   }
 
   /* ── Stats ─────────────────────────────────────────────────────────────── */

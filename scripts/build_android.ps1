@@ -63,6 +63,8 @@ $target3 = Join-Path $rootDir "RMS-POS-Android.apk"
 Copy-Item $foundApk -Destination $target1 -Force
 Copy-Item $foundApk -Destination $target2 -Force
 Copy-Item $foundApk -Destination $target3 -Force
+Copy-Item $foundApk -Destination (Join-Path $binDir "com.companyname.RMSWrapper-Signed.apk") -Force
+Copy-Item $foundApk -Destination (Join-Path $binDir "RMSWrapper.apk") -Force
 
 $sizeMB = [math]::Round(((Get-Item $foundApk).Length / 1MB), 2)
 Write-Host "=========================================================" -ForegroundColor Green

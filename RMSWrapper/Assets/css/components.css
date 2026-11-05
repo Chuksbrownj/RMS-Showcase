@@ -255,6 +255,8 @@
 .chip--dine-in    { background: #FBAC03 !important; color: #020617 !important; border: none !important; font-weight: 900 !important; letter-spacing: 0.04em !important; box-shadow: 0 1px 3px rgba(0,0,0,0.15) !important; }
 .chip--dine-in::before { background: #020617 !important; }
 .chip--walk-in    { background: rgba(251,172,3,0.15); color: #FBAC03; border: 1px solid rgba(251,172,3,0.4); font-weight: 800; }
+.chip--delivery   { background: rgba(74,207,142,0.18) !important; color: #4ACF8E !important; border: 1px solid rgba(74,207,142,0.45) !important; font-weight: 900 !important; letter-spacing: 0.04em !important; }
+.chip--delivery::before { background: #4ACF8E !important; }
 .chip--bar        { background: rgba(255,184,0,0.15); color: var(--color-entity-bar); }
 .chip--grill      { background: rgba(255,107,53,0.15);color: var(--color-entity-grill); }
 .chip--restaurant { background: rgba(74,207,142,0.18);color: #4ACF8E; border: 1px solid rgba(74,207,142,0.4); }
@@ -2489,6 +2491,115 @@
   gap: 8px;
   cursor: pointer;
   user-select: none;
+}
+
+/* Delivery / rider charges editor inside the checkout modal */
+.pp-charges {
+  background: var(--color-surface-container-high, #2a2a3c);
+  border-radius: 12px;
+  padding: 14px;
+  margin-bottom: 16px;
+}
+.pp-charges__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-on-surface-variant, #aaa);
+  margin-bottom: 10px;
+}
+.pp-charges__head span:last-child {
+  color: #4ACF8E;
+  font-size: 14px;
+}
+.pp-charges__applied {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.pp-charges__empty {
+  font-size: 12px;
+  font-style: italic;
+  color: var(--color-on-surface-variant, #888);
+}
+.pp-charge-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: rgba(74, 207, 142, 0.12);
+  border: 1px solid rgba(74, 207, 142, 0.35);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-on-surface, #fff);
+}
+.pp-charge-remove {
+  background: none;
+  border: none;
+  color: #FF6B6B;
+  font-size: 16px;
+  font-weight: 800;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+}
+.pp-charges__presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.pp-charge-preset {
+  background: var(--color-surface, #141420);
+  border: 1px solid var(--color-outline, #333);
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--color-on-surface, #fff);
+  cursor: pointer;
+}
+.pp-charge-preset.is-on {
+  background: #4ACF8E;
+  border-color: #4ACF8E;
+  color: #043A2B;
+}
+.pp-charges__custom {
+  display: grid;
+  grid-template-columns: 1fr 100px auto;
+  gap: 8px;
+  align-items: center;
+}
+.pp-charges__custom input {
+  background: var(--color-surface, #141420);
+  border: 1px solid var(--color-outline, #333);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 13px;
+  color: var(--color-on-surface, #fff);
+  width: 100%;
+  min-width: 0;
+}
+.pp-charges__custom input:focus {
+  outline: none;
+  border-color: #4ACF8E;
+}
+.pp-charges__custom button {
+  height: 36px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 8px;
+  background: #FFB703;
+  color: #1E1200;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
 }
 
 .pp-payers-container {

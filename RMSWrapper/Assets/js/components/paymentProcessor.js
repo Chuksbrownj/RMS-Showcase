@@ -28,9 +28,24 @@ class PaymentProcessor {
           <div class="pp-summary">
             <div class="pp-row"><span>Subtotal:</span> <span id="pp-subtotal">₦0.00</span></div>
             <div class="pp-row" id="pp-tax-row"><span>Tax:</span> <span id="pp-tax">₦0.00</span></div>
+            <div class="pp-row" id="pp-extra-charges-row" style="display:none; color:#4ACF8E;"><span>Extra Charges / Delivery:</span> <span id="pp-extra-charges">+₦0.00</span></div>
             <div class="pp-row pp-total"><span>Grand Total:</span> <span id="pp-total">₦0.00</span></div>
           </div>
           
+          <div class="pp-charges" id="pp-charges-section" style="display:none;">
+            <div class="pp-charges__head">
+              <span>Extra Charges / Delivery</span>
+              <span id="pp-charges-total">+₦0.00</span>
+            </div>
+            <div class="pp-charges__applied" id="pp-charges-applied"></div>
+            <div class="pp-charges__presets" id="pp-charges-presets"></div>
+            <div class="pp-charges__custom">
+              <input type="text" id="pp-charge-name" placeholder="e.g. Express Rider" />
+              <input type="number" id="pp-charge-amount" min="0" step="50" placeholder="Amount" />
+              <button type="button" id="pp-charge-add">+ Add</button>
+            </div>
+          </div>
+
           <div class="pp-split-toggle">
             <label>
               <input type="checkbox" id="pp-split-checkbox"> Split Bill
@@ -63,6 +78,8 @@ class PaymentProcessor {
     this.payers = [];
     this.isSplit = false;
     this.onSuccess = null;
+    this.extraCharges = [];
+    this.extraChargesDirty = false;
   }
 
   bindEvents() {
@@ -72,11 +89,14 @@ class PaymentProcessor {
     this.el.querySelector('#pp-split-checkbox').addEventListener('change', (e) => {
       this.isSplit = e.target.checked;
       if (this.isSplit && this.payers.length === 1) {
-        // Automatically add a second payer when toggled on
+        // Automatically add a second payer when toggled on and split equally
         this.addPayer();
+      } else if (this.isSplit) {
+        this.redistributeAmountsEqually();
       } else if (!this.isSplit) {
         // Revert to a single payer for the full amount
-        this.payers = [this.createDefaultPayer(this.orderData.total)];
+        const initialMethod = this.orderData?.initialPaymentMethod || this.payers[0]?.method || 'Cash';
+        this.payers = [this.createDefaultPayer(this.orderData.total, initialMethod)];
       }
       this.renderPayers();
     });
@@ -87,6 +107,8 @@ class PaymentProcessor {
     });
     
     this.el.querySelector('#pp-process').addEventListener('click', () => this.processPayment());
+
+    this.el.querySelector('#pp-charge-add').addEventListener('click', () => this.addCustomCharge());
   }
 
   createDefaultPayer(amount = 0, method = 'Cash') {
@@ -101,12 +123,27 @@ class PaymentProcessor {
     };
   }
 
+  redistributeAmountsEqually() {
+    const count = this.payers.length;
+    if (count === 0 || !this.orderData) return;
+    const totalCents = Math.round((this.orderData.total || 0) * 100);
+    const baseCents = Math.floor(totalCents / count);
+    const remainderCents = totalCents - (baseCents * count);
+    this.payers.forEach((payer, idx) => {
+      const shareCents = baseCents + (idx < remainderCents ? 1 : 0);
+      payer.amount = Number((shareCents / 100).toFixed(2));
+    });
+  }
+
   addPayer() {
-    this.payers.push(this.createDefaultPayer(0));
+    const defaultMethod = this.orderData?.initialPaymentMethod || this.payers[0]?.method || 'Cash';
+    this.payers.push(this.createDefaultPayer(0, defaultMethod));
+    this.redistributeAmountsEqually();
   }
 
   removePayer(index) {
     this.payers.splice(index, 1);
+    this.redistributeAmountsEqually();
     this.renderPayers();
   }
 
@@ -125,25 +162,169 @@ class PaymentProcessor {
       headerEl.textContent = orderData.orderId ? `Checkout — Order #${String(orderData.orderId).substring(0, 6).toUpperCase()}` : 'Checkout';
     }
     
-    this.el.querySelector('#pp-subtotal').textContent = `₦${orderData.subtotal.toFixed(2)}`;
-    this.el.querySelector('#pp-tax').textContent = `₦${orderData.tax.toFixed(2)}`;
-    if (orderData.tax === 0) {
-      this.el.querySelector('#pp-tax-row').style.display = 'none';
-    } else {
-      this.el.querySelector('#pp-tax-row').style.display = 'flex';
-    }
-    this.el.querySelector('#pp-total').textContent = `₦${orderData.total.toFixed(2)}`;
+    this.renderSummary();
     
     // Remove any previous dynamic tip rows when opening
     const summaryContainer = this.el.querySelector('.pp-summary');
     const existingTipRow = summaryContainer.querySelector('#pp-summary-tip-row');
     if (existingTipRow) existingTipRow.remove();
     
+    // Delivery: the rider fee / delivery charge editor lives in this modal, so
+    // the bill can still be adjusted right up to the moment staff confirm payment.
+    this.extraCharges = Array.isArray(orderData.extraCharges) ? orderData.extraCharges.map(c => ({ ...c })) : [];
+    this.extraChargesDirty = false;
+    const chargesSection = this.el.querySelector('#pp-charges-section');
+    if (chargesSection) chargesSection.style.display = orderData.extraChargesEditable ? 'block' : 'none';
+
     const initialMethod = orderData.initialPaymentMethod || 'Cash';
     this.payers = [this.createDefaultPayer(orderData.total, initialMethod)];
     
     this.renderPayers();
+    if (orderData.extraChargesEditable) this.renderExtraCharges();
     this.el.classList.remove('hidden');
+  }
+
+  money(value) {
+    return `₦${(Number(value) || 0).toFixed(2)}`;
+  }
+
+  escapeChargeHtml(value) {
+    return String(value == null ? '' : value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
+
+  /** Repaints the bill summary rows from orderData (totals may change in-modal). */
+  renderSummary() {
+    const orderData = this.orderData;
+    if (!orderData) return;
+    this.el.querySelector('#pp-subtotal').textContent = this.money(orderData.subtotal);
+    this.el.querySelector('#pp-tax').textContent = this.money(orderData.tax);
+    this.el.querySelector('#pp-tax-row').style.display = (Number(orderData.tax) === 0) ? 'none' : 'flex';
+
+    const extraChargesRow = this.el.querySelector('#pp-extra-charges-row');
+    const extraChargesVal = this.el.querySelector('#pp-extra-charges');
+    if (extraChargesRow && extraChargesVal) {
+      if ((orderData.extraChargesTotal || 0) > 0) {
+        extraChargesRow.style.display = 'flex';
+        extraChargesVal.textContent = `+${this.money(orderData.extraChargesTotal)}`;
+      } else {
+        extraChargesRow.style.display = 'none';
+      }
+    }
+    this.el.querySelector('#pp-total').textContent = this.money(orderData.total);
+  }
+
+  renderExtraCharges() {
+    const orderData = this.orderData;
+    if (!orderData) return;
+    const appliedEl = this.el.querySelector('#pp-charges-applied');
+    const presetsEl = this.el.querySelector('#pp-charges-presets');
+    const totalEl = this.el.querySelector('#pp-charges-total');
+    if (!appliedEl || !presetsEl) return;
+
+    if (totalEl) totalEl.textContent = `+${this.money(orderData.extraChargesTotal || 0)}`;
+
+    appliedEl.innerHTML = this.extraCharges.length
+      ? this.extraCharges.map((charge, idx) => {
+          const display = charge.type === 'percent'
+            ? `${this.escapeChargeHtml(charge.name)} (${Number(charge.amount) || 0}%)`
+            : `${this.escapeChargeHtml(charge.name)} · ${this.money(charge.amount)}`;
+          return `<div class="pp-charge-chip"><span>${display}</span><button type="button" class="pp-charge-remove" data-remove-charge="${idx}" title="Remove">&times;</button></div>`;
+        }).join('')
+      : `<div class="pp-charges__empty">No extra charges on this order yet.</div>`;
+
+    const presets = Array.isArray(orderData.extraChargePresets) ? orderData.extraChargePresets : [];
+    presetsEl.innerHTML = presets.length
+      ? presets.map((preset, idx) => {
+          const isOn = this.extraCharges.some(c => String(c.name || '').toLowerCase() === String(preset.name || '').toLowerCase());
+          const amountLabel = preset.type === 'percent' ? `${Number(preset.amount) || 0}%` : this.money(preset.amount);
+          return `<button type="button" class="pp-charge-preset${isOn ? ' is-on' : ''}" data-preset="${idx}">${isOn ? '✓ ' : '+ '}${this.escapeChargeHtml(preset.name)} · ${amountLabel}</button>`;
+        }).join('')
+      : '';
+
+    appliedEl.querySelectorAll('[data-remove-charge]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const idx = parseInt(btn.dataset.removeCharge, 10);
+        if (isNaN(idx)) return;
+        this.extraCharges.splice(idx, 1);
+        this.applyChargeChange();
+      });
+    });
+
+    presetsEl.querySelectorAll('[data-preset]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const preset = presets[parseInt(btn.dataset.preset, 10)];
+        if (!preset) return;
+        const name = String(preset.name || '').toLowerCase();
+        const existingIdx = this.extraCharges.findIndex(c => String(c.name || '').toLowerCase() === name);
+        if (existingIdx >= 0) {
+          this.extraCharges.splice(existingIdx, 1);
+        } else {
+          this.extraCharges.push({
+            id: preset.id || `charge_${Date.now()}`,
+            name: preset.name,
+            type: preset.type === 'percent' ? 'percent' : 'fixed',
+            amount: Number(preset.amount) || 0
+          });
+        }
+        this.applyChargeChange();
+      });
+    });
+  }
+
+  addCustomCharge() {
+    if (!this.orderData) return;
+    const nameInput = this.el.querySelector('#pp-charge-name');
+    const amountInput = this.el.querySelector('#pp-charge-amount');
+    const name = nameInput ? nameInput.value.trim() : '';
+    const amount = parseFloat(amountInput ? amountInput.value : '0') || 0;
+    if (!name) {
+      nameInput?.focus();
+      return;
+    }
+    if (amount <= 0) {
+      amountInput?.focus();
+      return;
+    }
+    this.extraCharges.push({ id: `charge_${Date.now()}`, name, type: 'fixed', amount });
+    if (nameInput) nameInput.value = '';
+    if (amountInput) amountInput.value = '';
+    this.applyChargeChange();
+  }
+
+  /**
+   * Pushes charge edits into the order, then repaints every dependent figure.
+   * The caller (pos.js) owns the recalculation so tax/discount stay authoritative.
+   */
+  applyChargeChange() {
+    if (!this.orderData) return;
+    const totals = typeof this.orderData.onExtraChargesChange === 'function'
+      ? this.orderData.onExtraChargesChange(this.extraCharges.map(c => ({ ...c })))
+      : null;
+
+    if (totals) {
+      if (typeof totals.subtotal === 'number') this.orderData.subtotal = totals.subtotal;
+      if (typeof totals.tax === 'number') this.orderData.tax = totals.tax;
+      if (typeof totals.extraChargesTotal === 'number') this.orderData.extraChargesTotal = totals.extraChargesTotal;
+      if (Array.isArray(totals.extraChargesBreakdown)) this.orderData.extraChargesBreakdown = totals.extraChargesBreakdown;
+      if (typeof totals.total === 'number') this.orderData.total = totals.total;
+    }
+    this.orderData.extraCharges = this.extraCharges.map(c => ({ ...c }));
+    this.extraChargesDirty = true;
+
+    // A single payer covers the whole bill, so keep their amount in step.
+    if (!this.isSplit && this.payers.length === 1) {
+      this.payers[0].amount = this.orderData.total;
+      this.payers[0].tip = 0;
+    }
+
+    this.renderSummary();
+    this.renderPayers();
+    this.renderExtraCharges();
   }
 
   close() {
@@ -181,7 +362,7 @@ class PaymentProcessor {
         ${labelHTML}
         <div class="pp-payer-amount-group">
           <label>Amount</label>
-          <input type="number" class="pp-payer-amount" min="0" step="0.01" value="${payer.amount || ''}" data-idx="${idx}" placeholder="0.00">
+          <input type="number" class="pp-payer-amount" min="0" step="0.01" value="${payer.amount ? Number(payer.amount).toFixed(2) : ''}" data-idx="${idx}" placeholder="0.00">
         </div>
         <div class="pp-payer-tip-group">
           <label>Tip (₦)</label>
@@ -335,6 +516,13 @@ class PaymentProcessor {
           }
         }
       }
+
+      // A delivery charge entered in this modal must reach the order before the
+      // payment is recorded, otherwise the bill and the money disagree.
+      if (this.extraChargesDirty && typeof this.orderData.persistExtraCharges === 'function') {
+        await this.orderData.persistExtraCharges(this.extraCharges.map(c => ({ ...c })), this.orderData);
+        this.extraChargesDirty = false;
+      }
       
       const totalCents = Math.round(this.orderData.total * 100);
       
@@ -365,6 +553,8 @@ class PaymentProcessor {
           items: this.orderData.items, // Full cart sent for each row for transparency
           subtotal: Number((this.orderData.subtotal * ratio).toFixed(2)),
           tax: Number((this.orderData.tax * ratio).toFixed(2)),
+          extraCharges: this.orderData.extraCharges || [],
+          extraChargesTotal: Number(((this.orderData.extraChargesTotal || 0) * ratio).toFixed(2)),
           grossAllocation: Number(((payerItemCents + itemDiscountCents) / 100).toFixed(2)),
           discountAmount: Number((totalDiscountCents / 100).toFixed(2)),
           discountType: payer.discountValue > 0 ? payer.discountType : (itemDiscountCents > 0 ? 'ITEM_LEVEL' : ''),
@@ -418,6 +608,9 @@ class PaymentProcessor {
           items: this.orderData.items,
           subtotal: this.orderData.subtotal,
           tax: this.orderData.tax,
+          extraCharges: this.orderData.extraCharges || [],
+          extraChargesTotal: this.orderData.extraChargesTotal || 0,
+          extraChargesBreakdown: this.orderData.extraChargesBreakdown || [],
           total: this.orderData.total,
           paymentMethod: recordedBatch[0]?.paymentMethod || 'Cash',
           table: this.orderData.table,

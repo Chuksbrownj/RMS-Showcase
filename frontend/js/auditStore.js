@@ -141,6 +141,13 @@ class AuditStore {
       }
     });
 
+    ws.on('ORDER_STATUS_CHANGED', (payload) => {
+      if (payload?.action === 'WIPE') this.clearWorkspace(payload.workspace_id);
+    });
+    ws.on('SETTINGS_UPDATED', (payload) => {
+      if (payload?.action === 'WIPE') this.clearWorkspace(payload.workspace_id);
+    });
+
     // Let the staff store's Z-Report reminder know whether a Z-Report is actually
     // still owed (sales since the last Z), so it stops nagging once submitted.
     try {
@@ -175,9 +182,9 @@ class AuditStore {
         status: 'OPEN',
         cashMovements: [] // { type: 'PAYOUT'|'DROP'|'FLOAT_ADD', amount, reason, timestamp, staffId }
       },
-      shiftAudits: JSON.parse(JSON.stringify(SEED_SHIFT_AUDITS)),
-      overrideLogs: JSON.parse(JSON.stringify(SEED_OVERRIDE_LOGS)),
-      nextReportNumber: 102,
+      shiftAudits: [],
+      overrideLogs: [],
+      nextReportNumber: 101,
       unsyncedZReports: []
     };
 
@@ -193,8 +200,9 @@ class AuditStore {
         return {
           activeShift: shiftClosed ? null : (parsed.activeShift !== undefined ? parsed.activeShift : defaultState.activeShift),
           shiftClosed,
-          shiftAudits: Array.isArray(parsed.shiftAudits) ? parsed.shiftAudits : defaultState.shiftAudits,
-          overrideLogs: Array.isArray(parsed.overrideLogs) ? parsed.overrideLogs : defaultState.overrideLogs,
+          // Accept empty arrays (from a fresh install or after wipe) — never seed with fake demo data
+          shiftAudits: Array.isArray(parsed.shiftAudits) ? parsed.shiftAudits : [],
+          overrideLogs: Array.isArray(parsed.overrideLogs) ? parsed.overrideLogs : [],
           nextReportNumber: parsed.nextReportNumber || defaultState.nextReportNumber,
           unsyncedZReports: Array.isArray(parsed.unsyncedZReports) ? parsed.unsyncedZReports : []
         };
@@ -647,23 +655,50 @@ class AuditStore {
         this.state.nextReportNumber = maxNum + 1;
       }
 
-      const queued = this.state.unsyncedZReports || [];
-      const local = (this.state.shiftAudits || []).filter(z => /^zrep_\d+$/.test(String(z.id)));
-      const byId = new Map();
-      [...queued, ...local].forEach(z => byId.set(z.id, z));
-
-      const missing = [...byId.values()].filter(z => !remoteIds.has(z.id));
-      for (const z of missing) {
+      // Only upload genuinely unsynced Z-Reports — never re-upload wiped shiftAudits
+      // (doing so would defeat the wipe and repopulate the server with deleted reports).
+      const queued = (this.state.unsyncedZReports || []).filter(z => !remoteIds.has(z.id));
+      for (const z of queued) {
         await this._syncZReport(z);
       }
-      // Anything the server already has no longer needs to be queued.
-      this.state.unsyncedZReports = (this.state.unsyncedZReports || []).filter(z => !remoteIds.has(z.id));
+      // Sync local shiftAudits list with the authoritative remote list
+      const stillUnsynced = (this.state.unsyncedZReports || []).filter(z => !remoteIds.has(z.id));
+      this.state.shiftAudits = [...remoteList, ...stillUnsynced];
+      this.state.unsyncedZReports = stillUnsynced;
       this._save();
       return (this.state.unsyncedZReports || []).length;
     } catch (err) {
       console.warn('[AuditStore] Z-Report reconcile skipped:', err);
       return (this.state.unsyncedZReports || []).length;
     }
+  }
+
+  /**
+   * Clear shift/audit state for a workspace after a wipe.
+   * Pass 'ALL' or empty string to clear all workspaces.
+   */
+  clearWorkspace(workspaceId) {
+    const wsUpper = (workspaceId || '').toString().toUpperCase().trim();
+    const isGlobal = !wsUpper || wsUpper === 'ALL' || wsUpper === 'GLOBAL';
+    const matchesWipe = (z) => {
+      const zws = (z.workspaceId || z.workspace_id || '').toUpperCase().trim();
+      return isGlobal || !zws || zws === wsUpper || zws === 'ALL' || zws === 'GLOBAL';
+    };
+    this.state.shiftAudits      = (this.state.shiftAudits      || []).filter(z => !matchesWipe(z));
+    this.state.overrideLogs     = (this.state.overrideLogs     || []).filter(z => !matchesWipe(z));
+    this.state.unsyncedZReports = (this.state.unsyncedZReports || []).filter(z => !matchesWipe(z));
+    const shiftWs = (this.state.activeShift?.workspaceId || this.state.activeShift?.workspace_id || '').toUpperCase().trim();
+    if (isGlobal || !shiftWs || shiftWs === wsUpper || shiftWs === 'ALL' || shiftWs === 'GLOBAL') {
+      this.state.activeShift = null;
+      this.state.shiftClosed = true;
+    }
+    if (typeof localStorage !== 'undefined') {
+      const suffixes = isGlobal ? ['RESTAURANT', 'BAR_GRILL', 'ALL'] : [wsUpper];
+      for (const s of suffixes) {
+        try { localStorage.removeItem('rms_audit_state_' + s); } catch (_) {}
+      }
+    }
+    this._notify();
   }
 
   getShiftAudits() {

@@ -1,12 +1,18 @@
 package orders
 
 import (
+	"bytes"
+	"encoding/json"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/gofiber/fiber/v2"
 	"github.com/officialmsc/rms/internal/currency"
 	"github.com/officialmsc/rms/internal/middleware"
 	"github.com/officialmsc/rms/internal/models"
+	"github.com/officialmsc/rms/internal/security"
+	wshub "github.com/officialmsc/rms/internal/websocket"
 )
 
 func testHandler() *Handler { return &Handler{} }
@@ -373,6 +379,39 @@ func TestAIConfirmationClosesWarmly(t *testing.T) {
 	if !containsAll(msg, "staff will bring it over and take your payment") {
 		t.Errorf("the assistant must not imply it took payment, got %q", msg)
 	}
+	if !containsAll(msg, "Delivery fees or extra charges may be applied to your order after everything is settled") {
+		t.Errorf("the confirmation must inform the customer that delivery fees or extra charges may be applied after everything is settled, got %q", msg)
+	}
+}
+
+func TestParseAIDeliveryOrTakeaway(t *testing.T) {
+	cases := []struct {
+		raw       string
+		wantType  string
+		wantAddr  string
+		wantMatch bool
+	}{
+		{"Delivery: 1 Oyebola Tiamiyu Street, Oshin Welder Bus-Stop Ayobo-Ishefun", "DELIVERY", "1 Oyebola Tiamiyu Street, Oshin Welder Bus-Stop Ayobo-Ishefun", true},
+		{"1 Oyebola Tiamiyu Street, Oshin Welder Bus-Stop Ayobo-Ishefun", "DELIVERY", "1 Oyebola Tiamiyu Street, Oshin Welder Bus-Stop Ayobo-Ishefun", true},
+		{"Restaurant Delivery: 15 Admiralty Way, Lekki", "DELIVERY", "15 Admiralty Way, Lekki", true},
+		{"Bar & Grill Delivery: No 4 Victoria Island", "DELIVERY", "No 4 Victoria Island", true},
+		{"Restaurant delivery - 22 Marina Rd", "DELIVERY", "22 Marina Rd", true},
+		{"Delivery", "DELIVERY", "", true},
+		{"Restaurant Delivery", "DELIVERY", "", true},
+		{"Bar & Grill Delivery: none", "DELIVERY", "", true},
+		{"Restaurant Walk-in", "WALK_IN", "", true},
+		{"Bar & Grill Takeaway", "WALK_IN", "", true},
+		{"Restaurant table 4", "", "", false},
+		{"Bar & Grill table 2", "", "", false},
+	}
+
+	for _, c := range cases {
+		gotType, gotAddr, gotMatch := parseAIDeliveryOrTakeaway(c.raw)
+		if gotMatch != c.wantMatch || gotType != c.wantType || gotAddr != c.wantAddr {
+			t.Errorf("parseAIDeliveryOrTakeaway(%q) = (%q, %q, %v), want (%q, %q, %v)",
+				c.raw, gotType, gotAddr, gotMatch, c.wantType, c.wantAddr, c.wantMatch)
+		}
+	}
 }
 
 // The number line has to be near the top, where a guest looks for it, not buried
@@ -472,4 +511,202 @@ func indexOfStr(h, n string) int {
 		}
 	}
 	return -1
+}
+
+// TestOrderForCallerSatisfiesRustAgentOrderStruct verifies that the JSON emitted
+// by orderForCaller has every required field expected by whatsapp-agent-desktop.exe's
+// serde structs:
+//
+//	Order     { orderID, items, subtotal, tax, status, table }
+//	OrderItem { itemID, name, quantity, price }
+//
+// Missing any one of those fields caused serde_json deserialisation to fail after
+// HTTP 201 Created, making the AI tell the customer "the ordering system is giving
+// me an error right now" right after the order was actually placed!
+func TestOrderForCallerSatisfiesRustAgentOrderStruct(t *testing.T) {
+	order := &models.MasterOrder{
+		OrderID:     "X9CJ3L",
+		OrderType:   "DELIVERY",
+		WorkspaceID: models.WorkspaceRestaurant,
+		TableLabel:  "Delivery: 1 Oyebola Tiamiyu Street, Oshin Welder Bus-Stop Ayobo-Ishefun",
+		Subtotal:    5000,
+		Tax:         425,
+		Total:       5425,
+		Status:      models.OrderStatusPending,
+		Items: []models.OrderItem{
+			{
+				ItemID:    "excl_3rice_2chicken",
+				EntityID:  models.EntityKitchen,
+				Name:      "3RICE 2CHICKEN 2PLANTAIN",
+				UnitPrice: 5000,
+				Quantity:  1,
+			},
+		},
+	}
+
+	raw, err := json.Marshal(testHandler().orderForCaller(order, aiScope()))
+	if err != nil {
+		t.Fatalf("marshal orderForCaller: %v", err)
+	}
+
+	var decoded map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal top-level map: %v", err)
+	}
+	for _, required := range []string{"orderID", "items", "subtotal", "tax", "status", "table"} {
+		val, ok := decoded[required]
+		if !ok || string(val) == "null" {
+			t.Fatalf("Rust Order struct requires non-null %q, got %s in %s", required, string(val), string(raw))
+		}
+	}
+
+	var items []map[string]json.RawMessage
+	if err := json.Unmarshal(decoded["items"], &items); err != nil {
+		t.Fatalf("unmarshal items array: %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("expected 1 item, got %d", len(items))
+	}
+	for _, itemReq := range []string{"itemID", "name", "quantity", "price", "item_id", "unit_price"} {
+		val, ok := items[0][itemReq]
+		if !ok || string(val) == "null" {
+			t.Errorf("OrderItem requires non-null %q, got %s in %s", itemReq, string(val), string(decoded["items"]))
+		}
+	}
+
+	// Empty items slice must still marshal as `[]`, never `null`, for Vec<OrderItem>.
+	emptyRaw, _ := json.Marshal(testHandler().orderForCaller(&models.MasterOrder{OrderID: "EMPTY1"}, aiScope()))
+	var emptyDecoded map[string]json.RawMessage
+	_ = json.Unmarshal(emptyRaw, &emptyDecoded)
+	if string(emptyDecoded["items"]) != "[]" {
+		t.Errorf("empty items must marshal as [] for Rust Vec<OrderItem>, got %s", string(emptyDecoded["items"]))
+	}
+}
+
+type noopSecurityBridge struct{}
+
+func (noopSecurityBridge) ValidateJWT(string) (string, bool, error) { return "ADMIN", true, nil }
+func (noopSecurityBridge) SanitizeInput(in string) (string, error)  { return in, nil }
+func (noopSecurityBridge) SignTransaction([]byte) (string, error)   { return "sig", nil }
+
+// TestAIDeliveryPlacesWithoutAskingRestaurantOrBar verifies that a delivery order
+// ("Delivery: <address>") succeeds on the first call without asking for Restaurant
+// or Bar & Grill — even for shared EXCLUSIVE items or mixed Restaurant + Bar items —
+// and renders a delivery-appropriate confirmation message.
+func TestAIDeliveryPlacesWithoutAskingRestaurantOrBar(t *testing.T) {
+	db := newAppendTestDB(t)
+	seedItem(t, db, "excl_combo", "3RICE 2CHICKEN 2PLANTAIN", "KITCHEN", "STANDARD")
+	seedItem(t, db, "bar_drink", "Cold Chapman", "BAR", "BAR")
+	seedItem(t, db, "rest_dish", "Jollof Special", "RESTAURANT", "FOOD")
+
+	hub := wshub.NewHub()
+	go hub.Run()
+	h := NewHandler(NewOrderService(NewInMemoryCatalog()), security.NewSecurityService(noopSecurityBridge{}), hub, nil, db)
+	app := fiber.New()
+	app.Post("/orders", func(c *fiber.Ctx) error {
+		c.Locals("user_id", "ai_assistant")
+		c.Locals("user_role", string(models.RoleAIAssistant))
+		c.Locals("user_name", "UJ AI Assistant")
+		c.Locals(middleware.ScopeKey, &middleware.UserScope{
+			UserID:   "ai_assistant",
+			UserName: "UJ AI Assistant",
+			Role:     models.RoleAIAssistant,
+			IsGlobal: true,
+		})
+		return h.CreateOrder(c)
+	})
+
+	payload := map[string]interface{}{
+		"table": "Delivery: 1 Oyebola Tiamiyu Street, Oshin Welder Bus-Stop Ayobo-Ishefun",
+		"items": []map[string]interface{}{
+			{"itemID": "excl_combo", "item_id": "excl_combo", "quantity": 1},
+			{"itemID": "bar_drink", "item_id": "bar_drink", "quantity": 1},
+			{"itemID": "rest_dish", "item_id": "rest_dish", "quantity": 1},
+		},
+	}
+	bodyBytes, _ := json.Marshal(payload)
+
+	req := httptest.NewRequest("POST", "/orders", bytes.NewReader(bodyBytes))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := app.Test(req)
+	if err != nil {
+		t.Fatalf("POST /orders failed: %v", err)
+	}
+	if resp.StatusCode != fiber.StatusCreated {
+		var errBody bytes.Buffer
+		_, _ = errBody.ReadFrom(resp.Body)
+		t.Fatalf("delivery order must succeed with 201 without asking for Restaurant or Bar & Grill, got %d: %s",
+			resp.StatusCode, errBody.String())
+	}
+
+	var res map[string]interface{}
+	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if res["order_type"] != "DELIVERY" {
+		t.Errorf("order_type = %v, want DELIVERY", res["order_type"])
+	}
+	if res["venue"] != "Delivery" {
+		t.Errorf("venue = %v, want Delivery", res["venue"])
+	}
+	msg, _ := res["customer_message"].(string)
+	if !strings.Contains(msg, "Delivery address: 1 Oyebola Tiamiyu Street") {
+		t.Errorf("confirmation should show 'Delivery address: ...', got:\n%s", msg)
+	}
+	if strings.Contains(msg, "(Restaurant)") || strings.Contains(msg, "at your table") {
+		t.Errorf("delivery confirmation must NOT mention '(Restaurant)' or 'at your table', got:\n%s", msg)
+	}
+}
+
+func TestAITakeawayAllowsCrossWorkspaceItems(t *testing.T) {
+	db := newAppendTestDB(t)
+	seedItem(t, db, "bar_drink", "Cold Beer", "BAR", "BAR")
+	seedItem(t, db, "rest_dish", "TTT Dish", "RESTAURANT", "FOOD")
+
+	hub := wshub.NewHub()
+	go hub.Run()
+	h := NewHandler(NewOrderService(NewInMemoryCatalog()), security.NewSecurityService(noopSecurityBridge{}), hub, nil, db)
+	app := fiber.New()
+	app.Post("/orders", func(c *fiber.Ctx) error {
+		c.Locals("user_id", "ai_assistant")
+		c.Locals("user_role", string(models.RoleAIAssistant))
+		c.Locals("user_name", "UJ AI Assistant")
+		c.Locals(middleware.ScopeKey, &middleware.UserScope{
+			UserID:   "ai_assistant",
+			UserName: "UJ AI Assistant",
+			Role:     models.RoleAIAssistant,
+			IsGlobal: true,
+		})
+		return h.CreateOrder(c)
+	})
+
+	payload := map[string]interface{}{
+		"table": "Restaurant Walk-in",
+		"items": []map[string]interface{}{
+			{"itemID": "bar_drink", "item_id": "bar_drink", "quantity": 1},
+			{"itemID": "rest_dish", "item_id": "rest_dish", "quantity": 2},
+		},
+	}
+	bodyBytes, _ := json.Marshal(payload)
+
+	req := httptest.NewRequest("POST", "/orders", bytes.NewReader(bodyBytes))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := app.Test(req)
+	if err != nil {
+		t.Fatalf("POST /orders failed: %v", err)
+	}
+	if resp.StatusCode != fiber.StatusCreated {
+		var errBody bytes.Buffer
+		_, _ = errBody.ReadFrom(resp.Body)
+		t.Fatalf("takeout order with cross-workspace items must succeed with 201, got %d: %s",
+			resp.StatusCode, errBody.String())
+	}
+
+	var res map[string]interface{}
+	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if res["order_type"] != "WALK_IN" {
+		t.Errorf("order_type = %v, want WALK_IN", res["order_type"])
+	}
 }

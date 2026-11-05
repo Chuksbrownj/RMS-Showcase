@@ -1,5 +1,6 @@
-import { getToken, getWorkspaceId, getCurrentUser } from './auth.js';
-import { safeGetStorage, safeSetStorage } from './utils/storage.js';
+﻿import { getToken, getWorkspaceId, getCurrentUser } from './auth.js';
+import { safeGetStorage, safeSetStorage, safeRemoveStorage } from './utils/storage.js';
+import { ws } from './ws.js';
 
 const LOCAL_NOTIF_KEY = 'rms_notifications_persist';
 
@@ -63,6 +64,15 @@ class NotificationStore {
   constructor() {
     this.notifications = [];
     this.listeners = [];
+
+    // Listen for wipe events
+    const handleWipe = (payload) => {
+      if (payload && payload.action === 'WIPE') {
+        this.clearWorkspace(payload.workspace_id || 'ALL');
+      }
+    };
+    ws.on('ORDER_STATUS_CHANGED', handleWipe);
+    ws.on('SETTINGS_UPDATED', handleWipe);
   }
 
   subscribe(listener) {
@@ -195,6 +205,36 @@ class NotificationStore {
   clearLocalNotification(id) {
     this._removeFromLocalStorage(id);
     this.notifications = this.notifications.filter(n => n.id !== id);
+    this._notify();
+  }
+
+  clearWorkspace(workspaceId) {
+    const ws = normalizeWorkspace(workspaceId);
+    // If workspace is ALL or empty, clear everything
+    if (!ws) {
+      this.clearAll();
+      return;
+    }
+    this.notifications = this.notifications.filter(n => {
+      const nw = notifWorkspace(n);
+      return nw && nw !== ws;
+    });
+    try {
+      const items = JSON.parse(safeGetStorage(LOCAL_NOTIF_KEY) || '[]');
+      const filtered = items.filter(n => {
+        const nw = notifWorkspace(n);
+        return nw && nw !== ws;
+      });
+      safeSetStorage(LOCAL_NOTIF_KEY, JSON.stringify(filtered));
+    } catch (_) {}
+    this._notify();
+  }
+
+  clearAll() {
+    this.notifications = [];
+    try {
+      safeRemoveStorage(LOCAL_NOTIF_KEY);
+    } catch (_) {}
     this._notify();
   }
 

@@ -21,10 +21,12 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/jchv/go-webview2"
 	"github.com/joho/godotenv"
+	"golang.org/x/crypto/bcrypt"
 
 	"github.com/officialmsc/rms/internal/ai"
 	"github.com/officialmsc/rms/internal/attendance"
@@ -35,6 +37,7 @@ import (
 	"github.com/officialmsc/rms/internal/dashboard"
 	"github.com/officialmsc/rms/internal/database"
 	"github.com/officialmsc/rms/internal/diagnostic"
+	"github.com/officialmsc/rms/internal/discovery"
 	"github.com/officialmsc/rms/internal/license"
 	"github.com/officialmsc/rms/internal/logger"
 	"github.com/officialmsc/rms/internal/middleware"
@@ -314,7 +317,15 @@ func launchBrowser(url string, quit chan<- os.Signal, isCFD bool) {
 	purgeWebViewCaches()
 	// Enable DevTools and inspection by default unless explicitly disabled
 	debug := !strings.EqualFold(os.Getenv("RMS_DEBUG"), "false")
-	w := webview2.New(debug)
+	w := webview2.NewWithOptions(webview2.WebViewOptions{
+		Debug: debug,
+		WindowOptions: webview2.WindowOptions{
+			Title:  "RMS POS System",
+			Width:  1200,
+			Height: 800,
+			IconId: 1,
+		},
+	})
 	if w == nil {
 		log.Printf("[RMS] Warning: webview2.New returned nil. Opening in default browser as fallback.")
 		exec.Command("cmd", "/c", "start", url).Start()
@@ -394,32 +405,32 @@ func launchBrowser(url string, quit chan<- os.Signal, isCFD bool) {
 	`
 
 	if !debug {
-		// Only lock down contextmenu and F12 if debug is explicitly disabled
+		// Only lock down the inspector (F12 / Ctrl+Shift+I/J/K / view-source) if
+		// debug is explicitly disabled. Copy, cut, paste, Ctrl+C/V/X and text
+		// selection are intentionally NOT blocked anywhere in the app. The
+		// right-click menu is kept wherever it offers Copy/Paste (editable
+		// fields or selected text).
 		w.Init(`
 			(function() {
 				` + poleDisplayInitJS + `
-				document.addEventListener('contextmenu', function(e) { e.preventDefault(); return false; }, true);
-				document.addEventListener('copy', function(e) { e.preventDefault(); return false; }, true);
-				document.addEventListener('cut', function(e) { e.preventDefault(); return false; }, true);
-				document.addEventListener('paste', function(e) { e.preventDefault(); return false; }, true);
+				function rmsEditable(el) {
+					var tag = (el && el.tagName) ? el.tagName.toUpperCase() : '';
+					return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || !!(el && el.isContentEditable);
+				}
+				document.addEventListener('contextmenu', function(e) {
+					var sel = '';
+					try { sel = String(window.getSelection()); } catch(_) {}
+					if (rmsEditable(e.target) || sel.length > 0) return;
+					e.preventDefault();
+				}, true);
 				document.addEventListener('keydown', function(e) {
 					var k = e.key;
 					var ctrl = e.ctrlKey || e.metaKey;
-					var shift = e.shiftKey;
-					if (k === 'F12' || (ctrl && shift && (k === 'I' || k === 'i' || k === 'J' || k === 'j' || k === 'C' || k === 'c' || k === 'K' || k === 'k'))) {
+					if (k === 'F12' || (ctrl && e.shiftKey && (k === 'I' || k === 'i' || k === 'J' || k === 'j' || k === 'K' || k === 'k'))) {
 						e.preventDefault(); e.stopPropagation(); return false;
 					}
-					if (ctrl && (k === 'u' || k === 'U')) {
+					if (ctrl && !e.shiftKey && (k === 'u' || k === 'U')) {
 						e.preventDefault(); e.stopPropagation(); return false;
-					}
-					if (ctrl && (k === 'c' || k === 'C' || k === 'v' || k === 'V' || k === 'x' || k === 'X')) {
-						e.preventDefault(); e.stopPropagation(); return false;
-					}
-				}, true);
-				document.addEventListener('selectstart', function(e) {
-					var tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : '';
-					if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
-						e.preventDefault(); return false;
 					}
 				}, true);
 			})();
@@ -460,27 +471,33 @@ func launchBrowser(url string, quit chan<- os.Signal, isCFD bool) {
 	w.Navigate(url)
 
 	user32 := syscall.NewLazyDLL("user32.dll")
+	shell32 := syscall.NewLazyDLL("shell32.dll")
 	setWindowPos := user32.NewProc("SetWindowPos")
 	showWindow := user32.NewProc("ShowWindow")
+	sendMessage := user32.NewProc("SendMessageW")
+	extractIcon := shell32.NewProc("ExtractIconW")
 
-	if isCFD {
-		w.Dispatch(func() {
-			hwnd := w.Window()
-			if hwnd != nil {
+	w.Dispatch(func() {
+		hwnd := w.Window()
+		if hwnd != nil {
+			exePath, _ := os.Executable()
+			exeUTF16, _ := syscall.UTF16PtrFromString(exePath)
+			if hIcon, _, _ := extractIcon.Call(0, uintptr(unsafe.Pointer(exeUTF16)), 0); hIcon > 1 {
+				const wmSetIcon = 0x0080
+				sendMessage.Call(uintptr(hwnd), wmSetIcon, 1, hIcon) // ICON_BIG
+				sendMessage.Call(uintptr(hwnd), wmSetIcon, 0, hIcon) // ICON_SMALL
+			}
+
+			if isCFD {
 				setWindowPos.Call(uintptr(hwnd), 0, 1366, 0, 1366, 768, 4)
 				showWindow.Call(uintptr(hwnd), 3) // SW_MAXIMIZE
-			}
-		})
-	} else {
-		// Normal POS mode: maximise the window on the primary monitor immediately.
-		// SW_MAXIMIZE = 3 — fills the screen excluding the taskbar.
-		w.Dispatch(func() {
-			hwnd := w.Window()
-			if hwnd != nil {
+			} else {
+				// Normal POS mode: maximise the window on the primary monitor immediately.
+				// SW_MAXIMIZE = 3 — fills the screen excluding the taskbar.
 				showWindow.Call(uintptr(hwnd), 3) // SW_MAXIMIZE = 3
 			}
-		})
-	}
+		}
+	})
 
 	// webview2.Run() blocks the calling goroutine until the window is closed.
 	w.Run()
@@ -509,17 +526,20 @@ func main() {
 	// until the operator clicks. That would swallow the launch chime and the
 	// ready beep on an unattended terminal, so allow audio without a gesture.
 	// Must be set before the WebView2 environment is created (webview2.New).
-	browserArgs := "--autoplay-policy=no-user-gesture-required --disable-features=msEdgeDevTools"
+	browserArgs := "--autoplay-policy=no-user-gesture-required --use-fake-ui-for-media-stream --disable-features=msEdgeDevTools"
 	if strings.EqualFold(os.Getenv("RMS_DEVTOOLS"), "true") || strings.EqualFold(os.Getenv("RMS_AUTO_DEVTOOLS"), "true") {
-		browserArgs = "--autoplay-policy=no-user-gesture-required --auto-open-devtools-for-tabs"
+		browserArgs = "--autoplay-policy=no-user-gesture-required --use-fake-ui-for-media-stream --auto-open-devtools-for-tabs"
 	}
 	for _, a := range os.Args[1:] {
 		if a == "-devtools" || a == "--devtools" {
-			browserArgs = "--autoplay-policy=no-user-gesture-required --auto-open-devtools-for-tabs"
+			browserArgs = "--autoplay-policy=no-user-gesture-required --use-fake-ui-for-media-stream --auto-open-devtools-for-tabs"
 			break
 		}
 	}
 	if existing := os.Getenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"); existing != "" {
+		if !strings.Contains(existing, "--use-fake-ui-for-media-stream") {
+			existing += " --use-fake-ui-for-media-stream"
+		}
 		if !strings.Contains(existing, "--autoplay-policy") {
 			browserArgs = existing + " " + browserArgs
 		} else {
@@ -560,6 +580,30 @@ func main() {
 	}
 	if cfdWorkspace != "BAR_GRILL" {
 		cfdWorkspace = "RESTAURANT"
+	}
+
+	// ── Single-instance guard ────────────────────────────────────────────────
+	// Acquire a named Windows mutex so that only one RMS POS window (native or
+	// client) can run at a time.  CFD uses its own separate mutex so the POS
+	// can launch the customer-facing display without blocking itself.
+	{
+		mutexName := singleInstanceMutexName
+		if cfdMode {
+			mutexName = cfdSingleInstanceMutexName
+		}
+		release, acquired, err := acquireSingleInstance(mutexName)
+		if err != nil {
+			log.Printf("[RMS] Single-instance check error: %v", err)
+		}
+		if !acquired {
+			if !cfdMode {
+				focusExistingWindow()
+				showNativeInfoBox("RMS is already running",
+					"RMS is already running on this system.\n\nOnly one instance of the application can run at a time.\nPlease switch to the open RMS window.")
+			}
+			os.Exit(0)
+		}
+		defer release()
 	}
 
 	// Anchor every runtime path to the executable's own directory.
@@ -715,6 +759,14 @@ func main() {
 	}
 	defer db.Close()
 
+	// Offline Superadmin PIN recovery: `RMS-NATIVE.exe --reset-superadmin-pin 1234`.
+	// Deliberately not reachable over the network: it needs the ability to run
+	// this executable on the server PC, with the app closed (the single-instance
+	// guard above has already refused to continue if it is running).
+	if newPin, ok := resetPinArg(os.Args[1:]); ok {
+		os.Exit(runSuperadminPinReset(db, newPin))
+	}
+
 	if err := db.StartSyncWorker(cfg.SyncURL, cfg.SyncToken); err != nil {
 		log.Printf("[RMS] Sync worker warning: %v", err)
 	}
@@ -750,6 +802,7 @@ func main() {
 
 	authHandler := server.NewAuthHandler(db, biometricSvc, hub)
 	printerHandler := server.NewPrinterHandler(pRouter, db)
+	go printerHandler.StartPrintRetryWorker()
 	xprinterHandler := server.NewXprinterHandler(pRouter)
 
 	dashboardHandler := dashboard.NewHandler(db)
@@ -765,35 +818,40 @@ func main() {
 	if backendPort <= 0 {
 		backendPort = 8080
 	}
-	// Claim the backend port up front. This single bind doubles as our
-	// single-instance check, using exactly the same wildcard bind the HTTP
-	// server will use. If we get the listener, we are the primary instance and
-	// we own the child services (peer tunnel, cloudflared, WhatsApp AI agent).
-	// If the bind fails, another copy is already serving: starting a second
-	// tunnel only fights over control port 7000 (os error 10048) and spams the
-	// log, so this process stays a plain client window pointed at the primary.
+	// Claim the backend port up front. This single bind doubles as a safety
+	// net: the mutex above already prevents a second instance from reaching
+	// this point, so if an orphaned process from a previous crash is holding
+	// the port, reclaim it before failing.
 	backendAddr := fmt.Sprintf(":%s", cfg.Port)
 	backendListener, listenErr := net.Listen("tcp", backendAddr)
-	anotherInstanceRunning := listenErr != nil
-	if anotherInstanceRunning {
-		log.Printf("[RMS] Backend port %d is already in use (%v) — running as a client window; peer tunnel, cloudflared and WhatsApp AI agent left to the primary instance", backendPort, listenErr)
+	if listenErr != nil {
+		log.Printf("[RMS] Backend port %d busy on first bind (%v) — reclaiming orphaned listener...", backendPort, listenErr)
+		killProcessesOnPorts(backendPort)
+		time.Sleep(400 * time.Millisecond)
+		backendListener, listenErr = net.Listen("tcp", backendAddr)
+	}
+	if listenErr != nil {
+		log.Printf("[RMS] Backend port %d is already in use (%v) — cannot start server", backendPort, listenErr)
+		showNativeErrorBox("RMS could not start",
+			fmt.Sprintf("Port %d is already in use by another application.\n\nPlease free the port and try again.", backendPort))
+		os.Exit(1)
 	}
 
+	// Clean up any orphaned tunnel/sidecar/bridge processes from a previous run
+	// before starting fresh supervisors.
+	killProcessesOnPorts(7000, 8083, 3000, 8788, 8787)
+
 	tunnelSup := tunnel.New(tunnel.ConfigFromEnv(backendPort))
-	if !anotherInstanceRunning {
-		tunnelSup.Start(log.Default())
-		defer tunnelSup.Stop()
-	}
+	tunnelSup.Start(log.Default())
+	defer tunnelSup.Stop()
 	tunnelHandler := server.NewTunnelHandler(tunnelSup)
 	notificationHandler := server.NewNotificationHandler(db)
 	tableHandler := server.NewTableHandler(db)
 
 	// Cloudflared Quick Tunnel supervisor
 	cfSup := cloudflared.NewSupervisor(backendPort)
-	if !anotherInstanceRunning {
-		cfSup.Start()
-		defer cfSup.Stop()
-	}
+	cfSup.Start()
+	defer cfSup.Stop()
 
 	// Launch the WhatsApp AI agent. It manages the Node/Baileys sidecar, so it
 	// must run with the `whatsapp_agent` folder (index.js, node.exe, auth) as its
@@ -839,7 +897,7 @@ func main() {
 	}
 
 	var aiCmd *exec.Cmd
-	if aiPath != "" && !anotherInstanceRunning {
+	if aiPath != "" {
 		log.Printf("[RMS] Starting WhatsApp AI agent (%s) [cwd=%s]", aiPath, sidecarDir)
 		aiCmd = exec.Command(aiPath)
 		aiCmd.SysProcAttr = hideWindowAttr()
@@ -861,8 +919,6 @@ func main() {
 			log.Printf("[RMS] Failed to start WhatsApp AI agent: %v", err)
 			aiCmd = nil
 		}
-	} else if anotherInstanceRunning {
-		log.Printf("[RMS] Another instance is running — not starting a second WhatsApp AI agent")
 	} else {
 		log.Printf("[RMS] WhatsApp AI agent not found (sidecar dir: %q)", sidecarDir)
 		if sidecarDir != "" {
@@ -895,7 +951,7 @@ func main() {
 	//   - wedgedFor: only treat silence as a wedge if it is sustained, not just
 	//     one slow Gemini call.
 	//   - escalating backoff: repeated kicks move further apart.
-	if aiCmd != nil && aiPath != "" && !anotherInstanceRunning {
+	if aiCmd != nil && aiPath != "" {
 		go func() {
 			const (
 				checkEvery     = 30 * time.Second
@@ -1090,6 +1146,7 @@ func main() {
 	})
 
 	diagnosticHandler := server.NewDiagnosticHandler(db)
+	diagnosticHandler.SetHub(hub)
 	aiHandler := ai.NewAIHandler(db, hub)
 
 	middleware.Register(app)
@@ -1099,6 +1156,41 @@ func main() {
 		log.Printf("[TUNNEL] access link: %s", ts.AccessURL)
 		log.Printf("[TUNNEL] private tunnel: %s", ts.PrivateTunnel)
 	}
+
+	// Advertise this native server over UDP so Windows clients and Android
+	// tablets can find it immediately on the restaurant Wi-Fi. Without this,
+	// only the legacy cmd/server binary answered discovery, while the packaged
+	// native build (the one normally deployed) was invisible until subnet scans
+	// eventually found it.
+	var discServer *discovery.Server
+	discServer = discovery.NewServer(backendPort, "RMS Main Station", "")
+	// Advertise every usable route so the APK can pick the fastest one:
+	// LAN first, then the token-gated LAN-only uj-peer proxy, then the
+	// public Cloudflare Quick Tunnel. The peer host is rewritten per
+	// request by the discovery responder to the interface facing the
+	// caller, and the token is preserved.
+	updateDiscoveryURLs := func() {
+		if ts := tunnelSup.Status(); ts.Enabled && ts.AccessURL != "" {
+			discServer.SetPeerURL(ts.AccessURL)
+		} else {
+			discServer.SetPeerURL("")
+		}
+		discServer.SetCloudflareURL(cfSup.GetURL())
+	}
+	updateDiscoveryURLs()
+	if err := discServer.Start(); err != nil {
+		log.Printf("[DISCOVERY] UDP discovery unavailable: %v", err)
+	}
+	// Quick tunnels get a new hostname after every restart and the peer
+	// proxy can be restarted independently. Keep the beacon current
+	// (including clearing dead URLs) so clients heal automatically.
+	go func() {
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			updateDiscoveryURLs()
+		}
+	}()
 
 	serverErrors := make(chan error, 1)
 	if backendListener != nil {
@@ -1122,15 +1214,19 @@ func main() {
 	go func() {
 		select {
 		case err := <-serverErrors:
-			log.Printf("[RMS] Server startup failed (duplicate instance or port in use): %v", err)
-			log.Printf("[RMS] Connecting to existing instance.")
-			// DO NOT os.Exit(1) here!
-			// We want the native window to stay open and act as a client for the existing server.
+			log.Printf("[RMS] Server startup failed: %v", err)
+			os.Exit(1)
 		case sig := <-quit:
 			log.Printf("[RMS] Signal %s — shutting down...", sig)
 
 			if aiCmd != nil && aiCmd.Process != nil {
-				aiCmd.Process.Kill()
+				killProcessTree(aiCmd.Process.Pid)
+			}
+			tunnelSup.Stop()
+			cfSup.Stop()
+			killProcessesOnPorts(8788, 8787, 3000, 7000, 8083)
+			if discServer != nil {
+				discServer.Stop()
 			}
 
 			hub.Stop()
@@ -1142,6 +1238,75 @@ func main() {
 
 	// This blocks the main thread until the window is closed
 	launchBrowser(fmt.Sprintf("http://localhost:%s/?is_epos=1&cb=%d", cfg.Port, time.Now().UnixNano()), quit, false)
+}
+
+// resetPinArg extracts the new PIN from `--reset-superadmin-pin <pin>`.
+func resetPinArg(args []string) (string, bool) {
+	for i, a := range args {
+		if a == "--reset-superadmin-pin" || a == "-reset-superadmin-pin" {
+			if i+1 < len(args) {
+				return strings.TrimSpace(args[i+1]), true
+			}
+			return "", true
+		}
+		if strings.HasPrefix(a, "--reset-superadmin-pin=") {
+			return strings.TrimSpace(strings.TrimPrefix(a, "--reset-superadmin-pin=")), true
+		}
+	}
+	return "", false
+}
+
+// runSuperadminPinReset sets a new PIN on every active SUPERADMIN account and
+// returns the process exit code. The PIN must be exactly 4 digits and must not
+// collide with another active staff member's PIN, since login identifies
+// people by PIN alone.
+func runSuperadminPinReset(db database.DB, newPin string) int {
+	say := func(format string, a ...interface{}) {
+		msg := fmt.Sprintf(format, a...)
+		fmt.Println(msg)
+		log.Print("[RMS] " + msg)
+	}
+	if len(newPin) != 4 {
+		say("PIN reset refused: the PIN must be exactly 4 digits.")
+		return 2
+	}
+	for _, r := range newPin {
+		if r < '0' || r > '9' {
+			say("PIN reset refused: the PIN must be exactly 4 digits.")
+			return 2
+		}
+	}
+
+	var clash int
+	_ = db.RawDB().QueryRow(
+		`SELECT COUNT(*) FROM staff WHERE pin_plain = ? AND role != 'SUPERADMIN'`, newPin).Scan(&clash)
+	if clash > 0 {
+		say("PIN reset refused: another staff member already uses that PIN. Choose a different one.")
+		return 3
+	}
+
+	hash, err := bcrypt.GenerateFromPassword([]byte(newPin), bcrypt.DefaultCost)
+	if err != nil {
+		say("PIN reset failed: %v", err)
+		return 1
+	}
+	res, err := db.RawDB().Exec(
+		`UPDATE staff SET pin_hash = ?, pin_plain = ?, status = 'active', updated_at = unixepoch() WHERE role = 'SUPERADMIN'`,
+		string(hash), newPin)
+	if err != nil {
+		say("PIN reset failed: %v", err)
+		return 1
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		say("PIN reset failed: no SUPERADMIN account exists in this database.")
+		return 1
+	}
+	go db.RecordAuditLog("", "[Local PIN reset]", "", "SUPERADMIN_PIN_RESET",
+		`{"module":"System [Staff]","target_entity":"Role: SUPERADMIN","context":"Superadmin PIN reset from the server PC command line"}`, "HIGH")
+	time.Sleep(300 * time.Millisecond)
+	say("Superadmin PIN reset OK (%d account(s)). Start RMS and log in with the new PIN.", n)
+	return 0
 }
 
 func buildAiEnv(sidecarDir string, backendPort int) []string {
@@ -1169,4 +1334,22 @@ func buildAiEnv(sidecarDir string, backendPort int) []string {
 
 	filtered = append(filtered, fmt.Sprintf("RESTAURANT_API_URL=http://127.0.0.1:%d", backendPort))
 	return filtered
+}
+
+func killProcessTree(pid int) {
+	if pid <= 0 {
+		return
+	}
+	cmd := exec.Command("taskkill", "/F", "/T", "/PID", strconv.Itoa(pid))
+	cmd.SysProcAttr = hideWindowAttr()
+	_ = cmd.Run()
+}
+
+func killProcessesOnPorts(ports ...int) {
+	for _, port := range ports {
+		cmdStr := fmt.Sprintf("for /f \"tokens=5\" %%a in ('netstat -aon ^| findstr \":%d \" ^| findstr \"LISTENING\"') do taskkill /F /PID %%a", port)
+		cmd := exec.Command("cmd", "/C", cmdStr)
+		cmd.SysProcAttr = hideWindowAttr()
+		_ = cmd.Run()
+	}
 }

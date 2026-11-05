@@ -5,7 +5,7 @@
 
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
-html { font-size: 16px; -webkit-text-size-adjust: 100%; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+html { font-size: 16px; -webkit-text-size-adjust: 100%; user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; }
 
 body {
   background-color: var(--color-background);
@@ -17,9 +17,9 @@ body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   overflow-x: hidden;
-  user-select: none;
-  -webkit-user-select: none;
-  -webkit-touch-callout: none;
+  user-select: text;
+  -webkit-user-select: text;
+  -webkit-touch-callout: default;
 }
 
 a { color: inherit; text-decoration: none; touch-action: manipulation; }
@@ -40,13 +40,14 @@ button {
   -webkit-user-select: none;
   -webkit-tap-highlight-color: transparent;
 }
-input, textarea { font-family: inherit; }
+input, textarea { font-family: inherit; user-select: text; -webkit-user-select: text; }
 img { display: block; max-width: 100%; }
 ul, ol { list-style: none; }
 
 /* --- Material Symbols --- */
 .material-symbols-outlined {
   font-family: 'Material Symbols Outlined';
+  font-size: var(--ui-icon-size, 24px); /* scales with pinch-to-resize gesture */
   font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
   font-style: normal;
   user-select: none;
@@ -183,4 +184,16 @@ body.apk-build.cart-drawer-open::after {
     font-size: 14px !important;
     font-weight: 600 !important;
   }
+}
+
+/* ==========================================================================
+   Keyboard navigation focus ring
+   Shown only after Tab / arrow keys were used (html.kbd-nav is set by
+   js/utils/keyboardNav.js and removed on the next mouse / touch event), so
+   pointer and touch users see no change.
+   ========================================================================== */
+html.kbd-nav :focus:not(body):not(html):not([tabindex="-1"]) {
+  outline: 3px solid #FFB703 !important;
+  outline-offset: 2px !important;
+  box-shadow: 0 0 0 6px rgba(255, 183, 3, 0.28), 0 0 0 1px rgba(0, 0, 0, 0.35) !important;
 }

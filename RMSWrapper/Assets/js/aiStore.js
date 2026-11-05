@@ -66,9 +66,11 @@ export const aiStore = {
     }
   },
 
-  async sendMessage(phone, text) {
+  async sendMessage(phone, text, media = null) {
     try {
-      return await api.post(`/ai/conversations/${phone}/send`, { text });
+      const payload = { text };
+      if (media) payload.media = media;
+      return await api.post(`/ai/conversations/${phone}/send`, payload);
     } catch (err) {
       console.error('Failed to send message:', err);
       throw err;
@@ -163,6 +165,90 @@ export const aiStore = {
       return await api.post(`/ai/sessions/${sessionId}/logout`);
     } catch (err) {
       console.error('Failed to disconnect WhatsApp session:', err);
+      throw err;
+    }
+  },
+
+  async addCharges(phone, extraCharges, options = {}) {
+    try {
+      const payload = { extra_charges: extraCharges };
+      if (options && options.items && Array.isArray(options.items)) {
+        payload.items = options.items;
+      }
+      return await api.post(`/ai/conversations/${phone}/add-charges`, payload, options);
+    } catch (err) {
+      console.error('Failed to add charges to staged order:', err);
+      throw err;
+    }
+  },
+
+  async resendBill(phone) {
+    try {
+      return await api.post(`/ai/conversations/${phone}/resend-bill`, {});
+    } catch (err) {
+      console.error('Failed to resend bill:', err);
+      throw err;
+    }
+  },
+
+  async confirmPayment(phone, paymentMethod = '') {
+    try {
+      const payload = paymentMethod ? { payment_method: paymentMethod } : {};
+      return await api.post(`/ai/conversations/${phone}/confirm-payment`, payload);
+    } catch (err) {
+      console.error('Failed to confirm staged order payment:', err);
+      throw err;
+    }
+  },
+
+  async rejectPayment(phone) {
+    try {
+      return await api.post(`/ai/conversations/${phone}/reject-payment`, {});
+    } catch (err) {
+      console.error('Failed to reject staged order payment:', err);
+      throw err;
+    }
+  },
+
+  /**
+   * Close a paid delivery order. Payment was recorded when staff confirmed it;
+   * this only sets FULFILLED and removes the order from the active bill list.
+   */
+  async markDelivered(phone) {
+    try {
+      return await api.post(`/ai/conversations/${phone}/delivered`, {});
+    } catch (err) {
+      console.error('Failed to mark delivery order delivered:', err);
+      throw err;
+    }
+  },
+
+  /**
+   * Tell the customer who is bringing the order, once payment is confirmed.
+   * The rider is stored on the order so the floor can see who has it.
+   */
+  async sendRiderDetails(phone, name, riderPhone) {
+    try {
+      return await api.post(`/ai/conversations/${phone}/rider`, { name, phone: riderPhone });
+    } catch (err) {
+      console.error('Failed to send rider details:', err);
+      throw err;
+    }
+  },
+
+  /**
+   * Correct the delivery address before the bill is paid. The order keeps its
+   * number and items; only the dispatch label and notes change.
+   */
+  async updateDeliveryAddress(phone, address, landmark = '', notify = false) {
+    try {
+      return await api.post(`/ai/conversations/${phone}/delivery-address`, {
+        address,
+        landmark,
+        notify
+      });
+    } catch (err) {
+      console.error('Failed to update delivery address:', err);
       throw err;
     }
   }

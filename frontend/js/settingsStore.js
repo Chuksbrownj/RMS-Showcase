@@ -27,7 +27,7 @@ const DEFAULT_SETTINGS = {
     currencySymbol: '₦',
     currencyCode: 'NGN',
     localAccessUrl: 'http://192.168.137.153:8080',
-    remoteAccessUrl: 'https://your-tunnel.example.trycloudflare.com',
+    remoteAccessUrl: '',
     // Global tax configuration (can be overridden per workspace)
     defaultTaxRate: 5.0,
     defaultTaxInclusive: false,
@@ -90,7 +90,15 @@ const DEFAULT_SETTINGS = {
         bankAccounts: [
           { id: 'bank_bar_1', bankName: 'Zenith Bank PLC', accountName: 'UJ Bar & Grill Ltd', accountNumber: '2019283746' }
         ]
-      }
+      },
+      // Extra charges / delivery fee presets
+      extraChargesConfig: {
+        presets: [
+          { id: 'preset_delivery_bar', name: 'Delivery Fee',  type: 'fixed', amount: 1500, icon: '🛵', autoApplyOnDelivery: true },
+          { id: 'preset_pack_bar',     name: 'Takeaway Pack', type: 'fixed', amount: 300,  icon: '📦', autoApplyOnDelivery: false },
+        ],
+        defaultDeliveryPresetId: 'preset_delivery_bar',
+      },
     },
   },
 
@@ -363,6 +371,7 @@ class SettingsStore {
         if (wsObj.phone) payload[`${ws}.phone`] = wsObj.phone;
         if (wsObj.email) payload[`${ws}.email`] = wsObj.email;
         if (wsObj.businessLogo !== undefined) payload[`${ws}.business_logo`] = wsObj.businessLogo;
+        if (wsObj.extraChargesConfig) payload[`${ws}.extraChargesConfig`] = wsObj.extraChargesConfig;
       }
 
       if (isAuthenticated() && getToken()) {
@@ -429,6 +438,16 @@ class SettingsStore {
 
         // Also handle nested blobs if full settings were previously saved
         if (data.global)   merged.global   = { ...merged.global, ...data.global };
+        // Runtime-owned flags arrive as flat keys. Apply them AFTER the nested
+        // blob so a stale global.cloud_sync_enabled cannot mask the live engine.
+        if (typeof data.cloud_sync_enabled === 'boolean') {
+          merged.global.cloud_sync_enabled = data.cloud_sync_enabled;
+        }
+        if (typeof data.remoteAccessUrl === 'string') {
+          // Accept an empty value too: a URL from a previous cloudflared
+          // process is dead, and must not remain on screen.
+          merged.global.remoteAccessUrl = data.remoteAccessUrl;
+        }
         if (data.settingsByWorkspace || data.workspaces) {
           const wsData = data.settingsByWorkspace || data.workspaces;
           if (wsData.RESTAURANT) {
@@ -446,6 +465,7 @@ class SettingsStore {
           if (data[`${ws}.business_logo`]) merged.settingsByWorkspace[ws].businessLogo = data[`${ws}.business_logo`];
           if (data[`${ws}.bankDetails`]) merged.settingsByWorkspace[ws].bankDetails = data[`${ws}.bankDetails`];
           if (data[`${ws}.cfd`]) merged.settingsByWorkspace[ws].cfd = { ...(merged.settingsByWorkspace[ws].cfd || {}), ...data[`${ws}.cfd`] };
+          if (data[`${ws}.extraChargesConfig`]) merged.settingsByWorkspace[ws].extraChargesConfig = data[`${ws}.extraChargesConfig`];
           if (data[`${ws}.bank_name`] || data[`${ws}.account_number`]) {
             merged.settingsByWorkspace[ws].bankDetails = {
               bankName: data[`${ws}.bank_name`] || merged.settingsByWorkspace[ws].bankDetails?.bankName || '',
@@ -537,7 +557,7 @@ class SettingsStore {
           });
           if (tunnelRes.ok) {
             const tunnelData = await tunnelRes.json();
-            if (tunnelData.url) {
+            if (tunnelData && typeof tunnelData.url === 'string') {
               merged.global.remoteAccessUrl = tunnelData.url;
             }
           }
@@ -695,6 +715,38 @@ class SettingsStore {
     base.carouselImages = [...(base.carouselImages || [])];
     base.bankAccounts = (base.bankAccounts || []).map(b => ({ ...b }));
     return base;
+  }
+  /**
+   * Returns the extra charges configuration (presets & default delivery ID) for a workspace.
+   * Falls back to an empty config with no presets if nothing is set.
+   * @param {string|null} workspaceId
+   * @returns {{ presets: Array, defaultDeliveryPresetId: string|null }}
+   */
+  getExtraChargesConfig(workspaceId = null) {
+    const rawWs = (workspaceId || this.getCurrentWorkspace() || 'RESTAURANT').toUpperCase();
+    const ws = (rawWs === 'ALL' || rawWs === 'GLOBAL' || !rawWs) ? 'RESTAURANT' : rawWs;
+    const wsSettings = this.getWorkspaceSettings(ws);
+    const cfg = wsSettings?.extraChargesConfig;
+    if (cfg && Array.isArray(cfg.presets)) return { presets: [...cfg.presets], defaultDeliveryPresetId: cfg.defaultDeliveryPresetId || null };
+    // Global fallback — check root state (in case admin saved it there)
+    const globalCfg = this.state.extraChargesConfig;
+    if (globalCfg && Array.isArray(globalCfg.presets)) return { presets: [...globalCfg.presets], defaultDeliveryPresetId: globalCfg.defaultDeliveryPresetId || null };
+    return { presets: [], defaultDeliveryPresetId: null };
+  }
+
+  /**
+   * Saves the extra charges presets for the current workspace.
+   * @param {Array} presets
+   * @param {string|null} defaultDeliveryPresetId
+   * @param {string|null} workspaceId
+   */
+  setExtraChargesConfig(presets, defaultDeliveryPresetId = null, workspaceId = null) {
+    const rawWs = (workspaceId || this.getCurrentWorkspace() || 'RESTAURANT').toUpperCase();
+    const ws = (rawWs === 'ALL' || rawWs === 'GLOBAL' || !rawWs) ? 'RESTAURANT' : rawWs;
+    if (!this.state.settingsByWorkspace) this.state.settingsByWorkspace = {};
+    if (!this.state.settingsByWorkspace[ws]) this.state.settingsByWorkspace[ws] = {};
+    this.state.settingsByWorkspace[ws].extraChargesConfig = { presets: Array.isArray(presets) ? presets : [], defaultDeliveryPresetId: defaultDeliveryPresetId || null };
+    this._notify();
   }
 
   // Workspace-aware getters

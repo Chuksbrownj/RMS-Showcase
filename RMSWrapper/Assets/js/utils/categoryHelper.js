@@ -41,14 +41,17 @@ export function resolveItemCategory(item) {
   }
 
   const rawGroup = group.toUpperCase();
+  const entity = String(item.entity || item.entity_id || '').toUpperCase();
+  const sku = String(item.sku || '').toUpperCase();
+  const id = String(item.id || item.item_id || '').toLowerCase();
 
   // 0. Strict Ingredient Exclusion
-  if (rawGroup === 'RAW_INGREDIENTS' || rawGroup === 'INGREDIENT' || rawGroup === 'RAW_INGREDIENT') {
+  if (rawGroup === 'RAW_INGREDIENTS' || rawGroup === 'INGREDIENT' || rawGroup === 'RAW_INGREDIENT' || item.isRawIngredient || item.is_raw_ingredient) {
     return 'RAW_INGREDIENTS';
   }
 
-  // 1. If explicitly marked as STANDARD or EXCLUSIVE
-  if (rawGroup === 'STANDARD' || rawGroup === 'EXCLUSIVE' || rawGroup.includes('EXCLUSIVE')) {
+  // 1. If explicitly marked as STANDARD or EXCLUSIVE, or entity is KITCHEN, or sku/id starts with EXCL
+  if (rawGroup === 'STANDARD' || rawGroup === 'EXCLUSIVE' || rawGroup.includes('EXCLUSIVE') || entity === 'KITCHEN' || sku.startsWith('EXCL-') || id.startsWith('exclusive_')) {
     return 'EXCLUSIVE';
   }
 
@@ -59,19 +62,22 @@ export function resolveItemCategory(item) {
   if (rawGroup === 'GRILL') return 'GRILL';
 
   // 3. Fallback heuristics for legacy data
-  if (rawGroup === 'BAR_GRILL' || rawGroup.includes('BEVERAGE') || rawGroup.includes('WINE') || rawGroup.includes('COCKTAIL') || rawGroup.includes('BEER')) {
+  if (rawGroup === 'BAR_GRILL' || rawGroup.includes('BEVERAGE') || rawGroup.includes('COCKTAIL') || rawGroup.includes('BEER')) {
     return 'BAR';
   }
   if (rawGroup.includes('GRILL') || rawGroup.includes('SUYA') || rawGroup.includes('BURGER') || rawGroup.includes('PATTY') || rawGroup.includes('RIB') || rawGroup.includes('BBQ') || rawGroup.includes('STEAK')) {
     return 'GRILL';
   }
-  if (rawGroup === 'RESTAURANT' || rawGroup === 'KITCHEN' || rawGroup.includes('RESTAURANT') || rawGroup.includes('KITCHEN') || rawGroup.includes('SOUP') || rawGroup.includes('RICE')) {
-    return 'FOOD'; // Assume legacy RESTAURANT/KITCHEN items are FOOD
+  if (rawGroup === 'RESTAURANT' || rawGroup.includes('SOUP') || rawGroup.includes('RICE')) {
+    return 'FOOD';
   }
 
   // 4. Fallback by item name analysis
   const name = String(item.name || item.itemName || '').toUpperCase();
-  if (name.includes('NEGRONI') || name.includes('BEER') || name.includes('WINE') || name.includes('GIN') || name.includes('COCKTAIL') || name.includes('CHAPMAN') || name.includes('PALM WINE') || name.includes('PINT') || name.includes('IPA') || name.includes('LAGER') || name.includes('WHISKY') || name.includes('VODKA') || name.includes('RUM') || name.includes('TEQUILA') || name.includes('JUICE') || name.includes('WATER') || name.includes('SODA') || name.includes('TONIC')) {
+  if (name.includes('7UP') || name.includes('COKE') || name.includes('PEPSI') || name.includes('SPRITE') || name.includes('FANTA') || name.includes('WATER') || name.includes('JUICE') || name.includes('SODA')) {
+    return 'DRINKS';
+  }
+  if (name.includes('NEGRONI') || name.includes('BEER') || name.includes('WINE') || name.includes('GIN') || name.includes('COCKTAIL') || name.includes('CHAPMAN') || name.includes('PALM WINE') || name.includes('PINT') || name.includes('IPA') || name.includes('LAGER') || name.includes('WHISKY') || name.includes('VODKA') || name.includes('RUM') || name.includes('TEQUILA') || name.includes('TONIC')) {
     return 'BAR';
   }
   if (name.includes('TOMAHAWK') || name.includes('RIBEYE') || name.includes('STEAK') || name.includes('RIBS') || name.includes('BURGER') || name.includes('GRILL') || name.includes('SUYA') || name.includes('PATTY') || name.includes('ASPARAGUS SALAD') || name.includes('WINGS') || name.includes('SKEWER') || name.includes('BBQ')) {

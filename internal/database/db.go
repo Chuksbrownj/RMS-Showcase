@@ -59,6 +59,8 @@ type DB interface {
 	// isKitchen: if true, includes orders with EXCLUSIVE product_group items
 	ListOrdersScoped(scopeWorkspace string, isKitchen bool) ([]models.MasterOrder, error)
 	UpdateOrderNotes(orderID, notes string) error
+	UpdateOrderExtraCharges(orderID string, charges []models.ExtraCharge, extraTotal, newTotal float64) error
+	UpdateOrderItemsAndCharges(orderID string, items []models.OrderItem, subtotal, tax float64, charges []models.ExtraCharge, extraTotal, newTotal float64) error
 	TransferOrder(orderID, newTableID, newTableName string) error
 
 	// Inventory

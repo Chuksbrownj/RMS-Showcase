@@ -47,14 +47,12 @@ function buildStaffRoster() {
   } catch (err) {
     console.warn('Failed to load staff from store:', err);
   }
-  // Fallback seed data if store is empty or unavailable (both Bar & Grill and Restaurant)
+  // Never invent staff names/PINs when the roster has not hydrated yet. The
+  // old seed list showed a demo superadmin row and a 0000 PIN on fresh APK
+  // installs, so users typed a PIN that the real database had never issued. A
+  // generic entry makes the backend authenticate by the PIN actually entered.
   return [
-    { name: 'Jenny Wilson',    shift: '08:00 – 16:00', pin: '1234', role: 'WAITER',         id: 'emp_001', workspace: 'BAR_GRILL' },
-    { name: 'Marco Esposito',  shift: '16:00 – 00:00', pin: '5678', role: 'CHEF_BARTENDER', id: 'emp_002', workspace: 'BAR_GRILL' },
-    { name: 'David Adebayo',   shift: '08:00 – 16:00', pin: '2468', role: 'WAITER',         id: 'emp_005', workspace: 'RESTAURANT' },
-    { name: 'Amara Chioma',    shift: '12:00 – 20:00', pin: '1357', role: 'CHEF_BARTENDER', id: 'emp_006', workspace: 'RESTAURANT' },
-    { name: 'Sam Okafor',      shift: '09:00 – 17:00', pin: '9999', role: 'MANAGER',        id: 'emp_003', workspace: 'GLOBAL' },
-    { name: 'Superadmin Root', shift: 'Full Access',    pin: '0000', role: 'SUPERADMIN',     id: 'emp_004', workspace: 'GLOBAL' },
+    { name: 'Staff Member', shift: 'Enter your PIN', pin: '', role: 'STAFF', id: '', workspace: '' },
   ];
 }
 
@@ -113,7 +111,7 @@ export function mountLogin(el) {
 function updateStaffListAndUI(el) {
   staffRoster = buildStaffRoster();
   const found = staffRoster.find(s => s.id === selectedStaff?.id);
-  selectedStaff = found || staffRoster[0] || { name: 'Superadmin Root', shift: 'Full Access', pin: '0000', role: 'SUPERADMIN', id: 'emp_004' };
+  selectedStaff = found || staffRoster[0] || { name: 'Staff Member', shift: 'Enter your PIN', pin: '', role: 'STAFF', id: '' };
 
   if (!el) return;
   const nameEl = el.querySelector('#staff-name');

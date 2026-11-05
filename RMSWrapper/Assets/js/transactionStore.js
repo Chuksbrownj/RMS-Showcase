@@ -49,6 +49,56 @@ class TransactionStore {
     }
   }
 
+  _queuedTransactionIds() {
+    const q = this.getQueue();
+    const ids = new Set();
+    for (const rawEntry of q) {
+      const entry = this._queueEntry(rawEntry);
+      const payload = entry.payload;
+      if (!payload) continue;
+      const txs = Array.isArray(payload.transactions) ? payload.transactions : [payload];
+      for (const tx of txs) {
+        if (tx?.id) ids.add(tx.id);
+        if (tx?.paymentBatchId) ids.add(tx.paymentBatchId);
+      }
+      if (payload.idempotency_key) ids.add(payload.idempotency_key);
+    }
+    return ids;
+  }
+
+  clearWorkspace(workspaceId) {
+    const wsUpper = (workspaceId || '').toString().toUpperCase().trim();
+    const isGlobal = !wsUpper || wsUpper === 'ALL' || wsUpper === 'GLOBAL';
+    if (isGlobal) {
+      this.state.transactions = [];
+    } else {
+      this.state.transactions = (this.state.transactions || []).filter(t => {
+        const tws = (t.workspace_id || '').toUpperCase().trim();
+        return tws && tws !== wsUpper && tws !== 'ALL' && tws !== 'GLOBAL';
+      });
+    }
+    try {
+      const q = this.getQueue();
+      const kept = isGlobal ? [] : q.filter(rawEntry => {
+        const entry = this._queueEntry(rawEntry);
+        const txs = Array.isArray(entry.payload?.transactions)
+          ? entry.payload.transactions : [entry.payload];
+        return txs.some(tx => {
+          const tws = (tx?.workspace_id || '').toUpperCase().trim();
+          return tws && tws !== wsUpper && tws !== 'ALL' && tws !== 'GLOBAL';
+        });
+      });
+      this.saveQueue(kept);
+    } catch (_) {}
+    this._notify();
+  }
+
+  clearAll() {
+    this.state.transactions = [];
+    this.saveQueue([]);
+    this._notify();
+  }
+
   async initRealtime() {
     if (!hasValidAuthToken()) {
       console.warn("Skipping TransactionStore fetch: User is not logged in yet.");
@@ -57,15 +107,23 @@ class TransactionStore {
 
     try {
       const res = await listTransactions();
-      if (res && Array.isArray(res.transactions) && res.transactions.length > 0) {
-        // Merge: keep local-only transactions that don't exist on server
-        const serverIds = new Set(res.transactions.map(t => t.id));
-        const localOnly = this.state.transactions.filter(t => !serverIds.has(t.id));
-        this.state.transactions = [...res.transactions, ...localOnly];
-        this._notify();
-      } else if (res && Array.isArray(res.transactions) && res.transactions.length === 0) {
-        // Server returned empty — keep local data, don't overwrite
-        console.info('[TransactionStore] Server returned 0 transactions, keeping local cache');
+      if (res && Array.isArray(res.transactions)) {
+        if (res.transactions.length > 0) {
+          const serverIds = new Set(res.transactions.map(t => t.id));
+          const queuedIds = this._queuedTransactionIds();
+          const pendingLocal = (this.state.transactions || []).filter(t =>
+            !serverIds.has(t.id) && (queuedIds.has(t.id) || queuedIds.has(t.paymentBatchId))
+          );
+          this.state.transactions = [...res.transactions, ...pendingLocal];
+          this._notify();
+        } else {
+          // Server returned empty: only keep genuinely queued (unsent) local transactions
+          const queuedIds = this._queuedTransactionIds();
+          this.state.transactions = (this.state.transactions || []).filter(t =>
+            queuedIds.has(t.id) || queuedIds.has(t.paymentBatchId)
+          );
+          this._notify();
+        }
       }
     } catch (err) {
       if (err?.name === 'AbortError') {
@@ -75,13 +133,20 @@ class TransactionStore {
       console.error('[TransactionStore] Failed to fetch remote transactions:', err);
     }
 
-    if (typeof ws !== 'undefined' && ws.on) {
+    if (typeof ws !== 'undefined' && ws.on && !this._wsBound) {
+      this._wsBound = true;
       ws.on('TRANSACTION_RECORDED', (payload) => {
         const exists = this.state.transactions.find(t => t.id === payload.id);
         if (!exists) {
           this.state.transactions.unshift(payload);
           this._notify();
         }
+      });
+      ws.on('ORDER_STATUS_CHANGED', (payload) => {
+        if (payload?.action === 'WIPE') this.clearWorkspace(payload.workspace_id);
+      });
+      ws.on('SETTINGS_UPDATED', (payload) => {
+        if (payload?.action === 'WIPE') this.clearWorkspace(payload.workspace_id);
       });
     }
     
@@ -118,11 +183,11 @@ class TransactionStore {
     try {
       const res = await listTransactions();
       if (res && Array.isArray(res.transactions)) {
-        // Keep any recent local transactions (e.g. from the last 2 minutes) that might not be on the server yet
+        // Server is authoritative. Only keep local transactions genuinely in the upload queue.
         const serverIds = new Set(res.transactions.map(t => t.id));
-        const now = Date.now();
-        const pendingLocal = (Array.isArray(this.state.transactions) ? this.state.transactions : []).filter(t => 
-          !serverIds.has(t.id) && t.timestamp && (now - t.timestamp < 120000)
+        const queuedIds = this._queuedTransactionIds();
+        const pendingLocal = (Array.isArray(this.state.transactions) ? this.state.transactions : []).filter(t =>
+          !serverIds.has(t.id) && (queuedIds.has(t.id) || queuedIds.has(t.paymentBatchId))
         );
         this.state.transactions = [...pendingLocal, ...res.transactions];
         this._notify();
@@ -149,23 +214,67 @@ class TransactionStore {
     try { safeSetStorage(QUEUE_KEY, JSON.stringify(q)); } catch (e) {}
   }
 
-  async syncQueue() {
-    if (!hasValidAuthToken()) return;
+  _queueEntry(entry) {
+    // Backward compatibility: older builds queued the raw payload object.
+    if (entry && entry.payload) return entry;
+    return { payload: entry, idempotencyKey: this._keyForPayload(entry) };
+  }
+
+  _keyForPayload(payload) {
+    if (!payload || typeof payload !== 'object') return '';
+    const txs = Array.isArray(payload.transactions) ? payload.transactions : [payload];
+    return payload.idempotency_key || txs[0]?.paymentBatchId || txs[0]?.id || '';
+  }
+
+  _removeQueuedByKey(key) {
+    if (!key) return;
     const q = this.getQueue();
-    if (!q.length) return;
-    const remaining = [];
-    for (const tx of q) {
-       try {
-         await createTransaction(tx);
-       } catch (e) {
-         if (e.status === 400 || (e.message && (e.message.includes('400') || e.message.includes('invalid request body') || e.message.includes('order_id')))) {
-           console.error('[TransactionStore] Dropping invalid queued transaction:', e.message);
-           continue; // drop it to prevent infinite loop
-         }
-         remaining.push(tx);
-       }
+    const next = q.filter(entry => this._queueEntry(entry).idempotencyKey !== key);
+    if (next.length !== q.length) this.saveQueue(next);
+  }
+
+  async syncQueue() {
+    if (!hasValidAuthToken() || this._syncingQueue) return;
+    this._syncingQueue = true;
+    try {
+      const q = this.getQueue();
+      if (!q.length) return;
+      const remaining = [];
+      for (const rawEntry of q) {
+        const entry = this._queueEntry(rawEntry);
+        const payload = entry.payload;
+        const idempotencyKey = entry.idempotencyKey || this._keyForPayload(payload);
+        if (!idempotencyKey) {
+          console.error('[TransactionStore] Dropping queued transaction without a stable idempotency key');
+          continue;
+        }
+
+        try {
+          await createTransaction(payload, {
+            headers: { 'Idempotency-Key': idempotencyKey }
+          });
+        } catch (e) {
+          const message = String(e?.message || '');
+          const status = Number(e?.status || 0);
+
+          // A 409 "already been processed" / "different request body" means the
+          // server already has this key. Re-sending the same body cannot help;
+          // a concurrent "being processed" response is retryable.
+          if (status === 409 && !/being processed/i.test(message)) {
+            console.warn('[TransactionStore] Dropping already-processed queued transaction:', message);
+            continue;
+          }
+          if (status === 400 || /invalid request body|order_id is required|payment is incomplete|overpayment|underpayment/i.test(message)) {
+            console.error('[TransactionStore] Dropping invalid queued transaction:', message);
+            continue;
+          }
+          remaining.push({ payload, idempotencyKey, queuedAt: entry.queuedAt || Date.now(), attempts: (entry.attempts || 0) + 1 });
+        }
+      }
+      this.saveQueue(remaining);
+    } finally {
+      this._syncingQueue = false;
     }
-    this.saveQueue(remaining);
   }
 
   _notify() {
@@ -228,10 +337,15 @@ class TransactionStore {
 
     const payload = {
       expected_total: expectedTotal,
+      idempotency_key: batchId,
       transactions: formattedTxs
     };
 
-    createTransaction(payload).then(() => {
+    createTransaction(payload, {
+      headers: { 'Idempotency-Key': batchId }
+    }).then(() => {
+      this._removeQueuedByKey(batchId);
+
       // Forcefully wipe the associated table data from tableStore on successful server sync
       const tableId = formattedTxs[0]?.table;
       if (tableId && String(tableId).startsWith('tbl_')) {
@@ -240,9 +354,22 @@ class TransactionStore {
         }).catch(err => console.warn('Failed to wipe tableStore on sync', err));
       }
     }).catch(err => {
+      const status = Number(err?.status || 0);
+      const message = String(err?.message || '');
+      if (status === 409 && !/being processed/i.test(message)) {
+        // The server already committed this exact batch but the response was
+        // lost. Do not create a duplicate queue entry.
+        this._removeQueuedByKey(batchId);
+        return;
+      }
+      if (status >= 400 && status < 500 && status !== 408 && status !== 409 && status !== 429) {
+        console.error('[TransactionStore] Payment rejected; not queueing:', message);
+        return;
+      }
+
       console.warn('[TransactionStore] Offline! Queuing batch for later sync.', err);
       const q = this.getQueue();
-      q.push(payload);
+      q.push({ payload, idempotencyKey: batchId, queuedAt: Date.now(), attempts: 1 });
       this.saveQueue(q);
     });
 

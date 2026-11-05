@@ -1,12 +1,16 @@
 package transactions
 
 import (
+	"crypto/sha256"
 	"encoding/csv"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log"
 	"math"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -35,6 +39,137 @@ func toCents(v float64) int64 {
 	return int64(math.Round(v * 100))
 }
 
+const maxIdempotencyKeyLength = 200
+
+// txIdempotencyLocks closes the read-then-write race between two identical
+// requests arriving on different goroutines. The durable copy lives in SQLite;
+// this map only prevents both requests from reaching the database at once.
+var txIdempotencyLocks sync.Map
+
+type idempotencyEnvelope struct {
+	Version     int             `json:"v"`
+	Fingerprint string          `json:"fingerprint"`
+	Status      int             `json:"status"`
+	Body        json.RawMessage `json:"body"`
+}
+
+// requestIdempotencyKey accepts the standard header first and then the legacy
+// body field. Keys are bounded so a malformed client cannot create unbounded
+// database rows. An empty key preserves compatibility with older clients.
+func requestIdempotencyKey(c *fiber.Ctx, bodyKey string) (string, error) {
+	key := strings.TrimSpace(c.Get("Idempotency-Key"))
+	if key == "" {
+		key = strings.TrimSpace(c.Get("X-Idempotency-Key"))
+	}
+	if key == "" {
+		key = strings.TrimSpace(bodyKey)
+	}
+	if key == "" {
+		return "", nil
+	}
+	if len(key) > maxIdempotencyKeyLength {
+		return "", fmt.Errorf("idempotency key is too long (max %d characters)", maxIdempotencyKeyLength)
+	}
+	for _, r := range key {
+		if r < 0x20 || r == 0x7f {
+			return "", fmt.Errorf("idempotency key contains invalid control characters")
+		}
+	}
+	return key, nil
+}
+
+func txIdempotencyCacheKey(operation, workspace, key string) string {
+	return "tx:v1:" + operation + ":" + strings.ToUpper(strings.TrimSpace(workspace)) + ":" + key
+}
+
+func bodyFingerprint(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func encodeIdempotencyEnvelope(fingerprint string, status int, body []byte) []byte {
+	env := idempotencyEnvelope{
+		Version:     1,
+		Fingerprint: fingerprint,
+		Status:      status,
+		Body:        json.RawMessage(body),
+	}
+	encoded, _ := json.Marshal(env)
+	return encoded
+}
+
+// replayIdempotent returns (true, nil) when it has already written the saved
+// response. A request that reuses a key with a different payload is rejected
+// with 409 instead of silently returning another payment's receipt.
+func (h *Handler) replayIdempotent(c *fiber.Ctx, cacheKey, fingerprint string) (bool, error) {
+	raw, err := h.db.GetIdempotencyResponse(cacheKey)
+	if err != nil {
+		return false, nil // key not found (or SQLite unavailable; the write will surface it)
+	}
+
+	var env idempotencyEnvelope
+	if err := json.Unmarshal(raw, &env); err != nil || env.Version != 1 {
+		// Legacy keys stored a raw JSON body. Keep them replayable.
+		c.Set("Content-Type", "application/json")
+		return true, c.Send(raw)
+	}
+	if env.Fingerprint != fingerprint {
+		return true, c.Status(fiber.StatusConflict).JSON(fiber.Map{
+			"error": "idempotency key was already used with a different request body",
+		})
+	}
+
+	status := env.Status
+	if status < 200 || status > 599 {
+		status = fiber.StatusOK
+	}
+	c.Set("Content-Type", "application/json")
+	return true, c.Status(status).Send(env.Body)
+}
+
+func (h *Handler) beginIdempotent(c *fiber.Ctx, cacheKey, fingerprint string) (func(), bool, error) {
+	if cacheKey == "" {
+		return func() {}, false, nil
+	}
+
+	if _, loaded := txIdempotencyLocks.LoadOrStore(cacheKey, struct{}{}); loaded {
+		handled, err := h.replayIdempotent(c, cacheKey, fingerprint)
+		if handled {
+			return nil, true, err
+		}
+		return nil, true, c.Status(fiber.StatusConflict).JSON(fiber.Map{
+			"error": "a request with this idempotency key is already being processed",
+		})
+	}
+
+	handled, err := h.replayIdempotent(c, cacheKey, fingerprint)
+	if err != nil || handled {
+		txIdempotencyLocks.Delete(cacheKey)
+		return nil, handled, err
+	}
+	return func() { txIdempotencyLocks.Delete(cacheKey) }, false, nil
+}
+
+func (h *Handler) saveIdempotent(cacheKey, fingerprint string, status int, body []byte) {
+	if cacheKey == "" {
+		return
+	}
+	if err := h.db.SaveIdempotencyResponse(cacheKey, encodeIdempotencyEnvelope(fingerprint, status, body)); err != nil {
+		// The financial write has already succeeded. Log loudly, but do not
+		// turn a successful payment into an HTTP failure: the client would
+		// retry and could otherwise pay twice.
+		log.Printf("[TX] WARNING: failed to persist idempotency response for %s: %v", cacheKey, err)
+	}
+}
+
+// atomicIdempotentTransactionStore is implemented by the SQLite backend. It
+// commits the financial rows and the replay response in one DB transaction so
+// a crash can never leave money recorded without its idempotency record.
+type atomicIdempotentTransactionStore interface {
+	RecordTransactionIdempotent(key string, tx *models.Transaction, response []byte) (bool, error)
+	RecordTransactionsIdempotent(key string, txs []models.Transaction, response []byte) (bool, error)
+}
+
 // CreateTransaction records payment(s) for an order.
 //
 // It accepts either:
@@ -56,17 +191,22 @@ func (h *Handler) CreateTransaction(c *fiber.Ctx) error {
 
 	// Batch shape: {"expected_total": ..., "transactions": [...]}.
 	var wrapper struct {
-		ExpectedTotal *float64             `json:"expected_total"`
-		Transactions  []models.Transaction `json:"transactions"`
+		ExpectedTotal  *float64             `json:"expected_total"`
+		IdempotencyKey string               `json:"idempotency_key"`
+		Transactions   []models.Transaction `json:"transactions"`
 	}
 	if err := json.Unmarshal(raw, &wrapper); err == nil && len(wrapper.Transactions) > 0 {
-		return h.createBatch(c, wrapper.Transactions, wrapper.ExpectedTotal)
+		return h.createBatch(c, wrapper.Transactions, wrapper.ExpectedTotal, wrapper.IdempotencyKey)
 	}
 
 	// Batch shape: a raw array of payment records.
 	var arr []models.Transaction
 	if err := json.Unmarshal(raw, &arr); err == nil && len(arr) > 0 {
-		return h.createBatch(c, arr, nil)
+		bodyKey := ""
+		if len(arr) > 0 {
+			bodyKey = arr[0].IdempotencyKey
+		}
+		return h.createBatch(c, arr, nil, bodyKey)
 	}
 
 	// A transaction-shaped object is missing its required order id.
@@ -94,8 +234,77 @@ func (h *Handler) createSingle(c *fiber.Ctx, tx models.Transaction) error {
 		}
 	}
 
-	if err := h.db.RecordTransaction(&tx); err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	key, keyErr := requestIdempotencyKey(c, tx.IdempotencyKey)
+	if keyErr != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": keyErr.Error()})
+	}
+
+	workspace := tx.WorkspaceID
+	if workspace == "" && scope != nil {
+		workspace = scope.WorkspaceScope
+	}
+	cacheKey := ""
+	fingerprint := ""
+	if key != "" {
+		cacheKey = txIdempotencyCacheKey("create", workspace, key)
+		fingerprint = bodyFingerprint(c.Body())
+		release, handled, idemErr := h.beginIdempotent(c, cacheKey, fingerprint)
+		if idemErr != nil {
+			return idemErr
+		}
+		if handled {
+			return nil
+		}
+		defer release()
+	}
+
+	// Generate the identifier before persisting so the replay body and the
+	// stored row are identical, including when the client omitted an id.
+	if tx.ID == "" {
+		tx.ID = fmt.Sprintf("tx_%d", time.Now().UnixNano())
+	}
+	if tx.Timestamp == 0 {
+		tx.Timestamp = time.Now().UnixMilli()
+	}
+	tx.ReceiptPrinted = true
+
+	responseBody, _ := json.Marshal(tx)
+	atomicSaved := false
+	var recordErr error
+	if cacheKey != "" {
+		if store, ok := h.db.(atomicIdempotentTransactionStore); ok {
+			inserted, err := store.RecordTransactionIdempotent(cacheKey, &tx, encodeIdempotencyEnvelope(fingerprint, fiber.StatusCreated, responseBody))
+			if err != nil {
+				return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+			}
+			atomicSaved = true
+			if !inserted {
+				handled, replayErr := h.replayIdempotent(c, cacheKey, fingerprint)
+				if handled {
+					return replayErr
+				}
+				return c.Status(fiber.StatusConflict).JSON(fiber.Map{"error": "a request with this idempotency key is already being processed"})
+			}
+		} else {
+			recordErr = h.db.RecordTransaction(&tx)
+		}
+	} else {
+		recordErr = h.db.RecordTransaction(&tx)
+	}
+	if recordErr != nil {
+		errMsg := recordErr.Error()
+		if strings.Contains(errMsg, "UNIQUE constraint failed: transactions.id") ||
+			strings.Contains(errMsg, "UNIQUE constraint failed: transactions.payment_batch_id") {
+			return c.Status(fiber.StatusConflict).JSON(fiber.Map{
+				"error": "This payment has already been processed. No duplicate payment was created.",
+			})
+		}
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
+			"error": "Payment was not completed. No money was recorded. Please try again.",
+		})
+	}
+	if cacheKey != "" && !atomicSaved {
+		h.saveIdempotent(cacheKey, fingerprint, fiber.StatusCreated, responseBody)
 	}
 
 	// Emit audit logs for this payment
@@ -105,27 +314,27 @@ func (h *Handler) createSingle(c *fiber.Ctx, tx models.Transaction) error {
 		if actor == "" {
 			actor = "System"
 		}
-		
+
 		paymentDetails, _ := json.Marshal(map[string]interface{}{
-			"tx_id": tx.ID,
-			"order_id": tx.OrderID,
-			"amount": tx.Total,
-			"method": tx.PaymentMethod,
-			"module": "Orders [Transactions]",
+			"tx_id":         tx.ID,
+			"order_id":      tx.OrderID,
+			"amount":        tx.Total,
+			"method":        tx.PaymentMethod,
+			"module":        "Orders [Transactions]",
 			"target_entity": tx.OrderID,
 		})
-		
+
 		if scope != nil {
 			go h.db.RecordAuditLog(scope.UserID, actor, ws, "PAYMENT", string(paymentDetails), "LOW")
 		}
-		
+
 		if tx.DiscountAmount > 0 {
 			discountDetails, _ := json.Marshal(map[string]interface{}{
-				"tx_id": tx.ID,
-				"order_id": tx.OrderID,
+				"tx_id":         tx.ID,
+				"order_id":      tx.OrderID,
 				"discountValue": tx.DiscountAmount,
-				"discountType": tx.DiscountType,
-				"module": "Orders [Transactions]",
+				"discountType":  tx.DiscountType,
+				"module":        "Orders [Transactions]",
 				"target_entity": tx.OrderID,
 			})
 			if scope != nil {
@@ -158,7 +367,7 @@ func (h *Handler) createSingle(c *fiber.Ctx, tx models.Transaction) error {
 	return c.Status(fiber.StatusCreated).JSON(tx)
 }
 
-func (h *Handler) createBatch(c *fiber.Ctx, txs []models.Transaction, expectedTotal *float64) error {
+func (h *Handler) createBatch(c *fiber.Ctx, txs []models.Transaction, expectedTotal *float64, bodyKey string) error {
 	scope := middleware.GetScope(c)
 	for i := range txs {
 		// Stamp workspace_id from JWT scope if client didn't send one.
@@ -258,10 +467,74 @@ func (h *Handler) createBatch(c *fiber.Ctx, txs []models.Transaction, expectedTo
 		}
 	}
 
-	if err := h.db.RecordTransactions(txs); err != nil {
-		// Human-readable errors for database constraints
-		errMsg := err.Error()
-		if errMsg == "transaction: duplicate id in batch" || len(errMsg) > 20 && errMsg[:28] == "transaction: duplicate id" || errMsg == "UNIQUE constraint failed: transactions.id" || errMsg == "UNIQUE constraint failed: transactions.payment_batch_id" {
+	key, keyErr := requestIdempotencyKey(c, bodyKey)
+	if keyErr != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": keyErr.Error()})
+	}
+	batchWorkspace := ""
+	if len(txs) > 0 {
+		batchWorkspace = txs[0].WorkspaceID
+	}
+	if batchWorkspace == "" && scope != nil {
+		batchWorkspace = scope.WorkspaceScope
+	}
+	cacheKey := ""
+	fingerprint := ""
+	if key != "" {
+		cacheKey = txIdempotencyCacheKey("create", batchWorkspace, key)
+		fingerprint = bodyFingerprint(c.Body())
+		release, handled, idemErr := h.beginIdempotent(c, cacheKey, fingerprint)
+		if idemErr != nil {
+			return idemErr
+		}
+		if handled {
+			return nil
+		}
+		defer release()
+	}
+
+	// Materialize IDs/timestamps before persisting so the replayed body exactly
+	// matches the committed rows (and split rows never share an id).
+	now := time.Now().UnixNano()
+	for i := range txs {
+		if txs[i].ID == "" {
+			txs[i].ID = fmt.Sprintf("tx_%d_%d", now, i)
+		}
+		if txs[i].Timestamp == 0 {
+			txs[i].Timestamp = time.Now().UnixMilli()
+		}
+		txs[i].ReceiptPrinted = true
+	}
+	responseBody, _ := json.Marshal(fiber.Map{"transactions": txs})
+
+	atomicSaved := false
+	var recordErr error
+	if cacheKey != "" {
+		if store, ok := h.db.(atomicIdempotentTransactionStore); ok {
+			inserted, err := store.RecordTransactionsIdempotent(cacheKey, txs, encodeIdempotencyEnvelope(fingerprint, fiber.StatusCreated, responseBody))
+			if err != nil {
+				recordErr = err
+			} else {
+				atomicSaved = true
+				if !inserted {
+					handled, replayErr := h.replayIdempotent(c, cacheKey, fingerprint)
+					if handled {
+						return replayErr
+					}
+					return c.Status(fiber.StatusConflict).JSON(fiber.Map{"error": "a request with this idempotency key is already being processed"})
+				}
+			}
+		} else {
+			recordErr = h.db.RecordTransactions(txs)
+		}
+	} else {
+		recordErr = h.db.RecordTransactions(txs)
+	}
+	if recordErr != nil {
+		errMsg := recordErr.Error()
+		if strings.Contains(errMsg, "duplicate id") ||
+			strings.Contains(errMsg, "UNIQUE constraint failed: transactions.id") ||
+			strings.Contains(errMsg, "UNIQUE constraint failed: transactions.payment_batch_id") {
 			return c.Status(fiber.StatusConflict).JSON(fiber.Map{
 				"error": "This payment has already been processed. No duplicate payment was created.",
 			})
@@ -269,6 +542,9 @@ func (h *Handler) createBatch(c *fiber.Ctx, txs []models.Transaction, expectedTo
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 			"error": "Payment was not completed. No money was recorded. Please try again.",
 		})
+	}
+	if cacheKey != "" && !atomicSaved {
+		h.saveIdempotent(cacheKey, fingerprint, fiber.StatusCreated, responseBody)
 	}
 
 	if scope != nil {
@@ -279,19 +555,19 @@ func (h *Handler) createBatch(c *fiber.Ctx, txs []models.Transaction, expectedTo
 		for _, tx := range txs {
 			if tx.DiscountAmount > 0 {
 				discountDetails, _ := json.Marshal(map[string]interface{}{
-					"tx_id": tx.ID,
+					"tx_id":         tx.ID,
 					"discountValue": tx.DiscountAmount,
-					"discountType": tx.DiscountType,
-					"module": "Orders [Transactions]",
+					"discountType":  tx.DiscountType,
+					"module":        "Orders [Transactions]",
 					"target_entity": tx.OrderID,
 				})
 				go h.db.RecordAuditLog(scope.UserID, actor, scope.WorkspaceScope, "DISCOUNT", string(discountDetails), "LOW")
 			}
 			paymentDetails, _ := json.Marshal(map[string]interface{}{
-				"tx_id": tx.ID,
-				"amount": tx.AmountPaid,
-				"method": tx.PaymentMethod,
-				"module": "Orders [Transactions]",
+				"tx_id":         tx.ID,
+				"amount":        tx.AmountPaid,
+				"method":        tx.PaymentMethod,
+				"module":        "Orders [Transactions]",
 				"target_entity": tx.OrderID,
 			})
 			go h.db.RecordAuditLog(scope.UserID, actor, scope.WorkspaceScope, "PAYMENT", string(paymentDetails), "LOW")
@@ -301,6 +577,12 @@ func (h *Handler) createBatch(c *fiber.Ctx, txs []models.Transaction, expectedTo
 	// Update order status to FULFILLED so it clears from Pending Bills
 	order, err := h.db.GetOrder(txs[0].OrderID)
 	if err == nil && order != nil {
+		if len(txs[0].ExtraCharges) > 0 || txs[0].ExtraChargesTotal > 0 {
+			order.ExtraCharges = txs[0].ExtraCharges
+			order.ExtraChargesTotal = txs[0].ExtraChargesTotal
+			order.Total = order.Subtotal + order.Tax + order.ExtraChargesTotal
+			_ = h.db.PersistOrder(order)
+		}
 		if err := h.db.UpdateOrderStatus(txs[0].OrderID, models.OrderStatusFulfilled); err != nil {
 			log.Printf("[TX] Failed to update order status to FULFILLED for order %s: %v", txs[0].OrderID, err)
 		}
@@ -355,6 +637,30 @@ func (h *Handler) RefundTransaction(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid payload"})
 	}
 
+	key, keyErr := requestIdempotencyKey(c, req.IdempotencyKey)
+	if keyErr != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": keyErr.Error()})
+	}
+	scope := middleware.GetScope(c)
+	workspace := ""
+	if scope != nil {
+		workspace = scope.WorkspaceScope
+	}
+	cacheKey := ""
+	fingerprint := ""
+	if key != "" {
+		cacheKey = txIdempotencyCacheKey("refund:"+txID, workspace, key)
+		fingerprint = bodyFingerprint(c.Body())
+		release, handled, idemErr := h.beginIdempotent(c, cacheKey, fingerprint)
+		if idemErr != nil {
+			return idemErr
+		}
+		if handled {
+			return nil
+		}
+		defer release()
+	}
+
 	if err := h.authorizeRefund(c, &req); err != nil {
 		return err
 	}
@@ -362,8 +668,12 @@ func (h *Handler) RefundTransaction(c *fiber.Ctx) error {
 	if err := h.db.RefundTransaction(txID, req); err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
+	if cacheKey != "" {
+		// Refund item indexes are naturally replay-safe (already-refunded items
+		// are a no-op), so the response save can happen after the DB commit.
+		h.saveIdempotent(cacheKey, fingerprint, fiber.StatusOK, []byte(`{"success":true}`))
+	}
 
-	scope := middleware.GetScope(c)
 	if scope != nil {
 		actor := scope.UserName
 		if actor == "" {
@@ -373,9 +683,9 @@ func (h *Handler) RefundTransaction(c *fiber.Ctx) error {
 			actor = "System"
 		}
 		refundDetails, _ := json.Marshal(map[string]interface{}{
-			"tx_id": txID,
-			"manager": req.ManagerName,
-			"module": "Orders [Transactions]",
+			"tx_id":         txID,
+			"manager":       req.ManagerName,
+			"module":        "Orders [Transactions]",
 			"target_entity": txID, // Using txID since OrderID isn't easily accessible here
 		})
 		go h.db.RecordAuditLog(scope.UserID, actor, scope.WorkspaceScope, "REFUND", string(refundDetails), "HIGH")
@@ -388,7 +698,7 @@ func (h *Handler) RefundTransaction(c *fiber.Ctx) error {
 		Message:       fmt.Sprintf("Refund processed for transaction #%s", txID),
 		TargetID:      txID,
 		ActionContext: "view_transactions",
-		WorkspaceID:   func() string {
+		WorkspaceID: func() string {
 			if scope != nil {
 				return scope.WorkspaceScope
 			}

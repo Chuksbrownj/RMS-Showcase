@@ -62,6 +62,26 @@ class PrintQueueStore {
       throw e;
     }
   }
+
+  /**
+   * Clear all queued print jobs (called on wipe).
+   */
+  clearWorkspace(workspaceId) {
+    this.jobs = [];
+    this.notify();
+  }
 }
 
 export const printQueueStore = new PrintQueueStore();
+
+// Listen for wipe broadcasts
+ws.on('ORDER_STATUS_CHANGED', (payload) => {
+  if (payload && payload.action === 'WIPE') {
+    printQueueStore.clearWorkspace(payload.workspace_id || 'ALL');
+  }
+});
+ws.on('SETTINGS_UPDATED', (payload) => {
+  if (payload && payload.action === 'WIPE') {
+    printQueueStore.clearWorkspace(payload.workspace_id || 'ALL');
+  }
+});

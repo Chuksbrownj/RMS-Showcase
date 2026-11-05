@@ -142,11 +142,27 @@ async function handleWipeWorkspaceData(request, env) {
   }
 
   try {
+    const ghostOrWs = `UPPER(workspace_id) = ? OR workspace_id IS NULL OR TRIM(workspace_id) = '' OR UPPER(workspace_id) IN ('ALL', 'GLOBAL')`;
     const scopedStatements = [
-      env.DB.prepare(`DELETE FROM orders WHERE workspace_id = ?`).bind(workspaceId),
-      env.DB.prepare(`DELETE FROM transactions WHERE workspace_id = ?`).bind(workspaceId),
+      env.DB.prepare(`DELETE FROM orders WHERE ${ghostOrWs}`).bind(workspaceId),
+      env.DB.prepare(`DELETE FROM transactions WHERE ${ghostOrWs}`).bind(workspaceId),
+      env.DB.prepare(`UPDATE tables SET status = 'AVAILABLE' WHERE UPPER(workspace_id) = ? OR workspace_id IS NULL OR TRIM(workspace_id) = ''`).bind(workspaceId),
     ];
     await env.DB.batch(scopedStatements);
+
+    // Best-effort cleanup for other optional tables if present in D1
+    try {
+      await env.DB.prepare(`DELETE FROM order_items WHERE order_id NOT IN (SELECT order_id FROM orders)`).run();
+    } catch (_) {}
+    try {
+      await env.DB.prepare(`DELETE FROM notifications WHERE ${ghostOrWs}`).bind(workspaceId).run();
+    } catch (_) {}
+    try {
+      await env.DB.prepare(`DELETE FROM shifts WHERE staff_id IN (SELECT id FROM staff WHERE UPPER(workspace_id) = ? OR workspace_id IS NULL OR TRIM(workspace_id) = '' OR UPPER(workspace_id) IN ('ALL', 'GLOBAL'))`).bind(workspaceId).run();
+    } catch (_) {}
+    try {
+      await env.DB.prepare(`DELETE FROM roster WHERE staff_id IN (SELECT id FROM staff WHERE UPPER(workspace_id) = ? OR workspace_id IS NULL OR TRIM(workspace_id) = '' OR UPPER(workspace_id) IN ('ALL', 'GLOBAL'))`).bind(workspaceId).run();
+    } catch (_) {}
     return jsonResponse({
       status: "ok",
       message: `Operational data for workspace '${workspaceId}' wiped from cloud database`,
@@ -194,7 +210,10 @@ async function handleSingleSync(request, env, tableName) {
 
   try {
     const data = await request.json();
-    return await upsertRecord(env.DB, config, data);
+    // PATCH means "this local row changed" (including partial deltas). An
+    // INSERT OR REPLACE would reject partial inventory payloads before the
+    // conflict target can fire, so PATCH must be UPDATE-first.
+    return await upsertRecord(env.DB, config, data, request.method === "PATCH");
   } catch (e) {
     return jsonResponse({ error: e.message }, 500);
   }
@@ -295,29 +314,61 @@ function normalizePayload(tableName, data) {
  * This is the industry standard for offline-first sync —
  * the client is the source of truth, so we overwrite on conflict.
  */
-function buildUpsertStatement(config, rawData) {
+function buildUpsertStatement(config, rawData, updateOnly = false) {
   const tableName = getTableName(config);
   const data = normalizePayload(tableName, rawData);
-  
-  let deltaQuantity = undefined;
+  const pk = config.primaryKey;
+  const pkValue = data[pk] !== undefined ? data[pk] : rawData[pk];
+
+  if (pkValue === undefined || pkValue === null || pkValue === "") {
+    throw new Error(`Missing primary key: ${pk}`);
+  }
+
+  let deltaQuantity;
   if (data.delta_quantity !== undefined) {
-    deltaQuantity = data.delta_quantity;
+    deltaQuantity = Number(data.delta_quantity);
+    if (!Number.isFinite(deltaQuantity)) {
+      throw new Error("Invalid delta_quantity");
+    }
     delete data.delta_quantity;
+    // A delta is relative to the cloud row; never write it as a literal value.
     delete data.quantity;
   }
 
   const keys = Object.keys(data).filter((k) => config.columns.includes(k));
-  const pk = config.primaryKey;
 
-  if (keys.length === 0 && deltaQuantity === undefined) {
-    throw new Error("No valid columns in payload");
+  // PATCH is the sync protocol's update path. Delta rows are partial by
+  // definition. Both must use UPDATE, because INSERT OR REPLACE validates
+  // NOT NULL columns (inventory.name) before the ON CONFLICT clause can fire.
+  if (updateOnly || deltaQuantity !== undefined) {
+    const setClauses = [];
+    const args = [];
+
+    if (deltaQuantity !== undefined) {
+      setClauses.push("quantity = COALESCE(quantity, 0) + ?");
+      args.push(deltaQuantity);
+    }
+
+    for (const k of keys) {
+      if (k === pk) continue;
+      if (deltaQuantity !== undefined && k === "quantity") continue;
+      setClauses.push(`${k} = ?`);
+      args.push(data[k]);
+    }
+
+    if (setClauses.length === 0) {
+      throw new Error("No valid columns in update payload");
+    }
+
+    args.push(pkValue);
+    return {
+      sql: `UPDATE ${tableName} SET ${setClauses.join(", ")} WHERE ${pk} = ?`,
+      args,
+    };
   }
 
-  if (keys.length === 0 && deltaQuantity !== undefined) {
-      return {
-          sql: `UPDATE ${tableName} SET quantity = quantity + ?, updated_at = ? WHERE ${pk} = ?`,
-          args: [deltaQuantity, Math.floor(Date.now() / 1000), data[pk] || rawData[pk]]
-      };
+  if (keys.length === 0) {
+    throw new Error("No valid columns in payload");
   }
 
   const placeholders = keys.map(() => "?").join(", ");
@@ -331,15 +382,11 @@ function buildUpsertStatement(config, rawData) {
       updateSet.push(`${k} = excluded.${k}`);
     }
   }
-  
-  if (deltaQuantity !== undefined) {
-     updateSet.push(`quantity = ${tableName}.quantity + ${deltaQuantity}`);
-  }
-  
+
   if (updateSet.length === 0) {
-      sql = `INSERT OR IGNORE INTO ${tableName} (${columns}) VALUES (${placeholders})`;
+    sql = `INSERT OR IGNORE INTO ${tableName} (${columns}) VALUES (${placeholders})`;
   } else {
-      sql += updateSet.join(", ");
+    sql += updateSet.join(", ");
   }
 
   return { sql, args: values };
@@ -358,9 +405,9 @@ function getTableName(config) {
 /**
  * Upsert a single record using INSERT OR REPLACE.
  */
-async function upsertRecord(db, config, rawData) {
+async function upsertRecord(db, config, rawData, updateOnly = false) {
   try {
-    const { sql, args } = buildUpsertStatement(config, rawData);
+    const { sql, args } = buildUpsertStatement(config, rawData, updateOnly);
     const stmt = db.prepare(sql).bind(...args);
     const result = await stmt.run();
 
@@ -405,7 +452,10 @@ async function handlePull(env, since) {
           // Fresh install / initial pull: pull everything including legacy rows where updated_at is NULL or 0
           stmt = env.DB.prepare(`SELECT * FROM ${tableName} WHERE updated_at > 0 OR updated_at IS NULL OR updated_at = 0 ORDER BY updated_at ASC`);
         } else {
-          stmt = env.DB.prepare(`SELECT * FROM ${tableName} WHERE updated_at > ? ORDER BY updated_at ASC`).bind(since);
+          // >= deliberately re-reads rows at the cursor second. A row can be
+          // written in the same second after the previous pull snapshot; with
+          // > that write would be lost forever at one-second resolution.
+          stmt = env.DB.prepare(`SELECT * FROM ${tableName} WHERE updated_at >= ? ORDER BY updated_at ASC`).bind(since);
         }
         const res = await stmt.all();
         if (res.error) {
@@ -445,8 +495,9 @@ async function handleMigrate(env) {
     `ALTER TABLE orders ADD COLUMN workspace_id TEXT;`,
     `ALTER TABLE orders ADD COLUMN order_number INTEGER;`,
     `ALTER TABLE orders ADD COLUMN order_type TEXT;`,
-    `ALTER TABLE orders ADD COLUMN table_label TEXT;`,
-    `ALTER TABLE orders ADD COLUMN waiter_name TEXT;`,
+    // Inventory columns
+    `ALTER TABLE inventory ADD COLUMN product_group TEXT;`,
+    `UPDATE inventory SET product_group = 'STANDARD' WHERE entity_id = 'KITCHEN' OR item_id IN ('exclusive_nkwobi', 'exclusive_peppersoup') OR sku LIKE 'EXCL-%';`,
     // Transactions columns
     `ALTER TABLE transactions ADD COLUMN workspace_id TEXT;`,
     `ALTER TABLE transactions ADD COLUMN gross_allocation REAL;`,

@@ -141,7 +141,10 @@ const DEFAULT_POS_STATE = {
   cartStatus: {},
   openTabs: {},
   heldOrders: [],
-  lastDispatchedCarts: {}
+  lastDispatchedCarts: {},
+  // Per-table extra charges (delivery fees, packaging, custom surcharges).
+  // Shape: { [tableKey]: [{ id, name, type: 'fixed'|'percent', amount }] }
+  tableCharges: {},
 };
 
 class PosStore {
@@ -279,7 +282,7 @@ class PosStore {
                 };
 
                 const resolvedLabel = resolveTableLabel(o.table_id, o.table_label);
-                const resolvedKey = resolveTableKey(o.table_id);
+                const resolvedKey = resolveTableKey(o.table_id) || (o.order_type === 'DELIVERY' ? (o.table_label || 'Delivery') : (o.order_type === 'WALK_IN' ? (o.table_label || 'Takeout') : ''));
 
                 newOpenTabs[o.order_id] = {
                   table: resolvedKey,
@@ -296,6 +299,12 @@ class PosStore {
                     kitchen_status: 'dispatched'
                   })),
                   subTickets: o.sub_tickets || [],
+                  extraCharges: o.extra_charges || [],
+                  extraChargesTotal: o.extra_charges_total || 0,
+                  subtotal: o.subtotal,
+                  tax: o.tax,
+                  total: o.total,
+                  serverNotes: o.server_notes || '',
                   workspaceId: o.workspace_id,
                   orderType: o.order_type
                 };
@@ -772,11 +781,17 @@ class PosStore {
   }
 
   getOrderType() {
-    return this.state.orderType || this.state._orderType || (String(this.getCurrentTable()).startsWith('Walk-in') ? 'WALK_IN' : 'DINE_IN');
+    const raw = this.state.orderType || this.state._orderType;
+    if (raw === 'WALK_IN') return 'WALK_IN';
+    if (raw === 'DINE_IN') return 'DINE_IN';
+    if (raw === 'DELIVERY') return 'DELIVERY';
+    const table = String(this.getCurrentTable());
+    if (table.startsWith('Delivery')) return 'DELIVERY';
+    return (table.startsWith('Walk-in') || table === 'Takeout') ? 'WALK_IN' : 'DINE_IN';
   }
 
   setOrderType(type, immediate = false) {
-    const normalized = type === 'WALK_IN' ? 'WALK_IN' : 'DINE_IN';
+    const normalized = (type === 'WALK_IN' || type === 'DELIVERY') ? type : 'DINE_IN';
     this.state.orderType = normalized;
     this.state._orderType = normalized;
     this._notify(undefined, undefined, immediate);
@@ -796,6 +811,78 @@ class PosStore {
 
   setGuests(count) {
     this.state.guests = Math.max(1, Number(count) || 1);
+    this._notify();
+  }
+
+  // ── Extra Charges (delivery fees, packaging, custom surcharges) ──────────
+  // All extra charges are VAT-exempt and stored per-table draft key.
+
+  /**
+   * Returns the list of extra charges for a given table key.
+   * @param {string} [table] — defaults to getCurrentTable()
+   * @returns {{ id: string, name: string, type: 'fixed'|'percent', amount: number }[]}
+   */
+  getExtraCharges(table) {
+    const tbl = table || this.getCurrentTable();
+    if (!this.state.tableCharges) this.state.tableCharges = {};
+    return this.state.tableCharges[tbl] || [];
+  }
+
+  /**
+   * Adds a charge to the current table's extra charges list.
+   * @param {string} [table]
+   * @param {{ id?: string, name: string, type: 'fixed'|'percent', amount: number }} charge
+   */
+  addExtraCharge(table, charge) {
+    const tbl = table || this.getCurrentTable();
+    if (!this.state.tableCharges) this.state.tableCharges = {};
+    if (!this.state.tableCharges[tbl]) this.state.tableCharges[tbl] = [];
+    const id = charge.id || `charge_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    this.state.tableCharges[tbl].push({ ...charge, id });
+    this._notify();
+  }
+
+  /**
+   * Replaces the whole extra-charges list for a table key.
+   * Used by the checkout modal (delivery fee / rider charge) and by the
+   * delivery order-type toggle when the default delivery fee is applied.
+   * @param {string} [table]
+   * @param {{ id?: string, name: string, type?: 'fixed'|'percent', amount: number }[]} charges
+   */
+  setExtraCharges(table, charges) {
+    const tbl = table || this.getCurrentTable();
+    if (!this.state.tableCharges) this.state.tableCharges = {};
+    this.state.tableCharges[tbl] = (Array.isArray(charges) ? charges : [])
+      .filter(c => c && c.name)
+      .map((c, i) => ({
+        id: c.id || `charge_${Date.now()}_${i}`,
+        name: String(c.name),
+        type: c.type === 'percent' ? 'percent' : 'fixed',
+        amount: Number(c.amount) || 0
+      }));
+    this._notify();
+  }
+
+  /**
+   * Removes a specific charge by its id from the table's list.
+   * @param {string} [table]
+   * @param {string} chargeId
+   */
+  removeExtraCharge(table, chargeId) {
+    const tbl = table || this.getCurrentTable();
+    if (!this.state.tableCharges?.[tbl]) return;
+    this.state.tableCharges[tbl] = this.state.tableCharges[tbl].filter(c => c.id !== chargeId);
+    this._notify();
+  }
+
+  /**
+   * Clears all extra charges for a table (called on checkout, table release, workspace wipe).
+   * @param {string} [table]
+   */
+  clearExtraCharges(table) {
+    const tbl = table || this.getCurrentTable();
+    if (!this.state.tableCharges) this.state.tableCharges = {};
+    this.state.tableCharges[tbl] = [];
     this._notify();
   }
 
@@ -944,6 +1031,7 @@ class PosStore {
     this.state.currentTable = cleanTable;
     
     const isTakeout = cleanTable === 'Takeout' || cleanTable.startsWith('Walk-in');
+    const isDelivery = cleanTable.startsWith('Delivery');
     
     // Multi-strategy table lookup: try UUID → tbl_XX → numeric
     if (window.tableStore && !isTakeout) {
@@ -971,7 +1059,12 @@ class PosStore {
       this.state._tableName = cleanTable;
     }
 
-    this.setOrderType(isTakeout ? 'WALK_IN' : 'DINE_IN');
+    this.setOrderType(isDelivery ? 'DELIVERY' : (isTakeout ? 'WALK_IN' : 'DINE_IN'));
+    if (isDelivery) {
+      // The pseudo table is never resolved by tableStore, so the header would
+      // otherwise read "Table Delivery-123456" instead of the order type.
+      this.state._tableName = 'Delivery';
+    }
 
     if (!this.state.tableDrafts[newTable]) {
       this.state.tableDrafts[newTable] = [];
@@ -1146,6 +1239,10 @@ class PosStore {
         waiter: tab.waiter || 'Staff',
         orderNumber: tab.orderNumber || 101,
         orderId: tab.orderId || tblKey.toUpperCase(),
+        orderType: tab.orderType || 'DINE_IN',
+        extraCharges: tab.extraCharges || [],
+        extraChargesTotal: tab.extraChargesTotal || 0,
+        serverNotes: tab.serverNotes || '',
         openedAt,
         elapsedTime: `${elapsedMins}m ago`,
         cart: items,
@@ -1306,23 +1403,51 @@ class PosStore {
     if (!tabData || !tabData.cart) return null;
 
     const actualTable = tabData.table || tableOrOrderId;
-    this.state.currentTable = String(actualTable).replace(/^tbl_0*/, '');
+    const cleanTable = String(actualTable).replace(/^tbl_0*/, '');
+    this.state.currentTable = cleanTable;
     
     // Explicitly set editingOrderId so updates target the right endpoint
-    this.state.editingOrderId = tabData.orderId || tabData.order_id || (this.state.openTabs && this.state.openTabs[tableOrOrderId] ? tableOrOrderId : null);
-    this.state.orderType = 'DINE_IN';
-    this.state._orderType = 'DINE_IN';
+    const existingOrderId = tabData.orderId || tabData.order_id || (this.state.openTabs && this.state.openTabs[tableOrOrderId] ? tableOrOrderId : null);
+    this.state.editingOrderId = existingOrderId;
+    const orderType = tabData.orderType || 'DINE_IN';
+    this.state.orderType = orderType;
+    this.state._orderType = orderType;
     this.state.guests = tabData.guests || 2;
-    this.state._tableName = tabData.tableName || `Table ${actualTable}`;
+    this.state._tableName = tabData.tableName || (orderType === 'WALK_IN' ? 'Takeout' : (orderType === 'DELIVERY' ? 'Delivery' : `Table ${actualTable}`));
     this.state._serverName = tabData.waiter || 'Staff';
     if (tabData.orderNumber) this.state.currentOrderNumber = tabData.orderNumber;
 
+    if (!this.state.tableCharges) this.state.tableCharges = {};
+    const normCharges = (Array.isArray(tabData.extraCharges) ? tabData.extraCharges : []).map((c, i) => ({
+      id: c.id || `charge_${Date.now()}_${i}`,
+      name: c.name,
+      type: c.type || 'fixed',
+      amount: Number(c.amount) || 0
+    }));
+    this.state.tableCharges[cleanTable] = normCharges;
+    this.state.tableCharges[actualTable] = normCharges;
+    if (existingOrderId) {
+      this.state.tableCharges[existingOrderId] = normCharges;
+    }
+    if (!this.state.tableExtraCharges) this.state.tableExtraCharges = {};
+    this.state.tableExtraCharges[cleanTable] = normCharges;
+    this.state.tableExtraCharges[actualTable] = normCharges;
+
     if (!this.state.tableDrafts) this.state.tableDrafts = {};
     this.state.tableDrafts[actualTable] = JSON.parse(JSON.stringify(tabData.cart));
+    if (cleanTable !== actualTable) {
+      this.state.tableDrafts[cleanTable] = JSON.parse(JSON.stringify(tabData.cart));
+    }
     if (!this.state.lastDispatchedCarts) this.state.lastDispatchedCarts = {};
     this.state.lastDispatchedCarts[actualTable] = JSON.parse(JSON.stringify(tabData.cart));
+    if (cleanTable !== actualTable) {
+      this.state.lastDispatchedCarts[cleanTable] = JSON.parse(JSON.stringify(tabData.cart));
+    }
     if (!this.state.cartStatus) this.state.cartStatus = {};
     this.state.cartStatus[actualTable] = 'dispatched';
+    if (cleanTable !== actualTable) {
+      this.state.cartStatus[cleanTable] = 'dispatched';
+    }
     this._notify(undefined, undefined, true);
     return tabData;
   }
@@ -1411,6 +1536,23 @@ class PosStore {
     this._notify('CFD_CART_UPDATE', {}, true);
   }
 
+  clearAll() {
+    this.state = JSON.parse(JSON.stringify(DEFAULT_POS_STATE));
+    try {
+      safeRemoveStorage(STORAGE_KEY);
+      safeRemoveStorage('rms_pos_data');
+      safeRemoveStorage('rms_pos_held_orders');
+      safeRemoveStorage('rms_open_tabs');
+      safeRemoveStorage('rms_held_orders');
+    } catch (_) {}
+    if (this._saveTimeout) {
+      clearTimeout(this._saveTimeout);
+      this._saveTimeout = null;
+    }
+    this._broadcastCFDUpdate('CFD_CLEAR_CART', {});
+    this._notify(undefined, undefined, true);
+  }
+
 
   getActiveWalkInKey() {
     if (!this.state.activeWalkInKey) {
@@ -1425,8 +1567,22 @@ class PosStore {
     this._save();
   }
 
+  getActiveDeliveryKey() {
+    if (!this.state.activeDeliveryKey) {
+      this.state.activeDeliveryKey = `Delivery-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 1000)}`;
+      this._save();
+    }
+    return this.state.activeDeliveryKey;
+  }
+
+  clearActiveDeliveryKey() {
+    this.state.activeDeliveryKey = null;
+    this._save();
+  }
+
   resetOrderState() {
     if (typeof this.clearActiveWalkInKey === 'function') this.clearActiveWalkInKey();
+    if (typeof this.clearActiveDeliveryKey === 'function') this.clearActiveDeliveryKey();
     // 1. Increment order number
     this.state.currentOrderNumber = (this.state.currentOrderNumber || 101) + 1;
     this.state.orderWorkspace = (typeof getWorkspaceId === 'function' ? getWorkspaceId() : null) || null;
@@ -1448,9 +1604,14 @@ class PosStore {
 
     // 4. Clear all table metadata set by the Tables module
     this.state._tableName = 'Walk-in';
+    this.state.orderType = 'WALK_IN';
     this.state._orderType = 'WALK_IN';
     if (!this.state.cartStatus) this.state.cartStatus = {};
     this.state.cartStatus[uniqueId] = 'new';
+
+    // 5. Clear extra charges for the table that was just checked out
+    if (!this.state.tableCharges) this.state.tableCharges = {};
+    this.state.tableCharges[tbl] = [];
 
     // 6. Clear Walk-in draft
     this.state.tableDrafts['Walk-in'] = [];
@@ -1587,6 +1748,18 @@ class PosStore {
 }
 
 export const posStore = new PosStore();
+
+// Listen for wipe broadcasts — clear all local POS state
+ws.on('ORDER_STATUS_CHANGED', (payload) => {
+  if (payload && payload.action === 'WIPE') {
+    if (typeof posStore.clearAll === 'function') posStore.clearAll();
+  }
+});
+ws.on('SETTINGS_UPDATED', (payload) => {
+  if (payload && payload.action === 'WIPE') {
+    if (typeof posStore.clearAll === 'function') posStore.clearAll();
+  }
+});
 
 // Make every CFD_CART_UPDATE sent over the websocket carry the VAT-inclusive
 // amount due (consumed by the rear LED pole display in rms-client).

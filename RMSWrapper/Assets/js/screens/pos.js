@@ -15,6 +15,7 @@ import { dashboardStore } from '../dashboardStore.js';
 import { kdsStore } from '../kdsStore.js';
 import { posStore, triggerDirectPoleDisplay, flushCfdBroadcasts } from '../posStore.js';
 import { resolveItemImage, imgErrorHandler } from '../utils/itemImage.js';
+import { resolveItemCategory } from '../utils/categoryHelper.js';
 import { transactionStore } from '../transactionStore.js';
 import { tableStore } from '../tableStore.js';
 import { settingsStore } from '../settingsStore.js';
@@ -122,7 +123,6 @@ let activeDiscount = { type: 'percent', value: 0 };  // type: 'percent' | 'flat'
 let selectedPaymentMethod = null;
 let amountPaid = null;
 let calculatedTip = 0;
-
 // Fingerprint of the bill list as last drawn in the Active Dine-in Bills drawer.
 // The drawer now refreshes itself when a bill appears from elsewhere (the
 // WhatsApp assistant taking an order at the table), and posStore notifies on
@@ -157,7 +157,7 @@ const CATEGORIES = [
 
 const MIN_CART_WIDTH = 280;
 const MAX_CART_WIDTH = 750;
-const DEFAULT_CART_WIDTH = 400;
+const DEFAULT_CART_WIDTH = 480;   // Wider default – better for tablets/APK
 const STORAGE_CART_WIDTH_KEY = 'rms_pos_cart_width';
 
 function getSavedCartWidth() {
@@ -479,30 +479,11 @@ function getFilteredItems() {
 
   // ── Normal category mode ───────────────────────────────────────────────
   if (activeCategory === 'All Items') return allItems;
-  if (activeCategory === 'Exclusive') return allItems.filter(i => {
-    const pg = (i.productGroup || i.product_group || '').toUpperCase();
-    return pg === 'EXCLUSIVE' || pg === 'STANDARD';
-  });
-  if (activeCategory === 'Food') return allItems.filter(i => {
-    const pg = (i.productGroup || i.product_group || inventoryStore.getProductGroup(i) || '').toUpperCase();
-    const entity = (i.entity || i.entity_id || '').toUpperCase();
-    return pg === 'FOOD' || entity === 'RESTAURANT';
-  });
-  if (activeCategory === 'Drinks') return allItems.filter(i => {
-    const pg = (i.productGroup || i.product_group || inventoryStore.getProductGroup(i) || '').toUpperCase();
-    const entity = (i.entity || i.entity_id || '').toUpperCase();
-    return pg === 'DRINKS' || entity === 'BAR';
-  });
-  if (activeCategory === 'Bar') return allItems.filter(i => {
-    const pg = (i.productGroup || i.product_group || inventoryStore.getProductGroup(i) || '').toUpperCase();
-    const entity = (i.entity || i.entity_id || '').toUpperCase();
-    return pg === 'BAR' || entity === 'BAR';
-  });
-  if (activeCategory === 'Grill') return allItems.filter(i => {
-    const pg = (i.productGroup || i.product_group || inventoryStore.getProductGroup(i) || '').toUpperCase();
-    const entity = (i.entity || i.entity_id || '').toUpperCase();
-    return pg === 'GRILL' || entity === 'GRILL';
-  });
+  if (activeCategory === 'Exclusive') return allItems.filter(i => resolveItemCategory(i) === 'EXCLUSIVE');
+  if (activeCategory === 'Food') return allItems.filter(i => resolveItemCategory(i) === 'FOOD');
+  if (activeCategory === 'Drinks') return allItems.filter(i => resolveItemCategory(i) === 'DRINKS');
+  if (activeCategory === 'Bar') return allItems.filter(i => resolveItemCategory(i) === 'BAR');
+  if (activeCategory === 'Grill') return allItems.filter(i => resolveItemCategory(i) === 'GRILL');
   
   return allItems;
 }
@@ -658,6 +639,9 @@ function renderPos() {
                 </button>
                 <button class="pos-options-action" data-action="customer" style="display:flex; align-items:center; gap:10px; width:100%; padding:12px 16px; background:none; border:none; cursor:pointer; color:var(--color-on-surface); font-size:13px; font-weight:600; text-align:left; transition:background 0.15s;" onmouseover="this.style.background='rgba(255,255,255,0.06)'" onmouseout="this.style.background='none'">
                   <span class="material-symbols-outlined" style="font-size:18px; color:#60A5FA;">person_add</span> Add Customer Info
+                </button>
+                <button class="pos-options-action" data-action="extra-charges" style="display:flex; align-items:center; gap:10px; width:100%; padding:12px 16px; background:none; border:none; cursor:pointer; color:var(--color-on-surface); font-size:13px; font-weight:600; text-align:left; transition:background 0.15s;" onmouseover="this.style.background='rgba(255,255,255,0.06)'" onmouseout="this.style.background='none'">
+                  <span class="material-symbols-outlined" style="font-size:18px; color:#FFB703;">local_shipping</span> Extra Charges & Delivery
                 </button>
                 ${getRole() === 'STAFF' ? '' : `
                 <button class="pos-options-action" data-action="discount" style="display:flex; align-items:center; gap:10px; width:100%; padding:12px 16px; background:none; border:none; cursor:pointer; color:var(--color-on-surface); font-size:13px; font-weight:600; text-align:left; transition:background 0.15s;" onmouseover="this.style.background='rgba(255,255,255,0.06)'" onmouseout="this.style.background='none'">
@@ -919,6 +903,49 @@ function renderPos() {
     </div>
   </div>
 
+  <!-- Extra Charges & Delivery Fees Modal -->
+  <div id="pos-extra-charges-modal" class="modal-overlay" style="display:none;">
+    <div class="modal-card" style="max-width:460px; width:95%;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px; border-bottom:1px solid var(--color-surface-container-high); padding-bottom:12px;">
+        <div style="display:flex; align-items:center; gap:8px;">
+          <span class="material-symbols-outlined" style="font-size:22px; color:#FFB703;">local_shipping</span>
+          <h3 class="text-headline-sm" style="margin:0; font-size:17px; font-weight:800;">Extra Charges & Delivery</h3>
+        </div>
+        <button class="btn-icon pos-close-modal" data-modal="pos-extra-charges-modal"><span class="material-symbols-outlined">close</span></button>
+      </div>
+
+      <!-- Quick Preset Chips -->
+      <div style="margin-bottom:16px;">
+        <div style="font-size:11px; font-weight:700; text-transform:uppercase; color:var(--color-on-surface-variant); margin-bottom:8px; letter-spacing:0.5px;">Quick Presets</div>
+        <div id="pos-charges-presets-list" style="display:flex; flex-wrap:wrap; gap:8px;">
+          <!-- Dynamically populated from settings -->
+        </div>
+      </div>
+
+      <!-- Custom Surcharge / Fee Form -->
+      <div style="background:var(--color-surface-container); border-radius:12px; padding:12px; margin-bottom:16px; border:1px solid var(--color-surface-container-high);">
+        <div style="font-size:11px; font-weight:700; text-transform:uppercase; color:var(--color-on-surface-variant); margin-bottom:8px; letter-spacing:0.5px;">Add Custom Fee / Material</div>
+        <div style="display:grid; grid-template-columns:1fr 105px auto; gap:8px; align-items:center;">
+          <input type="text" id="pos-custom-charge-name" class="input" placeholder="e.g. Express Rider, Foil Bowl" style="font-size:13px; height:38px;" />
+          <input type="number" id="pos-custom-charge-amount" class="input" placeholder="Amount" min="0" step="50" style="font-size:13px; height:38px;" />
+          <button id="pos-add-custom-charge-btn" class="btn btn-primary" style="height:38px; padding:0 14px; background:#FFB703; color:#1E1200; font-weight:800; font-size:12px; cursor:pointer;">+ Add</button>
+        </div>
+      </div>
+
+      <!-- Active Charges on this Order -->
+      <div>
+        <div style="font-size:11px; font-weight:700; text-transform:uppercase; color:var(--color-on-surface-variant); margin-bottom:8px; letter-spacing:0.5px;">Applied to this Order</div>
+        <div id="pos-active-charges-list" style="max-height:160px; overflow-y:auto; display:flex; flex-direction:column; gap:6px;">
+          <!-- Dynamic active list -->
+        </div>
+      </div>
+
+      <div style="display:flex; gap:10px; margin-top:18px;">
+        <button class="btn btn-primary btn-full pos-close-modal" data-modal="pos-extra-charges-modal" style="background:#FFB703; color:#1E1200; font-weight:800; height:44px; border-radius:12px; cursor:pointer;">Done</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Fast Server Switcher & Shift Clock-Out Modal -->
   <div id="pos-server-switcher-modal" class="modal-overlay" style="display:none; position:fixed; inset:0; background:transparent; z-index:999;">
     <div class="modal-card" id="pos-server-switcher-card" style="position:absolute; max-width:440px; width:95%; background:var(--color-surface); border-radius:20px; padding:24px; border:1px solid var(--color-surface-container-high); box-shadow:0 10px 40px rgba(0,0,0,0.5);">
@@ -1044,7 +1071,9 @@ function updateTableInfo(targetEl) {
   const orderType = posStore.getOrderType();
 
   if (infoEl) {
-    if (orderType === 'WALK_IN' || isWalkInTable) {
+    if (orderType === 'DELIVERY') {
+      infoEl.textContent = 'Delivery';
+    } else if (orderType === 'WALK_IN' || isWalkInTable) {
       infoEl.textContent = 'Takeout';
     } else {
       // Use resolved table name from context (avoids showing UUID)
@@ -1067,7 +1096,10 @@ function updateOrderTypeBadge(container = document) {
   const badge = container.querySelector('#pos-order-type-badge, [data-order-type-badge]');
   if (!badge) return;
   const currentOrderType = posStore.getOrderType();
-  if (currentOrderType === 'WALK_IN') {
+  if (currentOrderType === 'DELIVERY') {
+    badge.textContent = 'Delivery';
+    badge.className = 'chip chip--delivery';
+  } else if (currentOrderType === 'WALK_IN') {
     badge.textContent = 'Walk-in';
     badge.className = 'chip chip--walk-in';
   } else {
@@ -1488,11 +1520,16 @@ function renderCart(targetEl) {
 
   const taxRate = settingsStore.getTaxRate();
   const taxInclusive = settingsStore.isTaxInclusive();
-  const subtotal = cart.reduce((sum, c) => sum + ((c.item.sellingPrice || c.item.price || 0) * c.qty), 0);
-  const discountAmount = cart.reduce((sum, c) => sum + (c.discount || 0), 0);
-  const discounted = subtotal - discountAmount;
-  const tax = taxInclusive ? 0 : Number((discounted * (taxRate / 100)).toFixed(2));
-  const total = Number((discounted + tax).toFixed(2));
+  const extraCharges = posStore.getExtraCharges(curTable);
+  const totals = (typeof window.calculateCartTotals === 'function')
+    ? window.calculateCartTotals(cart, null, taxRate, taxInclusive, extraCharges)
+    : null;
+  const subtotal = totals ? totals.subtotal : cart.reduce((sum, c) => sum + ((c.item?.sellingPrice || c.item?.price || 0) * c.qty), 0);
+  const discountAmount = totals ? totals.discountAmount : cart.reduce((sum, c) => sum + (c.discount || 0), 0);
+  const discounted = totals ? totals.taxableSubtotal : (subtotal - discountAmount);
+  const tax = totals ? totals.tax : (taxInclusive ? 0 : Number((discounted * (taxRate / 100)).toFixed(2)));
+  const extraChargesTotal = totals ? totals.extraChargesTotal : extraCharges.reduce((sum, c) => sum + (Number(c.amount) || 0), 0);
+  const total = totals ? totals.total : Number((discounted + tax + extraChargesTotal).toFixed(2));
 
   // Direct hardware pole display update for local EPOS station
   const pStr = total > 0 ? total.toFixed(2) : (cart.length === 0 ? "0.00" : String(total || "0.00"));
@@ -1504,17 +1541,21 @@ function renderCart(targetEl) {
   calculatedTip = Math.max(0, Number((amountPaid - total).toFixed(2)));
 
   let cartStatus = posStore.getCartStatus(curTable);
-  const isWalkIn = posStore.getOrderType() === 'WALK_IN';
+  const orderType = posStore.getOrderType();
+  const isWalkIn = orderType === 'WALK_IN';
+  const isDelivery = orderType === 'DELIVERY';
+  const isDirectCheckout = isWalkIn || isDelivery;
 
-  if (isWalkIn) {
+  if (isDirectCheckout) {
     cartStatus = 'new';
   }
 
-  // Order meta badges (note, customer, discount active)
+  // Order meta badges (note, customer, discount active, extra charges)
   const metaBadges = [
     orderNote ? `<span class="chip" style="background:rgba(255,184,0,0.15); color:#FFB703; font-size:10px; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; border:none;" title="${orderNote}">📝 ${orderNote.slice(0, 24)}${orderNote.length > 24 ? '…' : ''}</span>` : '',
     customerInfo.name ? `<span class="chip" style="background:rgba(74,207,142,0.15); color:#4ACF8E; font-size:10px; border:none;">👤 ${customerInfo.name}</span>` : '',
     discountAmount > 0 ? `<span class="chip" style="background:rgba(147,0,10,0.2); color:var(--color-error); font-size:10px; border:none;">🏷 -${formatCurrency(discountAmount)}</span>` : '',
+    extraChargesTotal > 0 ? `<span class="chip" style="background:rgba(74,207,142,0.15); color:#4ACF8E; font-size:10px; border:none;">🛵 +${formatCurrency(extraChargesTotal)}</span>` : '',
   ].filter(Boolean).join('');
 
   const disabledStyle = !selectedPaymentMethod ? 'opacity:0.5; cursor:not-allowed; filter:grayscale(0.5);' : 'cursor:pointer;';
@@ -1560,19 +1601,20 @@ function renderCart(targetEl) {
         <span class="material-symbols-outlined" style="font-size:20px;">lock_clock</span>
         Shift Closed — Set Opening Float to Order
       </button>`;
-  } else if (isWalkIn && cartStatus === 'new') {
+  } else if (isDirectCheckout && cartStatus === 'new') {
+    const ctaLabel = isDelivery ? 'Checkout (Delivery)' : 'Checkout';
     primaryCta = `<button class="btn btn-full" id="pos-place-order" style="height:52px; font-size:15px; background:#FFB703; color:#1E1200; font-weight:800; border-radius:16px; border:none; box-shadow:0 4px 14px rgba(255,183,3,0.25); display:flex; align-items:center; justify-content:center; gap:8px; ${disabledStyle}" title="${!selectedPaymentMethod ? 'Please select a payment method first' : ''}">
-           <span class="material-symbols-outlined" style="font-size:20px;">shopping_cart_checkout</span> Checkout
+           <span class="material-symbols-outlined" style="font-size:20px;">${isDelivery ? 'local_shipping' : 'shopping_cart_checkout'}</span> ${ctaLabel}
          </button>`;
-  } else if (isWalkIn && cartStatus === 'dispatched') {
+  } else if (isDirectCheckout && cartStatus === 'dispatched') {
     primaryCta = `<button class="btn btn-full" id="pos-place-order" style="height:52px; font-size:15px; background:#4ACF8E; color:#043A2B; font-weight:800; border-radius:16px; border:none; box-shadow:0 4px 14px rgba(74,207,142,0.25); display:flex; align-items:center; justify-content:center; gap:8px; ${disabledStyle}" title="${!selectedPaymentMethod ? 'Please select a payment method first' : ''}">
            <span class="material-symbols-outlined" style="font-size:20px;">payments</span> Process Payment ${formatCurrency(total)}
          </button>`;
-  } else if (!isWalkIn && cartStatus === 'dirty') {
+  } else if (!isDirectCheckout && cartStatus === 'dirty') {
     primaryCta = `<button class="btn btn-full" id="pos-place-order" style="height:52px; font-size:15px; background:#FFB703; color:#1E1200; font-weight:800; border-radius:16px; border:none; box-shadow:0 4px 14px rgba(255,183,3,0.25); display:flex; align-items:center; justify-content:center; gap:8px; cursor:pointer;">
            <span class="material-symbols-outlined" style="font-size:20px;">update</span> Update Tab &amp; Send to Kitchen
          </button>`;
-  } else if (!isWalkIn && cartStatus === 'dispatched') {
+  } else if (!isDirectCheckout && cartStatus === 'dispatched') {
     primaryCta = `<button class="btn btn-full" id="pos-place-order" style="height:52px; font-size:15px; background:#4ACF8E; color:#043A2B; font-weight:800; border-radius:16px; border:none; box-shadow:0 4px 14px rgba(74,207,142,0.25); display:flex; align-items:center; justify-content:center; gap:8px; ${disabledStyle}" title="${!selectedPaymentMethod ? 'Please select a payment method first' : ''}">
            <span class="material-symbols-outlined" style="font-size:20px;">payments</span> Settle Bill ${formatCurrency(total)}
          </button>`;
@@ -1605,6 +1647,28 @@ function renderCart(targetEl) {
         <span>VAT ${taxInclusive ? '(Inclusive)' : `(${taxRate}%)`}</span>
         <span class="pos-totals-row__val">${formatCurrency(tax)}</span>
       </div>` : ''}
+
+      <!-- Itemized Extra Charges (Post-tax, VAT-exempt) -->
+      ${extraCharges.map(charge => `
+        <div class="pos-totals-row" style="color:#4ACF8E; font-size:12px;">
+          <span style="display:flex; align-items:center; gap:5px;">
+            <button class="pos-remove-charge-btn" data-id="${charge.id}" style="background:none; border:none; color:var(--color-error); cursor:pointer; font-weight:800; font-size:12px; padding:0 3px;" title="Remove ${escapeHtml(charge.name)}">✕</button>
+            ${charge.type === 'percent' ? '🧾' : (charge.name.toLowerCase().includes('delivery') ? '🛵' : '📦')} ${escapeHtml(charge.name)}
+          </span>
+          <span class="pos-totals-row__val" style="color:#4ACF8E; font-weight:700;">+${formatCurrency(charge.type === 'percent' ? (discounted * (charge.amount / 100)) : charge.amount)}</span>
+        </div>
+      `).join('')}
+
+      <!-- Add Extra Charge / Delivery Action Row -->
+      <div class="pos-totals-row" id="pos-open-charges-btn" style="cursor:pointer; padding:6px 0; border-top:1px dashed rgba(255,183,3,0.3); margin-top:4px;" title="Add Delivery Fee, Packaging or Custom Surcharge">
+        <span style="color:#FFB703; font-weight:700; display:flex; align-items:center; gap:6px; font-size:12px;">
+          <span class="material-symbols-outlined" style="font-size:16px;">local_shipping</span> Extra Charges / Delivery
+        </span>
+        <span class="pos-totals-row__val" style="color:#FFB703; font-weight:800; font-size:12px;">
+          ${extraChargesTotal > 0 ? `+${formatCurrency(extraChargesTotal)}` : '+ Add'}
+        </span>
+      </div>
+
       <!-- Tip Display Removed -->
       <div class="pos-total-highlight">
         <span class="pos-total-highlight__label">Total</span>
@@ -1615,7 +1679,7 @@ function renderCart(targetEl) {
     <!-- Tip Inputs Removed for Checkout Refactor -->
 
     <!-- Payment Method Row (Visible for Walk-in or when Dispatched ready for payment) -->
-    ${(isWalkIn || cartStatus === 'dispatched') ? `
+    ${(isDirectCheckout || cartStatus === 'dispatched') ? `
     <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:8px; margin-bottom:12px;">
       <button class="btn pos-pay-method ${selectedPaymentMethod === 'Cash' ? 'active' : ''}" data-method="cash" style="height:42px; font-size:12px; font-weight:700; background:${selectedPaymentMethod === 'Cash' ? 'var(--color-surface-variant)' : 'var(--color-surface-container-high)'}; color:var(--color-on-surface); border:none; border-radius:12px; display:flex; align-items:center; justify-content:center; gap:6px; cursor:pointer;">
         <span class="material-symbols-outlined" style="font-size:18px; color:#4ACF8E;">payments</span> Cash
@@ -1646,35 +1710,162 @@ function renderCart(targetEl) {
 
 function renderOrderTypeToggle() {
   const currentOrderType = posStore.getOrderType();
-  const isWalkIn = currentOrderType === 'WALK_IN';
-  const isEditing = !!posStore.state.editingOrderId;
+  const isWalkIn     = currentOrderType === 'WALK_IN';
+  const isDelivery   = currentOrderType === 'DELIVERY';
+  const isDineIn     = !isWalkIn && !isDelivery;
+  const isEditing    = !!posStore.state.editingOrderId;
   const disabledAttr = isEditing ? 'disabled' : '';
-  const cursorStyle = isEditing ? 'cursor:not-allowed;' : 'cursor:pointer;';
+  const cursorStyle  = isEditing ? 'cursor:not-allowed;' : 'cursor:pointer;';
   const opacityStyle = isEditing ? 'opacity:0.5;' : '';
-  
+
+  const btnStyle = (active, color = '#FFB703') => `
+    height:36px; border-radius:10px; border:none; ${cursorStyle}
+    font-weight:800; font-size:12px; transition:all 0.15s;
+    display:flex; align-items:center; justify-content:center; gap:6px;
+    background:${active ? color : 'transparent'};
+    color:${active ? '#1E1200' : 'var(--color-on-surface-variant)'};
+    box-shadow:${active ? '0 2px 6px rgba(0,0,0,0.2)' : 'none'};`;
+
   return `
     <div style="display:flex; gap:8px; margin-bottom:14px;" title="${isEditing ? 'Cannot change order type of an existing order' : ''}">
-      <div style="flex:1; display:grid; grid-template-columns:1fr 1fr; gap:4px; background:var(--color-surface-container-high); border-radius:14px; padding:4px; border:none; ${opacityStyle}">
-        <button class="pos-order-type-btn" data-type="WALK_IN" ${disabledAttr}
-          style="height:36px; border-radius:10px; border:none; ${cursorStyle} font-weight:800; font-size:12px; transition:all 0.15s; display:flex; align-items:center; justify-content:center; gap:6px;
-                 background:${isWalkIn ? '#FFB703' : 'transparent'};
-                 color:${isWalkIn ? '#1E1200' : 'var(--color-on-surface-variant)'};
-                 box-shadow:${isWalkIn ? '0 2px 6px rgba(0,0,0,0.2)' : 'none'};">
-          <span class="material-symbols-outlined" style="font-size:16px;">directions_walk</span> Walk-in
+      <div style="flex:1; display:grid; grid-template-columns:1fr 1fr 1fr; gap:4px; background:var(--color-surface-container-high); border-radius:14px; padding:4px; ${opacityStyle}">
+        <button class="pos-order-type-btn" data-type="WALK_IN" ${disabledAttr} title="Takeaway / counter sale"
+          style="${btnStyle(isWalkIn, '#FFB703')}">
+          <span class="material-symbols-outlined" style="font-size:16px;">shopping_bag</span> Walk-In
         </button>
-        <button class="pos-order-type-btn" data-type="DINE_IN" ${disabledAttr}
-          style="height:36px; border-radius:10px; border:none; ${cursorStyle} font-weight:900; font-size:12px; transition:all 0.15s; display:flex; align-items:center; justify-content:center; gap:6px;
-                 background:${!isWalkIn ? '#FBAC03' : 'transparent'};
-                 color:${!isWalkIn ? '#020617' : 'var(--color-on-surface-variant)'};
-                 box-shadow:${!isWalkIn ? '0 2px 6px rgba(0,0,0,0.2)' : 'none'};">
+        <button class="pos-order-type-btn" data-type="DINE_IN" ${disabledAttr} title="Guest seated at a table"
+          style="${btnStyle(isDineIn, '#FBAC03')}">
           <span class="material-symbols-outlined" style="font-size:16px;">restaurant</span> Dine-in
         </button>
+        <button class="pos-order-type-btn" data-type="DELIVERY" ${disabledAttr} title="Home delivery — rider dispatch"
+          style="${btnStyle(isDelivery, '#4ACF8E')}">
+          <span class="material-symbols-outlined" style="font-size:16px;">local_shipping</span> Delivery
+        </button>
       </div>
-      <button id="pos-notepad-btn" class="btn btn-secondary" style="height:44px; border-radius:14px; padding:0 12px; display:flex; align-items:center; gap:6px; background:var(--color-surface-container-high); border:none; color:var(--color-on-surface);" title="Table Notepad">
-        <span class="material-symbols-outlined" style="font-size:18px; color:#FFB703;">note_add</span> Note
-      </button>
     </div>
   `;
+}
+
+function openExtraChargesModal(el) {
+  const modal = el.querySelector('#pos-extra-charges-modal') || document.querySelector('#pos-extra-charges-modal');
+  if (!modal) return;
+  const curTbl = posStore.getCurrentTable();
+  const presetsContainer = modal.querySelector('#pos-charges-presets-list');
+  const activeContainer = modal.querySelector('#pos-active-charges-list');
+  const cfg = (typeof settingsStore.getExtraChargesConfig === 'function')
+    ? settingsStore.getExtraChargesConfig()
+    : { presets: [] };
+
+  function renderModalContent() {
+    const currentCharges = posStore.getExtraCharges(curTbl);
+
+    // 1. Render Preset Chips
+    if (presetsContainer) {
+      if (cfg.presets && cfg.presets.length > 0) {
+        presetsContainer.innerHTML = cfg.presets.map(p => {
+          const isApplied = currentCharges.some(c => c.name.toLowerCase() === p.name.toLowerCase());
+          const icon = p.icon || (p.type === 'percent' ? '🧾' : (p.name.toLowerCase().includes('delivery') ? '🛵' : '📦'));
+          const label = p.type === 'percent' ? `${p.name} (${p.amount}%)` : `${p.name} (${formatCurrency(p.amount)})`;
+          return `
+            <button class="chip pos-preset-charge-btn" data-id="${p.id}" data-name="${escapeHtml(p.name)}" data-type="${p.type || 'fixed'}" data-amount="${p.amount}"
+              style="cursor:pointer; font-weight:700; font-size:12px; padding:6px 12px; border-radius:20px; transition:all 0.15s; display:flex; align-items:center; gap:6px;
+                     background:${isApplied ? '#4ACF8E' : 'var(--color-surface-container-high)'};
+                     color:${isApplied ? '#043A2B' : 'var(--color-on-surface)'};
+                     border:1.5px solid ${isApplied ? '#4ACF8E' : 'var(--color-surface-container-highest)'};">
+              <span>${icon}</span>
+              <span>${label}</span>
+              ${isApplied ? '<span class="material-symbols-outlined" style="font-size:14px; margin-left:2px;">check</span>' : ''}
+            </button>
+          `;
+        }).join('');
+
+        presetsContainer.querySelectorAll('.pos-preset-charge-btn').forEach(btn => {
+          btn.onclick = () => {
+            const id = btn.dataset.id;
+            const name = btn.dataset.name;
+            const type = btn.dataset.type;
+            const amount = Number(btn.dataset.amount) || 0;
+            const charges = posStore.getExtraCharges(curTbl);
+            const exists = charges.find(c => c.name.toLowerCase() === name.toLowerCase());
+            if (exists) {
+              posStore.removeExtraCharge(curTbl, exists.id);
+            } else {
+              posStore.addExtraCharge(curTbl, { id, name, type, amount });
+            }
+            renderModalContent();
+            renderCart(el);
+          };
+        });
+      } else {
+        presetsContainer.innerHTML = `<span style="font-size:12px; color:var(--color-on-surface-variant); font-style:italic;">No preset charges configured. Configure them in Settings or add a custom fee below.</span>`;
+      }
+    }
+
+    // 2. Render Active Charges List
+    if (activeContainer) {
+      if (currentCharges.length === 0) {
+        activeContainer.innerHTML = `<div style="text-align:center; padding:12px; font-size:12px; color:var(--color-on-surface-variant); font-style:italic;">No extra charges applied yet.</div>`;
+      } else {
+        activeContainer.innerHTML = currentCharges.map(c => `
+          <div style="display:flex; justify-content:space-between; align-items:center; background:var(--color-surface-container); border:1px solid var(--color-surface-container-high); padding:8px 12px; border-radius:8px;">
+            <div style="font-size:13px; font-weight:700; color:var(--color-on-surface); display:flex; align-items:center; gap:6px;">
+              <span>${c.type === 'percent' ? '🧾' : (c.name.toLowerCase().includes('delivery') ? '🛵' : '📦')}</span>
+              <span>${escapeHtml(c.name)}</span>
+            </div>
+            <div style="display:flex; align-items:center; gap:10px;">
+              <span style="font-size:13px; font-weight:800; color:#4ACF8E;">
+                +${c.type === 'percent' ? `${c.amount}%` : formatCurrency(c.amount)}
+              </span>
+              <button class="btn-icon pos-modal-remove-charge" data-id="${c.id}" style="color:var(--color-error); padding:2px; cursor:pointer;" title="Remove">
+                <span class="material-symbols-outlined" style="font-size:18px;">delete</span>
+              </button>
+            </div>
+          </div>
+        `).join('');
+
+        activeContainer.querySelectorAll('.pos-modal-remove-charge').forEach(b => {
+          b.onclick = () => {
+            posStore.removeExtraCharge(curTbl, b.dataset.id);
+            renderModalContent();
+            renderCart(el);
+          };
+        });
+      }
+    }
+  }
+
+  // Bind Custom Charge Add Button (once)
+  const customAddBtn = modal.querySelector('#pos-add-custom-charge-btn');
+  if (customAddBtn && !customAddBtn._bound) {
+    customAddBtn._bound = true;
+    customAddBtn.onclick = () => {
+      const nameInput = modal.querySelector('#pos-custom-charge-name');
+      const amtInput = modal.querySelector('#pos-custom-charge-amount');
+      const name = nameInput ? nameInput.value.trim() : '';
+      const amount = parseFloat(amtInput ? amtInput.value : '0') || 0;
+      if (!name) {
+        showToast('Please enter a charge name (e.g. Express Rider)', 'warning');
+        return;
+      }
+      if (amount <= 0) {
+        showToast('Please enter a valid amount', 'warning');
+        return;
+      }
+      posStore.addExtraCharge(posStore.getCurrentTable(), {
+        name,
+        type: 'fixed',
+        amount
+      });
+      if (nameInput) nameInput.value = '';
+      if (amtInput) amtInput.value = '';
+      renderModalContent();
+      renderCart(el);
+      showToast(`Added ${name} (+${formatCurrency(amount)})`, 'success');
+    };
+  }
+
+  renderModalContent();
+  modal.style.display = 'flex';
 }
 
 function bindFooterEvents(footer, el) {
@@ -1698,6 +1889,47 @@ function bindFooterEvents(footer, el) {
           }
           posStore.switchTable(uniqueId);
         }
+      }
+
+      // Delivery: own cart key + the workspace's default delivery fee applied up
+      // front, so the rider charge cannot be forgotten before checkout.
+      if (newType === 'DELIVERY') {
+        const curTable = posStore.getCurrentTable();
+        if (!String(curTable).startsWith('Delivery')) {
+          const deliveryKey = typeof posStore.getActiveDeliveryKey === 'function'
+            ? posStore.getActiveDeliveryKey()
+            : `Delivery-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 1000)}`;
+          posStore.switchTable(deliveryKey);
+        }
+        posStore.setOrderType('DELIVERY');
+        posStore.state._tableName = 'Delivery';
+
+        try {
+          const cfg = settingsStore.getExtraChargesConfig();
+          const preset = (cfg.presets || []).find(p => p.id === cfg.defaultDeliveryPresetId);
+          if (preset && preset.name) {
+            const tbl = posStore.getCurrentTable();
+            const charges = posStore.getExtraCharges(tbl);
+            const alreadyApplied = charges.some(c => String(c.name).toLowerCase() === String(preset.name).toLowerCase());
+            if (!alreadyApplied) {
+              const amount = Number(preset.amount) || 0;
+              posStore.setExtraCharges(tbl, [...charges, {
+                id: preset.id,
+                name: preset.name,
+                type: preset.type || 'fixed',
+                amount
+              }]);
+              showToast(`${preset.name} applied to this delivery (${formatCurrency(amount)})`, 'info', 3000);
+            }
+          }
+        } catch (err) {
+          console.warn('[POS] Could not apply the default delivery charge:', err);
+        }
+
+        updateOrderTypeBadge(document);
+        updateTableInfo(document);
+        renderCart(el);
+        return;
       }
 
       // Auto-assign a random AVAILABLE table when switching to Dine-in
@@ -1798,6 +2030,26 @@ function bindFooterEvents(footer, el) {
       }
     });
   }
+
+  // Extra Charges Button in Totals Box
+  const openChargesBtn = footer.querySelector('#pos-open-charges-btn');
+  if (openChargesBtn) {
+    openChargesBtn.addEventListener('click', () => {
+      openExtraChargesModal(el);
+    });
+  }
+
+  // Remove Extra Charge Buttons in Totals Box
+  footer.querySelectorAll('.pos-remove-charge-btn').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const chargeId = btn.dataset.id;
+      const curTable = posStore.getCurrentTable();
+      posStore.removeExtraCharge(curTable, chargeId);
+      renderCart(el);
+      showToast('Charge removed', 'info');
+    });
+  });
 }
 
 /* ── Pending Bills Modal Renderer ─────────────────────────────────────────── */
@@ -1833,12 +2085,14 @@ function getDisplayTableName(tableId, fallbackName) {
   return fallbackName || 'Table';
 }
 
-/** Compute the cart subtotal + VAT total from tab.cart items (tab.total is not stored). */
+/** Compute the cart subtotal + VAT total from tab.cart items and extra charges. */
 function computeTabTotal(tab) {
-  const items = Array.isArray(tab.cart) ? tab.cart : [];
+  if (tab && tab.total && Number(tab.total) > 0) return Number(tab.total);
+  const items = Array.isArray(tab?.cart) ? tab.cart : [];
   const subtotal = items.reduce((sum, c) => sum + ((c.item?.sellingPrice || c.item?.price || 0) * (c.qty || 1)), 0);
   const vatRate = (settingsStore?.getTaxRate() ?? 5) / 100;
-  return subtotal * (1 + vatRate);
+  const extraTotal = Number(tab?.extraChargesTotal) || (Array.isArray(tab?.extraCharges) ? tab.extraCharges.reduce((s, c) => s + (Number(c.amount) || 0), 0) : 0);
+  return (subtotal * (1 + vatRate)) + extraTotal;
 }
 
 function renderPendingBillsModal(el) {
@@ -1918,6 +2172,16 @@ function renderPendingBillsModal(el) {
                 </div>
               `).join('');
 
+            const extraCharges = Array.isArray(tab.extraCharges) ? tab.extraCharges : [];
+            if (extraCharges.length > 0) {
+              itemsListHtml += extraCharges.map(ec => `
+                <div style="display:flex; justify-content:space-between; margin-bottom:4px; font-size:12px; color:var(--color-primary, #4BDCA1); opacity:0.9;">
+                  <span>+ ${ec.name || 'Extra Charge'}</span>
+                  <span style="font-weight:600;">${formatCurrency(Number(ec.amount) || 0)}</span>
+                </div>
+              `).join('');
+            }
+
             const scrollableItems = `
                 <div style="max-height: 120px; overflow-y: auto; padding-right: 8px; margin: 12px 0; border-top: 1px solid var(--color-surface-container-high); border-bottom: 1px solid var(--color-surface-container-high); padding-top: 8px; padding-bottom: 8px;">
                     ${itemsListHtml || '<div style="color:var(--color-on-surface-variant); font-size:13px; font-style:italic;">No items</div>'}
@@ -1945,7 +2209,7 @@ function renderPendingBillsModal(el) {
                   ${scrollableItems}
                   
                   <div style="font-weight:700; font-size:15px; margin-top:8px;">
-                    Total: ${formatCurrency(tab.total || (items.reduce((sum, c) => sum + (c.item?.sellingPrice || 0) * (c.qty || 1), 0) * 1.085))} (${items.reduce((s, c) => s + (c.qty || 1), 0)} items)
+                    Total: ${formatCurrency(computeTabTotal(tab))} (${items.reduce((s, c) => s + (c.qty || 1), 0)} items${extraCharges.length > 0 ? ` + ${extraCharges.length} charge${extraCharges.length > 1 ? 's' : ''}` : ''})
                   </div>
                 </div>
                 <div style="display:flex; flex-direction:column; gap:6px; min-width:140px;">
@@ -2488,6 +2752,8 @@ function bindEvents(el) {
         });
       } else if (action === 'audit-modal') {
         openCashDrawerAuditModal({ mode: 'Z_REPORT' });
+      } else if (action === 'extra-charges') {
+        openExtraChargesModal(el);
       }
     });
   });
@@ -2500,7 +2766,7 @@ function bindEvents(el) {
       if (modal) modal.style.display = 'none';
     });
   });
-  el.querySelectorAll('#pos-note-modal, #pos-customer-modal, #pos-discount-modal').forEach(overlay => {
+  el.querySelectorAll('#pos-note-modal, #pos-customer-modal, #pos-discount-modal, #pos-extra-charges-modal').forEach(overlay => {
     overlay.addEventListener('click', (e) => {
       if (e.target === overlay) overlay.style.display = 'none';
     });
@@ -3160,109 +3426,172 @@ function initCartResizer(el) {
   const cartPanel = el.querySelector('#pos-cart-panel');
   if (!resizer || !cartPanel) return;
 
+  // Immediately apply the saved cart width to DOM and root
+  const currentSavedWidth = getSavedCartWidth();
+  cartPanel.style.width = `${currentSavedWidth}px`;
+  cartPanel.style.flex = `0 0 ${currentSavedWidth}px`;
+  if (document.documentElement) {
+    document.documentElement.style.setProperty('--pos-cart-width', `${currentSavedWidth}px`);
+  }
+
   let isDragging = false;
   let startX = 0;
   let startWidth = 0;
+  let lastDragWidth = 0; // tracks the last width computed during drag move
+  let hasMoved = false;  // guards against pointercancel saving startWidth as 'dragged' width
+  let activePointerId = null;
 
-  const onPointerDown = (clientX, pointerId) => {
-    isDragging = true;
-    startX = clientX;
-    startWidth = cartPanel.getBoundingClientRect().width || getSavedCartWidth();
-
-    resizer.classList.add('pos-cart-resizer--dragging');
-    document.body.classList.add('pos-resizing');
-    if (pointerId !== undefined && resizer.setPointerCapture) {
-      try { resizer.setPointerCapture(pointerId); } catch (_) {}
-    }
-  };
-
-  const onPointerMove = (clientX) => {
-    if (!isDragging) return;
-    const deltaX = startX - clientX;
-    const maxAllowedWidth = Math.min(MAX_CART_WIDTH, Math.floor(window.innerWidth * 0.65));
-    const newWidth = Math.min(Math.max(startWidth + deltaX, MIN_CART_WIDTH), maxAllowedWidth);
-
-    cartPanel.style.width = `${newWidth}px`;
-    cartPanel.style.flex = `0 0 ${newWidth}px`;
+  const persistWidth = (widthToSave) => {
+    const finalWidth = Math.min(Math.max(Math.round(widthToSave), MIN_CART_WIDTH), MAX_CART_WIDTH);
+    cartPanel.style.width = `${finalWidth}px`;
+    cartPanel.style.flex = `0 0 ${finalWidth}px`;
     if (document.documentElement) {
-      document.documentElement.style.setProperty('--pos-cart-width', `${newWidth}px`);
+      document.documentElement.style.setProperty('--pos-cart-width', `${finalWidth}px`);
     }
-  };
-
-  const onPointerUp = (pointerId) => {
-    if (!isDragging) return;
-    isDragging = false;
-    resizer.classList.remove('pos-cart-resizer--dragging');
-    document.body.classList.remove('pos-resizing');
-    if (pointerId !== undefined && resizer.releasePointerCapture) {
-      try { resizer.releasePointerCapture(pointerId); } catch (_) {}
-    }
-
-    const currentActualWidth = cartPanel.getBoundingClientRect().width;
-    const finalWidth = Math.min(Math.max(Math.round(currentActualWidth), MIN_CART_WIDTH), MAX_CART_WIDTH);
     try {
       safeSetStorage(STORAGE_CART_WIDTH_KEY, String(finalWidth));
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem(STORAGE_CART_WIDTH_KEY, String(finalWidth));
       }
-    } catch (_) { }
+    } catch (_) {}
+    return finalWidth;
   };
 
-  // Pointer Events (Unified Mouse, Touch & Stylus for Desktop and Tablets)
-  if (window.PointerEvent) {
-    resizer.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      onPointerDown(e.clientX, e.pointerId);
-    });
+  const onDragMove = (clientX) => {
+    if (!isDragging) return;
+    const deltaX = startX - clientX;
+    const maxAllowedWidth = Math.min(MAX_CART_WIDTH, Math.floor(window.innerWidth * 0.75));
+    const newWidth = Math.min(Math.max(startWidth + deltaX, MIN_CART_WIDTH), maxAllowedWidth);
+    lastDragWidth = persistWidth(newWidth); // always store what we actually rendered
+    hasMoved = true;
+  };
 
-    resizer.addEventListener('pointermove', (e) => {
-      if (!isDragging) return;
-      e.preventDefault();
-      onPointerMove(e.clientX);
-    });
+  const onGlobalPointerMove = (e) => {
+    if (!isDragging) return;
+    if (e.cancelable) e.preventDefault();
+    onDragMove(e.clientX);
+  };
 
-    resizer.addEventListener('pointerup', (e) => onPointerUp(e.pointerId));
-    resizer.addEventListener('pointercancel', (e) => onPointerUp(e.pointerId));
-  } else {
-    // Fallback for legacy environments
-    resizer.addEventListener('mousedown', (e) => {
-      e.preventDefault();
-      onPointerDown(e.clientX);
-    });
-    window.addEventListener('mousemove', (e) => {
-      if (isDragging) onPointerMove(e.clientX);
-    });
-    window.addEventListener('mouseup', () => onPointerUp());
+  const onGlobalTouchMove = (e) => {
+    if (!isDragging) return;
+    if (e.touches && e.touches[0]) {
+      if (e.cancelable) e.preventDefault();
+      onDragMove(e.touches[0].clientX);
+    }
+  };
 
-    resizer.addEventListener('touchstart', (e) => {
-      if (e.touches && e.touches[0]) {
-        e.preventDefault();
-        onPointerDown(e.touches[0].clientX);
-      }
-    }, { passive: false });
-    window.addEventListener('touchmove', (e) => {
-      if (isDragging && e.touches && e.touches[0]) {
-        e.preventDefault();
-        onPointerMove(e.touches[0].clientX);
-      }
-    }, { passive: false });
-    window.addEventListener('touchend', () => onPointerUp());
-    window.addEventListener('touchcancel', () => onPointerUp());
-  }
+  const cleanupListeners = () => {
+    window.removeEventListener('pointermove', onGlobalPointerMove);
+    window.removeEventListener('pointerup', onDragEnd);
+    window.removeEventListener('pointercancel', onPointerCancel);
+    window.removeEventListener('touchmove', onGlobalTouchMove);
+    window.removeEventListener('touchend', onDragEnd);
+    window.removeEventListener('touchcancel', onDragEnd);
+    window.removeEventListener('mousemove', onGlobalPointerMove);
+    window.removeEventListener('mouseup', onDragEnd);
+  };
+
+  const commitDrag = () => {
+    resizer.classList.remove('pos-cart-resizer--dragging');
+    document.body.classList.remove('pos-resizing');
+
+    if (activePointerId !== null && resizer.releasePointerCapture) {
+      try { resizer.releasePointerCapture(activePointerId); } catch (_) {}
+    }
+    activePointerId = null;
+    cleanupListeners();
+
+    // Prefer lastDragWidth (set during move), then panel's actual rendered width.
+    // NEVER fall back to startWidth – that would silently undo the drag.
+    const saveWidth = hasMoved ? lastDragWidth
+      : (cartPanel.getBoundingClientRect().width || currentSavedWidth);
+    persistWidth(saveWidth);
+    hasMoved = false;
+  };
+
+  const onDragEnd = () => {
+    if (!isDragging) return;
+    isDragging = false;
+    commitDrag();
+  };
+
+  // pointercancel: only commit the drag if actual movement happened;
+  // otherwise restore the saved width (the finger never reached the handle).
+  const onPointerCancel = () => {
+    if (!isDragging) return;
+    isDragging = false;
+    resizer.classList.remove('pos-cart-resizer--dragging');
+    document.body.classList.remove('pos-resizing');
+    if (activePointerId !== null && resizer.releasePointerCapture) {
+      try { resizer.releasePointerCapture(activePointerId); } catch (_) {}
+    }
+    activePointerId = null;
+    cleanupListeners();
+    if (hasMoved && lastDragWidth >= MIN_CART_WIDTH) {
+      // Real drag that was cancelled mid-air – save what we have
+      persistWidth(lastDragWidth);
+    } else {
+      // No real movement – cancel silently, restore visual state
+      persistWidth(currentSavedWidth);
+    }
+    hasMoved = false;
+  };
+
+  const onDragStart = (clientX, pointerId, e) => {
+    // Guard: prevent double-firing from simultaneous pointerdown + touchstart on Android
+    if (isDragging) return;
+    if (e && e.cancelable) e.preventDefault();
+    isDragging = true;
+    hasMoved = false;
+    lastDragWidth = 0;
+    startX = clientX;
+    startWidth = cartPanel.getBoundingClientRect().width || getSavedCartWidth();
+    activePointerId = pointerId !== undefined ? pointerId : null;
+
+    resizer.classList.add('pos-cart-resizer--dragging');
+    document.body.classList.add('pos-resizing');
+
+    if (pointerId !== undefined && resizer.setPointerCapture) {
+      try { resizer.setPointerCapture(pointerId); } catch (_) {}
+    }
+
+    // Attach to window so drag movements and releases anywhere on screen are captured
+    window.addEventListener('pointermove', onGlobalPointerMove, { passive: false });
+    window.addEventListener('pointerup', onDragEnd);
+    window.addEventListener('pointercancel', onPointerCancel);
+    window.addEventListener('touchmove', onGlobalTouchMove, { passive: false });
+    window.addEventListener('touchend', onDragEnd);
+    window.addEventListener('touchcancel', onDragEnd);
+    window.addEventListener('mousemove', onGlobalPointerMove);
+    window.addEventListener('mouseup', onDragEnd);
+  };
+
+  // On Android WebView, a finger touch fires BOTH pointerdown AND touchstart.
+  // We only need one – pointer events subsume touch events on modern browsers.
+  // Using pointerdown alone prevents the double-start guard from being needed
+  // for the typical Android case; touchstart is kept as fallback for older WebViews.
+  resizer.addEventListener('pointerdown', (e) => {
+    // For pointer events generated by touch, e.pointerType === 'touch'.
+    // We handle it here; suppress the subsequent touchstart.
+    onDragStart(e.clientX, e.pointerId, e);
+  });
+
+  // Fallback: handle touchstart only if pointerdown did NOT already start a drag
+  // (i.e., on very old WebViews that don't support pointer events for touch).
+  resizer.addEventListener('touchstart', (e) => {
+    if (isDragging) return; // pointerdown already handled it
+    if (e.touches && e.touches[0]) {
+      onDragStart(e.touches[0].clientX, undefined, e);
+    }
+  }, { passive: false });
+
+  resizer.addEventListener('mousedown', (e) => {
+    onDragStart(e.clientX, undefined, e);
+  });
 
   // Double-click or double-tap to reset to default width
   resizer.addEventListener('dblclick', () => {
-    cartPanel.style.width = `${DEFAULT_CART_WIDTH}px`;
-    cartPanel.style.flex = `0 0 ${DEFAULT_CART_WIDTH}px`;
-    if (document.documentElement) {
-      document.documentElement.style.setProperty('--pos-cart-width', `${DEFAULT_CART_WIDTH}px`);
-    }
-    try {
-      safeSetStorage(STORAGE_CART_WIDTH_KEY, String(DEFAULT_CART_WIDTH));
-      if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(STORAGE_CART_WIDTH_KEY, String(DEFAULT_CART_WIDTH));
-      }
-    } catch (_) { }
+    persistWidth(DEFAULT_CART_WIDTH);
     showToast(`Cart sidebar reset to ${DEFAULT_CART_WIDTH}px`, 'info');
   });
 }
@@ -3370,6 +3699,54 @@ function stopCameraScanner(el) {
 
 /* ── Submit Order & End-to-End State Sync ─────────────────────────────────── */
 
+/* ── Quick repeat-order guard ─────────────────────────────────────────────
+ * Ringing the exact same items seconds after placing an order is nearly always
+ * a double-tap or a guest repeating themselves, not a second sale. We ask
+ * before billing twice; declining reopens the original bill so the guest pays
+ * the order that already exists. Payment is never inferred from the guest —
+ * only staff confirming in the payment modal settles an order.
+ */
+const RECENT_ORDER_STORAGE_KEY = 'rms.pos.recentOrders';
+const REPEAT_ORDER_WINDOW_MS = 2 * 60 * 1000;
+
+function cartSignature(cart) {
+  return (Array.isArray(cart) ? cart : [])
+    .map(c => [
+      String(c.item?.id || c.item?.name || ''),
+      Number(c.qty) || 0,
+      Number(c.discount) || 0,
+      String(c.notes || '')
+    ].join(':'))
+    .sort()
+    .join('|');
+}
+
+function readRecentOrders() {
+  try {
+    const list = JSON.parse(window.localStorage.getItem(RECENT_ORDER_STORAGE_KEY) || '[]');
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeRecentOrders(list) {
+  try {
+    window.localStorage.setItem(RECENT_ORDER_STORAGE_KEY, JSON.stringify(list.slice(-20)));
+  } catch { /* storage full / unavailable — the guard simply stays quiet */ }
+}
+
+function rememberRecentOrder(entry) {
+  const list = readRecentOrders().filter(r => r.orderId !== entry.orderId);
+  list.push(entry);
+  writeRecentOrders(list);
+}
+
+function forgetRecentOrder(orderId) {
+  if (!orderId) return;
+  writeRecentOrders(readRecentOrders().filter(r => r.orderId !== orderId));
+}
+
 async function submitOrder(el) {
   const isAll = !currentWorkspace || currentWorkspace === '' || currentWorkspace === 'ALL' || currentWorkspace === 'GLOBAL';
   if (isAll) {
@@ -3393,17 +3770,25 @@ async function submitOrder(el) {
   const currentTable = posStore.getCurrentTable();
   const taxRate = settingsStore.getTaxRate();
   const taxInclusive = settingsStore.isTaxInclusive();
-  const totals = window.calculateCartTotals(cart, activeDiscount, taxRate, taxInclusive);
+  const extraCharges = posStore.getExtraCharges(currentTable);
+  const totals = (typeof window.calculateCartTotals === 'function')
+    ? window.calculateCartTotals(cart, activeDiscount, taxRate, taxInclusive, extraCharges)
+    : { subtotal: 0, discountAmount: 0, taxableSubtotal: 0, tax: 0, extraChargesTotal: 0, total: 0 };
   const subtotal = totals.subtotal;
   const discountAmount = totals.discountAmount;
   const discounted = totals.taxableSubtotal;
   const tax = totals.tax;
+  const extraChargesTotal = totals.extraChargesTotal;
   const total = totals.total;
-  const isWalkIn = posStore.getOrderType() === 'WALK_IN';
+  const orderType = posStore.getOrderType();
+  const isWalkIn = orderType === 'WALK_IN';
+  const isDelivery = orderType === 'DELIVERY';
+  const isDineIn = !isWalkIn && !isDelivery;
+  const isDirectCheckout = isWalkIn || isDelivery;
   let cartStatus = posStore.getCartStatus(currentTable);
 
   // Dine-in Table Validation
-  if (!isWalkIn && (String(currentTable).startsWith('Walk-in') || String(currentTable) === 'Takeout')) {
+  if (isDineIn && (String(currentTable).startsWith('Walk-in') || String(currentTable) === 'Takeout' || String(currentTable) === 'Delivery')) {
     showToast("Please select a table for this Dine-in order first.", "warning");
     if (orderBtn) {
       orderBtn.disabled = false;
@@ -3413,10 +3798,56 @@ async function submitOrder(el) {
   }
 
   // Checkout Validation — payment method must be manually selected
-  if (isWalkIn || cartStatus === 'dispatched') {
+  if (!isDineIn || cartStatus === 'dispatched') {
     if (!selectedPaymentMethod) {
       showToast(`Select a payment method first. Sodiq! ☺`, 'warning');
       return;
+    }
+  }
+
+  // ── Repeat-order guard ───────────────────────────────────────────────────
+  // Only when this click would CREATE a new bill. Re-sending an existing tab
+  // (dirty / dispatched) is an update, not a duplicate.
+  const guardSettle = posStore.getSettleData(currentTable);
+  const guardIsNewBill = !posStore.state.editingOrderId && !(cartStatus === 'dirty' && guardSettle?.orderId);
+  if (guardIsNewBill) {
+    const signature = cartSignature(cart);
+    const now = Date.now();
+    const previous = readRecentOrders()
+      .filter(r => r.signature === signature &&
+                   r.orderType === orderType &&
+                   (now - (r.at || 0)) <= REPEAT_ORDER_WINDOW_MS)
+      .sort((a, b) => (b.at || 0) - (a.at || 0))[0];
+
+    if (previous) {
+      const agoSeconds = Math.max(1, Math.round((now - (previous.at || now)) / 1000));
+      const previousNo = toDisplayOrderNo(previous.orderId);
+      const proceed = await showConfirm(
+        `Order #${previousNo} with these exact same items was placed ${agoSeconds}s ago.\n\nProcess this as a NEW order? Choose "Open #${previousNo}" to take payment on the original instead.`,
+        orderBtn,
+        { okLabel: 'Process Again', cancelLabel: `Open #${previousNo}` }
+      );
+
+      if (!proceed) {
+        const originalTab = posStore.getOpenTab(previous.orderId);
+        if (originalTab) {
+          posStore.loadOpenTabIntoCart(previous.orderId);
+          updateOrderTypeBadge(el);
+          updateTableInfo(el);
+          renderGrid(el);
+          renderCart(el);
+          showToast(`Original order #${previousNo} re-opened — collect payment to close it. A guest saying they paid is not a payment; staff must confirm it here.`, 'info', 7000);
+        } else {
+          showToast(`Order #${previousNo} is already settled. Only place another order once the guest confirms they want it.`, 'warning', 7000);
+        }
+        if (orderBtn) {
+          orderBtn.disabled = false;
+          orderBtn.textContent = isDirectCheckout
+            ? (isDelivery ? 'Checkout (Delivery)' : 'Checkout')
+            : (cartStatus === 'dirty' ? 'Update Tab & Send to Kitchen' : 'Send to Kitchen');
+        }
+        return;
+      }
     }
   }
 
@@ -3480,13 +3911,15 @@ async function submitOrder(el) {
     idempotency_key: generateUUID(),
     workspace_id: posStore.state.orderWorkspace || workspaceId || '',
     source: 'WAITSTAFF_TABLET',
-    order_type: isWalkIn ? 'WALK_IN' : 'DINE_IN',
-    table_id: isWalkIn ? (String(currentTable).startsWith('Walk-in') || currentTable === 'Takeout' ? currentTable : 'Takeout') : actualTableId,
+    order_type: orderType,
+    table_id: isDineIn ? actualTableId : (isDelivery ? 'Delivery' : (String(currentTable).startsWith('Walk-in') || currentTable === 'Takeout' ? currentTable : 'Takeout')),
+    extra_charges: extraCharges,
+    extra_charges_total: extraChargesTotal,
     table_label: (() => {
       const ctx = posStore.getTableContext();
       // Use resolved name if clean, else build from tableNumber
       if (ctx.tableName && !ctx.tableName.match(/^Table [a-z0-9]{6,}$/i)) return ctx.tableName;
-      if (!isWalkIn) {
+      if (isDineIn) {
         const effectiveWs = posStore.state.orderWorkspace || workspaceId || null;
         const tObj = tableStore.getTableByNumber(Number(currentTable), effectiveWs) ||
                      tableStore.getTableByNumber(Number(String(currentTable).replace(/^0+/, '')), effectiveWs) ||
@@ -3495,12 +3928,12 @@ async function submitOrder(el) {
         const n = parseInt(currentTable, 10);
         if (!isNaN(n)) return `Table ${String(n).padStart(2, '0')}`;
       }
-      return isWalkIn ? (currentTable || 'Takeout') : `Table ${currentTable}`;
+      return isDelivery ? 'Delivery' : (isWalkIn ? (currentTable || 'Takeout') : `Table ${currentTable}`);
     })(),
     order_number: orderNumber,
     guests: posStore.getGuests() || 2,
     waiter_name: posStore.getServer()?.name || 'Staff',
-    defer_inventory: isWalkIn,
+    defer_inventory: !isDineIn,
     items: cart.map(c => ({
       item_id: c.item.id,
       name: c.item.name,
@@ -3946,7 +4379,7 @@ async function submitOrder(el) {
           inventoryStore.syncWithBackend().catch(() => { });
           if (orderBtn) {
             orderBtn.disabled = false;
-            orderBtn.textContent = isWalkIn ? 'Checkout' : (cartStatus === 'dirty' ? 'Update Tab & Send to Kitchen' : 'Send to Kitchen');
+            orderBtn.textContent = isDirectCheckout ? (isDelivery ? 'Checkout (Delivery)' : 'Checkout') : (cartStatus === 'dirty' ? 'Update Tab & Send to Kitchen' : 'Send to Kitchen');
           }
           renderGrid(el);
           renderCart(el);
@@ -3981,7 +4414,7 @@ async function submitOrder(el) {
           showToast(message || "Failed to save order to database", "error");
           if (orderBtn) {
             orderBtn.disabled = false;
-            orderBtn.textContent = isWalkIn ? 'Checkout' : (cartStatus === 'dirty' ? 'Update Tab & Send to Kitchen' : 'Send to Kitchen');
+            orderBtn.textContent = isDirectCheckout ? (isDelivery ? 'Checkout (Delivery)' : 'Checkout') : (cartStatus === 'dirty' ? 'Update Tab & Send to Kitchen' : 'Send to Kitchen');
           }
           renderGrid(el);
           renderCart(el);
@@ -3994,6 +4427,18 @@ async function submitOrder(el) {
         posStore.state.editingOrderId = finalOrderId;
       }
 
+      // Remember this bill so an identical cart rung up moments later is
+      // questioned instead of silently charged twice.
+      if (isBrandNewOrder) {
+        rememberRecentOrder({
+          orderId: finalOrderId,
+          signature: cartSignature(cart),
+          orderType,
+          total,
+          at: Date.now()
+        });
+      }
+
       // Offline fallback: Only deplete unprinted items if the tab was dirty to avoid double-deducting inventory.
       // In online mode, the backend atomically deducts SQLite stock and broadcasts INVENTORY_UPDATED to all clients.
       if (String(finalOrderId).startsWith('offline_')) {
@@ -4001,15 +4446,15 @@ async function submitOrder(el) {
           ? cart.filter(i => i.kitchen_status === 'PENDING_PRINT' || !i.kitchen_status)
           : cart;
         
-        if (!isWalkIn) {
+        if (!isDirectCheckout) {
           inventoryStore.depleteOrder(itemsToDeplete);
         }
       }
 
-      // ── Walk-In Stage 1: Checkout (cartStatus === 'new') ──────────────────
+      // ── Walk-In / Delivery Stage 1: Checkout (cartStatus === 'new') ──────────────────
       // Fire exclusive KOT asynchronously in background so checkout modal opens INSTANTLY
-      if (isWalkIn && (cartStatus === 'new' || cartStatus === 'dirty')) {
-        console.log('[POS] Walk-in Stage 1 — firing KOT in background. isWalkIn:', isWalkIn, 'orderId:', finalOrderId);
+      if (isDirectCheckout && (cartStatus === 'new' || cartStatus === 'dirty')) {
+        console.log('[POS] Walk-in / Delivery Stage 1 — firing KOT in background. isDirectCheckout:', isDirectCheckout, 'orderId:', finalOrderId);
         
         (async () => {
           try {
@@ -4040,12 +4485,12 @@ async function submitOrder(el) {
         // Persist orderId so Stage 2 knows which order to settle
         const ctx = posStore.getTableContext();
         posStore.saveOpenTab(currentTable, cart, {
-          tableName: ctx.tableName || 'Takeout',
+          tableName: ctx.tableName || (isDelivery ? 'Delivery' : 'Takeout'),
           waiter: ctx.serverName || posStore.getServer()?.name || 'Staff',
           guests: posStore.getGuests() || 1,
           orderNumber,
           orderId: finalOrderId,
-          orderType: 'WALK_IN'
+          orderType: orderType
         });
         posStore.setCartStatus(currentTable, 'dispatched');
 
@@ -4053,7 +4498,7 @@ async function submitOrder(el) {
 
         if (orderBtn) {
           orderBtn.disabled = false;
-          orderBtn.textContent = 'Checkout';
+          orderBtn.textContent = isDelivery ? 'Checkout (Delivery)' : 'Checkout';
         }
         
         // Fast-track: automatically proceed to payment processing
@@ -4063,23 +4508,63 @@ async function submitOrder(el) {
 
     // ── Walk-In Stage 2 / Dine-In Settlement ────────────────────────────────
     if (cartStatus === 'dispatched') {
-      let pOrderId = finalOrderId;
+      let pOrderId = posStore.state.editingOrderId || finalOrderId;
       let pWaiter = currentServer.name;
       let pStaffId = currentServer.id;
       let pStaffRole = currentServer.role;
 
-      if (!isWalkIn) {
-        pOrderId = existingOrderId || targetOrderId;
+      if (!isDirectCheckout) {
+        pOrderId = posStore.state.editingOrderId || existingOrderId || targetOrderId;
         pWaiter = settleData?.waiter || currentServer.name;
         pStaffId = settleData?.serverStaffId || currentServer.id;
         pStaffRole = settleData?.serverRole || currentServer.role;
       } else {
         const walkInSettle = posStore.getSettleData(currentTable);
-        if (walkInSettle?.orderId) pOrderId = walkInSettle.orderId;
+        if (posStore.state.editingOrderId) {
+          pOrderId = posStore.state.editingOrderId;
+        } else if (walkInSettle?.orderId) {
+          pOrderId = walkInSettle.orderId;
+        }
         pWaiter = walkInSettle?.waiter || currentServer.name;
         pStaffId = walkInSettle?.serverStaffId || currentServer.id;
         pStaffRole = walkInSettle?.serverRole || currentServer.role;
       }
+
+      // Delivery fees are chosen at the counter, so the payment modal is also the
+      // place to enter them. Recalculation needs the live cart, discount and tax
+      // settings, so it is done here and handed to the modal.
+      const checkoutExtraChargePresets = (() => {
+        try { return settingsStore.getExtraChargesConfig()?.presets || []; } catch { return []; }
+      })();
+      const applyCheckoutCharges = (newCharges) => {
+        const clean = (Array.isArray(newCharges) ? newCharges : [])
+          .filter(c => c && c.name)
+          .map((c, i) => ({
+            id: c.id || `charge_${Date.now()}_${i}`,
+            name: String(c.name),
+            type: c.type === 'percent' ? 'percent' : 'fixed',
+            amount: Number(c.amount) || 0
+          }));
+        posStore.setExtraCharges(currentTable, clean);
+
+        if (typeof window.calculateCartTotals === 'function') {
+          return window.calculateCartTotals(cart, activeDiscount, taxRate, taxInclusive, clean);
+        }
+        const chargesTotal = clean.reduce((sum, c) => sum + (c.type === 'percent' ? discounted * (c.amount / 100) : c.amount), 0);
+        return {
+          subtotal,
+          discountAmount,
+          taxableSubtotal: discounted,
+          tax,
+          extraChargesTotal: Number(chargesTotal.toFixed(2)),
+          extraChargesBreakdown: clean.map(c => ({
+            id: c.id,
+            name: c.name,
+            amount: Number((c.type === 'percent' ? discounted * (c.amount / 100) : c.amount).toFixed(2))
+          })),
+          total: Number((discounted + tax + chargesTotal).toFixed(2))
+        };
+      };
 
       const orderData = {
         orderId: pOrderId,
@@ -4087,9 +4572,37 @@ async function submitOrder(el) {
         subtotal,
         discountAmount,
         tax,
+        extraCharges,
+        extraChargesTotal,
+        extraChargesBreakdown: totals.extraChargesBreakdown || [],
         total,
-        orderType: isWalkIn ? 'WALK_IN' : 'DINE_IN',
-        table: isWalkIn ? (String(currentTable).startsWith('Walk-in') || currentTable === 'Takeout' ? currentTable : 'Takeout') : currentTable,
+        // Delivery: the payment modal carries the rider fee editor and then the
+        // payment confirmation, exactly like walk-in's checkout modal.
+        extraChargesEditable: isDelivery,
+        extraChargePresets: checkoutExtraChargePresets,
+        onExtraChargesChange: applyCheckoutCharges,
+        persistExtraCharges: async (newCharges) => {
+          const next = applyCheckoutCharges(newCharges);
+          // Offline orders settle locally and are queued separately.
+          if (!pOrderId || String(pOrderId).startsWith('offline_')) return;
+          // A fresh idempotency key: reusing the create call's key would make the
+          // server replay the cached create response and silently drop the charges.
+          const { idempotency_key: _ignoredKey, ...baseReq } = req;
+          await updateOrderItems(pOrderId, {
+            ...baseReq,
+            idempotency_key: generateUUID(),
+            extra_charges: (Array.isArray(newCharges) ? newCharges : []).map(c => ({
+              id: c.id,
+              name: c.name,
+              type: c.type === 'percent' ? 'percent' : 'fixed',
+              amount: Number(c.amount) || 0
+            })),
+            extra_charges_total: next.extraChargesTotal,
+            items: req.items
+          });
+        },
+        orderType: orderType,
+        table: isDineIn ? currentTable : (isDelivery ? 'Delivery' : (String(currentTable).startsWith('Walk-in') || currentTable === 'Takeout' ? currentTable : 'Takeout')),
         waiter: pWaiter,
         serverStaffId: pStaffId,
         serverRole: pStaffRole,
@@ -4101,13 +4614,16 @@ async function submitOrder(el) {
 
       if (orderBtn) {
         orderBtn.disabled = false;
-        orderBtn.textContent = isWalkIn ? 'Checkout' : 'Settle Bill';
+        orderBtn.textContent = isDirectCheckout ? (isDelivery ? 'Checkout (Delivery)' : 'Checkout') : 'Settle Bill';
       }
 
       paymentProcessor.open(orderData, async (recordedBatch, processedOrder) => {
-        if (isWalkIn) {
+        // This bill is paid now, so a later identical order is a genuine new one.
+        forgetRecentOrder(processedOrder.orderId || pOrderId);
+
+        if (isDirectCheckout) {
           commitInventory(finalOrderId).catch(err => {
-            console.warn('Failed to commit backend inventory for Walk-in:', err);
+            console.warn('Failed to commit backend inventory for Walk-in / Delivery:', err);
             if (String(finalOrderId).startsWith('offline_')) {
               inventoryStore.depleteOrder(cart);
             }

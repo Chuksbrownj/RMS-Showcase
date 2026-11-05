@@ -294,6 +294,23 @@ func TestMenuCategoryDemandsTheVenueIsAsked(t *testing.T) {
 	}
 }
 
+func TestMenuCategoryDemandsDeliveryAddressAndPrepaymentNotice(t *testing.T) {
+	items := aiMenuFor(sampleInventory(), naira(t))
+	category, _ := items[0]["category"].(string)
+
+	for _, want := range []string{
+		"DELIVERY ADDRESS",
+		"MUST collect a FULL address",
+		"house or plot number, street, area, and the nearest landmark",
+		"delivery fee is set by staff and added to the bill before payment",
+		"Every WhatsApp order - delivery, dine-in and walk-in - must be paid in full before the kitchen starts or a delivery is dispatched",
+	} {
+		if !strings.Contains(category, want) {
+			t.Errorf("category is missing %q", want)
+		}
+	}
+}
+
 // The guest waited after a refused order call and got nothing. Silence reads as
 // "the restaurant has stopped taking orders".
 func TestMenuCategoryForbidsSilenceAfterAFailure(t *testing.T) {

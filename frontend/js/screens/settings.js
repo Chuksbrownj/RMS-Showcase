@@ -21,6 +21,30 @@ import { posStore } from '../posStore.js';
 import { safeGetStorage, safeRemoveStorage } from '../utils/storage.js';
 
 let unsubscribe = null;
+let remoteUrlPoll = null;
+let diagCleanup = null;
+
+async function refreshLiveTunnelUrl(el) {
+  if (!el || !el.isConnected) return;
+  const input = el.querySelector('#settings-remote-url');
+  if (!input) return;
+  try {
+    const token = getToken();
+    if (!token) return;
+    const res = await fetch('/api/v1/tunnel/quick', {
+      headers: { 'Authorization': `Bearer ${token}` }
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data && typeof data.url === 'string') {
+      input.value = data.url;
+      input.placeholder = data.url ? '' : 'Tunnel starting...';
+      if (settingsStore.state?.global) {
+        settingsStore.state.global.remoteAccessUrl = data.url;
+      }
+    }
+  } catch (_) { }
+}
 
 async function apiFetch(endpoint, options = {}) {
   const token = getToken();
@@ -52,13 +76,13 @@ async function apiFetch(endpoint, options = {}) {
 let activeTab = 'general';
 
 export function openSettingsTab(tabName) {
-  const validTabs = ['general', 'receipts', 'cfd', 'hardware', 'diagnostics', 'cloud'];
+  const validTabs = ['general', 'charges', 'receipts', 'cfd', 'hardware', 'diagnostics', 'cloud'];
   if (validTabs.includes(tabName)) {
     activeTab = tabName;
     try {
       sessionStorage.setItem('rms_settings_active_tab', tabName);
       localStorage.setItem('rms_current_route', `settings?tab=${tabName}`);
-    } catch (_) {}
+    } catch (_) { }
     window.location.hash = `#/settings?tab=${tabName}`;
   }
 }
@@ -66,11 +90,16 @@ let isEditModalOpen = false;
 let activeEditPrinter = null;
 let selectedGeneralWorkspace = (getWorkspaceId() && getWorkspaceId() !== 'ALL') ? getWorkspaceId() : 'ALL';
 let selectedCfdWorkspace = (getWorkspaceId() && getWorkspaceId() !== 'ALL') ? getWorkspaceId() : 'RESTAURANT';
+let selectedChargesWorkspace = (getWorkspaceId() && getWorkspaceId() !== 'ALL') ? getWorkspaceId() : 'RESTAURANT';
 
 export async function mountSettings(el) {
   if (unsubscribe) {
     unsubscribe();
     unsubscribe = null;
+  }
+  if (remoteUrlPoll) {
+    clearInterval(remoteUrlPoll);
+    remoteUrlPoll = null;
   }
 
   try {
@@ -78,7 +107,7 @@ export async function mountSettings(el) {
     const queryPart = hash.includes('?') ? hash.split('?')[1] : '';
     const params = new URLSearchParams(queryPart);
     const requestedTab = params.get('tab');
-    const validTabs = ['general', 'receipts', 'cfd', 'hardware', 'diagnostics', 'cloud'];
+    const validTabs = ['general', 'charges', 'receipts', 'cfd', 'hardware', 'diagnostics', 'cloud'];
     if (requestedTab && validTabs.includes(requestedTab.toLowerCase())) {
       activeTab = requestedTab.toLowerCase();
       sessionStorage.setItem('rms_settings_active_tab', activeTab);
@@ -89,10 +118,11 @@ export async function mountSettings(el) {
         activeTab = savedTab;
       }
     }
-  } catch (_) {}
+  } catch (_) { }
 
   selectedGeneralWorkspace = (getWorkspaceId() && getWorkspaceId() !== 'ALL') ? getWorkspaceId() : (selectedGeneralWorkspace || 'ALL');
   selectedCfdWorkspace = (getWorkspaceId() && getWorkspaceId() !== 'ALL') ? getWorkspaceId() : (selectedCfdWorkspace || 'RESTAURANT');
+  selectedChargesWorkspace = (getWorkspaceId() && getWorkspaceId() !== 'ALL') ? getWorkspaceId() : (selectedChargesWorkspace || 'RESTAURANT');
 
   const onWsChanged = () => {
     selectedGeneralWorkspace = (getWorkspaceId() && getWorkspaceId() !== 'ALL') ? getWorkspaceId() : 'ALL';
@@ -102,11 +132,31 @@ export async function mountSettings(el) {
   window.addEventListener('rms:workspace-changed', onWsChanged);
   unsubscribe = () => {
     window.removeEventListener('rms:workspace-changed', onWsChanged);
+    if (remoteUrlPoll) {
+      clearInterval(remoteUrlPoll);
+      remoteUrlPoll = null;
+    }
+    if (diagCleanup) {
+      diagCleanup();
+      diagCleanup = null;
+    }
+    window.__rmsNativeLinksUpdated = null;
+    window.__rmsNativeTestResult = null;
+    window.__rmsNativeConfigResult = null;
   };
 
   // Paint instantly from the cached store, then refresh from the backend in
   // the background (never block the screen on the network).
   renderCurrentView(el);
+  refreshLiveTunnelUrl(el);
+  remoteUrlPoll = setInterval(() => {
+    if (!el.isConnected) {
+      clearInterval(remoteUrlPoll);
+      remoteUrlPoll = null;
+      return;
+    }
+    refreshLiveTunnelUrl(el);
+  }, 15000);
 
   settingsStore.syncFromBackend().then(() => {
     if (!el.isConnected || !el.classList.contains('screen--active')) return;
@@ -196,6 +246,7 @@ function renderShell() {
       <!-- Left Tab Rail (Sidebar) -->
       <div class="card" style="background:var(--color-surface); border-radius:16px; padding:16px; display:flex; flex-direction:column; gap:6px; min-width:240px; width:240px; flex-shrink:0; box-shadow:var(--shadow-card);">
         ${renderTabButton('general', 'store', 'General')}
+        ${renderTabButton('charges', 'local_shipping', 'Delivery & Charges')}
         ${renderTabButton('receipts', 'confirmation_number', 'Receipts')}
         ${renderTabButton('cfd', 'tv', 'CFD Display')}
         ${renderTabButton('hardware', 'print', 'Hardware')}
@@ -221,6 +272,7 @@ function renderShell() {
 function renderTabContent() {
   switch (activeTab) {
     case 'general': return renderGeneralTab();
+    case 'charges': return renderChargesTab();
     case 'cloud': return renderCloudTab();
     case 'receipts': return renderReceiptsTab();
     case 'hardware': return renderHardwareTab();
@@ -573,7 +625,7 @@ function renderGeneralTab() {
 
 function renderCloudTab() {
   const isSyncEnabled = settingsStore.isCloudSyncEnabled();
-  
+
   return `
     <div class="fade-in-up" style="display:flex; flex-direction:column; gap:24px; max-width:680px; padding-bottom:40px;">
       
@@ -591,7 +643,7 @@ function renderCloudTab() {
         <div style="display:flex; justify-content:space-between; align-items:center;">
           <div>
             <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px; font-size:16px;">Enable Cloud Synchronization</h3>
-            <p class="text-body-sm text-on-surface-variant" style="font-size:13px; max-width:400px; line-height:1.5;">When enabled, the background worker will securely push local transactions to the cloud and pull down updates hourly.</p>
+            <p class="text-body-sm text-on-surface-variant" style="font-size:13px; max-width:400px; line-height:1.5;">When enabled, the background worker securely pushes local transactions to the cloud and pulls updates every 30 seconds.</p>
           </div>
           <label class="toggle-switch">
             <input type="checkbox" id="settings-cloud-sync-toggle" ${isSyncEnabled ? 'checked' : ''}>
@@ -604,7 +656,7 @@ function renderCloudTab() {
         <div style="display:flex; justify-content:space-between; align-items:center;">
           <div>
             <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px; font-size:15px;">Manual Sync Override</h3>
-            <p class="text-body-sm text-on-surface-variant" style="font-size:12px;">Force an immediate pull & push bypassing the hourly schedule.</p>
+            <p class="text-body-sm text-on-surface-variant" style="font-size:12px;">Force an immediate pull &amp; push instead of waiting for the next 30-second cycle.</p>
           </div>
           <button id="settings-btn-sync-now" class="btn btn-primary btn-sm" style="font-size:13px; font-weight:700; gap:6px;" ${!isSyncEnabled ? 'disabled style="opacity:0.5; cursor:not-allowed;"' : ''}>
             <span class="material-symbols-outlined" style="font-size:18px;">cloud_sync</span> Sync Now
@@ -623,7 +675,364 @@ function renderCloudTab() {
   `;
 }
 
+/* ════════════════════════════════════════════════════════════════════════════
+   TAB — DELIVERY & EXTRA CHARGES
+   ════════════════════════════════════════════════════════════════════════════ */
 
+function renderChargesTab() {
+  const ws = selectedChargesWorkspace;
+  const cfg = settingsStore.getExtraChargesConfig(ws);
+  const presets = cfg.presets || [];
+  const defaultDeliveryId = cfg.defaultDeliveryPresetId;
+  const isAllAccess = !getWorkspaceId() || getWorkspaceId() === 'ALL';
+
+  return `
+    <div style="display:flex; flex-direction:column; gap:24px; padding-bottom:40px;">
+      <!-- Header with Workspace Tabs Switcher -->
+      <div style="display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:16px;">
+        <div>
+          <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px; display:flex; align-items:center; gap:8px;">
+            <span>🛵 Delivery Fees &amp; Extra Charges</span>
+            <span class="chip" style="font-size:10px; padding:2px 8px; background:rgba(34,197,94,0.15); color:#22c55e; font-weight:700;">WORKSPACE: ${escapeHtml(ws)}</span>
+          </h3>
+          <p class="text-body-sm text-on-surface-variant">Configure fee presets for home delivery, takeaway packaging materials, and custom service surcharges.</p>
+        </div>
+        ${isAllAccess ? `
+        <div class="charges-ws-tabs" style="display:flex; gap:6px; background:var(--color-surface-container-low); padding:4px; border-radius:12px; border:1px solid var(--color-surface-container-high);">
+          <button type="button" class="charges-ws-tab-btn ${ws === 'RESTAURANT' ? 'charges-ws-tab-btn--active' : ''}" data-ws="RESTAURANT"
+            style="display:flex; align-items:center; gap:6px; padding:8px 16px; border-radius:8px; border:none; cursor:pointer; font-size:12px; font-weight:700; ${ws === 'RESTAURANT' ? 'background:#FFB703; color:#412d00;' : 'background:transparent; color:var(--color-on-surface-variant);'}">
+            <span>🍽️</span> Restaurant
+          </button>
+          <button type="button" class="charges-ws-tab-btn ${ws === 'BAR_GRILL' ? 'charges-ws-tab-btn--active' : ''}" data-ws="BAR_GRILL"
+            style="display:flex; align-items:center; gap:6px; padding:8px 16px; border-radius:8px; border:none; cursor:pointer; font-size:12px; font-weight:700; ${ws === 'BAR_GRILL' ? 'background:#FFB703; color:#412d00;' : 'background:transparent; color:var(--color-on-surface-variant);'}">
+            <span>🍸</span> Bar &amp; Grill
+          </button>
+        </div>
+        ` : ''}
+      </div>
+
+      <!-- VAT Exemption Banner -->
+      <div style="display:flex; align-items:center; gap:12px; padding:14px 16px; background:rgba(34,197,94,0.1); border:1px solid rgba(34,197,94,0.25); border-radius:12px;">
+        <span class="material-symbols-outlined" style="font-size:22px; color:#22c55e;">verified</span>
+        <div style="font-size:12px; font-weight:600; color:var(--color-on-surface);">
+          <strong>VAT-Exempt Policy:</strong> All delivery fees and material charges are strictly VAT-exempt. They are added post-tax to the order grand total and never routed as food tickets to the kitchen or bar printers.
+        </div>
+      </div>
+
+      <!-- Presets Management Card -->
+      <div style="background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:14px; padding:20px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
+          <div>
+            <h4 class="text-headline-sm text-on-surface" style="font-size:15px; margin:0 0 2px 0;">Configured Presets (${presets.length})</h4>
+            <span style="font-size:12px; color:var(--color-on-surface-variant);">Available to cashiers in the POS cart and Delivery checkout</span>
+          </div>
+          <button id="btn-add-charge-preset" type="button" class="btn btn-primary" style="background:#22c55e; color:#fff; font-weight:700; font-size:12px; gap:6px; height:36px; padding:0 14px; cursor:pointer;">
+            <span class="material-symbols-outlined" style="font-size:18px;">add</span> Add Preset
+          </button>
+        </div>
+
+        ${presets.length === 0 ? `
+          <div style="text-align:center; padding:32px 16px; color:var(--color-on-surface-variant); font-size:13px;">
+            <span class="material-symbols-outlined" style="font-size:36px; opacity:0.4; margin-bottom:8px; display:block;">local_shipping</span>
+            No presets configured yet for this workspace. Click <strong>"Add Preset"</strong> to create delivery fees or packaging charges.
+          </div>
+        ` : `
+          <div style="display:flex; flex-direction:column; gap:10px;">
+            ${presets.map(p => {
+              const isDefault = p.id === defaultDeliveryId || p.autoApplyOnDelivery;
+              const isPercent = p.type === 'percent' || p.type === 'percentage';
+              const formattedRate = isPercent ? `${p.amount}%` : formatCurrency(p.amount);
+              return `
+                <div style="display:flex; justify-content:space-between; align-items:center; background:var(--color-surface); padding:14px 18px; border-radius:12px; border:1px solid var(--color-surface-container-high);">
+                  <div style="display:flex; align-items:center; gap:14px;">
+                    <div style="font-size:24px; width:40px; height:40px; border-radius:10px; background:var(--color-surface-container-high); display:flex; align-items:center; justify-content:center;">
+                      ${escapeHtml(p.icon || '📦')}
+                    </div>
+                    <div>
+                      <div style="display:flex; align-items:center; gap:8px;">
+                        <span style="font-size:14px; font-weight:700; color:var(--color-on-surface);">${escapeHtml(p.name)}</span>
+                        ${isDefault ? `
+                          <span class="chip" style="font-size:10px; padding:2px 8px; background:rgba(255,184,0,0.18); color:#b45309; font-weight:800; border:1px solid rgba(255,184,0,0.3);">
+                            🛵 DEFAULT ON DELIVERY
+                          </span>
+                        ` : ''}
+                      </div>
+                      <div style="font-size:12px; color:var(--color-on-surface-variant); margin-top:2px;">
+                        Calculation: <span style="font-weight:600; text-transform:uppercase;">${isPercent ? 'Percentage Surcharge' : 'Fixed Flat Amount'}</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div style="display:flex; align-items:center; gap:16px;">
+                    <span style="font-size:16px; font-weight:800; font-family:var(--font-mono); color:var(--color-primary);">${formattedRate}</span>
+                    <div style="display:flex; gap:6px;">
+                      <button type="button" class="btn btn-ghost btn-edit-charge-preset" data-id="${escapeHtml(p.id)}" style="padding:6px 10px; height:34px; font-size:12px; gap:4px; cursor:pointer;" title="Edit Preset">
+                        <span class="material-symbols-outlined" style="font-size:16px;">edit</span> Edit
+                      </button>
+                      <button type="button" class="btn btn-ghost btn-delete-charge-preset" data-id="${escapeHtml(p.id)}" style="padding:6px 10px; height:34px; font-size:12px; color:#ef4444; gap:4px; cursor:pointer;" title="Delete Preset">
+                        <span class="material-symbols-outlined" style="font-size:16px;">delete</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              `;
+  }).join('')}
+          </div>
+        `}
+      </div>
+    </div>
+  `;
+}
+
+function bindChargesTabEvents(el) {
+  const ws = selectedChargesWorkspace;
+
+  // Workspace Switcher
+  el.querySelectorAll('.charges-ws-tab-btn').forEach(btn => {
+    btn.onclick = () => {
+      const targetWs = btn.dataset.ws;
+      if (targetWs === selectedChargesWorkspace) return;
+      selectedChargesWorkspace = targetWs;
+      renderTabPanel(el, 'charges');
+    };
+  });
+
+  // Add Preset Button
+  el.querySelector('#btn-add-charge-preset')?.addEventListener('click', () => {
+    openChargesPresetModal(el, null);
+  });
+
+  // Edit Preset Buttons
+  el.querySelectorAll('.btn-edit-charge-preset').forEach(btn => {
+    btn.onclick = () => {
+      const id = btn.dataset.id;
+      const cfg = settingsStore.getExtraChargesConfig(ws);
+      const preset = (cfg.presets || []).find(p => p.id === id);
+      if (preset) {
+        openChargesPresetModal(el, preset);
+      }
+    };
+  });
+
+  // Delete Preset Buttons
+  el.querySelectorAll('.btn-delete-charge-preset').forEach(btn => {
+    btn.onclick = async (e) => {
+      const id = btn.dataset.id;
+      const cfg = settingsStore.getExtraChargesConfig(ws);
+      const preset = (cfg.presets || []).find(p => p.id === id);
+      if (!preset) return;
+
+      const ok = await showConfirm(`Delete preset "${preset.name}"?`, e.currentTarget, { danger: true, okLabel: 'Delete' });
+      if (!ok) return;
+
+      const newPresets = (cfg.presets || []).filter(p => p.id !== id);
+      let newDefaultId = cfg.defaultDeliveryPresetId;
+      if (newDefaultId === id) newDefaultId = null;
+
+      settingsStore.setExtraChargesConfig(newPresets, newDefaultId, ws);
+      try { await settingsStore.syncToBackendNow(); } catch (err) { console.warn('[Settings] Backend sync deferred:', err); }
+      renderTabPanel(el, 'charges');
+      showToast(`Preset "${preset.name}" removed`, 'info');
+    };
+  });
+}
+
+function openChargesPresetModal(el, existing) {
+  const oldModal = document.getElementById('charges-preset-modal');
+  if (oldModal) oldModal.remove();
+
+  const ws = selectedChargesWorkspace;
+  const isEdit = !!existing;
+  const cfg = settingsStore.getExtraChargesConfig(ws);
+  const isCurrentlyDefault = existing ? (existing.id === cfg.defaultDeliveryPresetId || existing.autoApplyOnDelivery) : false;
+
+  const currentIcon = existing?.icon || '🛵';
+  const currentName = existing?.name || '';
+  const currentType = (existing?.type === 'percentage' ? 'percent' : existing?.type) || 'fixed';
+  const currentAmount = existing?.amount !== undefined ? existing.amount : '';
+
+  const modal = document.createElement('div');
+  modal.id = 'charges-preset-modal';
+  modal.className = 'modal-overlay';
+  modal.setAttribute('role', 'dialog');
+  modal.setAttribute('aria-modal', 'true');
+  modal.style.cssText = 'position:fixed; inset:0; background:rgba(0,0,0,0.65); z-index:9999; display:flex; align-items:center; justify-content:center; padding:16px;';
+
+  modal.innerHTML = `
+    <div style="background:var(--color-surface); border-radius:16px; padding:24px; width:440px; max-width:95vw; display:flex; flex-direction:column; gap:16px; box-shadow:var(--shadow-card); border:1px solid var(--color-surface-container-high);">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <h3 style="font-size:16px; font-weight:800; margin:0; display:flex; align-items:center; gap:8px;">
+          <span>${isEdit ? '✏️ Edit Charge Preset' : '✨ Add New Charge Preset'}</span>
+        </h3>
+        <button type="button" id="cpm-close" class="btn btn-ghost" style="padding:4px; height:32px; width:32px; min-width:32px;">
+          <span class="material-symbols-outlined" style="font-size:20px;">close</span>
+        </button>
+      </div>
+
+      <div style="display:flex; flex-direction:column; gap:14px;">
+        <!-- Title / Name -->
+        <div>
+          <label style="font-size:12px; font-weight:700; color:var(--color-on-surface); display:block; margin-bottom:4px;">
+            Preset Title *
+          </label>
+          <input id="cpm-name" type="text" class="settings-input" style="width:100%; height:40px;" placeholder="e.g. Express Delivery, Takeaway Pack, Foil Tray" value="${escapeHtml(currentName)}" />
+        </div>
+
+        <!-- Emoji / Icon -->
+        <div>
+          <label style="font-size:12px; font-weight:700; color:var(--color-on-surface); display:block; margin-bottom:4px;">
+            Icon / Emoji
+          </label>
+          <div style="display:flex; align-items:center; gap:8px; margin-bottom:6px;">
+            <input id="cpm-icon" type="text" class="settings-input" style="width:64px; text-align:center; font-size:20px; height:40px;" value="${escapeHtml(currentIcon)}" maxlength="4" />
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              ${['🛵', '🥡', '📦', '🍽️', '⚡', '💼', '🏷️'].map(emo => `
+                <button type="button" class="btn btn-ghost cpm-emoji-btn" data-emoji="${emo}" style="padding:4px 8px; font-size:18px; height:36px; background:var(--color-surface-container-high); border-radius:8px; cursor:pointer;">
+                  ${emo}
+                </button>
+              `).join('')}
+            </div>
+          </div>
+        </div>
+
+        <!-- Charge Type -->
+        <div>
+          <label style="font-size:12px; font-weight:700; color:var(--color-on-surface); display:block; margin-bottom:6px;">
+            Fee Type
+          </label>
+          <div style="display:flex; gap:10px;">
+            <label style="flex:1; display:flex; align-items:center; gap:8px; padding:10px 14px; background:var(--color-surface-container-low); border:1.5px solid var(--color-surface-container-high); border-radius:10px; cursor:pointer;">
+              <input type="radio" name="cpm-type" value="fixed" ${currentType === 'fixed' ? 'checked' : ''} />
+              <span style="font-size:13px; font-weight:600;">Fixed Amount (₦)</span>
+            </label>
+            <label style="flex:1; display:flex; align-items:center; gap:8px; padding:10px 14px; background:var(--color-surface-container-low); border:1.5px solid var(--color-surface-container-high); border-radius:10px; cursor:pointer;">
+              <input type="radio" name="cpm-type" value="percent" ${currentType === 'percent' ? 'checked' : ''} />
+              <span style="font-size:13px; font-weight:600;">Percentage (%)</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- Amount -->
+        <div>
+          <label id="cpm-amount-label" style="font-size:12px; font-weight:700; color:var(--color-on-surface); display:block; margin-bottom:4px;">
+            ${currentType === 'percent' ? 'Percentage Rate (%)' : 'Amount (₦)'} *
+          </label>
+          <input id="cpm-amount" type="number" step="0.01" min="0" class="settings-input" style="width:100%; height:40px; font-family:var(--font-mono); font-weight:700;" placeholder="0.00" value="${currentAmount}" />
+        </div>
+
+        <!-- Auto-apply on Delivery -->
+        <div style="padding:12px; background:var(--color-surface-container-low); border-radius:10px; border:1px solid var(--color-surface-container-high);">
+          <label style="display:flex; align-items:flex-start; gap:10px; cursor:pointer;">
+            <input id="cpm-auto-delivery" type="checkbox" style="margin-top:3px;" ${isCurrentlyDefault ? 'checked' : ''} />
+            <div>
+              <span style="font-size:13px; font-weight:700; color:var(--color-on-surface);">Default Delivery Preset</span>
+              <p style="font-size:11px; color:var(--color-on-surface-variant); margin:2px 0 0 0;">
+                Highlights this preset as your primary delivery charge in POS Extra Charges &amp; Delivery.
+              </p>
+            </div>
+          </label>
+        </div>
+      </div>
+
+      <!-- Action Buttons -->
+      <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:8px;">
+        <button type="button" id="cpm-cancel" class="btn btn-secondary" style="padding:0 18px; height:40px; font-weight:700;">
+          Cancel
+        </button>
+        <button type="button" id="cpm-save" class="btn btn-primary" style="background:#FFB703; color:#412d00; padding:0 20px; height:40px; font-weight:700;">
+          ${isEdit ? 'Save Changes' : 'Create Preset'}
+        </button>
+      </div>
+    </div>
+  `;
+
+  document.body.appendChild(modal);
+  requestAnimationFrame(() => modal.querySelector('#cpm-name')?.focus());
+
+  // Close handlers
+  const closeModal = () => modal.remove();
+  modal.querySelector('#cpm-close')?.addEventListener('click', closeModal);
+  modal.querySelector('#cpm-cancel')?.addEventListener('click', closeModal);
+  modal.addEventListener('click', (e) => {
+    if (e.target === modal) closeModal();
+  });
+
+  // Emoji buttons
+  modal.querySelectorAll('.cpm-emoji-btn').forEach(b => {
+    b.onclick = () => {
+      const inp = modal.querySelector('#cpm-icon');
+      if (inp) inp.value = b.dataset.emoji;
+    };
+  });
+
+  // Type change label update
+  modal.querySelectorAll('input[name="cpm-type"]').forEach(r => {
+    r.onchange = () => {
+      const lbl = modal.querySelector('#cpm-amount-label');
+      if (lbl) {
+        lbl.textContent = (r.value === 'percent' || r.value === 'percentage') ? 'Percentage Rate (%) *' : 'Amount (₦) *';
+      }
+    };
+  });
+
+  // Save handler
+  modal.querySelector('#cpm-save')?.addEventListener('click', async () => {
+    const name = modal.querySelector('#cpm-name')?.value.trim();
+    const icon = modal.querySelector('#cpm-icon')?.value.trim() || '📦';
+    const type = modal.querySelector('input[name="cpm-type"]:checked')?.value || 'fixed';
+    const amountVal = parseFloat(modal.querySelector('#cpm-amount')?.value);
+    const autoDelivery = modal.querySelector('#cpm-auto-delivery')?.checked;
+
+    if (!name) {
+      showToast('Please enter a preset title', 'warning');
+      return;
+    }
+    if (isNaN(amountVal) || amountVal < 0) {
+      showToast('Please enter a valid amount or rate', 'warning');
+      return;
+    }
+
+    const currentPresets = [...(cfg.presets || [])];
+    const presetId = existing ? existing.id : ('preset_' + Date.now());
+
+    const updatedPreset = {
+      id: presetId,
+      name,
+      icon,
+      type,
+      amount: amountVal,
+      autoApplyOnDelivery: !!autoDelivery
+    };
+
+    if (isEdit) {
+      const idx = currentPresets.findIndex(p => p.id === presetId);
+      if (idx !== -1) {
+        currentPresets[idx] = updatedPreset;
+      } else {
+        currentPresets.push(updatedPreset);
+      }
+    } else {
+      currentPresets.push(updatedPreset);
+    }
+
+    let defaultDeliveryId = cfg.defaultDeliveryPresetId;
+    if (autoDelivery) {
+      defaultDeliveryId = presetId;
+      // Mark others as not auto-apply
+      currentPresets.forEach(p => {
+        if (p.id !== presetId) p.autoApplyOnDelivery = false;
+      });
+    } else if (defaultDeliveryId === presetId) {
+      defaultDeliveryId = null;
+    }
+
+    settingsStore.setExtraChargesConfig(currentPresets, defaultDeliveryId, ws);
+    try { await settingsStore.syncToBackendNow(); } catch (err) { console.warn('[Settings] Backend sync deferred:', err); }
+
+    closeModal();
+    renderTabPanel(el, 'charges');
+    showToast(isEdit ? 'Preset updated successfully' : 'New preset created', 'success');
+  });
+}
 
 /* ════════════════════════════════════════════════════════════════════════════
    TAB 3 — RECEIPTS
@@ -1668,31 +2077,40 @@ function renderDiagnosticsTab() {
                 <span id="diag-smart-badge-text">Checking...</span>
               </span>
             </div>
-            <p class="text-body-sm text-on-surface-variant">Links the smart client station to the central RMS Main Station for real-time POS, KDS synchronization, and cloud tunnel fallback.</p>
+            <p class="text-body-sm text-on-surface-variant">Connects this register to the Main Station using LAN first, the token-gated uj-peer proxy second, and Cloudflare only after you approve it. Cloudflare works over the internet and is slower.</p>
           </div>
-          <div style="display:flex; gap:8px;">
+          <div style="display:flex; gap:8px; flex-wrap:wrap; justify-content:flex-end;">
             <button id="btn-smart-auto-detect" type="button" class="btn btn-secondary" style="font-size:12px; gap:6px; flex-shrink:0; font-weight:700;">
               <span class="material-symbols-outlined" style="font-size:16px;">search</span> Auto-Detect
             </button>
             <button id="btn-smart-test" type="button" class="btn btn-secondary" style="font-size:12px; gap:6px; flex-shrink:0; font-weight:700;">
               <span class="material-symbols-outlined" style="font-size:16px;">network_check</span> Test Connection
             </button>
+            <button id="btn-smart-native-setup" type="button" class="btn btn-secondary" style="display:none; font-size:12px; gap:6px; flex-shrink:0; font-weight:700;">
+              <span class="material-symbols-outlined" style="font-size:16px;">settings_ethernet</span> Server Setup
+            </button>
           </div>
         </div>
 
         <div id="diag-smart-station-card" style="margin-top:16px; padding:16px; background:var(--color-surface-container-low); border:1.5px solid var(--color-surface-container-high); border-radius:12px;">
-          <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px;">
+          <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:16px;">
             <div>
-              <label style="display:block; font-size:11px; font-weight:800; text-transform:uppercase; letter-spacing:0.04em; color:var(--color-on-surface-variant); margin-bottom:6px;">LAN Station Address (Local Network)</label>
-              <input id="diag-smart-input-lan" type="text" placeholder="e.g. http://192.168.137.171:8080 or http://127.0.0.1:8083" style="width:100%; box-sizing:border-box; font-family:var(--font-mono); font-size:12px; padding:8px 12px; background:var(--color-surface-container); border:1px solid var(--color-surface-container-highest); border-radius:8px; color:var(--color-on-surface);" />
+              <label style="display:block; font-size:11px; font-weight:800; text-transform:uppercase; letter-spacing:0.04em; color:var(--color-on-surface-variant); margin-bottom:6px;">1. LAN Station Address (Preferred)</label>
+              <input id="diag-smart-input-lan" type="text" placeholder="e.g. http://192.168.137.171:8080" style="width:100%; box-sizing:border-box; font-family:var(--font-mono); font-size:12px; padding:8px 12px; background:var(--color-surface-container); border:1px solid var(--color-surface-container-highest); border-radius:8px; color:var(--color-on-surface);" />
               <div style="font-size:11px; color:var(--color-on-surface-variant); margin-top:4px;">Direct local subnet IP for instant order syncing and printing.</div>
             </div>
             <div>
-              <label style="display:block; font-size:11px; font-weight:800; text-transform:uppercase; letter-spacing:0.04em; color:var(--color-on-surface-variant); margin-bottom:6px;">Cloudflare Tunnel / Remote Link (Fallback)</label>
-              <input id="diag-smart-input-tunnel" type="text" placeholder="e.g. https://xxxx.trycloudflare.com or http://192.168.137.171:8083/?token=demo-token" style="width:100%; box-sizing:border-box; font-family:var(--font-mono); font-size:12px; padding:8px 12px; background:var(--color-surface-container); border:1px solid var(--color-surface-container-highest); border-radius:8px; color:var(--color-on-surface);" />
-              <div style="font-size:11px; color:var(--color-on-surface-variant); margin-top:4px;">Encrypted tunnel link when operating off-premises or over mobile hotspot.</div>
+              <label style="display:block; font-size:11px; font-weight:800; text-transform:uppercase; letter-spacing:0.04em; color:var(--color-on-surface-variant); margin-bottom:6px;">2. uj-peer Link (LAN Fallback)</label>
+              <input id="diag-smart-input-peer" type="text" placeholder="e.g. http://192.168.137.171:8083/?token=demo-token" style="width:100%; box-sizing:border-box; font-family:var(--font-mono); font-size:12px; padding:8px 12px; background:var(--color-surface-container); border:1px solid var(--color-surface-container-highest); border-radius:8px; color:var(--color-on-surface);" />
+              <div style="font-size:11px; color:var(--color-on-surface-variant); margin-top:4px;">LAN-only token-gated peer proxy. Keep the full <code>?token=</code> link.</div>
+            </div>
+            <div>
+              <label style="display:block; font-size:11px; font-weight:800; text-transform:uppercase; letter-spacing:0.04em; color:var(--color-on-surface-variant); margin-bottom:6px;">3. Cloudflare Tunnel (Internet Fallback)</label>
+              <input id="diag-smart-input-tunnel" type="text" placeholder="e.g. https://xxxx.trycloudflare.com" style="width:100%; box-sizing:border-box; font-family:var(--font-mono); font-size:12px; padding:8px 12px; background:var(--color-surface-container); border:1px solid var(--color-surface-container-highest); border-radius:8px; color:var(--color-on-surface);" />
+              <div style="font-size:11px; color:var(--color-on-surface-variant); margin-top:4px;">Never selected automatically. You are asked before the client uses it.</div>
             </div>
           </div>
+          <div id="diag-smart-native-hint" style="display:none; margin-top:12px; font-size:11px; color:var(--color-on-surface-variant);"></div>
 
           <div style="display:flex; justify-content:space-between; align-items:center; margin-top:16px; padding-top:14px; border-top:1px solid var(--color-surface-container-high); flex-wrap:wrap; gap:12px;">
             <div style="display:flex; align-items:center; gap:12px;">
@@ -2060,7 +2478,7 @@ function bindShellEvents(el) {
         sessionStorage.setItem('rms_settings_active_tab', activeTab);
         history.replaceState(null, '', `#/settings?tab=${activeTab}`);
         localStorage.setItem('rms_current_route', `settings?tab=${activeTab}`);
-      } catch (_) {}
+      } catch (_) { }
       renderTabPanel(el, activeTab);
     };
   });
@@ -2092,9 +2510,7 @@ function bindShellEvents(el) {
         saveBtn.innerHTML = origHtml;
       }
     };
-  }
-
-  // Reset button
+  }    // Reset button
   const resetBtn = el.querySelector('#btn-reset-settings');
   if (resetBtn) {
     resetBtn.onclick = async (e) => {
@@ -2109,6 +2525,15 @@ function bindShellEvents(el) {
 }
 
 function bindTabEvents(el, tab) {
+  if (tab !== 'diagnostics' && diagCleanup) {
+    diagCleanup();
+    diagCleanup = null;
+  }
+
+  if (tab === 'charges') {
+    bindChargesTabEvents(el);
+  }
+
   // General tab workspace switcher
   el.querySelectorAll('.general-ws-tab-btn').forEach(btn => {
     btn.onclick = () => {
@@ -2321,8 +2746,8 @@ function bindTabEvents(el, tab) {
   });
 
   // Remove entries. Only a locally uploaded file is deleted from disk too —
-// a linked image is not ours to delete, and deleting its bytes would be
-// destroying something that lives on a third-party host.
+  // a linked image is not ours to delete, and deleting its bytes would be
+  // destroying something that lives on a third-party host.
   el.querySelectorAll('.cfd-remove-image').forEach(btn => {
     btn.addEventListener('click', async () => {
       const id = btn.dataset.imageId;
@@ -2572,7 +2997,7 @@ function bindTabEvents(el, tab) {
         });
       });
       list.querySelectorAll('.btn-printer-edit').forEach(btn => {
-        btn.addEventListener('click', () => { 
+        btn.addEventListener('click', () => {
           if (isEditModalOpen || btn.disabled) return;
           const id = btn.dataset.id;
           const p = settingsStore._dbPrinters.find(pr => pr.id === id);
@@ -2615,7 +3040,7 @@ function bindTabEvents(el, tab) {
     const mappings = hardware.exclusivePrinters || {};
 
     const workspaces = ['RESTAURANT', 'BAR_GRILL'].filter(ws => filter === 'ALL' || ws === filter);
-    
+
     let html = '';
     workspaces.forEach(ws => {
       const mappedPrinters = mappings[ws] || [];
@@ -2689,7 +3114,7 @@ function bindTabEvents(el, tab) {
     });
 
     container.querySelectorAll('.btn-printer-edit').forEach(btn => {
-      btn.addEventListener('click', () => { 
+      btn.addEventListener('click', () => {
         const id = btn.dataset.id;
         const p = settingsStore._dbPrinters.find(pr => pr.id === id);
         if (p) openPrinterModal(p);
@@ -2702,7 +3127,7 @@ function bindTabEvents(el, tab) {
         const ws = btn.dataset.ws;
         const currentHardware = settingsStore.getHardware();
         const currentMappings = currentHardware.exclusivePrinters || {};
-        
+
         if (currentMappings[ws]) {
           currentMappings[ws] = currentMappings[ws].filter(pid => pid !== id);
           settingsStore.updateHardware({ exclusivePrinters: currentMappings });
@@ -2719,7 +3144,7 @@ function bindTabEvents(el, tab) {
 
     const printers = settingsStore._dbPrinters || [];
     const workspaces = ['RESTAURANT', 'BAR_GRILL'].filter(ws => filter === 'ALL' || ws === filter);
-    
+
     let html = '';
     workspaces.forEach(ws => {
       const mappedPrinters = printers.filter(p => p.workspace_id === ws && p.role === 'GRILL');
@@ -2794,7 +3219,7 @@ function bindTabEvents(el, tab) {
     });
 
     container.querySelectorAll('.btn-printer-edit').forEach(btn => {
-      btn.addEventListener('click', () => { 
+      btn.addEventListener('click', () => {
         const id = btn.dataset.id;
         const p = settingsStore._dbPrinters.find(pr => pr.id === id);
         if (p) openPrinterModal(p);
@@ -2823,6 +3248,8 @@ function bindTabEvents(el, tab) {
     const mappedIds = currentMappings[workspace] || [];
 
     const modal = document.createElement('div');
+    modal.className = 'modal-overlay';
+    modal.setAttribute('role', 'dialog');
     modal.style.cssText = 'position:fixed; inset:0; background:rgba(0,0,0,0.6); z-index:9999; display:flex; align-items:center; justify-content:center;';
     modal.innerHTML = `
       <div style="background:var(--color-surface); border-radius:16px; padding:24px; width:440px; max-width:95vw; display:flex; flex-direction:column; gap:16px;">
@@ -2850,9 +3277,10 @@ function bindTabEvents(el, tab) {
     `;
 
     document.body.appendChild(modal);
+    requestAnimationFrame(() => (modal.querySelector('#pm-name') || modal.querySelector('input, button'))?.focus());
 
     modal.querySelector('#btn-cancel-assign').addEventListener('click', () => modal.remove());
-    
+
     modal.querySelector('#btn-save-assign').addEventListener('click', async () => {
       const selectedIds = Array.from(modal.querySelectorAll('.exclusive-printer-cb:checked')).map(cb => cb.value);
       currentMappings[workspace] = selectedIds;
@@ -2874,7 +3302,7 @@ function bindTabEvents(el, tab) {
     loadConfiguredPrinters(currentPrinterFilter);
     renderExclusivePrinterRouting(currentPrinterFilter);
     renderGrillPrinterRouting(currentPrinterFilter);
-    
+
     // Toggle Assign Printer button visibility based on "All" tab edge case
     const assignBtn = el.querySelector('#btn-add-exclusive-printer');
     if (assignBtn) {
@@ -2908,7 +3336,7 @@ function bindTabEvents(el, tab) {
     activeEditPrinter = null;
     openPrinterModal(null);
   });
-  
+
   // Assign Exclusive Printer button
   el.querySelector('#btn-add-exclusive-printer')?.addEventListener('click', () => {
     if (currentPrinterFilter !== 'ALL') {
@@ -2929,6 +3357,8 @@ function bindTabEvents(el, tab) {
     const mappedIds = printers.filter(p => p.role === 'GRILL').map(p => p.id);
 
     const modal = document.createElement('div');
+    modal.className = 'modal-overlay';
+    modal.setAttribute('role', 'dialog');
     modal.style.cssText = 'position:fixed; inset:0; background:rgba(0,0,0,0.6); z-index:9999; display:flex; align-items:center; justify-content:center;';
     modal.innerHTML = `
       <div style="background:var(--color-surface); border-radius:16px; padding:24px; width:440px; max-width:95vw; display:flex; flex-direction:column; gap:16px;">
@@ -2957,16 +3387,17 @@ function bindTabEvents(el, tab) {
     `;
 
     document.body.appendChild(modal);
+    requestAnimationFrame(() => (modal.querySelector('#pm-name') || modal.querySelector('input, button'))?.focus());
 
     modal.querySelector('#btn-cancel-assign-grill').addEventListener('click', () => modal.remove());
-    
+
     modal.querySelector('#btn-save-assign-grill').addEventListener('click', async () => {
       const selectedIds = Array.from(modal.querySelectorAll('.grill-printer-cb:checked')).map(cb => cb.value);
-      
+
       const saveBtn = modal.querySelector('#btn-save-assign-grill');
       saveBtn.disabled = true;
       saveBtn.textContent = 'Saving...';
-      
+
       try {
         const promises = printers.map(async p => {
           const shouldBeGrill = selectedIds.includes(p.id);
@@ -3003,11 +3434,13 @@ function bindTabEvents(el, tab) {
     const isEdit = !!existing;
     const globalWs = getWorkspaceId() || 'ALL';
     const p = existing || { id: '', workspace_id: globalWs === 'ALL' ? 'RESTAURANT' : globalWs, name: '', transport: 'WIFI', address: '', port: 9100, is_default: false, enabled: true, proxy_client_id: '' };
-    
+
     let proxyClients = [];
 
     const modal = document.createElement('div');
     modal.id = 'printer-config-modal';
+    modal.className = 'modal-overlay';
+    modal.setAttribute('role', 'dialog');
     modal.style.cssText = 'position:fixed; inset:0; background:rgba(0,0,0,0.6); z-index:9999; display:flex; align-items:center; justify-content:center;';
     modal.innerHTML = `
       <div style="background:var(--color-surface); border-radius:16px; padding:24px; width:440px; max-width:95vw; display:flex; flex-direction:column; gap:16px;">
@@ -3073,6 +3506,7 @@ function bindTabEvents(el, tab) {
         </div>
       </div>`;
     document.body.appendChild(modal);
+    requestAnimationFrame(() => (modal.querySelector('#pm-name') || modal.querySelector('input, button'))?.focus());
 
     apiFetch('/api/v1/printers/discover').then(disc => {
       proxyClients = disc?.proxy_clients || [];
@@ -3081,7 +3515,7 @@ function bindTabEvents(el, tab) {
         if (proxyClients.length === 0) {
           proxySelect.innerHTML = '<option value="">No proxy clients connected</option>';
         } else {
-          proxySelect.innerHTML = proxyClients.map(c => 
+          proxySelect.innerHTML = proxyClients.map(c =>
             `<option value="${escapeHtml(c.client_id)}" ${p.proxy_client_id === c.client_id ? 'selected' : ''}>${escapeHtml(c.client_name)} (${escapeHtml(c.client_id)})</option>`
           ).join('');
         }
@@ -3190,7 +3624,7 @@ async function loadProxyClients(el) {
   const container = el.querySelector('#proxy-clients-container');
   if (!container) return;
   container.innerHTML = `<p style="font-size:12px; color:var(--color-on-surface-variant); text-align:center;">Loading proxy clients...</p>`;
-  
+
   try {
     const proxies = await apiFetch('/api/v1/hardware/proxies') || [];
     if (proxies.length === 0) {
@@ -3223,7 +3657,7 @@ async function loadProxyClients(el) {
         const id = btn.dataset.id;
         const ok = await showConfirm(`Forget proxy client "${id}"? Printers associated with it will lose their target connection.`, e.currentTarget, { danger: true, okLabel: 'Forget' });
         if (!ok) return;
-        
+
         try {
           const res = await fetch(`/api/v1/hardware/proxies/${id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${getToken()}` } });
           if (!res.ok) throw new Error('Failed to delete proxy');
@@ -3267,7 +3701,7 @@ function collectGeneralFormData(el, targetWorkspace = currentGeneralWorkspace())
   const logoUrl = el.querySelector('#settings-business-logo')?.value;
   const localUrl = el.querySelector('#settings-local-url')?.value;
   const remoteUrl = el.querySelector('#settings-remote-url')?.value;
-  
+
   const bankName = el.querySelector('#settings-bank-name')?.value;
   const accountName = el.querySelector('#settings-bank-account-name')?.value;
   const accountNumber = el.querySelector('#settings-bank-account-number')?.value;
@@ -3285,7 +3719,7 @@ function collectGeneralFormData(el, targetWorkspace = currentGeneralWorkspace())
   // Workspace scoped settings: Business Name, Phone, Email, Bank Name, Account Name, Account Number, Business Logo
   if (targetWorkspace && targetWorkspace !== 'ALL') {
     if (bName !== undefined || phone !== undefined || email !== undefined || logoUrl !== undefined ||
-        bankName !== undefined || accountName !== undefined || accountNumber !== undefined) {
+      bankName !== undefined || accountName !== undefined || accountNumber !== undefined) {
       settingsStore.updateGeneralForWorkspace(targetWorkspace, {
         ...(bName !== undefined && { businessName: bName.trim() }),
         ...(phone !== undefined && { phone: phone.trim() }),
@@ -3437,17 +3871,16 @@ function applyToggleChange(id, value) {
   }
 }
 
-/** Subscribe to WS diagnostics events to auto-refresh the panel */
-let diagUnsub = null;
-function subscribeToDiagnostics(el) {
-  if (diagUnsub) diagUnsub();
-  diagUnsub = ws.on('__diagnostics', () => {
-    if (activeTab === 'diagnostics') renderCurrentView(el);
-  });
-}
-
 function bindDiagnosticsEvents(el) {
   if (activeTab !== 'diagnostics') return;
+
+  // The panel is rebuilt often. Never leave old ws handlers attached: they
+  // retained stale DOM and made repeated Diagnostics visits progressively
+  // heavier (and risked touching a destroyed WebView renderer).
+  if (diagCleanup) {
+    diagCleanup();
+    diagCleanup = null;
+  }
 
   // Real-time WebSocket connection state observer
   const updateDiagLiveBadge = (d) => {
@@ -3465,9 +3898,15 @@ function bindDiagnosticsEvents(el) {
     if (subtext) subtext.textContent = `WebSocket · ${diag.connectedAt ? formatTimeAgo(diag.connectedAt) : 'Not connected'}`;
     if (latency) latency.textContent = diag.latencyMs !== null ? `${diag.latencyMs}ms` : '—';
   };
-  ws.on('__diagnostics', updateDiagLiveBadge);
-  ws.on('__connected', updateDiagLiveBadge);
-  ws.on('__disconnected', updateDiagLiveBadge);
+  const onDiagEvent = (d) => updateDiagLiveBadge(d);
+  ws.on('__diagnostics', onDiagEvent);
+  ws.on('__connected', onDiagEvent);
+  ws.on('__disconnected', onDiagEvent);
+  diagCleanup = () => {
+    ws.off('__diagnostics', onDiagEvent);
+    ws.off('__connected', onDiagEvent);
+    ws.off('__disconnected', onDiagEvent);
+  };
   updateDiagLiveBadge();
 
   // Force Reconnect
@@ -3578,7 +4017,7 @@ function bindDiagnosticsEvents(el) {
     const inputConfirm = el.querySelector('#danger-wipe-confirm-text');
     const inputPin = el.querySelector('#danger-wipe-pin');
     const btnExecute = el.querySelector('#danger-modal-execute');
-    
+
     if (modal) {
       if (inputConfirm) inputConfirm.value = '';
       if (inputPin) inputPin.value = '';
@@ -3603,7 +4042,7 @@ function bindDiagnosticsEvents(el) {
     const inputConfirm = el.querySelector('#danger-wipe-confirm-text');
     const inputPin = el.querySelector('#danger-wipe-pin');
     const btnExecute = el.querySelector('#danger-modal-execute');
-    
+
     if (inputConfirm && inputPin && btnExecute) {
       if (inputConfirm.value.toUpperCase() === 'WIPE-ALL-DATA' && inputPin.value.trim() !== '') {
         btnExecute.disabled = false;
@@ -3630,12 +4069,6 @@ function bindDiagnosticsEvents(el) {
     // Get the current active workspace — we only wipe that specific workspace
     const workspaceId = typeof getWorkspaceId === 'function' ? getWorkspaceId() : '';
     const wsUpper = (workspaceId || '').toUpperCase().trim();
-
-    // Block if the user is in the "All" consolidated view
-    if (!wsUpper || wsUpper === 'ALL') {
-      showToast('Cannot wipe in "All" view. Switch to a specific workspace first.', 'error');
-      return;
-    }
 
     // Temporarily disconnect the WebSocket so in-flight updates don't repopulate local state
     let wsClient = null;
@@ -3678,7 +4111,7 @@ function bindDiagnosticsEvents(el) {
       const id = 'step-' + Date.now() + Math.floor(Math.random() * 1000);
       let icon = 'hourglass_empty';
       let color = 'var(--color-on-surface-variant)';
-      
+
       if (type === 'progress') { icon = 'sync'; color = '#FFB703'; }
       if (type === 'complete') { icon = 'check_circle'; color = '#4BDCA1'; }
       if (type === 'error') { icon = 'error'; color = '#ffb4ab'; }
@@ -3696,13 +4129,14 @@ function bindDiagnosticsEvents(el) {
     let currentStepId = null;
 
     try {
-      showToast(`Wiping ${wsUpper} workspace data…`, 'info');
+      const wsLabel = (!wsUpper || wsUpper === 'ALL') ? 'ALL workspaces' : `${wsUpper} workspace`;
+      showToast(`Wiping ${wsLabel} data…`, 'info');
 
       // Fetch the NDJSON stream directly (bypassing apiFetch to read the raw body stream)
-      const token = safeGetStorage('rms_token');
+      const token = getToken();
       const response = await fetch('/api/v1/diagnostics/factory-reset', {
         method: 'POST',
-        headers: { 
+        headers: {
           'Content-Type': 'application/json',
           ...(token ? { 'Authorization': `Bearer ${token}` } : {})
         },
@@ -3711,7 +4145,7 @@ function bindDiagnosticsEvents(el) {
 
       if (!response.ok) {
         let errStr = 'Network error';
-        try { const errData = await response.json(); errStr = errData.error || errStr; } catch(e){}
+        try { const errData = await response.json(); errStr = errData.error || errStr; } catch (e) { }
         throw new Error(errStr);
       }
 
@@ -3731,7 +4165,7 @@ function bindDiagnosticsEvents(el) {
           if (!line.trim()) continue;
           try {
             const data = JSON.parse(line);
-            
+
             // Mark previous step as complete if this is a new progress step
             if (currentStepId && data.status !== 'error') {
               const prevEl = document.getElementById(currentStepId);
@@ -3758,22 +4192,148 @@ function bindDiagnosticsEvents(el) {
               throw new Error(data.message);
             } else if (data.status === 'complete') {
               appendChecklistItem(data.message, 'complete');
-              
-              // Cleanup local state
-              const { posStore } = await import('../posStore.js');
-              if (posStore && typeof posStore.clearAll === 'function') posStore.clearAll();
-              
+
+              // 1. Cleanup POS store (active carts, drafts, and held orders)
+              try {
+                const { posStore } = await import('../posStore.js');
+                if (posStore && typeof posStore.clearAll === 'function') posStore.clearAll();
+              } catch (_) { }
+
+              // 2. Clear Notifications for wiped workspace
+              try {
+                const { notificationStore } = await import('../notificationStore.js');
+                if (notificationStore && typeof notificationStore.clearWorkspace === 'function') {
+                  notificationStore.clearWorkspace(wsUpper || 'ALL');
+                }
+              } catch (_) { }
+
+              // 3. Reset Tables in TableStore to AVAILABLE
+              try {
+                const { tableStore } = await import('../tableStore.js');
+                if (tableStore && typeof tableStore.resetWorkspaceTables === 'function') {
+                  tableStore.resetWorkspaceTables(wsUpper || 'ALL');
+                }
+              } catch (_) { }
+
+              // 3b. Clear transactions for wiped workspace
+              try {
+                const { transactionStore } = await import('../transactionStore.js');
+                if (transactionStore) {
+                  if (!wsUpper || wsUpper === 'ALL') {
+                    if (typeof transactionStore.clearAll === 'function') transactionStore.clearAll();
+                  } else {
+                    if (typeof transactionStore.clearWorkspace === 'function') transactionStore.clearWorkspace(wsUpper);
+                  }
+                }
+              } catch (_) { }
+
+              // 3c. Reset dashboard metrics
+              try {
+                const { dashboardStore } = await import('../dashboardStore.js');
+                if (dashboardStore && typeof dashboardStore.reset === 'function') dashboardStore.reset();
+              } catch (_) { }
+
+              // 3d. Clear KDS tickets for wiped workspace
+              try {
+                const { kdsStore } = await import('../kdsStore.js');
+                if (kdsStore) {
+                  if (!wsUpper || wsUpper === 'ALL') {
+                    if (typeof kdsStore.clearAll === 'function') kdsStore.clearAll();
+                    else if (typeof kdsStore.clearWorkspace === 'function') kdsStore.clearWorkspace('ALL');
+                  } else {
+                    if (typeof kdsStore.clearWorkspace === 'function') kdsStore.clearWorkspace(wsUpper);
+                  }
+                }
+              } catch (_) { }
+
+              // 3e. Clear Z-report audit state
+              try {
+                const { auditStore } = await import('../auditStore.js');
+                if (auditStore && typeof auditStore.clearWorkspace === 'function') {
+                  auditStore.clearWorkspace(wsUpper || 'ALL');
+                }
+              } catch (_) { }
+
+              // 3f. Clear staff operational data and zero all shift sales
+              try {
+                const { staffStore } = await import('../staffStore.js');
+                if (staffStore) {
+                  if (typeof staffStore.clearOperationalData === 'function') {
+                    staffStore.clearOperationalData(wsUpper || 'ALL');
+                  }
+                  if (typeof staffStore.resetAllShiftSales === 'function') {
+                    staffStore.resetAllShiftSales();
+                  }
+                  // Write clean state to local storage key
+                  try {
+                    safeSetStorage('rms_staff_data_v2', JSON.stringify(staffStore.getState()));
+                  } catch (_) {}
+                }
+              } catch (_) { }
+
+              // 3g. Clear print queue
+              try {
+                const { printQueueStore } = await import('../printQueueStore.js');
+                if (printQueueStore && typeof printQueueStore.clearWorkspace === 'function') {
+                  printQueueStore.clearWorkspace(wsUpper || 'ALL');
+                }
+              } catch (_) { }
+
+              // 3h. Clear refund outbox
+              try {
+                const { clearRefundQueue } = await import('../refundOutbox.js');
+                if (typeof clearRefundQueue === 'function') clearRefundQueue(wsUpper || 'ALL');
+              } catch (_) { }
+
+              // 3i. Clear enterprise audit log
+              try {
+                const { auditLogStore } = await import('../utils/auditLogStore.js');
+                if (auditLogStore && typeof auditLogStore.clearAll === 'function') auditLogStore.clearAll();
+              } catch (_) { }
+
+              // 4. Thoroughly clean all workspace-, shift-, held-order-, and ticket-related keys
               const keysToRemove = [];
+              const wsLower = (wsUpper || '').toLowerCase();
               for (let i = 0; i < localStorage.length; i++) {
                 const k = localStorage.key(i);
-                if (k && k.toLowerCase().includes(wsUpper.toLowerCase())) keysToRemove.push(k);
+                if (k && (
+                  (!wsLower || wsLower === 'all' || k.toLowerCase().includes(wsLower)) ||
+                  k.includes('shift') || k.includes('held') ||
+                  k.includes('pos_state') || k.includes('pos_data') ||
+                  k.includes('roster') || k.includes('ticket'))) {
+                  keysToRemove.push(k);
+                }
               }
               keysToRemove.forEach(k => safeRemoveStorage(k));
-              
+
               safeRemoveStorage('rms_kds_tickets');
+              safeRemoveStorage('rms_notifications_persist');
+              safeRemoveStorage('rms_pos_held_orders');
+              safeRemoveStorage('rms_pos_state');
+              safeRemoveStorage('rms_pos_data');
+              safeRemoveStorage('rms_active_shift');
+              safeRemoveStorage('rms_current_shift');
+              safeRemoveStorage('rms_transactions');
+              safeRemoveStorage('rms_transactions_queue');
+              safeRemoveStorage('rms_refund_outbox');
+              safeRemoveStorage('rms_dashboard_analytics');
+              safeRemoveStorage('rms_audit_state_RESTAURANT');
+              safeRemoveStorage('rms_audit_state_BAR_GRILL');
+              safeRemoveStorage('rms_audit_state_ALL');
+              safeRemoveStorage('rms_staff_audit_log');
+              safeRemoveStorage(`register_shift_state_${wsUpper}`);
+              safeRemoveStorage('register_shift_state_RESTAURANT');
+              safeRemoveStorage('register_shift_state_BAR_GRILL');
 
               showToast(data.message, 'success');
-              
+
+              // Reconnect WebSocket before reload so other tabs receive the wipe broadcast
+              try {
+                if (wsClient && typeof wsClient.reconnect === 'function') {
+                  wsClient.reconnect();
+                }
+              } catch (_) {}
+
               setTimeout(() => {
                 window.location.reload();
               }, 1200);
@@ -3812,7 +4372,7 @@ function bindDiagnosticsEvents(el) {
       if (res.success) {
         settingsStore.state.global.cloud_sync_enabled = isEnabled;
         showToast(`Cloud Sync ${isEnabled ? 'Enabled' : 'Disabled'}`, 'success');
-        
+
         // Toggle the Sync Now button state
         const btnSyncNow = el.querySelector('#settings-btn-sync-now');
         if (btnSyncNow) {
@@ -3977,10 +4537,275 @@ async function loadSmartStationStatus(el) {
   const badgeDot = el.querySelector('#diag-smart-badge-dot');
   const badgeText = el.querySelector('#diag-smart-badge-text');
   const inputLan = el.querySelector('#diag-smart-input-lan');
+  const inputPeer = el.querySelector('#diag-smart-input-peer');
   const inputTunnel = el.querySelector('#diag-smart-input-tunnel');
   const inputName = el.querySelector('#diag-smart-input-name');
   const activeEndpoint = el.querySelector('#diag-smart-active-endpoint');
   const feedback = el.querySelector('#diag-smart-feedback');
+  const nativeHint = el.querySelector('#diag-smart-native-hint');
+  const autoBtn = el.querySelector('#btn-smart-auto-detect');
+  const testBtn = el.querySelector('#btn-smart-test');
+  const saveBtn = el.querySelector('#btn-smart-save-connect');
+  const nativeSetupBtn = el.querySelector('#btn-smart-native-setup');
+
+  const setBadge = (text, color, bg, fg, border) => {
+    if (badgeDot) badgeDot.style.background = color;
+    if (badgeText) badgeText.textContent = text;
+    if (badge) {
+      badge.style.background = bg;
+      badge.style.color = fg;
+      badge.style.borderColor = border;
+    }
+  };
+  const showFeedback = (html, kind = 'info') => {
+    if (!feedback) return;
+    feedback.style.display = 'block';
+    if (kind === 'success') {
+      feedback.style.background = 'rgba(34, 197, 94, 0.12)';
+      feedback.style.color = '#22c55e';
+    } else if (kind === 'error') {
+      feedback.style.background = 'rgba(239, 68, 68, 0.12)';
+      feedback.style.color = '#f87171';
+    } else {
+      feedback.style.background = 'rgba(56, 189, 248, 0.12)';
+      feedback.style.color = '#38bdf8';
+    }
+    feedback.innerHTML = html;
+  };
+  const setModeBadge = (mode, cloudflareAvailable, approved) => {
+    if (mode === 'LAN') {
+      setBadge('Main Station (LAN)', '#22c55e', 'rgba(34, 197, 94, 0.15)', '#4ade80', 'rgba(34, 197, 94, 0.4)');
+    } else if (mode === 'PEER') {
+      setBadge('Main Station (uj-peer)', '#a78bfa', 'rgba(167, 139, 250, 0.15)', '#c4b5fd', 'rgba(167, 139, 250, 0.4)');
+    } else if (mode === 'TUNNEL') {
+      setBadge('Main Station (Cloudflare)', '#38bdf8', 'rgba(56, 189, 248, 0.15)', '#38bdf8', 'rgba(56, 189, 248, 0.4)');
+    } else if (cloudflareAvailable && !approved) {
+      setBadge('Cloudflare needs approval', '#f59e0b', 'rgba(245, 158, 11, 0.15)', '#fbbf24', 'rgba(245, 158, 11, 0.4)');
+    } else {
+      setBadge('Station Offline', '#ef4444', 'rgba(239, 68, 68, 0.15)', '#f87171', 'rgba(239, 68, 68, 0.4)');
+    }
+  };
+
+  // Android APK: the three links are editable here and persisted by the
+  // native bridge. The same Save & Connect / Auto-Detect / Test flow as the
+  // Windows client keeps the two UIs familiar, while route arbitration stays
+  // native (LAN > uj-peer > approved Cloudflare).
+  const nativeBridge = window.RMSNativeBridge;
+  if (nativeBridge && typeof nativeBridge.getNativeConnectionInfo === 'function') {
+    let info = {};
+    let infoError = '';
+    try {
+      info = JSON.parse(nativeBridge.getNativeConnectionInfo() || '{}');
+    } catch (err) {
+      infoError = err?.message || String(err);
+    }
+
+    const displayUrl = (raw) => {
+      try {
+        const parsed = new URL(raw);
+        parsed.searchParams.delete('token');
+        return parsed.toString();
+      } catch (_) {
+        return raw || '';
+      }
+    };
+
+    if (inputLan) { inputLan.value = info.lan_url || ''; inputLan.readOnly = false; }
+    if (inputPeer) { inputPeer.value = info.peer_url || ''; inputPeer.readOnly = false; }
+    if (inputTunnel) { inputTunnel.value = info.cloudflare_url || ''; inputTunnel.readOnly = false; }
+    if (inputName) { inputName.value = info.client_name || 'Android Smart POS'; inputName.readOnly = true; }
+    setModeBadge(info.mode || '', false, info.mode === 'TUNNEL');
+    if (activeEndpoint) {
+      activeEndpoint.textContent = info.active_url
+        ? `Active: ${displayUrl(info.active_url)}`
+        : 'No active route';
+    }
+    if (testBtn) testBtn.style.display = '';
+    if (nativeHint) {
+      nativeHint.style.display = 'block';
+      nativeHint.innerHTML = 'Android app: edit any of the three links and tap <b>Save &amp; Connect</b>. The app checks LAN first, then uj-peer, then asks before using Cloudflare. The active route never changes mid-session without a successful health check.';
+    }
+
+    const readFields = () => ({
+      lan: (inputLan?.value || '').trim(),
+      peer: (inputPeer?.value || '').trim(),
+      tunnel: (inputTunnel?.value || '').trim()
+    });
+    const renderTestResults = (testData) => {
+      if (!feedback) return;
+      let msg = '';
+      if (testData.lan && testData.lan.ok) {
+        msg += `<div style="color:#22c55e;">✓ LAN (${escapeHtml(testData.lan.url || '')}): Connected (${testData.lan.latency_ms}ms)</div>`;
+      } else {
+        msg += `<div style="color:#f87171;">✗ LAN: ${escapeHtml(testData.lan?.error || 'Unavailable')}</div>`;
+      }
+      if (testData.peer && testData.peer.ok) {
+        msg += `<div style="color:#c4b5fd; margin-top:4px;">✓ uj-peer: Connected (${testData.peer.latency_ms}ms)</div>`;
+      } else {
+        msg += `<div style="color:#94a3b8; margin-top:4px;">- uj-peer: ${escapeHtml(testData.peer?.error || 'No peer configured')}</div>`;
+      }
+      if (testData.tunnel && testData.tunnel.ok) {
+        const approval = testData.cloudflare_requires_confirmation ? ' — approval required before use' : '';
+        msg += `<div style="color:#38bdf8; margin-top:4px;">✓ Cloudflare: Connected (${testData.tunnel.latency_ms}ms)${approval}</div>`;
+      } else {
+        msg += `<div style="color:#94a3b8; margin-top:4px;">- Cloudflare: ${escapeHtml(testData.tunnel?.error || 'No tunnel configured')}</div>`;
+      }
+      feedback.style.display = 'block';
+      feedback.style.background = 'var(--color-surface-container-high)';
+      feedback.style.color = 'var(--color-on-surface)';
+      feedback.innerHTML = msg;
+    };
+
+    // A native background discovery only refreshes the three saved links; it
+    // deliberately does not switch a healthy active route.
+    window.__rmsNativeLinksUpdated = () => {
+      if (!el.isConnected || activeTab !== 'diagnostics') return;
+      if (autoBtn) autoBtn.disabled = false;
+      let fresh = {};
+      try {
+        fresh = JSON.parse(nativeBridge.getNativeConnectionInfo() || '{}');
+      } catch (err) {
+        showFeedback('Links refreshed, but the native connection info could not be read.', 'error');
+        return;
+      }
+      if (inputLan) inputLan.value = fresh.lan_url || '';
+      if (inputPeer) inputPeer.value = fresh.peer_url || '';
+      if (inputTunnel) inputTunnel.value = fresh.cloudflare_url || '';
+      setModeBadge(fresh.mode || '', false, fresh.mode === 'TUNNEL');
+      if (activeEndpoint) {
+        activeEndpoint.textContent = fresh.active_url
+          ? `Active: ${displayUrl(fresh.active_url)}`
+          : 'No active route';
+      }
+      showFeedback('Links refreshed from the Main Station. Review them, then tap <b>Save &amp; Connect</b>.', 'success');
+    };
+
+    window.__rmsNativeTestResult = (testData) => {
+      if (!el.isConnected || activeTab !== 'diagnostics') return;
+      if (testBtn) testBtn.disabled = false;
+      if (!testData || testData.error) {
+        showFeedback('Test failed: ' + escapeHtml(testData?.error || 'No result from the native bridge.'), 'error');
+        return;
+      }
+      renderTestResults(testData);
+    };
+
+    window.__rmsNativeConfigResult = (result) => {
+      if (!el.isConnected || activeTab !== 'diagnostics') return;
+      if (saveBtn) saveBtn.disabled = false;
+      if (result && result.ok) {
+        showFeedback('✓ ' + escapeHtml(result.message || 'Connected.'), 'success');
+      } else {
+        showFeedback('✗ ' + escapeHtml(result?.error || result?.message || 'The active connection was not changed.'), 'error');
+      }
+    };
+
+    if (nativeSetupBtn) {
+      nativeSetupBtn.style.display = 'inline-flex';
+      nativeSetupBtn.onclick = () => {
+        try {
+          if (typeof nativeBridge.openServerSetup === 'function') {
+            nativeBridge.openServerSetup();
+          } else {
+            showToast('Server setup is unavailable on this build', 'error');
+          }
+        } catch (err) {
+          showToast('Could not open server setup: ' + err.message, 'error');
+        }
+      };
+    }
+
+    if (autoBtn) {
+      autoBtn.onclick = () => {
+        if (typeof nativeBridge.refreshNativeLinks !== 'function') {
+          showFeedback('This app build cannot refresh links. Use Server Setup to update the connection.', 'error');
+          return;
+        }
+        autoBtn.disabled = true;
+        showFeedback('🔍 Scanning the local network for LAN, uj-peer, and Cloudflare links...', 'info');
+        try {
+          nativeBridge.refreshNativeLinks();
+        } catch (err) {
+          autoBtn.disabled = false;
+          showFeedback('Could not start discovery: ' + escapeHtml(err.message || String(err)), 'error');
+          return;
+        }
+        // Safety net for a bridge callback that is missed during a page swap.
+        setTimeout(() => { if (el.isConnected && autoBtn) autoBtn.disabled = false; }, 12000);
+      };
+    }
+
+    if (testBtn) {
+      testBtn.onclick = () => {
+        const fields = readFields();
+        if (!fields.lan && !fields.peer && !fields.tunnel) {
+          showFeedback('Enter at least one LAN, uj-peer, or Cloudflare link before testing.', 'error');
+          return;
+        }
+        if (fields.peer && !/[?&]token=/.test(fields.peer)) {
+          showFeedback('The uj-peer link needs its full <code>?token=...</code> access link.', 'error');
+          return;
+        }
+        if (typeof nativeBridge.testNativeConnections !== 'function') {
+          showFeedback('This app build cannot test connections. Use Save &amp; Connect instead.', 'error');
+          return;
+        }
+        testBtn.disabled = true;
+        showFeedback('⏳ Testing LAN, uj-peer, and Cloudflare endpoints...', 'info');
+        try {
+          nativeBridge.testNativeConnections(fields.lan, fields.peer, fields.tunnel);
+        } catch (err) {
+          testBtn.disabled = false;
+          showFeedback('Test failed: ' + escapeHtml(err.message || String(err)), 'error');
+          return;
+        }
+        setTimeout(() => { if (el.isConnected && testBtn) testBtn.disabled = false; }, 12000);
+      };
+    }
+
+    if (saveBtn) {
+      saveBtn.onclick = () => {
+        const fields = readFields();
+        if (!fields.lan && !fields.peer && !fields.tunnel) {
+          showFeedback('Enter at least one LAN, uj-peer, or Cloudflare link.', 'error');
+          return;
+        }
+        if (fields.peer && !/[?&]token=/.test(fields.peer)) {
+          showFeedback('The uj-peer link needs its full <code>?token=...</code> access link.', 'error');
+          return;
+        }
+        if (typeof nativeBridge.applyNativeConnectionConfig !== 'function') {
+          showFeedback('This app build cannot edit links. Use Server Setup instead.', 'error');
+          if (typeof nativeBridge.openServerSetup === 'function') nativeBridge.openServerSetup();
+          return;
+        }
+
+        saveBtn.disabled = true;
+        showFeedback('Saving the links and checking LAN → uj-peer → Cloudflare...', 'info');
+        try {
+          const result = JSON.parse(
+            nativeBridge.applyNativeConnectionConfig(fields.lan, fields.peer, fields.tunnel) || '{}'
+          );
+          if (!result.ok) {
+            saveBtn.disabled = false;
+            showFeedback(escapeHtml(result.error || 'The connection settings were rejected.'), 'error');
+            return;
+          }
+          showFeedback(escapeHtml(result.message || 'Checking the connection...'), 'info');
+          // Cloudflare consent and the reload happen in the native layer.
+          setTimeout(() => { if (el.isConnected && saveBtn) saveBtn.disabled = false; }, 15000);
+        } catch (err) {
+          saveBtn.disabled = false;
+          showFeedback('Could not apply the connection settings: ' + escapeHtml(err.message || String(err)), 'error');
+        }
+      };
+    }
+
+    if (infoError) {
+      showFeedback('Could not read the native connection info: ' + escapeHtml(infoError), 'error');
+    }
+    return;
+  }
 
   try {
     const res = await fetch('/client-api/status');
@@ -3988,96 +4813,61 @@ async function loadSmartStationStatus(el) {
     const data = await res.json();
 
     if (inputLan) inputLan.value = data.lan_url || '';
-    if (inputTunnel) inputTunnel.value = data.tunnel_url || '';
+    if (inputPeer) inputPeer.value = data.peer_url || '';
+    if (inputTunnel) inputTunnel.value = data.cloudflare_url || data.tunnel_url || '';
     if (inputName) inputName.value = data.client_name || '';
 
-    if (data.mode === 'LAN') {
-      if (badgeDot) badgeDot.style.background = '#22c55e';
-      if (badgeText) badgeText.textContent = 'Main Station (LAN)';
-      if (badge) {
-        badge.style.background = 'rgba(34, 197, 94, 0.15)';
-        badge.style.color = '#4ade80';
-        badge.style.borderColor = 'rgba(34, 197, 94, 0.4)';
-      }
-    } else if (data.mode === 'TUNNEL') {
-      if (badgeDot) badgeDot.style.background = '#38bdf8';
-      if (badgeText) badgeText.textContent = 'Main Station (Tunnel)';
-      if (badge) {
-        badge.style.background = 'rgba(56, 189, 248, 0.15)';
-        badge.style.color = '#38bdf8';
-        badge.style.borderColor = 'rgba(56, 189, 248, 0.4)';
-      }
-    } else {
-      if (badgeDot) badgeDot.style.background = '#ef4444';
-      if (badgeText) badgeText.textContent = 'Station Offline';
-      if (badge) {
-        badge.style.background = 'rgba(239, 68, 68, 0.15)';
-        badge.style.color = '#f87171';
-        badge.style.borderColor = 'rgba(239, 68, 68, 0.4)';
-      }
-    }
-
+    setModeBadge(data.mode, !!data.cloudflare_available, !!data.cloudflare_approved);
     if (activeEndpoint && data.active_url) {
       activeEndpoint.textContent = `Active: ${data.active_url}`;
     }
+    if (data.cloudflare_available && !data.cloudflare_approved) {
+      showFeedback('Cloudflare is reachable, but this client will not use it until you approve. Auto-Detect or Save & Connect with the Cloudflare link to allow it for this session.', 'info');
+    }
 
-    // Auto-Detect handler
-    el.querySelector('#btn-smart-auto-detect')?.addEventListener('click', async () => {
-      const btn = el.querySelector('#btn-smart-auto-detect');
-      if (btn) btn.disabled = true;
-      if (feedback) {
-        feedback.style.display = 'block';
-        feedback.style.background = 'rgba(56, 189, 248, 0.12)';
-        feedback.style.color = '#38bdf8';
-        feedback.innerHTML = '🔍 Scanning local network for RMS Main Station (port 8083 / 8080)...';
-      }
+    if (autoBtn) autoBtn.onclick = async () => {
+      if (autoBtn) autoBtn.disabled = true;
+      showFeedback('🔍 Scanning the local network for a Main Station (LAN, uj-peer, Cloudflare)...', 'info');
       try {
         const discRes = await fetch('/client-api/discover');
         const discData = await discRes.json();
-        if (discData.found && discData.url) {
-          if (inputLan) inputLan.value = discData.url;
-          if (feedback) {
-            feedback.style.background = 'rgba(34, 197, 94, 0.12)';
-            feedback.style.color = '#22c55e';
-            feedback.innerHTML = `✓ Found Main Station at <b>${discData.url}</b>!`;
-          }
-          showToast(`Found Main Station: ${discData.url}`, 'success');
+        let foundAny = false;
+        if (discData.lan_url) {
+          if (inputLan) inputLan.value = discData.lan_url;
+          foundAny = true;
+        }
+        if (discData.peer_url) {
+          if (inputPeer) inputPeer.value = discData.peer_url;
+          foundAny = true;
+        }
+        if (discData.cloudflare_url || discData.tunnel_url) {
+          if (inputTunnel) inputTunnel.value = discData.cloudflare_url || discData.tunnel_url;
+        }
+        if (foundAny) {
+          showFeedback('✓ Discovery updated the LAN/peer fields. Cloudflare is filled only as an option and will not be used until you save it.', 'success');
+          showToast('Main Station discovered', 'success');
         } else {
-          if (feedback) {
-            feedback.style.background = 'rgba(239, 68, 68, 0.12)';
-            feedback.style.color = '#f87171';
-            feedback.innerHTML = '✗ No Main Station detected on local subnet. Ensure Main Station is running.';
-          }
+          showFeedback('✗ No reachable Main Station found on the local subnet. Ensure the station is running.', 'error');
           showToast('No Main Station detected automatically', 'warning');
         }
       } catch (err) {
-        if (feedback) {
-          feedback.style.background = 'rgba(239, 68, 68, 0.12)';
-          feedback.style.color = '#f87171';
-          feedback.innerHTML = 'Scan error: ' + err.message;
-        }
+        showFeedback('Scan error: ' + err.message, 'error');
       } finally {
-        if (btn) btn.disabled = false;
+        if (autoBtn) autoBtn.disabled = false;
       }
-    });
+    };
 
-    // Test handler
-    el.querySelector('#btn-smart-test')?.addEventListener('click', async () => {
-      const btn = el.querySelector('#btn-smart-test');
-      if (btn) btn.disabled = true;
-      if (feedback) {
-        feedback.style.display = 'block';
-        feedback.style.background = 'rgba(56, 189, 248, 0.12)';
-        feedback.style.color = '#38bdf8';
-        feedback.innerHTML = '⏳ Testing connection to LAN & Tunnel endpoints...';
-      }
+    if (testBtn) testBtn.onclick = async () => {
+      if (testBtn) testBtn.disabled = true;
+      showFeedback('⏳ Testing LAN, uj-peer, and Cloudflare endpoints...', 'info');
       try {
         const lan = (inputLan?.value || '').trim();
+        const peer = (inputPeer?.value || '').trim();
         const tunnel = (inputTunnel?.value || '').trim();
         const testRes = await fetch('/client-api/test', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ lan_url: lan, tunnel_url: tunnel })
+          body: JSON.stringify({ lan_url: lan, peer_url: peer, tunnel_url: tunnel })
         });
         const testData = await testRes.json();
         let msg = '';
@@ -4086,76 +4876,78 @@ async function loadSmartStationStatus(el) {
         } else {
           msg += `<div style="color:#f87171;">✗ LAN: ${testData.lan?.error || 'Unavailable'}</div>`;
         }
-        if (testData.tunnel && testData.tunnel.ok) {
-          msg += `<div style="color:#38bdf8; margin-top:4px;">✓ Tunnel: Connected (${testData.tunnel.latency_ms}ms)</div>`;
+        if (testData.peer && testData.peer.ok) {
+          msg += `<div style="color:#c4b5fd; margin-top:4px;">✓ uj-peer: Connected (${testData.peer.latency_ms}ms)</div>`;
         } else {
-          msg += `<div style="color:#94a3b8; margin-top:4px;">- Tunnel: ${testData.tunnel?.error || 'No tunnel configured'}</div>`;
+          msg += `<div style="color:#94a3b8; margin-top:4px;">- uj-peer: ${testData.peer?.error || 'No peer configured'}</div>`;
+        }
+        if (testData.tunnel && testData.tunnel.ok) {
+          const approval = testData.cloudflare_requires_confirmation ? ' — approval required before use' : '';
+          msg += `<div style="color:#38bdf8; margin-top:4px;">✓ Cloudflare: Connected (${testData.tunnel.latency_ms}ms)${approval}</div>`;
+        } else {
+          msg += `<div style="color:#94a3b8; margin-top:4px;">- Cloudflare: ${testData.tunnel?.error || 'No tunnel configured'}</div>`;
         }
         if (feedback) {
           feedback.style.background = 'var(--color-surface-container-high)';
           feedback.innerHTML = msg;
         }
       } catch (err) {
-        if (feedback) {
-          feedback.style.background = 'rgba(239, 68, 68, 0.12)';
-          feedback.style.color = '#f87171';
-          feedback.innerHTML = 'Test failed: ' + err.message;
-        }
+        showFeedback('Test failed: ' + err.message, 'error');
       } finally {
-        if (btn) btn.disabled = false;
+        if (testBtn) testBtn.disabled = false;
       }
-    });
+    };
 
-    // Save & Connect handler
-    el.querySelector('#btn-smart-save-connect')?.addEventListener('click', async () => {
-      const btn = el.querySelector('#btn-smart-save-connect');
-      if (btn) btn.disabled = true;
+    if (saveBtn) saveBtn.onclick = async () => {
+      if (saveBtn) saveBtn.disabled = true;
       const lan = (inputLan?.value || '').trim();
+      const peer = (inputPeer?.value || '').trim();
       const tunnel = (inputTunnel?.value || '').trim();
       const name = (inputName?.value || '').trim();
+      let approved = !!(data && data.cloudflare_approved);
+      if (!lan && !peer && tunnel && !approved) {
+        approved = window.confirm('Cloudflare works over the internet and can be slower. Use it as the Main Station connection?');
+        if (!approved) {
+          if (saveBtn) saveBtn.disabled = false;
+          return;
+        }
+      }
 
       try {
         await fetch('/client-api/config', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ lan_url: lan, tunnel_url: tunnel, client_name: name })
+          body: JSON.stringify({
+            lan_url: lan,
+            peer_url: peer,
+            tunnel_url: tunnel,
+            client_name: name,
+            cloudflare_approved: tunnel ? approved : false
+          })
         });
         await fetch('/client-api/recheck');
         showToast('Station settings saved. Reconnecting...', 'success');
-        if (feedback) {
-          feedback.style.display = 'block';
-          feedback.style.background = 'rgba(34, 197, 94, 0.12)';
-          feedback.style.color = '#22c55e';
-          feedback.innerHTML = '✓ Saved! Establishing connection to Main Station...';
-        }
+        showFeedback('✓ Saved! Establishing the highest-priority available route...', 'success');
         setTimeout(() => loadSmartStationStatus(el), 1200);
       } catch (err) {
         showToast('Failed to save station configuration: ' + err.message, 'error');
       } finally {
-        if (btn) btn.disabled = false;
+        if (saveBtn) saveBtn.disabled = false;
       }
-    });
+    };
 
   } catch (_) {
-    // Not running inside client.exe proxy — show direct host info
-    if (section) {
-      const card = el.querySelector('#diag-smart-station-card');
-      if (badgeDot) badgeDot.style.background = '#22c55e';
-      if (badgeText) badgeText.textContent = 'Server Host / Direct';
-      if (badge) {
-        badge.style.background = 'rgba(34, 197, 94, 0.15)';
-        badge.style.color = '#4ade80';
-        badge.style.borderColor = 'rgba(34, 197, 94, 0.4)';
-      }
-      if (card) {
-        card.innerHTML = `
-          <div style="font-size:12px; color:var(--color-on-surface-variant); line-height:1.6;">
-            This instance is operating as a <b>Direct Server Host / Native Station</b>. Smart Client remote station linking applies when running the standalone RMS Smart Client (<span style="font-family:var(--font-mono); color:var(--color-on-surface);">RMS-Client.exe</span>).
-          </div>`;
-      }
-      el.querySelector('#btn-smart-auto-detect')?.remove();
-      el.querySelector('#btn-smart-test')?.remove();
+    // Native server host: this register is the Main Station itself.
+    const card = el.querySelector('#diag-smart-station-card');
+    setBadge('Server Host / Direct', '#22c55e', 'rgba(34, 197, 94, 0.15)', '#4ade80', 'rgba(34, 197, 94, 0.4)');
+    if (card) {
+      card.innerHTML = `
+        <div style="font-size:12px; color:var(--color-on-surface-variant); line-height:1.6;">
+          This instance is operating as a <b>Direct Server Host / Native Station</b>. Smart Client remote station linking applies when running the standalone RMS Smart Client (<span style="font-family:var(--font-mono); color:var(--color-on-surface);">RMS-Client.exe</span>).
+        </div>`;
     }
+    el.querySelector('#btn-smart-auto-detect')?.remove();
+    el.querySelector('#btn-smart-test')?.remove();
   }
 }
 
@@ -4285,6 +5077,15 @@ function populateSystemInfo(el) {
  */
 function detectLocalIp() {
   if (activeTab !== 'diagnostics') return Promise.resolve('N/A');
+  // Android WebView + WebRTC local-IP probing is unnecessary here and has
+  // caused renderer instability on low-end POS tablets. Use the native bridge.
+  if (window.RMSNativeBridge || /Android/i.test(navigator.userAgent || '')) {
+    try {
+      const info = JSON.parse(window.RMSNativeBridge.getNativeConnectionInfo() || '{}');
+      if (info.active_url) return Promise.resolve(new URL(info.active_url).hostname);
+    } catch (_) { }
+    return Promise.resolve('Android app');
+  }
   return new Promise((resolve) => {
     try {
       const pc = new RTCPeerConnection({ iceServers: [] });

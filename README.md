@@ -2,6 +2,8 @@
 
 A high-performance, offline-first Restaurant & Bar Management System, Point of Sale (POS), Kitchen Display System (KDS), and Multi-Entity Operations Suite built with **Go**, **Vanilla Web Technologies (HTML5/CSS3/JavaScript)**, and native Windows/Android desktop bridges.
 
+> **Hardening roadmap and external dependencies:** see [`docs/improvement.md`](docs/improvement.md) for the canonical Batch A/B/C plan, code-signing and TLS/CA requirements, signed-UI key needs, live deployment prerequisites, and the remaining risk register. Do not lose this file: it is the project’s context anchor.
+
 ---
 
 ## 🌟 Executive Overview

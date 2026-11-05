@@ -15,14 +15,20 @@ import (
 
 	"github.com/officialmsc/rms/internal/database"
 	"github.com/officialmsc/rms/internal/middleware"
+	wshub "github.com/officialmsc/rms/internal/websocket"
 )
 
 type DiagnosticHandler struct {
-	db database.DB
+	db  database.DB
+	hub *wshub.Hub
 }
 
 func NewDiagnosticHandler(db database.DB) *DiagnosticHandler {
 	return &DiagnosticHandler{db: db}
+}
+
+func (h *DiagnosticHandler) SetHub(hub *wshub.Hub) {
+	h.hub = hub
 }
 
 type factoryResetRequest struct {
@@ -42,10 +48,11 @@ func (h *DiagnosticHandler) FactoryReset(c *fiber.Ctx) error {
 	}
 
 	wsUpper := strings.ToUpper(strings.TrimSpace(req.WorkspaceID))
-	if wsUpper == "" || wsUpper == "ALL" {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-			"error": "workspace_id is required and must be a specific workspace (e.g. RESTAURANT or BAR_GRILL). Global wipes are not permitted.",
-		})
+	isGlobalWipe := wsUpper == "" || wsUpper == "ALL"
+	targets := []string{wsUpper}
+	if isGlobalWipe {
+		wsUpper = "ALL"
+		targets = []string{"RESTAURANT", "BAR_GRILL"}
 	}
 
 	c.Set("Content-Type", "application/x-ndjson")
@@ -58,6 +65,10 @@ func (h *DiagnosticHandler) FactoryReset(c *fiber.Ctx) error {
 	}
 	if val := c.Locals("sync_token"); val != nil {
 		syncTokenStr = val.(string)
+	}
+	syncEnabled := true
+	if state, ok := h.db.(interface{ SyncEnabledState() bool }); ok {
+		syncEnabled = state.SyncEnabledState()
 	}
 
 	c.Context().SetBodyStreamWriter(fasthttp.StreamWriter(func(w *bufio.Writer) {
@@ -79,55 +90,73 @@ func (h *DiagnosticHandler) FactoryReset(c *fiber.Ctx) error {
 		h.db.PauseSyncWorker()
 		defer h.db.ResumeSyncWorker()
 
-		sendEvent("progress", "Wiping data from Cloudflare (Cloud)...")
-		if syncURLStr != "" {
+		if syncURLStr != "" && syncEnabled {
+			sendEvent("progress", "Wiping data from Cloudflare (Cloud)...")
 			cloudWipeURL := fmt.Sprintf("%s/sync/wipe_workspace_data", strings.TrimRight(syncURLStr, "/"))
-			cloudBody := fmt.Sprintf(`{"workspace_id": "%s"}`, wsUpper)
+			client := &http.Client{Timeout: 15 * time.Second}
 
-			cloudReq, err := http.NewRequest("POST", cloudWipeURL, strings.NewReader(cloudBody))
-			if err != nil {
-				log.Printf("[DANGER] Failed to build cloud wipe request: %v", err)
-				sendEvent("error", "Failed to build cloud wipe request")
-				return
-			}
-			cloudReq.Header.Set("Content-Type", "application/json")
-			if syncTokenStr != "" {
-				cloudReq.Header.Set("Authorization", fmt.Sprintf("Bearer %s", syncTokenStr))
-			}
+			for _, targetWs := range targets {
+				cloudBody := fmt.Sprintf(`{"workspace_id": "%s"}`, targetWs)
+				cloudReq, err := http.NewRequest("POST", cloudWipeURL, strings.NewReader(cloudBody))
+				if err != nil {
+					log.Printf("[DANGER] Failed to build cloud wipe request for %s: %v", targetWs, err)
+					sendEvent("error", "Failed to build cloud wipe request")
+					return
+				}
+				cloudReq.Header.Set("Content-Type", "application/json")
+				if syncTokenStr != "" {
+					cloudReq.Header.Set("Authorization", fmt.Sprintf("Bearer %s", syncTokenStr))
+				}
 
-			client := &http.Client{}
-			cloudResp, err := client.Do(cloudReq)
-			if err != nil {
-				log.Printf("[DANGER] Cloud wipe network error: %v", err)
-				sendEvent("error", "Failed to clear cloud data. Local wipe aborted to prevent data repopulation.")
-				return
-			}
-			defer cloudResp.Body.Close()
-			respBody, _ := io.ReadAll(cloudResp.Body)
+				cloudResp, err := client.Do(cloudReq)
+				if err != nil {
+					log.Printf("[DANGER] Cloud wipe network error for %s: %v", targetWs, err)
+					sendEvent("error", "Failed to clear cloud data. Local wipe aborted to prevent data repopulation.")
+					return
+				}
+				respBody, _ := io.ReadAll(cloudResp.Body)
+				cloudResp.Body.Close()
 
-			if cloudResp.StatusCode < 200 || cloudResp.StatusCode >= 300 {
-				log.Printf("[DANGER] Cloud wipe rejected (status %d): %s", cloudResp.StatusCode, string(respBody))
-				sendEvent("error", fmt.Sprintf("Failed to clear cloud data (status %d). Local wipe aborted.", cloudResp.StatusCode))
-				return
+				if cloudResp.StatusCode < 200 || cloudResp.StatusCode >= 300 {
+					log.Printf("[DANGER] Cloud wipe rejected for %s (status %d): %s", targetWs, cloudResp.StatusCode, string(respBody))
+					sendEvent("error", fmt.Sprintf("Failed to clear cloud data (status %d). Local wipe aborted.", cloudResp.StatusCode))
+					return
+				}
+				log.Printf("[DANGER] Cloud wipe confirmed for workspace %s", targetWs)
 			}
-			log.Printf("[DANGER] Cloud wipe confirmed for workspace %s", wsUpper)
 		} else {
-			syncPayload := fmt.Sprintf(`{"command": "WIPE_WORKSPACE_DATA", "workspace_id": "%s"}`, wsUpper)
-			if err := h.db.EnqueueSyncOperation("wipe_workspace_data", "INSERT", syncPayload); err != nil {
-				log.Printf("[DANGER] Failed to enqueue cloud wipe: %v", err)
-				sendEvent("error", "Failed to queue cloud wipe")
-				return
+			for _, targetWs := range targets {
+				syncPayload := fmt.Sprintf(`{"command": "WIPE_WORKSPACE_DATA", "workspace_id": "%s"}`, targetWs)
+				if err := h.db.EnqueueSyncOperation("wipe_workspace_data", "INSERT", syncPayload); err != nil {
+					log.Printf("[DANGER] Failed to enqueue cloud wipe for %s: %v", targetWs, err)
+				}
 			}
 		}
 
 		sendEvent("progress", "Wiping local database...")
-		if err := h.db.WipeWorkspaceData(wsUpper); err != nil {
-			log.Printf("[DANGER] Failed to wipe local workspace data for %s: %v", wsUpper, err)
-			sendEvent("error", "Failed to wipe local database")
-			return
+		if isGlobalWipe {
+			if err := h.db.WipeLocalOperationalData(); err != nil {
+				log.Printf("[DANGER] Failed to wipe all local operational data: %v", err)
+				sendEvent("error", "Failed to wipe local database")
+				return
+			}
+		} else {
+			if err := h.db.WipeWorkspaceData(wsUpper); err != nil {
+				log.Printf("[DANGER] Failed to wipe local workspace data for %s: %v", wsUpper, err)
+				sendEvent("error", "Failed to wipe local database")
+				return
+			}
 		}
 
-		log.Printf("[DANGER] %s performed a scoped workspace wipe for workspace: %s", manager.Name, wsUpper)
+		log.Printf("[DANGER] %s performed operational data wipe for scope: %s", manager.Name, wsUpper)
+		if h.hub != nil {
+			for _, targetWs := range targets {
+				h.hub.BroadcastShiftReset(fiber.Map{"workspace_id": targetWs})
+				h.hub.BroadcastShiftFloatUpdated(fiber.Map{"workspace_id": targetWs, "status": "CLOSED", "opening_float": 0})
+			}
+			h.hub.BroadcastOrderStatusChanged(fiber.Map{"action": "WIPE", "workspace_id": wsUpper})
+			h.hub.BroadcastSettingsUpdated(fiber.Map{"action": "WIPE", "workspace_id": wsUpper})
+		}
 		sendEvent("complete", "Wipe complete.")
 	}))
 

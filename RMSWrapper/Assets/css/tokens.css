@@ -1,4 +1,4 @@
-/* ==========================================================================
+﻿/* ==========================================================================
    Design Tokens — UJ Kitchen & Bar Design System (Light & Dark Support)
    ========================================================================== */
 
@@ -158,21 +158,24 @@
   --font-primary: 'Hanken Grotesk', sans-serif;
   --font-mono:    'JetBrains Mono', monospace;
 
-  --text-headline-xl-size:   32px; --text-headline-xl-lh: 40px; --text-headline-xl-weight: 700;
-  --text-headline-lg-size:   24px; --text-headline-lg-lh: 32px; --text-headline-lg-weight: 600;
-  --text-headline-sm-size:   18px; --text-headline-sm-lh: 24px; --text-headline-sm-weight: 600;
-  --text-body-md-size:       16px; --text-body-md-lh:     24px; --text-body-md-weight:     400;
-  --text-body-sm-size:       14px; --text-body-sm-lh:     20px; --text-body-sm-weight:     400;
-  --text-label-md-size:      12px; --text-label-md-lh:    16px; --text-label-md-weight:    500; --text-label-md-tracking: 0.05em;
-  --text-price-size:         20px; --text-price-lh:       24px; --text-price-weight:       700;
+  /* --- Pinch-to-Zoom Font Scale (1 = default, updated by JS gesture) --- */
+  --ui-font-scale: 1;
 
-  /* --- Spacing --- */
-  --sp-container-margin: 24px;
-  --sp-gutter:           16px;
-  --sp-card-padding:     16px;
-  --sp-gap-sm:           8px;
-  --sp-gap-md:           16px;
-  --sp-gap-lg:           24px;
+  --text-headline-xl-size:   calc(var(--ui-font-scale) * 32px); --text-headline-xl-lh: calc(var(--ui-font-scale) * 40px); --text-headline-xl-weight: 700;
+  --text-headline-lg-size:   calc(var(--ui-font-scale) * 24px); --text-headline-lg-lh: calc(var(--ui-font-scale) * 32px); --text-headline-lg-weight: 600;
+  --text-headline-sm-size:   calc(var(--ui-font-scale) * 18px); --text-headline-sm-lh: calc(var(--ui-font-scale) * 24px); --text-headline-sm-weight: 600;
+  --text-body-md-size:       calc(var(--ui-font-scale) * 16px); --text-body-md-lh:     calc(var(--ui-font-scale) * 24px); --text-body-md-weight:     400;
+  --text-body-sm-size:       calc(var(--ui-font-scale) * 14px); --text-body-sm-lh:     calc(var(--ui-font-scale) * 20px); --text-body-sm-weight:     400;
+  --text-label-md-size:      calc(var(--ui-font-scale) * 12px); --text-label-md-lh:    calc(var(--ui-font-scale) * 16px); --text-label-md-weight:    500; --text-label-md-tracking: 0.05em;
+  --text-price-size:         calc(var(--ui-font-scale) * 20px); --text-price-lh:       calc(var(--ui-font-scale) * 24px); --text-price-weight:       700;
+
+  /* --- Spacing (scales with UI size preference) --- */
+  --sp-container-margin: calc(var(--ui-font-scale) * 24px);
+  --sp-gutter:           calc(var(--ui-font-scale) * 16px);
+  --sp-card-padding:     calc(var(--ui-font-scale) * 16px);
+  --sp-gap-sm:           calc(var(--ui-font-scale) * 8px);
+  --sp-gap-md:           calc(var(--ui-font-scale) * 16px);
+  --sp-gap-lg:           calc(var(--ui-font-scale) * 24px);
 
   /* --- Border Radius --- */
   --radius-sm:   4px;
@@ -191,35 +194,39 @@
   /* --- Z-Index --- */
   --z-base: 0; --z-raised: 10; --z-header: 50; --z-sidebar: 60; --z-modal: 100; --z-toast: 200;
 
-  /* --- Touch Targets --- */
-  --hit-target: 44px;
+  /* --- Touch Targets (scales with UI size preference) --- */
+  --hit-target: calc(var(--ui-font-scale) * 44px);
+
+  /* --- Icon Size (scales with UI size preference) --- */
+  --ui-icon-size: calc(var(--ui-font-scale) * 24px);
 }
 
 /* --- Mobile Typography & Spacing Optimization --- */
 @media (max-width: 767px) {
   :root {
-    --text-headline-xl-size:   24px;
-    --text-headline-xl-lh:     32px;
-    --text-headline-lg-size:   20px;
-    --text-headline-lg-lh:     28px;
-    --text-headline-sm-size:   16px;
-    --text-headline-sm-lh:     24px;
-    --text-body-md-size:       14px;
-    --text-body-md-lh:         20px;
-    --text-body-sm-size:       12px;
-    --text-body-sm-lh:         16px;
-    --text-label-md-size:      10px;
-    --text-label-md-lh:        14px;
-    --text-price-size:         16px;
-    --text-price-lh:           20px;
+    --text-headline-xl-size:   calc(var(--ui-font-scale) * 24px);
+    --text-headline-xl-lh:     calc(var(--ui-font-scale) * 32px);
+    --text-headline-lg-size:   calc(var(--ui-font-scale) * 20px);
+    --text-headline-lg-lh:     calc(var(--ui-font-scale) * 28px);
+    --text-headline-sm-size:   calc(var(--ui-font-scale) * 16px);
+    --text-headline-sm-lh:     calc(var(--ui-font-scale) * 24px);
+    --text-body-md-size:       calc(var(--ui-font-scale) * 14px);
+    --text-body-md-lh:         calc(var(--ui-font-scale) * 20px);
+    --text-body-sm-size:       calc(var(--ui-font-scale) * 12px);
+    --text-body-sm-lh:         calc(var(--ui-font-scale) * 16px);
+    --text-label-md-size:      calc(var(--ui-font-scale) * 10px);
+    --text-label-md-lh:        calc(var(--ui-font-scale) * 14px);
+    --text-price-size:         calc(var(--ui-font-scale) * 16px);
+    --text-price-lh:           calc(var(--ui-font-scale) * 20px);
 
-    --sp-container-margin: 12px;
-    --sp-gutter:           12px;
-    --sp-card-padding:     12px;
-    --sp-gap-sm:           6px;
-    --sp-gap-md:           10px;
-    --sp-gap-lg:           16px;
+    --sp-container-margin: calc(var(--ui-font-scale) * 12px);
+    --sp-gutter:           calc(var(--ui-font-scale) * 12px);
+    --sp-card-padding:     calc(var(--ui-font-scale) * 12px);
+    --sp-gap-sm:           calc(var(--ui-font-scale) * 6px);
+    --sp-gap-md:           calc(var(--ui-font-scale) * 10px);
+    --sp-gap-lg:           calc(var(--ui-font-scale) * 16px);
 
-    --hit-target:          36px;
+    --hit-target:          calc(var(--ui-font-scale) * 36px);
+    --ui-icon-size:        calc(var(--ui-font-scale) * 20px);
   }
 }

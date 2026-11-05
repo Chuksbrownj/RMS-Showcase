@@ -15,7 +15,25 @@ import (
 
 var (
 	tunnelURLRegex = regexp.MustCompile(`(https://[a-zA-Z0-9-]+\.trycloudflare\.com)`)
+
+	runtimeMu  sync.RWMutex
+	runtimeURL string
 )
+
+// CurrentURL returns the live Quick Tunnel URL discovered by the supervisor.
+// Settings and the LAN discovery beacon use this so they never serve a stale URL
+// left behind by a previous process.
+func CurrentURL() string {
+	runtimeMu.RLock()
+	defer runtimeMu.RUnlock()
+	return runtimeURL
+}
+
+func setRuntimeURL(url string) {
+	runtimeMu.Lock()
+	runtimeURL = url
+	runtimeMu.Unlock()
+}
 
 type Supervisor struct {
 	backendPort int
@@ -77,6 +95,7 @@ func (s *Supervisor) runLoop() {
 		s.mu.Lock()
 		s.currentURL = ""
 		s.mu.Unlock()
+		setRuntimeURL("")
 
 		args := []string{
 			"tunnel",
@@ -119,6 +138,7 @@ func (s *Supervisor) runLoop() {
 					s.mu.Lock()
 					s.currentURL = matches[1]
 					s.mu.Unlock()
+					setRuntimeURL(matches[1])
 					log.Printf("[CLOUDFLARED] Quick Tunnel active at: %s", matches[1])
 				}
 			}
@@ -126,10 +146,17 @@ func (s *Supervisor) runLoop() {
 
 		err = cmd.Wait()
 
+		wasActive := s.GetURL() != ""
 		s.mu.Lock()
 		s.cmd = nil
 		s.currentURL = ""
 		s.mu.Unlock()
+		setRuntimeURL("")
+		if wasActive {
+			// It had established a working tunnel before exiting, so this is a
+			// fresh outage rather than a repeated start failure. Retry fast.
+			backoff = 2 * time.Second
+		}
 
 		select {
 		case <-s.stopCh:

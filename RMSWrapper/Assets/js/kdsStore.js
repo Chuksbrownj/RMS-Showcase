@@ -7,6 +7,7 @@
 import { listOrders } from './api.js';
 import { isAuthenticated, getToken } from './auth.js';
 import { safeGetStorage, safeSetStorage, safeRemoveStorage } from './utils/storage.js';
+import { ws } from './ws.js';
 
 const STORAGE_KEY = 'rms_kds_tickets';
 
@@ -21,6 +22,29 @@ class KdsStore {
   constructor() {
     this.listeners = new Set();
     this.state = this._load();
+    if (typeof ws !== 'undefined' && ws.on) {
+      ws.on('ORDER_STATUS_CHANGED', (payload) => {
+        if (payload?.action === 'WIPE') this.clearWorkspace(payload.workspace_id);
+      });
+      ws.on('SETTINGS_UPDATED', (payload) => {
+        if (payload?.action === 'WIPE') this.clearWorkspace(payload.workspace_id);
+      });
+    }
+  }
+
+  clearWorkspace(workspaceId) {
+    const wsUpper = (workspaceId || '').toString().toUpperCase().trim();
+    const isGlobal = !wsUpper || wsUpper === 'ALL' || wsUpper === 'GLOBAL';
+    const shouldRemove = (ticket) => {
+      if (isGlobal) return true;
+      const tws = (ticket.originWorkspace || ticket.workspace_id || '').toUpperCase().trim();
+      return !tws || tws === wsUpper || tws === 'ALL' || tws === 'GLOBAL';
+    };
+    this.state.pending   = (this.state.pending   || []).filter(t => !shouldRemove(t));
+    this.state.preparing = (this.state.preparing || []).filter(t => !shouldRemove(t));
+    this.state.ready     = (this.state.ready     || []).filter(t => !shouldRemove(t));
+    this.state.fulfilled = (this.state.fulfilled || []).filter(t => !shouldRemove(t));
+    this._notify();
   }
 
   async syncWithBackend() {
@@ -28,6 +52,21 @@ class KdsStore {
     try {
       const data = await listOrders();
       const orders = data?.orders || [];
+
+      // Build set of active order IDs. Empty after wipe => all tickets pruned.
+      const activeOrderIds = new Set(
+        orders
+          .filter(o => o.status !== 'CANCELLED' && o.status !== 'COMPLETED' && o.status !== 'PAID')
+          .map(o => o.order_id)
+      );
+      for (const lane of ['pending', 'preparing', 'ready']) {
+        this.state[lane] = (this.state[lane] || []).filter(t => activeOrderIds.has(t.orderId));
+      }
+      const allServerOrderIds = new Set(orders.map(o => o.order_id));
+      this.state.fulfilled = (this.state.fulfilled || []).filter(t =>
+        !t.orderId || allServerOrderIds.has(t.orderId)
+      );
+
       if (Array.isArray(orders) && orders.length > 0) {
         for (const order of orders) {
           if (order.status === 'CANCELLED' || order.status === 'COMPLETED' || order.status === 'PAID') {
@@ -56,24 +95,24 @@ class KdsStore {
           } else {
             let items = [];
             try {
-              if (Array.isArray(order.items)) {
-                items = order.items;
-              } else if (typeof order.items_json === 'string') {
-                items = JSON.parse(order.items_json);
-              } else if (Array.isArray(order.Items)) {
-                items = order.Items;
-              }
+              if (Array.isArray(order.items)) items = order.items;
+              else if (typeof order.items_json === 'string') items = JSON.parse(order.items_json);
+              else if (Array.isArray(order.Items)) items = order.Items;
             } catch (_) {}
             this.ingestSubTicket({
               id: order.order_id,
               order_id: order.order_id,
               table_id: order.table_id,
+              origin_workspace: order.workspace_id || '',
+              order_type: order.order_type || '',
+              table_label: order.table_label || '',
               status: order.status,
               items
             });
           }
         }
       }
+      this._notify();
     } catch (err) {
       console.warn('[KdsStore] syncWithBackend failed:', err);
     }

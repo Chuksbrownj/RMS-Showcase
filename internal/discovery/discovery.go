@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -17,25 +18,32 @@ const (
 )
 
 // BeaconPayload represents the server information broadcasted over LAN.
+//
+// Clients should prefer LanURL, then PeerURL, then CloudflareURL. TunnelURL is
+// kept as a legacy alias for CloudflareURL so older APK builds keep working.
 type BeaconPayload struct {
-	Service   string `json:"service"`
-	Name      string `json:"name"`
-	IP        string `json:"ip"`
-	Port      int    `json:"port"`
-	TunnelURL string `json:"tunnel_url,omitempty"`
-	Version   string `json:"version,omitempty"`
-	Timestamp int64  `json:"timestamp"`
+	Service       string `json:"service"`
+	Name          string `json:"name"`
+	IP            string `json:"ip"`
+	Port          int    `json:"port"`
+	LanURL        string `json:"lan_url,omitempty"`
+	PeerURL       string `json:"peer_url,omitempty"`
+	CloudflareURL string `json:"cloudflare_url,omitempty"`
+	TunnelURL     string `json:"tunnel_url,omitempty"`
+	Version       string `json:"version,omitempty"`
+	Timestamp     int64  `json:"timestamp"`
 }
 
 // Server handles UDP broadcast discovery for tablets and remote POS stations.
 type Server struct {
-	port       int
-	serverPort int
-	stationName string
-	tunnelURL  string
-	version    string
-	stopChan   chan struct{}
-	mu         sync.RWMutex
+	port          int
+	serverPort    int
+	stationName   string
+	peerURL       string
+	cloudflareURL string
+	version       string
+	stopChan      chan struct{}
+	mu            sync.RWMutex
 }
 
 // NewServer creates a new discovery responder.
@@ -52,11 +60,25 @@ func NewServer(serverPort int, stationName string, version string) *Server {
 	}
 }
 
-// SetTunnelURL updates the tunnel URL when established.
-func (s *Server) SetTunnelURL(url string) {
+// SetPeerURL updates the token-gated uj-peer proxy URL. It is LAN-only and is
+// rewritten per request to the interface that can actually reach the caller.
+func (s *Server) SetPeerURL(url string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.tunnelURL = url
+	s.peerURL = url
+}
+
+// SetCloudflareURL updates the public Cloudflare Quick Tunnel URL.
+func (s *Server) SetCloudflareURL(url string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cloudflareURL = url
+}
+
+// SetTunnelURL is retained for older callers; the beacon now exposes the
+// Cloudflare URL explicitly and keeps tunnel_url as a legacy alias.
+func (s *Server) SetTunnelURL(url string) {
+	s.SetCloudflareURL(url)
 }
 
 // SetVersion updates the UI/system version.
@@ -104,11 +126,13 @@ func (s *Server) Start() error {
 
 			reqStr := strings.TrimSpace(string(buf[:n]))
 			if strings.Contains(reqStr, DiscoveryMagic) || strings.Contains(reqStr, "RMS_PING") {
-				payload := s.buildPayload()
+				// Build the LAN/peer links against the interface facing this
+				// caller. A dual-homed host can otherwise advertise a virtual
+				// adapter that the phone cannot route to.
+				payload := s.buildPayload(s.localIPForRemote(remoteAddr))
 				respBytes, err := json.Marshal(payload)
 				if err == nil {
 					_, _ = conn.WriteToUDP(respBytes, remoteAddr)
-					log.Printf("[DISCOVERY] Replied to tablet ping from %s -> server at %s:%d", remoteAddr.String(), payload.IP, payload.Port)
 				}
 			}
 		}
@@ -135,7 +159,7 @@ func (s *Server) Start() error {
 			case <-s.stopChan:
 				return
 			case <-ticker.C:
-				payload := s.buildPayload()
+				payload := s.buildPayload("")
 				if payload.IP != "127.0.0.1" && payload.IP != "" {
 					respBytes, err := json.Marshal(payload)
 					if err == nil {
@@ -158,19 +182,71 @@ func (s *Server) Stop() {
 	}
 }
 
-func (s *Server) buildPayload() BeaconPayload {
+func (s *Server) buildPayload(lanIP string) BeaconPayload {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	return BeaconPayload{
-		Service:   "rms_station",
-		Name:      s.stationName,
-		IP:        GetLocalLANIP(),
-		Port:      s.serverPort,
-		TunnelURL: s.tunnelURL,
-		Version:   s.version,
-		Timestamp: time.Now().Unix(),
+	if lanIP == "" {
+		lanIP = GetLocalLANIP()
 	}
+
+	lanURL := ""
+	if lanIP != "" && lanIP != "127.0.0.1" {
+		lanURL = fmt.Sprintf("http://%s:%d", lanIP, s.serverPort)
+	}
+
+	// The peer proxy runs on this host, so retarget its access URL to the
+	// interface that answered this request. The token stays in the query.
+	peerURL := retargetURLHost(s.peerURL, lanIP)
+
+	return BeaconPayload{
+		Service:       "rms_station",
+		Name:          s.stationName,
+		IP:            lanIP,
+		Port:          s.serverPort,
+		LanURL:        lanURL,
+		PeerURL:       peerURL,
+		CloudflareURL: s.cloudflareURL,
+		TunnelURL:     s.cloudflareURL,
+		Version:       s.version,
+		Timestamp:     time.Now().Unix(),
+	}
+}
+
+// localIPForRemote asks the OS which local address it would use to reach the
+// caller. UDP connect performs a route lookup without sending a packet.
+func (s *Server) localIPForRemote(remote *net.UDPAddr) string {
+	if remote == nil || remote.IP == nil {
+		return ""
+	}
+	conn, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: remote.IP, Port: s.port})
+	if err != nil {
+		return ""
+	}
+	defer conn.Close()
+
+	if local, ok := conn.LocalAddr().(*net.UDPAddr); ok && local.IP != nil && !local.IP.IsLoopback() {
+		return local.IP.String()
+	}
+	return ""
+}
+
+// retargetURLHost replaces only the host of a URL, preserving its port, path
+// and query string. Used to make the peer link reachable from the caller.
+func retargetURLHost(raw, host string) string {
+	if raw == "" || host == "" || host == "127.0.0.1" {
+		return raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return raw
+	}
+	if port := u.Port(); port != "" {
+		u.Host = net.JoinHostPort(host, port)
+	} else {
+		u.Host = host
+	}
+	return u.String()
 }
 
 // GetLocalLANIP returns the primary local network IPv4 address.

@@ -11,6 +11,13 @@ type AIConversation struct {
 	UpdatedAt       int64  `json:"updated_at"`
 	JID             string `json:"jid"`
 
+	// RealPhone is the guest's actual phone number (digits only) when WhatsApp
+	// has revealed it. For accounts addressed by an opaque "@lid" identifier the
+	// Phone field above is NOT a phone number, so staff-facing screens must show
+	// DisplayPhone instead.
+	RealPhone    string `json:"real_phone"`
+	DisplayPhone string `json:"display_phone"`
+
 	// NeedsHandover is raised when the assistant has told the guest that a
 	// person has to step in — to take payment, or to bring the order. The
 	// assistant cannot do either, so without this the chat looks like any other
@@ -24,6 +31,13 @@ type AIConversation struct {
 	// assistant quotes. The order request itself carries no phone number, so
 	// this is the only link between a WhatsApp chat and the bill.
 	Orders []AIConversationOrder `json:"orders,omitempty"`
+
+	// Flow staging for chat-based Walk-in & Dine-In approval:
+	// OrderStage: "" | "AWAITING_CHARGES" | "AWAITING_PAYMENT" | "PAYMENT_SUBMITTED" | "CONFIRMED"
+	StagedOrderID string       `json:"staged_order_id,omitempty"`
+	OrderStage    string       `json:"order_stage,omitempty"`
+	ReceiptURL    string       `json:"receipt_url,omitempty"`
+	StagedOrder   *MasterOrder `json:"staged_order,omitempty"`
 }
 
 // AIConversationOrder is one order seen in a guest's transcript.
@@ -41,6 +55,7 @@ type AIMessage struct {
 	IsFromMe  bool   `json:"is_from_me"`
 	Text      string `json:"text"`
 	Timestamp int64  `json:"timestamp"`
+	MediaURL  string `json:"media_url,omitempty"`
 }
 
 type AIIncomingRequest struct {
@@ -50,6 +65,18 @@ type AIIncomingRequest struct {
 	Text      string `json:"text"`
 	MessageID string `json:"messageId"`
 	Timestamp int64  `json:"timestamp"`
+
+	// PhoneNumber is the sender's real phone number, when WhatsApp provided it
+	// alongside an "@lid" address. Empty when unknown.
+	PhoneNumber string   `json:"phoneNumber,omitempty"`
+	Media       *AIMedia `json:"media,omitempty"`
+}
+
+type AIMedia struct {
+	MimeType string `json:"mimetype"`
+	Base64   string `json:"base64"`
+	Filename string `json:"filename,omitempty"`
+	Duration int    `json:"duration,omitempty"`
 }
 
 // AIOutgoingRequest is what the WhatsApp bridge posts after the agent (or a

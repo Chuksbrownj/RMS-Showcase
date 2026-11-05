@@ -57,7 +57,7 @@ func TestOrderService_CreateOrder_Success(t *testing.T) {
 		},
 	}
 
-	order, err := svc.CreateOrder(req, 0)
+	order, err := svc.CreateOrder(req, 0.10)
 	if err != nil {
 		t.Fatalf("CreateOrder: %v", err)
 	}
@@ -94,6 +94,27 @@ func TestOrderService_CreateOrder_Success(t *testing.T) {
 	expectedTotal := 34.65
 	if order.Total != expectedTotal {
 		t.Errorf("total: expected %.2f, got %.2f", expectedTotal, order.Total)
+	}
+}
+
+func TestOrderService_CreateOrder_ZeroTaxRate(t *testing.T) {
+	svc := NewOrderService(NewInMemoryCatalog())
+	req := models.CreateOrderRequest{
+		Source:  models.SourceOnSitePOS,
+		TableID: "T1",
+		Items: []models.OrderItemRequest{
+			{ItemID: "beer_pint_01", EntityID: models.EntityBar, Quantity: 2},
+		},
+	}
+	order, err := svc.CreateOrder(req, 0.0)
+	if err != nil {
+		t.Fatalf("CreateOrder: %v", err)
+	}
+	if order.Tax != 0.0 {
+		t.Errorf("tax: expected 0.00, got %.2f", order.Tax)
+	}
+	if order.Total != order.Subtotal {
+		t.Errorf("total: expected %.2f, got %.2f", order.Subtotal, order.Total)
 	}
 }
 
@@ -143,7 +164,7 @@ func TestOrderService_CreateOrder_SubTicketsSplitByEntity(t *testing.T) {
 		},
 	}
 
-	order, err := svc.CreateOrder(req, 0)
+	order, err := svc.CreateOrder(req, 0.10)
 	if err != nil {
 		t.Fatalf("CreateOrder: %v", err)
 	}

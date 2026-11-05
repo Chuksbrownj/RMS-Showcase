@@ -144,6 +144,11 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	app.Get(mediaMount+"/*", mediaFiles)
 	app.Head(mediaMount+"/*", mediaFiles)
 
+	receiptsMount := "/media/receipts"
+	receiptFiles := mediaStatic("media/receipts", receiptsMount)
+	app.Get(receiptsMount+"/*", receiptFiles)
+	app.Head(receiptsMount+"/*", receiptFiles)
+
 	// Serve the frontend UI from the embedded filesystem — skip for /api/*, /ws, and /media/*
 	app.Use("/", filesystem.New(filesystem.Config{
 		Root:   http.FS(frontend.FS),
@@ -272,28 +277,38 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	)
 
 	// AI Management Routes
+	if aiHandler != nil && orderHandler != nil {
+		aiHandler.SetOrderBridge(orderHandler)
+	}
 	aiGroup := api.Group("/ai")
+	aiGroup.Post("/conversations/:phone/add-charges", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin, models.RoleAIAssistant), aiHandler.AddStagedOrderCharges)
+	aiGroup.Post("/conversations/:phone/resend-bill", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin, models.RoleAIAssistant), aiHandler.ResendStagedBill)
+	aiGroup.Post("/conversations/:phone/confirm-payment", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin, models.RoleAIAssistant), aiHandler.ConfirmStagedOrderPayment)
+	aiGroup.Post("/conversations/:phone/reject-payment", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin, models.RoleAIAssistant), aiHandler.RejectStagedOrderPayment)
+	aiGroup.Post("/conversations/:phone/delivered", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin, models.RoleAIAssistant), aiHandler.MarkStagedOrderDelivered)
+	aiGroup.Post("/conversations/:phone/delivery-address", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin, models.RoleAIAssistant), aiHandler.UpdateStagedDeliveryAddress)
+	aiGroup.Post("/conversations/:phone/rider", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin, models.RoleAIAssistant), aiHandler.SendRiderDetails)
 	aiGroup.Post("/incoming", aiHandler.HandleIncomingMessage) // Used by Baileys bridge
 	aiGroup.Post("/outgoing", aiHandler.RecordOutgoing)        // Used by Baileys bridge
 	aiGroup.Post("/bridge-log", aiHandler.BridgeLog)           // Bridge diagnostics -> rms_server.log
-	aiGroup.Get("/conversations", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin), aiHandler.GetConversations)
-	aiGroup.Get("/conversations/:phone/messages", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin), aiHandler.GetMessages)
-	aiGroup.Post("/conversations/:phone/state", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin), aiHandler.SetHandlingState)
-	aiGroup.Post("/conversations/:phone/handover", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin), aiHandler.RaiseHandover)
-	aiGroup.Post("/conversations/:phone/handover/acknowledge", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin), aiHandler.ClearHandover)
+	aiGroup.Get("/conversations", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin, models.RoleAIAssistant), aiHandler.GetConversations)
+	aiGroup.Get("/conversations/:phone/messages", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin, models.RoleAIAssistant), aiHandler.GetMessages)
+	aiGroup.Post("/conversations/:phone/state", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin, models.RoleAIAssistant), aiHandler.SetHandlingState)
+	aiGroup.Post("/conversations/:phone/handover", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin, models.RoleAIAssistant), aiHandler.RaiseHandover)
+	aiGroup.Post("/conversations/:phone/handover/acknowledge", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin, models.RoleAIAssistant), aiHandler.ClearHandover)
 	// Consulted by the bridge before anything leaves the device. Deliberately
 	// not role-gated: the bridge authenticates with the agent placeholder
 	// credential, and the answer is only ever "may we send", which reveals
 	// nothing a holder of the phone number could not read from the transcript
 	// they are already being sent.
 	aiGroup.Get("/conversations/:phone/guard", aiHandler.NudgeGuard)
-	aiGroup.Post("/conversations/:phone/read", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin), aiHandler.MarkConversationRead)
-	aiGroup.Post("/conversations/:phone/send", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin), aiHandler.SendMessage)
-	aiGroup.Delete("/conversations/:phone/messages/:messageID", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin), aiHandler.DeleteMessage)
-	aiGroup.Delete("/conversations/:phone/messages", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin), aiHandler.ClearConversation)
-	aiGroup.Get("/sessions/:id/status", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin), aiHandler.GetSessionStatus)
-	aiGroup.Post("/sessions/:id/start", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin), aiHandler.StartSession)
-	aiGroup.Post("/sessions/:id/logout", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin), aiHandler.LogoutSession)
+	aiGroup.Post("/conversations/:phone/read", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin, models.RoleAIAssistant), aiHandler.MarkConversationRead)
+	aiGroup.Post("/conversations/:phone/send", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin, models.RoleAIAssistant), aiHandler.SendMessage)
+	aiGroup.Delete("/conversations/:phone/messages/:messageID", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin, models.RoleAIAssistant), aiHandler.DeleteMessage)
+	aiGroup.Delete("/conversations/:phone/messages", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin, models.RoleAIAssistant), aiHandler.ClearConversation)
+	aiGroup.Get("/sessions/:id/status", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin, models.RoleAIAssistant), aiHandler.GetSessionStatus)
+	aiGroup.Post("/sessions/:id/start", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin, models.RoleAIAssistant), aiHandler.StartSession)
+	aiGroup.Post("/sessions/:id/logout", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin, models.RoleAIAssistant), aiHandler.LogoutSession)
 
 	api.Get("/inventory",
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender, models.RoleKitchenStaff, models.RoleAIAssistant),

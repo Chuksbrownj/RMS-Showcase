@@ -23,6 +23,7 @@ const (
 type OrderStatus string
 
 const (
+	OrderStatusStaged     OrderStatus = "AI_STAGED"
 	OrderStatusPending    OrderStatus = "PENDING"
 	OrderStatusProcessing OrderStatus = "PROCESSING"
 	OrderStatusFulfilled  OrderStatus = "FULFILLED"
@@ -39,6 +40,13 @@ const (
 	SubTicketCancelled SubTicketStatus = "CANCELLED"
 	SubTicketRejected  SubTicketStatus = "REJECTED"
 )
+
+type ExtraCharge struct {
+	ID     string  `json:"id,omitempty"`
+	Name   string  `json:"name"`
+	Type   string  `json:"type,omitempty"` // "fixed" | "percent"
+	Amount float64 `json:"amount"`
+}
 
 type OrderItem struct {
 	ItemID       string       `json:"item_id"`
@@ -78,10 +86,12 @@ type MasterOrder struct {
 	WaiterName        string      `json:"waiter_name,omitempty"`
 	Items             []OrderItem `json:"items"`
 	SubTickets        []SubTicket `json:"sub_tickets"`
-	Subtotal          float64     `json:"subtotal"`
-	Tax               float64     `json:"tax"`
-	Total             float64     `json:"total"`
-	Status            OrderStatus `json:"status"`
+	Subtotal          float64       `json:"subtotal"`
+	Tax               float64       `json:"tax"`
+	ExtraCharges      []ExtraCharge `json:"extra_charges,omitempty"`
+	ExtraChargesTotal float64       `json:"extra_charges_total,omitempty"`
+	Total             float64       `json:"total"`
+	Status            OrderStatus   `json:"status"`
 	ServerNotes       string      `json:"server_notes,omitempty"`
 	InventoryDeducted bool        `json:"inventory_deducted,omitempty"`
 	CreatedAt         time.Time   `json:"created_at"`
@@ -103,10 +113,13 @@ type CreateOrderRequest struct {
 	TableID        string             `json:"table_id,omitempty"`
 	Table          string             `json:"table,omitempty"` // AI Agent sends this
 	TableLabel     string             `json:"table_label,omitempty"`
-	Guests         int                `json:"guests,omitempty"`
-	WaiterName     string             `json:"waiter_name,omitempty"`
-	DeferInventory bool               `json:"defer_inventory,omitempty"`
-	Items          []OrderItemRequest `json:"items"`
+	Guests            int                `json:"guests,omitempty"`
+	WaiterName        string             `json:"waiter_name,omitempty"`
+	DeferInventory    bool               `json:"defer_inventory,omitempty"`
+	ExtraCharges      []ExtraCharge      `json:"extra_charges,omitempty"`
+	ExtraChargesTotal float64            `json:"extra_charges_total,omitempty"`
+	ServerNotes       string             `json:"server_notes,omitempty"`
+	Items             []OrderItemRequest `json:"items"`
 }
 
 type OrderItemRequest struct {

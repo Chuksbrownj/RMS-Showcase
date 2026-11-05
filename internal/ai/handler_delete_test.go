@@ -121,8 +121,8 @@ func TestClearConversationRemovesEverything(t *testing.T) {
 	var msgs, convos int
 	_ = db.RawDB().QueryRow(`SELECT COUNT(*) FROM ai_messages WHERE phone = ?`, "2348000000001").Scan(&msgs)
 	_ = db.RawDB().QueryRow(`SELECT COUNT(*) FROM ai_conversations WHERE phone = ?`, "2348000000001").Scan(&convos)
-	if msgs != 0 || convos != 0 {
-		t.Errorf("conversation should be gone, got %d messages / %d rows", msgs, convos)
+	if msgs != 0 || convos != 1 {
+		t.Errorf("messages should be gone and conversation reset, got %d messages / %d rows", msgs, convos)
 	}
 
 	// The other conversation must survive.

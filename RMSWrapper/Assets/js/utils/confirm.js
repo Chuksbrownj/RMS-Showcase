@@ -46,6 +46,8 @@ function injectStyles() {
       color: var(--color-on-surface, #e0e0e0);
       line-height: 1.5;
       margin-bottom: 12px;
+      white-space: pre-line;
+      word-break: break-word;
     }
     #${POPOVER_ID} .rms-confirm-actions {
       display: flex;
@@ -64,6 +66,7 @@ function injectStyles() {
       letter-spacing: 0.02em;
     }
     #${POPOVER_ID} .rms-confirm-btn:hover { opacity: 0.85; transform: translateY(-1px); }
+    #${POPOVER_ID} .rms-confirm-btn:focus-visible { outline: 2px solid #FFB703; outline-offset: 2px; }
     #${POPOVER_ID} .rms-confirm-btn:active { transform: translateY(0); }
     #${POPOVER_ID} .rms-confirm-cancel {
       background: var(--color-surface-container, rgba(255,255,255,0.08));
@@ -71,25 +74,62 @@ function injectStyles() {
       border: 1px solid var(--color-outline-variant, rgba(255,255,255,0.1));
     }
     #${POPOVER_ID} .rms-confirm-ok {
-      background: var(--color-primary, #FFB703);
-      color: var(--color-on-primary, #412d00);
+      background: var(--color-primary, #00a884);
+      color: #111b21;
     }
     #${POPOVER_ID} .rms-confirm-ok.danger {
       background: var(--color-error, #ef4444);
       color: #fff;
     }
-    @media (prefers-color-scheme: light) {
-      #${POPOVER_ID} {
-        background: #ffffff;
-        border-color: rgba(0,0,0,0.10);
-        box-shadow: 0 8px 32px rgba(0,0,0,0.14), 0 2px 8px rgba(0,0,0,0.08);
-      }
-      #${POPOVER_ID} .rms-confirm-msg { color: #1a1a1a; }
-      #${POPOVER_ID} .rms-confirm-cancel {
-        background: rgba(0,0,0,0.05);
-        color: #555;
-        border-color: rgba(0,0,0,0.10);
-      }
+    body.light-theme #${POPOVER_ID},
+    [data-theme="light"] #${POPOVER_ID},
+    html.light #${POPOVER_ID} {
+      background: #ffffff !important;
+      border-color: rgba(0,0,0,0.15) !important;
+      box-shadow: 0 8px 32px rgba(0,0,0,0.18), 0 2px 8px rgba(0,0,0,0.08) !important;
+    }
+    body.light-theme #${POPOVER_ID} .rms-confirm-msg,
+    [data-theme="light"] #${POPOVER_ID} .rms-confirm-msg,
+    html.light #${POPOVER_ID} .rms-confirm-msg {
+      color: #111b21 !important;
+    }
+    body.light-theme #${POPOVER_ID} .rms-confirm-cancel,
+    [data-theme="light"] #${POPOVER_ID} .rms-confirm-cancel,
+    html.light #${POPOVER_ID} .rms-confirm-cancel {
+      background: #f0f2f5 !important;
+      color: #54656f !important;
+      border-color: rgba(0,0,0,0.15) !important;
+    }
+    body.light-theme #${POPOVER_ID} .rms-confirm-ok,
+    [data-theme="light"] #${POPOVER_ID} .rms-confirm-ok,
+    html.light #${POPOVER_ID} .rms-confirm-ok {
+      background: #00a884 !important;
+      color: #ffffff !important;
+    }
+    body.dark-theme #${POPOVER_ID},
+    [data-theme="dark"] #${POPOVER_ID},
+    html.dark #${POPOVER_ID} {
+      background: #202c33 !important;
+      border-color: rgba(255,255,255,0.14) !important;
+      box-shadow: 0 8px 32px rgba(0,0,0,0.45), 0 2px 8px rgba(0,0,0,0.25) !important;
+    }
+    body.dark-theme #${POPOVER_ID} .rms-confirm-msg,
+    [data-theme="dark"] #${POPOVER_ID} .rms-confirm-msg,
+    html.dark #${POPOVER_ID} .rms-confirm-msg {
+      color: #e9edef !important;
+    }
+    body.dark-theme #${POPOVER_ID} .rms-confirm-cancel,
+    [data-theme="dark"] #${POPOVER_ID} .rms-confirm-cancel,
+    html.dark #${POPOVER_ID} .rms-confirm-cancel {
+      background: rgba(255,255,255,0.08) !important;
+      color: #8696a0 !important;
+      border-color: rgba(255,255,255,0.12) !important;
+    }
+    body.dark-theme #${POPOVER_ID} .rms-confirm-ok,
+    [data-theme="dark"] #${POPOVER_ID} .rms-confirm-ok,
+    html.dark #${POPOVER_ID} .rms-confirm-ok {
+      background: #00a884 !important;
+      color: #111b21 !important;
     }
   `;
   document.head.appendChild(style);
@@ -124,9 +164,10 @@ export function showConfirm(message, anchor, opts = {}) {
     document.body.appendChild(popover);
 
     // Position near the anchor element
-    const GAP = 8;
-    const pw = popover.offsetWidth  || 260;
-    const ph = popover.offsetHeight || 80;
+    const GAP = 6;
+    const rect = popover.getBoundingClientRect();
+    const pw = rect.width  || popover.offsetWidth  || 280;
+    const ph = rect.height || popover.offsetHeight || 90;
     const vw = window.innerWidth;
     const vh = window.innerHeight;
 
@@ -137,27 +178,44 @@ export function showConfirm(message, anchor, opts = {}) {
     let top, left;
     if (anchorEl) {
       const r = anchorEl.getBoundingClientRect();
-      // Prefer to open below the anchor; if not enough room, open above
-      if (r.bottom + GAP + ph <= vh) {
+      const opensBelow = (r.bottom + GAP + ph <= vh);
+      if (opensBelow) {
         top = r.bottom + GAP;
       } else {
         top = Math.max(8, r.top - ph - GAP);
       }
-      // Align left edge with anchor, but clamp to viewport
-      left = Math.min(r.left, vw - pw - 8);
-      left = Math.max(8, left);
+
+      // If the anchor is on the right half of the screen, align the right edge
+      // of the popover with the right edge of the anchor. The primary action button
+      // is on the right of the popover, so it lands right by the cursor for zero travel.
+      const anchorCenterX = r.left + r.width / 2;
+      const isRightAligned = anchorCenterX > vw / 2;
+
+      if (isRightAligned) {
+        left = r.right - pw;
+        left = Math.min(left, vw - pw - 8);
+        left = Math.max(8, left);
+        popover.style.transformOrigin = opensBelow ? 'top right' : 'bottom right';
+      } else {
+        left = Math.min(r.left, vw - pw - 8);
+        left = Math.max(8, left);
+        popover.style.transformOrigin = opensBelow ? 'top left' : 'bottom left';
+      }
     } else {
       // Fallback: center of screen
       top  = Math.max(8, (vh - ph) / 2);
       left = Math.max(8, (vw - pw) / 2);
+      popover.style.transformOrigin = 'center center';
     }
 
     popover.style.top  = `${top}px`;
     popover.style.left = `${left}px`;
 
+    let onKey = null;
     const finish = (result) => {
       removePopover();
       offClick();
+      if (onKey) document.removeEventListener('keydown', onKey);
       resolve(result);
     };
 
@@ -171,13 +229,22 @@ export function showConfirm(message, anchor, opts = {}) {
     setTimeout(() => document.addEventListener('click', onClickOutside), 0);
     const offClick = () => document.removeEventListener('click', onClickOutside);
 
-    // Direction keys (ArrowLeft, ArrowRight, ArrowUp, ArrowDown) and Escape
+    // Direction keys (ArrowLeft, ArrowRight, ArrowUp, ArrowDown), Tab, Enter, and Escape
     const okBtn = popover.querySelector('.rms-confirm-ok');
     const cancelBtn = popover.querySelector('.rms-confirm-cancel');
-    const onKey = (e) => {
+    onKey = (e) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
         finish(false);
-        document.removeEventListener('keydown', onKey);
+        return;
+      }
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        if (document.activeElement === cancelBtn) {
+          okBtn?.focus();
+        } else {
+          cancelBtn?.focus();
+        }
         return;
       }
       if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
@@ -197,7 +264,6 @@ export function showConfirm(message, anchor, opts = {}) {
         } else {
           finish(true);
         }
-        document.removeEventListener('keydown', onKey);
       }
     };
     document.addEventListener('keydown', onKey);

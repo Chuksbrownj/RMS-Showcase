@@ -16,6 +16,21 @@
   } catch(e) {}
 })();
 
+// POS Cart Width Pre-Hydration (Immediate initialization before CSS paints)
+(function() {
+  try {
+    var savedCartWidth = localStorage.getItem('rms_pos_cart_width');
+    if (savedCartWidth) {
+      var w = parseInt(savedCartWidth, 10);
+      if (!isNaN(w) && w >= 280 && w <= 750) {
+        document.documentElement.style.setProperty('--pos-cart-width', w + 'px');
+      }
+    } else {
+      document.documentElement.style.setProperty('--pos-cart-width', '480px');
+    }
+  } catch(e) {}
+})();
+
 // Native APK & Embedded Environment fetch router:
 // Redirects relative /api/, /health, and /media/ requests to the remote RMS server
 // when running under the virtual embedded origin (appassets.androidplatform.net)
@@ -41,7 +56,10 @@
         }
       }
     } catch (_) {}
-    return origFetch.apply(this, arguments);
+    // Pass the rewritten input, not the original `arguments` object: using
+    // arguments silently discarded the URL rewrite and sent every relative
+    // /api write to the WebView asset host instead of the RMS server.
+    return origFetch.call(this, input, init);
   };
 })();
 
@@ -103,13 +121,25 @@
   } catch (e) {}
 })();
 
-// APK Environment Detection for Tablet Scaling
+// APK Environment Detection for Tablet Scaling + Pinch-to-Zoom
 (function() {
   try {
     var isAndroid = /Android/i.test(navigator.userAgent);
     var isWebview = /wv/i.test(navigator.userAgent) || window.Capacitor || window.ReactNativeWebView;
     if (isAndroid && isWebview) {
       document.documentElement.classList.add('apk-build');
+
+      // -- Viewport patch: allow pinch-to-zoom on APK --
+      // The static <meta name="viewport"> has user-scalable=no (needed for web/PWA).
+      // On the APK we override it so the WebView zoom engine can accept pinch gestures.
+      // max-scale=5 gives plenty of room to zoom in on small text; min-scale=0.5
+      // lets the user zoom back out slightly if needed.
+      var vpMeta = document.querySelector('meta[name="viewport"]');
+      if (vpMeta) {
+        vpMeta.setAttribute('content',
+          'width=device-width, initial-scale=1.0, minimum-scale=0.5, maximum-scale=5.0, user-scalable=yes, viewport-fit=cover');
+      }
+
       window.addEventListener('DOMContentLoaded', function() {
         if (document.body) document.body.classList.add('apk-build');
       });
@@ -243,6 +273,7 @@ window.addEventListener('unhandledrejection', function(e) {
 // RMS backend WebSocket port
 window.__RMS_WS_PORT = window.__RMS_WS_PORT || window.location.port || '8080';
 
+
 // ==========================================
 // PWA INSTALLATION UI & FALLBACK HANDLER
 // ==========================================
@@ -272,64 +303,49 @@ if ('fonts' in document) {
 }
 
 // ============================================================================
-// Full Application Native Experience:
-// Disable context menu, inspect options, copy & paste, and keyboard shortcuts
+// Native application experience.
+//
+// Copy, cut, paste and text selection are deliberately NOT restricted anywhere
+// in the app: staff paste tip amounts, order notes, bank details and customer
+// messages all day, and copy order numbers and bill text out again. Only the
+// browser inspector shortcuts are suppressed.
 // ============================================================================
 (function() {
-  // 1. Disable Right-Click Context Menu (removes "Inspect Element", "Copy", "Paste")
+  function isEditable(el) {
+    if (!el) return false;
+    var tag = (el.tagName || '').toUpperCase();
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || !!el.isContentEditable;
+  }
+
+  function hasSelection() {
+    try {
+      var s = window.getSelection && window.getSelection();
+      return !!(s && String(s).length > 0);
+    } catch (_) { return false; }
+  }
+
+  // Right-click: keep the native menu wherever it offers Copy / Paste (editable
+  // fields, or any selected text); suppress it elsewhere so "Inspect" is not
+  // offered on bare UI chrome.
   document.addEventListener('contextmenu', function(e) {
+    if (isEditable(e.target) || hasSelection()) return;
     e.preventDefault();
-    return false;
   }, true);
 
-  // 2. Disable Clipboard Operations: Copy, Cut, Paste
-  document.addEventListener('copy', function(e) {
-    e.preventDefault();
-    return false;
-  }, true);
-
-  document.addEventListener('cut', function(e) {
-    e.preventDefault();
-    return false;
-  }, true);
-
-  document.addEventListener('paste', function(e) {
-    e.preventDefault();
-    return false;
-  }, true);
-
-  // 3. Disable DevTools & Clipboard Keyboard Shortcuts
+  // Inspector / view-source shortcuts only. Ctrl+C / Ctrl+V / Ctrl+X / Ctrl+A
+  // are never touched.
   document.addEventListener('keydown', function(e) {
     var k = e.key;
     var ctrl = e.ctrlKey || e.metaKey;
-    var shift = e.shiftKey;
-
-    // F12 or DevTools inspect combinations (Ctrl+Shift+I, Ctrl+Shift+J, Ctrl+Shift+C, Ctrl+Shift+K)
-    if (k === 'F12' || (ctrl && shift && (k === 'I' || k === 'i' || k === 'J' || k === 'j' || k === 'C' || k === 'c' || k === 'K' || k === 'k'))) {
+    if (k === 'F12' || (ctrl && e.shiftKey && (k === 'I' || k === 'i' ||
+        k === 'J' || k === 'j' || k === 'K' || k === 'k'))) {
       e.preventDefault();
       e.stopPropagation();
-      return false;
+      return;
     }
-    // Ctrl+U (View Source)
-    if (ctrl && (k === 'u' || k === 'U')) {
+    if (ctrl && !e.shiftKey && (k === 'u' || k === 'U')) {
       e.preventDefault();
       e.stopPropagation();
-      return false;
-    }
-    // Disable Copy, Paste, Cut keyboard shortcuts (Ctrl+C, Ctrl+V, Ctrl+X)
-    if (ctrl && (k === 'c' || k === 'C' || k === 'v' || k === 'V' || k === 'x' || k === 'X')) {
-      e.preventDefault();
-      e.stopPropagation();
-      return false;
-    }
-  }, true);
-
-  // 4. Disable text selection drag across UI elements
-  document.addEventListener('selectstart', function(e) {
-    var tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : '';
-    if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
-      e.preventDefault();
-      return false;
     }
   }, true);
 })();

@@ -404,8 +404,107 @@ class StaffStore {
       }
     });
     
+    // Listen for wipe broadcasts
+    ws.on('ORDER_STATUS_CHANGED', (payload) => {
+      if (payload && payload.action === 'WIPE') {
+        this.clearOperationalData(payload.workspace_id || 'ALL');
+      }
+    });
+    ws.on('SETTINGS_UPDATED', (payload) => {
+      if (payload && payload.action === 'WIPE') {
+        this.clearOperationalData(payload.workspace_id || 'ALL');
+      }
+    });
+
     // Auto-clockout and Z-Report reminders polling
     this._startAutoClockoutPolling();
+  }
+
+  /**
+   * Clear operational runtime data for a workspace (schedule, timecards, etc.)
+   * after a wipe. Keeps employee master list, roles and permissions intact.
+   * @param {string} workspaceId - 'ALL' / '' to clear everything, or specific workspace
+   */
+  clearOperationalData(workspaceId) {
+    const wsUpper = workspaceId ? workspaceId.toUpperCase().trim() : 'ALL';
+    const isGlobal = !wsUpper || wsUpper === 'ALL' || wsUpper === 'GLOBAL';
+
+    if (isGlobal) {
+      // Clear all operational data across all workspaces
+      this.state.schedule = [];
+      this.state.clockedInStaff = {};
+      this.state.completedShifts = [];
+      this.state.salaryAdjustments = {};
+      if (this.state.rostersByWorkspace) {
+        Object.keys(this.state.rostersByWorkspace).forEach(k => {
+          this.state.rostersByWorkspace[k] = [];
+        });
+      }
+      if (this.state.publishMetaByWorkspace) {
+        Object.keys(this.state.publishMetaByWorkspace).forEach(k => {
+          this.state.publishMetaByWorkspace[k] = null;
+        });
+      }
+    } else {
+      // Clear only data for the specific workspace
+      if (Array.isArray(this.state.schedule)) {
+        this.state.schedule = this.state.schedule.filter(s => {
+          const sws = (s.workspace_id || '').toUpperCase();
+          return sws && sws !== wsUpper;
+        });
+      }
+      if (Array.isArray(this.state.completedShifts)) {
+        this.state.completedShifts = this.state.completedShifts.filter(s => {
+          const sws = (s.workspace_id || '').toUpperCase();
+          return sws && sws !== wsUpper;
+        });
+      }
+      // Clear clocked-in staff for this workspace & reset shift sales
+      if (this.state.clockedInStaff) {
+        Object.keys(this.state.clockedInStaff).forEach((id) => {
+          const emp = this.getEmployeeById(id);
+          const empWs = (emp && emp.workspace_id) ? emp.workspace_id.toUpperCase().trim() : '';
+          if (empWs === wsUpper) {
+            delete this.state.clockedInStaff[id];
+          } else {
+            const rec = this.state.clockedInStaff[id];
+            if (rec) {
+              rec.shiftSales = 0;
+              rec.orderCount = 0;
+              rec.resumeCount = 0;
+            }
+          }
+        });
+      }
+      // Clear roster for this workspace
+      if (this.state.rostersByWorkspace && this.state.rostersByWorkspace[wsUpper]) {
+        this.state.rostersByWorkspace[wsUpper] = [];
+      }
+      if (this.state.publishMetaByWorkspace && this.state.publishMetaByWorkspace[wsUpper]) {
+        this.state.publishMetaByWorkspace[wsUpper] = null;
+      }
+    }
+
+    // Always guarantee that all shift sales are zeroed out after a wipe
+    this.resetAllShiftSales();
+    console.info(`[StaffStore] Cleared operational data for workspace: ${wsUpper}`);
+  }
+
+  /**
+   * Immediately resets shift sales to 0 for all clocked-in staff.
+   */
+  resetAllShiftSales() {
+    if (this.state.clockedInStaff && typeof this.state.clockedInStaff === 'object') {
+      Object.values(this.state.clockedInStaff).forEach(entry => {
+        if (entry && typeof entry === 'object') {
+          entry.shiftSales = 0;
+          entry.orderCount = 0;
+          entry.resumeCount = 0;
+        }
+      });
+    }
+    this._save();
+    this._notify();
   }
 
   _startAutoClockoutPolling() {

@@ -5,6 +5,7 @@
 
 import { initRouter, route, navigate, refreshCurrentRoute } from './router.js';
 import { safeGetStorage } from './utils/storage.js';
+import './utils/keyboardNav.js';
 import { apiOrigin } from './api.js';
 
 // Global fetch override to always send cookies for Cloudflare quick tunnels
@@ -81,7 +82,7 @@ import { mountTables } from './screens/tables.js?v=20261011_3';
 import { mountSettings, openSettingsTab } from './screens/settings.js?v=20261020_1';
 import { mountTransactions } from './screens/transactions.js';
 import { mountSuperAdminDashboard } from './screens/superadmin-dashboard.js';
-import { mountAiAssistant } from './screens/ai_assistant.js?v=20261011_3';
+import { mountAiAssistant } from './screens/ai_assistant.js?v=20261102_4';
 // Components
 import { mountWorkspaceSelector } from './components/workspaceSelector.js';
 
@@ -150,94 +151,371 @@ document.addEventListener('DOMContentLoaded', async () => {
   route('superadmin-dashboard', mountSuperAdminDashboard, [Roles.SUPERADMIN]);
   route('ai', mountAiAssistant);
 
-  // Direction Key and Enter Navigation for All Modals
+  // Direction Key (ArrowUp/Down/Left/Right), Tab, and Enter Navigation for All Modals
+  if (!document.getElementById('rms-modal-kbd-nav-styles')) {
+    const kbdStyle = document.createElement('style');
+    kbdStyle.id = 'rms-modal-kbd-nav-styles';
+    kbdStyle.textContent = `
+      .modal-overlay button:focus-visible,
+      .modal-overlay [role="button"]:focus-visible,
+      .modal-overlay [tabindex]:focus-visible,
+      .payment-processor-modal button:focus-visible,
+      #pos-change-calculator-overlay button:focus-visible,
+      #charges-preset-modal button:focus-visible,
+      #rms-shift-closed-screen button:focus-visible {
+        outline: 2px solid #FFB703 !important;
+        outline-offset: 2px !important;
+        box-shadow: 0 0 0 4px rgba(255, 183, 3, 0.22) !important;
+      }
+      .modal-overlay input[type="radio"]:focus-visible,
+      .modal-overlay input[type="checkbox"]:focus-visible,
+      .payment-processor-modal input[type="checkbox"]:focus-visible,
+      #charges-preset-modal input[type="radio"]:focus-visible,
+      #charges-preset-modal input[type="checkbox"]:focus-visible {
+        outline: 2px solid #FFB703 !important;
+        outline-offset: 2px !important;
+      }
+      #pos-table-grid .pos-select-table-btn:focus-visible {
+        border-color: #FFB703 !important;
+        transform: translateY(-1px);
+      }
+    `;
+    document.head.appendChild(kbdStyle);
+  }
+
   document.addEventListener('keydown', (e) => {
-    // Check if there is an active/visible modal or dialog
-    const modalOverlays = Array.from(document.querySelectorAll(
-      '.modal-overlay, .modal-card, [role="dialog"], .dialog-overlay, #pos-float-modal, #pos-server-switcher-modal, #pos-discount-modal'
+    const supportedKeys = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab', 'Enter'];
+    if (!supportedKeys.includes(e.key)) return;
+
+    // If custom confirm popover is open, its own keydown handler manages it
+    const confirmPopover = document.getElementById('rms-confirm-popover');
+    if (confirmPopover && confirmPopover.offsetHeight > 0) return;
+
+    // Collect all visible modal containers
+    const rawCandidates = Array.from(document.querySelectorAll(
+      '.modal-overlay, .modal-backdrop, .payment-processor-modal, #pos-change-calculator-overlay, #charges-preset-modal, #printer-config-modal, #rms-shift-closed-screen, #wa-qr-modal, #audit-detail-modal, #kds-ticket-modal, #kds-decision-modal, #diag-confirm-modal, #diag-danger-modal, #staff-dropdown, [role="dialog"], .dialog-overlay'
     )).filter(m => {
       if (m.id === 'rms-confirm-popover') return false;
+      if (m.classList.contains('hidden')) return false;
       const s = window.getComputedStyle(m);
-      return s.display !== 'none' && s.visibility !== 'hidden' && m.offsetHeight > 0;
+      return s.display !== 'none' && s.visibility !== 'hidden' && m.offsetHeight > 0 && m.offsetWidth > 0;
     });
 
-    if (modalOverlays.length === 0) return;
+    if (rawCandidates.length === 0) return;
+
+    // Keep outermost modal containers (avoid matching both .modal-overlay and an inner [role="dialog"])
+    const modalOverlays = rawCandidates.filter(m => !rawCandidates.some(other => other !== m && other.contains(m)));
+    // Sort by z-index ascending (DOM order as tiebreaker) so the topmost modal wins
+    modalOverlays.sort((a, b) => {
+      const zA = parseInt(window.getComputedStyle(a).zIndex, 10) || 0;
+      const zB = parseInt(window.getComputedStyle(b).zIndex, 10) || 0;
+      return zA - zB;
+    });
+
     const topModal = modalOverlays[modalOverlays.length - 1];
+    if (!topModal) return;
 
     const focusable = Array.from(topModal.querySelectorAll(
-      'button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+      'button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [role="button"]:not([disabled]), [role="option"]:not([disabled]), [tabindex]:not([tabindex="-1"])'
     )).filter(el => {
       const s = window.getComputedStyle(el);
-      return s.display !== 'none' && s.visibility !== 'hidden' && el.offsetWidth > 0;
+      return s.display !== 'none' && s.visibility !== 'hidden' && el.offsetWidth > 0 && el.offsetHeight > 0;
     });
 
     if (focusable.length === 0) return;
 
+    const isCloseBtn = (el) => {
+      if (!el || el.tagName !== 'BUTTON') return false;
+      const id = (el.id || '').toLowerCase();
+      const cls = (el.className || '').toLowerCase();
+      const txt = (el.textContent || '').trim().toLowerCase();
+      return cls.includes('btn-icon') || cls.includes('pp-close') || cls.includes('modal-close') ||
+             (cls.includes('pos-close-modal') && txt === 'close') ||
+             id.includes('close') || txt === '×' || txt === 'close';
+    };
+
+    const focusElementCleanly = (target) => {
+      if (!target) return;
+      target.focus();
+      try {
+        target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      } catch (_) {}
+      // Ensure cursor is at the front (right end) of any text/numeric input when focused
+      if (target.tagName === 'INPUT' && ['text', 'tel', 'url', 'search', 'password'].includes((target.type || 'text').toLowerCase())) {
+        requestAnimationFrame(() => {
+          try {
+            const len = (target.value || '').length;
+            target.setSelectionRange(len, len);
+          } catch (_) {}
+        });
+      }
+    };
+
+    // Find best 2D spatial neighbor for ArrowUp / ArrowDown in multi-column grids, with sequential fallback
+    const findVerticalTarget = (fromEl, direction) => {
+      const fromRect = fromEl.getBoundingClientRect();
+      const fromCx = fromRect.left + fromRect.width / 2;
+      const fromCy = fromRect.top + fromRect.height / 2;
+
+      // Group candidates that are clearly in rows below (direction > 0) or above (direction < 0)
+      const ROW_TOLERANCE = 12;
+      const dirCandidates = focusable.filter(cand => {
+        if (cand === fromEl) return false;
+        const r = cand.getBoundingClientRect();
+        const cy = r.top + r.height / 2;
+        return direction > 0 ? (cy - fromCy > ROW_TOLERANCE) : (fromCy - cy > ROW_TOLERANCE);
+      });
+
+      if (dirCandidates.length === 0) {
+        const idx = focusable.indexOf(fromEl);
+        const nextIdx = direction > 0
+          ? (idx + 1) % focusable.length
+          : (idx <= 0 ? focusable.length - 1 : idx - 1);
+        return focusable[nextIdx];
+      }
+
+      // Find the nearest row in that vertical direction
+      let minRowDy = Infinity;
+      dirCandidates.forEach(cand => {
+        const r = cand.getBoundingClientRect();
+        const cy = r.top + r.height / 2;
+        const dy = Math.abs(cy - fromCy);
+        if (dy < minRowDy) minRowDy = dy;
+      });
+
+      // Among elements in that nearest row (within 24px of minRowDy), pick the one closest horizontally
+      const nearestRowItems = dirCandidates.filter(cand => {
+        const r = cand.getBoundingClientRect();
+        const cy = r.top + r.height / 2;
+        return Math.abs(Math.abs(cy - fromCy) - minRowDy) <= 24;
+      });
+
+      let best = nearestRowItems[0];
+      let bestDx = Infinity;
+      nearestRowItems.forEach(cand => {
+        const r = cand.getBoundingClientRect();
+        const cx = r.left + r.width / 2;
+        const dx = Math.abs(cx - fromCx);
+        if (dx < bestDx) {
+          bestDx = dx;
+          best = cand;
+        }
+      });
+      return best;
+    };
+
     const currentFocused = document.activeElement;
     const currentIndex = focusable.indexOf(currentFocused);
 
-    if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
-      if (currentFocused && currentFocused.tagName === 'INPUT' && e.key === 'ArrowRight') {
-        if (currentFocused.selectionStart !== currentFocused.selectionEnd || currentFocused.selectionStart !== currentFocused.value.length) {
-          return;
-        }
-      }
-      e.preventDefault();
-      const nextIdx = currentIndex < 0 ? 0 : (currentIndex + 1) % focusable.length;
-      focusable[nextIdx].focus();
-      return;
-    }
+    // Pick smart initial element when user starts navigating with keys and nothing in the modal is focused yet
+    const getInitialTarget = (preferLast = false) => {
+      // Check if there is an active/selected item (e.g. current table button in Switch Table modal)
+      const activeTableBtn = topModal.querySelector('.pos-select-table-btn.btn-primary');
+      if (activeTableBtn && focusable.includes(activeTableBtn)) return activeTableBtn;
+      const nonClose = focusable.filter(el => !isCloseBtn(el));
+      const pool = nonClose.length > 0 ? nonClose : focusable;
+      return preferLast ? pool[pool.length - 1] : pool[0];
+    };
 
-    if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
-      if (currentFocused && currentFocused.tagName === 'INPUT' && e.key === 'ArrowLeft') {
-        if (currentFocused.selectionStart !== currentFocused.selectionEnd || currentFocused.selectionStart !== 0) {
-          return;
-        }
-      }
+    // 1. Tab / Shift+Tab Navigation (trapped cleanly inside active modal)
+    if (e.key === 'Tab') {
       e.preventDefault();
-      const prevIdx = currentIndex <= 0 ? focusable.length - 1 : currentIndex - 1;
-      focusable[prevIdx].focus();
-      return;
-    }
-
-    if (e.key === 'Enter') {
-      if (currentFocused && currentFocused.tagName === 'BUTTON') {
-        e.preventDefault();
-        currentFocused.click();
+      if (currentIndex < 0) {
+        focusElementCleanly(getInitialTarget(e.shiftKey));
         return;
       }
+      const nextIdx = e.shiftKey
+        ? (currentIndex <= 0 ? focusable.length - 1 : currentIndex - 1)
+        : (currentIndex + 1) % focusable.length;
+      focusElementCleanly(focusable[nextIdx]);
+      return;
+    }
+
+    // 2. ArrowRight / ArrowLeft Navigation
+    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+      const isRight = e.key === 'ArrowRight';
       if (currentFocused && (currentFocused.tagName === 'INPUT' || currentFocused.tagName === 'TEXTAREA')) {
+        const inputType = (currentFocused.type || 'text').toLowerCase();
+        const isTextLike = !['radio', 'checkbox', 'button', 'submit', 'reset'].includes(inputType);
+        if (isTextLike) {
+          const valLen = (currentFocused.value || '').length;
+          if (valLen > 0) {
+            try {
+              const selStart = currentFocused.selectionStart;
+              const selEnd = currentFocused.selectionEnd;
+              if (typeof selStart === 'number' && typeof selEnd === 'number') {
+                if (isRight && (selStart !== selEnd || selEnd < valLen)) return;
+                if (!isRight && (selStart !== selEnd || selStart > 0)) return;
+              }
+            } catch (_) {}
+          }
+        }
+      }
+      e.preventDefault();
+      if (currentIndex < 0) {
+        focusElementCleanly(getInitialTarget(!isRight));
         return;
       }
-      const primaryBtn = topModal.querySelector('.btn-primary, [id*="confirm"], [id*="set-float"], [id*="submit"], button[type="submit"]');
-      if (primaryBtn && !primaryBtn.disabled) {
-        e.preventDefault();
-        primaryBtn.click();
+      const targetIdx = isRight
+        ? (currentIndex + 1) % focusable.length
+        : (currentIndex <= 0 ? focusable.length - 1 : currentIndex - 1);
+      focusElementCleanly(focusable[targetIdx]);
+      return;
+    }
+
+    // 3. ArrowDown / ArrowUp Navigation
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      const isDown = e.key === 'ArrowDown';
+      // Allow native Up/Down inside <select> when expanded or multi-line <textarea> when not at boundary
+      if (currentFocused && currentFocused.tagName === 'TEXTAREA') {
+        const val = currentFocused.value || '';
+        if (val.includes('\n')) return;
+      }
+      e.preventDefault();
+      if (currentIndex < 0) {
+        focusElementCleanly(getInitialTarget(!isDown));
+        return;
+      }
+      const target = findVerticalTarget(currentFocused, isDown ? 1 : -1);
+      focusElementCleanly(target);
+      return;
+    }
+
+    // 4. Enter Key to Select Focused Option or Submit Modal
+    if (e.key === 'Enter') {
+      // If Change Calculator is open, its dedicated handleKeydown handles Enter
+      if (topModal.id === 'pos-change-calculator-overlay') return;
+
+      // Allow Shift+Enter or plain Enter inside <textarea> for newlines (Ctrl+Enter submits)
+      if (currentFocused && currentFocused.tagName === 'TEXTAREA' && !e.ctrlKey && !e.metaKey) {
+        return;
+      }
+
+      // If a button or interactive role element is focused, click it directly
+      if (currentFocused && topModal.contains(currentFocused)) {
+        const role = (currentFocused.getAttribute('role') || '').toLowerCase();
+        if (currentFocused.tagName === 'BUTTON' || role === 'button' || role === 'option' || role === 'menuitem') {
+          e.preventDefault();
+          currentFocused.click();
+          return;
+        }
+        // Radio button: if not yet checked, check it; if already checked, submit the modal
+        if (currentFocused.tagName === 'INPUT' && currentFocused.type === 'radio') {
+          e.preventDefault();
+          if (!currentFocused.checked) {
+            currentFocused.click();
+            return;
+          }
+        }
+        // Checkbox: toggle on Enter when directly focused via keyboard navigation
+        if (currentFocused.tagName === 'INPUT' && currentFocused.type === 'checkbox') {
+          e.preventDefault();
+          currentFocused.click();
+          return;
+        }
+        // Inline mini-form inputs that have their own dedicated action button
+        if (currentFocused.id === 'pos-custom-charge-name' || currentFocused.id === 'pos-custom-charge-amount') {
+          const addCustomBtn = topModal.querySelector('#pos-add-custom-charge-btn');
+          if (addCustomBtn && !addCustomBtn.disabled) {
+            e.preventDefault();
+            addCustomBtn.click();
+            return;
+          }
+        }
+        if (currentFocused.id === 'pos-audit-float-input') {
+          const saveFloatBtn = topModal.querySelector('#pos-audit-float-save');
+          if (saveFloatBtn && !saveFloatBtn.disabled) {
+            e.preventDefault();
+            saveFloatBtn.click();
+            return;
+          }
+        }
+      }
+
+      // Otherwise find and trigger the modal's primary submit / preferred selection button
+      const primarySelectors = [
+        '#cpm-save:not([disabled])',
+        '#pp-process:not([disabled])',
+        '#pos-audit-close-z-btn:not([disabled])',
+        '#pos-audit-done-btn:not([disabled])',
+        '#pos-float-confirm:not([disabled])',
+        '#pos-save-customer-btn:not([disabled])',
+        '#pos-save-note-btn:not([disabled])',
+        '#pos-apply-discount-btn:not([disabled])',
+        '#rms-shift-closed-clockout:not([disabled])',
+        '.pos-select-table-btn.btn-primary:not([disabled])',
+        'button[type="submit"]:not([disabled])',
+        '.btn-primary:not([disabled]):not(#tab-mode-z):not(#tab-mode-x)',
+        '[id*="confirm"]:not([disabled])',
+        '[id*="save"]:not([disabled])',
+        '[id*="submit"]:not([disabled])'
+      ];
+      for (const sel of primarySelectors) {
+        const btn = topModal.querySelector(sel);
+        if (btn && !btn.disabled && btn.offsetWidth > 0 && btn.offsetHeight > 0) {
+          e.preventDefault();
+          btn.click();
+          return;
+        }
       }
     }
   });
 
   // 2. Setup Fast In-Memory Refresh
-  let isFastRefreshing = false;
+  let refreshSequence = 0;
+
+  // Never let one slow/hung store request hold the refresh spinner forever.
+  // The old implementation awaited every store with Promise.allSettled and had
+  // no timeout, so one stuck fetch made the icon spin endlessly and prevented
+  // the active screen from re-rendering.
+  function settleWithin(promises, timeoutMs) {
+    const tasks = promises
+      .filter(Boolean)
+      .map(p => Promise.resolve(p).catch(err => {
+        console.warn('[FastRefresh] store sync failed:', err);
+      }));
+    let timer = null;
+    const deadline = new Promise(resolve => {
+      timer = setTimeout(resolve, timeoutMs);
+    });
+    return Promise.race([Promise.allSettled(tasks), deadline]).finally(() => {
+      if (timer) clearTimeout(timer);
+    });
+  }
+
+  function paintCurrentScreen() {
+    try {
+      if (typeof refreshCurrentRoute === 'function') refreshCurrentRoute();
+      if (typeof updateGlobalUI === 'function') updateGlobalUI();
+    } catch (err) {
+      console.warn('[FastRefresh] re-render failed:', err);
+    }
+  }
 
   async function fastRefreshAppData(options = { showFeedback: true }) {
-    if (isFastRefreshing) return;
-    isFastRefreshing = true;
+    const seq = ++refreshSequence;
 
     const refreshBtn = document.getElementById('global-refresh-btn');
     if (refreshBtn) {
+      refreshBtn.classList.remove('ptr-icon--spinning');
+      // Force a fresh animation without an unbounded CSS spin.
+      void refreshBtn.offsetWidth;
       refreshBtn.classList.add('ptr-icon--spinning');
       refreshBtn.style.transition = 'transform 0.4s ease';
       refreshBtn.style.transform = 'rotate(360deg)';
     }
 
-    if (options.showFeedback && typeof window.showToast === 'function') {
-      window.showToast('Refreshing data...', 'info', 1000);
-    }
-
     try {
+      if (options.showFeedback && typeof window.showToast === 'function') {
+        window.showToast('Refreshing data...', 'info', 1000);
+      }
+
+      // Paint cached state immediately so the button always visibly does
+      // something, even if the network is slow.
+      paintCurrentScreen();
+
       if (isAuthenticated() && getToken()) {
-        await Promise.allSettled([
+        const syncs = [
           inventoryStore?.syncWithBackend ? inventoryStore.syncWithBackend(true) : null,
           posStore?.syncFromBackend ? posStore.syncFromBackend(true) : null,
           tableStore?.syncFromBackend ? tableStore.syncFromBackend(true) : null,
@@ -247,20 +525,16 @@ document.addEventListener('DOMContentLoaded', async () => {
           transactionStore?.syncWithBackend ? transactionStore.syncWithBackend() : null,
           notificationStore?.fetchUnread ? notificationStore.fetchUnread() : null,
           settingsStore?.syncFromBackend ? settingsStore.syncFromBackend() : null,
-        ]);
-      } else {
-        if (staffStore?.syncPublicRoster) {
-          await staffStore.syncPublicRoster().catch(() => {});
-        }
+        ];
+        // Local LAN should answer well under 2 s. If it does not, finish the
+        // refresh from whatever data is already cached instead of hanging.
+        await settleWithin(syncs, 2500);
+      } else if (staffStore?.syncPublicRoster) {
+        await settleWithin([staffStore.syncPublicRoster()], 1500);
       }
 
-      // Re-render the active screen cleanly with refreshed data
-      if (typeof refreshCurrentRoute === 'function') {
-        refreshCurrentRoute();
-      }
-      if (typeof updateGlobalUI === 'function') {
-        updateGlobalUI();
-      }
+      if (seq !== refreshSequence) return;
+      paintCurrentScreen();
 
       if (options.showFeedback && typeof window.showToast === 'function') {
         window.showToast('Updated!', 'success', 1200);
@@ -268,12 +542,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     } catch (err) {
       console.warn('[FastRefresh] error during fast sync:', err);
     } finally {
-      isFastRefreshing = false;
-      if (refreshBtn) {
-        setTimeout(() => {
+      if (seq === refreshSequence) {
+        if (refreshBtn) {
           refreshBtn.classList.remove('ptr-icon--spinning');
           refreshBtn.style.transform = '';
-        }, 350);
+        }
       }
     }
   }
@@ -597,6 +870,132 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   });
 
+  // â”€â”€ Pinch-to-Resize UI: Two-finger pinch scales text, icons, spacing & buttons
+  // Pinch IN  (fingers together) â†’ smaller UI elements  (min 0.70x)
+  // Pinch OUT (fingers apart)    â†’ larger  UI elements  (max 1.60x)
+  // Works by updating --ui-font-scale CSS variable on :root, which cascades to:
+  //   â€¢ All typography tokens  (--text-*-size / lh)
+  //   â€¢ All spacing tokens     (--sp-* / --hit-target)
+  //   â€¢ Material Symbols icons (--ui-icon-size)
+  // The viewport is never scaled â€” layout reflows naturally at the new size.
+  // Preference persisted in localStorage across sessions.
+  (function initPinchUIResize() {
+    const SCALE_KEY    = 'rms_ui_font_scale';
+    const MIN_SCALE    = 0.70;
+    const MAX_SCALE    = 1.60;
+    const DEFAULT_SCALE = 1.0;
+    // Dead-zone: ignore tiny accidental pinches under this pixel distance change
+    const DEADZONE_PX  = 8;
+
+    // --- Restore persisted scale on boot ---
+    let currentScale = DEFAULT_SCALE;
+    try {
+      const saved = parseFloat(localStorage.getItem(SCALE_KEY));
+      if (!isNaN(saved) && saved >= MIN_SCALE && saved <= MAX_SCALE) {
+        currentScale = saved;
+      }
+    } catch (_) {}
+    document.documentElement.style.setProperty('--ui-font-scale', currentScale.toFixed(4));
+
+    let pinchStartDist  = 0;
+    let pinchStartScale = currentScale;
+    let isPinching      = false;
+    let pinchDebounce   = null;
+    let toastDebounce   = null;
+    let lastToastedPct  = -1;
+
+    function getTouchDist(touches) {
+      const dx = touches[0].clientX - touches[1].clientX;
+      const dy = touches[0].clientY - touches[1].clientY;
+      return Math.sqrt(dx * dx + dy * dy);
+    }
+
+    function applyScale(scale) {
+      currentScale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, scale));
+      document.documentElement.style.setProperty('--ui-font-scale', currentScale.toFixed(4));
+    }
+
+    function saveScale() {
+      try { localStorage.setItem(SCALE_KEY, String(currentScale)); } catch (_) {}
+    }
+
+    function showSizeToast() {
+      const pct = Math.round(currentScale * 100);
+      if (pct === lastToastedPct) return;
+      lastToastedPct = pct;
+      clearTimeout(toastDebounce);
+      toastDebounce = setTimeout(() => {
+        if (typeof window.showToast === 'function') {
+          const label = pct < 100 ? `UI Size: ${pct}% (pinch out to enlarge)` :
+                        pct > 100 ? `UI Size: ${pct}% (pinch in to reduce)`   :
+                                    'UI Size: Default (100%)';
+          window.showToast(label, 'info', 1200);
+        }
+      }, 120);
+    }
+
+    document.addEventListener('touchstart', (e) => {
+      if (e.touches.length === 2) {
+        isPinching = true;
+        pinchStartDist  = getTouchDist(e.touches);
+        pinchStartScale = currentScale;
+
+        // Cancel any active single-finger PTR so they don't interfere
+        if (isDragging) {
+          isDragging = false;
+          dragStartY = 0;
+          resetPtrVisuals();
+        }
+        candidateTouchStartY = 0;
+        candidateTouchTarget = null;
+      }
+    }, { passive: true });
+
+    document.addEventListener('touchmove', (e) => {
+      if (!isPinching || e.touches.length !== 2) return;
+      if (e.cancelable) e.preventDefault(); // block native browser zoom
+
+      const dist = getTouchDist(e.touches);
+      if (pinchStartDist === 0) return;
+
+      // Ignore tiny accidental pinches (dead-zone)
+      if (Math.abs(dist - pinchStartDist) < DEADZONE_PX) return;
+
+      const ratio = dist / pinchStartDist;
+      applyScale(pinchStartScale * ratio);
+      showSizeToast();
+    }, { passive: false });
+
+    document.addEventListener('touchend', (e) => {
+      if (isPinching && e.touches.length < 2) {
+        isPinching = false;
+        pinchStartDist = 0;
+        clearTimeout(pinchDebounce);
+        pinchDebounce = setTimeout(saveScale, 300);
+      }
+    }, { passive: true });
+
+    document.addEventListener('touchcancel', () => {
+      if (isPinching) {
+        isPinching = false;
+        pinchStartDist = 0;
+        clearTimeout(pinchDebounce);
+        pinchDebounce = setTimeout(saveScale, 300);
+      }
+    }, { passive: true });
+
+    // Expose globally â€” callable from Settings to reset to default
+    window.__resetUiSize = function() {
+      applyScale(DEFAULT_SCALE);
+      saveScale();
+      if (typeof window.showToast === 'function') {
+        window.showToast('UI Size reset to default (100%)', 'success', 1500);
+      }
+    };
+    window.__resetUiFontScale = window.__resetUiSize; // backward compat alias
+    window.__getUiFontScale   = function() { return currentScale; };
+  })();
+
   // Mouse Drag Events (Desktop click-and-drag down)
   let isMouseDragging = false;
   let candidateMouseStartY = 0;
@@ -733,6 +1132,12 @@ document.addEventListener('DOMContentLoaded', async () => {
       transactionStore.syncWithBackend
         ? transactionStore.syncWithBackend().catch(err => console.warn('[WS:reconnect] tx sync:', err))
         : Promise.resolve(),
+      transactionStore.syncQueue
+        ? transactionStore.syncQueue().catch(err => console.warn('[WS:reconnect] tx queue:', err))
+        : Promise.resolve(),
+      import('./refundOutbox.js')
+        .then(({ flushRefundQueue }) => flushRefundQueue())
+        .catch(err => console.warn('[WS:reconnect] refund queue:', err)),
     ]);
   });
 
@@ -765,12 +1170,18 @@ document.addEventListener('DOMContentLoaded', async () => {
         offlineToastShown = false;
       }
       
-      // Flush offline orders
+      // Flush offline orders and financial outboxes
       Promise.all([
         import('./ws.js'),
         import('./api.js')
       ]).then(([{ flushOfflineOrders }, apiFns]) => {
         if (flushOfflineOrders) flushOfflineOrders(apiFns);
+        if (transactionStore.syncQueue) {
+          transactionStore.syncQueue().catch(err => console.warn('[Offline] Failed to flush transaction queue', err));
+        }
+        import('./refundOutbox.js')
+          .then(({ flushRefundQueue }) => flushRefundQueue())
+          .catch(err => console.warn('[Offline] Failed to flush refund queue', err));
       }).catch(err => console.error('[Offline] Failed to flush queue', err));
     }
   };

@@ -65,9 +65,11 @@ export const getWsBaseUrl = () => {
   return `${protocol}//${window.location.hostname}:${configuredPort}/ws`;
 };
 
-/* Reconnect backoff: 2s → 4s → 8s → 16s … max 60s */
-const BACKOFF_BASE  = 2000;
-const BACKOFF_MAX   = 60000;
+/* Reconnect backoff: 500ms → 1s → 2s … max 15s.
+   60s was too slow after a Wi-Fi blip or server restart: the POS appeared
+   offline long after the client had already reconnected to the LAN. */
+const BACKOFF_BASE  = 500;
+const BACKOFF_MAX   = 15000;
 
 class WSClient {
   constructor() {
@@ -458,6 +460,22 @@ class WSClient {
 
 /* ── Singleton Export ────────────────────────────────────────────────────── */
 export const ws = new WSClient();
+
+// Recover instantly when the tablet/PC regains Wi-Fi or the app is brought
+// back to the foreground. The old code waited for up to 60 s of backoff even
+// though connectivity had already returned.
+if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+  const hasConnectionContext = () => !!ws._socket || Object.keys(ws._params || {}).length > 0;
+  window.addEventListener('online', () => {
+    if (!ws.isConnected && hasConnectionContext()) ws.forceReconnect();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && !ws.isConnected && hasConnectionContext() &&
+        (getToken() || ws._params.type === 'CFD')) {
+      ws.forceReconnect();
+    }
+  });
+}
 
 /* ── Offline Banner Helpers (Debounced for Tunneling & Connection Stability) ── */
 let bannerDebounceTimer = null;

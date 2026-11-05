@@ -2,6 +2,7 @@ package ai
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -43,10 +44,79 @@ type Delivery struct {
 // Attribution is deliberately conservative. If the guest cannot be identified
 // with certainty, nothing is sent: telling a stranger their order number and
 // bill is worse than a silence we can see in the log.
-func DeliverOrderConfirmation(db database.DB, orderID, confirmation string) Delivery {
-	phone, reason := resolveGuestForOrder(db)
+// LinkStagedOrderToGuest associates a staged order with the guest conversation.
+func LinkStagedOrderToGuest(db database.DB, orderID string) string {
+	phone, reason := ResolveGuestForOrder(db)
 	if phone == "" {
-		log.Printf("[AI] order %s: confirmation NOT auto-sent — %s", orderID, reason)
+		phone, reason = resolveRecentSingleGuestFallback(db)
+	}
+	if phone == "" {
+		log.Printf("[AI] LinkStagedOrderToGuest: no guest resolved for order %s: %s", orderID, reason)
+		return ""
+	}
+	var workspace string
+	var total float64
+	_ = db.RawDB().QueryRow(`SELECT COALESCE(workspace_id, ''), COALESCE(total, 0) FROM orders WHERE order_id = ?`, orderID).Scan(&workspace, &total)
+
+	_, err := db.RawDB().Exec(`
+		UPDATE ai_conversations
+		SET staged_order_id = ?,
+		    linked_order_id = ?,
+		    order_stage = 'AWAITING_CHARGES',
+		    workspace_id = CASE WHEN COALESCE(workspace_id, '') = '' AND ? != '' THEN ? ELSE workspace_id END,
+		    updated_at = unixepoch()
+		WHERE phone = ?`, orderID, orderID, workspace, workspace, phone)
+	if err != nil {
+		log.Printf("[AI] LinkStagedOrderToGuest: update error for %s: %v", phone, err)
+		return ""
+	}
+	_, _ = db.RawDB().Exec(`
+		INSERT OR IGNORE INTO ai_conversation_orders
+			(phone, order_id, workspace_id, total, status, linked_at)
+		VALUES (?, ?, ?, ?, 'AI_STAGED', unixepoch())`,
+		phone, orderID, workspace, total)
+	log.Printf("[AI] linked staged order %s to conversation %s (order_stage=AWAITING_CHARGES)", orderID, phone)
+	return phone
+}
+
+// resolveRecentSingleGuestFallback finds the guest conversation when only one
+// non-group customer conversation has been active within the last 2 minutes,
+// covering the case where the AI agent emitted an intermediate message right
+// before calling create_order.
+func resolveRecentSingleGuestFallback(db database.DB) (string, string) {
+	cutoff := time.Now().Add(-2 * time.Minute).Unix()
+	rows, err := db.RawDB().Query(`
+		SELECT c.phone
+		FROM ai_conversations c
+		WHERE c.last_message_at >= ?
+		  AND LOWER(COALESCE(c.jid, '')) NOT LIKE '%@g.us'
+		  AND LOWER(COALESCE(c.jid, '')) NOT LIKE '%@newsletter'
+		  AND LOWER(COALESCE(c.jid, '')) NOT LIKE '%@broadcast'
+		  AND LOWER(COALESCE(c.phone, '')) != 'status'
+		ORDER BY c.last_message_at DESC`, cutoff)
+	if err != nil {
+		return "", "fallback lookup failed: " + err.Error()
+	}
+	defer rows.Close()
+
+	var candidates []string
+	for rows.Next() {
+		var phone string
+		if err := rows.Scan(&phone); err != nil {
+			continue
+		}
+		candidates = append(candidates, phone)
+	}
+	if len(candidates) == 1 {
+		return candidates[0], ""
+	}
+	return "", fmt.Sprintf("fallback found %d recent conversations", len(candidates))
+}
+
+func DeliverOrderConfirmation(db database.DB, orderID, confirmation string) Delivery {
+	phone, reason := ResolveGuestForOrder(db)
+	if phone == "" {
+		log.Printf("[AI] order %s: confirmation NOT auto-sent: %s", orderID, reason)
 		return Delivery{Reason: reason}
 	}
 
@@ -59,13 +129,7 @@ func DeliverOrderConfirmation(db database.DB, orderID, confirmation string) Deli
 	return Delivery{Delivered: true, Phone: phone}
 }
 
-// resolveGuestForOrder finds the single conversation whose customer is still
-// waiting for a reply.
-//
-// Exactly one must qualify. Two guests messaging at once is entirely possible,
-// and choosing between them would send one guest another's order number and
-// total — so that case returns no match and the agent stays responsible.
-func resolveGuestForOrder(db database.DB) (string, string) {
+func ResolveGuestForOrder(db database.DB) (string, string) {
 	cutoff := time.Now().Add(-ConfirmWindow).Unix()
 
 	rows, err := db.RawDB().Query(`
@@ -115,43 +179,57 @@ func sendViaBridge(db database.DB, phone, text string) error {
 		target = jid
 	}
 
-	payload, _ := json.Marshal(map[string]string{"to": target, "text": text, "source": "agent"})
-	bridgeURL := fmt.Sprintf("http://127.0.0.1:8788/sessions/%s/send", bridgeSessionID)
+	payload, _ := json.Marshal(map[string]string{"to": target, "text": text, "source": "staff"})
+	bridgeURL := fmt.Sprintf("%s/sessions/%s/send", bridgeBaseURL, bridgeSessionID)
 
-	resp, err := bridgeClient.Post(bridgeURL, "application/json", bytes.NewBuffer(payload))
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, bridgeURL, bytes.NewBuffer(payload))
 	if err != nil {
-		return fmt.Errorf("bridge unreachable: %w", err)
+		return fmt.Errorf("failed to create bridge request: %w", err)
 	}
-	defer resp.Body.Close()
+	httpReq.Header.Set("Content-Type", "application/json")
 
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("bridge rejected (status %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	resp, err := bridgeClient.Do(httpReq)
+	var deliveryErr error
+	var msgID string
+
+	if err != nil {
+		deliveryErr = fmt.Errorf("bridge unreachable: %w", err)
+	} else {
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if resp.StatusCode != http.StatusOK {
+			deliveryErr = fmt.Errorf("bridge rejected (status %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		} else {
+			var ack struct {
+				MessageID string `json:"messageId"`
+			}
+			_ = json.Unmarshal(body, &ack)
+			msgID = ack.MessageID
+		}
 	}
 
-	// Record it, so the transcript staff read matches what the guest received.
-	var ack struct {
-		MessageID string `json:"messageId"`
-	}
-	_ = json.Unmarshal(body, &ack)
-	id := ack.MessageID
-	if id == "" {
-		id = fmt.Sprintf("msg_%s_%d", phone, time.Now().UnixNano())
+	if msgID == "" {
+		msgID = fmt.Sprintf("msg_%s_%d", phone, time.Now().UnixNano())
 	}
 
-	if _, err := db.RawDB().Exec(`
+	// ALWAYS record into ai_messages and update conversation preview so the dashboard transcript
+	// and guest view displays what was generated/sent without delay, even if the bridge is offline.
+	if _, insErr := db.RawDB().Exec(`
 		INSERT OR IGNORE INTO ai_messages (id, phone, is_from_me, text, timestamp)
-		VALUES (?, ?, 1, ?, unixepoch())`, id, phone, text); err != nil {
-		log.Printf("[AI] could not record the delivered confirmation for %s: %v", phone, err)
+		VALUES (?, ?, 1, ?, unixepoch())`, msgID, phone, text); insErr != nil {
+		log.Printf("[AI] could not record bill/message for %s: %v", phone, insErr)
 	}
-	if _, err := db.RawDB().Exec(`
+	if _, updErr := db.RawDB().Exec(`
 		UPDATE ai_conversations
 		SET last_message_text = ?, last_message_at = unixepoch(), updated_at = unixepoch()
-		WHERE phone = ?`, truncateForPreview(text), phone); err != nil {
-		log.Printf("[AI] could not update the preview for %s: %v", phone, err)
+		WHERE phone = ?`, truncateForPreview(text), phone); updErr != nil {
+		log.Printf("[AI] could not update preview for %s: %v", phone, updErr)
 	}
 
-	return nil
+	return deliveryErr
 }
 
 func lookupJID(db database.DB, phone string) (string, error) {

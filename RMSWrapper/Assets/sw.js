@@ -15,7 +15,8 @@
 // animation.
 // v60 — locked in Option 1: Minimalist Slate clean startup.
 // v62 — smart client cache-first for static assets (0ms local load), network-only for API.
-const CACHE_NAME = 'rms-pwa-cache-v62';
+// v63 — app-wide copy/paste + keyboard navigation (utils/keyboardNav.js).
+const CACHE_NAME = 'rms-pwa-cache-v63';
 
 const ASSETS = [
   // ── Shell ──────────────────────────────────────────────────────────────────
@@ -86,6 +87,7 @@ const ASSETS = [
   '/js/utils/formatCurrency.js',
   '/js/utils/helpers.js',
   '/js/utils/itemImage.js',
+  '/js/utils/keyboardNav.js',
   '/js/utils/themeTokens.js',
   '/js/utils/timeSync.js',
 ];

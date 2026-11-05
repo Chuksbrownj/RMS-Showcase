@@ -29,6 +29,11 @@ var contentTypes = map[string]string{
 	".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp",
 	".mp4": "video/mp4", ".webm": "video/webm",
 	".ogv": "video/ogg", ".m4v": "video/x-m4v", ".mov": "video/quicktime",
+	".pdf": "application/pdf",
+	".ogg": "audio/ogg", ".opus": "audio/opus",
+	".mp3": "audio/mpeg", ".m4a": "audio/mp4",
+	".wav": "audio/wav", ".aac": "audio/aac",
+	".txt": "text/plain", ".csv": "text/csv",
 }
 
 // mediaStatic serves the CFD's uploaded pictures and clips from disk.
@@ -82,15 +87,15 @@ func mediaStatic(root, mountPrefix string) fiber.Handler {
 			var candidates []string
 			if wd, err := os.Getwd(); err == nil {
 				candidates = append(candidates,
-					filepath.Join(wd, "media", "cfd", clean),
-					filepath.Join(wd, "bin", "media", "cfd", clean),
+					filepath.Join(wd, root, clean),
+					filepath.Join(wd, "bin", root, clean),
 				)
 			}
 			if exe, err := os.Executable(); err == nil {
 				exeDir := filepath.Dir(exe)
 				candidates = append(candidates,
-					filepath.Join(exeDir, "media", "cfd", clean),
-					filepath.Join(exeDir, "bin", "media", "cfd", clean),
+					filepath.Join(exeDir, root, clean),
+					filepath.Join(exeDir, "bin", root, clean),
 				)
 			}
 			for _, cand := range candidates {

@@ -890,7 +890,9 @@ function renderActiveOrderState() {
   const bankAccounts = settingsStore.getBankAccounts(cfdWS);
   const showBankDetails = cfdConfig.showBankDetailsOnCFD !== false;
 
-  const totals = window.calculateCartTotals(cartItems, activeDiscount, taxRate, taxInclusive);
+  const extraCharges = (window.posStore && typeof window.posStore.getExtraCharges === 'function') ? window.posStore.getExtraCharges(activeTableId) : [];
+  const totals = window.calculateCartTotals(cartItems, activeDiscount, taxRate, taxInclusive, extraCharges);
+  const extraChargesBreakdown = totals.extraChargesBreakdown || [];
   const subtotal = totals.subtotal;
   const discountAmount = totals.discountAmount;
   const tax = totals.tax;
@@ -967,6 +969,13 @@ function renderActiveOrderState() {
           </div>
           ` : ''}
           
+          ${extraChargesBreakdown.map(c => `
+          <div style="display:flex;justify-content:space-between;margin-bottom:3px;color:#4ACF8E;" class="text-body-sm">
+            <span>${escapeHtml(c.name)}</span>
+            <span style="font-family:var(--font-mono);font-size:13px;font-weight:700;">+${formatCurrency(c.amount)}</span>
+          </div>
+          `).join('')}
+
           <div style="height:1px;width:100%;background:rgba(81,69,50,0.3);margin:6px 0;"></div>
           
           <div style="display:flex;justify-content:space-between;align-items:baseline;">

@@ -70,6 +70,44 @@ type PrinterHandler struct {
 	statusCache map[string]printerStatusCacheEntry
 }
 
+// StartPrintRetryWorker drains the durable server-side print queue in the
+// background. Jobs that were queued because a printer was offline are retried
+// with a growing backoff until they succeed or exhaust the safety cap.
+func (h *PrinterHandler) StartPrintRetryWorker() {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+
+	for range ticker.C {
+		h.retryQueuedPrintJobs()
+	}
+}
+
+func (h *PrinterHandler) retryQueuedPrintJobs() {
+	jobs, err := h.db.ListPrintJobs(100)
+	if err != nil {
+		return
+	}
+	now := time.Now().Unix()
+	for _, job := range jobs {
+		if job.Status != models.PrintJobStatusFailed {
+			continue
+		}
+		if job.NextRetryAt > now || job.Attempts >= 20 {
+			continue
+		}
+
+		full, err := h.db.GetPrintJob(job.ID)
+		if err != nil {
+			continue
+		}
+		if printErr := h.router.PrintToPrinter(full.PrinterID, full.Payload); printErr != nil {
+			_ = h.db.UpdatePrintJobStatus(full.ID, models.PrintJobStatusFailed, printErr.Error())
+			continue
+		}
+		_ = h.db.UpdatePrintJobStatus(full.ID, models.PrintJobStatusCompleted, "")
+	}
+}
+
 func (h *PrinterHandler) InvalidateStatusCache() {
 	h.statusMu.Lock()
 	h.statusCache = make(map[string]printerStatusCacheEntry)
@@ -90,7 +128,7 @@ type printReceiptRequest struct {
 	PrinterName  string `json:"printer_name"` // optional: target a specific printer
 	OrderID      string `json:"order_id"`
 	ItemsSummary string `json:"items_summary"`
-	LogoBase64   string `json:"logo_base64"`  // Base64-encoded ESC/POS graphic to prepend
+	LogoBase64   string `json:"logo_base64"` // Base64-encoded ESC/POS graphic to prepend
 }
 
 // PrintReceipt sends raw receipt text to the configured thermal printer
@@ -125,7 +163,7 @@ func (h *PrinterHandler) PrintReceipt(c *fiber.Ctx) error {
 	data = append(data, []byte("\n\n\n\n\x1dV\x00")...)
 
 	var targetPrinter *models.PrinterConfig
-	
+
 	// Route to the workspace's default printer if workspace_id is provided
 	if req.WorkspaceID != "" {
 		printers, err := h.db.GetPrintersByWorkspace(req.WorkspaceID)
@@ -177,11 +215,11 @@ func (h *PrinterHandler) PrintReceipt(c *fiber.Ctx) error {
 			if orderID == "" {
 				orderID = "Unknown"
 			}
-			
+
 			h.router.QueueJob(orderID, req.WorkspaceID, targetPrinter.ID, summary, data, err)
 		}
 	}()
-	
+
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": "queued_for_print", "printer": targetPrinter.Name})
 }
 
@@ -240,11 +278,11 @@ func (h *PrinterHandler) TestPrinter(c *fiber.Ctx) error {
 func (h *PrinterHandler) DiscoverPrinters(c *fiber.Ctx) error {
 	printers := printer.DiscoverAll()
 	proxyPrinters := h.router.GetProxyPrinters()
-	
+
 	return c.JSON(fiber.Map{
-		"printers": printers,
+		"printers":      printers,
 		"proxy_clients": proxyPrinters,
-		"count":    len(printers) + len(proxyPrinters),
+		"count":         len(printers) + len(proxyPrinters),
 	})
 }
 
@@ -412,13 +450,13 @@ func (h *PrinterHandler) TestPrintTo(c *fiber.Ctx) error {
 	// We'll wrap it via a cast or just re-implement it briefly here since it's an internal method.
 	// Actually we should just expose PrintToConfig in Router.
 	// To keep it simple, we'll recreate the transport logic:
-	
+
 	if req.Transport == "WIFI" {
 		if req.Port == 0 {
 			req.Port = 9100
 		}
 	}
-	
+
 	// Temporarily save it to test? No, let's just let it be.
 	// For testing discovered printers, we'll just return OK for now or we can implement it.
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": "test_printed_stub"})
@@ -502,7 +540,7 @@ func (h *PrinterHandler) ResumePrintJob(c *fiber.Ctx) error {
 
 	// Success
 	h.db.UpdatePrintJobStatus(id, models.PrintJobStatusCompleted, "")
-	
+
 	// Refetch to send back the updated job
 	job, _ = h.db.GetPrintJob(id)
 	return c.JSON(job)
@@ -802,8 +840,8 @@ func (h *PrinterHandler) GetPrintersStatus(c *fiber.Ctx) error {
 		"status":         overallStatus, // "ready" (green), "queue_active" (yellow), "offline" (red)
 		"workspace_id":   reqWs,
 		"queue_count":    pendingJobsCount,
-		"printers":       printerList,   // The actual configured printers for this workspace
-		"stations":       stationsMap,   // Backward-compatible stations map
+		"printers":       printerList, // The actual configured printers for this workspace
+		"stations":       stationsMap, // Backward-compatible stations map
 		"all_reachable":  allReachable,
 		"total_printers": len(scopedConfigs),
 	}
@@ -832,4 +870,3 @@ func regexpMatchNumber(s string) bool {
 	}
 	return true
 }
-

@@ -238,7 +238,7 @@ func (s *sqliteDB) GetActiveOrders(tableID, orderType, workspaceID string) ([]mo
 			  CASE WHEN o.table_label != '' THEN o.table_label
 				   WHEN t.table_number > 0 THEN printf('Table %02d', t.table_number)
 				   ELSE o.table_label END AS table_label,
-			  o.guests, o.waiter_name, o.items_json, o.sub_tickets_json, o.subtotal, o.tax, o.total, o.status, o.server_notes, o.created_at
+			  o.guests, o.waiter_name, o.items_json, o.sub_tickets_json, IFNULL(o.extra_charges_json, '[]'), IFNULL(o.extra_charges_total, 0.0), o.subtotal, o.tax, o.total, o.status, o.server_notes, o.created_at
 			  FROM orders o
 			  LEFT JOIN tables t ON t.id = o.table_id
 			  WHERE o.status IN ('PENDING', 'PROCESSING')`
@@ -270,7 +270,7 @@ func (s *sqliteDB) GetActiveOrders(tableID, orderType, workspaceID string) ([]mo
 	var orders []models.MasterOrder
 	for rows.Next() {
 		var o models.MasterOrder
-		var itemsJSON, subTicketsJSON string
+		var itemsJSON, subTicketsJSON, extraChargesJSON string
 		err := rows.Scan(
 			&o.OrderID,
 			&o.OrderNumber,
@@ -283,6 +283,8 @@ func (s *sqliteDB) GetActiveOrders(tableID, orderType, workspaceID string) ([]mo
 			&o.WaiterName,
 			&itemsJSON,
 			&subTicketsJSON,
+			&extraChargesJSON,
+			&o.ExtraChargesTotal,
 			&o.Subtotal,
 			&o.Tax,
 			&o.Total,
@@ -295,6 +297,7 @@ func (s *sqliteDB) GetActiveOrders(tableID, orderType, workspaceID string) ([]mo
 		}
 		_ = json.Unmarshal([]byte(itemsJSON), &o.Items)
 		_ = json.Unmarshal([]byte(subTicketsJSON), &o.SubTickets)
+		_ = json.Unmarshal([]byte(extraChargesJSON), &o.ExtraCharges)
 		orders = append(orders, o)
 	}
 

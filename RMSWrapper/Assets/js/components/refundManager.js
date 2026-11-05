@@ -4,6 +4,7 @@ import { showToast } from '../main.js';
 import { formatCurrency } from '../formatCurrency.js';
 import { requestManagerApproval } from './managerApproval.js';
 import { refundTransaction } from '../api.js';
+import { canQueueRefundOffline, queueRefund } from '../refundOutbox.js';
 
 let currentRefundTx = null;
 let selectedItems = new Set(); // indices of selected items
@@ -269,16 +270,21 @@ async function processRefund() {
     return;
   }
 
+  const selectedArray = Array.from(selectedItems); // Convert Set to Array
+  const restockItemsArray = selectedArray.filter(idx => inventoryChoices[idx] === 'restock');
+  const idempotencyKey = `refund_${currentRefundTx.id}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+  const refundPayload = {
+    refundedItems: selectedArray,
+    restockItems: restockItemsArray,
+    managerName: auth.managerName,
+    managerPin: auth.managerPin,
+    restock: false,
+    idempotency_key: idempotencyKey
+  };
+
   try {
-    const selectedArray = Array.from(selectedItems); // Convert Set to Array
-    const restockItemsArray = selectedArray.filter(idx => inventoryChoices[idx] === 'restock');
-    
-    const response = await refundTransaction(currentRefundTx.id, {
-      refundedItems: selectedArray,
-      restockItems: restockItemsArray,
-      managerName: auth.managerName,
-      managerPin: auth.managerPin,
-      restock: false
+    const response = await refundTransaction(currentRefundTx.id, refundPayload, {
+      headers: { 'Idempotency-Key': idempotencyKey }
     });
 
     if (response && response.success) {
@@ -333,10 +339,28 @@ async function processRefund() {
       throw new Error('Backend failed to process refund');
     }
   } catch (error) {
-    // 3. Catch errors and alert the manager so they know it didn't save
+    const status = Number(error?.status || 0);
+    const isNetworkError = !status || status === 408 || status === 429 || status >= 500;
+
+    if (status === 409 && !/being processed/i.test(String(error?.message || ''))) {
+      // The server already committed this refund but the response was lost.
+      showToast('Refund was already processed by the server.', 'success');
+      closeRefundManager();
+      return;
+    }
+
+    if (isNetworkError && canQueueRefundOffline()) {
+      const queued = queueRefund(currentRefundTx.id, refundPayload, idempotencyKey);
+      if (queued) {
+        showToast('Refund queued. It will sync automatically when the Main Station is reachable.', 'warning', 6000);
+        closeRefundManager();
+        return;
+      }
+    }
+
+    // Never cross items out locally unless the server confirmed the refund.
     console.error('Refund Sync Error:', error);
     showToast('Refund failed to save. Please try again.', 'error');
-    // Ensure the item is NOT crossed out locally - since we didn't update state, we don't need to revert
   }
 }
 
