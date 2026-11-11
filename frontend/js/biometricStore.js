@@ -10,57 +10,91 @@ import { safeGetStorage, safeSetStorage } from './utils/storage.js';
 
 const BIOMETRIC_KEY = 'rms_biometric_credentials';
 
-const SEED_BIOMETRICS = {
-  'emp_001': {
-    employeeId: 'emp_001',
-    employeeName: 'Jenny Wilson',
-    credentialId: 'bio_emp_001_seed',
-    enrolledAt: '2026-08-01T08:00:00.000Z',
-    algorithm: 'SHA256-ECDSA',
-    platform: 'TouchID / Biometric Sensor',
-  },
-  'emp_002': {
-    employeeId: 'emp_002',
-    employeeName: 'Marco Esposito',
-    credentialId: 'bio_emp_002_seed',
-    enrolledAt: '2026-08-01T08:00:00.000Z',
-    algorithm: 'SHA256-ECDSA',
-    platform: 'TouchID / Biometric Sensor',
-  },
-  'emp_004': {
-    employeeId: 'emp_004',
-    employeeName: 'Superadmin Root',
-    credentialId: 'bio_emp_004_seed',
-    enrolledAt: '2026-08-01T08:00:00.000Z',
-    algorithm: 'SHA256-ECDSA',
-    platform: 'Windows Hello / TouchID',
+const SEED_BIOMETRICS = {};
+
+function stripLegacySeedCredentials(map) {
+  if (!map || typeof map !== 'object') return {};
+  const cleaned = {};
+  for (const [k, v] of Object.entries(map)) {
+    if (!v || typeof v !== 'object') continue;
+    if (typeof v.credentialId === 'string' && v.credentialId.endsWith('_seed')) {
+      continue;
+    }
+    cleaned[k] = v;
   }
-};
+  return cleaned;
+}
 
 class BiometricStore {
   constructor() {
     this.credentials = this._load();
     this.listeners = new Set();
+    if (typeof window !== 'undefined' && typeof fetch === 'function') {
+      setTimeout(() => {
+        this.syncFromBackend().catch(() => {});
+      }, 50);
+    }
   }
 
   async syncFromBackend() {
-    if (!isAuthenticated() || !getToken()) return;
-    try {
-      const settings = await getSettings();
-      if (settings && settings.rms_biometric_credentials) {
-        const parsed = typeof settings.rms_biometric_credentials === 'string'
-          ? JSON.parse(settings.rms_biometric_credentials)
-          : settings.rms_biometric_credentials;
-        if (parsed && typeof parsed === 'object') {
-          this.credentials = parsed;
-          if (typeof localStorage !== 'undefined') {
-            safeSetStorage(BIOMETRIC_KEY, JSON.stringify(this.credentials));
+    let updated = false;
+    if (isAuthenticated() && getToken()) {
+      try {
+        const settings = await getSettings();
+        if (settings && settings.rms_biometric_credentials) {
+          const parsed = typeof settings.rms_biometric_credentials === 'string'
+            ? JSON.parse(settings.rms_biometric_credentials)
+            : settings.rms_biometric_credentials;
+          if (parsed && typeof parsed === 'object') {
+            this.credentials = stripLegacySeedCredentials(parsed);
+            updated = true;
           }
-          this._notify();
+        }
+      } catch (err) {
+        console.warn('[BiometricStore] Failed to sync biometrics from backend settings:', err);
+      }
+    }
+
+    try {
+      if (typeof fetch === 'function') {
+        const headers = {};
+        const tok = getToken();
+        if (tok) headers['Authorization'] = `Bearer ${tok}`;
+        const res = await fetch('/api/v1/biometrics/templates', { headers });
+        if (res && res.ok) {
+          const data = await res.json();
+          if (data && Array.isArray(data.staff)) {
+            const nextCreds = {};
+            for (const st of data.staff) {
+              if (!st || !st.id) continue;
+              if (st.fingerprint_template && String(st.fingerprint_template).trim() !== '') {
+                const existing = this.credentials[st.id];
+                nextCreds[st.id] = (existing && !String(existing.credentialId || '').endsWith('_seed'))
+                  ? { ...existing, employeeName: st.name || existing.employeeName || '' }
+                  : {
+                      employeeId: st.id,
+                      employeeName: st.name || '',
+                      credentialId: `zk_${st.id}`,
+                      enrolledAt: new Date().toISOString(),
+                      algorithm: 'ZKTeco-Proprietary',
+                      platform: 'ZKTeco Hardware Scanner',
+                    };
+              }
+            }
+            this.credentials = nextCreds;
+            updated = true;
+          }
         }
       }
-    } catch (err) {
-      console.warn('[BiometricStore] Failed to sync biometrics from backend settings:', err);
+    } catch (_) {
+      // Optional template sync; ignore network errors when offline
+    }
+
+    if (updated) {
+      if (typeof localStorage !== 'undefined') {
+        safeSetStorage(BIOMETRIC_KEY, JSON.stringify(this.credentials));
+      }
+      this._notify();
     }
   }
 
@@ -70,7 +104,9 @@ class BiometricStore {
         return JSON.parse(JSON.stringify(SEED_BIOMETRICS));
       }
       const raw = safeGetStorage(BIOMETRIC_KEY);
-      if (raw && raw !== 'undefined' && raw !== 'null') return JSON.parse(raw);
+      if (raw && raw !== 'undefined' && raw !== 'null') {
+        return stripLegacySeedCredentials(JSON.parse(raw));
+      }
 
       return JSON.parse(JSON.stringify(SEED_BIOMETRICS));
     } catch (e) {
@@ -193,6 +229,14 @@ class BiometricStore {
    * @param {string} employeeId 
    */
   removeEnrollment(employeeId) {
+    if (typeof fetch === 'function' && getToken()) {
+      fetch(`/api/v1/biometrics/enroll/${employeeId}`, {
+        method: 'DELETE',
+        headers: {
+          'Authorization': `Bearer ${getToken()}`
+        }
+      }).catch(() => {});
+    }
     if (this.credentials[employeeId]) {
       delete this.credentials[employeeId];
       this._save();

@@ -49,7 +49,7 @@ window.posStore = posStore; // Expose globally for notification listeners
 import { kdsStore } from './kdsStore.js';
 window.kdsStore = kdsStore;
 import { transactionStore } from './transactionStore.js';
-import { addItemToActiveCart, setGridSearch } from './screens/pos.js?v=20261011_2';
+import { addItemToActiveCart, setGridSearch } from './screens/pos.js?v=20261108_3';
 import { staffStore } from './staffStore.js?v=20261012_2';
 import { showConfirm } from './utils/confirm.js';
 import { formatCurrency } from './formatCurrency.js';
@@ -72,17 +72,17 @@ window.navigate = navigate;
 
 // Screens
 import { mountLogin } from './screens/login.js?v=20261012_2';
-import { mountPos } from './screens/pos.js?v=20261011_2';
-import { mountKds } from './screens/kds.js?v=20261011_3';
+import { mountPos } from './screens/pos.js?v=20261108_3';
+import { mountKds } from './screens/kds.js?v=20261108_3';
 import { mountCfd } from './screens/cfd.js';
-import { mountDashboard } from './screens/dashboard.js';
-import { mountInventory } from './screens/inventory.js';
+import { mountDashboard } from './screens/dashboard.js?v=20261108_3';
+import { mountInventory } from './screens/inventory.js?v=20261108_3';
 import { mountStaff } from './screens/staff.js?v=20261012_2';
 import { mountTables } from './screens/tables.js?v=20261011_3';
 import { mountSettings, openSettingsTab } from './screens/settings.js?v=20261020_1';
-import { mountTransactions } from './screens/transactions.js';
+import { mountTransactions } from './screens/transactions.js?v=20261108_3';
 import { mountSuperAdminDashboard } from './screens/superadmin-dashboard.js';
-import { mountAiAssistant } from './screens/ai_assistant.js?v=20261102_4';
+import { mountAiAssistant } from './screens/ai_assistant.js?v=20261108_4';
 // Components
 import { mountWorkspaceSelector } from './components/workspaceSelector.js';
 
@@ -184,6 +184,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   document.addEventListener('keydown', (e) => {
+    if (!e || typeof e.key !== 'string') return;
     const supportedKeys = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab', 'Enter'];
     if (!supportedKeys.includes(e.key)) return;
 
@@ -641,7 +642,63 @@ document.addEventListener('DOMContentLoaded', async () => {
     return containers;
   }
 
+  function shouldBlockPtr(target) {
+    // 1. Block when any drag or resize operation is active (calculator drag, POS cart resize, etc.)
+    if (window.__rmsActiveDragOrResize || document.body.classList.contains('pos-resizing')) {
+      return true;
+    }
+
+    // 2. Block when text is selected on the page
+    try {
+      const sel = window.getSelection ? window.getSelection() : null;
+      if (sel && !sel.isCollapsed && String(sel.toString()).trim().length > 0) {
+        return true;
+      }
+    } catch (_) {}
+
+    // 3. Block when an input, textarea, select, or editable control is focused
+    const activeEl = document.activeElement;
+    if (activeEl && activeEl !== document.body && activeEl !== document.documentElement) {
+      const tag = (activeEl.tagName || '').toUpperCase();
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || activeEl.isContentEditable) {
+        return true;
+      }
+    }
+
+    // 4. Block when the Change Calculator or any modal/dialog overlay is open on screen
+    const calcOverlay = document.getElementById('pos-change-calculator-overlay');
+    if (calcOverlay && calcOverlay.style.display !== 'none' && calcOverlay.offsetParent !== null) {
+      return true;
+    }
+    const openModals = document.querySelectorAll('.modal-overlay, .modal-backdrop, .dialog-overlay, [role="dialog"], #rms-confirm-popover');
+    for (let i = 0; i < openModals.length; i++) {
+      const m = openModals[i];
+      if (m && m.style.display !== 'none' && !m.classList.contains('hidden') && m.offsetParent !== null) {
+        return true;
+      }
+    }
+
+    // 5. Block when touching any interactive, draggable, resizable, floating, or navigation element
+    if (target && typeof target.closest === 'function') {
+      if (target.closest(
+        '#pos-change-calculator-overlay, .pos-calc-container, #pos-calc-header, ' +
+        '#pos-cart-resizer, .pos-cart-resizer, .pos-cart-resizer--dragging, #pos-cart-panel, ' +
+        '#ai-pane-resizer, .ai-pane-resizer, .ai-pane-resizer--dragging, #ai-conversations-sidebar, ' +
+        '.modal-overlay, .modal-backdrop, .dialog-overlay, [role="dialog"], #rms-confirm-popover, ' +
+        '#staff-dropdown, .dropdown-menu, .custom-autocomplete-menu, ' +
+        '.roster-shift-card, .floor-table, #tables-canvas, [draggable="true"], ' +
+        'button, a, input, textarea, select, label, [role="button"], [role="slider"], [contenteditable="true"], ' +
+        '.btn, .btn-icon, .app-header, .app-sidebar, .bottom-nav'
+      )) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
   function isAtTop(el) {
+    if (shouldBlockPtr(el)) return false;
     let current = el;
     while (current && current !== document.body && current !== document.documentElement) {
       if (current.scrollTop > 0) return false;
@@ -825,25 +882,51 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   // Touch Events (Defer isAtTop check until actual downward drag occurs)
+  let candidateTouchStartX = 0;
   let candidateTouchStartY = 0;
   let candidateTouchTarget = null;
 
   document.addEventListener('touchstart', (e) => {
-    if (e.touches.length === 1) {
+    if (e.touches.length === 1 && !shouldBlockPtr(e.target)) {
+      candidateTouchStartX = e.touches[0].clientX;
       candidateTouchStartY = e.touches[0].clientY;
       candidateTouchTarget = e.target;
     } else {
+      candidateTouchStartX = 0;
       candidateTouchStartY = 0;
       candidateTouchTarget = null;
-      dragStartY = 0;
-      isDragging = false;
+      if (isDragging) {
+        isDragging = false;
+        dragStartY = 0;
+        resetPtrVisuals();
+      }
     }
   }, { passive: true });
 
   document.addEventListener('touchmove', (e) => {
+    if (shouldBlockPtr(candidateTouchTarget || e.target)) {
+      candidateTouchStartX = 0;
+      candidateTouchStartY = 0;
+      candidateTouchTarget = null;
+      if (isDragging) {
+        isDragging = false;
+        dragStartY = 0;
+        resetPtrVisuals();
+      }
+      return;
+    }
+
     if (!isDragging && candidateTouchStartY > 0 && e.touches.length === 1) {
+      const dx = Math.abs(e.touches[0].clientX - candidateTouchStartX);
       const dy = e.touches[0].clientY - candidateTouchStartY;
-      if (dy > 8 && isAtTop(candidateTouchTarget)) {
+      // Cancel candidate if user is dragging horizontally or upward
+      if ((dx > 10 && dx > Math.abs(dy) * 0.6) || dy < -6) {
+        candidateTouchStartX = 0;
+        candidateTouchStartY = 0;
+        candidateTouchTarget = null;
+        return;
+      }
+      if (dy > 14 && isAtTop(candidateTouchTarget)) {
         handlePtrStart(candidateTouchStartY);
       }
     }
@@ -853,6 +936,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   }, { passive: false });
 
   document.addEventListener('touchend', () => {
+    candidateTouchStartX = 0;
     candidateTouchStartY = 0;
     candidateTouchTarget = null;
     if (isDragging) {
@@ -861,6 +945,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   document.addEventListener('touchcancel', () => {
+    candidateTouchStartX = 0;
     candidateTouchStartY = 0;
     candidateTouchTarget = null;
     if (isDragging) {
@@ -1038,6 +1123,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   let wheelAccumulator = 0;
   let wheelTimer = null;
   document.addEventListener('wheel', (e) => {
+    if (e.ctrlKey || e.metaKey) return;
     if (e.deltaY < 0 && isAtTop(e.target)) {
       if (!isDragging) {
         handlePtrStart(0);
@@ -2007,13 +2093,13 @@ function updateSidebarPermissions() {
 
   // 4. Mobile Bottom Navigation Tabs
   document.querySelectorAll('.bottom-nav__item').forEach(item => {
-    const href = item.getAttribute('href') || '';
-    const route = href.replace(/^#\/?/, '').split('?')[0].split('/')[0];
+    const href = item.dataset.href || item.getAttribute('href') || '';
+    const route = item.dataset.route || href.replace(/^#\/?/, '').split('?')[0].split('/')[0];
     const requiredPerm = SIDEBAR_ROUTE_PERMS[route];
     if (requiredPerm) {
       const allowed = staffStore.hasStaffPermission(userId, userRole, requiredPerm);
       item.style.display = allowed ? '' : 'none';
-    } else if (href.includes('cfd')) {
+    } else if (route === 'cfd' || href.includes('cfd')) {
       const canCfd = staffStore.hasStaffPermission(userId, userRole, 'View Dashboard');
       item.style.display = canCfd ? '' : 'none';
     }
@@ -2090,7 +2176,8 @@ function updateGlobalUI() {
 
   // Mobile nav logic (hide on desktop via CSS, but toggle active state here)
   document.querySelectorAll('.bottom-nav__item').forEach(link => {
-    link.classList.toggle('bottom-nav__item--active', link.getAttribute('href') === `#/${hash}`);
+    const linkTarget = link.dataset.href || link.getAttribute('href') || (link.dataset.route ? `#/${link.dataset.route}` : '');
+    link.classList.toggle('bottom-nav__item--active', linkTarget === `#/${hash}`);
   });
 
   // Desktop sidebar layout
@@ -2642,7 +2729,8 @@ function initRealtime() {
   // Handle incoming KDS sub-tickets from other terminals
   ws.on('KDS_NEW_SUBTICKET', (payload) => {
     if (payload) {
-      kdsStore.ingestSubTicket(payload);
+      const added = kdsStore.ingestSubTicket(payload);
+      if (!added) return;
       const ticketWs = payload.origin_workspace || payload.workspace_id || payload.workspace ||
         (payload.entity_id === 'BAR' || payload.entity_id === 'GRILL' ? 'BAR_GRILL' :
          payload.entity_id === 'RESTAURANT' ? 'RESTAURANT' : '');

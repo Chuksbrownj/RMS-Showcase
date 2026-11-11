@@ -111,12 +111,14 @@ type RosterShift struct {
 }
 
 type PublicStaffMember struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Role        string `json:"role"`
-	Status      string `json:"status"`
-	Avatar      string `json:"avatar,omitempty"`
-	WorkspaceID string `json:"workspace_id"`
+	ID                  string `json:"id"`
+	Name                string `json:"name"`
+	Role                string `json:"role"`
+	Status              string `json:"status"`
+	Avatar              string `json:"avatar,omitempty"`
+	WorkspaceID         string `json:"workspace_id"`
+	FingerprintID       int    `json:"fingerprintId,omitempty"`
+	FingerprintTemplate string `json:"fingerprint_template,omitempty"`
 }
 
 // Helper function to query the database
@@ -353,23 +355,52 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 }
 
 func (h *AuthHandler) LoginBiometric(c *fiber.Ctx) error {
-	// 1. Identify user via physical hardware
-	staff, err := h.bioSvc.Identify()
-	if err != nil {
-		if strings.Contains(err.Error(), "NO_MATCH") {
+	var req struct {
+		StaffID       string `json:"staff_id"`
+		FingerprintID int    `json:"fingerprint_id"`
+	}
+	_ = c.BodyParser(&req)
+
+	var staff *models.StaffEmployee
+	if strings.TrimSpace(req.StaffID) != "" || req.FingerprintID > 0 {
+		staffList, err := h.db.ListStaff()
+		if err != nil {
+			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to verify staff"})
+		}
+		targetID := strings.TrimSpace(req.StaffID)
+		for i := range staffList {
+			st := &staffList[i]
+			if strings.EqualFold(st.Status, "deleted") || strings.TrimSpace(st.FingerprintTemplate) == "" {
+				continue
+			}
+			if (targetID != "" && st.ID == targetID) || (targetID == "" && req.FingerprintID > 0 && st.FingerprintID == req.FingerprintID) {
+				staff = st
+				break
+			}
+		}
+		if staff == nil {
 			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "Fingerprint not recognized."})
 		}
-		// Hardware unavailable or timeout
-		errMsg := err.Error()
-		if strings.Contains(errMsg, "hardware error:") {
-			parts := strings.SplitN(errMsg, "hardware error:", 2)
-			if len(parts) > 1 {
-				errMsg = strings.TrimSpace(parts[1])
+	} else {
+		// 1. Identify user via physical hardware on local server
+		var err error
+		staff, err = h.bioSvc.Identify()
+		if err != nil {
+			if strings.Contains(err.Error(), "NO_MATCH") {
+				return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "Fingerprint not recognized."})
 			}
-		} else {
-			errMsg = "Biometric scanner unavailable: " + errMsg
+			// Hardware unavailable or timeout
+			errMsg := err.Error()
+			if strings.Contains(errMsg, "hardware error:") {
+				parts := strings.SplitN(errMsg, "hardware error:", 2)
+				if len(parts) > 1 {
+					errMsg = strings.TrimSpace(parts[1])
+				}
+			} else {
+				errMsg = "Biometric scanner unavailable: " + errMsg
+			}
+			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": errMsg})
 		}
-		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": errMsg})
 	}
 
 	userID := staff.ID
@@ -426,12 +457,14 @@ func (h *AuthHandler) GetPublicStaffRoster(c *fiber.Ctx) error {
 	for _, s := range allStaff {
 		if s.Status == "active" {
 			publicStaff = append(publicStaff, PublicStaffMember{
-				ID:          s.ID,
-				Name:        s.Name,
-				Role:        s.Role,
-				Status:      s.Status,
-				Avatar:      s.Avatar,
-				WorkspaceID: s.WorkspaceID,
+				ID:                  s.ID,
+				Name:                s.Name,
+				Role:                s.Role,
+				Status:              s.Status,
+				Avatar:              s.Avatar,
+				WorkspaceID:         s.WorkspaceID,
+				FingerprintID:       s.FingerprintID,
+				FingerprintTemplate: s.FingerprintTemplate,
 			})
 		}
 	}

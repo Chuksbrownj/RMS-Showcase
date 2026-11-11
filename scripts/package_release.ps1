@@ -144,18 +144,21 @@ if (Test-Path "whatsapp_agent") {
         Copy-Item "whatsapp_agent\node_modules" -Destination $stageDir -Recurse -Force
     }
     if (Test-Path $waArchive) { Remove-Item -Force $waArchive }
-    # tar (not Compress-Archive) is deliberate: PowerShell 5.1's Compress-Archive
-    # silently drops every node_modules/@scope\package directory. That removes
-    # @whiskeysockets/baileys — the one import index.js cannot start without — so
-    # the embedded copy produced a bridge that died on launch. tar writes a
-    # spec-compliant zip with forward-slash entry names.
-    Push-Location $stageDir
-    tar -a -c -f $waArchive .
-    $tarExit = $LASTEXITCODE
-    Pop-Location
-    if ($tarExit -ne 0) {
-        Write-Error "Failed to build the embedded WhatsApp sidecar archive (tar exit $tarExit)"
-        exit $tarExit
+    # Use .NET ZipFile/ZipArchive instead of PowerShell 5.1 Compress-Archive
+    # (which drops node_modules/@scope packages) or Windows bsdtar 3.8.x (whose
+    # zip data-descriptors trigger `zip: checksum error` in Go's archive/zip).
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [System.IO.Compression.ZipFile]::Open($waArchive, [System.IO.Compression.ZipArchiveMode]::Create)
+    try {
+        $stagePrefixLen = $stageDir.TrimEnd('\', '/').Length + 1
+        foreach ($filePath in [System.IO.Directory]::GetFiles($stageDir, '*', [System.IO.SearchOption]::AllDirectories)) {
+            $relEntry = $filePath.Substring($stagePrefixLen).Replace('\', '/')
+            [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $filePath, $relEntry, [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
+        }
+    }
+    finally {
+        $archive.Dispose()
     }
     Remove-Item -Recurse -Force $stageDir -ErrorAction SilentlyContinue
     $waMB = [math]::Round(((Get-Item $waArchive).Length / 1MB), 2)

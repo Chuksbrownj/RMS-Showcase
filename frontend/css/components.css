@@ -174,9 +174,6 @@
   padding: var(--sp-card-padding);
   box-shadow: var(--shadow-card);
   transition: border-color var(--duration-base), background var(--duration-base);
-  /* Hardware acceleration for low-end devices */
-  transform: translateZ(0);
-  will-change: border-color, background-color, transform;
 }
 .card:hover { border-color: var(--color-primary-container); }
 .card--active {
@@ -325,6 +322,24 @@
   background: #FEE2E2;
   color: #991B1B;
   border: 1px solid #FCA5A5;
+}
+
+[data-theme="light"] .chip--delivery,
+.light .chip--delivery {
+  background: #DCFCE7 !important;
+  color: #065F46 !important;
+  border: 1px solid #6EE7B7 !important;
+}
+[data-theme="light"] .chip--delivery::before,
+.light .chip--delivery::before {
+  background: #065F46 !important;
+}
+
+[data-theme="light"] .chip--exclusive,
+.light .chip--exclusive {
+  background: #EDE9FE;
+  color: #5B21B6;
+  border: 1px solid #C4B5FD;
 }
 
 /* ---- Staff Metric Pills (High Contrast in both Light & Dark Mode) ---- */
@@ -1455,11 +1470,66 @@
     opacity: 1 !important;
   }
 
-  /* POS pending bills list: settle button */
-  .btn-load-pending-bill {
+  /* POS pending bills list: settle & fulfill buttons (dark mode) */
+  .btn-load-pending-bill,
+  .btn-fulfill-pending-bill {
+    background: rgba(75, 220, 161, 0.2) !important;
+    color: #4ACF8E !important;
+    border: 1px solid rgba(75, 220, 161, 0.5) !important;
+    box-shadow: none !important;
+  }
+  .btn-load-pending-bill:hover,
+  .btn-fulfill-pending-bill:hover {
+    background: rgba(75, 220, 161, 0.3) !important;
+  }
+  .btn-fulfill-pending-bill .material-symbols-outlined,
+  .btn-load-pending-bill .material-symbols-outlined {
+    color: #4ACF8E !important;
+  }
+  .pos-paid-service-chip {
     background: rgba(75, 220, 161, 0.18) !important;
     color: #4ACF8E !important;
-    border: 1px solid rgba(75, 220, 161, 0.4) !important;
+    border: 1px solid rgba(75, 220, 161, 0.45) !important;
+  }
+  .pos-whatsapp-chip,
+  .pos-nodot-chip[style*="#15803d"] {
+    background: rgba(37, 211, 102, 0.18) !important;
+    color: #4ADE80 !important;
+    border: 1px solid rgba(74, 222, 128, 0.4) !important;
+  }
+  .pos-pending-paid-label {
+    color: #4BDCA1 !important;
+  }
+  .ws-scope-pill--restaurant {
+    background: rgba(75, 220, 161, 0.14) !important;
+    color: #4BDCA1 !important;
+    border: 1px solid rgba(75, 220, 161, 0.35) !important;
+  }
+  .ws-scope-pill--restaurant .material-symbols-outlined {
+    color: #4BDCA1 !important;
+  }
+  .ws-scope-pill--bar {
+    background: rgba(255, 184, 3, 0.14) !important;
+    color: #FFB703 !important;
+    border: 1px solid rgba(255, 184, 3, 0.35) !important;
+  }
+  .ws-scope-pill--bar .material-symbols-outlined {
+    color: #FFB703 !important;
+  }
+  #wa-connection-pill[data-wa-state="connected"] {
+    background: rgba(0, 168, 132, 0.16) !important;
+    color: #4BDCA1 !important;
+    border: 1px solid rgba(75, 220, 161, 0.38) !important;
+  }
+  #wa-connection-pill[data-wa-state="warning"] {
+    background: rgba(255, 183, 3, 0.14) !important;
+    color: #FFB703 !important;
+    border: 1px solid rgba(255, 183, 3, 0.35) !important;
+  }
+  #wa-connection-pill[data-wa-state="error"] {
+    background: rgba(230, 57, 70, 0.16) !important;
+    color: #FCA5A5 !important;
+    border: 1px solid rgba(230, 57, 70, 0.4) !important;
   }
 
   /* POS apply discount button */
@@ -2350,7 +2420,7 @@
 }
 .ws-selector-btn:not(.ws-selector-btn--active):hover {
   background: var(--color-surface-container-high);
-  color: #FFFFFF;
+  color: var(--color-on-surface);
 }
 .ws-selector-btn--active {
   background: #FFB703 !important;
@@ -2790,3 +2860,73 @@
 .tx-refund-btn:hover { background: rgba(239,68,68,0.1) !important; }
 .tx-print-btn:hover { background: var(--color-surface-container) !important; }
 .tx-expand-btn:hover { background: var(--color-surface-container) !important; }
+
+/* POS Pending Bills: Mark Fulfilled & Paid Service badges + Light Mode Workspace & WhatsApp pills */
+.chip.pos-nodot-chip::before,
+[data-theme="light"] .chip.pos-nodot-chip::before,
+.light .chip.pos-nodot-chip::before,
+[data-theme="dark"] .chip.pos-nodot-chip::before,
+.dark .chip.pos-nodot-chip::before {
+  display: none !important;
+  content: none !important;
+}
+.pos-paid-service-chip {
+  background: #DCFCE7 !important;
+  color: #065F46 !important;
+  border: 1px solid #6EE7B7 !important;
+}
+.pos-whatsapp-chip {
+  background: #DCFCE7 !important;
+  color: #166534 !important;
+  border: 1px solid #86EFAC !important;
+}
+.pos-pending-paid-label {
+  color: #047857 !important;
+}
+.ws-scope-pill--restaurant {
+  background: #ECFDF5 !important;
+  color: #065F46 !important;
+  border: 1px solid rgba(5, 150, 105, 0.38) !important;
+}
+.ws-scope-pill--restaurant .material-symbols-outlined {
+  color: #059669 !important;
+}
+.ws-scope-pill--bar {
+  background: #FFFBEB !important;
+  color: #92400E !important;
+  border: 1px solid rgba(217, 119, 6, 0.38) !important;
+}
+.ws-scope-pill--bar .material-symbols-outlined {
+  color: #D97706 !important;
+}
+[data-theme="light"] .pos-cat-btn.card--active .pos-cat-label,
+.light .pos-cat-btn.card--active .pos-cat-label {
+  color: #B45309 !important;
+}
+#wa-connection-pill[data-wa-state="connected"] {
+  background: #ECFDF5 !important;
+  color: #065F46 !important;
+  border: 1px solid rgba(5, 150, 105, 0.38) !important;
+}
+#wa-connection-pill[data-wa-state="warning"] {
+  background: #FFFBEB !important;
+  color: #92400E !important;
+  border: 1px solid rgba(217, 119, 6, 0.38) !important;
+}
+#wa-connection-pill[data-wa-state="error"] {
+  background: #FEF2F2 !important;
+  color: #991B1B !important;
+  border: 1px solid rgba(220, 38, 38, 0.35) !important;
+}
+.btn-fulfill-pending-bill {
+  background: #059669;
+  color: #FFFFFF;
+  border: 1px solid #047857;
+  box-shadow: none;
+}
+.btn-fulfill-pending-bill:hover {
+  background: #047857;
+}
+.btn-fulfill-pending-bill .material-symbols-outlined {
+  color: inherit;
+}

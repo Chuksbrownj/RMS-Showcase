@@ -16,7 +16,21 @@
 // v60 — locked in Option 1: Minimalist Slate clean startup.
 // v62 — smart client cache-first for static assets (0ms local load), network-only for API.
 // v63 — app-wide copy/paste + keyboard navigation (utils/keyboardNav.js).
-const CACHE_NAME = 'rms-pwa-cache-v63';
+// v64 — inventory workspace isolation & barcode keydown autofill safety guard.
+// v66 — Cloud Backup & Sync toggle persistence + RMS-Client ZKTeco USB fingerprint enrollment/clock-in/login fixes.
+// v67 — crisp vector zoom, pull-to-refresh isolation, shift salary/lateness history & deduplicated api.js export.
+// v68 — localStorage object-aware auto-pruning so storage never fills up across Native, Client, and Android APK.
+// v69 — Settings UI text & badge cleanup + POS cart persistence across Walk-In / Dine-in / Delivery switches.
+// v70 — Remove localhost:8080 bottom-left status preview & condense sub-headers/helper descriptions across all modules.
+// v71 — Full voice note playback without 3s polling cut-off, voice note duration badge & WAV header hydration, and cleaner POS header pills.
+// v72 — Restore direct voice note & media sending/loading while preserving playback polling guard and duration badge.
+// v74 — WhatsApp table lookup guidance, concise single order-noted reply, screenshot hold-on ack, payment-received wording, and POS Pending Bills fulfillment.
+// v75 — Delivery customer full name, active phone number, full address, landmark, and delivery notes across AI & staging UI.
+// v76 — High-contrast Mark Fulfilled button & paid service chip legibility in both Dark Mode and Light Mode.
+// v77 — Post-confirmation AI context & duplicate bill prevention, Pending Bills badge dot cleanup, and Light Mode workspace & WhatsApp pill clarity.
+// v78 — Reliable staff payment confirmation modal visibility, self-healing staged order links, and protection against merging into unlinked table orders.
+// v79 — Login screen visual refresh: animated hero glow + live clock, gradient headline, pulsing lock badge, and PIN keypad/dot feedback states.
+const CACHE_NAME = 'rms-pwa-cache-v79';
 
 const ASSETS = [
   // ── Shell ──────────────────────────────────────────────────────────────────

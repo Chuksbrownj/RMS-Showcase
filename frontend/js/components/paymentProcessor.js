@@ -80,6 +80,11 @@ class PaymentProcessor {
     this.onSuccess = null;
     this.extraCharges = [];
     this.extraChargesDirty = false;
+    const processBtn = this.el?.querySelector('#pp-process');
+    if (processBtn) {
+      processBtn.disabled = false;
+      processBtn.textContent = 'Process Payment';
+    }
   }
 
   bindEvents() {
@@ -152,6 +157,11 @@ class PaymentProcessor {
    */
   open(orderData, onSuccessCb) {
     this.resetState();
+    const processBtn = this.el.querySelector('#pp-process');
+    if (processBtn) {
+      processBtn.disabled = false;
+      processBtn.textContent = 'Process Payment';
+    }
     this.orderData = orderData;
     this.onSuccess = onSuccessCb;
     this.isSplit = false;
@@ -328,6 +338,11 @@ class PaymentProcessor {
   }
 
   close() {
+    const processBtn = this.el?.querySelector('#pp-process');
+    if (processBtn) {
+      processBtn.disabled = false;
+      processBtn.textContent = 'Process Payment';
+    }
     this.el.classList.add('hidden');
   }
 
@@ -490,15 +505,24 @@ class PaymentProcessor {
     if (diffCents === 0) {
       statusEl.textContent = 'Ready to process';
       statusEl.className = 'pp-balance-status ready';
-      processBtn.disabled = false;
+      if (processBtn) {
+        processBtn.disabled = false;
+        processBtn.textContent = 'Process Payment';
+      }
     } else if (diffCents > 0) {
       statusEl.textContent = `₦${(diffCents / 100).toFixed(2)} remaining`;
       statusEl.className = 'pp-balance-status short';
-      processBtn.disabled = true;
+      if (processBtn) {
+        processBtn.disabled = true;
+        processBtn.textContent = 'Process Payment';
+      }
     } else {
       statusEl.textContent = `Payment amounts are ₦${(Math.abs(diffCents) / 100).toFixed(2)} over the bill`;
       statusEl.className = 'pp-balance-status over';
-      processBtn.disabled = true;
+      if (processBtn) {
+        processBtn.disabled = true;
+        processBtn.textContent = 'Process Payment';
+      }
     }
   }
 
@@ -628,8 +652,15 @@ class PaymentProcessor {
       console.error('Payment processing error', err);
       const errMsg = err.message || 'Payment failed';
       alert(errMsg);
-      processBtn.disabled = false;
-      processBtn.textContent = 'Process Payment';
+      if (processBtn) {
+        processBtn.disabled = false;
+        processBtn.textContent = 'Process Payment';
+      }
+    } finally {
+      if (processBtn && this.el.classList.contains('hidden')) {
+        processBtn.disabled = false;
+        processBtn.textContent = 'Process Payment';
+      }
     }
   }
 }

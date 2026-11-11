@@ -3,16 +3,16 @@ import { staffStore } from './staffStore.js';
 import { renderScreenCrashFallback } from './errorBoundary.js';
 
 export const ROUTE_PERMISSION_MAP = {
-  pos:          'Enter Orders',
-  tables:       'View Own Tables',
-  kds:          'Fulfill Orders',
-  dashboard:    'View Dashboard',
-  inventory:    'Manage Inventory',
-  staff:        'Manage Staff',
+  pos: 'Enter Orders',
+  tables: 'View Own Tables',
+  kds: 'Fulfill Orders',
+  dashboard: 'View Dashboard',
+  inventory: 'Manage Inventory',
+  staff: 'Manage Staff',
   transactions: 'View Reports',
-  settings:     'Manage Roles',
-  ai:           'Use UJ Assistant', // toggled per role in Staff > Roles & Permissions
-  cfd:          null, // CFD display can run standalone
+  settings: 'Manage Roles',
+  ai: 'Use UJ Assistant', // toggled per role in Staff > Roles & Permissions
+  cfd: null, // CFD display can run standalone
 };
 
 const routes = {};
@@ -35,7 +35,7 @@ export function abortCurrentNavigation(reason = 'tab_switch') {
   if (currentNavAbortController) {
     try {
       currentNavAbortController.abort(reason);
-    } catch (_) {}
+    } catch (_) { }
   }
   currentNavAbortController = new AbortController();
   return currentNavAbortController.signal;
@@ -69,9 +69,23 @@ export function updateNavActiveState(baseRoute) {
     link.classList.toggle('sidebar__nav-link--active', link.dataset.route === baseRoute);
   });
   document.querySelectorAll('.bottom-nav__item').forEach(item => {
-    const href = item.getAttribute('href') || '';
-    const r = href.replace(/^#\/?/, '').split('?')[0].split('/')[0];
+    const href = item.dataset.href || item.getAttribute('href') || '';
+    const r = item.dataset.route || href.replace(/^#\/?/, '').split('?')[0].split('/')[0];
     item.classList.toggle('bottom-nav__item--active', r === baseRoute);
+  });
+}
+
+function stripStatusBarHrefs(root = document) {
+  if (!root || typeof root.querySelectorAll !== 'function') return;
+  root.querySelectorAll('a[href]').forEach(a => {
+    const href = a.getAttribute('href') || '';
+    if (href === '#' || href.startsWith('#/') || href.startsWith('javascript:')) {
+      if (href.startsWith('#/') && !a.dataset.href) {
+        a.dataset.href = href;
+      }
+      a.removeAttribute('href');
+      if (!a.style.cursor) a.style.cursor = 'pointer';
+    }
   });
 }
 
@@ -83,10 +97,28 @@ const ROUTE_DEBOUNCE_MS = 180; // Debounce window (150ms-250ms range)
 function setupTabClickProtection() {
   if (typeof document === 'undefined') return;
 
+  stripStatusBarHrefs(document);
+
+  const suppressHoverHref = (e) => {
+    const anchor = e.target?.closest?.('a[href]');
+    if (!anchor) return;
+    const href = anchor.getAttribute('href') || '';
+    if (href === '#' || href.startsWith('#/') || href.startsWith('javascript:')) {
+      if (href.startsWith('#/') && !anchor.dataset.href) {
+        anchor.dataset.href = href;
+      }
+      anchor.removeAttribute('href');
+      if (!anchor.style.cursor) anchor.style.cursor = 'pointer';
+    }
+  };
+  document.addEventListener('pointerover', suppressHoverHref, true);
+  document.addEventListener('mouseover', suppressHoverHref, true);
+  document.addEventListener('focusin', suppressHoverHref, true);
+
   // Capture phase listener: on the very first touch/click event on any navigation link,
   // abort any in-flight requests from the previous tab immediately and update active indicators.
   document.addEventListener('click', (e) => {
-    const navLink = e.target.closest('.sidebar__nav-link[data-route], .bottom-nav__item[href^="#/"], a[href^="#/"]');
+    const navLink = e.target.closest('.sidebar__nav-link[data-route], .bottom-nav__item[data-route], .bottom-nav__item[data-href], .bottom-nav__item[href^="#/"], a[data-href^="#/"], a[href^="#/"]');
     if (!navLink) return;
 
     // Skip special actions
@@ -94,10 +126,10 @@ function setupTabClickProtection() {
       return;
     }
 
+    const rawHref = navLink.dataset?.href || navLink.getAttribute('href') || '';
     let targetRoute = navLink.dataset?.route;
     if (!targetRoute) {
-      const href = navLink.getAttribute('href') || '';
-      targetRoute = href.replace(/^#\/?/, '').split('?')[0].split('/')[0];
+      targetRoute = rawHref.replace(/^#\/?/, '').split('?')[0].split('/')[0];
     }
 
     if (!targetRoute) return;
@@ -107,6 +139,17 @@ function setupTabClickProtection() {
 
     // Immediately reflect active styling on tabs so UI feels instant & responsive
     updateNavActiveState(targetRoute);
+
+    // If href was stripped to suppress browser bottom-left URL preview, navigate programmatically
+    if (!navLink.getAttribute('href')) {
+      e.preventDefault();
+      if (navLink.getAttribute('target') === '_blank' && rawHref) {
+        window.open(rawHref, '_blank');
+        return;
+      }
+      const targetPath = rawHref ? rawHref.replace(/^#\/?/, '') : targetRoute;
+      navigate(targetPath);
+    }
   }, true);
 }
 
@@ -122,7 +165,7 @@ export function initRouter() {
 function _handleRoute() {
   const urlParams = new URLSearchParams(window.location.search);
   const isCfdMode = urlParams.get('cfd') === '1' || urlParams.get('is_cfd') === '1' || urlParams.get('mode') === 'cfd';
-  
+
   let fullHash = window.location.hash.replace(/^#\/?/, '');
   let baseRoute = fullHash.split('?')[0].split('/')[0];
   if (isCfdMode) {
@@ -153,7 +196,7 @@ function _handleRoute() {
           return;
         }
       }
-    } catch (_) {}
+    } catch (_) { }
     navigate(defaultScreenForRole(getRole()));
     return;
   }
@@ -165,7 +208,7 @@ function _handleRoute() {
   if (baseRoute !== 'login' && baseRoute !== 'cfd') {
     try {
       localStorage.setItem('rms_current_route', fullHash);
-    } catch (_) {}
+    } catch (_) { }
   }
 
   const userRole = getRole();
@@ -248,6 +291,7 @@ function _executeMount(baseRoute, fullHash, matched, expectedGen) {
 
   // Update sidebar nav active state
   updateNavActiveState(baseRoute);
+  stripStatusBarHrefs(screenEl || document);
 }
 
 /** Force a re-render of the currently active route */

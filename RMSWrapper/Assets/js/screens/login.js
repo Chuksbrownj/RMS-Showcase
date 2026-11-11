@@ -80,8 +80,45 @@ function bindAuthenticatedIdentity() {
 }
 
 let activeLoginKeydownHandler = null;
+let loginClockTimer = null;
+
+function stopLoginClock() {
+  if (loginClockTimer) {
+    clearInterval(loginClockTimer);
+    loginClockTimer = null;
+  }
+}
+
+/**
+ * Live clock in the hero panel (time, date). Self-stops if the login screen
+ * is unmounted so no interval leaks across screens.
+ */
+function startLoginClock(el) {
+  stopLoginClock();
+  const tick = () => {
+    const timeEl = el.querySelector('#login-clock-time');
+    const dateEl = el.querySelector('#login-clock-date');
+    if (!timeEl || !document.body.contains(timeEl)) {
+      stopLoginClock();
+      return;
+    }
+    const now = new Date();
+    const h12 = now.getHours() % 12 || 12;
+    const mm = String(now.getMinutes()).padStart(2, '0');
+    const ampm = now.getHours() >= 12 ? 'PM' : 'AM';
+    timeEl.innerHTML = `${String(h12).padStart(2, '0')}:${mm}<span>${ampm}</span>`;
+    if (dateEl) {
+      dateEl.textContent = now.toLocaleDateString(undefined, {
+        weekday: 'long', month: 'long', day: 'numeric', year: 'numeric',
+      });
+    }
+  };
+  tick();
+  loginClockTimer = setInterval(tick, 1000);
+}
 
 export function cleanupLoginKeyHandler() {
+  stopLoginClock();
   if (activeLoginKeydownHandler) {
     window.removeEventListener('keydown', activeLoginKeydownHandler);
     activeLoginKeydownHandler = null;
@@ -99,6 +136,7 @@ export function mountLogin(el) {
   }
   el.innerHTML = renderLogin();
   bindLoginEvents(el);
+  startLoginClock(el);
 
   // Background sync for external devices / Cloudflare tunnel
   staffStore.syncPublicRoster().then(updated => {
@@ -148,10 +186,22 @@ function renderLogin() {
 
       <!-- Left: Hero Panel -->
       <section class="login-layout__hero">
-        <div style="position:absolute;inset:0;z-index:0;">
+        <div style="position:absolute;inset:0;z-index:0;overflow:hidden;">
           <div style="position:absolute;inset:0;background:linear-gradient(135deg,#0e0e0e 0%,#1c1b1b 50%,#201f1f 100%);"></div>
+          <div class="login-hero__grid"></div>
+          <div class="login-orb login-orb--amber"></div>
+          <div class="login-orb login-orb--ember"></div>
+          <div class="login-orb login-orb--cream"></div>
           <div style="position:absolute;inset:0;background:linear-gradient(to top,var(--color-background) 0%,rgba(19,19,19,0.4) 60%,transparent 100%);"></div>
         </div>
+
+        <!-- Live Clock -->
+        <div class="login-hero__clock">
+          <div class="login-clock__time" id="login-clock-time">--:--<span id="login-clock-ampm">--</span></div>
+          <div class="login-clock__date" id="login-clock-date">&nbsp;</div>
+        </div>
+
+        <!-- Brand -->
         <div style="position:relative;z-index:1;max-width:400px;">
           <div style="display:flex;align-items:center;gap:14px;color:var(--color-primary);margin-bottom:20px;">
             <img src="/img/uj-kitchen-bar-logo.png" alt="UJ Kitchen & Bar Logo" style="height:56px;width:auto;object-fit:contain;display:block;flex-shrink:0;filter:drop-shadow(0 0 16px rgba(255,183,3,0.4));">
@@ -172,22 +222,22 @@ function renderLogin() {
         <div style="width:100%;max-width:380px;display:flex;flex-direction:column;align-items:center;gap:24px;">
 
           <!-- Tabs -->
-          <div style="display:flex; width:100%; margin-bottom:16px; background:var(--color-surface-container); border-radius:var(--radius-lg); overflow:hidden;">
-            <button id="tab-login" class="auth-tab active" style="flex:1; padding:12px; font-weight:600; background:var(--color-primary); color:var(--color-on-primary); border:none; cursor:pointer; transition:all 0.2s;">Login to POS</button>
-            <button id="tab-timeclock" class="auth-tab" style="flex:1; padding:12px; font-weight:600; background:transparent; color:var(--color-on-surface-variant); border:none; cursor:pointer; transition:all 0.2s;">Timeclock</button>
+          <div style="display:flex; width:100%; margin-bottom:16px; background:var(--color-surface-container); border-radius:var(--radius-lg); overflow:hidden;" class="login-enter login-enter--1">
+            <button id="tab-login" class="auth-tab auth-tab--active">Login to POS</button>
+            <button id="tab-timeclock" class="auth-tab">Timeclock</button>
           </div>
 
           <!-- Header (Hidden in Timeclock mode) -->
-          <div id="login-header" style="text-align:center;">
-            <div style="width:64px;height:64px;margin:0 auto 12px;background:var(--color-surface-container-high);border-radius:50%;display:flex;align-items:center;justify-content:center;border:1px solid var(--color-outline-variant);">
-              <span class="material-symbols-outlined" style="font-size:32px;color:var(--color-primary);">lock</span>
+          <div id="login-header" style="text-align:center;" class="login-enter login-enter--2">
+            <div class="login-lock">
+              <span class="material-symbols-outlined" style="font-size:32px;color:#FFB703;">lock</span>
             </div>
-            <h1 style="font-size:var(--text-headline-xl-size);font-weight:700;color:var(--color-primary);">Staff Sign In</h1>
-            <p style="font-size:var(--text-body-sm-size);color:var(--color-on-surface-variant);margin-top:4px;">Enter your 4-digit PIN to access the POS.</p>
+            <h1 class="login-title">Staff Sign In</h1>
+            <p style="font-size:var(--text-body-sm-size);color:var(--color-on-surface-variant);margin-top:6px;">Enter your 4-digit PIN to access the POS.</p>
           </div>
 
           <!-- Staff Selector (Visible only in Login mode) -->
-          <div id="login-staff-selector" style="position:relative;width:100%;">
+          <div id="login-staff-selector" style="position:relative;width:100%;" class="login-enter login-enter--3">
             <button id="staff-selector" style="width:100%;display:flex;align-items:center;justify-content:space-between;padding:14px 16px;background:var(--color-surface-container-high);border-radius:var(--radius-xl);border:1px solid var(--color-surface-variant);cursor:pointer;transition:background var(--duration-base);" aria-haspopup="listbox">
               <div style="display:flex;align-items:center;gap:14px;">
                 <div class="avatar avatar--md avatar--initials" id="staff-avatar">
@@ -218,7 +268,7 @@ function renderLogin() {
           </div>
 
           <!-- PIN Entry (Visible only in Login mode) -->
-          <div id="login-pin-entry" style="width:100%;">
+          <div id="login-pin-entry" style="width:100%;" class="login-enter login-enter--4">
             <!-- PIN Dots -->
             <div style="display:flex;justify-content:center;gap:12px;margin-bottom:20px;" id="pin-dots">
               ${Array.from({ length: PIN_LENGTH }, (_, i) => `
@@ -228,13 +278,14 @@ function renderLogin() {
 
             <!-- Keypad -->
             <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px;max-width:280px;margin:0 auto 20px;" id="keypad">
-              ${[1,2,3,4,5,6,7,8,9,'',0,'⌫'].map(k => `
-                <button class="keypad-btn" data-key="${k}">${k}</button>
-              `).join('')}
+              ${[1,2,3,4,5,6,7,8,9,'',0,'⌫'].map(k => k === ''
+                ? '<div aria-hidden="true"></div>'
+                : `<button class="keypad-btn" data-key="${k}">${k}</button>`
+              ).join('')}
             </div>
 
             <!-- Login Button -->
-            <button id="login-btn" class="btn btn-primary btn-full" style="font-size:15px; font-weight:600; background: #FFB703; color: #412d00; height:46px; margin-bottom: 10px;">
+            <button id="login-btn" class="btn btn-primary btn-full login-submit" style="margin-bottom:10px;">
               Login to POS (PIN)
             </button>
 
@@ -354,6 +405,7 @@ function bindLoginEvents(el) {
     } else if (key !== '' && pin.length < PIN_LENGTH) {
       pin += key;
     }
+    clearPinError(el);
     updatePinDots(el);
     if (pin.length === PIN_LENGTH && !isSubmitting) {
       submitPin();
@@ -386,6 +438,7 @@ function bindLoginEvents(el) {
       // Strictly one digit at a time until 4 are complete
       if (pin.length < PIN_LENGTH) {
         pin += e.key;
+        clearPinError(el);
         updatePinDots(el);
         if (pin.length === PIN_LENGTH && !isSubmitting) {
           submitPin();
@@ -398,6 +451,7 @@ function bindLoginEvents(el) {
       e.preventDefault();
       if (pin.length > 0) {
         pin = pin.slice(0, -1);
+        clearPinError(el);
         updatePinDots(el);
       }
       return;
@@ -406,6 +460,7 @@ function bindLoginEvents(el) {
     if (e.key === 'Escape') {
       e.preventDefault();
       pin = '';
+      clearPinError(el);
       updatePinDots(el);
       return;
     }
@@ -435,29 +490,28 @@ function bindLoginEvents(el) {
   const loginPin = el.querySelector('#login-pin-entry');
   const modeTimeclock = el.querySelector('#mode-timeclock');
 
-  tabLogin.addEventListener('click', () => {
-    tabLogin.style.background = 'var(--color-primary)';
-    tabLogin.style.color = 'var(--color-on-primary)';
-    tabTimeclock.style.background = 'transparent';
-    tabTimeclock.style.color = 'var(--color-on-surface-variant)';
-    
-    loginHeader.style.display = 'block';
-    loginSelector.style.display = 'block';
-    loginPin.style.display = 'block';
-    modeTimeclock.style.display = 'none';
-  });
+  // Replay the staggered entrance animation on the block that just appeared
+  const replayEnter = (nodes) => {
+    nodes.forEach(n => n.classList.remove('login-enter'));
+    void el.offsetWidth; // force reflow so the animation restarts
+    nodes.forEach(n => n.classList.add('login-enter'));
+  };
 
-  tabTimeclock.addEventListener('click', () => {
-    tabTimeclock.style.background = 'var(--color-primary)';
-    tabTimeclock.style.color = 'var(--color-on-primary)';
-    tabLogin.style.background = 'transparent';
-    tabLogin.style.color = 'var(--color-on-surface-variant)';
-    
-    loginHeader.style.display = 'none';
-    loginSelector.style.display = 'none';
-    loginPin.style.display = 'none';
-    modeTimeclock.style.display = 'block';
-  });
+  const setAuthTab = (mode) => {
+    const isLogin = mode === 'login';
+    tabLogin.classList.toggle('auth-tab--active', isLogin);
+    tabTimeclock.classList.toggle('auth-tab--active', !isLogin);
+
+    loginHeader.style.display = isLogin ? 'block' : 'none';
+    loginSelector.style.display = isLogin ? 'block' : 'none';
+    loginPin.style.display = isLogin ? 'block' : 'none';
+    modeTimeclock.style.display = isLogin ? 'none' : 'block';
+
+    replayEnter(isLogin ? [loginHeader, loginSelector, loginPin] : [modeTimeclock]);
+  };
+
+  tabLogin.addEventListener('click', () => setAuthTab('login'));
+  tabTimeclock.addEventListener('click', () => setAuthTab('timeclock'));
 
   // Fingerprint Clock In/Out (Timeclock)
   const bioBtn = el.querySelector('#bio-timeclock-btn');
@@ -543,7 +597,11 @@ async function submitPin() {
     cleanupLoginKeyHandler();
     showToast('Login successful', 'success');
     bindAuthenticatedIdentity();
-    
+
+    // Brief green flash so the success is visible before the screen changes
+    flashPinSuccess(document);
+    await new Promise(resolve => setTimeout(resolve, 420));
+
     const currentWorkspace = safeGetStorage('rms_workspace') || 'restaurant';
     window.dispatchEvent(new CustomEvent('app:login', { detail: { role, workspace: currentWorkspace } }));
     
@@ -556,7 +614,7 @@ async function submitPin() {
     pin = '';
     const el = document.getElementById('screen-login') || document.querySelector('.login-layout') || document;
     if (el) updatePinDots(el);
-    
+    if (el) flashPinError(el);
     // Handle specific errors cleanly
     let errMsg = err.message || 'Login failed';
     if (errMsg.includes('ACCOUNT_INACTIVE') || errMsg.toLowerCase().includes('inactive')) {
@@ -582,12 +640,35 @@ async function submitPin() {
 function updatePinDots(el) {
   const container = el || document.getElementById('screen-login') || document.querySelector('.login-layout') || document;
   for (let i = 0; i < PIN_LENGTH; i++) {
-    const dot = container.querySelector(`#dot-${i} .pin-dot__fill`);
-    if (dot) {
-      const filled = i < pin.length;
-      dot.style.background = filled ? 'var(--color-on-surface)' : 'var(--color-surface-variant)';
-    }
+    const dot = container.querySelector(`#dot-${i}`);
+    if (!dot) continue;
+    const filled = i < pin.length;
+    dot.classList.toggle('pin-dot--filled', filled);
+    dot.classList.toggle('pin-dot--active', i === pin.length);
   }
+}
+
+/** Clear the rejected-PIN shake state once the user starts typing again. */
+function clearPinError(el) {
+  const wrap = (el || document).querySelector('#pin-dots');
+  if (wrap) wrap.classList.remove('pin-dots--error');
+}
+
+/** Shake + redden the PIN dots when a PIN is rejected. */
+function flashPinError(el) {
+  const wrap = (el || document).querySelector('#pin-dots');
+  if (!wrap) return;
+  wrap.classList.remove('pin-dots--error');
+  void wrap.offsetWidth; // restart the animation on repeated failures
+  wrap.classList.add('pin-dots--error');
+  setTimeout(() => wrap.classList.remove('pin-dots--error'), 900);
+}
+
+/** Green flash across the PIN dots just before the app opens. */
+function flashPinSuccess(el) {
+  const wrap = (el || document).querySelector('#pin-dots');
+  if (!wrap) return;
+  wrap.classList.add('pin-dots--success');
 }
 
 export function getPin() {

@@ -19,6 +19,40 @@ func NewHandler(svc *Service, db database.DB) *Handler {
 	return &Handler{svc: svc, db: db}
 }
 
+// Templates returns all non-deleted staff records with their biometric slot IDs
+// and fingerprint templates (without PINs or sensitive payroll fields) so
+// RMS-Client stations with a local USB ZKTeco scanner can perform enrollment
+// duplicate checks, identification, clock-in/out, and login locally.
+func (h *Handler) Templates(c *fiber.Ctx) error {
+	staffList, err := h.db.ListStaff()
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to fetch staff templates"})
+	}
+	type staffTemplateEntry struct {
+		ID                  string `json:"id"`
+		Name                string `json:"name"`
+		Role                string `json:"role"`
+		Status              string `json:"status"`
+		FingerprintID       int    `json:"fingerprintId"`
+		FingerprintTemplate string `json:"fingerprint_template,omitempty"`
+	}
+	out := make([]staffTemplateEntry, 0, len(staffList))
+	for _, s := range staffList {
+		if strings.EqualFold(s.Status, "deleted") {
+			continue
+		}
+		out = append(out, staffTemplateEntry{
+			ID:                  s.ID,
+			Name:                s.Name,
+			Role:                s.Role,
+			Status:              s.Status,
+			FingerprintID:       s.FingerprintID,
+			FingerprintTemplate: s.FingerprintTemplate,
+		})
+	}
+	return c.JSON(fiber.Map{"staff": out})
+}
+
 func (h *Handler) Enroll(c *fiber.Ctx) error {
 	// Authorization check is handled by middleware, but verify we're MANAGER or SUPERADMIN
 	// (usually handled by authGroup.Use(middleware.RequireRole("MANAGER", "SUPERADMIN")))
@@ -44,35 +78,45 @@ func (h *Handler) Enroll(c *fiber.Ctx) error {
 	if user == nil {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "User not found"})
 	}
-	
-	// Delegate to EXE
-	templateBase64, err := h.svc.Enroll(user.Name)
-	if err != nil {
-		log.Printf("[BIOMETRICS] Enrollment error for %s: %v", user.Name, err)
-		errStr := err.Error()
-		// SCANNER_NO_FINGER / SCANNER_TIMEOUT → clearly a hardware/user issue, not a server crash
-		if strings.Contains(errStr, "SCANNER_NO_FINGER") {
+
+	var req struct {
+		TemplateBase64    string `json:"template_base64"`
+		ClientVerifiedDup bool   `json:"client_verified_dup"`
+	}
+	_ = c.BodyParser(&req)
+	templateBase64 := strings.TrimSpace(req.TemplateBase64)
+
+	if templateBase64 == "" {
+		// Delegate to EXE on this host
+		captured, err := h.svc.Enroll(user.Name)
+		if err != nil {
+			log.Printf("[BIOMETRICS] Enrollment error for %s: %v", user.Name, err)
+			errStr := err.Error()
+			// SCANNER_NO_FINGER / SCANNER_TIMEOUT → clearly a hardware/user issue, not a server crash
+			if strings.Contains(errStr, "SCANNER_NO_FINGER") {
+				return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
+					"error": "Finger not detected. Please place your finger firmly on the ZKTeco scanner and hold still for 2–3 seconds.",
+					"code":  "SCANNER_NO_FINGER",
+				})
+			}
+			if strings.Contains(errStr, "SCANNER_TIMEOUT") {
+				return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
+					"error": "Scanner timed out waiting for a fingerprint. Ensure the ZKTeco device is connected and try again.",
+					"code":  "SCANNER_TIMEOUT",
+				})
+			}
+			// Anything else (device not found, DLL error, etc.)
 			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
-				"error": "Finger not detected. Please place your finger firmly on the ZKTeco scanner and hold still for 2–3 seconds.",
-				"code":  "SCANNER_NO_FINGER",
+				"error":   "ZKTeco hardware bridge unreachable. Ensure the scanner is connected and the device driver is running.",
+				"details": errStr,
 			})
 		}
-		if strings.Contains(errStr, "SCANNER_TIMEOUT") {
-			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
-				"error": "Scanner timed out waiting for a fingerprint. Ensure the ZKTeco device is connected and try again.",
-				"code":  "SCANNER_TIMEOUT",
-			})
-		}
-		// Anything else (device not found, DLL error, etc.)
-		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
-			"error":   "ZKTeco hardware bridge unreachable. Ensure the scanner is connected and the device driver is running.",
-			"details": errStr,
-		})
+		templateBase64 = captured
 	}
 
 	// The captured finger must belong to this staff member and nobody else,
 	// otherwise two staff could share one finger and clock in as each other.
-	if err := h.claimFingerprint(userID, templateBase64); err != nil {
+	if err := h.claimFingerprintWithOptions(userID, templateBase64, req.ClientVerifiedDup); err != nil {
 		log.Printf("[BIOMETRICS] Enrollment refused for %s: %v", user.Name, err)
 		return err
 	}
@@ -82,13 +126,14 @@ func (h *Handler) Enroll(c *fiber.Ctx) error {
 		FingerprintTemplate: templateBase64,
 	}
 
-	if user.FingerprintID == 0 {
+	slotID := user.FingerprintID
+	if slotID == 0 {
 		// ZKTeco slot IDs must be unique across staff: the scanner answers with
 		// an ID, not a person, so two staff sharing a slot would make every scan
 		// resolve to whoever happens to be first in the list. The previous
 		// "sum of the characters in the staff id" scheme collided constantly.
-		newSlot := nextFingerprintID(staffList, userID)
-		updatePayload.FingerprintID = &newSlot
+		slotID = nextFingerprintID(staffList, userID)
+		updatePayload.FingerprintID = &slotID
 	}
 
 	if err := h.db.UpdateStaff(userID, updatePayload); err != nil {
@@ -99,7 +144,25 @@ func (h *Handler) Enroll(c *fiber.Ctx) error {
 	// RecordManagerOverride isn't perfect for this, but it logs actions.
 	// Alternatively, a dedicated audit log. For now, we use RecordManagerOverride or skip if not strictly enforced.
 	
-	return c.JSON(fiber.Map{"message": "Enrolled successfully"})
+	return c.JSON(fiber.Map{
+		"message":        "Enrolled successfully",
+		"fingerprint_id": slotID,
+	})
+}
+
+func (h *Handler) Unenroll(c *fiber.Ctx) error {
+	userID := strings.TrimSpace(c.Params("id"))
+	if userID == "" {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "User ID required"})
+	}
+	zero := 0
+	if err := h.db.UpdateStaff(userID, models.UpdateStaffPayload{
+		FingerprintID:       &zero,
+		FingerprintTemplate: "",
+	}); err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to remove fingerprint"})
+	}
+	return c.JSON(fiber.Map{"message": "Fingerprint removed"})
 }
 
 // nextFingerprintID returns the lowest ZK9500 slot id (1..9999) that no other
@@ -169,6 +232,10 @@ func fingerprintClaimedError(owner models.StaffEmployee) error {
 // A hardware failure in pass 2 must never block the venue from enrolling staff,
 // so it is logged and the enrollment proceeds; pass 1 still applies.
 func (h *Handler) claimFingerprint(staffID string, templateBase64 string) error {
+	return h.claimFingerprintWithOptions(staffID, templateBase64, false)
+}
+
+func (h *Handler) claimFingerprintWithOptions(staffID string, templateBase64 string, skipHardwarePass bool) error {
 	staffList, err := h.db.ListStaff()
 	if err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, "Failed to verify the fingerprint")
@@ -176,6 +243,10 @@ func (h *Handler) claimFingerprint(staffID string, templateBase64 string) error 
 
 	if owner, taken := fingerprintOwner(staffList, staffID, templateBase64); taken {
 		return fingerprintClaimedError(owner)
+	}
+
+	if skipHardwarePass {
+		return nil
 	}
 
 	match, err := h.svc.IdentifyExcluding(staffID)
@@ -195,13 +266,42 @@ func (h *Handler) claimFingerprint(staffID string, templateBase64 string) error 
 }
 
 func (h *Handler) Identify(c *fiber.Ctx) error {
-	staff, err := h.svc.Identify()
-	if err != nil {
-		if strings.Contains(err.Error(), "NO_MATCH") {
+	var req struct {
+		StaffID       string `json:"staff_id"`
+		FingerprintID int    `json:"fingerprint_id"`
+	}
+	_ = c.BodyParser(&req)
+
+	var staff *models.StaffEmployee
+	if strings.TrimSpace(req.StaffID) != "" || req.FingerprintID > 0 {
+		staffList, err := h.db.ListStaff()
+		if err != nil {
+			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to fetch staff"})
+		}
+		targetID := strings.TrimSpace(req.StaffID)
+		for i := range staffList {
+			st := &staffList[i]
+			if strings.EqualFold(st.Status, "deleted") || strings.TrimSpace(st.FingerprintTemplate) == "" {
+				continue
+			}
+			if (targetID != "" && st.ID == targetID) || (targetID == "" && req.FingerprintID > 0 && st.FingerprintID == req.FingerprintID) {
+				staff = st
+				break
+			}
+		}
+		if staff == nil {
 			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "Fingerprint not recognized"})
 		}
-		log.Printf("[BIOMETRICS] Identify error: %v", err)
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Hardware identification failed"})
+	} else {
+		var err error
+		staff, err = h.svc.Identify()
+		if err != nil {
+			if strings.Contains(err.Error(), "NO_MATCH") {
+				return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "Fingerprint not recognized"})
+			}
+			log.Printf("[BIOMETRICS] Identify error: %v", err)
+			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Hardware identification failed"})
+		}
 	}
 	
 	return c.JSON(fiber.Map{

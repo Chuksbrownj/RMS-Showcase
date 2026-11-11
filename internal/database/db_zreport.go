@@ -210,12 +210,27 @@ func (db *sqliteDB) CanCashManagerClockOut(staffID string) error {
 
 	var txCount int
 	if lastZReportTime == "" {
-		err = db.db.QueryRow(`SELECT COUNT(*) FROM transactions WHERE workspace_id = ? AND status != 'REFUNDED'`, workspaceID).Scan(&txCount)
+		err = db.db.QueryRow(`
+			SELECT COUNT(*) FROM transactions
+			WHERE workspace_id = ?
+			  AND status != 'REFUNDED'
+			  AND id NOT LIKE 'tx_ai_%'
+			  AND COALESCE(payment_method, '') != 'WhatsApp Transfer'
+			  AND UPPER(COALESCE(workspace_id, '')) != 'WHATSAPP'
+		`, workspaceID).Scan(&txCount)
 	} else {
-		t, err := time.Parse(time.RFC3339, lastZReportTime)
-		if err == nil {
+		t, parseErr := time.Parse(time.RFC3339, lastZReportTime)
+		if parseErr == nil {
 			lastZReportMs := t.UnixMilli()
-			err = db.db.QueryRow(`SELECT COUNT(*) FROM transactions WHERE workspace_id = ? AND timestamp > ? AND status != 'REFUNDED'`, workspaceID, lastZReportMs).Scan(&txCount)
+			err = db.db.QueryRow(`
+				SELECT COUNT(*) FROM transactions
+				WHERE workspace_id = ?
+				  AND timestamp > ?
+				  AND status != 'REFUNDED'
+				  AND id NOT LIKE 'tx_ai_%'
+				  AND COALESCE(payment_method, '') != 'WhatsApp Transfer'
+				  AND UPPER(COALESCE(workspace_id, '')) != 'WHATSAPP'
+			`, workspaceID, lastZReportMs).Scan(&txCount)
 		} else {
 			// fallback if time parsing fails
 			txCount = 1

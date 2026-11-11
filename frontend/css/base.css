@@ -5,7 +5,7 @@
 
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
-html { font-size: 16px; -webkit-text-size-adjust: 100%; user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; }
+html { font-size: 16px; -webkit-text-size-adjust: 100%; text-rendering: geometricPrecision; user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; }
 
 body {
   background-color: var(--color-background);
@@ -14,8 +14,9 @@ body {
   font-size: var(--text-body-md-size);
   line-height: var(--text-body-md-lh);
   font-weight: var(--text-body-md-weight);
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
+  text-rendering: geometricPrecision;
+  -webkit-font-smoothing: subpixel-antialiased;
+  -moz-osx-font-smoothing: auto;
   overflow-x: hidden;
   user-select: text;
   -webkit-user-select: text;
@@ -98,27 +99,26 @@ ul, ol { list-style: none; }
 
 /* --- Screen Shell --- */
 #app {
-  min-height: 100vh;
+  min-height: 100%;
+  height: 100%;
   display: flex;
   flex-direction: column;
 }
 
-/* ---- APK Build Native Tablet Scaling ---- */
+/* ---- APK Build Native Tablet Scaling (Crisp Vector Zoom) ---- */
 body.apk-build {
   position: fixed;
   top: 0;
   left: 0;
-  width: 100vw;
-  height: 100vh;
+  width: 100%;
+  height: 100%;
   overflow: hidden;
 }
 
 body.apk-build .app-shell {
-  transform: scale(0.70) !important;
-  transform-origin: top left !important;
-  /* Use % instead of vh/vw to prevent mobile browser chrome from breaking the height */
-  width: 142.857% !important;
-  height: 142.857% !important;
+  zoom: 0.70;
+  width: 100% !important;
+  height: 100% !important;
   max-width: none !important;
 }
 

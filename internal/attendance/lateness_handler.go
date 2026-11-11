@@ -101,12 +101,90 @@ func (h *Handler) Lateness(c *fiber.Ctx) error {
 		})
 	}
 
+	availableMonths, _ := h.svc.db.ListAvailableShiftMonths(scope.WorkspaceScope)
+	if availableMonths == nil {
+		availableMonths = []string{}
+	}
+
 	_ = models.WorkspaceRestaurant
 	return c.JSON(fiber.Map{
-		"month":    fmt.Sprintf("%04d-%02d", year, month),
-		"from":     from,
-		"to":       to,
-		"scope":    scope.WorkspaceScope,
-		"entries":  entries,
+		"month":            fmt.Sprintf("%04d-%02d", year, month),
+		"from":             from,
+		"to":               to,
+		"scope":            scope.WorkspaceScope,
+		"entries":          entries,
+		"available_months": availableMonths,
+	})
+}
+
+// DeleteLatenessShift deletes a single shift/lateness record by shift ID (Superadmin only).
+func (h *Handler) DeleteLatenessShift(c *fiber.Ctx) error {
+	shiftID := strings.TrimSpace(c.Params("shiftID"))
+	if shiftID == "" {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "shiftID is required"})
+	}
+
+	if err := h.svc.db.DeleteShiftRecord(shiftID); err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, "failed to delete shift record")
+	}
+
+	if h.hub != nil {
+		h.hub.BroadcastStaffUpdated(fiber.Map{
+			"action":   "lateness_deleted",
+			"shift_id": shiftID,
+		})
+	}
+
+	return c.JSON(fiber.Map{
+		"status":   "deleted",
+		"shift_id": shiftID,
+	})
+}
+
+// DeleteLatenessPeriod deletes shift/lateness records for a month/period (Superadmin only).
+// Query params: ?month=YYYY-MM&staff_id=...&closed_only=1
+func (h *Handler) DeleteLatenessPeriod(c *fiber.Ctx) error {
+	scope := middleware.GetScope(c)
+	scopeWs := ""
+	if scope != nil {
+		scopeWs = scope.WorkspaceScope
+	}
+
+	now := time.Now()
+	year, month := now.Year(), int(now.Month())
+	if q := strings.TrimSpace(c.Query("month")); q != "" {
+		var y, mo int
+		if _, err := fmt.Sscanf(q, "%d-%d", &y, &mo); err != nil || y < 1970 || mo < 1 || mo > 12 {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "month must be YYYY-MM"})
+		}
+		year, month = y, mo
+	}
+
+	from := time.Date(year, time.Month(month), 1, 0, 0, 0, 0, now.Location())
+	to := from.AddDate(0, 1, 0).Add(-time.Second)
+
+	staffID := strings.TrimSpace(c.Query("staff_id"))
+	closedOnlyParam := strings.ToLower(strings.TrimSpace(c.Query("closed_only")))
+	closedOnly := closedOnlyParam == "1" || closedOnlyParam == "true"
+
+	affected, err := h.svc.db.DeleteShiftsInPeriod(scopeWs, from.Unix(), to.Unix(), staffID, closedOnly)
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, "failed to delete period shift records")
+	}
+
+	monthStr := fmt.Sprintf("%04d-%02d", year, month)
+	if h.hub != nil {
+		h.hub.BroadcastStaffUpdated(fiber.Map{
+			"action":        "lateness_period_deleted",
+			"month":         monthStr,
+			"staff_id":      staffID,
+			"deleted_count": affected,
+		})
+	}
+
+	return c.JSON(fiber.Map{
+		"status":        "deleted",
+		"month":         monthStr,
+		"deleted_count": affected,
 	})
 }

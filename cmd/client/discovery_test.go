@@ -327,3 +327,25 @@ func TestShouldAdoptTunnelURL(t *testing.T) {
 		}
 	}
 }
+
+func TestSanitizeClientNameAndMigrateTokenHeader(t *testing.T) {
+	if got := sanitizeClientName("http://192.168.137.74:8083/?token=demo-token"); got != "" {
+		t.Fatalf("expected token URL in client_name to be stripped, got %q", got)
+	}
+	if got := sanitizeClientName("Bar Terminal 1"); got != "Bar Terminal 1" {
+		t.Fatalf("expected friendly terminal name to be preserved, got %q", got)
+	}
+
+	cfg := ClientConfig{
+		ClientName: "http://192.168.137.74:8083/?token=demo-token",
+	}
+	if !migrateClientConfig(&cfg) {
+		t.Fatal("expected migrateClientConfig to sanitize URL stored in ClientName")
+	}
+	if cfg.ClientName != "" {
+		t.Fatalf("expected ClientName to be cleared, got %q", cfg.ClientName)
+	}
+	if cfg.PeerURL != "http://192.168.137.74:8083/?token=demo-token" {
+		t.Fatalf("expected PeerURL to adopt token URL, got %q", cfg.PeerURL)
+	}
+}

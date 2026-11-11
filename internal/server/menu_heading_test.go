@@ -300,8 +300,11 @@ func TestMenuCategoryDemandsDeliveryAddressAndPrepaymentNotice(t *testing.T) {
 
 	for _, want := range []string{
 		"DELIVERY ADDRESS",
+		"customer's full name",
+		"active phone number",
 		"MUST collect a FULL address",
 		"house or plot number, street, area, and the nearest landmark",
+		"Delivery: <Customer Name> (<Phone>) - <full address>, Landmark: <nearest landmark>",
 		"delivery fee is set by staff and added to the bill before payment",
 		"Every WhatsApp order - delivery, dine-in and walk-in - must be paid in full before the kitchen starts or a delivery is dispatched",
 	} {

@@ -67,7 +67,7 @@ func Register(app *fiber.App) {
 	if accessLog != nil {
 		app.Use(logger.New(logger.Config{
 			Format: "[${time}] ${locals:requestid} ${method} ${path} → ${status} (${latency})\n",
-			Output: io.MultiWriter(os.Stdout, accessLog),
+			Output: io.MultiWriter(accessLog, os.Stdout),
 		}))
 	} else {
 		// No disk mirror available — the console is still the operator's window

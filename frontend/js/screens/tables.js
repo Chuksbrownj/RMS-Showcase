@@ -139,7 +139,7 @@ function renderShell() {
           <span class="material-symbols-outlined text-primary" style="font-size:32px;">table_restaurant</span>
           <h1 class="text-headline-xl text-on-surface">Table & Floor Plan</h1>
         </div>
-        <p class="text-body-sm text-on-surface-variant mt-1">Manage table statuses, zones, and floor layout.</p>
+        <p class="text-body-sm text-on-surface-variant mt-1">Table status, zones, and floor layout.</p>
       </div>
       <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
         <!-- Status chips — High Contrast Light Mode Legibility -->
@@ -404,7 +404,7 @@ function renderInspectorPanel(table, zones) {
     return `
       <div style="text-align:center; padding:32px 16px; color:var(--color-on-surface-variant);">
         <span class="material-symbols-outlined" style="font-size:40px; opacity:0.3; display:block; margin-bottom:8px;">touch_app</span>
-        <p style="font-size:13px;">Select a table on the canvas to inspect and edit its properties.</p>
+        <p style="font-size:13px;">Select a table to edit its properties.</p>
       </div>`;
   }
 
@@ -719,7 +719,7 @@ function renderTableDrawer(tableId) {
       ` : t.status === 'OCCUPIED' ? `
         <div style="padding:10px 12px; background:rgba(239,68,68,0.1); border:1px solid rgba(239,68,68,0.3); border-radius:10px; display:flex; align-items:center; gap:8px; margin-bottom:4px;">
           <span class="material-symbols-outlined" style="font-size:18px; color:#EF4444;">lock</span>
-          <span style="font-size:12px; font-weight:700; color:#EF4444;">Table manually locked — no new orders allowed</span>
+          <span style="font-size:12px; font-weight:700; color:#EF4444;">Table locked — new orders blocked</span>
         </div>
         <button class="btn btn-secondary btn-full drawer-action" data-action="open-pos" data-table-id="${t.id}" style="background:#FFB703; color:#412d00; font-weight:700;">
           <span class="material-symbols-outlined">point_of_sale</span> View Active Orders

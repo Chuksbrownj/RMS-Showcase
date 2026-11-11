@@ -10,7 +10,7 @@ import { tableStore } from '../tableStore.js';
 import { posStore } from '../posStore.js';
 import { auditLogStore } from '../utils/auditLogStore.js';
 import { showToast } from '../main.js';
-import { resolveItemCategory } from '../utils/categoryHelper.js';
+import { resolveItemCategory, isKdsEligibleItem } from '../utils/categoryHelper.js';
 
 let unsubscribe = null;
 let timerInterval = null;
@@ -30,15 +30,17 @@ const STATIONS = [
   { id: 'EXCLUSIVE', label: 'Exclusive', icon: 'stars' },
 ];
 
-/** Check if a ticket has any items matching the selected station */
+/** Check if a ticket has any KDS-eligible (Exclusive or Grill) items matching the selected station */
 function ticketMatchesStation(ticket, station) {
+  const eligible = (ticket.items || []).filter(isKdsEligibleItem);
+  if (eligible.length === 0) return false;
   if (station === 'ALL') return true;
   const origin = ticket.originWorkspace || ticket.origin_workspace || ticket.workspace || '';
-  return (ticket.items || []).some(i => {
+  return eligible.some(i => {
     const cat = resolveItemCategory(i);
-    // Map item categories to station IDs
-    if (station === 'RESTAURANT') return cat === 'FOOD' || cat === 'DRINKS' || (cat === 'EXCLUSIVE' && origin !== 'BAR_GRILL');
-    if (station === 'BAR_GRILL')  return cat === 'BAR' || cat === 'GRILL' || (cat === 'EXCLUSIVE' && origin === 'BAR_GRILL');
+    // KDS strictly displays Exclusive (Restaurant/Bar&Grill) and Grill items
+    if (station === 'RESTAURANT') return (cat === 'EXCLUSIVE' && origin !== 'BAR_GRILL') || (cat === 'GRILL' && origin === 'RESTAURANT');
+    if (station === 'BAR_GRILL')  return cat === 'GRILL' || (cat === 'EXCLUSIVE' && origin === 'BAR_GRILL');
     if (station === 'EXCLUSIVE')  return cat === 'EXCLUSIVE';
     return cat === station;
   });
@@ -178,7 +180,9 @@ function isUrgent(ticket) {
 }
 
 function ticketTotal(ticket) {
-  return ticket.items.reduce((sum, i) => sum + ((i.price || 0) * (i.qty || 1)), 0);
+  return (ticket.items || [])
+    .filter(isKdsEligibleItem)
+    .reduce((sum, i) => sum + ((i.price || 0) * (i.qty || 1)), 0);
 }
 
 /* ── Mount ───────────────────────────────────────────────────────────────── */
@@ -408,9 +412,9 @@ function updateKanban(el) {
       const bg = isActive ? 'rgba(255,184,0,0.15)' : 'transparent';
       const color = isActive ? '#FFB703' : 'var(--color-on-surface-variant)';
       const border = isActive ? '1px solid rgba(255,184,0,0.4)' : '1px solid transparent';
-      const count = s.id === 'ALL'
-        ? (pending.length + preparing.length + ready.length)
-        : [...pending, ...preparing, ...ready].filter(t => ticketMatchesStation(t, s.id)).length;
+      const count = [...pending, ...preparing, ...ready]
+        .filter(t => ticketInActiveWorkspace(t) && ticketMatchesStation(t, s.id))
+        .length;
       filterHtml += `<button class="kds-station-filter" data-station="${s.id}" style="display:inline-flex; align-items:center; gap:5px; padding:5px 12px; border-radius:99px; font-size:11px; font-weight:${isActive ? '800' : '600'}; background:${bg}; color:${color}; border:${border}; cursor:pointer; transition:all 0.15s;"><span class="material-symbols-outlined" style="font-size:14px;">${s.icon}</span>${s.label}<span style="background:${isActive ? 'rgba(255,184,0,0.25)' : 'var(--color-surface-container-high)'}; padding:1px 6px; border-radius:99px; font-size:10px; font-weight:800; font-family:var(--font-mono);">${count}</span></button>`;
     });
     filterContainer.innerHTML = filterHtml;
@@ -549,7 +553,7 @@ function renderTicketCard(ticket) {
   const wsColor = isRestaurant ? '#4BDCA1' : '#FFB703';
   const wsIcon = isRestaurant ? 'restaurant' : 'local_bar';
   const workspaceBadge = `
-    <span class="chip kds-ws-badge" style="background:${wsBg}; border:1px solid ${wsBorder}; color:${wsColor}; font-size:9px; font-weight:900; padding:1px 6px; border-radius:4px; display:inline-flex; align-items:center; gap:3px; text-transform:uppercase;">
+    <span class="chip kds-ws-badge pos-nodot-chip ws-scope-pill ${isRestaurant ? 'ws-scope-pill--restaurant' : 'ws-scope-pill--bar'}" style="background:${wsBg}; border:1px solid ${wsBorder}; color:${wsColor}; font-size:9px; font-weight:900; padding:1px 6px; border-radius:4px; display:inline-flex; align-items:center; gap:3px; text-transform:uppercase;">
       <span class="material-symbols-outlined" style="font-size:11px;">${wsIcon}</span>
       ${wsLabel}
     </span>
@@ -593,7 +597,7 @@ function renderTicketCard(ticket) {
 
         <!-- Items Summary -->
         <div style="border-top:1px solid var(--color-surface-container-high); padding-top:10px; display:flex; flex-direction:column; gap:6px;">
-          ${ticket.items.map(item => `
+          ${(ticket.items || []).filter(isKdsEligibleItem).map(item => `
             <div style="display:flex; justify-content:space-between; align-items:flex-start; font-size:13px;">
               <span class="text-body-sm ${item.strike ? 'text-on-surface-variant' : 'text-on-surface'}" style="${item.strike ? 'text-decoration:line-through;' : 'font-weight:700; color:var(--color-on-surface);'}">
                 <span style="color:var(--color-on-surface-variant); font-weight:800; margin-right:4px;">${item.qty}×</span> ${item.name}
@@ -680,7 +684,7 @@ function renderTicketModal(ticket) {
       <div>
         <div class="text-headline-sm" style="color:var(--color-on-surface); font-weight:900;">Order #${String(ticket.orderId || '').substring(0, 6).toUpperCase()} — ${orderTypeLabel}</div>
         <div class="text-label-md text-on-surface-variant mt-1" style="font-weight:600;">
-          ${ticket.items.length} items
+          ${(ticket.items || []).filter(isKdsEligibleItem).length} items
           ${elapsed ? ` · Prep time: <strong style="color:#B45309;">${elapsed}</strong>` : ''}
           ${isPaid ? ` · <span style="color:#043A2B; font-weight:900; background:rgba(74,207,142,0.18); padding:1px 6px; border-radius:4px;">PAID</span>` : ''}
         </div>
@@ -690,7 +694,7 @@ function renderTicketModal(ticket) {
 
     <!-- Full Item List -->
     <div style="display:flex; flex-direction:column; gap:10px; margin-bottom:20px;">
-      ${ticket.items.map((item, i) => `
+      ${(ticket.items || []).filter(isKdsEligibleItem).map((item, i) => `
         <div style="display:flex; justify-content:space-between; align-items:flex-start; padding:12px; border-radius:10px; background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high);">
           <div style="display:flex; gap:12px; align-items:flex-start;">
             <div style="width:28px; height:28px; border-radius:6px; background:#FBAC03; color:#141210; display:flex; align-items:center; justify-content:center; font-weight:900; font-size:13px; flex-shrink:0;">

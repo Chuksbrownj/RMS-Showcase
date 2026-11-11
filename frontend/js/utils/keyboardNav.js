@@ -282,6 +282,7 @@ function init() {
   // Capture phase: runs before the browser moves focus on Tab, so freshly
   // focusable items are already in the tab order.
   document.addEventListener('keydown', (e) => {
+    if (!e || typeof e.key !== 'string') return;
     const k = e.key;
     const isArrow = k === 'ArrowUp' || k === 'ArrowDown' || k === 'ArrowLeft' || k === 'ArrowRight';
     if (k !== 'Tab' && !isArrow && k !== 'Enter' && k !== ' ') return;
@@ -295,6 +296,7 @@ function init() {
 
   // Bubble phase: respects anything that already handled the key.
   document.addEventListener('keydown', (e) => {
+    if (!e || typeof e.key !== 'string') return;
     if (e.defaultPrevented || e.isComposing) return;
     if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
 

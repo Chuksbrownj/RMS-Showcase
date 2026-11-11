@@ -99,6 +99,14 @@ const SEED_OVERRIDE_LOGS = [
   }
 ];
 
+function isWhatsAppChannelTx(tx) {
+  if (!tx || typeof tx !== 'object') return false;
+  const id = String(tx.id || '').toLowerCase();
+  const pm = String(tx.paymentMethod || tx.payment_method || '').trim().toLowerCase();
+  const ws = String(tx.workspaceId || tx.workspace_id || '').trim().toUpperCase();
+  return id.startsWith('tx_ai_') || pm === 'whatsapp transfer' || pm === 'whatsapp prepaid' || ws === 'WHATSAPP';
+}
+
 class AuditStore {
   constructor() {
     this.listeners = new Set();
@@ -296,7 +304,7 @@ class AuditStore {
       const shift = this.state.activeShift;
       if (!shift) return false;
       const start = new Date(shift.openedAt).getTime();
-      return transactionStore.getAll().some(tx => new Date(tx.timestamp).getTime() >= start);
+      return transactionStore.getAll().some(tx => !isWhatsAppChannelTx(tx) && new Date(tx.timestamp).getTime() >= start);
     } catch (_) {
       return true; // fail safe: never let a Z-Report be skipped on a read error
     }
@@ -395,7 +403,7 @@ class AuditStore {
     }
     const shiftStartTime = new Date(startIso).getTime();
     const allTxs = transactionStore.getAll();
-    let shiftTxs = allTxs.filter(tx => new Date(tx.timestamp).getTime() >= shiftStartTime);
+    let shiftTxs = allTxs.filter(tx => !isWhatsAppChannelTx(tx) && new Date(tx.timestamp).getTime() >= shiftStartTime);
     if (staffId) {
       shiftTxs = shiftTxs.filter(tx =>
         tx.serverStaffId === staffId ||
@@ -693,7 +701,7 @@ class AuditStore {
       this.state.shiftClosed = true;
     }
     if (typeof localStorage !== 'undefined') {
-      const suffixes = isGlobal ? ['RESTAURANT', 'BAR_GRILL', 'ALL'] : [wsUpper];
+      const suffixes = isGlobal ? ['RESTAURANT', 'BAR_GRILL', 'WHATSAPP', 'ALL'] : [wsUpper];
       for (const s of suffixes) {
         try { localStorage.removeItem('rms_audit_state_' + s); } catch (_) {}
       }

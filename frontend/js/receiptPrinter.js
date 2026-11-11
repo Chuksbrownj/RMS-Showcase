@@ -1,4 +1,4 @@
-﻿/**
+/**
  * receiptPrinter.js — Shared Receipt Printing Utility
  * Generates formatted receipts for thermal printers and triggers browser print.
  * Non-blocking hidden iframe architecture prevents UI freeze and thread locking.
@@ -653,7 +653,7 @@ export async function printZReport(zReport) {
   if (!zReport) return false;
   const global = settingsStore.getGlobal();
   const globalBusinessName = global.businessName || 'UJ Kitchen & Bar';
-  const wsLabel = zReport.workspaceId === 'BAR_GRILL' ? '(Bar & Grill)' : '(Restaurant)';
+  const wsLabel = zReport.workspaceId === 'BAR_GRILL' ? '(Bar & Grill)' : (zReport.workspaceId === 'WHATSAPP' ? '(WhatsApp AI Hub)' : '(Restaurant)');
   const businessName = `${globalBusinessName} ${wsLabel}`;
   const general = settingsStore.getGeneral();
   const fmt = (n) => formatCurrency(n || 0);
@@ -674,11 +674,17 @@ export async function printZReport(zReport) {
   lines.push(centerText('END-OF-DAY Z-REPORT'));
   lines.push(doubleDivider);
 
+  const isWhatsAppChannel = String(zReport.workspaceId || '').toUpperCase() === 'WHATSAPP';
+
   lines.push(`Report #:   Z-${String(zReport.reportNumber || '001').padStart(3, '0')}`);
   lines.push(`Generated:  ${new Date().toLocaleDateString()} ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}`);
   lines.push(`Shift Open: ${new Date(zReport.openedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}`);
   lines.push(`Shift Close:${new Date(zReport.closedAt || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}`);
-  lines.push(`Cashier:    ${zReport.cashierName || 'Staff'}`);
+  if (!isWhatsAppChannel) {
+    lines.push(`Cashier:    ${zReport.cashierName || 'Staff'}`);
+  } else {
+    lines.push('Channel:    WhatsApp AI Hub (Transfer Only)');
+  }
   lines.push(`Manager:    ${zReport.managerName || 'Superadmin Root'}`);
   lines.push(`Total Orders: ${zReport.orderCount || 0}`);
   lines.push(divider);
@@ -686,11 +692,18 @@ export async function printZReport(zReport) {
   lines.push('FINANCIAL SUMMARY');
   lines.push(divider);
   lines.push(fmtRow('Gross Sales:', zReport.grossSales));
-  const discStr = '-' + fmt(zReport.discountTotal);
-  const dSp = W - 'Discounts:'.length - discStr.length;
-  lines.push('Discounts:' + ' '.repeat(Math.max(1, dSp)) + discStr);
+  if (Number(zReport.discountTotal) > 0 || !isWhatsAppChannel) {
+    const discStr = '-' + fmt(zReport.discountTotal);
+    const dSp = W - 'Discounts:'.length - discStr.length;
+    lines.push('Discounts:' + ' '.repeat(Math.max(1, dSp)) + discStr);
+  }
+  if (isWhatsAppChannel && Number(zReport.refundsTotal) > 0) {
+    const refStr = '-' + fmt(zReport.refundsTotal);
+    const rSp = W - 'Refunds Issued:'.length - refStr.length;
+    lines.push('Refunds Issued:' + ' '.repeat(Math.max(1, rSp)) + refStr);
+  }
   lines.push(fmtRow('Net Sales:', zReport.netSales));
-  lines.push(fmtRow('Global VAT:', zReport.taxTotal));
+  lines.push(fmtRow(isWhatsAppChannel ? 'VAT Included:' : 'Global VAT:', zReport.taxTotal));
   lines.push(doubleDivider);
   lines.push(fmtRow('GRAND TOTAL:', zReport.grandTotal));
   lines.push(doubleDivider);
@@ -698,44 +711,57 @@ export async function printZReport(zReport) {
   lines.push('PAYMENT METHOD TENDERS');
   lines.push(divider);
   const pay = zReport.paymentBreakdown || {};
-  lines.push(fmtRow('Cash:', pay.cash || 0));
-  lines.push(fmtRow('Card:', pay.card || 0));
-  lines.push(fmtRow('Transfer/Mobile:', pay.mobile || 0));
-  lines.push(divider);
+  if (isWhatsAppChannel) {
+    lines.push(fmtRow('Bank Transfer:', pay.mobile || 0));
+    lines.push(fmtRow('Cash (Disabled):', 0));
+    lines.push(fmtRow('Card (Disabled):', 0));
+    lines.push(divider);
 
-  lines.push('WAITSTAFF TIP PAYOUT BREAKDOWN');
-  lines.push(divider);
-  lines.push(fmtRow('Total Tips Declared:', zReport.totalTips || 0));
-  if (zReport.staffTips && Object.keys(zReport.staffTips).length > 0) {
-    Object.entries(zReport.staffTips).forEach(([name, tips]) => {
-      lines.push(`  ${name}:`);
-      lines.push(fmtRow(`    Total Payout Owed:`, tips.total));
-      if (tips.nonCash > 0) {
-        lines.push(fmtRow(`    (Digital portion:`, tips.nonCash) + ')');
-      }
-    });
+    lines.push('ONLINE CHANNEL RECONCILIATION');
+    lines.push(divider);
+    lines.push('Mode:       100% Bank Transfer');
+    lines.push('Drawer Variance:    ' + fmt(0) + ' (BALANCED)');
+    lines.push(doubleDivider);
   } else {
-    lines.push('  (No tips recorded)');
-  }
-  lines.push(divider);
+    lines.push(fmtRow('Cash:', pay.cash || 0));
+    lines.push(fmtRow('Card:', pay.card || 0));
+    lines.push(fmtRow('Transfer/Mobile:', pay.mobile || 0));
+    lines.push(divider);
 
-  lines.push('CASH DRAWER RECONCILIATION');
-  lines.push(divider);
-  lines.push(fmtRow('Opening Float:', zReport.openingFloat));
-  lines.push(fmtRow('+ Cash Sales:', pay.cash || 0));
-  if (zReport.netMovements) {
-    lines.push(fmtRow('+/- Cash Movements:', zReport.netMovements));
+    lines.push('WAITSTAFF TIP PAYOUT BREAKDOWN');
+    lines.push(divider);
+    lines.push(fmtRow('Total Tips Declared:', zReport.totalTips || 0));
+    if (zReport.staffTips && Object.keys(zReport.staffTips).length > 0) {
+      Object.entries(zReport.staffTips).forEach(([name, tips]) => {
+        lines.push(`  ${name}:`);
+        lines.push(fmtRow(`    Total Payout Owed:`, tips.total));
+        if (tips.nonCash > 0) {
+          lines.push(fmtRow(`    (Digital portion:`, tips.nonCash) + ')');
+        }
+      });
+    } else {
+      lines.push('  (No tips recorded)');
+    }
+    lines.push(divider);
+
+    lines.push('CASH DRAWER RECONCILIATION');
+    lines.push(divider);
+    lines.push(fmtRow('Opening Float:', zReport.openingFloat));
+    lines.push(fmtRow('+ Cash Sales:', pay.cash || 0));
+    if (zReport.netMovements) {
+      lines.push(fmtRow('+/- Cash Movements:', zReport.netMovements));
+    }
+    lines.push(fmtRow('Expected in Drawer:', zReport.expectedCash));
+    lines.push(fmtRow('Actual Counted Cash:', zReport.actualCash));
+    lines.push(divider);
+    const varStr = (zReport.variance >= 0 ? '+' : '') + fmt(zReport.variance);
+    const varSp = W - 'VARIANCE:'.length - varStr.length;
+    lines.push('VARIANCE:' + ' '.repeat(Math.max(1, varSp)) + varStr);
+    const stStr = String(zReport.varianceStatus || 'BALANCED');
+    const stSp = W - 'STATUS:'.length - stStr.length;
+    lines.push('STATUS:' + ' '.repeat(Math.max(1, stSp)) + stStr);
+    lines.push(doubleDivider);
   }
-  lines.push(fmtRow('Expected in Drawer:', zReport.expectedCash));
-  lines.push(fmtRow('Actual Counted Cash:', zReport.actualCash));
-  lines.push(divider);
-  const varStr = (zReport.variance >= 0 ? '+' : '') + fmt(zReport.variance);
-  const varSp = W - 'VARIANCE:'.length - varStr.length;
-  lines.push('VARIANCE:' + ' '.repeat(Math.max(1, varSp)) + varStr);
-  const stStr = String(zReport.varianceStatus || 'BALANCED');
-  const stSp = W - 'STATUS:'.length - stStr.length;
-  lines.push('STATUS:' + ' '.repeat(Math.max(1, stSp)) + stStr);
-  lines.push(doubleDivider);
 
   if (zReport.note) {
     lines.push(`Notes: ${zReport.note}`);
@@ -743,10 +769,12 @@ export async function printZReport(zReport) {
   }
 
   lines.push('');
-  lines.push('Cashier: ____________________');
+  if (!isWhatsAppChannel) {
+    lines.push('Cashier: ____________________');
+  }
   lines.push('Manager: ____________________');
   lines.push('');
-  lines.push(centerText('REGISTER RESET & AUDITED'));
+  lines.push(centerText(isWhatsAppChannel ? 'WHATSAPP CHANNEL AUDITED' : 'REGISTER RESET & AUDITED'));
   lines.push(doubleDivider);
 
   const receiptHtml = `
@@ -787,8 +815,9 @@ export async function printZReport(zReport) {
 
   const textContent = lines.join('\n');
 
+  const printWs = isWhatsAppChannel ? 'RESTAURANT' : (zReport.workspaceId || '');
   try {
-    const backendPrinted = await printViaBackend(textContent, zReport.workspaceId || '', { id: `Z-${zReport.reportNumber}`, items: [] });
+    const backendPrinted = await printViaBackend(textContent, printWs, { id: `Z-${zReport.reportNumber}`, items: [] });
     if (backendPrinted) return true;
   } catch (_) { }
   return false; // Silent printing only, fallback disabled

@@ -56,11 +56,47 @@ func (h *InventoryHandler) List(c *fiber.Ctx) error {
 		// strings verbatim — it invents its own section headings — so this is
 		// safe to display to customers too.)
 		money := ResolveCurrency(h.db, workspace)
-		aiItems := aiMenuFor(items, money)
+		aiItems := aiMenuForWithTables(items, money, formatAvailableTablesNote(h.db))
 		return c.JSON(aiItems)
 	}
 
 	return c.JSON(fiber.Map{"items": items})
+}
+
+func formatAvailableTablesNote(db database.DB) string {
+	if db == nil {
+		return ""
+	}
+	formatWs := func(ws string) string {
+		_, tables, err := db.GetTables(ws)
+		if err != nil || len(tables) == 0 {
+			return "none"
+		}
+		seen := map[int]bool{}
+		var nums []int
+		for _, t := range tables {
+			if t.TableNumber > 0 && !seen[t.TableNumber] {
+				seen[t.TableNumber] = true
+				nums = append(nums, t.TableNumber)
+			}
+		}
+		if len(nums) == 0 {
+			return "none"
+		}
+		for i := 0; i < len(nums); i++ {
+			for j := i + 1; j < len(nums); j++ {
+				if nums[j] < nums[i] {
+					nums[i], nums[j] = nums[j], nums[i]
+				}
+			}
+		}
+		parts := make([]string, len(nums))
+		for i, n := range nums {
+			parts[i] = fmt.Sprintf("Table %d", n)
+		}
+		return strings.Join(parts, ", ")
+	}
+	return fmt.Sprintf("AVAILABLE TABLES: Restaurant=[%s]; Bar & Grill=[%s]. ", formatWs("RESTAURANT"), formatWs("BAR_GRILL"))
 }
 
 // aiMenuFor shapes the inventory rows into the payload the WhatsApp agent reads.
@@ -76,6 +112,10 @@ func (h *InventoryHandler) List(c *fiber.Ctx) error {
 //     deserialisation, so it carries the currency and the side-of-house prompt.
 //   - `in_stock` is a bool; raw ingredients are excluded entirely.
 func aiMenuFor(items []models.InventoryRecord, money CurrencyInfo) []map[string]interface{} {
+	return aiMenuForWithTables(items, money, "")
+}
+
+func aiMenuForWithTables(items []models.InventoryRecord, money CurrencyInfo, tablesNote string) []map[string]interface{} {
 	out := make([]map[string]interface{}, 0, len(items))
 	for _, item := range items {
 		// Raw ingredients are stock, not menu. Quoting "Prime Beef Patty (180g)"
@@ -104,8 +144,8 @@ func aiMenuFor(items []models.InventoryRecord, money CurrencyInfo) []map[string]
 			// return zero items, and the assistant tell the customer it cannot
 			// load the menu — while the HTTP call itself returns 200.
 			"price": major,
-			"category": aiMenuCategory(item.ItemID, item.EntityID, string(item.ProductGroup),
-				money, item.Name, major, item.Quantity > 0),
+			"category": aiMenuCategoryWithTables(item.ItemID, item.EntityID, string(item.ProductGroup),
+				money, item.Name, major, item.Quantity > 0, tablesNote),
 			"in_stock": item.Quantity > 0,
 			// Extra keys are dropped by the agent's struct; kept because a future
 			// build may use them, and because they cost nothing.
@@ -143,7 +183,7 @@ func (h *InventoryHandler) Upsert(c *fiber.Ctx) error {
 				valid = true
 			}
 		} else if scope.WorkspaceScope == string(models.WorkspaceBarGrill) {
-			if pg == string(models.ProductGroupBar) || pg == string(models.ProductGroupGrill) {
+			if pg == string(models.ProductGroupBar) || pg == string(models.ProductGroupGrill) || pg == string(models.ProductGroupDrinks) {
 				valid = true
 			}
 		}
@@ -151,6 +191,13 @@ func (h *InventoryHandler) Upsert(c *fiber.Ctx) error {
 		if !valid {
 			return fiber.NewError(fiber.StatusForbidden,
 				"access denied: cannot manage inventory items outside your workspace's product group")
+		}
+	}
+
+	if scope != nil && scope.WorkspaceScope != "" && item.WorkspaceID == "" {
+		pg := string(item.ProductGroup)
+		if pg != string(models.ProductGroupStandard) && pg != "EXCLUSIVE" && item.EntityID != "KITCHEN" && item.EntityID != "EXCLUSIVE" {
+			item.WorkspaceID = scope.WorkspaceScope
 		}
 	}
 
@@ -175,6 +222,39 @@ func (h *InventoryHandler) Upsert(c *fiber.Ctx) error {
 func (h *InventoryHandler) Delete(c *fiber.Ctx) error {
 	itemID := c.Params("itemID")
 	scope := middleware.GetScope(c)
+
+	existing, _ := h.db.GetInventoryItem(itemID)
+	if existing != nil && scope != nil && (scope.WorkspaceScope == string(models.WorkspaceRestaurant) || scope.WorkspaceScope == string(models.WorkspaceBarGrill)) {
+		// Prevent deleting an item that strictly belongs to the other workspace
+		if existing.WorkspaceID != "" && existing.WorkspaceID != scope.WorkspaceScope {
+			return fiber.NewError(fiber.StatusForbidden, "access denied: cannot delete inventory items belonging to another workspace")
+		}
+		// If deleting a shared (STANDARD / EXCLUSIVE / KITCHEN) item from one workspace,
+		// re-scope it to the other workspace so the other workspace's inventory is unaffected.
+		isShared := existing.WorkspaceID == "" && (existing.ProductGroup == models.ProductGroupStandard || string(existing.ProductGroup) == "EXCLUSIVE" || existing.EntityID == "KITCHEN")
+		if isShared {
+			updated := *existing
+			if scope.WorkspaceScope == string(models.WorkspaceBarGrill) {
+				updated.WorkspaceID = string(models.WorkspaceRestaurant)
+				updated.EntityID = "RESTAURANT"
+				updated.ProductGroup = models.ProductGroupFood
+			} else {
+				updated.WorkspaceID = string(models.WorkspaceBarGrill)
+				updated.EntityID = "GRILL"
+				updated.ProductGroup = models.ProductGroupGrill
+			}
+			if err := h.db.UpsertInventory(updated); err != nil {
+				return fiber.NewError(fiber.StatusInternalServerError, "inventory item could not be updated")
+			}
+			actor := scope.UserName
+			if actor == "" {
+				actor = "System"
+			}
+			go h.db.RecordAuditLog(scope.UserID, actor, scope.WorkspaceScope, "INVENTORY_DELETED", fmt.Sprintf(`{"module":"Inventory [Inventory]","target_entity":"Item: %s","itemId":"%s","context":"Removed shared item from %s workspace"}`, itemID, itemID, scope.WorkspaceScope), "HIGH")
+			h.hub.BroadcastInventoryUpdated(updated)
+			return c.SendStatus(fiber.StatusNoContent)
+		}
+	}
 
 	if err := h.db.DeleteInventory(itemID); err != nil {
 		return fiber.NewError(fiber.StatusNotFound, "inventory item could not be deleted")

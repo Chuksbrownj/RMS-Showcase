@@ -393,17 +393,17 @@ function renderDashboard(el) {
       };
       const cfg = wsConfig[scopeWs];
       if (!cfg) return '';
-      return `<span style="display:inline-flex; align-items:center; gap:5px; padding:4px 10px; border-radius:99px; font-size:11px; font-weight:700; letter-spacing:0.04em; text-transform:uppercase; background:${cfg.bg}; color:${cfg.color}; border:1px solid ${cfg.border};">
+      return `<span class="ws-scope-pill ${scopeWs === 'RESTAURANT' ? 'ws-scope-pill--restaurant' : 'ws-scope-pill--bar'}" style="display:inline-flex; align-items:center; gap:5px; padding:4px 10px; border-radius:99px; font-size:11px; font-weight:700; letter-spacing:0.04em; text-transform:uppercase; background:${cfg.bg}; color:${cfg.color}; border:1px solid ${cfg.border};">
               <span class="material-symbols-outlined" style="font-size:13px;">${cfg.icon}</span>
               ${cfg.label}
             </span>`;
     })()}
         </div>
-        <p class="text-body-sm text-on-surface-variant mt-1">Real-time performance metrics and business intelligence.</p>
+        <p class="text-body-sm text-on-surface-variant mt-1">Sales performance, analytics, and shift audits.</p>
       </div>
       <div style="display:flex; align-items:center; gap:12px;">
         ${invMetrics.lowStockCount > 0 ? `
-          <a href="#/inventory" id="dash-low-stock-chip" class="chip" style="background:rgba(255,184,0,0.15); color:#FFB703; border:1px solid rgba(255,184,0,0.4); text-decoration:none; padding:6px 12px; font-size:12px;">
+          <a data-href="#/inventory" id="dash-low-stock-chip" class="chip" style="background:rgba(255,184,0,0.15); color:#FFB703; border:1px solid rgba(255,184,0,0.4); text-decoration:none; padding:6px 12px; font-size:12px; cursor:pointer;">
             <span class="material-symbols-outlined" style="font-size:16px;">warning</span> ${invMetrics.lowStockCount} Low Stock
           </a>
           <style>#dash-low-stock-chip::before { display:none; }</style>
@@ -1354,8 +1354,8 @@ function generateActionPlan(criticalItems, profitMatrix, peakHours, filterStats,
       icon: 'warning', color: '#FF6B35',
       title: `${criticalItems.length} inventory items need immediate attention`,
       detail: outCount > 0
-        ? `${outCount} items completely out of stock. Reorder immediately. Priority: ${criticalItems.slice(0, 3).map(i => i.name).join(', ')}.`
-        : `${criticalItems.length} items below minimum threshold. Place reorder this week.`
+        ? `${outCount} out of stock (${criticalItems.slice(0, 3).map(i => i.name).join(', ')}). Reorder immediately.`
+        : `${criticalItems.length} items below threshold. Reorder soon.`
     });
   }
 
@@ -1365,14 +1365,14 @@ function generateActionPlan(criticalItems, profitMatrix, peakHours, filterStats,
     actions.push({
       icon: 'pets', color: '#FF6B35',
       title: `Review ${dogs.length} underperforming menu items (Dogs)`,
-      detail: `${dogs.map(i => i.name).join(', ')} have low volume and low margin. Consider removing, repricing, or repositioning as specials.`
+      detail: `${dogs.map(i => i.name).join(', ')} have low volume and margin. Consider repricing or removing.`
     });
   }
   if (stars.length > 0) {
     actions.push({
       icon: 'star', color: '#FFB703',
       title: `Promote ${stars.length} top performers (Stars) prominently`,
-      detail: `${stars.map(i => i.name).join(', ')} drive high volume with strong margins. Feature on menu top and ensure ingredient stock.`
+      detail: `${stars.map(i => i.name).join(', ')} drive high volume and margin. Keep stocked and featured.`
     });
   }
 
@@ -1381,7 +1381,7 @@ function generateActionPlan(criticalItems, profitMatrix, peakHours, filterStats,
     actions.push({
       icon: 'groups', color: '#B7C4FF',
       title: 'Address understaffed peak revenue hours',
-      detail: `Hours ${understaffed.map(h => h.hour + ':00').join(', ')} show strong revenue but zero staff. Add 1-2 staff during these windows.`
+      detail: `Peak sales at ${understaffed.map(h => h.hour + ':00').join(', ')} with no scheduled staff. Add coverage.`
     });
   }
 
@@ -1390,7 +1390,7 @@ function generateActionPlan(criticalItems, profitMatrix, peakHours, filterStats,
       id: 'action-out-of-stock-tracking',
       icon: 'delete_sweep', color: '#FF6B35',
       title: 'Implement waste tracking for perishable ingredients',
-      detail: `${invMetrics.outOfStockCount} items out of stock. Track daily waste to identify patterns and adjust par levels.`
+      detail: `${invMetrics.outOfStockCount} items out of stock. Review daily waste and par levels.`
     });
   }
 
@@ -1398,7 +1398,7 @@ function generateActionPlan(criticalItems, profitMatrix, peakHours, filterStats,
     actions.push({
       icon: 'check_circle', color: '#4BDCA1',
       title: 'Operations running smoothly',
-      detail: 'No critical issues detected. Inventory healthy, staffing balanced, menu performance strong.'
+      detail: 'Inventory, staffing, and menu metrics are healthy.'
     });
   }
 
@@ -1505,7 +1505,7 @@ export async function renderAuditLogsTab(container) {
           </div>
           <div id="card-security-alerts" class="card" style="background:var(--color-surface); border-radius:14px; padding:18px 20px; box-shadow:var(--shadow-card); display:flex; justify-content:space-between; align-items:center; cursor:pointer; transition:transform 0.1s;">
             <div>
-              <span class="text-label-md text-on-surface-variant" style="font-size:11px; font-weight:700; text-transform:uppercase;">SECURITY ALERTS (Click to view)</span>
+              <span class="text-label-md text-on-surface-variant" style="font-size:11px; font-weight:700; text-transform:uppercase;">SECURITY ALERTS</span>
               <div id="stat-alerts" style="font-size:26px; font-weight:800; color:#FFB703; margin-top:2px;">-</div>
             </div>
           </div>
@@ -1551,7 +1551,7 @@ export async function renderAuditLogsTab(container) {
                   <th style="padding:14px 18px; font-weight:700; font-size:11px;">ACTOR</th>
                   <th style="padding:14px 18px; font-weight:700; font-size:11px;">MODULE</th>
                   <th style="padding:14px 18px; font-weight:700; font-size:11px;">TARGET ENTITY</th>
-                  <th style="padding:14px 18px; font-weight:700; font-size:11px;">DETAILS (Click to expand)</th>
+                  <th style="padding:14px 18px; font-weight:700; font-size:11px;">DETAILS</th>
                 </tr>
               </thead>
               <tbody id="audit-table-body">
@@ -1929,7 +1929,7 @@ async function renderZReportsTab(container) {
     const reports = await api.get(`/audit/z-reports?workspace_id=${workspaceID}`);
 
     if (!reports || reports.length === 0) {
-      container.innerHTML = `<div style="padding:48px; text-align:center; color:var(--color-on-surface-variant);"><span class="material-symbols-outlined" style="font-size:48px; margin-bottom:16px;">receipt_long</span><h3 class="text-headline-md">No Shift Audits Found</h3><p>End-of-day Z-Reports will appear here once shifts are closed.</p></div>`;
+      container.innerHTML = `<div style="padding:48px; text-align:center; color:var(--color-on-surface-variant);"><span class="material-symbols-outlined" style="font-size:48px; margin-bottom:16px;">receipt_long</span><h3 class="text-headline-md">No Shift Audits Found</h3><p>Closed shift Z-Reports appear here.</p></div>`;
       return;
     }
 

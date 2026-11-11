@@ -176,7 +176,7 @@ function renderShell() {
           <span class="material-symbols-outlined text-primary" style="font-size:32px;">group</span>
           <h1 class="text-headline-xl text-on-surface">Staff Management</h1>
         </div>
-        <p class="text-body-sm text-on-surface-variant mt-1">Employee directory, shift roster, role permissions, and timecards.</p>
+        <p class="text-body-sm text-on-surface-variant mt-1">Directory, shifts, permissions, and payroll.</p>
       </div>
       <div style="display:flex; gap:12px; align-items:center;">
         <div id="staff-stats-bar" style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
@@ -667,41 +667,84 @@ function bindDirectoryEvents(container) {
  * (same shift, already on this terminal) is never double-counted.
  */
 const salaryLatenessCache = new Map();
+const salaryLatenessCacheByMonth = new Map();
+let backendAvailableMonths = [];
+let selectedSalaryMonth = '';
+let salaryViewMode = 'ACTIVE_SHIFT'; // 'ACTIVE_SHIFT' | 'MONTHLY_HISTORY'
+
+function getCurrentYearMonth() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function getMonthCache(monthStr) {
+  const key = monthStr || getCurrentYearMonth();
+  if (!salaryLatenessCacheByMonth.has(key)) {
+    salaryLatenessCacheByMonth.set(key, new Map());
+  }
+  return salaryLatenessCacheByMonth.get(key);
+}
+
+function formatMonthLabel(ym, currentYm) {
+  if (!ym || !ym.includes('-')) return ym;
+  const [y, m] = ym.split('-').map(Number);
+  const d = new Date(y, (m || 1) - 1, 1);
+  const label = d.toLocaleDateString(undefined, { year: 'numeric', month: 'long' });
+  return ym === currentYm ? `${label} (Current)` : label;
+}
+
+function buildSelectableMonths(currentYm) {
+  const set = new Set([currentYm, ...backendAvailableMonths]);
+  const [cy, cm] = currentYm.split('-').map(Number);
+  for (let i = 1; i <= 12; i++) {
+    const d = new Date(cy, (cm - 1) - i, 1);
+    const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    set.add(ym);
+  }
+  const completed = staffStore.getCompletedShifts ? (staffStore.getCompletedShifts() || []) : [];
+  for (const s of completed) {
+    if (s && s.clockInTime && String(s.clockInTime).length >= 7) {
+      const ym = String(s.clockInTime).slice(0, 7);
+      if (/^\d{4}-\d{2}$/.test(ym)) set.add(ym);
+    }
+  }
+  return Array.from(set).filter(Boolean).sort().reverse();
+}
 
 /**
- * Combines the local shift records with the ones read from the backend.
- *
- * Local records win on id: they carry the richer per-device detail (clock-in
- * method, sales). Backend rows fill in every late clock-in that happened on any
- * other device, which is what makes the tab complete rather than terminal-local.
+ * Combines the local shift records with the ones read from the backend for a given month.
  */
-function mergeLatenessRows(localShifts, serverRows) {
+function mergeLatenessRows(localShifts, monthCacheMap) {
   const seen = new Map();
   const out = [];
+  const serverMap = monthCacheMap || salaryLatenessCache;
 
   for (const s of localShifts || []) {
-    // Make a shallow copy so we don't mutate staffStore state directly
     const shiftCopy = { ...s };
-    if (s && s.id) {
-      seen.set(s.id, shiftCopy);
+    const sid = s && (s.id || s.shiftId);
+    if (sid) {
+      shiftCopy.id = sid;
+      seen.set(sid, shiftCopy);
     }
     out.push(shiftCopy);
   }
 
-  for (const [id, row] of salaryLatenessCache) {
+  for (const [id, row] of serverMap) {
     if (seen.has(id)) {
-      // Enrich the local shift with authoritative backend lateness and early leave data
       const existing = seen.get(id);
       existing.isLate = !!row.is_late;
       existing.latenessMins = Math.floor(Number(row.lateness_mins)) || 0;
       existing.isEarlyLeave = !!row.is_early_leave;
       existing.earlyLeaveMins = Math.floor(Number(row.early_leave_mins)) || 0;
       existing.status = row.status;
+      if (row.clock_out_time) existing.clockOutTime = row.clock_out_time;
       if (row.scheduled_start) existing.scheduledStart = row.scheduled_start;
       if (row.scheduled_end) existing.scheduledEnd = row.scheduled_end;
+      if (row.manual_override !== undefined) existing.manualOverride = !!row.manual_override;
+      if (row.override_reason) existing.overrideReason = row.override_reason;
+      if (row.override_by) existing.overrideBy = row.override_by;
       continue;
     }
-    // Backend shape -> the same shape the local store uses.
     out.push({
       id,
       employeeId: row.staff_id,
@@ -715,6 +758,9 @@ function mergeLatenessRows(localShifts, serverRows) {
       shiftLabel: row.shift_label || '',
       scheduledStart: row.scheduled_start || '',
       scheduledEnd: row.scheduled_end || '',
+      manualOverride: !!row.manual_override,
+      overrideReason: row.override_reason || '',
+      overrideBy: row.override_by || '',
       fromBackend: true,
     });
   }
@@ -723,65 +769,62 @@ function mergeLatenessRows(localShifts, serverRows) {
 }
 
 /**
- * Pulls recorded lateness from the backend for the current month and redraws the
- * tab when something changed, so a late clock-in shows up for a superadmin
- * without them having to refresh or navigate away and back.
- *
- * Scoping is done server-side (the caller's workspace), so this works
- * identically in Restaurant and Bar & Grill.
+ * Pulls recorded shifts & lateness from the backend for the selected month and redraws the
+ * tab when something changed.
  */
-async function refreshSalaryLateness(container, { redraw = true } = {}) {
+async function refreshSalaryLateness(container, { redraw = true, month = '' } = {}) {
   const role = getRole();
   if (!staffStore.hasPermission(role, 'View Salary Tab')) return;
   if (!container || !container.isConnected) return;
 
-  const now = new Date();
-  const month = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const currentYm = getCurrentYearMonth();
+  if (!selectedSalaryMonth) selectedSalaryMonth = currentYm;
+  const targetMonth = month || selectedSalaryMonth || currentYm;
+  const monthCache = getMonthCache(targetMonth);
 
   try {
     const { fetchLateness } = await import('../api.js');
-    const res = await fetchLateness(month);
+    const res = await fetchLateness(targetMonth);
     if (!res) return;
 
-    // request() returns the parsed body directly and throws on a non-OK status.
     const entries = Array.isArray(res.entries) ? res.entries : [];
-    const before = signatureOfLateness(salaryLatenessCache);
-    for (const e of entries) {
-      if (e && e.shift_id) salaryLatenessCache.set(e.shift_id, e);
+    if (Array.isArray(res.available_months)) {
+      backendAvailableMonths = res.available_months;
     }
-    const after = signatureOfLateness(salaryLatenessCache);
+    const before = signatureOfLateness(monthCache);
+    monthCache.clear();
+    if (targetMonth === currentYm) {
+      salaryLatenessCache.clear();
+    }
+    for (const e of entries) {
+      if (e && e.shift_id) {
+        monthCache.set(e.shift_id, e);
+        if (targetMonth === currentYm) {
+          salaryLatenessCache.set(e.shift_id, e);
+        }
+      }
+    }
+    const after = signatureOfLateness(monthCache);
 
     if (redraw && before !== after && container.isConnected) {
       renderSalary(container);
     }
   } catch (e) {
-    // Offline / backend down: fall back to whatever is already cached and keep the
-    // local records. Never let a poll failure blank the tab.
     console.warn('[Salary] lateness refresh failed:', e?.message || e);
   }
 }
 
 function signatureOfLateness(map) {
   let total = 0;
+  let closedCount = 0;
   for (const v of map.values()) {
     total += Math.floor(Number(v.lateness_mins)) || 0;
     total += Math.floor(Number(v.early_leave_mins)) || 0;
+    if (v.status === 'CLOSED' || v.clock_out_time) closedCount++;
   }
-  return `${map.size}:${total}`;
+  return `${map.size}:${total}:${closedCount}`;
 }
 
-/**
- * Formats a whole-minute lateness figure as `[TotalMins] ([H]:[MM]:00)`.
- *
- * The raw integer is hard to scan at a glance, so the hour/minute breakdown is
- * shown next to it. Lateness is always whole minutes, hence the literal `:00`
- * seconds.
- *
- *   0   -> "0 (0:00:00)"
- *   60  -> "60 (1:00:00)"
- *   65  -> "65 (1:05:00)"
- *   251 -> "251 (4:11:00)"
- */
 function formatMinsLate(mins) {
   const total = Math.floor(Number(mins)) || 0;
   const h = Math.floor(total / 60);
@@ -789,52 +832,135 @@ function formatMinsLate(mins) {
   return `${total} (${h}:${String(m).padStart(2, '0')}:00)`;
 }
 
+function isShiftOpenAndActive(shift, resetAfterIso = '') {
+  if (!shift) return false;
+  if (shift.clockOutTime || shift.status === 'CLOSED') return false;
+  if (resetAfterIso && shift.clockInTime && String(shift.clockInTime) < String(resetAfterIso)) {
+    return false;
+  }
+  return true;
+}
+
+function formatShiftPunchOut(shift) {
+  if (!shift) return '-';
+  if (shift.clockOutTime) {
+    return new Date(shift.clockOutTime).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false });
+  }
+  if (shift.status === 'CLOSED') {
+    return 'Completed';
+  }
+  return 'Active';
+}
+
 function renderSalary(container) {
   const role = getRole();
   const isSuperadmin = (role === 'SUPERADMIN');
   const activeWorkspace = getWorkspaceId() || '';
-  const now = new Date();
-  const periodId = `${now.getFullYear()}-${now.getMonth()+1}`;
-  
+  const currentYm = getCurrentYearMonth();
+  if (!selectedSalaryMonth || !isSuperadmin) {
+    selectedSalaryMonth = currentYm;
+  }
+  const isCurrentMonth = (selectedSalaryMonth === currentYm);
+  // Previous months always render in MONTHLY_HISTORY mode so Superadmin can inspect all past records
+  const effectiveViewMode = (!isCurrentMonth || !isSuperadmin)
+    ? (isCurrentMonth ? salaryViewMode : 'MONTHLY_HISTORY')
+    : salaryViewMode;
+
+  const [selYear, selMonth] = selectedSalaryMonth.split('-').map(Number);
+  const periodId = `${selYear}-${selMonth}`;
+
   let employees = staffStore.getEmployees();
-  
+
   // Guardrail 1: Strict Workspace & Role Isolation
   if (!isSuperadmin) {
-    // Non-Superadmins only see themselves
     const currentUser = getCurrentUser() || {};
     const myId = currentUser.id || currentUser.user_id || currentUser.sub || '';
     employees = employees.filter(e => e.id === myId);
   } else if (activeWorkspace) {
-    // Superadmins can see everyone, but if a workspace pill is selected, filter by workspace
     employees = employees.filter(e => {
-       const empWs = e.workspace_id || '';
-       return empWs === '' || empWs === activeWorkspace;
+      const empWs = e.workspace_id || '';
+      return empWs === '' || empWs === activeWorkspace;
     });
   }
-  
-  // Guardrail 2: Active + Completed shifts for current month lateness
-  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1).toISOString();
-  const monthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59).toISOString();
-  
+
+  // Guardrail 2: Date bounds for selected month
+  const monthStart = new Date(selYear, selMonth - 1, 1, 0, 0, 0).toISOString();
+  const monthEnd = new Date(selYear, selMonth, 0, 23, 59, 59).toISOString();
+
   const completedShifts = staffStore.getCompletedShifts() || [];
   const clockedInStaff = staffStore.getClockedInStaff() || [];
-  const salaryAdjustments = staffStore.getSalaryAdjustments(periodId);
-  
-  // Lateness recorded server-side. The local records below only cover the
-  // browser profile this terminal happens to be; a late clock-in by a staff
-  // member on another device (or after a restart) lives only in the database, so
-  // the tab has to read it or it will show nothing until a manual refresh.
+  const salaryAdjustments = {
+    ...(staffStore.getSalaryAdjustments(periodId) || {}),
+    ...(staffStore.getSalaryAdjustments(selectedSalaryMonth) || {})
+  };
+
   const localShifts = [
-    ...completedShifts.filter(s => s.clockInTime >= monthStart && s.clockInTime <= monthEnd),
-    ...clockedInStaff.filter(s => s.clockInTime >= monthStart && s.clockInTime <= monthEnd)
+    ...completedShifts.filter(s => s && s.clockInTime >= monthStart && s.clockInTime <= monthEnd),
+    ...clockedInStaff.filter(s => s && s.clockInTime >= monthStart && s.clockInTime <= monthEnd)
   ];
-  const allShiftsForMonth = mergeLatenessRows(localShifts, salaryLatenessCache);
-  
+  const monthCache = getMonthCache(selectedSalaryMonth);
+  const allShiftsForMonth = mergeLatenessRows(localShifts, monthCache);
+  const selectableMonths = isSuperadmin ? buildSelectableMonths(currentYm) : [currentYm];
+  const totalMonthRecords = allShiftsForMonth.length;
+
   container.innerHTML = `
   <div class="card" style="background:var(--color-surface); border-radius:16px; overflow:hidden; box-shadow:var(--shadow-card);">
-    <div style="padding:16px 20px; border-bottom:1px solid var(--color-surface-container-high); background:var(--color-surface-container-low);">
-      <h2 class="text-headline-sm">Salary & Lateness (Current Month)</h2>
-      <p class="text-label-md text-on-surface-variant">Review automatic deductions for late clock-ins.</p>
+    <div style="padding:16px 20px; border-bottom:1px solid var(--color-surface-container-high); background:var(--color-surface-container-low); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+      <div>
+        <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+          <h2 class="text-headline-sm" style="margin:0;">
+            Salary & Lateness (${effectiveViewMode === 'ACTIVE_SHIFT' ? 'Current Active Shift' : formatMonthLabel(selectedSalaryMonth, currentYm)})
+          </h2>
+          <span class="chip" style="font-size:10px; font-weight:700; padding:3px 9px; border-radius:999px; background:${effectiveViewMode === 'ACTIVE_SHIFT' ? 'rgba(74, 207, 142, 0.15)' : 'rgba(255, 183, 3, 0.15)'}; color:${effectiveViewMode === 'ACTIVE_SHIFT' ? '#4ACF8E' : '#FFB703'}; border:1px solid ${effectiveViewMode === 'ACTIVE_SHIFT' ? 'rgba(74, 207, 142, 0.35)' : 'rgba(255, 183, 3, 0.35)'};">
+            ${effectiveViewMode === 'ACTIVE_SHIFT' ? 'Auto-Resets on Shift End / New Roster' : 'Monthly Archive & History'}
+          </span>
+        </div>
+        <p class="text-label-md text-on-surface-variant" style="margin-top:4px;">
+          ${effectiveViewMode === 'ACTIVE_SHIFT'
+            ? 'Live shift view — resets automatically on shift end or new roster.'
+            : 'Monthly archive of shifts, lateness, and deductions.'}
+        </p>
+      </div>
+
+      ${isSuperadmin ? `
+      <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+        <!-- View Mode Toggle -->
+        <div style="display:inline-flex; background:var(--color-surface-container-high); padding:3px; border-radius:10px; border:1px solid var(--color-outline-variant);">
+          <button type="button" id="salary-mode-active-btn" class="btn btn-sm" style="height:30px; padding:0 12px; border-radius:7px; font-size:11px; font-weight:700; border:none; background:${effectiveViewMode === 'ACTIVE_SHIFT' ? '#FFB703' : 'transparent'}; color:${effectiveViewMode === 'ACTIVE_SHIFT' ? '#412d00' : 'var(--color-on-surface-variant)'};">
+            <span class="material-symbols-outlined" style="font-size:15px; margin-right:4px; vertical-align:middle;">bolt</span>
+            Active Shift
+          </button>
+          <button type="button" id="salary-mode-history-btn" class="btn btn-sm" style="height:30px; padding:0 12px; border-radius:7px; font-size:11px; font-weight:700; border:none; background:${effectiveViewMode === 'MONTHLY_HISTORY' ? '#FFB703' : 'transparent'}; color:${effectiveViewMode === 'MONTHLY_HISTORY' ? '#412d00' : 'var(--color-on-surface-variant)'};">
+            <span class="material-symbols-outlined" style="font-size:15px; margin-right:4px; vertical-align:middle;">history</span>
+            Monthly History
+          </button>
+        </div>
+
+        <!-- Month Selector -->
+        <div style="display:flex; align-items:center; gap:6px;">
+          <label for="salary-month-select" class="text-label-md text-on-surface-variant" style="font-size:11px; font-weight:700; text-transform:uppercase;">Period:</label>
+          <select id="salary-month-select" class="input" style="height:34px; padding:0 10px; font-size:12px; font-weight:600; min-width:175px; border-radius:8px;">
+            ${selectableMonths.map(ym => `
+              <option value="${ym}" ${ym === selectedSalaryMonth ? 'selected' : ''}>
+                ${formatMonthLabel(ym, currentYm)}
+              </option>
+            `).join('')}
+          </select>
+        </div>
+
+        ${effectiveViewMode === 'ACTIVE_SHIFT' ? `
+          <button type="button" id="salary-reset-cycle-btn" class="btn btn-secondary btn-sm" style="height:34px; padding:0 12px; font-size:11px; font-weight:700;" title="Reset active shift board now (preserves all records in Monthly History)">
+            <span class="material-symbols-outlined" style="font-size:15px; margin-right:4px;">refresh</span>
+            Reset Shift View
+          </button>
+        ` : `
+          <button type="button" id="salary-delete-month-btn" class="btn btn-danger btn-sm" style="height:34px; padding:0 12px; font-size:11px; font-weight:700; border-radius:8px;" ${totalMonthRecords === 0 ? 'disabled' : ''} title="Permanently delete all shift & lateness records for ${formatMonthLabel(selectedSalaryMonth, currentYm)}">
+            <span class="material-symbols-outlined" style="font-size:15px; margin-right:4px;">delete_sweep</span>
+            Delete Month Data (${totalMonthRecords})
+          </button>
+        `}
+      </div>
+      ` : ''}
     </div>
     
     <div style="overflow-x:auto;">
@@ -853,8 +979,9 @@ function renderSalary(container) {
             ${isSuperadmin ? '<th style="padding:14px 20px; text-align:right;">Actions</th>' : ''}
           </tr>
         </thead>
+        <tbody>
           ${employees.length === 0 ? `
-            <tr><td colspan="${isSuperadmin ? 9 : 8}">
+            <tr><td colspan="${isSuperadmin ? 10 : 9}">
               <div class="empty-state" style="padding:48px 0;">
                 <span class="material-symbols-outlined">money_off</span>
                 <p>No staff salary records found.</p>
@@ -865,46 +992,65 @@ function renderSalary(container) {
             const payType = emp.payType || 'hourly';
             const payRate = Number(emp.payRate || emp.hourlyWage || 0);
             const expectedHours = Number(emp.expectedHours) || 160;
-            
-            // Calculate lateness & early leave — whole minutes only, summed as an integer.
-            const myShifts = allShiftsForMonth.filter(s => s.employeeId === emp.id && ((s.isLate && s.latenessMins > 0) || (s.isEarlyLeave && s.earlyLeaveMins > 0)));
-            
+            const empResetAt = staffStore.getSalaryCycleResetAt
+              ? staffStore.getSalaryCycleResetAt(activeWorkspace, emp.id)
+              : '';
+
+            let myShifts = [];
+            if (effectiveViewMode === 'ACTIVE_SHIFT') {
+              // In ACTIVE_SHIFT mode, only show shifts that are currently OPEN & active
+              // after the last shift end or new roster/shift generation!
+              myShifts = allShiftsForMonth.filter(s =>
+                s.employeeId === emp.id && isShiftOpenAndActive(s, empResetAt)
+              );
+            } else {
+              // In MONTHLY_HISTORY mode, show all recorded shifts in the selected month
+              // (prioritizing shifts with penalties or punches so Superadmin can monitor & manage them)
+              myShifts = allShiftsForMonth.filter(s => s.employeeId === emp.id);
+            }
+
             // SORT DESCENDING by clockInTime so the newest is first
             myShifts.sort((a, b) => new Date(b.clockInTime) - new Date(a.clockInTime));
 
-            const totalMinsLate = myShifts.reduce((sum, s) => sum + (Math.floor(Number(s.latenessMins)) || 0), 0);
-            const totalMinsEarly = myShifts.reduce((sum, s) => sum + (Math.floor(Number(s.earlyLeaveMins)) || 0), 0);
+            const totalMinsLate = myShifts.reduce((sum, s) => sum + ((s.isLate && s.latenessMins > 0) ? (Math.floor(Number(s.latenessMins)) || 0) : 0), 0);
+            const totalMinsEarly = myShifts.reduce((sum, s) => sum + ((s.isEarlyLeave && s.earlyLeaveMins > 0) ? (Math.floor(Number(s.earlyLeaveMins)) || 0) : 0), 0);
             const totalPenaltyMins = totalMinsLate + totalMinsEarly;
-            
-            // Guardrail 3: Integer Kobo/Cent Math.
-            // Work in kobo (x100) and round once at the end so floating-point
-            // drift can never leak into a currency figure.
-            //   Hourly:  (mins / 60) * payRate
-            //   Weekly / Monthly: (mins / (expectedHours * 60)) * payRate
+
             let autoDeduction = 0;
             if (payType.toLowerCase() === 'hourly') {
               autoDeduction = Math.round((totalPenaltyMins / 60) * payRate * 100) / 100;
             } else {
               autoDeduction = Math.round((totalPenaltyMins / (expectedHours * 60)) * payRate * 100) / 100;
             }
-            
-            const hasOverride = salaryAdjustments[emp.id] !== undefined;
+
+            const hasOverride = effectiveViewMode === 'MONTHLY_HISTORY'
+              ? (salaryAdjustments[emp.id] !== undefined)
+              : (salaryAdjustments[emp.id] !== undefined && myShifts.length > 0);
             const effectiveDeduction = hasOverride ? Number(salaryAdjustments[emp.id]) : autoDeduction;
-            // Final pay can never drop below ₦0.00.
             const basePay = Math.round(payRate * 100) / 100;
             const finalPay = Math.max(0, Math.round((basePay - effectiveDeduction) * 100) / 100);
-            
+
             const latestShift = myShifts.length > 0 ? myShifts[0] : null;
-            const minsLate = latestShift ? latestShift.latenessMins : 0;
-            const minsEarly = latestShift ? latestShift.earlyLeaveMins : 0;
-            
-            const shiftDateStr = latestShift ? new Date(latestShift.clockInTime).toLocaleDateString(undefined, {year: 'numeric', month: 'short', day: 'numeric'}) : '-';
-            const schedStr = (latestShift && latestShift.scheduledStart) ? `${latestShift.scheduledStart} - ${latestShift.scheduledEnd || 'Open'}` : 'Unscheduled';
-            const punchIn = latestShift ? new Date(latestShift.clockInTime).toLocaleTimeString(undefined, {hour: '2-digit', minute:'2-digit', hour12: false}) : '-';
-            const punchOut = (latestShift && latestShift.clockOutTime) ? new Date(latestShift.clockOutTime).toLocaleTimeString(undefined, {hour: '2-digit', minute:'2-digit', hour12: false}) : 'Active/Missed';
-            
+            const minsLate = effectiveViewMode === 'MONTHLY_HISTORY'
+              ? totalMinsLate
+              : (latestShift ? (Math.floor(Number(latestShift.latenessMins)) || 0) : 0);
+            const minsEarly = effectiveViewMode === 'MONTHLY_HISTORY'
+              ? totalMinsEarly
+              : (latestShift ? (Math.floor(Number(latestShift.earlyLeaveMins)) || 0) : 0);
+
+            const shiftDateStr = latestShift
+              ? new Date(latestShift.clockInTime).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
+              : '-';
+            const schedStr = latestShift
+              ? (latestShift.scheduledStart ? `${latestShift.scheduledStart} - ${latestShift.scheduledEnd || 'Open'}` : (latestShift.shiftLabel || 'Scheduled'))
+              : 'Unscheduled';
+            const punchIn = latestShift
+              ? new Date(latestShift.clockInTime).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false })
+              : '-';
+            const punchOut = formatShiftPunchOut(latestShift);
+
             let rowHTML = `<tr style="border-bottom:${myShifts.length <= 1 ? '1px solid var(--color-surface-container-high)' : 'none'}; transition:background 0.15s;" onmouseover="this.style.background='var(--color-surface-container)'" onmouseout="this.style.background=''">`;
-            
+
             rowHTML += `
                 <td style="padding:14px 20px;">
                   <div style="display:flex; align-items:center; gap:12px;">
@@ -923,21 +1069,28 @@ function renderSalary(container) {
                   </span>
                 </td>
                 <td style="padding:14px 12px; font-family:var(--font-mono); font-weight:500;">
-                  ₦${payRate.toLocaleString('en-NG', {minimumFractionDigits: 2, maximumFractionDigits: 2})}
+                  ₦${payRate.toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                 </td>
                 <td style="padding:14px 12px; font-family:var(--font-mono);">
                   ${payType.toLowerCase() === 'hourly' ? 'N/A' : expectedHours}
                 </td>`;
-            
+
             rowHTML += `
                 <td style="padding:14px 12px; font-size:11px; color:var(--color-on-surface-variant);">
-                  <div style="font-weight:600; color:var(--color-on-surface); margin-bottom:2px;">${shiftDateStr}</div>
+                  <div style="display:flex; align-items:center; gap:6px;">
+                    <span style="font-weight:600; color:var(--color-on-surface); margin-bottom:2px;">${shiftDateStr}</span>
+                    ${(isSuperadmin && latestShift && latestShift.id) ? `
+                      <button type="button" class="salary-delete-shift-btn" data-shift-id="${latestShift.id}" data-emp-name="${emp.name}" title="Delete this shift record" style="background:transparent; border:none; color:var(--color-error); cursor:pointer; padding:1px; display:inline-flex; align-items:center; opacity:0.75;" onmouseover="this.style.opacity='1'" onmouseout="this.style.opacity='0.75'">
+                        <span class="material-symbols-outlined" style="font-size:14px;">delete</span>
+                      </button>
+                    ` : ''}
+                  </div>
                   <div style="font-family:var(--font-mono);">${schedStr}</div>
-                  ${myShifts.length > 1 ? `<button onclick="const rows = document.querySelectorAll('.history-${emp.id}'); const isHidden = rows[0].style.display === 'none'; rows.forEach(r => r.style.display = isHidden ? 'table-row' : 'none'); this.innerHTML = isHidden ? '<span class=\\'material-symbols-outlined\\' style=\\'font-size:14px;\\'>expand_less</span> Hide Older' : '<span class=\\'material-symbols-outlined\\' style=\\'font-size:14px;\\'>expand_more</span> ${myShifts.length - 1} Older';" style="margin-top:6px; background:transparent; border:none; color:var(--color-primary); cursor:pointer; font-size:10px; font-weight:700; text-transform:uppercase; display:flex; align-items:center; gap:2px; padding:0;"><span class="material-symbols-outlined" style="font-size:14px;">expand_more</span> ${myShifts.length - 1} Older</button>` : ''}
+                  ${myShifts.length > 1 ? `<button onclick="const rows = document.querySelectorAll('.history-${emp.id}'); const isHidden = rows[0].style.display === 'none'; rows.forEach(r => r.style.display = isHidden ? 'table-row' : 'none'); this.innerHTML = isHidden ? '<span class=\\'material-symbols-outlined\\' style=\\'font-size:14px;\\'>expand_less</span> Hide (${myShifts.length - 1})' : '<span class=\\'material-symbols-outlined\\' style=\\'font-size:14px;\\'>expand_more</span> +${myShifts.length - 1} Shifts';" style="margin-top:6px; background:transparent; border:none; color:var(--color-primary); cursor:pointer; font-size:10px; font-weight:700; text-transform:uppercase; display:flex; align-items:center; gap:2px; padding:0;"><span class="material-symbols-outlined" style="font-size:14px;">expand_more</span> +${myShifts.length - 1} Shifts</button>` : ''}
                 </td>
                 <td style="padding:14px 12px; font-size:11px; color:var(--color-on-surface-variant);">
                   <div style="display:flex; justify-content:space-between; max-width:110px;"><span>In:</span> <span style="font-family:var(--font-mono); color:var(--color-on-surface); font-weight:600;">${punchIn}</span></div>
-                  <div style="display:flex; justify-content:space-between; max-width:110px; margin-top:2px;"><span>Out:</span> <span style="font-family:var(--font-mono); color:var(--color-on-surface); font-weight:600;">${punchOut}</span></div>
+                  <div style="display:flex; justify-content:space-between; max-width:110px; margin-top:2px;"><span>Out:</span> <span style="font-family:var(--font-mono); color:${punchOut === 'Active' ? '#4ACF8E' : 'var(--color-on-surface)'}; font-weight:600;">${punchOut}</span></div>
                   ${(latestShift && (latestShift.manualOverride || latestShift.manual_override)) ? `
                     <div style="display:inline-flex; align-items:center; gap:2px; margin-top:4px; padding:1px 5px; border-radius:4px; background:rgba(255,183,3,0.15); border:1px solid rgba(255,183,3,0.45); color:#FFB703; font-size:9.5px; font-weight:700;" title="Superadmin Override by ${latestShift.overrideBy || latestShift.override_by || 'Superadmin'}: ${latestShift.overrideReason || latestShift.override_reason || 'Manual'}">
                       <span class="material-symbols-outlined" style="font-size:11px;">bolt</span> OVERRIDE
@@ -945,33 +1098,35 @@ function renderSalary(container) {
                   ` : ''}
                 </td>
                 <td style="padding:14px 12px; font-family:var(--font-mono); color:${(minsLate + minsEarly) > 0 ? 'var(--color-error)' : 'inherit'}; font-weight:${(minsLate + minsEarly) > 0 ? '700' : '500'};">
-                  ${(minsLate + minsEarly) > 0 ? `${formatMinsLate(minsLate + minsEarly)} <br><span style="font-size:10px; font-weight:normal; color:var(--color-on-surface-variant);">${minsLate > 0 ? `Late In: ${minsLate}m` : ''}${minsLate > 0 && minsEarly > 0 ? '<br>' : ''}${minsEarly > 0 ? `Early Out: ${minsEarly}m` : ''}</span>` : (myShifts.length > 0 ? '-' : '0')}
+                  ${(minsLate + minsEarly) > 0 ? `${formatMinsLate(minsLate + minsEarly)} <br><span style="font-size:10px; font-weight:normal; color:var(--color-on-surface-variant);">${minsLate > 0 ? `Late In: ${minsLate}m` : ''}${minsLate > 0 && minsEarly > 0 ? '<br>' : ''}${minsEarly > 0 ? `Early Out: ${minsEarly}m` : ''}</span>` : '0'}
                 </td>`;
-              
+
             rowHTML += `
                 <td style="padding:14px 12px; font-family:var(--font-mono); color:${effectiveDeduction > 0 ? 'var(--color-error)' : 'inherit'};">
                   <div style="display:flex; align-items:center; gap:6px;">
-                    ₦${effectiveDeduction.toLocaleString('en-NG', {minimumFractionDigits: 2, maximumFractionDigits: 2})}
+                    ₦${effectiveDeduction.toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     ${totalPenaltyMins > 0 ? `<button onclick="const el = document.getElementById('calc-details-${emp.id}'); if(el){el.style.display = el.style.display === 'none' ? 'table-row' : 'none';}" style="background:transparent; border:none; cursor:pointer; padding:2px; display:flex; align-items:center; border-radius:4px; color:inherit; opacity:0.7;" title="View calculation details" onmouseover="this.style.opacity='1'; this.style.background='rgba(128,128,128,0.1)'" onmouseout="this.style.opacity='0.7'; this.style.background='transparent'"><span class="material-symbols-outlined" style="font-size:16px;">info</span></button>` : ''}
                     ${hasOverride ? '<span class="material-symbols-outlined" style="font-size:14px; color:var(--color-error);" title="Manually overridden">edit_note</span>' : ''}
                   </div>
                 </td>
                 <td style="padding:14px 12px; font-family:var(--font-mono); font-weight:700; font-size:14px; color:#4ACF8E;">
-                  ₦${finalPay.toLocaleString('en-NG', {minimumFractionDigits: 2, maximumFractionDigits: 2})}
+                  ₦${finalPay.toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                 </td>
                 ${isSuperadmin ? `
                 <td style="padding:14px 20px; text-align:right;">
-                  <div style="display:flex; flex-direction:column; gap:8px; align-items:flex-end;">
+                  <div style="display:flex; flex-direction:column; gap:6px; align-items:flex-end;">
                     <button class="btn btn-secondary btn-sm edit-salary-btn" data-id="${emp.id}" data-autodeduction="${autoDeduction}">
                       Edit Setup & Override
                     </button>
                     ${(() => {
+                      if (String(emp.role || '').toUpperCase() === 'SUPERADMIN' || !isCurrentMonth) return '';
                       const today = new Date();
-                      today.setHours(0,0,0,0);
+                      today.setHours(0, 0, 0, 0);
                       const todayIso = today.toISOString();
                       const leftEarlyToday = allShiftsForMonth.some(s => {
-                        if (s.employeeId !== emp.id || s.clockInTime < todayIso || s.earlyLeaveMins <= 0) return false;
-                        if (!s.scheduledEnd) return true;
+                        if (s.employeeId !== emp.id || s.clockInTime < todayIso || (s.earlyLeaveMins || 0) <= 0) return false;
+                        if (empResetAt && s.clockInTime < empResetAt && effectiveViewMode === 'ACTIVE_SHIFT') return false;
+                        if (!s.scheduledEnd || s.scheduledEnd === '23:59') return false;
                         const [hh, mm] = s.scheduledEnd.split(':').map(Number);
                         const end = new Date();
                         end.setHours(hh, mm, 0, 0);
@@ -985,23 +1140,35 @@ function renderSalary(container) {
                 </td>
                 ` : ''}
               </tr>`;
-              
+
             // Add hidden historical rows
             if (myShifts.length > 1) {
-              for (let i = 1; i < myShifts.length; i++) {
+              for (let i = 0; i < myShifts.length; i++) {
+                // In MONTHLY_HISTORY mode when there are multiple shifts, show all shifts in the expandable list
+                // (or index >= 1) so each individual shift's penalty and delete button are accessible.
+                if (i === 0 && effectiveViewMode === 'ACTIVE_SHIFT') continue;
                 const shift = myShifts[i];
-                const hMinsLate = shift.latenessMins || 0;
-                const hMinsEarly = shift.earlyLeaveMins || 0;
-                const hDateStr = new Date(shift.clockInTime).toLocaleDateString(undefined, {year: 'numeric', month: 'short', day: 'numeric'});
-                const hSchedStr = shift.scheduledStart ? `${shift.scheduledStart} - ${shift.scheduledEnd || 'Open'}` : 'Unscheduled';
-                const hPunchIn = new Date(shift.clockInTime).toLocaleTimeString(undefined, {hour: '2-digit', minute:'2-digit', hour12: false});
-                const hPunchOut = shift.clockOutTime ? new Date(shift.clockOutTime).toLocaleTimeString(undefined, {hour: '2-digit', minute:'2-digit', hour12: false}) : 'Active/Missed';
-                
+                const hMinsLate = Math.floor(Number(shift.latenessMins)) || 0;
+                const hMinsEarly = Math.floor(Number(shift.earlyLeaveMins)) || 0;
+                const hDateStr = new Date(shift.clockInTime).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+                const hSchedStr = shift.scheduledStart ? `${shift.scheduledStart} - ${shift.scheduledEnd || 'Open'}` : (shift.shiftLabel || 'Unscheduled');
+                const hPunchIn = new Date(shift.clockInTime).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false });
+                const hPunchOut = formatShiftPunchOut(shift);
+
                 rowHTML += `
                   <tr class="history-${emp.id}" style="display:none; background:var(--color-surface-container-lowest); border-bottom:${i === myShifts.length - 1 ? '1px solid var(--color-surface-container-high)' : 'none'};">
-                    <td colspan="4" style="border:none;"></td>
+                    <td colspan="4" style="border:none; padding:10px 20px; font-size:11px; color:var(--color-on-surface-variant); text-align:right;">
+                      Shift #${myShifts.length - i}
+                    </td>
                     <td style="padding:10px 12px; font-size:11px; color:var(--color-on-surface-variant); border-left:1px dashed var(--color-surface-container-high);">
-                      <div style="font-weight:600; color:var(--color-on-surface); margin-bottom:2px;">${hDateStr}</div>
+                      <div style="display:flex; align-items:center; gap:6px;">
+                        <span style="font-weight:600; color:var(--color-on-surface); margin-bottom:2px;">${hDateStr}</span>
+                        ${(isSuperadmin && shift.id) ? `
+                          <button type="button" class="salary-delete-shift-btn" data-shift-id="${shift.id}" data-emp-name="${emp.name}" title="Delete this shift record" style="background:transparent; border:none; color:var(--color-error); cursor:pointer; padding:1px; display:inline-flex; align-items:center; opacity:0.75;" onmouseover="this.style.opacity='1'" onmouseout="this.style.opacity='0.75'">
+                            <span class="material-symbols-outlined" style="font-size:14px;">delete</span>
+                          </button>
+                        ` : ''}
+                      </div>
                       <div style="font-family:var(--font-mono);">${hSchedStr}</div>
                     </td>
                     <td style="padding:10px 12px; font-size:11px; color:var(--color-on-surface-variant);">
@@ -1014,40 +1181,120 @@ function renderSalary(container) {
                       ` : ''}
                     </td>
                     <td style="padding:10px 12px; font-family:var(--font-mono); color:${(hMinsLate + hMinsEarly) > 0 ? 'var(--color-error)' : 'inherit'}; font-weight:${(hMinsLate + hMinsEarly) > 0 ? '700' : '500'};">
-                      ${(hMinsLate + hMinsEarly) > 0 ? `${formatMinsLate(hMinsLate + hMinsEarly)} <br><span style="font-size:10px; font-weight:normal; color:var(--color-on-surface-variant);">${hMinsLate > 0 ? `Late In: ${hMinsLate}m` : ''}${hMinsLate > 0 && hMinsEarly > 0 ? '<br>' : ''}${hMinsEarly > 0 ? `Early Out: ${hMinsEarly}m` : ''}</span>` : '-'}
+                      ${(hMinsLate + hMinsEarly) > 0 ? `${formatMinsLate(hMinsLate + hMinsEarly)} <br><span style="font-size:10px; font-weight:normal; color:var(--color-on-surface-variant);">${hMinsLate > 0 ? `Late In: ${hMinsLate}m` : ''}${hMinsLate > 0 && hMinsEarly > 0 ? '<br>' : ''}${hMinsEarly > 0 ? `Early Out: ${hMinsEarly}m` : ''}</span>` : '0'}
                     </td>
                     <td colspan="${isSuperadmin ? 3 : 2}" style="border:none;"></td>
                   </tr>
                 `;
               }
             }
-              
+
             if (totalPenaltyMins > 0) {
-                 const formula = payType.toLowerCase() === 'hourly' 
-                    ? `Penalty Mins (${totalPenaltyMins} = ${totalMinsLate} Late In + ${totalMinsEarly} Early Out) × (Hourly Rate (₦${payRate}) ÷ 60 mins)`
-                    : `Penalty Mins (${totalPenaltyMins} = ${totalMinsLate} Late In + ${totalMinsEarly} Early Out) × (Pay Rate (₦${payRate}) ÷ (Expected Hours (${expectedHours}) × 60 mins))`;
-                    
-                 rowHTML += `
+              const formula = payType.toLowerCase() === 'hourly'
+                ? `Penalty Mins (${totalPenaltyMins} = ${totalMinsLate} Late In + ${totalMinsEarly} Early Out) × (Hourly Rate (₦${payRate}) ÷ 60 mins)`
+                : `Penalty Mins (${totalPenaltyMins} = ${totalMinsLate} Late In + ${totalMinsEarly} Early Out) × (Pay Rate (₦${payRate}) ÷ (Expected Hours (${expectedHours}) × 60 mins))`;
+
+              rowHTML += `
                  <tr class="lateness-details-row" id="calc-details-${emp.id}" style="display:none; background:var(--color-surface-container-lowest); border-bottom:1px solid var(--color-surface-container-high);">
                    <td colspan="${isSuperadmin ? '10' : '9'}" style="padding:12px 20px; border-left:3px solid var(--color-primary);">
                      <div style="display:flex; align-items:center; gap:8px; font-size:12px; color:var(--color-on-surface-variant); font-family:var(--font-mono);">
                        <span class="material-symbols-outlined" style="font-size:18px; color:var(--color-primary);">calculate</span>
-                       <strong>Auto-Deduction Formula:</strong> ${formula} = ₦${autoDeduction.toLocaleString('en-NG', {minimumFractionDigits: 2})}
-                       ${hasOverride ? `<span style="margin-left:12px; color:var(--color-error); font-weight:700;">(Manually Overridden to ₦${effectiveDeduction.toLocaleString('en-NG', {minimumFractionDigits: 2})})</span>` : ''}
+                       <strong>Auto-Deduction Formula:</strong> ${formula} = ₦${autoDeduction.toLocaleString('en-NG', { minimumFractionDigits: 2 })}
+                       ${hasOverride ? `<span style="margin-left:12px; color:var(--color-error); font-weight:700;">(Manually Overridden to ₦${effectiveDeduction.toLocaleString('en-NG', { minimumFractionDigits: 2 })})</span>` : ''}
                      </div>
                    </td>
                  </tr>
                  `;
             }
-              
+
             return rowHTML;
           }).join('')}
         </tbody>
       </table>
     </div>
   </div>`;
-  
+
   if (isSuperadmin) {
+    container.querySelector('#salary-mode-active-btn')?.addEventListener('click', () => {
+      salaryViewMode = 'ACTIVE_SHIFT';
+      selectedSalaryMonth = currentYm;
+      renderSalary(container);
+      refreshSalaryLateness(container, { redraw: true, month: currentYm });
+    });
+
+    container.querySelector('#salary-mode-history-btn')?.addEventListener('click', () => {
+      salaryViewMode = 'MONTHLY_HISTORY';
+      renderSalary(container);
+      refreshSalaryLateness(container, { redraw: true, month: selectedSalaryMonth });
+    });
+
+    container.querySelector('#salary-month-select')?.addEventListener('change', (e) => {
+      selectedSalaryMonth = e.target.value || currentYm;
+      if (selectedSalaryMonth !== currentYm) {
+        salaryViewMode = 'MONTHLY_HISTORY';
+      }
+      renderSalary(container);
+      refreshSalaryLateness(container, { redraw: true, month: selectedSalaryMonth });
+    });
+
+    container.querySelector('#salary-reset-cycle-btn')?.addEventListener('click', async (e) => {
+      const ok = await showConfirm(
+        'Reset the active shift Salary & Lateness board now? All completed shifts and monthly records remain safely stored in Monthly History.',
+        e.currentTarget
+      );
+      if (!ok) return;
+      staffStore.resetSalaryCycle(activeWorkspace);
+      renderSalary(container);
+      showToast('Active shift board reset. Historical records remain in Monthly History.', 'success');
+    });
+
+    container.querySelector('#salary-delete-month-btn')?.addEventListener('click', async (e) => {
+      const monthLabel = formatMonthLabel(selectedSalaryMonth, currentYm);
+      const ok = await showConfirm(
+        `Permanently delete all ${totalMonthRecords} shift & lateness records for ${monthLabel}? This cannot be undone.`,
+        e.currentTarget
+      );
+      if (!ok) return;
+      try {
+        const { deleteLatenessPeriod } = await import('../api.js');
+        await deleteLatenessPeriod(selectedSalaryMonth);
+      } catch (err) {
+        console.warn('[Salary] Backend period delete warning:', err?.message || err);
+      }
+      getMonthCache(selectedSalaryMonth).clear();
+      if (selectedSalaryMonth === currentYm) {
+        salaryLatenessCache.clear();
+      }
+      staffStore.deleteMonthShiftRecordsLocal(selectedSalaryMonth);
+      renderSalary(container);
+      showToast(`Deleted shift & lateness records for ${monthLabel}.`, 'success');
+    });
+
+    container.querySelectorAll('.salary-delete-shift-btn').forEach(btn => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const shiftId = btn.dataset.shiftId;
+        const empName = btn.dataset.empName || 'staff member';
+        if (!shiftId) return;
+        const ok = await showConfirm(
+          `Delete this shift/lateness record for ${empName}?`,
+          e.currentTarget
+        );
+        if (!ok) return;
+        try {
+          const { deleteLatenessShift } = await import('../api.js');
+          await deleteLatenessShift(shiftId);
+        } catch (err) {
+          console.warn('[Salary] Backend shift delete warning:', err?.message || err);
+        }
+        getMonthCache(selectedSalaryMonth).delete(shiftId);
+        salaryLatenessCache.delete(shiftId);
+        staffStore.deleteShiftRecordLocal(shiftId);
+        renderSalary(container);
+        showToast(`Deleted shift record for ${empName}.`, 'success');
+      });
+    });
+
     container.querySelectorAll('.edit-salary-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         const emp = staffStore.getEmployeeById(btn.dataset.id);
@@ -1060,13 +1307,14 @@ function renderSalary(container) {
       btn.addEventListener('click', async (e) => {
         const emp = staffStore.getEmployeeById(btn.dataset.id);
         if (!emp) return;
-        
+
         const ok = await showConfirm(`Are you sure you want to resume the shift for ${emp.name}? This will allow them to clock in again without triggering a new late clock-in penalty.`, e.currentTarget);
         if (ok) {
           try {
-            const { api } = await import('../api.js');
-            await api.post('/time/override-reentry', { staff_id: emp.id });
+            const { resumeShiftOverride } = await import('../api.js');
+            await resumeShiftOverride(emp.id);
             showToast(`Shift resumed for ${emp.name}. They can now re-enter.`, 'success');
+            refreshSalaryLateness(container, { redraw: true, month: selectedSalaryMonth });
           } catch (err) {
             showToast(err.message || 'Failed to resume shift', 'error');
           }
@@ -1196,7 +1444,7 @@ function renderRoster(container) {
     ${canEdit && schedule.length > 0 ? `
       <div style="display:flex; align-items:center; gap:6px; color:var(--color-on-surface-variant); font-size:11px; opacity:0.75; margin-top:-8px;">
         <span class="material-symbols-outlined" style="font-size:14px;">touch_app</span>
-        Click any shift card to edit hours/staff · Drag between days to reschedule · Click "+" to add single shift
+        Click a shift to edit · Drag to reschedule · Click "+" to add
       </div>
     ` : ''}
 
@@ -1580,8 +1828,8 @@ function renderPermissions(container) {
         <h3 class="text-headline-sm" style="color:var(--color-on-surface);">Role Permissions Matrix</h3>
         <p class="text-body-sm text-on-surface-variant mt-1">
           ${canEdit
-            ? 'Toggle permissions below. Changes take effect immediately across the app.'
-            : 'Read-only view. Only Superadmin can modify permissions.'}
+            ? 'Toggle role access. Changes apply immediately.'
+            : 'Read-only. Superadmin required to edit.'}
         </p>
       </div>
       ${!canEdit ? `
@@ -1671,10 +1919,7 @@ function renderPermissions(container) {
       <div>
         <h4 class="text-headline-sm" style="color:var(--color-on-surface); margin-bottom:8px;">Access Control</h4>
         <p class="text-body-sm text-on-surface-variant" style="line-height:1.7;">
-          Permissions are enforced at the backend middleware level via JWT role claims.
-          The POS login screen uses PIN-based authentication which maps to the employee's role.
-          Only Superadmin can modify role permissions. SUPERADMIN permissions are permanently locked to prevent system lockout.
-          All permission changes take effect instantly across the app — sidebar links, POS actions, and KDS controls react to the live state.
+          Permissions are enforced per role and take effect immediately. Superadmin permissions are locked to prevent lockout.
         </p>
       </div>
     </div>
@@ -1764,7 +2009,7 @@ function renderTimecards(container) {
         <h3 class="text-headline-sm" style="color:var(--color-on-surface);">
           Week of ${weekStart.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })}
         </h3>
-        <p class="text-label-md text-on-surface-variant mt-1">Scheduled shifts and estimated pay for the current week.</p>
+        <p class="text-label-md text-on-surface-variant mt-1">Weekly scheduled shifts and estimated pay.</p>
       </div>
     </div>
 
@@ -1875,7 +2120,7 @@ function renderTimecards(container) {
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:16px;">
         <div>
           <h4 class="text-headline-sm" style="color:var(--color-on-surface);">Weekly Payroll Estimate</h4>
-          <p class="text-body-sm text-on-surface-variant mt-1">Total scheduled hours × average hourly rate across all staff.</p>
+          <p class="text-body-sm text-on-surface-variant mt-1">Scheduled hours × hourly rate across active staff.</p>
         </div>
         <div style="text-align:right;">
           <div style="font-family:var(--font-mono); font-size:28px; font-weight:700; color:var(--color-primary-container);">
@@ -1944,7 +2189,7 @@ function renderOverrideClockInModal() {
       <button class="modal-close-btn btn-icon"><span class="material-symbols-outlined">close</span></button>
     </div>
     <p class="text-body-sm text-on-surface-variant mb-4">
-      Instantly clock in a staff member for today who cannot use the biometric scanner.
+      Clock in a staff member without the scanner.
     </p>
     <form id="override-clockin-form" style="display:flex; flex-direction:column; gap:16px;">
       <div>
@@ -1986,7 +2231,7 @@ function renderOverrideClockOutModal() {
       <button class="modal-close-btn btn-icon"><span class="material-symbols-outlined">close</span></button>
     </div>
     <p class="text-body-sm text-on-surface-variant mb-4">
-      Administratively end the shift for a staff member who forgot to clock out or cannot use hardware.
+      End a staff member's active shift manually.
     </p>
     <form id="override-clockout-form" style="display:flex; flex-direction:column; gap:16px;">
       <div>
@@ -2110,7 +2355,7 @@ function renderAddEmployeeModal() {
            <option value="BAR_GRILL" ${currentWorkspace === 'BAR_GRILL' ? 'selected' : ''}>Bar & Grill</option>
          </select>
          <div style="font-size:11px; color:var(--color-on-surface-variant); margin-top:4px;">
-           Assigns the staff member to a specific business workspace. Kitchen Staff should be left as Global.
+           Leave Kitchen Staff as Global.
          </div>
        </div>
 
@@ -2256,7 +2501,7 @@ function renderEditEmployeeModal(emp) {
            <option value="BAR_GRILL" ${emp.workspace_id === 'BAR_GRILL' ? 'selected' : ''}>Bar & Grill</option>
          </select>
          <div style="font-size:11px; color:var(--color-on-surface-variant); margin-top:4px;">
-           Assigns the staff member to a specific business workspace. Kitchen Staff should be left as Global.
+           Leave Kitchen Staff as Global.
          </div>
        </div>
 
@@ -2320,8 +2565,11 @@ function renderEditEmployeeModal(emp) {
             </div>
           </div>
         </div>
-        <div>
+        <div style="display:flex; align-items:center; gap:8px;">
           ${biometricStore.isEnrolled(emp.id) ? `
+            <button type="button" id="btn-enroll-bio" data-id="${emp.id}" data-name="${emp.name}" class="btn btn-secondary btn-sm" style="font-size:11px; font-weight:700;">
+              Re-Enroll
+            </button>
             <button type="button" id="btn-remove-bio" data-id="${emp.id}" class="btn btn-secondary btn-sm" style="font-size:11px; color:var(--color-error); border-color:rgba(220,38,38,0.3);">
               Remove
             </button>
@@ -2492,8 +2740,7 @@ function renderGenerateRosterModal() {
       <div style="display:flex; gap:10px; padding:12px 14px; background:rgba(255,184,0,0.08); border:1px solid rgba(255,184,0,0.2); border-radius:10px;">
         <span class="material-symbols-outlined" style="color:var(--color-primary-container); font-size:20px; margin-top:1px;">info</span>
         <p class="text-body-sm text-on-surface-variant" style="line-height:1.6;">
-          The generator assigns active staff to enabled shift blocks with their custom start/end times.
-          It enforces your configured weekly hours and off-days limits per employee and prevents double-booking.
+          Assigns active staff to enabled shifts while enforcing weekly hours and off-day limits.
         </p>
       </div>
 
@@ -3054,10 +3301,7 @@ function bindModalEvents(card, type, data) {
       
       // Update UI for local ZKTeco middleware
       const originalHTML = btn.innerHTML;
-      // The server captures the finger (3 scans) and then asks the scanner to
-      // confirm the same finger does not already belong to another staff
-      // member, so a shared fingerprint is refused.
-      btn.innerHTML = '<span class="material-symbols-outlined" style="animation: spin 1s linear infinite;">fingerprint</span> Scanning — keep the same finger on the scanner for all 4 scans...';
+      btn.innerHTML = '<span class="material-symbols-outlined" style="animation: spin 1s linear infinite;">fingerprint</span> Scanning — place and lift finger 3 times on scanner...';
       btn.style.background = 'var(--color-primary-container)';
 
       const result = await biometricStore.enrollEmployee(empId, empName);

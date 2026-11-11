@@ -166,7 +166,14 @@ function renderTransactions(el) {
   // Apply Payment Method Filter
   let filtered = catMetrics.filteredTxs;
   if (selectedPaymentMethod !== 'ALL') {
-    filtered = filtered.filter(tx => (tx.paymentMethod || 'Cash').toLowerCase() === selectedPaymentMethod.toLowerCase());
+    const targetMethod = selectedPaymentMethod.toLowerCase();
+    filtered = filtered.filter(tx => {
+      const pm = (tx.paymentMethod || 'Cash').toLowerCase();
+      if (targetMethod === 'mobile') {
+        return pm === 'mobile' || pm.includes('transfer') || pm.includes('whatsapp');
+      }
+      return pm === targetMethod;
+    });
   }
 
   // Apply Transaction Status (Refunds) Filter
@@ -197,12 +204,12 @@ function renderTransactions(el) {
             };
             const cfg = wsConfig[scopeWs];
             if (!cfg) return '';
-            return `<span style="display:inline-flex; align-items:center; gap:4px; padding:3px 10px; border-radius:99px; font-size:11px; font-weight:700; letter-spacing:0.04em; text-transform:uppercase; background:${cfg.bg}; color:${cfg.color}; border:1px solid ${cfg.border};">
+            return `<span class="ws-scope-pill ${scopeWs === 'RESTAURANT' ? 'ws-scope-pill--restaurant' : 'ws-scope-pill--bar'}" style="display:inline-flex; align-items:center; gap:4px; padding:3px 10px; border-radius:99px; font-size:11px; font-weight:700; letter-spacing:0.04em; text-transform:uppercase; background:${cfg.bg}; color:${cfg.color}; border:1px solid ${cfg.border};">
               <span class="material-symbols-outlined" style="font-size:12px;">${cfg.icon}</span>${cfg.label} View
             </span>`;
           })()}
         </div>
-        <p class="text-body-sm text-on-surface-variant mt-1">Completed orders ledger and payment history.</p>
+        <p class="text-body-sm text-on-surface-variant mt-1">Completed orders and payment history.</p>
       </div>
       <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
         <!-- X / Z-Report Button - Amber tinted with dark amber text -->
@@ -260,7 +267,7 @@ function renderTransactions(el) {
           <div style="display:none; padding:16px; background:var(--color-surface);">
             ${pendingJobs.length === 0 ? `
               <div style="font-size:13px; color:var(--color-on-surface-variant); opacity:0.8;">
-                No offline print jobs currently queued. All jobs have been dispatched successfully.
+                No offline print jobs queued.
               </div>
             ` : `
               <div style="display:flex; flex-direction:column; gap:8px; max-height:200px; overflow-y:auto;">
@@ -379,7 +386,7 @@ function renderTransactions(el) {
         <div class="card" style="background:var(--color-surface); border-radius:16px; padding:60px 0; text-align:center; box-shadow:var(--shadow-card); border:1px solid var(--color-surface-container-high);">
           <span class="material-symbols-outlined" style="font-size:56px; opacity:0.2; display:block; margin-bottom:16px;">receipt_long</span>
           <p class="text-body-md text-on-surface-variant" style="font-weight:600;">No transactions found for this selection.</p>
-          <p class="text-label-md text-on-surface-variant" style="opacity:0.75; margin-top:6px;">Try adjusting category (${CATEGORIES.find(c => c.id === selectedCategory)?.label}), payment method (${PAYMENT_METHODS.find(p => p.id === selectedPaymentMethod)?.label}), or date range.</p>
+          <p class="text-label-md text-on-surface-variant" style="opacity:0.75; margin-top:6px;">Adjust category, payment method, or date filters.</p>
         </div>
       ` : filtered.map(tx => renderTransactionCard(tx)).join('')}
     </div>
@@ -718,8 +725,10 @@ function bindFilterEvents(el) {
 function renderTransactionCard(tx) {
   const timeStr = new Date(tx.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
   const dateStr = new Date(tx.timestamp).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
-  const orderTypeLabel = tx.orderType === 'WALK_IN' ? 'Walk-in' : `Table ${tx.table}`;
-  const payIcon = tx.paymentMethod === 'Card' ? 'credit_card' : tx.paymentMethod === 'Mobile' ? 'phone_iphone' : 'payments';
+  const isDeliveryTx = tx.orderType === 'DELIVERY' || String(tx.table || '').toLowerCase().startsWith('delivery:');
+  const orderTypeLabel = isDeliveryTx ? (tx.table || 'Delivery') : (tx.orderType === 'WALK_IN' ? 'Walk-in' : `Table ${tx.table}`);
+  const pmLower = String(tx.paymentMethod || '').toLowerCase();
+  const payIcon = pmLower.includes('card') ? 'credit_card' : (pmLower.includes('mobile') || pmLower.includes('transfer') || pmLower.includes('whatsapp')) ? 'phone_iphone' : 'payments';
 
   const itemCount = tx.items ? tx.items.length : 0;
 

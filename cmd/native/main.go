@@ -315,8 +315,8 @@ func startLocalDisplayServer(priceChan chan<- string) {
 
 func launchBrowser(url string, quit chan<- os.Signal, isCFD bool) {
 	purgeWebViewCaches()
-	// Enable DevTools and inspection by default unless explicitly disabled
-	debug := !strings.EqualFold(os.Getenv("RMS_DEBUG"), "false")
+	// Disable WebView2 debug status bar / DevTools by default unless RMS_DEBUG=true
+	debug := strings.EqualFold(os.Getenv("RMS_DEBUG"), "true") || os.Getenv("RMS_DEBUG") == "1"
 	w := webview2.NewWithOptions(webview2.WebViewOptions{
 		Debug: debug,
 		WindowOptions: webview2.WindowOptions{
@@ -506,7 +506,26 @@ func launchBrowser(url string, quit chan<- os.Signal, isCFD bool) {
 	quit <- syscall.SIGTERM
 }
 
+func enableHighDPIAwareness() {
+	user32 := syscall.NewLazyDLL("user32.dll")
+	if proc := user32.NewProc("SetProcessDpiAwarenessContext"); proc.Find() == nil {
+		if r, _, _ := proc.Call(^uintptr(3)); r != 0 {
+			return
+		}
+	}
+	shcore := syscall.NewLazyDLL("shcore.dll")
+	if proc := shcore.NewProc("SetProcessDpiAwareness"); proc.Find() == nil {
+		if r, _, _ := proc.Call(2); r == 0 {
+			return
+		}
+	}
+	if proc := user32.NewProc("SetProcessDPIAware"); proc.Find() == nil {
+		_, _, _ = proc.Call()
+	}
+}
+
 func main() {
+	enableHighDPIAwareness()
 	exePath, _ := os.Executable()
 	exeName := strings.ToLower(filepath.Base(exePath))
 
@@ -526,13 +545,13 @@ func main() {
 	// until the operator clicks. That would swallow the launch chime and the
 	// ready beep on an unattended terminal, so allow audio without a gesture.
 	// Must be set before the WebView2 environment is created (webview2.New).
-	browserArgs := "--autoplay-policy=no-user-gesture-required --use-fake-ui-for-media-stream --disable-features=msEdgeDevTools"
+	browserArgs := "--autoplay-policy=no-user-gesture-required --use-fake-ui-for-media-stream --enable-features=UseSkiaRenderer --enable-lcd-text --font-render-hinting=medium --disable-features=msEdgeDevTools"
 	if strings.EqualFold(os.Getenv("RMS_DEVTOOLS"), "true") || strings.EqualFold(os.Getenv("RMS_AUTO_DEVTOOLS"), "true") {
-		browserArgs = "--autoplay-policy=no-user-gesture-required --use-fake-ui-for-media-stream --auto-open-devtools-for-tabs"
+		browserArgs = "--autoplay-policy=no-user-gesture-required --use-fake-ui-for-media-stream --enable-features=UseSkiaRenderer --enable-lcd-text --font-render-hinting=medium --auto-open-devtools-for-tabs"
 	}
 	for _, a := range os.Args[1:] {
 		if a == "-devtools" || a == "--devtools" {
-			browserArgs = "--autoplay-policy=no-user-gesture-required --use-fake-ui-for-media-stream --auto-open-devtools-for-tabs"
+			browserArgs = "--autoplay-policy=no-user-gesture-required --use-fake-ui-for-media-stream --enable-features=UseSkiaRenderer --enable-lcd-text --font-render-hinting=medium --auto-open-devtools-for-tabs"
 			break
 		}
 	}
@@ -643,21 +662,28 @@ func main() {
 	tempDir := filepath.Join(os.TempDir(), "rms-binaries")
 	os.MkdirAll(tempDir, 0777)
 
+	writeIfChanged := func(dst string, data []byte) {
+		if st, err := os.Stat(dst); err == nil && !st.IsDir() && st.Size() == int64(len(data)) {
+			return
+		}
+		_ = os.WriteFile(dst, data, 0777)
+	}
+
 	if data, err := bundledBinaries.ReadFile("binaries/uj-peer-tunneling.exe"); err == nil {
 		ujPath := filepath.Join(tempDir, "uj-peer-tunneling.exe")
-		os.WriteFile(ujPath, data, 0777)
+		writeIfChanged(ujPath, data)
 		os.Setenv("UJ_TUNNEL_EXE", ujPath)
 	}
 
 	if data, err := bundledBinaries.ReadFile("binaries/cloudflared.exe"); err == nil {
 		cfPath := filepath.Join(tempDir, "cloudflared.exe")
-		os.WriteFile(cfPath, data, 0777)
+		writeIfChanged(cfPath, data)
 		os.Setenv("CLOUDFLARED_EXE", cfPath)
 	}
 
 	if data, err := bundledBinaries.ReadFile("binaries/Xprinter.exe"); err == nil {
 		xpPath := filepath.Join(tempDir, "Xprinter.exe")
-		os.WriteFile(xpPath, data, 0777)
+		writeIfChanged(xpPath, data)
 		os.Setenv("XPRINTER_EXE_PATH", xpPath)
 	}
 
@@ -671,8 +697,9 @@ func main() {
 		if d.IsDir() {
 			os.MkdirAll(outPath, 0777)
 		} else {
-			data, _ := bundledBinaries.ReadFile(path)
-			os.WriteFile(outPath, data, 0777)
+			if data, readErr := bundledBinaries.ReadFile(path); readErr == nil {
+				writeIfChanged(outPath, data)
+			}
 		}
 		return nil
 	})
@@ -721,7 +748,7 @@ func main() {
 	var logWriter io.Writer = os.Stdout
 	if rotWriter != nil {
 		defer rotWriter.Close()
-		logWriter = io.MultiWriter(os.Stdout, rotWriter)
+		logWriter = rotWriter
 	}
 
 	jsonHandler := slog.NewJSONHandler(logWriter, &slog.HandlerOptions{
@@ -839,6 +866,9 @@ func main() {
 
 	// Clean up any orphaned tunnel/sidecar/bridge processes from a previous run
 	// before starting fresh supervisors.
+	killOrphanAgentCmd := exec.Command("taskkill", "/F", "/IM", "whatsapp-agent-desktop.exe", "/T")
+	killOrphanAgentCmd.SysProcAttr = hideWindowAttr()
+	_ = killOrphanAgentCmd.Run()
 	killProcessesOnPorts(7000, 8083, 3000, 8788, 8787)
 
 	tunnelSup := tunnel.New(tunnel.ConfigFromEnv(backendPort))
@@ -855,11 +885,12 @@ func main() {
 
 	// Launch the WhatsApp AI agent. It manages the Node/Baileys sidecar, so it
 	// must run with the `whatsapp_agent` folder (index.js, node.exe, auth) as its
-	// working directory.
+	// working directory. Prefer the sidecar next to the executable so the active
+	// WhatsApp session in bin\whatsapp_agent is always used regardless of cwd.
 	sidecarDir := ""
 	for _, cand := range []string{
-		filepath.Join(cwd, "whatsapp_agent"),
 		filepath.Join(exeDir, "whatsapp_agent"),
+		filepath.Join(cwd, "whatsapp_agent"),
 		filepath.Join(cwd, "..", "whatsapp_agent"),
 	} {
 		if _, statErr := os.Stat(filepath.Join(cand, "index.js")); statErr == nil {
@@ -998,8 +1029,9 @@ func main() {
 				}
 				log.Printf("[RMS] AI watchdog: restarting WhatsApp AI agent (%s)", reason)
 				if agent != nil && agent.Process != nil {
-					_ = agent.Process.Kill()
+					killProcessTree(agent.Process.Pid)
 				}
+				killProcessesOnPorts(3000, 8788, 8787)
 				time.Sleep(2 * time.Second)
 				cmd := exec.Command(aiPath)
 				cmd.SysProcAttr = hideWindowAttr()

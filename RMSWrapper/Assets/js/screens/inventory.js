@@ -43,44 +43,57 @@ function stopInventoryBarcodeListener() {
 
 /** Handle raw keydown for barcode scanner detection */
 function handleInventoryBarcodeKeydown(e) {
-  if (!invModalOpen || !invRootElement) return;
+  if (!invModalOpen || !invRootElement || !e || typeof e.key !== 'string') return;
+  try {
+    // Don't intercept Tab, Shift, Ctrl, Alt, Escape, arrow keys, or F-keys
+    const skipKeys = ['Tab', 'Shift', 'Control', 'Alt', 'Escape', 'Meta',
+      'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+      'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12'];
+    if (skipKeys.includes(e.key)) return;
 
-  // Don't intercept Tab, Shift, Ctrl, Alt, Escape, arrow keys, or F-keys
-  const skipKeys = ['Tab', 'Shift', 'Control', 'Alt', 'Escape', 'Meta',
-    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
-    'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12'];
-  if (skipKeys.includes(e.key)) return;
+    const now = Date.now();
+    const gap = now - invBarcodeLastKeyTime;
 
-  const now = Date.now();
-
-  // Reset buffer if typing gap > 120ms (human typing speed)
-  if (now - invBarcodeLastKeyTime > 120) {
-    invBarcodeBuffer = '';
-  }
-  invBarcodeLastKeyTime = now;
-
-  // Auto-clear buffer after 200ms of inactivity
-  if (invBarcodeTimeout) clearTimeout(invBarcodeTimeout);
-  invBarcodeTimeout = setTimeout(() => { invBarcodeBuffer = ''; }, 200);
-
-  if (e.key === 'Enter' && invBarcodeBuffer.length >= 3) {
-    // Scanner detected — populate SKU field and move focus
-    e.preventDefault();
-    const skuInput = invRootElement.querySelector('#form-item-sku');
-    if (skuInput) {
-      skuInput.value = invBarcodeBuffer.trim();
-      showToast(`Barcode "${invBarcodeBuffer.trim()}" scanned`, 'info');
-      // Move focus to the next logical field (Cost Price)
-      const costInput = invRootElement.querySelector('#form-cost-price');
-      if (costInput) costInput.focus();
+    // Reset buffer if typing gap > 120ms (human typing speed)
+    if (gap > 120) {
+      invBarcodeBuffer = '';
     }
-    invBarcodeBuffer = '';
-    return;
-  }
+    invBarcodeLastKeyTime = now;
 
-  // Append printable characters to buffer
-  if (e.key.length === 1) {
-    invBarcodeBuffer += e.key;
+    // Auto-clear buffer after 200ms of inactivity
+    if (invBarcodeTimeout) clearTimeout(invBarcodeTimeout);
+    invBarcodeTimeout = setTimeout(() => { invBarcodeBuffer = ''; }, 200);
+
+    const activeEl = document.activeElement;
+    const isTypingInOtherInput = activeEl &&
+      ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeEl.tagName) &&
+      activeEl.id !== 'form-item-sku';
+
+    if (e.key === 'Enter' && invBarcodeBuffer.length >= 3) {
+      if (isTypingInOtherInput && (gap > 45 || invBarcodeBuffer.length < 5)) {
+        invBarcodeBuffer = '';
+        return;
+      }
+      // Scanner detected — populate SKU field and move focus
+      e.preventDefault();
+      const skuInput = invRootElement.querySelector('#form-item-sku');
+      if (skuInput) {
+        skuInput.value = invBarcodeBuffer.trim();
+        showToast(`Barcode "${invBarcodeBuffer.trim()}" scanned`, 'info');
+        // Move focus to the next logical field (Cost Price)
+        const costInput = invRootElement.querySelector('#form-cost-price');
+        if (costInput) costInput.focus();
+      }
+      invBarcodeBuffer = '';
+      return;
+    }
+
+    // Append printable characters to buffer
+    if (e.key.length === 1) {
+      invBarcodeBuffer += e.key;
+    }
+  } catch (_) {
+    invBarcodeBuffer = '';
   }
 }
 
@@ -228,12 +241,12 @@ function renderInventoryShell() {
             };
             const cfg = wsConfig[scopeWs];
             if (!cfg) return '';
-            return `<span style="display:inline-flex; align-items:center; gap:4px; padding:3px 10px; border-radius:99px; font-size:11px; font-weight:700; letter-spacing:0.04em; text-transform:uppercase; background:${cfg.bg}; color:${cfg.color}; border:1px solid ${cfg.border};">
+            return `<span class="ws-scope-pill ${scopeWs === 'RESTAURANT' ? 'ws-scope-pill--restaurant' : 'ws-scope-pill--bar'}" style="display:inline-flex; align-items:center; gap:4px; padding:3px 10px; border-radius:99px; font-size:11px; font-weight:700; letter-spacing:0.04em; text-transform:uppercase; background:${cfg.bg}; color:${cfg.color}; border:1px solid ${cfg.border};">
               <span class="material-symbols-outlined" style="font-size:12px;">${cfg.icon}</span>${cfg.label} View
             </span>`;
           })()}
         </div>
-        <p class="text-body-sm text-on-surface-variant mt-1">Real-time stock tracking, recipe ingredient mapping, and barcode SKU catalog.</p>
+        <p class="text-body-sm text-on-surface-variant mt-1">Stock levels, recipes, and SKU catalog.</p>
       </div>
       
       <div style="display:flex; gap:12px;">
@@ -461,7 +474,7 @@ function renderInventoryShell() {
               <div class="text-body-md font-bold text-on-surface flex align-center gap-1">
                 <span class="material-symbols-outlined text-primary" style="font-size:18px;">set_meal</span> Recipe / Composite Ingredient Mapping
               </div>
-              <p class="text-label-md text-on-surface-variant">Selling this item will automatically deduct these raw ingredients.</p>
+              <p class="text-label-md text-on-surface-variant">Auto-deducted when this item is sold.</p>
             </div>
             <button type="button" id="btn-add-ingredient-row" class="btn btn-secondary btn-sm">
               <span class="material-symbols-outlined" style="font-size:16px;">add</span> Add Ingredient
@@ -488,7 +501,7 @@ function renderInventoryShell() {
   <div id="restock-modal-overlay" class="modal-overlay" style="display:none;">
     <div class="modal-card" style="max-width:400px; width:90%;">
       <h3 class="text-headline-sm mb-2" id="restock-modal-item-name">Quick Restock</h3>
-      <p class="text-body-sm text-on-surface-variant mb-4">Add additional inventory quantity to the current stock.</p>
+      <p class="text-body-sm text-on-surface-variant mb-4">Add quantity to current stock.</p>
       
       <div style="display:flex; flex-direction:column; gap:16px;">
         <div>
@@ -517,7 +530,8 @@ function renderMetrics(el) {
   const container = el.querySelector('#inv-metrics-container');
   if (!container) return;
   
-  const m = inventoryStore.getMetrics();
+  currentWorkspace = getWorkspaceId() || '';
+  const m = inventoryStore.getMetrics(currentWorkspace);
   
   container.innerHTML = `
     <!-- Total Items -->
@@ -568,12 +582,17 @@ function renderTableBody(el) {
   const tbody = el.querySelector('#inv-table-body');
   if (!tbody) return;
 
-  let items = inventoryStore.getAll();
+  currentWorkspace = getWorkspaceId() || '';
+  let items = inventoryStore.getScopedAll(currentWorkspace);
 
   // Tab Filtering — uses new product group constants
   const pg = i => (i.productGroup || i.product_group || '');
   const isRaw = i => i.isRawIngredient || pg(i) === 'RAW_INGREDIENTS';
-  const isStandard = i => pg(i) === 'STANDARD' || pg(i) === 'EXCLUSIVE' || i.entity === 'KITCHEN' || (i.sku && i.sku.toUpperCase().startsWith('EXCL-')) || (i.id && String(i.id).toLowerCase().startsWith('exclusive_'));
+  const isStandard = i => {
+    const itemWs = (i.workspace_id || i.workspace || '').toUpperCase();
+    if (itemWs === 'RESTAURANT' || itemWs === 'BAR_GRILL') return false;
+    return pg(i) === 'STANDARD' || pg(i) === 'EXCLUSIVE' || i.entity === 'KITCHEN' || (i.sku && i.sku.toUpperCase().startsWith('EXCL-')) || (i.id && String(i.id).toLowerCase().startsWith('exclusive_'));
+  };
 
   if (activeTab === 'RAW_INGREDIENTS') {
     items = items.filter(i => isRaw(i));
@@ -983,15 +1002,17 @@ function openItemModal(el, item) {
     const entity = (item.entity || item.entity_id || '').toUpperCase();
     const sku = (item.sku || '').toUpperCase();
     const id = String(item.id || item.item_id || '').toLowerCase();
-    const isExcl = pg === 'STANDARD' || pg === 'EXCLUSIVE' || entity === 'KITCHEN' || sku.startsWith('EXCL-') || id.startsWith('exclusive_');
-    let wsVal = item.entity || '';
+    const itemWs = (item.workspace_id || item.workspace || '').toUpperCase();
+    const isExcl = (itemWs !== 'RESTAURANT' && itemWs !== 'BAR_GRILL') &&
+      (pg === 'STANDARD' || pg === 'EXCLUSIVE' || entity === 'KITCHEN' || sku.startsWith('EXCL-') || id.startsWith('exclusive_'));
+    let wsVal = itemWs || item.entity || '';
     if (isExcl) {
       wsVal = 'EXCLUSIVE'; // Exclusive items show as "Exclusive (both workspaces)"
-    } else if (['BAR', 'GRILL', 'DRINKS', 'RAW_INGREDIENTS'].includes(pg) &&
-               (entity === 'BAR' || entity === 'GRILL')) {
+    } else if (itemWs === 'BAR_GRILL' || (['BAR', 'GRILL', 'DRINKS', 'RAW_INGREDIENTS'].includes(pg) &&
+               (entity === 'BAR' || entity === 'GRILL' || entity === 'BAR_GRILL'))) {
       wsVal = 'BAR_GRILL';
-    } else if (['FOOD', 'DRINKS', 'RAW_INGREDIENTS'].includes(pg) &&
-               entity === 'RESTAURANT') {
+    } else if (itemWs === 'RESTAURANT' || (['FOOD', 'DRINKS', 'RAW_INGREDIENTS'].includes(pg) &&
+               entity === 'RESTAURANT')) {
       wsVal = 'RESTAURANT';
     }
     el.querySelector('#form-item-entity').value = wsVal;
@@ -1021,9 +1042,16 @@ function openItemModal(el, item) {
     title.textContent = 'Receive Stock / Add Item';
     el.querySelector('#form-item-id').value = '';
     
+    currentWorkspace = getWorkspaceId() || '';
     // Default workspace to current if not ALL
     if (currentWorkspace === 'BAR_GRILL' || currentWorkspace === 'RESTAURANT') {
       el.querySelector('#form-item-entity').value = currentWorkspace;
+    } else if (activeTab === 'FOOD' || activeTab === 'DRINKS') {
+      el.querySelector('#form-item-entity').value = 'RESTAURANT';
+    } else if (activeTab === 'BAR' || activeTab === 'GRILL') {
+      el.querySelector('#form-item-entity').value = 'BAR_GRILL';
+    } else if (activeTab === 'STANDARD') {
+      el.querySelector('#form-item-entity').value = 'EXCLUSIVE';
     }
 
     previewContainer.style.display = 'none';
@@ -1052,7 +1080,9 @@ function openItemModal(el, item) {
 
   // When editing, restore the saved product group after options are refreshed
   if (item) {
-    const isExcl = item.productGroup === 'STANDARD' || item.product_group === 'STANDARD' || (item.entity && item.entity.toUpperCase() === 'KITCHEN') || (item.sku && item.sku.toUpperCase().startsWith('EXCL-')) || (item.id && String(item.id).toLowerCase().startsWith('exclusive_'));
+    const itemWs = (item.workspace_id || item.workspace || '').toUpperCase();
+    const isExcl = (itemWs !== 'RESTAURANT' && itemWs !== 'BAR_GRILL') &&
+      (item.productGroup === 'STANDARD' || item.product_group === 'STANDARD' || (item.entity && item.entity.toUpperCase() === 'KITCHEN') || (item.sku && item.sku.toUpperCase().startsWith('EXCL-')) || (item.id && String(item.id).toLowerCase().startsWith('exclusive_')));
     const savedPg = isExcl ? 'STANDARD' : (item.productGroup || item.product_group || '');
     if (savedPg && pgSelect.querySelector(`option[value="${savedPg}"]`)) {
       pgSelect.value = savedPg;
@@ -1154,13 +1184,16 @@ async function saveItemForm(el) {
   }
   let entity = entityVal;
   let product_group = productGroupVal;
+  let workspace_id = '';
 
   // Map workspace selector values to real entity IDs and product groups
   if (entityVal === 'EXCLUSIVE' || entityVal === 'STANDARD') {
     // Exclusive / shared item - routes to Kitchen
     entity = 'KITCHEN';
     product_group = 'STANDARD';
+    workspace_id = '';
   } else if (entityVal === 'BAR_GRILL') {
+    workspace_id = 'BAR_GRILL';
     // BAR_GRILL workspace — entity depends on sub-group
     if (productGroupVal === 'BAR' || productGroupVal === 'DRINKS') {
       entity = 'BAR';
@@ -1168,6 +1201,7 @@ async function saveItemForm(el) {
       entity = 'GRILL';
     }
   } else if (entityVal === 'RESTAURANT') {
+    workspace_id = 'RESTAURANT';
     entity = 'RESTAURANT';
   }
 
@@ -1183,6 +1217,7 @@ async function saveItemForm(el) {
     id: id || undefined,
     name,
     entity,
+    workspace_id,
     productGroup: product_group,
     product_group: product_group,
     sku: sku || undefined,

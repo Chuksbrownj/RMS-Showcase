@@ -58,7 +58,7 @@ function reportToServer(level, message, err) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: payload,
-    }).catch(() => {});
+    }).catch(() => { });
   } catch {
     /* logging must never throw */
   }
@@ -507,7 +507,7 @@ async function startSessionInner(sessionId, opts = {}) {
       if (!isLoggedOut) {
         scheduleReconnect(sessionId, statusCode);
       } else {
-        try { fs.rmSync(`./auth_info_${sessionId}`, { recursive: true, force: true }); } catch (e) {}
+        try { fs.rmSync(`./auth_info_${sessionId}`, { recursive: true, force: true }); } catch (e) { }
         reportToServer("warn", `session ${sessionId} was logged out of WhatsApp (code ${statusCode}); a fresh QR scan is needed`);
       }
     }
@@ -563,10 +563,10 @@ async function startSessionInner(sessionId, opts = {}) {
 
       // ---- Plain text, Media & Captions (including ephemeral / viewOnce messages) ----
       const m = msg.message?.ephemeralMessage?.message ||
-                msg.message?.viewOnceMessage?.message ||
-                msg.message?.viewOnceMessageV2?.message ||
-                msg.message?.documentWithCaptionMessage?.message ||
-                msg.message;
+        msg.message?.viewOnceMessage?.message ||
+        msg.message?.viewOnceMessageV2?.message ||
+        msg.message?.documentWithCaptionMessage?.message ||
+        msg.message;
       if (!m) continue;
 
       const unwrappedMsg = {
@@ -691,7 +691,8 @@ async function startSessionInner(sessionId, opts = {}) {
       const senderJid = msg.key.participant || msg.key.remoteJid;
       const incomingPhone = String(senderJid || "").split("@")[0].split(":")[0].replace(/^\+/, "").trim();
       if (incomingPhone) serverConfirmedTurn.delete(incomingPhone);
-      
+
+      let aiContextPrefix = "";
       try {
         const payload = {
           sessionId,
@@ -712,21 +713,11 @@ async function startSessionInner(sessionId, opts = {}) {
           const data = await resp.json();
           if (data.handling === "STAFF_HANDLING") {
             // Do NOT forward to AI. Kept in RMS for staff.
-            broadcast({
-              type: "message",
-              sessionId,
-              from: senderJid,
-              text: effectiveText,
-              messageId: msg.key.id,
-              timestamp: Number(msg.messageTimestamp),
-              media: mediaPayload,
-              audio: voiceBuffer ? {
-                mimetype: audioMsg?.mimetype || "audio/ogg; codecs=opus",
-                base64: voiceBuffer.toString("base64"),
-              } : undefined,
-            });
             markReadAsync(sock, msg.key, sessionId);
             continue;
+          }
+          if (typeof data.ai_context === "string" && data.ai_context.trim()) {
+            aiContextPrefix = data.ai_context.trim();
           }
         }
 
@@ -739,11 +730,15 @@ async function startSessionInner(sessionId, opts = {}) {
         reportToServer("error", `failed to sync inbound message from ${senderJid} with RMS`, err);
       }
 
+      const agentText = aiContextPrefix
+        ? `${aiContextPrefix}\n\nCustomer message: ${effectiveText}`
+        : effectiveText;
+
       broadcast({
         type: "message",
         sessionId,
         from: senderJid,
-        text: effectiveText,
+        text: agentText,
         media: mediaPayload,
         audio: voiceBuffer ? {
           mimetype: audioMsg?.mimetype || "audio/ogg; codecs=opus",
@@ -1003,6 +998,289 @@ async function checkNudgeGuard(to, source) {
   return { allowed: true, unanswered: body?.unanswered ?? 0 };
 }
 
+// ── WebM to Ogg Opus Remuxer for WhatsApp Voice Notes (PTT) ───────────────────
+// Browsers record audio via MediaRecorder as WebM with Opus frames.
+// WhatsApp strictly requires an RFC 7845 compliant Ogg container with OpusHead,
+// OpusTags, and mono Opus frames for push-to-talk voice notes (PTT).
+// Without this remux, WhatsApp mobile clients (especially iOS) cannot parse or play
+// WebM audio and silently drop it. This zero-dependency remuxer extracts the raw Opus
+// frames from WebM EBML SimpleBlocks and packs them into valid Ogg pages.
+
+const OGG_CRC_TABLE = new Uint32Array(256);
+for (let i = 0; i < 256; i++) {
+  let r = i << 24;
+  for (let j = 0; j < 8; j++) {
+    if (r & 0x80000000) {
+      r = (r << 1) ^ 0x04c11db7;
+    } else {
+      r <<= 1;
+    }
+  }
+  OGG_CRC_TABLE[i] = r >>> 0;
+}
+
+function calculateOggCrc(buf) {
+  let crc = 0;
+  for (let i = 0; i < buf.length; i++) {
+    crc = ((crc << 8) ^ OGG_CRC_TABLE[((crc >>> 24) ^ buf[i]) & 0xff]) >>> 0;
+  }
+  return crc;
+}
+
+function parseEbmlVint(buf, offset) {
+  if (offset >= buf.length) return null;
+  const first = buf[offset];
+  let length = 1;
+  let mask = 0x80;
+  while (length <= 8 && !(first & mask)) {
+    length++;
+    mask >>= 1;
+  }
+  if (length > 8 || offset + length > buf.length) return null;
+  let val = first & (mask - 1);
+  for (let i = 1; i < length; i++) {
+    val = (val * 256) + buf[offset + i];
+  }
+  return { val, length };
+}
+
+function extractOpusPacketsFromWebm(buf) {
+  let pos = 0;
+  let opusHead = null;
+  const packets = [];
+
+  while (pos < buf.length) {
+    const id1 = buf[pos];
+    let idLen = 1;
+    let id = id1;
+    if (id1 & 0x80) {
+      id = id1;
+      idLen = 1;
+    } else if (id1 & 0x40) {
+      id = (id1 << 8) | buf[pos + 1];
+      idLen = 2;
+    } else if (id1 & 0x20) {
+      id = (id1 << 16) | (buf[pos + 1] << 8) | buf[pos + 2];
+      idLen = 3;
+    } else if (id1 & 0x10) {
+      id = (id1 << 24) | (buf[pos + 1] << 16) | (buf[pos + 2] << 8) | buf[pos + 3];
+      idLen = 4;
+    } else {
+      pos++;
+      continue;
+    }
+
+    const sizeInfo = parseEbmlVint(buf, pos + idLen);
+    if (!sizeInfo) {
+      pos++;
+      continue;
+    }
+
+    const dataStart = pos + idLen + sizeInfo.length;
+    const elemSize = sizeInfo.val;
+
+    // CodecPrivate (0x63A2)
+    if (id === 0x63a2) {
+      const privateData = buf.slice(dataStart, dataStart + elemSize);
+      if (privateData.length >= 19 && privateData.slice(0, 8).toString('ascii') === 'OpusHead') {
+        opusHead = Buffer.from(privateData);
+      }
+    }
+
+    // SimpleBlock (0xA3)
+    if (id === 0xa3) {
+      const blockData = buf.slice(dataStart, dataStart + elemSize);
+      const trackVint = parseEbmlVint(blockData, 0);
+      if (trackVint) {
+        const headerSize = trackVint.length + 3; // track vint + 2 bytes timecode + 1 byte flags
+        if (blockData.length > headerSize) {
+          packets.push(Buffer.from(blockData.slice(headerSize)));
+        }
+      }
+      pos = dataStart + elemSize;
+      continue;
+    }
+
+    // Container elements (Segment, Cluster, Tracks, TrackEntry, EBML Header)
+    if (id === 0x18538067 || id === 0x1f43b675 || id === 0x1654ae6b || id === 0xae || id === 0x1a45dfa3) {
+      pos = dataStart;
+    } else {
+      pos = dataStart + elemSize;
+    }
+  }
+
+  return { opusHead, packets };
+}
+
+function getOpusPacketSamples(packet) {
+  if (!packet || packet.length === 0) return 960;
+  const toc = packet[0];
+  const config = (toc >> 3) & 0x1f;
+  const countCode = toc & 0x03;
+  let frameCount = 1;
+  if (countCode === 1 || countCode === 2) frameCount = 2;
+  else if (countCode === 3 && packet.length > 1) frameCount = packet[1] & 0x3f;
+
+  let frameSamples = 960;
+  if (config <= 11) {
+    const sub = config % 4;
+    frameSamples = [480, 960, 1920, 2880][sub];
+  } else if (config <= 15) {
+    frameSamples = (config % 2 === 0) ? 480 : 960;
+  } else {
+    const sub = config % 4;
+    frameSamples = [120, 240, 480, 960][sub];
+  }
+  return frameSamples * frameCount;
+}
+
+function buildOggPage(headerType, granulePos, serial, pageSeq, packets) {
+  const segmentTable = [];
+  let payloadLength = 0;
+  for (const pkt of packets) {
+    let len = pkt.length;
+    payloadLength += len;
+    while (len >= 255) {
+      segmentTable.push(255);
+      len -= 255;
+    }
+    segmentTable.push(len);
+  }
+
+  const numSegments = segmentTable.length;
+  const pageSize = 27 + numSegments + payloadLength;
+  const pageBuf = Buffer.alloc(pageSize);
+
+  pageBuf.write('OggS', 0, 4, 'ascii');
+  pageBuf.writeUInt8(0, 4); // version
+  pageBuf.writeUInt8(headerType, 5); // 0x02 BOS, 0x04 EOS, 0x00 normal
+  pageBuf.writeBigUInt64LE(BigInt(granulePos), 6);
+  pageBuf.writeUInt32LE(serial, 14);
+  pageBuf.writeUInt32LE(pageSeq, 18);
+  pageBuf.writeUInt32LE(0, 22); // CRC placeholder
+  pageBuf.writeUInt8(numSegments, 26);
+  for (let i = 0; i < numSegments; i++) {
+    pageBuf.writeUInt8(segmentTable[i], 27 + i);
+  }
+
+  let offset = 27 + numSegments;
+  for (const pkt of packets) {
+    pkt.copy(pageBuf, offset);
+    offset += pkt.length;
+  }
+
+  const crc = calculateOggCrc(pageBuf);
+  pageBuf.writeUInt32LE(crc, 22);
+  return pageBuf;
+}
+
+function generateWaveformFromOpus(packets) {
+  if (!packets || packets.length === 0) return null;
+  const samples = 64;
+  const values = new Float32Array(samples);
+
+  if (packets.length <= samples) {
+    for (let i = 0; i < samples; i++) {
+      const idx = Math.min(packets.length - 1, Math.floor((i / samples) * packets.length));
+      values[i] = packets[idx].length;
+    }
+  } else {
+    const blockSize = packets.length / samples;
+    for (let i = 0; i < samples; i++) {
+      const start = Math.floor(i * blockSize);
+      const end = Math.min(packets.length, Math.floor((i + 1) * blockSize));
+      let sum = 0;
+      let count = 0;
+      for (let j = start; j < end; j++) {
+        sum += packets[j].length;
+        count++;
+      }
+      values[i] = count > 0 ? (sum / count) : 0;
+    }
+  }
+
+  let min = Infinity, max = -Infinity;
+  for (let i = 0; i < samples; i++) {
+    if (values[i] < min) min = values[i];
+    if (values[i] > max) max = values[i];
+  }
+
+  const range = max - min;
+  const waveform = new Uint8Array(samples);
+  for (let i = 0; i < samples; i++) {
+    if (range > 0) {
+      const norm = (values[i] - min) / range;
+      waveform[i] = Math.max(5, Math.min(95, Math.round(norm * 85 + 10)));
+    } else {
+      waveform[i] = 30;
+    }
+  }
+  return waveform;
+}
+
+function remuxWebmToOggOpus(webmBuf) {
+  const { opusHead: parsedHead, packets } = extractOpusPacketsFromWebm(webmBuf);
+  if (!packets || packets.length === 0) {
+    throw new Error('No Opus packets found in WebM recording');
+  }
+
+  let opusHead = parsedHead;
+  if (!opusHead || opusHead.length < 19) {
+    opusHead = Buffer.alloc(19);
+    opusHead.write('OpusHead', 0, 8, 'ascii');
+    opusHead.writeUInt8(1, 8); // version
+    opusHead.writeUInt8(1, 9); // mono channel
+    opusHead.writeUInt16LE(0, 10); // pre-skip
+    opusHead.writeUInt32LE(48000, 12); // 48kHz
+    opusHead.writeUInt16LE(0, 16); // gain
+    opusHead.writeUInt8(0, 18); // mapping family
+  }
+
+  const vendor = 'RMS Audio';
+  const vendorLen = Buffer.byteLength(vendor);
+  const opusTags = Buffer.alloc(8 + 4 + vendorLen + 4);
+  opusTags.write('OpusTags', 0, 8, 'ascii');
+  opusTags.writeUInt32LE(vendorLen, 8);
+  opusTags.write(vendor, 12, vendorLen, 'utf8');
+  opusTags.writeUInt32LE(0, 12 + vendorLen);
+
+  const serial = 0x524d5301;
+  const pages = [];
+  let pageSeq = 0;
+
+  // Page 0: BOS with OpusHead
+  pages.push(buildOggPage(0x02, 0, serial, pageSeq++, [opusHead]));
+
+  // Page 1: OpusTags
+  pages.push(buildOggPage(0x00, 0, serial, pageSeq++, [opusTags]));
+
+  // Data pages
+  let currentPackets = [];
+  let currentSegmentCount = 0;
+  let runningGranule = 0;
+
+  for (let i = 0; i < packets.length; i++) {
+    const pkt = packets[i];
+    const isLast = (i === packets.length - 1);
+    const pktSamples = getOpusPacketSamples(pkt);
+    runningGranule += pktSamples;
+
+    currentPackets.push(pkt);
+    currentSegmentCount += Math.ceil(pkt.length / 255) + 1;
+
+    if (currentSegmentCount >= 200 || isLast || currentPackets.length >= 40) {
+      const headerType = isLast ? 0x04 : 0x00;
+      pages.push(buildOggPage(headerType, runningGranule, serial, pageSeq++, currentPackets));
+      currentPackets = [];
+      currentSegmentCount = 0;
+    }
+  }
+
+  const oggBuffer = Buffer.concat(pages);
+  const waveform = generateWaveformFromOpus(packets);
+  return { oggBuffer, waveform };
+}
+
 app.post("/sessions/:id/send", async (req, res) => {
   const entry = sessions.get(req.params.id);
   if (!entry || entry.status !== "open") {
@@ -1028,7 +1306,7 @@ app.post("/sessions/:id/send", async (req, res) => {
       detail: "WhatsApp link is down; reconnecting. Retry in a few seconds.",
     });
   }
-  const { to, text, source, media } = req.body;
+  const { to, text, source, media, dedupeAiTurn, orderId: explicitOrderId } = req.body;
   if (!to || (!text && !media)) {
     return res.status(400).json({ error: "to and either text or media are required" });
   }
@@ -1101,12 +1379,22 @@ app.post("/sessions/:id/send", async (req, res) => {
   }
 
   const orderConfMatch = cleaned.text.match(/Order number:\s*([A-Z0-9]+)/i);
-  let markServerConfirmedOrderId = null;
+  let markServerConfirmedOrderId = dedupeAiTurn ? String(explicitOrderId || "staged") : null;
+  if (markServerConfirmedOrderId && cleanPhone) {
+    // Arm same-turn suppression immediately (before awaiting Baileys socket send)
+    // so an AI post-tool reply racing right behind a server confirmation is guaranteed
+    // to be deduplicated into one concise message.
+    serverConfirmedTurn.set(cleanPhone, {
+      orderId: markServerConfirmedOrderId,
+      at: Date.now(),
+      messageId: null,
+    });
+  }
   if (orderConfMatch && cleaned.text.includes("Your order has been placed!")) {
     const orderId = orderConfMatch[1].toUpperCase();
 
-    const keyExact  = `${cleanPhone}_${orderId}`;          // same order, same phone
-    const keyPhone  = `${cleanPhone}_any`;                 // any order, same phone
+    const keyExact = `${cleanPhone}_${orderId}`;          // same order, same phone
+    const keyPhone = `${cleanPhone}_any`;                 // any order, same phone
     const now = Date.now();
     const EXACT_WINDOW_MS = 30 * 60 * 1000;   // 30 minutes
     const PHONE_WINDOW_MS = 45 * 60 * 1000;   // 45 minutes
@@ -1122,7 +1410,7 @@ app.post("/sessions/:id/send", async (req, res) => {
     }
 
     const isDuplicate = (prevExact && (now - prevExact) < EXACT_WINDOW_MS) ||
-                        (prevPhone && (now - prevPhone) < PHONE_WINDOW_MS);
+      (prevPhone && (now - prevPhone) < PHONE_WINDOW_MS);
 
     if (isDuplicate) {
       const reason = prevExact ? `duplicate of order ${orderId}` : `repeat order for ${cleanPhone} within 45 min`;
@@ -1166,19 +1454,40 @@ app.post("/sessions/:id/send", async (req, res) => {
           mimetype: mime || 'image/jpeg',
         };
       } else if (mime.startsWith('audio/')) {
-        // Do not relabel every recording as Ogg/Opus. Chromium (and the
-        // Windows wrapper) records WebM/Opus, and telling WhatsApp that a WebM
-        // container is Ogg is how a voice note arrives unplayable. Ogg/Opus is
-        // the only container WhatsApp reliably treats as a push-to-talk voice
-        // note; WebM is still sent as audio, just not flagged as PTT.
-        const audioMime = mime || 'audio/ogg; codecs=opus';
-        const isOggOpus = audioMime.includes('ogg');
+        let audioBuf = buffer;
+        let pttWaveform = null;
+        let isOgg = audioBuf.length >= 4 && audioBuf.slice(0, 4).toString('ascii') === 'OggS';
+
+        // If the audio is in a WebM container (browser MediaRecorder default),
+        // remux it to true RFC 7845 Ogg Opus so WhatsApp mobile (iOS & Android)
+        // and desktop clients receive and play it natively as a Voice Note (PTT).
+        const isWebm = (audioBuf.length >= 4 && audioBuf[0] === 0x1A && audioBuf[1] === 0x45 && audioBuf[2] === 0xDF && audioBuf[3] === 0xA3) ||
+                       mime.includes('webm');
+
+        if (!isOgg && isWebm) {
+          try {
+            const remuxed = remuxWebmToOggOpus(audioBuf);
+            if (remuxed && remuxed.oggBuffer) {
+              audioBuf = remuxed.oggBuffer;
+              pttWaveform = remuxed.waveform;
+              isOgg = true;
+              console.log(`[BRIDGE] Remuxed WebM voice note to authentic Ogg Opus (${audioBuf.length} bytes) for ${to}`);
+            }
+          } catch (remuxErr) {
+            console.error('[BRIDGE] Remuxing WebM to Ogg Opus encountered an issue, sending directly:', remuxErr);
+          }
+        }
+
+        const audioMime = isOgg ? 'audio/ogg; codecs=opus' : (mime || 'audio/mp4');
         sendContent = {
-          audio: buffer,
+          audio: audioBuf,
           mimetype: audioMime,
-          ptt: isOggOpus,
-          seconds: Number(media.duration || 2),
+          ptt: isOgg,
+          seconds: Math.max(1, Math.round(Number(media.duration || 2))),
         };
+        if (pttWaveform && isOgg) {
+          sendContent.waveform = pttWaveform;
+        }
       } else {
         sendContent = {
           document: buffer,
@@ -1492,7 +1801,7 @@ async function reclaimOrphanedPort(port) {
 
   console.warn(
     `[BRIDGE] port ${port} is held by an ORPHANED bridge (pid ${owner.pid}, ` +
-      `${owner.agents} agents, ${owner.backlog} unanswered messages) - taking the port over`
+    `${owner.agents} agents, ${owner.backlog} unanswered messages) - taking the port over`
   );
   reportToServer(
     "warn",
@@ -1552,7 +1861,7 @@ function handleListenError(err) {
         // link to begin with.
         console.error(
           `[BRIDGE] port ${PORT} still held by a live agent after ${LISTEN_MAX_ATTEMPTS} ` +
-            `attempts - another bridge already owns the WhatsApp link`
+          `attempts - another bridge already owns the WhatsApp link`
         );
         reportToServer(
           "warn",
@@ -1565,7 +1874,7 @@ function handleListenError(err) {
 
       console.warn(
         `[BRIDGE] port ${PORT} busy (attempt ${listenAttempts}/${LISTEN_MAX_ATTEMPTS}) - ` +
-          `retrying in ${LISTEN_RETRY_MS}ms`
+        `retrying in ${LISTEN_RETRY_MS}ms`
       );
       setTimeout(retry, LISTEN_RETRY_MS);
     })

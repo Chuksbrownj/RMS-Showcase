@@ -224,6 +224,14 @@ export async function updateOrderItems(orderID, payload) {
 }
 
 /**
+ * POST /api/v1/orders/:orderID/fulfill
+ * Marks an already-paid active order (e.g. prepaid WhatsApp dine-in / pickup) as FULFILLED without double-charging.
+ */
+export async function fulfillOrder(orderID) {
+  return request('POST', `/api/v1/orders/${orderID}/fulfill`);
+}
+
+/**
  * GET /api/v1/orders
  * @returns {Promise<{ orders: MasterOrder[], note?: string }>}
  */
@@ -427,3 +435,22 @@ export async function fetchActiveTables() {
 export async function commitInventory(orderID) {
   return request('POST', `/api/v1/orders/${orderID}/commit-inventory`);
 }
+
+
+export async function deleteLatenessShift(shiftId) {
+  return request('DELETE', `/api/v1/time/lateness/${encodeURIComponent(shiftId)}`);
+}
+
+export async function deleteLatenessPeriod(month, { staffId = '', closedOnly = false } = {}) {
+  const params = new URLSearchParams();
+  if (month) params.set('month', month);
+  if (staffId) params.set('staff_id', staffId);
+  if (closedOnly) params.set('closed_only', '1');
+  const q = params.toString() ? `?${params.toString()}` : '';
+  return request('DELETE', `/api/v1/time/lateness${q}`);
+}
+
+export async function resumeShiftOverride(staffId) {
+  return request('POST', '/api/v1/time/override-reentry', { staff_id: staffId });
+}
+

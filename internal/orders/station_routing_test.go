@@ -248,3 +248,32 @@ func TestAIOrderSignature(t *testing.T) {
 		t.Errorf("itemID and item_id aliases must produce the same signature: %q vs %q", same, aliasForm)
 	}
 }
+
+func TestRegularRestaurantAndDrinkItemsNeverRouteToKDS(t *testing.T) {
+	items := []models.OrderItem{
+		{ItemID: "item_yy_01", Name: "yy", Quantity: 5, ProductGroup: "FOOD", EntityID: models.EntityRestaurant},
+		{ItemID: "steak_250g", Name: "Dry-Aged Tomahawk (250g)", Quantity: 1, ProductGroup: "FOOD", EntityID: models.EntityRestaurant},
+		{ItemID: "pasta_bolognese", Name: "Wild Mushroom Tagliatelle", Quantity: 2, ProductGroup: "FOOD", EntityID: models.EntityRestaurant},
+		{ItemID: "restaurant_water", Name: "Still Water (500ml)", Quantity: 3, ProductGroup: "DRINKS", EntityID: models.EntityRestaurant},
+		{ItemID: "beer_pint_01", Name: "Craft IPA (Pint)", Quantity: 1, ProductGroup: "BAR", EntityID: models.EntityBar},
+	}
+
+	for _, it := range items {
+		if st, ok := aiStationFor(it); ok {
+			t.Errorf("non-exclusive/non-grill item %q (group=%q entity=%q) unexpectedly routed to station %q",
+				it.Name, it.ProductGroup, it.EntityID, st)
+		}
+	}
+
+	// Only EXCLUSIVE/STANDARD and GRILL items are eligible for KDS dispatch.
+	eligible := []models.OrderItem{
+		{ItemID: "exclusive_item_1", Name: "Special Jollof", Quantity: 1, ProductGroup: "STANDARD", EntityID: models.EntityID("EXCLUSIVE")},
+		{ItemID: "exclusive_nkwobi", Name: "Nkwobi", Quantity: 1, ProductGroup: "EXCLUSIVE", EntityID: models.EntityKitchen},
+		{ItemID: "bargrill_suya", Name: "Suya", Quantity: 2, ProductGroup: "GRILL", EntityID: models.EntityGrill},
+	}
+	for _, it := range eligible {
+		if _, ok := aiStationFor(it); !ok {
+			t.Errorf("KDS-eligible item %q (group=%q entity=%q) should route to KDS", it.Name, it.ProductGroup, it.EntityID)
+		}
+	}
+}

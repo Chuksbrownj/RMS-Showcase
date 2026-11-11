@@ -356,3 +356,42 @@ func TestDeliveryAddressUpdateRequiresHouseStreetAndLandmark(t *testing.T) {
 		t.Errorf("table label = %q, want full address and landmark", order.TableLabel)
 	}
 }
+
+func TestStagedDineInAndWalkInConfirmationWording(t *testing.T) {
+	dineIn := &models.MasterOrder{
+		OrderID:    "CB1VRS",
+		OrderType:  "DINE_IN",
+		TableLabel: "Table 01",
+		Total:      173.50,
+	}
+	dineMsg := stagedConfirmationMessage(dineIn)
+	if !strings.Contains(dineMsg, "#CB1VRS") ||
+		!strings.Contains(dineMsg, "has been received") ||
+		!strings.Contains(dineMsg, "Table 01") ||
+		!strings.Contains(dineMsg, "counter") {
+		t.Errorf("unexpected dine-in confirmation wording:\n%s", dineMsg)
+	}
+
+	walkIn := &models.MasterOrder{
+		OrderID:    "WK2200",
+		OrderType:  "WALK_IN",
+		TableLabel: "Takeout",
+		Total:      2500,
+	}
+	walkMsg := stagedConfirmationMessage(walkIn)
+	if !strings.Contains(walkMsg, "#WK2200") ||
+		!strings.Contains(walkMsg, "has been received") ||
+		!strings.Contains(walkMsg, "counter") {
+		t.Errorf("unexpected walk-in confirmation wording:\n%s", walkMsg)
+	}
+}
+
+func TestExtractDeliveryRecipientName(t *testing.T) {
+	got := extractDeliveryRecipientName("Delivery: Chinedu Okafor (08031234567) - 12B Admiralty Way, Lekki Phase 1, Landmark: Beside GTBank")
+	if got != "Chinedu Okafor" {
+		t.Errorf("extractDeliveryRecipientName = %q, want %q", got, "Chinedu Okafor")
+	}
+	if empty := extractDeliveryRecipientName("Delivery: 12B Admiralty Way, Lekki Phase 1, Landmark: Beside GTBank"); empty != "" {
+		t.Errorf("plain address without name prefix yielded %q, want empty", empty)
+	}
+}

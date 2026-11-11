@@ -61,6 +61,7 @@ func Open(path, passphrase string) (DB, error) {
 	// Single-writer mode; WAL for better concurrent reads.
 	pragmas := []string{
 		"PRAGMA journal_mode=WAL;",
+		"PRAGMA journal_size_limit = 67108864;", // Cap WAL file at 64MB so disk never fills up
 		"PRAGMA foreign_keys=ON;",
 		"PRAGMA synchronous=NORMAL;",
 		"PRAGMA busy_timeout=5000;",
@@ -80,6 +81,11 @@ func Open(path, passphrase string) (DB, error) {
 	}
 	if err := s.seed(); err != nil {
 		return nil, fmt.Errorf("database: seed: %w", err)
+	}
+	if enabled, _ := s.readSyncEnabledSetting(); enabled {
+		atomic.StoreInt32(&s.syncEnabled, 1)
+	} else {
+		atomic.StoreInt32(&s.syncEnabled, 0)
 	}
 
 	// Repair superadmin PIN hash if it's empty or invalid but pin_plain is set.
@@ -543,6 +549,11 @@ func (s *sqliteDB) migrate() error {
 	_, _ = s.db.Exec(`DROP TABLE IF EXISTS inventory`)
 	_, _ = s.db.Exec(`ALTER TABLE inventory_new RENAME TO inventory`)
 	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_inventory_product_group ON inventory(product_group)`)
+	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_inventory_workspace_id ON inventory(workspace_id)`)
+
+	// Backfill workspace_id on non-exclusive inventory rows so Bar & Grill and Restaurant stay strictly isolated
+	_, _ = s.db.Exec(`UPDATE inventory SET workspace_id = 'BAR_GRILL' WHERE (workspace_id = '' OR workspace_id IS NULL) AND product_group NOT IN ('STANDARD', 'EXCLUSIVE') AND entity_id != 'KITCHEN' AND (entity_id IN ('BAR', 'GRILL', 'BAR_GRILL') OR product_group IN ('BAR', 'GRILL'))`)
+	_, _ = s.db.Exec(`UPDATE inventory SET workspace_id = 'RESTAURANT' WHERE (workspace_id = '' OR workspace_id IS NULL) AND product_group NOT IN ('STANDARD', 'EXCLUSIVE') AND entity_id != 'KITCHEN' AND (entity_id = 'RESTAURANT' OR product_group IN ('FOOD', 'DRINKS'))`)
 
 	// ── Phase 3: Printers Migration ──────────────────────────────
 	_, _ = s.db.Exec(`
@@ -646,7 +657,9 @@ func (s *sqliteDB) migrate() error {
 			phone TEXT NOT NULL,
 			is_from_me INTEGER DEFAULT 0,
 			text TEXT DEFAULT '',
-			timestamp INTEGER DEFAULT 0		);
+			timestamp INTEGER DEFAULT 0,
+			media_url TEXT DEFAULT ''
+		);
 		-- What this guest has actually ordered.
 		--
 		-- A WhatsApp order carries no phone number, so the link is recovered from
@@ -662,9 +675,35 @@ func (s *sqliteDB) migrate() error {
 			linked_at INTEGER DEFAULT 0,
 			PRIMARY KEY (phone, order_id)
 		);
+
+		CREATE TABLE IF NOT EXISTS customer_profiles (
+			phone TEXT PRIMARY KEY,
+			customer_name TEXT DEFAULT '',
+			home_address TEXT DEFAULT '',
+			office_address TEXT DEFAULT '',
+			other_addresses_json TEXT DEFAULT '[]',
+			preferences_json TEXT DEFAULT '{}',
+			usual_order_json TEXT DEFAULT '{}',
+			last_order_json TEXT DEFAULT '{}',
+			order_count INTEGER DEFAULT 0,
+			updated_at INTEGER DEFAULT 0
+		);
+
+		CREATE TABLE IF NOT EXISTS order_feedback (
+			id TEXT PRIMARY KEY,
+			order_id TEXT NOT NULL,
+			phone TEXT NOT NULL,
+			rating INTEGER DEFAULT 0,
+			sentiment TEXT DEFAULT '',
+			comment TEXT DEFAULT '',
+			created_at INTEGER DEFAULT 0
+		);
+		CREATE INDEX IF NOT EXISTS idx_order_feedback_order ON order_feedback(order_id);
+		CREATE INDEX IF NOT EXISTS idx_order_feedback_phone ON order_feedback(phone);
 	`)
-	// Ensure jid column exists if table was created in an earlier schema version
+	// Ensure jid & media_url columns exist if tables were created in an earlier schema version
 	_, _ = s.db.Exec(`ALTER TABLE ai_conversations ADD COLUMN jid TEXT DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE ai_messages ADD COLUMN media_url TEXT DEFAULT ''`)
 	// Backfill any orphaned conversations from ai_messages
 	_, _ = s.db.Exec(`
 		INSERT OR IGNORE INTO ai_conversations (phone, customer_name, handling_state, last_message_text, last_message_at, updated_at)
@@ -797,19 +836,40 @@ func (s *sqliteDB) seed() error {
 		{"restaurant_softdrink", "RESTAURANT", "DRINKS", "Soft Drink (Can)", 60, "pcs", 12, "RES-005-SFT", 80, 400, "https://images.unsplash.com/photo-1624552184280-9e9a5a628bdc?w=400&auto=format&fit=crop&q=60", 0, "[]"},
 	}
 
-	for _, item := range seedItems {
-		recipe := item.recipeJSON
-		if recipe == "" {
-			recipe = "[]"
+	var invSeeded string
+	_ = s.db.QueryRow(`SELECT value FROM settings WHERE key = 'inventory_seeded'`).Scan(&invSeeded)
+	if invSeeded == "" {
+		var existingInvCount, invAuditCount int
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM inventory`).Scan(&existingInvCount)
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM audit_logs WHERE action IN ('INVENTORY_DELETED', 'INVENTORY_ADJUSTMENT')`).Scan(&invAuditCount)
+		if existingInvCount > 0 || invAuditCount > 0 {
+			_, _ = s.db.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('inventory_seeded', '1')`)
+			invSeeded = "1"
 		}
-		if _, err := s.db.Exec(`
-			INSERT OR IGNORE INTO inventory
-			(item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold, sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			item.id, item.entity, item.productGroup, item.name, item.quantity, item.unit, item.min, item.sku, item.costCents, item.sellCents, item.image, item.isRaw, recipe,
-		); err != nil {
-			log.Println("[DB] Inventory seed error for", item.name, ":", err)
+	}
+
+	if invSeeded == "" {
+		for _, item := range seedItems {
+			recipe := item.recipeJSON
+			if recipe == "" {
+				recipe = "[]"
+			}
+			wsID := ""
+			if item.entity == "BAR" || item.entity == "GRILL" || item.entity == "BAR_GRILL" || item.productGroup == "BAR" || item.productGroup == "GRILL" {
+				wsID = "BAR_GRILL"
+			} else if item.entity == "RESTAURANT" || item.productGroup == "FOOD" || item.productGroup == "DRINKS" {
+				wsID = "RESTAURANT"
+			}
+			if _, err := s.db.Exec(`
+				INSERT OR IGNORE INTO inventory
+				(item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold, sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json, workspace_id)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				item.id, item.entity, item.productGroup, item.name, item.quantity, item.unit, item.min, item.sku, item.costCents, item.sellCents, item.image, item.isRaw, recipe, wsID,
+			); err != nil {
+				log.Println("[DB] Inventory seed error for", item.name, ":", err)
+			}
 		}
+		_, _ = s.db.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('inventory_seeded', '1')`)
 	}
 
 	// Seed default settings if not already present
@@ -842,8 +902,8 @@ func (s *sqliteDB) seed() error {
 	s.db.Exec(`UPDATE settings SET value = REPLACE(value, 'Midnight Service Ltd', 'UJ Bar & Grill Ltd') WHERE value LIKE '%Midnight Service Ltd%'`)
 	s.db.Exec(`UPDATE settings SET value = REPLACE(value, 'Midnight Bank', 'Zenith Bank PLC') WHERE value LIKE '%Midnight Bank%'`)
 
-	// Enforce STANDARD product_group and KITCHEN entity for Exclusive items (e.g. Nkwobi, Peppersoup)
-	s.db.Exec(`UPDATE inventory SET product_group = 'STANDARD', entity_id = 'KITCHEN' WHERE entity_id = 'KITCHEN' OR item_id IN ('exclusive_nkwobi', 'exclusive_peppersoup') OR sku LIKE 'EXCL-%'`)
+	// Enforce STANDARD product_group and KITCHEN entity only for unscoped Exclusive items
+	s.db.Exec(`UPDATE inventory SET product_group = 'STANDARD', entity_id = 'KITCHEN' WHERE (workspace_id = '' OR workspace_id IS NULL) AND entity_id = 'KITCHEN'`)
 
 	// Restore soft drinks / water items to DRINKS if they were erroneously reverted to FOOD
 	s.db.Exec(`UPDATE inventory SET product_group = 'DRINKS' WHERE (name LIKE '%7UP%' OR name LIKE '%7up%' OR name = 'Soft Drink (Can)' OR name LIKE '%San Pellegrino%' OR name LIKE '%Still Water%') AND product_group = 'FOOD'`)
@@ -1496,7 +1556,8 @@ func (s *sqliteDB) cancelOrderLocked(orderID string, o *models.MasterOrder) erro
 func (s *sqliteDB) ListInventory() ([]models.InventoryRecord, error) {
 	rows, err := s.db.Query(`
 		SELECT item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold,
-		       sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json, last_restocked
+		       sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json,
+		       IFNULL(workspace_id, ''), IFNULL(last_restocked, '')
 		FROM inventory ORDER BY name`)
 	if err != nil {
 		return nil, err
@@ -1510,7 +1571,7 @@ func (s *sqliteDB) ListInventory() ([]models.InventoryRecord, error) {
 		if err := rows.Scan(
 			&item.ItemID, &item.EntityID, &item.ProductGroup, &item.Name, &item.Quantity, &item.Unit,
 			&item.LowStockThreshold, &item.SKU, &item.CostPriceCents,
-			&item.SellingPriceCents, &item.Image, &isRaw, &item.RecipeJSON, &item.LastRestocked,
+			&item.SellingPriceCents, &item.Image, &isRaw, &item.RecipeJSON, &item.WorkspaceID, &item.LastRestocked,
 		); err != nil {
 			return nil, err
 		}
@@ -1523,7 +1584,8 @@ func (s *sqliteDB) ListInventory() ([]models.InventoryRecord, error) {
 func (s *sqliteDB) ListInventoryByProductGroup(productGroup string) ([]models.InventoryRecord, error) {
 	rows, err := s.db.Query(`
 		SELECT item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold,
-		       sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json, last_restocked
+		       sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json,
+		       IFNULL(workspace_id, ''), IFNULL(last_restocked, '')
 		FROM inventory WHERE product_group = ? ORDER BY name`, productGroup)
 	if err != nil {
 		return nil, err
@@ -1537,7 +1599,7 @@ func (s *sqliteDB) ListInventoryByProductGroup(productGroup string) ([]models.In
 		if err := rows.Scan(
 			&item.ItemID, &item.EntityID, &item.ProductGroup, &item.Name, &item.Quantity, &item.Unit,
 			&item.LowStockThreshold, &item.SKU, &item.CostPriceCents,
-			&item.SellingPriceCents, &item.Image, &isRaw, &item.RecipeJSON, &item.LastRestocked,
+			&item.SellingPriceCents, &item.Image, &isRaw, &item.RecipeJSON, &item.WorkspaceID, &item.LastRestocked,
 		); err != nil {
 			return nil, err
 		}
@@ -1556,34 +1618,64 @@ func (s *sqliteDB) ListInventoryScoped(scopeWorkspace string, isKitchen bool) ([
 		// Global scope: return all inventory
 		query = `
 			SELECT item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold,
-			       sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json, last_restocked
+			       sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json,
+			       IFNULL(workspace_id, ''), IFNULL(last_restocked, '')
 			FROM inventory ORDER BY name`
 	} else if isKitchen {
 		// Kitchen scope: return EXCLUSIVE / STANDARD items + items from both workspaces
 		query = `
 			SELECT item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold,
-			       sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json, last_restocked
+			       sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json,
+			       IFNULL(workspace_id, ''), IFNULL(last_restocked, '')
 			FROM inventory
 			WHERE product_group = 'STANDARD' OR product_group = 'EXCLUSIVE' OR workspace_id = ? OR workspace_id = ''
 			ORDER BY name`
 		args = append(args, scopeWorkspace)
-	} else {
-		// Workspace scope: return items from assigned workspace + EXCLUSIVE / STANDARD + RAW_INGREDIENTS
+	} else if scopeWorkspace == string(models.WorkspaceRestaurant) {
+		// Restaurant workspace scope: strictly Restaurant items + shared (unscoped) Exclusive/Standard items
 		query = `
 			SELECT item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold,
-			       sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json, last_restocked
+			       sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json,
+			       IFNULL(workspace_id, ''), IFNULL(last_restocked, '')
 			FROM inventory
-			WHERE product_group IN (?, ?, ?, 'STANDARD', 'EXCLUSIVE') OR entity_id = 'KITCHEN' OR sku LIKE 'EXCL-%'
+			WHERE workspace_id = 'RESTAURANT'
+			   OR (
+			     (workspace_id = '' OR workspace_id IS NULL)
+			     AND (
+			       product_group IN ('STANDARD', 'EXCLUSIVE')
+			       OR entity_id = 'KITCHEN'
+			       OR (entity_id = 'RESTAURANT' AND product_group IN ('FOOD', 'DRINKS', 'RAW_INGREDIENTS'))
+			       OR (entity_id NOT IN ('BAR', 'GRILL', 'BAR_GRILL') AND product_group IN ('FOOD', 'DRINKS'))
+			     )
+			   )
 			ORDER BY name`
-		// Map workspace to product group
-		if scopeWorkspace == string(models.WorkspaceRestaurant) {
-			args = append(args, string(models.ProductGroupFood), string(models.ProductGroupDrinks), string(models.ProductGroupRawIngredients))
-		} else if scopeWorkspace == string(models.WorkspaceBarGrill) {
-			args = append(args, string(models.ProductGroupBar), string(models.ProductGroupGrill), string(models.ProductGroupRawIngredients))
-		} else {
-			// Fallback: return all non-exclusive items if unknown workspace
-			args = append(args, '%', '%', '%')
-		}
+	} else if scopeWorkspace == string(models.WorkspaceBarGrill) {
+		// Bar & Grill workspace scope: strictly Bar & Grill items + shared (unscoped) Exclusive/Standard items
+		query = `
+			SELECT item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold,
+			       sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json,
+			       IFNULL(workspace_id, ''), IFNULL(last_restocked, '')
+			FROM inventory
+			WHERE workspace_id = 'BAR_GRILL'
+			   OR (
+			     (workspace_id = '' OR workspace_id IS NULL)
+			     AND (
+			       product_group IN ('STANDARD', 'EXCLUSIVE')
+			       OR entity_id = 'KITCHEN'
+			       OR (entity_id IN ('BAR', 'GRILL', 'BAR_GRILL') AND product_group IN ('BAR', 'GRILL', 'DRINKS', 'RAW_INGREDIENTS'))
+			       OR (entity_id != 'RESTAURANT' AND product_group IN ('BAR', 'GRILL'))
+			     )
+			   )
+			ORDER BY name`
+	} else {
+		query = `
+			SELECT item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold,
+			       sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json,
+			       IFNULL(workspace_id, ''), IFNULL(last_restocked, '')
+			FROM inventory
+			WHERE workspace_id = ? OR workspace_id = ''
+			ORDER BY name`
+		args = append(args, scopeWorkspace)
 	}
 
 	rows, err := s.db.Query(query, args...)
@@ -1599,7 +1691,7 @@ func (s *sqliteDB) ListInventoryScoped(scopeWorkspace string, isKitchen bool) ([
 		if err := rows.Scan(
 			&item.ItemID, &item.EntityID, &item.ProductGroup, &item.Name, &item.Quantity, &item.Unit,
 			&item.LowStockThreshold, &item.SKU, &item.CostPriceCents,
-			&item.SellingPriceCents, &item.Image, &isRaw, &item.RecipeJSON, &item.LastRestocked,
+			&item.SellingPriceCents, &item.Image, &isRaw, &item.RecipeJSON, &item.WorkspaceID, &item.LastRestocked,
 		); err != nil {
 			return nil, err
 		}
@@ -1628,6 +1720,17 @@ func (s *sqliteDB) UpsertInventory(item models.InventoryRecord) error {
 	}
 	if item.CostPriceCents <= 0 && item.SellingPriceCents > 0 {
 		item.CostPriceCents = int64(float64(item.SellingPriceCents) * 0.5)
+	}
+
+	// Normalize workspace_id so workspace-specific items never leak across workspaces
+	if item.WorkspaceID != string(models.WorkspaceRestaurant) && item.WorkspaceID != string(models.WorkspaceBarGrill) {
+		if item.ProductGroup == models.ProductGroupStandard || string(item.ProductGroup) == "EXCLUSIVE" || item.EntityID == "KITCHEN" || item.EntityID == "EXCLUSIVE" {
+			item.WorkspaceID = ""
+		} else if item.EntityID == "BAR" || item.EntityID == "GRILL" || item.EntityID == "BAR_GRILL" || item.ProductGroup == models.ProductGroupBar || item.ProductGroup == models.ProductGroupGrill {
+			item.WorkspaceID = string(models.WorkspaceBarGrill)
+		} else if item.EntityID == "RESTAURANT" || item.ProductGroup == models.ProductGroupFood || item.ProductGroup == models.ProductGroupDrinks {
+			item.WorkspaceID = string(models.WorkspaceRestaurant)
+		}
 	}
 
 	item.LastRestocked = time.Now().Format(time.RFC3339)
@@ -2041,7 +2144,7 @@ func (s *sqliteDB) GetSettingsScoped(scopeWorkspace string) (map[string]interfac
 	} else {
 		sw = make(map[string]interface{})
 	}
-	for _, ws := range []string{"RESTAURANT", "BAR_GRILL"} {
+	for _, ws := range []string{"RESTAURANT", "BAR_GRILL", "WHATSAPP"} {
 		var wsMap map[string]interface{}
 		if existingWs, okExisting := sw[ws].(map[string]interface{}); okExisting {
 			wsMap = existingWs
@@ -2067,23 +2170,28 @@ func (s *sqliteDB) GetSettingsScoped(scopeWorkspace string) (map[string]interfac
 		if bdVal, okBd := result[ws+".bankDetails"]; okBd {
 			wsMap["bankDetails"] = bdVal
 		}
+		ensureBankDetails := func() map[string]interface{} {
+			if bd, ok := wsMap["bankDetails"].(map[string]interface{}); ok {
+				return bd
+			}
+			bd := make(map[string]interface{})
+			wsMap["bankDetails"] = bd
+			return bd
+		}
 		if accNum, okNum := result[ws+".account_number"]; okNum {
 			wsMap["accountNumber"] = accNum
-			if bd, ok := wsMap["bankDetails"].(map[string]interface{}); ok {
-				bd["accountNumber"] = accNum
-			}
+			ensureBankDetails()["accountNumber"] = accNum
 		}
 		if bName, okName := result[ws+".bank_name"]; okName {
 			wsMap["bankName"] = bName
-			if bd, ok := wsMap["bankDetails"].(map[string]interface{}); ok {
-				bd["bankName"] = bName
-			}
+			ensureBankDetails()["bankName"] = bName
 		}
 		if accName, okAccName := result[ws+".account_name"]; okAccName {
 			wsMap["accountName"] = accName
-			if bd, ok := wsMap["bankDetails"].(map[string]interface{}); ok {
-				bd["accountName"] = accName
-			}
+			ensureBankDetails()["accountName"] = accName
+		}
+		if bName, okBn := result[ws+".businessName"]; okBn {
+			wsMap["businessName"] = bName
 		}
 		if bName, okBn := result[ws+".business_name"]; okBn {
 			wsMap["businessName"] = bName
@@ -2094,8 +2202,15 @@ func (s *sqliteDB) GetSettingsScoped(scopeWorkspace string) (map[string]interfac
 		if em, okEm := result[ws+".email"]; okEm {
 			wsMap["email"] = em
 		}
-		if logo, okLogo := result[ws+".business_logo"]; okLogo {
+		if logo, okLogo := result[ws+".businessLogo"]; okLogo {
 			wsMap["businessLogo"] = logo
+		}
+		if logo, okLogo := result[ws+".business_logo"]; okLogo {
+			if logoStr, okStr := logo.(string); !okStr || logoStr != "" {
+				wsMap["businessLogo"] = logo
+			} else if existingLogo, _ := wsMap["businessLogo"].(string); existingLogo == "" {
+				wsMap["businessLogo"] = logo
+			}
 		}
 		if ecVal, okEc := result[ws+".extraChargesConfig"]; okEc {
 			wsMap["extraChargesConfig"] = ecVal
@@ -2103,6 +2218,11 @@ func (s *sqliteDB) GetSettingsScoped(scopeWorkspace string) (map[string]interfac
 		sw[ws] = wsMap
 	}
 	result["settingsByWorkspace"] = sw
+	syncEnabled := s.IsSyncEnabled()
+	result["cloud_sync_enabled"] = syncEnabled
+	if gMap, ok := result["global"].(map[string]interface{}); ok {
+		gMap["cloud_sync_enabled"] = syncEnabled
+	}
 
 	log.Printf("[DB] GetSettingsScoped: scope=%q, total=%d keys (%d workspace overrides)", scopeWorkspace, len(result), len(wsOverrides))
 	return result, nil
@@ -2133,16 +2253,48 @@ func (s *sqliteDB) UpdateSettingsScoped(scopeWorkspace string, settings map[stri
 	}
 
 	// 1. Save top-level settings keys first (excluding container keys)
+	syncEnabled := s.IsSyncEnabled()
+	explicitKeys := make(map[string]bool, len(settings))
 	for k, v := range settings {
-		if k == "settingsByWorkspace" || k == "workspaces" {
+		if k == "settingsByWorkspace" || k == "workspaces" || k == "cloud_sync_enabled" {
 			continue
+		}
+		if k == "global" {
+			if gMap, ok := v.(map[string]interface{}); ok {
+				gMap["cloud_sync_enabled"] = syncEnabled
+			}
 		}
 		storageKey := k
 		if scopeWorkspace != "" && workspaceSpecificKeys[k] {
 			storageKey = scopeWorkspace + "." + k
 		}
+		explicitKeys[storageKey] = true
 		if err := saveKey(storageKey, v); err != nil {
 			return err
+		}
+		// Keep camelCase/snake_case workspace profile aliases synchronized so a stale
+		// sibling key (such as WS.business_logo == "") never shadows an updated value.
+		if dot := strings.IndexByte(storageKey, '.'); dot > 0 {
+			wsPrefix := storageKey[:dot]
+			baseKey := storageKey[dot+1:]
+			switch baseKey {
+			case "business_logo":
+				if _, has := settings[wsPrefix+".businessLogo"]; !has {
+					_ = saveKey(wsPrefix+".businessLogo", v)
+				}
+			case "businessLogo":
+				if _, has := settings[wsPrefix+".business_logo"]; !has {
+					_ = saveKey(wsPrefix+".business_logo", v)
+				}
+			case "business_name":
+				if _, has := settings[wsPrefix+".businessName"]; !has {
+					_ = saveKey(wsPrefix+".businessName", v)
+				}
+			case "businessName":
+				if _, has := settings[wsPrefix+".business_name"]; !has {
+					_ = saveKey(wsPrefix+".business_name", v)
+				}
+			}
 		}
 	}
 
@@ -2162,6 +2314,20 @@ func (s *sqliteDB) UpdateSettingsScoped(scopeWorkspace string, settings map[stri
 						if workspaceSpecificKeys[prop] {
 							if err := saveKey(wsKey+"."+prop, propVal); err != nil {
 								return err
+							}
+							switch prop {
+							case "businessLogo":
+								if !explicitKeys[wsKey+".business_logo"] {
+									if err := saveKey(wsKey+".business_logo", propVal); err != nil {
+										return err
+									}
+								}
+							case "businessName":
+								if !explicitKeys[wsKey+".business_name"] {
+									if err := saveKey(wsKey+".business_name", propVal); err != nil {
+										return err
+									}
+								}
 							}
 						}
 					}
@@ -2972,6 +3138,9 @@ func (s *sqliteDB) updateStaffLocked(userID string, payload models.UpdateStaffPa
 	}
 	if payload.FingerprintID != nil {
 		cols = append(cols, col{"fingerprint_id", *payload.FingerprintID})
+		if *payload.FingerprintID == 0 && payload.FingerprintTemplate == "" {
+			cols = append(cols, col{"fingerprint_template", ""})
+		}
 	}
 	if payload.FingerprintTemplate != "" {
 		cols = append(cols, col{"fingerprint_template", payload.FingerprintTemplate})
@@ -4595,11 +4764,11 @@ func (s *sqliteDB) WipeLocalOperationalData() error {
 	_, _ = tx.Exec("DELETE FROM notification_reads;")
 	_, _ = tx.Exec("UPDATE tables SET status = 'AVAILABLE';")
 	_, _ = tx.Exec("DELETE FROM ai_conversation_orders;")
-	_, _ = tx.Exec("UPDATE ai_conversations SET linked_order_id = '', needs_handover = 0, handover_reason = '', handover_at = 0;")
+	_, _ = tx.Exec("UPDATE ai_conversations SET linked_order_id = '', staged_order_id = '', order_stage = '', receipt_url = '', needs_handover = 0, handover_reason = '', handover_at = 0;")
 	_, _ = tx.Exec("DELETE FROM sync_queue;")
 	_, _ = tx.Exec("DELETE FROM settings WHERE key LIKE 'register_shift_state_%';")
 
-	for _, ws := range []string{"RESTAURANT", "BAR_GRILL"} {
+	for _, ws := range []string{"RESTAURANT", "BAR_GRILL", "WHATSAPP"} {
 		closedRegisterState := fmt.Sprintf(`{"workspace_id":"%s","status":"CLOSED","opening_float":0,"float_set_manually":false,"opened_at":0}`, ws)
 		_ = writeRawSettingWithSyncTx(tx, fmt.Sprintf("register_shift_state_%s", ws), closedRegisterState)
 	}
@@ -4688,7 +4857,7 @@ func (s *sqliteDB) WipeWorkspaceData(workspaceID string) error {
 
 	// 11. Clean up AI conversation order linkages & handovers for deleted orders
 	_, _ = tx.Exec("DELETE FROM ai_conversation_orders WHERE UPPER(workspace_id) = ? OR workspace_id IS NULL OR TRIM(workspace_id) = '' OR order_id NOT IN (SELECT order_id FROM orders)", wsUpper)
-	_, _ = tx.Exec("UPDATE ai_conversations SET linked_order_id = '', needs_handover = 0, handover_reason = '', handover_at = 0 WHERE UPPER(workspace_id) = ? OR (linked_order_id != '' AND linked_order_id NOT IN (SELECT order_id FROM orders))", wsUpper)
+	_, _ = tx.Exec("UPDATE ai_conversations SET linked_order_id = '', staged_order_id = '', order_stage = '', receipt_url = '', needs_handover = 0, handover_reason = '', handover_at = 0 WHERE UPPER(workspace_id) = ? OR (linked_order_id != '' AND linked_order_id NOT IN (SELECT order_id FROM orders)) OR (staged_order_id != '' AND staged_order_id NOT IN (SELECT order_id FROM orders))", wsUpper)
 
 	// 12. Clear stale sync_queue entries for this workspace (and orphaned operational rows) BEFORE queuing clean settings
 	_, _ = tx.Exec(`DELETE FROM sync_queue WHERE payload LIKE ?`, "%"+wsUpper+"%")
@@ -5607,9 +5776,8 @@ func (s *sqliteDB) ListShiftsWithLateness(scopeWorkspace string, fromUnix, toUni
 		       sh.lateness_mins, sh.is_late, sh.shift_label, sh.scheduled_start, sh.scheduled_end, sh.early_leave_mins, sh.is_early_leave,
 		       COALESCE(sh.manual_override, 0), COALESCE(sh.override_reason, ''), COALESCE(sh.override_by, '')
 		FROM shifts sh
-		JOIN staff st ON st.id = sh.staff_id
-		WHERE (sh.lateness_mins > 0 OR sh.early_leave_mins > 0 OR sh.manual_override = 1)
-		  AND sh.clock_in_time >= ? AND sh.clock_in_time <= ?`
+		LEFT JOIN staff st ON st.id = sh.staff_id
+		WHERE sh.clock_in_time >= ? AND sh.clock_in_time <= ?`
 	args := []any{fromUnix, toUnix}
 
 	if scopeWorkspace != "" {
@@ -5655,6 +5823,70 @@ func (s *sqliteDB) ListShiftsWithLateness(scopeWorkspace string, fromUnix, toUni
 		out = append(out, sh)
 	}
 	return out, rows.Err()
+}
+
+func (s *sqliteDB) ListAvailableShiftMonths(scopeWorkspace string) ([]string, error) {
+	query := `
+		SELECT DISTINCT strftime('%Y-%m', datetime(sh.clock_in_time, 'unixepoch', 'localtime')) AS ym
+		FROM shifts sh
+		LEFT JOIN staff st ON st.id = sh.staff_id
+		WHERE sh.clock_in_time > 0`
+	args := []any{}
+	if scopeWorkspace != "" {
+		query += ` AND (st.workspace_id = ? OR st.workspace_id = '' OR st.workspace_id IS NULL)`
+		args = append(args, scopeWorkspace)
+	}
+	query += ` ORDER BY ym DESC`
+
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var months []string
+	for rows.Next() {
+		var ym sql.NullString
+		if err := rows.Scan(&ym); err == nil && ym.Valid && ym.String != "" {
+			months = append(months, ym.String)
+		}
+	}
+	return months, rows.Err()
+}
+
+func (s *sqliteDB) DeleteShiftRecord(shiftID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	_, err := s.db.Exec(`DELETE FROM shifts WHERE id = ?`, shiftID)
+	return err
+}
+
+func (s *sqliteDB) DeleteShiftsInPeriod(scopeWorkspace string, fromUnix, toUnix int64, staffID string, closedOnly bool) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	query := `DELETE FROM shifts WHERE clock_in_time >= ? AND clock_in_time <= ?`
+	args := []any{fromUnix, toUnix}
+
+	if staffID != "" {
+		query += ` AND staff_id = ?`
+		args = append(args, staffID)
+	}
+	if closedOnly {
+		query += ` AND (status = 'CLOSED' OR clock_out_time IS NOT NULL)`
+	}
+	if scopeWorkspace != "" {
+		query += ` AND staff_id IN (SELECT id FROM staff WHERE workspace_id = ? OR workspace_id = '' OR workspace_id IS NULL)`
+		args = append(args, scopeWorkspace)
+	}
+
+	res, err := s.db.Exec(query, args...)
+	if err != nil {
+		return 0, err
+	}
+	affected, _ := res.RowsAffected()
+	return affected, nil
 }
 
 func (s *sqliteDB) CloseShift(shiftID string, clockOutTime time.Time, earlyLeaveMins int, isEarlyLeave bool) error {
@@ -5742,7 +5974,7 @@ func (s *sqliteDB) GetInventoryItem(itemID string) (*models.InventoryRecord, err
 	err := s.db.QueryRow(`
 		SELECT item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold,
 			sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json,
-			workspace_id, last_restocked
+			IFNULL(workspace_id, ''), IFNULL(last_restocked, '')
 		FROM inventory WHERE item_id = ?`, itemID).Scan(
 		&item.ItemID, &item.EntityID, &item.ProductGroup, &item.Name, &item.Quantity, &item.Unit,
 		&item.LowStockThreshold, &item.SKU, &item.CostPriceCents, &item.SellingPriceCents,

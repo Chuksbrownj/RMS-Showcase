@@ -92,6 +92,7 @@ type MasterOrder struct {
 	ExtraChargesTotal float64       `json:"extra_charges_total,omitempty"`
 	Total             float64       `json:"total"`
 	Status            OrderStatus   `json:"status"`
+	IsPaid            bool          `json:"is_paid,omitempty"`
 	ServerNotes       string      `json:"server_notes,omitempty"`
 	InventoryDeducted bool        `json:"inventory_deducted,omitempty"`
 	CreatedAt         time.Time   `json:"created_at"`

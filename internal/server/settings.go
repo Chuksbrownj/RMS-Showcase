@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/gofiber/fiber/v2"
 
@@ -18,8 +19,9 @@ import (
 )
 
 type SettingsHandler struct {
-	db  database.DB
-	hub *wshub.Hub
+	db      database.DB
+	hub     *wshub.Hub
+	writeMu sync.Mutex
 }
 
 func NewSettingsHandler(db database.DB, hub *wshub.Hub) *SettingsHandler {
@@ -159,7 +161,9 @@ func (h *SettingsHandler) UpdateSettings(c *fiber.Ctx) error {
 		scopeWorkspace = scope.WorkspaceScope
 	}
 
-	// Fetch current settings BEFORE updating to compare what actually changed
+	// Serialize read-merge-write across concurrent Settings PUTs so rapid updates
+	// (e.g. logo drop + Save Changes) cannot interleave stale settingsByWorkspace blobs.
+	h.writeMu.Lock()
 	currentSettings, _ := h.db.GetSettingsScoped(scopeWorkspace)
 
 	// Merge settingsByWorkspace if present to prevent race conditions
@@ -190,8 +194,10 @@ func (h *SettingsHandler) UpdateSettings(c *fiber.Ctx) error {
 		payload["settingsByWorkspace"] = existing
 	}
 
-	if err := h.db.UpdateSettingsScoped(scopeWorkspace, payload); err != nil {
-		log.Printf("[ERROR] UpdateSettingsScoped failed: %v", err)
+	updateErr := h.db.UpdateSettingsScoped(scopeWorkspace, payload)
+	h.writeMu.Unlock()
+	if updateErr != nil {
+		log.Printf("[ERROR] UpdateSettingsScoped failed: %v", updateErr)
 		return fiber.NewError(fiber.StatusInternalServerError, "failed to update settings")
 	}
 
@@ -296,6 +302,13 @@ func (h *SettingsHandler) SetCloudSyncStatus(c *fiber.Ctx) error {
 		go func() {
 			_ = h.db.TriggerImmediateSync()
 		}()
+	}
+
+	if h.hub != nil {
+		h.hub.BroadcastSettingsUpdated(map[string]interface{}{
+			"cloud_sync_enabled": req.Enabled,
+			"workspace_id":       "",
+		})
 	}
 
 	return c.JSON(fiber.Map{

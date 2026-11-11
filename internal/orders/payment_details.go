@@ -71,6 +71,7 @@ func paymentDetailsForWorkspace(db database.DB, workspaceID string) PaymentDetai
 		return out
 	}
 
+	wsClean := strings.ToUpper(strings.TrimSpace(workspaceID))
 	settings, err := db.GetSettingsScoped(workspaceID)
 	if err != nil {
 		return out
@@ -82,28 +83,49 @@ func paymentDetailsForWorkspace(db database.DB, workspaceID string) PaymentDetai
 	out.AccountName = pick(settings["account_name"])
 	out.AccountNumber = pick(settings["account_number"])
 
+	// Check flat workspace-prefixed keys (e.g. WHATSAPP.bank_name or whatsapp.bank_name)
+	if !out.Configured() {
+		for _, prefix := range []string{wsClean + ".", strings.ToLower(wsClean) + ".", wsClean + "_", strings.ToLower(wsClean) + "_"} {
+			if b := pick(settings[prefix+"bank_name"]); b != "" && out.BankName == "" {
+				out.BankName = b
+			}
+			if a := pick(settings[prefix+"account_name"]); a != "" && out.AccountName == "" {
+				out.AccountName = a
+			}
+			if num := pick(settings[prefix+"account_number"]); num != "" && out.AccountNumber == "" {
+				out.AccountNumber = num
+			}
+		}
+	}
+
 	// Nested blob, used when the flat keys are absent.
 	if blob, ok := settings["settingsByWorkspace"].(map[string]interface{}); ok {
-		if wsBlob, ok := blob[workspaceID].(map[string]interface{}); ok {
-			if details, ok := wsBlob["bankDetails"].(map[string]interface{}); ok {
+		// Try exact key, uppercase, or lowercase
+		for _, key := range []string{workspaceID, wsClean, strings.ToLower(wsClean)} {
+			if wsBlob, ok := blob[key].(map[string]interface{}); ok {
+				if details, ok := wsBlob["bankDetails"].(map[string]interface{}); ok {
+					if out.BankName == "" {
+						out.BankName = asString(details["bankName"])
+					}
+					if out.AccountName == "" {
+						out.AccountName = asString(details["accountName"])
+					}
+					if out.AccountNumber == "" {
+						out.AccountNumber = asString(details["accountNumber"])
+					}
+				}
 				if out.BankName == "" {
-					out.BankName = asString(details["bankName"])
+					out.BankName = asString(wsBlob["bank_name"])
 				}
 				if out.AccountName == "" {
-					out.AccountName = asString(details["accountName"])
+					out.AccountName = asString(wsBlob["account_name"])
 				}
 				if out.AccountNumber == "" {
-					out.AccountNumber = asString(details["accountNumber"])
+					out.AccountNumber = asString(wsBlob["account_number"])
 				}
-			}
-			if out.BankName == "" {
-				out.BankName = asString(wsBlob["bank_name"])
-			}
-			if out.AccountName == "" {
-				out.AccountName = asString(wsBlob["account_name"])
-			}
-			if out.AccountNumber == "" {
-				out.AccountNumber = asString(wsBlob["account_number"])
+				if out.Configured() {
+					break
+				}
 			}
 		}
 	}
@@ -112,6 +134,39 @@ func paymentDetailsForWorkspace(db database.DB, workspaceID string) PaymentDetai
 	if !out.Configured() {
 		global, gErr := db.GetSettingsScoped("")
 		if gErr == nil {
+			// If looking for WHATSAPP, also check flat whatsapp keys in global settings
+			if wsClean == "WHATSAPP" {
+				for _, prefix := range []string{"whatsapp.", "WHATSAPP.", "whatsapp_", "WHATSAPP_"} {
+					if b := pick(global[prefix+"bank_name"]); b != "" && out.BankName == "" {
+						out.BankName = b
+					}
+					if a := pick(global[prefix+"account_name"]); a != "" && out.AccountName == "" {
+						out.AccountName = a
+					}
+					if num := pick(global[prefix+"account_number"]); num != "" && out.AccountNumber == "" {
+						out.AccountNumber = num
+					}
+				}
+				// Also check settingsByWorkspace in global settings
+				if gBlob, ok := global["settingsByWorkspace"].(map[string]interface{}); ok {
+					for _, key := range []string{"WHATSAPP", "whatsapp"} {
+						if wsBlob, ok := gBlob[key].(map[string]interface{}); ok {
+							if details, ok := wsBlob["bankDetails"].(map[string]interface{}); ok {
+								if out.BankName == "" {
+									out.BankName = asString(details["bankName"])
+								}
+								if out.AccountName == "" {
+									out.AccountName = asString(details["accountName"])
+								}
+								if out.AccountNumber == "" {
+									out.AccountNumber = asString(details["accountNumber"])
+								}
+							}
+						}
+					}
+				}
+			}
+
 			if out.BankName == "" {
 				out.BankName = asString(global["bank_name"])
 			}

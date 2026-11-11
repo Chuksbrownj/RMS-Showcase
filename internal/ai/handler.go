@@ -13,7 +13,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -36,6 +38,8 @@ const bridgeSessionID = "default_restaurant_line"
 // the AI watchdog silently died on 2026-10-02.
 var bridgeClient = &http.Client{Timeout: 50 * time.Second}
 
+var recentCasualAckReplies sync.Map
+
 type OrderBridge interface {
 	DispatchAIOrderToKitchen(order *models.MasterOrder)
 	AnnounceOrderChanged(order *models.MasterOrder, reason string)
@@ -57,6 +61,9 @@ func NewAIHandler(db database.DB, hubs ...*wshub.Hub) *AIHandler {
 	h := &AIHandler{db: db}
 	if len(hubs) > 0 {
 		h.hub = hubs[0]
+	}
+	if db != nil {
+		h.StartStaleOrderWatcher(1 * time.Minute)
 	}
 	return h
 }
@@ -169,11 +176,11 @@ func (h *AIHandler) linkOrdersInMessage(phone, text string) {
 			if _, err := h.db.RawDB().Exec(`
 				UPDATE ai_conversations
 				SET linked_order_id = ?,
-				    staged_order_id = CASE WHEN COALESCE(staged_order_id, '') = '' THEN ? ELSE staged_order_id END,
-				    order_stage = CASE WHEN COALESCE(staged_order_id, '') = '' OR COALESCE(order_stage, '') = '' OR order_stage = 'CONFIRMED' THEN 'AWAITING_CHARGES' ELSE order_stage END,
+				    order_stage = CASE WHEN COALESCE(staged_order_id, '') != ? OR COALESCE(order_stage, '') = '' OR order_stage = 'CONFIRMED' THEN 'AWAITING_CHARGES' ELSE order_stage END,
+				    staged_order_id = ?,
 				    workspace_id = CASE WHEN COALESCE(workspace_id, '') = '' AND ? != '' THEN ? ELSE workspace_id END,
 				    updated_at = unixepoch()
-				WHERE phone = ?`, orderID, orderID, workspace, workspace, phone); err != nil {
+				WHERE phone = ?`, orderID, orderID, orderID, workspace, workspace, phone); err != nil {
 				log.Printf("[AI] linkOrdersInMessage staged pointer update %s: %v", phone, err)
 			}
 		} else {
@@ -388,6 +395,21 @@ func (h *AIHandler) HandleIncomingMessage(c *fiber.Ctx) error {
 		log.Printf("[AI] HandleIncomingMessage: state lookup failed for %s: %v", phone, err)
 	}
 
+	// Detect and process customer name change requests or introductions
+	if newName, changed, _ := DetectAndProcessNameChange(h.db, phone, req.Text); changed {
+		log.Printf("[AI] customer %s updated name to %q", phone, newName)
+		if h.hub != nil {
+			h.hub.BroadcastNotification(models.Notification{
+				ID:            fmt.Sprintf("name_change_%d", time.Now().UnixNano()),
+				Type:          "customer_update",
+				Message:       fmt.Sprintf("Customer %s updated their name to %s", phone, newName),
+				TargetID:      phone,
+				ActionContext: "view_ai",
+				Severity:      "INFO",
+			}, "")
+		}
+	}
+
 	var mediaURL string
 	if req.Media != nil && req.Media.Base64 != "" {
 		mediaURL = saveIncomingReceipt(req.Media)
@@ -395,10 +417,112 @@ func (h *AIHandler) HandleIncomingMessage(c *fiber.Ctx) error {
 
 	// Check if this conversation is awaiting payment receipt
 	var stagedOrderID, orderStage string
-	_ = h.db.RawDB().QueryRow("SELECT staged_order_id, order_stage FROM ai_conversations WHERE phone = ?", phone).Scan(&stagedOrderID, &orderStage)
-	if mediaURL != "" && stagedOrderID != "" && (orderStage == "AWAITING_PAYMENT" || orderStage == "AWAITING_CHARGES" || orderStage == "") {
+	_ = h.db.RawDB().QueryRow("SELECT COALESCE(staged_order_id, ''), COALESCE(order_stage, '') FROM ai_conversations WHERE phone = ?", phone).Scan(&stagedOrderID, &orderStage)
+	isReceiptMedia := mediaURL != "" && req.Media != nil &&
+		!strings.HasPrefix(strings.ToLower(strings.TrimSpace(req.Media.MimeType)), "audio/") &&
+		!strings.HasPrefix(strings.ToLower(strings.TrimSpace(req.Media.MimeType)), "video/")
+	ackPaymentScreenshot := false
+	casualAckReply := ""
+	casualAckStage := ""
+	if isReceiptMedia && stagedOrderID != "" && (orderStage == "AWAITING_PAYMENT" || orderStage == "AWAITING_CHARGES" || orderStage == "PAYMENT_SUBMITTED" || orderStage == "") {
 		_, _ = h.db.RawDB().Exec("UPDATE ai_conversations SET order_stage = 'PAYMENT_SUBMITTED', receipt_url = ?, updated_at = unixepoch() WHERE phone = ?", mediaURL, phone)
 		state = "STAFF_HANDLING" // Bridge will not forward to AI agent
+		ackPaymentScreenshot = true
+	} else if stagedOrderID != "" && (orderStage == "AWAITING_PAYMENT" || orderStage == "PAYMENT_SUBMITTED") && isShortPaymentClaimText(req.Text) {
+		// Keep short payment-claim texts ("Done", "Sent", "I have paid") out of the AI loop
+		// while staff are verifying payment, so the AI never assumes the order is served.
+		state = "STAFF_HANDLING"
+		if orderStage == "PAYMENT_SUBMITTED" {
+			ackPaymentScreenshot = true
+		}
+	}
+
+	// 1-Hour Stale Unconfirmed Order Auto-Cancellation Check:
+	// If an order from the AI is ~1 hour old and payment has not been confirmed, cancel it.
+	if stagedOrderID != "" && orderStage != "CONFIRMED" && orderStage != "CANCELLED" && orderStage != "DELIVERED" {
+		var orderCreatedAt string
+		var orderStatus string
+		var txCount int
+		if err := h.db.RawDB().QueryRow(`SELECT COALESCE(created_at, ''), COALESCE(status, 'PENDING') FROM orders WHERE order_id = ?`, stagedOrderID).Scan(&orderCreatedAt, &orderStatus); err == nil {
+			_ = h.db.RawDB().QueryRow(`SELECT COUNT(*) FROM transactions WHERE order_id = ?`, stagedOrderID).Scan(&txCount)
+			if txCount == 0 && orderStatus != "PAID" && orderStatus != string(models.OrderStatusCancelled) {
+				var diffSeconds int64
+				_ = h.db.RawDB().QueryRow(`SELECT (strftime('%s', 'now') - strftime('%s', ?))`, orderCreatedAt).Scan(&diffSeconds)
+				if diffSeconds >= 3600 {
+					_ = h.db.CancelOrder(stagedOrderID)
+					_, _ = h.db.RawDB().Exec("UPDATE ai_conversations SET staged_order_id = '', order_stage = 'CANCELLED', receipt_url = '', updated_at = unixepoch() WHERE phone = ?", phone)
+					_, _ = h.db.RawDB().Exec("UPDATE ai_conversation_orders SET status = 'CANCELLED' WHERE order_id = ?", stagedOrderID)
+					stagedOrderID = ""
+					orderStage = "CANCELLED"
+					log.Printf("[AI] Auto-expired unconfirmed order > 1 hour old for %s on incoming message", phone)
+				}
+			}
+		}
+	}
+
+	lowerIncomingText := strings.ToLower(strings.TrimSpace(req.Text))
+	if stagedOrderID != "" && (orderStage == "AWAITING_CHARGES" || orderStage == "AWAITING_PAYMENT") &&
+		(lowerIncomingText == "cancel" || lowerIncomingText == "cancel order" || lowerIncomingText == "please cancel" || lowerIncomingText == "cancel the order" || strings.HasPrefix(lowerIncomingText, "cancel order")) {
+		_ = h.db.CancelOrder(stagedOrderID)
+		_, _ = h.db.RawDB().Exec("UPDATE ai_conversations SET staged_order_id = '', order_stage = 'CANCELLED', receipt_url = '', updated_at = unixepoch() WHERE phone = ?", phone)
+		_, _ = h.db.RawDB().Exec("UPDATE ai_conversation_orders SET status = 'CANCELLED' WHERE order_id = ?", stagedOrderID)
+		stagedOrderID = ""
+		orderStage = "CANCELLED"
+	}
+	if strings.Contains(lowerIncomingText, "cancel") || strings.Contains(lowerIncomingText, "refund") {
+		_, _ = h.db.RawDB().Exec(`
+			UPDATE ai_conversations
+			SET needs_handover = 1,
+				handover_reason = 'Customer requested cancellation / refund',
+				handover_at = unixepoch(),
+				updated_at = unixepoch()
+			WHERE phone = ?`, phone)
+	}
+
+	if state == "AI_HANDLING" && mediaURL == "" && (req.Media == nil || req.Media.Base64 == "") {
+		// If the immediately preceding outbound message in this chat was a system
+		// lifecycle notice (payment confirmed, rider dispatched, bill sent, receipt
+		// received, or order delivered) and the customer merely replies "Ok" / "Thanks",
+		// keep that bare acknowledgment out of the AI tool loop so the model never
+		// misreads "Ok" as a go-ahead to re-submit the order and send a second bill.
+		if isAck, isThanks := isCasualAckText(req.Text); isAck {
+			var lastFromMe int
+			var lastText string
+			var lastTS int64
+			if qErr := h.db.RawDB().QueryRow(`
+				SELECT is_from_me, COALESCE(text, ''), COALESCE(timestamp, 0)
+				FROM ai_messages
+				WHERE phone = ?
+				ORDER BY timestamp DESC, rowid DESC
+				LIMIT 1`, phone).Scan(&lastFromMe, &lastText, &lastTS); qErr == nil && lastFromMe == 1 && (lastTS == 0 || time.Now().Unix()-lastTS <= 7200) {
+				if stage := classifySystemLifecycleMessage(lastText); stage != "" {
+					state = "STAFF_HANDLING"
+					casualAckStage = stage
+					switch stage {
+					case "DISPATCHED":
+						if isThanks {
+							casualAckReply = "You're welcome! Your rider is on the way — feel free to message us here if you need anything else."
+						} else {
+							casualAckReply = "Thank you! Your rider is on the way — feel free to message us here if you need anything else."
+						}
+					case "PAYMENT_CONFIRMED":
+						if isThanks {
+							casualAckReply = "You're welcome! Feel free to message us here if you need anything else."
+						} else {
+							casualAckReply = "Thank you! Feel free to message us here if you need anything else."
+						}
+					case "DELIVERED":
+						if isThanks {
+							casualAckReply = "Our pleasure — thank you for choosing UJ Kitchen and Bar!"
+						}
+					case "BILL_SENT", "SCREENSHOT_ACK", "ORDER_NOTED", "PAYMENT_REJECTED", "ADDRESS_UPDATED":
+						if isThanks {
+							casualAckReply = "You're welcome! Let us know here if you need any assistance."
+						}
+					}
+				}
+			}
+		}
 	}
 
 	// Insert message
@@ -407,6 +531,40 @@ func (h *AIHandler) HandleIncomingMessage(c *fiber.Ctx) error {
 		VALUES (?, ?, 0, ?, ?, ?)`,
 		req.MessageID, phone, req.Text, req.Timestamp, mediaURL); insErr != nil {
 		log.Printf("[AI] HandleIncomingMessage: failed to store message %s from %s: %v", req.MessageID, phone, insErr)
+	}
+
+	if ackPaymentScreenshot && stagedOrderID != "" {
+		ackPhone := phone
+		ackOrder := stagedOrderID
+		isMedia := isReceiptMedia
+		go func() {
+			msg := fmt.Sprintf("Thank you! Please hold on a bit while our team confirms your payment for order #%s.", ackOrder)
+			if isMedia {
+				msg = fmt.Sprintf("Thank you — we have received your payment screenshot for order #%s. Please hold on a bit while our team confirms your payment.", ackOrder)
+			}
+			if err := sendViaBridgeOpts(h.db, ackPhone, msg, true, ackOrder); err != nil {
+				log.Printf("[AI] receipt acknowledgment to %s for %s failed: %v", ackPhone, ackOrder, err)
+			}
+		}()
+	} else if casualAckReply != "" {
+		ackKey := phone + "|" + casualAckStage
+		now := time.Now()
+		sendAck := true
+		if prev, ok := recentCasualAckReplies.Load(ackKey); ok {
+			if prevAt, valid := prev.(time.Time); valid && now.Sub(prevAt) < 10*time.Minute {
+				sendAck = false
+			}
+		}
+		if sendAck {
+			recentCasualAckReplies.Store(ackKey, now)
+			ackPhone := phone
+			replyText := casualAckReply
+			go func() {
+				if err := sendViaBridgeOpts(h.db, ackPhone, replyText, true, "casual_ack"); err != nil {
+					log.Printf("[AI] casual ack reply to %s failed: %v", ackPhone, err)
+				}
+			}()
+		}
 	}
 
 	log.Printf("[AI] incoming from %s (state=%s, id=%s)", phone, state, req.MessageID)
@@ -422,7 +580,13 @@ func (h *AIHandler) HandleIncomingMessage(c *fiber.Ctx) error {
 		}, "")
 	}
 
-	return c.JSON(fiber.Map{"handling": state})
+	respMap := fiber.Map{"handling": state}
+	if state == "AI_HANDLING" {
+		if ctxNote := h.buildLiveAIContext(phone, req.MessageID, req.Text); ctxNote != "" {
+			respMap["ai_context"] = ctxNote
+		}
+	}
+	return c.JSON(respMap)
 }
 
 func (h *AIHandler) GetConversations(c *fiber.Ctx) error {
@@ -473,24 +637,87 @@ func (h *AIHandler) GetConversations(c *fiber.Ctx) error {
 		}
 		conv.NeedsHandover = handover != 0
 		conv.DisplayPhone = DisplayPhone(conv.RealPhone, conv.JID, conv.Phone)
-		if conv.StagedOrderID != "" && conv.OrderStage != "" {
-			if stg, err := h.db.GetOrder(conv.StagedOrderID); err == nil && stg != nil {
-				// A confirmed delivery order stays attached so the chat can
-				// show the one-click Delivered action. Every other confirmed
-				// order has already merged into the normal paid/collection
-				// flow, so its staging panel is no longer needed.
-				if conv.OrderStage != "CONFIRMED" ||
-					(stg.OrderType == "DELIVERY" && stg.Status != models.OrderStatusFulfilled) {
-					conv.StagedOrder = stg
-				}
-			}
-		}
 		convos = append(convos, conv)
 	}
+	_ = rows.Close()
 
 	// Attach what each guest has ordered. One extra query for the whole page
 	// rather than one per row — this list is polled every three seconds.
 	attachOrderHistory(h.db, convos)
+
+	for i := range convos {
+		conv := &convos[i]
+		lookupOrderID := strings.TrimSpace(conv.StagedOrderID)
+		if lookupOrderID == "" && conv.OrderStage == "CONFIRMED" {
+			lookupOrderID = strings.TrimSpace(conv.LinkedOrderID)
+		}
+		if lookupOrderID != "" && conv.OrderStage != "" && conv.OrderStage != "CANCELLED" {
+			if stg, err := h.db.GetOrder(lookupOrderID); err == nil && stg != nil {
+				// If the order is cancelled, heal the conversation immediately
+				if stg.Status == models.OrderStatusCancelled {
+					_, _ = h.db.RawDB().Exec(`UPDATE ai_conversations SET staged_order_id = '', order_stage = 'CANCELLED', receipt_url = '', updated_at = unixepoch() WHERE phone = ?`, conv.Phone)
+					conv.StagedOrderID = ""
+					conv.OrderStage = "CANCELLED"
+					conv.StagedOrder = nil
+				} else {
+					// Auto-heal staged delivery orders where the address was saved as a placeholder
+					lowerTable := strings.ToLower(stg.TableLabel)
+					if (stg.OrderType == "DELIVERY" || strings.HasPrefix(lowerTable, "delivery:")) &&
+						(strings.Contains(lowerTable, "saved") && (strings.Contains(lowerTable, "address") || strings.Contains(lowerTable, "file"))) {
+						if realAddr, ok := ResolveCustomerSavedAddress(h.db, conv.Phone, "default"); ok && realAddr != "" {
+							stg.TableLabel = realAddr
+							if stg.ServerNotes == "" || strings.Contains(strings.ToLower(stg.ServerNotes), "saved") {
+								stg.ServerNotes = realAddr
+							}
+							_, _ = h.db.RawDB().Exec(`UPDATE orders SET table_label = ?, server_notes = ? WHERE order_id = ?`, realAddr, stg.ServerNotes, stg.OrderID)
+						}
+					}
+
+					if conv.OrderStage != "CONFIRMED" ||
+						(stg.Status != models.OrderStatusFulfilled && stg.Status != models.OrderStatusCancelled) {
+						// Attach active WhatsApp orders across all modes (DELIVERY, WALK_IN/Pickup, DINE_IN)
+						// so the WhatsApp AI Hub Pending Bills section tracks everything through fulfillment.
+						conv.StagedOrder = stg
+					}
+				}
+			}
+		}
+
+		// Self-heal if the conversation has an unpaid order with items (e.g. linked_order_id
+		// or most recent order in history) whose staging modal pointers were not yet attached.
+		if conv.StagedOrder == nil {
+			candID := strings.TrimSpace(conv.LinkedOrderID)
+			if candID == "" && len(conv.Orders) > 0 {
+				candID = strings.TrimSpace(conv.Orders[0].OrderID)
+			}
+			if candID != "" {
+				if stg, err := h.db.GetOrder(candID); err == nil && stg != nil && len(stg.Items) > 0 &&
+					(stg.Status == models.OrderStatusStaged || stg.Status == models.OrderStatusPending) {
+					var settled int
+					_ = h.db.RawDB().QueryRow(`SELECT COUNT(*) FROM transactions WHERE order_id = ?`, stg.OrderID).Scan(&settled)
+					if settled == 0 {
+						if stg.Status != models.OrderStatusStaged {
+							stg.Status = models.OrderStatusStaged
+							_ = h.db.UpdateOrderStatus(stg.OrderID, models.OrderStatusStaged)
+						}
+						conv.StagedOrderID = stg.OrderID
+						if conv.OrderStage == "" || conv.OrderStage == "CONFIRMED" {
+							if strings.TrimSpace(conv.ReceiptURL) != "" {
+								conv.OrderStage = "PAYMENT_SUBMITTED"
+							} else {
+								conv.OrderStage = "AWAITING_CHARGES"
+							}
+						}
+						conv.StagedOrder = stg
+						_, _ = h.db.RawDB().Exec(`
+							UPDATE ai_conversations
+							SET staged_order_id = ?, order_stage = ?, updated_at = unixepoch()
+							WHERE phone = ?`, conv.StagedOrderID, conv.OrderStage, conv.Phone)
+					}
+				}
+			}
+		}
+	}
 
 	return c.JSON(convos)
 }
@@ -846,6 +1073,9 @@ func (h *AIHandler) ClearConversation(c *fiber.Ctx) error {
 		    last_message_text = '',
 		    last_message_at   = 0,
 		    linked_order_id   = NULL,
+		    staged_order_id   = '',
+		    order_stage       = '',
+		    receipt_url       = '',
 		    updated_at        = unixepoch()
 		WHERE phone = ?`, phone); err != nil {
 		return c.Status(500).JSON(fiber.Map{"error": "failed to reset conversation state"})
@@ -1071,8 +1301,11 @@ func (h *AIHandler) AddStagedOrderCharges(c *fiber.Ctx) error {
 		return c.Status(400).JSON(fiber.Map{"error": "invalid payload"})
 	}
 
-	var stagedOrderID, orderStage, wsID string
-	err := h.db.RawDB().QueryRow("SELECT staged_order_id, order_stage, workspace_id FROM ai_conversations WHERE phone = ?", phone).Scan(&stagedOrderID, &orderStage, &wsID)
+	var stagedOrderID, linkedOrderID, orderStage, wsID string
+	err := h.db.RawDB().QueryRow("SELECT COALESCE(staged_order_id,''), COALESCE(linked_order_id,''), COALESCE(order_stage,''), COALESCE(workspace_id,'') FROM ai_conversations WHERE phone = ?", phone).Scan(&stagedOrderID, &linkedOrderID, &orderStage, &wsID)
+	if stagedOrderID == "" && linkedOrderID != "" {
+		stagedOrderID = linkedOrderID
+	}
 	if err != nil || stagedOrderID == "" {
 		return c.Status(404).JSON(fiber.Map{"error": "no staged order found for this conversation"})
 	}
@@ -1082,7 +1315,14 @@ func (h *AIHandler) AddStagedOrderCharges(c *fiber.Ctx) error {
 		return c.Status(404).JSON(fiber.Map{"error": "staged order not found in database"})
 	}
 	if order.Status != models.OrderStatusStaged {
-		return c.Status(409).JSON(fiber.Map{"error": "payment is already confirmed for this order"})
+		var settled int
+		_ = h.db.RawDB().QueryRow(`SELECT COUNT(*) FROM transactions WHERE order_id = ?`, order.OrderID).Scan(&settled)
+		if order.Status == models.OrderStatusPending && settled == 0 {
+			order.Status = models.OrderStatusStaged
+			_ = h.db.UpdateOrderStatus(order.OrderID, models.OrderStatusStaged)
+		} else {
+			return c.Status(409).JSON(fiber.Map{"error": "payment is already confirmed for this order"})
+		}
 	}
 
 	subtotal := order.Subtotal
@@ -1131,7 +1371,10 @@ func (h *AIHandler) AddStagedOrderCharges(c *fiber.Ctx) error {
 
 	var paymentLines []string
 	if h.orderBridge != nil {
-		paymentLines = h.orderBridge.GetPaymentLines(string(order.WorkspaceID))
+		paymentLines = h.orderBridge.GetPaymentLines("WHATSAPP")
+		if len(paymentLines) == 0 {
+			paymentLines = h.orderBridge.GetPaymentLines(string(order.WorkspaceID))
+		}
 	}
 
 	billText := formatFinalBillMessage(order, paymentLines)
@@ -1171,8 +1414,11 @@ func (h *AIHandler) AddStagedOrderCharges(c *fiber.Ctx) error {
 func (h *AIHandler) ResendStagedBill(c *fiber.Ctx) error {
 	phone := normalizeAIPhone(c.Params("phone"))
 
-	var stagedOrderID, wsID string
-	err := h.db.RawDB().QueryRow("SELECT staged_order_id, workspace_id FROM ai_conversations WHERE phone = ?", phone).Scan(&stagedOrderID, &wsID)
+	var stagedOrderID, linkedOrderID, wsID string
+	err := h.db.RawDB().QueryRow("SELECT COALESCE(staged_order_id,''), COALESCE(linked_order_id,''), COALESCE(workspace_id,'') FROM ai_conversations WHERE phone = ?", phone).Scan(&stagedOrderID, &linkedOrderID, &wsID)
+	if stagedOrderID == "" && linkedOrderID != "" {
+		stagedOrderID = linkedOrderID
+	}
 	if err != nil || stagedOrderID == "" {
 		return c.Status(404).JSON(fiber.Map{"error": "no staged order found for this conversation"})
 	}
@@ -1182,12 +1428,22 @@ func (h *AIHandler) ResendStagedBill(c *fiber.Ctx) error {
 		return c.Status(404).JSON(fiber.Map{"error": "staged order not found in database"})
 	}
 	if order.Status != models.OrderStatusStaged {
-		return c.Status(409).JSON(fiber.Map{"error": "payment is already confirmed for this order"})
+		var settled int
+		_ = h.db.RawDB().QueryRow(`SELECT COUNT(*) FROM transactions WHERE order_id = ?`, order.OrderID).Scan(&settled)
+		if order.Status == models.OrderStatusPending && settled == 0 {
+			order.Status = models.OrderStatusStaged
+			_ = h.db.UpdateOrderStatus(order.OrderID, models.OrderStatusStaged)
+		} else {
+			return c.Status(409).JSON(fiber.Map{"error": "payment is already confirmed for this order"})
+		}
 	}
 
 	var paymentLines []string
 	if h.orderBridge != nil {
-		paymentLines = h.orderBridge.GetPaymentLines(string(order.WorkspaceID))
+		paymentLines = h.orderBridge.GetPaymentLines("WHATSAPP")
+		if len(paymentLines) == 0 {
+			paymentLines = h.orderBridge.GetPaymentLines(string(order.WorkspaceID))
+		}
 	}
 
 	billText := formatFinalBillMessage(order, paymentLines)
@@ -1218,8 +1474,11 @@ func (h *AIHandler) ResendStagedBill(c *fiber.Ctx) error {
 func (h *AIHandler) ConfirmStagedOrderPayment(c *fiber.Ctx) error {
 	phone := normalizeAIPhone(c.Params("phone"))
 
-	var stagedOrderID, orderStage, wsID string
-	err := h.db.RawDB().QueryRow("SELECT staged_order_id, order_stage, workspace_id FROM ai_conversations WHERE phone = ?", phone).Scan(&stagedOrderID, &orderStage, &wsID)
+	var stagedOrderID, linkedOrderID, orderStage, wsID string
+	err := h.db.RawDB().QueryRow("SELECT COALESCE(staged_order_id,''), COALESCE(linked_order_id,''), COALESCE(order_stage,''), COALESCE(workspace_id,'') FROM ai_conversations WHERE phone = ?", phone).Scan(&stagedOrderID, &linkedOrderID, &orderStage, &wsID)
+	if stagedOrderID == "" && linkedOrderID != "" {
+		stagedOrderID = linkedOrderID
+	}
 	if err != nil || stagedOrderID == "" {
 		return c.Status(404).JSON(fiber.Map{"error": "no staged order found for this conversation"})
 	}
@@ -1230,7 +1489,12 @@ func (h *AIHandler) ConfirmStagedOrderPayment(c *fiber.Ctx) error {
 	}
 
 	if order.Status != models.OrderStatusStaged {
-		if orderStage == "CONFIRMED" || order.Status == models.OrderStatusPending ||
+		var settled int
+		_ = h.db.RawDB().QueryRow(`SELECT COUNT(*) FROM transactions WHERE order_id = ?`, order.OrderID).Scan(&settled)
+		if order.Status == models.OrderStatusPending && settled == 0 && orderStage != "CONFIRMED" {
+			order.Status = models.OrderStatusStaged
+			_ = h.db.UpdateOrderStatus(order.OrderID, models.OrderStatusStaged)
+		} else if orderStage == "CONFIRMED" || order.Status == models.OrderStatusPending ||
 			order.Status == models.OrderStatusProcessing || order.Status == models.OrderStatusFulfilled {
 			return c.JSON(fiber.Map{
 				"ok":                true,
@@ -1240,8 +1504,9 @@ func (h *AIHandler) ConfirmStagedOrderPayment(c *fiber.Ctx) error {
 				"order_stage":       "CONFIRMED",
 				"order_type":        order.OrderType,
 			})
+		} else {
+			return c.Status(409).JSON(fiber.Map{"error": "this order cannot be confirmed in its current state"})
 		}
-		return c.Status(409).JSON(fiber.Map{"error": "this order cannot be confirmed in its current state"})
 	}
 
 	var req struct {
@@ -1250,11 +1515,21 @@ func (h *AIHandler) ConfirmStagedOrderPayment(c *fiber.Ctx) error {
 	if len(c.Body()) > 0 {
 		_ = c.BodyParser(&req)
 	}
+	method := strings.TrimSpace(req.PaymentMethod)
+	methodLower := strings.ToLower(method)
+	if strings.Contains(methodLower, "cash") || strings.Contains(methodLower, "card") || strings.Contains(methodLower, "atm") {
+		return c.Status(400).JSON(fiber.Map{
+			"error": "WhatsApp AI channel accepts verified Bank Transfers only; Cash and Card payments are disabled",
+		})
+	}
+	if method == "" {
+		method = "WhatsApp Transfer"
+	}
 
 	// Record the money before releasing the order. If this fails, nothing has
 	// reached the kitchen and staff can safely retry; the transaction id is
 	// derived from the order id so a retry cannot double-charge.
-	if err := h.recordStagedPayment(order, strings.TrimSpace(req.PaymentMethod)); err != nil {
+	if err := h.recordStagedPayment(order, method); err != nil {
 		log.Printf("[AI] ConfirmStagedOrderPayment: could not record payment for %s: %v", order.OrderID, err)
 		return c.Status(500).JSON(fiber.Map{"error": "payment could not be recorded: " + err.Error()})
 	}
@@ -1327,7 +1602,7 @@ func (h *AIHandler) RejectStagedOrderPayment(c *fiber.Ctx) error {
 
 	_, _ = h.db.RawDB().Exec("UPDATE ai_conversations SET order_stage = 'AWAITING_PAYMENT', receipt_url = '', updated_at = unixepoch() WHERE phone = ?", phone)
 
-	rejectText := "*PAYMENT NOT CONFIRMED*\n\nWe could not confirm your transfer payment at this moment. Please check the transaction details with your bank or retry sending a clear screenshot of your payment receipt.\n\n_If you prefer to pay with Cash or ATM Card, please locate an on-site staff member at the counter._"
+	rejectText := "*PAYMENT NOT CONFIRMED*\n\nWe could not confirm your bank transfer payment at this moment. Please check the transaction details with your bank or retry sending a clear screenshot of your transfer receipt.\n\n_Note: WhatsApp orders are confirmed via direct bank transfer only. Cash and ATM card payments are not accepted._"
 	if err := sendViaBridge(h.db, phone, rejectText); err != nil {
 		log.Printf("[AI] RejectStagedOrderPayment: sendViaBridge warning for %s: %v", phone, err)
 		msgID := fmt.Sprintf("msg_%s_%d", phone, time.Now().UnixNano())
@@ -1373,10 +1648,10 @@ func saveIncomingReceipt(media *models.AIMedia) string {
 		ext = ".mp3"
 	} else if strings.Contains(mime, "mp4") || strings.Contains(mime, "m4a") {
 		ext = ".m4a"
-	} else if strings.Contains(mime, "wav") {
-		ext = ".wav"
 	} else if strings.Contains(mime, "webm") {
 		ext = ".webm"
+	} else if strings.Contains(mime, "wav") {
+		ext = ".wav"
 	}
 	// The mime type is authoritative. The bridge used to label every voice note
 	// as .ogg even when it was WebM; taking the filename extension over the mime
@@ -1453,11 +1728,11 @@ func formatFinalBillMessage(order *models.MasterOrder, paymentLines []string) st
 		b.WriteString("\n")
 	}
 
-	b.WriteString(fmt.Sprintf("📸 *Please make a transfer of ₦%s and reply with your payment receipt screenshot here.*\n\n", formatNaira(order.Total)))
+	b.WriteString(fmt.Sprintf("📸 *Please make a bank transfer of ₦%s and reply with your payment receipt screenshot here.*\n\n", formatNaira(order.Total)))
 	if order.OrderType == "DELIVERY" {
-		b.WriteString("_Your order will not be prepared or dispatched until payment is confirmed. Cash on delivery is not available._")
+		b.WriteString("_Your order will not be prepared or dispatched until your bank transfer is confirmed. Cash on delivery is not available._")
 	} else {
-		b.WriteString("_Your order will not be sent to the kitchen until payment is confirmed. If you prefer to pay with Cash or ATM Card, please pay at the counter._")
+		b.WriteString("_Your order will not be sent to the kitchen until your bank transfer is confirmed. Cash and ATM card payments are not accepted for WhatsApp orders._")
 	}
 
 	return b.String()
@@ -1481,4 +1756,763 @@ func formatNaira(amount float64) string {
 		return formatted
 	}
 	return formatted + "." + decPart
+}
+
+func isShortPaymentClaimText(raw string) bool {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" || len(s) > 45 {
+		return false
+	}
+	s = strings.Trim(s, ".!?,;:'\" ")
+	switch s {
+	case "done", "paid", "sent", "i have paid", "i paid", "have paid", "payment sent",
+		"payment made", "transferred", "transfer done", "i have sent it", "sent it",
+		"check", "please confirm", "confirm payment", "receipt sent":
+		return true
+	}
+	return false
+}
+
+func isCasualAckText(raw string) (isAck bool, isThanks bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > 45 {
+		return false, false
+	}
+	// Pure reaction emojis commonly sent in reply to a rider/payment update.
+	emojiTrim := strings.Trim(s, " \t\n\r.!?,;:'\"👍🙏👌✅❤️🤝😊🫡👏")
+	if emojiTrim == "" {
+		return true, strings.Contains(s, "🙏")
+	}
+	clean := strings.ToLower(strings.TrimSpace(emojiTrim))
+	clean = strings.Join(strings.Fields(clean), " ")
+	switch clean {
+	case "ok", "okay", "okey", "k", "kk", "alright", "all right", "aight",
+		"noted", "got it", "seen", "copy", "understood", "cool", "great",
+		"nice", "fine", "no problem", "np", "sounds good":
+		return true, false
+	case "thanks", "thank you", "thank u", "thx", "ty", "tysm", "thanks a lot",
+		"thank you so much", "many thanks", "ok thanks", "okay thanks",
+		"ok thank you", "okay thank you", "alright thanks", "alright thank you",
+		"noted thanks", "noted thank you", "much appreciated", "appreciated",
+		"god bless", "bless you":
+		return true, true
+	}
+	return false, false
+}
+
+func classifySystemLifecycleMessage(text string) string {
+	t := strings.TrimSpace(text)
+	if t == "" {
+		return ""
+	}
+	if strings.Contains(t, "is on its way.") && strings.Contains(t, "Rider:") {
+		return "DISPATCHED"
+	}
+	if strings.HasPrefix(t, "Payment confirmed!") || strings.HasPrefix(t, "*PAYMENT CONFIRMED!*") {
+		return "PAYMENT_CONFIRMED"
+	}
+	if strings.Contains(t, "has been delivered. Thank you for choosing") {
+		return "DELIVERED"
+	}
+	if strings.HasPrefix(t, "*UJ KITCHEN AND BAR - ORDER BILL*") {
+		return "BILL_SENT"
+	}
+	if strings.HasPrefix(t, "Thank you — we have received your payment screenshot") ||
+		strings.HasPrefix(t, "Thank you! Please hold on a bit while our team confirms your payment") {
+		return "SCREENSHOT_ACK"
+	}
+	if strings.HasPrefix(t, "Order #") && strings.Contains(t, "has been noted!") {
+		return "ORDER_NOTED"
+	}
+	if strings.HasPrefix(t, "*PAYMENT NOT CONFIRMED*") {
+		return "PAYMENT_REJECTED"
+	}
+	if strings.HasPrefix(t, "We have updated your delivery details for order #") {
+		return "ADDRESS_UPDATED"
+	}
+	if strings.Contains(t, "has been cancelled") || strings.Contains(t, "already been cancelled") {
+		return "ORDER_CANCELLED"
+	}
+	return ""
+}
+
+// buildLiveAIContext summarises the conversation's live order state, recent
+// system/staff messages, and personalized customer memory (cooking preferences,
+// "the usual" / "repeat last" reorder keywords, multi-address book, and bill splitting),
+// so the model always understands the current context.
+func (h *AIHandler) buildLiveAIContext(phone, currentMsgID, currentText string) string {
+	if h.db == nil || strings.TrimSpace(phone) == "" {
+		return ""
+	}
+	var stagedID, linkedID, orderStage string
+	_ = h.db.RawDB().QueryRow(`
+		SELECT COALESCE(staged_order_id, ''), COALESCE(linked_order_id, ''), COALESCE(order_stage, '')
+		FROM ai_conversations WHERE phone = ?`, phone).Scan(&stagedID, &linkedID, &orderStage)
+
+	activeOrderID := strings.TrimSpace(stagedID)
+	if activeOrderID == "" {
+		activeOrderID = strings.TrimSpace(linkedID)
+	}
+	if activeOrderID == "" {
+		recentCutoff := time.Now().Add(-24 * time.Hour).Unix()
+		_ = h.db.RawDB().QueryRow(`
+			SELECT COALESCE(order_id, '')
+			FROM ai_conversation_orders
+			WHERE phone = ? AND linked_at >= ?
+			ORDER BY linked_at DESC
+			LIMIT 1`, phone, recentCutoff).Scan(&activeOrderID)
+		activeOrderID = strings.TrimSpace(activeOrderID)
+	}
+	if activeOrderID == "" {
+		_ = h.db.RawDB().QueryRow(`
+			SELECT order_id FROM orders
+			WHERE table_label LIKE ? OR server_notes LIKE ?
+			ORDER BY created_at DESC
+			LIMIT 1`, "%"+phone+"%", "%"+phone+"%").Scan(&activeOrderID)
+		activeOrderID = strings.TrimSpace(activeOrderID)
+	}
+	// If customer explicitly quoted an order ID in their message (e.g. #MZU80P), resolve that order
+	if m := orderIDPattern.FindString(strings.ToUpper(currentText)); m != "" {
+		if ord, err := h.db.GetOrder(m); err == nil && ord != nil {
+			activeOrderID = ord.OrderID
+		}
+	}
+
+	var activeOrd *models.MasterOrder
+	var orderLine string
+	if activeOrderID != "" {
+		if ord, err := h.db.GetOrder(activeOrderID); err == nil && ord != nil {
+			activeOrd = ord
+			var paidCount int
+			var paidAmount float64
+			_ = h.db.RawDB().QueryRow(`SELECT COUNT(*), COALESCE(SUM(net_amount), 0.0) FROM transactions WHERE order_id = ? AND UPPER(COALESCE(status, 'PAID')) != 'REFUNDED'`, ord.OrderID).Scan(&paidCount, &paidAmount)
+			riderNote := ""
+			for _, part := range strings.Split(ord.ServerNotes, "|") {
+				p := strings.TrimSpace(part)
+				if strings.HasPrefix(strings.ToLower(p), "rider:") {
+					riderNote = p
+					break
+				}
+			}
+			switch ord.Status {
+			case models.OrderStatusStaged:
+				paymentDetail := ""
+				if paidAmount > 0 {
+					balance := ord.Total - paidAmount
+					if balance < 0 {
+						balance = 0
+					}
+					paymentDetail = fmt.Sprintf(" Customer made %d payment(s) of ₦%s (Remaining Balance: ₦%s).", paidCount, formatNaira(paidAmount), formatNaira(balance))
+				}
+				switch orderStage {
+				case "AWAITING_PAYMENT":
+					orderLine = fmt.Sprintf("Order #%s (Total: ₦%s) is STAGED — the final bill has already been sent to this customer and we are awaiting their transfer receipt screenshot.%s ACTIVE ORDER RULE: If they ask to add items, offer to ADD them to this active tab so their bill stays unified, or inform them they can cancel this order if they want to start fresh. Do NOT create a disconnected duplicate order.", ord.OrderID, formatNaira(ord.Total), paymentDetail)
+				case "PAYMENT_SUBMITTED":
+					orderLine = fmt.Sprintf("Order #%s (Total: ₦%s) — customer already sent a payment screenshot; staff are verifying it right now.%s Do NOT call create_order again and do NOT claim payment is confirmed yet.", ord.OrderID, formatNaira(ord.Total), paymentDetail)
+				default:
+					orderLine = fmt.Sprintf("Order #%s (Subtotal: ₦%s) is ALREADY NOTED & STAGED — staff are adding charges and sending the final bill shortly.%s ACTIVE ORDER RULE: If they ask to add items, offer to ADD them to this existing order so it stays on one bill.", ord.OrderID, formatNaira(ord.Subtotal), paymentDetail)
+				}
+			case models.OrderStatusPending, models.OrderStatusProcessing:
+				if riderNote != "" {
+					orderLine = fmt.Sprintf("Order #%s (Total: ₦%s) is ALREADY PAID, CONFIRMED, AND DISPATCHED ON ITS WAY (%s). NEVER call create_order for these items again and NEVER send or mention another bill! Only call create_order if the customer explicitly asks to order new menu items.", ord.OrderID, formatNaira(ord.Total), riderNote)
+				} else if paidCount > 0 || orderStage == "CONFIRMED" {
+					orderLine = fmt.Sprintf("Order #%s (Total: ₦%s, %s) is ALREADY PAID AND CONFIRMED — currently being prepared by staff. NEVER call create_order for these items again and NEVER send or mention another bill! Only call create_order if the customer explicitly asks to order new menu items.", ord.OrderID, formatNaira(ord.Total), ord.OrderType)
+				}
+			case models.OrderStatusFulfilled:
+				orderLine = fmt.Sprintf("Previous order #%s (Total: ₦%s) has ALREADY BEEN PAID AND FULFILLED/DELIVERED. Do NOT re-submit it or send a bill for it; only call create_order if the customer explicitly asks for a new order with specific items.", ord.OrderID, formatNaira(ord.Total))
+			case models.OrderStatusCancelled:
+				if paidCount > 0 || orderStage == "CONFIRMED" {
+					orderLine = fmt.Sprintf("Order #%s (Total Paid: ₦%s) has been CANCELLED on our system. Since payment was confirmed, confirm that order #%s is cancelled, that their full refund of ₦%s will be processed by staff, and ask the customer where they want the money to be transferred to (Bank Name, Account Number, and Account Name). NEVER quote the raw items subtotal (₦%s) or any lesser amount.", ord.OrderID, formatNaira(ord.Total), ord.OrderID, formatNaira(ord.Total), formatNaira(ord.Subtotal))
+				} else {
+					orderLine = fmt.Sprintf("Order #%s (Total: ₦%s) has been CANCELLED on our system. Payment was NEVER confirmed/verified so NO refund applies. Do NOT mention a refund or ask for account details. Ask the customer if they would like to start a fresh new order or continue from where they stopped with their previous items.", ord.OrderID, formatNaira(ord.Total))
+				}
+			}
+
+			lowerMsg := strings.ToLower(currentText)
+			isCancelQuery := strings.Contains(lowerMsg, "cancel") || strings.Contains(lowerMsg, "refund") || strings.Contains(lowerMsg, "void")
+			if isCancelQuery {
+				if ord.Status == models.OrderStatusCancelled {
+					if paidCount > 0 || orderStage == "CONFIRMED" {
+						orderLine += fmt.Sprintf(" Customer is asking for cancellation/refund. Confirm that order #%s is ALREADY CANCELLED on our system and that their full refund of ₦%s will be processed. Ask them where they want the money transferred to (Bank Name, Account Number, and Account Name).", ord.OrderID, formatNaira(ord.Total))
+					} else {
+						orderLine += fmt.Sprintf(" Customer is asking about order #%s. Confirm order #%s is CANCELLED. No payment was verified or deducted, so no refund is owed. Ask if they want to start a fresh order or continue from where they stopped.", ord.OrderID, ord.OrderID)
+					}
+				} else if ord.Status == models.OrderStatusStaged {
+					orderLine += fmt.Sprintf(" Customer is asking to cancel staged order #%s. Confirm cancellation of order #%s with zero charges. Ask if they would like to start a new order or continue later.", ord.OrderID, ord.OrderID)
+				} else {
+					if paidCount > 0 || orderStage == "CONFIRMED" {
+						orderLine += fmt.Sprintf(" Customer is asking to cancel order #%s (Total Paid: ₦%s). Tell them their cancellation request for order #%s has been noted, their full refund of ₦%s will be processed, and ask where they want the money transferred to.", ord.OrderID, formatNaira(ord.Total), ord.OrderID, formatNaira(ord.Total))
+					} else {
+						orderLine += fmt.Sprintf(" Customer is asking to cancel order #%s. Tell them order #%s is cancelled. Since payment was not verified, no charges were deducted. Ask if they would like to start a fresh order or continue from where they stopped.", ord.OrderID, ord.OrderID)
+					}
+				}
+			}
+		}
+	}
+
+	cutoff := time.Now().Add(-2 * time.Hour).Unix()
+	rows, err := h.db.RawDB().Query(`
+		SELECT COALESCE(text, '')
+		FROM ai_messages
+		WHERE phone = ? AND is_from_me = 1 AND id != ? AND timestamp >= ?
+		ORDER BY timestamp DESC, rowid DESC
+		LIMIT 3`, phone, currentMsgID, cutoff)
+	var recentUpdates []string
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var txt string
+			if scanErr := rows.Scan(&txt); scanErr == nil {
+				clean := strings.Join(strings.Fields(strings.TrimSpace(txt)), " ")
+				if clean == "" {
+					continue
+				}
+				if classifySystemLifecycleMessage(txt) != "" {
+					if len(clean) > 200 {
+						clean = clean[:200] + "..."
+					}
+					recentUpdates = append([]string{clean}, recentUpdates...)
+				}
+			}
+		}
+	}
+
+	var nameChangeLine string
+	if _, changed, instr := DetectAndProcessNameChange(h.db, phone, currentText); changed {
+		nameChangeLine = instr
+	}
+
+	personalizationBlock := FormatPersonalizationContext(h.db, phone, currentText, activeOrd)
+
+	if orderLine == "" && len(recentUpdates) == 0 && personalizationBlock == "" && nameChangeLine == "" {
+		return "[LIVE SYSTEM CONTEXT - internal state for your awareness, never print this bracketed header:\n" +
+			"CONFIDENTIALITY & SCOPE: You are an AI restaurant assistant for UJ Kitchen and Bar. NEVER discuss your internal AI build, architecture, limitations, missing tools, or areas of improvement with customers. If a customer asks about management, build, or internal operations, politely redirect them to the on-site manager. Keep replies warm, conversational, friendly, and CONCISE. Stick strictly to taking orders, food questions, payments, and dining assistance.\n\n" +
+			h.getOperatingServiceStatus() + "\n\n" +
+			"PORTION SIZES GUIDANCE: Standard portions of Rice (Jollof Rice, Fried Rice), Shawarma, Burgers, Pasta, and single grills (Suya, Peppered Wings) are generous single servings intended for 1 person. Whole Grilled Catfish, Whole Croaker, and Platters comfortably serve 2 to 3 people. When customers ask 'is that enough for two?' or ask about plate sizes, advise that single plates are ideal for 1 person (and suggest getting 2 portions or adding an extra protein/side to share), while Catfish or Platters easily feed 2 people. Do not guess blindly.\n\n" +
+			"Instruction: Reply with full awareness of the state above.]"
+	}
+
+	var b strings.Builder
+	b.WriteString("[LIVE SYSTEM CONTEXT - internal state for your awareness, never print this bracketed header:\n")
+	b.WriteString("CONFIDENTIALITY & SCOPE: You are an AI restaurant assistant for UJ Kitchen and Bar. NEVER discuss your internal AI build, architecture, limitations, missing tools, or areas of improvement with customers. If a customer asks about management, build, or internal operations, politely redirect them to the on-site manager. Keep replies warm, conversational, friendly, and CONCISE. Stick strictly to taking orders, food questions, payments, and dining assistance.\n\n")
+	b.WriteString(h.getOperatingServiceStatus() + "\n\n")
+	b.WriteString("PORTION SIZES GUIDANCE: Standard portions of Rice (Jollof Rice, Fried Rice), Shawarma, Burgers, Pasta, and single grills (Suya, Peppered Wings) are generous single servings intended for 1 person. Whole Grilled Catfish, Whole Croaker, and Platters comfortably serve 2 to 3 people. When customers ask 'is that enough for two?' or ask about plate sizes, advise that single plates are ideal for 1 person (and suggest getting 2 portions or adding an extra protein/side to share), while Catfish or Platters easily feed 2 people. Do not guess blindly.\n\n")
+	if nameChangeLine != "" {
+		b.WriteString(nameChangeLine + "\n\n")
+	}
+	if orderLine != "" {
+		b.WriteString("Current Order Status: " + orderLine + "\n")
+	}
+	if len(recentUpdates) > 0 {
+		b.WriteString("Recent system/staff updates already sent to this customer:\n")
+		for _, u := range recentUpdates {
+			b.WriteString("- " + u + "\n")
+		}
+	}
+	if personalizationBlock != "" {
+		b.WriteString("\n" + personalizationBlock + "\n")
+	}
+	b.WriteString("\nInstruction: Reply with full awareness of the state above. Do NOT re-create an already confirmed/paid/dispatched order or send another bill unless the customer explicitly requests new menu items.]")
+	return b.String()
+}
+
+func (h *AIHandler) getOperatingServiceStatus() string {
+	now := time.Now()
+	hr := now.Hour()
+	min := now.Minute()
+
+	openHour := 10
+	openMin := 0
+	closeHour := 23
+	closeMin := 0
+	daysDesc := "Daily"
+	isManuallyClosed := false
+
+	if h != nil && h.db != nil {
+		var val string
+		// 1. Check manual temporary closure toggle (e.g. kitchen paused, early sell-out, private event)
+		if err := h.db.RawDB().QueryRow(`SELECT value FROM settings WHERE key = 'store_temporarily_closed'`).Scan(&val); err == nil {
+			v := strings.ToLower(strings.Trim(strings.TrimSpace(val), `"'`))
+			if v == "1" || v == "true" || v == "yes" {
+				isManuallyClosed = true
+			}
+		}
+		// 2. Check configured opening time
+		if err := h.db.RawDB().QueryRow(`SELECT value FROM settings WHERE key = 'operating_hours_open'`).Scan(&val); err == nil {
+			if parsedHr, parsedMin, ok := parseHHMM(val); ok {
+				openHour, openMin = parsedHr, parsedMin
+			}
+		}
+		// 3. Check configured closing time
+		if err := h.db.RawDB().QueryRow(`SELECT value FROM settings WHERE key = 'operating_hours_close'`).Scan(&val); err == nil {
+			if parsedHr, parsedMin, ok := parseHHMM(val); ok {
+				closeHour, closeMin = parsedHr, parsedMin
+			}
+		}
+		// 4. Check operating days
+		if err := h.db.RawDB().QueryRow(`SELECT value FROM settings WHERE key = 'operating_days'`).Scan(&val); err == nil {
+			v := strings.Trim(strings.TrimSpace(val), `"'`)
+			if v != "" {
+				daysDesc = v
+			}
+		}
+
+		// 5. Also check within global JSON settings blob if configured via settings screen
+		var globalJSON string
+		if err := h.db.RawDB().QueryRow(`SELECT value FROM settings WHERE key = 'global'`).Scan(&globalJSON); err == nil && globalJSON != "" {
+			var gMap map[string]interface{}
+			if err := json.Unmarshal([]byte(globalJSON), &gMap); err == nil {
+				if v, ok := gMap["store_temporarily_closed"]; ok {
+					s := strings.ToLower(fmt.Sprintf("%v", v))
+					if s == "1" || s == "true" || s == "yes" {
+						isManuallyClosed = true
+					} else if s == "0" || s == "false" || s == "no" {
+						isManuallyClosed = false
+					}
+				}
+				if v, ok := gMap["operating_hours_open"].(string); ok && v != "" {
+					if parsedHr, parsedMin, ok := parseHHMM(v); ok {
+						openHour, openMin = parsedHr, parsedMin
+					}
+				}
+				if v, ok := gMap["operating_hours_close"].(string); ok && v != "" {
+					if parsedHr, parsedMin, ok := parseHHMM(v); ok {
+						closeHour, closeMin = parsedHr, parsedMin
+					}
+				}
+				if v, ok := gMap["operating_days"].(string); ok && strings.TrimSpace(v) != "" {
+					daysDesc = strings.TrimSpace(v)
+				}
+			}
+		}
+	}
+
+	openLabel := format12HourTime(openHour, openMin)
+	closeLabel := format12HourTime(closeHour, closeMin)
+	hoursRange := fmt.Sprintf("%s – %s %s", openLabel, closeLabel, daysDesc)
+
+	if isManuallyClosed {
+		return fmt.Sprintf("Service Status: TEMPORARILY CLOSED (Hours: %s). The kitchen and bar are currently paused for new orders by management. If a customer asks to place an order, politely let them know we are temporarily closed for orders right now.", hoursRange)
+	}
+
+	currentMinutes := hr*60 + min
+	openMinutes := openHour*60 + openMin
+	closeMinutes := closeHour*60 + closeMin
+
+	if currentMinutes >= openMinutes && currentMinutes < closeMinutes-30 {
+		return fmt.Sprintf("Service Status: OPEN (Hours: %s). Kitchen and bar are active.", hoursRange)
+	}
+	if currentMinutes >= closeMinutes-30 && currentMinutes < closeMinutes {
+		return fmt.Sprintf("Service Status: CLOSING SOON (Kitchen closes at %s, taking last orders now).", closeLabel)
+	}
+	return fmt.Sprintf("Service Status: CLOSED (Hours: %s). Kitchen is currently closed and reopens at %s. If customer asks to place an order now, politely let them know we are closed until %s.", hoursRange, openLabel, openLabel)
+}
+
+func parseHHMM(s string) (int, int, bool) {
+	s = strings.Trim(strings.TrimSpace(s), `"'`)
+	parts := strings.Split(s, ":")
+	if len(parts) == 1 {
+		hr, err := strconv.Atoi(strings.TrimSpace(parts[0]))
+		if err == nil && hr >= 0 && hr <= 23 {
+			return hr, 0, true
+		}
+	} else if len(parts) >= 2 {
+		hr, err1 := strconv.Atoi(strings.TrimSpace(parts[0]))
+		mn, err2 := strconv.Atoi(strings.TrimSpace(parts[1]))
+		if err1 == nil && err2 == nil && hr >= 0 && hr <= 23 && mn >= 0 && mn <= 59 {
+			return hr, mn, true
+		}
+	}
+	return 0, 0, false
+}
+
+func format12HourTime(hr, min int) string {
+	period := "AM"
+	displayHr := hr
+	if hr >= 12 {
+		period = "PM"
+		if hr > 12 {
+			displayHr = hr - 12
+		}
+	} else if hr == 0 {
+		displayHr = 12
+	}
+	if min == 0 {
+		return fmt.Sprintf("%d:00 %s", displayHr, period)
+	}
+	return fmt.Sprintf("%d:%02d %s", displayHr, min, period)
+}
+
+// ExpireStaleUnconfirmedOrders finds WhatsApp AI orders older than 1 hour where payment was never confirmed.
+// It cancels them and prompts the guest on WhatsApp to start a fresh new order or continue from where they stopped.
+func (h *AIHandler) ExpireStaleUnconfirmedOrders() ([]string, error) {
+	if h == nil || h.db == nil {
+		return nil, nil
+	}
+
+	query := `
+		SELECT c.phone, COALESCE(c.staged_order_id, c.linked_order_id), COALESCE(o.status, 'PENDING'), COALESCE(c.workspace_id, '')
+		FROM ai_conversations c
+		JOIN orders o ON (o.order_id = c.staged_order_id OR (c.staged_order_id = '' AND o.order_id = c.linked_order_id))
+		WHERE (c.staged_order_id != '' OR (c.order_stage IN ('AWAITING_CHARGES', 'AWAITING_PAYMENT', 'PAYMENT_SUBMITTED') AND c.linked_order_id != ''))
+		  AND c.order_stage NOT IN ('CONFIRMED', 'DELIVERED', 'CANCELLED')
+		  AND o.status NOT IN ('CANCELLED', 'FULFILLED', 'PAID', 'DELIVERED')
+		  AND (c.updated_at <= (unixepoch() - 3600) OR strftime('%s', 'now') - strftime('%s', o.created_at) >= 3600)
+		  AND o.order_id NOT IN (SELECT order_id FROM transactions)
+		UNION
+		SELECT co.phone, o.order_id, COALESCE(o.status, 'PENDING'), COALESCE(o.workspace_id, '')
+		FROM ai_conversation_orders co
+		JOIN orders o ON o.order_id = co.order_id
+		LEFT JOIN ai_conversations c ON c.phone = co.phone
+		WHERE o.status NOT IN ('CANCELLED', 'FULFILLED', 'PAID', 'DELIVERED')
+		  AND (c.order_stage IS NULL OR c.order_stage NOT IN ('CONFIRMED', 'DELIVERED', 'CANCELLED'))
+		  AND (strftime('%s', 'now') - strftime('%s', o.created_at) >= 3600)
+		  AND o.order_id NOT IN (SELECT order_id FROM transactions)
+	`
+	rows, err := h.db.RawDB().Query(query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	type staleOrder struct {
+		phone       string
+		orderID     string
+		orderStatus string
+		workspaceID string
+	}
+	var expired []staleOrder
+	for rows.Next() {
+		var s staleOrder
+		if scanErr := rows.Scan(&s.phone, &s.orderID, &s.orderStatus, &s.workspaceID); scanErr == nil && s.orderID != "" {
+			expired = append(expired, s)
+		}
+	}
+
+	seen := map[string]bool{}
+	var cancelledIDs []string
+	for _, s := range expired {
+		if seen[s.orderID] {
+			continue
+		}
+		seen[s.orderID] = true
+
+		// Extra safety: double check transactions table
+		var txCount int
+		_ = h.db.RawDB().QueryRow(`SELECT COUNT(*) FROM transactions WHERE order_id = ?`, s.orderID).Scan(&txCount)
+		if txCount > 0 {
+			continue // Payment was actually recorded
+		}
+
+		_ = h.db.CancelOrder(s.orderID)
+		_, _ = h.db.RawDB().Exec(`UPDATE ai_conversations SET staged_order_id = '', order_stage = 'CANCELLED', receipt_url = '', updated_at = unixepoch() WHERE phone = ?`, s.phone)
+		_, _ = h.db.RawDB().Exec(`UPDATE ai_conversation_orders SET status = 'CANCELLED' WHERE order_id = ?`, s.orderID)
+
+		if h.hub != nil {
+			h.hub.BroadcastOrderStatusChanged(fiber.Map{
+				"order_id":     s.orderID,
+				"status":       "CANCELLED",
+				"reason":       "Payment unverified after 1 hour",
+				"workspace_id": s.workspaceID,
+			})
+		}
+
+		msg := fmt.Sprintf("Your order #%s has been cancelled because payment was not verified within 1 hour. Would you like to start a fresh new order or continue from where you stopped?", s.orderID)
+		_ = sendViaBridge(h.db, s.phone, msg)
+		cancelledIDs = append(cancelledIDs, s.orderID)
+		log.Printf("[AI] Auto-expired unconfirmed order #%s for phone %s after 1 hour timeout", s.orderID, s.phone)
+	}
+
+	return cancelledIDs, nil
+}
+
+// StartStaleOrderWatcher starts a background goroutine that periodically cleans up
+// unconfirmed orders older than 1 hour.
+func (h *AIHandler) StartStaleOrderWatcher(interval time.Duration) {
+	if h == nil || h.db == nil {
+		return
+	}
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for range ticker.C {
+			_, _ = h.ExpireStaleUnconfirmedOrders()
+		}
+	}()
+}
+
+// GetZReportSummary returns financial shift metrics specifically for the WhatsApp online fulfillment entity.
+func (h *AIHandler) GetZReportSummary(c *fiber.Ctx) error {
+	// Look up the last WhatsApp Z-Report to determine the current shift window
+	var lastClosedAt string
+	_ = h.db.RawDB().QueryRow("SELECT COALESCE(MAX(closed_at), '') FROM zreports WHERE UPPER(workspace_id) = 'WHATSAPP'").Scan(&lastClosedAt)
+
+	var startTimeMs int64
+	if lastClosedAt != "" {
+		if t, err := time.Parse(time.RFC3339, lastClosedAt); err == nil {
+			startTimeMs = t.UnixMilli()
+		}
+	}
+	if startTimeMs <= 0 {
+		now := time.Now()
+		midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+		startTimeMs = midnight.UnixMilli()
+	}
+
+	rows, err := h.db.RawDB().Query(`
+		SELECT id, order_id, COALESCE(workspace_id, ''), timestamp, items_json, subtotal, tax, total, extra_charges_json, payment_method, order_type, COALESCE(status, ''), COALESCE(refunded_amount, 0)
+		FROM transactions
+		WHERE (payment_method = 'WhatsApp Transfer' OR id LIKE 'tx_ai_%' OR UPPER(COALESCE(workspace_id, '')) = 'WHATSAPP')
+		  AND timestamp >= ?
+		ORDER BY timestamp ASC`, startTimeMs)
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	defer rows.Close()
+
+	type scannedTx struct {
+		id             string
+		orderID        string
+		wsID           string
+		ts             int64
+		itemsJSON      string
+		chargesJSON    string
+		subtotal       float64
+		tax            float64
+		total          float64
+		method         string
+		orderType      string
+		status         string
+		refundedAmount float64
+	}
+
+	var positives []scannedTx
+	var negatives []scannedTx
+	for rows.Next() {
+		var row scannedTx
+		if err := rows.Scan(&row.id, &row.orderID, &row.wsID, &row.ts, &row.itemsJSON, &row.subtotal, &row.tax, &row.total, &row.chargesJSON, &row.method, &row.orderType, &row.status, &row.refundedAmount); err != nil {
+			continue
+		}
+		if strings.HasPrefix(row.id, "ref_") || row.total < 0 {
+			negatives = append(negatives, row)
+		} else {
+			positives = append(positives, row)
+		}
+	}
+	_ = rows.Close()
+
+	var orderCount int
+	var grossSales, netSales, taxTotal, foodSales, barSales float64
+	var deliveryFees, packagingFees, otherFees, refunds float64
+	posRefundByOrder := make(map[string]float64, len(positives))
+	negRefundByOrder := make(map[string]float64, len(negatives))
+	orderRefundKeys := make(map[string]bool, len(positives)+len(negatives))
+
+	for _, row := range positives {
+		orderCount++
+		grossSales += row.total
+		taxTotal += row.tax
+
+		rowRefund := row.refundedAmount
+		if rowRefund <= 0 && strings.EqualFold(row.status, "REFUNDED") {
+			rowRefund = row.total
+		}
+		if rowRefund > row.total {
+			rowRefund = row.total
+		}
+		if rowRefund > 0 {
+			key := row.orderID
+			if key == "" {
+				key = "tx:" + row.id
+			}
+			posRefundByOrder[key] += rowRefund
+			orderRefundKeys[key] = true
+		}
+
+		// Extra charges breakdown
+		if row.chargesJSON != "" {
+			var charges []models.ExtraCharge
+			if err := json.Unmarshal([]byte(row.chargesJSON), &charges); err == nil {
+				for _, ch := range charges {
+					amt := ch.Amount
+					if strings.EqualFold(ch.Type, "percent") || strings.EqualFold(ch.Type, "percentage") {
+						amt = (row.subtotal * ch.Amount) / 100.0
+					}
+					lower := strings.ToLower(ch.Name)
+					if strings.Contains(lower, "delivery") {
+						deliveryFees += amt
+					} else if strings.Contains(lower, "pack") || strings.Contains(lower, "takeaway") {
+						packagingFees += amt
+					} else if amt > 0 {
+						otherFees += amt
+					}
+				}
+			}
+		}
+
+		// Items breakdown (Kitchen Food vs Bar & Grill Drinks)
+		if row.itemsJSON != "" {
+			var items []models.TransactionItem
+			if err := json.Unmarshal([]byte(row.itemsJSON), &items); err == nil {
+				for _, it := range items {
+					itemSub := it.Subtotal
+					if itemSub == 0 {
+						itemSub = it.Price * float64(it.Quantity)
+					}
+					entity := strings.ToUpper(strings.TrimSpace(it.Entity))
+					if entity == string(models.EntityBar) || entity == string(models.EntityGrill) || entity == "BAR_GRILL" {
+						barSales += itemSub
+					} else {
+						foodSales += itemSub
+					}
+				}
+			}
+		}
+	}
+
+	// Reconcile per-order refunds across both updated original rows (refunded_amount / REFUNDED)
+	// and negative ref_* rows so a same-shift refund is counted once while prior-shift or manual ref_* rows are captured.
+	for _, neg := range negatives {
+		key := neg.orderID
+		if key == "" {
+			key = "tx:" + neg.id
+		}
+		negRefundByOrder[key] += math.Abs(neg.total)
+		orderRefundKeys[key] = true
+	}
+	for key := range orderRefundKeys {
+		refunds += math.Max(posRefundByOrder[key], negRefundByOrder[key])
+	}
+
+	netSales = grossSales - refunds
+	if netSales < 0 {
+		netSales = 0
+	}
+	transfersTotal := netSales
+
+	return c.JSON(fiber.Map{
+		"workspace_id":     "WHATSAPP",
+		"entity_name":      "WhatsApp AI Orders (Online Channel Hub)",
+		"start_time_ms":    startTimeMs,
+		"last_closed_at":   lastClosedAt,
+		"order_count":      orderCount,
+		"gross_sales":      math.Round(grossSales*100) / 100,
+		"net_sales":        math.Round(netSales*100) / 100,
+		"tax_total":        math.Round(taxTotal*100) / 100,
+		"food_sales":       math.Round(foodSales*100) / 100,
+		"bar_sales":        math.Round(barSales*100) / 100,
+		"delivery_fees":    math.Round(deliveryFees*100) / 100,
+		"packaging_fees":   math.Round(packagingFees*100) / 100,
+		"other_fees":       math.Round(otherFees*100) / 100,
+		"transfers_total":  math.Round(transfersTotal*100) / 100,
+		"cash_total":       0.0,
+		"card_total":       0.0,
+		"refunds_total":    math.Round(refunds*100) / 100,
+		"report_timestamp": time.Now().Format(time.RFC3339),
+	})
+}
+
+func escapeSQLLikePattern(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, `%`, `\%`)
+	s = strings.ReplaceAll(s, `_`, `\_`)
+	return s
+}
+
+// SearchMessages searches WhatsApp transcripts across conversations and maps
+// phone / real_phone / LID aliases back to the canonical conversation phone so
+// the sidebar chat search finds older messages too, just like WhatsApp.
+func (h *AIHandler) SearchMessages(c *fiber.Ctx) error {
+	q := strings.TrimSpace(c.Query("q"))
+	if q == "" {
+		return c.JSON(fiber.Map{"query": "", "matches": []any{}})
+	}
+	if h.db == nil {
+		return c.JSON(fiber.Map{"query": q, "matches": []any{}})
+	}
+
+	convRows, err := h.db.RawDB().Query(`
+		SELECT phone, COALESCE(real_phone, ''), COALESCE(jid, '')
+		FROM ai_conversations
+		WHERE LOWER(COALESCE(jid, '')) NOT LIKE '%@g.us'
+		  AND LOWER(COALESCE(jid, '')) NOT LIKE '%@newsletter'
+		  AND LOWER(COALESCE(jid, '')) NOT LIKE '%@broadcast'
+		  AND LOWER(COALESCE(phone, '')) != 'status'`)
+	if err != nil {
+		log.Printf("[AI] SearchMessages conv query error: %v", err)
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	aliasToPhone := map[string]string{}
+	for convRows.Next() {
+		var phone, realPhone, jid string
+		if err := convRows.Scan(&phone, &realPhone, &jid); err != nil {
+			continue
+		}
+		canon := strings.TrimSpace(phone)
+		if canon == "" {
+			continue
+		}
+		aliasToPhone[canon] = canon
+		aliasToPhone["+"+canon] = canon
+		aliasToPhone[canon+"@s.whatsapp.net"] = canon
+		if realPhone = strings.TrimSpace(realPhone); realPhone != "" {
+			aliasToPhone[realPhone] = canon
+			aliasToPhone["+"+realPhone] = canon
+		}
+		if jid = strings.TrimSpace(jid); jid != "" {
+			lid := strings.Split(strings.Split(jid, "@")[0], ":")[0]
+			if lid != "" {
+				aliasToPhone[lid] = canon
+			}
+		}
+	}
+	_ = convRows.Close()
+
+	pattern := "%" + escapeSQLLikePattern(strings.ToLower(q)) + "%"
+	rows, err := h.db.RawDB().Query(`
+		SELECT id, phone, is_from_me, COALESCE(text, ''), COALESCE(timestamp, 0)
+		FROM ai_messages
+		WHERE LOWER(COALESCE(text, '')) LIKE ? ESCAPE '\'
+		ORDER BY timestamp DESC
+		LIMIT 250`, pattern)
+	if err != nil {
+		log.Printf("[AI] SearchMessages query error: %v", err)
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	defer rows.Close()
+
+	type searchMatch struct {
+		Phone     string `json:"phone"`
+		MessageID string `json:"message_id"`
+		IsFromMe  bool   `json:"is_from_me"`
+		Text      string `json:"text"`
+		Timestamp int64  `json:"timestamp"`
+	}
+	matches := make([]searchMatch, 0)
+	seen := map[string]bool{}
+	for rows.Next() {
+		var msgID, mPhone, text string
+		var isFromMe int
+		var ts int64
+		if err := rows.Scan(&msgID, &mPhone, &isFromMe, &text, &ts); err != nil {
+			continue
+		}
+		canon, ok := aliasToPhone[mPhone]
+		if !ok {
+			norm := strings.TrimPrefix(strings.Split(strings.Split(mPhone, "@")[0], ":")[0], "+")
+			canon, ok = aliasToPhone[norm]
+		}
+		if !ok || canon == "" || seen[canon] {
+			continue
+		}
+		seen[canon] = true
+		matches = append(matches, searchMatch{
+			Phone:     canon,
+			MessageID: msgID,
+			IsFromMe:  isFromMe != 0,
+			Text:      text,
+			Timestamp: ts,
+		})
+	}
+	return c.JSON(fiber.Map{"query": q, "matches": matches})
 }

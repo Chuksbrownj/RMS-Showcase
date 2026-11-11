@@ -30,6 +30,22 @@ export const aiStore = {
     }
   },
 
+  async searchMessages(query) {
+    const q = String(query || '').trim();
+    if (!q) return [];
+    try {
+      const res = await api.get(`/ai/search?q=${encodeURIComponent(q)}`);
+      return Array.isArray(res?.matches) ? res.matches : [];
+    } catch (err) {
+      if (err && err.status === 403) {
+        err.forbidden = true;
+        throw err;
+      }
+      console.warn('Failed to search AI messages:', err);
+      return [];
+    }
+  },
+
   async getMessages(phone) {
     try {
       return await api.get(`/ai/conversations/${phone}/messages`);
@@ -240,9 +256,11 @@ export const aiStore = {
    * Correct the delivery address before the bill is paid. The order keeps its
    * number and items; only the dispatch label and notes change.
    */
-  async updateDeliveryAddress(phone, address, landmark = '', notify = false) {
+  async updateDeliveryAddress(phone, address, landmark = '', notify = false, customerName = '', customerPhone = '') {
     try {
       return await api.post(`/ai/conversations/${phone}/delivery-address`, {
+        customer_name: customerName,
+        customer_phone: customerPhone,
         address,
         landmark,
         notify

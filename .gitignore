@@ -43,6 +43,8 @@ cmd/native/binaries/zk9500/target/
 !cmd/server/binaries/*.exe
 !cmd/client/binaries/*.exe
 !cmd/native/binaries/*.exe
+!cmd/native/binaries/zk9500/*.exe
+!cmd/client/binaries/zk9500/*.exe
 !internal/poledisplay/binaries/*.exe
 
 

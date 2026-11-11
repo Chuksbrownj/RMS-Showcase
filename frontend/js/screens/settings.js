@@ -102,6 +102,7 @@ export async function mountSettings(el) {
     remoteUrlPoll = null;
   }
 
+  let requestedWs = '';
   try {
     const hash = window.location.hash || '';
     const queryPart = hash.includes('?') ? hash.split('?')[1] : '';
@@ -118,11 +119,20 @@ export async function mountSettings(el) {
         activeTab = savedTab;
       }
     }
+    const rawWs = params.get('ws');
+    if (rawWs && ['ALL', 'RESTAURANT', 'BAR_GRILL', 'WHATSAPP'].includes(rawWs.toUpperCase())) {
+      requestedWs = rawWs.toUpperCase();
+    }
   } catch (_) { }
 
-  selectedGeneralWorkspace = (getWorkspaceId() && getWorkspaceId() !== 'ALL') ? getWorkspaceId() : (selectedGeneralWorkspace || 'ALL');
-  selectedCfdWorkspace = (getWorkspaceId() && getWorkspaceId() !== 'ALL') ? getWorkspaceId() : (selectedCfdWorkspace || 'RESTAURANT');
-  selectedChargesWorkspace = (getWorkspaceId() && getWorkspaceId() !== 'ALL') ? getWorkspaceId() : (selectedChargesWorkspace || 'RESTAURANT');
+  const activeAppWs = (getWorkspaceId() || '').toUpperCase();
+  if (requestedWs === 'WHATSAPP' || (requestedWs && (!activeAppWs || activeAppWs === 'ALL'))) {
+    selectedGeneralWorkspace = requestedWs;
+  } else {
+    selectedGeneralWorkspace = (activeAppWs && activeAppWs !== 'ALL') ? activeAppWs : (selectedGeneralWorkspace || 'ALL');
+  }
+  selectedCfdWorkspace = (activeAppWs && activeAppWs !== 'ALL') ? activeAppWs : (selectedCfdWorkspace || 'RESTAURANT');
+  selectedChargesWorkspace = (activeAppWs && activeAppWs !== 'ALL') ? activeAppWs : (selectedChargesWorkspace || 'RESTAURANT');
 
   const onWsChanged = () => {
     selectedGeneralWorkspace = (getWorkspaceId() && getWorkspaceId() !== 'ALL') ? getWorkspaceId() : 'ALL';
@@ -228,7 +238,7 @@ function renderShell() {
           <span class="material-symbols-outlined text-primary" style="font-size:32px;">settings</span>
           <h1 class="text-headline-xl text-on-surface">System Settings</h1>
         </div>
-        <p class="text-body-sm text-on-surface-variant mt-1">Configure store preferences, VAT, receipts, and hardware.</p>
+        <p class="text-body-sm text-on-surface-variant mt-1">Store preferences, taxes, receipts, and hardware.</p>
       </div>
       <div style="display:flex; align-items:center; gap:10px;">
         <button id="btn-reset-settings" class="btn btn-ghost btn-sm" style="font-size:12px; color:var(--color-on-surface-variant);">
@@ -304,7 +314,12 @@ function renderGeneralTab() {
   const activeAppWs = (getWorkspaceId() || '').toUpperCase();
   const isAllView = !activeAppWs || activeAppWs === 'ALL';
   const curSymbol = settingsStore.getCurrencySymbol() || '₦';
-  const globalBadge = `<span class="chip" style="font-size:10px; padding:2px 8px; background:rgba(255,184,0,0.15); color:#FFB703; font-weight:700; text-transform:uppercase; letter-spacing:0.04em;">• GLOBAL</span>`;
+  const globalBadge = `<span class="chip pos-nodot-chip" style="font-size:10px; padding:2px 8px; background:rgba(255,184,0,0.15); color:#FFB703; font-weight:700; text-transform:uppercase; letter-spacing:0.04em; border-radius:12px;">GLOBAL</span>`;
+  const globalSettings = settingsStore.state.global || {};
+  const openTime = globalSettings.operating_hours_open || '10:00';
+  const closeTime = globalSettings.operating_hours_close || '23:00';
+  const opDays = globalSettings.operating_days || 'Daily';
+  const isClosedOverride = globalSettings.store_temporarily_closed === 'true' || globalSettings.store_temporarily_closed === true;
 
   // 1. ALL WORKSPACES — GLOBAL VENUE OVERVIEW
   if (isAllView && ws === 'ALL') {
@@ -312,6 +327,8 @@ function renderGeneralTab() {
     const restBank = settingsStore.getBankDetails('RESTAURANT');
     const barGeneral = settingsStore.getGeneral('BAR_GRILL');
     const barBank = settingsStore.getBankDetails('BAR_GRILL');
+    const waGeneral = settingsStore.getGeneral('WHATSAPP');
+    const waBank = settingsStore.getBankDetails('WHATSAPP');
     const globalAddr = restGeneral.address || '123 Main St, City, State';
 
     return `
@@ -319,16 +336,17 @@ function renderGeneralTab() {
       
       ${getCurrentUser()?.role === 'SUPERADMIN' ? `
       <div style="background:var(--color-surface-container-low); padding:16px; border-radius:12px; border:1px solid var(--color-surface-container-high);">
-        <h3 class="text-headline-sm text-on-surface" style="margin-bottom:8px; display:flex; align-items:center; gap:8px;">
-          System Access Links
+        <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px; display:flex; align-items:center; gap:8px;">
+          <span>System Access Links</span>
+          ${globalBadge}
         </h3>
-        <p class="text-body-sm text-on-surface-variant" style="margin-bottom:16px;">Share these links with staff to access the POS system from other devices.</p>
+        <p class="text-body-sm text-on-surface-variant" style="margin-bottom:14px;">Links for connecting other devices.</p>
         
         <div style="display:flex; flex-direction:column; gap:12px;">
           <div style="display:flex; justify-content:space-between; align-items:center; background:var(--color-surface); padding:12px; border-radius:8px; border:1px solid var(--color-outline-variant);">
             <div style="flex:1; padding-right:16px;">
-              <div class="text-label-md text-on-surface" style="margin-bottom:4px; font-weight:600;">Local LAN Access (Fastest)</div>
-              <div class="text-body-sm text-on-surface-variant">Use this link for all devices connected to the same Wi-Fi network.</div>
+              <div class="text-label-md text-on-surface" style="margin-bottom:2px; font-weight:600;">Local LAN Access (Fastest)</div>
+              <div class="text-body-sm text-on-surface-variant">Same Wi-Fi network.</div>
             </div>
             <div style="flex:1; display:flex; gap:8px;">
               <input id="settings-local-url" type="url" class="settings-input" style="flex:1; font-family:var(--font-mono); font-size:13px;" value="${escapeHtml(restGeneral.localAccessUrl || 'http://192.168.137.153:8080')}">
@@ -340,8 +358,8 @@ function renderGeneralTab() {
           
           <div style="display:flex; justify-content:space-between; align-items:center; background:var(--color-surface); padding:12px; border-radius:8px; border:1px solid var(--color-outline-variant);">
             <div style="flex:1; padding-right:16px;">
-              <div class="text-label-md text-on-surface" style="margin-bottom:4px; font-weight:600;">Global Cloud Access (Remote)</div>
-              <div class="text-body-sm text-on-surface-variant">Automatically managed by the server. Share this link for internet access.</div>
+              <div class="text-label-md text-on-surface" style="margin-bottom:2px; font-weight:600;">Global Cloud Access (Remote)</div>
+              <div class="text-body-sm text-on-surface-variant">Remote internet access.</div>
             </div>
             <div style="flex:1; display:flex; gap:8px;">
               <input id="settings-remote-url" type="url" class="settings-input" style="flex:1; font-family:var(--font-mono); font-size:13px; background:var(--color-surface-container); color:var(--color-on-surface-variant);" value="${escapeHtml(restGeneral.remoteAccessUrl || 'Fetching live Quick Tunnel URL...')}" readonly>
@@ -359,9 +377,9 @@ function renderGeneralTab() {
         <div>
           <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px; display:flex; align-items:center; gap:8px;">
             <span>Store Details & Currency</span>
-            <span class="chip" style="font-size:10px; padding:2px 8px; background:rgba(255,184,0,0.15); color:#FFB703; font-weight:700; text-transform:uppercase;">GLOBAL OVERVIEW</span>
+            <span class="chip pos-nodot-chip" style="font-size:10px; padding:2px 8px; background:rgba(255,184,0,0.15); color:#FFB703; font-weight:700; text-transform:uppercase; border-radius:12px;">GLOBAL OVERVIEW</span>
           </h3>
-          <p class="text-body-sm text-on-surface-variant">Venue-wide currency and network settings. Individual business info, logos, and pre-bill bank details are scoped per operational entity.</p>
+          <p class="text-body-sm text-on-surface-variant">Global currency and per-workspace store details.</p>
         </div>
         <div class="general-ws-tabs" style="display:flex; gap:6px; background:var(--color-surface-container-low); padding:4px; border-radius:12px; border:1px solid var(--color-surface-container-high);">
           <button type="button" class="general-ws-tab-btn general-ws-tab-btn--active" data-ws="ALL"
@@ -376,6 +394,10 @@ function renderGeneralTab() {
             style="display:flex; align-items:center; gap:6px; padding:8px 16px; border-radius:8px; border:none; cursor:pointer; font-size:12px; font-weight:700; background:transparent; color:var(--color-on-surface-variant);">
             <span>🍸</span> Bar &amp; Grill
           </button>
+          <button type="button" class="general-ws-tab-btn" data-ws="WHATSAPP"
+            style="display:flex; align-items:center; gap:6px; padding:8px 16px; border-radius:8px; border:none; cursor:pointer; font-size:12px; font-weight:700; background:transparent; color:var(--color-on-surface-variant);">
+            <span>🟢</span> WhatsApp Hub
+          </button>
         </div>
       </div>
 
@@ -386,7 +408,7 @@ function renderGeneralTab() {
             <span>Venue-Wide Settings</span>
             ${globalBadge}
           </h4>
-          <span style="font-size:11px; color:var(--color-on-surface-variant);">Applies to all registers, reports, and receipts</span>
+          <span style="font-size:11px; color:var(--color-on-surface-variant);">Applies across all workspaces</span>
         </div>
 
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px;">
@@ -407,11 +429,73 @@ function renderGeneralTab() {
         </div>
       </div>
 
+      <!-- Operating Hours & Service Status (AI Assistant & Online Orders) -->
+      <div style="background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px; padding:20px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px; flex-wrap:wrap; gap:12px;">
+          <div>
+            <h4 class="text-headline-sm text-on-surface" style="font-size:15px; margin:0 0 2px 0; display:flex; align-items:center; gap:8px;">
+              <span>🕒 Operating Hours &amp; Service Status</span>
+              ${globalBadge}
+            </h4>
+            <p class="text-body-sm text-on-surface-variant" style="font-size:12px; margin:0;">
+              Controls WhatsApp AI order taking, closure announcements, and kitchen service hours.
+            </p>
+          </div>
+
+          <!-- Explicit Segmented Switcher: Zero Ambiguity -->
+          <div style="display:inline-flex; align-items:center; background:var(--color-surface); border:1px solid var(--color-surface-container-high); border-radius:30px; padding:4px; gap:4px;">
+            <button type="button" id="btn-service-status-open" class="btn-service-status-mode" data-status="open"
+              style="display:flex; align-items:center; gap:6px; padding:6px 16px; border-radius:20px; font-size:12px; font-weight:700; border:none; cursor:pointer; transition:all 0.2s ease; ${!isClosedOverride ? 'background:#00a884; color:#ffffff; box-shadow:0 2px 8px rgba(0,168,132,0.35);' : 'background:transparent; color:var(--color-on-surface-variant);'}">
+              <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:${!isClosedOverride ? '#ffffff' : '#00a884'};"></span>
+              ACTIVE / OPEN
+            </button>
+            <button type="button" id="btn-service-status-paused" class="btn-service-status-mode" data-status="paused"
+              style="display:flex; align-items:center; gap:6px; padding:6px 16px; border-radius:20px; font-size:12px; font-weight:700; border:none; cursor:pointer; transition:all 0.2s ease; ${isClosedOverride ? 'background:#ef4444; color:#ffffff; box-shadow:0 2px 8px rgba(239,68,68,0.35);' : 'background:transparent; color:var(--color-on-surface-variant);'}">
+              <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:${isClosedOverride ? '#ffffff' : '#ef4444'};"></span>
+              PAUSED / CLOSED
+            </button>
+          </div>
+          <input type="hidden" id="settings-service-status" value="${isClosedOverride ? 'paused' : 'open'}">
+        </div>
+
+        <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:16px;">
+          <div>
+            <label class="settings-label" style="display:flex; align-items:center; justify-content:space-between; margin-bottom:6px;">
+              <span>Opening Time</span>
+            </label>
+            <input type="time" id="settings-opening-time" class="settings-input" style="height:44px;" value="${escapeHtml(openTime)}">
+          </div>
+          <div>
+            <label class="settings-label" style="display:flex; align-items:center; justify-content:space-between; margin-bottom:6px;">
+              <span>Closing Time</span>
+            </label>
+            <input type="time" id="settings-closing-time" class="settings-input" style="height:44px;" value="${escapeHtml(closeTime)}">
+          </div>
+          <div>
+            <label class="settings-label" style="display:flex; align-items:center; justify-content:space-between; margin-bottom:6px;">
+              <span>Operating Days</span>
+            </label>
+            <input type="text" id="settings-operating-days" class="settings-input" style="height:44px;" placeholder="Daily" value="${escapeHtml(opDays)}">
+          </div>
+        </div>
+
+        <div id="settings-service-status-banner" style="margin-top:12px; padding:10px 14px; border-radius:8px; background:var(--color-surface); border:1px solid ${isClosedOverride ? 'rgba(239,68,68,0.3)' : 'var(--color-outline-variant)'}; display:flex; align-items:center; gap:8px; font-size:12px; color:var(--color-on-surface-variant); transition:all 0.2s ease;">
+          <span class="material-symbols-outlined" style="font-size:18px; color:${isClosedOverride ? '#ef4444' : '#00a884'};">
+            ${isClosedOverride ? 'pause_circle' : 'check_circle'}
+          </span>
+          <span style="color:var(--color-on-surface);">
+            ${isClosedOverride 
+              ? '<strong style="color:#ef4444;">Kitchen is Paused / Closed.</strong> The WhatsApp AI assistant will politely tell customers the restaurant is closed and halt taking new orders.' 
+              : '<strong>Active &amp; Accepting Orders.</strong> The WhatsApp AI assistant automatically opens service, announces last orders 30 minutes before closing, and stops taking orders when closed.'}
+          </span>
+        </div>
+      </div>
+
       <!-- Operational Entities Cards Grid -->
       <div>
         <div style="margin-bottom:12px;">
           <h4 class="text-headline-sm text-on-surface" style="font-size:16px; margin:0 0 4px 0;">Operational Entities &amp; Pre-Bill Banking</h4>
-          <p class="text-body-sm text-on-surface-variant" style="margin:0;">Select an operational entity below to configure its store details, phone, logo, and printed bank transfer account:</p>
+          <p class="text-body-sm text-on-surface-variant" style="margin:0;">Select a workspace to edit its profile, logo, and bank account.</p>
         </div>
 
         <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); gap:16px;">
@@ -422,7 +506,6 @@ function renderGeneralTab() {
                 <span style="font-size:18px; font-weight:800; color:var(--color-on-surface); display:flex; align-items:center; gap:8px;">
                   <span>🍽️</span> Restaurant
                 </span>
-                <span class="chip" style="font-size:10px; padding:2px 8px; background:rgba(34,197,94,0.15); color:#22c55e; font-weight:700;">WORKSPACE: RESTAURANT</span>
               </div>
               <div style="display:flex; flex-direction:column; gap:8px; font-size:13px; color:var(--color-on-surface-variant);">
                 <div><strong>Store Name:</strong> <span style="color:var(--color-on-surface); font-weight:600;">${escapeHtml(restGeneral.businessName || 'UJ Kitchen & Bar')}</span></div>
@@ -436,7 +519,7 @@ function renderGeneralTab() {
               </div>
             </div>
             <button type="button" class="btn btn-secondary general-ws-tab-btn" data-ws="RESTAURANT" style="width:100%; justify-content:center; gap:8px; font-weight:700; height:42px;">
-              <span>✏️</span> Configure Restaurant Entity ➔
+              <span>✏️</span> Configure Restaurant ➔
             </button>
           </div>
 
@@ -447,7 +530,6 @@ function renderGeneralTab() {
                 <span style="font-size:18px; font-weight:800; color:var(--color-on-surface); display:flex; align-items:center; gap:8px;">
                   <span>🍸</span> Bar &amp; Grill
                 </span>
-                <span class="chip" style="font-size:10px; padding:2px 8px; background:rgba(34,197,94,0.15); color:#22c55e; font-weight:700;">WORKSPACE: BAR_GRILL</span>
               </div>
               <div style="display:flex; flex-direction:column; gap:8px; font-size:13px; color:var(--color-on-surface-variant);">
                 <div><strong>Store Name:</strong> <span style="color:var(--color-on-surface); font-weight:600;">${escapeHtml(barGeneral.businessName || 'UJ Bar & Grill')}</span></div>
@@ -461,25 +543,63 @@ function renderGeneralTab() {
               </div>
             </div>
             <button type="button" class="btn btn-secondary general-ws-tab-btn" data-ws="BAR_GRILL" style="width:100%; justify-content:center; gap:8px; font-weight:700; height:42px;">
-              <span>✏️</span> Configure Bar &amp; Grill Entity ➔
+              <span>✏️</span> Configure Bar &amp; Grill ➔
+            </button>
+          </div>
+
+          <!-- WhatsApp AI Hub Entity Card -->
+          <div style="background:var(--color-surface); border:1px solid var(--color-surface-container-high); border-radius:14px; padding:20px; display:flex; flex-direction:column; justify-content:space-between; gap:16px; box-shadow:0 2px 8px rgba(0,0,0,0.04);">
+            <div>
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+                <span style="font-size:18px; font-weight:800; color:var(--color-on-surface); display:flex; align-items:center; gap:8px;">
+                  <span>🟢</span> WhatsApp AI Entity
+                </span>
+                <span style="font-size:10px; font-weight:700; padding:2px 8px; border-radius:12px; background:rgba(0,168,132,0.15); color:#00a884; text-transform:uppercase;">Transfer Only</span>
+              </div>
+              <div style="display:flex; flex-direction:column; gap:8px; font-size:13px; color:var(--color-on-surface-variant);">
+                <div><strong>Channel:</strong> <span style="color:var(--color-on-surface); font-weight:600;">Dedicated Online Orders &amp; Delivery Desk</span></div>
+                <div><strong>Accepted Payments:</strong> <span style="color:#00a884; font-weight:700;">Direct Bank Transfer Only</span> (No Cash / Card)</div>
+                <div style="padding-top:8px; border-top:1px dashed var(--color-surface-container-high);">
+                  <div style="font-size:11px; text-transform:uppercase; font-weight:700; color:var(--color-on-surface); margin-bottom:2px;">WhatsApp Pre-Bill Bank Account:</div>
+                  ${(() => {
+                    const rawWaBank = settingsStore.state.settingsByWorkspace?.WHATSAPP?.bankDetails;
+                    const hasCustomWaBank = !!(rawWaBank && (rawWaBank.bankName || rawWaBank.accountNumber));
+                    const effBankName = waBank.bankName || restBank.bankName || 'No bank set';
+                    const effAcctNum = waBank.accountNumber || restBank.accountNumber || 'No account #';
+                    const effAcctName = waBank.accountName || restBank.accountName || 'UJ Kitchen & Bar Ltd';
+                    return `
+                      <div style="color:var(--color-on-surface); font-weight:600;">${escapeHtml(effBankName)} — ${escapeHtml(effAcctNum)}${!hasCustomWaBank ? ' <span style="font-size:10px; color:var(--color-on-surface-variant); font-weight:500;">(Inherited from Restaurant)</span>' : ''}</div>
+                      <div style="font-size:11px;">(${escapeHtml(effAcctName)})</div>
+                    `;
+                  })()}
+                </div>
+              </div>
+            </div>
+            <button type="button" class="btn btn-secondary general-ws-tab-btn" data-ws="WHATSAPP" style="width:100%; justify-content:center; gap:8px; font-weight:700; height:42px;">
+              <span>✏️</span> Configure WhatsApp Bank Details ➔
             </button>
           </div>
         </div>
       </div>
-
-      <div style="display:flex; align-items:center; gap:12px; padding:14px 16px; background:rgba(251,172,3,0.14); border:1px solid rgba(251,172,3,0.35); border-radius:12px;">
-        <span class="material-symbols-outlined" style="font-size:20px; color:#B45309;">info</span>
-        <span style="font-size:12px; font-weight:600; color:#78350F;">In "All Workspaces" view, currency and access URLs apply globally across the venue. Click any entity card above to edit its specific store name, contact info, logo, and bank account.</span>
-      </div>
     </div>`;
   }
 
-  // 2. CONCRETE ENTITY EDITING (RESTAURANT or BAR_GRILL)
+  // 2. CONCRETE ENTITY EDITING (RESTAURANT, BAR_GRILL, or WHATSAPP)
   const g = settingsStore.getGeneral(ws);
   const bank = settingsStore.getBankDetails(ws);
-  const wsLabel = ws === 'BAR_GRILL' ? 'Bar & Grill' : 'Restaurant';
-  const wsBadge = `<span class="chip" style="font-size:10px; padding:2px 8px; background:rgba(34,197,94,0.15); color:#22c55e; font-weight:700; text-transform:uppercase; letter-spacing:0.04em;">• WORKSPACE: ${escapeHtml(wsLabel.toUpperCase())}</span>`;
-  const defaultWsName = ws === 'BAR_GRILL' ? 'UJ Bar & Grill' : 'UJ Kitchen & Bar';
+  let wsLabel = 'Restaurant';
+  let defaultWsName = 'UJ Kitchen & Bar';
+  let wsIcon = '🍽️';
+  let wsBadge = '';
+  if (ws === 'BAR_GRILL') {
+    wsLabel = 'Bar & Grill';
+    defaultWsName = 'UJ Bar & Grill';
+    wsIcon = '🍸';
+  } else if (ws === 'WHATSAPP') {
+    wsLabel = 'WhatsApp AI Entity';
+    defaultWsName = 'UJ WhatsApp Orders & Delivery';
+    wsIcon = '🟢';
+  }
 
   return `
     <div style="display:flex; flex-direction:column; gap:24px;">
@@ -488,7 +608,7 @@ function renderGeneralTab() {
       <div style="display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:16px;">
         <div>
           <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px;">Store Details & Currency</h3>
-          <p class="text-body-sm text-on-surface-variant">Business information, bank details, and logo are scoped per workspace. Currency symbol is global.</p>
+          <p class="text-body-sm text-on-surface-variant">Business profile, pre-bill bank account, and logo.</p>
         </div>
         ${isAllView ? `
         <div class="general-ws-tabs" style="display:flex; gap:6px; background:var(--color-surface-container-low); padding:4px; border-radius:12px; border:1px solid var(--color-surface-container-high);">
@@ -507,41 +627,49 @@ function renderGeneralTab() {
                    ${ws === 'BAR_GRILL' ? 'background:#FFB703; color:#412d00;' : 'background:transparent; color:var(--color-on-surface-variant);'}">
             <span>🍸</span> Bar &amp; Grill
           </button>
-        </div>
-        ` : (ws === 'BAR_GRILL' ? `
-        <div class="general-ws-tabs" style="display:flex; gap:6px; background:var(--color-surface-container-low); padding:4px; border-radius:12px; border:1px solid var(--color-surface-container-high);">
-          <button type="button" class="general-ws-tab-btn general-ws-tab-btn--active" data-ws="BAR_GRILL"
-            style="display:flex; align-items:center; gap:6px; padding:8px 16px; border-radius:8px; border:none; cursor:default; font-size:12px; font-weight:700; background:#FFB703; color:#412d00;">
-            <span>🍸</span> Bar &amp; Grill
+          <button type="button" class="general-ws-tab-btn ${ws === 'WHATSAPP' ? 'general-ws-tab-btn--active' : ''}" data-ws="WHATSAPP"
+            style="display:flex; align-items:center; gap:6px; padding:8px 16px; border-radius:8px; border:none; cursor:pointer; font-size:12px; font-weight:700; transition:all 0.15s;
+                   ${ws === 'WHATSAPP' ? 'background:#00a884; color:#111b21;' : 'background:transparent; color:var(--color-on-surface-variant);'}">
+            <span>🟢</span> WhatsApp Hub
           </button>
         </div>
         ` : `
         <div class="general-ws-tabs" style="display:flex; gap:6px; background:var(--color-surface-container-low); padding:4px; border-radius:12px; border:1px solid var(--color-surface-container-high);">
-          <button type="button" class="general-ws-tab-btn general-ws-tab-btn--active" data-ws="RESTAURANT"
-            style="display:flex; align-items:center; gap:6px; padding:8px 16px; border-radius:8px; border:none; cursor:default; font-size:12px; font-weight:700; background:#FFB703; color:#412d00;">
-            <span>🍽️</span> Restaurant
+          <button type="button" class="general-ws-tab-btn ${ws === activeAppWs ? 'general-ws-tab-btn--active' : ''}" data-ws="${escapeHtml(activeAppWs)}"
+            style="display:flex; align-items:center; gap:6px; padding:8px 16px; border-radius:8px; border:none; cursor:pointer; font-size:12px; font-weight:700; transition:all 0.15s;
+                   ${ws === activeAppWs ? 'background:#FFB703; color:#412d00;' : 'background:transparent; color:var(--color-on-surface-variant);'}">
+            <span>${activeAppWs === 'BAR_GRILL' ? '🍸' : '🍽️'}</span> ${escapeHtml(workspaceLabel(activeAppWs))}
+          </button>
+          <button type="button" class="general-ws-tab-btn ${ws === 'WHATSAPP' ? 'general-ws-tab-btn--active' : ''}" data-ws="WHATSAPP"
+            style="display:flex; align-items:center; gap:6px; padding:8px 16px; border-radius:8px; border:none; cursor:pointer; font-size:12px; font-weight:700; transition:all 0.15s;
+                   ${ws === 'WHATSAPP' ? 'background:#00a884; color:#111b21;' : 'background:transparent; color:var(--color-on-surface-variant);'}">
+            <span>🟢</span> WhatsApp Hub
           </button>
         </div>
-        `)}
+        `}
       </div>
 
       ${isAllView ? `
       <!-- Context Banner showing active entity being edited -->
-      <div style="display:flex; justify-content:space-between; align-items:center; background:rgba(34,197,94,0.08); border:1px solid rgba(34,197,94,0.25); padding:12px 18px; border-radius:12px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; background:rgba(34,197,94,0.08); border:1px solid rgba(34,197,94,0.25); padding:10px 16px; border-radius:12px;">
         <div style="display:flex; align-items:center; gap:10px;">
-          <span style="font-size:20px;">${ws === 'BAR_GRILL' ? '🍸' : '🍽️'}</span>
-          <div>
-            <div style="font-size:13px; font-weight:800; color:#15803d; text-transform:uppercase; letter-spacing:0.02em;">
-              Editing Operational Entity: ${escapeHtml(wsLabel)}
-            </div>
-            <div style="font-size:11px; color:var(--color-on-surface-variant);">
-              Changes made below apply strictly to ${escapeHtml(wsLabel)}.
-            </div>
+          <span style="font-size:18px;">${wsIcon}</span>
+          <div style="font-size:13px; font-weight:800; color:#15803d; text-transform:uppercase; letter-spacing:0.02em;">
+            Editing ${escapeHtml(wsLabel)}
           </div>
         </div>
         <button type="button" class="btn btn-sm btn-secondary general-ws-tab-btn" data-ws="ALL" style="font-size:11px; font-weight:700; padding:6px 14px; height:auto; gap:4px;">
-          <span class="material-symbols-outlined" style="font-size:14px;">arrow_back</span> Back to Global Overview
+          <span class="material-symbols-outlined" style="font-size:14px;">arrow_back</span> Global Overview
         </button>
+      </div>
+      ` : ''}
+
+      ${ws === 'WHATSAPP' ? `
+      <div style="background:rgba(0,168,132,0.1); border:1px solid rgba(0,168,132,0.3); border-radius:12px; padding:12px 18px; display:flex; align-items:center; gap:12px;">
+        <span class="material-symbols-outlined" style="color:#00a884; font-size:24px;">verified_user</span>
+        <div style="font-size:12.5px; color:var(--color-on-surface);">
+          <strong>WhatsApp Dedicated Entity:</strong> Customers ordering via WhatsApp pay exclusively via direct Bank Transfer. Quoted bank details below will appear on every WhatsApp order bill. Cash and physical card payments are disabled on this online channel.
+        </div>
       </div>
       ` : ''}
 
@@ -575,7 +703,7 @@ function renderGeneralTab() {
           <h4 class="text-headline-sm text-on-surface" style="font-size:16px; margin:0;">Bank Transfer Details</h4>
           ${wsBadge}
         </div>
-        <p class="text-body-sm text-on-surface-variant" style="margin-bottom:12px;">This account information will be printed on the Pre-Bill (Customer Order ticket) for <strong>${escapeHtml(wsLabel)}</strong>.</p>
+        <p class="text-body-sm text-on-surface-variant" style="margin-bottom:12px;">Printed on customer Pre-Bill tickets.</p>
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px;">
           ${renderField('Bank Name', 'settings-bank-name', bank.bankName, 'text', 'e.g. First Bank PLC', '', '', '', wsBadge)}
           ${renderField('Account Name', 'settings-bank-account-name', bank.accountName, 'text', `e.g. ${defaultWsName} Ltd`, '', '', '', wsBadge)}
@@ -592,33 +720,34 @@ function renderGeneralTab() {
           <h4 class="text-headline-sm text-on-surface" style="font-size:16px; margin:0;">Business Logo</h4>
           ${wsBadge}
         </div>
-        <p class="text-body-sm text-on-surface-variant" style="margin-bottom:12px;">Logo displayed in the sidebar, header, and CFD for <strong>${escapeHtml(wsLabel)}</strong>. Leave empty to show default icon.</p>
-        <div id="settings-logo-dropzone" style="border:2px dashed ${g.businessLogo ? '#FFB703' : 'var(--color-surface-container-high)'}; border-radius:12px; padding:22px; text-align:center; background:var(--color-surface-container-low); cursor:pointer; transition:all 0.2s;">
+        <p class="text-body-sm text-on-surface-variant" style="margin-bottom:12px;">Displayed in the sidebar, header, and customer display.</p>
+        ${(() => {
+          const rawLogo = (g.businessLogo || '').trim();
+          const isDataLogo = rawLogo.startsWith('data:');
+          return `
+        <div id="settings-logo-dropzone" style="border:2px dashed ${rawLogo ? '#FFB703' : 'var(--color-surface-container-high)'}; border-radius:12px; padding:22px; text-align:center; background:var(--color-surface-container-low); cursor:pointer; transition:all 0.2s;">
           <input type="file" id="settings-logo-file-input" accept="image/*" style="display:none;">
-          ${g.businessLogo ? `
+          ${rawLogo ? `
             <div style="display:flex; flex-direction:column; align-items:center; gap:10px;">
-              <img src="${escapeHtml(g.businessLogo)}" alt="Current Logo" style="width:64px; height:64px; border-radius:12px; object-fit:cover; border:2px solid rgba(255,183,3,0.4);">
+              <img src="${escapeHtml(rawLogo)}" alt="Current Logo" style="width:64px; height:64px; border-radius:12px; object-fit:cover; border:2px solid rgba(255,183,3,0.4);">
               <div style="display:flex; align-items:center; gap:8px;">
-                <span style="font-size:11px; color:#FFB703; font-weight:700;">Logo Active (${escapeHtml(wsLabel)})</span>
-                <button type="button" id="btn-remove-business-logo" style="background:none; border:none; color:var(--color-error); cursor:pointer; padding:0; display:flex; align-items:center;" title="Remove logo for ${escapeHtml(wsLabel)}">
+                <span style="font-size:11px; color:#FFB703; font-weight:700;">Logo Active</span>
+                <button type="button" id="btn-remove-business-logo" style="background:none; border:none; color:var(--color-error); cursor:pointer; padding:0; display:flex; align-items:center;" title="Remove logo">
                   <span class="material-symbols-outlined" style="font-size:16px;">cancel</span>
                 </button>
               </div>
             </div>
           ` : `
-            <span class="material-symbols-outlined" style="font-size:36px; color:#FFB703; display:block; margin-bottom:8px;">add_photo_alternate</span>
-            <p style="font-size:13px; font-weight:600; color:var(--color-on-surface); margin-bottom:4px;">Click or drag & drop store logo for ${escapeHtml(wsLabel)}</p>
-            <p style="font-size:11px; color:var(--color-on-surface-variant);">Supports PNG, JPG, SVG, WEBP (Max 2MB)</p>
+            <span class="material-symbols-outlined" style="font-size:36px; color:#FFB703; display:block; margin-bottom:8px; pointer-events:none;">add_photo_alternate</span>
+            <p style="font-size:13px; font-weight:600; color:var(--color-on-surface); margin-bottom:4px; pointer-events:none;">Click or drag &amp; drop store logo</p>
+            <p style="font-size:11px; color:var(--color-on-surface-variant); pointer-events:none;">PNG, JPG, SVG, WEBP (Max 2MB)</p>
           `}
         </div>
         <div style="display:flex; gap:8px; margin-top:10px;">
-          <input type="url" id="settings-business-logo" class="settings-input" value="${escapeHtml(g.businessLogo || '')}" placeholder="Or paste image URL (https://...)" style="flex:1; height:40px; font-size:13px;">
+          <input type="url" id="settings-business-logo" class="settings-input" value="${escapeHtml(isDataLogo ? '' : rawLogo)}" placeholder="${isDataLogo ? 'Uploaded logo active — paste an image URL here to replace it' : 'Or paste image URL (https://...)'}" style="flex:1; height:40px; font-size:13px;">
         </div>
-      </div>
-
-      <div style="display:flex; align-items:center; gap:12px; padding:14px 16px; background:rgba(251,172,3,0.14); border:1px solid rgba(251,172,3,0.35); border-radius:12px;">
-        <span class="material-symbols-outlined" style="font-size:20px; color:#B45309;">info</span>
-        <span style="font-size:12px; font-weight:600; color:#78350F;">Selecting a currency updates all prices, totals, reports, CFD screens, and receipts dynamically across the entire app. Store details and banking details are configured per workspace.</span>
+          `;
+        })()}
       </div>
     </div>`;
 }
@@ -631,8 +760,8 @@ function renderCloudTab() {
       
       <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:-8px;">
         <div>
-          <h2 class="text-headline-md text-on-background" style="margin-bottom:6px;">Cloud Backup & Sync</h2>
-          <p class="text-body-md text-on-surface-variant">Manage the connection between this local terminal and the Cloudflare D1 cloud database.</p>
+          <h2 class="text-headline-md text-on-background" style="margin-bottom:4px;">Cloud Backup & Sync</h2>
+          <p class="text-body-sm text-on-surface-variant">Sync local data with the cloud database.</p>
         </div>
         <div style="background:rgba(255,183,3,0.12); color:#FFB703; padding:6px 14px; border-radius:99px; font-weight:700; font-size:12px; display:flex; align-items:center; gap:6px; border:1px solid rgba(255,183,3,0.25);">
           <span class="material-symbols-outlined" style="font-size:16px;">cloud_done</span> Cloud Engine
@@ -643,7 +772,7 @@ function renderCloudTab() {
         <div style="display:flex; justify-content:space-between; align-items:center;">
           <div>
             <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px; font-size:16px;">Enable Cloud Synchronization</h3>
-            <p class="text-body-sm text-on-surface-variant" style="font-size:13px; max-width:400px; line-height:1.5;">When enabled, the background worker securely pushes local transactions to the cloud and pulls updates every 30 seconds.</p>
+            <p class="text-body-sm text-on-surface-variant" style="font-size:12px;">Automatically syncs transactions and updates every 30 seconds.</p>
           </div>
           <label class="toggle-switch">
             <input type="checkbox" id="settings-cloud-sync-toggle" ${isSyncEnabled ? 'checked' : ''}>
@@ -656,7 +785,7 @@ function renderCloudTab() {
         <div style="display:flex; justify-content:space-between; align-items:center;">
           <div>
             <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px; font-size:15px;">Manual Sync Override</h3>
-            <p class="text-body-sm text-on-surface-variant" style="font-size:12px;">Force an immediate pull &amp; push instead of waiting for the next 30-second cycle.</p>
+            <p class="text-body-sm text-on-surface-variant" style="font-size:12px;">Trigger an immediate cloud sync.</p>
           </div>
           <button id="settings-btn-sync-now" class="btn btn-primary btn-sm" style="font-size:13px; font-weight:700; gap:6px;" ${!isSyncEnabled ? 'disabled style="opacity:0.5; cursor:not-allowed;"' : ''}>
             <span class="material-symbols-outlined" style="font-size:18px;">cloud_sync</span> Sync Now
@@ -664,12 +793,9 @@ function renderCloudTab() {
         </div>
       </div>
 
-      <div style="display:flex; align-items:flex-start; gap:12px; padding:16px; background:rgba(75, 220, 161, 0.08); border:1px solid rgba(75, 220, 161, 0.3); border-radius:12px;">
-        <span class="material-symbols-outlined" style="font-size:22px; color:#4BDCA1; margin-top:2px;">shield_locked</span>
-        <div>
-          <p style="font-size:13px; font-weight:700; color:#4BDCA1; margin-bottom:4px;">Secure Embedded Credentials</p>
-          <p style="font-size:12px; font-weight:500; color:var(--color-on-surface-variant); line-height:1.5;">The SYNC_URL and SYNC_TOKEN are securely embedded into the compiled binary via the .env file. Staff cannot view or extract the cloud tokens from this interface. You only control the active connection state here.</p>
-        </div>
+      <div style="display:flex; align-items:center; gap:12px; padding:14px 16px; background:rgba(75, 220, 161, 0.08); border:1px solid rgba(75, 220, 161, 0.3); border-radius:12px;">
+        <span class="material-symbols-outlined" style="font-size:20px; color:#4BDCA1;">shield_locked</span>
+        <span style="font-size:12px; font-weight:600; color:var(--color-on-surface-variant);">Cloud credentials are encrypted inside the app binary.</span>
       </div>
     </div>
   `;
@@ -693,9 +819,8 @@ function renderChargesTab() {
         <div>
           <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px; display:flex; align-items:center; gap:8px;">
             <span>🛵 Delivery Fees &amp; Extra Charges</span>
-            <span class="chip" style="font-size:10px; padding:2px 8px; background:rgba(34,197,94,0.15); color:#22c55e; font-weight:700;">WORKSPACE: ${escapeHtml(ws)}</span>
           </h3>
-          <p class="text-body-sm text-on-surface-variant">Configure fee presets for home delivery, takeaway packaging materials, and custom service surcharges.</p>
+          <p class="text-body-sm text-on-surface-variant">Delivery, packaging, and service fee presets.</p>
         </div>
         ${isAllAccess ? `
         <div class="charges-ws-tabs" style="display:flex; gap:6px; background:var(--color-surface-container-low); padding:4px; border-radius:12px; border:1px solid var(--color-surface-container-high);">
@@ -712,10 +837,10 @@ function renderChargesTab() {
       </div>
 
       <!-- VAT Exemption Banner -->
-      <div style="display:flex; align-items:center; gap:12px; padding:14px 16px; background:rgba(34,197,94,0.1); border:1px solid rgba(34,197,94,0.25); border-radius:12px;">
-        <span class="material-symbols-outlined" style="font-size:22px; color:#22c55e;">verified</span>
+      <div style="display:flex; align-items:center; gap:10px; padding:12px 16px; background:rgba(34,197,94,0.1); border:1px solid rgba(34,197,94,0.25); border-radius:12px;">
+        <span class="material-symbols-outlined" style="font-size:20px; color:#22c55e;">verified</span>
         <div style="font-size:12px; font-weight:600; color:var(--color-on-surface);">
-          <strong>VAT-Exempt Policy:</strong> All delivery fees and material charges are strictly VAT-exempt. They are added post-tax to the order grand total and never routed as food tickets to the kitchen or bar printers.
+          <strong>VAT-Exempt:</strong> Added post-tax and excluded from kitchen/bar tickets.
         </div>
       </div>
 
@@ -724,7 +849,7 @@ function renderChargesTab() {
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
           <div>
             <h4 class="text-headline-sm text-on-surface" style="font-size:15px; margin:0 0 2px 0;">Configured Presets (${presets.length})</h4>
-            <span style="font-size:12px; color:var(--color-on-surface-variant);">Available to cashiers in the POS cart and Delivery checkout</span>
+            <span style="font-size:12px; color:var(--color-on-surface-variant);">Available in POS cart and Delivery checkout.</span>
           </div>
           <button id="btn-add-charge-preset" type="button" class="btn btn-primary" style="background:#22c55e; color:#fff; font-weight:700; font-size:12px; gap:6px; height:36px; padding:0 14px; cursor:pointer;">
             <span class="material-symbols-outlined" style="font-size:18px;">add</span> Add Preset
@@ -1089,9 +1214,9 @@ function renderReceiptsTab() {
         </div>
       </div>
 
-      <div style="display:flex; align-items:center; gap:12px; padding:14px 16px; background:rgba(239,68,68,0.12); border:1px solid rgba(239,68,68,0.3); border-radius:12px;">
-        <span class="material-symbols-outlined" style="font-size:20px; color:#DC2626;">warning</span>
-        <span style="font-size:12px; font-weight:600; color:#7F1D1D;">Changing VAT settings affects all new orders. Existing orders retain their original VAT amounts.</span>
+      <div style="display:flex; align-items:center; gap:10px; padding:12px 16px; background:rgba(239,68,68,0.12); border:1px solid rgba(239,68,68,0.3); border-radius:12px;">
+        <span class="material-symbols-outlined" style="font-size:18px; color:#DC2626;">warning</span>
+        <span style="font-size:12px; font-weight:600; color:#7F1D1D;">Applies to new orders only.</span>
       </div>
 
       <div style="height:1px; background:var(--color-surface-container-highest); margin:8px 0;"></div>
@@ -1099,7 +1224,7 @@ function renderReceiptsTab() {
       <!-- Receipt Templates Section -->
       <div>
         <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px;">Receipt Templates</h3>
-        <p class="text-body-sm text-on-surface-variant">Customize printed receipt header, footer, and options.</p>
+        <p class="text-body-sm text-on-surface-variant">Printed receipt header, footer, and options.</p>
       </div>
 
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px;">
@@ -1156,7 +1281,7 @@ function renderHardwareTab() {
     <div style="display:flex; flex-direction:column; gap:24px;">
       <div>
         <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px;">Hardware & Printers</h3>
-        <p class="text-body-sm text-on-surface-variant">Configure POS printers, KDS printers, and cash drawer integration.</p>
+        <p class="text-body-sm text-on-surface-variant">Printers, routing, and cash drawer settings.</p>
       </div>
 
       <!-- ═══════════════════════════════════════════════════════════
@@ -1167,7 +1292,7 @@ function renderHardwareTab() {
           <div>
             <h4 class="text-label-md text-on-surface-variant" style="text-transform:uppercase; letter-spacing:0.05em; font-weight:800;">Workspace Printers</h4>
             <p style="font-size:11px; color:var(--color-on-surface-variant); margin-top:4px; font-weight:600;">
-              Manage printers per workspace. Each workspace can have multiple printers with a designated default.
+              Manage printers and default station assignments.
             </p>
           </div>
           <button id="btn-add-printer" class="btn btn-primary" style="background:#22c55e; color:#fff; font-weight:800; font-size:12px; gap:6px;">
@@ -1195,7 +1320,7 @@ function renderHardwareTab() {
           <div>
             <h4 class="text-label-md text-on-surface-variant" style="text-transform:uppercase; letter-spacing:0.05em; font-weight:800;">Exclusive Item Printer Routing</h4>
             <p style="font-size:11px; color:var(--color-on-surface-variant); margin-top:4px; font-weight:600;">
-              Map specific physical printers for Exclusive items, per workspace. If left blank, the POS will prompt for a fallback printer.
+              Route Exclusive items to specific printers.
             </p>
           </div>
           <button id="btn-add-exclusive-printer" class="btn btn-primary" ${(!getWorkspaceId() || getWorkspaceId() === 'ALL') ? 'disabled style="display:flex; background:#22c55e; color:#fff; font-weight:800; font-size:12px; gap:6px; opacity:0.5; cursor:not-allowed;"' : 'style="display:flex; background:#22c55e; color:#fff; font-weight:800; font-size:12px; gap:6px; cursor:pointer;"'}>
@@ -1216,7 +1341,7 @@ function renderHardwareTab() {
           <div>
             <h4 class="text-label-md text-on-surface-variant" style="text-transform:uppercase; letter-spacing:0.05em; font-weight:800;">Grill Item Printer Routing</h4>
             <p style="font-size:11px; color:var(--color-on-surface-variant); margin-top:4px; font-weight:600;">
-              Map specific physical printers for Grill items, per workspace. If left blank, Grill tickets will not print automatically.
+              Route Grill items to specific printers.
             </p>
           </div>
           <button id="btn-add-grill-printer" class="btn btn-primary" ${(!getWorkspaceId() || getWorkspaceId() === 'ALL') ? 'disabled style="display:flex; background:#22c55e; color:#fff; font-weight:800; font-size:12px; gap:6px; opacity:0.5; cursor:not-allowed;"' : 'style="display:flex; background:#22c55e; color:#fff; font-weight:800; font-size:12px; gap:6px; cursor:pointer;"'}>
@@ -1243,7 +1368,7 @@ function renderHardwareTab() {
           <div>
             <h4 class="text-label-md text-on-surface-variant" style="text-transform:uppercase; letter-spacing:0.05em; font-weight:800;">Connected Registers (Proxy Clients)</h4>
             <p style="font-size:11px; color:var(--color-on-surface-variant); margin-top:4px; font-weight:600;">
-              Manage active and stale proxy connections. Forget devices that are permanently offline.
+              Active and offline client registers.
             </p>
           </div>
           <button id="btn-refresh-proxies" class="btn btn-secondary btn-sm" style="font-size:12px; gap:4px;">
@@ -1324,6 +1449,9 @@ function currentSettingsWorkspace() {
 /** The active workspace for Store Details & Currency settings. */
 function currentGeneralWorkspace() {
   try {
+    if (selectedGeneralWorkspace === 'WHATSAPP') {
+      return 'WHATSAPP';
+    }
     const activeWs = (getWorkspaceId() || '').toUpperCase();
     if (activeWs && activeWs !== 'ALL') {
       return activeWs;
@@ -1342,6 +1470,7 @@ function workspaceLabel(workspaceId) {
   const ws = String(workspaceId || '').toUpperCase();
   if (ws === 'BAR_GRILL' || ws === 'BARGRILL' || ws === 'BAR') return 'Bar & Grill';
   if (ws === 'RESTAURANT') return 'Restaurant';
+  if (ws === 'WHATSAPP') return 'WhatsApp AI Hub';
   return ws || 'All workspaces';
 }
 
@@ -1612,7 +1741,7 @@ function renderCFDTab() {
   const c = settingsStore.getCFD(ws);
   const images = settingsStore.getCFDCarouselImages(ws);
   const wsLabel = ws === 'BAR_GRILL' ? 'Bar & Grill' : 'Restaurant';
-  const wsBadge = `<span class="chip" style="font-size:10px; padding:2px 8px; background:rgba(34,197,94,0.15); color:#22c55e; font-weight:700; text-transform:uppercase; letter-spacing:0.04em;">• WORKSPACE: ${escapeHtml(wsLabel.toUpperCase())}</span>`;
+  const wsBadge = '';
   const speeds = [
     { value: 3000, label: '3s' },
     { value: 5000, label: '5s' },
@@ -1646,7 +1775,7 @@ function renderCFDTab() {
       <div style="display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:16px;">
         <div>
           <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px;">Customer Facing Display (CFD)</h3>
-          <p class="text-body-sm text-on-surface-variant">Configure media carousel, payment QR, and bank transfer accounts for <strong>${escapeHtml(wsLabel)}</strong>.</p>
+          <p class="text-body-sm text-on-surface-variant">Promo media, payment QR, and bank transfer details.</p>
         </div>
         ${isAllView ? `
         <div class="cfd-ws-tabs" style="display:flex; gap:6px; background:var(--color-surface-container-low); padding:4px; border-radius:12px; border:1px solid var(--color-surface-container-high);">
@@ -1684,13 +1813,8 @@ function renderCFDTab() {
           <div>
             <h3 class="text-headline-sm text-on-surface">Media Carousel</h3>
             <p class="text-body-sm text-on-surface-variant">
-              Pictures and videos shown on the Customer Facing Display. Files are stored on this
-              machine and served by the app itself, so the screen keeps working with no internet.
-            </p>
-            <p style="font-size:11px; color:var(--color-on-surface-variant); margin-top:4px;">
-              Showing
-              <span class="cfd-media-workspace-badge" style="font-weight:700; color:var(--color-primary);">${escapeHtml(workspaceLabel(ws))}</span>
-              only — each workspace keeps its own carousel and its own files.
+              Photos and videos shown on the customer display (stored locally for offline use).
+              <span class="cfd-media-workspace-badge" style="display:none;">${escapeHtml(workspaceLabel(ws))}</span>
             </p>
           </div>
           <button id="btn-add-cfd-image" class="btn btn-secondary btn-sm" style="font-size:12px; gap:4px;">
@@ -1759,7 +1883,7 @@ function renderCFDTab() {
       <!-- Carousel Display Options -->
       <div style="border-top:1px solid var(--color-surface-container-high); padding-top:24px;">
         <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px;">Display Options</h3>
-        <p class="text-body-sm text-on-surface-variant">Configure idle screen behavior and transitions.</p>
+        <p class="text-body-sm text-on-surface-variant">Idle screen timing and transitions.</p>
 
         <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:16px; margin-top:16px; width:100%;">
           <div>
@@ -1797,7 +1921,7 @@ function renderCFDTab() {
       <!-- Payment QR Configuration -->
       <div style="border-top:1px solid var(--color-surface-container-high); padding-top:24px; width:100%;">
         <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px;">Payment QR</h3>
-        <p class="text-body-sm text-on-surface-variant">Display a dynamic payment QR code or custom banking QR image on the CFD screen.</p>
+        <p class="text-body-sm text-on-surface-variant">Show a payment link QR or custom QR image.</p>
 
         <div style="display:flex; flex-direction:column; gap:12px; margin-top:16px; width:100%;">
           ${renderToggle('Enable Payment QR Display', 'cfd-qr-enabled', c.qrEnabled)}
@@ -1907,7 +2031,7 @@ function renderCFDTab() {
               <h3 class="text-headline-sm text-on-surface">Bank Details Configuration</h3>
               ${wsBadge}
             </div>
-            <p class="text-body-sm text-on-surface-variant">Configure one or multiple bank accounts for customer direct transfers on the CFD second screen for <strong>${escapeHtml(wsLabel)}</strong>.</p>
+            <p class="text-body-sm text-on-surface-variant">Bank accounts shown for customer transfers on the display.</p>
           </div>
           <button type="button" id="btn-add-cfd-bank" class="btn btn-secondary btn-sm" style="font-size:12px; gap:6px; background:rgba(255,184,0,0.12); color:#FFB703; border:1px solid rgba(255,184,0,0.3); font-weight:700;">
             <span class="material-symbols-outlined" style="font-size:16px;">add</span> + Add Another Bank
@@ -1985,7 +2109,7 @@ function renderDiagnosticsTab() {
       <!-- Section 1: Connection Status -->
       <div>
         <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px;">Real-Time Connection</h3>
-        <p class="text-body-sm text-on-surface-variant">WebSocket status, server endpoint, and latency.</p>
+        <p class="text-body-sm text-on-surface-variant">WebSocket status and latency.</p>
 
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px; margin-top:16px;">
 
@@ -2054,7 +2178,7 @@ function renderDiagnosticsTab() {
         <div style="display:flex; align-items:flex-start; justify-content:space-between; gap:12px;">
           <div>
             <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px;">Peer Tunnel / Remote Access</h3>
-            <p class="text-body-sm text-on-surface-variant">LAN tunnel supervised by the server — stays active while the app runs, online or offline.</p>
+            <p class="text-body-sm text-on-surface-variant">Local peer tunnel status.</p>
           </div>
           <button id="btn-tunnel-restart" class="btn btn-secondary" style="font-size:12px; gap:6px; flex-shrink:0; font-weight:700;">
             <span class="material-symbols-outlined" style="font-size:16px;">restart_alt</span> Restart Tunnel
@@ -2077,7 +2201,7 @@ function renderDiagnosticsTab() {
                 <span id="diag-smart-badge-text">Checking...</span>
               </span>
             </div>
-            <p class="text-body-sm text-on-surface-variant">Connects this register to the Main Station using LAN first, the token-gated uj-peer proxy second, and Cloudflare only after you approve it. Cloudflare works over the internet and is slower.</p>
+            <p class="text-body-sm text-on-surface-variant">Connects via LAN first, uj-peer second, or Cloudflare when approved.</p>
           </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap; justify-content:flex-end;">
             <button id="btn-smart-auto-detect" type="button" class="btn btn-secondary" style="font-size:12px; gap:6px; flex-shrink:0; font-weight:700;">
@@ -2097,17 +2221,17 @@ function renderDiagnosticsTab() {
             <div>
               <label style="display:block; font-size:11px; font-weight:800; text-transform:uppercase; letter-spacing:0.04em; color:var(--color-on-surface-variant); margin-bottom:6px;">1. LAN Station Address (Preferred)</label>
               <input id="diag-smart-input-lan" type="text" placeholder="e.g. http://192.168.137.171:8080" style="width:100%; box-sizing:border-box; font-family:var(--font-mono); font-size:12px; padding:8px 12px; background:var(--color-surface-container); border:1px solid var(--color-surface-container-highest); border-radius:8px; color:var(--color-on-surface);" />
-              <div style="font-size:11px; color:var(--color-on-surface-variant); margin-top:4px;">Direct local subnet IP for instant order syncing and printing.</div>
+              <div style="font-size:11px; color:var(--color-on-surface-variant); margin-top:4px;">Direct local IP.</div>
             </div>
             <div>
               <label style="display:block; font-size:11px; font-weight:800; text-transform:uppercase; letter-spacing:0.04em; color:var(--color-on-surface-variant); margin-bottom:6px;">2. uj-peer Link (LAN Fallback)</label>
               <input id="diag-smart-input-peer" type="text" placeholder="e.g. http://192.168.137.171:8083/?token=demo-token" style="width:100%; box-sizing:border-box; font-family:var(--font-mono); font-size:12px; padding:8px 12px; background:var(--color-surface-container); border:1px solid var(--color-surface-container-highest); border-radius:8px; color:var(--color-on-surface);" />
-              <div style="font-size:11px; color:var(--color-on-surface-variant); margin-top:4px;">LAN-only token-gated peer proxy. Keep the full <code>?token=</code> link.</div>
+              <div style="font-size:11px; color:var(--color-on-surface-variant); margin-top:4px;">Token-gated LAN proxy (<code>?token=</code> required).</div>
             </div>
             <div>
               <label style="display:block; font-size:11px; font-weight:800; text-transform:uppercase; letter-spacing:0.04em; color:var(--color-on-surface-variant); margin-bottom:6px;">3. Cloudflare Tunnel (Internet Fallback)</label>
               <input id="diag-smart-input-tunnel" type="text" placeholder="e.g. https://xxxx.trycloudflare.com" style="width:100%; box-sizing:border-box; font-family:var(--font-mono); font-size:12px; padding:8px 12px; background:var(--color-surface-container); border:1px solid var(--color-surface-container-highest); border-radius:8px; color:var(--color-on-surface);" />
-              <div style="font-size:11px; color:var(--color-on-surface-variant); margin-top:4px;">Never selected automatically. You are asked before the client uses it.</div>
+              <div style="font-size:11px; color:var(--color-on-surface-variant); margin-top:4px;">Requires manual approval.</div>
             </div>
           </div>
           <div id="diag-smart-native-hint" style="display:none; margin-top:12px; font-size:11px; color:var(--color-on-surface-variant);"></div>
@@ -2130,7 +2254,7 @@ function renderDiagnosticsTab() {
       <!-- Section 3: Offline Cache Management -->
       <div style="border-top:1px solid var(--color-surface-container-high); padding-top:24px;">
         <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px;">Offline Cache</h3>
-        <p class="text-body-sm text-on-surface-variant">Storage usage, pending sync queue, and cache controls.</p>
+        <p class="text-body-sm text-on-surface-variant">Local storage and sync queue.</p>
 
         <!-- Storage Metrics -->
         <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:16px; margin-top:16px;">
@@ -2165,16 +2289,16 @@ function renderDiagnosticsTab() {
         </div>
 
         <!-- Cache Warnings -->
-        <div style="margin-top:12px; padding:14px 16px; background:rgba(239,68,68,0.12); border:1px solid rgba(239,68,68,0.3); border-radius:12px; display:flex; align-items:center; gap:12px;">
-          <span class="material-symbols-outlined" style="font-size:20px; color:#DC2626;">warning</span>
-          <span style="font-size:12px; font-weight:600; color:#7F1D1D;">Clearing the cache will permanently remove all unsynced offline data. This action cannot be undone.</span>
+        <div style="margin-top:12px; padding:12px 16px; background:rgba(239,68,68,0.12); border:1px solid rgba(239,68,68,0.3); border-radius:12px; display:flex; align-items:center; gap:10px;">
+          <span class="material-symbols-outlined" style="font-size:18px; color:#DC2626;">warning</span>
+          <span style="font-size:12px; font-weight:600; color:#7F1D1D;">Clearing cache removes unsynced offline data.</span>
         </div>
       </div>
 
       <!-- Section 4: System Information -->
       <div style="border-top:1px solid var(--color-surface-container-high); padding-top:24px;">
         <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px;">System Information</h3>
-        <p class="text-body-sm text-on-surface-variant">Browser, display, and runtime environment details.</p>
+        <p class="text-body-sm text-on-surface-variant">Runtime and display details.</p>
 
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px; margin-top:16px;">
           <!-- Browser Card -->
@@ -2232,7 +2356,7 @@ function renderDiagnosticsTab() {
       <!-- Section 5: Store Health -->
       <div style="border-top:1px solid var(--color-surface-container-high); padding-top:24px;">
         <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px;">Store Health</h3>
-        <p class="text-body-sm text-on-surface-variant">Record counts across all data stores and current system state.</p>
+        <p class="text-body-sm text-on-surface-variant">Active record counts.</p>
 
         <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:14px; margin-top:16px;">
           <!-- Transactions -->
@@ -2317,13 +2441,13 @@ function renderDiagnosticsTab() {
       <!-- Section 6: Danger Zone (Factory Reset) -->
       <div style="border-top:1px solid var(--color-surface-container-high); padding-top:24px; margin-top:16px;">
         <h3 class="text-headline-sm" style="color:var(--color-error); margin-bottom:4px;">Danger Zone</h3>
-        <p class="text-body-sm text-on-surface-variant">Irreversible operations that completely wipe operational data from the system.</p>
+        <p class="text-body-sm text-on-surface-variant">Permanently wipe operational data.</p>
 
         <div style="border:1.5px solid rgba(239,68,68,0.4); border-radius:12px; padding:20px; background:rgba(239,68,68,0.05); margin-top:16px; display:flex; justify-content:space-between; align-items:center;">
           <div>
             <div style="font-size:14px; font-weight:700; color:var(--color-on-surface);">Wipe All System Data</div>
             <div style="font-size:12px; color:var(--color-on-surface-variant); margin-top:4px; max-width:400px;">
-              Permanently deletes all operational data (orders, bills, transactions, print queue) across the local and cloud databases. Menu and settings will be kept intact.
+              Deletes orders, bills, and transactions across local and cloud databases. Menu and settings are kept.
             </div>
           </div>
           <button id="btn-danger-wipe" class="btn" style="background:var(--color-error); color:#fff; font-size:13px; font-weight:700; padding:10px 16px; border-radius:8px;">
@@ -2492,6 +2616,17 @@ function bindShellEvents(el) {
       saveBtn.innerHTML = `<span class="material-symbols-outlined" style="font-size:18px; animation:spin 1s linear infinite;">sync</span> Saving...`;
 
       try {
+        const cloudToggle = el.querySelector('#settings-cloud-sync-toggle');
+        if (cloudToggle) {
+          const isCloudEnabled = !!cloudToggle.checked;
+          if (!settingsStore.state.global) settingsStore.state.global = {};
+          settingsStore.state.global.cloud_sync_enabled = isCloudEnabled;
+          await apiFetch('/api/v1/settings/cloud-sync', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ enabled: isCloudEnabled })
+          }).catch(() => {});
+        }
         settingsStore.batchUpdate(() => {
           collectFormData(el);
         });
@@ -2534,13 +2669,59 @@ function bindTabEvents(el, tab) {
     bindChargesTabEvents(el);
   }
 
+  // General tab: Service status mode switcher (ACTIVE / OPEN vs PAUSED / CLOSED)
+  const btnServiceOpen = el.querySelector('#btn-service-status-open');
+  const btnServicePaused = el.querySelector('#btn-service-status-paused');
+  const statusInput = el.querySelector('#settings-service-status');
+  const infoBanner = el.querySelector('#settings-service-status-banner');
+
+  if (btnServiceOpen && btnServicePaused && statusInput) {
+    const updateServiceMode = (newMode) => {
+      statusInput.value = newMode;
+      const isOpen = (newMode === 'open');
+
+      // Update button visual states
+      btnServiceOpen.style.background = isOpen ? '#00a884' : 'transparent';
+      btnServiceOpen.style.color = isOpen ? '#ffffff' : 'var(--color-on-surface-variant)';
+      btnServiceOpen.style.boxShadow = isOpen ? '0 2px 8px rgba(0,168,132,0.35)' : 'none';
+      const openDot = btnServiceOpen.querySelector('span');
+      if (openDot) openDot.style.background = isOpen ? '#ffffff' : '#00a884';
+
+      btnServicePaused.style.background = !isOpen ? '#ef4444' : 'transparent';
+      btnServicePaused.style.color = !isOpen ? '#ffffff' : 'var(--color-on-surface-variant)';
+      btnServicePaused.style.boxShadow = !isOpen ? '0 2px 8px rgba(239,68,68,0.35)' : 'none';
+      const pausedDot = btnServicePaused.querySelector('span');
+      if (pausedDot) pausedDot.style.background = !isOpen ? '#ffffff' : '#ef4444';
+
+      // Update explanation banner in real-time
+      if (infoBanner) {
+        infoBanner.style.borderColor = isOpen ? 'var(--color-outline-variant)' : 'rgba(239,68,68,0.3)';
+        const icon = infoBanner.querySelector('.material-symbols-outlined');
+        if (icon) {
+          icon.style.color = isOpen ? '#00a884' : '#ef4444';
+          icon.textContent = isOpen ? 'check_circle' : 'pause_circle';
+        }
+        const textSpan = infoBanner.querySelector('span:last-child');
+        if (textSpan) {
+          textSpan.innerHTML = isOpen
+            ? '<strong>Active &amp; Accepting Orders.</strong> The WhatsApp AI assistant automatically opens service, announces last orders 30 minutes before closing, and stops taking orders when closed.'
+            : '<strong style="color:#ef4444;">Kitchen is Paused / Closed.</strong> The WhatsApp AI assistant will politely tell customers the restaurant is closed and halt taking new orders.';
+        }
+      }
+    };
+
+    btnServiceOpen.onclick = () => updateServiceMode('open');
+    btnServicePaused.onclick = () => updateServiceMode('paused');
+  }
+
   // General tab workspace switcher
   el.querySelectorAll('.general-ws-tab-btn').forEach(btn => {
     btn.onclick = () => {
       const targetWs = btn.dataset.ws;
-      if (targetWs === selectedGeneralWorkspace) return;
+      const curWs = currentGeneralWorkspace();
+      if (targetWs === curWs) return;
       // Capture current inputs into store before switching workspace
-      collectGeneralFormData(el, selectedGeneralWorkspace);
+      collectGeneralFormData(el, curWs);
       selectedGeneralWorkspace = targetWs;
       renderTabPanel(el, 'general');
     };
@@ -2643,26 +2824,52 @@ function bindTabEvents(el, tab) {
       if (e.target.closest('#btn-remove-business-logo')) return;
       logoFileInput.click();
     });
-    logoDropzone.addEventListener('dragover', (e) => {
+    logoDropzone.addEventListener('dragenter', (e) => {
       e.preventDefault();
+      e.stopPropagation();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
       logoDropzone.style.borderColor = '#FFB703';
       logoDropzone.style.background = 'rgba(255,183,3,0.08)';
     });
-    logoDropzone.addEventListener('dragleave', () => {
-      logoDropzone.style.borderColor = 'var(--color-surface-container-high)';
+    logoDropzone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+      logoDropzone.style.borderColor = '#FFB703';
+      logoDropzone.style.background = 'rgba(255,183,3,0.08)';
+    });
+    logoDropzone.addEventListener('dragleave', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.relatedTarget && logoDropzone.contains(e.relatedTarget)) return;
+      const curLogo = (settingsStore.getGeneral(currentGeneralWorkspace()).businessLogo || '').trim();
+      logoDropzone.style.borderColor = curLogo ? '#FFB703' : 'var(--color-surface-container-high)';
       logoDropzone.style.background = 'var(--color-surface-container-low)';
     });
     logoDropzone.addEventListener('drop', (e) => {
       e.preventDefault();
-      logoDropzone.style.borderColor = 'var(--color-surface-container-high)';
+      e.stopPropagation();
+      const curLogo = (settingsStore.getGeneral(currentGeneralWorkspace()).businessLogo || '').trim();
+      logoDropzone.style.borderColor = curLogo ? '#FFB703' : 'var(--color-surface-container-high)';
       logoDropzone.style.background = 'var(--color-surface-container-low)';
-      if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-        handleLogoFile(e.dataTransfer.files[0], el);
+      let droppedFile = e.dataTransfer?.files?.[0] || null;
+      if (!droppedFile && e.dataTransfer?.items?.length) {
+        for (const item of e.dataTransfer.items) {
+          if (item.kind === 'file') {
+            droppedFile = item.getAsFile();
+            if (droppedFile) break;
+          }
+        }
+      }
+      if (droppedFile) {
+        handleLogoFile(droppedFile, el);
       }
     });
     logoFileInput.addEventListener('change', () => {
       if (logoFileInput.files && logoFileInput.files[0]) {
-        handleLogoFile(logoFileInput.files[0], el);
+        const picked = logoFileInput.files[0];
+        logoFileInput.value = '';
+        handleLogoFile(picked, el);
       }
     });
   }
@@ -2670,11 +2877,19 @@ function bindTabEvents(el, tab) {
     e.stopPropagation();
     const ws = currentGeneralWorkspace();
     settingsStore.updateGeneralForWorkspace(ws, { businessLogo: '' });
-    showToast(`Logo removed for ${ws === 'BAR_GRILL' ? 'Bar & Grill' : 'Restaurant'}`, 'info');
+    if (typeof window.updateHeaderBrand === 'function') window.updateHeaderBrand();
+    showToast(`Logo removed for ${workspaceLabel(ws)}`, 'info');
     renderCurrentView(el);
   });
   el.querySelector('#settings-business-logo')?.addEventListener('blur', (e) => {
-    settingsStore.updateGeneralForWorkspace(currentGeneralWorkspace(), { businessLogo: e.target.value.trim() });
+    const ws = currentGeneralWorkspace();
+    const val = (e.target.value || '').trim();
+    const existing = (settingsStore.state.settingsByWorkspace?.[ws]?.businessLogo || '').trim();
+    if (val !== '' || (existing !== '' && !existing.startsWith('data:'))) {
+      settingsStore.updateGeneralForWorkspace(ws, { businessLogo: val });
+      if (typeof window.updateHeaderBrand === 'function') window.updateHeaderBrand();
+      renderCurrentView(el);
+    }
   });
 
   // Receipt live preview input event listeners
@@ -3609,6 +3824,11 @@ function bindTabEvents(el, tab) {
     });
   }
 
+  // Cloud Tab Events (only when on Cloud Backup & Sync tab)
+  if (activeTab === 'cloud') {
+    bindCloudEvents(el);
+  }
+
   // Diagnostics Tab Events (only when on Diagnostics tab)
   if (activeTab === 'diagnostics') {
     bindDiagnosticsEvents(el);
@@ -3675,21 +3895,89 @@ async function loadProxyClients(el) {
   }
 }
 
-function handleLogoFile(file, rootEl) {
-  if (!file.type.startsWith('image/')) {
-    showToast('Please upload an image file', 'error'); return;
+function resizeLogoImageDataUrl(file, maxDim = 512) {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onerror = () => resolve(null);
+    reader.onload = (evt) => {
+      const rawDataUrl = typeof evt.target?.result === 'string' ? evt.target.result : '';
+      if (!rawDataUrl) return resolve(null);
+      const mime = String(file.type || '').toLowerCase();
+      const lowerName = String(file.name || '').toLowerCase();
+      if (mime.includes('svg') || mime.includes('gif') || lowerName.endsWith('.svg') || lowerName.endsWith('.gif')) {
+        return resolve(rawDataUrl);
+      }
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const w = img.naturalWidth || img.width || 0;
+          const h = img.naturalHeight || img.height || 0;
+          if (!w || !h) return resolve(rawDataUrl);
+          const scale = Math.min(1, maxDim / Math.max(w, h));
+          const targetW = Math.max(1, Math.round(w * scale));
+          const targetH = Math.max(1, Math.round(h * scale));
+          if (scale === 1 && rawDataUrl.length <= 180 * 1024) {
+            return resolve(rawDataUrl);
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = targetW;
+          canvas.height = targetH;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return resolve(rawDataUrl);
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+          let out = canvas.toDataURL('image/png');
+          if (out.length > 260 * 1024) {
+            const webp = canvas.toDataURL('image/webp', 0.88);
+            if (webp && webp.startsWith('data:image/webp') && webp.length < out.length) {
+              out = webp;
+            } else {
+              const jpegCanvas = document.createElement('canvas');
+              jpegCanvas.width = targetW;
+              jpegCanvas.height = targetH;
+              const jctx = jpegCanvas.getContext('2d');
+              if (jctx) {
+                jctx.fillStyle = '#ffffff';
+                jctx.fillRect(0, 0, targetW, targetH);
+                jctx.drawImage(img, 0, 0, targetW, targetH);
+                out = jpegCanvas.toDataURL('image/jpeg', 0.88);
+              }
+            }
+          }
+          resolve(out && out.startsWith('data:image/') ? out : rawDataUrl);
+        } catch (_) {
+          resolve(rawDataUrl);
+        }
+      };
+      img.onerror = () => resolve(rawDataUrl);
+      img.src = rawDataUrl;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+async function handleLogoFile(file, rootEl) {
+  const mime = String(file?.type || '').toLowerCase();
+  const isImageByExt = /\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i.test(file?.name || '');
+  if (!file || (!mime.startsWith('image/') && !isImageByExt)) {
+    showToast('Please upload an image file', 'error');
+    return;
   }
   if (file.size > 2 * 1024 * 1024) {
-    showToast('Image size exceeds 2MB limit', 'error'); return;
+    showToast('Image size exceeds 2MB limit', 'error');
+    return;
   }
-  const reader = new FileReader();
-  reader.onload = (evt) => {
-    const ws = currentGeneralWorkspace();
-    settingsStore.updateGeneralForWorkspace(ws, { businessLogo: evt.target.result });
-    showToast(`Logo uploaded for ${ws === 'BAR_GRILL' ? 'Bar & Grill' : 'Restaurant'}!`, 'success');
+  const finalUrl = await resizeLogoImageDataUrl(file, 512);
+  if (!finalUrl) {
+    showToast('Could not read the selected image file', 'error');
+    return;
+  }
+  const ws = currentGeneralWorkspace();
+  settingsStore.updateGeneralForWorkspace(ws, { businessLogo: finalUrl });
+  if (typeof window.updateHeaderBrand === 'function') window.updateHeaderBrand();
+  showToast(`Logo uploaded for ${workspaceLabel(ws)}!`, 'success');
+  if (rootEl && rootEl.isConnected) {
     renderCurrentView(rootEl);
-  };
-  reader.readAsDataURL(file);
+  }
 }
 
 function collectGeneralFormData(el, targetWorkspace = currentGeneralWorkspace()) {
@@ -3706,13 +3994,31 @@ function collectGeneralFormData(el, targetWorkspace = currentGeneralWorkspace())
   const accountName = el.querySelector('#settings-bank-account-name')?.value;
   const accountNumber = el.querySelector('#settings-bank-account-number')?.value;
 
+  const openTime = el.querySelector('#settings-opening-time')?.value;
+  const closeTime = el.querySelector('#settings-closing-time')?.value;
+  const opDays = el.querySelector('#settings-operating-days')?.value;
+  const serviceStatus = el.querySelector('#settings-service-status')?.value;
+  const closedToggle = el.querySelector('#settings-store-closed-toggle');
+  
+  let isClosed = undefined;
+  if (serviceStatus) {
+    isClosed = (serviceStatus === 'paused') ? 'true' : 'false';
+  } else if (closedToggle) {
+    isClosed = closedToggle.checked ? 'true' : 'false';
+  }
+
   // Global settings
-  if (curr !== undefined || addr !== undefined || localUrl !== undefined || remoteUrl !== undefined) {
+  if (curr !== undefined || addr !== undefined || localUrl !== undefined || remoteUrl !== undefined ||
+    openTime !== undefined || closeTime !== undefined || opDays !== undefined || isClosed !== undefined) {
     settingsStore.updateGeneral({
       ...(curr !== undefined && { currencySymbol: curr.trim() }),
       ...(addr !== undefined && { address: addr.trim() }),
       ...(localUrl !== undefined && { localAccessUrl: localUrl.trim() }),
       ...(remoteUrl !== undefined && { remoteAccessUrl: remoteUrl.trim() }),
+      ...(openTime !== undefined && { operating_hours_open: openTime.trim() }),
+      ...(closeTime !== undefined && { operating_hours_close: closeTime.trim() }),
+      ...(opDays !== undefined && { operating_days: opDays.trim() }),
+      ...(isClosed !== undefined && { store_temporarily_closed: isClosed }),
     });
   }
 
@@ -3720,11 +4026,16 @@ function collectGeneralFormData(el, targetWorkspace = currentGeneralWorkspace())
   if (targetWorkspace && targetWorkspace !== 'ALL') {
     if (bName !== undefined || phone !== undefined || email !== undefined || logoUrl !== undefined ||
       bankName !== undefined || accountName !== undefined || accountNumber !== undefined) {
+      const existingLogo = (settingsStore.state.settingsByWorkspace?.[targetWorkspace]?.businessLogo || '').trim();
+      const trimmedLogoUrl = logoUrl !== undefined ? logoUrl.trim() : undefined;
+      const logoUpdate = (trimmedLogoUrl !== undefined && (trimmedLogoUrl !== '' || (existingLogo !== '' && !existingLogo.startsWith('data:'))))
+        ? { businessLogo: trimmedLogoUrl }
+        : {};
       settingsStore.updateGeneralForWorkspace(targetWorkspace, {
         ...(bName !== undefined && { businessName: bName.trim() }),
         ...(phone !== undefined && { phone: phone.trim() }),
         ...(email !== undefined && { email: email.trim() }),
-        ...(logoUrl !== undefined && { businessLogo: logoUrl.trim() }),
+        ...logoUpdate,
         ...(bankName !== undefined || accountName !== undefined || accountNumber !== undefined ? {
           bankName: bankName !== undefined ? bankName.trim() : undefined,
           accountName: accountName !== undefined ? accountName.trim() : undefined,
@@ -3828,6 +4139,14 @@ function collectFormData(el) {
 
   // Collect Multi-Bank Accounts for active CFD workspace
   collectCfdFormData(el, currentSettingsWorkspace());
+
+  // Collect Cloud Backup & Sync toggle state if visible on current tab
+  const cloudToggle = el.querySelector('#settings-cloud-sync-toggle');
+  if (cloudToggle) {
+    const isEnabled = !!cloudToggle.checked;
+    if (!settingsStore.state.global) settingsStore.state.global = {};
+    settingsStore.state.global.cloud_sync_enabled = isEnabled;
+  }
 }
 
 function applyToggleChange(id, value) {
@@ -4319,11 +4638,13 @@ function bindDiagnosticsEvents(el) {
               safeRemoveStorage('rms_dashboard_analytics');
               safeRemoveStorage('rms_audit_state_RESTAURANT');
               safeRemoveStorage('rms_audit_state_BAR_GRILL');
+              safeRemoveStorage('rms_audit_state_WHATSAPP');
               safeRemoveStorage('rms_audit_state_ALL');
               safeRemoveStorage('rms_staff_audit_log');
               safeRemoveStorage(`register_shift_state_${wsUpper}`);
               safeRemoveStorage('register_shift_state_RESTAURANT');
               safeRemoveStorage('register_shift_state_BAR_GRILL');
+              safeRemoveStorage('register_shift_state_WHATSAPP');
 
               showToast(data.message, 'success');
 
@@ -4359,42 +4680,74 @@ function bindDiagnosticsEvents(el) {
       }
     }
   });
+}
 
-  // Cloud Tab bindings
-  el.querySelector('#settings-cloud-sync-toggle')?.addEventListener('change', async (e) => {
-    const isEnabled = e.target.checked;
+function bindCloudEvents(el) {
+  const cloudToggle = el.querySelector('#settings-cloud-sync-toggle');
+  const btnSyncNow = el.querySelector('#settings-btn-sync-now');
+
+  const updateSyncNowButtonState = (isEnabled) => {
+    if (!btnSyncNow) return;
+    if (isEnabled) {
+      btnSyncNow.removeAttribute('disabled');
+      btnSyncNow.style.opacity = '1';
+      btnSyncNow.style.cursor = 'pointer';
+    } else {
+      btnSyncNow.setAttribute('disabled', 'true');
+      btnSyncNow.style.opacity = '0.5';
+      btnSyncNow.style.cursor = 'not-allowed';
+    }
+  };
+
+  let isUpdatingToggle = false;
+
+  // Hydrate live Cloud Sync status from backend on tab open
+  apiFetch('/api/v1/settings/cloud-sync')
+    .then((res) => {
+      if (isUpdatingToggle || !res || typeof res.enabled !== 'boolean') return;
+      if (!settingsStore.state.global) settingsStore.state.global = {};
+      settingsStore.state.global.cloud_sync_enabled = res.enabled;
+      settingsStore._notifyLocally();
+      if (cloudToggle && cloudToggle.checked !== res.enabled) {
+        cloudToggle.checked = res.enabled;
+      }
+      updateSyncNowButtonState(res.enabled);
+    })
+    .catch(() => {});
+
+  cloudToggle?.addEventListener('change', async (e) => {
+    const isEnabled = !!e.target.checked;
+    isUpdatingToggle = true;
+    if (!settingsStore.state.global) settingsStore.state.global = {};
+    settingsStore.state.global.cloud_sync_enabled = isEnabled;
+    settingsStore._notifyLocally();
+    updateSyncNowButtonState(isEnabled);
+
     try {
       const res = await apiFetch('/api/v1/settings/cloud-sync', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ enabled: isEnabled })
       });
-      if (res.success) {
+      if (res && res.success) {
         settingsStore.state.global.cloud_sync_enabled = isEnabled;
+        settingsStore._notifyLocally();
         showToast(`Cloud Sync ${isEnabled ? 'Enabled' : 'Disabled'}`, 'success');
-
-        // Toggle the Sync Now button state
-        const btnSyncNow = el.querySelector('#settings-btn-sync-now');
-        if (btnSyncNow) {
-          if (isEnabled) {
-            btnSyncNow.removeAttribute('disabled');
-            btnSyncNow.style.opacity = '1';
-            btnSyncNow.style.cursor = 'pointer';
-          } else {
-            btnSyncNow.setAttribute('disabled', 'true');
-            btnSyncNow.style.opacity = '0.5';
-            btnSyncNow.style.cursor = 'not-allowed';
-          }
-        }
       }
     } catch (err) {
       e.target.checked = !isEnabled; // Revert on failure
+      settingsStore.state.global.cloud_sync_enabled = !isEnabled;
+      settingsStore._notifyLocally();
+      updateSyncNowButtonState(!isEnabled);
       showToast('Failed to update cloud sync status', 'error');
+    } finally {
+      isUpdatingToggle = false;
     }
   });
 
-  el.querySelector('#settings-btn-sync-now')?.addEventListener('click', async (e) => {
+  btnSyncNow?.addEventListener('click', async (e) => {
     const btn = e.target.closest('button');
+    if (!btn || btn.disabled) return;
     btn.innerHTML = `<span class="material-symbols-outlined" style="font-size:18px; animation:spin 1s linear infinite;">sync</span> Syncing...`;
     btn.disabled = true;
     try {
@@ -4402,7 +4755,7 @@ function bindDiagnosticsEvents(el) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' }
       });
-      if (res.success) {
+      if (res && res.success) {
         showToast('Immediate Cloud Sync Triggered', 'success');
       }
     } catch (err) {
@@ -4410,7 +4763,8 @@ function bindDiagnosticsEvents(el) {
     } finally {
       setTimeout(() => {
         btn.innerHTML = `<span class="material-symbols-outlined" style="font-size:18px;">cloud_sync</span> Sync Now`;
-        btn.disabled = false;
+        const stillEnabled = !!(settingsStore.state.global?.cloud_sync_enabled);
+        updateSyncNowButtonState(stillEnabled);
       }, 1500); // Give it a brief cooldown
     }
   });
@@ -4623,7 +4977,7 @@ async function loadSmartStationStatus(el) {
     if (testBtn) testBtn.style.display = '';
     if (nativeHint) {
       nativeHint.style.display = 'block';
-      nativeHint.innerHTML = 'Android app: edit any of the three links and tap <b>Save &amp; Connect</b>. The app checks LAN first, then uj-peer, then asks before using Cloudflare. The active route never changes mid-session without a successful health check.';
+      nativeHint.innerHTML = 'Edit links and tap <b>Save &amp; Connect</b> (priority: LAN → uj-peer → Cloudflare).';
     }
 
     const readFields = () => ({
@@ -4942,8 +5296,8 @@ async function loadSmartStationStatus(el) {
     setBadge('Server Host / Direct', '#22c55e', 'rgba(34, 197, 94, 0.15)', '#4ade80', 'rgba(34, 197, 94, 0.4)');
     if (card) {
       card.innerHTML = `
-        <div style="font-size:12px; color:var(--color-on-surface-variant); line-height:1.6;">
-          This instance is operating as a <b>Direct Server Host / Native Station</b>. Smart Client remote station linking applies when running the standalone RMS Smart Client (<span style="font-family:var(--font-mono); color:var(--color-on-surface);">RMS-Client.exe</span>).
+        <div style="font-size:12px; color:var(--color-on-surface-variant); line-height:1.5;">
+          Running as <b>Direct Server Host</b>. Remote station linking applies on <span style="font-family:var(--font-mono); color:var(--color-on-surface);">RMS-Client.exe</span>.
         </div>`;
     }
     el.querySelector('#btn-smart-auto-detect')?.remove();

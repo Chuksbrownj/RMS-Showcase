@@ -40,6 +40,13 @@ import (
 //go:embed binaries/*
 var bundledBinaries embed.FS
 
+func writeFileIfChanged(dst string, data []byte, perm os.FileMode) {
+	if st, err := os.Stat(dst); err == nil && !st.IsDir() && st.Size() == int64(len(data)) {
+		return
+	}
+	_ = os.WriteFile(dst, data, perm)
+}
+
 func extractEmbeddedBinaries() {
 	tempDir := filepath.Join(os.TempDir(), "rms-binaries")
 	_ = os.MkdirAll(tempDir, 0777)
@@ -70,17 +77,71 @@ func extractEmbeddedBinaries() {
 		if err != nil {
 			continue
 		}
-		if baseDriver == nil && len(data) > 0 {
+		if baseDriver == nil && len(data) > 0 && strings.Contains(strings.ToLower(name), "display") {
 			baseDriver = data
 		}
 
-		_ = os.WriteFile(filepath.Join(tempDir, name), data, 0777)
+		writeFileIfChanged(filepath.Join(tempDir, name), data, 0777)
 		if clientBinDir != "" {
-			_ = os.WriteFile(filepath.Join(clientBinDir, name), data, 0777)
+			writeFileIfChanged(filepath.Join(clientBinDir, name), data, 0777)
 		}
 		adj := filepath.Join(exeDir, name)
 		if _, statErr := os.Stat(adj); os.IsNotExist(statErr) {
 			_ = os.WriteFile(adj, data, 0777)
+		}
+	}
+
+	// Extract zk9500 biometrics toolkit for local client fingerprint enrollment & timeclock
+	exeZKDir := filepath.Join(exeDir, "binaries", "zk9500")
+	_ = fs.WalkDir(bundledBinaries, "binaries/zk9500", func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		rel := strings.TrimPrefix(strings.TrimPrefix(path, "binaries/zk9500"), "/")
+		relOS := filepath.FromSlash(rel)
+		outTemp := filepath.Join(tempDir, "zk9500", relOS)
+		outExe := filepath.Join(exeZKDir, relOS)
+		var outAppData string
+		if clientBinDir != "" {
+			outAppData = filepath.Join(clientBinDir, "zk9500", relOS)
+		}
+		if d.IsDir() {
+			_ = os.MkdirAll(outTemp, 0777)
+			_ = os.MkdirAll(outExe, 0777)
+			if outAppData != "" {
+				_ = os.MkdirAll(outAppData, 0777)
+			}
+		} else {
+			if data, readErr := bundledBinaries.ReadFile(path); readErr == nil {
+				writeFileIfChanged(outTemp, data, 0777)
+				writeFileIfChanged(outExe, data, 0777)
+				if outAppData != "" {
+					writeFileIfChanged(outAppData, data, 0777)
+				}
+			}
+		}
+		return nil
+	})
+	zkCandidates := []string{}
+	if clientBinDir != "" {
+		zkCandidates = append(zkCandidates, filepath.Join(clientBinDir, "zk9500", "zk9500-attendance.exe"))
+	}
+	zkCandidates = append(zkCandidates,
+		filepath.Join(exeZKDir, "zk9500-attendance.exe"),
+		filepath.Join(tempDir, "zk9500", "zk9500-attendance.exe"),
+	)
+	for _, zkPath := range zkCandidates {
+		if _, statErr := os.Stat(zkPath); statErr == nil {
+			_ = os.Setenv("ZK9500_EXE", zkPath)
+			log.Printf("[ClientBiometrics] ZK9500 Biometrics bridge located at: %s", zkPath)
+			go ensureClientZKTecoDriverInstalled(zkPath, false)
+			break
+		}
+	}
+	if batData, readErr := bundledBinaries.ReadFile("binaries/zk9500/driver/Install-ZKTeco-USB-Driver.bat"); readErr == nil && len(batData) > 0 {
+		writeFileIfChanged(filepath.Join(exeDir, "Install-ZKTeco-USB-Driver.bat"), batData, 0777)
+		if clientBinDir != "" {
+			writeFileIfChanged(filepath.Join(clientBinDir, "Install-ZKTeco-USB-Driver.bat"), batData, 0777)
 		}
 	}
 
@@ -96,9 +157,9 @@ func extractEmbeddedBinaries() {
 
 	if len(baseDriver) > 0 {
 		for _, alias := range driverAliases {
-			_ = os.WriteFile(filepath.Join(tempDir, alias), baseDriver, 0777)
+			writeFileIfChanged(filepath.Join(tempDir, alias), baseDriver, 0777)
 			if clientBinDir != "" {
-				_ = os.WriteFile(filepath.Join(clientBinDir, alias), baseDriver, 0777)
+				writeFileIfChanged(filepath.Join(clientBinDir, alias), baseDriver, 0777)
 			}
 			adj := filepath.Join(exeDir, alias)
 			if _, statErr := os.Stat(adj); os.IsNotExist(statErr) {
@@ -311,14 +372,23 @@ func shouldDownloadUIVersion(current, rejected, server string) bool {
 	return true
 }
 
-// clientUIModuleCompatible rejects a stale OTA settings module that would hide
-// the peer/Cloudflare route controls. Other modules are used from the cache as
-// before so the normal UI update path is unchanged.
+// clientUIModuleCompatible rejects a stale OTA settings or inventory module
+// that would hide route controls or lack the autocomplete keydown guard.
 func clientUIModuleCompatible(path string, data []byte) bool {
-	if path != "js/screens/settings.js" {
+	switch path {
+	case "js/screens/settings.js":
+		return uiBundleCompatible(data)
+	case "js/screens/inventory.js":
+		return strings.Contains(string(data), "typeof e.key !== 'string'")
+	case "js/screens/staff.js":
+		return strings.Contains(string(data), "salaryViewMode")
+	case "js/biometricStore.js":
+		return !strings.Contains(string(data), "bio_emp_001_seed")
+	case "css/layout.css":
+		return !strings.Contains(string(data), "transform: scale(0.8)")
+	default:
 		return true
 	}
-	return uiBundleCompatible(data)
 }
 
 // prepareUICache clears disk-cached UI from an older client build. Without this
@@ -332,6 +402,8 @@ func (b *BackendConnection) prepareUICache() {
 		return
 	}
 	b.config.EmbeddedUI = version
+	b.config.UIVersion = version
+	b.config.RejectedUI = ""
 	cfgCopy := b.config
 	b.mu.Unlock()
 
@@ -405,9 +477,48 @@ func isPeerEndpointURL(raw string) bool {
 	return u.Query().Get("token") != "" || u.Port() == "8083"
 }
 
+// isEndpointLikeName returns true when a register/terminal name actually
+// contains a server URL, IP:port, or ?token=... query string (for example when
+// a user accidentally pastes a connection link into the Terminal Name field).
+func isEndpointLikeName(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	lower := strings.ToLower(s)
+	if strings.Contains(lower, "http://") ||
+		strings.Contains(lower, "https://") ||
+		strings.Contains(lower, "token=") ||
+		strings.Contains(lower, "?token") ||
+		strings.Contains(lower, "/?") ||
+		strings.Contains(lower, ".trycloudflare.com") ||
+		strings.Contains(lower, ":8080") ||
+		strings.Contains(lower, ":8083") ||
+		strings.Contains(lower, "192.168.") ||
+		strings.Contains(lower, "127.0.0.1") ||
+		strings.Contains(lower, "localhost:") {
+		return true
+	}
+	if u, err := url.Parse(s); err == nil && (u.Scheme != "" || u.Host != "" || u.RawQuery != "") {
+		return true
+	}
+	return false
+}
+
+// sanitizeClientName ensures a URL or token address is never stored as a
+// register name or displayed in the window title bar.
+func sanitizeClientName(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || isEndpointLikeName(s) {
+		return ""
+	}
+	return s
+}
+
 // migrateClientConfig upgrades client_config.json files written before the
 // peer route existed. Older builds stored the peer URL in tunnel_url; treating
-// it as Cloudflare made the client skip it or label it incorrectly.
+// it as Cloudflare made the client skip it or label it incorrectly. It also
+// migrates and clears any URL/token accidentally saved in client_name.
 func migrateClientConfig(cfg *ClientConfig) bool {
 	if cfg == nil {
 		return false
@@ -416,6 +527,18 @@ func migrateClientConfig(cfg *ClientConfig) bool {
 	if strings.TrimSpace(cfg.PeerURL) == "" && isPeerEndpointURL(cfg.TunnelURL) {
 		cfg.PeerURL = cfg.TunnelURL
 		cfg.TunnelURL = ""
+		changed = true
+	}
+	if isEndpointLikeName(cfg.ClientName) {
+		rawName := strings.TrimSpace(cfg.ClientName)
+		if strings.TrimSpace(cfg.PeerURL) == "" && isPeerEndpointURL(rawName) {
+			cfg.PeerURL = normalizeEndpointURL(rawName, "http", 8083)
+		} else if strings.TrimSpace(cfg.TunnelURL) == "" && strings.HasPrefix(strings.ToLower(rawName), "https://") {
+			cfg.TunnelURL = normalizeEndpointURL(rawName, "https", 8083)
+		} else if strings.TrimSpace(cfg.LanURL) == "" && strings.HasPrefix(strings.ToLower(rawName), "http://") {
+			cfg.LanURL = normalizeEndpointURL(rawName, "http", 8080)
+		}
+		cfg.ClientName = ""
 		changed = true
 	}
 	return changed
@@ -813,6 +936,19 @@ func (b *BackendConnection) UpdateConfig(lanURL, peerURL, tunnelURL, name string
 		tunnelURL = ""
 	}
 
+	// If a connection URL or token link was pasted into the Terminal Name field,
+	// route it to the appropriate endpoint field if empty and never store it as ClientName.
+	if isEndpointLikeName(name) {
+		if peerURL == "" && isPeerEndpointURL(name) {
+			peerURL = name
+		} else if tunnelURL == "" && strings.HasPrefix(strings.ToLower(name), "https://") {
+			tunnelURL = name
+		} else if lanURL == "" && strings.HasPrefix(strings.ToLower(name), "http://") {
+			lanURL = name
+		}
+		name = ""
+	}
+
 	if lanURL != "" {
 		b.config.LanURL = normalizeEndpointURL(lanURL, "http", 8080)
 	} else {
@@ -835,9 +971,7 @@ func (b *BackendConnection) UpdateConfig(lanURL, peerURL, tunnelURL, name string
 		b.cloudflareConsent = false
 	}
 
-	if name != "" {
-		b.config.ClientName = name
-	}
+	b.config.ClientName = sanitizeClientName(name)
 	cfgCopy := b.config
 	b.mu.Unlock()
 
@@ -1205,10 +1339,12 @@ func (b *BackendConnection) syncUIVersionInBackground(serverRaw string) {
 	}
 
 	// Reject a bundle from an older Main Station. It must not replace the
-	// route controls in this client with a UI that predates them.
+	// route controls in this client with a UI that predates them, or replace
+	// inventory.js with a version lacking the autocomplete keydown guard.
 	settingsData, settingsErr := os.ReadFile(filepath.Join(b.uiStagingDir, "js", "screens", "settings.js"))
-	if settingsErr != nil || !uiBundleCompatible(settingsData) {
-		log.Printf("[SmartClient] UI bundle rejected: it predates native LAN/peer/Cloudflare controls")
+	invData, invErr := os.ReadFile(filepath.Join(b.uiStagingDir, "js", "screens", "inventory.js"))
+	if settingsErr != nil || !uiBundleCompatible(settingsData) || invErr != nil || !clientUIModuleCompatible("js/screens/inventory.js", invData) {
+		log.Printf("[SmartClient] UI bundle rejected: it predates required client UI guards")
 		_ = os.RemoveAll(b.uiStagingDir)
 		b.mu.Lock()
 		b.config.RejectedUI = verResp.Version
@@ -1324,6 +1460,9 @@ func startSmartClientServer(backend *BackendConnection, terminalID, localToken s
 				"error":   "Main Station is currently offline",
 				"offline": true,
 			})
+			return
+		}
+		if handleClientBiometricRequest(w, r, backend) {
 			return
 		}
 		proxy.ServeHTTP(w, r)
@@ -1468,7 +1607,7 @@ func startSmartClientServer(backend *BackendConnection, terminalID, localToken s
 			"cloudflare_available": backend.cloudflareAvailable,
 			"cloudflare_approved":  backend.cloudflareConsent,
 			"last_error":           backend.lastError,
-			"client_name":          backend.config.ClientName,
+			"client_name":          sanitizeClientName(backend.config.ClientName),
 			"client_id":            backend.config.ClientID,
 			"ui_version":           backend.config.UIVersion,
 		})
@@ -2557,7 +2696,31 @@ func formatPrice(amount float64) string {
 // Main Application Entrypoint
 // ─────────────────────────────────────────────────────────────────────────────
 
+// enableHighDPIAwareness activates Per-Monitor V2 DPI awareness so Windows
+// never bitmap-stretches the WebView2 surface at 125%/150%/175%/200% display
+// scaling and fonts/vectors render at 1:1 physical pixels at any zoom level.
+func enableHighDPIAwareness() {
+	user32 := syscall.NewLazyDLL("user32.dll")
+	// DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4 (^uintptr(3))
+	if proc := user32.NewProc("SetProcessDpiAwarenessContext"); proc.Find() == nil {
+		if r, _, _ := proc.Call(^uintptr(3)); r != 0 {
+			return
+		}
+	}
+	shcore := syscall.NewLazyDLL("shcore.dll")
+	// PROCESS_PER_MONITOR_DPI_AWARE = 2
+	if proc := shcore.NewProc("SetProcessDpiAwareness"); proc.Find() == nil {
+		if r, _, _ := proc.Call(2); r == 0 {
+			return
+		}
+	}
+	if proc := user32.NewProc("SetProcessDPIAware"); proc.Find() == nil {
+		_, _, _ = proc.Call()
+	}
+}
+
 func main() {
+	enableHighDPIAwareness()
 	kernel32 := syscall.NewLazyDLL("kernel32.dll")
 	user32 := syscall.NewLazyDLL("user32.dll")
 	getConsoleWindow := kernel32.NewProc("GetConsoleWindow")
@@ -2734,10 +2897,11 @@ func main() {
 	launchURL := fmt.Sprintf("http://127.0.0.1:%d/?%s", localPort, launchQuery.Encode())
 
 	purgeWebViewCaches()
+	crispArgs := "--autoplay-policy=no-user-gesture-required --use-fake-ui-for-media-stream --enable-features=UseSkiaRenderer --enable-lcd-text --font-render-hinting=medium"
 	if existing := os.Getenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"); existing == "" {
-		_ = os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--autoplay-policy=no-user-gesture-required --use-fake-ui-for-media-stream")
+		_ = os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", crispArgs)
 	} else if !strings.Contains(existing, "--use-fake-ui-for-media-stream") {
-		_ = os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", existing+" --use-fake-ui-for-media-stream")
+		_ = os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", existing+" "+crispArgs)
 	}
 
 	var w webview2.WebView
@@ -2761,8 +2925,8 @@ func main() {
 	if w != nil {
 		defer w.Destroy()
 		title := "RMS POS Smart Client"
-		if config.ClientName != "" {
-			title = fmt.Sprintf("RMS POS Smart Client - %s", config.ClientName)
+		if cleanName := sanitizeClientName(config.ClientName); cleanName != "" {
+			title = fmt.Sprintf("RMS POS Smart Client - %s", cleanName)
 		}
 		w.SetTitle(title)
 		w.SetSize(1200, 800, webview2.HintNone)
@@ -2856,6 +3020,7 @@ func main() {
 
 		user32 := syscall.NewLazyDLL("user32.dll")
 		shell32 := syscall.NewLazyDLL("shell32.dll")
+		showWindow := user32.NewProc("ShowWindow")
 		sendMessage := user32.NewProc("SendMessageW")
 		extractIcon := shell32.NewProc("ExtractIconW")
 		w.Dispatch(func() {
@@ -2868,6 +3033,7 @@ func main() {
 					sendMessage.Call(uintptr(hwnd), wmSetIcon, 1, hIcon) // ICON_BIG
 					sendMessage.Call(uintptr(hwnd), wmSetIcon, 0, hIcon) // ICON_SMALL
 				}
+				showWindow.Call(uintptr(hwnd), 3) // SW_MAXIMIZE = 3
 			}
 		})
 

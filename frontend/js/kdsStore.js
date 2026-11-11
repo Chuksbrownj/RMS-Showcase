@@ -7,6 +7,7 @@
 import { listOrders } from './api.js';
 import { isAuthenticated, getToken } from './auth.js';
 import { safeGetStorage, safeSetStorage, safeRemoveStorage } from './utils/storage.js';
+import { isKdsEligibleItem } from './utils/categoryHelper.js';
 import { ws } from './ws.js';
 
 const STORAGE_KEY = 'rms_kds_tickets';
@@ -47,25 +48,37 @@ class KdsStore {
     this._notify();
   }
 
+  _filterKdsItems(items) {
+    return (items || [])
+      .map(i => ({
+        id: i.id || i.item_id || '',
+        item_id: i.item_id || i.id || '',
+        entity_id: i.entity_id || i.entity || '',
+        sku: i.sku || '',
+        name: i.name || i.item?.name || i.item_id || 'Item',
+        qty: i.quantity || i.qty || 1,
+        notes: i.notes || '',
+        price: i.unit_price !== undefined ? i.unit_price : (i.price ?? i.item?.sellingPrice ?? i.item?.price ?? 0),
+        // Preserve product_group so resolveItemCategory/isKdsEligibleItem can classify accurately
+        product_group: i.product_group || i.productGroup || i.item?.productGroup || i.item?.product_group || '',
+        strike: !!i.strike
+      }))
+      .filter(isKdsEligibleItem);
+  }
+
   async syncWithBackend() {
     if (!isAuthenticated() || !getToken()) return;
     try {
       const data = await listOrders();
       const orders = data?.orders || [];
 
-      // Build set of active order IDs. Empty after wipe => all tickets pruned.
+      // Build set of active order IDs and active KDS sub-ticket IDs. Empty after wipe => all tickets pruned.
       const activeOrderIds = new Set(
         orders
           .filter(o => o.status !== 'CANCELLED' && o.status !== 'COMPLETED' && o.status !== 'PAID')
           .map(o => o.order_id)
       );
-      for (const lane of ['pending', 'preparing', 'ready']) {
-        this.state[lane] = (this.state[lane] || []).filter(t => activeOrderIds.has(t.orderId));
-      }
-      const allServerOrderIds = new Set(orders.map(o => o.order_id));
-      this.state.fulfilled = (this.state.fulfilled || []).filter(t =>
-        !t.orderId || allServerOrderIds.has(t.orderId)
-      );
+      const activeSubTicketIds = new Set();
 
       if (Array.isArray(orders) && orders.length > 0) {
         for (const order of orders) {
@@ -90,28 +103,27 @@ class KdsStore {
               // Skip sub-tickets that are already done — don't pollute the active KDS board
               const stStatus = (st.status || '').toUpperCase();
               if (stStatus === 'FULFILLED' || stStatus === 'CANCELLED' || stStatus === 'REJECTED') continue;
+              const eligibleItems = this._filterKdsItems(st.items);
+              if (eligibleItems.length === 0) continue;
+              const stId = String(st.sub_ticket_id || st.id || '');
+              if (stId) activeSubTicketIds.add(stId);
               this.ingestSubTicket(st);
             }
-          } else {
-            let items = [];
-            try {
-              if (Array.isArray(order.items)) items = order.items;
-              else if (typeof order.items_json === 'string') items = JSON.parse(order.items_json);
-              else if (Array.isArray(order.Items)) items = order.Items;
-            } catch (_) {}
-            this.ingestSubTicket({
-              id: order.order_id,
-              order_id: order.order_id,
-              table_id: order.table_id,
-              origin_workspace: order.workspace_id || '',
-              order_type: order.order_type || '',
-              table_label: order.table_label || '',
-              status: order.status,
-              items
-            });
           }
+          // Orders without Exclusive/Grill sub-tickets belong only to POS/Receipts, never KDS.
         }
       }
+
+      for (const lane of ['pending', 'preparing', 'ready']) {
+        this.state[lane] = (this.state[lane] || [])
+          .map(t => ({ ...t, items: this._filterKdsItems(t.items) }))
+          .filter(t => t.items.length > 0 && activeOrderIds.has(t.orderId) && activeSubTicketIds.has(String(t.id)));
+      }
+      const allServerOrderIds = new Set(orders.map(o => o.order_id));
+      this.state.fulfilled = (this.state.fulfilled || [])
+        .map(t => ({ ...t, items: this._filterKdsItems(t.items) }))
+        .filter(t => t.items.length > 0 && (!t.orderId || allServerOrderIds.has(t.orderId)));
+
       this._notify();
     } catch (err) {
       console.warn('[KdsStore] syncWithBackend failed:', err);
@@ -130,6 +142,27 @@ class KdsStore {
           // Migrate: add fulfilled array if missing (existing localStorage)
           if (!Array.isArray(parsed.fulfilled)) {
             parsed.fulfilled = [];
+          }
+          // Strip any non-Exclusive / non-Grill items that may have been cached by older builds
+          let mutated = false;
+          for (const lane of ['pending', 'preparing', 'ready', 'fulfilled']) {
+            const before = parsed[lane] || [];
+            const cleaned = [];
+            for (const t of before) {
+              const filteredItems = this._filterKdsItems(t.items);
+              if (filteredItems.length === 0) {
+                mutated = true;
+                continue;
+              }
+              if (filteredItems.length !== (t.items || []).length) {
+                mutated = true;
+              }
+              cleaned.push({ ...t, items: filteredItems });
+            }
+            parsed[lane] = cleaned;
+          }
+          if (mutated) {
+            this._save(parsed);
           }
           return parsed;
         }
@@ -186,18 +219,15 @@ class KdsStore {
   }
 
   addTicket(order) {
+    const eligibleItems = this._filterKdsItems(order?.items || []);
+    if (eligibleItems.length === 0) return null;
+
     const newSubticket = {
       id: `sub_${Date.now().toString().slice(-6)}`,
       orderId: order.orderId || (() => { const c='0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'; let s=''; for(let i=0;i<6;i++) s+=c[Math.floor(Math.random()*c.length)]; return s; })(),
       table: order.table || '12',
       orderType: order.orderType || 'DINE_IN',
-      items: order.items.map(i => ({
-        name: i.name || i.item?.name || 'Item',
-        qty: i.qty || i.quantity || 1,
-        notes: i.notes || '',
-        price: i.price || i.item?.sellingPrice || i.item?.price || 0,
-        product_group: i.product_group || i.productGroup || ''
-      })),
+      items: eligibleItems,
       time: 'Just now',
       status: 'PENDING',
       prepStartTime: null,
@@ -210,9 +240,12 @@ class KdsStore {
   }
 
   ingestSubTicket(st) {
-    if (!st) return;
+    if (!st) return null;
     const ticketId = st.sub_ticket_id || st.id;
-    if (ticketId && this.getTicketById(ticketId)) return;
+    if (ticketId && this.getTicketById(ticketId)) return null;
+
+    const eligibleItems = this._filterKdsItems(st.items);
+    if (eligibleItems.length === 0) return null;
 
     const newTicket = {
       id: ticketId || `sub_${Date.now().toString().slice(-6)}`,
@@ -222,14 +255,7 @@ class KdsStore {
       orderType: st.order_type || st.orderType || 'DINE_IN',
       originWorkspace: st.origin_workspace || st.originWorkspace || '',
       entity_id: st.entity_id || st.entityId || '',
-      items: (st.items || []).map(i => ({
-        name: i.name || i.item_id || 'Item',
-        qty: i.quantity || i.qty || 1,
-        notes: i.notes || '',
-        price: i.unit_price || i.price || 0,
-        // Preserve product_group so resolveItemCategory can correctly classify EXCLUSIVE items
-        product_group: i.product_group || i.productGroup || ''
-      })),
+      items: eligibleItems,
       time: 'Just now',
       status: st.status || 'PENDING',
       prepStartTime: null,
@@ -252,11 +278,12 @@ class KdsStore {
     } else if (newTicket.status === 'FULFILLED' || newTicket.status === 'REJECTED') {
       // Don't add fulfilled/rejected tickets to history during sync — they are already in history
       // via the manual KDS workflow. Silently skip to avoid duplication.
-      return;
+      return null;
     } else {
       this.state.pending.unshift(newTicket);
     }
     this._notify();
+    return newTicket;
   }
 
   updateStatus(id, newStatus) {

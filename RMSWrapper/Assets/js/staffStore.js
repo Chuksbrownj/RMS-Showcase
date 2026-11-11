@@ -768,9 +768,23 @@ class StaffStore {
                 }
                 if (rosterData.publishMetaByWorkspace && typeof rosterData.publishMetaByWorkspace === 'object') {
                   this.state.publishMetaByWorkspace = rosterData.publishMetaByWorkspace;
+              updated = true;
+            }
+            if (rosterData.salaryCycleResetAt && typeof rosterData.salaryCycleResetAt === 'object') {
+              this.state.salaryCycleResetAt = rosterData.salaryCycleResetAt;
+              updated = true;
+            }
+            if (rosterData.employeeSalaryResetAt && typeof rosterData.employeeSalaryResetAt === 'object') {
+              this.state.employeeSalaryResetAt = rosterData.employeeSalaryResetAt;
                 }
                 if (rosterData.salaryAdjustments && typeof rosterData.salaryAdjustments === 'object') {
                   this.state.salaryAdjustments = rosterData.salaryAdjustments;
+                }
+                if (rosterData.salaryCycleResetAt && typeof rosterData.salaryCycleResetAt === 'object') {
+                  this.state.salaryCycleResetAt = rosterData.salaryCycleResetAt;
+                }
+                if (rosterData.employeeSalaryResetAt && typeof rosterData.employeeSalaryResetAt === 'object') {
+                  this.state.employeeSalaryResetAt = rosterData.employeeSalaryResetAt;
                 }
                 this.deduplicateSchedule();
                 updated = true;
@@ -881,6 +895,14 @@ class StaffStore {
               this.state.publishMetaByWorkspace = rosterData.publishMetaByWorkspace;
               updated = true;
             }
+            if (rosterData.salaryCycleResetAt && typeof rosterData.salaryCycleResetAt === 'object') {
+              this.state.salaryCycleResetAt = rosterData.salaryCycleResetAt;
+              updated = true;
+            }
+            if (rosterData.employeeSalaryResetAt && typeof rosterData.employeeSalaryResetAt === 'object') {
+              this.state.employeeSalaryResetAt = rosterData.employeeSalaryResetAt;
+              updated = true;
+            }
           }
         } catch (err) {
           console.warn('[StaffStore] Error parsing real-time roster update:', err);
@@ -952,6 +974,8 @@ class StaffStore {
         rostersByWorkspace: {},
         publishMetaByWorkspace: {},
         staffPermissionOverrides: {},
+        salaryCycleResetAt: {},
+        employeeSalaryResetAt: {},
       };
       if (typeof localStorage === 'undefined') {
       return initial;
@@ -975,6 +999,8 @@ class StaffStore {
               rostersByWorkspace: (parsed.rostersByWorkspace && typeof parsed.rostersByWorkspace === 'object') ? parsed.rostersByWorkspace : initial.rostersByWorkspace,
               publishMetaByWorkspace: (parsed.publishMetaByWorkspace && typeof parsed.publishMetaByWorkspace === 'object') ? parsed.publishMetaByWorkspace : initial.publishMetaByWorkspace,
               staffPermissionOverrides: (parsed.staffPermissionOverrides && typeof parsed.staffPermissionOverrides === 'object') ? parsed.staffPermissionOverrides : {},
+              salaryCycleResetAt: (parsed.salaryCycleResetAt && typeof parsed.salaryCycleResetAt === 'object') ? parsed.salaryCycleResetAt : {},
+              employeeSalaryResetAt: (parsed.employeeSalaryResetAt && typeof parsed.employeeSalaryResetAt === 'object') ? parsed.employeeSalaryResetAt : {},
             };
           }
         }
@@ -1013,7 +1039,9 @@ class StaffStore {
           completedShifts: safeState.completedShifts ?? [],
           rostersByWorkspace: safeState.rostersByWorkspace ?? {},
           publishMetaByWorkspace: safeState.publishMetaByWorkspace ?? {},
-          salaryAdjustments: safeState.salaryAdjustments ?? {}
+          salaryAdjustments: safeState.salaryAdjustments ?? {},
+          salaryCycleResetAt: safeState.salaryCycleResetAt ?? {},
+          employeeSalaryResetAt: safeState.employeeSalaryResetAt ?? {}
         }),
         rms_roles_data: JSON.stringify({
           roles: safeState.roles ?? [],
@@ -1353,6 +1381,9 @@ class StaffStore {
       overrideReason: shift.overrideReason || '',
     };
     this._getScheduleArray(newShift.workspace_id).push(newShift);
+    if (newShift.employeeId && !this.isClockedIn(newShift.employeeId)) {
+      this.resetEmployeeSalaryCycle(newShift.employeeId, false);
+    }
     this.state.schedule = this._getAllSchedulesFlat(); // Keep flat array in sync
     this._notify();
 
@@ -1829,6 +1860,9 @@ class StaffStore {
     } else {
       this.state.rostersByWorkspace = { '': newSchedule || [] };
     }
+    this.resetSalaryCycle(ws, false);
+    if (true) {
+    }
     this.state.schedule = this._getAllSchedulesFlat();
     this.deduplicateSchedule();
     this._notify();
@@ -2175,7 +2209,9 @@ class StaffStore {
       return null;
     }
 
-    const shiftSummary = { ...this.state.clockedInStaff[employeeId], clockOutTime: new Date().toISOString() };
+    const nowIso = new Date().toISOString();
+    const shiftSummary = { ...this.state.clockedInStaff[employeeId], status: 'CLOSED', clockOutTime: nowIso };
+    this.resetEmployeeSalaryCycle(employeeId, false);
     delete this.state.clockedInStaff[employeeId];
 
     if (!this.state.completedShifts) {
@@ -2234,6 +2270,91 @@ class StaffStore {
    */
   getCompletedShifts() {
     return this.state.completedShifts || [];
+  }
+
+  resetSalaryCycle(workspaceId = '', notify = true) {
+    const ws = workspaceId || '';
+    const stamp = new Date().toISOString();
+    if (!this.state.salaryCycleResetAt) this.state.salaryCycleResetAt = {};
+    this.state.salaryCycleResetAt[ws] = stamp;
+    if (!ws) {
+      this.state.salaryCycleResetAt['RESTAURANT'] = stamp;
+      this.state.salaryCycleResetAt['BAR_GRILL'] = stamp;
+    }
+    if (notify) this._notify();
+    return stamp;
+  }
+
+  resetEmployeeSalaryCycle(employeeId, notify = true) {
+    if (!employeeId) return null;
+    const stamp = new Date().toISOString();
+    if (!this.state.employeeSalaryResetAt) this.state.employeeSalaryResetAt = {};
+    this.state.employeeSalaryResetAt[employeeId] = stamp;
+    if (notify) this._notify();
+    return stamp;
+  }
+
+  getSalaryCycleResetAt(workspaceId = '', employeeId = '') {
+    const wsMap = this.state.salaryCycleResetAt || {};
+    const empMap = this.state.employeeSalaryResetAt || {};
+    const candidates = [
+      wsMap[''] || '',
+      workspaceId ? (wsMap[workspaceId] || '') : '',
+      employeeId ? (empMap[employeeId] || '') : ''
+    ].filter(Boolean);
+    if (candidates.length === 0) return '';
+    candidates.sort();
+    return candidates[candidates.length - 1];
+  }
+
+  deleteShiftRecordLocal(shiftId) {
+    if (!shiftId) return;
+    if (Array.isArray(this.state.completedShifts)) {
+      this.state.completedShifts = this.state.completedShifts.filter(s => s && s.id !== shiftId && s.shiftId !== shiftId);
+    }
+    if (this.state.clockedInStaff) {
+      for (const [empId, rec] of Object.entries(this.state.clockedInStaff)) {
+        if (rec && (rec.id === shiftId || rec.shiftId === shiftId)) {
+          delete this.state.clockedInStaff[empId];
+        }
+      }
+    }
+    this._notify();
+  }
+
+  deleteMonthShiftRecordsLocal(monthStr, staffId = '', closedOnly = false) {
+    if (!monthStr) return;
+    if (Array.isArray(this.state.completedShifts)) {
+      this.state.completedShifts = this.state.completedShifts.filter(s => {
+        if (!s || !s.clockInTime) return false;
+        const ym = String(s.clockInTime).slice(0, 7);
+        if (ym !== monthStr) return true;
+        if (staffId && s.employeeId !== staffId) return true;
+        return false;
+      });
+    }
+    if (!closedOnly && this.state.clockedInStaff) {
+      for (const [empId, rec] of Object.entries(this.state.clockedInStaff)) {
+        if (!rec || !rec.clockInTime) continue;
+        if (staffId && empId !== staffId) continue;
+        const ym = String(rec.clockInTime).slice(0, 7);
+        if (ym === monthStr) {
+          delete this.state.clockedInStaff[empId];
+        }
+      }
+    }
+    if (this.state.salaryAdjustments) {
+      const [y, m] = monthStr.split('-').map(Number);
+      const legacyKey = `${y}-${m}`;
+      if (!staffId) {
+        delete this.state.salaryAdjustments[monthStr];
+        delete this.state.salaryAdjustments[legacyKey];
+      } else {
+        if (this.state.salaryAdjustments[monthStr]) delete this.state.salaryAdjustments[monthStr][staffId];
+        if (this.state.salaryAdjustments[legacyKey]) delete this.state.salaryAdjustments[legacyKey][staffId];
+      }
+    }
+    this._notify();
   }
 
   /**

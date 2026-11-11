@@ -191,6 +191,11 @@ export function setupGlobalErrorBoundary() {
       console.warn('[GlobalErrorBoundary] Suppressed operational error:', event.error || event.message);
       return;
     }
+    // Once the application has booted, never replace the live POS UI with a fatal crash overlay for runtime event errors
+    if (window.__RMS_APP_BOOTED) {
+      console.warn('[GlobalErrorBoundary] Non-fatal runtime error suppressed:', event.error || event.message);
+      return;
+    }
     console.error('[GlobalErrorBoundary] Unhandled Window Error:', event.error || event.message);
     renderGlobalCrashUI(event.error || event.message, 'Runtime Execution');
   });

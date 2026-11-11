@@ -56,9 +56,11 @@ func NewService(db database.DB, projectRoot string) *Service {
 		candidates := []string{
 			filepath.Join(os.TempDir(), "rms-binaries", "zk9500"),
 			filepath.Join(os.TempDir(), "rms_bin", "zk9500"),
+			filepath.Join(os.Getenv("APPDATA"), "RMSClient", "binaries", "zk9500"),
 			filepath.Join(projectRoot, "zk900-win-test-full", "zk9500-win-test-full"),
 			filepath.Join(exeDir, "zk900-win-test-full", "zk9500-win-test-full"),
 			filepath.Join(projectRoot, "cmd", "native", "binaries", "zk9500"),
+			filepath.Join(projectRoot, "cmd", "client", "binaries", "zk9500"),
 			filepath.Join(exeDir, "binaries", "zk9500"),
 			filepath.Join(projectRoot, "..", "zk900-win-test-full", "zk9500-win-test-full"),
 			filepath.Join(exeDir, "..", "zk900-win-test-full", "zk9500-win-test-full"),
@@ -172,19 +174,36 @@ func (s *Service) identifyMatching(include func(models.StaffEmployee) bool) (*mo
 	// 2. Build templates JSON
 	var templates []Template
 	var candidates []models.StaffEmployee
+	var slotIDs []int
+	usedSlots := make(map[int]bool, len(staffList))
 	for _, st := range staffList {
-		if st.FingerprintTemplate == "" {
+		if st.FingerprintID > 0 {
+			usedSlots[st.FingerprintID] = true
+		}
+	}
+	nextFallbackSlot := 10000
+	for _, st := range staffList {
+		if st.FingerprintTemplate == "" || strings.EqualFold(st.Status, "deleted") {
 			continue
 		}
 		if include != nil && !include(st) {
 			continue
 		}
+		slotID := st.FingerprintID
+		if slotID <= 0 {
+			for usedSlots[nextFallbackSlot] {
+				nextFallbackSlot++
+			}
+			slotID = nextFallbackSlot
+			usedSlots[slotID] = true
+		}
 		templates = append(templates, Template{
-			ID:             st.FingerprintID,
+			ID:             slotID,
 			Name:           st.Name,
 			TemplateBase64: st.FingerprintTemplate,
 		})
 		candidates = append(candidates, st)
+		slotIDs = append(slotIDs, slotID)
 	}
 	
 	if len(templates) == 0 {
@@ -246,8 +265,8 @@ func (s *Service) identifyMatching(include func(models.StaffEmployee) bool) (*mo
 	}
 	
 	// 5. Find matched staff
-	for _, st := range candidates {
-		if st.FingerprintID == ev.ID {
+	for i, st := range candidates {
+		if slotIDs[i] == ev.ID || (st.FingerprintID > 0 && st.FingerprintID == ev.ID) {
 			return &st, nil
 		}
 	}

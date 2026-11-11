@@ -120,7 +120,7 @@ async function switchWorkspace(workspaceId) {
     const syncTasks = [];
 
     if (inventoryStore && typeof inventoryStore.syncWithBackend === 'function') {
-      syncTasks.push((async () => { try { await inventoryStore.syncWithBackend(); } catch (err) { console.warn('[WS Switch] inventory sync failed:', err); } })());
+      syncTasks.push((async () => { try { await inventoryStore.syncWithBackend(true); } catch (err) { console.warn('[WS Switch] inventory sync failed:', err); } })());
     }
     if (staffStore && typeof staffStore.syncWithBackend === 'function') {
       syncTasks.push((async () => { try { await staffStore.syncWithBackend(); } catch (err) { console.warn('[WS Switch] staff sync failed:', err); } })());

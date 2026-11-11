@@ -26,24 +26,35 @@ export function resolveItemCategory(item) {
   if (!item) return 'FOOD'; // default
 
   let group = String(item.productGroup || item.product_group || '');
+  let entityStr = String(item.entity || item.entity_id || '');
+  let skuStr = String(item.sku || '');
 
-  if (!group && item.id) {
+  const itemId = item.id || item.item_id;
+  if ((!group || !entityStr) && itemId) {
     if (typeof inventoryStore !== 'undefined') {
-      const invItem = inventoryStore.getById(item.id);
+      const invItem = inventoryStore.getById(itemId);
       if (invItem) {
-        group = String(invItem.productGroup || invItem.product_group || invItem.entity_id || invItem.entity || invItem.category || invItem.station || '');
+        if (!group) {
+          group = String(invItem.productGroup || invItem.product_group || invItem.entity_id || invItem.entity || invItem.category || invItem.station || '');
+        }
+        if (!entityStr) {
+          entityStr = String(invItem.entity || invItem.entity_id || '');
+        }
+        if (!skuStr) {
+          skuStr = String(invItem.sku || '');
+        }
       }
     }
   }
 
   if (!group) {
-    group = String(item.entity || item.entity_id || item.category || item.station || '');
+    group = String(entityStr || item.category || item.station || '');
   }
 
   const rawGroup = group.toUpperCase();
-  const entity = String(item.entity || item.entity_id || '').toUpperCase();
-  const sku = String(item.sku || '').toUpperCase();
-  const id = String(item.id || item.item_id || '').toLowerCase();
+  const entity = entityStr.toUpperCase();
+  const sku = skuStr.toUpperCase();
+  const id = String(itemId || '').toLowerCase();
 
   // 0. Strict Ingredient Exclusion
   if (rawGroup === 'RAW_INGREDIENTS' || rawGroup === 'INGREDIENT' || rawGroup === 'RAW_INGREDIENT' || item.isRawIngredient || item.is_raw_ingredient) {
@@ -86,6 +97,93 @@ export function resolveItemCategory(item) {
 
   // 5. Default
   return 'FOOD';
+}
+
+const KDS_DRINK_WORDS = new Set([
+  'water', '7up', 'pepsi', 'coke', 'coca', 'cola', 'fanta', 'sprite', 'soda',
+  'beer', 'wine', 'gin', 'tonic', 'chapman', 'cocktail', 'malt', 'juice',
+  'beverage', 'beverages', 'drink', 'drinks', 'whisky', 'whiskey', 'vodka',
+  'tequila', 'rum', 'champagne', 'spirit', 'spirits', 'liqueur', 'brandy',
+  'stout', 'lager', 'cider', 'heineken', 'guinness'
+]);
+
+/**
+ * Returns true if the item belongs on the Kitchen Display System (KDS).
+ * Strict policy: ONLY non-drink Exclusive (STANDARD/EXCLUSIVE/KITCHEN) and Grill (GRILL) items
+ * are dispatched to KDS. Regular Food, Drinks, Bar, and Raw Ingredients must never appear on KDS.
+ * @param {object} item
+ * @returns {boolean}
+ */
+export function isKdsEligibleItem(item) {
+  if (!item) return false;
+
+  const itemId = item.item_id || item.id || '';
+  const invItem = (itemId && typeof inventoryStore !== 'undefined')
+    ? inventoryStore.getById(itemId)
+    : null;
+
+  const rawGroup = String(
+    item.productGroup || item.product_group || invItem?.productGroup || invItem?.product_group || ''
+  ).toUpperCase().trim();
+  const entity = String(
+    item.entity_id || item.entity || invItem?.entity_id || invItem?.entity || ''
+  ).toUpperCase().trim();
+  const sku = String(item.sku || invItem?.sku || '').toUpperCase().trim();
+  const idLower = String(itemId).toLowerCase().trim();
+  const nameLower = String(item.name || item.itemName || invItem?.name || '').toLowerCase().trim();
+
+  // 0. Never route Raw Ingredients
+  if (
+    rawGroup === 'RAW_INGREDIENTS' || rawGroup === 'INGREDIENT' || rawGroup === 'RAW_INGREDIENT' ||
+    item.isRawIngredient || item.is_raw_ingredient || invItem?.isRawIngredient || invItem?.is_raw_ingredient
+  ) {
+    return false;
+  }
+
+  // 1. Never route Drinks / Bar / Beverages (mirrors backend isDrinkItem)
+  if (
+    rawGroup === 'BAR' || rawGroup === 'DRINKS' || rawGroup === 'DRINK' ||
+    rawGroup === 'BEVERAGE' || rawGroup === 'BEVERAGES' ||
+    entity === 'BAR'
+  ) {
+    return false;
+  }
+  if (
+    idLower.includes('drink') || idLower.includes('beverage') || idLower.includes('wine') ||
+    idLower.includes('beer') || idLower.includes('cocktail') || idLower.includes('softdrink')
+  ) {
+    return false;
+  }
+  const words = nameLower.split(/[^a-z0-9]+/).filter(Boolean);
+  for (const w of words) {
+    if (KDS_DRINK_WORDS.has(w)) return false;
+  }
+
+  // 2. Explicit ProductGroup rules (authoritative)
+  if (rawGroup === 'EXCLUSIVE' || rawGroup === 'STANDARD' || rawGroup.includes('EXCLUSIVE')) {
+    return true;
+  }
+  if (rawGroup === 'GRILL') {
+    return true;
+  }
+  if (rawGroup === 'FOOD') {
+    // Centrally prepared exclusive FOOD (entity_id='KITCHEN') goes to KDS;
+    // regular Restaurant FOOD does not.
+    return entity === 'KITCHEN';
+  }
+  if (rawGroup) {
+    return false;
+  }
+
+  // 3. No explicit product_group: allow only if scoped explicitly to KITCHEN / EXCLUSIVE / GRILL
+  if (
+    entity === 'KITCHEN' || entity === 'EXCLUSIVE' || entity === 'GRILL' ||
+    sku.startsWith('EXCL-') || idLower.startsWith('exclusive_')
+  ) {
+    return true;
+  }
+
+  return false;
 }
 
 /**

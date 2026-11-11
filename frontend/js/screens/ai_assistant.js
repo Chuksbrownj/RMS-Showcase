@@ -1,20 +1,264 @@
 import { aiStore } from '../aiStore.js';
-import { api, apiOrigin } from '../api.js';
+import { api, apiOrigin, fulfillOrder } from '../api.js';
 import { showToast } from '../main.js';
 import { showConfirm } from '../utils/confirm.js';
 import { formatCurrency } from '../formatCurrency.js';
 import { settingsStore } from '../settingsStore.js';
+import { requestManagerApproval } from '../components/managerApproval.js';
+import { ws } from '../ws.js';
+import { inventoryStore } from '../inventoryStore.js';
+import { getCurrentUser, getRole, hasRole, Roles } from '../auth.js';
+import { staffStore } from '../staffStore.js';
 
 let container = null;
 let currentPhone = null;
 let refreshInterval = null;
 let waStateInterval = null;
+let waBankUnsub = null;
+let waMsgListener = null;
+let wsOrderChangedListener = null;
+let attachDocClickListener = null;
+
+function resolveEffectiveWhatsAppBank() {
+  const waBank = settingsStore.getBankDetails('WHATSAPP') || {};
+  const restBank = settingsStore.getBankDetails('RESTAURANT') || {};
+  return {
+    bankName: waBank.bankName || restBank.bankName || '',
+    accountNumber: waBank.accountNumber || restBank.accountNumber || '',
+    accountName: waBank.accountName || restBank.accountName || 'UJ Kitchen & Bar',
+  };
+}
+
+function updateWaBankPill() {
+  const bankPillText = document.getElementById('wa-bank-pill-text');
+  if (!bankPillText) return;
+  const { bankName, accountNumber } = resolveEffectiveWhatsAppBank();
+  if (bankName && accountNumber) {
+    bankPillText.textContent = `${bankName}: ${accountNumber}`;
+  } else if (accountNumber) {
+    bankPillText.textContent = `Acct: ${accountNumber}`;
+  } else {
+    bankPillText.textContent = 'Set Bank Account';
+  }
+}
+
+function canCurrentUserManageSettings() {
+  try {
+    if (hasRole(Roles.SUPERADMIN)) return true;
+    const user = getCurrentUser();
+    const uid = user?.id || user?.sub || '';
+    const role = getRole() || user?.role || '';
+    if (typeof staffStore.hasStaffPermission === 'function') {
+      return !!staffStore.hasStaffPermission(uid, role, 'Manage Roles');
+    }
+  } catch (_) {}
+  return false;
+}
+
+function openWaBankInfoModal() {
+  const { bankName, accountNumber, accountName } = resolveEffectiveWhatsAppBank();
+  let modal = document.getElementById('wa-bank-info-modal');
+  if (!modal) {
+    modal = document.createElement('div');
+    modal.id = 'wa-bank-info-modal';
+    modal.style.cssText = 'position:fixed; top:0; left:0; right:0; bottom:0; background:rgba(0,0,0,0.68); backdrop-filter:blur(4px); z-index:1100; display:flex; align-items:center; justify-content:center; padding:16px;';
+    document.body.appendChild(modal);
+  }
+  modal.style.display = 'flex';
+  modal.innerHTML = `
+    <div style="background:#111b21; border:1px solid #222d34; border-radius:14px; max-width:400px; width:100%; overflow:hidden; box-shadow:0 12px 32px rgba(0,0,0,0.6);">
+      <div style="padding:14px 18px; border-bottom:1px solid #222d34; background:#202c33; display:flex; justify-content:space-between; align-items:center;">
+        <div style="display:flex; align-items:center; gap:8px;">
+          <span class="material-symbols-outlined" style="color:#00a884; font-size:20px;">account_balance</span>
+          <strong style="color:#e9edef; font-size:14px;">WhatsApp Receiving Bank Account</strong>
+        </div>
+        <button type="button" id="btn-close-wa-bank-info" style="background:none; border:none; color:#8696a0; cursor:pointer; padding:2px;">
+          <span class="material-symbols-outlined" style="font-size:18px;">close</span>
+        </button>
+      </div>
+      <div style="padding:18px; display:flex; flex-direction:column; gap:10px;">
+        <div style="background:#182229; border:1px solid #2a3942; border-radius:10px; padding:12px 14px; display:flex; flex-direction:column; gap:4px;">
+          <div style="font-size:11px; text-transform:uppercase; color:#8696a0; font-weight:700;">Bank Name</div>
+          <div style="font-size:14px; font-weight:700; color:#e9edef;">${escapeHtml(bankName || 'Not Set')}</div>
+          <div style="font-size:11px; text-transform:uppercase; color:#8696a0; font-weight:700; margin-top:6px;">Account Number</div>
+          <div style="font-size:16px; font-weight:800; color:#00a884; letter-spacing:0.5px;">${escapeHtml(accountNumber || 'Not Set')}</div>
+          <div style="font-size:11px; text-transform:uppercase; color:#8696a0; font-weight:700; margin-top:6px;">Account Name</div>
+          <div style="font-size:13px; font-weight:600; color:#d1d7db;">${escapeHtml(accountName || 'UJ Kitchen & Bar')}</div>
+        </div>
+        <div style="font-size:11.5px; color:#8696a0; line-height:1.45;">
+          Only Direct Bank Transfer is accepted for WhatsApp orders. Ask a Superadmin to update this account under Settings → General → WhatsApp Hub.
+        </div>
+        <button type="button" id="btn-copy-wa-bank-info" style="height:38px; background:#00a884; border:none; border-radius:8px; color:#111b21; font-size:12.5px; font-weight:800; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:6px;">
+          <span class="material-symbols-outlined" style="font-size:17px;">content_copy</span> Copy Account Details
+        </button>
+      </div>
+    </div>
+  `;
+  modal.querySelector('#btn-close-wa-bank-info')?.addEventListener('click', () => {
+    modal.style.display = 'none';
+  });
+  modal.querySelector('#btn-copy-wa-bank-info')?.addEventListener('click', async () => {
+    const txt = `Bank: ${bankName}\nAccount Number: ${accountNumber}\nAccount Name: ${accountName}`;
+    try {
+      await navigator.clipboard.writeText(txt);
+      showToast('WhatsApp bank details copied!', 'success');
+    } catch (_) {
+      showToast('Could not copy bank details', 'warning');
+    }
+  });
+}
 
 let pendingAttachment = null;
 let mediaRecorder = null;
 let recordedAudioChunks = [];
 let recordingInterval = null;
 let recordingSeconds = 0;
+let recordingStartTime = 0;
+
+let waActiveSidebarTab = 'chats'; // 'chats' | 'bills'
+let waBillFilter = 'all'; // 'all' | 'needs_fee' | 'awaiting_payment' | 'receipt_uploaded' | 'confirmed'
+let waBillsSearch = '';
+let waChatsSearch = '';
+let waChatsServerSearchResults = new Map();
+let waChatsSearchTimer = null;
+let waChatsSearchSeq = 0;
+let cachedPendingBills = [];
+let cachedConvos = [];
+let cachedMsgs = [];
+let lastRenderedMsgsSig = '';
+let renderedChatPhone = null;
+
+let waInChatSearchOpen = false;
+let waInChatSearchQuery = '';
+let waInChatMatchIndex = 0;
+let waInChatTotalHits = 0;
+let chatSearchKeyListener = null;
+let scrollPinGeneration = 0;
+let activeScrollCleanup = null;
+
+// Cache known voice note durations (in seconds) keyed by media URL path
+const voiceNoteDurationCache = new Map();
+let sharedDecodeAudioCtx = null;
+
+function getStoredVoiceDurations() {
+  try {
+    return JSON.parse(localStorage.getItem('rms_vn_durations') || '{}') || {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function normalizeVoiceUrlKey(url) {
+  const s = String(url || '').trim();
+  const idx = s.indexOf('/media/receipts/');
+  return idx >= 0 ? s.slice(idx) : s;
+}
+
+function saveKnownVoiceDuration(url, sec) {
+  const key = normalizeVoiceUrlKey(url);
+  const val = Math.max(1, Math.round(Number(sec) || 1));
+  if (!key || !val) return;
+  voiceNoteDurationCache.set(key, val);
+  try {
+    const map = getStoredVoiceDurations();
+    map[key] = val;
+    localStorage.setItem('rms_vn_durations', JSON.stringify(map));
+  } catch (_) { }
+}
+
+function getKnownVoiceDuration(url) {
+  const key = normalizeVoiceUrlKey(url);
+  if (!key) return 0;
+  if (voiceNoteDurationCache.has(key)) {
+    const cached = voiceNoteDurationCache.get(key);
+    if (typeof cached === 'number' && cached > 0) return cached;
+  }
+  const match = key.match(/_d(\d+)_/i);
+  if (match) {
+    const d = Math.max(1, parseInt(match[1], 10));
+    voiceNoteDurationCache.set(key, d);
+    return d;
+  }
+  const stored = getStoredVoiceDurations()[key];
+  if (stored && Number(stored) > 0) {
+    const d = Math.max(1, Math.round(Number(stored)));
+    voiceNoteDurationCache.set(key, d);
+    return d;
+  }
+  return 0;
+}
+
+function formatVoiceDuration(sec) {
+  const total = Math.max(1, Math.round(Number(sec) || 1));
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${m}:${s < 10 ? '0' : ''}${s}`;
+}
+
+async function resolveVoiceNoteDuration(rawUrl) {
+  if (!rawUrl) return 0;
+  const known = getKnownVoiceDuration(rawUrl);
+  if (known > 0) return known;
+  const key = normalizeVoiceUrlKey(rawUrl);
+  if (voiceNoteDurationCache.has(key)) return voiceNoteDurationCache.get(key);
+
+  const p = (async () => {
+    try {
+      const resp = await fetch(rawUrl);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const arr = await resp.arrayBuffer();
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) throw new Error('No AudioContext');
+      if (!sharedDecodeAudioCtx || sharedDecodeAudioCtx.state === 'closed') {
+        sharedDecodeAudioCtx = new AudioCtx();
+      }
+      const decoded = await sharedDecodeAudioCtx.decodeAudioData(arr.slice(0));
+      const durationSec = Math.max(1, Math.round(decoded.duration || 1));
+      saveKnownVoiceDuration(rawUrl, durationSec);
+      return durationSec;
+    } catch (_) {
+      voiceNoteDurationCache.set(key, 0);
+      return 0;
+    }
+  })();
+
+  voiceNoteDurationCache.set(key, p);
+  return p;
+}
+
+function hydrateVoiceNotes(listEl) {
+  if (!listEl) return;
+  listEl.querySelectorAll('.ai-voice-note-pill').forEach(pill => {
+    const audioEl = pill.querySelector('audio.ai-voice-audio');
+    const durBadge = pill.querySelector('.ai-voice-duration');
+    if (!audioEl) return;
+    const rawUrl = audioEl.getAttribute('src') || '';
+    if (!rawUrl) return;
+
+    const applyDurationText = (sec) => {
+      if (durBadge && sec > 0) {
+        durBadge.textContent = formatVoiceDuration(sec);
+      }
+    };
+
+    const known = getKnownVoiceDuration(rawUrl);
+    if (known > 0) applyDurationText(known);
+
+    const checkElDuration = () => {
+      if (Number.isFinite(audioEl.duration) && audioEl.duration > 0) {
+        const d = Math.max(1, Math.round(audioEl.duration));
+        saveKnownVoiceDuration(rawUrl, d);
+        applyDurationText(d);
+      }
+    };
+    audioEl.addEventListener('loadedmetadata', checkElDuration);
+    audioEl.addEventListener('durationchange', checkElDuration);
+
+    resolveVoiceNoteDuration(rawUrl).then(sec => {
+      if (sec > 0) applyDurationText(sec);
+    });
+  });
+}
 
 function formatFileSize(bytes) {
   if (!bytes) return '0 B';
@@ -65,9 +309,17 @@ function formatRecTimer(sec) {
 async function startVoiceRecording() {
   if (mediaRecorder && mediaRecorder.state === 'recording') return;
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        channelCount: 1,
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true
+      }
+    });
     recordedAudioChunks = [];
     recordingSeconds = 0;
+    recordingStartTime = Date.now();
 
     let mimeType = 'audio/webm;codecs=opus';
     if (!window.MediaRecorder || !MediaRecorder.isTypeSupported(mimeType)) {
@@ -80,9 +332,9 @@ async function startVoiceRecording() {
       }
     }
 
-    // Voice notes are short and speech-only. 16 kbps opus is still clear over
-    // WhatsApp but keeps a minute under ~120 KB, which survives even a bridge
-    // that has not been restarted onto the larger body limit.
+    // 16 kbps opus is still clear over WhatsApp but keeps a minute under ~120 KB,
+    // which survives even a bridge that has not been restarted onto the larger
+    // body limit.
     const recorderOptions = { audioBitsPerSecond: 16000 };
     if (mimeType) recorderOptions.mimeType = mimeType;
     mediaRecorder = new MediaRecorder(stream, recorderOptions);
@@ -141,7 +393,7 @@ function stopVoiceRecording(discard = false) {
       try {
         const tracks = mediaRecorder?.stream?.getTracks() || [];
         tracks.forEach(t => t.stop());
-      } catch (_) {}
+      } catch (_) { }
 
       if (discard || recordedAudioChunks.length === 0) {
         mediaRecorder = null;
@@ -149,6 +401,10 @@ function stopVoiceRecording(discard = false) {
         resolve(null);
         return;
       }
+
+      const elapsedSec = recordingStartTime ? Math.max(1, Math.round((Date.now() - recordingStartTime) / 1000)) : 0;
+      const finalDuration = Math.max(1, elapsedSec, recordingSeconds || 1);
+      recordingStartTime = 0;
 
       const mime = mediaRecorder.mimeType || 'audio/ogg';
       const blob = new Blob(recordedAudioChunks, { type: mime });
@@ -161,8 +417,8 @@ function stopVoiceRecording(discard = false) {
         resolve({
           mimetype: mime,
           base64,
-          filename: mime.includes('webm') ? 'voice_note.webm' : 'voice_note.ogg',
-          duration: recordingSeconds || 2
+          filename: 'voice_note.ogg',
+          duration: finalDuration
         });
       };
       reader.readAsDataURL(blob);
@@ -442,8 +698,223 @@ function resetTranscriptState() {
   renderedMsgIds = new Set();
   highlightedMsgIds = new Set();
   transcriptPrimed = false;
+  lastRenderedMsgsSig = '';
   unseenVisibleSince = new Map();
   stopUnseenTicker();
+}
+
+function stopScrollPin() {
+  scrollPinGeneration++;
+  if (activeScrollCleanup) {
+    try { activeScrollCleanup(); } catch (_) {}
+    activeScrollCleanup = null;
+  }
+}
+
+function updateScrollBottomButton(listEl) {
+  const btn = document.getElementById('btn-chat-scroll-bottom');
+  if (!btn || !listEl) return;
+  const distFromBottom = listEl.scrollHeight - listEl.clientHeight - listEl.scrollTop;
+  const hasMsgs = !!listEl.querySelector('.ai-msg-wrap');
+  btn.style.display = (hasMsgs && distFromBottom > 140) ? 'flex' : 'none';
+}
+
+function scrollChatToBottom(listEl, { trackLateLoads = false } = {}) {
+  if (!listEl) return;
+  stopScrollPin();
+  const gen = scrollPinGeneration;
+
+  let cancelled = false;
+  const jump = () => {
+    if (cancelled || gen !== scrollPinGeneration || !listEl.isConnected) return;
+    if (waInChatSearchOpen && waInChatSearchQuery.trim() !== '') return;
+    listEl.scrollTop = listEl.scrollHeight;
+    updateScrollBottomButton(listEl);
+  };
+
+  jump();
+  requestAnimationFrame(() => {
+    jump();
+    requestAnimationFrame(jump);
+  });
+
+  if (!trackLateLoads) return;
+
+  const timers = [];
+  const abortPin = () => {
+    cancelled = true;
+    cleanup();
+  };
+
+  const onWheel = (e) => {
+    if (e.deltaY < -4) abortPin();
+  };
+  const onTouchOrPointer = () => {
+    // Allow immediate user manual scrolling to cancel auto-pin
+    abortPin();
+  };
+
+  const ro = (typeof ResizeObserver !== 'undefined')
+    ? new ResizeObserver(() => jump())
+    : null;
+  if (ro) {
+    try { ro.observe(listEl); } catch (_) {}
+  }
+
+  const mediaListeners = [];
+  listEl.querySelectorAll('img').forEach(img => {
+    if (!img.complete) {
+      const h = () => jump();
+      img.addEventListener('load', h, { once: true });
+      img.addEventListener('error', h, { once: true });
+      mediaListeners.push([img, 'load', h], [img, 'error', h]);
+    }
+  });
+  listEl.querySelectorAll('video, audio').forEach(el => {
+    const h = () => jump();
+    el.addEventListener('loadedmetadata', h, { once: true });
+    mediaListeners.push([el, 'loadedmetadata', h]);
+  });
+
+  listEl.addEventListener('wheel', onWheel, { passive: true });
+  listEl.addEventListener('touchstart', onTouchOrPointer, { passive: true });
+  listEl.addEventListener('pointerdown', onTouchOrPointer, { passive: true });
+
+  timers.push(setTimeout(jump, 60));
+  timers.push(setTimeout(jump, 220));
+  timers.push(setTimeout(jump, 600));
+  timers.push(setTimeout(() => cleanup(), 1500));
+
+  function cleanup() {
+    timers.forEach(t => clearTimeout(t));
+    timers.length = 0;
+    if (ro) {
+      try { ro.disconnect(); } catch (_) {}
+    }
+    mediaListeners.forEach(([el, evt, fn]) => {
+      try { el.removeEventListener(evt, fn); } catch (_) {}
+    });
+    mediaListeners.length = 0;
+    try {
+      listEl.removeEventListener('wheel', onWheel);
+      listEl.removeEventListener('touchstart', onTouchOrPointer);
+      listEl.removeEventListener('pointerdown', onTouchOrPointer);
+    } catch (_) {}
+    if (activeScrollCleanup === cleanup) {
+      activeScrollCleanup = null;
+    }
+  }
+
+  activeScrollCleanup = cleanup;
+}
+
+function isTagOnlyMessageText(rawText, hasMediaUrl) {
+  if (!hasMediaUrl) return false;
+  return rawText === '[Voice Note]' || rawText === '[Payment Receipt Screenshot]' || rawText.startsWith('[Document:');
+}
+
+function countInChatMatches(msgs, query) {
+  const q = String(query || '').trim().toLowerCase();
+  if (!q || !Array.isArray(msgs)) return 0;
+  let total = 0;
+  const qLen = q.length;
+  for (const m of msgs) {
+    const rawText = String(m.text || '').trim();
+    if (!rawText) continue;
+    if (isTagOnlyMessageText(rawText, !!m.media_url)) continue;
+    const lower = rawText.toLowerCase();
+    let idx = 0;
+    while ((idx = lower.indexOf(q, idx)) !== -1) {
+      total++;
+      idx += qLen;
+    }
+  }
+  return total;
+}
+
+function buildHighlightedMessageHtml(rawText, query, activeHitIdx, counter) {
+  const text = String(rawText || '');
+  const q = String(query || '').trim();
+  if (!q) return escapeHtml(text);
+
+  const lower = text.toLowerCase();
+  const lowerQ = q.toLowerCase();
+  const qLen = lowerQ.length;
+  let out = '';
+  let cursor = 0;
+  let pos = lower.indexOf(lowerQ, cursor);
+  if (pos === -1) return escapeHtml(text);
+
+  while (pos !== -1) {
+    if (pos > cursor) {
+      out += escapeHtml(text.slice(cursor, pos));
+    }
+    const idx = counter.count++;
+    const isCurrent = idx === activeHitIdx;
+    const matchStr = text.slice(pos, pos + qLen);
+    out += '<mark' + (isCurrent ? ' id="ai-chat-active-hit"' : '') +
+      ' class="ai-chat-search-hit' + (isCurrent ? ' ai-chat-search-hit--active' : '') +
+      '" data-hit-idx="' + idx + '">' + escapeHtml(matchStr) + '</mark>';
+    cursor = pos + qLen;
+    pos = lower.indexOf(lowerQ, cursor);
+  }
+  if (cursor < text.length) {
+    out += escapeHtml(text.slice(cursor));
+  }
+  return out;
+}
+
+function updateInChatSearchControls() {
+  const bar = document.getElementById('ai-chat-search-bar');
+  const input = document.getElementById('ai-chat-search-input');
+  const countEl = document.getElementById('ai-chat-search-count');
+  const prevBtn = document.getElementById('btn-chat-search-prev');
+  const nextBtn = document.getElementById('btn-chat-search-next');
+  const toggleBtn = document.getElementById('btn-chat-search');
+
+  if (bar) bar.style.display = waInChatSearchOpen ? 'flex' : 'none';
+  if (toggleBtn) {
+    toggleBtn.style.background = waInChatSearchOpen ? 'rgba(0,168,132,0.18)' : '#2a3942';
+    toggleBtn.style.borderColor = waInChatSearchOpen ? '#00a884' : '#3b4a54';
+    const icon = toggleBtn.querySelector('.material-symbols-outlined');
+    if (icon) icon.style.color = waInChatSearchOpen ? '#00a884' : '#8696a0';
+  }
+  if (input && input.value !== waInChatSearchQuery) {
+    input.value = waInChatSearchQuery;
+  }
+
+  const hasQuery = waInChatSearchQuery.trim() !== '';
+  if (countEl) {
+    if (!hasQuery) {
+      countEl.textContent = '';
+      countEl.style.color = '#8696a0';
+    } else if (waInChatTotalHits === 0) {
+      countEl.textContent = '0 / 0';
+      countEl.style.color = '#fca5a5';
+    } else {
+      countEl.textContent = `${waInChatMatchIndex + 1} / ${waInChatTotalHits}`;
+      countEl.style.color = '#00a884';
+    }
+  }
+  const canStep = hasQuery && waInChatTotalHits > 0;
+  if (prevBtn) {
+    prevBtn.disabled = !canStep;
+    prevBtn.style.opacity = canStep ? '1' : '0.4';
+  }
+  if (nextBtn) {
+    nextBtn.disabled = !canStep;
+    nextBtn.style.opacity = canStep ? '1' : '0.4';
+  }
+}
+
+function resetInChatSearchState({ keepBarClosed = true } = {}) {
+  waInChatSearchQuery = '';
+  waInChatMatchIndex = 0;
+  waInChatTotalHits = 0;
+  if (keepBarClosed) {
+    waInChatSearchOpen = false;
+  }
+  updateInChatSearchControls();
 }
 
 /** Mark a message as read: drop the tag now and forever. */
@@ -509,19 +980,64 @@ function startUnseenTicker(listEl) {
 }
 
 export async function mountAiAssistant(el) {
+  stopScrollPin();
+  if (waChatsSearchTimer) {
+    clearTimeout(waChatsSearchTimer);
+    waChatsSearchTimer = null;
+  }
+  if (waBankUnsub) {
+    try { waBankUnsub(); } catch (_) {}
+    waBankUnsub = null;
+  }
+  if (waMsgListener) {
+    window.removeEventListener('rms:whatsapp_message', waMsgListener);
+    waMsgListener = null;
+  }
+  if (wsOrderChangedListener && typeof ws.off === 'function') {
+    ws.off('ORDER_STATUS_CHANGED', wsOrderChangedListener);
+    wsOrderChangedListener = null;
+  }
+  if (attachDocClickListener) {
+    document.removeEventListener('click', attachDocClickListener);
+    attachDocClickListener = null;
+  }
+  if (chatSearchKeyListener) {
+    document.removeEventListener('keydown', chatSearchKeyListener);
+    chatSearchKeyListener = null;
+  }
+
+  // Fresh mount on this screen: ensure the active conversation re-paints cleanly
+  // at the newest message (never stuck at top from a previous visit).
+  renderedChatPhone = null;
+  cachedMsgs = [];
+  resetTranscriptState();
+  resetInChatSearchState({ keepBarClosed: true });
+
   container = el;
   el.innerHTML = `
     <div class="ai-assistant-root" style="display:flex; flex-direction:column; height:100%; width:100%; min-height:0; flex:1; overflow:hidden; box-sizing:border-box;">
       <!-- Top Header -->
       <div style="display:flex; justify-content:space-between; align-items:center; padding:12px 24px 10px; border-bottom:1px solid var(--color-surface-container-high); background:var(--color-surface); flex-shrink:0;">
-        <div style="display:flex; align-items:center; gap:10px;">
+        <div style="display:flex; align-items:center; gap:12px;">
           <span class="material-symbols-outlined" style="color:#00a884; font-size:28px;">chat</span>
           <div>
-            <h1 class="text-headline-sm" style="font-weight:800; color:var(--color-on-surface); margin:0;">AI Assistant</h1>
-            <div class="text-label-md text-on-surface-variant" style="font-weight:600; font-size:11px;">Live WhatsApp Customer Bridge</div>
+            <div style="display:flex; align-items:center; gap:8px;">
+              <h1 class="text-headline-sm" style="font-weight:800; color:var(--color-on-surface); margin:0;">AI Assistant &amp; WhatsApp Hub</h1>
+              <span class="chip pos-nodot-chip" style="font-size:10px; padding:2px 8px; background:rgba(0,168,132,0.15); color:#00a884; font-weight:700; border-radius:12px; border:1px solid rgba(0,168,132,0.3); display:inline-flex; align-items:center; gap:4px;">
+                <span class="material-symbols-outlined" style="font-size:13px;">payments</span> Transfer Only
+              </span>
+            </div>
+            <div class="text-label-md text-on-surface-variant" style="font-weight:600; font-size:11px;">Dedicated Online Fulfillment Entity · Pre-Paid Orders</div>
           </div>
         </div>
         <div style="display:flex; gap:10px; align-items:center;">
+          <div id="wa-bank-pill" style="display:flex; align-items:center; gap:6px; background:#202c33; border:1px solid #3b4a54; border-radius:8px; padding:4px 10px; font-size:11.5px; font-weight:600; color:#e9edef; cursor:pointer;" title="Click to view/edit WhatsApp pre-bill bank account in Settings">
+            <span class="material-symbols-outlined" style="font-size:16px; color:#00a884;">account_balance</span>
+            <span id="wa-bank-pill-text">Bank: Loading...</span>
+          </div>
+          <button id="btn-wa-zreport" class="btn btn-secondary btn-sm" style="font-size:11px; font-weight:700; height:32px; border-radius:8px; display:flex; align-items:center; gap:5px; border-color:rgba(0,168,132,0.5); color:#00a884;" title="Generate WhatsApp Shift &amp; End-of-Day Z-Report">
+            <span class="material-symbols-outlined" style="font-size:16px;">receipt_long</span> Digital Z-Report
+          </button>
           <span id="wa-connection-pill" class="text-body-sm" style="display:none; font-weight:700; font-size:12px; padding:3px 10px; border-radius:99px; background:rgba(0,168,132,0.1); border:1px solid rgba(0,168,132,0.25);"></span>
           <button id="btn-disconnect-wa" class="btn btn-ghost btn-sm" style="display:none; color:#E63946; font-size:11px; font-weight:700; height:32px; border-radius:8px;">
             <span class="material-symbols-outlined" style="font-size:16px;">link_off</span> Disconnect
@@ -545,21 +1061,83 @@ export async function mountAiAssistant(el) {
       </div>
 
       <!-- Main Full-Height Chat Workspace -->
-      <div style="display:flex; gap:16px; padding:14px 24px 20px; flex:1; min-height:0; height:calc(100% - 64px); box-sizing:border-box; overflow:hidden;">
+      <div id="ai-assistant-split-container" style="display:flex; gap:0; padding:14px 24px 20px; flex:1; min-height:0; height:calc(100% - 64px); box-sizing:border-box; overflow:hidden;">
         <!-- Conversations List (WhatsApp styled sidebar) -->
-        <div style="flex:0 0 340px; width:340px; background:#111b21; border-radius:12px; border:1px solid #222d34; display:flex; flex-direction:column; overflow:hidden; box-shadow:0 4px 20px rgba(0,0,0,0.3);">
-          <div style="padding:14px 16px; border-bottom:1px solid #222d34; background:#202c33; display:flex; align-items:center; justify-content:space-between; flex-shrink:0;">
-            <h2 style="font-size:15px; font-weight:700; color:#e9edef; margin:0; display:flex; align-items:center; gap:8px;">
-              <span class="material-symbols-outlined" style="color:#00a884; font-size:20px;">chat</span> Conversations
-            </h2>
+        <div id="ai-conversations-sidebar" style="flex:0 0 350px; width:350px; min-width:280px; background:#111b21; border-radius:12px; border:1px solid #222d34; display:flex; flex-direction:column; overflow:hidden; box-shadow:0 4px 20px rgba(0,0,0,0.3);">
+          <!-- Top Tab Switcher: Chats vs Pending Bills -->
+          <div style="padding:10px 12px; border-bottom:1px solid #222d34; background:#202c33; display:flex; align-items:center; justify-content:space-between; flex-shrink:0; gap:8px;">
+            <div style="display:flex; gap:4px; background:#111b21; padding:3px; border-radius:8px; border:1px solid #2a3942; flex:1;">
+              <button type="button" id="tab-btn-chats" class="wa-sidebar-tab wa-sidebar-tab--active" style="flex:1; padding:6px 8px; border:none; border-radius:6px; font-size:12px; font-weight:700; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:5px; background:#00a884; color:#111b21; transition:all 0.15s;">
+                <span class="material-symbols-outlined" style="font-size:16px;">chat</span> Chats
+                <span id="wa-chats-count-badge" style="font-size:10px; background:rgba(0,0,0,0.25); padding:1px 6px; border-radius:10px;">0</span>
+              </button>
+              <button type="button" id="tab-btn-bills" class="wa-sidebar-tab" style="flex:1; padding:6px 8px; border:none; border-radius:6px; font-size:12px; font-weight:700; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:5px; background:transparent; color:#8696a0; transition:all 0.15s; position:relative;">
+                <span class="material-symbols-outlined" style="font-size:16px;">receipt_long</span> Pending Bills
+                <span id="wa-bills-count-badge" style="font-size:10px; background:#2a3942; color:#e9edef; padding:1px 6px; border-radius:10px;">0</span>
+                <span id="wa-bills-pulse-dot" style="display:none; position:absolute; top:4px; right:4px; width:8px; height:8px; border-radius:50%; background:#F59E0B;"></span>
+              </button>
+            </div>
           </div>
-          <div id="ai-conversation-list" style="flex:1; overflow-y:auto; background:#111b21;">
-            <!-- Loaded dynamically -->
+          <!-- Tab 1: Conversations List + General Search -->
+          <div id="ai-chats-panel" style="flex:1; display:flex; flex-direction:column; min-height:0; overflow:hidden; background:#111b21;">
+            <!-- Search Chats Input -->
+            <div style="padding:8px 10px; border-bottom:1px solid #222d34; background:#111b21; flex-shrink:0;">
+              <div style="display:flex; align-items:center; background:#202c33; border:1px solid #2a3942; border-radius:8px; padding:0 8px; height:34px; gap:6px;">
+                <span class="material-symbols-outlined" style="color:#8696a0; font-size:17px; flex-shrink:0;">search</span>
+                <input type="text" id="wa-chats-search-input" value="${escapeHtml(waChatsSearch)}" placeholder="Search chats, phone, order# or messages..." style="flex:1; min-width:0; background:transparent; border:none; outline:none; color:#e9edef; font-size:12.5px; user-select:text !important;" />
+                <button type="button" id="btn-clear-chats-search" title="Clear search" style="display:${waChatsSearch ? 'flex' : 'none'}; background:none; border:none; color:#8696a0; cursor:pointer; padding:2px; align-items:center; justify-content:center; flex-shrink:0;">
+                  <span class="material-symbols-outlined" style="font-size:16px;">close</span>
+                </button>
+              </div>
+            </div>
+            <div id="ai-conversation-list" style="flex:1; min-height:0; overflow-y:auto; background:#111b21;">
+              <!-- Loaded dynamically -->
+            </div>
+          </div>
+          <!-- Tab 2: WhatsApp Entity Pending Bills Panel -->
+          <div id="ai-pending-bills-panel" style="display:none; flex:1; flex-direction:column; min-height:0; overflow:hidden; background:#111b21;">
+            <!-- Filter Pills Bar -->
+            <div id="wa-bills-filter-bar" style="padding:8px 10px; background:#182229; border-bottom:1px solid #222d34; display:flex; align-items:center; gap:6px; overflow-x:auto; flex-shrink:0; width:100%; box-sizing:border-box;">
+              <button type="button" class="wa-bill-filter-chip wa-bill-filter-chip--active" data-filter="all" style="flex:1 0 auto; display:inline-flex; align-items:center; justify-content:center; gap:5px; padding:5px 10px; font-size:11px; font-weight:700; border-radius:12px; border:1px solid #00a884; background:#00a884; color:#111b21; cursor:pointer; white-space:nowrap; transition:all 0.15s;">
+                <span>All</span><span class="wa-filter-count" style="display:none; font-size:10px; font-weight:800; padding:0 5px; min-width:16px; height:16px; line-height:16px; text-align:center; border-radius:999px; background:rgba(17,27,33,0.75); color:#e9edef;"></span>
+              </button>
+              <button type="button" class="wa-bill-filter-chip" data-filter="needs_fee" style="flex:1 0 auto; display:inline-flex; align-items:center; justify-content:center; gap:5px; padding:5px 10px; font-size:11px; font-weight:700; border-radius:12px; border:1px solid #3b4a54; background:#202c33; color:#F59E0B; cursor:pointer; white-space:nowrap; transition:all 0.15s;">
+                <span>Needs Fee</span><span class="wa-filter-count" style="display:none; font-size:10px; font-weight:800; padding:0 5px; min-width:16px; height:16px; line-height:16px; text-align:center; border-radius:999px; background:rgba(245,158,11,0.22); color:#F59E0B;"></span>
+              </button>
+              <button type="button" class="wa-bill-filter-chip" data-filter="awaiting_payment" style="flex:1 0 auto; display:inline-flex; align-items:center; justify-content:center; gap:5px; padding:5px 10px; font-size:11px; font-weight:700; border-radius:12px; border:1px solid #3b4a54; background:#202c33; color:#53bdeb; cursor:pointer; white-space:nowrap; transition:all 0.15s;">
+                <span>Awaiting Pay</span><span class="wa-filter-count" style="display:none; font-size:10px; font-weight:800; padding:0 5px; min-width:16px; height:16px; line-height:16px; text-align:center; border-radius:999px; background:rgba(83,189,235,0.2); color:#53bdeb;"></span>
+              </button>
+              <button type="button" class="wa-bill-filter-chip" data-filter="receipt_uploaded" style="flex:1 0 auto; display:inline-flex; align-items:center; justify-content:center; gap:5px; padding:5px 10px; font-size:11px; font-weight:700; border-radius:12px; border:1px solid #3b4a54; background:#202c33; color:#00a884; cursor:pointer; white-space:nowrap; transition:all 0.15s;">
+                <span>Verify Receipt</span><span class="wa-filter-count" style="display:none; font-size:10px; font-weight:800; padding:0 5px; min-width:16px; height:16px; line-height:16px; text-align:center; border-radius:999px; background:rgba(0,168,132,0.22); color:#00a884;"></span>
+              </button>
+              <button type="button" class="wa-bill-filter-chip" data-filter="confirmed" style="flex:1 0 auto; display:inline-flex; align-items:center; justify-content:center; gap:5px; padding:5px 10px; font-size:11px; font-weight:700; border-radius:12px; border:1px solid #3b4a54; background:#202c33; color:#a855f7; cursor:pointer; white-space:nowrap; transition:all 0.15s;">
+                <span>In Kitchen</span><span class="wa-filter-count" style="display:none; font-size:10px; font-weight:800; padding:0 5px; min-width:16px; height:16px; line-height:16px; text-align:center; border-radius:999px; background:rgba(168,85,247,0.22); color:#c084fc;"></span>
+              </button>
+            </div>
+            <!-- Search Bills Input -->
+            <div style="padding:8px 10px; border-bottom:1px solid #222d34; background:#111b21;">
+              <div style="display:flex; align-items:center; background:#202c33; border:1px solid #2a3942; border-radius:8px; padding:0 8px; height:32px; gap:6px;">
+                <span class="material-symbols-outlined" style="color:#8696a0; font-size:16px; flex-shrink:0;">search</span>
+                <input type="text" id="wa-bills-search-input" value="${escapeHtml(waBillsSearch)}" placeholder="Search bills by order#, customer, phone..." style="flex:1; min-width:0; background:transparent; border:none; outline:none; color:#e9edef; font-size:12px; user-select:text !important;" />
+                <button type="button" id="btn-clear-bills-search" title="Clear search" style="display:${waBillsSearch ? 'flex' : 'none'}; background:none; border:none; color:#8696a0; cursor:pointer; padding:2px; align-items:center; justify-content:center; flex-shrink:0;">
+                  <span class="material-symbols-outlined" style="font-size:15px;">close</span>
+                </button>
+              </div>
+            </div>
+            <!-- Bills Cards List -->
+            <div id="ai-pending-bills-list" style="flex:1; overflow-y:auto; padding:8px 10px; display:flex; flex-direction:column; gap:8px;">
+              <!-- Populated dynamically -->
+            </div>
           </div>
         </div>
 
+        <!-- Draggable Resizer Edge -->
+        <div id="ai-pane-resizer" class="ai-pane-resizer" role="separator" aria-orientation="vertical" title="Drag to resize Conversations / Chat panes (Double-click to reset)" style="margin:0 4px;">
+          <div class="ai-pane-resizer__handle"></div>
+        </div>
+
         <!-- Active Chat Area (WhatsApp styled conversation pane) -->
-        <div style="flex:1; min-width:0; background:#0b141a; border-radius:12px; border:1px solid #222d34; display:flex; flex-direction:column; overflow:hidden; box-shadow:0 4px 20px rgba(0,0,0,0.3);">
+        <div id="ai-chat-main-panel" style="flex:1; min-width:320px; background:#0b141a; border-radius:12px; border:1px solid #222d34; display:flex; flex-direction:column; overflow:hidden; box-shadow:0 4px 20px rgba(0,0,0,0.3);">
           <!-- Chat Header -->
           <div id="ai-conversation-header" style="padding:12px 18px; border-bottom:1px solid #222d34; background:#202c33; display:flex; justify-content:space-between; align-items:center; flex-shrink:0;">
             <div style="display:flex; align-items:center; gap:12px;">
@@ -572,6 +1150,9 @@ export async function mountAiAssistant(el) {
               </div>
             </div>
             <div id="ai-handling-controls" style="display:none; gap:8px; align-items:center;">
+              <button type="button" id="btn-chat-search" class="btn btn-sm" title="Search in this chat (Ctrl+F)" style="background:#2a3942; color:#e9edef; border:1px solid #3b4a54; font-size:12px; font-weight:600; border-radius:8px; height:32px; width:34px; padding:0; display:flex; align-items:center; justify-content:center; cursor:pointer;">
+                <span class="material-symbols-outlined" style="font-size:18px; color:#8696a0;">search</span>
+              </button>
               <button id="btn-clear-convo" class="btn btn-sm" title="Delete this entire conversation from the POS transcript" style="background:#2a3942; color:#e9edef; border:1px solid #3b4a54; font-size:12px; font-weight:600; border-radius:8px; height:32px; padding:0 12px; display:flex; align-items:center; gap:6px; cursor:pointer;">
                 <span class="material-symbols-outlined" style="font-size:16px; color:#ef4444;">delete_sweep</span> Clear Chat
               </button>
@@ -582,6 +1163,24 @@ export async function mountAiAssistant(el) {
                 <span class="material-symbols-outlined" style="font-size:16px;">smart_toy</span> Return to AI
               </button>
             </div>
+          </div>
+
+          <!-- In-Chat Search Bar (WhatsApp-style) -->
+          <div id="ai-chat-search-bar" style="display:none; align-items:center; gap:8px; padding:8px 16px; background:#182229; border-bottom:1px solid #222d34; flex-shrink:0;">
+            <div style="flex:1; min-width:0; display:flex; align-items:center; gap:6px; background:#202c33; border:1px solid #2a3942; border-radius:8px; padding:0 10px; height:34px;">
+              <span class="material-symbols-outlined" style="font-size:17px; color:#00a884; flex-shrink:0;">search</span>
+              <input type="text" id="ai-chat-search-input" placeholder="Search messages in this chat..." style="flex:1; min-width:0; background:transparent; border:none; outline:none; color:#e9edef; font-size:12.5px; user-select:text !important;" />
+              <span id="ai-chat-search-count" style="font-size:11.5px; font-weight:700; color:#8696a0; white-space:nowrap; font-variant-numeric:tabular-nums;"></span>
+            </div>
+            <button type="button" id="btn-chat-search-prev" title="Previous (older) match (Shift+Enter)" style="width:32px; height:32px; border-radius:8px; background:#202c33; border:1px solid #3b4a54; color:#e9edef; display:flex; align-items:center; justify-content:center; cursor:pointer; opacity:0.4;" disabled>
+              <span class="material-symbols-outlined" style="font-size:18px;">keyboard_arrow_up</span>
+            </button>
+            <button type="button" id="btn-chat-search-next" title="Next (newer) match (Enter)" style="width:32px; height:32px; border-radius:8px; background:#202c33; border:1px solid #3b4a54; color:#e9edef; display:flex; align-items:center; justify-content:center; cursor:pointer; opacity:0.4;" disabled>
+              <span class="material-symbols-outlined" style="font-size:18px;">keyboard_arrow_down</span>
+            </button>
+            <button type="button" id="btn-chat-search-close" title="Close search (Esc)" style="width:32px; height:32px; border-radius:8px; background:#202c33; border:1px solid #3b4a54; color:#8696a0; display:flex; align-items:center; justify-content:center; cursor:pointer;">
+              <span class="material-symbols-outlined" style="font-size:18px;">close</span>
+            </button>
           </div>
 
           <!-- Handover banner: the assistant has asked for a person -->
@@ -601,15 +1200,20 @@ export async function mountAiAssistant(el) {
             </button>
           </div>
 
-          <!-- Chat Messages List -->
-          <div id="ai-message-list" style="flex:1; min-height:0; overflow-y:auto; padding:16px 20px; display:flex; flex-direction:column; gap:6px; background-color:#0b141a; background-image:radial-gradient(rgba(255,255,255,0.03) 1px, transparent 1px); background-size:24px 24px;">
-            <div style="display:flex; flex-direction:column; align-items:center; justify-content:center; height:100%; color:#8696a0; gap:14px; padding:40px; text-align:center;">
-              <div style="width:72px; height:72px; border-radius:50%; background:#202c33; display:flex; align-items:center; justify-content:center;">
-                <span class="material-symbols-outlined" style="font-size:38px; color:#00a884;">chat</span>
+          <!-- Chat Messages List + Floating Scroll-to-Bottom Button -->
+          <div style="position:relative; flex:1; min-height:0; display:flex; flex-direction:column; overflow:hidden;">
+            <div id="ai-message-list" style="flex:1; min-height:0; overflow-y:auto; padding:16px 20px; display:flex; flex-direction:column; gap:6px; background-color:#0b141a; background-image:radial-gradient(rgba(255,255,255,0.03) 1px, transparent 1px); background-size:24px 24px;">
+              <div style="display:flex; flex-direction:column; align-items:center; justify-content:center; height:100%; color:#8696a0; gap:14px; padding:40px; text-align:center;">
+                <div style="width:72px; height:72px; border-radius:50%; background:#202c33; display:flex; align-items:center; justify-content:center;">
+                  <span class="material-symbols-outlined" style="font-size:38px; color:#00a884;">chat</span>
+                </div>
+                <h3 style="font-size:18px; color:#e9edef; margin:0; font-weight:600;">WhatsApp for UJ Assistant</h3>
+                <p style="font-size:13px; max-width:360px; line-height:1.5; margin:0; color:#8696a0;">Select a chat to view messages or take over handling.</p>
               </div>
-              <h3 style="font-size:18px; color:#e9edef; margin:0; font-weight:600;">WhatsApp for UJ Assistant</h3>
-              <p style="font-size:13px; max-width:360px; line-height:1.5; margin:0; color:#8696a0;">Select a conversation from the left to view customer messages and take over chat handling.</p>
             </div>
+            <button type="button" id="btn-chat-scroll-bottom" title="Scroll to latest message" style="display:none; position:absolute; right:18px; bottom:14px; width:40px; height:40px; border-radius:50%; background:#202c33; border:1px solid #3b4a54; color:#e9edef; align-items:center; justify-content:center; cursor:pointer; box-shadow:0 4px 14px rgba(0,0,0,0.45); z-index:20; transition:all 0.15s ease;">
+              <span class="material-symbols-outlined" style="font-size:22px; color:#00a884;">keyboard_arrow_down</span>
+            </button>
           </div>
 
           <!-- In-Chat Order Staging & Verification Panel -->
@@ -685,6 +1289,286 @@ export async function mountAiAssistant(el) {
     </div>
   `;
 
+  // --- WhatsApp Hub: Sidebar Switcher (Chats vs Pending Bills) ---
+  const tabChats = document.getElementById('tab-btn-chats');
+  const tabBills = document.getElementById('tab-btn-bills');
+  const chatsPanel = document.getElementById('ai-chats-panel');
+  const billsPanel = document.getElementById('ai-pending-bills-panel');
+
+  const switchWaTab = (tab) => {
+    waActiveSidebarTab = tab;
+    if (tab === 'chats') {
+      if (tabChats) {
+        tabChats.style.background = '#00a884';
+        tabChats.style.color = '#111b21';
+      }
+      if (tabBills) {
+        tabBills.style.background = 'transparent';
+        tabBills.style.color = '#8696a0';
+      }
+      if (chatsPanel) chatsPanel.style.display = 'flex';
+      if (billsPanel) billsPanel.style.display = 'none';
+      renderConversationList(cachedConvos);
+    } else {
+      if (tabBills) {
+        tabBills.style.background = '#00a884';
+        tabBills.style.color = '#111b21';
+      }
+      if (tabChats) {
+        tabChats.style.background = 'transparent';
+        tabChats.style.color = '#8696a0';
+      }
+      if (chatsPanel) chatsPanel.style.display = 'none';
+      if (billsPanel) billsPanel.style.display = 'flex';
+      renderPendingBillsList(cachedPendingBills);
+    }
+  };
+
+  if (tabChats) tabChats.addEventListener('click', () => switchWaTab('chats'));
+  if (tabBills) tabBills.addEventListener('click', () => switchWaTab('bills'));
+  switchWaTab(waActiveSidebarTab || 'chats');
+
+  // General Chats Search (filters contacts, numbers, order IDs, last message & older transcript messages)
+  const chatsSearchInput = document.getElementById('wa-chats-search-input');
+  const clearChatsSearchBtn = document.getElementById('btn-clear-chats-search');
+  const triggerChatsSearch = (rawVal) => {
+    waChatsSearch = (rawVal || '').trim();
+    if (clearChatsSearchBtn) {
+      clearChatsSearchBtn.style.display = waChatsSearch ? 'flex' : 'none';
+    }
+    if (waChatsSearchTimer) {
+      clearTimeout(waChatsSearchTimer);
+      waChatsSearchTimer = null;
+    }
+    const seq = ++waChatsSearchSeq;
+    if (!waChatsSearch) {
+      waChatsServerSearchResults = new Map();
+      renderConversationList(cachedConvos);
+      return;
+    }
+    renderConversationList(cachedConvos);
+    waChatsSearchTimer = setTimeout(async () => {
+      const matches = await aiStore.searchMessages(waChatsSearch);
+      if (seq !== waChatsSearchSeq) return;
+      const map = new Map();
+      for (const m of matches) {
+        if (m && m.phone && !map.has(m.phone)) {
+          map.set(m.phone, m);
+        }
+      }
+      waChatsServerSearchResults = map;
+      renderConversationList(cachedConvos);
+    }, 180);
+  };
+  if (chatsSearchInput) {
+    chatsSearchInput.addEventListener('input', () => triggerChatsSearch(chatsSearchInput.value));
+    chatsSearchInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && chatsSearchInput.value) {
+        e.preventDefault();
+        chatsSearchInput.value = '';
+        triggerChatsSearch('');
+      }
+    });
+  }
+  if (clearChatsSearchBtn) {
+    clearChatsSearchBtn.addEventListener('click', () => {
+      if (chatsSearchInput) {
+        chatsSearchInput.value = '';
+        chatsSearchInput.focus();
+      }
+      triggerChatsSearch('');
+    });
+  }
+
+  // Filter chips in Pending Bills
+  el.querySelectorAll('.wa-bill-filter-chip').forEach(chip => {
+    chip.addEventListener('click', () => {
+      el.querySelectorAll('.wa-bill-filter-chip').forEach(c => {
+        c.classList.remove('wa-bill-filter-chip--active');
+        c.style.background = '#202c33';
+        c.style.borderColor = '#3b4a54';
+        const f = c.dataset.filter;
+        c.style.color = f === 'needs_fee' ? '#F59E0B' : (f === 'awaiting_payment' ? '#53bdeb' : (f === 'receipt_uploaded' ? '#00a884' : (f === 'confirmed' ? '#a855f7' : '#8696a0')));
+        const badge = c.querySelector('.wa-filter-count');
+        if (badge) {
+          if (f === 'needs_fee') {
+            badge.style.background = 'rgba(245,158,11,0.22)';
+            badge.style.color = '#F59E0B';
+          } else if (f === 'awaiting_payment') {
+            badge.style.background = 'rgba(83,189,235,0.2)';
+            badge.style.color = '#53bdeb';
+          } else if (f === 'receipt_uploaded') {
+            badge.style.background = 'rgba(0,168,132,0.22)';
+            badge.style.color = '#00a884';
+          } else if (f === 'confirmed') {
+            badge.style.background = 'rgba(168,85,247,0.22)';
+            badge.style.color = '#c084fc';
+          } else {
+            badge.style.background = '#2a3942';
+            badge.style.color = '#e9edef';
+          }
+        }
+      });
+      chip.classList.add('wa-bill-filter-chip--active');
+      chip.style.background = '#00a884';
+      chip.style.borderColor = '#00a884';
+      chip.style.color = '#111b21';
+      const activeBadge = chip.querySelector('.wa-filter-count');
+      if (activeBadge) {
+        activeBadge.style.background = 'rgba(17,27,33,0.75)';
+        activeBadge.style.color = '#e9edef';
+      }
+      waBillFilter = chip.dataset.filter;
+      renderPendingBillsList(cachedPendingBills);
+    });
+  });
+
+  const billsSearchInput = document.getElementById('wa-bills-search-input');
+  const clearBillsSearchBtn = document.getElementById('btn-clear-bills-search');
+  if (billsSearchInput) {
+    billsSearchInput.addEventListener('input', () => {
+      waBillsSearch = (billsSearchInput.value || '').trim();
+      if (clearBillsSearchBtn) {
+        clearBillsSearchBtn.style.display = waBillsSearch ? 'flex' : 'none';
+      }
+      renderPendingBillsList(cachedPendingBills);
+    });
+  }
+  if (clearBillsSearchBtn) {
+    clearBillsSearchBtn.addEventListener('click', () => {
+      waBillsSearch = '';
+      if (billsSearchInput) {
+        billsSearchInput.value = '';
+        billsSearchInput.focus();
+      }
+      clearBillsSearchBtn.style.display = 'none';
+      renderPendingBillsList(cachedPendingBills);
+    });
+  }
+
+  // In-Chat Search (WhatsApp-style magnifying glass + Prev/Next hit stepper)
+  const btnChatSearch = document.getElementById('btn-chat-search');
+  const chatSearchInput = document.getElementById('ai-chat-search-input');
+  const btnChatSearchPrev = document.getElementById('btn-chat-search-prev');
+  const btnChatSearchNext = document.getElementById('btn-chat-search-next');
+  const btnChatSearchClose = document.getElementById('btn-chat-search-close');
+  const msgListViewport = document.getElementById('ai-message-list');
+  const btnScrollBottom = document.getElementById('btn-chat-scroll-bottom');
+
+  const openInChatSearch = (prefillQuery = '') => {
+    if (!currentPhone) return;
+    waInChatSearchOpen = true;
+    if (prefillQuery && !waInChatSearchQuery) {
+      waInChatSearchQuery = prefillQuery;
+    }
+    waInChatTotalHits = countInChatMatches(cachedMsgs, waInChatSearchQuery);
+    waInChatMatchIndex = waInChatTotalHits > 0 ? waInChatTotalHits - 1 : 0;
+    updateInChatSearchControls();
+    if (chatSearchInput) {
+      chatSearchInput.focus();
+      chatSearchInput.select();
+    }
+    if (waInChatSearchQuery.trim()) {
+      renderCachedTranscript({ scrollToActiveHit: true });
+    }
+  };
+
+  const closeInChatSearch = () => {
+    resetInChatSearchState({ keepBarClosed: true });
+    renderCachedTranscript({ preserveScroll: true });
+  };
+
+  const stepInChatMatch = (delta) => {
+    if (!waInChatTotalHits) return;
+    waInChatMatchIndex = (waInChatMatchIndex + delta + waInChatTotalHits) % waInChatTotalHits;
+    updateInChatSearchControls();
+    renderCachedTranscript({ scrollToActiveHit: true });
+  };
+
+  if (btnChatSearch) {
+    btnChatSearch.addEventListener('click', () => {
+      if (waInChatSearchOpen) {
+        closeInChatSearch();
+      } else {
+        openInChatSearch();
+      }
+    });
+  }
+  if (chatSearchInput) {
+    chatSearchInput.addEventListener('input', () => {
+      waInChatSearchQuery = chatSearchInput.value || '';
+      waInChatTotalHits = countInChatMatches(cachedMsgs, waInChatSearchQuery);
+      // Start at the newest matching message (bottom-most hit), like WhatsApp
+      waInChatMatchIndex = waInChatTotalHits > 0 ? waInChatTotalHits - 1 : 0;
+      updateInChatSearchControls();
+      renderCachedTranscript({ scrollToActiveHit: !!waInChatSearchQuery.trim(), preserveScroll: !waInChatSearchQuery.trim() });
+    });
+    chatSearchInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        stepInChatMatch(e.shiftKey ? -1 : 1);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        closeInChatSearch();
+      }
+    });
+  }
+  if (btnChatSearchPrev) {
+    btnChatSearchPrev.addEventListener('click', () => stepInChatMatch(-1));
+  }
+  if (btnChatSearchNext) {
+    btnChatSearchNext.addEventListener('click', () => stepInChatMatch(1));
+  }
+  if (btnChatSearchClose) {
+    btnChatSearchClose.addEventListener('click', () => closeInChatSearch());
+  }
+
+  chatSearchKeyListener = (e) => {
+    if (!container || !container.isConnected || !container.classList.contains('screen--active')) return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && currentPhone) {
+      e.preventDefault();
+      openInChatSearch();
+    } else if (e.key === 'Escape' && waInChatSearchOpen) {
+      e.preventDefault();
+      closeInChatSearch();
+    }
+  };
+  document.addEventListener('keydown', chatSearchKeyListener);
+
+  if (msgListViewport) {
+    msgListViewport.addEventListener('scroll', () => {
+      updateScrollBottomButton(msgListViewport);
+    }, { passive: true });
+  }
+  if (btnScrollBottom) {
+    btnScrollBottom.addEventListener('click', () => {
+      const listEl = document.getElementById('ai-message-list');
+      if (listEl) scrollChatToBottom(listEl, { trackLateLoads: true });
+    });
+  }
+
+  // Pre-Bill Bank Pill -> jump to Settings for permitted admins, or show account info modal
+  updateWaBankPill();
+  waBankUnsub = settingsStore.subscribe(() => updateWaBankPill());
+  const bankPill = document.getElementById('wa-bank-pill');
+  if (bankPill) {
+    bankPill.addEventListener('click', () => {
+      if (canCurrentUserManageSettings()) {
+        window.location.hash = '#/settings?tab=general&ws=WHATSAPP';
+      } else {
+        openWaBankInfoModal();
+      }
+    });
+  }
+
+  // Digital Z-Report button click
+  const btnZReport = document.getElementById('btn-wa-zreport');
+  if (btnZReport) {
+    btnZReport.addEventListener('click', () => {
+      openWhatsAppZReportModal();
+    });
+  }
+
   document.getElementById('btn-takeover').addEventListener('click', async () => {
     if (!currentPhone) return;
     await aiStore.setHandlingState(currentPhone, 'STAFF_HANDLING');
@@ -727,6 +1611,10 @@ export async function mountAiAssistant(el) {
     try {
       await aiStore.clearConversation(phone);
       currentPhone = null;
+      renderedChatPhone = null;
+      cachedMsgs = [];
+      resetTranscriptState();
+      resetInChatSearchState({ keepBarClosed: true });
       showToast('Conversation cleared', 'success');
       loadConversations();
     } catch (err) {
@@ -743,11 +1631,12 @@ export async function mountAiAssistant(el) {
       const open = attachMenu.style.display === 'flex';
       attachMenu.style.display = open ? 'none' : 'flex';
     });
-    document.addEventListener('click', (e) => {
+    attachDocClickListener = (e) => {
       if (attachMenu && !attachMenu.contains(e.target) && e.target !== btnAttach) {
         attachMenu.style.display = 'none';
       }
-    });
+    };
+    document.addEventListener('click', attachDocClickListener);
   }
 
   const btnAttachPhoto = document.getElementById('btn-attach-photo');
@@ -824,13 +1713,16 @@ export async function mountAiAssistant(el) {
       const btn = document.getElementById('btn-send-message');
       btn.disabled = true;
       try {
-        await aiStore.sendMessage(currentPhone, '', {
+        const res = await aiStore.sendMessage(currentPhone, '', {
           mimetype: audioData.mimetype,
           base64: audioData.base64,
           filename: audioData.filename,
           duration: audioData.duration || 2
         });
-        setTimeout(() => loadConversation(currentPhone), 500);
+        if (res && res.media_url && audioData.duration > 0) {
+          saveKnownVoiceDuration(res.media_url, audioData.duration);
+        }
+        setTimeout(() => loadConversation(currentPhone, false, { forceScrollBottom: true }), 500);
       } catch (err) {
         showToast(err?.message || 'Could not send voice note. Please try again.', 'error');
       } finally {
@@ -855,7 +1747,7 @@ export async function mountAiAssistant(el) {
       } : null);
       input.value = '';
       clearAttachmentPreview();
-      setTimeout(() => loadConversation(currentPhone), 500);
+      setTimeout(() => loadConversation(currentPhone, false, { forceScrollBottom: true }), 500);
     } catch (err) {
       // The server explains itself — "bridge unreachable", "session not open",
       // "rejected" — and a bare "Failed to send message" throws all of that
@@ -971,9 +1863,14 @@ export async function mountAiAssistant(el) {
     }
   });
 
+  // Re-entering the screen must not leave the previous screen's timers running.
+  const isAiScreenActive = () =>
+    !!container && container.isConnected && container.classList.contains('screen--active');
+
   // Keep the header honest about the live WhatsApp state.
   let waPollFailures = 0;
   async function refreshWaConnectionState() {
+    if (!isAiScreenActive()) return;
     const pill = document.getElementById('wa-connection-pill');
     const btn = document.getElementById('btn-disconnect-wa');
     const reconnect = document.getElementById('btn-reconnect-wa');
@@ -987,7 +1884,8 @@ export async function mountAiAssistant(el) {
       waPollFailures++;
       pill.style.display = 'inline-block';
       pill.textContent = 'WhatsApp: restarting…';
-      pill.style.color = '#FFB703';
+      pill.dataset.waState = 'warning';
+      pill.style.color = '';
       btn.style.display = 'none';
       if (waPollFailures >= 2 && waStateInterval) {
         clearInterval(waStateInterval);
@@ -1003,24 +1901,25 @@ export async function mountAiAssistant(el) {
     const needsRelink = state === 'needs_relink' || status.needsRelink;
 
     pill.style.display = 'inline-block';
+    pill.style.color = '';
     if (connected) {
       pill.textContent = `WhatsApp: ${status.phoneNumber || 'connected'}`;
-      pill.style.color = '#4BDCA1';
+      pill.dataset.waState = 'connected';
       btn.style.display = 'inline-flex';
       reconnect.innerHTML = '<span class="material-symbols-outlined">qr_code_scanner</span> Reconnect WhatsApp';
     } else if (needsRelink) {
       pill.textContent = 'WhatsApp: needs re-linking';
-      pill.style.color = '#E63946';
+      pill.dataset.waState = 'error';
       btn.style.display = 'none';
       reconnect.innerHTML = '<span class="material-symbols-outlined">qr_code_scanner</span> Reconnect WhatsApp';
     } else if (byUser) {
       pill.textContent = 'WhatsApp: disconnected';
-      pill.style.color = '#E63946';
+      pill.dataset.waState = 'error';
       btn.style.display = 'none';
       reconnect.innerHTML = '<span class="material-symbols-outlined">qr_code_scanner</span> Connect WhatsApp';
     } else {
       pill.textContent = `WhatsApp: ${state}`;
-      pill.style.color = '#FFB703';
+      pill.dataset.waState = 'warning';
       btn.style.display = 'none';
       reconnect.innerHTML = '<span class="material-symbols-outlined">qr_code_scanner</span> Connect WhatsApp';
     }
@@ -1122,7 +2021,7 @@ export async function mountAiAssistant(el) {
         if (statusTextEl) statusTextEl.textContent = 'Starting fresh session...';
         qrRetryCount = 0;
         if (qrPollInterval) { clearInterval(qrPollInterval); qrPollInterval = null; }
-        try { await api.post('/ai/sessions/default_restaurant_line/start'); } catch (_) {}
+        try { await api.post('/ai/sessions/default_restaurant_line/start'); } catch (_) { }
         qrPollInterval = setInterval(pollQrCode, 3000);
         pollQrCode();
       });
@@ -1136,10 +2035,9 @@ export async function mountAiAssistant(el) {
   noAccessRendered = false;
   await loadConversations();
 
-  // Re-entering the screen must not leave the previous screen's timers running.
   if (refreshInterval) clearInterval(refreshInterval);
-  if (waStateInterval) clearInterval(waStateInterval);
   refreshInterval = setInterval(() => {
+    if (!isAiScreenActive()) return;
     loadConversations().then(() => {
       // A refusal ends the poll: there is nothing a retry can change, and a
       // three-second 403 loop is a firehose against the server.
@@ -1152,11 +2050,224 @@ export async function mountAiAssistant(el) {
   }, 3000);
 
   // Real-time update whenever a WhatsApp message arrives via WebSocket
-  const onWhatsAppMsg = () => {
+  waMsgListener = () => {
+    if (!isAiScreenActive()) return;
     loadConversations();
     if (currentPhone) loadConversation(currentPhone, true);
   };
-  window.addEventListener('rms:whatsapp_message', onWhatsAppMsg);
+  window.addEventListener('rms:whatsapp_message', waMsgListener);
+
+  // Real-time update when an order status changes or is cancelled anywhere in the system
+  wsOrderChangedListener = () => {
+    if (!isAiScreenActive()) return;
+    loadConversations();
+    if (currentPhone) loadConversation(currentPhone, true);
+  };
+  ws.on('ORDER_STATUS_CHANGED', wsOrderChangedListener);
+
+  // Initialize Draggable Resizer between Conversations sidebar and Chat panel
+  initAiResizer(el);
+}
+
+/* ── Draggable Splitter Logic for Conversations & Chat ─────────────────── */
+const DEFAULT_AI_SIDEBAR_WIDTH = 340;
+const MIN_AI_SIDEBAR_WIDTH = 260;
+const MAX_AI_SIDEBAR_WIDTH = 800;
+const STORAGE_AI_SIDEBAR_WIDTH_KEY = 'rms_ai_sidebar_width';
+
+let activeAiResizerCleanup = null;
+
+function getSavedAiSidebarWidth() {
+  try {
+    const saved = localStorage.getItem(STORAGE_AI_SIDEBAR_WIDTH_KEY);
+    if (saved) {
+      const parsed = parseInt(saved, 10);
+      if (!isNaN(parsed) && parsed >= MIN_AI_SIDEBAR_WIDTH && parsed <= MAX_AI_SIDEBAR_WIDTH) {
+        return parsed;
+      }
+    }
+  } catch (_) {}
+  return DEFAULT_AI_SIDEBAR_WIDTH;
+}
+
+function initAiResizer(el) {
+  if (activeAiResizerCleanup) {
+    try { activeAiResizerCleanup(); } catch (_) {}
+    activeAiResizerCleanup = null;
+  }
+
+  const resizer = el.querySelector('#ai-pane-resizer');
+  const sidebar = el.querySelector('#ai-conversations-sidebar');
+  const splitContainer = el.querySelector('#ai-assistant-split-container');
+  if (!resizer || !sidebar || !splitContainer) return;
+
+  const currentSavedWidth = getSavedAiSidebarWidth();
+  sidebar.style.width = `${currentSavedWidth}px`;
+  sidebar.style.flex = `0 0 ${currentSavedWidth}px`;
+
+  let isDragging = false;
+  let startX = 0;
+  let startWidth = 0;
+  let lastDragWidth = currentSavedWidth;
+  let hasMoved = false;
+  let activePointerId = null;
+
+  const persistWidth = (widthToSave) => {
+    const containerWidth = splitContainer.getBoundingClientRect().width || window.innerWidth;
+    const maxAllowedWidth = Math.min(MAX_AI_SIDEBAR_WIDTH, Math.max(MIN_AI_SIDEBAR_WIDTH, Math.floor(containerWidth - 320)));
+    const finalWidth = Math.min(Math.max(Math.round(widthToSave), MIN_AI_SIDEBAR_WIDTH), maxAllowedWidth);
+
+    sidebar.style.width = `${finalWidth}px`;
+    sidebar.style.flex = `0 0 ${finalWidth}px`;
+
+    try {
+      localStorage.setItem(STORAGE_AI_SIDEBAR_WIDTH_KEY, String(finalWidth));
+    } catch (_) {}
+    return finalWidth;
+  };
+
+  const onDragMove = (clientX) => {
+    if (!isDragging) return;
+    const deltaX = clientX - startX;
+    const containerWidth = splitContainer.getBoundingClientRect().width || window.innerWidth;
+    const maxAllowedWidth = Math.min(MAX_AI_SIDEBAR_WIDTH, Math.max(MIN_AI_SIDEBAR_WIDTH, Math.floor(containerWidth - 320)));
+    const newWidth = Math.min(Math.max(startWidth + deltaX, MIN_AI_SIDEBAR_WIDTH), maxAllowedWidth);
+    lastDragWidth = persistWidth(newWidth);
+    hasMoved = true;
+  };
+
+  const onGlobalPointerMove = (e) => {
+    if (!isDragging) return;
+    if (e.cancelable) e.preventDefault();
+    onDragMove(e.clientX);
+  };
+
+  const onGlobalTouchMove = (e) => {
+    if (!isDragging) return;
+    if (e.touches && e.touches[0]) {
+      if (e.cancelable) e.preventDefault();
+      onDragMove(e.touches[0].clientX);
+    }
+  };
+
+  const cleanupListeners = () => {
+    window.removeEventListener('pointermove', onGlobalPointerMove);
+    window.removeEventListener('pointerup', onDragEnd);
+    window.removeEventListener('pointercancel', onPointerCancel);
+    window.removeEventListener('touchmove', onGlobalTouchMove);
+    window.removeEventListener('touchend', onDragEnd);
+    window.removeEventListener('touchcancel', onDragEnd);
+    window.removeEventListener('mousemove', onGlobalPointerMove);
+    window.removeEventListener('mouseup', onDragEnd);
+  };
+
+  const commitDrag = () => {
+    resizer.classList.remove('ai-pane-resizer--dragging');
+    document.body.classList.remove('ai-resizing');
+    if (typeof window !== 'undefined') window.__rmsActiveDragOrResize = false;
+
+    if (activePointerId !== null && resizer.releasePointerCapture) {
+      try { resizer.releasePointerCapture(activePointerId); } catch (_) {}
+    }
+    activePointerId = null;
+    cleanupListeners();
+
+    const saveWidth = hasMoved ? lastDragWidth
+      : (sidebar.getBoundingClientRect().width || currentSavedWidth);
+    persistWidth(saveWidth);
+    hasMoved = false;
+  };
+
+  const onDragEnd = () => {
+    if (!isDragging) return;
+    isDragging = false;
+    commitDrag();
+  };
+
+  const onPointerCancel = () => {
+    if (!isDragging) return;
+    isDragging = false;
+    resizer.classList.remove('ai-pane-resizer--dragging');
+    document.body.classList.remove('ai-resizing');
+    if (typeof window !== 'undefined') window.__rmsActiveDragOrResize = false;
+    if (activePointerId !== null && resizer.releasePointerCapture) {
+      try { resizer.releasePointerCapture(activePointerId); } catch (_) {}
+    }
+    activePointerId = null;
+    cleanupListeners();
+    if (hasMoved && lastDragWidth >= MIN_AI_SIDEBAR_WIDTH) {
+      persistWidth(lastDragWidth);
+    } else {
+      persistWidth(currentSavedWidth);
+    }
+    hasMoved = false;
+  };
+
+  const onDragStart = (clientX, pointerId, e) => {
+    if (isDragging) return;
+    if (e && e.cancelable) e.preventDefault();
+    isDragging = true;
+    if (typeof window !== 'undefined') window.__rmsActiveDragOrResize = true;
+    hasMoved = false;
+    lastDragWidth = 0;
+    startX = clientX;
+    startWidth = sidebar.getBoundingClientRect().width || getSavedAiSidebarWidth();
+    activePointerId = pointerId !== undefined ? pointerId : null;
+
+    resizer.classList.add('ai-pane-resizer--dragging');
+    document.body.classList.add('ai-resizing');
+
+    if (pointerId !== undefined && resizer.setPointerCapture) {
+      try { resizer.setPointerCapture(pointerId); } catch (_) {}
+    }
+
+    window.addEventListener('pointermove', onGlobalPointerMove, { passive: false });
+    window.addEventListener('pointerup', onDragEnd);
+    window.addEventListener('pointercancel', onPointerCancel);
+    window.addEventListener('touchmove', onGlobalTouchMove, { passive: false });
+    window.addEventListener('touchend', onDragEnd);
+    window.addEventListener('touchcancel', onDragEnd);
+    window.addEventListener('mousemove', onGlobalPointerMove);
+    window.addEventListener('mouseup', onDragEnd);
+  };
+
+  resizer.addEventListener('pointerdown', (e) => {
+    onDragStart(e.clientX, e.pointerId, e);
+  });
+
+  resizer.addEventListener('touchstart', (e) => {
+    if (isDragging) return;
+    if (e.touches && e.touches[0]) {
+      onDragStart(e.touches[0].clientX, undefined, e);
+    }
+  }, { passive: false });
+
+  resizer.addEventListener('mousedown', (e) => {
+    onDragStart(e.clientX, undefined, e);
+  });
+
+  resizer.addEventListener('dblclick', () => {
+    persistWidth(DEFAULT_AI_SIDEBAR_WIDTH);
+    showToast(`Conversations pane reset to ${DEFAULT_AI_SIDEBAR_WIDTH}px`, 'info');
+  });
+
+  const onWindowResize = () => {
+    if (isDragging) return;
+    const containerWidth = splitContainer.getBoundingClientRect().width || window.innerWidth;
+    const maxAllowedWidth = Math.min(MAX_AI_SIDEBAR_WIDTH, Math.max(MIN_AI_SIDEBAR_WIDTH, Math.floor(containerWidth - 320)));
+    const currentWidth = parseInt(sidebar.style.width, 10) || currentSavedWidth;
+    if (currentWidth > maxAllowedWidth) {
+      persistWidth(maxAllowedWidth);
+    }
+  };
+  window.addEventListener('resize', onWindowResize);
+
+  activeAiResizerCleanup = () => {
+    cleanupListeners();
+    window.removeEventListener('resize', onWindowResize);
+    document.body.classList.remove('ai-resizing');
+    if (typeof window !== 'undefined') window.__rmsActiveDragOrResize = false;
+  };
 }
 
 // True once the server has refused this user's access to the conversation list.
@@ -1235,29 +2346,141 @@ async function loadConversations() {
   }
   conversationsForbidden = false;
   noAccessRendered = false;
+  cachedConvos = convos;
+
+  // Extract active staged/pending bills for WhatsApp Hub
+  const pendingBills = [];
+  for (const c of convos) {
+    const staged = c.staged_order;
+    const stage = String(c.order_stage || '').toUpperCase();
+    const stgStatus = String(staged?.status || '').toUpperCase();
+    const isClosed = stage === 'CANCELLED' || stage === 'FULFILLED' || stgStatus === 'CANCELLED' || stgStatus === 'FULFILLED';
+    if (!isClosed && (c.staged_order_id || staged)) {
+      pendingBills.push({
+        phone: c.phone,
+        customerName: c.customer_name || 'WhatsApp Guest',
+        orderId: c.staged_order_id || staged?.order_id || '',
+        orderStage: stage,
+        receiptUrl: c.receipt_url || '',
+        needsHandover: !!c.needs_handover,
+        stagedOrder: staged || null,
+        lastMessageText: c.last_message_text || '',
+        lastMessageAt: c.last_message_at || 0
+      });
+    }
+  }
+  cachedPendingBills = pendingBills;
+
+  // Update Sidebar Tab Count Badges
+  const chatsBadge = document.getElementById('wa-chats-count-badge');
+  if (chatsBadge) chatsBadge.textContent = String(convos.length);
+  const billsBadge = document.getElementById('wa-bills-count-badge');
+  if (billsBadge) billsBadge.textContent = String(pendingBills.length);
+  const pulseDot = document.getElementById('wa-bills-pulse-dot');
+  const hasUrgentBill = pendingBills.some(b => b.orderStage === 'PAYMENT_SUBMITTED' || b.orderStage === 'AWAITING_CHARGES');
+  if (pulseDot) pulseDot.style.display = hasUrgentBill ? 'block' : 'none';
+  updateWaBillFilterCounts(pendingBills);
+
+  // Update Header Bank Pill
+  updateWaBankPill();
+
+  // If Pending Bills view is active, update its list
+  if (waActiveSidebarTab === 'bills') {
+    renderPendingBillsList(cachedPendingBills);
+  }
+
+  if (convos.length === 0) {
+    currentPhone = null;
+    renderedChatPhone = null;
+    cachedMsgs = [];
+    resetTranscriptState();
+    resetInChatSearchState({ keepBarClosed: true });
+    renderConversationList(convos);
+    return;
+  }
+
+  // Select the first conversation if none is chosen (or previous selection vanished),
+  // AND whenever revisiting #/ai ensure the active chat's transcript paints immediately
+  // anchored at the lowest / newest message.
+  if (!currentPhone || !convos.some(c => c.phone === currentPhone)) {
+    currentPhone = convos[0].phone;
+    renderedChatPhone = null;
+    cachedMsgs = [];
+    resetTranscriptState();
+    resetInChatSearchState({ keepBarClosed: true });
+  }
+
+  const msgListEl = document.getElementById('ai-message-list');
+  const needsRenderForPhone = !!currentPhone && (
+    renderedChatPhone !== currentPhone ||
+    !msgListEl ||
+    msgListEl.dataset.renderedPhone !== currentPhone
+  );
+  if (needsRenderForPhone) {
+    loadConversation(currentPhone, false, { forceScrollBottom: true });
+  }
+
+  renderConversationList(convos);
+}
+
+function conversationMatchesSearch(c, queryLower) {
+  if (!queryLower) return true;
+  const ident = conversationIdentity(c);
+  if ((ident.title || '').toLowerCase().includes(queryLower)) return true;
+  if ((ident.name || '').toLowerCase().includes(queryLower)) return true;
+  if ((ident.number || '').toLowerCase().includes(queryLower)) return true;
+  if ((c.phone || '').toLowerCase().includes(queryLower)) return true;
+  if ((c.display_phone || '').toLowerCase().includes(queryLower)) return true;
+  if ((c.real_phone || '').toLowerCase().includes(queryLower)) return true;
+  if ((c.last_message_text || '').toLowerCase().includes(queryLower)) return true;
+  if ((c.handover_reason || '').toLowerCase().includes(queryLower)) return true;
+  if ((c.staged_order_id || '').toLowerCase().includes(queryLower)) return true;
+  if ((c.staged_order?.table_label || '').toLowerCase().includes(queryLower)) return true;
+  if (Array.isArray(c.staged_order?.items)) {
+    for (const it of c.staged_order.items) {
+      if ((it?.name || '').toLowerCase().includes(queryLower)) return true;
+    }
+  }
+  if (Array.isArray(c.orders)) {
+    for (const o of c.orders) {
+      if ((o?.order_id || '').toLowerCase().includes(queryLower)) return true;
+    }
+  }
+  if (waChatsServerSearchResults.has(c.phone)) return true;
+  return false;
+}
+
+function renderConversationList(convos) {
   const listEl = document.getElementById('ai-conversation-list');
   if (!listEl) return;
 
-  if (convos.length === 0) {
+  const list = Array.isArray(convos) ? convos : [];
+  if (list.length === 0) {
     listEl.innerHTML = '<div style="padding:32px 16px;text-align:center;color:#8696a0;font-size:13px;">No conversations found.</div>';
     return;
   }
 
-  // Auto-select first conversation if none selected yet
-  if (!currentPhone && convos.length > 0) {
-    currentPhone = convos[0].phone;
-    resetTranscriptState();
-    loadConversation(currentPhone);
+  const q = waChatsSearch.trim().toLowerCase();
+  const filtered = q ? list.filter(c => conversationMatchesSearch(c, q)) : list;
+
+  if (filtered.length === 0) {
+    listEl.innerHTML = `<div style="padding:32px 16px;text-align:center;color:#8696a0;font-size:12.5px;">No chats match "${escapeHtml(waChatsSearch)}".</div>`;
+    return;
   }
 
-  listEl.innerHTML = convos.map(c => {
+  listEl.innerHTML = filtered.map(c => {
     const ident = conversationIdentity(c);
     const hasBoth = ident.hasName && !!ident.number;
     const namePart = escapeHtml(ident.hasName ? ident.name : (ident.number || 'WhatsApp Guest'));
     const phoneBadge = hasBoth
       ? `<span style="color:#00a884;font-size:11.5px;font-weight:600;background:rgba(0,168,132,0.12);padding:1px 6px;border-radius:4px;flex-shrink:0;">${escapeHtml(ident.number)}</span>`
       : '';
-    const subText = escapeHtml(c.last_message_text || '');
+    const serverHit = q ? waChatsServerSearchResults.get(c.phone) : null;
+    const lastTextLower = (c.last_message_text || '').toLowerCase();
+    const showMatchSnippet = serverHit && serverHit.text && !lastTextLower.includes(q);
+    const subText = showMatchSnippet
+      ? `<span style="color:#00a884;font-weight:700;">Match:</span> ${escapeHtml(serverHit.text)}`
+      : escapeHtml(c.last_message_text || '');
     const needsStaff = !!c.needs_handover;
     const isActive = c.phone === currentPhone;
 
@@ -1290,7 +2513,7 @@ async function loadConversations() {
            <span style="font-size:11px;font-weight:800;letter-spacing:0.4px;color:#F59E0B;
                         text-transform:uppercase;">Needs staff</span>
            <span style="font-size:11.5px;color:#c9a227;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
-             ${c.handover_reason || 'Assistant asked for a staff member'}
+             ${escapeHtml(c.handover_reason || 'Assistant asked for a staff member')}
            </span>
          </div>`
       : '';
@@ -1302,7 +2525,7 @@ async function loadConversations() {
       ? `<div style="display:flex;align-items:center;gap:6px;margin-top:5px;font-size:11.5px;color:#8696a0;">
            <span class="material-symbols-outlined" style="font-size:13px;">receipt_long</span>
            <span>${c.orders.length} order${c.orders.length > 1 ? 's' : ''}:
-             <strong style="color:#00a884;">${c.orders[0].order_id}</strong>
+             <strong style="color:#00a884;">${escapeHtml(c.orders[0].order_id)}</strong>
              ${formatCurrency(c.orders[0].total)}
              ${c.orders.length > 1 ? `+${c.orders.length - 1} more` : ''}
            </span>
@@ -1311,7 +2534,7 @@ async function loadConversations() {
 
     return `
     <div class="ai-convo-item ${isActive ? 'active' : ''} ${needsStaff ? 'needs-handover' : ''}"
-         data-phone="${c.phone}" style="${rowStyle}">
+         data-phone="${escapeHtml(c.phone)}" style="${rowStyle}">
       ${avatar}
       <div style="flex:1;min-width:0;">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:3px;gap:6px;">
@@ -1344,20 +2567,445 @@ async function loadConversations() {
       });
       el.classList.add('active');
       el.style.background = el.classList.contains('needs-handover') ? '#3a2f22' : '#2a3942';
-      if (currentPhone !== el.dataset.phone) {
+      const targetPhone = el.dataset.phone;
+      if (currentPhone !== targetPhone) {
         // A different chat has its own "unseen" set; keeping the old one would
         // highlight this conversation's history as if it had just arrived.
+        renderedChatPhone = null;
+        cachedMsgs = [];
         resetTranscriptState();
       }
-      currentPhone = el.dataset.phone;
-      loadConversation(currentPhone);
+      resetInChatSearchState({ keepBarClosed: true });
+      currentPhone = targetPhone;
+      loadConversation(currentPhone, false, { forceScrollBottom: true });
     });
   });
 }
 
-async function loadConversation(phone, silent = false) {
+function matchesWaBillFilter(bill, filter) {
+  if (!bill) return false;
+  switch (filter) {
+    case 'needs_fee':
+      return bill.orderStage === 'AWAITING_CHARGES';
+    case 'awaiting_payment':
+      return bill.orderStage === 'AWAITING_PAYMENT';
+    case 'receipt_uploaded':
+      return bill.orderStage === 'PAYMENT_SUBMITTED' || (!!bill.receiptUrl && bill.orderStage !== 'CONFIRMED');
+    case 'confirmed':
+      return bill.orderStage === 'CONFIRMED';
+    case 'all':
+    default:
+      return true;
+  }
+}
+
+function updateWaBillFilterCounts(bills) {
+  const list = Array.isArray(bills) ? bills : [];
+  document.querySelectorAll('#wa-bills-filter-bar .wa-bill-filter-chip').forEach(chip => {
+    const filter = chip.dataset.filter || 'all';
+    const badge = chip.querySelector('.wa-filter-count');
+    if (!badge) return;
+    let count = 0;
+    for (const b of list) {
+      if (matchesWaBillFilter(b, filter)) count++;
+    }
+    badge.textContent = String(count);
+    badge.style.display = count > 0 ? 'inline-flex' : 'none';
+    badge.style.alignItems = 'center';
+    badge.style.justifyContent = 'center';
+  });
+}
+
+function renderPendingBillsList(bills) {
+  const container = document.getElementById('ai-pending-bills-list');
+  if (!container) return;
+
+  updateWaBillFilterCounts(bills);
+
+  let filtered = (bills || []).filter(b => matchesWaBillFilter(b, waBillFilter));
+
+  if (waBillsSearch) {
+    const q = waBillsSearch.toLowerCase().trim();
+    filtered = filtered.filter(b =>
+      b.orderId.toLowerCase().includes(q) ||
+      b.customerName.toLowerCase().includes(q) ||
+      b.phone.toLowerCase().includes(q) ||
+      (b.stagedOrder?.table_label || '').toLowerCase().includes(q)
+    );
+  }
+
+  if (filtered.length === 0) {
+    container.innerHTML = `
+      <div style="padding:32px 14px; text-align:center; color:#8696a0; font-size:12.5px;">
+        <span class="material-symbols-outlined" style="font-size:36px; color:#3b4a54; margin-bottom:8px; display:block;">receipt_long</span>
+        No WhatsApp pending bills matching this filter.
+      </div>`;
+    return;
+  }
+
+  container.innerHTML = filtered.map(b => {
+    const staged = b.stagedOrder || {};
+    const total = Number(staged.total || 0);
+    const orderType = String(staged.order_type || (staged.table_label?.startsWith('Delivery:') ? 'DELIVERY' : 'DINE_IN')).toUpperCase();
+    const isDelivery = orderType === 'DELIVERY' || (staged.table_label || '').toLowerCase().startsWith('delivery:');
+    const isWalkIn = orderType === 'WALK_IN' || orderType === 'TAKEAWAY';
+
+    let typeBadge = '';
+    if (isDelivery) {
+      typeBadge = `<span style="font-size:10px; font-weight:800; padding:2px 6px; border-radius:4px; background:rgba(0,168,132,0.18); color:#00a884; border:1px solid rgba(0,168,132,0.4);">🛵 DELIVERY</span>`;
+    } else if (isWalkIn) {
+      typeBadge = `<span style="font-size:10px; font-weight:800; padding:2px 6px; border-radius:4px; background:rgba(59,130,246,0.18); color:#60A5FA; border:1px solid rgba(59,130,246,0.4);">🛍️ PICKUP</span>`;
+    } else {
+      typeBadge = `<span style="font-size:10px; font-weight:800; padding:2px 6px; border-radius:4px; background:rgba(168,85,247,0.18); color:#C084FC; border:1px solid rgba(168,85,247,0.4);">🍽️ ${escapeHtml(staged.table_label || 'DINE-IN')}</span>`;
+    }
+
+    let statusPill = '';
+    let quickActionBtn = '';
+    if (b.orderStage === 'AWAITING_CHARGES') {
+      statusPill = `<span style="font-size:10px; font-weight:800; padding:2px 6px; border-radius:4px; background:rgba(245,158,11,0.22); color:#F59E0B; border:1px solid rgba(245,158,11,0.5);">⚠️ Needs Fee</span>`;
+      quickActionBtn = `<button type="button" class="btn-bill-action" data-action="fee" data-phone="${escapeHtml(b.phone)}" style="padding:4px 10px; font-size:11px; font-weight:700; border-radius:6px; background:#F59E0B; color:#111b21; border:none; cursor:pointer;">Set Fee &amp; Send</button>`;
+    } else if (b.orderStage === 'PAYMENT_SUBMITTED' || b.receiptUrl) {
+      statusPill = `<span style="font-size:10px; font-weight:800; padding:2px 6px; border-radius:4px; background:rgba(0,168,132,0.22); color:#00a884; border:1px solid rgba(0,168,132,0.5); display:inline-flex; align-items:center; gap:4px;"><span style="width:6px; height:6px; border-radius:50%; background:#00a884; display:inline-block;"></span> Verify Receipt</span>`;
+      quickActionBtn = `<button type="button" class="btn-bill-action" data-action="verify" data-phone="${escapeHtml(b.phone)}" style="padding:4px 10px; font-size:11px; font-weight:700; border-radius:6px; background:#00a884; color:#111b21; border:none; cursor:pointer;">🔍 Verify Now</button>`;
+    } else if (b.orderStage === 'AWAITING_PAYMENT') {
+      statusPill = `<span style="font-size:10px; font-weight:800; padding:2px 6px; border-radius:4px; background:rgba(59,130,246,0.2); color:#60A5FA; border:1px solid rgba(59,130,246,0.4);">⏳ Awaiting Transfer</span>`;
+      quickActionBtn = `<button type="button" class="btn-bill-action" data-action="resend" data-phone="${escapeHtml(b.phone)}" style="padding:4px 10px; font-size:11px; font-weight:600; border-radius:6px; background:#202c33; color:#e9edef; border:1px solid #3b4a54; cursor:pointer;">Resend Bill</button>`;
+    } else if (b.orderStage === 'CONFIRMED') {
+      statusPill = `<span style="font-size:10px; font-weight:800; padding:2px 6px; border-radius:4px; background:rgba(34,197,94,0.2); color:#4ade80; border:1px solid rgba(34,197,94,0.4);">🍳 Paid · In Kitchen</span>`;
+      quickActionBtn = isDelivery
+        ? `<button type="button" class="btn-bill-action" data-action="rider" data-phone="${escapeHtml(b.phone)}" style="padding:4px 10px; font-size:11px; font-weight:700; border-radius:6px; background:#00a884; color:#111b21; border:none; cursor:pointer;">Rider / Dispatch</button>`
+        : `<button type="button" class="btn-bill-action" data-action="fulfill" data-order-id="${escapeHtml(b.orderId)}" data-phone="${escapeHtml(b.phone)}" style="padding:4px 10px; font-size:11px; font-weight:700; border-radius:6px; background:#00a884; color:#111b21; border:none; cursor:pointer;" title="Mark order as served/collected">✓ Mark Fulfilled</button>`;
+    }
+
+    const itemsSummary = (staged.items || []).map(it => `${it.quantity}x ${it.name}`).join(', ') || 'Order items loading...';
+    const isSelected = b.phone === currentPhone;
+
+    return `
+      <div class="wa-bill-card" data-phone="${escapeHtml(b.phone)}" style="background:${isSelected ? '#202c33' : '#182229'}; border:1px solid ${isSelected ? '#00a884' : '#2a3942'}; border-radius:10px; padding:10px 12px; cursor:pointer; display:flex; flex-direction:column; gap:6px; transition:border 0.15s, background 0.15s;">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <div style="display:flex; align-items:center; gap:6px;">
+            <strong style="color:#00a884; font-size:13px;">#${escapeHtml(b.orderId || 'PENDING')}</strong>
+            ${typeBadge}
+          </div>
+          <div>${statusPill}</div>
+        </div>
+        <div style="display:flex; justify-content:space-between; align-items:baseline;">
+          <div style="font-size:12.5px; font-weight:600; color:#e9edef; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:180px;">${escapeHtml(b.customerName)}</div>
+          <div style="font-size:11px; color:#8696a0;">${escapeHtml(b.phone)}</div>
+        </div>
+        <div style="font-size:11.5px; color:#aebac1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${escapeHtml(itemsSummary)}">
+          ${escapeHtml(itemsSummary)}
+        </div>
+        <div style="display:flex; justify-content:space-between; align-items:center; padding-top:4px; border-top:1px solid #222d34; margin-top:2px;">
+          <div style="font-size:13px; font-weight:800; color:#e9edef;">
+            ${formatCurrency(total)}
+          </div>
+          <div style="display:flex; gap:6px; align-items:center;">
+            ${quickActionBtn}
+          </div>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  container.querySelectorAll('.wa-bill-card').forEach(card => {
+    card.addEventListener('click', (e) => {
+      if (e.target.closest('.btn-bill-action')) return;
+      const phone = card.dataset.phone;
+      if (phone) {
+        if (currentPhone !== phone) {
+          renderedChatPhone = null;
+          cachedMsgs = [];
+          resetTranscriptState();
+        }
+        resetInChatSearchState({ keepBarClosed: true });
+        currentPhone = phone;
+        loadConversation(phone, false, { forceScrollBottom: true });
+        container.querySelectorAll('.wa-bill-card').forEach(c => {
+          c.style.background = c.dataset.phone === phone ? '#202c33' : '#182229';
+          c.style.borderColor = c.dataset.phone === phone ? '#00a884' : '#2a3942';
+        });
+      }
+    });
+  });
+
+  container.querySelectorAll('.btn-bill-action').forEach(btn => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const action = btn.dataset.action;
+      const phone = btn.dataset.phone;
+      const orderId = btn.dataset.orderId;
+
+      if (action === 'fulfill' && orderId) {
+        const ok = await showConfirm(
+          `Mark paid WhatsApp order #${orderId} as fulfilled / collected?`,
+          btn,
+          { okLabel: 'Mark Fulfilled', cancelLabel: 'Cancel' }
+        );
+        if (!ok) return;
+        btn.disabled = true;
+        btn.textContent = 'Completing...';
+        try {
+          await fulfillOrder(orderId);
+          showToast(`Order #${orderId} marked as fulfilled!`, 'success');
+          await loadConversations();
+          if (phone && currentPhone === phone) {
+            await loadConversation(phone, false, { forceScrollBottom: true });
+          }
+        } catch (err) {
+          showToast(err?.message || 'Failed to mark order as fulfilled', 'error');
+          btn.disabled = false;
+          btn.textContent = '✓ Mark Fulfilled';
+        }
+        return;
+      }
+
+      if (phone) {
+        if (currentPhone !== phone) {
+          renderedChatPhone = null;
+          cachedMsgs = [];
+          resetTranscriptState();
+        }
+        resetInChatSearchState({ keepBarClosed: true });
+        currentPhone = phone;
+        loadConversation(phone, false, { forceScrollBottom: true });
+        container.querySelectorAll('.wa-bill-card').forEach(c => {
+          c.style.background = c.dataset.phone === phone ? '#202c33' : '#182229';
+          c.style.borderColor = c.dataset.phone === phone ? '#00a884' : '#2a3942';
+        });
+      }
+    });
+  });
+}
+
+async function openWhatsAppZReportModal() {
+  let modal = document.getElementById('wa-zreport-modal');
+  if (!modal) {
+    modal = document.createElement('div');
+    modal.id = 'wa-zreport-modal';
+    modal.style.cssText = 'position:fixed; top:0; left:0; right:0; bottom:0; background:rgba(0,0,0,0.7); backdrop-filter:blur(4px); z-index:1100; display:flex; align-items:center; justify-content:center; padding:16px;';
+    document.body.appendChild(modal);
+  }
+
+  modal.style.display = 'flex';
+  modal.innerHTML = `
+    <div style="background:#111b21; border:1px solid #222d34; border-radius:14px; max-width:480px; width:100%; max-height:90vh; display:flex; flex-direction:column; overflow:hidden; box-shadow:0 12px 36px rgba(0,0,0,0.6);">
+      <div style="padding:16px 20px; border-bottom:1px solid #222d34; background:#202c33; display:flex; justify-content:space-between; align-items:center;">
+        <div style="display:flex; align-items:center; gap:10px;">
+          <span class="material-symbols-outlined" style="color:#00a884; font-size:24px;">receipt_long</span>
+          <div>
+            <h3 style="margin:0; font-size:15px; font-weight:800; color:#e9edef;">WhatsApp AI Channel Z-Report</h3>
+            <div style="font-size:11px; color:#8696a0;">Dedicated Online Orders Financial Shift Close</div>
+          </div>
+        </div>
+        <button type="button" id="btn-close-wa-zreport" style="background:none; border:none; color:#8696a0; cursor:pointer; padding:4px;" title="Close">
+          <span class="material-symbols-outlined" style="font-size:20px;">close</span>
+        </button>
+      </div>
+      <div id="wa-zreport-content" style="padding:20px; overflow-y:auto; flex:1; display:flex; flex-direction:column; gap:14px;">
+        <div style="display:flex; justify-content:center; padding:40px 0;"><div class="spinner"></div></div>
+      </div>
+    </div>
+  `;
+
+  modal.querySelector('#btn-close-wa-zreport').addEventListener('click', () => {
+    modal.style.display = 'none';
+  });
+
+  const content = modal.querySelector('#wa-zreport-content');
+  try {
+    const summary = await api.get('/ai/z-report-summary');
+    const waBank = settingsStore.getBankDetails('WHATSAPP') || {};
+    const restBank = settingsStore.getBankDetails('RESTAURANT') || {};
+    const bankName = waBank.bankName || restBank.bankName || 'Not Set';
+    const acctNum = waBank.accountNumber || restBank.accountNumber || 'Not Set';
+    const acctName = waBank.accountName || restBank.accountName || 'UJ Kitchen & Bar';
+
+    const startTimeStr = summary.start_time_ms ? new Date(summary.start_time_ms).toLocaleString() : 'Current Shift';
+
+    content.innerHTML = `
+      <!-- Channel Notice -->
+      <div style="background:rgba(0,168,132,0.1); border:1px solid rgba(0,168,132,0.3); border-radius:10px; padding:10px 14px; display:flex; align-items:center; gap:10px; font-size:12px; color:#e9edef;">
+        <span class="material-symbols-outlined" style="color:#00a884; font-size:20px;">verified</span>
+        <div><strong>Channel Mode:</strong> 100% Direct Bank Transfer. Cash &amp; Physical Card are strictly prohibited (₦0.00).</div>
+      </div>
+
+      <!-- Pre-Bill Banking -->
+      <div style="background:#182229; border:1px solid #2a3942; border-radius:10px; padding:12px 14px;">
+        <div style="font-size:11px; text-transform:uppercase; font-weight:700; color:#8696a0; margin-bottom:4px;">Receiving Bank Account:</div>
+        <div style="font-size:13px; font-weight:700; color:#00a884;">${escapeHtml(bankName)} — ${escapeHtml(acctNum)}</div>
+        <div style="font-size:11.5px; color:#8696a0;">(${escapeHtml(acctName)})</div>
+      </div>
+
+      <!-- Summary Stats -->
+      <div style="background:#182229; border:1px solid #2a3942; border-radius:10px; padding:14px; display:flex; flex-direction:column; gap:8px;">
+        <div style="display:flex; justify-content:space-between; font-size:12px; color:#8696a0; border-bottom:1px solid #222d34; padding-bottom:6px;">
+          <span>Shift Window:</span>
+          <span style="color:#e9edef;">${escapeHtml(startTimeStr)} → Now</span>
+        </div>
+        <div style="display:flex; justify-content:space-between; font-size:12px; color:#8696a0;">
+          <span>Total Online Orders:</span>
+          <strong style="color:#e9edef; font-size:13px;">${summary.order_count || 0}</strong>
+        </div>
+        <div style="display:flex; justify-content:space-between; font-size:12.5px; color:#d1d7db;">
+          <span>Restaurant Food Sales:</span>
+          <strong style="color:#e9edef;">${formatCurrency(summary.food_sales || 0)}</strong>
+        </div>
+        <div style="display:flex; justify-content:space-between; font-size:12.5px; color:#d1d7db;">
+          <span>Bar &amp; Grill Drinks Sales:</span>
+          <strong style="color:#e9edef;">${formatCurrency(summary.bar_sales || 0)}</strong>
+        </div>
+        <div style="display:flex; justify-content:space-between; font-size:12.5px; color:#d1d7db;">
+          <span>Delivery Fees Collected:</span>
+          <strong style="color:#00a884;">+${formatCurrency(summary.delivery_fees || 0)}</strong>
+        </div>
+        <div style="display:flex; justify-content:space-between; font-size:12.5px; color:#d1d7db;">
+          <span>Packaging Fees Collected:</span>
+          <strong style="color:#00a884;">+${formatCurrency(summary.packaging_fees || 0)}</strong>
+        </div>
+        ${(summary.other_fees > 0) ? `
+        <div style="display:flex; justify-content:space-between; font-size:12.5px; color:#d1d7db;">
+          <span>Other Charges / Fees:</span>
+          <strong style="color:#00a884;">+${formatCurrency(summary.other_fees)}</strong>
+        </div>` : ''}
+        ${(summary.tax_total > 0) ? `
+        <div style="display:flex; justify-content:space-between; font-size:12.5px; color:#d1d7db;">
+          <span>VAT Included:</span>
+          <strong style="color:#e9edef;">${formatCurrency(summary.tax_total)}</strong>
+        </div>` : ''}
+        ${(summary.refunds_total > 0) ? `
+        <div style="display:flex; justify-content:space-between; font-size:12.5px; color:#d1d7db;">
+          <span>Gross Transfers Collected:</span>
+          <strong style="color:#e9edef;">${formatCurrency(summary.gross_sales || 0)}</strong>
+        </div>
+        <div style="display:flex; justify-content:space-between; font-size:12.5px; color:#ea4335;">
+          <span>Refunds Issued:</span>
+          <strong>-${formatCurrency(summary.refunds_total)}</strong>
+        </div>` : ''}
+        <div style="height:1px; background:#2a3942; margin:4px 0;"></div>
+        <div style="display:flex; justify-content:space-between; font-size:14px; font-weight:800; color:#e9edef;">
+          <span>Net Sales Total:</span>
+          <span style="color:#00a884; font-size:16px;">${formatCurrency(summary.net_sales || 0)}</span>
+        </div>
+      </div>
+
+      <!-- Payment Tender Breakdown -->
+      <div style="background:#182229; border:1px solid #2a3942; border-radius:10px; padding:12px 14px; display:flex; flex-direction:column; gap:6px;">
+        <div style="font-size:11px; text-transform:uppercase; font-weight:700; color:#8696a0; margin-bottom:4px;">Payment Method Tenders:</div>
+        <div style="display:flex; justify-content:space-between; font-size:12.5px; color:#d1d7db;">
+          <span>Verified Bank Transfers:</span>
+          <strong style="color:#00a884;">${formatCurrency(summary.transfers_total || 0)} (100%)</strong>
+        </div>
+        <div style="display:flex; justify-content:space-between; font-size:12px; color:#8696a0;">
+          <span>Physical Cash Tendered:</span>
+          <span>₦0.00 (Disabled)</span>
+        </div>
+        <div style="display:flex; justify-content:space-between; font-size:12px; color:#8696a0;">
+          <span>Card / POS Machine:</span>
+          <span>₦0.00 (Disabled)</span>
+        </div>
+        <div style="display:flex; justify-content:space-between; font-size:12px; color:#4ade80; margin-top:2px;">
+          <span>Drawer Variance:</span>
+          <strong>₦0.00 (BALANCED)</strong>
+        </div>
+      </div>
+
+      <!-- Action Buttons -->
+      <div style="display:flex; gap:10px; margin-top:8px;">
+        <button type="button" id="btn-print-wa-zreport" style="flex:1; height:42px; background:#202c33; border:1px solid #3b4a54; border-radius:8px; color:#e9edef; font-size:12.5px; font-weight:700; display:flex; align-items:center; justify-content:center; gap:6px; cursor:pointer;">
+          <span class="material-symbols-outlined" style="font-size:18px; color:#00a884;">print</span> Print Thermal Report
+        </button>
+        <button type="button" id="btn-archive-wa-zreport" style="flex:1.3; height:42px; background:#00a884; border:none; border-radius:8px; color:#111b21; font-size:12.5px; font-weight:800; display:flex; align-items:center; justify-content:center; gap:6px; cursor:pointer;">
+          <span class="material-symbols-outlined" style="font-size:18px;">save</span> Close Shift &amp; Archive
+        </button>
+      </div>
+    `;
+
+    // Bind Print
+    content.querySelector('#btn-print-wa-zreport').addEventListener('click', async () => {
+      const rp = await import('../receiptPrinter.js');
+      const zObj = {
+        workspaceId: 'WHATSAPP',
+        reportNumber: Math.floor(Date.now() / 1000) % 1000,
+        openedAt: new Date(summary.start_time_ms).toISOString(),
+        closedAt: new Date().toISOString(),
+        cashierName: 'WhatsApp AI Hub',
+        managerName: 'Manager',
+        orderCount: summary.order_count || 0,
+        grossSales: summary.gross_sales || 0,
+        discountTotal: 0,
+        refundsTotal: summary.refunds_total || 0,
+        netSales: summary.net_sales || 0,
+        taxTotal: summary.tax_total || 0,
+        grandTotal: summary.net_sales || 0,
+        paymentBreakdown: { cash: 0, card: 0, mobile: summary.transfers_total || 0 },
+        totalTips: 0
+      };
+      if (rp.printZReport) {
+        const printed = await rp.printZReport(zObj);
+        if (printed) {
+          showToast('Printing WhatsApp Z-Report...', 'info');
+        } else {
+          const html = await rp.printZReport({ ...zObj, _returnHtmlOnly: true });
+          if (html) {
+            const w = window.open('', '_blank', 'width=400,height=800,menubar=no,toolbar=no,location=no');
+            if (w) {
+              w.document.write(html);
+              w.document.close();
+            }
+          }
+          showToast('Opened WhatsApp Z-Report print preview', 'info');
+        }
+      }
+    });
+
+    // Bind Archive
+    content.querySelector('#btn-archive-wa-zreport').addEventListener('click', async () => {
+      const btn = content.querySelector('#btn-archive-wa-zreport');
+      btn.disabled = true;
+      btn.innerHTML = '<span class="material-symbols-outlined" style="font-size:18px;">sync</span> Archiving...';
+      try {
+        const payload = {
+          id: `zrep_wa_${Date.now()}`,
+          reportNumber: Math.floor(Date.now() / 1000) % 1000,
+          workspaceId: 'WHATSAPP',
+          type: 'Z_REPORT',
+          title: 'WHATSAPP CHANNEL END-OF-DAY (Z-REPORT)',
+          openedAt: new Date(summary.start_time_ms).toISOString(),
+          closedAt: new Date().toISOString(),
+          cashierName: 'WhatsApp AI Hub',
+          managerName: 'Superadmin Root',
+          grossSales: summary.gross_sales || 0,
+          discountTotal: 0,
+          netSales: summary.net_sales || 0,
+          taxTotal: summary.tax_total || 0,
+          grandTotal: summary.net_sales || 0,
+          orderCount: summary.order_count || 0,
+          paymentBreakdown: { cash: 0, card: 0, mobile: summary.transfers_total || 0 },
+          actualCash: 0,
+          expectedCash: 0,
+          variance: 0,
+          varianceStatus: 'BALANCED',
+          note: 'WhatsApp channel digital close. 100% Bank Transfer.'
+        };
+        await api.post('/audit/z-report', payload);
+        showToast('WhatsApp Shift closed and Z-Report archived successfully!', 'success');
+        modal.style.display = 'none';
+      } catch (err) {
+        showToast(err?.message || 'Failed to archive Z-Report', 'error');
+        btn.disabled = false;
+        btn.innerHTML = '<span class="material-symbols-outlined" style="font-size:18px;">save</span> Close Shift &amp; Archive';
+      }
+    });
+  } catch (err) {
+    content.innerHTML = `<div style="padding:24px; text-align:center; color:#ea4335;">Failed to load shift summary: ${escapeHtml(err.message || String(err))}</div>`;
+  }
+}
+
+async function loadConversation(phone, silent = false, options = {}) {
   const msgs = (await aiStore.getMessages(phone)) || [];
   const convos = (await aiStore.getConversations()) || [];
+  cachedConvos = convos;
   const convo = convos.find(c => c.phone === phone);
 
   // Someone is looking at this chat, so the guest's message gets its blue tick.
@@ -1378,6 +3026,16 @@ async function loadConversation(phone, silent = false) {
   const inputAreaEl = document.getElementById('ai-message-input-area');
 
   if (!headerEl || !listEl) return;
+
+  // Measure BEFORE staging panel or input bar toggles resize #ai-message-list.
+  const hadRenderedThisPhone =
+    renderedChatPhone === phone &&
+    listEl.dataset.renderedPhone === phone &&
+    transcriptPrimed;
+  const wasScrolledToBottom =
+    !hadRenderedThisPhone ||
+    (listEl.scrollHeight - listEl.clientHeight <= listEl.scrollTop + 40);
+  const scrollBefore = listEl.scrollTop;
 
   if (convo) {
     const titleEl = document.getElementById('ai-convo-header-title') || headerEl.querySelector('h2');
@@ -1407,10 +3065,19 @@ async function loadConversation(phone, silent = false) {
       document.getElementById('btn-return-ai').style.display = 'flex';
       inputAreaEl.style.display = 'flex';
     }
+  } else {
+    if (controlsEl) controlsEl.style.display = 'none';
+    if (inputAreaEl) inputAreaEl.style.display = 'none';
+    updateHandoverBanner(null);
+    renderStagingPanel(null);
   }
 
-  const isScrolledToBottom = listEl.scrollHeight - listEl.clientHeight <= listEl.scrollTop + 20;
-  const scrollBefore = listEl.scrollTop;
+  // Prevent background 3-second polling from wiping the DOM while an audio/video
+  // element is actively playing (which otherwise cuts off voice notes mid-playback).
+  const isMediaPlaying = Array.from(listEl.querySelectorAll('audio, video')).some(el => !el.paused && !el.ended);
+  if (silent && isMediaPlaying) {
+    return;
+  }
 
   // Work out what actually arrived since the last paint.
   //
@@ -1418,8 +3085,8 @@ async function loadConversation(phone, silent = false) {
   // nothing is highlighted then — otherwise opening a chat would light up its
   // entire history.
   const incoming = [];
-  const isFirstPaint = !transcriptPrimed;
-  if (transcriptPrimed) {
+  const isFirstPaint = !hadRenderedThisPhone;
+  if (hadRenderedThisPhone) {
     for (const m of msgs) {
       const id = String(m.id || '');
       if (!id || renderedMsgIds.has(id)) continue;
@@ -1429,6 +3096,80 @@ async function loadConversation(phone, silent = false) {
   }
   renderedMsgIds = new Set(msgs.map(m => String(m.id || '')).filter(Boolean));
   transcriptPrimed = true;
+  renderedChatPhone = phone;
+
+  const nextSig = msgs.map(m => `${m.id || ''}:${m.timestamp || 0}:${m.text || ''}:${m.media_url || ''}`).join('\n');
+  if (silent && !isFirstPaint && waInChatSearchOpen && waInChatSearchQuery.trim() && lastRenderedMsgsSig === nextSig) {
+    return;
+  }
+  lastRenderedMsgsSig = nextSig;
+  cachedMsgs = msgs;
+
+  renderMessagesDOM({
+    listEl,
+    phone,
+    msgs,
+    isFirstPaint,
+    incoming,
+    wasScrolledToBottom,
+    scrollBefore,
+    silent,
+    forceScrollBottom: !!options.forceScrollBottom,
+    scrollToActiveHit: !!options.scrollToActiveHit,
+  });
+}
+
+function renderCachedTranscript({ scrollToActiveHit = false, preserveScroll = true } = {}) {
+  const listEl = document.getElementById('ai-message-list');
+  if (!listEl || !currentPhone) return;
+  const scrollBefore = listEl.scrollTop;
+  renderMessagesDOM({
+    listEl,
+    phone: currentPhone,
+    msgs: cachedMsgs,
+    isFirstPaint: false,
+    incoming: [],
+    wasScrolledToBottom: !preserveScroll,
+    scrollBefore,
+    silent: false,
+    forceScrollBottom: false,
+    scrollToActiveHit,
+  });
+}
+
+function renderMessagesDOM({
+  listEl,
+  phone,
+  msgs,
+  isFirstPaint = false,
+  incoming = [],
+  wasScrolledToBottom = true,
+  scrollBefore = 0,
+  silent = false,
+  forceScrollBottom = false,
+  scrollToActiveHit = false,
+}) {
+  if (!listEl) return;
+  listEl.dataset.renderedPhone = phone || '';
+
+  const activeQuery = waInChatSearchOpen ? waInChatSearchQuery.trim() : '';
+  if (activeQuery) {
+    waInChatTotalHits = countInChatMatches(msgs, activeQuery);
+    if (waInChatMatchIndex >= waInChatTotalHits) {
+      waInChatMatchIndex = Math.max(0, waInChatTotalHits - 1);
+    }
+  } else {
+    waInChatTotalHits = 0;
+    waInChatMatchIndex = 0;
+  }
+  updateInChatSearchControls();
+
+  if (!Array.isArray(msgs) || msgs.length === 0) {
+    listEl.innerHTML = '<div style="margin:auto;text-align:center;color:#8696a0;font-size:13px;padding:32px 16px;">No messages in this conversation yet.</div>';
+    updateScrollBottomButton(listEl);
+    stopUnseenTicker();
+    return;
+  }
 
   const fmtTime = ts => {
     if (!ts) return '';
@@ -1444,14 +3185,14 @@ async function loadConversation(phone, silent = false) {
   // WhatsApp-style day label: "Today", "Yesterday", or "DD/MM/YYYY".
   const fmtDayLabel = ts => {
     if (!ts) return '';
-    const now       = new Date();
-    const today     = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     const yesterday = new Date(today - 86400000);
-    const d         = toMidnight(ts);
-    if (d.getTime() === today.getTime())     return 'Today';
+    const d = toMidnight(ts);
+    if (d.getTime() === today.getTime()) return 'Today';
     if (d.getTime() === yesterday.getTime()) return 'Yesterday';
-    const dd   = String(d.getDate()).padStart(2, '0');
-    const mm   = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
     const yyyy = d.getFullYear();
     return dd + '/' + mm + '/' + yyyy;
   };
@@ -1459,12 +3200,13 @@ async function loadConversation(phone, silent = false) {
   // HTML for a WhatsApp-style date separator pill.
   const dateSeparatorHTML = label => (
     '<div style="display:flex;align-items:center;justify-content:center;padding:8px 0 4px;pointer-events:none;user-select:none;">' +
-      '<span style="background:#182229;color:#8696a0;font-size:12px;font-weight:600;padding:4px 12px;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,0.4);letter-spacing:0.3px;">' + label + '</span>' +
+    '<span style="background:#182229;color:#8696a0;font-size:12px;font-weight:600;padding:4px 12px;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,0.4);letter-spacing:0.3px;">' + label + '</span>' +
     '</div>'
   );
 
   // Build message list with WhatsApp-style date separators between days.
   let lastDayKey = null;
+  const hitCounter = { count: 0 };
   const msgParts = [];
   for (const m of msgs) {
     if (m.timestamp) {
@@ -1482,8 +3224,8 @@ async function loadConversation(phone, silent = false) {
     const isNew = msgId && highlightedMsgIds.has(msgId);
     const deleteBtn = msgId
       ? ('<button class="ai-msg-delete" data-msg-id="' + msgId + '" title="Delete this message from the POS transcript"' +
-         ' style="align-self:' + (mine ? 'flex-end' : 'flex-start') + ';margin-top:2px;display:flex;align-items:center;gap:3px;background:none;border:none;color:#8696a0;font-size:10.5px;cursor:pointer;padding:2px 4px;opacity:0.55;font-family:inherit;">' +
-         '<span class="material-symbols-outlined" style="font-size:13px;">delete</span> Delete</button>')
+        ' style="align-self:' + (mine ? 'flex-end' : 'flex-start') + ';margin-top:2px;display:flex;align-items:center;gap:3px;background:none;border:none;color:#8696a0;font-size:10.5px;cursor:pointer;padding:2px 4px;opacity:0.55;font-family:inherit;">' +
+        '<span class="material-symbols-outlined" style="font-size:13px;">delete</span> Delete</button>')
       : '';
     let mediaPreviewHtml = '';
     if (m.media_url) {
@@ -1503,65 +3245,72 @@ async function loadConversation(phone, silent = false) {
         '<span class="material-symbols-outlined" style="font-size:16px;">open_in_new</span> Open attachment</a>';
 
       if (isAudio) {
-        mediaPreviewHtml = '<div style="margin-bottom:6px;display:flex;align-items:center;gap:8px;padding:6px 10px;background:rgba(0,0,0,0.22);border-radius:18px;min-width:210px;flex-wrap:wrap;">' +
+        const knownSec = getKnownVoiceDuration(rawUrl);
+        const durLabel = knownSec > 0 ? formatVoiceDuration(knownSec) : '0:01';
+        mediaPreviewHtml = '<div class="ai-voice-note-pill" onclick="event.stopPropagation();" style="margin-bottom:6px;display:flex;align-items:center;gap:8px;padding:6px 10px;background:rgba(0,0,0,0.22);border-radius:18px;min-width:230px;">' +
           '<span class="material-symbols-outlined" style="font-size:20px;color:#00a884;">mic</span>' +
-          '<audio controls preload="metadata" style="height:32px;max-width:220px;outline:none;" src="' + url + '" onerror="this.style.display=\'none\';this.nextElementSibling.style.display=\'inline-flex\';"></audio>' +
+          '<span class="ai-voice-duration" style="font-size:11px;font-weight:700;color:#e9edef;background:rgba(0,168,132,0.22);border:1px solid rgba(0,168,132,0.45);padding:2px 7px;border-radius:99px;font-family:var(--font-mono, monospace);letter-spacing:0.02em;flex-shrink:0;">' + durLabel + '</span>' +
+          '<audio class="ai-voice-audio" controls preload="metadata" style="height:32px;max-width:210px;outline:none;" src="' + url + '" onerror="this.style.display=\'none\';this.nextElementSibling.style.display=\'inline-flex\';"></audio>' +
           fallbackLink +
-        '</div>';
+          '</div>';
       } else if (isVideo) {
-        mediaPreviewHtml = '<div style="margin-bottom:6px;">' +
+        mediaPreviewHtml = '<div onclick="event.stopPropagation();" style="margin-bottom:6px;">' +
           '<video controls preload="metadata" style="max-width:260px;max-height:220px;border-radius:6px;display:block;" src="' + url + '" onerror="this.style.display=\'none\';this.nextElementSibling.style.display=\'inline-flex\';"></video>' +
           fallbackLink +
-        '</div>';
+          '</div>';
       } else if (isDoc) {
         mediaPreviewHtml = '<a href="' + url + '" target="_blank" download style="display:flex;align-items:center;gap:10px;padding:8px 12px;background:rgba(0,0,0,0.25);border-radius:8px;text-decoration:none;color:#e9edef;margin-bottom:6px;border:1px solid rgba(255,255,255,0.12);">' +
           '<span class="material-symbols-outlined" style="font-size:24px;color:#f87171;">description</span>' +
           '<div style="display:flex;flex-direction:column;overflow:hidden;">' +
-            '<span style="font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Document (PDF/File)</span>' +
-            '<span style="font-size:10.5px;color:#8696a0;">Click to view / download</span>' +
+          '<span style="font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Document (PDF/File)</span>' +
+          '<span style="font-size:10.5px;color:#8696a0;">Click to view / download</span>' +
           '</div>' +
-        '</a>';
+          '</a>';
       } else {
         mediaPreviewHtml = '<div style="margin-bottom:6px;cursor:pointer;" onclick="openReceiptLightbox(\'' + url + '\')">' +
           '<img src="' + url + '" alt="Media" style="max-width:240px;max-height:240px;border-radius:6px;display:block;border:1px solid rgba(255,255,255,0.15);object-fit:cover;" onerror="this.style.display=\'none\';this.nextElementSibling.style.display=\'inline-flex\';" />' +
           fallbackLink +
-        '</div>';
+          '</div>';
       }
     }
 
     const rawText = String(m.text || '').trim();
-    const isTagOnly = rawText === '[Voice Note]' || rawText === '[Payment Receipt Screenshot]' || rawText.startsWith('[Document:');
+    const isTagOnly = isTagOnlyMessageText(rawText, !!m.media_url);
     let textHtml = '';
     if (m.media_url) {
       if (!isTagOnly && rawText !== '') {
-        textHtml = '<span>' + rawText + '</span>';
+        textHtml = '<span>' + buildHighlightedMessageHtml(rawText, activeQuery, waInChatMatchIndex, hitCounter) + '</span>';
       }
     } else {
-      textHtml = '<span>' + (rawText || '') + '</span>';
+      textHtml = '<span>' + buildHighlightedMessageHtml(rawText, activeQuery, waInChatMatchIndex, hitCounter) + '</span>';
     }
 
     msgParts.push(
       '<div class="ai-msg-wrap' + (isNew ? ' ai-msg-wrap--unseen' : '') + '" data-msg-id="' + msgId + '"' +
       ' style="align-self:' + (mine ? 'flex-end' : 'flex-start') + ';max-width:72%;display:flex;flex-direction:column;position:relative;">' +
-        '<div class="ai-bubble"' +
-        ' style="padding:6px 12px 6px 12px;background:' + bubbleBg + ';color:#e9edef;border-radius:' + bubbleRadius + ';box-shadow:0 1px 1px rgba(0,0,0,0.25);white-space:pre-wrap;word-break:break-word;font-size:14px;line-height:1.35;display:inline-block;cursor:pointer;"' +
-        ' title="Click to reply">' +
-          mediaPreviewHtml +
-          textHtml +
-          '<span style="font-size:10.5px;color:' + (mine ? 'rgba(233,237,239,0.65)' : '#8696a0') + ';margin-left:8px;display:inline-flex;align-items:center;gap:3px;float:right;margin-top:4px;">' +
-            timeStr +
-            (mine ? '<span class="material-symbols-outlined" style="font-size:14px;color:#53bdeb;">done_all</span>' : '') +
-          '</span>' +
-        '</div>' +
-        deleteBtn +
+      '<div class="ai-bubble"' +
+      ' style="padding:6px 12px 6px 12px;background:' + bubbleBg + ';color:#e9edef;border-radius:' + bubbleRadius + ';box-shadow:0 1px 1px rgba(0,0,0,0.25);white-space:pre-wrap;word-break:break-word;font-size:14px;line-height:1.35;display:inline-block;cursor:pointer;"' +
+      ' title="Click to reply">' +
+      mediaPreviewHtml +
+      textHtml +
+      '<span style="font-size:10.5px;color:' + (mine ? 'rgba(233,237,239,0.65)' : '#8696a0') + ';margin-left:8px;display:inline-flex;align-items:center;gap:3px;float:right;margin-top:4px;">' +
+      timeStr +
+      (mine ? '<span class="material-symbols-outlined" style="font-size:14px;color:#53bdeb;">done_all</span>' : '') +
+      '</span>' +
+      '</div>' +
+      deleteBtn +
       '</div>'
     );
   }
   listEl.innerHTML = msgParts.join('');
+  hydrateVoiceNotes(listEl);
 
   // Bind click-to-reply on bubbles
   listEl.querySelectorAll('.ai-bubble').forEach(bubble => {
-    bubble.addEventListener('click', () => {
+    bubble.addEventListener('click', (e) => {
+      if (e.target && e.target.closest && e.target.closest('audio, video, a, button, .ai-voice-note-pill')) {
+        return;
+      }
       const wrap = bubble.closest('.ai-msg-wrap');
       const msgId = wrap?.dataset.msgId;
       const text = bubble.textContent.trim();
@@ -1602,25 +3351,29 @@ async function loadConversation(phone, silent = false) {
     });
   });
 
-  // Scroll handling.
-  //
-  // innerHTML replacement resets scrollTop to 0, so the position has to be
-  // re-established deliberately:
-  //  - when messages just arrived, jump to the newest one no matter where staff
-  //    had scrolled, so an answer can never land off-screen unnoticed;
-  //  - otherwise put the operator back exactly where they were, so reading back
-  //    through history is not yanked to the top every few seconds.
-  if (incoming.length > 0 || isFirstPaint || (isScrolledToBottom && !silent)) {
-    // Wait a frame so the freshly rendered bubbles have been laid out and the
-    // scrollHeight is the new one.
+  // Scroll handling:
+  //  - If stepping/typing an in-chat search query, center on the active highlight.
+  //  - If opening/returning to the chat, receiving new messages, or already pinned
+  //    at bottom, anchor cleanly to the lowest / newest message (including across
+  //    late image/layout settling).
+  //  - Otherwise restore the operator's exact reading offset.
+  if (scrollToActiveHit && activeQuery) {
+    stopScrollPin();
     requestAnimationFrame(() => {
-      listEl.scrollTop = listEl.scrollHeight;
-      // Start the read timer only once the message is actually on screen and
-      // laid out — measuring before layout would read every tag as "not visible".
+      const activeHit = document.getElementById('ai-chat-active-hit');
+      if (activeHit) {
+        activeHit.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+      updateScrollBottomButton(listEl);
       startUnseenTicker(listEl);
     });
+  } else if (forceScrollBottom || isFirstPaint || (incoming.length > 0 && !activeQuery) || (wasScrolledToBottom && !silent && !activeQuery)) {
+    scrollChatToBottom(listEl, { trackLateLoads: true });
+    requestAnimationFrame(() => startUnseenTicker(listEl));
   } else {
+    stopScrollPin();
     listEl.scrollTop = scrollBefore;
+    updateScrollBottomButton(listEl);
     startUnseenTicker(listEl);
   }
 }
@@ -1632,6 +3385,8 @@ let pendingExtraCharges = [];
 let pendingOrderItems = [];
 let isEditingCharges = false;
 let activeStagedPhone = null;
+let activeStagedOrderId = null;
+let activeStagedItemsSig = null;
 let deliveryPresetAutoAppliedKey = null;
 let isEditingDeliveryAddress = false;
 let activeDeliveryAddressOrder = null;
@@ -1669,15 +3424,37 @@ function extraChargeLabel(ch) {
 }
 
 function splitDeliveryAddress(address) {
-  const raw = String(address || '').trim();
+  let raw = String(address || '').trim();
+  let customerName = '';
+  let customerPhone = '';
+
+  const dashIdx = raw.indexOf(' - ');
+  if (dashIdx > 0) {
+    const head = raw.slice(0, dashIdx).trim();
+    const rest = raw.slice(dashIdx + 3).trim();
+    const digitsInHead = (head.match(/\d/g) || []).length;
+    if (digitsInHead >= 7 || /^name\s*:/i.test(head)) {
+      const phoneMatch = head.match(/\(([^)]*\d{7,}[^)]*)\)/);
+      if (phoneMatch) {
+        customerPhone = phoneMatch[1].trim();
+        customerName = head.replace(phoneMatch[0], '').replace(/^name\s*:\s*/i, '').replace(/[,;|\-\s]+$/, '').trim();
+      } else {
+        customerName = head.replace(/^name\s*:\s*/i, '').trim();
+      }
+      raw = rest;
+    }
+  }
+
   const match = raw.match(/^(.*?)(?:,?\s*Landmark:\s*(.*))$/i);
   if (match) {
     return {
+      customerName,
+      customerPhone,
       base: match[1].replace(/[,\s]+$/, ''),
       landmark: match[2].trim()
     };
   }
-  return { base: raw, landmark: '' };
+  return { customerName, customerPhone, base: raw, landmark: '' };
 }
 
 function renderDeliveryAddressSection(staged, delivery) {
@@ -1687,13 +3464,23 @@ function renderDeliveryAddressSection(staged, delivery) {
     const parts = splitDeliveryAddress(address);
     return `
       <div style="display:flex;flex-direction:column;gap:6px;background:#202c33;border:1px solid #3b4a54;border-radius:8px;padding:10px 12px;">
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div style="display:flex;flex-direction:column;gap:4px;">
+            <div style="font-size:11.5px;color:#8696a0;font-weight:600;">Customer name</div>
+            <input id="ai-delivery-name-input" type="text" value="${escapeHtml(parts.customerName)}" placeholder="e.g. Chinedu Okafor" style="height:32px;background:#2a3942;border:1px solid #3b4a54;border-radius:6px;padding:0 10px;color:#e9edef;font-size:12px;outline:none;" />
+          </div>
+          <div style="display:flex;flex-direction:column;gap:4px;">
+            <div style="font-size:11.5px;color:#8696a0;font-weight:600;">Phone number (for rider)</div>
+            <input id="ai-delivery-phone-input" type="text" value="${escapeHtml(parts.customerPhone)}" placeholder="e.g. 08031234567" style="height:32px;background:#2a3942;border:1px solid #3b4a54;border-radius:6px;padding:0 10px;color:#e9edef;font-size:12px;outline:none;" />
+          </div>
+        </div>
         <div style="font-size:11.5px;color:#8696a0;font-weight:600;">Delivery address (house/plot no, street, area)</div>
         <input id="ai-delivery-address-input" type="text" value="${escapeHtml(parts.base)}" placeholder="e.g. 12B Admiralty Way, Lekki Phase 1" style="height:32px;background:#2a3942;border:1px solid #3b4a54;border-radius:6px;padding:0 10px;color:#e9edef;font-size:12px;outline:none;" />
-        <div style="font-size:11.5px;color:#8696a0;font-weight:600;">Nearest landmark</div>
+        <div style="font-size:11.5px;color:#8696a0;font-weight:600;">Nearest landmark / delivery note</div>
         <input id="ai-delivery-landmark-input" type="text" value="${escapeHtml(parts.landmark)}" placeholder="e.g. Beside GTBank" style="height:32px;background:#2a3942;border:1px solid #3b4a54;border-radius:6px;padding:0 10px;color:#e9edef;font-size:12px;outline:none;" />
         <div style="display:flex;gap:8px;justify-content:flex-end;">
           <button type="button" id="ai-cancel-delivery-address" style="height:30px;padding:0 10px;background:#202c33;border:1px solid #3b4a54;border-radius:6px;color:#8696a0;font-size:11.5px;font-weight:600;cursor:pointer;">Cancel</button>
-          <button type="button" id="ai-save-delivery-address" style="height:30px;padding:0 12px;background:#00a884;border:none;border-radius:6px;color:#111b21;font-size:11.5px;font-weight:700;cursor:pointer;">Save Address</button>
+          <button type="button" id="ai-save-delivery-address" style="height:30px;padding:0 12px;background:#00a884;border:none;border-radius:6px;color:#111b21;font-size:11.5px;font-weight:700;cursor:pointer;">Save Details</button>
         </div>
       </div>
     `;
@@ -1701,7 +3488,7 @@ function renderDeliveryAddressSection(staged, delivery) {
   return `
     <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;background:#202c33;border:1px solid #3b4a54;border-radius:8px;padding:9px 12px;">
       <div style="display:flex;flex-direction:column;gap:2px;min-width:0;">
-        <span style="font-size:11px;color:#8696a0;font-weight:600;">📍 Delivery address</span>
+        <span style="font-size:11px;color:#8696a0;font-weight:600;">📍 Delivery details</span>
         <span style="font-size:12px;color:#e9edef;line-height:1.35;">${escapeHtml(address || 'Not provided')}</span>
       </div>
       <button type="button" id="ai-edit-delivery-address" style="flex-shrink:0;height:28px;padding:0 9px;background:#202c33;border:1px solid #3b4a54;border-radius:6px;color:#53bdeb;font-size:11px;font-weight:700;cursor:pointer;">Edit</button>
@@ -1731,8 +3518,12 @@ function bindDeliveryAddressEditor(panel, convo, staged) {
   const saveBtn = panel.querySelector('#ai-save-delivery-address');
   if (saveBtn) {
     saveBtn.addEventListener('click', async () => {
+      const nameEl = panel.querySelector('#ai-delivery-name-input');
+      const phoneEl = panel.querySelector('#ai-delivery-phone-input');
       const addressEl = panel.querySelector('#ai-delivery-address-input');
       const landmarkEl = panel.querySelector('#ai-delivery-landmark-input');
+      const customerName = (nameEl?.value || '').trim();
+      const customerPhone = (phoneEl?.value || '').trim();
       const address = (addressEl?.value || '').trim();
       const landmark = (landmarkEl?.value || '').trim();
       if (address.split(/\s+/).filter(Boolean).length < 3) {
@@ -1747,15 +3538,15 @@ function bindDeliveryAddressEditor(panel, convo, staged) {
       saveBtn.disabled = true;
       saveBtn.textContent = 'Saving...';
       try {
-        await aiStore.updateDeliveryAddress(convo.phone, address, landmark, false);
+        await aiStore.updateDeliveryAddress(convo.phone, address, landmark, false, customerName, customerPhone);
         isEditingDeliveryAddress = false;
-        showToast('Delivery address updated.', 'success');
+        showToast('Delivery details updated.', 'success');
         await loadConversation(convo.phone);
         loadConversations();
       } catch (err) {
-        showToast(err?.message || 'Failed to update delivery address', 'error');
+        showToast(err?.message || 'Failed to update delivery details', 'error');
         saveBtn.disabled = false;
-        saveBtn.textContent = 'Save Address';
+        saveBtn.textContent = 'Save Details';
       }
     });
   }
@@ -1800,11 +3591,18 @@ function buildLocalBillText(convo, charges = [], customItems = null) {
   text += `--------------------------------\n`;
   text += `*TOTAL AMOUNT TO PAY: ${formatCurrency(total)}*\n`;
   text += `--------------------------------\n\n`;
-  text += `📸 *Please make a transfer of ${formatCurrency(total)} and reply with your payment receipt screenshot here.*\n\n`;
+  const { bankName, accountName, accountNumber } = resolveEffectiveWhatsAppBank();
+  if (accountNumber) {
+    text += `*BANK PAYMENT DETAILS:*\n`;
+    if (bankName) text += `Bank: ${bankName}\n`;
+    if (accountName) text += `Account name: ${accountName}\n`;
+    text += `Account number: ${accountNumber}\n\n`;
+  }
+  text += `📸 *Please make a bank transfer of ${formatCurrency(total)} and reply with your payment receipt screenshot here.*\n\n`;
   if (delivery) {
-    text += `_Your order will not be prepared or dispatched until payment is confirmed. Cash on delivery is not available._`;
+    text += `_Your order will not be prepared or dispatched until your bank transfer is confirmed. Cash on delivery is not available._`;
   } else {
-    text += `_Your order will not be sent to the kitchen until payment is confirmed. If you prefer to pay with Cash or ATM Card, please pay at the counter._`;
+    text += `_Your order will not be sent to the kitchen until your bank transfer is confirmed. Cash and ATM card payments are not accepted for WhatsApp orders._`;
   }
   return text;
 }
@@ -1814,29 +3612,42 @@ function renderStagingPanel(convo) {
   if (!panel) return;
 
   const staged = convo?.staged_order || {};
+  const stagedStatus = String(staged.status || '').toUpperCase();
+  const isOrderCancelled = stagedStatus === 'CANCELLED' || String(convo?.order_stage || '').toUpperCase() === 'CANCELLED';
   const deliveryConfirmed = !!convo &&
     convo.order_stage === 'CONFIRMED' &&
     String(staged.order_type || '').toUpperCase() === 'DELIVERY' &&
-    String(staged.status || '').toUpperCase() !== 'FULFILLED';
+    stagedStatus !== 'FULFILLED' &&
+    stagedStatus !== 'CANCELLED';
 
-  if (!convo || !convo.order_stage || !convo.staged_order_id ||
-      (convo.order_stage === 'CONFIRMED' && !deliveryConfirmed)) {
+  if (!convo || !convo.order_stage || !convo.staged_order_id || isOrderCancelled ||
+    (convo.order_stage === 'CONFIRMED' && !deliveryConfirmed)) {
     panel.style.display = 'none';
     panel.innerHTML = '';
     panel.dataset.view = '';
     isEditingCharges = false;
     isEditingDeliveryAddress = false;
+    activeStagedOrderId = null;
+    activeStagedItemsSig = null;
     return;
   }
 
-  // If switched to a different customer chat, reset editing state
-  if (activeStagedPhone !== convo.phone) {
+  const incomingItemsSig = JSON.stringify((staged.items || []).map(it => `${it.item_id || it.id || it.name}:${it.quantity}:${it.unit_price || it.price || 0}`));
+
+  // If switched to a different customer chat or a new staged order on the same chat, reset editing state
+  if (activeStagedPhone !== convo.phone || activeStagedOrderId !== convo.staged_order_id) {
     activeStagedPhone = convo.phone;
+    activeStagedOrderId = convo.staged_order_id;
+    activeStagedItemsSig = incomingItemsSig;
     isEditingCharges = false;
     pendingExtraCharges = [];
     pendingOrderItems = [];
     isEditingDeliveryAddress = false;
     activeDeliveryAddressOrder = null;
+    panel.dataset.view = '';
+  } else if (activeStagedItemsSig !== incomingItemsSig && !isEditingCharges) {
+    activeStagedItemsSig = incomingItemsSig;
+    pendingOrderItems = [];
     panel.dataset.view = '';
   }
 
@@ -1848,7 +3659,7 @@ function renderStagingPanel(convo) {
     // the early return that keeps staff from losing their place.
     const deliveryViewKey = `${staged.order_id || ''}|${staged.server_notes || ''}`;
     if (panel.dataset.view === 'delivery_confirmed' &&
-        activeDeliveryAddressOrder === deliveryViewKey) {
+      activeDeliveryAddressOrder === deliveryViewKey) {
       return;
     }
     panel.dataset.view = 'delivery_confirmed';
@@ -1914,8 +3725,8 @@ function renderAwaitingChargesView(panel, convo) {
   const deliveryAlreadyOnBill = pendingExtraCharges.some(ch =>
     String(ch.name || '').toLowerCase() === String(deliveryPreset?.name || '').toLowerCase());
   if (delivery && !deliveryAlreadyOnBill &&
-      deliveryPresetAutoAppliedKey !== deliveryKey &&
-      localStorage.getItem(dismissedKey) !== '1' && deliveryPreset) {
+    deliveryPresetAutoAppliedKey !== deliveryKey &&
+    localStorage.getItem(dismissedKey) !== '1' && deliveryPreset) {
     pendingExtraCharges.push({
       id: deliveryPreset.id || 'delivery_fee',
       name: deliveryPreset.name || 'Delivery Fee',
@@ -1988,10 +3799,15 @@ function renderAwaitingChargesView(panel, convo) {
 
       ${renderDeliveryAddressSection(staged, delivery)}
 
-      <div style="background:#202c33;border-radius:8px;padding:10px 12px;max-height:140px;overflow-y:auto;">
-        ${itemsHtml || '<div style="color:#8696a0;font-size:12px;">No items on this order. Add an item below.</div>'}
-        <div style="display:flex;gap:6px;align-items:center;margin-top:6px;padding-top:6px;border-top:1px dashed #3b4a54;">
-          <input type="text" id="input-add-item-name" placeholder="Add food / drink to bill" style="flex:2;height:30px;background:#2a3942;border:1px solid #3b4a54;border-radius:6px;padding:0 8px;color:#e9edef;font-size:12px;outline:none;" />
+      <div style="background:#202c33;border-radius:8px;padding:10px 12px;position:relative;">
+        <div style="max-height:120px;overflow-y:auto;padding-right:2px;">
+          ${itemsHtml || '<div style="color:#8696a0;font-size:12px;">No items on this order. Add an item below.</div>'}
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;margin-top:6px;padding-top:6px;border-top:1px dashed #3b4a54;position:relative;">
+          <div style="flex:2;position:relative;">
+            <input type="text" id="input-add-item-name" autocomplete="off" placeholder="Add food / drink to bill" style="width:100%;box-sizing:border-box;height:30px;background:#2a3942;border:1px solid #3b4a54;border-radius:6px;padding:0 8px;color:#e9edef;font-size:12px;outline:none;" />
+            <div id="item-autocomplete-dropdown" style="display:none;position:absolute;top:calc(100% + 4px);left:0;width:100%;min-width:240px;max-height:190px;overflow-y:auto;background:#111b21;border:1px solid #00a884;border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,0.85);z-index:9999;padding:2px 0;"></div>
+          </div>
           <input type="number" id="input-add-item-qty" value="1" min="1" placeholder="Qty" style="width:50px;height:30px;background:#2a3942;border:1px solid #3b4a54;border-radius:6px;padding:0 6px;color:#e9edef;font-size:12px;text-align:center;outline:none;" />
           <input type="number" id="input-add-item-price" placeholder="Price (₦)" style="flex:1;height:30px;background:#2a3942;border:1px solid #3b4a54;border-radius:6px;padding:0 8px;color:#e9edef;font-size:12px;outline:none;" />
           <button type="button" id="btn-add-order-item" style="height:30px;padding:0 10px;background:#202c33;border:1px solid #00a884;border-radius:6px;color:#00a884;font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap;">+ Add Item</button>
@@ -2088,11 +3904,180 @@ function renderAwaitingChargesView(panel, convo) {
   });
 
   const btnAddItem = panel.querySelector('#btn-add-order-item');
+  const nameInput = panel.querySelector('#input-add-item-name');
+  const qtyInput = panel.querySelector('#input-add-item-qty');
+  const priceInput = panel.querySelector('#input-add-item-price');
+  const autoDropdown = panel.querySelector('#item-autocomplete-dropdown');
+  let selectedMenuItemId = null;
+  let activeHighlightIndex = -1;
+
+  if (nameInput && autoDropdown) {
+    if (typeof inventoryStore !== 'undefined' && inventoryStore.getAll && inventoryStore.getAll().length === 0) {
+      inventoryStore.syncWithBackend?.().catch?.(() => {});
+    }
+
+    const getAvailableMenuItems = () => {
+      if (typeof inventoryStore === 'undefined' || !inventoryStore.getAll) return [];
+      const all = inventoryStore.getAll();
+      return all.filter(it => {
+        if (it.isRawIngredient) return false;
+        const p = Number(it.sellingPrice ?? it.selling_price ?? it.price ?? 0);
+        return p > 0;
+      });
+    };
+
+    const hideDropdown = () => {
+      autoDropdown.style.display = 'none';
+      autoDropdown.innerHTML = '';
+      activeHighlightIndex = -1;
+    };
+
+    const selectItem = (item) => {
+      if (!item) return;
+      const price = Number(item.sellingPrice ?? item.selling_price ?? item.price ?? 0);
+      nameInput.value = item.name || '';
+      priceInput.value = price > 0 ? price : '';
+      selectedMenuItemId = item.id || item.item_id || null;
+      hideDropdown();
+      if (qtyInput) {
+        qtyInput.focus();
+        qtyInput.select();
+      }
+    };
+
+    const updateHighlight = () => {
+      const rows = autoDropdown.querySelectorAll('.menu-suggest-row');
+      rows.forEach((row, i) => {
+        if (i === activeHighlightIndex) {
+          row.style.background = '#2a3942';
+          row.scrollIntoView({ block: 'nearest' });
+        } else {
+          row.style.background = 'transparent';
+        }
+      });
+    };
+
+    nameInput.addEventListener('input', () => {
+      const q = (nameInput.value || '').trim().toLowerCase();
+      selectedMenuItemId = null;
+
+      if (!q) {
+        hideDropdown();
+        return;
+      }
+
+      const menu = getAvailableMenuItems();
+      const startsMatches = [];
+      const containsMatches = [];
+
+      for (const it of menu) {
+        const n = (it.name || '').toLowerCase();
+        const s = (it.sku || '').toLowerCase();
+        if (n === q) {
+          const p = Number(it.sellingPrice ?? it.selling_price ?? it.price ?? 0);
+          if (p > 0 && !priceInput.value) {
+            priceInput.value = p;
+            selectedMenuItemId = it.id || it.item_id || null;
+          }
+        }
+        if (n.startsWith(q) || s.startsWith(q)) {
+          startsMatches.push(it);
+        } else if (n.includes(q) || s.includes(q)) {
+          containsMatches.push(it);
+        }
+      }
+
+      const matches = [...startsMatches, ...containsMatches].slice(0, 8);
+      if (matches.length === 0) {
+        hideDropdown();
+        return;
+      }
+
+      activeHighlightIndex = 0;
+      autoDropdown.innerHTML = matches.map((item, idx) => {
+        const price = Number(item.sellingPrice ?? item.selling_price ?? item.price ?? 0);
+        return `
+          <div class="menu-suggest-row" data-idx="${idx}" style="padding:7px 10px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #202c33;font-size:12px;background:${idx === 0 ? '#2a3942' : 'transparent'};transition:background 0.1s;">
+            <div style="display:flex;align-items:center;gap:7px;min-width:0;">
+              <span class="material-symbols-outlined" style="font-size:15px;color:#00a884;flex-shrink:0;">restaurant_menu</span>
+              <span style="color:#e9edef;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(item.name)}</span>
+            </div>
+            <span style="color:#00a884;font-weight:700;font-size:12px;margin-left:8px;flex-shrink:0;">${formatCurrency(price)}</span>
+          </div>
+        `;
+      }).join('');
+      autoDropdown.style.display = 'block';
+
+      autoDropdown.querySelectorAll('.menu-suggest-row').forEach((row, i) => {
+        row.addEventListener('click', (e) => {
+          e.stopPropagation();
+          selectItem(matches[i]);
+        });
+        row.addEventListener('mouseenter', () => {
+          activeHighlightIndex = i;
+          updateHighlight();
+        });
+      });
+    });
+
+    nameInput.addEventListener('keydown', (e) => {
+      const visible = autoDropdown.style.display === 'block';
+      const rows = autoDropdown.querySelectorAll('.menu-suggest-row');
+      if (visible && rows.length > 0) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          activeHighlightIndex = (activeHighlightIndex + 1) % rows.length;
+          updateHighlight();
+          return;
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          activeHighlightIndex = (activeHighlightIndex - 1 + rows.length) % rows.length;
+          updateHighlight();
+          return;
+        } else if (e.key === 'Enter' || e.key === 'Tab') {
+          if (activeHighlightIndex >= 0 && activeHighlightIndex < rows.length) {
+            e.preventDefault();
+            rows[activeHighlightIndex].click();
+            return;
+          }
+        } else if (e.key === 'Escape') {
+          hideDropdown();
+          return;
+        }
+      }
+
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (btnAddItem) btnAddItem.click();
+      }
+    });
+
+    qtyInput?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (btnAddItem) btnAddItem.click();
+      }
+    });
+
+    priceInput?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (btnAddItem) btnAddItem.click();
+      }
+    });
+
+    const onDocClick = (e) => {
+      if (!panel.contains(e.target)) {
+        hideDropdown();
+      } else if (!nameInput.contains(e.target) && !autoDropdown.contains(e.target)) {
+        hideDropdown();
+      }
+    };
+    document.addEventListener('click', onDocClick);
+  }
+
   if (btnAddItem) {
     btnAddItem.addEventListener('click', () => {
-      const nameInput = panel.querySelector('#input-add-item-name');
-      const qtyInput = panel.querySelector('#input-add-item-qty');
-      const priceInput = panel.querySelector('#input-add-item-price');
       const name = (nameInput.value || '').trim();
       const qty = Math.max(1, parseInt(qtyInput.value || '1', 10));
       const price = Number(priceInput.value || 0);
@@ -2105,7 +4090,7 @@ function renderAwaitingChargesView(panel, convo) {
         existing.quantity += qty;
       } else {
         pendingOrderItems.push({
-          item_id: 'custom_' + Date.now(),
+          item_id: selectedMenuItemId || ('custom_' + Date.now()),
           name,
           quantity: qty,
           unit_price: price
@@ -2138,12 +4123,12 @@ function renderAwaitingChargesView(panel, convo) {
       const removed = pendingExtraCharges[idx];
       pendingExtraCharges.splice(idx, 1);
       if (delivery && removed && deliveryPreset &&
-          String(removed.name || '').toLowerCase() === String(deliveryPreset.name || '').toLowerCase()) {
+        String(removed.name || '').toLowerCase() === String(deliveryPreset.name || '').toLowerCase()) {
         // The operator made an explicit exception. Remember it for this order
         // so a polling re-render does not silently add the fee back.
         try {
           localStorage.setItem(`rms_ai_delivery_fee_removed_${staged.order_id || ''}`, '1');
-        } catch (_) {}
+        } catch (_) { }
         showToast('Delivery fee removed for this order. Add it back only if needed.', 'info');
       }
       panel.dataset.view = '';
@@ -2244,7 +4229,7 @@ function renderAwaitingChargesView(panel, convo) {
             await loadConversation(convo.phone, true);
             return;
           }
-        } catch (_) {}
+        } catch (_) { }
 
         const errMsg = isTimeout
           ? 'Delivery timed out. Please verify WhatsApp connection or copy bill text.'
@@ -2317,26 +4302,37 @@ function renderPaymentSubmittedView(panel, convo) {
           </span>
         </div>
         <div style="flex:1;display:flex;flex-direction:column;gap:4px;">
-          <div style="font-size:12px;color:#8696a0;">Customer uploaded payment receipt screenshot</div>
+          <div style="font-size:12px;color:#8696a0;">Payment receipt uploaded</div>
           <div style="font-size:13px;color:#e9edef;">Order: <strong>${escapeHtml(orderLabel)}</strong></div>
           <div style="font-size:14px;margin-top:2px;">Expected Amount: <strong style="color:#00a884;font-size:16px;">${formatCurrency(total)}</strong></div>
         </div>
       </div>
 
       <div style="display:flex;gap:10px;margin-top:4px;">
-        <button type="button" id="btn-confirm-payment" style="flex:1;height:40px;background:#00a884;border:none;border-radius:8px;color:#111b21;font-weight:800;font-size:13px;display:flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;">
-          <span class="material-symbols-outlined" style="font-size:18px;font-weight:800;">check_circle</span>
-          Payment Confirmed
+        <button type="button" id="btn-cancel-submitted-order" style="height:40px;padding:0 14px;background:#202c33;border:1px solid #ea4335;border-radius:8px;color:#ea4335;font-weight:700;font-size:12.5px;display:flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;">
+          <span class="material-symbols-outlined" style="font-size:18px;">cancel</span>
+          Cancel Order
         </button>
         <button type="button" id="btn-reject-payment" style="flex:1;height:40px;background:#EA4335;border:none;border-radius:8px;color:#fff;font-weight:800;font-size:13px;display:flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;">
-          <span class="material-symbols-outlined" style="font-size:18px;font-weight:800;">cancel</span>
+          <span class="material-symbols-outlined" style="font-size:18px;font-weight:800;">close</span>
           Payment Not Confirmed
+        </button>
+        <button type="button" id="btn-confirm-payment" style="flex:1.2;height:40px;background:#00a884;border:none;border-radius:8px;color:#111b21;font-weight:800;font-size:13px;display:flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;">
+          <span class="material-symbols-outlined" style="font-size:18px;font-weight:800;">check_circle</span>
+          Payment Confirmed
         </button>
       </div>
     </div>
   `;
 
   bindDeliveryAddressEditor(panel, convo, staged);
+
+  const btnCancelSubmitted = panel.querySelector('#btn-cancel-submitted-order');
+  if (btnCancelSubmitted) {
+    btnCancelSubmitted.addEventListener('click', () => {
+      cancelStagedOrActiveOrder(convo, staged);
+    });
+  }
 
   const btnMin = panel.querySelector('#btn-minimize-receipt');
   if (btnMin) {
@@ -2361,12 +4357,16 @@ function renderPaymentSubmittedView(panel, convo) {
         showToast(delivery
           ? 'Payment confirmed! Order is being prepared for dispatch.'
           : 'Payment confirmed! Order sent to kitchen & active bills.', 'success');
+        panel.dataset.view = '';
         await loadConversation(convo.phone);
         loadConversations();
       } catch (err) {
         showToast(err?.message || 'Failed to confirm payment', 'error');
-        btnConf.disabled = false;
-        btnConf.innerHTML = '<span class="material-symbols-outlined" style="font-size:18px;font-weight:800;">check_circle</span> Payment Confirmed';
+      } finally {
+        if (btnConf) {
+          btnConf.disabled = false;
+          btnConf.innerHTML = '<span class="material-symbols-outlined" style="font-size:18px;font-weight:800;">check_circle</span> Payment Confirmed';
+        }
       }
     });
   }
@@ -2379,12 +4379,16 @@ function renderPaymentSubmittedView(panel, convo) {
       try {
         await aiStore.rejectPayment(convo.phone);
         showToast('Payment rejected. Customer prompted to retry.', 'info');
+        panel.dataset.view = '';
         await loadConversation(convo.phone);
         loadConversations();
       } catch (err) {
         showToast(err?.message || 'Failed to reject payment', 'error');
-        btnRej.disabled = false;
-        btnRej.innerHTML = '<span class="material-symbols-outlined" style="font-size:18px;font-weight:800;">cancel</span> Payment Not Confirmed';
+      } finally {
+        if (btnRej) {
+          btnRej.disabled = false;
+          btnRej.innerHTML = '<span class="material-symbols-outlined" style="font-size:18px;font-weight:800;">cancel</span> Payment Not Confirmed';
+        }
       }
     });
   }
@@ -2436,6 +4440,10 @@ function renderAwaitingPaymentView(panel, convo) {
             <span class="material-symbols-outlined" style="font-size:16px;color:#8696a0;">content_copy</span>
             Copy Bill Text
           </button>
+          <button type="button" id="btn-cancel-staged-order" style="height:34px;padding:0 12px;background:#202c33;border:1px solid #ea4335;border-radius:6px;color:#ea4335;font-size:12px;font-weight:600;display:flex;align-items:center;gap:6px;cursor:pointer;" title="Cancel this staged order">
+            <span class="material-symbols-outlined" style="font-size:16px;">cancel</span>
+            Cancel Order
+          </button>
         </div>
 
         <div style="display:flex;align-items:center;gap:8px;">
@@ -2443,9 +4451,9 @@ function renderAwaitingPaymentView(panel, convo) {
             <span class="material-symbols-outlined" style="font-size:16px;color:#f87171;">cancel</span>
             Payment Unconfirmed
           </button>
-          <button type="button" id="btn-counter-paid-confirm" style="height:34px;padding:0 14px;background:#00a884;border:none;border-radius:6px;color:#111b21;font-size:12.5px;font-weight:700;display:flex;align-items:center;gap:6px;cursor:pointer;" title="Click if customer paid with cash or ATM card at counter">
+          <button type="button" id="btn-counter-paid-confirm" style="height:34px;padding:0 14px;background:#00a884;border:none;border-radius:6px;color:#111b21;font-size:12.5px;font-weight:700;display:flex;align-items:center;gap:6px;cursor:pointer;" title="Confirm direct bank transfer received (if customer paid without sending receipt on chat)">
             <span class="material-symbols-outlined" style="font-size:17px;">check_circle</span>
-            Confirm Payment (Cash/Card/Counter)
+            Confirm Bank Transfer Payment
           </button>
         </div>
       </div>
@@ -2520,12 +4528,16 @@ function renderAwaitingPaymentView(panel, convo) {
       try {
         await aiStore.rejectPayment(convo.phone);
         showToast('Payment marked unconfirmed. Customer notified to retry.', 'info');
+        panel.dataset.view = '';
         await loadConversation(convo.phone);
         loadConversations();
       } catch (err) {
         showToast(err?.message || 'Failed to update payment status.', 'error');
-        btnReject.disabled = false;
-        btnReject.innerHTML = '<span class="material-symbols-outlined" style="font-size:16px;color:#f87171;">cancel</span> Payment Unconfirmed';
+      } finally {
+        if (btnReject) {
+          btnReject.disabled = false;
+          btnReject.innerHTML = '<span class="material-symbols-outlined" style="font-size:16px;color:#f87171;">cancel</span> Payment Unconfirmed';
+        }
       }
     });
   }
@@ -2535,29 +4547,82 @@ function renderAwaitingPaymentView(panel, convo) {
     btnConfirmCounter.addEventListener('click', async (e) => {
       const ok = await showConfirm(
         delivery
-          ? `Confirm payment of ${formatCurrency(total)} for delivery order #${staged.order_id || ''}?\nThis records the payment and moves the order into the dispatch queue.`
-          : `Confirm payment of ${formatCurrency(total)} for Order #${staged.order_id || ''}?\nThis records the payment and pushes the order to active bills and the kitchen.`,
+          ? `Confirm direct bank transfer of ${formatCurrency(total)} for delivery order #${staged.order_id || ''}?\nThis records the transfer and moves the order into the dispatch queue.`
+          : `Confirm direct bank transfer of ${formatCurrency(total)} for Order #${staged.order_id || ''}?\nThis records the transfer and pushes the order to active bills and the kitchen.`,
         e.currentTarget || btnConfirmCounter,
-        { okLabel: 'Confirm Payment', cancelLabel: 'Cancel' }
+        { okLabel: 'Confirm Transfer', cancelLabel: 'Cancel' }
       );
       if (!ok) return;
 
       btnConfirmCounter.disabled = true;
       btnConfirmCounter.innerHTML = '<span class="material-symbols-outlined" style="font-size:16px;">sync</span> Confirming...';
       try {
-        await aiStore.confirmPayment(convo.phone, delivery ? 'WhatsApp Transfer' : 'Cash/Card (Counter)');
+        await aiStore.confirmPayment(convo.phone, 'WhatsApp Transfer');
         showToast(delivery
-          ? 'Payment confirmed! Order is being prepared for dispatch.'
-          : 'Payment confirmed! Order sent to kitchen and active bills.', 'success');
+          ? 'Bank transfer confirmed! Order is being prepared for dispatch.'
+          : 'Bank transfer confirmed! Order sent to kitchen and active bills.', 'success');
+        panel.dataset.view = '';
         await loadConversation(convo.phone);
         loadConversations();
       } catch (err) {
         showToast(err?.message || 'Failed to confirm payment', 'error');
-        btnConfirmCounter.disabled = false;
-        btnConfirmCounter.innerHTML = '<span class="material-symbols-outlined" style="font-size:17px;">check_circle</span> Confirm Payment (Cash/Card/Counter)';
+      } finally {
+        if (btnConfirmCounter) {
+          btnConfirmCounter.disabled = false;
+          btnConfirmCounter.innerHTML = '<span class="material-symbols-outlined" style="font-size:17px;">check_circle</span> Confirm Bank Transfer Payment';
+        }
       }
     });
   }
+
+  const btnCancelStaged = panel.querySelector('#btn-cancel-staged-order');
+  if (btnCancelStaged) {
+    btnCancelStaged.addEventListener('click', () => {
+      cancelStagedOrActiveOrder(convo, staged);
+    });
+  }
+}
+
+async function cancelStagedOrActiveOrder(convo, staged) {
+  const orderId = staged?.order_id || convo?.staged_order_id;
+  if (!orderId) {
+    showToast('No active order to cancel', 'warning');
+    return;
+  }
+  const total = Number(staged?.total || 0);
+  const isPaid = convo?.order_stage === 'CONFIRMED' || total > 0;
+
+  requestManagerApproval({
+    action: 'VOID_ORDER',
+    title: 'Authorize Order Cancellation',
+    details: `Cancel Order #${orderId}?\nTotal: ${formatCurrency(total)}${isPaid ? '\n(If paid, a full refund of ' + formatCurrency(total) + ' will be processed)' : ''}\nThis voids the order, restores inventory, and updates the chat.`,
+    requesterName: 'Staff',
+    onApproved: async ({ manager, reason }) => {
+      try {
+        await api.put(`/orders/${encodeURIComponent(orderId)}/cancel`, {
+          override_pin: manager?.pin || '',
+          override_approval: manager?.approval || '',
+          reason: reason || 'Cancelled from AI Assistant',
+        });
+        showToast(`Order #${orderId} cancelled.`, 'success');
+        if (convo) {
+          convo.staged_order_id = '';
+          convo.order_stage = 'CANCELLED';
+          convo.staged_order = null;
+        }
+        const panel = document.getElementById('ai-chat-staging-panel');
+        if (panel) {
+          panel.style.display = 'none';
+          panel.innerHTML = '';
+          panel.dataset.view = '';
+        }
+        await loadConversation(convo.phone);
+        await loadConversations();
+      } catch (err) {
+        showToast(err?.message || 'Failed to cancel order', 'error');
+      }
+    }
+  });
 }
 
 function renderDeliveryConfirmedView(panel, convo) {
@@ -2618,12 +4683,18 @@ function renderDeliveryConfirmedView(panel, convo) {
           <span class="material-symbols-outlined" style="font-size:18px;">two_wheeler</span>
           ${riderDetail ? 'Update Rider Details' : 'Send Rider Details'}
         </button>
-        <button type="button" id="btn-mark-delivered" style="height:40px;background:#00a884;border:none;border-radius:8px;color:#111b21;font-size:13px;font-weight:800;display:flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;">
-          <span class="material-symbols-outlined" style="font-size:19px;font-weight:800;">task_alt</span>
-          Mark as Delivered
-        </button>
+        <div style="display:flex;gap:8px;width:100%;">
+          <button type="button" id="btn-cancel-delivery" style="flex:1;height:40px;background:#202c33;border:1px solid #ea4335;border-radius:8px;color:#ea4335;font-size:12.5px;font-weight:700;display:flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;">
+            <span class="material-symbols-outlined" style="font-size:18px;">cancel</span>
+            Cancel Order
+          </button>
+          <button type="button" id="btn-mark-delivered" style="flex:1.5;height:40px;background:#00a884;border:none;border-radius:8px;color:#111b21;font-size:13px;font-weight:800;display:flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;">
+            <span class="material-symbols-outlined" style="font-size:19px;font-weight:800;">task_alt</span>
+            Mark as Delivered
+          </button>
+        </div>
         <div style="font-size:11px;color:#8696a0;line-height:1.35;text-align:center;">
-          Payment is already recorded. This only closes the order and removes it from active bills.
+          Closes the order and removes it from active bills.
         </div>
       `}
     </div>
@@ -2646,6 +4717,13 @@ function renderDeliveryConfirmedView(panel, convo) {
     btnRider.addEventListener('click', () => openRiderDetailsModal(convo, staged));
   }
 
+  const btnCancelDelivery = panel.querySelector('#btn-cancel-delivery');
+  if (btnCancelDelivery) {
+    btnCancelDelivery.addEventListener('click', () => {
+      cancelStagedOrActiveOrder(convo, staged);
+    });
+  }
+
   const btnDelivered = panel.querySelector('#btn-mark-delivered');
   if (btnDelivered) {
     btnDelivered.addEventListener('click', async (e) => {
@@ -2661,12 +4739,16 @@ function renderDeliveryConfirmedView(panel, convo) {
       try {
         await aiStore.markDelivered(convo.phone);
         showToast('Order marked as delivered.', 'success');
+        panel.dataset.view = '';
         await loadConversation(convo.phone);
         loadConversations();
       } catch (err) {
         showToast(err?.message || 'Failed to mark order delivered', 'error');
-        btnDelivered.disabled = false;
-        btnDelivered.innerHTML = '<span class="material-symbols-outlined" style="font-size:19px;font-weight:800;">task_alt</span> Mark as Delivered';
+      } finally {
+        if (btnDelivered) {
+          btnDelivered.disabled = false;
+          btnDelivered.innerHTML = '<span class="material-symbols-outlined" style="font-size:19px;font-weight:800;">task_alt</span> Mark as Delivered';
+        }
       }
     });
   }

@@ -159,6 +159,9 @@ type DB interface {
 	// scoped by workspace (empty scope = all workspaces). Backs the
 	// Salary & Lateness tab so late clock-ins are visible on every device.
 	ListShiftsWithLateness(scopeWorkspace string, fromUnix, toUnix int64) ([]models.Shift, error)
+	ListAvailableShiftMonths(scopeWorkspace string) ([]string, error)
+	DeleteShiftRecord(shiftID string) error
+	DeleteShiftsInPeriod(scopeWorkspace string, fromUnix, toUnix int64, staffID string, closedOnly bool) (int64, error)
 	// GetStaffShiftWindow resolves whether staffID may clock in / log in at `now`.
 	// The window opens ClockInGraceMinutes before the scheduled start and stays
 	// open for the remainder of the shift. A staff member with no scheduled shift

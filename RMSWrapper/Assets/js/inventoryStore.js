@@ -298,6 +298,7 @@ class InventoryStore {
 
   handleRealtimeUpdate(payload) {
     if (!payload) return;
+    const activeWs = getWorkspaceId();
     if (payload.deleted_item_id) {
       const delId = payload.deleted_item_id;
       this.items = this.items.filter(i => i.id !== delId && i.item_id !== delId);
@@ -311,6 +312,13 @@ class InventoryStore {
       const item = payload.item_id ? this._fromBackend(payload) : payload;
       const id = item.id || item.item_id;
       const index = this.items.findIndex(i => i.id === id || i.item_id === id);
+      if (activeWs && !this.belongsToWorkspace(item, activeWs)) {
+        if (index >= 0) {
+          this.items.splice(index, 1);
+          this._notify();
+        }
+        return;
+      }
       if (index >= 0) {
         this.items[index] = { ...this.items[index], ...item };
       } else {
@@ -322,6 +330,12 @@ class InventoryStore {
         const item = p.item_id ? this._fromBackend(p) : p;
         const id = item.id || item.item_id;
         const index = this.items.findIndex(i => i.id === id || i.item_id === id);
+        if (activeWs && !this.belongsToWorkspace(item, activeWs)) {
+          if (index >= 0) {
+            this.items.splice(index, 1);
+          }
+          return;
+        }
         if (index >= 0) {
           this.items[index] = { ...this.items[index], ...item };
         } else {
@@ -340,7 +354,10 @@ class InventoryStore {
       const data = safeGetStorage(STORAGE_KEY);
       if (data) {
         const parsed = JSON.parse(data);
-        if (Array.isArray(parsed) && parsed.length > 0) {
+        if (Array.isArray(parsed)) {
+          if (parsed.length === 0) {
+            return [];
+          }
           const validItems = parsed.filter(item => item && typeof item === 'object');
           if (validItems.length > 0) {
             // Normalize and fix any items with missing/0 prices from old localStorage data
@@ -403,6 +420,53 @@ class InventoryStore {
     return [...this.items];
   }
 
+  /**
+   * Check whether an inventory item belongs to a given workspace (including raw ingredients & shared Exclusive items).
+   */
+  belongsToWorkspace(item, workspaceId) {
+    if (!item) return false;
+    const ws = (workspaceId || getWorkspaceId() || '').toUpperCase();
+    if (!ws || ws === 'ALL' || ws === 'GLOBAL') return true;
+
+    const itemWs = (item.workspace_id || item.workspace || '').toUpperCase();
+    // If an item has an explicit workspace_id ('RESTAURANT' or 'BAR_GRILL'), strictly enforce it
+    if (itemWs === 'RESTAURANT' || itemWs === 'BAR_GRILL') {
+      return itemWs === ws;
+    }
+
+    const explicitPg = (item.productGroup || item.product_group || '').toUpperCase();
+    const entity = (item.entity || item.entity_id || '').toUpperCase();
+    const sku = (item.sku || '').toUpperCase();
+    const id = String(item.id || item.item_id || '').toLowerCase();
+
+    // Unscoped Exclusive / Standard items are shared across both workspaces
+    if (explicitPg === 'STANDARD' || explicitPg === 'EXCLUSIVE' || entity === 'KITCHEN' || sku.startsWith('EXCL-') || id.startsWith('exclusive_')) {
+      return true;
+    }
+
+    if (ws === 'RESTAURANT') {
+      if (entity === 'BAR' || entity === 'GRILL' || entity === 'BAR_GRILL') return false;
+      if (explicitPg === 'BAR' || explicitPg === 'GRILL') return false;
+      return entity === 'RESTAURANT' || explicitPg === 'FOOD' || explicitPg === 'DRINKS' || explicitPg === 'RAW_INGREDIENTS';
+    }
+
+    if (ws === 'BAR_GRILL') {
+      if (entity === 'RESTAURANT') return false;
+      if (explicitPg === 'FOOD') return false;
+      return entity === 'BAR' || entity === 'GRILL' || entity === 'BAR_GRILL' || explicitPg === 'BAR' || explicitPg === 'GRILL' || explicitPg === 'DRINKS' || explicitPg === 'RAW_INGREDIENTS';
+    }
+
+    return true;
+  }
+
+  getScopedAll(workspaceId) {
+    const ws = workspaceId !== undefined ? workspaceId : getWorkspaceId();
+    if (!ws || ws.toUpperCase() === 'ALL' || ws.toUpperCase() === 'GLOBAL') {
+      return [...this.items];
+    }
+    return this.items.filter(i => this.belongsToWorkspace(i, ws));
+  }
+
   getItems() {
     return [...this.items];
   }
@@ -411,8 +475,8 @@ class InventoryStore {
     return this.items.filter(i => !i.isRawIngredient && i.sellingPrice > 0);
   }
 
-  getRawIngredients() {
-    return this.items.filter(i =>
+  getRawIngredients(workspaceId) {
+    return this.getScopedAll(workspaceId).filter(i =>
       i.isRawIngredient ||
       (i.productGroup || i.product_group || '') === 'RAW_INGREDIENTS'
     );
@@ -434,7 +498,6 @@ class InventoryStore {
       // No workspace context or global/ALL: return all menu items
       return this.getMenuItems();
     }
-    const wsUpper = ws.toUpperCase();
     return this.items.filter(i => {
       if (i.isRawIngredient) return false;
       const itemPrice = i.sellingPrice || i.price || 0;
@@ -442,32 +505,7 @@ class InventoryStore {
 
       const explicitPg = (i.productGroup || i.product_group || '').toUpperCase();
       if (explicitPg === 'RAW_INGREDIENTS') return false;
-      const entity = (i.entity || i.entity_id || '').toUpperCase();
-      const sku = (i.sku || '').toUpperCase();
-      const id = String(i.id || i.item_id || '').toLowerCase();
-      // STANDARD / EXCLUSIVE items appear in all workspace POS views
-      if (explicitPg === 'STANDARD' || explicitPg === 'EXCLUSIVE' || entity === 'KITCHEN' || sku.startsWith('EXCL-') || id.startsWith('exclusive_')) return true;
-
-      const pg = explicitPg || (this.getProductGroup(i) || '').toUpperCase();
-      const itemWs = (i.workspace_id || i.workspace || '').toUpperCase();
-
-      // Explicit workspace ID match
-      if (itemWs === wsUpper) return true;
-
-      // Map workspace to its product groups and entities
-      if (wsUpper === 'RESTAURANT') {
-        if (pg === 'FOOD' || pg === 'DRINKS' || pg === 'RESTAURANT') return true;
-        if (entity === 'RESTAURANT' || entity === 'KITCHEN') return true;
-        return false;
-      }
-
-      if (wsUpper === 'BAR_GRILL') {
-        if (pg === 'BAR' || pg === 'GRILL' || pg === 'DRINKS') return true;
-        if (entity === 'BAR' || entity === 'GRILL') return true;
-        return false;
-      }
-
-      return entity === wsUpper;
+      return this.belongsToWorkspace(i, ws);
     });
   }
 
@@ -477,10 +515,13 @@ class InventoryStore {
    */
   getProductGroup(item) {
     if (!item) return 'STANDARD';
+    const itemWs = (item.workspace_id || item.workspace || '').toUpperCase();
     const entity = (item.entity || item.entity_id || '').toUpperCase();
     const sku = (item.sku || '').toUpperCase();
     const id = String(item.id || item.item_id || '').toLowerCase();
-    if (entity === 'KITCHEN' || sku.startsWith('EXCL-') || id.startsWith('exclusive_')) return 'STANDARD';
+    if (itemWs !== 'RESTAURANT' && itemWs !== 'BAR_GRILL') {
+      if (entity === 'KITCHEN' || sku.startsWith('EXCL-') || id.startsWith('exclusive_')) return 'STANDARD';
+    }
     if (item.productGroup) return item.productGroup;
     if (item.product_group) return item.product_group;
     // Fallback: infer from entity
@@ -502,12 +543,22 @@ class InventoryStore {
 
   /** Transform frontend-friendly field names → Go backend JSON tags */
   _toBackend(item) {
-    const itemId = item.id || item.item_id || `inv_${Date.now()}`;
+    const itemId = item.id || item.item_id || `inv_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const entityId = item.entity || item.entity_id || 'RESTAURANT';
+    const productGroup = item.productGroup || item.product_group || '';
+    let workspaceId = item.workspace_id || '';
+    if (!workspaceId && productGroup !== 'STANDARD' && productGroup !== 'EXCLUSIVE' && entityId !== 'KITCHEN' && entityId !== 'EXCLUSIVE') {
+      if (entityId === 'BAR' || entityId === 'GRILL' || entityId === 'BAR_GRILL' || productGroup === 'BAR' || productGroup === 'GRILL') {
+        workspaceId = 'BAR_GRILL';
+      } else if (entityId === 'RESTAURANT' || productGroup === 'FOOD' || productGroup === 'DRINKS') {
+        workspaceId = 'RESTAURANT';
+      }
+    }
     return {
       id: itemId,
       item_id: itemId,
-      entity_id: item.entity || item.entity_id || 'RESTAURANT',
-      product_group: item.productGroup || item.product_group || '',
+      entity_id: entityId,
+      product_group: productGroup,
       name: item.name || '',
       quantity: Number(item.quantity) || 0,
       unit: item.uom || item.unit || 'pcs',
@@ -518,7 +569,7 @@ class InventoryStore {
       image: item.image || '',
       is_raw_ingredient: !!item.isRawIngredient,
       recipe_json: Array.isArray(item.recipe) ? JSON.stringify(item.recipe) : (item.recipe_json || '[]'),
-      workspace_id: item.workspace_id || '',
+      workspace_id: workspaceId,
     };
   }
 
@@ -556,7 +607,7 @@ class InventoryStore {
   }
 
   async saveItem(itemData) {
-    const id = itemData.id || itemData.item_id || `inv_${Date.now()}`;
+    const id = itemData.id || itemData.item_id || `inv_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const existingIndex = this.items.findIndex(i => i.id === id || i.item_id === id);
     let target = { ...itemData, id, item_id: id };
     if (existingIndex >= 0) {
@@ -676,13 +727,14 @@ class InventoryStore {
   }
 
   /** Calculate summary KPIs */
-  getMetrics() {
+  getMetrics(workspaceId) {
     let totalItems = 0;
     let lowStockCount = 0;
     let outOfStockCount = 0;
     let totalValuation = 0;
 
-    for (const item of this.items) {
+    const scopedItems = this.getScopedAll(workspaceId);
+    for (const item of scopedItems) {
       totalItems++;
       const val = (item.costPrice || 0) * (item.quantity || 0);
       totalValuation += val;

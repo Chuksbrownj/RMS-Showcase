@@ -75,7 +75,9 @@ func (h *AIHandler) recordStagedPayment(order *models.MasterOrder, method string
 	if order == nil {
 		return fmt.Errorf("no order")
 	}
-	if strings.TrimSpace(method) == "" {
+	method = strings.TrimSpace(method)
+	mLower := strings.ToLower(method)
+	if method == "" || strings.Contains(mLower, "cash") || strings.Contains(mLower, "card") || strings.Contains(mLower, "atm") {
 		method = "WhatsApp Transfer"
 	}
 
@@ -151,8 +153,19 @@ func stagedConfirmationMessage(order *models.MasterOrder) string {
 		return fmt.Sprintf("Payment confirmed! ✅\nYour order #%s is now being prepared for dispatch. Our delivery rider will contact you shortly — please keep your line active.\nThank you for choosing UJ Kitchen and Bar.", orderNum)
 	}
 
-	return fmt.Sprintf("*PAYMENT CONFIRMED!* 🎉\n\nThank you, your payment of ₦%s has been received and confirmed.\nYour order has been sent to our kitchen!\n\n📋 *Order Number: #%s*\n(Please keep this order number for tracking).\nOur staff will attend to you shortly.",
-		formatNaira(order.Total), orderNum)
+	tableRef := strings.TrimSpace(order.TableLabel)
+	isWalkIn := order.OrderType == "WALK_IN" ||
+		tableRef == "" ||
+		strings.EqualFold(tableRef, "Takeout") ||
+		strings.HasPrefix(strings.ToLower(tableRef), "walk")
+
+	if !isWalkIn {
+		return fmt.Sprintf("*PAYMENT CONFIRMED!*\n\nThank you, your payment of ₦%s has been confirmed and your order *#%s* has been received.\n\nA staff member will bring your order to *%s* soon, or you can come to the counter to collect it yourself by calling your order number *#%s*.",
+			formatNaira(order.Total), orderNum, tableRef, orderNum)
+	}
+
+	return fmt.Sprintf("*PAYMENT CONFIRMED!*\n\nThank you, your payment of ₦%s has been confirmed and your order *#%s* has been received.\n\nA staff member will prepare your order shortly — you can come to the counter to collect it by calling your order number *#%s*.",
+		formatNaira(order.Total), orderNum, orderNum)
 }
 
 // MarkStagedOrderDelivered closes a paid delivery order.
@@ -188,14 +201,17 @@ func (h *AIHandler) MarkStagedOrderDelivered(c *fiber.Ctx) error {
 		return c.Status(400).JSON(fiber.Map{"error": "only delivery orders are marked Delivered from the chat"})
 	}
 
-	var paid int
-	if err := h.db.RawDB().QueryRow(`SELECT COUNT(*) FROM transactions WHERE order_id = ?`, order.OrderID).Scan(&paid); err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": "could not verify payment: " + err.Error()})
+	if order.Status == models.OrderStatusCancelled {
+		_, _ = h.db.RawDB().Exec(`UPDATE ai_conversations SET staged_order_id = '', receipt_url = '', order_stage = 'CANCELLED', updated_at = unixepoch() WHERE phone = ?`, phone)
+		return c.Status(200).JSON(fiber.Map{
+			"ok":                true,
+			"already_cancelled": true,
+			"order_id":          order.OrderID,
+			"order_number":      order.OrderNumber,
+			"status":            string(order.Status),
+			"message":           "Order was already cancelled; staging panel dismissed",
+		})
 	}
-	if paid == 0 {
-		return c.Status(409).JSON(fiber.Map{"error": "payment has not been recorded for this order yet"})
-	}
-
 	if order.Status == models.OrderStatusFulfilled {
 		_, _ = h.db.RawDB().Exec(`UPDATE ai_conversations SET staged_order_id = '', receipt_url = '', updated_at = unixepoch() WHERE phone = ?`, phone)
 		return c.JSON(fiber.Map{
@@ -206,11 +222,17 @@ func (h *AIHandler) MarkStagedOrderDelivered(c *fiber.Ctx) error {
 			"status":            string(order.Status),
 		})
 	}
+
+	var paid int
+	if err := h.db.RawDB().QueryRow(`SELECT COUNT(*) FROM transactions WHERE order_id = ?`, order.OrderID).Scan(&paid); err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": "could not verify payment: " + err.Error()})
+	}
+	if paid == 0 {
+		return c.Status(409).JSON(fiber.Map{"error": "payment has not been recorded for this order yet"})
+	}
+
 	if order.Status == models.OrderStatusStaged {
 		return c.Status(409).JSON(fiber.Map{"error": "confirm payment before marking this order Delivered"})
-	}
-	if order.Status == models.OrderStatusCancelled {
-		return c.Status(409).JSON(fiber.Map{"error": "a cancelled order cannot be marked Delivered"})
 	}
 
 	if err := h.db.UpdateOrderStatus(order.OrderID, models.OrderStatusFulfilled); err != nil {
@@ -257,17 +279,56 @@ func (h *AIHandler) MarkStagedOrderDelivered(c *fiber.Ctx) error {
 // a customer can still send an incomplete address and a model can still accept
 // it. Without this endpoint the only way to fix it was to cancel the order and
 // start again, which loses the items the guest already chose.
+func extractDeliveryRecipientName(rawLabel string) string {
+	s := strings.TrimSpace(rawLabel)
+	if strings.HasPrefix(strings.ToLower(s), "delivery:") {
+		s = strings.TrimSpace(s[len("delivery:"):])
+	}
+	if idx := strings.Index(s, " - "); idx > 0 {
+		head := strings.TrimSpace(s[:idx])
+		if strings.HasPrefix(strings.ToLower(head), "name:") {
+			head = strings.TrimSpace(head[len("name:"):])
+		}
+		if p := strings.Index(head, "("); p > 0 {
+			head = strings.TrimSpace(head[:p])
+		}
+		if c := strings.Index(head, ","); c > 0 {
+			head = strings.TrimSpace(head[:c])
+		}
+		head = strings.Trim(head, " \t:-,;.|/")
+		if head != "" {
+			hasLetter := false
+			digits := 0
+			for _, r := range head {
+				if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+					hasLetter = true
+				} else if r >= '0' && r <= '9' {
+					digits++
+				}
+			}
+			if hasLetter && digits < 5 && len(head) <= 60 {
+				return head
+			}
+		}
+	}
+	return ""
+}
+
 func (h *AIHandler) UpdateStagedDeliveryAddress(c *fiber.Ctx) error {
 	phone := normalizeAIPhone(c.Params("phone"))
 	var req struct {
-		Address  string `json:"address"`
-		Landmark string `json:"landmark"`
-		Notify   bool   `json:"notify"`
+		CustomerName  string `json:"customer_name"`
+		CustomerPhone string `json:"customer_phone"`
+		Address       string `json:"address"`
+		Landmark      string `json:"landmark"`
+		Notify        bool   `json:"notify"`
 	}
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(400).JSON(fiber.Map{"error": "invalid payload"})
 	}
 
+	custName := strings.TrimSpace(req.CustomerName)
+	custPhone := strings.TrimSpace(req.CustomerPhone)
 	address := strings.TrimSpace(req.Address)
 	landmark := strings.TrimSpace(req.Landmark)
 	if landmark != "" && !strings.Contains(strings.ToLower(address), strings.ToLower(landmark)) {
@@ -278,6 +339,15 @@ func (h *AIHandler) UpdateStagedDeliveryAddress(c *fiber.Ctx) error {
 	}
 	if !deliveryAddressComplete(address) {
 		return c.Status(400).JSON(fiber.Map{"error": "enter a full address (house/plot number, street, area and landmark)"})
+	}
+
+	fullDetails := address
+	if custName != "" && custPhone != "" {
+		fullDetails = fmt.Sprintf("%s (%s) - %s", custName, custPhone, address)
+	} else if custName != "" {
+		fullDetails = fmt.Sprintf("%s - %s", custName, address)
+	} else if custPhone != "" {
+		fullDetails = fmt.Sprintf("(%s) - %s", custPhone, address)
 	}
 
 	var stagedOrderID, linkedOrderID string
@@ -306,8 +376,8 @@ func (h *AIHandler) UpdateStagedDeliveryAddress(c *fiber.Ctx) error {
 		return c.Status(409).JSON(fiber.Map{"error": "the address can only be changed before payment is confirmed"})
 	}
 
-	newLabel := "Delivery: " + address
-	newNotes := "Delivery Address: " + address
+	newLabel := "Delivery: " + fullDetails
+	newNotes := "Delivery Address: " + fullDetails
 	if strings.TrimSpace(order.ServerNotes) != "" && !strings.Contains(order.ServerNotes, "Delivery Address:") {
 		newNotes = strings.TrimSpace(order.ServerNotes) + " | " + newNotes
 	}
@@ -315,9 +385,18 @@ func (h *AIHandler) UpdateStagedDeliveryAddress(c *fiber.Ctx) error {
 		newLabel, newNotes, order.OrderID); err != nil {
 		return c.Status(500).JSON(fiber.Map{"error": "failed to update address: " + err.Error()})
 	}
+	if custName != "" {
+		_, _ = h.db.RawDB().Exec(`
+			UPDATE ai_conversations
+			SET customer_name = CASE
+				WHEN COALESCE(TRIM(customer_name), '') IN ('', 'Guest', 'Customer', 'Unknown') THEN ?
+				ELSE customer_name
+			END
+			WHERE phone = ?`, custName, phone)
+	}
 
 	if req.Notify {
-		msg := fmt.Sprintf("We have updated your delivery address for order #%s to: %s. Please check that it is correct.", order.OrderID, address)
+		msg := fmt.Sprintf("We have updated your delivery details for order #%s to: %s. Please check that it is correct.", order.OrderID, fullDetails)
 		if err := sendViaBridge(h.db, phone, msg); err != nil {
 			log.Printf("[AI] UpdateStagedDeliveryAddress: notification warning for %s: %v", phone, err)
 		}
@@ -326,7 +405,7 @@ func (h *AIHandler) UpdateStagedDeliveryAddress(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{
 		"ok":               true,
 		"order_id":         order.OrderID,
-		"delivery_address": address,
+		"delivery_address": fullDetails,
 		"table_label":      newLabel,
 	})
 }

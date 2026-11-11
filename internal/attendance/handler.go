@@ -222,23 +222,52 @@ func (h *Handler) ClockOut(c *fiber.Ctx) error {
 // ClockInBiometric combines biometric identification and clock in/out in one endpoint.
 // It acts as a toggle: if the user is already clocked in, it clocks them out.
 func (h *Handler) ClockInBiometric(c *fiber.Ctx) error {
-	// 1. Identify user via fingerprint
-	staff, err := h.biometricSvc.Identify()
-	if err != nil {
-		if strings.Contains(err.Error(), "NO_MATCH") {
+	var req struct {
+		StaffID       string `json:"staff_id"`
+		FingerprintID int    `json:"fingerprint_id"`
+	}
+	_ = c.BodyParser(&req)
+
+	var staff *models.StaffEmployee
+	if strings.TrimSpace(req.StaffID) != "" || req.FingerprintID > 0 {
+		staffList, err := h.svc.db.ListStaff()
+		if err != nil {
+			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to verify staff"})
+		}
+		targetID := strings.TrimSpace(req.StaffID)
+		for i := range staffList {
+			st := &staffList[i]
+			if strings.EqualFold(st.Status, "deleted") || strings.TrimSpace(st.FingerprintTemplate) == "" {
+				continue
+			}
+			if (targetID != "" && st.ID == targetID) || (targetID == "" && req.FingerprintID > 0 && st.FingerprintID == req.FingerprintID) {
+				staff = st
+				break
+			}
+		}
+		if staff == nil {
 			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "Fingerprint not recognized"})
 		}
-		
-		errMsg := err.Error()
-		if strings.Contains(errMsg, "hardware error:") {
-			parts := strings.SplitN(errMsg, "hardware error:", 2)
-			if len(parts) > 1 {
-				errMsg = strings.TrimSpace(parts[1])
+	} else {
+		// 1. Identify user via fingerprint on local server hardware
+		var err error
+		staff, err = h.biometricSvc.Identify()
+		if err != nil {
+			if strings.Contains(err.Error(), "NO_MATCH") {
+				return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "Fingerprint not recognized"})
 			}
-		} else {
-			errMsg = "Hardware identification failed: " + errMsg
+			
+			errMsg := err.Error()
+			if strings.Contains(errMsg, "hardware error:") {
+				parts := strings.SplitN(errMsg, "hardware error:", 2)
+				if len(parts) > 1 {
+					errMsg = strings.TrimSpace(parts[1])
+				}
+			} else {
+				errMsg = "Hardware identification failed: " + errMsg
+			}
+			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": errMsg})
 		}
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": errMsg})
 	}
 
 	// Inactive check

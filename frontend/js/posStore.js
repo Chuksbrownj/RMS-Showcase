@@ -306,7 +306,9 @@ class PosStore {
                   total: o.total,
                   serverNotes: o.server_notes || '',
                   workspaceId: o.workspace_id,
-                  orderType: o.order_type
+                  orderType: o.order_type,
+                  source: o.source || '',
+                  isPaid: !!o.is_paid
                 };
               });
               this.state.openTabs = newOpenTabs;
@@ -1032,9 +1034,17 @@ class PosStore {
     
     const isTakeout = cleanTable === 'Takeout' || cleanTable.startsWith('Walk-in');
     const isDelivery = cleanTable.startsWith('Delivery');
+
+    if (isTakeout && cleanTable.startsWith('Walk-in')) {
+      this.state.activeWalkInKey = cleanTable;
+    } else if (isDelivery) {
+      this.state.activeDeliveryKey = cleanTable;
+    } else if (!isTakeout && !isDelivery) {
+      this.state.lastDineInTable = cleanTable;
+    }
     
     // Multi-strategy table lookup: try UUID → tbl_XX → numeric
-    if (window.tableStore && !isTakeout) {
+    if (window.tableStore && !isTakeout && !isDelivery) {
       const currentWs = this.state.orderWorkspace || (typeof getWorkspaceId === 'function' ? getWorkspaceId() : null);
       let tbl = window.tableStore.getTableById(cleanTable); // exact UUID match
       if (tbl && currentWs && (tbl.workspace_id || tbl.workspaceId) && (tbl.workspace_id || tbl.workspaceId) !== currentWs) {
@@ -1056,7 +1066,7 @@ class PosStore {
         this.state._tableName = `Table ${!isNaN(n) ? String(n).padStart(2, '0') : cleanTable}`;
       }
     } else {
-      this.state._tableName = cleanTable;
+      this.state._tableName = isTakeout ? 'Walk-in' : cleanTable;
     }
 
     this.setOrderType(isDelivery ? 'DELIVERY' : (isTakeout ? 'WALK_IN' : 'DINE_IN'));
@@ -1066,8 +1076,8 @@ class PosStore {
       this.state._tableName = 'Delivery';
     }
 
-    if (!this.state.tableDrafts[newTable]) {
-      this.state.tableDrafts[newTable] = [];
+    if (!this.state.tableDrafts[cleanTable]) {
+      this.state.tableDrafts[cleanTable] = this.state.tableDrafts[newTable] || [];
     }
     this._notify();
     return this.getCurrentCart();
@@ -1117,6 +1127,7 @@ class PosStore {
     if (String(tbl).startsWith('Walk-in')) {
       const uniqueId = `Walk-in-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 1000)}`;
       this.state.currentTable = uniqueId;
+      this.state.activeWalkInKey = uniqueId;
       this.state.tableDrafts[uniqueId] = [];
       if (this.state.cartStatus) this.state.cartStatus[uniqueId] = 'new';
       this.state.currentOrderNumber = (this.state.currentOrderNumber || 101) + 1;
@@ -1213,8 +1224,14 @@ class PosStore {
     return Object.keys(this.state.openTabs)
       .filter(tblKey => {
          let tab = this.state.openTabs[tblKey];
-           if (tab.orderType === 'WALK_IN') return false;
-           let tabWs = tab.workspaceId || '';
+         // Exclude off-premises delivery orders from in-store physical register drawers
+         const isDelivery = tab.orderType === 'DELIVERY' ||
+           String(tab.table || '').toLowerCase().startsWith('delivery:') ||
+           String(tab.tableName || '').toLowerCase().startsWith('delivery:');
+         if (isDelivery) return false;
+
+         if (tab.orderType === 'WALK_IN' && !tab.isPaid) return false;
+         let tabWs = tab.workspaceId || '';
          if (tabWs === '') tabWs = 'RESTAURANT';
          if (currentWs === '') return tabWs === 'RESTAURANT' || tabWs === 'BAR_GRILL';
          return tabWs === currentWs;
@@ -1227,7 +1244,9 @@ class PosStore {
         const q = c.qty || c.quantity || 1;
         return sum + (p * q);
       }, 0);
-      const total = Number((subtotal * 1.085).toFixed(2));
+      const total = (tab.total !== undefined && Number(tab.total) > 0)
+        ? Number(tab.total)
+        : Number((subtotal * 1.085).toFixed(2));
       const totalItems = items.reduce((sum, c) => sum + (c.qty || c.quantity || 1), 0);
       const openedAt = tab.openedAt || Date.now();
       const elapsedMins = Math.max(1, Math.round((Date.now() - openedAt) / (60 * 1000)));
@@ -1240,6 +1259,9 @@ class PosStore {
         orderNumber: tab.orderNumber || 101,
         orderId: tab.orderId || tblKey.toUpperCase(),
         orderType: tab.orderType || 'DINE_IN',
+        source: tab.source || '',
+        isPaid: !!tab.isPaid,
+        tax: tab.tax || 0,
         extraCharges: tab.extraCharges || [],
         extraChargesTotal: tab.extraChargesTotal || 0,
         serverNotes: tab.serverNotes || '',
@@ -1510,6 +1532,8 @@ class PosStore {
     this.state.orderWorkspace = ws;
     this.state.editingOrderId = null;
     this.state.originalTableId = null;
+    this.state.lastDineInTable = null;
+    this.state.activeDeliveryKey = null;
     this.state.openTabs = {};
     this.state.tableDrafts = {};
     this.state.cartStatus = {};
@@ -1517,6 +1541,7 @@ class PosStore {
     // Reset selected table to default Walk-in
     const uniqueId = `Walk-in-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 1000)}`;
     this.state.currentTable = uniqueId;
+    this.state.activeWalkInKey = uniqueId;
     this.state.orderType = 'WALK_IN';
     this.state._orderType = 'WALK_IN';
     this.state.guests = 1;
@@ -1555,6 +1580,10 @@ class PosStore {
 
 
   getActiveWalkInKey() {
+    const cur = String(this.state.currentTable || '');
+    if (cur.startsWith('Walk-in')) {
+      this.state.activeWalkInKey = cur;
+    }
     if (!this.state.activeWalkInKey) {
       this.state.activeWalkInKey = `Walk-in-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 1000)}`;
       this._save();
@@ -1568,6 +1597,10 @@ class PosStore {
   }
 
   getActiveDeliveryKey() {
+    const cur = String(this.state.currentTable || '');
+    if (cur.startsWith('Delivery')) {
+      this.state.activeDeliveryKey = cur;
+    }
     if (!this.state.activeDeliveryKey) {
       this.state.activeDeliveryKey = `Delivery-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 1000)}`;
       this._save();
@@ -1583,6 +1616,7 @@ class PosStore {
   resetOrderState() {
     if (typeof this.clearActiveWalkInKey === 'function') this.clearActiveWalkInKey();
     if (typeof this.clearActiveDeliveryKey === 'function') this.clearActiveDeliveryKey();
+    this.state.lastDineInTable = null;
     // 1. Increment order number
     this.state.currentOrderNumber = (this.state.currentOrderNumber || 101) + 1;
     this.state.orderWorkspace = (typeof getWorkspaceId === 'function' ? getWorkspaceId() : null) || null;
@@ -1598,6 +1632,7 @@ class PosStore {
     // 3. Reset table context back to Walk-in defaults
     const uniqueId = `Walk-in-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 1000)}`;
     this.state.currentTable = uniqueId;
+    this.state.activeWalkInKey = uniqueId;
     if (!this.state.tableDrafts) this.state.tableDrafts = {};
     this.state.tableDrafts[uniqueId] = [];
     this.state.guests = 1;

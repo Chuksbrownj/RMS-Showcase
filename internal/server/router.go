@@ -206,9 +206,11 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	authGroup.Post("/switch-workspace", middleware.Auth(sec), middleware.WorkspaceContext(), middleware.ScopeGuard(), authHandler.SwitchWorkspace)
 
 	// Biometrics & Attendance
+	app.Get("/api/v1/biometrics/templates", biometricHandler.Templates)
+	app.Post("/api/v1/biometrics/identify", middleware.OptionalAuth(sec), biometricHandler.Identify)
 	biometricsGroup := app.Group("/api/v1/biometrics", middleware.Auth(sec))
 	biometricsGroup.Post("/enroll/:id", middleware.RequireRole(models.RoleAdmin, models.RoleSuperadmin, models.RoleManager), biometricHandler.Enroll)
-	biometricsGroup.Post("/identify", biometricHandler.Identify)
+	biometricsGroup.Delete("/enroll/:id", middleware.RequireRole(models.RoleAdmin, models.RoleSuperadmin, models.RoleManager), biometricHandler.Unenroll)
 
 	timeGroup := app.Group("/api/v1/time")
 	timeGroup.Post("/clock-in", middleware.Auth(sec), attendanceHandler.ClockIn)
@@ -292,6 +294,8 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	aiGroup.Post("/outgoing", aiHandler.RecordOutgoing)        // Used by Baileys bridge
 	aiGroup.Post("/bridge-log", aiHandler.BridgeLog)           // Bridge diagnostics -> rms_server.log
 	aiGroup.Get("/conversations", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin, models.RoleAIAssistant), aiHandler.GetConversations)
+	aiGroup.Get("/search", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin, models.RoleAIAssistant), aiHandler.SearchMessages)
+	aiGroup.Get("/z-report-summary", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin, models.RoleAIAssistant), aiHandler.GetZReportSummary)
 	aiGroup.Get("/conversations/:phone/messages", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin, models.RoleAIAssistant), aiHandler.GetMessages)
 	aiGroup.Post("/conversations/:phone/state", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin, models.RoleAIAssistant), aiHandler.SetHandlingState)
 	aiGroup.Post("/conversations/:phone/handover", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin, models.RoleAIAssistant), aiHandler.RaiseHandover)
@@ -331,8 +335,12 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 		orderHandler.UpdateSubTicketStatus,
 	)
 	api.Put("/orders/:orderID/cancel",
-		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender),
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender, models.RoleAIAssistant),
 		orderHandler.CancelOrder,
+	)
+	api.Post("/orders/:orderID/fulfill",
+		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender, models.RoleAIAssistant),
+		orderHandler.FulfillOrder,
 	)
 	api.Patch("/orders/:orderID/transfer",
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff),
@@ -399,6 +407,14 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	// inherits the same Auth + WorkspaceContext + ScopeGuard chain as /staff,
 	// which is what scopes the rows to Restaurant or Bar & Grill.
 	api.Get("/time/lateness", attendanceHandler.Lateness)
+	api.Delete("/time/lateness/:shiftID",
+		middleware.RequireRole(models.RoleAdmin, models.RoleSuperadmin),
+		attendanceHandler.DeleteLatenessShift,
+	)
+	api.Delete("/time/lateness",
+		middleware.RequireRole(models.RoleAdmin, models.RoleSuperadmin),
+		attendanceHandler.DeleteLatenessPeriod,
+	)
 
 	// Staff CRUD (Admin/Manager only)
 	api.Get("/staff",

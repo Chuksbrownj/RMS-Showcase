@@ -60,8 +60,8 @@
   <!-- CSS -->
   <link rel="stylesheet" href="/css/tokens.css?v=3">
   <link rel="stylesheet" href="/css/base.css?v=4">
-  <link rel="stylesheet" href="/css/components.css?v=4">
-  <link rel="stylesheet" href="/css/layout.css?v=3">
+  <link rel="stylesheet" href="/css/components.css?v=6">
+  <link rel="stylesheet" href="/css/layout.css?v=4">
   <link rel="stylesheet" href="/css/splash.css?v=6">
 
 
@@ -264,8 +264,8 @@
               <span id="header-printer-ws-label"
                 style="font-size:11px; font-weight:600; color:var(--color-on-surface-variant, #6b7280);">Workspace:
                 Restaurant</span>
-              <a href="#/settings?tab=hardware" id="header-printer-manage-link"
-                style="font-size:11px; font-weight:700; color:var(--color-primary, #2563eb); text-decoration:none; display:inline-flex; align-items:center; gap:3px;">Manage
+              <a data-href="#/settings?tab=hardware" id="header-printer-manage-link"
+                style="font-size:11px; font-weight:700; color:var(--color-primary, #2563eb); text-decoration:none; display:inline-flex; align-items:center; gap:3px; cursor:pointer;">Manage
                 Settings &rarr;</a>
             </div>
           </div>
@@ -315,34 +315,34 @@
           <span class="sidebar-text">New Order</span></button>
       </div>
       <nav class="sidebar__nav">
-        <a href="#/pos" class="sidebar__nav-link" data-route="pos">
+        <a data-href="#/pos" class="sidebar__nav-link" data-route="pos">
           <span class="material-symbols-outlined">point_of_sale</span> <span class="sidebar-text">POS</span>
         </a>
-        <a href="#/transactions" class="sidebar__nav-link" data-route="transactions">
+        <a data-href="#/transactions" class="sidebar__nav-link" data-route="transactions">
           <span class="material-symbols-outlined">receipt_long</span> <span class="sidebar-text">Transactions</span>
         </a>
-        <a href="#/kds" class="sidebar__nav-link" data-route="kds">
+        <a data-href="#/kds" class="sidebar__nav-link" data-route="kds">
           <span class="material-symbols-outlined">soup_kitchen</span> <span class="sidebar-text">KDS</span>
         </a>
-        <a href="#/dashboard" class="sidebar__nav-link" data-route="dashboard">
+        <a data-href="#/dashboard" class="sidebar__nav-link" data-route="dashboard">
           <span class="material-symbols-outlined">dashboard</span> <span class="sidebar-text">Dashboard</span>
         </a>
-        <a href="#/inventory" class="sidebar__nav-link" data-route="inventory">
+        <a data-href="#/inventory" class="sidebar__nav-link" data-route="inventory">
           <span class="material-symbols-outlined">inventory_2</span> <span class="sidebar-text">Inventory</span>
         </a>
-        <a href="#/staff" class="sidebar__nav-link" data-route="staff">
+        <a data-href="#/staff" class="sidebar__nav-link" data-route="staff">
           <span class="material-symbols-outlined">group</span> <span class="sidebar-text">Staff</span>
         </a>
-        <a href="#/tables" class="sidebar__nav-link" data-route="tables">
+        <a data-href="#/tables" class="sidebar__nav-link" data-route="tables">
           <span class="material-symbols-outlined">grid_view</span> <span class="sidebar-text">Tables</span>
         </a>
-        <a href="#/settings" class="sidebar__nav-link" data-route="settings">
+        <a data-href="#/settings" class="sidebar__nav-link" data-route="settings">
           <span class="material-symbols-outlined">settings</span> <span class="sidebar-text">Settings</span>
         </a>
-        <a href="#/ai" class="sidebar__nav-link" data-route="ai">
+        <a data-href="#/ai" class="sidebar__nav-link" data-route="ai">
           <span class="material-symbols-outlined">smart_toy</span> <span class="sidebar-text">AI Assistant</span>
         </a>
-        <a href="#" class="sidebar__nav-link" id="nav-cfd-btn">
+        <a class="sidebar__nav-link" id="nav-cfd-btn">
           <span class="material-symbols-outlined">monitor</span> <span class="sidebar-text">Launch CFD</span>
         </a>
       </nav>
@@ -389,19 +389,19 @@
 
     <!-- Mobile Bottom Nav -->
     <nav id="bottom-nav" class="bottom-nav" style="display:none;">
-      <a href="#/dashboard" class="bottom-nav__item">
+      <a data-href="#/dashboard" data-route="dashboard" class="bottom-nav__item">
         <span class="material-symbols-outlined">dashboard</span>
         <span>Dash</span>
       </a>
-      <a href="#/kds" class="bottom-nav__item">
+      <a data-href="#/kds" data-route="kds" class="bottom-nav__item">
         <span class="material-symbols-outlined">soup_kitchen</span>
         <span>KDS</span>
       </a>
-      <a href="#/pos" class="bottom-nav__item" style="position:relative;">
+      <a data-href="#/pos" data-route="pos" class="bottom-nav__item" style="position:relative;">
         <div class="bottom-nav__fab"><span class="material-symbols-outlined">add</span></div>
         <span style="margin-top:12px;">POS</span>
       </a>
-      <a href="#/cfd" class="bottom-nav__item" target="_blank">
+      <a data-href="#/cfd" data-route="cfd" class="bottom-nav__item" target="_blank">
         <span class="material-symbols-outlined">monitor</span>
         <span>CFD</span>
       </a>
@@ -431,7 +431,7 @@
     import './js/utils/storage.js';
     import './js/utils/cartMath.js';
   </script>
-  <script type="module" src="js/main.js?v=20261104_1"></script>
+  <script type="module" src="js/main.js?v=20261108_4"></script>
 
 </body>
 

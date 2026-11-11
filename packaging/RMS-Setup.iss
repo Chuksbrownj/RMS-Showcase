@@ -69,6 +69,9 @@ Source: "..\bin\.env"; DestDir: "{app}"; Flags: ignoreversion onlyifdoesntexist;
 ; Helper display drivers and utilities
 Source: "..\bin\xprinter.exe"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\bin\cloudflared.exe"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+; ZKTeco USB Fingerprint Driver & SDK Installer
+Source: "..\bin\zk9500-driver\*"; DestDir: "{app}\zk9500-driver"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
+Source: "..\bin\Install-ZKTeco-USB-Driver.bat"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 ; WhatsApp sidecar if present
 Source: "..\bin\whatsapp_agent\*"; DestDir: "{app}\whatsapp_agent"; Components: main_station standalone; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist; Excludes: "*.log,*.log.*,*.deepseek-broken,auth_info_*"
 Source: "..\bin\whatsapp-agent-desktop.exe"; DestDir: "{app}"; Components: main_station standalone; Flags: ignoreversion skipifsourcedoesntexist
@@ -91,6 +94,9 @@ Name: "{commonstartup}\RMS POS Main Station"; Filename: "{app}\RMS-NATIVE.exe"; 
 Name: "{commonstartup}\RMS POS Standalone"; Filename: "{app}\rms-native-standalone.exe"; Tasks: autostart; Components: standalone
 
 [Run]
+; Install signed ZKTeco USB Fingerprint Kernel Driver (libusb0.sys) and SDK runtime DLLs
+Filename: "pnputil.exe"; Parameters: "/add-driver ""{app}\zk9500-driver\zkusbdevices.inf"" /install"; Flags: runhidden; StatusMsg: "Installing ZKTeco USB Fingerprint Driver..."
+Filename: "{app}\Install-ZKTeco-USB-Driver.bat"; Parameters: "--silent"; Flags: runhidden; StatusMsg: "Configuring ZKTeco Biometric SDK Runtime..."
 ; Allow LAN clients/tablets to reach the server and its UDP discovery beacon
 ; without a Windows Firewall prompt. Rules are limited to private/domain
 ; networks; the RMS port is never opened on the public profile.

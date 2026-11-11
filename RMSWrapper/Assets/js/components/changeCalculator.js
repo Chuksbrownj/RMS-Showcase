@@ -149,6 +149,8 @@ export function openChangeCalculator(customOrderTotal) {
  */
 export function closeChangeCalculator() {
   isOpen = false;
+  isDragging = false;
+  if (typeof window !== 'undefined') window.__rmsActiveDragOrResize = false;
   const el = getModalElement();
   if (el) el.style.display = 'none';
   window.removeEventListener('keydown', handleKeydown);
@@ -158,7 +160,7 @@ export function closeChangeCalculator() {
  * Handle Keyboard Shortcuts
  */
 function handleKeydown(e) {
-  if (!isOpen) return;
+  if (!isOpen || !e || typeof e.key !== 'string') return;
 
   if (e.key === 'Escape') {
     e.preventDefault();
@@ -614,17 +616,33 @@ function bindDragEvents(el) {
   const header = el.querySelector('#pos-calc-header');
   if (!header) return;
 
+  el.style.touchAction = 'none';
+  header.style.touchAction = 'none';
+
+  // Prevent touch gestures inside the floating calculator from bubbling up to
+  // document-level Pull-to-Refresh listeners.
+  el.addEventListener('touchstart', (e) => {
+    e.stopPropagation();
+  }, { passive: true });
+  el.addEventListener('touchmove', (e) => {
+    e.stopPropagation();
+  }, { passive: false });
+
   const onPointerDown = (e) => {
     if (e.target.closest('button')) return;
     isDragging = true;
+    if (typeof window !== 'undefined') window.__rmsActiveDragOrResize = true;
     initialMouseX = e.clientX - dragX;
     initialMouseY = e.clientY - dragY;
     header.style.cursor = 'grabbing';
-    e.target.setPointerCapture(e.pointerId);
+    try {
+      header.setPointerCapture(e.pointerId);
+    } catch (_) {}
   };
 
   const onPointerMove = (e) => {
     if (!isDragging) return;
+    if (e.cancelable) e.preventDefault();
     dragX = e.clientX - initialMouseX;
     dragY = e.clientY - initialMouseY;
     el.style.transform = `translate(${dragX}px, ${dragY}px)`;
@@ -632,9 +650,10 @@ function bindDragEvents(el) {
 
   const onPointerUp = (e) => {
     isDragging = false;
+    if (typeof window !== 'undefined') window.__rmsActiveDragOrResize = false;
     header.style.cursor = 'grab';
     try {
-      e.target.releasePointerCapture(e.pointerId);
+      header.releasePointerCapture(e.pointerId);
     } catch (_) {}
   };
 
