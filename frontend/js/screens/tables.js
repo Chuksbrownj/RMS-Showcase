@@ -20,10 +20,80 @@ import { staffStore } from '../staffStore.js';
 import { settingsStore } from '../settingsStore.js';
 import { printReceipt } from '../receiptPrinter.js';
 import { ws } from '../ws.js';
-import { listOrders } from '../api.js';
+import { listOrders, updateOrderItems } from '../api.js';
 import { getWorkspaceId, getToken } from '../auth.js';
+import { paymentProcessor } from '../components/paymentProcessor.js';
+
+function attachTableExtraCharges({ orderData, orderId, fullItems, fullOrder, discount, taxRate, taxInclusive, tableNumber }) {
+  const presets = typeof settingsStore.getQuickAddChargePresets === 'function'
+    ? settingsStore.getQuickAddChargePresets(fullOrder?.workspace_id || null)
+    : (settingsStore.getExtraChargesConfig?.(fullOrder?.workspace_id || null)?.presets || []);
+
+  const calcTotals = (charges) => {
+    const clean = (Array.isArray(charges) ? charges : [])
+      .filter(c => c && c.name)
+      .map((c, i) => ({
+        id: c.id || `charge_${Date.now()}_${i}`,
+        name: String(c.name),
+        type: c.type === 'percent' ? 'percent' : 'fixed',
+        amount: Number(c.amount) || 0
+      }));
+    if (typeof posStore?.setExtraCharges === 'function') {
+      posStore.setExtraCharges(String(tableNumber), clean);
+    }
+    if (typeof window.calculateCartTotals === 'function') {
+      return { clean, totals: window.calculateCartTotals(fullItems, discount, taxRate, taxInclusive, clean) };
+    }
+    const baseSub = Number(orderData.subtotal) || 0;
+    const chargesTotal = clean.reduce((sum, c) => sum + (c.type === 'percent' ? baseSub * (c.amount / 100) : c.amount), 0);
+    return {
+      clean,
+      totals: {
+        subtotal: baseSub,
+        tax: Number(orderData.tax) || 0,
+        extraChargesTotal: Number(chargesTotal.toFixed(2)),
+        extraChargesBreakdown: clean.map(c => ({
+          id: c.id,
+          name: c.name,
+          amount: Number((c.type === 'percent' ? baseSub * (c.amount / 100) : c.amount).toFixed(2))
+        })),
+        total: Number((baseSub + (Number(orderData.tax) || 0) + chargesTotal).toFixed(2))
+      }
+    };
+  };
+
+  orderData.extraChargesEditable = true;
+  orderData.extraChargePresets = presets;
+  orderData.onExtraChargesChange = (newCharges) => calcTotals(newCharges).totals;
+  orderData.persistExtraCharges = async (newCharges) => {
+    const { clean, totals } = calcTotals(newCharges);
+    if (!orderId || String(orderId).startsWith('offline_')) return;
+    const rawApiItems = (fullOrder && Array.isArray(fullOrder.items) && fullOrder.items.length > 0)
+      ? fullOrder.items
+      : fullItems.map(i => ({
+        item_id: i.item?.id || i.item_id || '',
+        name: i.item?.name || i.name || 'Item',
+        entity_id: i.item?.entity || i.entity_id || 'RESTAURANT',
+        quantity: Number(i.qty || i.quantity || 1),
+        unit_price: Number(i.item?.sellingPrice ?? i.item?.price ?? i.unit_price ?? 0),
+        notes: i.notes || '',
+        printed: i.kitchen_status === 'dispatched' || !!i.printed
+      }));
+    await updateOrderItems(orderId, {
+      workspace_id: fullOrder?.workspace_id || (typeof getWorkspaceId === 'function' ? getWorkspaceId() : '') || 'RESTAURANT',
+      table_id: fullOrder?.table_id || String(tableNumber),
+      order_type: fullOrder?.order_type || 'DINE_IN',
+      waiter_name: fullOrder?.waiter_name || orderData.waiter || 'Staff',
+      items: rawApiItems,
+      extra_charges: clean,
+      extra_charges_total: totals.extraChargesTotal,
+    });
+  };
+  return orderData;
+}
 
 let unsubscribe = null;
+let tablesWorkspaceHandler = null;
 let isEditorMode = false;
 let selectedTableId = null;
 let drawerOpen = false;
@@ -82,7 +152,36 @@ export function mountTables(el) {
   }
 
   if (unsubscribe) unsubscribe();
-  unsubscribe = tableStore.subscribe(() => renderCurrentView(el));
+  if (tablesWorkspaceHandler) {
+    window.removeEventListener('rms:workspace-changed', tablesWorkspaceHandler);
+    tablesWorkspaceHandler = null;
+  }
+  let tblRenderQueued = false;
+  unsubscribe = tableStore.subscribe(() => {
+    if (tblRenderQueued) return;
+    tblRenderQueued = true;
+    const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (cb) => setTimeout(cb, 0);
+    raf(() => {
+      tblRenderQueued = false;
+      if (el.classList.contains('active')) renderCurrentView(el);
+    });
+  });
+  tablesWorkspaceHandler = () => {
+    selectedTableId = null;
+    drawerOpen = false;
+    inlineEditZoneId = null;
+    payModalOpen = false;
+    reserveModalOpen = false;
+    seatModalOpen = false;
+    if (typeof tableStore.syncFromBackend === 'function') {
+      tableStore.syncFromBackend(true);
+    }
+    renderCurrentView(el);
+  };
+  window.addEventListener('rms:workspace-changed', tablesWorkspaceHandler);
+  if (typeof tableStore.syncFromBackend === 'function') {
+    tableStore.syncFromBackend(true);
+  }
   renderCurrentView(el);
 }
 
@@ -118,19 +217,25 @@ function renderShell() {
   const { zones, showAll: showAllZonesButton } = getRestrictedZones();
   let activeZone = tableStore.getState().activeZone;
 
-  if (!showAllZonesButton) {
-    if (activeZone === null || !zones.some(z => z.id === activeZone)) {
-      activeZone = zones.length > 0 ? zones[0].id : null;
-      if (activeZone !== tableStore.getState().activeZone) {
-        setTimeout(() => tableStore.setActiveZone(activeZone), 0);
-      }
+  if (activeZone !== null && !zones.some(z => z.id === activeZone)) {
+    activeZone = showAllZonesButton ? null : (zones.length > 0 ? zones[0].id : null);
+    if (activeZone !== tableStore.getState().activeZone) {
+      setTimeout(() => tableStore.setActiveZone(activeZone), 0);
+    }
+  } else if (!showAllZonesButton && activeZone === null && zones.length > 0) {
+    activeZone = zones[0].id;
+    if (activeZone !== tableStore.getState().activeZone) {
+      setTimeout(() => tableStore.setActiveZone(activeZone), 0);
     }
   }
 
   const stats = tableStore.getStats(activeZone);
+  const visibleTables = tableStore.getTables(activeZone);
+  const canvasMinW = Math.max(620, ...visibleTables.map(t => (Number(t.x) || 0) + (Number(t.width) || 80) + 48));
+  const canvasMinH = Math.max(460, ...visibleTables.map(t => (Number(t.y) || 0) + (Number(t.height) || 80) + 48));
 
   return `
-  <div class="staff-scroll" style="width:100%; height:100%; padding:20px 28px; display:flex; flex-direction:column; gap:20px; overflow-y:auto; min-height:0; box-sizing:border-box;">
+  <div class="staff-scroll tables-shell" style="width:100%; height:100%; padding:20px 28px; display:flex; flex-direction:column; gap:20px; overflow-y:auto; min-height:0; box-sizing:border-box;">
 
     <!-- Header -->
     <header style="display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:16px; flex-shrink:0;">
@@ -173,28 +278,28 @@ function renderShell() {
     <!-- Zone Tabs -->
     <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
       ${(() => {
-        if (!showAllZonesButton) return '';
-        let label = 'All Zones';
-        if (typeof getWorkspaceId === 'function') {
-          const ws = getWorkspaceId();
-          if (ws === 'RESTAURANT') label = 'Restaurant';
-          else if (ws === 'BAR_GRILL') label = 'Bar';
-          else if (ws === 'all' || !ws) label = 'All';
-        }
-        return `<button class="tx-filter-btn ${activeZone === null ? 'tx-filter-btn--active' : ''}" data-zone-filter="all">${label}</button>`;
-      })()}
+      if (!showAllZonesButton) return '';
+      let label = 'All Zones';
+      if (typeof getWorkspaceId === 'function') {
+        const ws = getWorkspaceId();
+        if (ws === 'RESTAURANT') label = 'Restaurant';
+        else if (ws === 'BAR_GRILL') label = 'Bar';
+        else if (ws === 'all' || !ws) label = 'All';
+      }
+      return `<button class="tx-filter-btn ${activeZone === null ? 'tx-filter-btn--active' : ''}" data-zone-filter="all">${label}</button>`;
+    })()}
       ${zones.map(z => {
-        const isEditing = inlineEditZoneId === z.id;
-        const isActive = activeZone === z.id;
-        if (isEditing) {
-          return `
+      const isEditing = inlineEditZoneId === z.id;
+      const isActive = activeZone === z.id;
+      if (isEditing) {
+        return `
             <div style="display:inline-flex; align-items:center; gap:4px; padding:2px 6px; background:var(--color-surface-container); border:1.5px solid #FFB703; border-radius:12px;">
               <input type="text" id="inline-zone-edit" class="input" value="${inlineEditText}" style="width:120px; font-size:12px; padding:4px 8px; height:28px; background:var(--color-surface-container-lowest); border-color:var(--color-surface-container-high);">
               <button class="inline-zone-save" data-zone-id="${z.id}" style="width:24px; height:24px; border:none; border-radius:6px; background:#4ACF8E; color:#043A2B; cursor:pointer; display:flex; align-items:center; justify-content:center; font-size:14px; font-weight:900;">✓</button>
               <button class="inline-zone-cancel" style="width:24px; height:24px; border:none; border-radius:6px; background:var(--color-surface-container-high); color:var(--color-on-surface-variant); cursor:pointer; display:flex; align-items:center; justify-content:center; font-size:14px; font-weight:900;">✕</button>
             </div>`;
-        }
-        return `
+      }
+      return `
           <div class="zone-pill-group" data-zone-id="${z.id}" style="display:inline-flex; align-items:center; gap:2px; padding:0 4px 0 10px; border-radius:12px; border:none; background:${isActive ? 'rgba(255,184,0,0.12)' : 'var(--color-surface-container)'}; transition: all 0.15s;">
             <button class="tx-filter-btn zone-pill-filter ${isActive ? 'tx-filter-btn--active' : ''}" data-zone-filter="${z.id}" style="gap:5px; border:none; background:transparent; padding:6px 4px;">
               ${z.name}
@@ -210,7 +315,7 @@ function renderShell() {
               </div>
             ` : ''}
           </div>`;
-      }).join('')}
+    }).join('')}
       ${isEditorMode ? `
         <button id="btn-add-zone" class="btn btn-ghost btn-sm" style="font-size:11px; gap:4px;">
           <span class="material-symbols-outlined" style="font-size:14px;">add</span> Add Zone
@@ -219,11 +324,11 @@ function renderShell() {
     </div>
 
     <!-- Main Content Area: Canvas + Editor Side Panel -->
-    <div style="display:flex; gap:16px; flex:1; min-height:540px; height:calc(100% - 130px); box-sizing:border-box;">
+    <div class="tables-workspace" style="display:flex; gap:16px; flex:1; min-height:540px; height:calc(100% - 130px); box-sizing:border-box;">
 
       <!-- Floor Plan Canvas -->
-      <div id="floor-canvas-wrapper" style="position:relative; flex:1; min-height:540px; height:100%; background:var(--color-surface-container-lowest); border-radius:16px; border:1px solid var(--color-surface-container-high); overflow:hidden; background-image:radial-gradient(circle, var(--color-outline-variant) 1.2px, transparent 1.2px); background-size:24px 24px; box-shadow:var(--shadow-card);">
-        <div id="floor-canvas" style="position:relative; width:100%; height:100%; min-height:100%;">
+      <div id="floor-canvas-wrapper" style="position:relative; flex:1; min-height:460px; height:100%; background:var(--color-surface-container-lowest); border-radius:16px; border:1px solid var(--color-surface-container-high); overflow:auto; -webkit-overflow-scrolling:touch; background-image:radial-gradient(circle, var(--color-outline-variant) 1.2px, transparent 1.2px); background-size:24px 24px; box-shadow:var(--shadow-card);">
+        <div id="floor-canvas" style="position:relative; width:100%; height:100%; min-width:${canvasMinW}px; min-height:${canvasMinH}px;">
           ${renderTablesOnCanvas(activeZone)}
         </div>
       </div>
@@ -254,7 +359,7 @@ function renderShell() {
         <div>
           <label class="text-label-md text-on-surface-variant block mb-1">Color</label>
           <div style="display:flex; gap:8px; flex-wrap:wrap;">
-            ${['#4BDCA1','#FFB703','#B7C4FF','#FF6B35','#FF3B30','#9e8f78','#E879F9','#38BDF8'].map(c => `
+            ${['#4BDCA1', '#FFB703', '#B7C4FF', '#FF6B35', '#FF3B30', '#9e8f78', '#E879F9', '#38BDF8'].map(c => `
               <button class="zone-color-btn" data-color="${c}" style="width:32px; height:32px; border-radius:8px; background:${c}; border:2px solid ${(editingZone && editingZone.color === c) ? '#fff' : 'transparent'}; cursor:pointer; transition:border-color 0.15s;"></button>
             `).join('')}
           </div>
@@ -344,7 +449,7 @@ function renderEditorSidePanel() {
   }
 
   return `
-  <div id="editor-panel" style="width:340px; min-width:340px; background:var(--color-surface-container); border:1px solid var(--color-surface-container-high); border-radius:16px; padding:20px; display:flex; flex-direction:column; gap:16px; overflow-y:auto; overflow-x:hidden; height:100%; max-height:100%; box-sizing:border-box;">
+  <div id="editor-panel" class="tables-editor-panel" style="width:340px; min-width:340px; background:var(--color-surface-container); border:1px solid var(--color-surface-container-high); border-radius:16px; padding:20px; display:flex; flex-direction:column; gap:16px; overflow-y:auto; overflow-x:hidden; height:100%; max-height:100%; box-sizing:border-box;">
 
     <!-- Panel Tabs -->
     <div style="display:flex; gap:4px; background:var(--color-surface-container-low); padding:3px; border-radius:var(--radius-xl);">
@@ -380,7 +485,7 @@ function renderAddTablePanel(zones) {
       <div>
         <label class="text-label-md text-on-surface-variant block mb-1">Shape</label>
         <div style="display:flex; gap:6px;">
-          ${['ROUND','SQUARE','RECTANGLE'].map(s => `
+          ${['ROUND', 'SQUARE', 'RECTANGLE'].map(s => `
             <button class="btn btn-ghost btn-sm add-shape-btn ${addTableForm.shape === s ? 'btn-primary' : ''}" data-shape="${s}" style="flex:1; font-size:11px; padding:6px 2px; white-space:nowrap; display:flex; align-items:center; justify-content:center; gap:3px;">
               <span class="material-symbols-outlined" style="font-size:14px;">${s === 'ROUND' ? 'radio_button_unchecked' : s === 'SQUARE' ? 'square' : 'crop_landscape'}</span> ${s}
             </button>
@@ -437,7 +542,7 @@ function renderInspectorPanel(table, zones) {
       <div>
         <label class="text-label-md text-on-surface-variant block mb-1">Shape</label>
         <div style="display:flex; gap:6px;">
-          ${['ROUND','SQUARE','RECTANGLE'].map(s => `
+          ${['ROUND', 'SQUARE', 'RECTANGLE'].map(s => `
             <button class="btn btn-ghost btn-sm inspect-shape-btn ${table.shape === s ? 'btn-primary' : ''}" data-shape="${s}" style="flex:1; font-size:11px; padding:6px 2px; white-space:nowrap; display:flex; align-items:center; justify-content:center; gap:3px;">
               <span class="material-symbols-outlined" style="font-size:14px;">${s === 'ROUND' ? 'radio_button_unchecked' : s === 'SQUARE' ? 'square' : 'crop_landscape'}</span> ${s}
             </button>
@@ -461,6 +566,16 @@ function renderInspectorPanel(table, zones) {
         <div style="display:flex; gap:8px; align-items:center;">
           <input type="range" id="inspect-tbl-rotation" min="0" max="360" step="15" value="${table.rotation || 0}" style="flex:1;">
           <button id="btn-rotate-45" class="btn btn-ghost btn-sm" style="font-size:11px; padding:4px 8px;" title="Rotate 45°">+45°</button>
+        </div>
+      </div>
+
+      <div>
+        <label class="text-label-md text-on-surface-variant block mb-1">Position (Nudge)</label>
+        <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:6px;">
+          <button type="button" class="btn btn-ghost btn-sm btn-nudge-table" data-dx="-20" data-dy="0" title="Move Left">←</button>
+          <button type="button" class="btn btn-ghost btn-sm btn-nudge-table" data-dx="0" data-dy="-20" title="Move Up">↑</button>
+          <button type="button" class="btn btn-ghost btn-sm btn-nudge-table" data-dx="0" data-dy="20" title="Move Down">↓</button>
+          <button type="button" class="btn btn-ghost btn-sm btn-nudge-table" data-dx="20" data-dy="0" title="Move Right">→</button>
         </div>
       </div>
 
@@ -500,39 +615,39 @@ function renderTablesOnCanvas(forcedZone = undefined) {
     const tableStatus = (t.status === 'OCCUPIED' || hasActiveOrders) ? 'OCCUPIED' : t.status;
 
     const statusColors = {
-      AVAILABLE: { 
-        border: '#10B981', 
-        bg: 'rgba(16,185,129,0.08)', 
-        text: '#065F46', 
-        subtext: '#047857', 
+      AVAILABLE: {
+        border: '#10B981',
+        bg: 'rgba(16,185,129,0.08)',
+        text: '#065F46',
+        subtext: '#047857',
         dot: '#10B981',
-        glow: 'none' 
+        glow: 'none'
       },
-      OCCUPIED: { 
-        border: '#D97706', 
-        bg: 'rgba(217,119,6,0.12)', 
-        text: '#92400E', 
-        subtext: '#B45309', 
+      OCCUPIED: {
+        border: '#D97706',
+        bg: 'rgba(217,119,6,0.12)',
+        text: '#92400E',
+        subtext: '#B45309',
         dot: '#D97706',
         glow: 'none',
         pillBg: '#D97706',
         pillText: '#FFFFFF'
       },
-      RESERVED: { 
-        border: '#4F46E5', 
-        bg: 'rgba(79,70,229,0.1)', 
-        text: '#3730A3', 
-        subtext: '#4338CA', 
+      RESERVED: {
+        border: '#4F46E5',
+        bg: 'rgba(79,70,229,0.1)',
+        text: '#3730A3',
+        subtext: '#4338CA',
         dot: '#4F46E5',
-        glow: 'none' 
+        glow: 'none'
       },
-      BILLED: { 
-        border: '#DC2626', 
-        bg: 'rgba(220,38,38,0.1)', 
-        text: '#991B1B', 
-        subtext: '#B91C1C', 
+      BILLED: {
+        border: '#DC2626',
+        bg: 'rgba(220,38,38,0.1)',
+        text: '#991B1B',
+        subtext: '#B91C1C',
         dot: '#DC2626',
-        glow: 'none' 
+        glow: 'none'
       },
     };
     const sc = statusColors[tableStatus] || statusColors.AVAILABLE;
@@ -550,7 +665,7 @@ function renderTablesOnCanvas(forcedZone = undefined) {
                   box-shadow:${sc.glow}; cursor:${isEditorMode ? 'grab' : 'pointer'};
                   transition: border-color 0.2s, transform 0.15s;
                   display:flex; flex-direction:column; align-items:center; justify-content:center;
-                  transform:rotate(${t.rotation}deg); user-select:none; touch-action:none;
+                  transform:rotate(${t.rotation}deg); user-select:none; touch-action:${isEditorMode ? 'none' : 'manipulation'};
                   ${isSelected ? 'z-index:10; outline:2px solid #FFB703; outline-offset:2px;' : ''}"
            ${isEditorMode ? 'draggable="true"' : ''}>
 
@@ -631,7 +746,7 @@ function renderTableDrawer(tableId) {
   let elapsedStr = '';
   if (t.status === 'OCCUPIED' && t.occupiedAt) {
     const elapsed = Math.floor((Date.now() - new Date(t.occupiedAt).getTime()) / 60000);
-    elapsedStr = elapsed >= 60 ? `${Math.floor(elapsed/60)}h ${elapsed%60}m` : `${elapsed}m`;
+    elapsedStr = elapsed >= 60 ? `${Math.floor(elapsed / 60)}h ${elapsed % 60}m` : `${elapsed}m`;
   }
 
   return `
@@ -757,7 +872,7 @@ function renderTableDrawer(tableId) {
 
       <!-- Quick Status Change -->
       <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:4px;">
-        ${['AVAILABLE','RESERVED','BILLED'].filter(s => s !== t.status).map(s => `
+        ${['AVAILABLE', 'RESERVED', 'BILLED'].filter(s => s !== t.status).map(s => `
           <button class="btn btn-ghost btn-sm drawer-action" data-action="set-status" data-table-id="${t.id}" data-status="${s}" style="font-size:10px; padding:4px 10px;">
             ${s}
           </button>
@@ -832,10 +947,10 @@ function renderTablePaymentModal(tableId) {
     <!-- Items Summary -->
     <div style="max-height:200px; overflow-y:auto; margin-bottom:16px; display:flex; flex-direction:column; gap:6px;">
       ${items.map(c => {
-        const name = c.item?.name || c.name || 'Item';
-        const price = c.item?.sellingPrice || c.item?.price || 0;
-        const qty = c.qty || 1;
-        return `
+    const name = c.item?.name || c.name || 'Item';
+    const price = c.item?.sellingPrice || c.item?.price || 0;
+    const qty = c.qty || 1;
+    return `
           <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 10px; background:var(--color-surface-container-low); border-radius:8px;">
             <div style="display:flex; align-items:center; gap:8px;">
               <span style="font-weight:700; color:var(--color-on-surface-variant); font-size:13px; min-width:24px;">${qty}x</span>
@@ -843,7 +958,7 @@ function renderTablePaymentModal(tableId) {
             </div>
             <span style="font-family:var(--font-mono); font-size:13px; font-weight:700; color:var(--color-on-surface);">${formatCurrency(price * qty)}</span>
           </div>`;
-      }).join('')}
+  }).join('')}
     </div>
 
     <!-- Totals -->
@@ -1187,6 +1302,21 @@ function bindShellEvents(el) {
     }
   });
 
+  el.querySelectorAll('.btn-nudge-table').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (!selectedTableId) return;
+      const table = tableStore.getTableById(selectedTableId);
+      if (!table) return;
+      const dx = parseInt(btn.dataset.dx, 10) || 0;
+      const dy = parseInt(btn.dataset.dy, 10) || 0;
+      const nx = Math.max(0, (Number(table.x) || 0) + dx);
+      const ny = Math.max(0, (Number(table.y) || 0) + dy);
+      tableStore.moveTable(selectedTableId, nx, ny);
+      unsavedLayout = true;
+      renderCurrentView(el);
+    });
+  });
+
   el.querySelector('#btn-duplicate-table')?.addEventListener('click', () => {
     if (!selectedTableId) return;
     const table = tableStore.getTableById(selectedTableId);
@@ -1248,44 +1378,44 @@ function bindShellEvents(el) {
 
   // Table click/drag on canvas
   const canvas = el.querySelector('#floor-canvas');
-    canvas.addEventListener('click', (e) => {
-      if (!isEditorMode) {
-        const node = e.target.closest('.table-node');
-        if (!node) return;
-        selectedTableId = node.dataset.tableId;
-        drawerOpen = true;
-        renderCurrentView(el);
-      }
-    });
-
-    canvas.addEventListener('pointerdown', (e) => {
-      if (!isEditorMode) return;
-      
-      wasDragging = false;
+  canvas.addEventListener('click', (e) => {
+    if (!isEditorMode) {
       const node = e.target.closest('.table-node');
       if (!node) return;
-      e.preventDefault(); // This swallows native click!
+      selectedTableId = node.dataset.tableId;
+      drawerOpen = true;
+      renderCurrentView(el);
+    }
+  });
 
-      const tableId = node.dataset.tableId;
-      const table = tableStore.getTableById(tableId);
-      if (!table) return;
+  canvas.addEventListener('pointerdown', (e) => {
+    if (!isEditorMode) return;
 
-      const rect = canvas.getBoundingClientRect();
-      dragState = {
-        tableId,
-        startX: e.clientX,
-        startY: e.clientY,
-        offsetX: e.clientX - rect.left - table.x,
-        offsetY: e.clientY - rect.top - table.y,
-        moved: false,
-      };
+    wasDragging = false;
+    const node = e.target.closest('.table-node');
+    if (!node) return;
+    e.preventDefault(); // This swallows native click!
 
-      node.style.cursor = 'grabbing';
-      node.style.zIndex = '100';
-      node.style.transition = 'none';
-    });
-    
-    // Drag listeners moved to global scope
+    const tableId = node.dataset.tableId;
+    const table = tableStore.getTableById(tableId);
+    if (!table) return;
+
+    const rect = canvas.getBoundingClientRect();
+    dragState = {
+      tableId,
+      startX: e.clientX,
+      startY: e.clientY,
+      offsetX: e.clientX - rect.left - table.x,
+      offsetY: e.clientY - rect.top - table.y,
+      moved: false,
+    };
+
+    node.style.cursor = 'grabbing';
+    node.style.zIndex = '100';
+    node.style.transition = 'none';
+  });
+
+  // Drag listeners moved to global scope
 
   // Drawer actions (Live View)
   el.querySelectorAll('.drawer-action').forEach(btn => {
@@ -1456,7 +1586,7 @@ async function handleDrawerAction(action, tableId, el, statusOverride, orderId) 
       modal = document.createElement('div');
       modal.id = modalId;
       modal.style.cssText = 'position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.5); display:flex; align-items:center; justify-content:center; z-index:9999;';
-      
+
       let optionsHtml = allTables.map(tbl => `<option value="${tbl.id}">Table ${tbl.tableNumber}</option>`).join('');
 
       modal.innerHTML = `
@@ -1526,7 +1656,7 @@ async function handleDrawerAction(action, tableId, el, statusOverride, orderId) 
         showToast(`No items found for this order.`, 'warning');
         break;
       }
-      
+
       let itemsHtml = o.items.map(i => `
         <div style="display:flex; justify-content:space-between; padding:8px 0; border-bottom:1px solid var(--color-surface-container-high);">
           <div>
@@ -1576,92 +1706,107 @@ async function handleDrawerAction(action, tableId, el, statusOverride, orderId) 
       drawerOpen = false;
       selectedTableId = null;
       renderCurrentView(el);
-      
+
       const orderToSettle = t.active_orders?.find(o => o.order_id === orderId);
       if (!orderToSettle) {
         showToast(`Order not found.`, 'warning');
         break;
       }
-      
+
       // Load current POS items for full data (if we have a posStore, but wait, the drawer has summary. Let's redirect to POS module OR fetch full order details)
       // Actually, since this is in table management, and we need full order data to pass to payment processor, 
       // let's fetch the full order using GET /api/v1/orders/:id, or rely on posStore.
-      
+
       let fullItems = orderToSettle.items;
+      let fullOrder = null;
       try {
         const res = await fetch(`/api/v1/orders/${orderToSettle.order_id}`, {
           headers: { 'Authorization': `Bearer ${getToken()}` }
         });
         if (res.ok) {
-          const fullOrder = await res.json();
+          fullOrder = await res.json();
           if (fullOrder && fullOrder.items) {
-             fullItems = fullOrder.items;
+            fullItems = fullOrder.items;
           }
         }
       } catch (e) {
         console.warn('Failed to fetch full order details:', e);
       }
-      
+
       fullItems = (fullItems || []).map(i => i.item ? i : {
         item: { id: i.item_id, name: i.name, price: i.unit_price, sellingPrice: i.unit_price, entity: i.entity_id },
         qty: i.quantity || 1,
         notes: i.notes || '',
         kitchen_status: i.printed ? 'dispatched' : 'new'
       });
-      
+
       const currentServer = typeof posStore !== 'undefined' ? posStore.getServer() : { id: 'admin', role: 'ADMIN' };
       const taxRate = typeof settingsStore !== 'undefined' ? settingsStore.getTaxRate() : 0;
       const taxInclusive = typeof settingsStore !== 'undefined' ? settingsStore.isTaxInclusive() : false;
-      
-      const orderData = {
-        orderId: orderToSettle.order_id,
-        items: fullItems,
-        subtotal: orderToSettle.subtotal,
-        tax: orderToSettle.tax,
-        total: orderToSettle.total,
-        orderType: 'DINE_IN',
-        table: String(t.tableNumber),
-        waiter: t.waiter || currentServer.id,
-        serverStaffId: currentServer.id,
-        serverRole: currentServer.role
-      };
+      const orderExtraCharges = fullOrder?.extra_charges || orderToSettle.extra_charges || [];
+      const orderExtraChargesTotal = Number(fullOrder?.extra_charges_total ?? orderToSettle.extra_charges_total ?? 0);
+      const orderDiscount = { type: 'amount', value: Number(fullOrder?.discount_amount || orderToSettle.discount_amount || 0) };
 
-      import(`../components/paymentProcessor.js?v=${Date.now()}`).then(({ paymentProcessor }) => {
-        paymentProcessor.open(orderData, (recordedBatch, processedOrder) => {
-          showToast(`Payment processed for Order #${String(processedOrder.orderId || '').substring(0, 6).toUpperCase()}!`, 'success');
-          
-          if (typeof posStore !== 'undefined') {
-            posStore.completeSettlement(String(t.tableNumber), processedOrder.orderId);
-            const remaining = Object.values(posStore.state.openTabs || {}).filter(tab => tab.table === String(t.tableNumber));
-            if (remaining.length === 0 && t.id) {
-              tableStore.updateTableStatus(t.id, 'AVAILABLE');
-            }
+      const orderData = attachTableExtraCharges({
+        orderData: {
+          orderId: orderToSettle.order_id,
+          items: fullItems,
+          subtotal: fullOrder?.subtotal ?? orderToSettle.subtotal,
+          tax: fullOrder?.tax ?? orderToSettle.tax,
+          discountAmount: orderDiscount.value,
+          extraCharges: orderExtraCharges,
+          extraChargesTotal: orderExtraChargesTotal,
+          total: fullOrder?.total ?? orderToSettle.total,
+          orderType: 'DINE_IN',
+          table: String(t.tableNumber),
+          waiter: t.waiter || currentServer.id,
+          serverStaffId: currentServer.id,
+          serverRole: currentServer.role,
+          workspace_id: fullOrder?.workspace_id || getWorkspaceId() || 'RESTAURANT'
+        },
+        orderId: orderToSettle.order_id,
+        fullItems,
+        fullOrder,
+        discount: orderDiscount,
+        taxRate,
+        taxInclusive,
+        tableNumber: t.tableNumber
+      });
+
+      paymentProcessor.open(orderData, (recordedBatch, processedOrder) => {
+        showToast(`Payment processed for Order #${String(processedOrder.orderId || '').substring(0, 6).toUpperCase()}!`, 'success');
+
+        if (typeof posStore !== 'undefined') {
+          posStore.completeSettlement(String(t.tableNumber), processedOrder.orderId);
+          const remaining = Object.values(posStore.state.openTabs || {}).filter(tab => tab.table === String(t.tableNumber));
+          if (remaining.length === 0 && t.id) {
+            tableStore.updateTableStatus(t.id, 'AVAILABLE');
           }
-          
-          const paymentPayload = {
-            tableId: String(t.tableNumber),
-            orderNumber: processedOrder.orderNumber || 0,
-            total: processedOrder.total,
-            subtotal: processedOrder.subtotal, 
-            tax: processedOrder.tax,
-            paymentMethod: recordedBatch.length > 1 ? 'Split' : (recordedBatch[0]?.paymentMethod || 'Mixed'),
-            change: 0
-          };
-          if (typeof ws !== 'undefined') {
-            flushCfdBroadcasts();
-            ws.send({ type: 'CFD_PAYMENT_SUCCESS', payload: paymentPayload });
-          }
-          if (typeof posStore !== 'undefined') {
-            posStore.broadcastPaymentSuccess(paymentPayload);
-          }
-          
-          // Re-fetch tables to get updated active orders
-          if (typeof tableStore.syncFromBackend === 'function') {
-            tableStore.syncFromBackend().then(() => renderCurrentView(el)).catch(() => renderCurrentView(el));
-          } else {
-            renderCurrentView(el);
-          }
-        });
+        }
+
+        const paymentPayload = {
+          tableId: String(t.tableNumber),
+          orderNumber: processedOrder.orderNumber || 0,
+          total: processedOrder.total,
+          subtotal: processedOrder.subtotal,
+          tax: processedOrder.tax,
+          paymentMethod: recordedBatch.length > 1 ? 'Split' : (recordedBatch[0]?.paymentMethod || 'Mixed'),
+          change: 0
+        };
+        if (typeof ws !== 'undefined') {
+          flushCfdBroadcasts();
+          ws.send({ type: 'CFD_PAYMENT_SUCCESS', payload: paymentPayload });
+        }
+        if (typeof posStore !== 'undefined') {
+          posStore.broadcastPaymentSuccess(paymentPayload);
+        }
+
+        // Re-fetch tables to get updated active orders
+        if (typeof tableStore.syncFromBackend === 'function') {
+          tableStore.syncFromBackend().then(() => renderCurrentView(el)).catch(() => renderCurrentView(el));
+        } else {
+          renderCurrentView(el);
+        }
       });
       break;
     }
@@ -1669,83 +1814,100 @@ async function handleDrawerAction(action, tableId, el, statusOverride, orderId) 
       drawerOpen = false;
       selectedTableId = null;
       renderCurrentView(el);
-      
+
       const settleData = posStore.getSettleData(String(t.tableNumber));
       const itemsArr = settleData?.cart || settleData?.items;
       if (!settleData || !itemsArr || !itemsArr.length) {
         showToast(`No open tab found for Table ${t.tableNumber}.`, 'warning');
         break;
       }
-      
+
       let fullItems = itemsArr;
+      let fullOrder = null;
       try {
         const res = await fetch(`/api/v1/orders/${settleData.orderId}`, {
           headers: { 'Authorization': `Bearer ${getToken()}` }
         });
         if (res.ok) {
-          const fullOrder = await res.json();
+          fullOrder = await res.json();
           if (fullOrder && fullOrder.items) {
-             fullItems = fullOrder.items;
+            fullItems = fullOrder.items;
           }
         }
       } catch (e) {
         console.warn('Failed to fetch full order details:', e);
       }
-      
+
       fullItems = (fullItems || []).map(i => i.item ? i : {
         item: { id: i.item_id, name: i.name, price: i.unit_price, sellingPrice: i.unit_price, entity: i.entity_id },
         qty: i.quantity || 1,
         notes: i.notes || '',
         kitchen_status: i.printed ? 'dispatched' : 'new'
       });
-      
+
       const currentServer = posStore.getServer();
       const taxRate = settingsStore.getTaxRate();
       const taxInclusive = settingsStore.isTaxInclusive();
       const discount = settleData.discount || { type: 'percent', value: 0 };
-      const totals = window.calculateCartTotals(fullItems, discount, taxRate, taxInclusive);
+      const orderExtraCharges = fullOrder?.extra_charges || settleData.extraCharges || [];
+      const totals = window.calculateCartTotals(fullItems, discount, taxRate, taxInclusive, orderExtraCharges);
       const globalDiscountAmount = totals.discountAmount;
       const subtotal = totals.taxableSubtotal;
       const tax = totals.tax;
+      const extraChargesTotal = totals.extraChargesTotal || Number(fullOrder?.extra_charges_total ?? settleData.extraChargesTotal ?? 0);
       const total = totals.total;
-      
-      const orderData = {
-        orderId: settleData.orderId,
-        items: fullItems,
-        subtotal,
-        tax,
-        total,
-        orderType: 'DINE_IN',
-        table: String(t.tableNumber),
-        waiter: settleData.waiter,
-        serverStaffId: settleData.serverStaffId || currentServer.id,
-        serverRole: settleData.serverRole || currentServer.role
-      };
 
-      import(`../components/paymentProcessor.js?v=${Date.now()}`).then(({ paymentProcessor }) => {
-        paymentProcessor.open(orderData, (recordedBatch, processedOrder) => {
-          showToast(`Payment processed for Table ${t.tableNumber}! (Server: ${processedOrder.waiter})`, 'success');
-          
-          // Settlement clears only this specific order's tab. Table status remains manual.
-          posStore.completeSettlement(String(t.tableNumber), settleData.orderId);
-          const remaining = Object.values(posStore.state.openTabs || {}).filter(tab => tab.table === String(t.tableNumber));
-          if (remaining.length === 0 && t.id) {
-            tableStore.updateTableStatus(t.id, 'AVAILABLE');
-          }
-          
-          const paymentPayload = {
-            tableId: String(t.tableNumber),
-            orderNumber: settleData.orderNumber,
-            total, subtotal, tax,
-            paymentMethod: recordedBatch.length > 1 ? 'Split' : (recordedBatch[0]?.paymentMethod || 'Mixed'),
-            change: 0
-          };
-          flushCfdBroadcasts();
-          ws.send({ type: 'CFD_PAYMENT_SUCCESS', payload: paymentPayload });
-          posStore.broadcastPaymentSuccess(paymentPayload);
-          
-          renderCurrentView(el);
-        });
+      const orderData = attachTableExtraCharges({
+        orderData: {
+          orderId: settleData.orderId,
+          items: fullItems,
+          subtotal,
+          tax,
+          discountAmount: globalDiscountAmount,
+          extraCharges: orderExtraCharges,
+          extraChargesTotal,
+          extraChargesBreakdown: totals.extraChargesBreakdown || [],
+          total,
+          orderType: 'DINE_IN',
+          table: String(t.tableNumber),
+          waiter: settleData.waiter,
+          serverStaffId: settleData.serverStaffId || currentServer.id,
+          serverRole: settleData.serverRole || currentServer.role,
+          workspace_id: fullOrder?.workspace_id || getWorkspaceId() || 'RESTAURANT'
+        },
+        orderId: settleData.orderId,
+        fullItems,
+        fullOrder,
+        discount,
+        taxRate,
+        taxInclusive,
+        tableNumber: t.tableNumber
+      });
+
+      paymentProcessor.open(orderData, (recordedBatch, processedOrder) => {
+        showToast(`Payment processed for Table ${t.tableNumber}! (Server: ${processedOrder.waiter})`, 'success');
+
+        // Settlement clears only this specific order's tab. Table status remains manual.
+        posStore.completeSettlement(String(t.tableNumber), settleData.orderId);
+        const remaining = Object.values(posStore.state.openTabs || {}).filter(tab => tab.table === String(t.tableNumber));
+        if (remaining.length === 0 && t.id) {
+          tableStore.updateTableStatus(t.id, 'AVAILABLE');
+        }
+
+        const paymentPayload = {
+          tableId: String(t.tableNumber),
+          orderNumber: settleData.orderNumber,
+          total: processedOrder.total ?? total,
+          subtotal: processedOrder.subtotal ?? subtotal,
+          tax: processedOrder.tax ?? tax,
+          paymentMethod: recordedBatch.length > 1 ? 'Split' : (recordedBatch[0]?.paymentMethod || 'Mixed'),
+          change: 0
+        };
+        flushCfdBroadcasts();
+        ws.send({ type: 'CFD_PAYMENT_SUCCESS', payload: paymentPayload });
+        posStore.broadcastPaymentSuccess(paymentPayload);
+
+        renderCurrentView(el);
       });
       break;
     }
@@ -1861,12 +2023,12 @@ async function handleDrawerAction(action, tableId, el, statusOverride, orderId) 
       const newStatus = statusOverride;
       if (!newStatus) break;
       tableStore.updateTableStatus(tableId, newStatus);
-      
+
       // Failsafe override: release orphaned pending carts
       if (newStatus === 'AVAILABLE' && t && t.tableNumber) {
         posStore.clearOpenTab(String(t.tableNumber));
       }
-      
+
       showToast(`Table ${t.tableNumber} → ${newStatus}`, 'info');
       drawerOpen = false;
       selectedTableId = null;
@@ -2017,20 +2179,21 @@ async function processTablePayment(tableId, el) {
   }
 
   let fullItems = itemsArr;
+  let fullOrder = null;
   try {
     const res = await fetch(`/api/v1/orders/${settleData.orderId}`, {
       headers: { 'Authorization': `Bearer ${getToken()}` }
     });
     if (res.ok) {
-      const fullOrder = await res.json();
+      fullOrder = await res.json();
       if (fullOrder && fullOrder.items) {
-         fullItems = fullOrder.items;
+        fullItems = fullOrder.items;
       }
     }
   } catch (e) {
     console.warn('Failed to fetch full order details:', e);
   }
-  
+
   fullItems = (fullItems || []).map(i => i.item ? i : {
     item: { id: i.item_id, name: i.name, price: i.unit_price, sellingPrice: i.unit_price, entity: i.entity_id },
     qty: i.quantity || 1,
@@ -2041,10 +2204,12 @@ async function processTablePayment(tableId, el) {
   const taxRate = settingsStore.getTaxRate();
   const taxInclusive = settingsStore.isTaxInclusive();
   const discount = settleData.discount || { type: 'percent', value: 0 };
-  const totals = window.calculateCartTotals(fullItems, discount, taxRate, taxInclusive);
+  const orderExtraCharges = fullOrder?.extra_charges || settleData.extraCharges || [];
+  const totals = window.calculateCartTotals(fullItems, discount, taxRate, taxInclusive, orderExtraCharges);
   const globalDiscountAmount = totals.discountAmount;
   const subtotal = totals.taxableSubtotal;
   const tax = totals.tax;
+  const extraChargesTotal = totals.extraChargesTotal || Number(fullOrder?.extra_charges_total ?? settleData.extraChargesTotal ?? 0);
   const total = totals.total;
 
   if (!selectedPayMethod) {
@@ -2078,6 +2243,9 @@ async function processTablePayment(tableId, el) {
       items: fullItems,
       subtotal,
       tax,
+      discountAmount: globalDiscountAmount,
+      extraCharges: orderExtraCharges,
+      extraChargesTotal,
       total,
       amountPaid: tableAmountPaid,
       calculatedTip: tableCalculatedTip,
@@ -2124,6 +2292,9 @@ async function processTablePayment(tableId, el) {
       items: JSON.parse(JSON.stringify(fullItems)),
       subtotal,
       tax,
+      discountAmount: globalDiscountAmount,
+      extraCharges: orderExtraCharges,
+      extraChargesTotal,
       total,
       paymentMethod: selectedPayMethod,
       table: String(t.tableNumber),

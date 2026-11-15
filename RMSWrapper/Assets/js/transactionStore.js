@@ -27,18 +27,18 @@ class TransactionStore {
       if (data) {
         const parsed = JSON.parse(data);
         if (parsed && Array.isArray(parsed.transactions) && parsed.transactions.length > 0) {
-          return { transactions: parsed.transactions };
+          return { transactions: parsed.transactions.map(t => this._normalizeTx(t)) };
         }
       }
     } catch (e) {
       console.warn('[TransactionStore] Corrupted transactions state detected, resetting:', e);
-      try { safeRemoveStorage(STORAGE_KEY); } catch (_) {}
+      try { safeRemoveStorage(STORAGE_KEY); } catch (_) { }
     }
     const initial = { transactions: [] };
     this._saveLocal(initial);
     return initial;
   }
-  
+
   _saveLocal(state) {
     try {
       if (typeof localStorage !== 'undefined') {
@@ -89,7 +89,7 @@ class TransactionStore {
         });
       });
       this.saveQueue(kept);
-    } catch (_) {}
+    } catch (_) { }
     this._notify();
   }
 
@@ -97,6 +97,45 @@ class TransactionStore {
     this.state.transactions = [];
     this.saveQueue([]);
     this._notify();
+  }
+
+  _normalizeTx(t) {
+    if (!t || typeof t !== 'object') return t;
+    let extraCharges = [];
+    if (Array.isArray(t.extraCharges)) {
+      extraCharges = t.extraCharges;
+    } else if (Array.isArray(t.extra_charges)) {
+      extraCharges = t.extra_charges;
+    } else if (typeof t.extra_charges_json === 'string' && t.extra_charges_json.trim()) {
+      try {
+        const parsedCharges = JSON.parse(t.extra_charges_json);
+        if (Array.isArray(parsedCharges)) extraCharges = parsedCharges;
+      } catch (_) {}
+    }
+    const computedExtra = extraCharges.reduce((sum, ch) => {
+      if (!ch) return sum;
+      const type = String(ch.type || 'fixed').toLowerCase();
+      let amt = Number(ch.amount) || 0;
+      if (type === 'percent' || type === 'percentage') {
+        amt = Math.max(0, (Number(t.subtotal) || 0) - (Number(t.discountAmount ?? t.discount_amount) || 0)) * (amt / 100);
+      }
+      return sum + amt;
+    }, 0);
+    const explicitExtra = Number(t.extraChargesTotal ?? t.extra_charges_total ?? 0);
+    return {
+      ...t,
+      orderId: t.orderId || t.order_id || t.id,
+      orderType: t.orderType || t.order_type || 'WALK_IN',
+      paymentMethod: t.paymentMethod || t.payment_method || 'Cash',
+      receiptPrinted: t.receiptPrinted ?? t.receipt_printed ?? false,
+      discountAmount: Number(t.discountAmount ?? t.discount_amount ?? 0),
+      discountType: t.discountType || t.discount_type || '',
+      extraCharges,
+      extraChargesTotal: explicitExtra > 0 ? explicitExtra : Number(computedExtra.toFixed(2)),
+      calculatedTip: Number(t.calculatedTip ?? t.calculated_tip ?? 0),
+      amountPaid: Number(t.amountPaid ?? t.amount_paid ?? t.total ?? 0),
+      payerLabel: t.payerLabel || t.payer_label || '',
+    };
   }
 
   async initRealtime() {
@@ -108,13 +147,14 @@ class TransactionStore {
     try {
       const res = await listTransactions();
       if (res && Array.isArray(res.transactions)) {
-        if (res.transactions.length > 0) {
-          const serverIds = new Set(res.transactions.map(t => t.id));
+        const normalized = res.transactions.map(t => this._normalizeTx(t));
+        if (normalized.length > 0) {
+          const serverIds = new Set(normalized.map(t => t.id));
           const queuedIds = this._queuedTransactionIds();
           const pendingLocal = (this.state.transactions || []).filter(t =>
             !serverIds.has(t.id) && (queuedIds.has(t.id) || queuedIds.has(t.paymentBatchId))
           );
-          this.state.transactions = [...res.transactions, ...pendingLocal];
+          this.state.transactions = [...normalized, ...pendingLocal];
           this._notify();
         } else {
           // Server returned empty: only keep genuinely queued (unsent) local transactions
@@ -136,9 +176,10 @@ class TransactionStore {
     if (typeof ws !== 'undefined' && ws.on && !this._wsBound) {
       this._wsBound = true;
       ws.on('TRANSACTION_RECORDED', (payload) => {
-        const exists = this.state.transactions.find(t => t.id === payload.id);
+        const norm = this._normalizeTx(payload);
+        const exists = this.state.transactions.find(t => t.id === norm.id);
         if (!exists) {
-          this.state.transactions.unshift(payload);
+          this.state.transactions.unshift(norm);
           this._notify();
         }
       });
@@ -149,7 +190,7 @@ class TransactionStore {
         if (payload?.action === 'WIPE') this.clearWorkspace(payload.workspace_id);
       });
     }
-    
+
     this.syncQueue();
   }
 
@@ -183,15 +224,16 @@ class TransactionStore {
     try {
       const res = await listTransactions();
       if (res && Array.isArray(res.transactions)) {
+        const normalized = res.transactions.map(t => this._normalizeTx(t));
         // Server is authoritative. Only keep local transactions genuinely in the upload queue.
-        const serverIds = new Set(res.transactions.map(t => t.id));
+        const serverIds = new Set(normalized.map(t => t.id));
         const queuedIds = this._queuedTransactionIds();
         const pendingLocal = (Array.isArray(this.state.transactions) ? this.state.transactions : []).filter(t =>
           !serverIds.has(t.id) && (queuedIds.has(t.id) || queuedIds.has(t.paymentBatchId))
         );
-        this.state.transactions = [...pendingLocal, ...res.transactions];
+        this.state.transactions = [...pendingLocal, ...normalized];
         this._notify();
-        console.info(`[TransactionStore] syncWithBackend: loaded ${res.transactions.length} transactions for current scope (kept ${pendingLocal.length} pending local)`);
+        console.info(`[TransactionStore] syncWithBackend: loaded ${normalized.length} transactions for current scope (kept ${pendingLocal.length} pending local)`);
       }
     } catch (err) {
       if (err?.name === 'AbortError') {
@@ -204,14 +246,14 @@ class TransactionStore {
 
   getQueue() {
     try {
-       const q = safeGetStorage(QUEUE_KEY);
-       if (q) return JSON.parse(q);
-    } catch (e) {}
+      const q = safeGetStorage(QUEUE_KEY);
+      if (q) return JSON.parse(q);
+    } catch (e) { }
     return [];
   }
-  
+
   saveQueue(q) {
-    try { safeSetStorage(QUEUE_KEY, JSON.stringify(q)); } catch (e) {}
+    try { safeSetStorage(QUEUE_KEY, JSON.stringify(q)); } catch (e) { }
   }
 
   _queueEntry(entry) {
@@ -420,10 +462,10 @@ class TransactionStore {
   getByDateRange(startDate, endDate) {
     const start = startDate instanceof Date ? startDate.getTime()
       : typeof startDate === 'string' ? new Date(startDate + 'T00:00:00').getTime()
-      : startDate;
+        : startDate;
     const end = endDate instanceof Date ? endDate.getTime()
       : typeof endDate === 'string' ? new Date(endDate + 'T23:59:59.999').getTime()
-      : endDate;
+        : endDate;
 
     return this.getAll().filter(tx => {
       const ts = tx.timestamp || 0;
@@ -598,10 +640,10 @@ class TransactionStore {
   refundPartial(id, amount, items, manager) {
     const tx = this.getByOrderId(id);
     if (!tx) return null;
-    
+
     tx.status = 'PARTIAL_REFUND';
     tx.refundedAmount = (tx.refundedAmount || 0) + amount;
-    
+
     // Check if fully refunded
     if (tx.refundedAmount >= tx.total) {
       tx.status = 'REFUNDED';

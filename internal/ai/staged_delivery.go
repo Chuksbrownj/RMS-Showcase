@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"net/url"
 	"strings"
 	"time"
 
@@ -150,7 +151,7 @@ func stagedConfirmationMessage(order *models.MasterOrder) string {
 	}
 
 	if order.OrderType == "DELIVERY" {
-		return fmt.Sprintf("Payment confirmed! ✅\nYour order #%s is now being prepared for dispatch. Our delivery rider will contact you shortly — please keep your line active.\nThank you for choosing UJ Kitchen and Bar.", orderNum)
+		return fmt.Sprintf("Payment confirmed! ✅\nOrder #%s is being prepared for dispatch. Our rider will contact you shortly.", orderNum)
 	}
 
 	tableRef := strings.TrimSpace(order.TableLabel)
@@ -160,11 +161,11 @@ func stagedConfirmationMessage(order *models.MasterOrder) string {
 		strings.HasPrefix(strings.ToLower(tableRef), "walk")
 
 	if !isWalkIn {
-		return fmt.Sprintf("*PAYMENT CONFIRMED!*\n\nThank you, your payment of ₦%s has been confirmed and your order *#%s* has been received.\n\nA staff member will bring your order to *%s* soon, or you can come to the counter to collect it yourself by calling your order number *#%s*.",
+		return fmt.Sprintf("*PAYMENT CONFIRMED!*\n\nYour ₦%s payment for order *#%s* has been received. Staff will serve *%s*, or collect at the counter with *#%s*.",
 			formatNaira(order.Total), orderNum, tableRef, orderNum)
 	}
 
-	return fmt.Sprintf("*PAYMENT CONFIRMED!*\n\nThank you, your payment of ₦%s has been confirmed and your order *#%s* has been received.\n\nA staff member will prepare your order shortly — you can come to the counter to collect it by calling your order number *#%s*.",
+	return fmt.Sprintf("*PAYMENT CONFIRMED!*\n\nYour ₦%s payment for order *#%s* has been received. Collect at the counter with *#%s*.",
 		formatNaira(order.Total), orderNum, orderNum)
 }
 
@@ -191,6 +192,10 @@ func (h *AIHandler) MarkStagedOrderDelivered(c *fiber.Ctx) error {
 	}
 	if orderID == "" {
 		return c.Status(404).JSON(fiber.Map{"error": "no delivery order is linked to this conversation"})
+	}
+	if owned, owner := IsOrderOwnedByAnotherPhone(h.db, orderID, phone); owned {
+		log.Printf("[AI] MarkStagedOrderDelivered: blocked cross-chat delivery mark for %s via %s (owned by %s)", orderID, phone, owner)
+		return c.Status(409).JSON(fiber.Map{"error": "this order belongs to another customer conversation"})
 	}
 
 	order, err := h.db.GetOrder(orderID)
@@ -258,7 +263,7 @@ func (h *AIHandler) MarkStagedOrderDelivered(c *fiber.Ctx) error {
 		h.orderBridge.AnnounceOrderChanged(order, "delivered")
 	}
 
-	msg := fmt.Sprintf("Order #%s has been delivered. Thank you for choosing UJ Kitchen and Bar — we hope you enjoy your meal!", order.OrderID)
+	msg := fmt.Sprintf("Order #%s has been delivered. Thank you for choosing UJ Kitchen and Bar!", order.OrderID)
 	if err := sendViaBridge(h.db, phone, msg); err != nil {
 		log.Printf("[AI] MarkStagedOrderDelivered: delivery confirmation warning for %s: %v", phone, err)
 	}
@@ -315,7 +320,15 @@ func extractDeliveryRecipientName(rawLabel string) string {
 }
 
 func (h *AIHandler) UpdateStagedDeliveryAddress(c *fiber.Ctx) error {
-	phone := normalizeAIPhone(c.Params("phone"))
+	rawPhoneParam, _ := url.PathUnescape(c.Params("phone"))
+	if strings.TrimSpace(rawPhoneParam) == "" {
+		rawPhoneParam = c.Params("phone")
+	}
+	convKey, _, _, _ := LookupConversationIdentity(h.db, rawPhoneParam)
+	phone := normalizeAIPhone(convKey)
+	if phone == "" {
+		phone = normalizeAIPhone(rawPhoneParam)
+	}
 	var req struct {
 		CustomerName  string `json:"customer_name"`
 		CustomerPhone string `json:"customer_phone"`
@@ -328,7 +341,7 @@ func (h *AIHandler) UpdateStagedDeliveryAddress(c *fiber.Ctx) error {
 	}
 
 	custName := strings.TrimSpace(req.CustomerName)
-	custPhone := strings.TrimSpace(req.CustomerPhone)
+	custPhone := SanitizePhoneInput(h.db, phone, req.CustomerPhone)
 	address := strings.TrimSpace(req.Address)
 	landmark := strings.TrimSpace(req.Landmark)
 	if landmark != "" && !strings.Contains(strings.ToLower(address), strings.ToLower(landmark)) {
@@ -364,6 +377,10 @@ func (h *AIHandler) UpdateStagedDeliveryAddress(c *fiber.Ctx) error {
 	if orderID == "" {
 		return c.Status(404).JSON(fiber.Map{"error": "no delivery order is linked to this conversation"})
 	}
+	if owned, owner := IsOrderOwnedByAnotherPhone(h.db, orderID, phone); owned {
+		log.Printf("[AI] UpdateStagedDeliveryAddress: blocked cross-chat address edit for %s via %s (owned by %s)", orderID, phone, owner)
+		return c.Status(409).JSON(fiber.Map{"error": "this order belongs to another customer conversation"})
+	}
 
 	order, err := h.db.GetOrder(orderID)
 	if err != nil || order == nil {
@@ -396,7 +413,7 @@ func (h *AIHandler) UpdateStagedDeliveryAddress(c *fiber.Ctx) error {
 	}
 
 	if req.Notify {
-		msg := fmt.Sprintf("We have updated your delivery details for order #%s to: %s. Please check that it is correct.", order.OrderID, fullDetails)
+		msg := fmt.Sprintf("We have updated your delivery details for order #%s to: %s.", order.OrderID, fullDetails)
 		if err := sendViaBridge(h.db, phone, msg); err != nil {
 			log.Printf("[AI] UpdateStagedDeliveryAddress: notification warning for %s: %v", phone, err)
 		}
@@ -453,6 +470,10 @@ func (h *AIHandler) SendRiderDetails(c *fiber.Ctx) error {
 	if orderID == "" {
 		return c.Status(404).JSON(fiber.Map{"error": "no delivery order is linked to this conversation"})
 	}
+	if owned, owner := IsOrderOwnedByAnotherPhone(h.db, orderID, phone); owned {
+		log.Printf("[AI] SendRiderDetails: blocked cross-chat rider dispatch for %s via %s (owned by %s)", orderID, phone, owner)
+		return c.Status(409).JSON(fiber.Map{"error": "this order belongs to another customer conversation"})
+	}
 
 	order, err := h.db.GetOrder(orderID)
 	if err != nil || order == nil {
@@ -498,7 +519,7 @@ func (h *AIHandler) SendRiderDetails(c *fiber.Ctx) error {
 		h.orderBridge.AnnounceOrderChanged(order, "rider-assigned")
 	}
 
-	msg := fmt.Sprintf("Your order #%s is on its way.\n\nRider: %s\nPhone: %s\n\nThe rider will call you when they arrive. Thank you for ordering with UJ Kitchen and Bar.",
+	msg := fmt.Sprintf("Your order #%s is on its way.\n\nRider: %s\nPhone: %s\n\nThey will call on arrival.",
 		order.OrderID, riderName, riderPhone)
 	deliveryErr := sendViaBridge(h.db, phone, msg)
 	delivered := (deliveryErr == nil)

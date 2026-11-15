@@ -31,6 +31,27 @@
   } catch(e) {}
 })();
 
+// UI Font Scale Pre-Hydration (Immediate initialization before CSS paints so reduced/enlarged size never flickers or reverts)
+(function() {
+  try {
+    var scaleKey = 'rms_ui_font_scale';
+    var rawScale = null;
+    try { rawScale = localStorage.getItem(scaleKey); } catch(e) {}
+    if (!rawScale) {
+      try { rawScale = sessionStorage.getItem(scaleKey); } catch(e) {}
+    }
+    if (rawScale) {
+      var parsedScale = parseFloat(rawScale);
+      if (!isNaN(parsedScale) && parsedScale >= 0.55 && parsedScale <= 1.60) {
+        var normScale = parsedScale.toFixed(4);
+        document.documentElement.style.setProperty('--ui-font-scale', normScale);
+        try { localStorage.setItem(scaleKey, normScale); } catch(e) {}
+        try { sessionStorage.setItem(scaleKey, normScale); } catch(e) {}
+      }
+    }
+  } catch(e) {}
+})();
+
 // Native APK & Embedded Environment fetch router:
 // Redirects relative /api/, /health, and /media/ requests to the remote RMS server
 // when running under the virtual embedded origin (appassets.androidplatform.net)
@@ -137,7 +158,7 @@
       var vpMeta = document.querySelector('meta[name="viewport"]');
       if (vpMeta) {
         vpMeta.setAttribute('content',
-          'width=device-width, initial-scale=1.0, minimum-scale=0.5, maximum-scale=5.0, user-scalable=yes, viewport-fit=cover');
+          'width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover');
       }
 
       window.addEventListener('DOMContentLoaded', function() {

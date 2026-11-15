@@ -112,6 +112,7 @@ let posClickHandler = null;
 let posFocusInHandler = null;
 let posChangeHandler = null;
 let posKeyDownHandler = null;
+let posInputHandler = null;
 let barcodeBuffer = '';
 let lastKeyTime = 0;
 let lastScannedItemId = null;
@@ -195,7 +196,7 @@ function getSharedAudioContext() {
       window.__rmsAudioContext = new AudioContextClass();
     }
     if (window.__rmsAudioContext.state === 'suspended') {
-      window.__rmsAudioContext.resume().catch(() => {});
+      window.__rmsAudioContext.resume().catch(() => { });
     }
     return window.__rmsAudioContext;
   } catch (err) {
@@ -380,16 +381,22 @@ export function mountPos(el) {
   });
 
   // Listen for workspace changes and refresh POS data
+  const saveActivePosCategory = (cat) => {
+    try { safeSetStorage('rms_pos_active_category', cat); } catch (_) { }
+    try { sessionStorage.setItem('rms_pos_active_category', cat); } catch (_) { }
+  };
+
   const handleWorkspaceChange = () => {
     currentWorkspace = getWorkspaceId() || '';
     // Re-fetch inventory with new scoped JWT (overwrites existing state)
     if (typeof inventoryStore.syncWithBackend === 'function') inventoryStore.syncWithBackend();
-    // Update active category based on workspace scope
+    // Update active category based on workspace scope (preserve Exclusive across workspaces)
     if (currentWorkspace === 'RESTAURANT' && (activeCategory === 'Bar' || activeCategory === 'Grill')) {
       activeCategory = 'Food';
     } else if (currentWorkspace === 'BAR_GRILL' && (activeCategory === 'Food' || activeCategory === 'Drinks')) {
       activeCategory = 'Bar';
     }
+    saveActivePosCategory(activeCategory);
     el.innerHTML = renderPos();
     bindEvents(el);
     renderGrid(el);
@@ -404,13 +411,19 @@ export function mountPos(el) {
   window.addEventListener('rms:workspace-changed', posWorkspaceHandler);
 
   // Set initial active category based on saved state or workspace scope
-  const savedCategory = safeGetStorage('rms_pos_active_category');
+  let savedCategory = safeGetStorage('rms_pos_active_category');
+  if (!savedCategory) {
+    try { savedCategory = sessionStorage.getItem('rms_pos_active_category'); } catch (_) { }
+  }
   if (savedCategory && CATEGORIES.some(c => c.name === savedCategory)) {
     activeCategory = savedCategory;
+    saveActivePosCategory(activeCategory);
   } else if (currentWorkspace === 'RESTAURANT') {
     activeCategory = 'Food';
+    saveActivePosCategory(activeCategory);
   } else if (currentWorkspace === 'BAR_GRILL') {
     activeCategory = 'Bar';
+    saveActivePosCategory(activeCategory);
   }
 
   el.innerHTML = renderPos();
@@ -428,7 +441,7 @@ export function mountPos(el) {
 
   // Ensure inventory and shift state are freshly synced from backend on mount
   if (typeof inventoryStore.syncWithBackend === 'function') {
-    inventoryStore.syncWithBackend().catch(() => {});
+    inventoryStore.syncWithBackend().catch(() => { });
   }
   if (typeof auditStore.syncCurrentShiftFromBackend === 'function') {
     auditStore.syncCurrentShiftFromBackend().then(() => {
@@ -439,7 +452,7 @@ export function mountPos(el) {
         if (waitModal) waitModal.style.display = 'none';
       }
       renderCart(el);
-    }).catch(() => {});
+    }).catch(() => { });
   }
 }
 
@@ -459,10 +472,10 @@ function getFilteredItems() {
   if (searchQuery) {
     const q = searchQuery; // already lowercased
     const matches = [];
-    const rest    = [];
+    const rest = [];
     for (const item of allItems) {
       const name = (item.name || '').toLowerCase();
-      const sku  = (item.sku  || '').toLowerCase();
+      const sku = (item.sku || '').toLowerCase();
       if (name.includes(q) || sku.includes(q)) {
         // Rank: exact match → starts-with → contains
         const score = name === q ? 0 : name.startsWith(q) || sku.startsWith(q) ? 1 : 2;
@@ -484,7 +497,7 @@ function getFilteredItems() {
   if (activeCategory === 'Drinks') return allItems.filter(i => resolveItemCategory(i) === 'DRINKS');
   if (activeCategory === 'Bar') return allItems.filter(i => resolveItemCategory(i) === 'BAR');
   if (activeCategory === 'Grill') return allItems.filter(i => resolveItemCategory(i) === 'GRILL');
-  
+
   return allItems;
 }
 
@@ -521,19 +534,6 @@ function renderPos() {
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px; flex-wrap:wrap; gap:10px;">
         <div>
           <h2 class="text-headline-sm">Categories</h2>
-          ${(() => {
-      const scopeWs = typeof getWorkspaceId === 'function' ? getWorkspaceId() : '';
-      if (!scopeWs) return '';
-      const wsConfig = {
-        RESTAURANT: { label: 'Restaurant', icon: 'restaurant', color: '#4BDCA1', bg: 'rgba(75,220,161,0.12)', border: 'rgba(75,220,161,0.3)' },
-        BAR_GRILL: { label: 'Bar & Grill', icon: 'local_bar', color: '#FFB703', bg: 'rgba(255,184,3,0.12)', border: 'rgba(255,184,3,0.3)' },
-      };
-      const cfg = wsConfig[scopeWs];
-      if (!cfg) return '';
-      return `<div style="margin-top:4px;"><span class="ws-scope-pill ${scopeWs === 'RESTAURANT' ? 'ws-scope-pill--restaurant' : 'ws-scope-pill--bar'}" style="display:inline-flex; align-items:center; gap:4px; padding:2px 8px; border-radius:99px; font-size:10px; font-weight:700; letter-spacing:0.04em; text-transform:uppercase; background:${cfg.bg}; color:${cfg.color}; border:none;">
-              <span class="material-symbols-outlined" style="font-size:11px;">${cfg.icon}</span>${cfg.label} Workspace
-            </span></div>`;
-    })()}
         </div>
         
         <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
@@ -583,10 +583,15 @@ function renderPos() {
     }).join('')}
       </div>
       
-      <!-- Section Title -->
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
+      <!-- Section Title & Inline Search / View Toggle -->
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;gap:10px;">
         <h2 class="text-headline-sm" id="pos-active-cat">${activeCategory}</h2>
         <div style="display:flex;gap:8px;align-items:center;">
+          <!-- POS Menu Item Search Toggle -->
+          <button type="button" id="pos-inline-search-btn" title="Search menu items" aria-label="Search menu items" aria-expanded="false"
+            style="width:36px; height:32px; border-radius:99px; border:none; background:var(--color-surface-container); color:var(--color-on-surface); cursor:pointer; display:inline-flex; align-items:center; justify-content:center;">
+            <span class="material-symbols-outlined" style="font-size:18px;pointer-events:none;">search</span>
+          </button>
           <!-- View Toggle -->
           <div id="pos-view-toggle" style="display:flex; background:var(--color-surface-container); border:none; border-radius:99px; overflow:hidden;">
             <button type="button" class="btn-view-toggle ${catalogViewMode === 'grid' ? 'active' : ''}" data-view="grid" style="padding:4px 12px; border:none; background:${catalogViewMode === 'grid' ? 'var(--color-surface-container-highest)' : 'transparent'}; color:${catalogViewMode === 'grid' ? 'var(--color-on-surface)' : 'var(--color-on-surface-variant)'}; cursor:pointer; display:flex; align-items:center; justify-content:center;" title="Grid View">
@@ -597,6 +602,18 @@ function renderPos() {
             </button>
           </div>
         </div>
+      </div>
+
+      <!-- Expandable POS Item Search Bar -->
+      <div id="pos-inline-search-bar" style="display:${searchQuery ? 'flex' : 'none'}; align-items:center; gap:8px; margin-bottom:14px; padding:6px 12px; border-radius:12px; background:var(--color-surface-container); border:1px solid var(--color-outline-variant);">
+        <span class="material-symbols-outlined" style="font-size:18px; color:var(--color-on-surface-variant); flex-shrink:0;">search</span>
+        <input type="search" id="pos-inline-search-input" placeholder="Search items by name or SKU..." autocomplete="off"
+          value="${searchQuery ? searchQuery.replace(/"/g, '&quot;') : ''}"
+          style="flex:1; min-width:0; border:none; background:transparent; color:var(--color-on-surface); font-size:14px; outline:none;">
+        <button type="button" id="pos-inline-search-close" title="Clear search" aria-label="Clear search"
+          style="background:transparent; border:none; color:var(--color-on-surface-variant); cursor:pointer; padding:4px; display:inline-flex; align-items:center; justify-content:center; flex-shrink:0;">
+          <span class="material-symbols-outlined" style="font-size:18px;pointer-events:none;">close</span>
+        </button>
       </div>
 
       <!-- Menu Grid -->
@@ -908,9 +925,12 @@ function renderPos() {
         <button class="btn-icon pos-close-modal" data-modal="pos-extra-charges-modal"><span class="material-symbols-outlined">close</span></button>
       </div>
 
-      <!-- Quick Preset Chips -->
+      <!-- Quick Preset Selector & Chips -->
       <div style="margin-bottom:16px;">
-        <div style="font-size:11px; font-weight:700; text-transform:uppercase; color:var(--color-on-surface-variant); margin-bottom:8px; letter-spacing:0.5px;">Quick Presets</div>
+        <div style="font-size:11px; font-weight:700; text-transform:uppercase; color:var(--color-on-surface-variant); margin-bottom:8px; letter-spacing:0.5px;">Quick Add (Delivery &amp; Charges)</div>
+        <select id="pos-charges-preset-select" class="form-input" style="width:100%; height:38px; border-radius:8px; margin-bottom:10px; font-size:13px; font-weight:600; cursor:pointer; display:none;">
+          <option value="">Select a delivery / charge preset to quick-add...</option>
+        </select>
         <div id="pos-charges-presets-list" style="display:flex; flex-wrap:wrap; gap:8px;">
           <!-- Dynamically populated from settings -->
         </div>
@@ -966,22 +986,22 @@ function renderPos() {
           </div>
         </div>
         ${(() => {
-          const isCash = staffStore.isCashHandler(activeServer?.id);
-          // Last cash handler: one button only. Closing the shift IS the way out —
-          // afterwards the only step left is the fingerprint scanner.
-          if (isCash && isLastCashHandler(activeServer.id)) {
-            return `
+      const isCash = staffStore.isCashHandler(activeServer?.id);
+      // Last cash handler: one button only. Closing the shift IS the way out —
+      // afterwards the only step left is the fingerprint scanner.
+      if (isCash && isLastCashHandler(activeServer.id)) {
+        return `
           <button id="btn-server-end-shift-audit" class="btn btn-primary btn-sm btn-full" style="border-radius:8px; font-size:13px; height:42px; background:#FFB703; color:#141210; font-weight:700; display:flex; align-items:center; justify-content:center; gap:6px;">
             <span class="material-symbols-outlined" style="font-size:18px;">account_balance</span>
             Close Shift (Z-Report)
           </button>`;
-          }
-          return `
+      }
+      return `
           <button id="btn-server-end-shift-audit" class="btn btn-primary btn-sm btn-full" style="border-radius:8px; font-size:13px; height:42px; background:#FFB703; color:#141210; font-weight:700; display:flex; align-items:center; justify-content:center; gap:6px;">
             <span class="material-symbols-outlined" style="font-size:18px;">account_balance</span>
             ${isCash ? 'Audit & Close (Z-Report)' : 'My Shift Summary'}
           </button>`;
-        })()}
+    })()}
         ${staffStore.isCashHandler(activeServer?.id) ? `
         <div style="margin-top:8px;">
           <button id="btn-server-set-float" class="btn btn-secondary btn-sm btn-full" style="border-radius:8px; font-size:11px; font-weight:600; display:flex; align-items:center; justify-content:center; gap:6px;">
@@ -1238,8 +1258,8 @@ function renderGrid(el) {
 
   if (items.length === 0) {
     grid.innerHTML = searchQuery
-      ? `<div class="empty-state" style="grid-column:span 4;"><span class="material-symbols-outlined">search_off</span><p>No items match "${searchQuery}"</p></div>`
-      : '<div class="empty-state" style="grid-column:span 4;"><span class="material-symbols-outlined">restaurant</span><p>No items found in this category.</p></div>';
+      ? `<div class="empty-state" style="grid-column:1 / -1;"><span class="material-symbols-outlined">search_off</span><p>No items match "${searchQuery}"</p></div>`
+      : '<div class="empty-state" style="grid-column:1 / -1;"><span class="material-symbols-outlined">restaurant</span><p>No items found in this category.</p></div>';
     return;
   }
 
@@ -1264,7 +1284,7 @@ function renderGrid(el) {
     grid.style.display = 'flex';
     grid.style.flexDirection = 'column';
     grid.style.gap = '8px';
-    
+
     grid.innerHTML = items.map((item, idx) => {
       const divider = (searchQuery && matchCount > 0 && idx === matchCount)
         ? `<div style="display:flex;align-items:center;gap:12px;margin:8px 0 4px;opacity:0.5;">
@@ -1305,36 +1325,36 @@ function renderGrid(el) {
     grid.style.gap = '';
 
     grid.innerHTML = items.map((item, idx) => {
-    // ── Search mode: insert divider between matched and unmatched ───────
-    const divider = (searchQuery && matchCount > 0 && idx === matchCount)
-      ? `<div style="grid-column:1/-1;display:flex;align-items:center;gap:12px;margin:8px 0 4px;opacity:0.5;">
+      // ── Search mode: insert divider between matched and unmatched ───────
+      const divider = (searchQuery && matchCount > 0 && idx === matchCount)
+        ? `<div style="grid-column:1/-1;display:flex;align-items:center;gap:12px;margin:8px 0 4px;opacity:0.5;">
            <div style="flex:1;height:1px;background:var(--color-outline);"></div>
            <span style="font-size:11px;color:var(--color-on-surface-variant);font-weight:600;white-space:nowrap;letter-spacing:0.04em;">OTHER ITEMS</span>
            <div style="flex:1;height:1px;background:var(--color-outline);"></div>
          </div>`
-      : '';
+        : '';
 
-    const inCart = cartMap.get(item.id);
-    // Zero OR negative stock is out of stock — never render a negative count.
-    const isOutOfStock = item.quantity <= 0;
-    const isLowStock = item.quantity > 0 && item.quantity <= (item.minThreshold || 6);
-    const uomDisplay = (item.uom || 'pcs').toUpperCase();
+      const inCart = cartMap.get(item.id);
+      // Zero OR negative stock is out of stock — never render a negative count.
+      const isOutOfStock = item.quantity <= 0;
+      const isLowStock = item.quantity > 0 && item.quantity <= (item.minThreshold || 6);
+      const uomDisplay = (item.uom || 'pcs').toUpperCase();
 
-    // ── Workspace / Product-group awareness ─────────────────────────────
-    const productGroup = (item.productGroup || item.product_group || item.entity || '').toUpperCase();
-    const isExclusive = productGroup === 'EXCLUSIVE';
-    const wsChipConfig = {
-      RESTAURANT: { label: 'Restaurant', color: '#4BDCA1', bg: 'rgba(75,220,161,0.14)', border: 'rgba(75,220,161,0.35)', icon: 'restaurant' },
-      BAR_GRILL: { label: 'Bar & Grill', color: '#FFB703', bg: 'rgba(255,184,3,0.14)', border: 'rgba(255,184,3,0.35)', icon: 'local_bar' },
-      EXCLUSIVE: { label: 'Exclusive', color: '#EF4444', bg: 'rgba(239,68,68,0.14)', border: 'rgba(239,68,68,0.35)', icon: 'stars' },
-    };
-    const wsChip = wsChipConfig[productGroup];
+      // ── Workspace / Product-group awareness ─────────────────────────────
+      const productGroup = (item.productGroup || item.product_group || item.entity || '').toUpperCase();
+      const isExclusive = productGroup === 'EXCLUSIVE';
+      const wsChipConfig = {
+        RESTAURANT: { label: 'Restaurant', color: '#4BDCA1', bg: 'rgba(75,220,161,0.14)', border: 'rgba(75,220,161,0.35)', icon: 'restaurant' },
+        BAR_GRILL: { label: 'Bar & Grill', color: '#FFB703', bg: 'rgba(255,184,3,0.14)', border: 'rgba(255,184,3,0.35)', icon: 'local_bar' },
+        EXCLUSIVE: { label: 'Exclusive', color: '#EF4444', bg: 'rgba(239,68,68,0.14)', border: 'rgba(239,68,68,0.35)', icon: 'stars' },
+      };
+      const wsChip = wsChipConfig[productGroup];
 
-    return `${divider}
-      <div class="card ${inCart ? 'card--active' : ''}" data-item-id="${item.id}" style="display:flex; flex-direction:column; gap:12px; position:relative; ${isOutOfStock ? 'opacity:0.5; filter:grayscale(0.8);' : ''}">
+      return `${divider}
+      <div class="card pos-item-card ${inCart ? 'card--active' : ''}" data-item-id="${item.id}" style="display:flex; flex-direction:column; gap:12px; position:relative; min-width:0; width:100%; max-width:100%; overflow:hidden; box-sizing:border-box; ${isOutOfStock ? 'opacity:0.5; filter:grayscale(0.8);' : ''}">
         
         <!-- Product Thumbnail & Badges -->
-        <div style="height:120px; border-radius:8px; overflow:hidden; position:relative; background:var(--color-surface-container-high);">
+        <div class="pos-item-thumb">
           <img src="${resolveItemImage(item.image, item.name)}" ${imgErrorHandler(item.name)} loading="lazy" decoding="async" style="width:100%;height:100%;object-fit:cover;" />
           
           <!-- Out of Stock Badge Overlay -->
@@ -1376,20 +1396,20 @@ function renderGrid(el) {
         </div>
 
         <!-- Details -->
-        <div>
-          <div class="text-body-sm" style="font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${item.name}</div>
+        <div class="pos-item-details" style="min-width:0; width:100%; max-width:100%; overflow:hidden;">
+          <div class="text-body-sm pos-item-title" style="font-weight:600;">${item.name}</div>
           ${wsChip && (activeCategory === 'All Items' || searchQuery) ? `
             <div style="margin-top:3px;">
-              <span class="ws-scope-pill ${productGroup === 'RESTAURANT' ? 'ws-scope-pill--restaurant' : (productGroup === 'BAR_GRILL' ? 'ws-scope-pill--bar' : '')}" style="display:inline-flex; align-items:center; gap:3px; padding:1px 6px; border-radius:3px; font-size:9px; font-weight:700; letter-spacing:0.04em; text-transform:uppercase; background:${wsChip.bg}; color:${wsChip.color}; border:1px solid ${wsChip.border};">
+              <span class="ws-scope-pill ${productGroup === 'RESTAURANT' ? 'ws-scope-pill--restaurant' : (productGroup === 'BAR_GRILL' ? 'ws-scope-pill--bar' : '')}" style="display:inline-flex; align-items:center; gap:3px; padding:1px 6px; border-radius:3px; font-size:9px; font-weight:700; letter-spacing:0.04em; text-transform:uppercase; background:${wsChip.bg}; color:${wsChip.color}; border:1px solid ${wsChip.border}; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
                 <span class="material-symbols-outlined" style="font-size:10px;">${wsChip.icon}</span>${wsChip.label}
               </span>
             </div>
           ` : ''}
-          <div class="text-price text-primary mt-1">${formatCurrency(item.sellingPrice || item.price || 0)}</div>
+          <div class="text-price text-primary mt-1 pos-item-price">${formatCurrency(item.sellingPrice || item.price || 0)}</div>
         </div>
 
         <!-- Add Button / Qty Stepper -->
-        <div style="margin-top:auto;" class="card-bottom-actions">
+        <div style="margin-top:auto; min-width:0; width:100%;" class="card-bottom-actions">
           <button class="btn btn-secondary btn-full pos-out-btn" disabled style="display:${isOutOfStock ? 'block' : 'none'}; opacity:0.4; cursor:not-allowed; font-size:13px;">Add to Order</button>
           <div class="qty-counter" style="width:100%; justify-content:space-between; display:${(!isOutOfStock && inCart) ? 'flex' : 'none'};">
              <button class="qty-counter__btn qty-counter__btn--minus pos-dec-btn" data-id="${item.id}">-</button>
@@ -1400,7 +1420,7 @@ function renderGrid(el) {
         </div>
       </div>
     `;
-  }).join('');
+    }).join('');
   }
 }
 
@@ -1701,12 +1721,12 @@ function renderCart(targetEl) {
 
 function renderOrderTypeToggle() {
   const currentOrderType = posStore.getOrderType();
-  const isWalkIn     = currentOrderType === 'WALK_IN';
-  const isDelivery   = currentOrderType === 'DELIVERY';
-  const isDineIn     = !isWalkIn && !isDelivery;
-  const isEditing    = !!posStore.state.editingOrderId;
+  const isWalkIn = currentOrderType === 'WALK_IN';
+  const isDelivery = currentOrderType === 'DELIVERY';
+  const isDineIn = !isWalkIn && !isDelivery;
+  const isEditing = !!posStore.state.editingOrderId;
   const disabledAttr = isEditing ? 'disabled' : '';
-  const cursorStyle  = isEditing ? 'cursor:not-allowed;' : 'cursor:pointer;';
+  const cursorStyle = isEditing ? 'cursor:not-allowed;' : 'cursor:pointer;';
   const opacityStyle = isEditing ? 'opacity:0.5;' : '';
 
   const btnStyle = (active, color = '#FFB703') => `
@@ -1742,23 +1762,69 @@ function openExtraChargesModal(el) {
   if (!modal) return;
   const curTbl = posStore.getCurrentTable();
   const presetsContainer = modal.querySelector('#pos-charges-presets-list');
+  const presetSelect = modal.querySelector('#pos-charges-preset-select');
   const activeContainer = modal.querySelector('#pos-active-charges-list');
-  const cfg = (typeof settingsStore.getExtraChargesConfig === 'function')
-    ? settingsStore.getExtraChargesConfig()
-    : { presets: [] };
+
+  function getModalPresets() {
+    if (typeof settingsStore.getQuickAddChargePresets === 'function') {
+      return settingsStore.getQuickAddChargePresets() || [];
+    }
+    if (typeof settingsStore.getExtraChargesConfig === 'function') {
+      return settingsStore.getExtraChargesConfig()?.presets || [];
+    }
+    return [];
+  }
+
+  function togglePresetCharge(preset) {
+    if (!preset || !preset.name) return;
+    const charges = posStore.getExtraCharges(curTbl);
+    const exists = charges.find(c => String(c.name || '').toLowerCase() === String(preset.name).toLowerCase());
+    if (exists) {
+      posStore.removeExtraCharge(curTbl, exists.id);
+    } else {
+      posStore.addExtraCharge(curTbl, {
+        id: preset.id || `charge_${Date.now()}`,
+        name: preset.name,
+        type: preset.type || 'fixed',
+        amount: Number(preset.amount) || 0
+      });
+    }
+    renderModalContent();
+    renderCart(el);
+  }
 
   function renderModalContent() {
     const currentCharges = posStore.getExtraCharges(curTbl);
+    const presets = getModalPresets();
+
+    if (presetSelect) {
+      if (presets.length > 0) {
+        presetSelect.style.display = 'block';
+        presetSelect.innerHTML = `<option value="">Select a delivery / charge preset to quick-add...</option>` +
+          presets.map((p, idx) => {
+            const isApplied = currentCharges.some(c => String(c.name || '').toLowerCase() === String(p.name || '').toLowerCase());
+            const label = p.type === 'percent' ? `${p.name} (${p.amount}%)` : `${p.name} (${formatCurrency(p.amount)})`;
+            return `<option value="${idx}">${isApplied ? '✓ ' : '+ '}${escapeHtml(label)}${isApplied ? ' — Applied (select to remove)' : ''}</option>`;
+          }).join('');
+        presetSelect.onchange = () => {
+          const idx = parseInt(presetSelect.value, 10);
+          presetSelect.value = '';
+          if (!isNaN(idx) && presets[idx]) togglePresetCharge(presets[idx]);
+        };
+      } else {
+        presetSelect.style.display = 'none';
+      }
+    }
 
     // 1. Render Preset Chips
     if (presetsContainer) {
-      if (cfg.presets && cfg.presets.length > 0) {
-        presetsContainer.innerHTML = cfg.presets.map(p => {
-          const isApplied = currentCharges.some(c => c.name.toLowerCase() === p.name.toLowerCase());
+      if (presets.length > 0) {
+        presetsContainer.innerHTML = presets.map((p, idx) => {
+          const isApplied = currentCharges.some(c => String(c.name || '').toLowerCase() === String(p.name || '').toLowerCase());
           const icon = p.icon || (p.type === 'percent' ? '🧾' : (p.name.toLowerCase().includes('delivery') ? '🛵' : '📦'));
           const label = p.type === 'percent' ? `${p.name} (${p.amount}%)` : `${p.name} (${formatCurrency(p.amount)})`;
           return `
-            <button class="chip pos-preset-charge-btn" data-id="${p.id}" data-name="${escapeHtml(p.name)}" data-type="${p.type || 'fixed'}" data-amount="${p.amount}"
+            <button class="chip pos-preset-charge-btn" data-preset-idx="${idx}"
               style="cursor:pointer; font-weight:700; font-size:12px; padding:6px 12px; border-radius:20px; transition:all 0.15s; display:flex; align-items:center; gap:6px;
                      background:${isApplied ? '#4ACF8E' : 'var(--color-surface-container-high)'};
                      color:${isApplied ? '#043A2B' : 'var(--color-on-surface)'};
@@ -1772,19 +1838,8 @@ function openExtraChargesModal(el) {
 
         presetsContainer.querySelectorAll('.pos-preset-charge-btn').forEach(btn => {
           btn.onclick = () => {
-            const id = btn.dataset.id;
-            const name = btn.dataset.name;
-            const type = btn.dataset.type;
-            const amount = Number(btn.dataset.amount) || 0;
-            const charges = posStore.getExtraCharges(curTbl);
-            const exists = charges.find(c => c.name.toLowerCase() === name.toLowerCase());
-            if (exists) {
-              posStore.removeExtraCharge(curTbl, exists.id);
-            } else {
-              posStore.addExtraCharge(curTbl, { id, name, type, amount });
-            }
-            renderModalContent();
-            renderCart(el);
+            const p = presets[parseInt(btn.dataset.presetIdx, 10)];
+            if (p) togglePresetCharge(p);
           };
         });
       } else {
@@ -1888,11 +1943,11 @@ function bindFooterEvents(footer, el) {
         if (!isAlreadyWalkIn) {
           let uniqueId = typeof posStore.getActiveWalkInKey === 'function' ? posStore.getActiveWalkInKey() : null;
           if (!uniqueId) {
-             uniqueId = `Walk-in-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 1000)}`;
-             if (typeof posStore.getActiveWalkInKey === 'function') {
-                posStore.state.activeWalkInKey = uniqueId;
-                posStore._save();
-             }
+            uniqueId = `Walk-in-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 1000)}`;
+            if (typeof posStore.getActiveWalkInKey === 'function') {
+              posStore.state.activeWalkInKey = uniqueId;
+              posStore._save();
+            }
           }
           switchAndKeepCart(uniqueId);
         } else if (currentCart.length > 0 && posStore.getCurrentCart().length === 0) {
@@ -2098,16 +2153,16 @@ function getDisplayTableName(tableId, fallbackName) {
   if (window.tableStore) {
     let tbl = tableStore.getTableById(s);
     if (!tbl) {
-      const n = parseInt(s.replace(/^tbl_0*/,''), 10);
+      const n = parseInt(s.replace(/^tbl_0*/, ''), 10);
       if (!isNaN(n)) {
-        tbl = tableStore.getTableById(`tbl_${String(n).padStart(2,'0')}`) || tableStore.getTableByNumber(n);
+        tbl = tableStore.getTableById(`tbl_${String(n).padStart(2, '0')}`) || tableStore.getTableByNumber(n);
       }
     }
-    if (tbl) return `Table ${String(tbl.tableNumber).padStart(2,'0')}`;
+    if (tbl) return `Table ${String(tbl.tableNumber).padStart(2, '0')}`;
   }
   // Numeric fallback: "03" → "Table 03", "3" → "Table 03"
-  const n = parseInt(s.replace(/^tbl_0*/,''), 10);
-  if (!isNaN(n)) return `Table ${String(n).padStart(2,'0')}`;
+  const n = parseInt(s.replace(/^tbl_0*/, ''), 10);
+  if (!isNaN(n)) return `Table ${String(n).padStart(2, '0')}`;
   // Last resort — if it's a raw UUID or anything unknown, just label it as Unknown Table
   return fallbackName || 'Table';
 }
@@ -2183,7 +2238,7 @@ function renderPendingBillsModal(el) {
     const isCurrent = groupKey === curTableRaw ||
       group.tableKeys.has(curTableRaw) ||
       group.tabs.some(t => String(t.table || '').trim().toUpperCase() === curTableRaw);
-    
+
     return `
       <div style="margin-bottom: 24px;">
         <h4 style="font-size: 16px; font-weight: 800; color: var(--color-on-surface); margin-bottom: 12px; padding-bottom: 8px; border-bottom: 2px solid var(--color-surface-container-high);">
@@ -2191,33 +2246,33 @@ function renderPendingBillsModal(el) {
         </h4>
         <div style="display: flex; flex-direction: column; gap: 12px;">
           ${group.tabs.map(tab => {
-            const items = Array.isArray(tab.cart) ? tab.cart : [];
-            let itemsListHtml = items.map(c => `
+      const items = Array.isArray(tab.cart) ? tab.cart : [];
+      let itemsListHtml = items.map(c => `
                 <div style="display:flex; justify-content:space-between; margin-bottom:4px; font-size:13px;">
                   <span>${c.qty || 1}x ${c.item?.name || c.name || 'Item'}</span>
                   <span style="font-weight:600;">${formatCurrency((c.item?.sellingPrice || 0) * (c.qty || 1))}</span>
                 </div>
               `).join('');
 
-            const extraCharges = Array.isArray(tab.extraCharges) ? tab.extraCharges : [];
-            if (extraCharges.length > 0) {
-              itemsListHtml += extraCharges.map(ec => `
+      const extraCharges = Array.isArray(tab.extraCharges) ? tab.extraCharges : [];
+      if (extraCharges.length > 0) {
+        itemsListHtml += extraCharges.map(ec => `
                 <div style="display:flex; justify-content:space-between; margin-bottom:4px; font-size:12px; color:var(--color-primary, #4BDCA1); opacity:0.9;">
                   <span>+ ${ec.name || 'Extra Charge'}</span>
                   <span style="font-weight:600;">${formatCurrency(Number(ec.amount) || 0)}</span>
                 </div>
               `).join('');
-            }
+      }
 
-            const scrollableItems = `
+      const scrollableItems = `
                 <div style="max-height: 120px; overflow-y: auto; padding-right: 8px; margin: 12px 0; border-top: 1px solid var(--color-surface-container-high); border-bottom: 1px solid var(--color-surface-container-high); padding-top: 8px; padding-bottom: 8px;">
                     ${itemsListHtml || '<div style="color:var(--color-on-surface-variant); font-size:13px; font-style:italic;">No items</div>'}
                 </div>
               `;
 
-            const isPaid = !!tab.isPaid;
-            const isWhatsApp = String(tab.source || '').toUpperCase().includes('WHATSAPP');
-            return `
+      const isPaid = !!tab.isPaid;
+      const isWhatsApp = String(tab.source || '').toUpperCase().includes('WHATSAPP');
+      return `
               <div class="card" style="background:var(--color-surface); border:1px solid ${isCurrent ? '#4BDCA1' : 'var(--color-surface-container-high)'}; border-radius:12px; padding:16px; display:flex; justify-content:space-between; align-items:flex-start; gap:14px; width:100%;">
                 <div style="flex:1;">
                   <div style="display:flex; align-items:center; gap:8px; margin-bottom:6px; flex-wrap:wrap;">
@@ -2232,7 +2287,7 @@ function renderPendingBillsModal(el) {
                     <span>Server: ${tab.waiter || 'Staff'}</span>
                     <span style="display:flex; align-items:center; gap:4px;">
                       <span class="material-symbols-outlined" style="font-size:14px;">schedule</span> 
-                      ${tab.openedAt ? new Date(tab.openedAt).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit'}) : ''} 
+                      ${tab.openedAt ? new Date(tab.openedAt).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : ''} 
                       (${tab.openedAt ? Math.max(1, Math.round((Date.now() - tab.openedAt) / (60 * 1000))) : 0}m ago)
                     </span>
                   </div>
@@ -2262,7 +2317,7 @@ function renderPendingBillsModal(el) {
                 </div>
               </div>
             `;
-          }).join('')}
+    }).join('')}
         </div>
       </div>
     `;
@@ -2363,15 +2418,64 @@ function bindEvents(el) {
   if (posFocusInHandler) el.removeEventListener('focusin', posFocusInHandler);
   if (posChangeHandler) el.removeEventListener('change', posChangeHandler);
   if (posKeyDownHandler) el.removeEventListener('keydown', posKeyDownHandler);
+  if (posInputHandler) el.removeEventListener('input', posInputHandler);
 
   // Category switching
   posClickHandler = (e) => {
+    const inlineSearchBtn = e.target.closest('#pos-inline-search-btn');
+    if (inlineSearchBtn) {
+      e.stopPropagation();
+      const bar = el.querySelector('#pos-inline-search-bar');
+      const input = el.querySelector('#pos-inline-search-input');
+      if (bar) {
+        const willOpen = bar.style.display === 'none';
+        bar.style.display = willOpen ? 'flex' : 'none';
+        inlineSearchBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+        inlineSearchBtn.style.background = willOpen ? 'var(--color-primary-container)' : 'var(--color-surface-container)';
+        inlineSearchBtn.style.color = willOpen ? 'var(--color-on-primary-fixed)' : 'var(--color-on-surface)';
+        if (willOpen && input) {
+          setTimeout(() => input.focus(), 30);
+        } else if (!willOpen) {
+          if (input) input.value = '';
+          const topSearch = document.getElementById('top-search-input');
+          if (topSearch) topSearch.value = '';
+          setGridSearch('', el);
+        }
+      }
+      return;
+    }
+
+    const inlineCloseBtn = e.target.closest('#pos-inline-search-close');
+    if (inlineCloseBtn) {
+      e.stopPropagation();
+      const bar = el.querySelector('#pos-inline-search-bar');
+      const input = el.querySelector('#pos-inline-search-input');
+      const toggleBtn = el.querySelector('#pos-inline-search-btn');
+      if (input) input.value = '';
+      if (bar) bar.style.display = 'none';
+      if (toggleBtn) {
+        toggleBtn.setAttribute('aria-expanded', 'false');
+        toggleBtn.style.background = 'var(--color-surface-container)';
+        toggleBtn.style.color = 'var(--color-on-surface)';
+      }
+      const topSearch = document.getElementById('top-search-input');
+      if (topSearch) topSearch.value = '';
+      setGridSearch('', el);
+      return;
+    }
+
     const qtyInput = e.target.closest('.pos-qty-input, .pos-cart-qty-input');
     if (qtyInput) return;
     const catBtn = e.target.closest('.pos-cat-btn');
     if (catBtn) {
       activeCategory = catBtn.dataset.cat;
-      try { safeSetStorage('rms_pos_active_category', activeCategory); } catch (_) {}
+      searchQuery = '';
+      const inlineInput = el.querySelector('#pos-inline-search-input');
+      if (inlineInput) inlineInput.value = '';
+      const topSearch = document.getElementById('top-search-input');
+      if (topSearch) topSearch.value = '';
+      try { safeSetStorage('rms_pos_active_category', activeCategory); } catch (_) { }
+      try { sessionStorage.setItem('rms_pos_active_category', activeCategory); } catch (_) { }
       el.querySelectorAll('.pos-cat-btn').forEach(b => {
         b.classList.remove('card--active');
         const lbl = b.querySelector('.pos-cat-label');
@@ -2392,7 +2496,7 @@ function bindEvents(el) {
       if (mode && catalogViewMode !== mode) {
         catalogViewMode = mode;
         safeSetStorage('rms_catalog_view', mode);
-        
+
         // Update view toggle button styles explicitly 
         el.querySelectorAll('.btn-view-toggle').forEach(b => {
           if (b.dataset.view === mode) {
@@ -2405,7 +2509,7 @@ function bindEvents(el) {
             b.style.color = 'var(--color-on-surface-variant)';
           }
         });
-        
+
         renderGrid(el);
       }
       return;
@@ -2467,7 +2571,7 @@ function bindEvents(el) {
         }
         return;
       }
-      
+
       // Pass the LIVE inventory record — the cart copy can go stale after another
       // terminal sells units, and addToCart enforces the current stock limit itself.
       posStore.addToCart(liveItem);
@@ -2544,7 +2648,7 @@ function bindEvents(el) {
         try {
           input.select();
         } catch (_) {
-          try { input.setSelectionRange(0, input.value.length); } catch (_) {}
+          try { input.setSelectionRange(0, input.value.length); } catch (_) { }
         }
       }, 30);
     }
@@ -2560,8 +2664,31 @@ function bindEvents(el) {
   };
   el.addEventListener('change', posChangeHandler);
 
-  // Keyboard navigation for quantity inputs (Enter commits & blurs; Escape cancels)
+  // Keyboard navigation for quantity inputs & POS inline search
   posKeyDownHandler = (e) => {
+    const searchEl = e.target.closest('#pos-inline-search-input');
+    if (searchEl) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        searchEl.value = '';
+        const bar = el.querySelector('#pos-inline-search-bar');
+        const btn = el.querySelector('#pos-inline-search-btn');
+        if (bar) bar.style.display = 'none';
+        if (btn) {
+          btn.setAttribute('aria-expanded', 'false');
+          btn.style.background = 'var(--color-surface-container)';
+          btn.style.color = 'var(--color-on-surface)';
+        }
+        setGridSearch('', el);
+        searchEl.blur();
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        setGridSearch(searchEl.value || '', el);
+        searchEl.blur();
+      }
+      return;
+    }
+
     const input = e.target.closest('.pos-qty-input, .pos-cart-qty-input');
     if (!input) return;
 
@@ -2578,6 +2705,24 @@ function bindEvents(el) {
     }
   };
   el.addEventListener('keydown', posKeyDownHandler);
+
+  // Live filter menu grid from POS inline item search
+  posInputHandler = (e) => {
+    const searchEl = e.target.closest('#pos-inline-search-input');
+    if (!searchEl) return;
+    const rawVal = searchEl.value || '';
+    const topSearch = document.getElementById('top-search-input');
+    if (topSearch && topSearch.value !== rawVal) {
+      topSearch.value = rawVal;
+    }
+    clearTimeout(_searchDebounceTimer);
+    if (!rawVal.trim()) {
+      setGridSearch('', el);
+      return;
+    }
+    _searchDebounceTimer = setTimeout(() => setGridSearch(rawVal, el), 140);
+  };
+  el.addEventListener('input', posInputHandler);
 
   // Hold Active Order Button
   el.querySelector('#btn-hold-active-order').addEventListener('click', () => {
@@ -2614,7 +2759,7 @@ function bindEvents(el) {
     `;
 
     document.body.appendChild(modal);
-    
+
     // Auto focus the input so they can just type
     setTimeout(() => {
       const input = modal.querySelector('#hold-order-name');
@@ -2756,7 +2901,7 @@ function bindEvents(el) {
         const discountModal = el.querySelector('#pos-discount-modal');
         const listContainer = el.querySelector('#pos-discount-items-container');
         const currentCart = posStore.getCurrentCart();
-        
+
         if (listContainer) {
           listContainer.innerHTML = currentCart.map((c, i) => `
             <div style="display:flex; justify-content:space-between; align-items:center; background:var(--color-surface-container); border:1px solid var(--color-surface-container-high); padding:10px 12px; border-radius:8px;">
@@ -2774,7 +2919,7 @@ function bindEvents(el) {
             listContainer.innerHTML = `<div style="text-align:center; font-size:12px; color:var(--color-on-surface-variant); padding:20px;">Cart is empty</div>`;
           }
         }
-        
+
         if (discountModal) discountModal.style.display = 'flex';
       } else if (action === 'calculator') {
         openChangeCalculator();
@@ -2861,7 +3006,7 @@ function bindEvents(el) {
       const inputs = el.querySelectorAll('.pos-item-discount-input');
       const currentCart = posStore.getCurrentCart();
       let totalDiscountApplied = 0;
-      
+
       inputs.forEach(input => {
         const idx = parseInt(input.dataset.index, 10);
         const val = parseFloat(input.value) || 0;
@@ -2870,7 +3015,7 @@ function bindEvents(el) {
           totalDiscountApplied += val;
         }
       });
-      
+
       el.querySelector('#pos-discount-modal').style.display = 'none';
       if (totalDiscountApplied > 0) {
         showToast(`Item discounts applied!`, 'success');
@@ -3008,6 +3153,8 @@ function bindEvents(el) {
             price: c.item?.sellingPrice || c.item?.price || 0
           })),
           extraCharges: tab.extraCharges || [],
+          extraChargesTotal: tab.extraChargesTotal || 0,
+          discountAmount: tab.discountAmount || 0,
           subtotal: tab.subtotal || items.reduce((s, c) => s + ((c.item?.sellingPrice || 0) * (c.qty || 1)), 0),
           tax: tab.tax || 0,
           total,
@@ -3176,7 +3323,7 @@ function bindEvents(el) {
     if (grid) {
       const ws = (typeof getWorkspaceId === 'function') ? getWorkspaceId() : null;
       let allTables = ws ? tableStore.getTablesForWorkspace(ws) : tableStore.getTables();
-      
+
       allTables = allTables.filter(t => t.status === 'AVAILABLE' && !String(t.id).startsWith('temp-'));
       const dynamicTables = allTables.map(t => {
         const numStr = String(t.tableNumber);
@@ -3184,7 +3331,7 @@ function bindEvents(el) {
       });
       const tablesList = [...dynamicTables, 'Takeout'];
       const curTable = posStore.getCurrentTable();
-      
+
       grid.innerHTML = tablesList.map(t => {
         const isSelected = t === curTable;
         return `
@@ -3226,7 +3373,7 @@ function bindEvents(el) {
       renderCart(el);
       updateTableInfo(el);
       updateOrderTypeBadge(el);
-      try { ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: newTbl, items: posStore.getCurrentCart() } }); } catch(err) {}
+      try { ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: newTbl, items: posStore.getCurrentCart() } }); } catch (err) { }
     });
   }
 
@@ -3321,35 +3468,35 @@ function bindEvents(el) {
     clockoutBtn.addEventListener('click', async (e) => {
       const activeServer = posStore.getServer();
       const blockers = posStore.getLogoutBlockers();
-      
+
       const isCashManager = staffStore.isCashHandler(activeServer.id);
-      
+
       if (isCashManager) {
         // Check if last clocked-in cash handler (in this workspace)
         const clockedIn = staffStore.getState().clockedInStaff || {};
         const activeCashHandlers = Object.entries(clockedIn)
-            .filter(([id, data]) => !data.clockOutTime && data.status !== 'CLOSED')
-            .filter(([id]) => staffStore.isCashHandler(id))
-            .map(([id]) => id);
-            
+          .filter(([id, data]) => !data.clockOutTime && data.status !== 'CLOSED')
+          .filter(([id]) => staffStore.isCashHandler(id))
+          .map(([id]) => id);
+
         if (activeCashHandlers.length <= 1 && activeCashHandlers.includes(activeServer.id)) {
-            // Only force the Z-Report while one is actually owed. Once Audit & Close
-            // has been submitted there are no unreported sales, so they may log out
-            // and finish with the fingerprint scanner.
-            if (auditStore.hasUnreportedSales()) {
-                showToast("You are the last Z-Report Manager on duty. You must use 'Audit & Close (Z-Report)' to submit the Z-Report and end your shift.", "error");
-                return;
-            }
-            // Z-Report is done: make sure the server actually has it, because it
-            // refuses the fingerprint clock-out until it does.
-            const stillUnsynced = await auditStore.retryUnsyncedZReports();
-            if (stillUnsynced > 0) {
-                showToast("Your Z-Report has not reached the server yet. Check the connection and try again.", "error");
-                return;
-            }
+          // Only force the Z-Report while one is actually owed. Once Audit & Close
+          // has been submitted there are no unreported sales, so they may log out
+          // and finish with the fingerprint scanner.
+          if (auditStore.hasUnreportedSales()) {
+            showToast("You are the last Z-Report Manager on duty. You must use 'Audit & Close (Z-Report)' to submit the Z-Report and end your shift.", "error");
+            return;
+          }
+          // Z-Report is done: make sure the server actually has it, because it
+          // refuses the fingerprint clock-out until it does.
+          const stillUnsynced = await auditStore.retryUnsyncedZReports();
+          if (stillUnsynced > 0) {
+            showToast("Your Z-Report has not reached the server yet. Check the connection and try again.", "error");
+            return;
+          }
         }
       }
-      
+
       const totalPending = blockers.pendingCount + blockers.heldCount;
       if (totalPending > 0) {
         if (!await showConfirm(`shea you no go clear those bills first? You have ${totalPending} pending/held orders. If you log out now, they will remain active for the rest of the team.`, e.currentTarget, { okLabel: 'I go run am later', cancelLabel: 'Cancel' })) {
@@ -3360,7 +3507,7 @@ function bindEvents(el) {
           return;
         }
       }
-      
+
       // The "Log Out" button on POS just locks the session, but we do NOT clock them out 
       // of attendance because attendance uses fingerprint. We just clear the active server.
       // However, we still need to clear their local session summary.
@@ -3380,7 +3527,7 @@ function bindEvents(el) {
       serverModal.style.display = 'none';
       const activeServer = posStore.getServer();
       const isCashManager = staffStore.isCashHandler(activeServer?.id);
-      
+
       openCashDrawerAuditModal({
         mode: isCashManager ? 'Z_REPORT' : 'X_REPORT',
         onComplete: async (zReport) => {
@@ -3398,7 +3545,7 @@ function bindEvents(el) {
   const floatModal = el.querySelector('#pos-float-modal');
   const floatInput = el.querySelector('#pos-float-input');
   const waitModal = el.querySelector('#pos-float-wait-modal');
-  
+
   if (setFloatBtn && floatModal && floatInput) {
     // When true the float modal cannot be dismissed: the cash handler must enter
     // the opening float (0 is allowed) before using the register.
@@ -3471,10 +3618,10 @@ function bindEvents(el) {
         floatMandatory = false;
         if (floatModal) floatModal.style.display = 'none';
         if (waitModal) waitModal.style.display = 'none';
-        
+
         // Also update the button text if server modal is reopened
         if (setFloatBtn) {
-           setFloatBtn.innerHTML = `<span class="material-symbols-outlined" style="font-size:15px;">payments</span> Set Opening Float (Current: ${formatCurrency(num)})`;
+          setFloatBtn.innerHTML = `<span class="material-symbols-outlined" style="font-size:15px;">payments</span> Set Opening Float (Current: ${formatCurrency(num)})`;
         }
         renderCart(el);
       } else {
@@ -3530,13 +3677,61 @@ function initCartResizer(el) {
   const cartPanel = el.querySelector('#pos-cart-panel');
   if (!resizer || !cartPanel) return;
 
-  // Immediately apply the saved cart width to DOM and root
-  const currentSavedWidth = getSavedCartWidth();
-  cartPanel.style.width = `${currentSavedWidth}px`;
-  cartPanel.style.flex = `0 0 ${currentSavedWidth}px`;
-  if (document.documentElement) {
-    document.documentElement.style.setProperty('--pos-cart-width', `${currentSavedWidth}px`);
-  }
+  const splitPane = el.querySelector('#pos-split-pane') || cartPanel.closest('.split-pane');
+  const MIN_LEFT_PANE_WIDTH = 240;
+
+  const getZoomFactor = () => {
+    const ref = splitPane || cartPanel;
+    if (ref && ref.clientWidth > 0) {
+      const z = ref.getBoundingClientRect().width / ref.clientWidth;
+      if (z > 0.25 && z < 4) return z;
+    }
+    return 1;
+  };
+
+  const isSideBySideMode = () => {
+    if (!splitPane || !document.body.contains(cartPanel)) return false;
+    const cs = window.getComputedStyle(cartPanel);
+    return cs.position !== 'fixed' && window.getComputedStyle(splitPane).flexDirection === 'row';
+  };
+
+  const getCartBounds = () => {
+    const paneCssWidth = splitPane && splitPane.clientWidth > 0
+      ? splitPane.clientWidth
+      : Math.floor(window.innerWidth / getZoomFactor());
+    const maxByLeftSpace = Math.max(200, paneCssWidth - MIN_LEFT_PANE_WIDTH);
+    const maxByRatio = Math.floor(paneCssWidth * 0.68);
+    const maxAllowed = Math.min(MAX_CART_WIDTH, maxByLeftSpace, maxByRatio);
+    const minAllowed = Math.min(MIN_CART_WIDTH, maxAllowed);
+    return { minAllowed, maxAllowed };
+  };
+
+  const syncCartLayoutWidth = () => {
+    if (!isSideBySideMode()) {
+      cartPanel.style.width = '';
+      cartPanel.style.flex = '';
+      if (document.documentElement) {
+        document.documentElement.style.removeProperty('--pos-cart-width');
+      }
+      return;
+    }
+    const { minAllowed, maxAllowed } = getCartBounds();
+    const clamped = Math.min(Math.max(getSavedCartWidth(), minAllowed), maxAllowed);
+    cartPanel.style.width = `${clamped}px`;
+    cartPanel.style.flex = `0 0 ${clamped}px`;
+    document.documentElement.style.setProperty('--pos-cart-width', `${clamped}px`);
+  };
+
+  // Immediately apply clamped width on mount & re-clamp on viewport/orientation resize
+  syncCartLayoutWidth();
+  const onViewportResize = () => {
+    if (!document.body.contains(cartPanel)) {
+      window.removeEventListener('resize', onViewportResize);
+      return;
+    }
+    syncCartLayoutWidth();
+  };
+  window.addEventListener('resize', onViewportResize);
 
   let isDragging = false;
   let startX = 0;
@@ -3557,15 +3752,16 @@ function initCartResizer(el) {
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem(STORAGE_CART_WIDTH_KEY, String(finalWidth));
       }
-    } catch (_) {}
+    } catch (_) { }
     return finalWidth;
   };
 
   const onDragMove = (clientX) => {
-    if (!isDragging) return;
-    const deltaX = startX - clientX;
-    const maxAllowedWidth = Math.min(MAX_CART_WIDTH, Math.floor(window.innerWidth * 0.75));
-    const newWidth = Math.min(Math.max(startWidth + deltaX, MIN_CART_WIDTH), maxAllowedWidth);
+    if (!isDragging || !isSideBySideMode()) return;
+    const zoom = getZoomFactor();
+    const deltaX = (startX - clientX) / zoom;
+    const { minAllowed, maxAllowed } = getCartBounds();
+    const newWidth = Math.min(Math.max(startWidth + deltaX, minAllowed), maxAllowed);
     lastDragWidth = persistWidth(newWidth); // always store what we actually rendered
     hasMoved = true;
   };
@@ -3601,15 +3797,16 @@ function initCartResizer(el) {
     if (typeof window !== 'undefined') window.__rmsActiveDragOrResize = false;
 
     if (activePointerId !== null && resizer.releasePointerCapture) {
-      try { resizer.releasePointerCapture(activePointerId); } catch (_) {}
+      try { resizer.releasePointerCapture(activePointerId); } catch (_) { }
     }
     activePointerId = null;
     cleanupListeners();
 
     // Prefer lastDragWidth (set during move), then panel's actual rendered width.
     // NEVER fall back to startWidth – that would silently undo the drag.
+    const zoom = getZoomFactor();
     const saveWidth = hasMoved ? lastDragWidth
-      : (cartPanel.getBoundingClientRect().width || currentSavedWidth);
+      : (cartPanel.offsetWidth || (cartPanel.getBoundingClientRect().width / zoom) || getSavedCartWidth());
     persistWidth(saveWidth);
     hasMoved = false;
   };
@@ -3629,7 +3826,7 @@ function initCartResizer(el) {
     document.body.classList.remove('pos-resizing');
     if (typeof window !== 'undefined') window.__rmsActiveDragOrResize = false;
     if (activePointerId !== null && resizer.releasePointerCapture) {
-      try { resizer.releasePointerCapture(activePointerId); } catch (_) {}
+      try { resizer.releasePointerCapture(activePointerId); } catch (_) { }
     }
     activePointerId = null;
     cleanupListeners();
@@ -3638,7 +3835,7 @@ function initCartResizer(el) {
       persistWidth(lastDragWidth);
     } else {
       // No real movement – cancel silently, restore visual state
-      persistWidth(currentSavedWidth);
+      syncCartLayoutWidth();
     }
     hasMoved = false;
   };
@@ -3652,14 +3849,14 @@ function initCartResizer(el) {
     hasMoved = false;
     lastDragWidth = 0;
     startX = clientX;
-    startWidth = cartPanel.getBoundingClientRect().width || getSavedCartWidth();
+    startWidth = cartPanel.offsetWidth || getSavedCartWidth();
     activePointerId = pointerId !== undefined ? pointerId : null;
 
     resizer.classList.add('pos-cart-resizer--dragging');
     document.body.classList.add('pos-resizing');
 
     if (pointerId !== undefined && resizer.setPointerCapture) {
-      try { resizer.setPointerCapture(pointerId); } catch (_) {}
+      try { resizer.setPointerCapture(pointerId); } catch (_) { }
     }
 
     // Attach to window so drag movements and releases anywhere on screen are captured
@@ -3922,8 +4119,8 @@ async function submitOrder(el) {
     const now = Date.now();
     const previous = readRecentOrders()
       .filter(r => r.signature === signature &&
-                   r.orderType === orderType &&
-                   (now - (r.at || 0)) <= REPEAT_ORDER_WINDOW_MS)
+        r.orderType === orderType &&
+        (now - (r.at || 0)) <= REPEAT_ORDER_WINDOW_MS)
       .sort((a, b) => (b.at || 0) - (a.at || 0))[0];
 
     if (previous) {
@@ -3967,12 +4164,12 @@ async function submitOrder(el) {
   const settleData = posStore.getSettleData(currentTable);
   const existingOrderId = settleData?.orderId;
   const targetOrderId = posStore.state.editingOrderId || ((cartStatus === 'dirty' && existingOrderId) ? existingOrderId : generateShortId());
-  
+
   // Enforce locking the current table to this order if it's already editing
   if (posStore.state.editingOrderId) {
     posStore.state.editingOrderId = targetOrderId;
   }
-  
+
   const isBrandNewOrder = !posStore.state.editingOrderId && !(cartStatus === 'dirty' && existingOrderId);
   const orderNumber = 0;
 
@@ -4001,8 +4198,8 @@ async function submitOrder(el) {
     }
     if (!tObj) {
       tObj = tableStore.getTableByNumber(Number(currentTable), effectiveWs) ||
-             tableStore.getTableByNumber(String(currentTable).replace(/^0+/, ''), effectiveWs) ||
-             tableStore.getTableById(currentTable);
+        tableStore.getTableByNumber(String(currentTable).replace(/^0+/, ''), effectiveWs) ||
+        tableStore.getTableById(currentTable);
     }
     if (tObj) {
       actualTableId = tObj.id;
@@ -4029,8 +4226,8 @@ async function submitOrder(el) {
       if (isDineIn) {
         const effectiveWs = posStore.state.orderWorkspace || workspaceId || null;
         const tObj = tableStore.getTableByNumber(Number(currentTable), effectiveWs) ||
-                     tableStore.getTableByNumber(Number(String(currentTable).replace(/^0+/, '')), effectiveWs) ||
-                     tableStore.getTableById(currentTable);
+          tableStore.getTableByNumber(Number(String(currentTable).replace(/^0+/, '')), effectiveWs) ||
+          tableStore.getTableById(currentTable);
         if (tObj) return `Table ${String(tObj.tableNumber).padStart(2, '0')}`;
         const n = parseInt(currentTable, 10);
         if (!isNaN(n)) return `Table ${String(n).padStart(2, '0')}`;
@@ -4139,7 +4336,7 @@ async function submitOrder(el) {
     // Helper: show the unified reroute modal, resolve with chosen printer ID or null
     const showRerouteModal = (cause) => new Promise((resolve) => {
       console.log("showRerouteModal V3 loaded");
-      
+
       const escapeHtml = (unsafe) => {
         if (!unsafe) return '';
         return String(unsafe)
@@ -4150,10 +4347,10 @@ async function submitOrder(el) {
           .replace(/'/g, "&#039;");
       };
 
-      const modal    = el.querySelector('#pos-fallback-printer-modal');
-      const iconEl   = el.querySelector('#pos-fallback-printer-icon');
-      const titleEl  = el.querySelector('#pos-fallback-printer-title');
-      const msgEl    = el.querySelector('#pos-fallback-printer-message');
+      const modal = el.querySelector('#pos-fallback-printer-modal');
+      const iconEl = el.querySelector('#pos-fallback-printer-icon');
+      const titleEl = el.querySelector('#pos-fallback-printer-title');
+      const msgEl = el.querySelector('#pos-fallback-printer-message');
       const selectEl = el.querySelector('#pos-fallback-printer-select');
 
       // Adapt look & message based on cause
@@ -4180,7 +4377,7 @@ async function submitOrder(el) {
 
       modal.style.display = 'flex';
 
-      const cancelBtn  = el.querySelector('#btn-fallback-printer-cancel');
+      const cancelBtn = el.querySelector('#btn-fallback-printer-cancel');
       const confirmBtn = el.querySelector('#btn-fallback-printer-confirm');
 
       const cleanup = () => {
@@ -4208,13 +4405,13 @@ async function submitOrder(el) {
         workspace_id: activeWs,
         fallback_printer_id: fallbackPrinterId || '',
         items: exclusiveItems.map(c => ({
-          item_id:       c.item.id,
-          entity_id:     c.item.entity || 'RESTAURANT',
-          name:          c.item.name,
-          unit_price:    c.item.sellingPrice || c.item.price || 0,
-          quantity:      c.qty,
+          item_id: c.item.id,
+          entity_id: c.item.entity || 'RESTAURANT',
+          name: c.item.name,
+          unit_price: c.item.sellingPrice || c.item.price || 0,
+          quantity: c.qty,
           product_group: (c.item.productGroup || c.item.product_group || c.product_group || '').toUpperCase(),
-          notes:         c.notes || ''
+          notes: c.notes || ''
         }))
       };
 
@@ -4289,10 +4486,10 @@ async function submitOrder(el) {
     if (grillItems.length === 0) return false;
 
     const activeWs = getWorkspaceId();
-    
+
     // Check offline session flag
     const offlineState = settingsStore.getGrillPrinterOffline();
-    
+
     const dbPrinters = settingsStore._dbPrinters || [];
     const hasGrillMapping = dbPrinters.some(p => p.workspace_id === activeWs && p.role === 'GRILL' && p.enabled !== false);
 
@@ -4311,10 +4508,10 @@ async function submitOrder(el) {
         return String(unsafe).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
       };
 
-      const modal    = el.querySelector('#pos-fallback-printer-modal');
-      const iconEl   = el.querySelector('#pos-fallback-printer-icon');
-      const titleEl  = el.querySelector('#pos-fallback-printer-title');
-      const msgEl    = el.querySelector('#pos-fallback-printer-message');
+      const modal = el.querySelector('#pos-fallback-printer-modal');
+      const iconEl = el.querySelector('#pos-fallback-printer-icon');
+      const titleEl = el.querySelector('#pos-fallback-printer-title');
+      const msgEl = el.querySelector('#pos-fallback-printer-message');
       const selectEl = el.querySelector('#pos-fallback-printer-select');
 
       if (cause === 'unreachable') {
@@ -4337,7 +4534,7 @@ async function submitOrder(el) {
 
       modal.style.display = 'flex';
 
-      const cancelBtn  = el.querySelector('#btn-fallback-printer-cancel');
+      const cancelBtn = el.querySelector('#btn-fallback-printer-cancel');
       const confirmBtn = el.querySelector('#btn-fallback-printer-confirm');
 
       const cleanup = () => {
@@ -4364,13 +4561,13 @@ async function submitOrder(el) {
         workspace_id: activeWs,
         fallback_printer_id: fallbackPrinterId || '',
         items: grillItems.map(c => ({
-          item_id:       c.item.id,
-          entity_id:     c.item.entity || 'GRILL',
-          name:          c.item.name,
-          unit_price:    c.item.sellingPrice || c.item.price || 0,
-          quantity:      c.qty,
+          item_id: c.item.id,
+          entity_id: c.item.entity || 'GRILL',
+          name: c.item.name,
+          unit_price: c.item.sellingPrice || c.item.price || 0,
+          quantity: c.qty,
           product_group: 'GRILL',
-          notes:         c.notes || ''
+          notes: c.notes || ''
         }))
       };
 
@@ -4451,7 +4648,7 @@ async function submitOrder(el) {
       try {
         let createdOrder;
         const orderIdToUpdate = posStore.state.editingOrderId || (cartStatus === 'dirty' && existingOrderId ? existingOrderId : null);
-        
+
         if (orderIdToUpdate) {
           // Edit/Append mode: Send the full updated cart to the diffing engine
           const appendReq = {
@@ -4491,12 +4688,13 @@ async function submitOrder(el) {
           renderGrid(el);
           renderCart(el);
           return;
-        } 
-        
+        }
+
         // Offline / Network Failure fallback
         if (!navigator.onLine || /failed to fetch|network error|timeout/i.test(message)) {
           const orderIdToUpdate = posStore.state.editingOrderId || (cartStatus === 'dirty' && existingOrderId ? existingOrderId : null);
-          const payload = orderIdToUpdate ? { ...req, items: cart.map(c => ({
+          const payload = orderIdToUpdate ? {
+            ...req, items: cart.map(c => ({
               item_id: c.item.id,
               name: c.item.name,
               entity_id: c.item.entity || 'RESTAURANT',
@@ -4505,16 +4703,17 @@ async function submitOrder(el) {
               discount: c.discount || 0,
               notes: c.notes,
               printed: (c.kitchen_status === 'dispatched' || c.kitchen_status === 'PRINTED' || c.kitchen_status === 'PRINTED_SILENTLY' || c.printed === true)
-            })) } : req;
-            
+            }))
+          } : req;
+
           payload._offlineType = orderIdToUpdate ? 'APPEND' : 'CREATE';
           payload._offlineTargetId = orderIdToUpdate;
           finalOrderId = orderIdToUpdate || `offline_${Date.now()}`;
-          
+
           import('../ws.js').then(({ queueOrderOffline }) => {
             queueOrderOffline(payload).catch(e => console.error("Failed to queue offline", e));
           });
-          
+
           showToast("Offline mode. Order saved locally.", "info");
           // Proceed with local depletion and rendering so the POS isn't blocked
         } else {
@@ -4528,7 +4727,7 @@ async function submitOrder(el) {
           return;
         }
       }
-      
+
       // Lock the POS session to this specific order ID to prevent duplicates on subsequent updates
       if (typeof posStore !== 'undefined') {
         posStore.state.editingOrderId = finalOrderId;
@@ -4552,7 +4751,7 @@ async function submitOrder(el) {
         const itemsToDeplete = cartStatus === 'dirty'
           ? cart.filter(i => i.kitchen_status === 'PENDING_PRINT' || !i.kitchen_status)
           : cart;
-        
+
         if (!isDirectCheckout) {
           inventoryStore.depleteOrder(itemsToDeplete);
         }
@@ -4562,14 +4761,14 @@ async function submitOrder(el) {
       // Fire exclusive KOT asynchronously in background so checkout modal opens INSTANTLY
       if (isDirectCheckout && (cartStatus === 'new' || cartStatus === 'dirty')) {
         console.log('[POS] Walk-in / Delivery Stage 1 — firing KOT in background. isDirectCheckout:', isDirectCheckout, 'orderId:', finalOrderId);
-        
+
         (async () => {
           try {
             await Promise.allSettled([
               triggerKitchenPrint(cart, finalOrderId, orderNumber),
               triggerGrillPrint(cart, finalOrderId, orderNumber)
             ]);
-            
+
             const syncReq = {
               ...req,
               items: cart.map(c => ({
@@ -4607,9 +4806,9 @@ async function submitOrder(el) {
           orderBtn.disabled = false;
           orderBtn.textContent = isDelivery ? 'Checkout (Delivery)' : 'Checkout';
         }
-        
+
         // Fast-track: automatically proceed to payment processing
-        cartStatus = 'dispatched'; 
+        cartStatus = 'dispatched';
       }
     }
 
@@ -4641,7 +4840,12 @@ async function submitOrder(el) {
       // place to enter them. Recalculation needs the live cart, discount and tax
       // settings, so it is done here and handed to the modal.
       const checkoutExtraChargePresets = (() => {
-        try { return settingsStore.getExtraChargesConfig()?.presets || []; } catch { return []; }
+        try {
+          if (typeof settingsStore.getQuickAddChargePresets === 'function') {
+            return settingsStore.getQuickAddChargePresets() || [];
+          }
+          return settingsStore.getExtraChargesConfig()?.presets || [];
+        } catch { return []; }
       })();
       const applyCheckoutCharges = (newCharges) => {
         const clean = (Array.isArray(newCharges) ? newCharges : [])
@@ -4683,9 +4887,8 @@ async function submitOrder(el) {
         extraChargesTotal,
         extraChargesBreakdown: totals.extraChargesBreakdown || [],
         total,
-        // Delivery: the payment modal carries the rider fee editor and then the
-        // payment confirmation, exactly like walk-in's checkout modal.
-        extraChargesEditable: isDelivery,
+        // Allow quick-adding or adjusting extra/delivery charges directly inside the payment modal
+        extraChargesEditable: isDelivery || checkoutExtraChargePresets.length > 0 || extraCharges.length > 0,
         extraChargePresets: checkoutExtraChargePresets,
         onExtraChargesChange: applyCheckoutCharges,
         persistExtraCharges: async (newCharges) => {
@@ -4739,54 +4942,54 @@ async function submitOrder(el) {
 
         showToast(`Order paid & processed! (Server: ${processedOrder.waiter})`, 'success');
 
-          amountPaid = null;
-          calculatedTip = 0;
+        amountPaid = null;
+        calculatedTip = 0;
 
-          let didPrintKitchen = false;
+        let didPrintKitchen = false;
 
-          if (!isWalkIn) {
-            // Settlement clears only this specific order's tab.
-            const ctx = posStore.getTableContext();
-            const settledOrderId = posStore.state.editingOrderId || finalOrderId || null;
-            posStore.completeSettlement(currentTable, settledOrderId);
-            
-            // Auto-clear table if no orders remain
-            const remaining = Object.values(posStore.state.openTabs || {}).filter(tab => tab.table === String(currentTable));
-            if (remaining.length === 0) {
-              const num = parseInt(currentTable, 10);
-              const tbl = !isNaN(num) ? tableStore.getTableByNumber(num) : null;
-              if (tbl && tbl.id) tableStore.updateTableStatus(tbl.id, 'AVAILABLE');
-            }
-            
-            updatePendingBillsCount(el);
-            renderPendingBillsModal(el);
-          } else {
-            // Backend auto-prints kitchen tickets sequentially before receipts
+        if (!isWalkIn) {
+          // Settlement clears only this specific order's tab.
+          const ctx = posStore.getTableContext();
+          const settledOrderId = posStore.state.editingOrderId || finalOrderId || null;
+          posStore.completeSettlement(currentTable, settledOrderId);
+
+          // Auto-clear table if no orders remain
+          const remaining = Object.values(posStore.state.openTabs || {}).filter(tab => tab.table === String(currentTable));
+          if (remaining.length === 0) {
+            const num = parseInt(currentTable, 10);
+            const tbl = !isNaN(num) ? tableStore.getTableByNumber(num) : null;
+            if (tbl && tbl.id) tableStore.updateTableStatus(tbl.id, 'AVAILABLE');
           }
 
-          posStore.resetOrderState();
-          updateTableInfo(el);
-          updateOrderTypeBadge(el);
-          updateServerPill(el);
-          renderCart(el);
-          renderGrid(el);
+          updatePendingBillsCount(el);
+          renderPendingBillsModal(el);
+        } else {
+          // Backend auto-prints kitchen tickets sequentially before receipts
+        }
 
-          const paymentPayload = {
-            tableId: processedOrder.table,
-            orderNumber: toDisplayOrderNo(processedOrder.orderId || pOrderId),
-            total: processedOrder.total,
-            subtotal: processedOrder.subtotal,
-            tax: processedOrder.tax,
-            paymentMethod: recordedBatch.length > 1 ? 'Split' : (recordedBatch[0]?.paymentMethod || 'Mixed'),
-            change: 0
-          };
-          flushCfdBroadcasts();
-          ws.send({ type: 'CFD_PAYMENT_SUCCESS', payload: paymentPayload });
-          posStore.broadcastPaymentSuccess(paymentPayload);
-          ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: processedOrder.table, orderNumber: paymentPayload.orderNumber, items: [] } });
-          
-          return didPrintKitchen;
-        });
+        posStore.resetOrderState();
+        updateTableInfo(el);
+        updateOrderTypeBadge(el);
+        updateServerPill(el);
+        renderCart(el);
+        renderGrid(el);
+
+        const paymentPayload = {
+          tableId: processedOrder.table,
+          orderNumber: toDisplayOrderNo(processedOrder.orderId || pOrderId),
+          total: processedOrder.total,
+          subtotal: processedOrder.subtotal,
+          tax: processedOrder.tax,
+          paymentMethod: recordedBatch.length > 1 ? 'Split' : (recordedBatch[0]?.paymentMethod || 'Mixed'),
+          change: 0
+        };
+        flushCfdBroadcasts();
+        ws.send({ type: 'CFD_PAYMENT_SUCCESS', payload: paymentPayload });
+        posStore.broadcastPaymentSuccess(paymentPayload);
+        ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: processedOrder.table, orderNumber: paymentPayload.orderNumber, items: [] } });
+
+        return didPrintKitchen;
+      });
 
       if (orderBtn) {
         orderBtn.disabled = false;
@@ -4796,7 +4999,7 @@ async function submitOrder(el) {
       // Dine-in: Save as open tab (new or dirty)
       // 1) Backend automatically prints kitchen tickets for new items synchronously
 
-  // 2) Save tab state and update floor plan
+      // 2) Save tab state and update floor plan
       const ctx = posStore.getTableContext();
       posStore.saveOpenTab(currentTable, cart, {
         tableName: ctx.tableName || `Table ${currentTable}`,
@@ -4826,10 +5029,10 @@ async function submitOrder(el) {
 
       // 3) Immediately trigger KOT in background for any unprinted exclusive items
       const unprintedKOTs = cart.filter(
-        i => (i.kitchen_status === 'PENDING_PRINT' || !i.kitchen_status) && 
-             (((i.item?.productGroup || i.item?.product_group || i.product_group) || '').toUpperCase() === 'EXCLUSIVE' ||
-              ((i.item?.productGroup || i.item?.product_group || i.product_group) || '').toUpperCase() === 'STANDARD' ||
-              ((i.item?.productGroup || i.item?.product_group || i.product_group) || '').toUpperCase() === 'GRILL')
+        i => (i.kitchen_status === 'PENDING_PRINT' || !i.kitchen_status) &&
+          (((i.item?.productGroup || i.item?.product_group || i.product_group) || '').toUpperCase() === 'EXCLUSIVE' ||
+            ((i.item?.productGroup || i.item?.product_group || i.product_group) || '').toUpperCase() === 'STANDARD' ||
+            ((i.item?.productGroup || i.item?.product_group || i.product_group) || '').toUpperCase() === 'GRILL')
       );
 
       if (unprintedKOTs.length > 0) {
@@ -4840,7 +5043,7 @@ async function submitOrder(el) {
               triggerKitchenPrint(cart, finalOrderId, orderNumber),
               triggerGrillPrint(cart, finalOrderId, orderNumber)
             ]);
-            
+
             const syncReq = {
               ...req,
               items: cart.map(c => ({
@@ -4916,7 +5119,7 @@ setTimeout(() => {
 
       const fabText = document.getElementById("mobile-cart-fab-text");
       if (fabText) {
-        fabText.textContent = `View Cart (${itemsCount}) � ${formatCurrency(subtotal)}`;
+        fabText.textContent = `View Cart (${itemsCount}) · ${formatCurrency(subtotal)}`;
       }
 
       if (itemsCount === 0) {

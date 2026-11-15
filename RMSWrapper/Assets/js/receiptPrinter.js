@@ -13,6 +13,89 @@ import { staffStore } from './staffStore.js';
 import { tableStore } from './tableStore.js';
 
 /**
+ * Resolve every extra charge row and any residual reconciliation gap between
+ * Subtotal / VAT / Discount and Total so receipts never hide charges or gaps.
+ * @param {Object} orderData
+ * @returns {{ chargeRows: Array<{ label: string, amount: number }>, inferredDiscount: number }}
+ */
+export function resolveReceiptExtraCharges(orderData = {}) {
+  const subtotal = Number(orderData.subtotal) || 0;
+  const tax = Number(orderData.tax) || 0;
+  const explicitDiscount = Number(orderData.discountAmount) || 0;
+  const total = Number(orderData.total) || 0;
+  const rawCharges = Array.isArray(orderData.extraCharges)
+    ? orderData.extraCharges
+    : (Array.isArray(orderData.extra_charges) ? orderData.extra_charges : []);
+  const explicitExtraTotal = Number(orderData.extraChargesTotal ?? orderData.extra_charges_total ?? 0);
+
+  const chargeRows = [];
+  let rawSumCents = 0;
+  const baseForPercent = Math.max(0, subtotal - explicitDiscount);
+
+  for (const charge of rawCharges) {
+    if (!charge) continue;
+    const type = String(charge.type || 'fixed').toLowerCase();
+    let amt = Number(charge.amount) || 0;
+    if (type === 'percent' || type === 'percentage') {
+      amt = baseForPercent * (amt / 100);
+    }
+    const cents = Math.round(amt * 100);
+    if (cents > 0) {
+      rawSumCents += cents;
+      chargeRows.push({
+        label: String(charge.name || 'Extra Charge').trim() || 'Extra Charge',
+        cents,
+      });
+    }
+  }
+
+  const explicitExtraCents = Math.round(explicitExtraTotal * 100);
+  if (explicitExtraCents > 0) {
+    if (rawSumCents === 0) {
+      chargeRows.push({ label: 'Extra Charges / Fees', cents: explicitExtraCents });
+      rawSumCents = explicitExtraCents;
+    } else if (rawSumCents > explicitExtraCents + 1) {
+      // Split-bill proportional share: scale itemized charges so their sum matches extraChargesTotal
+      const scale = explicitExtraCents / rawSumCents;
+      let scaledAccum = 0;
+      chargeRows.forEach((r, idx) => {
+        if (idx === chargeRows.length - 1) {
+          r.cents = Math.max(0, explicitExtraCents - scaledAccum);
+        } else {
+          r.cents = Math.round(r.cents * scale);
+          scaledAccum += r.cents;
+        }
+      });
+      rawSumCents = explicitExtraCents;
+    } else if (explicitExtraCents - rawSumCents > 1) {
+      const rem = explicitExtraCents - rawSumCents;
+      chargeRows.push({ label: 'Extra Charges / Fees', cents: rem });
+      rawSumCents += rem;
+    }
+  }
+
+  const subCents = Math.round(subtotal * 100);
+  const taxCents = Math.round(tax * 100);
+  const discCents = Math.round(explicitDiscount * 100);
+  const totalCents = Math.round(total * 100);
+  const gapCents = totalCents - (subCents - discCents + taxCents + rawSumCents);
+
+  let inferredDiscount = 0;
+  if (subCents > 0 && totalCents > 0) {
+    if (gapCents > 1) {
+      chargeRows.push({ label: 'Additional Charges / Fees', cents: gapCents });
+    } else if (discCents === 0 && gapCents < -1) {
+      inferredDiscount = Math.abs(gapCents) / 100;
+    }
+  }
+
+  return {
+    chargeRows: chargeRows.filter(r => r.cents > 0).map(r => ({ label: r.label, amount: r.cents / 100 })),
+    inferredDiscount,
+  };
+}
+
+/**
  * Generate and trigger printing of a receipt for a completed order.
  *
  * Routing priority:
@@ -42,7 +125,7 @@ export async function printReceipt(orderData, workspaceId = null) {
 
     const hw = settingsStore.getHardware();
     const printer = hw.posPrinter;
-    const ws = workspaceId || (typeof getWorkspaceId === 'function' ? getWorkspaceId() : null);
+    const ws = workspaceId || orderData?.workspaceId || orderData?.workspace_id || (typeof getWorkspaceId === 'function' ? getWorkspaceId() : null);
 
     // If printer is disabled / set to 'none', skip entirely
     if (!printer || printer === 'none') return false;
@@ -183,7 +266,7 @@ export async function printReceipt(orderData, workspaceId = null) {
     if (receipt.printServer !== false) {
       lines.push(`Server: ${serverName}`);
     }
-    lines.push(`Type:   ${orderData.orderType === 'WALK_IN' ? 'Walk-in' : 'Dine-in'}`);
+    lines.push(`Type:   ${String(orderData.orderType || '').toUpperCase() === 'WALK_IN' ? 'Walk-in' : (String(orderData.orderType || '').toUpperCase() === 'DELIVERY' ? 'Delivery' : (String(orderData.orderType || '').toUpperCase() === 'PICKUP' ? 'Pickup' : 'Dine-in'))}`);
     lines.push(`Date:   ${dateStr}  ${timeStr}`);
     lines.push(divider);
 
@@ -211,8 +294,8 @@ export async function printReceipt(orderData, workspaceId = null) {
     for (const c of items) {
       const name = c.item ? (c.item.name || c.name || 'Item') : (c.name || 'Item');
       const price = c.item
-        ? (c.item.sellingPrice || c.item.price || 0)
-        : (c.sellingPrice || c.price || c.unitPrice || 0);
+        ? (c.item.sellingPrice || c.item.price || c.item.unit_price || 0)
+        : (c.sellingPrice || c.price || c.unitPrice || c.unit_price || 0);
       const qty = c.qty || c.quantity || 1;
       const discount = c.discount || 0;
       const lineTotal = (price * qty) - discount;
@@ -258,35 +341,28 @@ export async function printReceipt(orderData, workspaceId = null) {
       </tr>`;
     };
 
+    const { chargeRows, inferredDiscount } = resolveReceiptExtraCharges(orderData);
+    const effectiveDiscount = (Number(orderData.discountAmount) || 0) > 0
+      ? Number(orderData.discountAmount)
+      : inferredDiscount;
+
     lines.push(fmtRow('Subtotal', orderData.subtotal || 0));
     addHtmlRow('Subtotal', orderData.subtotal || 0);
 
     lines.push(fmtRow('VAT (' + taxRate + '%)', orderData.tax || 0));
     addHtmlRow('VAT (' + taxRate + '%)', orderData.tax || 0);
 
-    if (orderData.discountAmount > 0) {
-      const discStr = '-' + printFmt(orderData.discountAmount);
-      const dSpaces = W - 'Item Discounts'.length - discStr.length;
-      lines.push('Item Discounts' + ' '.repeat(Math.max(1, dSpaces)) + discStr);
-      htmlSummary += `<tr><td style="text-align:left; padding:2px 0;">Item Discounts</td><td style="text-align:right; padding:2px 0;">${escapeReceiptHtml('-' + fmt(orderData.discountAmount))}</td></tr>`;
+    if (effectiveDiscount > 0) {
+      const discLabel = (Number(orderData.discountAmount) || 0) > 0 ? 'Item Discounts' : 'Discount';
+      const discStr = '-' + printFmt(effectiveDiscount);
+      const dSpaces = W - discLabel.length - discStr.length;
+      lines.push(discLabel + ' '.repeat(Math.max(1, dSpaces)) + discStr);
+      htmlSummary += `<tr><td style="text-align:left; padding:2px 0;">${escapeReceiptHtml(discLabel)}</td><td style="text-align:right; padding:2px 0;">${escapeReceiptHtml('-' + fmt(effectiveDiscount))}</td></tr>`;
     }
-    
-    const extraCharges = Array.isArray(orderData.extraCharges) ? orderData.extraCharges : [];
-    if (extraCharges.length > 0) {
-      for (const charge of extraCharges) {
-        if (!charge || !charge.name) continue;
-        let amt = Number(charge.amount) || 0;
-        if (charge.type === 'percent') {
-          amt = ((orderData.subtotal || 0) - (orderData.discountAmount || 0)) * (amt / 100);
-        }
-        if (amt > 0) {
-          lines.push(fmtRow(charge.name, amt));
-          addHtmlRow(charge.name, amt);
-        }
-      }
-    } else if (orderData.extraChargesTotal > 0) {
-      lines.push(fmtRow('Extra Charges / Fees', orderData.extraChargesTotal));
-      addHtmlRow('Extra Charges / Fees', orderData.extraChargesTotal);
+
+    for (const row of chargeRows) {
+      lines.push(fmtRow(row.label, row.amount));
+      addHtmlRow(row.label, row.amount);
     }
 
     lines.push(divider);
@@ -433,7 +509,7 @@ export async function printReceipt(orderData, workspaceId = null) {
           }
           return s;
         })())}</div>` : ''}
-        <div>Type:</div><div>${escapeReceiptHtml(orderData.orderType === 'WALK_IN' ? 'Walk-in' : 'Dine-in')}</div>
+        <div>Type:</div><div>${escapeReceiptHtml(String(orderData.orderType || '').toUpperCase() === 'WALK_IN' ? 'Walk-in' : (String(orderData.orderType || '').toUpperCase() === 'DELIVERY' ? 'Delivery' : (String(orderData.orderType || '').toUpperCase() === 'PICKUP' ? 'Pickup' : 'Dine-in')))}</div>
         <div>Date:</div><div>${escapeReceiptHtml(dateStr)} ${escapeReceiptHtml(timeStr)}</div>
       </div>
       <hr style="border-top:1px dashed #000; margin:8px 0;" />

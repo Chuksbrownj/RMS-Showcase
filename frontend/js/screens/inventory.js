@@ -10,8 +10,34 @@ import { formatCurrency, getActiveCurrencySymbol } from '../formatCurrency.js';
 import { getWorkspaceId } from '../auth.js';
 import { showConfirm } from '../utils/confirm.js';
 import { resolveItemImage, imgErrorHandler } from '../utils/itemImage.js';
+import { safeGetStorage, safeSetStorage } from '../utils/storage.js';
 
-let activeTab = 'ALL'; // 'ALL' | 'BAR' | 'GRILL' | 'FOOD' | 'DRINKS' | 'STANDARD' | 'RAW_INGREDIENTS'
+const INV_TAB_KEY = 'rms_inv_active_tab';
+const VALID_INV_TABS = ['ALL', 'BAR', 'GRILL', 'FOOD', 'DRINKS', 'STANDARD', 'RAW_INGREDIENTS'];
+
+function saveActiveInvTab(tab) {
+  try { safeSetStorage(INV_TAB_KEY, tab); } catch (_) {}
+  try { sessionStorage.setItem(INV_TAB_KEY, tab); } catch (_) {}
+}
+
+function readActiveInvTab() {
+  let saved = '';
+  try { saved = safeGetStorage(INV_TAB_KEY) || ''; } catch (_) {}
+  if (!saved) {
+    try { saved = sessionStorage.getItem(INV_TAB_KEY) || ''; } catch (_) {}
+  }
+  return VALID_INV_TABS.includes(saved) ? saved : 'ALL';
+}
+
+function normalizeInvTabForWorkspace(tab, ws) {
+  if (tab === 'ALL' || tab === 'STANDARD' || tab === 'RAW_INGREDIENTS') return tab;
+  if (ws === 'BAR_GRILL' && (tab === 'FOOD' || tab === 'DRINKS')) return 'ALL';
+  if (ws === 'RESTAURANT' && (tab === 'BAR' || tab === 'GRILL')) return 'ALL';
+  return tab;
+}
+
+let activeTab = readActiveInvTab(); // 'ALL' | 'BAR' | 'GRILL' | 'FOOD' | 'DRINKS' | 'STANDARD' | 'RAW_INGREDIENTS'
+let invWorkspaceHandler = null;
 let searchQuery = '';
 let filterLowStockOnly = false;
 let filterOutOfStockOnly = false;
@@ -128,6 +154,10 @@ export function mountInventory(el) {
   }
 
   if (unsubscribe) unsubscribe();
+  if (invWorkspaceHandler) {
+    window.removeEventListener('rms:workspace-changed', invWorkspaceHandler);
+    invWorkspaceHandler = null;
+  }
   stopInventoryBarcodeListener();
   document.removeEventListener('keydown', handleInventoryBarcodeKeydown);
   
@@ -138,7 +168,10 @@ export function mountInventory(el) {
     filterOutOfStockOnly = true;
     filterLowStockOnly = false;
     activeTab = 'ALL';
+    saveActiveInvTab(activeTab);
     sessionStorage.removeItem('inv_out_of_stock_filter');
+  } else {
+    activeTab = normalizeInvTabForWorkspace(readActiveInvTab(), currentWorkspace);
   }
 
   unsubscribe = inventoryStore.subscribe(() => {
@@ -159,9 +192,11 @@ export function mountInventory(el) {
   renderMetrics(el);
   
   // Listen for workspace changes to update tab visibility
-  const handleWorkspaceChange = () => {
+  invWorkspaceHandler = () => {
     console.log('[Inventory] Workspace changed, refreshing inventory...');
     currentWorkspace = getWorkspaceId() || '';
+    activeTab = normalizeInvTabForWorkspace(activeTab, currentWorkspace);
+    saveActiveInvTab(activeTab);
     // Force sync with backend to get fresh data for the new workspace
     inventoryStore.syncWithBackend(true);
     // Re-render the shell to update tab visibility
@@ -170,7 +205,7 @@ export function mountInventory(el) {
     renderTableBody(el);
     renderMetrics(el);
   };
-  window.addEventListener('rms:workspace-changed', handleWorkspaceChange);
+  window.addEventListener('rms:workspace-changed', invWorkspaceHandler);
 }
 
 /* ── Product Group Helpers ─────────────────────────────────────────────── */
@@ -219,6 +254,31 @@ function getProductGroupOptions(workspaceValue) {
     { value: 'STANDARD',        label: 'Standard (Shared / Exclusive)' },
   ];
   return opts.map(o => `<option value="${o.value}">${o.label}</option>`).join('');
+}
+
+/**
+ * Optional culinary / beverage section selector for WhatsApp AI menu presentation.
+ * When left empty (""), the backend & WhatsApp agent auto-classify by item name & group.
+ */
+function getMenuSegmentOptions() {
+  return `
+    <option value="">Auto-Detect (Optional)</option>
+    <optgroup label="Restaurant / Food Sections">
+      <option value="Swallow">Swallow</option>
+      <option value="Soup & Stews">Soup & Stews</option>
+      <option value="Rice & Pasta">Rice & Pasta</option>
+      <option value="Protein">Protein</option>
+      <option value="Sides & Extras">Sides & Extras</option>
+      <option value="Grill & Platters">Grill & Platters</option>
+      <option value="Special Dish">Special Dish</option>
+    </optgroup>
+    <optgroup label="Drinks & Bar Sections">
+      <option value="Soft Drinks & Non-Alcoholic">Soft Drinks & Non-Alcoholic</option>
+      <option value="Drinks">Drinks</option>
+      <option value="Beer">Beer</option>
+      <option value="Alcoholic Drinks">Alcoholic Drinks</option>
+    </optgroup>
+  `;
 }
 
 /* ── Render Shell ────────────────────────────────────────────────────────── */
@@ -359,7 +419,7 @@ function renderInventoryShell() {
         <input type="hidden" id="form-item-id" value="">
 
         <!-- Basic Info -->
-        <div style="display:grid; grid-template-columns: 1fr 1fr 1fr; gap:16px;">
+        <div class="inv-form-grid-3" style="display:grid; grid-template-columns: 1fr 1fr 1fr; gap:16px;">
           <div>
             <label class="text-label-md text-on-surface-variant block mb-1">Item / Product Name *</label>
             <input type="text" id="form-item-name" class="input" required placeholder="e.g. Truffle Angus Burger" tabindex="1">
@@ -396,8 +456,8 @@ function renderInventoryShell() {
           </div>
         </div>
 
-        <!-- SKU / Barcode & UOM -->
-        <div style="display:grid; grid-template-columns: 2fr 1fr; gap:16px;">
+        <!-- SKU / Barcode, UOM & Optional AI Menu Section -->
+        <div class="inv-form-row-meta" style="display:grid; grid-template-columns: 1.2fr 1fr 1fr; gap:16px;">
           <div>
             <label class="text-label-md text-on-surface-variant block mb-1">
               Barcode / SKU <span class="text-primary">(Scanner Compatible)</span>
@@ -417,6 +477,9 @@ function renderInventoryShell() {
               <option value="ml">Milliliters (ml)</option>
               <option value="bottles">Bottles</option>
               <option value="portions">Portions</option>
+              <option value="plate">Plate</option>
+              <option value="bowl">Bowl</option>
+              <option value="scoop">Scoop</option>
               <option value="bags">Bags</option>
               <option value="cartons">Cartons (ctn)</option>
               <option value="packs">Packs (pk)</option>
@@ -426,6 +489,12 @@ function renderInventoryShell() {
               <option value="kegs">Kegs</option>
               <option value="slices">Slices</option>
               <option value="gallons">Gallons</option>
+            </select>
+          </div>
+          <div>
+            <label class="text-label-md text-on-surface-variant block mb-1">AI Menu Section <span style="opacity:0.75; font-weight:500;">(Optional)</span></label>
+            <select id="form-item-menu-segment" class="input" style="background:var(--color-surface-container-low);" tabindex="6">
+              ${getMenuSegmentOptions()}
             </select>
           </div>
         </div>
@@ -644,21 +713,18 @@ function renderTableBody(el) {
     
     let statusChip = `
       <span class="chip" style="background:rgba(74,207,142,0.16); color:#043A2B; border:1px solid rgba(74,207,142,0.35); font-weight:800; font-size:11px; padding:3px 10px; border-radius:6px; display:inline-flex; align-items:center; gap:5px; text-transform:uppercase; letter-spacing:0.03em;">
-        <span style="width:6px; height:6px; border-radius:50%; background:#4ACF8E; display:inline-block;"></span>
         In Stock
       </span>
     `;
     if (isOutOfStock) {
       statusChip = `
         <span class="chip" style="background:rgba(239,68,68,0.14); color:#7F1D1D; border:1px solid rgba(239,68,68,0.35); font-weight:800; font-size:11px; padding:3px 10px; border-radius:6px; display:inline-flex; align-items:center; gap:5px; text-transform:uppercase; letter-spacing:0.03em;">
-          <span style="width:6px; height:6px; border-radius:50%; background:#DC2626; display:inline-block;"></span>
           Out of Stock
         </span>
       `;
     } else if (isLowStock) {
       statusChip = `
         <span class="chip" style="background:rgba(251,172,3,0.16); color:#78350F; border:1px solid rgba(251,172,3,0.35); font-weight:800; font-size:11px; padding:3px 10px; border-radius:6px; display:inline-flex; align-items:center; gap:5px; text-transform:uppercase; letter-spacing:0.03em;">
-          <span style="width:6px; height:6px; border-radius:50%; background:#FBAC03; display:inline-block;"></span>
           Low Stock (≤ ${item.minThreshold || 5})
         </span>
       `;
@@ -699,6 +765,7 @@ function renderTableBody(el) {
               const s = chipStyles[g] || { cls: '', label: g || item.entity || '—' };
               return `<span class="chip ${s.cls}" style="align-self:flex-start; font-size:10px; font-weight:800; text-transform:uppercase;">${s.label}</span>`;
             })()}
+            ${(item.menuSegment || item.menu_segment) ? `<span style="font-size:11px; color:var(--color-primary); font-weight:700;">AI: ${item.menuSegment || item.menu_segment}</span>` : ''}
             <span style="font-family:var(--font-mono); font-size:12px; color:var(--color-on-surface-variant); font-weight:600;">${item.sku || '—'}</span>
           </div>
         </td>
@@ -773,6 +840,7 @@ function bindEvents(el) {
   el.querySelectorAll('.inv-tab-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       activeTab = btn.dataset.tab;
+      saveActiveInvTab(activeTab);
       el.querySelectorAll('.inv-tab-btn').forEach(b => b.classList.remove('inv-tab-btn--active'));
       btn.classList.add('inv-tab-btn--active');
       renderTableBody(el);
@@ -1019,6 +1087,17 @@ function openItemModal(el, item) {
     // Product group will be set after refreshProductGroups() is called below
     el.querySelector('#form-item-sku').value = item.sku || '';
     el.querySelector('#form-item-uom').value = item.uom || 'pcs';
+    const segSelect = el.querySelector('#form-item-menu-segment');
+    if (segSelect) {
+      const savedSeg = item.menuSegment || item.menu_segment || '';
+      if (savedSeg && !segSelect.querySelector(`option[value="${savedSeg}"]`)) {
+        const opt = document.createElement('option');
+        opt.value = savedSeg;
+        opt.textContent = savedSeg;
+        segSelect.appendChild(opt);
+      }
+      segSelect.value = savedSeg;
+    }
     el.querySelector('#form-cost-price').value = item.costPrice || 0;
     el.querySelector('#form-selling-price').value = item.sellingPrice || 0;
     el.querySelector('#form-quantity').value = item.quantity || 0;
@@ -1057,6 +1136,8 @@ function openItemModal(el, item) {
     previewContainer.style.display = 'none';
     promptText.style.display = 'block';
     imageDataInput.value = '';
+    const segSelect = el.querySelector('#form-item-menu-segment');
+    if (segSelect) segSelect.value = '';
   }
 
   modal.style.display = 'flex';
@@ -1154,6 +1235,7 @@ async function saveItemForm(el) {
   const entityVal = el.querySelector('#form-item-entity').value;
   const sku = el.querySelector('#form-item-sku').value.trim();
   const uom = el.querySelector('#form-item-uom').value;
+  const menuSegment = (el.querySelector('#form-item-menu-segment')?.value || '').trim();
   const costPrice = parseFloat(el.querySelector('#form-cost-price').value) || 0;
   const sellingPrice = parseFloat(el.querySelector('#form-selling-price').value) || 0;
   const quantity = parseFloat(el.querySelector('#form-quantity').value) || 0;
@@ -1220,6 +1302,8 @@ async function saveItemForm(el) {
     workspace_id,
     productGroup: product_group,
     product_group: product_group,
+    menuSegment,
+    menu_segment: menuSegment,
     sku: sku || undefined,
     uom,
     costPrice,

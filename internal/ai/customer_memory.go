@@ -54,19 +54,16 @@ type CustomerProfile struct {
 	UpdatedAt      int64             `json:"updated_at"`
 }
 
-// ResolveActiveGuestPhone identifies the customer conversation currently mid-exchange.
+// ResolveActiveGuestPhone identifies the customer conversation currently mid-exchange
+// ONLY when unambiguous (never guesses across multiple active chats).
 func ResolveActiveGuestPhone(db database.DB) string {
-	if db == nil {
-		return ""
-	}
-	phone, _ := ResolveGuestForOrder(db)
-	if phone == "" {
-		phone, _ = resolveRecentSingleGuestFallback(db)
-	}
-	if phone == "" {
-		phone, _ = resolveMostRecentActiveGuestFallback(db)
-	}
-	return phone
+	return ResolveActiveConversationPhone(db)
+}
+
+// ResolveActiveGuestPhoneForOrder identifies the customer conversation using
+// order clues first, refusing to guess across ambiguous concurrent chats.
+func ResolveActiveGuestPhoneForOrder(db database.DB, tableHint string, reqItems []models.OrderItemRequest) string {
+	return ResolveActiveConversationPhoneForOrder(db, tableHint, reqItems)
 }
 
 // GetCustomerProfile retrieves a customer's profile from the database, or generates
@@ -135,6 +132,28 @@ func GetCustomerProfile(db database.DB, phone string) *CustomerProfile {
 			if json.Unmarshal([]byte(lastJSON), &l) == nil && l.Summary != "" {
 				prof.LastOrder = &l
 			}
+		}
+		healed := false
+		if clean := SanitizeDeliveryLabel(db, normPhone, prof.HomeAddress); clean != prof.HomeAddress {
+			prof.HomeAddress = clean
+			healed = true
+		}
+		if clean := SanitizeDeliveryLabel(db, normPhone, prof.OfficeAddress); clean != prof.OfficeAddress {
+			prof.OfficeAddress = clean
+			healed = true
+		}
+		for i := range prof.OtherAddresses {
+			if clean := SanitizeDeliveryLabel(db, normPhone, prof.OtherAddresses[i].RawTable); clean != prof.OtherAddresses[i].RawTable {
+				prof.OtherAddresses[i].RawTable = clean
+				healed = true
+			}
+			if cleanPhone := SanitizePhoneInput(db, normPhone, prof.OtherAddresses[i].Phone); cleanPhone != prof.OtherAddresses[i].Phone {
+				prof.OtherAddresses[i].Phone = cleanPhone
+				healed = true
+			}
+		}
+		if healed {
+			_ = SaveCustomerProfile(db, prof)
 		}
 		return prof
 	}
@@ -213,7 +232,8 @@ func RefreshCustomerProfile(db database.DB, phone string) *CustomerProfile {
 		return prof
 	}
 
-	// Fetch customer name from ai_conversations if available
+	// Fetch customer name and real phone from ai_conversations if available
+	convDisplayPhone := ResolveConversationDisplayPhone(db, normPhone)
 	_ = db.RawDB().QueryRow(`SELECT COALESCE(customer_name, '') FROM ai_conversations WHERE phone = ?`, normPhone).Scan(&prof.CustomerName)
 
 	phoneLike := "%" + normPhone + "%"
@@ -221,11 +241,48 @@ func RefreshCustomerProfile(db database.DB, phone string) *CustomerProfile {
 	if len(normPhone) > 10 {
 		last10Like = "%" + normPhone[len(normPhone)-10:] + "%"
 	}
+	realDigits := cleanPhoneDigits(convDisplayPhone)
+	realLike := phoneLike
+	realLast10Like := last10Like
+	if realDigits != "" {
+		realLike = "%" + realDigits + "%"
+		if len(realDigits) > 10 {
+			realLast10Like = "%" + realDigits[len(realDigits)-10:] + "%"
+		} else {
+			realLast10Like = realLike
+		}
+	}
 
 	rows, err := db.RawDB().Query(`
 		SELECT o.order_id, COALESCE(o.order_type, ''), COALESCE(o.table_label, ''),
 		       COALESCE(o.items_json, ''), COALESCE(o.total, 0), COALESCE(o.server_notes, ''),
-		       COALESCE(o.status, ''), COALESCE(o.created_at, '')
+		       COALESCE(o.status, ''), COALESCE(o.created_at, ''),
+		       COALESCE((
+		           SELECT COUNT(*)
+		           FROM transactions t
+		           WHERE t.order_id = o.order_id
+		             AND t.id NOT LIKE 'ref\_%' ESCAPE '\'
+		             AND COALESCE(t.total, 0) > 0
+		             AND UPPER(COALESCE(t.status, 'COMPLETED')) NOT IN ('REFUNDED', 'VOID', 'CANCELLED', 'FAILED')
+		             AND COALESCE(t.refunded_amount, 0) < COALESCE(t.total, 0)
+		       ), 0) AS active_paid_tx_count,
+		       COALESCE((
+		           SELECT SUM(CASE
+		               WHEN COALESCE(t.total, 0) - COALESCE(t.refunded_amount, 0) > 0 THEN COALESCE(t.total, 0) - COALESCE(t.refunded_amount, 0)
+		               ELSE 0
+		           END)
+		           FROM transactions t
+		           WHERE t.order_id = o.order_id
+		             AND t.id NOT LIKE 'ref\_%' ESCAPE '\'
+		             AND COALESCE(t.total, 0) > 0
+		             AND UPPER(COALESCE(t.status, 'COMPLETED')) NOT IN ('REFUNDED', 'VOID', 'CANCELLED', 'FAILED')
+		       ), 0) AS positive_paid_total,
+		       COALESCE((
+		           SELECT SUM(ABS(COALESCE(t.total, 0)))
+		           FROM transactions t
+		           WHERE t.order_id = o.order_id
+		             AND (t.id LIKE 'ref\_%' ESCAPE '\' OR COALESCE(t.total, 0) < 0)
+		       ), 0) AS refund_total
 		FROM orders o
 		WHERE o.order_id IN (
 			SELECT order_id FROM ai_conversation_orders WHERE phone = ?
@@ -234,9 +291,9 @@ func RefreshCustomerProfile(db database.DB, phone string) *CustomerProfile {
 			UNION
 			SELECT linked_order_id FROM ai_conversations WHERE phone = ? AND linked_order_id != ''
 			UNION
-			SELECT order_id FROM orders WHERE table_label LIKE ? OR server_notes LIKE ? OR table_label LIKE ? OR server_notes LIKE ?
+			SELECT order_id FROM orders WHERE table_label LIKE ? OR server_notes LIKE ? OR table_label LIKE ? OR server_notes LIKE ? OR table_label LIKE ? OR server_notes LIKE ? OR table_label LIKE ? OR server_notes LIKE ?
 		)
-		ORDER BY o.created_at ASC`, normPhone, normPhone, normPhone, phoneLike, phoneLike, last10Like, last10Like)
+		ORDER BY o.created_at ASC`, normPhone, normPhone, normPhone, phoneLike, phoneLike, last10Like, last10Like, realLike, realLike, realLast10Like, realLast10Like)
 
 	if err != nil {
 		log.Printf("[AI-Memory] failed to query orders for %s: %v", normPhone, err)
@@ -245,14 +302,17 @@ func RefreshCustomerProfile(db database.DB, phone string) *CustomerProfile {
 	defer rows.Close()
 
 	type orderRecord struct {
-		orderID    string
-		orderType  string
-		tableLabel string
-		itemsJSON  string
-		total      float64
-		notes      string
-		status     string
-		createdAt  string
+		orderID           string
+		orderType         string
+		tableLabel        string
+		itemsJSON         string
+		total             float64
+		notes             string
+		status            string
+		createdAt         string
+		activePaidTxCount int
+		positivePaidTotal float64
+		refundTotal       float64
 	}
 
 	var pastOrders []orderRecord
@@ -264,8 +324,9 @@ func RefreshCustomerProfile(db database.DB, phone string) *CustomerProfile {
 		if scanErr := rows.Scan(
 			&rec.orderID, &rec.orderType, &rec.tableLabel,
 			&rec.itemsJSON, &rec.total, &rec.notes, &rec.status, &rec.createdAt,
+			&rec.activePaidTxCount, &rec.positivePaidTotal, &rec.refundTotal,
 		); scanErr == nil {
-			if rec.status != string(models.OrderStatusCancelled) {
+			if isSuccessfulConversationOrder(true, rec.status, rec.orderType, rec.positivePaidTotal, rec.refundTotal, rec.activePaidTxCount) {
 				pastOrders = append(pastOrders, rec)
 			}
 		} else {
@@ -356,6 +417,10 @@ func RefreshCustomerProfile(db database.DB, phone string) *CustomerProfile {
 		rawLabel := strings.TrimSpace(rec.tableLabel)
 		if rec.orderType == "DELIVERY" || strings.HasPrefix(strings.ToLower(rawLabel), "delivery:") {
 			name, pNum, addr, landmark := extractDeliveryComponents(rawLabel)
+			pNum = SanitizePhoneInput(db, normPhone, pNum)
+			if pNum == "" && convDisplayPhone != "" {
+				pNum = convDisplayPhone
+			}
 			lowerAddr := strings.ToLower(addr)
 			isPlaceholder := strings.Contains(lowerAddr, "saved address") || strings.Contains(lowerAddr, "address on file") || strings.Contains(lowerAddr, "saved delivery") || strings.Contains(lowerAddr, "not provided")
 			if addr != "" && !isPlaceholder {
@@ -774,11 +839,16 @@ func ResolveCustomerSavedAddress(db database.DB, phone, query string) (string, b
 	isOffice := strings.Contains(norm, "office") || strings.Contains(norm, "work")
 	isHome := strings.Contains(norm, "home") || strings.Contains(norm, "house")
 
+	sanitizeAddr := func(raw string) (string, bool) {
+		clean := strings.TrimSpace(SanitizeDeliveryLabel(db, phone, raw))
+		return clean, clean != ""
+	}
+
 	if isOffice && prof.OfficeAddress != "" {
-		return prof.OfficeAddress, true
+		return sanitizeAddr(prof.OfficeAddress)
 	}
 	if isHome && prof.HomeAddress != "" {
-		return prof.HomeAddress, true
+		return sanitizeAddr(prof.HomeAddress)
 	}
 
 	// Generic delivery or saved address queries (e.g. "delivery", "deliver", "saved address", "my address", "default")
@@ -789,29 +859,29 @@ func ResolveCustomerSavedAddress(db database.DB, phone, query string) (string, b
 
 	if isGenericDelivery {
 		if prof.HomeAddress != "" {
-			return prof.HomeAddress, true
+			return sanitizeAddr(prof.HomeAddress)
 		}
 		if prof.OfficeAddress != "" {
-			return prof.OfficeAddress, true
+			return sanitizeAddr(prof.OfficeAddress)
 		}
 		if len(prof.OtherAddresses) > 0 {
-			return prof.OtherAddresses[0].RawTable, true
+			return sanitizeAddr(prof.OtherAddresses[0].RawTable)
 		}
 	}
 
 	// Exact match check on other addresses
 	for _, addr := range prof.OtherAddresses {
 		if strings.EqualFold(norm, addr.Label) || strings.Contains(norm, strings.ToLower(addr.Label)) {
-			return addr.RawTable, true
+			return sanitizeAddr(addr.RawTable)
 		}
 	}
 
 	// Fallback: If they just said "home" and office is set, or if they have only one saved address
 	if isHome && prof.OfficeAddress == "" && prof.HomeAddress != "" {
-		return prof.HomeAddress, true
+		return sanitizeAddr(prof.HomeAddress)
 	}
 	if isOffice && prof.HomeAddress == "" && prof.OfficeAddress != "" {
-		return prof.OfficeAddress, true
+		return sanitizeAddr(prof.OfficeAddress)
 	}
 
 	return "", false
@@ -1027,13 +1097,35 @@ func FormatPersonalizationContext(db database.DB, phone string, incomingText str
 	}
 
 	// 0. Customer Profile & Recognition Memory
+	canonicalSavedAddr := ""
 	if prof != nil {
-		var profileLines []string
+		canonicalSavedAddr = strings.TrimSpace(prof.HomeAddress)
+		if canonicalSavedAddr == "" {
+			canonicalSavedAddr = strings.TrimSpace(prof.OfficeAddress)
+		}
+		if canonicalSavedAddr == "" && len(prof.OtherAddresses) > 0 {
+			canonicalSavedAddr = strings.TrimSpace(prof.OtherAddresses[0].RawTable)
+		}
+	}
+	isReturning := prof != nil && (prof.OrderCount > 0 || prof.UsualOrder != nil || prof.LastOrder != nil)
+	hasSavedAddr := canonicalSavedAddr != ""
+
+	var profileLines []string
+	displayPhone := ResolveConversationDisplayPhone(db, normPhone)
+	hasKnownPhone := displayPhone != ""
+	if prof != nil {
+		prof.HomeAddress = SanitizeDeliveryLabel(db, normPhone, prof.HomeAddress)
+		prof.OfficeAddress = SanitizeDeliveryLabel(db, normPhone, prof.OfficeAddress)
+		canonicalSavedAddr = SanitizeDeliveryLabel(db, normPhone, canonicalSavedAddr)
+		if !hasKnownPhone && canonicalSavedAddr != "" {
+			_, savedPhone, _, _ := extractDeliveryComponents(canonicalSavedAddr)
+			hasKnownPhone = SanitizePhoneInput(db, normPhone, savedPhone) != ""
+		}
 		if prof.CustomerName != "" {
 			profileLines = append(profileLines, fmt.Sprintf("- Name: %s", prof.CustomerName))
 		}
-		if prof.Phone != "" {
-			profileLines = append(profileLines, fmt.Sprintf("- Phone: %s", prof.Phone))
+		if prof.Phone != "" || hasKnownPhone {
+			profileLines = append(profileLines, formatCustomerPhonePromptLine(db, normPhone))
 		}
 		if prof.HomeAddress != "" {
 			profileLines = append(profileLines, fmt.Sprintf("- Saved Home Address: %s", prof.HomeAddress))
@@ -1043,6 +1135,8 @@ func FormatPersonalizationContext(db database.DB, phone string, incomingText str
 		}
 		if prof.OrderCount > 0 {
 			profileLines = append(profileLines, fmt.Sprintf("- Past Orders: %d orders completed", prof.OrderCount))
+		} else {
+			profileLines = append(profileLines, "- Past Orders: 0 (first-time chatting customer)")
 		}
 		if len(prof.FavoriteFoods) > 0 {
 			profileLines = append(profileLines, fmt.Sprintf("- Favorite Foods: %s", strings.Join(prof.FavoriteFoods, ", ")))
@@ -1050,43 +1144,70 @@ func FormatPersonalizationContext(db database.DB, phone string, incomingText str
 		if len(prof.FavoriteDrinks) > 0 {
 			profileLines = append(profileLines, fmt.Sprintf("- Favorite Drinks: %s", strings.Join(prof.FavoriteDrinks, ", ")))
 		}
+	} else {
+		profileLines = append(profileLines, "- Past Orders: 0 (first-time chatting customer)")
+	}
 
-		if len(profileLines) > 0 {
-			canonicalSavedAddr := prof.HomeAddress
-			if canonicalSavedAddr == "" {
-				canonicalSavedAddr = prof.OfficeAddress
-			}
-			if canonicalSavedAddr == "" && len(prof.OtherAddresses) > 0 {
-				canonicalSavedAddr = prof.OtherAddresses[0].RawTable
-			}
+	var instructionLines []string
+	customerName := ""
+	if prof != nil {
+		customerName = strings.TrimSpace(prof.CustomerName)
+	}
 
-			var nameInstruction string
-			if prof.CustomerName != "" {
-				nameInstruction = fmt.Sprintf(
-					"1. GREET AND ADDRESS BY NAME: Warmly greet this customer by name (\"Welcome back, %s!\" or \"Hello %s!\"). Always address them by their name (%s).\n"+
-						"2. DO NOT ASK FOR DETAILS ALREADY ON FILE: Since their name (%s) and contact details are already known on file, NEVER ask them \"What is your name?\" or \"What is your phone number?\" for subsequent orders!\n"+
-						"3. READ OUT SAVED DELIVERY ADDRESS (NEVER CONCEAL): For delivery orders, NEVER conceal the saved address and NEVER say \"delivered to your saved address\" or \"I don't have the saved address details\". You MUST READ OUT the complete saved address to the customer (e.g. \"Shall we deliver to your saved address: %s?\") so they can confirm it or provide a new one.\n"+
-						"4. CREATE_ORDER TABLE PARAMETER: When placing the order with create_order, the table parameter MUST carry the FULL delivery string (%q), NEVER 'saved delivery address on file' or any placeholder. The delivery rider and kitchen must have the actual address to deliver the meal!\n"+
-						"5. NAME CHANGE: If the customer asks to change or update their name (e.g. \"My name is ...\", \"Call me ...\", \"Change my name to ...\"), warmly acknowledge the change and address them by their new name.\n"+
-						"6. ORDER HISTORY & 'THE USUAL': You recall what they previously ordered and what they like (e.g., drinks they love, whether they like spicy or no onions). You can say 'The usual?' like a real waiter does!",
-					prof.CustomerName, prof.CustomerName, prof.CustomerName, prof.CustomerName, summarizeAddress(prof.HomeAddress, prof.OfficeAddress), canonicalSavedAddr,
+	if isReturning {
+		if customerName != "" {
+			instructionLines = append(instructionLines,
+				fmt.Sprintf("1. GREET AND ADDRESS BY NAME: Warmly greet this returning customer by name (\"Welcome back, %s!\" or \"Hello %s!\"). Always address them by their name (%s).", customerName, customerName, customerName),
+			)
+			if hasKnownPhone {
+				instructionLines = append(instructionLines,
+					fmt.Sprintf("2. DO NOT ASK FOR DETAILS ALREADY ON FILE: Since their name (%s) and contact details are already known on file, NEVER ask them \"What is your name?\" or \"What is your phone number?\" unless they ask to update them.", customerName),
 				)
 			} else {
-				nameInstruction = fmt.Sprintf(
-					"1. If the customer introduces themselves or gives their name (e.g. \"My name is Roy\" or \"Call me Roy\"), remember it, address them by their name, and confirm you have noted their name.\n" +
-						"2. READ OUT SAVED DELIVERY ADDRESS (NEVER CONCEAL): For delivery orders, if they have a saved delivery address on file, NEVER conceal it. NEVER say \"delivered to your saved address\" or \"I don't have the details\". You MUST READ OUT the complete address (e.g. \"Shall we deliver to your saved address: %s?\") so the customer can confirm it. When placing the order with create_order, the table parameter MUST carry the full delivery string (%q); NEVER pass 'saved delivery address on file' or a placeholder.\n" +
-						"3. ORDER HISTORY & 'THE USUAL': You recall what they previously ordered and what they like. You can say 'The usual?' like a real waiter does!",
-					summarizeAddress(prof.HomeAddress, prof.OfficeAddress), canonicalSavedAddr,
+				instructionLines = append(instructionLines,
+					fmt.Sprintf("2. DO NOT ASK FOR THEIR NAME: Since their name (%s) is already known on file, NEVER ask them \"What is your name?\". Because WhatsApp hides their phone number on this chat, ask for their active delivery phone number ONLY if placing a delivery order and they haven't shared one yet — never invent or pass internal chat IDs as a phone number.", customerName),
 				)
 			}
-
-			sections = append(sections, fmt.Sprintf(
-				"Customer Profile & Memory Recognition:\n%s\n\nInstructions for Addressing & Ordering:\n%s",
-				strings.Join(profileLines, "\n"),
-				nameInstruction,
-			))
+		} else {
+			instructionLines = append(instructionLines,
+				"1. GREET RETURNING GUEST: Warmly welcome them back as a returning guest. If they share their name (e.g. \"My name is Roy\" or \"Call me Roy\"), remember it and address them by name.",
+			)
 		}
+		instructionLines = append(instructionLines,
+			fmt.Sprintf("%d. NAME CHANGE: If the customer asks to change or update their name (e.g. \"My name is ...\", \"Call me ...\", \"Change my name to ...\"), warmly acknowledge the change and address them by their new name.", len(instructionLines)+1),
+			fmt.Sprintf("%d. ORDER HISTORY & 'THE USUAL': You recall what they previously ordered and what they like (e.g., drinks they love, spice/prep notes). You can say 'The usual?' like a helpful waiter!", len(instructionLines)+1),
+		)
+	} else {
+		if customerName != "" {
+			instructionLines = append(instructionLines,
+				fmt.Sprintf("1. FIRST-TIME CUSTOMER GREETING (NEVER SAY 'WELCOME BACK'): This guest has 0 completed orders with us. NEVER say \"Welcome back\" or \"The usual?\". Greet them warmly for the first time today (e.g. \"Hello %s, welcome to UJ Kitchen and Bar today!\"), and briefly offer clear service options they can pick from: Dine-in (table service), Pickup / Takeaway, Delivery, or browsing the menu.", customerName),
+			)
+		} else {
+			instructionLines = append(instructionLines,
+				"1. FIRST-TIME CUSTOMER GREETING (NEVER SAY 'WELCOME BACK'): This guest has 0 completed orders with us. NEVER say \"Welcome back\" or \"The usual?\". Greet them warmly for the first time today (e.g. \"Welcome to UJ Kitchen and Bar today!\"), and briefly offer clear service options they can pick from: Dine-in (table service), Pickup / Takeaway, Delivery, or browsing the menu.",
+			)
+		}
+		instructionLines = append(instructionLines,
+			"2. NAME CAPTURE: If the customer shares their name (e.g. \"My name is Roy\"), remember it and address them warmly by name.",
+		)
 	}
+
+	if hasSavedAddr {
+		instructionLines = append(instructionLines,
+			fmt.Sprintf("%d. READ OUT SAVED DELIVERY ADDRESS (NEVER CONCEAL): For delivery orders, NEVER conceal the saved address and NEVER say \"delivered to your saved address\" or \"I don't have the saved address details\". You MUST READ OUT the complete saved address to the customer (e.g. \"Shall we deliver to your saved address: %s?\") so they can confirm it or provide a new one.", len(instructionLines)+1, summarizeAddress(prof.HomeAddress, prof.OfficeAddress)),
+			fmt.Sprintf("%d. CREATE_ORDER TABLE PARAMETER: When placing a delivery order with create_order, the table parameter MUST carry the FULL delivery string (%q), NEVER 'saved delivery address on file' or any placeholder. The delivery rider and kitchen must have the actual address!", len(instructionLines)+1, canonicalSavedAddr),
+		)
+	} else {
+		instructionLines = append(instructionLines,
+			fmt.Sprintf("%d. NO SAVED DELIVERY ADDRESS ON FILE: This customer does NOT have any saved delivery address in their profile. NEVER mention a 'saved address' or imply an address is stored on file. If they choose Delivery, politely ask for their full name (if not known), active delivery phone number, full delivery street/house address, and nearest landmark.", len(instructionLines)+1),
+		)
+	}
+
+	sections = append(sections, fmt.Sprintf(
+		"Customer Profile & Memory Recognition:\n%s\n\nInstructions for Addressing & Ordering:\n%s",
+		strings.Join(profileLines, "\n"),
+		strings.Join(instructionLines, "\n"),
+	))
 
 	// 1. Known Preparation Preferences Memory
 	if prof != nil && len(prof.Preferences) > 0 {
@@ -1136,7 +1257,10 @@ func FormatPersonalizationContext(db database.DB, phone string, incomingText str
 			addrLines = append(addrLines, "- Office: "+prof.OfficeAddress)
 		}
 		for _, oa := range prof.OtherAddresses {
-			addrLines = append(addrLines, fmt.Sprintf("- %s: %s", oa.Label, oa.RawTable))
+			cleanRaw := SanitizeDeliveryLabel(db, normPhone, oa.RawTable)
+			if cleanRaw != "" {
+				addrLines = append(addrLines, fmt.Sprintf("- %s: %s", oa.Label, cleanRaw))
+			}
 		}
 		sections = append(sections, fmt.Sprintf(
 			"Customer Saved Delivery Address Book:\n%s\nInstruction: If the customer says \"Home\" or \"Office\" (or asks for delivery to Home or Office), use that exact saved delivery address for create_order immediately without making them retype it. When greeting a returning delivery customer, you may ask: \"Are we delivering to Home or Office today?\"",

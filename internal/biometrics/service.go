@@ -3,6 +3,7 @@ package biometrics
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -183,7 +184,12 @@ func (s *Service) identifyMatching(include func(models.StaffEmployee) bool) (*mo
 	}
 	nextFallbackSlot := 10000
 	for _, st := range staffList {
-		if st.FingerprintTemplate == "" || strings.EqualFold(st.Status, "deleted") {
+		tpl := strings.TrimSpace(st.FingerprintTemplate)
+		if tpl == "" || strings.EqualFold(st.Status, "deleted") {
+			continue
+		}
+		if decoded, decErr := base64.StdEncoding.DecodeString(tpl); decErr != nil || len(decoded) == 0 {
+			log.Printf("[BIOMETRICS] Skipping invalid fingerprint template for staff %s (%s)", st.ID, st.Name)
 			continue
 		}
 		if include != nil && !include(st) {
@@ -200,7 +206,7 @@ func (s *Service) identifyMatching(include func(models.StaffEmployee) bool) (*mo
 		templates = append(templates, Template{
 			ID:             slotID,
 			Name:           st.Name,
-			TemplateBase64: st.FingerprintTemplate,
+			TemplateBase64: tpl,
 		})
 		candidates = append(candidates, st)
 		slotIDs = append(slotIDs, slotID)

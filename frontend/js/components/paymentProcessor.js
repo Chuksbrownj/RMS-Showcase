@@ -12,6 +12,7 @@ import { ws } from '../ws.js';
 import { printOptionsDialog } from './printOptionsDialog.js';
 import { getWorkspaceId } from '../auth.js';
 import { printReceipt } from '../receiptPrinter.js';
+import { settingsStore } from '../settingsStore.js';
 
 class PaymentProcessor {
   constructor() {
@@ -38,6 +39,9 @@ class PaymentProcessor {
               <span id="pp-charges-total">+₦0.00</span>
             </div>
             <div class="pp-charges__applied" id="pp-charges-applied"></div>
+            <select class="pp-charges__select" id="pp-charges-preset-select" style="display:none;">
+              <option value="">Quick add delivery / extra charge...</option>
+            </select>
             <div class="pp-charges__presets" id="pp-charges-presets"></div>
             <div class="pp-charges__custom">
               <input type="text" id="pp-charge-name" placeholder="e.g. Express Rider" />
@@ -114,6 +118,47 @@ class PaymentProcessor {
     this.el.querySelector('#pp-process').addEventListener('click', () => this.processPayment());
 
     this.el.querySelector('#pp-charge-add').addEventListener('click', () => this.addCustomCharge());
+
+    this.el.querySelector('#pp-charges-preset-select')?.addEventListener('change', (e) => {
+      const idx = parseInt(e.target.value, 10);
+      e.target.value = '';
+      if (isNaN(idx)) return;
+      const presets = this.getResolvedPresets();
+      const preset = presets[idx];
+      if (preset) this.togglePresetCharge(preset);
+    });
+  }
+
+  getResolvedPresets() {
+    const orderData = this.orderData || {};
+    if (Array.isArray(orderData.extraChargePresets) && orderData.extraChargePresets.length > 0) {
+      return orderData.extraChargePresets;
+    }
+    try {
+      if (typeof settingsStore.getQuickAddChargePresets === 'function') {
+        return settingsStore.getQuickAddChargePresets(orderData.workspace_id || null);
+      }
+      return settingsStore.getExtraChargesConfig?.(orderData.workspace_id || null)?.presets || [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  togglePresetCharge(preset) {
+    if (!preset) return;
+    const name = String(preset.name || '').toLowerCase();
+    const existingIdx = this.extraCharges.findIndex(c => String(c.name || '').toLowerCase() === name);
+    if (existingIdx >= 0) {
+      this.extraCharges.splice(existingIdx, 1);
+    } else {
+      this.extraCharges.push({
+        id: preset.id || `charge_${Date.now()}`,
+        name: preset.name,
+        type: preset.type === 'percent' ? 'percent' : 'fixed',
+        amount: Number(preset.amount) || 0
+      });
+    }
+    this.applyChargeChange();
   }
 
   createDefaultPayer(amount = 0, method = 'Cash') {
@@ -179,18 +224,21 @@ class PaymentProcessor {
     const existingTipRow = summaryContainer.querySelector('#pp-summary-tip-row');
     if (existingTipRow) existingTipRow.remove();
     
-    // Delivery: the rider fee / delivery charge editor lives in this modal, so
-    // the bill can still be adjusted right up to the moment staff confirm payment.
+    // Delivery / Extra Charges: allow quick-add presets and adjustments in the modal
     this.extraCharges = Array.isArray(orderData.extraCharges) ? orderData.extraCharges.map(c => ({ ...c })) : [];
     this.extraChargesDirty = false;
+    const resolvedPresets = this.getResolvedPresets();
+    const canEditCharges = orderData.extraChargesEditable !== undefined
+      ? Boolean(orderData.extraChargesEditable)
+      : (resolvedPresets.length > 0 || this.extraCharges.length > 0);
     const chargesSection = this.el.querySelector('#pp-charges-section');
-    if (chargesSection) chargesSection.style.display = orderData.extraChargesEditable ? 'block' : 'none';
+    if (chargesSection) chargesSection.style.display = canEditCharges ? 'block' : 'none';
 
     const initialMethod = orderData.initialPaymentMethod || 'Cash';
     this.payers = [this.createDefaultPayer(orderData.total, initialMethod)];
     
     this.renderPayers();
-    if (orderData.extraChargesEditable) this.renderExtraCharges();
+    if (canEditCharges) this.renderExtraCharges();
     this.el.classList.remove('hidden');
   }
 
@@ -247,7 +295,22 @@ class PaymentProcessor {
         }).join('')
       : `<div class="pp-charges__empty">No extra charges on this order yet.</div>`;
 
-    const presets = Array.isArray(orderData.extraChargePresets) ? orderData.extraChargePresets : [];
+    const presets = this.getResolvedPresets();
+    const presetSelect = this.el.querySelector('#pp-charges-preset-select');
+    if (presetSelect) {
+      if (presets.length > 0) {
+        presetSelect.style.display = 'block';
+        presetSelect.innerHTML = `<option value="">Quick add delivery / extra charge...</option>` +
+          presets.map((preset, idx) => {
+            const isOn = this.extraCharges.some(c => String(c.name || '').toLowerCase() === String(preset.name || '').toLowerCase());
+            const amountLabel = preset.type === 'percent' ? `${Number(preset.amount) || 0}%` : this.money(preset.amount);
+            return `<option value="${idx}">${isOn ? '✓ ' : '+ '}${this.escapeChargeHtml(preset.name)} (${amountLabel})${isOn ? ' — Applied (select to remove)' : ''}</option>`;
+          }).join('');
+      } else {
+        presetSelect.style.display = 'none';
+      }
+    }
+
     presetsEl.innerHTML = presets.length
       ? presets.map((preset, idx) => {
           const isOn = this.extraCharges.some(c => String(c.name || '').toLowerCase() === String(preset.name || '').toLowerCase());
@@ -268,20 +331,7 @@ class PaymentProcessor {
     presetsEl.querySelectorAll('[data-preset]').forEach(btn => {
       btn.addEventListener('click', () => {
         const preset = presets[parseInt(btn.dataset.preset, 10)];
-        if (!preset) return;
-        const name = String(preset.name || '').toLowerCase();
-        const existingIdx = this.extraCharges.findIndex(c => String(c.name || '').toLowerCase() === name);
-        if (existingIdx >= 0) {
-          this.extraCharges.splice(existingIdx, 1);
-        } else {
-          this.extraCharges.push({
-            id: preset.id || `charge_${Date.now()}`,
-            name: preset.name,
-            type: preset.type === 'percent' ? 'percent' : 'fixed',
-            amount: Number(preset.amount) || 0
-          });
-        }
-        this.applyChargeChange();
+        if (preset) this.togglePresetCharge(preset);
       });
     });
   }
@@ -632,6 +682,8 @@ class PaymentProcessor {
           items: this.orderData.items,
           subtotal: this.orderData.subtotal,
           tax: this.orderData.tax,
+          discountAmount: recordedBatch[0]?.discountAmount || this.orderData.discountAmount || 0,
+          discountType: recordedBatch[0]?.discountType || this.orderData.discountType || '',
           extraCharges: this.orderData.extraCharges || [],
           extraChargesTotal: this.orderData.extraChargesTotal || 0,
           extraChargesBreakdown: this.orderData.extraChargesBreakdown || [],

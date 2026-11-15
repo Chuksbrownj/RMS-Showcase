@@ -1,4 +1,4 @@
-﻿import { getSettings, updateSettings } from './api.js';
+import { getSettings, updateSettings } from './api.js';
 import { isAuthenticated, getToken, getWorkspaceId, Workspaces } from './auth.js';
 import { ws } from './ws.js';
 import { safeGetStorage, safeSetStorage, safeRemoveStorage } from './utils/storage.js';
@@ -93,13 +93,20 @@ class TableStore {
       }
       const data = await res.json();
       if (data && Array.isArray(data.tables) && Array.isArray(data.zones)) {
+        const currentWs = typeof getWorkspaceId === 'function' ? (getWorkspaceId() || '') : '';
         const newTablesStr = JSON.stringify(data.tables);
         const newZonesStr = JSON.stringify(data.zones);
         const oldTablesStr = JSON.stringify(this.state.tables);
         const oldZonesStr = JSON.stringify(this.state.zones);
+        const wsChanged = this.state.currentWorkspace !== currentWs;
 
-        if (newTablesStr !== oldTablesStr || newZonesStr !== oldZonesStr) {
-          if (this.isEditing) {
+        if (wsChanged) {
+          this.state.currentWorkspace = currentWs;
+          this.state.activeZone = null;
+        }
+
+        if (newTablesStr !== oldTablesStr || newZonesStr !== oldZonesStr || wsChanged) {
+          if (this.isEditing && (newTablesStr !== oldTablesStr || newZonesStr !== oldZonesStr)) {
             console.warn('[TableStore] Data changed on server but local edit mode is active. Skipping override.');
             return;
           }
@@ -533,7 +540,19 @@ class TableStore {
   /* ── Zones ─────────────────────────────────────────────────────────────── */
 
   getZones() {
-    return [...this.state.zones];
+    const ws = typeof getWorkspaceId === 'function'
+      ? (getWorkspaceId() || '').toUpperCase()
+      : (window.getWorkspaceId ? (window.getWorkspaceId() || '').toUpperCase() : '');
+    let zones = this.state.zones || [];
+    if (ws === 'RESTAURANT' || ws === 'BAR_GRILL') {
+      const wsTables = this.getTables();
+      const wsZoneIds = new Set(wsTables.map(t => t.zone_id || t.zoneId).filter(Boolean));
+      zones = zones.filter(z => {
+        const zWs = (z.workspace_id || z.workspaceId || '').toUpperCase();
+        return zWs === ws || (!zWs && wsZoneIds.has(z.id));
+      });
+    }
+    return [...zones];
   }
 
   getZoneById(id) {
@@ -583,6 +602,19 @@ class TableStore {
     this._notify();
   }
 
+  /**
+   * Prepares table store state when switching workspaces so stale zone filters
+   * never keep displaying the previous workspace's tables.
+   */
+  reloadForWorkspace(workspaceId = null) {
+    const targetWs = workspaceId !== null && workspaceId !== undefined
+      ? workspaceId
+      : (typeof getWorkspaceId === 'function' ? (getWorkspaceId() || '') : '');
+    this.state.currentWorkspace = targetWs;
+    this.state.activeZone = null;
+    this._notify(true);
+  }
+
   /* ── Wipe ──────────────────────────────────────────────────────────────── */
 
   /**
@@ -617,7 +649,7 @@ class TableStore {
   /* ── Stats ─────────────────────────────────────────────────────────────── */
 
   getStats(zoneId = null) {
-    const tables = zoneId ? this.state.tables.filter(t => t.zoneId === zoneId) : this.state.tables;
+    const tables = this.getTables(zoneId);
     return {
       total: tables.length,
       available: tables.filter(t => t.status === 'AVAILABLE').length,

@@ -12,7 +12,7 @@ import { showConfirm } from '../utils/confirm.js';
 import { printQueueStore } from '../printQueueStore.js';
 import { staffStore } from '../staffStore.js';
 import { showToast } from '../main.js';
-import { printReceipt } from '../receiptPrinter.js';
+import { printReceipt, resolveReceiptExtraCharges } from '../receiptPrinter.js';
 import { formatCurrency } from '../formatCurrency.js';
 import { CATEGORIES, resolveItemCategory, calculateCategoryMetrics } from '../utils/categoryHelper.js';
 import { getCategoryColor } from '../utils/helpers.js';
@@ -109,8 +109,8 @@ export function mountTransactions(el) {
   if (typeof printQueueStore.fetchJobs === 'function') {
     printQueueStore.fetchJobs().catch(() => {});
   }
-  unsubscribe = transactionStore.subscribe(() => renderTransactions(el));
-  unsubscribeQueue = printQueueStore.subscribe(() => renderTransactions(el));
+  unsubscribe = transactionStore.subscribe(() => { if (!el._txQ) { el._txQ = true; requestAnimationFrame(() => { el._txQ = false; if (el.classList.contains('active')) renderTransactions(el); }); } });
+  unsubscribeQueue = printQueueStore.subscribe(() => { if (!el._txQ) { el._txQ = true; requestAnimationFrame(() => { el._txQ = false; if (el.classList.contains('active')) renderTransactions(el); }); } });
   renderTransactions(el);
 }
 
@@ -688,7 +688,16 @@ function bindFilterEvents(el) {
         total: tx.total || 0,
         paymentMethod: tx.paymentMethod || 'Cash',
         table: tx.table || 'N/A',
-        orderType: tx.orderType || 'WALK_IN'
+        orderType: tx.orderType || 'WALK_IN',
+        workspaceId: tx.workspace_id || tx.workspaceId || null,
+        discountAmount: tx.discountAmount || 0,
+        discountType: tx.discountType || '',
+        extraCharges: tx.extraCharges || [],
+        extraChargesTotal: tx.extraChargesTotal || 0,
+        calculatedTip: tx.calculatedTip || 0,
+        amountPaid: tx.amountPaid || tx.total || 0,
+        waiter: tx.waiter || 'Staff',
+        payerLabel: tx.payerLabel || ''
       });
       if (printSent) {
         transactionStore.markReceiptPrinted(txId);
@@ -847,6 +856,7 @@ function renderTransactionCard(tx) {
           <span>Discount (${tx.discountType === 'percent' ? '%' : 'Flat'})</span><span style="font-family:var(--font-mono); font-weight:700;">-${formatCurrency(tx.discountAmount)}</span>
         </div>
         ` : ''}
+        ${resolveReceiptExtraCharges(tx).chargeRows.map(ch => `<div style="display:flex; justify-content:space-between; margin-bottom:8px; font-size:12px; color:var(--wa-accent, #00a884); font-weight:600;"><span>${ch.label}</span><span style="font-family:var(--font-mono); font-weight:700;">+${formatCurrency(ch.amount)}</span></div>`).join('')}
         ${tx.calculatedTip > 0 ? `
         <div style="display:flex; justify-content:space-between; margin-bottom:8px; font-size:12px; color:var(--color-primary); font-weight:600;">
           <span>Tip</span><span style="font-family:var(--font-mono); font-weight:700;">+${formatCurrency(tx.calculatedTip)}</span>

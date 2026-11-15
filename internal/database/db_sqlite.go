@@ -344,6 +344,16 @@ func (s *sqliteDB) migrate() error {
 	_, _ = s.db.Exec(`ALTER TABLE ai_conversations ADD COLUMN order_stage TEXT DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE ai_conversations ADD COLUMN receipt_url TEXT DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE ai_messages ADD COLUMN media_url TEXT DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE ai_messages ADD COLUMN quoted_id TEXT DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE ai_messages ADD COLUMN quoted_text TEXT DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE ai_messages ADD COLUMN quoted_sender TEXT DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE ai_messages ADD COLUMN msg_key_json TEXT DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE ai_messages ADD COLUMN reactions_json TEXT DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE ai_messages ADD COLUMN is_starred INTEGER DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE ai_messages ADD COLUMN is_pinned INTEGER DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE ai_messages ADD COLUMN is_edited INTEGER DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE ai_messages ADD COLUMN deleted_for_everyone INTEGER DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE ai_messages ADD COLUMN source_role TEXT DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE transactions ADD COLUMN status TEXT DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE transactions ADD COLUMN refunded_amount REAL DEFAULT 0.0`)
 	_, _ = s.db.Exec(`ALTER TABLE transactions ADD COLUMN refund_logs TEXT DEFAULT ''`)
@@ -463,9 +473,10 @@ func (s *sqliteDB) migrate() error {
 	_, _ = s.db.Exec(`ALTER TABLE shifts ADD COLUMN override_reason TEXT DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE shifts ADD COLUMN override_by TEXT DEFAULT ''`)
 
-	// Add workspace_id to inventory (empty = global visibility via product_group rules)
+	// Add workspace_id and optional menu_segment to inventory
 	_, _ = s.db.Exec(`ALTER TABLE inventory ADD COLUMN workspace_id TEXT DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE inventory ADD COLUMN last_restocked TEXT DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE inventory ADD COLUMN menu_segment TEXT DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE zreports ADD COLUMN workspace_id TEXT DEFAULT ''`)
 
 	// Backfill product_group from entity_id for existing inventory items
@@ -529,11 +540,12 @@ func (s *sqliteDB) migrate() error {
 			is_raw_ingredient   INTEGER DEFAULT 0,
 			recipe_json         TEXT DEFAULT '',
 			workspace_id        TEXT DEFAULT '',
-			last_restocked      TEXT DEFAULT ''
+			last_restocked      TEXT DEFAULT '',
+			menu_segment        TEXT DEFAULT ''
 		);
 	`)
 	_, _ = s.db.Exec(`
-		INSERT OR IGNORE INTO inventory_new (item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold, sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json, workspace_id, last_restocked)
+		INSERT OR IGNORE INTO inventory_new (item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold, sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json, workspace_id, last_restocked, menu_segment)
 		SELECT item_id, entity_id, 
 			CASE 
 				WHEN is_raw_ingredient = 1 THEN 'RAW_INGREDIENTS'
@@ -543,11 +555,12 @@ func (s *sqliteDB) migrate() error {
 				WHEN product_group = 'EXCLUSIVE' THEN 'STANDARD'
 				ELSE 'STANDARD'
 			END as product_group, 
-			name, quantity, unit, low_stock_threshold, sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json, workspace_id, last_restocked
+			name, quantity, unit, low_stock_threshold, sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json, workspace_id, last_restocked, IFNULL(menu_segment, '')
 		FROM inventory;
 	`)
 	_, _ = s.db.Exec(`DROP TABLE IF EXISTS inventory`)
 	_, _ = s.db.Exec(`ALTER TABLE inventory_new RENAME TO inventory`)
+	_, _ = s.db.Exec(`ALTER TABLE inventory ADD COLUMN menu_segment TEXT DEFAULT ''`)
 	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_inventory_product_group ON inventory(product_group)`)
 	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_inventory_workspace_id ON inventory(workspace_id)`)
 
@@ -658,7 +671,17 @@ func (s *sqliteDB) migrate() error {
 			is_from_me INTEGER DEFAULT 0,
 			text TEXT DEFAULT '',
 			timestamp INTEGER DEFAULT 0,
-			media_url TEXT DEFAULT ''
+			media_url TEXT DEFAULT '',
+			quoted_id TEXT DEFAULT '',
+			quoted_text TEXT DEFAULT '',
+			quoted_sender TEXT DEFAULT '',
+			msg_key_json TEXT DEFAULT '',
+			reactions_json TEXT DEFAULT '',
+			is_starred INTEGER DEFAULT 0,
+			is_pinned INTEGER DEFAULT 0,
+			is_edited INTEGER DEFAULT 0,
+			deleted_for_everyone INTEGER DEFAULT 0,
+			source_role TEXT DEFAULT ''
 		);
 		-- What this guest has actually ordered.
 		--
@@ -701,9 +724,33 @@ func (s *sqliteDB) migrate() error {
 		CREATE INDEX IF NOT EXISTS idx_order_feedback_order ON order_feedback(order_id);
 		CREATE INDEX IF NOT EXISTS idx_order_feedback_phone ON order_feedback(phone);
 	`)
-	// Ensure jid & media_url columns exist if tables were created in an earlier schema version
+	// Ensure jid & ai_messages rich columns exist if tables were created in an earlier schema version
 	_, _ = s.db.Exec(`ALTER TABLE ai_conversations ADD COLUMN jid TEXT DEFAULT ''`)
-	_, _ = s.db.Exec(`ALTER TABLE ai_messages ADD COLUMN media_url TEXT DEFAULT ''`)
+	for _, colStmt := range []string{
+		`ALTER TABLE ai_messages ADD COLUMN media_url TEXT DEFAULT ''`,
+		`ALTER TABLE ai_messages ADD COLUMN quoted_id TEXT DEFAULT ''`,
+		`ALTER TABLE ai_messages ADD COLUMN quoted_text TEXT DEFAULT ''`,
+		`ALTER TABLE ai_messages ADD COLUMN quoted_sender TEXT DEFAULT ''`,
+		`ALTER TABLE ai_messages ADD COLUMN msg_key_json TEXT DEFAULT ''`,
+		`ALTER TABLE ai_messages ADD COLUMN reactions_json TEXT DEFAULT ''`,
+		`ALTER TABLE ai_messages ADD COLUMN is_starred INTEGER DEFAULT 0`,
+		`ALTER TABLE ai_messages ADD COLUMN is_pinned INTEGER DEFAULT 0`,
+		`ALTER TABLE ai_messages ADD COLUMN is_edited INTEGER DEFAULT 0`,
+		`ALTER TABLE ai_messages ADD COLUMN deleted_for_everyone INTEGER DEFAULT 0`,
+		`ALTER TABLE ai_messages ADD COLUMN source_role TEXT DEFAULT ''`,
+	} {
+		_, _ = s.db.Exec(colStmt)
+	}
+	_, _ = s.db.Exec(`ALTER TABLE ai_messages ADD COLUMN quoted_id TEXT DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE ai_messages ADD COLUMN quoted_text TEXT DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE ai_messages ADD COLUMN quoted_sender TEXT DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE ai_messages ADD COLUMN msg_key_json TEXT DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE ai_messages ADD COLUMN reactions_json TEXT DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE ai_messages ADD COLUMN is_starred INTEGER DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE ai_messages ADD COLUMN is_pinned INTEGER DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE ai_messages ADD COLUMN is_edited INTEGER DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE ai_messages ADD COLUMN deleted_for_everyone INTEGER DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE ai_messages ADD COLUMN source_role TEXT DEFAULT ''`)
 	// Backfill any orphaned conversations from ai_messages
 	_, _ = s.db.Exec(`
 		INSERT OR IGNORE INTO ai_conversations (phone, customer_name, handling_state, last_message_text, last_message_at, updated_at)
@@ -1094,12 +1141,13 @@ func (s *sqliteDB) persistOrderWithDeductionsLocked(order *models.MasterOrder, d
 		var item models.InventoryRecord
 		var isRaw int
 		qerr := tx.QueryRow(`
-			SELECT item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold,
-				sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json
+			SELECT item_id, entity_id, product_group, IFNULL(menu_segment, ''), name, quantity, unit, low_stock_threshold,
+				sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json,
+				IFNULL(workspace_id, ''), IFNULL(last_restocked, '')
 			FROM inventory WHERE item_id = ?`, it.ItemID).Scan(
-			&item.ItemID, &item.EntityID, &item.ProductGroup, &item.Name, &item.Quantity, &item.Unit,
+			&item.ItemID, &item.EntityID, &item.ProductGroup, &item.MenuSegment, &item.Name, &item.Quantity, &item.Unit,
 			&item.LowStockThreshold, &item.SKU, &item.CostPriceCents, &item.SellingPriceCents,
-			&item.Image, &isRaw, &item.RecipeJSON,
+			&item.Image, &isRaw, &item.RecipeJSON, &item.WorkspaceID, &item.LastRestocked,
 		)
 		if qerr == nil {
 			item.IsRawIngredient = isRaw == 1
@@ -1553,60 +1601,54 @@ func (s *sqliteDB) cancelOrderLocked(orderID string, o *models.MasterOrder) erro
 //  Inventory
 // ─────────────────────────────────────────────────────────────
 
-func (s *sqliteDB) ListInventory() ([]models.InventoryRecord, error) {
-	rows, err := s.db.Query(`
-		SELECT item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold,
-		       sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json,
-		       IFNULL(workspace_id, ''), IFNULL(last_restocked, '')
-		FROM inventory ORDER BY name`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
+const inventorySelectCols = `item_id, entity_id, product_group, IFNULL(menu_segment, ''), name, quantity, unit, low_stock_threshold, sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json, IFNULL(workspace_id, ''), IFNULL(last_restocked, '')`
 
+type inventoryScanner interface {
+	Scan(dest ...interface{}) error
+}
+
+func scanInventoryRecord(row inventoryScanner) (models.InventoryRecord, error) {
+	var item models.InventoryRecord
+	var isRaw int
+	err := row.Scan(
+		&item.ItemID, &item.EntityID, &item.ProductGroup, &item.MenuSegment, &item.Name, &item.Quantity, &item.Unit,
+		&item.LowStockThreshold, &item.SKU, &item.CostPriceCents,
+		&item.SellingPriceCents, &item.Image, &isRaw, &item.RecipeJSON, &item.WorkspaceID, &item.LastRestocked,
+	)
+	if err != nil {
+		return models.InventoryRecord{}, err
+	}
+	item.IsRawIngredient = isRaw == 1
+	return item, nil
+}
+
+func (s *sqliteDB) scanInventoryRows(rows *sql.Rows) ([]models.InventoryRecord, error) {
+	defer rows.Close()
 	var items []models.InventoryRecord
 	for rows.Next() {
-		var item models.InventoryRecord
-		var isRaw int
-		if err := rows.Scan(
-			&item.ItemID, &item.EntityID, &item.ProductGroup, &item.Name, &item.Quantity, &item.Unit,
-			&item.LowStockThreshold, &item.SKU, &item.CostPriceCents,
-			&item.SellingPriceCents, &item.Image, &isRaw, &item.RecipeJSON, &item.WorkspaceID, &item.LastRestocked,
-		); err != nil {
+		item, err := scanInventoryRecord(rows)
+		if err != nil {
 			return nil, err
 		}
-		item.IsRawIngredient = isRaw == 1
 		items = append(items, item)
 	}
 	return items, rows.Err()
 }
 
-func (s *sqliteDB) ListInventoryByProductGroup(productGroup string) ([]models.InventoryRecord, error) {
-	rows, err := s.db.Query(`
-		SELECT item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold,
-		       sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json,
-		       IFNULL(workspace_id, ''), IFNULL(last_restocked, '')
-		FROM inventory WHERE product_group = ? ORDER BY name`, productGroup)
+func (s *sqliteDB) ListInventory() ([]models.InventoryRecord, error) {
+	rows, err := s.db.Query(`SELECT ` + inventorySelectCols + ` FROM inventory ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	return s.scanInventoryRows(rows)
+}
 
-	var items []models.InventoryRecord
-	for rows.Next() {
-		var item models.InventoryRecord
-		var isRaw int
-		if err := rows.Scan(
-			&item.ItemID, &item.EntityID, &item.ProductGroup, &item.Name, &item.Quantity, &item.Unit,
-			&item.LowStockThreshold, &item.SKU, &item.CostPriceCents,
-			&item.SellingPriceCents, &item.Image, &isRaw, &item.RecipeJSON, &item.WorkspaceID, &item.LastRestocked,
-		); err != nil {
-			return nil, err
-		}
-		item.IsRawIngredient = isRaw == 1
-		items = append(items, item)
+func (s *sqliteDB) ListInventoryByProductGroup(productGroup string) ([]models.InventoryRecord, error) {
+	rows, err := s.db.Query(`SELECT `+inventorySelectCols+` FROM inventory WHERE product_group = ? ORDER BY name`, productGroup)
+	if err != nil {
+		return nil, err
 	}
-	return items, rows.Err()
+	return s.scanInventoryRows(rows)
 }
 
 func (s *sqliteDB) ListInventoryScoped(scopeWorkspace string, isKitchen bool) ([]models.InventoryRecord, error) {
@@ -1616,17 +1658,11 @@ func (s *sqliteDB) ListInventoryScoped(scopeWorkspace string, isKitchen bool) ([
 
 	if scopeWorkspace == "" && !isKitchen {
 		// Global scope: return all inventory
-		query = `
-			SELECT item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold,
-			       sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json,
-			       IFNULL(workspace_id, ''), IFNULL(last_restocked, '')
-			FROM inventory ORDER BY name`
+		query = `SELECT ` + inventorySelectCols + ` FROM inventory ORDER BY name`
 	} else if isKitchen {
 		// Kitchen scope: return EXCLUSIVE / STANDARD items + items from both workspaces
 		query = `
-			SELECT item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold,
-			       sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json,
-			       IFNULL(workspace_id, ''), IFNULL(last_restocked, '')
+			SELECT ` + inventorySelectCols + `
 			FROM inventory
 			WHERE product_group = 'STANDARD' OR product_group = 'EXCLUSIVE' OR workspace_id = ? OR workspace_id = ''
 			ORDER BY name`
@@ -1634,9 +1670,7 @@ func (s *sqliteDB) ListInventoryScoped(scopeWorkspace string, isKitchen bool) ([
 	} else if scopeWorkspace == string(models.WorkspaceRestaurant) {
 		// Restaurant workspace scope: strictly Restaurant items + shared (unscoped) Exclusive/Standard items
 		query = `
-			SELECT item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold,
-			       sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json,
-			       IFNULL(workspace_id, ''), IFNULL(last_restocked, '')
+			SELECT ` + inventorySelectCols + `
 			FROM inventory
 			WHERE workspace_id = 'RESTAURANT'
 			   OR (
@@ -1652,9 +1686,7 @@ func (s *sqliteDB) ListInventoryScoped(scopeWorkspace string, isKitchen bool) ([
 	} else if scopeWorkspace == string(models.WorkspaceBarGrill) {
 		// Bar & Grill workspace scope: strictly Bar & Grill items + shared (unscoped) Exclusive/Standard items
 		query = `
-			SELECT item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold,
-			       sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json,
-			       IFNULL(workspace_id, ''), IFNULL(last_restocked, '')
+			SELECT ` + inventorySelectCols + `
 			FROM inventory
 			WHERE workspace_id = 'BAR_GRILL'
 			   OR (
@@ -1669,9 +1701,7 @@ func (s *sqliteDB) ListInventoryScoped(scopeWorkspace string, isKitchen bool) ([
 			ORDER BY name`
 	} else {
 		query = `
-			SELECT item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold,
-			       sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json,
-			       IFNULL(workspace_id, ''), IFNULL(last_restocked, '')
+			SELECT ` + inventorySelectCols + `
 			FROM inventory
 			WHERE workspace_id = ? OR workspace_id = ''
 			ORDER BY name`
@@ -1682,23 +1712,7 @@ func (s *sqliteDB) ListInventoryScoped(scopeWorkspace string, isKitchen bool) ([
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	var items []models.InventoryRecord
-	for rows.Next() {
-		var item models.InventoryRecord
-		var isRaw int
-		if err := rows.Scan(
-			&item.ItemID, &item.EntityID, &item.ProductGroup, &item.Name, &item.Quantity, &item.Unit,
-			&item.LowStockThreshold, &item.SKU, &item.CostPriceCents,
-			&item.SellingPriceCents, &item.Image, &isRaw, &item.RecipeJSON, &item.WorkspaceID, &item.LastRestocked,
-		); err != nil {
-			return nil, err
-		}
-		item.IsRawIngredient = isRaw == 1
-		items = append(items, item)
-	}
-	return items, rows.Err()
+	return s.scanInventoryRows(rows)
 }
 
 func (s *sqliteDB) UpsertInventory(item models.InventoryRecord) error {
@@ -1733,6 +1747,7 @@ func (s *sqliteDB) UpsertInventory(item models.InventoryRecord) error {
 		}
 	}
 
+	item.MenuSegment = models.NormalizeMenuSegment(item.MenuSegment)
 	item.LastRestocked = time.Now().Format(time.RFC3339)
 
 	existing, err := s.GetInventoryItem(item.ItemID)
@@ -1748,6 +1763,9 @@ func (s *sqliteDB) UpsertInventory(item models.InventoryRecord) error {
 		}
 		if existing.ProductGroup != item.ProductGroup {
 			delta["product_group"] = item.ProductGroup
+		}
+		if existing.MenuSegment != item.MenuSegment {
+			delta["menu_segment"] = item.MenuSegment
 		}
 		if existing.Name != item.Name {
 			delta["name"] = item.Name
@@ -1806,10 +1824,10 @@ func (s *sqliteDB) upsertInventoryLocked(item models.InventoryRecord) error {
 	}
 	_, err := s.db.Exec(`
 		INSERT OR REPLACE INTO inventory
-			(item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold,
+			(item_id, entity_id, product_group, menu_segment, name, quantity, unit, low_stock_threshold,
 			 sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json, workspace_id, last_restocked)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		item.ItemID, item.EntityID, item.ProductGroup, item.Name, item.Quantity, item.Unit, item.LowStockThreshold,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		item.ItemID, item.EntityID, item.ProductGroup, item.MenuSegment, item.Name, item.Quantity, item.Unit, item.LowStockThreshold,
 		item.SKU, item.CostPriceCents, item.SellingPriceCents, item.Image, isRaw, item.RecipeJSON, item.WorkspaceID, item.LastRestocked,
 	)
 	return err
@@ -1905,19 +1923,7 @@ func (s *sqliteDB) DeductInventoryBatch(items []StockDeduction) error {
 		}
 
 		// Fetch updated record for cloud sync
-		var item models.InventoryRecord
-		var isRaw int
-		qerr := tx.QueryRow(`
-			SELECT item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold,
-				sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json,
-				workspace_id, last_restocked
-			FROM inventory WHERE item_id = ?`, it.ItemID).Scan(
-			&item.ItemID, &item.EntityID, &item.ProductGroup, &item.Name, &item.Quantity, &item.Unit,
-			&item.LowStockThreshold, &item.SKU, &item.CostPriceCents, &item.SellingPriceCents,
-			&item.Image, &isRaw, &item.RecipeJSON, &item.WorkspaceID, &item.LastRestocked,
-		)
-		if qerr == nil {
-			item.IsRawIngredient = isRaw == 1
+		if item, qerr := scanInventoryRecord(tx.QueryRow(`SELECT `+inventorySelectCols+` FROM inventory WHERE item_id = ?`, it.ItemID)); qerr == nil {
 			updatedItems = append(updatedItems, item)
 		}
 	}
@@ -1971,19 +1977,7 @@ func (s *sqliteDB) RestockInventoryBatch(items []StockDeduction) error {
 		}
 
 		// Fetch updated record for cloud sync
-		var item models.InventoryRecord
-		var isRaw int
-		qerr := tx.QueryRow(`
-			SELECT item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold,
-				sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json,
-				workspace_id, last_restocked
-			FROM inventory WHERE item_id = ?`, it.ItemID).Scan(
-			&item.ItemID, &item.EntityID, &item.ProductGroup, &item.Name, &item.Quantity, &item.Unit,
-			&item.LowStockThreshold, &item.SKU, &item.CostPriceCents, &item.SellingPriceCents,
-			&item.Image, &isRaw, &item.RecipeJSON, &item.WorkspaceID, &item.LastRestocked,
-		)
-		if qerr == nil {
-			item.IsRawIngredient = isRaw == 1
+		if item, qerr := scanInventoryRecord(tx.QueryRow(`SELECT `+inventorySelectCols+` FROM inventory WHERE item_id = ?`, it.ItemID)); qerr == nil {
 			updatedItems = append(updatedItems, item)
 		}
 	}
@@ -2599,15 +2593,17 @@ func (s *sqliteDB) rosterShiftsFromSettings() []scheduledShift {
 		return nil
 	}
 
+	type rosterShiftJSON struct {
+		ID         string `json:"id"`
+		EmployeeID string `json:"employeeId"`
+		Date       string `json:"date"`
+		StartTime  string `json:"startTime"`
+		EndTime    string `json:"endTime"`
+		ShiftLabel string `json:"shiftLabel"`
+	}
 	var rosterData struct {
-		Schedule []struct {
-			ID         string `json:"id"`
-			EmployeeID string `json:"employeeId"`
-			Date       string `json:"date"`
-			StartTime  string `json:"startTime"`
-			EndTime    string `json:"endTime"`
-			ShiftLabel string `json:"shiftLabel"`
-		} `json:"schedule"`
+		Schedule           []rosterShiftJSON            `json:"schedule"`
+		RostersByWorkspace map[string][]rosterShiftJSON `json:"rostersByWorkspace"`
 	}
 
 	if err := json.Unmarshal(rosterRaw, &rosterData); err != nil {
@@ -2615,15 +2611,21 @@ func (s *sqliteDB) rosterShiftsFromSettings() []scheduledShift {
 	}
 
 	out := make([]scheduledShift, 0, len(rosterData.Schedule))
-	for _, sh := range rosterData.Schedule {
+	seen := make(map[string]bool, len(rosterData.Schedule))
+	appendShift := func(sh rosterShiftJSON) {
 		if sh.Date == "" || sh.StartTime == "" || sh.EndTime == "" {
-			continue
+			return
 		}
 		id := sh.ID
 		if id == "" {
 			// Entries without an id still need a stable PK for the mirror table.
 			id = fmt.Sprintf("roster_%s_%s_%s_%s", sh.EmployeeID, sh.Date, sh.StartTime, sh.EndTime)
 		}
+		dedupKey := id + "|" + sh.EmployeeID + "|" + sh.Date + "|" + sh.StartTime + "|" + sh.EndTime
+		if seen[dedupKey] {
+			return
+		}
+		seen[dedupKey] = true
 		out = append(out, scheduledShift{
 			ID:        id,
 			StaffID:   sh.EmployeeID,
@@ -2632,6 +2634,14 @@ func (s *sqliteDB) rosterShiftsFromSettings() []scheduledShift {
 			EndTime:   sh.EndTime,
 			Label:     sh.ShiftLabel,
 		})
+	}
+	for _, sh := range rosterData.Schedule {
+		appendShift(sh)
+	}
+	for _, list := range rosterData.RostersByWorkspace {
+		for _, sh := range list {
+			appendShift(sh)
+		}
 	}
 	return out
 }
@@ -5231,8 +5241,20 @@ func (s *sqliteDB) GetTransactions() ([]models.Transaction, error) {
 		t.status, t.refunded_amount, t.refund_logs,
 		t.gross_allocation, t.discount_amount, t.discount_type, t.net_amount,
 		IFNULL(o.server_notes, '') as server_notes,
-		IFNULL(t.extra_charges_json, '[]') as extra_charges_json,
-		IFNULL(t.extra_charges_total, 0.0) as extra_charges_total
+		CASE
+			WHEN IFNULL(t.extra_charges_total, 0.0) > 0 OR LENGTH(TRIM(IFNULL(t.extra_charges_json, '[]'))) > 2
+				THEN IFNULL(t.extra_charges_json, '[]')
+			WHEN IFNULL(t.payer_label, '') = '' AND IFNULL(o.extra_charges_total, 0.0) > 0 AND ABS((t.total + IFNULL(t.discount_amount, 0.0)) - IFNULL(o.total, 0.0)) < 0.05
+				THEN IFNULL(o.extra_charges_json, '[]')
+			ELSE '[]'
+		END as extra_charges_json,
+		CASE
+			WHEN IFNULL(t.extra_charges_total, 0.0) > 0
+				THEN t.extra_charges_total
+			WHEN IFNULL(t.payer_label, '') = '' AND IFNULL(o.extra_charges_total, 0.0) > 0 AND ABS((t.total + IFNULL(t.discount_amount, 0.0)) - IFNULL(o.total, 0.0)) < 0.05
+				THEN IFNULL(o.extra_charges_total, 0.0)
+			ELSE 0.0
+		END as extra_charges_total
 	FROM transactions t
 	LEFT JOIN orders o ON t.order_id = o.order_id
 	WHERE t.workspace_id IS NOT NULL AND UPPER(t.workspace_id) NOT IN ('', 'ALL', 'GLOBAL')
@@ -5306,8 +5328,20 @@ func (s *sqliteDB) GetTransactionsByWorkspace(workspaceID string) ([]models.Tran
 		t.status, t.refunded_amount, t.refund_logs,
 		t.gross_allocation, t.discount_amount, t.discount_type, t.net_amount,
 		IFNULL(o.server_notes, '') as server_notes,
-		IFNULL(t.extra_charges_json, '[]') as extra_charges_json,
-		IFNULL(t.extra_charges_total, 0.0) as extra_charges_total
+		CASE
+			WHEN IFNULL(t.extra_charges_total, 0.0) > 0 OR LENGTH(TRIM(IFNULL(t.extra_charges_json, '[]'))) > 2
+				THEN IFNULL(t.extra_charges_json, '[]')
+			WHEN IFNULL(t.payer_label, '') = '' AND IFNULL(o.extra_charges_total, 0.0) > 0 AND ABS((t.total + IFNULL(t.discount_amount, 0.0)) - IFNULL(o.total, 0.0)) < 0.05
+				THEN IFNULL(o.extra_charges_json, '[]')
+			ELSE '[]'
+		END as extra_charges_json,
+		CASE
+			WHEN IFNULL(t.extra_charges_total, 0.0) > 0
+				THEN t.extra_charges_total
+			WHEN IFNULL(t.payer_label, '') = '' AND IFNULL(o.extra_charges_total, 0.0) > 0 AND ABS((t.total + IFNULL(t.discount_amount, 0.0)) - IFNULL(o.total, 0.0)) < 0.05
+				THEN IFNULL(o.extra_charges_total, 0.0)
+			ELSE 0.0
+		END as extra_charges_total
 	FROM transactions t
 	LEFT JOIN orders o ON t.order_id = o.order_id
 	WHERE t.workspace_id = ? ORDER BY t.timestamp DESC`
@@ -5970,16 +6004,7 @@ func (s *sqliteDB) GetInventoryItem(itemID string) (*models.InventoryRecord, err
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	var item models.InventoryRecord
-	err := s.db.QueryRow(`
-		SELECT item_id, entity_id, product_group, name, quantity, unit, low_stock_threshold,
-			sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json,
-			IFNULL(workspace_id, ''), IFNULL(last_restocked, '')
-		FROM inventory WHERE item_id = ?`, itemID).Scan(
-		&item.ItemID, &item.EntityID, &item.ProductGroup, &item.Name, &item.Quantity, &item.Unit,
-		&item.LowStockThreshold, &item.SKU, &item.CostPriceCents, &item.SellingPriceCents,
-		&item.Image, &item.IsRawIngredient, &item.RecipeJSON, &item.WorkspaceID, &item.LastRestocked,
-	)
+	item, err := scanInventoryRecord(s.db.QueryRow(`SELECT `+inventorySelectCols+` FROM inventory WHERE item_id = ?`, itemID))
 	if err != nil {
 		return nil, err
 	}

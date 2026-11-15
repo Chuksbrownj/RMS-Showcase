@@ -69,8 +69,8 @@ func NewAIHandler(db database.DB, hubs ...*wshub.Hub) *AIHandler {
 }
 
 // RecordOutgoing records a message that was sent out through the WhatsApp
-// bridge (AI reply or agent-initiated send) so the dashboard transcript shows
-// everything. Called by the bridge after a successful send.
+// bridge (AI reply, agent-initiated send, or direct phone/WhatsApp Web reply)
+// so the dashboard transcript stays completely synced.
 func (h *AIHandler) RecordOutgoing(c *fiber.Ctx) error {
 	var req models.AIOutgoingRequest
 	if err := c.BodyParser(&req); err != nil {
@@ -80,6 +80,12 @@ func (h *AIHandler) RecordOutgoing(c *fiber.Ctx) error {
 	phone := strings.Split(req.To, "@")[0]
 	phone = strings.Split(phone, ":")[0]
 	phone = strings.TrimPrefix(phone, "+")
+	if phone == "" && strings.TrimSpace(req.PhoneNumber) != "" {
+		phone = normalizeAIPhone(req.PhoneNumber)
+	}
+	if phone == "" {
+		return c.Status(400).JSON(fiber.Map{"error": "recipient phone is required"})
+	}
 
 	// Skip echoes of messages the dashboard itself sent — those were already
 	// recorded by SendMessage with source "staff".
@@ -87,43 +93,119 @@ func (h *AIHandler) RecordOutgoing(c *fiber.Ctx) error {
 		return c.JSON(fiber.Map{"ok": true, "recorded": false})
 	}
 
-	id := req.MessageID
+	ts := req.Timestamp
+	if ts <= 0 {
+		ts = time.Now().Unix()
+	}
+
+	realPhone := resolveRealPhone(req.To, req.PhoneNumber)
+
+	// Map @lid / real_phone / device JID variants onto the same canonical conversation thread.
+	var canonicalPhone string
+	altDeviceJid := strings.Split(req.To, ":")[0] + "@s.whatsapp.net"
+	if err := h.db.RawDB().QueryRow(`
+		SELECT phone FROM ai_conversations
+		WHERE phone = ?
+		   OR (? != '' AND (phone = ? OR real_phone = ?))
+		   OR (real_phone != '' AND (real_phone = ? OR real_phone = ?))
+		   OR (jid != '' AND (jid = ? OR jid = ?))
+		ORDER BY CASE WHEN phone = ? THEN 0 ELSE 1 END
+		LIMIT 1`,
+		phone, realPhone, realPhone, realPhone, phone, realPhone, req.To, altDeviceJid, phone).Scan(&canonicalPhone); err == nil && canonicalPhone != "" {
+		phone = canonicalPhone
+	}
+
+	id := strings.TrimSpace(req.MessageID)
+
+	// Phone upserts can echo a dashboard/agent send under a new WhatsApp stanza ID;
+	// suppress exact-ID or same-text recent echoes within 30s without affecting AI/agent tests.
+	if req.Source == "phone" {
+		if id != "" {
+			var idCount int
+			if err := h.db.RawDB().QueryRow(`SELECT COUNT(*) FROM ai_messages WHERE id = ?`, id).Scan(&idCount); err == nil && idCount > 0 {
+				return c.JSON(fiber.Map{"ok": true, "recorded": false, "deduplicated": true})
+			}
+		}
+		if strings.TrimSpace(req.Text) != "" {
+			var echoCount int
+			if err := h.db.RawDB().QueryRow(`
+				SELECT COUNT(*) FROM ai_messages
+				WHERE phone = ? AND is_from_me = 1 AND text = ? AND ABS(timestamp - ?) <= 30`,
+				phone, req.Text, ts).Scan(&echoCount); err == nil && echoCount > 0 {
+				return c.JSON(fiber.Map{"ok": true, "recorded": false, "deduplicated": true})
+			}
+		}
+	}
+
+	var mediaURL string
+	if req.Media != nil && req.Media.Base64 != "" {
+		mediaURL = saveIncomingReceipt(req.Media)
+	}
+	if strings.TrimSpace(req.Text) == "" && mediaURL == "" {
+		return c.JSON(fiber.Map{"ok": true, "recorded": false})
+	}
+
 	if id == "" {
 		id = fmt.Sprintf("out_%s_%d", phone, time.Now().UnixNano())
 	}
-	_, _ = h.db.RawDB().Exec(`
-		INSERT OR IGNORE INTO ai_messages (id, phone, is_from_me, text, timestamp)
-		VALUES (?, ?, 1, ?, ?)`,
-		id, phone, req.Text, req.Timestamp)
+	sourceRole := strings.TrimSpace(req.Source)
+	if sourceRole == "" {
+		sourceRole = "ai"
+	}
+	if _, insErr := h.db.RawDB().Exec(`
+		INSERT OR IGNORE INTO ai_messages (id, phone, is_from_me, text, timestamp, media_url, quoted_id, quoted_text, quoted_sender, msg_key_json, source_role)
+		VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, phone, req.Text, ts, mediaURL, req.QuotedID, req.QuotedText, req.QuotedSender, req.MsgKeyJSON, sourceRole); insErr != nil {
+		log.Printf("[AI] RecordOutgoing: failed to store outgoing message %s for %s: %v", id, phone, insErr)
+	}
 
-	// Ensure conversation exists and update latest message
+	// Ensure conversation exists and advance preview only for chronologically latest messages.
 	_, _ = h.db.RawDB().Exec(`
-		INSERT INTO ai_conversations (phone, customer_name, handling_state, last_message_text, last_message_at, jid)
-		VALUES (?, '', 'AI_HANDLING', ?, ?, ?)
+		INSERT INTO ai_conversations (phone, customer_name, handling_state, last_message_text, last_message_at, jid, real_phone)
+		VALUES (?, '', 'AI_HANDLING', ?, ?, ?, ?)
 		ON CONFLICT(phone) DO UPDATE SET
-			last_message_text = excluded.last_message_text,
-			last_message_at = excluded.last_message_at,
+			last_message_text = CASE WHEN excluded.last_message_at >= COALESCE(ai_conversations.last_message_at, 0) THEN excluded.last_message_text ELSE ai_conversations.last_message_text END,
+			last_message_at = CASE WHEN excluded.last_message_at >= COALESCE(ai_conversations.last_message_at, 0) THEN excluded.last_message_at ELSE ai_conversations.last_message_at END,
+			jid = CASE WHEN excluded.jid LIKE '%@%' THEN excluded.jid ELSE ai_conversations.jid END,
+			real_phone = CASE WHEN excluded.real_phone != '' THEN excluded.real_phone ELSE COALESCE(ai_conversations.real_phone, '') END,
 			updated_at = unixepoch()`,
-		phone, req.Text, req.Timestamp, req.To)
+		phone, req.Text, ts, req.To, realPhone)
 
 	log.Printf("[AI] outgoing (source=%s) recorded for %s", req.Source, phone)
 
-	// The assistant quotes the order number in its confirmation — we put it
-	// there — so the transcript is where the order can be recovered from.
-	//
-	// The order request itself carries no phone number, so there is no other way
-	// to tie a WhatsApp order to the guest who placed it. Without this, staff
-	// looking at a chat can see that an order was mentioned but not what was
-	// ordered, what it came to, or whether it was paid — which is the whole
-	// reason to open the transcript.
+	h.broadcastMessageUpdate("new", fiber.Map{
+		"phone":         phone,
+		"message_id":    id,
+		"is_from_me":    true,
+		"text":          req.Text,
+		"media_url":     mediaURL,
+		"quoted_id":     req.QuotedID,
+		"quoted_text":   req.QuotedText,
+		"quoted_sender": req.QuotedSender,
+		"source_role":   sourceRole,
+	})
+
 	h.linkOrdersInMessage(phone, req.Text)
 
-	// Did the assistant just hand this guest to a person?
-	if reason, handed := handoverReason(req.Text); handed {
-		h.raiseHandover(phone, reason)
+	// Only automated/AI sends raise a staff handover flag; a person replying from the phone is already handling it.
+	if req.Source != "phone" {
+		if reason, handed := handoverReason(req.Text); handed {
+			h.raiseHandover(phone, reason)
+		}
 	}
 
-	return c.JSON(fiber.Map{"ok": true, "recorded": true})
+	if h.hub != nil {
+		h.hub.BroadcastNotification(models.Notification{
+			ID:            fmt.Sprintf("wa_sync_%d", time.Now().UnixNano()),
+			Type:          "whatsapp_sync",
+			Message:       "",
+			TargetID:      phone,
+			ActionContext: "view_ai",
+			Severity:      "INFO",
+		}, "")
+	}
+
+	return c.JSON(fiber.Map{"ok": true, "recorded": true, "phone": phone})
 }
 
 // orderIDPattern finds candidates in the assistant's own wording. Every hit is
@@ -156,6 +238,11 @@ func (h *AIHandler) linkOrdersInMessage(phone, text string) {
 			Scan(&orderID, &workspace, &status, &total)
 		if err != nil {
 			continue // not an order number, just six capitals
+		}
+
+		if owned, owner := IsOrderOwnedByAnotherPhone(h.db, orderID, phone); owned {
+			log.Printf("[AI] linkOrdersInMessage: refusing to link order %s to %s (already owned by %s)", orderID, phone, owner)
+			continue
 		}
 
 		if _, err := h.db.RawDB().Exec(`
@@ -418,16 +505,55 @@ func (h *AIHandler) HandleIncomingMessage(c *fiber.Ctx) error {
 	// Check if this conversation is awaiting payment receipt
 	var stagedOrderID, orderStage string
 	_ = h.db.RawDB().QueryRow("SELECT COALESCE(staged_order_id, ''), COALESCE(order_stage, '') FROM ai_conversations WHERE phone = ?", phone).Scan(&stagedOrderID, &orderStage)
+	isImageMedia := mediaURL != "" && req.Media != nil &&
+		strings.HasPrefix(strings.ToLower(strings.TrimSpace(req.Media.MimeType)), "image/")
 	isReceiptMedia := mediaURL != "" && req.Media != nil &&
 		!strings.HasPrefix(strings.ToLower(strings.TrimSpace(req.Media.MimeType)), "audio/") &&
 		!strings.HasPrefix(strings.ToLower(strings.TrimSpace(req.Media.MimeType)), "video/")
 	ackPaymentScreenshot := false
+	invalidReceiptReply := ""
 	casualAckReply := ""
 	casualAckStage := ""
-	if isReceiptMedia && stagedOrderID != "" && (orderStage == "AWAITING_PAYMENT" || orderStage == "AWAITING_CHARGES" || orderStage == "PAYMENT_SUBMITTED" || orderStage == "") {
-		_, _ = h.db.RawDB().Exec("UPDATE ai_conversations SET order_stage = 'PAYMENT_SUBMITTED', receipt_url = ?, updated_at = unixepoch() WHERE phone = ?", mediaURL, phone)
-		state = "STAFF_HANDLING" // Bridge will not forward to AI agent
-		ackPaymentScreenshot = true
+	awaitingPaymentStage := stagedOrderID != "" && (orderStage == "AWAITING_PAYMENT" || orderStage == "AWAITING_CHARGES" || orderStage == "PAYMENT_SUBMITTED" || orderStage == "")
+	var expectedOrderTotal float64
+	if stagedOrderID != "" {
+		_ = h.db.RawDB().QueryRow("SELECT COALESCE(total, 0) FROM orders WHERE order_id = ?", stagedOrderID).Scan(&expectedOrderTotal)
+	}
+	var screenshotAnalysis *ScreenshotAnalysis
+	if !req.SyncOnly && isReceiptMedia && (awaitingPaymentStage || (state == "AI_HANDLING" && isImageMedia)) {
+		res := AnalyzePaymentScreenshot(mediaURL, expectedOrderTotal)
+		screenshotAnalysis = &res
+		if awaitingPaymentStage {
+			log.Printf("[AI] receipt screenshot check for %s (order=%s, is_bank_receipt=%v, ocr_err=%v, reason=%q)",
+				phone, stagedOrderID, res.IsBankReceipt, res.OCRError, res.Reason)
+		}
+	}
+
+	if isReceiptMedia && awaitingPaymentStage {
+		acceptReceipt := true
+		if screenshotAnalysis != nil && screenshotAnalysis.OCRError == nil && !screenshotAnalysis.IsBankReceipt {
+			acceptReceipt = false
+		}
+		if acceptReceipt {
+			if strings.TrimSpace(req.Text) == "" || req.Text == "[Image]" {
+				req.Text = "[Payment Receipt Screenshot]"
+			}
+			_, _ = h.db.RawDB().Exec("UPDATE ai_conversations SET order_stage = 'PAYMENT_SUBMITTED', receipt_url = ?, last_message_text = ?, updated_at = unixepoch() WHERE phone = ?", mediaURL, req.Text, phone)
+			state = "STAFF_HANDLING" // Bridge will not forward to AI agent
+			ackPaymentScreenshot = true
+		} else {
+			if strings.TrimSpace(req.Text) == "" || req.Text == "[Image]" || req.Text == "[Payment Receipt Screenshot]" {
+				req.Text = "[Image - Not a Bank Receipt]"
+			}
+			_, _ = h.db.RawDB().Exec("UPDATE ai_conversations SET last_message_text = ?, updated_at = unixepoch() WHERE phone = ?", req.Text, phone)
+			if state == "STAFF_HANDLING" {
+				if expectedOrderTotal > 0 {
+					invalidReceiptReply = fmt.Sprintf("Not a bank transfer receipt. Please send your actual transfer screenshot for order #%s (₦%s).", stagedOrderID, formatNaira(expectedOrderTotal))
+				} else {
+					invalidReceiptReply = fmt.Sprintf("Not a bank transfer receipt. Please send your actual transfer screenshot for order #%s.", stagedOrderID)
+				}
+			}
+		}
 	} else if stagedOrderID != "" && (orderStage == "AWAITING_PAYMENT" || orderStage == "PAYMENT_SUBMITTED") && isShortPaymentClaimText(req.Text) {
 		// Keep short payment-claim texts ("Done", "Sent", "I have paid") out of the AI loop
 		// while staff are verifying payment, so the AI never assumes the order is served.
@@ -501,15 +627,15 @@ func (h *AIHandler) HandleIncomingMessage(c *fiber.Ctx) error {
 					switch stage {
 					case "DISPATCHED":
 						if isThanks {
-							casualAckReply = "You're welcome! Your rider is on the way — feel free to message us here if you need anything else."
+							casualAckReply = "You're welcome! Your rider is on the way."
 						} else {
-							casualAckReply = "Thank you! Your rider is on the way — feel free to message us here if you need anything else."
+							casualAckReply = "Thank you! Your rider is on the way."
 						}
 					case "PAYMENT_CONFIRMED":
 						if isThanks {
-							casualAckReply = "You're welcome! Feel free to message us here if you need anything else."
+							casualAckReply = "You're welcome! Let us know if you need anything else."
 						} else {
-							casualAckReply = "Thank you! Feel free to message us here if you need anything else."
+							casualAckReply = "Thank you! Let us know if you need anything else."
 						}
 					case "DELIVERED":
 						if isThanks {
@@ -517,7 +643,7 @@ func (h *AIHandler) HandleIncomingMessage(c *fiber.Ctx) error {
 						}
 					case "BILL_SENT", "SCREENSHOT_ACK", "ORDER_NOTED", "PAYMENT_REJECTED", "ADDRESS_UPDATED":
 						if isThanks {
-							casualAckReply = "You're welcome! Let us know here if you need any assistance."
+							casualAckReply = "You're welcome! Message us here if you need anything."
 						}
 					}
 				}
@@ -527,9 +653,9 @@ func (h *AIHandler) HandleIncomingMessage(c *fiber.Ctx) error {
 
 	// Insert message
 	if _, insErr := h.db.RawDB().Exec(`
-		INSERT OR IGNORE INTO ai_messages (id, phone, is_from_me, text, timestamp, media_url)
-		VALUES (?, ?, 0, ?, ?, ?)`,
-		req.MessageID, phone, req.Text, req.Timestamp, mediaURL); insErr != nil {
+		INSERT OR IGNORE INTO ai_messages (id, phone, is_from_me, text, timestamp, media_url, quoted_id, quoted_text, quoted_sender, msg_key_json, source_role)
+		VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, ?, 'customer')`,
+		req.MessageID, phone, req.Text, req.Timestamp, mediaURL, req.QuotedID, req.QuotedText, req.QuotedSender, req.MsgKeyJSON); insErr != nil {
 		log.Printf("[AI] HandleIncomingMessage: failed to store message %s from %s: %v", req.MessageID, phone, insErr)
 	}
 
@@ -538,12 +664,21 @@ func (h *AIHandler) HandleIncomingMessage(c *fiber.Ctx) error {
 		ackOrder := stagedOrderID
 		isMedia := isReceiptMedia
 		go func() {
-			msg := fmt.Sprintf("Thank you! Please hold on a bit while our team confirms your payment for order #%s.", ackOrder)
+			msg := fmt.Sprintf("Thank you! Please hold on a bit while our team confirms your payment for #%s.", ackOrder)
 			if isMedia {
-				msg = fmt.Sprintf("Thank you — we have received your payment screenshot for order #%s. Please hold on a bit while our team confirms your payment.", ackOrder)
+				msg = fmt.Sprintf("Thank you — we have received your payment screenshot for #%s. Checking payment now.", ackOrder)
 			}
 			if err := sendViaBridgeOpts(h.db, ackPhone, msg, true, ackOrder); err != nil {
 				log.Printf("[AI] receipt acknowledgment to %s for %s failed: %v", ackPhone, ackOrder, err)
+			}
+		}()
+	} else if invalidReceiptReply != "" && stagedOrderID != "" {
+		ackPhone := phone
+		ackOrder := stagedOrderID
+		replyText := invalidReceiptReply
+		go func() {
+			if err := sendViaBridgeOpts(h.db, ackPhone, replyText, true, ackOrder); err != nil {
+				log.Printf("[AI] invalid-receipt prompt to %s for %s failed: %v", ackPhone, ackOrder, err)
 			}
 		}()
 	} else if casualAckReply != "" {
@@ -569,20 +704,33 @@ func (h *AIHandler) HandleIncomingMessage(c *fiber.Ctx) error {
 
 	log.Printf("[AI] incoming from %s (state=%s, id=%s)", phone, state, req.MessageID)
 
-	if h.hub != nil {
-		h.hub.BroadcastNotification(models.Notification{
-			ID:            fmt.Sprintf("wa_%d", time.Now().UnixNano()),
-			Type:          "whatsapp",
-			Message:       fmt.Sprintf("WhatsApp message from %s: %s", phone, req.Text),
-			TargetID:      phone,
-			ActionContext: "view_ai",
-			Severity:      "INFO",
-		}, "")
+	if h.hub != nil && !req.SyncOnly {
+		h.hub.BroadcastWhatsAppMessage(fiber.Map{
+			"action":        "new",
+			"phone":         phone,
+			"name":          req.Name,
+			"message_id":    req.MessageID,
+			"is_from_me":    false,
+			"text":          req.Text,
+			"media_url":     mediaURL,
+			"quoted_id":     req.QuotedID,
+			"quoted_text":   req.QuotedText,
+			"quoted_sender": req.QuotedSender,
+			"source_role":   "customer",
+			"timestamp":     req.Timestamp,
+		})
 	}
 
 	respMap := fiber.Map{"handling": state}
+	if state == "AI_HANDLING" && !req.SyncOnly && ShouldSendMenuFlyerFirst(h.db, phone, req.Text) {
+		flyerWS := InferMenuFlyerWorkspaces(req.Text)
+		if len(flyerWS) > 0 {
+			respMap["menu_flyer_action"] = "send_preview"
+			respMap["menu_flyer_workspaces"] = flyerWS
+		}
+	}
 	if state == "AI_HANDLING" {
-		if ctxNote := h.buildLiveAIContext(phone, req.MessageID, req.Text); ctxNote != "" {
+		if ctxNote := h.buildLiveAIContextWithScreenshot(phone, req.MessageID, req.Text, screenshotAnalysis, stagedOrderID, expectedOrderTotal); ctxNote != "" {
 			respMap["ai_context"] = ctxNote
 		}
 	}
@@ -652,7 +800,16 @@ func (h *AIHandler) GetConversations(c *fiber.Ctx) error {
 			lookupOrderID = strings.TrimSpace(conv.LinkedOrderID)
 		}
 		if lookupOrderID != "" && conv.OrderStage != "" && conv.OrderStage != "CANCELLED" {
-			if stg, err := h.db.GetOrder(lookupOrderID); err == nil && stg != nil {
+			if owned, owner := IsOrderOwnedByAnotherPhone(h.db, lookupOrderID, conv.Phone); owned {
+				log.Printf("[AI] GetConversations: detaching cross-chat order %s from %s (owned by %s)", lookupOrderID, conv.Phone, owner)
+				if conv.StagedOrderID == lookupOrderID {
+					_, _ = h.db.RawDB().Exec(`UPDATE ai_conversations SET staged_order_id = '', order_stage = '', receipt_url = '', updated_at = unixepoch() WHERE phone = ?`, conv.Phone)
+					conv.StagedOrderID = ""
+					conv.OrderStage = ""
+					conv.ReceiptURL = ""
+				}
+				conv.StagedOrder = nil
+			} else if stg, err := h.db.GetOrder(lookupOrderID); err == nil && stg != nil {
 				// If the order is cancelled, heal the conversation immediately
 				if stg.Status == models.OrderStatusCancelled {
 					_, _ = h.db.RawDB().Exec(`UPDATE ai_conversations SET staged_order_id = '', order_stage = 'CANCELLED', receipt_url = '', updated_at = unixepoch() WHERE phone = ?`, conv.Phone)
@@ -661,17 +818,8 @@ func (h *AIHandler) GetConversations(c *fiber.Ctx) error {
 					conv.StagedOrder = nil
 				} else {
 					// Auto-heal staged delivery orders where the address was saved as a placeholder
-					lowerTable := strings.ToLower(stg.TableLabel)
-					if (stg.OrderType == "DELIVERY" || strings.HasPrefix(lowerTable, "delivery:")) &&
-						(strings.Contains(lowerTable, "saved") && (strings.Contains(lowerTable, "address") || strings.Contains(lowerTable, "file"))) {
-						if realAddr, ok := ResolveCustomerSavedAddress(h.db, conv.Phone, "default"); ok && realAddr != "" {
-							stg.TableLabel = realAddr
-							if stg.ServerNotes == "" || strings.Contains(strings.ToLower(stg.ServerNotes), "saved") {
-								stg.ServerNotes = realAddr
-							}
-							_, _ = h.db.RawDB().Exec(`UPDATE orders SET table_label = ?, server_notes = ? WHERE order_id = ?`, realAddr, stg.ServerNotes, stg.OrderID)
-						}
-					}
+					// OR where a WhatsApp @lid number leaked into the delivery label instead of real_phone.
+					healStagedDeliveryOrder(h.db, conv.Phone, stg)
 
 					if conv.OrderStage != "CONFIRMED" ||
 						(stg.Status != models.OrderStatusFulfilled && stg.Status != models.OrderStatusCancelled) {
@@ -691,7 +839,9 @@ func (h *AIHandler) GetConversations(c *fiber.Ctx) error {
 				candID = strings.TrimSpace(conv.Orders[0].OrderID)
 			}
 			if candID != "" {
-				if stg, err := h.db.GetOrder(candID); err == nil && stg != nil && len(stg.Items) > 0 &&
+				if owned, owner := IsOrderOwnedByAnotherPhone(h.db, candID, conv.Phone); owned {
+					log.Printf("[AI] GetConversations: skipping self-heal of %s onto %s (owned by %s)", candID, conv.Phone, owner)
+				} else if stg, err := h.db.GetOrder(candID); err == nil && stg != nil && len(stg.Items) > 0 &&
 					(stg.Status == models.OrderStatusStaged || stg.Status == models.OrderStatusPending) {
 					var settled int
 					_ = h.db.RawDB().QueryRow(`SELECT COUNT(*) FROM transactions WHERE order_id = ?`, stg.OrderID).Scan(&settled)
@@ -708,6 +858,7 @@ func (h *AIHandler) GetConversations(c *fiber.Ctx) error {
 								conv.OrderStage = "AWAITING_CHARGES"
 							}
 						}
+						healStagedDeliveryOrder(h.db, conv.Phone, stg)
 						conv.StagedOrder = stg
 						_, _ = h.db.RawDB().Exec(`
 							UPDATE ai_conversations
@@ -720,6 +871,31 @@ func (h *AIHandler) GetConversations(c *fiber.Ctx) error {
 	}
 
 	return c.JSON(convos)
+}
+
+// isSuccessfulConversationOrder decides whether an order should count toward a
+// guest's completed/confirmed order tally. Cancelled, voided, rejected, stalled
+// (AI_STAGED or unpaid PENDING/PROCESSING), and fully refunded orders are excluded.
+func isSuccessfulConversationOrder(orderExists bool, liveStatus string, orderType string, positivePaidTotal float64, refundTotal float64, activePaidTxCount int) bool {
+	if !orderExists {
+		return false
+	}
+	status := strings.ToUpper(strings.TrimSpace(liveStatus))
+	switch status {
+	case "", "CANCELLED", "REJECTED", "VOID", "FAILED", "EXPIRED", "AI_STAGED":
+		return false
+	}
+
+	netPaid := positivePaidTotal - refundTotal
+	if refundTotal > 0.009 && netPaid <= 0.009 {
+		return false
+	}
+
+	paymentConfirmed := activePaidTxCount > 0 && netPaid > 0.009
+	isDeliveredOrFulfilled := status == "FULFILLED" || status == "DELIVERED" || status == "COMPLETED"
+	_ = orderType // DELIVERY, WALK_IN, and DINE_IN all require payment confirmation or fulfillment/delivery
+
+	return paymentConfirmed || isDeliveredOrFulfilled
 }
 
 // AIConversationOrder lives in models — it is part of the conversation payload
@@ -740,10 +916,44 @@ func attachOrderHistory(db database.DB, convos []models.AIConversation) {
 	}
 
 	rows, err := db.RawDB().Query(`
-		SELECT phone, order_id, COALESCE(workspace_id,''), COALESCE(total,0), COALESCE(status,''), COALESCE(linked_at,0)
-		FROM ai_conversation_orders
-		WHERE phone IN (`+strings.Join(placeholders, ",")+`)
-		ORDER BY linked_at DESC`, toAny(phones)...)
+		SELECT co.phone,
+		       co.order_id,
+		       COALESCE(NULLIF(o.workspace_id, ''), co.workspace_id, ''),
+		       COALESCE(CASE WHEN o.total > 0 THEN o.total ELSE co.total END, 0),
+		       COALESCE(NULLIF(o.status, ''), co.status, ''),
+		       COALESCE(o.order_type, ''),
+		       COALESCE(co.linked_at, 0),
+		       CASE WHEN o.order_id IS NOT NULL THEN 1 ELSE 0 END AS order_exists,
+		       COALESCE((
+		           SELECT COUNT(*)
+		           FROM transactions t
+		           WHERE t.order_id = co.order_id
+		             AND t.id NOT LIKE 'ref\_%' ESCAPE '\'
+		             AND COALESCE(t.total, 0) > 0
+		             AND UPPER(COALESCE(t.status, 'COMPLETED')) NOT IN ('REFUNDED', 'VOID', 'CANCELLED', 'FAILED')
+		             AND COALESCE(t.refunded_amount, 0) < COALESCE(t.total, 0)
+		       ), 0) AS active_paid_tx_count,
+		       COALESCE((
+		           SELECT SUM(CASE
+		               WHEN COALESCE(t.total, 0) - COALESCE(t.refunded_amount, 0) > 0 THEN COALESCE(t.total, 0) - COALESCE(t.refunded_amount, 0)
+		               ELSE 0
+		           END)
+		           FROM transactions t
+		           WHERE t.order_id = co.order_id
+		             AND t.id NOT LIKE 'ref\_%' ESCAPE '\'
+		             AND COALESCE(t.total, 0) > 0
+		             AND UPPER(COALESCE(t.status, 'COMPLETED')) NOT IN ('REFUNDED', 'VOID', 'CANCELLED', 'FAILED')
+		       ), 0) AS positive_paid_total,
+		       COALESCE((
+		           SELECT SUM(ABS(COALESCE(t.total, 0)))
+		           FROM transactions t
+		           WHERE t.order_id = co.order_id
+		             AND (t.id LIKE 'ref\_%' ESCAPE '\' OR COALESCE(t.total, 0) < 0)
+		       ), 0) AS refund_total
+		FROM ai_conversation_orders co
+		LEFT JOIN orders o ON o.order_id = co.order_id
+		WHERE co.phone IN (`+strings.Join(placeholders, ",")+`)
+		ORDER BY co.linked_at DESC`, toAny(phones)...)
 	if err != nil {
 		log.Printf("[AI] attachOrderHistory: %v", err)
 		return
@@ -751,17 +961,36 @@ func attachOrderHistory(db database.DB, convos []models.AIConversation) {
 	defer rows.Close()
 
 	byPhone := map[string][]models.AIConversationOrder{}
+	successfulByPhone := map[string][]models.AIConversationOrder{}
 	for rows.Next() {
 		var phone string
 		var o models.AIConversationOrder
-		if err := rows.Scan(&phone, &o.OrderID, &o.WorkspaceID, &o.Total, &o.Status, &o.LinkedAt); err != nil {
+		var orderExistsInt, activePaidTxCount int
+		var positivePaidTotal, refundTotal float64
+		if err := rows.Scan(
+			&phone, &o.OrderID, &o.WorkspaceID, &o.Total, &o.Status,
+			&o.OrderType, &o.LinkedAt, &orderExistsInt,
+			&activePaidTxCount, &positivePaidTotal, &refundTotal,
+		); err != nil {
 			continue
 		}
+		netPaid := positivePaidTotal - refundTotal
+		o.PaymentConfirmed = activePaidTxCount > 0 && netPaid > 0.009
+		o.IsSuccessful = isSuccessfulConversationOrder(
+			orderExistsInt == 1, o.Status, o.OrderType,
+			positivePaidTotal, refundTotal, activePaidTxCount,
+		)
 		byPhone[phone] = append(byPhone[phone], o)
+		if o.IsSuccessful {
+			successfulByPhone[phone] = append(successfulByPhone[phone], o)
+		}
 	}
 
 	for i := range convos {
-		convos[i].Orders = byPhone[convos[i].Phone]
+		p := convos[i].Phone
+		convos[i].Orders = byPhone[p]
+		convos[i].SuccessfulOrders = successfulByPhone[p]
+		convos[i].SuccessfulOrderCount = len(successfulByPhone[p])
 	}
 }
 
@@ -793,10 +1022,20 @@ func (h *AIHandler) GetMessages(c *fiber.Ctx) error {
 			is_from_me, 
 			COALESCE(text, ''), 
 			COALESCE(timestamp, 0),
-			COALESCE(media_url, '')
+			COALESCE(media_url, ''),
+			COALESCE(quoted_id, ''),
+			COALESCE(quoted_text, ''),
+			COALESCE(quoted_sender, ''),
+			COALESCE(msg_key_json, ''),
+			COALESCE(reactions_json, ''),
+			COALESCE(is_starred, 0),
+			COALESCE(is_pinned, 0),
+			COALESCE(is_edited, 0),
+			COALESCE(deleted_for_everyone, 0),
+			COALESCE(source_role, '')
 		FROM ai_messages 
 		WHERE phone = ? OR phone = ? OR phone = ? OR (phone != '' AND (phone = ? OR phone = ? OR phone = ?))
-		ORDER BY timestamp ASC`, phone, "+"+phone, phone+"@s.whatsapp.net", realPhone, "+"+realPhone, lidPhone)
+		ORDER BY timestamp ASC, rowid ASC`, phone, "+"+phone, phone+"@s.whatsapp.net", realPhone, "+"+realPhone, lidPhone)
 	if err != nil {
 		log.Printf("[AI] GetMessages query error: %v", err)
 		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
@@ -806,7 +1045,11 @@ func (h *AIHandler) GetMessages(c *fiber.Ctx) error {
 	msgs := make([]models.AIMessage, 0)
 	for rows.Next() {
 		var m models.AIMessage
-		if err := rows.Scan(&m.ID, &m.Phone, &m.IsFromMe, &m.Text, &m.Timestamp, &m.MediaURL); err != nil {
+		if err := rows.Scan(
+			&m.ID, &m.Phone, &m.IsFromMe, &m.Text, &m.Timestamp, &m.MediaURL,
+			&m.QuotedID, &m.QuotedText, &m.QuotedSender, &m.MsgKeyJSON, &m.ReactionsJSON,
+			&m.IsStarred, &m.IsPinned, &m.IsEdited, &m.DeletedForEveryone, &m.SourceRole,
+		); err != nil {
 			log.Printf("[AI] GetMessages scan error: %v", err)
 			continue
 		}
@@ -853,14 +1096,45 @@ func (h *AIHandler) SendMessage(c *fiber.Ctx) error {
 	phone := strings.Split(c.Params("phone"), ":")[0]
 	phone = strings.TrimPrefix(phone, "+")
 	var req struct {
-		Text  string          `json:"text"`
-		Media *models.AIMedia `json:"media,omitempty"`
+		Text         string          `json:"text"`
+		Media        *models.AIMedia `json:"media,omitempty"`
+		QuotedID     string          `json:"quoted_id,omitempty"`
+		QuotedText   string          `json:"quoted_text,omitempty"`
+		QuotedSender string          `json:"quoted_sender,omitempty"`
 	}
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(400).JSON(fiber.Map{"error": "invalid payload"})
 	}
 	if strings.TrimSpace(req.Text) == "" && (req.Media == nil || req.Media.Base64 == "") {
 		return c.Status(400).JSON(fiber.Map{"error": "message text or media is required"})
+	}
+
+	canonPhone, target, realPhone := resolveTargetJID(h.db, phone, false)
+	if canonPhone != "" {
+		phone = canonPhone
+	}
+
+	req.QuotedID = strings.TrimSpace(req.QuotedID)
+	var quotedKeyMap map[string]interface{}
+	if req.QuotedID != "" {
+		kMap, qFromMe, qText := buildMessageKey(h.db, phone, req.QuotedID)
+		quotedKeyMap = kMap
+		if strings.TrimSpace(req.QuotedText) == "" {
+			req.QuotedText = truncateForPreview(qText)
+		}
+		if strings.TrimSpace(req.QuotedSender) == "" {
+			if qFromMe {
+				req.QuotedSender = "You"
+			} else {
+				var cname string
+				_ = h.db.RawDB().QueryRow(`SELECT COALESCE(customer_name, '') FROM ai_conversations WHERE phone = ?`, phone).Scan(&cname)
+				if strings.TrimSpace(cname) != "" {
+					req.QuotedSender = cname
+				} else {
+					req.QuotedSender = phone
+				}
+			}
+		}
 	}
 
 	var mediaURL string
@@ -874,24 +1148,11 @@ func (h *AIHandler) SendMessage(c *fiber.Ctx) error {
 		mediaURL = saveIncomingReceipt(req.Media)
 	}
 
-	// Route the reply to the JID the customer actually writes from. Contacts
-	// on newer WhatsApp accounts send from an @lid JID, and the digits-only
-	// @s.whatsapp.net address is NOT deliverable for them — replies silently
-	// vanish. The exact incoming JID is stored by HandleIncomingMessage.
-	var jid, realPhone string
-	jidErr := h.db.RawDB().QueryRow("SELECT jid, real_phone FROM ai_conversations WHERE phone = ?", phone).Scan(&jid, &realPhone)
-	if jidErr != nil && jidErr != sql.ErrNoRows {
-		log.Printf("[AI] SendMessage: could not resolve jid for %s: %v", phone, jidErr)
-	}
-	target := strings.TrimSpace(jid)
-	// If sending media to an @lid recipient, route via their real phone number if known.
-	// WhatsApp's media servers often fail on @lid encryption from the bridge,
-	// while standard phone @s.whatsapp.net delivers media reliably.
-	if req.Media != nil && req.Media.Base64 != "" && strings.HasSuffix(strings.ToLower(target), "@lid") && realPhone != "" {
-		target = realPhone + "@s.whatsapp.net"
-	}
-	// Never broadcast into a group: conversations keyed by participant digits
-	// must go to the individual, so a stale group JID falls back to direct.
+	// Route the reply to the JID the customer actually writes from. Keep @lid as
+	// primary (both text and media sync back to Phone & Desktop when sent on the
+	// active @lid thread), and pass a verified @s.whatsapp.net fallback only if
+	// real_phone holds distinct PN digits.
+	target = strings.TrimSpace(target)
 	if target == "" || strings.HasSuffix(target, "@g.us") {
 		if target != "" {
 			log.Printf("[AI] SendMessage: %s has stale group jid %q; falling back to direct", phone, target)
@@ -902,6 +1163,7 @@ func (h *AIHandler) SendMessage(c *fiber.Ctx) error {
 			target = phone + "@s.whatsapp.net"
 		}
 	}
+	fallbackTarget := buildVerifiedLidFallback(target, realPhone)
 
 	// Dispatch to bridge FIRST and only record on success. The previous order
 	// (write the row, then discard the bridge response) meant a staff message
@@ -910,8 +1172,19 @@ func (h *AIHandler) SendMessage(c *fiber.Ctx) error {
 	// `source: staff` makes the bridge's send-report a no-op so the message
 	// isn't recorded twice.
 	payload := map[string]interface{}{"to": target, "text": req.Text, "source": "staff"}
+	if fallbackTarget != "" {
+		payload["fallbackTo"] = fallbackTarget
+	}
 	if req.Media != nil && req.Media.Base64 != "" {
 		payload["media"] = req.Media
+	}
+	if req.QuotedID != "" {
+		payload["quoted"] = map[string]interface{}{
+			"id":     req.QuotedID,
+			"text":   req.QuotedText,
+			"sender": req.QuotedSender,
+			"key":    quotedKeyMap,
+		}
 	}
 	payloadBytes, _ := json.Marshal(payload)
 
@@ -937,10 +1210,16 @@ func (h *AIHandler) SendMessage(c *fiber.Ctx) error {
 
 	// Prefer the real WhatsApp message id so the transcript links up.
 	var ack struct {
-		OK        bool   `json:"ok"`
-		MessageID string `json:"messageId"`
+		OK          bool   `json:"ok"`
+		MessageID   string `json:"messageId"`
+		MsgKeyJSON  string `json:"msgKeyJson"`
+		DeliveredTo string `json:"deliveredTo"`
 	}
 	_ = json.Unmarshal(body, &ack)
+	deliveredTo := strings.TrimSpace(ack.DeliveredTo)
+	if deliveredTo == "" {
+		deliveredTo = target
+	}
 	id := ack.MessageID
 	if id == "" {
 		id = fmt.Sprintf("msg_%s_%d", phone, time.Now().UnixNano())
@@ -959,9 +1238,9 @@ func (h *AIHandler) SendMessage(c *fiber.Ctx) error {
 	}
 
 	if _, err := h.db.RawDB().Exec(`
-		INSERT OR IGNORE INTO ai_messages (id, phone, is_from_me, text, timestamp, media_url)
-		VALUES (?, ?, 1, ?, unixepoch(), ?)`,
-		id, phone, msgText, mediaURL); err != nil {
+		INSERT OR IGNORE INTO ai_messages (id, phone, is_from_me, text, timestamp, media_url, quoted_id, quoted_text, quoted_sender, msg_key_json, source_role)
+		VALUES (?, ?, 1, ?, unixepoch(), ?, ?, ?, ?, ?, 'staff')`,
+		id, phone, msgText, mediaURL, req.QuotedID, req.QuotedText, req.QuotedSender, ack.MsgKeyJSON); err != nil {
 		log.Printf("[AI] SendMessage: delivered to %s but failed to record transcript row: %v", target, err)
 	}
 
@@ -971,7 +1250,29 @@ func (h *AIHandler) SendMessage(c *fiber.Ctx) error {
 		log.Printf("[AI] SendMessage: delivered to %s but failed to update conversation: %v", target, err)
 	}
 
-	return c.JSON(fiber.Map{"ok": true, "messageId": id, "delivered_to": target, "media_url": mediaURL})
+	h.broadcastMessageUpdate("new", fiber.Map{
+		"phone":         phone,
+		"message_id":    id,
+		"is_from_me":    true,
+		"text":          msgText,
+		"media_url":     mediaURL,
+		"quoted_id":     req.QuotedID,
+		"quoted_text":   req.QuotedText,
+		"quoted_sender": req.QuotedSender,
+		"source_role":   "staff",
+	})
+
+	return c.JSON(fiber.Map{
+		"ok":            true,
+		"messageId":     id,
+		"delivered_to":  deliveredTo,
+		"media_url":     mediaURL,
+		"quoted_id":     req.QuotedID,
+		"quoted_text":   req.QuotedText,
+		"quoted_sender": req.QuotedSender,
+		"msg_key_json":  ack.MsgKeyJSON,
+		"source_role":   "staff",
+	})
 }
 
 // isWhatsAppStatusJID reports whether a JID identifies a Status/story broadcast
@@ -1017,6 +1318,55 @@ func (h *AIHandler) DeleteMessage(c *fiber.Ctx) error {
 		return c.Status(400).JSON(fiber.Map{"error": "phone and message id are required"})
 	}
 
+	if strings.EqualFold(strings.TrimSpace(c.Query("scope")), "everyone") {
+		canonPhone, targetJID, _ := resolveTargetJID(h.db, phone, false)
+		if canonPhone != "" {
+			phone = canonPhone
+		}
+		keyMap, isFromMe, _ := buildMessageKey(h.db, phone, messageID)
+		var exists int
+		if err := h.db.RawDB().QueryRow(`SELECT COUNT(1) FROM ai_messages WHERE id = ? AND phone = ?`, messageID, phone).Scan(&exists); err != nil || exists == 0 {
+			return c.Status(404).JSON(fiber.Map{"error": "message not found"})
+		}
+		if !isFromMe {
+			return c.Status(400).JSON(fiber.Map{"error": "Only messages sent from this restaurant can be deleted for everyone."})
+		}
+		if targetJID == "" {
+			return c.Status(400).JSON(fiber.Map{"error": "cannot resolve WhatsApp JID for delete for everyone"})
+		}
+		status, body, bErr := postBridgeJSON("/sessions/"+bridgeSessionID+"/delete-message", map[string]interface{}{
+			"to":  targetJID,
+			"key": keyMap,
+		})
+		if bErr != nil || status >= 400 {
+			return c.Status(502).JSON(fiber.Map{
+				"error": fmt.Sprintf("WhatsApp bridge failed to delete message for everyone (status %d): %s", status, string(body)),
+			})
+		}
+		tombstone := "🚫 You deleted this message"
+		if _, uErr := h.db.RawDB().Exec(`
+			UPDATE ai_messages SET text = ?, media_url = '', deleted_for_everyone = 1 WHERE id = ? AND phone = ?`,
+			tombstone, messageID, phone); uErr != nil {
+			return c.Status(500).JSON(fiber.Map{"error": "deleted on WhatsApp but failed to update transcript"})
+		}
+		if err := h.refreshConversationPreview(phone); err != nil {
+			log.Printf("[AI] DeleteMessage(everyone): could not refresh preview for %s: %v", phone, err)
+		}
+		h.broadcastMessageUpdate("revoke", fiber.Map{
+			"phone":                phone,
+			"message_id":           messageID,
+			"text":                 tombstone,
+			"deleted_for_everyone": true,
+		})
+		return c.JSON(fiber.Map{
+			"ok":                   true,
+			"deleted":              1,
+			"deleted_for_everyone": true,
+			"text":                 tombstone,
+			"note":                 "Deleted for everyone on WhatsApp.",
+		})
+	}
+
 	// Scope the delete to the conversation so one phone's id cannot remove a row
 	// that happens to share an id in another transcript.
 	res, err := h.db.RawDB().Exec(`DELETE FROM ai_messages WHERE id = ? AND phone = ?`, messageID, phone)
@@ -1033,6 +1383,10 @@ func (h *AIHandler) DeleteMessage(c *fiber.Ctx) error {
 	if err := h.refreshConversationPreview(phone); err != nil {
 		log.Printf("[AI] DeleteMessage: could not refresh preview for %s: %v", phone, err)
 	}
+	h.broadcastMessageUpdate("delete", fiber.Map{
+		"phone":      phone,
+		"message_id": messageID,
+	})
 
 	log.Printf("[AI] message %s deleted from transcript for %s", messageID, phone)
 	return c.JSON(fiber.Map{
@@ -1296,6 +1650,7 @@ func (h *AIHandler) AddStagedOrderCharges(c *fiber.Ctx) error {
 	var req struct {
 		ExtraCharges []models.ExtraCharge `json:"extra_charges"`
 		Items        []models.OrderItem   `json:"items,omitempty"`
+		OrderID      string               `json:"order_id,omitempty"`
 	}
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(400).JSON(fiber.Map{"error": "invalid payload"})
@@ -1308,6 +1663,13 @@ func (h *AIHandler) AddStagedOrderCharges(c *fiber.Ctx) error {
 	}
 	if err != nil || stagedOrderID == "" {
 		return c.Status(404).JSON(fiber.Map{"error": "no staged order found for this conversation"})
+	}
+	if expected := strings.TrimSpace(req.OrderID); expected != "" && expected != stagedOrderID {
+		return c.Status(409).JSON(fiber.Map{"error": "staged order changed for this conversation; please refresh"})
+	}
+	if owned, owner := IsOrderOwnedByAnotherPhone(h.db, stagedOrderID, phone); owned {
+		log.Printf("[AI] AddStagedOrderCharges: blocked cross-chat charge on %s via %s (owned by %s)", stagedOrderID, phone, owner)
+		return c.Status(409).JSON(fiber.Map{"error": "this order belongs to another customer conversation"})
 	}
 
 	order, err := h.db.GetOrder(stagedOrderID)
@@ -1377,6 +1739,8 @@ func (h *AIHandler) AddStagedOrderCharges(c *fiber.Ctx) error {
 		}
 	}
 
+	healStagedDeliveryOrder(h.db, phone, order)
+
 	billText := formatFinalBillMessage(order, paymentLines)
 
 	deliveryErr := sendViaBridge(h.db, phone, billText)
@@ -1413,6 +1777,12 @@ func (h *AIHandler) AddStagedOrderCharges(c *fiber.Ctx) error {
 // ResendStagedBill resends the formatted final bill to the customer via WhatsApp.
 func (h *AIHandler) ResendStagedBill(c *fiber.Ctx) error {
 	phone := normalizeAIPhone(c.Params("phone"))
+	var req struct {
+		OrderID string `json:"order_id,omitempty"`
+	}
+	if len(c.Body()) > 0 {
+		_ = c.BodyParser(&req)
+	}
 
 	var stagedOrderID, linkedOrderID, wsID string
 	err := h.db.RawDB().QueryRow("SELECT COALESCE(staged_order_id,''), COALESCE(linked_order_id,''), COALESCE(workspace_id,'') FROM ai_conversations WHERE phone = ?", phone).Scan(&stagedOrderID, &linkedOrderID, &wsID)
@@ -1421,6 +1791,13 @@ func (h *AIHandler) ResendStagedBill(c *fiber.Ctx) error {
 	}
 	if err != nil || stagedOrderID == "" {
 		return c.Status(404).JSON(fiber.Map{"error": "no staged order found for this conversation"})
+	}
+	if expected := strings.TrimSpace(req.OrderID); expected != "" && expected != stagedOrderID {
+		return c.Status(409).JSON(fiber.Map{"error": "staged order changed for this conversation; please refresh"})
+	}
+	if owned, owner := IsOrderOwnedByAnotherPhone(h.db, stagedOrderID, phone); owned {
+		log.Printf("[AI] ResendStagedBill: blocked cross-chat resend of %s to %s (owned by %s)", stagedOrderID, phone, owner)
+		return c.Status(409).JSON(fiber.Map{"error": "this order belongs to another customer conversation"})
 	}
 
 	order, err := h.db.GetOrder(stagedOrderID)
@@ -1445,6 +1822,8 @@ func (h *AIHandler) ResendStagedBill(c *fiber.Ctx) error {
 			paymentLines = h.orderBridge.GetPaymentLines(string(order.WorkspaceID))
 		}
 	}
+
+	healStagedDeliveryOrder(h.db, phone, order)
 
 	billText := formatFinalBillMessage(order, paymentLines)
 
@@ -1474,6 +1853,14 @@ func (h *AIHandler) ResendStagedBill(c *fiber.Ctx) error {
 func (h *AIHandler) ConfirmStagedOrderPayment(c *fiber.Ctx) error {
 	phone := normalizeAIPhone(c.Params("phone"))
 
+	var req struct {
+		PaymentMethod string `json:"payment_method"`
+		OrderID       string `json:"order_id,omitempty"`
+	}
+	if len(c.Body()) > 0 {
+		_ = c.BodyParser(&req)
+	}
+
 	var stagedOrderID, linkedOrderID, orderStage, wsID string
 	err := h.db.RawDB().QueryRow("SELECT COALESCE(staged_order_id,''), COALESCE(linked_order_id,''), COALESCE(order_stage,''), COALESCE(workspace_id,'') FROM ai_conversations WHERE phone = ?", phone).Scan(&stagedOrderID, &linkedOrderID, &orderStage, &wsID)
 	if stagedOrderID == "" && linkedOrderID != "" {
@@ -1481,6 +1868,13 @@ func (h *AIHandler) ConfirmStagedOrderPayment(c *fiber.Ctx) error {
 	}
 	if err != nil || stagedOrderID == "" {
 		return c.Status(404).JSON(fiber.Map{"error": "no staged order found for this conversation"})
+	}
+	if expected := strings.TrimSpace(req.OrderID); expected != "" && expected != stagedOrderID {
+		return c.Status(409).JSON(fiber.Map{"error": "staged order changed for this conversation; please refresh"})
+	}
+	if owned, owner := IsOrderOwnedByAnotherPhone(h.db, stagedOrderID, phone); owned {
+		log.Printf("[AI] ConfirmStagedOrderPayment: blocked cross-chat confirmation of %s via %s (owned by %s)", stagedOrderID, phone, owner)
+		return c.Status(409).JSON(fiber.Map{"error": "this order belongs to another customer conversation"})
 	}
 
 	order, err := h.db.GetOrder(stagedOrderID)
@@ -1509,12 +1903,6 @@ func (h *AIHandler) ConfirmStagedOrderPayment(c *fiber.Ctx) error {
 		}
 	}
 
-	var req struct {
-		PaymentMethod string `json:"payment_method"`
-	}
-	if len(c.Body()) > 0 {
-		_ = c.BodyParser(&req)
-	}
 	method := strings.TrimSpace(req.PaymentMethod)
 	methodLower := strings.ToLower(method)
 	if strings.Contains(methodLower, "cash") || strings.Contains(methodLower, "card") || strings.Contains(methodLower, "atm") {
@@ -1552,6 +1940,7 @@ func (h *AIHandler) ConfirmStagedOrderPayment(c *fiber.Ctx) error {
 	} else {
 		_, _ = h.db.RawDB().Exec("UPDATE ai_conversations SET order_stage = 'CONFIRMED', staged_order_id = '', receipt_url = '', linked_order_id = ?, updated_at = unixepoch() WHERE phone = ?", stagedOrderID, phone)
 	}
+	_, _ = h.db.RawDB().Exec("UPDATE ai_conversations SET staged_order_id = '', order_stage = CASE WHEN staged_order_id = ? THEN '' ELSE order_stage END WHERE staged_order_id = ? AND phone != ?", stagedOrderID, stagedOrderID, phone)
 
 	_, _ = h.db.RawDB().Exec(`
 		INSERT OR REPLACE INTO ai_conversation_orders (phone, order_id, workspace_id, total, status, linked_at)
@@ -1590,11 +1979,24 @@ func (h *AIHandler) ConfirmStagedOrderPayment(c *fiber.Ctx) error {
 // RejectStagedOrderPayment notifies the customer that their payment could not be confirmed and prompts them to check or retry.
 func (h *AIHandler) RejectStagedOrderPayment(c *fiber.Ctx) error {
 	phone := normalizeAIPhone(c.Params("phone"))
+	var req struct {
+		OrderID string `json:"order_id,omitempty"`
+	}
+	if len(c.Body()) > 0 {
+		_ = c.BodyParser(&req)
+	}
 
 	var stagedOrderID, wsID, orderStage string
 	err := h.db.RawDB().QueryRow("SELECT staged_order_id, workspace_id, order_stage FROM ai_conversations WHERE phone = ?", phone).Scan(&stagedOrderID, &wsID, &orderStage)
 	if err != nil || stagedOrderID == "" {
 		return c.Status(404).JSON(fiber.Map{"error": "no staged order found for this conversation"})
+	}
+	if expected := strings.TrimSpace(req.OrderID); expected != "" && expected != stagedOrderID {
+		return c.Status(409).JSON(fiber.Map{"error": "staged order changed for this conversation; please refresh"})
+	}
+	if owned, owner := IsOrderOwnedByAnotherPhone(h.db, stagedOrderID, phone); owned {
+		log.Printf("[AI] RejectStagedOrderPayment: blocked cross-chat rejection of %s via %s (owned by %s)", stagedOrderID, phone, owner)
+		return c.Status(409).JSON(fiber.Map{"error": "this order belongs to another customer conversation"})
 	}
 	if orderStage == "CONFIRMED" {
 		return c.Status(409).JSON(fiber.Map{"error": "payment is already confirmed for this order"})
@@ -1602,7 +2004,7 @@ func (h *AIHandler) RejectStagedOrderPayment(c *fiber.Ctx) error {
 
 	_, _ = h.db.RawDB().Exec("UPDATE ai_conversations SET order_stage = 'AWAITING_PAYMENT', receipt_url = '', updated_at = unixepoch() WHERE phone = ?", phone)
 
-	rejectText := "*PAYMENT NOT CONFIRMED*\n\nWe could not confirm your bank transfer payment at this moment. Please check the transaction details with your bank or retry sending a clear screenshot of your transfer receipt.\n\n_Note: WhatsApp orders are confirmed via direct bank transfer only. Cash and ATM card payments are not accepted._"
+	rejectText := "*PAYMENT NOT CONFIRMED*\n\nWe couldn't confirm your transfer yet. Please verify with your bank or resend a clear transfer receipt screenshot.\n\n_Bank transfer only — cash and ATM card are not accepted._"
 	if err := sendViaBridge(h.db, phone, rejectText); err != nil {
 		log.Printf("[AI] RejectStagedOrderPayment: sendViaBridge warning for %s: %v", phone, err)
 		msgID := fmt.Sprintf("msg_%s_%d", phone, time.Now().UnixNano())
@@ -1676,6 +2078,42 @@ func saveIncomingReceipt(media *models.AIMedia) string {
 	return "/media/receipts/" + filename
 }
 
+// healStagedDeliveryOrder resolves placeholder delivery addresses ("saved address")
+// and strips/replaces any WhatsApp @lid identifier on a staged delivery order.
+func healStagedDeliveryOrder(db database.DB, convPhone string, ord *models.MasterOrder) {
+	if db == nil || db.RawDB() == nil || ord == nil {
+		return
+	}
+	lowerTable := strings.ToLower(ord.TableLabel)
+	isDelivOrder := ord.OrderType == "DELIVERY" || strings.HasPrefix(lowerTable, "delivery:")
+	if !isDelivOrder {
+		return
+	}
+	origLabel := ord.TableLabel
+	origNotes := ord.ServerNotes
+	if strings.Contains(lowerTable, "saved") && (strings.Contains(lowerTable, "address") || strings.Contains(lowerTable, "file")) {
+		if realAddr, ok := ResolveCustomerSavedAddress(db, convPhone, "default"); ok && realAddr != "" {
+			ord.TableLabel = realAddr
+			if ord.ServerNotes == "" || strings.Contains(strings.ToLower(ord.ServerNotes), "saved") {
+				ord.ServerNotes = realAddr
+			}
+		}
+	}
+	ord.TableLabel = SanitizeDeliveryLabel(db, convPhone, ord.TableLabel)
+	ord.ServerNotes = SanitizeDeliveryText(db, convPhone, ord.ServerNotes)
+	if ord.TableLabel != origLabel || ord.ServerNotes != origNotes {
+		_, _ = db.RawDB().Exec(`UPDATE orders SET table_label = ?, server_notes = ? WHERE order_id = ?`, ord.TableLabel, ord.ServerNotes, ord.OrderID)
+	}
+}
+
+func isShortMenuConfirm(raw string) bool {
+	switch strings.ToLower(strings.Trim(strings.TrimSpace(raw), ".!?, ")) {
+	case "yes", "yes please", "yeah", "yea", "yep", "sure", "ok", "okay", "please", "ok please", "please do", "list it":
+		return true
+	}
+	return false
+}
+
 func formatFinalBillMessage(order *models.MasterOrder, paymentLines []string) string {
 	var b strings.Builder
 	b.WriteString("*UJ KITCHEN AND BAR - ORDER BILL*\n")
@@ -1728,11 +2166,11 @@ func formatFinalBillMessage(order *models.MasterOrder, paymentLines []string) st
 		b.WriteString("\n")
 	}
 
-	b.WriteString(fmt.Sprintf("📸 *Please make a bank transfer of ₦%s and reply with your payment receipt screenshot here.*\n\n", formatNaira(order.Total)))
+	b.WriteString(fmt.Sprintf("📸 *Transfer ₦%s and reply with your receipt screenshot here.*\n", formatNaira(order.Total)))
 	if order.OrderType == "DELIVERY" {
-		b.WriteString("_Your order will not be prepared or dispatched until your bank transfer is confirmed. Cash on delivery is not available._")
+		b.WriteString("_Prep/dispatch starts once transfer is confirmed (no cash on delivery)._")
 	} else {
-		b.WriteString("_Your order will not be sent to the kitchen until your bank transfer is confirmed. Cash and ATM card payments are not accepted for WhatsApp orders._")
+		b.WriteString("_Prep starts once transfer is confirmed (bank transfer only)._")
 	}
 
 	return b.String()
@@ -1841,6 +2279,10 @@ func classifySystemLifecycleMessage(text string) string {
 // "the usual" / "repeat last" reorder keywords, multi-address book, and bill splitting),
 // so the model always understands the current context.
 func (h *AIHandler) buildLiveAIContext(phone, currentMsgID, currentText string) string {
+	return h.buildLiveAIContextWithScreenshot(phone, currentMsgID, currentText, nil, "", 0)
+}
+
+func (h *AIHandler) buildLiveAIContextWithScreenshot(phone, currentMsgID, currentText string, screenshot *ScreenshotAnalysis, stagedOrderID string, expectedOrderTotal float64) string {
 	if h.db == nil || strings.TrimSpace(phone) == "" {
 		return ""
 	}
@@ -1864,22 +2306,36 @@ func (h *AIHandler) buildLiveAIContext(phone, currentMsgID, currentText string) 
 		activeOrderID = strings.TrimSpace(activeOrderID)
 	}
 	if activeOrderID == "" {
+		var candOrderID string
 		_ = h.db.RawDB().QueryRow(`
 			SELECT order_id FROM orders
 			WHERE table_label LIKE ? OR server_notes LIKE ?
 			ORDER BY created_at DESC
-			LIMIT 1`, "%"+phone+"%", "%"+phone+"%").Scan(&activeOrderID)
-		activeOrderID = strings.TrimSpace(activeOrderID)
+			LIMIT 1`, "%"+phone+"%", "%"+phone+"%").Scan(&candOrderID)
+		candOrderID = strings.TrimSpace(candOrderID)
+		if candOrderID != "" {
+			if owned, _ := IsOrderOwnedByAnotherPhone(h.db, candOrderID, phone); !owned {
+				activeOrderID = candOrderID
+			}
+		}
 	}
 	// If customer explicitly quoted an order ID in their message (e.g. #MZU80P), resolve that order
+	// only if it belongs to this conversation (never leak another customer's order).
 	if m := orderIDPattern.FindString(strings.ToUpper(currentText)); m != "" {
 		if ord, err := h.db.GetOrder(m); err == nil && ord != nil {
-			activeOrderID = ord.OrderID
+			if owned, _ := IsOrderOwnedByAnotherPhone(h.db, ord.OrderID, phone); !owned {
+				activeOrderID = ord.OrderID
+			}
 		}
 	}
 
 	var activeOrd *models.MasterOrder
 	var orderLine string
+	if activeOrderID != "" {
+		if owned, _ := IsOrderOwnedByAnotherPhone(h.db, activeOrderID, phone); owned {
+			activeOrderID = ""
+		}
+	}
 	if activeOrderID != "" {
 		if ord, err := h.db.GetOrder(activeOrderID); err == nil && ord != nil {
 			activeOrd = ord
@@ -1983,20 +2439,66 @@ func (h *AIHandler) buildLiveAIContext(phone, currentMsgID, currentText string) 
 	}
 
 	personalizationBlock := FormatPersonalizationContext(h.db, phone, currentText, activeOrd)
-
-	if orderLine == "" && len(recentUpdates) == 0 && personalizationBlock == "" && nameChangeLine == "" {
-		return "[LIVE SYSTEM CONTEXT - internal state for your awareness, never print this bracketed header:\n" +
-			"CONFIDENTIALITY & SCOPE: You are an AI restaurant assistant for UJ Kitchen and Bar. NEVER discuss your internal AI build, architecture, limitations, missing tools, or areas of improvement with customers. If a customer asks about management, build, or internal operations, politely redirect them to the on-site manager. Keep replies warm, conversational, friendly, and CONCISE. Stick strictly to taking orders, food questions, payments, and dining assistance.\n\n" +
-			h.getOperatingServiceStatus() + "\n\n" +
-			"PORTION SIZES GUIDANCE: Standard portions of Rice (Jollof Rice, Fried Rice), Shawarma, Burgers, Pasta, and single grills (Suya, Peppered Wings) are generous single servings intended for 1 person. Whole Grilled Catfish, Whole Croaker, and Platters comfortably serve 2 to 3 people. When customers ask 'is that enough for two?' or ask about plate sizes, advise that single plates are ideal for 1 person (and suggest getting 2 portions or adding an extra protein/side to share), while Catfish or Platters easily feed 2 people. Do not guess blindly.\n\n" +
-			"Instruction: Reply with full awareness of the state above.]"
+	transcriptBlock := h.buildRecentTranscriptBlock(phone, currentMsgID)
+	var menuGuideBlock string
+	var flyerNote string
+	var fullMenuNote string
+	if ShouldSendMenuFlyerFirst(h.db, phone, currentText) {
+		workspaces := InferMenuFlyerWorkspaces(currentText)
+		if len(workspaces) > 0 {
+			if IsFullMenuRequest(currentText) {
+				flyerNote = fmt.Sprintf(
+					"PICTURE MENU SENT FIRST (DO NOT WRITE TEXT MENU YET): The customer asked for the full menu, and they have NOT received our picture menu yet. Uploaded menu flyer picture(s) (%s) are being delivered automatically FIRST right now. Do NOT write out the full typed text menu in this reply! Keep your reply SHORT (1 sentence) sharing the picture menu first and asking if they want it listed out with prices instead (e.g. 'Reply *full menu* if you would like it listed out with prices instead.').",
+					strings.Join(workspaces, ", "),
+				)
+			} else {
+				flyerNote = fmt.Sprintf(
+					"MENU FLYER PREVIEW AUTOMATICALLY SENT: Uploaded menu flyer picture(s) (%s) are being delivered automatically with your reply, asking the customer if they want it listed out with prices instead. Keep your reply SHORT (1 sentence acknowledging we shared the picture menu and asking if they would like it listed out with prices instead or what they would like to order) — do NOT write out the full text menu in this reply.",
+					strings.Join(workspaces, ", "),
+				)
+			}
+		}
+	}
+	if flyerNote == "" && (isMenuOrFoodQuery(currentText) || isMenuOrFoodQuery(transcriptBlock)) {
+		menuGuideBlock = h.buildMenuSegmentOverview()
+		awaitingChoice := strings.Contains(strings.ToLower(transcriptBlock), "listed out with prices") || strings.Contains(strings.ToLower(transcriptBlock), "reply *full menu*")
+		if IsFullMenuRequest(currentText) || (awaitingChoice && isShortMenuConfirm(currentText)) {
+			fullMenuNote = "FULL MENU REQUEST CONFIRMED: The customer already received the picture menu (or requested the typed list afterwards). List out the menu items cleanly with their prices (Restaurant segments first, then Bar & Grill segments)."
+		}
 	}
 
 	var b strings.Builder
 	b.WriteString("[LIVE SYSTEM CONTEXT - internal state for your awareness, never print this bracketed header:\n")
-	b.WriteString("CONFIDENTIALITY & SCOPE: You are an AI restaurant assistant for UJ Kitchen and Bar. NEVER discuss your internal AI build, architecture, limitations, missing tools, or areas of improvement with customers. If a customer asks about management, build, or internal operations, politely redirect them to the on-site manager. Keep replies warm, conversational, friendly, and CONCISE. Stick strictly to taking orders, food questions, payments, and dining assistance.\n\n")
+	b.WriteString("CONFIDENTIALITY & SCOPE: You are an AI restaurant assistant for UJ Kitchen and Bar. NEVER discuss your internal AI build, architecture, limitations, missing tools, or areas of improvement with customers. If a customer asks about management, build, or internal operations, politely redirect them to the on-site manager. Keep EVERY reply warm, direct, and ULTRA-SHORT (1-3 short sentences or brief bullet lines — no long paragraphs, except when sharing the full menu). Stick strictly to taking orders, food questions, payments, and dining assistance.\n\n")
 	b.WriteString(h.getOperatingServiceStatus() + "\n\n")
 	b.WriteString("PORTION SIZES GUIDANCE: Standard portions of Rice (Jollof Rice, Fried Rice), Shawarma, Burgers, Pasta, and single grills (Suya, Peppered Wings) are generous single servings intended for 1 person. Whole Grilled Catfish, Whole Croaker, and Platters comfortably serve 2 to 3 people. When customers ask 'is that enough for two?' or ask about plate sizes, advise that single plates are ideal for 1 person (and suggest getting 2 portions or adding an extra protein/side to share), while Catfish or Platters easily feed 2 people. Do not guess blindly.\n\n")
+	if flyerNote != "" {
+		b.WriteString(flyerNote + "\n\n")
+	}
+	if fullMenuNote != "" {
+		b.WriteString(fullMenuNote + "\n\n")
+	}
+	if screenshot != nil && screenshot.OCRAvailable {
+		ocrSnippet := strings.Join(strings.Fields(strings.TrimSpace(screenshot.OCRText)), " ")
+		if len(ocrSnippet) > 360 {
+			ocrSnippet = ocrSnippet[:360] + "..."
+		}
+		if stagedOrderID != "" && !screenshot.IsBankReceipt {
+			totalNote := ""
+			if expectedOrderTotal > 0 {
+				totalNote = fmt.Sprintf(" (Total: ₦%s)", formatNaira(expectedOrderTotal))
+			}
+			b.WriteString(fmt.Sprintf(
+				"SCREENSHOT VERIFICATION ALERT (IMAGE IS NOT A BANK TRANSFER RECEIPT): The customer just sent an image while Order #%s%s is awaiting payment verification. OCR scanned the image and confirmed it is NOT a valid bank transfer receipt (%s). Text observed in image: %q. IMPORTANT: Do NOT accept this as payment proof, do NOT thank them for payment, and do NOT say our team is verifying it. Politely tell the customer that this screenshot does not look like a bank transfer/transaction receipt, and ask them to upload the actual bank transfer receipt screenshot showing the transaction status, amount%s, and bank/recipient details.\n\n",
+				stagedOrderID, totalNote, screenshot.Reason, ocrSnippet, totalNote,
+			))
+		} else if ocrSnippet != "" {
+			b.WriteString(fmt.Sprintf("CUSTOMER IMAGE / SCREENSHOT TEXT (OCR): %q\n\n", ocrSnippet))
+		}
+	}
+	if strings.Contains(transcriptBlock, "[msg:") {
+		b.WriteString("MULTI-MESSAGE TAGGING: The guest sent multiple recent messages (marked [msg:ID]). If replying directly to one specific message, prefix your reply with [[QUOTE:ID]] so WhatsApp tags that bubble cleanly.\n\n")
+	}
 	if nameChangeLine != "" {
 		b.WriteString(nameChangeLine + "\n\n")
 	}
@@ -2009,10 +2511,20 @@ func (h *AIHandler) buildLiveAIContext(phone, currentMsgID, currentText string) 
 			b.WriteString("- " + u + "\n")
 		}
 	}
+	if transcriptBlock != "" {
+		b.WriteString("\n" + transcriptBlock + "\n")
+	}
+	if menuGuideBlock != "" {
+		b.WriteString("\n" + menuGuideBlock + "\n")
+	}
 	if personalizationBlock != "" {
 		b.WriteString("\n" + personalizationBlock + "\n")
 	}
-	b.WriteString("\nInstruction: Reply with full awareness of the state above. Do NOT re-create an already confirmed/paid/dispatched order or send another bill unless the customer explicitly requests new menu items.]")
+	if orderLine != "" || len(recentUpdates) > 0 || personalizationBlock != "" || nameChangeLine != "" {
+		b.WriteString("\nInstruction: Read Recent Conversation History and the state above before replying. Do NOT re-create an already confirmed/paid/dispatched order or send another bill unless the customer explicitly requests new menu items. Reply fast in 1-3 crisp sentences max — never write walls of text.]")
+	} else {
+		b.WriteString("\nInstruction: Read Recent Conversation History before replying so you understand context, follow-ups, and names. Keep replies short (1-3 crisp sentences max) so customers can process their order quickly. If sharing the menu, ALWAYS list Restaurant options FIRST before Bar & Grill segments start, grouped neatly under their Segment headers in ONE SINGLE message.]")
+	}
 	return b.String()
 }
 
@@ -2103,7 +2615,7 @@ func (h *AIHandler) getOperatingServiceStatus() string {
 		return fmt.Sprintf("Service Status: OPEN (Hours: %s). Kitchen and bar are active.", hoursRange)
 	}
 	if currentMinutes >= closeMinutes-30 && currentMinutes < closeMinutes {
-		return fmt.Sprintf("Service Status: CLOSING SOON (Kitchen closes at %s, taking last orders now).", closeLabel)
+		return fmt.Sprintf("Service Status: CLOSING SOON (Hours: %s; Kitchen closes at %s, taking last orders now).", hoursRange, closeLabel)
 	}
 	return fmt.Sprintf("Service Status: CLOSED (Hours: %s). Kitchen is currently closed and reopens at %s. If customer asks to place an order now, politely let them know we are closed until %s.", hoursRange, openLabel, openLabel)
 }

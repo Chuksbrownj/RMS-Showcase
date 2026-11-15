@@ -1,4 +1,4 @@
-import { api } from './api.js?v=1';
+import { api } from './api.js';
 import { ws } from './ws.js';
 
 
@@ -6,7 +6,7 @@ class PrintQueueStore {
   constructor() {
     this.jobs = [];
     this.subscribers = new Set();
-    
+
     // Listen for real-time queue updates from the server
     ws.on('PRINT_JOB_QUEUED', (data) => {
       console.log('[PrintQueueStore] Received PRINT_JOB_QUEUED event:', data);
@@ -15,7 +15,7 @@ class PrintQueueStore {
           workspace: data?.workspace_id || data?.workspace || ''
         });
       }
-      this.fetchJobs().catch(() => {});
+      this.fetchJobs().catch(() => { });
     });
   }
 

@@ -119,6 +119,7 @@ function startLoginClock(el) {
 
 export function cleanupLoginKeyHandler() {
   stopLoginClock();
+  document.body?.classList.remove('rms-login-active');
   if (activeLoginKeydownHandler) {
     window.removeEventListener('keydown', activeLoginKeydownHandler);
     activeLoginKeydownHandler = null;
@@ -127,6 +128,7 @@ export function cleanupLoginKeyHandler() {
 
 export function mountLogin(el) {
   cleanupLoginKeyHandler();
+  document.body?.classList.add('rms-login-active');
   pin = '';
   isPinAuthenticated = false;
   isSubmitting = false;
@@ -181,18 +183,18 @@ function updateStaffListAndUI(el) {
 
 function renderLogin() {
   return `
-  <div style="position:fixed;inset:0;z-index:999999;display:flex;align-items:center;justify-content:center;padding:16px;background:var(--color-background);overflow-y:auto;">
+  <div class="login-screen-overlay">
     <div class="login-layout">
 
       <!-- Left: Hero Panel -->
       <section class="login-layout__hero">
         <div style="position:absolute;inset:0;z-index:0;overflow:hidden;">
-          <div style="position:absolute;inset:0;background:linear-gradient(135deg,#0e0e0e 0%,#1c1b1b 50%,#201f1f 100%);"></div>
+          <div class="login-hero__bg"></div>
           <div class="login-hero__grid"></div>
           <div class="login-orb login-orb--amber"></div>
           <div class="login-orb login-orb--ember"></div>
           <div class="login-orb login-orb--cream"></div>
-          <div style="position:absolute;inset:0;background:linear-gradient(to top,var(--color-background) 0%,rgba(19,19,19,0.4) 60%,transparent 100%);"></div>
+          <div class="login-hero__fade"></div>
         </div>
 
         <!-- Live Clock -->
@@ -206,23 +208,23 @@ function renderLogin() {
           <div style="display:flex;align-items:center;gap:14px;color:var(--color-primary);margin-bottom:20px;">
             <img src="/img/uj-kitchen-bar-logo.png" alt="UJ Kitchen & Bar Logo" style="height:56px;width:auto;object-fit:contain;display:block;flex-shrink:0;filter:drop-shadow(0 0 16px rgba(255,183,3,0.4));">
             <div>
-              <div style="font-size:24px;font-weight:800;letter-spacing:-0.01em;color:#FFB703;line-height:1.2;">UJ Kitchen &amp; Bar</div>
-              <div style="font-size:12px;color:var(--color-on-surface-variant);font-weight:500;">POS &amp; Restaurant Operations</div>
+              <div class="login-brand__name">UJ Kitchen &amp; Bar</div>
+              <div class="login-brand__tagline">POS &amp; Restaurant Operations</div>
             </div>
           </div>
-          <blockquote style="font-size:var(--text-headline-sm-size);color:var(--color-on-surface);font-style:italic;line-height:1.6;font-weight:500;">
+          <blockquote class="login-brand__quote">
             "Your home of healthy meals and premium entertainment."
           </blockquote>
-          <p style="font-size:var(--text-body-sm-size);color:#FFB703;margin-top:16px;font-weight:600;">— Welcome to UJ Kitchen &amp; Bar</p>
+          <p class="login-brand__welcome">— Welcome to UJ Kitchen &amp; Bar</p>
         </div>
       </section>
 
       <!-- Right: Auth Panel -->
       <section class="login-layout__panel">
-        <div style="width:100%;max-width:380px;display:flex;flex-direction:column;align-items:center;gap:24px;">
+        <div class="login-panel-stack" style="width:100%;max-width:380px;display:flex;flex-direction:column;align-items:center;gap:24px;">
 
           <!-- Tabs -->
-          <div style="display:flex; width:100%; margin-bottom:16px; background:var(--color-surface-container); border-radius:var(--radius-lg); overflow:hidden;" class="login-enter login-enter--1">
+          <div style="display:flex; width:100%; margin-bottom:16px; background:var(--color-surface-container); border-radius:var(--radius-lg); overflow:hidden;" class="login-enter login-enter--1 login-tabs-bar">
             <button id="tab-login" class="auth-tab auth-tab--active">Login to POS</button>
             <button id="tab-timeclock" class="auth-tab">Timeclock</button>
           </div>
@@ -230,7 +232,7 @@ function renderLogin() {
           <!-- Header (Hidden in Timeclock mode) -->
           <div id="login-header" style="text-align:center;" class="login-enter login-enter--2">
             <div class="login-lock">
-              <span class="material-symbols-outlined" style="font-size:32px;color:#FFB703;">lock</span>
+              <span class="material-symbols-outlined login-lock__icon" style="font-size:32px;">lock</span>
             </div>
             <h1 class="login-title">Staff Sign In</h1>
             <p style="font-size:var(--text-body-sm-size);color:var(--color-on-surface-variant);margin-top:6px;">Enter your 4-digit PIN to access the POS.</p>
@@ -290,7 +292,7 @@ function renderLogin() {
             </button>
 
             <!-- Superadmin Manual Override Clock-In Button -->
-            <button id="login-admin-override-btn" type="button" class="btn btn-secondary btn-full" style="font-size:13px; font-weight:600; height:42px; display:flex; align-items:center; justify-content:center; gap:8px; border:1px solid rgba(255,183,3,0.35); color:#FFB703; background:rgba(255,183,3,0.08);">
+            <button id="login-admin-override-btn" type="button" class="btn btn-secondary btn-full login-override-btn" style="font-size:13px; font-weight:600; height:42px; display:flex; align-items:center; justify-content:center; gap:8px;">
               <span class="material-symbols-outlined" style="font-size:18px;">vpn_key</span>
               Superadmin Clock-In Override
             </button>
@@ -298,18 +300,18 @@ function renderLogin() {
 
           <!-- Timeclock Mode (Hidden by default) -->
           <div id="mode-timeclock" style="width:100%; display:none; text-align:center;">
-            <div style="width:80px;height:80px;margin:10px auto 20px;background:var(--color-surface-container-high);border-radius:50%;display:flex;align-items:center;justify-content:center;border:1px solid var(--color-outline-variant);">
-              <span class="material-symbols-outlined" style="font-size:40px;color:var(--color-primary);">fingerprint</span>
+            <div class="login-timeclock-icon-wrap" style="width:80px;height:80px;margin:10px auto 20px;background:var(--color-surface-container-high);border-radius:50%;display:flex;align-items:center;justify-content:center;border:1px solid var(--color-outline-variant);">
+              <span class="material-symbols-outlined login-timeclock-icon" style="font-size:40px;color:var(--color-primary);">fingerprint</span>
             </div>
-            <h1 style="font-size:var(--text-headline-xl-size);font-weight:700;color:var(--color-primary); margin-bottom:12px;">Clock In / Out</h1>
-            <p style="font-size:var(--text-body-md-size);color:var(--color-on-surface-variant);margin-bottom:32px;">Place your finger on the scanner to record your attendance.</p>
+            <h1 class="login-timeclock-title" style="font-size:var(--text-headline-xl-size);font-weight:700;color:var(--color-primary); margin-bottom:12px;">Clock In / Out</h1>
+            <p class="login-timeclock-desc" style="font-size:var(--text-body-md-size);color:var(--color-on-surface-variant);margin-bottom:32px;">Place your finger on the scanner to record your attendance.</p>
             
-            <button id="bio-timeclock-btn" class="btn btn-primary btn-full" style="font-size:16px; font-weight:600; height:56px; display:flex; align-items:center; justify-content:center; gap:8px;">
+            <button id="bio-timeclock-btn" class="btn btn-primary btn-full login-timeclock-btn" style="font-size:16px; font-weight:600; height:56px; display:flex; align-items:center; justify-content:center; gap:8px;">
               <span class="material-symbols-outlined" style="font-size: 24px;">fingerprint</span>
               Scan Fingerprint
             </button>
 
-            <button id="admin-override-clockin-btn" class="btn btn-secondary btn-full" style="font-size:14px; font-weight:600; height:46px; margin-top:12px; display:flex; align-items:center; justify-content:center; gap:8px;">
+            <button id="admin-override-clockin-btn" class="btn btn-secondary btn-full login-timeclock-override-btn" style="font-size:14px; font-weight:600; height:46px; margin-top:12px; display:flex; align-items:center; justify-content:center; gap:8px;">
               <span class="material-symbols-outlined" style="font-size: 20px;">vpn_key</span>
               Admin Override Clock-In
             </button>
@@ -416,6 +418,8 @@ function bindLoginEvents(el) {
   cleanupLoginKeyHandler();
 
   const handlePhysicalKey = (e) => {
+    // Never capture native browser/OS shortcuts (e.g. Ctrl+0 zoom reset) as PIN input
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
     // Ignore key repeat bursts from held keys
     if (e.repeat) return;
 
@@ -490,10 +494,8 @@ function bindLoginEvents(el) {
   const loginPin = el.querySelector('#login-pin-entry');
   const modeTimeclock = el.querySelector('#mode-timeclock');
 
-  // Replay the staggered entrance animation on the block that just appeared
+  // Switch panels immediately without blocking on forced layout reflows
   const replayEnter = (nodes) => {
-    nodes.forEach(n => n.classList.remove('login-enter'));
-    void el.offsetWidth; // force reflow so the animation restarts
     nodes.forEach(n => n.classList.add('login-enter'));
   };
 
@@ -598,11 +600,10 @@ async function submitPin() {
     showToast('Login successful', 'success');
     bindAuthenticatedIdentity();
 
-    // Brief green flash so the success is visible before the screen changes
+    // Enter the app immediately on login success (no artificial delay)
     flashPinSuccess(document);
-    await new Promise(resolve => setTimeout(resolve, 420));
 
-    const currentWorkspace = safeGetStorage('rms_workspace') || 'restaurant';
+    const currentWorkspace = (getCurrentUser()?.workspace_id || '').toLowerCase() || safeGetStorage('rms_workspace') || 'restaurant';
     window.dispatchEvent(new CustomEvent('app:login', { detail: { role, workspace: currentWorkspace } }));
     
     // Enter the app instantly; screens subscribe to stores (which start from
@@ -698,11 +699,7 @@ async function showAdminOverrideModal(el) {
   modal.style.width = '100%';
   modal.style.boxShadow = 'var(--shadow-modal)';
 
-  // Sync latest staff roster from server so all Restaurant and Bar & Grill staff appear
-  try {
-    await staffStore.syncPublicRoster();
-  } catch (_) {}
-
+  // Build candidate list immediately from cached roster; refresh asynchronously below
   function normalizeWs(w) {
     const s = String(w || '').toUpperCase().trim();
     if (s.includes('BAR') || s.includes('GRILL')) return 'BAR_GRILL';
@@ -711,17 +708,22 @@ async function showAdminOverrideModal(el) {
     return s;
   }
 
-  const currentRoster = buildStaffRoster();
-  let allCandidates = currentRoster.filter(s => String(s.role || '').toUpperCase() !== 'SUPERADMIN');
-  if (allCandidates.length === 0) {
-    allCandidates = [
-      { name: 'Jenny Wilson',    role: 'WAITER',         id: 'emp_001', workspace: 'BAR_GRILL' },
-      { name: 'Marco Esposito',  role: 'CHEF_BARTENDER', id: 'emp_002', workspace: 'BAR_GRILL' },
-      { name: 'David Adebayo',   role: 'WAITER',         id: 'emp_005', workspace: 'RESTAURANT' },
-      { name: 'Amara Chioma',    role: 'CHEF_BARTENDER', id: 'emp_006', workspace: 'RESTAURANT' },
-      { name: 'Sam Okafor',      role: 'MANAGER',        id: 'emp_003', workspace: 'GLOBAL' },
-    ];
+  function resolveCandidates() {
+    const currentRoster = buildStaffRoster();
+    let list = currentRoster.filter(s => String(s.role || '').toUpperCase() !== 'SUPERADMIN');
+    if (list.length === 0) {
+      list = [
+        { name: 'Jenny Wilson',    role: 'WAITER',         id: 'emp_001', workspace: 'BAR_GRILL' },
+        { name: 'Marco Esposito',  role: 'CHEF_BARTENDER', id: 'emp_002', workspace: 'BAR_GRILL' },
+        { name: 'David Adebayo',   role: 'WAITER',         id: 'emp_005', workspace: 'RESTAURANT' },
+        { name: 'Amara Chioma',    role: 'CHEF_BARTENDER', id: 'emp_006', workspace: 'RESTAURANT' },
+        { name: 'Sam Okafor',      role: 'MANAGER',        id: 'emp_003', workspace: 'GLOBAL' },
+      ];
+    }
+    return list;
   }
+
+  let allCandidates = resolveCandidates();
 
   function renderOptions(wsFilter = 'ALL') {
     const list = allCandidates.filter(s => {
@@ -797,9 +799,22 @@ async function showAdminOverrideModal(el) {
   document.body.appendChild(overlay);
 
   const selectEl = modal.querySelector('#override-staff-select');
+  let activeOverrideWs = 'ALL';
+  if (typeof staffStore.syncPublicRoster === 'function') {
+    staffStore.syncPublicRoster().then(updated => {
+      if (!updated || !overlay.isConnected || !selectEl) return;
+      const prevVal = selectEl.value;
+      allCandidates = resolveCandidates();
+      selectEl.innerHTML = renderOptions(activeOverrideWs);
+      if (prevVal && Array.from(selectEl.options).some(o => o.value === prevVal)) {
+        selectEl.value = prevVal;
+      }
+    }).catch(() => {});
+  }
   modal.querySelectorAll('.override-ws-tab-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       const targetWs = btn.dataset.ws;
+      activeOverrideWs = targetWs;
       modal.querySelectorAll('.override-ws-tab-btn').forEach(b => {
         const isActive = b.dataset.ws === targetWs;
         b.style.background = isActive ? 'var(--color-primary)' : 'transparent';

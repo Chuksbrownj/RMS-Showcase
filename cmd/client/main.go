@@ -1413,8 +1413,12 @@ func startSmartClientServer(backend *BackendConnection, terminalID, localToken s
 		access:     access,
 	}
 
+	proxyTransport := http.DefaultTransport.(*http.Transport).Clone()
+	proxyTransport.ResponseHeaderTimeout = 100 * time.Second
+
 	// Reverse Proxy for /api/*, /ws, /media/*
 	proxy := &httputil.ReverseProxy{
+		Transport: proxyTransport,
 		Director: func(req *http.Request) {
 			stripLocalAuthHeaders(req.Header)
 			targetURL, _, _ := backend.GetActiveURL()

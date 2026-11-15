@@ -82,10 +82,13 @@ export const aiStore = {
     }
   },
 
-  async sendMessage(phone, text, media = null) {
+  async sendMessage(phone, text, media = null, options = {}) {
     try {
       const payload = { text };
       if (media) payload.media = media;
+      if (options?.quoted_id) payload.quoted_id = options.quoted_id;
+      if (options?.quoted_text) payload.quoted_text = options.quoted_text;
+      if (options?.quoted_sender) payload.quoted_sender = options.quoted_sender;
       return await api.post(`/ai/conversations/${phone}/send`, payload);
     } catch (err) {
       console.error('Failed to send message:', err);
@@ -129,13 +132,49 @@ export const aiStore = {
    * on the customer's phone, because WhatsApp "delete for everyone" is a
    * separate protocol this app does not perform.
    */
-  async deleteMessage(phone, messageId) {
+  async deleteMessage(phone, messageId, scope = 'me') {
     try {
-      return await api.delete(`/ai/conversations/${phone}/messages/${encodeURIComponent(messageId)}`);
+      const qs = scope === 'everyone' ? '?scope=everyone' : '';
+      return await api.delete(`/ai/conversations/${phone}/messages/${encodeURIComponent(messageId)}${qs}`);
     } catch (err) {
       console.error('Failed to delete message:', err);
       throw err;
     }
+  },
+
+  async reactMessage(phone, messageId, emoji, remove = false) {
+    return await api.post(`/ai/conversations/${phone}/messages/${encodeURIComponent(messageId)}/react`, { emoji, remove });
+  },
+
+  async starMessage(phone, messageId, starred) {
+    const body = starred === undefined ? {} : { starred: !!starred };
+    return await api.post(`/ai/conversations/${phone}/messages/${encodeURIComponent(messageId)}/star`, body);
+  },
+
+  async pinMessage(phone, messageId, pinned) {
+    const body = pinned === undefined ? {} : { pinned: !!pinned };
+    return await api.post(`/ai/conversations/${phone}/messages/${encodeURIComponent(messageId)}/pin`, body);
+  },
+
+  async editMessage(phone, messageId, text) {
+    return await api.post(`/ai/conversations/${phone}/messages/${encodeURIComponent(messageId)}/edit`, { text });
+  },
+
+  async forwardMessages(sourcePhone, messageIds, targets) {
+    return await api.post('/ai/forward', {
+      source_phone: sourcePhone,
+      message_ids: messageIds,
+      targets,
+    });
+  },
+
+  async rejectCall(callId, from, phone = '', autoReply = '') {
+    return await api.post('/ai/calls/reject', {
+      call_id: callId,
+      from,
+      phone,
+      auto_reply: autoReply,
+    });
   },
 
   /** Clear an entire conversation transcript and its list entry. */
@@ -191,6 +230,9 @@ export const aiStore = {
       if (options && options.items && Array.isArray(options.items)) {
         payload.items = options.items;
       }
+      if (options && options.orderId) {
+        payload.order_id = options.orderId;
+      }
       return await api.post(`/ai/conversations/${phone}/add-charges`, payload, options);
     } catch (err) {
       console.error('Failed to add charges to staged order:', err);
@@ -198,18 +240,21 @@ export const aiStore = {
     }
   },
 
-  async resendBill(phone) {
+  async resendBill(phone, orderId = '') {
     try {
-      return await api.post(`/ai/conversations/${phone}/resend-bill`, {});
+      const payload = orderId ? { order_id: orderId } : {};
+      return await api.post(`/ai/conversations/${phone}/resend-bill`, payload);
     } catch (err) {
       console.error('Failed to resend bill:', err);
       throw err;
     }
   },
 
-  async confirmPayment(phone, paymentMethod = '') {
+  async confirmPayment(phone, paymentMethod = '', orderId = '') {
     try {
-      const payload = paymentMethod ? { payment_method: paymentMethod } : {};
+      const payload = {};
+      if (paymentMethod) payload.payment_method = paymentMethod;
+      if (orderId) payload.order_id = orderId;
       return await api.post(`/ai/conversations/${phone}/confirm-payment`, payload);
     } catch (err) {
       console.error('Failed to confirm staged order payment:', err);
@@ -217,9 +262,10 @@ export const aiStore = {
     }
   },
 
-  async rejectPayment(phone) {
+  async rejectPayment(phone, orderId = '') {
     try {
-      return await api.post(`/ai/conversations/${phone}/reject-payment`, {});
+      const payload = orderId ? { order_id: orderId } : {};
+      return await api.post(`/ai/conversations/${phone}/reject-payment`, payload);
     } catch (err) {
       console.error('Failed to reject staged order payment:', err);
       throw err;
@@ -245,7 +291,7 @@ export const aiStore = {
    */
   async sendRiderDetails(phone, name, riderPhone) {
     try {
-      return await api.post(`/ai/conversations/${phone}/rider`, { name, phone: riderPhone });
+      return await api.post(`/ai/conversations/${encodeURIComponent(phone)}/rider`, { name, phone: riderPhone }, { timeoutMs: 15000 });
     } catch (err) {
       console.error('Failed to send rider details:', err);
       throw err;
@@ -258,13 +304,13 @@ export const aiStore = {
    */
   async updateDeliveryAddress(phone, address, landmark = '', notify = false, customerName = '', customerPhone = '') {
     try {
-      return await api.post(`/ai/conversations/${phone}/delivery-address`, {
+      return await api.post(`/ai/conversations/${encodeURIComponent(phone)}/delivery-address`, {
         customer_name: customerName,
         customer_phone: customerPhone,
         address,
         landmark,
         notify
-      });
+      }, { timeoutMs: 15000 });
     } catch (err) {
       console.error('Failed to update delivery address:', err);
       throw err;

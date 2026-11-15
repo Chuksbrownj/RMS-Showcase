@@ -147,24 +147,34 @@ if (-not (Test-Path $assetsDir)) {
 }
 robocopy $frontendDir $assetsDir /MIR /XF embed.go /NJH /NJS /NDL /NC /NS | Out-Null
 dotnet build RMSWrapper\RMSWrapper.csproj -c Release | Out-Null
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "Android APK build failed with exit code $LASTEXITCODE"
+    exit $LASTEXITCODE
+}
 
 $apkCandidates = @(
-    "RMSWrapper\bin\Release\net10.0-android\publish\com.companyname.RMSWrapper-Signed.apk",
     "RMSWrapper\bin\Release\net10.0-android\com.companyname.RMSWrapper-Signed.apk",
+    "RMSWrapper\bin\Release\net10.0-android\publish\com.companyname.RMSWrapper-Signed.apk",
     "RMSWrapper\bin\Release\net10.0-android\android-arm64\publish\com.companyname.RMSWrapper-Signed.apk"
 )
 
+$freshApk = $apkCandidates |
+    Where-Object { Test-Path $_ } |
+    ForEach-Object { Get-Item $_ } |
+    Sort-Object LastWriteTimeUtc -Descending |
+    Select-Object -First 1
+
 $apkFound = $false
-foreach ($apk in $apkCandidates) {
-    if (Test-Path $apk) {
-        Copy-Item $apk "bin\RMS-POS-Android.apk" -Force
-        Copy-Item $apk "bin\com.companyname.RMSWrapper-Signed.apk" -Force
-        Copy-Item $apk "bin\RMSWrapper.apk" -Force
-        $apkSizeMB = [math]::Round(((Get-Item "bin\RMS-POS-Android.apk").Length / 1MB), 2)
-        Write-Host "      Bundled Android APK to bin\RMS-POS-Android.apk ($apkSizeMB MB)" -ForegroundColor Green
-        $apkFound = $true
-        break
-    }
+if ($freshApk) {
+    $apk = $freshApk.FullName
+    Copy-Item $apk "bin\RMS-POS-Android.apk" -Force
+    Copy-Item $apk "bin\RMS-SmartPOS-Latest.apk" -Force
+    Copy-Item $apk "RMS-POS-Android.apk" -Force
+    Copy-Item $apk "bin\com.companyname.RMSWrapper-Signed.apk" -Force
+    Copy-Item $apk "bin\RMSWrapper.apk" -Force
+    $apkSizeMB = [math]::Round(((Get-Item "bin\RMS-POS-Android.apk").Length / 1MB), 2)
+    Write-Host "      Bundled Android APK to bin\RMS-POS-Android.apk ($apkSizeMB MB)" -ForegroundColor Green
+    $apkFound = $true
 }
 
 if (-not $apkFound) {

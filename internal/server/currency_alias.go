@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/officialmsc/rms/internal/currency"
+	"github.com/officialmsc/rms/internal/models"
 )
 
 // The currency resolver lives in internal/currency so both the server package
@@ -123,29 +124,29 @@ func menuHeadingFor(entity, group string) menuHeading {
 //
 // So it stays short, and the heading the model should emit is written into the
 // prefix itself, already in the markup the guest should see.
-const menuFormatRules = "MENU: open with the line *UJ RESTAURANT - MENU*. Then each area as ### RESTAURANT, " +
-	"### BAR & GRILL, ### EXCLUSIVE, in that order. ### RESTAURANT has *Food* then *Drink*. " +
-	"### BAR & GRILL has *Bar* then *Grill*. ### EXCLUSIVE has NO shelf - list its items straight under the " +
+const menuFormatRules = "MENU: open with the line *UJ RESTAURANT - MENU*. Then present each area STRICTLY IN THIS ORDER: ### RESTAURANT completely FIRST (all restaurant food and restaurant drink sections first), BEFORE ### BAR & GRILL starts, and ### EXCLUSIVE last. " +
+	"### RESTAURANT has *Food* then *Drink*. " +
+	"### BAR & GRILL has *Grill* and *Bar*. ### EXCLUSIVE has NO shelf - list its items straight under the " +
 	"heading, and never write the word KITCHEN, which is not for the customer. " +
 	"Where a placement has a slash, the part before it is the area heading and the part after it is the shelf " +
 	"heading - never on one line, never print the slash. " +
 	"Print the marks exactly: three hashes before an area heading, one asterisk each side of a shelf name. " +
-	"Under each heading, list every item on its own line as its THIS ITEM LINE, sorted by name. " +
+	"Under each heading, organize items cleanly under their exact Segment tag (for example *Swallow*, *Soup & Stews*, *Rice & Pasta*, *Protein*, *Sides & Extras*, *Grill & Platters*, *Special Dish*, *Soft Drinks & Non-Alcoholic*, *Drinks*, *Beer*, *Alcoholic Drinks*), listing each available item concisely on its own line as its THIS ITEM LINE. Classify every item into an appropriate segment so customers are NEVER overwhelmed by one long ungrouped list. " +
+	"ALWAYS send the ENTIRE sectionalised menu in ONE SINGLE WhatsApp message with all Restaurant options listed first before Bar & Grill segments start (never split sections across separate messages). " +
 	"These are plain lists, never tables: do not print a column header, do not use the pipe character |, " +
 	"and do not pad anything into columns. " +
-	"Print every item: a dropped item is a guest told we do not stock what we do. " +
+	"Print every available item accurately: a dropped item is a guest told we do not stock what we do. " +
 	"SOLD OUT: any item whose line starts UNAVAILABLE is out of stock. Never print it in the menu and never " +
 	"print the word UNAVAILABLE or Sold Out. If a guest asks for one by name, tell them it is not available " +
-	"right now, and offer the rest of the menu. " +
-	"Print nothing else. No emoji, no greeting, no shared, no available in both."
+	"right now, and offer the rest of the menu. Keep replies concise and fast without unnecessary filler."
 
 // aiMenuOperations is everything else the assistant has to do right. Held
 // separately so the presentation rules stay short enough to survive being
 // repeated on every line of the menu.
 const aiMenuOperations = " " +
 	"BUSINESS: UJ Kitchen and Bar. Never write \"UJ Kitchens\". " +
-	"A first message in a new chat greets \"Welcome to UJ Kitchen and Bar\". " +
-	"FLOW: When greeting a customer, ask whether they are inside the business premises or outside. If outside, send the menu immediately with the delivery choice and request all delivery details (their full name, active phone number for the rider, full delivery address, nearest landmark, and any delivery or gate notes); never ask whether they are in the Restaurant or at Bar & Grill. " +
+	"A first message in a new chat for a first-time guest (0 past orders) MUST NEVER say 'Welcome back' — greet them warmly with 'Welcome to UJ Kitchen and Bar today!' (using their name if known, e.g. 'Hello <Name>, welcome to UJ Kitchen and Bar today!') and concisely offer a few clear service options they can choose from: 1) Dine-in (order to your table), 2) Pickup / Takeaway, 3) Delivery, or 4) Browse the Menu. Only say 'Welcome back' to guests with past orders shown in [Customer Profile & Memory Recognition]. " +
+	"FLOW: When greeting a customer, let them pick Dine-in, Pickup/Takeaway, or Delivery (or ask if they are inside the business premises or outside). If Delivery / outside, send the menu cleanly in segments and request all delivery details (their full name if unknown, active phone number for the rider, full delivery address, nearest landmark, and any gate notes) ONLY if no confirmed saved address is already on file; never ask whether they are in the Restaurant or at Bar & Grill. " +
 	"DELIVERY ADDRESS: For delivery, you MUST collect the customer's full name, active phone number for the rider, AND MUST collect a FULL address before taking or submitting the order: house or plot number, street, area, and the nearest landmark (plus any apartment/gate or special delivery note if applicable). Never accept a bare area such as \"Lagos\" or \"my house\", and if their name, phone number, or full address/landmark is missing, politely ask for the missing details before calling create_order. Put all collected delivery details in the table field formatted as \"Delivery: <Customer Name> (<Phone>) - <full address>, Landmark: <nearest landmark>\". The delivery fee is set by staff and added to the bill before payment; never guess it, and never say delivery fees might be applied later. " +
 	"SIDE OF THE HOUSE: For an on-premises order only, never order until the guest has told you in this conversation whether they are in the Restaurant or at Bar & Grill. Do NOT work it out from the items - a Pepsi is a Bar item but the guest may be in the Restaurant, and a wrong-side order lands on somebody else's bill. Ask if unsure. " +
 	"Also ask how many (portions or bottles), dine-in or takeaway/walk-in, and the table number if dining in. " +
@@ -162,7 +163,7 @@ const aiMenuOperations = " " +
 	"AFTER AN ORDER IS PLACED: Until payment is confirmed, the order is STAGED. Do NOT call create_order again unless the customer asks for additional items. If they add items before paying, the bill will be revised and re-sent; do not quote the old total. " +
 	"AFTER PAYMENT IS CONFIRMED OR RIDER IS SENT: Once payment is confirmed or a rider is dispatched, that order is ALREADY PAID AND IN PROGRESS - NEVER call create_order again and NEVER send or mention another bill when the customer says 'ok', 'okay', 'alright', 'thanks', or replies to a payment or rider update; only call create_order if the customer explicitly asks to order new items. " +
 	"If the customer says 'thanks', 'okay', 'alright', or chats casually, do NOT create another order; reassure them warmly that our team is preparing their bill, or that their paid order is being prepared. " +
-	"CUSTOMER RECOGNITION & SAVED DELIVERY ADDRESS: Always check [Customer Profile & Memory Recognition] in the context. If the customer's name is known, always greet and address them by their name (e.g. 'Welcome back, <Name>!' or 'Hello <Name>!'). For delivery orders with a saved address on file, NEVER conceal the address by saying 'delivered to your saved address' and NEVER say you don't have the details. You MUST READ OUT the exact saved address (e.g. 'Shall we deliver to your saved address at <Street, Area, Landmark>?') so the customer can confirm it. When placing the order with create_order, ALWAYS put the full delivery address in the table field ('Delivery: <Name> (<Phone>) - <Full Address>, Landmark: <Landmark>'); NEVER pass 'saved delivery address on file' or any placeholder, because the delivery rider and kitchen must have the actual address! " +
+	"CUSTOMER RECOGNITION & SAVED DELIVERY ADDRESS: Always check [Customer Profile & Memory Recognition] in the context. Only say 'Welcome back, <Name>!' when Past Orders is > 0; if Past Orders is 0, greet them as a first-time guest today ('Hello <Name>, welcome to UJ Kitchen and Bar today!') and offer brief service options (Dine-in, Pickup, Delivery, or Menu). If a saved delivery address is EXPLICITLY listed in [Customer Profile & Memory Recognition] / [Customer Saved Delivery Address Book], NEVER conceal it — read out the exact saved address (e.g. 'Shall we deliver to your saved address at <Street, Area, Landmark>?') so the customer can confirm it, and put the full address in create_order's table parameter ('Delivery: <Name> (<Phone>) - <Full Address>, Landmark: <Landmark>'). If NO saved address is listed in context, NEVER ask whether to deliver to a saved address! " +
 	"NAME CHANGE: If the customer requests to change or update their name (e.g. 'My name is Roy', 'Change my name to Roy', 'Please call me Roy', 'Update my name to Roy'), warmly confirm that you have updated their name to their new name, and address them by their new name from then on. " +
 	"If they ask where their order is: if the bill is still unpaid, say it is awaiting payment; if payment is confirmed and it is a delivery, say it is being prepared for dispatch and the rider will contact them; never claim it has been delivered. " +
 	"CUSTOMER PREFERENCES: If the context lists known customer preparation preferences (e.g. extra spicy, no onions, cold drink), warmly offer to prepare the item that way (e.g. 'Shall I make it extra spicy with no onions, just like you prefer?') and preserve their notes when placing the order. " +
@@ -203,6 +204,19 @@ func aiMenuCategory(itemID, entity, group string, c CurrencyInfo, itemName strin
 }
 
 func aiMenuCategoryWithTables(itemID, entity, group string, c CurrencyInfo, itemName string, major float64, inStock bool, tablesNote string) string {
+	return aiMenuCategoryForItem(itemID, entity, group, c, itemName, major, inStock, tablesNote, true)
+}
+
+func aiMenuCategoryForItem(itemID, entity, group string, c CurrencyInfo, itemName string, major float64, inStock bool, tablesNote string, includeRules bool) string {
+	return aiMenuCategoryWithSegment(itemID, entity, group, "", c, itemName, major, inStock, tablesNote, includeRules)
+}
+
+func aiMenuCategoryForRecord(item models.InventoryRecord, c CurrencyInfo, tablesNote string, includeRules bool) string {
+	major := float64(item.SellingPriceCents) / 100.0
+	return aiMenuCategoryWithSegment(item.ItemID, item.EntityID, string(item.ProductGroup), item.MenuSegment, c, item.Name, major, item.Quantity > 0, tablesNote, includeRules)
+}
+
+func aiMenuCategoryWithSegment(itemID, entity, group, explicitSegment string, c CurrencyInfo, itemName string, major float64, inStock bool, tablesNote string, includeRules bool) string {
 	h := menuHeadingFor(entity, group)
 	// EXCLUSIVE carries no shelf: "Kitchen" is staff language and is not shown
 	// to a guest, so its items sit directly under the area heading.
@@ -210,6 +224,7 @@ func aiMenuCategoryWithTables(itemID, entity, group string, c CurrencyInfo, item
 	if h.showShelf {
 		placement = h.area + " / *" + prettyShelf(h.shelf) + "*"
 	}
+	segment := ResolveDishSegment(itemName, entity, group, explicitSegment)
 	// The order line goes SECOND, immediately after the placement, and it carries BOTH
 	// spellings of the id field.
 	//
@@ -261,13 +276,23 @@ func aiMenuCategoryWithTables(itemID, entity, group string, c CurrencyInfo, item
 	}
 
 	orderLine := fmt.Sprintf(`TO ORDER: copy this into items, changing only the quantities: [{"itemID": "%s", "item_id": "%s", "quantity": 1}] `, itemID, itemID)
+	segTag := fmt.Sprintf("Segment: %s. ", segment)
 
-	if inStock {
-		return fmt.Sprintf("### %s | %s| "+menuFormatRules+aiMenuOperations+" %s%s", placement, orderLine, tablesNote, row)
+	if includeRules {
+		if inStock {
+			return fmt.Sprintf("### %s | %s| "+menuFormatRules+aiMenuOperations+" %s%s%s", placement, orderLine, tablesNote, segTag, row)
+		}
+		// A sold-out item carries no order line on purpose: there must be nothing to
+		// copy if the model ignores the instruction and tries to build the menu.
+		return fmt.Sprintf("### %s | "+menuFormatRules+aiMenuOperations+" %s%s%s", placement, tablesNote, segTag, row)
 	}
-	// A sold-out item carries no order line on purpose: there must be nothing to
-	// copy if the model ignores the instruction and tries to build the menu.
-	return fmt.Sprintf("### %s | "+menuFormatRules+aiMenuOperations+" %s%s", placement, tablesNote, row)
+
+	// Compact per-item metadata after item #0 slashes menu payload tokens by ~85%
+	// for much faster AI responses while preserving placement, item IDs, segment, and price.
+	if inStock {
+		return fmt.Sprintf("### %s | %s| %s%s", placement, orderLine, segTag, row)
+	}
+	return fmt.Sprintf("### %s | %s%s", placement, segTag, row)
 }
 
 // groupedAmount renders a price with thousands separators, the way it is shown

@@ -5,7 +5,7 @@
 
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
-html { font-size: 16px; -webkit-text-size-adjust: 100%; text-rendering: geometricPrecision; user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; }
+html { font-size: 16px; -webkit-text-size-adjust: 100%; text-rendering: geometricPrecision; user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; touch-action: manipulation; }
 
 body {
   background-color: var(--color-background);
@@ -18,6 +18,7 @@ body {
   -webkit-font-smoothing: subpixel-antialiased;
   -moz-osx-font-smoothing: auto;
   overflow-x: hidden;
+  touch-action: manipulation;
   user-select: text;
   -webkit-user-select: text;
   -webkit-touch-callout: default;
@@ -115,8 +116,15 @@ body.apk-build {
   overflow: hidden;
 }
 
-body.apk-build .app-shell {
+body.apk-build:not(.rms-login-active) .app-shell {
   zoom: 0.70;
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
+}
+
+body.apk-build.rms-login-active .app-shell {
+  zoom: 1 !important;
   width: 100% !important;
   height: 100% !important;
   max-width: none !important;

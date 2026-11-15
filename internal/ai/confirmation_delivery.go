@@ -9,11 +9,13 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/officialmsc/rms/internal/database"
+	"github.com/officialmsc/rms/internal/models"
 )
 
 var recentTableGuidance sync.Map
@@ -47,21 +49,464 @@ type Delivery struct {
 // Attribution is deliberately conservative. If the guest cannot be identified
 // with certainty, nothing is sent: telling a stranger their order number and
 // bill is worse than a silence we can see in the log.
+var reTableDigits = regexp.MustCompile(`(?i)(?:\btable\s*(?:no\.?\s*|#)?|\btbl_[a-z_]*|#)(\d+)\b`)
+
+func normalizePhoneLastDigits(raw string) string {
+	var b strings.Builder
+	for _, r := range raw {
+		if r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	d := b.String()
+	if len(d) > 10 {
+		return d[len(d)-10:]
+	}
+	return d
+}
+
+// canonicalPhoneSet returns all known phone/LID/JID keys that refer to the same
+// customer conversation so ownership checks treat aliases of one user as equal
+// while blocking cross-customer contamination.
+func canonicalPhoneSet(db database.DB, rawPhone string) map[string]bool {
+	set := map[string]bool{}
+	norm := normalizeAIPhone(rawPhone)
+	if norm == "" {
+		return set
+	}
+	set[norm] = true
+	if suf := normalizePhoneLastDigits(norm); len(suf) >= 7 {
+		set[suf] = true
+	}
+	if db == nil {
+		return set
+	}
+	var dbPhone, realPhone, jid string
+	if err := db.RawDB().QueryRow(`
+		SELECT COALESCE(phone, ''), COALESCE(real_phone, ''), COALESCE(jid, '')
+		FROM ai_conversations
+		WHERE phone = ? OR real_phone = ? OR jid = ? OR jid = ?
+		LIMIT 1`,
+		norm, norm, norm+"@s.whatsapp.net", norm+"@lid").Scan(&dbPhone, &realPhone, &jid); err == nil {
+		for _, v := range []string{dbPhone, realPhone, jid} {
+			nv := normalizeAIPhone(v)
+			if nv != "" {
+				set[nv] = true
+				if suf := normalizePhoneLastDigits(nv); len(suf) >= 7 {
+					set[suf] = true
+				}
+			}
+		}
+	}
+	return set
+}
+
+// SameConversationPhone reports whether two phone/LID identifiers belong to the
+// same WhatsApp customer conversation.
+func SameConversationPhone(db database.DB, phoneA, phoneB string) bool {
+	na := normalizeAIPhone(phoneA)
+	nb := normalizeAIPhone(phoneB)
+	if na == "" || nb == "" {
+		return false
+	}
+	if na == nb {
+		return true
+	}
+	sa := canonicalPhoneSet(db, na)
+	sb := canonicalPhoneSet(db, nb)
+	for k := range sa {
+		if sb[k] {
+			return true
+		}
+	}
+	return false
+}
+
+// LookupOrderOwnerPhone returns the canonical conversation phone that already
+// owns orderID, preferring ai_conversation_orders (earliest binding) and falling
+// back to ai_conversations pointers.
+func LookupOrderOwnerPhone(db database.DB, orderID string) string {
+	orderID = strings.TrimSpace(orderID)
+	if db == nil || orderID == "" {
+		return ""
+	}
+	var owner string
+	_ = db.RawDB().QueryRow(`
+		SELECT COALESCE(phone, '')
+		FROM ai_conversation_orders
+		WHERE order_id = ?
+		ORDER BY linked_at ASC, rowid ASC
+		LIMIT 1`, orderID).Scan(&owner)
+	owner = strings.TrimSpace(owner)
+	if owner != "" {
+		return owner
+	}
+	_ = db.RawDB().QueryRow(`
+		SELECT COALESCE(phone, '')
+		FROM ai_conversations
+		WHERE staged_order_id = ? OR linked_order_id = ?
+		ORDER BY CASE WHEN staged_order_id = ? THEN 0 ELSE 1 END, updated_at ASC
+		LIMIT 1`, orderID, orderID, orderID).Scan(&owner)
+	return strings.TrimSpace(owner)
+}
+
+// IsOrderOwnedByAnotherPhone returns true (and the owning phone) if orderID is
+// already linked to a different customer conversation than phone.
+func IsOrderOwnedByAnotherPhone(db database.DB, orderID, phone string) (bool, string) {
+	orderID = strings.TrimSpace(orderID)
+	if db == nil || orderID == "" {
+		return false, ""
+	}
+
+	var linkedPhones []string
+	if rows, err := db.RawDB().Query(`
+		SELECT COALESCE(phone, '')
+		FROM ai_conversation_orders
+		WHERE order_id = ?
+		ORDER BY linked_at ASC, rowid ASC`, orderID); err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var p string
+			if rows.Scan(&p) == nil && strings.TrimSpace(p) != "" {
+				linkedPhones = append(linkedPhones, strings.TrimSpace(p))
+			}
+		}
+	}
+	if len(linkedPhones) > 0 {
+		for _, p := range linkedPhones {
+			if strings.TrimSpace(phone) != "" && SameConversationPhone(db, p, phone) {
+				return false, ""
+			}
+		}
+		return true, linkedPhones[0]
+	}
+
+	if rows, err := db.RawDB().Query(`
+		SELECT COALESCE(phone, '')
+		FROM ai_conversations
+		WHERE staged_order_id = ? OR linked_order_id = ?
+		ORDER BY CASE WHEN staged_order_id = ? THEN 0 ELSE 1 END, updated_at ASC`, orderID, orderID, orderID); err == nil {
+		defer rows.Close()
+		var convPhones []string
+		for rows.Next() {
+			var p string
+			if rows.Scan(&p) == nil && strings.TrimSpace(p) != "" {
+				convPhones = append(convPhones, strings.TrimSpace(p))
+			}
+		}
+		if len(convPhones) > 0 {
+			if strings.TrimSpace(phone) != "" && SameConversationPhone(db, convPhones[0], phone) {
+				return false, ""
+			}
+			return true, convPhones[0]
+		}
+	}
+
+	return false, ""
+}
+
+// HasAnyRecentConversation reports whether any non-group WhatsApp guest chatted
+// within the last 10 minutes.
+func HasAnyRecentConversation(db database.DB) bool {
+	if db == nil {
+		return false
+	}
+	cutoff := time.Now().Add(-10 * time.Minute).Unix()
+	var cnt int
+	_ = db.RawDB().QueryRow(`
+		SELECT COUNT(*)
+		FROM ai_conversations c
+		WHERE c.last_message_at >= ?
+		  AND LOWER(COALESCE(c.jid, '')) NOT LIKE '%@g.us'
+		  AND LOWER(COALESCE(c.jid, '')) NOT LIKE '%@newsletter'
+		  AND LOWER(COALESCE(c.jid, '')) NOT LIKE '%@broadcast'
+		  AND LOWER(COALESCE(c.phone, '')) != 'status'`, cutoff).Scan(&cnt)
+	return cnt > 0
+}
+
+type guestCandidate struct {
+	phone         string
+	realPhone     string
+	customerName  string
+	lastMessageAt int64
+	inboundLower  string
+	inboundDigits string
+	savedLower    string
+	savedDigits   string
+	score         int
+}
+
+func extractMeaningfulTokens(raw string, minLen int) []string {
+	stopWords := map[string]bool{
+		"delivery": true, "landmark": true, "street": true, "road": true,
+		"avenue": true, "close": true, "estate": true, "phase": true,
+		"lagos": true, "abuja": true, "house": true, "plot": true,
+		"beside": true, "opposite": true, "near": true, "gate": true,
+		"none": true, "saved": true, "address": true, "guest": true,
+		"customer": true, "unknown": true, "table": true, "restaurant": true,
+		"grill": true, "walkin": true, "walk": true, "takeout": true,
+		"with": true, "plate": true, "plates": true, "extra": true,
+		"large": true, "small": true, "portion": true, "portions": true,
+		"pack": true, "order": true, "drink": true, "piece": true,
+		"pieces": true, "bottle": true, "file": true,
+	}
+	cleaned := strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			return r
+		}
+		return ' '
+	}, strings.ToLower(raw))
+	seen := map[string]bool{}
+	var out []string
+	for _, tok := range strings.Fields(cleaned) {
+		if len(tok) < minLen || stopWords[tok] || seen[tok] {
+			continue
+		}
+		seen[tok] = true
+		out = append(out, tok)
+	}
+	return out
+}
+
+// resolveGuestByOrderClues scores recently active non-group guests against
+// order-specific clues (delivery phone/name/street/landmark, dine-in table,
+// venue, and item keywords) and ONLY returns a phone when a single customer
+// uniquely wins without tying.
+func resolveGuestByOrderClues(db database.DB, tableLabel, workspaceID string, items []models.OrderItem) (string, string) {
+	if db == nil {
+		return "", "no db"
+	}
+	cutoffConv := time.Now().Add(-10 * time.Minute).Unix()
+	rows, err := db.RawDB().Query(`
+		SELECT c.phone, COALESCE(c.real_phone, ''), COALESCE(c.customer_name, ''), COALESCE(c.last_message_at, 0)
+		FROM ai_conversations c
+		WHERE c.last_message_at >= ?
+		  AND LOWER(COALESCE(c.jid, '')) NOT LIKE '%@g.us'
+		  AND LOWER(COALESCE(c.jid, '')) NOT LIKE '%@newsletter'
+		  AND LOWER(COALESCE(c.jid, '')) NOT LIKE '%@broadcast'
+		  AND LOWER(COALESCE(c.phone, '')) != 'status'
+		ORDER BY c.last_message_at DESC
+		LIMIT 20`, cutoffConv)
+	if err != nil {
+		return "", "candidate query failed: " + err.Error()
+	}
+
+	var candidates []guestCandidate
+	for rows.Next() {
+		var cand guestCandidate
+		if rows.Scan(&cand.phone, &cand.realPhone, &cand.customerName, &cand.lastMessageAt) == nil && cand.phone != "" {
+			candidates = append(candidates, cand)
+		}
+	}
+	_ = rows.Close()
+	if len(candidates) == 0 {
+		return "", "no recent active guest conversation found"
+	}
+
+	msgCutoff := time.Now().Add(-15 * time.Minute).Unix()
+	for i := range candidates {
+		mRows, mErr := db.RawDB().Query(`
+			SELECT COALESCE(text, '')
+			FROM ai_messages
+			WHERE phone = ? AND is_from_me = 0 AND timestamp >= ?
+			ORDER BY timestamp DESC, rowid DESC
+			LIMIT 12`, candidates[i].phone, msgCutoff)
+		var msgs []string
+		if mErr == nil {
+			for mRows.Next() {
+				var txt string
+				if mRows.Scan(&txt) == nil && strings.TrimSpace(txt) != "" {
+					msgs = append(msgs, strings.ToLower(txt))
+				}
+			}
+			_ = mRows.Close()
+		}
+		joined := strings.Join(msgs, "\n")
+		candidates[i].inboundLower = joined
+		candidates[i].inboundDigits = normalizePhoneLastDigitsAll(joined)
+
+		var homeA, offA, othA string
+		_ = db.RawDB().QueryRow(`
+			SELECT COALESCE(home_address, ''), COALESCE(office_address, ''), COALESCE(other_addresses_json, '')
+			FROM ai_customer_profiles WHERE phone = ?`, candidates[i].phone).Scan(&homeA, &offA, &othA)
+		saved := strings.ToLower(homeA + " " + offA + " " + othA)
+		candidates[i].savedLower = saved
+		candidates[i].savedDigits = normalizePhoneLastDigitsAll(saved)
+	}
+
+	recName, delPhone, delAddr, delLandmark := extractDeliveryComponents(tableLabel)
+	delPhoneSuf := normalizePhoneLastDigits(delPhone)
+	nameTokens := extractMeaningfulTokens(recName, 3)
+	addrTokens := extractMeaningfulTokens(delAddr+" "+delLandmark, 4)
+
+	var tableNumStr string
+	if m := reTableDigits.FindStringSubmatch(tableLabel); len(m) > 1 {
+		tableNumStr = strings.TrimLeft(m[1], "0")
+		if tableNumStr == "" {
+			tableNumStr = "0"
+		}
+	}
+
+	// Build item token groups (each item counts at most once per candidate).
+	var itemTokenGroups [][]string
+	for _, it := range items {
+		name := strings.TrimSpace(it.Name)
+		if name == "" && it.ItemID != "" {
+			if inv, err := db.GetInventoryItem(it.ItemID); err == nil && inv != nil {
+				name = inv.Name
+			}
+		}
+		if toks := extractMeaningfulTokens(name, 4); len(toks) > 0 {
+			itemTokenGroups = append(itemTokenGroups, toks)
+		}
+	}
+
+	bestIdx := -1
+	bestScore := -1
+	secondScore := -1
+
+	for i := range candidates {
+		c := &candidates[i]
+		score := 0
+
+		if len(delPhoneSuf) >= 7 {
+			pSuf := normalizePhoneLastDigits(c.phone)
+			rpSuf := normalizePhoneLastDigits(c.realPhone)
+			if pSuf == delPhoneSuf || (rpSuf != "" && rpSuf == delPhoneSuf) {
+				score += 20
+			} else if strings.Contains(c.inboundDigits, delPhoneSuf) {
+				score += 16
+			} else if strings.Contains(c.savedDigits, delPhoneSuf) {
+				score += 14
+			}
+		}
+
+		if len(nameTokens) > 0 {
+			cname := strings.ToLower(c.customerName)
+			namePts := 0
+			for _, tok := range nameTokens {
+				if strings.Contains(cname, tok) || strings.Contains(c.inboundLower, tok) {
+					namePts += 6
+					if namePts >= 10 {
+						break
+					}
+				}
+			}
+			score += namePts
+		}
+
+		if len(addrTokens) > 0 {
+			addrPts := 0
+			for _, tok := range addrTokens {
+				if strings.Contains(c.inboundLower, tok) || strings.Contains(c.savedLower, tok) {
+					addrPts += 4
+					if addrPts >= 16 {
+						break
+					}
+				}
+			}
+			score += addrPts
+		}
+
+		if tableNumStr != "" {
+			padded := tableNumStr
+			if len(padded) == 1 {
+				padded = "0" + padded
+			}
+			if strings.Contains(c.inboundLower, "table "+tableNumStr) ||
+				strings.Contains(c.inboundLower, "table "+padded) ||
+				strings.Contains(c.inboundLower, "table #"+tableNumStr) ||
+				strings.Contains(c.inboundLower, "table no "+tableNumStr) ||
+				strings.Contains(c.inboundLower, "table no. "+tableNumStr) {
+				score += 10
+			}
+		}
+
+		if workspaceID == string(models.WorkspaceBarGrill) &&
+			(strings.Contains(c.inboundLower, "bar") || strings.Contains(c.inboundLower, "grill")) {
+			score += 2
+		} else if workspaceID == string(models.WorkspaceRestaurant) &&
+			strings.Contains(c.inboundLower, "restaurant") {
+			score += 2
+		}
+
+		for _, grp := range itemTokenGroups {
+			for _, tok := range grp {
+				if strings.Contains(c.inboundLower, tok) {
+					score += 5
+					break
+				}
+			}
+		}
+
+		c.score = score
+		if score > bestScore {
+			secondScore = bestScore
+			bestScore = score
+			bestIdx = i
+		} else if score > secondScore {
+			secondScore = score
+		}
+	}
+
+	if bestScore >= 4 && bestIdx >= 0 {
+		if len(candidates) == 1 || bestScore > secondScore {
+			return candidates[bestIdx].phone, ""
+		}
+		return "", fmt.Sprintf("multiple candidates tied on order clues (score %d) — refusing to guess", bestScore)
+	}
+
+	return "", "no distinguishing order clues matched"
+}
+
+func normalizePhoneLastDigitsAll(raw string) string {
+	var b strings.Builder
+	for _, r := range raw {
+		if r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
 // LinkStagedOrderToGuest associates a staged order with the guest conversation.
 func LinkStagedOrderToGuest(db database.DB, orderID string) string {
 	if db == nil || strings.TrimSpace(orderID) == "" {
 		return ""
 	}
-	phone, reason := ResolveGuestForOrder(db)
+	orderID = strings.TrimSpace(orderID)
+
+	// If this order already belongs to a conversation, never re-link or steal it.
+	if existingOwner := LookupOrderOwnerPhone(db, orderID); existingOwner != "" {
+		return existingOwner
+	}
+
+	var ord *models.MasterOrder
+	if o, err := db.GetOrder(orderID); err == nil && o != nil {
+		ord = o
+	}
+
+	var phone, reason string
+	if ord != nil {
+		phone, reason = resolveGuestByOrderClues(db, ord.TableLabel, string(ord.WorkspaceID), ord.Items)
+		if phone == "" && strings.Contains(reason, "tied") {
+			log.Printf("[AI] LinkStagedOrderToGuest: ambiguous clues for order %s (%s) — deferring to /ai/outgoing", orderID, reason)
+			return ""
+		}
+	}
+	if phone == "" {
+		phone, reason = ResolveGuestForOrder(db)
+	}
 	if phone == "" {
 		phone, reason = resolveRecentSingleGuestFallback(db)
 	}
 	if phone == "" {
-		phone, reason = resolveMostRecentActiveGuestFallback(db)
-	}
-	if phone == "" {
 		log.Printf("[AI] LinkStagedOrderToGuest: no guest resolved for order %s: %s", orderID, reason)
 		return ""
+	}
+	if owned, other := IsOrderOwnedByAnotherPhone(db, orderID, phone); owned {
+		log.Printf("[AI] LinkStagedOrderToGuest: refusing to bind order %s to %s (already owned by %s)", orderID, phone, other)
+		return other
 	}
 	var workspace, tableLabel string
 	var total float64
@@ -98,12 +543,14 @@ func EnsureStagedOrderLinked(db database.DB, orderID string, billChanged bool) s
 	if db == nil || strings.TrimSpace(orderID) == "" {
 		return ""
 	}
-	var phone string
-	_ = db.RawDB().QueryRow(`
-		SELECT phone FROM ai_conversations
-		WHERE staged_order_id = ? OR linked_order_id = ?
-		ORDER BY CASE WHEN staged_order_id = ? THEN 0 ELSE 1 END, last_message_at DESC
-		LIMIT 1`, orderID, orderID, orderID).Scan(&phone)
+	phone := LookupOrderOwnerPhone(db, orderID)
+	if phone == "" {
+		_ = db.RawDB().QueryRow(`
+			SELECT phone FROM ai_conversations
+			WHERE staged_order_id = ? OR linked_order_id = ?
+			ORDER BY CASE WHEN staged_order_id = ? THEN 0 ELSE 1 END, last_message_at DESC
+			LIMIT 1`, orderID, orderID, orderID).Scan(&phone)
+	}
 	if phone == "" {
 		_ = db.RawDB().QueryRow(`
 			SELECT phone FROM ai_conversation_orders
@@ -113,6 +560,10 @@ func EnsureStagedOrderLinked(db database.DB, orderID string, billChanged bool) s
 	}
 	if phone == "" {
 		return LinkStagedOrderToGuest(db, orderID)
+	}
+	if owned, owner := IsOrderOwnedByAnotherPhone(db, orderID, phone); owned {
+		log.Printf("[AI] EnsureStagedOrderLinked: order %s belongs to %s, not %s", orderID, owner, phone)
+		phone = owner
 	}
 
 	var workspace string
@@ -181,39 +632,8 @@ func resolveRecentSingleGuestFallback(db database.DB) (string, string) {
 	return "", fmt.Sprintf("fallback found %d recent conversations", len(candidates))
 }
 
-// resolveMostRecentActiveGuestFallback selects the most recently active non-group
-// AI_HANDLING conversation within the last 10 minutes (preferring one with an
-// unanswered inbound message first) so a newly created staged order is never
-// left unlinked when multiple chats had recent activity.
-func resolveMostRecentActiveGuestFallback(db database.DB) (string, string) {
-	cutoff := time.Now().Add(-10 * time.Minute).Unix()
-	var phone string
-	err := db.RawDB().QueryRow(`
-		SELECT c.phone
-		FROM ai_conversations c
-		WHERE c.last_message_at >= ?
-		  AND LOWER(COALESCE(c.jid, '')) NOT LIKE '%@g.us'
-		  AND LOWER(COALESCE(c.jid, '')) NOT LIKE '%@newsletter'
-		  AND LOWER(COALESCE(c.jid, '')) NOT LIKE '%@broadcast'
-		  AND LOWER(COALESCE(c.phone, '')) != 'status'
-		ORDER BY
-		  CASE WHEN COALESCE(c.handling_state, 'AI_HANDLING') = 'AI_HANDLING' THEN 0 ELSE 1 END,
-		  CASE WHEN NOT EXISTS (
-		      SELECT 1 FROM ai_messages m
-		      WHERE m.phone = c.phone
-		        AND m.is_from_me = 1
-		        AND m.timestamp >= c.last_message_at
-		  ) THEN 0 ELSE 1 END,
-		  c.last_message_at DESC
-		LIMIT 1`, cutoff).Scan(&phone)
-	if err != nil || phone == "" {
-		return "", "no recent active guest conversation found"
-	}
-	return phone, ""
-}
-
 // ResolveActiveConversationPhone returns the active customer conversation
-// phone so order placement can inspect recent chat context and conversation links.
+// phone ONLY when unambiguous (never guesses across multiple concurrent chats).
 func ResolveActiveConversationPhone(db database.DB) string {
 	if db == nil {
 		return ""
@@ -223,17 +643,60 @@ func ResolveActiveConversationPhone(db database.DB) string {
 		return phone
 	}
 	phone, _ = resolveRecentSingleGuestFallback(db)
-	if phone != "" {
-		return phone
-	}
-	phone, _ = resolveMostRecentActiveGuestFallback(db)
 	return phone
 }
 
+// ResolveActiveConversationPhoneForOrder identifies the active guest using
+// order-specific hints (table/delivery details and requested items) before
+// falling back to single-guest resolution. Refuses to guess if concurrent chats tie.
+func ResolveActiveConversationPhoneForOrder(db database.DB, tableHint string, reqItems []models.OrderItemRequest) string {
+	if db == nil {
+		return ""
+	}
+	var hints []models.OrderItem
+	for _, it := range reqItems {
+		itemID := strings.TrimSpace(it.ItemID)
+		if itemID == "" {
+			itemID = strings.TrimSpace(it.ItemIDAlt)
+		}
+		if itemID == "" {
+			itemID = strings.TrimSpace(it.ID)
+		}
+		itemName := strings.TrimSpace(it.Name)
+		if itemName == "" && itemID != "" {
+			_ = db.RawDB().QueryRow(`SELECT COALESCE(name, '') FROM menu_items WHERE id = ? OR item_id = ? LIMIT 1`, itemID, itemID).Scan(&itemName)
+		}
+		hints = append(hints, models.OrderItem{ItemID: itemID, Name: itemName})
+	}
+	if strings.TrimSpace(tableHint) != "" || len(hints) > 0 {
+		phone, reason := resolveGuestByOrderClues(db, tableHint, "", hints)
+		if phone != "" {
+			return phone
+		}
+		if strings.Contains(reason, "tied") {
+			return ""
+		}
+	}
+	return ResolveActiveConversationPhone(db)
+}
+
 func DeliverOrderConfirmation(db database.DB, orderID, confirmation string) Delivery {
-	phone, reason := ResolveGuestForOrder(db)
+	orderID = strings.TrimSpace(orderID)
+	var phone, reason string
+	if orderID != "" {
+		phone = LookupOrderOwnerPhone(db, orderID)
+	}
 	if phone == "" && orderID != "" {
-		_ = db.RawDB().QueryRow("SELECT phone FROM ai_conversations WHERE staged_order_id = ? LIMIT 1", orderID).Scan(&phone)
+		if ord, err := db.GetOrder(orderID); err == nil && ord != nil {
+			phone, reason = resolveGuestByOrderClues(db, ord.TableLabel, string(ord.WorkspaceID), ord.Items)
+			if phone == "" && strings.Contains(reason, "tied") {
+				log.Printf("[AI] order %s: confirmation NOT auto-sent: %s", orderID, reason)
+				return Delivery{Reason: reason}
+			}
+		}
+	}
+	if phone == "" {
+		phone, reason = ResolveGuestForOrder(db)
 	}
 	if phone == "" {
 		log.Printf("[AI] order %s: confirmation NOT auto-sent: %s", orderID, reason)
@@ -259,7 +722,16 @@ func DeliverTableGuidance(db database.DB, requestedTable, venueName, validTables
 	if db == nil {
 		return Delivery{Reason: "no db"}
 	}
-	phone, reason := ResolveGuestForOrder(db)
+	var phone, reason string
+	if strings.TrimSpace(requestedTable) != "" {
+		phone, reason = resolveGuestByOrderClues(db, requestedTable, "", nil)
+		if phone == "" && strings.Contains(reason, "tied") {
+			return Delivery{Reason: reason}
+		}
+	}
+	if phone == "" {
+		phone, reason = ResolveGuestForOrder(db)
+	}
 	if phone == "" {
 		return Delivery{Reason: reason}
 	}
@@ -284,12 +756,12 @@ func DeliverTableGuidance(db database.DB, requestedTable, venueName, validTables
 	var text string
 	if strings.TrimSpace(validTables) != "" {
 		text = fmt.Sprintf(
-			"We couldn't find %s at %s. Available table numbers at %s are: %s.\n\nPlease check around your table for the right table number in case you're unsure, and reply with it so we can place your order.",
-			label, venueName, venueName, validTables,
+			"We couldn't find %s at %s. Valid tables: %s. Please check around your table and reply with your table number.",
+			label, venueName, validTables,
 		)
 	} else {
 		text = fmt.Sprintf(
-			"We couldn't find %s at %s. Please check around your table for the right table number (or let us know if you would like a walk-in/takeout order) and reply here so we can place your order.",
+			"We couldn't find %s at %s. Please check around your table (or ask for takeout) and reply here.",
 			label, venueName,
 		)
 	}
@@ -353,18 +825,25 @@ func SendViaBridge(db database.DB, phone, text string) error {
 }
 
 func sendViaBridgeOpts(db database.DB, phone, text string, dedupeAiTurn bool, orderID string) error {
-	target := phone + "@s.whatsapp.net"
-	if jid, err := lookupJID(db, phone); err == nil && jid != "" && !strings.HasSuffix(jid, "@g.us") {
-		// Reply to the exact JID the guest wrote from. Contacts on newer
-		// WhatsApp accounts use an @lid address, and the digits-only one is not
-		// deliverable for them — the reply would vanish silently.
-		target = jid
+	canonPhone, target, realPhone := resolveTargetJID(db, phone, false)
+	if canonPhone != "" {
+		phone = canonPhone
+	}
+	if target == "" || strings.HasSuffix(target, "@g.us") {
+		if realPhone != "" {
+			target = realPhone + "@s.whatsapp.net"
+		} else {
+			target = phone + "@s.whatsapp.net"
+		}
 	}
 
 	bodyMap := map[string]interface{}{
 		"to":     target,
 		"text":   text,
 		"source": "staff",
+	}
+	if fallback := buildVerifiedLidFallback(target, realPhone); fallback != "" {
+		bodyMap["fallbackTo"] = fallback
 	}
 	if dedupeAiTurn {
 		bodyMap["dedupeAiTurn"] = true
@@ -375,7 +854,7 @@ func sendViaBridgeOpts(db database.DB, phone, text string, dedupeAiTurn bool, or
 	payload, _ := json.Marshal(bodyMap)
 	bridgeURL := fmt.Sprintf("%s/sessions/%s/send", bridgeBaseURL, bridgeSessionID)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, bridgeURL, bytes.NewBuffer(payload))
@@ -386,7 +865,7 @@ func sendViaBridgeOpts(db database.DB, phone, text string, dedupeAiTurn bool, or
 
 	resp, err := bridgeClient.Do(httpReq)
 	var deliveryErr error
-	var msgID string
+	var msgID, msgKeyJSON string
 
 	if err != nil {
 		deliveryErr = fmt.Errorf("bridge unreachable: %w", err)
@@ -397,10 +876,12 @@ func sendViaBridgeOpts(db database.DB, phone, text string, dedupeAiTurn bool, or
 			deliveryErr = fmt.Errorf("bridge rejected (status %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
 		} else {
 			var ack struct {
-				MessageID string `json:"messageId"`
+				MessageID  string `json:"messageId"`
+				MsgKeyJSON string `json:"msgKeyJson"`
 			}
 			_ = json.Unmarshal(body, &ack)
 			msgID = ack.MessageID
+			msgKeyJSON = ack.MsgKeyJSON
 		}
 	}
 
@@ -411,8 +892,8 @@ func sendViaBridgeOpts(db database.DB, phone, text string, dedupeAiTurn bool, or
 	// ALWAYS record into ai_messages and update conversation preview so the dashboard transcript
 	// and guest view displays what was generated/sent without delay, even if the bridge is offline.
 	if _, insErr := db.RawDB().Exec(`
-		INSERT OR IGNORE INTO ai_messages (id, phone, is_from_me, text, timestamp)
-		VALUES (?, ?, 1, ?, unixepoch())`, msgID, phone, text); insErr != nil {
+		INSERT OR IGNORE INTO ai_messages (id, phone, is_from_me, text, timestamp, msg_key_json, source_role)
+		VALUES (?, ?, 1, ?, unixepoch(), ?, 'ai')`, msgID, phone, text, msgKeyJSON); insErr != nil {
 		log.Printf("[AI] could not record bill/message for %s: %v", phone, insErr)
 	}
 	if _, updErr := db.RawDB().Exec(`

@@ -76,4 +76,26 @@ func TestInventoryProductGroupsAndScopedListing(t *testing.T) {
 	if gotItem.ProductGroup != models.ProductGroupDrinks {
 		t.Errorf("expected product_group DRINKS, got %s", gotItem.ProductGroup)
 	}
+
+	// 3. Test MenuSegment persistence & alias normalization
+	customDish := models.InventoryRecord{
+		ItemID:            "inv_beans_test",
+		EntityID:          "RESTAURANT",
+		ProductGroup:      "FOOD",
+		Name:              "Beans",
+		MenuSegment:       "side & extras",
+		Quantity:          20,
+		Unit:              "plate",
+		SellingPriceCents: 70000,
+	}
+	if err := db.UpsertInventory(customDish); err != nil {
+		t.Fatalf("UpsertInventory customDish failed: %v", err)
+	}
+	gotCustom, err := db.GetInventoryItem("inv_beans_test")
+	if err != nil {
+		t.Fatalf("GetInventoryItem customDish failed: %v", err)
+	}
+	if gotCustom.MenuSegment != models.SegmentSidesExtras {
+		t.Errorf("expected normalized menu_segment %q, got %q", models.SegmentSidesExtras, gotCustom.MenuSegment)
+	}
 }

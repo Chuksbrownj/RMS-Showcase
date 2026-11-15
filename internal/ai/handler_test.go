@@ -127,6 +127,7 @@ func TestPostConfirmationCasualAckDoesNotTriggerAIToolLoopAndPreservesAIHandling
 }
 
 func TestGetConversationsSelfHealsUnpaidLinkedOrderModalAndAllowsConfirmPayment(t *testing.T) {
+	_ = useStubBridge(t, 0)
 	app, db := newHandoverTestApp(t)
 	h := NewAIHandler(db)
 	app.Get("/api/v1/ai/conversations", h.GetConversations)

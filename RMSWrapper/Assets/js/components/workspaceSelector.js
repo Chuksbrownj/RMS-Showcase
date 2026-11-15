@@ -21,6 +21,7 @@ import { settingsStore } from '../settingsStore.js';
 import { posStore } from '../posStore.js';
 import { kdsStore } from '../kdsStore.js';
 import { auditStore } from '../auditStore.js';
+import { tableStore } from '../tableStore.js';
 import { ws } from '../ws.js';
 
 let currentWorkspace = '';
@@ -47,7 +48,10 @@ export function mountWorkspaceSelector(el) {
 
 function renderSelector(currentWs) {
   const isAll = !currentWs;
-  return ` <div class="workspace-selector" style="display:flex; align-items:center; gap:8px; padding:4px;">
+  const activeIcon = currentWs === 'RESTAURANT' ? 'restaurant' : (currentWs === 'BAR_GRILL' ? 'local_bar' : 'business');
+  const activeShort = currentWs === 'RESTAURANT' ? 'Rest.' : (currentWs === 'BAR_GRILL' ? 'Bar' : 'All');
+  const activeFull = currentWs === 'RESTAURANT' ? 'Restaurant' : (currentWs === 'BAR_GRILL' ? 'Bar & Grill' : 'All Workspaces');
+  return ` <div class="workspace-selector ws-desktop-pills" style="display:flex; align-items:center; gap:8px; padding:4px;">
     <span class="material-symbols-outlined" style="font-size:16px; color:var(--color-on-surface-variant);">business</span>
     <div style="display:flex; gap:4px; background:var(--color-surface-container-low); padding:3px; border-radius:var(--radius-xl);">
       <button class="ws-selector-btn ${isAll ? 'ws-selector-btn--active' : ''}" data-ws="all" title="View all workspaces (consolidated)">All</button>
@@ -58,12 +62,78 @@ function renderSelector(currentWs) {
         <span class="material-symbols-outlined" style="font-size:14px;">local_bar</span> Bar & Grill
       </button>
     </div>
+  </div>
+  <div class="ws-mobile-switcher" style="position:relative;display:none;align-items:center;">
+    <button type="button" id="mobile-ws-btn" class="ws-mobile-btn" title="Switch Workspace: ${activeFull}" aria-label="Switch Workspace" aria-expanded="false">
+      <span class="material-symbols-outlined" style="font-size:17px;pointer-events:none;">${activeIcon}</span>
+      <span class="ws-mobile-btn__label" style="pointer-events:none;">${activeShort}</span>
+      <span class="material-symbols-outlined" style="font-size:16px;opacity:0.75;pointer-events:none;">expand_more</span>
+    </button>
+    <div id="mobile-ws-dropdown" class="ws-mobile-dropdown" style="display:none;">
+      <div style="padding:8px 12px;font-size:11px;font-weight:800;letter-spacing:0.05em;text-transform:uppercase;color:var(--color-on-surface-variant);border-bottom:1px solid var(--color-surface-container-high);">
+        Workspace Scope
+      </div>
+      <button type="button" class="ws-selector-btn ws-mobile-option ${isAll ? 'ws-selector-btn--active' : ''}" data-ws="all">
+        <span class="material-symbols-outlined" style="font-size:17px;">business</span>
+        <span>All Workspaces</span>
+        ${isAll ? '<span class="material-symbols-outlined" style="font-size:17px;margin-left:auto;">check</span>' : ''}
+      </button>
+      <button type="button" class="ws-selector-btn ws-mobile-option ${currentWs === 'RESTAURANT' ? 'ws-selector-btn--active' : ''}" data-ws="RESTAURANT">
+        <span class="material-symbols-outlined" style="font-size:17px;">restaurant</span>
+        <span>Restaurant</span>
+        ${currentWs === 'RESTAURANT' ? '<span class="material-symbols-outlined" style="font-size:17px;margin-left:auto;">check</span>' : ''}
+      </button>
+      <button type="button" class="ws-selector-btn ws-mobile-option ${currentWs === 'BAR_GRILL' ? 'ws-selector-btn--active' : ''}" data-ws="BAR_GRILL">
+        <span class="material-symbols-outlined" style="font-size:17px;">local_bar</span>
+        <span>Bar &amp; Grill</span>
+        ${currentWs === 'BAR_GRILL' ? '<span class="material-symbols-outlined" style="font-size:17px;margin-left:auto;">check</span>' : ''}
+      </button>
+    </div>
   </div>`;
 }
 
 function bindEvents(el) {
+  const mobBtn = el.querySelector('#mobile-ws-btn');
+  const mobMenu = el.querySelector('#mobile-ws-dropdown');
+  if (mobBtn && mobMenu) {
+    mobBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const willOpen = window.getComputedStyle(mobMenu).display === 'none';
+      const headerMoreMenu = document.getElementById('mobile-header-more-dropdown');
+      if (headerMoreMenu) headerMoreMenu.style.display = 'none';
+      const notifMenu = document.getElementById('notification-dropdown');
+      if (notifMenu) notifMenu.style.display = 'none';
+      mobMenu.style.display = willOpen ? 'flex' : 'none';
+      mobBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+    });
+  }
+
+  if (!window._wsMobileOutsideBound) {
+    window._wsMobileOutsideBound = true;
+    document.addEventListener('click', (e) => {
+      const wrap = document.querySelector('#workspace-selector-container .ws-mobile-switcher');
+      const menu = document.getElementById('mobile-ws-dropdown');
+      const btn = document.getElementById('mobile-ws-btn');
+      if (menu && wrap && !wrap.contains(e.target)) {
+        menu.style.display = 'none';
+        if (btn) btn.setAttribute('aria-expanded', 'false');
+      }
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        const menu = document.getElementById('mobile-ws-dropdown');
+        const btn = document.getElementById('mobile-ws-btn');
+        if (menu) menu.style.display = 'none';
+        if (btn) btn.setAttribute('aria-expanded', 'false');
+      }
+    });
+  }
+
   el.querySelectorAll('.ws-selector-btn').forEach((btn) => {
     btn.addEventListener('click', async (e) => {
+      if (mobMenu) mobMenu.style.display = 'none';
+      if (mobBtn) mobBtn.setAttribute('aria-expanded', 'false');
       const targetWs = btn.dataset.ws === 'all' ? '' : btn.dataset.ws;
       if (targetWs === (getWorkspaceId() || '')) {
         return; // Do nothing if already on this workspace
@@ -157,6 +227,14 @@ async function switchWorkspace(workspaceId) {
     // opening float and shift are completely isolated.
     if (auditStore && typeof auditStore.reloadForWorkspace === 'function') {
       try { auditStore.reloadForWorkspace(); } catch (err) { console.warn('[WS Switch] audit reload failed:', err); }
+    }
+    if (tableStore) {
+      if (typeof tableStore.reloadForWorkspace === 'function') {
+        try { tableStore.reloadForWorkspace(targetWs); } catch (err) { console.warn('[WS Switch] table reload failed:', err); }
+      }
+      if (typeof tableStore.syncFromBackend === 'function') {
+        syncTasks.push((async () => { try { await tableStore.syncFromBackend(true); } catch (err) { console.warn('[WS Switch] tables sync failed:', err); } })());
+      }
     }
 
     await Promise.allSettled(syncTasks);

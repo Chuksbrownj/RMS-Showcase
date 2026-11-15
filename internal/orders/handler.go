@@ -529,7 +529,7 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 	// If the AI assistant passed a shorthand saved address (e.g. "Home", "Office",
 	// "Delivery", "saved address"), resolve it against the customer's address book.
 	if isAIRequest(c) {
-		guestPhone := ai.ResolveActiveGuestPhone(h.db)
+		guestPhone := ai.ResolveActiveGuestPhoneForOrder(h.db, requestedTable, req.Items)
 		if guestPhone != "" {
 			query := requestedTable
 			if query == "" || strings.EqualFold(query, "delivery") || strings.EqualFold(query, "delivery:") {
@@ -567,7 +567,7 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 			if aiType == "DELIVERY" {
 				if aiAddr == "" {
 					// Attempt to resolve against customer's saved address
-					if guestPhone := ai.ResolveActiveGuestPhone(h.db); guestPhone != "" {
+					if guestPhone := ai.ResolveActiveGuestPhoneForOrder(h.db, requestedTable, req.Items); guestPhone != "" {
 						if resolvedAddr, ok := ai.ResolveCustomerSavedAddress(h.db, guestPhone, "default"); ok && resolvedAddr != "" {
 							if rType, rAddr, rMatch := parseAIDeliveryOrTakeaway(resolvedAddr); rMatch && deliveryAddressLooksComplete(rAddr) {
 								aiType = rType
@@ -589,7 +589,7 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 				isPlaceholderAddr := strings.Contains(lowerAddr, "saved address") || strings.Contains(lowerAddr, "address on file") || strings.Contains(lowerAddr, "saved delivery") || strings.Contains(lowerAddr, "not provided")
 				if !deliveryAddressLooksComplete(aiAddr) || isPlaceholderAddr {
 					// Check if this returning customer has a complete saved delivery address on file
-					guestPhone := ai.ResolveActiveGuestPhone(h.db)
+					guestPhone := ai.ResolveActiveGuestPhoneForOrder(h.db, requestedTable, req.Items)
 					if guestPhone == "" {
 						if pStart := strings.Index(requestedTable, "("); pStart >= 0 {
 							if pEnd := strings.Index(requestedTable[pStart:], ")"); pEnd > 0 {
@@ -619,11 +619,16 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 				req.OrderType = "DELIVERY"
 				req.TableID = ""
 				req.Table = ""
-				req.TableLabel = "Delivery: " + aiAddr
+				sanitizedLabel := ai.SanitizeDeliveryLabel(h.db, ai.ResolveActiveGuestPhoneForOrder(h.db, requestedTable, req.Items), "Delivery: "+aiAddr)
+				sanitizedAddr := strings.TrimSpace(sanitizedLabel)
+				if strings.HasPrefix(strings.ToLower(sanitizedAddr), "delivery:") {
+					sanitizedAddr = strings.TrimSpace(sanitizedAddr[len("delivery:"):])
+				}
+				req.TableLabel = sanitizedLabel
 				if req.ServerNotes == "" {
-					req.ServerNotes = "Delivery Address: " + aiAddr
-				} else if !strings.Contains(req.ServerNotes, aiAddr) {
-					req.ServerNotes += " | Delivery Address: " + aiAddr
+					req.ServerNotes = "Delivery Address: " + sanitizedAddr
+				} else if !strings.Contains(req.ServerNotes, sanitizedAddr) {
+					req.ServerNotes += " | Delivery Address: " + sanitizedAddr
 				}
 			} else if aiType == "WALK_IN" {
 				venueKnown = true
@@ -942,8 +947,8 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 			return fiber.NewError(fiber.StatusConflict, stagedErr.Error())
 		}
 		if !found {
-			activePhone := ai.ResolveActiveConversationPhone(h.db)
-			if activePhone == "" {
+			activePhone := ai.ResolveActiveConversationPhoneForOrder(h.db, req.TableID, req.Items)
+			if activePhone == "" && !ai.HasAnyRecentConversation(h.db) {
 				open, found = h.openOrderForTable(req.TableID, string(req.WorkspaceID))
 				if !found && req.OrderType == "DELIVERY" && req.TableLabel != "" {
 					open, found = h.openOrderForDelivery(req.TableLabel, string(req.WorkspaceID))
@@ -1069,6 +1074,15 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 	if isAIRequest(c) && order.Status == models.OrderStatusStaged {
 		guestPhone := ai.LinkStagedOrderToGuest(h.db, order.OrderID)
 		if guestPhone != "" {
+			if order.OrderType == "DELIVERY" || strings.HasPrefix(strings.ToLower(order.TableLabel), "delivery:") {
+				cleanLabel := ai.SanitizeDeliveryLabel(h.db, guestPhone, order.TableLabel)
+				cleanNotes := ai.SanitizeDeliveryText(h.db, guestPhone, order.ServerNotes)
+				if cleanLabel != order.TableLabel || cleanNotes != order.ServerNotes {
+					order.TableLabel = cleanLabel
+					order.ServerNotes = cleanNotes
+					_, _ = h.db.RawDB().Exec(`UPDATE orders SET table_label = ?, server_notes = ? WHERE order_id = ?`, cleanLabel, cleanNotes, order.OrderID)
+				}
+			}
 			log.Printf("[ORDER] staged order %s linked to conversation %s", order.OrderID, guestPhone)
 			go ai.RefreshCustomerProfile(h.db, guestPhone)
 		}
@@ -2257,27 +2271,34 @@ func callerOrderItems(items []models.OrderItem) []fiber.Map {
 }
 
 func (h *Handler) orderForCaller(order *models.MasterOrder, scope *middleware.UserScope) fiber.Map {
+	sanitizedOrder := order
+	if order != nil && (order.OrderType == "DELIVERY" || strings.HasPrefix(strings.ToLower(order.TableLabel), "delivery:")) {
+		copyOrd := *order
+		copyOrd.TableLabel = ai.SanitizeDeliveryText(h.db, "", order.TableLabel)
+		copyOrd.ServerNotes = ai.SanitizeDeliveryText(h.db, "", order.ServerNotes)
+		sanitizedOrder = &copyOrd
+	}
 	out := fiber.Map{
-		"order_id":            order.OrderID,
-		"orderID":             order.OrderID,
-		"order_number":        order.OrderNumber,
-		"order_type":          order.OrderType,
-		"workspace_id":        string(order.WorkspaceID),
-		"source":              string(order.Source),
-		"table_id":            order.TableID,
-		"table_label":         order.TableLabel,
-		"table":               callerTableString(order),
-		"waiter_name":         order.WaiterName,
-		"items":               callerOrderItems(order.Items),
-		"subtickets":          order.SubTickets,
-		"subtotal":            order.Subtotal,
-		"tax":                 order.Tax,
-		"extra_charges":       order.ExtraCharges,
-		"extra_charges_total": order.ExtraChargesTotal,
-		"total":               order.Total,
-		"status":              string(order.Status),
-		"server_notes":        order.ServerNotes,
-		"created_at":          order.CreatedAt,
+		"order_id":            sanitizedOrder.OrderID,
+		"orderID":             sanitizedOrder.OrderID,
+		"order_number":        sanitizedOrder.OrderNumber,
+		"order_type":          sanitizedOrder.OrderType,
+		"workspace_id":        string(sanitizedOrder.WorkspaceID),
+		"source":              string(sanitizedOrder.Source),
+		"table_id":            sanitizedOrder.TableID,
+		"table_label":         sanitizedOrder.TableLabel,
+		"table":               callerTableString(sanitizedOrder),
+		"waiter_name":         sanitizedOrder.WaiterName,
+		"items":               callerOrderItems(sanitizedOrder.Items),
+		"subtickets":          sanitizedOrder.SubTickets,
+		"subtotal":            sanitizedOrder.Subtotal,
+		"tax":                 sanitizedOrder.Tax,
+		"extra_charges":       sanitizedOrder.ExtraCharges,
+		"extra_charges_total": sanitizedOrder.ExtraChargesTotal,
+		"total":               sanitizedOrder.Total,
+		"status":              string(sanitizedOrder.Status),
+		"server_notes":        sanitizedOrder.ServerNotes,
+		"created_at":          sanitizedOrder.CreatedAt,
 	}
 
 	if scope != nil && scope.Role == models.RoleAIAssistant {
@@ -2301,8 +2322,8 @@ func (h *Handler) orderForCaller(order *models.MasterOrder, scope *middleware.Us
 			out["tax_note"] = "Tax is 0 (0% VAT). Do NOT mention or add any tax to the bill or order confirmation."
 		}
 
-		isDelivery := order.OrderType == "DELIVERY"
-		deliveryAddr := strings.TrimSpace(order.TableLabel)
+		isDelivery := sanitizedOrder.OrderType == "DELIVERY"
+		deliveryAddr := strings.TrimSpace(sanitizedOrder.TableLabel)
 		if strings.HasPrefix(strings.ToLower(deliveryAddr), "delivery:") {
 			deliveryAddr = strings.TrimSpace(deliveryAddr[len("delivery:"):])
 		}
@@ -2594,9 +2615,9 @@ func buildAIOrderConfirmation(order *models.MasterOrder, money currency.Currency
 	// being made now, a person is doing it, and they are not the one taking the
 	// money. It used to take four lines to say the same three things.
 	if order.OrderType == "DELIVERY" {
-		fmt.Fprintf(&b, "\nPreparing it now. A member of our on-site staff will follow up shortly to arrange delivery and take your payment.")
+		fmt.Fprintf(&b, "\nPreparing it now. A member of our on-site staff will arrange delivery and take your payment.")
 	} else {
-		fmt.Fprintf(&b, "\nPreparing it now. A member of our on-site staff will bring it over and take your payment at your table.")
+		fmt.Fprintf(&b, "\nPreparing it now. A member of our on-site staff will bring it over and take your payment.")
 	}
 	fmt.Fprintf(&b, "\nNote: Delivery fees or extra charges may be applied to your order after everything is settled.")
 
@@ -2612,10 +2633,10 @@ func buildAIOrderConfirmation(order *models.MasterOrder, money currency.Currency
 		for _, line := range payment.Lines() {
 			fmt.Fprintf(&b, "\n%s", line)
 		}
-		fmt.Fprintf(&b, "\nPlease quote order number %s as the reference and tell us when it is sent, so we can confirm it has arrived.", order.OrderID)
+		fmt.Fprintf(&b, "\nPlease quote order number %s as the reference and reply here when sent so we can confirm it has arrived.", order.OrderID)
 	}
 
-	fmt.Fprintf(&b, "\n\nIs there anything else I can help you with? Reply here and quote %s.",
+	fmt.Fprintf(&b, "\n\nIs there anything else I can help you with? Quote %s.",
 		order.OrderID)
 
 	return b.String()
@@ -2773,7 +2794,7 @@ func (h *Handler) openStagedOrderForAI(c *fiber.Ctx, req *models.CreateOrderRequ
 	}
 
 	// 2. Identify the guest by the conversation state.
-	guestPhone := ai.ResolveActiveConversationPhone(h.db)
+	guestPhone := ai.ResolveActiveConversationPhoneForOrder(h.db, req.TableID, req.Items)
 	if guestPhone != "" {
 		var stagedID, linkedID, stage string
 		err := h.db.RawDB().QueryRow(
@@ -3039,12 +3060,12 @@ func (h *Handler) respondWithAIOrder(c *fiber.Ctx, order *models.MasterOrder, sc
 			responseMap["status_instruction"] = "The customer changed this unpaid order. Do NOT tell them the order is with the kitchen or on the way. Staff must re-send the revised bill with any delivery fee before payment is confirmed."
 			if order.OrderType == "DELIVERY" {
 				responseMap["customer_message"] = fmt.Sprintf(
-					"Got it! Your delivery order #%s has been updated. Our team is revising your bill with the delivery fee and will send the updated total here shortly. Payment is still required before we dispatch.",
+					"Updated delivery order #%s. Our team will send the revised bill with the delivery fee shortly.",
 					order.OrderID,
 				)
 			} else {
 				responseMap["customer_message"] = fmt.Sprintf(
-					"Got it! Your order #%s has been updated. Our team is revising your bill and will send the updated total here shortly. Payment is still required before the kitchen starts.",
+					"Updated order #%s. Our team will send your revised bill shortly before prep starts.",
 					order.OrderID,
 				)
 			}
@@ -3070,13 +3091,13 @@ func (h *Handler) respondWithAIOrder(c *fiber.Ctx, order *models.MasterOrder, sc
 			)
 			if order.OrderType == "DELIVERY" {
 				responseMap["customer_message"] = fmt.Sprintf(
-					"You already have delivery order #%s noted for these exact items, which is awaiting payment confirmation. Did you want to place a separate order again, or are you following up on order #%s? If you are keeping order #%s, please make payment first (and send your payment receipt screenshot here if you have transferred) — our staff must confirm your payment on our system before the order can be processed and dispatched.",
-					order.OrderID, order.OrderID, order.OrderID,
+					"Order #%s is already noted with these exact items and awaiting payment. Send your transfer receipt screenshot if you have paid, or let us know if you want a separate order.",
+					order.OrderID,
 				)
 			} else {
 				responseMap["customer_message"] = fmt.Sprintf(
-					"You already have order #%s noted for these exact items, which is awaiting payment confirmation. Did you want to place a separate order again, or are you following up on order #%s? If you are keeping order #%s, please make payment first (and send your payment receipt screenshot here if you have transferred) — our staff must confirm your payment on our system before the order is sent to the kitchen.",
-					order.OrderID, order.OrderID, order.OrderID,
+					"Order #%s is already noted with these exact items and awaiting payment. Send your transfer receipt screenshot if you have paid, or let us know if you want a separate order.",
+					order.OrderID,
 				)
 			}
 			responseMap["customer_message_rule"] = "This order is still awaiting staff payment confirmation with the exact same items. Ask the customer if they meant to place a duplicate order or are referring to their initial order, and remind them that staff must confirm their payment before the order is processed. Do NOT repeat bank details or pretend payment is confirmed."
@@ -3116,16 +3137,15 @@ func (h *Handler) respondWithAIOrder(c *fiber.Ctx, order *models.MasterOrder, sc
 		responseMap["balance_due"] = balanceDue
 		if alreadyPaid > 0 {
 			responseMap["customer_message"] = fmt.Sprintf(
-				"Done! I've noted the addition to order **%s**:\n\n%s\n\nTotal Order Amount: %s%.2f\nAlready Paid: %s%.2f\n*Balance to settle: %s%.2f*\n\nPlease settle the %s%.2f balance via bank transfer and reply here with your payment receipt screenshot so our team can confirm it. Thank you! 😊",
+				"Added to order **%s**:\n%s\n\nTotal: %s%.2f | Paid: %s%.2f\n*Balance: %s%.2f* — please transfer and send your receipt here.",
 				order.OrderID, addedSummary,
 				currencySymbol, order.Total,
 				currencySymbol, alreadyPaid,
 				currencySymbol, balanceDue,
-				currencySymbol, balanceDue,
 			)
 		} else {
 			responseMap["customer_message"] = fmt.Sprintf(
-				"Done! I've added to your order **%s**:\n\n%s\n\nNew Total: %s%.2f\n\nOur team will update your bill. Enjoy! 😊",
+				"Added to order **%s**:\n%s\n\nNew Total: %s%.2f — team will update your bill.",
 				order.OrderID, addedSummary, currencySymbol, order.Total,
 			)
 		}
@@ -3138,12 +3158,12 @@ func (h *Handler) respondWithAIOrder(c *fiber.Ctx, order *models.MasterOrder, sc
 		// Instead, provide a warm, conversational acknowledgment until staff take over.
 		if order.OrderType == "DELIVERY" {
 			responseMap["customer_message"] = fmt.Sprintf(
-				"You are welcome! Order %s is already placed and being prepared (%s). Our on-site staff will follow up shortly to arrange delivery, and you can always text here if you need anything else!",
+				"You are welcome! Order %s is already placed and being prepared (%s) — staff will arrange delivery shortly.",
 				order.OrderID, order.TableLabel,
 			)
 		} else {
 			responseMap["customer_message"] = fmt.Sprintf(
-				"You are welcome! Order %s is already placed and being prepared for %s. Our on-site staff will attend to your table shortly, and you can always text here if you need anything else!",
+				"You are welcome! Order %s is already placed and being prepared for %s — staff will attend to you shortly.",
 				order.OrderID, order.TableLabel,
 			)
 		}
@@ -4042,8 +4062,8 @@ func (h *Handler) dedupeRepeatedAIOrder(c *fiber.Ctx, req *models.CreateOrderReq
 				id, id, id,
 			)
 			existing["customer_message"] = fmt.Sprintf(
-				"You already have order #%s noted for these exact items, which is awaiting payment confirmation. Did you want to place a separate order again, or are you following up on order #%s? If you are keeping order #%s, please make payment first (and send your payment receipt screenshot here if you have transferred) — our staff must confirm your payment on our system before the order can be processed.",
-				id, id, id,
+				"Order #%s is already noted with these exact items and awaiting payment. Send your transfer receipt screenshot if you have paid, or let us know if you want a separate order.",
+				id,
 			)
 			if updatedBytes, mErr := json.Marshal(existing); mErr == nil {
 				cached = updatedBytes
@@ -4067,7 +4087,7 @@ func (h *Handler) guardPostConfirmationDuplicateAIOrder(c *fiber.Ctx, req *model
 	}
 
 	now := time.Now()
-	phone := ai.ResolveActiveConversationPhone(h.db)
+	phone := ai.ResolveActiveConversationPhoneForOrder(h.db, req.TableID, req.Items)
 	if phone != "" && customerExplicitlyAskedToReorder(h.db, phone) {
 		return false, nil
 	}
@@ -4216,7 +4236,7 @@ func (h *Handler) guardPostConfirmationDuplicateAIOrder(c *fiber.Ctx, req *model
 			ord.OrderID, ord.OrderID,
 		)
 		resp["customer_message"] = fmt.Sprintf(
-			"Your order #%s is already confirmed and being taken care of — no new bill is needed. Let us know if you would like to order anything else!",
+			"Order #%s is already confirmed — no new bill needed. Let us know if you'd like anything else!",
 			ord.OrderID,
 		)
 		resp["customer_message_rule"] = "Order #" + ord.OrderID + " is ALREADY paid and confirmed. Do NOT mention or send another bill; reassure the customer briefly."

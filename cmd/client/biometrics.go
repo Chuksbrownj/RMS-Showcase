@@ -463,7 +463,12 @@ func clientZKIdentifyMatching(exePath string, staffList []clientStaffTemplate, i
 	nextFallbackSlot := 10000
 
 	for _, st := range staffList {
-		if strings.TrimSpace(st.FingerprintTemplate) == "" || strings.EqualFold(st.Status, "deleted") {
+		tpl := strings.TrimSpace(st.FingerprintTemplate)
+		if tpl == "" || strings.EqualFold(st.Status, "deleted") {
+			continue
+		}
+		if decoded, decErr := base64.StdEncoding.DecodeString(tpl); decErr != nil || len(decoded) == 0 {
+			log.Printf("[ClientBiometrics] Skipping invalid fingerprint template for staff %s (%s)", st.ID, st.Name)
 			continue
 		}
 		if include != nil && !include(st) {
@@ -480,7 +485,7 @@ func clientZKIdentifyMatching(exePath string, staffList []clientStaffTemplate, i
 		templates = append(templates, zkBridgeTemplate{
 			ID:             slotID,
 			Name:           st.Name,
-			TemplateBase64: strings.TrimSpace(st.FingerprintTemplate),
+			TemplateBase64: tpl,
 		})
 		candidates = append(candidates, st)
 		slotIDs = append(slotIDs, slotID)
@@ -750,7 +755,7 @@ func fetchRemoteStaffTemplates(backend *BackendConnection, origReq *http.Request
 		return nil, false, fmt.Errorf("Main Station is offline")
 	}
 
-	client := &http.Client{Timeout: 8 * time.Second}
+	client := &http.Client{Timeout: 15 * time.Second}
 	authHeader := ""
 	if origReq != nil {
 		authHeader = origReq.Header.Get("Authorization")
@@ -791,27 +796,27 @@ func fetchRemoteStaffTemplates(backend *BackendConnection, origReq *http.Request
 	}
 
 	for _, baseURL := range baseURLs {
-		// 1. Primary endpoint: GET /api/v1/biometrics/templates
+		// 1. Primary endpoint (unfiltered across all workspaces): GET /api/v1/biometrics/templates
 		if list, ok := tryDecodeStaff(baseURL, "/api/v1/biometrics/templates"); ok {
 			merged := mergeStaffTemplates(list, cached)
 			saveLocalTemplateCache(merged)
 			return merged, true, nil
 		}
 
-		// 2. Authenticated fallback: GET /api/v1/staff
+		// 2. Public roster fallback (unfiltered across all workspaces): GET /api/v1/auth/staff-roster
+		if list, ok := tryDecodeStaff(baseURL, "/api/v1/auth/staff-roster"); ok {
+			merged := mergeStaffTemplates(list, cached)
+			saveLocalTemplateCache(merged)
+			return merged, true, nil
+		}
+
+		// 3. Authenticated fallback: GET /api/v1/staff (workspace-scoped when operator is logged in)
 		if authHeader != "" {
 			if list, ok := tryDecodeStaff(baseURL, "/api/v1/staff"); ok {
 				merged := mergeStaffTemplates(list, cached)
 				saveLocalTemplateCache(merged)
 				return merged, true, nil
 			}
-		}
-
-		// 3. Public roster fallback: GET /api/v1/auth/staff-roster
-		if list, ok := tryDecodeStaff(baseURL, "/api/v1/auth/staff-roster"); ok {
-			merged := mergeStaffTemplates(list, cached)
-			saveLocalTemplateCache(merged)
-			return merged, true, nil
 		}
 	}
 
@@ -837,7 +842,11 @@ func forwardBiometricJSONToBackend(origReq *http.Request, backend *BackendConnec
 		}
 	}
 
-	client := &http.Client{Timeout: 15 * time.Second}
+	timeout := 45 * time.Second
+	if strings.HasPrefix(apiPath, "/api/v1/biometrics/enroll/") {
+		timeout = 100 * time.Second
+	}
+	client := &http.Client{Timeout: timeout}
 	var lastResp *http.Response
 	var lastBytes []byte
 	var lastErr error

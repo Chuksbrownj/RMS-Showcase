@@ -198,3 +198,36 @@ func TestGetStaffShiftWindow_PrefersLatestStartedShift(t *testing.T) {
 		t.Errorf("lateness = %v/%d mins, want late by 60", win.IsLate, win.LatenessMins)
 	}
 }
+
+func TestGetStaffShiftWindow_RostersByWorkspaceFallback(t *testing.T) {
+	db := openShiftWindowDB(t)
+
+	day := time.Date(2026, 10, 8, 0, 0, 0, 0, time.Local)
+	blob, err := json.Marshal(map[string]any{
+		"schedule": []map[string]any{
+			shiftEntry("emp_bar", day.Format("2006-01-02"), "08:00", "16:00"),
+		},
+		"rostersByWorkspace": map[string]any{
+			"RESTAURANT": []map[string]any{
+				shiftEntry("emp_rest", day.Format("2006-01-02"), "09:00", "17:00"),
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal roster: %v", err)
+	}
+	if err := db.UpdateSettings(map[string]any{"rms_roster_data": string(blob)}); err != nil {
+		t.Fatalf("write roster: %v", err)
+	}
+
+	win, err := db.GetStaffShiftWindow("emp_rest", day.Add(9*time.Hour+5*time.Minute))
+	if err != nil {
+		t.Fatalf("GetStaffShiftWindow: %v", err)
+	}
+	if !win.Allowed {
+		t.Fatalf("Allowed = false (reason=%q), want true for RESTAURANT shift stored in rostersByWorkspace", win.Reason)
+	}
+	if win.StartTime != "09:00" {
+		t.Errorf("StartTime = %q, want 09:00", win.StartTime)
+	}
+}

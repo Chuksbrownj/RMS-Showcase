@@ -183,12 +183,26 @@ export function mountDashboard(el, routeInfo) {
   if (unsubscribeStaff) unsubscribeStaff();
   if (unsubscribeSettings) unsubscribeSettings();
 
-  unsubscribeDash = dashboardStore.subscribe(() => renderDashboard(el));
-  unsubscribeInv = inventoryStore.subscribe(() => renderDashboard(el));
-  unsubscribeTx = transactionStore.subscribe(() => renderDashboard(el));
-  unsubscribeStaff = staffStore.subscribe(() => renderDashboard(el));
+  let dashRenderQueued = false;
+  const scheduleDashRender = () => {
+    if (dashRenderQueued) return;
+    dashRenderQueued = true;
+    const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (cb) => setTimeout(cb, 0);
+    raf(() => {
+      dashRenderQueued = false;
+      const dashEl = document.getElementById('screen-dashboard');
+      if (dashEl && dashEl.classList.contains('active')) {
+        renderDashboard(dashEl);
+      }
+    });
+  };
+
+  unsubscribeDash = dashboardStore.subscribe(scheduleDashRender);
+  unsubscribeInv = inventoryStore.subscribe(scheduleDashRender);
+  unsubscribeTx = transactionStore.subscribe(scheduleDashRender);
+  unsubscribeStaff = staffStore.subscribe(scheduleDashRender);
   // Re-render dashboard when currency symbol changes (e.g. after syncFromBackend)
-  unsubscribeSettings = settingsStore.subscribe(() => renderDashboard(el));
+  unsubscribeSettings = settingsStore.subscribe(scheduleDashRender);
 
   // Proactively ensure inventory and transaction data are loaded
   if (typeof inventoryStore.syncWithBackend === 'function' && !inventoryStore.isLoaded()) {
@@ -210,10 +224,8 @@ export function mountDashboard(el, routeInfo) {
       if (typeof transactionStore.syncWithBackend === 'function') transactionStore.syncWithBackend();
       if (typeof staffStore.syncWithBackend === 'function') staffStore.syncWithBackend();
 
-      setTimeout(() => {
-        const dashEl = document.getElementById('screen-dashboard');
-        if (dashEl) renderDashboard(dashEl);
-      }, 100);
+      const dashEl = document.getElementById('screen-dashboard');
+      if (dashEl) renderDashboard(dashEl);
     });
     window.dashboardWorkspaceListenerBound = true;
   }
@@ -229,6 +241,12 @@ export function mountDashboard(el, routeInfo) {
           window.history.replaceState(null, '', `#/dashboard?tab=${activeDashTab}`);
         } catch (_) {}
         renderDashboard(el);
+        if (window.innerWidth <= 960) {
+          const updatedBtn = el.querySelector(`.dash-tab-btn[data-dash-tab="${activeDashTab}"]`);
+          if (updatedBtn && typeof updatedBtn.scrollIntoView === 'function') {
+            try { updatedBtn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' }); } catch (_) {}
+          }
+        }
         return;
       }
       const dateBtn = e.target.closest('[data-dash-date]');
@@ -376,10 +394,10 @@ function renderDashboard(el) {
   }
 
   temp.innerHTML = `
-  <div class="staff-scroll" style="width:100%; padding:20px 28px; display:flex; flex-direction:column; gap:24px; overflow-y:auto; min-height:0;">
+  <div class="staff-scroll dash-shell" style="width:100%; padding:20px 28px; display:flex; flex-direction:column; gap:24px; overflow-y:auto; min-height:0;">
 
     <!-- Header -->
-    <header style="display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:16px;">
+    <header class="dash-header" style="display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:16px; flex-shrink:0;">
       <div>
         <div style="display:flex; align-items:center; gap:10px;">
           <span class="material-symbols-outlined text-primary" style="font-size:32px;">dashboard</span>
@@ -411,13 +429,12 @@ function renderDashboard(el) {
         <button id="dash-shift-drawer-btn" class="btn btn-secondary" style="font-size:12px; gap:6px;">
           <span class="material-symbols-outlined" style="font-size:16px;">groups</span>
           Live Shift
-          <span style="width:8px; height:8px; border-radius:50%; background:var(--color-tertiary); animation:pulse 2s infinite;"></span>
         </button>
       </div>
     </header>
 
     <!-- Sub-Tab Navigation -->
-    <div class="card" style="background:var(--color-surface); padding:4px; border-radius:var(--radius-xl); display:flex; gap:4px; align-self:flex-start;">
+    <div class="card dash-subtab-bar scrollbar-hide" style="background:var(--color-surface); padding:4px; border-radius:var(--radius-xl); display:flex; flex-wrap:nowrap; gap:4px; align-self:flex-start; flex:0 0 auto; flex-shrink:0; max-width:100%; overflow-x:auto;">
       <button class="dash-tab-btn ${activeDashTab === 'overview' ? 'dash-tab-btn--active' : ''}" data-dash-tab="overview">
         <span class="material-symbols-outlined" style="font-size:18px;">monitoring</span> Operational Overview
       </button>
@@ -642,10 +659,10 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
   <div style="display:flex; flex-direction:column; gap:24px;">
 
     <!-- Filter Bar (Date Presets + Station / Category Pill Group) -->
-    <div style="display:flex; align-items:center; gap:16px; flex-wrap:wrap;">
-      <div style="display:flex; align-items:center; gap:8px;">
-        <span class="material-symbols-outlined" style="font-size:18px; color:var(--color-on-surface-variant);">date_range</span>
-        <div style="display:flex; gap:4px; background:var(--color-surface-container-low); padding:3px; border-radius:var(--radius-xl); border:1px solid var(--color-surface-container-high);">
+    <div class="dash-filter-bar" style="display:flex; align-items:center; gap:16px; flex-wrap:wrap;">
+      <div class="dash-filter-group" style="display:flex; align-items:center; gap:8px; max-width:100%; min-width:0;">
+        <span class="material-symbols-outlined" style="font-size:18px; color:var(--color-on-surface-variant); flex-shrink:0;">date_range</span>
+        <div class="dash-pill-scroll scrollbar-hide" style="display:flex; gap:4px; background:var(--color-surface-container-low); padding:3px; border-radius:var(--radius-xl); border:1px solid var(--color-surface-container-high); overflow-x:auto; max-width:100%;">
           <button class="tx-filter-btn ${dashDateFilter === 'today' ? 'tx-filter-btn--active' : ''}" data-dash-date="today">Today</button>
           <button class="tx-filter-btn ${dashDateFilter === 'yesterday' ? 'tx-filter-btn--active' : ''}" data-dash-date="yesterday">Yesterday</button>
           <button class="tx-filter-btn ${dashDateFilter === 'week' ? 'tx-filter-btn--active' : ''}" data-dash-date="week">This Week</button>
@@ -654,7 +671,7 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
           <button class="tx-filter-btn ${dashDateFilter === 'custom' ? 'tx-filter-btn--active' : ''}" data-dash-date="custom">Custom</button>
         </div>
       </div>
-      <div id="dash-custom-range" style="display:${dashDateFilter === 'custom' ? 'flex' : 'none'}; align-items:center; gap:8px;">
+      <div id="dash-custom-range" style="display:${dashDateFilter === 'custom' ? 'flex' : 'none'}; align-items:center; gap:8px; flex-wrap:wrap;">
         <input type="date" id="dash-date-start" class="input" value="${dashCustomStart}" style="width:140px; padding:6px 10px; font-size:12px; color-scheme:dark;">
         <span style="color:var(--color-on-surface-variant); font-size:12px;">to</span>
         <input type="date" id="dash-date-end" class="input" value="${dashCustomEnd}" style="width:140px; padding:6px 10px; font-size:12px; color-scheme:dark;">
@@ -663,9 +680,10 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
 
       <div style="height:24px; width:1px; background:var(--color-surface-container-high);" class="desktop-only"></div>
 
-      <!-- Station / Category Filter Pill Group -->          <div style="display:flex; align-items:center; gap:8px;">
-        <span class="material-symbols-outlined" style="font-size:18px; color:var(--color-on-surface-variant);">business</span>
-        <div class="category-filter-bar">
+      <!-- Station / Category Filter Pill Group -->
+      <div class="dash-filter-group" style="display:flex; align-items:center; gap:8px; max-width:100%; min-width:0;">
+        <span class="material-symbols-outlined" style="font-size:18px; color:var(--color-on-surface-variant); flex-shrink:0;">business</span>
+        <div class="category-filter-bar dash-pill-scroll scrollbar-hide" style="overflow-x:auto; max-width:100%;">
           ${(() => {
       // Dynamically show categories based on the current workspace scope
       const ws = typeof getWorkspaceId === 'function' ? getWorkspaceId() : '';
@@ -687,7 +705,7 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
     </div>
 
     <!-- KPIs -->
-    <section style="display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:20px;">
+    <section class="dash-kpi-grid" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:20px;">
       <div class="stat-card">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px;">
           <span class="stat-card__label">Revenue</span>
@@ -726,7 +744,7 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
     </section>
 
     <!-- Charts Row -->
-    <section style="display:grid; grid-template-columns:1fr 1fr; gap:20px;">
+    <section class="dash-grid-2" style="display:grid; grid-template-columns:1fr 1fr; gap:20px;">
       <!-- Sales by Category (Doughnut) -->
       <div class="card" style="background:var(--color-surface); border-radius:16px; padding:24px; box-shadow:0 10px 30px rgba(0,0,0,0.2);">
         <h3 class="text-headline-sm text-on-surface" style="margin-bottom:16px;">Sales by Category ${dashCategory !== 'ALL' ? `(${CATEGORIES.find(c => c.id === dashCategory)?.label})` : ''}</h3>
@@ -746,11 +764,11 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
     </section>
 
     <!-- Side-by-Side: Line Chart (8 cols) + Stacked Cards (4 cols) -->
-    <section style="display:grid; grid-template-columns:2fr 1fr; gap:20px;">
+    <section class="dash-grid-2-1" style="display:grid; grid-template-columns:2fr 1fr; gap:20px;">
 
       <!-- Left Column: Revenue vs Expenses Chart (spans 8/12) -->
-      <div class="card" style="background:var(--color-surface); border-radius:16px; padding:20px 20px 16px; box-shadow:0 10px 30px rgba(0,0,0,0.2); overflow:hidden; min-height:520px; display:flex; flex-direction:column;">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-shrink:0;">
+      <div class="card dash-rev-card" style="background:var(--color-surface); border-radius:16px; padding:20px 20px 16px; box-shadow:0 10px 30px rgba(0,0,0,0.2); overflow:hidden; min-height:520px; display:flex; flex-direction:column;">
+        <div class="dash-rev-header" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:14px;flex-shrink:0;">
           <div>
             <h3 class="text-headline-sm text-on-surface">Revenue vs Expenses</h3>
             <p class="text-body-sm text-on-surface-variant">${getFilterLabel()}${dashCategory !== 'ALL' ? ` · ${CATEGORIES.find(c => c.id === dashCategory)?.label}` : ''} (${formatCurrency(chartData.totalRevenue)} rev • ${formatCurrency(chartData.totalExpenses)} exp)</p>
@@ -761,7 +779,7 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
           </div>
         </div>
         <!-- Inner chart wrapper — tall, fills card -->
-        <div style="flex:1; min-height:420px; margin-top:4px; position:relative; overflow:hidden; border-radius:8px; border:1px solid var(--color-surface-container-high); background:var(--color-surface-container-low); background-size:100% 40px; background-image:linear-gradient(to bottom,var(--color-surface-container-high) 1px,transparent 1px); padding-bottom:4px;">
+        <div class="dash-rev-chart-inner" style="flex:1; min-height:420px; margin-top:4px; position:relative; overflow:hidden; border-radius:8px; border:1px solid var(--color-surface-container-high); background:var(--color-surface-container-low); background-size:100% 40px; background-image:linear-gradient(to bottom,var(--color-surface-container-high) 1px,transparent 1px); padding-bottom:4px;">
           <!-- Y-axis labels with Naira currency -->
           <div style="position:absolute; left:4px; top:6px; bottom:28px; width:55px; display:flex; flex-direction:column; justify-content:space-between; color:var(--color-on-surface-variant); pointer-events:none; z-index:2; text-align:right; padding-right:8px;" class="text-label-md">
             ${chartData.yLabels.map(l => `<span>${l}</span>`).join('')}
@@ -847,7 +865,7 @@ function renderDoughnutChart(categorySales) {
   });
 
   return `
-    <div style="display:flex; align-items:center; gap:24px;">
+    <div class="dash-doughnut-wrap" style="display:flex; align-items:center; gap:24px;">
       <div style="width:140px; height:140px; border-radius:50%; background:conic-gradient(${gradientParts.join(', ')}); position:relative; flex-shrink:0;">
         <div style="position:absolute; inset:30px; border-radius:50%; background:var(--color-surface); display:flex; align-items:center; justify-content:center; flex-direction:column;">
           <span style="font-family:var(--font-mono); font-size:16px; font-weight:700; color:var(--color-on-surface);">${formatCurrency(total)}</span>
@@ -1519,12 +1537,12 @@ export async function renderAuditLogsTab(container) {
 
         <div class="card" style="background:var(--color-surface); border-radius:16px; overflow:hidden; box-shadow:var(--shadow-card);">
           <div style="display:flex; flex-direction:column; gap:12px; padding:18px 20px; border-bottom:1px solid var(--color-surface-container-high);">
-            <div style="display:flex; justify-content:space-between; align-items:center;">
-              <div style="position:relative; max-width:400px; flex:1;">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+              <div style="position:relative; max-width:400px; flex:1; min-width:180px;">
                 <span class="material-symbols-outlined" style="position:absolute; left:12px; top:50%; transform:translateY(-50%); color:var(--color-on-surface-variant);">search</span>
                 <input type="text" id="audit-search-input" class="input" placeholder="Search logs..." style="padding-left:38px; border-radius:99px; height:38px; width:100%;">
               </div>
-              <button id="btn-clear-logs" class="btn btn-primary" style="background:#ef4444; color:white; border:none; height:38px; border-radius:99px; padding:0 20px; font-size:13px; font-weight:700; cursor:pointer;">
+              <button id="btn-clear-logs" class="btn btn-primary" style="background:#ef4444; color:white; border:none; height:38px; border-radius:99px; padding:0 20px; font-size:13px; font-weight:700; cursor:pointer; flex-shrink:0;">
                 <span class="material-symbols-outlined" style="font-size:18px; margin-right:6px; vertical-align:bottom;">delete_forever</span>
                 Clear Logs
               </button>
@@ -1532,8 +1550,8 @@ export async function renderAuditLogsTab(container) {
             <div id="audit-chip-bar" style="display:flex; flex-wrap:wrap; gap:6px;"></div>
           </div>
 
-          <div style="overflow-x:auto;">
-            <table class="table" style="width:100%; border-collapse:collapse; font-size:13px; table-layout: fixed;">
+          <div class="dash-table-wrap" style="overflow-x:auto; -webkit-overflow-scrolling:touch;">
+            <table class="table dash-audit-table" style="width:100%; border-collapse:collapse; font-size:13px; table-layout: fixed;">
               <colgroup>
                 <col style="width: 14%;">
                 <col style="width: 12%;">

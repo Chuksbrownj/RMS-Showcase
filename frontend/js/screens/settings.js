@@ -6,7 +6,7 @@
 
 import { getCurrentUser, getToken, getWorkspaceId, hasRole } from '../auth.js';
 import { showConfirm } from '../utils/confirm.js';
-import { api, uploadCFDMedia, listCFDMedia, deleteCFDMedia } from '../api.js';
+import { api, apiOrigin, uploadCFDMedia, listCFDMedia, deleteCFDMedia, uploadMenuFlyers, listMenuFlyers, deleteMenuFlyer } from '../api.js';
 import { settingsStore, PRINTER_OPTIONS, CURRENCY_OPTIONS } from '../settingsStore.js';
 import { CURRENCY_OPTIONS as CONST_CURRENCY_OPTIONS } from '../constants.js';
 import { showToast } from '../main.js';
@@ -135,8 +135,10 @@ export async function mountSettings(el) {
   selectedChargesWorkspace = (activeAppWs && activeAppWs !== 'ALL') ? activeAppWs : (selectedChargesWorkspace || 'RESTAURANT');
 
   const onWsChanged = () => {
-    selectedGeneralWorkspace = (getWorkspaceId() && getWorkspaceId() !== 'ALL') ? getWorkspaceId() : 'ALL';
-    selectedCfdWorkspace = (getWorkspaceId() && getWorkspaceId() !== 'ALL') ? getWorkspaceId() : 'RESTAURANT';
+    const curWs = getWorkspaceId();
+    selectedGeneralWorkspace = (curWs && curWs !== 'ALL') ? curWs : 'ALL';
+    selectedCfdWorkspace = (curWs && curWs !== 'ALL') ? curWs : 'RESTAURANT';
+    selectedChargesWorkspace = (curWs && curWs !== 'ALL') ? curWs : 'RESTAURANT';
     renderCurrentView(el);
   };
   window.addEventListener('rms:workspace-changed', onWsChanged);
@@ -213,6 +215,9 @@ function renderTabPanel(el, tabId) {
     b.classList.toggle('settings-tab-btn--active', isActive);
     b.style.background = isActive ? 'rgba(255,184,0,0.12)' : 'transparent';
     b.style.color = isActive ? '#FFB703' : 'var(--color-on-surface-variant)';
+    if (isActive && typeof b.scrollIntoView === 'function' && window.innerWidth <= 960) {
+      try { b.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' }); } catch (_) {}
+    }
   });
 
   // Only swap right-hand tab panel and bind its tab events
@@ -226,13 +231,13 @@ function renderTabPanel(el, tabId) {
 
 function renderShell() {
   return `
-  <div class="staff-scroll" style="width:100%; padding:20px 28px; display:flex; flex-direction:column; gap:24px; overflow-y:auto; min-height:0;">
+  <div class="staff-scroll settings-shell" style="width:100%; padding:20px 28px; display:flex; flex-direction:column; gap:24px; overflow-y:auto; min-height:0;">
     <style>
       @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
     </style>
 
     <!-- Header -->
-    <header style="display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:16px;">
+    <header class="settings-header" style="display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:16px;">
       <div>
         <div style="display:flex; align-items:center; gap:10px;">
           <span class="material-symbols-outlined text-primary" style="font-size:32px;">settings</span>
@@ -240,7 +245,7 @@ function renderShell() {
         </div>
         <p class="text-body-sm text-on-surface-variant mt-1">Store preferences, taxes, receipts, and hardware.</p>
       </div>
-      <div style="display:flex; align-items:center; gap:10px;">
+      <div class="settings-header-actions" style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
         <button id="btn-reset-settings" class="btn btn-ghost btn-sm" style="font-size:12px; color:var(--color-on-surface-variant);">
           <span class="material-symbols-outlined" style="font-size:16px;">restart_alt</span> Reset Defaults
         </button>
@@ -251,10 +256,10 @@ function renderShell() {
     </header>
 
     <!-- Side-by-Side Two-Column Layout -->
-    <div style="display:flex; flex-direction:row; align-items:flex-start; gap:28px; width:100%; flex:1; min-height:0;">
+    <div class="settings-layout" style="display:flex; flex-direction:row; align-items:flex-start; gap:28px; width:100%; flex:1; min-height:0;">
 
-      <!-- Left Tab Rail (Sidebar) -->
-      <div class="card" style="background:var(--color-surface); border-radius:16px; padding:16px; display:flex; flex-direction:column; gap:6px; min-width:240px; width:240px; flex-shrink:0; box-shadow:var(--shadow-card);">
+      <!-- Left Tab Rail (Sidebar / Sticky Mobile Nav) -->
+      <div class="card settings-tab-rail scrollbar-hide" style="background:var(--color-surface); border-radius:16px; padding:16px; display:flex; flex-direction:column; gap:6px; min-width:240px; width:240px; flex-shrink:0; box-shadow:var(--shadow-card);">
         ${renderTabButton('general', 'store', 'General')}
         ${renderTabButton('charges', 'local_shipping', 'Delivery & Charges')}
         ${renderTabButton('receipts', 'confirmation_number', 'Receipts')}
@@ -269,7 +274,7 @@ function renderShell() {
            the .card defaults (translateZ(0) + will-change) would otherwise become
            a containing block for the position:fixed modals rendered inside it,
            pinning them to the card instead of the viewport. -->
-      <div class="card" style="flex:1; min-width:0; width:100%; background:var(--color-surface); border-radius:16px; padding:28px 32px; box-shadow:var(--shadow-card); display:flex; flex-direction:column; transform:none; will-change:auto;">
+      <div class="card settings-content-card" style="flex:1; min-width:0; width:100%; background:var(--color-surface); border-radius:16px; padding:28px 32px; box-shadow:var(--shadow-card); display:flex; flex-direction:column; transform:none; will-change:auto;">
         <div id="settings-tab-content" style="width:100%; min-width:0;">
           ${renderTabContent()}
         </div>
@@ -343,27 +348,27 @@ function renderGeneralTab() {
         <p class="text-body-sm text-on-surface-variant" style="margin-bottom:14px;">Links for connecting other devices.</p>
         
         <div style="display:flex; flex-direction:column; gap:12px;">
-          <div style="display:flex; justify-content:space-between; align-items:center; background:var(--color-surface); padding:12px; border-radius:8px; border:1px solid var(--color-outline-variant);">
-            <div style="flex:1; padding-right:16px;">
+          <div class="settings-access-row" style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; background:var(--color-surface); padding:12px; border-radius:8px; border:1px solid var(--color-outline-variant);">
+            <div style="flex:1; min-width:200px;">
               <div class="text-label-md text-on-surface" style="margin-bottom:2px; font-weight:600;">Local LAN Access (Fastest)</div>
               <div class="text-body-sm text-on-surface-variant">Same Wi-Fi network.</div>
             </div>
-            <div style="flex:1; display:flex; gap:8px;">
-              <input id="settings-local-url" type="url" class="settings-input" style="flex:1; font-family:var(--font-mono); font-size:13px;" value="${escapeHtml(restGeneral.localAccessUrl || 'http://192.168.137.153:8080')}">
-              <button type="button" id="btn-copy-local-url" class="btn btn-secondary" style="padding:0 12px; height:44px;" title="Copy to clipboard">
+            <div class="settings-access-controls" style="flex:1; min-width:220px; display:flex; gap:8px;">
+              <input id="settings-local-url" type="url" class="settings-input" style="flex:1; min-width:0; font-family:var(--font-mono); font-size:13px;" value="${escapeHtml(restGeneral.localAccessUrl || 'http://192.168.137.153:8080')}">
+              <button type="button" id="btn-copy-local-url" class="btn btn-secondary" style="padding:0 12px; height:44px; flex-shrink:0;" title="Copy to clipboard">
                 <span class="material-symbols-outlined" style="font-size:20px;">content_copy</span>
               </button>
             </div>
           </div>
           
-          <div style="display:flex; justify-content:space-between; align-items:center; background:var(--color-surface); padding:12px; border-radius:8px; border:1px solid var(--color-outline-variant);">
-            <div style="flex:1; padding-right:16px;">
+          <div class="settings-access-row" style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; background:var(--color-surface); padding:12px; border-radius:8px; border:1px solid var(--color-outline-variant);">
+            <div style="flex:1; min-width:200px;">
               <div class="text-label-md text-on-surface" style="margin-bottom:2px; font-weight:600;">Global Cloud Access (Remote)</div>
               <div class="text-body-sm text-on-surface-variant">Remote internet access.</div>
             </div>
-            <div style="flex:1; display:flex; gap:8px;">
-              <input id="settings-remote-url" type="url" class="settings-input" style="flex:1; font-family:var(--font-mono); font-size:13px; background:var(--color-surface-container); color:var(--color-on-surface-variant);" value="${escapeHtml(restGeneral.remoteAccessUrl || 'Fetching live Quick Tunnel URL...')}" readonly>
-              <button type="button" id="btn-copy-remote-url" class="btn btn-secondary" style="padding:0 12px; height:44px;" title="Copy to clipboard">
+            <div class="settings-access-controls" style="flex:1; min-width:220px; display:flex; gap:8px;">
+              <input id="settings-remote-url" type="url" class="settings-input" style="flex:1; min-width:0; font-family:var(--font-mono); font-size:13px; background:var(--color-surface-container); color:var(--color-on-surface-variant);" value="${escapeHtml(restGeneral.remoteAccessUrl || 'Fetching live Quick Tunnel URL...')}" readonly>
+              <button type="button" id="btn-copy-remote-url" class="btn btn-secondary" style="padding:0 12px; height:44px; flex-shrink:0;" title="Copy to clipboard">
                 <span class="material-symbols-outlined" style="font-size:20px;">content_copy</span>
               </button>
             </div>
@@ -446,12 +451,10 @@ function renderGeneralTab() {
           <div style="display:inline-flex; align-items:center; background:var(--color-surface); border:1px solid var(--color-surface-container-high); border-radius:30px; padding:4px; gap:4px;">
             <button type="button" id="btn-service-status-open" class="btn-service-status-mode" data-status="open"
               style="display:flex; align-items:center; gap:6px; padding:6px 16px; border-radius:20px; font-size:12px; font-weight:700; border:none; cursor:pointer; transition:all 0.2s ease; ${!isClosedOverride ? 'background:#00a884; color:#ffffff; box-shadow:0 2px 8px rgba(0,168,132,0.35);' : 'background:transparent; color:var(--color-on-surface-variant);'}">
-              <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:${!isClosedOverride ? '#ffffff' : '#00a884'};"></span>
               ACTIVE / OPEN
             </button>
             <button type="button" id="btn-service-status-paused" class="btn-service-status-mode" data-status="paused"
               style="display:flex; align-items:center; gap:6px; padding:6px 16px; border-radius:20px; font-size:12px; font-weight:700; border:none; cursor:pointer; transition:all 0.2s ease; ${isClosedOverride ? 'background:#ef4444; color:#ffffff; box-shadow:0 2px 8px rgba(239,68,68,0.35);' : 'background:transparent; color:var(--color-on-surface-variant);'}">
-              <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:${isClosedOverride ? '#ffffff' : '#ef4444'};"></span>
               PAUSED / CLOSED
             </button>
           </div>
@@ -904,12 +907,152 @@ function renderChargesTab() {
           </div>
         `}
       </div>
+
+      <!-- WhatsApp AI Menu Flyers (Per-Workspace: Restaurant / Bar & Grill) -->
+      <div style="background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:14px; padding:20px; display:flex; flex-direction:column; gap:14px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+          <div>
+            <h4 class="text-headline-sm text-on-surface" style="font-size:15px; margin:0 0 2px 0; display:flex; align-items:center; gap:6px;">
+              <span>${ws === 'BAR_GRILL' ? '🍸 Bar & Grill' : '🍽️ Restaurant'} WhatsApp Menu Flyers</span>
+              <span id="menu-flyers-count" style="font-size:11px; padding:2px 8px; border-radius:999px; background:var(--color-surface-container-high); color:var(--color-on-surface-variant); font-weight:700;">Loading...</span>
+            </h4>
+            <span style="font-size:12px; color:var(--color-on-surface-variant);">Sent automatically on WhatsApp when customers ask for the menu, inviting them to reply <strong>full menu</strong> for the complete typed list with prices.</span>
+          </div>
+          <label for="menu-flyers-input" class="btn btn-primary" style="background:#FFB703; color:#412d00; font-weight:800; font-size:12px; gap:6px; height:36px; padding:0 14px; cursor:pointer; display:inline-flex; align-items:center;">
+            <span class="material-symbols-outlined" style="font-size:18px;">add_photo_alternate</span> Upload Flyers
+          </label>
+          <input id="menu-flyers-input" type="file" accept="image/png,image/jpeg,image/webp" multiple style="display:none;" />
+        </div>
+
+        <div id="menu-flyers-dropzone" style="border:2px dashed rgba(255,183,3,0.35); border-radius:12px; padding:14px 16px; text-align:center; background:rgba(255,183,3,0.03); cursor:pointer; transition:border-color 0.15s, background 0.15s;">
+          <div style="font-size:12px; font-weight:700; color:var(--color-on-surface);">Drop multiple menu flyer pictures here or tap to browse</div>
+          <div style="font-size:11px; color:var(--color-on-surface-variant); margin-top:2px;">PNG, JPG or WEBP • Separate flyers apply for Restaurant and Bar &amp; Grill</div>
+        </div>
+
+        <div id="menu-flyers-gallery" style="display:grid; grid-template-columns:repeat(auto-fill, minmax(140px, 1fr)); gap:12px;"></div>
+      </div>
     </div>
   `;
 }
 
+const menuFlyersCache = { RESTAURANT: null, BAR_GRILL: null };
+
+function renderMenuFlyerGrid(container, ws, files, el) {
+  if (!container) return;
+  const countEl = el.querySelector('#menu-flyers-count');
+  if (countEl) countEl.textContent = `${files.length} uploaded`;
+  if (!files || files.length === 0) {
+    container.innerHTML = `<div style="grid-column:1 / -1; text-align:center; padding:18px 12px; color:var(--color-on-surface-variant); font-size:12px;">No menu flyers uploaded yet for ${ws === 'BAR_GRILL' ? 'Bar &amp; Grill' : 'Restaurant'}. AI falls back to typed menu segments until flyers are uploaded.</div>`;
+    return;
+  }
+  const base = apiOrigin();
+  container.innerHTML = files.map((f, idx) => {
+    const srcUrl = String(f.url || '').startsWith('http') ? f.url : `${base}${f.url}`;
+    const sizeKb = Math.max(1, Math.round((Number(f.size) || 0) / 1024));
+    return `
+      <div class="menu-flyer-card" style="position:relative; border:1px solid var(--color-surface-container-high); border-radius:12px; overflow:hidden; background:var(--color-surface); display:flex; flex-direction:column;">
+        <div style="position:relative; aspect-ratio:3/4; background:#09090b; overflow:hidden; cursor:pointer;" class="menu-flyer-preview-trigger" data-url="${escapeHtml(srcUrl)}">
+          <img src="${escapeHtml(srcUrl)}" alt="Flyer Page ${idx + 1}" loading="lazy" style="width:100%; height:100%; object-fit:cover; display:block;" />
+          <span style="position:absolute; top:6px; left:6px; background:rgba(0,0,0,0.72); color:#FFB703; font-size:10px; font-weight:800; padding:2px 7px; border-radius:999px;">Page ${idx + 1}</span>
+        </div>
+        <div style="padding:8px 10px; display:flex; align-items:center; justify-content:space-between; gap:6px;">
+          <span style="font-size:11px; color:var(--color-on-surface-variant); font-weight:600;">${sizeKb} KB</span>
+          <button type="button" class="btn btn-ghost btn-delete-menu-flyer" data-name="${escapeHtml(f.name)}" title="Remove flyer" style="padding:4px; height:28px; width:28px; min-width:28px; color:var(--color-error);">
+            <span class="material-symbols-outlined" style="font-size:16px;">delete</span>
+          </button>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  container.querySelectorAll('.menu-flyer-preview-trigger').forEach(box => {
+    box.onclick = () => {
+      const url = box.dataset.url;
+      if (!url) return;
+      const lb = document.createElement('div');
+      lb.style.cssText = 'position:fixed; inset:0; background:rgba(0,0,0,0.88); z-index:99999; display:flex; align-items:center; justify-content:center; padding:18px; cursor:zoom-out;';
+      lb.innerHTML = `<img src="${url}" style="max-width:95vw; max-height:92vh; border-radius:12px; box-shadow:0 20px 60px rgba(0,0,0,0.8);" />`;
+      lb.onclick = () => lb.remove();
+      document.body.appendChild(lb);
+    };
+  });
+
+  container.querySelectorAll('.btn-delete-menu-flyer').forEach(btn => {
+    btn.onclick = async (e) => {
+      const name = btn.dataset.name;
+      if (!name) return;
+      const ok = await showConfirm(`Remove this ${ws === 'BAR_GRILL' ? 'Bar & Grill' : 'Restaurant'} menu flyer?`, e.currentTarget, { danger: true, okLabel: 'Remove' });
+      if (!ok) return;
+      try {
+        const res = await deleteMenuFlyer(name, ws);
+        const nextFiles = Array.isArray(res?.files) ? res.files : [];
+        menuFlyersCache[ws] = nextFiles;
+        renderMenuFlyerGrid(container, ws, nextFiles, el);
+        showToast('Menu flyer removed', 'info');
+      } catch (err) {
+        showToast(err.message || 'Failed to remove menu flyer', 'error');
+      }
+    };
+  });
+}
+
 function bindChargesTabEvents(el) {
   const ws = selectedChargesWorkspace;
+  const gallery = el.querySelector('#menu-flyers-gallery');
+  const fileInput = el.querySelector('#menu-flyers-input');
+  const dropzone = el.querySelector('#menu-flyers-dropzone');
+
+  if (Array.isArray(menuFlyersCache[ws])) {
+    renderMenuFlyerGrid(gallery, ws, menuFlyersCache[ws], el);
+  }
+  listMenuFlyers(ws).then(res => {
+    const files = Array.isArray(res?.files) ? res.files : [];
+    menuFlyersCache[ws] = files;
+    if (document.body.contains(el) && selectedChargesWorkspace === ws) {
+      renderMenuFlyerGrid(el.querySelector('#menu-flyers-gallery'), ws, files, el);
+    }
+  }).catch(() => {});
+
+  const handleFlyerUpload = async (fileList) => {
+    const valid = Array.from(fileList || []).filter(f => /\.(jpe?g|png|webp)$/i.test(f.name) || /^image\/(jpeg|png|webp)$/i.test(f.type));
+    if (valid.length === 0) {
+      showToast('Please select PNG, JPG, or WEBP flyer images.', 'error');
+      return;
+    }
+    const countEl = el.querySelector('#menu-flyers-count');
+    if (countEl) countEl.textContent = 'Uploading...';
+    try {
+      const res = await uploadMenuFlyers(valid, ws);
+      const nextFiles = Array.isArray(res?.files) ? res.files : [];
+      menuFlyersCache[ws] = nextFiles;
+      renderMenuFlyerGrid(el.querySelector('#menu-flyers-gallery'), ws, nextFiles, el);
+      showToast(`Uploaded ${valid.length} ${ws === 'BAR_GRILL' ? 'Bar & Grill' : 'Restaurant'} menu flyer${valid.length > 1 ? 's' : ''}!`, 'success');
+    } catch (err) {
+      showToast(err.message || 'Failed to upload menu flyers', 'error');
+      if (countEl && Array.isArray(menuFlyersCache[ws])) countEl.textContent = `${menuFlyersCache[ws].length} uploaded`;
+    } finally {
+      if (fileInput) fileInput.value = '';
+    }
+  };
+
+  fileInput?.addEventListener('change', (e) => handleFlyerUpload(e.target.files));
+  if (dropzone) {
+    dropzone.onclick = () => fileInput?.click();
+    dropzone.ondragover = (e) => {
+      e.preventDefault();
+      dropzone.style.borderColor = '#FFB703';
+      dropzone.style.background = 'rgba(255,183,3,0.10)';
+    };
+    dropzone.ondragleave = () => {
+      dropzone.style.borderColor = 'rgba(255,183,3,0.35)';
+      dropzone.style.background = 'rgba(255,183,3,0.03)';
+    };
+    dropzone.ondrop = (e) => {
+      e.preventDefault();
+      dropzone.ondragleave();
+      handleFlyerUpload(e.dataTransfer?.files);
+    };
+  }
 
   // Workspace Switcher
   el.querySelectorAll('.charges-ws-tab-btn').forEach(btn => {
@@ -2197,7 +2340,7 @@ function renderDiagnosticsTab() {
             <div style="display:flex; align-items:center; gap:10px;">
               <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px;">Main Station Connection (Smart Client)</h3>
               <span id="diag-smart-badge" style="font-size:11px; font-weight:700; padding:3px 10px; border-radius:20px; display:inline-flex; align-items:center; gap:5px; background:var(--color-surface-container-high); color:var(--color-on-surface-variant); border:1px solid var(--color-surface-container-highest);">
-                <span id="diag-smart-badge-dot" style="width:7px; height:7px; border-radius:50%; background:#f59e0b;"></span>
+                <span id="diag-smart-badge-dot" style="display:none; width:7px; height:7px; border-radius:50%; background:#f59e0b;"></span>
                 <span id="diag-smart-badge-text">Checking...</span>
               </span>
             </div>

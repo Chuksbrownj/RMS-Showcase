@@ -88,10 +88,14 @@ export function clearSession() {
   if (typeof localStorage !== 'undefined') {
     safeRemoveStorage(AUTH_TOKEN_KEY);
     safeRemoveStorage(USER_DATA_KEY);
+    safeRemoveStorage('rms_workspace_id');
+    safeRemoveStorage('rms_workspace');
   }
   if (typeof sessionStorage !== 'undefined') {
     sessionStorage.removeItem(AUTH_TOKEN_KEY);
     sessionStorage.removeItem(USER_DATA_KEY);
+    sessionStorage.removeItem('rms_workspace_id');
+    sessionStorage.removeItem('rms_workspace');
   }
 }
 
@@ -386,22 +390,21 @@ export async function loginBiometric() {
     throw new Error('Fingerprint not recognized.');
   }
 
+  // Reset any stale workspace override before establishing the newly authenticated session
+  clearSession();
   setToken(token);
   const resolvedRole = getRole() || 'SUPERADMIN';
 
+  // Enter the app immediately on biometric auth; hydrate stores in parallel background
   if (typeof window !== 'undefined') {
-    try {
-      const { settingsStore } = await import('./settingsStore.js');
-      if (settingsStore && typeof settingsStore.syncFromBackend === 'function') {
-        await settingsStore.syncFromBackend();
-      }
-      const { staffStore } = await import('./staffStore.js');
-      if (staffStore && typeof staffStore.syncWithBackend === 'function') {
-        await staffStore.syncWithBackend();
-      }
-    } catch (e) {
+    Promise.all([
+      import('./settingsStore.js').then(m => m.settingsStore?.syncFromBackend?.()),
+      import('./staffStore.js').then(m => m.staffStore?.syncWithBackend?.()),
+      import('./inventoryStore.js').then(m => m.inventoryStore?.syncWithBackend?.()),
+      import('./auditStore.js').then(m => m.auditStore?.syncCurrentShiftFromBackend?.()),
+    ]).catch(e => {
       console.warn('Failed to hydrate state after biometric login:', e);
-    }
+    });
   }
 
   return { token, role: resolvedRole, shiftWindow };

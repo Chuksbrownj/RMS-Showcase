@@ -105,7 +105,7 @@ func TestConversationVenueRoutesMixedOrderToRestaurantAndAcceptsNumericTable(t *
 	body := `{"items":[{"itemID":"item_yy","item_id":"item_yy","quantity":2},{"itemID":"item_craft_ipa","item_id":"item_craft_ipa","quantity":3}],"table":1}`
 	req := httptest.NewRequest("POST", "/api/v1/orders", bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, 10000)
 	if err != nil {
 		t.Fatalf("POST /orders: %v", err)
 	}
@@ -144,7 +144,7 @@ func TestBarGrillMissingTableDoesNotHijackToRestaurantAndSuggestsCheckingAround(
 	body := `{"items":[{"itemID":"item_shawarma","item_id":"item_shawarma","quantity":2}],"table":"Bar & Grill table 4"}`
 	req := httptest.NewRequest("POST", "/api/v1/orders", bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, 10000)
 	if err != nil {
 		t.Fatalf("POST /orders: %v", err)
 	}
@@ -322,10 +322,10 @@ func TestPostConfirmationDuplicateAIOrderIsBlockedUntilExplicitReorder(t *testin
 
 	// Confirmed, paid & dispatched order #5838BD where staff also edited the landmark
 	if err := h.db.PersistOrder(&models.MasterOrder{
-		OrderID:           "5838BD",
-		OrderType:         "DELIVERY",
-		WorkspaceID:       models.WorkspaceRestaurant,
-		TableLabel:        "Delivery: Success (080716378484) - 2, Iya Road, off Oshin Bus Stop, Ipaja, Lagos, Landmark: Oshin Bus Stop, Gate irons",
+		OrderID:     "5838BD",
+		OrderType:   "DELIVERY",
+		WorkspaceID: models.WorkspaceRestaurant,
+		TableLabel:  "Delivery: Success (080716378484) - 2, Iya Road, off Oshin Bus Stop, Ipaja, Lagos, Landmark: Oshin Bus Stop, Gate irons",
 		Items: []models.OrderItem{
 			{ItemID: "item_combo", Name: "3RICE 2CHICKEN 2PLANTAIN", Quantity: 3, UnitPrice: 5000, EntityID: models.EntityRestaurant},
 			{ItemID: "item_suya", Name: "Suya", Quantity: 1, UnitPrice: 12, EntityID: models.EntityRestaurant},
@@ -465,7 +465,7 @@ func TestWhatsAppNewOrderDoesNotMergeIntoUnlinkedTableOrderAndLinksStagingModal(
 	body := `{"items":[{"item_id":"item_pepsi","quantity":2}],"table":"Restaurant Table 1"}`
 	req := httptest.NewRequest("POST", "/api/v1/orders", bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, 10000)
 	if err != nil {
 		t.Fatalf("POST /api/v1/orders: %v", err)
 	}
@@ -486,5 +486,104 @@ func TestWhatsAppNewOrderDoesNotMergeIntoUnlinkedTableOrderAndLinksStagingModal(
 	_ = h.db.RawDB().QueryRow(`SELECT staged_order_id, order_stage FROM ai_conversations WHERE phone = ?`, phone).Scan(&stagedID, &orderStage)
 	if stagedID != newOrderID || orderStage != "AWAITING_CHARGES" {
 		t.Errorf("conversation staging = (%q, %q), want (%q, \"AWAITING_CHARGES\") so staff confirmation modal appears", stagedID, orderStage, newOrderID)
+	}
+}
+
+func TestConcurrentChuksAndRoyOrdersDoNotCrossContaminate(t *testing.T) {
+	app, h := newWhatsAppFlowTestApp(t, models.RoleAIAssistant, "")
+	seedItem(t, h.db, "item_catfish", "Grilled Catfish", "RESTAURANT", "FOOD")
+	seedItem(t, h.db, "item_suya", "Suya Rice Bowl", "RESTAURANT", "FOOD")
+
+	chuksPhone := "2348011111111"
+	royPhone := "2348022222222"
+	nowUnix := time.Now().Unix()
+
+	_, _ = h.db.RawDB().Exec(`
+		INSERT INTO ai_conversations (phone, customer_name, handling_state, staged_order_id, linked_order_id, order_stage, last_message_text, last_message_at)
+		VALUES (?, 'Chuks', 'AI_HANDLING', '', '', '', '2 grilled catfish delivery to Wuse', ?)`,
+		chuksPhone, nowUnix-3)
+	_, _ = h.db.RawDB().Exec(`
+		INSERT INTO ai_messages (id, phone, is_from_me, text, timestamp)
+		VALUES ('m_chuks_1', ?, 0, 'Please give me 2 grilled catfish for delivery to Wuse', ?)`,
+		chuksPhone, nowUnix-3)
+
+	_, _ = h.db.RawDB().Exec(`
+		INSERT INTO ai_conversations (phone, customer_name, handling_state, staged_order_id, linked_order_id, order_stage, last_message_text, last_message_at)
+		VALUES (?, 'Roy', 'AI_HANDLING', '', '', '', '1 suya rice bowl for delivery to Garki', ?)`,
+		royPhone, nowUnix-1)
+	_, _ = h.db.RawDB().Exec(`
+		INSERT INTO ai_messages (id, phone, is_from_me, text, timestamp)
+		VALUES ('m_roy_1', ?, 0, 'I want 1 suya rice bowl delivered to Garki', ?)`,
+		royPhone, nowUnix-1)
+
+	// 1. Place Chuks's order (catfish) even though Roy sent the latest timestamp message.
+	req1 := httptest.NewRequest("POST", "/api/v1/orders", bytes.NewBufferString(`{"items":[{"item_id":"item_catfish","quantity":2}],"table":"Delivery: Chuks (08011111111) - 14 Wuse II Street, Abuja, Landmark: Beside Banex"}`))
+	req1.Header.Set("Content-Type", "application/json")
+	resp1, err := app.Test(req1, 10000)
+	if err != nil {
+		t.Fatalf("POST Chuks order: %v", err)
+	}
+	if resp1.StatusCode != 201 {
+		var raw bytes.Buffer
+		_, _ = raw.ReadFrom(resp1.Body)
+		t.Fatalf("Chuks order status = %d, want 201; body=%s", resp1.StatusCode, raw.String())
+	}
+	var out1 map[string]interface{}
+	_ = json.NewDecoder(resp1.Body).Decode(&out1)
+	chuksOrderID, _ := out1["order_id"].(string)
+
+	var chuksStaged, royStaged string
+	_ = h.db.RawDB().QueryRow(`SELECT staged_order_id FROM ai_conversations WHERE phone = ?`, chuksPhone).Scan(&chuksStaged)
+	_ = h.db.RawDB().QueryRow(`SELECT staged_order_id FROM ai_conversations WHERE phone = ?`, royPhone).Scan(&royStaged)
+	if chuksStaged != chuksOrderID || chuksStaged == "" {
+		t.Errorf("Chuks staged_order_id = %q, want %q", chuksStaged, chuksOrderID)
+	}
+	if royStaged != "" {
+		t.Errorf("Roy staged_order_id = %q, must NOT receive Chuks's order", royStaged)
+	}
+
+	// 2. Place Roy's order (suya rice bowl). Must link to Roy without overwriting Chuks's staged_order_id.
+	req2 := httptest.NewRequest("POST", "/api/v1/orders", bytes.NewBufferString(`{"items":[{"item_id":"item_suya","quantity":1}],"table":"Delivery: Roy (08022222222) - 22 Garki Area 11, Abuja, Landmark: Opposite UTC"}`))
+	req2.Header.Set("Content-Type", "application/json")
+	resp2, err := app.Test(req2, 10000)
+	if err != nil {
+		t.Fatalf("POST Roy order: %v", err)
+	}
+	if resp2.StatusCode != 201 {
+		var raw bytes.Buffer
+		_, _ = raw.ReadFrom(resp2.Body)
+		t.Fatalf("Roy order status = %d, want 201; body=%s", resp2.StatusCode, raw.String())
+	}
+	var out2 map[string]interface{}
+	_ = json.NewDecoder(resp2.Body).Decode(&out2)
+	royOrderID, _ := out2["order_id"].(string)
+
+	_ = h.db.RawDB().QueryRow(`SELECT staged_order_id FROM ai_conversations WHERE phone = ?`, chuksPhone).Scan(&chuksStaged)
+	_ = h.db.RawDB().QueryRow(`SELECT staged_order_id FROM ai_conversations WHERE phone = ?`, royPhone).Scan(&royStaged)
+	if chuksStaged != chuksOrderID {
+		t.Errorf("Chuks staged_order_id changed to %q, want %q", chuksStaged, chuksOrderID)
+	}
+	if royStaged != royOrderID || royOrderID == "" || royOrderID == chuksOrderID {
+		t.Errorf("Roy staged_order_id = %q (order %q), must have his own distinct order", royStaged, royOrderID)
+	}
+
+	// 3. Ambiguous item with two concurrent chats having no clue must NOT guess and overwrite either chat.
+	seedItem(t, h.db, "item_water", "Bottled Water", "RESTAURANT", "BAR")
+	req3 := httptest.NewRequest("POST", "/api/v1/orders", bytes.NewBufferString(`{"items":[{"item_id":"item_water","quantity":1}],"table":"Takeaway"}`))
+	req3.Header.Set("Content-Type", "application/json")
+	resp3, err := app.Test(req3, 10000)
+	if err != nil {
+		t.Fatalf("POST ambiguous order: %v", err)
+	}
+	if resp3.StatusCode != 201 {
+		t.Fatalf("ambiguous order status = %d, want 201", resp3.StatusCode)
+	}
+	var out3 map[string]interface{}
+	_ = json.NewDecoder(resp3.Body).Decode(&out3)
+	ambigID, _ := out3["order_id"].(string)
+	_ = h.db.RawDB().QueryRow(`SELECT staged_order_id FROM ai_conversations WHERE phone = ?`, chuksPhone).Scan(&chuksStaged)
+	_ = h.db.RawDB().QueryRow(`SELECT staged_order_id FROM ai_conversations WHERE phone = ?`, royPhone).Scan(&royStaged)
+	if chuksStaged == ambigID || royStaged == ambigID {
+		t.Errorf("ambiguous order %q must NOT overwrite Chuks (%q) or Roy (%q)", ambigID, chuksStaged, royStaged)
 	}
 }

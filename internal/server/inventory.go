@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/gofiber/fiber/v2"
@@ -115,20 +116,61 @@ func aiMenuFor(items []models.InventoryRecord, money CurrencyInfo) []map[string]
 	return aiMenuForWithTables(items, money, "")
 }
 
+func menuAreaRank(area string) int {
+	switch strings.ToUpper(strings.TrimSpace(area)) {
+	case "RESTAURANT":
+		return 0
+	case "BAR & GRILL":
+		return 1
+	default:
+		return 2
+	}
+}
+
+func menuShelfRank(h menuHeading) int {
+	switch strings.ToUpper(strings.TrimSpace(h.shelf)) {
+	case "FOOD", "GRILL":
+		return 0
+	case "DRINK", "BAR":
+		return 1
+	default:
+		return 2
+	}
+}
+
 func aiMenuForWithTables(items []models.InventoryRecord, money CurrencyInfo, tablesNote string) []map[string]interface{} {
-	out := make([]map[string]interface{}, 0, len(items))
+	filtered := make([]models.InventoryRecord, 0, len(items))
 	for _, item := range items {
 		// Raw ingredients are stock, not menu. Quoting "Prime Beef Patty (180g)"
 		// or "Artisan Brioche Buns" to a guest is nonsense, and was the most
 		// visible sign that the AI was reading the whole stock ledger.
-		if item.IsRawIngredient {
+		if item.IsRawIngredient || strings.TrimSpace(item.Name) == "" {
 			continue
 		}
-		// An item with no name cannot be quoted.
-		if strings.TrimSpace(item.Name) == "" {
-			continue
-		}
+		filtered = append(filtered, item)
+	}
 
+	// Present Restaurant items strictly first, then Bar & Grill, then Exclusive,
+	// ordered cleanly by shelf and culinary segment so the AI outputs Restaurant first.
+	sort.SliceStable(filtered, func(i, j int) bool {
+		hi := menuHeadingFor(filtered[i].EntityID, string(filtered[i].ProductGroup))
+		hj := menuHeadingFor(filtered[j].EntityID, string(filtered[j].ProductGroup))
+		if ai, aj := menuAreaRank(hi.area), menuAreaRank(hj.area); ai != aj {
+			return ai < aj
+		}
+		if si, sj := menuShelfRank(hi), menuShelfRank(hj); si != sj {
+			return si < sj
+		}
+		segi := ResolveDishSegment(filtered[i].Name, filtered[i].EntityID, string(filtered[i].ProductGroup), filtered[i].MenuSegment)
+		segj := ResolveDishSegment(filtered[j].Name, filtered[j].EntityID, string(filtered[j].ProductGroup), filtered[j].MenuSegment)
+		if ri, rj := models.SegmentDisplayRank(segi), models.SegmentDisplayRank(segj); ri != rj {
+			return ri < rj
+		}
+		return strings.ToLower(strings.TrimSpace(filtered[i].Name)) < strings.ToLower(strings.TrimSpace(filtered[j].Name))
+	})
+
+	out := make([]map[string]interface{}, 0, len(filtered))
+	for _, item := range filtered {
 		// Stored in cents, quoted in major units (naira). The order catalog
 		// bills the same way (cents/100), so the menu the agent reads matches —
 		// 2200 cents is 22.00, not 2,200.
@@ -144,8 +186,7 @@ func aiMenuForWithTables(items []models.InventoryRecord, money CurrencyInfo, tab
 			// return zero items, and the assistant tell the customer it cannot
 			// load the menu — while the HTTP call itself returns 200.
 			"price": major,
-			"category": aiMenuCategoryWithTables(item.ItemID, item.EntityID, string(item.ProductGroup),
-				money, item.Name, major, item.Quantity > 0, tablesNote),
+			"category": aiMenuCategoryForRecord(item, money, tablesNote, len(out) == 0),
 			"in_stock": item.Quantity > 0,
 			// Extra keys are dropped by the agent's struct; kept because a future
 			// build may use them, and because they cost nothing.
@@ -155,11 +196,45 @@ func aiMenuForWithTables(items []models.InventoryRecord, money CurrencyInfo, tab
 	return out
 }
 
+// GetAIMenuSegments exposes lightweight item -> area/segment metadata for the
+// local WhatsApp bridge so staff-configured sections are preserved reliably.
+func (h *InventoryHandler) GetAIMenuSegments(c *fiber.Ctx) error {
+	if h == nil || h.db == nil {
+		return c.JSON(fiber.Map{"items": []interface{}{}})
+	}
+	items, err := h.db.ListInventoryScoped("", false)
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, "menu segments could not be loaded")
+	}
+	type segmentEntry struct {
+		Name            string `json:"name"`
+		Segment         string `json:"segment"`
+		ExplicitSegment string `json:"explicit_segment,omitempty"`
+		Area            string `json:"area"`
+	}
+	entries := make([]segmentEntry, 0, len(items))
+	for _, item := range items {
+		if item.IsRawIngredient || strings.TrimSpace(item.Name) == "" {
+			continue
+		}
+		hMeta := menuHeadingFor(item.EntityID, string(item.ProductGroup))
+		explicit := models.NormalizeMenuSegment(item.MenuSegment)
+		entries = append(entries, segmentEntry{
+			Name:            strings.TrimSpace(item.Name),
+			Segment:         ResolveDishSegment(item.Name, item.EntityID, string(item.ProductGroup), explicit),
+			ExplicitSegment: explicit,
+			Area:            hMeta.area,
+		})
+	}
+	return c.JSON(fiber.Map{"items": entries})
+}
+
 func (h *InventoryHandler) Upsert(c *fiber.Ctx) error {
 	var item models.InventoryRecord
 	if err := c.BodyParser(&item); err != nil {
 		return fiber.NewError(fiber.StatusBadRequest, "invalid inventory payload")
 	}
+	item.MenuSegment = models.NormalizeMenuSegment(item.MenuSegment)
 	paramID := c.Params("itemID")
 	if item.ItemID == "" {
 		item.ItemID = paramID

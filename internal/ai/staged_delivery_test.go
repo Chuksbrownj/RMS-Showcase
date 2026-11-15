@@ -181,7 +181,7 @@ func TestConfirmStagedDeliveryRecordsPaymentAndKeepsDeliveredAction(t *testing.T
 		t.Fatal("expected the payment confirmation to be sent via the bridge")
 	}
 	sent := stub.calls[len(stub.calls)-1]["text"]
-	want := "Payment confirmed! ✅\nYour order #STG200 is now being prepared for dispatch. Our delivery rider will contact you shortly — please keep your line active.\nThank you for choosing UJ Kitchen and Bar."
+	want := "Payment confirmed! ✅\nOrder #STG200 is being prepared for dispatch. Our rider will contact you shortly."
 	if sent != want {
 		t.Errorf("confirmation text = %q, want %q", sent, want)
 	}
@@ -393,5 +393,74 @@ func TestExtractDeliveryRecipientName(t *testing.T) {
 	}
 	if empty := extractDeliveryRecipientName("Delivery: 12B Admiralty Way, Lekki Phase 1, Landmark: Beside GTBank"); empty != "" {
 		t.Errorf("plain address without name prefix yielded %q, want empty", empty)
+	}
+}
+
+func TestDeliveryAddressUpdateResolvesLIDAndUpdatesRiderPhoneInAwaitingPayment(t *testing.T) {
+	aiTestDBCounter++
+	dsn := fmt.Sprintf("file:ai_staged_lid_%d_%s?mode=memory&cache=shared", aiTestDBCounter, t.Name())
+	db, err := database.Open(dsn, "")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(db.Close)
+
+	_ = useStubBridge(t, 0)
+	order := &models.MasterOrder{
+		OrderID:     "RK3B5T",
+		OrderNumber: 4201,
+		OrderType:   "DELIVERY",
+		WorkspaceID: models.WorkspaceRestaurant,
+		TableLabel:  "Delivery: Chuksbrownj (213382682689697) - 1 Oyebola Tiamiyu Street, Ayobo-Ishefun, Lagos, Landmark: Oshin Welder Bus-Stop",
+		ServerNotes: "Delivery Address: Chuksbrownj (213382682689697) - 1 Oyebola Tiamiyu Street, Ayobo-Ishefun, Lagos, Landmark: Oshin Welder Bus-Stop",
+		Items: []models.OrderItem{
+			{ItemID: "beans_1", Name: "Beans", Quantity: 1, UnitPrice: 1400, EntityID: models.EntityRestaurant},
+		},
+		Subtotal:  1400,
+		Total:     2600,
+		Status:    models.OrderStatusStaged,
+		CreatedAt: time.Now().UTC(),
+	}
+	if err := db.PersistOrder(order); err != nil {
+		t.Fatalf("persist order: %v", err)
+	}
+	if _, err := db.RawDB().Exec(`
+		INSERT INTO ai_conversations
+			(phone, real_phone, jid, customer_name, handling_state, workspace_id, staged_order_id, order_stage, last_message_text, last_message_at)
+		VALUES ('213382682689697', '2348169999870', '213382682689697@lid', 'Chuksbrownj', 'STAFF_HANDLING', 'RESTAURANT', 'RK3B5T', 'AWAITING_PAYMENT', 'Bill sent', unixepoch())`); err != nil {
+		t.Fatalf("seed conversation: %v", err)
+	}
+
+	h := NewAIHandler(db)
+	app := fiber.New()
+	app.Post("/ai/conversations/:phone/delivery-address", h.UpdateStagedDeliveryAddress)
+
+	// Updating via @lid conversation key saves the edited rider phone cleanly.
+	resp := postStagedJSON(t, app, "/ai/conversations/213382682689697/delivery-address",
+		`{"customer_name":"Chuksbrownj","customer_phone":"08099988877","address":"1 Oyebola Tiamiyu Street, Ayobo-Ishefun, Lagos","landmark":"Oshin Welder Bus-Stop","notify":false}`)
+	if resp.StatusCode != 200 {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	var resBody map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&resBody); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if gotLabel, _ := resBody["table_label"].(string); !strings.Contains(gotLabel, "08099988877") || strings.Contains(gotLabel, "213382682689697") {
+		t.Fatalf("response table_label = %q, want edited phone and no @lid", gotLabel)
+	}
+
+	// Updating via real_phone alias also resolves the @lid conversation and updates rider phone.
+	resp2 := postStagedJSON(t, app, "/ai/conversations/2348169999870/delivery-address",
+		`{"customer_name":"Chuksbrownj","customer_phone":"2348169999870","address":"1 Oyebola Tiamiyu Street, Ayobo-Ishefun, Lagos","landmark":"Oshin Welder Bus-Stop","notify":false}`)
+	if resp2.StatusCode != 200 {
+		t.Fatalf("alias lookup status = %d, want 200", resp2.StatusCode)
+	}
+
+	updated, err := db.GetOrder("RK3B5T")
+	if err != nil || updated == nil {
+		t.Fatalf("reload order: %v", err)
+	}
+	if !strings.Contains(updated.TableLabel, "Chuksbrownj (2348169999870)") || strings.Contains(updated.TableLabel, "213382682689697") {
+		t.Errorf("updated order TableLabel = %q, want updated phone without @lid", updated.TableLabel)
 	}
 }

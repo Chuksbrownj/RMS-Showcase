@@ -607,24 +607,6 @@ class SettingsStore {
           }
         }
 
-      // Also dynamically grab the live Cloudflare Quick Tunnel URL
-      try {
-        const token = getToken();
-        if (token) {
-          const tunnelRes = await fetch('/api/v1/tunnel/quick', {
-            headers: { 'Authorization': `Bearer ${token}` }
-          });
-          if (tunnelRes.ok) {
-            const tunnelData = await tunnelRes.json();
-            if (tunnelData && typeof tunnelData.url === 'string') {
-              merged.global.remoteAccessUrl = tunnelData.url;
-            }
-          }
-        }
-      } catch (tunnelErr) {
-        console.warn("[SettingsStore] Failed to fetch Quick Tunnel URL:", tunnelErr);
-      }
-
       // Never let an older in-flight GET overwrite newer local edits/drops/saves
       if (this._isBatching || this._pendingSaveCount > 0 || this._localMutationSeq !== startSeq) {
         return;
@@ -632,6 +614,27 @@ class SettingsStore {
 
       this.state = merged;
       this._notifyLocally();
+
+      // Fetch the live Cloudflare Quick Tunnel URL in the background so settings sync never blocks login/navigation
+      const bgStartSeq = this._localMutationSeq;
+      const token = getToken();
+      if (token) {
+        fetch('/api/v1/tunnel/quick', {
+          headers: { 'Authorization': `Bearer ${token}` }
+        })
+          .then(tunnelRes => (tunnelRes.ok ? tunnelRes.json() : null))
+          .then(tunnelData => {
+            if (!tunnelData || typeof tunnelData.url !== 'string') return;
+            if (this._isBatching || this._pendingSaveCount > 0 || this._localMutationSeq !== bgStartSeq) return;
+            if (this.state?.global && this.state.global.remoteAccessUrl !== tunnelData.url) {
+              this.state.global.remoteAccessUrl = tunnelData.url;
+              this._notifyLocally();
+            }
+          })
+          .catch(tunnelErr => {
+            console.warn("[SettingsStore] Failed to fetch Quick Tunnel URL:", tunnelErr);
+          });
+      }
     }
   } catch (e) {
     // Graceful fallback to localStorage
@@ -788,9 +791,18 @@ class SettingsStore {
    * @param {string|null} workspaceId
    * @returns {{ presets: Array, defaultDeliveryPresetId: string|null }}
    */
+  _normalizeChargeWorkspace(workspaceId = null) {
+    const rawWs = String(workspaceId || this.getCurrentWorkspace() || 'RESTAURANT').toUpperCase().trim();
+    const collapsed = rawWs.replace(/[\s_&\-]+/g, '');
+    if (!collapsed || collapsed === 'ALL' || collapsed === 'GLOBAL') return 'RESTAURANT';
+    if (collapsed === 'BARGRILL' || collapsed === 'BARANDGRILL' || collapsed === 'BAR' || collapsed === 'GRILL') {
+      return 'BAR_GRILL';
+    }
+    return rawWs;
+  }
+
   getExtraChargesConfig(workspaceId = null) {
-    const rawWs = (workspaceId || this.getCurrentWorkspace() || 'RESTAURANT').toUpperCase();
-    const ws = (rawWs === 'ALL' || rawWs === 'GLOBAL' || !rawWs) ? 'RESTAURANT' : rawWs;
+    const ws = this._normalizeChargeWorkspace(workspaceId);
     const wsSettings = this.getWorkspaceSettings(ws);
     const cfg = wsSettings?.extraChargesConfig;
     if (cfg && Array.isArray(cfg.presets)) return { presets: [...cfg.presets], defaultDeliveryPresetId: cfg.defaultDeliveryPresetId || null };
@@ -801,14 +813,63 @@ class SettingsStore {
   }
 
   /**
+   * Returns all quick-add extra charge & delivery fee presets available when billing,
+   * prioritizing the active/order workspace and including user-configured presets
+   * added in Delivery Fees & Extra Charges across workspaces so newly added presets
+   * are immediately selectable in every POS / Table / Payment / WhatsApp modal.
+   * @param {string|null} workspaceId
+   * @returns {Array}
+   */
+  getQuickAddChargePresets(workspaceId = null) {
+    const primaryWs = this._normalizeChargeWorkspace(workspaceId);
+    const SEED_BAR_DEFAULT_IDS = new Set(['preset_delivery_bar', 'preset_pack_bar']);
+    const collected = [];
+    const seen = new Set();
+
+    const addPresets = (list, excludeUntouchedBarSeed = false) => {
+      if (!Array.isArray(list)) return;
+      for (const p of list) {
+        if (!p || !String(p.name || '').trim()) continue;
+        if (excludeUntouchedBarSeed && SEED_BAR_DEFAULT_IDS.has(p.id)) {
+          // Only skip untouched factory defaults when pulling from a different workspace
+          const amt = Number(p.amount) || 0;
+          if ((p.id === 'preset_delivery_bar' && p.name === 'Delivery Fee' && amt === 1500) ||
+              (p.id === 'preset_pack_bar' && p.name === 'Takeaway Pack' && amt === 300)) {
+            continue;
+          }
+        }
+        const key = `${String(p.name).trim().toLowerCase()}::${String(p.type || 'fixed').toLowerCase()}::${Number(p.amount) || 0}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        collected.push({ ...p });
+      }
+    };
+
+    // 1. Requested/current workspace presets first
+    addPresets(this.getExtraChargesConfig(primaryWs).presets, false);
+
+    // 2. Root global fallback if any
+    addPresets(this.state?.extraChargesConfig?.presets, false);
+
+    // 3. Presets configured in other workspaces (RESTAURANT, BAR_GRILL, WHATSAPP, etc.)
+    const allByWs = this.state?.settingsByWorkspace || {};
+    for (const [wsKey, wsCfg] of Object.entries(allByWs)) {
+      const normalizedKey = this._normalizeChargeWorkspace(wsKey);
+      if (normalizedKey === primaryWs) continue;
+      addPresets(wsCfg?.extraChargesConfig?.presets, normalizedKey === 'BAR_GRILL');
+    }
+
+    return collected;
+  }
+
+  /**
    * Saves the extra charges presets for the current workspace.
    * @param {Array} presets
    * @param {string|null} defaultDeliveryPresetId
    * @param {string|null} workspaceId
    */
   setExtraChargesConfig(presets, defaultDeliveryPresetId = null, workspaceId = null) {
-    const rawWs = (workspaceId || this.getCurrentWorkspace() || 'RESTAURANT').toUpperCase();
-    const ws = (rawWs === 'ALL' || rawWs === 'GLOBAL' || !rawWs) ? 'RESTAURANT' : rawWs;
+    const ws = this._normalizeChargeWorkspace(workspaceId);
     if (!this.state.settingsByWorkspace) this.state.settingsByWorkspace = {};
     if (!this.state.settingsByWorkspace[ws]) this.state.settingsByWorkspace[ws] = {};
     this.state.settingsByWorkspace[ws].extraChargesConfig = { presets: Array.isArray(presets) ? presets : [], defaultDeliveryPresetId: defaultDeliveryPresetId || null };

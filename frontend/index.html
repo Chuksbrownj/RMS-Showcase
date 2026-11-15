@@ -59,9 +59,9 @@
 
   <!-- CSS -->
   <link rel="stylesheet" href="/css/tokens.css?v=3">
-  <link rel="stylesheet" href="/css/base.css?v=4">
-  <link rel="stylesheet" href="/css/components.css?v=6">
-  <link rel="stylesheet" href="/css/layout.css?v=4">
+  <link rel="stylesheet" href="/css/base.css?v=6">
+  <link rel="stylesheet" href="/css/components.css?v=8">
+  <link rel="stylesheet" href="/css/layout.css?v=9">
   <link rel="stylesheet" href="/css/splash.css?v=6">
 
 
@@ -162,15 +162,15 @@
   </div>
 
   <!-- Main App Shell -->
-  <div class="app-shell" style="display: none; opacity: 0; transition: opacity 0.3s ease;">
+  <div class="app-shell">
 
     <!-- Top Header (Hidden on Login/CFD) -->
     <header id="top-header" class="top-header" style="display:none;">
-      <div style="display:flex;align-items:center;">
+      <div class="top-header__left" style="display:flex;align-items:center;min-width:0;flex:1;">
         <button id="mobile-menu-btn" class="mobile-menu-btn" style="display:none;" aria-label="Open menu">
           <span class="material-symbols-outlined">menu</span>
         </button>
-        <div id="top-header-brand" class="top-header__brand-container">
+        <div id="top-header-brand" class="top-header__brand-container" style="min-width:0;overflow:hidden;">
           <div id="header-brand-logo" class="top-header__brand-logo" style="display:none;">
             <img src="" alt="Store Logo" id="header-brand-logo-img">
           </div>
@@ -180,6 +180,9 @@
           <span class="material-symbols-outlined top-header__search-icon">search</span>
           <input type="text" id="top-search-input" class="top-header__search-input"
             placeholder="Search orders, items, tables..." autocomplete="off">
+          <button type="button" id="mobile-search-close-btn" class="mobile-search-close-btn" title="Close search" aria-label="Close search" style="display:none;background:transparent;border:none;color:var(--color-on-surface-variant);padding:4px;cursor:pointer;align-items:center;justify-content:center;">
+            <span class="material-symbols-outlined" style="font-size:18px;">close</span>
+          </button>
           <div id="top-search-dropdown" class="search-autocomplete-dropdown" style="display:none;"></div>
         </div>
       </div>
@@ -188,6 +191,10 @@
         <button type="button" id="global-refresh-btn" title="Refresh App State"
           style="background:transparent; border:none; color:var(--color-on-surface-variant); cursor:pointer; padding:8px; display:flex; align-items:center; justify-content:center; border-radius:50%; margin-right:8px; transition: transform 0.2s, color 0.2s;">
           <span class="material-symbols-outlined" style="font-size:22px;">refresh</span>
+        </button>
+        <!-- Mobile Quick Item Search Button -->
+        <button type="button" id="mobile-header-search-btn" class="mobile-header-search-btn" title="Search Orders, Items &amp; Tables" aria-label="Search Items">
+          <span class="material-symbols-outlined" style="font-size:21px;pointer-events:none;">search</span>
         </button>
         <!-- Notification Bell with Dropdown -->
         <div style="position:relative; margin-right:8px; display:flex; align-items:center;" id="notification-container">
@@ -287,13 +294,56 @@
         <div id="workspace-selector-container"
           style="display:flex;align-items:center;gap:12px;padding-left:20px;border-left:1px solid var(--color-surface-container-high);">
         </div>
-        <div
+        <div id="header-user-block" class="top-header__user-block"
           style="display:flex;align-items:center;gap:12px;padding-left:20px;border-left:1px solid var(--color-surface-container-high);">
           <div style="text-align:right;">
             <div id="header-user-name" class="text-body-sm" style="font-weight:600;">Guest</div>
             <div id="header-user-role" class="text-label-md text-on-surface-variant" style="display:none;">Role</div>
           </div>
           <div class="avatar avatar--sm avatar--initials"><span class="material-symbols-outlined">person</span></div>
+        </div>
+
+        <!-- Mobile Header Overflow Options Dropdown -->
+        <div id="mobile-header-more-wrap" class="mobile-header-more-wrap" style="position:relative;display:none;align-items:center;">
+          <button type="button" id="mobile-header-more-btn" class="mobile-header-more-btn" title="Header Options" aria-label="Header Options" aria-expanded="false">
+            <span class="material-symbols-outlined" style="font-size:21px;pointer-events:none;">more_vert</span>
+          </button>
+          <div id="mobile-header-more-dropdown" class="mobile-header-more-dropdown" style="display:none;">
+            <div class="mobile-header-more-profile">
+              <div class="avatar avatar--sm avatar--initials" style="width:32px;height:32px;"><span class="material-symbols-outlined" style="font-size:18px;">person</span></div>
+              <div style="min-width:0;flex:1;">
+                <div id="mobile-menu-user-name" style="font-size:13px;font-weight:700;color:var(--color-on-surface);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Guest</div>
+                <div id="mobile-menu-clock" style="font-size:11px;font-family:var(--font-mono);color:var(--color-on-surface-variant);">--:--</div>
+              </div>
+              <span id="mobile-menu-offline-badge" style="display:none;font-size:10px;font-weight:700;padding:2px 7px;border-radius:99px;background:#FEE2E2;color:#DC2626;">Offline</span>
+            </div>
+            <button type="button" id="mobile-menu-search-btn" class="mobile-header-more-item">
+              <span class="material-symbols-outlined">search</span>
+              <span>Search Orders, Items &amp; Tables</span>
+            </button>
+            <button type="button" id="mobile-menu-refresh-btn" class="mobile-header-more-item">
+              <span class="material-symbols-outlined">refresh</span>
+              <span>Refresh App State</span>
+            </button>
+            <button type="button" id="mobile-menu-theme-btn" class="mobile-header-more-item">
+              <span id="mobile-menu-theme-icon" class="material-symbols-outlined">light_mode</span>
+              <span id="mobile-menu-theme-label">Switch Theme</span>
+            </button>
+            <button type="button" id="mobile-menu-printer-btn" class="mobile-header-more-item">
+              <span class="material-symbols-outlined">print</span>
+              <span>Printers &amp; Hardware</span>
+              <span id="mobile-menu-printer-dot" style="width:9px;height:9px;border-radius:50%;background:#10B981;margin-left:auto;flex-shrink:0;"></span>
+            </button>
+            <button type="button" id="mobile-menu-timeclock-btn" class="mobile-header-more-item">
+              <span class="material-symbols-outlined">fingerprint</span>
+              <span>Fingerprint Clock In / Out</span>
+            </button>
+            <div style="height:1px;background:var(--color-surface-container-high);margin:4px 0;"></div>
+            <button type="button" id="mobile-menu-logout-btn" class="mobile-header-more-item mobile-header-more-item--danger">
+              <span class="material-symbols-outlined">logout</span>
+              <span>Lock / Switch User</span>
+            </button>
+          </div>
         </div>
       </div>
     </header>
@@ -431,7 +481,7 @@
     import './js/utils/storage.js';
     import './js/utils/cartMath.js';
   </script>
-  <script type="module" src="js/main.js?v=20261108_4"></script>
+  <script type="module" src="js/main.js"></script>
 
 </body>
 

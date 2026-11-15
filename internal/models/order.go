@@ -146,6 +146,7 @@ type InventoryRecord struct {
 	ItemID            string       `json:"item_id"`
 	EntityID          string       `json:"entity_id"`
 	ProductGroup      ProductGroup `json:"product_group"`
+	MenuSegment       string       `json:"menu_segment,omitempty"`
 	Name              string       `json:"name"`
 	Quantity          float64      `json:"quantity"`
 	Unit              string       `json:"unit"`

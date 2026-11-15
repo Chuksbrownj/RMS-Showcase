@@ -1,4 +1,5 @@
 import { safeGetStorage, safeSetStorage, safeRemoveStorage } from './utils/storage.js';
+import { resolveReceiptExtraCharges } from './receiptPrinter.js';
 
 /**
  * escpos.js — ESC/POS Thermal Printer via WebSerial API
@@ -524,7 +525,9 @@ class ESCPOSClient {
         }
         const tableString = orderData.orderType === 'WALK_IN' ? 'Takeout' : resolvedTableStr;
         await this.writeText(`Table:  ${tableString}`);
-        await this.writeText(`Type:   ${orderData.orderType === 'WALK_IN' ? 'Walk-in' : 'Dine-in'}`);
+        const oTypeUpper = String(orderData.orderType || '').toUpperCase();
+        const oTypeLabel = oTypeUpper === 'WALK_IN' ? 'Walk-in' : (oTypeUpper === 'DELIVERY' ? 'Delivery' : (oTypeUpper === 'PICKUP' ? 'Pickup' : 'Dine-in'));
+        await this.writeText(`Type:   ${oTypeLabel}`);
         await this.writeText(`Date:   ${dateStr}  ${timeStr}`);
         await this.writeText(divider);
 
@@ -538,9 +541,9 @@ class ESCPOSClient {
         for (const c of orderData.items) {
           const name = c.item ? (c.item.name || c.name || 'Unknown') : (c.name || 'Unknown');
           const price = c.item
-            ? (c.item.sellingPrice || c.item.price || 0)
-            : (c.sellingPrice || c.price || c.unitPrice || 0);
-          const qty = c.qty || 1;
+            ? (c.item.sellingPrice || c.item.price || c.item.unit_price || 0)
+            : (c.sellingPrice || c.price || c.unitPrice || c.unit_price || 0);
+          const qty = c.qty || c.quantity || 1;
           const lineTotal = price * qty;
           
           const formattedAmt = printFmt(lineTotal);
@@ -561,8 +564,22 @@ class ESCPOSClient {
         await this.writeText(divider);
 
         // Totals
+        const { chargeRows, inferredDiscount } = resolveReceiptExtraCharges(orderData);
+        const effectiveDiscount = (Number(orderData.discountAmount) || 0) > 0
+          ? Number(orderData.discountAmount)
+          : inferredDiscount;
+
         await printTotalRow('Subtotal', orderData.subtotal);
         await printTotalRow(`VAT (${taxRate}%)`, orderData.tax);
+        if (effectiveDiscount > 0) {
+          const discLabel = (Number(orderData.discountAmount) || 0) > 0 ? 'Item Discounts' : 'Discount';
+          const valStr = '-' + printFmt(effectiveDiscount);
+          const spaces = 42 - discLabel.length - valStr.length;
+          await this.writeText(`${discLabel}${spaces > 0 ? ' '.repeat(spaces) : ' '}${valStr}`);
+        }
+        for (const row of chargeRows) {
+          await printTotalRow(row.label, row.amount);
+        }
         await this.writeText(divider);
         await printTotalRow('Total:', orderData.total, false);
         if (receipt.showTipOnReceipt !== false && (orderData.calculatedTip || 0) > 0) {

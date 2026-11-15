@@ -221,7 +221,7 @@
     }
 
     var startTime = Date.now();
-    var minDisplayMs = 500; // brief display time to avoid single-frame flash
+    var minDisplayMs = 0;
     var dismissed = false;
 
     function dismissSplash() {
@@ -234,24 +234,28 @@
         markSplashSeen();
         playReadyBeep();
         window.dispatchEvent(new CustomEvent('rms:splash-complete'));
-      }, 250);
+      }, 60);
     }
 
     function scheduleDismiss() {
       var elapsed = Date.now() - startTime;
       var remaining = Math.max(0, minDisplayMs - elapsed);
-      setTimeout(dismissSplash, remaining);
+      if (remaining === 0) {
+        dismissSplash();
+      } else {
+        setTimeout(dismissSplash, remaining);
+      }
     }
 
-    // Dismiss when app finishes hydrating
+    // Dismiss immediately when app is ready
     if (window.__appStatus === 'SUCCESS' || window.__appStatus === 'ERROR') {
       scheduleDismiss();
     } else {
       window.addEventListener('rms:app-hydrated', scheduleDismiss, { once: true });
     }
 
-    // Fallback dismiss after 1.2s max if hydration event is missed
-    setTimeout(dismissSplash, 1200);
+    // Fallback dismiss after 350ms max so launch is always instant
+    setTimeout(dismissSplash, 350);
 
     // Immediate dismiss on click/tap
     splashEl.addEventListener('click', dismissSplash, { once: true });

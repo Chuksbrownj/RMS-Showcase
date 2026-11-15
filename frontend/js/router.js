@@ -162,6 +162,49 @@ export function initRouter() {
 
 /* ── Private ─────────────────────────────────────────────────────────── */
 
+function saveLastRoute(fullHash) {
+  try { localStorage.setItem('rms_current_route', fullHash); } catch (_) {}
+  try { sessionStorage.setItem('rms_current_route', fullHash); } catch (_) {}
+}
+
+function readLastRoute() {
+  try {
+    const ls = localStorage.getItem('rms_current_route');
+    if (ls) return ls;
+  } catch (_) {}
+  try {
+    return sessionStorage.getItem('rms_current_route') || '';
+  } catch (_) {}
+  return '';
+}
+
+let deferredRbacListenerBound = false;
+function scheduleHydratedRbacCheck() {
+  if (deferredRbacListenerBound || typeof window === 'undefined') return;
+  deferredRbacListenerBound = true;
+  window.addEventListener('rms:app-hydrated', () => {
+    deferredRbacListenerBound = false;
+    // Only enforce access denial redirect if the current route is STILL unauthorized after sync
+    const fullHash = window.location.hash.replace(/^#\/?/, '');
+    const baseRoute = (fullHash.split('?')[0].split('/')[0] || 'login');
+    const matched = routes[baseRoute];
+    if (!matched || baseRoute === 'login' || baseRoute === 'cfd') return;
+    const userRole = getRole();
+    const requiredPerm = ROUTE_PERMISSION_MAP[baseRoute];
+    const curUser = getCurrentUser();
+    const userId = curUser?.id || curUser?.sub || curUser?.user_id;
+    const canAccess = (perm) => staffStore.hasStaffPermission(userId, userRole, perm);
+    const permDenied = requiredPerm && staffStore && typeof staffStore.hasPermission === 'function' && !canAccess(requiredPerm);
+    const roleDenied = matched.allowedRoles.length > 0 && !hasRole(...matched.allowedRoles) && (!requiredPerm || !canAccess(requiredPerm));
+    if (permDenied || roleDenied) {
+      if (typeof window.showToast === 'function') {
+        window.showToast(`Access Denied: You do not have permission to view ${baseRoute.toUpperCase()}`, 'warning');
+      }
+      navigate(defaultScreenForRole(userRole));
+    }
+  }, { once: true });
+}
+
 function _handleRoute() {
   const urlParams = new URLSearchParams(window.location.search);
   const isCfdMode = urlParams.get('cfd') === '1' || urlParams.get('is_cfd') === '1' || urlParams.get('mode') === 'cfd';
@@ -175,6 +218,17 @@ function _handleRoute() {
       window.location.hash = '#/cfd';
     }
   } else if (!baseRoute) {
+    // Preserve last route on hard reload when root URL lacks a hash
+    if (isAuthenticated()) {
+      const restored = readLastRoute();
+      if (restored && restored !== 'login' && restored !== 'cfd') {
+        const restoredBase = restored.split('?')[0].split('/')[0];
+        if (routes[restoredBase]) {
+          window.location.hash = `#/${restored}`;
+          return;
+        }
+      }
+    }
     baseRoute = 'login';
     fullHash = 'login';
   }
@@ -188,7 +242,7 @@ function _handleRoute() {
   // Already on login but authenticated → restore last route or redirect to role home
   if (baseRoute === 'login' && isAuthenticated() && !isCfdMode) {
     try {
-      const savedRoute = localStorage.getItem('rms_current_route');
+      const savedRoute = readLastRoute();
       if (savedRoute && savedRoute !== 'login' && savedRoute !== 'cfd') {
         const savedBase = savedRoute.split('?')[0].split('/')[0];
         if (routes[savedBase]) {
@@ -206,14 +260,14 @@ function _handleRoute() {
 
   // Remember active screen across refreshes (persisting subtabs/query params)
   if (baseRoute !== 'login' && baseRoute !== 'cfd') {
-    try {
-      localStorage.setItem('rms_current_route', fullHash);
-    } catch (_) { }
+    saveLastRoute(fullHash);
   }
 
   const userRole = getRole();
 
-
+  // While bootstrapApp() is still syncing staff/permission stores on initial refresh,
+  // avoid prematurely kicking the user back to defaultScreenForRole() before permissions hydrate.
+  const isBootHydrating = (typeof window !== 'undefined' && window.__appStatus === 'LOADING');
 
   // Dynamic RBAC Permission Gate
   const requiredPerm = ROUTE_PERMISSION_MAP[baseRoute];
@@ -222,22 +276,30 @@ function _handleRoute() {
   const canAccess = (perm) => staffStore.hasStaffPermission(userId, userRole, perm);
   if (requiredPerm && staffStore && typeof staffStore.hasPermission === 'function') {
     if (!canAccess(requiredPerm)) {
-      console.warn(`[Router] Access Denied: Role '${userRole}' lacks permission '${requiredPerm}' for route #${baseRoute}`);
+      if (isBootHydrating) {
+        scheduleHydratedRbacCheck();
+      } else {
+        console.warn(`[Router] Access Denied: Role '${userRole}' lacks permission '${requiredPerm}' for route #${baseRoute}`);
+        if (typeof window.showToast === 'function') {
+          window.showToast(`Access Denied: You do not have permission to view ${baseRoute.toUpperCase()}`, 'warning');
+        }
+        navigate(defaultScreenForRole(userRole));
+        return;
+      }
+    }
+  }
+
+  // Fallback Static Role gate (if route specified allowedRoles)
+  if (matched.allowedRoles.length > 0 && !hasRole(...matched.allowedRoles) && (!requiredPerm || !canAccess(requiredPerm))) {
+    if (isBootHydrating) {
+      scheduleHydratedRbacCheck();
+    } else {
       if (typeof window.showToast === 'function') {
         window.showToast(`Access Denied: You do not have permission to view ${baseRoute.toUpperCase()}`, 'warning');
       }
       navigate(defaultScreenForRole(userRole));
       return;
     }
-  }
-
-  // Fallback Static Role gate (if route specified allowedRoles)
-  if (matched.allowedRoles.length > 0 && !hasRole(...matched.allowedRoles) && (!requiredPerm || !canAccess(requiredPerm))) {
-    if (typeof window.showToast === 'function') {
-      window.showToast(`Access Denied: You do not have permission to view ${baseRoute.toUpperCase()}`, 'warning');
-    }
-    navigate(defaultScreenForRole(userRole));
-    return;
   }
 
   // Update visual active state immediately

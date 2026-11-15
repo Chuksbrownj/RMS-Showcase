@@ -48,6 +48,8 @@ public class MainActivity : Activity
     private int _nativeConfigBusy;
     private bool _rendererRecoveryInProgress;
     private DateTime _lastRendererRecoveryUtc = DateTime.MinValue;
+    private const int FileChooserRequestCode = 4201;
+    private IValueCallback? _filePathCallback;
 
     // Incremented whenever the user connects manually or a new discovery run
     // starts. A stale background discovery result must never replace the URL
@@ -211,11 +213,11 @@ public class MainActivity : Activity
         settings.CacheMode = CacheModes.Default;
         settings.MixedContentMode = MixedContentHandling.AlwaysAllow;
 
-        // Enable pinch-to-zoom so staff can enlarge/reduce font size on-screen.
-        // BuiltInZoomControls enables the zoom engine; DisplayZoomControls = false
-        // hides the on-screen +/- overlay buttons (pinch gesture only).
-        settings.SetSupportZoom(true);
-        settings.BuiltInZoomControls = true;
+        // Disable native WebView viewport zoom so single-finger tap-and-drag zoom
+        // cannot hijack scrolling/navigation. Two-finger pinch in/out is handled
+        // in JavaScript (initPinchUIResize) via --ui-font-scale to resize UI text/icons.
+        settings.SetSupportZoom(false);
+        settings.BuiltInZoomControls = false;
         settings.DisplayZoomControls = false;
 
         if (Build.VERSION.SdkInt >= BuildVersionCodes.M)
@@ -224,9 +226,382 @@ public class MainActivity : Activity
         }
 
         _webView.SetLayerType(LayerType.Hardware, null);
-        _webView.SetWebChromeClient(new RMSWebChromeClient());
+        _webView.SetWebChromeClient(new RMSWebChromeClient(this));
         _webView.SetWebViewClient(new RMSWebViewClient(this));
         _webView.AddJavascriptInterface(new RMSNativeBridge(this), "RMSNativeBridge");
+    }
+
+    internal bool HandleShowFileChooser(IValueCallback? filePathCallback, WebChromeClient.FileChooserParams? fileChooserParams)
+    {
+        if (filePathCallback == null) return false;
+
+        if (_filePathCallback != null)
+        {
+            try { _filePathCallback.OnReceiveValue(null); } catch { }
+            _filePathCallback = null;
+        }
+        _filePathCallback = filePathCallback;
+
+        try
+        {
+            var acceptTypes = fileChooserParams?.GetAcceptTypes() ?? Array.Empty<string>();
+            bool allowMultiple = fileChooserParams != null && (int)fileChooserParams.Mode == 1;
+
+            bool wantsImagesOnly = false;
+            bool wantsGenericOrDoc = false;
+            foreach (var raw in acceptTypes)
+            {
+                if (string.IsNullOrWhiteSpace(raw)) continue;
+                var t = raw.Trim().ToLowerInvariant();
+                if (t.StartsWith("image/"))
+                {
+                    wantsImagesOnly = true;
+                }
+                else
+                {
+                    wantsGenericOrDoc = true;
+                }
+            }
+            if (wantsGenericOrDoc) wantsImagesOnly = false;
+
+            if (wantsImagesOnly)
+            {
+                var getContentIntent = new Intent(Intent.ActionGetContent);
+                getContentIntent.AddCategory(Intent.CategoryOpenable);
+                getContentIntent.SetType("image/*");
+                getContentIntent.AddFlags(ActivityFlags.GrantReadUriPermission);
+                if (allowMultiple) getContentIntent.PutExtra(Intent.ExtraAllowMultiple, true);
+
+                var initialIntents = new System.Collections.Generic.List<IParcelable>();
+
+                if (Android.OS.Build.VERSION.SdkInt >= Android.OS.BuildVersionCodes.Tiramisu)
+                {
+                    var photoPicker = new Intent("android.provider.action.PICK_IMAGES");
+                    photoPicker.SetType("image/*");
+                    initialIntents.Add(photoPicker);
+                }
+
+                var galleryIntent = new Intent(Intent.ActionPick);
+                galleryIntent.SetDataAndType(Android.Provider.MediaStore.Images.Media.ExternalContentUri, "image/*");
+                galleryIntent.AddFlags(ActivityFlags.GrantReadUriPermission);
+                initialIntents.Add(galleryIntent);
+
+                var chooser = Intent.CreateChooser(getContentIntent, "Select Photo or Image");
+                if (chooser != null && initialIntents.Count > 0)
+                {
+                    chooser.PutExtra(Intent.ExtraInitialIntents, initialIntents.ToArray());
+                }
+                StartActivityForResult(chooser ?? getContentIntent, FileChooserRequestCode);
+                return true;
+            }
+            else
+            {
+                var openDocIntent = new Intent(Intent.ActionOpenDocument);
+                openDocIntent.AddCategory(Intent.CategoryOpenable);
+                openDocIntent.SetType("*/*");
+                openDocIntent.AddFlags(ActivityFlags.GrantReadUriPermission | ActivityFlags.GrantPersistableUriPermission);
+                if (allowMultiple) openDocIntent.PutExtra(Intent.ExtraAllowMultiple, true);
+
+                try
+                {
+                    StartActivityForResult(openDocIntent, FileChooserRequestCode);
+                    return true;
+                }
+                catch (ActivityNotFoundException)
+                {
+                    var fallback = new Intent(Intent.ActionGetContent);
+                    fallback.AddCategory(Intent.CategoryOpenable);
+                    fallback.SetType("*/*");
+                    fallback.AddFlags(ActivityFlags.GrantReadUriPermission);
+                    if (allowMultiple) fallback.PutExtra(Intent.ExtraAllowMultiple, true);
+                    StartActivityForResult(Intent.CreateChooser(fallback, "Select Document or File") ?? fallback, FileChooserRequestCode);
+                    return true;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Android.Util.Log.Error("RMS_WebView", $"HandleShowFileChooser failed: {ex.Message}");
+            try { _filePathCallback?.OnReceiveValue(null); } catch { }
+            _filePathCallback = null;
+            return false;
+        }
+    }
+
+    protected override void OnActivityResult(int requestCode, Result resultCode, Intent? data)
+    {
+        base.OnActivityResult(requestCode, resultCode, data);
+        if (requestCode != FileChooserRequestCode) return;
+
+        var callback = _filePathCallback;
+        _filePathCallback = null;
+        if (callback == null) return;
+
+        try
+        {
+            if (resultCode != Result.Ok || data == null)
+            {
+                callback.OnReceiveValue(null);
+                return;
+            }
+
+            var uris = new System.Collections.Generic.List<Android.Net.Uri>();
+            var clip = data.ClipData;
+            if (clip != null && clip.ItemCount > 0)
+            {
+                for (int i = 0; i < clip.ItemCount; i++)
+                {
+                    var u = clip.GetItemAt(i)?.Uri;
+                    if (u != null) uris.Add(u);
+                }
+            }
+            else if (data.Data != null)
+            {
+                uris.Add(data.Data);
+            }
+            else
+            {
+                var parsed = WebChromeClient.FileChooserParams.ParseResult((int)resultCode, data);
+                if (parsed != null && parsed.Length > 0)
+                {
+                    uris.AddRange(parsed);
+                }
+            }
+
+            callback.OnReceiveValue(uris.Count > 0 ? uris.ToArray() : null);
+        }
+        catch (Exception ex)
+        {
+            Android.Util.Log.Error("RMS_WebView", $"OnActivityResult file chooser failed: {ex.Message}");
+            try { callback.OnReceiveValue(null); } catch { }
+        }
+    }
+
+    private static string ExtractDigits(string? raw)
+    {
+        if (string.IsNullOrEmpty(raw)) return "";
+        var sb = new System.Text.StringBuilder(raw.Length);
+        foreach (char c in raw)
+        {
+            if (c >= '0' && c <= '9') sb.Append(c);
+        }
+        return sb.ToString();
+    }
+
+    private bool IsPackageInstalled(string packageName)
+    {
+        if (PackageManager == null || string.IsNullOrEmpty(packageName)) return false;
+        try
+        {
+#pragma warning disable CA1422
+            PackageManager.GetPackageInfo(packageName, (Android.Content.PM.PackageInfoFlags)0);
+#pragma warning restore CA1422
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private string? ResolveMainWhatsAppPackage()
+    {
+        if (IsPackageInstalled("com.whatsapp")) return "com.whatsapp";
+        if (IsPackageInstalled("com.whatsapp.w4b")) return "com.whatsapp.w4b";
+        return null;
+    }
+
+    private Intent? TryBuildDirectWhatsAppCallIntent(string digits, bool isVideo, string targetPackage)
+    {
+        try
+        {
+            if (Android.OS.Build.VERSION.SdkInt >= Android.OS.BuildVersionCodes.M &&
+                CheckSelfPermission(Android.Manifest.Permission.ReadContacts) != Android.Content.PM.Permission.Granted)
+            {
+                return null;
+            }
+            var dataUri = Android.Provider.ContactsContract.Data.ContentUri;
+            if (ContentResolver == null || dataUri == null || string.IsNullOrEmpty(digits)) return null;
+
+            string mime = isVideo
+                ? "vnd.android.cursor.item/vnd.com.whatsapp.video.call"
+                : "vnd.android.cursor.item/vnd.com.whatsapp.voip.call";
+            string targetTail = digits.Length > 9 ? digits.Substring(digits.Length - 9) : digits;
+
+            using var cursor = ContentResolver.Query(
+                dataUri,
+                new[] { "_id", "data1" },
+                "mimetype = ?",
+                new[] { mime },
+                null);
+            if (cursor == null) return null;
+
+            while (cursor.MoveToNext())
+            {
+                long rowId = cursor.GetLong(0);
+                string rowDigits = ExtractDigits(cursor.IsNull(1) ? "" : cursor.GetString(1));
+                if (string.IsNullOrEmpty(rowDigits)) continue;
+                string rowTail = rowDigits.Length > 9 ? rowDigits.Substring(rowDigits.Length - 9) : rowDigits;
+                if (string.Equals(rowDigits, digits, StringComparison.Ordinal) ||
+                    string.Equals(rowTail, targetTail, StringComparison.Ordinal))
+                {
+                    var callUri = ContentUris.WithAppendedId(dataUri, rowId);
+                    var callIntent = new Intent(Intent.ActionView);
+                    callIntent.SetDataAndType(callUri, mime);
+                    callIntent.SetPackage(targetPackage);
+                    callIntent.AddFlags(ActivityFlags.NewTask);
+                    if (PackageManager?.ResolveActivity(callIntent, 0) != null)
+                    {
+                        return callIntent;
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Android.Util.Log.Debug("RMS", $"Direct WhatsApp contact call lookup skipped: {ex.Message}");
+        }
+        return null;
+    }
+
+    internal string OpenWhatsAppCall(string? rawPhone, bool isVideo)
+    {
+        string digits = ExtractDigits(rawPhone);
+        if (string.IsNullOrEmpty(digits)) return "invalid_phone";
+
+        string? targetPkg = ResolveMainWhatsAppPackage();
+        if (string.IsNullOrEmpty(targetPkg)) return "missing_whatsapp";
+
+        var directCallIntent = TryBuildDirectWhatsAppCallIntent(digits, isVideo, targetPkg);
+        if (directCallIntent != null)
+        {
+            RunOnUiThread(() =>
+            {
+                try { StartActivity(directCallIntent); }
+                catch (Exception ex) { Android.Util.Log.Warn("RMS", $"Direct WhatsApp call start failed: {ex.Message}"); }
+            });
+            return "ok_call";
+        }
+
+        Intent? launchIntent = null;
+        var deepLink = new Intent(Intent.ActionView, Android.Net.Uri.Parse($"whatsapp://send?phone={digits}"));
+        deepLink.SetPackage(targetPkg);
+        deepLink.AddFlags(ActivityFlags.NewTask);
+        if (PackageManager?.ResolveActivity(deepLink, 0) != null)
+        {
+            launchIntent = deepLink;
+        }
+        else
+        {
+            var apiLink = new Intent(Intent.ActionView, Android.Net.Uri.Parse($"https://api.whatsapp.com/send?phone={digits}"));
+            apiLink.SetPackage(targetPkg);
+            apiLink.AddFlags(ActivityFlags.NewTask);
+            if (PackageManager?.ResolveActivity(apiLink, 0) != null)
+            {
+                launchIntent = apiLink;
+            }
+            else
+            {
+                var webLink = new Intent(Intent.ActionView, Android.Net.Uri.Parse($"https://wa.me/{digits}"));
+                webLink.AddFlags(ActivityFlags.NewTask);
+                if (PackageManager?.ResolveActivity(webLink, 0) != null)
+                {
+                    launchIntent = webLink;
+                }
+            }
+        }
+
+        if (launchIntent == null) return "missing_whatsapp";
+
+        RunOnUiThread(() =>
+        {
+            try
+            {
+                StartActivity(launchIntent);
+            }
+            catch (Exception ex)
+            {
+                Android.Util.Log.Error("RMS", $"OpenWhatsAppCall StartActivity failed: {ex.Message}");
+            }
+        });
+        return "ok";
+    }
+
+    internal bool TryHandleExternalNavigation(string url)
+    {
+        try
+        {
+            var parsed = Android.Net.Uri.Parse(url);
+            string scheme = (parsed?.Scheme ?? "").ToLowerInvariant();
+            string host = (parsed?.Host ?? "").ToLowerInvariant();
+
+            if (string.IsNullOrEmpty(scheme)) return false;
+
+            if (scheme == "about" || scheme == "data" || scheme == "blob") return false;
+
+            if (scheme == "http" || scheme == "https")
+            {
+                bool isWhatsAppWeb = host == "wa.me" || host == "api.whatsapp.com" || host == "chat.whatsapp.com" || host == "www.wa.me";
+                if (!isWhatsAppWeb) return false;
+            }
+
+            if (scheme == "whatsapp")
+            {
+                string? phone = parsed?.GetQueryParameter("phone");
+                if (!string.IsNullOrEmpty(phone) && OpenWhatsAppCall(phone, false) is "ok" or "ok_call")
+                {
+                    return true;
+                }
+                string? pkg = ResolveMainWhatsAppPackage();
+                var waIntent = new Intent(Intent.ActionView, parsed);
+                if (!string.IsNullOrEmpty(pkg)) waIntent.SetPackage(pkg);
+                waIntent.AddFlags(ActivityFlags.NewTask);
+                RunOnUiThread(() => { try { StartActivity(waIntent); } catch { } });
+                return true;
+            }
+
+            if (scheme == "tel")
+            {
+                var dialIntent = new Intent(Intent.ActionDial, parsed);
+                dialIntent.AddFlags(ActivityFlags.NewTask);
+                RunOnUiThread(() => { try { StartActivity(dialIntent); } catch { } });
+                return true;
+            }
+
+            if (scheme == "intent")
+            {
+                var parsedIntent = Intent.ParseUri(url, IntentUriType.Scheme);
+                if (parsedIntent != null)
+                {
+                    parsedIntent.AddFlags(ActivityFlags.NewTask);
+                    RunOnUiThread(() => { try { StartActivity(parsedIntent); } catch { } });
+                }
+                return true;
+            }
+
+            if (host == "wa.me" || host == "api.whatsapp.com" || host == "www.wa.me")
+            {
+                string? phone = parsed?.GetQueryParameter("phone");
+                if (string.IsNullOrEmpty(phone))
+                {
+                    phone = ExtractDigits(parsed?.LastPathSegment);
+                }
+                if (!string.IsNullOrEmpty(phone) && OpenWhatsAppCall(phone, false) is "ok" or "ok_call")
+                {
+                    return true;
+                }
+            }
+
+            var extIntent = new Intent(Intent.ActionView, parsed);
+            extIntent.AddFlags(ActivityFlags.NewTask);
+            RunOnUiThread(() => { try { StartActivity(extIntent); } catch { } });
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Android.Util.Log.Warn("RMS_WebView", $"TryHandleExternalNavigation failed for {url}: {ex.Message}");
+            return !url.StartsWith("http", StringComparison.OrdinalIgnoreCase);
+        }
     }
 
     private void StartAutoDiscovery(bool force)
@@ -1782,10 +2157,38 @@ public class RMSNativeBridge : Java.Lang.Object
     [JavascriptInterface]
     [Export("isNative")]
     public bool IsNative() => true;
+
+    [JavascriptInterface]
+    [Export("openWhatsApp")]
+    public string OpenWhatsApp(string phoneDigits, bool isVideo)
+    {
+        try { return _activity.OpenWhatsAppCall(phoneDigits, isVideo); }
+        catch (Exception ex)
+        {
+            Android.Util.Log.Error("RMS", $"openWhatsApp bridge failed: {ex.Message}");
+            return "error";
+        }
+    }
 }
 
 public class RMSWebChromeClient : WebChromeClient
 {
+    private readonly MainActivity _activity;
+
+    public RMSWebChromeClient(MainActivity activity)
+    {
+        _activity = activity;
+    }
+
+    public override bool OnShowFileChooser(WebView? webView, IValueCallback? filePathCallback, FileChooserParams? fileChooserParams)
+    {
+        if (_activity.HandleShowFileChooser(filePathCallback, fileChooserParams))
+        {
+            return true;
+        }
+        return base.OnShowFileChooser(webView, filePathCallback, fileChooserParams);
+    }
+
     public override bool OnConsoleMessage(ConsoleMessage? consoleMessage)
     {
         if (consoleMessage != null)
@@ -1803,6 +2206,16 @@ public class RMSWebViewClient : WebViewClient
     public RMSWebViewClient(MainActivity activity)
     {
         _activity = activity;
+    }
+
+    public override bool ShouldOverrideUrlLoading(WebView? view, IWebResourceRequest? request)
+    {
+        var rawUrl = request?.Url?.ToString();
+        if (!string.IsNullOrEmpty(rawUrl) && _activity.TryHandleExternalNavigation(rawUrl))
+        {
+            return true;
+        }
+        return base.ShouldOverrideUrlLoading(view, request);
     }
 
     public override bool OnRenderProcessGone(WebView? view, RenderProcessGoneDetail? detail)

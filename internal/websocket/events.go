@@ -38,6 +38,8 @@ const (
 	EventUserClockedOut        EventType = "USER_CLOCKED_OUT"
 	EventShiftFloatUpdated     EventType = "SHIFT_FLOAT_UPDATED"
 	EventShiftReset            EventType = "SHIFT_RESET"
+	EventWhatsAppMessage       EventType = "WHATSAPP_MESSAGE"
+	EventWhatsAppCall          EventType = "WHATSAPP_CALL"
 )
 
 type Event struct {
@@ -750,6 +752,31 @@ func (h *Hub) BroadcastShiftReset(payload interface{}) {
 	h.dispatchEvent(EventShiftReset, payload, func(c *Client) bool {
 		return true
 	})
+}
+
+func canReceiveWhatsAppEvents(c *Client) bool {
+	if c == nil {
+		return false
+	}
+	if wsCtx := c.Workspace; wsCtx != nil {
+		switch wsCtx.Role {
+		case models.RoleAdmin, models.RoleManager, models.RoleSuperadmin, models.RoleAIAssistant:
+			return true
+		default:
+			return false
+		}
+	}
+	return c.Type == ClientDashboard || c.Type == ClientTablet
+}
+
+// BroadcastWhatsAppMessage pushes incoming/updated WhatsApp messages to AI Hub UIs immediately.
+func (h *Hub) BroadcastWhatsAppMessage(payload interface{}) {
+	h.dispatchEvent(EventWhatsAppMessage, payload, canReceiveWhatsAppEvents)
+}
+
+// BroadcastWhatsAppCall pushes real-time WhatsApp call offer/status alerts to AI Hub UIs.
+func (h *Hub) BroadcastWhatsAppCall(payload interface{}) {
+	h.dispatchEvent(EventWhatsAppCall, payload, canReceiveWhatsAppEvents)
 }
 
 

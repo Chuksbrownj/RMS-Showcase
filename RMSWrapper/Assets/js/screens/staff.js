@@ -11,7 +11,7 @@ import { getRole, Roles, getWorkspaceId, switchWorkspaceAuth, getCurrentUser, is
 import { navigate } from '../router.js';
 import { biometricStore } from '../biometricStore.js';
 import { formatCurrency, getActiveCurrencySymbol } from '../formatCurrency.js';
-import { getInitials, getStaffColor }   from '../utils/helpers.js';
+import { getInitials, getStaffColor } from '../utils/helpers.js';
 import { getRoleTokens, ROLE_THEME_TOKENS } from '../utils/themeTokens.js';
 import { auditLogStore } from '../utils/auditLogStore.js';
 
@@ -60,7 +60,7 @@ export function mountStaff(el, routeInfo) {
     if (!window.location.hash.includes(`tab=${activeTab}`)) {
       window.history.replaceState(null, '', `#/staff?tab=${activeTab}`);
     }
-  } catch (_) {}
+  } catch (_) { }
   if (window.__appStatus === 'LOADING') {
     el.innerHTML = `
       <div style="padding:28px; height:100%; display:flex; flex-direction:column; gap:24px;">
@@ -109,7 +109,7 @@ export function mountStaff(el, routeInfo) {
       renderCurrentView(el);
     }
   });
-  
+
   // Listen for workspace changes and refresh data + roster view
   const handleWorkspaceChange = () => {
     // Re-fetch from API with new scoped JWT (overwrites existing state)
@@ -126,7 +126,7 @@ export function mountStaff(el, routeInfo) {
   }
   staffWorkspaceHandler = handleWorkspaceChange;
   window.addEventListener('rms:workspace-changed', staffWorkspaceHandler);
-  
+
   // Ensure staff directory is up to date with backend DB
   if (typeof staffStore.syncWithBackend === 'function') {
     staffStore.syncWithBackend();
@@ -156,10 +156,8 @@ export function mountStaff(el, routeInfo) {
 /* ── Shell ───────────────────────────────────────────────────────────────── */
 
 function renderShell() {
-  const stats = staffStore.getStats();
   const userRole = getRole();
   const isSuperAdmin = userRole === Roles.SUPERADMIN;
-  const canManageStaff = staffStore.hasPermission(userRole, 'Manage Staff');
 
   // Prevent unauthorized tab state — only Superadmin can access permissions
   if ((activeTab === 'permissions' || activeTab === 'audit') && !isSuperAdmin) {
@@ -167,41 +165,29 @@ function renderShell() {
   }
 
   return `
-  <div class="staff-scroll" style="width:100%; padding:20px 28px; display:flex; flex-direction:column; gap:24px; overflow-y:auto; min-height:0;">
+  <div class="staff-scroll" style="width:100%; padding:20px 28px; display:flex; flex-direction:column; gap:20px; overflow-y:auto; min-height:0;">
 
     <!-- Header -->
-    <header style="display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:16px;">
-      <div>
-        <div style="display:flex; align-items:center; gap:10px;">
-          <span class="material-symbols-outlined text-primary" style="font-size:32px;">group</span>
-          <h1 class="text-headline-xl text-on-surface">Staff Management</h1>
+    <header class="staff-page-header" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:nowrap; gap:12px;">
+      <div style="min-width:0; flex:1;">
+        <div style="display:flex; align-items:center; gap:10px; min-width:0;">
+          <span class="material-symbols-outlined text-primary staff-page-icon" style="font-size:30px; flex-shrink:0;">group</span>
+          <h1 class="text-headline-xl text-on-surface staff-page-title" style="margin:0;">Staff Management</h1>
         </div>
         <p class="text-body-sm text-on-surface-variant mt-1">Directory, shifts, permissions, and payroll.</p>
       </div>
-      <div style="display:flex; gap:12px; align-items:center;">
-        <div id="staff-stats-bar" style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
-          <span class="staff-stat-pill staff-stat-pill--active">
-            <span style="display:inline-block; width:6px; height:6px; border-radius:50%; background:#4ACF8E;"></span>
-            ${stats.active} ACTIVE
-          </span>
-          <span class="staff-stat-pill staff-stat-pill--scheduled">
-            ● ${stats.scheduledToday} SCHEDULED TODAY
-          </span>
-          <span class="staff-stat-pill staff-stat-pill--hours">
-            ● ${stats.totalHoursThisWeek}H THIS WEEK
-          </span>
-        </div>
+      <div class="staff-header-actions" style="display:flex; gap:10px; align-items:center; flex-shrink:0; margin-left:auto;">
         ${isSuperAdmin ? `
-          <button id="btn-add-staff" class="btn btn-primary" style="background:#FFB703; color:#412d00; font-weight:700;">
+          <button id="btn-add-staff" class="btn btn-primary staff-add-btn" style="background:#FFB703; color:#412d00; font-weight:700;" title="Add Employee" aria-label="Add Employee">
             <span class="material-symbols-outlined">person_add</span>
-            <span>Add Employee</span>
+            <span class="staff-add-label">Add Employee</span>
           </button>
         ` : ''}
       </div>
     </header>
 
     <!-- Sub-Navigation Tabs -->
-    <div class="card" style="background:var(--color-surface); padding:4px; border-radius:var(--radius-xl); display:flex; gap:4px; align-self:flex-start;">
+    <div class="card staff-tabs-bar" style="background:var(--color-surface); padding:4px; border-radius:var(--radius-xl); display:flex; gap:4px; align-self:flex-start; max-width:100%; overflow-x:auto; -webkit-overflow-scrolling:touch; flex-shrink:0;">
       <button class="staff-tab-btn ${activeTab === 'directory' ? 'staff-tab-btn--active' : ''}" data-tab="directory">
         <span class="material-symbols-outlined" style="font-size:18px;">contacts</span> Directory
       </button>
@@ -248,7 +234,7 @@ function bindShellEvents(el) {
       try {
         localStorage.setItem('rms_current_route', `staff?tab=${activeTab}`);
         window.history.replaceState(null, '', `#/staff?tab=${activeTab}`);
-      } catch (_) {}
+      } catch (_) { }
       el.querySelectorAll('.staff-tab-btn').forEach(b => b.classList.remove('staff-tab-btn--active'));
       tabBtn.classList.add('staff-tab-btn--active');
       requestAnimationFrame(() => renderCurrentView(el));
@@ -289,9 +275,9 @@ function renderCurrentView(el) {
   }
 
   switch (activeTab) {
-    case 'directory':   renderDirectory(container); break;
-    case 'roster':      renderRoster(container); break;
-    case 'permissions': 
+    case 'directory': renderDirectory(container); break;
+    case 'roster': renderRoster(container); break;
+    case 'permissions':
       if (getRole() === Roles.SUPERADMIN) {
         renderPermissions(container);
       } else {
@@ -299,8 +285,8 @@ function renderCurrentView(el) {
         renderDirectory(container);
       }
       break;
-    case 'timecards':   renderTimecards(container); break;
-    case 'salary':      
+    case 'timecards': renderTimecards(container); break;
+    case 'salary':
       if (staffStore.hasPermission(getRole(), 'View Salary Tab')) {
         renderSalary(container);
         // Prime the cache from the backend, then poll so a late clock-in on
@@ -357,7 +343,7 @@ let directorySearch = '';
 
 function renderDirectory(container) {
   let employees = staffStore.getEmployees();
-  
+
   const roleStr = getRole();
   const isSuperadmin = (roleStr === 'SUPERADMIN' || roleStr === 'ADMIN');
   const isManager = (roleStr === 'MANAGER');
@@ -392,7 +378,7 @@ function renderDirectory(container) {
         <button class="inv-tab-btn ${directoryFilter === 'ALL' ? 'inv-tab-btn--active' : ''}" data-dir-filter="ALL">All</button>
         ${staffStore.getRoles().filter(r => !isManager || (r.name !== 'SUPERADMIN' && r.name !== 'ADMIN')).map(r => `
           <button class="inv-tab-btn ${directoryFilter === r.name ? 'inv-tab-btn--active' : ''}" data-dir-filter="${r.name}">
-            <span style="width:8px; height:8px; border-radius:50%; background:${r.color}; display:inline-block;"></span> ${r.label}
+            ${r.label}
           </button>
         `).join('')}
       </div>
@@ -428,20 +414,20 @@ function renderDirectory(container) {
               </div>
             </td></tr>
           ` : filtered.map(emp => {
-            const roleTokens = getRoleTokens(emp.role);
-            const roleColor = roleTokens.accent;
-            const roleLabel = roleTokens.label;
-            const isActive = emp.status === 'active';
-            const isBio = biometricStore.isEnrolled(emp.id);
-            const canUseAi = staffStore.hasStaffPermission(emp.id, emp.role, 'Use UJ Assistant', emp.workspace_id);
-            // Resolve workspace display badge
-            const wsID = emp.workspace_id || '';
-            let wsBadgeLabel = 'Global';
-            let wsBadgeClass = 'chip--pending';
-            if (wsID === 'RESTAURANT') { wsBadgeLabel = 'Restaurant'; wsBadgeClass = 'chip--ready'; }
-            else if (wsID === 'BAR_GRILL') { wsBadgeLabel = 'Bar & Grill'; wsBadgeClass = 'chip--ready'; }
-            else if (wsID === 'KITCHEN') { wsBadgeLabel = 'Kitchen'; wsBadgeClass = 'chip--ready'; }
-            return `
+    const roleTokens = getRoleTokens(emp.role);
+    const roleColor = roleTokens.accent;
+    const roleLabel = roleTokens.label;
+    const isActive = emp.status === 'active';
+    const isBio = biometricStore.isEnrolled(emp.id);
+    const canUseAi = staffStore.hasStaffPermission(emp.id, emp.role, 'Use UJ Assistant', emp.workspace_id);
+    // Resolve workspace display badge
+    const wsID = emp.workspace_id || '';
+    let wsBadgeLabel = 'Global';
+    let wsBadgeClass = 'chip--pending';
+    if (wsID === 'RESTAURANT') { wsBadgeLabel = 'Restaurant'; wsBadgeClass = 'chip--ready'; }
+    else if (wsID === 'BAR_GRILL') { wsBadgeLabel = 'Bar & Grill'; wsBadgeClass = 'chip--ready'; }
+    else if (wsID === 'KITCHEN') { wsBadgeLabel = 'Kitchen'; wsBadgeClass = 'chip--ready'; }
+    return `
             <tr style="border-bottom:1px solid var(--color-surface-container-high); transition:background 0.15s;" onmouseover="this.style.background='var(--color-surface-container)'" onmouseout="this.style.background=''">
               <td style="padding:14px 20px;">
                 <div style="display:flex; align-items:center; gap:12px;">
@@ -539,7 +525,7 @@ function renderDirectory(container) {
                 ` : '<span style="font-size:11px; color:var(--color-on-surface-variant);">-</span>'}
               </td>
             </tr>`;
-          }).join('')}
+  }).join('')}
         </tbody>
       </table>
     </div>
@@ -917,8 +903,8 @@ function renderSalary(container) {
         </div>
         <p class="text-label-md text-on-surface-variant" style="margin-top:4px;">
           ${effectiveViewMode === 'ACTIVE_SHIFT'
-            ? 'Live shift view — resets automatically on shift end or new roster.'
-            : 'Monthly archive of shifts, lateness, and deductions.'}
+      ? 'Live shift view — resets automatically on shift end or new roster.'
+      : 'Monthly archive of shifts, lateness, and deductions.'}
         </p>
       </div>
 
@@ -988,70 +974,70 @@ function renderSalary(container) {
               </div>
             </td></tr>
           ` : employees.map(emp => {
-            const roleTokens = getRoleTokens(emp.role);
-            const payType = emp.payType || 'hourly';
-            const payRate = Number(emp.payRate || emp.hourlyWage || 0);
-            const expectedHours = Number(emp.expectedHours) || 160;
-            const empResetAt = staffStore.getSalaryCycleResetAt
-              ? staffStore.getSalaryCycleResetAt(activeWorkspace, emp.id)
-              : '';
+        const roleTokens = getRoleTokens(emp.role);
+        const payType = emp.payType || 'hourly';
+        const payRate = Number(emp.payRate || emp.hourlyWage || 0);
+        const expectedHours = Number(emp.expectedHours) || 160;
+        const empResetAt = staffStore.getSalaryCycleResetAt
+          ? staffStore.getSalaryCycleResetAt(activeWorkspace, emp.id)
+          : '';
 
-            let myShifts = [];
-            if (effectiveViewMode === 'ACTIVE_SHIFT') {
-              // In ACTIVE_SHIFT mode, only show shifts that are currently OPEN & active
-              // after the last shift end or new roster/shift generation!
-              myShifts = allShiftsForMonth.filter(s =>
-                s.employeeId === emp.id && isShiftOpenAndActive(s, empResetAt)
-              );
-            } else {
-              // In MONTHLY_HISTORY mode, show all recorded shifts in the selected month
-              // (prioritizing shifts with penalties or punches so Superadmin can monitor & manage them)
-              myShifts = allShiftsForMonth.filter(s => s.employeeId === emp.id);
-            }
+        let myShifts = [];
+        if (effectiveViewMode === 'ACTIVE_SHIFT') {
+          // In ACTIVE_SHIFT mode, only show shifts that are currently OPEN & active
+          // after the last shift end or new roster/shift generation!
+          myShifts = allShiftsForMonth.filter(s =>
+            s.employeeId === emp.id && isShiftOpenAndActive(s, empResetAt)
+          );
+        } else {
+          // In MONTHLY_HISTORY mode, show all recorded shifts in the selected month
+          // (prioritizing shifts with penalties or punches so Superadmin can monitor & manage them)
+          myShifts = allShiftsForMonth.filter(s => s.employeeId === emp.id);
+        }
 
-            // SORT DESCENDING by clockInTime so the newest is first
-            myShifts.sort((a, b) => new Date(b.clockInTime) - new Date(a.clockInTime));
+        // SORT DESCENDING by clockInTime so the newest is first
+        myShifts.sort((a, b) => new Date(b.clockInTime) - new Date(a.clockInTime));
 
-            const totalMinsLate = myShifts.reduce((sum, s) => sum + ((s.isLate && s.latenessMins > 0) ? (Math.floor(Number(s.latenessMins)) || 0) : 0), 0);
-            const totalMinsEarly = myShifts.reduce((sum, s) => sum + ((s.isEarlyLeave && s.earlyLeaveMins > 0) ? (Math.floor(Number(s.earlyLeaveMins)) || 0) : 0), 0);
-            const totalPenaltyMins = totalMinsLate + totalMinsEarly;
+        const totalMinsLate = myShifts.reduce((sum, s) => sum + ((s.isLate && s.latenessMins > 0) ? (Math.floor(Number(s.latenessMins)) || 0) : 0), 0);
+        const totalMinsEarly = myShifts.reduce((sum, s) => sum + ((s.isEarlyLeave && s.earlyLeaveMins > 0) ? (Math.floor(Number(s.earlyLeaveMins)) || 0) : 0), 0);
+        const totalPenaltyMins = totalMinsLate + totalMinsEarly;
 
-            let autoDeduction = 0;
-            if (payType.toLowerCase() === 'hourly') {
-              autoDeduction = Math.round((totalPenaltyMins / 60) * payRate * 100) / 100;
-            } else {
-              autoDeduction = Math.round((totalPenaltyMins / (expectedHours * 60)) * payRate * 100) / 100;
-            }
+        let autoDeduction = 0;
+        if (payType.toLowerCase() === 'hourly') {
+          autoDeduction = Math.round((totalPenaltyMins / 60) * payRate * 100) / 100;
+        } else {
+          autoDeduction = Math.round((totalPenaltyMins / (expectedHours * 60)) * payRate * 100) / 100;
+        }
 
-            const hasOverride = effectiveViewMode === 'MONTHLY_HISTORY'
-              ? (salaryAdjustments[emp.id] !== undefined)
-              : (salaryAdjustments[emp.id] !== undefined && myShifts.length > 0);
-            const effectiveDeduction = hasOverride ? Number(salaryAdjustments[emp.id]) : autoDeduction;
-            const basePay = Math.round(payRate * 100) / 100;
-            const finalPay = Math.max(0, Math.round((basePay - effectiveDeduction) * 100) / 100);
+        const hasOverride = effectiveViewMode === 'MONTHLY_HISTORY'
+          ? (salaryAdjustments[emp.id] !== undefined)
+          : (salaryAdjustments[emp.id] !== undefined && myShifts.length > 0);
+        const effectiveDeduction = hasOverride ? Number(salaryAdjustments[emp.id]) : autoDeduction;
+        const basePay = Math.round(payRate * 100) / 100;
+        const finalPay = Math.max(0, Math.round((basePay - effectiveDeduction) * 100) / 100);
 
-            const latestShift = myShifts.length > 0 ? myShifts[0] : null;
-            const minsLate = effectiveViewMode === 'MONTHLY_HISTORY'
-              ? totalMinsLate
-              : (latestShift ? (Math.floor(Number(latestShift.latenessMins)) || 0) : 0);
-            const minsEarly = effectiveViewMode === 'MONTHLY_HISTORY'
-              ? totalMinsEarly
-              : (latestShift ? (Math.floor(Number(latestShift.earlyLeaveMins)) || 0) : 0);
+        const latestShift = myShifts.length > 0 ? myShifts[0] : null;
+        const minsLate = effectiveViewMode === 'MONTHLY_HISTORY'
+          ? totalMinsLate
+          : (latestShift ? (Math.floor(Number(latestShift.latenessMins)) || 0) : 0);
+        const minsEarly = effectiveViewMode === 'MONTHLY_HISTORY'
+          ? totalMinsEarly
+          : (latestShift ? (Math.floor(Number(latestShift.earlyLeaveMins)) || 0) : 0);
 
-            const shiftDateStr = latestShift
-              ? new Date(latestShift.clockInTime).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
-              : '-';
-            const schedStr = latestShift
-              ? (latestShift.scheduledStart ? `${latestShift.scheduledStart} - ${latestShift.scheduledEnd || 'Open'}` : (latestShift.shiftLabel || 'Scheduled'))
-              : 'Unscheduled';
-            const punchIn = latestShift
-              ? new Date(latestShift.clockInTime).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false })
-              : '-';
-            const punchOut = formatShiftPunchOut(latestShift);
+        const shiftDateStr = latestShift
+          ? new Date(latestShift.clockInTime).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
+          : '-';
+        const schedStr = latestShift
+          ? (latestShift.scheduledStart ? `${latestShift.scheduledStart} - ${latestShift.scheduledEnd || 'Open'}` : (latestShift.shiftLabel || 'Scheduled'))
+          : 'Unscheduled';
+        const punchIn = latestShift
+          ? new Date(latestShift.clockInTime).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false })
+          : '-';
+        const punchOut = formatShiftPunchOut(latestShift);
 
-            let rowHTML = `<tr style="border-bottom:${myShifts.length <= 1 ? '1px solid var(--color-surface-container-high)' : 'none'}; transition:background 0.15s;" onmouseover="this.style.background='var(--color-surface-container)'" onmouseout="this.style.background=''">`;
+        let rowHTML = `<tr style="border-bottom:${myShifts.length <= 1 ? '1px solid var(--color-surface-container-high)' : 'none'}; transition:background 0.15s;" onmouseover="this.style.background='var(--color-surface-container)'" onmouseout="this.style.background=''">`;
 
-            rowHTML += `
+        rowHTML += `
                 <td style="padding:14px 20px;">
                   <div style="display:flex; align-items:center; gap:12px;">
                     <div class="avatar avatar--sm avatar--initials" style="background:${roleTokens.light.avatarBg}; color:${roleTokens.light.avatarText}; border:1px solid ${roleTokens.light.badgeBorder}; font-weight:700;">
@@ -1075,7 +1061,7 @@ function renderSalary(container) {
                   ${payType.toLowerCase() === 'hourly' ? 'N/A' : expectedHours}
                 </td>`;
 
-            rowHTML += `
+        rowHTML += `
                 <td style="padding:14px 12px; font-size:11px; color:var(--color-on-surface-variant);">
                   <div style="display:flex; align-items:center; gap:6px;">
                     <span style="font-weight:600; color:var(--color-on-surface); margin-bottom:2px;">${shiftDateStr}</span>
@@ -1101,7 +1087,7 @@ function renderSalary(container) {
                   ${(minsLate + minsEarly) > 0 ? `${formatMinsLate(minsLate + minsEarly)} <br><span style="font-size:10px; font-weight:normal; color:var(--color-on-surface-variant);">${minsLate > 0 ? `Late In: ${minsLate}m` : ''}${minsLate > 0 && minsEarly > 0 ? '<br>' : ''}${minsEarly > 0 ? `Early Out: ${minsEarly}m` : ''}</span>` : '0'}
                 </td>`;
 
-            rowHTML += `
+        rowHTML += `
                 <td style="padding:14px 12px; font-family:var(--font-mono); color:${effectiveDeduction > 0 ? 'var(--color-error)' : 'inherit'};">
                   <div style="display:flex; align-items:center; gap:6px;">
                     ₦${effectiveDeduction.toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
@@ -1119,43 +1105,43 @@ function renderSalary(container) {
                       Edit Setup & Override
                     </button>
                     ${(() => {
-                      if (String(emp.role || '').toUpperCase() === 'SUPERADMIN' || !isCurrentMonth) return '';
-                      const today = new Date();
-                      today.setHours(0, 0, 0, 0);
-                      const todayIso = today.toISOString();
-                      const leftEarlyToday = allShiftsForMonth.some(s => {
-                        if (s.employeeId !== emp.id || s.clockInTime < todayIso || (s.earlyLeaveMins || 0) <= 0) return false;
-                        if (empResetAt && s.clockInTime < empResetAt && effectiveViewMode === 'ACTIVE_SHIFT') return false;
-                        if (!s.scheduledEnd || s.scheduledEnd === '23:59') return false;
-                        const [hh, mm] = s.scheduledEnd.split(':').map(Number);
-                        const end = new Date();
-                        end.setHours(hh, mm, 0, 0);
-                        return new Date() < end;
-                      });
-                      return leftEarlyToday ? `<button class="btn btn-outline btn-sm salary-resume-shift-btn" data-id="${emp.id}" style="color:var(--color-primary); border-color:var(--color-primary); height:28px; padding:0 12px;">
+              if (String(emp.role || '').toUpperCase() === 'SUPERADMIN' || !isCurrentMonth) return '';
+              const today = new Date();
+              today.setHours(0, 0, 0, 0);
+              const todayIso = today.toISOString();
+              const leftEarlyToday = allShiftsForMonth.some(s => {
+                if (s.employeeId !== emp.id || s.clockInTime < todayIso || (s.earlyLeaveMins || 0) <= 0) return false;
+                if (empResetAt && s.clockInTime < empResetAt && effectiveViewMode === 'ACTIVE_SHIFT') return false;
+                if (!s.scheduledEnd || s.scheduledEnd === '23:59') return false;
+                const [hh, mm] = s.scheduledEnd.split(':').map(Number);
+                const end = new Date();
+                end.setHours(hh, mm, 0, 0);
+                return new Date() < end;
+              });
+              return leftEarlyToday ? `<button class="btn btn-outline btn-sm salary-resume-shift-btn" data-id="${emp.id}" style="color:var(--color-primary); border-color:var(--color-primary); height:28px; padding:0 12px;">
                         <span class="material-symbols-outlined" style="font-size:16px; margin-right:4px; vertical-align:middle;">restart_alt</span> Resume Shift
                       </button>` : '';
-                    })()}
+            })()}
                   </div>
                 </td>
                 ` : ''}
               </tr>`;
 
-            // Add hidden historical rows
-            if (myShifts.length > 1) {
-              for (let i = 0; i < myShifts.length; i++) {
-                // In MONTHLY_HISTORY mode when there are multiple shifts, show all shifts in the expandable list
-                // (or index >= 1) so each individual shift's penalty and delete button are accessible.
-                if (i === 0 && effectiveViewMode === 'ACTIVE_SHIFT') continue;
-                const shift = myShifts[i];
-                const hMinsLate = Math.floor(Number(shift.latenessMins)) || 0;
-                const hMinsEarly = Math.floor(Number(shift.earlyLeaveMins)) || 0;
-                const hDateStr = new Date(shift.clockInTime).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
-                const hSchedStr = shift.scheduledStart ? `${shift.scheduledStart} - ${shift.scheduledEnd || 'Open'}` : (shift.shiftLabel || 'Unscheduled');
-                const hPunchIn = new Date(shift.clockInTime).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false });
-                const hPunchOut = formatShiftPunchOut(shift);
+        // Add hidden historical rows
+        if (myShifts.length > 1) {
+          for (let i = 0; i < myShifts.length; i++) {
+            // In MONTHLY_HISTORY mode when there are multiple shifts, show all shifts in the expandable list
+            // (or index >= 1) so each individual shift's penalty and delete button are accessible.
+            if (i === 0 && effectiveViewMode === 'ACTIVE_SHIFT') continue;
+            const shift = myShifts[i];
+            const hMinsLate = Math.floor(Number(shift.latenessMins)) || 0;
+            const hMinsEarly = Math.floor(Number(shift.earlyLeaveMins)) || 0;
+            const hDateStr = new Date(shift.clockInTime).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+            const hSchedStr = shift.scheduledStart ? `${shift.scheduledStart} - ${shift.scheduledEnd || 'Open'}` : (shift.shiftLabel || 'Unscheduled');
+            const hPunchIn = new Date(shift.clockInTime).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false });
+            const hPunchOut = formatShiftPunchOut(shift);
 
-                rowHTML += `
+            rowHTML += `
                   <tr class="history-${emp.id}" style="display:none; background:var(--color-surface-container-lowest); border-bottom:${i === myShifts.length - 1 ? '1px solid var(--color-surface-container-high)' : 'none'};">
                     <td colspan="4" style="border:none; padding:10px 20px; font-size:11px; color:var(--color-on-surface-variant); text-align:right;">
                       Shift #${myShifts.length - i}
@@ -1186,15 +1172,15 @@ function renderSalary(container) {
                     <td colspan="${isSuperadmin ? 3 : 2}" style="border:none;"></td>
                   </tr>
                 `;
-              }
-            }
+          }
+        }
 
-            if (totalPenaltyMins > 0) {
-              const formula = payType.toLowerCase() === 'hourly'
-                ? `Penalty Mins (${totalPenaltyMins} = ${totalMinsLate} Late In + ${totalMinsEarly} Early Out) × (Hourly Rate (₦${payRate}) ÷ 60 mins)`
-                : `Penalty Mins (${totalPenaltyMins} = ${totalMinsLate} Late In + ${totalMinsEarly} Early Out) × (Pay Rate (₦${payRate}) ÷ (Expected Hours (${expectedHours}) × 60 mins))`;
+        if (totalPenaltyMins > 0) {
+          const formula = payType.toLowerCase() === 'hourly'
+            ? `Penalty Mins (${totalPenaltyMins} = ${totalMinsLate} Late In + ${totalMinsEarly} Early Out) × (Hourly Rate (₦${payRate}) ÷ 60 mins)`
+            : `Penalty Mins (${totalPenaltyMins} = ${totalMinsLate} Late In + ${totalMinsEarly} Early Out) × (Pay Rate (₦${payRate}) ÷ (Expected Hours (${expectedHours}) × 60 mins))`;
 
-              rowHTML += `
+          rowHTML += `
                  <tr class="lateness-details-row" id="calc-details-${emp.id}" style="display:none; background:var(--color-surface-container-lowest); border-bottom:1px solid var(--color-surface-container-high);">
                    <td colspan="${isSuperadmin ? '10' : '9'}" style="padding:12px 20px; border-left:3px solid var(--color-primary);">
                      <div style="display:flex; align-items:center; gap:8px; font-size:12px; color:var(--color-on-surface-variant); font-family:var(--font-mono);">
@@ -1205,10 +1191,10 @@ function renderSalary(container) {
                    </td>
                  </tr>
                  `;
-            }
+        }
 
-            return rowHTML;
-          }).join('')}
+        return rowHTML;
+      }).join('')}
         </tbody>
       </table>
     </div>
@@ -1388,85 +1374,97 @@ function renderRoster(container) {
         <button id="roster-today" class="btn btn-ghost btn-sm" style="border-radius:99px; margin-left:4px;">Today</button>
       </div>
 
-      <!-- Publishing Status & Actions -->
+      <!-- Publishing Status & Bundled Actions Dropdown -->
       <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
         <!-- Publishing Status Badge -->
         ${isPublished ? `
           <div class="roster-publish-badge roster-publish-badge--published">
-            <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:currentColor; box-shadow:0 0 6px currentColor;"></span>
             <span style="font-size:11px; font-weight:700;">PUBLISHED</span>
             <span style="font-size:11px; opacity:0.85;">· ${publishInfo.publishedBy}</span>
-            ${canEdit ? `<button id="btn-unpublish-roster" class="btn btn-ghost btn-sm" style="height:22px; padding:0 6px; font-size:10px; text-decoration:underline; cursor:pointer;" title="Revert back to editable draft">Revert</button>` : ''}
           </div>
         ` : `
           <div class="roster-publish-badge roster-publish-badge--draft">
-            <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:currentColor;"></span>
-            <span style="font-size:11px; font-weight:700;">DRAFT (Unpublished)</span>
+            <span style="font-size:11px; font-weight:700;">DRAFT</span>
           </div>
         `}
 
-        <!-- Publish Action Button -->
-        ${canEdit && schedule.length > 0 && !isPublished ? `
-          <button id="btn-publish-roster" class="btn btn-sm" style="background:#4ACF8E; color:#052E16; font-weight:700; border-radius:var(--radius-md); display:flex; align-items:center; gap:6px; box-shadow:0 2px 10px rgba(74,207,142,0.3);">
-            <span class="material-symbols-outlined" style="font-size:16px;">send</span>
-            <span>Publish & Notify Staff</span>
-          </button>
-        ` : ''}
-
-        <!-- Manual Override Action Triggers -->
         ${canEdit ? `
-        <button id="btn-roster-manual-override" class="btn btn-secondary btn-sm" style="border:1px solid #FFB703; color:#FFB703; font-weight:700; border-radius:var(--radius-md); height:36px; display:flex; align-items:center; gap:6px;" title="Manually clock in any staff member">
-          <span class="material-symbols-outlined" style="font-size:18px;">bolt</span>
-          <span>Manual Clock-In</span>
-        </button>
-        <button id="btn-roster-manual-override-out" class="btn btn-secondary btn-sm" style="border:1px solid #EF4444; color:#EF4444; font-weight:700; border-radius:var(--radius-md); height:36px; display:flex; align-items:center; gap:6px;" title="Manually clock out any staff member">
-          <span class="material-symbols-outlined" style="font-size:18px;">logout</span>
-          <span>Manual Clock-Out</span>
-        </button>
-        ` : ''}
-
-        <!-- Generate Roster Trigger -->
-        ${canEdit ? `
-        <button id="btn-generate-roster" class="btn btn-primary btn-sm" ${isAllView ? 'disabled title="Select Restaurant or Bar & Grill to generate a roster"' : ''} style="background:#FFB703; color:#412d00; font-weight:700; border-radius:var(--radius-md); height:36px; display:flex; align-items:center; gap:6px; ${isAllView ? 'opacity:0.45; cursor:not-allowed;' : ''}">
-          <span class="material-symbols-outlined" style="font-size:18px;">auto_awesome</span>
-          <span>Generate Roster</span>
-        </button>
-        ` : ''}
-
-        ${canEdit && schedule.length > 0 && !isAllView ? `
-          <button id="btn-clear-roster" class="btn btn-danger btn-sm" style="border-radius:99px; height:36px;" title="Clear all shifts">
-            <span class="material-symbols-outlined" style="font-size:16px;">delete_sweep</span> Clear
+        <div id="roster-actions-menu-wrap" style="position:relative; display:inline-flex;">
+          <button type="button" id="btn-roster-actions-menu" class="btn btn-primary btn-sm" style="background:#FFB703; color:#412d00; font-weight:800; border-radius:var(--radius-md); height:36px; display:inline-flex; align-items:center; gap:6px; padding:0 12px;" aria-expanded="false">
+            <span class="material-symbols-outlined" style="font-size:17px;">tune</span>
+            <span>Roster Options</span>
+            <span class="material-symbols-outlined" style="font-size:17px;">expand_more</span>
           </button>
+          <div id="roster-actions-dropdown" class="roster-actions-dropdown" style="display:none;">
+            ${schedule.length > 0 && !isPublished ? `
+              <button type="button" id="btn-publish-roster" class="roster-actions-dropdown__item roster-actions-dropdown__item--success">
+                <span class="material-symbols-outlined">send</span>
+                <span>Publish &amp; Notify Staff</span>
+              </button>
+            ` : ''}
+            ${isPublished ? `
+              <button type="button" id="btn-unpublish-roster" class="roster-actions-dropdown__item">
+                <span class="material-symbols-outlined">undo</span>
+                <span>Revert to Draft</span>
+              </button>
+            ` : ''}
+            <button type="button" id="btn-generate-roster" class="roster-actions-dropdown__item ${isAllView ? 'is-disabled' : ''}" ${isAllView ? 'disabled title="Select Restaurant or Bar & Grill to generate a roster"' : ''}>
+              <span class="material-symbols-outlined" style="color:#FFB703;">auto_awesome</span>
+              <span>Generate Roster</span>
+            </button>
+            <button type="button" id="btn-roster-manual-override" class="roster-actions-dropdown__item">
+              <span class="material-symbols-outlined" style="color:#FFB703;">bolt</span>
+              <span>Manual Clock-In</span>
+            </button>
+            <button type="button" id="btn-roster-manual-override-out" class="roster-actions-dropdown__item">
+              <span class="material-symbols-outlined" style="color:#EF4444;">logout</span>
+              <span>Manual Clock-Out</span>
+            </button>
+            ${schedule.length > 0 && !isAllView ? `
+              <div style="height:1px;background:var(--color-surface-container-high);margin:4px 0;"></div>
+              <button type="button" id="btn-clear-roster" class="roster-actions-dropdown__item roster-actions-dropdown__item--danger">
+                <span class="material-symbols-outlined">delete_sweep</span>
+                <span>Clear Roster</span>
+              </button>
+            ` : ''}
+          </div>
+        </div>
         ` : ''}
       </div>
     </div>
 
     ${canEdit && schedule.length > 0 ? `
-      <div style="display:flex; align-items:center; gap:6px; color:var(--color-on-surface-variant); font-size:11px; opacity:0.75; margin-top:-8px;">
-        <span class="material-symbols-outlined" style="font-size:14px;">touch_app</span>
-        Click a shift to edit · Drag to reschedule · Click "+" to add
+      <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; color:var(--color-on-surface-variant); font-size:11px; opacity:0.8; margin-top:-6px;">
+        <span style="display:inline-flex; align-items:center; gap:6px;">
+          <span class="material-symbols-outlined" style="font-size:14px;">touch_app</span>
+          Click a shift to edit · Drag to reschedule · Click "+" to add
+        </span>
+        <span style="display:inline-flex; align-items:center; gap:4px; font-weight:600;">
+          <span class="material-symbols-outlined" style="font-size:14px;">swap_horiz</span>
+          Scroll horizontally for all 7 days
+        </span>
       </div>
     ` : ''}
 
     <!-- Calendar Grid -->
     <div class="card" style="background:var(--color-surface); border-radius:16px; overflow:hidden; box-shadow:var(--shadow-card); width:100%;">
-      <div style="width:100%; overflow-x:auto; -webkit-overflow-scrolling:touch; scrollbar-width:none;">
-        <div class="roster-grid" style="display:grid; grid-template-columns:repeat(7, 1fr); width:100%; min-width:800px;">
+      <div class="roster-scroll-wrap" style="width:100%; overflow-x:auto; -webkit-overflow-scrolling:touch; scrollbar-width:thin;">
+        <div class="roster-grid" style="display:grid; grid-template-columns:repeat(7, minmax(215px, 1fr)); width:100%; min-width:1505px;">
         ${days.map((day, i) => {
-          const dateStr = toISODate(day);
-          const isToday = dateStr === toISODate(new Date());
-          const daySchedule = schedule.filter(s => s.date === dateStr);
-          const isEmpty = daySchedule.length === 0;
-          const weekday = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][day.getDay()];
+    const dateStr = toISODate(day);
+    const isToday = dateStr === toISODate(new Date());
+    const daySchedule = schedule.filter(s => s.date === dateStr);
+    const isEmpty = daySchedule.length === 0;
+    const weekday = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][day.getDay()];
 
-          // Group by role
-          const roleGroups = {};
-          daySchedule.forEach(s => {
-            if (!roleGroups[s.role]) roleGroups[s.role] = [];
-            roleGroups[s.role].push(s);
-          });
+    // Group by role
+    const roleGroups = {};
+    daySchedule.forEach(s => {
+      if (!roleGroups[s.role]) roleGroups[s.role] = [];
+      roleGroups[s.role].push(s);
+    });
 
-          return `
+    return `
           <div class="roster-day-col ${isEmpty ? 'roster-day-col--empty' : 'roster-day-col--active'}" data-date="${dateStr}" style="border-right:1px solid var(--color-surface-container-high); display:flex; flex-direction:column; ${i === 6 ? 'border-right:none;' : ''}">
             <!-- Day Header -->
             <div class="roster-day-header ${isToday ? 'roster-day-header--today' : ''}" style="padding:${isEmpty ? '10px 8px' : '12px 14px'}; border-bottom:1px solid var(--color-surface-container-high); text-align:center; position:relative;">
@@ -1491,83 +1489,81 @@ function renderRoster(container) {
             <!-- Shift Cards (drop target) -->
             <div class="roster-drop-zone roster-scroll" data-date="${dateStr}" style="flex:1; padding:${isEmpty ? '4px' : '8px'}; display:flex; flex-direction:column; gap:6px; overflow-y:auto; min-height:${isEmpty ? '48px' : '80px'}; max-height:520px;">
               ${Object.entries(roleGroups).map(([role, shifts]) => {
-                const roleInfo = staffStore.getRoleByName(role);
-                
-                return shifts.map(s => {
-                  // Dynamically derive visual shift tags mathematically from startTime
-                  const startHour = parseInt((s.startTime || '00:00').split(':')[0], 10) || 0;
-                  const isMorning = startHour < 14;
-                  const isNight = startHour >= 16;
-                  
-                  const badgeClass = isMorning ? 'roster-shift-badge--morning' : (isNight ? 'roster-shift-badge--night' : 'roster-shift-badge--afternoon');
-                  const badgeLabel = isMorning ? 'MORNING' : (isNight ? 'NIGHT' : 'AFTERNOON');
-                  
-                  // Consistently assigned Staff-specific color
-                  const staffColor = getStaffColor(s.employeeId, s.employeeName);
-                  
-                  const isOverride = !!s.isOverride;
-                  const overrideReason = s.overrideReason || 'Coverage Override';
+      const roleInfo = staffStore.getRoleByName(role);
 
-                  return `
-                  <div class="roster-shift-card ${isOverride ? 'roster-shift-card--override' : ''}" draggable="${canEdit ? 'true' : 'false'}" data-shift-id="${s.id}" data-date="${dateStr}" data-role="${s.role}" style="border-left:4px solid ${staffColor}; border-radius:8px; padding:8px 10px; font-size:12px; position:relative; ${canEdit ? 'cursor:pointer;' : ''} transition:opacity 0.15s, transform 0.15s, box-shadow 0.15s;" title="${isOverride ? overrideReason : 'Shift details'}">
-                    <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:4px;">
-                      <div style="flex:1; min-width:0;">
-                        <div style="display:flex; align-items:center; justify-content:space-between; gap:4px;">
-                          <span class="roster-shift-name" style="font-weight:700; color:var(--color-on-surface); font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; display:flex; align-items:center; gap:6px;">
-                            ${s.employeeName.split(' ')[0]}
-                          </span>
-                          <span class="roster-shift-badge ${badgeClass}">
-                            ${badgeLabel}
-                          </span>
-                        </div>
-                        <div class="roster-shift-time" style="font-family:var(--font-mono); font-size:11px; font-weight:500; margin-top:3px; color:var(--color-on-surface-variant);">
-                          ${s.startTime}–${s.endTime} (${s.hours || 8}h)
-                        </div>
-                        ${isToday && canEdit && String(s.role || '').toUpperCase() !== 'SUPERADMIN' ? (() => {
-                          const isClocked = staffStore.isClockedIn(s.employeeId);
-                          return `
-                            <div style="margin-top:6px; display:flex; flex-direction:column; gap:4px;">
-                              <div style="display:flex; align-items:center; justify-content:space-between; gap:4px;">
-                                <div style="display:inline-flex; align-items:center; gap:3px; padding:1px 6px; border-radius:4px; font-size:9.5px; font-weight:700; background:${isClocked ? 'rgba(16,185,129,0.15)' : 'rgba(156,163,175,0.15)'}; border:1px solid ${isClocked ? 'rgba(16,185,129,0.4)' : 'rgba(156,163,175,0.3)'}; color:${isClocked ? '#10B981' : '#9CA3AF'};">
-                                  <span class="material-symbols-outlined" style="font-size:11px;">${isClocked ? 'check_circle' : 'schedule'}</span>
-                                  <span>${isClocked ? 'Clocked In' : 'Off Duty'}</span>
-                                </div>
-                              </div>
-                              <div style="display:grid; grid-template-columns:1fr 1fr; gap:4px;">
-                                <button class="roster-override-clockin-btn" data-emp-id="${s.employeeId}" data-emp-name="${s.employeeName}" ${isClocked ? 'disabled style="padding:4px 4px; font-size:10px; font-weight:700; border-radius:6px; background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.08); color:var(--color-on-surface-variant); display:flex; align-items:center; justify-content:center; gap:2px; opacity:0.4; cursor:not-allowed;"' : 'style="padding:4px 4px; font-size:10px; font-weight:700; border-radius:6px; background:rgba(255,183,3,0.18); border:1px solid #FFB703; color:#FFB703; display:flex; align-items:center; justify-content:center; gap:2px; cursor:pointer; transition:all 0.15s;"'} title="${isClocked ? 'Staff is already clocked in' : 'Manual Override: Clock in ' + s.employeeName}">
-                                  <span class="material-symbols-outlined" style="font-size:12px;">bolt</span>
-                                  Clock In
-                                </button>
-                                <button class="roster-override-clockout-btn" data-emp-id="${s.employeeId}" data-emp-name="${s.employeeName}" ${!isClocked ? 'disabled style="padding:4px 4px; font-size:10px; font-weight:700; border-radius:6px; background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.08); color:var(--color-on-surface-variant); display:flex; align-items:center; justify-content:center; gap:2px; opacity:0.4; cursor:not-allowed;"' : 'style="padding:4px 4px; font-size:10px; font-weight:700; border-radius:6px; background:rgba(239,68,68,0.18); border:1px solid #EF4444; color:#EF4444; display:flex; align-items:center; justify-content:center; gap:2px; cursor:pointer; transition:all 0.15s;"'} title="${!isClocked ? 'Staff is not clocked in' : 'Manual Override: Clock out ' + s.employeeName}">
-                                  <span class="material-symbols-outlined" style="font-size:12px;">logout</span>
-                                  Clock Out
-                                </button>
-                              </div>
-                            </div>
-                          `;
-                        })() : (isToday && staffStore.isClockedIn(s.employeeId) ? `
-                          <div style="display:inline-flex; align-items:center; gap:3px; margin-top:5px; padding:2px 6px; border-radius:4px; background:rgba(16,185,129,0.15); border:1px solid rgba(16,185,129,0.4); color:#10B981; font-size:10px; font-weight:700;">
-                            <span class="material-symbols-outlined" style="font-size:12px;">check_circle</span>
-                            <span>Clocked In</span>
-                          </div>
-                        ` : '')}
-                        ${isOverride ? `
-                          <div style="display:inline-flex; align-items:center; gap:3px; margin-top:4px; padding:2px 5px; border-radius:4px; background:rgba(245,158,11,0.18); border:1px solid rgba(245,158,11,0.45); color:#F59E0B; font-size:9.5px; font-weight:700; letter-spacing:0.02em;" title="${overrideReason}">
-                            <span class="material-symbols-outlined" style="font-size:12px;">warning</span>
-                            <span style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:140px;">${overrideReason.replace('⚠️ ', '')}</span>
-                          </div>
+      return shifts.map(s => {
+        // Dynamically derive visual shift tags mathematically from startTime
+        const startHour = parseInt((s.startTime || '00:00').split(':')[0], 10) || 0;
+        const isMorning = startHour < 14;
+        const isNight = startHour >= 16;
+
+        const badgeClass = isMorning ? 'roster-shift-badge--morning' : (isNight ? 'roster-shift-badge--night' : 'roster-shift-badge--afternoon');
+        const badgeLabel = isMorning ? 'MORNING' : (isNight ? 'NIGHT' : 'AFTERNOON');
+
+        // Consistently assigned Staff-specific color
+        const staffColor = getStaffColor(s.employeeId, s.employeeName);
+
+        const isOverride = !!s.isOverride;
+        const overrideReason = s.overrideReason || 'Coverage Override';
+
+        return `
+                  <div class="roster-shift-card ${isOverride ? 'roster-shift-card--override' : ''}" draggable="${canEdit ? 'true' : 'false'}" data-shift-id="${s.id}" data-date="${dateStr}" data-role="${s.role}" style="border-left:4px solid ${staffColor}; border-radius:8px; padding:10px 11px; font-size:12px; position:relative; ${canEdit ? 'cursor:pointer;' : ''} transition:opacity 0.15s, transform 0.15s, box-shadow 0.15s;" title="${isOverride ? overrideReason : 'Shift details'}">
+                    <div style="display:flex; flex-direction:column; gap:4px;">
+                      <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
+                        <span class="roster-shift-name" style="font-weight:700; color:var(--color-on-surface); font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; flex:1; min-width:0;">
+                          ${s.employeeName || s.role || 'Staff'}
+                        </span>
+                        ${canEdit ? `
+                        <button class="roster-remove-shift btn-icon" data-shift-id="${s.id}" style="width:22px; height:22px; min-height:unset; flex-shrink:0; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; border-radius:6px;" title="Remove shift">
+                          <span class="material-symbols-outlined" style="font-size:14px; color:var(--color-on-surface-variant);">close</span>
+                        </button>
                         ` : ''}
                       </div>
-                      ${canEdit ? `
-                      <button class="roster-remove-shift btn-icon" data-shift-id="${s.id}" style="width:20px; height:20px; min-height:unset; margin:-4px -4px 0 0; cursor:pointer;" title="Remove shift">
-                        <span class="material-symbols-outlined" style="font-size:14px; color:var(--color-on-surface-variant);">close</span>
-                      </button>
+                      <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap;">
+                        <span class="roster-shift-badge ${badgeClass}" style="flex-shrink:0;">
+                          ${badgeLabel}
+                        </span>
+                        <span class="roster-shift-time" style="font-family:var(--font-mono); font-size:11px; font-weight:600; color:var(--color-on-surface-variant); white-space:nowrap;">
+                          ${s.startTime}–${s.endTime} (${s.hours || 8}h)
+                        </span>
+                      </div>
+                      ${isToday && canEdit && String(s.role || '').toUpperCase() !== 'SUPERADMIN' ? (() => {
+            const isClocked = staffStore.isClockedIn(s.employeeId);
+            return `
+                          <div style="margin-top:5px; display:flex; flex-direction:column; gap:5px;">
+                            <div style="display:inline-flex; align-items:center; gap:3px; align-self:flex-start; padding:2px 7px; border-radius:4px; font-size:10px; font-weight:700; background:${isClocked ? 'rgba(16,185,129,0.15)' : 'rgba(156,163,175,0.15)'}; border:1px solid ${isClocked ? 'rgba(16,185,129,0.4)' : 'rgba(156,163,175,0.3)'}; color:${isClocked ? '#10B981' : '#9CA3AF'};">
+                              <span class="material-symbols-outlined" style="font-size:11px;">${isClocked ? 'check_circle' : 'schedule'}</span>
+                              <span>${isClocked ? 'Clocked In' : 'Off Duty'}</span>
+                            </div>
+                            <div style="display:grid; grid-template-columns:1fr 1fr; gap:5px;">
+                              <button class="roster-override-clockin-btn" data-emp-id="${s.employeeId}" data-emp-name="${s.employeeName}" ${isClocked ? 'disabled style="padding:5px 4px; font-size:10.5px; font-weight:700; border-radius:6px; background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.08); color:var(--color-on-surface-variant); display:flex; align-items:center; justify-content:center; gap:3px; white-space:nowrap; opacity:0.4; cursor:not-allowed;"' : 'style="padding:5px 4px; font-size:10.5px; font-weight:700; border-radius:6px; background:rgba(255,183,3,0.18); border:1px solid #FFB703; color:#FFB703; display:flex; align-items:center; justify-content:center; gap:3px; white-space:nowrap; cursor:pointer; transition:all 0.15s;"'} title="${isClocked ? 'Staff is already clocked in' : 'Manual Override: Clock in ' + s.employeeName}">
+                                <span class="material-symbols-outlined" style="font-size:12px;">bolt</span>
+                                Clock In
+                              </button>
+                              <button class="roster-override-clockout-btn" data-emp-id="${s.employeeId}" data-emp-name="${s.employeeName}" ${!isClocked ? 'disabled style="padding:5px 4px; font-size:10.5px; font-weight:700; border-radius:6px; background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.08); color:var(--color-on-surface-variant); display:flex; align-items:center; justify-content:center; gap:3px; white-space:nowrap; opacity:0.4; cursor:not-allowed;"' : 'style="padding:5px 4px; font-size:10.5px; font-weight:700; border-radius:6px; background:rgba(239,68,68,0.18); border:1px solid #EF4444; color:#EF4444; display:flex; align-items:center; justify-content:center; gap:3px; white-space:nowrap; cursor:pointer; transition:all 0.15s;"'} title="${!isClocked ? 'Staff is not clocked in' : 'Manual Override: Clock out ' + s.employeeName}">
+                                <span class="material-symbols-outlined" style="font-size:12px;">logout</span>
+                                Clock Out
+                              </button>
+                            </div>
+                          </div>
+                        `;
+          })() : (isToday && staffStore.isClockedIn(s.employeeId) ? `
+                        <div style="display:inline-flex; align-items:center; gap:3px; margin-top:4px; align-self:flex-start; padding:2px 6px; border-radius:4px; background:rgba(16,185,129,0.15); border:1px solid rgba(16,185,129,0.4); color:#10B981; font-size:10px; font-weight:700;">
+                          <span class="material-symbols-outlined" style="font-size:12px;">check_circle</span>
+                          <span>Clocked In</span>
+                        </div>
+                      ` : '')}
+                      ${isOverride ? `
+                        <div style="display:inline-flex; align-items:center; gap:3px; margin-top:4px; padding:2px 5px; border-radius:4px; background:rgba(245,158,11,0.18); border:1px solid rgba(245,158,11,0.45); color:#F59E0B; font-size:9.5px; font-weight:700; letter-spacing:0.02em;" title="${overrideReason}">
+                          <span class="material-symbols-outlined" style="font-size:12px;">warning</span>
+                          <span style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:165px;">${overrideReason.replace('⚠️ ', '')}</span>
+                        </div>
                       ` : ''}
                     </div>
                   </div>
                 `;
-                }).join('');
-              }).join('')}
+      }).join('');
+    }).join('')}
               ${isEmpty && canEdit ? `
                 <div class="roster-drop-placeholder" data-date="${dateStr}" style="flex:1; display:flex; align-items:center; justify-content:center; color:var(--color-on-surface-variant); font-size:10px; opacity:0.4; border:2px dashed transparent; border-radius:8px; transition:all 0.15s; cursor:pointer;" title="Click to add shift">
                   <span class="material-symbols-outlined" style="font-size:16px;">add</span>
@@ -1575,7 +1571,7 @@ function renderRoster(container) {
               ` : ''}
             </div>
           </div>`;
-        }).join('')}
+  }).join('')}
         </div>
       </div>
     </div>
@@ -1583,9 +1579,9 @@ function renderRoster(container) {
     <!-- Roster Summary -->
     <div style="display:flex; gap:16px; flex-wrap:wrap;">
       ${staffStore.getRoles().map(r => {
-        const count = schedule.filter(s => s.role === r.name).length;
-        const hours = schedule.filter(s => s.role === r.name).reduce((sum, s) => sum + (s.hours || 0), 0);
-        return `
+    const count = schedule.filter(s => s.role === r.name).length;
+    const hours = schedule.filter(s => s.role === r.name).reduce((sum, s) => sum + (s.hours || 0), 0);
+    return `
         <div class="card" style="background:var(--color-surface); border-radius:12px; padding:12px 16px; display:flex; align-items:center; gap:12px; border-left:3px solid ${r.color};">
           <div style="width:32px; height:32px; border-radius:8px; background:${r.color}22; display:flex; align-items:center; justify-content:center;">
             <span class="material-symbols-outlined" style="font-size:18px; color:${r.color};">${r.name === 'WAITER' ? 'restaurant' : r.name === 'CHEF_BARTENDER' ? 'soup_kitchen' : r.name === 'MANAGER' ? 'badge' : 'shield'}</span>
@@ -1595,7 +1591,7 @@ function renderRoster(container) {
             <div class="text-label-md text-on-surface-variant">${count} shifts · ${hours}h</div>
           </div>
         </div>`;
-      }).join('')}
+  }).join('')}
     </div>
   </div>`;
 
@@ -1603,28 +1599,61 @@ function renderRoster(container) {
 }
 
 function bindRosterEvents(container) {
+  const actionsWrap = container.querySelector('#roster-actions-menu-wrap');
+  const actionsBtn = container.querySelector('#btn-roster-actions-menu');
+  const actionsDrop = container.querySelector('#roster-actions-dropdown');
+  const closeRosterMenu = () => {
+    if (actionsDrop) actionsDrop.style.display = 'none';
+    if (actionsBtn) actionsBtn.setAttribute('aria-expanded', 'false');
+  };
+  if (actionsBtn && actionsDrop) {
+    actionsBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const willOpen = actionsDrop.style.display !== 'flex';
+      actionsDrop.style.display = willOpen ? 'flex' : 'none';
+      actionsBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+    });
+  }
+  if (!window._rosterMenuOutsideBound) {
+    window._rosterMenuOutsideBound = true;
+    document.addEventListener('click', (e) => {
+      const wrap = document.getElementById('roster-actions-menu-wrap');
+      const drop = document.getElementById('roster-actions-dropdown');
+      const btn = document.getElementById('btn-roster-actions-menu');
+      if (drop && wrap && !wrap.contains(e.target)) {
+        drop.style.display = 'none';
+        if (btn) btn.setAttribute('aria-expanded', 'false');
+      }
+    });
+  }
+
   container.querySelector('#roster-prev')?.addEventListener('click', () => { rosterWeekOffset--; renderRoster(container); });
   container.querySelector('#roster-next')?.addEventListener('click', () => { rosterWeekOffset++; renderRoster(container); });
   container.querySelector('#roster-today')?.addEventListener('click', () => { rosterWeekOffset = 0; renderRoster(container); });
 
   container.querySelector('#btn-roster-manual-override')?.addEventListener('click', () => {
+    closeRosterMenu();
     openModal('overrideClockIn');
   });
 
   container.querySelector('#btn-roster-manual-override-out')?.addEventListener('click', () => {
+    closeRosterMenu();
     openModal('overrideClockOut');
   });
 
   container.querySelector('#btn-generate-roster')?.addEventListener('click', () => {
+    closeRosterMenu();
     if (!getWorkspaceId()) { showToast('Select Restaurant or Bar & Grill to generate a roster', 'error'); return; }
     openModal('generateRoster');
   });
 
   container.querySelector('#btn-clear-roster')?.addEventListener('click', async (e) => {
+    const triggerEl = e.currentTarget;
+    closeRosterMenu();
     const activeWs = getWorkspaceId() || '';
     if (!activeWs) { showToast('Select Restaurant or Bar & Grill to clear a roster', 'error'); return; }
     const wsLabel = activeWs === 'RESTAURANT' ? 'Restaurant' : activeWs === 'BAR_GRILL' ? 'Bar & Grill' : 'all workspaces';
-    const ok = await showConfirm(`Clear all scheduled shifts for ${wsLabel}?`, e.currentTarget, { danger: true, okLabel: 'Clear' });
+    const ok = await showConfirm(`Clear all scheduled shifts for ${wsLabel}?`, triggerEl, { danger: true, okLabel: 'Clear' });
     if (ok) {
       // Only clear shifts belonging to the active workspace.
       staffStore.clearSchedule(activeWs);
@@ -1636,6 +1665,7 @@ function bindRosterEvents(container) {
 
   // Publishing Workflow Handlers
   container.querySelector('#btn-publish-roster')?.addEventListener('click', () => {
+    closeRosterMenu();
     const activeWs = getWorkspaceId() || '';
     const activeUser = staffStore.getActiveEmployees().find(e => e.role === 'SUPERADMIN' || e.role === 'MANAGER') || { name: 'Manager', id: 'emp_004' };
     staffStore.publishRoster({ managerId: activeUser.id, managerName: activeUser.name, workspaceId: activeWs });
@@ -1643,6 +1673,7 @@ function bindRosterEvents(container) {
   });
 
   container.querySelector('#btn-unpublish-roster')?.addEventListener('click', () => {
+    closeRosterMenu();
     const activeWs = getWorkspaceId() || '';
     staffStore.unpublishRoster(activeWs);
     showToast('Roster reverted to draft mode.', 'info');
@@ -1828,8 +1859,8 @@ function renderPermissions(container) {
         <h3 class="text-headline-sm" style="color:var(--color-on-surface);">Role Permissions Matrix</h3>
         <p class="text-body-sm text-on-surface-variant mt-1">
           ${canEdit
-            ? 'Toggle role access. Changes apply immediately.'
-            : 'Read-only. Superadmin required to edit.'}
+      ? 'Toggle role access. Changes apply immediately.'
+      : 'Read-only. Superadmin required to edit.'}
         </p>
       </div>
       ${!canEdit ? `
@@ -1850,9 +1881,9 @@ function renderPermissions(container) {
           <tr style="background:var(--color-surface-container-high); color:var(--color-on-surface-variant); font-family:var(--font-mono); text-transform:uppercase; font-size:11px; letter-spacing:0.05em; border-bottom:1px solid var(--color-outline-variant);">
             <th style="padding:14px 20px; text-align:left;">Permission</th>
             ${roleDefs.map(r => {
-              const rTokens = getRoleTokens(r.name);
-              const col = rTokens.accent;
-              return `
+        const rTokens = getRoleTokens(r.name);
+        const col = rTokens.accent;
+        return `
               <th style="padding:14px 16px; min-width:120px;">
                 <div style="display:flex; flex-direction:column; align-items:center; gap:4px;">
                   <span style="width:10px; height:10px; border-radius:50%; background:${col};"></span>
@@ -1860,37 +1891,37 @@ function renderPermissions(container) {
                 </div>
               </th>
             `;
-            }).join('')}
+      }).join('')}
           </tr>
         </thead>
         <tbody>
           ${permNames.map(perm => {
-            const permModules = {
-              'View Dashboard': 'Dashboard',
-              'Manage Staff': 'Staff',
-              'Manage Inventory': 'Inventory',
-              'View Reports': 'Transactions',
-              'Enter Orders': 'POS',
-              'Override Prices': 'Inventory',
-              'Manage Roles': 'Settings',
-              'View Own Tables': 'Tables',
-              'Fulfill Orders': 'KDS',
-              'Use UJ Assistant': 'UJ Assistant',
-              'View Salary Tab': 'Staff'
-            };
-            const moduleName = permModules[perm] || 'Global';
-            const labelHTML = `${perm} <span style="color:var(--color-on-surface-variant); font-size:11px; font-weight:400; margin-left:6px;">(${moduleName})</span>`;
-            return `
+        const permModules = {
+          'View Dashboard': 'Dashboard',
+          'Manage Staff': 'Staff',
+          'Manage Inventory': 'Inventory',
+          'View Reports': 'Transactions',
+          'Enter Orders': 'POS',
+          'Override Prices': 'Inventory',
+          'Manage Roles': 'Settings',
+          'View Own Tables': 'Tables',
+          'Fulfill Orders': 'KDS',
+          'Use UJ Assistant': 'UJ Assistant',
+          'View Salary Tab': 'Staff'
+        };
+        const moduleName = permModules[perm] || 'Global';
+        const labelHTML = `${perm} <span style="color:var(--color-on-surface-variant); font-size:11px; font-weight:400; margin-left:6px;">(${moduleName})</span>`;
+        return `
             <tr style="border-bottom:1px solid var(--color-surface-container-high); transition:background 0.15s;" onmouseover="this.style.background='var(--color-surface-container)'" onmouseout="this.style.background=''">
               <td style="padding:14px 20px; text-align:left; font-weight:500; color:var(--color-on-surface);">${labelHTML}</td>
               ${roleDefs.map(r => {
-                const isSuperadminCol = r.name === 'SUPERADMIN';
-                const isEnabled = !!(rolePerms[r.name] && rolePerms[r.name][perm]);
-                // Superadmin column is always locked
-                const locked = isSuperadminCol;
-                // Non-superadmin users see read-only toggles
-                const disabled = !canEdit || locked;
-                return `
+          const isSuperadminCol = r.name === 'SUPERADMIN';
+          const isEnabled = !!(rolePerms[r.name] && rolePerms[r.name][perm]);
+          // Superadmin column is always locked
+          const locked = isSuperadminCol;
+          // Non-superadmin users see read-only toggles
+          const disabled = !canEdit || locked;
+          return `
                 <td style="padding:14px 16px;">
                   <label class="perm-toggle ${disabled ? 'perm-toggle--disabled' : ''}" title="${locked ? 'SUPERADMIN permissions are locked' : (!canEdit ? 'Only Superadmin can edit' : `Toggle ${perm} for ${r.label}`)}">
                     <input type="checkbox" class="perm-toggle__input"
@@ -1903,10 +1934,10 @@ function renderPermissions(container) {
                   </label>
                 </td>
               `;
-              }).join('')}
+        }).join('')}
             </tr>
           `;
-          }).join('')}
+      }).join('')}
         </tbody>
       </table>
     </div>
@@ -1953,7 +1984,7 @@ function renderPermissions(container) {
 
 function renderTimecards(container) {
   let employees = staffStore.getActiveEmployees();
-  
+
   const roleStr = getRole();
   const canManageStaff = staffStore.hasPermission(roleStr, 'Manage Staff');
   if (!canManageStaff) {
@@ -1980,14 +2011,14 @@ function renderTimecards(container) {
       s => s.employeeId === emp.id && s.date >= weekStartStr && s.date <= weekEndStr
     );
     const totalHours = empShifts.reduce((sum, s) => sum + (s.hours || 0), 0);
-    
+
     const payType = (emp.payType || 'hourly').toLowerCase();
     const payRate = Number(emp.payRate || emp.hourlyWage || 0);
     const expectedHours = Number(emp.expectedHours) || (payType === 'weekly' ? 40 : 160);
-    
+
     let hourlyEquivalent = payRate;
     let rateDisplay = `${formatCurrency(payRate)}/hr`;
-    
+
     if (payType === 'monthly') {
       hourlyEquivalent = payRate / expectedHours;
       rateDisplay = `${formatCurrency(payRate)}/mo`;
@@ -1995,7 +2026,7 @@ function renderTimecards(container) {
       hourlyEquivalent = payRate / expectedHours;
       rateDisplay = `${formatCurrency(payRate)}/wk`;
     }
-    
+
     const estimatedPay = totalHours * hourlyEquivalent;
     return { employee: emp, shifts: empShifts, totalHours, estimatedPay, hourlyEquivalent, rateDisplay, payType };
   });
@@ -2024,11 +2055,11 @@ function renderTimecards(container) {
     ` : `
       <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(360px, 1fr)); gap:20px; width:100%;">
         ${timecards.map(tc => {
-          const roleTokens = getRoleTokens(tc.employee.role);
-          const isWaitstaff = roleTokens.name === 'WAITER';
-          const roleColor = roleTokens.accent;
-          const roleLabel = roleTokens.label;
-          return `
+    const roleTokens = getRoleTokens(tc.employee.role);
+    const isWaitstaff = roleTokens.name === 'WAITER';
+    const roleColor = roleTokens.accent;
+    const roleLabel = roleTokens.label;
+    return `
           <div class="card" style="background:var(--color-surface); border-radius:16px; overflow:hidden; border-top:3px solid ${roleColor}; box-shadow:var(--shadow-card);">
             <!-- Employee Header -->
             <div style="display:flex; justify-content:space-between; align-items:center; padding:16px 20px; border-bottom:1px solid var(--color-surface-container-high);">
@@ -2057,16 +2088,16 @@ function renderTimecards(container) {
               ` : `
                 <div style="display:flex; flex-direction:column; gap:8px;">
                   ${tc.shifts.map(s => {
-                    const isToday = s.date === today;
-                    const shiftBlock = s.shiftBlock || (s.shiftLabel && s.shiftLabel.toLowerCase().includes('morning') ? 'morning' : (s.shiftLabel && s.shiftLabel.toLowerCase().includes('night') ? 'night' : 'afternoon'));
-                    const isMorning = shiftBlock === 'morning';
-                    const isNight = shiftBlock === 'night';
-                    const badgeClass = isMorning ? 'roster-shift-badge--morning' : (isNight ? 'roster-shift-badge--night' : 'roster-shift-badge--afternoon');
-                    const dotColor = isMorning ? '#4ACF8E' : (isNight ? '#B7C4FF' : '#FFB703');
-                    const badgeLabel = (s.shiftLabel || (isMorning ? 'Morning' : (isNight ? 'Night' : 'Afternoon'))).split(' ')[0].toUpperCase();
-                    const isOverride = !!s.isOverride;
+      const isToday = s.date === today;
+      const shiftBlock = s.shiftBlock || (s.shiftLabel && s.shiftLabel.toLowerCase().includes('morning') ? 'morning' : (s.shiftLabel && s.shiftLabel.toLowerCase().includes('night') ? 'night' : 'afternoon'));
+      const isMorning = shiftBlock === 'morning';
+      const isNight = shiftBlock === 'night';
+      const badgeClass = isMorning ? 'roster-shift-badge--morning' : (isNight ? 'roster-shift-badge--night' : 'roster-shift-badge--afternoon');
+      const dotColor = isMorning ? '#4ACF8E' : (isNight ? '#B7C4FF' : '#FFB703');
+      const badgeLabel = (s.shiftLabel || (isMorning ? 'Morning' : (isNight ? 'Night' : 'Afternoon'))).split(' ')[0].toUpperCase();
+      const isOverride = !!s.isOverride;
 
-                    return `
+      return `
                     <div style="display:flex; justify-content:space-between; align-items:center; padding:10px 12px; border-radius:8px; ${isToday ? 'background:var(--color-surface-container); border:1px solid var(--color-primary);' : 'background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high);'}">
                       <div style="display:flex; align-items:center; gap:10px;">
                         <div style="text-align:center; min-width:36px;">
@@ -2079,7 +2110,6 @@ function renderTimecards(container) {
                           <div style="display:flex; align-items:center; gap:6px;">
                             <span style="font-size:13px; font-weight:600; color:var(--color-on-surface);">${s.shiftLabel || (isMorning ? 'Morning Shift' : (isNight ? 'Night Shift' : 'Afternoon Shift'))}</span>
                             <span class="roster-shift-badge ${badgeClass}" style="font-size:9px; padding:1px 5px;">
-                              <span style="display:inline-block; width:4px; height:4px; border-radius:50%; background:${dotColor};"></span>
                               ${badgeLabel}
                             </span>
                           </div>
@@ -2097,7 +2127,7 @@ function renderTimecards(container) {
                         <div style="font-family:var(--font-mono); font-size:11px; color:var(--color-on-surface-variant);">${tc.payType === 'hourly' ? formatCurrency(s.hours * tc.hourlyEquivalent) : '-'}</div>
                       </div>
                     </div>`;
-                  }).join('')}
+    }).join('')}
                 </div>
               `}
             </div>
@@ -2111,7 +2141,7 @@ function renderTimecards(container) {
               </div>
             </div>
           </div>`;
-        }).join('')}
+  }).join('')}
       </div>
     `}
 
@@ -2157,13 +2187,13 @@ function openModal(type, data = null) {
   overlay.style.display = 'flex';
 
   switch (type) {
-    case 'addEmployee':    card.innerHTML = renderAddEmployeeModal(); break;
-    case 'editEmployee':   card.innerHTML = renderEditEmployeeModal(data); break;
+    case 'addEmployee': card.innerHTML = renderAddEmployeeModal(); break;
+    case 'editEmployee': card.innerHTML = renderEditEmployeeModal(data); break;
     case 'generateRoster': card.innerHTML = renderGenerateRosterModal(); break;
-    case 'editShift':      card.innerHTML = renderEditShiftModal(data); break;
+    case 'editShift': card.innerHTML = renderEditShiftModal(data); break;
     case 'addShiftToDate': card.innerHTML = renderAddShiftToDateModal(data); break;
-    case 'inspectAudit':   card.innerHTML = renderInspectAuditModal(data); break;
-    case 'editSalary':     card.innerHTML = renderEditSalaryModal(data); break;
+    case 'inspectAudit': card.innerHTML = renderInspectAuditModal(data); break;
+    case 'editSalary': card.innerHTML = renderEditSalaryModal(data); break;
     case 'overrideClockIn': card.innerHTML = renderOverrideClockInModal(); break;
     case 'overrideClockOut': card.innerHTML = renderOverrideClockOutModal(); break;
   }
@@ -2196,11 +2226,11 @@ function renderOverrideClockInModal() {
         <label class="form-label" style="display:block; margin-bottom:6px; font-size:12px; font-weight:600; text-transform:uppercase;">Select Staff Member</label>
         <select id="override-emp-select" class="input" style="width:100%; height:44px; font-size:14px;" required>
           ${employees.length > 0 ? employees.map(e => {
-            const isClocked = staffStore.isClockedIn(e.id);
-            return `<option value="${e.id}" ${isClocked ? 'disabled' : ''}>
+    const isClocked = staffStore.isClockedIn(e.id);
+    return `<option value="${e.id}" ${isClocked ? 'disabled' : ''}>
               ${e.name} (${e.role}) ${isClocked ? '— [Already Clocked In]' : ''}
             </option>`;
-          }).join('') : '<option value="" disabled selected>No eligible staff available</option>'}
+  }).join('') : '<option value="" disabled selected>No eligible staff available</option>'}
         </select>
       </div>
       <div>
@@ -2265,7 +2295,7 @@ function renderAddEmployeeModal() {
   const autoPin = String(Math.floor(1000 + Math.random() * 9000));
   const currentUserRole = getRole();
   const canManageRoles = staffStore.hasPermission(currentUserRole, 'Manage Roles');
-  const canManageInventory = staffStore.hasPermission(currentUserRole, 'Manage Inventory');      const currentWorkspace = ''; // New employee has no workspace yet
+  const canManageInventory = staffStore.hasPermission(currentUserRole, 'Manage Inventory'); const currentWorkspace = ''; // New employee has no workspace yet
   const isInventoryManager = canManageInventory && (currentUserRole === 'MANAGER' || currentUserRole === 'SUPERADMIN');
   return `
   <div style="max-width:640px; width:95%; max-height:90vh; overflow-y:auto;">
@@ -2413,7 +2443,7 @@ function renderEditEmployeeModal(emp) {
   const PAY_LABELS = { Hourly: `Hourly Wage (${getActiveCurrencySymbol()})`, Weekly: `Weekly Salary (${getActiveCurrencySymbol()})`, Biweekly: `Biweekly Salary (${getActiveCurrencySymbol()})`, Monthly: `Monthly Salary (${getActiveCurrencySymbol()})`, Contract: `Contract Amount (${getActiveCurrencySymbol()})` };
   const currentUserRole = getRole();
   const canManageRoles = staffStore.hasPermission(currentUserRole, 'Manage Roles');
-  const canManageInventory = staffStore.hasPermission(currentUserRole, 'Manage Inventory');  const isEditInventoryManager = canManageInventory && (emp.role === 'MANAGER' || emp.role === 'SUPERADMIN');
+  const canManageInventory = staffStore.hasPermission(currentUserRole, 'Manage Inventory'); const isEditInventoryManager = canManageInventory && (emp.role === 'MANAGER' || emp.role === 'SUPERADMIN');
   return `
   <div style="max-width:640px; width:95%; max-height:90vh; overflow-y:auto;">
     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:20px; border-bottom:1px solid var(--color-surface-container-high); padding-bottom:14px; position:sticky; top:0; background:var(--color-surface-container); z-index:1;">
@@ -2535,16 +2565,15 @@ function renderEditEmployeeModal(emp) {
        <div style="display:flex; align-items:center; justify-content:space-between; padding:12px; background:var(--color-surface-container-low); border-radius:8px;">
          <div>
            <div class="text-label-md text-on-surface">Can use UJ Assistant</div>
-           <div class="text-body-sm text-on-surface-variant" id="edit-emp-ai-subtitle">${
-             (() => {
-               const override = staffStore.getStaffPermissionOverride(emp.id, 'Use UJ Assistant', emp.workspace_id);
-               const roleHas = staffStore.hasPermission(emp.role, 'Use UJ Assistant', emp.workspace_id);
-               if (override === true) return 'Explicitly enabled for this staff member (overrides role default)';
-               if (override === false) return 'Explicitly disabled for this staff member (overrides role default)';
-               if (roleHas) return `Allowed by role default (${emp.role}) — toggle to restrict`;
-               return `Disabled by role default (${emp.role}) — toggle to grant individual access`;
-             })()
-           }</div>
+           <div class="text-body-sm text-on-surface-variant" id="edit-emp-ai-subtitle">${(() => {
+        const override = staffStore.getStaffPermissionOverride(emp.id, 'Use UJ Assistant', emp.workspace_id);
+        const roleHas = staffStore.hasPermission(emp.role, 'Use UJ Assistant', emp.workspace_id);
+        if (override === true) return 'Explicitly enabled for this staff member (overrides role default)';
+        if (override === false) return 'Explicitly disabled for this staff member (overrides role default)';
+        if (roleHas) return `Allowed by role default (${emp.role}) — toggle to restrict`;
+        return `Disabled by role default (${emp.role}) — toggle to grant individual access`;
+      })()
+      }</div>
          </div>
          <label class="toggle-switch">
            <input type="checkbox" id="edit-emp-ai-access" ${staffStore.hasStaffPermission(emp.id, emp.role, 'Use UJ Assistant', emp.workspace_id) ? 'checked' : ''}>
@@ -2663,7 +2692,6 @@ function renderGenerateRosterModal() {
           ${roles.filter(r => r.name !== 'SUPERADMIN').map(r => `
             <label class="roster-role-chip" style="display:inline-flex; align-items:center; gap:6px; padding:8px 14px; border-radius:99px; background:var(--color-surface-container); border:1px solid var(--color-surface-container-high); cursor:pointer; transition:all 0.15s; font-size:13px; font-weight:500; color:var(--color-on-surface-variant);" data-role-chip="${r.name}">
               <input type="checkbox" checked value="${r.name}" class="roster-role-check" style="display:none;">
-              <span style="width:8px; height:8px; border-radius:50%; background:${r.color};"></span>
               <span>${r.label}</span>
               <span class="material-symbols-outlined roster-check-icon" style="font-size:16px; color:${r.color};">check_circle</span>
             </label>
@@ -2890,15 +2918,15 @@ function renderAddShiftToDateModal(data) {
 
 function renderInspectAuditModal(entry) {
   if (!entry) return '<p>No event data</p>';
-  
+
   const actionBadges = {
-    CREATE:  { bg: 'rgba(74, 207, 142, 0.16)', text: '#4ACF8E', border: 'rgba(74, 207, 142, 0.35)' },
-    UPDATE:  { bg: 'rgba(96, 165, 250, 0.16)', text: '#60A5FA', border: 'rgba(96, 165, 250, 0.35)' },
-    DELETE:  { bg: 'rgba(248, 113, 113, 0.16)', text: '#F87171', border: 'rgba(248, 113, 113, 0.35)' },
+    CREATE: { bg: 'rgba(74, 207, 142, 0.16)', text: '#4ACF8E', border: 'rgba(74, 207, 142, 0.35)' },
+    UPDATE: { bg: 'rgba(96, 165, 250, 0.16)', text: '#60A5FA', border: 'rgba(96, 165, 250, 0.35)' },
+    DELETE: { bg: 'rgba(248, 113, 113, 0.16)', text: '#F87171', border: 'rgba(248, 113, 113, 0.35)' },
     PUBLISH: { bg: 'rgba(192, 132, 252, 0.16)', text: '#C084FC', border: 'rgba(192, 132, 252, 0.35)' },
-    REVERT:  { bg: 'rgba(251, 191, 36, 0.16)', text: '#FBBF24', border: 'rgba(251, 191, 36, 0.35)' },
-    LOGIN:   { bg: 'rgba(45, 212, 191, 0.16)', text: '#2DD4BF', border: 'rgba(45, 212, 191, 0.35)' },
-    EXPORT:  { bg: 'rgba(129, 140, 248, 0.16)', text: '#818CF8', border: 'rgba(129, 140, 248, 0.35)' },
+    REVERT: { bg: 'rgba(251, 191, 36, 0.16)', text: '#FBBF24', border: 'rgba(251, 191, 36, 0.35)' },
+    LOGIN: { bg: 'rgba(45, 212, 191, 0.16)', text: '#2DD4BF', border: 'rgba(45, 212, 191, 0.35)' },
+    EXPORT: { bg: 'rgba(129, 140, 248, 0.16)', text: '#818CF8', border: 'rgba(129, 140, 248, 0.35)' },
   };
 
   const badge = actionBadges[entry.action] || { bg: 'rgba(255,255,255,0.1)', text: '#FFF', border: 'rgba(255,255,255,0.2)' };
@@ -3059,7 +3087,7 @@ function renderEditSalaryModal(data) {
         
         <div style="display:flex; justify-content:space-between; align-items:center; background:var(--color-surface-container); padding:8px 12px; border-radius:8px;">
           <span style="font-size:12px; color:var(--color-on-surface-variant);">Auto-Calculated Lateness Deduction</span>
-          <span style="font-family:var(--font-mono); font-weight:700; font-size:14px; color:var(--color-on-surface);">₦${Number(autoDed).toLocaleString('en-NG', {minimumFractionDigits: 2, maximumFractionDigits: 2})}</span>
+          <span style="font-family:var(--font-mono); font-weight:700; font-size:14px; color:var(--color-on-surface);">₦${Number(autoDed).toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
         </div>
 
         <div>
@@ -3152,24 +3180,24 @@ function bindModalEvents(card, type, data) {
 
     // Auto-generate / Regenerate PIN in Add modal
     card.querySelector('#add-employee-form')?.addEventListener('submit', (e) => {
-      e.preventDefault();       const name = card.querySelector('#emp-name').value.trim();
-       const role = card.querySelector('#emp-role').value;
-       let pin = card.querySelector('#emp-pin').value.trim();
-       const payType = card.querySelector('#emp-pay-type').value;
-       const wage = card.querySelector('#emp-wage').value;
-       const email = card.querySelector('#emp-email').value.trim();
-       const phone = card.querySelector('#emp-phone').value.trim();
-       const dob = card.querySelector('#emp-dob').value;
-       const address = card.querySelector('#emp-address').value.trim();
-       const startDate = card.querySelector('#emp-start-date').value;
-       const emergencyName = card.querySelector('#emp-emergency-name').value.trim();
-       const emergencyPhone = card.querySelector('#emp-emergency-phone').value.trim();
-       
-       // Get workspace assignment.
-       // Only KITCHEN_STAFF must have no workspace; all other roles can be assigned.
-       const workspaceId = role === 'KITCHEN_STAFF'
-         ? ''
-         : card.querySelector('#emp-workspace')?.value || '';
+      e.preventDefault(); const name = card.querySelector('#emp-name').value.trim();
+      const role = card.querySelector('#emp-role').value;
+      let pin = card.querySelector('#emp-pin').value.trim();
+      const payType = card.querySelector('#emp-pay-type').value;
+      const wage = card.querySelector('#emp-wage').value;
+      const email = card.querySelector('#emp-email').value.trim();
+      const phone = card.querySelector('#emp-phone').value.trim();
+      const dob = card.querySelector('#emp-dob').value;
+      const address = card.querySelector('#emp-address').value.trim();
+      const startDate = card.querySelector('#emp-start-date').value;
+      const emergencyName = card.querySelector('#emp-emergency-name').value.trim();
+      const emergencyPhone = card.querySelector('#emp-emergency-phone').value.trim();
+
+      // Get workspace assignment.
+      // Only KITCHEN_STAFF must have no workspace; all other roles can be assigned.
+      const workspaceId = role === 'KITCHEN_STAFF'
+        ? ''
+        : card.querySelector('#emp-workspace')?.value || '';
 
       const isCashManager = card.querySelector('#emp-cash-manager')?.checked || false;
 
@@ -3184,14 +3212,14 @@ function bindModalEvents(card, type, data) {
       // Check for duplicate PIN
       if (staffStore.getEmployeeByPin(pin)) {
         showToast('This PIN is already assigned to another employee', 'error'); return;
-      }       const emp = staffStore.addEmployee({
-         name, role, pin,
-         payType, payRate: Number(wage), hourlyWage: Number(wage),
-         email, phone, dateOfBirth: dob, address, startDate,
-         emergencyContactName: emergencyName, emergencyContactPhone: emergencyPhone,
-         workspace_id: workspaceId,
-         is_cash_manager: isCashManager,
-       });
+      } const emp = staffStore.addEmployee({
+        name, role, pin,
+        payType, payRate: Number(wage), hourlyWage: Number(wage),
+        email, phone, dateOfBirth: dob, address, startDate,
+        emergencyContactName: emergencyName, emergencyContactPhone: emergencyPhone,
+        workspace_id: workspaceId,
+        is_cash_manager: isCashManager,
+      });
       const aiToggle = card.querySelector('#emp-ai-access');
       if (aiToggle && emp && emp.id) {
         staffStore.setStaffPermissionOverride(emp.id, 'Use UJ Assistant', aiToggle.checked, workspaceId);
@@ -3258,34 +3286,34 @@ function bindModalEvents(card, type, data) {
 
     card.querySelector('#edit-employee-form')?.addEventListener('submit', (e) => {
       e.preventDefault();
-      const id = card.querySelector('#edit-emp-id').value;       const name = card.querySelector('#edit-emp-name').value.trim();
-       const role = card.querySelector('#edit-emp-role').value;
-       const pin = card.querySelector('#edit-emp-pin').value.trim();
-       const payType = card.querySelector('#edit-emp-pay-type').value;
-       const wage = card.querySelector('#edit-emp-wage').value;
-       const email = card.querySelector('#edit-emp-email').value.trim();
-       const phone = card.querySelector('#edit-emp-phone').value.trim();
-       const dob = card.querySelector('#edit-emp-dob').value;
-       const address = card.querySelector('#edit-emp-address').value.trim();
-       const startDate = card.querySelector('#edit-emp-start-date').value;
-       const emergencyName = card.querySelector('#edit-emp-emergency-name').value.trim();
-       const emergencyPhone = card.querySelector('#edit-emp-emergency-phone').value.trim();
- 
-       // Get workspace assignment from the dropdown value.
-       const workspaceId = card.querySelector('#edit-emp-workspace')?.value || '';        
-       const isCashManager = card.querySelector('#edit-emp-cash-manager')?.checked || false;
-       
-       if (!name) { showToast('Name is required', 'error'); return; }
-        if (pin && (pin.length !== 4 || !/^\d{4}$/.test(pin))) {
-          showToast('PIN must be 4 digits', 'error'); return;
-        }       staffStore.updateEmployee(id, {
-          name, role, pin, payType,
-          payRate: Number(wage), hourlyWage: Number(wage),
-         email, phone, dateOfBirth: dob, address, startDate,
-         emergencyContactName: emergencyName, emergencyContactPhone: emergencyPhone,
-         workspace_id: workspaceId,
-         is_cash_manager: isCashManager,
-       });
+      const id = card.querySelector('#edit-emp-id').value; const name = card.querySelector('#edit-emp-name').value.trim();
+      const role = card.querySelector('#edit-emp-role').value;
+      const pin = card.querySelector('#edit-emp-pin').value.trim();
+      const payType = card.querySelector('#edit-emp-pay-type').value;
+      const wage = card.querySelector('#edit-emp-wage').value;
+      const email = card.querySelector('#edit-emp-email').value.trim();
+      const phone = card.querySelector('#edit-emp-phone').value.trim();
+      const dob = card.querySelector('#edit-emp-dob').value;
+      const address = card.querySelector('#edit-emp-address').value.trim();
+      const startDate = card.querySelector('#edit-emp-start-date').value;
+      const emergencyName = card.querySelector('#edit-emp-emergency-name').value.trim();
+      const emergencyPhone = card.querySelector('#edit-emp-emergency-phone').value.trim();
+
+      // Get workspace assignment from the dropdown value.
+      const workspaceId = card.querySelector('#edit-emp-workspace')?.value || '';
+      const isCashManager = card.querySelector('#edit-emp-cash-manager')?.checked || false;
+
+      if (!name) { showToast('Name is required', 'error'); return; }
+      if (pin && (pin.length !== 4 || !/^\d{4}$/.test(pin))) {
+        showToast('PIN must be 4 digits', 'error'); return;
+      } staffStore.updateEmployee(id, {
+        name, role, pin, payType,
+        payRate: Number(wage), hourlyWage: Number(wage),
+        email, phone, dateOfBirth: dob, address, startDate,
+        emergencyContactName: emergencyName, emergencyContactPhone: emergencyPhone,
+        workspace_id: workspaceId,
+        is_cash_manager: isCashManager,
+      });
       const aiToggle = card.querySelector('#edit-emp-ai-access');
       if (aiToggle) staffStore.setStaffPermissionOverride(id, 'Use UJ Assistant', aiToggle.checked, workspaceId);
       showToast(`${name} updated`, 'success');
@@ -3298,7 +3326,7 @@ function bindModalEvents(card, type, data) {
       const empId = btn.dataset.id;
       const empName = btn.dataset.name;
       btn.disabled = true;
-      
+
       // Update UI for local ZKTeco middleware
       const originalHTML = btn.innerHTML;
       btn.innerHTML = '<span class="material-symbols-outlined" style="animation: spin 1s linear infinite;">fingerprint</span> Scanning — place and lift finger 3 times on scanner...';
@@ -3459,13 +3487,13 @@ function bindModalEvents(card, type, data) {
 
       const offDaysRaw = parseInt(card.querySelector('#roster-off-days')?.value, 10);
       const targetOffDays = isNaN(offDaysRaw) ? 2 : Math.max(0, Math.min(6, offDaysRaw));
-      
+
       // Persist the selected off-days setting
       staffStore.setRosterTargetOffDays(targetOffDays);
 
       const maxHoursRaw = parseInt(card.querySelector('#roster-max-hours')?.value, 10);
       const targetMaxHours = isNaN(maxHoursRaw) ? 40 : Math.max(1, Math.min(168, maxHoursRaw));
-      
+
       // Persist the selected weekly max hours setting
       staffStore.setRosterTargetMaxHours(targetMaxHours);
 
@@ -3497,25 +3525,25 @@ function bindModalEvents(card, type, data) {
       const empId = card.querySelector('#edit-salary-emp-id').value;
       const periodId = card.querySelector('#edit-salary-period').value;
       const autoDed = Number(card.querySelector('#edit-salary-autoded').value);
-      
+
       const payType = card.querySelector('#edit-salary-paytype').value;
       const payRate = Number(card.querySelector('#edit-salary-payrate').value);
       const expectedHours = Number(card.querySelector('#edit-salary-hours').value);
       const appliedDed = Number(card.querySelector('#edit-salary-deduction').value);
-      
+
       // Update employee properties
       staffStore.updateEmployee(empId, { payType, payRate, expectedHours, hourlyWage: payRate });
-      
+
       // Update or clear deduction override
       if (Math.abs(appliedDed - autoDed) < 0.01) {
         staffStore.setSalaryAdjustment(periodId, empId, null); // Clear override if matches auto
       } else {
         staffStore.setSalaryAdjustment(periodId, empId, appliedDed);
       }
-      
+
       showToast('Salary setup saved successfully', 'success');
       closeModal();
-      
+
       // Rerender salary view immediately
       const container = document.getElementById('staff-view-container');
       if (container) renderSalary(container);

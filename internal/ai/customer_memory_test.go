@@ -581,3 +581,50 @@ func TestCustomerMemory_SavedDeliveryAddress_NeverConcealed(t *testing.T) {
 		t.Errorf("expected order Q2T945 table_label to be healed to physical address, got: %s", healedLabel)
 	}
 }
+
+func TestFormatPersonalizationContext_FirstTimeGuestAndNoSavedAddress(t *testing.T) {
+	db := newTestMemoryDB(t)
+	defer db.Close()
+
+	// Case 1: Completely unknown brand-new contact (prof == nil)
+	ctxUnknown := FormatPersonalizationContext(db, "2348000009991", "Hello", nil)
+	if !strings.Contains(ctxUnknown, "Welcome to UJ Kitchen and Bar today!") {
+		t.Errorf("expected first-time greeting for unknown guest, got:\n%s", ctxUnknown)
+	}
+	if !strings.Contains(ctxUnknown, "NO SAVED DELIVERY ADDRESS ON FILE") {
+		t.Errorf("expected NO SAVED DELIVERY ADDRESS guard for unknown guest, got:\n%s", ctxUnknown)
+	}
+	if strings.Contains(ctxUnknown, "READ OUT SAVED DELIVERY ADDRESS") {
+		t.Errorf("did not expect saved address readout prompt for unknown guest, got:\n%s", ctxUnknown)
+	}
+	if strings.Contains(ctxUnknown, "the usual") || strings.Contains(ctxUnknown, "'The usual?'") {
+		t.Errorf("did not expect 'The usual?' prompt for first-time guest, got:\n%s", ctxUnknown)
+	}
+
+	// Case 2: Contact whose WhatsApp PushName populated CustomerName, but OrderCount == 0 and no saved address
+	phone := "2348000009992"
+	_, err := db.RawDB().Exec(`
+		INSERT INTO ai_conversations (phone, customer_name, handling_state, updated_at)
+		VALUES (?, 'Chinedu', 'AI_HANDLING', unixepoch())`, phone)
+	if err != nil {
+		t.Fatalf("failed to seed ai_conversations: %v", err)
+	}
+	_ = RefreshCustomerProfile(db, phone)
+
+	ctxFirstName := FormatPersonalizationContext(db, phone, "Hi, I want to order", nil)
+	if !strings.Contains(ctxFirstName, "Hello Chinedu, welcome to UJ Kitchen and Bar today!") {
+		t.Errorf("expected personalized first-time greeting for Chinedu, got:\n%s", ctxFirstName)
+	}
+	if strings.Contains(ctxFirstName, "Welcome back, Chinedu") {
+		t.Errorf("must NOT tell first-time guest 'Welcome back, Chinedu', got:\n%s", ctxFirstName)
+	}
+	if !strings.Contains(ctxFirstName, "NO SAVED DELIVERY ADDRESS ON FILE") {
+		t.Errorf("expected NO SAVED DELIVERY ADDRESS guard when no address saved, got:\n%s", ctxFirstName)
+	}
+	if strings.Contains(ctxFirstName, "Shall we deliver to your saved address") {
+		t.Errorf("must NOT prompt to ask about saved delivery address when none exists, got:\n%s", ctxFirstName)
+	}
+	if !strings.Contains(ctxFirstName, "Dine-in") || !strings.Contains(ctxFirstName, "Delivery") {
+		t.Errorf("expected concise service options for first-time guest, got:\n%s", ctxFirstName)
+	}
+}

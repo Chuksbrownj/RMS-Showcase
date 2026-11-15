@@ -49,8 +49,8 @@ window.posStore = posStore; // Expose globally for notification listeners
 import { kdsStore } from './kdsStore.js';
 window.kdsStore = kdsStore;
 import { transactionStore } from './transactionStore.js';
-import { addItemToActiveCart, setGridSearch } from './screens/pos.js?v=20261108_3';
-import { staffStore } from './staffStore.js?v=20261012_2';
+import { addItemToActiveCart, setGridSearch } from './screens/pos.js';
+import { staffStore } from './staffStore.js';
 import { showConfirm } from './utils/confirm.js';
 import { formatCurrency } from './formatCurrency.js';
 import { setupGlobalErrorBoundary } from './errorBoundary.js';
@@ -71,22 +71,31 @@ window.navigate = navigate;
 
 
 // Screens
-import { mountLogin } from './screens/login.js?v=20261012_2';
-import { mountPos } from './screens/pos.js?v=20261108_3';
-import { mountKds } from './screens/kds.js?v=20261108_3';
+import { mountLogin } from './screens/login.js';
+import { mountPos } from './screens/pos.js';
+import { mountKds } from './screens/kds.js';
 import { mountCfd } from './screens/cfd.js';
-import { mountDashboard } from './screens/dashboard.js?v=20261108_3';
-import { mountInventory } from './screens/inventory.js?v=20261108_3';
-import { mountStaff } from './screens/staff.js?v=20261012_2';
-import { mountTables } from './screens/tables.js?v=20261011_3';
-import { mountSettings, openSettingsTab } from './screens/settings.js?v=20261020_1';
-import { mountTransactions } from './screens/transactions.js?v=20261108_3';
+import { mountDashboard } from './screens/dashboard.js';
+import { mountInventory } from './screens/inventory.js';
+import { mountStaff } from './screens/staff.js';
+import { mountTables } from './screens/tables.js';
+import { mountSettings, openSettingsTab } from './screens/settings.js';
+import { mountTransactions } from './screens/transactions.js';
 import { mountSuperAdminDashboard } from './screens/superadmin-dashboard.js';
-import { mountAiAssistant } from './screens/ai_assistant.js?v=20261108_4';
+import { mountAiAssistant } from './screens/ai_assistant.js';
 // Components
 import { mountWorkspaceSelector } from './components/workspaceSelector.js';
 
 /* ── Bootstrap ──────────────────────────────────────────────────────────── */
+
+// One-time migration: clear any stale desktop Ctrl +/- text scale so only touch pinch sets --ui-font-scale.
+try {
+  if (!localStorage.getItem('rms_pinch_only_v1')) {
+    localStorage.removeItem('rms_ui_font_scale');
+    document.documentElement.style.removeProperty('--ui-font-scale');
+    localStorage.setItem('rms_pinch_only_v1', '1');
+  }
+} catch (_) {}
 
 // Initialize error boundary before anything else
 setupGlobalErrorBoundary();
@@ -95,8 +104,8 @@ export async function bootstrapApp() {
   const token = getToken(); // Retrieve from localStorage
 
   if (!token || !isAuthenticated()) {
-    console.log("No valid session found on boot. Syncing public roster for login screen...");
-    await staffStore.syncPublicRoster().catch(() => { });
+    // Sync public roster in background so the login screen renders instantaneously
+    staffStore.syncPublicRoster().catch(() => { });
     return;
   }
 
@@ -120,8 +129,8 @@ export async function bootstrapApp() {
     initRealtime();
     updateGlobalUI();
 
-    // Tier 2: Deferred non-blocking background hydration (idle time)
-    const deferSync = window.requestIdleCallback || ((cb) => setTimeout(cb, 400));
+    // Tier 2: Deferred non-blocking background hydration
+    const deferSync = window.requestIdleCallback || ((cb) => setTimeout(cb, 100));
     deferSync(() => {
       auditLogStore.syncFromBackend().catch(err => console.warn('auditLogStore sync failed', err));
       biometricStore.syncFromBackend().catch(err => console.warn('biometricStore sync failed', err));
@@ -133,6 +142,8 @@ export async function bootstrapApp() {
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
+  if (window.__rmsMainDomLoadedBound) return;
+  window.__rmsMainDomLoadedBound = true;
   const loadingOverlay = document.getElementById('loading-overlay');
   if (loadingOverlay) loadingOverlay.style.display = 'flex';
 
@@ -966,28 +977,55 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Preference persisted in localStorage across sessions.
   (function initPinchUIResize() {
     const SCALE_KEY    = 'rms_ui_font_scale';
-    const MIN_SCALE    = 0.70;
+    const MIN_SCALE    = 0.55;
     const MAX_SCALE    = 1.60;
     const DEFAULT_SCALE = 1.0;
     // Dead-zone: ignore tiny accidental pinches under this pixel distance change
-    const DEADZONE_PX  = 8;
+    const DEADZONE_PX  = 4;
+
+    function readPersistedScale() {
+      const candidates = [];
+      try { candidates.push(safeGetStorage(SCALE_KEY)); } catch (_) {}
+      try { candidates.push(localStorage.getItem(SCALE_KEY)); } catch (_) {}
+      try { candidates.push(sessionStorage.getItem(SCALE_KEY)); } catch (_) {}
+      for (const raw of candidates) {
+        if (raw === null || raw === undefined || raw === '') continue;
+        const parsed = parseFloat(raw);
+        if (!isNaN(parsed) && parsed >= MIN_SCALE && parsed <= MAX_SCALE) {
+          return parsed;
+        }
+      }
+      return DEFAULT_SCALE;
+    }
 
     // --- Restore persisted scale on boot ---
-    let currentScale = DEFAULT_SCALE;
-    try {
-      const saved = parseFloat(localStorage.getItem(SCALE_KEY));
-      if (!isNaN(saved) && saved >= MIN_SCALE && saved <= MAX_SCALE) {
-        currentScale = saved;
-      }
-    } catch (_) {}
+    let currentScale = readPersistedScale();
     document.documentElement.style.setProperty('--ui-font-scale', currentScale.toFixed(4));
+
+    if (window.__rmsPinchResizeBound) return;
+    window.__rmsPinchResizeBound = true;
 
     let pinchStartDist  = 0;
     let pinchStartScale = currentScale;
     let isPinching      = false;
-    let pinchDebounce   = null;
+    let gestureActive   = false;
+    let gestureStartScale = currentScale;
     let toastDebounce   = null;
     let lastToastedPct  = -1;
+    let lastTouchSaveAt = 0;
+
+    // Triple-tap (touch) & triple-click (pointer/mouse) state to reset zoom to 100%
+    let activeSingleTouch = null;
+    let touchTapCount = 0;
+    let lastTouchTapAt = 0;
+    let touchTapOriginX = 0;
+    let touchTapOriginY = 0;
+    let ignoreMouseClicksUntil = 0;
+
+    let mouseClickCount = 0;
+    let lastMouseClickAt = 0;
+    let mouseClickOriginX = 0;
+    let mouseClickOriginY = 0;
 
     function getTouchDist(touches) {
       const dx = touches[0].clientX - touches[1].clientX;
@@ -995,13 +1033,43 @@ document.addEventListener('DOMContentLoaded', async () => {
       return Math.sqrt(dx * dx + dy * dy);
     }
 
-    function applyScale(scale) {
-      currentScale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, scale));
-      document.documentElement.style.setProperty('--ui-font-scale', currentScale.toFixed(4));
+    function saveScale() {
+      const serialized = currentScale.toFixed(4);
+      try { safeSetStorage(SCALE_KEY, serialized); } catch (_) {}
+      try { localStorage.setItem(SCALE_KEY, serialized); } catch (_) {}
+      try { sessionStorage.setItem(SCALE_KEY, serialized); } catch (_) {}
     }
 
-    function saveScale() {
-      try { localStorage.setItem(SCALE_KEY, String(currentScale)); } catch (_) {}
+    function applyScale(scale, persistNow = false) {
+      currentScale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, scale));
+      document.documentElement.style.setProperty('--ui-font-scale', currentScale.toFixed(4));
+      if (persistNow) {
+        saveScale();
+      }
+    }
+
+    function isExcludedFromTripleReset(target) {
+      if (!target || typeof target.closest !== 'function') return false;
+      return !!target.closest(
+        'input, textarea, select, [contenteditable="true"], .keypad-btn, .qty-counter, .qty-counter__btn, .pos-inc-btn, .pos-dec-btn'
+      );
+    }
+
+    function resetToDefaultViewSize() {
+      const prevPct = Math.round(currentScale * 100);
+      clearTimeout(toastDebounce);
+      applyScale(DEFAULT_SCALE, true);
+      lastToastedPct = 100;
+      if (typeof window.showToast === 'function') {
+        window.showToast(
+          prevPct === 100 ? 'UI Size: Default (100%)' : 'UI Size reset to default (100%)',
+          'success',
+          1400
+        );
+      }
+      try {
+        if (window.scrollX !== 0) window.scrollTo({ left: 0, behavior: 'auto' });
+      } catch (_) {}
     }
 
     function showSizeToast() {
@@ -1019,9 +1087,28 @@ document.addEventListener('DOMContentLoaded', async () => {
       }, 120);
     }
 
+    // Ensure persisted immediately even if bootstrapped from one storage mirror
+    saveScale();
+
     document.addEventListener('touchstart', (e) => {
+      if (document.getElementById('ai-receipt-lightbox')) return;
+
+      if (e.touches.length === 1) {
+        activeSingleTouch = {
+          x: e.touches[0].clientX,
+          y: e.touches[0].clientY,
+          time: Date.now(),
+          target: e.target,
+        };
+      } else {
+        activeSingleTouch = null;
+        touchTapCount = 0;
+      }
+
       if (e.touches.length === 2) {
+        if (e.cancelable) e.preventDefault();
         isPinching = true;
+        gestureActive = false;
         pinchStartDist  = getTouchDist(e.touches);
         pinchStartScale = currentScale;
 
@@ -1034,9 +1121,33 @@ document.addEventListener('DOMContentLoaded', async () => {
         candidateTouchStartY = 0;
         candidateTouchTarget = null;
       }
-    }, { passive: true });
+    }, { capture: true, passive: false });
 
     document.addEventListener('touchmove', (e) => {
+      if (document.getElementById('ai-receipt-lightbox')) return;
+
+      if (activeSingleTouch && e.touches.length === 1) {
+        const dx = e.touches[0].clientX - activeSingleTouch.x;
+        const dy = e.touches[0].clientY - activeSingleTouch.y;
+        if (Math.hypot(dx, dy) > 24) {
+          activeSingleTouch = null;
+        }
+      }
+
+      if (e.touches.length === 2 && !isPinching) {
+        isPinching = true;
+        gestureActive = false;
+        pinchStartDist  = getTouchDist(e.touches);
+        pinchStartScale = currentScale;
+        activeSingleTouch = null;
+        touchTapCount = 0;
+        if (isDragging) {
+          isDragging = false;
+          dragStartY = 0;
+          resetPtrVisuals();
+        }
+      }
+
       if (!isPinching || e.touches.length !== 2) return;
       if (e.cancelable) e.preventDefault(); // block native browser zoom
 
@@ -1047,35 +1158,143 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (Math.abs(dist - pinchStartDist) < DEADZONE_PX) return;
 
       const ratio = dist / pinchStartDist;
-      applyScale(pinchStartScale * ratio);
+      const now = Date.now();
+      const shouldPersist = (now - lastTouchSaveAt) >= 80;
+      if (shouldPersist) lastTouchSaveAt = now;
+      applyScale(pinchStartScale * ratio, shouldPersist);
       showSizeToast();
-    }, { passive: false });
+    }, { capture: true, passive: false });
 
     document.addEventListener('touchend', (e) => {
+      if (document.getElementById('ai-receipt-lightbox')) return;
+
       if (isPinching && e.touches.length < 2) {
         isPinching = false;
         pinchStartDist = 0;
-        clearTimeout(pinchDebounce);
-        pinchDebounce = setTimeout(saveScale, 300);
+        saveScale();
+        activeSingleTouch = null;
+        touchTapCount = 0;
+        return;
       }
-    }, { passive: true });
+
+      if (activeSingleTouch && e.touches.length === 0 && e.changedTouches && e.changedTouches.length === 1) {
+        const t = e.changedTouches[0];
+        const now = Date.now();
+        ignoreMouseClicksUntil = now + 700;
+        const moveDist = Math.hypot(t.clientX - activeSingleTouch.x, t.clientY - activeSingleTouch.y);
+        const tapDuration = now - activeSingleTouch.time;
+        const tapTarget = activeSingleTouch.target || e.target;
+        activeSingleTouch = null;
+
+        if (moveDist <= 24 && tapDuration <= 350 && !isExcludedFromTripleReset(tapTarget)) {
+          const withinTime = (now - lastTouchTapAt) <= 450;
+          const withinRadius = Math.hypot(t.clientX - touchTapOriginX, t.clientY - touchTapOriginY) <= 48;
+          if (withinTime && withinRadius) {
+            touchTapCount += 1;
+          } else {
+            touchTapCount = 1;
+            touchTapOriginX = t.clientX;
+            touchTapOriginY = t.clientY;
+          }
+          lastTouchTapAt = now;
+          if (touchTapCount >= 3) {
+            touchTapCount = 0;
+            lastTouchTapAt = 0;
+            resetToDefaultViewSize();
+          }
+        } else {
+          touchTapCount = 0;
+        }
+      }
+    }, { capture: true, passive: true });
 
     document.addEventListener('touchcancel', () => {
+      activeSingleTouch = null;
+      touchTapCount = 0;
       if (isPinching) {
         isPinching = false;
         pinchStartDist = 0;
-        clearTimeout(pinchDebounce);
-        pinchDebounce = setTimeout(saveScale, 300);
+        saveScale();
       }
-    }, { passive: true });
+    }, { capture: true, passive: true });
 
-    // Expose globally â€” callable from Settings to reset to default
-    window.__resetUiSize = function() {
-      applyScale(DEFAULT_SCALE);
-      saveScale();
-      if (typeof window.showToast === 'function') {
-        window.showToast('UI Size reset to default (100%)', 'success', 1500);
+    // Prevent native iOS/iPadOS Safari pinch zoom so layout reflows with equal card widths
+    document.addEventListener('gesturestart', (e) => {
+      if (document.getElementById('ai-receipt-lightbox')) return;
+      if (e.cancelable) e.preventDefault();
+      if (!isPinching) {
+        gestureActive = true;
+        gestureStartScale = currentScale;
       }
+    }, { passive: false });
+
+    document.addEventListener('gesturechange', (e) => {
+      if (document.getElementById('ai-receipt-lightbox')) return;
+      if (e.cancelable) e.preventDefault();
+      if (gestureActive && !isPinching && typeof e.scale === 'number' && e.scale > 0) {
+        applyScale(gestureStartScale * e.scale, false);
+        showSizeToast();
+      }
+    }, { passive: false });
+
+    document.addEventListener('gestureend', (e) => {
+      if (e.cancelable) e.preventDefault();
+      if (gestureActive) {
+        gestureActive = false;
+        saveScale();
+      }
+    }, { passive: false });
+
+    // Triple-click with mouse/trackpad returns UI to default view size
+    document.addEventListener('click', (e) => {
+      const now = Date.now();
+      if (now < ignoreMouseClicksUntil || e.pointerType === 'touch') return;
+      if (isExcludedFromTripleReset(e.target)) {
+        mouseClickCount = 0;
+        return;
+      }
+      if (e.detail >= 3) {
+        mouseClickCount = 0;
+        lastMouseClickAt = 0;
+        resetToDefaultViewSize();
+        return;
+      }
+      const withinTime = (now - lastMouseClickAt) <= 450;
+      const withinRadius = Math.hypot(e.clientX - mouseClickOriginX, e.clientY - mouseClickOriginY) <= 32;
+      if (withinTime && withinRadius) {
+        mouseClickCount += 1;
+      } else {
+        mouseClickCount = 1;
+        mouseClickOriginX = e.clientX;
+        mouseClickOriginY = e.clientY;
+      }
+      lastMouseClickAt = now;
+      if (mouseClickCount >= 3) {
+        mouseClickCount = 0;
+        lastMouseClickAt = 0;
+        resetToDefaultViewSize();
+      }
+    }, true);
+
+    // Keyboard Ctrl/Cmd +/- and Ctrl/Cmd + Wheel are left to native WebView2/browser zoom
+    // so the whole window/modal scales naturally, while 2-finger pinch scales text & icons only.
+
+    // Guarantee durability across browser reload, tab close, or APK pause
+    window.addEventListener('pagehide', saveScale);
+    window.addEventListener('beforeunload', saveScale);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') saveScale();
+    });
+
+    // Expose globally — callable from Settings or scripts
+    window.__setUiSize = function(scale) {
+      const n = parseFloat(scale);
+      if (isNaN(n)) return currentScale;
+      applyScale(n, true);
+      return currentScale;
+    };
+    window.__resetUiSize = function() {
+      resetToDefaultViewSize();
     };
     window.__resetUiFontScale = window.__resetUiSize; // backward compat alias
     window.__getUiFontScale   = function() { return currentScale; };
@@ -1146,8 +1365,15 @@ document.addEventListener('DOMContentLoaded', async () => {
   }, { passive: false });
 
 
-  // 4. Hydrate App State in background so screens can mount immediately (and show skeletons)
-  window.__appStatus = 'LOADING';
+  // 4. Hydrate App State in background so cached screens and login render instantaneously
+  const hasBootCache = !isAuthenticated() || !!(
+    safeGetStorage('rms_settings') ||
+    safeGetStorage('rms_inventory_items') ||
+    safeGetStorage('rms_staff') ||
+    safeGetStorage('rms_tables') ||
+    safeGetStorage('rms_transactions')
+  );
+  window.__appStatus = hasBootCache ? 'SUCCESS' : 'LOADING';
   window.__appError = null;
   
   const skeletonEl = document.getElementById('app-skeleton');
@@ -1158,17 +1384,28 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (retryBtn) {
     retryBtn.addEventListener('click', () => window.location.reload());
   }
-  
-  const handleAppReady = () => {
+
+  const revealShellNow = () => {
     window.__appStatus = 'SUCCESS';
     if (skeletonEl) skeletonEl.style.display = 'none';
     if (errorEl) errorEl.style.display = 'none';
     if (shellEl) {
       shellEl.style.display = '';
-      // Small delay to allow browser to paint display before fading in
-      setTimeout(() => shellEl.style.opacity = '1', 50);
+      shellEl.style.opacity = '1';
     }
+  };
+
+  if (hasBootCache) {
+    revealShellNow();
     window.dispatchEvent(new Event('rms:app-hydrated'));
+  }
+
+  const handleAppReady = () => {
+    const wasReady = window.__appStatus === 'SUCCESS';
+    revealShellNow();
+    if (!wasReady) {
+      window.dispatchEvent(new Event('rms:app-hydrated'));
+    }
 
     if (typeof notificationStore !== 'undefined' && notificationStore.hydrateLocalNotifications) {
       notificationStore.hydrateLocalNotifications();
@@ -1177,6 +1414,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   };
 
   const handleAppError = (err) => {
+    if (window.__appStatus === 'SUCCESS') return;
     window.__appStatus = 'ERROR';
     window.__appError = err;
     if (skeletonEl) skeletonEl.style.display = 'none';
@@ -1596,6 +1834,9 @@ window.updateNotificationUI = updateNotificationUI;
 /* ── Global UI State ────────────────────────────────────────────────────── */
 
 function bindGlobalEvents() {
+  if (window.__rmsGlobalEventsBound) return;
+  window.__rmsGlobalEventsBound = true;
+
   // Theme Toggle Button
   const themeBtn = document.getElementById('theme-toggle-btn');
   let lastThemeToggle = 0;
@@ -2032,7 +2273,18 @@ function bindGlobalEvents() {
     bellBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      const isOpen = notifDropdown.style.display === 'block';
+      const isOpen = window.getComputedStyle(notifDropdown).display !== 'none';
+      const moreMenu = document.getElementById('mobile-header-more-dropdown');
+      const moreBtnEl = document.getElementById('mobile-header-more-btn');
+      if (moreMenu) moreMenu.style.display = 'none';
+      if (moreBtnEl) moreBtnEl.setAttribute('aria-expanded', 'false');
+      const wsMenu = document.getElementById('mobile-ws-dropdown');
+      const wsBtnEl = document.getElementById('mobile-ws-btn');
+      if (wsMenu) wsMenu.style.display = 'none';
+      if (wsBtnEl) wsBtnEl.setAttribute('aria-expanded', 'false');
+      const printerPop = document.getElementById('header-printer-popover');
+      if (printerPop) printerPop.style.display = 'none';
+
       notifDropdown.style.display = isOpen ? 'none' : 'block';
       if (!isOpen && typeof window.updateNotificationUI === 'function') {
         window.updateNotificationUI();
@@ -2045,6 +2297,128 @@ function bindGlobalEvents() {
       }
     });
   }
+
+  // Mobile Header Overflow Menu & Mobile Search Drawer
+  const mobileMoreWrap = document.getElementById('mobile-header-more-wrap');
+  const mobileMoreBtn = document.getElementById('mobile-header-more-btn');
+  const mobileMoreDropdown = document.getElementById('mobile-header-more-dropdown');
+  const topHeader = document.getElementById('top-header');
+  const mobileSearchCloseBtn = document.getElementById('mobile-search-close-btn');
+
+  const closeMobileHeaderMore = () => {
+    if (mobileMoreDropdown) mobileMoreDropdown.style.display = 'none';
+    if (mobileMoreBtn) mobileMoreBtn.setAttribute('aria-expanded', 'false');
+  };
+
+  if (mobileMoreBtn && mobileMoreDropdown) {
+    mobileMoreBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const currentDisplay = window.getComputedStyle(mobileMoreDropdown).display;
+      const willOpen = currentDisplay === 'none';
+      const wsMenu = document.getElementById('mobile-ws-dropdown');
+      if (wsMenu) wsMenu.style.display = 'none';
+      if (notifDropdown) notifDropdown.style.display = 'none';
+      const printerPop = document.getElementById('header-printer-popover');
+      if (printerPop) printerPop.style.display = 'none';
+
+      // Sync live offline indicator + theme label
+      const offlineInd = document.getElementById('offline-indicator');
+      const mobOffline = document.getElementById('mobile-menu-offline-badge');
+      if (mobOffline && offlineInd) {
+        mobOffline.style.display = offlineInd.style.display !== 'none' ? 'inline-block' : 'none';
+      }
+      const mobThemeLabel = document.getElementById('mobile-menu-theme-label');
+      const mobThemeIcon = document.getElementById('mobile-menu-theme-icon');
+      if (mobThemeLabel && mobThemeIcon) {
+        const isLight = document.documentElement.classList.contains('light') || document.documentElement.dataset.theme === 'light';
+        mobThemeIcon.textContent = isLight ? 'dark_mode' : 'light_mode';
+        mobThemeLabel.textContent = isLight ? 'Switch to Dark Mode' : 'Switch to Light Mode';
+      }
+
+      // Hide Search entry if user lacks search permission
+      const mobSearchBtn = document.getElementById('mobile-menu-search-btn');
+      const searchBox = document.querySelector('.top-header__search');
+      if (mobSearchBtn && searchBox) {
+        mobSearchBtn.style.display = searchBox.style.display === 'none' ? 'none' : 'flex';
+      }
+
+      mobileMoreDropdown.style.display = willOpen ? 'flex' : 'none';
+      mobileMoreBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+    });
+
+    document.addEventListener('click', (e) => {
+      if (mobileMoreWrap && !mobileMoreWrap.contains(e.target)) {
+        closeMobileHeaderMore();
+      }
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        closeMobileHeaderMore();
+        if (topHeader) topHeader.classList.remove('top-header--mobile-search');
+      }
+    });
+  }
+
+  document.getElementById('mobile-header-search-btn')?.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    closeMobileHeaderMore();
+    const wsMenu = document.getElementById('mobile-ws-dropdown');
+    if (wsMenu) wsMenu.style.display = 'none';
+    if (notifDropdown) notifDropdown.style.display = 'none';
+    const printerPop = document.getElementById('header-printer-popover');
+    if (printerPop) printerPop.style.display = 'none';
+    if (topHeader && searchInput) {
+      const willOpen = !topHeader.classList.contains('top-header--mobile-search');
+      topHeader.classList.toggle('top-header--mobile-search', willOpen);
+      if (willOpen) {
+        setTimeout(() => searchInput.focus(), 40);
+      } else if (searchDropdown) {
+        searchDropdown.style.display = 'none';
+      }
+    }
+  });
+  document.getElementById('mobile-menu-search-btn')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    closeMobileHeaderMore();
+    if (topHeader && searchInput) {
+      topHeader.classList.add('top-header--mobile-search');
+      setTimeout(() => searchInput.focus(), 40);
+    }
+  });
+  mobileSearchCloseBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (topHeader) topHeader.classList.remove('top-header--mobile-search');
+    if (searchDropdown) searchDropdown.style.display = 'none';
+  });
+  document.getElementById('mobile-menu-refresh-btn')?.addEventListener('click', () => {
+    closeMobileHeaderMore();
+    document.getElementById('global-refresh-btn')?.click();
+  });
+  document.getElementById('mobile-menu-theme-btn')?.addEventListener('click', () => {
+    closeMobileHeaderMore();
+    themeBtn?.click();
+  });
+  document.getElementById('mobile-menu-printer-btn')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    closeMobileHeaderMore();
+    const popover = document.getElementById('header-printer-popover');
+    if (popover) {
+      const isVisible = popover.style.display === 'block';
+      popover.style.display = isVisible ? 'none' : 'block';
+      if (!isVisible) updatePrinterStatus();
+    }
+  });
+  document.getElementById('mobile-menu-timeclock-btn')?.addEventListener('click', () => {
+    closeMobileHeaderMore();
+    document.getElementById('header-timeclock-btn')?.click();
+  });
+  document.getElementById('mobile-menu-logout-btn')?.addEventListener('click', () => {
+    closeMobileHeaderMore();
+    if (logoutBtn) logoutBtn.click();
+    else if (mobileLogoutBtn) mobileLogoutBtn.click();
+  });
 }
 
 /* ── Sidebar Permission Map ──────────────────────────────────────────────── */
@@ -2107,10 +2481,14 @@ function updateSidebarPermissions() {
 
   // 5. Header Search Bar (hide if user cannot order or manage inventory)
   const searchContainer = document.querySelector('.top-header__search');
+  const mobHeaderSearchBtn = document.getElementById('mobile-header-search-btn');
+  const canSearch = staffStore.hasPermission(userRole, 'Enter Orders') ||
+    staffStore.hasPermission(userRole, 'Manage Inventory');
   if (searchContainer) {
-    const canSearch = staffStore.hasPermission(userRole, 'Enter Orders') ||
-      staffStore.hasPermission(userRole, 'Manage Inventory');
     searchContainer.style.display = canSearch ? '' : 'none';
+  }
+  if (mobHeaderSearchBtn) {
+    mobHeaderSearchBtn.classList.toggle('is-hidden-perm', !canSearch);
   }
 }
 
@@ -2130,6 +2508,7 @@ function updateGlobalUI() {
 
   // Hide shell elements for Login and CFD
   if (!isAuth || hash === 'cfd' || isCfdMode) {
+    document.body.classList.toggle('rms-login-active', !isAuth && hash !== 'cfd' && !isCfdMode);
     if (sidebar) sidebar.style.display = 'none';
     if (header) {
       header.style.display = 'none';
@@ -2167,6 +2546,8 @@ function updateGlobalUI() {
   if (document.body) document.body.style.overflow = '';
   if (document.documentElement) document.documentElement.style.overflow = '';
 
+  document.body.classList.remove('rms-login-active');
+
   // Show shell for POS, KDS, Dashboard
   if (sidebar) sidebar.style.display = 'flex';
   if (header) {
@@ -2192,8 +2573,17 @@ function updateGlobalUI() {
     const greeting = getGreeting();
     const headerUserName = document.getElementById('header-user-name');
     if (headerUserName) headerUserName.textContent = `${greeting}, ${userName}`;
+    const mobUserName = document.getElementById('mobile-menu-user-name');
+    if (mobUserName) mobUserName.textContent = `${greeting}, ${userName}`;
     const roleEl = document.getElementById('header-user-role');
     if (roleEl) roleEl.style.display = 'none';
+  }
+  const mobThemeLabel = document.getElementById('mobile-menu-theme-label');
+  const mobThemeIcon = document.getElementById('mobile-menu-theme-icon');
+  if (mobThemeLabel && mobThemeIcon) {
+    const isLight = document.documentElement.classList.contains('light') || document.documentElement.dataset.theme === 'light';
+    mobThemeIcon.textContent = isLight ? 'dark_mode' : 'light_mode';
+    mobThemeLabel.textContent = isLight ? 'Switch to Dark Mode' : 'Switch to Light Mode';
   }
 
   // Mount workspace selector for global users
@@ -2216,11 +2606,12 @@ function updateGlobalUI() {
 }
 
 function updateClock() {
+  const d = new Date();
+  const timeStr = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
   const el = document.getElementById('header-clock');
-  if (el) {
-    const d = new Date();
-    el.textContent = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
-  }
+  if (el) el.textContent = timeStr;
+  const mobClock = document.getElementById('mobile-menu-clock');
+  if (mobClock) mobClock.textContent = timeStr;
 }
 window.updateGlobalUI = updateGlobalUI;
 
@@ -2364,22 +2755,32 @@ async function _performUpdatePrinterStatus() {
       headerLabel.style.display = 'none';
     }
 
-    if (headerDot) {
+    const mobPrinterDot = document.getElementById('mobile-menu-printer-dot');
+    const applyDot = (dot) => {
+      if (!dot) return;
       if (finalStatus === 'offline') {
-        headerDot.style.background = '#EF4444';
-        headerDot.style.boxShadow = '0 0 8px rgba(239, 68, 68, 0.8)';
-        headerDot.style.animation = 'pulse 1.4s infinite';
-        if (headerBtn) headerBtn.title = 'Printer offline or disconnected (Click for status & test prints)';
+        dot.style.background = '#EF4444';
+        dot.style.boxShadow = '0 0 8px rgba(239, 68, 68, 0.8)';
+        dot.style.animation = 'pulse 1.4s infinite';
       } else if (finalStatus === 'queue_active') {
-        headerDot.style.background = '#F59E0B';
-        headerDot.style.boxShadow = '0 0 8px rgba(245, 158, 11, 0.8)';
-        headerDot.style.animation = 'pulse 1.8s infinite';
-        if (headerBtn) headerBtn.title = pendingJobs > 0 ? `${pendingJobs} print job(s) pending in queue` : 'Printer transmitting...';
+        dot.style.background = '#F59E0B';
+        dot.style.boxShadow = '0 0 8px rgba(245, 158, 11, 0.8)';
+        dot.style.animation = 'pulse 1.8s infinite';
       } else {
-        headerDot.style.background = '#10B981';
-        headerDot.style.boxShadow = '0 0 6px rgba(16, 185, 129, 0.6)';
-        headerDot.style.animation = 'none';
-        if (headerBtn) headerBtn.title = 'Printers online & ready (Click for status & test prints)';
+        dot.style.background = '#10B981';
+        dot.style.boxShadow = '0 0 6px rgba(16, 185, 129, 0.6)';
+        dot.style.animation = 'none';
+      }
+    };
+    applyDot(headerDot);
+    applyDot(mobPrinterDot);
+    if (headerBtn) {
+      if (finalStatus === 'offline') {
+        headerBtn.title = 'Printer offline or disconnected (Click for status & test prints)';
+      } else if (finalStatus === 'queue_active') {
+        headerBtn.title = pendingJobs > 0 ? `${pendingJobs} print job(s) pending in queue` : 'Printer transmitting...';
+      } else {
+        headerBtn.title = 'Printers online & ready (Click for status & test prints)';
       }
     }
 
@@ -2445,7 +2846,6 @@ async function _performUpdatePrinterStatus() {
                   Test
                 </button>
                 <div style="display:inline-flex; align-items:center; gap:4px; padding:2px 7px; border-radius:10px; background:${badgeBg}; color:${textColor}; font-size:10px; font-weight:800;">
-                  <span style="width:6px; height:6px; border-radius:50%; background:${dotColor};"></span>
                   ${statusLabel}
                 </div>
               </div>
@@ -2951,6 +3351,11 @@ function initRealtime() {
 
   ws.on('SYSTEM_NOTIFICATION', (payload) => {
     if (payload) {
+      if (payload.type === 'whatsapp_sync') {
+        window.dispatchEvent(new CustomEvent('rms:whatsapp_message', { detail: payload }));
+        return;
+      }
+
       if (window.notificationStore) {
         window.notificationStore.addRealtimeNotification(payload);
       }
@@ -2970,6 +3375,137 @@ function initRealtime() {
         window.dispatchEvent(new CustomEvent('rms:whatsapp_message', { detail: payload }));
       }
     }
+  });
+
+  // Real-time incoming / updated WhatsApp message channel (bypasses order-only filter)
+  const seenInboundToastIds = new Set();
+  const playWhatsAppIncomingAlert = (isCall = false) => {
+    const soundOn = localStorage.getItem('rms_wa_sound_enabled') !== 'false';
+    const vibrateOn = localStorage.getItem('rms_wa_vibrate_enabled') !== 'false';
+    if (vibrateOn && typeof navigator.vibrate === 'function') {
+      try {
+        navigator.vibrate(isCall ? [280, 120, 280, 120, 280] : [110, 50, 110]);
+      } catch (_) {}
+    }
+    if (!soundOn) return;
+    try {
+      let ctx = null;
+      if (typeof window.getRMSAudioContext === 'function') {
+        ctx = window.getRMSAudioContext();
+      } else {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (AudioCtx) {
+          if (!window.__rmsAudioContext) window.__rmsAudioContext = new AudioCtx();
+          ctx = window.__rmsAudioContext;
+        }
+      }
+      if (!ctx) return;
+      if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+      const now = ctx.currentTime;
+      const notes = isCall ? [587.33, 783.99, 987.77] : [659.25, 880.0];
+      notes.forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = isCall ? 'triangle' : 'sine';
+        osc.frequency.setValueAtTime(freq, now + idx * 0.11);
+        gain.gain.setValueAtTime(0.001, now + idx * 0.11);
+        gain.gain.exponentialRampToValueAtTime(0.18, now + idx * 0.11 + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.11 + 0.16);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + idx * 0.11);
+        osc.stop(now + idx * 0.11 + 0.18);
+      });
+    } catch (_) {}
+  };
+  window.rmsPlayWhatsAppAlert = playWhatsAppIncomingAlert;
+
+  ws.on('WHATSAPP_MESSAGE', (payload) => {
+    if (!payload) return;
+    window.dispatchEvent(new CustomEvent('rms:whatsapp_message', { detail: payload }));
+    const action = payload.action || 'new';
+    const msgId = String(payload.message_id || '');
+    if (action === 'new' && !payload.is_from_me && payload.source_role !== 'system') {
+      if (msgId && seenInboundToastIds.has(msgId)) return;
+      if (msgId) {
+        seenInboundToastIds.add(msgId);
+        if (seenInboundToastIds.size > 200) {
+          const first = seenInboundToastIds.values().next().value;
+          if (first) seenInboundToastIds.delete(first);
+        }
+      }
+      playWhatsAppIncomingAlert(false);
+    }
+  });
+
+  ws.on('WHATSAPP_CALL', (payload) => {
+    if (!payload) return;
+    window.dispatchEvent(new CustomEvent('rms:whatsapp_call', { detail: payload }));
+    const status = String(payload.status || '').toLowerCase();
+    if (status === 'offer' || status === 'ringing') {
+      playWhatsAppIncomingAlert(true);
+      showIncomingCallBanner(payload);
+    } else if (status === 'timeout' || status === 'reject' || status === 'terminate') {
+      removeIncomingCallBanner(payload.call_id);
+    }
+  });
+}
+
+function removeIncomingCallBanner(callId) {
+  const existing = document.getElementById('rms-incoming-wa-call');
+  if (existing && (!callId || existing.dataset.callId === String(callId))) {
+    existing.remove();
+  }
+}
+
+function showIncomingCallBanner(payload) {
+  removeIncomingCallBanner();
+  const callId = String(payload.call_id || '');
+  const callerName = payload.name || payload.display_phone || payload.phone || 'Customer';
+  const realDigits = String(payload.real_phone || payload.display_phone || payload.phone || '').replace(/[^\d+]/g, '');
+  const callKind = payload.is_video ? 'Incoming WhatsApp Video Call' : 'Incoming WhatsApp Voice Call';
+
+  const banner = document.createElement('div');
+  banner.id = 'rms-incoming-wa-call';
+  banner.dataset.callId = callId;
+  banner.style.cssText = 'position:fixed; top:18px; right:18px; z-index:99999; width:min(360px, calc(100vw - 24px)); background:#18181b; border:1px solid #25d366; border-radius:16px; padding:14px 16px; box-shadow:0 20px 50px rgba(0,0,0,0.65); color:#fff; display:flex; flex-direction:column; gap:10px; animation:slideDown 0.2s ease-out;';
+  banner.innerHTML = `
+    <div style="display:flex; align-items:center; gap:10px;">
+      <div style="width:40px; height:40px; border-radius:50%; background:rgba(37,211,102,0.18); color:#25d366; display:flex; align-items:center; justify-content:center; flex-shrink:0;">
+        <span class="material-symbols-outlined">${payload.is_video ? 'videocam' : 'call'}</span>
+      </div>
+      <div style="min-width:0; flex:1;">
+        <div style="font-size:11px; font-weight:700; color:#25d366; text-transform:uppercase; letter-spacing:0.5px;">${callKind}</div>
+        <div style="font-size:15px; font-weight:800; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${String(callerName).replace(/[<>&"]/g, '')}</div>
+        <div style="font-size:12px; color:#a1a1aa;">${String(payload.display_phone || payload.phone || '').replace(/[<>&"]/g, '')}</div>
+      </div>
+      <button type="button" id="wa-call-dismiss" style="background:none; border:none; color:#a1a1aa; cursor:pointer; padding:4px;">✕</button>
+    </div>
+    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+      <button type="button" id="wa-call-decline" style="flex:1; min-width:96px; padding:8px 10px; border-radius:10px; border:none; background:#ef4444; color:#fff; font-weight:700; font-size:12px; cursor:pointer;">Decline</button>
+      ${realDigits ? `<a href="tel:${realDigits}" id="wa-call-tel" style="flex:1; min-width:96px; padding:8px 10px; border-radius:10px; background:#25d366; color:#052e16; font-weight:800; font-size:12px; text-align:center; text-decoration:none;">Call Phone</a>` : ''}
+      <button type="button" id="wa-call-chat" style="padding:8px 10px; border-radius:10px; border:1px solid #3f3f46; background:#27272a; color:#f4f4f5; font-weight:700; font-size:12px; cursor:pointer;">Chat</button>
+    </div>
+  `;
+  document.body.appendChild(banner);
+
+  banner.querySelector('#wa-call-dismiss')?.addEventListener('click', () => banner.remove());
+  banner.querySelector('#wa-call-chat')?.addEventListener('click', () => {
+    banner.remove();
+    if (payload.phone) sessionStorage.setItem('rms_wa_open_phone', String(payload.phone));
+    window.location.hash = '#/ai-assistant';
+  });
+  banner.querySelector('#wa-call-decline')?.addEventListener('click', async () => {
+    try {
+      const { api } = await import('./api.js');
+      await api.post('/ai/calls/reject', {
+        call_id: callId,
+        from: payload.from,
+        phone: payload.phone,
+        auto_reply: "Hi! Sorry we couldn't take your call just now — please send a message here and we'll assist you right away."
+      });
+    } catch (_) {}
+    banner.remove();
   });
 }
 

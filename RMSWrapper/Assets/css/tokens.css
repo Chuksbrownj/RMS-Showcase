@@ -1,4 +1,4 @@
-﻿/* ==========================================================================
+/* ==========================================================================
    Design Tokens — UJ Kitchen & Bar Design System (Light & Dark Support)
    ========================================================================== */
 
@@ -76,6 +76,64 @@
   --shadow-modal:   0 8px 32px rgba(0,0,0,0.6);
   --shadow-gold:    0 4px 14px rgba(255,184,0,0.25);
   --shadow-sidebar: -8px 0 24px rgba(0,0,0,0.5);
+
+  /* --- WhatsApp Hub (Dark Mode) --- */
+  --wa-bg:                  #111b21;
+  --wa-card:                #182229;
+  --wa-surface:             #202c33;
+  --wa-surface-2:           #2a3942;
+  --wa-surface-3:           #3b4a54;
+  --wa-chat-bg:             #0b141a;
+  --wa-chat-dots:           rgba(255, 255, 255, 0.03);
+  --wa-bubble-in:           #202c33;
+  --wa-bubble-out:          #005c4b;
+  --wa-bubble-out-meta:     rgba(233, 237, 239, 0.65);
+  --wa-date-pill-bg:        #182229;
+  --wa-input-bg:            #2a3942;
+  --wa-row-hover:           #202c33;
+  --wa-row-active:          #2a3942;
+  --wa-handover-bg:         rgba(245, 158, 11, 0.10);
+  --wa-amber-bg-strong:     #3a2f22;
+  --wa-accent:              #00a884;
+  --wa-on-accent:           #111b21;
+  --wa-accent-bg-strong:    #173d36;
+  --wa-text:                #e9edef;
+  --wa-text-2:              #8696a0;
+  --wa-text-3:              #d1d7db;
+  --wa-icon:                #8696a0;
+  --wa-divider:             #222d34;
+  --wa-border-soft:         #2a3942;
+  --wa-border:              #3b4a54;
+  --wa-chip-bg:             rgba(255, 255, 255, 0.08);
+  --wa-media-bg:            rgba(0, 0, 0, 0.22);
+  --wa-media-border:        rgba(255, 255, 255, 0.12);
+  --wa-badge-bg:            rgba(17, 27, 33, 0.75);
+  --wa-badge-text:          #e9edef;
+  --wa-tab-badge-active-bg: rgba(0, 0, 0, 0.25);
+  --wa-amber:               #f59e0b;
+  --wa-amber-soft:          #c9a227;
+  --wa-info:                #53bdeb;
+  --wa-blue-text:           #60a5fa;
+  --wa-green-text:          #4ade80;
+  --wa-success-strong:      #10b981;
+  --wa-purple:              #c084fc;
+  --wa-red-text:            #fca5a5;
+  --wa-danger:              #ef4444;
+  --wa-danger-solid:        #ea4335;
+  --wa-danger-bg:           #2a1f24;
+  --wa-danger-border:       #7f1d1d;
+  --wa-panel-shadow:        0 4px 20px rgba(0, 0, 0, 0.3);
+  --wa-float-shadow:        0 4px 14px rgba(0, 0, 0, 0.45);
+  --wa-menu-shadow:         0 8px 24px rgba(0, 0, 0, 0.5);
+  --wa-pill-shadow:         0 1px 2px rgba(0, 0, 0, 0.4);
+  --wa-bubble-shadow:       0 1px 1px rgba(0, 0, 0, 0.25);
+  --wa-scrollbar-thumb:     rgba(255, 255, 255, 0.16);
+  --wa-scrollbar-thumb-hover: rgba(255, 255, 255, 0.28);
+  --wa-search-hit-bg:       rgba(250, 204, 21, 0.32);
+  --wa-search-hit-text:     #fef08a;
+  --wa-resizer-line:        rgba(255, 255, 255, 0.08);
+  --wa-resizer-handle-bg:   rgba(255, 255, 255, 0.24);
+  --wa-resizer-handle-border: rgba(255, 255, 255, 0.12);
 }
 
 [data-theme="light"],
@@ -151,6 +209,64 @@
   --shadow-modal:   0 16px 40px rgba(0,0,0,0.12), 0 4px 12px rgba(0,0,0,0.06);
   --shadow-gold:    0 4px 14px rgba(217,119,6,0.18);
   --shadow-sidebar: 4px 0 20px rgba(0,0,0,0.04);
+
+  /* --- WhatsApp Hub (Light Mode — Authentic WhatsApp Light Theme) --- */
+  --wa-bg:                  #ffffff;
+  --wa-card:                #f8fafc;
+  --wa-surface:             #f0f2f5;
+  --wa-surface-2:           #e4e6eb;
+  --wa-surface-3:           #d1d7db;
+  --wa-chat-bg:             #efeae2;
+  --wa-chat-dots:           rgba(11, 20, 26, 0.07);
+  --wa-bubble-in:           #ffffff;
+  --wa-bubble-out:          #d9fdd3;
+  --wa-bubble-out-meta:     #667781;
+  --wa-date-pill-bg:        #ffffff;
+  --wa-input-bg:            #ffffff;
+  --wa-row-hover:           #f5f6f6;
+  --wa-row-active:          #e9edef;
+  --wa-handover-bg:         rgba(245, 158, 11, 0.12);
+  --wa-amber-bg-strong:     #fef3c7;
+  --wa-accent:              #008069;
+  --wa-on-accent:           #ffffff;
+  --wa-accent-bg-strong:    #d9fdd3;
+  --wa-text:                #111b21;
+  --wa-text-2:              #54656f;
+  --wa-text-3:              #3b4a54;
+  --wa-icon:                #54656f;
+  --wa-divider:             #e9edef;
+  --wa-border-soft:         #e2e8f0;
+  --wa-border:              #cbd5e1;
+  --wa-chip-bg:             rgba(11, 20, 26, 0.08);
+  --wa-media-bg:            rgba(11, 20, 26, 0.06);
+  --wa-media-border:        rgba(11, 20, 26, 0.12);
+  --wa-badge-bg:            rgba(255, 255, 255, 0.24);
+  --wa-badge-text:          #ffffff;
+  --wa-tab-badge-active-bg: rgba(11, 20, 26, 0.18);
+  --wa-amber:               #b45309;
+  --wa-amber-soft:          #92400e;
+  --wa-info:                #0284c7;
+  --wa-blue-text:           #1d4ed8;
+  --wa-green-text:          #15803d;
+  --wa-success-strong:      #059669;
+  --wa-purple:              #7e22ce;
+  --wa-red-text:            #b91c1c;
+  --wa-danger:              #dc2626;
+  --wa-danger-solid:        #dc2626;
+  --wa-danger-bg:           #fef2f2;
+  --wa-danger-border:       #fca5a5;
+  --wa-panel-shadow:        0 2px 12px rgba(11, 20, 26, 0.08);
+  --wa-float-shadow:        0 2px 8px rgba(11, 20, 26, 0.16);
+  --wa-menu-shadow:         0 4px 18px rgba(11, 20, 26, 0.16);
+  --wa-pill-shadow:         0 1px 0.5px rgba(11, 20, 26, 0.13);
+  --wa-bubble-shadow:       0 1px 0.5px rgba(11, 20, 26, 0.13);
+  --wa-scrollbar-thumb:     rgba(11, 20, 26, 0.2);
+  --wa-scrollbar-thumb-hover: rgba(11, 20, 26, 0.34);
+  --wa-search-hit-bg:       #fef08a;
+  --wa-search-hit-text:     #111b21;
+  --wa-resizer-line:        rgba(11, 20, 26, 0.12);
+  --wa-resizer-handle-bg:   rgba(11, 20, 26, 0.22);
+  --wa-resizer-handle-border: rgba(11, 20, 26, 0.14);
 }
 
 :root {

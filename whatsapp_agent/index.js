@@ -15,6 +15,43 @@ import makeWASocket, {
   jidNormalizedUser,
 } from "@whiskeysockets/baileys";
 
+let sharpModulePromise = null;
+async function getSharp() {
+  if (!sharpModulePromise) {
+    sharpModulePromise = import("sharp")
+      .then((m) => m.default || m)
+      .catch(() => null);
+  }
+  return sharpModulePromise;
+}
+
+/** Convert WebP or unsupported raster image formats to JPEG for WhatsApp imageMessage compatibility. */
+async function ensureWhatsAppImageBuffer(buffer, rawMime) {
+  let mime = String(rawMime || "image/jpeg").toLowerCase().trim();
+  const isWebp =
+    mime.includes("webp") ||
+    (Buffer.isBuffer(buffer) &&
+      buffer.length >= 12 &&
+      buffer.slice(0, 4).toString("ascii") === "RIFF" &&
+      buffer.slice(8, 12).toString("ascii") === "WEBP");
+  const isSupportedDirect = !isWebp && (mime === "image/jpeg" || mime === "image/jpg" || mime === "image/png");
+  if (isSupportedDirect) {
+    return { buffer, mimetype: mime === "image/jpg" ? "image/jpeg" : mime };
+  }
+  const sharpFn = await getSharp();
+  if (sharpFn && Buffer.isBuffer(buffer) && buffer.length > 0) {
+    try {
+      const converted = await sharpFn(buffer).jpeg({ quality: 88, mozjpeg: false }).toBuffer();
+      if (converted && converted.length > 0) {
+        return { buffer: converted, mimetype: "image/jpeg" };
+      }
+    } catch (err) {
+      logger.warn({ err, mime }, "sharp image normalization failed; sending original buffer");
+    }
+  }
+  return { buffer, mimetype: mime || "image/jpeg" };
+}
+
 const PORT = process.env.BRIDGE_PORT ? Number(process.env.BRIDGE_PORT) : 8788;
 const logger = pino({ level: "warn" });
 
@@ -143,6 +180,37 @@ function flushBacklog(ws) {
  * delivered as `reactionMessage` to a status JID. Neither is a customer, so
  * neither may create a conversation, reach the AI, or be answered.
  */
+function hasActualChatPayload(inner) {
+  if (!inner || typeof inner !== "object") return false;
+  const unwrapped =
+    inner.ephemeralMessage?.message ||
+    inner.viewOnceMessage?.message ||
+    inner.viewOnceMessageV2?.message ||
+    inner.viewOnceMessageV2Extension?.message ||
+    inner.documentWithCaptionMessage?.message ||
+    inner.editedMessage?.message ||
+    inner.protocolMessage?.editedMessage ||
+    inner;
+  return Boolean(
+    unwrapped.conversation ||
+    unwrapped.extendedTextMessage?.text ||
+    unwrapped.imageMessage ||
+    unwrapped.videoMessage ||
+    unwrapped.audioMessage ||
+    unwrapped.documentMessage ||
+    unwrapped.locationMessage ||
+    unwrapped.liveLocationMessage ||
+    unwrapped.contactMessage ||
+    unwrapped.contactsArrayMessage ||
+    unwrapped.stickerMessage ||
+    unwrapped.pollCreationMessage ||
+    unwrapped.pollCreationMessageV3 ||
+    unwrapped.buttonsResponseMessage ||
+    unwrapped.templateButtonReplyMessage ||
+    unwrapped.listResponseMessage
+  );
+}
+
 function isStatusUpdate(msg) {
   const remote = String(msg?.key?.remoteJid || "");
   const participant = String(msg?.key?.participant || "");
@@ -150,9 +218,13 @@ function isStatusUpdate(msg) {
   if (remote.startsWith("status@")) return true;
   if (participant.startsWith("status@")) return true;
 
-  // Protocol-level statuses (Facebook itself posting an account notice).
+  // Pure protocol-level / encryption-key notices (with NO actual message text or media).
+  // Edited messages (protocolMessage.editedMessage) and real messages bundled with
+  // senderKeyDistributionMessage must NOT be treated as status updates.
   const inner = msg?.message;
-  if (inner?.protocolMessage || inner?.senderKeyDistributionMessage) return true;
+  if ((inner?.protocolMessage || inner?.senderKeyDistributionMessage) && !hasActualChatPayload(inner)) {
+    return true;
+  }
 
   return false;
 }
@@ -202,28 +274,66 @@ function isGroupChat(msg) {
  *
  * Returns "" rather than guessing: a wrong phone number is worse than none.
  */
-function resolveSenderPhone(msg) {
-  const key = msg?.key || {};
-  const digitsOf = (jid) => {
-    const s = String(jid || "").trim();
-    if (!s) return "";
-    const lower = s.toLowerCase();
-    if (lower.endsWith("@lid")) return "";
-    const user = s.split("@")[0].split(":")[0].replace(/^\+/, "");
-    return /^\d{7,15}$/.test(user) ? user : "";
-  };
+function digitsFromJid(jid) {
+  const s = String(jid || "").trim();
+  if (!s) return "";
+  const lower = s.toLowerCase();
+  if (lower.endsWith("@lid")) return "";
+  const user = s.split("@")[0].split(":")[0].replace(/^\+/, "");
+  return /^\d{7,15}$/.test(user) ? user : "";
+}
 
-  const candidates = [
-    key.senderPn,
-    key.participantPn,
-    key.remoteJidAlt,
-    key.participantAlt,
-    key.remoteJid,
-    key.participant,
-  ];
+function recordLidPhonePair(entry, lidJid, pnOrDigits) {
+  if (!entry) return;
+  if (!entry.lidToPhone) entry.lidToPhone = new Map();
+  const lid = String(lidJid || "").trim().toLowerCase();
+  const raw = String(pnOrDigits || "").trim();
+  if (!lid.endsWith("@lid") || !raw || raw.toLowerCase().endsWith("@lid")) return;
+  const lidBare = lid.split("@")[0].split(":")[0].replace(/\D/g, "");
+  const digits =
+    digitsFromJid(raw) ||
+    (!raw.includes("@") && /^\d{7,15}$/.test(raw.replace(/\D/g, "")) ? raw.replace(/\D/g, "") : "");
+  if (!digits || digits === lidBare) return;
+  entry.lidToPhone.set(lid, digits);
+  if (lidBare) entry.lidToPhone.set(`${lidBare}@lid`, digits);
+}
+
+function resolveSenderPhone(msg, contactsMap = null, lidMap = null) {
+  const key = msg?.key || {};
+  const fromMe = Boolean(key.fromMe);
+
+  // On outgoing fromMe messages, key.senderPn / participantPn belongs to our own
+  // device, whereas key.remoteJidAlt / remoteJid always names the peer customer.
+  const candidates = fromMe
+    ? [key.remoteJidAlt, key.participantAlt, key.remoteJid, key.participant]
+    : [key.senderPn, key.participantPn, key.remoteJidAlt, key.participantAlt, key.remoteJid, key.participant];
   for (const c of candidates) {
-    const d = digitsOf(c);
+    const d = digitsFromJid(c);
     if (d) return d;
+  }
+
+  const lidCandidates = [key.remoteJid, key.remoteJidAlt, key.participant]
+    .map(v => String(v || "").trim().toLowerCase())
+    .filter(Boolean);
+
+  if (lidMap && typeof lidMap.get === "function") {
+    for (const lid of lidCandidates) {
+      const mapped = lidMap.get(lid);
+      if (mapped) return mapped;
+    }
+  }
+
+  // Fallback for @lid chats when Baileys resolved the contact's phone in contacts cache.
+  if (contactsMap && typeof contactsMap.get === "function") {
+    for (const lid of lidCandidates) {
+      const contact = contactsMap.get(lid);
+      if (contact) {
+        for (const c of [contact.phoneNumber, contact.pn, contact.jid, contact.id]) {
+          const d = digitsFromJid(c);
+          if (d) return d;
+        }
+      }
+    }
   }
   return "";
 }
@@ -331,6 +441,420 @@ function phoneNumberFromJid(jid) {
   return withoutServer.split(":")[0];
 }
 
+// Track outbound stanzas initiated by RMS / AI so phone-mirror fromMe upserts
+// don't double-post the same message back as a "phone" message.
+const bridgeSentIds = new Map();
+const seenUpsertMessageIds = new Map();
+const pendingBridgeSends = [];
+const BRIDGE_TRACK_TTL_MS = 10 * 60 * 1000;
+const PENDING_SEND_TTL_MS = 25 * 1000;
+
+function pruneTimedMap(map, ttlMs, maxSize) {
+  const now = Date.now();
+  for (const [k, ts] of map) {
+    if (now - ts > ttlMs) map.delete(k);
+  }
+  while (map.size > maxSize) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+function rememberSeenUpsertId(messageId) {
+  if (!messageId) return;
+  seenUpsertMessageIds.set(String(messageId), Date.now());
+  if (seenUpsertMessageIds.size > 600) pruneTimedMap(seenUpsertMessageIds, BRIDGE_TRACK_TTL_MS, 500);
+}
+
+function noteBridgeSentId(messageId) {
+  if (!messageId) return;
+  bridgeSentIds.set(String(messageId), Date.now());
+  if (bridgeSentIds.size > 500) pruneTimedMap(bridgeSentIds, BRIDGE_TRACK_TTL_MS, 400);
+}
+
+function normalizeTrackText(text) {
+  return String(text || "").replace(/\s+/g, " ").trim();
+}
+
+function noteBridgeSendPending(to, text, hasMedia) {
+  const now = Date.now();
+  while (pendingBridgeSends.length > 0 && now - pendingBridgeSends[0].at > PENDING_SEND_TTL_MS) {
+    pendingBridgeSends.shift();
+  }
+  pendingBridgeSends.push({
+    targetJid: String(to || "").trim().toLowerCase(),
+    targetDigits: String(phoneNumberFromJid(String(to || "")) || "").replace(/\D/g, ""),
+    normText: normalizeTrackText(text),
+    hasMedia: Boolean(hasMedia),
+    at: now,
+  });
+}
+
+function isEchoOfBridgeSend(msg, effectiveText, hasMedia) {
+  const msgId = msg?.key?.id ? String(msg.key.id) : "";
+  if (msgId) {
+    const ts = bridgeSentIds.get(msgId);
+    if (ts && (Date.now() - ts) < BRIDGE_TRACK_TTL_MS) {
+      return true;
+    }
+  }
+  const now = Date.now();
+  const remoteJid = String(msg?.key?.remoteJid || "").trim().toLowerCase();
+  const altJid = String(msg?.key?.remoteJidAlt || "").trim().toLowerCase();
+  const remoteDigits = String(phoneNumberFromJid(remoteJid) || "").replace(/\D/g, "");
+  const altDigits = String(phoneNumberFromJid(altJid) || "").replace(/\D/g, "");
+  const norm = normalizeTrackText(effectiveText);
+
+  for (let i = 0; i < pendingBridgeSends.length; i++) {
+    const p = pendingBridgeSends[i];
+    if (now - p.at > PENDING_SEND_TTL_MS) continue;
+    const samePeer =
+      (p.targetJid && (p.targetJid === remoteJid || (altJid && p.targetJid === altJid))) ||
+      (p.targetDigits && (p.targetDigits === remoteDigits || (altDigits && p.targetDigits === altDigits)));
+    if (!samePeer) continue;
+    const sameBody = (hasMedia && p.hasMedia) || (norm && norm === p.normText);
+    if (sameBody) {
+      pendingBridgeSends.splice(i, 1);
+      if (msgId) noteBridgeSentId(msgId);
+      return true;
+    }
+  }
+  return false;
+}
+
+const SEGMENT_HEADERS_REGEX = /^\*(?:Swallow|Soup\s*&\s*Stews|Rice\s*&\s*Pasta|Protein|Sides\s*&\s*Extras|Grill\s*&\s*Platters|Special\s*Dish|Specials\s*&\s*Plates|Soft\s*Drinks(?:\s*&\s*Non-Alcoholic)?|Drinks(?:\s*&\s*Beverages)?|Beer|Alcoholic\s*Drinks|Bar(?:,?\s*Beer)?\s*&\s*Spirits)\*:?$/i;
+const SHELF_WRAPPER_REGEX = /^\*(?:Food|Drinks?|Bar|Grill|Kitchen)\*:?$/i;
+const AREA_ORDER = ["RESTAURANT", "BAR & GRILL", "EXCLUSIVE"];
+const SEGMENT_ORDER = [
+  "Swallow",
+  "Soup & Stews",
+  "Rice & Pasta",
+  "Protein",
+  "Sides & Extras",
+  "Grill & Platters",
+  "Special Dish",
+  "Specials & Plates",
+  "Soft Drinks & Non-Alcoholic",
+  "Drinks",
+  "Drinks & Beverages",
+  "Beer",
+  "Alcoholic Drinks",
+  "Bar & Spirits",
+  "Bar, Beer & Spirits",
+];
+
+// Cached item -> { segment, explicitSegment, area } synced from Go backend /api/v1/ai/menu-segments
+const inventoryMenuMeta = new Map();
+let lastMenuMetaFetchAt = 0;
+let menuMetaFetchInFlight = null;
+
+function normalizeMenuItemName(raw) {
+  return String(raw || "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function normalizeSegmentLabel(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  const matched = SEGMENT_ORDER.find(seg => seg.toLowerCase() === s.toLowerCase());
+  return matched || s;
+}
+
+function isPriceMenuLine(line) {
+  return /(?:₦|NGN|\$|£|€)\s*[\d,]+/i.test(String(line || ""));
+}
+
+function extractMenuItemName(line) {
+  let t = String(line || "").trim();
+  t = t.replace(/^(?:[•\-*]|\d+[.)])\s*/, "");
+  t = t.replace(/\s*[-–—:]\s*(?:₦|NGN|\$|£|€)\s*[\d,.]+.*$/i, "");
+  t = t.replace(/\s+(?:₦|NGN|\$|£|€)\s*[\d,.]+.*$/i, "");
+  return t.trim();
+}
+
+function lookupMenuMeta(line, metaMap = inventoryMenuMeta) {
+  if (!metaMap || typeof metaMap.get !== "function") return null;
+  const key = normalizeMenuItemName(extractMenuItemName(line));
+  if (!key) return null;
+  return metaMap.get(key) || null;
+}
+
+async function refreshInventoryMenuMeta() {
+  if (menuMetaFetchInFlight) return menuMetaFetchInFlight;
+  menuMetaFetchInFlight = (async () => {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 1500);
+      const res = await fetch(`${getBackendUrl()}/api/v1/ai/menu-segments`, { signal: controller.signal });
+      clearTimeout(timer);
+      if (!res.ok) return false;
+      const body = await res.json();
+      const list = Array.isArray(body?.items) ? body.items : [];
+      inventoryMenuMeta.clear();
+      for (const entry of list) {
+        const k = normalizeMenuItemName(entry?.name);
+        if (!k) continue;
+        inventoryMenuMeta.set(k, {
+          segment: normalizeSegmentLabel(entry.segment),
+          explicitSegment: normalizeSegmentLabel(entry.explicit_segment),
+          area: String(entry.area || "").toUpperCase(),
+        });
+      }
+      lastMenuMetaFetchAt = Date.now();
+      return true;
+    } catch {
+      return false;
+    } finally {
+      menuMetaFetchInFlight = null;
+    }
+  })();
+  return menuMetaFetchInFlight;
+}
+
+/**
+ * Classifies an ungrouped menu item line into its customer-friendly culinary segment
+ * matching internal/models/menu_segments.go, honoring any explicit Receive Stock selection first.
+ */
+function classifyMenuLineSegment(line, metaMap = inventoryMenuMeta) {
+  const configured = lookupMenuMeta(line, metaMap);
+  if (configured?.explicitSegment) {
+    return configured.explicitSegment;
+  }
+
+  const itemOnly = extractMenuItemName(line) || String(line || "");
+  const n = itemOnly.toLowerCase();
+  const words = n.split(/[^a-z0-9]+/).filter(Boolean);
+  const hasWord = (...targets) => targets.some(t => words.includes(t));
+  const has = (...needles) => needles.some(k => n.includes(k));
+
+  if (has("eba", "garri", "semo", "semovita", "pounded yam", "poundo", "iyan", "amala", "fufu", "akpu", "lafun", "wheat", "oat swallow", "tuwo", "starch", "swallow")) return "Swallow";
+  if (has("egusi", "vegetable", "efo", "edikang", "edikaikong", "okro", "okra", "ogbono", "apon", "oha", "ora", "afang", "banga", "nsala", "white soup", "fisherman", "pepper soup", "peppersoup", "atama", "editan", "ofe", "ewedu", "gbegiri", "melon", "draw soup", "ayamase", "ofada sauce", "stew", "soup")) return "Soup & Stews";
+  if (has("jollof", "fried rice", "chinese rice", "coconut rice", "ofada", "white rice", "basmati", "dirty rice", "village rice", "native rice", "special rice", "rice", "spag", "spaghetti", "pasta", "macaroni", "noodles", "indomie", "stir fry", "stir-fry", "beans", "ewa", "porridge", "asaro", "pottage")) return "Rice & Pasta";
+  if (hasWord("moi") || has("moi moi", "moimoi", "moin moin", "moin-moin", "moin", "plantain", "plaintain", "dodo", "gizdodo", "coleslaw", "salad", "fries", "french fries", "yam fries", "chips", "boiled yam", "fried yam", "akara", "puff", "samosa", "spring roll", "small chops", "meat pie", "chicken pie", "scotch egg", "sausage roll", "takeaway", "take-away", "pack", "extra ", "side ", "bread")) return "Sides & Extras";
+  if (has("platter", "combo", "tomahawk", "ribeye", "t-bone", "steak", "ribs", "burger", "shawarma", "skewer", "bbq", "barbecue", "wings", "nkwobi", "isi ewu", "isiewu")) return "Grill & Platters";
+  if (hasWord("ram", "egg") || has("beef", "goat", "lamb", "pork", "asun", "suya", "kilishi", "chicken", "turkey", "duck", "fish", "catfish", "croaker", "tilapia", "titus", "mackerel", "salmon", "hake", "stockfish", "panla", "dry fish", "pomo", "kpomo", "ponmo", "cow skin", "cowskin", "shaki", "tripe", "roundabout", "abodi", "cow leg", "bokoto", "cow foot", "liver", "gizzard", "intestine", "snail", "prawn", "shrimp", "lobster", "crab", "protein", "meat", "peppered")) return "Protein";
+  if (has("water", "coke", "coca-cola", "coca cola", "pepsi", "7up", "seven up", "fanta", "sprite", "mirinda", "malt", "malta", "amstel", "fayrouz", "chapman", "juice", "chivita", "five alive", "hollandia", "smoothie", "zobo", "kunu", "milkshake", "mocktail", "soda", "tonic", "energy", "monster", "red bull", "predator", "fearless", "lacasera", "schweppes", "teem", "tea", "coffee")) return "Soft Drinks & Non-Alcoholic";
+  if (hasWord("ale", "ipa", "beer", "lager", "stout") || has("guinness", "heineken", "star", "gulder", "trophy", "hero", "life beer", "desperados", "budweiser", "goldberg", "tiger", "smirnoff ice", "craft ipa")) return "Beer";
+  if (hasWord("gin", "rum", "shot") || has("origin", "orijin", "odogwu", "bitters", "wine", "pinot", "merlot", "cabernet", "champagne", "moet", "prosecco", "andre", "hennessy", "martell", "cognac", "whisky", "whiskey", "jameson", "jack daniel", "glenfiddich", "chivas", "vodka", "ciroc", "absolut", "gordon", "bacardi", "tequila", "olmeca", "baileys", "campari", "cocktail", "martini", "mojito", "negroni", "bottle", "spirit", "shisha")) return "Alcoholic Drinks";
+  if (hasWord("drink", "drinks", "beverage", "beverages")) return "Drinks";
+  return "Special Dish";
+}
+
+function normalizeAreaHeading(line) {
+  const t = String(line || "").trim();
+  const stripped = t.replace(/^#+\s*/, "").replace(/^\*+|\*+$/g, "").replace(/:$/, "").trim().toUpperCase();
+  if (stripped === "RESTAURANT" || stripped === "RESTAURANT MENU") return "RESTAURANT";
+  if (stripped === "BAR & GRILL" || stripped === "BAR AND GRILL" || stripped === "BAR & GRILL MENU") return "BAR & GRILL";
+  if (stripped === "EXCLUSIVE" || stripped === "EXCLUSIVE MENU") return "EXCLUSIVE";
+  return "";
+}
+
+function isHeadingLineHelper(line) {
+  const t = String(line || "").trim();
+  if (!t) return false;
+  if (/^###\s+/.test(t)) return true;
+  if (/^\*[^*\n]{2,55}\*:?$/.test(t) && !isPriceMenuLine(t)) return true;
+  return false;
+}
+
+function segmentBlockFromLines(lines, { headerPrefix = "", minItems = 6, metaMap = inventoryMenuMeta, trustExplicitSegments = true } = {}) {
+  const pricedLines = lines.filter(l => isPriceMenuLine(l));
+  if (pricedLines.length < minItems) return null;
+
+  const buckets = new Map();
+  const nonItemTail = [];
+  let activeSegHeading = "";
+
+  for (const raw of lines) {
+    const t = raw.trim();
+    if (!t) continue;
+
+    if (normalizeAreaHeading(t)) {
+      activeSegHeading = "";
+      continue;
+    }
+
+    if (SEGMENT_HEADERS_REGEX.test(t)) {
+      activeSegHeading = normalizeSegmentLabel(t.replace(/^\*+|\*:?$|\*$/g, "").trim());
+      continue;
+    }
+
+    if (SHELF_WRAPPER_REGEX.test(t)) {
+      // Collapse redundant wrappers (*Food*, *Drink*, *Bar*, *Grill*) inside cleanly segmented menus.
+      continue;
+    }
+
+    if (isPriceMenuLine(t)) {
+      const configured = lookupMenuMeta(t, metaMap);
+      let seg = "";
+      if (configured?.explicitSegment) {
+        seg = configured.explicitSegment;
+      } else if (
+        trustExplicitSegments &&
+        activeSegHeading &&
+        activeSegHeading !== "Specials & Plates" &&
+        activeSegHeading !== "Bar, Beer & Spirits"
+      ) {
+        seg = activeSegHeading;
+      } else {
+        seg = classifyMenuLineSegment(t, metaMap);
+      }
+      if (!buckets.has(seg)) buckets.set(seg, []);
+      buckets.get(seg).push(t);
+    } else if (headerPrefix && headerPrefix.split(/\r?\n/).some(h => h.trim() === t)) {
+      continue;
+    } else if (!isHeadingLineHelper(t)) {
+      nonItemTail.push(t);
+    }
+  }
+
+  if (buckets.size === 0) return null;
+
+  const blocks = [];
+  let first = true;
+  const seenSegs = new Set();
+  for (const seg of SEGMENT_ORDER) {
+    const segItems = buckets.get(seg);
+    if (!segItems || segItems.length === 0) continue;
+    seenSegs.add(seg);
+    const prefix = first && headerPrefix ? `${headerPrefix}\n\n` : "";
+    first = false;
+    blocks.push(`${prefix}*${seg}*\n${segItems.join("\n")}`);
+  }
+  for (const [seg, segItems] of buckets.entries()) {
+    if (seenSegs.has(seg) || segItems.length === 0) continue;
+    const prefix = first && headerPrefix ? `${headerPrefix}\n\n` : "";
+    first = false;
+    blocks.push(`${prefix}*${seg}*\n${segItems.join("\n")}`);
+  }
+
+  return { blocks, nonItemTail };
+}
+
+function autoSegmentFlatMenuBlock(lines, headerPrefix = "", minItems = 6, metaMap = inventoryMenuMeta) {
+  const res = segmentBlockFromLines(lines, { headerPrefix, minItems, metaMap, trustExplicitSegments: true });
+  if (!res || res.blocks.length < 2) return null;
+  if (res.nonItemTail.length > 0 && res.blocks.length > 0) {
+    res.blocks[res.blocks.length - 1] += `\n\n${res.nonItemTail.join("\n")}`;
+  }
+  return res.blocks;
+}
+
+/**
+ * Organizes AI-generated menus so Restaurant options ALWAYS appear first before
+ * Bar & Grill segments start (followed by Exclusive), with culinary subsections
+ * honoring optional Receive Stock menu_segment overrides in ONE SINGLE WhatsApp message.
+ * Preserves customer payment/order bills and short non-menu messages untouched.
+ */
+function splitLongMenuIntoSegments(text, metaMap = inventoryMenuMeta) {
+  const s = String(text || "").trim();
+  if (!s) return [s];
+
+  // Never alter payment invoices / checkout bills / confirmations
+  if (/\*TOTAL AMOUNT TO PAY:/i.test(s) || /\*BANK PAYMENT DETAILS:/i.test(s) || /Items Ordered:/i.test(s)) {
+    return [s];
+  }
+
+  const lines = s.split(/\r?\n/);
+  const pricedCount = lines.filter(l => isPriceMenuLine(l)).length;
+  const areaLinesCount = lines.filter(l => Boolean(normalizeAreaHeading(l))).length;
+  const isMenuLike =
+    areaLinesCount > 0 ||
+    (/\bMENU\b/i.test(s) && pricedCount >= 3) ||
+    pricedCount >= 6;
+  if (!isMenuLike) return [s];
+
+  // If area headers exist (RESTAURANT, BAR & GRILL, EXCLUSIVE), enforce strict Restaurant-first area order.
+  if (areaLinesCount > 0) {
+    const preambleLines = [];
+    const areaBuckets = new Map(AREA_ORDER.map(a => [a, []]));
+    const trailingNotes = [];
+    let currentArea = "";
+
+    for (const raw of lines) {
+      const t = raw.trim();
+      if (!t) continue;
+      const area = normalizeAreaHeading(t);
+      if (area) {
+        currentArea = AREA_ORDER.includes(area) ? area : "EXCLUSIVE";
+        continue;
+      }
+      if (!currentArea) {
+        if (isPriceMenuLine(t)) {
+          const configuredArea = lookupMenuMeta(t, metaMap)?.area;
+          const fallbackArea = AREA_ORDER.includes(configuredArea) ? configuredArea : "RESTAURANT";
+          areaBuckets.get(fallbackArea).push(t);
+        } else {
+          preambleLines.push(t);
+        }
+        continue;
+      }
+
+      if (isPriceMenuLine(t)) {
+        const configuredArea = lookupMenuMeta(t, metaMap)?.area;
+        const targetArea = AREA_ORDER.includes(configuredArea) ? configuredArea : currentArea;
+        areaBuckets.get(targetArea).push(t);
+      } else {
+        areaBuckets.get(currentArea).push(t);
+      }
+    }
+
+    const renderedAreas = [];
+    for (const area of AREA_ORDER) {
+      const aLines = areaBuckets.get(area) || [];
+      if (aLines.length === 0) continue;
+      const segRes = segmentBlockFromLines(aLines, {
+        headerPrefix: `### ${area}`,
+        minItems: 1,
+        metaMap,
+        trustExplicitSegments: true,
+      });
+      if (segRes && segRes.blocks.length > 0) {
+        renderedAreas.push(segRes.blocks.join("\n\n"));
+        if (segRes.nonItemTail.length > 0) {
+          trailingNotes.push(...segRes.nonItemTail);
+        }
+      } else {
+        renderedAreas.push(`### ${area}\n${aLines.join("\n")}`);
+      }
+    }
+
+    if (renderedAreas.length > 0) {
+      const parts = [];
+      if (preambleLines.length > 0) parts.push(preambleLines.join("\n"));
+      parts.push(...renderedAreas);
+      if (trailingNotes.length > 0) parts.push(trailingNotes.join("\n"));
+      return [parts.join("\n\n")];
+    }
+  }
+
+  // Fallback for flat menus without area headers: extract title lines & segment cleanly inside ONE message.
+  const titleLines = [];
+  for (const l of lines) {
+    const t = l.trim();
+    if (!t) continue;
+    if (isPriceMenuLine(t) || SEGMENT_HEADERS_REGEX.test(t) || SHELF_WRAPPER_REGEX.test(t)) break;
+    titleLines.push(t);
+  }
+  const segmentedFlat = segmentBlockFromLines(lines, {
+    headerPrefix: titleLines.join("\n"),
+    minItems: pricedCount >= 6 ? 6 : 3,
+    metaMap,
+    trustExplicitSegments: true,
+  });
+  if (segmentedFlat && segmentedFlat.blocks.length > 0) {
+    if (segmentedFlat.nonItemTail.length > 0) {
+      segmentedFlat.blocks[segmentedFlat.blocks.length - 1] += `\n\n${segmentedFlat.nonItemTail.join("\n")}`;
+    }
+    return [segmentedFlat.blocks.join("\n\n")];
+  }
+
+  return [s];
+}
+
 // A manual disconnect has to outlive the process, otherwise the auto-start
 // below would silently reconnect the old number on the next launch — which is
 // exactly what someone changing their WhatsApp business number is trying to
@@ -360,6 +884,158 @@ function setManuallyDisabled(sessionId, disabled) {
     console.error(`[BRIDGE] could not ${disabled ? "set" : "clear"} disconnect marker for ${sessionId}:`, err && err.message);
     return false;
   }
+}
+
+const MAX_WA_MSG_CACHE = 400;
+const waMsgCache = new Map();
+const pendingMenuFlyerTurn = new Map();
+const recentInboundByPhone = new Map();
+
+function rememberWaMessage(msg) {
+  const id = msg?.key?.id;
+  if (!id || !msg?.message) return;
+  if (waMsgCache.has(id)) waMsgCache.delete(id);
+  waMsgCache.set(id, msg);
+  while (waMsgCache.size > MAX_WA_MSG_CACHE) {
+    const oldestKey = waMsgCache.keys().next().value;
+    if (!oldestKey) break;
+    waMsgCache.delete(oldestKey);
+  }
+}
+
+function recordInboundForPhone(phoneKey, msg, text) {
+  const key = String(phoneKey || "").replace(/^\+/, "").trim();
+  if (!key || !msg?.key?.id) return;
+  const arr = (recentInboundByPhone.get(key) || []).filter((x) => Date.now() - x.ts < 5 * 60 * 1000);
+  arr.push({ id: msg.key.id, text: text || "", msg, ts: Date.now() });
+  while (arr.length > 6) arr.shift();
+  recentInboundByPhone.set(key, arr);
+}
+
+function clearInboundForPhone(phoneKey) {
+  const key = String(phoneKey || "").replace(/^\+/, "").trim();
+  if (key) recentInboundByPhone.delete(key);
+}
+
+function extractContextInfoFromMessage(m) {
+  if (!m) return { quotedId: "", quotedText: "", quotedSender: "" };
+  const holder =
+    m.extendedTextMessage ||
+    m.imageMessage ||
+    m.videoMessage ||
+    m.documentMessage ||
+    m.audioMessage ||
+    m.stickerMessage ||
+    null;
+  const ctx = holder?.contextInfo;
+  if (!ctx || !ctx.stanzaId) {
+    return { quotedId: "", quotedText: "", quotedSender: "" };
+  }
+  const qm = ctx.quotedMessage || {};
+  const qText =
+    qm.conversation ||
+    qm.extendedTextMessage?.text ||
+    qm.imageMessage?.caption ||
+    qm.videoMessage?.caption ||
+    qm.documentMessage?.caption ||
+    (qm.imageMessage ? "[Photo]" : "") ||
+    (qm.audioMessage ? "[Voice Note]" : "") ||
+    (qm.videoMessage ? "[Video]" : "") ||
+    (qm.documentMessage ? "[Document]" : "") ||
+    "";
+  const qSenderDigits = String(ctx.participant || "").split("@")[0].split(":")[0];
+  return {
+    quotedId: String(ctx.stanzaId || ""),
+    quotedText: String(qText || "").slice(0, 220),
+    quotedSender: qSenderDigits,
+  };
+}
+
+function buildMinimalMsgKeyJson(key) {
+  if (!key || !key.id) return "";
+  return JSON.stringify({
+    remoteJid: key.remoteJid || "",
+    fromMe: !!key.fromMe,
+    id: key.id,
+    ...(key.participant ? { participant: key.participant } : {}),
+  });
+}
+
+function resolveMediaDestJid(_sessionEntry, rawTo) {
+  return jidNormalizedUser(String(rawTo || ""));
+}
+
+function resolveLidFallbackJid(sessionEntry, primaryDestJid, explicitFallback = "") {
+  const normPrimary = jidNormalizedUser(String(primaryDestJid || ""));
+  if (!normPrimary.toLowerCase().endsWith("@lid")) return "";
+  const lidBare = normPrimary.split("@")[0].split(":")[0].replace(/\D/g, "");
+  const explicitNorm = explicitFallback ? jidNormalizedUser(String(explicitFallback || "")) : "";
+  const explicitDigits = digitsFromJid(explicitNorm);
+  if (explicitDigits && explicitDigits !== lidBare) {
+    return `${explicitDigits}@s.whatsapp.net`;
+  }
+  const mapped =
+    sessionEntry?.lidToPhone?.get(normPrimary.toLowerCase()) ||
+    sessionEntry?.lidToPhone?.get(`${lidBare}@lid`);
+  const digits = String(mapped || "").replace(/\D/g, "");
+  if (/^\d{7,15}$/.test(digits) && digits !== lidBare) {
+    return `${digits}@s.whatsapp.net`;
+  }
+  return "";
+}
+
+async function sendMessageWithFallback(entry, primaryJid, fallbackJid, content, sendOpts, timeoutMs, pendingText, hasMedia) {
+  const attempt = async (targetJid) => {
+    noteBridgeSendPending(targetJid, pendingText, hasMedia);
+    const sendPromise = entry.sock.sendMessage(targetJid, content, sendOpts);
+    const timeoutPromise = new Promise((_, reject) =>
+      setTimeout(() => reject(new Error(`WhatsApp send timed out after ${timeoutMs}ms`)), timeoutMs)
+    );
+    const sent = await Promise.race([sendPromise, timeoutPromise]);
+    return { sent, usedJid: targetJid };
+  };
+
+  try {
+    return await attempt(primaryJid);
+  } catch (primaryErr) {
+    if (fallbackJid && fallbackJid !== primaryJid) {
+      logger.warn({ primaryErr, primaryJid, fallbackJid }, "Primary WhatsApp send failed; retrying via verified PN fallback JID");
+      return await attempt(fallbackJid);
+    }
+    throw primaryErr;
+  }
+}
+
+function extractQuoteDirective(rawText) {
+  if (typeof rawText !== "string" || !rawText) return { cleanText: rawText || "", quoteId: "" };
+  const match = rawText.match(/\[\[QUOTE:([^\]]+)\]\]/i);
+  if (!match) return { cleanText: rawText, quoteId: "" };
+  const cleanText = rawText.replace(/\[\[QUOTE:[^\]]+\]\]\s*/gi, "").trim();
+  return { cleanText, quoteId: String(match[1] || "").trim() };
+}
+
+function buildBaileysQuotedObject(quoted, fallbackDestJid) {
+  if (!quoted) return undefined;
+  const qId = String(quoted.id || quoted?.key?.id || "").trim();
+  if (!qId) return undefined;
+  const cached = waMsgCache.get(qId);
+  if (cached) return cached;
+  const k = quoted.key && typeof quoted.key === "object" ? quoted.key : {
+    remoteJid: fallbackDestJid,
+    fromMe: false,
+    id: qId,
+  };
+  return {
+    key: {
+      remoteJid: k.remoteJid || fallbackDestJid,
+      fromMe: !!k.fromMe,
+      id: k.id || qId,
+      ...(k.participant ? { participant: k.participant } : {}),
+    },
+    message: {
+      conversation: String(quoted.text || " ").trim() || " ",
+    },
+  };
 }
 
 // Sessions currently being dialled. Without this guard a flapping connection
@@ -456,7 +1132,14 @@ async function startSessionInner(sessionId, opts = {}) {
   if (prev && prev.sock && prev.sock !== sock) {
     try {
       prev.sock.ev.removeAllListeners("connection.update");
-      prev.sock.removeAllListeners("messages.upsert");
+      prev.sock.ev.removeAllListeners("messaging-history.set");
+      prev.sock.ev.removeAllListeners("contacts.upsert");
+      prev.sock.ev.removeAllListeners("contacts.update");
+      prev.sock.ev.removeAllListeners("lid-mapping.update");
+      prev.sock.ev.removeAllListeners("messages.upsert");
+      prev.sock.ev.removeAllListeners("messages.reaction");
+      prev.sock.ev.removeAllListeners("messages.update");
+      prev.sock.ev.removeAllListeners("call");
       await prev.sock.end(new Error("replaced by a new socket"));
     } catch (e) {
       /* best effort — a dead socket may already have thrown */
@@ -469,9 +1152,108 @@ async function startSessionInner(sessionId, opts = {}) {
     qr_text: null,
     phoneNumber: prev?.phoneNumber ?? null,
     contacts: prev?.contacts ?? new Map(),
+    lidToPhone: prev?.lidToPhone ?? new Map(),
   });
 
   sock.ev.on("creds.update", saveCreds);
+
+  const postMessageEvent = async (evt) => {
+    try {
+      await fetch(`${getBackendUrl()}/api/v1/ai/message-event`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(evt),
+      });
+    } catch (err) {
+      logger.debug({ err }, "postMessageEvent failed");
+    }
+  };
+
+  sock.ev.on("call", async (calls) => {
+    if (!Array.isArray(calls)) return;
+    const entry = sessions.get(sessionId);
+    for (const c of calls) {
+      if (!c || c.isGroup) continue;
+      const fromJid = String(c.from || c.chatId || "").trim();
+      let pn = "";
+      if (fromJid.toLowerCase().endsWith("@lid")) {
+        pn = String(entry?.lidToPhone?.get(fromJid.toLowerCase()) || "").replace(/\D/g, "");
+        if (!pn) {
+          try {
+            const mappedPn = await sock?.signalRepository?.lidMapping?.getPNForLID?.(fromJid);
+            pn = String(digitsFromJid(mappedPn) || mappedPn || "").replace(/\D/g, "");
+          } catch (_) {}
+        }
+      } else {
+        pn = String(phoneNumberFromJid(fromJid) || "").replace(/\D/g, "");
+      }
+      const contact = entry?.contacts?.get(fromJid.toLowerCase());
+      const callerName = contact?.notify || contact?.name || contact?.verifiedName || "";
+      const payload = {
+        callId: String(c.id || ""),
+        from: fromJid,
+        phoneNumber: pn,
+        name: callerName,
+        status: String(c.status || "offer"),
+        isVideo: !!c.isVideo,
+        isGroup: !!c.isGroup,
+        timestamp: c.date ? Math.floor(new Date(c.date).getTime() / 1000) : Math.floor(Date.now() / 1000),
+      };
+      broadcast({ type: "call", sessionId, ...payload });
+      try {
+        await fetch(`${getBackendUrl()}/api/v1/ai/call-event`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+      } catch (err) {
+        logger.debug({ err }, "call-event post failed");
+      }
+    }
+  });
+
+  sock.ev.on("messages.reaction", async (items) => {
+    if (!Array.isArray(items)) return;
+    const entry = sessions.get(sessionId);
+    for (const item of items) {
+      const targetId = item?.key?.id;
+      const remoteJid = String(item?.key?.remoteJid || "").trim();
+      if (!targetId || !remoteJid || remoteJid.endsWith("@g.us")) continue;
+      const pn = remoteJid.toLowerCase().endsWith("@lid")
+        ? String(entry?.lidToPhone?.get(remoteJid.toLowerCase()) || "").replace(/\D/g, "")
+        : String(phoneNumberFromJid(remoteJid) || "").replace(/\D/g, "");
+      await postMessageEvent({
+        type: "reaction",
+        from: remoteJid,
+        phoneNumber: pn,
+        messageId: targetId,
+        emoji: item?.reaction?.text || "",
+        fromMe: !!item?.reaction?.key?.fromMe,
+      });
+    }
+  });
+
+  sock.ev.on("messages.update", async (updates) => {
+    if (!Array.isArray(updates)) return;
+    const entry = sessions.get(sessionId);
+    for (const u of updates) {
+      const msgId = u?.key?.id;
+      const remoteJid = String(u?.key?.remoteJid || "").trim();
+      if (!msgId || !remoteJid || remoteJid.endsWith("@g.us")) continue;
+      const pn = remoteJid.toLowerCase().endsWith("@lid")
+        ? String(entry?.lidToPhone?.get(remoteJid.toLowerCase()) || "").replace(/\D/g, "")
+        : String(phoneNumberFromJid(remoteJid) || "").replace(/\D/g, "");
+      if (u?.update?.messageStubType === 1) {
+        await postMessageEvent({
+          type: "revoke",
+          from: remoteJid,
+          phoneNumber: pn,
+          messageId: msgId,
+          fromMe: !!u?.key?.fromMe,
+        });
+      }
+    }
+  });
 
   sock.ev.on("connection.update", (update) => {
     const { connection, lastDisconnect, qr } = update;
@@ -513,240 +1295,422 @@ async function startSessionInner(sessionId, opts = {}) {
     }
   });
 
-  // Contacts arrive two ways: a bulk dump during the initial post-link sync
-  // (`messaging-history.set`), and incrementally afterwards
-  // (`contacts.upsert` / `contacts.update`). We don't keep a full Baileys
-  // store — just enough of a map to answer "how many contacts".
-  sock.ev.on("messaging-history.set", ({ contacts }) => {
+  const indexContact = (entry, c) => {
+    if (!entry || !c) return;
+    if (c.id) entry.contacts.set(String(c.id).toLowerCase(), c);
+    if (c.lid) entry.contacts.set(String(c.lid).toLowerCase(), c);
+    const pnCandidate =
+      c.phoneNumber ||
+      c.pn ||
+      (c.jid && !String(c.jid).toLowerCase().endsWith("@lid") ? c.jid : "") ||
+      (c.id && !String(c.id).toLowerCase().endsWith("@lid") ? c.id : "");
+    if (c.lid && pnCandidate) recordLidPhonePair(entry, c.lid, pnCandidate);
+    if (c.id && String(c.id).toLowerCase().endsWith("@lid") && pnCandidate) {
+      recordLidPhonePair(entry, c.id, pnCandidate);
+    }
+  };
+
+  async function processSingleWhatsAppMessage(msg, { isAppend = false, forceSyncOnly = false } = {}) {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const msgTs = Number(msg?.messageTimestamp?.low ?? msg?.messageTimestamp ?? msg?.messageTimestamp?.toNumber?.() ?? 0);
+    const ageSec = msgTs > 0 ? Math.max(0, nowSec - msgTs) : 0;
+    if ((isAppend || forceSyncOnly) && msgTs > 0 && ageSec > 24 * 3600) {
+      return;
+    }
+    if (msg?.key?.id && seenUpsertMessageIds.has(msg.key.id)) {
+      return;
+    }
+    if (msg?.key?.id) rememberSeenUpsertId(msg.key.id);
+
+    if (isGroupChat(msg)) return;
+    if (isStatusUpdate(msg)) return;
+
+    if (!msg?.key?.fromMe && Date.now() - lastMenuMetaFetchAt > 5000) {
+      void refreshInventoryMenuMeta();
+    }
+
+    const sessionEntryPre = sessions.get(sessionId);
+    const preRemoteJid = String(msg.key?.remoteJid || msg.key?.participant || "").trim();
+    const prePeerPhone = resolveSenderPhone(msg, sessionEntryPre?.contacts || null, sessionEntryPre?.lidToPhone || null);
+
+    // Handle real-time WhatsApp protocol events (delete for everyone / message edits / reactions)
+    // regardless of whether they carry text body, so phone-originated actions sync immediately.
+    const rawProto = msg.message?.protocolMessage || msg.message?.editedMessage?.message?.protocolMessage;
+    if (rawProto && (rawProto.type === 0 || rawProto.type === 14 || rawProto.editedMessage)) {
+      const targetId = rawProto.key?.id;
+      if (targetId && rawProto.type === 0) {
+        await postMessageEvent({
+          type: "revoke",
+          from: preRemoteJid,
+          phoneNumber: prePeerPhone,
+          messageId: targetId,
+          fromMe: !!msg.key?.fromMe,
+        });
+        return;
+      }
+      if (targetId && (rawProto.type === 14 || rawProto.editedMessage)) {
+        const em = rawProto.editedMessage || {};
+        const editedText =
+          em.conversation ??
+          em.extendedTextMessage?.text ??
+          em.imageMessage?.caption ??
+          em.videoMessage?.caption ??
+          em.documentMessage?.caption ??
+          "";
+        if (editedText) {
+          await postMessageEvent({
+            type: "edit",
+            from: preRemoteJid,
+            phoneNumber: prePeerPhone,
+            messageId: targetId,
+            text: editedText,
+          });
+        }
+        return;
+      }
+    }
+
+    const rawReact = msg.message?.reactionMessage;
+    if (rawReact && rawReact.key?.id) {
+      await postMessageEvent({
+        type: "reaction",
+        from: preRemoteJid,
+        phoneNumber: prePeerPhone,
+        messageId: rawReact.key.id,
+        emoji: rawReact.text || "",
+        fromMe: !!msg.key?.fromMe,
+      });
+      return;
+    }
+
+    const m =
+      msg.message?.ephemeralMessage?.message ||
+      msg.message?.viewOnceMessage?.message ||
+      msg.message?.viewOnceMessageV2?.message ||
+      msg.message?.viewOnceMessageV2Extension?.message ||
+      msg.message?.documentWithCaptionMessage?.message ||
+      msg.message?.editedMessage?.message ||
+      msg.message?.protocolMessage?.editedMessage ||
+      msg.message?.associatedChildMessage?.message ||
+      msg.message?.botInvokeMessage?.message ||
+      msg.message;
+    if (!m) return;
+    rememberWaMessage(msg);
+
+    const unwrappedMsg = {
+      key: msg.key,
+      message: m,
+    };
+
+    let mediaPayload = null;
+    let voiceBuffer = null;
+
+    // ---- Voice notes (and audio files) ----
+    const audioMsg = m?.audioMessage;
+    if (audioMsg) {
+      const audioPhone = String((msg.key.participant || msg.key.remoteJid) || "")
+        .split("@")[0].split(":")[0].replace(/^\+/, "").trim();
+      if (!msg.key?.fromMe && audioPhone) serverConfirmedTurn.delete(audioPhone);
+      try {
+        const declaredSize = Number(audioMsg.fileLength ?? 0);
+        if (declaredSize > MAX_AUDIO_BYTES) {
+          logger.warn(
+            `voice note ${msg.key.id} skipped: ${declaredSize} bytes exceeds limit`
+          );
+        } else {
+          const buffer = await fetchMediaBuffer(unwrappedMsg, audioMsg, "audio", sock);
+
+          if (buffer && buffer.length > 0 && buffer.length <= MAX_AUDIO_BYTES) {
+            voiceBuffer = buffer;
+            const audioMime = audioMsg.mimetype || "audio/ogg; codecs=opus";
+            mediaPayload = {
+              mimetype: audioMime,
+              base64: buffer.toString("base64"),
+              filename: String(audioMime).includes("webm")
+                ? "voice_note.webm"
+                : (String(audioMime).includes("mp4") ? "voice_note.m4a" : "voice_note.ogg"),
+            };
+          }
+        }
+      } catch (err) {
+        logger.error({ err }, "voice note download failed");
+      }
+    }
+
+    const locMsg = m?.locationMessage || m?.liveLocationMessage;
+    const contactMsg = m?.contactMessage;
+    const contactsArrMsg = m?.contactsArrayMessage;
+    const stickerMsg = m?.stickerMessage;
+    const pollMsg = m?.pollCreationMessage || m?.pollCreationMessageV3;
+
+    const text =
+      m?.conversation ??
+      m?.extendedTextMessage?.text ??
+      m?.imageMessage?.caption ??
+      m?.videoMessage?.caption ??
+      m?.documentMessage?.caption ??
+      m?.buttonsResponseMessage?.selectedDisplayText ??
+      m?.templateButtonReplyMessage?.selectedDisplayText ??
+      m?.listResponseMessage?.title ??
+      (locMsg ? `📍 Location: ${locMsg.name || locMsg.address || `${locMsg.degreesLatitude ?? ""},${locMsg.degreesLongitude ?? ""}`}`.trim() : null) ??
+      (contactMsg ? `👤 Contact: ${contactMsg.displayName || "Shared Contact"}` : null) ??
+      (contactsArrMsg ? `👤 Contacts (${(contactsArrMsg.contacts || []).length})` : null) ??
+      (pollMsg ? `📊 Poll: ${pollMsg.name || "Poll"}` : null) ??
+      null;
+
+    const imageMsg = m?.imageMessage;
+    if (imageMsg && !mediaPayload) {
+      try {
+        const buffer = await fetchMediaBuffer(unwrappedMsg, imageMsg, "image", sock);
+        if (buffer && buffer.length > 0) {
+          mediaPayload = {
+            mimetype: imageMsg.mimetype || "image/jpeg",
+            base64: buffer.toString("base64"),
+            filename: "image.jpg",
+          };
+        }
+      } catch (err) {
+        logger.error({ err }, "image download failed");
+      }
+    }
+
+    const videoMsg = m?.videoMessage;
+    if (videoMsg && !mediaPayload) {
+      try {
+        const buffer = await fetchMediaBuffer(unwrappedMsg, videoMsg, "video", sock);
+        if (buffer && buffer.length > 0) {
+          mediaPayload = {
+            mimetype: videoMsg.mimetype || "video/mp4",
+            base64: buffer.toString("base64"),
+            filename: "video.mp4",
+          };
+        }
+      } catch (err) {
+        logger.error({ err }, "video download failed");
+      }
+    }
+
+    const docMsg = m?.documentMessage;
+    if (docMsg && !mediaPayload) {
+      try {
+        const buffer = await fetchMediaBuffer(unwrappedMsg, docMsg, "document", sock);
+        if (buffer && buffer.length > 0) {
+          mediaPayload = {
+            mimetype: docMsg.mimetype || "application/pdf",
+            base64: buffer.toString("base64"),
+            filename: docMsg.fileName || "document.pdf",
+          };
+        }
+      } catch (err) {
+        logger.error({ err }, "document download failed");
+      }
+    }
+
+    const hasAnyMedia = !!(audioMsg || imageMsg || videoMsg || docMsg || stickerMsg);
+    if (!text && !mediaPayload && !hasAnyMedia) return;
+
+    let effectiveText = text || "";
+    if (!effectiveText) {
+      if (audioMsg) {
+        effectiveText = "[Voice Note]";
+      } else if (imageMsg) {
+        effectiveText = "[Image]";
+      } else if (videoMsg) {
+        effectiveText = "[Video]";
+      } else if (docMsg) {
+        effectiveText = `[Document: ${docMsg.fileName || "file"}]`;
+      } else if (stickerMsg) {
+        effectiveText = "[Sticker]";
+      }
+    }
+
+    // Resolve and cache @lid <-> real phone mapping across both directions so
+    // phone-sent messages in @lid threads always merge into the right customer chat.
+    const sessionEntry = sessions.get(sessionId);
+    const ownPhone = String(sessionEntry?.phoneNumber || phoneNumberFromJid(sock?.user?.id) || "").replace(/\D/g, "");
+    let peerPhone = resolveSenderPhone(msg, sessionEntry?.contacts || null, sessionEntry?.lidToPhone || null);
+    const rawRemoteJid = String(msg.key?.remoteJid || msg.key?.participant || "").trim();
+    if (!peerPhone && rawRemoteJid.toLowerCase().endsWith("@lid")) {
+      try {
+        const mappedPn = await sock?.signalRepository?.lidMapping?.getPNForLID?.(rawRemoteJid);
+        const mappedDigits = digitsFromJid(mappedPn) || String(mappedPn || "").replace(/\D/g, "");
+        if (/^\d{7,15}$/.test(mappedDigits)) {
+          peerPhone = mappedDigits;
+          recordLidPhonePair(sessionEntry, rawRemoteJid, mappedDigits);
+        }
+      } catch (_) {}
+    } else if (peerPhone && rawRemoteJid.toLowerCase().endsWith("@lid")) {
+      recordLidPhonePair(sessionEntry, rawRemoteJid, peerPhone);
+    }
+
+    const quoteCtx = extractContextInfoFromMessage(m);
+    const msgKeyJson = buildMinimalMsgKeyJson(msg.key);
+
+    if (msg.key?.fromMe) {
+      const remoteJid = rawRemoteJid;
+      const remoteDigits = String(phoneNumberFromJid(remoteJid) || "").replace(/\D/g, "");
+      if (!remoteJid) return;
+      // Skip "Message Yourself" notes so personal notes don't create customer threads.
+      if (ownPhone && ((peerPhone && peerPhone === ownPhone) || (remoteDigits && remoteDigits === ownPhone && !remoteJid.toLowerCase().endsWith("@lid")))) {
+        return;
+      }
+      if (isEchoOfBridgeSend(msg, effectiveText, !!mediaPayload)) {
+        return;
+      }
+      clearInboundForPhone(peerPhone || remoteDigits);
+      await reportOutgoing(
+        sessionId,
+        remoteJid,
+        effectiveText,
+        msg.key?.id ?? null,
+        "phone",
+        peerPhone,
+        mediaPayload,
+        msgTs > 0 ? msgTs : Math.floor(Date.now() / 1000),
+        { ...quoteCtx, msgKeyJson }
+      );
+      return;
+    }
+
+    // Ask RMS if we should forward this to AI, or if a human took over.
+    const senderJid = msg.key.participant || msg.key.remoteJid;
+    const incomingPhone = String(senderJid || "").split("@")[0].split(":")[0].replace(/^\+/, "").trim();
+    if (incomingPhone && !forceSyncOnly) serverConfirmedTurn.delete(incomingPhone);
+
+    const syncOnly = forceSyncOnly || (isAppend && (ageSec > 120 || msgTs === 0));
+    if (!syncOnly) {
+      const phoneKey = peerPhone || incomingPhone;
+      recordInboundForPhone(phoneKey, msg, effectiveText);
+      if (incomingPhone && incomingPhone !== phoneKey) {
+        recordInboundForPhone(incomingPhone, msg, effectiveText);
+      }
+    }
+
+    let aiContextPrefix = "";
+    try {
+      const payload = {
+        sessionId,
+        from: senderJid,
+        name: msg.pushName || "",
+        phoneNumber: peerPhone,
+        text: effectiveText,
+        messageId: msg.key.id,
+        timestamp: msgTs > 0 ? msgTs : Math.floor(Date.now() / 1000),
+        media: mediaPayload,
+        syncOnly,
+        ...(quoteCtx.quotedId ? quoteCtx : {}),
+        ...(msgKeyJson ? { msgKeyJson } : {}),
+      };
+      const resp = await fetch(`${getBackendUrl()}/api/v1/ai/incoming`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data.handling === "STAFF_HANDLING" || syncOnly) {
+          if (!syncOnly) markReadAsync(sock, msg.key, sessionId);
+          return;
+        }
+        if (data.menu_flyer_action === "send_preview") {
+          const plan = { workspaces: Array.isArray(data.menu_flyer_workspaces) ? data.menu_flyer_workspaces : [], ts: Date.now() };
+          if (incomingPhone) pendingMenuFlyerTurn.set(incomingPhone, plan);
+          if (peerPhone && peerPhone !== incomingPhone) pendingMenuFlyerTurn.set(peerPhone, plan);
+        }
+        if (typeof data.ai_context === "string" && data.ai_context.trim()) {
+          aiContextPrefix = data.ai_context.trim();
+        }
+      }
+
+      if (!syncOnly) {
+        markReadAsync(sock, msg.key, sessionId);
+      }
+    } catch (err) {
+      logger.error("Failed to sync message with RMS: " + err);
+      reportToServer("error", `failed to sync inbound message from ${senderJid} with RMS`, err);
+    }
+
+    if (syncOnly) return;
+
+    const agentText = aiContextPrefix
+      ? `${aiContextPrefix}\n\nCustomer message: ${effectiveText}`
+      : effectiveText;
+
+    broadcast({
+      type: "message",
+      sessionId,
+      from: senderJid,
+      text: agentText,
+      media: mediaPayload,
+      audio: voiceBuffer ? {
+        mimetype: audioMsg?.mimetype || "audio/ogg; codecs=opus",
+        base64: voiceBuffer.toString("base64"),
+      } : undefined,
+      messageId: msg.key.id,
+      timestamp: msgTs > 0 ? msgTs : Math.floor(Date.now() / 1000),
+    });
+  }
+
+  // Contacts and recent history arrive on link/reconnect (`messaging-history.set`)
+  // and incrementally afterwards (`contacts.upsert`, `contacts.update`, `lid-mapping.update`).
+  sock.ev.on("messaging-history.set", async ({ contacts, messages }) => {
     const entry = sessions.get(sessionId);
-    if (!entry || !contacts) return;
-    for (const c of contacts) {
-      if (c.id) entry.contacts.set(c.id, c);
+    if (!entry) return;
+    if (Array.isArray(contacts)) {
+      for (const c of contacts) indexContact(entry, c);
+    }
+    if (Array.isArray(messages) && messages.length > 0) {
+      // Sync recent phone-sent & inbound messages (last 24h) without triggering AI replies.
+      const nowSec = Math.floor(Date.now() / 1000);
+      const recent = messages
+        .filter(m => {
+          const ts = Number(m?.messageTimestamp?.low ?? m?.messageTimestamp ?? m?.messageTimestamp?.toNumber?.() ?? 0);
+          return ts === 0 || (nowSec - ts) <= 24 * 3600;
+        })
+        .sort((a, b) => Number(a?.messageTimestamp?.low ?? a?.messageTimestamp ?? 0) - Number(b?.messageTimestamp?.low ?? b?.messageTimestamp ?? 0))
+        .slice(-200);
+      for (const m of recent) {
+        try {
+          await processSingleWhatsAppMessage(m, { isAppend: true, forceSyncOnly: true });
+        } catch (err) {
+          logger.warn("history sync message error: " + (err?.message || err));
+        }
+      }
     }
   });
 
   sock.ev.on("contacts.upsert", (contacts) => {
     const entry = sessions.get(sessionId);
-    if (!entry) return;
-    for (const c of contacts) {
-      if (c.id) entry.contacts.set(c.id, c);
-    }
+    if (!entry || !Array.isArray(contacts)) return;
+    for (const c of contacts) indexContact(entry, c);
   });
 
   sock.ev.on("contacts.update", (updates) => {
     const entry = sessions.get(sessionId);
-    if (!entry) return;
+    if (!entry || !Array.isArray(updates)) return;
     for (const u of updates) {
       if (!u.id) continue;
-      const existing = entry.contacts.get(u.id) || { id: u.id };
-      entry.contacts.set(u.id, { ...existing, ...u });
+      const key = String(u.id).toLowerCase();
+      const existing = entry.contacts.get(key) || { id: u.id };
+      const merged = { ...existing, ...u };
+      indexContact(entry, merged);
+    }
+  });
+
+  sock.ev.on("lid-mapping.update", (mapping) => {
+    const entry = sessions.get(sessionId);
+    if (!entry || !mapping) return;
+    const pairs = Array.isArray(mapping) ? mapping : [mapping];
+    for (const p of pairs) {
+      if (p?.lid && p?.pn) recordLidPhonePair(entry, p.lid, p.pn);
     }
   });
 
   sock.ev.on("messages.upsert", async ({ messages, type }) => {
-    if (type !== "notify") return;
+    if (type !== "notify" && type !== "append") return;
+    const isAppend = type === "append";
     for (const msg of messages) {
-      if (msg.key.fromMe) continue;
-
-      // ---- Group chats are ignored entirely ----
-      // Checked before anything else, and before the sender is read. A group
-      // message must not be filed under the participant's phone number, must
-      // not reach the AI, must not reach the staff inbox, and must never draw
-      // a reply.
-      if (isGroupChat(msg)) continue;
-
-      // ---- Status updates are not conversations ----
-      // Contacts posting a "status" (their WhatsApp story) arrive here as
-      // ordinary messages. They are never a customer asking about a table, so
-      // they must not create a conversation, reach the AI, or trigger a reply.
-      if (isStatusUpdate(msg)) continue;
-
-      // ---- Plain text, Media & Captions (including ephemeral / viewOnce messages) ----
-      const m = msg.message?.ephemeralMessage?.message ||
-        msg.message?.viewOnceMessage?.message ||
-        msg.message?.viewOnceMessageV2?.message ||
-        msg.message?.documentWithCaptionMessage?.message ||
-        msg.message;
-      if (!m) continue;
-
-      const unwrappedMsg = {
-        key: msg.key,
-        message: m,
-      };
-
-      let mediaPayload = null;
-      let voiceBuffer = null;
-
-      // ---- Voice notes (and audio files) ----
-      const audioMsg = m?.audioMessage;
-      if (audioMsg) {
-        const audioPhone = String((msg.key.participant || msg.key.remoteJid) || "")
-          .split("@")[0].split(":")[0].replace(/^\+/, "").trim();
-        if (audioPhone) serverConfirmedTurn.delete(audioPhone);
-        try {
-          const declaredSize = Number(audioMsg.fileLength ?? 0);
-          if (declaredSize > MAX_AUDIO_BYTES) {
-            logger.warn(
-              `voice note ${msg.key.id} skipped: ${declaredSize} bytes exceeds limit`
-            );
-          } else {
-            const buffer = await fetchMediaBuffer(unwrappedMsg, audioMsg, "audio", sock);
-
-            if (buffer && buffer.length > 0 && buffer.length <= MAX_AUDIO_BYTES) {
-              voiceBuffer = buffer;
-              const audioMime = audioMsg.mimetype || "audio/ogg; codecs=opus";
-              mediaPayload = {
-                mimetype: audioMime,
-                base64: buffer.toString("base64"),
-                // Keep the extension honest: a WebM/Opus recording saved as
-                // .ogg is served back with the wrong content type and will not
-                // play in the POS transcript.
-                filename: String(audioMime).includes("webm")
-                  ? "voice_note.webm"
-                  : (String(audioMime).includes("mp4") ? "voice_note.m4a" : "voice_note.ogg"),
-              };
-            }
-          }
-        } catch (err) {
-          logger.error({ err }, "voice note download failed");
-        }
-      }
-
-      const text =
-        m?.conversation ??
-        m?.extendedTextMessage?.text ??
-        m?.imageMessage?.caption ??
-        m?.videoMessage?.caption ??
-        m?.documentMessage?.caption ??
-        m?.buttonsResponseMessage?.selectedDisplayText ??
-        m?.templateButtonReplyMessage?.selectedDisplayText ??
-        m?.listResponseMessage?.title ??
-        null;
-
-      const imageMsg = m?.imageMessage;
-      if (imageMsg && !mediaPayload) {
-        try {
-          const buffer = await fetchMediaBuffer(unwrappedMsg, imageMsg, "image", sock);
-          if (buffer && buffer.length > 0) {
-            mediaPayload = {
-              mimetype: imageMsg.mimetype || "image/jpeg",
-              base64: buffer.toString("base64"),
-              filename: "image.jpg",
-            };
-          }
-        } catch (err) {
-          logger.error({ err }, "image download failed");
-        }
-      }
-
-      const videoMsg = m?.videoMessage;
-      if (videoMsg && !mediaPayload) {
-        try {
-          const buffer = await fetchMediaBuffer(unwrappedMsg, videoMsg, "video", sock);
-          if (buffer && buffer.length > 0) {
-            mediaPayload = {
-              mimetype: videoMsg.mimetype || "video/mp4",
-              base64: buffer.toString("base64"),
-              filename: "video.mp4",
-            };
-          }
-        } catch (err) {
-          logger.error({ err }, "video download failed");
-        }
-      }
-
-      const docMsg = m?.documentMessage;
-      if (docMsg && !mediaPayload) {
-        try {
-          const buffer = await fetchMediaBuffer(unwrappedMsg, docMsg, "document", sock);
-          if (buffer && buffer.length > 0) {
-            mediaPayload = {
-              mimetype: docMsg.mimetype || "application/pdf",
-              base64: buffer.toString("base64"),
-              filename: docMsg.fileName || "document.pdf",
-            };
-          }
-        } catch (err) {
-          logger.error({ err }, "document download failed");
-        }
-      }
-
-      const hasAnyMedia = !!(audioMsg || imageMsg || videoMsg || docMsg);
-      if (!text && !mediaPayload && !hasAnyMedia) continue;
-
-      let effectiveText = text || "";
-      if (!effectiveText) {
-        if (audioMsg) {
-          effectiveText = "[Voice Note]";
-        } else if (imageMsg) {
-          effectiveText = "[Payment Receipt Screenshot]";
-        } else if (videoMsg) {
-          effectiveText = "[Video]";
-        } else if (docMsg) {
-          effectiveText = `[Document: ${docMsg.fileName || "file"}]`;
-        }
-      }
-
-      // Ask RMS if we should forward this to AI, or if a human took over.
-      const senderJid = msg.key.participant || msg.key.remoteJid;
-      const incomingPhone = String(senderJid || "").split("@")[0].split(":")[0].replace(/^\+/, "").trim();
-      if (incomingPhone) serverConfirmedTurn.delete(incomingPhone);
-
-      let aiContextPrefix = "";
-      try {
-        const payload = {
-          sessionId,
-          from: senderJid,
-          name: msg.pushName || "",
-          phoneNumber: resolveSenderPhone(msg),
-          text: effectiveText,
-          messageId: msg.key.id,
-          timestamp: Number(msg.messageTimestamp),
-          media: mediaPayload,
-        };
-        const resp = await fetch(`${getBackendUrl()}/api/v1/ai/incoming`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        });
-        if (resp.ok) {
-          const data = await resp.json();
-          if (data.handling === "STAFF_HANDLING") {
-            // Do NOT forward to AI. Kept in RMS for staff.
-            markReadAsync(sock, msg.key, sessionId);
-            continue;
-          }
-          if (typeof data.ai_context === "string" && data.ai_context.trim()) {
-            aiContextPrefix = data.ai_context.trim();
-          }
-        }
-
-        // The message is in the POS inbox now, so it has genuinely been seen.
-        // Send the blue tick. Done after the sync rather than before, so a
-        // guest is never told "read" about a message that failed to reach us.
-        markReadAsync(sock, msg.key, sessionId);
-      } catch (err) {
-        logger.error("Failed to sync message with RMS: " + err);
-        reportToServer("error", `failed to sync inbound message from ${senderJid} with RMS`, err);
-      }
-
-      const agentText = aiContextPrefix
-        ? `${aiContextPrefix}\n\nCustomer message: ${effectiveText}`
-        : effectiveText;
-
-      broadcast({
-        type: "message",
-        sessionId,
-        from: senderJid,
-        text: agentText,
-        media: mediaPayload,
-        audio: voiceBuffer ? {
-          mimetype: audioMsg?.mimetype || "audio/ogg; codecs=opus",
-          base64: voiceBuffer.toString("base64"),
-        } : undefined,
-        messageId: msg.key.id,
-        timestamp: Number(msg.messageTimestamp),
-      });
+      await processSingleWhatsAppMessage(msg, { isAppend, forceSyncOnly: false });
     }
   });
 
@@ -828,23 +1792,41 @@ app.post("/simulate", async (req, res) => {
 });
 
 /** Report an outgoing message to the RMS backend so the dashboard transcript
- *  stays complete. Fire-and-forget: never blocks or fails the send itself. */
-async function reportOutgoing(sessionId, to, text, messageId, source) {
-  try {
-    await fetch(`${getBackendUrl()}/api/v1/ai/outgoing`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        sessionId,
-        to,
-        text,
-        messageId,
-        timestamp: Math.floor(Date.now() / 1000),
-        source: source || "ai",
-      }),
-    });
-  } catch (err) {
-    logger.error("Failed to report outgoing message to RMS: " + err);
+ *  stays complete. Retries briefly on transient failure so phone replies are never skipped. */
+async function reportOutgoing(sessionId, to, text, messageId, source, phoneNumber = "", media = null, timestamp = 0, extras = {}) {
+  const payloadStr = JSON.stringify({
+    sessionId,
+    to,
+    text,
+    messageId,
+    timestamp: timestamp || Math.floor(Date.now() / 1000),
+    source: source || "ai",
+    ...(phoneNumber ? { phoneNumber } : {}),
+    ...(media ? { media } : {}),
+    ...(extras?.quotedId ? { quotedId: extras.quotedId } : {}),
+    ...(extras?.quotedText ? { quotedText: extras.quotedText } : {}),
+    ...(extras?.quotedSender ? { quotedSender: extras.quotedSender } : {}),
+    ...(extras?.msgKeyJson ? { msgKeyJson: extras.msgKeyJson } : {}),
+  });
+  const delays = [0, 500, 1500];
+  for (let attempt = 0; attempt < delays.length; attempt++) {
+    if (delays[attempt] > 0) {
+      await new Promise(r => setTimeout(r, delays[attempt]));
+    }
+    try {
+      const resp = await fetch(`${getBackendUrl()}/api/v1/ai/outgoing`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: payloadStr,
+      });
+      if (resp.ok || (resp.status >= 400 && resp.status < 500)) {
+        return;
+      }
+    } catch (err) {
+      if (attempt === delays.length - 1) {
+        logger.error("Failed to report outgoing message to RMS: " + err);
+      }
+    }
   }
 }
 
@@ -1306,7 +2288,7 @@ app.post("/sessions/:id/send", async (req, res) => {
       detail: "WhatsApp link is down; reconnecting. Retry in a few seconds.",
     });
   }
-  const { to, text, source, media, dedupeAiTurn, orderId: explicitOrderId } = req.body;
+  const { to, fallbackTo, text, source, media, dedupeAiTurn, orderId: explicitOrderId, quoted } = req.body;
   if (!to || (!text && !media)) {
     return res.status(400).json({ error: "to and either text or media are required" });
   }
@@ -1324,6 +2306,11 @@ app.post("/sessions/:id/send", async (req, res) => {
 
   // Never let model protocol noise reach a guest.
   const cleaned = text ? stripToolMarkup(text) : { text: "", empty: false, removed: false };
+  const quoteDirective = extractQuoteDirective(cleaned.text);
+  if (quoteDirective.quoteId) {
+    cleaned.text = quoteDirective.cleanText;
+    if (!cleaned.text) cleaned.empty = true;
+  }
   if (text && cleaned.removed) {
     console.warn(`[BRIDGE] stripped model tool markup from a reply to ${to}`);
     reportToServer("warn", "stripped raw model tool markup from an outgoing reply", null);
@@ -1448,10 +2435,11 @@ app.post("/sessions/:id/send", async (req, res) => {
       }
 
       if (mime.startsWith('image/')) {
+        const normImg = await ensureWhatsAppImageBuffer(buffer, mime);
         sendContent = {
-          image: buffer,
+          image: normImg.buffer,
           caption: cleaned.text || undefined,
-          mimetype: mime || 'image/jpeg',
+          mimetype: normImg.mimetype || 'image/jpeg',
         };
       } else if (mime.startsWith('audio/')) {
         let audioBuf = buffer;
@@ -1500,30 +2488,305 @@ app.post("/sessions/:id/send", async (req, res) => {
       sendContent = { text: cleaned.text };
     }
 
-    const destJid = jidNormalizedUser(String(to || ""));
-    const sendPromise = entry.sock.sendMessage(destJid, sendContent);
+    const destJid = resolveMediaDestJid(entry, to);
+    const fallbackDestJid = resolveLidFallbackJid(entry, destJid, fallbackTo);
     const timeoutMs = (media && media.base64) ? 45000 : 10000;
-    const timeoutPromise = new Promise((_, reject) =>
-      setTimeout(() => reject(new Error(`WhatsApp send timed out after ${timeoutMs}ms`)), timeoutMs)
-    );
-    const sent = await Promise.race([sendPromise, timeoutPromise]);
+
+    // Resolve optional quoted/tagged reply target (explicit staff swipe-reply, AI [[QUOTE:id]], or multi-message burst).
+    let baileysQuoted = undefined;
+    let quoteMeta = { quotedId: "", quotedText: "", quotedSender: "" };
+    if (quoted && (quoted.id || quoted.key?.id)) {
+      baileysQuoted = buildBaileysQuotedObject(quoted, destJid);
+      quoteMeta = {
+        quotedId: String(quoted.id || quoted.key?.id || ""),
+        quotedText: String(quoted.text || ""),
+        quotedSender: String(quoted.sender || ""),
+      };
+    } else if (quoteDirective.quoteId) {
+      const targetMsg = waMsgCache.get(quoteDirective.quoteId) ||
+        (recentInboundByPhone.get(cleanPhone) || []).find((x) => x.id === quoteDirective.quoteId)?.msg;
+      if (targetMsg) {
+        baileysQuoted = targetMsg;
+        const innerTxt =
+          targetMsg.message?.conversation ||
+          targetMsg.message?.extendedTextMessage?.text ||
+          targetMsg.message?.imageMessage?.caption ||
+          "[Message]";
+        quoteMeta = {
+          quotedId: quoteDirective.quoteId,
+          quotedText: String(innerTxt).slice(0, 220),
+          quotedSender: cleanPhone,
+        };
+      }
+    } else if (!source || source === "ai") {
+      const recentBurst = (recentInboundByPhone.get(cleanPhone) || []).filter((x) => Date.now() - x.ts < 2 * 60 * 1000);
+      if (recentBurst.length >= 2) {
+        const lastIn = recentBurst[recentBurst.length - 1];
+        if (lastIn?.msg) {
+          baileysQuoted = lastIn.msg;
+          quoteMeta = {
+            quotedId: lastIn.id,
+            quotedText: String(lastIn.text || "[Message]").slice(0, 220),
+            quotedSender: cleanPhone,
+          };
+        }
+      }
+    }
+    clearInboundForPhone(cleanPhone);
+
+    // Deliver uploaded visual menu flyers first when this turn was flagged as a general menu inquiry.
+    const flyerPlan = (!source || source === "ai") && !media ? pendingMenuFlyerTurn.get(cleanPhone) : null;
+    if (flyerPlan && (Date.now() - flyerPlan.ts) < 90000) {
+      pendingMenuFlyerTurn.delete(cleanPhone);
+      try {
+        const wsParam = Array.isArray(flyerPlan.workspaces) && flyerPlan.workspaces.length > 0
+          ? `?workspaces=${encodeURIComponent(flyerPlan.workspaces.join(","))}`
+          : "";
+        const bundleResp = await fetch(`${getBackendUrl()}/api/v1/ai/menu-flyers/bundle${wsParam}`);
+        if (bundleResp.ok) {
+          const bundleData = await bundleResp.json();
+          const flyers = Array.isArray(bundleData?.flyers) ? bundleData.flyers : [];
+          const flyerDest = destJid;
+          let flyersDelivered = 0;
+          let lastFlyerSent = null;
+          let lastFlyerUsedJid = flyerDest;
+          for (let fi = 0; fi < flyers.length; fi++) {
+            const f = flyers[fi];
+            if (!f?.base64) continue;
+            const rawBuf = Buffer.from(f.base64, "base64");
+            const normFlyer = await ensureWhatsAppImageBuffer(rawBuf, f.mimetype || "image/jpeg");
+            const flyerCaption = f.caption || "";
+            const flyerSendOpts = fi === 0 && baileysQuoted ? { quoted: baileysQuoted } : {};
+            const { sent: sentFlyer, usedJid: flyerUsedJid } = await sendMessageWithFallback(
+              entry,
+              flyerDest,
+              fallbackDestJid,
+              {
+                image: normFlyer.buffer,
+                mimetype: normFlyer.mimetype || "image/jpeg",
+                ...(flyerCaption ? { caption: flyerCaption } : {}),
+              },
+              flyerSendOpts,
+              45000,
+              flyerCaption,
+              true
+            );
+            if (!sentFlyer?.key?.id) {
+              logger.warn({ flyerDest, fi }, "menu flyer send returned no WhatsApp message id; skipping transcript echo");
+              continue;
+            }
+            flyersDelivered++;
+            lastFlyerSent = sentFlyer;
+            lastFlyerUsedJid = flyerUsedJid || flyerDest;
+            rememberWaMessage(sentFlyer);
+            noteBridgeSentId(sentFlyer?.key?.id);
+            const normBase64 = normFlyer.buffer.toString("base64");
+            const normFile = (f.name || "menu_flyer").replace(/\.[^.]+$/, "") + (normFlyer.mimetype === "image/png" ? ".png" : ".jpg");
+            await reportOutgoing(
+              req.params.id,
+              lastFlyerUsedJid || to,
+              flyerCaption || "[Menu Flyer]",
+              sentFlyer?.key?.id ?? null,
+              "ai",
+              "",
+              { mimetype: normFlyer.mimetype || "image/jpeg", base64: normBase64, filename: normFile },
+              Math.floor(Date.now() / 1000) + fi,
+              {
+                ...(fi === 0 ? quoteMeta : {}),
+                msgKeyJson: buildMinimalMsgKeyJson(sentFlyer?.key),
+              }
+            ).catch(() => {});
+            await new Promise((r) => setTimeout(r, 150));
+          }
+          if (flyersDelivered > 0) {
+            // The flyer caption(s) already include the menu title and single "Reply *full menu*..." prompt
+            // on/after the flyers, so suppress the redundant AI follow-up text ("Here's our menu flyer...").
+            return res.json({
+              ok: true,
+              messageId: lastFlyerSent?.key?.id ?? null,
+              msgKeyJson: buildMinimalMsgKeyJson(lastFlyerSent?.key),
+              deliveredTo: lastFlyerUsedJid,
+              segments: flyersDelivered,
+              flyerOnly: true,
+            });
+          }
+        }
+      } catch (flyerErr) {
+        logger.warn({ flyerErr }, "menu flyer bundle delivery failed; falling back to text reply");
+      }
+    }
+
+    const textChunks = (!media || !media.base64) && source !== "staff" && source !== "phone"
+      ? splitLongMenuIntoSegments(cleaned.text)
+      : [cleaned.text];
+
+    let lastSent = null;
+    let lastMsgKeyJson = "";
+    let lastUsedJid = destJid;
+    for (let idx = 0; idx < textChunks.length; idx++) {
+      const chunkText = textChunks[idx];
+      const chunkContent = (media && media.base64 && idx === 0)
+        ? sendContent
+        : { text: chunkText };
+      const sendOpts = (idx === 0 && baileysQuoted) ? { quoted: baileysQuoted } : {};
+      const sendResult = await sendMessageWithFallback(
+        entry,
+        destJid,
+        fallbackDestJid,
+        chunkContent,
+        sendOpts,
+        timeoutMs,
+        chunkText,
+        !!(media && media.base64 && idx === 0)
+      );
+      lastSent = sendResult.sent;
+      lastUsedJid = sendResult.usedJid || destJid;
+      rememberWaMessage(lastSent);
+      lastMsgKeyJson = buildMinimalMsgKeyJson(lastSent?.key);
+      noteBridgeSentId(lastSent?.key?.id);
+      if (source !== 'staff') {
+        await reportOutgoing(
+          req.params.id,
+          lastUsedJid || to,
+          chunkText,
+          lastSent?.key?.id ?? null,
+          source,
+          "",
+          null,
+          Math.floor(Date.now() / 1000) + idx,
+          {
+            ...(idx === 0 ? quoteMeta : {}),
+            msgKeyJson: lastMsgKeyJson,
+          }
+        ).catch(err => {
+          logger.error('Non-blocking reportOutgoing error: ' + err);
+        });
+      }
+      if (idx + 1 < textChunks.length) {
+        await new Promise((r) => setTimeout(r, 150));
+      }
+    }
     if (markServerConfirmedOrderId && cleanPhone) {
       serverConfirmedTurn.set(cleanPhone, {
         orderId: markServerConfirmedOrderId,
         at: Date.now(),
-        messageId: sent?.key?.id ?? null,
+        messageId: lastSent?.key?.id ?? null,
       });
     }
-    // Only report outgoing if not staff (staff sends are recorded directly in Go backend).
-    if (source !== 'staff') {
-      reportOutgoing(req.params.id, to, cleaned.text, sent?.key?.id ?? null, source).catch(err => {
-        logger.error('Non-blocking reportOutgoing error: ' + err);
-      });
-    }
-    res.json({ ok: true, messageId: sent?.key?.id ?? null });
+    res.json({
+      ok: true,
+      messageId: lastSent?.key?.id ?? null,
+      msgKeyJson: lastMsgKeyJson,
+      deliveredTo: lastUsedJid,
+      segments: textChunks.length,
+    });
   } catch (err) {
     logger.error(err);
     reportToServer("error", `WhatsApp send failed to ${to}`, err);
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+// Delete a message for everyone on WhatsApp.
+app.post("/sessions/:id/delete-message", async (req, res) => {
+  const entry = sessions.get(req.params.id);
+  if (!entry || entry.status !== "open") {
+    return res.status(409).json({ error: "session not connected" });
+  }
+  const { to, key } = req.body || {};
+  if (!to || !key?.id) {
+    return res.status(400).json({ error: "to and key.id are required" });
+  }
+  try {
+    const destJid = jidNormalizedUser(String(key.remoteJid || to));
+    await entry.sock.sendMessage(destJid, {
+      delete: {
+        remoteJid: destJid,
+        fromMe: key.fromMe !== false,
+        id: String(key.id),
+        ...(key.participant ? { participant: key.participant } : {}),
+      },
+    });
+    res.json({ ok: true });
+  } catch (err) {
+    logger.error({ err }, "delete-message failed");
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+// React to a message with an emoji (or "" to remove reaction).
+app.post("/sessions/:id/react", async (req, res) => {
+  const entry = sessions.get(req.params.id);
+  if (!entry || entry.status !== "open") {
+    return res.status(409).json({ error: "session not connected" });
+  }
+  const { to, key, emoji } = req.body || {};
+  if (!to || !key?.id) {
+    return res.status(400).json({ error: "to and key.id are required" });
+  }
+  try {
+    const destJid = jidNormalizedUser(String(key.remoteJid || to));
+    await entry.sock.sendMessage(destJid, {
+      react: {
+        text: String(emoji || ""),
+        key: {
+          remoteJid: destJid,
+          fromMe: !!key.fromMe,
+          id: String(key.id),
+          ...(key.participant ? { participant: key.participant } : {}),
+        },
+      },
+    });
+    res.json({ ok: true });
+  } catch (err) {
+    logger.error({ err }, "react failed");
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+// Edit an outgoing text message on WhatsApp.
+app.post("/sessions/:id/edit-message", async (req, res) => {
+  const entry = sessions.get(req.params.id);
+  if (!entry || entry.status !== "open") {
+    return res.status(409).json({ error: "session not connected" });
+  }
+  const { to, key, text } = req.body || {};
+  if (!to || !key?.id || !text) {
+    return res.status(400).json({ error: "to, key.id, and text are required" });
+  }
+  try {
+    const destJid = jidNormalizedUser(String(key.remoteJid || to));
+    await entry.sock.sendMessage(destJid, {
+      text: String(text),
+      edit: {
+        remoteJid: destJid,
+        fromMe: key.fromMe !== false,
+        id: String(key.id),
+        ...(key.participant ? { participant: key.participant } : {}),
+      },
+    });
+    res.json({ ok: true });
+  } catch (err) {
+    logger.error({ err }, "edit-message failed");
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+// Reject an incoming ringing WhatsApp call cleanly from POS / Android / Desktop.
+app.post("/sessions/:id/reject-call", async (req, res) => {
+  const entry = sessions.get(req.params.id);
+  if (!entry || entry.status !== "open") {
+    return res.status(409).json({ error: "session not connected" });
+  }
+  const { callId, from } = req.body || {};
+  if (!callId || !from) {
+    return res.status(400).json({ error: "callId and from are required" });
+  }
+  try {
+    await entry.sock.rejectCall(String(callId), jidNormalizedUser(String(from)));
+    res.json({ ok: true });
+  } catch (err) {
+    logger.error({ err }, "reject-call failed");
     res.status(500).json({ error: String(err) });
   }
 });
@@ -1685,6 +2948,11 @@ app.get("/health", (_req, res) => {
     backlog: backlog.length,
     pid: process.pid,
   });
+});
+
+app.post("/internal/menu-segments-refresh", async (_req, res) => {
+  const ok = await refreshInventoryMenuMeta();
+  res.json({ ok, count: inventoryMenuMeta.size });
 });
 
 const DEFAULT_SESSION_ID = process.env.BRIDGE_SESSION_ID || "default_restaurant_line";
@@ -1886,6 +3154,9 @@ function handleListenError(err) {
 
 function onListening() {
   console.log(`[BRIDGE] listening on 127.0.0.1:${PORT}`);
+  // Warm up menu section overrides asynchronously and refresh periodically without delaying sends.
+  setTimeout(() => { void refreshInventoryMenuMeta(); }, 800);
+  setInterval(() => { void refreshInventoryMenuMeta(); }, 30000).unref?.();
   // Give the socket a moment to settle before dialling WhatsApp.
   setTimeout(autoStartSessions, 1500);
 }

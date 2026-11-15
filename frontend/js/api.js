@@ -127,6 +127,34 @@ function handle401Unauthorized() {
 }
 
 /** Core fetch wrapper with error normalization & 401 interceptor */
+async function fetchWithTimeout(url, opts, timeoutMs) {
+  if (!(timeoutMs > 0)) return fetch(url, opts);
+  const controller = new AbortController();
+  const externalSignal = opts.signal;
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort(externalSignal.reason);
+    } else {
+      externalSignal.addEventListener('abort', () => controller.abort(externalSignal.reason), { once: true });
+    }
+  }
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  try {
+    return await fetch(url, { ...opts, signal: controller.signal });
+  } catch (err) {
+    if (timedOut) {
+      throw new Error('Request timed out. Please try again.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function request(method, path, body = null, options = {}) {
   let signal = options?.signal;
   if (!signal && options instanceof AbortSignal) {
@@ -149,7 +177,7 @@ async function request(method, path, body = null, options = {}) {
   if (body) opts.body = JSON.stringify(body);
 
   try {
-    const res = await fetch(`${apiOrigin()}${path}`, opts);
+    const res = await fetchWithTimeout(`${apiOrigin()}${path}`, opts, Number(options?.timeoutMs || 0));
     if (res.status === 401) {
       handle401Unauthorized();
       const err = await res.json().catch(() => ({ message: 'Unauthorized' }));
@@ -452,5 +480,39 @@ export async function deleteLatenessPeriod(month, { staffId = '', closedOnly = f
 
 export async function resumeShiftOverride(staffId) {
   return request('POST', '/api/v1/time/override-reentry', { staff_id: staffId });
+}
+
+export async function uploadMenuFlyers(files, workspace = 'RESTAURANT') {
+  const fd = new FormData();
+  for (const f of files) fd.append('files', f, f.name);
+  fd.append('workspace', workspace);
+
+  const headers = { ...buildHeaders('/api/v1/ai/menu-flyers') };
+  delete headers['Content-Type'];
+  if (workspace) headers['X-Workspace-ID'] = workspace;
+
+  const query = `?workspace=${encodeURIComponent(workspace || 'RESTAURANT')}`;
+  const res = await fetch(`${apiOrigin()}/api/v1/ai/menu-flyers${query}`, {
+    method: 'POST',
+    headers,
+    body: fd,
+    cache: 'no-store',
+    credentials: 'same-origin',
+  });
+  const payload = await res.json().catch(() => ({ files: [], error: 'Upload failed' }));
+  if (!res.ok) {
+    throw new Error(payload.error || `HTTP ${res.status}`);
+  }
+  return payload;
+}
+
+export async function listMenuFlyers(workspace = '') {
+  const query = workspace ? `?workspace=${encodeURIComponent(workspace)}` : '';
+  return request('GET', `/api/v1/ai/menu-flyers${query}`);
+}
+
+export async function deleteMenuFlyer(name, workspace = 'RESTAURANT') {
+  const query = `?workspace=${encodeURIComponent(workspace || 'RESTAURANT')}`;
+  return request('DELETE', `/api/v1/ai/menu-flyers/${encodeURIComponent(name)}${query}`);
 }
 

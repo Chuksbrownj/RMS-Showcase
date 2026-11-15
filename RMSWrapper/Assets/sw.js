@@ -30,7 +30,17 @@
 // v77 — Post-confirmation AI context & duplicate bill prevention, Pending Bills badge dot cleanup, and Light Mode workspace & WhatsApp pill clarity.
 // v78 — Reliable staff payment confirmation modal visibility, self-healing staged order links, and protection against merging into unlinked table orders.
 // v79 — Login screen visual refresh: animated hero glow + live clock, gradient headline, pulsing lock badge, and PIN keypad/dot feedback states.
-const CACHE_NAME = 'rms-pwa-cache-v79';
+// v80 — move resolveReceiptExtraCharges to top-level in receiptPrinter.js, add mobile WhatsApp Hub master-detail layout & touch pane resizer, cross-workspace biometric clock-in, 2-finger pinch UI scaling, and flush old cached scripts.
+// v81 — persist UI scale (--ui-font-scale) and active category/tab across refresh, add Plate/Bowl/Scoop UOMs, live Tables layout switch on workspace change, mobile/APK responsive Dashboard & Settings views, first-time WhatsApp guest greeting & saved-address guard, and intelligent WhatsApp menu segmentation.
+// v82 — preserve Dashboard sub-tab strip height inside flex layout, always send sectionalised WhatsApp menus in one single message, and eliminate missed phone-sent WhatsApp & @lid history sync messages with real-time UI updates.
+// v83 — optional AI Menu Section (menu_segment) dropdown on Receive Stock / Edit Item, strict Restaurant-first -> Bar & Grill -> Exclusive menu ordering, and enhanced culinary/drink section rendering.
+// v85 — per-workspace WhatsApp AI menu flyers, message quoting/tagging (swipe-right + long-press/right-click context menu & reactions), WhatsApp/Phone call handoff + incoming call alerts, and sound/vibration toggles.
+// v86 — eliminate duplicate main.js execution on mobile header actions (notifications + 3-dot overflow menu), remove border outlines around mobile header buttons, add mobile header search shortcut, and fix View Cart separator.
+// v87 — enforce equal-width POS grid cards across all zoom/pinch scales, triple-tap/triple-click view size reset, and vertical centering for mobile/APK login screen.
+// v88 — center login screen across all EPOS/APK resolutions without ancestor zoom distortion, separate native Ctrl+/- page zoom from touch pinch scale, and prevent POS cart resize from covering or crushing item cards.
+// v89 — strict WhatsApp cross-chat order/modal isolation, shorter customer replies, WhatsApp Chat pinch zoom + interactive receipt lightbox zoom, and centered login layout padding fix.
+// v90 — fix pos.js initCartResizer ReferenceError on currentSavedWidth and expose isAiScreenActive at module scope in ai_assistant.js so WhatsApp conversations load cleanly.
+const CACHE_NAME = 'rms-pwa-cache-v98';
 
 const ASSETS = [
   // ── Shell ──────────────────────────────────────────────────────────────────
