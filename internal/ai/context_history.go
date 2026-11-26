@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/officialmsc/rms/internal/database"
 	"github.com/officialmsc/rms/internal/models"
 )
 
@@ -147,14 +148,23 @@ func (h *AIHandler) buildMenuSegmentOverview() string {
 	if err != nil {
 		return ""
 	}
+	aiAvail := database.GetAIMenuAvailabilityMap(h.db)
 
 	restGrouped := map[string][]string{}
 	barGrouped := map[string][]string{}
 	exclGrouped := map[string][]string{}
+	var disabledToday []string
 	totalItems := 0
 	for _, it := range invItems {
 		name := strings.TrimSpace(it.Name)
-		if it.IsRawIngredient || it.Quantity <= 0 || name == "" {
+		if it.IsRawIngredient || name == "" {
+			continue
+		}
+		if flag, exists := aiAvail[it.ItemID]; exists && !flag {
+			disabledToday = append(disabledToday, name)
+			continue
+		}
+		if it.Quantity <= 0 {
 			continue
 		}
 		seg := models.ResolveDishSegment(name, it.EntityID, string(it.ProductGroup), it.MenuSegment)
@@ -211,6 +221,11 @@ func (h *AIHandler) buildMenuSegmentOverview() string {
 		sections = append(sections, "### EXCLUSIVE:\n"+strings.Join(ep, "\n"))
 	}
 
-	return "Menu Segmentation Guide (ALWAYS list all ### RESTAURANT sections FIRST before ### BAR & GRILL segments start, then ### EXCLUSIVE, ALL inside ONE SINGLE WhatsApp message using exact prices from get_menu):\n" +
+	if len(disabledToday) > 0 {
+		sort.Strings(disabledToday)
+		sections = append(sections, fmt.Sprintf("UNAVAILABLE ON TODAY'S MENU (DO NOT list or accept orders for these): %s", strings.Join(disabledToday, ", ")))
+	}
+
+	return "Menu Segmentation Guide (ALWAYS list all ### RESTAURANT sections FIRST before ### BAR & GRILL segments start, then ### EXCLUSIVE, ALL inside ONE SINGLE WhatsApp message using exact prices from get_menu. Put each *Segment* heading ONCE above its items (never repeat 'Protein:' or any subcategory name in front of items, and never list empty subcategory headings at the bottom)):\n" +
 		strings.Join(sections, "\n")
 }

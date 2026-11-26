@@ -163,7 +163,9 @@ export function mountTables(el) {
     const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (cb) => setTimeout(cb, 0);
     raf(() => {
       tblRenderQueued = false;
-      if (el.classList.contains('active')) renderCurrentView(el);
+      if (el.isConnected && (el.classList.contains('screen--active') || el.classList.contains('active'))) {
+        renderCurrentView(el);
+      }
     });
   });
   tablesWorkspaceHandler = () => {
@@ -1089,6 +1091,17 @@ function bindShellEvents(el) {
     btn.addEventListener('click', () => {
       const zoneId = btn.dataset.zoneFilter === 'all' ? null : btn.dataset.zoneFilter;
       tableStore.setActiveZone(zoneId);
+      renderCurrentView(el);
+    });
+  });
+  el.querySelectorAll('.zone-pill-group').forEach(grp => {
+    grp.addEventListener('click', (e) => {
+      if (e.target.closest('button, input')) return;
+      const zoneId = grp.dataset.zoneId || null;
+      if (zoneId) {
+        tableStore.setActiveZone(zoneId);
+        renderCurrentView(el);
+      }
     });
   });
 

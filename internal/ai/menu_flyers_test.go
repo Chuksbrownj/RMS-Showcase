@@ -67,8 +67,8 @@ func TestMenuFlyersWorkspaceIsolationAndBundleOrder(t *testing.T) {
 	if bundle[0].Base64 == "" || bundle[1].Base64 == "" {
 		t.Errorf("expected base64 payload in flyer bundle")
 	}
-	if !strings.Contains(strings.ToLower(bundle[1].Caption), "full menu") {
-		t.Errorf("expected last flyer caption to invite 'full menu', got %q", bundle[1].Caption)
+	if !strings.Contains(strings.ToLower(bundle[1].Caption), "full menu") || !strings.Contains(strings.ToLower(bundle[1].Caption), "text") {
+		t.Errorf("expected last flyer caption to mention text and 'full menu', got %q", bundle[1].Caption)
 	}
 	if strings.Contains(strings.ToLower(bundle[0].Caption), "full menu") {
 		t.Errorf("expected only the last flyer caption to carry the 'full menu' prompt, got first caption=%q", bundle[0].Caption)
@@ -104,6 +104,11 @@ func TestMenuPreviewVsFullMenuDetection(t *testing.T) {
 		{"Can I get the full list with prices?", false, true},
 		{"Text menu", false, true},
 		{"Do you have egusi soup and 2 eba?", false, false},
+		{"I want something new", true, false},
+		{"Can I try something new today?", true, false},
+		{"something else please", true, false},
+		{"New", true, false},
+		{"new order for 2 jollof", false, false},
 	}
 	for _, tc := range cases {
 		if got := IsMenuPreviewRequest(tc.text); got != tc.wantPreview {
@@ -111,6 +116,41 @@ func TestMenuPreviewVsFullMenuDetection(t *testing.T) {
 		}
 		if got := IsFullMenuRequest(tc.text); got != tc.wantFull {
 			t.Errorf("IsFullMenuRequest(%q) = %v, want %v", tc.text, got, tc.wantFull)
+		}
+	}
+}
+
+func TestSomethingNewAlwaysSendsPictureMenuEvenAfterPriorFlyer(t *testing.T) {
+	tmp := t.TempDir()
+	SetMenuFlyersRoot(tmp)
+	t.Cleanup(func() { SetMenuFlyersRoot("") })
+	pngBytes := makeTinyPNGBytes(t)
+	if _, err := SaveMenuFlyer("RESTAURANT", "flyer.png", int64(len(pngBytes)), bytes.NewReader(pngBytes)); err != nil {
+		t.Fatalf("save flyer: %v", err)
+	}
+
+	aiTestDBCounter++
+	dsn := "file:ai_something_new_" + t.Name() + "?mode=memory&cache=shared"
+	db, err := database.Open(dsn, "")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer db.Close()
+
+	const phone = "2348088776655"
+	if _, err := db.RawDB().Exec(`INSERT INTO ai_conversations (phone, handling_state) VALUES (?, 'AI_HANDLING')`, phone); err != nil {
+		t.Fatalf("seed convo: %v", err)
+	}
+	if _, err := db.RawDB().Exec(`INSERT INTO ai_messages (id, phone, is_from_me, text, timestamp) VALUES ('prev_flyer', ?, 1, 'Reply *full menu* anytime', 1700000000)`, phone); err != nil {
+		t.Fatalf("seed prior flyer msg: %v", err)
+	}
+	if !HasCustomerReceivedMenuFlyer(db, phone) {
+		t.Fatalf("precondition failed: customer should already be marked as having received a flyer")
+	}
+
+	for _, prompt := range []string{"I want something new", "something different today", "No, something new"} {
+		if !ShouldSendMenuFlyerFirst(db, phone, prompt) {
+			t.Errorf("ShouldSendMenuFlyerFirst(%q) = false, want true even when guest saw flyers earlier", prompt)
 		}
 	}
 }

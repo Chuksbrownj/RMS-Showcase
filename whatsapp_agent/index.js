@@ -13,6 +13,8 @@ import makeWASocket, {
   downloadMediaMessage,
   downloadContentFromMessage,
   jidNormalizedUser,
+  getHistoryMsg,
+  downloadAndProcessHistorySyncNotification,
 } from "@whiskeysockets/baileys";
 
 let sharpModulePromise = null;
@@ -101,6 +103,80 @@ function reportToServer(level, message, err) {
   }
 }
 
+// ── Durable outbox ────────────────────────────────────────────────────────────
+// Every inbound/outbound WhatsApp message must reach the RMS backend even when
+// the RMS server is restarting or briefly unreachable. Failed posts are kept on
+// disk and replayed (in order) every few seconds until the backend accepts them,
+// so a customer message can never be silently missing from the AI Assistant UI.
+const OUTBOX_FILE = "./pending_backend_posts.json";
+const OUTBOX_MAX = 2000;
+const OUTBOX_MAX_AGE_MS = 12 * 60 * 60 * 1000;
+let outbox = [];
+try {
+  const raw = JSON.parse(fs.readFileSync(OUTBOX_FILE, "utf8"));
+  if (Array.isArray(raw)) outbox = raw;
+} catch { /* no pending file */ }
+
+function persistOutbox() {
+  try { fs.writeFileSync(OUTBOX_FILE, JSON.stringify(outbox)); } catch { /* best effort */ }
+}
+
+function enqueueBackendPost(apiPath, body) {
+  if (typeof body !== "string" || body.length > 6 * 1024 * 1024) return;
+  outbox.push({ path: apiPath, body, at: Date.now() });
+  while (outbox.length > OUTBOX_MAX) outbox.shift();
+  persistOutbox();
+  console.log(`[BRIDGE] backend unreachable - queued ${apiPath} for replay (outbox depth: ${outbox.length})`);
+}
+
+let outboxFlushing = false;
+async function flushOutbox() {
+  if (outboxFlushing || outbox.length === 0) return;
+  outboxFlushing = true;
+  try {
+    while (outbox.length > 0) {
+      const item = outbox[0];
+      if (Date.now() - item.at > OUTBOX_MAX_AGE_MS) {
+        outbox.shift();
+        persistOutbox();
+        continue;
+      }
+      let body = item.body;
+      if (String(item.path).endsWith("/incoming")) {
+        try {
+          const p = JSON.parse(body);
+          const ts = Number(p.timestamp) || 0;
+          // Late replays only fill in the transcript; they must not trigger auto-replies.
+          if (ts > 0 && Date.now() / 1000 - ts > 300 && !p.syncOnly) {
+            p.syncOnly = true;
+            body = JSON.stringify(p);
+          }
+        } catch { /* send as-is */ }
+      }
+      let ok = false;
+      try {
+        const resp = await fetch(`${getBackendUrl()}${item.path}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body,
+          ...(typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? { signal: AbortSignal.timeout(5000) } : {}),
+        });
+        ok = resp.ok || (resp.status >= 400 && resp.status < 500);
+      } catch { ok = false; }
+      if (!ok) break;
+      outbox.shift();
+      persistOutbox();
+      console.log(`[BRIDGE] replayed queued ${item.path} (remaining: ${outbox.length})`);
+      if (String(item.path).endsWith("/incoming")) {
+        scheduleUnansweredCatchup(DEFAULT_SESSION_ID, 800);
+      }
+    }
+  } finally {
+    outboxFlushing = false;
+  }
+}
+setInterval(() => { void flushOutbox(); }, 3000);
+
 // Voice notes larger than this are skipped rather than pushed through the
 // WebSocket and on to Gemini (inline audio requests cap out around 20 MB,
 // and base64 adds ~33%). A normal voice note is well under 1 MB.
@@ -180,17 +256,30 @@ function flushBacklog(ws) {
  * delivered as `reactionMessage` to a status JID. Neither is a customer, so
  * neither may create a conversation, reach the AI, or be answered.
  */
+function unwrapWaMessageContent(raw) {
+  let inner = raw;
+  for (let depth = 0; depth < 6 && inner && typeof inner === "object"; depth++) {
+    const next =
+      inner.ephemeralMessage?.message ||
+      inner.viewOnceMessage?.message ||
+      inner.viewOnceMessageV2?.message ||
+      inner.viewOnceMessageV2Extension?.message ||
+      inner.documentWithCaptionMessage?.message ||
+      inner.editedMessage?.message ||
+      inner.associatedChildMessage?.message ||
+      inner.botInvokeMessage?.message ||
+      inner.groupStatusMentionMessage?.message ||
+      inner.protocolMessage?.editedMessage ||
+      null;
+    if (!next || next === inner) break;
+    inner = next;
+  }
+  return inner;
+}
+
 function hasActualChatPayload(inner) {
   if (!inner || typeof inner !== "object") return false;
-  const unwrapped =
-    inner.ephemeralMessage?.message ||
-    inner.viewOnceMessage?.message ||
-    inner.viewOnceMessageV2?.message ||
-    inner.viewOnceMessageV2Extension?.message ||
-    inner.documentWithCaptionMessage?.message ||
-    inner.editedMessage?.message ||
-    inner.protocolMessage?.editedMessage ||
-    inner;
+  const unwrapped = unwrapWaMessageContent(inner);
   return Boolean(
     unwrapped.conversation ||
     unwrapped.extendedTextMessage?.text ||
@@ -205,6 +294,12 @@ function hasActualChatPayload(inner) {
     unwrapped.stickerMessage ||
     unwrapped.pollCreationMessage ||
     unwrapped.pollCreationMessageV3 ||
+    unwrapped.buttonsMessage?.contentText ||
+    unwrapped.templateMessage?.hydratedTemplate?.hydratedContentText ||
+    unwrapped.listMessage?.description ||
+    unwrapped.listMessage?.title ||
+    unwrapped.interactiveMessage?.body?.text ||
+    unwrapped.interactiveResponseMessage?.body?.text ||
     unwrapped.buttonsResponseMessage ||
     unwrapped.templateButtonReplyMessage ||
     unwrapped.listResponseMessage
@@ -378,6 +473,7 @@ function trackAgent(ws) {
   agentClients.add(ws);
   console.log(`[BRIDGE] AI agent connected (${agentClients.size} attached)`);
   flushBacklog(ws);
+  scheduleUnansweredCatchup(DEFAULT_SESSION_ID, 600);
   ws.on('close', () => {
     agentClients.delete(ws);
     console.log(`[BRIDGE] AI agent disconnected (${agentClients.size} attached)`);
@@ -415,7 +511,109 @@ if (AGENT_PORT && AGENT_PORT !== PORT) {
 /** @type {Map<string, SessionEntry>} */
 const sessions = new Map();
 
+const CATCHUP_DISPATCH_TTL_MS = 180 * 1000;
+const catchupDispatchedMsgIds = new Map();
+const unansweredCatchupTimers = new Map();
+let unansweredCatchupInFlight = false;
+
+function scheduleUnansweredCatchup(sessionId = DEFAULT_SESSION_ID, delayMs = 800) {
+  const sid = sessionId || DEFAULT_SESSION_ID;
+  const prev = unansweredCatchupTimers.get(sid);
+  if (prev) clearTimeout(prev);
+  const timer = setTimeout(() => {
+    unansweredCatchupTimers.delete(sid);
+    void triggerUnansweredCatchup(sid);
+  }, Math.max(50, Number(delayMs) || 800));
+  timer.unref?.();
+  unansweredCatchupTimers.set(sid, timer);
+}
+
+async function triggerUnansweredCatchup(sessionId = DEFAULT_SESSION_ID) {
+  const sid = sessionId || DEFAULT_SESSION_ID;
+  if (unansweredCatchupInFlight) return 0;
+  if (isManuallyDisabled(sid)) return 0;
+  const entry = sessions.get(sid);
+  if (!entry || entry.status !== "open") return 0;
+  if (!hasReadyClient()) return 0;
+
+  unansweredCatchupInFlight = true;
+  try {
+    const resp = await fetch(`${getBackendUrl()}/api/v1/ai/unanswered-catchup`, {
+      method: "GET",
+      ...(typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+        ? { signal: AbortSignal.timeout(5000) }
+        : {}),
+    });
+    if (!resp.ok) return 0;
+    const data = await resp.json();
+    const items = Array.isArray(data?.items) ? data.items : [];
+    const now = Date.now();
+    for (const [k, ts] of catchupDispatchedMsgIds) {
+      if (now - ts > CATCHUP_DISPATCH_TTL_MS) catchupDispatchedMsgIds.delete(k);
+    }
+    let dispatched = 0;
+    for (const item of items) {
+      const cleanPhone = String(item?.phone || "").split("@")[0].split(":")[0].replace(/^\+/, "").trim();
+      const msgId = String(item?.message_id || "").trim();
+      const rawFrom = String(item?.from || (cleanPhone ? `${cleanPhone}@s.whatsapp.net` : "")).trim();
+      const fromDigits = String(rawFrom).split("@")[0].split(":")[0].replace(/^\+/, "").trim();
+      const text = String(item?.text || "").trim();
+      if (!cleanPhone || !msgId || !rawFrom || !text) continue;
+
+      const dedupeKey = `${cleanPhone}_${msgId}`;
+      const fromKey = fromDigits ? `${fromDigits}_${msgId}` : dedupeKey;
+      const lastAt = catchupDispatchedMsgIds.get(dedupeKey) || catchupDispatchedMsgIds.get(fromKey);
+      if (lastAt && (now - lastAt) < CATCHUP_DISPATCH_TTL_MS) {
+        continue;
+      }
+
+      catchupDispatchedMsgIds.set(dedupeKey, now);
+      if (fromKey !== dedupeKey) catchupDispatchedMsgIds.set(fromKey, now);
+
+      if (item.menu_flyer_action === "send_preview") {
+        const plan = {
+          workspaces: Array.isArray(item.menu_flyer_workspaces) ? item.menu_flyer_workspaces : [],
+          ts: Date.now(),
+        };
+        pendingMenuFlyerTurn.set(cleanPhone, plan);
+        if (fromDigits && fromDigits !== cleanPhone) pendingMenuFlyerTurn.set(fromDigits, plan);
+      }
+
+      const aiCtx = typeof item.ai_context === "string" && item.ai_context.trim() ? item.ai_context.trim() : "";
+      const agentText = aiCtx ? `${aiCtx}\n\nCustomer message: ${text}` : text;
+      broadcast({
+        type: "message",
+        sessionId: sid,
+        from: rawFrom,
+        text: agentText,
+        messageId: msgId,
+        timestamp: Number(item.timestamp) > 0 ? Number(item.timestamp) : Math.floor(Date.now() / 1000),
+      });
+      dispatched++;
+    }
+    if (dispatched > 0) {
+      console.log(`[BRIDGE] catch-up dispatched ${dispatched} unanswered conversation(s) to AI (${sid})`);
+    }
+    return dispatched;
+  } catch (err) {
+    logger.debug({ err }, "unanswered catch-up fetch failed");
+    return 0;
+  } finally {
+    unansweredCatchupInFlight = false;
+  }
+}
+
 function broadcast(event) {
+  if (event && event.type === "message") {
+    const cPhone = String(event.from || "").split("@")[0].split(":")[0].replace(/^\+/, "").trim();
+    if (cPhone && event.messageId) {
+      const now = Date.now();
+      catchupDispatchedMsgIds.set(`${cPhone}_${event.messageId}`, now);
+      if (catchupDispatchedMsgIds.size > 500) {
+        pruneTimedMap(catchupDispatchedMsgIds, CATCHUP_DISPATCH_TTL_MS, 400);
+      }
+    }
+  }
   const payload = JSON.stringify(event);
   const ready = hasReadyClient();
   console.log(`[BRIDGE] Broadcasting event type=${event.type} to ${agentClients.size} clients (ready: ${ready}). Payload snippet: ${payload.substring(0, 100)}...`);
@@ -525,6 +723,8 @@ function isEchoOfBridgeSend(msg, effectiveText, hasMedia) {
 
 const SEGMENT_HEADERS_REGEX = /^\*(?:Swallow|Soup\s*&\s*Stews|Rice\s*&\s*Pasta|Protein|Sides\s*&\s*Extras|Grill\s*&\s*Platters|Special\s*Dish|Specials\s*&\s*Plates|Soft\s*Drinks(?:\s*&\s*Non-Alcoholic)?|Drinks(?:\s*&\s*Beverages)?|Beer|Alcoholic\s*Drinks|Bar(?:,?\s*Beer)?\s*&\s*Spirits)\*:?$/i;
 const SHELF_WRAPPER_REGEX = /^\*(?:Food|Drinks?|Bar|Grill|Kitchen)\*:?$/i;
+const SEGMENT_NAME_REGEX = /^(?:Swallow|Soups?\s*&\s*Stews?|Soups?|Rice\s*&\s*Pasta|Proteins?|Sides\s*&\s*Extras|Grills?\s*&\s*Platters|Special\s*Dish(?:es)?|Specials?\s*&\s*Plates|Soft\s*Drinks(?:\s*&\s*Non-Alcoholic)?|Drinks(?:\s*&\s*Beverages)?|Beers?|Alcoholic\s*Drinks|Bar(?:,?\s*Beer)?\s*&\s*Spirits|Exclusive|Starters?|Snacks?|Desserts?|Cocktails?|Wines?|Spirits?|Platters?|Combos?)$/i;
+const SHELF_NAME_REGEX = /^(?:Food|Drinks?|Bar|Grill|Kitchen|Menu|Mains?)$/i;
 const AREA_ORDER = ["RESTAURANT", "BAR & GRILL", "EXCLUSIVE"];
 const SEGMENT_ORDER = [
   "Swallow",
@@ -549,6 +749,17 @@ const inventoryMenuMeta = new Map();
 let lastMenuMetaFetchAt = 0;
 let menuMetaFetchInFlight = null;
 
+function stripHeadingDecorations(line) {
+  return String(line || "")
+    .trim()
+    .replace(/^#+\s*/, "")
+    .replace(/^[•\-–—]+\s*/, "")
+    .replace(/^[*_]+|[*_]+$/g, "")
+    .replace(/:+$/, "")
+    .replace(/^[*_]+|[*_]+$/g, "")
+    .trim();
+}
+
 function normalizeMenuItemName(raw) {
   return String(raw || "")
     .toLowerCase()
@@ -557,10 +768,17 @@ function normalizeMenuItemName(raw) {
 }
 
 function normalizeSegmentLabel(raw) {
-  const s = String(raw || "").trim();
+  const s = stripHeadingDecorations(raw);
   if (!s) return "";
   const matched = SEGMENT_ORDER.find(seg => seg.toLowerCase() === s.toLowerCase());
-  return matched || s;
+  if (matched) return matched;
+  const low = s.toLowerCase();
+  if (low === "proteins") return "Protein";
+  if (low === "beers") return "Beer";
+  if (low === "soups & stews" || low === "soup & stew" || low === "soups & stew" || low === "soups" || low === "soup") return "Soup & Stews";
+  if (low === "special dishes") return "Special Dish";
+  if (low === "grills & platters" || low === "grill & platter") return "Grill & Platters";
+  return s;
 }
 
 function isPriceMenuLine(line) {
@@ -652,11 +870,66 @@ function normalizeAreaHeading(line) {
   return "";
 }
 
+function isSegmentHeadingLine(line) {
+  const t = String(line || "").trim();
+  if (!t || isPriceMenuLine(t)) return false;
+  return SEGMENT_HEADERS_REGEX.test(t) || SEGMENT_NAME_REGEX.test(stripHeadingDecorations(t));
+}
+
+function isShelfWrapperLine(line) {
+  const t = String(line || "").trim();
+  if (!t || isPriceMenuLine(t)) return false;
+  return SHELF_WRAPPER_REGEX.test(t) || SHELF_NAME_REGEX.test(stripHeadingDecorations(t));
+}
+
+function stripInlineSegmentPrefix(line) {
+  let current = String(line || "").trim();
+  let capturedSeg = "";
+  for (let pass = 0; pass < 2; pass++) {
+    const m = current.match(/^(?:[•\-–—]\s*)?(?:\*{1,2}|_{1,2})?([A-Za-z][A-Za-z0-9\s,&/+-]{1,42}?)(?:\*{1,2}|_{1,2})?\s*:\s*(.+)$/);
+    if (!m) break;
+    const cleanPrefix = stripHeadingDecorations(m[1]);
+    if (!SEGMENT_NAME_REGEX.test(cleanPrefix) && !SHELF_NAME_REGEX.test(cleanPrefix)) break;
+    capturedSeg = normalizeSegmentLabel(cleanPrefix) || capturedSeg;
+    current = m[2].trim();
+  }
+  return capturedSeg ? { inlineSeg: capturedSeg, rest: current } : null;
+}
+
+function splitCommaPackedPricedItems(text) {
+  const raw = String(text || "").trim();
+  if (!raw) return [raw];
+  const priceRe = /(?:₦|NGN|\$|£|€)\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?/gi;
+  const splitPoints = [];
+  let m;
+  while ((m = priceRe.exec(raw)) !== null) {
+    const afterIdx = m.index + m[0].length;
+    const tail = raw.slice(afterIdx);
+    const commaMatch = tail.match(/^\s*,\s+/);
+    if (commaMatch) {
+      splitPoints.push({ commaStart: afterIdx, nextStart: afterIdx + commaMatch[0].length });
+    }
+  }
+  if (splitPoints.length === 0) return [raw];
+  const parts = [];
+  let cursor = 0;
+  for (const sp of splitPoints) {
+    const chunk = raw.slice(cursor, sp.commaStart).trim();
+    if (chunk) parts.push(chunk);
+    cursor = sp.nextStart;
+  }
+  const last = raw.slice(cursor).trim();
+  if (last) parts.push(last);
+  return (parts.length >= 2 && parts.every(p => isPriceMenuLine(p))) ? parts : [raw];
+}
+
 function isHeadingLineHelper(line) {
   const t = String(line || "").trim();
-  if (!t) return false;
-  if (/^###\s+/.test(t)) return true;
-  if (/^\*[^*\n]{2,55}\*:?$/.test(t) && !isPriceMenuLine(t)) return true;
+  if (!t || isPriceMenuLine(t)) return false;
+  if (isSegmentHeadingLine(t) || isShelfWrapperLine(t)) return true;
+  if (/^#+\s+/.test(t)) return true;
+  if (/^\*{1,2}[^*\n]{2,55}\*{1,2}:?$/.test(t)) return true;
+  if (/^[A-Za-z][A-Za-z0-9\s,&/+-]{1,42}:$/.test(t)) return true;
   return false;
 }
 
@@ -665,6 +938,7 @@ function segmentBlockFromLines(lines, { headerPrefix = "", minItems = 6, metaMap
   if (pricedLines.length < minItems) return null;
 
   const buckets = new Map();
+  const seenItemKeysBySeg = new Map();
   const nonItemTail = [];
   let activeSegHeading = "";
 
@@ -677,33 +951,62 @@ function segmentBlockFromLines(lines, { headerPrefix = "", minItems = 6, metaMap
       continue;
     }
 
-    if (SEGMENT_HEADERS_REGEX.test(t)) {
-      activeSegHeading = normalizeSegmentLabel(t.replace(/^\*+|\*:?$|\*$/g, "").trim());
+    if (isSegmentHeadingLine(t)) {
+      activeSegHeading = normalizeSegmentLabel(stripHeadingDecorations(t));
       continue;
     }
 
-    if (SHELF_WRAPPER_REGEX.test(t)) {
+    if (isShelfWrapperLine(t)) {
       // Collapse redundant wrappers (*Food*, *Drink*, *Bar*, *Grill*) inside cleanly segmented menus.
       continue;
     }
 
     if (isPriceMenuLine(t)) {
-      const configured = lookupMenuMeta(t, metaMap);
-      let seg = "";
-      if (configured?.explicitSegment) {
-        seg = configured.explicitSegment;
-      } else if (
-        trustExplicitSegments &&
-        activeSegHeading &&
-        activeSegHeading !== "Specials & Plates" &&
-        activeSegHeading !== "Bar, Beer & Spirits"
-      ) {
-        seg = activeSegHeading;
-      } else {
-        seg = classifyMenuLineSegment(t, metaMap);
+      const inline = stripInlineSegmentPrefix(t);
+      const candidates = splitCommaPackedPricedItems(inline ? inline.rest : t);
+      for (const candidateRaw of candidates) {
+        const nested = stripInlineSegmentPrefix(candidateRaw);
+        const cleanItem = (nested ? nested.rest : candidateRaw).trim();
+        if (!cleanItem) continue;
+        const itemInlineSeg = nested?.inlineSeg || inline?.inlineSeg || "";
+        const configured = lookupMenuMeta(cleanItem, metaMap);
+        const classified = classifyMenuLineSegment(cleanItem, metaMap);
+
+        let seg = "";
+        if (configured?.explicitSegment) {
+          seg = configured.explicitSegment;
+        } else if (configured?.segment) {
+          seg = configured.segment;
+        } else if (classified && classified !== "Special Dish") {
+          seg = classified;
+        } else if (
+          itemInlineSeg &&
+          itemInlineSeg !== "Specials & Plates" &&
+          itemInlineSeg !== "Bar, Beer & Spirits"
+        ) {
+          seg = itemInlineSeg;
+        } else if (
+          trustExplicitSegments &&
+          activeSegHeading &&
+          activeSegHeading !== "Specials & Plates" &&
+          activeSegHeading !== "Bar, Beer & Spirits"
+        ) {
+          seg = activeSegHeading;
+        } else {
+          seg = classified || "Special Dish";
+        }
+
+        if (!buckets.has(seg)) {
+          buckets.set(seg, []);
+          seenItemKeysBySeg.set(seg, new Set());
+        }
+        const dedupKey = normalizeMenuItemName(cleanItem);
+        const seen = seenItemKeysBySeg.get(seg);
+        if (!seen.has(dedupKey)) {
+          seen.add(dedupKey);
+          buckets.get(seg).push(cleanItem);
+        }
       }
-      if (!buckets.has(seg)) buckets.set(seg, []);
-      buckets.get(seg).push(t);
     } else if (headerPrefix && headerPrefix.split(/\r?\n/).some(h => h.trim() === t)) {
       continue;
     } else if (!isHeadingLineHelper(t)) {
@@ -754,7 +1057,14 @@ function splitLongMenuIntoSegments(text, metaMap = inventoryMenuMeta) {
   if (!s) return [s];
 
   // Never alter payment invoices / checkout bills / confirmations
-  if (/\*TOTAL AMOUNT TO PAY:/i.test(s) || /\*BANK PAYMENT DETAILS:/i.test(s) || /Items Ordered:/i.test(s)) {
+  if (
+    /\*UJ KITCHEN AND BAR - ORDER BILL\*/i.test(s) ||
+    /\*TOTAL:/i.test(s) ||
+    /\*TOTAL AMOUNT TO PAY:/i.test(s) ||
+    /\*BANK PAYMENT DETAILS:/i.test(s) ||
+    /\*Pay:\*/i.test(s) ||
+    /Items Ordered:/i.test(s)
+  ) {
     return [s];
   }
 
@@ -784,17 +1094,19 @@ function splitLongMenuIntoSegments(text, metaMap = inventoryMenuMeta) {
       }
       if (!currentArea) {
         if (isPriceMenuLine(t)) {
-          const configuredArea = lookupMenuMeta(t, metaMap)?.area;
+          const inline = stripInlineSegmentPrefix(t);
+          const configuredArea = lookupMenuMeta(inline ? inline.rest : t, metaMap)?.area;
           const fallbackArea = AREA_ORDER.includes(configuredArea) ? configuredArea : "RESTAURANT";
           areaBuckets.get(fallbackArea).push(t);
-        } else {
+        } else if (!isSegmentHeadingLine(t) && !isShelfWrapperLine(t)) {
           preambleLines.push(t);
         }
         continue;
       }
 
       if (isPriceMenuLine(t)) {
-        const configuredArea = lookupMenuMeta(t, metaMap)?.area;
+        const inline = stripInlineSegmentPrefix(t);
+        const configuredArea = lookupMenuMeta(inline ? inline.rest : t, metaMap)?.area;
         const targetArea = AREA_ORDER.includes(configuredArea) ? configuredArea : currentArea;
         areaBuckets.get(targetArea).push(t);
       } else {
@@ -818,7 +1130,10 @@ function splitLongMenuIntoSegments(text, metaMap = inventoryMenuMeta) {
           trailingNotes.push(...segRes.nonItemTail);
         }
       } else {
-        renderedAreas.push(`### ${area}\n${aLines.join("\n")}`);
+        const cleanedLines = aLines.filter(l => !isHeadingLineHelper(l) && !isSegmentHeadingLine(l) && !isShelfWrapperLine(l));
+        if (cleanedLines.length > 0) {
+          renderedAreas.push(`### ${area}\n${cleanedLines.join("\n")}`);
+        }
       }
     }
 
@@ -826,7 +1141,8 @@ function splitLongMenuIntoSegments(text, metaMap = inventoryMenuMeta) {
       const parts = [];
       if (preambleLines.length > 0) parts.push(preambleLines.join("\n"));
       parts.push(...renderedAreas);
-      if (trailingNotes.length > 0) parts.push(trailingNotes.join("\n"));
+      const safeTrailing = trailingNotes.filter(l => l && !isHeadingLineHelper(l) && !isSegmentHeadingLine(l) && !isShelfWrapperLine(l) && !normalizeAreaHeading(l));
+      if (safeTrailing.length > 0) parts.push(safeTrailing.join("\n"));
       return [parts.join("\n\n")];
     }
   }
@@ -836,7 +1152,7 @@ function splitLongMenuIntoSegments(text, metaMap = inventoryMenuMeta) {
   for (const l of lines) {
     const t = l.trim();
     if (!t) continue;
-    if (isPriceMenuLine(t) || SEGMENT_HEADERS_REGEX.test(t) || SHELF_WRAPPER_REGEX.test(t)) break;
+    if (isPriceMenuLine(t) || isSegmentHeadingLine(t) || isShelfWrapperLine(t) || isHeadingLineHelper(t)) break;
     titleLines.push(t);
   }
   const segmentedFlat = segmentBlockFromLines(lines, {
@@ -846,8 +1162,9 @@ function splitLongMenuIntoSegments(text, metaMap = inventoryMenuMeta) {
     trustExplicitSegments: true,
   });
   if (segmentedFlat && segmentedFlat.blocks.length > 0) {
-    if (segmentedFlat.nonItemTail.length > 0) {
-      segmentedFlat.blocks[segmentedFlat.blocks.length - 1] += `\n\n${segmentedFlat.nonItemTail.join("\n")}`;
+    const safeTail = segmentedFlat.nonItemTail.filter(l => l && !isHeadingLineHelper(l) && !isSegmentHeadingLine(l) && !isShelfWrapperLine(l) && !normalizeAreaHeading(l));
+    if (safeTail.length > 0) {
+      segmentedFlat.blocks[segmentedFlat.blocks.length - 1] += `\n\n${safeTail.join("\n")}`;
     }
     return [segmentedFlat.blocks.join("\n\n")];
   }
@@ -1068,14 +1385,18 @@ function scheduleReconnect(sessionId, statusCode) {
   reconnectStats.set(sessionId, { count, windowStart: fresh ? now : stats.windowStart });
 
   if (count > MAX_RECONNECTS_PER_WINDOW) {
-    const entry = sessions.get(sessionId);
-    if (entry) sessions.set(sessionId, { ...entry, status: "unstable" });
+    // A 408 / connection-lost storm is a network problem, NOT proof the login is invalid.
+    // Never give up: cool down, then keep trying. Only an explicit logout needs a QR re-link.
     const msg = `WhatsApp session ${sessionId} dropped ${count} times in a minute ` +
-      `(last code ${statusCode}); pausing reconnects. The saved login looks invalid — ` +
-      "use Disconnect then Connect to re-link with a QR code.";
+      `(last code ${statusCode}); cooling down 30s then retrying automatically.`;
     console.error(`[BRIDGE] ${msg}`);
-    reportToServer("error", msg);
-    return false;
+    reportToServer("warn", msg);
+    reconnectStats.set(sessionId, { count: 0, windowStart: now });
+    setTimeout(() => {
+      startSession(sessionId).catch((err) =>
+        reportToServer("error", `cooldown reconnect failed for ${sessionId}`, err));
+    }, 30000);
+    return true;
   }
 
   // Exponential-ish backoff so a struggling link is not hammered.
@@ -1106,9 +1427,35 @@ async function startSession(sessionId, opts = {}) {
   }
 }
 
+function isSocketActuallyOpen(entry) {
+  if (!entry || entry.status !== "open" || !entry.sock) return false;
+  if (entry.sock.ws?.isOpen === false) return false;
+  if (entry.sock.ws?.socket && entry.sock.ws.socket.readyState !== 1) return false;
+  return true;
+}
+
+async function sendActivePresenceWake(sock) {
+  if (!sock) return;
+  try { await sock.uploadPreKeysToServerIfRequired?.(); } catch (_) {}
+  try {
+    if (typeof sock.sendPassiveIq === "function") {
+      await sock.sendPassiveIq("active");
+    } else if (typeof sock.query === "function") {
+      await sock.query({
+        tag: "iq",
+        attrs: { to: "s.whatsapp.net", xmlns: "passive", type: "set" },
+        content: [{ tag: "active", attrs: {} }],
+      });
+    }
+  } catch (_) {}
+  try { await sock.sendPresenceUpdate?.("available"); } catch (_) {}
+}
+
 async function startSessionInner(sessionId, opts = {}) {
   const existing = sessions.get(sessionId);
-  if (existing && existing.status === "open") {
+  if (!opts.forceNewSocket && existing && existing.status === "open" && isSocketActuallyOpen(existing)) {
+    void sendActivePresenceWake(existing.sock);
+    scheduleUnansweredCatchup(sessionId, 400);
     return { status: "connected" };
   }
 
@@ -1120,11 +1467,54 @@ async function startSessionInner(sessionId, opts = {}) {
     auth: state,
     logger,
     printQRInTerminal: false,
+    // Deliver live messages instantaneously on connect — never buffer 20s-60s+ waiting for
+    // history sync / resyncAppState queries that time out inside Baileys processingMutex.
+    shouldSyncHistoryMessage: () => false,
+    syncFullHistory: false,
+    fireInitQueries: false,
+    markOnlineOnConnect: true,
+    emitOwnEvents: true,
+    keepAliveIntervalMs: 30000,
+    connectTimeoutMs: 60000,
+    defaultQueryTimeoutMs: 60000,
+    retryRequestDelayMs: 150,
+    shouldIgnoreJid: (jid) => {
+      const s = String(jid || "").trim().toLowerCase();
+      return !s || s === "status@broadcast" || s.endsWith("@g.us") || s.endsWith("@newsletter") || s.endsWith("@broadcast");
+    },
+    getMessage: async (key) => {
+      const hit = key?.id ? waMessageStore.get(key.id) : null;
+      return hit?.msg?.message || undefined;
+    },
   });
 
   // Preserve whatever we already knew (phone number, contacts) across a
   // reconnect — only `sock` and `status` actually change here.
   const prev = sessions.get(sessionId);
+
+  if (prev?.bufferFlushTimer) {
+    try { clearInterval(prev.bufferFlushTimer); } catch (_) {}
+  }
+
+  // Baileys' offlineNodeProcessor invokes upsertMessage (ev.createBufferedFunction) which
+  // activates ev.buffer() without flushing in finally; ensure no buffered message can
+  // remain trapped in memory for more than ~250ms.
+  let bufferingObservedAt = 0;
+  const bufferFlushTimer = setInterval(() => {
+    try {
+      if (sock?.ev?.isBuffering?.()) {
+        if (!bufferingObservedAt) {
+          bufferingObservedAt = Date.now();
+        } else if (Date.now() - bufferingObservedAt >= 250) {
+          bufferingObservedAt = 0;
+          sock.ev.flush();
+        }
+      } else {
+        bufferingObservedAt = 0;
+      }
+    } catch (_) {}
+  }, 150);
+  bufferFlushTimer.unref?.();
 
   // Tear down the previous socket before installing the new one. Skipping this
   // leaves every stale socket (and its timers/listeners) alive, so a session
@@ -1153,6 +1543,10 @@ async function startSessionInner(sessionId, opts = {}) {
     phoneNumber: prev?.phoneNumber ?? null,
     contacts: prev?.contacts ?? new Map(),
     lidToPhone: prev?.lidToPhone ?? new Map(),
+    bufferFlushTimer,
+    connectingSince: Date.now(),
+    connectedAt: 0,
+    probeFailures: 0,
   });
 
   sock.ev.on("creds.update", saveCreds);
@@ -1269,15 +1663,32 @@ async function startSessionInner(sessionId, opts = {}) {
     if (connection === "open") {
       const entry = sessions.get(sessionId);
       const phoneNumber = phoneNumberFromJid(sock.user?.id);
-      sessions.set(sessionId, { ...entry, sock, status: "open", qr_text: null, phoneNumber });
+      sessions.set(sessionId, {
+        ...entry,
+        sock,
+        status: "open",
+        qr_text: null,
+        phoneNumber,
+        connectedAt: Date.now(),
+        probeFailures: 0,
+      });
       broadcast({ type: "connection", sessionId, status: "open" });
+      setTimeout(() => {
+        try {
+          if (sock?.ev?.isBuffering?.()) sock.ev.flush();
+        } catch (_) {}
+      }, 150);
+      void sendActivePresenceWake(sock);
+      scheduleUnansweredCatchup(sessionId, 1200);
+      scheduleUnansweredCatchup(sessionId, 4000);
     }
 
     if (connection === "close") {
+      try { clearInterval(bufferFlushTimer); } catch (_) {}
       const statusCode = lastDisconnect?.error?.output?.statusCode;
       const isLoggedOut = statusCode === DisconnectReason.loggedOut;
       const entry = sessions.get(sessionId);
-      sessions.set(sessionId, { ...entry, sock, status: "closed", qr_text: null });
+      sessions.set(sessionId, { ...entry, sock, status: "closed", qr_text: null, bufferFlushTimer: null });
       broadcast({
         type: "connection",
         sessionId,
@@ -1312,7 +1723,8 @@ async function startSessionInner(sessionId, opts = {}) {
 
   async function processSingleWhatsAppMessage(msg, { isAppend = false, forceSyncOnly = false } = {}) {
     const nowSec = Math.floor(Date.now() / 1000);
-    const msgTs = Number(msg?.messageTimestamp?.low ?? msg?.messageTimestamp ?? msg?.messageTimestamp?.toNumber?.() ?? 0);
+    const msgTsRaw = Number(msg?.messageTimestamp?.low ?? msg?.messageTimestamp ?? msg?.messageTimestamp?.toNumber?.() ?? 0);
+    const msgTs = msgTsRaw > 1_000_000_000_000 ? Math.floor(msgTsRaw / 1000) : msgTsRaw;
     const ageSec = msgTs > 0 ? Math.max(0, nowSec - msgTs) : 0;
     if ((isAppend || forceSyncOnly) && msgTs > 0 && ageSec > 24 * 3600) {
       return;
@@ -1320,10 +1732,16 @@ async function startSessionInner(sessionId, opts = {}) {
     if (msg?.key?.id && seenUpsertMessageIds.has(msg.key.id)) {
       return;
     }
-    if (msg?.key?.id) rememberSeenUpsertId(msg.key.id);
 
     if (isGroupChat(msg)) return;
     if (isStatusUpdate(msg)) return;
+
+    // Never poison seenUpsertMessageIds when Baileys emits a CIPHERTEXT stub waiting
+    // on a Signal retry receipt — the decrypted message arrives moments later with the same id.
+    if (msg?.messageStubType === 2) {
+      console.log(`[BRIDGE] awaiting Signal retry for ciphertext msg ${msg?.key?.id || ""} from ${msg?.key?.remoteJid || ""}`);
+      return;
+    }
 
     if (!msg?.key?.fromMe && Date.now() - lastMenuMetaFetchAt > 5000) {
       void refreshInventoryMenuMeta();
@@ -1339,6 +1757,7 @@ async function startSessionInner(sessionId, opts = {}) {
     if (rawProto && (rawProto.type === 0 || rawProto.type === 14 || rawProto.editedMessage)) {
       const targetId = rawProto.key?.id;
       if (targetId && rawProto.type === 0) {
+        if (msg?.key?.id) rememberSeenUpsertId(msg.key.id);
         await postMessageEvent({
           type: "revoke",
           from: preRemoteJid,
@@ -1358,6 +1777,7 @@ async function startSessionInner(sessionId, opts = {}) {
           em.documentMessage?.caption ??
           "";
         if (editedText) {
+          if (msg?.key?.id) rememberSeenUpsertId(msg.key.id);
           await postMessageEvent({
             type: "edit",
             from: preRemoteJid,
@@ -1372,6 +1792,7 @@ async function startSessionInner(sessionId, opts = {}) {
 
     const rawReact = msg.message?.reactionMessage;
     if (rawReact && rawReact.key?.id) {
+      if (msg?.key?.id) rememberSeenUpsertId(msg.key.id);
       await postMessageEvent({
         type: "reaction",
         from: preRemoteJid,
@@ -1383,17 +1804,7 @@ async function startSessionInner(sessionId, opts = {}) {
       return;
     }
 
-    const m =
-      msg.message?.ephemeralMessage?.message ||
-      msg.message?.viewOnceMessage?.message ||
-      msg.message?.viewOnceMessageV2?.message ||
-      msg.message?.viewOnceMessageV2Extension?.message ||
-      msg.message?.documentWithCaptionMessage?.message ||
-      msg.message?.editedMessage?.message ||
-      msg.message?.protocolMessage?.editedMessage ||
-      msg.message?.associatedChildMessage?.message ||
-      msg.message?.botInvokeMessage?.message ||
-      msg.message;
+    const m = unwrapWaMessageContent(msg.message);
     if (!m) return;
     rememberWaMessage(msg);
 
@@ -1449,6 +1860,12 @@ async function startSessionInner(sessionId, opts = {}) {
       m?.imageMessage?.caption ??
       m?.videoMessage?.caption ??
       m?.documentMessage?.caption ??
+      m?.buttonsMessage?.contentText ??
+      m?.templateMessage?.hydratedTemplate?.hydratedContentText ??
+      m?.interactiveMessage?.body?.text ??
+      m?.interactiveResponseMessage?.body?.text ??
+      m?.listMessage?.description ??
+      m?.listMessage?.title ??
       m?.buttonsResponseMessage?.selectedDisplayText ??
       m?.templateButtonReplyMessage?.selectedDisplayText ??
       m?.listResponseMessage?.title ??
@@ -1508,6 +1925,7 @@ async function startSessionInner(sessionId, opts = {}) {
 
     const hasAnyMedia = !!(audioMsg || imageMsg || videoMsg || docMsg || stickerMsg);
     if (!text && !mediaPayload && !hasAnyMedia) return;
+    if (msg?.key?.id) rememberSeenUpsertId(msg.key.id);
 
     let effectiveText = text || "";
     if (!effectiveText) {
@@ -1577,57 +1995,84 @@ async function startSessionInner(sessionId, opts = {}) {
     const incomingPhone = String(senderJid || "").split("@")[0].split(":")[0].replace(/^\+/, "").trim();
     if (incomingPhone && !forceSyncOnly) serverConfirmedTurn.delete(incomingPhone);
 
-    const syncOnly = forceSyncOnly || (isAppend && (ageSec > 120 || msgTs === 0));
+    const syncOnly = forceSyncOnly || (isAppend && msgTs > 0 && ageSec > 1800);
     if (!syncOnly) {
       const phoneKey = peerPhone || incomingPhone;
       recordInboundForPhone(phoneKey, msg, effectiveText);
       if (incomingPhone && incomingPhone !== phoneKey) {
         recordInboundForPhone(incomingPhone, msg, effectiveText);
       }
+      console.log(`[BRIDGE] inbound type=${isAppend ? "append" : "notify"} from=${senderJid} peer=${peerPhone || "-"} id=${msg.key?.id || ""}`);
     }
 
     let aiContextPrefix = "";
-    try {
-      const payload = {
-        sessionId,
-        from: senderJid,
-        name: msg.pushName || "",
-        phoneNumber: peerPhone,
-        text: effectiveText,
-        messageId: msg.key.id,
-        timestamp: msgTs > 0 ? msgTs : Math.floor(Date.now() / 1000),
-        media: mediaPayload,
-        syncOnly,
-        ...(quoteCtx.quotedId ? quoteCtx : {}),
-        ...(msgKeyJson ? { msgKeyJson } : {}),
-      };
-      const resp = await fetch(`${getBackendUrl()}/api/v1/ai/incoming`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      if (resp.ok) {
-        const data = await resp.json();
-        if (data.handling === "STAFF_HANDLING" || syncOnly) {
-          if (!syncOnly) markReadAsync(sock, msg.key, sessionId);
-          return;
+    let syncedToBackend = false;
+    const incomingPayload = JSON.stringify({
+      sessionId,
+      from: senderJid,
+      name: msg.pushName || "",
+      phoneNumber: peerPhone,
+      text: effectiveText,
+      messageId: msg.key.id,
+      timestamp: msgTs > 0 ? msgTs : Math.floor(Date.now() / 1000),
+      media: mediaPayload,
+      syncOnly,
+      ...(quoteCtx.quotedId ? quoteCtx : {}),
+      ...(msgKeyJson ? { msgKeyJson } : {}),
+    });
+    const retryDelays = [0, 350, 800, 1500, 2500, 4000];
+    for (let attempt = 0; attempt < retryDelays.length; attempt++) {
+      if (retryDelays[attempt] > 0) {
+        await new Promise(r => setTimeout(r, retryDelays[attempt]));
+      }
+      try {
+        const resp = await fetch(`${getBackendUrl()}/api/v1/ai/incoming`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: incomingPayload,
+          ...(typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? { signal: AbortSignal.timeout(5000) } : {}),
+        });
+        if (resp.ok) {
+          syncedToBackend = true;
+          const data = await resp.json();
+          if (data.handling === "STAFF_HANDLING" || syncOnly) {
+            console.log(`[BRIDGE] synced->RMS (${data.handling || "OK"}, syncOnly=${syncOnly}, skipped AI) for ${senderJid}`);
+            if (!syncOnly) markReadAsync(sock, msg.key, sessionId);
+            if (syncOnly && data.handling !== "STAFF_HANDLING" && data.unanswered) {
+              scheduleUnansweredCatchup(sessionId, 1200);
+            }
+            return;
+          }
+          if (data.menu_flyer_action === "send_preview") {
+            const plan = { workspaces: Array.isArray(data.menu_flyer_workspaces) ? data.menu_flyer_workspaces : [], ts: Date.now() };
+            if (incomingPhone) pendingMenuFlyerTurn.set(incomingPhone, plan);
+            if (peerPhone && peerPhone !== incomingPhone) pendingMenuFlyerTurn.set(peerPhone, plan);
+          }
+          if (typeof data.ai_context === "string" && data.ai_context.trim()) {
+            aiContextPrefix = data.ai_context.trim();
+          }
+          break;
         }
-        if (data.menu_flyer_action === "send_preview") {
-          const plan = { workspaces: Array.isArray(data.menu_flyer_workspaces) ? data.menu_flyer_workspaces : [], ts: Date.now() };
-          if (incomingPhone) pendingMenuFlyerTurn.set(incomingPhone, plan);
-          if (peerPhone && peerPhone !== incomingPhone) pendingMenuFlyerTurn.set(peerPhone, plan);
+        if (resp.status >= 400 && resp.status < 500) {
+          syncedToBackend = true;
+          break;
         }
-        if (typeof data.ai_context === "string" && data.ai_context.trim()) {
-          aiContextPrefix = data.ai_context.trim();
+      } catch (err) {
+        if (attempt === retryDelays.length - 1) {
+          logger.error("Failed to sync message with RMS: " + err);
+          reportToServer("error", `failed to sync inbound message from ${senderJid} with RMS`, err);
         }
       }
+    }
 
-      if (!syncOnly) {
-        markReadAsync(sock, msg.key, sessionId);
-      }
-    } catch (err) {
-      logger.error("Failed to sync message with RMS: " + err);
-      reportToServer("error", `failed to sync inbound message from ${senderJid} with RMS`, err);
+    if (!syncedToBackend) {
+      // Backend unreachable (restarting / busy): keep the message on disk and replay it
+      // until RMS accepts it so it always appears in the AI Assistant chat.
+      enqueueBackendPost("/api/v1/ai/incoming", incomingPayload);
+    }
+
+    if (!syncOnly) {
+      markReadAsync(sock, msg.key, sessionId);
     }
 
     if (syncOnly) return;
@@ -1651,16 +2096,14 @@ async function startSessionInner(sessionId, opts = {}) {
     });
   }
 
-  // Contacts and recent history arrive on link/reconnect (`messaging-history.set`)
-  // and incrementally afterwards (`contacts.upsert`, `contacts.update`, `lid-mapping.update`).
-  sock.ev.on("messaging-history.set", async ({ contacts, messages }) => {
+  const handleHistorySyncPayload = async ({ contacts, messages } = {}) => {
     const entry = sessions.get(sessionId);
     if (!entry) return;
     if (Array.isArray(contacts)) {
       for (const c of contacts) indexContact(entry, c);
     }
     if (Array.isArray(messages) && messages.length > 0) {
-      // Sync recent phone-sent & inbound messages (last 24h) without triggering AI replies.
+      // Sync recent phone-sent & inbound messages (last 24h) before running unanswered catch-up.
       const nowSec = Math.floor(Date.now() / 1000);
       const recent = messages
         .filter(m => {
@@ -1677,7 +2120,13 @@ async function startSessionInner(sessionId, opts = {}) {
         }
       }
     }
-  });
+    scheduleUnansweredCatchup(sessionId, 1000);
+  };
+
+  // Contacts and recent history arrive on link/reconnect (`messaging-history.set` or
+  // explicit fromMe historySyncNotification inside `messages.upsert`)
+  // and incrementally afterwards (`contacts.upsert`, `contacts.update`, `lid-mapping.update`).
+  sock.ev.on("messaging-history.set", handleHistorySyncPayload);
 
   sock.ev.on("contacts.upsert", (contacts) => {
     const entry = sessions.get(sessionId);
@@ -1709,8 +2158,19 @@ async function startSessionInner(sessionId, opts = {}) {
   sock.ev.on("messages.upsert", async ({ messages, type }) => {
     if (type !== "notify" && type !== "append") return;
     const isAppend = type === "append";
-    for (const msg of messages) {
-      await processSingleWhatsAppMessage(msg, { isAppend, forceSyncOnly: false });
+    for (const msg of (messages || [])) {
+      try {
+        const histNotif = getHistoryMsg?.(msg?.message);
+        if (histNotif && msg?.key?.fromMe && typeof downloadAndProcessHistorySyncNotification === "function") {
+          downloadAndProcessHistorySyncNotification(histNotif, { logger })
+            .then((data) => handleHistorySyncPayload(data))
+            .catch((histErr) => logger.warn("async history sync download error: " + (histErr?.message || histErr)));
+        }
+        await processSingleWhatsAppMessage(msg, { isAppend, forceSyncOnly: false });
+      } catch (err) {
+        console.error(`[BRIDGE] messages.upsert item error (${msg?.key?.id || ""}):`, err?.message || err);
+        reportToServer("error", `messages.upsert processing failed for ${msg?.key?.remoteJid || ""}`, err);
+      }
     }
   });
 
@@ -1759,6 +2219,12 @@ app.get("/sessions/:id/status", (req, res) => {
       phoneNumber: null,
       manuallyDisabled: disabled,
     });
+  }
+  if (!disabled && entry.status === "open" && !isSocketActuallyOpen(entry)) {
+    console.warn(`[BRIDGE] /status detected closed underlying WS for ${req.params.id}; auto-reconnecting`);
+    entry.status = "connecting";
+    entry.connectingSince = Date.now();
+    startSession(req.params.id, { forceNewSocket: true }).catch(() => {});
   }
   res.json({
     status: entry.status,
@@ -1828,6 +2294,7 @@ async function reportOutgoing(sessionId, to, text, messageId, source, phoneNumbe
       }
     }
   }
+  enqueueBackendPost("/api/v1/ai/outgoing", payloadStr);
 }
 
 /**
@@ -3152,13 +3619,121 @@ function handleListenError(err) {
     });
 }
 
+let lastWatchdogTick = Date.now();
+let backendEverSeen = false;
+let backendLossStrikes = 0;
+let watchdogRunning = false;
+
+async function waitForBackendReady(maxWaitMs = 8000) {
+  const deadline = Date.now() + maxWaitMs;
+  while (Date.now() < deadline) {
+    try {
+      const resp = await fetch(`${getBackendUrl()}/api/v1/health`, {
+        ...(typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+          ? { signal: AbortSignal.timeout(1200) }
+          : {}),
+      });
+      if (resp.ok) {
+        backendEverSeen = true;
+        backendLossStrikes = 0;
+        return true;
+      }
+    } catch (_) {}
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  return false;
+}
+
+async function runBridgeWatchdog() {
+  if (watchdogRunning) return;
+  watchdogRunning = true;
+  try {
+    const now = Date.now();
+    const wakeJump = (now - lastWatchdogTick) > 45000;
+    lastWatchdogTick = now;
+
+    try {
+      const resp = await fetch(`${getBackendUrl()}/api/v1/health`, {
+        ...(typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+          ? { signal: AbortSignal.timeout(2500) }
+          : {}),
+      });
+      if (resp.ok) {
+        backendEverSeen = true;
+        backendLossStrikes = 0;
+      }
+    } catch (_) {
+      if (backendEverSeen && process.env.BRIDGE_EXIT_ON_BACKEND_LOSS === "1") {
+        backendLossStrikes++;
+        if (backendLossStrikes >= 4) {
+          console.warn("[BRIDGE] backend unreachable after repeated checks — closing WhatsApp sockets and exiting");
+          for (const [, e] of sessions) {
+            try { if (e?.bufferFlushTimer) clearInterval(e.bufferFlushTimer); } catch (_) {}
+            try { await e?.sock?.end?.(new Error("backend closed")); } catch (_) {}
+          }
+          process.exit(0);
+          return;
+        }
+      }
+    }
+
+    const sessionIds = new Set([DEFAULT_SESSION_ID, ...sessions.keys()]);
+    for (const id of sessionIds) {
+      if (isManuallyDisabled(id)) continue;
+      const entry = sessions.get(id);
+      if (!entry || entry.status === "closed" || entry.status === "close") {
+        startSession(id).catch(() => {});
+        continue;
+      }
+      if (entry.status === "connecting" && !entry.qr_text && (now - (entry.connectingSince || 0)) > 45000) {
+        console.warn(`[BRIDGE] watchdog: session ${id} stuck connecting > 45s; restarting socket`);
+        startSession(id, { forceNewSocket: true }).catch(() => {});
+        continue;
+      }
+      if (entry.status === "open") {
+        if (!isSocketActuallyOpen(entry)) {
+          console.warn(`[BRIDGE] watchdog: session ${id} underlying WS closed; reconnecting`);
+          startSession(id, { forceNewSocket: true }).catch(() => {});
+          continue;
+        }
+        try {
+          await Promise.race([
+            (async () => {
+              await entry.sock.sendPresenceUpdate?.("available");
+              if (wakeJump) {
+                await sendActivePresenceWake(entry.sock);
+              }
+            })(),
+            new Promise((_, reject) => setTimeout(() => reject(new Error("socket health probe timed out")), 8000)),
+          ]);
+          entry.probeFailures = 0;
+          await triggerUnansweredCatchup(id);
+        } catch (err) {
+          entry.probeFailures = (entry.probeFailures || 0) + 1;
+          console.warn(`[BRIDGE] watchdog probe failed for ${id} (failures=${entry.probeFailures}, wake=${wakeJump}): ${err?.message || err}`);
+          if (wakeJump || entry.probeFailures >= 2) {
+            entry.probeFailures = 0;
+            startSession(id, { forceNewSocket: true }).catch(() => {});
+          }
+        }
+      }
+    }
+  } finally {
+    watchdogRunning = false;
+  }
+}
+
 function onListening() {
   console.log(`[BRIDGE] listening on 127.0.0.1:${PORT}`);
   // Warm up menu section overrides asynchronously and refresh periodically without delaying sends.
   setTimeout(() => { void refreshInventoryMenuMeta(); }, 800);
   setInterval(() => { void refreshInventoryMenuMeta(); }, 30000).unref?.();
-  // Give the socket a moment to settle before dialling WhatsApp.
-  setTimeout(autoStartSessions, 1500);
+  // Wait briefly for RMS backend readiness on cold startup before dialling WhatsApp.
+  setTimeout(async () => {
+    await waitForBackendReady(8000);
+    await autoStartSessions();
+  }, 500);
+  setInterval(() => { void runBridgeWatchdog(); }, 20000).unref?.();
 }
 
 app.use((err, req, res, next) => {

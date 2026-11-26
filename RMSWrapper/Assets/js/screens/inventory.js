@@ -7,13 +7,50 @@
 import { inventoryStore } from '../inventoryStore.js';
 import { showToast }      from '../main.js';
 import { formatCurrency, getActiveCurrencySymbol } from '../formatCurrency.js';
-import { getWorkspaceId } from '../auth.js';
+import { getWorkspaceId, getRole, Roles } from '../auth.js';
 import { showConfirm } from '../utils/confirm.js';
 import { resolveItemImage, imgErrorHandler } from '../utils/itemImage.js';
+import { escapeHtml } from '../utils/helpers.js';
 import { safeGetStorage, safeSetStorage } from '../utils/storage.js';
+import { getAIMenuAvailability, setAIMenuItemAvailability, bulkSetAIMenuAvailability } from '../api.js';
+import { openAIMenuAvailabilityModal } from '../components/aiMenuAvailabilityModal.js';
 
 const INV_TAB_KEY = 'rms_inv_active_tab';
-const VALID_INV_TABS = ['ALL', 'BAR', 'GRILL', 'FOOD', 'DRINKS', 'STANDARD', 'RAW_INGREDIENTS'];
+const VALID_INV_TABS = ['ALL', 'BAR', 'GRILL', 'FOOD', 'DRINKS', 'STANDARD', 'RAW_INGREDIENTS', 'AI_MENU'];
+const FAST_UOM_CHIPS = [
+  { value: 'pcs', label: 'pcs' },
+  { value: 'bottles', label: 'bottles' },
+  { value: 'plate', label: 'plate' },
+  { value: 'portions', label: 'portions' },
+  { value: 'bowl', label: 'bowl' },
+  { value: 'kg', label: 'kg' },
+];
+const INV_QUICK_QTY_DELTAS = [1, 5, 10, 24];
+
+function isSuperAdminUser() {
+  return getRole() === Roles.SUPERADMIN;
+}
+
+let aiAvailMap = {};
+let aiAvailLoaded = false;
+
+async function loadAIAvailabilityMap(el) {
+  if (!isSuperAdminUser()) return;
+  try {
+    const res = await getAIMenuAvailability('');
+    const next = {};
+    for (const item of (res?.items || [])) {
+      next[item.id] = item.ai_available !== false;
+    }
+    aiAvailMap = next;
+    aiAvailLoaded = true;
+    if (el && el.isConnected) {
+      renderTableBody(el);
+    }
+  } catch (err) {
+    console.warn('[Inventory] Failed to load AI menu availability:', err);
+  }
+}
 
 function saveActiveInvTab(tab) {
   try { safeSetStorage(INV_TAB_KEY, tab); } catch (_) {}
@@ -30,11 +67,14 @@ function readActiveInvTab() {
 }
 
 function normalizeInvTabForWorkspace(tab, ws) {
-  if (tab === 'ALL' || tab === 'STANDARD' || tab === 'RAW_INGREDIENTS') return tab;
+  if (tab === 'AI_MENU' && !isSuperAdminUser()) return 'ALL';
+  if (tab === 'ALL' || tab === 'STANDARD' || tab === 'RAW_INGREDIENTS' || tab === 'AI_MENU') return tab;
   if (ws === 'BAR_GRILL' && (tab === 'FOOD' || tab === 'DRINKS')) return 'ALL';
   if (ws === 'RESTAURANT' && (tab === 'BAR' || tab === 'GRILL')) return 'ALL';
   return tab;
 }
+
+let aiMenuSubWorkspace = 'RESTAURANT';
 
 let activeTab = readActiveInvTab(); // 'ALL' | 'BAR' | 'GRILL' | 'FOOD' | 'DRINKS' | 'STANDARD' | 'RAW_INGREDIENTS'
 let invWorkspaceHandler = null;
@@ -67,10 +107,24 @@ function stopInventoryBarcodeListener() {
   if (invBarcodeTimeout) { clearTimeout(invBarcodeTimeout); invBarcodeTimeout = null; }
 }
 
-/** Handle raw keydown for barcode scanner detection */
+/** Handle raw keydown for barcode scanner detection + modal shortcuts */
 function handleInventoryBarcodeKeydown(e) {
   if (!invModalOpen || !invRootElement || !e || typeof e.key !== 'string') return;
   try {
+    const activeEl = document.activeElement;
+
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeModal(invRootElement);
+      return;
+    }
+
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      e.preventDefault();
+      saveItemForm(invRootElement);
+      return;
+    }
+
     // Don't intercept Tab, Shift, Ctrl, Alt, Escape, arrow keys, or F-keys
     const skipKeys = ['Tab', 'Shift', 'Control', 'Alt', 'Escape', 'Meta',
       'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
@@ -90,7 +144,6 @@ function handleInventoryBarcodeKeydown(e) {
     if (invBarcodeTimeout) clearTimeout(invBarcodeTimeout);
     invBarcodeTimeout = setTimeout(() => { invBarcodeBuffer = ''; }, 200);
 
-    const activeEl = document.activeElement;
     const isTypingInOtherInput = activeEl &&
       ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeEl.tagName) &&
       activeEl.id !== 'form-item-sku';
@@ -106,6 +159,7 @@ function handleInventoryBarcodeKeydown(e) {
       if (skuInput) {
         skuInput.value = invBarcodeBuffer.trim();
         showToast(`Barcode "${invBarcodeBuffer.trim()}" scanned`, 'info');
+        syncFastModalDerivedUI(invRootElement);
         // Move focus to the next logical field (Cost Price)
         const costInput = invRootElement.querySelector('#form-cost-price');
         if (costInput) costInput.focus();
@@ -120,6 +174,20 @@ function handleInventoryBarcodeKeydown(e) {
     }
   } catch (_) {
     invBarcodeBuffer = '';
+  }
+}
+
+/** Paste product image directly from clipboard (Ctrl+V) while modal is open */
+function handleInventoryModalPaste(e) {
+  if (!invModalOpen || !invRootElement || !e?.clipboardData?.items) return;
+  const items = Array.from(e.clipboardData.items);
+  const imgItem = items.find(it => it.type && it.type.startsWith('image/'));
+  if (!imgItem) return;
+  const file = imgItem.getAsFile();
+  if (file) {
+    e.preventDefault();
+    handleFile(file, invRootElement);
+    showToast('Product photo pasted from clipboard', 'info');
   }
 }
 
@@ -160,6 +228,7 @@ export function mountInventory(el) {
   }
   stopInventoryBarcodeListener();
   document.removeEventListener('keydown', handleInventoryBarcodeKeydown);
+  document.removeEventListener('paste', handleInventoryModalPaste);
   
   // Get current workspace scope
   currentWorkspace = getWorkspaceId() || '';
@@ -190,6 +259,7 @@ export function mountInventory(el) {
 
   renderTableBody(el);
   renderMetrics(el);
+  loadAIAvailabilityMap(el);
   
   // Listen for workspace changes to update tab visibility
   invWorkspaceHandler = () => {
@@ -309,7 +379,13 @@ function renderInventoryShell() {
         <p class="text-body-sm text-on-surface-variant mt-1">Stock levels, recipes, and SKU catalog.</p>
       </div>
       
-      <div style="display:flex; gap:12px;">
+      <div style="display:flex; gap:12px; flex-wrap:wrap;">
+        ${isSuperAdminUser() ? `
+        <button id="btn-ai-menu-availability-modal" class="btn btn-secondary" style="font-weight:700; border:none; color:var(--wa-amber, #f59e0b);">
+          <span class="material-symbols-outlined">restaurant_menu</span>
+          <span>AI Daily Menu List</span>
+        </button>
+        ` : ''}
         <button id="btn-receive-stock" class="btn btn-primary" style="background:#FFB703; color:#412d00; font-weight:700;">
           <span class="material-symbols-outlined">add_box</span>
           <span>+ Receive Stock / Add Item</span>
@@ -355,6 +431,10 @@ function renderInventoryShell() {
             // Raw Ingredients always shown
             tabs.push(`<button class="inv-tab-btn ${activeTab === 'RAW_INGREDIENTS' ? 'inv-tab-btn--active' : ''}" data-tab="RAW_INGREDIENTS"><span class="material-symbols-outlined" style="font-size:16px;">egg_alt</span> Raw Ingredients</button>`);
 
+            if (isSuperAdminUser()) {
+              tabs.push(`<button class="inv-tab-btn ${activeTab === 'AI_MENU' ? 'inv-tab-btn--active' : ''}" data-tab="AI_MENU"><span class="material-symbols-outlined" style="font-size:16px;">smart_toy</span> AI Daily Menu</button>`);
+            }
+
             return tabs.join('');
           })()}
         </div>
@@ -392,6 +472,7 @@ function renderInventoryShell() {
               <th style="padding:14px 12px; background:var(--color-surface-container-high); color:var(--color-on-surface); font-weight:800;">Status</th>
               <th style="padding:14px 12px; background:var(--color-surface-container-high); color:var(--color-on-surface); font-weight:800;">Recipe Mapping</th>
               <th style="padding:14px 12px; background:var(--color-surface-container-high); color:var(--color-on-surface); font-weight:800;">Last Restocked/Updated</th>
+              ${isSuperAdminUser() ? `<th style="padding:14px 12px; background:var(--color-surface-container-high); color:var(--color-on-surface); font-weight:800;">AI Menu</th>` : ''}
               <th style="padding:14px 20px; text-align:right; background:var(--color-surface-container-high); color:var(--color-on-surface); font-weight:800;">Actions</th>
             </tr>
           </thead>
@@ -400,33 +481,66 @@ function renderInventoryShell() {
           </tbody>
         </table>
       </div>
+      ${isSuperAdminUser() ? `
+      <div id="inv-ai-menu-toolbar" style="display:none; padding:12px 20px; border-top:none; background:var(--color-surface-container-low); align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;">
+        <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+          <span style="font-size:12px; font-weight:800; color:var(--color-on-surface);">AI Served Menu Today:</span>
+          <div id="inv-ai-ws-switcher" style="display:flex; gap:4px; background:var(--color-surface); padding:3px; border-radius:8px; border:none;">
+            <button type="button" class="inv-ai-ws-btn" data-ws="RESTAURANT" style="padding:5px 12px; border:none; border-radius:6px; font-size:11.5px; font-weight:700; cursor:pointer;">🍽️ Restaurant</button>
+            <button type="button" class="inv-ai-ws-btn" data-ws="BAR_GRILL" style="padding:5px 12px; border:none; border-radius:6px; font-size:11.5px; font-weight:700; cursor:pointer;">🍸 Bar &amp; Grill</button>
+          </div>
+          <span id="inv-ai-menu-summary" style="font-size:12px; font-weight:600; color:var(--color-on-surface-variant);"></span>
+        </div>
+        <div style="display:flex; gap:8px;">
+          <button type="button" id="btn-inv-ai-enable-all" class="btn btn-secondary btn-sm" style="height:32px; font-size:11.5px; font-weight:700; border:none;">Enable All Shown</button>
+          <button type="button" id="btn-inv-ai-disable-all" class="btn btn-ghost btn-sm" style="height:32px; font-size:11.5px; font-weight:700; border:none; color:var(--wa-red-text, #ef4444);">Turn All Off</button>
+        </div>
+      </div>
+      ` : ''}
     </div>
 
   </div>
 
   <!-- Receive Stock / Add Item Modal -->
   <div id="inv-modal-overlay" class="modal-overlay" style="display:none;">
-    <div class="modal-card" style="max-width:680px; width:95%; max-height:90vh; overflow-y:auto;">
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:20px; border-bottom:1px solid var(--color-surface-container-high); padding-bottom:16px;">
-        <div style="display:flex; align-items:center; gap:10px;">
-          <span class="material-symbols-outlined text-primary" style="font-size:28px;">add_box</span>
+    <div class="modal-card inv-modal-card" style="max-width:780px; width:95%; max-height:92vh; overflow-y:auto;">
+      <div class="inv-modal-header" style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; border-bottom:1px solid var(--color-surface-container-high); padding-bottom:14px;">
+        <div style="display:flex; align-items:center; gap:10px; min-width:0;">
+          <span class="material-symbols-outlined text-primary" style="font-size:26px;">add_box</span>
           <h2 class="text-headline-sm" id="inv-modal-title">Receive Stock / Add Item</h2>
         </div>
-        <button class="btn-icon" id="btn-close-modal"><span class="material-symbols-outlined">close</span></button>
+        <button type="button" class="btn-icon" id="btn-close-modal" title="Close (Esc)"><span class="material-symbols-outlined">close</span></button>
       </div>
 
-      <form id="inv-item-form" style="display:flex; flex-direction:column; gap:18px;">
+      <div id="inv-sku-match-banner" class="inv-sku-match-banner" style="display:none;"></div>
+
+      <form id="inv-item-form" style="display:flex; flex-direction:column; gap:16px;">
         <input type="hidden" id="form-item-id" value="">
 
-        <!-- Basic Info -->
-        <div class="inv-form-grid-3" style="display:grid; grid-template-columns: 1fr 1fr 1fr; gap:16px;">
-          <div>
+        <!-- Identity, Categorization & Meta -->
+        <div class="inv-form-fields-grid">
+          <div class="inv-field inv-field-name">
             <label class="text-label-md text-on-surface-variant block mb-1">Item / Product Name *</label>
-            <input type="text" id="form-item-name" class="input" required placeholder="e.g. Truffle Angus Burger" tabindex="1">
+            <input type="text" id="form-item-name" class="input" required placeholder="e.g. Truffle Angus Burger" autocomplete="off" tabindex="1">
           </div>
-          <div>
+
+          <div class="inv-field inv-field-sku">
+            <label class="text-label-md text-on-surface-variant block mb-1">
+              Barcode / SKU <span class="inv-fast-tag">Scanner</span>
+            </label>
+            <div style="position:relative;">
+              <span class="material-symbols-outlined" style="position:absolute; left:10px; top:50%; transform:translateY(-50%); color:var(--color-on-surface-variant); font-size:18px; pointer-events:none;">barcode_scanner</span>
+              <input type="text" id="form-item-sku" class="input" placeholder="Scan barcode or SKU..." autocomplete="off" style="padding-left:36px; padding-right:30px; font-family:var(--font-mono);" tabindex="2">
+              <button type="button" id="btn-clear-sku" class="inv-input-clear" title="Clear barcode / SKU" style="display:none;">
+                <span class="material-symbols-outlined" style="font-size:15px;">close</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="inv-field inv-field-entity">
             <label class="text-label-md text-on-surface-variant block mb-1">Workspace *</label>
-            <select id="form-item-entity" class="input" style="background:var(--color-surface-container-low);" tabindex="2">
+            <div id="inv-workspace-pills" class="inv-pill-group" role="radiogroup" aria-label="Workspace"></div>
+            <select id="form-item-entity" class="input" style="display:none;" tabindex="-1" aria-hidden="true">
               ${(() => {
                 if (currentWorkspace === 'BAR_GRILL') {
                   return `
@@ -448,119 +562,136 @@ function renderInventoryShell() {
               })()}
             </select>
           </div>
-          <div>
+
+          <div class="inv-field inv-field-pg">
             <label class="text-label-md text-on-surface-variant block mb-1">Product Group</label>
-            <select id="form-item-product-group" class="input" style="background:var(--color-surface-container-low);" tabindex="3">
+            <div id="inv-pg-pills" class="inv-pill-group" role="radiogroup" aria-label="Product Group"></div>
+            <select id="form-item-product-group" class="input" style="display:none;" tabindex="-1" aria-hidden="true">
               ${getProductGroupOptions(currentWorkspace)}
             </select>
           </div>
-        </div>
 
-        <!-- SKU / Barcode, UOM & Optional AI Menu Section -->
-        <div class="inv-form-row-meta" style="display:grid; grid-template-columns: 1.2fr 1fr 1fr; gap:16px;">
-          <div>
-            <label class="text-label-md text-on-surface-variant block mb-1">
-              Barcode / SKU <span class="text-primary">(Scanner Compatible)</span>
-            </label>
-            <div style="position:relative;">
-              <span class="material-symbols-outlined" style="position:absolute; left:10px; top:50%; transform:translateY(-50%); color:var(--color-on-surface-variant); font-size:18px;">barcode_scanner</span>
-              <input type="text" id="form-item-sku" class="input" placeholder="Scan barcode or type SKU..." style="padding-left:36px; font-family:var(--font-mono);" tabindex="4">
+          <div class="inv-field inv-field-uom">
+            <label class="text-label-md text-on-surface-variant block mb-1">Unit of Measure (UOM)</label>
+            <div class="inv-uom-control">
+              <div id="inv-uom-quick-bar" class="inv-uom-chips"></div>
+              <select id="form-item-uom" class="input inv-uom-select" style="background:var(--color-surface-container-low);" tabindex="3">
+                <option value="pcs">Pieces (pcs)</option>
+                <option value="kg">Kilograms (kg)</option>
+                <option value="g">Grams (g)</option>
+                <option value="L">Liters (L)</option>
+                <option value="ml">Milliliters (ml)</option>
+                <option value="bottles">Bottles</option>
+                <option value="portions">Portions</option>
+                <option value="plate">Plate</option>
+                <option value="bowl">Bowl</option>
+                <option value="scoop">Scoop</option>
+                <option value="bags">Bags</option>
+                <option value="cartons">Cartons (ctn)</option>
+                <option value="packs">Packs (pk)</option>
+                <option value="crates">Crates</option>
+                <option value="sacks">Sacks</option>
+                <option value="cans">Cans / Tins</option>
+                <option value="kegs">Kegs</option>
+                <option value="slices">Slices</option>
+                <option value="gallons">Gallons</option>
+              </select>
             </div>
           </div>
-          <div>
-            <label class="text-label-md text-on-surface-variant block mb-1">Unit of Measure (UOM)</label>
-            <select id="form-item-uom" class="input" style="background:var(--color-surface-container-low);" tabindex="5">
-              <option value="pcs">Pieces (pcs)</option>
-              <option value="kg">Kilograms (kg)</option>
-              <option value="g">Grams (g)</option>
-              <option value="L">Liters (L)</option>
-              <option value="ml">Milliliters (ml)</option>
-              <option value="bottles">Bottles</option>
-              <option value="portions">Portions</option>
-              <option value="plate">Plate</option>
-              <option value="bowl">Bowl</option>
-              <option value="scoop">Scoop</option>
-              <option value="bags">Bags</option>
-              <option value="cartons">Cartons (ctn)</option>
-              <option value="packs">Packs (pk)</option>
-              <option value="crates">Crates</option>
-              <option value="sacks">Sacks</option>
-              <option value="cans">Cans / Tins</option>
-              <option value="kegs">Kegs</option>
-              <option value="slices">Slices</option>
-              <option value="gallons">Gallons</option>
-            </select>
-          </div>
-          <div>
-            <label class="text-label-md text-on-surface-variant block mb-1">AI Menu Section <span style="opacity:0.75; font-weight:500;">(Optional)</span></label>
-            <select id="form-item-menu-segment" class="input" style="background:var(--color-surface-container-low);" tabindex="6">
+
+          <div class="inv-field inv-field-segment">
+            <label class="text-label-md text-on-surface-variant block mb-1">AI Menu Section</label>
+            <select id="form-item-menu-segment" class="input" style="background:var(--color-surface-container-low);" tabindex="4">
               ${getMenuSegmentOptions()}
             </select>
+            <span id="inv-segment-raw-hint" style="display:none; font-size:11px; color:var(--color-on-surface-variant); margin-top:4px;">Not shown on AI menu (raw ingredient)</span>
           </div>
         </div>
 
         <!-- Pricing & Stock -->
-        <div style="display:grid; grid-template-columns: repeat(4, 1fr); gap:12px;">
-          <div>
-            <label class="text-label-md text-on-surface-variant block mb-1">Cost Price (${getActiveCurrencySymbol()})</label>
-            <input type="number" step="0.01" min="0.01" id="form-cost-price" class="input" placeholder="0.00" required tabindex="6">
+        <div class="inv-form-pricing-grid">
+          <div class="inv-field inv-field-cost">
+            <label class="text-label-md text-on-surface-variant block mb-1">Cost Price (${getActiveCurrencySymbol()}) *</label>
+            <input type="number" step="0.01" min="0.01" id="form-cost-price" class="input" placeholder="0.00" required tabindex="5">
           </div>
-          <div>
-            <label class="text-label-md text-on-surface-variant block mb-1">Selling Price (${getActiveCurrencySymbol()})</label>
-            <input type="number" step="0.01" min="0" id="form-selling-price" class="input" placeholder="0.00" tabindex="7">
+          <div class="inv-field inv-field-selling">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:4px;">
+              <label class="text-label-md text-on-surface-variant" style="margin:0;">Selling Price (${getActiveCurrencySymbol()})</label>
+              <span id="inv-margin-badge" class="inv-margin-badge"></span>
+            </div>
+            <input type="number" step="0.01" min="0" id="form-selling-price" class="input" placeholder="0.00" tabindex="6">
           </div>
-          <div>
+          <div class="inv-field inv-field-qty">
             <label class="text-label-md text-on-surface-variant block mb-1">Stock Quantity *</label>
-            <input type="number" step="any" min="0" id="form-quantity" class="input" placeholder="0" required tabindex="8">
+            <input type="number" step="any" min="0" id="form-quantity" class="input" placeholder="0" required tabindex="7">
+            <div id="inv-qty-quick-row" class="inv-qty-quick-row">
+              ${INV_QUICK_QTY_DELTAS.map(d => `<button type="button" class="inv-qty-chip" data-delta="${d}">+${d}</button>`).join('')}
+              <button type="button" class="inv-qty-chip inv-qty-chip--reset" data-delta="reset" title="Reset quantity to 0">0</button>
+            </div>
           </div>
-          <div>
+          <div class="inv-field inv-field-threshold">
             <label class="text-label-md text-on-surface-variant block mb-1">Min Threshold</label>
-            <input type="number" step="any" min="0" id="form-min-threshold" class="input" placeholder="5" value="5" tabindex="9">
+            <input type="number" step="any" min="0" id="form-min-threshold" class="input" placeholder="5" value="5" tabindex="8">
           </div>
         </div>
 
-        <!-- Image Upload -->
-        <div>
-          <label class="text-label-md text-on-surface-variant block mb-1">Product Picture (POS & CFD Display)</label>
-          <div id="dropzone" tabindex="-1" style="border:2px dashed rgba(255,184,0,0.3); border-radius:12px; padding:20px; text-align:center; background:var(--color-surface-container-lowest); cursor:pointer; transition:border-color 0.2s;">
-            <div id="dropzone-preview-container" style="display:none; margin-bottom:12px;">
-              <img id="form-image-preview" src="" style="width:80px; height:80px; object-fit:cover; border-radius:8px; border:1px solid #FFB703; margin:0 auto;">
-            </div>
-            <div id="dropzone-prompt">
-              <span class="material-symbols-outlined text-primary" style="font-size:32px;">cloud_upload</span>
-              <p class="text-body-sm text-on-surface mt-1">Drag & drop product photo or <span class="text-primary font-bold">Browse</span></p>
-              <p class="text-label-md text-on-surface-variant">PNG, JPG, WebP up to 5MB</p>
-            </div>
-            <input type="file" id="form-file-input" accept="image/*" style="display:none;">
-            <input type="hidden" id="form-image-data" value="">
-          </div>
-        </div>
-
-        <!-- Recipe / Ingredient Mapping Section -->
-        <div id="recipe-builder-section" style="background:var(--color-surface-container-low); padding:16px; border-radius:12px; border:1px solid var(--color-surface-container-high);">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-            <div>
-              <div class="text-body-md font-bold text-on-surface flex align-center gap-1">
-                <span class="material-symbols-outlined text-primary" style="font-size:18px;">set_meal</span> Recipe / Composite Ingredient Mapping
+        <!-- Image Upload & Recipe Mapping -->
+        <div class="inv-media-recipe-grid">
+          <div class="inv-field inv-field-photo">
+            <label class="text-label-md text-on-surface-variant block mb-1">
+              Product Picture <span style="opacity:0.75; font-weight:500;">(Optional &middot; Drop / Ctrl+V)</span>
+            </label>
+            <div id="dropzone" tabindex="-1" style="border:2px dashed rgba(255,184,0,0.3); border-radius:12px; background:var(--color-surface-container-lowest); cursor:pointer; transition:border-color 0.2s; position:relative;">
+              <div id="dropzone-preview-container" style="display:none;">
+                <img id="form-image-preview" src="" style="width:44px; height:44px; object-fit:cover; border-radius:8px; border:1px solid #FFB703;">
+                <span style="font-size:12px; font-weight:600; color:var(--color-on-surface-variant);">Photo attached &middot; Click to replace</span>
               </div>
-              <p class="text-label-md text-on-surface-variant">Auto-deducted when this item is sold.</p>
+              <div id="dropzone-prompt">
+                <span class="material-symbols-outlined text-primary" style="font-size:24px;">cloud_upload</span>
+                <p class="text-body-sm text-on-surface">Drag &amp; drop product photo or <span class="text-primary font-bold">Browse</span></p>
+              </div>
+              <button type="button" id="btn-clear-image" class="inv-clear-img-btn" title="Remove photo" style="display:none;">
+                <span class="material-symbols-outlined" style="font-size:15px;">close</span>
+              </button>
+              <input type="file" id="form-file-input" accept="image/*" style="display:none;">
+              <input type="hidden" id="form-image-data" value="">
             </div>
-            <button type="button" id="btn-add-ingredient-row" class="btn btn-secondary btn-sm">
-              <span class="material-symbols-outlined" style="font-size:16px;">add</span> Add Ingredient
-            </button>
           </div>
-          
-          <div id="recipe-rows-container" style="display:flex; flex-direction:column; gap:8px;">
-            <!-- Dynamic Recipe Rows -->
+
+          <!-- Recipe / Ingredient Mapping Section -->
+          <div class="inv-field inv-field-recipe">
+            <label class="text-label-md text-on-surface-variant block mb-1">Ingredients / Recipe <span style="opacity:0.75; font-weight:500;">(Optional)</span></label>
+            <div id="recipe-builder-section" style="background:var(--color-surface-container-low); border-radius:12px; border:1px solid var(--color-surface-container-high);">
+              <div class="inv-recipe-head" style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
+                <div class="text-body-md font-bold text-on-surface flex align-center gap-1" style="white-space:nowrap;">
+                  <span class="material-symbols-outlined text-primary" style="font-size:18px;">set_meal</span>
+                  <span>Recipe Mapping</span>
+                  <span id="inv-recipe-count-badge" class="inv-recipe-badge" style="display:none;"></span>
+                </div>
+                <button type="button" id="btn-add-ingredient-row" class="btn btn-secondary btn-sm" style="flex-shrink:0;">
+                  <span class="material-symbols-outlined" style="font-size:16px;">add</span> Add Ingredient
+                </button>
+              </div>
+              
+              <div id="recipe-rows-container" style="display:flex; flex-direction:column; gap:8px;">
+                <!-- Dynamic Recipe Rows -->
+              </div>
+            </div>
           </div>
         </div>
 
         <!-- Modal Actions -->
-        <div style="display:flex; justify-content:flex-end; gap:12px; margin-top:10px; border-top:1px solid var(--color-surface-container-high); padding-top:16px;">
-          <button type="button" id="btn-cancel-modal" class="btn btn-ghost">Cancel</button>
-          <button type="submit" class="btn btn-primary" style="background:#FFB703; color:#412d00; font-weight:700; padding:0 28px;">
-            Save Item & Stock
-          </button>
+        <div class="inv-modal-footer" style="display:flex; justify-content:space-between; align-items:center; gap:12px; margin-top:6px; border-top:1px solid var(--color-surface-container-high); padding-top:14px;">
+          <span class="inv-kbd-hints">Enter: Next &middot; Ctrl+&#8629;: Save</span>
+          <div style="display:flex; justify-content:flex-end; align-items:center; gap:10px; margin-left:auto; flex-shrink:0;">
+            <button type="button" id="btn-cancel-modal" class="btn btn-ghost" style="white-space:nowrap;">Cancel</button>
+            <button type="button" id="btn-save-add-another" class="btn btn-secondary" style="font-weight:700; gap:6px; white-space:nowrap; flex-shrink:0;">
+              <span class="material-symbols-outlined" style="font-size:17px;">playlist_add</span> Save &amp; + Another
+            </button>
+            <button type="submit" id="btn-save-item" class="btn btn-primary" style="background:#FFB703; color:#412d00; font-weight:700; padding:0 22px; white-space:nowrap; flex-shrink:0;">
+              Save Item &amp; Stock
+            </button>
+          </div>
         </div>
       </form>
     </div>
@@ -663,7 +794,48 @@ function renderTableBody(el) {
     return pg(i) === 'STANDARD' || pg(i) === 'EXCLUSIVE' || i.entity === 'KITCHEN' || (i.sku && i.sku.toUpperCase().startsWith('EXCL-')) || (i.id && String(i.id).toLowerCase().startsWith('exclusive_'));
   };
 
-  if (activeTab === 'RAW_INGREDIENTS') {
+  const aiToolbar = el.querySelector('#inv-ai-menu-toolbar');
+  if (aiToolbar) {
+    aiToolbar.style.display = (isSuperAdminUser() && activeTab === 'AI_MENU') ? 'flex' : 'none';
+  }
+
+  if (activeTab === 'AI_MENU' && isSuperAdminUser()) {
+    const scopeWs = (currentWorkspace === 'RESTAURANT' || currentWorkspace === 'BAR_GRILL')
+      ? currentWorkspace
+      : aiMenuSubWorkspace;
+    const swWrap = el.querySelector('#inv-ai-ws-switcher');
+    if (swWrap) {
+      swWrap.style.display = (currentWorkspace === 'RESTAURANT' || currentWorkspace === 'BAR_GRILL') ? 'none' : 'flex';
+      swWrap.querySelectorAll('.inv-ai-ws-btn').forEach(btn => {
+        const isSel = btn.dataset.ws === scopeWs;
+        btn.style.background = isSel ? '#FFB703' : 'transparent';
+        btn.style.color = isSel ? '#412d00' : 'var(--color-on-surface-variant)';
+      });
+    }
+    const upper = v => String(v || '').toUpperCase();
+    if (scopeWs === 'BAR_GRILL') {
+      items = items.filter(i => {
+        if (isRaw(i)) return false;
+        const g = upper(pg(i));
+        const e = upper(i.entity || i.entity_id);
+        const w = upper(i.workspace_id || i.workspace);
+        return g === 'BAR' || g === 'GRILL' || e === 'BAR' || e === 'GRILL' || e === 'BAR_GRILL' || w === 'BAR_GRILL' || isStandard(i);
+      });
+    } else {
+      items = items.filter(i => {
+        if (isRaw(i)) return false;
+        const g = upper(pg(i));
+        const e = upper(i.entity || i.entity_id);
+        const w = upper(i.workspace_id || i.workspace);
+        return g === 'FOOD' || g === 'DRINKS' || e === 'RESTAURANT' || w === 'RESTAURANT' || isStandard(i);
+      });
+    }
+    const summaryEl = el.querySelector('#inv-ai-menu-summary');
+    if (summaryEl) {
+      const enabledCount = items.filter(i => aiAvailMap[i.item_id || i.id] !== false).length;
+      summaryEl.textContent = `${enabledCount} / ${items.length} enabled for AI`;
+    }
+  } else if (activeTab === 'RAW_INGREDIENTS') {
     items = items.filter(i => isRaw(i));
   } else if (activeTab === 'STANDARD') {
     items = items.filter(i => isStandard(i) && !isRaw(i));
@@ -697,7 +869,7 @@ function renderTableBody(el) {
   if (items.length === 0) {
     tbody.innerHTML = `
       <tr>
-        <td colspan="8" style="padding:48px; text-align:center; color:var(--color-on-surface-variant);">
+        <td colspan="${isSuperAdminUser() ? 10 : 9}" style="padding:48px; text-align:center; color:var(--color-on-surface-variant);">
           <span class="material-symbols-outlined" style="font-size:48px; opacity:0.35;">inventory</span>
           <p class="text-body-md mt-2" style="font-weight:600;">No inventory items match the current filters.</p>
         </td>
@@ -814,6 +986,22 @@ function renderTableBody(el) {
           ` : '<span class="text-label-md text-on-surface-variant" style="font-weight:600;">—</span>'}
         </td>
 
+        ${isSuperAdminUser() ? (() => {
+          const itemId = item.item_id || item.id;
+          const aiOn = aiAvailMap[itemId] !== false;
+          if (item.isRawIngredient) {
+            return `<td data-label="AI Menu" style="padding:14px 12px;"><span class="text-label-md text-on-surface-variant">—</span></td>`;
+          }
+          return `
+            <td data-label="AI Menu" style="padding:14px 12px;">
+              <label style="display:inline-flex; align-items:center; gap:8px; cursor:pointer; padding:4px 10px; border-radius:999px; background:${aiOn ? 'rgba(16,185,129,0.12)' : 'rgba(239,68,68,0.10)'}; border:none;" title="Toggle whether the AI assistant serves this item today">
+                <input type="checkbox" class="inv-ai-avail-toggle" data-id="${itemId}" data-name="${item.name}" ${aiOn ? 'checked' : ''} style="width:16px; height:16px; accent-color:var(--wa-accent, #00a884); cursor:pointer;" />
+                <span style="font-size:11px; font-weight:800; color:${aiOn ? 'var(--wa-green-text, #15803d)' : 'var(--wa-red-text, #b91c1c)'};">${aiOn ? 'On' : 'Off'}</span>
+              </label>
+            </td>
+          `;
+        })() : ''}
+
         <!-- Actions -->
         <td data-label="Actions" style="padding:14px 20px; text-align:right;">
           <div style="display:inline-flex; gap:6px;">
@@ -911,12 +1099,43 @@ function bindEvents(el) {
     openItemModal(el, null);
   });
 
+  // SuperAdmin AI Daily Menu Modal & Toolbar Controls
+  el.querySelector('#btn-ai-menu-availability-modal')?.addEventListener('click', () => {
+    const ws = getWorkspaceId() || currentWorkspace || 'RESTAURANT';
+    openAIMenuAvailabilityModal(ws === 'BAR_GRILL' ? 'BAR_GRILL' : 'RESTAURANT');
+  });
+
+  el.querySelectorAll('.inv-ai-ws-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      aiMenuSubWorkspace = btn.dataset.ws === 'BAR_GRILL' ? 'BAR_GRILL' : 'RESTAURANT';
+      renderTableBody(el);
+    });
+  });
+
+  const handleBulkAIToggle = async (available) => {
+    const visibleToggles = Array.from(el.querySelectorAll('.inv-ai-avail-toggle'));
+    const ids = visibleToggles.map(cb => cb.dataset.id).filter(Boolean);
+    if (ids.length === 0) return;
+    ids.forEach(id => { aiAvailMap[id] = available; });
+    renderTableBody(el);
+    try {
+      await bulkSetAIMenuAvailability({ item_ids: ids, available });
+      showToast(`${ids.length} AI menu items turned ${available ? 'on' : 'off'}`, 'success');
+    } catch (err) {
+      showToast(err.message || 'Bulk AI menu update failed', 'error');
+      await loadAIAvailabilityMap(el);
+    }
+  };
+  el.querySelector('#btn-inv-ai-enable-all')?.addEventListener('click', () => handleBulkAIToggle(true));
+  el.querySelector('#btn-inv-ai-disable-all')?.addEventListener('click', () => handleBulkAIToggle(false));
+
   // Modal Close
   el.querySelector('#btn-close-modal').addEventListener('click', () => closeModal(el));
   el.querySelector('#btn-cancel-modal').addEventListener('click', () => closeModal(el));
 
-  // Global barcode scanner listener (captures keystrokes even when modal is open)
+  // Global barcode scanner + paste listeners (active while modal is open)
   document.addEventListener('keydown', handleInventoryBarcodeKeydown);
+  document.addEventListener('paste', handleInventoryModalPaste);
 
   // Dropzone Image Upload Handling
   const dropzone = el.querySelector('#dropzone');
@@ -945,15 +1164,92 @@ function bindEvents(el) {
     }
   });
 
+  el.querySelector('#btn-clear-image')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    clearModalImage(el);
+  });
+
+  // Quick Entry Controls (pills, quick UOM, quick stock steppers, SKU clear, live margin, Enter-next)
+  el.querySelector('#btn-clear-sku')?.addEventListener('click', () => {
+    const skuInput = el.querySelector('#form-item-sku');
+    if (skuInput) {
+      skuInput.value = '';
+      skuInput.focus();
+      syncFastModalDerivedUI(el);
+    }
+  });
+
+  el.querySelector('#form-item-sku')?.addEventListener('input', () => syncFastModalDerivedUI(el));
+  el.querySelector('#form-cost-price')?.addEventListener('input', () => syncFastModalDerivedUI(el));
+  el.querySelector('#form-selling-price')?.addEventListener('input', () => syncFastModalDerivedUI(el));
+  el.querySelector('#form-item-uom')?.addEventListener('change', () => renderUOMQuickBar(el));
+  el.querySelector('#form-item-product-group')?.addEventListener('change', () => {
+    renderProductGroupPills(el);
+    syncFastModalDerivedUI(el);
+  });
+
+  el.querySelector('#inv-qty-quick-row')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('.inv-qty-chip');
+    if (!btn) return;
+    const qtyInput = el.querySelector('#form-quantity');
+    if (!qtyInput) return;
+    const delta = btn.dataset.delta;
+    if (delta === 'reset') {
+      qtyInput.value = '0';
+    } else {
+      const current = parseFloat(qtyInput.value) || 0;
+      const add = parseFloat(delta) || 0;
+      const next = Math.round((current + add) * 1000) / 1000;
+      qtyInput.value = String(next);
+    }
+    qtyInput.focus();
+  });
+
+  el.querySelector('#inv-sku-match-banner')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('#btn-load-sku-match');
+    if (!btn) return;
+    const matched = inventoryStore.getById(btn.dataset.matchId);
+    if (matched) openItemModal(el, matched);
+  });
+
+  // Smooth Enter progression (respects barcode scanner e.defaultPrevented)
+  const modalForm = el.querySelector('#inv-item-form');
+  modalForm.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.defaultPrevented || e.ctrlKey || e.metaKey) return;
+    const target = e.target;
+    if (!target || target.tagName !== 'INPUT') return;
+    const id = target.id;
+    const isRaw = el.querySelector('#form-item-product-group')?.value === 'RAW_INGREDIENTS';
+    const nextMap = {
+      'form-item-name': '#form-cost-price',
+      'form-item-sku': '#form-cost-price',
+      'form-cost-price': isRaw ? '#form-quantity' : '#form-selling-price',
+      'form-selling-price': '#form-quantity',
+    };
+    if (nextMap[id]) {
+      e.preventDefault();
+      const nextEl = el.querySelector(nextMap[id]);
+      if (nextEl) {
+        nextEl.focus();
+        if (typeof nextEl.select === 'function') nextEl.select();
+      }
+    }
+  });
+
   // Recipe Builder Add Row
   el.querySelector('#btn-add-ingredient-row').addEventListener('click', () => {
     addRecipeRow(el);
   });
 
-  // Form Submit (Save Item)
-  el.querySelector('#inv-item-form').addEventListener('submit', (e) => {
+  // Form Submit (Save Item / Save & + Another)
+  modalForm.addEventListener('submit', (e) => {
     e.preventDefault();
-    saveItemForm(el);
+    saveItemForm(el, { addAnother: false });
+  });
+  el.querySelector('#btn-save-add-another')?.addEventListener('click', () => {
+    if (modalForm.reportValidity()) {
+      saveItemForm(el, { addAnother: true });
+    }
   });
   // Table row hover effects using event delegation
   const tbody = el.querySelector('#inv-table-body');
@@ -970,6 +1266,25 @@ function bindEvents(el) {
 
   // Table Action Event Delegation
   if (tbody) {
+    tbody.addEventListener('change', async (e) => {
+      const toggle = e.target.closest('.inv-ai-avail-toggle');
+      if (!toggle) return;
+      const itemId = toggle.dataset.id;
+      const itemName = toggle.dataset.name || 'Item';
+      const nextVal = !!toggle.checked;
+      const prevVal = aiAvailMap[itemId] !== false;
+      aiAvailMap[itemId] = nextVal;
+      renderTableBody(el);
+      try {
+        await setAIMenuItemAvailability(itemId, nextVal);
+        showToast(`${itemName} ${nextVal ? 'enabled on' : 'hidden from'} today's AI menu`, 'success');
+      } catch (err) {
+        aiAvailMap[itemId] = prevVal;
+        renderTableBody(el);
+        showToast(err.message || 'Failed to update AI menu status', 'error');
+      }
+    });
+
     tbody.addEventListener('click', async (e) => {
       // Quick Restock
       const restockBtn = e.target.closest('.btn-quick-restock');
@@ -1048,6 +1363,188 @@ function bindEvents(el) {
 
 /* ── Modal Helpers ──────────────────────────────────────────────────────── */
 
+function shortWorkspacePillLabel(val, fallback) {
+  if (val === 'BAR_GRILL') return 'Bar & Grill';
+  if (val === 'RESTAURANT') return 'Restaurant';
+  if (val === 'EXCLUSIVE' || val === 'STANDARD') return 'Exclusive';
+  return fallback || val;
+}
+
+function shortGroupPillLabel(val, fullLabel) {
+  if (val === 'RAW_INGREDIENTS') return 'Raw Prep';
+  if (val === 'STANDARD') return 'Shared';
+  const clean = String(fullLabel || val || '').split('(')[0].trim();
+  return clean || val;
+}
+
+function renderWorkspacePills(el) {
+  const wrap = el.querySelector('#inv-workspace-pills');
+  const select = el.querySelector('#form-item-entity');
+  if (!wrap || !select) return;
+  wrap.innerHTML = Array.from(select.options).map(opt => {
+    const active = opt.value === select.value;
+    return `<button type="button" class="inv-pill-btn${active ? ' inv-pill-btn--active' : ''}" data-value="${escapeHtml(opt.value)}">${escapeHtml(shortWorkspacePillLabel(opt.value, opt.textContent))}</button>`;
+  }).join('');
+  wrap.onclick = (e) => {
+    const btn = e.target.closest('.inv-pill-btn');
+    if (!btn) return;
+    select.value = btn.dataset.value;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    renderWorkspacePills(el);
+  };
+}
+
+function renderProductGroupPills(el) {
+  const wrap = el.querySelector('#inv-pg-pills');
+  const select = el.querySelector('#form-item-product-group');
+  if (!wrap || !select) return;
+  wrap.innerHTML = Array.from(select.options).map(opt => {
+    const active = opt.value === select.value;
+    return `<button type="button" class="inv-pill-btn${active ? ' inv-pill-btn--active' : ''}" data-value="${escapeHtml(opt.value)}">${escapeHtml(shortGroupPillLabel(opt.value, opt.textContent))}</button>`;
+  }).join('');
+  wrap.onclick = (e) => {
+    const btn = e.target.closest('.inv-pill-btn');
+    if (!btn) return;
+    select.value = btn.dataset.value;
+    renderProductGroupPills(el);
+    syncFastModalDerivedUI(el);
+  };
+}
+
+function renderUOMQuickBar(el) {
+  const bar = el.querySelector('#inv-uom-quick-bar');
+  const select = el.querySelector('#form-item-uom');
+  if (!bar || !select) return;
+  const current = select.value || 'pcs';
+  const inQuickList = FAST_UOM_CHIPS.some(u => u.value === current);
+  const chips = [...FAST_UOM_CHIPS];
+  if (!inQuickList && current) {
+    chips.push({ value: current, label: current });
+  }
+  bar.innerHTML = chips.map(u => {
+    const active = u.value === current;
+    return `<button type="button" class="inv-uom-chip${active ? ' inv-uom-chip--active' : ''}" data-uom="${escapeHtml(u.value)}">${escapeHtml(u.label)}</button>`;
+  }).join('');
+  bar.onclick = (e) => {
+    const btn = e.target.closest('.inv-uom-chip');
+    if (!btn) return;
+    select.value = btn.dataset.uom;
+    renderUOMQuickBar(el);
+  };
+}
+
+function syncFastModalDerivedUI(el) {
+  const pg = el.querySelector('#form-item-product-group')?.value || '';
+  const isRaw = pg === 'RAW_INGREDIENTS';
+  const cost = parseFloat(el.querySelector('#form-cost-price')?.value) || 0;
+  const sell = parseFloat(el.querySelector('#form-selling-price')?.value) || 0;
+  const sku = (el.querySelector('#form-item-sku')?.value || '').trim();
+  const itemId = el.querySelector('#form-item-id')?.value || '';
+  const sym = getActiveCurrencySymbol();
+
+  // Clear SKU button
+  const clearSkuBtn = el.querySelector('#btn-clear-sku');
+  if (clearSkuBtn) {
+    clearSkuBtn.style.display = sku ? 'inline-flex' : 'none';
+  }
+
+  // Raw Ingredient hints (no selling price, no AI menu segment, no recipe required)
+  const segSelect = el.querySelector('#form-item-menu-segment');
+  const segHint = el.querySelector('#inv-segment-raw-hint');
+  if (segSelect) {
+    segSelect.disabled = isRaw;
+    segSelect.style.opacity = isRaw ? '0.55' : '';
+  }
+  if (segHint) {
+    segHint.style.display = isRaw ? 'block' : 'none';
+  }
+  const sellingField = el.querySelector('.inv-field-selling');
+  if (sellingField) {
+    sellingField.classList.toggle('is-raw-exempt', isRaw);
+  }
+  const recipeSection = el.querySelector('#recipe-builder-section');
+  const recipeRows = el.querySelectorAll('#recipe-rows-container .recipe-row');
+  if (recipeSection) {
+    recipeSection.classList.toggle('has-recipe-rows', recipeRows.length > 0);
+    recipeSection.classList.toggle('is-raw-exempt', isRaw && recipeRows.length === 0);
+  }
+  const recipeBadge = el.querySelector('#inv-recipe-count-badge');
+  if (recipeBadge) {
+    recipeBadge.textContent = recipeRows.length > 0 ? `${recipeRows.length} linked` : '';
+    recipeBadge.style.display = recipeRows.length > 0 ? 'inline-flex' : 'none';
+  }
+
+  // Live profit / margin indicator
+  const marginBadge = el.querySelector('#inv-margin-badge');
+  if (marginBadge) {
+    if (isRaw) {
+      marginBadge.textContent = 'Optional for raw prep';
+      marginBadge.className = 'inv-margin-badge inv-margin-badge--muted';
+    } else if (sell > 0 && cost > 0) {
+      const diff = sell - cost;
+      const pct = Math.round((diff / sell) * 100);
+      if (diff < 0) {
+        marginBadge.textContent = `Below cost (-${sym}${Math.abs(diff).toFixed(0)})`;
+        marginBadge.className = 'inv-margin-badge inv-margin-badge--loss';
+      } else {
+        marginBadge.textContent = `+${pct}% (+${sym}${diff.toFixed(0)})`;
+        marginBadge.className = 'inv-margin-badge inv-margin-badge--profit';
+      }
+    } else {
+      marginBadge.textContent = '';
+      marginBadge.className = 'inv-margin-badge';
+    }
+  }
+
+  // Existing Barcode / SKU quick detector when creating a new item
+  const banner = el.querySelector('#inv-sku-match-banner');
+  if (banner) {
+    const matched = (!itemId && sku.length >= 3) ? inventoryStore.getBySku(sku) : null;
+    if (matched) {
+      banner.style.display = 'flex';
+      banner.innerHTML = `
+        <span class="material-symbols-outlined" style="font-size:18px; flex-shrink:0;">qr_code_2</span>
+        <span style="flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+          Barcode matches <strong>${escapeHtml(matched.name)}</strong> (${Number(matched.quantity) || 0} ${escapeHtml(matched.uom || 'pcs')} in stock)
+        </span>
+        <button type="button" id="btn-load-sku-match" class="btn btn-sm btn-secondary" data-match-id="${escapeHtml(matched.id || matched.item_id)}" style="height:28px; font-size:11.5px; font-weight:700; flex-shrink:0;">
+          Edit / Add Stock
+        </button>
+      `;
+    } else {
+      banner.style.display = 'none';
+      banner.innerHTML = '';
+    }
+  }
+
+  // Clear image button visibility
+  const hasImg = !!(el.querySelector('#form-image-data')?.value);
+  const clearImgBtn = el.querySelector('#btn-clear-image');
+  if (clearImgBtn) {
+    clearImgBtn.style.display = hasImg ? 'inline-flex' : 'none';
+  }
+
+  // Save & + Another only shown while creating new items
+  const addAnotherBtn = el.querySelector('#btn-save-add-another');
+  if (addAnotherBtn) {
+    addAnotherBtn.style.display = itemId ? 'none' : '';
+  }
+}
+
+function clearModalImage(el) {
+  const previewContainer = el.querySelector('#dropzone-preview-container');
+  const previewImg = el.querySelector('#form-image-preview');
+  const promptText = el.querySelector('#dropzone-prompt');
+  const imageDataInput = el.querySelector('#form-image-data');
+  const fileInput = el.querySelector('#form-file-input');
+  if (previewImg) previewImg.src = '';
+  if (previewContainer) previewContainer.style.display = 'none';
+  if (promptText) promptText.style.display = '';
+  if (imageDataInput) imageDataInput.value = '';
+  if (fileInput) fileInput.value = '';
+  syncFastModalDerivedUI(el);
+}
+
 function openItemModal(el, item) {
   const modal = el.querySelector('#inv-modal-overlay');
   const title = el.querySelector('#inv-modal-title');
@@ -1105,12 +1602,12 @@ function openItemModal(el, item) {
     
     if (item.image) {
       previewImg.src = item.image;
-      previewContainer.style.display = 'block';
+      previewContainer.style.display = '';
       promptText.style.display = 'none';
       imageDataInput.value = item.image;
     } else {
       previewContainer.style.display = 'none';
-      promptText.style.display = 'block';
+      promptText.style.display = '';
     }
 
     // Populate Recipe
@@ -1134,7 +1631,7 @@ function openItemModal(el, item) {
     }
 
     previewContainer.style.display = 'none';
-    promptText.style.display = 'block';
+    promptText.style.display = '';
     imageDataInput.value = '';
     const segSelect = el.querySelector('#form-item-menu-segment');
     if (segSelect) segSelect.value = '';
@@ -1149,6 +1646,9 @@ function openItemModal(el, item) {
   function refreshProductGroups() {
     const ws = entitySelect.value;
     pgSelect.innerHTML = getProductGroupOptions(ws);
+    renderWorkspacePills(el);
+    renderProductGroupPills(el);
+    syncFastModalDerivedUI(el);
   }
 
   // Remove any previously attached listener before re-adding (avoid duplicates)
@@ -1169,6 +1669,11 @@ function openItemModal(el, item) {
       pgSelect.value = savedPg;
     }
   }
+
+  renderWorkspacePills(el);
+  renderProductGroupPills(el);
+  renderUOMQuickBar(el);
+  syncFastModalDerivedUI(el);
 
   // Start global barcode scanner listener while modal is open
   startInventoryBarcodeListener(el);
@@ -1191,9 +1696,10 @@ function handleFile(file, el) {
   reader.onload = (e) => {
     const dataUrl = e.target.result;
     el.querySelector('#form-image-preview').src = dataUrl;
-    el.querySelector('#dropzone-preview-container').style.display = 'block';
+    el.querySelector('#dropzone-preview-container').style.display = '';
     el.querySelector('#dropzone-prompt').style.display = 'none';
     el.querySelector('#form-image-data').value = dataUrl;
+    syncFastModalDerivedUI(el);
   };
   reader.readAsDataURL(file);
 }
@@ -1225,11 +1731,16 @@ function addRecipeRow(el, existingData = null) {
     </button>
   `;
 
-  row.querySelector('.btn-remove-recipe-row').addEventListener('click', () => row.remove());
+  row.querySelector('.btn-remove-recipe-row').addEventListener('click', () => {
+    row.remove();
+    syncFastModalDerivedUI(el);
+  });
   container.appendChild(row);
+  syncFastModalDerivedUI(el);
 }
 
-async function saveItemForm(el) {
+async function saveItemForm(el, options = {}) {
+  const addAnother = !!options.addAnother;
   const id = el.querySelector('#form-item-id').value;
   const name = el.querySelector('#form-item-name').value.trim();
   const entityVal = el.querySelector('#form-item-entity').value;
@@ -1315,16 +1826,34 @@ async function saveItemForm(el) {
     recipe
   };
 
-  const saveBtn = el.querySelector('#inv-item-form button[type="submit"]');
+  const saveBtn = el.querySelector('#btn-save-item') || el.querySelector('#inv-item-form button[type="submit"]');
+  const addAnotherBtn = el.querySelector('#btn-save-add-another');
   if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = 'Saving...'; }
+  if (addAnotherBtn) { addAnotherBtn.disabled = true; }
   try {
     await inventoryStore.saveItem(itemData);
-    showToast(`Item "${name}" saved successfully`, 'success');
-    closeModal(el);
+    if (addAnother && !id) {
+      showToast(`Saved "${name}" — ready for next item`, 'success');
+      el.querySelector('#form-item-id').value = '';
+      el.querySelector('#form-item-name').value = '';
+      el.querySelector('#form-item-sku').value = '';
+      el.querySelector('#form-item-menu-segment').value = '';
+      el.querySelector('#form-cost-price').value = '';
+      el.querySelector('#form-selling-price').value = '';
+      el.querySelector('#form-quantity').value = '';
+      el.querySelector('#recipe-rows-container').innerHTML = '';
+      clearModalImage(el);
+      syncFastModalDerivedUI(el);
+      el.querySelector('#form-item-name')?.focus();
+    } else {
+      showToast(`Item "${name}" saved successfully`, 'success');
+      closeModal(el);
+    }
   } catch (err) {
     console.error('Save item failed:', err);
     showToast(`Save failed: ${err.message || 'Server error'}`, 'error');
   } finally {
     if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = 'Save Item & Stock'; }
+    if (addAnotherBtn) { addAnotherBtn.disabled = false; }
   }
 }

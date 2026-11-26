@@ -29,6 +29,14 @@ window.NotificationRouter = {
         }
       }, 350);
 
+    } else if (ctx === 'open_cravey_orders') {
+      this._go('pos');
+      setTimeout(() => {
+        if (typeof window.openCraveyOrdersModal === 'function') {
+          window.openCraveyOrdersModal();
+        }
+      }, 250);
+
     } else if (ctx === 'view_kds') {
       this._go('kds');
 

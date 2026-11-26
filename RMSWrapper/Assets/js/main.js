@@ -6,7 +6,7 @@
 import { initRouter, route, navigate, refreshCurrentRoute } from './router.js';
 import { safeGetStorage } from './utils/storage.js';
 import './utils/keyboardNav.js';
-import { apiOrigin } from './api.js';
+import { apiOrigin, refreshSessionToken } from './api.js';
 
 // Global fetch override to always send cookies for Cloudflare quick tunnels
 // and auto-attach navigation AbortSignal to in-flight GET requests
@@ -42,7 +42,7 @@ window.fetch = async function(resource, config) {
   return originalFetch.call(this, resource, newConfig);
 };
 import { ws } from './ws.js';
-import { getCurrentUser, clearSession, Roles, isAuthenticated, getToken, getWorkspaceId } from './auth.js';
+import { getCurrentUser, clearSession, Roles, isAuthenticated, getToken, getWorkspaceId, setToken } from './auth.js';
 import { inventoryStore } from './inventoryStore.js';
 import { posStore } from './posStore.js';
 window.posStore = posStore; // Expose globally for notification listeners
@@ -65,6 +65,7 @@ import { auditLogStore } from './utils/auditLogStore.js';
 import { getTerminalId } from './utils/cfdSession.js';
 import { biometricStore } from './biometricStore.js';
 import { notificationStore } from './notificationStore.js';
+import { initCraveyPanel, refreshCraveyOrders, openCraveyOrdersModal } from './craveyPanel.js';
 
 // Expose navigate globally so notificationRouter.js can use it without a module import
 window.navigate = navigate;
@@ -127,6 +128,7 @@ export async function bootstrapApp() {
     ]);
 
     initRealtime();
+    initCraveyPanel();
     updateGlobalUI();
 
     // Tier 2: Deferred non-blocking background hydration
@@ -3047,9 +3049,6 @@ setTimeout(startPrinterStatusPolling, 1500);
 /* ── Realtime ───────────────────────────────────────────────────────────── */
 
 function initRealtime() {
-  if (window._globalRealtimeBound) return;
-  window._globalRealtimeBound = true;
-
   const user = getCurrentUser();
   if (!user) return;
 
@@ -3066,11 +3065,16 @@ function initRealtime() {
   // Include workspace context so backend can scope realtime streams
   // where it is meaningful (for example KDS by originating workspace).
   const wsWorkspace = typeof getWorkspaceId === 'function' ? getWorkspaceId() : '';
-  ws.connect({
-    type: wsType,
-    user_id: user.sub || user.user_id || user.id || user.staff_id || 'unknown',
-    workspace_id: wsWorkspace || undefined
-  });
+  if (!ws.isConnected) {
+    ws.connect({
+      type: wsType,
+      user_id: user.sub || user.user_id || user.id || user.staff_id || 'unknown',
+      workspace_id: wsWorkspace || undefined
+    });
+  }
+
+  if (window._globalRealtimeBound) return;
+  window._globalRealtimeBound = true;
 
   // Global Kitchen Rejection Listener
   ws.on('CFD_KITCHEN_REJECT', (data) => {
@@ -3420,12 +3424,50 @@ function initRealtime() {
   };
   window.rmsPlayWhatsAppAlert = playWhatsAppIncomingAlert;
 
+  const updateAiNavUnreadBadge = (unreadTotal) => {
+    const link = document.querySelector('.sidebar__nav-link[data-route="ai"]');
+    if (!link) return;
+    let badge = document.getElementById('ai-nav-unread-badge');
+    const n = Math.max(0, Number(unreadTotal) || 0);
+    if (n <= 0) {
+      if (badge) badge.style.display = 'none';
+      return;
+    }
+    if (!badge) {
+      badge = document.createElement('span');
+      badge.id = 'ai-nav-unread-badge';
+      badge.style.cssText = 'margin-left:auto;min-width:20px;height:20px;padding:0 6px;border-radius:999px;background:var(--wa-accent, #00a884);color:var(--wa-on-accent, #111b21);font-size:11px;font-weight:800;display:inline-flex;align-items:center;justify-content:center;line-height:1;box-shadow:0 1px 4px rgba(0,168,132,0.35);';
+      link.appendChild(badge);
+    }
+    badge.textContent = n > 99 ? '99+' : String(n);
+    badge.style.display = 'inline-flex';
+  };
+  window.rmsUpdateAiNavUnreadBadge = updateAiNavUnreadBadge;
+
+  const refreshGlobalAiUnreadBadge = async () => {
+    try {
+      if (!isAuthenticated()) return;
+      const resp = await fetch('/api/v1/ai/conversations');
+      if (!resp.ok) return;
+      const list = await resp.json();
+      if (Array.isArray(list)) {
+        const totalUnread = list.reduce((sum, c) => sum + (Number(c?.unread_count) || 0), 0);
+        updateAiNavUnreadBadge(totalUnread);
+      }
+    } catch (_) {}
+  };
+  setTimeout(refreshGlobalAiUnreadBadge, 1800);
+
   ws.on('WHATSAPP_MESSAGE', (payload) => {
     if (!payload) return;
     window.dispatchEvent(new CustomEvent('rms:whatsapp_message', { detail: payload }));
     const action = payload.action || 'new';
     const msgId = String(payload.message_id || '');
-    if (action === 'new' && !payload.is_from_me && payload.source_role !== 'system') {
+    if (action === 'read') {
+      refreshGlobalAiUnreadBadge();
+      return;
+    }
+    if (action === 'new' && !payload.is_from_me && payload.source_role !== 'system' && !payload.sync_only) {
       if (msgId && seenInboundToastIds.has(msgId)) return;
       if (msgId) {
         seenInboundToastIds.add(msgId);
@@ -3435,6 +3477,34 @@ function initRealtime() {
         }
       }
       playWhatsAppIncomingAlert(false);
+      refreshGlobalAiUnreadBadge();
+      const onAiScreen = (window.location.hash || '').startsWith('#/ai');
+      if (!onAiScreen) {
+        const sender = String(payload.name || payload.phone || 'Customer').trim();
+        const preview = String(payload.text || 'New message').trim();
+        const shortPreview = preview.length > 52 ? preview.slice(0, 52) + '...' : preview;
+        showToast(`WhatsApp · ${sender}: ${shortPreview}`, 'info', 4500, {
+          onClick: () => {
+            if (payload.phone) sessionStorage.setItem('rms_wa_open_phone', String(payload.phone));
+            navigate('ai');
+          },
+        });
+      }
+    }
+  });
+
+  ws.on('CRAVEY_ORDERS_UPDATED', (payload) => {
+    refreshCraveyOrders();
+    const action = payload?.action || '';
+    if (action === 'order_staged' || action === 'receipt_updated') {
+      playWhatsAppIncomingAlert(false);
+      const cust = String(payload?.customer_name || 'Guest').trim();
+      const num = payload?.order_number ? `#${payload.order_number}` : '';
+      showToast(`Cravey App · New order ${num} (${cust}) — Tap to verify`, 'info', 6000, {
+        onClick: () => openCraveyOrdersModal(),
+      });
+    } else if (action === 'payment_confirmed' || action === 'status_updated') {
+      posStore.syncFromBackend().catch(() => {});
     }
   });
 
@@ -3493,7 +3563,7 @@ function showIncomingCallBanner(payload) {
   banner.querySelector('#wa-call-chat')?.addEventListener('click', () => {
     banner.remove();
     if (payload.phone) sessionStorage.setItem('rms_wa_open_phone', String(payload.phone));
-    window.location.hash = '#/ai-assistant';
+    window.location.hash = '#/ai';
   });
   banner.querySelector('#wa-call-decline')?.addEventListener('click', async () => {
     try {
@@ -3626,6 +3696,13 @@ export function showToast(message, type = 'info', duration = 2400, options = {})
     <span class="material-symbols-outlined">${icon}</span>
     <span>${message}</span>
   `;
+  if (typeof options.onClick === 'function') {
+    el.style.cursor = 'pointer';
+    el.addEventListener('click', () => {
+      try { options.onClick(); } catch (_) {}
+      el.remove();
+    });
+  }
 
   container.appendChild(el);
   setTimeout(() => {
@@ -3718,38 +3795,63 @@ export function checkAndShowLateModal() {
 window.checkAndShowLateModal = checkAndShowLateModal;
 
 
-// --- POS Inactivity Timeout (Global) ---
+// --- POS Inactivity Timeout (SuperAdmin Configurable, Default Off) ---
 let inactivityTimer;
 let lastInactivityReset = 0;
-const INACTIVITY_LIMIT_MS = 5 * 60 * 1000; // 5 minutes
 
 function resetInactivityTimer(force = false) {
   const now = Date.now();
+  const forceFlag = force === true;
   // Throttle idle timer reset to at most once per 3s to prevent event-loop stutter on mousemove
-  if (!force && (now - lastInactivityReset < 3000)) return;
+  if (!forceFlag && (now - lastInactivityReset < 3000)) return;
   lastInactivityReset = now;
 
   clearTimeout(inactivityTimer);
-  // Only apply idle timeout if authenticated and not already on the login screen
-  if (isAuthenticated() && window.location.hash !== '#/login' && window.location.hash !== '') {
+  const lockMinutes = typeof settingsStore?.getInactivityLockMinutes === 'function'
+    ? settingsStore.getInactivityLockMinutes()
+    : 0;
+  // Off (0) = never log out or pop up login screen due to inactivity
+  if (!lockMinutes || lockMinutes <= 0) {
+    return;
+  }
+
+  const hash = window.location.hash || '';
+  if (isAuthenticated() && hash !== '#/login' && hash !== '' && !hash.startsWith('#/cfd')) {
+    const limitMs = lockMinutes * 60 * 1000;
     inactivityTimer = setTimeout(() => {
-      console.log('[Security] Inactivity timeout reached. Locking POS session.');
+      const currentLimit = settingsStore.getInactivityLockMinutes();
+      if (!currentLimit || currentLimit <= 0) return;
+      console.log(`[Security] Inactivity timeout (${currentLimit}m) reached. Locking POS session.`);
       if (typeof window.showToast === 'function') {
         window.showToast('Session locked due to inactivity', 'warning');
       }
       clearSession();
       // Keep the realtime link up: the next login replaces it with a fresh socket.
       navigate('login');
-    }, INACTIVITY_LIMIT_MS);
+    }, limitMs);
   }
 }
+
+// Keep long-lived sessions authenticated seamlessly when inactivity lock is Off
+setInterval(async () => {
+  try {
+    const hash = window.location.hash || '';
+    if (!isAuthenticated() || hash === '#/login' || hash.startsWith('#/cfd')) return;
+    const res = await refreshSessionToken();
+    if (res && typeof res.token === 'string' && res.token.includes('.')) {
+      setToken(res.token);
+    }
+  } catch (_) { /* ignore transient offline/network blips */ }
+}, 2 * 60 * 60 * 1000);
 
 // Bind to global activity events
 ['click', 'mousemove', 'keypress', 'scroll', 'touchstart'].forEach(evt => {
   document.addEventListener(evt, resetInactivityTimer, { passive: true });
 });
 
-// Start the timer once initially
-window.addEventListener('rms:app-hydrated', resetInactivityTimer);
-window.addEventListener('hashchange', resetInactivityTimer);
+// Start / re-evaluate timer when app hydrates, route changes, or SuperAdmin changes the setting
+window.addEventListener('rms:app-hydrated', () => resetInactivityTimer(true));
+window.addEventListener('hashchange', () => resetInactivityTimer(true));
+window.addEventListener('rms:inactivity-settings-changed', () => resetInactivityTimer(true));
+settingsStore.subscribe(() => resetInactivityTimer(true));
 

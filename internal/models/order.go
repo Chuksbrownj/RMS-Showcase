@@ -9,6 +9,7 @@ const (
 	SourceWaitstaffTablet OrderSource = "WAITSTAFF_TABLET"
 	SourceQRCode          OrderSource = "QR_CODE"
 	SourceWhatsAppMiniApp OrderSource = "WHATSAPP_MINI_APP"
+	SourceCraveyApp       OrderSource = "CRAVEY_APP"
 )
 
 type EntityID string

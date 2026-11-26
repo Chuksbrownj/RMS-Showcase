@@ -4183,6 +4183,331 @@ body.ai-resizing * {
   }
 }
 
+/* ── Receive Stock / Add Item Modal: Fast Entry Layout ──────────────────── */
+#inv-modal-overlay .inv-form-fields-grid {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 14px 16px;
+  align-items: start;
+}
+#inv-modal-overlay .inv-field {
+  min-width: 0;
+}
+
+#inv-modal-overlay .inv-field-name    { grid-column: span 7; }
+#inv-modal-overlay .inv-field-sku     { grid-column: span 5; }
+#inv-modal-overlay .inv-field-entity  { grid-column: span 6; }
+#inv-modal-overlay .inv-field-pg      { grid-column: span 6; }
+#inv-modal-overlay .inv-field-uom     { grid-column: span 8; }
+#inv-modal-overlay .inv-field-segment { grid-column: span 4; }
+
+/* Pricing & Stock 4-column row */
+#inv-modal-overlay .inv-form-pricing-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+#inv-modal-overlay .inv-form-pricing-grid label {
+  min-height: 20px;
+  line-height: 20px;
+}
+#inv-modal-overlay .inv-field-selling > div {
+  min-height: 20px;
+  margin-bottom: 4px !important;
+}
+
+/* 1-Click Pills & Chips */
+.inv-pill-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.inv-pill-btn {
+  flex: 1 1 auto;
+  min-height: 36px;
+  padding: 6px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--color-surface-container-high);
+  background: var(--color-surface-container-low);
+  color: var(--color-on-surface-variant);
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.14s ease;
+}
+.inv-pill-btn:hover {
+  border-color: rgba(255, 183, 3, 0.5);
+  color: var(--color-on-surface);
+}
+.inv-pill-btn--active {
+  background: #FFB703;
+  color: #412d00;
+  border-color: #FFB703;
+  box-shadow: 0 2px 8px rgba(255, 183, 3, 0.22);
+}
+
+.inv-uom-control {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.inv-uom-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  flex: 1;
+  min-width: 0;
+}
+.inv-uom-chip {
+  height: 32px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid var(--color-surface-container-high);
+  background: var(--color-surface-container-low);
+  color: var(--color-on-surface-variant);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.14s ease;
+}
+.inv-uom-chip:hover {
+  border-color: rgba(255, 183, 3, 0.45);
+  color: var(--color-on-surface);
+}
+.inv-uom-chip--active {
+  background: rgba(255, 183, 3, 0.18);
+  color: #FFB703;
+  border-color: rgba(255, 183, 3, 0.55);
+}
+:root[data-theme="light"] .inv-uom-chip--active,
+.light .inv-uom-chip--active {
+  color: #78350F;
+  background: rgba(255, 183, 3, 0.24);
+}
+#inv-modal-overlay .inv-uom-select {
+  width: 102px;
+  flex-shrink: 0;
+  height: 32px;
+  padding: 0 6px;
+  font-size: 11.5px;
+}
+
+.inv-fast-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  background: rgba(255, 183, 3, 0.14);
+  color: #FFB703;
+  vertical-align: middle;
+}
+:root[data-theme="light"] .inv-fast-tag,
+.light .inv-fast-tag {
+  color: #92400E;
+}
+
+.inv-input-clear {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: none;
+  background: var(--color-surface-container-high);
+  color: var(--color-on-surface-variant);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.inv-input-clear:hover {
+  color: var(--color-on-surface);
+}
+
+.inv-qty-quick-row {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+.inv-qty-chip {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 26px;
+  padding: 0 4px;
+  border-radius: 6px;
+  border: 1px solid var(--color-surface-container-high);
+  background: var(--color-surface-container-low);
+  color: var(--color-on-surface);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.inv-qty-chip:hover {
+  border-color: rgba(255, 183, 3, 0.55);
+  color: #FFB703;
+}
+.inv-qty-chip--reset {
+  color: var(--color-on-surface-variant);
+  flex: 0 0 24px;
+}
+
+.inv-margin-badge {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 800;
+  border-radius: 6px;
+  padding: 1px 6px;
+  white-space: nowrap;
+}
+.inv-margin-badge--profit {
+  background: rgba(74, 207, 142, 0.16);
+  color: #4ACF8E;
+}
+:root[data-theme="light"] .inv-margin-badge--profit,
+.light .inv-margin-badge--profit {
+  color: #043A2B;
+}
+.inv-margin-badge--loss {
+  background: rgba(239, 68, 68, 0.16);
+  color: #f87171;
+}
+:root[data-theme="light"] .inv-margin-badge--loss,
+.light .inv-margin-badge--loss {
+  color: #991B1B;
+}
+.inv-margin-badge--muted {
+  color: var(--color-on-surface-variant);
+  font-family: inherit;
+  font-weight: 600;
+}
+
+.inv-field.is-raw-exempt #form-selling-price,
+#recipe-builder-section.is-raw-exempt {
+  opacity: 0.55;
+}
+
+.inv-sku-match-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(255, 183, 3, 0.14);
+  border: 1px solid rgba(255, 183, 3, 0.45);
+  color: var(--color-on-surface);
+  font-size: 12.5px;
+}
+
+/* Compact Side-by-Side Photo + Recipe Row */
+#inv-modal-overlay .inv-media-recipe-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  align-items: start;
+}
+#inv-modal-overlay #dropzone {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  text-align: left;
+  min-height: 64px;
+}
+#inv-modal-overlay #dropzone-preview-container {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+#inv-modal-overlay #form-image-preview {
+  flex-shrink: 0;
+}
+#inv-modal-overlay #dropzone-prompt {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+#inv-modal-overlay #dropzone-prompt .material-symbols-outlined {
+  flex-shrink: 0;
+}
+#inv-modal-overlay #dropzone-prompt p {
+  font-size: 12.5px;
+}
+#inv-modal-overlay .inv-clear-img-btn {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid var(--color-surface-container-high);
+  background: var(--color-surface-container);
+  color: var(--color-on-surface-variant);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+#inv-modal-overlay #recipe-builder-section {
+  padding: 12px 14px;
+  min-height: 64px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+#inv-modal-overlay #recipe-builder-section.has-recipe-rows .inv-recipe-head {
+  margin-bottom: 10px;
+}
+.inv-recipe-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  background: rgba(255, 183, 3, 0.16);
+  color: #FFB703;
+}
+:root[data-theme="light"] .inv-recipe-badge,
+.light .inv-recipe-badge {
+  color: #78350F;
+}
+
+.inv-kbd-hints {
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: var(--color-on-surface-variant);
+  white-space: nowrap;
+}
+
+@media (max-width: 720px) {
+  #inv-modal-overlay .inv-form-fields-grid > .inv-field {
+    grid-column: 1 / -1 !important;
+  }
+  #inv-modal-overlay .inv-form-pricing-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+  #inv-modal-overlay .inv-media-recipe-grid {
+    grid-template-columns: 1fr !important;
+  }
+  .inv-kbd-hints {
+    display: none !important;
+  }
+}
+
 /* ── WhatsApp Message Quoting, Reactions, Swipe Reply & Context Overlay ── */
 .ai-msg-wrap .ai-bubble {
   z-index: 1;

@@ -1433,19 +1433,6 @@ function renderRoster(container) {
       </div>
     </div>
 
-    ${canEdit && schedule.length > 0 ? `
-      <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; color:var(--color-on-surface-variant); font-size:11px; opacity:0.8; margin-top:-6px;">
-        <span style="display:inline-flex; align-items:center; gap:6px;">
-          <span class="material-symbols-outlined" style="font-size:14px;">touch_app</span>
-          Click a shift to edit · Drag to reschedule · Click "+" to add
-        </span>
-        <span style="display:inline-flex; align-items:center; gap:4px; font-weight:600;">
-          <span class="material-symbols-outlined" style="font-size:14px;">swap_horiz</span>
-          Scroll horizontally for all 7 days
-        </span>
-      </div>
-    ` : ''}
-
     <!-- Calendar Grid -->
     <div class="card" style="background:var(--color-surface); border-radius:16px; overflow:hidden; box-shadow:var(--shadow-card); width:100%;">
       <div class="roster-scroll-wrap" style="width:100%; overflow-x:auto; -webkit-overflow-scrolling:touch; scrollbar-width:thin;">

@@ -37,10 +37,10 @@ let exportModalOpen = false;
 let exportRange = { start: '', end: '', startTime: '', endTime: '' };
 
 const PAYMENT_METHODS = [
-  { id: 'ALL',    label: 'All Methods', icon: 'account_balance_wallet' },
-  { id: 'Cash',   label: 'Cash',        icon: 'payments' },
-  { id: 'Card',   label: 'Card',        icon: 'credit_card' },
-  { id: 'Mobile', label: 'Mobile',      icon: 'phone_iphone' },
+  { id: 'ALL', label: 'All Methods', icon: 'account_balance_wallet' },
+  { id: 'Cash', label: 'Cash', icon: 'payments' },
+  { id: 'Card', label: 'Card', icon: 'credit_card' },
+  { id: 'Mobile', label: 'Mobile', icon: 'phone_iphone' },
 ];
 
 export function mountTransactions(el) {
@@ -88,14 +88,14 @@ export function mountTransactions(el) {
   // Remove any previous listener to avoid duplicates when the screen remounts.
   const handleWorkspaceChange = () => {
     console.info('[Transactions] workspace changed — re-fetching scoped transactions');
-    
+
     // Reset invalid selectedCategory for new workspace
     const newWs = typeof getWorkspaceId === 'function' ? getWorkspaceId() : '';
     if (newWs === 'BAR_GRILL' && selectedCategory === 'RESTAURANT') selectedCategory = 'ALL';
     if (newWs === 'RESTAURANT' && selectedCategory === 'BAR_GRILL') selectedCategory = 'ALL';
 
     if (typeof transactionStore.syncWithBackend === 'function') {
-      transactionStore.syncWithBackend().catch(() => {});
+      transactionStore.syncWithBackend().catch(() => { });
     }
     renderTransactions(el);
   };
@@ -104,13 +104,13 @@ export function mountTransactions(el) {
   window.addEventListener('rms:workspace-changed', txWorkspaceHandler);
 
   if (typeof transactionStore.fetchTransactions === 'function') {
-    transactionStore.fetchTransactions().catch(() => {});
+    transactionStore.fetchTransactions().catch(() => { });
   }
   if (typeof printQueueStore.fetchJobs === 'function') {
-    printQueueStore.fetchJobs().catch(() => {});
+    printQueueStore.fetchJobs().catch(() => { });
   }
-  unsubscribe = transactionStore.subscribe(() => { if (!el._txQ) { el._txQ = true; requestAnimationFrame(() => { el._txQ = false; if (el.classList.contains('active')) renderTransactions(el); }); } });
-  unsubscribeQueue = printQueueStore.subscribe(() => { if (!el._txQ) { el._txQ = true; requestAnimationFrame(() => { el._txQ = false; if (el.classList.contains('active')) renderTransactions(el); }); } });
+  unsubscribe = transactionStore.subscribe(() => { if (!el._txQ) { el._txQ = true; requestAnimationFrame(() => { el._txQ = false; if (el.classList.contains('screen--active') || el.classList.contains('active')) renderTransactions(el); }); } });
+  unsubscribeQueue = printQueueStore.subscribe(() => { if (!el._txQ) { el._txQ = true; requestAnimationFrame(() => { el._txQ = false; if (el.classList.contains('screen--active') || el.classList.contains('active')) renderTransactions(el); }); } });
   renderTransactions(el);
 }
 
@@ -118,26 +118,26 @@ export function mountTransactions(el) {
 
 function getDateFilteredTransactions() {
   switch (activeFilter) {
-    case 'today':     return transactionStore.getToday();
+    case 'today': return transactionStore.getToday();
     case 'yesterday': return transactionStore.getYesterday();
-    case 'week':      return transactionStore.getThisWeek();
-    case 'all':       return transactionStore.getAll();
+    case 'week': return transactionStore.getThisWeek();
+    case 'all': return transactionStore.getAll();
     case 'custom': {
       if (!customStart || !customEnd) return transactionStore.getAll();
       return transactionStore.getByDateRange(customStart, customEnd);
     }
-    default:          return transactionStore.getAll();
+    default: return transactionStore.getAll();
   }
 }
 
 function getFilterLabel() {
   switch (activeFilter) {
-    case 'today':     return 'Today';
+    case 'today': return 'Today';
     case 'yesterday': return 'Yesterday';
-    case 'week':      return 'This Week';
-    case 'all':       return 'All Time';
-    case 'custom':    return customStart && customEnd ? `${customStart} — ${customEnd}` : 'Custom Range';
-    default:          return 'All';
+    case 'week': return 'This Week';
+    case 'all': return 'All Time';
+    case 'custom': return customStart && customEnd ? `${customStart} — ${customEnd}` : 'Custom Range';
+    default: return 'All';
   }
 }
 
@@ -162,7 +162,7 @@ function renderTransactions(el) {
 
   const dateFiltered = getDateFilteredTransactions();
   const catMetrics = calculateCategoryMetrics(dateFiltered, selectedCategory);
-  
+
   // Apply Payment Method Filter
   let filtered = catMetrics.filteredTxs;
   if (selectedPaymentMethod !== 'ALL') {
@@ -197,17 +197,17 @@ function renderTransactions(el) {
           <span class="material-symbols-outlined text-primary" style="font-size:32px;">receipt_long</span>
           <h1 class="text-headline-xl text-on-surface">Transactions</h1>
           ${(() => {
-            const scopeWs = getWorkspaceId ? getWorkspaceId() : '';
-            const wsConfig = {
-              RESTAURANT: { label: 'Restaurant', icon: 'restaurant', color: '#4BDCA1', bg: 'rgba(75,220,161,0.14)', border: 'rgba(75,220,161,0.35)' },
-              BAR_GRILL:  { label: 'Bar & Grill', icon: 'local_bar',  color: '#FFB703', bg: 'rgba(255,184,3,0.14)',  border: 'rgba(255,184,3,0.35)' },
-            };
-            const cfg = wsConfig[scopeWs];
-            if (!cfg) return '';
-            return `<span class="ws-scope-pill ${scopeWs === 'RESTAURANT' ? 'ws-scope-pill--restaurant' : 'ws-scope-pill--bar'}" style="display:inline-flex; align-items:center; gap:4px; padding:3px 10px; border-radius:99px; font-size:11px; font-weight:700; letter-spacing:0.04em; text-transform:uppercase; background:${cfg.bg}; color:${cfg.color}; border:1px solid ${cfg.border};">
+      const scopeWs = getWorkspaceId ? getWorkspaceId() : '';
+      const wsConfig = {
+        RESTAURANT: { label: 'Restaurant', icon: 'restaurant', color: '#4BDCA1', bg: 'rgba(75,220,161,0.14)', border: 'rgba(75,220,161,0.35)' },
+        BAR_GRILL: { label: 'Bar & Grill', icon: 'local_bar', color: '#FFB703', bg: 'rgba(255,184,3,0.14)', border: 'rgba(255,184,3,0.35)' },
+      };
+      const cfg = wsConfig[scopeWs];
+      if (!cfg) return '';
+      return `<span class="ws-scope-pill ${scopeWs === 'RESTAURANT' ? 'ws-scope-pill--restaurant' : 'ws-scope-pill--bar'}" style="display:inline-flex; align-items:center; gap:4px; padding:3px 10px; border-radius:99px; font-size:11px; font-weight:700; letter-spacing:0.04em; text-transform:uppercase; background:${cfg.bg}; color:${cfg.color}; border:1px solid ${cfg.border};">
               <span class="material-symbols-outlined" style="font-size:12px;">${cfg.icon}</span>${cfg.label} View
             </span>`;
-          })()}
+    })()}
         </div>
         <p class="text-body-sm text-on-surface-variant mt-1">Completed orders and payment history.</p>
       </div>
@@ -248,7 +248,7 @@ function renderTransactions(el) {
     ${(() => {
       const jobs = printQueueStore.jobs || [];
       const pendingJobs = jobs.filter(j => j.status === 'FAILED_QUEUED' || j.status === 'PENDING');
-      
+
       return `
         <div class="card" style="margin-bottom:16px; background:var(--color-surface); border:1px solid ${pendingJobs.length === 0 ? 'var(--color-surface-container-high)' : 'rgba(239,68,68,0.3)'}; border-radius:16px; flex-shrink:0; overflow:hidden;">
           <div 
@@ -331,20 +331,20 @@ function renderTransactions(el) {
           <span class="material-symbols-outlined" style="font-size:18px; color:var(--color-on-surface-variant);">restaurant</span>
           <div class="category-filter-bar">
             ${(() => {
-              const ws = typeof getWorkspaceId === 'function' ? getWorkspaceId() : '';
-              let allowedCategories = CATEGORIES;
-              if (ws === 'BAR_GRILL') {
-                allowedCategories = CATEGORIES.filter(c => c.scope === 'ALL' || c.scope === 'BAR_GRILL');
-              } else if (ws === 'RESTAURANT') {
-                allowedCategories = CATEGORIES.filter(c => c.scope === 'ALL' || c.scope === 'RESTAURANT');
-              }
-              return allowedCategories.map(cat => `
+      const ws = typeof getWorkspaceId === 'function' ? getWorkspaceId() : '';
+      let allowedCategories = CATEGORIES;
+      if (ws === 'BAR_GRILL') {
+        allowedCategories = CATEGORIES.filter(c => c.scope === 'ALL' || c.scope === 'BAR_GRILL');
+      } else if (ws === 'RESTAURANT') {
+        allowedCategories = CATEGORIES.filter(c => c.scope === 'ALL' || c.scope === 'RESTAURANT');
+      }
+      return allowedCategories.map(cat => `
                 <button class="category-pill ${selectedCategory === cat.id ? 'category-pill--active' : ''}" data-cat="${cat.id}">
                   <span class="material-symbols-outlined" style="font-size:14px;">${cat.icon}</span>
                   ${cat.label}
                 </button>
               `).join('');
-            })()}
+    })()}
           </div>
         </div>
 
@@ -486,10 +486,10 @@ function bindFilterEvents(el) {
       const weekStart = new Date(now - 7 * 86400000).toISOString().split('T')[0];
 
       switch (preset) {
-        case 'today':     exportRange = { start: todayStr, end: todayStr, startTime: '', endTime: '' }; break;
+        case 'today': exportRange = { start: todayStr, end: todayStr, startTime: '', endTime: '' }; break;
         case 'yesterday': exportRange = { start: yesterday, end: yesterday, startTime: '', endTime: '' }; break;
-        case 'week':      exportRange = { start: weekStart, end: todayStr, startTime: '', endTime: '' }; break;
-        case 'all':       exportRange = { start: '', end: '', startTime: '', endTime: '' }; break;
+        case 'week': exportRange = { start: weekStart, end: todayStr, startTime: '', endTime: '' }; break;
+        case 'all': exportRange = { start: '', end: '', startTime: '', endTime: '' }; break;
       }
       renderTransactions(el);
     });
@@ -643,20 +643,20 @@ function bindFilterEvents(el) {
     });
   });
 
-  
-    // Refund Transaction
-    el.querySelectorAll('.tx-refund-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const txId = btn.dataset.txId;
-        if (typeof window.openRefundManagerModal === 'function') {
-          window.openRefundManagerModal(txId);
-        } else {
-          showToast('Refund Manager not initialized', 'error');
-        }
-      });
-    });
 
-    // Expand/collapse transaction details
+  // Refund Transaction
+  el.querySelectorAll('.tx-refund-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const txId = btn.dataset.txId;
+      if (typeof window.openRefundManagerModal === 'function') {
+        window.openRefundManagerModal(txId);
+      } else {
+        showToast('Refund Manager not initialized', 'error');
+      }
+    });
+  });
+
+  // Expand/collapse transaction details
 
   el.querySelectorAll('.tx-expand-btn').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -762,10 +762,10 @@ function renderTransactionCard(tx) {
             </span>
             
             ${stationsPresent.map(st => {
-              const ui = st.replace(/_/g, ' ').toUpperCase();
-              const catColor = getCategoryColor(st);
-              return `              <span class="chip" style="background:${catColor.bg}; border:1px solid ${catColor.border}; color:${catColor.text}; font-size:9px; font-weight:800; padding:2px 6px; border-radius:6px; letter-spacing:0.02em; text-transform:uppercase;">${ui}</span>`;
-            }).join('')}
+    const ui = st.replace(/_/g, ' ').toUpperCase();
+    const catColor = getCategoryColor(st);
+    return `              <span class="chip" style="background:${catColor.bg}; border:1px solid ${catColor.border}; color:${catColor.text}; font-size:9px; font-weight:800; padding:2px 6px; border-radius:6px; letter-spacing:0.02em; text-transform:uppercase;">${ui}</span>`;
+  }).join('')}
 
             ${!tx.receiptPrinted ? `
             <span class="chip tx-unprinted-badge" style="background:rgba(239,68,68,0.14); border:none !important; color:#7F1D1D; font-size:10px; font-weight:800; padding:2px 8px; border-radius:6px; display:inline-flex; align-items:center; gap:3px;">
@@ -779,13 +779,13 @@ function renderTransactionCard(tx) {
           </div>
           <div class="text-label-md" style="color:var(--color-on-surface-variant); font-size:12px; font-weight:600; margin-top:3px;">
             ${dateStr} • ${timeStr} • <span style="color:var(--color-on-surface); font-weight:700;">${orderTypeLabel}</span> • Server: <span style="color:var(--color-on-surface); font-weight:700;">${(() => {
-              const w = tx.waiter || 'Staff';
-              if (w.startsWith('emp_')) {
-                const emp = staffStore.getEmployeeById(w);
-                return emp ? emp.name : w;
-              }
-              return w;
-            })()}</span>
+      const w = tx.waiter || 'Staff';
+      if (w.startsWith('emp_')) {
+        const emp = staffStore.getEmployeeById(w);
+        return emp ? emp.name : w;
+      }
+      return w;
+    })()}</span>
           </div>
         </div>
       </div>
@@ -817,18 +817,18 @@ function renderTransactionCard(tx) {
     <!-- Collapsible Details -->
     <div class="tx-details" style="display:none; padding:16px 20px; background:var(--color-surface-container-lowest); border-top:1px solid var(--color-surface-container-high);">
       ${tx.items && tx.items.length > 0 ? tx.items.map(i => {
-        const itemName = i.name || i.item?.name || i.itemName || i.item?.itemName || 'Unknown Item';
-        const itemPrice = i.price || i.item?.sellingPrice || i.item?.price || 0;
-        const itemQty = i.qty || 1;
-        const cat = resolveItemCategory(i.item || i);
-        const catColor = getCategoryColor(cat);
-        const catLabel = cat.replace(/_/g, ' ').toUpperCase();
-        const catBg = catColor.bg;
-        const catBdr = catColor.border;
-        const catColorVal = catColor.text;
-        const isCatMatch = selectedCategory === 'ALL' || cat === selectedCategory;
+      const itemName = i.name || i.item?.name || i.itemName || i.item?.itemName || 'Unknown Item';
+      const itemPrice = i.price || i.item?.sellingPrice || i.item?.price || 0;
+      const itemQty = i.qty || 1;
+      const cat = resolveItemCategory(i.item || i);
+      const catColor = getCategoryColor(cat);
+      const catLabel = cat.replace(/_/g, ' ').toUpperCase();
+      const catBg = catColor.bg;
+      const catBdr = catColor.border;
+      const catColorVal = catColor.text;
+      const isCatMatch = selectedCategory === 'ALL' || cat === selectedCategory;
 
-        return `
+      return `
         <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 0; border-bottom:1px dashed var(--color-surface-container-high); opacity:${isCatMatch ? '1' : '0.5'};">
           <div style="display:flex; align-items:center; gap:10px;">
             <div style="width:28px; height:28px; border-radius:6px; background:var(--color-surface-container-high); display:flex; align-items:center; justify-content:center; font-size:11px; font-weight:800; color:var(--color-on-surface);">
@@ -839,7 +839,7 @@ function renderTransactionCard(tx) {
           <span class="text-body-sm" style="font-family:var(--font-mono); font-weight:800; color:var(--color-on-surface);">${formatCurrency(itemPrice * itemQty)}</span>
         </div>
         `;
-      }).join('') : '<div style="text-align:center; padding:12px; color:var(--color-on-surface-variant); font-size:12px;">No item details available</div>'}
+    }).join('') : '<div style="text-align:center; padding:12px; color:var(--color-on-surface-variant); font-size:12px;">No item details available</div>'}
 
       <!-- Totals -->
       <div style="margin-top:12px; padding-top:12px; border-top:1px solid var(--color-surface-container-high);">

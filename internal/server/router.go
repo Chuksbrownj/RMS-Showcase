@@ -20,6 +20,7 @@ import (
 	"github.com/officialmsc/rms/internal/biometrics"
 	"github.com/officialmsc/rms/internal/cfdmedia"
 	"github.com/officialmsc/rms/internal/cloudflared"
+	"github.com/officialmsc/rms/internal/cravey"
 	"github.com/officialmsc/rms/internal/dashboard"
 	"github.com/officialmsc/rms/internal/license"
 	"github.com/officialmsc/rms/internal/middleware"
@@ -31,7 +32,7 @@ import (
 	wshub "github.com/officialmsc/rms/internal/websocket"
 )
 
-func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler *orders.Handler, wsHandler *wshub.Handler, authHandler *AuthHandler, inventoryHandler *InventoryHandler, staffHandler *StaffHandler, settingsHandler *SettingsHandler, txHandler *transactions.Handler, printerHandler *PrinterHandler, xprinterHandler *XprinterHandler, dashboardHandler *dashboard.Handler, biometricHandler *biometrics.Handler, attendanceHandler *attendance.Handler, tunnelHandler *TunnelHandler, notificationHandler *NotificationHandler, tableHandler *TableHandler, cfSup *cloudflared.Supervisor, diagnosticHandler *DiagnosticHandler, aiHandler *ai.AIHandler, licenseHandler *license.Handler, licenseSvc *license.Service) {
+func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler *orders.Handler, wsHandler *wshub.Handler, authHandler *AuthHandler, inventoryHandler *InventoryHandler, staffHandler *StaffHandler, settingsHandler *SettingsHandler, txHandler *transactions.Handler, printerHandler *PrinterHandler, xprinterHandler *XprinterHandler, dashboardHandler *dashboard.Handler, biometricHandler *biometrics.Handler, attendanceHandler *attendance.Handler, tunnelHandler *TunnelHandler, notificationHandler *NotificationHandler, tableHandler *TableHandler, cfSup *cloudflared.Supervisor, diagnosticHandler *DiagnosticHandler, aiHandler *ai.AIHandler, licenseHandler *license.Handler, licenseSvc *license.Service, craveyHandler *cravey.Handler) {
 	app.Get("/health", healthCheck)
 	app.Get("/api/v1/public/settings", settingsHandler.GetSettings)
 
@@ -209,6 +210,7 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	authGroup.Post("/login/biometric", authHandler.LoginBiometric)
 	authGroup.Get("/staff-roster", authHandler.GetPublicStaffRoster)
 	authGroup.Post("/switch-workspace", middleware.Auth(sec), middleware.WorkspaceContext(), middleware.ScopeGuard(), authHandler.SwitchWorkspace)
+	authGroup.Post("/refresh", middleware.Auth(sec), authHandler.RefreshSession)
 
 	// Biometrics & Attendance
 	app.Get("/api/v1/biometrics/templates", biometricHandler.Templates)
@@ -300,7 +302,11 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	aiGroup.Post("/message-event", aiHandler.HandleMessageEvent)
 	aiGroup.Post("/call-event", aiHandler.HandleCallEvent)
 	aiGroup.Post("/bridge-log", aiHandler.BridgeLog)           // Bridge diagnostics -> rms_server.log
+	aiGroup.Get("/unanswered-catchup", aiHandler.GetUnansweredCatchup)
 	aiGroup.Get("/menu-segments", inventoryHandler.GetAIMenuSegments)
+	aiGroup.Get("/menu-availability", middleware.RequireRole(models.RoleSuperadmin), inventoryHandler.GetAIMenuAvailability)
+	aiGroup.Put("/menu-availability/bulk", middleware.RequireRole(models.RoleSuperadmin), inventoryHandler.BulkSetAIMenuAvailability)
+	aiGroup.Put("/menu-availability/:itemID", middleware.RequireRole(models.RoleSuperadmin), inventoryHandler.SetAIMenuAvailability)
 	aiGroup.Get("/menu-flyers/bundle", aiHandler.GetMenuFlyersBundleHandler)
 	aiGroup.Get("/menu-flyers", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin, models.RoleAIAssistant), aiHandler.ListMenuFlyersHandler)
 	aiGroup.Post("/menu-flyers", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin), aiHandler.UploadMenuFlyersHandler)
@@ -617,6 +623,35 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 		}
 		return c.JSON(fiber.Map{"url": url})
 	})
+
+	// Cravey Customer App Integration
+	if craveyHandler != nil {
+		craveyGroup := api.Group("/cravey")
+		craveyStaffRoles := middleware.RequireRole(
+			models.RoleAdmin,
+			models.RoleManager,
+			models.RoleSuperadmin,
+			models.RoleWaiter,
+			models.RoleRestaurantStaff,
+			models.RoleBarGrillStaff,
+			models.RoleChefBartender,
+		)
+		craveyAdminRoles := middleware.RequireRole(
+			models.RoleAdmin,
+			models.RoleManager,
+			models.RoleSuperadmin,
+		)
+		craveyGroup.Get("/orders", craveyStaffRoles, craveyHandler.ListOrders)
+		craveyGroup.Post("/sync-now", craveyStaffRoles, craveyHandler.SyncNow)
+		craveyGroup.Post("/orders/:id/charges", craveyStaffRoles, craveyHandler.AddCharges)
+		craveyGroup.Post("/orders/:id/confirm-payment", craveyStaffRoles, craveyHandler.ConfirmPayment)
+		craveyGroup.Post("/orders/:id/reject-payment", craveyStaffRoles, craveyHandler.RejectPayment)
+		craveyGroup.Post("/orders/:id/rider", craveyStaffRoles, craveyHandler.AssignRider)
+		craveyGroup.Post("/orders/:id/status", craveyStaffRoles, craveyHandler.UpdateStatus)
+		craveyGroup.Post("/orders/:id/delivered", craveyStaffRoles, craveyHandler.MarkDelivered)
+		craveyGroup.Get("/config", craveyAdminRoles, craveyHandler.GetConfig)
+		craveyGroup.Put("/config", craveyAdminRoles, craveyHandler.UpdateConfig)
+	}
 }
 
 type healthResponse struct {

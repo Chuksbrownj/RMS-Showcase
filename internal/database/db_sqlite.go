@@ -343,6 +343,7 @@ func (s *sqliteDB) migrate() error {
 	_, _ = s.db.Exec(`ALTER TABLE ai_conversations ADD COLUMN staged_order_id TEXT DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE ai_conversations ADD COLUMN order_stage TEXT DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE ai_conversations ADD COLUMN receipt_url TEXT DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE ai_conversations ADD COLUMN unread_count INTEGER DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE ai_messages ADD COLUMN media_url TEXT DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE ai_messages ADD COLUMN quoted_id TEXT DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE ai_messages ADD COLUMN quoted_text TEXT DEFAULT ''`)
@@ -663,6 +664,7 @@ func (s *sqliteDB) migrate() error {
 			staged_order_id TEXT DEFAULT '',
 			order_stage TEXT DEFAULT '',
 			receipt_url TEXT DEFAULT '',
+			unread_count INTEGER DEFAULT 0,
 			updated_at INTEGER DEFAULT (unixepoch())
 		);
 		CREATE TABLE IF NOT EXISTS ai_messages (
@@ -723,6 +725,13 @@ func (s *sqliteDB) migrate() error {
 		);
 		CREATE INDEX IF NOT EXISTS idx_order_feedback_order ON order_feedback(order_id);
 		CREATE INDEX IF NOT EXISTS idx_order_feedback_phone ON order_feedback(phone);
+
+		CREATE TABLE IF NOT EXISTS ai_menu_availability (
+			item_id TEXT PRIMARY KEY,
+			available INTEGER NOT NULL DEFAULT 1,
+			updated_at INTEGER NOT NULL DEFAULT 0,
+			updated_by TEXT DEFAULT ''
+		);
 	`)
 	// Ensure jid & ai_messages rich columns exist if tables were created in an earlier schema version
 	_, _ = s.db.Exec(`ALTER TABLE ai_conversations ADD COLUMN jid TEXT DEFAULT ''`)
@@ -2066,6 +2075,7 @@ var workspaceSpecificKeys = map[string]bool{
 	"phone":              true,
 	"phone_number":       true,
 	"email":              true,
+	"address":            true,
 	"bank_name":          true,
 	"account_name":       true,
 	"account_number":     true,
@@ -2195,6 +2205,9 @@ func (s *sqliteDB) GetSettingsScoped(scopeWorkspace string) (map[string]interfac
 		}
 		if em, okEm := result[ws+".email"]; okEm {
 			wsMap["email"] = em
+		}
+		if ad, okAd := result[ws+".address"]; okAd {
+			wsMap["address"] = ad
 		}
 		if logo, okLogo := result[ws+".businessLogo"]; okLogo {
 			wsMap["businessLogo"] = logo
@@ -2343,17 +2356,24 @@ func (s *sqliteDB) UpdateSettingsScoped(scopeWorkspace string, settings map[stri
 						if err := saveKey(wsKey+".cfd", cfdVal); err != nil {
 							return err
 						}
-						if bAccs, okAccs := cfdVal["bankAccounts"].([]interface{}); okAccs && len(bAccs) > 0 {
-							if firstAcc, okFirst := bAccs[0].(map[string]interface{}); okFirst {
-								primaryBd := map[string]interface{}{
-									"bankName":      firstAcc["bankName"],
-									"accountNumber": firstAcc["accountNumber"],
-									"accountName":   firstAcc["accountName"],
+						// Only backfill bankDetails from cfd.bankAccounts[0] if explicit bankDetails were not sent
+						// (or have empty fields), so stale CFD defaults never overwrite freshly edited bank details.
+						existingBd, _ := wsMap["bankDetails"].(map[string]interface{})
+						bdHasNumber := strings.TrimSpace(fmt.Sprintf("%v", existingBd["accountNumber"])) != "" && existingBd["accountNumber"] != nil
+						bdHasBank := strings.TrimSpace(fmt.Sprintf("%v", existingBd["bankName"])) != "" && existingBd["bankName"] != nil
+						if !bdHasNumber && !bdHasBank {
+							if bAccs, okAccs := cfdVal["bankAccounts"].([]interface{}); okAccs && len(bAccs) > 0 {
+								if firstAcc, okFirst := bAccs[0].(map[string]interface{}); okFirst {
+									primaryBd := map[string]interface{}{
+										"bankName":      firstAcc["bankName"],
+										"accountNumber": firstAcc["accountNumber"],
+										"accountName":   firstAcc["accountName"],
+									}
+									_ = saveKey(wsKey+".bankDetails", primaryBd)
+									_ = saveKey(wsKey+".bank_name", firstAcc["bankName"])
+									_ = saveKey(wsKey+".account_number", firstAcc["accountNumber"])
+									_ = saveKey(wsKey+".account_name", firstAcc["accountName"])
 								}
-								_ = saveKey(wsKey+".bankDetails", primaryBd)
-								_ = saveKey(wsKey+".bank_name", firstAcc["bankName"])
-								_ = saveKey(wsKey+".account_number", firstAcc["accountNumber"])
-								_ = saveKey(wsKey+".account_name", firstAcc["accountName"])
 							}
 						}
 					}

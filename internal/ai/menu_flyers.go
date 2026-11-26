@@ -343,7 +343,7 @@ func LoadMenuFlyersBundle(workspaces []string, includeBase64 bool) []MenuFlyerBu
 	}
 	if len(items) > 0 {
 		last := &items[len(items)-1]
-		prompt := "Would you like it listed out with prices instead? Reply *full menu* anytime."
+		prompt := "Want it in text (listed out with prices instead)? Reply *full menu* anytime."
 		if last.Caption != "" {
 			last.Caption = last.Caption + "\n\n" + prompt
 		} else {
@@ -457,16 +457,26 @@ func ShouldSendMenuFlyerFirst(db database.DB, phone, rawText string) bool {
 }
 
 // IsMenuPreviewRequest detects when a customer asks to see the menu/price overview
-// (as opposed to requesting a specific dish or ordering items), so uploaded flyers can preview first.
+// or wants to try something new (as opposed to requesting the typed full menu or ordering a named dish),
+// so uploaded visual menu flyers are delivered first.
 func IsMenuPreviewRequest(raw string) bool {
 	lower := strings.ToLower(strings.TrimSpace(raw))
 	if lower == "" || IsFullMenuRequest(lower) {
 		return false
 	}
+	trimmed := strings.Trim(lower, ".!?, ")
+	switch trimmed {
+	case "new", "different", "new one", "not the usual", "no something new", "something new", "something else", "something different":
+		return true
+	}
 	previewKeywords := []string{
 		"menu", "price list", "pricelist", "food list", "drinks list", "bar list",
 		"what do you have", "what you have", "what's available", "whats available",
 		"what do u have", "wetin", "see what you sell", "what do you sell",
+		"something new", "something else", "something different",
+		"try something new", "try new", "different meal", "different food", "different dish",
+		"new dish", "new meal", "other options", "change it up", "see what else",
+		"what else do you have", "what else you have", "what else do u have", "what else is available",
 	}
 	for _, kw := range previewKeywords {
 		if strings.Contains(lower, kw) {

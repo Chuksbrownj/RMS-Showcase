@@ -345,4 +345,24 @@
     --hit-target:          calc(var(--ui-font-scale) * 36px);
     --ui-icon-size:        calc(var(--ui-font-scale) * 20px);
   }
+
+  html.apk-build {
+    --text-headline-xl-size:   calc(var(--ui-font-scale) * 26px);
+    --text-headline-xl-lh:     calc(var(--ui-font-scale) * 34px);
+    --text-headline-lg-size:   calc(var(--ui-font-scale) * 21px);
+    --text-headline-lg-lh:     calc(var(--ui-font-scale) * 28px);
+    --text-headline-sm-size:   calc(var(--ui-font-scale) * 17px);
+    --text-headline-sm-lh:     calc(var(--ui-font-scale) * 24px);
+    --text-body-md-size:       calc(var(--ui-font-scale) * 15px);
+    --text-body-md-lh:         calc(var(--ui-font-scale) * 22px);
+    --text-body-sm-size:       calc(var(--ui-font-scale) * 13.5px);
+    --text-body-sm-lh:         calc(var(--ui-font-scale) * 19px);
+    --text-label-md-size:      calc(var(--ui-font-scale) * 11.5px);
+    --text-label-md-lh:        calc(var(--ui-font-scale) * 16px);
+    --text-price-size:         calc(var(--ui-font-scale) * 17px);
+    --text-price-lh:           calc(var(--ui-font-scale) * 22px);
+
+    --hit-target:              calc(var(--ui-font-scale) * 38px);
+    --ui-icon-size:            calc(var(--ui-font-scale) * 21px);
+  }
 }

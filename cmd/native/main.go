@@ -34,6 +34,7 @@ import (
 	"github.com/officialmsc/rms/internal/cfd"
 	"github.com/officialmsc/rms/internal/cloudflared"
 	"github.com/officialmsc/rms/internal/config"
+	"github.com/officialmsc/rms/internal/cravey"
 	"github.com/officialmsc/rms/internal/dashboard"
 	"github.com/officialmsc/rms/internal/database"
 	"github.com/officialmsc/rms/internal/diagnostic"
@@ -1180,9 +1181,15 @@ func main() {
 	diagnosticHandler := server.NewDiagnosticHandler(db)
 	diagnosticHandler.SetHub(hub)
 	aiHandler := ai.NewAIHandler(db, hub)
+	craveySvc := cravey.NewService(db, hub, orderHandler)
+	orderHandler.SetExternalOrderHook(craveySvc)
+	inventoryHandler.SetMenuSyncHook(craveySvc)
+	settingsHandler.SetMenuSyncHook(craveySvc)
+	craveySvc.Start()
+	craveyHandler := cravey.NewHandler(craveySvc)
 
 	middleware.Register(app)
-	server.RegisterRoutes(app, secService, orderHandler, wsHandler, authHandler, inventoryHandler, staffHandler, settingsHandler, txHandler, printerHandler, xprinterHandler, dashboardHandler, biometricHandler, attendanceHandler, tunnelHandler, notificationHandler, tableHandler, cfSup, diagnosticHandler, aiHandler, licenseHandler, licenseSvc)
+	server.RegisterRoutes(app, secService, orderHandler, wsHandler, authHandler, inventoryHandler, staffHandler, settingsHandler, txHandler, printerHandler, xprinterHandler, dashboardHandler, biometricHandler, attendanceHandler, tunnelHandler, notificationHandler, tableHandler, cfSup, diagnosticHandler, aiHandler, licenseHandler, licenseSvc, craveyHandler)
 
 	if ts := tunnelSup.Status(); ts.AccessURL != "" {
 		log.Printf("[TUNNEL] access link: %s", ts.AccessURL)
@@ -1243,10 +1250,12 @@ func main() {
 	time.Sleep(500 * time.Millisecond)
 
 	// Start a goroutine to handle shutdown signals from the OS or if the server crashes
+	shutdownDone := make(chan struct{})
 	go func() {
 		select {
 		case err := <-serverErrors:
 			log.Printf("[RMS] Server startup failed: %v", err)
+			close(shutdownDone)
 			os.Exit(1)
 		case sig := <-quit:
 			log.Printf("[RMS] Signal %s — shutting down...", sig)
@@ -1256,6 +1265,7 @@ func main() {
 			}
 			tunnelSup.Stop()
 			cfSup.Stop()
+			craveySvc.Stop()
 			killProcessesOnPorts(8788, 8787, 3000, 7000, 8083)
 			if discServer != nil {
 				discServer.Stop()
@@ -1264,12 +1274,19 @@ func main() {
 			hub.Stop()
 			hub.Wait()
 			_ = app.ShutdownWithTimeout(cfg.ShutdownTimeout)
+			close(shutdownDone)
 			os.Exit(0)
 		}
 	}()
 
 	// This blocks the main thread until the window is closed
 	launchBrowser(fmt.Sprintf("http://localhost:%s/?is_epos=1&cb=%d", cfg.Port, time.Now().UnixNano()), quit, false)
+
+	// Wait for the sidecar & bridge process tree cleanup to complete before main returns.
+	select {
+	case <-shutdownDone:
+	case <-time.After(8 * time.Second):
+	}
 }
 
 // resetPinArg extracts the new PIN from `--reset-superadmin-pin <pin>`.
@@ -1365,6 +1382,7 @@ func buildAiEnv(sidecarDir string, backendPort int) []string {
 	}
 
 	filtered = append(filtered, fmt.Sprintf("RESTAURANT_API_URL=http://127.0.0.1:%d", backendPort))
+	filtered = append(filtered, "BRIDGE_EXIT_ON_BACKEND_LOSS=1")
 	return filtered
 }
 

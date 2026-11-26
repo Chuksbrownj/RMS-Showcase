@@ -191,7 +191,7 @@ export function mountDashboard(el, routeInfo) {
     raf(() => {
       dashRenderQueued = false;
       const dashEl = document.getElementById('screen-dashboard');
-      if (dashEl && dashEl.classList.contains('active')) {
+      if (dashEl && (dashEl.classList.contains('screen--active') || dashEl.classList.contains('active'))) {
         renderDashboard(dashEl);
       }
     });

@@ -110,10 +110,10 @@ export const aiStore = {
    * WhatsApp for no visible gain. The guest's own message is the only thing that
    * can change the outcome, so that is what we remember.
    */
-  async markConversationRead(phone, latestGuestMessageId) {
+  async markConversationRead(phone, latestGuestMessageId = 'clear', force = false) {
     if (!phone || !latestGuestMessageId) return;
     const key = `${phone}:${latestGuestMessageId}`;
-    if (lastReadTick.get(phone) === key) return;
+    if (!force && latestGuestMessageId !== 'clear' && lastReadTick.get(phone) === key) return;
     // Set before the request, not after: if the bridge is down, a retry on the
     // next poll would hammer a broken endpoint for as long as the tab is open.
     lastReadTick.set(phone, key);

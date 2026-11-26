@@ -1,12 +1,12 @@
 /**
- * splash.js — UJ Kitchen & Bar Clean Fast Picture/Logo Splash
- *
- * Fast, lightweight startup:
- * - High-speed zero-latency rendering (zero canvas loops, zero heavy keyframes)
- * - Retains sound audition APIs for /sound-preview.html
- * - Auto-dismisses immediately when RMS finishes hydrating (rms:app-hydrated)
- * - Safe fallback dismiss if hydration takes <600ms or on user tap
- */
+* splash.js — UJ Kitchen & Bar Clean Fast Picture/Logo Splash
+*
+* Fast, lightweight startup:
+* - High-speed zero-latency rendering (zero canvas loops, zero heavy keyframes)
+* - Retains sound audition APIs for /sound-preview.html
+* - Auto-dismisses immediately when RMS finishes hydrating (rms:app-hydrated)
+* - Safe fallback dismiss if hydration takes <600ms or on user tap
+*/
 
 (function () {
   'use strict';
@@ -19,7 +19,7 @@
       if (!AC) return null;
       if (!window.__rmsAudioContext) window.__rmsAudioContext = new AC();
       audioCtx = window.__rmsAudioContext;
-      if (audioCtx.state === 'suspended') audioCtx.resume().catch(function () {});
+      if (audioCtx.state === 'suspended') audioCtx.resume().catch(function () { });
       return audioCtx;
     } catch (e) {
       return null;
@@ -34,7 +34,7 @@
       label: 'Double blip (A5 to E6)',
       hint: 'Crisp two-note "loaded and ready"',
       notes: [
-        { freq: 880.00,  at: 0.00, dur: 0.11, gain: 0.22, type: 'sine' },
+        { freq: 880.00, at: 0.00, dur: 0.11, gain: 0.22, type: 'sine' },
         { freq: 1318.51, at: 0.11, dur: 0.11, gain: 0.22, type: 'sine' }
       ]
     },
@@ -92,8 +92,8 @@
 
       var now = ctx.currentTime;
       variant.notes.forEach(function (n) {
-        var t    = now + (n.at || 0);
-        var osc  = ctx.createOscillator();
+        var t = now + (n.at || 0);
+        var osc = ctx.createOscillator();
         var gain = ctx.createGain();
         osc.type = n.type || 'sine';
         osc.frequency.setValueAtTime(n.freq, t);
@@ -122,7 +122,7 @@
         pendingBeepVariant = null;
         renderBeep(variantKey);
       }
-    }).catch(function () {});
+    }).catch(function () { });
     return false;
   }
 
@@ -146,7 +146,7 @@
         }
       };
       if (ctx.state === 'running') settle();
-      else ctx.resume().then(settle).catch(function () {});
+      else ctx.resume().then(settle).catch(function () { });
     };
     var unbind = function () {
       window.removeEventListener('pointerdown', unlock);
@@ -183,7 +183,7 @@
     try {
       var nav = performance.getEntriesByType && performance.getEntriesByType('navigation')[0];
       if (nav && nav.type) navType = nav.type;
-    } catch (e) {}
+    } catch (e) { }
     if (navType === 'reload') return true;
 
     try {
@@ -198,7 +198,7 @@
   }
 
   function markSplashSeen() {
-    try { sessionStorage.setItem(SPLASH_SEEN_KEY, splashBootToken || Date.now().toString()); } catch (e) {}
+    try { sessionStorage.setItem(SPLASH_SEEN_KEY, splashBootToken || Date.now().toString()); } catch (e) { }
   }
 
   // ── Splash Lifecycle ──────────────────────────────────────────────────────

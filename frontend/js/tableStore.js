@@ -599,7 +599,7 @@ class TableStore {
 
   setActiveZone(zoneId) {
     this.state.activeZone = zoneId;
-    this._notify();
+    this._notify(true);
   }
 
   /**

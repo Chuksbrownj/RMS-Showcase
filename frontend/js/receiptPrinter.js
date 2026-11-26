@@ -132,10 +132,10 @@ export async function printReceipt(orderData, workspaceId = null) {
 
     const hasPrinters = (hw.printers || []).length > 0;
 
-    const general = settingsStore.getGeneral();
+    const general = settingsStore.getGeneral(ws);
     const receipt = settingsStore.getReceipts();
-    const taxRate = settingsStore.getTaxRate();
-    const businessName = settingsStore.getBusinessName();
+    const taxRate = settingsStore.getTaxRate(ws);
+    const businessName = settingsStore.getBusinessName(ws);
     const header = settingsStore.getReceiptHeader();
     const footer = settingsStore.getReceiptFooter();
     const showCustomerCopy = receipt.printCustomerCopy;

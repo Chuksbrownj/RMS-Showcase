@@ -147,7 +147,9 @@
   try {
     var isAndroid = /Android/i.test(navigator.userAgent);
     var isWebview = /wv/i.test(navigator.userAgent) || window.Capacitor || window.ReactNativeWebView;
-    if (isAndroid && isWebview) {
+    var isNativeApkBridge = !!window.RMSNativeBridge ||
+      (window.location && window.location.hostname === 'appassets.androidplatform.net');
+    if (isNativeApkBridge || (isAndroid && isWebview)) {
       document.documentElement.classList.add('apk-build');
 
       // -- Viewport patch: allow pinch-to-zoom on APK --

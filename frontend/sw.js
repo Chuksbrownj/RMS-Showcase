@@ -40,7 +40,16 @@
 // v88 — center login screen across all EPOS/APK resolutions without ancestor zoom distortion, separate native Ctrl+/- page zoom from touch pinch scale, and prevent POS cart resize from covering or crushing item cards.
 // v89 — strict WhatsApp cross-chat order/modal isolation, shorter customer replies, WhatsApp Chat pinch zoom + interactive receipt lightbox zoom, and centered login layout padding fix.
 // v90 — fix pos.js initCartResizer ReferenceError on currentSavedWidth and expose isAiScreenActive at module scope in ai_assistant.js so WhatsApp conversations load cleanly.
-const CACHE_NAME = 'rms-pwa-cache-v98';
+// v99 — SuperAdmin inactivity auto-lock control (default Off), Settings 'All' address/phone/account persistence, Restaurant/Bar AI daily menu availability toggle, relaxed AI delivery details (WhatsApp phone fallback & optional landmark), brief AI food pairing reminders & crisp replies.
+// v100 — Borderless Light/Dark AI Daily Menu UI, live WhatsApp incoming sync/unread badges & dividers, streamlined centered Order & Payment Workflow modal, Settings Inactivity Lock label cleanup, and instant Table zone switching in All workspace.
+// v101 — Fix AI Daily Menu single-item toggle & real price/stock schema, enforce zero-delay non-buffered WhatsApp incoming delivery & retry recovery, instant WS chat append, and ultra-short AI responses.
+// v102 — Increase default APK vector zoom (0.82 tablet / 0.86 phone) and narrow-screen APK typography tokens for clearer legibility without desktop or login regressions.
+// v103 — Send picture menu for "something new" requests, enforce Pickup vs Delivery isolation & POS Active Dine-in Bills display, shorten Order Bill with dotted total lines & screenshot reminder, and remove duplicate/stray full-menu subcategory lines.
+// v104 — Clean sidecar lifecycle & automatic WhatsApp catch-up/reconnect after long app closure or sleep/wake, instant UI unread/transcript sync, and Settings/Staff Schedule UI text cleanup.
+// v105 — Fast Entry Receive Stock / Add Item modal with 1-click pills, quick stock steppers, live margin preview, clipboard image paste, Save & + Another, and '-' Classic View toggle.
+// v106 — Finalize Fast Entry Receive Stock / Add Item modal (remove Classic view toggle).
+// v107 — Add Cravey App drawer module (/js/craveyPanel.js) and fix formatCurrency import.
+const CACHE_NAME = 'rms-pwa-cache-v107';
 
 const ASSETS = [
   // ── Shell ──────────────────────────────────────────────────────────────────
@@ -67,6 +76,7 @@ const ASSETS = [
   '/js/auth.js',
   '/js/api.js',
   '/js/constants.js',
+  '/js/craveyPanel.js',
   '/js/errorBoundary.js',
   '/js/formatCurrency.js',
   '/js/themeStore.js',
@@ -103,6 +113,8 @@ const ASSETS = [
   '/js/screens/superadmin-dashboard.js',
   '/js/screens/cfd.js',
 
+  // ── Components & Utils ─────────────────────────────────────────────────────
+  '/js/components/aiMenuAvailabilityModal.js',
   // ── Utility JS ─────────────────────────────────────────────────────────────
   '/js/utils/auditLogStore.js',
   '/js/utils/categoryHelper.js',

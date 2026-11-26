@@ -333,7 +333,7 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 			"name":         displayName,
 			"role":         role,
 			"workspace_id": effectiveWorkspaceID,
-			"exp":          time.Now().Add(12 * time.Hour).Unix(),
+			"exp":          time.Now().Add(24 * time.Hour).Unix(),
 		}
 		token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 		signed, err := token.SignedString(auth.GetJWTSecret())
@@ -432,7 +432,7 @@ func (h *AuthHandler) LoginBiometric(c *fiber.Ctx) error {
 		"name":         staff.Name,
 		"role":         role,
 		"workspace_id": workspaceID,
-		"exp":          time.Now().Add(12 * time.Hour).Unix(),
+		"exp":          time.Now().Add(24 * time.Hour).Unix(),
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	signed, err := token.SignedString(auth.GetJWTSecret())
@@ -712,12 +712,72 @@ func (h *AuthHandler) SwitchWorkspace(c *fiber.Ctx) error {
 		"name":         userName,
 		"role":         originalRole,
 		"workspace_id": req.WorkspaceID,
-		"exp":          time.Now().Add(12 * time.Hour).Unix(),
+		"exp":          time.Now().Add(24 * time.Hour).Unix(),
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	signed, err := token.SignedString(auth.GetJWTSecret())
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to issue new token"})
+	}
+
+	return c.JSON(fiber.Map{"token": signed})
+}
+
+// RefreshSession issues a fresh 24-hour JWT for an active authenticated session
+// so stations where inactivity lock is Off never get unexpectedly logged out by token expiry.
+func (h *AuthHandler) RefreshSession(c *fiber.Ctx) error {
+	userID, _ := c.Locals("user_id").(string)
+	userRole, _ := c.Locals("user_role").(string)
+	userName, _ := c.Locals("user_name").(string)
+	wsID, _ := c.Locals("workspace_id").(string)
+	if strings.TrimSpace(userID) == "" || userID == "ai_assistant" || userID == "system_bypass" {
+		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "Unauthorized"})
+	}
+
+	if staffList, err := h.db.ListStaff(); err == nil {
+		for _, st := range staffList {
+			if st.ID == userID {
+				if st.Status != "active" {
+					return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "Access Denied: Your account is inactive."})
+				}
+				if strings.TrimSpace(st.Name) != "" {
+					userName = st.Name
+				}
+				if strings.TrimSpace(st.Role) != "" {
+					userRole = st.Role
+				}
+				break
+			}
+		}
+	}
+
+	roleUpper := strings.ToUpper(strings.TrimSpace(userRole))
+	if roleUpper != string(models.RoleSuperadmin) && roleUpper != string(models.RoleAdmin) {
+		if active, err := h.db.GetActiveShift(userID); err != nil || active == nil {
+			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
+				"error":   "NOT_CLOCKED_IN",
+				"message": "Your shift is no longer active.",
+			})
+		}
+	}
+
+	if strings.TrimSpace(userName) == "" {
+		userName = "Staff User"
+	}
+
+	claims := jwt.MapClaims{
+		"id":           userID,
+		"user_id":      userID,
+		"sub":          userID,
+		"name":         userName,
+		"role":         userRole,
+		"workspace_id": wsID,
+		"exp":          time.Now().Add(24 * time.Hour).Unix(),
+	}
+	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+	signed, err := token.SignedString(auth.GetJWTSecret())
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to refresh token"})
 	}
 
 	return c.JSON(fiber.Map{"token": signed})

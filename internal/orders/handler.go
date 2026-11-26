@@ -40,12 +40,21 @@ func generateShortID() string {
 	return sb.String()
 }
 
+type ExternalOrderHook interface {
+	OnOrderStatusChanged(rmsOrderID, rmsStatus, note string)
+}
+
 type Handler struct {
 	service  *OrderService
 	security *security.SecurityService
 	hub      *wshub.Hub
 	printer  *printer.Router
 	db       database.DB
+	extHook  ExternalOrderHook
+}
+
+func (h *Handler) SetExternalOrderHook(hook ExternalOrderHook) {
+	h.extHook = hook
 }
 
 func NewHandler(
@@ -528,7 +537,12 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 
 	// If the AI assistant passed a shorthand saved address (e.g. "Home", "Office",
 	// "Delivery", "saved address"), resolve it against the customer's address book.
-	if isAIRequest(c) {
+	// Never resolve a saved delivery address when the table clearly names Pickup,
+	// Walk-in, Takeout, or Takeaway.
+	if isAIRequest(c) && !isPickupRequestString(requestedTable) &&
+		!strings.HasPrefix(strings.ToLower(requestedTable), "walk") &&
+		!strings.EqualFold(requestedTable, "takeout") &&
+		!strings.EqualFold(requestedTable, "takeaway") {
 		guestPhone := ai.ResolveActiveGuestPhoneForOrder(h.db, requestedTable, req.Items)
 		if guestPhone != "" {
 			query := requestedTable
@@ -543,10 +557,10 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		}
 	}
 
-	// AI Delivery & Walk-In / Takeaway parsing:
+	// AI Delivery & Walk-In / Takeaway / Pickup parsing:
 	// The agent's request struct is {items, table} and has no separate order_type
-	// or delivery_address field, so it passes "Delivery: <address>" for delivery
-	// or "Restaurant Walk-in" / "Bar & Grill Walk-in" for on-site walk-in.
+	// or delivery_address field, so it passes "Delivery: <address>" for delivery,
+	// "Pickup" for in-restaurant self-collection, or "Restaurant Walk-in" for walk-in.
 	aiHandledOrderType := false
 	if isAIRequest(c) && requestedTable == "" &&
 		strings.TrimSpace(req.Venue) == "" &&
@@ -556,18 +570,25 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 			"cannot place this order yet because the \"table\" field was left empty. "+
 				"FOLLOW THESE RULES: "+
 				"1) If the guest chose DELIVERY (outside the business premises): NEVER ask whether they are in the Restaurant or at Bar & Grill! "+
-				"If they already gave their full name, active phone number, and a FULL delivery address in this chat (house or plot number, street, area, and the nearest landmark), or have a saved delivery address in context, call create_order right now with \"table\" set to \"Delivery: <Customer Name> (<Phone>) - <their full address>, Landmark: <nearest landmark>\" (or \"Home\" / \"Office\"). "+
-				"If their name, phone number, or full delivery address/landmark is missing or incomplete, ask ONLY for the missing delivery details (their full name, active phone number for the rider, house or plot number, street, area, nearest landmark, and any delivery/gate note — do NOT ask for Restaurant or Bar & Grill) and tell them the delivery fee will be added to the bill before payment, then call create_order with \"table\" set to \"Delivery: <Customer Name> (<Phone>) - <their full address>, Landmark: <nearest landmark>\". "+
-				"2) If the guest is DINE-IN on the premises: ask whether they are in the Restaurant or at Bar & Grill and their table number, then set \"table\" to \"Restaurant table <N>\" or \"Bar & Grill table <N>\". "+
-				"3) If the guest is WALK-IN / TAKEAWAY on the premises: ask whether they are at the Restaurant or Bar & Grill, then set \"table\" to \"Restaurant Walk-in\" or \"Bar & Grill Walk-in\".")
+				"If they already gave their name (or it is known on file), active call line (or WhatsApp fallback), and delivery address with number and street name (landmark is optional) or have a confirmed saved address in context, call create_order right now with \"table\" set to \"Delivery: <Customer Name> (<Phone or WhatsApp>) - <street address>\". "+
+				"If any required delivery detail is missing, briefly ask ONLY for the missing detail(s): Name (only if unknown), Active call line (or stick with WhatsApp if unavailable), and Delivery address (number and street name; landmark optional), then call create_order. "+
+				"2) If the guest chose PICKUP (coming to the restaurant to collect themselves — NEVER delivery, no delivery address/fee): set \"table\" to \"Pickup\". "+
+				"3) If the guest is DINE-IN on the premises: ask whether they are in the Restaurant or at Bar & Grill and their table number, then set \"table\" to \"Restaurant table <N>\" or \"Bar & Grill table <N>\". "+
+				"4) If the guest is WALK-IN / TAKEAWAY on the premises: ask whether they are at the Restaurant or Bar & Grill, then set \"table\" to \"Restaurant Walk-in\" or \"Bar & Grill Walk-in\".")
 	}
 	if isAIRequest(c) && requestedTable != "" {
 		if aiType, aiAddr, matched := parseAIDeliveryOrTakeaway(requestedTable); matched {
 			aiHandledOrderType = true
+			guestPhoneForGuard := ai.ResolveActiveGuestPhoneForOrder(h.db, requestedTable, req.Items)
+			if aiType == "DELIVERY" && guestPhoneForGuard != "" && recentConversationChosePickup(h.db, guestPhoneForGuard) {
+				log.Printf("[ORDER] Overriding accidental AI DELIVERY -> WALK_IN Pickup for %s (table=%q)", guestPhoneForGuard, requestedTable)
+				aiType = "WALK_IN"
+				aiAddr = "Pickup"
+			}
 			if aiType == "DELIVERY" {
 				if aiAddr == "" {
 					// Attempt to resolve against customer's saved address
-					if guestPhone := ai.ResolveActiveGuestPhoneForOrder(h.db, requestedTable, req.Items); guestPhone != "" {
+					if guestPhone := guestPhoneForGuard; guestPhone != "" {
 						if resolvedAddr, ok := ai.ResolveCustomerSavedAddress(h.db, guestPhone, "default"); ok && resolvedAddr != "" {
 							if rType, rAddr, rMatch := parseAIDeliveryOrTakeaway(resolvedAddr); rMatch && deliveryAddressLooksComplete(rAddr) {
 								aiType = rType
@@ -580,16 +601,15 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 				if aiAddr == "" {
 					return fiber.NewError(fiber.StatusBadRequest,
 						"cannot place this delivery order yet: no delivery details were given. "+
-							"Do NOT ask whether the guest is in the Restaurant or at Bar & Grill (delivery is outside the business premises). "+
-							"Ask ONLY for the guest's delivery details now: their full name, active phone number for the rider, and FULL delivery address (house or plot number, street, area, and the nearest landmark, plus any delivery or gate note). "+
-							"Tell them the delivery fee will be added to the bill before payment. "+
-							"Once they give these details, place the order again with the table field set to \"Delivery: <Customer Name> (<Phone>) - <full address>, Landmark: <nearest landmark>\".")
+							"Do NOT ask whether the guest is in the Restaurant or at Bar & Grill. "+
+							"Briefly ask ONLY for the missing delivery details: Name (only if unknown), Active call line (or stick with WhatsApp if unavailable), and Delivery address (number and street name; landmark is optional). "+
+							"Note that delivery fee is added before payment, then pass \"Delivery: <Customer Name> (<Phone or WhatsApp>) - <street address>\".")
 				}
 				lowerAddr := strings.ToLower(aiAddr)
 				isPlaceholderAddr := strings.Contains(lowerAddr, "saved address") || strings.Contains(lowerAddr, "address on file") || strings.Contains(lowerAddr, "saved delivery") || strings.Contains(lowerAddr, "not provided")
 				if !deliveryAddressLooksComplete(aiAddr) || isPlaceholderAddr {
 					// Check if this returning customer has a complete saved delivery address on file
-					guestPhone := ai.ResolveActiveGuestPhoneForOrder(h.db, requestedTable, req.Items)
+					guestPhone := guestPhoneForGuard
 					if guestPhone == "" {
 						if pStart := strings.Index(requestedTable, "("); pStart >= 0 {
 							if pEnd := strings.Index(requestedTable[pStart:], ")"); pEnd > 0 {
@@ -609,11 +629,11 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 				}
 				if !deliveryAddressLooksComplete(aiAddr) || strings.Contains(strings.ToLower(aiAddr), "saved address") || strings.Contains(strings.ToLower(aiAddr), "address on file") {
 					return fiber.NewError(fiber.StatusBadRequest,
-						"cannot place this delivery order yet: the delivery details are incomplete or a placeholder ('saved address'). "+
-							"The delivery rider and kitchen must have the actual physical address. "+
-							"Ask the guest for their full name, active phone number for the rider, and FULL delivery address (including house or plot number, street, area, and the nearest landmark, plus any delivery or gate note). "+
+						"cannot place this delivery order yet: the delivery address is incomplete or a placeholder ('saved address'). "+
+							"The rider needs an actual street address (number and street name; landmark is optional). "+
+							"Briefly ask for their missing details: Name (only if unknown), Active call line (or stick with WhatsApp if unavailable), and Delivery address (number and street name). "+
 							"Do NOT ask whether they are in the Restaurant or at Bar & Grill. "+
-							"Then place the order again with the table field set to \"Delivery: <Customer Name> (<Phone>) - <full address>, Landmark: <nearest landmark>\".")
+							"Then place the order with \"Delivery: <Customer Name> (<Phone or WhatsApp>) - <street address>\".")
 				}
 				venueKnown = true
 				req.OrderType = "DELIVERY"
@@ -635,7 +655,14 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 				req.OrderType = "WALK_IN"
 				req.TableID = ""
 				req.Table = ""
-				if req.TableLabel == "" {
+				if strings.EqualFold(aiAddr, "Pickup") || isPickupRequestString(requestedTable) {
+					req.TableLabel = "Pickup"
+					if req.ServerNotes == "" {
+						req.ServerNotes = "Pickup (In-Restaurant)"
+					} else if !strings.Contains(strings.ToLower(req.ServerNotes), "pickup") {
+						req.ServerNotes += " | Pickup (In-Restaurant)"
+					}
+				} else if req.TableLabel == "" {
 					req.TableLabel = "Takeout"
 				}
 			}
@@ -732,6 +759,7 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		strings.HasPrefix(strings.ToLower(req.TableID), "walk in") ||
 		strings.ToLower(req.TableID) == "takeout" ||
 		strings.ToLower(req.TableID) == "takeaway" ||
+		isPickupRequestString(req.TableID) ||
 		(strings.ToLower(req.TableID) == "delivery" && req.OrderType != "DINE_IN")
 
 	// A guest who is not sitting anywhere still gets a table field, because the
@@ -744,12 +772,15 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 	// the order on the walk-in path, which is what was meant.
 	if isWalkInTable {
 		isDeliv := strings.ToLower(req.TableID) == "delivery" || req.OrderType == "DELIVERY"
+		isPickup := isPickupRequestString(req.TableID) || isPickupRequestString(req.TableLabel)
 		req.TableID = ""
 		if isDeliv {
 			if req.TableLabel == "" {
 				req.TableLabel = "Delivery"
 			}
-		} else {
+		} else if isPickup {
+			req.TableLabel = "Pickup"
+		} else if req.TableLabel == "" {
 			req.TableLabel = "Takeout"
 		}
 	}
@@ -1743,6 +1774,9 @@ func (h *Handler) UpdateSubTicketStatus(c *fiber.Ctx) error {
 
 	if req.Status == models.SubTicketReady || req.Status == models.SubTicketFulfilled {
 		h.hub.BroadcastOrderStatusChanged(payload)
+		if h.extHook != nil {
+			h.extHook.OnOrderStatusChanged(orderID, string(req.Status), fmt.Sprintf("Kitchen ticket %s marked %s", subTicketID, strings.ToLower(string(req.Status))))
+		}
 	}
 
 	if req.Status == models.SubTicketRejected {
@@ -2122,12 +2156,14 @@ func (h *Handler) CancelOrder(c *fiber.Ctx) error {
 
 		// Calculate restock quantities and update inventory
 		var restockItems []database.StockDeduction
-		for _, item := range order.Items {
-			if item.Quantity > 0 {
-				restockItems = append(restockItems, database.StockDeduction{
-					ItemID:   item.ItemID,
-					Quantity: float64(item.Quantity),
-				})
+		if order.InventoryDeducted || order.Source != models.SourceCraveyApp {
+			for _, item := range order.Items {
+				if item.Quantity > 0 {
+					restockItems = append(restockItems, database.StockDeduction{
+						ItemID:   item.ItemID,
+						Quantity: float64(item.Quantity),
+					})
+				}
 			}
 		}
 
@@ -2158,6 +2194,9 @@ func (h *Handler) CancelOrder(c *fiber.Ctx) error {
 	if order != nil {
 		wsID = string(order.WorkspaceID)
 		h.announceOrderChanged(order, "cancelled")
+	}
+	if h.extHook != nil {
+		h.extHook.OnOrderStatusChanged(orderID, "CANCELLED", req.Reason)
 	}
 
 	// Broadcast status change to all clients
@@ -2400,6 +2439,9 @@ func (h *Handler) orderForCaller(order *models.MasterOrder, scope *middleware.Us
 				if isDelivery {
 					out["status_instruction"] = "This delivery order is noted. Our staff are preparing the bill with the delivery fee. Tell the customer concisely in one message that the order is noted and the final bill will be sent here shortly, and that payment confirmation by staff is required before dispatch. Even if the customer says 'Done' or claims they have paid, ONLY staff clicking 'Confirm Payment' in the POS is the source of truth. Do NOT say the order is on the way and do NOT call create_order again for the same items."
 					out["customer_message"] = fmt.Sprintf("Order #%s has been noted! Delivery address: %s. Your final bill with the delivery fee will be sent here shortly.", order.OrderID, deliveryAddr)
+				} else if isPickupRequestString(order.TableLabel) || strings.Contains(strings.ToLower(order.ServerNotes), "pickup") {
+					out["status_instruction"] = "This pickup order is noted for in-restaurant collection (NOT delivery). Do NOT mention delivery or ask for a delivery address. Tell the customer concisely in one message that Pickup order #" + order.OrderID + " is noted and the final bill will be sent here shortly for full payment before kitchen prep starts. Even if the customer says 'Done' or claims they have paid, ONLY staff clicking 'Confirm Payment' in the POS is the source of truth."
+					out["customer_message"] = fmt.Sprintf("Order #%s has been noted for Pickup! Your final bill will be sent here shortly.", order.OrderID)
 				} else {
 					out["status_instruction"] = "This order is noted. Tell the customer concisely in one message that the order is noted and the final bill will be sent here shortly. Even if the customer says 'Done' or claims they have paid, ONLY staff clicking 'Confirm Payment' in the POS is the source of truth."
 					out["customer_message"] = fmt.Sprintf("Order #%s has been noted! Your final bill will be sent here shortly.", order.OrderID)
@@ -3325,10 +3367,17 @@ func parseAIDeliveryOrTakeaway(raw string) (orderType string, deliveryAddress st
 		}
 	}
 
-	// Check for Walk-In / Takeaway
+	// Check for Pickup vs Walk-In / Takeaway
 	switch lowerRest {
-	case "walk-in", "walk in", "walkin", "takeaway", "take-away", "take away", "takeout", "take-out", "take out", "pickup", "pick-up", "pick up":
+	case "pickup", "pick-up", "pick up", "self pickup", "self-pickup", "for pickup", "pickup order", "self collection", "collection":
+		return "WALK_IN", "Pickup", true
+	case "walk-in", "walk in", "walkin", "takeaway", "take-away", "take away", "takeout", "take-out", "take out":
 		return "WALK_IN", "", true
+	}
+	for _, pp := range []string{"pickup:", "pick-up:", "pick up:", "pickup (", "pick-up (", "pick up ("} {
+		if strings.HasPrefix(lowerRest, pp) {
+			return "WALK_IN", "Pickup", true
+		}
 	}
 
 	// Check for Delivery
@@ -3414,32 +3463,39 @@ func isPhoneOrLabelToken(tok string) bool {
 	return digits >= 7
 }
 
-// deliveryAddressLooksComplete is the server-side half of the address gate.
-//
-// The assistant is told to collect the customer's name, active phone number, and
-// a full delivery address (house/plot number, street, area and a landmark), but
-// a model under pressure will happily send "Lagos", "my house", or just a name +
-// phone number through as the table label. This check rejects obviously
-// incomplete answers while allowing valid street addresses through.
+// deliveryAddressLooksComplete validates that the address portion of a delivery
+// table string has real street info (number and street name; landmark optional)
+// while still rejecting placeholders like "Lagos" or "my house".
 func deliveryAddressLooksComplete(raw string) bool {
 	addr := strings.TrimSpace(raw)
 	if addr == "" {
 		return false
 	}
-	// If formatted as "<Name> (<Phone>) - <Address>", validate the <Address> portion.
+	// If formatted as "<Name> (<Phone or WhatsApp>) - <Address>", validate the <Address> portion.
 	if idx := strings.Index(addr, " - "); idx > 0 {
 		left := addr[:idx]
-		if countDigits(left) >= 7 || strings.HasPrefix(strings.ToLower(strings.TrimSpace(left)), "name:") {
+		leftLower := strings.ToLower(strings.TrimSpace(left))
+		if countDigits(left) >= 7 ||
+			strings.HasPrefix(leftLower, "name:") ||
+			strings.Contains(leftLower, "(whatsapp") ||
+			(strings.Contains(left, "(") && strings.Contains(left, ")")) {
 			addr = strings.TrimSpace(addr[idx+3:])
 		}
 	}
 	nonMetaWords := 0
+	hasDigit := false
 	for _, f := range strings.Fields(addr) {
 		if !isPhoneOrLabelToken(f) {
 			nonMetaWords++
+			for _, r := range f {
+				if r >= '0' && r <= '9' {
+					hasDigit = true
+					break
+				}
+			}
 		}
 	}
-	if nonMetaWords < 3 {
+	if nonMetaWords < 2 || (nonMetaWords < 3 && !hasDigit) {
 		return false
 	}
 	lower := strings.ToLower(addr)
@@ -3484,6 +3540,159 @@ func looksLikeDeliveryAddress(raw string) bool {
 		}) {
 			if addrWords[tok] {
 				return true
+			}
+		}
+	}
+	return false
+}
+
+func isPickupRequestString(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	rest := strings.ToLower(stripLeadingVenueName(s))
+	for _, tp := range []string{"table ", "tbl ", "table-", "tbl-"} {
+		if strings.HasPrefix(rest, tp) {
+			rest = strings.TrimSpace(rest[len(tp):])
+			break
+		}
+	}
+	switch rest {
+	case "pickup", "pick-up", "pick up", "self pickup", "self-pickup", "for pickup", "pickup order", "self collection", "collection":
+		return true
+	}
+	for _, pp := range []string{"pickup:", "pick-up:", "pick up:", "pickup (", "pick-up (", "pick up ("} {
+		if strings.HasPrefix(rest, pp) {
+			return true
+		}
+	}
+	return false
+}
+
+func recentConversationChosePickup(db database.DB, phone string) bool {
+	if db == nil || db.RawDB() == nil {
+		return false
+	}
+	digits := strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, phone)
+	if digits == "" {
+		return false
+	}
+	if strings.HasPrefix(digits, "0") && len(digits) == 11 {
+		digits = "234" + digits[1:]
+	}
+
+	var realPhone, jid string
+	_ = db.RawDB().QueryRow(
+		`SELECT COALESCE(real_phone, ''), COALESCE(jid, '') FROM ai_conversations WHERE phone = ? OR real_phone = ? OR jid = ? LIMIT 1`,
+		digits, digits, digits,
+	).Scan(&realPhone, &jid)
+
+	candidates := []string{digits, "+" + digits, digits + "@s.whatsapp.net", digits + "@lid"}
+	if realPhone != "" {
+		candidates = append(candidates, realPhone, "+"+realPhone, realPhone+"@s.whatsapp.net")
+	}
+	if jid != "" {
+		lidBase := strings.Split(strings.Split(jid, "@")[0], ":")[0]
+		candidates = append(candidates, jid, lidBase)
+	}
+	placeholders := make([]string, len(candidates))
+	args := make([]interface{}, len(candidates))
+	for i, c := range candidates {
+		placeholders[i] = "?"
+		args[i] = c
+	}
+
+	query := fmt.Sprintf(`
+		SELECT is_from_me, COALESCE(text, '')
+		FROM ai_messages
+		WHERE COALESCE(deleted_for_everyone, 0) = 0
+		  AND timestamp >= unixepoch() - 900
+		  AND phone IN (%s)
+		ORDER BY timestamp DESC, rowid DESC
+		LIMIT 10`, strings.Join(placeholders, ","))
+	rows, err := db.RawDB().Query(query, args...)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+
+	type msgRow struct {
+		fromMe int
+		text   string
+	}
+	var msgs []msgRow
+	for rows.Next() {
+		var r msgRow
+		if err := rows.Scan(&r.fromMe, &r.text); err == nil {
+			msgs = append(msgs, r)
+		}
+	}
+
+	isShortConfirm := func(s string) bool {
+		switch strings.Trim(s, ".!?, ") {
+		case "yes", "yeah", "yea", "yep", "ok", "okay", "sure", "confirm", "confirmed", "proceed", "go ahead", "place it", "do it":
+			return true
+		}
+		return false
+	}
+	mentionsPickup := func(s string) bool {
+		return strings.Contains(s, "pickup") ||
+			strings.Contains(s, "pick-up") ||
+			strings.Contains(s, "pick up") ||
+			strings.Contains(s, "come get") ||
+			strings.Contains(s, "collect it myself")
+	}
+	mentionsDeliveryChoice := func(s string) bool {
+		if strings.Contains(s, "no delivery") || strings.Contains(s, "not delivery") || strings.Contains(s, "not home delivery") {
+			return false
+		}
+		return strings.Contains(s, "home delivery") ||
+			strings.Contains(s, "deliver to") ||
+			strings.Contains(s, "for delivery") ||
+			strings.Contains(s, "delivery please") ||
+			looksLikeDeliveryAddress(s)
+	}
+
+	for i, m := range msgs {
+		low := strings.ToLower(strings.TrimSpace(m.text))
+		if low == "" {
+			continue
+		}
+		if m.fromMe == 0 {
+			if mentionsPickup(low) {
+				return true
+			}
+			if mentionsDeliveryChoice(low) {
+				return false
+			}
+			if isShortConfirm(low) {
+				for j := i + 1; j < len(msgs); j++ {
+					if msgs[j].fromMe == 1 {
+						aiLow := strings.ToLower(strings.TrimSpace(msgs[j].text))
+						if strings.Contains(aiLow, "pickup") || strings.Contains(aiLow, "pick-up") || strings.Contains(aiLow, "pick up") {
+							if strings.Contains(aiLow, "for pickup") || strings.Contains(aiLow, "pickup?") || strings.Contains(aiLow, "pickup.") || strings.Contains(aiLow, "pickup instead") {
+								return true
+							}
+						}
+						if strings.Contains(aiLow, "deliver to ") || strings.Contains(aiLow, "home delivery?") {
+							return false
+						}
+						break
+					}
+				}
+			}
+		} else {
+			if strings.Contains(low, "has been noted for pickup") {
+				return true
+			}
+			if strings.Contains(low, "*uj kitchen and bar - order bill*") || strings.Contains(low, "payment confirmed") {
+				break
 			}
 		}
 	}
@@ -3948,6 +4157,10 @@ func (h *Handler) validateItemsForWorkspace(req *models.CreateOrderRequest, isAI
 		}
 		if !isAI && req.OrderType != "DELIVERY" && req.OrderType != "WALK_IN" && !itemServesWorkspace(rec, req.WorkspaceID) {
 			unavailable = append(unavailable, fmt.Sprintf("%s (%s only)", rec.Name, aiVenueLabel(models.EntityID(rec.EntityID))))
+			continue
+		}
+		if isAI && !database.IsItemAvailableForAI(h.db, rec.ItemID) {
+			outOfStock = append(outOfStock, rec.Name)
 			continue
 		}
 		if rec.Quantity <= 0 {
@@ -4763,6 +4976,9 @@ func (h *Handler) FulfillOrder(c *fiber.Ctx) error {
 		"workspace_id": string(order.WorkspaceID),
 	})
 	h.announceOrderChanged(order, "fulfilled")
+	if h.extHook != nil {
+		h.extHook.OnOrderStatusChanged(order.OrderID, string(models.OrderStatusFulfilled), "Order fulfilled at UJ Kitchen")
+	}
 
 	return c.JSON(fiber.Map{
 		"ok":       true,
@@ -4837,8 +5053,10 @@ func venueFromConversationMessage(raw string) (models.WorkspaceID, bool) {
 	}
 	// Skip full menu messages and formal payment bills that list account names.
 	if strings.Contains(raw, "*UJ RESTAURANT - MENU*") ||
+		strings.Contains(raw, "*UJ KITCHEN AND BAR - ORDER BILL*") ||
 		strings.Contains(raw, "### BAR & GRILL") ||
-		strings.Contains(raw, "*BANK PAYMENT DETAILS:*") {
+		strings.Contains(raw, "*BANK PAYMENT DETAILS:*") ||
+		strings.Contains(raw, "*Pay:*") {
 		return "", false
 	}
 	// Strip the business brand name so "Welcome to UJ Kitchen and Bar" does not

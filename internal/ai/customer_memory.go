@@ -40,18 +40,18 @@ type SavedAddress struct {
 
 // CustomerProfile represents the persistent personalization memory for a WhatsApp customer.
 type CustomerProfile struct {
-	Phone          string            `json:"phone"`
-	CustomerName   string            `json:"customer_name"`
-	HomeAddress    string            `json:"home_address"`   // Complete "Delivery: Name (Phone) - Address, Landmark: ..." string
-	OfficeAddress  string            `json:"office_address"` // Complete "Delivery: Name (Phone) - Address, Landmark: ..." string
-	OtherAddresses []SavedAddress    `json:"other_addresses"`
-	Preferences    map[string]string `json:"preferences"` // Item/Dish -> Preparation Note (e.g. "Shawarma" -> "extra spicy with no onions")
+	Phone          string             `json:"phone"`
+	CustomerName   string             `json:"customer_name"`
+	HomeAddress    string             `json:"home_address"`   // Complete "Delivery: Name (Phone) - Address, Landmark: ..." string
+	OfficeAddress  string             `json:"office_address"` // Complete "Delivery: Name (Phone) - Address, Landmark: ..." string
+	OtherAddresses []SavedAddress     `json:"other_addresses"`
+	Preferences    map[string]string  `json:"preferences"` // Item/Dish -> Preparation Note (e.g. "Shawarma" -> "extra spicy with no onions")
 	UsualOrder     *SavedOrderSummary `json:"usual_order,omitempty"`
 	LastOrder      *SavedOrderSummary `json:"last_order,omitempty"`
-	FavoriteDrinks []string          `json:"favorite_drinks,omitempty"`
-	FavoriteFoods  []string          `json:"favorite_foods,omitempty"`
-	OrderCount     int               `json:"order_count"`
-	UpdatedAt      int64             `json:"updated_at"`
+	FavoriteDrinks []string           `json:"favorite_drinks,omitempty"`
+	FavoriteFoods  []string           `json:"favorite_foods,omitempty"`
+	OrderCount     int                `json:"order_count"`
+	UpdatedAt      int64              `json:"updated_at"`
 }
 
 // ResolveActiveGuestPhone identifies the customer conversation currently mid-exchange
@@ -523,10 +523,20 @@ func DetectComplementaryPairingSuggestion(prof *CustomerProfile, text string) st
 		return ""
 	}
 
-	// Food and drink keyword checks
+	// Food, protein/add-on, and drink keyword checks
 	grillFishKeywords := []string{"catfish", "grilled", "croaker", "fish", "suya", "asun", "grill", "wings", "pepper soup", "peppered"}
-	generalFoodKeywords := []string{"rice", "jollof", "fried rice", "chicken", "shawarma", "plantain", "burger", "pasta", "spaghetti", "meat"}
-	drinkKeywords := []string{"chapman", "ipa", "beer", "heineken", "stout", "pepsi", "coke", "water", "malt", "wine", "drink", "juice", "cocktail"}
+	proteinAddonKeywords := []string{
+		"chicken", "turkey", "beef", "meat", "fish", "catfish", "croaker", "goat", "assorted",
+		"ponmo", "pomo", "gizzard", "snail", "egg", "suya", "asun", "wings", "drumstick",
+		"shawarma", "burger", "spag", "spaghetti", "moi moi", "moimoi", "plantain", "dodo", "coleslaw", "salad", "protein",
+	}
+	baseFoodKeywords := []string{
+		"rice", "jollof", "fried rice", "white rice", "coconut rice", "ofada",
+		"eba", "semo", "amala", "fufu", "pounded yam", "wheat", "swallow",
+		"egusi", "efo", "ogbono", "okra", "okro", "ewedu", "banga", "afang",
+		"beans", "yam", "porridge", "asaro", "pasta", "noodles", "indomie",
+	}
+	drinkKeywords := []string{"chapman", "ipa", "beer", "heineken", "stout", "pepsi", "coke", "fanta", "sprite", "malta", "malt", "water", "wine", "drink", "juice", "cocktail", "smoothie", "zobo"}
 
 	hasGrillOrFish := false
 	for _, kw := range grillFishKeywords {
@@ -535,14 +545,23 @@ func DetectComplementaryPairingSuggestion(prof *CustomerProfile, text string) st
 			break
 		}
 	}
-	hasGeneralFood := false
-	for _, kw := range generalFoodKeywords {
+	hasProteinOrAddon := hasGrillOrFish
+	if !hasProteinOrAddon {
+		for _, kw := range proteinAddonKeywords {
+			if strings.Contains(lower, kw) {
+				hasProteinOrAddon = true
+				break
+			}
+		}
+	}
+	hasBaseFood := false
+	for _, kw := range baseFoodKeywords {
 		if strings.Contains(lower, kw) {
-			hasGeneralFood = true
+			hasBaseFood = true
 			break
 		}
 	}
-	hasFood := hasGrillOrFish || hasGeneralFood
+	hasFood := hasGrillOrFish || hasProteinOrAddon || hasBaseFood
 
 	hasDrink := false
 	for _, kw := range drinkKeywords {
@@ -552,7 +571,24 @@ func DetectComplementaryPairingSuggestion(prof *CustomerProfile, text string) st
 		}
 	}
 
-	// If customer is ordering food WITHOUT a drink
+	// 1. Food order missing BOTH protein/add-ons (Spag, Moi Moi, Plantain / protein) AND a drink
+	if hasFood && !hasProteinOrAddon && !hasDrink {
+		if prof != nil && len(prof.FavoriteDrinks) > 0 {
+			favDrink := strings.Join(prof.FavoriteDrinks, " or ")
+			return fmt.Sprintf(
+				"[SMART COMPLEMENTARY PAIRING SUGGESTION]: Keep it <=12 words: \"Add protein (chicken, fish, Spag, Moi Moi, Plantain) or chilled %s?\"",
+				favDrink,
+			)
+		}
+		return "[SMART COMPLEMENTARY PAIRING SUGGESTION]: Keep it <=12 words: \"Add protein/sides (chicken, Spag, Moi Moi, Plantain) or a cold drink?\""
+	}
+
+	// 2. Food order has a drink, but is missing protein/add-ons
+	if hasFood && !hasProteinOrAddon && hasDrink {
+		return "[SMART COMPLEMENTARY PAIRING SUGGESTION]: Keep it <=12 words: \"Add protein (chicken, beef, Spag, Moi Moi, or Plantain)?\""
+	}
+
+	// 3. Food order has protein/grill/meat, but is missing a drink
 	if hasFood && !hasDrink {
 		var favoriteDrink string
 		if prof != nil && len(prof.FavoriteDrinks) > 0 {
@@ -562,33 +598,33 @@ func DetectComplementaryPairingSuggestion(prof *CustomerProfile, text string) st
 		if hasGrillOrFish {
 			if favoriteDrink != "" {
 				return fmt.Sprintf(
-					"[SMART COMPLEMENTARY PAIRING SUGGESTION]: Customer is ordering grill/fish (%s) without a drink. They usually enjoy %s. Suggestion to weave naturally into your reply: \"Excellent choice! You usually enjoy a chilled %s with your grill — should I add one for you?\"",
-					extractMentionedKeyword(lower, grillFishKeywords), favoriteDrink, favoriteDrink,
+					"[SMART COMPLEMENTARY PAIRING SUGGESTION]: Keep it ultra-short (<=12 words): \"Great choice! You usually enjoy a chilled %s with your grill — add one?\"",
+					favoriteDrink,
 				)
 			}
-			return "[SMART COMPLEMENTARY PAIRING SUGGESTION]: Customer is ordering grill/fish without a drink. Suggestion to weave naturally into your reply: \"Excellent choice! That pairs wonderfully with a chilled Chapman or Craft IPA — should I add one for you?\""
+			return "[SMART COMPLEMENTARY PAIRING SUGGESTION]: Ask in <=8 words: \"Add a chilled Chapman or cold drink?\""
 		}
 
-		// General food
+		// General food with protein
 		if favoriteDrink != "" {
 			return fmt.Sprintf(
-				"[SMART COMPLEMENTARY PAIRING SUGGESTION]: Customer is ordering a meal without a drink. They enjoy %s. Suggestion: \"Since you enjoy %s with your meals, should I add a chilled %s for you?\"",
-				favoriteDrink, favoriteDrink, favoriteDrink,
+				"[SMART COMPLEMENTARY PAIRING SUGGESTION]: Ask in <=6 words: \"Add chilled %s?\"",
+				favoriteDrink,
 			)
 		}
-		return "[SMART COMPLEMENTARY PAIRING SUGGESTION]: Customer is ordering a meal without a drink. Suggestion: \"Would you like a chilled Chapman or cold drink to go with your meal?\""
+		return "[SMART COMPLEMENTARY PAIRING SUGGESTION]: Ask in <=7 words: \"Add a cold drink?\""
 	}
 
-	// If customer is ordering drinks WITHOUT food
+	// 4. Drinks ordered without food
 	if hasDrink && !hasFood {
 		if prof != nil && len(prof.FavoriteFoods) > 0 {
 			favFood := prof.FavoriteFoods[0]
 			return fmt.Sprintf(
-				"[SMART COMPLEMENTARY PAIRING SUGGESTION]: Customer is ordering drinks without food. They love %s from past visits. Suggestion: \"Since you love %s, would you like a portion of %s to enjoy with your drinks?\"",
-				favFood, favFood, favFood,
+				"[SMART COMPLEMENTARY PAIRING SUGGESTION]: Ask in <=10 words: \"Since you love %s, want a portion?\"",
+				favFood,
 			)
 		}
-		return "[SMART COMPLEMENTARY PAIRING SUGGESTION]: Customer is ordering drinks without food. Suggestion: \"Would you like some spicy Suya or Peppered Wings to enjoy with your drinks?\""
+		return "[SMART COMPLEMENTARY PAIRING SUGGESTION]: Ask in <=8 words: \"Add Suya or Wings with your drinks?\""
 	}
 
 	return ""
@@ -829,6 +865,11 @@ func ResolveCustomerSavedAddress(db database.DB, phone, query string) (string, b
 	norm := strings.ToLower(strings.TrimSpace(query))
 	if norm == "" {
 		return "", false
+	}
+	for _, nonDelivery := range []string{"pickup", "pick-up", "pick up", "walk-in", "walk in", "walkin", "takeout", "takeaway", "take-away", "dine-in", "dine in", "table"} {
+		if strings.Contains(norm, nonDelivery) {
+			return "", false
+		}
 	}
 
 	prof := GetCustomerProfile(db, phone)
@@ -1157,49 +1198,53 @@ func FormatPersonalizationContext(db database.DB, phone string, incomingText str
 	if isReturning {
 		if customerName != "" {
 			instructionLines = append(instructionLines,
-				fmt.Sprintf("1. GREET AND ADDRESS BY NAME: Warmly greet this returning customer by name (\"Welcome back, %s!\" or \"Hello %s!\"). Always address them by their name (%s).", customerName, customerName, customerName),
+				fmt.Sprintf("1. SHORT GREETING: Reply in <=12 words (\"Welcome back, %s!\"). Keep EVERY reply very short.", customerName),
 			)
 			if hasKnownPhone {
 				instructionLines = append(instructionLines,
-					fmt.Sprintf("2. DO NOT ASK FOR DETAILS ALREADY ON FILE: Since their name (%s) and contact details are already known on file, NEVER ask them \"What is your name?\" or \"What is your phone number?\" unless they ask to update them.", customerName),
+					fmt.Sprintf("2. DO NOT ASK FOR DETAILS ALREADY ON FILE: Stick to %s and known contact; NEVER ask for name or phone again.", customerName),
 				)
 			} else {
 				instructionLines = append(instructionLines,
-					fmt.Sprintf("2. DO NOT ASK FOR THEIR NAME: Since their name (%s) is already known on file, NEVER ask them \"What is your name?\". Because WhatsApp hides their phone number on this chat, ask for their active delivery phone number ONLY if placing a delivery order and they haven't shared one yet — never invent or pass internal chat IDs as a phone number.", customerName),
+					fmt.Sprintf("2. KNOWN NAME: Stick to %s and NEVER ask for their name again during delivery. Ask briefly for an active call line (or stick with WhatsApp `(WhatsApp)`).", customerName),
 				)
 			}
 		} else {
 			instructionLines = append(instructionLines,
-				"1. GREET RETURNING GUEST: Warmly welcome them back as a returning guest. If they share their name (e.g. \"My name is Roy\" or \"Call me Roy\"), remember it and address them by name.",
+				"1. SHORT GREETING: Reply in <=10 words (\"Welcome back! What would you like today?\").",
 			)
 		}
 		instructionLines = append(instructionLines,
-			fmt.Sprintf("%d. NAME CHANGE: If the customer asks to change or update their name (e.g. \"My name is ...\", \"Call me ...\", \"Change my name to ...\"), warmly acknowledge the change and address them by their new name.", len(instructionLines)+1),
-			fmt.Sprintf("%d. ORDER HISTORY & 'THE USUAL': You recall what they previously ordered and what they like (e.g., drinks they love, spice/prep notes). You can say 'The usual?' like a helpful waiter!", len(instructionLines)+1),
+			fmt.Sprintf("%d. NAME CHANGE & SHORT REPLIES: Confirm name changes in <=8 words. Keep all replies <=15 words (can suggest 'The usual?' briefly).", len(instructionLines)+1),
 		)
 	} else {
 		if customerName != "" {
 			instructionLines = append(instructionLines,
-				fmt.Sprintf("1. FIRST-TIME CUSTOMER GREETING (NEVER SAY 'WELCOME BACK'): This guest has 0 completed orders with us. NEVER say \"Welcome back\" or \"The usual?\". Greet them warmly for the first time today (e.g. \"Hello %s, welcome to UJ Kitchen and Bar today!\"), and briefly offer clear service options they can pick from: Dine-in (table service), Pickup / Takeaway, Delivery, or browsing the menu.", customerName),
+				fmt.Sprintf("1. FIRST-TIME SHORT GREETING (NEVER SAY 'WELCOME BACK'): Keep under 15 words — \"Hello %s, welcome to UJ Kitchen and Bar today! Dine-in, Pickup, Delivery, or Menu?\" Stick to %s and NEVER ask for their name again during delivery.", customerName, customerName),
 			)
 		} else {
 			instructionLines = append(instructionLines,
-				"1. FIRST-TIME CUSTOMER GREETING (NEVER SAY 'WELCOME BACK'): This guest has 0 completed orders with us. NEVER say \"Welcome back\" or \"The usual?\". Greet them warmly for the first time today (e.g. \"Welcome to UJ Kitchen and Bar today!\"), and briefly offer clear service options they can pick from: Dine-in (table service), Pickup / Takeaway, Delivery, or browsing the menu.",
+				"1. FIRST-TIME SHORT GREETING (NEVER SAY 'WELCOME BACK'): Keep under 15 words — \"Welcome to UJ Kitchen and Bar today! Dine-in, Pickup, Delivery, or Menu?\"",
+			)
+			instructionLines = append(instructionLines,
+				"2. NAME CAPTURE: Remember their name once given; do NOT re-ask.",
 			)
 		}
-		instructionLines = append(instructionLines,
-			"2. NAME CAPTURE: If the customer shares their name (e.g. \"My name is Roy\"), remember it and address them warmly by name.",
-		)
+		if customerName != "" && !hasKnownPhone {
+			instructionLines = append(instructionLines,
+				"2. PHONE FALLBACK: On delivery, ask briefly for active call line (or stick with WhatsApp `(WhatsApp)`).",
+			)
+		}
 	}
 
 	if hasSavedAddr {
 		instructionLines = append(instructionLines,
-			fmt.Sprintf("%d. READ OUT SAVED DELIVERY ADDRESS (NEVER CONCEAL): For delivery orders, NEVER conceal the saved address and NEVER say \"delivered to your saved address\" or \"I don't have the saved address details\". You MUST READ OUT the complete saved address to the customer (e.g. \"Shall we deliver to your saved address: %s?\") so they can confirm it or provide a new one.", len(instructionLines)+1, summarizeAddress(prof.HomeAddress, prof.OfficeAddress)),
-			fmt.Sprintf("%d. CREATE_ORDER TABLE PARAMETER: When placing a delivery order with create_order, the table parameter MUST carry the FULL delivery string (%q), NEVER 'saved delivery address on file' or any placeholder. The delivery rider and kitchen must have the actual address!", len(instructionLines)+1, canonicalSavedAddr),
+			fmt.Sprintf("%d. READ OUT SAVED DELIVERY ADDRESS (NEVER CONCEAL) — DELIVERY ORDERS ONLY: Only if the customer chooses Delivery (NEVER for Pickup or Dine-in), read out %s briefly so they can confirm or change it.", len(instructionLines)+1, summarizeAddress(prof.HomeAddress, prof.OfficeAddress)),
+			fmt.Sprintf("%d. CREATE_ORDER TABLE PARAMETER (DELIVERY ONLY): Only for Delivery orders, pass the full delivery string (%q) in create_order's table parameter. For Pickup (customer coming to collect at the restaurant), pass \"Pickup\" — NEVER pass a delivery address for Pickup!", len(instructionLines)+1, canonicalSavedAddr),
 		)
 	} else {
 		instructionLines = append(instructionLines,
-			fmt.Sprintf("%d. NO SAVED DELIVERY ADDRESS ON FILE: This customer does NOT have any saved delivery address in their profile. NEVER mention a 'saved address' or imply an address is stored on file. If they choose Delivery, politely ask for their full name (if not known), active delivery phone number, full delivery street/house address, and nearest landmark.", len(instructionLines)+1),
+			fmt.Sprintf("%d. NO SAVED DELIVERY ADDRESS ON FILE: Never mention a saved address. For Delivery, ask ONLY for missing items among: Name (skip if %q is known!), Active call line (or stick with WhatsApp if unavailable), and Delivery address (number and street name is enough; landmark is optional).", len(instructionLines)+1, customerName),
 		)
 	}
 

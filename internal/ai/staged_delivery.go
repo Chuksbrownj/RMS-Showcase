@@ -52,14 +52,26 @@ func deliveryAddressFromOrder(order *models.MasterOrder) string {
 
 func deliveryAddressComplete(raw string) bool {
 	addr := strings.TrimSpace(raw)
-	if len(strings.Fields(addr)) < 3 {
+	if addr == "" {
 		return false
 	}
 	switch strings.ToLower(addr) {
 	case "my house", "my place", "my address", "home", "office", "lagos", "abuja", "nigeria", "unknown", "none":
 		return false
 	}
-	return true
+	fields := strings.Fields(addr)
+	if len(fields) >= 3 {
+		return true
+	}
+	// Accept concise "<number> <street>" formats such as "12A Admiralty"
+	hasDigit := false
+	for _, r := range addr {
+		if r >= '0' && r <= '9' {
+			hasDigit = true
+			break
+		}
+	}
+	return hasDigit && len(fields) >= 2
 }
 
 // recordStagedPayment writes the payment transaction for a confirmed WhatsApp
@@ -155,10 +167,19 @@ func stagedConfirmationMessage(order *models.MasterOrder) string {
 	}
 
 	tableRef := strings.TrimSpace(order.TableLabel)
+	isPickup := strings.Contains(strings.ToLower(tableRef), "pickup") ||
+		strings.Contains(strings.ToLower(tableRef), "pick-up") ||
+		strings.Contains(strings.ToLower(tableRef), "pick up") ||
+		strings.Contains(strings.ToLower(order.ServerNotes), "pickup")
 	isWalkIn := order.OrderType == "WALK_IN" ||
 		tableRef == "" ||
 		strings.EqualFold(tableRef, "Takeout") ||
 		strings.HasPrefix(strings.ToLower(tableRef), "walk")
+
+	if isPickup {
+		return fmt.Sprintf("*PAYMENT CONFIRMED!*\n\nYour ₦%s payment for Pickup order *#%s* has been received. Your order is being prepared — please collect at the counter with *#%s*.",
+			formatNaira(order.Total), orderNum, orderNum)
+	}
 
 	if !isWalkIn {
 		return fmt.Sprintf("*PAYMENT CONFIRMED!*\n\nYour ₦%s payment for order *#%s* has been received. Staff will serve *%s*, or collect at the counter with *#%s*.",
@@ -341,7 +362,13 @@ func (h *AIHandler) UpdateStagedDeliveryAddress(c *fiber.Ctx) error {
 	}
 
 	custName := strings.TrimSpace(req.CustomerName)
-	custPhone := SanitizePhoneInput(h.db, phone, req.CustomerPhone)
+	rawPhone := strings.TrimSpace(req.CustomerPhone)
+	custPhone := ""
+	if strings.EqualFold(rawPhone, "whatsapp") || strings.EqualFold(rawPhone, "whatsapp chat") {
+		custPhone = "WhatsApp"
+	} else {
+		custPhone = SanitizePhoneInput(h.db, phone, rawPhone)
+	}
 	address := strings.TrimSpace(req.Address)
 	landmark := strings.TrimSpace(req.Landmark)
 	if landmark != "" && !strings.Contains(strings.ToLower(address), strings.ToLower(landmark)) {
@@ -351,7 +378,7 @@ func (h *AIHandler) UpdateStagedDeliveryAddress(c *fiber.Ctx) error {
 		address += "Landmark: " + landmark
 	}
 	if !deliveryAddressComplete(address) {
-		return c.Status(400).JSON(fiber.Map{"error": "enter a full address (house/plot number, street, area and landmark)"})
+		return c.Status(400).JSON(fiber.Map{"error": "enter delivery address (number and street name; landmark is optional)"})
 	}
 
 	fullDetails := address

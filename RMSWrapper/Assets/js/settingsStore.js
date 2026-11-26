@@ -38,6 +38,7 @@ const DEFAULT_SETTINGS = {
       accountNumber: '0123456789'
     },
     cloud_sync_enabled: false,
+    inactivityLockMinutes: 0,
     operating_hours_open: '10:00',
     operating_hours_close: '23:00',
     operating_days: 'Daily',
@@ -244,10 +245,16 @@ class SettingsStore {
     this._ignoreEchoUntil = 0;
     this._localMutationSeq = 0;
     ws.on('SETTINGS_UPDATED', (payload) => {
-      // Ignore sub-store updates (POS cart drafts, tables, roster) that don't affect general settings/taxes/printers
+      // Ignore sub-store updates (POS cart drafts, tables, roster, AI menu toggle) that don't affect general settings/taxes/printers
       if (payload && typeof payload === 'object') {
         const keys = Object.keys(payload);
-        if (keys.length > 0 && keys.every(k => k === 'rms_pos_data' || k === 'rms_tables_data' || k === 'rms_roster_data')) {
+        if (keys.length > 0 && keys.every(k =>
+          k === 'rms_pos_data' ||
+          k === 'rms_tables_data' ||
+          k === 'rms_roster_data' ||
+          k === 'ai_menu_availability_updated' ||
+          k === 'workspace_id'
+        )) {
           return;
         }
       }
@@ -384,6 +391,7 @@ class SettingsStore {
         operating_hours_close:    state.global?.operating_hours_close,
         operating_days:           state.global?.operating_days,
         store_temporarily_closed: state.global?.store_temporarily_closed,
+        inactivity_lock_minutes:  this.getInactivityLockMinutes(),
         global:                   state.global,
         settingsByWorkspace:      state.settingsByWorkspace,
         kitchen:                  state.kitchen,
@@ -410,6 +418,7 @@ class SettingsStore {
         }
         if (wsObj.phone !== undefined) payload[`${ws}.phone`] = wsObj.phone;
         if (wsObj.email !== undefined) payload[`${ws}.email`] = wsObj.email;
+        if (wsObj.address !== undefined) payload[`${ws}.address`] = wsObj.address;
         if (wsObj.businessLogo !== undefined) {
           payload[`${ws}.business_logo`] = wsObj.businessLogo;
           payload[`${ws}.businessLogo`] = wsObj.businessLogo;
@@ -419,7 +428,7 @@ class SettingsStore {
 
       if (isAuthenticated() && getToken()) {
         const res = await updateSettings(payload);
-        this._ignoreEchoUntil = Date.now() + 900;
+        this._ignoreEchoUntil = Date.now() + 2500;
         return res;
       }
     } catch (e) {
@@ -463,12 +472,17 @@ class SettingsStore {
         // We map the data into the nested frontend settings structure.
         const merged = JSON.parse(JSON.stringify(this.state)); // deep clone
 
-        // Map flat keys to global settings
-        if (data.business_name) {
+        // Apply nested global blob first so flat/scoped authoritative keys overlay cleanly on top
+        if (data.global && typeof data.global === 'object') {
+          merged.global = { ...merged.global, ...data.global };
+        }
+
+        // Map authoritative flat keys to global settings (handle empty strings explicitly too)
+        if (typeof data.business_name === 'string' && data.business_name !== '') {
           merged.global.businessName = data.business_name.includes('Midnight') ? 'UJ Kitchen & Bar' : data.business_name;
         }
-        if (data.currency_symbol) merged.global.currencySymbol = data.currency_symbol;
-        if (data.currency_code)   merged.global.currencyCode   = data.currency_code;
+        if (data.currency_symbol !== undefined && data.currency_symbol !== '') merged.global.currencySymbol = data.currency_symbol;
+        if (data.currency_code !== undefined && data.currency_code !== '')     merged.global.currencyCode   = data.currency_code;
         if (data.tax_rate != null) {
           // Parse explicitly — a configured "0" (VAT disabled) is valid and
           // must not be discarded by a falsy || fallback.
@@ -478,13 +492,17 @@ class SettingsStore {
             merged.taxes.globalTaxRate  = syncedRate;
           }
         }
-        if (data.phone)            merged.global.phone          = data.phone;
-        if (data.email)            merged.global.email          = data.email;
-        if (data.address)          merged.global.address        = data.address;
-        if (data.local_access_url) merged.global.localAccessUrl = data.local_access_url;
-
-        // Also handle nested blobs if full settings were previously saved
-        if (data.global)   merged.global   = { ...merged.global, ...data.global };
+        if (data.phone !== undefined)            merged.global.phone          = data.phone;
+        if (data.email !== undefined)            merged.global.email          = data.email;
+        if (data.address !== undefined)          merged.global.address        = data.address;
+        if (data.local_access_url !== undefined) merged.global.localAccessUrl = data.local_access_url;
+        if (data.inactivity_lock_minutes !== undefined) {
+          const parsedLock = parseInt(data.inactivity_lock_minutes, 10);
+          merged.global.inactivityLockMinutes = !Number.isNaN(parsedLock) && parsedLock > 0 ? parsedLock : 0;
+        } else if (merged.global.inactivityLockMinutes !== undefined) {
+          const parsedLock = parseInt(merged.global.inactivityLockMinutes, 10);
+          merged.global.inactivityLockMinutes = !Number.isNaN(parsedLock) && parsedLock > 0 ? parsedLock : 0;
+        }
         // Runtime-owned flags arrive as flat keys. Apply them AFTER the nested
         // blob so a stale global.cloud_sync_enabled cannot mask the live engine.
         if (typeof data.cloud_sync_enabled === 'boolean') {
@@ -510,9 +528,10 @@ class SettingsStore {
         for (const ws of ['RESTAURANT', 'BAR_GRILL', 'WHATSAPP']) {
           if (!merged.settingsByWorkspace[ws]) merged.settingsByWorkspace[ws] = {};
           const flatWsName = data[`${ws}.business_name`] !== undefined ? data[`${ws}.business_name`] : data[`${ws}.businessName`];
-          if (flatWsName) merged.settingsByWorkspace[ws].businessName = flatWsName;
-          if (data[`${ws}.phone`]) merged.settingsByWorkspace[ws].phone = data[`${ws}.phone`];
-          if (data[`${ws}.email`]) merged.settingsByWorkspace[ws].email = data[`${ws}.email`];
+          if (flatWsName !== undefined && flatWsName !== '') merged.settingsByWorkspace[ws].businessName = flatWsName;
+          if (data[`${ws}.phone`] !== undefined) merged.settingsByWorkspace[ws].phone = data[`${ws}.phone`];
+          if (data[`${ws}.email`] !== undefined) merged.settingsByWorkspace[ws].email = data[`${ws}.email`];
+          if (data[`${ws}.address`] !== undefined) merged.settingsByWorkspace[ws].address = data[`${ws}.address`];
           const flatWsLogo = data[`${ws}.business_logo`] !== undefined ? data[`${ws}.business_logo`] : data[`${ws}.businessLogo`];
           if (flatWsLogo !== undefined) {
             if (flatWsLogo !== '' || !merged.settingsByWorkspace[ws].businessLogo || data[`${ws}.businessLogo`] === '') {
@@ -530,29 +549,41 @@ class SettingsStore {
             };
           }
 
-          // Cross-sync bankDetails and cfd.bankAccounts for this workspace
+          // Cross-sync bankDetails and cfd.bankAccounts for this workspace (bidirectional)
           const wsBank = merged.settingsByWorkspace[ws].bankDetails;
           const wsCfd = merged.settingsByWorkspace[ws].cfd;
           const validCfdAccounts = (wsCfd && Array.isArray(wsCfd.bankAccounts))
             ? wsCfd.bankAccounts.filter(acc => acc && (acc.bankName || acc.accountNumber))
             : [];
-          if (validCfdAccounts.length > 0) {
-            const firstAcc = validCfdAccounts[0];
-            if (!wsBank || (!wsBank.bankName && !wsBank.accountNumber)) {
-              merged.settingsByWorkspace[ws].bankDetails = {
-                bankName: firstAcc.bankName || '',
-                accountNumber: firstAcc.accountNumber || '',
-                accountName: firstAcc.accountName || '',
-              };
-            }
-          } else if (wsBank && (wsBank.bankName || wsBank.accountNumber)) {
+          const hasWsBank = !!(wsBank && (wsBank.bankName || wsBank.accountNumber));
+          if (hasWsBank) {
             if (!merged.settingsByWorkspace[ws].cfd) merged.settingsByWorkspace[ws].cfd = {};
-            merged.settingsByWorkspace[ws].cfd.bankAccounts = [{
-              id: `bank_${ws.toLowerCase()}_1`,
-              bankName: wsBank.bankName || '',
-              accountNumber: wsBank.accountNumber || '',
-              accountName: wsBank.accountName || '',
-            }];
+            const curAccs = Array.isArray(merged.settingsByWorkspace[ws].cfd.bankAccounts)
+              ? [...merged.settingsByWorkspace[ws].cfd.bankAccounts]
+              : [];
+            if (curAccs.length > 0) {
+              curAccs[0] = {
+                ...curAccs[0],
+                bankName: wsBank.bankName || '',
+                accountNumber: wsBank.accountNumber || '',
+                accountName: wsBank.accountName || '',
+              };
+              merged.settingsByWorkspace[ws].cfd.bankAccounts = curAccs;
+            } else {
+              merged.settingsByWorkspace[ws].cfd.bankAccounts = [{
+                id: `bank_${ws.toLowerCase()}_1`,
+                bankName: wsBank.bankName || '',
+                accountNumber: wsBank.accountNumber || '',
+                accountName: wsBank.accountName || '',
+              }];
+            }
+          } else if (validCfdAccounts.length > 0) {
+            const firstAcc = validCfdAccounts[0];
+            merged.settingsByWorkspace[ws].bankDetails = {
+              bankName: firstAcc.bankName || '',
+              accountNumber: firstAcc.accountNumber || '',
+              accountName: firstAcc.accountName || '',
+            };
           }
         }
         if (data.kitchen) merged.kitchen = { ...merged.kitchen, ...data.kitchen };
@@ -686,9 +717,14 @@ class SettingsStore {
 
   getGlobal() { return { ...this.state.global }; }
 
+  getInactivityLockMinutes() {
+    const raw = parseInt(this.state.global?.inactivityLockMinutes ?? 0, 10);
+    return !Number.isNaN(raw) && raw > 0 ? raw : 0;
+  }
+
   /**
    * Workspace-scoped getter for store details.
-   * Resolves businessName, phone, email, businessLogo, and bankDetails from workspace settings,
+   * Resolves businessName, phone, email, address, businessLogo, and bankDetails from workspace settings,
    * with fallback to global settings (or RESTAURANT bank details for WHATSAPP when unset).
    */
   getGeneral(workspaceId = null) {
@@ -704,6 +740,8 @@ class SettingsStore {
       businessName: wsSettings.businessName || this.state.global.businessName || 'UJ Kitchen & Bar',
       phone: wsSettings.phone || this.state.global.phone || '',
       email: wsSettings.email || this.state.global.email || '',
+      address: wsSettings.address || this.state.global.address || '',
+      inactivityLockMinutes: this.getInactivityLockMinutes(),
       businessLogo: wsSettings.businessLogo !== undefined ? wsSettings.businessLogo : (this.state.global.businessLogo || ''),
       bankDetails: bank,
       bankName: bank.bankName || this.state.global.bankName || '',
@@ -1272,6 +1310,7 @@ class SettingsStore {
       ...(updates.businessName !== undefined && { businessName: updates.businessName }),
       ...(updates.phone !== undefined && { phone: updates.phone }),
       ...(updates.email !== undefined && { email: updates.email }),
+      ...(updates.address !== undefined && { address: updates.address }),
       ...(updates.businessLogo !== undefined && { businessLogo: updates.businessLogo }),
       bankDetails,
       bankName: bankDetails.bankName,
@@ -1327,6 +1366,7 @@ class SettingsStore {
       }
       if (wsState.phone !== undefined) payload[`${ws}.phone`] = wsState.phone;
       if (wsState.email !== undefined) payload[`${ws}.email`] = wsState.email;
+      if (wsState.address !== undefined) payload[`${ws}.address`] = wsState.address;
       if (wsState.businessLogo !== undefined) {
         payload[`${ws}.business_logo`] = wsState.businessLogo;
         payload[`${ws}.businessLogo`] = wsState.businessLogo;

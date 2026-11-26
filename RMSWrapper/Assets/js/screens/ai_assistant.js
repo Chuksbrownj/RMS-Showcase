@@ -10,6 +10,7 @@ import { inventoryStore } from '../inventoryStore.js';
 import { getCurrentUser, getRole, hasRole, Roles } from '../auth.js';
 import { staffStore } from '../staffStore.js';
 import { printReceipt, resolveReceiptExtraCharges } from '../receiptPrinter.js';
+import { openAIMenuAvailabilityModal } from '../components/aiMenuAvailabilityModal.js';
 
 let container = null;
 let currentPhone = null;
@@ -19,10 +20,15 @@ let waBankUnsub = null;
 let waMsgListener = null;
 let wsOrderChangedListener = null;
 let attachDocClickListener = null;
+let waWakeFocusListener = null;
+let waWakeVisibilityListener = null;
+let waWakeOnlineListener = null;
 let waPendingReply = null; // { id, text, sender }
 let waMultiSelectMode = false;
 let waSelectedMsgIds = new Set();
 let waContextOverlayOpen = false;
+const recentWsMsgsByPhone = new Map();
+const recentWsConvos = new Map();
 
 function resolveEffectiveWhatsAppBank() {
   const waBank = settingsStore.getBankDetails('WHATSAPP') || {};
@@ -64,7 +70,7 @@ function canCurrentUserManageSettings() {
     if (typeof staffStore.hasStaffPermission === 'function') {
       return !!staffStore.hasStaffPermission(uid, role, 'Manage Roles');
     }
-  } catch (_) {}
+  } catch (_) { }
   return false;
 }
 
@@ -140,6 +146,7 @@ let cachedConvos = [];
 let cachedMsgs = [];
 let lastRenderedMsgsSig = '';
 let renderedChatPhone = null;
+let pendingScrollUnreadCount = 0;
 
 let waInChatSearchOpen = false;
 let waInChatSearchQuery = '';
@@ -170,7 +177,7 @@ function getAiZoomFactor() {
     const rawVar = getComputedStyle(document.documentElement).getPropertyValue('--ui-font-scale');
     const val = parseFloat(rawVar);
     if (Number.isFinite(val) && val > 0) return val;
-  } catch (_) {}
+  } catch (_) { }
   return 1;
 }
 
@@ -186,7 +193,7 @@ function resetActiveStagingUI() {
   userOpenedStagingKeys.clear();
   activeModalPhone = null;
   if (awaitingChargesDocClickCleanup) {
-    try { awaitingChargesDocClickCleanup(); } catch (_) {}
+    try { awaitingChargesDocClickCleanup(); } catch (_) { }
     awaitingChargesDocClickCleanup = null;
   }
   const panel = document.getElementById('ai-chat-staging-panel');
@@ -198,7 +205,7 @@ function resetActiveStagingUI() {
     panel.dataset.orderId = '';
     panel.dataset.collapsedSig = '';
   }
-  ['ai-payment-confirmed-modal', 'ai-rider-modal', 'ai-receipt-lightbox', 'ai-msg-context-overlay'].forEach(id => {
+  ['ai-order-workflow-modal', 'ai-payment-confirmed-modal', 'ai-rider-modal', 'ai-receipt-lightbox', 'ai-msg-context-overlay'].forEach(id => {
     const node = document.getElementById(id);
     if (node) node.remove();
   });
@@ -796,7 +803,7 @@ function resetTranscriptState() {
 function stopScrollPin() {
   scrollPinGeneration++;
   if (activeScrollCleanup) {
-    try { activeScrollCleanup(); } catch (_) {}
+    try { activeScrollCleanup(); } catch (_) { }
     activeScrollCleanup = null;
   }
 }
@@ -806,7 +813,24 @@ function updateScrollBottomButton(listEl) {
   if (!btn || !listEl) return;
   const distFromBottom = listEl.scrollHeight - listEl.clientHeight - listEl.scrollTop;
   const hasMsgs = !!listEl.querySelector('.ai-msg-wrap');
-  btn.style.display = (hasMsgs && distFromBottom > 140) ? 'flex' : 'none';
+  const visible = hasMsgs && distFromBottom > 140;
+  btn.style.display = visible ? 'flex' : 'none';
+  if (!visible) {
+    pendingScrollUnreadCount = 0;
+  }
+  let pill = btn.querySelector('.ai-scroll-unread-pill');
+  if (pendingScrollUnreadCount > 0 && visible) {
+    if (!pill) {
+      pill = document.createElement('span');
+      pill.className = 'ai-scroll-unread-pill';
+      pill.style.cssText = 'position:absolute;top:-7px;right:-4px;min-width:19px;height:19px;padding:0 5px;border-radius:999px;background:var(--wa-accent, #00a884);color:var(--wa-on-accent, #111b21);font-size:10.5px;font-weight:800;display:inline-flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(0,0,0,0.35);';
+      btn.appendChild(pill);
+    }
+    pill.textContent = String(pendingScrollUnreadCount > 99 ? '99+' : pendingScrollUnreadCount);
+    pill.style.display = 'inline-flex';
+  } else if (pill) {
+    pill.style.display = 'none';
+  }
 }
 
 function scrollChatToBottom(listEl, { trackLateLoads = false } = {}) {
@@ -848,7 +872,7 @@ function scrollChatToBottom(listEl, { trackLateLoads = false } = {}) {
     ? new ResizeObserver(() => jump())
     : null;
   if (ro) {
-    try { ro.observe(listEl); } catch (_) {}
+    try { ro.observe(listEl); } catch (_) { }
   }
 
   const mediaListeners = [];
@@ -879,17 +903,17 @@ function scrollChatToBottom(listEl, { trackLateLoads = false } = {}) {
     timers.forEach(t => clearTimeout(t));
     timers.length = 0;
     if (ro) {
-      try { ro.disconnect(); } catch (_) {}
+      try { ro.disconnect(); } catch (_) { }
     }
     mediaListeners.forEach(([el, evt, fn]) => {
-      try { el.removeEventListener(evt, fn); } catch (_) {}
+      try { el.removeEventListener(evt, fn); } catch (_) { }
     });
     mediaListeners.length = 0;
     try {
       listEl.removeEventListener('wheel', onWheel);
       listEl.removeEventListener('touchstart', onTouchOrPointer);
       listEl.removeEventListener('pointerdown', onTouchOrPointer);
-    } catch (_) {}
+    } catch (_) { }
     if (activeScrollCleanup === cleanup) {
       activeScrollCleanup = null;
     }
@@ -1075,7 +1099,7 @@ export async function mountAiAssistant(el) {
     waChatsSearchTimer = null;
   }
   if (waBankUnsub) {
-    try { waBankUnsub(); } catch (_) {}
+    try { waBankUnsub(); } catch (_) { }
     waBankUnsub = null;
   }
   if (waMsgListener) {
@@ -1094,8 +1118,20 @@ export async function mountAiAssistant(el) {
     document.removeEventListener('keydown', chatSearchKeyListener);
     chatSearchKeyListener = null;
   }
+  if (waWakeFocusListener) {
+    window.removeEventListener('focus', waWakeFocusListener);
+    waWakeFocusListener = null;
+  }
+  if (waWakeVisibilityListener) {
+    document.removeEventListener('visibilitychange', waWakeVisibilityListener);
+    waWakeVisibilityListener = null;
+  }
+  if (waWakeOnlineListener) {
+    window.removeEventListener('online', waWakeOnlineListener);
+    waWakeOnlineListener = null;
+  }
   if (awaitingChargesDocClickCleanup) {
-    try { awaitingChargesDocClickCleanup(); } catch (_) {}
+    try { awaitingChargesDocClickCleanup(); } catch (_) { }
     awaitingChargesDocClickCleanup = null;
   }
 
@@ -1125,6 +1161,11 @@ export async function mountAiAssistant(el) {
           </div>
         </div>
         <div class="ai-hub-topbar__actions" style="display:flex; gap:8px; align-items:center; position:relative; flex-shrink:0;">
+          ${getRole() === Roles.SUPERADMIN ? `
+          <button id="btn-wa-ai-menu-avail" class="btn btn-secondary btn-sm ai-hub-desktop-action" style="font-size:11.5px; font-weight:700; height:32px; border-radius:8px; display:flex; align-items:center; gap:5px; border:none; background:var(--wa-surface, #202c33); color:var(--wa-amber, #f59e0b);" title="Toggle today's Restaurant &amp; Bar AI menu items">
+            <span class="material-symbols-outlined" style="font-size:16px;">restaurant_menu</span> AI Menu
+          </button>
+          ` : ''}
           <div id="wa-bank-pill" class="ai-hub-desktop-action" style="display:flex; align-items:center; gap:6px; background:var(--wa-surface, #202c33); border:none; border-radius:8px; padding:4px 10px; font-size:11.5px; font-weight:600; color:var(--wa-text, #e9edef); cursor:pointer;" title="Click to view/edit WhatsApp pre-bill bank account in Settings">
             <span class="material-symbols-outlined" style="font-size:16px; color:var(--wa-accent, #00a884);">account_balance</span>
             <span id="wa-bank-pill-text">Bank: Loading...</span>
@@ -1153,6 +1194,12 @@ export async function mountAiAssistant(el) {
               <span class="material-symbols-outlined" style="font-size:18px; color:var(--wa-accent, #00a884);">receipt_long</span>
               <span>Digital Z-Report</span>
             </button>
+            ${getRole() === Roles.SUPERADMIN ? `
+            <button type="button" id="mob-menu-ai-menu-avail" class="ai-mobile-hub-menu__item ai-hub-mobile-only-item">
+              <span class="material-symbols-outlined" style="font-size:18px; color:var(--wa-amber, #f59e0b);">restaurant_menu</span>
+              <span>AI Daily Menu</span>
+            </button>
+            ` : ''}
             <button type="button" id="btn-reconnect-wa" class="ai-mobile-hub-menu__item">
               <span class="material-symbols-outlined" style="font-size:18px;">qr_code_scanner</span>
               <span id="mob-menu-reconnect-label">Reconnect WhatsApp</span>
@@ -1771,6 +1818,14 @@ export async function mountAiAssistant(el) {
     });
   }
 
+  // SuperAdmin AI Daily Menu toggle button click
+  const btnAiMenuAvail = document.getElementById('btn-wa-ai-menu-avail');
+  if (btnAiMenuAvail) {
+    btnAiMenuAvail.addEventListener('click', () => {
+      openAIMenuAvailabilityModal('RESTAURANT');
+    });
+  }
+
   // Mobile Back Button (active chat -> conversations/bills list)
   const btnMobileBack = document.getElementById('btn-ai-mobile-back');
   if (btnMobileBack) {
@@ -1800,6 +1855,13 @@ export async function mountAiAssistant(el) {
       mobZReportBtn.addEventListener('click', () => {
         mobileHubMenu.style.display = 'none';
         if (btnZReport) btnZReport.click();
+      });
+    }
+    const mobAiMenuBtn = document.getElementById('mob-menu-ai-menu-avail');
+    if (mobAiMenuBtn) {
+      mobAiMenuBtn.addEventListener('click', () => {
+        mobileHubMenu.style.display = 'none';
+        openAIMenuAvailabilityModal('RESTAURANT');
       });
     }
     const mobReconnectBtn = document.getElementById('mob-menu-reconnect');
@@ -1857,7 +1919,7 @@ export async function mountAiAssistant(el) {
     localStorage.setItem('rms_wa_vibrate_enabled', next ? 'true' : 'false');
     syncAlertToggleButtons();
     if (next && typeof navigator.vibrate === 'function') {
-      try { navigator.vibrate(50); } catch (_) {}
+      try { navigator.vibrate(50); } catch (_) { }
     }
     showToast(`WhatsApp message vibration ${next ? 'enabled' : 'disabled'}`, 'info');
   };
@@ -1917,7 +1979,7 @@ export async function mountAiAssistant(el) {
   document.getElementById('btn-multiselect-star')?.addEventListener('click', async () => {
     if (!currentPhone || waSelectedMsgIds.size === 0) return;
     for (const mid of Array.from(waSelectedMsgIds)) {
-      await aiStore.starMessage(currentPhone, mid, true).catch(() => {});
+      await aiStore.starMessage(currentPhone, mid, true).catch(() => { });
     }
     showToast(`Starred ${waSelectedMsgIds.size} message(s)`, 'success');
     exitMultiSelectMode();
@@ -1934,7 +1996,7 @@ export async function mountAiAssistant(el) {
     const ok = await showConfirm(`Delete ${ids.length} selected message(s) from the POS transcript?`, e.currentTarget, { danger: true, okLabel: 'Delete for me' });
     if (!ok) return;
     for (const mid of ids) {
-      await aiStore.deleteMessage(currentPhone, mid, 'me').catch(() => {});
+      await aiStore.deleteMessage(currentPhone, mid, 'me').catch(() => { });
     }
     showToast(`Deleted ${ids.length} message(s)`, 'info');
     exitMultiSelectMode();
@@ -2025,7 +2087,7 @@ export async function mountAiAssistant(el) {
     btnAttachPhoto.addEventListener('click', (e) => {
       e.stopPropagation();
       if (attachMenu) attachMenu.style.display = 'none';
-      try { fileImage.value = ''; } catch (_) {}
+      try { fileImage.value = ''; } catch (_) { }
       fileImage.click();
     });
     fileImage.addEventListener('change', () => {
@@ -2041,7 +2103,7 @@ export async function mountAiAssistant(el) {
     btnAttachDoc.addEventListener('click', (e) => {
       e.stopPropagation();
       if (attachMenu) attachMenu.style.display = 'none';
-      try { fileDoc.value = ''; } catch (_) {}
+      try { fileDoc.value = ''; } catch (_) { }
       fileDoc.click();
     });
     fileDoc.addEventListener('change', () => {
@@ -2261,8 +2323,10 @@ export async function mountAiAssistant(el) {
     }
   });
 
-  // Keep the header honest about the live WhatsApp state.
+  // Keep the header honest about the live WhatsApp state and auto-heal on reconnect/wake.
   let waPollFailures = 0;
+  let wasWaConnected = false;
+  let lastAutoStartAttemptAt = 0;
   async function refreshWaConnectionState() {
     if (!isAiScreenActive()) return;
     const pill = document.getElementById('wa-connection-pill');
@@ -2274,18 +2338,13 @@ export async function mountAiAssistant(el) {
     const status = await aiStore.getSessionStatus();
 
     if (!status || status.status === 'bridge_unreachable') {
-      // Back off instead of logging an error every 5 seconds. Once the bridge
-      // is unreachable, stop polling until the screen is revisited.
       waPollFailures++;
+      wasWaConnected = false;
       pill.style.display = 'inline-block';
       pill.textContent = 'WhatsApp: restarting…';
       pill.dataset.waState = 'warning';
       pill.style.color = '';
       btn.style.display = 'none';
-      if (waPollFailures >= 2 && waStateInterval) {
-        clearInterval(waStateInterval);
-        waStateInterval = null;
-      }
       return;
     }
     waPollFailures = 0;
@@ -2294,6 +2353,22 @@ export async function mountAiAssistant(el) {
     const connected = state === 'open';
     const byUser = state === 'disconnected_by_user' || status.manuallyDisabled;
     const needsRelink = state === 'needs_relink' || status.needsRelink;
+
+    if (connected && !wasWaConnected) {
+      loadConversations().catch(() => { });
+      if (currentPhone && !conversationsForbidden) {
+        loadConversation(currentPhone, true);
+      }
+    }
+    wasWaConnected = connected;
+
+    if (!connected && !byUser && !needsRelink && (state === 'not_started' || state === 'closed' || state === 'close')) {
+      const nowMs = Date.now();
+      if (nowMs - lastAutoStartAttemptAt > 15000) {
+        lastAutoStartAttemptAt = nowMs;
+        api.post('/ai/sessions/default_restaurant_line/start').catch(() => { });
+      }
+    }
 
     pill.style.display = 'inline-block';
     pill.style.color = '';
@@ -2320,9 +2395,26 @@ export async function mountAiAssistant(el) {
     }
   }
   // Check WhatsApp link state in background so it never blocks conversation rendering
-  refreshWaConnectionState().catch(() => {});
+  refreshWaConnectionState().catch(() => { });
   if (waStateInterval) clearInterval(waStateInterval);
   waStateInterval = setInterval(refreshWaConnectionState, 5000);
+
+  const onAppWakeOrFocus = () => {
+    if (!isAiScreenActive()) return;
+    refreshWaConnectionState().catch(() => { });
+    loadConversations().catch(() => { });
+    if (currentPhone && !conversationsForbidden) {
+      loadConversation(currentPhone, true);
+    }
+  };
+  waWakeFocusListener = onAppWakeOrFocus;
+  waWakeOnlineListener = onAppWakeOrFocus;
+  waWakeVisibilityListener = () => {
+    if (document.visibilityState === 'visible') onAppWakeOrFocus();
+  };
+  window.addEventListener('focus', waWakeFocusListener);
+  window.addEventListener('online', waWakeOnlineListener);
+  document.addEventListener('visibilitychange', waWakeVisibilityListener);
 
   async function pollQrCode() {
     const qrContainer = document.getElementById('wa-qr-container');
@@ -2435,12 +2527,12 @@ export async function mountAiAssistant(el) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) cachedConvos = parsed;
       }
-    } catch (_) {}
+    } catch (_) { }
   }
   if (cachedConvos.length > 0) {
     renderConversationList(cachedConvos);
   }
-  loadConversations().catch(() => {});
+  loadConversations().catch(() => { });
 
   if (refreshInterval) clearInterval(refreshInterval);
   refreshInterval = setInterval(() => {
@@ -2456,12 +2548,105 @@ export async function mountAiAssistant(el) {
     if (currentPhone && !conversationsForbidden) loadConversation(currentPhone, true);
   }, 3000);
 
+  const normPhone = p => String(p || '').replace(/[^\d]/g, '');
+  const matchesCurrentChat = (detail) => {
+    if (!currentPhone) return false;
+    const evP = normPhone(detail?.phone);
+    const evR = normPhone(detail?.real_phone);
+    if (!evP && !evR) return true;
+    const curP = normPhone(currentPhone);
+    const curConvo = cachedConvos.find(c => c.phone === currentPhone);
+    const curR = normPhone(curConvo?.real_phone);
+    return (evP && (evP === curP || (curR && evP === curR))) || (evR && (evR === curP || (curR && evR === curR)));
+  };
+
   // Real-time update whenever a WhatsApp message arrives via WebSocket
   waMsgListener = (ev) => {
     if (!isAiScreenActive()) return;
+    const detail = ev?.detail || {};
+    const action = detail.action || 'new';
+    const evPhoneRaw = String(detail.phone || '').replace(/^\+/, '');
+    const activeMatched = matchesCurrentChat(detail);
+
+    // Optimistic WhatsApp-instant sidebar bump for incoming/outgoing messages
+    if (action === 'new' && evPhoneRaw && Array.isArray(cachedConvos)) {
+      const tsNumRaw = Number(detail.timestamp) || Math.floor(Date.now() / 1000);
+      const tsNum = tsNumRaw > 1e12 ? Math.floor(tsNumRaw / 1000) : tsNumRaw;
+      const idx = cachedConvos.findIndex(c => {
+        const cp = normPhone(c.phone);
+        const cr = normPhone(c.real_phone);
+        const ep = normPhone(evPhoneRaw);
+        return cp === ep || (cr && cr === ep);
+      });
+      if (idx >= 0) {
+        const item = { ...cachedConvos[idx] };
+        if (detail.text) item.last_message_text = detail.text;
+        item.last_message_at = tsNum;
+        item.last_message_is_from_me = !!detail.is_from_me;
+        if (!detail.is_from_me && !detail.sync_only && !activeMatched) {
+          item.unread_count = typeof detail.unread_count === 'number'
+            ? detail.unread_count
+            : (Number(item.unread_count || 0) + 1);
+        }
+        recentWsConvos.set(normPhone(item.phone), { convo: item, expiresAt: Date.now() + 12000 });
+        cachedConvos = [item, ...cachedConvos.filter((_, i) => i !== idx)];
+        if (waActiveSidebarTab === 'chats') renderConversationList(cachedConvos);
+      } else {
+        const newConvo = {
+          phone: evPhoneRaw,
+          real_phone: detail.real_phone || '',
+          customer_name: detail.name || evPhoneRaw,
+          handling_state: 'AI_HANDLING',
+          last_message_text: detail.text || '',
+          last_message_at: tsNum,
+          last_message_is_from_me: !!detail.is_from_me,
+          unread_count: (!detail.is_from_me && !detail.sync_only && !activeMatched)
+            ? (typeof detail.unread_count === 'number' ? detail.unread_count : 1)
+            : 0,
+        };
+        recentWsConvos.set(normPhone(evPhoneRaw), { convo: newConvo, expiresAt: Date.now() + 12000 });
+        cachedConvos = [newConvo, ...cachedConvos];
+        if (waActiveSidebarTab === 'chats') renderConversationList(cachedConvos);
+      }
+
+      // Optimistic zero-delay bubble append in the currently open chat transcript
+      if (activeMatched && (detail.text || detail.media_url)) {
+        const newMsgId = String(detail.message_id || `ws_${tsNum}_${Math.random().toString(36).slice(2, 7)}`);
+        const alreadyExists = cachedMsgs.some(m => String(m.id || '') === newMsgId);
+        if (!alreadyExists) {
+          const optimisticMsg = {
+            id: newMsgId,
+            phone: currentPhone,
+            is_from_me: !!detail.is_from_me,
+            text: detail.text || '',
+            media_url: detail.media_url || '',
+            quoted_id: detail.quoted_id || '',
+            quoted_text: detail.quoted_text || '',
+            quoted_sender: detail.quoted_sender || '',
+            source_role: detail.source_role || (detail.is_from_me ? 'ai' : 'customer'),
+            timestamp: tsNum,
+          };
+          const pKey = normPhone(currentPhone);
+          const list = recentWsMsgsByPhone.get(pKey) || [];
+          list.push({ msg: optimisticMsg, expiresAt: Date.now() + 12000 });
+          recentWsMsgsByPhone.set(pKey, list.slice(-20));
+          cachedMsgs = [...cachedMsgs, optimisticMsg];
+          if (!detail.is_from_me) highlightedMsgIds.add(newMsgId);
+          renderedMsgIds.add(newMsgId);
+          lastRenderedMsgsSig = '';
+          renderCachedTranscript({ scrollToActiveHit: false, preserveScroll: false });
+        }
+      }
+    } else if (action === 'read' && evPhoneRaw && Array.isArray(cachedConvos)) {
+      const target = cachedConvos.find(c => normPhone(c.phone) === normPhone(evPhoneRaw));
+      if (target) {
+        target.unread_count = 0;
+        if (waActiveSidebarTab === 'chats') renderConversationList(cachedConvos);
+      }
+    }
+
     loadConversations();
-    const evPhone = ev?.detail?.phone;
-    if (currentPhone && (!evPhone || evPhone === currentPhone)) {
+    if (activeMatched) {
       loadConversation(currentPhone, true);
     }
   };
@@ -2496,13 +2681,13 @@ function getSavedAiSidebarWidth() {
         return parsed;
       }
     }
-  } catch (_) {}
+  } catch (_) { }
   return DEFAULT_AI_SIDEBAR_WIDTH;
 }
 
 function initAiResizer(el) {
   if (activeAiResizerCleanup) {
-    try { activeAiResizerCleanup(); } catch (_) {}
+    try { activeAiResizerCleanup(); } catch (_) { }
     activeAiResizerCleanup = null;
   }
 
@@ -2552,7 +2737,7 @@ function initAiResizer(el) {
     if (save) {
       try {
         localStorage.setItem(STORAGE_AI_SIDEBAR_WIDTH_KEY, String(finalWidth));
-      } catch (_) {}
+      } catch (_) { }
     }
     return finalWidth;
   };
@@ -2612,7 +2797,7 @@ function initAiResizer(el) {
     if (typeof window !== 'undefined') window.__rmsActiveDragOrResize = false;
 
     if (activePointerId !== null && resizer.releasePointerCapture) {
-      try { resizer.releasePointerCapture(activePointerId); } catch (_) {}
+      try { resizer.releasePointerCapture(activePointerId); } catch (_) { }
     }
     activePointerId = null;
     activeTouchDrag = false;
@@ -2642,7 +2827,7 @@ function initAiResizer(el) {
     document.body.classList.remove('ai-resizing');
     if (typeof window !== 'undefined') window.__rmsActiveDragOrResize = false;
     if (activePointerId !== null && resizer.releasePointerCapture) {
-      try { resizer.releasePointerCapture(activePointerId); } catch (_) {}
+      try { resizer.releasePointerCapture(activePointerId); } catch (_) { }
     }
     activePointerId = null;
     cleanupListeners();
@@ -2670,7 +2855,7 @@ function initAiResizer(el) {
     document.body.classList.add('ai-resizing');
 
     if (activePointerId !== null && resizer.setPointerCapture) {
-      try { resizer.setPointerCapture(activePointerId); } catch (_) {}
+      try { resizer.setPointerCapture(activePointerId); } catch (_) { }
     }
 
     window.addEventListener('pointermove', onGlobalPointerMove, { passive: false });
@@ -2726,7 +2911,7 @@ function initAiResizer(el) {
     cleanupListeners();
     window.removeEventListener('resize', onWindowResize);
     if (resizeObserver) {
-      try { resizeObserver.disconnect(); } catch (_) {}
+      try { resizeObserver.disconnect(); } catch (_) { }
       resizeObserver = null;
     }
     document.body.classList.remove('ai-resizing');
@@ -2812,8 +2997,24 @@ async function loadConversations() {
   if (myConvosSeq !== loadConvosSeq || !isAiScreenActive()) return;
   conversationsForbidden = false;
   noAccessRendered = false;
+  const nowConvoMs = Date.now();
+  const normP = p => String(p || '').replace(/[^\d]/g, '');
+  for (const [k, entry] of recentWsConvos.entries()) {
+    if (!entry || entry.expiresAt <= nowConvoMs) {
+      recentWsConvos.delete(k);
+      continue;
+    }
+    const existing = convos.find(c => normP(c.phone) === k || (c.real_phone && normP(c.real_phone) === k));
+    if (existing) {
+      if ((Number(existing.last_message_at || 0) >= Number(entry.convo.last_message_at || 0))) {
+        recentWsConvos.delete(k);
+      }
+    } else {
+      convos = [entry.convo, ...convos];
+    }
+  }
   cachedConvos = convos;
-  try { sessionStorage.setItem('rms_ai_convos_cache', JSON.stringify(convos.slice(0, 60))); } catch (_) {}
+  try { sessionStorage.setItem('rms_ai_convos_cache', JSON.stringify(convos.slice(0, 60))); } catch (_) { }
 
   // Extract active staged/pending bills for WhatsApp Hub
   const pendingBills = [];
@@ -2838,15 +3039,45 @@ async function loadConversations() {
   }
   cachedPendingBills = pendingBills;
 
-  // Update Sidebar Tab Count Badges
+  // Update Sidebar Tab Count Badges & Global Nav Unread Badge
+  const totalUnread = convos.reduce((sum, c) => sum + (Number(c?.unread_count) || 0), 0);
+  if (typeof window.rmsUpdateAiNavUnreadBadge === 'function') {
+    window.rmsUpdateAiNavUnreadBadge(totalUnread);
+  }
   const chatsBadge = document.getElementById('wa-chats-count-badge');
-  if (chatsBadge) chatsBadge.textContent = String(convos.length);
+  if (chatsBadge) {
+    chatsBadge.textContent = totalUnread > 0 ? `${totalUnread} unread` : String(convos.length);
+    chatsBadge.style.background = totalUnread > 0 ? 'rgba(0,0,0,0.28)' : 'var(--wa-tab-badge-active-bg, rgba(0,0,0,0.25))';
+  }
   const billsBadge = document.getElementById('wa-bills-count-badge');
   if (billsBadge) billsBadge.textContent = String(pendingBills.length);
   const pulseDot = document.getElementById('wa-bills-pulse-dot');
   const hasUrgentBill = pendingBills.some(b => b.orderStage === 'PAYMENT_SUBMITTED' || b.orderStage === 'AWAITING_CHARGES');
   if (pulseDot) pulseDot.style.display = hasUrgentBill ? 'block' : 'none';
   updateWaBillFilterCounts(pendingBills);
+
+  // Check if user tapped a WhatsApp notification or Call banner to jump straight to a chat
+  let pendingJumpPhone = '';
+  try {
+    pendingJumpPhone = sessionStorage.getItem('rms_wa_open_phone') || '';
+    if (pendingJumpPhone) sessionStorage.removeItem('rms_wa_open_phone');
+  } catch (_) { }
+  if (pendingJumpPhone && convos.length > 0) {
+    const cleanTarget = pendingJumpPhone.replace(/[^\d]/g, '');
+    const match = convos.find(c =>
+      c.phone === pendingJumpPhone ||
+      (cleanTarget && (String(c.phone || '').replace(/[^\d]/g, '') === cleanTarget || String(c.real_phone || '').replace(/[^\d]/g, '') === cleanTarget))
+    );
+    if (match && match.phone) {
+      currentPhone = match.phone;
+      renderedChatPhone = null;
+      cachedMsgs = [];
+      resetTranscriptState();
+      resetInChatSearchState({ keepBarClosed: true });
+      resetActiveStagingUI();
+      setMobileChatOpen(true);
+    }
+  }
 
   // Update Header Bank Pill
   updateWaBankPill();
@@ -2970,12 +3201,27 @@ function renderConversationList(convos) {
     const phoneBadge = hasBoth
       ? `<span style="color:var(--wa-accent, #00a884);font-size:11.5px;font-weight:600;background:rgba(0,168,132,0.12);padding:1px 6px;border-radius:4px;flex-shrink:0;">${escapeHtml(ident.number)}</span>`
       : '';
+    const formatPreviewSnippet = (raw) => {
+      const txt = String(raw || '').trim();
+      if (!txt) return 'No messages yet';
+      if (txt === '[Payment Receipt Screenshot]') return '🧾 Payment receipt uploaded';
+      if (txt === '[Photo]' || txt === '[Image]') return '📷 Photo';
+      if (txt === '[Voice Note]' || txt === '[Audio]') return '🎤 Voice message';
+      if (txt === '[Document]') return '📄 Document';
+      if (txt === '[Video]') return '🎥 Video';
+      return txt;
+    };
     const serverHit = q ? waChatsServerSearchResults.get(c.phone) : null;
     const lastTextLower = (c.last_message_text || '').toLowerCase();
     const showMatchSnippet = serverHit && serverHit.text && !lastTextLower.includes(q);
+    const unreadCount = Math.max(0, Number(c.unread_count || 0));
+    const hasUnread = unreadCount > 0;
+    const outCheckHtml = (!showMatchSnippet && c.last_message_is_from_me && !hasUnread && c.last_message_text)
+      ? '<span class="material-symbols-outlined" style="font-size:14px;color:var(--wa-info, #53bdeb);vertical-align:middle;margin-right:3px;">done_all</span>'
+      : '';
     const subText = showMatchSnippet
       ? `<span style="color:var(--wa-accent, #00a884);font-weight:700;">Match:</span> ${escapeHtml(serverHit.text)}`
-      : escapeHtml(c.last_message_text || '');
+      : `${outCheckHtml}${escapeHtml(formatPreviewSnippet(c.last_message_text))}`;
     const needsStaff = !!c.needs_handover;
     const isActive = c.phone === currentPhone;
 
@@ -3030,6 +3276,9 @@ function renderConversationList(convos) {
       : '';
 
     const lastTimeLabel = formatChatListTime(c.last_message_at);
+    const unreadPillHtml = hasUnread
+      ? `<span class="ai-convo-unread-badge" style="min-width:20px;height:20px;padding:0 6px;border-radius:999px;background:var(--wa-accent, #00a884);color:var(--wa-on-accent, #111b21);font-size:11px;font-weight:800;display:inline-flex;align-items:center;justify-content:center;line-height:1;flex-shrink:0;">${unreadCount > 99 ? '99+' : unreadCount}</span>`
+      : '';
     const stageBadge = (c.order_stage === 'AWAITING_CHARGES')
       ? '<span style="font-size:9.5px;font-weight:800;padding:2px 5px;border-radius:4px;background:rgba(245,158,11,0.25);color:var(--wa-amber, #F59E0B);">ADD CHARGES</span>'
       : (c.order_stage === 'AWAITING_PAYMENT')
@@ -3040,22 +3289,23 @@ function renderConversationList(convos) {
     const modeBadge = `<span style="font-size:10px;font-weight:800;padding:2px 6px;border-radius:4px;flex-shrink:0;background:${c.handling_state === 'AI_HANDLING' ? 'rgba(0,168,132,0.18)' : 'rgba(245,158,11,0.18)'};color:${c.handling_state === 'AI_HANDLING' ? 'var(--wa-accent, #00a884)' : 'var(--wa-amber, #F59E0B)'};">${c.handling_state === 'AI_HANDLING' ? 'AI' : 'STAFF'}</span>`;
 
     return `
-    <div class="ai-convo-item ${isActive ? 'active' : ''} ${needsStaff ? 'needs-handover' : ''}"
+    <div class="ai-convo-item ${isActive ? 'active' : ''} ${needsStaff ? 'needs-handover' : ''} ${hasUnread ? 'has-unread' : ''}"
          data-phone="${escapeHtml(c.phone)}" style="${rowStyle}">
       ${avatar}
       <div style="flex:1;min-width:0;">
         <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:3px;gap:8px;">
           <div style="display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden;flex:1;">
-            <span style="color:var(--wa-text, #e9edef);font-weight:600;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${namePart}</span>
+            <span style="color:var(--wa-text, #e9edef);font-weight:${hasUnread ? '700' : '600'};font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${namePart}</span>
             ${phoneBadge}
           </div>
-          ${lastTimeLabel ? `<span class="ai-convo-time" style="font-size:11.5px;font-weight:500;color:${needsStaff ? 'var(--wa-amber, #F59E0B)' : 'var(--wa-text-2, #8696a0)'};white-space:nowrap;flex-shrink:0;">${escapeHtml(lastTimeLabel)}</span>` : ''}
+          ${lastTimeLabel ? `<span class="ai-convo-time" style="font-size:11.5px;font-weight:${hasUnread ? '700' : '500'};color:${hasUnread ? 'var(--wa-accent, #00a884)' : (needsStaff ? 'var(--wa-amber, #F59E0B)' : 'var(--wa-text-2, #8696a0)')};white-space:nowrap;flex-shrink:0;">${escapeHtml(lastTimeLabel)}</span>` : ''}
         </div>
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-          <div style="font-size:12.5px;color:var(--wa-text-2, #8696a0);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0;">
+          <div class="ai-convo-preview" style="font-size:12.5px;font-weight:${hasUnread ? '600' : '400'};color:${hasUnread ? 'var(--wa-text, #e9edef)' : 'var(--wa-text-2, #8696a0)'};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0;">
             ${subText}
           </div>
-          <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
+          <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
+            ${unreadPillHtml}
             ${stageBadge}
             ${modeBadge}
           </div>
@@ -3078,6 +3328,11 @@ function renderConversationList(convos) {
       el.classList.add('active');
       el.style.background = el.classList.contains('needs-handover') ? 'var(--wa-amber-bg-strong, #3a2f22)' : 'var(--wa-row-active, #2a3942)';
       const targetPhone = el.dataset.phone;
+      const clickedConvo = (cachedConvos || []).find(c => c.phone === targetPhone);
+      if (clickedConvo && Number(clickedConvo.unread_count || 0) > 0) {
+        el.classList.remove('has-unread');
+        el.querySelector('.ai-convo-unread-badge')?.remove();
+      }
       if (currentPhone !== targetPhone) {
         // A different chat has its own "unseen" set; keeping the old one would
         // highlight this conversation's history as if it had just arrived.
@@ -3173,20 +3428,21 @@ function renderPendingBillsList(bills) {
 
     let statusPill = '';
     let quickActionBtn = '';
+    const oidAttr = `data-order-id="${escapeHtml(b.orderId)}"`;
     if (b.orderStage === 'AWAITING_CHARGES') {
       statusPill = `<span style="font-size:10px; font-weight:800; padding:2px 6px; border-radius:4px; background:rgba(245,158,11,0.22); color:var(--wa-amber, #F59E0B);">⚠️ Needs Fee</span>`;
-      quickActionBtn = `<button type="button" class="btn-bill-action" data-action="fee" data-phone="${escapeHtml(b.phone)}" style="padding:4px 10px; font-size:11px; font-weight:700; border-radius:6px; background:var(--wa-amber, #F59E0B); color:var(--wa-on-accent, #111b21); border:none; cursor:pointer;">Set Fee &amp; Send</button>`;
+      quickActionBtn = `<button type="button" class="btn-bill-action" data-action="fee" ${oidAttr} data-phone="${escapeHtml(b.phone)}" style="padding:5px 11px; font-size:11px; font-weight:700; border-radius:7px; background:var(--wa-amber, #F59E0B); color:var(--wa-on-accent, #111b21); border:none; cursor:pointer;">Set Fee &amp; Send</button>`;
     } else if (b.orderStage === 'PAYMENT_SUBMITTED' || b.receiptUrl) {
       statusPill = `<span style="font-size:10px; font-weight:800; padding:2px 6px; border-radius:4px; background:rgba(0,168,132,0.22); color:var(--wa-accent, #00a884); display:inline-flex; align-items:center; gap:4px;"><span style="width:6px; height:6px; border-radius:50%; background:var(--wa-accent, #00a884); display:inline-block;"></span> Verify Receipt</span>`;
-      quickActionBtn = `<button type="button" class="btn-bill-action" data-action="verify" data-phone="${escapeHtml(b.phone)}" style="padding:4px 10px; font-size:11px; font-weight:700; border-radius:6px; background:var(--wa-accent, #00a884); color:var(--wa-on-accent, #111b21); border:none; cursor:pointer;">🔍 Verify Now</button>`;
+      quickActionBtn = `<button type="button" class="btn-bill-action" data-action="verify" ${oidAttr} data-phone="${escapeHtml(b.phone)}" style="padding:5px 11px; font-size:11px; font-weight:700; border-radius:7px; background:var(--wa-accent, #00a884); color:var(--wa-on-accent, #111b21); border:none; cursor:pointer;">Verify Now</button>`;
     } else if (b.orderStage === 'AWAITING_PAYMENT') {
       statusPill = `<span style="font-size:10px; font-weight:800; padding:2px 6px; border-radius:4px; background:rgba(59,130,246,0.2); color:var(--wa-blue-text, #60A5FA);">⏳ Awaiting Transfer</span>`;
-      quickActionBtn = `<button type="button" class="btn-bill-action" data-action="resend" data-phone="${escapeHtml(b.phone)}" style="padding:4px 10px; font-size:11px; font-weight:600; border-radius:6px; background:var(--wa-surface, #202c33); color:var(--wa-text, #e9edef); border:1px solid var(--wa-border, #3b4a54); cursor:pointer;">Resend Bill</button>`;
+      quickActionBtn = `<button type="button" class="btn-bill-action" data-action="resend" ${oidAttr} data-phone="${escapeHtml(b.phone)}" style="padding:5px 11px; font-size:11px; font-weight:700; border-radius:7px; background:var(--wa-surface, #202c33); color:var(--wa-text, #e9edef); border:none; cursor:pointer;">Confirm / Bill</button>`;
     } else if (b.orderStage === 'CONFIRMED') {
       statusPill = `<span style="font-size:10px; font-weight:800; padding:2px 6px; border-radius:4px; background:rgba(34,197,94,0.2); color:var(--wa-green-text, #4ade80);">🍳 Paid · In Kitchen</span>`;
       quickActionBtn = isDelivery
-        ? `<button type="button" class="btn-bill-action" data-action="rider" data-phone="${escapeHtml(b.phone)}" style="padding:4px 10px; font-size:11px; font-weight:700; border-radius:6px; background:var(--wa-accent, #00a884); color:var(--wa-on-accent, #111b21); border:none; cursor:pointer;">Rider / Dispatch</button>`
-        : `<button type="button" class="btn-bill-action" data-action="fulfill" data-order-id="${escapeHtml(b.orderId)}" data-phone="${escapeHtml(b.phone)}" style="padding:4px 10px; font-size:11px; font-weight:700; border-radius:6px; background:var(--wa-accent, #00a884); color:var(--wa-on-accent, #111b21); border:none; cursor:pointer;" title="Mark order as served/collected">✓ Mark Fulfilled</button>`;
+        ? `<button type="button" class="btn-bill-action" data-action="rider" ${oidAttr} data-phone="${escapeHtml(b.phone)}" style="padding:5px 11px; font-size:11px; font-weight:700; border-radius:7px; background:var(--wa-accent, #00a884); color:var(--wa-on-accent, #111b21); border:none; cursor:pointer;">Dispatch / Rider</button>`
+        : `<button type="button" class="btn-bill-action" data-action="fulfill" ${oidAttr} data-phone="${escapeHtml(b.phone)}" style="padding:5px 11px; font-size:11px; font-weight:700; border-radius:7px; background:var(--wa-accent, #00a884); color:var(--wa-on-accent, #111b21); border:none; cursor:pointer;" title="Mark order as served/collected">✓ Mark Fulfilled</button>`;
     }
 
     const itemsSummary = (staged.items || []).map(it => `${it.quantity}x ${it.name}`).join(', ') || 'Order items loading...';
@@ -3251,12 +3507,6 @@ function renderPendingBillsList(bills) {
       const orderId = btn.dataset.orderId;
 
       if (action === 'fulfill' && orderId) {
-        const ok = await showConfirm(
-          `Mark paid WhatsApp order #${orderId} as fulfilled / collected?`,
-          btn,
-          { okLabel: 'Mark Fulfilled', cancelLabel: 'Cancel' }
-        );
-        if (!ok) return;
         btn.disabled = true;
         btn.textContent = 'Completing...';
         try {
@@ -3275,6 +3525,8 @@ function renderPendingBillsList(bills) {
       }
 
       if (phone) {
+        const stepMap = { fee: 'bill', verify: 'payment', resend: 'payment', rider: 'dispatch' };
+        const desiredStep = stepMap[action] || null;
         if (currentPhone !== phone) {
           renderedChatPhone = null;
           cachedMsgs = [];
@@ -3283,14 +3535,15 @@ function renderPendingBillsList(bills) {
         }
         resetInChatSearchState({ keepBarClosed: true });
         currentPhone = phone;
-        // User explicitly clicked an action button ("Set Fee & Send", "Verify Now", etc.)
-        // for this specific customer & order, so open the panel inside that customer's chat only.
-        if (orderId) {
-          userOpenedStagingKeys.clear();
-          userOpenedStagingKeys.add(`${phone}:${orderId}`);
-        }
+        pendingAutoOpenOrderModal = { phone, orderId: orderId || '', step: desiredStep };
         setMobileChatOpen(true);
-        loadConversation(phone, false, { forceScrollBottom: true });
+        const alreadyLoaded = cachedConvos.find(c => c.phone === phone && c.staged_order);
+        if (alreadyLoaded) {
+          loadConversation(phone, false, { forceScrollBottom: true });
+        } else {
+          await loadConversations();
+          await loadConversation(phone, false, { forceScrollBottom: true });
+        }
         container.querySelectorAll('.wa-bill-card').forEach(c => {
           c.style.background = c.dataset.phone === phone ? 'var(--wa-surface, #202c33)' : 'var(--wa-card, #182229)';
           c.style.borderColor = c.dataset.phone === phone ? 'var(--wa-accent, #00a884)' : 'var(--wa-border-soft, #2a3942)';
@@ -3537,19 +3790,60 @@ async function loadConversation(phone, silent = false, options = {}) {
     return;
   }
   const msgs = rawMsgs || [];
+  const pKey = String(targetPhone || '').replace(/[^\d]/g, '');
+  const recentList = recentWsMsgsByPhone.get(pKey);
+  if (Array.isArray(recentList) && recentList.length > 0) {
+    const nowMsgMs = Date.now();
+    const stillPending = [];
+    for (const entry of recentList) {
+      if (!entry || !entry.msg || entry.expiresAt <= nowMsgMs) continue;
+      if (msgs.some(m => String(m.id || '') === String(entry.msg.id || ''))) continue;
+      stillPending.push(entry);
+      msgs.push(entry.msg);
+    }
+    if (stillPending.length > 0) {
+      recentWsMsgsByPhone.set(pKey, stillPending);
+    } else {
+      recentWsMsgsByPhone.delete(pKey);
+    }
+  }
   const convos = rawConvos || [];
   cachedConvos = convos;
   const convo = convos.find(c => c.phone === targetPhone);
+  const openingUnreadCount = (!silent && convo) ? Math.max(0, Number(convo.unread_count || 0)) : 0;
 
-  // Someone is looking at this chat, so the guest's message gets its blue tick.
-  // Sorted rather than taking the last element because the transcript's order
-  // is not something to rely on, and deduplicated by message id inside the store
-  // so this screen's polling does not resend a receipt.
+  let unreadAnchorMsgId = '';
+  if (openingUnreadCount > 0) {
+    const guestMsgs = msgs
+      .filter(m => !m.is_from_me && m.id)
+      .sort((a, b) => (a.timestamp - b.timestamp));
+    if (guestMsgs.length > 0) {
+      const anchorIdx = Math.max(0, guestMsgs.length - openingUnreadCount);
+      unreadAnchorMsgId = String(guestMsgs[anchorIdx].id || '');
+    }
+  }
+
+  // Someone is looking at this chat, so clear unread count immediately in the
+  // UI and persist the read receipt + unread reset to backend.
   const newestFromGuest = msgs
     .filter(m => !m.is_from_me)
     .sort((a, b) => (a.timestamp - b.timestamp))
     .pop();
-  if (newestFromGuest) {
+  if (convo && Number(convo.unread_count || 0) > 0) {
+    convo.unread_count = 0;
+    const cachedRow = (cachedConvos || []).find(c => c.phone === targetPhone);
+    if (cachedRow) cachedRow.unread_count = 0;
+    const unreadSum = (cachedConvos || []).reduce((sum, c) => sum + (Number(c?.unread_count) || 0), 0);
+    if (typeof window.rmsUpdateAiNavUnreadBadge === 'function') {
+      window.rmsUpdateAiNavUnreadBadge(unreadSum);
+    }
+    const cBadge = document.getElementById('wa-chats-count-badge');
+    if (cBadge) cBadge.textContent = unreadSum > 0 ? `${unreadSum} unread` : String((cachedConvos || []).length);
+    if (waActiveSidebarTab === 'chats') {
+      renderConversationList(cachedConvos);
+    }
+    aiStore.markConversationRead(phone, newestFromGuest?.id || 'clear', true);
+  } else if (newestFromGuest) {
     aiStore.markConversationRead(phone, newestFromGuest.id);
   }
 
@@ -3644,12 +3938,21 @@ async function loadConversation(phone, silent = false, options = {}) {
   lastRenderedMsgsSig = nextSig;
   cachedMsgs = msgs;
 
+  if (!wasScrolledToBottom && incoming.length > 0 && silent) {
+    const incomingGuestCount = msgs.filter(m => !m.is_from_me && incoming.includes(String(m.id || ''))).length;
+    pendingScrollUnreadCount += incomingGuestCount > 0 ? incomingGuestCount : incoming.length;
+  } else if (wasScrolledToBottom || options.forceScrollBottom) {
+    pendingScrollUnreadCount = 0;
+  }
+
   renderMessagesDOM({
     listEl,
     phone,
     msgs,
     isFirstPaint,
     incoming,
+    unreadCount: openingUnreadCount,
+    unreadAnchorMsgId,
     wasScrolledToBottom,
     scrollBefore,
     silent,
@@ -3682,6 +3985,8 @@ function renderMessagesDOM({
   msgs,
   isFirstPaint = false,
   incoming = [],
+  unreadCount = 0,
+  unreadAnchorMsgId = '',
   wasScrolledToBottom = true,
   scrollBefore = 0,
   silent = false,
@@ -3743,9 +4048,11 @@ function renderMessagesDOM({
     '</div>'
   );
 
-  // Build message list with WhatsApp-style date separators between days.
+  // Build message list with WhatsApp-style date separators between days
+  // and centered "N UNREAD MESSAGES" banner when opening an unread thread.
   const msgById = new Map(msgs.map(x => [String(x.id || ''), x]));
   let lastDayKey = null;
+  let unreadBannerRendered = false;
   const hitCounter = { count: 0 };
   const msgParts = [];
   for (const m of msgs) {
@@ -3755,6 +4062,16 @@ function renderMessagesDOM({
         msgParts.push(dateSeparatorHTML(fmtDayLabel(m.timestamp)));
         lastDayKey = dayKey;
       }
+    }
+    if (!unreadBannerRendered && unreadCount > 0 && unreadAnchorMsgId && String(m.id || '') === unreadAnchorMsgId) {
+      unreadBannerRendered = true;
+      msgParts.push(
+        '<div class="ai-unread-divider" style="display:flex;align-items:center;justify-content:center;padding:8px 0;margin:4px 0;pointer-events:none;user-select:none;">' +
+        '<span style="background:var(--wa-surface, #202c33);color:var(--wa-accent, #00a884);font-size:11px;font-weight:800;letter-spacing:0.06em;text-transform:uppercase;padding:5px 14px;border-radius:999px;box-shadow:var(--wa-pill-shadow, 0 1px 2px rgba(0,0,0,0.25));">' +
+        unreadCount + ' UNREAD MESSAGE' + (unreadCount > 1 ? 'S' : '') +
+        '</span>' +
+        '</div>'
+      );
     }
     const mine = !!m.is_from_me;
     const isDeleted = !!m.deleted_for_everyone;
@@ -3858,7 +4175,7 @@ function renderMessagesDOM({
             reactionsHtml = '<div class="ai-msg-reactions" style="display:flex;gap:4px;flex-wrap:wrap;margin-top:-4px;margin-bottom:2px;align-self:' + (mine ? 'flex-end' : 'flex-start') + ';z-index:2;">' + pills + '</div>';
           }
         }
-      } catch (_) {}
+      } catch (_) { }
     }
 
     const starBadge = m.is_starred && !isDeleted ? '<span class="material-symbols-outlined" style="font-size:12px;color:#FFB703;" title="Starred">star</span>' : '';
@@ -4001,7 +4318,7 @@ function renderMessagesDOM({
         if (!pointerActive || swiping) return;
         suppressNextBubbleClick = true;
         if (typeof navigator.vibrate === 'function') {
-          try { navigator.vibrate(20); } catch (_) {}
+          try { navigator.vibrate(20); } catch (_) { }
         }
         openMessageContextMenu(phone, m, bubble, bubble.getBoundingClientRect());
       }, isTouchEvent ? 400 : 520);
@@ -4042,7 +4359,7 @@ function renderMessagesDOM({
       if (swiping && dx >= 44 && !m.deleted_for_everyone) {
         suppressNextBubbleClick = true;
         if (typeof navigator.vibrate === 'function') {
-          try { navigator.vibrate(15); } catch (_) {}
+          try { navigator.vibrate(15); } catch (_) { }
         }
         setReplyPreview(m);
       }
@@ -4128,6 +4445,7 @@ let activeStagedItemsSig = null;
 let deliveryPresetAutoAppliedKey = null;
 let isEditingDeliveryAddress = false;
 let activeDeliveryAddressOrder = null;
+let pendingAutoOpenOrderModal = null;
 
 function getStagingOrderKey(convo) {
   if (!convo || !convo.phone) return '';
@@ -4182,34 +4500,46 @@ function renderCollapsedStagingBar(panel, convo, deliveryConfirmed) {
   }
   const staged = convo.staged_order || {};
   const total = Number(staged.total || 0);
-  const ident = conversationIdentity(convo);
-  const customerName = ident?.name || ident?.title || convo.phone || 'Customer';
   const orderId = staged.order_id || convo.staged_order_id || '';
   const stage = String(convo.order_stage || '').toUpperCase();
+  const delivery = isDeliveryStaged(staged);
+  const typeLabel = delivery
+    ? 'Delivery'
+    : (String(staged.order_type || '').toUpperCase() === 'WALK_IN' ? 'Pickup' : (sanitizeOrderDeliveryLabel(staged.table_label || 'Dine-in', convo) || 'Dine-in'));
 
   let meta;
   if (deliveryConfirmed) {
     const st = String(staged.status || 'PENDING').toUpperCase();
-    const label = st === 'FULFILLED' ? 'Delivered' : (st === 'PROCESSING' ? 'Preparing' : 'Awaiting dispatch');
-    meta = { icon: 'delivery_dining', color: 'var(--wa-accent, #00a884)', bg: 'rgba(0,168,132,0.10)', title: `Delivery Paid • ${label}`, btn: 'Open Dispatch' };
+    const label = st === 'FULFILLED' ? 'Delivered' : (st === 'PROCESSING' ? 'Preparing' : 'Ready for dispatch');
+    meta = { icon: 'delivery_dining', color: 'var(--wa-accent, #00a884)', bg: 'rgba(0,168,132,0.11)', title: `Paid · ${label}`, btn: st === 'FULFILLED' ? 'View Order' : 'Dispatch / Rider' };
   } else if (stage === 'PAYMENT_SUBMITTED') {
-    meta = { icon: 'receipt', color: 'var(--wa-accent, #00a884)', bg: 'rgba(0,168,132,0.12)', title: `Receipt to Verify • ${formatCurrency(total)}`, btn: 'Verify Receipt' };
+    meta = { icon: 'verified', color: 'var(--wa-accent, #00a884)', bg: 'rgba(0,168,132,0.14)', title: 'Receipt Uploaded', btn: 'Verify Receipt' };
   } else if (stage === 'AWAITING_PAYMENT') {
-    meta = { icon: 'hourglass_top', color: 'var(--wa-info, #53bdeb)', bg: 'rgba(83,189,235,0.10)', title: `Bill Sent • Awaiting Payment (${formatCurrency(total)})`, btn: 'Open Payment' };
+    meta = { icon: 'hourglass_top', color: 'var(--wa-info, #53bdeb)', bg: 'rgba(83,189,235,0.11)', title: 'Bill Sent · Awaiting Transfer', btn: 'Payment & Bill' };
   } else {
-    meta = { icon: 'receipt_long', color: 'var(--wa-amber, #F59E0B)', bg: 'rgba(245,158,11,0.12)', title: `Order #${orderId} • Ready to Send Bill`, btn: 'Open Bill Panel' };
+    meta = { icon: 'receipt_long', color: 'var(--wa-amber, #F59E0B)', bg: 'rgba(245,158,11,0.12)', title: 'Ready to Review & Send Bill', btn: 'Review & Send Bill' };
   }
 
   panel.dataset.view = 'collapsed';
   panel.innerHTML = `
-    <div id="ai-chat-collapsed-bar" data-phone="${escapeHtml(convo.phone)}" data-order-id="${escapeHtml(orderId)}" style="padding:8px 14px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;background:${meta.bg};cursor:pointer;">
-      <div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1;">
-        <span class="material-symbols-outlined" style="color:${meta.color};font-size:19px;flex-shrink:0;">${meta.icon}</span>
-        <span style="font-size:12.5px;color:var(--wa-text, #e9edef);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(customerName)} • ${escapeHtml(meta.title)}</span>
+    <div id="ai-chat-collapsed-bar" data-phone="${escapeHtml(convo.phone)}" data-order-id="${escapeHtml(orderId)}" style="padding:10px 16px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;background:${meta.bg};cursor:pointer;transition:filter 0.15s;">
+      <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
+        <div style="width:32px;height:32px;border-radius:10px;background:var(--wa-surface, #202c33);color:${meta.color};display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+          <span class="material-symbols-outlined" style="font-size:19px;">${meta.icon}</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap;">
+          <strong style="font-size:13px;color:var(--wa-text, #e9edef);">#${escapeHtml(orderId || 'ORDER')}</strong>
+          <span style="font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:var(--wa-surface, #202c33);color:var(--wa-text-2, #8696a0);">${escapeHtml(typeLabel)}</span>
+          <span style="font-size:12.5px;color:var(--wa-text, #e9edef);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(meta.title)}</span>
+        </div>
       </div>
-      <button type="button" id="btn-open-staging-panel" style="background:var(--wa-surface, #202c33);border:1px solid ${meta.color};color:${meta.color};font-size:11.5px;font-weight:700;padding:4px 10px;border-radius:6px;display:inline-flex;align-items:center;gap:4px;cursor:pointer;white-space:nowrap;flex-shrink:0;">
-        <span class="material-symbols-outlined" style="font-size:15px;">expand_less</span> ${escapeHtml(meta.btn)}
-      </button>
+      <div style="display:flex;align-items:center;gap:10px;flex-shrink:0;">
+        <strong style="font-size:14px;color:${meta.color};font-variant-numeric:tabular-nums;">${formatCurrency(total)}</strong>
+        <button type="button" id="btn-open-staging-panel" style="background:${meta.color};border:none;color:var(--wa-on-accent, #111b21);font-size:12px;font-weight:800;padding:7px 14px;border-radius:9px;display:inline-flex;align-items:center;gap:5px;cursor:pointer;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,0.18);">
+          <span>${escapeHtml(meta.btn)}</span>
+          <span class="material-symbols-outlined" style="font-size:16px;">open_in_new</span>
+        </button>
+      </div>
     </div>
   `;
 
@@ -4217,10 +4547,7 @@ function renderCollapsedStagingBar(panel, convo, deliveryConfirmed) {
   if (openTrigger) {
     openTrigger.addEventListener('click', () => {
       if (!currentPhone || currentPhone !== convo.phone || panel.dataset.phone !== convo.phone) return;
-      setStagingPanelOpened(convo, true);
-      panel.dataset.view = '';
-      panel.dataset.collapsedSig = '';
-      renderStagingPanel(convo);
+      openOrderWorkflowModal(convo);
     });
   }
 }
@@ -4229,6 +4556,14 @@ function isDeliveryStaged(staged) {
   if (!staged) return false;
   return String(staged.order_type || '').toUpperCase() === 'DELIVERY' ||
     String(staged.table_label || '').toLowerCase().startsWith('delivery:');
+}
+
+function isPickupStaged(staged) {
+  if (!staged || isDeliveryStaged(staged)) return false;
+  const oType = String(staged.order_type || '').toUpperCase();
+  const label = String(staged.table_label || staged.table || '').toLowerCase();
+  const notes = String(staged.server_notes || '').toLowerCase();
+  return oType === 'WALK_IN' || /pick[\s-]?up/.test(label) || notes.includes('pickup');
 }
 
 function sanitizeOrderDeliveryLabel(rawLabel, convo = null) {
@@ -4343,14 +4678,14 @@ function renderDeliveryAddressSection(staged, delivery, convo = null) {
             <input id="ai-delivery-name-input" type="text" value="${escapeHtml(parts.customerName || ident.name || '')}" placeholder="e.g. Chinedu Okafor" style="height:32px;background:var(--wa-surface-2, #2a3942);border:1px solid var(--wa-border, #3b4a54);border-radius:6px;padding:0 10px;color:var(--wa-text, #e9edef);font-size:12px;outline:none;" />
           </div>
           <div style="display:flex;flex-direction:column;gap:4px;">
-            <div style="font-size:11.5px;color:var(--wa-text-2, #8696a0);font-weight:600;">Phone number (for rider)</div>
-            <input id="ai-delivery-phone-input" type="text" value="${escapeHtml(prefillPhone)}" placeholder="e.g. 08031234567" style="height:32px;background:var(--wa-surface-2, #2a3942);border:1px solid var(--wa-border, #3b4a54);border-radius:6px;padding:0 10px;color:var(--wa-text, #e9edef);font-size:12px;outline:none;" />
-          </div>
-        </div>
-        <div style="font-size:11.5px;color:var(--wa-text-2, #8696a0);font-weight:600;">Delivery address (house/plot no, street, area)</div>
-        <input id="ai-delivery-address-input" type="text" value="${escapeHtml(parts.base)}" placeholder="e.g. 12B Admiralty Way, Lekki Phase 1" style="height:32px;background:var(--wa-surface-2, #2a3942);border:1px solid var(--wa-border, #3b4a54);border-radius:6px;padding:0 10px;color:var(--wa-text, #e9edef);font-size:12px;outline:none;" />
-        <div style="font-size:11.5px;color:var(--wa-text-2, #8696a0);font-weight:600;">Nearest landmark / delivery note</div>
-        <input id="ai-delivery-landmark-input" type="text" value="${escapeHtml(parts.landmark)}" placeholder="e.g. Beside GTBank" style="height:32px;background:var(--wa-surface-2, #2a3942);border:1px solid var(--wa-border, #3b4a54);border-radius:6px;padding:0 10px;color:var(--wa-text, #e9edef);font-size:12px;outline:none;" />
+        <div style="font-size:11.5px;color:var(--wa-text-2, #8696a0);font-weight:600;">Active call line (or WhatsApp)</div>
+        <input id="ai-delivery-phone-input" type="text" value="${escapeHtml(parts.customerPhone || prefillPhone)}" placeholder="e.g. 08031234567 or WhatsApp" style="height:32px;background:var(--wa-surface-2, #2a3942);border:1px solid var(--wa-border, #3b4a54);border-radius:6px;padding:0 10px;color:var(--wa-text, #e9edef);font-size:12px;outline:none;" />
+      </div>
+    </div>
+    <div style="font-size:11.5px;color:var(--wa-text-2, #8696a0);font-weight:600;">Delivery address (number &amp; street name)</div>
+    <input id="ai-delivery-address-input" type="text" value="${escapeHtml(parts.base)}" placeholder="e.g. 12B Admiralty Way" style="height:32px;background:var(--wa-surface-2, #2a3942);border:1px solid var(--wa-border, #3b4a54);border-radius:6px;padding:0 10px;color:var(--wa-text, #e9edef);font-size:12px;outline:none;" />
+    <div style="font-size:11.5px;color:var(--wa-text-2, #8696a0);font-weight:600;">Nearest landmark / note (optional)</div>
+    <input id="ai-delivery-landmark-input" type="text" value="${escapeHtml(parts.landmark)}" placeholder="Optional (e.g. Beside GTBank)" style="height:32px;background:var(--wa-surface-2, #2a3942);border:1px solid var(--wa-border, #3b4a54);border-radius:6px;padding:0 10px;color:var(--wa-text, #e9edef);font-size:12px;outline:none;" />
         <div style="display:flex;gap:8px;justify-content:flex-end;">
           <button type="button" id="ai-cancel-delivery-address" style="height:30px;padding:0 10px;background:var(--wa-surface, #202c33);border:1px solid var(--wa-border, #3b4a54);border-radius:6px;color:var(--wa-text-2, #8696a0);font-size:11.5px;font-weight:600;cursor:pointer;">Cancel</button>
           <button type="button" id="ai-save-delivery-address" style="height:30px;padding:0 12px;background:var(--wa-accent, #00a884);border:none;border-radius:6px;color:var(--wa-on-accent, #111b21);font-size:11.5px;font-weight:700;cursor:pointer;">Save Details</button>
@@ -4403,12 +4738,10 @@ function bindDeliveryAddressEditor(panel, convo, staged) {
       const customerPhone = (phoneEl?.value || '').trim();
       const address = (addressEl?.value || '').trim();
       const landmark = (landmarkEl?.value || '').trim();
-      if (address.split(/\s+/).filter(Boolean).length < 3) {
-        showToast('Enter the full address: house/plot number, street and area.', 'warning');
-        return;
-      }
-      if (!landmark) {
-        showToast('Add the nearest landmark so the rider can find the address.', 'warning');
+      const addressWords = address.split(/\s+/).filter(Boolean).length;
+      const hasNumberAndStreet = /\d/.test(address) && addressWords >= 2;
+      if (addressWords < 3 && !hasNumberAndStreet) {
+        showToast('Enter delivery address (number and street name).', 'warning');
         return;
       }
 
@@ -4450,6 +4783,50 @@ function bindDeliveryAddressEditor(panel, convo, staged) {
   }
 }
 
+function formatShortPhoneForBill(raw) {
+  const s = String(raw || '').trim();
+  if (!s || /^whatsapp$/i.test(s)) return s;
+  const digits = s.replace(/\D/g, '');
+  if (s.startsWith('+') && digits.length >= 7) return '+' + digits;
+  if (digits.startsWith('234') && digits.length === 13) return '+' + digits;
+  return digits.length >= 7 ? digits : s;
+}
+
+function shortBillChargeLabel(ch) {
+  const type = String(ch?.type || 'fixed').toLowerCase();
+  if (type === 'percent' || type === 'percentage') {
+    return `${ch.name} (${Number(ch.amount || 0)}%)`;
+  }
+  const trimmed = String(ch?.name || '').trim();
+  const low = trimmed.toLowerCase();
+  if (low === 'delivery fee') return 'Delivery';
+  if (low === 'takeaway pack' || low === 'take-away pack' || low === 'takeout pack') return 'Pack';
+  return trimmed;
+}
+
+function formatShortDeliveryBillLocation(rawAddr, fallbackPhone) {
+  const parts = splitDeliveryAddress(rawAddr);
+  let street = String(parts.base || rawAddr || '').trim();
+  if (parts.landmark && !street.toLowerCase().includes(parts.landmark.toLowerCase())) {
+    street = street ? `${street}, ${parts.landmark}` : parts.landmark;
+  }
+  let phone = formatShortPhoneForBill(parts.customerPhone || '');
+  if (!phone || /^whatsapp$/i.test(phone)) {
+    const fb = formatShortPhoneForBill(fallbackPhone || '');
+    if (fb) phone = fb;
+  }
+  if (phone && !/^whatsapp$/i.test(phone)) {
+    return `📍 ${street} | ${phone}`;
+  }
+  if (parts.customerName && /^whatsapp$/i.test(phone)) {
+    return `📍 ${street} | ${parts.customerName} (WhatsApp)`;
+  }
+  if (parts.customerName) {
+    return `📍 ${street} | ${parts.customerName}`;
+  }
+  return `📍 ${street || 'To be confirmed'}`;
+}
+
 function buildLocalBillText(convo, charges = [], customItems = null) {
   const staged = convo.staged_order || {};
   const items = (customItems && customItems.length > 0) ? customItems : (staged.items || []);
@@ -4461,46 +4838,53 @@ function buildLocalBillText(convo, charges = [], customItems = null) {
   const extraTotal = charges.reduce((s, c) => s + extraChargeValue(c, subtotal), 0);
   const total = subtotal + tax + extraTotal;
   const delivery = isDeliveryStaged(staged);
+  const pickup = isPickupStaged(staged);
   const address = deliveryAddressForStaged(staged, convo);
+  const ident = conversationIdentity(convo || {});
+  const venueAddr = String((settingsStore?.getAll?.() || {})?.address || (settingsStore?.getAll?.() || {})?.global?.address || '').trim();
 
-  let text = `*UJ KITCHEN AND BAR - ORDER BILL*\n`;
-  text += `--------------------------------\n`;
+  let text = `*UJ KITCHEN AND BAR - ORDER BILL*\n\n`;
   if (delivery) {
-    text += `Order: #${staged.order_id || ''}\n`;
-    text += `Delivery Address: ${address || 'To be confirmed'}\n`;
+    text += `${formatShortDeliveryBillLocation(address, ident.number || '')}\n\n`;
+  } else if (pickup) {
+    text += venueAddr
+      ? `🛍️ Pickup (In-Restaurant) — ${venueAddr}\n\n`
+      : `🛍️ Pickup (In-Restaurant)\n\n`;
   } else {
-    text += `Order: #${staged.order_id || ''} (${sanitizeOrderDeliveryLabel(staged.table_label || staged.table || staged.order_type || 'On-site', convo)})\n`;
+    const lbl = sanitizeOrderDeliveryLabel(staged.table_label || staged.table || staged.order_type || 'On-site', convo);
+    text += `🍽️ ${lbl || `Order #${staged.order_id || ''}`}\n\n`;
   }
-  text += `--------------------------------\n`;
-  text += `Items Ordered:\n`;
   items.forEach(it => {
     const price = Number(it.unit_price || it.price || 0);
     const qty = Number(it.quantity || 1);
-    text += `• ${qty}x ${it.name} - ${formatCurrency(price * qty)}\n`;
+    text += `- ${qty}x ${it.name} - ${formatCurrency(price * qty)}\n`;
   });
-  text += `--------------------------------\n`;
-  text += `Subtotal: ${formatCurrency(subtotal)}\n`;
+  text += `\nSubtotal: ${formatCurrency(subtotal)}\n`;
   if (tax > 0) {
     text += `Tax (${Math.round(taxRate * 100)}%): ${formatCurrency(tax)}\n`;
   }
   charges.forEach(ch => {
-    text += `${extraChargeLabel(ch)}: ${formatCurrency(extraChargeValue(ch, subtotal))}\n`;
+    text += `${shortBillChargeLabel(ch)}: ${formatCurrency(extraChargeValue(ch, subtotal))}\n`;
   });
-  text += `--------------------------------\n`;
-  text += `*TOTAL AMOUNT TO PAY: ${formatCurrency(total)}*\n`;
-  text += `--------------------------------\n\n`;
+  text += `.................................\n`;
+  text += `*TOTAL: ${formatCurrency(total)}*\n`;
+  text += `.................................\n`;
   const { bankName, accountName, accountNumber } = resolveEffectiveWhatsAppBank();
   if (accountNumber) {
-    text += `*BANK PAYMENT DETAILS:*\n`;
-    if (bankName) text += `Bank: ${bankName}\n`;
-    if (accountName) text += `Account name: ${accountName}\n`;
-    text += `Account number: ${accountNumber}\n\n`;
-  }
-  text += `📸 *Please make a bank transfer of ${formatCurrency(total)} and reply with your payment receipt screenshot here.*\n\n`;
-  if (delivery) {
-    text += `_Your order will not be prepared or dispatched until your bank transfer is confirmed. Cash on delivery is not available._`;
+    const payParts = [];
+    if (bankName) payParts.push(bankName);
+    if (accountName) payParts.push(accountName);
+    payParts.push(`*${accountNumber}*`);
+    text += `*Pay:* ${payParts.join(' - ')}\n\n`;
   } else {
-    text += `_Your order will not be sent to the kitchen until your bank transfer is confirmed. Cash and ATM card payments are not accepted for WhatsApp orders._`;
+    text += `\n`;
+  }
+  if (delivery) {
+    text += `📸 *Reply with your receipt screenshot of ${formatCurrency(total)} here.* No cash on delivery.`;
+  } else if (pickup) {
+    text += `📸 *Reply with your receipt screenshot of ${formatCurrency(total)} here.* Full payment required before prep.`;
+  } else {
+    text += `📸 *Reply with your receipt screenshot of ${formatCurrency(total)} here.*`;
   }
   return text;
 }
@@ -4562,58 +4946,25 @@ function renderStagingPanel(convo) {
     panel.dataset.phone === convo.phone &&
     panel.dataset.orderId === (convo.staged_order_id || '');
 
-  // Keep payment / billing modal collapsed inside this customer's chat until explicitly opened by the user.
-  if (!isStagingPanelOpened(convo)) {
-    isEditingCharges = false;
-    isEditingDeliveryAddress = false;
-    const ident = conversationIdentity(convo);
-    const collapsedSig = `${convo.order_stage}|${stagedStatus}|${staged.total || 0}|${ident?.title || ''}`;
-    if (samePanelTarget && panel.dataset.view === 'collapsed' && panel.dataset.collapsedSig === collapsedSig) {
-      return;
-    }
+  // Always keep the docked bar sleek inside the chat pane so messages remain
+  // legible; detailed billing, verification, and dispatch live in the centered
+  // Order Workflow Modal (triggered in 1 click from the bar or Pending Bills).
+  isEditingCharges = false;
+  isEditingDeliveryAddress = false;
+  const ident = conversationIdentity(convo);
+  const collapsedSig = `${convo.order_stage}|${stagedStatus}|${staged.total || 0}|${convo.receipt_url || ''}|${staged.server_notes || ''}|${ident?.title || ''}`;
+  if (!samePanelTarget || panel.dataset.view !== 'collapsed' || panel.dataset.collapsedSig !== collapsedSig) {
     panel.dataset.collapsedSig = collapsedSig;
     renderCollapsedStagingBar(panel, convo, deliveryConfirmed);
-    return;
   }
 
-  panel.dataset.collapsedSig = '';
-
-  if (deliveryConfirmed) {
-    // The notes carry the rider, so they are part of the identity of this
-    // view: sending rider details must redraw the panel, not be swallowed by
-    // the early return that keeps staff from losing their place.
-    const deliveryViewKey = `${convo.phone}|${staged.order_id || ''}|${staged.server_notes || ''}`;
-    if (samePanelTarget &&
-      panel.dataset.view === 'delivery_confirmed' &&
-      activeDeliveryAddressOrder === deliveryViewKey) {
-      return;
-    }
-    panel.dataset.view = 'delivery_confirmed';
-    activeDeliveryAddressOrder = deliveryViewKey;
-    renderDeliveryConfirmedView(panel, convo);
-    return;
-  }
-
-  if (convo.order_stage === 'PAYMENT_SUBMITTED') {
-    if (samePanelTarget && panel.dataset.view === 'payment_submitted' && isEditingDeliveryAddress) {
-      return;
-    }
-    isEditingCharges = false;
-    panel.dataset.view = 'payment_submitted';
-    renderPaymentSubmittedView(panel, convo);
-  } else if (isEditingCharges || convo.order_stage === 'AWAITING_CHARGES') {
-    // If the editor is already displayed FOR THIS CHAT/ORDER, do NOT destroy innerHTML while typing
-    if (samePanelTarget && panel.dataset.view === 'awaiting_charges') {
-      return;
-    }
-    panel.dataset.view = 'awaiting_charges';
-    renderAwaitingChargesView(panel, convo);
-  } else if (convo.order_stage === 'AWAITING_PAYMENT') {
-    if (samePanelTarget && panel.dataset.view === 'awaiting_payment') {
-      return;
-    }
-    panel.dataset.view = 'awaiting_payment';
-    renderAwaitingPaymentView(panel, convo);
+  if (pendingAutoOpenOrderModal && pendingAutoOpenOrderModal.phone === convo.phone) {
+    const reqStep = pendingAutoOpenOrderModal.step || null;
+    pendingAutoOpenOrderModal = null;
+    openOrderWorkflowModal(convo, reqStep);
+  } else if (isStagingPanelOpened(convo)) {
+    setStagingPanelOpened(convo, false);
+    openOrderWorkflowModal(convo);
   }
 }
 
@@ -4766,11 +5117,11 @@ function renderAwaitingChargesView(panel, convo) {
           <select id="ai-charge-quick-select" style="height:26px;max-width:210px;background:var(--wa-surface-2, #2a3942);border:1px solid var(--wa-border, #3b4a54);border-radius:6px;padding:0 8px;color:var(--wa-text, #e9edef);font-size:11.5px;cursor:pointer;outline:none;">
             <option value="">Select preset charge...</option>
             ${quickPresets.map((p, idx) => {
-              const type = String(p.type || 'fixed').toLowerCase();
-              const isPercent = type === 'percent' || type === 'percentage';
-              const valueLabel = isPercent ? `${Number(p.amount || 0)}%` : formatCurrency(Number(p.amount || 0));
-              return `<option value="${idx}">+${valueLabel} ${escapeHtml(p.name || '')}</option>`;
-            }).join('')}
+    const type = String(p.type || 'fixed').toLowerCase();
+    const isPercent = type === 'percent' || type === 'percentage';
+    const valueLabel = isPercent ? `${Number(p.amount || 0)}%` : formatCurrency(Number(p.amount || 0));
+    return `<option value="${idx}">+${valueLabel} ${escapeHtml(p.name || '')}</option>`;
+  }).join('')}
           </select>
           ${quickPresetButtons}
         </div>
@@ -4875,7 +5226,7 @@ function renderAwaitingChargesView(panel, convo) {
 
   if (nameInput && autoDropdown) {
     if (typeof inventoryStore !== 'undefined' && inventoryStore.getAll && inventoryStore.getAll().length === 0) {
-      inventoryStore.syncWithBackend?.().catch?.(() => {});
+      inventoryStore.syncWithBackend?.().catch?.(() => { });
     }
 
     const getAvailableMenuItems = () => {
@@ -5029,7 +5380,7 @@ function renderAwaitingChargesView(panel, convo) {
     });
 
     if (awaitingChargesDocClickCleanup) {
-      try { awaitingChargesDocClickCleanup(); } catch (_) {}
+      try { awaitingChargesDocClickCleanup(); } catch (_) { }
       awaitingChargesDocClickCleanup = null;
     }
     const onDocClick = (e) => {
@@ -5862,72 +6213,8 @@ function renderDeliveryConfirmedView(panel, convo) {
 // scrolling the chat and trigger by accident.
 function openRiderDetailsModal(convo, staged) {
   if (!convo?.phone || !currentPhone || convo.phone !== currentPhone) return;
-  const existing = document.getElementById('ai-rider-modal');
-  if (existing) existing.remove();
-
-  const overlay = document.createElement('div');
-  overlay.id = 'ai-rider-modal';
-  overlay.className = 'modal-overlay';
-  overlay.style = 'position:fixed;inset:0;z-index:99999;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,0.7);padding:20px;';
-  overlay.innerHTML = `
-    <div style="zoom:var(--ui-font-scale, 1); width:340px;max-width:92vw;background:var(--wa-bg, #111b21);border:1px solid var(--wa-border-soft, #2a3942);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:10px;box-shadow:0 16px 48px rgba(0,0,0,0.6);">
-      <div style="display:flex;align-items:center;gap:8px;">
-        <span class="material-symbols-outlined" style="color:var(--wa-accent, #00a884);font-size:20px;">two_wheeler</span>
-        <span style="color:var(--wa-text, #e9edef);font-weight:700;font-size:14px;">Send Rider Details</span>
-      </div>
-      <div style="font-size:11.5px;color:var(--wa-text-2, #8696a0);line-height:1.45;">
-        Order #${escapeHtml(staged.order_id || '')} for ${escapeHtml(deliveryAddressForStaged(staged, convo) || 'this customer')}.
-        The customer is told the rider's name and number so they know who to expect.
-      </div>
-      <input id="ai-rider-name" type="text" placeholder="Rider name" style="height:34px;background:var(--wa-surface-2, #2a3942);border:1px solid var(--wa-border, #3b4a54);border-radius:6px;padding:0 10px;color:var(--wa-text, #e9edef);font-size:12.5px;outline:none;" />
-      <input id="ai-rider-phone" type="tel" placeholder="Rider phone number" style="height:34px;background:var(--wa-surface-2, #2a3942);border:1px solid var(--wa-border, #3b4a54);border-radius:6px;padding:0 10px;color:var(--wa-text, #e9edef);font-size:12.5px;outline:none;" />
-      <div style="display:flex;gap:8px;justify-content:flex-end;">
-        <button type="button" id="ai-rider-cancel" style="height:32px;padding:0 12px;background:var(--wa-surface, #202c33);border:1px solid var(--wa-border, #3b4a54);border-radius:6px;color:var(--wa-text-2, #8696a0);font-size:12px;font-weight:600;cursor:pointer;">Cancel</button>
-        <button type="button" id="ai-rider-send" style="height:32px;padding:0 14px;background:var(--wa-accent, #00a884);border:none;border-radius:6px;color:var(--wa-on-accent, #111b21);font-size:12px;font-weight:700;cursor:pointer;">Send to Customer</button>
-      </div>
-    </div>
-  `;
-  overlay.addEventListener('click', (ev) => {
-    if (ev.target === overlay) overlay.remove();
-  });
-  document.body.appendChild(overlay);
-
-  overlay.querySelector('#ai-rider-cancel').addEventListener('click', () => overlay.remove());
-
-  const sendBtn = overlay.querySelector('#ai-rider-send');
-  sendBtn.addEventListener('click', async () => {
-    const name = (overlay.querySelector('#ai-rider-name').value || '').trim();
-    const riderPhone = (overlay.querySelector('#ai-rider-phone').value || '').trim();
-    if (!name) {
-      showToast("Enter the rider's name.", 'warning');
-      return;
-    }
-    if (riderPhone.replace(/\D/g, '').length < 7) {
-      showToast("Enter the rider's phone number so the customer can reach them.", 'warning');
-      return;
-    }
-
-    const targetPhone = convo.phone;
-    sendBtn.disabled = true;
-    sendBtn.textContent = 'Sending...';
-    try {
-      const res = await aiStore.sendRiderDetails(targetPhone, name, riderPhone);
-      overlay.remove();
-      if (res && res.delivered === false) {
-        showToast(res.warning || 'Rider saved, but WhatsApp is not connected. Reconnect WhatsApp or message the customer directly.', 'warning', 6000);
-      } else {
-        showToast('Rider details sent to the customer.', 'success');
-      }
-      if (currentPhone === targetPhone) {
-        await loadConversation(targetPhone);
-      }
-      loadConversations();
-    } catch (err) {
-      showToast(err?.message || 'Failed to send rider details', 'error');
-      sendBtn.disabled = false;
-      sendBtn.textContent = 'Send to Customer';
-    }
-  });
+  const merged = { ...convo, order_stage: 'CONFIRMED', staged_order: { ...(convo.staged_order || {}), ...(staged || {}) } };
+  openOrderWorkflowModal(merged, 'dispatch');
 }
 
 function openReceiptLightbox(url) {
@@ -6174,84 +6461,846 @@ async function handleAiReceiptPrint(convo, staged, btnEl = null) {
   }
 }
 
-function openAiPaymentConfirmedModal(convo, staged = {}) {
-  if (!convo?.phone || !currentPhone || convo.phone !== currentPhone) {
-    return;
-  }
-  const existing = document.getElementById('ai-payment-confirmed-modal');
-  if (existing) existing.remove();
-  activeModalPhone = convo?.phone || currentPhone || null;
+function ensureOrderWorkflowModalStyles() {
+  if (document.getElementById('ai-order-wf-styles')) return;
+  const st = document.createElement('style');
+  st.id = 'ai-order-wf-styles';
+  st.textContent = `
+    #ai-order-workflow-modal {
+      position: fixed;
+      inset: 0;
+      z-index: 99990;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(9, 13, 20, 0.68);
+      backdrop-filter: blur(6px);
+      padding: 16px;
+    }
+    .ai-wf-dialog {
+      zoom: var(--ui-font-scale, 1);
+      width: min(600px, 95vw);
+      max-height: 90vh;
+      background: var(--wa-bg, #111b21);
+      color: var(--wa-text, #e9edef);
+      border-radius: 20px;
+      border: none;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.52);
+    }
+    .ai-wf-header {
+      padding: 16px 20px;
+      background: var(--wa-surface, #202c33);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-shrink: 0;
+    }
+    .ai-wf-steps {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+      padding: 10px 20px;
+      background: var(--wa-card, #182229);
+      flex-shrink: 0;
+    }
+    .ai-wf-step-btn {
+      border: none;
+      border-radius: 10px;
+      padding: 8px 10px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      background: transparent;
+      color: var(--wa-text-2, #8696a0);
+      transition: background 0.15s, color 0.15s;
+    }
+    .ai-wf-step-btn.is-active {
+      background: var(--wa-accent, #00a884);
+      color: var(--wa-on-accent, #111b21);
+    }
+    .ai-wf-step-btn.is-done:not(.is-active) {
+      background: rgba(0, 168, 132, 0.12);
+      color: var(--wa-accent, #00a884);
+    }
+    .ai-wf-step-btn:disabled {
+      opacity: 0.42;
+      cursor: not-allowed;
+    }
+    .ai-wf-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px 20px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .ai-wf-card {
+      background: var(--wa-surface, #202c33);
+      border-radius: 14px;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .ai-wf-input {
+      height: 36px;
+      background: var(--wa-input-bg, #2a3942);
+      border: 1px solid var(--wa-border-soft, #2a3942);
+      border-radius: 9px;
+      padding: 0 11px;
+      color: var(--wa-text, #e9edef);
+      font-size: 12.5px;
+      outline: none;
+      width: 100%;
+      box-sizing: border-box;
+    }
+    .ai-wf-input:focus {
+      border-color: var(--wa-accent, #00a884);
+    }
+    .ai-wf-btn {
+      border: none;
+      border-radius: 10px;
+      height: 40px;
+      padding: 0 16px;
+      font-size: 13px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      cursor: pointer;
+      transition: filter 0.15s, transform 0.1s;
+    }
+    .ai-wf-btn:hover:not(:disabled) { filter: brightness(1.06); }
+    .ai-wf-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .ai-wf-btn--primary {
+      background: var(--wa-accent, #00a884);
+      color: var(--wa-on-accent, #111b21);
+      font-weight: 800;
+    }
+    .ai-wf-btn--tonal {
+      background: var(--wa-surface-2, #2a3942);
+      color: var(--wa-text, #e9edef);
+    }
+    .ai-wf-btn--danger {
+      background: var(--wa-danger-bg, rgba(239, 68, 68, 0.14));
+      color: var(--wa-red-text, #fca5a5);
+    }
+  `;
+  document.head.appendChild(st);
+}
 
-  const payload = buildAiReceiptPayload(convo, staged);
-  const { chargeRows } = resolveReceiptExtraCharges(payload);
-  const oTypeUpper = String(payload.orderType || '').toUpperCase();
-  const fulfillmentLabel = oTypeUpper === 'DELIVERY'
-    ? 'Ready for dispatch'
-    : 'Sent to kitchen & active bills';
-  const ident = convo ? conversationIdentity(convo) : null;
-  const customerLabel = ident ? (ident.hasName && ident.number ? `${ident.name} (${ident.number})` : ident.title) : '';
+function openOrderWorkflowModal(initialConvo, requestedStep = null) {
+  const convo = initialConvo || (cachedConvos || []).find(c => c.phone === currentPhone);
+  if (!convo?.phone || !currentPhone || convo.phone !== currentPhone) return;
+  const stagedInit = convo.staged_order || {};
+  if (!stagedInit.order_id && !convo.staged_order_id) return;
+
+  ensureOrderWorkflowModalStyles();
+  const existing = document.getElementById('ai-order-workflow-modal');
+  if (existing) existing.remove();
 
   const overlay = document.createElement('div');
-  overlay.id = 'ai-payment-confirmed-modal';
-  overlay.dataset.phone = convo?.phone || '';
-  overlay.className = 'modal-overlay';
-  overlay.style = 'position:fixed;inset:0;z-index:99999;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,0.72);backdrop-filter:blur(4px);padding:20px;';
-  overlay.innerHTML = `
-    <div style="zoom:var(--ui-font-scale, 1); width:400px;max-width:94vw;background:var(--wa-bg, #111b21);border:1px solid var(--wa-divider, #222d34);border-radius:16px;padding:22px;display:flex;flex-direction:column;gap:14px;box-shadow:0 16px 48px rgba(0,0,0,0.6);">
-      <div style="display:flex;flex-direction:column;align-items:center;text-align:center;gap:6px;">
-        <div style="width:48px;height:48px;border-radius:50%;background:rgba(0,168,132,0.16);display:flex;align-items:center;justify-content:center;color:var(--wa-accent, #00a884);">
-          <span class="material-symbols-outlined" style="font-size:28px;">check_circle</span>
-        </div>
-        <h3 style="margin:0;color:var(--wa-text, #e9edef);font-size:17px;font-weight:800;">Payment Confirmed</h3>
-        ${customerLabel ? `<div style="font-size:13px;font-weight:700;color:var(--wa-accent, #00a884);">${escapeHtml(customerLabel)}</div>` : ''}
-        <div style="font-size:12.5px;color:var(--wa-text-2, #8696a0);">Order #${escapeHtml(String(payload.orderId || ''))} • ${escapeHtml(fulfillmentLabel)}</div>
-      </div>
-
-      <div style="background:var(--wa-surface, #202c33);border-radius:10px;padding:12px 14px;display:flex;flex-direction:column;gap:6px;font-size:12.5px;color:var(--wa-text, #e9edef);">
-        <div style="display:flex;justify-content:space-between;">
-          <span style="color:var(--wa-text-2, #8696a0);">Subtotal (${payload.items.length} item${payload.items.length !== 1 ? 's' : ''})</span>
-          <span style="font-weight:600;">${formatCurrency(payload.subtotal)}</span>
-        </div>
-        ${payload.tax > 0 ? `
-          <div style="display:flex;justify-content:space-between;">
-            <span style="color:var(--wa-text-2, #8696a0);">VAT / Tax</span>
-            <span style="font-weight:600;">${formatCurrency(payload.tax)}</span>
-          </div>
-        ` : ''}
-        ${chargeRows.map(ch => `
-          <div style="display:flex;justify-content:space-between;color:var(--wa-accent, #00a884);">
-            <span>${escapeHtml(ch.label)}</span>
-            <span style="font-weight:600;">+${formatCurrency(ch.amount)}</span>
-          </div>
-        `).join('')}
-        <div style="display:flex;justify-content:space-between;padding-top:8px;margin-top:2px;border-top:1px solid var(--wa-divider, #222d34);font-size:14px;font-weight:800;">
-          <span>Total Paid (Transfer)</span>
-          <span style="color:var(--wa-accent, #00a884);">${formatCurrency(payload.total)}</span>
-        </div>
-      </div>
-
-      <div style="display:flex;flex-direction:column;gap:8px;">
-        <button type="button" id="ai-confirm-modal-print" style="height:44px;background:var(--wa-accent, #00a884);border:none;border-radius:10px;color:var(--wa-on-accent, #111b21);font-size:13.5px;font-weight:800;display:flex;align-items:center;justify-content:center;gap:8px;cursor:pointer;">
-          <span class="material-symbols-outlined" style="font-size:20px;">receipt_long</span> Print Receipt
-        </button>
-        <button type="button" id="ai-confirm-modal-done" style="height:40px;background:var(--wa-surface, #202c33);border:none;border-radius:10px;color:var(--wa-text, #e9edef);font-size:13px;font-weight:700;cursor:pointer;">
-          Done
-        </button>
-      </div>
-    </div>
-  `;
-
-  overlay.addEventListener('click', (ev) => {
-    if (ev.target === overlay) overlay.remove();
-  });
+  overlay.id = 'ai-order-workflow-modal';
   document.body.appendChild(overlay);
 
-  const btnPrint = overlay.querySelector('#ai-confirm-modal-print');
-  const btnDone = overlay.querySelector('#ai-confirm-modal-done');
-  btnDone?.addEventListener('click', () => overlay.remove());
-  btnPrint?.addEventListener('click', async () => {
-    await handleAiReceiptPrint(convo, staged, btnPrint);
+  let liveConvo = JSON.parse(JSON.stringify(convo));
+  let activeStep = requestedStep;
+  let draftCharges = Array.isArray(liveConvo.staged_order?.extra_charges)
+    ? JSON.parse(JSON.stringify(liveConvo.staged_order.extra_charges))
+    : [];
+  let draftItems = Array.isArray(liveConvo.staged_order?.items)
+    ? JSON.parse(JSON.stringify(liveConvo.staged_order.items))
+    : [];
+  let editingAddress = false;
+  let editingRider = false;
+  let modalDocClickCleanup = null;
+
+  const defaultStepForStage = (c) => {
+    const stage = String(c?.order_stage || '').toUpperCase();
+    if (stage === 'CONFIRMED') return 'dispatch';
+    if (stage === 'AWAITING_PAYMENT' || stage === 'PAYMENT_SUBMITTED') return 'payment';
+    return 'bill';
+  };
+  if (!activeStep) activeStep = defaultStepForStage(liveConvo);
+
+  const closeModal = () => {
+    if (modalDocClickCleanup) {
+      try { modalDocClickCleanup(); } catch (_) { }
+      modalDocClickCleanup = null;
+    }
+    document.removeEventListener('keydown', onEsc);
+    overlay.remove();
+  };
+  const onEsc = (ev) => {
+    if (ev.key === 'Escape' && !document.getElementById('ai-receipt-lightbox')) {
+      closeModal();
+    }
+  };
+  document.addEventListener('keydown', onEsc);
+  overlay.addEventListener('click', (ev) => {
+    if (ev.target === overlay) closeModal();
   });
+
+  const renderModal = () => {
+    if (!overlay.isConnected) return;
+    if (modalDocClickCleanup) {
+      try { modalDocClickCleanup(); } catch (_) { }
+      modalDocClickCleanup = null;
+    }
+
+    const staged = liveConvo.staged_order || {};
+    const orderId = staged.order_id || liveConvo.staged_order_id || '';
+    const stage = String(liveConvo.order_stage || '').toUpperCase();
+    const orderStatus = String(staged.status || '').toUpperCase();
+    const isPaid = stage === 'CONFIRMED';
+    const isDelivered = orderStatus === 'FULFILLED';
+    const delivery = isDeliveryStaged(staged);
+    const isPickup = isPickupStaged(staged);
+    const ident = conversationIdentity(liveConvo);
+    const customerLabel = ident ? (ident.hasName && ident.number ? `${ident.name} · ${ident.number}` : ident.title) : liveConvo.phone;
+    const typeLabel = delivery
+      ? 'Delivery'
+      : (isPickup ? 'Pickup' : (sanitizeOrderDeliveryLabel(staged.table_label || 'Dine-in', liveConvo) || 'Dine-in'));
+
+    const workspaceId = staged.workspace_id || liveConvo.workspace_id || 'RESTAURANT';
+    const chargesConfig = (typeof settingsStore.getExtraChargesConfig === 'function')
+      ? settingsStore.getExtraChargesConfig(workspaceId)
+      : {};
+    const configuredPresets = (typeof settingsStore.getQuickAddChargePresets === 'function')
+      ? settingsStore.getQuickAddChargePresets(workspaceId)
+      : (Array.isArray(chargesConfig.presets) ? chargesConfig.presets : []);
+    const defaultDeliveryPreset = configuredPresets.find(p => p.id === chargesConfig.defaultDeliveryPresetId) ||
+      configuredPresets.find(p => p.autoApplyOnDelivery) ||
+      configuredPresets.find(p => /delivery/i.test(p.name || '')) || null;
+    const fallbackPresets = [
+      { id: 'fallback_delivery', name: 'Delivery Fee', type: 'fixed', amount: 1500 },
+      { id: 'fallback_packaging', name: 'Packaging', type: 'fixed', amount: 1000 },
+      { id: 'fallback_service', name: 'Service Fee', type: 'fixed', amount: 1000 }
+    ];
+    const quickPresets = configuredPresets.length > 0 ? configuredPresets : fallbackPresets;
+    const deliveryPreset = defaultDeliveryPreset || quickPresets.find(p => /delivery/i.test(p.name || '')) || fallbackPresets[0];
+
+    if (activeStep === 'bill' && delivery && deliveryPreset && draftCharges.length === 0 && stage === 'AWAITING_CHARGES') {
+      const dismissedKey = `rms_ai_delivery_fee_removed_${orderId}`;
+      if (localStorage.getItem(dismissedKey) !== '1') {
+        draftCharges.push({
+          id: deliveryPreset.id || 'delivery_fee',
+          name: deliveryPreset.name || 'Delivery Fee',
+          type: deliveryPreset.type || 'fixed',
+          amount: Number(deliveryPreset.amount || 0),
+        });
+      }
+    }
+
+    const items = draftItems.length > 0 ? draftItems : (staged.items || []);
+    const activeCharges = activeStep === 'bill' ? draftCharges : (Array.isArray(staged.extra_charges) ? staged.extra_charges : draftCharges);
+    const subtotal = items.reduce((s, it) => s + (Number(it.unit_price || it.price || 0) * (Number(it.quantity) || 1)), 0);
+    const taxRate = (Number(staged.subtotal) > 0 && Number(staged.tax) > 0) ? (Number(staged.tax) / Number(staged.subtotal)) : 0;
+    const tax = taxRate > 0 ? (Math.round(subtotal * taxRate * 100) / 100) : 0;
+    const extraTotal = activeCharges.reduce((s, c) => s + extraChargeValue(c, subtotal), 0);
+    const liveTotal = activeStep === 'bill' ? (subtotal + tax + extraTotal) : Number(staged.total || (subtotal + tax + extraTotal));
+
+    const address = deliveryAddressForStaged(staged, liveConvo);
+    const receiptUrl = liveConvo.receipt_url || '';
+    const bank = resolveEffectiveWhatsAppBank();
+    const riderMatch = String(staged.server_notes || '').match(/Rider:\s*([^|]+)/i);
+    const riderDetail = riderMatch ? riderMatch[1].trim() : '';
+
+    let deliveryBlockHtml = '';
+    if (delivery && !isDelivered) {
+      if (editingAddress) {
+        const parts = splitDeliveryAddress(address);
+        const prefillPhone = parts.customerPhone || ident.number || '';
+        deliveryBlockHtml = `
+          <div class="ai-wf-card">
+            <div style="font-size:12px;font-weight:700;color:var(--wa-accent, #00a884);">Edit Delivery Details</div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+              <input id="ai-delivery-name-input" class="ai-wf-input" type="text" value="${escapeHtml(parts.customerName || ident.name || '')}" placeholder="Customer name" />
+              <input id="ai-delivery-phone-input" class="ai-wf-input" type="text" value="${escapeHtml(parts.customerPhone || prefillPhone)}" placeholder="Call line or WhatsApp" />
+            </div>
+            <input id="ai-delivery-address-input" class="ai-wf-input" type="text" value="${escapeHtml(parts.base)}" placeholder="Street number & name (e.g. 12B Admiralty Way)" />
+            <input id="ai-delivery-landmark-input" class="ai-wf-input" type="text" value="${escapeHtml(parts.landmark)}" placeholder="Optional landmark (e.g. Beside GTBank)" />
+            <div style="display:flex;justify-content:flex-end;gap:8px;">
+              <button type="button" id="wf-addr-cancel" class="ai-wf-btn ai-wf-btn--tonal" style="height:32px;padding:0 12px;font-size:12px;">Cancel</button>
+              <button type="button" id="wf-addr-save" class="ai-wf-btn ai-wf-btn--primary" style="height:32px;padding:0 14px;font-size:12px;">Save Details</button>
+            </div>
+          </div>
+        `;
+      } else {
+        deliveryBlockHtml = `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;background:var(--wa-surface, #202c33);border-radius:12px;padding:10px 14px;">
+            <div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1;">
+              <span class="material-symbols-outlined" style="font-size:18px;color:var(--wa-accent, #00a884);flex-shrink:0;">location_on</span>
+              <span style="font-size:12.5px;color:var(--wa-text, #e9edef);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(address || 'Not provided')}">${escapeHtml(address || 'Delivery address not provided')}</span>
+            </div>
+            <button type="button" id="wf-addr-edit" style="background:none;border:none;color:var(--wa-info, #53bdeb);font-size:12px;font-weight:700;cursor:pointer;flex-shrink:0;">Edit</button>
+          </div>
+        `;
+      }
+    }
+
+    let stepContentHtml = '';
+    if (activeStep === 'bill') {
+      const itemsHtml = items.map((it, idx) => {
+        const linePrice = Number(it.unit_price || it.price || 0) * (Number(it.quantity) || 1);
+        return `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;">
+            <span style="font-size:13px;font-weight:600;color:var(--wa-text, #e9edef);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(it.name)}</span>
+            <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+              <button type="button" class="wf-qty-dec" data-idx="${idx}" style="width:24px;height:24px;border-radius:6px;border:none;background:var(--wa-surface-2, #2a3942);color:var(--wa-text, #e9edef);font-weight:700;cursor:pointer;">-</button>
+              <span style="font-size:12.5px;font-weight:700;min-width:20px;text-align:center;">${Number(it.quantity || 1)}</span>
+              <button type="button" class="wf-qty-inc" data-idx="${idx}" style="width:24px;height:24px;border-radius:6px;border:none;background:var(--wa-surface-2, #2a3942);color:var(--wa-text, #e9edef);font-weight:700;cursor:pointer;">+</button>
+              <span style="min-width:74px;text-align:right;font-size:12.5px;font-weight:700;color:var(--wa-text, #e9edef);">${formatCurrency(linePrice)}</span>
+              <button type="button" class="wf-item-del" data-idx="${idx}" title="Remove" style="background:none;border:none;color:var(--wa-red-text, #fca5a5);cursor:pointer;font-size:14px;">✕</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      const visiblePresets = isPickup
+        ? quickPresets.filter(p => !/delivery|dispatch|rider/i.test(p.name || ''))
+        : quickPresets;
+      const presetPillsHtml = visiblePresets.map(p => {
+        const pName = String(p.name || '').trim();
+        const isActivePreset = draftCharges.some(ch => String(ch.name || '').toLowerCase() === pName.toLowerCase());
+        const type = String(p.type || 'fixed').toLowerCase();
+        const valText = (type === 'percent' || type === 'percentage') ? `${Number(p.amount || 0)}%` : formatCurrency(Number(p.amount || 0));
+        return `
+          <button type="button" class="wf-preset-toggle" data-id="${escapeHtml(p.id || '')}" data-name="${escapeHtml(pName)}" data-amount="${Number(p.amount || 0)}" data-type="${escapeHtml(type)}"
+            style="border:none;border-radius:999px;padding:5px 11px;font-size:11.5px;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;gap:4px;background:${isActivePreset ? 'var(--wa-accent, #00a884)' : 'var(--wa-surface-2, #2a3942)'};color:${isActivePreset ? 'var(--wa-on-accent, #111b21)' : 'var(--wa-text, #e9edef)'};">
+            <span>${isActivePreset ? '✓' : '+'} ${escapeHtml(pName)} (${valText})</span>
+          </button>
+        `;
+      }).join('');
+
+      const customChargeChips = draftCharges.map((ch, idx) => `
+        <span style="display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:999px;background:rgba(0,168,132,0.14);color:var(--wa-accent, #00a884);font-size:11.5px;font-weight:700;">
+          ${escapeHtml(extraChargeLabel(ch))}: +${formatCurrency(extraChargeValue(ch, subtotal))}
+          <button type="button" class="wf-charge-del" data-idx="${idx}" style="background:none;border:none;color:var(--wa-red-text, #fca5a5);cursor:pointer;font-size:12px;padding:0 2px;">✕</button>
+        </span>
+      `).join('');
+
+      stepContentHtml = `
+        <div class="ai-wf-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <span style="font-size:12px;font-weight:800;text-transform:uppercase;letter-spacing:0.04em;color:var(--wa-text-2, #8696a0);">Items (${items.length})</span>
+            <span style="font-size:12.5px;font-weight:700;color:var(--wa-text, #e9edef);">Subtotal ${formatCurrency(subtotal)}${tax > 0 ? ` + Tax ${formatCurrency(tax)}` : ''}</span>
+          </div>
+          <div style="max-height:150px;overflow-y:auto;">${itemsHtml || '<div style="font-size:12.5px;color:var(--wa-text-2);">No items yet.</div>'}</div>
+          <div style="display:flex;gap:6px;align-items:center;position:relative;margin-top:2px;">
+            <div style="flex:2;position:relative;">
+              <input id="input-add-item-name" class="ai-wf-input" style="height:32px;" autocomplete="off" placeholder="+ Add food / drink from menu..." />
+              <div id="item-autocomplete-dropdown" style="display:none;position:absolute;top:calc(100% + 4px);left:0;width:100%;max-height:170px;overflow-y:auto;background:var(--wa-bg, #111b21);border-radius:10px;box-shadow:var(--wa-menu-shadow, 0 8px 24px rgba(0,0,0,0.6));z-index:99;"></div>
+            </div>
+            <input id="input-add-item-qty" class="ai-wf-input" type="number" min="1" value="1" style="width:54px;height:32px;text-align:center;" />
+            <input id="input-add-item-price" class="ai-wf-input" type="number" placeholder="₦ Price" style="width:90px;height:32px;" />
+            <button type="button" id="wf-add-item-btn" class="ai-wf-btn ai-wf-btn--tonal" style="height:32px;padding:0 12px;font-size:12px;">Add</button>
+          </div>
+        </div>
+
+        <div class="ai-wf-card">
+          <div style="font-size:12px;font-weight:800;text-transform:uppercase;letter-spacing:0.04em;color:var(--wa-text-2, #8696a0);">${isPickup ? 'Extra Fees (Optional)' : 'Delivery &amp; Extra Fees'}</div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;">${presetPillsHtml}</div>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <input id="wf-charge-name" class="ai-wf-input" style="height:32px;flex:2;" placeholder="Custom fee name (e.g. Dispatch rider)" />
+            <input id="wf-charge-amt" class="ai-wf-input" type="number" style="height:32px;flex:1;" placeholder="₦ Amount" />
+            <button type="button" id="wf-add-charge-btn" class="ai-wf-btn ai-wf-btn--tonal" style="height:32px;padding:0 12px;font-size:12px;">+ Fee</button>
+          </div>
+          ${customChargeChips ? `<div style="display:flex;flex-wrap:wrap;gap:6px;">${customChargeChips}</div>` : ''}
+        </div>
+
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+          <div style="display:flex;gap:8px;">
+            <button type="button" id="wf-copy-bill" class="ai-wf-btn ai-wf-btn--tonal" style="height:38px;padding:0 12px;font-size:12px;">Copy Bill</button>
+            <button type="button" id="wf-cancel-order" class="ai-wf-btn ai-wf-btn--danger" style="height:38px;padding:0 12px;font-size:12px;">Cancel Order</button>
+          </div>
+          <button type="button" id="btn-send-final-bill" class="ai-wf-btn ai-wf-btn--primary" style="flex:1;min-width:190px;">
+            <span class="material-symbols-outlined" style="font-size:18px;">send</span> Send Bill (${formatCurrency(liveTotal)})
+          </button>
+        </div>
+      `;
+    } else if (activeStep === 'payment') {
+      const hasReceipt = stage === 'PAYMENT_SUBMITTED' || !!receiptUrl;
+      const bankLine = bank.accountNumber
+        ? `${bank.bankName ? bank.bankName + ' · ' : ''}${bank.accountNumber}${bank.accountName ? ' (' + bank.accountName + ')' : ''}`
+        : 'Bank transfer account configured in Settings';
+
+      stepContentHtml = `
+        ${hasReceipt ? `
+          <div class="ai-wf-card" style="flex-direction:row;align-items:center;gap:16px;flex-wrap:wrap;">
+            <div id="receipt-preview-thumb" style="position:relative;cursor:pointer;flex-shrink:0;">
+              <img src="${escapeHtml(receiptUrl)}" alt="Payment Receipt" style="width:140px;height:150px;object-fit:cover;border-radius:12px;box-shadow:0 4px 16px rgba(0,0,0,0.28);" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" />
+              <a href="${escapeHtml(receiptUrl)}" target="_blank" rel="noopener" style="display:none;width:140px;height:150px;align-items:center;justify-content:center;border-radius:12px;background:var(--wa-surface-2, #2a3942);color:var(--wa-info, #53bdeb);font-size:12px;font-weight:700;text-decoration:none;">Open Receipt</a>
+              <span style="position:absolute;bottom:8px;right:8px;background:rgba(0,0,0,0.75);color:#fff;border-radius:6px;padding:3px 7px;font-size:10.5px;font-weight:700;display:inline-flex;align-items:center;gap:3px;">
+                <span class="material-symbols-outlined" style="font-size:13px;">zoom_in</span> Zoom
+              </span>
+            </div>
+            <div style="flex:1;min-width:190px;display:flex;flex-direction:column;gap:8px;">
+              <span style="font-size:11.5px;font-weight:800;text-transform:uppercase;color:var(--wa-accent, #00a884);letter-spacing:0.04em;">Customer Receipt Uploaded</span>
+              <div style="font-size:13px;color:var(--wa-text-2, #8696a0);">Verify that <strong style="color:var(--wa-text, #e9edef);font-size:17px;">${formatCurrency(liveTotal)}</strong> arrived in <span style="color:var(--wa-text, #e9edef);">${escapeHtml(bankLine)}</span>.</div>
+              <div style="display:flex;gap:8px;margin-top:4px;flex-wrap:wrap;">
+                <button type="button" id="btn-confirm-payment" class="ai-wf-btn ai-wf-btn--primary" style="flex:1;min-width:150px;">
+                  <span class="material-symbols-outlined" style="font-size:19px;">check_circle</span> Confirm Payment
+                </button>
+                <button type="button" id="btn-reject-payment" class="ai-wf-btn ai-wf-btn--danger" style="padding:0 14px;">Not Confirmed</button>
+              </div>
+            </div>
+          </div>
+        ` : `
+          <div class="ai-wf-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+              <div>
+                <div style="font-size:11.5px;font-weight:800;text-transform:uppercase;color:var(--wa-info, #53bdeb);letter-spacing:0.04em;">Awaiting Bank Transfer</div>
+                <div style="font-size:13px;color:var(--wa-text, #e9edef);margin-top:4px;">Check account: <strong>${escapeHtml(bankLine)}</strong></div>
+              </div>
+              <strong style="font-size:20px;color:var(--wa-accent, #00a884);">${formatCurrency(liveTotal)}</strong>
+            </div>
+            <button type="button" id="btn-counter-paid-confirm" class="ai-wf-btn ai-wf-btn--primary" style="width:100%;height:44px;font-size:14px;">
+              <span class="material-symbols-outlined" style="font-size:20px;">check_circle</span> Confirm Payment Received (${formatCurrency(liveTotal)})
+            </button>
+          </div>
+        `}
+
+        <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:space-between;">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" id="wf-resend-bill" class="ai-wf-btn ai-wf-btn--tonal" style="height:36px;padding:0 12px;font-size:12px;">
+              <span class="material-symbols-outlined" style="font-size:16px;color:var(--wa-accent, #00a884);">send</span> Resend Bill
+            </button>
+            <button type="button" id="wf-copy-bill" class="ai-wf-btn ai-wf-btn--tonal" style="height:36px;padding:0 12px;font-size:12px;">Copy Bill</button>
+            <button type="button" id="wf-go-edit-bill" class="ai-wf-btn ai-wf-btn--tonal" style="height:36px;padding:0 12px;font-size:12px;">Edit Fees</button>
+          </div>
+          <div style="display:flex;gap:8px;">
+            ${!hasReceipt ? `<button type="button" id="btn-payment-unconfirmed" class="ai-wf-btn ai-wf-btn--danger" style="height:36px;padding:0 12px;font-size:12px;">Not Received</button>` : ''}
+            <button type="button" id="wf-cancel-order" class="ai-wf-btn ai-wf-btn--danger" style="height:36px;padding:0 12px;font-size:12px;">Cancel Order</button>
+          </div>
+        </div>
+      `;
+    } else {
+      stepContentHtml = `
+        <div class="ai-wf-card" style="background:rgba(0,168,132,0.10);">
+          <div style="display:flex;align-items:center;gap:10px;">
+            <div style="width:38px;height:38px;border-radius:50%;background:rgba(0,168,132,0.18);color:var(--wa-accent, #00a884);display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+              <span class="material-symbols-outlined" style="font-size:22px;">check_circle</span>
+            </div>
+            <div>
+              <div style="font-size:15px;font-weight:800;color:var(--wa-text, #e9edef);">${isDelivered ? 'Order Delivered' : 'Payment Confirmed'}</div>
+              <div style="font-size:12.5px;color:var(--wa-text-2, #8696a0);">${delivery ? (isDelivered ? 'Completed and closed.' : 'Ready for rider dispatch & delivery.') : (isPickup ? 'Sent to kitchen & Active Dine-in Bills (Pickup).' : 'Sent to kitchen & Active Dine-in Bills.')}</div>
+            </div>
+          </div>
+        </div>
+
+        ${delivery && !isDelivered ? `
+          <div class="ai-wf-card">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <span style="font-size:12px;font-weight:800;text-transform:uppercase;color:var(--wa-text-2, #8696a0);">Rider Assignment</span>
+              ${riderDetail && !editingRider ? `<button type="button" id="wf-toggle-edit-rider" style="background:none;border:none;color:var(--wa-info, #53bdeb);font-size:12px;font-weight:700;cursor:pointer;">Update Rider</button>` : ''}
+            </div>
+            ${riderDetail && !editingRider ? `
+              <div style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--wa-text, #e9edef);font-weight:600;">
+                <span class="material-symbols-outlined" style="color:var(--wa-accent, #00a884);font-size:18px;">two_wheeler</span>
+                <span>${escapeHtml(riderDetail)}</span>
+              </div>
+            ` : `
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+                <input id="ai-rider-name" class="ai-wf-input" type="text" placeholder="Rider name" />
+                <input id="ai-rider-phone" class="ai-wf-input" type="tel" placeholder="Rider phone number" />
+              </div>
+              <button type="button" id="ai-rider-send" class="ai-wf-btn ai-wf-btn--tonal" style="align-self:flex-start;height:34px;padding:0 14px;font-size:12px;color:var(--wa-accent, #00a884);">
+                <span class="material-symbols-outlined" style="font-size:17px;">two_wheeler</span> Send Rider Details to Customer
+              </button>
+            `}
+          </div>
+        ` : ''}
+
+        <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:space-between;">
+          <div style="display:flex;gap:8px;">
+            <button type="button" id="wf-print-receipt" class="ai-wf-btn ai-wf-btn--tonal">
+              <span class="material-symbols-outlined" style="font-size:18px;">receipt_long</span> Print Receipt
+            </button>
+            ${!isDelivered ? `<button type="button" id="wf-cancel-order" class="ai-wf-btn ai-wf-btn--danger">Cancel Order</button>` : ''}
+          </div>
+          ${!isDelivered ? (delivery
+          ? `<button type="button" id="btn-mark-delivered" class="ai-wf-btn ai-wf-btn--primary" style="flex:1;min-width:160px;">
+                <span class="material-symbols-outlined" style="font-size:18px;">task_alt</span> Mark as Delivered
+              </button>`
+          : `<button type="button" id="wf-mark-fulfilled" class="ai-wf-btn ai-wf-btn--primary" style="flex:1;min-width:160px;">
+                <span class="material-symbols-outlined" style="font-size:18px;">task_alt</span> Mark Fulfilled
+              </button>`
+        ) : `<button type="button" id="wf-done-btn" class="ai-wf-btn ai-wf-btn--primary" style="min-width:120px;">Done</button>`}
+        </div>
+      `;
+    }
+
+    overlay.innerHTML = `
+      <div class="ai-wf-dialog" role="dialog" aria-modal="true" aria-label="Order & Payment Workflow">
+        <div class="ai-wf-header">
+          <div style="min-width:0;flex:1;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <strong style="font-size:15px;color:var(--wa-accent, #00a884);">#${escapeHtml(orderId)}</strong>
+              <span style="font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:var(--wa-surface-2, #2a3942);color:var(--wa-text, #e9edef);">${escapeHtml(typeLabel)}</span>
+            </div>
+            <div style="font-size:13px;font-weight:700;color:var(--wa-text, #e9edef);margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(customerLabel)}</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:12px;flex-shrink:0;">
+            <div style="text-align:right;">
+              <div style="font-size:10.5px;text-transform:uppercase;color:var(--wa-text-2, #8696a0);font-weight:700;">Total</div>
+              <div style="font-size:18px;font-weight:800;color:var(--wa-text, #e9edef);font-variant-numeric:tabular-nums;">${formatCurrency(liveTotal)}</div>
+            </div>
+            <button type="button" id="wf-close-modal" style="width:34px;height:34px;border-radius:10px;border:none;background:var(--wa-surface-2, #2a3942);color:var(--wa-text-2, #8696a0);display:flex;align-items:center;justify-content:center;cursor:pointer;" title="Close">
+              <span class="material-symbols-outlined" style="font-size:20px;">close</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="ai-wf-steps">
+          <button type="button" class="ai-wf-step-btn ${activeStep === 'bill' ? 'is-active' : (stage !== 'AWAITING_CHARGES' ? 'is-done' : '')}" data-step="bill" ${isPaid ? 'disabled' : ''}>
+            <span>1. Bill &amp; Fees</span>
+          </button>
+          <button type="button" class="ai-wf-step-btn ${activeStep === 'payment' ? 'is-active' : (isPaid ? 'is-done' : '')}" data-step="payment">
+            <span>2. Payment</span>
+          </button>
+          <button type="button" class="ai-wf-step-btn ${activeStep === 'dispatch' ? 'is-active' : (isDelivered ? 'is-done' : '')}" data-step="dispatch" ${!isPaid ? 'disabled' : ''}>
+            <span>3. ${delivery ? 'Dispatch' : 'Fulfill'}</span>
+          </button>
+        </div>
+
+        <div class="ai-wf-body">
+          ${deliveryBlockHtml}
+          ${stepContentHtml}
+        </div>
+      </div>
+    `;
+
+    overlay.querySelector('#wf-close-modal')?.addEventListener('click', closeModal);
+    overlay.querySelector('#wf-done-btn')?.addEventListener('click', closeModal);
+    overlay.querySelectorAll('.ai-wf-step-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (btn.disabled) return;
+        activeStep = btn.dataset.step;
+        renderModal();
+      });
+    });
+
+    overlay.querySelector('#wf-addr-edit')?.addEventListener('click', () => { editingAddress = true; renderModal(); });
+    overlay.querySelector('#wf-addr-cancel')?.addEventListener('click', () => { editingAddress = false; renderModal(); });
+    overlay.querySelector('#wf-addr-save')?.addEventListener('click', async (ev) => {
+      const btn = ev.currentTarget;
+      const customerName = (overlay.querySelector('#ai-delivery-name-input')?.value || '').trim();
+      const customerPhone = (overlay.querySelector('#ai-delivery-phone-input')?.value || '').trim();
+      const addr = (overlay.querySelector('#ai-delivery-address-input')?.value || '').trim();
+      const landmark = (overlay.querySelector('#ai-delivery-landmark-input')?.value || '').trim();
+      const words = addr.split(/\s+/).filter(Boolean).length;
+      if (words < 3 && !(/\d/.test(addr) && words >= 2)) {
+        showToast('Enter delivery address (number and street name).', 'warning');
+        return;
+      }
+      btn.disabled = true;
+      btn.textContent = 'Saving...';
+      try {
+        const res = await aiStore.updateDeliveryAddress(liveConvo.phone, addr, landmark, false, customerName, customerPhone);
+        editingAddress = false;
+        if (liveConvo.staged_order) {
+          if (res?.table_label) liveConvo.staged_order.table_label = res.table_label;
+          if (res?.delivery_address) liveConvo.staged_order.delivery_address = res.delivery_address;
+        }
+        showToast('Delivery details updated.', 'success');
+        renderModal();
+        loadConversations();
+        if (currentPhone === liveConvo.phone) loadConversation(liveConvo.phone, true);
+      } catch (err) {
+        showToast(err?.message || 'Failed to update delivery details', 'error');
+        btn.disabled = false;
+        btn.textContent = 'Save Details';
+      }
+    });
+
+    overlay.querySelectorAll('.wf-qty-dec').forEach(btn => btn.addEventListener('click', () => {
+      const i = Number(btn.dataset.idx);
+      if (!draftItems[i]) return;
+      if (draftItems[i].quantity > 1) draftItems[i].quantity--;
+      else draftItems.splice(i, 1);
+      renderModal();
+    }));
+    overlay.querySelectorAll('.wf-qty-inc').forEach(btn => btn.addEventListener('click', () => {
+      const i = Number(btn.dataset.idx);
+      if (draftItems[i]) { draftItems[i].quantity = (Number(draftItems[i].quantity) || 1) + 1; renderModal(); }
+    }));
+    overlay.querySelectorAll('.wf-item-del').forEach(btn => btn.addEventListener('click', () => {
+      draftItems.splice(Number(btn.dataset.idx), 1);
+      renderModal();
+    }));
+
+    const nameIn = overlay.querySelector('#input-add-item-name');
+    const qtyIn = overlay.querySelector('#input-add-item-qty');
+    const priceIn = overlay.querySelector('#input-add-item-price');
+    const dropEl = overlay.querySelector('#item-autocomplete-dropdown');
+    let pickedItemId = '';
+    if (nameIn && dropEl) {
+      if (typeof inventoryStore !== 'undefined' && inventoryStore.getAll && inventoryStore.getAll().length === 0) {
+        inventoryStore.syncWithBackend?.().catch?.(() => { });
+      }
+      const getMenu = () => (typeof inventoryStore !== 'undefined' && inventoryStore.getAll)
+        ? inventoryStore.getAll().filter(it => !it.isRawIngredient && Number(it.sellingPrice ?? it.selling_price ?? it.price ?? 0) > 0)
+        : [];
+      nameIn.addEventListener('input', () => {
+        pickedItemId = '';
+        const q = (nameIn.value || '').trim().toLowerCase();
+        if (!q) { dropEl.style.display = 'none'; return; }
+        const matches = getMenu().filter(it => String(it.name || '').toLowerCase().includes(q)).slice(0, 8);
+        if (matches.length === 0) { dropEl.style.display = 'none'; return; }
+        dropEl.innerHTML = matches.map((m, idx) => {
+          const pr = Number(m.sellingPrice ?? m.selling_price ?? m.price ?? 0);
+          return `<div class="wf-menu-opt" data-idx="${idx}" style="padding:8px 12px;cursor:pointer;display:flex;justify-content:space-between;font-size:12.5px;"><span>${escapeHtml(m.name)}</span><strong style="color:var(--wa-accent, #00a884);">${formatCurrency(pr)}</strong></div>`;
+        }).join('');
+        dropEl.style.display = 'block';
+        dropEl.querySelectorAll('.wf-menu-opt').forEach((row, i) => {
+          row.addEventListener('click', () => {
+            const picked = matches[i];
+            nameIn.value = picked.name;
+            priceIn.value = String(Number(picked.sellingPrice ?? picked.selling_price ?? picked.price ?? 0));
+            pickedItemId = picked.item_id || picked.id || '';
+            dropEl.style.display = 'none';
+          });
+        });
+      });
+      const onDoc = (ev) => {
+        if (!nameIn.contains(ev.target) && !dropEl.contains(ev.target)) dropEl.style.display = 'none';
+      };
+      document.addEventListener('click', onDoc);
+      modalDocClickCleanup = () => document.removeEventListener('click', onDoc);
+    }
+
+    overlay.querySelector('#wf-add-item-btn')?.addEventListener('click', () => {
+      const nm = (nameIn?.value || '').trim();
+      const q = Math.max(1, parseInt(qtyIn?.value || '1', 10));
+      const p = Number(priceIn?.value || 0);
+      if (!nm || p <= 0) { showToast('Enter an item name and valid price', 'warning'); return; }
+      const hit = draftItems.find(it => String(it.name || '').toLowerCase() === nm.toLowerCase());
+      if (hit) hit.quantity += q;
+      else draftItems.push({ item_id: pickedItemId || ('custom_' + Date.now()), name: nm, quantity: q, unit_price: p });
+      renderModal();
+    });
+
+    overlay.querySelectorAll('.wf-preset-toggle').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const cName = String(btn.dataset.name || '').trim();
+        const existIdx = draftCharges.findIndex(ch => String(ch.name || '').toLowerCase() === cName.toLowerCase());
+        if (existIdx >= 0) {
+          draftCharges.splice(existIdx, 1);
+          if (delivery && deliveryPreset && cName.toLowerCase() === String(deliveryPreset.name || '').toLowerCase()) {
+            try { localStorage.setItem(`rms_ai_delivery_fee_removed_${orderId}`, '1'); } catch (_) { }
+          }
+        } else {
+          draftCharges.push({
+            id: btn.dataset.id || '',
+            name: cName,
+            type: btn.dataset.type || 'fixed',
+            amount: Number(btn.dataset.amount || 0),
+          });
+        }
+        renderModal();
+      });
+    });
+
+    overlay.querySelector('#wf-add-charge-btn')?.addEventListener('click', () => {
+      const cName = (overlay.querySelector('#wf-charge-name')?.value || '').trim();
+      const cAmt = Number(overlay.querySelector('#wf-charge-amt')?.value || 0);
+      if (!cName || cAmt <= 0) { showToast('Enter a valid fee name and amount', 'warning'); return; }
+      draftCharges.push({ name: cName, type: 'fixed', amount: cAmt });
+      renderModal();
+    });
+
+    overlay.querySelectorAll('.wf-charge-del').forEach(btn => btn.addEventListener('click', () => {
+      draftCharges.splice(Number(btn.dataset.idx), 1);
+      renderModal();
+    }));
+
+    overlay.querySelector('#wf-copy-bill')?.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(buildLocalBillText(liveConvo, activeCharges, items));
+        showToast('Bill copied to clipboard!', 'info');
+      } catch (_) {
+        showToast('Could not access clipboard', 'warning');
+      }
+    });
+
+    overlay.querySelector('#wf-cancel-order')?.addEventListener('click', () => {
+      closeModal();
+      cancelStagedOrActiveOrder(liveConvo, staged);
+    });
+
+    overlay.querySelector('#btn-send-final-bill')?.addEventListener('click', async (ev) => {
+      const btn = ev.currentTarget;
+      btn.disabled = true;
+      btn.innerHTML = '<span class="material-symbols-outlined" style="font-size:18px;">sync</span> Sending...';
+      try {
+        const res = await aiStore.addCharges(liveConvo.phone, draftCharges, { items: draftItems, orderId });
+        if (res && res.delivered === false) {
+          showToast(res.warning || 'Bill saved! WhatsApp is disconnected.', 'warning', 5000);
+        } else {
+          showToast('Bill sent to customer!', 'success');
+        }
+        liveConvo.order_stage = 'AWAITING_PAYMENT';
+        if (!liveConvo.staged_order) liveConvo.staged_order = {};
+        liveConvo.staged_order.total = res?.total || liveTotal;
+        liveConvo.staged_order.items = JSON.parse(JSON.stringify(items));
+        liveConvo.staged_order.extra_charges = JSON.parse(JSON.stringify(draftCharges));
+        activeStep = 'payment';
+        renderModal();
+        loadConversations();
+        if (currentPhone === liveConvo.phone) loadConversation(liveConvo.phone, true);
+      } catch (err) {
+        showToast(err?.message || 'Failed to send bill', 'error');
+        btn.disabled = false;
+        btn.innerHTML = `<span class="material-symbols-outlined" style="font-size:18px;">send</span> Send Bill (${formatCurrency(liveTotal)})`;
+      }
+    });
+
+    overlay.querySelector('#receipt-preview-thumb')?.addEventListener('click', () => {
+      if (receiptUrl) openReceiptLightbox(receiptUrl);
+    });
+    overlay.querySelector('#wf-go-edit-bill')?.addEventListener('click', () => {
+      activeStep = 'bill';
+      renderModal();
+    });
+    overlay.querySelector('#wf-resend-bill')?.addEventListener('click', async (ev) => {
+      const btn = ev.currentTarget;
+      btn.disabled = true;
+      btn.textContent = 'Sending...';
+      try {
+        const res = await aiStore.resendBill(liveConvo.phone, orderId);
+        showToast(res?.delivered === false ? (res.warning || 'WhatsApp disconnected.') : 'Bill resent to customer!', res?.delivered === false ? 'warning' : 'success');
+        if (currentPhone === liveConvo.phone) loadConversation(liveConvo.phone, true);
+      } catch (err) {
+        showToast(err?.message || 'Failed to resend bill', 'error');
+      } finally {
+        if (btn.isConnected) {
+          btn.disabled = false;
+          btn.innerHTML = '<span class="material-symbols-outlined" style="font-size:16px;color:var(--wa-accent, #00a884);">send</span> Resend Bill';
+        }
+      }
+    });
+
+    const runConfirmPayment = async (btn) => {
+      btn.disabled = true;
+      btn.innerHTML = '<span class="material-symbols-outlined" style="font-size:18px;">sync</span> Confirming...';
+      try {
+        await aiStore.confirmPayment(liveConvo.phone, 'WhatsApp Transfer', orderId);
+        showToast(delivery ? 'Payment confirmed! Ready for dispatch.' : 'Payment confirmed! Sent to kitchen.', 'success');
+        liveConvo.order_stage = 'CONFIRMED';
+        if (liveConvo.staged_order) liveConvo.staged_order.status = 'PENDING';
+        activeStep = 'dispatch';
+        renderModal();
+        loadConversations();
+        if (currentPhone === liveConvo.phone) loadConversation(liveConvo.phone, true);
+      } catch (err) {
+        showToast(err?.message || 'Failed to confirm payment', 'error');
+        renderModal();
+      }
+    };
+    overlay.querySelector('#btn-confirm-payment')?.addEventListener('click', (ev) => runConfirmPayment(ev.currentTarget));
+    overlay.querySelector('#btn-counter-paid-confirm')?.addEventListener('click', (ev) => runConfirmPayment(ev.currentTarget));
+
+    const runRejectPayment = async (btn) => {
+      btn.disabled = true;
+      btn.textContent = 'Sending...';
+      try {
+        await aiStore.rejectPayment(liveConvo.phone, orderId);
+        showToast('Marked unconfirmed — customer asked to retry.', 'info');
+        liveConvo.order_stage = 'AWAITING_PAYMENT';
+        liveConvo.receipt_url = '';
+        renderModal();
+        loadConversations();
+        if (currentPhone === liveConvo.phone) loadConversation(liveConvo.phone, true);
+      } catch (err) {
+        showToast(err?.message || 'Failed to notify customer', 'error');
+        renderModal();
+      }
+    };
+    overlay.querySelector('#btn-reject-payment')?.addEventListener('click', (ev) => runRejectPayment(ev.currentTarget));
+    overlay.querySelector('#btn-payment-unconfirmed')?.addEventListener('click', (ev) => runRejectPayment(ev.currentTarget));
+
+    overlay.querySelector('#wf-toggle-edit-rider')?.addEventListener('click', () => {
+      editingRider = true;
+      renderModal();
+    });
+    overlay.querySelector('#ai-rider-send')?.addEventListener('click', async (ev) => {
+      const btn = ev.currentTarget;
+      const rName = (overlay.querySelector('#ai-rider-name')?.value || '').trim();
+      const rPhone = (overlay.querySelector('#ai-rider-phone')?.value || '').trim();
+      if (!rName) { showToast("Enter the rider's name.", 'warning'); return; }
+      if (rPhone.replace(/\D/g, '').length < 7) { showToast("Enter a valid rider phone number.", 'warning'); return; }
+      btn.disabled = true;
+      btn.textContent = 'Sending...';
+      try {
+        const res = await aiStore.sendRiderDetails(liveConvo.phone, rName, rPhone);
+        showToast(res?.delivered === false ? (res.warning || 'Rider saved; WhatsApp disconnected.') : 'Rider details sent to customer!', res?.delivered === false ? 'warning' : 'success');
+        if (!liveConvo.staged_order) liveConvo.staged_order = {};
+        liveConvo.staged_order.server_notes = `Rider: ${rName} (${rPhone})`;
+        editingRider = false;
+        renderModal();
+        loadConversations();
+        if (currentPhone === liveConvo.phone) loadConversation(liveConvo.phone, true);
+      } catch (err) {
+        showToast(err?.message || 'Failed to send rider details', 'error');
+        btn.disabled = false;
+        btn.textContent = 'Send Rider Details to Customer';
+      }
+    });
+
+    overlay.querySelector('#wf-print-receipt')?.addEventListener('click', (ev) => {
+      handleAiReceiptPrint(liveConvo, staged, ev.currentTarget);
+    });
+
+    overlay.querySelector('#btn-mark-delivered')?.addEventListener('click', async (ev) => {
+      const btn = ev.currentTarget;
+      btn.disabled = true;
+      btn.innerHTML = '<span class="material-symbols-outlined" style="font-size:18px;">sync</span> Closing...';
+      try {
+        await aiStore.markDelivered(liveConvo.phone);
+        showToast('Order marked as delivered!', 'success');
+        closeModal();
+        loadConversations();
+        if (currentPhone === liveConvo.phone) loadConversation(liveConvo.phone, true);
+      } catch (err) {
+        showToast(err?.message || 'Failed to mark delivered', 'error');
+        renderModal();
+      }
+    });
+
+    overlay.querySelector('#wf-mark-fulfilled')?.addEventListener('click', async (ev) => {
+      const btn = ev.currentTarget;
+      btn.disabled = true;
+      btn.innerHTML = '<span class="material-symbols-outlined" style="font-size:18px;">sync</span> Closing...';
+      try {
+        await fulfillOrder(orderId);
+        showToast(`Order #${orderId} marked fulfilled!`, 'success');
+        closeModal();
+        loadConversations();
+        if (currentPhone === liveConvo.phone) loadConversation(liveConvo.phone, true);
+      } catch (err) {
+        showToast(err?.message || 'Failed to mark fulfilled', 'error');
+        renderModal();
+      }
+    });
+  };
+
+  renderModal();
+}
+
+function openAiPaymentConfirmedModal(convo, staged = {}) {
+  if (!convo?.phone || !currentPhone || convo.phone !== currentPhone) return;
+  const merged = { ...convo, order_stage: 'CONFIRMED', staged_order: { ...(convo.staged_order || {}), ...(staged || {}) } };
+  openOrderWorkflowModal(merged, 'dispatch');
 }
 
 // Expose to window so inline onclick="openReceiptLightbox(...)" attributes work
@@ -6582,8 +7631,8 @@ function openDeleteScopeModal(phone, msg) {
       <h3 style="margin:0; font-size:16px; font-weight:800;">Delete message?</h3>
       <p style="margin:0; font-size:12.5px; color:var(--wa-text-2, #8696a0); line-height:1.45;">
         ${canEveryone
-          ? 'Choose whether to remove this message from this POS screen only or retract it for everyone on WhatsApp.'
-          : 'This removes the message from this POS transcript only; it stays on the customer\'s phone.'}
+      ? 'Choose whether to remove this message from this POS screen only or retract it for everyone on WhatsApp.'
+      : 'This removes the message from this POS transcript only; it stays on the customer\'s phone.'}
       </p>
       <div style="display:flex; flex-direction:column; gap:8px; margin-top:4px;">
         ${canEveryone ? `<button type="button" id="wa-del-everyone" style="height:40px; border-radius:10px; border:none; background:#ef4444; color:#fff; font-weight:800; font-size:13px; cursor:pointer;">Delete for everyone</button>` : ''}
@@ -6660,9 +7709,9 @@ function openMessageInfoModal(phone, msg) {
   const convo = (cachedConvos || []).find(c => c.phone === phone);
   const roleLabel = msg.source_role === 'staff' ? 'Staff Reply'
     : msg.source_role === 'phone' ? 'Sent from Linked Phone'
-    : msg.source_role === 'system' ? 'System / Call Alert'
-    : msg.is_from_me ? 'UJ AI Assistant'
-    : getConversationSenderLabel(convo, msg);
+      : msg.source_role === 'system' ? 'System / Call Alert'
+        : msg.is_from_me ? 'UJ AI Assistant'
+          : getConversationSenderLabel(convo, msg);
   const sentAt = msg.timestamp ? new Date(msg.timestamp * 1000).toLocaleString() : 'Unknown';
   const modal = document.createElement('div');
   modal.id = 'wa-msg-info-modal';
@@ -6854,7 +7903,7 @@ function openWaCallHandoffModal(isVideo = false) {
     try {
       await navigator.clipboard.writeText('+' + rawDigits);
       showToast('Phone number copied', 'success');
-    } catch (_) {}
+    } catch (_) { }
   });
   modal.querySelector('#wa-handoff-app-link')?.addEventListener('click', (e) => {
     const bridge = typeof window !== 'undefined' ? window.RMSNativeBridge : null;

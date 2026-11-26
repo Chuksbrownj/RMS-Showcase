@@ -270,7 +270,7 @@ func TestDeliveryDetailsPromptAndCustomerNamePhonePreservation(t *testing.T) {
 	var errBuf bytes.Buffer
 	_, _ = errBuf.ReadFrom(resp1.Body)
 	errText := errBuf.String()
-	for _, want := range []string{"full name", "active phone number", "house or plot number, street, area, and the nearest landmark"} {
+	for _, want := range []string{"Name", "Active call line", "number and street name"} {
 		if !strings.Contains(errText, want) {
 			t.Errorf("expected incomplete delivery prompt to contain %q, got: %s", want, errText)
 		}
@@ -585,5 +585,48 @@ func TestConcurrentChuksAndRoyOrdersDoNotCrossContaminate(t *testing.T) {
 	_ = h.db.RawDB().QueryRow(`SELECT staged_order_id FROM ai_conversations WHERE phone = ?`, royPhone).Scan(&royStaged)
 	if chuksStaged == ambigID || royStaged == ambigID {
 		t.Errorf("ambiguous order %q must NOT overwrite Chuks (%q) or Roy (%q)", ambigID, chuksStaged, royStaged)
+	}
+}
+
+func TestDeliveryWhatsAppPhoneAndOptionalLandmarkAllowed(t *testing.T) {
+	app, h := newWhatsAppFlowTestApp(t, models.RoleAIAssistant, "")
+	seedItem(t, h.db, "item_jollof", "Jollof Rice", "RESTAURANT", "FOOD")
+
+	now := time.Now().Unix()
+	phone := "213382682689900"
+	_, _ = h.db.RawDB().Exec(`
+		INSERT INTO ai_conversations (phone, customer_name, handling_state, last_message_text, last_message_at, jid)
+		VALUES (?, 'Tobi', 'AI_HANDLING', 'Deliver to 14 Admiralty Road', ?, '213382682689900@lid')`, phone, now)
+	_, _ = h.db.RawDB().Exec(`
+		INSERT INTO ai_messages (id, phone, is_from_me, text, timestamp)
+		VALUES ('m_wa_opt', ?, 0, 'Deliver to 14 Admiralty Road', ?)`, phone, now)
+
+	body := `{"items":[{"itemID":"item_jollof","item_id":"item_jollof","quantity":1}],"table":"Delivery: Tobi (WhatsApp) - 14 Admiralty Road"}`
+	req := httptest.NewRequest("POST", "/api/v1/orders", bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := app.Test(req, 10000)
+	if err != nil {
+		t.Fatalf("POST delivery without landmark: %v", err)
+	}
+	if resp.StatusCode != 201 {
+		var raw bytes.Buffer
+		_, _ = raw.ReadFrom(resp.Body)
+		t.Fatalf("status = %d, want 201; body = %s", resp.StatusCode, raw.String())
+	}
+
+	// Verify AI cannot order an item toggled OFF on today's AI menu availability list
+	seedItem(t, h.db, "item_off", "Pounded Yam", "RESTAURANT", "FOOD")
+	if err := database.SetAIMenuItemAvailability(h.db, "item_off", false, "Superadmin"); err != nil {
+		t.Fatalf("SetAIMenuItemAvailability: %v", err)
+	}
+	offBody := `{"items":[{"itemID":"item_off","item_id":"item_off","quantity":1}],"table":"Restaurant Walk-in"}`
+	reqOff := httptest.NewRequest("POST", "/api/v1/orders", bytes.NewBufferString(offBody))
+	reqOff.Header.Set("Content-Type", "application/json")
+	respOff, err := app.Test(reqOff, 10000)
+	if err != nil {
+		t.Fatalf("POST disabled AI item: %v", err)
+	}
+	if respOff.StatusCode != 400 {
+		t.Fatalf("disabled AI item status = %d, want 400", respOff.StatusCode)
 	}
 }

@@ -32,6 +32,21 @@ func (h *AIHandler) MarkConversationRead(c *fiber.Ctx) error {
 		return c.Status(400).JSON(fiber.Map{"error": "phone is required"})
 	}
 
+	// Clear the dashboard unread counter right away when staff opens the thread,
+	// even if only outbound messages exist or the WhatsApp bridge is restarting.
+	res, clrErr := h.db.RawDB().Exec(`
+		UPDATE ai_conversations
+		SET unread_count = 0
+		WHERE (phone = ? OR real_phone = ?) AND COALESCE(unread_count, 0) > 0`, phone, phone)
+	if clrErr == nil {
+		if affected, _ := res.RowsAffected(); affected > 0 && h.hub != nil {
+			h.broadcastMessageUpdate("read", fiber.Map{
+				"phone":        phone,
+				"unread_count": 0,
+			})
+		}
+	}
+
 	// Newest guest message, and the chat key it belongs to. The conversation's
 	// jid is what WhatsApp filed it under, which is not always the phone number
 	// — newer WhatsApp addresses people by "@lid" — so it is used when we have

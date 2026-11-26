@@ -2,8 +2,11 @@ package server
 
 import (
 	"fmt"
+	"net/http"
+	"net/url"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 
@@ -13,9 +16,18 @@ import (
 	wshub "github.com/officialmsc/rms/internal/websocket"
 )
 
+type MenuSyncHook interface {
+	OnMenuChanged()
+}
+
 type InventoryHandler struct {
-	db  database.DB
-	hub *wshub.Hub
+	db           database.DB
+	hub          *wshub.Hub
+	menuSyncHook MenuSyncHook
+}
+
+func (h *InventoryHandler) SetMenuSyncHook(hook MenuSyncHook) {
+	h.menuSyncHook = hook
 }
 
 func NewInventoryHandler(db database.DB, hub *wshub.Hub) *InventoryHandler {
@@ -57,7 +69,8 @@ func (h *InventoryHandler) List(c *fiber.Ctx) error {
 		// strings verbatim — it invents its own section headings — so this is
 		// safe to display to customers too.)
 		money := ResolveCurrency(h.db, workspace)
-		aiItems := aiMenuForWithTables(items, money, formatAvailableTablesNote(h.db))
+		aiAvail := database.GetAIMenuAvailabilityMap(h.db)
+		aiItems := aiMenuForWithAvailability(items, money, formatAvailableTablesNote(h.db), aiAvail)
 		return c.JSON(aiItems)
 	}
 
@@ -139,6 +152,10 @@ func menuShelfRank(h menuHeading) int {
 }
 
 func aiMenuForWithTables(items []models.InventoryRecord, money CurrencyInfo, tablesNote string) []map[string]interface{} {
+	return aiMenuForWithAvailability(items, money, tablesNote, nil)
+}
+
+func aiMenuForWithAvailability(items []models.InventoryRecord, money CurrencyInfo, tablesNote string, aiAvail map[string]bool) []map[string]interface{} {
 	filtered := make([]models.InventoryRecord, 0, len(items))
 	for _, item := range items {
 		// Raw ingredients are stock, not menu. Quoting "Prime Beef Patty (180g)"
@@ -175,6 +192,22 @@ func aiMenuForWithTables(items []models.InventoryRecord, money CurrencyInfo, tab
 		// bills the same way (cents/100), so the menu the agent reads matches —
 		// 2200 cents is 22.00, not 2,200.
 		major := float64(item.SellingPriceCents) / 100.0
+		availableToday := true
+		if aiAvail != nil {
+			if flag, ok := aiAvail[item.ItemID]; ok {
+				availableToday = flag
+			}
+		}
+		effectiveStock := item.Quantity
+		if !availableToday {
+			effectiveStock = 0
+		}
+
+		// Preserve an item's effective availability for the AI tool: when SuperAdmin toggles
+		// an item OFF for today, treat it as unavailable (in_stock: false, no TO ORDER line)
+		// without changing physical inventory quantities.
+		itemForCat := item
+		itemForCat.Quantity = effectiveStock
 
 		out = append(out, map[string]interface{}{
 			"id":   item.ItemID,
@@ -186,11 +219,11 @@ func aiMenuForWithTables(items []models.InventoryRecord, money CurrencyInfo, tab
 			// return zero items, and the assistant tell the customer it cannot
 			// load the menu — while the HTTP call itself returns 200.
 			"price": major,
-			"category": aiMenuCategoryForRecord(item, money, tablesNote, len(out) == 0),
-			"in_stock": item.Quantity > 0,
+			"category": aiMenuCategoryForRecord(itemForCat, money, tablesNote, len(out) == 0),
+			"in_stock": effectiveStock > 0,
 			// Extra keys are dropped by the agent's struct; kept because a future
 			// build may use them, and because they cost nothing.
-			"in_stock_note": stockNote(item.Quantity),
+			"in_stock_note": stockNote(effectiveStock),
 		})
 	}
 	return out
@@ -206,6 +239,7 @@ func (h *InventoryHandler) GetAIMenuSegments(c *fiber.Ctx) error {
 	if err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, "menu segments could not be loaded")
 	}
+	aiAvail := database.GetAIMenuAvailabilityMap(h.db)
 	type segmentEntry struct {
 		Name            string `json:"name"`
 		Segment         string `json:"segment"`
@@ -215,6 +249,9 @@ func (h *InventoryHandler) GetAIMenuSegments(c *fiber.Ctx) error {
 	entries := make([]segmentEntry, 0, len(items))
 	for _, item := range items {
 		if item.IsRawIngredient || strings.TrimSpace(item.Name) == "" {
+			continue
+		}
+		if flag, exists := aiAvail[item.ItemID]; exists && !flag {
 			continue
 		}
 		hMeta := menuHeadingFor(item.EntityID, string(item.ProductGroup))
@@ -227,6 +264,171 @@ func (h *InventoryHandler) GetAIMenuSegments(c *fiber.Ctx) error {
 		})
 	}
 	return c.JSON(fiber.Map{"items": entries})
+}
+
+func itemBelongsToWorkspaceMenu(item models.InventoryRecord, wsFilter string) bool {
+	if item.IsRawIngredient || strings.TrimSpace(item.Name) == "" {
+		return false
+	}
+	wsUpper := strings.ToUpper(strings.TrimSpace(wsFilter))
+	if wsUpper == "" || wsUpper == "ALL" {
+		return true
+	}
+	hMeta := menuHeadingFor(item.EntityID, string(item.ProductGroup))
+	itemWs := strings.ToUpper(strings.TrimSpace(item.WorkspaceID))
+	pg := strings.ToUpper(strings.TrimSpace(string(item.ProductGroup)))
+	ent := strings.ToUpper(strings.TrimSpace(item.EntityID))
+	isExclusive := hMeta.area == "EXCLUSIVE" || pg == string(models.ProductGroupStandard) || pg == "EXCLUSIVE" || ent == "KITCHEN"
+	if isExclusive && itemWs == "" {
+		return true
+	}
+	if wsUpper == string(models.WorkspaceBarGrill) {
+		return itemWs == string(models.WorkspaceBarGrill) || hMeta.area == "BAR & GRILL"
+	}
+	if wsUpper == string(models.WorkspaceRestaurant) {
+		return itemWs == string(models.WorkspaceRestaurant) || hMeta.area == "RESTAURANT"
+	}
+	return true
+}
+
+func notifyAIMenuChanged(hub *wshub.Hub) {
+	if hub != nil {
+		hub.BroadcastSettingsUpdated(map[string]interface{}{
+			"ai_menu_availability_updated": true,
+		})
+	}
+	go func() {
+		client := &http.Client{Timeout: 1500 * time.Millisecond}
+		_, _ = client.Post("http://127.0.0.1:3005/internal/menu-segments-refresh", "application/json", strings.NewReader("{}"))
+	}()
+}
+
+// GetAIMenuAvailability returns the daily AI menu toggle list for SuperAdmin management
+// across Restaurant and Bar & Grill workspaces.
+func (h *InventoryHandler) GetAIMenuAvailability(c *fiber.Ctx) error {
+	if h == nil || h.db == nil {
+		return c.JSON(fiber.Map{"items": []interface{}{}})
+	}
+	items, err := h.db.ListInventoryScoped("", false)
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, "inventory could not be loaded")
+	}
+	aiAvail := database.GetAIMenuAvailabilityMap(h.db)
+	wsFilter := strings.ToUpper(strings.TrimSpace(c.Query("workspace")))
+
+	type aiMenuToggleItem struct {
+		ID                string  `json:"id"`
+		Name              string  `json:"name"`
+		SellingPriceCents int64   `json:"selling_price_cents"`
+		Quantity          float64 `json:"quantity"`
+		ProductGroup      string  `json:"product_group"`
+		EntityID          string  `json:"entity_id"`
+		WorkspaceID       string  `json:"workspace_id"`
+		Area              string  `json:"area"`
+		Segment           string  `json:"segment"`
+		Available         bool    `json:"ai_available"`
+	}
+
+	out := make([]aiMenuToggleItem, 0, len(items))
+	for _, it := range items {
+		if !itemBelongsToWorkspaceMenu(it, wsFilter) {
+			continue
+		}
+		hMeta := menuHeadingFor(it.EntityID, string(it.ProductGroup))
+		seg := ResolveDishSegment(it.Name, it.EntityID, string(it.ProductGroup), models.NormalizeMenuSegment(it.MenuSegment))
+		avail := true
+		if flag, ok := aiAvail[it.ItemID]; ok {
+			avail = flag
+		}
+		out = append(out, aiMenuToggleItem{
+			ID:                it.ItemID,
+			Name:              strings.TrimSpace(it.Name),
+			SellingPriceCents: it.SellingPriceCents,
+			Quantity:          it.Quantity,
+			ProductGroup:      string(it.ProductGroup),
+			EntityID:          it.EntityID,
+			WorkspaceID:       it.WorkspaceID,
+			Area:              hMeta.area,
+			Segment:           seg,
+			Available:         avail,
+		})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Area != out[j].Area {
+			return menuAreaRank(out[i].Area) < menuAreaRank(out[j].Area)
+		}
+		if ri, rj := models.SegmentDisplayRank(out[i].Segment), models.SegmentDisplayRank(out[j].Segment); ri != rj {
+			return ri < rj
+		}
+		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
+	})
+	return c.JSON(fiber.Map{"items": out})
+}
+
+// SetAIMenuAvailability updates a single item's daily AI menu availability (SuperAdmin only).
+func (h *InventoryHandler) SetAIMenuAvailability(c *fiber.Ctx) error {
+	rawID, err := url.PathUnescape(c.Params("itemID"))
+	if err != nil || strings.TrimSpace(rawID) == "" {
+		rawID = c.Params("itemID")
+	}
+	itemID := strings.TrimSpace(rawID)
+	if itemID == "" {
+		return fiber.NewError(fiber.StatusBadRequest, "item_id is required")
+	}
+	var req struct {
+		Available bool `json:"available"`
+	}
+	if err := c.BodyParser(&req); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, "invalid payload")
+	}
+	actor, _ := c.Locals("user_name").(string)
+	if actor == "" {
+		actor, _ = c.Locals("user_id").(string)
+	}
+	if err := database.SetAIMenuItemAvailability(h.db, itemID, req.Available, actor); err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, "failed to update AI menu availability")
+	}
+	notifyAIMenuChanged(h.hub)
+	if h.menuSyncHook != nil {
+		h.menuSyncHook.OnMenuChanged()
+	}
+	return c.JSON(fiber.Map{"status": "ok", "item_id": itemID, "ai_available": req.Available})
+}
+
+// BulkSetAIMenuAvailability enables or disables multiple items in a workspace menu at once (SuperAdmin only).
+func (h *InventoryHandler) BulkSetAIMenuAvailability(c *fiber.Ctx) error {
+	var req struct {
+		ItemIDs   []string `json:"item_ids"`
+		Workspace string   `json:"workspace"`
+		Available bool     `json:"available"`
+	}
+	if err := c.BodyParser(&req); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, "invalid payload")
+	}
+	ids := req.ItemIDs
+	if len(ids) == 0 {
+		items, err := h.db.ListInventoryScoped("", false)
+		if err != nil {
+			return fiber.NewError(fiber.StatusInternalServerError, "inventory could not be loaded")
+		}
+		for _, it := range items {
+			if itemBelongsToWorkspaceMenu(it, req.Workspace) {
+				ids = append(ids, it.ItemID)
+			}
+		}
+	}
+	actor, _ := c.Locals("user_name").(string)
+	if actor == "" {
+		actor, _ = c.Locals("user_id").(string)
+	}
+	if err := database.SetAIMenuBulkAvailability(h.db, ids, req.Available, actor); err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, "failed to update AI menu availability")
+	}
+	notifyAIMenuChanged(h.hub)
+	if h.menuSyncHook != nil {
+		h.menuSyncHook.OnMenuChanged()
+	}
+	return c.JSON(fiber.Map{"status": "ok", "count": len(ids), "ai_available": req.Available})
 }
 
 func (h *InventoryHandler) Upsert(c *fiber.Ctx) error {
@@ -290,6 +492,9 @@ func (h *InventoryHandler) Upsert(c *fiber.Ctx) error {
 	}
 
 	h.hub.BroadcastInventoryUpdated(item)
+	if h.menuSyncHook != nil {
+		h.menuSyncHook.OnMenuChanged()
+	}
 
 	return c.Status(fiber.StatusOK).JSON(item)
 }
@@ -344,6 +549,9 @@ func (h *InventoryHandler) Delete(c *fiber.Ctx) error {
 	}
 
 	h.hub.BroadcastInventoryUpdated(fiber.Map{"deleted_item_id": itemID})
+	if h.menuSyncHook != nil {
+		h.menuSyncHook.OnMenuChanged()
+	}
 
 	return c.SendStatus(fiber.StatusNoContent)
 }

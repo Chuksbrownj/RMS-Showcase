@@ -31,6 +31,9 @@ import { openCashDrawerAuditModal } from '../components/cashDrawerAuditModal.js'
 import { auditStore } from '../auditStore.js';
 import { openRefundManager } from '../components/refundManager.js';
 import { safeGetStorage, safeSetStorage } from '../utils/storage.js';
+import { openCraveyOrdersModal, getCraveyCounts, refreshCraveyOrders } from '../craveyPanel.js';
+
+let craveyCountListener = null;
 
 export function canUserSetOpeningFloat(activeServerId) {
   const sId = activeServerId || posStore.getServer()?.id || (typeof getCurrentUser === 'function' ? getCurrentUser()?.id : '');
@@ -520,6 +523,7 @@ function renderPos() {
   const guests = posStore.getGuests();
   const heldCount = posStore.getHeldCount();
   const pendingCount = posStore.getPendingBillsCount();
+  const craveyStagedCount = getCraveyCounts().staged || 0;
   const canOverridePrices = staffStore.hasPermission(getRole(), 'Override Prices');
   const cartWidth = getSavedCartWidth();
   const activeServer = posStore.getServer();
@@ -548,6 +552,12 @@ function renderPos() {
           <button id="btn-open-pending-bills" class="btn btn-secondary btn-sm" style="border-radius:99px; height:36px; padding:0 14px; background:var(--color-tertiary-container); color:var(--color-on-tertiary-container); border:1px solid var(--color-tertiary-container); font-weight:600; display:flex; align-items:center; gap:6px;">
             <span class="material-symbols-outlined" style="font-size:18px;">receipt_long</span>
             <span id="pos-pending-bills-count-label">Pending Bills (${pendingCount})</span>
+          </button>
+
+          <!-- Cravey App Orders Pill Trigger -->
+          <button id="btn-open-cravey-orders" class="btn btn-secondary btn-sm" style="border-radius:99px; height:36px; padding:0 14px; background:${craveyStagedCount > 0 ? 'rgba(245,158,11,0.18)' : 'var(--color-surface-container)'}; color:${craveyStagedCount > 0 ? '#F59E0B' : 'var(--color-on-surface)'}; border:1.5px solid ${craveyStagedCount > 0 ? '#F59E0B' : 'var(--color-surface-container-highest)'}; font-weight:700; display:flex; align-items:center; gap:6px; cursor:pointer;" title="Verify Cravey customer app transfers & orders">
+            <span class="material-symbols-outlined" style="font-size:18px;">storefront</span>
+            <span id="pos-cravey-count-label">Cravey (${craveyStagedCount})</span>
           </button>
 
           <!-- Held Orders Pill Trigger -->
@@ -2141,6 +2151,7 @@ function bindFooterEvents(footer, el) {
  * Works with UUIDs, padded numbers ("03"), raw numbers ("3"), or "tbl_XX" format.
  */
 function getDisplayTableName(tableId, fallbackName) {
+  if (fallbackName && /pick[\s-]?up/i.test(fallbackName)) return 'Pickup';
   if (fallbackName && !fallbackName.match(/^Table [a-z0-9]{6,}$/i)) return fallbackName; // already clean
   // An order with no table is a takeaway, not an unknown. Labelling it
   // "Unknown" told staff the bill had lost its table when in fact the guest
@@ -2272,13 +2283,16 @@ function renderPendingBillsModal(el) {
 
       const isPaid = !!tab.isPaid;
       const isWhatsApp = String(tab.source || '').toUpperCase().includes('WHATSAPP');
+      const isPickup = /pick[\s-]?up/i.test(String(tab.tableName || tab.table || '')) ||
+        (String(tab.orderType || '').toUpperCase() === 'WALK_IN' && String(tab.serverNotes || '').toLowerCase().includes('pickup'));
       return `
               <div class="card" style="background:var(--color-surface); border:1px solid ${isCurrent ? '#4BDCA1' : 'var(--color-surface-container-high)'}; border-radius:12px; padding:16px; display:flex; justify-content:space-between; align-items:flex-start; gap:14px; width:100%;">
                 <div style="flex:1;">
                   <div style="display:flex; align-items:center; gap:8px; margin-bottom:6px; flex-wrap:wrap;">
                     <span class="chip chip--dine-in pos-nodot-chip" style="font-size:10px; height:20px;">ORDER #${toDisplayOrderNo(tab.orderId) || '---'}</span>
                     ${isWhatsApp ? `<span class="chip pos-nodot-chip pos-whatsapp-chip" style="font-size:10px; height:20px; font-weight:700;">WHATSAPP</span>` : ''}
-                    ${isPaid ? `<span class="chip pos-nodot-chip pos-paid-service-chip" style="font-size:10px; height:20px; font-weight:700;">✓ PAID — AWAITING SERVICE</span>` : ''}
+                    ${isPickup ? `<span class="chip pos-nodot-chip" style="font-size:10px; height:20px; font-weight:800; background:rgba(59,130,246,0.18); color:#60A5FA; border:1px solid rgba(59,130,246,0.35);">🛍️ PICKUP</span>` : ''}
+                    ${isPaid ? `<span class="chip pos-nodot-chip pos-paid-service-chip" style="font-size:10px; height:20px; font-weight:700;">${isPickup ? '✓ PAID — AWAITING PICKUP' : '✓ PAID — AWAITING SERVICE'}</span>` : ''}
                     <span style="color:var(--color-on-surface-variant); font-size:12px; display:flex; align-items:center; gap:4px;">
                       <span class="material-symbols-outlined" style="font-size:14px;">person</span> ${tab.guests || 1} Guest${(tab.guests || 1) > 1 ? 's' : ''}
                     </span>
@@ -3069,6 +3083,29 @@ function bindEvents(el) {
       pendingModal.style.display = 'flex';
     });
   }
+
+  const openCraveyBtn = el.querySelector('#btn-open-cravey-orders');
+  if (openCraveyBtn) {
+    openCraveyBtn.addEventListener('click', () => {
+      openCraveyOrdersModal();
+    });
+  }
+  if (craveyCountListener) {
+    window.removeEventListener('rms:cravey_count', craveyCountListener);
+  }
+  craveyCountListener = (ev) => {
+    const staged = Number(ev?.detail?.staged || 0);
+    const lbl = el.querySelector('#pos-cravey-count-label');
+    const btn = el.querySelector('#btn-open-cravey-orders');
+    if (lbl) lbl.textContent = `Cravey (${staged})`;
+    if (btn) {
+      btn.style.background = staged > 0 ? 'rgba(245,158,11,0.18)' : 'var(--color-surface-container)';
+      btn.style.color = staged > 0 ? '#F59E0B' : 'var(--color-on-surface)';
+      btn.style.borderColor = staged > 0 ? '#F59E0B' : 'var(--color-surface-container-highest)';
+    }
+  };
+  window.addEventListener('rms:cravey_count', craveyCountListener);
+  refreshCraveyOrders();
 
   const closePendingBtn = el.querySelector('#btn-close-pending-bills-modal');
   if (closePendingBtn && pendingModal) {

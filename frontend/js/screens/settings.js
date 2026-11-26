@@ -170,8 +170,11 @@ export async function mountSettings(el) {
     refreshLiveTunnelUrl(el);
   }, 15000);
 
+  const initialMutationSeq = settingsStore._localMutationSeq || 0;
   settingsStore.syncFromBackend().then(() => {
     if (!el.isConnected || !el.classList.contains('screen--active')) return;
+    // Never clobber local edits/saves started while initial sync was in flight
+    if ((settingsStore._localMutationSeq || 0) !== initialMutationSeq) return;
     // Don't clobber a form the user has started editing.
     const ae = document.activeElement;
     if (ae && el.contains(ae) && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) return;
@@ -314,6 +317,46 @@ function renderTabButton(tabId, icon, label) {
    TAB 1 — GENERAL
    ════════════════════════════════════════════════════════════════════════════ */
 
+function renderInactivityLockSection() {
+  if (getCurrentUser()?.role !== 'SUPERADMIN') return '';
+  const mins = settingsStore.getInactivityLockMinutes();
+  const presets = [0, 5, 10, 15, 30, 60, 120];
+  const isCustom = mins > 0 && !presets.includes(mins);
+  const selectVal = isCustom ? 'custom' : String(mins);
+
+  return `
+    <div style="background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px; padding:20px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:12px;">
+        <div>
+          <h4 class="text-headline-sm text-on-surface" style="font-size:15px; margin:0; display:flex; align-items:center; gap:8px;">
+            <span>Session Inactivity Lock</span>
+          </h4>
+        </div>
+      </div>
+
+      <div style="display:grid; grid-template-columns:1fr ${isCustom ? '1fr' : 'auto'}; gap:14px; align-items:end;">
+        <div>
+          <label class="settings-label" style="display:block; margin-bottom:6px;">Inactivity Lock Timer</label>
+          <select id="settings-inactivity-lock-select" class="settings-input" style="height:44px; cursor:pointer; font-weight:600;">
+            <option value="0" ${selectVal === '0' ? 'selected' : ''}>Off — Never auto-logout due to inactivity</option>
+            <option value="5" ${selectVal === '5' ? 'selected' : ''}>5 minutes</option>
+            <option value="10" ${selectVal === '10' ? 'selected' : ''}>10 minutes</option>
+            <option value="15" ${selectVal === '15' ? 'selected' : ''}>15 minutes</option>
+            <option value="30" ${selectVal === '30' ? 'selected' : ''}>30 minutes</option>
+            <option value="60" ${selectVal === '60' ? 'selected' : ''}>60 minutes (1 hour)</option>
+            <option value="120" ${selectVal === '120' ? 'selected' : ''}>120 minutes (2 hours)</option>
+            <option value="custom" ${selectVal === 'custom' ? 'selected' : ''}>Custom minutes...</option>
+          </select>
+        </div>
+        <div id="settings-inactivity-custom-wrap" style="display:${isCustom ? 'block' : 'none'};">
+          <label class="settings-label" style="display:block; margin-bottom:6px;">Custom Minutes (0 = Off)</label>
+          <input id="settings-inactivity-lock-custom" type="number" min="0" max="1440" step="1" class="settings-input" style="height:44px; min-width:140px;" value="${mins > 0 ? mins : 15}" placeholder="Minutes">
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 function renderGeneralTab() {
   const ws = currentGeneralWorkspace();
   const activeAppWs = (getWorkspaceId() || '').toUpperCase();
@@ -334,7 +377,8 @@ function renderGeneralTab() {
     const barBank = settingsStore.getBankDetails('BAR_GRILL');
     const waGeneral = settingsStore.getGeneral('WHATSAPP');
     const waBank = settingsStore.getBankDetails('WHATSAPP');
-    const globalAddr = restGeneral.address || '123 Main St, City, State';
+    const globalAddr = globalSettings.address || restGeneral.address || '123 Main St, City, State';
+    const globalPhone = globalSettings.phone || restGeneral.phone || '+1 555-0100';
 
     return `
     <div style="display:flex; flex-direction:column; gap:24px;">
@@ -430,9 +474,12 @@ function renderGeneralTab() {
               `).join('')}
             </select>
           </div>
-          ${renderField('Venue Address', 'settings-address', globalAddr, 'text', '123 Main St, City, State', '', '', '', globalBadge)}
+          ${renderField('Venue Phone Number', 'settings-global-phone', globalPhone, 'tel', '+234 800 000 0000', '', '', '', globalBadge)}
+          ${renderField('Venue Address', 'settings-address', globalAddr, 'text', '123 Main St, City, State', 'full', '', '', globalBadge)}
         </div>
       </div>
+
+      ${renderInactivityLockSection()}
 
       <!-- Operating Hours & Service Status (AI Assistant & Online Orders) -->
       <div style="background:var(--color-surface-container-low); border:1px solid var(--color-surface-container-high); border-radius:12px; padding:20px;">
@@ -513,6 +560,7 @@ function renderGeneralTab() {
               <div style="display:flex; flex-direction:column; gap:8px; font-size:13px; color:var(--color-on-surface-variant);">
                 <div><strong>Store Name:</strong> <span style="color:var(--color-on-surface); font-weight:600;">${escapeHtml(restGeneral.businessName || 'UJ Kitchen & Bar')}</span></div>
                 <div><strong>Phone:</strong> ${escapeHtml(restGeneral.phone || 'Not set')}</div>
+                <div><strong>Address:</strong> ${escapeHtml(restGeneral.address || 'Not set')}</div>
                 <div><strong>Email:</strong> ${escapeHtml(restGeneral.email || 'Not set')}</div>
                 <div style="padding-top:8px; border-top:1px dashed var(--color-surface-container-high);">
                   <div style="font-size:11px; text-transform:uppercase; font-weight:700; color:var(--color-on-surface); margin-bottom:2px;">Pre-Bill Bank Account:</div>
@@ -537,6 +585,7 @@ function renderGeneralTab() {
               <div style="display:flex; flex-direction:column; gap:8px; font-size:13px; color:var(--color-on-surface-variant);">
                 <div><strong>Store Name:</strong> <span style="color:var(--color-on-surface); font-weight:600;">${escapeHtml(barGeneral.businessName || 'UJ Bar & Grill')}</span></div>
                 <div><strong>Phone:</strong> ${escapeHtml(barGeneral.phone || 'Not set')}</div>
+                <div><strong>Address:</strong> ${escapeHtml(barGeneral.address || 'Not set')}</div>
                 <div><strong>Email:</strong> ${escapeHtml(barGeneral.email || 'Not set')}</div>
                 <div style="padding-top:8px; border-top:1px dashed var(--color-surface-container-high);">
                   <div style="font-size:11px; text-transform:uppercase; font-weight:700; color:var(--color-on-surface); margin-bottom:2px;">Pre-Bill Bank Account:</div>
@@ -611,7 +660,6 @@ function renderGeneralTab() {
       <div style="display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:16px;">
         <div>
           <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px;">Store Details & Currency</h3>
-          <p class="text-body-sm text-on-surface-variant">Business profile, pre-bill bank account, and logo.</p>
         </div>
         ${isAllView ? `
         <div class="general-ws-tabs" style="display:flex; gap:6px; background:var(--color-surface-container-low); padding:4px; border-radius:12px; border:1px solid var(--color-surface-container-high);">
@@ -697,16 +745,17 @@ function renderGeneralTab() {
         ${renderField('Email', 'settings-email', g.email, 'email', 'info@ujkitchen.com', '', '', '', wsBadge)}
       </div>
 
-      ${renderField('Address', 'settings-address', g.address, 'text', '123 Main St, City, State', 'full')}
+      ${renderField('Address', 'settings-address', g.address, 'text', '123 Main St, City, State', 'full', '', '', wsBadge)}
+
+      ${renderInactivityLockSection()}
 
       <!-- Bank Details -->
       <div style="height:1px; background:var(--color-surface-container-high); margin:4px 0;"></div>
       <div>
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
           <h4 class="text-headline-sm text-on-surface" style="font-size:16px; margin:0;">Bank Transfer Details</h4>
           ${wsBadge}
         </div>
-        <p class="text-body-sm text-on-surface-variant" style="margin-bottom:12px;">Printed on customer Pre-Bill tickets.</p>
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px;">
           ${renderField('Bank Name', 'settings-bank-name', bank.bankName, 'text', 'e.g. First Bank PLC', '', '', '', wsBadge)}
           ${renderField('Account Name', 'settings-bank-account-name', bank.accountName, 'text', `e.g. ${defaultWsName} Ltd`, '', '', '', wsBadge)}
@@ -719,11 +768,10 @@ function renderGeneralTab() {
       <!-- Business Logo Upload -->
       <div style="height:1px; background:var(--color-surface-container-high); margin:4px 0;"></div>
       <div>
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
           <h4 class="text-headline-sm text-on-surface" style="font-size:16px; margin:0;">Business Logo</h4>
           ${wsBadge}
         </div>
-        <p class="text-body-sm text-on-surface-variant" style="margin-bottom:12px;">Displayed in the sidebar, header, and customer display.</p>
         ${(() => {
           const rawLogo = (g.businessLogo || '').trim();
           const isDataLogo = rawLogo.startsWith('data:');
@@ -800,6 +848,55 @@ function renderCloudTab() {
         <span class="material-symbols-outlined" style="font-size:20px; color:#4BDCA1;">shield_locked</span>
         <span style="font-size:12px; font-weight:600; color:var(--color-on-surface-variant);">Cloud credentials are encrypted inside the app binary.</span>
       </div>
+
+      <!-- Cravey Customer App Sync Card -->
+      <div class="card" style="background:var(--color-surface-container-high); border-radius:16px; padding:24px; border:1px solid var(--color-surface-container-highest); display:flex; flex-direction:column; gap:14px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+          <div>
+            <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px; font-size:16px; display:flex; align-items:center; gap:8px;">
+              <span class="material-symbols-outlined" style="color:#F59E0B;">storefront</span>
+              Cravey Customer App Bridge
+            </h3>
+            <p class="text-body-sm text-on-surface-variant" style="font-size:12px;">Sync live menu &amp; bank transfer details to Cravey and stage customer orders for cashier payment verification.</p>
+          </div>
+          <label class="toggle-switch">
+            <input type="checkbox" id="settings-cravey-enabled">
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+          <div>
+            <label class="settings-label" for="settings-cravey-url">Cravey API URL</label>
+            <input type="url" id="settings-cravey-url" class="settings-input" placeholder="https://..." />
+          </div>
+          <div>
+            <label class="settings-label" for="settings-cravey-key">UJ Restaurant API Key</label>
+            <input type="text" id="settings-cravey-key" class="settings-input" placeholder="replace-with-cravey-api-key" />
+          </div>
+        </div>
+
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:13px; color:var(--color-on-surface);">
+            <input type="checkbox" id="settings-cravey-paused" />
+            <span>Pause Cravey Online Ordering</span>
+          </label>
+          <input type="text" id="settings-cravey-pause-reason" class="settings-input" style="flex:1; min-width:200px;" placeholder="Optional closure/pause message shown to customers" />
+        </div>
+
+        <div id="settings-cravey-status" style="font-size:12px; color:var(--color-on-surface-variant); background:var(--color-surface); padding:10px 12px; border-radius:10px;">
+          Loading Cravey status...
+        </div>
+
+        <div style="display:flex; justify-content:flex-end; gap:10px; flex-wrap:wrap;">
+          <button type="button" id="btn-cravey-settings-sync" class="btn btn-secondary btn-sm" style="height:36px; font-weight:700; gap:6px;">
+            <span class="material-symbols-outlined" style="font-size:17px;">sync</span> Sync Menu &amp; Orders
+          </button>
+          <button type="button" id="btn-cravey-settings-save" class="btn btn-primary btn-sm" style="height:36px; font-weight:800; gap:6px;">
+            <span class="material-symbols-outlined" style="font-size:17px;">save</span> Save Cravey Config
+          </button>
+        </div>
+      </div>
     </div>
   `;
 }
@@ -823,7 +920,6 @@ function renderChargesTab() {
           <h3 class="text-headline-sm text-on-surface" style="margin-bottom:4px; display:flex; align-items:center; gap:8px;">
             <span>🛵 Delivery Fees &amp; Extra Charges</span>
           </h3>
-          <p class="text-body-sm text-on-surface-variant">Delivery, packaging, and service fee presets.</p>
         </div>
         ${isAllAccess ? `
         <div class="charges-ws-tabs" style="display:flex; gap:6px; background:var(--color-surface-container-low); padding:4px; border-radius:12px; border:1px solid var(--color-surface-container-high);">
@@ -837,14 +933,6 @@ function renderChargesTab() {
           </button>
         </div>
         ` : ''}
-      </div>
-
-      <!-- VAT Exemption Banner -->
-      <div style="display:flex; align-items:center; gap:10px; padding:12px 16px; background:rgba(34,197,94,0.1); border:1px solid rgba(34,197,94,0.25); border-radius:12px;">
-        <span class="material-symbols-outlined" style="font-size:20px; color:#22c55e;">verified</span>
-        <div style="font-size:12px; font-weight:600; color:var(--color-on-surface);">
-          <strong>VAT-Exempt:</strong> Added post-tax and excluded from kitchen/bar tickets.
-        </div>
       </div>
 
       <!-- Presets Management Card -->
@@ -2740,6 +2828,10 @@ function bindShellEvents(el) {
       e.preventDefault();
       const nextTab = btn.dataset.settingsTab;
       if (nextTab === activeTab) return;
+      // Preserve edits made in the current tab before swapping panels
+      settingsStore.batchUpdate(() => {
+        collectFormData(el);
+      });
       activeTab = nextTab;
       try {
         sessionStorage.setItem('rms_settings_active_tab', activeTab);
@@ -2810,6 +2902,20 @@ function bindTabEvents(el, tab) {
 
   if (tab === 'charges') {
     bindChargesTabEvents(el);
+  }
+
+  // SuperAdmin Inactivity Auto-Lock dropdown + custom minutes live toggle
+  const lockSelect = el.querySelector('#settings-inactivity-lock-select');
+  const lockCustomWrap = el.querySelector('#settings-inactivity-custom-wrap');
+  const lockCustomInput = el.querySelector('#settings-inactivity-lock-custom');
+  if (lockSelect) {
+    const refreshLockCustom = () => {
+      if (lockCustomWrap) {
+        lockCustomWrap.style.display = lockSelect.value === 'custom' ? 'block' : 'none';
+      }
+    };
+    lockSelect.addEventListener('change', refreshLockCustom);
+    lockCustomInput?.addEventListener('input', refreshLockCustom);
   }
 
   // General tab: Service status mode switcher (ACTIVE / OPEN vs PAUSED / CLOSED)
@@ -4127,6 +4233,7 @@ function collectGeneralFormData(el, targetWorkspace = currentGeneralWorkspace())
   const bName = el.querySelector('#settings-business-name')?.value;
   const curr = el.querySelector('#settings-currency')?.value;
   const phone = el.querySelector('#settings-phone')?.value;
+  const globalPhone = el.querySelector('#settings-global-phone')?.value;
   const email = el.querySelector('#settings-email')?.value;
   const addr = el.querySelector('#settings-address')?.value;
   const logoUrl = el.querySelector('#settings-business-logo')?.value;
@@ -4142,7 +4249,16 @@ function collectGeneralFormData(el, targetWorkspace = currentGeneralWorkspace())
   const opDays = el.querySelector('#settings-operating-days')?.value;
   const serviceStatus = el.querySelector('#settings-service-status')?.value;
   const closedToggle = el.querySelector('#settings-store-closed-toggle');
-  
+  const lockSelect = el.querySelector('#settings-inactivity-lock-select');
+  const lockCustomInput = el.querySelector('#settings-inactivity-lock-custom');
+
+  let inactivityLockMinutes;
+  if (getCurrentUser()?.role === 'SUPERADMIN' && lockSelect) {
+    inactivityLockMinutes = lockSelect.value === 'custom'
+      ? Math.max(0, parseInt(lockCustomInput?.value || '0', 10) || 0)
+      : Math.max(0, parseInt(lockSelect.value || '0', 10) || 0);
+  }
+
   let isClosed = undefined;
   if (serviceStatus) {
     isClosed = (serviceStatus === 'paused') ? 'true' : 'false';
@@ -4150,24 +4266,68 @@ function collectGeneralFormData(el, targetWorkspace = currentGeneralWorkspace())
     isClosed = closedToggle.checked ? 'true' : 'false';
   }
 
+  const prevGlobalAddr = String(settingsStore.state.global?.address || '').trim();
+  const prevGlobalPhone = String(settingsStore.state.global?.phone || '').trim();
+  const isAllTarget = !targetWorkspace || targetWorkspace === 'ALL';
+
   // Global settings
-  if (curr !== undefined || addr !== undefined || localUrl !== undefined || remoteUrl !== undefined ||
-    openTime !== undefined || closeTime !== undefined || opDays !== undefined || isClosed !== undefined) {
+  if (curr !== undefined || localUrl !== undefined || remoteUrl !== undefined ||
+    openTime !== undefined || closeTime !== undefined || opDays !== undefined || isClosed !== undefined ||
+    inactivityLockMinutes !== undefined ||
+    (isAllTarget && (addr !== undefined || globalPhone !== undefined)) ||
+    (!isAllTarget && targetWorkspace === 'RESTAURANT' && addr !== undefined)) {
     settingsStore.updateGeneral({
       ...(curr !== undefined && { currencySymbol: curr.trim() }),
-      ...(addr !== undefined && { address: addr.trim() }),
+      ...((isAllTarget || targetWorkspace === 'RESTAURANT') && addr !== undefined && { address: addr.trim() }),
+      ...(isAllTarget && globalPhone !== undefined && { phone: globalPhone.trim() }),
       ...(localUrl !== undefined && { localAccessUrl: localUrl.trim() }),
       ...(remoteUrl !== undefined && { remoteAccessUrl: remoteUrl.trim() }),
       ...(openTime !== undefined && { operating_hours_open: openTime.trim() }),
       ...(closeTime !== undefined && { operating_hours_close: closeTime.trim() }),
       ...(opDays !== undefined && { operating_days: opDays.trim() }),
       ...(isClosed !== undefined && { store_temporarily_closed: isClosed }),
+      ...(inactivityLockMinutes !== undefined && { inactivityLockMinutes }),
     });
+    if (inactivityLockMinutes !== undefined && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('rms:inactivity-settings-changed'));
+    }
   }
 
-  // Workspace scoped settings: Business Name, Phone, Email, Bank Name, Account Name, Account Number, Business Logo
+  // When editing from "All" Global Overview, propagate changed Address and Phone to workspaces and receipts
+  // so edits made in "All" persist everywhere they are applied instead of being shadowed by defaults.
+  if (isAllTarget) {
+    const nextAddr = addr !== undefined ? addr.trim() : undefined;
+    const nextPhone = globalPhone !== undefined ? globalPhone.trim() : undefined;
+    const addrChanged = nextAddr !== undefined && nextAddr !== prevGlobalAddr;
+    const phoneChanged = nextPhone !== undefined && nextPhone !== prevGlobalPhone;
+    const receiptPatch = {};
+    if (addrChanged || (nextAddr && settingsStore.state.receipts?.address === '123 Main St, New York, NY 10001')) {
+      receiptPatch.address = nextAddr;
+    }
+    if (phoneChanged || (nextPhone && settingsStore.state.receipts?.phone === '+1 555-0100')) {
+      receiptPatch.phone = nextPhone;
+    }
+    if (Object.keys(receiptPatch).length > 0) {
+      settingsStore.updateReceipts(receiptPatch);
+    }
+    for (const wsKey of ['RESTAURANT', 'BAR_GRILL', 'WHATSAPP']) {
+      const wsUpdate = {};
+      const curWs = settingsStore.state.settingsByWorkspace?.[wsKey] || {};
+      if (nextAddr !== undefined && (addrChanged || !curWs.address || curWs.address === prevGlobalAddr)) {
+        wsUpdate.address = nextAddr;
+      }
+      if (nextPhone !== undefined && (phoneChanged || !curWs.phone || curWs.phone === '+1 555-0100' || curWs.phone === prevGlobalPhone)) {
+        wsUpdate.phone = nextPhone;
+      }
+      if (Object.keys(wsUpdate).length > 0) {
+        settingsStore.updateGeneralForWorkspace(wsKey, wsUpdate);
+      }
+    }
+  }
+
+  // Workspace scoped settings: Business Name, Phone, Email, Address, Bank Name, Account Name, Account Number, Business Logo
   if (targetWorkspace && targetWorkspace !== 'ALL') {
-    if (bName !== undefined || phone !== undefined || email !== undefined || logoUrl !== undefined ||
+    if (bName !== undefined || phone !== undefined || email !== undefined || addr !== undefined || logoUrl !== undefined ||
       bankName !== undefined || accountName !== undefined || accountNumber !== undefined) {
       const existingLogo = (settingsStore.state.settingsByWorkspace?.[targetWorkspace]?.businessLogo || '').trim();
       const trimmedLogoUrl = logoUrl !== undefined ? logoUrl.trim() : undefined;
@@ -4178,6 +4338,7 @@ function collectGeneralFormData(el, targetWorkspace = currentGeneralWorkspace())
         ...(bName !== undefined && { businessName: bName.trim() }),
         ...(phone !== undefined && { phone: phone.trim() }),
         ...(email !== undefined && { email: email.trim() }),
+        ...(addr !== undefined && { address: addr.trim() }),
         ...logoUpdate,
         ...(bankName !== undefined || accountName !== undefined || accountNumber !== undefined ? {
           bankName: bankName !== undefined ? bankName.trim() : undefined,
@@ -4185,6 +4346,20 @@ function collectGeneralFormData(el, targetWorkspace = currentGeneralWorkspace())
           accountNumber: accountNumber !== undefined ? accountNumber.trim() : undefined,
         } : {})
       });
+
+      // Keep default receipts aligned when RESTAURANT profile phone/address are updated from "All" or primary workspace
+      if (targetWorkspace === 'RESTAURANT') {
+        const recPatch = {};
+        if (addr !== undefined && (settingsStore.state.receipts?.address === '123 Main St, New York, NY 10001' || settingsStore.state.receipts?.address === prevGlobalAddr)) {
+          recPatch.address = addr.trim();
+        }
+        if (phone !== undefined && (settingsStore.state.receipts?.phone === '+1 555-0100' || settingsStore.state.receipts?.phone === prevGlobalPhone)) {
+          recPatch.phone = phone.trim();
+        }
+        if (Object.keys(recPatch).length > 0) {
+          settingsStore.updateReceipts(recPatch);
+        }
+      }
     }
   }
 }
@@ -4909,6 +5084,75 @@ function bindCloudEvents(el) {
         const stillEnabled = !!(settingsStore.state.global?.cloud_sync_enabled);
         updateSyncNowButtonState(stillEnabled);
       }, 1500); // Give it a brief cooldown
+    }
+  });
+
+  // Cravey Customer App Bridge settings bindings
+  const crEnabled = el.querySelector('#settings-cravey-enabled');
+  const crUrl = el.querySelector('#settings-cravey-url');
+  const crKey = el.querySelector('#settings-cravey-key');
+  const crPaused = el.querySelector('#settings-cravey-paused');
+  const crReason = el.querySelector('#settings-cravey-pause-reason');
+  const crStatus = el.querySelector('#settings-cravey-status');
+  const crSave = el.querySelector('#btn-cravey-settings-save');
+  const crSync = el.querySelector('#btn-cravey-settings-sync');
+
+  const renderCraveyStatusText = (cfg) => {
+    if (!crStatus || !cfg) return;
+    if (crEnabled) crEnabled.checked = !!cfg.enabled;
+    if (crUrl) crUrl.value = cfg.api_url || '';
+    if (crKey) crKey.value = cfg.api_key || '';
+    if (crPaused) crPaused.checked = !!cfg.ordering_paused;
+    if (crReason) crReason.value = cfg.pause_reason || '';
+    const errHtml = cfg.last_error ? `<div style="color:#EF4444; margin-top:4px;">Last error: ${escapeHtml(cfg.last_error)}</div>` : '';
+    crStatus.innerHTML = `
+      <div>Status: <strong>${cfg.enabled ? 'Enabled' : 'Paused'}</strong> · Last Menu Sync: <strong>${escapeHtml(cfg.last_menu_sync_at || 'Pending')}</strong> · Last Order Check: <strong>${escapeHtml(cfg.last_order_sync_at || 'Pending')}</strong></div>
+      ${errHtml}
+    `;
+  };
+
+  if (crStatus) {
+    apiFetch('/api/v1/cravey/config')
+      .then((res) => renderCraveyStatusText(res))
+      .catch((err) => {
+        if (crStatus) crStatus.textContent = 'Cravey status unavailable: ' + (err?.message || 'error');
+      });
+  }
+
+  crSave?.addEventListener('click', async () => {
+    crSave.disabled = true;
+    try {
+      const saved = await apiFetch('/api/v1/cravey/config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          enabled: !!crEnabled?.checked,
+          api_url: (crUrl?.value || '').trim(),
+          api_key: (crKey?.value || '').trim(),
+          restaurant_id: 'uj',
+          ordering_paused: !!crPaused?.checked,
+          pause_reason: (crReason?.value || '').trim(),
+        }),
+      });
+      renderCraveyStatusText(saved);
+      showToast('Cravey integration settings saved', 'success');
+    } catch (err) {
+      showToast('Failed to save Cravey settings: ' + (err?.message || 'error'), 'error');
+    } finally {
+      crSave.disabled = false;
+    }
+  });
+
+  crSync?.addEventListener('click', async () => {
+    crSync.disabled = true;
+    try {
+      const res = await apiFetch('/api/v1/cravey/sync-now', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      if (res?.config) renderCraveyStatusText(res.config);
+      showToast(`Cravey sync complete (${res?.imported || 0} new order(s))`, res?.ok ? 'success' : 'warning');
+    } catch (err) {
+      showToast('Cravey sync failed: ' + (err?.message || 'error'), 'error');
+    } finally {
+      crSync.disabled = false;
     }
   });
 }

@@ -464,3 +464,102 @@ func TestDeliveryAddressUpdateResolvesLIDAndUpdatesRiderPhoneInAwaitingPayment(t
 		t.Errorf("updated order TableLabel = %q, want updated phone without @lid", updated.TableLabel)
 	}
 }
+
+func TestDeliveryAddressUpdateAllowsOptionalLandmarkAndWhatsAppFallback(t *testing.T) {
+	app, db, _ := newStagedDeliveryApp(t, "STG_OPT", models.OrderStatusStaged)
+
+	// Number + street name without landmark must succeed
+	resp := postStagedJSON(t, app, "/ai/conversations/"+stagedTestPhone+"/delivery-address",
+		`{"customer_name":"Amaka","customer_phone":"WhatsApp","address":"14 Admiralty Road","landmark":"","notify":false}`)
+	if resp.StatusCode != 200 {
+		t.Fatalf("number+street without landmark status = %d, want 200", resp.StatusCode)
+	}
+
+	order, err := db.GetOrder("STG_OPT")
+	if err != nil || order == nil {
+		t.Fatalf("reload order: %v", err)
+	}
+	if !strings.Contains(order.TableLabel, "Amaka (WhatsApp) - 14 Admiralty Road") {
+		t.Errorf("TableLabel = %q, want Amaka (WhatsApp) - 14 Admiralty Road", order.TableLabel)
+	}
+}
+
+func TestFormatShortOrderBillWithDottedLinesAndScreenshotReminder(t *testing.T) {
+	delivOrder := &models.MasterOrder{
+		OrderID:    "1WOQHY",
+		OrderType:  "DELIVERY",
+		TableLabel: "Delivery: (+2348121266163) - 1 Oyebola Tiamiyu Street, Oshin Welder Bus-Stop, Ayobo-Ishefun, Lagos",
+		Items: []models.OrderItem{
+			{Name: "Shawarma", Quantity: 2, UnitPrice: 16},
+			{Name: "Chapman", Quantity: 2, UnitPrice: 1200},
+		},
+		Subtotal: 2432,
+		Tax:      121.60,
+		ExtraCharges: []models.ExtraCharge{
+			{Name: "Delivery Fee", Type: "fixed", Amount: 1500},
+			{Name: "Takeaway Pack", Type: "fixed", Amount: 300},
+		},
+		ExtraChargesTotal: 1800,
+		Total:             4353.60,
+	}
+	paymentLines := []string{
+		"Bank: First Bank PLC",
+		"Account name: UJ Kitchen & Bar Ltd",
+		"Account number: 0123456789",
+	}
+
+	delivBill := formatFinalBillMessageWithContext(delivOrder, paymentLines, "2348121266163", "")
+	for _, want := range []string{
+		"*UJ KITCHEN AND BAR - ORDER BILL*",
+		"📍 1 Oyebola Tiamiyu Street, Oshin Welder Bus-Stop, Ayobo-Ishefun, Lagos | +2348121266163",
+		"- 2x Shawarma - ₦32",
+		"- 2x Chapman - ₦2,400",
+		"Subtotal: ₦2,432",
+		"Tax (5%): ₦121.60",
+		"Delivery: ₦1,500",
+		"Pack: ₦300",
+		".................................\n*TOTAL: ₦4,353.60*\n.................................",
+		"*Pay:* First Bank PLC - UJ Kitchen & Bar Ltd - *0123456789*",
+		"Reply with your receipt screenshot of ₦4,353.60 here.*",
+		"No cash on delivery.",
+	} {
+		if !strings.Contains(delivBill, want) {
+			t.Errorf("delivery short bill missing %q\nGot:\n%s", want, delivBill)
+		}
+	}
+	if strings.Contains(delivBill, "--------------------------------") || strings.Contains(delivBill, "*BANK PAYMENT DETAILS:*") {
+		t.Errorf("short bill must not contain legacy dashed dividers or multi-line bank header:\n%s", delivBill)
+	}
+	// Screenshotting our own short bill must NEVER pass payment receipt classification.
+	ocrCheck := ClassifyPaymentScreenshot(delivBill, 4353.60)
+	if ocrCheck.IsBankReceipt {
+		t.Errorf("short order bill screenshot must not verify as a bank receipt! reason=%q", ocrCheck.Reason)
+	}
+
+	pickupOrder := &models.MasterOrder{
+		OrderID:    "PK9001",
+		OrderType:  "WALK_IN",
+		TableLabel: "Pickup",
+		Items: []models.OrderItem{
+			{Name: "Shawarma", Quantity: 2, UnitPrice: 16},
+			{Name: "Chapman", Quantity: 2, UnitPrice: 1200},
+		},
+		Subtotal: 2432,
+		Tax:      121.60,
+		Total:    2553.60,
+	}
+	pickupBill := formatFinalBillMessageWithContext(pickupOrder, paymentLines, "", "10 Admiralty Road, Lekki")
+	for _, want := range []string{
+		"🛍️ Pickup (In-Restaurant) — 10 Admiralty Road, Lekki",
+		"*TOTAL: ₦2,553.60*",
+		"Reply with your receipt screenshot of ₦2,553.60 here.*",
+		"Full payment required before prep.",
+	} {
+		if !strings.Contains(pickupBill, want) {
+			t.Errorf("pickup short bill missing %q\nGot:\n%s", want, pickupBill)
+		}
+	}
+	if strings.Contains(strings.ToLower(pickupBill), "no cash on delivery") {
+		t.Errorf("pickup bill must not say cash on delivery:\n%s", pickupBill)
+	}
+}

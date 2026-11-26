@@ -628,3 +628,52 @@ func TestFormatPersonalizationContext_FirstTimeGuestAndNoSavedAddress(t *testing
 		t.Errorf("expected concise service options for first-time guest, got:\n%s", ctxFirstName)
 	}
 }
+
+func TestFoodPairingRemindersIncludeProteinAddonsAndDrinks(t *testing.T) {
+	// 1. Staple food order without protein OR drink should remind protein adds (Spag, Moi Moi, Plantain) and a drink briefly
+	s1 := DetectComplementaryPairingSuggestion(nil, "I want 1 Jollof Rice")
+	for _, want := range []string{"Spag", "Moi Moi", "Plantain", "drink"} {
+		if !strings.Contains(s1, want) {
+			t.Errorf("food without protein/drink reminder missing %q: %s", want, s1)
+		}
+	}
+
+	// 2. Food + drink but without protein/add-on should remind protein adds briefly
+	s2 := DetectComplementaryPairingSuggestion(nil, "I want 1 Jollof Rice and 1 Coke")
+	for _, want := range []string{"Spag", "Moi Moi", "Plantain", "protein"} {
+		if !strings.Contains(s2, want) {
+			t.Errorf("food+drink without protein reminder missing %q: %s", want, s2)
+		}
+	}
+
+	// 3. Food + protein + drink -> no nagging
+	if s3 := DetectComplementaryPairingSuggestion(nil, "1 Jollof Rice with Chicken and 1 Coke"); s3 != "" {
+		t.Errorf("expected empty reminder when protein and drink are already in order, got: %s", s3)
+	}
+}
+
+func TestFormatPersonalizationContext_NameStickinessAndWhatsAppFallback(t *testing.T) {
+	db := newTestMemoryDB(t)
+	defer db.Close()
+
+	phone := "213382682689697" // WhatsApp @lid hidden phone
+	_, err := db.RawDB().Exec(`
+		INSERT INTO ai_conversations (phone, customer_name, handling_state, updated_at)
+		VALUES (?, 'Amaka', 'AI_HANDLING', unixepoch())`, phone)
+	if err != nil {
+		t.Fatalf("seed ai_conversations: %v", err)
+	}
+	_ = RefreshCustomerProfile(db, phone)
+
+	ctx := FormatPersonalizationContext(db, phone, "I want delivery", nil)
+	for _, want := range []string{
+		"Amaka",
+		"NEVER ask for their name again during delivery",
+		"stick with WhatsApp",
+		"number and street name is enough; landmark is optional",
+	} {
+		if !strings.Contains(ctx, want) {
+			t.Errorf("expected context to contain %q, got:\n%s", want, ctx)
+		}
+	}
+}

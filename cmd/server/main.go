@@ -1,4 +1,4 @@
-﻿package main
+package main
 
 import (
 	"embed"
@@ -23,6 +23,7 @@ import (
 	"github.com/officialmsc/rms/internal/biometrics"
 	"github.com/officialmsc/rms/internal/cloudflared"
 	"github.com/officialmsc/rms/internal/config"
+	"github.com/officialmsc/rms/internal/cravey"
 	"github.com/officialmsc/rms/internal/dashboard"
 	"github.com/officialmsc/rms/internal/database"
 	"github.com/officialmsc/rms/internal/diagnostic"
@@ -254,9 +255,15 @@ func main() {
 		log.Fatalf("[RMS] Failed to initialize license service: %v", err)
 	}
 	licenseHandler := license.NewHandler(licenseSvc)
+	craveySvc := cravey.NewService(db, hub, orderHandler)
+	orderHandler.SetExternalOrderHook(craveySvc)
+	inventoryHandler.SetMenuSyncHook(craveySvc)
+	settingsHandler.SetMenuSyncHook(craveySvc)
+	craveySvc.Start()
+	craveyHandler := cravey.NewHandler(craveySvc)
 
 	middleware.Register(app)
-	server.RegisterRoutes(app, secService, orderHandler, wsHandler, authHandler, inventoryHandler, staffHandler, settingsHandler, txHandler, printerHandler, xprinterHandler, dashboardHandler, biometricHandler, attendanceHandler, tunnelHandler, notificationHandler, tableHandler, cfSup, diagnosticHandler, aiHandler, licenseHandler, licenseSvc)
+	server.RegisterRoutes(app, secService, orderHandler, wsHandler, authHandler, inventoryHandler, staffHandler, settingsHandler, txHandler, printerHandler, xprinterHandler, dashboardHandler, biometricHandler, attendanceHandler, tunnelHandler, notificationHandler, tableHandler, cfSup, diagnosticHandler, aiHandler, licenseHandler, licenseSvc, craveyHandler)
 
 	portInt, _ := strconv.Atoi(cfg.Port)
 	if portInt == 0 {
@@ -334,6 +341,7 @@ func main() {
 		}
 
 		discServer.Stop()
+		craveySvc.Stop()
 		hub.Stop()
 		hub.Wait()
 

@@ -40,6 +40,7 @@ const (
 	EventShiftReset            EventType = "SHIFT_RESET"
 	EventWhatsAppMessage       EventType = "WHATSAPP_MESSAGE"
 	EventWhatsAppCall          EventType = "WHATSAPP_CALL"
+	EventCraveyOrdersUpdated   EventType = "CRAVEY_ORDERS_UPDATED"
 )
 
 type Event struct {
@@ -777,6 +778,26 @@ func (h *Hub) BroadcastWhatsAppMessage(payload interface{}) {
 // BroadcastWhatsAppCall pushes real-time WhatsApp call offer/status alerts to AI Hub UIs.
 func (h *Hub) BroadcastWhatsAppCall(payload interface{}) {
 	h.dispatchEvent(EventWhatsAppCall, payload, canReceiveWhatsAppEvents)
+}
+
+// BroadcastCraveyUpdated pushes Cravey order/menu/payment state changes to POS & management terminals.
+func (h *Hub) BroadcastCraveyUpdated(payload interface{}) {
+	targetWS := string(orderWorkspaceOfPayload(payload))
+	h.dispatchEvent(EventCraveyOrdersUpdated, payload, func(c *Client) bool {
+		if c == nil || c.Type == ClientCFD || c.Type == ClientKDS {
+			return false
+		}
+		if wsCtx := c.Workspace; wsCtx != nil {
+			if wsCtx.IsGlobal {
+				return true
+			}
+			if targetWS != "" {
+				return strings.EqualFold(string(wsCtx.WorkspaceID), targetWS)
+			}
+			return true
+		}
+		return c.Type == ClientDashboard || c.Type == ClientTablet
+	})
 }
 
 

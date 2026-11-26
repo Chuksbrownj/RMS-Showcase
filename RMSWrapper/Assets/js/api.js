@@ -516,3 +516,24 @@ export async function deleteMenuFlyer(name, workspace = 'RESTAURANT') {
   return request('DELETE', `/api/v1/ai/menu-flyers/${encodeURIComponent(name)}${query}`);
 }
 
+export async function refreshSessionToken() {
+  return request('POST', '/api/v1/auth/refresh', {});
+}
+
+export async function getAIMenuAvailability(workspace = '') {
+  const query = workspace && workspace !== 'ALL' ? `?workspace=${encodeURIComponent(workspace)}` : '';
+  return request('GET', `/api/v1/ai/menu-availability${query}`);
+}
+
+export async function setAIMenuItemAvailability(itemId, available) {
+  return request('PUT', `/api/v1/ai/menu-availability/${encodeURIComponent(itemId)}`, { available: !!available });
+}
+
+export async function bulkSetAIMenuAvailability({ item_ids = [], workspace = '', available = true } = {}) {
+  return request('PUT', '/api/v1/ai/menu-availability/bulk', {
+    item_ids,
+    workspace,
+    available: !!available,
+  });
+}
+

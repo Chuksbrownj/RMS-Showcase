@@ -15,13 +15,19 @@ import (
 	"github.com/officialmsc/rms/internal/cloudflared"
 	"github.com/officialmsc/rms/internal/database"
 	"github.com/officialmsc/rms/internal/middleware"
+	"github.com/officialmsc/rms/internal/models"
 	wshub "github.com/officialmsc/rms/internal/websocket"
 )
 
 type SettingsHandler struct {
-	db      database.DB
-	hub     *wshub.Hub
-	writeMu sync.Mutex
+	db           database.DB
+	hub          *wshub.Hub
+	writeMu      sync.Mutex
+	menuSyncHook MenuSyncHook
+}
+
+func (h *SettingsHandler) SetMenuSyncHook(hook MenuSyncHook) {
+	h.menuSyncHook = hook
 }
 
 func NewSettingsHandler(db database.DB, hub *wshub.Hub) *SettingsHandler {
@@ -166,6 +172,31 @@ func (h *SettingsHandler) UpdateSettings(c *fiber.Ctx) error {
 	h.writeMu.Lock()
 	currentSettings, _ := h.db.GetSettingsScoped(scopeWorkspace)
 
+	// Only SUPERADMIN may change or clear the global inactivity lock duration.
+	// Non-superadmin saves (e.g. taxes/receipts) preserve the stored value so they never overwrite it.
+	isSuperadmin := scope != nil && (strings.EqualFold(string(scope.Role), string(models.RoleSuperadmin)) ||
+		strings.EqualFold(fmt.Sprint(c.Locals("user_role")), string(models.RoleSuperadmin)))
+	if !isSuperadmin {
+		if existingLock, ok := currentSettings["inactivity_lock_minutes"]; ok {
+			payload["inactivity_lock_minutes"] = existingLock
+		} else {
+			delete(payload, "inactivity_lock_minutes")
+		}
+		if gMap, ok := payload["global"].(map[string]interface{}); ok {
+			if existingGlobal, okG := currentSettings["global"].(map[string]interface{}); okG {
+				if existingVal, hasVal := existingGlobal["inactivityLockMinutes"]; hasVal {
+					gMap["inactivityLockMinutes"] = existingVal
+				} else {
+					delete(gMap, "inactivityLockMinutes")
+				}
+			} else if existingLock, okL := currentSettings["inactivity_lock_minutes"]; okL {
+				gMap["inactivityLockMinutes"] = existingLock
+			} else {
+				delete(gMap, "inactivityLockMinutes")
+			}
+		}
+	}
+
 	// Merge settingsByWorkspace if present to prevent race conditions
 	if sw, ok := payload["settingsByWorkspace"].(map[string]interface{}); ok {
 		var existing map[string]interface{}
@@ -253,7 +284,12 @@ func (h *SettingsHandler) UpdateSettings(c *fiber.Ctx) error {
 		broadcastPayload[k] = v
 	}
 	broadcastPayload["workspace_id"] = scopeWorkspace
-	h.hub.BroadcastSettingsUpdated(broadcastPayload)
+	if h.hub != nil {
+		h.hub.BroadcastSettingsUpdated(broadcastPayload)
+	}
+	if h.menuSyncHook != nil {
+		h.menuSyncHook.OnMenuChanged()
+	}
 
 	updatedSettings, err := h.db.GetSettingsScoped(scopeWorkspace)
 	if err == nil {

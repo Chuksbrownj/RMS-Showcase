@@ -94,6 +94,9 @@ func (h *AIHandler) RecordOutgoing(c *fiber.Ctx) error {
 	}
 
 	ts := req.Timestamp
+	if ts > 1_000_000_000_000 {
+		ts = ts / 1000
+	}
 	if ts <= 0 {
 		ts = time.Now().Unix()
 	}
@@ -160,21 +163,27 @@ func (h *AIHandler) RecordOutgoing(c *fiber.Ctx) error {
 	}
 
 	// Ensure conversation exists and advance preview only for chronologically latest messages.
-	_, _ = h.db.RawDB().Exec(`
-		INSERT INTO ai_conversations (phone, customer_name, handling_state, last_message_text, last_message_at, jid, real_phone)
-		VALUES (?, '', 'AI_HANDLING', ?, ?, ?, ?)
+	clearUnreadSQL := ""
+	if req.Source == "phone" {
+		clearUnreadSQL = "unread_count = 0,"
+	}
+	_, _ = h.db.RawDB().Exec(fmt.Sprintf(`
+		INSERT INTO ai_conversations (phone, customer_name, handling_state, last_message_text, last_message_at, jid, real_phone, unread_count)
+		VALUES (?, '', 'AI_HANDLING', ?, ?, ?, ?, 0)
 		ON CONFLICT(phone) DO UPDATE SET
 			last_message_text = CASE WHEN excluded.last_message_at >= COALESCE(ai_conversations.last_message_at, 0) THEN excluded.last_message_text ELSE ai_conversations.last_message_text END,
 			last_message_at = CASE WHEN excluded.last_message_at >= COALESCE(ai_conversations.last_message_at, 0) THEN excluded.last_message_at ELSE ai_conversations.last_message_at END,
-			jid = CASE WHEN excluded.jid LIKE '%@%' THEN excluded.jid ELSE ai_conversations.jid END,
+			jid = CASE WHEN excluded.jid LIKE '%%@%%' THEN excluded.jid ELSE ai_conversations.jid END,
 			real_phone = CASE WHEN excluded.real_phone != '' THEN excluded.real_phone ELSE COALESCE(ai_conversations.real_phone, '') END,
-			updated_at = unixepoch()`,
+			%s
+			updated_at = unixepoch()`, clearUnreadSQL),
 		phone, req.Text, ts, req.To, realPhone)
 
 	log.Printf("[AI] outgoing (source=%s) recorded for %s", req.Source, phone)
 
 	h.broadcastMessageUpdate("new", fiber.Map{
 		"phone":         phone,
+		"real_phone":    realPhone,
 		"message_id":    id,
 		"is_from_me":    true,
 		"text":          req.Text,
@@ -183,6 +192,7 @@ func (h *AIHandler) RecordOutgoing(c *fiber.Ctx) error {
 		"quoted_text":   req.QuotedText,
 		"quoted_sender": req.QuotedSender,
 		"source_role":   sourceRole,
+		"timestamp":     ts,
 	})
 
 	h.linkOrdersInMessage(phone, req.Text)
@@ -442,6 +452,13 @@ func (h *AIHandler) HandleIncomingMessage(c *fiber.Ctx) error {
 	}
 
 	// Get or create conversation matching by phone, real_phone, or jid so that
+	if req.Timestamp > 1_000_000_000_000 {
+		req.Timestamp = req.Timestamp / 1000
+	}
+	if req.Timestamp <= 0 {
+		req.Timestamp = time.Now().Unix()
+	}
+
 	// LID and direct phone messages map to the exact same conversation thread.
 	var canonicalPhone, state string
 	err := h.db.RawDB().QueryRow(`
@@ -466,16 +483,17 @@ func (h *AIHandler) HandleIncomingMessage(c *fiber.Ctx) error {
 	} else if err == nil {
 		// real_phone is only ever overwritten with a number we actually know, so a
 		// later message that arrives without the metadata cannot erase it.
+		// Never let an older history-sync message regress last_message_at/preview.
 		if _, updErr := h.db.RawDB().Exec(`
 			UPDATE ai_conversations 
-			SET last_message_text = ?, 
-			    last_message_at = ?, 
+			SET last_message_text = CASE WHEN ? >= COALESCE(last_message_at, 0) THEN ? ELSE last_message_text END, 
+			    last_message_at = CASE WHEN ? >= COALESCE(last_message_at, 0) THEN ? ELSE COALESCE(last_message_at, 0) END, 
 			    updated_at = unixepoch(), 
-			    jid = ?,
+			    jid = CASE WHEN ? != '' THEN ? ELSE jid END,
 			    real_phone = CASE WHEN ? != '' THEN ? ELSE COALESCE(real_phone, '') END,
 			    customer_name = CASE WHEN (customer_name = '' OR customer_name = phone) AND ? != '' THEN ? ELSE customer_name END
 			WHERE phone = ?`,
-			req.Text, req.Timestamp, req.From, realPhone, realPhone, custName, custName, phone); updErr != nil {
+			req.Timestamp, req.Text, req.Timestamp, req.Timestamp, req.From, req.From, realPhone, realPhone, custName, custName, phone); updErr != nil {
 			log.Printf("[AI] HandleIncomingMessage: failed to update conversation %s: %v", phone, updErr)
 		}
 	} else {
@@ -652,12 +670,32 @@ func (h *AIHandler) HandleIncomingMessage(c *fiber.Ctx) error {
 	}
 
 	// Insert message
-	if _, insErr := h.db.RawDB().Exec(`
+	insertedNew := false
+	insRes, insErr := h.db.RawDB().Exec(`
 		INSERT OR IGNORE INTO ai_messages (id, phone, is_from_me, text, timestamp, media_url, quoted_id, quoted_text, quoted_sender, msg_key_json, source_role)
 		VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, ?, 'customer')`,
-		req.MessageID, phone, req.Text, req.Timestamp, mediaURL, req.QuotedID, req.QuotedText, req.QuotedSender, req.MsgKeyJSON); insErr != nil {
+		req.MessageID, phone, req.Text, req.Timestamp, mediaURL, req.QuotedID, req.QuotedText, req.QuotedSender, req.MsgKeyJSON)
+	var newerMessages int
+	_ = h.db.RawDB().QueryRow(`SELECT COUNT(*) FROM ai_messages WHERE phone = ? AND id != ? AND timestamp > ?`, phone, req.MessageID, req.Timestamp).Scan(&newerMessages)
+	var newerOutbound int
+	_ = h.db.RawDB().QueryRow(`SELECT COUNT(*) FROM ai_messages WHERE phone = ? AND is_from_me = 1 AND timestamp >= ?`, phone, req.Timestamp).Scan(&newerOutbound)
+	isUnansweredHead := newerMessages == 0 && newerOutbound == 0 && (time.Now().Unix()-req.Timestamp) <= 24*3600
+	if insErr != nil {
 		log.Printf("[AI] HandleIncomingMessage: failed to store message %s from %s: %v", req.MessageID, phone, insErr)
+	} else if affected, _ := insRes.RowsAffected(); affected > 0 {
+		insertedNew = true
+		if !req.SyncOnly || isUnansweredHead {
+			_, _ = h.db.RawDB().Exec(`
+				UPDATE ai_conversations
+				SET unread_count = COALESCE(unread_count, 0) + 1,
+					updated_at = unixepoch()
+				WHERE phone = ?`, phone)
+		}
 	}
+	var currentUnread int
+	_ = h.db.RawDB().QueryRow(`SELECT COALESCE(unread_count, 0) FROM ai_conversations WHERE phone = ?`, phone).Scan(&currentUnread)
+	var convRealPhone string
+	_ = h.db.RawDB().QueryRow(`SELECT COALESCE(real_phone, '') FROM ai_conversations WHERE phone = ?`, phone).Scan(&convRealPhone)
 
 	if ackPaymentScreenshot && stagedOrderID != "" {
 		ackPhone := phone
@@ -704,10 +742,11 @@ func (h *AIHandler) HandleIncomingMessage(c *fiber.Ctx) error {
 
 	log.Printf("[AI] incoming from %s (state=%s, id=%s)", phone, state, req.MessageID)
 
-	if h.hub != nil && !req.SyncOnly {
+	if h.hub != nil && (insertedNew || !req.SyncOnly) {
 		h.hub.BroadcastWhatsAppMessage(fiber.Map{
 			"action":        "new",
 			"phone":         phone,
+			"real_phone":    convRealPhone,
 			"name":          req.Name,
 			"message_id":    req.MessageID,
 			"is_from_me":    false,
@@ -717,11 +756,16 @@ func (h *AIHandler) HandleIncomingMessage(c *fiber.Ctx) error {
 			"quoted_text":   req.QuotedText,
 			"quoted_sender": req.QuotedSender,
 			"source_role":   "customer",
+			"unread_count":  currentUnread,
+			"sync_only":     req.SyncOnly && !isUnansweredHead,
 			"timestamp":     req.Timestamp,
 		})
 	}
 
-	respMap := fiber.Map{"handling": state}
+	respMap := fiber.Map{
+		"handling":   state,
+		"unanswered": state == "AI_HANDLING" && isUnansweredHead,
+	}
 	if state == "AI_HANDLING" && !req.SyncOnly && ShouldSendMenuFlyerFirst(h.db, phone, req.Text) {
 		flyerWS := InferMenuFlyerWorkspaces(req.Text)
 		if len(flyerWS) > 0 {
@@ -757,7 +801,9 @@ func (h *AIHandler) GetConversations(c *fiber.Ctx) error {
 			COALESCE(real_phone, ''),
 			COALESCE(staged_order_id, ''),
 			COALESCE(order_stage, ''),
-			COALESCE(receipt_url, '')
+			COALESCE(receipt_url, ''),
+			COALESCE(unread_count, 0),
+			COALESCE((SELECT is_from_me FROM ai_messages m WHERE m.phone = ai_conversations.phone ORDER BY m.timestamp DESC, m.rowid DESC LIMIT 1), 0)
 		FROM ai_conversations
 		WHERE LOWER(COALESCE(jid, '')) NOT LIKE '%@g.us'
 		  AND LOWER(COALESCE(jid, '')) NOT LIKE '%@newsletter'
@@ -768,7 +814,7 @@ func (h *AIHandler) GetConversations(c *fiber.Ctx) error {
 			AND phone GLOB '120363*'
 			AND phone NOT GLOB '*[^0-9]*'
 		  )
-		ORDER BY needs_handover DESC, last_message_at DESC`)
+		ORDER BY CASE WHEN COALESCE(unread_count, 0) > 0 THEN 1 ELSE 0 END DESC, needs_handover DESC, last_message_at DESC`)
 	if err != nil {
 		log.Printf("[AI] GetConversations query error: %v", err)
 		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
@@ -779,11 +825,13 @@ func (h *AIHandler) GetConversations(c *fiber.Ctx) error {
 	for rows.Next() {
 		var conv models.AIConversation
 		var handover int
-		if err := rows.Scan(&conv.Phone, &conv.CustomerName, &conv.HandlingState, &conv.WorkspaceID, &conv.LinkedOrderID, &conv.LastMessageText, &conv.LastMessageAt, &conv.JID, &handover, &conv.HandoverReason, &conv.HandoverAt, &conv.RealPhone, &conv.StagedOrderID, &conv.OrderStage, &conv.ReceiptURL); err != nil {
+		var lastFromMe int
+		if err := rows.Scan(&conv.Phone, &conv.CustomerName, &conv.HandlingState, &conv.WorkspaceID, &conv.LinkedOrderID, &conv.LastMessageText, &conv.LastMessageAt, &conv.JID, &handover, &conv.HandoverReason, &conv.HandoverAt, &conv.RealPhone, &conv.StagedOrderID, &conv.OrderStage, &conv.ReceiptURL, &conv.UnreadCount, &lastFromMe); err != nil {
 			log.Printf("[AI] GetConversations scan error: %v", err)
 			continue
 		}
 		conv.NeedsHandover = handover != 0
+		conv.LastMessageFromMe = lastFromMe != 0
 		conv.DisplayPhone = DisplayPhone(conv.RealPhone, conv.JID, conv.Phone)
 		convos = append(convos, conv)
 	}
@@ -1245,7 +1293,7 @@ func (h *AIHandler) SendMessage(c *fiber.Ctx) error {
 	}
 
 	if _, err := h.db.RawDB().Exec(`
-		UPDATE ai_conversations SET last_message_text = ?, last_message_at = unixepoch(), updated_at = unixepoch() WHERE phone = ?`,
+		UPDATE ai_conversations SET last_message_text = ?, last_message_at = unixepoch(), unread_count = 0, updated_at = unixepoch() WHERE phone = ?`,
 		msgText, phone); err != nil {
 		log.Printf("[AI] SendMessage: delivered to %s but failed to update conversation: %v", target, err)
 	}
@@ -1741,7 +1789,9 @@ func (h *AIHandler) AddStagedOrderCharges(c *fiber.Ctx) error {
 
 	healStagedDeliveryOrder(h.db, phone, order)
 
-	billText := formatFinalBillMessage(order, paymentLines)
+	displayPhone := ResolveConversationDisplayPhone(h.db, phone)
+	venueAddr := venueAddressFromSettings(h.db)
+	billText := formatFinalBillMessageWithContext(order, paymentLines, displayPhone, venueAddr)
 
 	deliveryErr := sendViaBridge(h.db, phone, billText)
 	delivered := (deliveryErr == nil)
@@ -1825,7 +1875,9 @@ func (h *AIHandler) ResendStagedBill(c *fiber.Ctx) error {
 
 	healStagedDeliveryOrder(h.db, phone, order)
 
-	billText := formatFinalBillMessage(order, paymentLines)
+	displayPhone := ResolveConversationDisplayPhone(h.db, phone)
+	venueAddr := venueAddressFromSettings(h.db)
+	billText := formatFinalBillMessageWithContext(order, paymentLines, displayPhone, venueAddr)
 
 	deliveryErr := sendViaBridge(h.db, phone, billText)
 	delivered := (deliveryErr == nil)
@@ -2114,26 +2166,171 @@ func isShortMenuConfirm(raw string) bool {
 	return false
 }
 
+func venueAddressFromSettings(db database.DB) string {
+	if db == nil || db.RawDB() == nil {
+		return ""
+	}
+	var val string
+	if err := db.RawDB().QueryRow(`SELECT COALESCE(value, '') FROM settings WHERE key = 'address'`).Scan(&val); err == nil {
+		clean := strings.Trim(strings.TrimSpace(val), `"'`)
+		if clean != "" {
+			return clean
+		}
+	}
+	var globalJSON string
+	if err := db.RawDB().QueryRow(`SELECT COALESCE(value, '') FROM settings WHERE key = 'global'`).Scan(&globalJSON); err == nil && globalJSON != "" {
+		var gMap map[string]interface{}
+		if err := json.Unmarshal([]byte(globalJSON), &gMap); err == nil {
+			if addr, ok := gMap["address"].(string); ok && strings.TrimSpace(addr) != "" {
+				return strings.TrimSpace(addr)
+			}
+		}
+	}
+	return ""
+}
+
+func formatShortPhoneForBill(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.EqualFold(s, "whatsapp") {
+		return s
+	}
+	digits := strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, s)
+	if strings.HasPrefix(s, "+") && len(digits) >= 7 {
+		return "+" + digits
+	}
+	if strings.HasPrefix(digits, "234") && len(digits) == 13 {
+		return "+" + digits
+	}
+	if len(digits) >= 7 {
+		return digits
+	}
+	return s
+}
+
+func formatShortDeliveryLocation(rawAddr, fallbackPhone string) string {
+	name, phone, street, landmark := extractDeliveryComponents(rawAddr)
+	if street == "" {
+		street = strings.TrimSpace(rawAddr)
+	}
+	if landmark != "" && !strings.Contains(strings.ToLower(street), strings.ToLower(landmark)) {
+		street += ", " + landmark
+	}
+	shortPhone := formatShortPhoneForBill(phone)
+	if shortPhone == "" || strings.EqualFold(shortPhone, "whatsapp") {
+		if fb := formatShortPhoneForBill(fallbackPhone); fb != "" {
+			shortPhone = fb
+		}
+	}
+	switch {
+	case shortPhone != "" && !strings.EqualFold(shortPhone, "whatsapp"):
+		return fmt.Sprintf("📍 %s | %s", street, shortPhone)
+	case name != "" && strings.EqualFold(shortPhone, "whatsapp"):
+		return fmt.Sprintf("📍 %s | %s (WhatsApp)", street, name)
+	case name != "":
+		return fmt.Sprintf("📍 %s | %s", street, name)
+	default:
+		return fmt.Sprintf("📍 %s", street)
+	}
+}
+
+func formatShortPayLine(paymentLines []string) string {
+	if len(paymentLines) == 0 {
+		return ""
+	}
+	var bank, acctName, acctNum string
+	var extras []string
+	for _, raw := range paymentLines {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		low := strings.ToLower(line)
+		switch {
+		case strings.HasPrefix(low, "bank:"):
+			bank = strings.TrimSpace(line[len("bank:"):])
+		case strings.HasPrefix(low, "account name:"):
+			acctName = strings.TrimSpace(line[len("account name:"):])
+		case strings.HasPrefix(low, "account number:"):
+			acctNum = strings.TrimSpace(line[len("account number:"):])
+		default:
+			extras = append(extras, line)
+		}
+	}
+	var parts []string
+	if bank != "" {
+		parts = append(parts, bank)
+	}
+	if acctName != "" {
+		parts = append(parts, acctName)
+	}
+	if acctNum != "" {
+		parts = append(parts, "*"+acctNum+"*")
+	}
+	if len(parts) > 0 {
+		return "*Pay:* " + strings.Join(parts, " - ")
+	}
+	if len(extras) > 0 {
+		return "*Pay:* " + strings.Join(extras, " - ")
+	}
+	return ""
+}
+
+func shortBillExtraChargeLabel(ch models.ExtraCharge) string {
+	if strings.EqualFold(strings.TrimSpace(ch.Type), "percent") ||
+		strings.EqualFold(strings.TrimSpace(ch.Type), "percentage") {
+		return fmt.Sprintf("%s (%g%%)", ch.Name, ch.Amount)
+	}
+	trimmed := strings.TrimSpace(ch.Name)
+	switch strings.ToLower(trimmed) {
+	case "delivery fee":
+		return "Delivery"
+	case "takeaway pack", "take-away pack", "takeout pack":
+		return "Pack"
+	default:
+		return trimmed
+	}
+}
+
 func formatFinalBillMessage(order *models.MasterOrder, paymentLines []string) string {
+	return formatFinalBillMessageWithContext(order, paymentLines, "", "")
+}
+
+func formatFinalBillMessageWithContext(order *models.MasterOrder, paymentLines []string, fallbackPhone, venueAddress string) string {
 	var b strings.Builder
-	b.WriteString("*UJ KITCHEN AND BAR - ORDER BILL*\n")
-	b.WriteString("--------------------------------\n")
+	b.WriteString("*UJ KITCHEN AND BAR - ORDER BILL*\n\n")
+
+	tableLower := strings.ToLower(strings.TrimSpace(order.TableLabel))
+	isPickup := order.OrderType != "DELIVERY" && (strings.Contains(tableLower, "pickup") ||
+		strings.Contains(tableLower, "pick-up") ||
+		strings.Contains(tableLower, "pick up") ||
+		strings.Contains(strings.ToLower(order.ServerNotes), "pickup"))
+
 	if order.OrderType == "DELIVERY" {
 		addr := deliveryAddressFromOrder(order)
-		b.WriteString(fmt.Sprintf("Delivery Address: %s\n", addr))
+		b.WriteString(formatShortDeliveryLocation(addr, fallbackPhone) + "\n\n")
+	} else if isPickup {
+		if strings.TrimSpace(venueAddress) != "" {
+			b.WriteString(fmt.Sprintf("🛍️ Pickup (In-Restaurant) — %s\n\n", strings.TrimSpace(venueAddress)))
+		} else {
+			b.WriteString("🛍️ Pickup (In-Restaurant)\n\n")
+		}
 	} else if strings.TrimSpace(order.TableLabel) != "" {
-		b.WriteString(fmt.Sprintf("Table: %s\n", order.TableLabel))
+		b.WriteString(fmt.Sprintf("🍽️ %s\n\n", strings.TrimSpace(order.TableLabel)))
 	} else {
-		b.WriteString(fmt.Sprintf("Order: %s\n", order.OrderType))
+		b.WriteString(fmt.Sprintf("Order #%s (%s)\n\n", order.OrderID, order.OrderType))
 	}
-	b.WriteString("--------------------------------\n")
-	b.WriteString("Items Ordered:\n")
+
 	for _, it := range order.Items {
 		itemTotal := it.UnitPrice * float64(it.Quantity)
-		b.WriteString(fmt.Sprintf("• %dx %s - ₦%s\n", it.Quantity, it.Name, formatNaira(itemTotal)))
+		b.WriteString(fmt.Sprintf("- %dx %s - ₦%s\n", it.Quantity, it.Name, formatNaira(itemTotal)))
 	}
-	b.WriteString("--------------------------------\n")
-	b.WriteString(fmt.Sprintf("Subtotal: ₦%s\n", formatNaira(order.Subtotal)))
+
+	b.WriteString(fmt.Sprintf("\nSubtotal: ₦%s\n", formatNaira(order.Subtotal)))
 	if order.Tax > 0 {
 		taxPct := 0
 		if order.Subtotal > 0 {
@@ -2147,30 +2344,26 @@ func formatFinalBillMessage(order *models.MasterOrder, paymentLines []string) st
 	}
 	for _, ch := range order.ExtraCharges {
 		amount := extraChargeAmount(ch, order.Subtotal)
-		label := ch.Name
-		if strings.EqualFold(strings.TrimSpace(ch.Type), "percent") ||
-			strings.EqualFold(strings.TrimSpace(ch.Type), "percentage") {
-			label = fmt.Sprintf("%s (%g%%)", ch.Name, ch.Amount)
-		}
+		label := shortBillExtraChargeLabel(ch)
 		b.WriteString(fmt.Sprintf("%s: ₦%s\n", label, formatNaira(amount)))
 	}
-	b.WriteString("--------------------------------\n")
-	b.WriteString(fmt.Sprintf("*TOTAL AMOUNT TO PAY: ₦%s*\n", formatNaira(order.Total)))
-	b.WriteString("--------------------------------\n\n")
 
-	if len(paymentLines) > 0 {
-		b.WriteString("*BANK PAYMENT DETAILS:*\n")
-		for _, line := range paymentLines {
-			b.WriteString(line + "\n")
-		}
+	b.WriteString(".................................\n")
+	b.WriteString(fmt.Sprintf("*TOTAL: ₦%s*\n", formatNaira(order.Total)))
+	b.WriteString(".................................\n")
+
+	if payLine := formatShortPayLine(paymentLines); payLine != "" {
+		b.WriteString(payLine + "\n\n")
+	} else {
 		b.WriteString("\n")
 	}
 
-	b.WriteString(fmt.Sprintf("📸 *Transfer ₦%s and reply with your receipt screenshot here.*\n", formatNaira(order.Total)))
 	if order.OrderType == "DELIVERY" {
-		b.WriteString("_Prep/dispatch starts once transfer is confirmed (no cash on delivery)._")
+		b.WriteString(fmt.Sprintf("📸 *Reply with your receipt screenshot of ₦%s here.* No cash on delivery.", formatNaira(order.Total)))
+	} else if isPickup {
+		b.WriteString(fmt.Sprintf("📸 *Reply with your receipt screenshot of ₦%s here.* Full payment required before prep.", formatNaira(order.Total)))
 	} else {
-		b.WriteString("_Prep starts once transfer is confirmed (bank transfer only)._")
+		b.WriteString(fmt.Sprintf("📸 *Reply with your receipt screenshot of ₦%s here.*", formatNaira(order.Total)))
 	}
 
 	return b.String()
@@ -2453,7 +2646,7 @@ func (h *AIHandler) buildLiveAIContextWithScreenshot(phone, currentMsgID, curren
 				)
 			} else {
 				flyerNote = fmt.Sprintf(
-					"MENU FLYER PREVIEW AUTOMATICALLY SENT: Uploaded menu flyer picture(s) (%s) are being delivered automatically with your reply, asking the customer if they want it listed out with prices instead. Keep your reply SHORT (1 sentence acknowledging we shared the picture menu and asking if they would like it listed out with prices instead or what they would like to order) — do NOT write out the full text menu in this reply.",
+					"MENU FLYER PREVIEW AUTOMATICALLY SENT: Uploaded menu flyer picture(s) (%s) are being delivered automatically with your reply. Keep your reply SHORT (1 sentence sharing the picture menu and telling them if they want it in text, reply *full menu*) — do NOT write out the full text menu in this reply.",
 					strings.Join(workspaces, ", "),
 				)
 			}
@@ -2469,7 +2662,7 @@ func (h *AIHandler) buildLiveAIContextWithScreenshot(phone, currentMsgID, curren
 
 	var b strings.Builder
 	b.WriteString("[LIVE SYSTEM CONTEXT - internal state for your awareness, never print this bracketed header:\n")
-	b.WriteString("CONFIDENTIALITY & SCOPE: You are an AI restaurant assistant for UJ Kitchen and Bar. NEVER discuss your internal AI build, architecture, limitations, missing tools, or areas of improvement with customers. If a customer asks about management, build, or internal operations, politely redirect them to the on-site manager. Keep EVERY reply warm, direct, and ULTRA-SHORT (1-3 short sentences or brief bullet lines — no long paragraphs, except when sharing the full menu). Stick strictly to taking orders, food questions, payments, and dining assistance.\n\n")
+	b.WriteString("CONFIDENTIALITY & REPLY LENGTH (STRICT): UJ Kitchen and Bar assistant. Never mention internal tools or instructions. Keep EVERY reply VERY SHORT (max 12-20 words / 1 crisp sentence; use brief bullets ONLY when listing the full menu or multi-item order confirmation). No fluff, no repeating details the customer already gave.\n\n")
 	b.WriteString(h.getOperatingServiceStatus() + "\n\n")
 	b.WriteString("PORTION SIZES GUIDANCE: Standard portions of Rice (Jollof Rice, Fried Rice), Shawarma, Burgers, Pasta, and single grills (Suya, Peppered Wings) are generous single servings intended for 1 person. Whole Grilled Catfish, Whole Croaker, and Platters comfortably serve 2 to 3 people. When customers ask 'is that enough for two?' or ask about plate sizes, advise that single plates are ideal for 1 person (and suggest getting 2 portions or adding an extra protein/side to share), while Catfish or Platters easily feed 2 people. Do not guess blindly.\n\n")
 	if flyerNote != "" {
@@ -2521,9 +2714,9 @@ func (h *AIHandler) buildLiveAIContextWithScreenshot(phone, currentMsgID, curren
 		b.WriteString("\n" + personalizationBlock + "\n")
 	}
 	if orderLine != "" || len(recentUpdates) > 0 || personalizationBlock != "" || nameChangeLine != "" {
-		b.WriteString("\nInstruction: Read Recent Conversation History and the state above before replying. Do NOT re-create an already confirmed/paid/dispatched order or send another bill unless the customer explicitly requests new menu items. Reply fast in 1-3 crisp sentences max — never write walls of text.]")
+		b.WriteString("\nInstruction: Check history & state above. Never re-create an already confirmed/paid/dispatched order. Keep your reply VERY SHORT (<=15-20 words, 1 crisp line max).]")
 	} else {
-		b.WriteString("\nInstruction: Read Recent Conversation History before replying so you understand context, follow-ups, and names. Keep replies short (1-3 crisp sentences max) so customers can process their order quickly. If sharing the menu, ALWAYS list Restaurant options FIRST before Bar & Grill segments start, grouped neatly under their Segment headers in ONE SINGLE message.]")
+		b.WriteString("\nInstruction: Read history above and reply VERY SHORT (<=15-20 words, 1 crisp line max) so customers aren't kept waiting. If listing full menu, send Restaurant FIRST then Bar & Grill in ONE single message.]")
 	}
 	return b.String()
 }
@@ -3027,4 +3220,165 @@ func (h *AIHandler) SearchMessages(c *fiber.Ctx) error {
 		})
 	}
 	return c.JSON(fiber.Map{"query": q, "matches": matches})
+}
+
+// GetUnansweredCatchup returns AI_HANDLING conversations whose newest message is
+// an unanswered customer message within the last 24 hours so the WhatsApp bridge
+// can dispatch them to the AI agent after long app closures or reconnects.
+func (h *AIHandler) GetUnansweredCatchup(c *fiber.Ctx) error {
+	if h == nil || h.db == nil || h.db.RawDB() == nil {
+		return c.JSON(fiber.Map{"items": []any{}})
+	}
+
+	cutoff := time.Now().Unix() - 86400
+	rows, err := h.db.RawDB().Query(`
+		SELECT
+			c.phone,
+			COALESCE(c.jid, ''),
+			COALESCE(c.staged_order_id, ''),
+			COALESCE(c.order_stage, ''),
+			MAX(CASE WHEN m.is_from_me = 0 THEN m.timestamp END) AS last_in,
+			COALESCE(MAX(CASE WHEN m.is_from_me = 1 THEN m.timestamp END), 0) AS last_out
+		FROM ai_conversations c
+		JOIN ai_messages m ON m.phone = c.phone
+		WHERE COALESCE(c.handling_state, 'AI_HANDLING') = 'AI_HANDLING'
+		  AND COALESCE(c.order_stage, '') != 'PAYMENT_SUBMITTED'
+		  AND LOWER(COALESCE(c.jid, '')) NOT LIKE '%@g.us'
+		  AND LOWER(COALESCE(c.jid, '')) NOT LIKE '%@newsletter'
+		  AND LOWER(COALESCE(c.jid, '')) NOT LIKE '%@broadcast'
+		  AND LOWER(COALESCE(c.phone, '')) NOT LIKE 'status%'
+		  AND NOT (
+			length(c.phone) >= 15
+			AND c.phone GLOB '120363*'
+			AND c.phone NOT GLOB '*[^0-9]*'
+		  )
+		GROUP BY c.phone
+		HAVING last_in IS NOT NULL
+		   AND last_in > COALESCE(last_out, 0)
+		   AND last_in >= ?
+		ORDER BY last_in ASC`, cutoff)
+	if err != nil {
+		log.Printf("[AI] GetUnansweredCatchup query error: %v", err)
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	defer rows.Close()
+
+	type candidate struct {
+		phone         string
+		jid           string
+		stagedOrderID string
+		orderStage    string
+		lastIn        int64
+		lastOut       int64
+	}
+	var candidates []candidate
+	for rows.Next() {
+		var cand candidate
+		if scanErr := rows.Scan(&cand.phone, &cand.jid, &cand.stagedOrderID, &cand.orderStage, &cand.lastIn, &cand.lastOut); scanErr == nil && cand.phone != "" {
+			candidates = append(candidates, cand)
+		}
+	}
+	_ = rows.Close()
+
+	type catchupItem struct {
+		Phone               string   `json:"phone"`
+		From                string   `json:"from"`
+		MessageID           string   `json:"message_id"`
+		Text                string   `json:"text"`
+		Timestamp           int64    `json:"timestamp"`
+		AIContext           string   `json:"ai_context,omitempty"`
+		MenuFlyerAction     string   `json:"menu_flyer_action,omitempty"`
+		MenuFlyerWorkspaces []string `json:"menu_flyer_workspaces,omitempty"`
+	}
+
+	items := make([]catchupItem, 0, len(candidates))
+	for _, cand := range candidates {
+		msgRows, qErr := h.db.RawDB().Query(`
+			SELECT id, COALESCE(text, ''), COALESCE(media_url, ''), COALESCE(timestamp, 0)
+			FROM (
+				SELECT id, text, media_url, timestamp, rowid
+				FROM ai_messages
+				WHERE phone = ? AND is_from_me = 0 AND timestamp > ?
+				ORDER BY timestamp DESC, rowid DESC
+				LIMIT 5
+			)
+			ORDER BY timestamp ASC, rowid ASC`, cand.phone, cand.lastOut)
+		if qErr != nil {
+			continue
+		}
+
+		var texts []string
+		var lastMsgID, lastText string
+		var lastTS int64
+		for msgRows.Next() {
+			var mid, mText, mMedia string
+			var mTS int64
+			if scanErr := msgRows.Scan(&mid, &mText, &mMedia, &mTS); scanErr != nil {
+				continue
+			}
+			cleanText := strings.TrimSpace(mText)
+			if cleanText == "" && strings.TrimSpace(mMedia) != "" {
+				cleanText = "[Media]"
+			}
+			if cleanText == "" {
+				continue
+			}
+			texts = append(texts, cleanText)
+			lastMsgID = mid
+			lastText = cleanText
+			lastTS = mTS
+		}
+		_ = msgRows.Close()
+
+		if len(texts) == 0 || lastMsgID == "" {
+			continue
+		}
+
+		if cand.stagedOrderID != "" && (cand.orderStage == "AWAITING_PAYMENT" || cand.orderStage == "PAYMENT_SUBMITTED") && isShortPaymentClaimText(lastText) {
+			continue
+		}
+		if cand.lastOut > 0 {
+			var lastOutText string
+			_ = h.db.RawDB().QueryRow(`
+				SELECT COALESCE(text, '')
+				FROM ai_messages
+				WHERE phone = ? AND is_from_me = 1
+				ORDER BY timestamp DESC, rowid DESC
+				LIMIT 1`, cand.phone).Scan(&lastOutText)
+			if classifySystemLifecycleMessage(lastOutText) != "" {
+				if isAck, _ := isCasualAckText(lastText); isAck {
+					continue
+				}
+			}
+		}
+
+		combinedText := strings.Join(texts, "\n")
+		targetJID := strings.TrimSpace(cand.jid)
+		if targetJID == "" || !strings.Contains(targetJID, "@") {
+			targetJID = cand.phone + "@s.whatsapp.net"
+		}
+
+		var expectedOrderTotal float64
+		if cand.stagedOrderID != "" {
+			_ = h.db.RawDB().QueryRow(`SELECT COALESCE(total, 0) FROM orders WHERE order_id = ?`, cand.stagedOrderID).Scan(&expectedOrderTotal)
+		}
+
+		item := catchupItem{
+			Phone:     cand.phone,
+			From:      targetJID,
+			MessageID: lastMsgID,
+			Text:      combinedText,
+			Timestamp: lastTS,
+			AIContext: h.buildLiveAIContextWithScreenshot(cand.phone, lastMsgID, combinedText, nil, cand.stagedOrderID, expectedOrderTotal),
+		}
+		if ShouldSendMenuFlyerFirst(h.db, cand.phone, combinedText) {
+			if ws := InferMenuFlyerWorkspaces(combinedText); len(ws) > 0 {
+				item.MenuFlyerAction = "send_preview"
+				item.MenuFlyerWorkspaces = ws
+			}
+		}
+		items = append(items, item)
+	}
+
+	return c.JSON(fiber.Map{"items": items})
 }

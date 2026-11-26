@@ -86,3 +86,7 @@ node_modules/
 RMSWrapper/bin/
 RMSWrapper/obj/
 
+# Embedded external Cravey repository
+cravey-app/
+
+

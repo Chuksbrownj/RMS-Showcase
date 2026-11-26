@@ -6,9 +6,11 @@ type AIConversation struct {
 	HandlingState   string `json:"handling_state"`
 	WorkspaceID     string `json:"workspace_id"`
 	LinkedOrderID   string `json:"linked_order_id"`
-	LastMessageText string `json:"last_message_text"`
-	LastMessageAt   int64  `json:"last_message_at"`
-	UpdatedAt       int64  `json:"updated_at"`
+	LastMessageText   string `json:"last_message_text"`
+	LastMessageAt     int64  `json:"last_message_at"`
+	LastMessageFromMe bool   `json:"last_message_is_from_me"`
+	UnreadCount       int    `json:"unread_count"`
+	UpdatedAt         int64  `json:"updated_at"`
 	JID             string `json:"jid"`
 
 	// RealPhone is the guest's actual phone number (digits only) when WhatsApp
