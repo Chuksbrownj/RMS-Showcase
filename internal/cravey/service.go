@@ -29,11 +29,12 @@ type Service struct {
 	dispatcher OrderDispatcher
 	client     *Client
 
-	ingestMu    sync.Mutex
-	statusMu    sync.Mutex
-	lastMenuAt  string
-	lastOrderAt string
-	lastErr     string
+	ingestMu     sync.Mutex
+	statusMu     sync.Mutex
+	lastMenuAt   string
+	lastOrderAt  string
+	lastMenuErr  string
+	lastOrderErr string
 
 	menuTimerMu sync.Mutex
 	menuTimer   *time.Timer
@@ -130,7 +131,14 @@ func (s *Service) GetConfig() Config {
 	s.statusMu.Lock()
 	cfg.LastMenuSyncAt = s.lastMenuAt
 	cfg.LastOrderSync = s.lastOrderAt
-	cfg.LastError = s.lastErr
+	switch {
+	case s.lastOrderErr != "" && s.lastMenuErr != "":
+		cfg.LastError = s.lastOrderErr + " | " + s.lastMenuErr
+	case s.lastOrderErr != "":
+		cfg.LastError = s.lastOrderErr
+	default:
+		cfg.LastError = s.lastMenuErr
+	}
 	s.statusMu.Unlock()
 	return cfg
 }
@@ -163,12 +171,26 @@ func (s *Service) UpdateConfig(next Config) (Config, error) {
 	return s.GetConfig(), nil
 }
 
-func (s *Service) setStatusError(err error) {
+func (s *Service) setMenuError(err error) {
+	s.statusMu.Lock()
+	defer s.statusMu.Unlock()
+	if err == nil {
+		s.lastMenuErr = ""
+		return
+	}
+	if apiErr, ok := err.(*APIError); ok && (apiErr.StatusCode == 404 || apiErr.StatusCode == 405) {
+		s.lastMenuErr = "Live Cravey server is on v0.1 (GET-only menu). Order sync works; upgrade Cravey backend to v0.2 to enable live menu push."
+		return
+	}
+	s.lastMenuErr = err.Error()
+}
+
+func (s *Service) setOrderError(err error) {
 	s.statusMu.Lock()
 	if err != nil {
-		s.lastErr = err.Error()
+		s.lastOrderErr = err.Error()
 	} else {
-		s.lastErr = ""
+		s.lastOrderErr = ""
 	}
 	s.statusMu.Unlock()
 }
@@ -204,16 +226,12 @@ func resolveMenuWorkspace(rec models.InventoryRecord) string {
 	return string(models.WorkspaceRestaurant)
 }
 
-func (s *Service) SyncMenuNow(ctx context.Context) error {
+// BuildMenuSyncRequest builds the live Cravey menu payload directly from RMS inventory.
+func (s *Service) BuildMenuSyncRequest() (MenuSyncRequest, error) {
 	cfg := loadConfigFromDB(s.db)
-	if !cfg.Enabled || strings.TrimSpace(cfg.APIURL) == "" {
-		return nil
-	}
-
 	items, err := s.db.ListInventory()
 	if err != nil {
-		s.setStatusError(err)
-		return err
+		return MenuSyncRequest{}, err
 	}
 	aiAvail := database.GetAIMenuAvailabilityMap(s.db)
 
@@ -276,7 +294,7 @@ func (s *Service) SyncMenuNow(ctx context.Context) error {
 		primary = workspaceBanks[string(models.WorkspaceBarGrill)]
 	}
 
-	req := MenuSyncRequest{
+	return MenuSyncRequest{
 		Items:               menuItems,
 		Replace:             true,
 		BankName:            primary.BankName,
@@ -287,15 +305,28 @@ func (s *Service) SyncMenuNow(ctx context.Context) error {
 		OrderingPaused:      cfg.OrderingPaused,
 		OrderingPauseReason: cfg.PauseReason,
 		TaxRate:             resolveTaxRate(s.db, string(models.WorkspaceRestaurant)),
+	}, nil
+}
+
+func (s *Service) SyncMenuNow(ctx context.Context) error {
+	cfg := loadConfigFromDB(s.db)
+	if !cfg.Enabled || strings.TrimSpace(cfg.APIURL) == "" {
+		return nil
+	}
+
+	req, err := s.BuildMenuSyncRequest()
+	if err != nil {
+		s.setMenuError(err)
+		return err
 	}
 
 	if err := s.client.SyncMenu(ctx, cfg.APIURL, cfg.APIKey, cfg.RestaurantID, req); err != nil {
-		s.setStatusError(err)
+		s.setMenuError(err)
 		return err
 	}
 	s.statusMu.Lock()
 	s.lastMenuAt = time.Now().UTC().Format(time.RFC3339)
-	s.lastErr = ""
+	s.lastMenuErr = ""
 	s.statusMu.Unlock()
 	return nil
 }
@@ -308,7 +339,7 @@ func (s *Service) PollOrdersNow(ctx context.Context) (int, error) {
 
 	resp, err := s.client.FetchOnlineOrders(ctx, cfg.APIURL, cfg.APIKey, cfg.RestaurantID)
 	if err != nil {
-		s.setStatusError(err)
+		s.setOrderError(err)
 		return 0, err
 	}
 
@@ -326,7 +357,7 @@ func (s *Service) PollOrdersNow(ctx context.Context) (int, error) {
 
 	s.statusMu.Lock()
 	s.lastOrderAt = time.Now().UTC().Format(time.RFC3339)
-	s.lastErr = ""
+	s.lastOrderErr = ""
 	s.statusMu.Unlock()
 	return imported, nil
 }

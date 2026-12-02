@@ -312,3 +312,45 @@ func TestCraveyRejectPaymentDoesNotRestockUndeductedOrder(t *testing.T) {
 		t.Fatalf("expected Cravey patched payment_rejected, got %+v", lastPatch)
 	}
 }
+
+func TestCraveyPollOrdersPreservesV01MenuNotice(t *testing.T) {
+	db, dispatcher := openTestCraveyEnv(t)
+	_ = db.UpsertInventory(models.InventoryRecord{
+		ItemID:            "food_jollof",
+		EntityID:          "KITCHEN",
+		ProductGroup:      models.ProductGroupStandard,
+		WorkspaceID:       "RESTAURANT",
+		Name:              "Jollof & Chicken",
+		Quantity:          5,
+		SellingPriceCents: 250000,
+	})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && r.URL.Path == "/api/restaurants/uj/menu" {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/api/online-orders" {
+			_ = json.NewEncoder(w).Encode(OnlineOrdersResponse{Count: 0, Orders: nil})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	svc := NewService(db, nil, dispatcher)
+	_, _ = svc.UpdateConfig(Config{Enabled: true, APIURL: srv.URL, APIKey: "k", RestaurantID: "uj"})
+
+	_ = svc.SyncMenuNow(context.Background())
+	if _, err := svc.PollOrdersNow(context.Background()); err != nil {
+		t.Fatalf("poll: %v", err)
+	}
+
+	cfg := svc.GetConfig()
+	if cfg.LastOrderSync == "" {
+		t.Fatalf("expected LastOrderSync timestamp to populate")
+	}
+	if !strings.Contains(cfg.LastError, "v0.1") {
+		t.Fatalf("expected v0.1 read-only menu notice to stay visible after poll, got %q", cfg.LastError)
+	}
+}
