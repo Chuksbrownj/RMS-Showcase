@@ -62,33 +62,11 @@ func TestCraveyHTTPHandlersEndToEnd(t *testing.T) {
 
 	h := NewHandler(svc)
 	app := fiber.New()
-	app.Get("/cravey/menu", h.GetMenu)
 	app.Get("/cravey/orders", h.ListOrders)
 	app.Post("/cravey/sync-now", h.SyncNow)
 	app.Post("/cravey/orders/:id/confirm-payment", h.ConfirmPayment)
 	app.Post("/cravey/orders/:id/delivered", h.MarkDelivered)
 	app.Get("/cravey/config", h.GetConfig)
-
-	respMenu, err := app.Test(httptest.NewRequest(http.MethodGet, "/cravey/menu", nil))
-	if err != nil || respMenu.StatusCode != 200 {
-		t.Fatalf("get menu failed: err=%v status=%v", err, respMenu)
-	}
-	var menuBody struct {
-		Restaurant string         `json:"restaurant"`
-		Count      int            `json:"count"`
-		Menu       []MenuSyncItem `json:"menu"`
-	}
-	_ = json.NewDecoder(respMenu.Body).Decode(&menuBody)
-	hasTestItem := false
-	for _, it := range menuBody.Menu {
-		if it.ID == "uj_jollof_http" && it.Name == "Jollof & Chicken" {
-			hasTestItem = true
-			break
-		}
-	}
-	if menuBody.Restaurant != "uj" || menuBody.Count != len(menuBody.Menu) || !hasTestItem {
-		t.Fatalf("unexpected live menu response: %+v", menuBody)
-	}
 
 	reqSync := httptest.NewRequest(http.MethodPost, "/cravey/sync-now", strings.NewReader(`{}`))
 	respSync, err := app.Test(reqSync)

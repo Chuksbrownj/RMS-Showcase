@@ -301,7 +301,7 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	aiGroup.Post("/outgoing", aiHandler.RecordOutgoing)        // Used by Baileys bridge
 	aiGroup.Post("/message-event", aiHandler.HandleMessageEvent)
 	aiGroup.Post("/call-event", aiHandler.HandleCallEvent)
-	aiGroup.Post("/bridge-log", aiHandler.BridgeLog) // Bridge diagnostics -> rms_server.log
+	aiGroup.Post("/bridge-log", aiHandler.BridgeLog)           // Bridge diagnostics -> rms_server.log
 	aiGroup.Get("/unanswered-catchup", aiHandler.GetUnansweredCatchup)
 	aiGroup.Get("/menu-segments", inventoryHandler.GetAIMenuSegments)
 	aiGroup.Get("/menu-availability", middleware.RequireRole(models.RoleSuperadmin), inventoryHandler.GetAIMenuAvailability)
@@ -641,7 +641,6 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 			models.RoleManager,
 			models.RoleSuperadmin,
 		)
-		craveyGroup.Get("/menu", craveyStaffRoles, craveyHandler.GetMenu)
 		craveyGroup.Get("/orders", craveyStaffRoles, craveyHandler.ListOrders)
 		craveyGroup.Post("/sync-now", craveyStaffRoles, craveyHandler.SyncNow)
 		craveyGroup.Post("/orders/:id/charges", craveyStaffRoles, craveyHandler.AddCharges)

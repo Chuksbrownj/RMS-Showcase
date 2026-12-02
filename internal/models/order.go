@@ -76,17 +76,17 @@ type SubTicket struct {
 }
 
 type MasterOrder struct {
-	OrderID           string        `json:"order_id"`
-	OrderNumber       int           `json:"order_number"`
-	OrderType         string        `json:"order_type"` // DINE_IN, WALK_IN
-	WorkspaceID       WorkspaceID   `json:"workspace_id"`
-	Source            OrderSource   `json:"source"`
-	TableID           string        `json:"table_id,omitempty"`
-	TableLabel        string        `json:"table_label,omitempty"`
-	Guests            int           `json:"guests,omitempty"`
-	WaiterName        string        `json:"waiter_name,omitempty"`
-	Items             []OrderItem   `json:"items"`
-	SubTickets        []SubTicket   `json:"sub_tickets"`
+	OrderID           string      `json:"order_id"`
+	OrderNumber       int         `json:"order_number"`
+	OrderType         string      `json:"order_type"` // DINE_IN, WALK_IN
+	WorkspaceID       WorkspaceID `json:"workspace_id"`
+	Source            OrderSource `json:"source"`
+	TableID           string      `json:"table_id,omitempty"`
+	TableLabel        string      `json:"table_label,omitempty"`
+	Guests            int         `json:"guests,omitempty"`
+	WaiterName        string      `json:"waiter_name,omitempty"`
+	Items             []OrderItem `json:"items"`
+	SubTickets        []SubTicket `json:"sub_tickets"`
 	Subtotal          float64       `json:"subtotal"`
 	Tax               float64       `json:"tax"`
 	ExtraCharges      []ExtraCharge `json:"extra_charges,omitempty"`
@@ -94,9 +94,9 @@ type MasterOrder struct {
 	Total             float64       `json:"total"`
 	Status            OrderStatus   `json:"status"`
 	IsPaid            bool          `json:"is_paid,omitempty"`
-	ServerNotes       string        `json:"server_notes,omitempty"`
-	InventoryDeducted bool          `json:"inventory_deducted,omitempty"`
-	CreatedAt         time.Time     `json:"created_at"`
+	ServerNotes       string      `json:"server_notes,omitempty"`
+	InventoryDeducted bool        `json:"inventory_deducted,omitempty"`
+	CreatedAt         time.Time   `json:"created_at"`
 }
 
 type CreateOrderRequest struct {
@@ -108,13 +108,13 @@ type CreateOrderRequest struct {
 	// guest is on. The prebuilt agent's struct is `{items, table}` and sends
 	// neither today; both are accepted so an updated build works without needing
 	// a server change. See aiWorkspaceForItems.
-	Venue             string             `json:"venue,omitempty"`
-	Workspace         string             `json:"workspace,omitempty"`
-	Source            OrderSource        `json:"source"`
-	OrderType         string             `json:"order_type"`
-	TableID           string             `json:"table_id,omitempty"`
-	Table             string             `json:"table,omitempty"` // AI Agent sends this
-	TableLabel        string             `json:"table_label,omitempty"`
+	Venue          string             `json:"venue,omitempty"`
+	Workspace      string             `json:"workspace,omitempty"`
+	Source         OrderSource        `json:"source"`
+	OrderType      string             `json:"order_type"`
+	TableID        string             `json:"table_id,omitempty"`
+	Table          string             `json:"table,omitempty"` // AI Agent sends this
+	TableLabel     string             `json:"table_label,omitempty"`
 	Guests            int                `json:"guests,omitempty"`
 	WaiterName        string             `json:"waiter_name,omitempty"`
 	DeferInventory    bool               `json:"defer_inventory,omitempty"`

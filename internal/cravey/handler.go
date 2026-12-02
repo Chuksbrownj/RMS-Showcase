@@ -39,20 +39,6 @@ func (h *Handler) ListOrders(c *fiber.Ctx) error {
 	})
 }
 
-// GetMenu returns the live Cravey menu payload generated from RMS inventory.
-func (h *Handler) GetMenu(c *fiber.Ctx) error {
-	req, err := h.svc.BuildMenuSyncRequest()
-	if err != nil {
-		return fiber.NewError(fiber.StatusInternalServerError, "could not build live Cravey menu")
-	}
-	return c.JSON(fiber.Map{
-		"restaurant": h.svc.GetConfig().RestaurantID,
-		"count":      len(req.Items),
-		"menu":       req.Items,
-		"config":     req,
-	})
-}
-
 func (h *Handler) SyncNow(c *fiber.Ctx) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
