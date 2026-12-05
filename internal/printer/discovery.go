@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -166,10 +165,7 @@ func discoverBluetoothPrinters() []DiscoveredPrinter {
 	// Use Windows PowerShell to query paired Bluetooth devices
 	cmd := exec.Command("powershell", "-WindowStyle", "Hidden", "-Command",
 		`Get-PnpDevice -Class Bluetooth -Status OK | Select-Object -Property FriendlyName, InstanceId | ConvertTo-Json`)
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		HideWindow:    true,
-		CreationFlags: 0x08000000, // CREATE_NO_WINDOW
-	}
+	cmd.SysProcAttr = hiddenSysProcAttr()
 	out, err := cmd.Output()
 	if err != nil {
 		log.Printf("[DISCOVERY] Bluetooth scan failed: %v", err)
@@ -199,10 +195,7 @@ func discoverBluetoothPrinters() []DiscoveredPrinter {
 	comPorts := []string{"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8"}
 	for _, port := range comPorts {
 		modeCmd := exec.Command("mode", port)
-		modeCmd.SysProcAttr = &syscall.SysProcAttr{
-			HideWindow:    true,
-			CreationFlags: 0x08000000, // CREATE_NO_WINDOW
-		}
+		modeCmd.SysProcAttr = hiddenSysProcAttr()
 		if _, err := modeCmd.Output(); err == nil {
 			printers = append(printers, DiscoveredPrinter{
 				Name:      fmt.Sprintf("Bluetooth Serial (%s)", port),

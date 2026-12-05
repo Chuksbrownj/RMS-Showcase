@@ -2,7 +2,14 @@
 
 package tunnel
 
-import "log"
+import (
+	"log"
+	"syscall"
+)
+
+func hiddenSysProcAttr() *syscall.SysProcAttr {
+	return nil
+}
 
 // winJob is a no-op on non-Windows platforms (no orphan protection needed).
 type winJob struct{}

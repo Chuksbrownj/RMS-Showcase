@@ -4,10 +4,18 @@ package tunnel
 
 import (
 	"log"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
+
+func hiddenSysProcAttr() *syscall.SysProcAttr {
+	return &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: 0x08000000, // CREATE_NO_WINDOW
+	}
+}
 
 // winJob is a Windows Job Object configured with KILL_ON_JOB_CLOSE. Any child
 // process attached to it is automatically terminated when server.exe exits —

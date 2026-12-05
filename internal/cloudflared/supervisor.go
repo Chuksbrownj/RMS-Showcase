@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -106,10 +105,7 @@ func (s *Supervisor) runLoop() {
 		cmd := exec.Command(exePath, args...)
 		// CREATE_NO_WINDOW as well as HideWindow: the tunnel is a console-subsystem
 		// binary and would otherwise get its own console window on screen.
-		cmd.SysProcAttr = &syscall.SysProcAttr{
-			HideWindow:    true,
-			CreationFlags: 0x08000000, // CREATE_NO_WINDOW
-		}
+		cmd.SysProcAttr = hiddenSysProcAttr()
 
 		stderr, err := cmd.StderrPipe()
 		if err != nil {

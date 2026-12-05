@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/officialmsc/rms/internal/database"
@@ -98,10 +97,7 @@ func (s *Service) Enroll(name string) (string, error) {
 	cmd := exec.CommandContext(ctx, s.exePath, "enroll", name)
 	// CREATE_NO_WINDOW keeps the console-subsystem scanner CLI from flashing a
 	// window over the POS UI on every enrollment.
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		HideWindow:    true,
-		CreationFlags: 0x08000000, // CREATE_NO_WINDOW
-	}
+	cmd.SysProcAttr = hiddenSysProcAttr()
 	cmd.Dir = filepath.Dir(s.exePath) // CRITICAL: Run in the directory of the exe so it finds ZKFPSensors/
 	
 	var stdout bytes.Buffer
@@ -225,10 +221,7 @@ func (s *Service) identifyMatching(include func(models.StaffEmployee) bool) (*mo
 	cmd := exec.Command(s.exePath, "identify", "-")
 	// CREATE_NO_WINDOW keeps the console-subsystem scanner CLI from flashing a
 	// window over the POS UI on every fingerprint scan.
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		HideWindow:    true,
-		CreationFlags: 0x08000000, // CREATE_NO_WINDOW
-	}
+	cmd.SysProcAttr = hiddenSysProcAttr()
 	cmd.Dir = filepath.Dir(s.exePath) // CRITICAL: Run in the directory of the exe so it finds ZKFPSensors/
 	
 	cmd.Stdin = bytes.NewReader(inputJSON)

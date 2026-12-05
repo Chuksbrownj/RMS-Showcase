@@ -10,11 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"go.bug.st/serial"
-	"golang.org/x/sys/windows/registry"
 )
 
 //go:embed binaries/epos_rear_display.exe
@@ -24,7 +22,7 @@ const poleDisplayCells = 8
 
 func newHiddenCmd(name string, arg ...string) *exec.Cmd {
 	cmd := exec.Command(name, arg...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	cmd.SysProcAttr = hiddenSysProcAttr()
 	return cmd
 }
 
@@ -185,18 +183,8 @@ func FindAvailableComPorts() []string {
 	}
 
 	// 2. Query Windows Registry HKLM\HARDWARE\DEVICEMAP\SERIALCOMM
-	key, err := registry.OpenKey(registry.LOCAL_MACHINE, `HARDWARE\DEVICEMAP\SERIALCOMM`, registry.QUERY_VALUE)
-	if err == nil {
-		defer key.Close()
-		names, err := key.ReadValueNames(0)
-		if err == nil {
-			for _, name := range names {
-				val, _, err := key.GetStringValue(name)
-				if err == nil {
-					addPort(val)
-				}
-			}
-		}
+	for _, p := range queryRegistryComPorts() {
+		addPort(p)
 	}
 
 	// 3. Fallback ports — COM2 first since the EPOS rear display is wired there
@@ -299,7 +287,7 @@ func UpdateHardwarePrice(price string) bool {
 	if driver != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		cmd := exec.CommandContext(ctx, driver, cleaned)
-		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+		cmd.SysProcAttr = hiddenSysProcAttr()
 		cmd.Dir = filepath.Dir(driver)
 		out, err := cmd.CombinedOutput()
 		cancel()

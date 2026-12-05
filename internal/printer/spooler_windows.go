@@ -5,9 +5,17 @@ package printer
 import (
 	"fmt"
 	"log"
+	"syscall"
 
 	"github.com/alexbrainman/printer"
 )
+
+func hiddenSysProcAttr() *syscall.SysProcAttr {
+	return &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: 0x08000000, // CREATE_NO_WINDOW
+	}
+}
 
 // PrintViaSpooler sends raw ESC/POS data to a named Windows printer
 // through the Windows print spooler.

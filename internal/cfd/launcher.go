@@ -1,9 +1,10 @@
+//go:build windows
+
 package cfd
 
 import (
 	"fmt"
 	"log"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,11 +27,6 @@ type winMonitorInfo struct {
 }
 
 const monitorInfoFPrimary = 0x00000001
-
-type MonitorBounds struct {
-	X, Y, W, H int
-	Primary    bool
-}
 
 // EnumMonitors returns every attached display via EnumDisplayMonitors.
 func EnumMonitors() []MonitorBounds {
@@ -55,16 +51,6 @@ func EnumMonitors() []MonitorBounds {
 	})
 	enumDisplayMonitors.Call(0, 0, cb, 0)
 	return monitors
-}
-
-// FindSecondaryMonitor returns the first non-primary monitor.
-func FindSecondaryMonitor() (MonitorBounds, bool) {
-	for _, m := range EnumMonitors() {
-		if !m.Primary {
-			return m, true
-		}
-	}
-	return MonitorBounds{}, false
 }
 
 // ─── Browser discovery ──────────────────────────────────────────────────────
@@ -183,14 +169,4 @@ func LaunchBrowserKiosk(targetURL string) error {
 
 	log.Printf("[CFD] Launched %s (pid %d): %s", filepath.Base(browser), cfdPID, targetURL)
 	return nil
-}
-
-// LaunchNativeCFD formats the host URL and launches CFD on the secondary monitor.
-func LaunchNativeCFD(port string, workspace string, terminalID string) (string, error) {
-	if workspace != "BAR_GRILL" {
-		workspace = "RESTAURANT"
-	}
-	cfdURL := fmt.Sprintf("http://localhost:%s/?fresh=1&cfd=1&workspace=%s&terminalId=%s#/cfd", port, workspace, url.QueryEscape(terminalID))
-	err := LaunchBrowserKiosk(cfdURL)
-	return cfdURL, err
 }

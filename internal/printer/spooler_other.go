@@ -2,15 +2,22 @@
 
 package printer
 
-import "fmt"
+import (
+	"fmt"
+	"syscall"
+)
 
-// printViaSpooler is not available on non-Windows platforms.
-func printViaSpooler(printerName string, data []byte) error {
+func hiddenSysProcAttr() *syscall.SysProcAttr {
+	return nil
+}
+
+// PrintViaSpooler is not available on non-Windows platforms.
+func PrintViaSpooler(printerName string, data []byte) error {
 	return fmt.Errorf("Windows print spooler not available on this platform")
 }
 
-// listWindowsPrinters returns empty on non-Windows platforms.
-func listWindowsPrinters() ([]string, error) {
+// ListWindowsPrinters returns empty on non-Windows platforms.
+func ListWindowsPrinters() ([]string, error) {
 	return nil, fmt.Errorf("Windows printer listing not available on this platform")
 }
 
