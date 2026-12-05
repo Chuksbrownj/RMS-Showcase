@@ -331,8 +331,6 @@ func TestStaffHandler_List(t *testing.T) {
 }
 
 // TestStaffHandler_List_RedactsPinsForLineStaff verifies the plaintext-PIN leak
-// is closed: a non-management caller (WAITER) must not receive any co-worker's
-// PIN, but keeps their own PIN so the client-side clock-in flow still works.
 func TestStaffHandler_List_RedactsPinsForLineStaff(t *testing.T) {
 	db := newMockDB()
 	db.staff = []models.StaffEmployee{
@@ -386,7 +384,6 @@ func TestStaffHandler_List_RedactsPinsForLineStaff(t *testing.T) {
 }
 
 // TestStaffHandler_List_KeepsPinsForManagement verifies Admin/Manager callers
-// still receive every PIN (staff administration UI depends on it).
 func TestStaffHandler_List_KeepsPinsForManagement(t *testing.T) {
 	db := newMockDB()
 	db.staff = []models.StaffEmployee{

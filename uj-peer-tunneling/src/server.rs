@@ -7,9 +7,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tracing::{info, warn};
 
-/// Cookie issued to browsers that present a valid tunnel token. All
-/// subsequent requests from that browser (ES module imports, API fetches)
-/// carry this cookie and are proxied without needing the token again.
+// Cookie issued to browsers that present a valid tunnel token. All
 const SESSION_COOKIE_NAME: &str = "uj_tunnel_session";
 
 pub async fn run(
@@ -128,14 +126,6 @@ async fn handle_tunnel_connection(mut stream: TcpStream, shared: Arc<Shared>) ->
 }
 
 // Handle HTTP proxy with token + browser session-cookie support.
-//
-// A request is proxied when it is authenticated by ANY of:
-//   1. A valid session cookie (issued on the first token-authenticated HTML
-//      response), or
-//   2. The tunnel token in the query string (`?token=...`), or
-//   3. The tunnel token as `Authorization: Bearer <token>`.
-//
-// Otherwise the connection is rejected with 403.
 async fn handle_http_connection(mut stream: TcpStream, shared: Arc<Shared>) -> Result<()> {
     let token = match &shared.http_token {
         Some(t) => t.clone(),
@@ -175,10 +165,6 @@ async fn handle_http_connection(mut stream: TcpStream, shared: Arc<Shared>) -> R
 
     // 2. Authenticated via tunnel token (query param or Bearer header)?
     if check_token(&request_str, &token) {
-        // Issue a session cookie on the response so the browser can
-        // authenticate subsequent requests that cannot carry the token
-        // themselves (ES module imports send the importing module's URL as
-        // Referer; API fetches send the app's own JWT instead).
         return proxy_request(stream, shared.backend_port, buffer, header_end, Some(&shared.session_cookie)).await;
     }
 
@@ -186,9 +172,7 @@ async fn handle_http_connection(mut stream: TcpStream, shared: Arc<Shared>) -> R
     Ok(())
 }
 
-/// Forward the request to the backend. When `session_cookie` is given and the
-/// backend responds with an HTML page, a `Set-Cookie` header is injected into
-/// the response headers so the browser's later requests authenticate.
+// Forward the request to the backend. When `session_cookie` is given and the
 async fn proxy_request(
     mut stream: TcpStream,
     backend_port: u16,
@@ -200,8 +184,6 @@ async fn proxy_request(
     // Send the original request (headers + any initial body bytes) to backend
     backend.write_all(&buffer).await?;
 
-    // If there is a Content-Length, ensure the remaining request body is forwarded
-    // before waiting for the backend response headers.
     let request_str = String::from_utf8_lossy(&buffer[..header_end]);
     let content_length = get_content_length(&request_str).unwrap_or(0);
     let mut body_read = buffer.len().saturating_sub(header_end);
@@ -216,8 +198,6 @@ async fn proxy_request(
     }
 
     if let Some(cookie) = session_cookie {
-        // Read the backend's response headers so we can (optionally) inject a
-        // Set-Cookie before relaying everything to the client.
         let mut resp = Vec::new();
         let mut tmp = [0u8; 4096];
         let resp_header_end = loop {
@@ -236,10 +216,6 @@ async fn proxy_request(
         if resp_header_end >= 2 {
             let lower = String::from_utf8_lossy(&resp[..resp_header_end]).to_lowercase();
             if lower.contains("content-type: text/html") {
-                // Insert the Set-Cookie header before the header block's
-                // terminating empty line: keep everything up to and including
-                // the last header's CRLF (block minus final "\r\n"), then
-                // append the new header line plus the blank line.
                 let set_cookie = format!(
                     "Set-Cookie: {}={}; Path=/; HttpOnly; SameSite=Lax\r\n\r\n",
                     SESSION_COOKIE_NAME, cookie
@@ -282,8 +258,6 @@ fn has_valid_session(request: &str, session: &str) -> bool {
     for line in request.split("\r\n") {
         let lower = line.to_lowercase();
         if let Some(rest) = lower.strip_prefix("cookie:") {
-            // to_lowercase preserves char count for ASCII header lines, so we
-            // can slice the original line to get the case-preserved value.
             let orig_rest = &line[line.len() - rest.len()..];
             for kv in orig_rest.split(';') {
                 let mut it = kv.splitn(2, '=');

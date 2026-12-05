@@ -24,19 +24,10 @@ func (s *sqliteDB) AddNotification(n *models.Notification) error {
 }
 
 // GetUnreadNotifications fetches notifications that have not been read by the user.
-// It filters by workspaceID and role (e.g. only SUPERADMIN and MANAGER see "staff" manager overrides).
 func (s *sqliteDB) GetUnreadNotifications(workspaceID, userID, role string) ([]models.Notification, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	// Logic:
-	// A user sees a notification IF:
-	// 1. It hasn't been read by them (not in notification_reads).
-	// 2. AND it belongs to their workspace. A workspace-scoped user sees ONLY
-	//    notifications stamped with that workspace — an unscoped row is venue-wide
-	//    information reserved for global users, not something both Restaurant and
-	//    Bar & Grill should see in their bell.
-	// 3. AND (if type == "staff", user.role IN ('SUPERADMIN', 'MANAGER', 'ADMIN'))
 
 	query := `
 		SELECT n.id, n.type, n.message, n.target_id, n.action_context, n.workspace_id, n.severity, n.created_at
@@ -48,8 +39,6 @@ func (s *sqliteDB) GetUnreadNotifications(workspaceID, userID, role string) ([]m
 	var args []interface{}
 	args = append(args, userID)
 
-	// Filter by workspace. Bell notifications should only be for orders in a workspace
-	// (bar & grill shouldn't see notification from restaurant).
 	if workspaceID != "" {
 		query += ` AND UPPER(TRIM(n.workspace_id)) = UPPER(TRIM(?))`
 		args = append(args, workspaceID)

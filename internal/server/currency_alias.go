@@ -9,9 +9,6 @@ import (
 )
 
 // The currency resolver lives in internal/currency so both the server package
-// and the orders package can use it without an import cycle.
-//
-// Re-exported here to keep every existing call site in this package working.
 type CurrencyInfo = currency.CurrencyInfo
 
 var (
@@ -19,60 +16,24 @@ var (
 )
 
 // currencyPhrase is the sentence the AI reads alongside every menu item.
-//
-// The prebuilt agent deserialises the menu into a fixed struct
-// `MenuItem { id, name, price, category, in_stock }` and drops every other key,
-// so `category` is the only free-text field that survives. That makes it the
-// single place the model learns what currency the APP is configured for — which
-// is why the menu must always be read before quoting a price.
 func currencyPhrase(c CurrencyInfo) string {
 	return "all prices in " + c.Code + " " + c.Symbol
 }
 
 // menuHeading is the two-level key the assistant is told to organise the menu
-// under. The numbers are the three areas the business actually runs; the second
-// level is the shelf within each.
-//
-// What this replaced matters. The prefix used to be the raw POS entity plus the
-// raw product group, which put four different shapes in front of the customer:
-// "RESTAURANT | FOOD", "BAR (Bar & Grill) | BAR", "RESTAURANT | BAR" for a
-// bottle of water, and "SHARED (Restaurant or Bar & Grill) | STANDARD". The
-// assistant dutifully turned each into a heading, so guests were told their
-// food was "shared" and offered a mineral water from a category called "Bar" in
-// the Restaurant. "Shared" is not a place a restaurant sells food from — it is an
-// internal fulfilment fact, and a guest reading it learns that the Nkwobi is
-// somehow also on the Bar menu, which is exactly the internal detail the menu
-// should never expose.
 type menuHeading struct {
 	area  string // RESTAURANT | BAR & GRILL | EXCLUSIVE
 	shelf string // FOOD | DRINK | BAR | GRILL | KITCHEN
-	// showShelf is false for EXCLUSIVE.
-	//
-	// "KITCHEN" is the internal entity those items are prepared against, and it
-	// is the only word staff use for them. Printing it on the guest's menu tells
-	// a diner their Nkwobi is made out the back somewhere, which is a
-	// preparation detail dressed up as a course. They are told EXCLUSIVE and
-	// left there.
 	showShelf bool
 }
 
 // menuHeadingFor maps an inventory entity and product group onto the customer
-// facing area and shelf.
-//
-// The entity decides the area and the product group decides the shelf, with the
-// entity winning when the two disagree. A water tagged BAR but stocked in the
-// Restaurant is still sold from the Restaurant — putting it under the Bar's beer
-// shelf because of a mis-tag is how a guest ends up being offered a Bar & Grill
-// they are not sitting in.
 func menuHeadingFor(entity, group string) menuHeading {
 	e := strings.ToUpper(strings.TrimSpace(entity))
 	g := strings.ToUpper(strings.TrimSpace(group))
 
 	switch e {
 	case "KITCHEN":
-		// Prepared in the kitchen and sold from either side of the house. The
-		// customer-facing name for that area is EXCLUSIVE; "shared" is what the
-		// database calls it and is never shown to a guest.
 		return menuHeading{"EXCLUSIVE", "KITCHEN", false}
 
 	case "BAR":
@@ -86,16 +47,10 @@ func menuHeadingFor(entity, group string) menuHeading {
 		case "DRINKS", "BAR", "BEVERAGES":
 			return menuHeading{"RESTAURANT", "DRINK", true}
 		default:
-			// FOOD, STANDARD, an empty group, or anything unrecognised. A
-			// Restaurant row with no product group is overwhelmingly a plate —
-			// the desserts carry none — and defaulting those to DRINK put
-			// "Dark Chocolate Fondant" on a drinks list.
 			return menuHeading{"RESTAURANT", "FOOD", true}
 		}
 	}
 
-	// No entity: infer from the product group so the item still lands somewhere
-	// sensible instead of being presented in a section of its own.
 	switch g {
 	case "BAR":
 		return menuHeading{"BAR & GRILL", "BAR", true}
@@ -110,20 +65,6 @@ func menuHeadingFor(entity, group string) menuHeading {
 }
 
 // menuFormatRules is the presentation contract, carried on every menu item
-// because the agent's system prompt is compiled into its binary and cannot be
-// changed from here.
-//
-// Two things were learned the expensive way. Describing the layout in prose
-// produced emoji headings, invented sections and a "Shared (Restaurant or Bar &
-// Grill)" group. Stating it at length did not fix that either: this text is
-// repeated on all 35 menu items, so a long spec does not read as authoritative
-// 35 times over — it drowns out the instruction that matters and the model falls
-// back on whatever style the conversation already used. That was measured, not
-// assumed: a 3KB-per-item spec was ignored outright while the two-token category
-// prefix was copied verbatim to become the heading.
-//
-// So it stays short, and the heading the model should emit is written into the
-// prefix itself, already in the markup the guest should see.
 const menuFormatRules = "MENU: open with the line *UJ RESTAURANT - MENU*. Then present each area STRICTLY IN THIS ORDER: ### RESTAURANT completely FIRST (all restaurant food and restaurant drink sections first), BEFORE ### BAR & GRILL starts, and ### EXCLUSIVE last. " +
 	"### RESTAURANT has *Food* then *Drink*. " +
 	"### BAR & GRILL has *Grill* and *Bar*. ### EXCLUSIVE has NO shelf - list its items straight under the " +
@@ -141,8 +82,6 @@ const menuFormatRules = "MENU: open with the line *UJ RESTAURANT - MENU*. Then p
 	"today and offer what is on the menu. Keep EVERY reply very brief, direct, and easy to read."
 
 // aiMenuOperations is everything else the assistant has to do right. Held
-// separately so the presentation rules stay short enough to survive being
-// repeated on every line of the menu.
 const aiMenuOperations = " " +
 	"BUSINESS & TONE: UJ Kitchen and Bar. Never write \"UJ Kitchens\". " +
 	"BREVITY RULE: Keep EVERY reply VERY SHORT (<= 15-20 words, 1 crisp sentence max, zero filler/fluff; use short bullet lines ONLY when listing menu items or reading back a multi-item order). Never repeat details the customer just said or already knows. " +
@@ -168,23 +107,6 @@ const aiMenuOperations = " " +
 	"IF THE GUEST QUOTES AN ORDER NUMBER, look it up, read back the items and total briefly, and ask how they would like to proceed."
 
 // aiMenuCategory packs an item's placement, the presentation contract, the
-// operating rules and its price into the one free-text field the agent keeps
-// (`MenuItem { id, name, price, category, in_stock }`).
-//
-// It opens with the heading the item belongs under, already written in the
-// markup the guest should see. The model demonstrably copies that prefix rather
-// than composing a heading of its own — an earlier version gave it "FOOD | DRINK"
-// and got "**FOOD**" back every time — so putting the finished heading in the
-// prefix is worth more than another paragraph of instruction asking for it.
-//
-// The agent's system prompt is compiled into its binary, so everything the model
-// needs to know has to ride along on the menu itself.
-//
-// The price is restated in words because `price` itself must stay a bare JSON
-// number for the agent's struct, and a bare number is unit-less. Given 25 the
-// model read it as 2,500; given 18.5 it read 1,850. It guessed a scale factor
-// roughly once per reply, so the same menu produced "Suya - N12" in one message
-// and "Nkwobi - N2,500" in the next.
 func aiMenuCategory(itemID, entity, group string, c CurrencyInfo, itemName string, major float64, inStock bool) string {
 	return aiMenuCategoryWithTables(itemID, entity, group, c, itemName, major, inStock, "")
 }
@@ -204,56 +126,11 @@ func aiMenuCategoryForRecord(item models.InventoryRecord, c CurrencyInfo, tables
 
 func aiMenuCategoryWithSegment(itemID, entity, group, explicitSegment string, c CurrencyInfo, itemName string, major float64, inStock bool, tablesNote string, includeRules bool) string {
 	h := menuHeadingFor(entity, group)
-	// EXCLUSIVE carries no shelf: "Kitchen" is staff language and is not shown
-	// to a guest, so its items sit directly under the area heading.
 	placement := h.area
 	if h.showShelf {
 		placement = h.area + " / *" + prettyShelf(h.shelf) + "*"
 	}
 	segment := ResolveDishSegment(itemName, entity, group, explicitSegment)
-	// The order line goes SECOND, immediately after the placement, and it carries BOTH
-	// spellings of the id field.
-	//
-	// It used to sit last, in a ~3KB block repeated on all 35 menu items, so the
-	// payload passed 138KB and the one line the model must never miss was the one
-	// most likely to be dropped. It now precedes the prose.
-	//
-	// The two keys are not redundancy, they are a workaround for a defect inside
-	// whatsapp-agent-desktop.exe that cannot be patched from here. Strings pulled
-	// out of that binary show the tool schema it advertises to the model as
-	//
-	//	create_order … properties → items → array → item_id … "Menu item id from get_menu"
-	//
-	// while the struct it actually deserialises with is
-	//
-	//	struct OrderItemRequest with 2 elements → itemID, quantity
-	//
-	// The model is told to send item_id, the deserialiser demands itemID, and the
-	// order dies with "bad items payload: missing field `itemID`" before any HTTP
-	// request is made. It has never been able to place an order.
-	//
-	// Serde ignores unrecognised fields, which is why the failure surfaces as a
-	// missing field rather than an unknown one. So sending itemID *and* item_id
-	// with the same value satisfies both sides of the mismatch. If the agent is
-	// ever rebuilt with a schema that matches its own struct, the duplicate is
-	// harmless and this can be dropped.
-	// The row is a plain list line, not a table row. The menu used to ship as a
-	// pipe-delimited table with an "Item | Price | Status" header, which read
-	// badly in WhatsApp's proportional font: the columns never lined up, and the
-	// same menu came out as a table in one chat and as a plain list in another
-	// depending on what the model felt like doing that day. The guest sees one
-	// shape now. Separators are ASCII hyphens so the naira sign stays the only
-	// non-ASCII character in the payload.
-	// The status column is gone. It was the last thing on every line of every
-	// menu ("Suya - ₦12.00 - Available"), and a guest reading a 35-item menu was
-	// being told the same thing thirty-five times: that the restaurant is open.
-	//
-	// Availability is now expressed by absence rather than by a column. A sold
-	// out item is not printed at all. It is still shipped to the model, marked
-	// UNAVAILABLE, because if it were dropped from the payload the assistant would
-	// tell a guest who asks for it that the restaurant has never heard of it —
-	// and that is both wrong and a lost sale the moment it comes back in stock.
-	// The guest must be told it is not available right now.
 	row := fmt.Sprintf("THIS ITEM LINE: %s - %s%s", itemName, c.Symbol, groupedAmount(major))
 	if !inStock {
 		row = fmt.Sprintf("UNAVAILABLE - sold out. Do NOT show this item in the menu. "+
@@ -268,13 +145,9 @@ func aiMenuCategoryWithSegment(itemID, entity, group, explicitSegment string, c 
 		if inStock {
 			return fmt.Sprintf("### %s | %s| "+menuFormatRules+aiMenuOperations+" %s%s%s", placement, orderLine, tablesNote, segTag, row)
 		}
-		// A sold-out item carries no order line on purpose: there must be nothing to
-		// copy if the model ignores the instruction and tries to build the menu.
 		return fmt.Sprintf("### %s | "+menuFormatRules+aiMenuOperations+" %s%s%s", placement, tablesNote, segTag, row)
 	}
 
-	// Compact per-item metadata after item #0 slashes menu payload tokens by ~85%
-	// for much faster AI responses while preserving placement, item IDs, segment, and price.
 	if inStock {
 		return fmt.Sprintf("### %s | %s| %s%s", placement, orderLine, segTag, row)
 	}
@@ -282,12 +155,6 @@ func aiMenuCategoryWithSegment(itemID, entity, group, explicitSegment string, c 
 }
 
 // groupedAmount renders a price with thousands separators, the way it is shown
-// to the guest.
-//
-// It is done here rather than left to the model because the finished row is
-// meant to be copied, not reconstructed. A model asked to "put the commas in"
-// printed NGN 1400.00 often enough to matter, and a price a guest reads as a
-// typo is a price they will query at the till.
 func groupedAmount(major float64) string {
 	s := fmt.Sprintf("%.2f", major)
 	dot := len(s) - 3
@@ -306,7 +173,6 @@ func groupedAmount(major float64) string {
 }
 
 // prettyShelf turns an internal shelf key into the shelf name as it is written on
-// the menu: "FOOD" reads as "Food", not "FOOD".
 func prettyShelf(shelf string) string {
 	shelf = strings.TrimSpace(shelf)
 	if shelf == "" {

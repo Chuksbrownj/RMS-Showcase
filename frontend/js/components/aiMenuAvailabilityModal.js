@@ -1,8 +1,4 @@
-/**
- * aiMenuAvailabilityModal.js — SuperAdmin Daily AI Menu Availability Manager
- * Renders cleanly in both Light & Dark mode with borderless tonal surfaces,
- * instant search, per-workspace tabs (Restaurant / Bar & Grill), and crisp switches.
- */
+// aiMenuAvailabilityModal.js — SuperAdmin Daily AI Menu Availability Manager
 import { getAIMenuAvailability, setAIMenuItemAvailability, bulkSetAIMenuAvailability } from '../api.js';
 import { formatCurrency } from '../formatCurrency.js';
 import { showToast } from '../main.js';

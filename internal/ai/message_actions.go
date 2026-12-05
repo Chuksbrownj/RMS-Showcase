@@ -27,8 +27,6 @@ type bridgeKey struct {
 }
 
 // resolveTargetJID picks the outgoing WhatsApp JID for a phone thread.
-// When preferRealForMedia is true and the account uses @lid, prefer @s.whatsapp.net
-// using stored real_phone when known.
 func resolveTargetJID(db database.DB, phone string, preferRealForMedia bool) (canonPhone, targetJID, realPhone string) {
 	canonPhone = normalizeAIPhone(phone)
 	if canonPhone == "" {
@@ -74,7 +72,6 @@ func resolveTargetJID(db database.DB, phone string, preferRealForMedia bool) (ca
 }
 
 // buildVerifiedLidFallback returns a verified @s.whatsapp.net fallback JID only
-// when targetJID is an @lid address and realPhone holds distinct phone digits.
 func buildVerifiedLidFallback(targetJID, realPhone string) string {
 	if !isLIDJID(targetJID) {
 		return ""
@@ -538,7 +535,6 @@ func (h *AIHandler) ForwardMessages(c *fiber.Ctx) error {
 }
 
 // HandleMessageEvent receives phone/WhatsApp-Web synced message lifecycle events
-// (reaction, revoke/delete-for-everyone, edit) from the Baileys bridge.
 func (h *AIHandler) HandleMessageEvent(c *fiber.Ctx) error {
 	var req struct {
 		Type       string `json:"type"` // "reaction" | "revoke" | "edit"
@@ -712,7 +708,6 @@ func (h *AIHandler) HandleCallEvent(c *fiber.Ctx) error {
 		})
 	}
 
-	// Persist terminal call notices (missed / declined) into the chat transcript.
 	if status == "timeout" || status == "reject" {
 		msgText := fmt.Sprintf("📵 Missed %s", strings.ToLower(callKind))
 		if status == "reject" {

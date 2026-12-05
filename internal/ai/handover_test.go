@@ -3,9 +3,6 @@ package ai
 import "testing"
 
 // The assistant cannot take a payment or carry a tray. The moment it tells a
-// guest that a person has to step in, a member of staff is on the hook — and the
-// guest is sitting there waiting. The flag exists so that request is visible on
-// the dashboard instead of buried in a transcript nobody is watching.
 func TestHandoverReasonSpotsAHandOff(t *testing.T) {
 	handed := []string{
 		"Payment is taken by a member of staff at your table when it arrives.",
@@ -26,7 +23,6 @@ func TestHandoverReasonSpotsAHandOff(t *testing.T) {
 }
 
 // The badge is worthless if it lights up on ordinary replies. Staff would learn
-// to ignore it within a day, and then it protects no one.
 func TestHandoverReasonIgnoresRoutineReplies(t *testing.T) {
 	routine := []string{
 		"Here's our menu: Suya N12, Ribs N26.",
@@ -44,7 +40,6 @@ func TestHandoverReasonIgnoresRoutineReplies(t *testing.T) {
 }
 
 // A payment hand-off is the case that matters most, so the reason staff see
-// should say so rather than the generic wording.
 func TestHandoverReasonNamesPayment(t *testing.T) {
 	reason, ok := handoverReason("Payment is taken by a member of staff at your table.")
 	if !ok {
@@ -56,7 +51,6 @@ func TestHandoverReasonNamesPayment(t *testing.T) {
 }
 
 // Case and punctuation vary wildly in model output; detection must not depend
-// on the assistant capitalising neatly.
 func TestHandoverReasonIgnoresCase(t *testing.T) {
 	for _, text := range []string{
 		"MEMBER OF STAFF WILL COME",

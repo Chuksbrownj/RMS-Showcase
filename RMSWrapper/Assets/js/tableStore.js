@@ -110,7 +110,6 @@ class TableStore {
             console.warn('[TableStore] Data changed on server but local edit mode is active. Skipping override.');
             return;
           }
-          // Normalise snake_case fields from DB response so the canvas can use either convention
           this.state.tables = data.tables.map(t => {
             // Always keep both forms in sync so zone lookup never fails
             t.zone_id = t.zone_id || t.zoneId || '';
@@ -141,8 +140,6 @@ class TableStore {
         }
         return;
       }
-      // Backend has no tables yet (fresh DB). Do NOT auto-push stale seed data.
-      // The user will create their layout via the editor.
       console.info('[TableStore] Backend returned empty table data — starting with clean canvas.');
       this.state.tables = [];
       this.state.zones  = [];
@@ -186,7 +183,6 @@ class TableStore {
       console.warn('[TableStore] Corrupted tables state detected, resetting to empty canvas:', e);
       try { safeRemoveStorage(STORAGE_KEY); } catch (_) {}
     }
-    // No localStorage data — return empty; syncFromBackend will populate from DB
     return empty;
   }
 
@@ -275,7 +271,6 @@ class TableStore {
     return this.state;
   }
 
-  /* ── Tables ────────────────────────────────────────────────────────────── */
 
   getTables(zoneId = null) {
     const ws = window.getWorkspaceId ? window.getWorkspaceId() : null;
@@ -460,9 +455,6 @@ class TableStore {
     return table;
   }
 
-  /**
-   * Save a held cart to a table (for Hold Order → Table sync).
-   */
   saveHeldCart(tableId, cart, total) {
     const table = this.state.tables.find(t => t.id === tableId);
     if (!table) return;
@@ -471,9 +463,6 @@ class TableStore {
     this._notify();
   }
 
-  /**
-   * Load the held cart from a table and clear it.
-   */
   loadHeldCart(tableId) {
     const table = this.state.tables.find(t => t.id === tableId);
     if (!table || !table.heldCart) return null;
@@ -483,11 +472,6 @@ class TableStore {
     return cart;
   }
 
-  /**
-   * Get tables for the current workspace.
-   * Filters tables by workspace_id if the user is workspace-scoped.
-   * Global users (Super Admin) see all tables.
-   */
   getTablesForWorkspace(workspaceId = null) {
     const ws = workspaceId || getWorkspaceId();
     // Global users (empty workspace_id) see all tables
@@ -496,9 +480,6 @@ class TableStore {
     return this.state.tables.filter(t => (t.workspace_id || t.workspaceId) === ws);
   }
 
-  /**
-   * Find a table that has a held cart (for Resume flow).
-   */
   getTableWithHeldCart(tableId) {
     return this.state.tables.find(t => t.id === tableId && t.heldCart && t.heldCart.length > 0) || null;
   }
@@ -518,7 +499,6 @@ class TableStore {
     });
   }
 
-  /* ── Notes ─────────────────────────────────────────────────────────────── */
 
   addTableNote(tableId, text) {
     const table = this.state.tables.find(t => t.id === tableId);
@@ -537,7 +517,6 @@ class TableStore {
     return table;
   }
 
-  /* ── Zones ─────────────────────────────────────────────────────────────── */
 
   getZones() {
     const ws = typeof getWorkspaceId === 'function'
@@ -602,10 +581,6 @@ class TableStore {
     this._notify(true);
   }
 
-  /**
-   * Prepares table store state when switching workspaces so stale zone filters
-   * never keep displaying the previous workspace's tables.
-   */
   reloadForWorkspace(workspaceId = null) {
     const targetWs = workspaceId !== null && workspaceId !== undefined
       ? workspaceId
@@ -615,13 +590,7 @@ class TableStore {
     this._notify(true);
   }
 
-  /* ── Wipe ──────────────────────────────────────────────────────────────── */
 
-  /**
-   * Reset all tables for a workspace back to AVAILABLE status and clear any
-   * held carts, guest info and notes. Called after a data wipe.
-   * @param {string} workspaceId - 'ALL' / '' to reset all, or specific workspace
-   */
   resetWorkspaceTables(workspaceId) {
     const wsUpper = workspaceId ? workspaceId.toUpperCase().trim() : 'ALL';
     const isGlobal = !wsUpper || wsUpper === 'ALL' || wsUpper === 'GLOBAL';
@@ -646,7 +615,6 @@ class TableStore {
     console.info(`[TableStore] Reset tables to AVAILABLE for workspace: ${wsUpper}`);
   }
 
-  /* ── Stats ─────────────────────────────────────────────────────────────── */
 
   getStats(zoneId = null) {
     const tables = this.getTables(zoneId);

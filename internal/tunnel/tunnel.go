@@ -18,12 +18,7 @@ import (
 
 const (
 	defaultControlPort = 7000
-	// defaultHTTPPort stays clear of the backend default (8080) and the legacy
-	// serve.js LAN proxy (8082).
 	defaultHTTPPort = 8083
-	// defaultToken is the fixed join token. It is short so staff can type it on
-	// tablets, and stable so the access link never changes across restarts.
-	// UJ_TUNNEL_TOKEN overrides it when explicitly set.
 	defaultToken = "demo-token"
 	maxBackoff   = 30 * time.Second
 	stableUptime = 60 * time.Second
@@ -50,9 +45,6 @@ type Config struct {
 }
 
 // ConfigFromEnv builds a Config from the environment. backendPort is the port
-// the Go RMS backend itself listens on; the tunnel forwards client requests to
-// it. If the tunnel HTTP proxy would collide with the backend port it is moved
-// aside automatically.
 func ConfigFromEnv(backendPort int) Config {
 	cfg := Config{
 		Enabled:        getEnvBool("UJ_TUNNEL_ENABLED", true),
@@ -81,8 +73,6 @@ func ConfigFromEnv(backendPort int) Config {
 		cfg.HttpPort = backendPort + 2
 	}
 	if cfg.Secret == "" {
-		// Prefer the stable HMAC secret so tablets keep their credentials
-		// across restarts; only fall back to a generated secret when unset.
 		cfg.Secret = getEnv("HMAC_SECRET", randomToken())
 	}
 	return cfg
@@ -109,8 +99,6 @@ type Status struct {
 }
 
 // Supervisor owns the uj-peer-tunneling child process: it starts it, keeps it
-// alive with a watch-dog restart loop, and exposes status. Its lifetime is
-// intended to mirror the RMS server itself.
 type Supervisor struct {
 	cfg Config
 
@@ -140,8 +128,6 @@ func New(cfg Config) *Supervisor {
 }
 
 // Start launches the watchdog goroutine. It never blocks and is safe to call
-// exactly once. If the binary could not be located the supervisor stays in a
-// disabled state (reported via Status).
 func (s *Supervisor) Start(parent *log.Logger) {
 	s.parent = parent
 	if !s.cfg.Enabled {
@@ -164,7 +150,6 @@ func (s *Supervisor) Start(parent *log.Logger) {
 }
 
 // Stop kills the child process (if any) and stops the watch-dog loop. Safe to
-// call more than once; blocks until the loop has fully exited.
 func (s *Supervisor) Stop() {
 	select {
 	case <-s.stopped:
@@ -181,8 +166,6 @@ func (s *Supervisor) Stop() {
 	}
 	s.wg.Wait()
 
-	// Closing the job handle terminates any surviving attached child, closing
-	// the orphan race on hard kills.
 	if s.winJob != nil {
 		s.winJob.close()
 		s.winJob = nil
@@ -275,8 +258,6 @@ func (s *Supervisor) spawn(parent *log.Logger) (*procInfo, error) {
 	}
 	cmd := exec.Command(s.cfg.ExePath, args...)
 	cmd.Env = append(os.Environ(), "UJ_TUNNEL_SECRET="+s.cfg.Secret)
-	// CREATE_NO_WINDOW as well as HideWindow: the peer tunnel is a
-	// console-subsystem binary and would otherwise get its own console window.
 	cmd.SysProcAttr = hiddenSysProcAttr()
 
 	w := &prefixedWriter{parent: parent, prefix: "[TUNNEL] "}
@@ -287,8 +268,6 @@ func (s *Supervisor) spawn(parent *log.Logger) (*procInfo, error) {
 		return nil, err
 	}
 
-	// Tie the child to server.exe's lifetime on Windows: if server.exe dies
-	// abruptly, Windows kills the tunnel too (no orphaned port hogs).
 	if cmd.Process != nil {
 		if err := s.winJob.assign(cmd.Process.Pid); err != nil && s.parent != nil {
 			s.parent.Printf("[TUNNEL] job assign failed (%v) — continuing without orphan protection", err)
@@ -313,7 +292,6 @@ type procInfo struct {
 }
 
 // stopAwareDelay sleeps with exponential backoff, but interrupts if Stop() is
-// requested. Returns false when the supervisor is shutting down.
 func (s *Supervisor) stopAwareDelay(backoff *time.Duration) bool {
 	d := *backoff
 	*backoff *= 2

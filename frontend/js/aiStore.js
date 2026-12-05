@@ -1,22 +1,9 @@
 import { api } from './api.js';
 
 // Which guest message each conversation has already had a read receipt sent
-// for. Lives here rather than in the screen so a re-render, or a second screen
-// instance, cannot tick the same message twice.
 const lastReadTick = new Map();
 
 export const aiStore = {
-  /**
-   * List WhatsApp conversations.
-   *
-   * A 403 is re-thrown rather than swallowed. Reading customer conversations is
-   * restricted to admin/manager/superadmin, and the assistant screen used to
-   * treat a refusal as "no conversations": it showed an empty list and carried
-   * on polling every three seconds, so a waiter who opened the screen filled
-   * the server log with a 403 every three seconds for as long as they sat
-   * there. The caller needs to know the difference between "no messages" and
-   * "not allowed to see them".
-   */
   async getConversations() {
     try {
       return await api.get('/ai/conversations');
@@ -68,11 +55,6 @@ export const aiStore = {
     }
   },
 
-  /**
-   * "I've got this one" — clears the handover flag once a member of staff has
-   * picked the chat up. Without this the badge stays lit after the work is done
-   * and staff learn to ignore it.
-   */
   async acknowledgeHandover(phone) {
     try {
       return await api.post(`/ai/conversations/${phone}/handover/acknowledge`, {});
@@ -96,26 +78,10 @@ export const aiStore = {
     }
   },
 
-  /**
-   * Turn the guest's grey ticks blue, because a member of staff has opened
-   * their chat.
-   *
-   * The bridge only ticks messages the *assistant* handles, on arrival. A
-   * conversation a person has taken over is left alone on purpose — "read"
-   * should mean someone actually looked, and the assistant reading it proves
-   * nothing. This is that moment.
-   *
-   * Guarded by `lastReadTick`: the transcript reloads on a poll every few
-   * seconds, and sending a fresh receipt each time would be pointless traffic to
-   * WhatsApp for no visible gain. The guest's own message is the only thing that
-   * can change the outcome, so that is what we remember.
-   */
   async markConversationRead(phone, latestGuestMessageId = 'clear', force = false) {
     if (!phone || !latestGuestMessageId) return;
     const key = `${phone}:${latestGuestMessageId}`;
     if (!force && latestGuestMessageId !== 'clear' && lastReadTick.get(phone) === key) return;
-    // Set before the request, not after: if the bridge is down, a retry on the
-    // next poll would hammer a broken endpoint for as long as the tab is open.
     lastReadTick.set(phone, key);
     try {
       await api.post(`/ai/conversations/${phone}/read`, {});
@@ -125,13 +91,6 @@ export const aiStore = {
     }
   },
 
-  /**
-   * Remove one message from the POS transcript.
-   *
-   * This only clears it from the staff-facing transcript — the message remains
-   * on the customer's phone, because WhatsApp "delete for everyone" is a
-   * separate protocol this app does not perform.
-   */
   async deleteMessage(phone, messageId, scope = 'me') {
     try {
       const qs = scope === 'everyone' ? '?scope=everyone' : '';
@@ -193,8 +152,6 @@ export const aiStore = {
       // The Go proxy wraps the bridge payload in an array.
       return (Array.isArray(raw) && raw.length > 0) ? raw[0] : (raw || {});
     } catch (err) {
-      // Polled every few seconds — warn once instead of throwing, so a bridge
-      // restart does not fill the console with stack traces.
       console.warn('WhatsApp session status unavailable:', err && err.message);
       return null;
     }
@@ -209,12 +166,6 @@ export const aiStore = {
     }
   },
 
-  /**
-   * Manually disconnect the WhatsApp number (e.g. the restaurant changed
-   * number). The bridge unlinks the device, clears the saved credentials so
-   * the next connect shows a QR for the NEW number, and stops auto-starting
-   * this session until someone connects again.
-   */
   async disconnectSession(sessionId = 'default_restaurant_line') {
     try {
       return await api.post(`/ai/sessions/${sessionId}/logout`);
@@ -272,10 +223,6 @@ export const aiStore = {
     }
   },
 
-  /**
-   * Close a paid delivery order. Payment was recorded when staff confirmed it;
-   * this only sets FULFILLED and removes the order from the active bill list.
-   */
   async markDelivered(phone) {
     try {
       return await api.post(`/ai/conversations/${phone}/delivered`, {});
@@ -285,10 +232,6 @@ export const aiStore = {
     }
   },
 
-  /**
-   * Tell the customer who is bringing the order, once payment is confirmed.
-   * The rider is stored on the order so the floor can see who has it.
-   */
   async sendRiderDetails(phone, name, riderPhone) {
     try {
       return await api.post(`/ai/conversations/${encodeURIComponent(phone)}/rider`, { name, phone: riderPhone }, { timeoutMs: 15000 });
@@ -298,10 +241,6 @@ export const aiStore = {
     }
   },
 
-  /**
-   * Correct the delivery address before the bill is paid. The order keeps its
-   * number and items; only the dispatch label and notes change.
-   */
   async updateDeliveryAddress(phone, address, landmark = '', notify = false, customerName = '', customerPhone = '') {
     try {
       return await api.post(`/ai/conversations/${encodeURIComponent(phone)}/delivery-address`, {

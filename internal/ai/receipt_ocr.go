@@ -11,7 +11,6 @@ import (
 )
 
 // ScreenshotAnalysis captures OCR text and whether an uploaded customer image
-// looks like a legitimate bank/fintech payment transfer screenshot.
 type ScreenshotAnalysis struct {
 	OCRText               string `json:"ocr_text,omitempty"`
 	OCRAvailable          bool   `json:"ocr_available"`
@@ -26,7 +25,6 @@ type ScreenshotAnalysis struct {
 }
 
 // extractReceiptTextFn is swappable in tests so receipt classification and
-// HandleIncomingMessage flows can be exercised deterministically without OS OCR.
 var extractReceiptTextFn = extractReceiptTextOS
 
 var (
@@ -51,7 +49,6 @@ func ResolveLocalMediaPath(mediaURL string) string {
 }
 
 // AnalyzePaymentScreenshot runs local OCR on a stored image URL/path and
-// evaluates whether it looks like a bank transfer receipt screenshot.
 func AnalyzePaymentScreenshot(mediaURL string, expectedAmount float64) ScreenshotAnalysis {
 	diskPath := ResolveLocalMediaPath(mediaURL)
 	if diskPath == "" {
@@ -82,9 +79,6 @@ func AnalyzePaymentScreenshot(mediaURL string, expectedAmount float64) Screensho
 }
 
 // stripUJChatBoilerplate removes lines belonging to UJ Kitchen's own WhatsApp
-// chat or bill bubble so screenshotting our WhatsApp bill/chat alone never
-// impersonates a bank transfer receipt, while split-screen bank receipts keep
-// their real banking transfer lines intact.
 func stripUJChatBoilerplate(raw string) string {
 	norm := strings.ReplaceAll(raw, "\r\n", "\n")
 	lines := strings.Split(norm, "\n")
@@ -140,7 +134,6 @@ func stripUJChatBoilerplate(raw string) string {
 }
 
 // ClassifyPaymentScreenshot classifies extracted OCR text as a real bank/fintech
-// transfer screenshot vs a wrong/unrelated/rubbish screenshot.
 func ClassifyPaymentScreenshot(ocrText string, expectedAmount float64) ScreenshotAnalysis {
 	trimmedRaw := strings.Join(strings.Fields(strings.TrimSpace(ocrText)), " ")
 	analysis := ScreenshotAnalysis{

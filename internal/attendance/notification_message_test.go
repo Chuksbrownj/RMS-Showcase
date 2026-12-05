@@ -10,8 +10,6 @@ import (
 )
 
 // The auto-clockout worker used to broadcast "Staff member emp_6786900 ...",
-// which surfaced as a bare identifier in the management toast. Names must be
-// resolved from the staff table instead.
 func TestStaffNameResolvesDisplayName(t *testing.T) {
 	db, err := database.Open(t.TempDir()+"/rms_attendance_toast.db", "")
 	if err != nil {
@@ -38,7 +36,6 @@ func TestStaffNameResolvesDisplayName(t *testing.T) {
 		t.Fatalf("staffName(%s) = %q, want the staff display name", id, got)
 	}
 
-	// A genuinely missing record still needs *something* readable in the toast.
 	if got := svc.staffName("emp_missing"); got != "emp_missing" {
 		t.Fatalf("staffName(missing) = %q, want fallback to the raw id", got)
 	}

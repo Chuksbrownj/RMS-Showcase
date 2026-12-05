@@ -1,12 +1,4 @@
-/**
- * screens/login.js — Employee PIN Login Screen
- * Design source: employee_pin_login/code.html (UJ Kitchen & Bar Design DNA)
- *
- * Flow:
- *   1. User selector (dropdown list of staff with shift schedule)
- *   2. 4-digit PIN entry with on-screen keypad
- *   3. "Start Shift" → validates shift window → clocks in employee → sets active server → navigates to role home
- */
+// screens/login.js — Employee PIN Login Screen
 
 import { login, defaultScreenForRole, getCurrentUser } from '../auth.js';
 import { navigate }                     from '../router.js';
@@ -21,9 +13,7 @@ let pin = '';
 const PIN_LENGTH = 4;
 let isPinAuthenticated = false;
 
-/**
- * Build staff roster from staffStore.
- */
+// Build staff roster from staffStore.
 function buildStaffRoster() {
   try {
     const employees = staffStore.getActiveEmployees();
@@ -47,10 +37,6 @@ function buildStaffRoster() {
   } catch (err) {
     console.warn('Failed to load staff from store:', err);
   }
-  // Never invent staff names/PINs when the roster has not hydrated yet. The
-  // old seed list showed a demo superadmin row and a 0000 PIN on fresh APK
-  // installs, so users typed a PIN that the real database had never issued. A
-  // generic entry makes the backend authenticate by the PIN actually entered.
   return [
     { name: 'Staff Member', shift: 'Enter your PIN', pin: '', role: 'STAFF', id: '', workspace: '' },
   ];
@@ -59,12 +45,7 @@ function buildStaffRoster() {
 let staffRoster = buildStaffRoster();
 let selectedStaff = staffRoster[0];
 
-/**
- * Bind the active POS server (cart "Server:" label, order attribution) and the
- * login-screen identity to the staff member the backend JUST authenticated.
- * The JWT is the single source of truth: never fall back to a previously cached
- * or pre-selected profile.
- */
+// Bind the active POS server (cart "Server:" label, order attribution) and the
 function bindAuthenticatedIdentity() {
   const claims = getCurrentUser();
   if (!claims) return null;
@@ -89,10 +70,7 @@ function stopLoginClock() {
   }
 }
 
-/**
- * Live clock in the hero panel (time, date). Self-stops if the login screen
- * is unmounted so no interval leaks across screens.
- */
+// Live clock in the hero panel (time, date). Self-stops if the login screen
 function startLoginClock(el) {
   stopLoginClock();
   const tick = () => {
@@ -396,7 +374,6 @@ function showLateModal(staffName, latenessMins) {
 let isSubmitting = false;
 
 function bindLoginEvents(el) {
-  // Dropdown listeners removed because staff selection is now anonymous via PIN
   el.querySelector('#keypad').addEventListener('click', (e) => {
     if (isSubmitting) return;
     const btn = e.target.closest('.keypad-btn');
@@ -414,11 +391,9 @@ function bindLoginEvents(el) {
     }
   });
 
-  // Physical Keyboard Entry (strictly one number at a time: 0-9, backspace, enter, escape)
   cleanupLoginKeyHandler();
 
   const handlePhysicalKey = (e) => {
-    // Never capture native browser/OS shortcuts (e.g. Ctrl+0 zoom reset) as PIN input
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     // Ignore key repeat bursts from held keys
     if (e.repeat) return;
@@ -582,9 +557,6 @@ async function submitPin() {
   }
 
   try {
-    // Authenticate against the backend.
-    // Anonymous PIN login: if the user hasn't explicitly authenticated/selected someone,
-    // we pass empty loginName so backend matches by PIN across active staff.
     const loginName = isPinAuthenticated ? (selectedStaff?.name || '') : '';
     const { role, shiftWindow } = await login(loginName, pin);
 
@@ -606,8 +578,6 @@ async function submitPin() {
     const currentWorkspace = (getCurrentUser()?.workspace_id || '').toLowerCase() || safeGetStorage('rms_workspace') || 'restaurant';
     window.dispatchEvent(new CustomEvent('app:login', { detail: { role, workspace: currentWorkspace } }));
     
-    // Enter the app instantly; screens subscribe to stores (which start from
-    // their cached state) and re-render as the background hydration lands.
     navigate(defaultScreenForRole(role));
     bootstrapApp().catch(e => console.warn('Background hydration failed', e));
 
@@ -699,7 +669,6 @@ async function showAdminOverrideModal(el) {
   modal.style.width = '100%';
   modal.style.boxShadow = 'var(--shadow-modal)';
 
-  // Build candidate list immediately from cached roster; refresh asynchronously below
   function normalizeWs(w) {
     const s = String(w || '').toUpperCase().trim();
     if (s.includes('BAR') || s.includes('GRILL')) return 'BAR_GRILL';

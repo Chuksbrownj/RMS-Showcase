@@ -37,7 +37,6 @@ func TestGetZReportSummaryReconcilesRefundsFeesAndExcludesPhysicalDrawer(t *test
 		t.Fatalf("SaveZReport prior shift: %v", err)
 	}
 
-	// Prior shift WhatsApp transaction (must be ignored by current shift window).
 	if err := db.RecordTransaction(&models.Transaction{
 		ID:              "tx_ai_OLD0",
 		OrderID:         "OLD0",
@@ -57,7 +56,6 @@ func TestGetZReportSummaryReconcilesRefundsFeesAndExcludesPhysicalDrawer(t *test
 
 	shiftTs := lastClosed.Add(2 * time.Minute).UnixMilli()
 
-	// 1. WhatsApp Delivery with mixed Food + Bar items, Tax, Delivery, Percentage Packaging, and Service Fee.
 	if err := db.RecordTransaction(&models.Transaction{
 		ID:          "tx_ai_ORD1",
 		OrderID:     "ORD1",
@@ -86,7 +84,6 @@ func TestGetZReportSummaryReconcilesRefundsFeesAndExcludesPhysicalDrawer(t *test
 		t.Fatalf("record tx_ai_ORD1: %v", err)
 	}
 
-	// 2. Same-shift refunded WhatsApp Pickup order via real RefundTransaction (updates status/refunded_amount AND inserts ref_* row; must count ONCE, not twice).
 	if err := db.RecordTransaction(&models.Transaction{
 		ID:          "tx_ai_ORD2",
 		OrderID:     "ORD2",
@@ -112,7 +109,6 @@ func TestGetZReportSummaryReconcilesRefundsFeesAndExcludesPhysicalDrawer(t *test
 		t.Fatalf("RefundTransaction tx_ai_ORD2: %v", err)
 	}
 
-	// 3. Refund issued in current shift for an earlier shift order (must be deducted in refunds_total).
 	if err := db.RecordTransaction(&models.Transaction{
 		ID:              "ref_prior_OLD99",
 		OrderID:         "OLD99",
@@ -247,7 +243,6 @@ func TestConfirmStagedOrderPaymentRejectsCashCardAndKeepsPickupDineInInPendingBi
 		t.Fatalf("rejected cash/card calls created %d transactions, want 0", txCount)
 	}
 
-	// 2. Empty/Transfer confirmation normalizes to "WhatsApp Transfer" and keeps DINE_IN in WhatsApp Pending Bills.
 	resp := postStagedJSON(t, app, "/ai/conversations/"+phone+"/confirm-payment", `{}`)
 	if resp.StatusCode != 200 {
 		t.Fatalf("confirm with bank transfer default status = %d, want 200", resp.StatusCode)
@@ -271,7 +266,6 @@ func TestConfirmStagedOrderPaymentRejectsCashCardAndKeepsPickupDineInInPendingBi
 		t.Errorf("transactions after retry = %d, want 1", txCount)
 	}
 
-	// 3. GetConversations must attach staged_order for CONFIRMED + PENDING DINE_IN/WALK_IN orders via linked_order_id.
 	listReq := httptest.NewRequest("GET", "/ai/conversations", nil)
 	listResp, err := app.Test(listReq)
 	if err != nil || listResp.StatusCode != 200 {

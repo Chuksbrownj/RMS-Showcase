@@ -1,12 +1,4 @@
-/**
- * screens/tables.js — Table & Floor Plan Module
- * Two modes: Live Floor Plan (default) and Layout Editor.
- * Supports drag-and-drop with 10px snap, zone filtering, table status badges,
- * context drawer, order totals + elapsed timers on occupied tables,
- * editor side panel with Add Table / Inspector / Add Zone, and Save Layout.
- *
- * Touch + mouse pointer events for tablet support.
- */
+// screens/tables.js — Table & Floor Plan Module
 
 import { tableStore } from '../tableStore.js';
 import { showConfirm } from '../utils/confirm.js';
@@ -110,7 +102,7 @@ let payModalTableId = null;
 let selectedPayMethod = null;
 let tableAmountPaid = null;
 let tableCalculatedTip = 0;
-let wasDragging = false; // Persists across pointerup → click to separate drag from select
+let wasDragging = false;
 let inlineEditZoneId = null; // Zone being inline-renamed
 let inlineEditText = '';
 let reserveModalOpen = false;
@@ -206,9 +198,7 @@ function renderCurrentView(el) {
   }
 }
 
-/* ════════════════════════════════════════════════════════════════════════════
-   SHELL
-   ════════════════════════════════════════════════════════════════════════════ */
+// SHELL
 
 function getRestrictedZones() {
   const zones = tableStore.getZones();
@@ -437,9 +427,7 @@ function renderShell() {
   </div>`;
 }
 
-/* ════════════════════════════════════════════════════════════════════════════
-   EDITOR SIDE PANEL
-   ════════════════════════════════════════════════════════════════════════════ */
+// EDITOR SIDE PANEL
 
 function renderEditorSidePanel() {
   const { zones } = getRestrictedZones();
@@ -592,9 +580,7 @@ function renderInspectorPanel(table, zones) {
     </div>`;
 }
 
-/* ════════════════════════════════════════════════════════════════════════════
-   CANVAS TABLE RENDERER
-   ════════════════════════════════════════════════════════════════════════════ */
+// CANVAS TABLE RENDERER
 
 function renderTablesOnCanvas(forcedZone = undefined) {
   const activeZone = forcedZone !== undefined ? forcedZone : tableStore.getState().activeZone;
@@ -730,9 +716,7 @@ function renderSeatDots(t, color) {
   return dots.join('');
 }
 
-/* ════════════════════════════════════════════════════════════════════════════
-   TABLE CONTEXT DRAWER (Live View)
-   ════════════════════════════════════════════════════════════════════════════ */
+// TABLE CONTEXT DRAWER (Live View)
 
 function renderTableDrawer(tableId) {
   const t = tableStore.getTableById(tableId);
@@ -903,9 +887,7 @@ function renderTableDrawer(tableId) {
     </div>`;
 }
 
-/* ════════════════════════════════════════════════════════════════════════════
-   TABLE PAYMENT MODAL
-   ════════════════════════════════════════════════════════════════════════════ */
+// TABLE PAYMENT MODAL
 
 function renderTablePaymentModal(tableId) {
   const t = tableStore.getTableById(tableId);
@@ -1034,9 +1016,7 @@ function renderTablePaymentModal(tableId) {
     </div>`;
 }
 
-/* ════════════════════════════════════════════════════════════════════════════
-   EVENT BINDINGS
-   ════════════════════════════════════════════════════════════════════════════ */
+// EVENT BINDINGS
 
 function bindShellEvents(el) {
   // Mode toggle
@@ -1127,7 +1107,6 @@ function bindShellEvents(el) {
       const zoneId = btn.dataset.zoneId;
       const newName = inlineEditText.trim();
       if (!newName) { showToast('Zone name cannot be empty', 'error'); return; }
-      // Clear inline state BEFORE updateZone so the subscriber render shows the pill, not the input
       inlineEditZoneId = null;
       inlineEditText = '';
       unsavedLayout = true;
@@ -1726,9 +1705,6 @@ async function handleDrawerAction(action, tableId, el, statusOverride, orderId) 
         break;
       }
 
-      // Load current POS items for full data (if we have a posStore, but wait, the drawer has summary. Let's redirect to POS module OR fetch full order details)
-      // Actually, since this is in table management, and we need full order data to pass to payment processor, 
-      // let's fetch the full order using GET /api/v1/orders/:id, or rely on posStore.
 
       let fullItems = orderToSettle.items;
       let fullOrder = null;
@@ -1900,7 +1876,6 @@ async function handleDrawerAction(action, tableId, el, statusOverride, orderId) 
       paymentProcessor.open(orderData, (recordedBatch, processedOrder) => {
         showToast(`Payment processed for Table ${t.tableNumber}! (Server: ${processedOrder.waiter})`, 'success');
 
-        // Settlement clears only this specific order's tab. Table status remains manual.
         posStore.completeSettlement(String(t.tableNumber), settleData.orderId);
         const remaining = Object.values(posStore.state.openTabs || {}).filter(tab => tab.table === String(t.tableNumber));
         if (remaining.length === 0 && t.id) {
@@ -1949,7 +1924,6 @@ async function handleDrawerAction(action, tableId, el, statusOverride, orderId) 
         console.error('Failed to fetch active orders:', err);
       }
 
-      // 3. If multiple orders exist, show a picker. If one exists, load it. If none, start fresh.
       if (tableOrders.length > 1) {
         // Show multi-order picker modal
         showTableOrderPicker(t, tableOrders, el);
@@ -2296,8 +2270,6 @@ async function processTablePayment(tableId, el) {
     tableCalculatedTip = 0;
     renderCurrentView(el);
 
-    // Non-blocking Background Receipt Print (same as POS)
-    // NOTE: capture tip BEFORE it is reset to 0 on line below
     const capturedTip = tableCalculatedTip;
     const capturedAmountPaid = tableAmountPaid;
     const printPayload = {
@@ -2335,9 +2307,7 @@ async function processTablePayment(tableId, el) {
   }
 }
 
-/* ════════════════════════════════════════════════════════════════════════════
-   ZONE MODAL
-   ════════════════════════════════════════════════════════════════════════════ */
+// ZONE MODAL
 
 function bindZoneModalEvents(el) {
   if (!zoneModalOpen) return;
@@ -2400,9 +2370,7 @@ function bindZoneModalEvents(el) {
   });
 }
 
-// ════════════════════════════════════════════════════════════════════════════
 // GLOBAL DRAG LISTENERS (Attached once to prevent duplicates)
-// ════════════════════════════════════════════════════════════════════════════
 document.addEventListener('pointermove', (e) => {
   if (!dragState) return;
   e.preventDefault();
@@ -2433,7 +2401,6 @@ document.addEventListener('pointerup', () => {
   const canvasEl = document.querySelector('#floor-canvas');
   if (canvasEl) {
     if (!dragState.moved) {
-      // Treat as click since pointerdown's preventDefault() swallowed the native click
       selectedTableId = selectedTableId === dragState.tableId ? null : dragState.tableId;
       editorPanelTab = selectedTableId ? 'inspector' : 'add';
       const rootEl = document.querySelector('#screen-tables');

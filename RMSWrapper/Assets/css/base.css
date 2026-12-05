@@ -1,6 +1,4 @@
-/* ==========================================================================
-   Base Reset & Global Styles
-   ========================================================================== */
+/* Base Reset & Global Styles */
 @import url('fonts.css');
 
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -146,7 +144,6 @@ body.apk-build .card {
     display: flex !important;
   }
   
-  /* The floor canvas is normally hidden in portrait, but since the APK scales perfectly, we must force it visible */
   body.apk-build #floor-canvas-wrapper {
     display: flex !important;
   }
@@ -159,7 +156,6 @@ body.apk-build.cart-drawer-open::after {
 
 /* Landscape APK: Mini-variant sidebar with tooltips */
 @media (min-width: 768px) and (orientation: landscape) {
-  /* Lock sidebar to icon-only size and allow tooltips to overflow outside it */
   body.apk-build .sidebar {
     width: 64px !important;
     overflow: visible !important;
@@ -200,12 +196,7 @@ body.apk-build.cart-drawer-open::after {
   }
 }
 
-/* ==========================================================================
-   Keyboard navigation focus ring
-   Shown only after Tab / arrow keys were used (html.kbd-nav is set by
-   js/utils/keyboardNav.js and removed on the next mouse / touch event), so
-   pointer and touch users see no change.
-   ========================================================================== */
+/* Keyboard navigation focus ring */
 html.kbd-nav :focus:not(body):not(html):not([tabindex="-1"]) {
   outline: 3px solid #FFB703 !important;
   outline-offset: 2px !important;

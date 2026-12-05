@@ -1,8 +1,4 @@
-/**
- * screens/cfd.js — Customer Facing Display (CFD)
- * Real-time dual-pane screen displaying promotional marketing, live itemized order sync,
- * Bank Transfer & Scan-to-Pay details, and animated post-payment confirmation.
- */
+// screens/cfd.js — Customer Facing Display (CFD)
 
 import { ws } from '../ws.js';
 import { settingsStore } from '../settingsStore.js';
@@ -12,20 +8,7 @@ import { getToken, getWorkspaceId } from '../auth.js';
 
 /* ── POS pairing (read once, at module load) ───────────────────────────────── */
 
-/**
- * The terminal id this display is bound to, taken from the launch URL:
- *   /?workspace=RESTAURANT&terminalId=dev_xxx#/cfd
- *
- * A CFD is owned by exactly one register. Only broadcasts tagged with this same
- * terminalId may update it — that is what stops two staff in the same workspace
- * from overwriting each other's customer display.
- *
- * `null` means "unpaired" (opened without going through the Launch CFD button,
- * e.g. a bookmarked #/cfd). An unpaired display accepts NO remote cart: nothing
- * says whose order it would be showing, and guessing (taking the whole workspace)
- * is what made one register's screen display another register's bill. It still
- * renders the carousel/settings and whatever this window's own POS seeds.
- */
+// The terminal id this display is bound to, taken from the launch URL:
 const MY_TERMINAL_ID = (() => {
   try {
     const params = new URLSearchParams(window.location.search);
@@ -47,16 +30,7 @@ function isFromMyTerminal(payload) {
   return String(t) === MY_TERMINAL_ID;
 }
 
-/**
- * True when the event may update THIS display.
- *
- * Two independent gates, both required:
- *   1. Terminal pairing — the payload's terminalId must equal the terminalId this
- *      display was launched with. This is the fix for cross-talk: staff on separate
- *      devices each own their display, so James's cart can never land on Chidera's
- *      screen.
- *   2. Workspace — a Restaurant display never shows Bar & Grill carts.
- */
+// True when the event may update THIS display.
 function isForThisDisplay(payload) {
   if (!isFromMyTerminal(payload)) return false;
   const w = payload && payload.workspace;
@@ -64,22 +38,13 @@ function isForThisDisplay(payload) {
   return true;
 }
 
-/**
- * The workspace this display serves.
- *
- * Defaults to RESTAURANT because the native second-monitor CFD runs in an
- * isolated browser profile with no session. A global/admin operator can launch
- * their own display for either workspace by appending ?ws=BAR_GRILL to the URL,
- * which is what lets two users on different workspaces each show their prices
- * and account number at the same time.
- */
+// The workspace this display serves.
 function getCfdWorkspace() {
   let w = '';
   try { w = (typeof getWorkspaceId === 'function' ? getWorkspaceId() : '') || ''; } catch (_) { w = ''; }
   if (!w && typeof window !== 'undefined' && typeof URLSearchParams !== 'undefined') {
     try {
       const params = new URLSearchParams(window.location.search);
-      // `workspace` is what the Launch CFD button writes; `ws` is the older param.
       w = params.get('workspace') || params.get('ws') || '';
     } catch (_) { /* ignore */ }
   }
@@ -106,23 +71,10 @@ let cfdScrollTimer = null;
 
 /* ── Centralized Cart & Order Synchronizer ───────────────────────────────── */
 
-/**
- * Tracks the live cart(s) shown on this display, keyed by terminal/session id.
- *
- * The display is bound to ONE POS terminal (see MY_TERMINAL_ID). Broadcasts from
- * other terminals are rejected before they ever reach this map, so in the normal
- * single-register case there is exactly one entry. The map is kept per-session so
- * that a terminal shared by two operators (one tablet, two logins) still keeps
- * their orders apart, and so clearing one session never blanks another.
- */
+// Tracks the live cart(s) shown on this display, keyed by terminal/session id.
 const sessionCarts = new Map();
 
-/**
- * Resolve the session that produced a payload.
- *
- * terminalId leads because it is the terminal that actually owns this display;
- * the remaining ids are fallbacks for broadcasts that pre-date terminal tagging.
- */
+// Resolve the session that produced a payload.
 function resolveSessionKey(payload) {
   const p = payload || {};
   const candidates = [p.terminalId, p.sessionId, p.deviceId, p.serverStaffId, p.staffId, p.serverId];
@@ -154,23 +106,14 @@ function applyCartUpdate(el, payload) {
   if (!isForThisDisplay(payload)) return;
 
   const key = resolveSessionKey(payload);
-  // One terminal can work a different table than the one that was last broadcast
-  // (server switches mid-order). An "empty" update must therefore retire this
-  // session's *current* table entry, not just the key derived from the new table.
   const staleTableKey = `table:${payload.tableId}`;
   const items = Array.isArray(payload.items) ? payload.items : (Array.isArray(payload.cart) ? payload.cart : []);
 
-  // An empty cart is a "this session no longer has an order" signal, not a
-  // request to wipe the shared display.
   if (items.length === 0) {
-    // Retire this session only. Any entry that still belongs to it (e.g. under a
-    // table-scoped key from before it was tagged) goes with it.
     for (const k of [...sessionCarts.keys()]) {
       if (k === key || k === staleTableKey) sessionCarts.delete(k);
     }
   } else {
-    // Same cleanup on a non-empty update: the session is now authoritative for
-    // this table, so drop any stale duplicate it left behind.
     for (const k of [...sessionCarts.keys()]) {
       if (k !== key && k === staleTableKey) sessionCarts.delete(k);
     }
@@ -187,8 +130,6 @@ function applyCartUpdate(el, payload) {
     });
   }
 
-  // If the pinned session just went away (that user cleared/settled), fall back
-  // to whatever is still live rather than blanking the screen.
   if (activeSessionKey && !sessionCarts.has(activeSessionKey)) {
     activeSessionKey = null;
   }
@@ -205,7 +146,6 @@ function applyCartUpdate(el, payload) {
     cartItems = [];
   }
 
-  // If order items were added/modified, exit success state and go to active/idle
   if (cfdState === 'SUCCESS' && cartItems.length > 0) {
     if (successCountdownTimer) clearInterval(successCountdownTimer);
   }
@@ -236,7 +176,6 @@ function manageCfdAutoScroll(el) {
     listEl._cfdAutoScrollCleanup = null;
   }
 
-  // Use requestAnimationFrame so browser layout, fonts, and images have completed measuring
   requestAnimationFrame(() => {
     const list = root.querySelector('#cfd-item-list');
     if (!list) return;
@@ -320,11 +259,6 @@ function syncFromPosStore(el) {
     ? posStore.getCurrentDisplayOrderNumber()
     : (posStore.getCurrentOrderNumber() || 101);
 
-  // When the CFD runs inside the POS window itself (e.g. #/cfd opened from the same
-  // origin without a terminalId), seed the display from that POS's own cart. The
-  // payload is stamped with the pairing keys so it passes isForThisDisplay().
-  // __localSeed marks it as this window's own cart, so it is still accepted when
-  // the display is unpaired and every remote cart is rejected.
   applyCartUpdate(el, {
     terminalId: MY_TERMINAL_ID || 'local-pos',
     sessionId: 'local-pos',
@@ -339,7 +273,6 @@ function syncFromPosStore(el) {
 /* ── Mount ───────────────────────────────────────────────────────────────── */
 
 export function mountCfd(el) {
-  // Ensure the CFD explicitly fetches its configuration (slides, logo, name, bank details) immediately.
   settingsStore.syncFromBackend().then(() => {
     const cfdWS = getCfdWorkspace();
     const slides = settingsStore.getCFDCarouselImages(cfdWS);
@@ -363,8 +296,6 @@ export function mountCfd(el) {
     storageListener = null;
   }
 
-  // Drop any carts left over from a previous mount so a remount (hash change /
-  // workspace switch) never resurrects another session's stale order.
   sessionCarts.clear();
   activeSessionKey = null;
   cartItems = [];
@@ -378,9 +309,6 @@ export function mountCfd(el) {
   startCarousel(el);
   bindCfdEvents(el);
 
-  // Fire auto-scroll immediately on mount so pre-loaded carts scroll without
-  // needing a cart change event. The double-setTimeout ensures the browser
-  // has fully painted the DOM and computed scroll heights before we measure.
   setTimeout(() => {
     manageCfdAutoScroll(el);
   }, 250);
@@ -389,7 +317,6 @@ export function mountCfd(el) {
     document.title = 'Customer Display';
   }
 
-  // 1. BroadcastChannel for instant same-browser multi-window / multi-tab synchronization
   if (typeof BroadcastChannel !== 'undefined') {
     try {
       broadcastChannel = new BroadcastChannel('rms_cfd_sync');
@@ -403,10 +330,6 @@ export function mountCfd(el) {
           sessionCarts.delete(resolveSessionKey(payload));
           triggerPaymentSuccess(el, payload);
         } else if (type === 'CLEAR_CART') {
-          // Terminal pairing applies to clears too: another register clearing its
-          // cart must never blank this display. Then only the requesting session
-          // is retired — a global wipe here is what made one user's "clear cart"
-          // blank everyone else's order.
           if (!isForThisDisplay(payload)) return;
           const key = resolveSessionKey(payload);
           if (payload && payload.tableId !== undefined) {
@@ -438,14 +361,6 @@ export function mountCfd(el) {
     setTimeout(() => manageCfdAutoScroll(el), 100);
   });
 
-  // 3. Remote WebSocket cart updates
-  // A standalone CFD window (no session / isolated profile) opens its own
-  // unauthenticated type=CFD socket so it still receives live cart updates.
-  //
-  // terminal_id tells the server which register owns this display, so carts from
-  // every OTHER tablet/EPOS in the workspace are never even delivered. Without
-  // it the socket was workspace-wide and this screen showed whichever register
-  // happened to broadcast last.
   if (!getToken() && !ws.isConnected) {
     ws.connect(MY_TERMINAL_ID ? { type: 'CFD', terminal_id: MY_TERMINAL_ID } : { type: 'CFD' });
   }
@@ -454,9 +369,6 @@ export function mountCfd(el) {
     applyCartUpdate(el, payload);
   });
 
-  // 4. Remote WebSocket Payment Confirmation
-  // Payment only retires the paying session's own cart. Terminal pairing is enforced
-  // by the isForThisDisplay() guard each handler runs before calling this.
   const clearSessionCart = (payload) => {
     if (!payload) return;
     if (payload.tableId !== undefined) sessionCarts.delete(`table:${payload.tableId}`);
@@ -482,8 +394,6 @@ export function mountCfd(el) {
   });
   
   ws.on('CLEAR_CART', (payload) => {
-    // Another terminal's clear must not touch this display (terminal pairing),
-    // and within a terminal only the requesting session is retired.
     if (!isForThisDisplay(payload)) return;
     if (payload && payload.tableId !== undefined) {
       sessionCarts.delete(`table:${payload.tableId}`);
@@ -601,10 +511,8 @@ function resetToIdle(el) {
 /* ── Carousel Slider ─────────────────────────────────────────────────────── */
 
 // A clip that fails to play must not freeze the display for the rest of the
-// night. If a <video> neither ends nor errors within this long, move on.
 const VIDEO_SLIDE_WATCHDOG_MS = 120000;
 // Images advance on the configured transition speed; videos advance when they
-// finish, because cutting a promo off mid-sentence looks broken.
 let carouselWatchdog = null;
 
 /** Is this carousel entry a video? Falls back to sniffing the extension. */
@@ -617,14 +525,7 @@ function isVideoEntry(entry) {
   return /\.(mp4|webm|ogv|m4v|mov|avi|mkv)(\?|#|$)/i.test(String(entry.url || ''));
 }
 
-/**
- * Markup for the hero pane.
- *
- * A <video> cannot be produced by swapping `src` on an <img>, so the element is
- * rebuilt per slide instead. `muted` is not optional: every current browser
- * blocks autoplay with sound, and a display that silently never plays its video
- * is worse than no video at all.
- */
+// Markup for the hero pane.
 function heroMediaMarkup(entry) {
   const base = 'width:100%;height:100%;object-fit:cover;opacity:1;filter:brightness(0.90);transition:opacity 0.4s ease-in-out;';
   if (isVideoEntry(entry)) {
@@ -667,8 +568,6 @@ function startCarousel(el) {
       const node = container.querySelector('#cfd-hero-media');
       if (node) {
         node.style.opacity = '0';
-        // rAF so the transition actually runs; setting opacity in the same
-        // tick as insertion is coalesced away and the slide appears instantly.
         requestAnimationFrame(() => { node.style.opacity = '1'; });
       }
 
@@ -678,8 +577,6 @@ function startCarousel(el) {
         const video = container.querySelector('video');
         if (video) {
           video.addEventListener('ended', () => showSlide((index + 1) % slides.length), { once: true });
-          // A codec the display cannot decode, or a file deleted off disk,
-          // fires `error` — advance instead of showing a dead frame.
           video.addEventListener('error', () => {
             console.warn('[CFD] Carousel video failed to load:', entry.url);
             showSlide((index + 1) % slides.length);
@@ -724,8 +621,6 @@ function startCarousel(el) {
 /* ── CFD Shell Renderer ──────────────────────────────────────────────────── */
 
 function renderCfd() {
-  // Resolve everything against this display's workspace so a BAR_GRILL screen
-  // shows that workspace's branding, welcome text, QR and bank accounts.
   const cfdWS = getCfdWorkspace();
   const images = settingsStore.getCFDCarouselImages(cfdWS);
   const currentImg = images[currentSlideIndex] || images[0] || {
@@ -826,12 +721,7 @@ function renderIdleState() {
   `;
 }
 
-/**
- * When several users are collecting orders in this workspace at once, the display
- * shows the most recently updated one. Render a compact tab strip so staff can
- * switch which order the customer is looking at — without one user's cart or
- * clear action wiping another's.
- */
+// When several users are collecting orders in this workspace at once, the display
 function renderSessionTabs() {
   if (sessionCarts.size < 2) return '';
   const entries = Array.from(sessionCarts.values()).sort((a, b) => b.receivedAt - a.receivedAt);

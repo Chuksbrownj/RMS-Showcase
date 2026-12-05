@@ -16,7 +16,6 @@ type RefundRequest struct {
 	ManagerName   string `json:"managerName"`
 	ManagerPin    string `json:"managerPin"`
 	Restock       bool   `json:"restock"`
-	// IdempotencyKey is optional; the API also accepts the Idempotency-Key header.
 	IdempotencyKey string `json:"idempotency_key,omitempty"`
 }
 
@@ -24,7 +23,6 @@ type Transaction struct {
 	ID             string `json:"id"`
 	OrderID        string `json:"orderId"`
 	PaymentBatchID string `json:"paymentBatchId,omitempty"`
-	// IdempotencyKey is optional; the API also accepts the Idempotency-Key header.
 	IdempotencyKey  string            `json:"idempotency_key,omitempty"`
 	WorkspaceID     string            `json:"workspace_id"` // Settlement workspace
 	PayerLabel      string            `json:"payerLabel,omitempty"`
@@ -33,7 +31,7 @@ type Transaction struct {
 	Items           []TransactionItem `json:"items"`
 	Subtotal        float64           `json:"subtotal"`
 	Tax               float64           `json:"tax"`
-	Total             float64           `json:"total"` // Legacy: strictly equals NetAmount for backward-compatible reporting
+	Total             float64           `json:"total"`
 	GrossAllocation   float64           `json:"grossAllocation,omitempty"`
 	DiscountAmount    float64           `json:"discountAmount,omitempty"`
 	DiscountType      string            `json:"discountType,omitempty"`

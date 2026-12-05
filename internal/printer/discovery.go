@@ -209,7 +209,6 @@ func discoverBluetoothPrinters() []DiscoveredPrinter {
 }
 
 // AutoConfigure tries all transports to find and connect to a printer.
-// Returns the best printer found, or error if nothing works.
 func AutoConfigure() (*DiscoveredPrinter, error) {
 	discovered := DiscoverAll()
 	if len(discovered) == 0 {

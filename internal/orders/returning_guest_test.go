@@ -10,9 +10,6 @@ import (
 )
 
 // A guest who has ordered before still has linked_order_id pointing at that
-// order. Refusing the next order because the OLD one is settled is not a
-// correction — it is a returning customer who can never order again, told the
-// restaurant's system is down. Only an open order means "add to this bill".
 func TestSettledLinkedOrderDoesNotBlockANewOrder(t *testing.T) {
 	db := newAppendTestDB(t)
 
@@ -74,8 +71,6 @@ func TestSettledLinkedOrderDoesNotBlockANewOrder(t *testing.T) {
 }
 
 // The other half of the same rule: while the linked order is genuinely open,
-// adding items belongs on it. Clearing the link for every order would turn
-// "one more pint" into a second bill.
 func TestOpenLinkedOrderIsStillExtended(t *testing.T) {
 	db := newAppendTestDB(t)
 

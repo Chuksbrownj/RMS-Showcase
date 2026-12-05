@@ -21,7 +21,6 @@ func EnsureMenuAvailabilitySchema(raw *sql.DB) {
 }
 
 // GetAIMenuAvailabilityMap returns explicit availability overrides keyed by item_id.
-// Items absent from the returned map are considered available by default.
 func GetAIMenuAvailabilityMap(db DB) map[string]bool {
 	out := make(map[string]bool)
 	if db == nil {

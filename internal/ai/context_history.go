@@ -15,8 +15,6 @@ const (
 )
 
 // buildRecentTranscriptBlock returns the chronological recent conversation
-// turns for `phone` (excluding `currentMsgID`) so the AI understands follow-ups,
-// quantities, pronouns, and what staff or phone replies already communicated.
 func (h *AIHandler) buildRecentTranscriptBlock(phone, currentMsgID string) string {
 	if h == nil || h.db == nil || h.db.RawDB() == nil || phone == "" {
 		return ""
@@ -61,8 +59,6 @@ func (h *AIHandler) buildRecentTranscriptBlock(phone, currentMsgID string) strin
 		return ""
 	}
 
-	// Count trailing consecutive customer messages (oldest order ends at rev[0]) so the AI knows
-	// when a guest sent multiple messages in a burst and can tag a specific [[QUOTE:id]].
 	trailingCustomer := 0
 	for i := 0; i < len(rev) && !rev[i].fromMe; i++ {
 		trailingCustomer++
@@ -97,8 +93,6 @@ func summarizeHistoryTurn(rawText, mediaURL string) string {
 		return ""
 	}
 
-	// Collapse huge previously-sent full menu dumps into a tiny placeholder so
-	// LLM prompt tokens stay small and replies stay fast.
 	if strings.Contains(t, "*UJ RESTAURANT - MENU*") || strings.Contains(t, "### RESTAURANT") || len([]rune(t)) > 480 && strings.Count(t, "\n") >= 8 {
 		return "[Sent segmented menu / long list to customer]"
 	}
@@ -118,7 +112,6 @@ func summarizeHistoryTurn(rawText, mediaURL string) string {
 }
 
 // isMenuOrFoodQuery reports whether the customer's current turn or recent chat
-// requests the menu, food options, or prices so we attach the segmented guide.
 func isMenuOrFoodQuery(currentText string) bool {
 	low := strings.ToLower(strings.TrimSpace(currentText))
 	if low == "" {
@@ -138,8 +131,6 @@ func isMenuOrFoodQuery(currentText string) bool {
 }
 
 // buildMenuSegmentOverview builds a compact category-segment overview from live
-// in-stock inventory so the AI replies quickly and presents large menus in
-// clear categories (Swallow, Rice & Pasta, Soup & Stews, Protein, Sides & Extras, etc.).
 func (h *AIHandler) buildMenuSegmentOverview() string {
 	if h == nil || h.db == nil {
 		return ""

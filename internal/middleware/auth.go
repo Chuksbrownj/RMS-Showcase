@@ -12,7 +12,6 @@ import (
 )
 
 // isLoopbackRequest reports whether a call came from this machine. The AI agent
-// is a local sidecar, so this is how its calls are recognised.
 func isLoopbackRequest(c *fiber.Ctx) bool {
 	ip := c.IP()
 	host := c.Hostname()
@@ -21,12 +20,6 @@ func isLoopbackRequest(c *fiber.Ctx) bool {
 }
 
 // grantLocalAIAccess identifies the caller as the AI Assistant.
-//
-// Deliberately the narrowest identity available: it can read the menu and
-// create/adjust orders, and it is rejected by every payment endpoint (those
-// routes do not list RoleAIAssistant). A local process therefore cannot take a
-// payment through this path — it could already do so by sending no token at
-// all, which is the pre-existing behaviour this unifies.
 func grantLocalAIAccess(c *fiber.Ctx) {
 	c.Locals("user_id", "ai_assistant")
 	c.Locals("user_role", string(models.RoleAIAssistant))
@@ -68,8 +61,6 @@ func Auth(sec *security.SecurityService) fiber.Handler {
 		}
 
 		if tokenString == "" {
-			// Local AI Agent Authentication
-			// The compiled Rust agent sends requests from 127.0.0.1 without a JWT.
 			if isLoopbackRequest(c) {
 				grantLocalAIAccess(c)
 				return c.Next()
@@ -82,18 +73,6 @@ func Auth(sec *security.SecurityService) fiber.Handler {
 		token, err := auth.ParseToken(tokenString)
 
 		if err != nil || !token.Valid {
-			// The compiled AI agent sends a placeholder credential ("demo-token")
-			// rather than a real JWT — it cannot mint one. Treating that as a hard
-			// 401 meant EVERY tool call failed ("get_menu: 401"), which is why the
-			// bot could neither read the menu nor place an order and instead told
-			// customers it was "pulling up the menu" indefinitely.
-			//
-			// A loopback caller with an unusable token is the same situation as a
-			// loopback caller with no token at all, and loopback already receives
-			// the AI identity above. Granting exactly that identity — and nothing
-			// more — fixes the agent without widening access: remote callers with
-			// a bad token are still rejected outright, and the AI role still
-			// cannot reach the payment endpoints.
 			if isLoopbackRequest(c) {
 				log.Printf("[Auth] loopback caller sent an unusable token (%q); continuing as AI assistant", truncateToken(tokenString))
 				grantLocalAIAccess(c)
@@ -146,8 +125,7 @@ func Auth(sec *security.SecurityService) fiber.Handler {
 	}
 }
 
-// OptionalAuth parses Authorization header if present, populating locals (user_role, user_id, user_name)
-// but allows unauthenticated callers to pass through.
+// OptionalAuth parses Authorization header if present, populating locals (user_role, user_id, us...
 func OptionalAuth(sec *security.SecurityService) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		tokenString := ""

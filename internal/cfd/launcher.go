@@ -116,7 +116,6 @@ var (
 )
 
 // LaunchBrowserKiosk opens any target CFD URL in a dedicated, borderless Chrome/Edge kiosk
-// window directly positioned on the secondary customer monitor.
 func LaunchBrowserKiosk(targetURL string) error {
 	cfdMu.Lock()
 	defer cfdMu.Unlock()
@@ -132,7 +131,6 @@ func LaunchBrowserKiosk(targetURL string) error {
 		return err
 	}
 
-	// Use a fixed dedicated profile directory so Chrome reuses the dedicated CFD instance
 	profileDir := filepath.Join(os.TempDir(), "rms-cfd-profile")
 	if err := os.MkdirAll(profileDir, 0o755); err != nil {
 		return fmt.Errorf("cannot create CFD profile dir: %w", err)

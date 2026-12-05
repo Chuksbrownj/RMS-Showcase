@@ -94,7 +94,6 @@ func TestGetSettingsScopedHydratesWhatsAppWorkspaceBankDetails(t *testing.T) {
 		t.Errorf("RESTAURANT bank_name = %v, want GTBank", got)
 	}
 
-	// Clearing WHATSAPP bank details must overwrite flat & nested entries instead of retaining stale digits.
 	clearPayload := map[string]interface{}{
 		"settingsByWorkspace": map[string]interface{}{
 			"WHATSAPP": map[string]interface{}{
@@ -149,7 +148,6 @@ func TestCanCashManagerClockOutIgnoresWhatsAppTransfers(t *testing.T) {
 		t.Fatalf("CreateShift: %v", err)
 	}
 
-	// Record a WhatsApp Transfer transaction (id tx_ai_* settled inside RESTAURANT).
 	err = db.RecordTransaction(&models.Transaction{
 		ID:              "tx_ai_WA100",
 		OrderID:         "WA100",
@@ -172,12 +170,10 @@ func TestCanCashManagerClockOutIgnoresWhatsAppTransfers(t *testing.T) {
 		t.Fatalf("RecordTransaction WA: %v", err)
 	}
 
-	// Physical floor cash manager must NOT be blocked from clocking out by WhatsApp transfers.
 	if err := db.CanCashManagerClockOut(mgrID); err != nil {
 		t.Fatalf("CanCashManagerClockOut with only WhatsApp Transfer = %v, want nil", err)
 	}
 
-	// Now record a physical POS Cash sale in RESTAURANT -> clock-out MUST require Z-report.
 	err = db.RecordTransaction(&models.Transaction{
 		ID:              "tx_pos_CASH1",
 		OrderID:         "POS_C1",
@@ -204,7 +200,6 @@ func TestCanCashManagerClockOutIgnoresWhatsAppTransfers(t *testing.T) {
 		t.Fatalf("CanCashManagerClockOut after POS Cash sale = %v, want Z_REPORT_REQUIRED", err)
 	}
 
-	// Saving a RESTAURANT Z-Report after the transaction timestamp must unblock clock-out.
 	err = db.SaveZReport(&models.ZReport{
 		ID:          uuid.NewString(),
 		Type:        "Z_REPORT",
@@ -233,7 +228,6 @@ func TestWorkspaceBusinessLogoPersistenceAndClear(t *testing.T) {
 	}
 	defer db.Close()
 
-	// Seed an initial save where RESTAURANT.business_logo is empty string (mirroring syncToBackendNow defaults)
 	initial := map[string]interface{}{
 		"RESTAURANT.business_logo": "",
 		"settingsByWorkspace": map[string]interface{}{
@@ -251,7 +245,6 @@ func TestWorkspaceBusinessLogoPersistenceAndClear(t *testing.T) {
 		t.Fatalf("seed settings: %v", err)
 	}
 
-	// Simulate dropping a logo via workspace settingsByWorkspace update (even without top-level RESTAURANT.business_logo)
 	const logoData = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 	dropPayload := map[string]interface{}{
 		"settingsByWorkspace": map[string]interface{}{

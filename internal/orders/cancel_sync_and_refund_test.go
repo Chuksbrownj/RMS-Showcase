@@ -58,7 +58,6 @@ func TestOrderForCaller_AIQuotesTrueTotalAndCancelledState(t *testing.T) {
 
 	out := h.orderForCaller(ord, scope)
 
-	// Verify that the AI receives the TRUE total (2185) in "subtotal" because the Rust agent only deserializes subtotal!
 	subtotalVal, ok := out["subtotal"].(float64)
 	if !ok || subtotalVal != 2185.0 {
 		t.Fatalf("expected out[subtotal] to be 2185.0 for AI requests, got %v", out["subtotal"])
@@ -82,7 +81,6 @@ func TestOrderForCaller_AIQuotesTrueTotalAndCancelledState(t *testing.T) {
 		t.Fatalf("expected unpaid cancellation instruction, got: %s", instructionUnpaid)
 	}
 
-	// Now record confirmed transaction and check that refund is quoted and account details requested
 	_, err := db.RawDB().Exec(`
 		INSERT INTO transactions 
 			(id, order_id, timestamp, items_json, subtotal, tax, total, payment_method, order_type, table_name, waiter, server_staff_id, server_role) 
@@ -174,7 +172,6 @@ func TestCancelOrder_ClearsStagedModalAndSyncsConversation(t *testing.T) {
 		t.Fatalf("expected order status CANCELLED, got %v (err: %v)", ord.Status, err)
 	}
 
-	// Check ai_conversations: staged_order_id must be cleared and order_stage CANCELLED!
 	var stagedID, stage, receiptURL string
 	err = db.RawDB().QueryRow("SELECT staged_order_id, order_stage, receipt_url FROM ai_conversations WHERE phone = ?", phone).Scan(&stagedID, &stage, &receiptURL)
 	if err != nil {

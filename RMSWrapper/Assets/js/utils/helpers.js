@@ -1,6 +1,4 @@
-/**
- * utils/helpers.js — Shared utility helpers
- */
+// utils/helpers.js — Shared utility helpers
 
 export function getInitials(name) {
   if (!name || typeof name !== 'string') return '??';
@@ -10,12 +8,7 @@ export function getInitials(name) {
   return (parts[0][0] + parts[1][0]).toUpperCase();
 }
 
-/**
- * Consistently maps a staff member to a distinct color
- * @param {string} id 
- * @param {string} name 
- * @returns {string} hex color
- */
+// Consistently maps a staff member to a distinct color
 export function getStaffColor(id, name) {
   const palette = ['#FF6B35', '#4BDCA1', '#3A86FF', '#8338EC', '#FF006E', '#06D6A0', '#118AB2', '#EF476F', '#FFD166'];
   const key = id || name || 'unknown';

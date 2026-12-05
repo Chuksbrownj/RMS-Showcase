@@ -7,14 +7,6 @@ import (
 )
 
 // An order taken over WhatsApp by the assistant is written to the database and
-// the guest is told their number, but the bill it belongs to lives in the POS's
-// memory. Nothing used to tell the terminal, so the order existed on the kitchen
-// printer and nowhere else until a staff member happened to refresh — which is
-// the state where a guest is waiting to pay a bill the system cannot show them.
-//
-// The payload is the whole contract. workspace_id in particular is load-bearing:
-// the hub scopes delivery by reading it, and it is the only field that says
-// which side of the house a bill belongs to.
 
 func TestOrderChangedPayloadCarriesScopingAndIdentity(t *testing.T) {
 	p := orderChangedPayload(&models.MasterOrder{
@@ -52,8 +44,6 @@ func TestOrderChangedPayloadCarriesScopingAndIdentity(t *testing.T) {
 }
 
 // A guest who adds something to a bill already open at their table must also
-// reach the terminal, or it keeps showing a total that is no longer the one they
-// are about to be charged.
 func TestOrderChangedPayloadDistinguishesAnUpdate(t *testing.T) {
 	p := orderChangedPayload(&models.MasterOrder{
 		OrderID:     "ABC123",
@@ -69,8 +59,6 @@ func TestOrderChangedPayloadDistinguishesAnUpdate(t *testing.T) {
 }
 
 // A nil handler hub or a nil order must not panic. Order creation can happen
-// before the websocket hub is wired, and a panic here would take the whole
-// order down with it.
 func TestAnnounceOrderChangedToleratesMissingHubAndOrder(t *testing.T) {
 	h := &Handler{}
 	h.announceOrderChanged(nil, "created") // nil order, nil hub: must not panic

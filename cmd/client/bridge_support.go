@@ -1,9 +1,6 @@
 package main
 
 // supportBridgeScript is injected immediately after the main smart-client
-// bridge. It reports offline-queue depth for support bundles and adds a
-// one-click support action to the connection modal. The download endpoint is
-// still protected by the per-launch loopback token.
 const supportBridgeScript = `<script>
 (function() {
 	var supportButtonId = 'rms-smart-support';

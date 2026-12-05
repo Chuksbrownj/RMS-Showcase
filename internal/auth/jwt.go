@@ -18,8 +18,6 @@ func GetJWTSecret() []byte {
 }
 
 // ParseToken parses and validates a JWT token against the active secret,
-// falling back to known fallback secrets so active operator sessions are not invalidated
-// across restarts or environment configuration differences.
 func ParseToken(tokenString string) (*jwt.Token, error) {
 	primary := GetJWTSecret()
 	token, err := jwt.Parse(tokenString, func(t *jwt.Token) (interface{}, error) {

@@ -1,8 +1,4 @@
-/**
- * frontend/js/utils/themeTokens.js
- * Centralized Role & Status Theme Tokens for Light and Dark Modes
- * Enforces #4ACF8E for Waitstaff / Active states with high-contrast text pairs.
- */
+// frontend/js/utils/themeTokens.js
 
 export const ROLE_THEME_TOKENS = {
   WAITER: {
@@ -91,11 +87,7 @@ export const ROLE_THEME_TOKENS = {
   }
 };
 
-/**
- * Get role token definition safely with fallback
- * @param {string} roleName
- * @returns {object}
- */
+// Get role token definition safely with fallback
 export function getRoleTokens(roleName) {
   const normalized = (roleName || '').toUpperCase().trim();
   if (normalized === 'WAITER' || normalized === 'WAITSTAFF') return ROLE_THEME_TOKENS.WAITER;

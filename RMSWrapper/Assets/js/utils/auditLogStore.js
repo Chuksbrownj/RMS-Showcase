@@ -1,11 +1,4 @@
-/**
- * utils/auditLogStore.js — Superadmin Enterprise Audit Trail Store
- * 
- * Strict immutable ledger capturing all mutation states across the Staff module:
- * - Module: DIRECTORY | ROSTER | PERMISSIONS | TIMECARDS | AUTH
- * - Actions: CREATE | UPDATE | DELETE | LOGIN | EXPORT | OVERRIDE | APPROVE | REVERT | PUBLISH
- * - Actor, Target, Timestamp (ISO 8601), Precise Details, IP/Station, and cryptographic verification hash.
- */
+// utils/auditLogStore.js — Superadmin Enterprise Audit Trail Store
 
 import { getCurrentUser, isAuthenticated, getToken } from '../auth.js';
 import { getSettings, updateSettings } from '../api.js';
@@ -14,9 +7,7 @@ import { ws } from '../ws.js';
 
 const STORAGE_KEY = 'rms_staff_audit_log';
 
-/**
- * Seed historical audit records to demonstrate complete tracking & data governance.
- */
+// Seed historical audit records to demonstrate complete tracking & data governance.
 const SEED_AUDIT_LOGS = [
   {
     id: 'audit_1724851200001',
@@ -230,9 +221,6 @@ class AuditLogStore {
     });
   }
 
-  /**
-   * Wipe all local audit log entries (called on data wipe).
-   */
   clearAll() {
     this.logs = [];
     try {
@@ -248,18 +236,6 @@ class AuditLogStore {
     return () => this.listeners.delete(listener);
   }
 
-  /**
-   * Log an immutable state mutation across the application.
-   * 
-   * @param {Object} param0
-   * @param {'CREATE' | 'UPDATE' | 'DELETE' | 'LOGIN' | 'EXPORT' | 'OVERRIDE' | 'APPROVE' | 'REVERT' | 'PUBLISH'} param0.action
-   * @param {'DIRECTORY' | 'ROSTER' | 'PERMISSIONS' | 'TIMECARDS' | 'AUTH'} param0.module
-   * @param {{ id?: string, name?: string, role?: string }} [param0.actor]
-   * @param {{ id?: string, name: string, entityType: 'EMPLOYEE' | 'SHIFT' | 'ROLE' | 'TIMECARD' }} param0.target
-   * @param {string} param0.details
-   * @param {string} [param0.ipAddress]
-   * @returns {Object} Newly created AuditLogEntry
-   */
   logMutation({ action, module, actor, target, details, ipAddress }) {
     const user = getCurrentUser() || {};
     const timestamp = new Date().toISOString();
@@ -304,16 +280,6 @@ class AuditLogStore {
     return entry;
   }
 
-  /**
-   * Retrieves filtered and sorted audit logs.
-   * 
-   * @param {Object} [filterOptions]
-   * @param {string} [filterOptions.search]
-   * @param {string} [filterOptions.action] - 'ALL' or specific action
-   * @param {string} [filterOptions.module] - 'ALL' or specific module
-   * @param {string} [filterOptions.dateFilter] - 'today' | 'yesterday' | 'week' | 'month' | 'ALL'
-   * @returns {Array<Object>}
-   */
   getLogs({ search = '', action = 'ALL', module = 'ALL', dateFilter = 'ALL' } = {}) {
     let result = [...this.logs];
 
@@ -370,9 +336,6 @@ class AuditLogStore {
     return result.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
   }
 
-  /**
-   * Summarizes key audit metrics for top KPI cards.
-   */
   getStats() {
     const total = this.logs.length;
     const creates = this.logs.filter(l => l.action === 'CREATE').length;
@@ -392,9 +355,6 @@ class AuditLogStore {
     };
   }
 
-  /**
-   * Export all audit entries as CSV file.
-   */
   exportCSV() {
     const logs = this.logs;
     const headers = ['Event ID', 'Timestamp (UTC)', 'Action', 'Module', 'Actor Name', 'Actor Role', 'Target Name', 'Target Entity', 'Details', 'IP Address', 'Integrity Hash'];
@@ -432,9 +392,6 @@ class AuditLogStore {
     });
   }
 
-  /**
-   * Export all audit entries as JSON file.
-   */
   exportJSON() {
     const logs = this.logs;
     const jsonContent = JSON.stringify(logs, null, 2);

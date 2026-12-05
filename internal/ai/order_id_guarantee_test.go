@@ -6,17 +6,6 @@ import (
 )
 
 // The requirement, stated as a test: the guest must have the order number in
-// hand BEFORE anything flags the chat for a person.
-//
-// These are not two steps. The confirmation the server writes contains the
-// order number AND the payment hand-off in the same message, and the handover
-// flag is raised by scanning that very message on its way out. So there is no
-// ordering to get wrong — the customer is never left holding an order nobody
-// can identify while a flag sits on the conversation.
-//
-// This test fails if anyone ever splits them: it asserts that the text the
-// guest receives carries the order number, and that the handover was raised
-// from that text, not before it.
 func TestOrderIDReachesTheGuestInTheSameMessageThatFlagsStaff(t *testing.T) {
 	app, db := newHandoverTestApp(t)
 
@@ -78,7 +67,3 @@ If anything else comes up — another round, a change, or a question about this 
 }
 
 // The order number must never be left out of a confirmation, whatever the
-// table or venue — a guest on any bill can still be asked for it at the door.
-//
-// The message itself is built in internal/orders; the shape guarantee is
-// asserted there, in TestConfirmationAlwaysCarriesTheOrderNumber.

@@ -13,34 +13,18 @@ type AIConversation struct {
 	UpdatedAt         int64  `json:"updated_at"`
 	JID             string `json:"jid"`
 
-	// RealPhone is the guest's actual phone number (digits only) when WhatsApp
-	// has revealed it. For accounts addressed by an opaque "@lid" identifier the
-	// Phone field above is NOT a phone number, so staff-facing screens must show
-	// DisplayPhone instead.
 	RealPhone    string `json:"real_phone"`
 	DisplayPhone string `json:"display_phone"`
 
-	// NeedsHandover is raised when the assistant has told the guest that a
-	// person has to step in — to take payment, or to bring the order. The
-	// assistant cannot do either, so without this the chat looks like any other
-	// quiet conversation and the request goes unnoticed until the guest gives
-	// up and walks in to ask.
 	NeedsHandover  bool   `json:"needs_handover"`
 	HandoverReason string `json:"handover_reason,omitempty"`
 	HandoverAt     int64  `json:"handover_at,omitempty"`
 
-	// Orders this guest has placed, recovered from the order numbers the
-	// assistant quotes. The order request itself carries no phone number, so
-	// this is the only link between a WhatsApp chat and the bill.
 	Orders []AIConversationOrder `json:"orders,omitempty"`
 
-	// SuccessfulOrders contains only non-cancelled, non-stalled orders whose
-	// payment was confirmed and/or delivery/fulfillment completed.
 	SuccessfulOrders     []AIConversationOrder `json:"successful_orders,omitempty"`
 	SuccessfulOrderCount int                   `json:"successful_order_count"`
 
-	// Flow staging for chat-based Walk-in & Dine-In approval:
-	// OrderStage: "" | "AWAITING_CHARGES" | "AWAITING_PAYMENT" | "PAYMENT_SUBMITTED" | "CONFIRMED"
 	StagedOrderID string       `json:"staged_order_id,omitempty"`
 	OrderStage    string       `json:"order_stage,omitempty"`
 	ReceiptURL    string       `json:"receipt_url,omitempty"`
@@ -86,8 +70,6 @@ type AIIncomingRequest struct {
 	MessageID string `json:"messageId"`
 	Timestamp int64  `json:"timestamp"`
 
-	// PhoneNumber is the sender's real phone number, when WhatsApp provided it
-	// alongside an "@lid" address. Empty when unknown.
 	PhoneNumber  string   `json:"phoneNumber,omitempty"`
 	Media        *AIMedia `json:"media,omitempty"`
 	SyncOnly     bool     `json:"syncOnly,omitempty"`
@@ -105,8 +87,6 @@ type AIMedia struct {
 }
 
 // AIOutgoingRequest is what the WhatsApp bridge posts after the agent, staff,
-// or a linked phone / WhatsApp Web session sends an outgoing message, so the
-// dashboard transcript stays complete.
 type AIOutgoingRequest struct {
 	SessionID    string   `json:"sessionId,omitempty"`
 	To           string   `json:"to"`

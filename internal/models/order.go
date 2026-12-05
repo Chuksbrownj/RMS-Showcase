@@ -104,10 +104,6 @@ type CreateOrderRequest struct {
 	OrderNumber    int         `json:"order_number,omitempty"`
 	IdempotencyKey string      `json:"idempotency_key"`
 	WorkspaceID    WorkspaceID `json:"workspace_id"`
-	// Venue / Workspace let the AI assistant state which side of the house the
-	// guest is on. The prebuilt agent's struct is `{items, table}` and sends
-	// neither today; both are accepted so an updated build works without needing
-	// a server change. See aiWorkspaceForItems.
 	Venue          string             `json:"venue,omitempty"`
 	Workspace      string             `json:"workspace,omitempty"`
 	Source         OrderSource        `json:"source"`
@@ -127,11 +123,6 @@ type CreateOrderRequest struct {
 type OrderItemRequest struct {
 	ItemID    string `json:"item_id"`
 	ItemIDAlt string `json:"itemID,omitempty"` // AI Agent sends this
-	// ID and Name are further aliases, accepted because the menu hands the
-	// assistant an item's identifier as "id" and its label as "name", and the
-	// order request wants "itemID". The model has to bridge that gap itself, and
-	// when it mis-picks the field the guest is told the order could not be
-	// placed at all. Refusing on a field name is not worth losing the sale.
 	ID   string `json:"id,omitempty"`
 	Name string `json:"name,omitempty"`
 

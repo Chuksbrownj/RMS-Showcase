@@ -11,16 +11,11 @@ import (
 )
 
 // The WhatsApp bot only answers customers when its whole sidecar is present.
-// index.js imports express / ws / pino / @whiskeysockets/baileys from
-// node_modules on the first line, so a folder missing that folder starts and
-// dies immediately.
 func TestWhatsappSidecarReadyUnpacksEmbeddedCopy(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "whatsapp_agent")
 
 	whatsappSidecarReady(dir)
 
-	// The archive is only built by scripts\package_release.ps1, so a bare
-	// `go build`/`go test` legitimately has nothing to unpack.
 	if _, err := os.Stat(filepath.Join(dir, "index.js")); os.IsNotExist(err) {
 		if _, embedErr := bundledBinaries.ReadFile(whatsappSidecarArchive); embedErr != nil {
 			t.Skip("no embedded sidecar archive (run scripts\\package_release.ps1 to stage one)")
@@ -50,9 +45,6 @@ func TestWhatsappSidecarReadyUnpacksEmbeddedCopy(t *testing.T) {
 }
 
 // A sidecar that is already the build we are running must be left completely
-// alone. Rewriting several thousand files on every launch would cost seconds
-// each start, and the linked WhatsApp credentials in auth_info_* are not ours
-// to touch in any mode.
 func TestWhatsappSidecarReadyLeavesCompleteFolderAlone(t *testing.T) {
 	const creds = `{"me":"linked"}`
 	const index = "console.log('mine')"
@@ -121,8 +113,6 @@ func seedDeployedSidecar(t *testing.T, files map[string]string) string {
 }
 
 // The bug this pins: a terminal installed weeks ago had a complete folder, so
-// the old code returned early and a rebuilt RMS-NATIVE silently kept running the
-// bridge it shipped with. Every bridge fix looked deployed and was not.
 func TestInstallWhatsappSidecarUpgradesAStaleFolder(t *testing.T) {
 	shipped := buildSidecarZip(t, map[string]string{
 		"index.js":                                     "console.log('new bridge')",
@@ -152,15 +142,12 @@ func TestInstallWhatsappSidecarUpgradesAStaleFolder(t *testing.T) {
 			t.Errorf("%s = %q, want %q", name, got, want)
 		}
 	}
-	// A release that adds a dependency must actually install it, or the bridge
-	// starts and dies on the first import.
 	if _, err := os.Stat(filepath.Join(dir, "node_modules", "newdep", "index.js")); err != nil {
 		t.Errorf("a dependency added by the new build was not installed: %v", err)
 	}
 }
 
 // Upgrading must never touch the linked WhatsApp session. Re-pairing a number
-// by QR code because a bug fix shipped is not an acceptable trade.
 func TestInstallWhatsappSidecarNeverTouchesAuthInfo(t *testing.T) {
 	const creds = `{"me":"linked"}`
 	shipped := buildSidecarZip(t, map[string]string{
@@ -186,7 +173,6 @@ func TestInstallWhatsappSidecarNeverTouchesAuthInfo(t *testing.T) {
 }
 
 // The upgrade decision must not fire on every start, or the app rewrites
-// several thousand files each launch. An identical folder is left alone.
 func TestInstallWhatsappSidecarIsANoOpWhenAlreadyCurrent(t *testing.T) {
 	const index = "console.log('current')"
 	shipped := buildSidecarZip(t, map[string]string{
@@ -204,7 +190,6 @@ func TestInstallWhatsappSidecarIsANoOpWhenAlreadyCurrent(t *testing.T) {
 }
 
 // A folder missing node_modules is repaired rather than treated as a stale
-// build, and is filled in without disturbing what is there.
 func TestInstallWhatsappSidecarRepairsAnIncompleteFolder(t *testing.T) {
 	shipped := buildSidecarZip(t, map[string]string{
 		"index.js":                      "shipped",

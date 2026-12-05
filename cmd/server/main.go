@@ -48,8 +48,6 @@ var bundledBinaries embed.FS
 
 func launchBrowser(url string) {
 	var cmd *exec.Cmd
-	// Chromium keeps Web Audio muted until the first click; without this switch
-	// the frontend's launch chime and ready beep never sound on a fresh window.
 	const autoplay = "--autoplay-policy=no-user-gesture-required"
 	switch runtime.GOOS {
 	case "windows":
@@ -89,7 +87,6 @@ func main() {
 		os.Setenv("CLOUDFLARED_EXE", cfPath)
 	}
 
-	// Setup file logger with automatic log rotation (10MB max, retain 3 historical archives).
 	logWriter, err := logger.NewRotatingLogWriter("rms_server.log", 10*1024*1024, 3)
 	if err == nil {
 		defer logWriter.Close()
@@ -157,8 +154,6 @@ func main() {
 
 	dashboardHandler := dashboard.NewHandler(db)
 	dashboardHandler.SetHub(hub)
-	// Peer tunnel supervisor: keeps uj-peer-tunneling.exe alive for the whole
-	// server lifecycle, restarting it whenever it drops.
 	backendPort, _ := strconv.Atoi(cfg.Port)
 	if backendPort <= 0 {
 		backendPort = 8080
@@ -221,10 +216,6 @@ func main() {
 	diagnostic.RunSuite(db, hub, cfg.DBPath)
 
 	app := fiber.New(fiber.Config{
-		// Raised from Fiber's 4 MB default so the CFD media manager can upload
-		// promo pictures and clips from the operator's machine (see
-		// internal/cfdmedia for the per-type ceilings, which are the real
-		// limit).
 		BodyLimit: 64 << 20,
 		ErrorHandler: func(c *fiber.Ctx, err error) error {
 			code := fiber.StatusInternalServerError
@@ -263,10 +254,6 @@ func main() {
 		log.Printf("[TUNNEL] access link: %s", ts.AccessURL)
 		log.Printf("[TUNNEL] private tunnel: %s", ts.PrivateTunnel)
 	}
-	// Advertise every usable route so clients can pick LAN first, then the
-	// token-gated LAN-only uj-peer proxy, then the public Cloudflare Quick
-	// Tunnel. The peer host is rewritten per request to the interface facing
-	// the caller, and its token is preserved.
 	updateDiscoveryURLs := func() {
 		if ts := tunnelSup.Status(); ts.Enabled && ts.AccessURL != "" {
 			discServer.SetPeerURL(ts.AccessURL)
@@ -279,9 +266,6 @@ func main() {
 	if err := discServer.Start(); err != nil {
 		log.Printf("[DISCOVERY] Warning: %v", err)
 	}
-	// Keep the beacon current, especially for ephemeral quick tunnels that
-	// receive a new hostname after every restart. Clear dead URLs so clients
-	// do not keep retrying stale links.
 	go func() {
 		ticker := time.NewTicker(2 * time.Second)
 		defer ticker.Stop()

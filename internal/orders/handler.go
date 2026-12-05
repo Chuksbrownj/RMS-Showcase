@@ -79,8 +79,6 @@ func getTaxRate(db database.DB, workspaceID string) float64 {
 		return 0.0
 	}
 
-	// The frontend saves settings as: key="taxes" value={"globalTaxRate": 5.0}
-	// It also sends a flat key "tax_rate" string. Check both.
 
 	// 1. Try nested taxes.globalTaxRate (primary path)
 	if taxesRaw, ok := settings["taxes"]; ok {
@@ -190,7 +188,6 @@ func (h *Handler) AppendToOrder(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusNotFound, "order not found")
 	}
 
-	// Validate workspace access: user must be able to access the order's workspace
 	if order.WorkspaceID != "" {
 		if err := middleware.ValidateWorkspaceAccess(c, string(order.WorkspaceID)); err != nil {
 			return err
@@ -204,10 +201,6 @@ func (h *Handler) AppendToOrder(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusUnprocessableEntity, err.Error())
 	}
 
-	// Reserve stock for just the newly appended lines, atomically with the order row.
-	// If another terminal sold the last unit milliseconds before this request, reject
-	// before persisting anything so the order row and KDS tickets never describe stock
-	// that is no longer available.
 	addedItems := updatedOrder.Items[prevItemCount:]
 	if err := h.persistOrderAtomic(updatedOrder, addedItems, req.DeferInventory); err != nil {
 		return err
@@ -323,8 +316,6 @@ func (h *Handler) UpdateOrderItems(c *fiber.Ctx) error {
 		}
 	}
 
-	// Automatic printing/broadcasting is disabled here.
-	// The frontend explicitly calls /api/v1/kitchen/print to handle KDS/Hardware printing with fallback logic.
 
 	if !req.DeferInventory {
 		h.broadcastStockDeductions(diffItems)
@@ -332,13 +323,6 @@ func (h *Handler) UpdateOrderItems(c *fiber.Ctx) error {
 
 	h.hub.BroadcastOrderUpdated(order.OrderID, "ORDER_ITEMS_UPDATED")
 
-	// BroadcastOrderUpdated carries no workspace in its payload, so it is
-	// deliberately dropped for workspace-scoped terminals to avoid leaking one
-	// side of the house into the other. That leaves a POS sitting on the right
-	// workspace with no way to learn the bill changed, which is how "add 2 more"
-	// on an existing bill could leave the terminal showing a total that is no
-	// longer the one the guest is about to pay. This event does carry the
-	// workspace, so the terminal that owns the bill does hear about it.
 	h.announceOrderChanged(updatedOrder, "items_updated")
 
 	responseBytes, _ := json.Marshal(updatedOrder)
@@ -352,7 +336,6 @@ func (h *Handler) UpdateOrderItems(c *fiber.Ctx) error {
 }
 
 func (h *Handler) CreateOrder(c *fiber.Ctx) error {
-	// Strict Backend Middleware Gating: Ensure the user still has an active shift
 	userID, ok := c.Locals("user_id").(string)
 	if !ok || userID == "" {
 		return fiber.NewError(fiber.StatusUnauthorized, "invalid session identity")
@@ -363,7 +346,6 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 	if roleUpper != string(models.RoleAdmin) && roleUpper != string(models.RoleSuperadmin) && roleUpper != string(models.RoleAIAssistant) && userID != "system_bypass" {
 		shift, err := h.db.GetActiveShift(userID)
 		if err != nil || shift == nil {
-			// Returning 401 triggers the frontend's api.js to auto-logout the user and clear the session
 			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
 				"error":   "Shift Ended",
 				"message": "You have clocked out. You cannot create orders until you clock back in.",
@@ -382,11 +364,6 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 	}
 	for index := range req.Items {
 		if req.Items[index].ItemID == "" {
-			// Accept the field names the assistant actually has to hand. The
-			// menu calls it "id"; the order request calls it "itemID"; and
-			// sometimes the model reaches for "name" instead. Rejecting an
-			// otherwise perfect order over a field name costs the sale and
-			// tells the guest nothing useful.
 			for _, alias := range []string{req.Items[index].ItemIDAlt, req.Items[index].ID} {
 				if alias != "" {
 					req.Items[index].ItemID = alias
@@ -427,15 +404,6 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		}
 	}
 
-	// Which side of the house is this order for, and do we actually know?
-	//
-	// The two businesses bill separately, so an order filed under the wrong one
-	// is invisible to the staff who have to serve it. The agent's request struct
-	// has no venue field and most of the menu is shared between the two sides,
-	// so "which one is this?" frequently has no answer available — and guessing
-	// used to mean a Restaurant order that nobody at Bar & Grill ever sees.
-	// An order is therefore held until the side is known, rather than filed
-	// against a default.
 	venueKnown := false
 	if isAIRequest(c) {
 		for _, raw := range []string{req.Venue, req.Workspace, req.Table} {
@@ -446,24 +414,13 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		}
 	}
 
-	// Security Point 7: Enforce that identity comes from the authentication context.
-	// Client-supplied fields must not override the actual authenticated user.
 	if userName, ok := c.Locals("user_name").(string); ok && userName != "" {
 		req.WaiterName = userName
 	}
 
-	// Hard reject: orders must target a specific workspace.
-	// Empty workspace_id means the user is in the consolidated "All" view —
-	// creating orders there would produce unassigned ghost orders that
-	// bypass workspace scoping and corrupt dashboard statistics.
-	// Exception: the WhatsApp AI assistant is authenticated over loopback with
-	// no workspace in its context. Its orders default to RESTAURANT so they
-	// behave like any other dine-in order (pending bill, KDS, printing).
 	wsUpper := strings.ToUpper(strings.TrimSpace(string(req.WorkspaceID)))
 	if wsUpper == "" || wsUpper == "ALL" {
 		if isAIRequest(c) {
-			// Delivery orders are fulfilled and dispatched from the Restaurant delivery desk,
-			// regardless of whether they contain kitchen food or bar drinks.
 			isAIDelivery := req.OrderType == "DELIVERY" ||
 				strings.HasPrefix(strings.ToLower(strings.TrimSpace(req.Table)), "delivery") ||
 				strings.HasPrefix(strings.ToLower(strings.TrimSpace(req.TableID)), "delivery")
@@ -490,7 +447,6 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		}
 	}
 
-	// AI Compatibility: Extract idempotency key from headers if missing from body
 	if req.IdempotencyKey == "" {
 		if val := c.Get("Idempotency-Key"); val != "" {
 			req.IdempotencyKey = val
@@ -524,21 +480,8 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 	// Normalize numeric table IDs from the frontend (e.g. "5" -> "tbl_05")
 	applyTableAlias(&req)
 
-	// Remember exactly what was asked for before any of the normalisation below
-	// rewrites it.
-	//
-	// The "table not found" refusal has to quote the guest's own words back to
-	// the assistant so it can ask them again. It used to quote req.TableLabel,
-	// which is only ever set on a *successful* lookup, so every failure said
-	// `no table matches ""` — an empty search term. The assistant could not work
-	// out what had been looked up, so it retried the identical call three times
-	// and the guest got nothing but silence.
 	requestedTable := strings.TrimSpace(req.TableID)
 
-	// If the AI assistant passed a shorthand saved address (e.g. "Home", "Office",
-	// "Delivery", "saved address"), resolve it against the customer's address book.
-	// Never resolve a saved delivery address when the table clearly names Pickup,
-	// Walk-in, Takeout, or Takeaway.
 	if isAIRequest(c) && !isPickupRequestString(requestedTable) &&
 		!strings.HasPrefix(strings.ToLower(requestedTable), "walk") &&
 		!strings.EqualFold(requestedTable, "takeout") &&
@@ -557,10 +500,6 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		}
 	}
 
-	// AI Delivery & Walk-In / Takeaway / Pickup parsing:
-	// The agent's request struct is {items, table} and has no separate order_type
-	// or delivery_address field, so it passes "Delivery: <address>" for delivery,
-	// "Pickup" for in-restaurant self-collection, or "Restaurant Walk-in" for walk-in.
 	aiHandledOrderType := false
 	if isAIRequest(c) && requestedTable == "" &&
 		strings.TrimSpace(req.Venue) == "" &&
@@ -608,7 +547,6 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 				lowerAddr := strings.ToLower(aiAddr)
 				isPlaceholderAddr := strings.Contains(lowerAddr, "saved address") || strings.Contains(lowerAddr, "address on file") || strings.Contains(lowerAddr, "saved delivery") || strings.Contains(lowerAddr, "not provided")
 				if !deliveryAddressLooksComplete(aiAddr) || isPlaceholderAddr {
-					// Check if this returning customer has a complete saved delivery address on file
 					guestPhone := guestPhoneForGuard
 					if guestPhone == "" {
 						if pStart := strings.Index(requestedTable, "("); pStart >= 0 {
@@ -669,13 +607,6 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		}
 	}
 
-	// Strip the side of the house off the front of the table field.
-	//
-	// The agent is told to write "Bar & Grill table 2" because its request
-	// struct has no venue field. That leaves the venue baked into the table
-	// name, so "Restaurant table Q" has to become "Q" before it can be matched
-	// against a real table — otherwise no lettered or named table resolves and
-	// every guest who gives one gets a refusal.
 	if !aiHandledOrderType {
 		req.TableID = stripVenuePrefix(req.TableID)
 		req.Table = stripVenuePrefix(req.Table)
@@ -685,17 +616,6 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		}
 	}
 
-	// AI Compatibility: the agent speaks in human table labels ("Table 2",
-	// "2", "table 02"). Resolve those to a real table row so the DINE_IN
-	// validation below passes and Pending Bills can group by table. Prefer an
-	// exact ID match first; fall back to matching by table number.
-	//
-	// The search spans BOTH workspaces, and it counts how many workspaces own a
-	// table with that number. A guest saying "table 3" is describing a physical
-	// place, and table 3 only exists at Bar & Grill — that single fact settles
-	// which side of the house they are on. "Table 2" exists on both sides and
-	// settles nothing, which is why the order is held back for confirmation
-	// rather than guessed.
 	if isAIRequest(c) && req.TableID != "" {
 		if existingTbl, tblErr := h.db.GetTable(req.TableID); tblErr != nil || existingTbl == nil || !venueKnown || existingTbl.WorkspaceID != string(req.WorkspaceID) {
 			n, convOK := tableNumberFrom(req.TableID)
@@ -720,8 +640,6 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 
 				switch {
 				case len(hits) == 1 && (!venueKnown || strings.EqualFold(hits[0].ws, string(req.WorkspaceID))):
-					// Only one side has this table (and the guest did not name the other side),
-					// so the table IS the venue.
 					req.TableID = hits[0].id
 					if req.TableLabel == "" {
 						req.TableLabel = hits[0].label
@@ -730,9 +648,6 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 					venueKnown = true
 
 				case len(hits) > 1:
-					// The number exists on both sides. Prefer the side the items
-					// already pointed at; otherwise this stays unresolved and the
-					// order is held for confirmation.
 					preferred := ""
 					for _, h := range hits {
 						if strings.EqualFold(h.ws, string(req.WorkspaceID)) {
@@ -762,14 +677,6 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		isPickupRequestString(req.TableID) ||
 		(strings.ToLower(req.TableID) == "delivery" && req.OrderType != "DINE_IN")
 
-	// A guest who is not sitting anywhere still gets a table field, because the
-	// agent's request struct has nowhere else to put it: it writes
-	// "Walk-in" or "Takeout" and expects the server to understand.
-	//
-	// Those are not table rows, so leaving the string in place meant the
-	// persistence layer rejected it and the guest was told "the order system
-	// errored out" — a 500 for a completely ordinary takeaway. Clearing it puts
-	// the order on the walk-in path, which is what was meant.
 	if isWalkInTable {
 		isDeliv := strings.ToLower(req.TableID) == "delivery" || req.OrderType == "DELIVERY"
 		isPickup := isPickupRequestString(req.TableID) || isPickupRequestString(req.TableLabel)
@@ -785,15 +692,6 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		}
 	}
 
-	// The agent's request struct is `{items, table}` — it never sends
-	// order_type. A named physical table therefore arrives with an empty type,
-	// every DINE_IN check below is skipped, and an unknown table only blows up
-	// deep in the persistence layer as a 500 the assistant reports to the
-	// customer as "the order system errored out". Inferring DINE_IN here means
-	// the table is actually validated, and the guest gets a real answer.
-	//
-	// A takeaway is the mirror image: no table at all means nobody is sitting
-	// down, so it is a walk-in rather than a bill with a missing table.
 	if roleStr, ok := c.Locals("user_role").(string); ok && roleStr == string(models.RoleAIAssistant) && req.OrderType == "" {
 		if req.TableID != "" {
 			req.OrderType = "DINE_IN"
@@ -812,14 +710,8 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusBadRequest, "DINE_IN orders require a valid physical table ID")
 	}
 	if req.OrderType == "DINE_IN" {
-		// Only block if staff has manually locked this table (status = OCCUPIED).
-		// Multiple simultaneous orders on the same table are allowed.
 		tbl, tblErr := h.db.GetTable(req.TableID)
 
-		// Resilient Table Resolution:
-		// If table lookup failed by ID, or if the table found belongs to another workspace (e.g. tablet sent
-		// table number or a table ID from a sister workspace with identical table number), resolve the
-		// target physical table within req.WorkspaceID.
 		if tbl == nil || tblErr != nil || tbl.WorkspaceID != string(req.WorkspaceID) {
 			targetNum := 0
 			if tbl != nil && tbl.TableNumber > 0 {
@@ -852,9 +744,6 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 					}
 				}
 			}
-			// If an AI guest normalized "4" -> "tbl_04" (which belongs to Restaurant),
-			// and Bar & Grill has no Table 4, treat it as table-not-found in Bar & Grill
-			// so the guest receives Bar & Grill's valid table list and guidance.
 			if !matchedInWS && isAIRequest(c) && tbl != nil && req.WorkspaceID != "" && tbl.WorkspaceID != string(req.WorkspaceID) {
 				tbl = nil
 			}
@@ -903,9 +792,6 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		}
 	}
 
-	// Collapse a retried AI order before it can be persisted. The agent does not
-	// send an idempotency key, so its tool loop re-issuing create_order would
-	// otherwise create a second bill for the same conversation.
 	aiDedupeKey := ""
 	if isAIRequest(c) && req.IdempotencyKey == "" {
 		dedupeTarget := req.TableID
@@ -923,22 +809,12 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		}
 	}
 
-	// Prevent a blind LLM follow-up turn (e.g. customer replying "Ok" or asking
-	// about their rider after payment confirmation/dispatch) from re-submitting
-	// the exact same items and generating a duplicate staged order & second bill.
 	if isAIRequest(c) && len(req.Items) > 0 && strings.TrimSpace(req.OrderID) == "" {
 		if handled, err := h.guardPostConfirmationDuplicateAIOrder(c, &req, scope); handled {
 			return err
 		}
 	}
 
-	// Do not file an order against a guessed side of the house.
-	//
-	// Restaurant and Bar & Grill are separate businesses. An order placed under the
-	// wrong one never reaches the staff who have to serve it: it sits on the other
-	// terminal's pending bills, or nowhere they look, while the customer is told it
-	// is on its way. Most of the menu is sold from both sides, so there is often
-	// nothing to infer from — which makes holding the order the only honest option.
 	if isAIRequest(c) && !venueKnown && req.OrderType != "DELIVERY" && req.OrderType != "WALK_IN" {
 		return fiber.NewError(fiber.StatusBadRequest,
 			"cannot place this order yet: I do not know whether the guest is in the Restaurant or at Bar & Grill. "+
@@ -952,20 +828,6 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		return err
 	}
 
-	// "Add 2 more of the same" must land on the bill already open, not start a
-	// second one — and it must add TWO, not five.
-	//
-	// The assistant reasons in totals. It sees the bill holds 3 pints, hears
-	// "two more", and sends quantity 5 meaning "five in total". Treating that as
-	// an increment is what made the tab run away: 3 became 8, then 13, and the
-	// guest was quoted for drinks nobody had ordered.
-	//
-	// So on an open bill the quantity is a TARGET for that item, not a delta.
-	// Items the assistant did not mention keep what they have. A lower target is
-	// honoured too, which is how a correction gets made.
-	//
-	// Only an unpaid order is extended. Once staff settle the bill, the next
-	// drink is a new round, and a new number is right.
 	if isAIRequest(c) {
 		var (
 			open      *models.MasterOrder
@@ -1017,9 +879,6 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 			if err := h.persistOrderAtomic(updated, diff, req.DeferInventory); err != nil {
 				return err
 			}
-			// The diff, not the order: only the lines the guest actually changed are
-			// new work for the kitchen. Handing over the whole bill re-printed
-			// everything already being cooked.
 			return h.respondWithAIOrder(c, updated, scope, diff)
 		}
 	}
@@ -1029,16 +888,11 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusUnprocessableEntity, err.Error())
 	}
 	if isAIRequest(c) {
-		// Every WhatsApp order - delivery, dine-in and walk-in - is prepaid.
-		// Stage it: do NOT send it to KDS, the printer, dispatch, or active
-		// bills until staff confirm the payment.
 		order.Status = models.OrderStatusStaged
 		if req.Source == "" {
 			req.Source = models.SourceWhatsAppMiniApp
 			order.Source = req.Source
 		}
-		// Tag items with catalog entity/product_group BEFORE persisting so that
-		// staged orders retain authoritative metadata when payment is confirmed later.
 		if h.db != nil {
 			for i := range order.Items {
 				it := &order.Items[i]
@@ -1072,12 +926,7 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		return err
 	}
 
-	// Automatic printing/broadcasting is disabled here.
-	// The frontend explicitly calls /api/v1/kitchen/print to handle KDS/Hardware printing with fallback logic.
 
-	// AI-created orders have no POS terminal behind them to run that
-	// dispatch, so once released (non-staged), route kitchen-fulfilled
-	// items (EXCLUSIVE/STANDARD) and GRILL items to KDS/printers.
 	if isAIRequest(c) && order.Status != models.OrderStatusStaged {
 		h.dispatchAIOrderToKitchen(order)
 	}
@@ -1129,11 +978,6 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		_ = h.db.SaveIdempotencyResponse(string(req.WorkspaceID)+":ai-auto:"+aiDedupeKey, responseBytes)
 	}
 
-	// An order taken over WhatsApp by the AI still has to be PAID FOR by a
-	// person. The AI has no payment tool, so tell the floor: this order is
-	// waiting on staff to settle the bill, and the conversation should be taken
-	// over. Without this the customer is told the order is in and nobody knows
-	// a human is now needed.
 	if scope != nil && scope.Role == models.RoleAIAssistant {
 		paymentNotif := models.Notification{
 			ID:            uuid.NewString(),
@@ -1150,29 +994,10 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 			log.Printf("[ORDER] failed to raise AI payment hand-off notice for %s: %v", order.OrderID, err)
 		}
 
-		// Send the guest their confirmation ourselves.
-		//
-		// The agent is supposed to forward `customer_message`, and it mostly
-		// does — but when it doesn't, the order still reaches the kitchen and
-		// the guest is left staring at silence, sending "what's your order id?"
-		// into a chat that has already gone quiet. That happened repeatedly, and
-		// the order number is the one thing they cannot do without.
-		//
-		// The guest is identified only when exactly one conversation is waiting
-		// for a reply; if that is ambiguous nothing is sent, and the log says
-		// why, rather than guessing and sending a stranger a bill.
 		confirmation, _ := responseMap["customer_message"].(string)
 		h.deliverAIConfirmation(order, confirmation)
 	}
 
-	// Tell every open terminal that a bill now exists.
-	//
-	// This was the missing half of the WhatsApp story: the order was written
-	// correctly and the guest was told the number, but nothing reached the POS,
-	// so the bill only appeared after a staff member happened to refresh. A
-	// guest waiting at a table with their order on the kitchen screen and no
-	// bill to settle is the worst outcome this system can produce, and the
-	// broadcast is what closes it.
 	if order.Status != models.OrderStatusStaged {
 		h.announceOrderChanged(order, "created")
 	}
@@ -1182,13 +1007,6 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 }
 
 // announceOrderChanged pushes an ORDER_CREATED event so live POS terminals
-// re-read /orders/active and the bill appears without a refresh.
-//
-// The payload carries identity only. The client re-syncs rather than patching
-// its own state, because the tab shape (table label, workspace, kitchen status,
-// VAT) is derived on the server and a half-correct local patch would drift out
-// of step with the bill — which is the one number a guest is about to be
-// charged.
 func (h *Handler) DispatchAIOrderToKitchen(order *models.MasterOrder) {
 	h.dispatchAIOrderToKitchen(order)
 }
@@ -1210,11 +1028,6 @@ func (h *Handler) announceOrderChanged(order *models.MasterOrder, reason string)
 }
 
 // orderChangedPayload builds the ORDER_CREATED event.
-//
-// workspace_id is not decoration. The hub scopes delivery by reading it, and it
-// is the only field that says which side of the house a bill belongs to. Leave
-// it out and either every terminal in the venue refreshes for a bill that is
-// not theirs, or none of them do.
 func orderChangedPayload(order *models.MasterOrder, reason string) fiber.Map {
 	return fiber.Map{
 		"order_id":     order.OrderID,
@@ -1230,10 +1043,6 @@ func orderChangedPayload(order *models.MasterOrder, reason string) fiber.Map {
 }
 
 // deliverAIConfirmation hands the guest their confirmation directly, so the
-// order number reaches them even when the agent stops after the tool call.
-//
-// Failing here is logged, never returned: the order is already placed and the
-// response body already built. A WhatsApp delivery problem must not undo either.
 func (h *Handler) deliverAIConfirmation(order *models.MasterOrder, confirmation string) {
 	if strings.TrimSpace(confirmation) == "" {
 		return
@@ -1242,34 +1051,12 @@ func (h *Handler) deliverAIConfirmation(order *models.MasterOrder, confirmation 
 }
 
 // dispatchAIOrderToKitchen routes kitchen-fulfilled items (product groups
-// EXCLUSIVE/STANDARD — the shared "exclusive" menu) of an AI-created order to
-// the KITCHEN station: it appends a pending sub-ticket to the order, persists
-// it, broadcasts it to live KDS screens and queues a kitchen printer run.
-// This mirrors what the POS frontend does via /api/v1/kitchen/print, which AI
-// orders have no terminal to call.
 func (h *Handler) dispatchAIOrderToKitchen(order *models.MasterOrder) {
 	h.dispatchAIItemsToStations(order, order.Items)
 }
 
 // dispatchAIItemsToStations routes only the lines it is given.
-//
-// Splitting the two callers apart is what stops an order being re-printed in
-// full every time it is touched. A guest who adds one more drink to a bill of
-// six items must put one line on the grill printer, not six: a reprint of the
-// whole bill makes the kitchen cook the first five courses a second time, and
-// staff learn to ignore the printer, which is how a genuinely new ticket stops
-// being made at all.
-//
-// Passing an empty slice therefore means "nothing to make", and is different
-// from passing nil, which means "the whole order".
 func (h *Handler) dispatchAIItemsToStations(order *models.MasterOrder, lines []models.OrderItem) {
-	// Route each line to the station that actually prepares it.
-	//
-	// Sub-tickets are generated ONLY for:
-	//   1. EXCLUSIVE items (prepared centrally, dispatched to designated exclusive/kitchen printer).
-	//   2. GRILL items (dispatched to designated grill printer).
-	// Other items like regular FOOD, DRINKS, and BAR do NOT produce sub-tickets;
-	// they appear on the final customer receipt.
 	byStation := map[models.EntityID][]models.OrderItem{}
 	for _, it := range lines {
 		if h.db != nil && (it.ProductGroup == "" || it.EntityID == "") {
@@ -1295,7 +1082,6 @@ func (h *Handler) dispatchAIItemsToStations(order *models.MasterOrder, lines []m
 }
 
 // isDrinkItem checks if an order item is a beverage/drink that should never
-// produce a kitchen/grill sub-ticket.
 func isDrinkItem(it models.OrderItem) bool {
 	pg := strings.ToUpper(strings.TrimSpace(string(it.ProductGroup)))
 	if pg == "BAR" || pg == "DRINKS" || pg == "DRINK" || pg == "BEVERAGE" || pg == "BEVERAGES" {
@@ -1371,11 +1157,6 @@ func isGrillItem(it models.OrderItem) bool {
 }
 
 // aiStationFor decides which station prepares an item, if any.
-//
-// Exclusive items go to the designated Exclusive / Kitchen printer.
-// Grill items go to the designated Grill printer.
-// Other items (regular FOOD, DRINKS, BAR) come out only on the final receipt
-// and do not produce a sub-ticket.
 func aiStationFor(it models.OrderItem) (models.EntityID, bool) {
 	if isDrinkItem(it) {
 		return "", false
@@ -1390,7 +1171,6 @@ func aiStationFor(it models.OrderItem) (models.EntityID, bool) {
 }
 
 // dispatchAIStationSubTicket raises one sub-ticket per station and puts it in
-// front of that station's KDS screen and printer.
 func (h *Handler) dispatchAIStationSubTicket(order *models.MasterOrder, station models.EntityID, items []models.OrderItem) {
 	if len(items) == 0 {
 		return
@@ -1417,15 +1197,6 @@ func (h *Handler) dispatchAIStationSubTicket(order *models.MasterOrder, station 
 
 	h.hub.BroadcastKDSNewSubticket(station, st)
 
-	// Print off the request path.
-	//
-	// By this point the order is committed, the sub-ticket is persisted and the
-	// KDS screen has been told, so the only thing left is talking to a printer.
-	// Doing that inline meant the guest's confirmation waited on hardware: a
-	// slow or absent printer held the whole `POST /orders` open, and the
-	// assistant's HTTP client timed out first — the order reached the kitchen
-	// and the customer was told nothing at all. Failures are queued by
-	// PrintSubTicket for retry, so nothing is lost by letting it run behind us.
 	go h.printSubTicketAsync(order.OrderID, station, st)
 
 	log.Printf("[ORDER] AI order %s: dispatched %d item(s) to the %s station (sub-ticket %s)",
@@ -1433,7 +1204,6 @@ func (h *Handler) dispatchAIStationSubTicket(order *models.MasterOrder, station 
 }
 
 // printSubTicketAsync prints a sub-ticket off the request path. The sub-ticket
-// is passed by value so the caller cannot mutate it while the print runs.
 func (h *Handler) printSubTicketAsync(orderID string, station models.EntityID, st models.SubTicket) {
 	if h == nil || h.printer == nil {
 		return
@@ -1444,7 +1214,6 @@ func (h *Handler) printSubTicketAsync(orderID string, station models.EntityID, s
 }
 
 // dispatchAIOrderToKitchenLegacy is the previous single-station behaviour, kept
-// only as documentation of what it got wrong. See dispatchAIOrderToKitchen.
 func (h *Handler) dispatchAIOrderToKitchenLegacy(order *models.MasterOrder) {
 	kitchenItems := make([]models.OrderItem, 0, len(order.Items))
 	for _, it := range order.Items {
@@ -1483,11 +1252,6 @@ func (h *Handler) dispatchAIOrderToKitchenLegacy(order *models.MasterOrder) {
 }
 
 // persistOrderAtomic writes the order and reserves inventory for the given lines in a
-// single database transaction, so a failed persist can never leave a ghost stock
-// deduction behind. When any line cannot be fully covered — e.g. another terminal sold
-// the last unit between the UI render and this request — it returns a 409 Conflict
-// with a clear message so the frontend can refresh availability and let the waiter
-// adjust the order.
 func (h *Handler) persistOrderAtomic(order *models.MasterOrder, items []models.OrderItem, deferInventory bool) error {
 	if deferInventory {
 		if err := h.db.PersistOrder(order); err != nil {
@@ -1506,8 +1270,6 @@ func (h *Handler) persistOrderAtomic(order *models.MasterOrder, items []models.O
 
 		invRecord, err := h.db.GetInventoryItem(it.ItemID)
 		if err != nil {
-			// If not found in inventory, just fallback to standard 1:1 deduction
-			// (or the DB will reject it anyway if stock is missing).
 			deductions = append(deductions, database.StockDeduction{ItemID: it.ItemID, Quantity: float64(it.Quantity)})
 			continue
 		}
@@ -1515,7 +1277,6 @@ func (h *Handler) persistOrderAtomic(order *models.MasterOrder, items []models.O
 		if invRecord.RecipeJSON != "" && invRecord.RecipeJSON != "{}" && invRecord.RecipeJSON != "[]" {
 			var recipe map[string]float64
 			if err := json.Unmarshal([]byte(invRecord.RecipeJSON), &recipe); err == nil {
-				// Deduct raw ingredients defined in the recipe instead of the parent composite item
 				for ingredientID, ingredientQty := range recipe {
 					totalDeduction := ingredientQty * float64(it.Quantity)
 					deductions = append(deductions, database.StockDeduction{ItemID: ingredientID, Quantity: totalDeduction})
@@ -1593,7 +1354,6 @@ func (h *Handler) persistOrderAtomic(order *models.MasterOrder, items []models.O
 }
 
 // broadcastStockDeductions pushes a live inventory update for every changed item so
-// other terminals immediately grey out anything that just sold out.
 func (h *Handler) broadcastStockDeductions(items []models.OrderItem) {
 	seen := make(map[string]bool, len(items))
 	for _, it := range items {
@@ -1629,8 +1389,6 @@ func (h *Handler) ListOrders(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusUnauthorized, "no scope context")
 	}
 
-	// Kitchen staff can view orders with Exclusive items from both workspaces
-	// but not financial/admin data
 	orders, err := h.db.ListOrdersScoped(scope.WorkspaceScope, scope.IsKitchen)
 	if err != nil {
 		log.Printf("[ORDER] db list failed: %v", err)
@@ -1640,8 +1398,6 @@ func (h *Handler) ListOrders(c *fiber.Ctx) error {
 }
 
 // itemLookupWindow bounds the rescue lookup below. Long enough to cover the
-// agent checking its own work seconds later, short enough that an old item id
-// cannot resurrect a settled order from last week.
 const itemLookupWindow = 10 * time.Minute
 
 func (h *Handler) GetOrder(c *fiber.Ctx) error {
@@ -1652,15 +1408,6 @@ func (h *Handler) GetOrder(c *fiber.Ctx) error {
 
 	order, err := h.db.GetOrder(orderID)
 	if err != nil {
-		// The agent verifies its own order by calling get_order_status, and it
-		// passes an ITEM id — `GET /orders/beer_pint_01` → 404. The agent then
-		// reads the 404 as "the order did not go through" and tells the customer
-		// it could not place it, seconds after the order reached the kitchen and
-		// its own confirmation arrived.
-		//
-		// That 404 was a lie caused by a mismatch we control. So when the id is
-		// not an order, look for the order that just took that item and answer
-		// with that: the agent gets a real order, the customer gets the truth.
 		if rescued := h.recentOrderContainingItem(orderID); rescued != nil {
 			log.Printf("[ORDER] get_order_status asked for %q, which is an item — answering with order %s",
 				orderID, rescued.OrderID)
@@ -1680,8 +1427,6 @@ func (h *Handler) GetOrder(c *fiber.Ctx) error {
 }
 
 // recentOrderContainingItem finds the newest order, placed moments ago, that
-// includes the given item. This exists solely to rescue the agent's malformed
-// status lookup — it never runs when a real order id was supplied.
 func (h *Handler) recentOrderContainingItem(itemID string) *models.MasterOrder {
 	if strings.TrimSpace(itemID) == "" {
 		return nil
@@ -1825,7 +1570,6 @@ func (h *Handler) UpdateSubTicketStatus(c *fiber.Ctx) error {
 					}
 				}
 
-				// 2. Remove items from the MasterOrder so the customer isn't billed for them
 				var newItems []models.OrderItem
 				for _, item := range order.Items {
 					if rejectQty, ok := rejectedMap[item.ItemID]; ok && rejectQty > 0 {
@@ -1852,7 +1596,6 @@ func (h *Handler) UpdateSubTicketStatus(c *fiber.Ctx) error {
 				order.Tax = float64(int(newSubtotal*taxRate*100+0.5)) / 100 // round to 2 decimals
 				order.Total = float64(int((order.Subtotal+order.Tax)*100+0.5)) / 100
 
-				// 4. Update the sub-ticket status directly in the order object so it persists correctly
 				for i := range order.SubTickets {
 					if order.SubTickets[i].SubTicketID == subTicketID {
 						order.SubTickets[i].Status = models.SubTicketRejected
@@ -1864,7 +1607,6 @@ func (h *Handler) UpdateSubTicketStatus(c *fiber.Ctx) error {
 				if persistErr := h.db.PersistOrder(order); persistErr != nil {
 					log.Printf("[ORDER] failed to persist order %s after sub-ticket rejection: %v", orderID, persistErr)
 				} else {
-					// Broadcast that the entire order has changed so the UI reflects the removed items
 					h.hub.BroadcastOrderStatusChanged(fiber.Map{
 						"order_id":     orderID,
 						"status":       "UPDATED_REJECTED",
@@ -2071,10 +1813,6 @@ func (h *Handler) PrintKitchen(c *fiber.Ctx) error {
 
 type cancelOrderRequest struct {
 	OverridePIN string `json:"override_pin"`
-	// OverrideApproval is the short-lived signed token minted by
-	// POST /api/v1/auth/override once the manager has been verified. Preferred
-	// over the PIN: the PIN is then checked exactly once, server-side, and an
-	// approval granted by fingerprint works too.
 	OverrideApproval string `json:"override_approval"`
 	Reason           string `json:"reason"`
 }
@@ -2107,12 +1845,6 @@ func (h *Handler) CancelOrder(c *fiber.Ctx) error {
 	isManagerOrAbove := role == string(models.RoleAdmin) || role == string(models.RoleManager)
 
 	if !isManagerOrAbove {
-		// A signed approval from /auth/override is enough on its own. This is the
-		// path a fingerprint approval takes: it proved the manager to the server
-		// once, and carries that proof here rather than a PIN the browser no
-		// longer holds. Without it, approving with a fingerprint visibly
-		// "succeeded" and the cancel still failed — which is what the operator
-		// was seeing.
 		if mgrID, ok := approval.Verify(req.OverrideApproval, "VOID_ORDER"); ok {
 			log.Printf("[ORDER] cancel of %s authorised by approved manager %s", orderID, mgrID)
 		} else {
@@ -2150,9 +1882,6 @@ func (h *Handler) CancelOrder(c *fiber.Ctx) error {
 	// Fetch order details to free table and restock inventory
 	order, err := h.db.GetOrder(orderID)
 	if err == nil && order != nil {
-		// NOTE: Table status is now manually managed by staff.
-		// Cancelling a single order does NOT auto-release the table,
-		// since other orders may still be running on the same table.
 
 		// Calculate restock quantities and update inventory
 		var restockItems []database.StockDeduction
@@ -2254,17 +1983,6 @@ func (h *Handler) CancelOrder(c *fiber.Ctx) error {
 }
 
 // orderForCaller renders an order for the response.
-//
-// The WhatsApp AI agent deserialises order responses into a fixed struct
-// `Order { orderID, subtotal, tax }`. Our wire format is snake_case
-// (`order_id`), so without the camelCase alias the agent reads an EMPTY order id
-// — it tells the customer an order was placed and cannot name it, and every
-// follow-up tool call (status, kitchen notes) fails on a blank id. Extra keys
-// are ignored by the browser POS, so the alias is safe for every caller.
-//
-// The same struct carries no currency field, so the totals are also rendered as
-// display strings in the APP's configured currency. Without them the model is
-// left to guess from a bare number and reaches for "$" by habit.
 func callerTableString(order *models.MasterOrder) string {
 	if order == nil {
 		return ""
@@ -2276,8 +1994,6 @@ func callerTableString(order *models.MasterOrder) string {
 }
 
 // callerOrderItems formats order line items so both the browser POS (snake_case
-// `item_id`, `unit_price`) and the prebuilt Rust WhatsApp agent (`itemID`,
-// `price`, unsigned `quantity`, non-null `items` array) deserialise cleanly.
 func callerOrderItems(items []models.OrderItem) []fiber.Map {
 	out := make([]fiber.Map, 0, len(items))
 	for _, it := range items {
@@ -2345,11 +2061,6 @@ func (h *Handler) orderForCaller(order *models.MasterOrder, scope *middleware.Us
 		out["currency_code"] = money.Code
 		out["currency_symbol"] = money.Symbol
 		out["currency_note"] = "Every amount in this order is in " + money.Code + " (" + money.Symbol + "). Quote them exactly as written."
-		// For AI requests, the prebuilt WhatsApp agent desktop binary only deserialises
-		// `Order { orderID, subtotal, tax }` and lacks `total`. When extra charges exist
-		// (such as delivery fees and takeaway packs), order.Subtotal is only the raw items subtotal.
-		// If order.Total > 0, set out["subtotal"] to order.Total so the AI agent reads and quotes
-		// the true total order amount (including extra charges) rather than under-quoting the subtotal.
 		if order.Total > 0 {
 			out["subtotal"] = order.Total
 			out["subtotal_display"] = money.FormatPrice(order.Total)
@@ -2367,8 +2078,6 @@ func (h *Handler) orderForCaller(order *models.MasterOrder, scope *middleware.Us
 			deliveryAddr = strings.TrimSpace(deliveryAddr[len("delivery:"):])
 		}
 
-		// Which side of the house the guest is on (for on-premises orders), or
-		// Delivery when the customer ordered for outside the business premises.
 		if isDelivery {
 			out["venue"] = "Delivery"
 			out["venue_note"] = "This is a delivery order outside the business premises. Do NOT ask whether the customer is in the Restaurant or at Bar & Grill."
@@ -2384,13 +2093,6 @@ func (h *Handler) orderForCaller(order *models.MasterOrder, scope *middleware.Us
 			out["payment_note"] = "Payment is not handled by you. Do NOT offer cash or card payments. Tell the customer the bill with bank transfer details will be sent here and the kitchen will only start after their bank transfer payment is confirmed."
 		}
 
-		// What to tell the customer, now that the order actually exists.
-		//
-		// Without this the assistant has confirmed a change and then had nothing
-		// to report: the order number, the line items and the total all exist in
-		// the response but the model has to assemble a reply from raw fields,
-		// which it did badly enough to leave customers staring at silence. The
-		// lines are pre-formatted so there is nothing left to guess.
 		if order.Status == models.OrderStatusCancelled {
 			var paidCount int
 			var orderStage string
@@ -2472,29 +2174,16 @@ func (h *Handler) orderForCaller(order *models.MasterOrder, scope *middleware.Us
 			out["order_confirmed"] = true
 		}
 
-		// The order number is what the guest quotes when they come back about the
-		// order — "what happened to YOEZJM?" — and it is the only identifier they
-		// hold, since there is no receipt or link. Observed: the order reached the
-		// kitchen and the guest was told the order was placed, but the number was
-		// left out of the message, so the follow-up they had no way to make.
 		out["order_reference"] = order.OrderID
 		out["order_reference_note"] = "You MUST tell the customer their order number is " + order.OrderID +
 			". It is the only reference they have - there is no receipt or link - so they need it to ask about, change or cancel the order later. Never end the order confirmation without it."
 
-		// A confirmation the model re-words is a confirmation that loses whatever
-		// it skipped. Say plainly: this exact text is the reply.
 		out["customer_message_rule"] = "Send customer_message to the customer word for word. Do not summarise it, do not rewrite it, do not drop any line, and do not ask a further question before the order number has been given."
 	}
 	return out
 }
 
 // venuesForOrder is the set of customer-facing venues on an order.
-//
-// The order's resolved workspace is the anchor. A shared KITCHEN line adds
-// nothing here: once the side of the house is known, a kitchen item is simply
-// part of that side's order, and listing it as "Restaurant or Bar & Grill"
-// beside "Bar & Grill" reads to the guest — and to the model relaying it — as
-// though the order had not been decided.
 func venuesForOrder(order *models.MasterOrder) map[string]bool {
 	venues := map[string]bool{}
 
@@ -2506,8 +2195,6 @@ func venuesForOrder(order *models.MasterOrder) map[string]bool {
 		home = "Bar & Grill"
 	}
 
-	// An item belonging to the other side still has to be named, or a mixed
-	// order would send food to the wrong screen.
 	for _, it := range order.Items {
 		if v := aiVenueLabel(it.EntityID); v != "" && v != sharedVenueLabel {
 			venues[v] = true
@@ -2530,21 +2217,6 @@ type confirmationLine struct {
 }
 
 // consolidateLines rolls the order's lines up by item for the guest's bill.
-//
-// The stored order keeps one line per addition, because the kitchen needs each
-// addition as its own ticket. Shown raw, though, a guest who asked for two
-// pints and then two more was told:
-//
-//	4x Craft IPA - 26.00
-//	2x Craft IPA - 13.00
-//	2x Craft IPA - 13.00
-//
-// which is both wrong-looking and wrong-reading: the first line is the merged
-// total and the rest are the same drinks counted again. A running tab is one
-// line per drink, so that is what the guest is shown.
-//
-// Lines with different notes stay separate — "no onions" is a genuinely
-// different order.
 func consolidateLines(items []models.OrderItem) []confirmationLine {
 	type key struct {
 		id    string
@@ -2578,51 +2250,9 @@ func consolidateLines(items []models.OrderItem) []confirmationLine {
 }
 
 // buildAIOrderConfirmation is the reply the assistant should send verbatim.
-//
-// payment is read from Settings at the moment this message is built — never
-// cached, never compiled in — so the account details a guest is given are
-// whatever the business currently has configured. Change the number in
-// Settings and the next order quotes the new one; there is no second copy to
-// keep in step.
-//
-// It carries the three things the customer needs and the model kept forgetting:
-// that the order is placed, the order number to quote, and the total. Payment is
-// handed to a human explicitly, so the assistant does not imply it has taken the
-// money.
-//
-// The order number is not decoration. It is the only handle the guest has -
-// there is no receipt, no email and no web link - so it is what they quote when
-// they ask about the order later, and what staff read off the screen. It sits on
-// the second line.
-//
-// This message is deliberately short. It ran to about twenty-five lines before,
-// with the order number buried under four sentences of reassurance and a
-// paragraph about transfers. A guest reading it on a phone at a table had to
-// scroll to find their own order number. Same facts, roughly a third of the
-// lines, with the number where it can be found immediately.
-//
-// It stays plain ASCII, and that is deliberate rather than lazy. This text
-// crosses two boundaries we do not control before it reaches the guest: the
-// agent's HTTP client and the WhatsApp library. A single character that is not
-// plain ASCII can arrive as "â€”" or "ðŸ¥î", which is not decoration - it
-// reads as a broken message and customers ask what it means. Em dashes become
-// hyphens, emoji are dropped, and the only symbol kept is the naira sign, which
-// carries meaning and is rendered correctly. The warmth comes from the wording
-// instead. TestConfirmationIsPlainASCII fails if that ever slips.
 func buildAIOrderConfirmation(order *models.MasterOrder, money currency.CurrencyInfo, venues map[string]bool, payment PaymentDetails) string {
 	var b strings.Builder
 
-	// "Our team" was not enough. A guest reading a WhatsApp message has no way to
-	// tell a restaurant from an auto-reply, so the human is named rather than
-	// assumed.
-	//
-	// The order number goes on the FIRST line, with the good news, because it is
-	// the one thing the guest must be able to find without scrolling and there
-	// is no receipt, email or web link to look it up on. The warmth comes from
-	// the wording: this text is plain ASCII because a single emoji crosses two
-	// boundaries we do not control (the agent's HTTP client, then the WhatsApp
-	// library) and has already reached guests as mojibake. See
-	// TestConfirmationIsPlainASCII.
 	fmt.Fprintf(&b, "Your order has been placed! Order number: %s\n", order.OrderID)
 
 	if order.OrderType == "DELIVERY" {
@@ -2643,19 +2273,12 @@ func buildAIOrderConfirmation(order *models.MasterOrder, money currency.Currency
 		fmt.Fprintf(&b, "Side: %s\n", v)
 	}
 
-	// One line for the items rather than a line each. A six-item order was taking
-	// six lines to say what one line says perfectly well. The guard matters: an
-	// order with no parsed items used to print a bare "Items:" and read as a
-	// truncated message.
 	if parts := itemSummaryLine(order); parts != "" {
 		fmt.Fprintf(&b, "%s\n", parts)
 	}
 
 	fmt.Fprintf(&b, "Total: %s\n", money.FormatPrice(order.Total))
 
-	// One sentence covers all three reassurances a guest is owed: the order is
-	// being made now, a person is doing it, and they are not the one taking the
-	// money. It used to take four lines to say the same three things.
 	if order.OrderType == "DELIVERY" {
 		fmt.Fprintf(&b, "\nPreparing it now. A member of our on-site staff will arrange delivery and take your payment.")
 	} else {
@@ -2663,13 +2286,6 @@ func buildAIOrderConfirmation(order *models.MasterOrder, money currency.Currency
 	}
 	fmt.Fprintf(&b, "\nNote: Delivery fees or extra charges may be applied to your order after everything is settled.")
 
-	// Where to send the money, when it has been configured in Settings.
-	//
-	// Order matters here. The guest is told how to pay BEFORE the conversation is
-	// flagged for a person, so by the time staff see it the guest already has
-	// the details and is transferring, and what staff have to do is confirm the
-	// money arrived. A transfer quoted without an order number as the reference
-	// cannot be matched to a bill, so the number goes out with it.
 	if payment.Configured() {
 		b.WriteString("\n\nPaying by transfer? Send it to:")
 		for _, line := range payment.Lines() {
@@ -2685,11 +2301,6 @@ func buildAIOrderConfirmation(order *models.MasterOrder, money currency.Currency
 }
 
 // itemSummaryLine renders the order's contents on a single line, or "" when
-// nothing could be parsed.
-//
-// Returning "" rather than a bare "Items:" matters: an order whose lines failed
-// to consolidate used to reach the guest as a message with an empty label on it,
-// which reads as a truncated or broken confirmation.
 func itemSummaryLine(order *models.MasterOrder) string {
 	var parts []string
 	for _, line := range consolidateLines(order.Items) {
@@ -2705,12 +2316,6 @@ func itemSummaryLine(order *models.MasterOrder) string {
 }
 
 // asciiFold reduces text to plain ASCII for the customer-facing confirmation.
-//
-// Item names come from inventory, which a human typed into the stock screen. One
-// smart quote or pasted emoji in a dish name would otherwise carry non-ASCII
-// into every guest's WhatsApp message, where it has already proven to arrive
-// mangled. Common punctuation is translated to its plain equivalent rather than
-// dropped, so "Chef's "Special" Platter" still reads correctly.
 func asciiFold(s string) string {
 	if s == "" {
 		return s
@@ -2738,7 +2343,6 @@ func asciiFold(s string) string {
 }
 
 // totalsByItem renders a line list as "item=quantity" for the log, so a
-// complaint about the maths can be read straight off the server.
 func totalsByItem(items []models.OrderItem) map[string]int {
 	out := map[string]int{}
 	for _, it := range items {
@@ -2748,17 +2352,6 @@ func totalsByItem(items []models.OrderItem) map[string]int {
 }
 
 // aiTargetItems builds the full line list a guest's bill should end up with.
-//
-// The assistant does not send a delta. It reads the current bill, works out
-// what the new total should be, and sends that: "you have 3, two more" becomes
-// quantity 5. Read as an increment that turns 3 into 8, and a second attempt
-// turns 8 into 13 — which is exactly what the guest was billed for.
-//
-// So here, the quantity is the target for that item on this bill. Lines the
-// assistant did not mention keep the quantity they already have, because
-// "add 2 beers" must not quietly drop the food that came earlier.
-//
-// Notes are part of the identity: "no onions" is a different order from plain.
 func aiTargetItems(existing []models.OrderItem, requested []models.OrderItemRequest) []models.OrderItemRequest {
 	type key struct {
 		id    string
@@ -2788,9 +2381,6 @@ func aiTargetItems(existing []models.OrderItem, requested []models.OrderItemRequ
 	for _, k := range order {
 		q := targets[k]
 		if q <= 0 {
-			// The guest asked for fewer than are on the bill, or none at all.
-			// A zero line is dropped so the item leaves the order and its stock
-			// comes back.
 			continue
 		}
 		out = append(out, models.OrderItemRequest{ItemID: k.id, Notes: k.notes, Quantity: q})
@@ -2799,32 +2389,13 @@ func aiTargetItems(existing []models.OrderItem, requested []models.OrderItemRequ
 }
 
 // openOrderForTable finds the unpaid order already open on a table.
-//
-// "Unpaid" is the whole point: an order that has been settled belongs to a
-// finished visit, and extending it would quietly change a bill the customer has
-// already paid. A transaction against the order is what settles it, and the
-// status is checked too, because a voided or cancelled order must never be
-// extended either.
-//
-// The workspace must match exactly, with no wildcard for an unknown one. This
-// lookup is what merges a new WhatsApp request into a bill that is already open,
-// so a loose match is how two different customers end up sharing one order
-// number: a Restaurant guest's drink landed on a Bar & Grill table's existing
-// bill and both parties were quoted the same reference. Creating a fresh order
-// when the workspace is unknown costs an extra number; merging into somebody
-// else's bill costs a wrong bill and a refund.
-//
-// One bill per table is still correct and intended — two people sharing a table
-// share its bill, and "add another round" has to land on the same number.
 func (h *Handler) openStagedOrderForAI(c *fiber.Ctx, req *models.CreateOrderRequest) (*models.MasterOrder, bool, error) {
-	// 1. Explicit order_id in the request — trust it if we can find the order.
 	cleanOrderID := strings.TrimSpace(strings.TrimPrefix(req.OrderID, "#"))
 	if cleanOrderID != "" {
 		if o, err := h.db.GetOrder(cleanOrderID); err == nil && o != nil {
 			if open, finalised := h.checkActiveOrderForAI(o); open {
 				return finalised, true, nil
 			} else if finalised == nil {
-				// Cancelled/refunded — do not block with a finalised error; fall through.
 			} else {
 				return nil, false, fmt.Errorf(
 					"order #%s has already been finalised and the receipt has been printed. "+
@@ -2852,20 +2423,6 @@ func (h *Handler) openStagedOrderForAI(c *fiber.Ctx, req *models.CreateOrderRequ
 					}
 				}
 			}
-			// 2b. Active / confirmed order path — payment confirmed but receipt not yet printed.
-			//     linked_order_id is set when staff confirm payment on a staged order.
-			//
-			// That pointer outlives the order it names. A guest who ordered last
-			// week still has linked_order_id set, and refusing the new order
-			// because the OLD one is settled is not a correction — it is a
-			// returning customer who can never order again. Observed: one
-			// closed order on a chat, then every later create_order answered
-			// with "the order has already been finalised" and the guest told
-			// the restaurant's system was down.
-			//
-			// So a settled link is dropped here and a fresh order is allowed. The
-			// link only keeps its meaning while the order it points at is still
-			// open, which is exactly the case where adding items belongs on it.
 			if linkedID != "" {
 				if o, err := h.db.GetOrder(linkedID); err == nil && o != nil {
 					if open, ret := h.checkActiveOrderForAI(o); open {
@@ -2907,9 +2464,6 @@ func matchesAIOrderTarget(o *models.MasterOrder, req *models.CreateOrderRequest)
 }
 
 // checkActiveOrderForAI returns (true, order) when the order is open and unpaid,
-// making it legal to add items before payment is settled.
-// It returns (false, nil) when the order is closed/cancelled/not found.
-// It returns (false, order) when the order is already paid or fulfilled.
 func (h *Handler) checkActiveOrderForAI(o *models.MasterOrder) (bool, *models.MasterOrder) {
 	if o == nil {
 		return false, nil
@@ -2922,8 +2476,6 @@ func (h *Handler) checkActiveOrderForAI(o *models.MasterOrder) (bool, *models.Ma
 	if o.Status == models.OrderStatusFulfilled {
 		return false, o
 	}
-	// Check the transactions table: once payment is recorded (or receipt printed),
-	// the order is settled and a subsequent WhatsApp order starts a fresh staged bill.
 	var settled int
 	_ = h.db.RawDB().QueryRow(
 		`SELECT COUNT(*) FROM transactions WHERE order_id = ?`, o.OrderID,
@@ -2941,8 +2493,6 @@ func (h *Handler) openOrderForTable(tableID, workspaceID string) (*models.Master
 	}
 	workspaceID = strings.ToUpper(strings.TrimSpace(workspaceID))
 	if workspaceID == "" {
-		// Without this the query would match any order on the table, including
-		// one belonging to the other side of the house.
 		return nil, false
 	}
 
@@ -2990,14 +2540,6 @@ func (h *Handler) openOrderForTable(tableID, workspaceID string) (*models.Master
 }
 
 // respondWithAIOrder renders the AI response for an order, whether it was just
-// created or extended, so both paths give the guest the same guarantee: the
-// order number, the full line items and the new total.
-//
-// changed is the signed per-item delta on the update path, and nil on the create
-// path. It is what gets sent to the kitchen and what gets broadcast as stock
-// movement. Getting this wrong is not cosmetic: passing the whole order instead
-// of the delta re-prints the entire bill every time a guest adds a drink, so the
-// kitchen cooks the earlier courses again and staff stop reading the printer.
 func (h *Handler) respondWithAIOrder(c *fiber.Ctx, order *models.MasterOrder, scope *middleware.UserScope, changed []models.OrderItem) error {
 	responseMap := h.orderForCaller(order, scope)
 	responseBytes, _ := json.Marshal(responseMap)
@@ -3021,12 +2563,6 @@ func (h *Handler) respondWithAIOrder(c *fiber.Ctx, order *models.MasterOrder, sc
 		_ = h.db.PersistOrder(order)
 	}
 
-	// The delta needs the same treatment, and this is load-bearing rather than
-	// tidiness. The assistant's request is {items, table}: it sends neither an
-	// entity nor a product group, so the diff items arrive blank and nothing can
-	// tell a grill line from a bar line. Without this, a guest adding two more
-	// chicken to a bill the kitchen already had produced no ticket at all — the
-	// extra food was never made, and the guest was told it was on its way.
 	for i := range changed {
 		if inv, err := h.db.GetInventoryItem(changed[i].ItemID); err == nil {
 			if changed[i].ProductGroup == "" || changed[i].ProductGroup == "FOOD" {
@@ -3042,8 +2578,6 @@ func (h *Handler) respondWithAIOrder(c *fiber.Ctx, order *models.MasterOrder, sc
 		}
 	}
 
-	// Lines the kitchen still has to make. Only increases: a guest who takes
-	// something off the bill has not asked for it to be cooked.
 	toPrint := aiLinesToCook(changed)
 	if len(toPrint) == 0 {
 		log.Printf("[ORDER] AI order %s: nothing new to make (no increase on the bill)", order.OrderID)
@@ -3051,15 +2585,8 @@ func (h *Handler) respondWithAIOrder(c *fiber.Ctx, order *models.MasterOrder, sc
 
 	isStaged := order.Status == models.OrderStatusStaged
 	if !isStaged {
-		// A staged order is not work for the kitchen or the rider yet. It only
-		// becomes work after staff confirm the payment. Sending it here was how
-		// an unpaid WhatsApp order could reach the KDS just because the guest
-		// added a drink while waiting for the bill.
 		h.dispatchAIItemsToStations(order, toPrint)
 
-		// Stock movement is the delta, for the same reason: the live inventory
-		// panels deduct what they are told, and re-announcing the whole bill would
-		// deduct everything a second time.
 		h.broadcastStockDeductions(changed)
 	}
 
@@ -3071,11 +2598,8 @@ func (h *Handler) respondWithAIOrder(c *fiber.Ctx, order *models.MasterOrder, sc
 		}
 	}
 
-	// Announce the order card update so active-bill panels refresh immediately.
 	if !isStaged && billChanged {
 		h.announceOrderChanged(order, "updated")
-		// Update the ai_conversation_orders total so the conversation panel
-		// shows the correct amount after additions.
 		_, _ = h.db.RawDB().Exec(
 			`UPDATE ai_conversation_orders SET total = ? WHERE order_id = ?`,
 			order.Total, order.OrderID,
@@ -3085,10 +2609,6 @@ func (h *Handler) respondWithAIOrder(c *fiber.Ctx, order *models.MasterOrder, sc
 	if isStaged {
 		ai.EnsureStagedOrderLinked(h.db, order.OrderID, billChanged)
 		if billChanged {
-			// The bill the customer may already be looking at is now stale. Put
-			// the conversation back to "build the bill" so staff re-send the
-			// updated total before any payment is checked, and clear the old
-			// receipt so a receipt for the old amount cannot be confirmed.
 			if _, err := h.db.RawDB().Exec(`
 				UPDATE ai_conversations
 				SET order_stage = 'AWAITING_CHARGES', receipt_url = '', updated_at = unixepoch()
@@ -3118,11 +2638,6 @@ func (h *Handler) respondWithAIOrder(c *fiber.Ctx, order *models.MasterOrder, sc
 			confirmation, _ := responseMap["customer_message"].(string)
 			h.deliverAIConfirmation(order, confirmation)
 		} else if changed != nil {
-			// No bill change: the customer or assistant submitted the exact same items
-			// while their initial order is still unpaid/staged. Do NOT create a duplicate
-			// order; ask the customer whether they meant to place a duplicate order or
-			// are following up on their initial order, and remind them that staff must
-			// click Confirm Payment in the POS before anything is processed.
 			responseMap["duplicate_order_prevented"] = true
 			responseMap["status_instruction"] = fmt.Sprintf(
 				"DUPLICATE ORDER BLOCKED: The customer already has unpaid staged order #%s for these exact items. "+
@@ -3153,8 +2668,6 @@ func (h *Handler) respondWithAIOrder(c *fiber.Ctx, order *models.MasterOrder, sc
 			h.deliverAIConfirmation(order, confirmation)
 		}
 	} else if changed != nil && billChanged && len(toPrint) > 0 {
-		// Items were added to an ACTIVE (already-confirmed) order.
-		// Calculate how much the customer has already paid and the remaining balance.
 		var alreadyPaid float64
 		_ = h.db.RawDB().QueryRow(
 			`SELECT COALESCE(SUM(amount_paid),0) FROM transactions WHERE order_id = ?`, order.OrderID,
@@ -3195,9 +2708,6 @@ func (h *Handler) respondWithAIOrder(c *fiber.Ctx, order *models.MasterOrder, sc
 		confirmation, _ := responseMap["customer_message"].(string)
 		h.deliverAIConfirmation(order, confirmation)
 	} else if changed != nil && len(toPrint) == 0 {
-		// When no new items were added (or identical items re-submitted), do NOT re-deliver
-		// the repetitive order confirmation receipt and bank transfer info over and over.
-		// Instead, provide a warm, conversational acknowledgment until staff take over.
 		if order.OrderType == "DELIVERY" {
 			responseMap["customer_message"] = fmt.Sprintf(
 				"You are welcome! Order %s is already placed and being prepared (%s) — staff will arrange delivery shortly.",
@@ -3223,17 +2733,6 @@ func (h *Handler) respondWithAIOrder(c *fiber.Ctx, order *models.MasterOrder, sc
 }
 
 // aiLinesToCook decides which lines of an updated bill are new work for the
-// kitchen.
-//
-// changed is always the signed delta on this path — the create path prints the
-// whole order through dispatchAIOrderToKitchen instead, so there is no "is this
-// an update" flag to get wrong. Only increases count: a guest who takes
-// something off the bill has not asked for it to be cooked.
-//
-// The two failure modes here were both live. Sending the whole order re-printed
-// the entire bill every time a guest added a drink, so the kitchen cooked the
-// earlier courses twice and staff stopped reading the printer — which is how a
-// genuinely new ticket goes missing as well.
 func aiLinesToCook(changed []models.OrderItem) []models.OrderItem {
 	var toCook []models.OrderItem
 	for _, it := range changed {
@@ -3245,11 +2744,6 @@ func aiLinesToCook(changed []models.OrderItem) []models.OrderItem {
 }
 
 // resolveItemIDByName finds an inventory item by the name the guest spoke.
-//
-// It is a fallback for a malformed order line, not a general lookup: an exact
-// match only, case- and space-insensitively. Fuzzy matching would risk billing a
-// guest for "chicken" when they asked for "Chicken and Chips", which is worse
-// than asking them to repeat themselves.
 func (h *Handler) resolveItemIDByName(name string) (string, error) {
 	want := strings.ToLower(strings.TrimSpace(name))
 	if want == "" {
@@ -3290,8 +2784,6 @@ func normalizeDeliveryLabelForMatch(s string) string {
 }
 
 // openOrderForDelivery finds an unpaid delivery order already open for the same
-// delivery address so follow-up additions land on the same bill (even if the
-// follow-up item comes from the other workspace).
 func (h *Handler) openOrderForDelivery(tableLabel, workspaceID string) (*models.MasterOrder, bool) {
 	if h.db == nil || strings.TrimSpace(tableLabel) == "" {
 		return nil, false
@@ -3345,8 +2837,6 @@ func (h *Handler) openOrderForDelivery(tableLabel, workspaceID string) (*models.
 }
 
 // parseAIDeliveryOrTakeaway detects when the WhatsApp AI assistant passes a
-// delivery order (e.g. "Delivery: 15 Admiralty Way, Lekki") or a walk-in/takeaway
-// order (e.g. "Restaurant Walk-in" or "Bar & Grill Takeaway") inside the `table` field.
 func parseAIDeliveryOrTakeaway(raw string) (orderType string, deliveryAddress string, matched bool) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -3355,7 +2845,6 @@ func parseAIDeliveryOrTakeaway(raw string) (orderType string, deliveryAddress st
 
 	// Strip any leading venue prefix ("Bar & Grill", "Restaurant", etc.)
 	rest := stripLeadingVenueName(s)
-	// Strip optional leading "table" / "tbl" word if the model wrote "Restaurant table Delivery: ..."
 	lowerRest := strings.ToLower(rest)
 	hadTableWord := false
 	for _, tp := range []string{"table ", "tbl ", "table-", "tbl-"} {
@@ -3384,7 +2873,6 @@ func parseAIDeliveryOrTakeaway(raw string) (orderType string, deliveryAddress st
 	for _, dp := range []string{"home delivery", "delivery to", "deliver to", "delivery address", "delivery", "deliver"} {
 		if strings.HasPrefix(lowerRest, dp) {
 			after := rest[len(dp):]
-			// Must be end of string or followed by space/punctuation so a hypothetical word starting with "deliver" is safe
 			if after != "" {
 				first := after[0]
 				if (first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z') || (first >= '0' && first <= '9') {
@@ -3408,9 +2896,6 @@ func parseAIDeliveryOrTakeaway(raw string) (orderType string, deliveryAddress st
 		}
 	}
 
-	// Fallback: if the AI put a full street address directly into `table` without
-	// writing "Delivery:" in front (e.g. "1 Oyebola Tiamiyu Street, Oshin Welder Bus-Stop Ayobo-Ishefun"),
-	// treat it as DELIVERY rather than failing table lookup.
 	if !hadTableWord && looksLikeDeliveryAddress(s) {
 		return "DELIVERY", trimDeliveryValue(s), true
 	}
@@ -3464,14 +2949,11 @@ func isPhoneOrLabelToken(tok string) bool {
 }
 
 // deliveryAddressLooksComplete validates that the address portion of a delivery
-// table string has real street info (number and street name; landmark optional)
-// while still rejecting placeholders like "Lagos" or "my house".
 func deliveryAddressLooksComplete(raw string) bool {
 	addr := strings.TrimSpace(raw)
 	if addr == "" {
 		return false
 	}
-	// If formatted as "<Name> (<Phone or WhatsApp>) - <Address>", validate the <Address> portion.
 	if idx := strings.Index(addr, " - "); idx > 0 {
 		left := addr[:idx]
 		leftLower := strings.ToLower(strings.TrimSpace(left))
@@ -3700,7 +3182,6 @@ func recentConversationChosePickup(db database.DB, phone string) bool {
 }
 
 // stripLeadingVenueName removes a leading "Restaurant" or "Bar & Grill" prefix
-// and any separator immediately after it.
 func stripLeadingVenueName(raw string) string {
 	s := strings.TrimSpace(raw)
 	for _, prefix := range []string{
@@ -3723,15 +3204,6 @@ func stripLeadingVenueName(raw string) string {
 }
 
 // stripVenuePrefix removes a leading side-of-the-house from a table name.
-//
-// The agent is told to send "Bar & Grill table 2" rather than a separate venue
-// field, because its request struct has no venue field. The side of the house is
-// therefore baked into the table name and has to be taken back off before the
-// rest can be matched against a real table.
-//
-// Only a leading match is removed, and only the venue words: "Bar & Grill table
-// Q" becomes "Q", while a table genuinely called "Grill" survives because the
-// prefix has to be followed by a table word.
 func stripVenuePrefix(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -3751,11 +3223,6 @@ func stripVenuePrefix(raw string) string {
 }
 
 // tableNumbersForWorkspace lists the table numbers a guest can actually be
-// seated at, for the refusal message.
-//
-// It is the difference between "enter a valid table number" and "enter one of
-// these". A guest who said "table Q" cannot guess what Q was meant to be; being
-// told the room runs 1 to 4 answers the question the guest was actually asking.
 func (h *Handler) tableNumbersForWorkspace(ws models.WorkspaceID) string {
 	if h.db == nil || strings.TrimSpace(string(ws)) == "" {
 		return ""
@@ -3785,8 +3252,6 @@ func (h *Handler) tableNumbersForWorkspace(ws models.WorkspaceID) string {
 }
 
 // aiVenueLabel maps an order item's entity onto the customer-facing area, so an
-// AI-placed order is attributed to Restaurant or Bar & Grill for the staff who
-// has to process it.
 func aiVenueLabel(entity models.EntityID) string {
 	switch strings.ToUpper(strings.TrimSpace(string(entity))) {
 	case "BAR":
@@ -3805,30 +3270,12 @@ func aiVenueLabel(entity models.EntityID) string {
 }
 
 // tableNumberFrom pulls the number out of whatever the caller wrote as a table.
-//
-// It has to understand "tbl_02" as well as "2" and "table 2", because the
-// numeric normalisation above rewrites a bare "2" into "tbl_02" before this
-// runs. Without the tbl_ prefix here, the AI's table number never reaches the
-// lookup and the order is rejected with "table tbl_02 does not exist" — while
-// the real table row is sitting there with TableNumber 2.
 func tableNumberFrom(label string) (int, bool) {
-	// Reduce the label to just the part that could be a table number, and refuse
-	// if anything unrecognised is left over.
-	//
-	// The previous version took the last run of digits and ignored everything
-	// around it. That silently turned "table Q2" into table 2 — a guess about
-	// where the guest is sitting, made on their behalf, with no way for either
-	// of them to see it had happened. A guest whose table does not exist must be
-	// asked which one they are at, not quietly seated somewhere else.
 	s := strings.ToLower(strings.TrimSpace(label))
 	if s == "" {
 		return 0, false
 	}
 
-	// Everything that is not a letter, digit or space becomes a space, and a
-	// letter directly against a digit is split too. Without this "bar-and-grill"
-	// collapses to "barandgrill" and "tbl_02" to "tbl02", neither of which can
-	// then be peeled apart.
 	var b strings.Builder
 	var prev rune
 	for _, r := range s {
@@ -3849,9 +3296,6 @@ func tableNumberFrom(label string) (int, bool) {
 	}
 	s = strings.Join(strings.Fields(b.String()), " ")
 
-	// Peel the words the model is known to wrap the number in, longest first so
-	// "bar and grill" goes before "bar". "t" is only peeled when it is directly
-	// in front of a digit, or "table" would be left as "able".
 	for {
 		before := s
 		for _, w := range []string{
@@ -3878,9 +3322,6 @@ func tableNumberFrom(label string) (int, bool) {
 	}
 	for _, r := range s {
 		if r < '0' || r > '9' {
-			// Something we do not recognise is still attached to the number —
-			// "q2", "a3", "12x". Seating the guest somewhere we invented is worse
-			// than asking them.
 			return 0, false
 		}
 	}
@@ -3918,28 +3359,7 @@ func digitRuns(s string) []string {
 }
 
 // aiWorkspaceForItems decides which side of the house an AI order belongs to.
-//
-// The business has two workspaces that bill separately — Restaurant and Bar &
-// Grill — and a WhatsApp order lands in whichever one it is filed under. The
-// agent's request struct is `{ items, table }` and carries no workspace at all,
-// so without this every order silently defaulted to RESTAURANT: a guest ordering
-// a Bar drink was billed to a Restaurant table, and the Bar & Grill screen never
-// showed the sale.
-//
-// Three sources are consulted, strongest first:
-//
-//  1. An explicit venue on the request (workspace_id / venue / workspace), for
-//     when the agent is updated to send the guest's answer.
-//  2. The table label, because a model that has just been told "Bar & Grill,
-//     table 2" will often repeat it as "bar table 2".
-//  3. The entities of the items themselves.
-//
-// It returns decided=false whenever the evidence is mixed or purely shared. The
-// shared "exclusive" menu is prepared in the kitchen and sold from both sides,
-// so most items carry no side at all — and guessing there is exactly the bug
-// this exists to fix.
 func (h *Handler) aiWorkspaceForItems(req *models.CreateOrderRequest) (models.WorkspaceID, bool) {
-	// 0. Delivery orders are always handled and dispatched via Restaurant delivery desk.
 	if req.OrderType == "DELIVERY" ||
 		strings.HasPrefix(strings.ToLower(strings.TrimSpace(req.Table)), "delivery") ||
 		strings.HasPrefix(strings.ToLower(strings.TrimSpace(req.TableID)), "delivery") {
@@ -3958,11 +3378,6 @@ func (h *Handler) aiWorkspaceForItems(req *models.CreateOrderRequest) (models.Wo
 		return ws, true
 	}
 
-	// 2.5. Recent WhatsApp conversation context: the prebuilt agent's tool schema
-	// declares `table` as an integer, so it frequently omits the venue prefix on
-	// `table` even when the guest and assistant just confirmed "Restaurant, table 1"
-	// or "Bar & Grill". Check the active conversation before letting a shared/bar
-	// drink item entity misroute a Restaurant diner's order to Bar & Grill.
 	if ws, ok := h.venueFromRecentConversation(); ok {
 		return ws, true
 	}
@@ -3994,38 +3409,22 @@ func (h *Handler) aiWorkspaceForItems(req *models.CreateOrderRequest) (models.Wo
 }
 
 // venueWorkspaceToken recognises a side of the house written any of the ways a
-// guest or a model might spell it.
-//
-// This runs over whatever text arrived — the table label included — so it has to
-// be careful with substring matching. "BARGRILL" contains "BAR", but so does
-// "BARBER", and filing an order under Bar & Grill because of an unrelated word
-// is worse than not answering at all.
 func venueWorkspaceToken(raw string) (models.WorkspaceID, bool) {
 	s := strings.ToUpper(strings.TrimSpace(raw))
 	if s == "" {
 		return "", false
 	}
 
-	// "B&G" is a common shorthand and collapses into two one-letter tokens once
-	// the separators go, so it is caught on the raw string first.
 	if strings.Contains(s, "B&G") {
 		return models.WorkspaceBarGrill, true
 	}
 
-	// Collapse the separators and punctuation models sprinkle in: "bar & grill",
-	// "bar-and-grill", "BAR_GRILL", "bar/grill", "at the bar, table 2" all
-	// become one comparable form. The punctuation matters: without it "bar,"
-	// fails the whole-word test and a guest sitting at the bar is read as
-	// having named no venue at all.
 	norm := strings.NewReplacer(
 		"&", " ", "-", " ", "_", " ", "/", " ", ".", " ",
 		",", " ", ";", " ", ":", " ", "'", " ", "(", " ", ")", " ", "#", " ",
 	).Replace(s)
 	norm = strings.Join(strings.Fields(norm), " ")
 
-	// If the string opens with an explicit side-of-the-house prefix followed by
-	// "delivery" or "walk-in"/"takeaway", honour that leading prefix before
-	// scanning words inside a street address.
 	for _, bgPrefix := range []string{"BAR GRILL DELIVERY", "BAR AND GRILL DELIVERY", "BAR DELIVERY", "GRILL DELIVERY"} {
 		if strings.HasPrefix(norm, bgPrefix) {
 			return models.WorkspaceBarGrill, true
@@ -4037,9 +3436,6 @@ func venueWorkspaceToken(raw string) (models.WorkspaceID, bool) {
 		}
 	}
 
-	// Restaurant first: "bar" must not win on a string that also says
-	// "restaurant", and "rest" is a prefix of "restaurant" so both are matched
-	// as whole words.
 	if hasWord(norm, "RESTAURANT") || hasWord(norm, "REST") || hasWord(norm, "DINING") {
 		return models.WorkspaceRestaurant, true
 	}
@@ -4071,11 +3467,6 @@ func isAIRequest(c *fiber.Ctx) bool {
 }
 
 // aiOrderSignature identifies "the same order asked for twice".
-//
-// It is built from the workspace, the table and the item lines, because that is
-// everything that makes two requests the same order. The customer's phone is
-// deliberately excluded: two people at one table ordering the same drink are
-// two orders.
 func aiOrderSignature(req *models.CreateOrderRequest) string {
 	lines := make([]string, 0, len(req.Items))
 	for _, it := range req.Items {
@@ -4090,11 +3481,6 @@ func aiOrderSignature(req *models.CreateOrderRequest) string {
 }
 
 // entityServesWorkspace reports whether an item is sold on a given side of the
-// house.
-//
-// Inventory has no workspace column — it is one shared pool — so an item's side
-// is carried entirely by its entity. The kitchen ("exclusive") menu is prepared
-// centrally and sold from both, which is why KITCHEN serves everywhere.
 func entityServesWorkspace(entity models.EntityID, ws models.WorkspaceID) bool {
 	switch models.EntityID(strings.ToUpper(strings.TrimSpace(string(entity)))) {
 	case models.EntityKitchen:
@@ -4104,22 +3490,16 @@ func entityServesWorkspace(entity models.EntityID, ws models.WorkspaceID) bool {
 	case models.EntityRestaurant:
 		return ws == models.WorkspaceRestaurant
 	default:
-		// An item with no entity is sold wherever the guest is sitting; refusing
-		// it would break orders for rows that were never classified.
 		return true
 	}
 }
 
 // itemServesWorkspace reports whether an inventory item can be ordered from the
-// given workspace. It checks product_group first (e.g. DRINKS, STANDARD/EXCLUSIVE
-// are available everywhere, BAR/GRILL for Bar & Grill, FOOD for Restaurant)
-// and falls back to entityServesWorkspace.
 func itemServesWorkspace(rec *models.InventoryRecord, ws models.WorkspaceID) bool {
 	if rec == nil {
 		return true
 	}
 	pg := strings.ToUpper(strings.TrimSpace(string(rec.ProductGroup)))
-	// STANDARD / EXCLUSIVE and DRINKS are served across both Restaurant and Bar & Grill
 	if pg == "STANDARD" || pg == "EXCLUSIVE" || pg == "DRINKS" {
 		return true
 	}
@@ -4133,14 +3513,6 @@ func itemServesWorkspace(rec *models.InventoryRecord, ws models.WorkspaceID) boo
 }
 
 // validateItemsForWorkspace refuses an order that names items the chosen side of
-// the house does not sell.
-//
-// Without this the assistant cheerfully bills a Bar drink to the Restaurant: the
-// order lands, looks valid, and the Bar & Grill never sees the sale — so the
-// guest is served the wrong drink by whoever happens to be on that side, or not
-// at all. The rejection is written for the assistant to relay, and it lists what
-// IS available so the customer is advised rather than left waiting on an order
-// that was never going to be fulfilled.
 func (h *Handler) validateItemsForWorkspace(req *models.CreateOrderRequest, isAI bool) error {
 	var unavailable []string
 	var outOfStock []string
@@ -4192,13 +3564,6 @@ func (h *Handler) validateItemsForWorkspace(req *models.CreateOrderRequest, isAI
 }
 
 // aiWithinDedupeWindow reports whether a cached order is recent enough to be a
-// retry rather than a genuinely new order.
-//
-// The dedupe key is derived only from the table and the item lines, so without
-// this the guard would refuse the same order forever — including a guest who
-// orders the same two things tomorrow. An unparseable or missing timestamp is
-// treated as NOT within the window, so a malformed cache row can never silently
-// swallow a real order.
 func aiWithinDedupeWindow(createdAt string, now time.Time) bool {
 	t, err := time.Parse(time.RFC3339, createdAt)
 	if err != nil {
@@ -4213,26 +3578,9 @@ func aiWithinDedupeWindow(createdAt string, now time.Time) bool {
 }
 
 // aiDedupeWindow is how long an identical AI order is treated as a repeat.
-//
-// Sixty seconds is comfortably longer than the tool retry that causes the
-// duplicate (observed at 2s), and comfortably shorter than a guest genuinely
-// re-ordering the same thing at the same table through a chat conversation,
-// which always passes through another confirmation round trip first.
 const aiDedupeWindow = 60 * time.Second
 
 // dedupeRepeatedAIOrder collapses a retried AI order onto the original.
-//
-// The agent should send an `idempotency_key` and does not, so its tool loop
-// re-issuing create_order produced real double-bills: two identical PENDING
-// orders, same table, same total, two seconds apart. Returning the original
-// rather than a new order is the only outcome that is safe when the caller
-// cannot be trusted to be idempotent — the alternative is charging a guest
-// twice for one conversation.
-//
-// It reports handled separately from error because the interesting case is
-// success: a Fiber handler returns nil when it has written a response, so a
-// `if err != nil { return }` guard would log the collapse and then carry on
-// creating the order anyway.
 func (h *Handler) dedupeRepeatedAIOrder(c *fiber.Ctx, req *models.CreateOrderRequest, dedupeKey string) (bool, error) {
 	if dedupeKey == "" || len(req.Items) == 0 {
 		return false, nil
@@ -4249,14 +3597,6 @@ func (h *Handler) dedupeRepeatedAIOrder(c *fiber.Ctx, req *models.CreateOrderReq
 		return false, nil
 	}
 
-	// The window is what makes this safe rather than permanent.
-	//
-	// The key is derived only from the table and the item lines, so it is the
-	// SAME key for a guest ordering the same two things tomorrow as it is for a
-	// tool retry two seconds after they ordered them. Without an expiry the guard
-	// silently refuses every repeat order from then on — which is exactly the
-	// kind of quiet data loss that is harder to notice than the double-billing
-	// it was introduced to fix.
 	if createdAt, ok := existing["created_at"].(string); ok {
 		if !aiWithinDedupeWindow(createdAt, time.Now()) {
 			return false, nil
@@ -4285,15 +3625,10 @@ func (h *Handler) dedupeRepeatedAIOrder(c *fiber.Ctx, req *models.CreateOrderReq
 	}
 
 	c.Set("Content-Type", "application/json")
-	// 200, not 201: nothing new was created, and the distinction is what a
-	// well-behaved caller uses to decide whether to retry.
 	return true, c.Status(fiber.StatusOK).Send(cached)
 }
 
 // guardPostConfirmationDuplicateAIOrder blocks an accidental duplicate AI order
-// when the customer already has a recently confirmed/paid/dispatched (or just
-// fulfilled) order with the exact same item IDs and quantities, unless the
-// customer's latest message explicitly asked to repeat or place another order.
 func (h *Handler) guardPostConfirmationDuplicateAIOrder(c *fiber.Ctx, req *models.CreateOrderRequest, scope *middleware.UserScope) (bool, error) {
 	if h.db == nil || req == nil || len(req.Items) == 0 {
 		return false, nil
@@ -4422,9 +3757,6 @@ func (h *Handler) guardPostConfirmationDuplicateAIOrder(c *fiber.Ctx, req *model
 			}
 		}
 
-		// Even when ResolveActiveConversationPhone could not pick a single waiting
-		// chat (e.g. multiple active chats), check the exact owner chat of ord.OrderID
-		// so a genuine "send the same order again" still goes through.
 		if phone == "" {
 			var ownerPhone string
 			_ = h.db.RawDB().QueryRow(`
@@ -4563,12 +3895,6 @@ func orderAgeMinutes(createdAt time.Time, now time.Time) (float64, bool) {
 }
 
 // applyTableAlias folds the agent's `table` field into TableID.
-//
-// The prebuilt agent's CreateOrderRequest is `{ items, table }` — it has no
-// `table_id` field at all, so without this the table number the guest gives is
-// silently discarded and the dine-in bill lands with no table on it. The
-// dedicated TableID wins when both are present, so the POS/frontend contract is
-// untouched.
 func applyTableAlias(req *models.CreateOrderRequest) {
 	if req == nil {
 		return
@@ -4593,7 +3919,6 @@ type updateOrderNotesRequest struct {
 }
 
 // UpdateOrderNotes persists the waitress notepad text attached to an order.
-// Called by the debounced frontend autosave; empty notes are a valid clear.
 func (h *Handler) UpdateOrderNotes(c *fiber.Ctx) error {
 	orderID := c.Params("orderID")
 	if orderID == "" {
@@ -4912,8 +4237,6 @@ func (h *Handler) CommitInventory(c *fiber.Ctx) error {
 }
 
 // FulfillOrder closes an active order whose payment has already been recorded
-// (for example, a prepaid WhatsApp dine-in or walk-in order after staff serve
-// the table or hand it over at the counter) without creating a duplicate transaction.
 func (h *Handler) FulfillOrder(c *fiber.Ctx) error {
 	orderID := strings.TrimSpace(c.Params("orderID"))
 	if orderID == "" {
@@ -5051,7 +4374,6 @@ func venueFromConversationMessage(raw string) (models.WorkspaceID, bool) {
 	if strings.TrimSpace(raw) == "" {
 		return "", false
 	}
-	// Skip full menu messages and formal payment bills that list account names.
 	if strings.Contains(raw, "*UJ RESTAURANT - MENU*") ||
 		strings.Contains(raw, "*UJ KITCHEN AND BAR - ORDER BILL*") ||
 		strings.Contains(raw, "### BAR & GRILL") ||
@@ -5059,8 +4381,6 @@ func venueFromConversationMessage(raw string) (models.WorkspaceID, bool) {
 		strings.Contains(raw, "*Pay:*") {
 		return "", false
 	}
-	// Strip the business brand name so "Welcome to UJ Kitchen and Bar" does not
-	// falsely read as the customer choosing Bar & Grill.
 	scrubbed := strings.ToUpper(raw)
 	for _, brand := range []string{
 		"UJ KITCHEN AND BAR",
@@ -5084,8 +4404,6 @@ func venueFromConversationMessage(raw string) (models.WorkspaceID, bool) {
 		hasBar = hasWord(norm, "BAR") || hasWord(norm, "GRILL") || hasWord(norm, "BARGRILL")
 	}
 
-	// Only accept unambiguous single-side mentions; a question offering both
-	// ("Are you in the Restaurant or at Bar & Grill?") leaves the choice open.
 	if hasRest && !hasBar {
 		return models.WorkspaceRestaurant, true
 	}

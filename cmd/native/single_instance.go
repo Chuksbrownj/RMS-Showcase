@@ -32,7 +32,6 @@ var (
 )
 
 // acquireSingleInstance attempts to acquire the named Windows mutex.
-// Returns a release func, whether the mutex was successfully acquired, and any error.
 func acquireSingleInstance(mutexName string) (func(), bool, error) {
 	name, err := windows.UTF16PtrFromString(mutexName)
 	if err != nil {

@@ -52,28 +52,20 @@ type ConsolidatedDashboard struct {
 		AvgOrder     float64 `json:"avgOrder"`
 		OrderCount   int     `json:"orderCount"`
 	} `json:"barGrill"`
-	// ExclusiveRevenue tracks revenue from EXCLUSIVE items, attributed to originating workspace
 	ExclusiveRevenue struct {
 		Restaurant float64 `json:"restaurant"`
 		BarGrill   float64 `json:"barGrill"`
 		Total      float64 `json:"total"`
 	} `json:"exclusiveRevenue"`
 
-	// ViewScope indicates which workspace the data is scoped to.
-	// Empty string = global/consolidated view.
 	ViewScope models.WorkspaceID `json:"viewScope"`
 
-	// IsGlobalView indicates whether this is a global/consolidated view or workspace-scoped view.
 	IsGlobalView bool `json:"isGlobalView"`
 
-	// OutOfStock indicates the number of inventory items with zero or negative stock within the current scope.
 	OutOfStock int `json:"outOfStock"`
 }
 
 // GetConsolidatedDashboard returns aggregated dashboard data.
-// For Super Admin with global scope: returns data across all workspaces.
-// For Super Admin with workspace scope (after workspace switch): returns data for that workspace only.
-// Only accessible by Super Admin (ADMIN role).
 func (h *Handler) GetConsolidatedDashboard(c *fiber.Ctx) error {
 	// Verify the user is authenticated
 	scope := middleware.GetScope(c)
@@ -83,25 +75,18 @@ func (h *Handler) GetConsolidatedDashboard(c *fiber.Ctx) error {
 		})
 	}
 
-	// Only ADMIN (Super Admin) can access consolidated dashboard
-	// MANAGER role can access workspace-scoped dashboards but not consolidated view
 	if scope.Role != models.RoleAdmin && scope.Role != models.RoleSuperadmin {
 		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
 			"error": "access denied: consolidated dashboard requires Super Admin access",
 		})
 	}
 
-	// Determine the workspace scope to use.
-	// If user has a workspace_id set in JWT (after workspace switch), use it for strict isolation.
-	// Otherwise, use empty string for global/consolidated view.
 	workspaceScope := scope.WorkspaceScope
 	if workspaceScope == "" {
 		// Global scope: fetch all data across workspaces
 		workspaceScope = ""
 	}
 
-	// Fetch orders and transactions with appropriate scope
-	// isKitchen=false because Super Admin is not Kitchen staff
 	orders, err := h.db.ListOrdersScoped(workspaceScope, false)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
@@ -140,8 +125,6 @@ func (h *Handler) GetConsolidatedDashboard(c *fiber.Ctx) error {
 }
 
 // aggregateDashboard computes consolidated metrics from orders and transactions.
-// Revenue attribution is based on order.workspace_id (settlement ownership),
-// NOT on fulfillment lineage (Kitchen does not create a third revenue bucket).
 func (h *Handler) aggregateDashboard(orders []models.MasterOrder, transactions []models.Transaction) *ConsolidatedDashboard {
 	result := &ConsolidatedDashboard{}
 
@@ -179,8 +162,6 @@ func (h *Handler) aggregateDashboard(orders []models.MasterOrder, transactions [
 		}
 	}
 
-	// Aggregate from transactions (payment/settlement data)
-	// Transactions are attributed to the workspace that owns the order
 	for _, tx := range transactions {
 		wsID := tx.WorkspaceID
 		if wsID == "" {
@@ -220,9 +201,6 @@ func (h *Handler) aggregateDashboard(orders []models.MasterOrder, transactions [
 	result.Restaurant.OrderCount = result.Restaurant.Orders
 	result.BarGrill.OrderCount = result.BarGrill.Orders
 
-	// Exclusive revenue is tracked separately but attributed to originating workspace
-	// This is populated from transaction data if available
-	// The Kitchen fulfillment does NOT create a separate revenue bucket
 
 	return result
 }
@@ -246,8 +224,6 @@ func (h *Handler) GetOverrides(c *fiber.Ctx) error {
 	limit := c.QueryInt("limit", 100)
 	offset := c.QueryInt("offset", 0)
 
-	// Workspace scope is empty for SUPERADMIN if they haven't explicitly filtered, 
-	// but middleware.GetScope automatically parses the JWT.
 	workspaceScope := scope.WorkspaceScope
 	
 	// Support specific workspace query if superadmin
@@ -397,7 +373,6 @@ func (h *Handler) GetCurrentShiftState(c *fiber.Ctx) error {
 }
 
 // SetOpeningFloat sets the opening float for the workspace register shift.
-// Both Super Admin and Cash Handlers can set the float for that shift for the day.
 func (h *Handler) SetOpeningFloat(c *fiber.Ctx) error {
 	var req struct {
 		WorkspaceID  string  `json:"workspace_id"`

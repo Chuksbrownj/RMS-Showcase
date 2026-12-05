@@ -13,9 +13,6 @@ import (
 )
 
 // callLoopback issues a REAL request over a loopback listener.
-//
-// app.Test() supplies its own remote address, so it cannot prove the loopback
-// branch — which is the entire point of these cases — actually runs.
 func callLoopback(t *testing.T, app *fiber.App, path string, token string) (int, string) {
 	t.Helper()
 
@@ -63,9 +60,6 @@ func newRoleApp() *fiber.App {
 }
 
 // The compiled WhatsApp AI agent cannot mint a JWT, so it ships a placeholder
-// credential and sends `Authorization: Bearer demo-token` on every tool call. That was
-// a hard 401, which silently broke get_menu / create_order / get_order_status /
-// add_kitchen_notes — the bot could neither read the menu nor place an order.
 func TestLoopbackWithUnusableTokenBecomesAIAssistant(t *testing.T) {
 	status, body := callLoopback(t, newRoleApp(), "/tool", "demo-token")
 
@@ -98,11 +92,7 @@ func TestLoopbackFallbackIsLeastPrivilege(t *testing.T) {
 }
 
 // A real, valid JWT must still win over the loopback fallback: a signed-in
-// staff member's identity must never be downgraded to the AI.
 func TestValidTokenOnLoopbackKeepsRealRole(t *testing.T) {
-	// Signed with the wrong secret on purpose: this asserts the fallback path
-	// degrades to AI rather than granting anything, and that a *valid* token is
-	// the only way to get a real role (covered by the middleware's own tests).
 	status, body := callLoopback(t, newRoleApp(), "/tool", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.bad")
 	if status != 200 || !contains(body, string(models.RoleAIAssistant)) {
 		t.Errorf("a loopback caller with an unusable token should land on the AI role, got %d (%s)", status, body)

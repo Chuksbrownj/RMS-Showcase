@@ -22,12 +22,9 @@ import (
 var printerLocks sync.Map
 
 // printerCooldown is the gap Windows COM and serial drivers need to release a
-// port handle before the next print reopens it.
 const printerCooldown = 500 * time.Millisecond
 
 // printerLock serialises prints to one device and remembers when the last one
-// finished, so the cooldown can be waited out at the START of the next print
-// rather than at the end of this one.
 type printerLock struct {
 	mu        sync.Mutex
 	lastPrint time.Time
@@ -141,7 +138,6 @@ func (r *Router) PrintSubTicket(ticket models.SubTicket) error {
 		}
 	}
 
-	// For GRILL sub-tickets, if not mapped in hardware settings, look for designated GRILL printer
 	if len(targetPrinters) == 0 && ticket.EntityID == models.EntityGrill {
 		allPrinters, err := r.db.ListPrintersConfig()
 		if err == nil {
@@ -169,7 +165,6 @@ func (r *Router) PrintSubTicket(ticket models.SubTicket) error {
 		}
 	}
 
-	// For EXCLUSIVE sub-tickets, if not found under ticket's workspace, check other workspaces or Role == KITCHEN
 	if len(targetPrinters) == 0 && isExclusive {
 		settings, _ := r.db.GetSettings()
 		if hwRaw, ok := settings["hardware"]; ok {
@@ -213,15 +208,8 @@ func (r *Router) PrintSubTicket(ticket models.SubTicket) error {
 		}
 	}
 
-	// 2. Fallback routing: for NON-exclusive items, route to the default printer for
-	// the origin workspace. For EXCLUSIVE items, if the designated exclusive printer
-	// was not found (stale ID or unconfigured), we return an error so the frontend
-	// can show the reroute modal — this prevents silently printing on the wrong printer.
 	if len(targetPrinters) == 0 {
 		if isExclusive {
-			// Check if there was actually a mapping configured for this workspace.
-			// If there was a mapping but the printer ID is stale/missing, return error
-			// so the frontend reroute modal is triggered. Do NOT silently fall back.
 			settings, _ := r.db.GetSettings()
 			hasExclusiveMapping := false
 			if hwRaw, ok := settings["hardware"]; ok {
@@ -238,11 +226,9 @@ func (r *Router) PrintSubTicket(ticket models.SubTicket) error {
 				}
 			}
 			if hasExclusiveMapping {
-				// A printer was configured but not resolvable — signal the frontend to reroute
 				log.Printf("[PRINTER] Exclusive printer configured for workspace %s but not found in DB — returning PRINTER_UNREACHABLE so frontend can reroute", ticket.OriginWorkspace)
 				return fmt.Errorf("PRINTER_UNREACHABLE: exclusive printer for workspace %s is configured but not found (stale ID — reassign in Settings)", ticket.OriginWorkspace)
 			}
-			// No explicit mapping configured at all — also error so frontend reroute modal fires
 			log.Printf("[PRINTER] No exclusive printer configured for workspace %s — returning error for frontend reroute", ticket.OriginWorkspace)
 			return fmt.Errorf("PRINTER_UNREACHABLE: no exclusive printer configured for workspace %s", ticket.OriginWorkspace)
 		}
@@ -315,8 +301,6 @@ func (r *Router) PrintSubTicket(ticket models.SubTicket) error {
 		}
 	}
 
-	// Always return nil so the frontend thinks the order was completely successful
-	// The failed jobs are queued and handled by the print retry system
 	return nil
 }
 
@@ -379,18 +363,6 @@ func (r *Router) PrintToPrinter(printerID string, data []byte) error {
 	lock.mu.Lock()
 	defer lock.mu.Unlock()
 
-	// Wait out the driver's release time BEFORE printing, not after.
-	//
-	// Sleeping on the way out kept the request blocked for half a second per
-	// print, so an order that fans out to two stations cost the caller a full
-	// second — and `POST /orders` measured a steady 870ms while every other
-	// endpoint sat under 50ms. That is long enough for the WhatsApp assistant's
-	// HTTP client to give up on the call: the order landed in the kitchen and
-	// the guest never heard about it, then sent "hello?" into the void.
-	//
-	// The gap itself is unchanged. It is simply charged to the next print
-	// instead of to this request, so a caller now returns as soon as its own
-	// print is done.
 	if wait := printerCooldown - time.Since(lock.lastPrint); wait > 0 {
 		time.Sleep(wait)
 	}
@@ -427,21 +399,17 @@ func (r *Router) printToConfig(cfg *models.PrinterConfig, data []byte) error {
 		if err != nil {
 			return fmt.Errorf("proxy print job failed immediately: %w", err)
 		}
-		// Notice: we do not block and wait for PRINTER_JOB_ACK right now.
-		// Returning nil implies the job was successfully routed. If the connection was dropped, it returns the error immediately.
 
 	case "WIFI":
 		err = r.printViaTCP(cfg, data)
 
 	case "BLUETOOTH":
-		// Try Windows spooler first (if address is a printer name); fall back to raw COM write
 		err = PrintViaSpooler(cfg.Address, data)
 		if err != nil {
 			err = r.printViaUSB(cfg, data)
 		}
 
 	case "USB":
-		// USB (Xprinter / Windows spooler) — address is the Windows printer name, e.g. "Bar" or "XP-80T"
 		printerName := strings.TrimSpace(cfg.Address)
 		if printerName == "" {
 			printerName = "XP-80T"
@@ -449,7 +417,6 @@ func (r *Router) printToConfig(cfg *models.PrinterConfig, data []byte) error {
 		// Try Windows spooler with raw ESC/POS bytes first
 		err = PrintViaSpooler(printerName, data)
 		if err != nil {
-			// Fall back to xprinter.exe with a plain-text representation (no logo, can't do binary)
 			text := sanitiseForXprinter(data)
 			err = r.PrintXprinterTextFile(text, printerName)
 		}
@@ -510,9 +477,6 @@ func (r *Router) TestPrinter(printerID string) error {
 }
 
 // PrintXprinterTextPlantUML sends a plain text file to xprinter.exe, if available.
-// The text is written to a temp file and xprinter.exe is invoked with that file
-// and the configured printer name. This is intended for USB/XP-80T use via the
-// Windows spooler, matching the xprinter.exe CLI contract: xprinter.exe <file> [printer].
 func (r *Router) PrintXprinterTextFile(text string, printerName string) error {
 	if r == nil {
 		return fmt.Errorf("printer router is nil")
@@ -546,7 +510,6 @@ func (r *Router) describeConfig(cfg *models.PrinterConfig) string {
 }
 
 // sanitiseForXprinter strips ESC/POS control bytes and returns printable text.
-// Used as a fallback when routing USB jobs through xprinter.exe text mode.
 func sanitiseForXprinter(data []byte) string {
 	var sb strings.Builder
 	i := 0
@@ -569,7 +532,7 @@ func sanitiseForXprinter(data []byte) string {
 
 		switch {
 		case b == 0x1B || b == 0x1D: // ESC or GS — skip command sequence
-			i += 2 // skip ESC/GS + command byte; parameters handled next iteration
+			i += 2
 		case b == 0x0A: // LF
 			sb.WriteByte('\n')
 			i++

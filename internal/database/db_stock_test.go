@@ -56,7 +56,6 @@ func TestDeductInventoryBatch_AtomicRollback(t *testing.T) {
 	insertStockItem(t, db, "t_stock_a", 5)
 	insertStockItem(t, db, "t_stock_b", 1)
 
-	// Second line cannot be covered — the whole batch must roll back so item A is untouched.
 	err := db.DeductInventoryBatch([]StockDeduction{
 		{ItemID: "t_stock_a", Quantity: 2},
 		{ItemID: "t_stock_b", Quantity: 2},
@@ -75,7 +74,6 @@ func TestDeductInventoryBatch_AtomicRollback(t *testing.T) {
 		t.Errorf("item B changed after rolled-back batch: got %.0f, want 1", got)
 	}
 
-	// A fully-covered batch succeeds and deducts exactly the requested amounts.
 	if err := db.DeductInventoryBatch([]StockDeduction{
 		{ItemID: "t_stock_a", Quantity: 3},
 		{ItemID: "t_stock_b", Quantity: 1},
@@ -178,8 +176,6 @@ func TestPersistOrderWithDeductions_RollbackOnPersistFailure(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected *sqliteDB, got %T", db)
 	}
-	// Force the orders INSERT to abort so we can prove the stock deduction that
-	// happened earlier in the same transaction is rolled back with it.
 	if _, err := sqlite.db.Exec(`
 		CREATE TRIGGER force_persist_failure BEFORE INSERT ON orders
 		BEGIN SELECT RAISE(ABORT, 'simulated persist failure'); END`); err != nil {
@@ -189,8 +185,6 @@ func TestPersistOrderWithDeductions_RollbackOnPersistFailure(t *testing.T) {
 		_, _ = sqlite.db.Exec(`DROP TRIGGER IF EXISTS force_persist_failure`)
 	})
 
-	// This call must fail at the order INSERT step — after the deduction — and the
-	// whole transaction must roll back so neither the stock nor the order row changes.
 	err := db.PersistOrderWithDeductions(order, []StockDeduction{{ItemID: "t_atomic_a", Quantity: 2}})
 	if err == nil {
 		t.Fatal("expected persist failure, got nil")

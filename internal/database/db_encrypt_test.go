@@ -106,15 +106,12 @@ func TestEncryptDecrypt_EmptyFile(t *testing.T) {
 	src := tempFile(t, dir, []byte{})
 	enc := filepath.Join(dir, "encrypted.db")
 
-	// Empty file is < minSize, but encryptFile should still produce output.
-	// decryptFile will fail on the empty ciphertext, which is expected.
 	if err := encryptFile(src, enc, "pass"); err != nil {
 		t.Fatalf("encryptFile on empty: %v", err)
 	}
 
 	dec := filepath.Join(dir, "decrypted.db")
 	err := decryptFile(enc, dec, "pass")
-	// Empty plaintext → empty ciphertext → GCM still works, so this should roundtrip.
 	if err != nil {
 		// GCM with empty plaintext is valid; if it fails, verify it's expected.
 		t.Logf("decryptFile on empty encryption: %v (acceptable)", err)
@@ -221,7 +218,6 @@ func TestPrepareDatabase_NewFileWithPassphrase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prepareDatabase: %v", err)
 	}
-	// Don't defer cleanup — simulate SQLite writing the file, then call cleanup.
 	if openPath != dbPath {
 		t.Fatalf("for new file, openPath should be dbPath, got %s", openPath)
 	}
@@ -313,8 +309,6 @@ func TestPrepareDatabase_WrongPassphraseOnExisting(t *testing.T) {
 }
 
 func TestGetDBDir(t *testing.T) {
-	// filepath.Dir normalises separators per-OS, so we use filepath.Dir
-	// to derive expected values too.
 	tests := []struct {
 		input string
 	}{

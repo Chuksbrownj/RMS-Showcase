@@ -21,16 +21,9 @@ import (
 var recentTableGuidance sync.Map
 
 // ConfirmWindow is how long a customer's unanswered message stays eligible for
-// order attribution.
-//
-// A WhatsApp order carries no phone number, so the only link between a chat and
-// an order is which conversation was mid-exchange when the order landed. That
-// window has to be short, or an order placed now would be attributed to whoever
-// messaged this morning.
 const ConfirmWindow = 5 * time.Minute
 
 // Delivery describes what happened when the server delivered an order
-// confirmation on the agent's behalf.
 type Delivery struct {
 	Delivered bool
 	Phone     string
@@ -38,17 +31,6 @@ type Delivery struct {
 }
 
 // DeliverOrderConfirmation sends the confirmation to the guest directly.
-//
-// Why the server does this at all: the assistant's confirmation reaches the
-// customer only if the agent binary forwards it. Observed repeatedly — the order
-// lands in the POS, the agent never posts /ai/outgoing, and the guest is told
-// nothing at all while their food is being cooked. The confirmation is already
-// written, formatted and correct; the last mile should not depend on a compiled
-// agent having an unbroken day.
-//
-// Attribution is deliberately conservative. If the guest cannot be identified
-// with certainty, nothing is sent: telling a stranger their order number and
-// bill is worse than a silence we can see in the log.
 var reTableDigits = regexp.MustCompile(`(?i)(?:\btable\s*(?:no\.?\s*|#)?|\btbl_[a-z_]*|#)(\d+)\b`)
 
 func normalizePhoneLastDigits(raw string) string {
@@ -66,8 +48,6 @@ func normalizePhoneLastDigits(raw string) string {
 }
 
 // canonicalPhoneSet returns all known phone/LID/JID keys that refer to the same
-// customer conversation so ownership checks treat aliases of one user as equal
-// while blocking cross-customer contamination.
 func canonicalPhoneSet(db database.DB, rawPhone string) map[string]bool {
 	set := map[string]bool{}
 	norm := normalizeAIPhone(rawPhone)
@@ -102,7 +82,6 @@ func canonicalPhoneSet(db database.DB, rawPhone string) map[string]bool {
 }
 
 // SameConversationPhone reports whether two phone/LID identifiers belong to the
-// same WhatsApp customer conversation.
 func SameConversationPhone(db database.DB, phoneA, phoneB string) bool {
 	na := normalizeAIPhone(phoneA)
 	nb := normalizeAIPhone(phoneB)
@@ -123,8 +102,6 @@ func SameConversationPhone(db database.DB, phoneA, phoneB string) bool {
 }
 
 // LookupOrderOwnerPhone returns the canonical conversation phone that already
-// owns orderID, preferring ai_conversation_orders (earliest binding) and falling
-// back to ai_conversations pointers.
 func LookupOrderOwnerPhone(db database.DB, orderID string) string {
 	orderID = strings.TrimSpace(orderID)
 	if db == nil || orderID == "" {
@@ -151,7 +128,6 @@ func LookupOrderOwnerPhone(db database.DB, orderID string) string {
 }
 
 // IsOrderOwnedByAnotherPhone returns true (and the owning phone) if orderID is
-// already linked to a different customer conversation than phone.
 func IsOrderOwnedByAnotherPhone(db database.DB, orderID, phone string) (bool, string) {
 	orderID = strings.TrimSpace(orderID)
 	if db == nil || orderID == "" {
@@ -206,7 +182,6 @@ func IsOrderOwnedByAnotherPhone(db database.DB, orderID, phone string) (bool, st
 }
 
 // HasAnyRecentConversation reports whether any non-group WhatsApp guest chatted
-// within the last 10 minutes.
 func HasAnyRecentConversation(db database.DB) bool {
 	if db == nil {
 		return false
@@ -269,9 +244,6 @@ func extractMeaningfulTokens(raw string, minLen int) []string {
 }
 
 // resolveGuestByOrderClues scores recently active non-group guests against
-// order-specific clues (delivery phone/name/street/landmark, dine-in table,
-// venue, and item keywords) and ONLY returns a phone when a single customer
-// uniquely wins without tying.
 func resolveGuestByOrderClues(db database.DB, tableLabel, workspaceID string, items []models.OrderItem) (string, string) {
 	if db == nil {
 		return "", "no db"
@@ -476,7 +448,6 @@ func LinkStagedOrderToGuest(db database.DB, orderID string) string {
 	}
 	orderID = strings.TrimSpace(orderID)
 
-	// If this order already belongs to a conversation, never re-link or steal it.
 	if existingOwner := LookupOrderOwnerPhone(db, orderID); existingOwner != "" {
 		return existingOwner
 	}
@@ -537,8 +508,6 @@ func LinkStagedOrderToGuest(db database.DB, orderID string) string {
 }
 
 // EnsureStagedOrderLinked guarantees that an AI_STAGED order is linked to its
-// owning guest conversation as staged_order_id with an active staging state so
-// the staff payment confirmation modal is always visible in the AI Assistant UI.
 func EnsureStagedOrderLinked(db database.DB, orderID string, billChanged bool) string {
 	if db == nil || strings.TrimSpace(orderID) == "" {
 		return ""
@@ -599,9 +568,6 @@ func EnsureStagedOrderLinked(db database.DB, orderID string, billChanged bool) s
 }
 
 // resolveRecentSingleGuestFallback finds the guest conversation when only one
-// non-group customer conversation has been active within the last 2 minutes,
-// covering the case where the AI agent emitted an intermediate message right
-// before calling create_order.
 func resolveRecentSingleGuestFallback(db database.DB) (string, string) {
 	cutoff := time.Now().Add(-2 * time.Minute).Unix()
 	rows, err := db.RawDB().Query(`
@@ -633,7 +599,6 @@ func resolveRecentSingleGuestFallback(db database.DB) (string, string) {
 }
 
 // ResolveActiveConversationPhone returns the active customer conversation
-// phone ONLY when unambiguous (never guesses across multiple concurrent chats).
 func ResolveActiveConversationPhone(db database.DB) string {
 	if db == nil {
 		return ""
@@ -647,8 +612,6 @@ func ResolveActiveConversationPhone(db database.DB) string {
 }
 
 // ResolveActiveConversationPhoneForOrder identifies the active guest using
-// order-specific hints (table/delivery details and requested items) before
-// falling back to single-guest resolution. Refuses to guess if concurrent chats tie.
 func ResolveActiveConversationPhoneForOrder(db database.DB, tableHint string, reqItems []models.OrderItemRequest) string {
 	if db == nil {
 		return ""
@@ -713,11 +676,6 @@ func DeliverOrderConfirmation(db database.DB, orderID, confirmation string) Deli
 }
 
 // DeliverTableGuidance notifies the active waiting customer when the table number
-// they entered does not exist in the requested venue, listing the valid table
-// numbers and suggesting they check around their table for the right number.
-// Because the prebuilt Rust agent's HTTP client drops 400 response bodies, sending
-// this directly (and arming same-turn deduplication) prevents the AI from blaming
-// a "system error" or retrying the bad table number.
 func DeliverTableGuidance(db database.DB, requestedTable, venueName, validTables string) Delivery {
 	if db == nil {
 		return Delivery{Reason: "no db"}
@@ -814,7 +772,6 @@ func ResolveGuestForOrder(db database.DB) (string, string) {
 }
 
 // sendViaBridge pushes text to WhatsApp through the local bridge, and records
-// the transcript entry so the dashboard shows what the guest was told.
 func sendViaBridge(db database.DB, phone, text string) error {
 	return sendViaBridgeOpts(db, phone, text, false, "")
 }
@@ -889,8 +846,6 @@ func sendViaBridgeOpts(db database.DB, phone, text string, dedupeAiTurn bool, or
 		msgID = fmt.Sprintf("msg_%s_%d", phone, time.Now().UnixNano())
 	}
 
-	// ALWAYS record into ai_messages and update conversation preview so the dashboard transcript
-	// and guest view displays what was generated/sent without delay, even if the bridge is offline.
 	if _, insErr := db.RawDB().Exec(`
 		INSERT OR IGNORE INTO ai_messages (id, phone, is_from_me, text, timestamp, msg_key_json, source_role)
 		VALUES (?, ?, 1, ?, unixepoch(), ?, 'ai')`, msgID, phone, text, msgKeyJSON); insErr != nil {

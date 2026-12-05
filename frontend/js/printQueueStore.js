@@ -63,9 +63,6 @@ class PrintQueueStore {
     }
   }
 
-  /**
-   * Clear all queued print jobs (called on wipe).
-   */
   clearWorkspace(workspaceId) {
     this.jobs = [];
     this.notify();

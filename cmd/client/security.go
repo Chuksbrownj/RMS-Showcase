@@ -21,10 +21,6 @@ const (
 )
 
 // localAccess protects the loopback-only UI server and pole-display daemon.
-// The token is generated once per client launch and is never written to disk
-// or logs. It is delivered to the WebView as an HttpOnly, SameSite=Strict
-// cookie, so ordinary same-origin requests and WebSocket handshakes carry it
-// automatically without exposing it to the application JavaScript.
 type localAccess struct {
 	token string
 	port  atomic.Int32
@@ -86,8 +82,6 @@ func (a *localAccess) authorized(r *http.Request) bool {
 }
 
 // authorizedDisplay is used by the pole-display daemon. The display is served
-// from a different loopback port, so the browser classifies its requests as
-// same-site rather than same-origin. It still requires the per-launch token.
 func (a *localAccess) authorizedDisplay(r *http.Request) bool {
 	return a.authorizedWithSite(r, true)
 }
@@ -124,8 +118,6 @@ func (a *localAccess) authorizedWithSite(r *http.Request, allowSameSite bool) bo
 
 	got := a.tokenFromRequest(r)
 	if got == "" && allowSameSite {
-		// Explicit support for a local diagnostic call. Normal browser traffic
-		// uses the HttpOnly cookie.
 		got = strings.TrimSpace(r.URL.Query().Get("token"))
 	}
 	return subtle.ConstantTimeCompare([]byte(got), []byte(a.token)) == 1
@@ -227,8 +219,6 @@ func isLoopbackRemoteAddr(remoteAddr string) bool {
 }
 
 // stripLocalAuthHeaders prevents the per-launch loopback token from being
-// forwarded to the Main Station. Other cookies (for example a server-side
-// session cookie) are preserved.
 func stripLocalAuthHeaders(headers http.Header) {
 	if headers == nil {
 		return

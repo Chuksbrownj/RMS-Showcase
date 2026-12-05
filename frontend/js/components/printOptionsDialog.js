@@ -1,6 +1,4 @@
-/**
- * printOptionsDialog.js — Decoupled Print Options Modal for Phase 3
- */
+// printOptionsDialog.js — Decoupled Print Options Modal for Phase 3
 
 import { printReceipt, resolveReceiptExtraCharges } from '../receiptPrinter.js';
 import { transactionStore } from '../transactionStore.js';
@@ -127,7 +125,7 @@ class PrintOptionsDialog {
       const printPayload = {
         orderId: tx.orderId,
         payerLabel: tx.payerLabel,
-        items: tx.items, // Depending on if items are split, or if the whole item list is printed. (Requirements say "Custom Bill Splitting & Flexible Receipt Printing")
+        items: tx.items,
         subtotal: tx.subtotal,
         tax: tx.tax,
         extraCharges: tx.extraCharges || this.orderData.extraCharges || [],

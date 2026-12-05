@@ -20,8 +20,6 @@ var (
 )
 
 // CurrentURL returns the live Quick Tunnel URL discovered by the supervisor.
-// Settings and the LAN discovery beacon use this so they never serve a stale URL
-// left behind by a previous process.
 func CurrentURL() string {
 	runtimeMu.RLock()
 	defer runtimeMu.RUnlock()
@@ -103,8 +101,6 @@ func (s *Supervisor) runLoop() {
 		}
 
 		cmd := exec.Command(exePath, args...)
-		// CREATE_NO_WINDOW as well as HideWindow: the tunnel is a console-subsystem
-		// binary and would otherwise get its own console window on screen.
 		cmd.SysProcAttr = hiddenSysProcAttr()
 
 		stderr, err := cmd.StderrPipe()
@@ -149,8 +145,6 @@ func (s *Supervisor) runLoop() {
 		s.mu.Unlock()
 		setRuntimeURL("")
 		if wasActive {
-			// It had established a working tunnel before exiting, so this is a
-			// fresh outage rather than a repeated start failure. Retry fast.
 			backoff = 2 * time.Second
 		}
 

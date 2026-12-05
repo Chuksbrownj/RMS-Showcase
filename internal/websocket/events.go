@@ -53,12 +53,6 @@ func (h *Hub) BroadcastCFDCartUpdate(tableID string, payload interface{}) {
 		if c.Type != ClientCFD && c.Type != ClientTablet && c.Type != ClientDashboard {
 			return false
 		}
-		// Cart ownership comes before every workspace/table rule. A hardware pole
-		// display is not a shared screen: it is wired to ONE register (rms-client
-		// declares ?terminal_id=), so it must only ever show that register's cart.
-		// Otherwise a colleague's tablet in the same workspace keeps overwriting
-		// the amount the customer reads. Browser CFDs declare no terminal_id and
-		// keep the shared-display behaviour below.
 		if c.Type == ClientCFD && c.TerminalID != "" {
 			return payloadTerminalIDOfPayload(payload) == c.TerminalID
 		}
@@ -69,12 +63,6 @@ func (h *Hub) BroadcastCFDCartUpdate(tableID string, payload interface{}) {
 		if !c.Workspace.CanAccessWorkspace(c.Workspace.WorkspaceID) && c.Workspace.WorkspaceID == "" {
 			return false
 		}
-		// A customer display shows the whole workspace, so it must receive carts
-		// from EVERY table — that is the point of a shared display when several
-		// servers are collecting orders at once. It stays workspace-scoped: the
-		// Restaurant/Bar-Grill check above rejects the wrong workspace, and the
-		// client separates carts per session. Tablet/dashboard clients keep their
-		// tighter table affinity.
 		if c.Type == ClientCFD {
 			wsID := c.Workspace.WorkspaceID
 			if wsID == "" || c.Workspace.IsGlobal {
@@ -91,7 +79,6 @@ func (h *Hub) BroadcastKDSNewSubticket(entityID models.EntityID, payload interfa
 		if c.Type != ClientKDS && c.Type != ClientDashboard {
 			return false
 		}
-		// KDS only sees tickets for their specific entity (e.g. BAR sees BAR, GRILL sees GRILL), or all if no entity is set.
 		if c.Type == ClientKDS {
 			return c.EntityID == entityID || c.EntityID == ""
 		}
@@ -99,9 +86,6 @@ func (h *Hub) BroadcastKDSNewSubticket(entityID models.EntityID, payload interfa
 		if wsCtx := c.Workspace; wsCtx != nil && wsCtx.IsKitchen {
 			return true
 		}
-		// Dashboard clients see subtickets that belong to their workspace (or global).
-		// The kitchen serves every workspace, so kitchen sub-tickets are always
-		// delivered regardless of which workspace this terminal is scoped to.
 		if wsCtx := c.Workspace; wsCtx != nil {
 			if wsCtx.IsGlobal || wsCtx.IsKitchen {
 				return true
@@ -136,13 +120,11 @@ func (h *Hub) BroadcastOrderStatusChanged(payload interface{}) {
 
 func (h *Hub) BroadcastInventoryUpdated(payload interface{}) {
 	h.dispatchEvent(EventInventoryUpdated, payload, func(c *Client) bool {
-		return true // Broadcast to all connected clients (Native, Smart Client, Tablets, CFD, KDS)
+		return true
 	})
 }
 
 func (h *Hub) BroadcastNotification(notification models.Notification, requiredRole string) {
-	// Task 3: Bell notifications should ONLY be for orders in a workspace.
-	// Other notifications (e.g. staff activities) belong in audit logs.
 	if strings.ToLower(strings.TrimSpace(notification.Type)) != "order" {
 		return
 	}
@@ -163,18 +145,14 @@ func (h *Hub) BroadcastNotification(notification models.Notification, requiredRo
 
 	for client := range h.clients {
 		if client.Workspace == nil {
-			continue // Unauthenticated clients shouldn't receive generic notifications
+			continue
 		}
 
-		// Filter by Workspace.
-		// Strict isolation: a notification reaches a workspace-scoped client only
-		// when it carries that exact workspace. Bar & Grill shouldn't see notification
-		// from Restaurant.
 		targetWS := strings.ToUpper(strings.TrimSpace(notification.WorkspaceID))
 		clientWS := strings.ToUpper(strings.TrimSpace(string(client.Workspace.WorkspaceID)))
 
 		if clientWS != "" && targetWS != "" && clientWS != targetWS {
-			continue // Workspace mismatch: Bar & Grill never sees Restaurant notifications
+			continue
 		}
 
 		if !client.Workspace.IsGlobal {
@@ -200,17 +178,12 @@ func (h *Hub) BroadcastNotification(notification models.Notification, requiredRo
 }
 
 // BroadcastSettingsUpdated sends a settings update to clients that should see it.
-// For global settings (workspace_scope == ""), all admins/managers/tablets receive it.
-// For workspace-scoped settings, only the matching workspace clients receive it.
 func (h *Hub) BroadcastSettingsUpdated(payload interface{}) {
 	h.dispatchEvent(EventSettingsUpdated, payload, func(c *Client) bool {
 		if wsCtx := c.Workspace; wsCtx != nil {
 			if wsCtx.IsGlobal {
 				return true // Global admins always get settings updates
 			}
-			// Check the workspace_scope field injected by the settings handler.
-			// If it's empty, this is a global settings update → send to all.
-			// If it's non-empty, only send to the matching workspace clients.
 			scopeWS := settingsWorkspaceOfPayload(payload)
 			if scopeWS == "" {
 				// Global settings change — all workspace clients should update
@@ -293,9 +266,6 @@ func (h *Hub) BroadcastOrderUpdated(orderID string, eventSuffix string) {
 			if wsCtx.IsGlobal {
 				return true
 			}
-			// Workspace-scoped clients: BroadcastOrderUpdated carries no workspace payload,
-			// so we cannot confirm a match — exclude to prevent cross-workspace leakage.
-			// The client will get a more specific update via BroadcastOrderCreated/BroadcastSubTicketUpdated.
 			return false
 		}
 		return c.Type == ClientTablet || c.Type == ClientDashboard || c.Type == ClientCFD || c.Type == ClientKDS
@@ -330,7 +300,6 @@ func (h *Hub) HandleClientMessage(c *Client, raw []byte) {
 			ts = time.Now().UnixMilli()
 		}
 
-		// Reply directly to the sender with round-trip timestamp for latency calculation
 		pongMsg, err := json.Marshal(map[string]interface{}{
 			"type": "__pong",
 			"timestamp": ts,
@@ -537,9 +506,6 @@ func orderWorkspaceOfPayload(payload interface{}) models.WorkspaceID {
 }
 
 // payloadWorkspaceOfPayload resolves the originating workspace of a CFD cart
-// broadcast. The frontend tags cart payloads with `workspace`; older clients used
-// `workspace_id`, so both are accepted. An untagged payload is treated as
-// unscoped ("") and reaches every display.
 func payloadWorkspaceOfPayload(payload interface{}) models.WorkspaceID {
 	if m, ok := payload.(map[string]interface{}); ok {
 		for _, key := range []string{"workspace", "workspace_id"} {
@@ -552,8 +518,6 @@ func payloadWorkspaceOfPayload(payload interface{}) models.WorkspaceID {
 }
 
 // payloadTerminalIDOfPayload resolves the POS terminal that owns a cart
-// broadcast. The frontend tags cart payloads with `terminalId` (and mirrors it
-// as `terminal_id`); both spellings are accepted.
 func payloadTerminalIDOfPayload(payload interface{}) string {
 	if m, ok := payload.(map[string]interface{}); ok {
 		for _, key := range []string{"terminalId", "terminal_id"} {
@@ -745,7 +709,7 @@ func (h *Hub) BroadcastForceLogout(userID string, reason string) {
 
 func (h *Hub) BroadcastShiftFloatUpdated(payload interface{}) {
 	h.dispatchEvent(EventShiftFloatUpdated, payload, func(c *Client) bool {
-		return true // Broadcast to all connected clients (Native, Smart Client, Tablets)
+		return true
 	})
 }
 

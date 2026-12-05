@@ -118,7 +118,6 @@ func main() {
 	targetURL := serverURL + "/?fresh=1#/cfd"
 	log.Println("[RMS Client] Launching Thin Client connecting to:", targetURL)
 
-	// Since this is a thin client, we just launch the browser and wait for it to exit
 	launchBrowser(targetURL)
 	
 	// Wait a moment for cleanup

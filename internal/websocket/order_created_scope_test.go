@@ -9,10 +9,6 @@ import (
 )
 
 // Restaurant and Bar & Grill are separate venues-in-one. An ORDER_CREATED event
-// is what makes a bill taken over WhatsApp appear on the right terminal without
-// a refresh, so if it is scoped wrongly one of two things breaks: Bar & Grill
-// bills surface in Restaurant's Active Dine-in Bills, or no terminal sees its
-// own bill at all. Neither is detectable without a live guest.
 
 func tabletClient(ws string, global bool) *Client {
 	return &Client{
@@ -72,7 +68,6 @@ func TestBroadcastOrderCreatedIsWorkspaceScoped(t *testing.T) {
 }
 
 // The kitchen has to hear about every new order regardless of side of the
-// house, or food never gets made for it.
 func TestBroadcastOrderCreatedReachesTheKitchen(t *testing.T) {
 	hub := NewHub()
 	go hub.Run()

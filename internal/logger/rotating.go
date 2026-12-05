@@ -9,7 +9,6 @@ import (
 )
 
 // RotatingLogWriter is a thread-safe io.WriteCloser that automatically
-// rotates log files when they reach maxSize bytes, keeping up to maxBackups archives.
 type RotatingLogWriter struct {
 	mu         sync.Mutex
 	filePath   string
@@ -20,7 +19,6 @@ type RotatingLogWriter struct {
 }
 
 // NewRotatingLogWriter creates or opens a rotating log file.
-// If the existing file already exceeds maxSize, it rotates immediately.
 func NewRotatingLogWriter(filePath string, maxSize int64, maxBackups int) (*RotatingLogWriter, error) {
 	if maxSize <= 0 {
 		maxSize = 10 * 1024 * 1024 // Default 10MB
@@ -104,8 +102,6 @@ func (w *RotatingLogWriter) rotate() error {
 		firstBackup := fmt.Sprintf("%s.1", w.filePath)
 		_ = os.Remove(firstBackup)
 		if err := os.Rename(w.filePath, firstBackup); err != nil {
-			// Windows fallback: if file is held open by another process/handle,
-			// copy contents to .1 and truncate active file to 0 bytes.
 			if srcF, oErr := os.Open(w.filePath); oErr == nil {
 				if dstF, cErr := os.OpenFile(firstBackup, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0666); cErr == nil {
 					_, _ = io.Copy(dstF, srcF)

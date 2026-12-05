@@ -18,9 +18,6 @@ func hiddenSysProcAttr() *syscall.SysProcAttr {
 }
 
 // winJob is a Windows Job Object configured with KILL_ON_JOB_CLOSE. Any child
-// process attached to it is automatically terminated when server.exe exits —
-// even on a hard kill — so an orphaned uj-peer-tunneling.exe can never hold
-// the tunnel ports hostage after an abnormal shutdown.
 type winJob struct {
 	job windows.Handle
 }
@@ -56,7 +53,6 @@ func newWinJob(parent *log.Logger) *winJob {
 }
 
 // assign attaches a spawned child process to the job. It opens the process by
-// PID because os.Process does not expose its handle portably.
 func (j *winJob) assign(pid int) error {
 	if j == nil || j.job == 0 || pid <= 0 {
 		return nil
@@ -74,7 +70,6 @@ func (j *winJob) assign(pid int) error {
 }
 
 // close destroys the job. With KILL_ON_JOB_CLOSE set, closing the handle
-// terminates every remaining attached process.
 func (j *winJob) close() {
 	if j != nil && j.job != 0 {
 		_ = windows.CloseHandle(j.job)

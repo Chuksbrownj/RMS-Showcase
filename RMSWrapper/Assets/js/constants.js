@@ -1,6 +1,4 @@
-/**
- * constants.js — Application-wide Constants
- */
+// constants.js — Application-wide Constants
 
 export const CURRENCY_OPTIONS = [
   { symbol: '$', code: 'USD', name: 'US Dollar', label: '$ (USD - US Dollar)' },

@@ -30,7 +30,6 @@ func decodeNotification(t *testing.T, raw []byte) models.Notification {
 }
 
 // Restaurant and Bar & Grill are separate venues-in-one: a clock-in or order
-// alert from one must never surface in the other's notification bell.
 func TestBroadcastNotificationIsWorkspaceScoped(t *testing.T) {
 	hub := NewHub()
 	go hub.Run()
@@ -74,8 +73,6 @@ func TestBroadcastNotificationUnscopedGoesToGlobalOnly(t *testing.T) {
 	hub.register <- restaurant
 	time.Sleep(10 * time.Millisecond)
 
-	// A notification with no workspace cannot be attributed to one workspace,
-	// so it belongs to the whole-venue (superadmin) view alone.
 	hub.BroadcastNotification(models.Notification{
 		ID: "n2", Type: "order", Message: "Global order #2", Severity: "INFO",
 	}, "")

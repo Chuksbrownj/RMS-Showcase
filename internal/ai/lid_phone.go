@@ -24,8 +24,6 @@ func digitsOnly(raw string) string {
 }
 
 // LookupConversationIdentity looks up a conversation row in ai_conversations
-// matching phone, real_phone, or jid and returns the stored key, real phone
-// digits, jid, and staff-safe display phone (with leading "+" when known).
 func LookupConversationIdentity(db database.DB, convPhoneOrJID string) (convPhone, realDigits, jid, displayPhone string) {
 	raw := strings.TrimSpace(convPhoneOrJID)
 	if raw == "" {
@@ -69,16 +67,12 @@ func LookupConversationIdentity(db database.DB, convPhoneOrJID string) (convPhon
 }
 
 // ResolveConversationDisplayPhone returns the safe human phone number (e.g.
-// "+2348076179660") for a conversation, or "" when the chat is keyed by an
-// @lid whose real number has not yet been revealed.
 func ResolveConversationDisplayPhone(db database.DB, convPhoneOrJID string) string {
 	_, _, _, disp := LookupConversationIdentity(db, convPhoneOrJID)
 	return disp
 }
 
 // IsLIDPhoneCandidate reports whether digitsOrPhone is a WhatsApp @lid opaque
-// identifier rather than a real customer phone number, and returns the
-// conversation's real display phone ("+<digits>") if known.
 func IsLIDPhoneCandidate(db database.DB, digitsOrPhone string, convPhoneHint string) (bool, string) {
 	d := digitsOnly(digitsOrPhone)
 	if len(d) < 7 {
@@ -134,8 +128,6 @@ func IsLIDPhoneCandidate(db database.DB, digitsOrPhone string, convPhoneHint str
 }
 
 // SanitizeDeliveryText replaces any parenthesized WhatsApp @lid identifier in
-// delivery strings/notes with the customer's real display phone, or strips the
-// fake @lid digits if no real phone is known yet.
 func SanitizeDeliveryText(db database.DB, convPhoneHint string, raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" || !strings.Contains(s, "(") {
@@ -176,8 +168,6 @@ func SanitizeDeliveryText(db database.DB, convPhoneHint string, raw string) stri
 }
 
 // SanitizeDeliveryLabel sanitizes a delivery order TableLabel, replacing/stripping
-// any @lid phone and, when the customer's real WhatsApp phone is known and the
-// header contains only their name without a phone, inserting the real phone.
 func SanitizeDeliveryLabel(db database.DB, convPhoneHint string, label string) string {
 	cleaned := SanitizeDeliveryText(db, convPhoneHint, label)
 	if strings.TrimSpace(convPhoneHint) == "" {
@@ -197,7 +187,6 @@ func SanitizeDeliveryLabel(db database.DB, convPhoneHint string, label string) s
 }
 
 // SanitizePhoneInput rejects/replaces an incoming phone string that is actually
-// a WhatsApp @lid identifier rather than a real telephone number.
 func SanitizePhoneInput(db database.DB, convPhoneHint, rawPhone string) string {
 	trimmed := strings.TrimSpace(rawPhone)
 	if trimmed == "" {

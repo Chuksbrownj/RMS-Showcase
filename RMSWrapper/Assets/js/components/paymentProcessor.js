@@ -1,8 +1,4 @@
-/**
- * paymentProcessor.js — Shared Settlement UI for Phase 3
- * Replaces duplicated payment logic in pos.js and tables.js.
- * Supports Split Bills, tips, and exact arithmetic validation.
- */
+// paymentProcessor.js — Shared Settlement UI for Phase 3
 
 import { posStore } from '../posStore.js';
 import { transactionStore } from '../transactionStore.js';
@@ -197,9 +193,6 @@ class PaymentProcessor {
     this.renderPayers();
   }
 
-  /**
-   * orderData must contain: orderId, items, subtotal, tax, total, orderType, table, waiter, serverStaffId, serverRole
-   */
   open(orderData, onSuccessCb) {
     this.resetState();
     const processBtn = this.el.querySelector('#pp-process');
@@ -224,7 +217,6 @@ class PaymentProcessor {
     const existingTipRow = summaryContainer.querySelector('#pp-summary-tip-row');
     if (existingTipRow) existingTipRow.remove();
     
-    // Delivery / Extra Charges: allow quick-add presets and adjustments in the modal
     this.extraCharges = Array.isArray(orderData.extraCharges) ? orderData.extraCharges.map(c => ({ ...c })) : [];
     this.extraChargesDirty = false;
     const resolvedPresets = this.getResolvedPresets();
@@ -255,7 +247,6 @@ class PaymentProcessor {
       .replace(/'/g, '&#039;');
   }
 
-  /** Repaints the bill summary rows from orderData (totals may change in-modal). */
   renderSummary() {
     const orderData = this.orderData;
     if (!orderData) return;
@@ -356,10 +347,6 @@ class PaymentProcessor {
     this.applyChargeChange();
   }
 
-  /**
-   * Pushes charge edits into the order, then repaints every dependent figure.
-   * The caller (pos.js) owns the recalculation so tax/discount stay authoritative.
-   */
   applyChargeChange() {
     if (!this.orderData) return;
     const totals = typeof this.orderData.onExtraChargesChange === 'function'
@@ -478,8 +465,6 @@ class PaymentProcessor {
             if (tipInput) tipInput.value = this.payers[idx].tip || '';
           }
         } else if (e.target.classList.contains('pp-payer-tip')) {
-          // Tips are optional gratuity — they do NOT affect the bill amount.
-          // Just record the tip value for receipt printing; never modify payer.amount.
           this.payers[idx].tip = Number(e.target.value) || 0;
         } else if (e.target.classList.contains('pp-payer-label')) {
           this.payers[idx].label = e.target.value;
@@ -516,7 +501,6 @@ class PaymentProcessor {
   }
 
   evaluateBalance() {
-    // Sum tips across all payers — purely for receipt display, NOT part of the bill.
     let totalTip = 0;
     this.payers.forEach(p => totalTip += (p.tip || 0));
 
@@ -538,12 +522,9 @@ class PaymentProcessor {
     // Grand Total on screen = order total only — tips are separate gratuity.
     this.el.querySelector('#pp-total').textContent = `₦${this.orderData.total.toFixed(2)}`;
 
-    // Validation: payer AMOUNTS must sum to the order total (excluding tips).
-    // Tips are voluntary and do not create a "remaining" balance obligation.
     const targetCents = Math.round(this.orderData.total * 100);
     let sumCents = 0;
     this.payers.forEach(p => {
-      // Each payer's amount is their share of the BILL (not including their tip).
       const billAmount = Math.round((p.amount || 0) * 100);
       sumCents += Math.max(0, billAmount);
     });
@@ -591,8 +572,6 @@ class PaymentProcessor {
         }
       }
 
-      // A delivery charge entered in this modal must reach the order before the
-      // payment is recorded, otherwise the bill and the money disagree.
       if (this.extraChargesDirty && typeof this.orderData.persistExtraCharges === 'function') {
         await this.orderData.persistExtraCharges(this.extraCharges.map(c => ({ ...c })), this.orderData);
         this.extraChargesDirty = false;
@@ -654,7 +633,6 @@ class PaymentProcessor {
       // 1. Record in the global dashboard 
       dashboardStore.recordTransaction(this.orderData.orderId, this.orderData.items, totalNetCollected);
       
-      // 2. Persist batch (handles idempotency, backend validation, offline queue)
       const recordedBatch = transactionStore.recordTransactionBatch(transactions, this.orderData.total);
       
       // 3. Staff sale metric
@@ -671,7 +649,6 @@ class PaymentProcessor {
       
       // 6. Handle receipt printing
       if (this.isSplit && !skipReceipt) {
-        // Split bill: show the dialog so the waiter can choose master or per-payer receipts
         if (printOptionsDialog) {
           printOptionsDialog.open(this.orderData, recordedBatch);
         }

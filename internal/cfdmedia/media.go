@@ -1,18 +1,4 @@
 // Package cfdmedia stores the pictures and videos that the Customer Facing
-// Display (CFD) carousel plays.
-//
-// Why this exists: the carousel used to hold nothing but web URLs. That made the
-// customer-facing display useless without an internet connection — and worse, a
-// URL that stops resolving leaves a blank screen in front of the guests. Media
-// now lives on the machine that owns the display and is served by the app
-// itself, so the carousel works with the network cable pulled out.
-//
-// Layout on disk:
-//
-//	<app dir>/media/cfd/<workspace>/<stored name>
-//
-// The stored name is generated, never taken from the client, so a hostile
-// filename cannot escape the media root or overwrite an unrelated file.
 package cfdmedia
 
 import (
@@ -28,20 +14,12 @@ import (
 )
 
 // Size ceilings.
-//
-// These are not arbitrary: Fiber buffers a request body in memory, so the
-// ceiling doubles as the worst-case RAM cost of one upload. 20 MB covers a 4K
-// promo still with room to spare, and 56 MB is roughly a minute of 1080p —
-// enough for a looping clip. Longer promos should be re-encoded or trimmed
-// rather than raised, because raising this raises the memory every concurrent
-// upload can cost the whole POS.
 const (
 	MaxImageBytes = 20 << 20 // 20 MB
 	MaxVideoBytes = 56 << 20 // 56 MB
 )
 
 // ErrUnsupportedType is returned for a file that is neither a recognised image
-// nor a recognised video.
 var ErrUnsupportedType = errors.New("unsupported media type")
 
 // ErrTooLarge is returned when the upload exceeds the ceiling for its kind.
@@ -49,16 +27,10 @@ var ErrTooLarge = errors.New("file too large")
 
 // File is one stored carousel asset.
 type File struct {
-	// URL is what gets saved into the CFD settings blob and handed to the
-	// display, e.g. "/media/cfd/RESTAURANT/20261014-091500-suya.jpg".
 	URL string `json:"url"`
 	// Name is the stored filename; also the delete key.
 	Name string `json:"name"`
-	// OriginalName is what the user's file was called, shown back in settings
-	// so they can recognise it.
 	OriginalName string `json:"originalName"`
-	// Type is "image" or "video" — this is what tells the player which element
-	// to render.
 	Type string `json:"type"`
 	// SizeBytes and UploadedAt are for the settings list only.
 	SizeBytes   int64  `json:"sizeBytes"`
@@ -67,8 +39,6 @@ type File struct {
 }
 
 // imageExts and videoExts are the formats a customer-facing display can
-// actually show. Anything outside these lists is rejected rather than stored,
-// because a file the display cannot decode is a blank slide in front of guests.
 var imageExts = map[string]bool{
 	".jpg": true, ".jpeg": true, ".png": true, ".gif": true,
 	".webp": true, ".bmp": true,
@@ -99,24 +69,12 @@ func MaxBytesFor(kind string) int64 {
 }
 
 // rootOverride forces Root() to a specific directory.
-//
-// SetRoot exists so the HTTP handlers and the static file mount agree on one
-// root. They are wired up separately in RegisterRoutes, and when each resolved
-// the directory independently the handler wrote files the mount could not find —
-// uploads reported success and the display showed 404. Tests use it too, so a
-// test run cannot litter the real media folder.
 var rootOverride string
 
 // SetRoot pins the media directory. Passing "" restores automatic resolution.
 func SetRoot(dir string) { rootOverride = dir }
 
 // Root is the directory holding every uploaded asset.
-//
-// It is resolved next to the executable, matching how the rest of the app finds
-// its sidecars and drivers, so a build copied to another machine (or run from a
-// USB stick) carries its own media with it. If the exe directory is not
-// writable — a Program Files install, say — fall back to the working directory
-// so uploads still succeed rather than failing with a bare permission error.
 func Root() string {
 	if rootOverride != "" {
 		_ = os.MkdirAll(rootOverride, 0o755)
@@ -164,7 +122,6 @@ func WorkspaceDir(workspace string) string {
 }
 
 // sanitizeSegment reduces an arbitrary string to something safe to use as a
-// single path segment. Empty becomes "GLOBAL".
 func sanitizeSegment(s string) string {
 	s = strings.TrimSpace(s)
 	var b strings.Builder
@@ -187,12 +144,6 @@ func sanitizeSegment(s string) string {
 }
 
 // storedName builds a collision-proof, sortable filename. The extension is the
-// only part taken from the client, and only after it has been checked against
-// the allowlist by Classify.
-//
-// The random suffix is not decoration. A drag-and-drop of ten files lands in a
-// single request, so the second-resolution timestamp alone collides for every
-// file after the first, and the O_EXCL create in Save would refuse them all.
 func storedName(original, ext string) string {
 	base := strings.TrimSuffix(original, filepath.Ext(original))
 	var b strings.Builder
@@ -216,8 +167,6 @@ func storedName(original, ext string) string {
 
 	var entropy [3]byte
 	if _, err := rand.Read(entropy[:]); err != nil {
-		// crypto/rand does not fail on any supported platform; if it somehow
-		// does, the timestamp plus O_EXCL retry still keeps us correct.
 		return fmt.Sprintf("%s-%s-%d%s", time.Now().Format("20060102-150405-000000"), slug, time.Now().UnixNano(), ext)
 	}
 	return fmt.Sprintf("%s-%s-%s%s",
@@ -225,10 +174,6 @@ func storedName(original, ext string) string {
 }
 
 // Save writes an uploaded reader to disk for the given workspace and returns the
-// resulting File.
-//
-// srcName is used only for its extension (to pick image vs video and to keep
-// the file recognisable); the name on disk is generated.
 func Save(workspace, srcName string, size int64, src io.Reader) (*File, error) {
 	ext := strings.ToLower(filepath.Ext(srcName))
 	kind, ok := Classify(ext)
@@ -258,8 +203,6 @@ func Save(workspace, srcName string, size int64, src io.Reader) (*File, error) {
 			return nil, fmt.Errorf("create file: %w", err)
 		}
 
-		// Copy one byte past the ceiling: if the stream overruns we know the
-		// declared size lied, and we delete rather than keep a truncated file.
 		limited := io.LimitReader(src, MaxBytesFor(kind)+1)
 		written, copyErr := io.Copy(f, limited)
 		closeErr := f.Close()
@@ -297,9 +240,6 @@ func URLFor(workspace, name string) string {
 }
 
 // List returns every stored asset for a workspace, newest first.
-//
-// Unreadable files are skipped rather than failing the whole listing: one
-// corrupt upload must not hide the rest of the manager's library.
 func List(workspace string) []File {
 	dir := WorkspaceDir(workspace)
 	entries, err := os.ReadDir(dir)
@@ -331,8 +271,6 @@ func List(workspace string) []File {
 		})
 	}
 
-	// ReadDir is already sorted by filename, and stored names begin with a
-	// timestamp, so this is newest first.
 	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
 		out[i], out[j] = out[j], out[i]
 	}
@@ -340,10 +278,6 @@ func List(workspace string) []File {
 }
 
 // Delete removes a stored file. The name is sanitised to a bare filename first,
-// so a caller cannot pass "../../important.db".
-//
-// Returns false when there was nothing to delete, which the HTTP layer reports
-// as 404 rather than pretending it succeeded.
 func Delete(workspace, name string) bool {
 	name = filepath.Base(strings.ReplaceAll(name, "\\", "/"))
 	if name == "." || name == ".." || name == "" {
@@ -357,7 +291,6 @@ func Delete(workspace, name string) bool {
 }
 
 // Exists reports whether a stored file is present, used when loading settings
-// so the display can drop references to media the operator has deleted.
 func Exists(workspace, name string) bool {
 	if name == "" {
 		return false

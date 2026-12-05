@@ -1,11 +1,4 @@
-/**
- * screens/transactions.js — Completed Transactions Ledger
- * Full-page module with date range filtering, dynamic summary badges,
- * and real-time sync via transactionStore subscription.
- *
- * Filters: Today (default), Yesterday, This Week, All Time, Custom range.
- * Summary badges recalculate based on filtered view.
- */
+// screens/transactions.js — Completed Transactions Ledger
 
 import { transactionStore } from '../transactionStore.js';
 import { showConfirm } from '../utils/confirm.js';
@@ -84,8 +77,6 @@ export function mountTransactions(el) {
   if (unsubscribe) unsubscribe();
   if (unsubscribeQueue) unsubscribeQueue();
 
-  // ── Workspace change listener ───────────────────────────────────────────
-  // Remove any previous listener to avoid duplicates when the screen remounts.
   const handleWorkspaceChange = () => {
     console.info('[Transactions] workspace changed — re-fetching scoped transactions');
 

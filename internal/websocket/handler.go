@@ -35,18 +35,11 @@ func (h *Handler) Upgrade(c *fiber.Ctx) error {
 		return fiber.ErrUpgradeRequired
 	}
 
-	// Authenticate via token query parameter and derive a trustworthy
-	// workspace context from the JWT claims (never from URL query params alone).
 	clientType := c.Query("type", "")
 	if clientType == "CFD" || clientType == "PROXY" {
 		log.Printf("[WS Upgrade] Allowing bypass for clientType: %s", clientType)
 		wsCtx := &ClientWorkspace{IsGlobal: true, Role: models.RoleWaiter}
 
-		// A customer display is unauthenticated (it lives in an isolated browser
-		// profile), so it cannot carry a JWT. It does, however, declare WHICH
-		// workspace it is displaying via ?ws=RESTAURANT|BAR_GRILL. Honour that so a
-		// Restaurant screen never shows Bar & Grill prices — without it the
-		// multi-session cart fan-out below would leak across workspaces.
 		if clientType == "CFD" {
 			requested := strings.ToUpper(strings.TrimSpace(c.Query("ws", "")))
 			if requested == "" {
@@ -106,8 +99,6 @@ func (h *Handler) Upgrade(c *fiber.Ctx) error {
 				wsCtx.Role = models.Role(roleStr)
 			}
 
-			// Workspace is authoritative from the JWT only.
-			// This prevents clients from spoofing their workspace via query parameters.
 			if w, ok := m["workspace_id"].(string); ok && strings.TrimSpace(w) != "" {
 				wsCtx.WorkspaceID = models.WorkspaceID(strings.TrimSpace(w))
 			}
@@ -168,9 +159,6 @@ func (h *Handler) Handle(c *fws.Conn) {
 		Workspace:  wsCtx,
 	}
 
-	// Legacy clients sometimes send ?entity= with BAR/GRILL/KITCHEN/etc.
-	// Normalize those to the current workspace categories for realtime
-	// filtering where possible.
 	if client.EntityID != "" {
 		client.EntityID = models.EntityID(normalizeEntityID(string(client.EntityID)))
 	}
@@ -181,7 +169,6 @@ func (h *Handler) Handle(c *fws.Conn) {
 }
 
 // normalizeEntityID maps legacy station tokens to the current workspace
-// categories used by the frontend and backend.
 func normalizeEntityID(raw string) string {
 	switch strings.ToUpper(strings.TrimSpace(raw)) {
 	case "BAR", "GRILL", "BAR_GRILL", "BAR AND GRILL", "BAR&GRILL":

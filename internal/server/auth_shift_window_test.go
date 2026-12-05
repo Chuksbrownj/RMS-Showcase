@@ -17,7 +17,6 @@ import (
 )
 
 // buildShiftWindowStack wires the real Login handler against a real seeded DB,
-// with one WAITER whose roster we control per-test.
 func buildShiftWindowStack(t *testing.T) (database.DB, *fiber.App, string) {
 	t.Helper()
 
@@ -46,7 +45,6 @@ func buildShiftWindowStack(t *testing.T) (database.DB, *fiber.App, string) {
 }
 
 // writeRoster replaces the schedule with a single shift for staffID running
-// startAt → endAt.
 func writeRoster(t *testing.T, db database.DB, staffID string, startAt, endAt time.Time) {
 	t.Helper()
 	blob, err := json.Marshal(map[string]any{"schedule": []map[string]any{{
@@ -94,11 +92,7 @@ func doLogin(t *testing.T, app *fiber.App, username, pin string) loginResp {
 }
 
 // TestLogin_ShiftWindowEnforcement pins the rule the business asked for:
-// a staff member can only log in from 30 minutes before their scheduled start
-// through to the end of the shift, and never on a day they are not rostered.
 func TestLogin_ShiftWindowEnforcement(t *testing.T) {
-	// Roster times are minute-precision, so anchor everything to a whole minute
-	// and allow a one-minute slack on the late figures.
 	anchor := time.Now().Truncate(time.Minute)
 
 	cases := []struct {
@@ -189,8 +183,6 @@ func TestLogin_ShiftWindowEnforcement(t *testing.T) {
 			if got.Error != tc.wantCode {
 				t.Errorf("error = %q, want %q", got.Error, tc.wantCode)
 			}
-			// The login screen shows `message` verbatim, so it must be the exact
-			// wording the business specified, not a machine code.
 			if got.Message != tc.wantMessage {
 				t.Errorf("message = %q, want %q", got.Message, tc.wantMessage)
 			}
@@ -202,7 +194,6 @@ func TestLogin_ShiftWindowEnforcement(t *testing.T) {
 }
 
 // TestLogin_SuperadminBypassesShiftWindow locks in the escape hatch: the system
-// owners can always open the app, otherwise nobody could fix a bad roster.
 func TestLogin_SuperadminBypassesShiftWindow(t *testing.T) {
 	_, app, _ := buildShiftWindowStack(t)
 
@@ -213,8 +204,6 @@ func TestLogin_SuperadminBypassesShiftWindow(t *testing.T) {
 }
 
 // TestLogin_OpenShiftIsSessionResume verifies that a staff member with an OPEN
-// shift can still unlock the app after their window closes — that is a session
-// resume, not a fresh clock-in, so no lateness is recomputed.
 func TestLogin_OpenShiftIsSessionResume(t *testing.T) {
 	db, app, id := buildShiftWindowStack(t)
 

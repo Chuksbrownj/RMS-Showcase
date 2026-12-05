@@ -1,9 +1,4 @@
-/**
- * managerApproval.js — Manager Authorization & Security Override Component
- * 
- * Intercepts high-risk cashier operations (order voids, discounts > 15%, manual price overrides,
- * and no-sale cash drawer openings) and requires Manager/Superadmin PIN or Biometric verification.
- */
+// managerApproval.js — Manager Authorization & Security Override Component
 
 import { staffStore } from '../staffStore.js';
 import { biometricStore } from '../biometricStore.js';
@@ -59,17 +54,7 @@ function getModalElement() {
   return modalOverlayEl;
 }
 
-/**
- * Prompt for manager authorization.
- * @param {Object} options
- * @param {string} options.action 'DISCOUNT_APPROVAL' | 'VOID_ORDER' | 'PRICE_OVERRIDE' | 'NO_SALE_DRAWER'
- * @param {string} options.title Short title e.g. "Authorize High Discount"
- * @param {string} options.details Context info e.g. "Discount of 25% ($22.50) on Order #104"
- * @param {string} [options.requesterName] Name of active cashier
- * @param {string} [options.requesterId] ID of active cashier
- * @param {Function} options.onApproved Callback when authorized
- * @param {Function} [options.onCancelled] Callback when dismissed
- */
+// Prompt for manager authorization.
 export function requestManagerApproval({ action, title, details, requesterName, requesterId, onApproved, onCancelled }) {
   currentApprovalRequest = {
     action: action || 'SECURITY_OVERRIDE',
@@ -195,13 +180,9 @@ async function verifyPinAuth() {
     const data = await res.json();
     const manager = data.manager;
 
-    // The backend now enforces role checking and workspace isolation.
-    // If we received a 200 OK and manager details, it is fully authorized.
 
     // Attach pin so callers can pass it to backend actions if needed
     manager.pin = enteredPin;
-    // And the signed approval, which is what the action actually presents. It
-    // covers the fingerprint path too, where there is no PIN to send.
     manager.approval = data.approval || '';
 
     // Successful Authorization

@@ -1,6 +1,4 @@
-/**
- * craveyPanel.js — Cravey Customer App Staged Orders & Fulfillment Drawer
- */
+// craveyPanel.js — Cravey Customer App Staged Orders & Fulfillment Drawer
 
 import { api } from './api.js';
 import { posStore } from './posStore.js';

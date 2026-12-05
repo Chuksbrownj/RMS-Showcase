@@ -35,16 +35,11 @@ func NewSettingsHandler(db database.DB, hub *wshub.Hub) *SettingsHandler {
 }
 
 // withRuntimeSettings overlays values that are owned by the running process
-// (the live sync flag and the current Quick Tunnel URL) so the UI never shows a
-// stale persisted value after a restart.
 func (h *SettingsHandler) withRuntimeSettings(settings map[string]interface{}) map[string]interface{} {
 	if settings == nil {
 		settings = make(map[string]interface{})
 	}
 
-	// Use a narrow optional interface rather than the wide database.DB one:
-	// several handler tests use a mock that embeds a nil DB, and calling a
-	// promoted method on it would panic.
 	syncEnabled := true
 	if state, ok := h.db.(interface{ SyncEnabledState() bool }); ok {
 		syncEnabled = state.SyncEnabledState()
@@ -53,9 +48,6 @@ func (h *SettingsHandler) withRuntimeSettings(settings map[string]interface{}) m
 	}
 	settings["cloud_sync_enabled"] = syncEnabled
 
-	// The tunnel URL is owned by the running cloudflared process. Overwrite the
-	// persisted value even when empty: showing a URL from a previous process is
-	// worse than showing "starting...", because users copy it and it 404s.
 	tunnelURL := cloudflared.CurrentURL()
 	settings["remoteAccessUrl"] = tunnelURL
 
@@ -67,7 +59,6 @@ func (h *SettingsHandler) withRuntimeSettings(settings map[string]interface{}) m
 }
 
 // getLocalIP attempts to find the true physical IPv4 address of the host machine,
-// explicitly filtering out loopback and common virtual interfaces.
 func getLocalIP() string {
 	ifaces, err := net.Interfaces()
 	if err != nil {
@@ -108,15 +99,6 @@ func getLocalIP() string {
 }
 
 // GetSettings returns settings scoped to the caller's workspace.
-//
-// Behaviour by caller:
-//   - Global Admin/Manager (no workspace_id in JWT): returns all global (unprefixed) settings.
-//   - Workspace-scoped Admin/Manager (workspace_id in JWT): returns global settings merged with
-//     workspace-specific overrides (prefix "WORKSPACE_ID.key" keys overlay global defaults).
-//   - All other roles: returns global settings (no workspace-specific keys).
-//
-// The response always includes a "workspace_scope" field so the frontend
-// can display which workspace context the settings belong to.
 func (h *SettingsHandler) GetSettings(c *fiber.Ctx) error {
 	scope := middleware.GetScope(c)
 
@@ -148,11 +130,6 @@ func (h *SettingsHandler) GetSettings(c *fiber.Ctx) error {
 }
 
 // UpdateSettings stores settings with workspace-prefix for workspace-specific keys.
-//
-// Behaviour:
-//   - Global users: settings are stored globally (no prefix).
-//   - Workspace-scoped users: workspace-specific keys (tax_rate, printer, etc.) are stored
-//     with the workspace prefix. Shared settings (hardware, printers) remain global.
 func (h *SettingsHandler) UpdateSettings(c *fiber.Ctx) error {
 	var payload map[string]interface{}
 	if err := c.BodyParser(&payload); err != nil {
@@ -167,13 +144,9 @@ func (h *SettingsHandler) UpdateSettings(c *fiber.Ctx) error {
 		scopeWorkspace = scope.WorkspaceScope
 	}
 
-	// Serialize read-merge-write across concurrent Settings PUTs so rapid updates
-	// (e.g. logo drop + Save Changes) cannot interleave stale settingsByWorkspace blobs.
 	h.writeMu.Lock()
 	currentSettings, _ := h.db.GetSettingsScoped(scopeWorkspace)
 
-	// Only SUPERADMIN may change or clear the global inactivity lock duration.
-	// Non-superadmin saves (e.g. taxes/receipts) preserve the stored value so they never overwrite it.
 	isSuperadmin := scope != nil && (strings.EqualFold(string(scope.Role), string(models.RoleSuperadmin)) ||
 		strings.EqualFold(fmt.Sprint(c.Locals("user_role")), string(models.RoleSuperadmin)))
 	if !isSuperadmin {
@@ -259,7 +232,6 @@ func (h *SettingsHandler) UpdateSettings(c *fiber.Ctx) error {
 		}
 	}
 
-	// Only log an audit event if something actually changed that is NOT an ignored key
 	if scope != nil && len(auditKeys) > 0 {
 		actor := scope.UserName
 		if actor == "" {
@@ -276,9 +248,6 @@ func (h *SettingsHandler) UpdateSettings(c *fiber.Ctx) error {
 		go h.db.RecordAuditLog(scope.UserID, actor, scopeWorkspace, "SETTINGS_CHANGED", string(detailsBytes), "HIGH")
 	}
 
-	// Inject workspace_id into the broadcast payload so the hub's WS filter
-	// (settingsWorkspaceOfPayload) can route the update only to the correct
-	// workspace clients. An empty string means global — all clients receive it.
 	broadcastPayload := make(map[string]interface{}, len(payload)+1)
 	for k, v := range payload {
 		broadcastPayload[k] = v
@@ -306,9 +275,7 @@ func (h *SettingsHandler) UpdateSettings(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"status": "success", "workspace_scope": scopeWorkspace})
 }
 
-// ─────────────────────────────────────────────────────────────
 // Cloud Sync Controls
-// ─────────────────────────────────────────────────────────────
 
 type cloudSyncRequest struct {
 	Enabled bool `json:"enabled"`
@@ -384,14 +351,7 @@ func (h *SettingsHandler) TriggerSyncNow(c *fiber.Ctx) error {
 }
 
 // LaunchCFD opens a customer-facing display window for the caller's workspace.
-//
-// The launch is no longer restricted to the RESTAURANT workspace: a second user
-// working in BAR_GRILL must be able to open their own display so customers there
-// see that workspace's prices and account numbers too.
 func (h *SettingsHandler) LaunchCFD(c *fiber.Ctx) error {
-	// The calling POS declares which workspace AND which terminal it is, so the
-	// display we open is paired 1-to-1 with this register. Two staff in the same
-	// workspace therefore each get their own screen showing only their own cart.
 	var req struct {
 		Workspace  string `json:"workspace"`
 		TerminalID string `json:"terminal_id"`
@@ -412,8 +372,6 @@ func (h *SettingsHandler) LaunchCFD(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "CFD launch is not permitted for this workspace."})
 	}
 
-	// Sanitise the terminal id: it is interpolated into a URL that a browser loads,
-	// so strip anything that could alter the query string.
 	terminalID := strings.TrimSpace(req.TerminalID)
 	terminalID = strings.Map(func(r rune) rune {
 		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {

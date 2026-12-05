@@ -26,16 +26,11 @@ import (
 )
 
 // bridgeBaseURL is a var, not a const, purely so tests can point it at a stub
-// bridge. The read-receipt and send paths are the two places where a mistake
-// means a customer is told the wrong thing, and neither can be exercised
-// without a socket to talk to.
 var bridgeBaseURL = "http://127.0.0.1:8788"
 
 const bridgeSessionID = "default_restaurant_line"
 
 // bridgeClient always has a timeout. The default http.Client would hang
-// forever if the bridge accepted the connection and then stalled, which is how
-// the AI watchdog silently died on 2026-10-02.
 var bridgeClient = &http.Client{Timeout: 50 * time.Second}
 
 var recentCasualAckReplies sync.Map
@@ -69,8 +64,6 @@ func NewAIHandler(db database.DB, hubs ...*wshub.Hub) *AIHandler {
 }
 
 // RecordOutgoing records a message that was sent out through the WhatsApp
-// bridge (AI reply, agent-initiated send, or direct phone/WhatsApp Web reply)
-// so the dashboard transcript stays completely synced.
 func (h *AIHandler) RecordOutgoing(c *fiber.Ctx) error {
 	var req models.AIOutgoingRequest
 	if err := c.BodyParser(&req); err != nil {
@@ -87,8 +80,6 @@ func (h *AIHandler) RecordOutgoing(c *fiber.Ctx) error {
 		return c.Status(400).JSON(fiber.Map{"error": "recipient phone is required"})
 	}
 
-	// Skip echoes of messages the dashboard itself sent — those were already
-	// recorded by SendMessage with source "staff".
 	if req.Source == "staff" {
 		return c.JSON(fiber.Map{"ok": true, "recorded": false})
 	}
@@ -103,7 +94,6 @@ func (h *AIHandler) RecordOutgoing(c *fiber.Ctx) error {
 
 	realPhone := resolveRealPhone(req.To, req.PhoneNumber)
 
-	// Map @lid / real_phone / device JID variants onto the same canonical conversation thread.
 	var canonicalPhone string
 	altDeviceJid := strings.Split(req.To, ":")[0] + "@s.whatsapp.net"
 	if err := h.db.RawDB().QueryRow(`
@@ -120,8 +110,6 @@ func (h *AIHandler) RecordOutgoing(c *fiber.Ctx) error {
 
 	id := strings.TrimSpace(req.MessageID)
 
-	// Phone upserts can echo a dashboard/agent send under a new WhatsApp stanza ID;
-	// suppress exact-ID or same-text recent echoes within 30s without affecting AI/agent tests.
 	if req.Source == "phone" {
 		if id != "" {
 			var idCount int
@@ -162,7 +150,6 @@ func (h *AIHandler) RecordOutgoing(c *fiber.Ctx) error {
 		log.Printf("[AI] RecordOutgoing: failed to store outgoing message %s for %s: %v", id, phone, insErr)
 	}
 
-	// Ensure conversation exists and advance preview only for chronologically latest messages.
 	clearUnreadSQL := ""
 	if req.Source == "phone" {
 		clearUnreadSQL = "unread_count = 0,"
@@ -197,7 +184,6 @@ func (h *AIHandler) RecordOutgoing(c *fiber.Ctx) error {
 
 	h.linkOrdersInMessage(phone, req.Text)
 
-	// Only automated/AI sends raise a staff handover flag; a person replying from the phone is already handling it.
 	if req.Source != "phone" {
 		if reason, handed := handoverReason(req.Text); handed {
 			h.raiseHandover(phone, reason)
@@ -219,15 +205,9 @@ func (h *AIHandler) RecordOutgoing(c *fiber.Ctx) error {
 }
 
 // orderIDPattern finds candidates in the assistant's own wording. Every hit is
-// then checked against the orders table, so a false positive costs a query and
-// nothing else.
 var orderIDPattern = regexp.MustCompile(`\b[A-Z0-9]{6}\b`)
 
 // linkOrdersInMessage records any real order whose number appears in text.
-//
-// It is idempotent: the assistant quotes the same order number more than once
-// (the confirmation, then "any questions about YOEZJM?"), and re-recording must
-// not duplicate the guest's history.
 func (h *AIHandler) linkOrdersInMessage(phone, text string) {
 	if strings.TrimSpace(text) == "" {
 		return
@@ -264,11 +244,6 @@ func (h *AIHandler) linkOrdersInMessage(phone, text string) {
 			continue
 		}
 
-		// Keep the conversation's denormalised pointer in step, for the
-		// dashboard and for anything already reading linked_order_id.
-		// If the order is AI_STAGED and staged_order_id was not yet linked
-		// (e.g. multiple concurrent chats prevented ResolveGuestForOrder from guessing),
-		// attach staged_order_id and order_stage here where the recipient phone is exact.
 		if status == string(models.OrderStatusStaged) {
 			if _, err := h.db.RawDB().Exec(`
 				UPDATE ai_conversations
@@ -295,16 +270,6 @@ func (h *AIHandler) linkOrdersInMessage(phone, text string) {
 }
 
 // handoverPhrases are the ways an assistant says "a human has to do this now".
-//
-// The assistant cannot take a payment, cannot carry a tray and cannot resolve a
-// complaint. When it tells a guest that, a member of staff is now on the hook —
-// and until something is done about it the guest is sitting there waiting. The
-// phrase list is the only signal available: the agent is a compiled binary we
-// cannot change to raise a flag itself, so its own wording is what we read.
-//
-// These are deliberately about a PERSON acting, not about the kitchen working.
-// "Our team is working on it" is routine; "a member of staff will come to your
-// table" is a request for someone to walk over.
 var handoverPhrases = []string{
 	"take payment",
 	"payment is taken",
@@ -325,7 +290,6 @@ var handoverPhrases = []string{
 }
 
 // handoverReason reports whether text hands the conversation to a person, and
-// what they are being asked to do.
 func handoverReason(text string) (string, bool) {
 	t := strings.ToLower(text)
 	for _, p := range handoverPhrases {
@@ -340,11 +304,6 @@ func handoverReason(text string) (string, bool) {
 }
 
 // raiseHandover flags a conversation as needing a person and pushes a
-// notification, so the request is seen even if nobody has the screen open.
-//
-// An upsert, not an update: a handover can be raised for a guest the transcript
-// has never recorded — someone walks in, is upset, and needs a manager — and an
-// UPDATE that matches no row would silently drop it.
 func (h *AIHandler) raiseHandover(phone, reason string) {
 	now := time.Now().Unix()
 	if _, err := h.db.RawDB().Exec(`
@@ -391,8 +350,6 @@ func (h *AIHandler) ClearHandover(c *fiber.Ctx) error {
 }
 
 // RaiseHandover lets the assistant (or any client) flag a conversation
-// explicitly, for cases the wording cannot reveal — a guest in distress, a
-// complaint, a table that needs looking at.
 func (h *AIHandler) RaiseHandover(c *fiber.Ctx) error {
 	phone := strings.TrimPrefix(strings.Split(c.Params("phone"), ":")[0], "+")
 
@@ -416,17 +373,11 @@ func (h *AIHandler) HandleIncomingMessage(c *fiber.Ctx) error {
 		return c.Status(400).JSON(fiber.Map{"error": "invalid payload"})
 	}
 
-	// Status/story updates are not customer conversations. The bridge already
-	// drops them; this is the second gate, because a status that slips through
-	// would create a phantom conversation and make the AI reply to nobody.
 	if isWhatsAppStatusJID(req.From) {
 		log.Printf("[AI] ignored WhatsApp status update from %s", req.From)
 		return c.JSON(fiber.Map{"handling": "IGNORED_STATUS", "reason": "status_update"})
 	}
 
-	// Group chats are not customer conversations and must not be recorded, let
-	// alone answered. The bridge drops them first; this is the gate that holds
-	// even if it is bypassed.
 	if isWhatsAppGroupJID(req.From) {
 		log.Printf("[AI] ignored WhatsApp group message from %s", req.From)
 		return c.JSON(fiber.Map{"handling": "IGNORED_GROUP", "reason": "group_chat"})
@@ -481,9 +432,6 @@ func (h *AIHandler) HandleIncomingMessage(c *fiber.Ctx) error {
 			log.Printf("[AI] HandleIncomingMessage: failed to create conversation for %s: %v", phone, insErr)
 		}
 	} else if err == nil {
-		// real_phone is only ever overwritten with a number we actually know, so a
-		// later message that arrives without the metadata cannot erase it.
-		// Never let an older history-sync message regress last_message_at/preview.
 		if _, updErr := h.db.RawDB().Exec(`
 			UPDATE ai_conversations 
 			SET last_message_text = CASE WHEN ? >= COALESCE(last_message_at, 0) THEN ? ELSE last_message_text END, 
@@ -573,16 +521,12 @@ func (h *AIHandler) HandleIncomingMessage(c *fiber.Ctx) error {
 			}
 		}
 	} else if stagedOrderID != "" && (orderStage == "AWAITING_PAYMENT" || orderStage == "PAYMENT_SUBMITTED") && isShortPaymentClaimText(req.Text) {
-		// Keep short payment-claim texts ("Done", "Sent", "I have paid") out of the AI loop
-		// while staff are verifying payment, so the AI never assumes the order is served.
 		state = "STAFF_HANDLING"
 		if orderStage == "PAYMENT_SUBMITTED" {
 			ackPaymentScreenshot = true
 		}
 	}
 
-	// 1-Hour Stale Unconfirmed Order Auto-Cancellation Check:
-	// If an order from the AI is ~1 hour old and payment has not been confirmed, cancel it.
 	if stagedOrderID != "" && orderStage != "CONFIRMED" && orderStage != "CANCELLED" && orderStage != "DELIVERED" {
 		var orderCreatedAt string
 		var orderStatus string
@@ -624,11 +568,6 @@ func (h *AIHandler) HandleIncomingMessage(c *fiber.Ctx) error {
 	}
 
 	if state == "AI_HANDLING" && mediaURL == "" && (req.Media == nil || req.Media.Base64 == "") {
-		// If the immediately preceding outbound message in this chat was a system
-		// lifecycle notice (payment confirmed, rider dispatched, bill sent, receipt
-		// received, or order delivered) and the customer merely replies "Ok" / "Thanks",
-		// keep that bare acknowledgment out of the AI tool loop so the model never
-		// misreads "Ok" as a go-ahead to re-submit the order and send a second bill.
 		if isAck, isThanks := isCasualAckText(req.Text); isAck {
 			var lastFromMe int
 			var lastText string
@@ -782,9 +721,6 @@ func (h *AIHandler) HandleIncomingMessage(c *fiber.Ctx) error {
 }
 
 func (h *AIHandler) GetConversations(c *fiber.Ctx) error {
-	// Anything waiting on a person sorts to the top of the list. The whole point
-	// of raising the flag is that it gets seen, and a request buried under a
-	// screenful of quiet conversations is not seen.
 	rows, err := h.db.RawDB().Query(`
 		SELECT
 			phone,
@@ -837,8 +773,6 @@ func (h *AIHandler) GetConversations(c *fiber.Ctx) error {
 	}
 	_ = rows.Close()
 
-	// Attach what each guest has ordered. One extra query for the whole page
-	// rather than one per row — this list is polled every three seconds.
 	attachOrderHistory(h.db, convos)
 
 	for i := range convos {
@@ -865,22 +799,16 @@ func (h *AIHandler) GetConversations(c *fiber.Ctx) error {
 					conv.OrderStage = "CANCELLED"
 					conv.StagedOrder = nil
 				} else {
-					// Auto-heal staged delivery orders where the address was saved as a placeholder
-					// OR where a WhatsApp @lid number leaked into the delivery label instead of real_phone.
 					healStagedDeliveryOrder(h.db, conv.Phone, stg)
 
 					if conv.OrderStage != "CONFIRMED" ||
 						(stg.Status != models.OrderStatusFulfilled && stg.Status != models.OrderStatusCancelled) {
-						// Attach active WhatsApp orders across all modes (DELIVERY, WALK_IN/Pickup, DINE_IN)
-						// so the WhatsApp AI Hub Pending Bills section tracks everything through fulfillment.
 						conv.StagedOrder = stg
 					}
 				}
 			}
 		}
 
-		// Self-heal if the conversation has an unpaid order with items (e.g. linked_order_id
-		// or most recent order in history) whose staging modal pointers were not yet attached.
 		if conv.StagedOrder == nil {
 			candID := strings.TrimSpace(conv.LinkedOrderID)
 			if candID == "" && len(conv.Orders) > 0 {
@@ -922,8 +850,6 @@ func (h *AIHandler) GetConversations(c *fiber.Ctx) error {
 }
 
 // isSuccessfulConversationOrder decides whether an order should count toward a
-// guest's completed/confirmed order tally. Cancelled, voided, rejected, stalled
-// (AI_STAGED or unpaid PENDING/PROCESSING), and fully refunded orders are excluded.
 func isSuccessfulConversationOrder(orderExists bool, liveStatus string, orderType string, positivePaidTotal float64, refundTotal float64, activePaidTxCount int) bool {
 	if !orderExists {
 		return false
@@ -941,13 +867,12 @@ func isSuccessfulConversationOrder(orderExists bool, liveStatus string, orderTyp
 
 	paymentConfirmed := activePaidTxCount > 0 && netPaid > 0.009
 	isDeliveredOrFulfilled := status == "FULFILLED" || status == "DELIVERED" || status == "COMPLETED"
-	_ = orderType // DELIVERY, WALK_IN, and DINE_IN all require payment confirmation or fulfillment/delivery
+	_ = orderType
 
 	return paymentConfirmed || isDeliveredOrFulfilled
 }
 
 // AIConversationOrder lives in models — it is part of the conversation payload
-// the dashboard reads.
 func attachOrderHistory(db database.DB, convos []models.AIConversation) {
 	if len(convos) == 0 {
 		return
@@ -1126,8 +1051,6 @@ func (h *AIHandler) SetHandlingState(c *fiber.Ctx) error {
 		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
 	}
 
-	// A person taking the chat IS the answer to a handover request. Leaving the
-	// flag lit after someone has taken over would train staff to ignore it.
 	if req.State == "STAFF_HANDLING" || req.State == "RESOLVED" {
 		if _, err := h.db.RawDB().Exec(`
 			UPDATE ai_conversations
@@ -1196,10 +1119,6 @@ func (h *AIHandler) SendMessage(c *fiber.Ctx) error {
 		mediaURL = saveIncomingReceipt(req.Media)
 	}
 
-	// Route the reply to the JID the customer actually writes from. Keep @lid as
-	// primary (both text and media sync back to Phone & Desktop when sent on the
-	// active @lid thread), and pass a verified @s.whatsapp.net fallback only if
-	// real_phone holds distinct PN digits.
 	target = strings.TrimSpace(target)
 	if target == "" || strings.HasSuffix(target, "@g.us") {
 		if target != "" {
@@ -1213,12 +1132,6 @@ func (h *AIHandler) SendMessage(c *fiber.Ctx) error {
 	}
 	fallbackTarget := buildVerifiedLidFallback(target, realPhone)
 
-	// Dispatch to bridge FIRST and only record on success. The previous order
-	// (write the row, then discard the bridge response) meant a staff message
-	// showed as sent in the dashboard even when the bridge was down or the
-	// session was disconnected, and the customer never received it.
-	// `source: staff` makes the bridge's send-report a no-op so the message
-	// isn't recorded twice.
 	payload := map[string]interface{}{"to": target, "text": req.Text, "source": "staff"}
 	if fallbackTarget != "" {
 		payload["fallbackTo"] = fallbackTarget
@@ -1324,22 +1237,12 @@ func (h *AIHandler) SendMessage(c *fiber.Ctx) error {
 }
 
 // isWhatsAppStatusJID reports whether a JID identifies a Status/story broadcast
-// rather than a person. Contacts posting a status must never open a
-// conversation, reach the AI, or be answered as if they were a customer.
 func isWhatsAppStatusJID(jid string) bool {
 	j := strings.ToLower(strings.TrimSpace(jid))
 	return j == "status@broadcast" || strings.HasPrefix(j, "status@")
 }
 
 // isWhatsAppGroupJID reports whether a JID identifies a group rather than a
-// person.
-//
-// Group traffic is out of scope entirely. This gate exists because Baileys
-// reports a group's *participant* as the sender, and this handler keys
-// conversations on the sender: a line typed in a group chat would otherwise be
-// filed into that person's private thread and answered personally about
-// something they said in front of a room. Group JIDs end in "@g.us"; broadcast
-// lists and channel posts are group-like and are refused too.
 func isWhatsAppGroupJID(jid string) bool {
 	j := strings.ToLower(strings.TrimSpace(jid))
 	if j == "" {
@@ -1348,17 +1251,10 @@ func isWhatsAppGroupJID(jid string) bool {
 	if strings.HasSuffix(j, "@g.us") || strings.HasSuffix(j, "@newsletter") {
 		return true
 	}
-	// A broadcast list reaches many people at once. Status broadcasts are
-	// handled by their own gate and are not a group conversation.
 	return strings.HasSuffix(j, "@broadcast") && !strings.HasPrefix(j, "status@")
 }
 
 // DeleteMessage removes a single message from a conversation transcript.
-//
-// This is a local delete in the POS transcript only. WhatsApp's own "delete for
-// everyone" is a separate protocol and is not attempted — the message stays on
-// the customer's phone, which is stated plainly in the response so staff are
-// never misled into thinking it was retracted from the customer.
 func (h *AIHandler) DeleteMessage(c *fiber.Ctx) error {
 	phone := normalizeAIPhone(c.Params("phone"))
 	messageID := strings.TrimSpace(c.Params("messageID"))
@@ -1415,8 +1311,6 @@ func (h *AIHandler) DeleteMessage(c *fiber.Ctx) error {
 		})
 	}
 
-	// Scope the delete to the conversation so one phone's id cannot remove a row
-	// that happens to share an id in another transcript.
 	res, err := h.db.RawDB().Exec(`DELETE FROM ai_messages WHERE id = ? AND phone = ?`, messageID, phone)
 	if err != nil {
 		return c.Status(500).JSON(fiber.Map{"error": "failed to delete the message"})
@@ -1426,8 +1320,6 @@ func (h *AIHandler) DeleteMessage(c *fiber.Ctx) error {
 		return c.Status(404).JSON(fiber.Map{"error": "message not found"})
 	}
 
-	// Keep the conversation's preview honest: it must show the newest surviving
-	// message, not the one that was just deleted.
 	if err := h.refreshConversationPreview(phone); err != nil {
 		log.Printf("[AI] DeleteMessage: could not refresh preview for %s: %v", phone, err)
 	}
@@ -1446,14 +1338,6 @@ func (h *AIHandler) DeleteMessage(c *fiber.Ctx) error {
 }
 
 // ClearConversation wipes the message transcript and resets the conversation
-// state back to AI_HANDLING so the AI agent resumes answering the customer.
-//
-// The conversation row is intentionally kept (not deleted) so the jid and
-// customer_name survive, and so the bridge always gets a definitive
-// handling_state from the server. Deleting the row caused a race where the
-// customer's next message could arrive before HandleIncomingMessage had
-// re-created the row, leaving some customers in a permanent STAFF_HANDLING
-// limbo after staff cleared the chat.
 func (h *AIHandler) ClearConversation(c *fiber.Ctx) error {
 	phone := normalizeAIPhone(c.Params("phone"))
 	if phone == "" {
@@ -1464,8 +1348,6 @@ func (h *AIHandler) ClearConversation(c *fiber.Ctx) error {
 		return c.Status(500).JSON(fiber.Map{"error": "failed to clear the conversation"})
 	}
 
-	// Reset the conversation to AI_HANDLING so the next customer message is
-	// forwarded to the AI agent. Clear handover flags and preview text.
 	if _, err := h.db.RawDB().Exec(`
 		UPDATE ai_conversations
 		SET handling_state    = 'AI_HANDLING',
@@ -1488,7 +1370,6 @@ func (h *AIHandler) ClearConversation(c *fiber.Ctx) error {
 }
 
 // refreshConversationPreview re-points the conversation preview at the newest
-// surviving message, or drops the conversation once the transcript is empty.
 func (h *AIHandler) refreshConversationPreview(phone string) error {
 	var text string
 	var ts int64
@@ -1520,8 +1401,6 @@ func normalizeAIPhone(raw string) string {
 }
 
 // BridgeLog receives diagnostics forwarded by the Node/Baileys bridge. The AI
-// agent binary is prebuilt and keeps its errors to itself, so the bridge is
-// our only window into why the AI went quiet; this lands it in rms_server.log.
 func (h *AIHandler) BridgeLog(c *fiber.Ctx) error {
 	var req struct {
 		Component string `json:"component"`
@@ -1550,10 +1429,6 @@ func (h *AIHandler) BridgeLog(c *fiber.Ctx) error {
 }
 
 // GetSessionStatus never fails the request. If the bridge is down we report
-// that as a normal state ("bridge_unreachable") with HTTP 200 instead of a
-// 500: this endpoint is polled every few seconds by the UI, and a hard error
-// here just produces an endless stream of console errors while telling the
-// user nothing useful.
 func (h *AIHandler) GetSessionStatus(c *fiber.Ctx) error {
 	id := c.Params("id")
 
@@ -1592,9 +1467,6 @@ func (h *AIHandler) GetSessionStatus(c *fiber.Ctx) error {
 		statusStr = "close"
 	}
 	if statusStr == "unstable" {
-		// The bridge gave up reconnecting — the saved login is almost certainly
-		// dead (WhatsApp 401). Say so plainly so the UI can prompt a re-link
-		// instead of leaving staff staring at a blank panel.
 		statusStr = "needs_relink"
 	}
 
@@ -1613,13 +1485,8 @@ func (h *AIHandler) GetSessionStatus(c *fiber.Ctx) error {
 
 func (h *AIHandler) StartSession(c *fiber.Ctx) error {
 	id := c.Params("id")
-	// clear=1 marks this as a deliberate human "Connect" so the bridge cancels
-	// any earlier manual disconnect. The AI agent calls the same endpoint
-	// without it, and is therefore never allowed to undo a disconnect.
 	resp, err := bridgeClient.Post(fmt.Sprintf("%s/sessions/%s/start?clear=1", bridgeBaseURL, id), "application/json", nil)
 	if err != nil {
-		// 503 + a human-readable reason: the UI shows this verbatim and backs
-		// off, instead of logging a raw 500 every few seconds.
 		log.Printf("[AI] StartSession: bridge unreachable for %s: %v", id, err)
 		return c.Status(503).JSON(fiber.Map{
 			"status": "bridge_unreachable",
@@ -1639,9 +1506,6 @@ func (h *AIHandler) StartSession(c *fiber.Ctx) error {
 }
 
 // LogoutSession disconnects the WhatsApp number on request — used when the
-// restaurant changes number. The bridge unlinks the device, deletes the saved
-// credentials and drops a marker so auto-start does not reconnect the old
-// number on the next launch; the next explicit Connect shows a fresh QR.
 func (h *AIHandler) LogoutSession(c *fiber.Ctx) error {
 	id := c.Params("id")
 
@@ -1674,8 +1538,6 @@ func (h *AIHandler) LogoutSession(c *fiber.Ctx) error {
 	log.Printf("[AI] LogoutSession: %s DISCONNECTED by user (was %q); auto-start disabled until reconnected",
 		id, ack.PreviousPhone)
 
-	// Tell any connected UI straight away so the button state updates without
-	// the user having to refresh.
 	if h.hub != nil {
 		h.hub.BroadcastSettingsUpdated(fiber.Map{
 			"whatsapp_connected":       false,
@@ -1771,9 +1633,6 @@ func (h *AIHandler) AddStagedOrderCharges(c *fiber.Ctx) error {
 		order.Total = newTotal
 	}
 
-	// The bill (and therefore the amount the customer must transfer) has
-	// changed, so any receipt already uploaded is for the old total. Clear it
-	// rather than leaving staff able to confirm the wrong amount.
 	_, err = h.db.RawDB().Exec("UPDATE ai_conversations SET order_stage = 'AWAITING_PAYMENT', receipt_url = '', updated_at = unixepoch() WHERE phone = ?", phone)
 	if err != nil {
 		log.Printf("[AI] failed to update order_stage to AWAITING_PAYMENT for %s: %v", phone, err)
@@ -1896,12 +1755,6 @@ func (h *AIHandler) ResendStagedBill(c *fiber.Ctx) error {
 }
 
 // ConfirmStagedOrderPayment records the payment, releases the order to the
-// kitchen or dispatch queue, and sends the customer the approved confirmation.
-//
-// This is the only point at which an AI order becomes real work for the
-// kitchen. The order has been staged since it was created, so a payment that
-// has not been confirmed cannot reach the KDS, the printer or the active bill
-// list.
 func (h *AIHandler) ConfirmStagedOrderPayment(c *fiber.Ctx) error {
 	phone := normalizeAIPhone(c.Params("phone"))
 
@@ -1966,9 +1819,6 @@ func (h *AIHandler) ConfirmStagedOrderPayment(c *fiber.Ctx) error {
 		method = "WhatsApp Transfer"
 	}
 
-	// Record the money before releasing the order. If this fails, nothing has
-	// reached the kitchen and staff can safely retry; the transaction id is
-	// derived from the order id so a retry cannot double-charge.
 	if err := h.recordStagedPayment(order, method); err != nil {
 		log.Printf("[AI] ConfirmStagedOrderPayment: could not record payment for %s: %v", order.OrderID, err)
 		return c.Status(500).JSON(fiber.Map{"error": "payment could not be recorded: " + err.Error()})
@@ -1984,9 +1834,6 @@ func (h *AIHandler) ConfirmStagedOrderPayment(c *fiber.Ctx) error {
 		h.orderBridge.AnnounceOrderChanged(order, "created")
 	}
 
-	// Delivery keeps staged_order_id so the chat can offer the one-click
-	// Delivered action after dispatch. Dine-in and walk-in merge into the
-	// normal paid/collection flow and no longer need the staging pointer.
 	if order.OrderType == "DELIVERY" {
 		_, _ = h.db.RawDB().Exec("UPDATE ai_conversations SET order_stage = 'CONFIRMED', receipt_url = '', linked_order_id = ?, updated_at = unixepoch() WHERE phone = ?", stagedOrderID, phone)
 	} else {
@@ -2001,9 +1848,6 @@ func (h *AIHandler) ConfirmStagedOrderPayment(c *fiber.Ctx) error {
 
 	confText := stagedConfirmationMessage(order)
 	if err := sendViaBridge(h.db, phone, confText); err != nil {
-		// sendViaBridge always writes the transcript row, even when the
-		// bridge is down, so staff can still copy the message. Do not insert
-		// a second row here: that produced duplicate bubbles on retry.
 		log.Printf("[AI] ConfirmStagedOrderPayment: sendViaBridge warning for %s: %v", phone, err)
 	}
 
@@ -2107,9 +1951,6 @@ func saveIncomingReceipt(media *models.AIMedia) string {
 	} else if strings.Contains(mime, "wav") {
 		ext = ".wav"
 	}
-	// The mime type is authoritative. The bridge used to label every voice note
-	// as .ogg even when it was WebM; taking the filename extension over the mime
-	// type kept that lie alive and made the saved file unplayable.
 	if (mime == "" || mime == "application/octet-stream") && media.Filename != "" {
 		if fileExt := filepath.Ext(media.Filename); fileExt != "" {
 			ext = strings.ToLower(fileExt)
@@ -2131,7 +1972,6 @@ func saveIncomingReceipt(media *models.AIMedia) string {
 }
 
 // healStagedDeliveryOrder resolves placeholder delivery addresses ("saved address")
-// and strips/replaces any WhatsApp @lid identifier on a staged delivery order.
 func healStagedDeliveryOrder(db database.DB, convPhone string, ord *models.MasterOrder) {
 	if db == nil || db.RawDB() == nil || ord == nil {
 		return
@@ -2468,9 +2308,6 @@ func classifySystemLifecycleMessage(text string) string {
 }
 
 // buildLiveAIContext summarises the conversation's live order state, recent
-// system/staff messages, and personalized customer memory (cooking preferences,
-// "the usual" / "repeat last" reorder keywords, multi-address book, and bill splitting),
-// so the model always understands the current context.
 func (h *AIHandler) buildLiveAIContext(phone, currentMsgID, currentText string) string {
 	return h.buildLiveAIContextWithScreenshot(phone, currentMsgID, currentText, nil, "", 0)
 }
@@ -2512,8 +2349,6 @@ func (h *AIHandler) buildLiveAIContextWithScreenshot(phone, currentMsgID, curren
 			}
 		}
 	}
-	// If customer explicitly quoted an order ID in their message (e.g. #MZU80P), resolve that order
-	// only if it belongs to this conversation (never leak another customer's order).
 	if m := orderIDPattern.FindString(strings.ToUpper(currentText)); m != "" {
 		if ord, err := h.db.GetOrder(m); err == nil && ord != nil {
 			if owned, _ := IsOrderOwnedByAnotherPhone(h.db, ord.OrderID, phone); !owned {
@@ -2735,7 +2570,6 @@ func (h *AIHandler) getOperatingServiceStatus() string {
 
 	if h != nil && h.db != nil {
 		var val string
-		// 1. Check manual temporary closure toggle (e.g. kitchen paused, early sell-out, private event)
 		if err := h.db.RawDB().QueryRow(`SELECT value FROM settings WHERE key = 'store_temporarily_closed'`).Scan(&val); err == nil {
 			v := strings.ToLower(strings.Trim(strings.TrimSpace(val), `"'`))
 			if v == "1" || v == "true" || v == "yes" {
@@ -2762,7 +2596,6 @@ func (h *AIHandler) getOperatingServiceStatus() string {
 			}
 		}
 
-		// 5. Also check within global JSON settings blob if configured via settings screen
 		var globalJSON string
 		if err := h.db.RawDB().QueryRow(`SELECT value FROM settings WHERE key = 'global'`).Scan(&globalJSON); err == nil && globalJSON != "" {
 			var gMap map[string]interface{}
@@ -2848,8 +2681,7 @@ func format12HourTime(hr, min int) string {
 	return fmt.Sprintf("%d:%02d %s", displayHr, min, period)
 }
 
-// ExpireStaleUnconfirmedOrders finds WhatsApp AI orders older than 1 hour where payment was never confirmed.
-// It cancels them and prompts the guest on WhatsApp to start a fresh new order or continue from where they stopped.
+// ExpireStaleUnconfirmedOrders finds WhatsApp AI orders older than 1 hour where payment was neve...
 func (h *AIHandler) ExpireStaleUnconfirmedOrders() ([]string, error) {
 	if h == nil || h.db == nil {
 		return nil, nil
@@ -2932,7 +2764,6 @@ func (h *AIHandler) ExpireStaleUnconfirmedOrders() ([]string, error) {
 }
 
 // StartStaleOrderWatcher starts a background goroutine that periodically cleans up
-// unconfirmed orders older than 1 hour.
 func (h *AIHandler) StartStaleOrderWatcher(interval time.Duration) {
 	if h == nil || h.db == nil {
 		return
@@ -3075,8 +2906,6 @@ func (h *AIHandler) GetZReportSummary(c *fiber.Ctx) error {
 		}
 	}
 
-	// Reconcile per-order refunds across both updated original rows (refunded_amount / REFUNDED)
-	// and negative ref_* rows so a same-shift refund is counted once while prior-shift or manual ref_* rows are captured.
 	for _, neg := range negatives {
 		key := neg.orderID
 		if key == "" {
@@ -3125,8 +2954,6 @@ func escapeSQLLikePattern(s string) string {
 }
 
 // SearchMessages searches WhatsApp transcripts across conversations and maps
-// phone / real_phone / LID aliases back to the canonical conversation phone so
-// the sidebar chat search finds older messages too, just like WhatsApp.
 func (h *AIHandler) SearchMessages(c *fiber.Ctx) error {
 	q := strings.TrimSpace(c.Query("q"))
 	if q == "" {
@@ -3223,8 +3050,6 @@ func (h *AIHandler) SearchMessages(c *fiber.Ctx) error {
 }
 
 // GetUnansweredCatchup returns AI_HANDLING conversations whose newest message is
-// an unanswered customer message within the last 24 hours so the WhatsApp bridge
-// can dispatch them to the AI agent after long app closures or reconnects.
 func (h *AIHandler) GetUnansweredCatchup(c *fiber.Ctx) error {
 	if h == nil || h.db == nil || h.db.RawDB() == nil {
 		return c.JSON(fiber.Map{"items": []any{}})

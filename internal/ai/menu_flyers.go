@@ -265,7 +265,6 @@ func HasAnyMenuFlyers() bool {
 }
 
 // AvailableMenuFlyerWorkspaces filters requested workspaces to those with uploaded flyers,
-// falling back to all non-empty workspaces in RESTAURANT -> BAR_GRILL order.
 func AvailableMenuFlyerWorkspaces(requested []string) []string {
 	if len(requested) == 0 {
 		requested = []string{MenuWorkspaceRestaurant, MenuWorkspaceBarGrill}
@@ -294,7 +293,6 @@ func AvailableMenuFlyerWorkspaces(requested []string) []string {
 }
 
 // LoadMenuFlyersBundle loads uploaded flyers for the requested workspaces, compressed for WhatsApp.
-// Always preserves RESTAURANT before BAR_GRILL when both are present.
 func LoadMenuFlyersBundle(workspaces []string, includeBase64 bool) []MenuFlyerBundleItem {
 	orderedWS := AvailableMenuFlyerWorkspaces(workspaces)
 	if len(orderedWS) == 0 {
@@ -354,7 +352,6 @@ func LoadMenuFlyersBundle(workspaces []string, includeBase64 bool) []MenuFlyerBu
 }
 
 // IsFullMenuRequest detects when a customer explicitly asks for the full typed/text menu
-// rather than just asking to see the menu (which should preview uploaded menu flyers first).
 func IsFullMenuRequest(raw string) bool {
 	lower := strings.ToLower(strings.TrimSpace(raw))
 	if lower == "" {
@@ -394,7 +391,6 @@ func IsFullMenuRequest(raw string) bool {
 }
 
 // HasCustomerReceivedMenuFlyer reports whether this conversation has already been sent
-// a visual picture menu flyer (by caption, flyer marker, or menu image attachment).
 func HasCustomerReceivedMenuFlyer(db database.DB, phone string) bool {
 	if db == nil || db.RawDB() == nil {
 		return false
@@ -441,8 +437,6 @@ func HasCustomerReceivedMenuFlyer(db database.DB, phone string) bool {
 }
 
 // ShouldSendMenuFlyerFirst reports whether the AI/bridge should deliver the picture
-// menu flyer(s) on this turn before any typed menu text: either a general menu inquiry
-// or a "send full menu" request from a customer who has not yet received the picture menu.
 func ShouldSendMenuFlyerFirst(db database.DB, phone, rawText string) bool {
 	if !HasAnyMenuFlyers() {
 		return false
@@ -457,8 +451,6 @@ func ShouldSendMenuFlyerFirst(db database.DB, phone, rawText string) bool {
 }
 
 // IsMenuPreviewRequest detects when a customer asks to see the menu/price overview
-// or wants to try something new (as opposed to requesting the typed full menu or ordering a named dish),
-// so uploaded visual menu flyers are delivered first.
 func IsMenuPreviewRequest(raw string) bool {
 	lower := strings.ToLower(strings.TrimSpace(raw))
 	if lower == "" || IsFullMenuRequest(lower) {
@@ -487,7 +479,6 @@ func IsMenuPreviewRequest(raw string) bool {
 }
 
 // InferMenuFlyerWorkspaces determines which menu flyer workspace(s) fit the customer's question.
-// Restaurant is always ordered before Bar & Grill when both apply.
 func InferMenuFlyerWorkspaces(raw string) []string {
 	lower := strings.ToLower(strings.TrimSpace(raw))
 	mentionsBar := false

@@ -12,7 +12,6 @@ import (
 )
 
 // NewBridge returns a pure-Go security bridge that validates JWTs,
-// signs transactions with HMAC-SHA256, and sanitises input.
 func NewBridge() Bridge {
 	return &goBridge{}
 }
@@ -39,7 +38,6 @@ func (b *goBridge) ValidateJWT(tokenString string) (string, bool, error) {
 }
 
 // SanitizeInput escapes HTML metacharacters and strips control characters,
-// matching the behaviour of the former Rust sanitise_input function.
 func (b *goBridge) SanitizeInput(input string) (string, error) {
 	var bld strings.Builder
 	bld.Grow(len(input))
@@ -67,7 +65,6 @@ func (b *goBridge) SanitizeInput(input string) (string, error) {
 }
 
 // SignTransaction produces an HMAC-SHA256 hex signature of the payload,
-// using the HMAC_SECRET environment variable (same as the Rust path).
 func (b *goBridge) SignTransaction(payload []byte) (string, error) {
 	secret := os.Getenv("HMAC_SECRET")
 	if secret == "" {

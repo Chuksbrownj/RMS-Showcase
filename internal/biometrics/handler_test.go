@@ -56,9 +56,6 @@ func TestNextFingerprintIDIsUnique(t *testing.T) {
 		{ID: "emp_4", Name: "Dee", FingerprintID: 0}, // no fingerprint yet
 	}
 
-	// The old scheme (sum of the staff id's characters) handed out the same
-	// slot to different people; the scanner answers with a slot id, so a clash
-	// made every scan resolve to the wrong staff member.
 	if got := nextFingerprintID(staff, "emp_4"); got != 3 {
 		t.Errorf("nextFingerprintID = %d, want the lowest free slot 3", got)
 	}
@@ -67,8 +64,6 @@ func TestNextFingerprintIDIsUnique(t *testing.T) {
 		t.Errorf("nextFingerprintID for an existing holder = %d, want their own slot 1", got)
 	}
 
-	// Only staff without a slot ever get one allocated, and no new allocation
-	// may land on a slot somebody already holds.
 	taken := map[int]bool{}
 	for _, st := range staff {
 		if st.FingerprintID > 0 {

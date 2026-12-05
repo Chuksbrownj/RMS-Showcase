@@ -1,8 +1,4 @@
-/**
- * screens/inventory.js — Comprehensive Inventory Management Module
- * Supports Bar / Grill / Kitchen / Raw Ingredients tabs, SKU/Barcode scanning,
- * Image Uploads, Low Stock Threshold alerts, UOMs, and Recipe Ingredient Mapping.
- */
+// screens/inventory.js — Comprehensive Inventory Management Module
 
 import { inventoryStore } from '../inventoryStore.js';
 import { showToast }      from '../main.js';
@@ -76,7 +72,7 @@ function normalizeInvTabForWorkspace(tab, ws) {
 
 let aiMenuSubWorkspace = 'RESTAURANT';
 
-let activeTab = readActiveInvTab(); // 'ALL' | 'BAR' | 'GRILL' | 'FOOD' | 'DRINKS' | 'STANDARD' | 'RAW_INGREDIENTS'
+let activeTab = readActiveInvTab();
 let invWorkspaceHandler = null;
 let searchQuery = '';
 let filterLowStockOnly = false;
@@ -280,16 +276,7 @@ export function mountInventory(el) {
 
 /* ── Product Group Helpers ─────────────────────────────────────────────── */
 
-/**
- * Returns <option> HTML for the Product Group dropdown based on the
- * selected workspace value from the Workspace dropdown.
- *
- * Workspace values:
- *   'BAR_GRILL'  → Bar (cocktails/beer), Grill (grilled food), Drinks (soft drinks), Raw Ingredients
- *   'RESTAURANT' → Food (main courses), Drinks (soft drinks), Raw Ingredients
- *   'STANDARD'   → Standard (shared/exclusive — shown in both POS screens, fulfilled by Kitchen)
- *   ''           → All of the above
- */
+// Returns <option> HTML for the Product Group dropdown based on the
 function getProductGroupOptions(workspaceValue) {
   const groups = {
     // Bar & Grill workspace → Bar, Grill, Raw Ingredients (no Drinks)
@@ -309,7 +296,6 @@ function getProductGroupOptions(workspaceValue) {
       { value: 'STANDARD',        label: 'Standard (Shared — both POS screens)' },
       { value: 'RAW_INGREDIENTS', label: 'Raw Ingredients (Prep Only)' },
     ],
-    // 'EXCLUSIVE' is the workspace dropdown's option value — alias to STANDARD rules
     EXCLUSIVE: [
       { value: 'STANDARD',        label: 'Standard (Shared — both POS screens)' },
       { value: 'RAW_INGREDIENTS', label: 'Raw Ingredients (Prep Only)' },
@@ -326,10 +312,7 @@ function getProductGroupOptions(workspaceValue) {
   return opts.map(o => `<option value="${o.value}">${o.label}</option>`).join('');
 }
 
-/**
- * Optional culinary / beverage section selector for WhatsApp AI menu presentation.
- * When left empty (""), the backend & WhatsApp agent auto-classify by item name & group.
- */
+// Optional culinary / beverage section selector for WhatsApp AI menu presentation.
 function getMenuSegmentOptions() {
   return `
     <option value="">Auto-Detect (Optional)</option>
@@ -1169,7 +1152,6 @@ function bindEvents(el) {
     clearModalImage(el);
   });
 
-  // Quick Entry Controls (pills, quick UOM, quick stock steppers, SKU clear, live margin, Enter-next)
   el.querySelector('#btn-clear-sku')?.addEventListener('click', () => {
     const skuInput = el.querySelector('#form-item-sku');
     if (skuInput) {
@@ -1448,7 +1430,6 @@ function syncFastModalDerivedUI(el) {
     clearSkuBtn.style.display = sku ? 'inline-flex' : 'none';
   }
 
-  // Raw Ingredient hints (no selling price, no AI menu segment, no recipe required)
   const segSelect = el.querySelector('#form-item-menu-segment');
   const segHint = el.querySelector('#inv-segment-raw-hint');
   if (segSelect) {
@@ -1639,7 +1620,6 @@ function openItemModal(el, item) {
 
   modal.style.display = 'flex';
 
-  // ── Wire workspace → product group cascade ────────────────────────────────
   const entitySelect = el.querySelector('#form-item-entity');
   const pgSelect     = el.querySelector('#form-item-product-group');
 
@@ -1651,7 +1631,6 @@ function openItemModal(el, item) {
     syncFastModalDerivedUI(el);
   }
 
-  // Remove any previously attached listener before re-adding (avoid duplicates)
   entitySelect.removeEventListener('change', entitySelect._pgListener);
   entitySelect._pgListener = refreshProductGroups;
   entitySelect.addEventListener('change', entitySelect._pgListener);
@@ -1659,7 +1638,6 @@ function openItemModal(el, item) {
   // Seed correct options for the initial workspace value shown in the select
   refreshProductGroups();
 
-  // When editing, restore the saved product group after options are refreshed
   if (item) {
     const itemWs = (item.workspace_id || item.workspace || '').toUpperCase();
     const isExcl = (itemWs !== 'RESTAURANT' && itemWs !== 'BAR_GRILL') &&
@@ -1756,7 +1734,6 @@ async function saveItemForm(el, options = {}) {
   const productGroupVal = el.querySelector('#form-item-product-group').value;
   const isRaw = productGroupVal === 'RAW_INGREDIENTS';
 
-  // Validate prices — all items must have both cost and selling price > 0, EXCEPT raw ingredients
   if (costPrice <= 0) {
     showToast('Cost Price must be greater than zero', 'error');
     el.querySelector('#form-cost-price').focus();

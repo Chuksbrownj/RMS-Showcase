@@ -56,7 +56,6 @@ func TestMenuFlyersWorkspaceIsolationAndBundleOrder(t *testing.T) {
 		t.Errorf("unexpected bar flyer URL: %s", barList[0].URL)
 	}
 
-	// Combined bundle must preserve RESTAURANT before BAR_GRILL and append the "full menu" prompt.
 	bundle := LoadMenuFlyersBundle(nil, true)
 	if len(bundle) != 2 {
 		t.Fatalf("expected 2 items in combined bundle, got %d", len(bundle))
@@ -305,7 +304,6 @@ func TestFullMenuSendsPictureMenuFirstUntilDelivered(t *testing.T) {
 
 	const phone = "2348099887766"
 
-	// 1. Customer asks "send full menu" BEFORE having received any picture menu.
 	inc1, _ := json.Marshal(models.AIIncomingRequest{
 		From:      phone + "@s.whatsapp.net",
 		Name:      "Chuks",
@@ -329,7 +327,6 @@ func TestFullMenuSendsPictureMenuFirstUntilDelivered(t *testing.T) {
 		t.Errorf("expected ai_context to instruct picture menu first and asking if customer wants it listed out with prices instead, got:\n%s", aiCtx1)
 	}
 
-	// 2. Simulate the WhatsApp bridge delivering the flyer and reporting it via /ai/outgoing.
 	bundle := LoadMenuFlyersBundle([]string{"RESTAURANT"}, false)
 	if len(bundle) == 0 || !strings.Contains(strings.ToLower(bundle[0].Caption), "listed out with prices instead") {
 		t.Fatalf("expected flyer bundle caption to ask if customer wants it listed out with prices instead, got %+v", bundle)
@@ -348,7 +345,6 @@ func TestFullMenuSendsPictureMenuFirstUntilDelivered(t *testing.T) {
 		t.Fatalf("record outgoing flyer failed: err=%v status=%v", err, outResp)
 	}
 
-	// 3. Now customer asks "send full menu" (or "yes, list it out with prices") AFTER receiving the picture menu.
 	inc2, _ := json.Marshal(models.AIIncomingRequest{
 		From:      phone + "@s.whatsapp.net",
 		Name:      "Chuks",

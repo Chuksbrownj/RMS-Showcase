@@ -32,7 +32,6 @@ func TestBuildLiveAIContext_QuotesFullPaidTotalForCancelledOrder(t *testing.T) {
 	phone := "2348076179660"
 	orderID := "MZU80P"
 
-	// Seed cancelled order in DB with Subtotal ₦385, Extra Charges ₦1,800, Total ₦2,185
 	_, err := db.RawDB().Exec(`
 		INSERT INTO orders (order_id, workspace_id, table_id, table_label, order_type,
 		                    status, subtotal, tax, extra_charges_total, total, waiter_name, items_json, created_at)
@@ -168,7 +167,6 @@ func TestMarkStagedOrderDelivered_HandlesAlreadyCancelledOrderGracefully(t *test
 	if err != nil {
 		t.Fatalf("delivered request failed: %v", err)
 	}
-	// Instead of a 409 error that permanently stuck staff, it should return 200 and heal!
 	if resp.StatusCode != fiber.StatusOK {
 		t.Fatalf("expected 200 OK from delivered on cancelled order, got %d", resp.StatusCode)
 	}

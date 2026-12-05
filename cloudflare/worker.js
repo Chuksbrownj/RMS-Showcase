@@ -1,22 +1,4 @@
-/**
- * Cloudflare Worker for D1 Database Synchronization
- * 
- * Industry-standard offline-first sync endpoint:
- * - Supports UPSERT (INSERT OR REPLACE) for idempotent operations
- * - Batch endpoint for multiple records in one request
- * - Structured error responses
- * - Rate limiting via SYNC_TOKEN
- * 
- * Instructions:
- * 1. Go to Cloudflare Dashboard -> Workers & Pages
- * 2. Click "Create application" -> "Create Worker"
- * 3. Give it a name (e.g., "rms-sync-worker") and deploy it.
- * 4. Click "Edit code" or "Quick Edit", paste this entire script, and "Save and deploy".
- * 5. Go to the worker's Settings -> Variables:
- *    - Add a Secret called `SYNC_TOKEN` with a secure random string.
- * 6. Go to the worker's Settings -> Bindings:
- *    - Add a D1 Database binding. Variable name MUST be `DB`, and select your created database.
- */
+// Cloudflare Worker for D1 Database Synchronization
 
 // Allowed tables and their primary keys for UPSERT
 const TABLE_CONFIG = {
@@ -114,18 +96,12 @@ export default {
   },
 };
 
-/**
- * DEPRECATED: Global wipe is disabled to prevent accidental total data loss.
- */
+// DEPRECATED: Global wipe is disabled to prevent accidental total data loss.
 async function handleWipeOperationalData(env) {
   return jsonResponse({ error: "Global wipes are disabled. Use /sync/wipe_workspace_data." }, 400);
 }
 
-/**
- * Scoped workspace wipe: deletes all operational data for a specific workspace only.
- * Requires { workspace_id: "RESTAURANT" | "BAR_GRILL" } in the request body.
- * Rejects requests where workspace_id is missing or equals "ALL".
- */
+// Scoped workspace wipe: deletes all operational data for a specific workspace only.
 async function handleWipeWorkspaceData(request, env) {
   let body;
   try {
@@ -173,11 +149,7 @@ async function handleWipeWorkspaceData(request, env) {
   }
 }
 
-/**
- * Handle single record sync (INSERT or UPSERT).
- * Uses INSERT OR REPLACE for idempotent operations —
- * if the record already exists (same primary key), it's updated.
- */
+// Handle single record sync (INSERT or UPSERT).
 async function handleSingleSync(request, env, tableName) {
   const config = TABLE_CONFIG[tableName];
   if (!config) {
@@ -210,20 +182,13 @@ async function handleSingleSync(request, env, tableName) {
 
   try {
     const data = await request.json();
-    // PATCH means "this local row changed" (including partial deltas). An
-    // INSERT OR REPLACE would reject partial inventory payloads before the
-    // conflict target can fire, so PATCH must be UPDATE-first.
     return await upsertRecord(env.DB, config, data, request.method === "PATCH");
   } catch (e) {
     return jsonResponse({ error: e.message }, 500);
   }
 }
 
-/**
- * Handle batch sync: accepts an array of records.
- * Each record is upserted individually within a batch D1 execution.
- * Returns per-record results.
- */
+// Handle batch sync: accepts an array of records.
 async function handleBatchSync(request, env, tableName) {
   const config = TABLE_CONFIG[tableName];
   if (!config) {
@@ -266,14 +231,10 @@ async function handleBatchSync(request, env, tableName) {
   }
 }
 
-/**
- * Normalize and auto-populate payloads before inserting into D1.
- * Ensures items -> items_json conversion and assigns updated_at if missing.
- */
+// Normalize and auto-populate payloads before inserting into D1.
 function normalizePayload(tableName, data) {
   const normalized = { ...data };
 
-  // For orders: auto-convert items -> items_json and sub_tickets -> sub_tickets_json
   if (tableName === "orders") {
     if (normalized.items !== undefined && normalized.items_json === undefined) {
       normalized.items_json = typeof normalized.items === "string" 
@@ -294,7 +255,6 @@ function normalizePayload(tableName, data) {
       : JSON.stringify(normalized.items);
   }
 
-  // SQLite D1 does not support binding boolean types natively. Convert them to 1 or 0.
   for (const key of Object.keys(normalized)) {
     if (typeof normalized[key] === 'boolean') {
       normalized[key] = normalized[key] ? 1 : 0;
@@ -309,11 +269,7 @@ function normalizePayload(tableName, data) {
   return normalized;
 }
 
-/**
- * Build an INSERT OR REPLACE statement for idempotent upsert.
- * This is the industry standard for offline-first sync —
- * the client is the source of truth, so we overwrite on conflict.
- */
+// Build an INSERT OR REPLACE statement for idempotent upsert.
 function buildUpsertStatement(config, rawData, updateOnly = false) {
   const tableName = getTableName(config);
   const data = normalizePayload(tableName, rawData);
@@ -337,9 +293,6 @@ function buildUpsertStatement(config, rawData, updateOnly = false) {
 
   const keys = Object.keys(data).filter((k) => config.columns.includes(k));
 
-  // PATCH is the sync protocol's update path. Delta rows are partial by
-  // definition. Both must use UPDATE, because INSERT OR REPLACE validates
-  // NOT NULL columns (inventory.name) before the ON CONFLICT clause can fire.
   if (updateOnly || deltaQuantity !== undefined) {
     const setClauses = [];
     const args = [];
@@ -392,9 +345,7 @@ function buildUpsertStatement(config, rawData, updateOnly = false) {
   return { sql, args: values };
 }
 
-/**
- * Find the table name for a given config.
- */
+// Find the table name for a given config.
 function getTableName(config) {
   for (const [name, cfg] of Object.entries(TABLE_CONFIG)) {
     if (cfg === config) return name;
@@ -402,9 +353,7 @@ function getTableName(config) {
   return "unknown";
 }
 
-/**
- * Upsert a single record using INSERT OR REPLACE.
- */
+// Upsert a single record using INSERT OR REPLACE.
 async function upsertRecord(db, config, rawData, updateOnly = false) {
   try {
     const { sql, args } = buildUpsertStatement(config, rawData, updateOnly);
@@ -421,9 +370,7 @@ async function upsertRecord(db, config, rawData, updateOnly = false) {
   }
 }
 
-/**
- * Helper: JSON response with CORS headers.
- */
+// Helper: JSON response with CORS headers.
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
@@ -436,9 +383,7 @@ function jsonResponse(body, status = 200) {
   });
 }
 
-/**
- * Handle pull sync: returns all records modified after the "since" timestamp.
- */
+// Handle pull sync: returns all records modified after the "since" timestamp.
 async function handlePull(env, since) {
   try {
     const results = {};
@@ -449,12 +394,8 @@ async function handlePull(env, since) {
       try {
         let stmt;
         if (since === 0) {
-          // Fresh install / initial pull: pull everything including legacy rows where updated_at is NULL or 0
           stmt = env.DB.prepare(`SELECT * FROM ${tableName} WHERE updated_at > 0 OR updated_at IS NULL OR updated_at = 0 ORDER BY updated_at ASC`);
         } else {
-          // >= deliberately re-reads rows at the cursor second. A row can be
-          // written in the same second after the previous pull snapshot; with
-          // > that write would be lost forever at one-second resolution.
           stmt = env.DB.prepare(`SELECT * FROM ${tableName} WHERE updated_at >= ? ORDER BY updated_at ASC`).bind(since);
         }
         const res = await stmt.all();
@@ -471,7 +412,6 @@ async function handlePull(env, since) {
           }
         }
       } catch (tableErr) {
-        // Table may not exist yet in D1 — skip gracefully without failing the entire sync pull
         results[tableName] = [];
       }
     }
@@ -486,9 +426,7 @@ async function handlePull(env, since) {
   }
 }
 
-/**
- * Run safe D1 database migrations to ensure all required tables and columns exist.
- */
+// Run safe D1 database migrations to ensure all required tables and columns exist.
 async function handleMigrate(env) {
   const migrations = [
     // Orders columns

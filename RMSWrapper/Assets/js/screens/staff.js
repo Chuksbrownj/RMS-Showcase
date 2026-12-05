@@ -1,8 +1,4 @@
-/**
- * screens/staff.js — Staff Management Module
- * Sub-navigation: Directory | Roster | Permissions | Timecards
- * Auto-Roster generator, clock-in validation, employee CRUD.
- */
+// screens/staff.js — Staff Management Module
 
 import { staffStore, generateRoster } from '../staffStore.js';
 import { showConfirm } from '../utils/confirm.js';
@@ -116,7 +112,6 @@ export function mountStaff(el, routeInfo) {
     if (typeof staffStore.syncWithBackend === 'function') {
       staffStore.syncWithBackend();
     }
-    // Immediately repaint the current view (especially roster) to reflect new workspace
     renderCurrentView(el);
   };
 
@@ -289,9 +284,6 @@ function renderCurrentView(el) {
     case 'salary':
       if (staffStore.hasPermission(getRole(), 'View Salary Tab')) {
         renderSalary(container);
-        // Prime the cache from the backend, then poll so a late clock-in on
-        // another terminal appears without a refresh. Polling only runs while
-        // this tab is the active view.
         startSalaryLiveness(container);
       }
       break;
@@ -300,11 +292,7 @@ function renderCurrentView(el) {
   }
 }
 
-// ── Salary & Lateness live refresh ─────────────────────────────────────────
-// A late clock-in is recorded on the staff member's own device. Without this the
-// superadmin's Salary & Lateness tab would only ever show shifts that happened
-// on the terminal it was rendered from, and only after they navigated away and
-// back. The poll re-reads the server-side log and redraws on change.
+// Salary & Lateness live refresh
 
 const SALARY_LIVENESS_POLL_MS = 15000;
 let salaryLivenessTimer = null;
@@ -319,8 +307,6 @@ function stopSalaryLiveness() {
 function startSalaryLiveness(container) {
   stopSalaryLiveness();
 
-  // First read is awaited by the caller path; fire it immediately and let the
-  // redraw happen inside once data lands.
   refreshSalaryLateness(container);
 
   if (typeof setInterval !== 'function') return; // non-browser render (tests)
@@ -334,9 +320,7 @@ function startSalaryLiveness(container) {
   }, SALARY_LIVENESS_POLL_MS);
 }
 
-/* ════════════════════════════════════════════════════════════════════════════
-   DIRECTORY VIEW
-   ════════════════════════════════════════════════════════════════════════════ */
+// DIRECTORY VIEW
 
 let directoryFilter = 'ALL';
 let directorySearch = '';
@@ -354,7 +338,6 @@ function renderDirectory(container) {
     employees = employees.filter(e => e.id === myId);
   }
 
-  // For non-superadmin roles: superadmin profile must be filtered out and completely invisible
   if (!isSuperadmin) {
     employees = employees.filter(e => e.role !== 'SUPERADMIN' && e.role !== 'ADMIN');
   }
@@ -640,18 +623,11 @@ function bindDirectoryEvents(container) {
   });
 }
 
-/* ════════════════════════════════════════════════════════════════════════════
-   SALARY & LATENESS VIEW
-   ════════════════════════════════════════════════════════════════════════════ */
+// SALARY & LATENESS VIEW
 
-/* ════════════════════════════════════════════════════════════════════════════
-   SALARY & LATENESS — SERVER-SIDE LATENESS
-   ════════════════════════════════════════════════════════════════════════════ */
+// SALARY & LATENESS — SERVER-SIDE LATENESS
 
-/**
- * Late clock-ins last read from the backend, keyed by shift id so a local record
- * (same shift, already on this terminal) is never double-counted.
- */
+// Late clock-ins last read from the backend, keyed by shift id so a local record
 const salaryLatenessCache = new Map();
 const salaryLatenessCacheByMonth = new Map();
 let backendAvailableMonths = [];
@@ -697,9 +673,7 @@ function buildSelectableMonths(currentYm) {
   return Array.from(set).filter(Boolean).sort().reverse();
 }
 
-/**
- * Combines the local shift records with the ones read from the backend for a given month.
- */
+// Combines the local shift records with the ones read from the backend for a given month.
 function mergeLatenessRows(localShifts, monthCacheMap) {
   const seen = new Map();
   const out = [];
@@ -754,10 +728,7 @@ function mergeLatenessRows(localShifts, monthCacheMap) {
   return out;
 }
 
-/**
- * Pulls recorded shifts & lateness from the backend for the selected month and redraws the
- * tab when something changed.
- */
+// Pulls recorded shifts & lateness from the backend for the selected month and redraws the
 async function refreshSalaryLateness(container, { redraw = true, month = '' } = {}) {
   const role = getRole();
   if (!staffStore.hasPermission(role, 'View Salary Tab')) return;
@@ -847,7 +818,6 @@ function renderSalary(container) {
     selectedSalaryMonth = currentYm;
   }
   const isCurrentMonth = (selectedSalaryMonth === currentYm);
-  // Previous months always render in MONTHLY_HISTORY mode so Superadmin can inspect all past records
   const effectiveViewMode = (!isCurrentMonth || !isSuperadmin)
     ? (isCurrentMonth ? salaryViewMode : 'MONTHLY_HISTORY')
     : salaryViewMode;
@@ -984,14 +954,10 @@ function renderSalary(container) {
 
         let myShifts = [];
         if (effectiveViewMode === 'ACTIVE_SHIFT') {
-          // In ACTIVE_SHIFT mode, only show shifts that are currently OPEN & active
-          // after the last shift end or new roster/shift generation!
           myShifts = allShiftsForMonth.filter(s =>
             s.employeeId === emp.id && isShiftOpenAndActive(s, empResetAt)
           );
         } else {
-          // In MONTHLY_HISTORY mode, show all recorded shifts in the selected month
-          // (prioritizing shifts with penalties or punches so Superadmin can monitor & manage them)
           myShifts = allShiftsForMonth.filter(s => s.employeeId === emp.id);
         }
 
@@ -1130,8 +1096,6 @@ function renderSalary(container) {
         // Add hidden historical rows
         if (myShifts.length > 1) {
           for (let i = 0; i < myShifts.length; i++) {
-            // In MONTHLY_HISTORY mode when there are multiple shifts, show all shifts in the expandable list
-            // (or index >= 1) so each individual shift's penalty and delete button are accessible.
             if (i === 0 && effectiveViewMode === 'ACTIVE_SHIFT') continue;
             const shift = myShifts[i];
             const hMinsLate = Math.floor(Number(shift.latenessMins)) || 0;
@@ -1310,9 +1274,7 @@ function renderSalary(container) {
   }
 }
 
-/* ════════════════════════════════════════════════════════════════════════════
-   ROSTER VIEW
-   ════════════════════════════════════════════════════════════════════════════ */
+// ROSTER VIEW
 
 let rosterWeekOffset = 0;
 
@@ -1346,7 +1308,7 @@ function renderRoster(container) {
   }
 
   const activeWorkspace = getWorkspaceId() || '';
-  const isAllView = !activeWorkspace; // 'All' pill: read-only aggregation of every workspace roster
+  const isAllView = !activeWorkspace;
   const schedule = staffStore.getSchedule(activeWorkspace);
   const publishInfo = staffStore.getRosterPublishStatus(activeWorkspace);
   const isPublished = publishInfo.status === 'PUBLISHED';
@@ -1748,7 +1710,6 @@ function bindRosterEvents(container) {
       });
     });
 
-    /* ── Drag & Drop ─────────────────────────────────────────────────────── */
     let draggedShiftId = null;
     let draggedSourceDate = null;
 
@@ -1816,9 +1777,7 @@ function bindRosterEvents(container) {
   }
 }
 
-/* ════════════════════════════════════════════════════════════════════════════
-   PERMISSIONS VIEW
-   ════════════════════════════════════════════════════════════════════════════ */
+// PERMISSIONS VIEW
 
 function renderPermissions(container) {
   const currentUserRole = getRole();
@@ -1965,9 +1924,7 @@ function renderPermissions(container) {
   }
 }
 
-/* ════════════════════════════════════════════════════════════════════════════
-   TIMECARDS VIEW
-   ════════════════════════════════════════════════════════════════════════════ */
+// TIMECARDS VIEW
 
 function renderTimecards(container) {
   let employees = staffStore.getActiveEmployees();
@@ -2154,9 +2111,7 @@ function renderTimecards(container) {
 
 
 
-/* ════════════════════════════════════════════════════════════════════════════
-   MODAL SYSTEM
-   ════════════════════════════════════════════════════════════════════════════ */
+// MODAL SYSTEM
 
 function openModal(type, data = null) {
   const role = getRole();
@@ -3180,8 +3135,6 @@ function bindModalEvents(card, type, data) {
       const emergencyName = card.querySelector('#emp-emergency-name').value.trim();
       const emergencyPhone = card.querySelector('#emp-emergency-phone').value.trim();
 
-      // Get workspace assignment.
-      // Only KITCHEN_STAFF must have no workspace; all other roles can be assigned.
       const workspaceId = role === 'KITCHEN_STAFF'
         ? ''
         : card.querySelector('#emp-workspace')?.value || '';
@@ -3227,8 +3180,6 @@ function bindModalEvents(card, type, data) {
       });
     }
 
-    // Sync visible workspace dropdown to hidden field so the submit handler
-    // always reads the user's latest selection.
     const workspaceSelect = card.querySelector('#edit-emp-workspace');
     const workspaceHidden = card.querySelector('#edit-emp-workspace-id');
     if (workspaceSelect && workspaceHidden) {
@@ -3455,8 +3406,6 @@ function bindModalEvents(card, type, data) {
         return;
       }
 
-      // Task 1: Filter eligible staff to the active workspace only.
-      // Global staff (workspace_id='') are included in every workspace.
       const activeWs = getWorkspaceId() || '';
       if (!activeWs) { showToast('Select Restaurant or Bar & Grill to generate a roster', 'error'); return; }
       const allEmployees = staffStore.getActiveEmployees().filter(e => {
@@ -3491,7 +3440,6 @@ function bindModalEvents(card, type, data) {
         newSchedule.forEach(s => { s.workspace_id = activeWs; });
       }
 
-      // Keep existing shifts for this workspace that are OUTSIDE the generation date range
       const existingInWs = (staffStore.getSchedule(activeWs) || []).filter(s => s.date < start || s.date > end);
       staffStore.setSchedule([...existingInWs, ...newSchedule], activeWs);
 

@@ -7,15 +7,6 @@ import (
 )
 
 // Two guests ordering the same thing must not end up on one bill.
-//
-// Sharing a table's bill is correct and intended — that is what makes "another
-// round" keep the same order number. Merging across tables, or across the two
-// sides of the house, is not: each party is then quoted the same reference, the
-// wrong terminal shows the sale, and separating them afterwards means undoing a
-// bill a guest has already been told is theirs.
-//
-// This is the exact failure a Restaurant guest hit: their drink was appended to
-// a Bar & Grill table's existing bill and both were quoted that order number.
 
 // Two customers, same items, different tables: two separate bills.
 func TestTwoTablesNeverShareAnOrder(t *testing.T) {
@@ -33,8 +24,6 @@ func TestTwoTablesNeverShareAnOrder(t *testing.T) {
 }
 
 // The case that actually happened: the item said Bar & Grill, so the request
-// resolved there, and a Restaurant guest's drink landed on that table's bill.
-// The workspace must match exactly, never as a wildcard.
 func TestAnOrderIsNeverFoundAcrossWorkspaces(t *testing.T) {
 	db := newAppendTestDB(t)
 	seedOrder(t, db, "AAAAAA", "tbl_01", string(models.WorkspaceRestaurant))
@@ -46,8 +35,6 @@ func TestAnOrderIsNeverFoundAcrossWorkspaces(t *testing.T) {
 }
 
 // An unknown workspace must find nothing rather than match anything. The old
-// query read "workspace_id = ? OR ? = ”", so an empty workspace matched every
-// order on the table, including one belonging to the other business.
 func TestAnUnknownWorkspaceMatchesNothing(t *testing.T) {
 	db := newAppendTestDB(t)
 	seedOrder(t, db, "AAAAAA", "tbl_01", string(models.WorkspaceRestaurant))
@@ -63,7 +50,6 @@ func TestAnUnknownWorkspaceMatchesNothing(t *testing.T) {
 }
 
 // Case and padding must not defeat the match: these are hand-typed values from a
-// route parameter and a request body.
 func TestWorkspaceMatchToleratesCaseAndPadding(t *testing.T) {
 	db := newAppendTestDB(t)
 	seedOrder(t, db, "AAAAAA", "tbl_01", string(models.WorkspaceRestaurant))
@@ -75,7 +61,6 @@ func TestWorkspaceMatchToleratesCaseAndPadding(t *testing.T) {
 }
 
 // Walk-ins have no table, so there is nothing to merge into and each one gets its
-// own order number.
 func TestWalkInOrdersAreNeverMerged(t *testing.T) {
 	db := newAppendTestDB(t)
 	seedOrder(t, db, "AAAAAA", "", string(models.WorkspaceRestaurant))
@@ -88,7 +73,6 @@ func TestWalkInOrdersAreNeverMerged(t *testing.T) {
 }
 
 // The dedupe key has to separate two customers at different tables ordering
-// byte-identical items, while still colliding on a genuine retry.
 func TestAIDedupeKeySeparatesTables(t *testing.T) {
 	mk := func(table string) *models.CreateOrderRequest {
 		return &models.CreateOrderRequest{
@@ -113,7 +97,6 @@ func TestAIDedupeKeySeparatesTables(t *testing.T) {
 }
 
 // Item order must not matter, or a retry listing the same drinks in a different
-// order escapes the guard and creates a second bill.
 func TestAIDedupeKeyIgnoresItemOrdering(t *testing.T) {
 	one := models.CreateOrderRequest{
 		TableID: "tbl_01",
@@ -133,7 +116,6 @@ func TestAIDedupeKeyIgnoresItemOrdering(t *testing.T) {
 }
 
 // Quantity is part of the identity. Two guests ordering one and two of the same
-// drink at different tables are different orders.
 func TestAIDedupeKeySeparatesQuantities(t *testing.T) {
 	one := models.CreateOrderRequest{
 		TableID: "tbl_01",

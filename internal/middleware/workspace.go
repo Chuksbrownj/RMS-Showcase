@@ -10,10 +10,6 @@ import (
 )
 
 // WorkspaceContext extracts workspace_id from the JWT claims and stores
-// it in the Fiber context. For global roles (Super Admin, Manager), the
-// workspace_id may be empty, meaning they can access all workspaces.
-//
-// This middleware MUST run AFTER the Auth middleware.
 func WorkspaceContext() fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		// Extract workspace_id from JWT claims
@@ -47,11 +43,6 @@ func WorkspaceContext() fiber.Handler {
 }
 
 // RequireWorkspace ensures the request has a valid workspace context.
-// For global roles (Super Admin, Manager), this middleware allows access
-// to all workspaces. For workspace-specific roles, it validates that the
-// requested workspace matches the user's assigned workspace.
-//
-// Usage: api.Use(middleware.RequireWorkspace())
 func RequireWorkspace() fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		role := c.Locals("user_role")
@@ -69,7 +60,6 @@ func RequireWorkspace() fiber.Handler {
 		// Workspace-specific roles must have a workspace_id in JWT
 		wsID := c.Locals("workspace_id")
 		if wsID == nil || wsID.(string) == "" {
-			// Legacy roles without workspace assignment — allow for backward compatibility
 			return c.Next()
 		}
 
@@ -97,7 +87,6 @@ func RequireWorkspace() fiber.Handler {
 }
 
 // GetWorkspaceID extracts the workspace_id from Fiber context.
-// Returns empty string if not set (global access).
 func GetWorkspaceID(c *fiber.Ctx) string {
 	if wsID := c.Locals("workspace_id"); wsID != nil {
 		return wsID.(string)

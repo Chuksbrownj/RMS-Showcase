@@ -18,15 +18,11 @@ func hiddenSysProcAttr() *syscall.SysProcAttr {
 }
 
 // PrintViaSpooler sends raw ESC/POS data to a named Windows printer
-// through the Windows print spooler.
-// Uses StartDocument with "RAW" datatype first, which is standard for thermal printers.
 func PrintViaSpooler(printerName string, data []byte) error {
 	if printerName == "" {
 		return fmt.Errorf("printer name is required for Windows spooler")
 	}
 
-	// Try 1 (Primary): StartDocument with explicit "RAW" datatype.
-	// For POS thermal receipt printers (ESC/POS), "RAW" is the required datatype.
 	err := func() error {
 		p, err := printer.Open(printerName)
 		if err != nil {
@@ -137,7 +133,6 @@ func ListWindowsPrinters() ([]string, error) {
 func isWindows() bool { return true }
 
 // PrintTextViaSpooler sends plain text to a named Windows printer
-// using the TEXT datatype (GDI rendering).
 func PrintTextViaSpooler(printerName string, text string) error {
 	p, err := printer.Open(printerName)
 	if err != nil {

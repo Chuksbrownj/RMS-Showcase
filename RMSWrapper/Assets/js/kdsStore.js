@@ -1,8 +1,4 @@
-/**
- * kdsStore.js — Central Real-Time Store for KDS Tickets
- * Dispatches and synchronizes sub-tickets between POS, WebSockets, and Kitchen Display.
- * Tracks preparation start times for live elapsed timers.
- */
+// kdsStore.js — Central Real-Time Store for KDS Tickets
 
 import { listOrders } from './api.js';
 import { isAuthenticated, getToken } from './auth.js';
@@ -59,7 +55,6 @@ class KdsStore {
         qty: i.quantity || i.qty || 1,
         notes: i.notes || '',
         price: i.unit_price !== undefined ? i.unit_price : (i.price ?? i.item?.sellingPrice ?? i.item?.price ?? 0),
-        // Preserve product_group so resolveItemCategory/isKdsEligibleItem can classify accurately
         product_group: i.product_group || i.productGroup || i.item?.productGroup || i.item?.product_group || '',
         strike: !!i.strike
       }))
@@ -72,7 +67,6 @@ class KdsStore {
       const data = await listOrders();
       const orders = data?.orders || [];
 
-      // Build set of active order IDs and active KDS sub-ticket IDs. Empty after wipe => all tickets pruned.
       const activeOrderIds = new Set(
         orders
           .filter(o => o.status !== 'CANCELLED' && o.status !== 'COMPLETED' && o.status !== 'PAID')
@@ -85,8 +79,6 @@ class KdsStore {
           if (order.status === 'CANCELLED' || order.status === 'COMPLETED' || order.status === 'PAID') {
             continue;
           }
-          // The API returns parsed `sub_tickets` / `items` arrays. The raw
-          // `*_json` string forms are only kept as a fallback for older responses.
           let subTickets = [];
           try {
             if (Array.isArray(order.sub_tickets)) {
@@ -100,7 +92,6 @@ class KdsStore {
 
           if (Array.isArray(subTickets) && subTickets.length > 0) {
             for (const st of subTickets) {
-              // Skip sub-tickets that are already done — don't pollute the active KDS board
               const stStatus = (st.status || '').toUpperCase();
               if (stStatus === 'FULFILLED' || stStatus === 'CANCELLED' || stStatus === 'REJECTED') continue;
               const eligibleItems = this._filterKdsItems(st.items);
@@ -110,7 +101,6 @@ class KdsStore {
               this.ingestSubTicket(st);
             }
           }
-          // Orders without Exclusive/Grill sub-tickets belong only to POS/Receipts, never KDS.
         }
       }
 
@@ -143,7 +133,6 @@ class KdsStore {
           if (!Array.isArray(parsed.fulfilled)) {
             parsed.fulfilled = [];
           }
-          // Strip any non-Exclusive / non-Grill items that may have been cached by older builds
           let mutated = false;
           for (const lane of ['pending', 'preparing', 'ready', 'fulfilled']) {
             const before = parsed[lane] || [];
@@ -175,10 +164,6 @@ class KdsStore {
     return JSON.parse(JSON.stringify(DEFAULT_TICKETS));
   }
 
-  /**
-   * Clear the board. Used when switching workspace so tickets from the
-   * previous workspace are dropped before the scoped re-sync.
-   */
   reset() {
     this.state = JSON.parse(JSON.stringify(DEFAULT_TICKETS));
     this._notify();
@@ -259,8 +244,6 @@ class KdsStore {
       time: 'Just now',
       status: st.status || 'PENDING',
       prepStartTime: null,
-      // Preserve the real order time so the waiting timer survives a re-sync
-      // (e.g. switching workspace) instead of resetting to 00m 00s.
       arrivedAt: (() => {
         const created = st.created_at || st.createdAt || st.created;
         if (created) {
@@ -276,8 +259,6 @@ class KdsStore {
     } else if (newTicket.status === 'READY') {
       this.state.ready.unshift(newTicket);
     } else if (newTicket.status === 'FULFILLED' || newTicket.status === 'REJECTED') {
-      // Don't add fulfilled/rejected tickets to history during sync — they are already in history
-      // via the manual KDS workflow. Silently skip to avoid duplication.
       return null;
     } else {
       this.state.pending.unshift(newTicket);
@@ -328,28 +309,16 @@ class KdsStore {
     this._notify();
   }
 
-  /**
-   * Get history tickets from the last 7 days.
-   * @returns {Array}
-   */
   getHistory() {
     const oneWeekAgo = Date.now() - (7 * 24 * 60 * 60 * 1000);
     return (this.state.fulfilled || []).filter(t => (t.fulfilledAt || 0) >= oneWeekAgo);
   }
 
-  /**
-   * Clear all fulfilled history.
-   */
   clearFulfilled() {
     this.state.fulfilled = [];
     this._notify();
   }
 
-  /**
-   * Remove or cancel a ticket from KDS queue.
-   * @param {string} id - Ticket ID
-   * @returns {object|null} The removed ticket
-   */
   removeTicket(id) {
     let target = null;
     for (const listName of ['pending', 'preparing', 'ready']) {

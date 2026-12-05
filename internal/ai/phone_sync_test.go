@@ -72,7 +72,6 @@ func TestRecordOutgoing_PhoneSyncsTextAndMediaToCanonicalConversation(t *testing
 		t.Errorf("saved media_url = %q, want /media/receipts/...", savedMedia)
 	}
 
-	// Duplicate echo from WhatsApp with different stanza ID within 30s must be ignored.
 	echoPayload := map[string]interface{}{
 		"to":          phone + "@s.whatsapp.net",
 		"text":        "Yes we have Egusi and Pounded Yam right now",
@@ -89,7 +88,6 @@ func TestRecordOutgoing_PhoneSyncsTextAndMediaToCanonicalConversation(t *testing
 		t.Errorf("expected 1 message after echo suppression, got %d", msgCount)
 	}
 
-	// Older offline append message must record in history without overwriting newer preview.
 	olderPayload := map[string]interface{}{
 		"to":        phone + "@s.whatsapp.net",
 		"text":      "Earlier phone reply",
@@ -128,7 +126,6 @@ func TestBuildLiveAIContext_IncludesRecentTranscriptAndMenuSegments(t *testing.T
 		INSERT INTO ai_conversations (phone, customer_name, handling_state)
 		VALUES (?, 'Chidi', 'AI_HANDLING')`, phone)
 
-	// Seed multi-turn history including customer, phone/staff reply, and current message (to exclude).
 	msgs := []struct {
 		id     string
 		fromMe int

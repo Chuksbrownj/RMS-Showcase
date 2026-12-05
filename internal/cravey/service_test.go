@@ -176,7 +176,6 @@ func TestCraveySyncStageConfirmRiderDeliverFlow(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// 2. Poll orders stages new order as AI_STAGED with Source=CRAVEY_APP, skips old delivered one.
 	imported, err := svc.PollOrdersNow(context.Background())
 	if err != nil || imported != 1 {
 		t.Fatalf("first poll imported=%d err=%v, want 1", imported, err)
@@ -212,7 +211,6 @@ func TestCraveySyncStageConfirmRiderDeliverFlow(t *testing.T) {
 		t.Fatalf("add charges got total=%.2f err=%v, want 8850", charged.Total, err)
 	}
 
-	// 5. Confirm payment -> records transaction, deducts stock, dispatches KDS, notifies Cravey.
 	confirmed, already, err := svc.ConfirmPayment(context.Background(), view.CraveyOrderID, "Cravey Transfer", "AdaCashier", "ADMIN")
 	if err != nil || already {
 		t.Fatalf("confirm payment failed: already=%v err=%v", already, err)

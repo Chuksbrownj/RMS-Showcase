@@ -93,7 +93,6 @@ func TestRecentPickupChoiceOverridesAccidentalDeliverySubmission(t *testing.T) {
 		VALUES (?, 'Chuksbrownj', 'AI_HANDLING', ?, unixepoch(), unixepoch())`, phone, phone); err != nil {
 		t.Fatalf("seed conversation: %v", err)
 	}
-	// Exact sequence from bug screenshot: asked delivery -> No -> Pickup -> Confirm? -> Yes
 	if _, err := db.RawDB().Exec(`
 		INSERT INTO ai_messages (id, phone, is_from_me, text, timestamp) VALUES
 		('m1', ?, 1, 'Home delivery?', unixepoch() - 25),
@@ -111,7 +110,6 @@ func TestRecentPickupChoiceOverridesAccidentalDeliverySubmission(t *testing.T) {
 	h := NewHandler(NewOrderService(NewInMemoryCatalog()), security.NewSecurityService(noopSecurityBridge{}), hub, nil, db)
 	app := newTestAITriggerApp(t, h)
 
-	// AI accidentally passes the saved delivery address even though customer just confirmed Pickup!
 	payload := map[string]interface{}{
 		"table": "Delivery: Chuksbrownj (+2348121266163) - 1 Oyebola Tiamiyu Street, Oshin Welder Bus-Stop, Ayobo-Ishefun, Lagos",
 		"items": []map[string]interface{}{

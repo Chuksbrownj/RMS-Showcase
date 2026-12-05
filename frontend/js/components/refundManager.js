@@ -224,8 +224,6 @@ function updateTotals() {
     subtotal += (itemPrice * itemQty);
   });
 
-  // Derive tax rate from the original transaction so the refund mirrors the
-  // invoice actually paid (settings-driven rate), instead of a fixed 7.5%.
   let taxRate = 0;
   if (currentRefundTx.subtotal > 0) {
     taxRate = currentRefundTx.tax / currentRefundTx.subtotal;
@@ -288,7 +286,6 @@ async function processRefund() {
     });
 
     if (response && response.success) {
-      // 2. ONLY apply the strikethrough and UI updates if the DB confirms success
       let refundSubtotal = 0;
       const refundedItemsLog = [];
       const items = currentRefundTx.items || currentRefundTx.cart || [];

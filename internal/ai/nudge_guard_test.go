@@ -12,14 +12,8 @@ import (
 )
 
 // The guard is the last thing between the business number and a WhatsApp ban,
-// and it sits on the path the bridge walks immediately before handing a message
-// to WhatsApp. These tests pin the parts that matter: which run of messages it
-// counts, where it stops, and that it fails shut.
 
 // guardClock gives every transcript row a strictly increasing timestamp, which
-// is what "the run of messages at the end" is defined against. Sharing it
-// across the file keeps ordering meaningful when rows come from two different
-// writers.
 var guardClock int64
 
 func newGuardTestApp(t *testing.T) (*fiber.App, database.DB) {
@@ -38,8 +32,6 @@ func newGuardTestApp(t *testing.T) (*fiber.App, database.DB) {
 }
 
 // say writes one line of transcript the way production does: our own messages go
-// through RecordOutgoing, because that is the route the bridge calls after a
-// successful send and the route that does the handover and order linking.
 func say(t *testing.T, app *fiber.App, db database.DB, phone string, fromMe bool, text string) {
 	t.Helper()
 	ts := atomic.AddInt64(&guardClock, 1)
@@ -103,7 +95,6 @@ func TestGuardCountsTheRunAtTheEnd(t *testing.T) {
 }
 
 // The guest may have four unprompted messages and no more: with three already
-// out, the fourth is still permitted; with four already out, the fifth is not.
 func TestGuardAllowsExactlyTheLimit(t *testing.T) {
 	app, db := newGuardTestApp(t)
 	const p = "2348000000003"
@@ -133,8 +124,6 @@ func TestGuardAllowsExactlyTheLimit(t *testing.T) {
 }
 
 // Messages sent BEFORE the guest's last word are answered and must not be
-// counted — otherwise a long, resolved conversation would eventually silence
-// the assistant for good.
 func TestGuardIgnoresAnsweredHistory(t *testing.T) {
 	app, db := newGuardTestApp(t)
 	const p = "2348000000008"
@@ -191,8 +180,6 @@ func TestGuardIsPerConversation(t *testing.T) {
 }
 
 // The bridge holds a full JID; the transcript is keyed on the bare number. If
-// the parameter is not normalised the count reads as zero and the guard never
-// fires, which is the failure mode this pins shut.
 func TestGuardAcceptsAJID(t *testing.T) {
 	app, db := newGuardTestApp(t)
 	const p = "2348000000007"
@@ -206,16 +193,12 @@ func TestGuardAcceptsAJID(t *testing.T) {
 }
 
 // A staff reply is still a message from the business number, so it does not
-// hand the assistant a fresh allowance — otherwise a member of staff replying
-// once would let the assistant keep talking to a guest who has gone quiet.
 func TestGuardDoesNotResetOnAStaffReply(t *testing.T) {
 	app, db := newGuardTestApp(t)
 	const p = "2348000000009"
 	for i := 0; i < MaxConsecutiveOutbound; i++ {
 		say(t, app, db, p, true, fmt.Sprintf("msg %d", i))
 	}
-	// SendMessage is the route the POS uses; it records an is_from_me row with
-	// source "staff", exactly as written here.
 	ts := atomic.AddInt64(&guardClock, 1)
 	if _, err := db.RawDB().Exec(
 		`INSERT INTO ai_messages (id, phone, is_from_me, text, timestamp) VALUES (?, ?, 1, ?, ?)`,

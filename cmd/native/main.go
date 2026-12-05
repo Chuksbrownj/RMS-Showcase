@@ -57,10 +57,6 @@ import (
 var embeddedEnv string
 
 // hideWindowAttr detaches a spawned helper from any console. The app itself
-// owns the server console window, so any console-subsystem child
-// (whatsapp-agent-desktop.exe, node.exe, cloudflared.exe) would otherwise get a
-// fresh console window allocated on screen. HideWindow alone is not enough on
-// every Windows build, hence CREATE_NO_WINDOW as well.
 func hideWindowAttr() *syscall.SysProcAttr {
 	return &syscall.SysProcAttr{
 		HideWindow:    true,
@@ -72,22 +68,12 @@ func hideWindowAttr() *syscall.SysProcAttr {
 var bundledBinaries embed.FS
 
 // whatsappSidecarArchive is the zipped whatsapp_agent\ folder produced by
-// scripts\package_release.ps1. It is deliberately optional: a build made without
-// the archive simply keeps using whatever folder is deployed next to the exe.
 const whatsappSidecarArchive = "binaries/whatsapp_agent.zip"
 
 // whatsappSidecarReady makes sure a usable whatsapp_agent\ folder exists at
-// targetDir, unpacking the embedded archive if it does not.
-//
-// A sidecar is only considered usable when index.js, the agent executable AND
-// node_modules are all present. index.js imports express/ws/pino/baileys at
-// runtime, so a folder without node_modules starts and then dies immediately —
-// which is how the AI goes silent without any error on the POS.
 func whatsappSidecarReady(targetDir string) {
 	data, err := bundledBinaries.ReadFile(whatsappSidecarArchive)
 	if err != nil {
-		// No archive in this build. Nothing to install and nothing to compare
-		// against, so the deployed folder is all there is.
 		if !sidecarUsable(targetDir) {
 			log.Printf("[RMS] WhatsApp AI sidecar incomplete at %s and no embedded archive to repair it (sidecar dir: %q)", targetDir, targetDir)
 		}
@@ -108,21 +94,6 @@ func sidecarUsable(dir string) bool {
 }
 
 // installWhatsappSidecar unpacks the shipped bridge, and upgrades a folder that
-// was deployed by an older build.
-//
-// The original version of this returned early the moment index.js and
-// node_modules both existed. That made the terminal permanently pinned to
-// whatever shipped first: rebuilding RMS-NATIVE with a fixed bridge changed
-// nothing on a machine that had been installed weeks earlier, and the only
-// symptom was a fix that appeared to be deployed and was not. Comparing the
-// shipped index.js against the deployed one is a cheap fingerprint of "is this
-// the build I am running?", and answering it wrongly in either direction is
-// expensive — false "same" and the fix never lands, false "different" and we
-// rewrite several thousand files on every start.
-//
-// auth_info_* is never written, in either mode. It holds the linked WhatsApp
-// account, and re-pairing a number by QR code because someone upgraded is not
-// an acceptable price for shipping a bug fix.
 func installWhatsappSidecar(targetDir string, data []byte) (unpacked, refreshed int) {
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
@@ -167,8 +138,6 @@ func installWhatsappSidecar(targetDir string, data []byte) (unpacked, refreshed 
 		if strings.HasPrefix(filepath.ToSlash(f.Name), "auth_info_") {
 			continue
 		}
-		// Repair mode fills in only what is missing. Upgrade mode replaces what
-		// differs, so a dependency a new release added is actually installed.
 		if _, statErr := os.Stat(out); statErr == nil && !upgrade {
 			continue
 		}
@@ -227,11 +196,6 @@ func readZipFile(f *zip.File) ([]byte, error) {
 }
 
 // purgeWebViewCaches deletes WebView2's on-disk HTTP cache, compiled-code cache
-// and Service Worker store for this executable's profile. The UI is embedded in
-// the binary, so these caches add no value and a stale entry (e.g. an old
-// pos.js importing an export that no longer exists) bricks startup even after a
-// rebuild. Local Storage / IndexedDB / cookies are intentionally left alone so
-// sessions and drafts survive.
 func purgeWebViewCaches() {
 	exe, err := os.Executable()
 	if err != nil {
@@ -318,7 +282,6 @@ func startLocalDisplayServer(priceChan chan<- string) {
 
 func launchBrowser(url string, quit chan<- os.Signal, isCFD bool) {
 	purgeWebViewCaches()
-	// Disable WebView2 debug status bar / DevTools by default unless RMS_DEBUG=true
 	debug := strings.EqualFold(os.Getenv("RMS_DEBUG"), "true") || os.Getenv("RMS_DEBUG") == "1"
 	w := webview2.NewWithOptions(webview2.WebViewOptions{
 		Debug: debug,
@@ -337,7 +300,6 @@ func launchBrowser(url string, quit chan<- os.Signal, isCFD bool) {
 	}
 	defer w.Destroy()
 	w.SetTitle("RMS POS System")
-	// Start with a reasonable size; will be maximized below via Win32 ShowWindow.
 	w.SetSize(1200, 800, webview2.HintNone)
 
 	poleDisplayInitJS := `
@@ -408,11 +370,6 @@ func launchBrowser(url string, quit chan<- os.Signal, isCFD bool) {
 	`
 
 	if !debug {
-		// Only lock down the inspector (F12 / Ctrl+Shift+I/J/K / view-source) if
-		// debug is explicitly disabled. Copy, cut, paste, Ctrl+C/V/X and text
-		// selection are intentionally NOT blocked anywhere in the app. The
-		// right-click menu is kept wherever it offers Copy/Paste (editable
-		// fields or selected text).
 		w.Init(`
 			(function() {
 				` + poleDisplayInitJS + `
@@ -495,8 +452,6 @@ func launchBrowser(url string, quit chan<- os.Signal, isCFD bool) {
 				setWindowPos.Call(uintptr(hwnd), 0, 1366, 0, 1366, 768, 4)
 				showWindow.Call(uintptr(hwnd), 3) // SW_MAXIMIZE
 			} else {
-				// Normal POS mode: maximise the window on the primary monitor immediately.
-				// SW_MAXIMIZE = 3 — fills the screen excluding the taskbar.
 				showWindow.Call(uintptr(hwnd), 3) // SW_MAXIMIZE = 3
 			}
 		}
@@ -532,8 +487,6 @@ func main() {
 	exePath, _ := os.Executable()
 	exeName := strings.ToLower(filepath.Base(exePath))
 
-	// Standalone binary or explicit RMS_HIDE_CONSOLE hides the server console window.
-	// RMS-NATIVE keeps the server console visible on screen as requested.
 	if strings.Contains(exeName, "standalone") || strings.EqualFold(os.Getenv("RMS_HIDE_CONSOLE"), "true") {
 		kernel32 := syscall.NewLazyDLL("kernel32.dll")
 		user32 := syscall.NewLazyDLL("user32.dll")
@@ -544,10 +497,6 @@ func main() {
 		}
 	}
 
-	// WebView2 follows Chromium's autoplay policy, which keeps Web Audio muted
-	// until the operator clicks. That would swallow the launch chime and the
-	// ready beep on an unattended terminal, so allow audio without a gesture.
-	// Must be set before the WebView2 environment is created (webview2.New).
 	browserArgs := "--autoplay-policy=no-user-gesture-required --use-fake-ui-for-media-stream --enable-features=UseSkiaRenderer --enable-lcd-text --font-render-hinting=medium --disable-features=msEdgeDevTools"
 	if strings.EqualFold(os.Getenv("RMS_DEVTOOLS"), "true") || strings.EqualFold(os.Getenv("RMS_AUTO_DEVTOOLS"), "true") {
 		browserArgs = "--autoplay-policy=no-user-gesture-required --use-fake-ui-for-media-stream --enable-features=UseSkiaRenderer --enable-lcd-text --font-render-hinting=medium --auto-open-devtools-for-tabs"
@@ -580,7 +529,6 @@ func main() {
 			cfdMode = true
 			continue
 		}
-		// -cfd-ws BAR_GRILL — the workspace whose prices/accounts this display shows.
 		if arg == "-cfd-ws" && i+1 < len(args) {
 			cfdWorkspace = strings.ToUpper(strings.TrimSpace(args[i+1]))
 			i++
@@ -604,10 +552,6 @@ func main() {
 		cfdWorkspace = "RESTAURANT"
 	}
 
-	// ── Single-instance guard ────────────────────────────────────────────────
-	// Acquire a named Windows mutex so that only one RMS POS window (native or
-	// client) can run at a time.  CFD uses its own separate mutex so the POS
-	// can launch the customer-facing display without blocking itself.
 	{
 		mutexName := singleInstanceMutexName
 		if cfdMode {
@@ -637,7 +581,6 @@ func main() {
 
 	// 1. Try loading .env from next to the executable
 	_ = godotenv.Load(filepath.Join(exeDir, ".env"))
-	// 2. Try loading .env from parent directory (e.g. workspace root when running from bin/)
 	_ = godotenv.Load(filepath.Join(exeDir, "..", ".env"))
 	// 3. Fallback to current working directory .env
 	_ = godotenv.Load(".env")
@@ -713,11 +656,6 @@ func main() {
 		log.Printf("[RMS] ZK9500 Biometrics bridge located at: %s", zkPath)
 	}
 
-	// WhatsApp AI sidecar. It ships as a whatsapp_agent\ folder next to the
-	// executable; when that folder is absent (someone copied only the .exe, or
-	// the folder was wiped) unpack the copy embedded in binaries\ so the bot
-	// still starts and keeps replying to customers instead of failing on a
-	// missing index.js.
 	whatsappSidecarReady(filepath.Join(exeDir, "whatsapp_agent"))
 
 	absFromExe := func(p string) string {
@@ -727,19 +665,12 @@ func main() {
 		return filepath.Join(exeDir, p)
 	}
 
-	// Setup structured JSON logger — log to file only. The app runs windowless,
-	// so this file is the ONLY record of what happened; open it in Notepad when
-	// troubleshooting. Every startup writes its own path as the first line.
-	// Setup structured JSON logger with automatic log rotation (10MB max, retain 3 historical archives).
-	// Unbounded log files degrade disk performance on POS hardware.
 	const maxLogSize = 10 * 1024 * 1024 // 10MB
 	const maxLogBackups = 3
 
 	logPath := absFromExe("rms_server.log")
 	rotWriter, err := logger.NewRotatingLogWriter(logPath, maxLogSize, maxLogBackups)
 	if err != nil {
-		// Read-only install folder (e.g. Program Files) — fall back to the
-		// per-user app data folder so errors are never silently discarded.
 		if cfgDir, cerr := os.UserConfigDir(); cerr == nil {
 			fallback := filepath.Join(cfgDir, "RMS", "rms_server.log")
 			if fw, ferr := logger.NewRotatingLogWriter(fallback, maxLogSize, maxLogBackups); ferr == nil {
@@ -759,7 +690,6 @@ func main() {
 	})
 	slog.SetDefault(slog.New(jsonHandler))
 
-	// Redirect all existing log.Printf statements into the structured JSON logger
 	log.SetOutput(slog.NewLogLogger(jsonHandler, slog.LevelInfo).Writer())
 	log.SetFlags(0) // Remove standard log timestamps since slog provides them
 
@@ -789,10 +719,6 @@ func main() {
 	}
 	defer db.Close()
 
-	// Offline Superadmin PIN recovery: `RMS-NATIVE.exe --reset-superadmin-pin 1234`.
-	// Deliberately not reachable over the network: it needs the ability to run
-	// this executable on the server PC, with the app closed (the single-instance
-	// guard above has already refused to continue if it is running).
 	if newPin, ok := resetPinArg(os.Args[1:]); ok {
 		os.Exit(runSuperadminPinReset(db, newPin))
 	}
@@ -842,16 +768,10 @@ func main() {
 		log.Fatalf("[RMS] Failed to initialize license service: %v", err)
 	}
 	licenseHandler := license.NewHandler(licenseSvc)
-	// Peer tunnel supervisor: keeps uj-peer-tunneling.exe alive for the whole
-	// server lifecycle, restarting it whenever it drops.
 	backendPort, _ := strconv.Atoi(cfg.Port)
 	if backendPort <= 0 {
 		backendPort = 8080
 	}
-	// Claim the backend port up front. This single bind doubles as a safety
-	// net: the mutex above already prevents a second instance from reaching
-	// this point, so if an orphaned process from a previous crash is holding
-	// the port, reclaim it before failing.
 	backendAddr := fmt.Sprintf(":%s", cfg.Port)
 	backendListener, listenErr := net.Listen("tcp", backendAddr)
 	if listenErr != nil {
@@ -867,8 +787,6 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Clean up any orphaned tunnel/sidecar/bridge processes from a previous run
-	// before starting fresh supervisors.
 	killOrphanAgentCmd := exec.Command("taskkill", "/F", "/IM", "whatsapp-agent-desktop.exe", "/T")
 	killOrphanAgentCmd.SysProcAttr = hideWindowAttr()
 	_ = killOrphanAgentCmd.Run()
@@ -886,10 +804,6 @@ func main() {
 	cfSup.Start()
 	defer cfSup.Stop()
 
-	// Launch the WhatsApp AI agent. It manages the Node/Baileys sidecar, so it
-	// must run with the `whatsapp_agent` folder (index.js, node.exe, auth) as its
-	// working directory. Prefer the sidecar next to the executable so the active
-	// WhatsApp session in bin\whatsapp_agent is always used regardless of cwd.
 	sidecarDir := ""
 	for _, cand := range []string{
 		filepath.Join(exeDir, "whatsapp_agent"),
@@ -902,13 +816,6 @@ func main() {
 		}
 	}
 
-	// The agent binary MUST live inside the sidecar folder, next to index.js and
-	// node.exe: it resolves the bridge by looking "next to the app exe" (or in
-	// ../baileys-bridge). Running it from bin\ instead makes it log
-	// "bridge index.js not found", skip spawning the bridge entirely, and never
-	// connect to it — WhatsApp messages then arrive at the bridge and are buffered
-	// against an agent that will never answer. So the in-sidecar copy wins, and a
-	// copy sitting next to the POS executable is only a source to install from.
 	aiPath := ""
 	if sidecarDir != "" {
 		sidecarAgent := filepath.Join(sidecarDir, "whatsapp-agent-desktop.exe")
@@ -917,8 +824,6 @@ func main() {
 		if _, statErr := os.Stat(sidecarAgent); statErr == nil {
 			aiPath = sidecarAgent
 		} else if _, statErr := os.Stat(looseAgent); statErr == nil {
-			// A newer agent dropped next to the POS exe is still usable — install
-			// it into the sidecar so it can find its own bridge.
 			if data, readErr := os.ReadFile(looseAgent); readErr == nil {
 				if writeErr := os.WriteFile(sidecarAgent, data, 0777); writeErr == nil {
 					log.Printf("[RMS] Installed WhatsApp AI agent from %s into %s", looseAgent, sidecarAgent)
@@ -956,35 +861,12 @@ func main() {
 	} else {
 		log.Printf("[RMS] WhatsApp AI agent not found (sidecar dir: %q)", sidecarDir)
 		if sidecarDir != "" {
-			// The folder is there but the bridge cannot run: index.js imports
-			// express/ws/pino/baileys from node_modules at startup, and without
-			// them it dies on the first line. Say so plainly — a silent AI is
-			// indistinguishable from a disabled one.
 			if _, statErr := os.Stat(filepath.Join(sidecarDir, "node_modules")); statErr != nil {
 				log.Printf("[RMS] WhatsApp AI agent EXE missing and node_modules missing in %s — customer messages will NOT be answered", sidecarDir)
 			}
 		}
 	}
 
-	// AI agent watchdog. The prebuilt agent occasionally wedges on provider
-	// rate limits: WhatsApp messages keep arriving but no AI reply is ever
-	// generated, and it stays silent until restarted. Two detections cover it:
-	//   1. death — the agent's HTTP port stops answering
-	//   2. wedge — an AI-handled conversation received a message that got no
-	//      outgoing reply within the grace period
-	// Bouncing only the agent process is safe: the Node bridge owns the
-	// WhatsApp link, so the session stays connected through a restart.
-	//
-	// Bouncing is NOT free, though. The bridge only pushes events to the
-	// WebSocket clients connected at that instant (see whatsapp_agent/index.js),
-	// so every kill opens a window where arriving customer messages are dropped
-	// and never replayed. A watchdog that restarts on a short timer therefore
-	// *causes* the silence it is meant to cure. Hence the guard rails below:
-	//   - startupGrace: never judge the agent before it has had time to boot,
-	//     spawn the bridge and finish the WhatsApp handshake.
-	//   - wedgedFor: only treat silence as a wedge if it is sustained, not just
-	//     one slow Gemini call.
-	//   - escalating backoff: repeated kicks move further apart.
 	if aiCmd != nil && aiPath != "" {
 		go func() {
 			const (
@@ -1008,18 +890,8 @@ func main() {
 			wedgeStrikes := 0
 			kickCount := 0
 
-			// The agent is a separate process, so never block the watchdog on
-			// it. net/http's default client has NO timeout: a process that
-			// accepts the connection but never answers would hang this goroutine
-			// forever and silently disable the watchdog for the rest of the
-			// session — which is exactly how the AI went mute on 2026-10-02.
 			client := &http.Client{Timeout: agentAPIWait}
 
-			// restartAgent bounces the agent, which also respawns the Node bridge.
-			// minGap lets a hard failure (process gone / bridge dead) recover quickly on
-			// its own tighter schedule, while a *suspected* wedge keeps the long
-			// escalating backoff. A dead bridge means no customer message can arrive or
-			// be sent, so waiting 5+ minutes for that is not acceptable.
 			restartAgent := func(reason string, minGap time.Duration) {
 				mu.Lock()
 				defer mu.Unlock()
@@ -1055,8 +927,6 @@ func main() {
 				agentStarted = time.Now()
 				wedgeStrikes = 0
 				kickCount++
-				// Escalating backoff: the first few kicks stay responsive, then
-				// they spread out so a permanently broken agent is not thrashed.
 				kickGap = time.Duration(kickCount) * time.Duration(minKickGap)
 				if kickGap > time.Duration(maxKickGap) {
 					kickGap = time.Duration(maxKickGap)
@@ -1079,13 +949,6 @@ func main() {
 				}
 				resp.Body.Close()
 
-				// 1b. Bridge check. The Node/Baileys bridge is what actually holds
-				// the WhatsApp link, and the agent spawns it as a child. The
-				// bridge can die on its own (silent Node exit, a bind conflict on
-				// a leftover process, a WhatsApp "conflict" logout). Nothing else
-				// restarts it, so the app sits there looking healthy on :8080
-				// while no customer message can arrive or be sent. Restarting the
-				// agent respawns the bridge, so reuse that path.
 				bridgeResp, bErr := client.Get(bridgeAPI)
 				if bErr != nil || bridgeResp.StatusCode != 200 {
 					if bridgeResp != nil {
@@ -1096,22 +959,6 @@ func main() {
 				}
 				bridgeResp.Body.Close()
 
-				// 2. Wedge check. A conversation only counts when its newest inbound
-				// message falls INSIDE A BAND: recent enough that we still care
-				// (within activityWindow) but old enough that a reply was
-				// due (older than wedgedFor).
-				//
-				// Both bounds matter. Without the lower bound, permanently
-				// unanswered junk — status@broadcast, block/spam numbers, chats
-				// a human already handled by phone — stays in the result set
-				// forever and the watchdog kills a perfectly healthy agent every
-				// few minutes, forever. Without the upper bound we would restart
-				// the agent for silence that started days ago.
-				//
-				// Deliberately one self-contained query. The previous version ran
-				// a nested QueryRow against the same DB while iterating an open
-				// result set, which can block on SQLite and stall this goroutine
-				// permanently.
 				tooRecent := time.Now().Add(-wedgedFor).Unix()
 				tooOld := time.Now().Add(-activityWindow).Unix()
 				rows, err := db.RawDB().Query(`
@@ -1145,10 +992,6 @@ func main() {
 					continue
 				}
 
-				// Still booting. The agent's first seconds include spawning the
-				// bridge and the WhatsApp handshake, and the bridge has no
-				// client to deliver to until that finishes. Restarting here
-				// just restarts the whole dance.
 				if time.Since(agentStarted) < startupGrace {
 					continue
 				}
@@ -1165,11 +1008,6 @@ func main() {
 	diagnostic.RunSuite(db, hub, cfg.DBPath)
 
 	app := fiber.New(fiber.Config{
-		// Raised from Fiber's 4 MB default so the CFD media manager can upload
-		// promo pictures and clips from the operator's machine (see
-		// internal/cfdmedia for the per-type ceilings, which are the real
-		// limit). Body size is a per-request memory cost, so this is kept as
-		// low as a usable promo clip allows.
 		BodyLimit: 64 << 20,
 		ErrorHandler: func(c *fiber.Ctx, err error) error {
 			code := fiber.StatusInternalServerError
@@ -1198,18 +1036,8 @@ func main() {
 		log.Printf("[TUNNEL] private tunnel: %s", ts.PrivateTunnel)
 	}
 
-	// Advertise this native server over UDP so Windows clients and Android
-	// tablets can find it immediately on the restaurant Wi-Fi. Without this,
-	// only the legacy cmd/server binary answered discovery, while the packaged
-	// native build (the one normally deployed) was invisible until subnet scans
-	// eventually found it.
 	var discServer *discovery.Server
 	discServer = discovery.NewServer(backendPort, "RMS Main Station", "")
-	// Advertise every usable route so the APK can pick the fastest one:
-	// LAN first, then the token-gated LAN-only uj-peer proxy, then the
-	// public Cloudflare Quick Tunnel. The peer host is rewritten per
-	// request by the discovery responder to the interface facing the
-	// caller, and the token is preserved.
 	updateDiscoveryURLs := func() {
 		if ts := tunnelSup.Status(); ts.Enabled && ts.AccessURL != "" {
 			discServer.SetPeerURL(ts.AccessURL)
@@ -1222,9 +1050,6 @@ func main() {
 	if err := discServer.Start(); err != nil {
 		log.Printf("[DISCOVERY] UDP discovery unavailable: %v", err)
 	}
-	// Quick tunnels get a new hostname after every restart and the peer
-	// proxy can be restarted independently. Keep the beacon current
-	// (including clearing dead URLs) so clients heal automatically.
 	go func() {
 		ticker := time.NewTicker(2 * time.Second)
 		defer ticker.Stop()
@@ -1246,12 +1071,8 @@ func main() {
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, os.Interrupt, syscall.SIGTERM)
 
-	// We MUST run the WebView on the main thread for Windows COM requirements.
-	// We'll launch a goroutine to wait a tiny bit, then we'll run the webview on the main thread.
-	// But since webview.Run() blocks, we just run it after a tiny sleep.
 	time.Sleep(500 * time.Millisecond)
 
-	// Start a goroutine to handle shutdown signals from the OS or if the server crashes
 	shutdownDone := make(chan struct{})
 	go func() {
 		select {
@@ -1284,7 +1105,6 @@ func main() {
 	// This blocks the main thread until the window is closed
 	launchBrowser(fmt.Sprintf("http://localhost:%s/?is_epos=1&cb=%d", cfg.Port, time.Now().UnixNano()), quit, false)
 
-	// Wait for the sidecar & bridge process tree cleanup to complete before main returns.
 	select {
 	case <-shutdownDone:
 	case <-time.After(8 * time.Second):
@@ -1308,9 +1128,6 @@ func resetPinArg(args []string) (string, bool) {
 }
 
 // runSuperadminPinReset sets a new PIN on every active SUPERADMIN account and
-// returns the process exit code. The PIN must be exactly 4 digits and must not
-// collide with another active staff member's PIN, since login identifies
-// people by PIN alone.
 func runSuperadminPinReset(db database.DB, newPin string) int {
 	say := func(format string, a ...interface{}) {
 		msg := fmt.Sprintf(format, a...)

@@ -12,7 +12,6 @@ import (
 )
 
 // LatenessEntry is one recorded late clock-in, enriched with the staff member's
-// name so the Salary & Lateness tab can render without a second lookup.
 type LatenessEntry struct {
 	ShiftID       string    `json:"shift_id"`
 	StaffID       string    `json:"staff_id"`
@@ -33,13 +32,6 @@ type LatenessEntry struct {
 }
 
 // Lateness lists recorded late clock-ins for a month, scoped to the caller's
-// workspace so the Restaurant and Bar & Grill tabs each see only their own staff.
-//
-// Query: ?month=YYYY-MM (defaults to the current month).
-//
-// The Salary & Lateness tab reads this so a late clock-in shows up for a
-// superadmin on any device immediately, instead of only in the browser profile
-// where the staff member happened to clock in.
 func (h *Handler) Lateness(c *fiber.Ctx) error {
 	scope := middleware.GetScope(c)
 	if scope == nil {
@@ -142,7 +134,6 @@ func (h *Handler) DeleteLatenessShift(c *fiber.Ctx) error {
 }
 
 // DeleteLatenessPeriod deletes shift/lateness records for a month/period (Superadmin only).
-// Query params: ?month=YYYY-MM&staff_id=...&closed_only=1
 func (h *Handler) DeleteLatenessPeriod(c *fiber.Ctx) error {
 	scope := middleware.GetScope(c)
 	scopeWs := ""

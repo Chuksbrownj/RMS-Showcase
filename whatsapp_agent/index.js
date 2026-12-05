@@ -1,6 +1,4 @@
 // Baileys bridge — multi-session WhatsApp transport for the Rust/egui app.
-// Rust never talks to WhatsApp directly; it only talks to this process
-// over HTTP (control) + WebSocket (events), both on 127.0.0.1.
 
 import express from "express";
 import { WebSocketServer } from "ws";
@@ -58,12 +56,9 @@ const PORT = process.env.BRIDGE_PORT ? Number(process.env.BRIDGE_PORT) : 8788;
 const logger = pino({ level: "warn" });
 
 // Track recent order confirmations sent per recipient to prevent repetitive spam.
-// Keys: `${phone}_${orderId}` (exact) and `${phone}_any` (any order, same phone).
-// Value: timestamp (ms)
 const recentOrderConfirmations = new Map();
 
 // Prune expired entries hourly so a long-running bridge doesn't accumulate stale
-// confirmation records for every customer who ever ordered.
 const ORDER_CONF_MAX_AGE_MS = 60 * 60 * 1000; // 1 hour
 setInterval(() => {
   const now = Date.now();
@@ -74,12 +69,7 @@ setInterval(() => {
   }
 }, ORDER_CONF_MAX_AGE_MS);
 
-/**
- * Report a bridge problem to the Go backend so it lands in rms_server.log next
- * to everything else. The agent binary is prebuilt and swallows its own errors,
- * so without this there is no server-side record of why the AI went quiet.
- * Fire-and-forget: never let logging failures affect message handling.
- */
+// Report a bridge problem to the Go backend so it lands in rms_server.log next
 function getBackendUrl() {
   return (process.env.RESTAURANT_API_URL || "http://127.0.0.1:8080").replace(/\/+$/, "");
 }
@@ -103,11 +93,7 @@ function reportToServer(level, message, err) {
   }
 }
 
-// ── Durable outbox ────────────────────────────────────────────────────────────
-// Every inbound/outbound WhatsApp message must reach the RMS backend even when
-// the RMS server is restarting or briefly unreachable. Failed posts are kept on
-// disk and replayed (in order) every few seconds until the backend accepts them,
-// so a customer message can never be silently missing from the AI Assistant UI.
+// Durable outbox
 const OUTBOX_FILE = "./pending_backend_posts.json";
 const OUTBOX_MAX = 2000;
 const OUTBOX_MAX_AGE_MS = 12 * 60 * 60 * 1000;
@@ -146,7 +132,6 @@ async function flushOutbox() {
         try {
           const p = JSON.parse(body);
           const ts = Number(p.timestamp) || 0;
-          // Late replays only fill in the transcript; they must not trigger auto-replies.
           if (ts > 0 && Date.now() / 1000 - ts > 300 && !p.syncOnly) {
             p.syncOnly = true;
             body = JSON.stringify(p);
@@ -178,45 +163,25 @@ async function flushOutbox() {
 setInterval(() => { void flushOutbox(); }, 3000);
 
 // Voice notes larger than this are skipped rather than pushed through the
-// WebSocket and on to Gemini (inline audio requests cap out around 20 MB,
-// and base64 adds ~33%). A normal voice note is well under 1 MB.
 const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
 
 // Guard rails for agent-initiated status posts. The agent decides *when*;
-// these just stop a runaway loop from spamming every contact's status feed.
 const STATUS_MIN_INTERVAL_MS = Number(process.env.STATUS_MIN_INTERVAL_MS ?? 30 * 60 * 1000);
 const MAX_STATUS_MEDIA_BYTES = 16 * 1024 * 1024;
 const lastStatusPost = new Map(); // sessionId -> { at: number, text: string }
-const serverConfirmedTurn = new Map(); // cleanPhone -> { orderId: string, at: number, messageId: string | null }
+const serverConfirmedTurn = new Map();
 
 const app = express();
 app.use(express.json({ limit: "100mb" }));
 app.use(express.urlencoded({ extended: true, limit: "100mb" }));
 
 // Inbound messages that arrive while the AI agent is restarting would
-// otherwise be lost forever: the agent only receives events pushed over the
-// WebSocket, and there is no replay. The agent is killed and respawned by the
-// Go watchdog, and it needs a few seconds to respawn the bridge and finish the
-// WhatsApp handshake — during that window `wss.clients` is empty and every
-// customer message is silently dropped. Buffer them here and replay on
-// reconnect. This was the direct cause of the AI going mute on 2026-10-02.
 const BACKLOG_MAX = 500;
 // Don't replay messages that are already ancient — a customer who wrote hours
-// ago has usually moved on, and answering a burst of stale messages looks
-// broken. The backlog is in-memory, so it is already cleared whenever the
-// bridge restarts; this just bounds the worst case.
 const BACKLOG_MAX_AGE_MS = Number(process.env.BACKLOG_MAX_AGE_MS ?? 15 * 60 * 1000);
 const backlog = [];
 
-/**
- * Every connected AI agent, across BOTH listening ports.
- *
- * The agent binary has its bridge WebSocket URL compiled in as
- * ws://127.0.0.1:8787/ws, while the Go backend and its watchdog speak to this
- * bridge on 8788. Serving both ports off one shared registry means the agent
- * finds its bridge no matter which port it was compiled against, and
- * hasReadyClient() sees an agent attached on either.
- */
+// Every connected AI agent, across BOTH listening ports.
 const agentClients = new Set();
 
 function hasReadyClient() {
@@ -248,14 +213,7 @@ function flushBacklog(ws) {
     (expired ? ` (${expired} too old to answer)` : ""));
 }
 
-/**
- * True when a WhatsApp message is a Status/story update rather than a chat.
- *
- * A contact's status reaches us in two shapes: broadcasts from the
- * `status@broadcast` JID (optionally carrying a `broadcast` list), and reactions
- * delivered as `reactionMessage` to a status JID. Neither is a customer, so
- * neither may create a conversation, reach the AI, or be answered.
- */
+// True when a WhatsApp message is a Status/story update rather than a chat.
 function unwrapWaMessageContent(raw) {
   let inner = raw;
   for (let depth = 0; depth < 6 && inner && typeof inner === "object"; depth++) {
@@ -313,9 +271,6 @@ function isStatusUpdate(msg) {
   if (remote.startsWith("status@")) return true;
   if (participant.startsWith("status@")) return true;
 
-  // Pure protocol-level / encryption-key notices (with NO actual message text or media).
-  // Edited messages (protocolMessage.editedMessage) and real messages bundled with
-  // senderKeyDistributionMessage must NOT be treated as status updates.
   const inner = msg?.message;
   if ((inner?.protocolMessage || inner?.senderKeyDistributionMessage) && !hasActualChatPayload(inner)) {
     return true;
@@ -324,32 +279,12 @@ function isStatusUpdate(msg) {
   return false;
 }
 
-/**
- * Is this message from a group chat?
- *
- * The business does not want group conversations at all. Ignoring them is not a
- * nicety — without this filter a group message is actively harmful, because
- * Baileys reports the *participant* as the sender and the conversation key is
- * the sender's own phone number. A line typed in a group chat would therefore
- * be filed into that person's private thread, be answered by the assistant, and
- * the reply would be addressed to them personally about something they said in
- * front of a dozen other people.
- *
- * Group JIDs end in `@g.us`. The sender is carried separately in
- * `key.participant`, which is what makes the leak possible, so the check has to
- * be on `remoteJid` and not on the sender.
- */
+// Is this message from a group chat?
 function isGroupChat(msg) {
-  // Normalised first: JIDs arrive with inconsistent casing and padding, and a
-  // case-sensitive endsWith would let "@G.US" straight through to be filed and
-  // answered as if it were a person.
   const remote = String(msg?.key?.remoteJid || "").trim().toLowerCase();
 
   if (remote.endsWith("@g.us") || remote.endsWith("@newsletter")) return true;
 
-  // A broadcast list reaches many people at once. Status broadcasts are
-  // personal and are handled by isStatusUpdate instead, so they are excluded
-  // here rather than swallowed.
   if (remote.endsWith("@broadcast") && !remote.startsWith("status@")) {
     return true;
   }
@@ -357,18 +292,7 @@ function isGroupChat(msg) {
   return false;
 }
 
-/**
- * The sender's real phone number, as digits, or "" when WhatsApp has not said.
- *
- * Newer WhatsApp accounts are addressed by an opaque "@lid" identifier. The
- * digits in front of "@lid" LOOK like a very long phone number but are not one,
- * which is how the staff inbox ended up listing chats as "78576628052161".
- * WhatsApp attaches the real number to the message envelope for most of these
- * chats (`senderPn` / `participantPn`, or the `*Alt` JIDs on newer builds), so it
- * is read from there. A plain "@s.whatsapp.net" address already IS the number.
- *
- * Returns "" rather than guessing: a wrong phone number is worse than none.
- */
+// The sender's real phone number, as digits, or "" when WhatsApp has not said.
 function digitsFromJid(jid) {
   const s = String(jid || "").trim();
   if (!s) return "";
@@ -397,8 +321,6 @@ function resolveSenderPhone(msg, contactsMap = null, lidMap = null) {
   const key = msg?.key || {};
   const fromMe = Boolean(key.fromMe);
 
-  // On outgoing fromMe messages, key.senderPn / participantPn belongs to our own
-  // device, whereas key.remoteJidAlt / remoteJid always names the peer customer.
   const candidates = fromMe
     ? [key.remoteJidAlt, key.participantAlt, key.remoteJid, key.participant]
     : [key.senderPn, key.participantPn, key.remoteJidAlt, key.participantAlt, key.remoteJid, key.participant];
@@ -418,7 +340,6 @@ function resolveSenderPhone(msg, contactsMap = null, lidMap = null) {
     }
   }
 
-  // Fallback for @lid chats when Baileys resolved the contact's phone in contacts cache.
   if (contactsMap && typeof contactsMap.get === "function") {
     for (const lid of lidCandidates) {
       const contact = contactsMap.get(lid);
@@ -433,11 +354,7 @@ function resolveSenderPhone(msg, contactsMap = null, lidMap = null) {
   return "";
 }
 
-/**
- * Reliably download inbound media (images, voice notes, videos, documents).
- * Tries downloadContentFromMessage first (which handles directPath properly for modern WhatsApp),
- * then falls back to downloadMediaMessage.
- */
+// Reliably download inbound media (images, voice notes, videos, documents).
 async function fetchMediaBuffer(unwrappedMsg, mediaMsg, mediaType, sock) {
   if (mediaMsg && (mediaMsg.mediaKey || mediaMsg.directPath || mediaMsg.url)) {
     try {
@@ -484,9 +401,6 @@ function trackAgent(ws) {
 wss.on('connection', trackAgent);
 
 // The agent binary hardcodes 8787 for its WebSocket, while the Go backend uses
-// 8788 for /health and /sessions/*. A second listener shares the same handler and
-// the same agent registry so both sides reach the one bridge. Port 8787 is
-// best-effort: if it is taken, 8788 alone still serves the backend.
 const AGENT_PORT = Number(process.env.BRIDGE_AGENT_PORT ?? 8787);
 if (AGENT_PORT && AGENT_PORT !== PORT) {
   const agentServer = createServer(app);
@@ -500,13 +414,7 @@ if (AGENT_PORT && AGENT_PORT !== PORT) {
   });
 }
 
-/**
- * @typedef {Object} SessionEntry
- * @property {any} sock
- * @property {string} status
- * @property {string|null} phoneNumber
- * @property {Map<string, any>} contacts
- */
+// @typedef {Object} SessionEntry
 
 /** @type {Map<string, SessionEntry>} */
 const sessions = new Map();
@@ -619,8 +527,6 @@ function broadcast(event) {
   console.log(`[BRIDGE] Broadcasting event type=${event.type} to ${agentClients.size} clients (ready: ${ready}). Payload snippet: ${payload.substring(0, 100)}...`);
 
   if (!ready && event.type === "message") {
-    // No agent listening — hold the message so it can be answered once the
-    // agent reconnects, rather than dropping it.
     backlog.push({ payload, at: Date.now() });
     while (backlog.length > BACKLOG_MAX) backlog.shift();
     console.log(`[BRIDGE] No agent connected; buffered message (backlog depth: ${backlog.length})`);
@@ -640,7 +546,6 @@ function phoneNumberFromJid(jid) {
 }
 
 // Track outbound stanzas initiated by RMS / AI so phone-mirror fromMe upserts
-// don't double-post the same message back as a "phone" message.
 const bridgeSentIds = new Map();
 const seenUpsertMessageIds = new Map();
 const pendingBridgeSends = [];
@@ -832,10 +737,7 @@ async function refreshInventoryMenuMeta() {
   return menuMetaFetchInFlight;
 }
 
-/**
- * Classifies an ungrouped menu item line into its customer-friendly culinary segment
- * matching internal/models/menu_segments.go, honoring any explicit Receive Stock selection first.
- */
+// Classifies an ungrouped menu item line into its customer-friendly culinary segment
 function classifyMenuLineSegment(line, metaMap = inventoryMenuMeta) {
   const configured = lookupMenuMeta(line, metaMap);
   if (configured?.explicitSegment) {
@@ -957,7 +859,6 @@ function segmentBlockFromLines(lines, { headerPrefix = "", minItems = 6, metaMap
     }
 
     if (isShelfWrapperLine(t)) {
-      // Collapse redundant wrappers (*Food*, *Drink*, *Bar*, *Grill*) inside cleanly segmented menus.
       continue;
     }
 
@@ -1046,12 +947,7 @@ function autoSegmentFlatMenuBlock(lines, headerPrefix = "", minItems = 6, metaMa
   return res.blocks;
 }
 
-/**
- * Organizes AI-generated menus so Restaurant options ALWAYS appear first before
- * Bar & Grill segments start (followed by Exclusive), with culinary subsections
- * honoring optional Receive Stock menu_segment overrides in ONE SINGLE WhatsApp message.
- * Preserves customer payment/order bills and short non-menu messages untouched.
- */
+// Organizes AI-generated menus so Restaurant options ALWAYS appear first before
 function splitLongMenuIntoSegments(text, metaMap = inventoryMenuMeta) {
   const s = String(text || "").trim();
   if (!s) return [s];
@@ -1077,7 +973,6 @@ function splitLongMenuIntoSegments(text, metaMap = inventoryMenuMeta) {
     pricedCount >= 6;
   if (!isMenuLike) return [s];
 
-  // If area headers exist (RESTAURANT, BAR & GRILL, EXCLUSIVE), enforce strict Restaurant-first area order.
   if (areaLinesCount > 0) {
     const preambleLines = [];
     const areaBuckets = new Map(AREA_ORDER.map(a => [a, []]));
@@ -1147,7 +1042,6 @@ function splitLongMenuIntoSegments(text, metaMap = inventoryMenuMeta) {
     }
   }
 
-  // Fallback for flat menus without area headers: extract title lines & segment cleanly inside ONE message.
   const titleLines = [];
   for (const l of lines) {
     const t = l.trim();
@@ -1173,9 +1067,6 @@ function splitLongMenuIntoSegments(text, metaMap = inventoryMenuMeta) {
 }
 
 // A manual disconnect has to outlive the process, otherwise the auto-start
-// below would silently reconnect the old number on the next launch — which is
-// exactly what someone changing their WhatsApp business number is trying to
-// avoid. The marker is a zero-byte file on disk next to the auth state.
 function disabledMarkerPath(sessionId) {
   return `./session_${sessionId}.disabled`;
 }
@@ -1356,10 +1247,6 @@ function buildBaileysQuotedObject(quoted, fallbackDestJid) {
 }
 
 // Sessions currently being dialled. Without this guard a flapping connection
-// spawns a brand new Baileys socket on every single "close" event while the
-// previous one is still handshaking. Hundreds of sockets later Node runs out of
-// handles and the whole bridge dies — which is exactly how the WhatsApp link
-// kept disappearing with the app otherwise looking healthy.
 const startingSessions = new Set();
 
 /** sessionId -> { count, windowStart } used to stop a reconnect storm. */
@@ -1368,10 +1255,7 @@ const RECONNECT_WINDOW_MS = 60 * 1000;
 const MAX_RECONNECTS_PER_WINDOW = 5;
 const RECONNECT_BASE_DELAY_MS = 2000;
 
-/**
- * Back off and stop when a session will not hold a connection.
- * Returns true if a reconnect was scheduled, false if we gave up.
- */
+// Back off and stop when a session will not hold a connection.
 function scheduleReconnect(sessionId, statusCode) {
   if (isManuallyDisabled(sessionId)) {
     console.log(`[BRIDGE] not reconnecting ${sessionId}: disconnected by user`);
@@ -1385,8 +1269,6 @@ function scheduleReconnect(sessionId, statusCode) {
   reconnectStats.set(sessionId, { count, windowStart: fresh ? now : stats.windowStart });
 
   if (count > MAX_RECONNECTS_PER_WINDOW) {
-    // A 408 / connection-lost storm is a network problem, NOT proof the login is invalid.
-    // Never give up: cool down, then keep trying. Only an explicit logout needs a QR re-link.
     const msg = `WhatsApp session ${sessionId} dropped ${count} times in a minute ` +
       `(last code ${statusCode}); cooling down 30s then retrying automatically.`;
     console.error(`[BRIDGE] ${msg}`);
@@ -1410,8 +1292,6 @@ function scheduleReconnect(sessionId, statusCode) {
 }
 
 async function startSession(sessionId, opts = {}) {
-  // An explicit start always clears a previous manual disconnect; that is the
-  // user saying "yes, link WhatsApp again".
   if (opts.clearDisabled) {
     setManuallyDisabled(sessionId, false);
   }
@@ -1467,8 +1347,6 @@ async function startSessionInner(sessionId, opts = {}) {
     auth: state,
     logger,
     printQRInTerminal: false,
-    // Deliver live messages instantaneously on connect — never buffer 20s-60s+ waiting for
-    // history sync / resyncAppState queries that time out inside Baileys processingMutex.
     shouldSyncHistoryMessage: () => false,
     syncFullHistory: false,
     fireInitQueries: false,
@@ -1488,17 +1366,12 @@ async function startSessionInner(sessionId, opts = {}) {
     },
   });
 
-  // Preserve whatever we already knew (phone number, contacts) across a
-  // reconnect — only `sock` and `status` actually change here.
   const prev = sessions.get(sessionId);
 
   if (prev?.bufferFlushTimer) {
     try { clearInterval(prev.bufferFlushTimer); } catch (_) {}
   }
 
-  // Baileys' offlineNodeProcessor invokes upsertMessage (ev.createBufferedFunction) which
-  // activates ev.buffer() without flushing in finally; ensure no buffered message can
-  // remain trapped in memory for more than ~250ms.
   let bufferingObservedAt = 0;
   const bufferFlushTimer = setInterval(() => {
     try {
@@ -1516,9 +1389,6 @@ async function startSessionInner(sessionId, opts = {}) {
   }, 150);
   bufferFlushTimer.unref?.();
 
-  // Tear down the previous socket before installing the new one. Skipping this
-  // leaves every stale socket (and its timers/listeners) alive, so a session
-  // that reconnects a few times slowly eats the process's file handles.
   if (prev && prev.sock && prev.sock !== sock) {
     try {
       prev.sock.ev.removeAllListeners("connection.update");
@@ -1695,8 +1565,6 @@ async function startSessionInner(sessionId, opts = {}) {
         status: "close",
         reason: statusCode,
       });
-      // Only auto-reconnect if NOT logged out — if logged out, frontend must
-      // call /start again to get a fresh QR.
       if (!isLoggedOut) {
         scheduleReconnect(sessionId, statusCode);
       } else {
@@ -1736,8 +1604,6 @@ async function startSessionInner(sessionId, opts = {}) {
     if (isGroupChat(msg)) return;
     if (isStatusUpdate(msg)) return;
 
-    // Never poison seenUpsertMessageIds when Baileys emits a CIPHERTEXT stub waiting
-    // on a Signal retry receipt — the decrypted message arrives moments later with the same id.
     if (msg?.messageStubType === 2) {
       console.log(`[BRIDGE] awaiting Signal retry for ciphertext msg ${msg?.key?.id || ""} from ${msg?.key?.remoteJid || ""}`);
       return;
@@ -1751,8 +1617,6 @@ async function startSessionInner(sessionId, opts = {}) {
     const preRemoteJid = String(msg.key?.remoteJid || msg.key?.participant || "").trim();
     const prePeerPhone = resolveSenderPhone(msg, sessionEntryPre?.contacts || null, sessionEntryPre?.lidToPhone || null);
 
-    // Handle real-time WhatsApp protocol events (delete for everyone / message edits / reactions)
-    // regardless of whether they carry text body, so phone-originated actions sync immediately.
     const rawProto = msg.message?.protocolMessage || msg.message?.editedMessage?.message?.protocolMessage;
     if (rawProto && (rawProto.type === 0 || rawProto.type === 14 || rawProto.editedMessage)) {
       const targetId = rawProto.key?.id;
@@ -1942,8 +1806,6 @@ async function startSessionInner(sessionId, opts = {}) {
       }
     }
 
-    // Resolve and cache @lid <-> real phone mapping across both directions so
-    // phone-sent messages in @lid threads always merge into the right customer chat.
     const sessionEntry = sessions.get(sessionId);
     const ownPhone = String(sessionEntry?.phoneNumber || phoneNumberFromJid(sock?.user?.id) || "").replace(/\D/g, "");
     let peerPhone = resolveSenderPhone(msg, sessionEntry?.contacts || null, sessionEntry?.lidToPhone || null);
@@ -1968,7 +1830,6 @@ async function startSessionInner(sessionId, opts = {}) {
       const remoteJid = rawRemoteJid;
       const remoteDigits = String(phoneNumberFromJid(remoteJid) || "").replace(/\D/g, "");
       if (!remoteJid) return;
-      // Skip "Message Yourself" notes so personal notes don't create customer threads.
       if (ownPhone && ((peerPhone && peerPhone === ownPhone) || (remoteDigits && remoteDigits === ownPhone && !remoteJid.toLowerCase().endsWith("@lid")))) {
         return;
       }
@@ -2066,8 +1927,6 @@ async function startSessionInner(sessionId, opts = {}) {
     }
 
     if (!syncedToBackend) {
-      // Backend unreachable (restarting / busy): keep the message on disk and replay it
-      // until RMS accepts it so it always appears in the AI Assistant chat.
       enqueueBackendPost("/api/v1/ai/incoming", incomingPayload);
     }
 
@@ -2103,7 +1962,6 @@ async function startSessionInner(sessionId, opts = {}) {
       for (const c of contacts) indexContact(entry, c);
     }
     if (Array.isArray(messages) && messages.length > 0) {
-      // Sync recent phone-sent & inbound messages (last 24h) before running unanswered catch-up.
       const nowSec = Math.floor(Date.now() / 1000);
       const recent = messages
         .filter(m => {
@@ -2123,9 +1981,6 @@ async function startSessionInner(sessionId, opts = {}) {
     scheduleUnansweredCatchup(sessionId, 1000);
   };
 
-  // Contacts and recent history arrive on link/reconnect (`messaging-history.set` or
-  // explicit fromMe historySyncNotification inside `messages.upsert`)
-  // and incrementally afterwards (`contacts.upsert`, `contacts.update`, `lid-mapping.update`).
   sock.ev.on("messaging-history.set", handleHistorySyncPayload);
 
   sock.ev.on("contacts.upsert", (contacts) => {
@@ -2179,10 +2034,6 @@ async function startSessionInner(sessionId, opts = {}) {
 
 app.post("/sessions/:id/start", async (req, res) => {
   const sessionId = req.params.id;
-  // The AI agent also calls this endpoint on its own. Only a deliberate
-  // human "Connect" (which passes ?clear=1) may cancel a manual disconnect —
-  // otherwise the agent would silently resurrect a number the user
-  // disconnected, e.g. the old number after a number change.
   const wantsClear = req.query.clear === "1" || req.query.clear === "true" ||
     (req.body && (req.body.clear === true || req.body.clear === "1"));
   const wasDisabled = isManuallyDisabled(sessionId);
@@ -2231,8 +2082,6 @@ app.get("/sessions/:id/status", (req, res) => {
     qr_text: entry.qr_text ?? null,
     phoneNumber: entry.phoneNumber ?? null,
     manuallyDisabled: disabled,
-    // Surfaced so the UI can tell staff the login needs re-linking rather
-    // than leaving them staring at a "connecting" that never settles.
     recentDrops,
     needsRelink: entry.status === "unstable" || recentDrops >= MAX_RECONNECTS_PER_WINDOW,
   });
@@ -2257,8 +2106,7 @@ app.post("/simulate", async (req, res) => {
   res.json({ success: true });
 });
 
-/** Report an outgoing message to the RMS backend so the dashboard transcript
- *  stays complete. Retries briefly on transient failure so phone replies are never skipped. */
+// Report an outgoing message to the RMS backend so the dashboard transcript
 async function reportOutgoing(sessionId, to, text, messageId, source, phoneNumber = "", media = null, timestamp = 0, extras = {}) {
   const payloadStr = JSON.stringify({
     sessionId,
@@ -2297,34 +2145,13 @@ async function reportOutgoing(sessionId, to, text, messageId, source, phoneNumbe
   enqueueBackendPost("/api/v1/ai/outgoing", payloadStr);
 }
 
-/**
- * Strip raw model tool-call syntax out of a customer-facing reply.
- *
- * When the agent's model returns a tool call as PLAIN TEXT instead of a
- * structured one, the markup (DeepSeek's DSML, `*tool_call: ...*`, and
- * friends) ends up in the message body and the customer reads
- * "<| | DSML | | invoke name="get_menu">" as if it were an answer. That is worse
- * than saying nothing: it looks like the bot is broken and confuses the guest.
- *
- * This never hides a real answer — it only removes protocol noise. If stripping
- * leaves nothing but noise, the send is refused outright rather than delivering
- * an empty message.
- */
+// Strip raw model tool-call syntax out of a customer-facing reply.
 function stripToolMarkup(text) {
   if (typeof text !== "string" || !text) return { text: text ?? "", removed: false, empty: !text };
 
   let out = text;
   const before = out;
 
-  // DeepSeek DSML tokens, e.g.
-  //   <｜tool▁calls▁begin｜> ... <｜tool▁calls▁end｜>
-  //   <｜tool▁call▁begin｜>get_menu<｜tool▁sep｜>{...}<｜tool▁call▁end｜>
-  // U+FF5C (｜) and U+2581 (▁) never occur in an ordinary customer message, so
-  // any line containing them is protocol noise by definition.
-  //
-  // Order matters: drop those lines BEFORE removing the bracket tokens, because
-  // removing the tokens first erases the very characters this test looks for and
-  // leaves the payload ("get_menu{}") behind as if it were prose.
   out = out
     .split("\n")
     .filter((line) => !/[｜\u2581]/.test(line))
@@ -2343,7 +2170,6 @@ function stripToolMarkup(text) {
   // Orphan angle brackets / pipes left behind by the removals.
   out = out.replace(/^[<|>\s·_-]+$/gm, "");
   out = out.replace(/[<|]\s*[|]/g, "");
-  // A line that was nothing but emphasis around a tool call leaves a bare "*".
   out = out.replace(/^\s*\*+\s*$/gm, "");
 
   // Collapse whitespace the removals disturbed.
@@ -2353,20 +2179,7 @@ function stripToolMarkup(text) {
   return { text: out, removed, empty: out.length === 0 };
 }
 
-/**
- * Send WhatsApp's "read" receipt for a message we have just taken in. This is
- * what turns the customer's grey ticks blue.
- *
- * "Delivered" needs no code at all — WhatsApp sets it the moment the message
- * reaches this session. Only "read" has to be asked for, per message key, and
- * it is the single clearest signal a guest has that the restaurant has their
- * order and is working on it rather than ignoring them.
- *
- * Deliberately not awaited by the caller. The receipt is a courtesy signal: a
- * guest whose message arrived one second late should not have had their order
- * held up for it, and a receipt that WhatsApp declines to register must never
- * stop the message itself being handled. Failures are logged, never thrown.
- */
+// Send WhatsApp's "read" receipt for a message we have just taken in. This is
 function markReadAsync(sock, key, sessionId) {
   if (!sock || !key || !key.id || !key.remoteJid) return;
 
@@ -2377,33 +2190,12 @@ function markReadAsync(sock, key, sessionId) {
       ]);
       console.log(`[BRIDGE] marked ${key.id} read for ${key.remoteJid} (${sessionId})`);
     } catch (err) {
-      // Non-fatal. The message is already handled; a missing blue tick is a
-      // cosmetic loss, not a reason to fail the inbound path.
       logger.warn(`read receipt failed for ${key.id}: ${err && err.message}`);
     }
   }, 1200);
 }
 
-/**
- * Ask RMS whether this guest is still engaging, before anything is sent.
- *
- * WhatsApp bans numbers that keep messaging someone who has stopped replying,
- * and this is a business number that is the only channel taking orders when the
- * internet goes down — it is not worth risking to follow up twice. RMS counts
- * the run of unanswered messages at the end of the transcript; the agent
- * decides *what* to say and will happily keep saying it, so the ceiling is
- * enforced here, at the last moment before the message leaves the device.
- *
- * Staff messages are exempt. A member of staff replying to a guest who asked
- * something is a person answering a question, not the assistant chasing an
- * unresponsive number, and blocking it would take away the one channel that is
- * legitimately allowed to follow up.
- *
- * If RMS cannot be reached at all we allow the send and say so loudly. The
- * backend being down already breaks ordering, menu and everything else the
- * assistant does; silently muting every reply on top of that would turn a
- * clear outage into an unexplained silence.
- */
+// Ask RMS whether this guest is still engaging, before anything is sent.
 async function checkNudgeGuard(to, source) {
   if (source === "staff") return { allowed: true, skipped: "staff" };
 
@@ -2433,9 +2225,6 @@ async function checkNudgeGuard(to, source) {
     return { allowed: true, degraded: true };
   }
 
-  // Any answer the server gave is authoritative, including the 503 it returns
-  // when it cannot read the transcript itself. Only a failure to ask at all is
-  // treated as permission.
   if (body && body.allowed === false) {
     return {
       allowed: false,
@@ -2447,13 +2236,7 @@ async function checkNudgeGuard(to, source) {
   return { allowed: true, unanswered: body?.unanswered ?? 0 };
 }
 
-// ── WebM to Ogg Opus Remuxer for WhatsApp Voice Notes (PTT) ───────────────────
-// Browsers record audio via MediaRecorder as WebM with Opus frames.
-// WhatsApp strictly requires an RFC 7845 compliant Ogg container with OpusHead,
-// OpusTags, and mono Opus frames for push-to-talk voice notes (PTT).
-// Without this remux, WhatsApp mobile clients (especially iOS) cannot parse or play
-// WebM audio and silently drop it. This zero-dependency remuxer extracts the raw Opus
-// frames from WebM EBML SimpleBlocks and packs them into valid Ogg pages.
+// WebM to Ogg Opus Remuxer for WhatsApp Voice Notes (PTT)
 
 const OGG_CRC_TABLE = new Uint32Array(256);
 for (let i = 0; i < 256; i++) {
@@ -2733,13 +2516,9 @@ function remuxWebmToOggOpus(webmBuf) {
 app.post("/sessions/:id/send", async (req, res) => {
   const entry = sessions.get(req.params.id);
   if (!entry || entry.status !== "open") {
-    // Self-heal: a restart can leave the link down with nobody clicking
-    // "Connect". Try to bring it back so the caller still gets delivered.
     const reason = entry ? `status=${entry.status}` : "no such session";
     console.error(`[BRIDGE] send refused for ${req.params.id}: ${reason}`);
     reportToServer("error", `send refused: session ${req.params.id} not connected (${reason})`);
-    // Deliberately NOT clearDisabled here: if a human disconnected the number
-    // we must not silently reconnect it behind their back.
     if (isManuallyDisabled(req.params.id)) {
       return res.status(409).json({
         error: "session disconnected by user",
@@ -2760,11 +2539,6 @@ app.post("/sessions/:id/send", async (req, res) => {
     return res.status(400).json({ error: "to and either text or media are required" });
   }
 
-  // Group chats are out of scope in both directions. Incoming group messages are
-  // dropped at the source, but a conversation recorded before this filter
-  // existed could still carry a group key, and the assistant must not be able to
-  // answer into a room full of people — or, worse, back out onto a private
-  // number because the group's participants were once filed under their own.
   if (isGroupChat({ key: { remoteJid: String(to) } })) {
     console.error(`[BRIDGE] refusing to send to a group chat (${to})`);
     reportToServer("error", "refused to send an AI reply to a group chat", null);
@@ -2789,8 +2563,6 @@ app.post("/sessions/:id/send", async (req, res) => {
     return res.status(422).json({ error: "reply contained only model tool markup; nothing sent" });
   }
 
-  // The ceiling on unanswered messages, checked after the group and markup
-  // gates but before anything reaches WhatsApp.
   const guard = await checkNudgeGuard(to, source);
   if (!guard.allowed) {
     console.error(`[BRIDGE] nudge guard blocked a send to ${to}: ${guard.reason}`);
@@ -2808,19 +2580,8 @@ app.post("/sessions/:id/send", async (req, res) => {
     });
   }
 
-  // If the agent repeats the full order confirmation for an order already confirmed to this recipient,
-  // do not spam the customer with the full receipt and payment details over and over.
-  // Transform it into a warm, conversational acknowledgment until staff take over.
-  //
-  // Two guards:
-  //  1. Same phone + same order ID within 30 min  → definitely a duplicate replay
-  //  2. Same phone + ANY order confirmation within 45 min → agent re-placed an order
-  //     because the customer said "that will be all" and it looped. Intercept and
-  //     acknowledge warmly instead of letting a second order reach the kitchen.
   const cleanPhone = String(to || "").split("@")[0].split(":")[0].replace(/^\+/, "").trim();
 
-  // Deduplicate same-turn AI confirmation when the RMS server (`source: "agent"`)
-  // has already delivered the authoritative order confirmation receipt moments ago.
   if (!source || source === "ai") {
     const turnConf = serverConfirmedTurn.get(cleanPhone);
     if (turnConf && (Date.now() - turnConf.at) < 30000) {
@@ -2835,9 +2596,6 @@ app.post("/sessions/:id/send", async (req, res) => {
   const orderConfMatch = cleaned.text.match(/Order number:\s*([A-Z0-9]+)/i);
   let markServerConfirmedOrderId = dedupeAiTurn ? String(explicitOrderId || "staged") : null;
   if (markServerConfirmedOrderId && cleanPhone) {
-    // Arm same-turn suppression immediately (before awaiting Baileys socket send)
-    // so an AI post-tool reply racing right behind a server confirmation is guaranteed
-    // to be deduplicated into one concise message.
     serverConfirmedTurn.set(cleanPhone, {
       orderId: markServerConfirmedOrderId,
       at: Date.now(),
@@ -2856,8 +2614,6 @@ app.post("/sessions/:id/send", async (req, res) => {
     const prevExact = recentOrderConfirmations.get(keyExact);
     const prevPhone = recentOrderConfirmations.get(keyPhone);
 
-    // If the AI already sent this exact order confirmation moments ago and the server's
-    // background delivery (`source: "agent"`) arrives right behind it, silently skip.
     if (source === "agent" && prevExact && (now - prevExact) < 30000) {
       console.log(`[BRIDGE] Suppressed duplicate server confirmation for ${orderId} to ${cleanPhone}`);
       return res.json({ ok: true, deduplicated: true });
@@ -2913,9 +2669,6 @@ app.post("/sessions/:id/send", async (req, res) => {
         let pttWaveform = null;
         let isOgg = audioBuf.length >= 4 && audioBuf.slice(0, 4).toString('ascii') === 'OggS';
 
-        // If the audio is in a WebM container (browser MediaRecorder default),
-        // remux it to true RFC 7845 Ogg Opus so WhatsApp mobile (iOS & Android)
-        // and desktop clients receive and play it natively as a Voice Note (PTT).
         const isWebm = (audioBuf.length >= 4 && audioBuf[0] === 0x1A && audioBuf[1] === 0x45 && audioBuf[2] === 0xDF && audioBuf[3] === 0xA3) ||
                        mime.includes('webm');
 
@@ -2959,7 +2712,6 @@ app.post("/sessions/:id/send", async (req, res) => {
     const fallbackDestJid = resolveLidFallbackJid(entry, destJid, fallbackTo);
     const timeoutMs = (media && media.base64) ? 45000 : 10000;
 
-    // Resolve optional quoted/tagged reply target (explicit staff swipe-reply, AI [[QUOTE:id]], or multi-message burst).
     let baileysQuoted = undefined;
     let quoteMeta = { quotedId: "", quotedText: "", quotedSender: "" };
     if (quoted && (quoted.id || quoted.key?.id)) {
@@ -3001,7 +2753,6 @@ app.post("/sessions/:id/send", async (req, res) => {
     }
     clearInboundForPhone(cleanPhone);
 
-    // Deliver uploaded visual menu flyers first when this turn was flagged as a general menu inquiry.
     const flyerPlan = (!source || source === "ai") && !media ? pendingMenuFlyerTurn.get(cleanPhone) : null;
     if (flyerPlan && (Date.now() - flyerPlan.ts) < 90000) {
       pendingMenuFlyerTurn.delete(cleanPhone);
@@ -3066,8 +2817,6 @@ app.post("/sessions/:id/send", async (req, res) => {
             await new Promise((r) => setTimeout(r, 150));
           }
           if (flyersDelivered > 0) {
-            // The flyer caption(s) already include the menu title and single "Reply *full menu*..." prompt
-            // on/after the flyers, so suppress the redundant AI follow-up text ("Here's our menu flyer...").
             return res.json({
               ok: true,
               messageId: lastFlyerSent?.key?.id ?? null,
@@ -3328,9 +3077,6 @@ app.post("/sessions/:id/status/post", async (req, res) => {
 app.post("/sessions/:id/read", async (req, res) => {
   const entry = sessions.get(req.params.id);
   if (!entry || entry.status !== "open") {
-    // console.log(
-    //   `[read] skipped — session ${req.params.id} not open (status: ${entry?.status ?? "unknown"})`
-    // );
     return res.status(409).json({ error: "session not connected" });
   }
   const { remoteJid, messageId, participant } = req.body;
@@ -3338,13 +3084,6 @@ app.post("/sessions/:id/read", async (req, res) => {
     return res.status(400).json({ error: "remoteJid and messageId are required" });
   }
   try {
-    // Sends the blue-tick read receipt for this message. "Delivered" (grey
-    // double-tick) needs no code — WhatsApp sets that the moment the
-    // message reaches this session. Only "read" is something you have to
-    // ask for explicitly. `fromMe: false` is explicit here because every
-    // message this route is ever called for is one we received, not sent
-    // — Baileys' WAMessageKey type expects it set, and leaving it
-    // undefined risks the receipt silently not registering.
     await new Promise((r) => setTimeout(r, 1200));
     await entry.sock.readMessages([
       { remoteJid, id: messageId, participant: participant ?? undefined, fromMe: false },
@@ -3358,18 +3097,7 @@ app.post("/sessions/:id/read", async (req, res) => {
   }
 });
 
-/**
- * Manually disconnect a session — used when the restaurant changes WhatsApp
- * business number, or simply wants to stop receiving customer messages.
- *
- * This does three things that matter:
- *  1. tells WhatsApp to unlink the device, so the old number is properly
- *     released rather than left half-linked;
- *  2. deletes the saved credentials, so the next start shows a QR code for a
- *     NEW number instead of silently reconnecting the old one;
- *  3. drops a marker file so autoStartSessions() leaves it alone. Without this
- *     the app would reconnect the old number again on the very next launch.
- */
+// Manually disconnect a session — used when the restaurant changes WhatsApp
 app.post("/sessions/:id/logout", async (req, res) => {
   const sessionId = req.params.id;
   const entry = sessions.get(sessionId);
@@ -3404,9 +3132,6 @@ app.post("/sessions/:id/logout", async (req, res) => {
 });
 
 // `agents` and `pid` let a freshly spawned bridge decide whether the process
-// already holding this port is a healthy peer or an orphan left behind by a
-// previous agent. Without them the POS looked healthy while every customer
-// message went nowhere.
 app.get("/health", (_req, res) => {
   res.json({
     ok: true,
@@ -3424,30 +3149,13 @@ app.post("/internal/menu-segments-refresh", async (_req, res) => {
 
 const DEFAULT_SESSION_ID = process.env.BRIDGE_SESSION_ID || "default_restaurant_line";
 
-/**
- * Bring the WhatsApp link back up on our own.
- *
- * Previously the session was only ever started by a human clicking "Connect
- * WhatsApp" in the AI Assistant screen. That made the whole system depend on
- * a UI interaction: after any app/bridge restart the session sat at
- * `not_started`, so no customer messages arrived at all and every staff send
- * bounced with 409 "session not connected" — while the rest of the app looked
- * perfectly healthy.
- *
- * The credentials live in ./auth_info_<id>, so reconnecting is silent; the QR
- * flow in the UI is still there for when they genuinely need re-linking.
- * startSession() is a no-op when the session is already open, so this is safe
- * even if the agent or the UI also asks for it.
- */
+// Bring the WhatsApp link back up on our own.
 async function autoStartSessions() {
   const ids = new Set([DEFAULT_SESSION_ID]);
   try {
     for (const entry of fs.readdirSync(".", { withFileTypes: true })) {
       if (!entry.isDirectory() || !entry.name.startsWith("auth_info_")) continue;
       const id = entry.name.slice("auth_info_".length);
-      // Only real session ids. Without this, sibling folders such as
-      // "auth_info_<id>.bak" (left by backup tooling) would each spin up their
-      // own Baileys socket and register a phantom session.
       if (/^[A-Za-z0-9_-]+$/.test(id)) {
         ids.add(id);
       } else {
@@ -3475,27 +3183,14 @@ async function autoStartSessions() {
   }
 }
 
-/**
- * Bind the control port, retrying briefly if it is still held by the previous
- * bridge.
- *
- * A supervisor restart (the POS watchdog bounces the agent, and the agent
- * respawns this bridge) can land while the old process is still shutting down.
- * The old code treated EADDRINUSE as fatal and exited, which left the WhatsApp
- * link down until something restarted the bridge again — the AI simply stopped
- * replying with no error anywhere the staff could see. Retry instead, and only
- * give up when the port is genuinely owned by a healthy bridge.
- */
+// Bind the control port, retrying briefly if it is still held by the previous
 const LISTEN_MAX_ATTEMPTS = 12;
 const LISTEN_RETRY_MS = 1500;
 
 let listenAttempts = 0;
 let retryScheduled = false;
 
-/**
- * Ask whoever holds our control port who it is.
- * @returns {Promise<{agents:number, backlog:number, pid:number}|null>}
- */
+// Ask whoever holds our control port who it is.
 async function probePortOwner(port) {
   try {
     const res = await fetch(`http://127.0.0.1:${port}/health`, {
@@ -3508,21 +3203,7 @@ async function probePortOwner(port) {
   }
 }
 
-/**
- * Reclaim the control port from an orphaned bridge.
- *
- * The agent spawns this bridge, but it does not always reap it: replacing or
- * crashing the agent leaves its `node index.js` child running, still holding
- * 8788 and still logged into WhatsApp. The new agent then starts a bridge that
- * can never bind, so every customer message is received by the orphan and
- * buffered against an agent that will never connect — the bot goes silent while
- * /health still answers 200 and the POS looks fine.
- *
- * An orphan is identifiable: it reports zero connected agents. If the port
- * holder has no agent, it owns the WhatsApp link but can do nothing with it, so
- * take the port over. Credentials live on disk, so the incoming bridge reconnects
- * silently.
- */
+// Reclaim the control port from an orphaned bridge.
 async function reclaimOrphanedPort(port) {
   const owner = await probePortOwner(port);
   if (!owner || typeof owner.pid !== "number") return false;
@@ -3545,8 +3226,6 @@ async function reclaimOrphanedPort(port) {
   );
 
   try {
-    // SIGKILL on Windows maps to TerminateProcess, which is what we want here:
-    // the orphan has no children to clean up and must release the socket now.
     process.kill(owner.pid, "SIGKILL");
   } catch (err) {
     console.error(`[BRIDGE] could not kill orphaned bridge ${owner.pid}:`, err && err.message);
@@ -3559,9 +3238,6 @@ async function reclaimOrphanedPort(port) {
 }
 
 // `ws` is constructed with our http server and forwards the server's 'error'
-// events onto the WebSocketServer as well. An EventEmitter 'error' with no
-// listener THROWS, which is exactly how a busy port produced the unhandled
-// 'error' event and a dead bridge. Attach one handler to each emitter, once.
 function handleListenError(err) {
   if (retryScheduled) return; // both emitters fire for the same failure
 
@@ -3580,8 +3256,6 @@ function handleListenError(err) {
     httpServer.listen(PORT, "127.0.0.1", onListening);
   };
 
-  // First chance on every attempt: take the port back if the holder is dead
-  // weight. This is the path that makes "restart the agent" always work.
   reclaimOrphanedPort(PORT)
     .then((tookOver) => {
       if (tookOver) {
@@ -3591,9 +3265,6 @@ function handleListenError(err) {
       }
 
       if (listenAttempts >= LISTEN_MAX_ATTEMPTS) {
-        // A live agent owns this port, so the WhatsApp link is already being
-        // served. Exiting quietly is correct — and this process never had the
-        // link to begin with.
         console.error(
           `[BRIDGE] port ${PORT} still held by a live agent after ${LISTEN_MAX_ATTEMPTS} ` +
           `attempts - another bridge already owns the WhatsApp link`
@@ -3725,10 +3396,8 @@ async function runBridgeWatchdog() {
 
 function onListening() {
   console.log(`[BRIDGE] listening on 127.0.0.1:${PORT}`);
-  // Warm up menu section overrides asynchronously and refresh periodically without delaying sends.
   setTimeout(() => { void refreshInventoryMenuMeta(); }, 800);
   setInterval(() => { void refreshInventoryMenuMeta(); }, 30000).unref?.();
-  // Wait briefly for RMS backend readiness on cold startup before dialling WhatsApp.
   setTimeout(async () => {
     await waitForBackendReady(8000);
     await autoStartSessions();

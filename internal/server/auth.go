@@ -31,8 +31,6 @@ func (h *AuthHandler) GetDB() database.DB {
 }
 
 // pinFailureGuard blocks only REPEATED failed PIN verifications (brute-force),
-// never legitimate successful overrides. A successful verification clears the
-// counter, so a valid PIN can always be used again immediately.
 type pinFailureGuard struct {
 	mu     sync.Mutex
 	max    int
@@ -53,7 +51,6 @@ func (g *pinFailureGuard) key(c *fiber.Ctx) string {
 }
 
 // record counts one failed verification. It returns true when the number of
-// failures within the window now exceeds max (caller should respond 429).
 func (g *pinFailureGuard) record(c *fiber.Ctx) bool {
 	key := g.key(c)
 	now := time.Now()
@@ -127,8 +124,6 @@ func (h *AuthHandler) isStaffOnShift(staffID string) (bool, error) {
 }
 
 // roleBypassesShiftWindow reports whether a role may open the app without a
-// scheduled shift. Superadmin/Admin own the system; tying them to a roster entry
-// would lock everybody out the moment nobody scheduled them.
 func roleBypassesShiftWindow(role string) bool {
 	switch strings.ToUpper(strings.TrimSpace(role)) {
 	case string(models.RoleSuperadmin), string(models.RoleAdmin):
@@ -138,31 +133,11 @@ func roleBypassesShiftWindow(role string) bool {
 }
 
 // enforceShiftWindow is the server-side boundary for "may this person log in
-// right now?". Previously this decision lived only in the browser, so it was
-// advisory at best — anyone could bypass it and the backend issued a token
-// regardless of the roster.
-//
-// Precedence:
-//  1. Superadmin/Admin bypass.
-//  2. An OPEN shift means this login is a SESSION RESUME (inactivity lock, screen
-//     wake, workspace switch). It is always allowed and lateness is NOT recomputed,
-//     so the "Minutes Late" recorded on the genuine first clock-in stands.
-//  3. Otherwise the staff member must have a scheduled shift whose clock-in
-//     window is open: from ClockInGraceMinutes before the start until the end of
-//     the shift. Arriving after the start is still allowed — it is reported via
-//     IsLate/LatenessMins so the lateness log, the late-clock-in alert and the
-//     salary & lateness deductions all keep working.
-//
-// On refusal the 403 response is written and allowed=false is returned; the
-// caller must then stop. It returns the *nil* error in that case because the
-// response has already been sent — handing fiber a non-nil error would run the
-// error handler and overwrite the JSON body the login screen needs.
 func (h *AuthHandler) enforceShiftWindow(c *fiber.Ctx, userID, role string) (window *models.ShiftWindow, allowed bool, err error) {
 	if roleBypassesShiftWindow(role) {
 		return nil, true, nil
 	}
 
-	// Login is only allowed if the user is already clocked in (has an active shift)
 	active, err := h.db.GetActiveShift(userID)
 	if err != nil {
 		return nil, false, c.Status(fiber.StatusInternalServerError).
@@ -183,8 +158,6 @@ func (h *AuthHandler) enforceShiftWindow(c *fiber.Ctx, userID, role string) (win
 }
 
 // normalizeWorkspaceID maps the various spellings a staff record may carry for
-// its assigned workspace onto the canonical workspace IDs used in JWT claims.
-// GLOBAL / ALL (or empty) mean "no single workspace" and map to "".
 func normalizeWorkspaceID(ws string) string {
 	n := strings.ToUpper(strings.TrimSpace(ws))
 	n = strings.NewReplacer(" ", "", "_", "", "&", "", "-", "").Replace(n)
@@ -210,10 +183,6 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "PIN is required"})
 	}
 
-	// 1. Verify PIN and get Staff details
-	// AuthenticateByPin returns either:
-	//   pure-Go path:  "id:ROLE"   (e.g. "emp_004:SUPERADMIN")
-	//   Rust path:     a pre-signed JWT string
 	result, err := h.db.AuthenticateByPin(req.Username, req.Pin)
 	if err != nil {
 		if strings.Contains(err.Error(), "ACCOUNT_INACTIVE") {
@@ -244,7 +213,6 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 		}
 		userID, role := parts[0], parts[1]
 
-		// Defense-in-depth: Resolve staff member record (active check + display name)
 		var activeStaff *models.StaffEmployee
 		if staffList, lerr := h.db.ListStaff(); lerr == nil {
 			for i := range staffList {
@@ -261,7 +229,6 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 			})
 		}
 
-		// 2. Clock-In Gating — server-side, based on the roster, not the browser.
 		shiftWindow, allowed, gateErr = h.enforceShiftWindow(c, userID, role)
 		if gateErr != nil {
 			return gateErr
@@ -271,8 +238,6 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 			return nil // 403 body already written by enforceShiftWindow
 		}
 
-		// 3. Generate Token and Login (Existing logic)
-		// Look up workspace_id from staff record
 		workspaceID, _ := h.db.GetStaffWorkspaceID(userID)
 		workspaceID = normalizeWorkspaceID(workspaceID)
 
@@ -285,7 +250,6 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 		// Use requested workspace if provided and valid for this user's role
 		var effectiveWorkspaceID string
 		log.Printf("[AUTH] Login: user=%s, role=%s, requested_workspace=%s, staff_workspace=%s", userID, role, req.WorkspaceID, workspaceID)
-		// Normalize SUPERADMIN to ADMIN for permissions lookup (they're the same role with different labels)
 		roleForPermissions := models.Role(role)
 		fmt.Println("[AUTH] BEFORE: role=[", role, "] ||| role==SUPERADMIN:", role == "SUPERADMIN")
 		log.Printf("[AUTH] Login: roleForPermissions='%s' (len=%d)", roleForPermissions, len(roleForPermissions))
@@ -294,7 +258,6 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 			log.Printf("[AUTH] Login: NORMALIZED SUPERADMIN/ADMIN→%s for permissions lookup", roleForPermissions)
 		}
 		if role == string(models.RoleManager) {
-			// Managers are strictly scoped to their assigned workspace from staff record.
 			if workspaceID != "" && workspaceID != "GLOBAL" {
 				effectiveWorkspaceID = workspaceID
 			} else if req.WorkspaceID != "" {
@@ -318,7 +281,6 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 			if validWorkspace {
 				effectiveWorkspaceID = req.WorkspaceID
 			} else {
-				// Requested workspace not allowed for this role — use default from staff record
 				effectiveWorkspaceID = workspaceID
 			}
 		} else {
@@ -349,8 +311,6 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 		tokenString = result
 	}
 
-	// The shift window is echoed back so the client records lateness from the
-	// server's own roster maths rather than its (possibly stale) local copy.
 	return c.JSON(fiber.Map{"token": tokenString, "shift_window": shiftWindow})
 }
 
@@ -411,8 +371,6 @@ func (h *AuthHandler) LoginBiometric(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "Access Denied: Your account is inactive."})
 	}
 
-	// 3. Clock-In Gating — identical rule to the PIN path: admin bypass, then an
-	// open shift (session resume), then the rostered clock-in window.
 	shiftWindow, allowed, gateErr := h.enforceShiftWindow(c, userID, role)
 	if gateErr != nil {
 		return gateErr
@@ -446,7 +404,6 @@ func (h *AuthHandler) LoginBiometric(c *fiber.Ctx) error {
 }
 
 // GetPublicStaffRoster provides active staff names, roles, and current published roster
-// to unauthenticated clients (e.g. login screen across Cloudflare Tunnel).
 func (h *AuthHandler) GetPublicStaffRoster(c *fiber.Ctx) error {
 	allStaff, err := h.db.ListStaff()
 	if err != nil {
@@ -515,13 +472,6 @@ type overrideRequest struct {
 	Pin     string `json:"pin"`
 	Action  string `json:"action"`
 	Context string `json:"context"`
-	// Method is "pin" (default) or "biometric".
-	//
-	// The biometric path used to skip this endpoint entirely and trust the
-	// browser, which meant a fingerprint approval authorised nothing: the action
-	// that followed still demanded a PIN the browser no longer had. Fingerprint
-	// approval is now verified here, and returns the same short-lived approval
-	// a PIN would.
 	Method    string `json:"method"`
 	ManagerID string `json:"managerId"`
 }
@@ -590,18 +540,11 @@ func (h *AuthHandler) VerifyPin(c *fiber.Ctx) error {
 			"name": manager.Name,
 			"role": manager.Role,
 		},
-		// A short-lived signed approval for this exact action. The action carries
-		// it instead of re-sending the PIN, so the secret is checked once.
 		"approval": approval.Mint(manager.ID, req.Action),
 	})
 }
 
 // authorizeBiometricOverride verifies a fingerprint approval server-side.
-//
-// The fingerprint itself is matched by the device; what this adds is that the
-// approval is no longer the browser's own say-so. The named employee must exist,
-// must hold a manager role, and must actually have a fingerprint enrolled —
-// otherwise a crafted request could approve itself.
 func (h *AuthHandler) authorizeBiometricOverride(managerID string) (*models.StaffEmployee, error) {
 	managerID = strings.TrimSpace(managerID)
 	if managerID == "" {
@@ -724,7 +667,6 @@ func (h *AuthHandler) SwitchWorkspace(c *fiber.Ctx) error {
 }
 
 // RefreshSession issues a fresh 24-hour JWT for an active authenticated session
-// so stations where inactivity lock is Off never get unexpectedly logged out by token expiry.
 func (h *AuthHandler) RefreshSession(c *fiber.Ctx) error {
 	userID, _ := c.Locals("user_id").(string)
 	userRole, _ := c.Locals("user_role").(string)

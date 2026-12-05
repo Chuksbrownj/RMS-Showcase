@@ -1,7 +1,4 @@
-/**
- * posStore.js — Real-Time POS Cart, Table Drafts, and Held Orders Store
- * Manages open tabs, per-table draft auto-saving, ticket IDs, and paused order holding/resuming.
- */
+// posStore.js — Real-Time POS Cart, Table Drafts, and Held Orders Store
 
 import { getSettings, updateSettings } from './api.js';
 import { isAuthenticated, getToken, getWorkspaceId, getCurrentUser } from './auth.js';
@@ -33,8 +30,6 @@ try {
 }
 
 // WebSocket CFD updates are coalesced to the newest cart. BroadcastChannel is
-// still immediate, but sending a full cart over the socket on every individual
-// "+" click saturated both the WebView and the server during fast order entry.
 const CFD_WS_THROTTLE_MS = 60;
 let _cfdWsTimer = null;
 let _cfdWsPending = null;
@@ -45,8 +40,7 @@ function queueCfdWsMessage(eventType, payload) {
   _cfdWsTimer = setTimeout(flushCfdBroadcasts, CFD_WS_THROTTLE_MS);
 }
 
-/** Send the newest queued CFD cart update immediately (used before payment/clear
- * events so a delayed cart update can never arrive after them). */
+// Send the newest queued CFD cart update immediately (used before payment/clear
 export function flushCfdBroadcasts() {
   if (_cfdWsTimer) {
     clearTimeout(_cfdWsTimer);
@@ -69,8 +63,6 @@ let _poleDisplayDebounceTimer = null;
 export function triggerDirectPoleDisplay(displayPrice) {
   const pStr = String(displayPrice || "0.00").trim() || "0.00";
 
-  // 1. Local hardware bridge (native / smart-client shells). Call it at most
-  // once per distinct amount: the shell already coalesces hardware writes.
   let bridgeSent = false;
   if (pStr === _lastBridgePolePrice) {
     bridgeSent = true;
@@ -81,9 +73,6 @@ export function triggerDirectPoleDisplay(displayPrice) {
   }
   if (bridgeSent) _lastBridgePolePrice = pStr;
 
-  // When the native bridge handled the write, do not also hit three HTTP
-  // endpoints: that duplicated every hardware write and stalled the WebView
-  // under rapid "+" taps.
   if (bridgeSent) {
     _lastSentPolePrice = pStr;
     if (_poleDisplayDebounceTimer) {
@@ -93,10 +82,6 @@ export function triggerDirectPoleDisplay(displayPrice) {
     return;
   }
 
-  // 2. Debounce and deduplicate network fallback requests to prevent socket
-  // exhaustion during rapid clicks. Clear any pending timer BEFORE the equality
-  // check so a newer price that matches the last sent one cannot leave an older
-  // price queued on the display.
   if (_poleDisplayDebounceTimer) {
     clearTimeout(_poleDisplayDebounceTimer);
     _poleDisplayDebounceTimer = null;
@@ -142,8 +127,6 @@ const DEFAULT_POS_STATE = {
   openTabs: {},
   heldOrders: [],
   lastDispatchedCarts: {},
-  // Per-table extra charges (delivery fees, packaging, custom surcharges).
-  // Shape: { [tableKey]: [{ id, name, type: 'fixed'|'percent', amount }] }
   tableCharges: {},
 };
 
@@ -162,7 +145,6 @@ class PosStore {
 
     ws.on('SETTINGS_UPDATED', (payload) => {
       if (payload && (payload.rms_pos_data || payload.rms_tables_data)) {
-        // If this update was purely rms_pos_data from our own terminal within the last 2.5s, skip echo-resync
         if (payload.rms_pos_data && !payload.rms_tables_data && (Date.now() - (this._lastOwnSyncTime || 0) < 2500)) {
           return;
         }
@@ -170,17 +152,6 @@ class PosStore {
       }
     });
 
-    // A bill can be created by something other than this terminal: the
-    // WhatsApp assistant taking an order from a guest at a table, the KDS, or
-    // another till. Previously nothing told this terminal, so the bill only
-    // appeared after a staff member happened to refresh the screen — which in
-    // practice meant the guest's order was on the kitchen printer and nowhere
-    // else, with no bill to settle.
-    //
-    // Re-reading the whole active list rather than patching in the new tab is
-    // deliberate: the tab shape (table label, workspace, kitchen status, VAT)
-    // is derived server-side, and a hand-built local tab is how a terminal ends
-    // up showing a total the guest is not actually going to be charged.
     const triggerSync = (evtName) => {
       this.syncFromBackend(true).catch((err) => {
         console.warn(`[PosStore] ${evtName} re-sync failed:`, err);
@@ -524,7 +495,6 @@ class PosStore {
       const orderNumber = this.getCurrentDisplayOrderNumber();
       const orderType = this.getOrderType();
       const server = this.getServer();
-      // Include workspace so hardware clients (pole display) can filter by workspace
       const workspace = (typeof getWorkspaceId === 'function' ? getWorkspaceId() : '') || '';
 
       let taxRate = 0;
@@ -536,15 +506,8 @@ class PosStore {
 
       const totals = window.calculateCartTotals(items, null, taxRate, taxInclusive);
       const subtotal = totals.subtotal;
-      // Amount due (subtotal - discounts + VAT) — what the rear LED / CFD must show.
       const grandTotal = totals.total;
 
-      // terminalId is the pairing key: the CFD window launched from THIS register only
-      // accepts broadcasts carrying this exact value, so a colleague's cart on another
-      // device can never take over this customer display.
-      // sessionId (operator + terminal) is kept for display labelling and for the
-      // rarer case of two operators sharing one terminal.
-      // deviceId IS the terminal id — one browser/WebView profile == one register.
       const terminalId = getTerminalId();
       const sessionId = getSessionId();
       const isEpos = isEposDevice();
@@ -578,14 +541,11 @@ class PosStore {
         }
       }
 
-      // Direct local update for RMS-Client.exe hardware pole display (zero latency, instant on local PC, zero tunnel)
       const displayPrice = (typeof grandTotal === 'number' && grandTotal > 0)
         ? grandTotal.toFixed(2)
         : (items && items.length === 0 ? "0.00" : String(grandTotal || "0.00"));
       triggerDirectPoleDisplay(displayPrice);
 
-      // Broadcast to backend via WebSocket for hardware kiosk (pole display) clients.
-      // Cart updates are coalesced; other event types must be delivered immediately.
       try {
         if (eventType === 'CFD_CART_UPDATE' || eventType === 'CART_UPDATED') {
           queueCfdWsMessage(eventType, payload);
@@ -601,11 +561,6 @@ class PosStore {
     }
   }
 
-  /**
-   * Grand total due for a cart: (subtotal - line discounts) + VAT.
-   * Mirrors the POS cart's Total row so every display (rear LED, CFD) shows the
-   * exact amount the customer pays, e.g. 272.00 + 5% VAT = 285.60.
-   */
   computeGrandTotal(items) {
     const cart = Array.isArray(items) ? items : [];
     let taxRate = 0;
@@ -645,10 +600,8 @@ class PosStore {
     if (!wsOk) return false;
     
     const user = getCurrentUser() || {};
-    // If user is superadmin/admin, they are responsible for everything in the workspace
     if (user.role === 'SUPERADMIN' || user.role === 'ADMIN') return true;
 
-    // Staff: legacy records without an owner are treated as the current user's.
     const owner = rec.serverStaffId || rec.staffId;
     if (!owner || owner === 'unknown') {
       const waiterName = String(rec.waiter || '').trim().toLowerCase();
@@ -662,11 +615,6 @@ class PosStore {
     return ids.length === 0 || ids.includes(String(owner));
   }
 
-  /**
-   * Counts the bills that should block a staff logout: only LIVE (not paid /
-   * cancelled / rejected / completed / deleted), NON-EMPTY (>=1 line, total > 0)
-   * orders owned by the current staff member in the current workspace.
-   */
   getLogoutBlockers() {
     const pendingCount = Object.values(this.state.openTabs || {}).filter(tab => {
       if (!tab || tab.orderType === 'WALK_IN') return false;
@@ -681,12 +629,6 @@ class PosStore {
     return { pendingCount, heldCount };
   }
 
-  /**
-   * Physically removes zero-item / zero-value ghost records from the local
-   * open-tab and held-order collections. Soft-deleted held orders are left as
-   * sync tombstones (they are already ignored by every counter).
-   * @returns {boolean} true if anything was removed
-   */
   purgeEmptyOrders(persist = true) {
     let changed = false;
     if (this.state.openTabs) {
@@ -708,11 +650,6 @@ class PosStore {
     return changed;
   }
 
-  /**
- * Announce a completed payment to the customer display(s) of THIS terminal only.
-   * Tagged with terminalId so another register's CFD ignores it and keeps its own
-   * on-screen order.
-   */
   broadcastPaymentSuccess(payload) {
     if (!cfdBroadcastChannel) return;
     const tagged = {
@@ -731,9 +668,6 @@ class PosStore {
 
   _notify(eventType = 'CFD_CART_UPDATE', extra = {}, immediate = false) {
     this._save(this.state, immediate);
-    // Broadcasting to the customer display is a side effect. If it throws (a bad
-    // payload, a missing helper, a closed socket) the cart operation itself must
-    // still succeed — otherwise a display bug would block login and ordering.
     try {
       this._broadcastCFDUpdate(eventType, extra);
     } catch (err) {
@@ -758,7 +692,6 @@ class PosStore {
     return this.state.currentOrderNumber || 101;
   }
 
-  /** Canonical alphanumeric order number for display (matches KDS, receipts, tickets). */
   getCurrentDisplayOrderNumber() {
     let id = this.state.editingOrderId;
     if (!id) {
@@ -799,9 +732,6 @@ class PosStore {
     this._notify(undefined, undefined, immediate);
   }
 
-  /**
-   * Returns table context metadata set by the Tables module.
-   */
   getTableContext() {
     return {
       tableName: this.state._tableName || null,
@@ -816,25 +746,13 @@ class PosStore {
     this._notify();
   }
 
-  // ── Extra Charges (delivery fees, packaging, custom surcharges) ──────────
-  // All extra charges are VAT-exempt and stored per-table draft key.
 
-  /**
-   * Returns the list of extra charges for a given table key.
-   * @param {string} [table] — defaults to getCurrentTable()
-   * @returns {{ id: string, name: string, type: 'fixed'|'percent', amount: number }[]}
-   */
   getExtraCharges(table) {
     const tbl = table || this.getCurrentTable();
     if (!this.state.tableCharges) this.state.tableCharges = {};
     return this.state.tableCharges[tbl] || [];
   }
 
-  /**
-   * Adds a charge to the current table's extra charges list.
-   * @param {string} [table]
-   * @param {{ id?: string, name: string, type: 'fixed'|'percent', amount: number }} charge
-   */
   addExtraCharge(table, charge) {
     const tbl = table || this.getCurrentTable();
     if (!this.state.tableCharges) this.state.tableCharges = {};
@@ -844,13 +762,6 @@ class PosStore {
     this._notify();
   }
 
-  /**
-   * Replaces the whole extra-charges list for a table key.
-   * Used by the checkout modal (delivery fee / rider charge) and by the
-   * delivery order-type toggle when the default delivery fee is applied.
-   * @param {string} [table]
-   * @param {{ id?: string, name: string, type?: 'fixed'|'percent', amount: number }[]} charges
-   */
   setExtraCharges(table, charges) {
     const tbl = table || this.getCurrentTable();
     if (!this.state.tableCharges) this.state.tableCharges = {};
@@ -865,11 +776,6 @@ class PosStore {
     this._notify();
   }
 
-  /**
-   * Removes a specific charge by its id from the table's list.
-   * @param {string} [table]
-   * @param {string} chargeId
-   */
   removeExtraCharge(table, chargeId) {
     const tbl = table || this.getCurrentTable();
     if (!this.state.tableCharges?.[tbl]) return;
@@ -877,10 +783,6 @@ class PosStore {
     this._notify();
   }
 
-  /**
-   * Clears all extra charges for a table (called on checkout, table release, workspace wipe).
-   * @param {string} [table]
-   */
   clearExtraCharges(table) {
     const tbl = table || this.getCurrentTable();
     if (!this.state.tableCharges) this.state.tableCharges = {};
@@ -900,8 +802,6 @@ class PosStore {
       const dispatchedCart = this.state.lastDispatchedCarts?.[tbl];
       const isDirty = !dispatchedCart || !this._isCartEqual(cart, dispatchedCart);
       if (isDirty) {
-        // Set the status directly: setCartStatus() notifies, which would cause a
-        // second full store notification/render for the same click.
         if (!this.state.cartStatus) this.state.cartStatus = {};
         this.state.cartStatus[tbl] = 'dirty';
       }
@@ -924,9 +824,6 @@ class PosStore {
   addToCart(item) {
     if (!item) return false;
 
-    // Strict availability guard before anything is added to the cart. Compare against the
-    // freshest stock snapshot (a cart copy can go stale once another terminal sells units)
-    // and block when the cart already holds every available unit.
     const liveItem = inventoryStore.getById(item.id) || item;
     const available = (typeof liveItem.quantity === 'number' && !Number.isNaN(liveItem.quantity))
       ? liveItem.quantity
@@ -1071,8 +968,6 @@ class PosStore {
 
     this.setOrderType(isDelivery ? 'DELIVERY' : (isTakeout ? 'WALK_IN' : 'DINE_IN'));
     if (isDelivery) {
-      // The pseudo table is never resolved by tableStore, so the header would
-      // otherwise read "Table Delivery-123456" instead of the order type.
       this.state._tableName = 'Delivery';
     }
 
@@ -1183,12 +1078,6 @@ class PosStore {
     });
   }
 
-  /**
-   * Initializes a fresh order cycle:
-   * 1. Increments Order Number (e.g. #102 -> #103)
-   * 2. Resets table to 'Walk-in' (or default) with 1 guest
-   * 3. Clears cart
-   */
   startNewOrder(table = 'Walk-in', guests = 1) {
     this.state.currentOrderNumber = (this.state.currentOrderNumber || 101) + 1;
     this.state.currentTable = table;
@@ -1224,7 +1113,6 @@ class PosStore {
     return Object.keys(this.state.openTabs)
       .filter(tblKey => {
          let tab = this.state.openTabs[tblKey];
-         // Exclude off-premises delivery orders from in-store physical register drawers
          const isDelivery = tab.orderType === 'DELIVERY' ||
            String(tab.table || '').toLowerCase().startsWith('delivery:') ||
            String(tab.tableName || '').toLowerCase().startsWith('delivery:');
@@ -1517,10 +1405,6 @@ class PosStore {
     await this._save(this.state, true);
   }
 
-  /**
-   * Get settlement data for an open tab (used by both POS and Tables payment flows).
-   * Returns null if no open tab exists for the table.
-   */
   getSettleData(table) {
     const tab = this.getOpenTab(table);
     if (!tab) return null;
@@ -1673,9 +1557,6 @@ class PosStore {
     this._save();
   }
 
-  /**
-   * Cancel an order with a manager override PIN.
-   */
   async cancelOrder(orderId, { overridePin, overrideApproval, reason }) {
     let apiFailed = false;
     let apiErrorMsg = 'Failed to cancel order';
@@ -1687,9 +1568,6 @@ class PosStore {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${getToken()}`
         },
-        // overrideApproval is the signed approval from /auth/override. It is what a
-        // fingerprint authorisation carries — there is no PIN in that flow — so
-        // without sending it the void failed immediately after visibly succeeding.
         body: JSON.stringify({ override_pin: overridePin, override_approval: overrideApproval || '', reason })
       });
       
@@ -1703,12 +1581,6 @@ class PosStore {
       apiErrorMsg = err.message;
     }
 
-    // Only drop the bill locally once the server has actually cancelled it.
-    //
-    // Hiding it on failure was worse than doing nothing: the operator watched
-    // the row disappear, believed the void had gone through, and served the
-    // table against an order the server still held — and the stock they had
-    // been given back had never been taken. A failed cancel must look failed.
     const isLocalOnly = String(orderId).startsWith('local_');
     if (apiFailed && !isLocalOnly) {
       // Nothing was changed locally; the next sync keeps showing the truth.
@@ -1730,7 +1602,6 @@ class PosStore {
       this.state.editingOrderId = null;
     }
     
-    // Attempt to clear from IndexedDB offline queue just in case it was a pending unsynced order
     try {
       const { deleteOfflineOrder } = await import('./ws.js');
       await deleteOfflineOrder(orderId);
@@ -1743,19 +1614,11 @@ class PosStore {
     return { status: 'cancelled' };
   }
 
-  /**
-   * Complete settlement for a specific order.
-   * Only removes the settled order's tab — other orders on the same table stay intact.
-   * Table status (OCCUPIED/AVAILABLE) is deliberately NOT changed here; it's manual.
-   * @param {string} table - table number string (e.g. "12")
-   * @param {string|null} orderId - explicit orderId to settle; if null, falls back to first tab for the table
-   */
   completeSettlement(table, orderId = null) {
     if (!this.state.openTabs) return;
 
     let targetOrderId = orderId;
 
-    // Fallback: if no explicit orderId, find by table match (legacy single-order flow)
     if (!targetOrderId) {
       const entry = Object.entries(this.state.openTabs).find(([, v]) => v.table === String(table));
       if (entry) targetOrderId = entry[0];
@@ -1766,7 +1629,6 @@ class PosStore {
       delete this.state.openTabs[targetOrderId];
     }
 
-    // If no more orders remain for this table, clear the draft and reset cart status
     const remaining = Object.values(this.state.openTabs).filter(t => t.table === String(table));
     if (remaining.length === 0) {
       if (this.state.tableDrafts) this.state.tableDrafts[table] = [];
@@ -1797,5 +1659,4 @@ ws.on('SETTINGS_UPDATED', (payload) => {
 });
 
 // Make every CFD_CART_UPDATE sent over the websocket carry the VAT-inclusive
-// amount due (consumed by the rear LED pole display in rms-client).
 ws.setCfdTotalProvider((items) => posStore.computeGrandTotal(items));

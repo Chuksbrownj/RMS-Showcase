@@ -50,7 +50,6 @@ func TestBroadcastCFDCartUpdateIsTerminalScoped(t *testing.T) {
 
 	// The rear pole display bolted to register-1.
 	pole := &Client{Type: ClientCFD, TerminalID: "register-1", send: make(chan []byte, 4)}
-	// A shared graphical customer display (no terminal_id) still sees the workspace.
 	shared := &Client{Type: ClientCFD, send: make(chan []byte, 4)}
 
 	hub.register <- pole

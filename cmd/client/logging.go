@@ -19,8 +19,6 @@ var (
 )
 
 // redactString removes common credentials from a log line or a support-bundle
-// text file. It is deliberately conservative: false positives are preferable
-// to leaking a tunnel token or a staff JWT into a support archive.
 func redactString(s string) string {
 	if s == "" {
 		return s
@@ -87,7 +85,6 @@ func (w redactingWriter) Write(p []byte) (int, error) {
 }
 
 // rotatingWriter is a small, dependency-free size-based log rotator. It keeps
-// the active log plus a bounded number of numbered backups.
 type rotatingWriter struct {
 	mu         sync.Mutex
 	path       string
@@ -164,8 +161,6 @@ func (w *rotatingWriter) rotateLocked() error {
 	}
 	renameErr := os.Rename(w.path, w.path+".1")
 	if renameErr != nil {
-		// Do not lose the current log if another process or antivirus holds
-		// the file. Appending is safer than truncating or dropping records.
 		return w.openLocked()
 	}
 	return w.openLocked()

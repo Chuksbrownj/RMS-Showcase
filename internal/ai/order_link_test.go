@@ -8,9 +8,6 @@ import (
 )
 
 // The confirmation the assistant sends is the only place the order number ever
-// appears with a phone number attached — the order request carries no phone.
-// If this link breaks, staff open a chat and see that an order was mentioned
-// but not what it was or what it cost.
 func TestConfirmationLinksTheOrderToTheConversation(t *testing.T) {
 	app, db := newHandoverTestApp(t)
 
@@ -55,7 +52,6 @@ Total: ₦3106.40`, orderID)
 }
 
 // The assistant quotes the same number repeatedly — the confirmation, then "any
-// questions about YOEZJM?". A guest's history must not fill with copies.
 func TestOrderLinkingIsIdempotent(t *testing.T) {
 	app, db := newHandoverTestApp(t)
 
@@ -79,7 +75,6 @@ func TestOrderLinkingIsIdempotent(t *testing.T) {
 }
 
 // Six capitals are not an order number. "NGN120" and "TABLE02" must not be
-// mistaken for orders, or a guest's history fills with junk.
 func TestOnlyRealOrderNumbersAreLinked(t *testing.T) {
 	app, db := newHandoverTestApp(t)
 

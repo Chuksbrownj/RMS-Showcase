@@ -1,7 +1,4 @@
-/**
- * transactionStore.js — Global Transaction Ledger
- * Records completed transactions (paid orders).
- */
+// transactionStore.js — Global Transaction Ledger
 import { ws } from './ws.js';
 import { listTransactions, createTransaction } from './api.js';
 import { isAuthenticated, getToken, getWorkspaceId } from './auth.js';
@@ -157,7 +154,6 @@ class TransactionStore {
           this.state.transactions = [...normalized, ...pendingLocal];
           this._notify();
         } else {
-          // Server returned empty: only keep genuinely queued (unsent) local transactions
           const queuedIds = this._queuedTransactionIds();
           this.state.transactions = (this.state.transactions || []).filter(t =>
             queuedIds.has(t.id) || queuedIds.has(t.paymentBatchId)
@@ -202,19 +198,6 @@ class TransactionStore {
     return this.initRealtime();
   }
 
-  /**
-   * syncWithBackend — workspace-safe full refresh.
-   *
-   * Unlike initRealtime() (which merges server+local), this method:
-   * 1. Clears the local transaction cache completely.
-   * 2. Re-fetches from the backend using the current JWT (which carries the
-   *    active workspace_id after a workspace switch).
-   * 3. Does NOT merge local-only transactions — the server is the source of
-   *    truth after a workspace switch.
-   *
-   * Called by the rms:workspace-changed handler in every module that
-   * subscribes to transactions.
-   */
   async syncWithBackend() {
     if (!hasValidAuthToken()) {
       console.warn('[TransactionStore] syncWithBackend: not authenticated, skipping');
@@ -225,7 +208,6 @@ class TransactionStore {
       const res = await listTransactions();
       if (res && Array.isArray(res.transactions)) {
         const normalized = res.transactions.map(t => this._normalizeTx(t));
-        // Server is authoritative. Only keep local transactions genuinely in the upload queue.
         const serverIds = new Set(normalized.map(t => t.id));
         const queuedIds = this._queuedTransactionIds();
         const pendingLocal = (Array.isArray(this.state.transactions) ? this.state.transactions : []).filter(t =>
@@ -299,9 +281,6 @@ class TransactionStore {
           const message = String(e?.message || '');
           const status = Number(e?.status || 0);
 
-          // A 409 "already been processed" / "different request body" means the
-          // server already has this key. Re-sending the same body cannot help;
-          // a concurrent "being processed" response is retryable.
           if (status === 409 && !/being processed/i.test(message)) {
             console.warn('[TransactionStore] Dropping already-processed queued transaction:', message);
             continue;
@@ -388,7 +367,6 @@ class TransactionStore {
     }).then(() => {
       this._removeQueuedByKey(batchId);
 
-      // Forcefully wipe the associated table data from tableStore on successful server sync
       const tableId = formattedTxs[0]?.table;
       if (tableId && String(tableId).startsWith('tbl_')) {
         import('./tableStore.js').then(({ tableStore }) => {
@@ -399,8 +377,6 @@ class TransactionStore {
       const status = Number(err?.status || 0);
       const message = String(err?.message || '');
       if (status === 409 && !/being processed/i.test(message)) {
-        // The server already committed this exact batch but the response was
-        // lost. Do not create a duplicate queue entry.
         this._removeQueuedByKey(batchId);
         return;
       }
@@ -432,19 +408,11 @@ class TransactionStore {
     return true;
   }
 
-  /**
-   * Get count of unprinted transactions.
-   * @returns {number}
-   */
   getUnprintedCount() {
     return this.getAll().filter(tx => !tx.receiptPrinted).length;
   }
 
-  /* ── Date Range Filtering ─────────────────────────────────────────────── */
 
-  /**
-   * Get all transactions.
-   */
   getAll() {
     const list = Array.isArray(this.state.transactions) ? this.state.transactions : [];
     const currentWs = typeof getWorkspaceId === 'function' ? getWorkspaceId() : '';
@@ -452,13 +420,6 @@ class TransactionStore {
     return list.filter(tx => !tx.workspace_id || tx.workspace_id === currentWs);
   }
 
-  /**
-   * Filter transactions by a start/end date range (inclusive).
-   * Dates are ISO strings (YYYY-MM-DD) or timestamps.
-   * @param {string|number} startDate
-   * @param {string|number} endDate
-   * @returns {Array}
-   */
   getByDateRange(startDate, endDate) {
     const start = startDate instanceof Date ? startDate.getTime()
       : typeof startDate === 'string' ? new Date(startDate + 'T00:00:00').getTime()
@@ -473,9 +434,6 @@ class TransactionStore {
     });
   }
 
-  /**
-   * Convenience: get transactions for today.
-   */
   getToday() {
     const start = new Date();
     start.setHours(0, 0, 0, 0);
@@ -487,9 +445,6 @@ class TransactionStore {
     });
   }
 
-  /**
-   * Convenience: get transactions for yesterday.
-   */
   getYesterday() {
     const start = new Date();
     start.setDate(start.getDate() - 1);
@@ -503,10 +458,6 @@ class TransactionStore {
     });
   }
 
-  /**
-   * Convenience: get transactions for the past 7 days (including today).
-   * Spans a complete 7-day operational window (today - 6 days through end of today).
-   */
   getThisWeek() {
     const now = new Date();
     const start = new Date(now);
@@ -520,9 +471,6 @@ class TransactionStore {
     });
   }
 
-  /**
-   * Convenience: get transactions for the current calendar month.
-   */
   getThisMonth() {
     const now = new Date();
     const first = new Date(now.getFullYear(), now.getMonth(), 1);
@@ -535,11 +483,6 @@ class TransactionStore {
     });
   }
 
-  /**
-   * Compute summary stats for a filtered set.
-   * @param {Array} txs
-   * @returns {{ count: number, revenue: number, avgOrder: number }}
-   */
   getStats(txs = null) {
     const list = txs || this.getAll();
     const count = list.length;
@@ -548,14 +491,7 @@ class TransactionStore {
     return { count, revenue: Number(revenue.toFixed(2)), avgOrder: Number(avgOrder.toFixed(2)) };
   }
 
-  /* ── Period Comparison ────────────────────────────────────────────────── */
 
-  /**
-   * Get the previous period's transactions for comparison.
-   * E.g., if current filter is 'week', returns last week's transactions.
-   * @param {string} filterKey — 'today', 'yesterday', 'week', 'month', 'all'
-   * @returns {Array}
-   */
   getPreviousPeriod(filterKey) {
     const now = new Date();
     switch (filterKey) {
@@ -590,10 +526,6 @@ class TransactionStore {
     }
   }
 
-  /**
-   * Calculate percentage change between two values.
-   * @returns {{ change: number, label: string, direction: 'up'|'down'|'flat' }}
-   */
   calcChange(current, previous) {
     if (previous === 0) return { change: 0, label: current > 0 ? '+New' : '—', direction: 'flat' };
     const pct = ((current - previous) / Math.abs(previous)) * 100;
@@ -603,22 +535,11 @@ class TransactionStore {
     return { change: 0, label: '0%', direction: 'flat' };
   }
 
-  /**
-   * Find a transaction by order ID or transaction ID.
-   * @param {string} orderId
-   * @returns {object|null}
-   */
   getByOrderId(orderId) {
     if (!orderId) return null;
     return this.getAll().find(t => t.orderId === orderId || t.id === orderId) || null;
   }
 
-  /**
-   * Refund/Cancel a transaction in the ledger.
-   * @param {string} orderId
-   * @param {string} reason
-   * @returns {object|null}
-   */
   refundTransaction(orderId, reason = 'Order cancelled from KDS') {
     const tx = this.getByOrderId(orderId);
     if (!tx) return null;
@@ -629,14 +550,6 @@ class TransactionStore {
     return tx;
   }
 
-  /**
-   * Partially refund a transaction in the ledger.
-   * @param {string} id - Transaction ID or Order ID
-   * @param {number} amount - Amount refunded
-   * @param {Array<string>} items - Items refunded log
-   * @param {string} manager - Manager who authorized it
-   * @returns {object|null}
-   */
   refundPartial(id, amount, items, manager) {
     const tx = this.getByOrderId(id);
     if (!tx) return null;

@@ -41,8 +41,6 @@ func TestPinOwner(t *testing.T) {
 	if _, taken := pinOwner(staff, " 2222 ", ""); !taken {
 		t.Error("whitespace around the password must not defeat the check")
 	}
-	// The AI service account shares the superadmin PIN by design and is not a
-	// person who can be clocked in, so it does not reserve the password.
 	owner, taken := pinOwner(staff, "0000", "")
 	if !taken || owner.ID != "emp_5" {
 		t.Errorf("the password must be attributed to the human who holds it, got %q", owner.ID)
@@ -50,8 +48,6 @@ func TestPinOwner(t *testing.T) {
 }
 
 // A staff member sharing a password with a colleague can clock in as them, and
-// every clock-in, approval and till movement would then be attributed to the
-// wrong person — so creation must refuse it and say whose password it is.
 func TestStaffHandler_Create_RejectsPasswordAlreadyInUse(t *testing.T) {
 	db := newMockDB()
 	db.staff = []models.StaffEmployee{
@@ -111,7 +107,6 @@ func TestStaffHandler_Create_AllowsFreePassword(t *testing.T) {
 }
 
 // The same rule must hold when a manager changes an existing staff member's
-// password, while still letting them re-save their own.
 func TestStaffHandler_Update_RejectsPasswordAlreadyInUse(t *testing.T) {
 	db := newMockDB()
 	db.staff = []models.StaffEmployee{

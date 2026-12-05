@@ -9,8 +9,6 @@ import (
 )
 
 // seedIncoming records a customer message at a chosen time. That is what makes a
-// conversation "waiting for a reply" rather than merely recent, so the
-// conversation row has to exist and point at it.
 func seedIncoming(t *testing.T, db database.DB, phone string, ts int64, text string) {
 	t.Helper()
 	if _, err := db.RawDB().Exec(`
@@ -31,7 +29,6 @@ func seedIncoming(t *testing.T, db database.DB, phone string, ts int64, text str
 }
 
 // seedAssistantReply leaves a conversation in the state the assistant creates:
-// it has spoken last, so nobody is waiting on it.
 func seedAssistantReply(t *testing.T, db database.DB, phone string, ts int64) {
 	t.Helper()
 	if _, err := db.RawDB().Exec(`
@@ -52,7 +49,6 @@ func seedAssistantReply(t *testing.T, db database.DB, phone string, ts int64) {
 }
 
 // The happy path: one guest, mid-exchange, waiting. This is the case the whole
-// delivery exists for.
 func TestSingleWaitingGuestIsFound(t *testing.T) {
 	_, db := newHandoverTestApp(t)
 
@@ -66,8 +62,6 @@ func TestSingleWaitingGuestIsFound(t *testing.T) {
 }
 
 // A thread the assistant has already answered is not waiting. Identifying it as
-// one would send a second confirmation into a finished conversation, which reads
-// to the customer like a glitch.
 func TestAnsweredConversationIsNotAWaitingGuest(t *testing.T) {
 	_, db := newHandoverTestApp(t)
 
@@ -83,7 +77,6 @@ func TestAnsweredConversationIsNotAWaitingGuest(t *testing.T) {
 }
 
 // With nobody waiting the server must attribute the order to nobody, and say so.
-// The alternative — picking the most recent thread regardless — is a guess.
 func TestNoWaitingGuestMeansNoGuess(t *testing.T) {
 	_, db := newHandoverTestApp(t)
 
@@ -97,8 +90,6 @@ func TestNoWaitingGuestMeansNoGuess(t *testing.T) {
 }
 
 // Two guests waiting at once is not an edge case, it is a busy service. The
-// server must not choose: the wrong choice hands a stranger someone else's
-// order number and bill.
 func TestTwoWaitingGuestsMeansNoGuess(t *testing.T) {
 	_, db := newHandoverTestApp(t)
 
@@ -116,8 +107,6 @@ func TestTwoWaitingGuestsMeansNoGuess(t *testing.T) {
 }
 
 // A stale thread from hours ago must not claim an order placed now. Without the
-// window, the last message in the database wins and an old spam conversation
-// would receive somebody's bill.
 func TestOldUnansweredThreadIsTooOld(t *testing.T) {
 	_, db := newHandoverTestApp(t)
 

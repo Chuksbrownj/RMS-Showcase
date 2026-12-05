@@ -24,12 +24,9 @@ impl BiometricEngine {
         println!("[ENGINE STATE] ➔ {:?}", self.state);
     }
 
-    /// Evaluates raw binary packet sequences sent from the UART hardware sensor
     fn handle_hardware_packet(&mut self, packet: &[u8]) {
         self.update_state(SystemState::ProcessingTemplate);
 
-        // Standard R503/A608 module confirmation packet signature.
-        // The 9th byte (index 9) is the confirmation code: 0x00 means matching print found!
         if packet.len() >= 10 && packet[0] == 0xEF && packet[1] == 0x01 {
             let confirmation_code = packet[9];
             
@@ -63,8 +60,6 @@ impl BiometricEngine {
 }
 
 fn main() {
-    // On Ubuntu, your USB-to-Serial adapter will mount to one of these paths
-// Change this line inside your src/main.rs main function
     let port_name = "/dev/pts/2"; 
     // Standard baud rate for R502/R503 biometric sensors is 57600
     let baud_rate = 57_600; 

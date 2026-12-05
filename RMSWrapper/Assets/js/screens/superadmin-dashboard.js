@@ -1,12 +1,4 @@
-/**
- * screens/superadmin-dashboard.js — Super Admin Consolidated Business Dashboard
- *
- * Shows combined operational/financial data across Restaurant and Bar & Grill.
- * Provides per-workspace breakdown and consolidated KPIs.
- *
- * IMPORTANT: This is a separate route/screen for Super Admin only.
- * Accessed via #/superadmin-dashboard
- */
+// screens/superadmin-dashboard.js — Super Admin Consolidated Business Dashboard
 
 import { getToken } from '../auth.js';
 import { showToast } from '../main.js';

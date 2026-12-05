@@ -1,10 +1,4 @@
-/**
- * changeCalculator.js — Quick-Access POS Change & Math Calculator
- * 
- * Provides cashiers with an ultra-responsive, high-contrast calculator for
- * calculating cash change, exact differences, and arbitrary mathematical calculations.
- * Uses in-place DOM updates so input is 100% smooth and flicker-free.
- */
+// changeCalculator.js — Quick-Access POS Change & Math Calculator
 
 import { formatCurrency, getActiveCurrencySymbol } from '../formatCurrency.js';
 import { settingsStore } from '../settingsStore.js';
@@ -73,9 +67,7 @@ function ensureCalcStyles() {
   document.head.appendChild(style);
 }
 
-/**
- * Initialize or get the singleton modal container in document.body
- */
+// Initialize or get the singleton modal container in document.body
 function getModalElement() {
   ensureCalcStyles();
   if (!modalOverlayEl) {
@@ -97,10 +89,7 @@ function getModalElement() {
   return modalOverlayEl;
 }
 
-/**
- * Open the Change Calculator modal.
- * @param {number} [customOrderTotal] Optional order total override.
- */
+// Open the Change Calculator modal.
 export function openChangeCalculator(customOrderTotal) {
   if (typeof customOrderTotal === 'number') {
     orderTotal = Math.max(0, customOrderTotal);
@@ -144,9 +133,7 @@ export function openChangeCalculator(customOrderTotal) {
   window.addEventListener('keydown', handleKeydown);
 }
 
-/**
- * Close the calculator modal
- */
+// Close the calculator modal
 export function closeChangeCalculator() {
   isOpen = false;
   isDragging = false;
@@ -156,9 +143,7 @@ export function closeChangeCalculator() {
   window.removeEventListener('keydown', handleKeydown);
 }
 
-/**
- * Handle Keyboard Shortcuts
- */
+// Handle Keyboard Shortcuts
 function handleKeydown(e) {
   if (!isOpen || !e || typeof e.key !== 'string') return;
 
@@ -194,7 +179,6 @@ function handleKeydown(e) {
   if (e.key === 'Enter') {
     const el = getModalElement();
     const active = document.activeElement;
-    // If user navigated to a specific button inside the calculator with Tab/Arrow keys, activate that button
     if (active && el && el.contains(active) && active.tagName === 'BUTTON') {
       e.preventDefault();
       e.stopPropagation();
@@ -227,7 +211,6 @@ function handleKeydown(e) {
 
 function inputDigit(val) {
   if (tenderedAmount !== null && activeMode === 'change') {
-    // If cashier was viewing change due and types a digit, start fresh input as new tendered amount
     tenderedAmount = null;
     displayValue = val === '.' ? '0.' : (val === '00' ? '0' : val);
     updateCalculatorDisplay();
@@ -243,7 +226,6 @@ function inputDigit(val) {
     if (lastSegment.includes('.')) return;
     displayValue += '.';
   } else if (val === '00') {
-    // '00' shortcut: only append if current segment already has digits and no decimal
     if (lastSegment === '' || lastSegment === '0') {
       // don't append — already zero or blank after operator
     } else if (!lastSegment.includes('.')) {
@@ -367,10 +349,7 @@ function getPresetBills() {
   ];
 }
 
-/**
- * Updates only the display text/values in-place without rebuilding the card DOM.
- * Completely eliminates any flicker or repaint jitter on keystroke/button clicks.
- */
+// Updates only the display text/values in-place without rebuilding the card DOM.
 function updateCalculatorDisplay() {
   const el = getModalElement();
   if (!el || !el.querySelector('.pos-calc-card')) {
@@ -619,8 +598,6 @@ function bindDragEvents(el) {
   el.style.touchAction = 'none';
   header.style.touchAction = 'none';
 
-  // Prevent touch gestures inside the floating calculator from bubbling up to
-  // document-level Pull-to-Refresh listeners.
   el.addEventListener('touchstart', (e) => {
     e.stopPropagation();
   }, { passive: true });

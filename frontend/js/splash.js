@@ -1,17 +1,8 @@
-/**
-* splash.js — UJ Kitchen & Bar Clean Fast Picture/Logo Splash
-*
-* Fast, lightweight startup:
-* - High-speed zero-latency rendering (zero canvas loops, zero heavy keyframes)
-* - Retains sound audition APIs for /sound-preview.html
-* - Auto-dismisses immediately when RMS finishes hydrating (rms:app-hydrated)
-* - Safe fallback dismiss if hydration takes <600ms or on user tap
-*/
+// splash.js — UJ Kitchen & Bar Clean Fast Picture/Logo Splash
 
 (function () {
   'use strict';
 
-  // ── Web Audio helper (retained for sound-preview.html and ready-beep) ──────
   var audioCtx = null;
   function ensureAudio() {
     try {
@@ -164,7 +155,6 @@
     play: function (key) { return playBeepVariant(key); }
   };
 
-  // ── Session tracking ──────────────────────────────────────────────────────
   var SPLASH_SEEN_KEY = 'rms_splash_played';
   var splashBootToken = '';
 
@@ -201,7 +191,6 @@
     try { sessionStorage.setItem(SPLASH_SEEN_KEY, splashBootToken || Date.now().toString()); } catch (e) { }
   }
 
-  // ── Splash Lifecycle ──────────────────────────────────────────────────────
   function initSplashScreen() {
     var splashEl = document.getElementById('app-splash-screen');
     if (!splashEl) return;

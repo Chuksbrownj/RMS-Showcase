@@ -17,7 +17,6 @@ func TestLIDPhoneSanitization_RoyScenario(t *testing.T) {
 	const lidPhone = "21685591875726"
 	const realPhone = "2348076179660"
 
-	// 1. Seed Roy's @lid conversation with known real_phone, plus staged order #TM841P storing the raw LID.
 	if _, err := db.RawDB().Exec(`
 		INSERT INTO ai_conversations
 			(phone, real_phone, jid, customer_name, handling_state, staged_order_id, order_stage, updated_at, last_message_at)
@@ -65,7 +64,6 @@ func TestLIDPhoneSanitization_RoyScenario(t *testing.T) {
 		INSERT INTO ai_conversation_orders (phone, order_id, workspace_id, total, status, linked_at)
 		VALUES (?, 'TM841P', 'RESTAURANT', 2800, 'AI_STAGED', unixepoch())`, lidPhone)
 
-	// 2. Customer profile & prompt must never leak 21685591875726 and must show +2348076179660.
 	prof := RefreshCustomerProfile(db, lidPhone)
 	if strings.Contains(prof.HomeAddress, lidPhone) {
 		t.Fatalf("RefreshCustomerProfile leaked LID in HomeAddress: %q", prof.HomeAddress)
@@ -104,7 +102,6 @@ func TestLIDPhoneSanitization_RoyScenario(t *testing.T) {
 		t.Errorf("GetConversations staged TableLabel = %q, want +2348076179660 and no %s", convos[0].StagedOrder.TableLabel, lidPhone)
 	}
 
-	// 4. AddStagedOrderCharges & ResendStagedBill never emit LID digits in bill_text.
 	chargeReq := httptest.NewRequest("POST", "/conversations/"+lidPhone+"/charges", strings.NewReader(`{"extra_charges":[{"name":"Delivery Fee","amount":1500,"type":"fixed"}]}`))
 	chargeReq.Header.Set("Content-Type", "application/json")
 	chargeResp, err := app.Test(chargeReq, -1)
@@ -131,7 +128,6 @@ func TestLIDPhoneSanitization_RoyScenario(t *testing.T) {
 		t.Errorf("resend bill_text should use +2348076179660 and never %s, got:\n%s", lidPhone, resendBody.BillText)
 	}
 
-	// 5. Alternate receiver phone in parens must remain intact, while unknown real_phone strips LID cleanly.
 	altLabel := "Delivery: ...Roy (08091234567) - No 2 Alaafia Street, Landmark: Sabo"
 	if got := SanitizeDeliveryLabel(db, lidPhone, altLabel); !strings.Contains(got, "(08091234567)") {
 		t.Errorf("expected alternate phone (08091234567) preserved, got %q", got)

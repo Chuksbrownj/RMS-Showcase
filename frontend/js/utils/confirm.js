@@ -1,19 +1,4 @@
-/**
- * utils/confirm.js — Custom in-app confirm popover
- *
- * Replaces the browser's native confirm() dialog with a sleek,
- * anchor-positioned popover that:
- *  - Appears next to the element that triggered it
- *  - Adapts to light/dark mode via CSS variables
- *  - Has no backdrop/blur — stays non-blocking
- *  - Returns a Promise<boolean> so it can be awaited like confirm()
- *
- * Usage:
- *   const ok = await showConfirm('Delete this item?', triggerElement);
- *   if (ok) { ... }
- *
- *  Optional 3rd arg: { danger: true } — makes the confirm button red.
- */
+// utils/confirm.js — Custom in-app confirm popover
 
 const POPOVER_ID = 'rms-confirm-popover';
 
@@ -139,12 +124,7 @@ function removePopover() {
   document.getElementById(POPOVER_ID)?.remove();
 }
 
-/**
- * @param {string} message
- * @param {HTMLElement|Event|null} anchor  — the button/element to anchor near, or a click Event
- * @param {{ danger?: boolean, okLabel?: string, cancelLabel?: string }} [opts]
- * @returns {Promise<boolean>}
- */
+// @param {string} message
 export function showConfirm(message, anchor, opts = {}) {
   injectStyles();
   removePopover(); // dismiss any existing one
@@ -185,9 +165,6 @@ export function showConfirm(message, anchor, opts = {}) {
         top = Math.max(8, r.top - ph - GAP);
       }
 
-      // If the anchor is on the right half of the screen, align the right edge
-      // of the popover with the right edge of the anchor. The primary action button
-      // is on the right of the popover, so it lands right by the cursor for zero travel.
       const anchorCenterX = r.left + r.width / 2;
       const isRightAligned = anchorCenterX > vw / 2;
 
@@ -229,7 +206,6 @@ export function showConfirm(message, anchor, opts = {}) {
     setTimeout(() => document.addEventListener('click', onClickOutside), 0);
     const offClick = () => document.removeEventListener('click', onClickOutside);
 
-    // Direction keys (ArrowLeft, ArrowRight, ArrowUp, ArrowDown), Tab, Enter, and Escape
     const okBtn = popover.querySelector('.rms-confirm-ok');
     const cancelBtn = popover.querySelector('.rms-confirm-cancel');
     onKey = (e) => {

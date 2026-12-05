@@ -16,8 +16,6 @@ import (
 )
 
 // SavedOrderSummary holds a concise, actionable summary of a customer's order
-// along with the copyable items JSON array that the AI assistant can supply
-// directly to create_order.
 type SavedOrderSummary struct {
 	OrderID    string  `json:"order_id"`
 	Summary    string  `json:"summary"` // e.g. "2x Shawarma, 1x Chapman"
@@ -42,10 +40,10 @@ type SavedAddress struct {
 type CustomerProfile struct {
 	Phone          string             `json:"phone"`
 	CustomerName   string             `json:"customer_name"`
-	HomeAddress    string             `json:"home_address"`   // Complete "Delivery: Name (Phone) - Address, Landmark: ..." string
-	OfficeAddress  string             `json:"office_address"` // Complete "Delivery: Name (Phone) - Address, Landmark: ..." string
+	HomeAddress    string             `json:"home_address"`
+	OfficeAddress  string             `json:"office_address"`
 	OtherAddresses []SavedAddress     `json:"other_addresses"`
-	Preferences    map[string]string  `json:"preferences"` // Item/Dish -> Preparation Note (e.g. "Shawarma" -> "extra spicy with no onions")
+	Preferences    map[string]string  `json:"preferences"`
 	UsualOrder     *SavedOrderSummary `json:"usual_order,omitempty"`
 	LastOrder      *SavedOrderSummary `json:"last_order,omitempty"`
 	FavoriteDrinks []string           `json:"favorite_drinks,omitempty"`
@@ -55,19 +53,16 @@ type CustomerProfile struct {
 }
 
 // ResolveActiveGuestPhone identifies the customer conversation currently mid-exchange
-// ONLY when unambiguous (never guesses across multiple active chats).
 func ResolveActiveGuestPhone(db database.DB) string {
 	return ResolveActiveConversationPhone(db)
 }
 
 // ResolveActiveGuestPhoneForOrder identifies the customer conversation using
-// order clues first, refusing to guess across ambiguous concurrent chats.
 func ResolveActiveGuestPhoneForOrder(db database.DB, tableHint string, reqItems []models.OrderItemRequest) string {
 	return ResolveActiveConversationPhoneForOrder(db, tableHint, reqItems)
 }
 
 // GetCustomerProfile retrieves a customer's profile from the database, or generates
-// it dynamically from their past order history if not yet cached or if older than 1 hour.
 func GetCustomerProfile(db database.DB, phone string) *CustomerProfile {
 	normPhone := normalizeAIPhone(phone)
 	if db == nil || normPhone == "" {
@@ -221,7 +216,6 @@ func SaveCustomerProfile(db database.DB, prof *CustomerProfile) error {
 }
 
 // RefreshCustomerProfile inspects all past orders linked to this customer, compiles
-// their favorite combos, preparation notes, and saved delivery addresses, and caches the result.
 func RefreshCustomerProfile(db database.DB, phone string) *CustomerProfile {
 	normPhone := normalizeAIPhone(phone)
 	prof := &CustomerProfile{
@@ -516,7 +510,6 @@ func topKeysByCount(counts map[string]int, limit int) []string {
 }
 
 // DetectComplementaryPairingSuggestion generates a smart pairing suggestion
-// based on what the customer is ordering and their known favorite drinks or popular items.
 func DetectComplementaryPairingSuggestion(prof *CustomerProfile, text string) string {
 	lower := strings.ToLower(text)
 	if strings.TrimSpace(lower) == "" {
@@ -571,7 +564,6 @@ func DetectComplementaryPairingSuggestion(prof *CustomerProfile, text string) st
 		}
 	}
 
-	// 1. Food order missing BOTH protein/add-ons (Spag, Moi Moi, Plantain / protein) AND a drink
 	if hasFood && !hasProteinOrAddon && !hasDrink {
 		if prof != nil && len(prof.FavoriteDrinks) > 0 {
 			favDrink := strings.Join(prof.FavoriteDrinks, " or ")
@@ -643,8 +635,7 @@ func extractMentionedKeyword(text string, keywords []string) string {
 	return "Grill"
 }
 
-// updateDeliveryRecipientName updates the recipient name in a delivery address string while preserving
-// the phone, address, and landmark.
+// updateDeliveryRecipientName updates the recipient name in a delivery address string while pres...
 func updateDeliveryRecipientName(rawAddress, newName string) string {
 	if strings.TrimSpace(rawAddress) == "" || strings.TrimSpace(newName) == "" {
 		return rawAddress
@@ -717,7 +708,6 @@ func parseNameCandidate(raw string) string {
 }
 
 // DetectAndProcessNameChange checks if an incoming message is asking to change or update
-// the customer's name, or introducing their name.
 func DetectAndProcessNameChange(db database.DB, phone, text string) (newName string, changed bool, instruction string) {
 	normPhone := normalizeAIPhone(phone)
 	if db == nil || normPhone == "" || strings.TrimSpace(text) == "" {
@@ -766,7 +756,6 @@ func DetectAndProcessNameChange(db database.DB, phone, text string) (newName str
 		log.Printf("[AI-Memory] customer %s updated name from %q to %q", normPhone, oldName, foundName)
 	}
 
-	// 3. If there is an active staged delivery order, update recipient name in table_label too
 	var stagedID, tblLabel string
 	_ = db.RawDB().QueryRow(`SELECT staged_order_id FROM ai_conversations WHERE phone = ?`, normPhone).Scan(&stagedID)
 	if stagedID != "" {
@@ -786,7 +775,6 @@ func DetectAndProcessNameChange(db database.DB, phone, text string) (newName str
 }
 
 // extractDeliveryComponents parses delivery table label fields:
-// "Delivery: Success (08071637484) - 2, Iya Road, off Oshin Bus Stop, Ipaja, Lagos, Landmark: Gate irons"
 func extractDeliveryComponents(rawLabel string) (name, phone, address, landmark string) {
 	s := strings.TrimSpace(rawLabel)
 	if strings.HasPrefix(strings.ToLower(s), "delivery:") {
@@ -860,7 +848,6 @@ func buildCanonicalDeliveryString(name, phone, address, landmark string) string 
 }
 
 // ResolveCustomerSavedAddress resolves shorthand address requests like "Home", "Office",
-// "deliver to office", "home address" into the customer's full canonical delivery string.
 func ResolveCustomerSavedAddress(db database.DB, phone, query string) (string, bool) {
 	norm := strings.ToLower(strings.TrimSpace(query))
 	if norm == "" {
@@ -892,7 +879,6 @@ func ResolveCustomerSavedAddress(db database.DB, phone, query string) (string, b
 		return sanitizeAddr(prof.HomeAddress)
 	}
 
-	// Generic delivery or saved address queries (e.g. "delivery", "deliver", "saved address", "my address", "default")
 	isGenericDelivery := norm == "delivery" || norm == "deliver" || norm == "delivery:" ||
 		(strings.HasPrefix(norm, "delivery:") && len(norm) < 30) ||
 		strings.Contains(norm, "saved address") || strings.Contains(norm, "my address") ||
@@ -917,7 +903,6 @@ func ResolveCustomerSavedAddress(db database.DB, phone, query string) (string, b
 		}
 	}
 
-	// Fallback: If they just said "home" and office is set, or if they have only one saved address
 	if isHome && prof.OfficeAddress == "" && prof.HomeAddress != "" {
 		return sanitizeAddr(prof.HomeAddress)
 	}
@@ -929,12 +914,6 @@ func ResolveCustomerSavedAddress(db database.DB, phone, query string) (string, b
 }
 
 // DetectBillSplitRequest checks if the customer's message is asking to split a bill,
-// and extracts the number of people and computes the split amount.
-// Examples:
-// - "We are 4 people at Table 1, split the bill for us."
-// - "split bill by 3"
-// - "split the bill for 4 people"
-// - "how much per person for 4 of us"
 func DetectBillSplitRequest(text string, orderTotal float64) (people int, perPerson float64, found bool) {
 	lower := strings.ToLower(text)
 
@@ -975,7 +954,6 @@ var wordNumberMap = map[string]int{
 }
 
 func extractPeopleCount(text string) int {
-	// 1. Look for word numbers: "four people", "three of us", "by two", "4 ways"
 	for word, val := range wordNumberMap {
 		patterns := []string{
 			word + " people", word + " persons", word + " guests",
@@ -1108,7 +1086,6 @@ func getBankDetailsForWorkspace(db database.DB, workspaceID string) memoryBankDe
 }
 
 // FormatPersonalizationContext builds the live memory and smart assistant context
-// string to be included in [LIVE SYSTEM CONTEXT].
 func FormatPersonalizationContext(db database.DB, phone string, incomingText string, activeOrder *models.MasterOrder) string {
 	normPhone := normalizeAIPhone(phone)
 	if db == nil || normPhone == "" {
@@ -1268,7 +1245,6 @@ func FormatPersonalizationContext(db database.DB, phone string, incomingText str
 		))
 	}
 
-	// 2. One-Word Instant Reorder Keywords ("The usual" / "Same thing" / "Repeat last")
 	if prof != nil {
 		var reorderLines []string
 		if prof.UsualOrder != nil && prof.UsualOrder.Summary != "" {
@@ -1324,7 +1300,6 @@ func FormatPersonalizationContext(db database.DB, phone string, incomingText str
 		}
 	}
 
-	// If customer specified a table in their text (e.g. "at Table 1"), check that table too
 	if tblRef, foundTbl := DetectTableInText(incomingText); foundTbl {
 		if tblOrd, err := FindActiveOrderForTable(db, tblRef); err == nil && tblOrd != nil {
 			activeTotal = tblOrd.Total
@@ -1363,7 +1338,6 @@ func FormatPersonalizationContext(db database.DB, phone string, incomingText str
 		}
 	}
 
-	// 5. Quick Status Check ("Status" / "Where is my food?" / "where is my order?")
 	lowerText := strings.ToLower(incomingText)
 	isStatusQuery := strings.Contains(lowerText, "status") ||
 		strings.Contains(lowerText, "where is my food") ||

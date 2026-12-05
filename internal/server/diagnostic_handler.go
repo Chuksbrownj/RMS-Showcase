@@ -58,7 +58,6 @@ func (h *DiagnosticHandler) FactoryReset(c *fiber.Ctx) error {
 	c.Set("Content-Type", "application/x-ndjson")
 	c.Set("Transfer-Encoding", "chunked")
 
-	// Pre-extract context values since the stream writer runs detached from c.Locals context
 	var syncURLStr, syncTokenStr string
 	if val := c.Locals("sync_url"); val != nil {
 		syncURLStr = val.(string)
@@ -183,8 +182,6 @@ func (h *DiagnosticHandler) PurgeGhosts(c *fiber.Ctx) error {
 	h.db.PauseSyncWorker()
 	defer h.db.ResumeSyncWorker()
 
-	// 1. Send sync deletion command so Cloudflare D1 mirrors this locally
-	// We'll queue a specific command that the cloud can interpret, or fallback to standard delete
 	syncPayload := `{"command": "PURGE_GHOST_DATA"}`
 	if err := h.db.EnqueueSyncOperation("system", "DELETE", syncPayload); err != nil {
 		log.Printf("[DANGER] Failed to enqueue ghost purge sync: %v", err)

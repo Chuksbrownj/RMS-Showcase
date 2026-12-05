@@ -1,8 +1,4 @@
-/**
- * notepadDialog.js — Table Notepad Modal for Phase 3
- * Allows waiters to type/edit a note for a table's open order.
- * Validates that an order actually exists before attempting to save to the database.
- */
+// notepadDialog.js — Table Notepad Modal for Phase 3
 
 import { updateOrderNotes } from '../api.js';
 import { showToast } from '../main.js';
@@ -87,12 +83,6 @@ class NotepadDialog {
     });
   }
 
-  /**
-   * Opens the notepad dialog for a specific order
-   * @param {string} orderId - The database order ID
-   * @param {string} existingNotes - The current notes to display
-   * @param {string} tableId - The table number (for local state sync)
-   */
   open(orderId, existingNotes = '', tableId = null) {
     this.currentOrderId = orderId;
     this.currentTableId = tableId;

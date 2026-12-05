@@ -8,7 +8,6 @@ func ClassifyDishSegment(name, entity, group string) string {
 }
 
 // ResolveDishSegment returns the staff-selected menu section when provided,
-// otherwise falling back to automatic classification.
 func ResolveDishSegment(name, entity, group, explicit string) string {
 	return models.ResolveDishSegment(name, entity, group, explicit)
 }

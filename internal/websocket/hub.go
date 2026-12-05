@@ -21,15 +21,12 @@ const (
 )
 
 // ClientWorkspace represents the effective workspace context for a WebSocket client.
-// It is derived from the authenticated JWT and is trustable for broadcast filtering.
 type ClientWorkspace struct {
 	WorkspaceID models.WorkspaceID
 	Role        models.Role
 
-	// IsGlobal indicates the user is a global admin/manager without an explicit workspace scope.
 	IsGlobal bool
 
-	// IsKitchen indicates the client is authenticated as Kitchen staff (fulfillment only).
 	IsKitchen bool
 }
 
@@ -45,12 +42,6 @@ type Client struct {
 	Type     ClientType
 	EntityID models.EntityID
 	TargetID string
-	// TerminalID is the POS terminal this client physically belongs to. It is
-	// declared as ?terminal_id= on the socket and matched against the
-	// `terminalId` carried by every cart broadcast, so a hardware customer
-	// display (the rms-client rear pole display) only ever renders the cart of
-	// the register it is bolted to and never another tablet's cart.
-	// Empty means "unscoped" and keeps the historical workspace-wide delivery.
 	TerminalID     string
 	send           chan []byte
 	Workspace      *ClientWorkspace

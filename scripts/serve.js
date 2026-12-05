@@ -59,7 +59,6 @@ const server = http.createServer((req, res) => {
   
   fs.readFile(filePath, (err, data) => {
     if (err) {
-      // If requesting a specific asset (e.g. .js, .css, .png), do NOT serve HTML fallback
       if (ext && ext !== '.html') {
         res.writeHead(404, { 'Content-Type': 'text/plain' });
         return res.end(`Asset not found: ${pathname}`);

@@ -49,8 +49,6 @@ func TestSettingsAllScopePersistenceAndNoBankRevert(t *testing.T) {
 	app.Get("/api/v1/settings", sh.GetSettings)
 	app.Put("/api/v1/settings", sh.UpdateSettings)
 
-	// Simulate an ALL-scope save where bankDetails holds the new account number
-	// even if cfd.bankAccounts[0] wasn't updated alongside or carries old fallback data.
 	payload := map[string]interface{}{
 		"address":                 "18 Adeola Odeku, VI",
 		"phone":                   "08090001111",
@@ -103,7 +101,6 @@ func TestSettingsAllScopePersistenceAndNoBankRevert(t *testing.T) {
 		t.Fatalf("PUT /settings status = %d, want 200", resp.StatusCode)
 	}
 
-	// Verify GET from All scope AND from RESTAURANT scope retain the exact saved values
 	allSettings, err := db.GetSettingsScoped("")
 	if err != nil {
 		t.Fatalf("GetSettingsScoped(''): %v", err)
@@ -204,7 +201,6 @@ func TestSuperadminAIMenuAvailabilityControlsAndAIFiltering(t *testing.T) {
 		t.Fatalf("superadmin toggle OFF status = %v, err = %v", putResp, err)
 	}
 
-	// Verify Bar & Grill list still has Beef Suya enabled, Restaurant shows Jollof Off
 	listRest := httptest.NewRequest("GET", "/api/v1/ai/menu-availability?workspace=RESTAURANT", nil)
 	respRest, _ := saApp.Test(listRest)
 	var restBody struct {
@@ -227,7 +223,6 @@ func TestSuperadminAIMenuAvailabilityControlsAndAIFiltering(t *testing.T) {
 		t.Errorf("expected food_jollof in RESTAURANT availability list")
 	}
 
-	// 3. AI Inventory endpoint marks Jollof as in_stock=false & UNAVAILABLE without modifying physical stock
 	aiApp := fiber.New()
 	aiApp.Use(injectScopeMiddleware(models.RoleAIAssistant, "", "ai_assistant"))
 	aiApp.Get("/api/v1/inventory", inv.List)

@@ -9,7 +9,6 @@ import (
 )
 
 // base64Payload hand-assembles a token for a chosen expiry, so the expiry path
-// can be tested without sleeping.
 func base64Payload(t *testing.T, managerID, action string, expiresAt time.Time) string {
 	t.Helper()
 	payload := managerID + "|" + action + "|" + strconv.FormatInt(expiresAt.Unix(), 10)
@@ -17,7 +16,6 @@ func base64Payload(t *testing.T, managerID, action string, expiresAt time.Time) 
 }
 
 // A manager approving a void must produce something the void endpoint can accept
-// without the PIN being sent a second time — that is the whole point.
 func TestMintAndVerify(t *testing.T) {
 	tok := Mint("emp_004", "VOID_ORDER")
 
@@ -31,7 +29,6 @@ func TestMintAndVerify(t *testing.T) {
 }
 
 // The action is inside the signed payload so an approval granted to void a bill
-// cannot be replayed to open the cash drawer.
 func TestApprovalIsBoundToItsAction(t *testing.T) {
 	tok := Mint("emp_004", "VOID_ORDER")
 
@@ -71,7 +68,6 @@ func TestTamperedApprovalRejected(t *testing.T) {
 }
 
 // The approval is short-lived: an operator who walks away from an approved
-// dialog must not leave a token that still works later.
 func TestExpiredApprovalRejected(t *testing.T) {
 	// Minted for a time in the past by hand-assembling the same signed format.
 	expired := base64Payload(t, "emp_004", "VOID_ORDER", time.Now().Add(-time.Second))
@@ -84,11 +80,6 @@ func TestExpiredApprovalRejected(t *testing.T) {
 		t.Error("an approval inside the TTL must verify")
 	}
 
-	// A correctly-signed token with a long expiry is accepted, and that is not a
-	// hole: only Mint signs approvals and Mint always uses TTL, so the only way
-	// to produce one is to already hold the signing key. Bound-checking the
-	// expiry from above would only guard against a forged token, which the
-	// signature already rejects.
 	tamperedLongTTL := base64Payload(t, "emp_004", "VOID_ORDER", time.Now().Add(24*time.Hour))
 	tamperedLongTTL = strings.Split(tamperedLongTTL, ".")[0] + ".AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 	if _, ok := Verify(tamperedLongTTL, "VOID_ORDER"); ok {
@@ -97,7 +88,6 @@ func TestExpiredApprovalRejected(t *testing.T) {
 }
 
 // The TTL has to be long enough to survive the round trip between approving and
-// the action landing, and short enough not to be a lingering capability.
 func TestTTLIsSane(t *testing.T) {
 	if TTL < 30*time.Second {
 		t.Errorf("TTL %s is too short to survive an approval round trip", TTL)
@@ -108,7 +98,6 @@ func TestTTLIsSane(t *testing.T) {
 }
 
 // An approval must never be issued for an empty manager: that would authorise
-// whoever presented it.
 func TestEmptyManagerNotMinted(t *testing.T) {
 	tok := Mint("", "VOID_ORDER")
 	if _, ok := Verify(tok, "VOID_ORDER"); ok {

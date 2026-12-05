@@ -135,7 +135,7 @@ let recordingSeconds = 0;
 let recordingStartTime = 0;
 
 let waActiveSidebarTab = 'chats'; // 'chats' | 'bills'
-let waBillFilter = 'all'; // 'all' | 'needs_fee' | 'awaiting_payment' | 'receipt_uploaded' | 'confirmed'
+let waBillFilter = 'all';
 let waBillsSearch = '';
 let waChatsSearch = '';
 let waChatsServerSearchResults = new Map();
@@ -160,7 +160,6 @@ let loadConvosSeq = 0;
 let activeModalPhone = null;
 let awaitingChargesDocClickCleanup = null;
 // Explicit per-conversation ("phone:orderId") staging panel open state.
-// Panels stay collapsed inside a customer's chat until opened by the user.
 const userOpenedStagingKeys = new Set();
 
 function isAiScreenActive() {
@@ -411,9 +410,6 @@ async function startVoiceRecording() {
       }
     }
 
-    // 16 kbps opus is still clear over WhatsApp but keeps a minute under ~120 KB,
-    // which survives even a bridge that has not been restarted onto the larger
-    // body limit.
     const recorderOptions = { audioBitsPerSecond: 16000 };
     if (mimeType) recorderOptions.mimeType = mimeType;
     mediaRecorder = new MediaRecorder(stream, recorderOptions);
@@ -512,11 +508,6 @@ function stopVoiceRecording(discard = false) {
 }
 
 // WhatsApp media travels through the bridge as base64 JSON. Older packaged
-// bridges still have Express's default 100 KB body limit, so a screenshot from
-// a phone (easily 200 KB - 2 MB) was rejected with HTTP 413 before WhatsApp ever
-// saw it. The server also re-encodes oversized images, but doing it here first
-// keeps the request small on slow shop Wi-Fi and makes the attachment preview
-// show exactly what will be sent.
 const IMAGE_UPLOAD_TARGET_BYTES = 64 * 1024;
 const IMAGE_UPLOAD_MAX_DIMENSION = 1400;
 
@@ -627,8 +618,6 @@ async function compressImageForWhatsApp(file) {
       }
     }
 
-    // If even the smallest useful JPEG is larger than the target, still prefer
-    // it over the original: it is the smallest version we can produce.
     if (lastBase64 && lastSize < file.size) {
       const base = (file.name || 'photo').replace(/\.[^.]+$/, '');
       return {
@@ -696,26 +685,7 @@ async function handleFileSelection(file) {
   renderAttachmentPreview();
 }
 
-/**
- * Transcript "unseen message" bookkeeping.
- *
- * The transcript re-renders every few seconds, so the pane must know which
- * messages it has already shown. Anything appearing after the first render is
- * genuinely new: it is highlighted and the view is pinned to it, so staff
- * cannot scroll past an answer without seeing it.
- *
- * A highlight means UNREAD, and a message stops being unread as soon as the
- * operator has actually looked at it — it does NOT wait for a click. Clicking
- * the bubble still marks it read immediately, but staff reading a transcript
- * never click anything, so leaving the tag on until a click left every message
- * permanently badged "New" long after it had been dealt with.
- *
- * Rules:
- *   - visible in the transcript for UNSEEN_DWELL_MS  -> read, tag cleared
- *   - clicked                                          -> read at once
- *   - scrolled out of view before the dwell elapses   -> stays unread, so
- *     scrolling back up still shows what was never looked at
- */
+// Transcript "unseen message" bookkeeping.
 const UNSEEN_DWELL_MS = 2000;
 const UNSEEN_TICK_MS = 300;
 
@@ -725,10 +695,7 @@ let transcriptPrimed = false;
 let unseenVisibleSince = new Map();
 let unseenTicker = null;
 
-/**
- * Escape text for HTML. A WhatsApp profile name is typed by a stranger, so it
- * must never be injected into the staff screen as markup.
- */
+// Escape text for HTML. A WhatsApp profile name is typed by a stranger, so it
 function escapeHtml(value) {
   return String(value ?? '')
     .replace(/&/g, '&amp;')
@@ -738,13 +705,7 @@ function escapeHtml(value) {
     .replace(/'/g, '&#39;');
 }
 
-/**
- * How a conversation is labelled for staff: the customer's name AND their real
- * phone number. Chats from newer WhatsApp accounts are keyed by an opaque
- * identifier that merely looks like a very long phone number, so `c.phone` is
- * never shown as a number - `display_phone` is, and only when WhatsApp has
- * actually revealed it.
- */
+// How a conversation is labelled for staff: the customer's name AND their real
 function conversationIdentity(c) {
   const rawName = (c.customer_name || '').trim();
   const rawPhone = (c.phone || '').trim();
@@ -1045,12 +1006,7 @@ function stopUnseenTicker() {
   }
 }
 
-/**
- * Clear the "New" tag on messages the operator has had on screen long enough to
- * have read. Runs on a light timer rather than IntersectionObserver because the
- * transcript is re-rendered wholesale every few seconds, which would rebuild
- * the observer each time.
- */
+// Clear the "New" tag on messages the operator has had on screen long enough to
 function startUnseenTicker(listEl) {
   stopUnseenTicker();
 
@@ -1087,8 +1043,6 @@ function startUnseenTicker(listEl) {
   };
 
   unseenTicker = setInterval(tick, UNSEEN_TICK_MS);
-  // Tag the currently visible ones immediately so the dwell starts now rather
-  // than one tick later.
   tick();
 }
 
@@ -1135,8 +1089,6 @@ export async function mountAiAssistant(el) {
     awaitingChargesDocClickCleanup = null;
   }
 
-  // Fresh mount on this screen: ensure the active conversation re-paints cleanly
-  // at the newest message (never stuck at top from a previous visit).
   renderedChatPhone = null;
   cachedMsgs = [];
   resetTranscriptState();
@@ -1573,7 +1525,6 @@ export async function mountAiAssistant(el) {
   if (tabBills) tabBills.addEventListener('click', () => switchWaTab('bills'));
   switchWaTab(waActiveSidebarTab || 'chats');
 
-  // General Chats Search (filters contacts, numbers, order IDs, last message & older transcript messages)
   const chatsSearchInput = document.getElementById('wa-chats-search-input');
   const clearChatsSearchBtn = document.getElementById('btn-clear-chats-search');
   const triggerChatsSearch = (rawVal) => {
@@ -1796,7 +1747,6 @@ export async function mountAiAssistant(el) {
     });
   }
 
-  // Pre-Bill Bank Pill -> jump to Settings for permitted admins, or show account info modal
   updateWaBankPill();
   waBankUnsub = settingsStore.subscribe(() => updateWaBankPill());
   const bankPill = document.getElementById('wa-bank-pill');
@@ -2011,9 +1961,6 @@ export async function mountAiAssistant(el) {
     loadConversations();
   });
 
-  // "I've got it" clears the handover flag without taking the chat over. The
-  // assistant can keep handling follow-ups while the person deals with the
-  // payment or the table in front of them.
   document.getElementById('btn-got-it').addEventListener('click', async () => {
     if (!currentPhone) return;
     try {
@@ -2032,8 +1979,6 @@ export async function mountAiAssistant(el) {
     loadConversations();
   });
 
-  // Clear the whole conversation from the POS transcript. The WhatsApp session
-  // and the customer's own copy are untouched.
   document.getElementById('btn-clear-convo').addEventListener('click', async (e) => {
     if (!currentPhone) return;
     closeChatActionsModal();
@@ -2207,13 +2152,6 @@ export async function mountAiAssistant(el) {
       clearReplyPreview();
       setTimeout(() => loadConversation(currentPhone, false, { forceScrollBottom: true }), 500);
     } catch (err) {
-      // The server explains itself — "bridge unreachable", "session not open",
-      // "rejected" — and a bare "Failed to send message" throws all of that
-      // away. Staff cannot tell a Wi-Fi problem from a disconnected phone, and
-      // an alert() in the middle of a themed screen is the wrong place for it.
-      //
-      // The typed text is deliberately left in the box: the message was NOT
-      // sent, so losing it would make them retype what they just wrote.
       console.error(err);
       showToast(err?.message || 'Could not send the message. Please try again.', 'error');
     } finally {
@@ -2265,15 +2203,12 @@ export async function mountAiAssistant(el) {
     // Stop any existing poll first
     if (qrPollInterval) { clearInterval(qrPollInterval); qrPollInterval = null; }
 
-    // Call /start exactly ONCE when the button is clicked.
-    // The bridge handles "already open" gracefully (returns {status:"connected"}).
     try {
       await api.post('/ai/sessions/default_restaurant_line/start');
     } catch (_) {
       // Bridge may not be reachable yet — poller will surface the error.
     }
 
-    // Start polling — the poller ONLY reads state, it NEVER calls /start again.
     qrPollInterval = setInterval(pollQrCode, 3000);
     pollQrCode();
   });
@@ -2283,7 +2218,6 @@ export async function mountAiAssistant(el) {
     if (qrPollInterval) { clearInterval(qrPollInterval); qrPollInterval = null; }
   });
 
-  // ---- Manual disconnect (e.g. the restaurant changed WhatsApp number) ----
   const disconnectBtn = document.getElementById('btn-disconnect-wa');
   let disconnectBusy = false;
   disconnectBtn?.addEventListener('click', async () => {
@@ -2323,7 +2257,6 @@ export async function mountAiAssistant(el) {
     }
   });
 
-  // Keep the header honest about the live WhatsApp state and auto-heal on reconnect/wake.
   let waPollFailures = 0;
   let wasWaConnected = false;
   let lastAutoStartAttemptAt = 0;
@@ -2394,7 +2327,6 @@ export async function mountAiAssistant(el) {
       if (mobReconnectLabel) mobReconnectLabel.textContent = 'Connect WhatsApp';
     }
   }
-  // Check WhatsApp link state in background so it never blocks conversation rendering
   refreshWaConnectionState().catch(() => { });
   if (waStateInterval) clearInterval(waStateInterval);
   waStateInterval = setInterval(refreshWaConnectionState, 5000);
@@ -2429,8 +2361,6 @@ export async function mountAiAssistant(el) {
     }
 
     if (!statusData) {
-      // Backend/bridge genuinely unreachable. Do not spam: show it once and
-      // stop polling. Retry only when the user asks.
       console.warn('QR poll: WhatsApp status unavailable');
       clearInterval(qrPollInterval);
       qrPollInterval = null;
@@ -2480,8 +2410,6 @@ export async function mountAiAssistant(el) {
         'WhatsApp logged this device out. Click Retry and scan a fresh QR code to reconnect.');
 
     } else if (s === 'disconnected_by_user' || s === 'close' || s === 'closed' || s === 'not_started') {
-      // Session ended or not yet started after we called /start.
-      // NEVER call /start automatically here — that was the infinite loop.
       clearInterval(qrPollInterval);
       qrPollInterval = null;
       showRetryButton(qrContainer, statusText, 'Session disconnected. Click Retry to get a fresh QR code.');
@@ -2515,9 +2443,6 @@ export async function mountAiAssistant(el) {
     }
   }
 
-  // ---- Conversation list + auto-refresh ----
-  // Re-entering the screen is a fresh start: a role change (or a manager
-  // unlocking the screen for you) has to be able to paint again.
   conversationsForbidden = false;
   noAccessRendered = false;
   if (cachedConvos.length === 0) {
@@ -2538,8 +2463,6 @@ export async function mountAiAssistant(el) {
   refreshInterval = setInterval(() => {
     if (!isAiScreenActive()) return;
     loadConversations().then(() => {
-      // A refusal ends the poll: there is nothing a retry can change, and a
-      // three-second 403 loop is a firehose against the server.
       if (conversationsForbidden) {
         if (refreshInterval) clearInterval(refreshInterval);
         refreshInterval = null;
@@ -2609,7 +2532,6 @@ export async function mountAiAssistant(el) {
         if (waActiveSidebarTab === 'chats') renderConversationList(cachedConvos);
       }
 
-      // Optimistic zero-delay bubble append in the currently open chat transcript
       if (activeMatched && (detail.text || detail.media_url)) {
         const newMsgId = String(detail.message_id || `ws_${tsNum}_${Math.random().toString(36).slice(2, 7)}`);
         const alreadyExists = cachedMsgs.some(m => String(m.id || '') === newMsgId);
@@ -2652,7 +2574,6 @@ export async function mountAiAssistant(el) {
   };
   window.addEventListener('rms:whatsapp_message', waMsgListener);
 
-  // Real-time update when an order status changes or is cancelled anywhere in the system
   wsOrderChangedListener = () => {
     if (!isAiScreenActive()) return;
     loadConversations();
@@ -2660,7 +2581,6 @@ export async function mountAiAssistant(el) {
   };
   ws.on('ORDER_STATUS_CHANGED', wsOrderChangedListener);
 
-  // Initialize Draggable Resizer between Conversations sidebar and Chat panel
   initAiResizer(el);
 }
 
@@ -2816,9 +2736,6 @@ function initAiResizer(el) {
   };
 
   const onPointerCancel = (e) => {
-    // Android WebView sometimes emits a synthetic pointercancel during touch
-    // dragging; touchmove/touchend handle completion safely once touchstart
-    // has prevented native scrolling.
     if (e && e.pointerType === 'touch' && activeTouchDrag) return;
     if (!isDragging) return;
     isDragging = false;
@@ -2874,9 +2791,6 @@ function initAiResizer(el) {
   });
 
   resizer.addEventListener('touchstart', (e) => {
-    // Must prevent default BEFORE early-returning on isDragging (pointerdown
-    // fires first and sets isDragging=true, so skipping preventDefault here
-    // lets Android WebView hijack the swipe and cancel the drag).
     if (e.cancelable) e.preventDefault();
     activeTouchDrag = true;
     if (isDragging) return;
@@ -2920,8 +2834,6 @@ function initAiResizer(el) {
 }
 
 // True once the server has refused this user's access to the conversation list.
-// Every poll and every refresh checks it, so a forbidden screen goes quiet
-// instead of hammering the endpoint for as long as it stays open.
 let conversationsForbidden = false;
 let noAccessRendered = false;
 
@@ -2938,16 +2850,7 @@ function updateHandoverBanner(convo) {
   banner.style.display = 'none';
 }
 
-/**
- * Tell the user plainly that their role cannot read customer conversations,
- * rather than showing an empty list that looks like "no messages yet".
- *
- * This must never touch a transcript that is already on screen. It is called
- * from the three-second poll, and a poll that overwrites the message pane
- * blanks the customer's whole conversation history every three seconds — the
- * exact thing a support screen exists to show. It also runs only once; the poll
- * keeps hitting the same refusal and re-rendering the same notice.
- */
+// Tell the user plainly that their role cannot read customer conversations,
 function renderNoAccess() {
   if (noAccessRendered) return;
   noAccessRendered = true;
@@ -2966,8 +2869,6 @@ function renderNoAccess() {
       </div>`;
   }
 
-  // Only paint the empty state if nothing is open. If a conversation is already
-  // showing, leave it alone — the history is the most valuable thing on screen.
   const messageList = document.getElementById('ai-message-list');
   const hasTranscript = messageList && messageList.querySelector('.ai-msg-wrap');
   if (messageList && !hasTranscript) {
@@ -2986,8 +2887,6 @@ async function loadConversations() {
   try {
     convos = (await aiStore.getConversations()) || [];
   } catch (err) {
-    // Being refused is not the same as there being nothing to read, and it is
-    // not worth retrying. Stop the poll and say why.
     if (err && err.status === 403) {
       renderNoAccess();
       return;
@@ -3056,7 +2955,6 @@ async function loadConversations() {
   if (pulseDot) pulseDot.style.display = hasUrgentBill ? 'block' : 'none';
   updateWaBillFilterCounts(pendingBills);
 
-  // Check if user tapped a WhatsApp notification or Call banner to jump straight to a chat
   let pendingJumpPhone = '';
   try {
     pendingJumpPhone = sessionStorage.getItem('rms_wa_open_phone') || '';
@@ -3099,9 +2997,6 @@ async function loadConversations() {
     return;
   }
 
-  // Select the first conversation if none is chosen (or previous selection vanished),
-  // AND whenever revisiting #/ai ensure the active chat's transcript paints immediately
-  // anchored at the lowest / newest message.
   if (!currentPhone || !convos.some(c => c.phone === currentPhone)) {
     currentPhone = convos[0].phone;
     renderedChatPhone = null;
@@ -3225,10 +3120,6 @@ function renderConversationList(convos) {
     const needsStaff = !!c.needs_handover;
     const isActive = c.phone === currentPhone;
 
-    // A chat waiting on a person has to be impossible to miss. A coloured row
-    // alone reads as "unread", which is a different problem — the amber edge,
-    // the raised icon and the explicit "NEEDS STAFF" line say what it is and
-    // what to do about it.
     const rowStyle = needsStaff
       ? `padding:12px 16px;border-bottom:1px solid var(--wa-divider, #202c33);cursor:pointer;display:flex;align-items:center;gap:12px;
          background:${isActive ? 'var(--wa-amber-bg-strong, #3a2f22)' : 'var(--wa-handover-bg, rgba(245,158,11,0.10))'};
@@ -3259,8 +3150,6 @@ function renderConversationList(convos) {
          </div>`
       : '';
 
-    // Only count successful orders where payment was confirmed and/or delivered/fulfilled
-    // (never cancelled, failed, refunded, or stalled unconfirmed orders).
     const successfulOrders = Array.isArray(c.successful_orders)
       ? c.successful_orders
       : (Array.isArray(c.orders) ? c.orders.filter(o => o && o.is_successful === true) : []);
@@ -3334,8 +3223,6 @@ function renderConversationList(convos) {
         el.querySelector('.ai-convo-unread-badge')?.remove();
       }
       if (currentPhone !== targetPhone) {
-        // A different chat has its own "unseen" set; keeping the old one would
-        // highlight this conversation's history as if it had just arrived.
         renderedChatPhone = null;
         cachedMsgs = [];
         resetTranscriptState();
@@ -3823,8 +3710,6 @@ async function loadConversation(phone, silent = false, options = {}) {
     }
   }
 
-  // Someone is looking at this chat, so clear unread count immediately in the
-  // UI and persist the read receipt + unread reset to backend.
   const newestFromGuest = msgs
     .filter(m => !m.is_from_me)
     .sort((a, b) => (a.timestamp - b.timestamp))
@@ -3854,7 +3739,6 @@ async function loadConversation(phone, silent = false, options = {}) {
 
   if (!headerEl || !listEl) return;
 
-  // Measure BEFORE staging panel or input bar toggles resize #ai-message-list.
   const hadRenderedThisPhone =
     renderedChatPhone === phone &&
     listEl.dataset.renderedPhone === phone &&
@@ -3905,18 +3789,11 @@ async function loadConversation(phone, silent = false, options = {}) {
     renderStagingPanel(null);
   }
 
-  // Prevent background 3-second polling from wiping the DOM while an audio/video
-  // element is playing, a context overlay is open, or multi-select is active.
   const isMediaPlaying = Array.from(listEl.querySelectorAll('audio, video')).some(el => !el.paused && !el.ended);
   if (silent && (isMediaPlaying || waContextOverlayOpen || waMultiSelectMode)) {
     return;
   }
 
-  // Work out what actually arrived since the last paint.
-  //
-  // The first paint of a conversation is a backfill of history, not news, so
-  // nothing is highlighted then — otherwise opening a chat would light up its
-  // entire history.
   const incoming = [];
   const isFirstPaint = !hadRenderedThisPhone;
   if (hadRenderedThisPhone) {
@@ -4048,8 +3925,6 @@ function renderMessagesDOM({
     '</div>'
   );
 
-  // Build message list with WhatsApp-style date separators between days
-  // and centered "N UNREAD MESSAGES" banner when opening an unread thread.
   const msgById = new Map(msgs.map(x => [String(x.id || ''), x]));
   let lastDayKey = null;
   let unreadBannerRendered = false;
@@ -4084,8 +3959,6 @@ function renderMessagesDOM({
 
     let mediaPreviewHtml = '';
     if (m.media_url && !isDeleted) {
-      // Relative paths (e.g. /media/receipts/...) must be prefixed with the
-      // API server origin so they resolve correctly from any page origin.
       const rawUrl = m.media_url.startsWith('http') ? m.media_url : (apiOrigin() + m.media_url);
       const url = escapeHtml(rawUrl);
       const u = m.media_url.toLowerCase();
@@ -4248,7 +4121,6 @@ function renderMessagesDOM({
     });
   });
 
-  // Interactive bubble bindings: chevron button, right-click, swipe-right to reply, long-press menu
   let suppressNextBubbleClick = false;
   listEl.querySelectorAll('.ai-msg-wrap').forEach(wrap => {
     const mid = wrap.dataset.msgId;
@@ -4407,12 +4279,6 @@ function renderMessagesDOM({
     wrap.addEventListener('touchcancel', () => cancelSwipeGesture(), { passive: true });
   });
 
-  // Scroll handling:
-  //  - If stepping/typing an in-chat search query, center on the active highlight.
-  //  - If opening/returning to the chat, receiving new messages, or already pinned
-  //    at bottom, anchor cleanly to the lowest / newest message (including across
-  //    late image/layout settling).
-  //  - Otherwise restore the operator's exact reading offset.
   if (scrollToActiveHit && activeQuery) {
     stopScrollPin();
     requestAnimationFrame(() => {
@@ -4915,7 +4781,6 @@ function renderStagingPanel(convo) {
 
   const incomingItemsSig = JSON.stringify((staged.items || []).map(it => `${it.item_id || it.id || it.name}:${it.quantity}:${it.unit_price || it.price || 0}`));
 
-  // If switched to a different customer chat or a new staged order on the same chat, reset editing state
   if (
     activeStagedPhone !== convo.phone ||
     activeStagedOrderId !== convo.staged_order_id ||
@@ -4946,9 +4811,6 @@ function renderStagingPanel(convo) {
     panel.dataset.phone === convo.phone &&
     panel.dataset.orderId === (convo.staged_order_id || '');
 
-  // Always keep the docked bar sleek inside the chat pane so messages remain
-  // legible; detailed billing, verification, and dispatch live in the centered
-  // Order Workflow Modal (triggered in 1 click from the bar or Pending Bills).
   isEditingCharges = false;
   isEditingDeliveryAddress = false;
   const ident = conversationIdentity(convo);
@@ -5001,9 +4863,6 @@ function renderAwaitingChargesView(panel, convo) {
     pendingOrderItems = JSON.parse(JSON.stringify(staged.items));
   }
 
-  // Delivery fee is selected for staff, not left for them to remember. If the
-  // operator removes the preset, a localStorage marker stops the next render
-  // putting it back and they can add an exception charge instead.
   const deliveryKey = `${convo.phone}:${staged.order_id || ''}`;
   const dismissedKey = `rms_ai_delivery_fee_removed_${staged.order_id || ''}`;
   const deliveryAlreadyOnBill = pendingExtraCharges.some(ch =>
@@ -5460,8 +5319,6 @@ function renderAwaitingChargesView(panel, convo) {
       pendingExtraCharges.splice(idx, 1);
       if (delivery && removed && deliveryPreset &&
         String(removed.name || '').toLowerCase() === String(deliveryPreset.name || '').toLowerCase()) {
-        // The operator made an explicit exception. Remember it for this order
-        // so a polling re-render does not silently add the fee back.
         try {
           localStorage.setItem(`rms_ai_delivery_fee_removed_${staged.order_id || ''}`, '1');
         } catch (_) { }
@@ -6208,9 +6065,6 @@ function renderDeliveryConfirmedView(panel, convo) {
 }
 
 // Stage 11 of the delivery flow: staff type the rider's name and number and the
-// customer is told who is bringing the order. Kept in its own modal because it
-// is a one-off hand-off — not something anybody should type into while
-// scrolling the chat and trigger by accident.
 function openRiderDetailsModal(convo, staged) {
   if (!convo?.phone || !currentPhone || convo.phone !== currentPhone) return;
   const merged = { ...convo, order_stage: 'CONFIRMED', staged_order: { ...(convo.staged_order || {}), ...(staged || {}) } };
@@ -7571,7 +7425,6 @@ function openMessageContextMenu(phone, msg, bubbleEl, anchorRect) {
         items.push({ id: 'more', icon: 'more_horiz', label: 'More...', isMore: true });
       }
     } else {
-      // Wide tablet/desktop displays all actions at once cleanly without pagination
       items.push(actionInfo);
       if (canReplyOrReact) items.push(actionReply, actionCopy, actionForward);
       else if (!msg.deleted_for_everyone) items.push(actionCopy);
@@ -7605,7 +7458,6 @@ function openMessageContextMenu(phone, msg, bubbleEl, anchorRect) {
   };
   renderMenuItems();
 
-  // Position stack horizontally near bubble on desktop while centering cleanly on compact phones
   const stack = overlay.querySelector('#wa-msg-context-stack');
   if (stack && anchorRect && !isCompact) {
     stack.style.maxWidth = '310px';
@@ -7915,7 +7767,6 @@ function openWaCallHandoffModal(isVideo = false) {
         return;
       }
     }
-    // Web browser fallback if whatsapp:// protocol handler isn't registered on desktop
     setTimeout(() => {
       if (document.hasFocus() && waWebUrl) window.open(waWebUrl, '_blank', 'noopener');
     }, 600);

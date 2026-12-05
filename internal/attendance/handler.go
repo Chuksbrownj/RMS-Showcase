@@ -26,15 +26,6 @@ func NewHandler(svc *Service, biometricSvc *biometrics.Service, hub *wshub.Hub) 
 }
 
 // shiftGate is the roster rule shared with the PIN/biometric login handlers: a
-// staff member may only clock in from ClockInGraceMinutes before their scheduled
-// start until the end of the shift, and never on a day they are not rostered.
-//
-// A staff member who already has an OPEN shift passes straight through — that is
-// a session resume (lock timeout, screen wake), not a new clock-in, so the gate
-// must not apply and lateness must not be recomputed.
-//
-// ErrOutsideShiftWindow wraps the resolved window so the caller can surface the
-// backend's own explanation instead of a generic message.
 func (s *Service) shiftGate(userID string) error {
 	active, err := s.db.GetActiveShift(userID)
 	if err != nil {
@@ -63,7 +54,6 @@ func (s *Service) shiftGate(userID string) error {
 }
 
 // shiftDenialMessage pulls the human-readable reason out of an
-// ErrOutsideShiftWindow, falling back to a generic line if it is absent.
 func shiftDenialMessage(err error) string {
 	var denied ErrOutsideShiftWindow
 	if errors.As(err, &denied) && denied.Window != nil && denied.Window.Reason != "" {
@@ -73,12 +63,6 @@ func shiftDenialMessage(err error) string {
 }
 
 // ClockIn starts a shift for a user, or reports an existing open shift.
-//
-// Distinguishing the two matters: a PIN entry after a lock timeout must be a
-// SESSION RESUME, not a second clock-in. On resume we return 200 with
-// resumed=true plus the ORIGINAL clock_in_time, and deliberately do not broadcast a
-// clock-in notification or touch lateness — so "Minutes Late" stays at whatever was
-// recorded on the genuine first clock-in of the day.
 func (h *Handler) ClockIn(c *fiber.Ctx) error {
 	var req struct {
 		UserID         string `json:"user_id"`
@@ -143,10 +127,6 @@ func (h *Handler) ClockIn(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Clock-in failed"})
 	}
 
-	// Genuine first clock-in of the shift — tell any open
-	// Staff Management / Salary & Lateness view to redraw immediately.
-	// Task 3: Bell notifications are reserved exclusively for orders. Staff activities
-	// are recorded in audit logs and omitted from the bell.
 	if h.hub != nil {
 		staffName := h.svc.staffName(req.UserID)
 		if shift.IsLate {
@@ -220,7 +200,6 @@ func (h *Handler) ClockOut(c *fiber.Ctx) error {
 }
 
 // ClockInBiometric combines biometric identification and clock in/out in one endpoint.
-// It acts as a toggle: if the user is already clocked in, it clocks them out.
 func (h *Handler) ClockInBiometric(c *fiber.Ctx) error {
 	var req struct {
 		StaffID       string `json:"staff_id"`
@@ -293,7 +272,6 @@ func (h *Handler) ClockInBiometric(c *fiber.Ctx) error {
 			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to clock out: " + errOut.Error()})
 		}
 
-		// Broadcast WebSocket event so frontend instantly logs them out of the POS interface
 		if h.hub != nil {
 			h.hub.BroadcastUserClockedOut(staff.ID)
 			
@@ -318,7 +296,6 @@ func (h *Handler) ClockInBiometric(c *fiber.Ctx) error {
 		})
 	}
 
-	// 3. Roster gate for Clock In — a fingerprint must not be a way around the shift window.
 	if staff.Role != string(models.RoleSuperadmin) {
 		if err := h.svc.shiftGate(staff.ID); err != nil {
 			var denied ErrOutsideShiftWindow
@@ -489,9 +466,6 @@ func (h *Handler) ClockInOverride(c *fiber.Ctx) error {
 		})
 	}
 
-	// 5. Broadcast real-time events across WebSocket
-	// Task 3: Bell notifications are reserved exclusively for orders.
-	// Staff activities are recorded in audit logs and omitted from the bell.
 	if h.hub != nil {
 		h.hub.BroadcastStaffUpdated(fiber.Map{
 			"reason":          "MANUAL_CLOCK_IN_OVERRIDE",
@@ -518,7 +492,6 @@ func (h *Handler) ClockInOverride(c *fiber.Ctx) error {
 }
 
 // ClockOutOverride allows Superadmin/Admin to administratively clock out a staff member
-// even without their physical presence or biometric hardware.
 func (h *Handler) ClockOutOverride(c *fiber.Ctx) error {
 	var req struct {
 		StaffID       string `json:"staff_id"`
@@ -606,9 +579,6 @@ func (h *Handler) ClockOutOverride(c *fiber.Ctx) error {
 		})
 	}
 
-	// 5. Broadcast real-time events across WebSocket
-	// Task 3: Bell notifications are reserved exclusively for orders.
-	// Staff activities are recorded in audit logs and omitted from the bell.
 	if h.hub != nil {
 		h.hub.BroadcastUserClockedOut(targetStaff.ID)
 

@@ -25,7 +25,6 @@ type StockDeduction struct {
 }
 
 // InsufficientStockError carries the details of a failed deduction so callers can
-// report which item ran out (e.g. another terminal sold the last unit first).
 type InsufficientStockError struct {
 	ItemID    string
 	Available float64
@@ -46,17 +45,10 @@ type DB interface {
 	// Orders
 	GetActiveOrders(tableID, orderType, workspaceID string) ([]models.MasterOrder, error)
 	PersistOrder(order *models.MasterOrder) error
-	// PersistOrderWithDeductions atomically persists an order and deducts inventory
-	// for the given items inside a single SQLite transaction. If the persistence step
-	// fails — or any line cannot be fully covered — the entire transaction rolls back
-	// so stock levels are unchanged and no order row is created.
 	PersistOrderWithDeductions(order *models.MasterOrder, deductions []StockDeduction) error
 	GetOrder(orderID string) (*models.MasterOrder, error)
 	ListOrders() ([]models.MasterOrder, error)
 	ListOrdersByWorkspace(workspaceID string) ([]models.MasterOrder, error)
-	// ListOrdersScoped returns orders filtered by scope.
-	// scopeWorkspace: empty = global (all workspaces), non-empty = filtered
-	// isKitchen: if true, includes orders with EXCLUSIVE product_group items
 	ListOrdersScoped(scopeWorkspace string, isKitchen bool) ([]models.MasterOrder, error)
 	UpdateOrderNotes(orderID, notes string) error
 	UpdateOrderExtraCharges(orderID string, charges []models.ExtraCharge, extraTotal, newTotal float64) error
@@ -67,9 +59,6 @@ type DB interface {
 	ListInventory() ([]models.InventoryRecord, error)
 	GetInventoryItem(itemID string) (*models.InventoryRecord, error)
 	ListInventoryByProductGroup(productGroup string) ([]models.InventoryRecord, error)
-	// ListInventoryScoped returns inventory filtered by scope.
-	// For Kitchen staff: returns EXCLUSIVE items + items from both workspaces
-	// For workspace roles: returns items from assigned workspace + EXCLUSIVE
 	ListInventoryScoped(scopeWorkspace string, isKitchen bool) ([]models.InventoryRecord, error)
 	UpsertInventory(item models.InventoryRecord) error
 	DeleteInventory(itemID string) error
@@ -85,14 +74,7 @@ type DB interface {
 	// Settings
 	GetSettings() (map[string]interface{}, error)
 	UpdateSettings(settings map[string]interface{}) error
-	// GetSettingsScoped returns settings merged for the given workspace scope:
-	// - global (unprefixed) keys are always included
-	// - workspace-specific keys (prefix "WORKSPACE_ID.") are overlaid on top
-	// - empty scopeWorkspace = return only global keys (no overlay)
 	GetSettingsScoped(scopeWorkspace string) (map[string]interface{}, error)
-	// UpdateSettingsScoped writes workspace-specific keys with the given prefix.
-	// Keys in the "global" section (hardware, printer, etc.) are written unprefixed.
-	// The caller must provide the workspace key list to prefix; others are written global.
 	UpdateSettingsScoped(scopeWorkspace string, settings map[string]interface{}) error
 
 	// Sync
@@ -124,8 +106,6 @@ type DB interface {
 	RecordTransactions(txs []models.Transaction) error
 	GetTransactions() ([]models.Transaction, error)
 	GetTransactionsByWorkspace(workspaceID string) ([]models.Transaction, error)
-	// GetTransactionsScoped returns transactions filtered by scope.
-	// Kitchen staff cannot access financial data.
 	GetTransactionsScoped(scopeWorkspace string) ([]models.Transaction, error)
 
 	// Notifications
@@ -138,8 +118,6 @@ type DB interface {
 	// Staff
 	ListStaff() ([]models.StaffEmployee, error)
 	ListStaffByWorkspace(workspaceID string) ([]models.StaffEmployee, error)
-	// ListStaffScoped returns staff filtered by scope.
-	// Kitchen staff cannot access staff management data.
 	ListStaffScoped(scopeWorkspace string) ([]models.StaffEmployee, error)
 	CreateStaff(payload models.CreateStaffPayload) (string, error)
 	UpdateStaff(userID string, payload models.UpdateStaffPayload) error
@@ -155,17 +133,10 @@ type DB interface {
 	GetOpenShifts() ([]models.Shift, error)
 	ResumeShiftToday(staffID string) error
 	ActivatePendingResumeShift(staffID string) error
-	// ListShiftsWithLateness returns lateness-recorded shifts in a time window,
-	// scoped by workspace (empty scope = all workspaces). Backs the
-	// Salary & Lateness tab so late clock-ins are visible on every device.
 	ListShiftsWithLateness(scopeWorkspace string, fromUnix, toUnix int64) ([]models.Shift, error)
 	ListAvailableShiftMonths(scopeWorkspace string) ([]string, error)
 	DeleteShiftRecord(shiftID string) error
 	DeleteShiftsInPeriod(scopeWorkspace string, fromUnix, toUnix int64, staffID string, closedOnly bool) (int64, error)
-	// GetStaffShiftWindow resolves whether staffID may clock in / log in at `now`.
-	// The window opens ClockInGraceMinutes before the scheduled start and stays
-	// open for the remainder of the shift. A staff member with no scheduled shift
-	// gets Allowed=false, HasShift=false.
 	GetStaffShiftWindow(staffID string, now time.Time) (*models.ShiftWindow, error)
 
 	// Workspaces

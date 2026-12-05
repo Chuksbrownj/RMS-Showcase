@@ -20,7 +20,6 @@ let selectedStation = 'ALL';
 let _pendingUpdate = null;
 let activeRejectData = null;
 // Ticket id whose Reject Order button has been swapped to the inline
-// Trash / Restock choice. null = no ticket is awaiting an inventory decision.
 let rejectPromptTicketId = null;
 
 const STATIONS = [
@@ -46,16 +45,9 @@ function ticketMatchesStation(ticket, station) {
   });
 }
 
-/**
- * Human-readable table label for a ticket.
- * Walk-in orders show "Takeout"; dine-in orders show the table number that was
- * actually selected when the order was placed (e.g. "Table 5") — never the raw
- * table UUID.
- */
+// Human-readable table label for a ticket.
 function tableLabel(ticket) {
   let label = String(ticket.tableLabel || ticket.table_label || '');
-  // Walk-in orders are packaged as takeouts — never expose the internal
-  // "Walk-in-<uuid>" placeholder to the kitchen.
   if (/^walk-in/i.test(label)) return 'Takeout';
   if (label) return label;
   if (ticket.orderType === 'WALK_IN') return 'Takeout';
@@ -80,12 +72,7 @@ function activeWorkspace() {
   try { return (typeof getWorkspaceId === 'function' ? getWorkspaceId() : '') || ''; } catch (_) { return ''; }
 }
 
-/**
- * Workspace scoping for the KDS board.
- * A terminal scoped to a workspace only shows tickets that originate from that
- * workspace — including its exclusive orders. Another workspace's exclusive
- * orders must never leak onto this board. A global/unscoped terminal sees all.
- */
+// Workspace scoping for the KDS board.
 function ticketInActiveWorkspace(ticket) {
   const ws = activeWorkspace();
   if (!ws) return true;
@@ -395,8 +382,6 @@ function updateKanban(el) {
 
   const filterContainer = el.querySelector('#kds-station-filters');
   if (filterContainer) {
-    // A workspace-scoped terminal only shows its own workspace's tab — the other
-    // workspace's tab is hidden entirely rather than shown with a zero count.
     const wsScope = activeWorkspace();
     if (wsScope === 'RESTAURANT' && selectedStation === 'BAR_GRILL') selectedStation = 'ALL';
     if (wsScope === 'BAR_GRILL' && selectedStation === 'RESTAURANT') selectedStation = 'ALL';

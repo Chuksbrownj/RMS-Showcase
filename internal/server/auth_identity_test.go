@@ -15,7 +15,6 @@ import (
 )
 
 // identityDB simulates the real sqlite behaviour that caused the identity leak:
-// the PIN belongs to Sarah, but the login screen sent a different (stale) username.
 type identityDB struct {
 	*mockDB
 }
@@ -35,7 +34,6 @@ func (d *identityDB) GetStaffWorkspaceID(id string) (string, error) {
 func (d *identityDB) RecordAuditLog(_, _, _, _, _, _ string) error { return nil }
 
 // GetStaffShiftWindow keeps this test focused on token identity: Sarah is treated
-// as inside her clock-in window so the roster gate does not mask the assertions.
 func (d *identityDB) GetStaffShiftWindow(_ string, _ time.Time) (*models.ShiftWindow, error) {
 	return &models.ShiftWindow{HasShift: true, Allowed: true}, nil
 }

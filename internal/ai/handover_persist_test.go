@@ -14,8 +14,6 @@ import (
 )
 
 // newHandoverTestApp wires the routes a handover travels through, against a
-// real migrated database — the flag has to survive the schema migration and the
-// SQL, not just the string matching.
 func newHandoverTestApp(t *testing.T) (*fiber.App, database.DB) {
 	t.Helper()
 	aiTestDBCounter++
@@ -79,8 +77,6 @@ func findConvo(t *testing.T, convos []models.AIConversation, phone string) model
 }
 
 // A payment hand-off is the single most important signal on this screen: the
-// guest is waiting for a person to come and take money, and nothing else tells
-// staff that has happened.
 func TestOutgoingPaymentHandoffRaisesTheFlag(t *testing.T) {
 	app, _ := newHandoverTestApp(t)
 
@@ -101,7 +97,6 @@ func TestOutgoingPaymentHandoffRaisesTheFlag(t *testing.T) {
 }
 
 // The flag is only worth having if it means something. Routine replies must
-// leave it clear.
 func TestOutgoingRoutineReplyLeavesTheFlagClear(t *testing.T) {
 	app, _ := newHandoverTestApp(t)
 
@@ -115,7 +110,6 @@ func TestOutgoingRoutineReplyLeavesTheFlagClear(t *testing.T) {
 }
 
 // Staff clicking "I've got it" has to actually clear it. A badge that cannot be
-// dismissed is noise, and noise gets ignored.
 func TestAcknowledgeClearsTheHandover(t *testing.T) {
 	app, _ := newHandoverTestApp(t)
 
@@ -139,7 +133,6 @@ func TestAcknowledgeClearsTheHandover(t *testing.T) {
 }
 
 // Taking the chat over IS the answer to a handover — it must not leave the
-// badge lit, or the screen teaches staff to ignore it.
 func TestTakingOverClearsTheHandover(t *testing.T) {
 	app, _ := newHandoverTestApp(t)
 
@@ -159,7 +152,6 @@ func TestTakingOverClearsTheHandover(t *testing.T) {
 }
 
 // Some situations cannot be detected from wording — a distressed guest, a
-// complaint. The explicit route covers them.
 func TestExplicitRaiseSetsAReason(t *testing.T) {
 	app, _ := newHandoverTestApp(t)
 
@@ -176,7 +168,6 @@ func TestExplicitRaiseSetsAReason(t *testing.T) {
 }
 
 // The whole point is that staff notice. A request buried at the bottom of a
-// list of quiet chats is a request that goes unanswered.
 func TestHandoverConversationsSortToTheTop(t *testing.T) {
 	app, _ := newHandoverTestApp(t)
 

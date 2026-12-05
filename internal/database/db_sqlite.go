@@ -21,13 +21,9 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// ─────────────────────────────────────────────────────────────
-//  sqliteDB — pure-Go SQLite implementation of database.DB
-// ─────────────────────────────────────────────────────────────
+// sqliteDB — pure-Go SQLite implementation of database.DB
 
 // pinVerifiedCache remembers (hash,pin) pairs that already passed bcrypt so
-// repeat logins skip the expensive compare. Memory-only; keyed by a SHA-256 of
-// the pair, so a changed PIN (new hash) never matches a stale entry.
 var pinVerifiedCache sync.Map
 
 type sqliteDB struct {
@@ -44,9 +40,6 @@ type sqliteDB struct {
 }
 
 // Open opens (or creates) the SQLite database at path, runs schema
-// migrations, and seeds default data on first boot.
-// When passphrase is non-empty the database file is encrypted at rest
-// using AES-256-GCM (replacing the former Rust SQLCipher path).
 func Open(path, passphrase string) (DB, error) {
 	openPath, cleanupFn, err := prepareDatabase(path, passphrase)
 	if err != nil {
@@ -66,7 +59,7 @@ func Open(path, passphrase string) (DB, error) {
 		"PRAGMA synchronous=NORMAL;",
 		"PRAGMA busy_timeout=5000;",
 		"PRAGMA cache_size = -64000;",   // 64MB RAM cache for instant queries (negative = KiB)
-		"PRAGMA temp_store = MEMORY;",   // Temp tables & sorting in RAM, eliminating slow eMMC disk I/O
+		"PRAGMA temp_store = MEMORY;",
 		"PRAGMA mmap_size = 268435456;", // 256MB memory-mapped I/O to accelerate reads
 	}
 	for _, p := range pragmas {
@@ -88,8 +81,6 @@ func Open(path, passphrase string) (DB, error) {
 		atomic.StoreInt32(&s.syncEnabled, 0)
 	}
 
-	// Repair superadmin PIN hash if it's empty or invalid but pin_plain is set.
-	// This handles cases where the name was changed but the PIN hash was cleared.
 	rows, _ := s.db.Query(`SELECT id, pin_hash, pin_plain FROM staff WHERE role='SUPERADMIN' AND status='active'`)
 	if rows != nil {
 		defer rows.Close()
@@ -123,9 +114,7 @@ func Open(path, passphrase string) (DB, error) {
 	return s, nil
 }
 
-// ─────────────────────────────────────────────────────────────
-//  Schema migrations
-// ─────────────────────────────────────────────────────────────
+// Schema migrations
 
 func (s *sqliteDB) migrate() error {
 	schema := `
@@ -325,20 +314,12 @@ func (s *sqliteDB) migrate() error {
 	_, _ = s.db.Exec(`ALTER TABLE staff ADD COLUMN staff_type TEXT DEFAULT 'HUMAN'`)
 	_, _ = s.db.Exec(`ALTER TABLE staff ADD COLUMN fingerprint_id INTEGER DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE staff ADD COLUMN pin_plain TEXT DEFAULT ''`)
-	// Backfill plain PINs for existing staff — set placeholder for those without one
 	_, _ = s.db.Exec(`UPDATE staff SET pin_plain = '0000' WHERE pin_plain = '' OR pin_plain IS NULL`)
-	// Repair any legacy rows that fell below zero before deductions were guarded —
-	// stock is clamped to 0 and the conditional deduction below prevents new negatives.
 	_, _ = s.db.Exec(`UPDATE inventory SET quantity = 0 WHERE quantity < 0`)
 	_, _ = s.db.Exec(`ALTER TABLE orders ADD COLUMN inventory_deducted INTEGER DEFAULT 0`)
-	// A conversation the assistant has handed to a person — payment, or bringing
-	// the order — has to be visible on the dashboard, not buried in a transcript
-	// nobody is watching.
 	_, _ = s.db.Exec(`ALTER TABLE ai_conversations ADD COLUMN needs_handover INTEGER DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE ai_conversations ADD COLUMN handover_reason TEXT DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE ai_conversations ADD COLUMN handover_at INTEGER DEFAULT 0`)
-	// The guest's real phone number. Chats from newer WhatsApp accounts are keyed
-	// by an opaque "@lid" identifier, which is not a phone number.
 	_, _ = s.db.Exec(`ALTER TABLE ai_conversations ADD COLUMN real_phone TEXT DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE ai_conversations ADD COLUMN staged_order_id TEXT DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE ai_conversations ADD COLUMN order_stage TEXT DEFAULT ''`)
@@ -412,7 +393,6 @@ func (s *sqliteDB) migrate() error {
 	_, _ = s.db.Exec(`ALTER TABLE transactions ADD COLUMN net_amount REAL DEFAULT 0.0`)
 	_, _ = s.db.Exec(`UPDATE transactions SET gross_allocation = total, net_amount = total WHERE gross_allocation = 0.0`)
 
-	// Fix existing items with 0 prices — set selling_price = cost_price * 1.5 minimum
 	_, _ = s.db.Exec(`
 		UPDATE inventory SET selling_price_cents = cost_price_cents + 50
 		WHERE selling_price_cents <= 0 AND cost_price_cents > 0`)
@@ -423,8 +403,6 @@ func (s *sqliteDB) migrate() error {
 		UPDATE inventory SET selling_price_cents = cost_price_cents + 50
 		WHERE selling_price_cents <= 0`)
 
-	// ── Phase 2: Workspace Migration ──────────────────────────────
-	// Add workspace table
 	_, _ = s.db.Exec(`
 		CREATE TABLE IF NOT EXISTS workspaces (
 			id TEXT PRIMARY KEY,
@@ -442,10 +420,8 @@ func (s *sqliteDB) migrate() error {
 	// Add workspace_id to staff (empty = global)
 	_, _ = s.db.Exec(`ALTER TABLE staff ADD COLUMN workspace_id TEXT DEFAULT ''`)
 
-	// ── Phase 3: Biometrics & Time/Attendance ───────────────────
 	_, _ = s.db.Exec(`ALTER TABLE staff ADD COLUMN fingerprint_template TEXT DEFAULT ''`)
 
-	// ── Phase 3: Unified Master Drawer ──────────────────────────
 	_, _ = s.db.Exec(`ALTER TABLE staff ADD COLUMN is_cash_manager INTEGER DEFAULT 0`)
 
 	_, _ = s.db.Exec(`
@@ -460,9 +436,6 @@ func (s *sqliteDB) migrate() error {
 	// Add product_group to inventory (RESTAURANT | BAR_GRILL | EXCLUSIVE)
 	_, _ = s.db.Exec(`ALTER TABLE inventory ADD COLUMN product_group TEXT DEFAULT 'RESTAURANT'`)
 
-	// Lateness recorded on the shift itself, so the Salary & Lateness figures are
-	// identical on every device instead of living only in one browser profile.
-	// ALTER errors are ignored so this is a no-op once the column exists.
 	_, _ = s.db.Exec(`ALTER TABLE shifts ADD COLUMN lateness_mins INTEGER DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE shifts ADD COLUMN is_late INTEGER DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE shifts ADD COLUMN shift_label TEXT DEFAULT ''`)
@@ -480,12 +453,8 @@ func (s *sqliteDB) migrate() error {
 	_, _ = s.db.Exec(`ALTER TABLE inventory ADD COLUMN menu_segment TEXT DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE zreports ADD COLUMN workspace_id TEXT DEFAULT ''`)
 
-	// Backfill product_group from entity_id for existing inventory items
-	// BAR/GRILL → BAR_GRILL, RESTAURANT → RESTAURANT (already default)
 	_, _ = s.db.Exec(`UPDATE inventory SET product_group = 'BAR_GRILL' WHERE entity_id IN ('BAR', 'GRILL') AND (product_group = 'RESTAURANT' OR product_group = '')`)
 
-	// Backfill workspace_id on orders using item entity composition:
-	// If order has any RESTAURANT items → RESTAURANT, else → BAR_GRILL
 	_, _ = s.db.Exec(`
 		UPDATE orders SET workspace_id = 'RESTAURANT'
 		WHERE workspace_id = '' AND items_json LIKE '%RESTAURANT%'`)
@@ -517,14 +486,8 @@ func (s *sqliteDB) migrate() error {
 	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_inventory_entity ON inventory(entity_id)`)
 	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_notifications_ws_created ON notifications(workspace_id, created_at)`)
 
-	// ── Phase 2: Exclusive item backfill ───────────────────────────────────────
-	// Any inventory item with entity_id=KITCHEN that was created without a
-	// product_group must be classified as EXCLUSIVE. These items appear in both
-	// workspace POS views and are fulfilled by Kitchen.
 	_, _ = s.db.Exec(`UPDATE inventory SET product_group = 'STANDARD' WHERE entity_id = 'KITCHEN' AND (product_group = '' OR product_group = 'RESTAURANT')`)
 
-	// ── Phase 3: Dynamic Product Group Migration ───────────────────────────────
-	// Recreate inventory table to enforce strict CHECK constraint on product_group
 	_, _ = s.db.Exec(`
 		CREATE TABLE IF NOT EXISTS inventory_new (
 			item_id             TEXT PRIMARY KEY,
@@ -565,11 +528,9 @@ func (s *sqliteDB) migrate() error {
 	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_inventory_product_group ON inventory(product_group)`)
 	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_inventory_workspace_id ON inventory(workspace_id)`)
 
-	// Backfill workspace_id on non-exclusive inventory rows so Bar & Grill and Restaurant stay strictly isolated
 	_, _ = s.db.Exec(`UPDATE inventory SET workspace_id = 'BAR_GRILL' WHERE (workspace_id = '' OR workspace_id IS NULL) AND product_group NOT IN ('STANDARD', 'EXCLUSIVE') AND entity_id != 'KITCHEN' AND (entity_id IN ('BAR', 'GRILL', 'BAR_GRILL') OR product_group IN ('BAR', 'GRILL'))`)
 	_, _ = s.db.Exec(`UPDATE inventory SET workspace_id = 'RESTAURANT' WHERE (workspace_id = '' OR workspace_id IS NULL) AND product_group NOT IN ('STANDARD', 'EXCLUSIVE') AND entity_id != 'KITCHEN' AND (entity_id = 'RESTAURANT' OR product_group IN ('FOOD', 'DRINKS'))`)
 
-	// ── Phase 3: Printers Migration ──────────────────────────────
 	_, _ = s.db.Exec(`
 		CREATE TABLE IF NOT EXISTS printers (
 			id TEXT PRIMARY KEY,
@@ -609,14 +570,10 @@ func (s *sqliteDB) migrate() error {
 	_, _ = s.db.Exec(`ALTER TABLE print_jobs ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.Exec(`ALTER TABLE print_jobs ADD COLUMN next_retry_at INTEGER NOT NULL DEFAULT 0`)
 
-	// ── Phase 4: Two-Way Sync Timestamps ─────────────────────────
 	syncTables := []string{"staff", "inventory", "orders", "settings", "transactions"}
 	for _, t := range syncTables {
-		// Drop any old broken trigger first (it may have been created before the column existed)
 		_, _ = s.db.Exec(fmt.Sprintf(`DROP TRIGGER IF EXISTS trg_%s_updated_at`, t))
 
-		// Add the column — SQLite ALTER TABLE requires a CONSTANT default, not a function.
-		// We use DEFAULT 0 and immediately backfill with unixepoch().
 		if _, err := s.db.Exec(fmt.Sprintf(`ALTER TABLE %s ADD COLUMN updated_at INTEGER DEFAULT 0`, t)); err == nil {
 			_, _ = s.db.Exec(fmt.Sprintf(`UPDATE %s SET updated_at = unixepoch() WHERE updated_at = 0`, t))
 		}
@@ -733,7 +690,6 @@ func (s *sqliteDB) migrate() error {
 			updated_by TEXT DEFAULT ''
 		);
 	`)
-	// Ensure jid & ai_messages rich columns exist if tables were created in an earlier schema version
 	_, _ = s.db.Exec(`ALTER TABLE ai_conversations ADD COLUMN jid TEXT DEFAULT ''`)
 	for _, colStmt := range []string{
 		`ALTER TABLE ai_messages ADD COLUMN media_url TEXT DEFAULT ''`,
@@ -778,9 +734,7 @@ func (s *sqliteDB) migrate() error {
 	return nil
 }
 
-// ─────────────────────────────────────────────────────────────
-//  Seed default data (runs only when tables are empty)
-// ─────────────────────────────────────────────────────────────
+// Seed default data (runs only when tables are empty)
 
 func (s *sqliteDB) seed() error {
 
@@ -873,13 +827,9 @@ func (s *sqliteDB) seed() error {
 		{"pasta_bolognese", "RESTAURANT", "FOOD", "Wild Mushroom Tagliatelle", 20, "pcs", 5, "RES-002-PST", 490, 2200, "https://images.unsplash.com/photo-1621996346565-e3d5d62817ee?w=400&auto=format&fit=crop&q=60", 0, "[]"},
 		{"dessert_01", "RESTAURANT", "FOOD", "Dark Chocolate Fondant", 25, "pcs", 8, "RES-003-DST", 310, 1100, "https://images.unsplash.com/photo-1606313564200-e75d5e30476c?w=400&auto=format&fit=crop&q=60", 0, "[]"},
 
-		// ── Exclusive items (product_group=STANDARD, entity_id=KITCHEN) ──────────
-		// These items appear on BOTH workspace POS screens and are fulfilled by Kitchen.
-		// Settlement/ownership remains with whichever workspace placed the order.
 		{"exclusive_nkwobi", "KITCHEN", "STANDARD", "Nkwobi", 40, "pcs", 10, "EXCL-001-NKW", 600, 2500, "https://images.unsplash.com/photo-1604329760661-e71dc83f8f26?w=400&auto=format&fit=crop&q=60", 0, "[]"},
 		{"exclusive_peppersoup", "KITCHEN", "STANDARD", "Peppersoup", 35, "pcs", 8, "EXCL-002-PSP", 500, 2200, "https://images.unsplash.com/photo-1547592166-23ac45744acd?w=400&auto=format&fit=crop&q=60", 0, "[]"},
 
-		// ── Bar & Grill items from spec (additions to existing seed) ──────────────
 		{"bargrill_fried_meat", "GRILL", "GRILL", "Fried Meat", 30, "pcs", 8, "GRL-004-FRM", 600, 1800, "https://images.unsplash.com/photo-1544025162-d76694265947?w=400&auto=format&fit=crop&q=60", 0, "[]"},
 		{"bargrill_ponmo", "GRILL", "GRILL", "Peppered Ponmo", 25, "pcs", 6, "GRL-005-PNM", 450, 1400, "https://images.unsplash.com/photo-1555939594-58d7cb561ad1?w=400&auto=format&fit=crop&q=60", 0, "[]"},
 		{"bargrill_bbq_fish", "GRILL", "GRILL", "BBQ Fish", 20, "pcs", 5, "GRL-006-BBF", 700, 2200, "https://images.unsplash.com/photo-1467003909585-2f8a72700288?w=400&auto=format&fit=crop&q=60", 0, "[]"},
@@ -887,7 +837,6 @@ func (s *sqliteDB) seed() error {
 		{"bargrill_bbq_chicken", "GRILL", "GRILL", "BBQ Chicken", 15, "pcs", 5, "GRL-008-BBC", 900, 2800, "https://images.unsplash.com/photo-1598514982901-3d84668ef069?w=400&auto=format&fit=crop&q=60", 0, "[]"},
 		{"bargrill_shawarma", "GRILL", "GRILL", "Shawarma", 20, "pcs", 5, "GRL-009-SHW", 500, 1600, "https://images.unsplash.com/photo-1626700051175-6818013e1d4f?w=400&auto=format&fit=crop&q=60", 0, "[]"},
 
-		// ── Restaurant water / soft drinks from spec ──────────────────────────────
 		{"restaurant_water", "RESTAURANT", "DRINKS", "Still Water (500ml)", 100, "pcs", 20, "RES-004-WTR", 50, 300, "https://images.unsplash.com/photo-1548839140-29a749e1cf4d?w=400&auto=format&fit=crop&q=60", 0, "[]"},
 		{"restaurant_softdrink", "RESTAURANT", "DRINKS", "Soft Drink (Can)", 60, "pcs", 12, "RES-005-SFT", 80, 400, "https://images.unsplash.com/photo-1624552184280-9e9a5a628bdc?w=400&auto=format&fit=crop&q=60", 0, "[]"},
 	}
@@ -952,16 +901,12 @@ func (s *sqliteDB) seed() error {
 	s.db.Exec(`UPDATE inventory SET name = 'UJ G&T Cocktail' WHERE item_id = 'item_gintonic_01'`)
 	s.db.Exec(`UPDATE inventory SET name = 'UJ Negroni' WHERE item_id = 'cocktail_01'`)
 
-	// Clean up poisoned scoped settingsByWorkspace keys so they don't overwrite workspace settings
 	s.db.Exec(`DELETE FROM settings WHERE key IN ('RESTAURANT.settingsByWorkspace', 'BAR_GRILL.settingsByWorkspace', 'RESTAURANT.workspaces', 'BAR_GRILL.workspaces')`)
-	// Clean up legacy "Midnight" bank details from BAR_GRILL so user changes take clean effect
 	s.db.Exec(`UPDATE settings SET value = REPLACE(value, 'Midnight Service Ltd', 'UJ Bar & Grill Ltd') WHERE value LIKE '%Midnight Service Ltd%'`)
 	s.db.Exec(`UPDATE settings SET value = REPLACE(value, 'Midnight Bank', 'Zenith Bank PLC') WHERE value LIKE '%Midnight Bank%'`)
 
-	// Enforce STANDARD product_group and KITCHEN entity only for unscoped Exclusive items
 	s.db.Exec(`UPDATE inventory SET product_group = 'STANDARD', entity_id = 'KITCHEN' WHERE (workspace_id = '' OR workspace_id IS NULL) AND entity_id = 'KITCHEN'`)
 
-	// Restore soft drinks / water items to DRINKS if they were erroneously reverted to FOOD
 	s.db.Exec(`UPDATE inventory SET product_group = 'DRINKS' WHERE (name LIKE '%7UP%' OR name LIKE '%7up%' OR name = 'Soft Drink (Can)' OR name LIKE '%San Pellegrino%' OR name LIKE '%Still Water%') AND product_group = 'FOOD'`)
 
 	setupOrderCentricTables(s.db)
@@ -970,9 +915,7 @@ func (s *sqliteDB) seed() error {
 	return nil
 }
 
-// ─────────────────────────────────────────────────────────────
-//  Close
-// ─────────────────────────────────────────────────────────────
+// Close
 
 func (s *sqliteDB) RawDB() *sql.DB {
 	return s.db
@@ -993,12 +936,9 @@ func (s *sqliteDB) Close() {
 	}
 }
 
-// ─────────────────────────────────────────────────────────────
-//  Orders
-// ─────────────────────────────────────────────────────────────
+// Orders
 
 // insertOrderExec writes the orders row for order. It accepts both *sql.DB and
-// *sql.Tx so PersistOrder and PersistOrderWithDeductions share one SQL statement.
 func insertOrderExec(q interface {
 	Exec(query string, args ...interface{}) (sql.Result, error)
 	QueryRow(query string, args ...interface{}) *sql.Row
@@ -1021,7 +961,6 @@ func insertOrderExec(q interface {
 			if resolveErr == nil && resolvedID != "" {
 				order.TableID = resolvedID
 			} else {
-				// Resilient fallback: auto-register table so orders for custom or walk-in tables are never dropped
 				tableLabel := order.TableLabel
 				if tableLabel == "" {
 					tableLabel = order.TableID
@@ -1067,15 +1006,11 @@ func (s *sqliteDB) PersistOrder(order *models.MasterOrder) error {
 	if err := s.persistOrderLocked(order); err != nil {
 		return err
 	}
-	// Enqueue for D1 sync only after the mutex has been fully released — the manual
-	// unlock/relock dance is gone so a panic inside the enqueue path can never leave
-	// the lock held (enqueueSync recovers its own panics and must not run while locked).
 	s.enqueueSync("orders", "INSERT", order)
 	return nil
 }
 
 // persistOrderLocked writes the orders row while holding s.mu. The D1 sync enqueue
-// is deliberately performed in the public wrapper above, after the lock is released.
 func (s *sqliteDB) persistOrderLocked(order *models.MasterOrder) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1083,16 +1018,11 @@ func (s *sqliteDB) persistOrderLocked(order *models.MasterOrder) error {
 }
 
 // PersistOrderWithDeductions reserves inventory and persists an order inside one
-// transaction. When any line cannot be fully covered (another terminal took the last
-// unit) or the order write fails, the whole transaction rolls back so stock levels
-// are unchanged and no order row is created.
 func (s *sqliteDB) PersistOrderWithDeductions(order *models.MasterOrder, deductions []StockDeduction) error {
 	updatedItems, err := s.persistOrderWithDeductionsLocked(order, deductions)
 	if err != nil {
 		return err
 	}
-	// Enqueue only after commit and after the mutex is released (enqueueSync takes
-	// the lock itself and must never be called from a locked context).
 	s.enqueueSync("orders", "INSERT", order)
 
 	for _, item := range updatedItems {
@@ -1278,8 +1208,6 @@ func (s *sqliteDB) ListOrdersScoped(scopeWorkspace string, isKitchen bool) ([]mo
 			SELECT order_id, order_number, order_type, workspace_id, source, table_id, table_label, guests, waiter_name, subtotal, tax, total, status, server_notes, items_json, sub_tickets_json, IFNULL(extra_charges_json, '[]'), IFNULL(extra_charges_total, 0.0), created_at
 			FROM orders ORDER BY created_at DESC`
 	} else if isKitchen {
-		// Kitchen scope: return orders that have STANDARD (formerly EXCLUSIVE) product_group items
-		// Match both 'STANDARD' (new) and 'EXCLUSIVE' (legacy) for backward compatibility
 		query = `
 			SELECT DISTINCT o.order_id, o.order_number, o.order_type, o.workspace_id, o.source, o.table_id, o.table_label, o.guests, o.waiter_name, o.subtotal, o.tax, o.total, o.status, o.server_notes, o.items_json, o.sub_tickets_json, IFNULL(o.extra_charges_json, '[]'), IFNULL(o.extra_charges_total, 0.0), o.created_at
 			FROM orders o
@@ -1438,8 +1366,6 @@ func (s *sqliteDB) UpdateOrderNotes(orderID, notes string) error {
 	if err := s.updateOrderNotesLocked(orderID, notes, &o); err != nil {
 		return err
 	}
-	// Enqueue for D1 sync (async, non-blocking) — the mutex is released by the time
-	// the locked helper returns, so no manual unlock/relock is needed here.
 	s.enqueueSync("orders", "UPDATE", &o)
 	return nil
 }
@@ -1457,8 +1383,6 @@ func (s *sqliteDB) updateOrderNotesLocked(orderID, notes string, o *models.Maste
 		return fmt.Errorf("%w: %s", ErrOrderNotFound, orderID)
 	}
 
-	// Re-read the full row so the sync payload keeps every D1 column in sync
-	// (INSERT OR REPLACE would wipe columns omitted from the payload).
 	var wsID, src, tableID, tableLabel, status, serverNotes, itemsJSON, subJSON, createdAt, orderType, waiterName string
 	var orderNumber, guests int
 	err = s.db.QueryRow(`
@@ -1521,8 +1445,6 @@ func (s *sqliteDB) CancelOrder(orderID string) error {
 	if err := s.cancelOrderLocked(orderID, &o); err != nil {
 		return err
 	}
-	// Enqueue for D1 sync (async, non-blocking) — the mutex is released by the time
-	// the locked helper returns, so no manual unlock/relock is needed here.
 	s.enqueueSync("orders", "UPDATE", &o)
 	return nil
 }
@@ -1574,8 +1496,6 @@ func (s *sqliteDB) cancelOrderLocked(orderID string, o *models.MasterOrder) erro
 		}
 	}
 
-	// Re-read the full row so the sync payload keeps every D1 column in sync
-	// (INSERT OR REPLACE would wipe columns omitted from the payload).
 	var wsID, src, tableID, tableLabel, status, serverNotes, itemsJSON, subJSON2, extraJSON, createdAt, orderType, waiterName string
 	var orderNumber, guests int
 	var extraTotal float64
@@ -1606,9 +1526,7 @@ func (s *sqliteDB) cancelOrderLocked(orderID string, o *models.MasterOrder) erro
 	return nil
 }
 
-// ─────────────────────────────────────────────────────────────
-//  Inventory
-// ─────────────────────────────────────────────────────────────
+// Inventory
 
 const inventorySelectCols = `item_id, entity_id, product_group, IFNULL(menu_segment, ''), name, quantity, unit, low_stock_threshold, sku, cost_price_cents, selling_price_cents, image, is_raw_ingredient, recipe_json, IFNULL(workspace_id, ''), IFNULL(last_restocked, '')`
 
@@ -1669,7 +1587,6 @@ func (s *sqliteDB) ListInventoryScoped(scopeWorkspace string, isKitchen bool) ([
 		// Global scope: return all inventory
 		query = `SELECT ` + inventorySelectCols + ` FROM inventory ORDER BY name`
 	} else if isKitchen {
-		// Kitchen scope: return EXCLUSIVE / STANDARD items + items from both workspaces
 		query = `
 			SELECT ` + inventorySelectCols + `
 			FROM inventory
@@ -1677,7 +1594,6 @@ func (s *sqliteDB) ListInventoryScoped(scopeWorkspace string, isKitchen bool) ([
 			ORDER BY name`
 		args = append(args, scopeWorkspace)
 	} else if scopeWorkspace == string(models.WorkspaceRestaurant) {
-		// Restaurant workspace scope: strictly Restaurant items + shared (unscoped) Exclusive/Standard items
 		query = `
 			SELECT ` + inventorySelectCols + `
 			FROM inventory
@@ -1693,7 +1609,6 @@ func (s *sqliteDB) ListInventoryScoped(scopeWorkspace string, isKitchen bool) ([
 			   )
 			ORDER BY name`
 	} else if scopeWorkspace == string(models.WorkspaceBarGrill) {
-		// Bar & Grill workspace scope: strictly Bar & Grill items + shared (unscoped) Exclusive/Standard items
 		query = `
 			SELECT ` + inventorySelectCols + `
 			FROM inventory
@@ -1725,7 +1640,6 @@ func (s *sqliteDB) ListInventoryScoped(scopeWorkspace string, isKitchen bool) ([
 }
 
 func (s *sqliteDB) UpsertInventory(item models.InventoryRecord) error {
-	// Never persist negative stock — it only surfaces UI bugs and corrupts stock reports.
 	if item.Quantity < 0 {
 		item.Quantity = 0
 	}
@@ -1745,7 +1659,6 @@ func (s *sqliteDB) UpsertInventory(item models.InventoryRecord) error {
 		item.CostPriceCents = int64(float64(item.SellingPriceCents) * 0.5)
 	}
 
-	// Normalize workspace_id so workspace-specific items never leak across workspaces
 	if item.WorkspaceID != string(models.WorkspaceRestaurant) && item.WorkspaceID != string(models.WorkspaceBarGrill) {
 		if item.ProductGroup == models.ProductGroupStandard || string(item.ProductGroup) == "EXCLUSIVE" || item.EntityID == "KITCHEN" || item.EntityID == "EXCLUSIVE" {
 			item.WorkspaceID = ""
@@ -1811,9 +1724,6 @@ func (s *sqliteDB) UpsertInventory(item models.InventoryRecord) error {
 		}
 
 		if len(delta) > 1 {
-			// Send the complete record, not a delta. The worker's INSERT
-			// validation runs before ON CONFLICT and rejects partial rows that
-			// omit NOT NULL columns such as name.
 			s.enqueueSync("inventory", "UPDATE", item)
 		}
 	} else {
@@ -1846,8 +1756,6 @@ func (s *sqliteDB) DeleteInventory(itemID string) error {
 	if err := s.deleteInventoryLocked(itemID); err != nil {
 		return err
 	}
-	// Enqueue for D1 sync (async, non-blocking) — the mutex is released by the time
-	// the locked helper returns, so no manual unlock/relock is needed here.
 	s.enqueueSync("inventory", "DELETE", map[string]string{"item_id": itemID})
 	return nil
 }
@@ -1866,8 +1774,6 @@ func (s *sqliteDB) DeductInventory(itemID string, quantity float64) error {
 }
 
 // deductLocked performs a single conditional deduction. It must be called with s.mu held.
-// The UPDATE only matches rows whose remaining quantity can cover the request, so stock
-// can never be driven below zero by a single deduction.
 func (s *sqliteDB) deductLocked(itemID string, quantity float64) error {
 	if quantity < 0 {
 		return fmt.Errorf("inventory deduction quantity must be non-negative")
@@ -1893,8 +1799,6 @@ func (s *sqliteDB) deductLocked(itemID string, quantity float64) error {
 }
 
 // DeductInventoryBatch reserves stock for an entire order inside one transaction.
-// If any line cannot be fully covered (e.g. another terminal sold the last unit a
-// millisecond earlier), the whole batch is rolled back and no stock changes at all.
 func (s *sqliteDB) DeductInventoryBatch(items []StockDeduction) error {
 	if len(items) == 0 {
 		return nil
@@ -1941,8 +1845,6 @@ func (s *sqliteDB) DeductInventoryBatch(items []StockDeduction) error {
 		return err
 	}
 
-	// Enqueue in a goroutine so it runs AFTER s.mu.Unlock() runs via defer.
-	// This prevents a mutex deadlock since enqueueSync acquires the same lock.
 	go func(records []models.InventoryRecord) {
 		for _, item := range records {
 			s.enqueueSync("inventory", "UPDATE", item)
@@ -1981,7 +1883,6 @@ func (s *sqliteDB) RestockInventoryBatch(items []StockDeduction) error {
 		}
 		n, _ := res.RowsAffected()
 		if n == 0 {
-			// Item not found, could just ignore or return error. Returning error to be safe.
 			return fmt.Errorf("%w: %s", ErrInventoryNotFound, it.ItemID)
 		}
 
@@ -2005,9 +1906,7 @@ func (s *sqliteDB) RestockInventoryBatch(items []StockDeduction) error {
 	return nil
 }
 
-// ─────────────────────────────────────────────────────────────
-//  Settings
-// ─────────────────────────────────────────────────────────────
+// Settings
 
 func (s *sqliteDB) GetSettings() (map[string]interface{}, error) {
 	rows, err := s.db.Query(`SELECT key, value FROM settings`)
@@ -2056,7 +1955,6 @@ func (s *sqliteDB) UpdateSettings(settings map[string]interface{}) error {
 }
 
 // workspaceSpecificKeys defines which setting keys can differ per workspace.
-// Hardware core engine settings remain global, while store profile, CFD, and banking are scoped per workspace.
 var workspaceSpecificKeys = map[string]bool{
 	"tax_rate":                true,
 	"tax_inclusive":           true,
@@ -2087,14 +1985,9 @@ var workspaceSpecificKeys = map[string]bool{
 	"businessLogo":       true,
 	"cfd":                true,
 	"extraChargesConfig": true,
-	// Note: workspaces and settingsByWorkspace MUST NOT be in workspaceSpecificKeys
-	// because they are the root container for ALL workspaces, not a single workspace.
 }
 
 // GetSettingsScoped returns settings merged for the given workspace scope.
-//   - All global (unprefixed) keys are returned as the base.
-//   - Workspace-specific keys stored as "WORKSPACE_ID.key" are overlaid on top.
-//   - Empty scopeWorkspace returns global keys and all workspace-prefixed keys (consolidated view).
 func (s *sqliteDB) GetSettingsScoped(scopeWorkspace string) (map[string]interface{}, error) {
 	rows, err := s.db.Query(`SELECT key, value FROM settings`)
 	if err != nil {
@@ -2120,8 +2013,6 @@ func (s *sqliteDB) GetSettingsScoped(scopeWorkspace string) (map[string]interfac
 			parsed = v
 		}
 
-		// Always keep all keys in result so workspace-prefixed keys (e.g. RESTAURANT.cfd, BAR_GRILL.cfd)
-		// are accessible to downstream logic
 		result[k] = parsed
 
 		if wsPrefix != "" && strings.HasPrefix(k, wsPrefix) {
@@ -2134,14 +2025,12 @@ func (s *sqliteDB) GetSettingsScoped(scopeWorkspace string) (map[string]interfac
 		return nil, err
 	}
 
-	// Overlay workspace-specific values on top of globals for the requested workspace
 	for k, v := range wsOverrides {
 		if k != "settingsByWorkspace" && k != "workspaces" {
 			result[k] = v
 		}
 	}
 
-	// Ensure settingsByWorkspace map in result reflects the latest workspace overrides for all workspaces
 	var sw map[string]interface{}
 	if existing, ok := result["settingsByWorkspace"].(map[string]interface{}); ok {
 		sw = existing
@@ -2236,8 +2125,6 @@ func (s *sqliteDB) GetSettingsScoped(scopeWorkspace string) (map[string]interfac
 }
 
 // UpdateSettingsScoped writes settings with workspace-prefix for workspace-specific keys,
-// and writes globally for shared keys (hardware, printers, business profile, CFD).
-// scopeWorkspace: empty = write all keys globally (consolidated view).
 func (s *sqliteDB) UpdateSettingsScoped(scopeWorkspace string, settings map[string]interface{}) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -2279,8 +2166,6 @@ func (s *sqliteDB) UpdateSettingsScoped(scopeWorkspace string, settings map[stri
 		if err := saveKey(storageKey, v); err != nil {
 			return err
 		}
-		// Keep camelCase/snake_case workspace profile aliases synchronized so a stale
-		// sibling key (such as WS.business_logo == "") never shadows an updated value.
 		if dot := strings.IndexByte(storageKey, '.'); dot > 0 {
 			wsPrefix := storageKey[:dot]
 			baseKey := storageKey[dot+1:]
@@ -2305,7 +2190,6 @@ func (s *sqliteDB) UpdateSettingsScoped(scopeWorkspace string, settings map[stri
 		}
 	}
 
-	// 2. Explode settingsByWorkspace / workspaces so individual workspace keys are authoritative
 	for _, containerKey := range []string{"settingsByWorkspace", "workspaces"} {
 		if v, exists := settings[containerKey]; exists {
 			if err := saveKey(containerKey, v); err != nil {
@@ -2356,8 +2240,6 @@ func (s *sqliteDB) UpdateSettingsScoped(scopeWorkspace string, settings map[stri
 						if err := saveKey(wsKey+".cfd", cfdVal); err != nil {
 							return err
 						}
-						// Only backfill bankDetails from cfd.bankAccounts[0] if explicit bankDetails were not sent
-						// (or have empty fields), so stale CFD defaults never overwrite freshly edited bank details.
 						existingBd, _ := wsMap["bankDetails"].(map[string]interface{})
 						bdHasNumber := strings.TrimSpace(fmt.Sprintf("%v", existingBd["accountNumber"])) != "" && existingBd["accountNumber"] != nil
 						bdHasBank := strings.TrimSpace(fmt.Sprintf("%v", existingBd["bankName"])) != "" && existingBd["bankName"] != nil
@@ -2384,9 +2266,7 @@ func (s *sqliteDB) UpdateSettingsScoped(scopeWorkspace string, settings map[stri
 	return dbTx.Commit()
 }
 
-// ─────────────────────────────────────────────────────────────
-//  Auth
-// ─────────────────────────────────────────────────────────────
+// Auth
 
 func (s *sqliteDB) AuthenticateByPin(username, pin string) (string, error) {
 	username = strings.TrimSpace(username)
@@ -2395,9 +2275,6 @@ func (s *sqliteDB) AuthenticateByPin(username, pin string) (string, error) {
 		return "", fmt.Errorf("authentication failed: empty PIN")
 	}
 
-	// ── FAST PATH: Direct indexed match on staff.pin_plain ──
-	// In SQLite, staff rows store pin_plain. Checking pin_plain directly is an instant (<1ms) operation
-	// that bypasses the 300ms+ bcrypt calculation.
 	if username != "" {
 		var id, role, status string
 		err := s.db.QueryRow(
@@ -2431,7 +2308,6 @@ func (s *sqliteDB) AuthenticateByPin(username, pin string) (string, error) {
 		return "", fmt.Errorf("ACCOUNT_INACTIVE: Your account is inactive. Please contact the administrator.")
 	}
 
-	// ── SLOW FALLBACK: Only for legacy accounts with pin_hash where pin_plain is empty or didn't match ──
 	tried := map[string]bool{}
 	verifyPIN := func(pinHash, pinPlain, candidatePin string) bool {
 		if pinPlain != "" && pinPlain == candidatePin {
@@ -2499,7 +2375,6 @@ func (s *sqliteDB) AuthenticateByPin(username, pin string) (string, error) {
 }
 
 // AuthenticateByFingerprint handles hardware scanner matches
-// AuthenticateManagerByPin checks if a PIN matches an active MANAGER, ADMIN, or SUPERADMIN.
 func (s *sqliteDB) AuthenticateManagerByPin(pin string) (*models.StaffEmployee, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -2573,7 +2448,6 @@ func (s *sqliteDB) AuthenticateByFingerprint(fingerprintID int) (string, error) 
 }
 
 // scheduledShift is one roster entry, normalised out of whichever storage the
-// schedule currently lives in (the `roster` table or the settings blob).
 type scheduledShift struct {
 	ID        string
 	StaffID   string
@@ -2584,8 +2458,6 @@ type scheduledShift struct {
 }
 
 // rosterShiftsFromSettings reads the schedule the roster editor writes to
-// settings["rms_roster_data"]. This is the authoritative source when the SQL
-// `roster` table has not been populated yet (it starts empty on a fresh install).
 func (s *sqliteDB) rosterShiftsFromSettings() []scheduledShift {
 	settings, err := s.GetSettings()
 	if err != nil || settings == nil {
@@ -2667,14 +2539,6 @@ func (s *sqliteDB) rosterShiftsFromSettings() []scheduledShift {
 }
 
 // rosterShiftsForStaff returns the staff member's scheduled shifts on the given
-// dates.
-//
-// settings["rms_roster_data"] is the authority: it is the only thing the roster
-// editor ever writes, and it can change at any moment. The SQL `roster` table is
-// consulted ONLY as a fallback for databases where nothing has been published to
-// settings yet. It is deliberately never written here — a derived cache with no
-// invalidation would let a stale shift keep granting (or refusing) login after a
-// manager edited the roster, which is worse than the extra read.
 func (s *sqliteDB) rosterShiftsForStaff(staffID string, dates []string) []scheduledShift {
 	if staffID == "" || len(dates) == 0 {
 		return nil
@@ -2724,9 +2588,6 @@ func (s *sqliteDB) rosterShiftsForStaff(staffID string, dates []string) []schedu
 }
 
 // shiftWindowFor computes the clock-in window for a single scheduled shift.
-// The window opens ClockInGraceMinutes before the start and closes at the end
-// of the shift, so a staff member may clock in early and may log in at any
-// point during the shift (arriving after the start is simply recorded as late).
 func shiftWindowFor(sh scheduledShift, now time.Time) models.ShiftWindow {
 	day, err := time.ParseInLocation("2006-01-02", sh.Date, now.Location())
 	if err != nil {
@@ -2764,8 +2625,6 @@ func shiftWindowFor(sh scheduledShift, now time.Time) models.ShiftWindow {
 }
 
 // describeWindow renders a window as "Morning Shift (08:00–16:00)", falling back
-// to the raw times when the roster carries no label (the SQL roster table does
-// not store one).
 func describeWindow(label, startTime, endTime string) string {
 	if label != "" {
 		return fmt.Sprintf("%s (%s–%s)", label, startTime, endTime)
@@ -2785,19 +2644,11 @@ func parseHHMM(s string) (int, int, error) {
 }
 
 // GetStaffShiftWindow answers "may this person log in right now?" for staffID.
-//
-// Login is permitted from ClockInGraceMinutes before the scheduled start until
-// the end of the shift. With no scheduled shift at all, Allowed is false and the
-// caller must refuse the login — a staff member cannot open the app outside their
-// roster. Arriving after the start is still permitted; it is reported through
-// IsLate/LatenessMins so the lateness log and salary deductions keep working.
 func (s *sqliteDB) GetStaffShiftWindow(staffID string, now time.Time) (*models.ShiftWindow, error) {
 	if now.IsZero() {
 		now = time.Now()
 	}
 
-	// Yesterday is included so a shift that started yesterday and runs past
-	// midnight still counts as "during the shift".
 	today := now.Format("2006-01-02")
 	yesterday := now.AddDate(0, 0, -1).Format("2006-01-02")
 
@@ -2826,8 +2677,6 @@ func (s *sqliteDB) GetStaffShiftWindow(staffID string, now time.Time) (*models.S
 		}
 
 		if now.Before(w.WindowOpens) {
-			// Too early — remember the soonest one so the denial message can tell
-			// the staff member exactly when they can come in.
 			if nextOpen == nil || w.WindowOpens.Before(nextOpen.WindowOpens) {
 				wc := w
 				nextOpen = &wc
@@ -2847,9 +2696,6 @@ func (s *sqliteDB) GetStaffShiftWindow(staffID string, now time.Time) (*models.S
 	if open != nil {
 		open.Allowed = true
 		if now.After(open.ShiftStart) {
-			// Lateness is an integer number of whole minutes, floored, and only
-			// recorded once it is BEYOND the grace period. Arriving up to
-			// LatenessGraceMinutes late is on time for payroll purposes.
 			late := int(now.Sub(open.ShiftStart) / time.Minute)
 			if late > models.LatenessGraceMinutes {
 				open.IsLate = true
@@ -2930,7 +2776,6 @@ func (s *sqliteDB) IsStaffOnShift(staffID string) (bool, error) {
 		}
 	}
 
-	// 2. Query the settings table (rms_roster_data) fallback and sync to roster table
 	var mine []scheduledShift
 	for _, sh := range s.rosterShiftsFromSettings() {
 		if sh.Date == currentDate {
@@ -2973,9 +2818,7 @@ func isShiftActive(startStr, endStr string, nowMinutes int) bool {
 	return nowMinutes >= graceStart || nowMinutes <= graceEnd
 }
 
-// ─────────────────────────────────────────────────────────────
-//  Staff CRUD
-// ─────────────────────────────────────────────────────────────
+// Staff CRUD
 
 func (s *sqliteDB) ListStaff() ([]models.StaffEmployee, error) {
 	rows, err := s.db.Query(`
@@ -3187,8 +3030,6 @@ func (s *sqliteDB) updateStaffLocked(userID string, payload models.UpdateStaffPa
 		cols = append(cols, col{"is_cash_manager", *payload.IsCashManager})
 	}
 
-	// Always include workspace_id in the update so the field can be set to empty (Global)
-	// or changed to a specific workspace. The frontend always sends the current value.
 	if payload.WorkspaceID != nil {
 		cols = append(cols, col{"workspace_id", *payload.WorkspaceID})
 		log.Printf("[DB] UpdateStaff: userID=%s, workspace_id=%s", userID, *payload.WorkspaceID)
@@ -3282,26 +3123,17 @@ func (s *sqliteDB) deleteStaffLocked(userID string) error {
 	return nil
 }
 
-// ─────────────────────────────────────────────────────────────
-//  Sync Queue + Cloud Push (Industry-Standard Offline-First)
-// ─────────────────────────────────────────────────────────────
+// Sync Queue + Cloud Push (Industry-Standard Offline-First)
 
 const (
 	// syncBatchLimit is the max number of records pushed to D1 per cycle.
 	syncBatchLimit = 100
-	// syncMaxRetries is the number of D1 push attempts before a record is
-	// considered dead-letter and skipped. Transient network/5xx failures do not
-	// consume retries, so this only applies to genuinely bad payloads.
 	syncMaxRetries  = 5
 	syncHTTPTimeout = 15 * time.Second
-	// syncInterval is the cloud persistence cadence. WebSocket remains the
-	// real-time bus; D1 is the durable backup and must not lag by an hour.
 	syncInterval = 30 * time.Second
 )
 
 // enqueueSync inserts a row into sync_queue so the background worker pushes it to D1.
-// It acquires the mutex itself, so callers must NOT hold s.mu when calling. Panics are
-// recovered so an unexpected driver failure can never leave the mutex locked.
 func (s *sqliteDB) enqueueSync(tableName, operation string, payload interface{}) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -3335,7 +3167,6 @@ func (s *sqliteDB) enqueueSync(tableName, operation string, payload interface{})
 		return
 	}
 
-	// Prevent invalid wrapper payloads (like GraphQL-style {"where":..., "data":...})
 	if _, hasWhere := obj["where"]; hasWhere {
 		log.Printf("[SYNC] Rejected malformed payload for %s: 'where' wrappers are not supported by the D1 worker", tableName)
 		return
@@ -3346,10 +3177,7 @@ func (s *sqliteDB) enqueueSync(tableName, operation string, payload interface{})
 		obj["updated_at"] = time.Now().Unix()
 	}
 
-	// For orders, ensure items_json and sub_tickets_json are explicitly formatted
 	if tableName == "orders" {
-		// Do not push active (unsettled) orders to the cloud.
-		// This includes Pending bills, Held bills, and any order still active in a Table.
 		status, _ := obj["status"].(string)
 		if status == "PENDING" || status == "PROCESSING" || status == "HELD" {
 			return
@@ -3394,8 +3222,6 @@ func (s *sqliteDB) pendingSyncCount() int {
 }
 
 // checkConnectivity probes the configured sync endpoint. A 401/403/404 still
-// proves the internet path works, so those count as reachable; 5xx, 408 and 429
-// are treated as transient outages so queued rows are not dead-lettered.
 func (s *sqliteDB) checkConnectivity() bool {
 	if strings.TrimSpace(s.syncURL) == "" {
 		return false
@@ -3418,7 +3244,6 @@ func (s *sqliteDB) checkConnectivity() bool {
 }
 
 // permanentSyncFailure reports whether a response is about this row's payload
-// (and therefore should consume a retry) rather than the network/auth/config.
 func permanentSyncFailure(status int) bool {
 	switch status {
 	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusConflict, http.StatusUnprocessableEntity:
@@ -3428,7 +3253,6 @@ func permanentSyncFailure(status int) bool {
 }
 
 // syncPending pushes all unsynced rows to the Cloudflare Worker and marks them synced.
-// Implements: batching, retry limits, exponential backoff tracking, and connectivity gates.
 func (s *sqliteDB) syncPending() {
 	_, _ = s.syncPendingWithCount()
 }
@@ -3512,9 +3336,6 @@ func (s *sqliteDB) syncPendingWithCount() (int, error) {
 
 		resp, err := client.Do(req)
 		if err != nil {
-			// The network dropped mid-cycle. Stop here: incrementing every row
-			// in the batch would dead-letter valid records just because the
-			// tablet/server briefly lost its uplink.
 			log.Printf("[SYNC] network error for %s: %v — stopping this cycle", row.ID, err)
 			failed++
 			break
@@ -3534,8 +3355,6 @@ func (s *sqliteDB) syncPendingWithCount() (int, error) {
 			s.incRetryCount(row.ID)
 			continue
 		}
-		// Auth, routing, rate-limit, timeout and server errors are not the
-		// row's fault. Keep it pending and retry after the next interval.
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden ||
 			resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
 			break
@@ -3575,10 +3394,6 @@ func syncTablePrimaryKey(table string) string {
 }
 
 // syncTimestampExpr normalises both timestamp storage formats found in older
-// RMS databases. Legacy rows stored "YYYY-MM-DD HH:MM:SS" text while newer rows
-// use unix seconds. A plain integer >= text comparison is always false in
-// SQLite (integers sort before text), which silently blocked remote updates to
-// every legacy row.
 func syncTimestampExpr(col string) string {
 	return fmt.Sprintf(
 		`COALESCE(CASE WHEN typeof(%s) = 'text' THEN unixepoch(%s) ELSE CAST(%s AS INTEGER) END, 0)`,
@@ -3587,8 +3402,6 @@ func syncTimestampExpr(col string) string {
 }
 
 // jsonTimestamp converts the numeric/string timestamps returned by D1/JSON into
-// unix seconds. Unknown or legacy (NULL/0) values return 0 and are always
-// applied, because they cannot be ordered safely.
 func jsonTimestamp(value interface{}) int64 {
 	switch v := value.(type) {
 	case float64:
@@ -3604,8 +3417,6 @@ func jsonTimestamp(value interface{}) int64 {
 		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
 			return n
 		}
-		// Legacy RMS rows stored SQLite CURRENT_TIMESTAMP text (UTC) and, in a
-		// few places, Go's default time string.
 		for _, layout := range []string{
 			"2006-01-02 15:04:05",
 			"2006-01-02 15:04:05.999999999",
@@ -3623,9 +3434,6 @@ func jsonTimestamp(value interface{}) int64 {
 }
 
 // sanitizePulledGlobalSetting keeps installation-local controls out of the
-// cloud settings blob. In particular, the old toggle bug wrote
-// global.cloud_sync_enabled=false into D1; pulling that back would silently
-// disable a machine that the operator had just enabled.
 func sanitizePulledGlobalSetting(row map[string]interface{}, enabled bool) {
 	raw, ok := row["value"].(string)
 	if !ok || raw == "" {
@@ -3642,9 +3450,7 @@ func sanitizePulledGlobalSetting(row map[string]interface{}, enabled bool) {
 	}
 }
 
-// ─────────────────────────────────────────────────────────────
-//  pullFromCloud - background worker that pulls from D1
-// ─────────────────────────────────────────────────────────────
+// pullFromCloud - background worker that pulls from D1
 
 func (s *sqliteDB) pullFromCloud() {
 	_, _ = s.pullFromCloudWithCount()
@@ -3715,9 +3521,6 @@ func (s *sqliteDB) pullFromCloudWithCount() (int, error) {
 		return 0, fmt.Errorf("worker returned unsuccessful status")
 	}
 
-	// The deployed worker may return every table row even when `since` is set.
-	// Advance the cursor from the rows themselves so a redeployed worker gets a
-	// proper incremental window, and so unchanged rows are filtered locally.
 	maxPulled := payload.LastSync
 
 	// Count how many records we are about to pull
@@ -3743,8 +3546,6 @@ func (s *sqliteDB) pullFromCloudWithCount() (int, error) {
 	}
 	defer tx.Rollback()
 
-	// Snapshot which local rows still have queued writes. They are newer than
-	// the cloud copy and must never be overwritten by a pull.
 	pendingKeys := make(map[string]map[string]bool)
 	if prows, qerr := tx.Query(`SELECT table_name, payload FROM sync_queue WHERE synced = 0`); qerr == nil {
 		for prows.Next() {
@@ -3786,16 +3587,11 @@ func (s *sqliteDB) pullFromCloudWithCount() (int, error) {
 				updatedAt /= 1000
 			}
 			if updatedAt > 0 {
-				// Store one canonical format locally so future comparisons are
-				// integer-to-integer rather than integer-to-text.
 				row["updated_at"] = updatedAt
 			}
 			if updatedAt > maxPulled {
 				maxPulled = updatedAt
 			}
-			// The deployed worker can return the entire table for every pull.
-			// Filter unchanged rows locally. Equal timestamps are re-applied
-			// intentionally so two edits in the same second are not missed.
 			if tableName != "settings" && updatedAt > 0 && updatedAt < lastPull {
 				continue
 			}
@@ -3807,15 +3603,8 @@ func (s *sqliteDB) pullFromCloudWithCount() (int, error) {
 
 			// Ingestion field backfills & sanitization
 			if tableName == "orders" {
-				// Do not pull active (unsettled) orders from the cloud.
-				// This prevents overwriting local Pending/Processing/Held bills and active Table orders.
 				status, _ := row["status"].(string)
 				upperStatus := strings.ToUpper(status)
-				// AI_STAGED belongs on this list. A WhatsApp order is staged while
-				// staff prepare the bill and the customer has not paid yet; letting a
-				// cloud copy overwrite it can settle or close a bill that still
-				// holds no money, and it removes the order from the staging panel
-				// the staff are working in.
 				if upperStatus == "PENDING" || upperStatus == "PROCESSING" || upperStatus == "HELD" || upperStatus == "AI_STAGED" {
 					continue
 				}
@@ -3829,15 +3618,6 @@ func (s *sqliteDB) pullFromCloudWithCount() (int, error) {
 						row["workspace_id"] = "RESTAURANT"
 					}
 				}
-				// Never invent an order type for a row that does not carry one.
-				//
-				// The column default is DINE_IN, so writing it here silently turned
-				// every pulled delivery into a dine-in order: the rider's address
-				// stayed on the label while the row said DINE_IN, the delivery never
-				// appeared in delivery reporting, and the same corruption came back
-				// on every sync cycle. A missing value means the mirror does not
-				// know the type, so the column is left out of the upsert and the
-				// local row keeps the value it was created with.
 				if ot, _ := row["order_type"].(string); strings.TrimSpace(ot) == "" {
 					delete(row, "order_type")
 				}
@@ -3849,7 +3629,6 @@ func (s *sqliteDB) pullFromCloudWithCount() (int, error) {
 				if pg == "EXCLUSIVE" {
 					row["product_group"] = "STANDARD"
 				} else if pg == "" {
-					// Cloud record has no product group — check if we have a valid local product group first
 					var localPg string
 					if itemID != "" {
 						_ = s.db.QueryRow(`SELECT product_group FROM inventory WHERE item_id = ?`, itemID).Scan(&localPg)
@@ -3882,8 +3661,6 @@ func (s *sqliteDB) pullFromCloudWithCount() (int, error) {
 				}
 			}
 
-			// The local settings table has no updated_at column, while D1
-			// returns one for conflict ordering. Drop it before building SQL.
 			if tableName == "settings" {
 				delete(row, "updated_at")
 			}
@@ -3976,10 +3753,6 @@ func (s *sqliteDB) ExecuteSyncCycle() (int, int, error) {
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
 
-	// Push local writes FIRST. The deployed worker currently returns the whole
-	// table on every pull; pulling before pushing would let a stale cloud copy
-	// race a newer local row. If the push cannot complete, skip the pull so
-	// local edits are never replaced by older remote values.
 	pushed, sErr := s.syncPendingWithCount()
 	if sErr != nil {
 		return 0, pushed, fmt.Errorf("push error: %w", sErr)
@@ -3993,14 +3766,9 @@ func (s *sqliteDB) ExecuteSyncCycle() (int, int, error) {
 	return pulled, pushed, nil
 }
 
-// ─────────────────────────────────────────────────────────────
-//  StartSyncWorker — background goroutine that pushes to D1
-// ─────────────────────────────────────────────────────────────
+// StartSyncWorker — background goroutine that pushes to D1
 
 // readSyncEnabledSetting reads the flat key first and only falls back to the
-// legacy nested global blob. A legacy false value is treated as the old
-// SetSyncEnabled bug (it wrote the whole settings map into global) rather than
-// an explicit choice, so upgraded installations resume syncing immediately.
 func (s *sqliteDB) readSyncEnabledSetting() (enabled bool, explicit bool) {
 	var raw string
 	if err := s.db.QueryRow(`SELECT value FROM settings WHERE key = 'cloud_sync_enabled'`).Scan(&raw); err == nil {
@@ -4029,7 +3797,6 @@ func (s *sqliteDB) readSyncEnabledSetting() (enabled bool, explicit bool) {
 }
 
 // writeSyncEnabledSetting persists the authoritative flat key and mirrors the
-// flag inside the legacy global object without flattening the whole settings map.
 func (s *sqliteDB) writeSyncEnabledSetting(enabled bool) error {
 	encoded, _ := json.Marshal(enabled)
 
@@ -4073,7 +3840,6 @@ func (s *sqliteDB) wakeSyncWorker() bool {
 }
 
 // runSyncCycle serialises pull+push so the ticker, the startup cycle and a
-// manual "Sync Now" can never overlap and duplicate writes.
 func (s *sqliteDB) runSyncCycle(reason string) {
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
@@ -4087,8 +3853,6 @@ func (s *sqliteDB) runSyncCycle(reason string) {
 		return
 	}
 
-	// Push before pull. If local writes could not be sent, do not pull: the
-	// cloud copy is older than the local row, and applying it would undo work.
 	pushed, sErr := s.syncPendingWithCount()
 	if sErr != nil {
 		log.Printf("[SYNC] %s push failed: %v (pull skipped to preserve local data)", reason, sErr)
@@ -4104,10 +3868,6 @@ func (s *sqliteDB) runSyncCycle(reason string) {
 }
 
 // resetPullCursorOnce forces one full reconciliation after the fix for legacy
-// text timestamps. Older pulls could not update rows whose updated_at was
-// stored as "YYYY-MM-DD HH:MM:SS", so their local copies may still be stale.
-// Pending local writes are skipped by the pull, and push runs first, so this
-// one-time replay is safe.
 func (s *sqliteDB) resetPullCursorOnce() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -4139,8 +3899,6 @@ func (s *sqliteDB) StartSyncWorker(syncURL, syncToken string) error {
 
 	enabled, explicit := s.readSyncEnabledSetting()
 	if !explicit {
-		// Migrate fresh/legacy installs to an explicit flat key. Without this,
-		// a legacy global.cloud_sync_enabled=false keeps disabling every restart.
 		enabled = true
 	}
 	if enabled {
@@ -4154,10 +3912,6 @@ func (s *sqliteDB) StartSyncWorker(syncURL, syncToken string) error {
 		}
 	}
 
-	// Reconcile rows written by old code with text timestamps once, then repair
-	// legacy queue rows before the first push: old delta_quantity inventory
-	// rows and {"where":...} order rows cannot be understood by the deployed
-	// worker, and retrying them forever blocks the queue.
 	s.resetPullCursorOnce()
 	s.repairSyncQueue()
 
@@ -4206,8 +3960,6 @@ func (s *sqliteDB) SetSyncEnabled(enabled bool) error {
 		return err
 	}
 	if enabled {
-		// A user who just turned sync on expects the backlog to move now, not
-		// after the next tick. Reset dead-letter counters and wake the worker.
 		s.repairSyncQueue()
 		s.wakeSyncWorker()
 	}
@@ -4219,8 +3971,6 @@ func (s *sqliteDB) IsSyncEnabled() bool {
 }
 
 // SyncEnabledState is deliberately named differently from IsSyncEnabled so the
-// settings handler can detect the real SQLite engine with a narrow type
-// assertion. Test doubles that embed a nil database.DB do not implement it.
 func (s *sqliteDB) SyncEnabledState() bool {
 	return s.IsSyncEnabled()
 }
@@ -4237,7 +3987,6 @@ func (s *sqliteDB) TriggerImmediateSync() error {
 }
 
 // repairSyncQueue converts legacy/malformed queued rows into payloads the
-// deployed worker understands and resets transient retry counters.
 func (s *sqliteDB) repairSyncQueue() {
 	type queuedRow struct {
 		ID, Table, Operation, Payload string
@@ -4271,8 +4020,6 @@ func (s *sqliteDB) repairSyncQueue() {
 
 		switch table {
 		case "wipe_operational_data":
-			// The worker deliberately refuses a global wipe. Keeping the row
-			// pending would block the queue forever.
 			s.markSynced(q.ID)
 			skipped++
 			continue
@@ -4374,7 +4121,6 @@ func (s *sqliteDB) repairSyncQueue() {
 }
 
 // orderIDFromSyncPayload extracts an order id from either the documented
-// {"where":{"order_id":"..."}} shape or a loose SQL-ish where string.
 func orderIDFromSyncPayload(obj map[string]interface{}) string {
 	if where, ok := obj["where"].(map[string]interface{}); ok {
 		if id, ok := where["order_id"].(string); ok {
@@ -4401,9 +4147,7 @@ func orderIDFromSyncPayload(obj map[string]interface{}) string {
 	return ""
 }
 
-// ─────────────────────────────────────────────────────────────
-//  Diagnostics & Danger Zone
-// ─────────────────────────────────────────────────────────────
+// Diagnostics & Danger Zone
 
 func (s *sqliteDB) EnqueueSyncOperation(tableName, operation, payload string) error {
 	s.mu.Lock()
@@ -4516,7 +4260,6 @@ func cleanPosSettingForWorkspaceTx(tx *sql.Tx, wsUpper string) {
 		return
 	}
 
-	// Collect table IDs/numbers belonging to wsUpper or unscoped so we only clear those drafts
 	scopedTables := make(map[string]bool)
 	rows, err := tx.Query(`SELECT id, name, CAST(table_number AS TEXT) FROM tables WHERE UPPER(workspace_id) = ? OR workspace_id IS NULL OR TRIM(workspace_id) = ''`, wsUpper)
 	if err == nil {
@@ -4635,7 +4378,6 @@ func cleanRosterSettingForWorkspaceTx(tx *sql.Tx, wsUpper string) {
 		if empWs != "" && !isBlankOrGlobalWorkspace(empWs) {
 			return empWs == wsUpper
 		}
-		// Unscoped/shared staff operational shifts in active local terminal are cleared on wipe
 		return true
 	}
 
@@ -4810,8 +4552,6 @@ func (s *sqliteDB) WipeLocalOperationalData() error {
 }
 
 // WipeWorkspaceData deletes all operational records belonging to a specific workspace
-// (plus any orphaned/unscoped ghost records) from the local SQLite database,
-// leaving all other named workspaces completely untouched.
 func (s *sqliteDB) WipeWorkspaceData(workspaceID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -4857,12 +4597,10 @@ func (s *sqliteDB) WipeWorkspaceData(workspaceID string) error {
 		log.Printf("[WIPE] failed to reset tables for workspace %s: %v", wsUpper, err)
 	}
 
-	// 5. Clear shifts and clock-outs for staff in this workspace (and shared/unscoped staff)
 	if _, err := tx.Exec(`DELETE FROM shifts WHERE staff_id IN (SELECT id FROM staff WHERE UPPER(workspace_id) = ? OR workspace_id IS NULL OR TRIM(workspace_id) = '' OR UPPER(workspace_id) IN ('ALL', 'GLOBAL'))`, wsUpper); err != nil {
 		log.Printf("[WIPE] failed to delete shifts for workspace %s: %v", wsUpper, err)
 	}
 
-	// 6. Clear roster schedule for staff in this workspace (and shared/unscoped staff)
 	if _, err := tx.Exec(`DELETE FROM roster WHERE staff_id IN (SELECT id FROM staff WHERE UPPER(workspace_id) = ? OR workspace_id IS NULL OR TRIM(workspace_id) = '' OR UPPER(workspace_id) IN ('ALL', 'GLOBAL'))`, wsUpper); err != nil {
 		log.Printf("[WIPE] failed to delete roster for workspace %s: %v", wsUpper, err)
 	}
@@ -4882,18 +4620,14 @@ func (s *sqliteDB) WipeWorkspaceData(workspaceID string) error {
 		log.Printf("[WIPE] failed to delete zreports for workspace %s: %v", wsUpper, err)
 	}
 
-	// 10. Clear idempotency keys so fresh orders after wipe never hit stale dedup responses
 	_, _ = tx.Exec("DELETE FROM idempotency_keys")
 
-	// 11. Clean up AI conversation order linkages & handovers for deleted orders
 	_, _ = tx.Exec("DELETE FROM ai_conversation_orders WHERE UPPER(workspace_id) = ? OR workspace_id IS NULL OR TRIM(workspace_id) = '' OR order_id NOT IN (SELECT order_id FROM orders)", wsUpper)
 	_, _ = tx.Exec("UPDATE ai_conversations SET linked_order_id = '', staged_order_id = '', order_stage = '', receipt_url = '', needs_handover = 0, handover_reason = '', handover_at = 0 WHERE UPPER(workspace_id) = ? OR (linked_order_id != '' AND linked_order_id NOT IN (SELECT order_id FROM orders)) OR (staged_order_id != '' AND staged_order_id NOT IN (SELECT order_id FROM orders))", wsUpper)
 
-	// 12. Clear stale sync_queue entries for this workspace (and orphaned operational rows) BEFORE queuing clean settings
 	_, _ = tx.Exec(`DELETE FROM sync_queue WHERE payload LIKE ?`, "%"+wsUpper+"%")
 	_, _ = tx.Exec(`DELETE FROM sync_queue WHERE table_name IN ('orders', 'transactions') AND (payload LIKE '%"workspace_id":""%' OR payload LIKE '%"workspace_id":"ALL"%' OR payload LIKE '%"workspace_id":"GLOBAL"%')`)
 
-	// 13. Reset live cash register shift state and clean operational settings blobs + enqueue settings sync to D1
 	closedRegisterState := fmt.Sprintf(`{"workspace_id":"%s","status":"CLOSED","opening_float":0,"float_set_manually":false,"opened_at":0}`, wsUpper)
 	_ = writeRawSettingWithSyncTx(tx, fmt.Sprintf("register_shift_state_%s", wsUpper), closedRegisterState)
 	cleanPosSettingForWorkspaceTx(tx, wsUpper)
@@ -4927,7 +4661,6 @@ func (s *sqliteDB) PurgeGhostData() error {
 }
 
 // PauseSyncWorker temporarily halts background push and pull cycles.
-// Must be followed by ResumeSyncWorker once the wipe is complete.
 func (s *sqliteDB) PauseSyncWorker() {
 	atomic.StoreInt32(&s.syncPaused, 1)
 	log.Printf("[SYNC] sync worker paused for wipe operation")
@@ -4940,7 +4673,6 @@ func (s *sqliteDB) ResumeSyncWorker() {
 }
 
 // Transactions// newTransactionID returns a unique identifier for payment rows. Transaction IDs
-// are decoupled from order IDs so a single order can own multiple payments (splits).
 func newTransactionID() string {
 	return fmt.Sprintf("tx_%d", time.Now().UnixNano())
 }
@@ -5006,8 +4738,6 @@ func (s *sqliteDB) RecordTransaction(tx *models.Transaction) error {
 }
 
 // RecordTransactionIdempotent commits the payment row and its replay response
-// in one SQLite transaction. When the key already exists it returns false and
-// changes nothing, so a retry can never create a second payment.
 func (s *sqliteDB) RecordTransactionIdempotent(key string, tx *models.Transaction, response []byte) (bool, error) {
 	if tx.OrderID == "" {
 		return false, fmt.Errorf("transaction: order_id is required")
@@ -5058,8 +4788,6 @@ func (s *sqliteDB) RecordTransactionIdempotent(key string, tx *models.Transactio
 }
 
 // RecordTransactionsIdempotent is the split-bill equivalent of
-// RecordTransactionIdempotent: every row and the replay response commit
-// together, or nothing does.
 func (s *sqliteDB) RecordTransactionsIdempotent(key string, txs []models.Transaction, response []byte) (bool, error) {
 	if len(txs) == 0 {
 		return false, fmt.Errorf("transaction: empty batch")
@@ -5124,9 +4852,6 @@ func (s *sqliteDB) RecordTransactionsIdempotent(key string, txs []models.Transac
 }
 
 // RecordTransactions atomically persists multiple payment records (e.g. the payer
-// rows of a split bill), all linked back to the same parent order_id. Any row
-// without an id gets a generated one; the whole batch is committed or rolled back
-// together so a split can never be half-recorded.
 func (s *sqliteDB) RecordTransactions(txs []models.Transaction) error {
 	if len(txs) == 0 {
 		return fmt.Errorf("transaction: empty batch")
@@ -5198,8 +4923,6 @@ func (s *sqliteDB) RecordTransactions(txs []models.Transaction) error {
 }
 
 // enqueueTxSync queues a transaction row for D1 sync using snake_case keys that
-// match the Cloudflare worker's TABLE_CONFIG.transactions columns. Callers must
-// NOT hold s.mu when calling (enqueueSync takes the lock itself).
 func (s *sqliteDB) enqueueTxSync(tx *models.Transaction) {
 	receiptPrinted := 0
 	if tx.ReceiptPrinted {
@@ -5437,7 +5160,6 @@ func (s *sqliteDB) ListStaffScoped(scopeWorkspace string) ([]models.StaffEmploye
 		return s.ListStaff()
 	}
 
-	// Workspace scope: return staff assigned to this workspace or global (empty workspace_id)
 	return s.ListStaffByWorkspace(scopeWorkspace)
 }
 
@@ -5450,9 +5172,6 @@ func (s *sqliteDB) RefundTransaction(txID string, req models.RefundRequest) erro
 		return nil // Nothing to refund
 	}
 
-	// Enqueue after the mutex is released — enqueueSync takes the lock itself.
-	// The original row changes (items/status/refund logs) and the new negative
-	// refund row must both reach cloud sync, otherwise D1 diverges on refunds.
 	s.enqueueTxSync(updated)
 	if neg != nil {
 		s.enqueueTxSync(neg)
@@ -5472,13 +5191,10 @@ func (s *sqliteDB) RefundTransaction(txID string, req models.RefundRequest) erro
 }
 
 // refundTransactionLocked performs the refund inside the DB mutex and returns
-// the updated original transaction plus the negative refund row so the caller
-// can enqueue both for cloud sync once the mutex has been released.
 func (s *sqliteDB) refundTransactionLocked(txID string, req models.RefundRequest) (*models.Transaction, *models.Transaction, []StockDeduction, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	// 1. Fetch original transaction (workspace_id is needed for the refund row)
 	query := `SELECT id, order_id, workspace_id, timestamp, items_json, subtotal, tax, total, amount_paid, calculated_tip, payment_method, order_type, table_name, receipt_printed, waiter, server_staff_id, server_role, status, refunded_amount, refund_logs, payer_label, payer_index, payment_batch_id, gross_allocation, discount_amount, discount_type, net_amount, IFNULL(extra_charges_json, '[]'), IFNULL(extra_charges_total, 0.0) FROM transactions WHERE id = ?`
 	row := s.db.QueryRow(query, txID)
 
@@ -5556,9 +5272,6 @@ func (s *sqliteDB) refundTransactionLocked(txID string, req models.RefundRequest
 		return nil, nil, nil, nil // Nothing to refund
 	}
 
-	// 2b. Derive the tax rate from the original transaction instead of a
-	// hard-coded percentage, so the refund tax mirrors the invoice that was
-	// actually paid (handles 10%, 7.5%, or any settings-driven rate).
 	refundTaxRate := 0.0
 	if tx.Subtotal > 0 {
 		refundTaxRate = tx.Tax / tx.Subtotal
@@ -5597,8 +5310,6 @@ func (s *sqliteDB) refundTransactionLocked(txID string, req models.RefundRequest
 		return nil, nil, nil, err
 	}
 
-	// 4. Create negative transaction for Z-Report balance (all 24 insertTxSQL
-	// columns — a short argument list was the original runtime arity bug).
 	negID := fmt.Sprintf("ref_%d", time.Now().UnixNano())
 	negItemsJSON := "[]" // Or we could put the refunded items here
 	now := time.Now().UnixMilli()
@@ -5650,9 +5361,7 @@ func (s *sqliteDB) refundTransactionLocked(txID string, req models.RefundRequest
 	return &tx, neg, restockItems, nil
 }
 
-// ─────────────────────────────────────────────────────────────
-//  Time & Attendance (Shifts)
-// ─────────────────────────────────────────────────────────────
+// Time & Attendance (Shifts)
 
 func (s *sqliteDB) GetActiveShift(staffID string) (*models.Shift, error) {
 	var shift models.Shift
@@ -5791,8 +5500,6 @@ func (s *sqliteDB) CreateShift(shift *models.Shift) error {
 		clockOutTime = &t
 	}
 
-	// Lateness is fixed here, on the genuine first clock-in, and never touched
-	// again on a resume.
 	isLate := 0
 	if shift.IsLate {
 		isLate = 1
@@ -5819,11 +5526,6 @@ func (s *sqliteDB) CreateShift(shift *models.Shift) error {
 }
 
 // ListShiftsWithLateness returns every shift recorded in [fromUnix, toUnix] that
-// carries lateness, scoped to a workspace exactly like ListStaffScoped: a scoped
-// caller sees shifts for staff assigned to that workspace plus global staff.
-//
-// This is what makes a late clock-in visible to a superadmin on another device:
-// the figure lives in the database, not in one browser's localStorage.
 func (s *sqliteDB) ListShiftsWithLateness(scopeWorkspace string, fromUnix, toUnix int64) ([]models.Shift, error) {
 	query := `
 		SELECT sh.id, sh.staff_id, sh.clock_in_time, sh.clock_out_time, sh.status,
@@ -6045,9 +5747,7 @@ func (s *sqliteDB) SaveIdempotencyResponse(key string, response []byte) error {
 	return err
 }
 
-// ─────────────────────────────────────────────────────────────
 // Print Queue Methods
-// ─────────────────────────────────────────────────────────────
 
 func (s *sqliteDB) CreatePrintJob(job models.PrintJob) error {
 	_, err := s.db.Exec(`
@@ -6134,8 +5834,6 @@ func (s *sqliteDB) TransferOrder(orderID, newTableID, newTableName string) error
 		return fmt.Errorf("failed to transfer order: %w", err)
 	}
 
-	// Fetch the full updated order to queue for sync.
-	// The cloud D1 worker expects a flat row object for UPSERT operations.
 	o, err := s.GetOrder(orderID)
 	if err == nil && o != nil {
 		s.enqueueSync("orders", "UPDATE", o)

@@ -45,8 +45,6 @@ func TestRecordTransactionIdempotentCommitsReplayAndRejectsReuse(t *testing.T) {
 		t.Fatalf("replay mismatch: %s", replay)
 	}
 
-	// Retrying the same key must not insert another row, even with a different
-	// transaction ID.
 	second := idempotencyTestTx("tx_idem_single_2", "ord_idem_single_1")
 	inserted, err = store.RecordTransactionIdempotent(key, &second, body)
 	if err != nil {

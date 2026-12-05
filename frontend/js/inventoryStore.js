@@ -1,7 +1,4 @@
-/**
- * inventoryStore.js — Central Inventory Management & Persistence
- * Manages items, raw ingredients, recipes, barcode/SKU mapping, and real-time stock depletion.
- */
+// inventoryStore.js — Central Inventory Management & Persistence
 
 import { getInventory, upsertInventory, deleteInventory } from './api.js';
 import { ws } from './ws.js';
@@ -276,7 +273,6 @@ class InventoryStore {
       if (rawItems && Array.isArray(rawItems)) {
         const backendItems = rawItems.map(rec => this._fromBackend(rec));
         
-        // When switching workspaces, atomically replace items without intermediate empty flicker
         if (forceClear) {
           this.items = [];
         }
@@ -308,7 +304,6 @@ class InventoryStore {
       this.syncWithBackend();
       return;
     } else if (payload.item_id || payload.id) {
-      // WebSocket payload may arrive in backend format (item_id) or frontend format (id)
       const item = payload.item_id ? this._fromBackend(payload) : payload;
       const id = item.id || item.item_id;
       const index = this.items.findIndex(i => i.id === id || i.item_id === id);
@@ -360,9 +355,7 @@ class InventoryStore {
           }
           const validItems = parsed.filter(item => item && typeof item === 'object');
           if (validItems.length > 0) {
-            // Normalize and fix any items with missing/0 prices from old localStorage data
             return validItems.map(item => {
-              // Handle legacy field names: 'price' → 'sellingPrice', 'cost' → 'costPrice'
               if ((!item.sellingPrice || item.sellingPrice <= 0) && item.price > 0) {
                 item.sellingPrice = item.price;
               }
@@ -420,16 +413,12 @@ class InventoryStore {
     return [...this.items];
   }
 
-  /**
-   * Check whether an inventory item belongs to a given workspace (including raw ingredients & shared Exclusive items).
-   */
   belongsToWorkspace(item, workspaceId) {
     if (!item) return false;
     const ws = (workspaceId || getWorkspaceId() || '').toUpperCase();
     if (!ws || ws === 'ALL' || ws === 'GLOBAL') return true;
 
     const itemWs = (item.workspace_id || item.workspace || '').toUpperCase();
-    // If an item has an explicit workspace_id ('RESTAURANT' or 'BAR_GRILL'), strictly enforce it
     if (itemWs === 'RESTAURANT' || itemWs === 'BAR_GRILL') {
       return itemWs === ws;
     }
@@ -486,12 +475,6 @@ class InventoryStore {
     return this.items.filter(i => i.entity === entity && !i.isRawIngredient);
   }
 
-  /**
-   * Get menu items for the current workspace.
-   * Shows workspace-specific items + EXCLUSIVE items.
-   * @param {string} workspaceId - Optional workspace ID (defaults to current user's workspace)
-   * @returns {Array} Filtered menu items
-   */
   getByWorkspace(workspaceId) {
     const ws = workspaceId || getWorkspaceId();
     if (!ws || ws.toUpperCase() === 'ALL' || ws.toUpperCase() === 'GLOBAL') {
@@ -509,10 +492,6 @@ class InventoryStore {
     });
   }
 
-  /**
-   * Get product group for an item.
-   * Maps entity to product group if not explicitly set.
-   */
   getProductGroup(item) {
     if (!item) return 'STANDARD';
     const itemWs = (item.workspace_id || item.workspace || '').toUpperCase();
@@ -582,7 +561,6 @@ class InventoryStore {
     } catch (_) {}
     const costCents = rec.cost_price_cents || 0;
     let sellCents = rec.selling_price_cents || 0;
-    // Ensure selling price is reasonable — fallback to cost + 50% margin if missing on sellable items
     if (sellCents <= 0 && costCents > 0 && !rec.is_raw_ingredient) {
       sellCents = Math.round(costCents * 1.5);
     }
@@ -665,11 +643,6 @@ class InventoryStore {
     }
   }
 
-  /**
-   * Depletes inventory when an order is completed.
-   * Handles composite ingredient deduction (recipes) as well as direct item stock deduction.
-   * @param {Array<{ item: { id: string }, qty: number }>} orderItems
-   */
 
   restoreOrder(orderItems) {
     if (!Array.isArray(orderItems)) return;

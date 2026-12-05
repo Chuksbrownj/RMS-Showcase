@@ -1,17 +1,6 @@
-/**
- * utils/itemImage.js
- * Shared helper to resolve inventory item image URLs.
- *
- * Problem: some older records store only a bare Unsplash photo ID
- * (e.g. "photo-1598514982901-3d84668ef069") rather than a full URL.
- * This module normalises the value and provides a reliable inline-SVG
- * fallback so no broken-image icon ever appears in the UI.
- */
+// utils/itemImage.js
 
-/**
- * Palette used to give placeholder SVGs a consistent colour based on the
- * first character of the item name.
- */
+// Palette used to give placeholder SVGs a consistent colour based on the
 const PLACEHOLDER_COLORS = [
   '#FF6B6B', '#FFA94D', '#FFD43B', '#69DB7C',
   '#4DABF7', '#9775FA', '#F783AC', '#63E6BE',
@@ -23,13 +12,7 @@ function _colorFor(name = '') {
   return PLACEHOLDER_COLORS[idx];
 }
 
-/**
- * Build a tiny inline SVG data-URI placeholder showing the item's initials.
- * No network request — always renders instantly.
- *
- * @param {string} name  Item name (used for initials + colour seed)
- * @returns {string}     data:image/svg+xml;… URI
- */
+// Build a tiny inline SVG data-URI placeholder showing the item's initials.
 export function itemPlaceholderSrc(name = '') {
   const color   = _colorFor(name);
   const initial = (name[0] || '?').toUpperCase();
@@ -42,19 +25,7 @@ export function itemPlaceholderSrc(name = '') {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
 
-/**
- * Resolve an item's image field to a usable <img src> value.
- *
- * Handles:
- *  - undefined / null / empty string  → placeholder
- *  - full URL (http/https/data:)       → used as-is
- *  - bare Unsplash photo ID            → prepend Unsplash CDN prefix
- *  - any other relative path           → used as-is (could be a local upload)
- *
- * @param {string} image  Raw value from item.image
- * @param {string} name   Item name (for placeholder colour/letter)
- * @returns {string}      A guaranteed non-empty src string
- */
+// Resolve an item's image field to a usable <img src> value.
 export function resolveItemImage(image, name = '') {
   if (!image || image.trim() === '') return itemPlaceholderSrc(name);
 
@@ -74,16 +45,7 @@ export function resolveItemImage(image, name = '') {
   return s;
 }
 
-/**
- * Inline onerror handler string for use directly inside HTML templates.
- * Swaps the broken image for the placeholder without any external script call.
- *
- * Usage:
- *   `<img src="${resolveItemImage(item.image, item.name)}" ${imgErrorHandler(item.name)}>`
- *
- * @param {string} name  Item name
- * @returns {string}     onerror="…" attribute string
- */
+// Inline onerror handler string for use directly inside HTML templates.
 export function imgErrorHandler(name = '') {
   const fallback = itemPlaceholderSrc(name).replace(/"/g, '&quot;');
   return `onerror="this.onerror=null;this.src='${fallback}'"`;

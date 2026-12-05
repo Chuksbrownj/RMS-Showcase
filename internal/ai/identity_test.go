@@ -3,7 +3,6 @@ package ai
 import "testing"
 
 // The staff inbox listed chats as "78576628052161" because the digits in front
-// of "@lid" were treated as a phone number. They are an opaque identifier.
 func TestResolveRealPhone(t *testing.T) {
 	cases := []struct {
 		name     string

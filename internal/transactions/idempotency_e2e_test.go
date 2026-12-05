@@ -67,8 +67,6 @@ func TestCreateTransactionIdempotencyEndToEnd(t *testing.T) {
 		t.Fatalf("expected exactly one committed payment, got %d", len(rows))
 	}
 
-	// Same key with a different body must be rejected, never silently treated
-	// as a replay of the first payment.
 	conflictTx := tx
 	conflictTx.Total = 99
 	conflictBody, _ := json.Marshal(conflictTx)

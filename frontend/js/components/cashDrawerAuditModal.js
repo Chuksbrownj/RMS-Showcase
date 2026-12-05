@@ -1,12 +1,4 @@
-/**
- * cashDrawerAuditModal.js — End-of-Day Shift Close, Cash Drawer Audit & Z-Report Component
- * 
- * Features:
- * 1. Denomination counting calculator (currency-aware) with in-place DOM updates (zero flicker).
- * 2. Live reconciliation of Expected Cash (Opening Float + Cash Sales - Drops) vs Counted Cash.
- * 3. Over / Short Variance calculation with color-coded status badges.
- * 4. X-Report preview & official Z-Report shift close with receipt printing.
- */
+// cashDrawerAuditModal.js — End-of-Day Shift Close, Cash Drawer Audit & Z-Report Component
 
 import { auditStore } from '../auditStore.js';
 import { formatCurrency, getActiveCurrencySymbol } from '../formatCurrency.js';
@@ -57,11 +49,7 @@ function ensureAuditModalStyles() {
   document.head.appendChild(style);
 }
 
-/**
- * Cash handler / Z-Report manager = marked as such in the Staff Directory for the
- * ACTIVE workspace (a Restaurant handler is not a Bar & Grill handler). The
- * superadmin is always allowed.
- */
+// Cash handler / Z-Report manager = marked as such in the Staff Directory for the
 function isCashHandlerNow() {
   const user = getCurrentUser() || {};
   if ((user.role || user.Role || '').toUpperCase() === 'SUPERADMIN') return true;
@@ -69,11 +57,7 @@ function isCashHandlerNow() {
   return !!serverId && staffStore.isCashHandler(serverId);
 }
 
-/**
- * Everyone who is not a cash handler only ever sees their own summary: their
- * orders, sales and tips, and the cash they must hand over.
- * Returns the staff id to scope the report to, or null for the global (drawer) view.
- */
+// Everyone who is not a cash handler only ever sees their own summary: their
 function getPersonalStaffId() {
   if (isCashHandlerNow()) return null;
   const user = getCurrentUser() || {};
@@ -124,12 +108,7 @@ function getDenominationList() {
   ];
 }
 
-/**
- * Open the Cash Drawer Audit & Z-Report Modal.
- * @param {Object} options
- * @param {'Z_REPORT'|'X_REPORT'} [options.mode] Default view mode
- * @param {Function} [options.onComplete] Callback when shift is closed
- */
+// Open the Cash Drawer Audit & Z-Report Modal.
 export function openCashDrawerAuditModal({ mode = 'Z_REPORT', onComplete } = {}) {
   const isCashHandler = isCashHandlerNow();
 
@@ -177,10 +156,7 @@ function buildVarianceBadgeHTML(variance) {
   </span>`;
 }
 
-/**
- * Updates only the denomination subtotals, Actual Counted Cash, and Variance Badge in-place
- * without replacing the modal DOM. Prevents any flicker and keeps the input caret at the front!
- */
+// Updates only the denomination subtotals, Actual Counted Cash, and Variance Badge in-place
 function updateReconciliationDOM(el) {
   if (!el) return;
   const isCashHandler = isCashHandlerNow();
@@ -235,7 +211,6 @@ function renderAuditModal() {
   const countedCash = calculateCountedCash();
   const variance = Number((countedCash - xData.expectedCash).toFixed(2));
   const denoms = getDenominationList();
-  // Opening float must be on record before a shift can be closed (accounting).
   const floatPending = auditStore.isFloatPending();
 
   const varianceBadge = buildVarianceBadgeHTML(variance);
@@ -504,9 +479,7 @@ function bindModalEvents(el) {
     });
   }
 
-  // Denomination ("Note") input changes — in-place DOM updates (NO re-render, NO flicker, cursor always at front)
   el.querySelectorAll('.pos-audit-denom-input').forEach(input => {
-    // Move cursor to the end (front of the number) when focused so user can continue typing immediately
     input.addEventListener('focus', () => {
       requestAnimationFrame(() => {
         try {
@@ -516,7 +489,6 @@ function bindModalEvents(el) {
       });
     });
 
-    // Also ensure clicking anywhere in a centered denomination input places cursor at the front of the number
     input.addEventListener('click', () => {
       try {
         if (input.selectionStart === 0 && input.selectionEnd === 0 && input.value.length > 0) {
@@ -605,8 +577,6 @@ function bindModalEvents(el) {
     const xData = auditStore.generateXReport();
     const variance = Number((countedCash - xData.expectedCash).toFixed(2));
 
-    // Request manager authorization for closing shift & auditing cash drawer
-    // (always required, balanced or not).
     requestManagerApproval({
       action: 'SECURITY_OVERRIDE',
       title: 'Manager Approval for Shift Close (Z-Report)',
@@ -634,8 +604,6 @@ function bindModalEvents(el) {
           onAuditComplete(zReport);
         }
 
-        // The server only lets a cash handler clock out with the fingerprint once
-        // it holds the Z-Report, so confirm the save landed (retry once if not).
         let sync = await auditStore.waitForZReportSync();
         if (!sync.ok) {
           const stillUnsynced = await auditStore.retryUnsyncedZReports();
@@ -647,11 +615,7 @@ function bindModalEvents(el) {
   });
 }
 
-/**
- * Full-screen result shown after a Z-Report closes the shift: the only thing left
- * for the cash handler is the fingerprint scanner. Dismissed by the Done button
- * or automatically after 45 seconds.
- */
+// Full-screen result shown after a Z-Report closes the shift: the only thing left
 function showShiftClosedScreen(zReport) {
   document.getElementById('rms-shift-closed-screen')?.remove();
 

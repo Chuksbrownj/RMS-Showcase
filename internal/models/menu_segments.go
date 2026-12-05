@@ -3,7 +3,6 @@ package models
 import "strings"
 
 // Dish segment constants ordered in natural menu presentation flow so a large
-// restaurant/bar catalog is easy to scan without overwhelming WhatsApp guests.
 const (
 	SegmentSwallow      = "Swallow"
 	SegmentRicePasta    = "Rice & Pasta"
@@ -21,7 +20,6 @@ const (
 )
 
 // MenuSegmentOrder defines the canonical display order when presenting
-// a full categorized restaurant & bar menu.
 var MenuSegmentOrder = []string{
 	SegmentSwallow,
 	SegmentSoup,
@@ -85,7 +83,6 @@ var segmentAliases = map[string]string{
 }
 
 // NormalizeMenuSegment canonicalizes an optional user-selected menu section.
-// Empty inputs stay empty so auto-detection remains active.
 func NormalizeMenuSegment(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || strings.EqualFold(trimmed, "auto") || strings.EqualFold(trimmed, "auto-detect") {
@@ -109,7 +106,6 @@ func SegmentDisplayRank(seg string) int {
 }
 
 // ResolveDishSegment returns the staff-selected menu section when provided,
-// otherwise falling back to automatic dish classification.
 func ResolveDishSegment(name, entity, group, explicit string) string {
 	if norm := NormalizeMenuSegment(explicit); norm != "" {
 		return norm
@@ -118,7 +114,6 @@ func ResolveDishSegment(name, entity, group, explicit string) string {
 }
 
 // ClassifyDishSegment classifies every menu item into an intuitive customer-facing
-// dish segment so customers receive structured segments rather than an ungrouped list.
 func ClassifyDishSegment(name, entity, group string) string {
 	n := strings.ToLower(strings.TrimSpace(name))
 	e := strings.ToUpper(strings.TrimSpace(entity))
@@ -133,7 +128,6 @@ func ClassifyDishSegment(name, entity, group string) string {
 		return false
 	}
 
-	// Token-boundary check avoids false matches on short words (e.g. "moi", "egg", "ram", "gin", "rum").
 	words := strings.FieldsFunc(n, func(r rune) bool {
 		return !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'))
 	})

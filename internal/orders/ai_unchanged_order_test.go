@@ -40,7 +40,6 @@ func TestAIUnchangedOrderDoesNotRepeatReceipt(t *testing.T) {
 			Role:     models.RoleAIAssistant,
 		}
 
-		// When the customer repeats the same items or sends conversational messages (no new items to cook)
 		changed := []models.OrderItem{} // empty diff
 
 		err := h.respondWithAIOrder(c, order, scope, changed)

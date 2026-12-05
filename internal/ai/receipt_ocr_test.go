@@ -130,7 +130,6 @@ func TestHandleIncomingMessage_RejectsNonBankScreenshotAndAcceptsBankReceipt(t *
 
 	dummyImg := base64.StdEncoding.EncodeToString([]byte("fake-jpeg-bytes"))
 
-	// 1. Wrong screenshot (TikTok/Live privacy screen): must NOT accept payment!
 	extractReceiptTextFn = func(path string) (string, error) {
 		return "10:50 To protect the privacy of the host, screen recording is not allowed in this live broadcast room", nil
 	}
@@ -168,7 +167,6 @@ func TestHandleIncomingMessage_RejectsNonBankScreenshotAndAcceptsBankReceipt(t *
 		t.Fatalf("expected stage=AWAITING_PAYMENT, state=AI_HANDLING, receipt='' after rubbish screenshot; got stage=%q state=%q receipt=%q", stage, state, receiptURL)
 	}
 
-	// 2. Genuine bank transfer screenshot: accepts as PAYMENT_SUBMITTED + STAFF_HANDLING!
 	extractReceiptTextFn = func(path string) (string, error) {
 		return "Transaction Successful! NGN 2,100.00 Destination Bank MONIEPOINT MICROFINANCE BANK BENEFICIARY ACCOUNT 1234567890 Session ID: 0904052611", nil
 	}
@@ -267,7 +265,6 @@ func TestSendMessage_PreservesLidPrimaryAndValidFallback(t *testing.T) {
 			"base64":   dummyImg,
 		},
 	})
-	// Request by real_phone to verify canonical resolution AND @lid primary preservation even with media
 	req := httptest.NewRequest(http.MethodPost, "/ai/conversations/"+realPhone+"/send", bytes.NewReader(reqBody))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := app.Test(req, -1)

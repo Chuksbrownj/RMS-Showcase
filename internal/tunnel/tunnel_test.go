@@ -43,10 +43,6 @@ func TestConfigFromEnvDisabledWithoutBinary(t *testing.T) {
 	t.Setenv("UJ_TUNNEL_EXE", "")
 	t.Setenv("UJ_TUNNEL_SECRET", "s")
 
-	// The real binary may or may not exist in the cwd. Remove it from the
-	// search path by pointing the exe at a nonexistent path via the opposite
-	// branch is not possible, so assert the package stays safe when disabled
-	// is forced.
 	cfg := Config{Enabled: false, Token: "x", HttpPort: 8080}
 	s := New(cfg)
 	s.Start(nil)

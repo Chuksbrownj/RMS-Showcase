@@ -8,14 +8,6 @@ import (
 )
 
 // The assistant has no memory of placing an order, so it re-asks.
-//
-// Observed: order FD8J8L was placed, the guest was told so with the number, and
-// moments later the assistant said "just to be sure I've got it right - 2 x
-// chapman, table 2, confirm and I'll place it right away?" The guest had to say
-// "nah I'm all good" because nothing told them the order was already in.
-//
-// The response the assistant reads at the moment it places an order is the only
-// chance to tell it the order is done.
 func TestAIResponseSaysTheOrderIsAlreadyPlaced(t *testing.T) {
 	order := &models.MasterOrder{
 		OrderID:     "FD8J8L",
@@ -50,10 +42,6 @@ func TestAIResponseSaysTheOrderIsAlreadyPlaced(t *testing.T) {
 }
 
 // Repeating the same order must not produce a second bill.
-//
-// With the target-quantity rule this is already safe — the order already holds
-// 2, the request says 2, the difference is zero — but it is the single most
-// expensive thing that can go wrong here, so it is asserted directly.
 func TestRepeatingAnIdenticalOrderKeepsOneBill(t *testing.T) {
 	db := newAppendTestDB(t)
 	seedOrder(t, db, "FD8J8L", "tbl_02", string(models.WorkspaceBarGrill))
@@ -67,8 +55,6 @@ func TestRepeatingAnIdenticalOrderKeepsOneBill(t *testing.T) {
 		t.Fatalf("found the wrong order: %s", order.OrderID)
 	}
 
-	// The guest repeats the same thing. Target semantics make the difference
-	// zero, so nothing is added and no second order appears.
 	desired := aiTargetItems(order.Items, []models.OrderItemRequest{
 		{ItemID: "inv_1789986112103", Quantity: 2}, // chapman, as already ordered
 	})

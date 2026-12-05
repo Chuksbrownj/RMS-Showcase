@@ -9,7 +9,7 @@ type PrinterConfig struct {
 	WorkspaceID   string `json:"workspace_id"`
 	Name          string `json:"name"`
 	Transport     string `json:"transport"`  // "BLUETOOTH", "WIFI", "USB", "PROXY"
-	Address       string `json:"address"`    // Bluetooth COM port/Name, or IP address, or USB printer name
+	Address       string `json:"address"`
 	Port          int    `json:"port"`       // Only for WIFI
 	IsDefault     bool   `json:"is_default"` // For fallback routing
 	Enabled       bool   `json:"enabled"`

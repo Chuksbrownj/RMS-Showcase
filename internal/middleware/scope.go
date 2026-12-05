@@ -11,7 +11,6 @@ import (
 )
 
 // UserScope represents a user's effective access scope.
-// It determines WHAT data the user can see and WHERE they can operate.
 type UserScope struct {
 	// UserID is the operator's ID from the JWT sub claim.
 	UserID string
@@ -22,17 +21,11 @@ type UserScope struct {
 	// Role is the user's role (ADMIN, MANAGER, WAITER, etc.)
 	Role models.Role
 
-	// WorkspaceScope is the workspace the user is assigned to.
-	// Empty string = global (can access all workspaces).
-	// For Kitchen Staff, this is empty but they have fulfillment-only access.
 	WorkspaceScope string
 
 	// IsGlobal indicates the user can access all workspaces.
 	IsGlobal bool
 
-	// IsKitchen indicates the user is Kitchen Staff with fulfillment-only access.
-	// Kitchen Staff can see Exclusive items from both workspaces but NOT
-	// financial transactions, staff management, or settings.
 	IsKitchen bool
 }
 
@@ -44,11 +37,6 @@ func (s *UserScope) CanAccessWorkspace(workspaceID string) bool {
 	}
 
 	if s.Role == models.RoleAIAssistant {
-		// ScopeGuard sets IsGlobal=true for the AI assistant — honour it so
-		// that get_order_status calls succeed regardless of which workspace the
-		// order belongs to. Without this the AI gets a 403 when looking up an
-		// order and tells the customer it cannot find it, even though the order
-		// was placed successfully moments before.
 		if s.IsGlobal {
 			return true
 		}
@@ -97,9 +85,6 @@ func (s *UserScope) CanAccessWorkspace(workspaceID string) bool {
 }
 
 // CanAccessFinancials returns true if the user can access financial data
-// (transactions, revenue reports, etc.) within their scope.
-// Kitchen staff and line staff (RESTAURANT_STAFF, BAR_GRILL_STAFF) are excluded.
-// Global users see all workspaces; workspace-scoped Managers/Admins see only their workspace.
 func (s *UserScope) CanAccessFinancials() bool {
 	if s.IsKitchen {
 		return false
@@ -110,14 +95,11 @@ func (s *UserScope) CanAccessFinancials() bool {
 	if s.IsGlobal {
 		return true
 	}
-	// Workspace-scoped management roles (Admin/Manager with a workspace set) can
-	// access financials within their workspace scope.
 	return s.WorkspaceScope != "" &&
 		(s.Role == models.RoleAdmin || s.Role == models.RoleSuperadmin || s.Role == models.RoleManager)
 }
 
 // CanManageStaff returns true if the user can manage staff within their scope.
-// Kitchen staff and line staff are excluded — only management roles can manage staff.
 func (s *UserScope) CanManageStaff() bool {
 	if s.IsKitchen {
 		return false
@@ -133,7 +115,6 @@ func (s *UserScope) CanManageStaff() bool {
 }
 
 // CanManageSettings returns true if the user can manage settings within their scope.
-// Kitchen staff and line staff are excluded — only management roles can manage settings.
 func (s *UserScope) CanManageSettings() bool {
 	if s.IsKitchen {
 		return false
@@ -166,14 +147,6 @@ func (s *UserScope) CanViewOrders() bool {
 const ScopeKey = "user_scope"
 
 // ScopeGuard extracts the user's scope from JWT claims and stores it
-// in the Fiber context. This middleware MUST run AFTER Auth.
-//
-// The scope is derived from:
-//   - The user's role (from JWT claims)
-//   - The user's workspace_id (from JWT claims)
-//   - The role's permission set (from models.RolePermissions)
-//
-// The scope is NOT derived from client-supplied parameters.
 func ScopeGuard() fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		scope := &UserScope{}
@@ -190,8 +163,6 @@ func ScopeGuard() fiber.Handler {
 			scope.WorkspaceScope = wsIDRaw.(string)
 		}
 
-		// Extract user_id from context (set by Auth middleware) so downstream
-		// audit trails (manager overrides, etc.) record the real operator.
 		if uidRaw := c.Locals("user_id"); uidRaw != nil {
 			scope.UserID = uidRaw.(string)
 		}
@@ -205,16 +176,12 @@ func ScopeGuard() fiber.Handler {
 		case models.RoleSuperadmin, models.RoleAdmin:
 			log.Printf("[SCOPE CHECK] Role: %s, Workspace: %s (from JWT)", scope.Role, scope.WorkspaceScope)
 			
-			// Global roles: can access all workspaces
-			// BUT if workspace_id is explicitly requested via header (e.g. frontend workspace switch),
-			// respect it and scope the user to that workspace for strict isolation
 			reqWsID := c.Get("X-Workspace-ID")
 			if reqWsID != "" && models.IsValidWorkspace(models.WorkspaceID(reqWsID)) {
 				scope.IsGlobal = false
 				scope.WorkspaceScope = reqWsID
 				log.Printf("[SCOPE CHECK] Super Admin dynamically SCOPED to requested workspace via header: %s", scope.WorkspaceScope)
 			} else if scope.WorkspaceScope != "" {
-				// Workspace explicitly set in JWT - scope to that workspace for strict isolation
 				scope.IsGlobal = false
 				log.Printf("[SCOPE CHECK] Super Admin SCOPED to workspace: %s", scope.WorkspaceScope)
 				// Validate the workspace_id
@@ -230,9 +197,6 @@ func ScopeGuard() fiber.Handler {
 
 		case models.RoleManager:
 			log.Printf("[SCOPE CHECK] Manager Role: %s, Workspace: %s (from JWT)", scope.Role, scope.WorkspaceScope)
-			// Manager role is strictly scoped to their assigned workspace.
-			// A manager assigned to a specific workspace (e.g., "Restaurant") must only see
-			// and access data for that workspace.
 			if scope.WorkspaceScope != "" && scope.WorkspaceScope != "GLOBAL" {
 				scope.IsGlobal = false
 				// If a header was passed requesting another workspace, strictly reject it
@@ -279,8 +243,6 @@ func ScopeGuard() fiber.Handler {
 
 		case models.RoleWaiter, models.RoleChefBartender:
 			log.Printf("[SCOPE CHECK] Legacy Role: %s, Workspace: %s (from JWT)", scope.Role, scope.WorkspaceScope)
-			// Legacy roles: check JWT workspace_id, otherwise global
-			// These are backward-compatible roles
 			if scope.WorkspaceScope != "" {
 				// Workspace-scoped legacy role - scope to that workspace
 				scope.IsGlobal = false
@@ -303,7 +265,6 @@ func ScopeGuard() fiber.Handler {
 }
 
 // GetScope extracts the UserScope from Fiber context.
-// Returns nil if not set (should not happen after ScopeGuard).
 func GetScope(c *fiber.Ctx) *UserScope {
 	if scope := c.Locals(ScopeKey); scope != nil {
 		return scope.(*UserScope)
@@ -312,7 +273,6 @@ func GetScope(c *fiber.Ctx) *UserScope {
 }
 
 // GetScopeWorkspaceID returns the workspace_id for scoped queries.
-// Returns empty string for global users (meaning: return all data).
 func GetScopeWorkspaceID(c *fiber.Ctx) string {
 	scope := GetScope(c)
 	if scope == nil {
@@ -325,7 +285,6 @@ func GetScopeWorkspaceID(c *fiber.Ctx) string {
 }
 
 // ValidateWorkspaceAccess checks if the current user can access the given workspace.
-// Returns nil if access is allowed, or a Fiber error if denied.
 func ValidateWorkspaceAccess(c *fiber.Ctx, targetWorkspace string) error {
 	scope := GetScope(c)
 	if scope == nil {
@@ -344,8 +303,6 @@ func ValidateWorkspaceAccess(c *fiber.Ctx, targetWorkspace string) error {
 }
 
 // ScopeGuardFromJWT is an alternative that extracts scope directly from JWT
-// claims without relying on the Auth middleware's context. This is useful
-// for endpoints that need scope but don't go through the standard Auth flow.
 func ScopeGuardFromJWT() fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		authHeader := c.Get("Authorization")

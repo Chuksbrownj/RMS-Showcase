@@ -1,15 +1,4 @@
-/**
- * components/workspaceSelector.js — Workspace Selector for Super Admin Only
- *
- * Shows a workspace switcher ONLY for Super Admin users.
- * Allows switching between All, Restaurant, and Bar & Grill views.
- * 
- * IMPORTANT: Workspace switching requires backend re-authentication to get a new
- * JWT with the selected workspace scope. This ensures backend enforcement.
- * 
- * SECURITY: Only SUPERADMIN role can see and interact with the workspace selector.
- * Managers, Waiters, Chefs, and all other roles are strictly blocked.
- */
+// components/workspaceSelector.js — Workspace Selector for Super Admin Only
 
 import { getCurrentUser, getWorkspaceId, getRole, Roles, switchWorkspaceAuth, AUTH_TOKEN_KEY } from '../auth.js';
 import { showToast } from '../main.js';
@@ -180,13 +169,9 @@ async function switchWorkspace(workspaceId) {
   showToast('Switching workspace...', 'info');
 
   try {
-    // Step 1: Request a new JWT scoped to the target workspace using the current valid session
     await switchWorkspaceAuth(targetWs);
     currentWorkspace = targetWs;
 
-    // Step 2: Clear and re-fetch all data stores WITH the new scoped token.
-    // We do this BEFORE dispatching the event and BEFORE navigating so that
-    // when the screen mounts, it already has workspace-scoped data.
     const syncTasks = [];
 
     if (inventoryStore && typeof inventoryStore.syncWithBackend === 'function') {
@@ -198,8 +183,6 @@ async function switchWorkspace(workspaceId) {
     if (transactionStore && typeof transactionStore.syncWithBackend === 'function') {
       syncTasks.push((async () => { try { await transactionStore.syncWithBackend(); } catch (err) { console.warn('[WS Switch] transaction sync failed:', err); } })());
     }
-    // KDS board is workspace-scoped — drop tickets from the previous workspace
-    // and reload the board for the newly selected one.
     if (kdsStore && typeof kdsStore.syncWithBackend === 'function') {
       syncTasks.push((async () => {
         try {
@@ -223,8 +206,6 @@ async function switchWorkspace(workspaceId) {
       }
     }
 
-    // Reload audit/shift state for the new workspace so each workspace's
-    // opening float and shift are completely isolated.
     if (auditStore && typeof auditStore.reloadForWorkspace === 'function') {
       try { auditStore.reloadForWorkspace(); } catch (err) { console.warn('[WS Switch] audit reload failed:', err); }
     }
@@ -239,12 +220,6 @@ async function switchWorkspace(workspaceId) {
 
     await Promise.allSettled(syncTasks);
 
-    // Step 2.5: Reconnect WebSocket with the new JWT.
-    // The new token (written to localStorage by the login() call above) carries
-    // the workspace_id for this scope. The backend reads it at WS upgrade and
-    // registers the client with the correct ClientWorkspace context so that
-    // broadcast filters (TRANSACTION_RECORDED, INVENTORY_UPDATED, etc.) work
-    // correctly for real-time events in this workspace context.
     ws.reconnectForWorkspace(targetWs);
 
     // Step 3: Notify other components (dashboard store, KDS, etc.)
@@ -254,7 +229,6 @@ async function switchWorkspace(workspaceId) {
       })
     );
 
-    // Step 4: Show success and navigate to current screen (remounts with clean data)
     const wsName = targetWs === 'RESTAURANT' ? 'Restaurant' : targetWs === 'BAR_GRILL' ? 'Bar & Grill' : 'All Workspaces';
     showToast(targetWs === '' ? 'Switched to consolidated view' : `Switched to ${wsName}`, 'success');
     navigate(window.location.hash.replace(/^#\/?/, '') || 'dashboard');

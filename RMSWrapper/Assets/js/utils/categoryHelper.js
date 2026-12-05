@@ -1,10 +1,4 @@
-/**
- * categoryHelper.js — Workspace Category Resolution & Filtering
- * Supports 'ALL' | 'RESTAURANT' | 'BAR_GRILL' | 'EXCLUSIVE'
- *
- * Kitchen is treated as fulfillment/production context, not as a business workspace.
- * For display/UI purposes, legacy kitchen-scoped items should resolve to Restaurant.
- */
+// categoryHelper.js — Workspace Category Resolution & Filtering
 
 import { inventoryStore } from '../inventoryStore.js';
 
@@ -17,11 +11,7 @@ export const CATEGORIES = [
   { id: 'EXCLUSIVE', label: 'Exclusive',      icon: 'stars',         scope: 'ALL' },
 ];
 
-/**
- * Resolves an item's category/workspace to 'FOOD' | 'DRINKS' | 'BAR' | 'GRILL' | 'EXCLUSIVE' | 'RAW_INGREDIENTS'
- * @param {object} item
- * @returns {string}
- */
+// Resolves an item's category/workspace to 'FOOD' | 'DRINKS' | 'BAR' | 'GRILL' | 'EXCLUSIVE' | ...
 export function resolveItemCategory(item) {
   if (!item) return 'FOOD'; // default
 
@@ -61,7 +51,6 @@ export function resolveItemCategory(item) {
     return 'RAW_INGREDIENTS';
   }
 
-  // 1. If explicitly marked as STANDARD or EXCLUSIVE, or entity is KITCHEN, or sku/id starts with EXCL
   if (rawGroup === 'STANDARD' || rawGroup === 'EXCLUSIVE' || rawGroup.includes('EXCLUSIVE') || entity === 'KITCHEN' || sku.startsWith('EXCL-') || id.startsWith('exclusive_')) {
     return 'EXCLUSIVE';
   }
@@ -107,13 +96,7 @@ const KDS_DRINK_WORDS = new Set([
   'stout', 'lager', 'cider', 'heineken', 'guinness'
 ]);
 
-/**
- * Returns true if the item belongs on the Kitchen Display System (KDS).
- * Strict policy: ONLY non-drink Exclusive (STANDARD/EXCLUSIVE/KITCHEN) and Grill (GRILL) items
- * are dispatched to KDS. Regular Food, Drinks, Bar, and Raw Ingredients must never appear on KDS.
- * @param {object} item
- * @returns {boolean}
- */
+// Returns true if the item belongs on the Kitchen Display System (KDS).
 export function isKdsEligibleItem(item) {
   if (!item) return false;
 
@@ -167,15 +150,12 @@ export function isKdsEligibleItem(item) {
     return true;
   }
   if (rawGroup === 'FOOD') {
-    // Centrally prepared exclusive FOOD (entity_id='KITCHEN') goes to KDS;
-    // regular Restaurant FOOD does not.
     return entity === 'KITCHEN';
   }
   if (rawGroup) {
     return false;
   }
 
-  // 3. No explicit product_group: allow only if scoped explicitly to KITCHEN / EXCLUSIVE / GRILL
   if (
     entity === 'KITCHEN' || entity === 'EXCLUSIVE' || entity === 'GRILL' ||
     sku.startsWith('EXCL-') || idLower.startsWith('exclusive_')
@@ -186,12 +166,7 @@ export function isKdsEligibleItem(item) {
   return false;
 }
 
-/**
- * Filters a list of transactions based on station category
- * @param {Array} transactions
- * @param {string} category ('ALL' | 'KITCHEN' | 'BAR' | 'GRILL')
- * @returns {Array}
- */
+// Filters a list of transactions based on station category
 export function filterTransactionsByCategory(transactions, category = 'ALL') {
   if (!Array.isArray(transactions)) return [];
   if (!category || category === 'ALL') return transactions;
@@ -202,12 +177,7 @@ export function filterTransactionsByCategory(transactions, category = 'ALL') {
   });
 }
 
-/**
- * Calculates financial & count metrics for a set of transactions filtered by category
- * @param {Array} transactions
- * @param {string} category
- * @returns {{ count: number, revenue: number, avgOrder: number, unprinted: number }}
- */
+// Calculates financial & count metrics for a set of transactions filtered by category
 export function calculateCategoryMetrics(transactions, category = 'ALL') {
   const filteredTxs = filterTransactionsByCategory(transactions, category);
 

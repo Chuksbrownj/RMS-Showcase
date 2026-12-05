@@ -1,8 +1,4 @@
-/**
- * screens/settings.js — System Settings Module
- * Multi-tab configuration: General, Taxes, Receipts, Hardware.
- * Dark mode aesthetic with amber accents.
- */
+// screens/settings.js — System Settings Module
 
 import { getCurrentUser, getToken, getWorkspaceId, hasRole } from '../auth.js';
 import { showConfirm } from '../utils/confirm.js';
@@ -157,8 +153,6 @@ export async function mountSettings(el) {
     window.__rmsNativeConfigResult = null;
   };
 
-  // Paint instantly from the cached store, then refresh from the backend in
-  // the background (never block the screen on the network).
   renderCurrentView(el);
   refreshLiveTunnelUrl(el);
   remoteUrlPoll = setInterval(() => {
@@ -228,9 +222,7 @@ function renderTabPanel(el, tabId) {
   bindTabEvents(el, activeTab);
 }
 
-/* ════════════════════════════════════════════════════════════════════════════
-   SHELL
-   ════════════════════════════════════════════════════════════════════════════ */
+// SHELL
 
 function renderShell() {
   return `
@@ -313,9 +305,7 @@ function renderTabButton(tabId, icon, label) {
     </button>`;
 }
 
-/* ════════════════════════════════════════════════════════════════════════════
-   TAB 1 — GENERAL
-   ════════════════════════════════════════════════════════════════════════════ */
+// TAB 1 — GENERAL
 
 function renderInactivityLockSection() {
   if (getCurrentUser()?.role !== 'SUPERADMIN') return '';
@@ -901,9 +891,7 @@ function renderCloudTab() {
   `;
 }
 
-/* ════════════════════════════════════════════════════════════════════════════
-   TAB — DELIVERY & EXTRA CHARGES
-   ════════════════════════════════════════════════════════════════════════════ */
+// TAB — DELIVERY & EXTRA CHARGES
 
 function renderChargesTab() {
   const ws = selectedChargesWorkspace;
@@ -1390,9 +1378,7 @@ function openChargesPresetModal(el, existing) {
   });
 }
 
-/* ════════════════════════════════════════════════════════════════════════════
-   TAB 3 — RECEIPTS
-   ════════════════════════════════════════════════════════════════════════════ */
+// TAB 3 — RECEIPTS
 
 function renderReceiptsTab() {
   const r = settingsStore.getReceipts();
@@ -1501,9 +1487,7 @@ function renderReceiptsTab() {
     </div>`;
 }
 
-/* ════════════════════════════════════════════════════════════════════════════
-   TAB 4 — HARDWARE
-   ════════════════════════════════════════════════════════════════════════════ */
+// TAB 4 — HARDWARE
 
 function renderHardwareTab() {
   const h = settingsStore.getHardware();
@@ -1614,18 +1598,9 @@ function renderHardwareTab() {
     </div>`;
 }
 
-/* ════════════════════════════════════════════════════════════════════════════
-   TAB 5 — CFD / CUSTOMER FACING DISPLAY
-   ════════════════════════════════════════════════════════════════════════════ */
+// TAB 5 — CFD / CUSTOMER FACING DISPLAY
 
-/**
- * One row in the carousel list.
- *
- * The thumbnail is an <img> for pictures and a <video> for clips — the same
- * distinction the display itself makes, so what the operator sees in settings
- * is what customers will see. An <img> pointed at an .mp4 shows a permanently
- * broken frame, which looks like a bug and hides the real content.
- */
+// One row in the carousel list.
 function renderCarouselRow(img, idx) {
   const isVideo = (img.type || settingsStore.inferMediaType(img.url)) === 'video';
   const thumb = isVideo
@@ -1705,13 +1680,7 @@ function workspaceLabel(workspaceId) {
   return ws || 'All workspaces';
 }
 
-/**
- * Upload picked files and append them to the carousel.
- *
- * Kept separate from the DOM wiring so it can be reasoned about (and re-run
- * after a failure) without touching markup: the upload is the part that can go
- * wrong, and it must not be entangled with event registration.
- */
+// Upload picked files and append them to the carousel.
 async function uploadMediaFiles(el, files) {
   const list = Array.from(files || []).filter(Boolean);
   if (list.length === 0) return;
@@ -1740,8 +1709,6 @@ async function uploadMediaFiles(el, files) {
       showToast(`${added.length} file${added.length === 1 ? '' : 's'} added to the carousel`, 'success');
     }
   } catch (err) {
-    // A rejection here is usually "not a picture or video" or "too large";
-    // surface the server's wording rather than a generic failure.
     const reason = err.rejected?.[0]?.reason || err.message || 'upload failed';
     showToast(`Upload failed: ${reason}`, 'error');
     setStatus(`Upload failed: ${reason}`, 'var(--color-error)');
@@ -1874,8 +1841,6 @@ function bindCFDMediaUpload(el) {
     input.value = ''; // allow re-picking the same file
   });
 
-  // A naive implementation has to preventDefault on dragover for the drop event
-  // to fire at all; without it the browser just opens the file.
   ['dragenter', 'dragover'].forEach(evt => {
     zone.addEventListener(evt, (e) => {
       e.preventDefault();
@@ -1899,8 +1864,6 @@ function bindCFDMediaUpload(el) {
     if (files && files.length > 0) uploadMediaFiles(el, files);
   });
 
-  // Loading the library is best-effort: an older backend without the route must
-  // not break the whole settings tab.
   listCFDMedia(currentSettingsWorkspace())
     .then(res => renderMediaLibrary(el, res?.files || []))
     .catch(() => {
@@ -1909,12 +1872,7 @@ function bindCFDMediaUpload(el) {
     });
 }
 
-/**
- * Drag-to-reorder the carousel.
- *
- * The rows already carried draggable="true" but nothing was listening, so the
- * order could not be changed at all even though reorderCarouselImages existed.
- */
+// Drag-to-reorder the carousel.
 function bindCFDCarouselReorder(el) {
   const list = el.querySelector('#cfd-carousel-list');
   if (!list) return;
@@ -1943,8 +1901,6 @@ function bindCFDCarouselReorder(el) {
       const dragged = list.querySelector(`[data-image-id="${draggedId}"]`);
       if (!dragged) return;
 
-      // Insert before or after depending on which half of the row is hovered,
-      // so the item lands where the operator is actually pointing.
       const box = row.getBoundingClientRect();
       const after = (e.clientY - box.top) > box.height / 2;
       row.parentNode.insertBefore(dragged, after ? row.nextSibling : row);
@@ -2313,9 +2269,7 @@ function renderCFDTab() {
     </div>`;
 }
 
-/* ════════════════════════════════════════════════════════════════════════════
-   TAB 6 — DIAGNOSTICS / NETWORK & CACHE
-   ════════════════════════════════════════════════════════════════════════════ */
+// TAB 6 — DIAGNOSTICS / NETWORK & CACHE
 
 function renderDiagnosticsTab() {
   const diag = ws.getDiagnostics();
@@ -2763,9 +2717,7 @@ function formatTimeAgo(timestamp) {
   return `${hours}h ago`;
 }
 
-/* ════════════════════════════════════════════════════════════════════════════
-   REUSABLE FORM COMPONENTS
-   ════════════════════════════════════════════════════════════════════════════ */
+// REUSABLE FORM COMPONENTS
 
 function renderField(label, id, value, type = 'text', placeholder = '', span = '', step = '', min = '', badge = '') {
   const displayValue = value !== undefined && value !== null && value !== '' ? String(value) : '';
@@ -2817,9 +2769,7 @@ function escapeHtml(str) {
   return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-/* ════════════════════════════════════════════════════════════════════════════
-   EVENT BINDINGS
-   ════════════════════════════════════════════════════════════════════════════ */
+// EVENT BINDINGS
 
 function bindShellEvents(el) {
   // Tab switching: instant panel swap without rebuilding the shell
@@ -2918,7 +2868,6 @@ function bindTabEvents(el, tab) {
     lockCustomInput?.addEventListener('input', refreshLockCustom);
   }
 
-  // General tab: Service status mode switcher (ACTIVE / OPEN vs PAUSED / CLOSED)
   const btnServiceOpen = el.querySelector('#btn-service-status-open');
   const btnServicePaused = el.querySelector('#btn-service-status-paused');
   const statusInput = el.querySelector('#settings-service-status');
@@ -3178,7 +3127,6 @@ function bindTabEvents(el, tab) {
   bindCFDMediaUpload(el);
   bindCFDCarouselReorder(el);
 
-  // "Add by link instead" — the fallback for genuinely externally hosted media.
   el.querySelector('#btn-toggle-cfd-url-form')?.addEventListener('click', () => {
     const form = el.querySelector('#cfd-add-image-form');
     if (form) {
@@ -3209,9 +3157,6 @@ function bindTabEvents(el, tab) {
     if (form) form.style.display = 'none';
   });
 
-  // Remove entries. Only a locally uploaded file is deleted from disk too —
-  // a linked image is not ours to delete, and deleting its bytes would be
-  // destroying something that lives on a third-party host.
   el.querySelectorAll('.cfd-remove-image').forEach(btn => {
     btn.addEventListener('click', async () => {
       const id = btn.dataset.imageId;
@@ -3226,8 +3171,6 @@ function bindTabEvents(el, tab) {
         try {
           await deleteCFDMedia(entry.fileName, currentSettingsWorkspace());
         } catch (err) {
-          // The entry is already gone from the carousel, so this is a leftover
-          // file rather than a broken display. Say so without undoing the removal.
           showToast(`Removed from carousel, but the file could not be deleted (${err.message})`, 'error');
         }
       }
@@ -3400,14 +3343,12 @@ function bindTabEvents(el, tab) {
 
   // ── Workspace Printer Routing Events ──────────────────────────────────
 
-  /** Load printers from DB, refresh settingsStore cache, and render the configured printers list */
   async function loadConfiguredPrinters(filter = 'ALL') {
     const list = el.querySelector('#configured-printers-list');
     if (!list) return;
     try {
       const res = await fetch('/api/v1/printers/config', { headers: { Authorization: `Bearer ${getToken()}` } });
       const data = await res.json();
-      // Keep settingsStore's print-pool cache in sync so receipts/tickets use fresh data
       settingsStore._dbPrinters = data.printers || [];
       const printers = (data.printers || []).filter(p => filter === 'ALL' || p.workspace_id === filter);
       if (printers.length === 0) {
@@ -3808,8 +3749,6 @@ function bindTabEvents(el, tab) {
     }
   });
 
-  /** Open Add/Edit printer modal */
-  // Assign Grill Printer button
   el.querySelector('#btn-add-grill-printer')?.addEventListener('click', () => {
     if (currentPrinterFilter !== 'ALL') {
       openAssignGrillModal(currentPrinterFilter);
@@ -4293,8 +4232,6 @@ function collectGeneralFormData(el, targetWorkspace = currentGeneralWorkspace())
     }
   }
 
-  // When editing from "All" Global Overview, propagate changed Address and Phone to workspaces and receipts
-  // so edits made in "All" persist everywhere they are applied instead of being shadowed by defaults.
   if (isAllTarget) {
     const nextAddr = addr !== undefined ? addr.trim() : undefined;
     const nextPhone = globalPhone !== undefined ? globalPhone.trim() : undefined;
@@ -4325,7 +4262,6 @@ function collectGeneralFormData(el, targetWorkspace = currentGeneralWorkspace())
     }
   }
 
-  // Workspace scoped settings: Business Name, Phone, Email, Address, Bank Name, Account Name, Account Number, Business Logo
   if (targetWorkspace && targetWorkspace !== 'ALL') {
     if (bName !== undefined || phone !== undefined || email !== undefined || addr !== undefined || logoUrl !== undefined ||
       bankName !== undefined || accountName !== undefined || accountNumber !== undefined) {
@@ -4347,7 +4283,6 @@ function collectGeneralFormData(el, targetWorkspace = currentGeneralWorkspace())
         } : {})
       });
 
-      // Keep default receipts aligned when RESTAURANT profile phone/address are updated from "All" or primary workspace
       if (targetWorkspace === 'RESTAURANT') {
         const recPatch = {};
         if (addr !== undefined && (settingsStore.state.receipts?.address === '123 Main St, New York, NY 10001' || settingsStore.state.receipts?.address === prevGlobalAddr)) {
@@ -4511,9 +4446,6 @@ function applyToggleChange(id, value) {
 function bindDiagnosticsEvents(el) {
   if (activeTab !== 'diagnostics') return;
 
-  // The panel is rebuilt often. Never leave old ws handlers attached: they
-  // retained stale DOM and made repeated Diagnostics visits progressively
-  // heavier (and risked touching a destroyed WebView renderer).
   if (diagCleanup) {
     diagCleanup();
     diagCleanup = null;
@@ -4707,7 +4639,6 @@ function bindDiagnosticsEvents(el) {
     const workspaceId = typeof getWorkspaceId === 'function' ? getWorkspaceId() : '';
     const wsUpper = (workspaceId || '').toUpperCase().trim();
 
-    // Temporarily disconnect the WebSocket so in-flight updates don't repopulate local state
     let wsClient = null;
     try {
       const { ws } = await import('../ws.js');
@@ -4769,7 +4700,6 @@ function bindDiagnosticsEvents(el) {
       const wsLabel = (!wsUpper || wsUpper === 'ALL') ? 'ALL workspaces' : `${wsUpper} workspace`;
       showToast(`Wiping ${wsLabel} data…`, 'info');
 
-      // Fetch the NDJSON stream directly (bypassing apiFetch to read the raw body stream)
       const token = getToken();
       const response = await fetch('/api/v1/diagnostics/factory-reset', {
         method: 'POST',
@@ -4928,7 +4858,6 @@ function bindDiagnosticsEvents(el) {
                 if (auditLogStore && typeof auditLogStore.clearAll === 'function') auditLogStore.clearAll();
               } catch (_) { }
 
-              // 4. Thoroughly clean all workspace-, shift-, held-order-, and ticket-related keys
               const keysToRemove = [];
               const wsLower = (wsUpper || '').toLowerCase();
               for (let i = 0; i < localStorage.length; i++) {
@@ -4966,7 +4895,6 @@ function bindDiagnosticsEvents(el) {
 
               showToast(data.message, 'success');
 
-              // Reconnect WebSocket before reload so other tabs receive the wipe broadcast
               try {
                 if (wsClient && typeof wsClient.reconnect === 'function') {
                   wsClient.reconnect();
@@ -5157,11 +5085,7 @@ function bindCloudEvents(el) {
   });
 }
 
-/**
- * Load live peer-tunnel status from the server and render it inside the
- * diagnostics tab. Shows whether uj-peer-tunneling.exe is supervised/running
- * and gives staff a copyable access link to the app.
- */
+// Load live peer-tunnel status from the server and render it inside the
 async function loadTunnelStatus(el) {
   const holder = el.querySelector('#diag-tunnel-status');
   if (!holder) return;
@@ -5327,10 +5251,6 @@ async function loadSmartStationStatus(el) {
     }
   };
 
-  // Android APK: the three links are editable here and persisted by the
-  // native bridge. The same Save & Connect / Auto-Detect / Test flow as the
-  // Windows client keeps the two UIs familiar, while route arbitration stays
-  // native (LAN > uj-peer > approved Cloudflare).
   const nativeBridge = window.RMSNativeBridge;
   if (nativeBridge && typeof nativeBridge.getNativeConnectionInfo === 'function') {
     let info = {};
@@ -5397,8 +5317,6 @@ async function loadSmartStationStatus(el) {
       feedback.innerHTML = msg;
     };
 
-    // A native background discovery only refreshes the three saved links; it
-    // deliberately does not switch a healthy active route.
     window.__rmsNativeLinksUpdated = () => {
       if (!el.isConnected || activeTab !== 'diagnostics') return;
       if (autoBtn) autoBtn.disabled = false;
@@ -5701,9 +5619,7 @@ function formatDuration(seconds) {
   return `${h}h ${m % 60}m`;
 }
 
-/**
- * Calculate localStorage and IndexedDB storage metrics.
- */
+// Calculate localStorage and IndexedDB storage metrics.
 function calculateStorageMetrics(el) {
   if (activeTab !== 'diagnostics') return;
   // localStorage size
@@ -5758,9 +5674,7 @@ function formatBytes(bytes) {
   return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
 }
 
-/**
- * Populate async system info fields (User Agent, Service Worker).
- */
+// Populate async system info fields (User Agent, Service Worker).
 function populateSystemInfo(el) {
   if (activeTab !== 'diagnostics') return;
   // User Agent (truncated for readability)
@@ -5813,13 +5727,9 @@ function populateSystemInfo(el) {
   }
 }
 
-/**
- * Detect local IP address using WebRTC trick.
- */
+// Detect local IP address using WebRTC trick.
 function detectLocalIp() {
   if (activeTab !== 'diagnostics') return Promise.resolve('N/A');
-  // Android WebView + WebRTC local-IP probing is unnecessary here and has
-  // caused renderer instability on low-end POS tablets. Use the native bridge.
   if (window.RMSNativeBridge || /Android/i.test(navigator.userAgent || '')) {
     try {
       const info = JSON.parse(window.RMSNativeBridge.getNativeConnectionInfo() || '{}');

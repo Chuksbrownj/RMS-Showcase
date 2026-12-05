@@ -1,8 +1,4 @@
-/**
- * receiptPrinter.js — Shared Receipt Printing Utility
- * Generates formatted receipts for thermal printers and triggers browser print.
- * Non-blocking hidden iframe architecture prevents UI freeze and thread locking.
- */
+// receiptPrinter.js — Shared Receipt Printing Utility
 
 import { settingsStore } from './settingsStore.js';
 import { escpos, printerPool, isWebSerialSupported } from './escpos.js';
@@ -12,12 +8,7 @@ import { getToken } from './auth.js';
 import { staffStore } from './staffStore.js';
 import { tableStore } from './tableStore.js';
 
-/**
- * Resolve every extra charge row and any residual reconciliation gap between
- * Subtotal / VAT / Discount and Total so receipts never hide charges or gaps.
- * @param {Object} orderData
- * @returns {{ chargeRows: Array<{ label: string, amount: number }>, inferredDiscount: number }}
- */
+// Resolve every extra charge row and any residual reconciliation gap between
 export function resolveReceiptExtraCharges(orderData = {}) {
   const subtotal = Number(orderData.subtotal) || 0;
   const tax = Number(orderData.tax) || 0;
@@ -55,7 +46,6 @@ export function resolveReceiptExtraCharges(orderData = {}) {
       chargeRows.push({ label: 'Extra Charges / Fees', cents: explicitExtraCents });
       rawSumCents = explicitExtraCents;
     } else if (rawSumCents > explicitExtraCents + 1) {
-      // Split-bill proportional share: scale itemized charges so their sum matches extraChargesTotal
       const scale = explicitExtraCents / rawSumCents;
       let scaledAccum = 0;
       chargeRows.forEach((r, idx) => {
@@ -95,19 +85,7 @@ export function resolveReceiptExtraCharges(orderData = {}) {
   };
 }
 
-/**
- * Generate and trigger printing of a receipt for a completed order.
- *
- * Routing priority:
- *   1. Workspace-specific printer via printerPool (USB or Network).
- *   2. Legacy ESC/POS singleton (escpos) if already connected and no workspace router is set.
- *   3. Silent backend HTTP print endpoint (xprinter.exe bridge).
- *   4. Non-blocking hidden iframe browser print as final fallback.
- *
- * @param {Object} orderData        — The completed order details
- * @param {string} [workspaceId]    — Override workspace; defaults to getWorkspaceId()
- * @returns {Promise<boolean>} true if receipt was triggered
- */
+// Generate and trigger printing of a receipt for a completed order.
 export async function printReceipt(orderData, workspaceId = null) {
   try {
     if (!orderData) return false;
@@ -144,10 +122,6 @@ export async function printReceipt(orderData, workspaceId = null) {
     const dateStr = now.toLocaleDateString();
     const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
 
-    // fmt: keeps the live currency symbol for HTML preview (shows real ₦ symbol).
-    // printFmt: maps currency prefix to the custom ESC/POS Naira char (ASCII slot 0x24).
-    // Handles BOTH Unicode ₦ (U+20A6) AND the literal text 'NGN' prefix,
-    // because the user's stored currencySymbol may be either form.
     const fmt = (n) => formatCurrency(n);
     const printFmt = (n) => {
       let s = fmt(n);
@@ -164,8 +138,6 @@ export async function printReceipt(orderData, workspaceId = null) {
     const divider = '-'.repeat(W);
     const doubleDivider = '='.repeat(W);
 
-    // Right-justify a currency value against a label in W chars.
-    // Uses printFmt so padding length is always correct (no multi-byte chars).
     const fmtRow = (label, value) => {
       const valStr = printFmt(value);
       const spaces = W - label.length - valStr.length;
@@ -231,11 +203,9 @@ export async function printReceipt(orderData, workspaceId = null) {
 
     // ── Order meta ─────────────────────────────────────────────────────────
     const ordId = String(orderData.orderId || '0000');
-    // Canonical order number — identical to POS, KDS, Pending Bills, Transactions & KOT.
     const displayOrderId = ordId.substring(0, 6).toUpperCase();
     lines.push(`Order:  #${displayOrderId}`);
 
-    // Resolve internal table IDs (tbl-xxxx, tbl_0001, UUID) to the human-readable number.
     const resolveTableLabel = () => {
       if (orderData.orderType === 'WALK_IN') return 'Takeout';
       const raw = orderData.table;
@@ -270,8 +240,6 @@ export async function printReceipt(orderData, workspaceId = null) {
     lines.push(`Date:   ${dateStr}  ${timeStr}`);
     lines.push(divider);
 
-    // ── Items ──────────────────────────────────────────────────────────────
-    // 42-char column layout: NAME(20) + QTY(3) + dynamic spaces + AMT
     const hName = 'ITEM'.padEnd(20);
     const hQty = 'QTY'.padEnd(3);
     const hAmt = 'AMT';
@@ -425,13 +393,8 @@ export async function printReceipt(orderData, workspaceId = null) {
     }
     htmlFooter += `</div>`;
 
-    // ── Barcode (CODE128) ──────────────────────────────────────────────────
-    // ESC/POS GS k m d1..dk NUL  (m=73 = CODE128, must be prefixed with {B)
-    // Only printed when the 'Print Barcode on Receipt' setting is enabled.
     if (receipt.printBarcode !== false) {
       const barcodeValue = String(orderData.orderId || '00000').substring(0, 6).toUpperCase();
-      // GS k <type> <length> <data>
-      // Type 73 = CODE128; data must start with '{B' to select charset B
       const barcodeData = '{B' + barcodeValue;
       // Barcode height: GS h <n>  (n=80 = ~32mm tall)
       const barcodeHeight = String.fromCharCode(0x1D, 0x68, 80);
@@ -451,9 +414,6 @@ export async function printReceipt(orderData, workspaceId = null) {
       lines.push('');
     }
 
-    // ── Trailing feed + ESC/POS partial-cut ───────────────────────────────
-    // 3 x LF advances text past the print head so the last line is visible.
-    // GS V 65 16 (0x1D 0x56 0x41 0x10) = partial cut; use 0x00 for full cut.
     const FEED_AND_CUT = '\n\n\n' + String.fromCharCode(0x1D, 0x56, 0x41, 0x10);
 
     const receiptText = lines.join('\n') + FEED_AND_CUT;
@@ -578,11 +538,7 @@ export async function printReceipt(orderData, workspaceId = null) {
   }
 }
 
-/**
- * Print HTML using a hidden iframe without freezing the UI thread.
- * @param {string} htmlContent
- * @returns {Promise<boolean>}
- */
+// Print HTML using a hidden iframe without freezing the UI thread.
 function printViaHiddenIframe(htmlContent) {
   return new Promise((resolve) => {
     try {
@@ -634,11 +590,7 @@ function printViaHiddenIframe(htmlContent) {
   });
 }
 
-/**
- * Send receipt text to the Go backend for silent USB/TCP printing.
- * Passes workspace_id so the backend routes to the correct workspace printer.
- * Returns true if the backend successfully printed, false otherwise.
- */
+// Send receipt text to the Go backend for silent USB/TCP printing.
 async function printViaBackend(receiptText, workspaceId = '', orderData = {}) {
   const token = getToken();
   if (!token) return false;
@@ -721,10 +673,7 @@ function escapeReceiptHtml(str) {
     .replace(/&lt;\/span&gt;/g, '</span>');
 }
 
-/**
- * Print Official End-of-Day Z-Report
- * @param {Object} zReport
- */
+// Print Official End-of-Day Z-Report
 export async function printZReport(zReport) {
   if (!zReport) return false;
   const global = settingsStore.getGlobal();
@@ -899,10 +848,7 @@ export async function printZReport(zReport) {
   return false; // Silent printing only, fallback disabled
 }
 
-/**
- * Print Mid-Shift X-Report
- * @param {Object} xReport
- */
+// Print Mid-Shift X-Report
 export async function printXReport(xReport) {
   if (!xReport) return false;
   const global = settingsStore.getGlobal();

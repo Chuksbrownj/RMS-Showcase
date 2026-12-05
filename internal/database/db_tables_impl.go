@@ -79,7 +79,6 @@ func (s *sqliteDB) GetTable(tableID string) (*models.Table, error) {
 }
 
 // UpdateTableStatus performs a direct, unconditional update to a table's status.
-// Table status is now a manual staff-controlled state and is never auto-computed.
 func (s *sqliteDB) UpdateTableStatus(tableID, status string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

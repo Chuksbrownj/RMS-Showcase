@@ -18,8 +18,6 @@ import (
 var errSpoolEntryGone = errors.New("print spool entry no longer exists")
 
 // spooledPrintJob is a print job that survived a client restart. It is a
-// hardware-delivery queue only: the server remains the source of truth for
-// orders, payments, and business state.
 type spooledPrintJob struct {
 	JobID         string `json:"job_id"`
 	PrinterName   string `json:"printer_name"`
@@ -69,8 +67,6 @@ func (s *printSpool) Enqueue(job spooledPrintJob) error {
 	if job.CreatedAt == 0 {
 		job.CreatedAt = now
 	}
-	// Give the synchronous print attempt time to finish before the background
-	// retry loop can pick the same job up. A crash still leaves it durable.
 	job.NextAttemptAt = now + 60
 	job.UpdatedAt = now
 
@@ -151,7 +147,6 @@ func (s *printSpool) Remove(jobID string) error {
 }
 
 // Execute serializes printer access so the synchronous attempt and the
-// background retry loop can never print the same job at the same time.
 func (s *printSpool) Execute(job spooledPrintJob, execute func(spooledPrintJob) error) error {
 	s.execMu.Lock()
 	defer s.execMu.Unlock()
@@ -159,8 +154,6 @@ func (s *printSpool) Execute(job spooledPrintJob, execute func(spooledPrintJob) 
 }
 
 // ExecuteIfPresent is the background-retry variant: after waiting for the
-// print lock it re-checks that the entry still exists, because a synchronous
-// attempt may have completed and removed it while the retry was waiting.
 func (s *printSpool) ExecuteIfPresent(job spooledPrintJob, execute func(spooledPrintJob) error) error {
 	s.execMu.Lock()
 	defer s.execMu.Unlock()
@@ -174,7 +167,6 @@ func (s *printSpool) ExecuteIfPresent(job spooledPrintJob, execute func(spooledP
 }
 
 // Fail records a failed attempt with exponential backoff. The payload stays on
-// disk until a printer accepts it, so a power cut or crash cannot lose a bill.
 func (s *printSpool) Fail(jobID string, printErr error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -241,7 +233,6 @@ func (s *printSpool) listLocked() ([]spooledPrintJob, error) {
 }
 
 // Depth reports pending spool entries without exposing payloads (safe for
-// diagnostics/support bundles).
 func (s *printSpool) Depth() int {
 	jobs, err := s.List()
 	if err != nil {
@@ -251,7 +242,6 @@ func (s *printSpool) Depth() int {
 }
 
 // Run retries due jobs in the background. A successful retry removes the file;
-// a failed one stays queued with a longer backoff.
 func (s *printSpool) Run(stop <-chan struct{}, execute func(spooledPrintJob) error) {
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()

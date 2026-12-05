@@ -32,7 +32,6 @@ type xprinterPrintRequest struct {
 
 // Status returns the current xprinter.exe configuration reachable by the server.
 func (h *XprinterHandler) Status(c *fiber.Ctx) error {
-	// Use a fixed default name since xprinter.exe targets are now DB-configured
 	name := "XP-80T"
 
 	return c.JSON(fiber.Map{

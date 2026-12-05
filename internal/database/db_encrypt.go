@@ -24,14 +24,11 @@ const (
 )
 
 // deriveKey produces a 32-byte AES key from a passphrase and salt using
-// PBKDF2-SHA256.  This matches the strength of the former SQLCipher path.
 func deriveKey(passphrase string, salt []byte) []byte {
 	return pbkdf2.Key([]byte(passphrase), salt, pbkdf2Iterations, pbkdf2KeyLen, sha256.New)
 }
 
 // encryptFile encrypts srcPath → dstPath using AES-256-GCM with a random salt
-// prepended as the first 16 bytes, followed by the 12-byte nonce, then ciphertext.
-// The file layout is:  <salt 16B> <nonce 12B> <ciphertext+tag>
 func encryptFile(srcPath, dstPath string, passphrase string) error {
 	plaintext, err := os.ReadFile(srcPath)
 	if err != nil {
@@ -133,16 +130,12 @@ func isEncryptedFile(path string) bool {
 }
 
 // prepareDatabase decrypts the database file in-place before opening, if needed.
-// Returns a cleanup function that re-encrypts the file after close, and the
-// actual path that SQLite should open.
 func prepareDatabase(dbPath, passphrase string) (openPath string, cleanup func(), err error) {
 	if passphrase == "" {
 		// No encryption configured — use the file as-is.
 		return dbPath, func() {}, nil
 	}
 
-	// If the file doesn't exist yet, SQLite will create it plaintext.
-	// We'll encrypt it on Close.
 	if _, statErr := os.Stat(dbPath); os.IsNotExist(statErr) {
 		return dbPath, func() {
 			// Encrypt after SQLite creates the file

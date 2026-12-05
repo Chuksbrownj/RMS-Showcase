@@ -21,21 +21,12 @@ func NewService(db database.DB) *Service {
 }
 
 // ErrAlreadyClockedIn signals the staff member already has an open shift.
-//
-// This is the normal case for a re-login (inactivity lock, screen wake, workspace
-// switch). Callers MUST treat it as a "session resume": no new shift row, no change
-// to the original clock_in_time, and no recomputation of lateness.
 var ErrAlreadyClockedIn = errors.New("ALREADY_CLOCKED_IN")
 
 // ErrNotClockedIn signals there is no open shift to close.
 var ErrNotClockedIn = errors.New("NOT_CLOCKED_IN")
 
 // ErrOutsideShiftWindow signals the staff member has no shift scheduled right now,
-// or their scheduled shift is outside the clock-in window (which opens
-// ClockInGraceMinutes before the start and closes at the end of the shift).
-//
-// It carries the resolved window so the handler can show the staff member exactly
-// when they are allowed in instead of a generic refusal.
 type ErrOutsideShiftWindow struct {
 	Window *models.ShiftWindow
 }
@@ -48,16 +39,7 @@ func (e ErrOutsideShiftWindow) Error() string {
 }
 
 // ClockIn records a shift for a user, or reports the existing open one.
-//
-// meta carries the lateness computed by the client on the genuine first
-// clock-in. It is written once, here, and never recomputed: a resume returns the
-// existing shift untouched. Persisting it is what lets the Salary & Lateness tab
-// show the same figure to the staff member, to a superadmin on another device,
-// and after a restart.
 func (s *Service) ClockIn(userID string, meta models.ClockInMeta) (*models.Shift, error) {
-	// Idempotency: an open shift already exists → this is a session resume, not a
-	// fresh clock-in. Return the EXISTING shift untouched so clock_in_time and any
-	// lateness computed on that first clock-in are preserved for the whole day.
 	activeShift, err := s.db.GetActiveShift(userID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to check active shift: %w", err)
@@ -154,7 +136,6 @@ func (s *Service) ClockIn(userID string, meta models.ClockInMeta) (*models.Shift
 }
 
 // ForceClockOut closes an active shift without blocking on Z-Report enforcement,
-// used when Superadmin administratively kicks or closes a staff member's shift.
 func (s *Service) ForceClockOut(userID string) (*models.Shift, error) {
 	activeShift, err := s.db.GetActiveShift(userID)
 	if err != nil {
@@ -174,9 +155,6 @@ func (s *Service) ForceClockOut(userID string) (*models.Shift, error) {
 }
 
 // ClockOut closes the staff member's open shift.
-//
-// This is the only thing that makes a shift non-active. Until it runs, later logins
-// are session resumes and the original clock-in time / lateness remain authoritative.
 func (s *Service) ClockOut(userID string) (*models.Shift, error) {
 	activeShift, err := s.db.GetActiveShift(userID)
 	if err != nil {
@@ -233,8 +211,6 @@ func (s *Service) ResumeShiftToday(userID string) error {
 }
 
 // StartAutoClockoutWorker starts a background worker that checks open shifts periodically.
-// If a staff member's shift ended >= 20 minutes ago and they haven't clocked out,
-// it automatically closes the shift and notifies the clients to kick the staff to login.
 func (s *Service) StartAutoClockoutWorker(hub *wshub.Hub) {
 	ticker := time.NewTicker(20 * time.Second)
 	go func() {
@@ -245,9 +221,6 @@ func (s *Service) StartAutoClockoutWorker(hub *wshub.Hub) {
 }
 
 // staffDirectory builds a staff ID → record lookup once per pass so alerts and
-// toasts can name the employee instead of leaking a raw emp_###### identifier,
-// and can carry the employee's workspace so a Bar & Grill clock-in never shows
-// up in the Restaurant notification bell.
 func (s *Service) staffDirectory() map[string]models.StaffEmployee {
 	dir := map[string]models.StaffEmployee{}
 	staff, err := s.db.ListStaff()
@@ -272,14 +245,11 @@ func (s *Service) staffNames() map[string]string {
 }
 
 // staffWorkspace resolves the workspace a staff member belongs to, so the
-// alerts about them are only delivered inside that workspace. Unknown staff
-// members resolve to "" (venue-wide) rather than guessing a workspace.
 func (s *Service) staffWorkspace(staffID string) string {
 	return strings.ToUpper(strings.TrimSpace(s.staffDirectory()[staffID].WorkspaceID))
 }
 
 // staffName resolves a single staff member's display name, falling back to the
-// raw ID only when the record genuinely cannot be found.
 func (s *Service) staffName(staffID string) string {
 	if name := s.staffNames()[staffID]; name != "" {
 		return name
@@ -288,32 +258,26 @@ func (s *Service) staffName(staffID string) string {
 }
 
 // shiftDateLabel renders the calendar day a shift ended on, so the toast says
-// which day's shift is in question rather than only the wall-clock time.
 func shiftDateLabel(endDate time.Time) string {
 	return endDate.Format("02 Jan 2006")
 }
 
 // shiftEndedReminderMessage is the management toast shown when a cash handler
-// still owes a Z-Report past their shift end. It names the employee and the
-// shift's date instead of echoing a raw emp_###### identifier.
 func shiftEndedReminderMessage(name, endTime string, endDate time.Time) string {
 	return fmt.Sprintf("Reminder: Staff member %s shift ended at %s on %s (>20m ago). Please submit Z-Report!", name, endTime, shiftDateLabel(endDate))
 }
 
 // shiftAutoClockoutMessage is the management toast shown after the grace period
-// expired and the staff member was clocked out automatically.
 func shiftAutoClockoutMessage(name, endTime string, endDate time.Time) string {
 	return fmt.Sprintf("Staff member %s was automatically clocked out after shift ended at %s on %s.", name, endTime, shiftDateLabel(endDate))
 }
 
 // shiftEndedForceLogoutMessage is the toast pushed to the staff member's own
-// terminal when their session is ended after the grace period.
 func shiftEndedForceLogoutMessage(endTime string, endDate time.Time) string {
 	return fmt.Sprintf("Your shift ended at %s on %s and the 20-minute grace period has passed. You have been clocked out.", endTime, shiftDateLabel(endDate))
 }
 
 // staffClockInMessage is the management toast for a clock-in, naming the
-// employee rather than echoing their emp_###### identifier.
 func staffClockInMessage(name string, isLate bool, latenessMins int) string {
 	if isLate {
 		return fmt.Sprintf("Staff member %s clocked in %d min late", name, latenessMins)
@@ -340,7 +304,6 @@ func (s *Service) CheckAndAutoClockOut(hub *wshub.Hub) {
 		schedEnd := strings.TrimSpace(shift.ScheduledEnd)
 		schedStart := strings.TrimSpace(shift.ScheduledStart)
 
-		// If scheduled_end is missing from shift record, try to resolve from roster window
 		if schedEnd == "" {
 			win, err := s.db.GetStaffShiftWindow(shift.StaffID, shift.ClockInTime)
 			if err == nil && win != nil && win.EndTime != "" {
@@ -379,8 +342,6 @@ func (s *Service) CheckAndAutoClockOut(hub *wshub.Hub) {
 			continue
 		}
 
-		// Staff shift ended >= 20 minutes ago!
-		// Check if blocked by Z-Report for cash managers
 		if zErr := s.db.CanCashManagerClockOut(shift.StaffID); zErr != nil {
 			go s.db.RecordAuditLog(shift.StaffID, staffName, staffWS, "AUTO_CLOCKOUT_BLOCKED",
 				fmt.Sprintf(`{"module":"Staff [Attendance]","target_entity":"Staff: %s","context":"Auto-clockout blocked: cash manager owes Z-Report"}`, staffName), "WARNING")

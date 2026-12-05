@@ -10,14 +10,6 @@ import (
 )
 
 // A guest who orders two pints and then asks for two more is describing one
-// running tab.
-//
-// What happened instead: a second order was created, so the same table carried
-// two bills and two different order numbers. "What's my order id?" then had two
-// correct-looking answers, and staff had to guess which bill to settle.
-//
-// The rule these tests pin down: extend the unpaid order already open on that
-// table; otherwise start a new one.
 
 func newAppendTestDB(t *testing.T) database.DB {
 	t.Helper()
@@ -50,7 +42,6 @@ func newAppendHandler(db database.DB) *Handler {
 }
 
 // The core case: a second order on the same table, unpaid, must be found so the
-// new items land on it instead of starting a fresh bill.
 func TestOpenOrderIsFoundForAnUnpaidTable(t *testing.T) {
 	db := newAppendTestDB(t)
 	seedOrder(t, db, "AAAAAA", "tbl_02", string(models.WorkspaceBarGrill))
@@ -65,9 +56,6 @@ func TestOpenOrderIsFoundForAnUnpaidTable(t *testing.T) {
 }
 
 // seedSettlement marks an order as paid, the way the POS does when staff settle
-// the bill. Every column the transactions table insists on is supplied, because
-// a partial insert fails the NOT NULL constraints and the test would then pass
-// for the wrong reason — no payment row, so nothing looked settled.
 func seedSettlement(t *testing.T, db database.DB, txID, orderID string) {
 	t.Helper()
 	if _, err := db.RawDB().Exec(`
@@ -82,7 +70,6 @@ func seedSettlement(t *testing.T, db database.DB, txID, orderID string) {
 }
 
 // A settled bill is a finished visit. Extending it would change a bill the
-// customer has already handed money for, so the next drink is a new round.
 func TestSettledOrderIsNotExtended(t *testing.T) {
 	db := newAppendTestDB(t)
 	seedOrder(t, db, "AAAAAA", "tbl_02", string(models.WorkspaceBarGrill))
@@ -94,7 +81,6 @@ func TestSettledOrderIsNotExtended(t *testing.T) {
 }
 
 // Nobody paid for a cancelled order, but it is still dead — extending it would
-// resurrect a voided bill onto the floor.
 func TestCancelledOrderIsNotExtended(t *testing.T) {
 	db := newAppendTestDB(t)
 	seedOrder(t, db, "AAAAAA", "tbl_02", string(models.WorkspaceBarGrill))
@@ -106,7 +92,6 @@ func TestCancelledOrderIsNotExtended(t *testing.T) {
 }
 
 // A settled order is skipped over, and an older unpaid one underneath it is used.
-// Two orders on a table happen; the bill still belongs to the one nobody paid.
 func TestUnpaidOrderIsUsedWhenANewerOneIsSettled(t *testing.T) {
 	db := newAppendTestDB(t)
 	seedOrder(t, db, "OLDPRE", "tbl_02", string(models.WorkspaceBarGrill))
@@ -123,7 +108,6 @@ func TestUnpaidOrderIsUsedWhenANewerOneIsSettled(t *testing.T) {
 }
 
 // Different tables are different bills. Merging them would give one guest
-// another's food.
 func TestOtherTablesAreNeverMerged(t *testing.T) {
 	db := newAppendTestDB(t)
 	seedOrder(t, db, "AAAAAA", "tbl_02", string(models.WorkspaceBarGrill))
@@ -134,7 +118,6 @@ func TestOtherTablesAreNeverMerged(t *testing.T) {
 }
 
 // The two sides of the house bill separately, even where table numbering happens
-// to overlap.
 func TestWorkspacesAreNeverMerged(t *testing.T) {
 	db := newAppendTestDB(t)
 	seedOrder(t, db, "AAAAAA", "tbl_02", string(models.WorkspaceBarGrill))
@@ -155,7 +138,6 @@ func TestTableLessOrderNeverMerges(t *testing.T) {
 }
 
 // A table with nothing open on it must return nothing, so a genuinely new visit
-// starts a new bill.
 func TestEmptyTableStartsANewBill(t *testing.T) {
 	db := newAppendTestDB(t)
 

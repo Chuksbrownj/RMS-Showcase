@@ -12,19 +12,13 @@ import (
 )
 
 // A read receipt tells a guest their message was seen. Getting it wrong in the
-// permissive direction claims a person read something they did not; getting it
-// wrong in the strict direction leaves a paying customer staring at grey ticks
-// while the restaurant believes it has their order. Both are pinned here.
 
 type stubBridge struct {
 	calls []map[string]string
-	// status, when non-zero, is returned instead of 200 so a refusal can be
-	// exercised.
 	status int
 }
 
 // useStubBridge points the handler at a stand-in bridge for the duration of a
-// test and returns it for inspection.
 func useStubBridge(t *testing.T, status int) *stubBridge {
 	t.Helper()
 	stub := &stubBridge{status: status}
@@ -114,7 +108,6 @@ func TestMarkReadSendsTheNewestGuestMessage(t *testing.T) {
 }
 
 // The receipt is for the newest *guest* message. Our own replies are the wrong
-// key: ticking one marks nothing on the guest's phone.
 func TestMarkReadUsesTheNewestGuestMessage(t *testing.T) {
 	app, db, stub := newReadTestApp(t, http.StatusOK)
 	const p = "2348001110002"
@@ -134,7 +127,6 @@ func TestMarkReadUsesTheNewestGuestMessage(t *testing.T) {
 }
 
 // A conversation holding only our own messages has nothing to acknowledge, and
-// must not reach for the bridge at all.
 func TestMarkReadWithNothingFromTheGuest(t *testing.T) {
 	app, db, stub := newReadTestApp(t, http.StatusOK)
 	const p = "2348001110003"
@@ -153,7 +145,6 @@ func TestMarkReadWithNothingFromTheGuest(t *testing.T) {
 }
 
 // A number nobody has written to is not an error, it is a conversation that
-// does not exist.
 func TestMarkReadOnAnUnknownConversation(t *testing.T) {
 	app, _, stub := newReadTestApp(t, http.StatusOK)
 	code, marked := postRead(t, app, "2348001119999")
@@ -166,7 +157,6 @@ func TestMarkReadOnAnUnknownConversation(t *testing.T) {
 }
 
 // The "@lid" form newer WhatsApp uses is the chat key, not the phone number, so
-// the receipt has to go out against it or it reaches nobody.
 func TestMarkReadUsesTheStoredJID(t *testing.T) {
 	app, db, stub := newReadTestApp(t, http.StatusOK)
 	const p = "2348001110004"
@@ -188,8 +178,6 @@ func TestMarkReadUsesTheStoredJID(t *testing.T) {
 }
 
 // A conversation created by an outgoing message before any inbound one arrived
-// can carry a bare number instead of a JID. A receipt addressed to a bare
-// number reaches no chat, so it has to be rebuilt rather than trusted.
 func TestMarkReadRebuildsABareStoredJID(t *testing.T) {
 	app, db, stub := newReadTestApp(t, http.StatusOK)
 	const p = "2348001110006"
@@ -210,7 +198,6 @@ func TestMarkReadRebuildsABareStoredJID(t *testing.T) {
 }
 
 // If the bridge refuses, staff must be told the receipt did not go out rather
-// than shown a cheerful success while the guest still sees grey ticks.
 func TestMarkReadReportsABridgeRefusal(t *testing.T) {
 	app, db, _ := newReadTestApp(t, http.StatusInternalServerError)
 	const p = "2348001110005"

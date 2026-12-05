@@ -677,7 +677,6 @@ func (s *Service) ingestRemoteOrder(remote RemoteOrder) (bool, error) {
 		return false, err
 	}
 
-	// Best-effort stamp rmsOrderId back to Cravey without marking payment verified yet.
 	cfg := loadConfigFromDB(s.db)
 	if cfg.Enabled && cfg.APIURL != "" {
 		go func(cid, rid string) {
@@ -692,7 +691,6 @@ func (s *Service) ingestRemoteOrder(remote RemoteOrder) (bool, error) {
 		}(remote.ID, rmsOrderID)
 	}
 
-	// Notify live POS terminals immediately (always Bell-type "order" for WS delivery).
 	notif := models.Notification{
 		ID:            uuid.NewString(),
 		Type:          "order",
@@ -862,7 +860,6 @@ func (s *Service) ConfirmPayment(ctx context.Context, idOrRMSID, paymentMethod, 
 		}
 	}
 
-	// Deduct inventory once payment is verified (best-effort if stock count drifted slightly).
 	if !order.InventoryDeducted && len(order.Items) > 0 {
 		deductions := make([]database.StockDeduction, 0, len(order.Items))
 		for _, it := range order.Items {

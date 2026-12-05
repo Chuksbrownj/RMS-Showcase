@@ -1,13 +1,8 @@
-/**
- * frontend/js/utils/storage.js
- * Centralized, safe, auto-pruning wrapper for localStorage.
- */
+// frontend/js/utils/storage.js
 
 const memoryStorageFallback = new Map();
 
-/**
- * Parses JSON safely. Returns null if invalid.
- */
+// Parses JSON safely. Returns null if invalid.
 function parseSafe(val) {
   try {
     return JSON.parse(val);
@@ -16,10 +11,7 @@ function parseSafe(val) {
   }
 }
 
-/**
- * Trims an array if it's larger than maxLen.
- * If a filterFn is provided, it only prunes elements that match the filter (e.g. completed, settled).
- */
+// Trims an array if it's larger than maxLen.
 function pruneArray(val, maxLen, pruneConditionFn = null) {
   const arr = parseSafe(val);
   if (!Array.isArray(arr) || arr.length <= maxLen) return val;
@@ -51,10 +43,7 @@ function pruneArray(val, maxLen, pruneConditionFn = null) {
   return JSON.stringify(finalArr);
 }
 
-/**
- * Auto-caps unbounded arrays and store state objects before writing to localStorage.
- * Full historical records remain persisted in the backend SQLite database.
- */
+// Auto-caps unbounded arrays and store state objects before writing to localStorage.
 function pruneTransactionsPayload(value, maxLen) {
   const parsed = parseSafe(value);
   if (!parsed) return value;

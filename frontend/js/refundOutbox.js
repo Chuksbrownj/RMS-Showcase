@@ -1,11 +1,4 @@
-/**
- * refundOutbox.js — durable, manager-authorized refund outbox.
- *
- * Only manager/admin sessions may queue a refund while offline. The manager
- * PIN is deliberately NOT persisted: the JWT role is the authorization on
- * replay. A queued refund is retried with the same Idempotency-Key until the
- * server confirms it, so a lost response can never refund an item twice.
- */
+// refundOutbox.js — durable, manager-authorized refund outbox.
 import { refundTransaction } from './api.js';
 import { getToken, hasRole } from './auth.js';
 import { safeGetStorage, safeSetStorage } from './utils/storage.js';
@@ -60,10 +53,7 @@ export function refundQueueDepth() {
   return readQueue().length;
 }
 
-/**
- * Clear queued refunds. Wipes all entries when workspaceId is 'ALL' or empty.
- * Otherwise removes only entries that match the given workspace_id.
- */
+// Clear queued refunds. Wipes all entries when workspaceId is 'ALL' or empty.
 export function clearRefundQueue(workspaceId) {
   const wsUpper = workspaceId ? workspaceId.toUpperCase().trim() : 'ALL';
   if (!wsUpper || wsUpper === 'ALL' || wsUpper === 'GLOBAL') {
@@ -90,8 +80,6 @@ export async function flushRefundQueue() {
 
     for (const entry of queue) {
       if (!canQueueRefundOffline()) {
-        // A different, non-manager user is logged in. Keep the entry for the
-        // next manager session rather than dropping a financial request.
         remaining.push(entry);
         continue;
       }

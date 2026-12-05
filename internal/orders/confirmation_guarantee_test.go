@@ -8,15 +8,6 @@ import (
 )
 
 // The guest is owed three things once their order is in, and all three have to
-// be in the message the assistant sends:
-//
-//  1. the order number, so they can quote it,
-//  2. assurance the order was actually placed and is being worked on,
-//  3. assurance that a person on site is dealing with it.
-//
-// Losing (2) leaves a guest who thinks nothing happened. Losing (3) leaves one
-// who assumes a chatbot is cooking. Each is asserted separately so a future
-// edit cannot quietly trade one away for another.
 func TestConfirmationGivesNumberPlacementAndOnsiteAssurance(t *testing.T) {
 	order := &models.MasterOrder{
 		OrderID:     "YOEZJM",
@@ -89,7 +80,6 @@ func TestConfirmationGivesNumberPlacementAndOnsiteAssurance(t *testing.T) {
 }
 
 // These guarantees must hold for every shape an order can take, not just the
-// happy one.
 func TestConfirmationGivesNumberAndAssuranceForEveryOrderShape(t *testing.T) {
 	shapes := map[string]*models.MasterOrder{
 		"dine-in at the bar": {

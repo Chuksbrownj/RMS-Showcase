@@ -1,16 +1,8 @@
-/**
- * utils/dashboardMetrics.js — Dynamic Financial & Operational Dashboard Aggregator
- * Computes live 30-day Revenue vs Expenses metrics, dynamic Y-axis scales in active currency,
- * and generates smooth SVG chart paths for the Superadmin / Managerial Dashboard.
- */
+// utils/dashboardMetrics.js — Dynamic Financial & Operational Dashboard Aggregator
 
 import { getActiveCurrencySymbol } from './formatCurrency.js';
 
-/**
- * Returns English ordinal suffix for day of month (e.g. 1 -> "1st", 8 -> "8th", 22 -> "22nd").
- * @param {number} day 
- * @returns {string}
- */
+// Returns English ordinal suffix for day of month (e.g. 1 -> "1st", 8 -> "8th", 22 -> "22nd").
 export function getOrdinalSuffix(day) {
   if (day > 3 && day < 21) return 'th';
   switch (day % 10) {
@@ -21,11 +13,7 @@ export function getOrdinalSuffix(day) {
   }
 }
 
-/**
- * Format compact currency for chart axis labels (e.g., ₦50k, ₦25k, ₦0).
- * @param {number} amount 
- * @returns {string}
- */
+// Format compact currency for chart axis labels (e.g., ₦50k, ₦25k, ₦0).
 export function formatCompactCurrency(amount) {
   const symbol = getActiveCurrencySymbol() || '$';
   const num = Number(amount) || 0;
@@ -40,11 +28,7 @@ export function formatCompactCurrency(amount) {
   return `${symbol}${Math.round(num)}`;
 }
 
-/**
- * Formats a Date object or timestamp into local YYYY-MM-DD string without UTC shift.
- * @param {Date|number|string} date 
- * @returns {string} e.g. "2026-08-28"
- */
+// Formats a Date object or timestamp into local YYYY-MM-DD string without UTC shift.
 export function toISODateKey(date) {
   if (!date) return '';
   const d = new Date(date);
@@ -55,17 +39,7 @@ export function toISODateKey(date) {
   return `${year}-${month}-${day}`;
 }
 
-/**
- * Aggregates daily Revenue vs Expenses over the specified days window (default 30 days).
- * 
- * @param {Array} orders - Transactions from transactionStore
- * @param {Array} inventoryItems - Stock items from inventoryStore
- * @param {Array} shifts - Scheduled shifts from staffStore
- * @param {Array} employees - Employee profiles from staffStore
- * @param {number} daysCount - Days window (default: 30)
- * @param {Date|null} endDate - End date of the window (default: today)
- * @returns {Array<{ rawDate: string, dateLabel: string, dayNum: number, revenue: number, expenses: number }>}
- */
+// Aggregates daily Revenue vs Expenses over the specified days window (default 30 days).
 export function calculateRevenueExpenseMetrics(orders = [], inventoryItems = [], shifts = [], employees = [], daysCount = 30, endDate = null) {
   const dailyMap = new Map();
   const now = endDate ? new Date(endDate) : new Date();
@@ -156,11 +130,7 @@ export function calculateRevenueExpenseMetrics(orders = [], inventoryItems = [],
   return Array.from(dailyMap.values());
 }
 
-/**
- * Builds smooth cubic Bezier SVG path data from array of 2D points.
- * @param {Array<{x: number, y: number}>} points 
- * @returns {string} SVG Path 'd' attribute
- */
+// Builds smooth cubic Bezier SVG path data from array of 2D points.
 function buildSmoothBezierPath(points) {
   if (!points || points.length === 0) return '';
   if (points.length === 1) return `M ${points[0].x},${points[0].y}`;
@@ -184,12 +154,7 @@ function buildSmoothBezierPath(points) {
   return path;
 }
 
-/**
- * Generates dynamic SVG chart data, SVG strings, and Y/X-axis ticks for Revenue vs Expenses.
- * 
- * @param {Array} metrics - Aggregated daily financial metrics
- * @returns {Object} Chart rendering elements
- */
+// Generates dynamic SVG chart data, SVG strings, and Y/X-axis ticks for Revenue vs Expenses.
 export function generateRevenueExpenseChartSVG(metrics = []) {
   if (!metrics || metrics.length === 0) {
     return {
@@ -239,8 +204,6 @@ export function generateRevenueExpenseChartSVG(metrics = []) {
       ]
     : [metrics[0]?.dateLabel || 'Today', '', '', '', ''];
 
-  // Coordinate mapping: viewBox 0 0 100 100
-  // X: 2 to 98, Y: 10 (top) to 92 (baseline)
   const xMin = 2, xMax = 98;
   const yTop = 10, yBottom = 92;
   const ySpan = yBottom - yTop;
@@ -251,7 +214,6 @@ export function generateRevenueExpenseChartSVG(metrics = []) {
   let peakIndex = 0;
 
   metrics.forEach((m, idx) => {
-    // Guard: when there is only one data point, place it at the horizontal center
     const x = metrics.length > 1
       ? xMin + (idx / (metrics.length - 1)) * (xMax - xMin)
       : (xMin + xMax) / 2;

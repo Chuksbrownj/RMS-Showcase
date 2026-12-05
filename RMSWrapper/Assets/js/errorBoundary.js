@@ -1,12 +1,6 @@
-/**
- * errorBoundary.js — Global Error Boundary & Crash Recovery System
- * Catches unhandled exceptions, hydration failures, and rendering errors.
- * Provides a fallback UI with "Clear App Cache & Reload" to escape corrupted state loops.
- */
+// errorBoundary.js — Global Error Boundary & Crash Recovery System
 
-/**
- * Completely clear local & session cache and hard reload the application.
- */
+// Completely clear local & session cache and hard reload the application.
 export async function clearAppCacheAndReload() {
   try {
     localStorage.clear();
@@ -41,11 +35,7 @@ export async function clearAppCacheAndReload() {
   window.location.href = window.location.origin + window.location.pathname + '?fresh=' + Date.now() + window.location.hash;
 }
 
-/**
- * Render the full-page Emergency Crash Recovery UI.
- * @param {Error|string} error 
- * @param {string} [contextInfo]
- */
+// Render the full-page Emergency Crash Recovery UI.
 export function renderGlobalCrashUI(error, contextInfo = 'Application') {
   console.error(`[GlobalErrorBoundary] Fatal crash caught in ${contextInfo}:`, error);
 
@@ -109,12 +99,7 @@ export function renderGlobalCrashUI(error, contextInfo = 'Application') {
   document.getElementById('btn-crash-reload')?.addEventListener('click', () => window.location.reload());
 }
 
-/**
- * Render a localized screen crash fallback card inside a screen element.
- * @param {HTMLElement} screenEl 
- * @param {string} screenName 
- * @param {Error} error 
- */
+// Render a localized screen crash fallback card inside a screen element.
 export function renderScreenCrashFallback(screenEl, screenName, error) {
   if (!screenEl) {
     renderGlobalCrashUI(error, screenName);
@@ -177,21 +162,17 @@ function isOperationalError(err) {
   );
 }
 
-/**
- * Initialize global window-level unhandled exception and rejection handlers.
- */
+// Initialize global window-level unhandled exception and rejection handlers.
 export function setupGlobalErrorBoundary() {
   if (typeof window === 'undefined') return;
   window.clearAppCacheAndReload = clearAppCacheAndReload;
 
   window.addEventListener('error', (event) => {
-    // Avoid triggering crash overlay for non-critical resource loading errors (like images)
     if (event.target && event.target.tagName && event.target.tagName !== 'SCRIPT') return;
     if (isOperationalError(event.error || event.message)) {
       console.warn('[GlobalErrorBoundary] Suppressed operational error:', event.error || event.message);
       return;
     }
-    // Once the application has booted, never replace the live POS UI with a fatal crash overlay for runtime event errors
     if (window.__RMS_APP_BOOTED) {
       console.warn('[GlobalErrorBoundary] Non-fatal runtime error suppressed:', event.error || event.message);
       return;
@@ -206,7 +187,6 @@ export function setupGlobalErrorBoundary() {
       console.warn('[GlobalErrorBoundary] Suppressed operational rejection:', event.reason);
       return;
     }
-    // Once app is booted, never block active POS interface for background promise rejections
     if (window.__RMS_APP_BOOTED) {
       console.warn('[GlobalErrorBoundary] Background Promise Rejection:', event.reason);
       return;

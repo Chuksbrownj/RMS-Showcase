@@ -1,11 +1,4 @@
-/**
- * auth.js — JWT storage, decoding, role guard, and session helpers.
- *
- * Roles (from backend models/user.go):
- *   SUPERADMIN | MANAGER | WAITER | CHEF_BARTENDER
- *
- * Token is stored in sessionStorage (cleared on tab close).
- */
+// auth.js — JWT storage, decoding, role guard, and session helpers.
 
 import { staffStore } from './staffStore.js';
 import { BASE_URL, apiOrigin } from './api.js';
@@ -238,15 +231,7 @@ export function defaultScreenForRole(role) {
 
 /* ── Login ─────────────────────────────────────────────────────────────── */
 
-/**
- * Authenticates user via PIN. Validates with backend auth API or local staffStore fallback.
- * Returns a verified session token and role.
- *
- * @param {string} username
- * @param {string} pin
- * @param {string} [workspaceId] - Optional: request a specific workspace scope (for workspace switching)
- * @returns {Promise<{ token: string, role: string, shiftWindow: object|null }>}
- */
+// Authenticates user via PIN. Validates with backend auth API or local staffStore fallback.
 export async function login(username, pin, workspaceId) {
   // 1. Resolve employee from staffStore to determine role & permissions
   const employee = staffStore.getEmployeeByPin(pin) || 
@@ -269,7 +254,6 @@ export async function login(username, pin, workspaceId) {
   // 2. Attempt backend authentication in browser environment
   if (typeof window !== 'undefined') {
     try {
-      // Use the actual username entered by the user if explicitly provided, else authenticate by PIN
       const payload = { pin };
       if (username && username.trim() !== '' && username !== 'Staff Member') {
         payload.username = username.trim();
@@ -301,16 +285,11 @@ export async function login(username, pin, workspaceId) {
         const data = await response.json();
         if (data.token && typeof data.token === 'string' && data.token.includes('.')) {
           token = data.token;
-          // The backend is the authority on the rostered shift window, so its
-          // verdict (including lateness) is what gets logged.
           shiftWindow = data.shift_window || null;
         }
       } else {
         const errData = await response.json().catch(() => ({}));
         console.warn('[Auth] Backend login returned error:', response.status, errData);
-        // `error` is a machine code (NO_SHIFT_SCHEDULED, OUTSIDE_SHIFT_WINDOW,
-        // ...) and `message` is the sentence meant for the login screen, so
-        // prefer the message when both are present.
         throw new Error(errData.message || errData.error || `Login failed (${response.status})`);
       }
     } catch (err) {
@@ -330,16 +309,11 @@ export async function login(username, pin, workspaceId) {
     throw new Error('Authentication failed: Invalid PIN or credentials');
   }
 
-  // Purge any cached identity (token + decoded user) left by a previous session in
-  // BOTH localStorage and sessionStorage, so a stale admin/default profile can never
-  // survive a successful login. The new token below is the only source of identity.
   clearSession();
   setToken(token);
   const resolvedRole = getRole() || employee?.role || 'SUPERADMIN';
   
   if (typeof window !== 'undefined') {
-    // Fire-and-forget, in parallel: the caller's bootstrapApp() hydrates the full
-    // store set, so login must not hold the PIN screen waiting on the network.
     Promise.all([
       import('./settingsStore.js').then(m => m.settingsStore?.syncFromBackend?.()),
       import('./staffStore.js').then(m => m.staffStore?.syncWithBackend?.()),
@@ -351,12 +325,7 @@ export async function login(username, pin, workspaceId) {
   return { token, role: resolvedRole, shiftWindow };
 }
 
-/**
- * Authenticates user via physical ZKTeco biometric scanner.
- * Expects the backend to identify the user and return a JWT if successful.
- * 
- * @returns {Promise<{ token: string, role: string, shiftWindow: object|null }>}
- */
+// Authenticates user via physical ZKTeco biometric scanner.
 export async function loginBiometric() {
   let token = null;
   let shiftWindow = null;
@@ -390,12 +359,10 @@ export async function loginBiometric() {
     throw new Error('Fingerprint not recognized.');
   }
 
-  // Reset any stale workspace override before establishing the newly authenticated session
   clearSession();
   setToken(token);
   const resolvedRole = getRole() || 'SUPERADMIN';
 
-  // Enter the app immediately on biometric auth; hydrate stores in parallel background
   if (typeof window !== 'undefined') {
     Promise.all([
       import('./settingsStore.js').then(m => m.settingsStore?.syncFromBackend?.()),
@@ -411,11 +378,7 @@ export async function loginBiometric() {
 }
 
 
-/**
- * Switches the active workspace using the existing valid JWT session.
- * @param {string} workspaceId - target workspace (e.g. 'RESTAURANT', 'BAR_GRILL', or '')
- * @returns {Promise<{ token: string, role: string }>}
- */
+// Switches the active workspace using the existing valid JWT session.
 export async function switchWorkspaceAuth(workspaceId) {
   let token = null;
 

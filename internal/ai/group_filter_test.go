@@ -3,10 +3,6 @@ package ai
 import "testing"
 
 // Group chats are out of scope entirely. The dangerous case is not the group JID
-// itself — it is that Baileys reports the *participant* as the sender, and the
-// conversation is keyed on the sender. Without this gate a line typed in a group
-// is filed into that person's private thread and answered personally about
-// something they said in front of a room.
 func TestIsWhatsAppGroupJID(t *testing.T) {
 	cases := map[string]struct {
 		group bool
@@ -32,7 +28,6 @@ func TestIsWhatsAppGroupJID(t *testing.T) {
 }
 
 // Status broadcasts must keep their own gate and not be swallowed by the group
-// one — they are reported differently and the bridge logs them distinctly.
 func TestStatusJIDIsNotTreatedAsGroup(t *testing.T) {
 	if !isWhatsAppStatusJID("status@broadcast") {
 		t.Error("status@broadcast must still be recognised as a status")

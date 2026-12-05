@@ -1,13 +1,4 @@
-/**
- * settingsStore.js — System Settings Store
- * Manages store details, tax config, receipt templates, and hardware settings.
- * Persists to localStorage for offline-first support.
- *
- * Settings are organized into three categories:
- * 1. Global Settings: Apply to the entire business (currency, tax, business profile)
- * 2. Workspace Settings: Per-workspace configuration (printed, menu, tables)
- * 3. Kitchen Settings: Kitchen-specific configuration (KDS, printers)
- */
+// settingsStore.js — System Settings Store
 
 import { getSettings, updateSettings } from './api.js';
 import { ws } from './ws.js';
@@ -105,7 +96,6 @@ const DEFAULT_SETTINGS = {
         defaultDeliveryPresetId: 'preset_delivery_bar',
       },
     },
-    // WhatsApp AI Hub workspace settings (Dedicated Online Fulfillment Channel — Bank Transfer Only)
     WHATSAPP: {
       businessName: 'UJ WhatsApp Orders & Delivery',
       phone: '+1 555-0100',
@@ -167,20 +157,8 @@ const DEFAULT_SETTINGS = {
     xprinterPrinterName: 'XP-80T',
     discoveredPrinters: [],
     selectedDiscoveredPrinter: '',
-    // Session-only state (not persisted to localStorage): tracks exclusive printer failures
     isExclusivePrinterOffline: false,
     exclusivePrinterOfflineFallbackId: null,
-    /**
-     * Workspace-routed printer registry.
-     * Each entry:
-     *   { id, name, type: 'USB'|'Network', address: string, workspace_id: string }
-     *
-     * - USB printers:     address is empty string (WebSerial auto-connect by vendorId)
-     * - Network printers: address is an IP:port string, e.g. "192.168.1.100:9100"
-     *
-     * When a receipt needs to print, getPrinterForWorkspace(workspaceId) is called
-     * and the first matching entry is used for the job.
-     */
     printers: [
       { id: 'prt_restaurant', name: 'Restaurant Printer', type: 'USB',     address: '',                   workspace_id: 'RESTAURANT' },
       { id: 'prt_bar',        name: 'Bar & Grill Printer', type: 'Network', address: '192.168.1.100:9100', workspace_id: 'BAR_GRILL' },
@@ -245,7 +223,6 @@ class SettingsStore {
     this._ignoreEchoUntil = 0;
     this._localMutationSeq = 0;
     ws.on('SETTINGS_UPDATED', (payload) => {
-      // Ignore sub-store updates (POS cart drafts, tables, roster, AI menu toggle) that don't affect general settings/taxes/printers
       if (payload && typeof payload === 'object') {
         const keys = Object.keys(payload);
         if (keys.length > 0 && keys.every(k =>
@@ -265,10 +242,6 @@ class SettingsStore {
       this.syncFromBackend().catch(err => console.warn(err));
     });
 
-    // ── Workspace-change listener ───────────────────────────────────────────
-    // When Super Admin switches workspace, re-fetch settings from backend so
-    // workspace-specific settings (tax rate, printer, receipt config) are
-    // loaded for the active workspace context.
     window.addEventListener('rms:workspace-changed', () => {
       console.info('[SettingsStore] workspace changed — re-syncing settings from backend');
       this.syncFromBackend().catch(err =>
@@ -286,8 +259,6 @@ class SettingsStore {
       if (data && data !== 'undefined') {
         const parsed = JSON.parse(data);
         if (parsed && typeof parsed === 'object') {
-          // Merge with defaults to handle new fields added in updates
-          // Support legacy flat structure and new structured structure
           const workspaceSettings = parsed.settingsByWorkspace || parsed.workspaces || {};
           const loaded = {
             global: { ...DEFAULT_SETTINGS.global, ...(parsed.global || parsed.general || {}) },
@@ -302,9 +273,6 @@ class SettingsStore {
             receipts: { ...DEFAULT_SETTINGS.receipts, ...(parsed.receipts || {}) },
             hardware: { ...DEFAULT_SETTINGS.hardware, ...(parsed.hardware || {}) },
             cfd: { ...DEFAULT_SETTINGS.cfd, ...(parsed.cfd || {}),
-              // Backfill `type` on entries saved before videos existed, so a
-              // clip uploaded by a newer build still renders as a <video> on a
-              // client reading an older settings blob.
               carouselImages: (Array.isArray(parsed.cfd?.carouselImages)
                 ? parsed.cfd.carouselImages
                 : DEFAULT_SETTINGS.cfd.carouselImages
@@ -343,7 +311,6 @@ class SettingsStore {
       console.warn('[SettingsStore] Corrupted settings state detected, resetting:', e);
       try { safeRemoveStorage(STORAGE_KEY); } catch (_) {}
     }
-    // Write defaults to localStorage directly (not via saveToStorage — this.state not set yet)
     try { safeSetStorage(STORAGE_KEY, JSON.stringify(DEFAULT_SETTINGS)); } catch (_) {}
     return JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
   }
@@ -440,8 +407,6 @@ class SettingsStore {
   }
 
   syncFromBackend() {
-    // Share one in-flight request: bursts of callers (tab switches, WS
-    // SETTINGS_UPDATED, login hydration) must not stack identical GETs.
     if (this._syncInFlight) return this._syncInFlight;
     this._syncInFlight = this._syncFromBackendImpl().finally(() => {
       this._syncInFlight = null;
@@ -468,24 +433,18 @@ class SettingsStore {
       }
       
       if (data && typeof data === 'object') {
-        // The backend returns settings data.
-        // We map the data into the nested frontend settings structure.
         const merged = JSON.parse(JSON.stringify(this.state)); // deep clone
 
-        // Apply nested global blob first so flat/scoped authoritative keys overlay cleanly on top
         if (data.global && typeof data.global === 'object') {
           merged.global = { ...merged.global, ...data.global };
         }
 
-        // Map authoritative flat keys to global settings (handle empty strings explicitly too)
         if (typeof data.business_name === 'string' && data.business_name !== '') {
           merged.global.businessName = data.business_name.includes('Midnight') ? 'UJ Kitchen & Bar' : data.business_name;
         }
         if (data.currency_symbol !== undefined && data.currency_symbol !== '') merged.global.currencySymbol = data.currency_symbol;
         if (data.currency_code !== undefined && data.currency_code !== '')     merged.global.currencyCode   = data.currency_code;
         if (data.tax_rate != null) {
-          // Parse explicitly — a configured "0" (VAT disabled) is valid and
-          // must not be discarded by a falsy || fallback.
           const syncedRate = parseFloat(data.tax_rate);
           if (!Number.isNaN(syncedRate)) {
             merged.global.defaultTaxRate = syncedRate;
@@ -503,14 +462,10 @@ class SettingsStore {
           const parsedLock = parseInt(merged.global.inactivityLockMinutes, 10);
           merged.global.inactivityLockMinutes = !Number.isNaN(parsedLock) && parsedLock > 0 ? parsedLock : 0;
         }
-        // Runtime-owned flags arrive as flat keys. Apply them AFTER the nested
-        // blob so a stale global.cloud_sync_enabled cannot mask the live engine.
         if (typeof data.cloud_sync_enabled === 'boolean') {
           merged.global.cloud_sync_enabled = data.cloud_sync_enabled;
         }
         if (typeof data.remoteAccessUrl === 'string') {
-          // Accept an empty value too: a URL from a previous cloudflared
-          // process is dead, and must not remain on screen.
           merged.global.remoteAccessUrl = data.remoteAccessUrl;
         }
         if (data.settingsByWorkspace || data.workspaces) {
@@ -549,7 +504,6 @@ class SettingsStore {
             };
           }
 
-          // Cross-sync bankDetails and cfd.bankAccounts for this workspace (bidirectional)
           const wsBank = merged.settingsByWorkspace[ws].bankDetails;
           const wsCfd = merged.settingsByWorkspace[ws].cfd;
           const validCfdAccounts = (wsCfd && Array.isArray(wsCfd.bankAccounts))
@@ -646,7 +600,6 @@ class SettingsStore {
       this.state = merged;
       this._notifyLocally();
 
-      // Fetch the live Cloudflare Quick Tunnel URL in the background so settings sync never blocks login/navigation
       const bgStartSeq = this._localMutationSeq;
       const token = getToken();
       if (token) {
@@ -709,7 +662,6 @@ class SettingsStore {
     return this.state;
   }
 
-  /* ── Getters / Helpers ─────────────────────────────────────────────────── */
 
   getCurrentWorkspace() {
     return getWorkspaceId() || '';
@@ -722,11 +674,6 @@ class SettingsStore {
     return !Number.isNaN(raw) && raw > 0 ? raw : 0;
   }
 
-  /**
-   * Workspace-scoped getter for store details.
-   * Resolves businessName, phone, email, address, businessLogo, and bankDetails from workspace settings,
-   * with fallback to global settings (or RESTAURANT bank details for WHATSAPP when unset).
-   */
   getGeneral(workspaceId = null) {
     const ws = String(workspaceId || this.getCurrentWorkspace() || 'RESTAURANT').toUpperCase();
     const wsSettings = this.state.settingsByWorkspace[ws] || {};
@@ -765,11 +712,6 @@ class SettingsStore {
   getReceipts() { return { ...this.state.receipts }; }
   getHardware() { return { ...this.state.hardware }; }
 
-  /**
-   * Sets the exclusive printer offline flag for this session.
-   * @param {boolean} offline - true = printer is offline, false = reset
-   * @param {string|null} fallbackId - the printer ID being used as fallback
-   */
   setExclusivePrinterOffline(offline, fallbackId = null) {
     const nextOffline = !!offline;
     const nextFallback = offline ? (fallbackId || null) : null;
@@ -782,10 +724,6 @@ class SettingsStore {
     this._notifyLocally(); // session flag: local only, never PUT to the backend
   }
 
-  /**
-   * Returns the current exclusive printer offline status for this session.
-   * @returns {{ offline: boolean, fallbackId: string|null }}
-   */
   getExclusivePrinterOffline() {
     return {
       offline: !!this.state.hardware.isExclusivePrinterOffline,
@@ -813,9 +751,6 @@ class SettingsStore {
   }
 
   getCFD(workspaceId = null) {
-    // Per-workspace CFD overrides win so a BAR_GRILL display can carry its own
-    // welcome message, QR code and bank accounts (needed when two users run
-    // displays for different workspaces at the same time).
     const wsSettings = this.getWorkspaceSettings(workspaceId);
     const wsCFD = wsSettings.cfd && typeof wsSettings.cfd === 'object' ? wsSettings.cfd : null;
     const base = wsCFD ? { ...this.state.cfd, ...wsCFD } : { ...this.state.cfd };
@@ -823,12 +758,6 @@ class SettingsStore {
     base.bankAccounts = (base.bankAccounts || []).map(b => ({ ...b }));
     return base;
   }
-  /**
-   * Returns the extra charges configuration (presets & default delivery ID) for a workspace.
-   * Falls back to an empty config with no presets if nothing is set.
-   * @param {string|null} workspaceId
-   * @returns {{ presets: Array, defaultDeliveryPresetId: string|null }}
-   */
   _normalizeChargeWorkspace(workspaceId = null) {
     const rawWs = String(workspaceId || this.getCurrentWorkspace() || 'RESTAURANT').toUpperCase().trim();
     const collapsed = rawWs.replace(/[\s_&\-]+/g, '');
@@ -850,14 +779,6 @@ class SettingsStore {
     return { presets: [], defaultDeliveryPresetId: null };
   }
 
-  /**
-   * Returns all quick-add extra charge & delivery fee presets available when billing,
-   * prioritizing the active/order workspace and including user-configured presets
-   * added in Delivery Fees & Extra Charges across workspaces so newly added presets
-   * are immediately selectable in every POS / Table / Payment / WhatsApp modal.
-   * @param {string|null} workspaceId
-   * @returns {Array}
-   */
   getQuickAddChargePresets(workspaceId = null) {
     const primaryWs = this._normalizeChargeWorkspace(workspaceId);
     const SEED_BAR_DEFAULT_IDS = new Set(['preset_delivery_bar', 'preset_pack_bar']);
@@ -869,7 +790,6 @@ class SettingsStore {
       for (const p of list) {
         if (!p || !String(p.name || '').trim()) continue;
         if (excludeUntouchedBarSeed && SEED_BAR_DEFAULT_IDS.has(p.id)) {
-          // Only skip untouched factory defaults when pulling from a different workspace
           const amt = Number(p.amount) || 0;
           if ((p.id === 'preset_delivery_bar' && p.name === 'Delivery Fee' && amt === 1500) ||
               (p.id === 'preset_pack_bar' && p.name === 'Takeaway Pack' && amt === 300)) {
@@ -889,7 +809,6 @@ class SettingsStore {
     // 2. Root global fallback if any
     addPresets(this.state?.extraChargesConfig?.presets, false);
 
-    // 3. Presets configured in other workspaces (RESTAURANT, BAR_GRILL, WHATSAPP, etc.)
     const allByWs = this.state?.settingsByWorkspace || {};
     for (const [wsKey, wsCfg] of Object.entries(allByWs)) {
       const normalizedKey = this._normalizeChargeWorkspace(wsKey);
@@ -900,12 +819,6 @@ class SettingsStore {
     return collected;
   }
 
-  /**
-   * Saves the extra charges presets for the current workspace.
-   * @param {Array} presets
-   * @param {string|null} defaultDeliveryPresetId
-   * @param {string|null} workspaceId
-   */
   setExtraChargesConfig(presets, defaultDeliveryPresetId = null, workspaceId = null) {
     const ws = this._normalizeChargeWorkspace(workspaceId);
     if (!this.state.settingsByWorkspace) this.state.settingsByWorkspace = {};
@@ -1005,17 +918,12 @@ class SettingsStore {
   }
   isCloudSyncEnabled() { return !!this.state.global.cloud_sync_enabled; }
 
-  /* ── Section Updaters ──────────────────────────────────────────────────── */
 
   updateGlobal(updates) {
     this.state.global = { ...this.state.global, ...updates };
     this._notify();
   }
 
-  /**
-   * Legacy alias for updateGlobal — the pre-refactor settings UI still calls
-   * updateGeneral(...) for global store details (currency, logo, etc.).
-   */
   updateGeneral(updates) {
     this.updateGlobal(updates);
   }
@@ -1053,8 +961,6 @@ class SettingsStore {
 
   updateTaxes(updates) {
     this.state.taxes = { ...this.state.taxes, ...updates };
-    // Bridge the legacy global VAT UI to the workspace-aware tax state
-    // so receipt/POS tax lookups (getTaxRate) reflect what the user sets here.
     if (updates.globalTaxRate != null) this.state.global.defaultTaxRate = updates.globalTaxRate;
     if (updates.taxInclusive != null) this.state.global.defaultTaxInclusive = updates.taxInclusive;
     this._notify();
@@ -1091,22 +997,7 @@ class SettingsStore {
     }
   }
 
-  /* ── CFD Carousel (workspace-scoped) ──────────────────────────────────── */
 
-  /**
-   * The carousel this workspace owns, seeding it on first use.
-   *
-   * Carousel entries are per-workspace, not global: the Restaurant's and the
-   * Bar & Grill's promos must not appear on each other's screen. Storage lives
-   * at settingsByWorkspace[ws].cfd.carouselImages, which the backend already
-   * treats as workspace-scoped.
-   *
-   * On first touch the workspace inherits the shared brand list — the seeded
-   * photos and any link the owner configured for everyone — but never another
-   * workspace's uploads. An entry pointing at /media/ is a file this machine
-   * stored for one specific workspace; seeding it into a second workspace would
-   * be exactly the leak this scoping exists to prevent.
-   */
   getCarouselScope(workspaceId = null) {
     const ws = workspaceId || this.getCurrentWorkspace() || 'RESTAURANT';
 
@@ -1122,15 +1013,6 @@ class SettingsStore {
     return { ws, list: wsSettings.cfd.carouselImages };
   }
 
-  /**
-   * Append entries to this workspace's carousel.
-   *
-   * An entry is `{ id, url, alt, order, type }`. `type` is "image" or "video"
-   * and decides which element the display renders — without it the CFD would
-   * try to load an .mp4 into an <img> and show a broken frame to customers.
-   * It is inferred from the URL rather than trusted from the caller, so an
-   * entry saved by an older version starts working without a migration.
-   */
   addCarouselImages(workspaceId, list) {
     const { ws, list: images } = this.getCarouselScope(workspaceId);
     let maxOrder = images.reduce((max, img) => Math.max(max, img.order || 0), 0);
@@ -1202,8 +1084,6 @@ class SettingsStore {
       .map((id, i) => { const img = map.get(id); return img ? { ...img, order: i + 1 } : null; })
       .filter(Boolean);
 
-    // Anything the caller did not mention keeps its relative position at the
-    // end rather than silently disappearing from the carousel.
     const seen = new Set(orderedIds);
     const leftovers = list
       .filter(img => !seen.has(img.id))
@@ -1234,13 +1114,8 @@ class SettingsStore {
     }).catch(() => {});
   }
 
-  /* ── Convenience Getters for Other Modules ─────────────────────────────── */
 
   getCFDCarouselImages(workspaceId = null) {
-    // Resolved through getCarouselScope rather than getCFD: this display's
-    // workspace must see that workspace's uploads and nothing else. getCFD
-    // merges the global blob, which would put the Restaurant's promo on the
-    // Bar & Grill screen.
     const { list } = this.getCarouselScope(workspaceId);
     return [...list].sort((a, b) => (a.order || 0) - (b.order || 0));
   }
@@ -1259,9 +1134,6 @@ class SettingsStore {
     return !!this.state.cfd.qrEnabled;
   }
 
-  /**
-   * Workspace-scoped update for store details (businessName, phone, email, businessLogo, bankDetails).
-   */
   updateGeneralForWorkspace(workspaceId, updates = {}) {
     const ws = (workspaceId || this.getCurrentWorkspace() || 'RESTAURANT').toUpperCase();
     if (!this.state.settingsByWorkspace[ws]) {
@@ -1327,7 +1199,6 @@ class SettingsStore {
       ...wsUpdates,
     };
 
-    // If updating current active workspace (or RESTAURANT in Global view), keep global state in sync for fallbacks
     const curWsRaw = String(this.getCurrentWorkspace() || '').toUpperCase();
     const activeWs = (curWsRaw === '' || curWsRaw === 'ALL') ? 'RESTAURANT' : curWsRaw;
     if (ws === activeWs) {
@@ -1342,8 +1213,6 @@ class SettingsStore {
       return;
     }
 
-    // Immediate standalone mutation (e.g. logo drag/drop, remove logo, URL blur):
-    // persist to localStorage and update UI immediately without spawning a delayed timer.
     this._notifyLocally();
     if (this._syncTimeout) {
       clearTimeout(this._syncTimeout);
@@ -1390,8 +1259,6 @@ class SettingsStore {
   }
 
   getBankAccounts(workspaceId = null) {
-    // Workspace-specific accounts take precedence so each workspace's display
-    // shows the account customers should actually transfer to.
     const ws = (workspaceId || this.getCurrentWorkspace() || 'RESTAURANT').toUpperCase();
     const wsSettings = this.getWorkspaceSettings(ws);
     const wsAccounts = wsSettings.cfd && Array.isArray(wsSettings.cfd.bankAccounts)
@@ -1460,7 +1327,6 @@ class SettingsStore {
       this.state.settingsByWorkspace[ws].accountName = first.accountName;
     }
 
-    // Keep global/fallback cfd in sync if active workspace is RESTAURANT or matches current
     if (ws === 'RESTAURANT' || ws === (this.getCurrentWorkspace() || 'RESTAURANT')) {
       this.state.cfd.bankAccounts = sanitized.map(b => ({ ...b }));
       if (sanitized.length > 0) {
@@ -1522,24 +1388,7 @@ class SettingsStore {
     this._notify();
   }
 
-  /* ── Workspace-Based Printer Registry ─────────────────────────────────── */
 
-  /**
-   * Returns the printer config entry designated for a given workspace.
-   *
-   * Lookup order:
-   *   1. Exact workspace_id match in hardware.printers[]
-   *   2. Entry with workspace_id === '' (global/fallback printer)
-   *   3. null — means no printer configured for this workspace
-   *
-   * @param {string} workspaceId  e.g. 'RESTAURANT' | 'BAR_GRILL'
-   * @returns {{ id, name, type, address, workspace_id } | null}
-   */
-  /**
-   * Load the workspace printer list from the backend DB and cache it locally.
-   * Call this on app boot (after login) and after any printer CRUD operation.
-   * @returns {Promise<void>}
-   */
   async loadPrintersFromDB() {
     try {
       const { getToken } = await import('./auth.js');
@@ -1567,20 +1416,8 @@ class SettingsStore {
     }
   }
 
-  /**
-   * Get the best printer for a workspace from the DB-backed cache.
-   *
-   * Priority:
-   *   1. Enabled printer with is_default === true for this workspace
-   *   2. Any enabled printer for this workspace
-   *   3. null — no printer configured
-   *
-   * @param {string} workspaceId  e.g. 'RESTAURANT' | 'BAR_GRILL'
-   * @returns {{ id, name, transport, address, port, workspace_id } | null}
-   */
   getPrinterForWorkspace(workspaceId = null) {
     const ws = workspaceId || this.getCurrentWorkspace();
-    // Exclude GRILL-role printers — those are KOT-only and must never handle receipts
     const printers = (this._dbPrinters || []).filter(p =>
       p.workspace_id === ws &&
       p.enabled !== false &&
@@ -1592,31 +1429,15 @@ class SettingsStore {
     return def ? { ...def } : { ...printers[0] };
   }
 
-  /**
-   * Look up a printer by its DB id (used by _printNetwork to get the id).
-   * @param {string} id
-   * @returns {{ id, name, transport, address, port, workspace_id } | null}
-   */
   getPrinterById(id) {
     const found = (this._dbPrinters || []).find(p => p.id === id);
     return found ? { ...found } : null;
   }
 
-  /**
-   * Get all configured printers.
-   * @returns {Array<{id, name, type, address, workspace_id}>}
-   */
   getPrinters() {
     return (this.state.hardware?.printers || []).map(p => ({ ...p }));
   }
 
-  /**
-   * Upsert a printer config entry.
-   * If an entry with the same id exists it is replaced; otherwise appended.
-   *
-   * @param {{ id?, name, type, address, workspace_id }} printer
-   * @returns {string} The printer id
-   */
   async savePrinter(printer) {
     if (!this.state.hardware.printers) this.state.hardware.printers = [];
     const printers = this.state.hardware.printers;
@@ -1651,10 +1472,6 @@ class SettingsStore {
     return id;
   }
 
-  /**
-   * Remove a printer config by id.
-   * @param {string} id
-   */
   async removePrinter(id) {
     if (!this.state.hardware.printers) return;
     this.state.hardware.printers = this.state.hardware.printers.filter(p => p.id !== id);
@@ -1676,7 +1493,6 @@ class SettingsStore {
     }
   }
 
-  /* ── Reset to Defaults ─────────────────────────────────────────────────── */
 
   resetToDefaults() {
     this.state = JSON.parse(JSON.stringify(DEFAULT_SETTINGS));

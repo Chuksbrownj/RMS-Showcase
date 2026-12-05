@@ -1,16 +1,4 @@
-/**
- * screens/dashboard.js — Superadmin / Managerial Analytics Dashboard
- * Sub-tabs: Operational Overview | Reports & AI Insights
- *
- * Tab 1 — Operational Overview:
- *   KPIs, Revenue vs Expenses chart, Sales by Category (Doughnut),
- *   Hourly Peak Traffic (Bar), Top Sellers, Staff Leaderboard,
- *   Live Shift drawer with clock-out, date range filters.
- *
- * Tab 2 — Reports & AI Insights:
- *   Inventory Telemetry, Labor Efficiency, Menu Profitability Matrix,
- *   Executive Action Plan — all generated from live store data.
- */
+// screens/dashboard.js — Superadmin / Managerial Analytics Dashboard
 
 import { inventoryStore } from '../inventoryStore.js';
 import { dashboardStore } from '../dashboardStore.js';
@@ -111,7 +99,6 @@ function patchDOM(oldNode, newNode) {
 }
 
 export function mountDashboard(el, routeInfo) {
-  // Restore / sync active tab from URL query (?tab=zreports) or sessionStorage
   const validDashTabs = ['overview', 'reports', 'zreports', 'audit'];
   let requestedTab = null;
 
@@ -201,7 +188,6 @@ export function mountDashboard(el, routeInfo) {
   unsubscribeInv = inventoryStore.subscribe(scheduleDashRender);
   unsubscribeTx = transactionStore.subscribe(scheduleDashRender);
   unsubscribeStaff = staffStore.subscribe(scheduleDashRender);
-  // Re-render dashboard when currency symbol changes (e.g. after syncFromBackend)
   unsubscribeSettings = settingsStore.subscribe(scheduleDashRender);
 
   // Proactively ensure inventory and transaction data are loaded
@@ -218,7 +204,6 @@ export function mountDashboard(el, routeInfo) {
       console.log('[Dashboard] Workspace changed, refreshing all stores...');
       dashCategory = 'ALL';
 
-      // Refresh stores for the new workspace without destructively wiping local data before server responds
       if (typeof dashboardStore.syncWithBackend === 'function') dashboardStore.syncWithBackend();
       if (typeof inventoryStore.syncWithBackend === 'function') inventoryStore.syncWithBackend(false);
       if (typeof transactionStore.syncWithBackend === 'function') transactionStore.syncWithBackend();
@@ -460,7 +445,6 @@ function renderDashboard(el) {
     </div>
   </div>`;
 
-  // Render active tab content (sync tabs only - audit is async, handled after patchDOM)
   const tabContent = temp.querySelector('#dash-tab-content');
   if (tabContent) {
     try {
@@ -469,7 +453,6 @@ function renderDashboard(el) {
       } else if (activeDashTab === 'zreports') {
         // Z-Reports tab MUST run after patchDOM because it is async
       } else if (activeDashTab === 'audit') {
-        // Audit tab placeholder — will be populated after patchDOM on the live node
       } else {
         renderReportsTab(tabContent, dashData, filterStats, invMetrics, filteredTx);
       }
@@ -481,8 +464,6 @@ function renderDashboard(el) {
 
   patchDOM(el, temp);
 
-  // Async tabs MUST run after patchDOM so they write into the live DOM,
-  // not the virtual temp node that gets discarded.
   if (activeDashTab === 'audit') {
     const liveTabContent = el.querySelector('#dash-tab-content');
     if (liveTabContent) {
@@ -496,9 +477,7 @@ function renderDashboard(el) {
   }
 }
 
-/* ════════════════════════════════════════════════════════════════════════════
-   TAB 1 — OPERATIONAL OVERVIEW
-   ════════════════════════════════════════════════════════════════════════════ */
+// TAB 1 — OPERATIONAL OVERVIEW
 
 function renderOverviewTab(container, dashData, filterStats, invMetrics, filteredTx) {
   // Defensive defaults
@@ -568,18 +547,12 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
     ? invMetrics.lowStockCount
     : (inventoryStore.getAll() || []).filter(item => resolveItemCategory(item) === dashCategory && Number(item.quantity || 0) <= Number(item.minThreshold || 0)).length;
 
-  // Filter out-of-stock count by category (mirrors low stock; zero/negative stock)
-  // Filter out of stock count: use the backend-provided value which is already scoped,
-  // or fallback to client-side filtering if unavailable.
   const outOfStockCount = dashData.outOfStock !== undefined
     ? dashData.outOfStock
     : (dashCategory === 'ALL'
       ? invMetrics.outOfStockCount
       : (inventoryStore.getAll() || []).filter(item => resolveItemCategory(item) === dashCategory && Number(item.quantity || 0) <= 0).length);
 
-  // Top selling items dynamically aggregated from live transactions matching selected category & date filter.
-  // IMPORTANT: always use the date-filtered list (filteredTx), never fall back to getAll() —
-  // that would bypass both the date and workspace scope filters.
   const transactionsForSellers = dashCategory === 'ALL'
     ? filteredTx
     : filterTransactionsByCategory(filteredTx, dashCategory);
@@ -609,17 +582,12 @@ function renderOverviewTab(container, dashData, filterStats, invMetrics, filtere
   });
   const topSellers = Object.values(itemMap).sort((a, b) => b.qty - a.qty);
 
-  // Revenue vs Expenses chart — bound to the active date filter and category.
-  // Uses filteredTx (date-scoped) further filtered by dashCategory.
-  // Falls back to last 30-day window only when date filter is 'all' (unlimited range).
   const ordersForChart = dashCategory === 'ALL'
     ? filteredTx
     : filteredTx.filter(tx =>
       (tx.items || []).some(i => resolveItemCategory(i.item || i) === dashCategory)
     );
 
-  // Determine chart window: when date filter is today/yesterday show 1 day,
-  // week → 7, month → 30, all → dynamic max 90, custom → span capped at 90 days.
   let chartDays = 30;
   let chartEndDate = new Date();
 
@@ -924,8 +892,6 @@ function renderBarChart(hourlyTraffic, maxVal) {
 function renderLeaderboard(txList = []) {
   const employees = staffStore.getActiveEmployees();
   const schedule = staffStore.getSchedule();
-  // CRITICAL: always use the passed txList — it is already workspace+date scoped.
-  // Do NOT fall back to transactionStore.getAll() — that leaks cross-workspace data.
   const allTx = Array.isArray(txList) ? txList : [];
 
   // 1. Aggregate live sales attribution per staff member
@@ -1005,9 +971,7 @@ function renderLeaderboard(txList = []) {
   `).join('');
 }
 
-/* ════════════════════════════════════════════════════════════════════════════
-   TAB 2 — REPORTS & AI INSIGHTS
-   ════════════════════════════════════════════════════════════════════════════ */
+// TAB 2 — REPORTS & AI INSIGHTS
 
 function renderReportsTab(container, dashData, filterStats, invMetrics, filteredTx) {
   // Destroy previous chart instances to prevent leaks and duplication
@@ -1423,9 +1387,7 @@ function generateActionPlan(criticalItems, profitMatrix, peakHours, filterStats,
   return actions.slice(0, 5);
 }
 
-/* ════════════════════════════════════════════════════════════════════════════
-   LIVE SHIFT DRAWER
-   ════════════════════════════════════════════════════════════════════════════ */
+// LIVE SHIFT DRAWER
 
 function renderShiftDrawer() {
   const today = new Date().toISOString().slice(0, 10);
@@ -1501,9 +1463,7 @@ function renderShiftDrawer() {
   `;
 }
 
-/* ════════════════════════════════════════════════════════════════════════════
-   EVENTS
-   ════════════════════════════════════════════════════════════════════════════ */
+// EVENTS
 
 
 
@@ -1936,9 +1896,7 @@ export async function renderAuditLogsTab(container) {
 
 
 
-/* ──────────────────────────────────────────────────────────────────────────
-   TAB: Z-REPORTS
-   ────────────────────────────────────────────────────────────────────────── */
+// TAB: Z-REPORTS
 async function renderZReportsTab(container) {
   container.innerHTML = `<div style="padding: 24px; text-align: center;"><div class="spinner"></div><p>Loading Shift Audits...</p></div>`;
 

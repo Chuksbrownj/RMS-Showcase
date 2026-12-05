@@ -8,14 +8,6 @@ import (
 )
 
 // The bug, exactly as a guest hit it.
-//
-// The bill held 3 TTT. The guest asked for 2 more. The assistant read the bill,
-// worked out the new total, and sent quantity 5 meaning "five altogether". Read
-// as an increment that turned 3 into 8 — and the next attempt into 13. The guest
-// was quoted for drinks nobody had ordered, and correcting it only added more.
-//
-// The quantity on a WhatsApp order is therefore a TARGET for that item on that
-// bill, never an increment.
 
 func req(itemID string, qty int) models.OrderItemRequest {
 	return models.OrderItemRequest{ItemID: itemID, Quantity: qty}
@@ -40,7 +32,6 @@ func TestTargetQuantityDoesNotDoubleCount(t *testing.T) {
 }
 
 // Repeated attempts must converge, not run away. This is the "it kept adding
-// more" case: asking twice for the same thing must not change the answer.
 func TestRepeatedAddsConverge(t *testing.T) {
 	existing := []models.OrderItem{line("TTT", 3)}
 
@@ -54,7 +45,6 @@ func TestRepeatedAddsConverge(t *testing.T) {
 }
 
 // A genuine correction must actually reduce. The guest was quoted 8 when they
-// wanted 5; they said so, and the bill has to follow.
 func TestCorrectionReducesTheLine(t *testing.T) {
 	existing := []models.OrderItem{line("TTT", 8)}
 
@@ -66,7 +56,6 @@ func TestCorrectionReducesTheLine(t *testing.T) {
 }
 
 // "Zero" means take it off the bill, and its stock comes back. Hiding it as a
-// zero-quantity line would leave an item on the KDS that nobody ordered.
 func TestZeroQuantityRemovesTheLine(t *testing.T) {
 	existing := []models.OrderItem{line("TTT", 3), line("Suya", 2)}
 
@@ -78,7 +67,6 @@ func TestZeroQuantityRemovesTheLine(t *testing.T) {
 }
 
 // "Add 2 beers" must not silently cancel the food ordered earlier. Lines the
-// assistant did not mention have to survive.
 func TestUnmentionedLinesSurvive(t *testing.T) {
 	existing := []models.OrderItem{line("Suya", 2), line("Ribs", 1)}
 
@@ -115,7 +103,6 @@ func TestMultipleAdditionsInOneMessage(t *testing.T) {
 }
 
 // "No onions" is a different order from plain. Merging them would make it
-// impossible to send one without the other.
 func TestDifferentNotesStaySeparate(t *testing.T) {
 	existing := []models.OrderItem{
 		{ItemID: "Steak", Quantity: 1, Notes: "no onions"},
@@ -140,7 +127,6 @@ func TestDifferentNotesStaySeparate(t *testing.T) {
 }
 
 // The same item already split across two lines (an earlier add landed separately)
-// must come back as one target, not two.
 func TestSplitLinesCollapseToOne(t *testing.T) {
 	existing := []models.OrderItem{line("TTT", 3), line("TTT", 2)}
 
@@ -163,7 +149,6 @@ func TestEmptyExistingGivesJustTheRequest(t *testing.T) {
 }
 
 // Everything removed leaves nothing, and the caller must refuse rather than
-// write an empty order.
 func TestRemovingEverythingYieldsNothing(t *testing.T) {
 	existing := []models.OrderItem{line("TTT", 3)}
 

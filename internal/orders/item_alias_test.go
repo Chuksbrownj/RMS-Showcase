@@ -7,13 +7,6 @@ import (
 )
 
 // The assistant tried to order a Chapman and could not, because the menu hands
-// it an item's identifier as "id" while the order request wants "itemID". It
-// built the object itself, left itemID empty, rejected its own payload, and the
-// guest was told the order could not be placed.
-//
-// Two defences: every menu item now carries a ready-made JSON line to copy, and
-// the server accepts the field names the assistant actually has to hand. This
-// covers the second.
 
 func newAliasHandler(t *testing.T) (*Handler, database.DB) {
 	t.Helper()
@@ -25,8 +18,6 @@ func newAliasHandler(t *testing.T) (*Handler, database.DB) {
 
 func seedItem(t *testing.T, db database.DB, id, name, entity, group string) {
 	t.Helper()
-	// The migration seeds real menu rows, so a seed id has to be one it did not
-	// already use or the insert fails on the primary key.
 	if _, err := db.RawDB().Exec(`
 		INSERT OR REPLACE INTO inventory (item_id, name, entity_id, product_group, selling_price_cents, quantity)
 		VALUES (?, ?, ?, ?, 120000, 50)`, id, name, entity, group); err != nil {
@@ -51,14 +42,10 @@ func TestResolveItemIDByName(t *testing.T) {
 }
 
 // A near miss must not resolve. Guessing that "chicken" means "Chicken and
-// Chips" bills a guest for something they did not ask for.
 func TestResolveItemIDByNameRefusesNearMisses(t *testing.T) {
 	_, db := newAliasHandler(t)
 	h := newAppendHandler(db)
 
-	// Near misses only. A name that really is on the menu — "Suya" among them —
-	// must still resolve, or a guest who spells it correctly gets asked to
-	// repeat themselves.
 	for _, name := range []string{"chick", "chapp", "chapman extra", "", "  "} {
 		if got, err := h.resolveItemIDByName(name); err == nil {
 			t.Errorf("resolveItemIDByName(%q) = %q, want no match", name, got)
@@ -67,7 +54,6 @@ func TestResolveItemIDByNameRefusesNearMisses(t *testing.T) {
 }
 
 // A raw ingredient is stock, not menu: quoting "Prime Beef Patty" to a guest
-// is nonsense, so it must not be a resolvable name.
 func TestResolveItemIDByNameSkipsRawIngredients(t *testing.T) {
 	db := newAppendTestDB(t)
 	if _, err := db.RawDB().Exec(`

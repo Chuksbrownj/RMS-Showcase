@@ -1,8 +1,4 @@
-/**
- * api.js — HTTP client wrapping the Go/Fiber backend.
- * Base URL: dynamically derived from window.location.origin
- * All protected endpoints send Authorization: Bearer <token>
- */
+// api.js — HTTP client wrapping the Go/Fiber backend.
 
 import { clearSession, getToken } from './auth.js';
 import { ws } from './ws.js';
@@ -11,8 +7,6 @@ import { safeGetStorage } from './utils/storage.js';
 export function getServerUrl() {
   if (typeof window !== 'undefined') {
     if (window.__RMS_SERVER_URL__) return window.__RMS_SERVER_URL__;
-    // Native APK fallback: the injected JS variable normally exists, but the
-    // bridge survives page reloads and is the source of truth on Android.
     try {
       if (window.RMSNativeBridge && typeof window.RMSNativeBridge.getServerUrl === 'function') {
         const nativeUrl = window.RMSNativeBridge.getServerUrl();
@@ -80,7 +74,6 @@ if (typeof window !== 'undefined') {
 function buildHeaders(endpoint, extra = {}) {
   const headers = { 'Content-Type': 'application/json', ...extra };
   
-  // Use the canonical getToken() which checks both localStorage AND sessionStorage
   const token = getToken();
 
   if (token && token !== 'undefined' && token !== 'null') {
@@ -160,7 +153,6 @@ async function request(method, path, body = null, options = {}) {
   if (!signal && options instanceof AbortSignal) {
     signal = options;
   }
-  // For GET (read) requests, auto-attach active navigation signal if available
   if (!signal && method === 'GET' && typeof window !== 'undefined' && typeof window.getNavigationSignal === 'function') {
     const navSignal = window.getNavigationSignal();
     if (navSignal && !navSignal.aborted) {
@@ -222,57 +214,32 @@ export async function getOrder(orderID) {
   return request('GET', `/api/v1/orders/${orderID}`);
 }
 
-/**
- * POST /api/v1/orders
- * @param {{ source: string, table_id?: string, items: Array }} payload
- * @returns {Promise<MasterOrder>}
- */
+// POST /api/v1/orders
 export async function createOrder(payload) {
   return request('POST', '/api/v1/orders', payload);
 }
 
-/**
- * PUT /api/v1/orders/:orderID
- * @param {string} orderID 
- * @param {object} payload 
- * @returns {Promise<MasterOrder>}
- */
+// PUT /api/v1/orders/:orderID
 export async function appendToOrder(orderID, payload) {
   return request('PUT', `/api/v1/orders/${orderID}`, payload);
 }
 
-/**
- * PUT /api/v1/orders/:orderID/items
- * @param {string} orderID 
- * @param {object} payload 
- * @returns {Promise<MasterOrder>}
- */
+// PUT /api/v1/orders/:orderID/items
 export async function updateOrderItems(orderID, payload) {
   return request('PUT', `/api/v1/orders/${orderID}/items`, payload);
 }
 
-/**
- * POST /api/v1/orders/:orderID/fulfill
- * Marks an already-paid active order (e.g. prepaid WhatsApp dine-in / pickup) as FULFILLED without double-charging.
- */
+// POST /api/v1/orders/:orderID/fulfill
 export async function fulfillOrder(orderID) {
   return request('POST', `/api/v1/orders/${orderID}/fulfill`);
 }
 
-/**
- * GET /api/v1/orders
- * @returns {Promise<{ orders: MasterOrder[], note?: string }>}
- */
+// GET /api/v1/orders
 export async function listOrders() {
   return request('GET', '/api/v1/orders');
 }
 
-/**
- * PATCH /api/v1/orders/:orderID/subtickets/:subTicketID/status
- * @param {string} orderID
- * @param {string} subTicketID
- * @param {string} status — 'PENDING'|'PREPARING'|'READY'|'FULFILLED'
- */
+// PATCH /api/v1/orders/:orderID/subtickets/:subTicketID/status
 export async function updateSubTicketStatus(orderID, subTicketID, status, inventoryAction) {
   return request(
     'PATCH',
@@ -281,9 +248,7 @@ export async function updateSubTicketStatus(orderID, subTicketID, status, invent
   );
 }
 
-/**
- * POST /api/v1/orders/:orderID/print
- */
+// POST /api/v1/orders/:orderID/print
 export async function retrySubTicketPrint(orderID, subTicketID) {
   return request(
     'POST',
@@ -292,11 +257,7 @@ export async function retrySubTicketPrint(orderID, subTicketID) {
   );
 }
 
-/**
- * PATCH /api/v1/orders/:orderID/notes
- * @param {string} orderID
- * @param {string} notes
- */
+// PATCH /api/v1/orders/:orderID/notes
 export async function updateOrderNotes(orderID, notes) {
   return request('PATCH', `/api/v1/orders/${orderID}/notes`, { server_notes: notes });
 }
@@ -329,17 +290,8 @@ export async function updateSettings(settings) {
 /* ── CFD media (customer-facing display carousel) ───────────────────────── */
 
 // The media library deliberately does NOT go through request(): that helper
-// JSON-stringifies the body and hardcodes a JSON content type, neither of which
-// works for a multipart upload. FormData must be passed through untouched so
-// the browser sets the multipart boundary itself.
 
-/**
- * Upload pictures/videos picked from the operator's machine.
- *
- * @param {File[]} files
- * @param {string} [workspace]
- * @returns {Promise<{files: Array, rejected: Array}>}
- */
+// Upload pictures/videos picked from the operator's machine.
 export async function uploadCFDMedia(files, workspace) {
   const fd = new FormData();
   for (const f of files) fd.append('files', f, f.name);
@@ -397,32 +349,19 @@ export async function deleteStaff(userId) {
   return request('DELETE', `/api/v1/staff/${userId}`);
 }
 
-/**
- * GET /api/v1/auth/staff-roster — Unauthenticated public endpoint for roster sync on login screen
- */
+// GET /api/v1/auth/staff-roster — Unauthenticated public endpoint for roster sync on login screen
 export async function getPublicStaffRoster() {
   return request('GET', '/api/v1/auth/staff-roster');
 }
 
 /* ── Attendance ─────────────────────────────────────────────────────────── */
 
-/**
- * POST /api/v1/time/clock-in — persist a clock-in (and its lateness) server-side.
- *
- * Without this the lateness only exists in the browser profile where the staff
- * member clocked in, so a superadmin on another device sees nothing until the
- * record is manually copied. The backend re-normalises lateness (whole minutes,
- * grace period applied) so the figure that becomes a pay deduction cannot be
- * inflated by the client.
- */
+// POST /api/v1/time/clock-in — persist a clock-in (and its lateness) server-side.
 export async function recordClockIn(payload) {
   return request('POST', '/api/v1/time/clock-in', payload);
 }
 
-/**
- * GET /api/v1/time/lateness?month=YYYY-MM — recorded late clock-ins for a month,
- * scoped server-side to the caller's workspace (Restaurant or Bar & Grill).
- */
+// GET /api/v1/time/lateness?month=YYYY-MM — recorded late clock-ins for a month,
 export async function fetchLateness(month) {
   const q = month ? `?month=${encodeURIComponent(month)}` : '';
   return request('GET', `/api/v1/time/lateness${q}`);
@@ -430,16 +369,12 @@ export async function fetchLateness(month) {
 
 /* ── Transactions ───────────────────────────────────────────────────────── */
 
-/**
- * GET /api/v1/transactions
- */
+// GET /api/v1/transactions
 export async function listTransactions() {
   return request('GET', '/api/v1/transactions');
 }
 
-/**
- * POST /api/v1/transactions
- */
+// POST /api/v1/transactions
 export async function createTransaction(payload, options = {}) {
   return request('POST', '/api/v1/transactions', payload, options);
 }

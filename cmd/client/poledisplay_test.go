@@ -13,8 +13,6 @@ func padPoleDisplay(price string) string {
 }
 
 func TestPadPoleDisplay(t *testing.T) {
-	// Every value must fill all 8 digit cells (decimal points don't take a cell)
-	// and end with CR, so no digit of the previous value can remain lit.
 	cases := map[string]string{
 		"285.60":    "   285.60\r",
 		"2.00":      "     2.00\r",

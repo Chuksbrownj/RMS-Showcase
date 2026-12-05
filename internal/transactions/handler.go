@@ -42,8 +42,6 @@ func toCents(v float64) int64 {
 const maxIdempotencyKeyLength = 200
 
 // txIdempotencyLocks closes the read-then-write race between two identical
-// requests arriving on different goroutines. The durable copy lives in SQLite;
-// this map only prevents both requests from reaching the database at once.
 var txIdempotencyLocks sync.Map
 
 type idempotencyEnvelope struct {
@@ -54,8 +52,6 @@ type idempotencyEnvelope struct {
 }
 
 // requestIdempotencyKey accepts the standard header first and then the legacy
-// body field. Keys are bounded so a malformed client cannot create unbounded
-// database rows. An empty key preserves compatibility with older clients.
 func requestIdempotencyKey(c *fiber.Ctx, bodyKey string) (string, error) {
 	key := strings.TrimSpace(c.Get("Idempotency-Key"))
 	if key == "" {
@@ -99,12 +95,10 @@ func encodeIdempotencyEnvelope(fingerprint string, status int, body []byte) []by
 }
 
 // replayIdempotent returns (true, nil) when it has already written the saved
-// response. A request that reuses a key with a different payload is rejected
-// with 409 instead of silently returning another payment's receipt.
 func (h *Handler) replayIdempotent(c *fiber.Ctx, cacheKey, fingerprint string) (bool, error) {
 	raw, err := h.db.GetIdempotencyResponse(cacheKey)
 	if err != nil {
-		return false, nil // key not found (or SQLite unavailable; the write will surface it)
+		return false, nil
 	}
 
 	var env idempotencyEnvelope
@@ -155,30 +149,17 @@ func (h *Handler) saveIdempotent(cacheKey, fingerprint string, status int, body 
 		return
 	}
 	if err := h.db.SaveIdempotencyResponse(cacheKey, encodeIdempotencyEnvelope(fingerprint, status, body)); err != nil {
-		// The financial write has already succeeded. Log loudly, but do not
-		// turn a successful payment into an HTTP failure: the client would
-		// retry and could otherwise pay twice.
 		log.Printf("[TX] WARNING: failed to persist idempotency response for %s: %v", cacheKey, err)
 	}
 }
 
 // atomicIdempotentTransactionStore is implemented by the SQLite backend. It
-// commits the financial rows and the replay response in one DB transaction so
-// a crash can never leave money recorded without its idempotency record.
 type atomicIdempotentTransactionStore interface {
 	RecordTransactionIdempotent(key string, tx *models.Transaction, response []byte) (bool, error)
 	RecordTransactionsIdempotent(key string, txs []models.Transaction, response []byte) (bool, error)
 }
 
 // CreateTransaction records payment(s) for an order.
-//
-// It accepts either:
-//   - a single transaction object (legacy shape), or
-//   - a batch of payer payment records for one order:
-//     {"expected_total": 108.50, "transactions": [...]} or a raw JSON array.
-//
-// Transaction IDs are decoupled from order IDs: each recorded row keeps its own
-// generated (or client-supplied) id so one order can own multiple payments.
 func (h *Handler) CreateTransaction(c *fiber.Ctx) error {
 	raw := c.Body()
 
@@ -222,9 +203,6 @@ func (h *Handler) CreateTransaction(c *fiber.Ctx) error {
 func (h *Handler) createSingle(c *fiber.Ctx, tx models.Transaction) error {
 	scope := middleware.GetScope(c)
 	if scope != nil {
-		// Stamp workspace_id from the active JWT scope if the client didn't provide one.
-		// This is the primary mechanism for workspace isolation: the JWT carries the
-		// active workspace, so every transaction is permanently tagged to it.
 		if tx.WorkspaceID == "" && scope.WorkspaceScope != "" {
 			tx.WorkspaceID = scope.WorkspaceScope
 			log.Printf("[TX] createSingle: stamped workspace_id=%s from JWT scope for order %s", tx.WorkspaceID, tx.OrderID)
@@ -258,8 +236,6 @@ func (h *Handler) createSingle(c *fiber.Ctx, tx models.Transaction) error {
 		defer release()
 	}
 
-	// Generate the identifier before persisting so the replay body and the
-	// stored row are identical, including when the client omitted an id.
 	if tx.ID == "" {
 		tx.ID = fmt.Sprintf("tx_%d", time.Now().UnixNano())
 	}
@@ -493,8 +469,6 @@ func (h *Handler) createBatch(c *fiber.Ctx, txs []models.Transaction, expectedTo
 		defer release()
 	}
 
-	// Materialize IDs/timestamps before persisting so the replayed body exactly
-	// matches the committed rows (and split rows never share an id).
 	now := time.Now().UnixNano()
 	for i := range txs {
 		if txs[i].ID == "" {
@@ -669,8 +643,6 @@ func (h *Handler) RefundTransaction(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
 	if cacheKey != "" {
-		// Refund item indexes are naturally replay-safe (already-refunded items
-		// are a no-op), so the response save can happen after the DB commit.
 		h.saveIdempotent(cacheKey, fingerprint, fiber.StatusOK, []byte(`{"success":true}`))
 	}
 
@@ -714,9 +686,6 @@ func (h *Handler) RefundTransaction(c *fiber.Ctx) error {
 }
 
 // authorizeRefund ensures the refund is backed by a server-validated manager
-// credential when the operator's session is not already management-level.
-// The client-supplied managerName is replaced with the verified manager's name
-// so refund logs reference a real, authenticated staff member.
 func (h *Handler) authorizeRefund(c *fiber.Ctx, req *models.RefundRequest) error {
 	scope := middleware.GetScope(c)
 	if scope == nil {
@@ -803,7 +772,6 @@ func (h *Handler) ExportTransactions(c *fiber.Ctx) error {
 }
 
 // filterTransactionsByDateRange filters transactions by date and optional time range.
-// Dates are in "2006-01-02" format, times are in "15:04" format.
 func filterTransactionsByDateRange(txs []models.Transaction, startDate, endDate, startTime, endTime string) []models.Transaction {
 	if startDate == "" && endDate == "" && startTime == "" && endTime == "" {
 		return txs

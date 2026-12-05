@@ -1,6 +1,4 @@
-/**
- * licenseGuard.js — License feature disabled
- */
+// licenseGuard.js — License feature disabled
 
 export async function initLicenseGuard() {
   return;

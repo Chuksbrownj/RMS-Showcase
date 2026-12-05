@@ -48,8 +48,6 @@ func isZKTecoKernelDriverInstalled() bool {
 }
 
 // isLocalZKTecoUSBConnected checks whether a ZKTeco USB device (Vendor ID 1B55)
-// is physically plugged into a USB port on this client machine, even if the
-// libusb0.sys driver has not yet bound to it.
 func isLocalZKTecoUSBConnected() bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -67,8 +65,6 @@ func isLocalZKTecoUSBConnected() bool {
 }
 
 // ensureClientZKTecoDriverInstalled installs the bundled signed ZKTeco USB
-// kernel driver (zkusbdevices.inf / libusb0.sys) and System32 SDK runtime DLLs
-// if libusb0.sys is missing on this EPOS client PC.
 func ensureClientZKTecoDriverInstalled(zkExePath string, allowUACPrompt bool) {
 	if isZKTecoKernelDriverInstalled() {
 		return
@@ -86,7 +82,6 @@ func ensureClientZKTecoDriverInstalled(zkExePath string, allowUACPrompt bool) {
 	batPath := filepath.Join(zkDir, "driver", "Install-ZKTeco-USB-Driver.bat")
 
 	if _, err := os.Stat(infPath); err == nil {
-		// Try direct silent install first (succeeds without prompt if running as Administrator)
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		pnpCmd := exec.CommandContext(ctx, "pnputil.exe", "/add-driver", infPath, "/install")
 		pnpCmd.SysProcAttr = &syscall.SysProcAttr{
@@ -337,7 +332,6 @@ func locateClientZK9500Exe() string {
 }
 
 // killStaleZKProcesses ensures no previous zk9500-attendance.exe process is
-// still holding an exclusive USB handle to the ZKTeco sensor before a new scan.
 func killStaleZKProcesses() {
 	killCmd := exec.Command("taskkill", "/F", "/IM", "zk9500-attendance.exe")
 	killCmd.SysProcAttr = &syscall.SysProcAttr{
@@ -588,8 +582,6 @@ func clientZKIdentifyMatching(exePath string, staffList []clientStaffTemplate, i
 }
 
 // inMemoryZKMatchDuplicate checks whether a newly enrolled templateBase64
-// matches any other staff member's stored fingerprint template in memory using
-// libzkfp.dll's DB cache (without opening the USB scanner or requiring a 4th scan).
 func inMemoryZKMatchDuplicate(dllDir string, newTemplateB64 string, staffList []clientStaffTemplate, excludeStaffID string) *clientStaffTemplate {
 	defer func() {
 		_ = recover()
@@ -605,7 +597,6 @@ func inMemoryZKMatchDuplicate(dllDir string, newTemplateB64 string, staffList []
 		return nil
 	}
 
-	// Ensure Windows searches dllDir for libzkfp.dll's dependent DLLs (ZKFPCap.dll, fpslib.dll)
 	kernel32 := syscall.NewLazyDLL("kernel32.dll")
 	setDllDir := kernel32.NewProc("SetDllDirectoryW")
 	if err := setDllDir.Find(); err == nil {
@@ -725,7 +716,6 @@ func candidateBackendURLs(backend *BackendConnection) []*url.URL {
 		return nil
 	}
 	urls := []*url.URL{targetURL}
-	// If connected via uj-peer on port 8083 on LAN, also add direct port 8080 as a fallback
 	if targetURL.Port() == "8083" && isLocalEndpointHost(targetURL.Hostname()) {
 		direct := *targetURL
 		direct.Host = net.JoinHostPort(targetURL.Hostname(), "8080")
@@ -798,21 +788,18 @@ func fetchRemoteStaffTemplates(backend *BackendConnection, origReq *http.Request
 	}
 
 	for _, baseURL := range baseURLs {
-		// 1. Primary endpoint (unfiltered across all workspaces): GET /api/v1/biometrics/templates
 		if list, ok := tryDecodeStaff(baseURL, "/api/v1/biometrics/templates"); ok {
 			merged := mergeStaffTemplates(list, cached)
 			saveLocalTemplateCache(merged)
 			return merged, true, nil
 		}
 
-		// 2. Public roster fallback (unfiltered across all workspaces): GET /api/v1/auth/staff-roster
 		if list, ok := tryDecodeStaff(baseURL, "/api/v1/auth/staff-roster"); ok {
 			merged := mergeStaffTemplates(list, cached)
 			saveLocalTemplateCache(merged)
 			return merged, true, nil
 		}
 
-		// 3. Authenticated fallback: GET /api/v1/staff (workspace-scoped when operator is logged in)
 		if authHeader != "" {
 			if list, ok := tryDecodeStaff(baseURL, "/api/v1/staff"); ok {
 				merged := mergeStaffTemplates(list, cached)
@@ -906,15 +893,9 @@ func writeBiometricRelayResponse(w http.ResponseWriter, resp *http.Response, bod
 }
 
 // handleClientBiometricRequest intercepts biometric enrollment, identification,
-// timeclock, and login requests on RMS-Client when a ZKTeco USB scanner is
-// connected to the client PC. If no local USB scanner is connected to the
-// client PC, it returns false so the reverse proxy forwards the request to the
-// Main Station's scanner.
 func handleClientBiometricRequest(w http.ResponseWriter, r *http.Request, backend *BackendConnection) bool {
 	path := r.URL.Path
 
-	// Always serve GET /api/v1/biometrics/templates with merged remote + local cache
-	// so biometricStore.syncFromBackend() on RMS-Client is always accurate.
 	if r.Method == http.MethodGet && path == "/api/v1/biometrics/templates" {
 		staffList, _, err := fetchRemoteStaffTemplates(backend, r)
 		if err != nil {
@@ -928,7 +909,6 @@ func handleClientBiometricRequest(w http.ResponseWriter, r *http.Request, backen
 		return true
 	}
 
-	// Handle fingerprint removal: clear local cache and forward DELETE to Main Station
 	if r.Method == http.MethodDelete && strings.HasPrefix(path, "/api/v1/biometrics/enroll/") {
 		staffID := strings.TrimSpace(strings.TrimPrefix(path, "/api/v1/biometrics/enroll/"))
 		clearLocalTemplateCache(staffID)
@@ -1052,7 +1032,6 @@ func handleClientBiometricRequest(w http.ResponseWriter, r *http.Request, backen
 			slotID = clientNextFingerprintID(staffList, staffID)
 		}
 
-		// Save immediately in local persistent cache so identify/login/clock-in works right away
 		upsertLocalTemplateCache(clientStaffTemplate{
 			ID:                  staffID,
 			Name:                targetUser.Name,
@@ -1084,7 +1063,6 @@ func handleClientBiometricRequest(w http.ResponseWriter, r *http.Request, backen
 			return true
 		}
 
-		// Fallback if Main Station is running an older server build that tried to open its own scanner on /biometrics/enroll/:id
 		putResp, _, putErr := forwardBiometricJSONToBackend(r, backend, http.MethodPut, "/api/v1/staff/"+staffID, map[string]interface{}{
 			"fingerprint_template": templateBase64,
 			"fingerprintId":        slotID,
@@ -1150,7 +1128,6 @@ func handleClientBiometricRequest(w http.ResponseWriter, r *http.Request, backen
 		return true
 	}
 
-	// If Main Station is an older build that tried to open its own hardware scanner on /api/v1/biometrics/identify
 	if isIdentify && resp.StatusCode == http.StatusServiceUnavailable {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)

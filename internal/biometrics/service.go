@@ -89,16 +89,13 @@ func NewService(db database.DB, projectRoot string) *Service {
 }
 
 // Enroll calls the executable to enroll a new fingerprint and returns the template.
-// The EXE does 3 scans × 10s each, so we allow 90s total before giving up.
 func (s *Service) Enroll(name string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, s.exePath, "enroll", name)
-	// CREATE_NO_WINDOW keeps the console-subsystem scanner CLI from flashing a
-	// window over the POS UI on every enrollment.
 	cmd.SysProcAttr = hiddenSysProcAttr()
-	cmd.Dir = filepath.Dir(s.exePath) // CRITICAL: Run in the directory of the exe so it finds ZKFPSensors/
+	cmd.Dir = filepath.Dir(s.exePath)
 	
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
@@ -112,7 +109,6 @@ func (s *Service) Enroll(name string) (string, error) {
 		if ctx.Err() == context.DeadlineExceeded {
 			return "", fmt.Errorf("SCANNER_TIMEOUT: enrollment timed out — no finger detected in 90s")
 		}
-		// Exit code 1 from the EXE typically means the finger wasn't placed in time
 		if exitErr, ok := err.(*exec.ExitError); ok && exitErr.ExitCode() == 1 {
 			return "", fmt.Errorf("SCANNER_NO_FINGER: finger not detected — ensure hand is firmly on the ZKTeco sensor")
 		}
@@ -142,12 +138,6 @@ func (s *Service) Identify() (*models.StaffEmployee, error) {
 }
 
 // IdentifyExcluding performs a live scan and matches it against every enrolled
-// template EXCEPT the ones belonging to excludeStaffID.
-//
-// This is what proves a fingerprint is not already claimed by somebody else:
-// the scanner's own matcher is the only authority on "is this the same finger",
-// so enrollment asks for one confirming scan and refuses the registration if it
-// comes back as another staff member.
 func (s *Service) IdentifyExcluding(excludeStaffID string) (*models.StaffEmployee, error) {
 	excludeStaffID = strings.TrimSpace(excludeStaffID)
 	if excludeStaffID == "" {
@@ -159,8 +149,6 @@ func (s *Service) IdentifyExcluding(excludeStaffID string) (*models.StaffEmploye
 }
 
 // identifyMatching runs the identify bridge command over the staff whose
-// templates pass include (nil = everybody) and resolves the match back to a
-// staff record.
 func (s *Service) identifyMatching(include func(models.StaffEmployee) bool) (*models.StaffEmployee, error) {
 	// 1. Get all staff
 	staffList, err := s.db.ListStaff()
@@ -219,10 +207,8 @@ func (s *Service) identifyMatching(include func(models.StaffEmployee) bool) (*mo
 	
 	// 3. Call executable
 	cmd := exec.Command(s.exePath, "identify", "-")
-	// CREATE_NO_WINDOW keeps the console-subsystem scanner CLI from flashing a
-	// window over the POS UI on every fingerprint scan.
 	cmd.SysProcAttr = hiddenSysProcAttr()
-	cmd.Dir = filepath.Dir(s.exePath) // CRITICAL: Run in the directory of the exe so it finds ZKFPSensors/
+	cmd.Dir = filepath.Dir(s.exePath)
 	
 	cmd.Stdin = bytes.NewReader(inputJSON)
 	var stdout bytes.Buffer
@@ -236,7 +222,6 @@ func (s *Service) identifyMatching(include func(models.StaffEmployee) bool) (*mo
 		log.Printf("[BIOMETRICS] EXE Error output: %s", stderrStr)
 		
 		if exitError, ok := err.(*exec.ExitError); ok && exitError.ExitCode() == 1 {
-			// Check if stderr contains a "[FAIL]" message. If so, it's an error, not a NO_MATCH.
 			if strings.Contains(stderrStr, "[FAIL]") {
 				return nil, fmt.Errorf("hardware error: %s", strings.TrimSpace(stderrStr))
 			}
@@ -274,8 +259,6 @@ func (s *Service) identifyMatching(include func(models.StaffEmployee) bool) (*mo
 }
 
 // extractJSON finds the first '{' and the last '}' in the output and extracts
-// everything in between. This ignores non-JSON diagnostic logs from ZKTeco DLLs
-// even if they are interleaved without newlines.
 func extractJSON(out []byte) ([]byte, error) {
 	s := string(out)
 	start := strings.Index(s, "{")

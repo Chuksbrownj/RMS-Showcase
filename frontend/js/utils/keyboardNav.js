@@ -1,38 +1,6 @@
-/**
- * App-wide keyboard navigation.
- *
- * Goal: the whole POS can be driven with Tab / Shift+Tab, the four arrow keys,
- * Enter and Space when no mouse or touchscreen is available.
- *
- * Scope and safety rules (this is deliberately conservative so nothing that
- * works today can regress):
- *
- *  - Modals / dialogs / the confirm popover already have their own complete
- *    keyboard handling in main.js. While any of them is open this module does
- *    nothing at all, so a key is never handled twice.
- *  - The login screen owns Enter, digits, Backspace and Escape for the PIN pad,
- *    so this module stays out of it.
- *  - Text entry (inputs, textareas, selects, contenteditable, sliders, media
- *    controls) keeps its native arrow / Enter behaviour. Tab leaves a field as
- *    usual.
- *  - A handler that already called preventDefault() wins.
- *  - Mouse / touch behaviour is untouched: the focus ring only appears after a
- *    keyboard key was used (html.kbd-nav) and disappears on the next pointer
- *    event.
- *
- * What it adds:
- *  1. Clickable <div>/<span>/<tr>… items (cursor:pointer) become focusable
- *     (tabindex=0, role=button) so Tab can reach them and Enter / Space can
- *     activate them. Native buttons / links / inputs are never altered.
- *  2. Arrow keys move focus spatially to the nearest focusable control in that
- *     direction (grids, lists, sidebar → content and back).
- *  3. If a re-render replaces the focused element, focus is put back on the same
- *     element (by id) or whatever now sits at the same spot, and it returns to
- *     the trigger after a modal closes.
- */
+// App-wide keyboard navigation.
 
 // Same container list main.js uses for its modal keyboard handling, plus the
-// confirm popover, so the two never overlap.
 const MODAL_SELECTOR = [
   '.modal-overlay', '.modal-backdrop', '.payment-processor-modal',
   '#pos-change-calculator-overlay', '#charges-preset-modal', '#printer-config-modal',
@@ -54,7 +22,7 @@ const ACTIVATABLE_ROLES = /^(button|option|menuitem|tab|link|checkbox|switch|rad
 let kbdActive = false;
 let dirty = true;
 let lastScan = 0;
-let lastFocus = null; // { el, id, cx, cy } – last keyboard-focused element outside modals
+let lastFocus = null;
 let restoreTimer = null;
 
 /* ── helpers ──────────────────────────────────────────────────────────────── */
@@ -119,7 +87,6 @@ function scan(force) {
       const s = getComputedStyle(el);
       if (s.cursor !== 'pointer' || s.pointerEvents === 'none') return;
 
-      // Only the outermost pointer element: text/icons inside inherit the cursor.
       const parent = el.parentElement;
       if (parent && getComputedStyle(parent).cursor === 'pointer') return;
 
@@ -279,8 +246,6 @@ function init() {
     if (kbdActive) rememberFocus(e.target);
   }, true);
 
-  // Capture phase: runs before the browser moves focus on Tab, so freshly
-  // focusable items are already in the tab order.
   document.addEventListener('keydown', (e) => {
     if (!e || typeof e.key !== 'string') return;
     const k = e.key;

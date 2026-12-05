@@ -41,12 +41,7 @@ export function abortCurrentNavigation(reason = 'tab_switch') {
   return currentNavAbortController.signal;
 }
 
-/**
- * Define a route.
- * @param {string} path  e.g. 'login', 'pos', 'kds'
- * @param {Function} mountFn  called with the #screen-root element
- * @param {string[]} [allowedRoles]  empty = public
- */
+// Define a route.
 export function route(path, mountFn, allowedRoles = []) {
   routes[path] = { mountFn, allowedRoles };
 }
@@ -115,8 +110,6 @@ function setupTabClickProtection() {
   document.addEventListener('mouseover', suppressHoverHref, true);
   document.addEventListener('focusin', suppressHoverHref, true);
 
-  // Capture phase listener: on the very first touch/click event on any navigation link,
-  // abort any in-flight requests from the previous tab immediately and update active indicators.
   document.addEventListener('click', (e) => {
     const navLink = e.target.closest('.sidebar__nav-link[data-route], .bottom-nav__item[data-route], .bottom-nav__item[data-href], .bottom-nav__item[href^="#/"], a[data-href^="#/"], a[href^="#/"]');
     if (!navLink) return;
@@ -137,10 +130,8 @@ function setupTabClickProtection() {
     // Immediately abort previous tab's pending fetches
     abortCurrentNavigation(`switched_to_${targetRoute}`);
 
-    // Immediately reflect active styling on tabs so UI feels instant & responsive
     updateNavActiveState(targetRoute);
 
-    // If href was stripped to suppress browser bottom-left URL preview, navigate programmatically
     if (!navLink.getAttribute('href')) {
       e.preventDefault();
       if (navLink.getAttribute('target') === '_blank' && rawHref) {
@@ -184,7 +175,6 @@ function scheduleHydratedRbacCheck() {
   deferredRbacListenerBound = true;
   window.addEventListener('rms:app-hydrated', () => {
     deferredRbacListenerBound = false;
-    // Only enforce access denial redirect if the current route is STILL unauthorized after sync
     const fullHash = window.location.hash.replace(/^#\/?/, '');
     const baseRoute = (fullHash.split('?')[0].split('/')[0] || 'login');
     const matched = routes[baseRoute];
@@ -239,7 +229,6 @@ function _handleRoute() {
     return;
   }
 
-  // Already on login but authenticated → restore last route or redirect to role home
   if (baseRoute === 'login' && isAuthenticated() && !isCfdMode) {
     try {
       const savedRoute = readLastRoute();
@@ -258,15 +247,12 @@ function _handleRoute() {
   const matched = routes[baseRoute];
   if (!matched) { navigate('login'); return; }
 
-  // Remember active screen across refreshes (persisting subtabs/query params)
   if (baseRoute !== 'login' && baseRoute !== 'cfd') {
     saveLastRoute(fullHash);
   }
 
   const userRole = getRole();
 
-  // While bootstrapApp() is still syncing staff/permission stores on initial refresh,
-  // avoid prematurely kicking the user back to defaultScreenForRole() before permissions hydrate.
   const isBootHydrating = (typeof window !== 'undefined' && window.__appStatus === 'LOADING');
 
   // Dynamic RBAC Permission Gate
@@ -310,8 +296,6 @@ function _handleRoute() {
 
   const currentGen = ++navGeneration;
 
-  // Mount immediately (no debounce): rapid clicks are still safe because each
-  // route bumps navGeneration and _executeMount drops superseded generations.
   isInitialBoot = false;
   if (routeDebounceTimer) {
     clearTimeout(routeDebounceTimer);
@@ -346,7 +330,6 @@ function _executeMount(baseRoute, fullHash, matched, expectedGen) {
     renderScreenCrashFallback(screenEl, baseRoute, err);
   }
 
-  // Ensure global UI shell elements (sidebar, top-header) adapt immediately to active route
   if (typeof window.updateGlobalUI === 'function') {
     window.updateGlobalUI();
   }

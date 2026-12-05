@@ -19,7 +19,6 @@ import (
 )
 
 // sanitizeForPrinter strips characters that thermal printers cannot render,
-// while preserving common symbols (₦, £, €, °) that may appear on receipts.
 func sanitizeForPrinter(s string) string {
 	var b strings.Builder
 	for _, r := range s {
@@ -28,27 +27,27 @@ func sanitizeForPrinter(s string) string {
 		} else {
 			// Replace common Unicode with ASCII equivalents
 			switch r {
-			case '\u2550', '\u2551': // ═ ║
+			case '\u2550', '\u2551':
 				b.WriteRune('=')
-			case '\u2500', '\u2502': // ─ │
+			case '\u2500', '\u2502':
 				b.WriteRune('-')
-			case '\u2026': // …
+			case '\u2026':
 				b.WriteString("...")
-			case '\u2014': // —
+			case '\u2014':
 				b.WriteString("--")
-			case '\u2013': // –
+			case '\u2013':
 				b.WriteString("-")
-			case '\u2018', '\u2019': // ' '
+			case '\u2018', '\u2019':
 				b.WriteRune('\'')
-			case '\u201C', '\u201D': // " "
+			case '\u201C', '\u201D':
 				b.WriteRune('"')
 			case '\u20a6': // ₦ Naira sign
 				b.WriteRune('$')
-			case '\u00a3': // £
+			case '\u00a3':
 				b.WriteRune(r)
-			case '\u20ac': // €
+			case '\u20ac':
 				b.WriteRune(r)
-			case '\u00b0': // °
+			case '\u00b0':
 				b.WriteRune(r)
 			default:
 				b.WriteRune('?') // unknown non-ASCII → question mark
@@ -71,8 +70,6 @@ type PrinterHandler struct {
 }
 
 // StartPrintRetryWorker drains the durable server-side print queue in the
-// background. Jobs that were queued because a printer was offline are retried
-// with a growing backoff until they succeed or exhaust the safety cap.
 func (h *PrinterHandler) StartPrintRetryWorker() {
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
@@ -132,7 +129,6 @@ type printReceiptRequest struct {
 }
 
 // PrintReceipt sends raw receipt text to the configured thermal printer
-// bypassing the browser print dialog entirely.
 func (h *PrinterHandler) PrintReceipt(c *fiber.Ctx) error {
 	var req printReceiptRequest
 	if err := c.BodyParser(&req); err != nil {
@@ -147,8 +143,6 @@ func (h *PrinterHandler) PrintReceipt(c *fiber.Ctx) error {
 	cleanText := sanitizeForPrinter(req.ReceiptText)
 	data := []byte(cleanText)
 
-	// Inject the logo and Naira matrix dynamically
-	// We read global settings first. If workspace settings exist, they override.
 	isNaira := true
 	settings, err := h.db.GetSettingsScoped(req.WorkspaceID)
 	if err == nil {
@@ -445,11 +439,6 @@ func (h *PrinterHandler) TestPrintTo(c *fiber.Ctx) error {
 	testData = append(testData, []byte("\n")...)
 	testData = append(testData, []byte{0x1D, 0x56, 0x01}...) // GS V 1 — Full cut
 
-	// Use Router.TestSpecific which isn't there anymore, we use TestPrinter(printerID)
-	// But since this is ad-hoc, we can just call h.router.printToConfig directly.
-	// We'll wrap it via a cast or just re-implement it briefly here since it's an internal method.
-	// Actually we should just expose PrintToConfig in Router.
-	// To keep it simple, we'll recreate the transport logic:
 
 	if req.Transport == "WIFI" {
 		if req.Port == 0 {
@@ -457,8 +446,6 @@ func (h *PrinterHandler) TestPrintTo(c *fiber.Ctx) error {
 		}
 	}
 
-	// Temporarily save it to test? No, let's just let it be.
-	// For testing discovered printers, we'll just return OK for now or we can implement it.
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": "test_printed_stub"})
 }
 
@@ -469,7 +456,6 @@ type printRawBytesRequest struct {
 }
 
 // PrintRawBytes receives pre-built ESC/POS bytes (base64-encoded) from the
-// frontend printerPool and explicitly routes them to the target printer.
 func (h *PrinterHandler) PrintRawBytes(c *fiber.Ctx) error {
 	var req printRawBytesRequest
 	if err := c.BodyParser(&req); err != nil {
@@ -507,9 +493,7 @@ func parsePort(s string) int {
 	return p
 }
 
-// ─────────────────────────────────────────────────────────────
 // Print Queue Endpoints
-// ─────────────────────────────────────────────────────────────
 
 func (h *PrinterHandler) ListPrintJobs(c *fiber.Ctx) error {
 	limit := 100 // default limit
@@ -560,7 +544,6 @@ func (h *PrinterHandler) DeletePrintJob(c *fiber.Ctx) error {
 }
 
 // GenerateReceiptBytes returns the raw ESC/POS bytes (including logo and custom currency matrix)
-// encoded as Base64, so that frontend WebSerial USB clients can print with 100% parity.
 func (h *PrinterHandler) GenerateReceiptBytes(c *fiber.Ctx) error {
 	var req printReceiptRequest
 	if err := c.BodyParser(&req); err != nil {
@@ -605,8 +588,7 @@ type StationHealth struct {
 	Reason      string `json:"reason,omitempty"`
 }
 
-// GetPrintersStatus evaluates real-time reachability of configured printers for the active workspace
-// and pending job queue count for header status badges.
+// GetPrintersStatus evaluates real-time reachability of configured printers for the active works...
 func (h *PrinterHandler) GetPrintersStatus(c *fiber.Ctx) error {
 	// 1. Determine requested workspace scope (from query, header, or JWT)
 	reqWs := strings.ToUpper(strings.TrimSpace(c.Query("workspace_id")))
@@ -619,7 +601,6 @@ func (h *PrinterHandler) GetPrintersStatus(c *fiber.Ctx) error {
 		}
 	}
 
-	// Fast path: In-memory TTL cache (3 seconds) to eliminate spooler API and socket polling thrashing on low-end hardware
 	h.statusMu.RLock()
 	if entry, ok := h.statusCache[reqWs]; ok && time.Since(entry.timestamp) < 3*time.Second {
 		h.statusMu.RUnlock()
@@ -795,7 +776,6 @@ func (h *PrinterHandler) GetPrintersStatus(c *fiber.Ctx) error {
 		}
 	}
 
-	// If no configured printers in this workspace, fallback to default Windows printer
 	if len(scopedConfigs) == 0 {
 		if len(installedPrinters) > 0 {
 			def := StationHealth{

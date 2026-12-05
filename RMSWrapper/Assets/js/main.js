@@ -1,7 +1,4 @@
-/**
- * main.js — App Entry Point
- * Bootstraps router, WebSocket, and handles global UI (sidebar, header, toasts).
- */
+// main.js — App Entry Point
 
 import { initRouter, route, navigate, refreshCurrentRoute } from './router.js';
 import { safeGetStorage } from './utils/storage.js';
@@ -9,20 +6,12 @@ import './utils/keyboardNav.js';
 import { apiOrigin, refreshSessionToken } from './api.js';
 
 // Global fetch override to always send cookies for Cloudflare quick tunnels
-// and auto-attach navigation AbortSignal to in-flight GET requests
 const originalFetch = window.fetch;
 window.fetch = async function(resource, config) {
   if (resource instanceof Request) {
     return originalFetch.call(this, resource, config);
   }
 
-  // On the Android APK the page is served from a local asset origin, so a
-  // relative /api/... request would otherwise go through the native
-  // ShouldInterceptRequest bridge. That bridge creates a new HttpClient per
-  // call, cannot forward request bodies, and blocks the WebView request
-  // thread. Send API traffic straight to the configured RMS server instead;
-  // on RMS-Client/browser/native the resolved origin is already the local
-  // proxy, so this is a no-op there.
   if (typeof resource === 'string' && resource.startsWith('/api/')) {
     resource = apiOrigin() + resource;
   }
@@ -105,7 +94,6 @@ export async function bootstrapApp() {
   const token = getToken(); // Retrieve from localStorage
 
   if (!token || !isAuthenticated()) {
-    // Sync public roster in background so the login screen renders instantaneously
     staffStore.syncPublicRoster().catch(() => { });
     return;
   }
@@ -164,7 +152,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   route('superadmin-dashboard', mountSuperAdminDashboard, [Roles.SUPERADMIN]);
   route('ai', mountAiAssistant);
 
-  // Direction Key (ArrowUp/Down/Left/Right), Tab, and Enter Navigation for All Modals
   if (!document.getElementById('rms-modal-kbd-nav-styles')) {
     const kbdStyle = document.createElement('style');
     kbdStyle.id = 'rms-modal-kbd-nav-styles';
@@ -217,9 +204,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     if (rawCandidates.length === 0) return;
 
-    // Keep outermost modal containers (avoid matching both .modal-overlay and an inner [role="dialog"])
     const modalOverlays = rawCandidates.filter(m => !rawCandidates.some(other => other !== m && other.contains(m)));
-    // Sort by z-index ascending (DOM order as tiebreaker) so the topmost modal wins
     modalOverlays.sort((a, b) => {
       const zA = parseInt(window.getComputedStyle(a).zIndex, 10) || 0;
       const zB = parseInt(window.getComputedStyle(b).zIndex, 10) || 0;
@@ -254,7 +239,6 @@ document.addEventListener('DOMContentLoaded', async () => {
       try {
         target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       } catch (_) {}
-      // Ensure cursor is at the front (right end) of any text/numeric input when focused
       if (target.tagName === 'INPUT' && ['text', 'tel', 'url', 'search', 'password'].includes((target.type || 'text').toLowerCase())) {
         requestAnimationFrame(() => {
           try {
@@ -265,13 +249,11 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
     };
 
-    // Find best 2D spatial neighbor for ArrowUp / ArrowDown in multi-column grids, with sequential fallback
     const findVerticalTarget = (fromEl, direction) => {
       const fromRect = fromEl.getBoundingClientRect();
       const fromCx = fromRect.left + fromRect.width / 2;
       const fromCy = fromRect.top + fromRect.height / 2;
 
-      // Group candidates that are clearly in rows below (direction > 0) or above (direction < 0)
       const ROW_TOLERANCE = 12;
       const dirCandidates = focusable.filter(cand => {
         if (cand === fromEl) return false;
@@ -297,7 +279,6 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (dy < minRowDy) minRowDy = dy;
       });
 
-      // Among elements in that nearest row (within 24px of minRowDy), pick the one closest horizontally
       const nearestRowItems = dirCandidates.filter(cand => {
         const r = cand.getBoundingClientRect();
         const cy = r.top + r.height / 2;
@@ -321,9 +302,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const currentFocused = document.activeElement;
     const currentIndex = focusable.indexOf(currentFocused);
 
-    // Pick smart initial element when user starts navigating with keys and nothing in the modal is focused yet
     const getInitialTarget = (preferLast = false) => {
-      // Check if there is an active/selected item (e.g. current table button in Switch Table modal)
       const activeTableBtn = topModal.querySelector('.pos-select-table-btn.btn-primary');
       if (activeTableBtn && focusable.includes(activeTableBtn)) return activeTableBtn;
       const nonClose = focusable.filter(el => !isCloseBtn(el));
@@ -380,7 +359,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 3. ArrowDown / ArrowUp Navigation
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       const isDown = e.key === 'ArrowDown';
-      // Allow native Up/Down inside <select> when expanded or multi-line <textarea> when not at boundary
       if (currentFocused && currentFocused.tagName === 'TEXTAREA') {
         const val = currentFocused.value || '';
         if (val.includes('\n')) return;
@@ -400,7 +378,6 @@ document.addEventListener('DOMContentLoaded', async () => {
       // If Change Calculator is open, its dedicated handleKeydown handles Enter
       if (topModal.id === 'pos-change-calculator-overlay') return;
 
-      // Allow Shift+Enter or plain Enter inside <textarea> for newlines (Ctrl+Enter submits)
       if (currentFocused && currentFocused.tagName === 'TEXTAREA' && !e.ctrlKey && !e.metaKey) {
         return;
       }
@@ -413,7 +390,6 @@ document.addEventListener('DOMContentLoaded', async () => {
           currentFocused.click();
           return;
         }
-        // Radio button: if not yet checked, check it; if already checked, submit the modal
         if (currentFocused.tagName === 'INPUT' && currentFocused.type === 'radio') {
           e.preventDefault();
           if (!currentFocused.checked) {
@@ -446,7 +422,6 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
       }
 
-      // Otherwise find and trigger the modal's primary submit / preferred selection button
       const primarySelectors = [
         '#cpm-save:not([disabled])',
         '#pp-process:not([disabled])',
@@ -478,10 +453,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   // 2. Setup Fast In-Memory Refresh
   let refreshSequence = 0;
 
-  // Never let one slow/hung store request hold the refresh spinner forever.
-  // The old implementation awaited every store with Promise.allSettled and had
-  // no timeout, so one stuck fetch made the icon spin endlessly and prevented
-  // the active screen from re-rendering.
   function settleWithin(promises, timeoutMs) {
     const tasks = promises
       .filter(Boolean)
@@ -524,8 +495,6 @@ document.addEventListener('DOMContentLoaded', async () => {
         window.showToast('Refreshing data...', 'info', 1000);
       }
 
-      // Paint cached state immediately so the button always visibly does
-      // something, even if the network is slow.
       paintCurrentScreen();
 
       if (isAuthenticated() && getToken()) {
@@ -540,8 +509,6 @@ document.addEventListener('DOMContentLoaded', async () => {
           notificationStore?.fetchUnread ? notificationStore.fetchUnread() : null,
           settingsStore?.syncFromBackend ? settingsStore.syncFromBackend() : null,
         ];
-        // Local LAN should answer well under 2 s. If it does not, finish the
-        // refresh from whatever data is already cached instead of hanging.
         await settleWithin(syncs, 2500);
       } else if (staffStore?.syncPublicRoster) {
         await settleWithin([staffStore.syncPublicRoster()], 1500);
@@ -656,7 +623,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   function shouldBlockPtr(target) {
-    // 1. Block when any drag or resize operation is active (calculator drag, POS cart resize, etc.)
     if (window.__rmsActiveDragOrResize || document.body.classList.contains('pos-resizing')) {
       return true;
     }
@@ -678,7 +644,6 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
     }
 
-    // 4. Block when the Change Calculator or any modal/dialog overlay is open on screen
     const calcOverlay = document.getElementById('pos-change-calculator-overlay');
     if (calcOverlay && calcOverlay.style.display !== 'none' && calcOverlay.offsetParent !== null) {
       return true;
@@ -691,7 +656,6 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
     }
 
-    // 5. Block when touching any interactive, draggable, resizable, floating, or navigation element
     if (target && typeof target.closest === 'function') {
       if (target.closest(
         '#pos-change-calculator-overlay, .pos-calc-container, #pos-calc-header, ' +
@@ -843,7 +807,6 @@ document.addEventListener('DOMContentLoaded', async () => {
         ptrIcon.classList.add('ptr-icon--spinning');
       }
 
-      // Fast in-memory refresh without destroying static asset caches or white-screen reload
       await fastRefreshAppData({ showFeedback: false });
 
       if (ptrText) {
@@ -968,21 +931,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   });
 
-  // â”€â”€ Pinch-to-Resize UI: Two-finger pinch scales text, icons, spacing & buttons
-  // Pinch IN  (fingers together) â†’ smaller UI elements  (min 0.70x)
-  // Pinch OUT (fingers apart)    â†’ larger  UI elements  (max 1.60x)
-  // Works by updating --ui-font-scale CSS variable on :root, which cascades to:
-  //   â€¢ All typography tokens  (--text-*-size / lh)
-  //   â€¢ All spacing tokens     (--sp-* / --hit-target)
-  //   â€¢ Material Symbols icons (--ui-icon-size)
-  // The viewport is never scaled â€” layout reflows naturally at the new size.
-  // Preference persisted in localStorage across sessions.
   (function initPinchUIResize() {
     const SCALE_KEY    = 'rms_ui_font_scale';
     const MIN_SCALE    = 0.55;
     const MAX_SCALE    = 1.60;
     const DEFAULT_SCALE = 1.0;
-    // Dead-zone: ignore tiny accidental pinches under this pixel distance change
     const DEADZONE_PX  = 4;
 
     function readPersistedScale() {
@@ -1016,7 +969,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     let lastToastedPct  = -1;
     let lastTouchSaveAt = 0;
 
-    // Triple-tap (touch) & triple-click (pointer/mouse) state to reset zoom to 100%
     let activeSingleTouch = null;
     let touchTapCount = 0;
     let lastTouchTapAt = 0;
@@ -1089,7 +1041,6 @@ document.addEventListener('DOMContentLoaded', async () => {
       }, 120);
     }
 
-    // Ensure persisted immediately even if bootstrapped from one storage mirror
     saveScale();
 
     document.addEventListener('touchstart', (e) => {
@@ -1220,7 +1171,6 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
     }, { capture: true, passive: true });
 
-    // Prevent native iOS/iPadOS Safari pinch zoom so layout reflows with equal card widths
     document.addEventListener('gesturestart', (e) => {
       if (document.getElementById('ai-receipt-lightbox')) return;
       if (e.cancelable) e.preventDefault();
@@ -1278,8 +1228,6 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
     }, true);
 
-    // Keyboard Ctrl/Cmd +/- and Ctrl/Cmd + Wheel are left to native WebView2/browser zoom
-    // so the whole window/modal scales naturally, while 2-finger pinch scales text & icons only.
 
     // Guarantee durability across browser reload, tab close, or APK pause
     window.addEventListener('pagehide', saveScale);
@@ -1367,7 +1315,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   }, { passive: false });
 
 
-  // 4. Hydrate App State in background so cached screens and login render instantaneously
   const hasBootCache = !isAuthenticated() || !!(
     safeGetStorage('rms_settings') ||
     safeGetStorage('rms_inventory_items') ||
@@ -1438,11 +1385,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   updateNotificationUI();
   window.__RMS_APP_BOOTED = true;
 
-  // Auto-sync when WebSocket reconnects.
-  // ws.js emits '__connected' (not 'OPEN') on every successful WS open.
-  // On reconnect after a drop we do a lightweight re-sync of inventory and
-  // transactions so any native-side changes made while offline are instantly
-  // reflected on the smart client without a full page reload.
   let hasConnectedOnce = false;
   ws.on('__connected', () => {
     if (!hasConnectedOnce) {
@@ -1450,9 +1392,6 @@ document.addEventListener('DOMContentLoaded', async () => {
       return; // First connection — bootstrap already handled initial sync
     }
     if (!isAuthenticated()) return;
-    // Lightweight catch-up: re-fetch inventory and transactions.
-    // A full bootstrapApp() would unmount and remount the entire screen which
-    // is disruptive. These two stores cover the most time-sensitive data.
     Promise.allSettled([
       inventoryStore.syncWithBackend().catch(err => console.warn('[WS:reconnect] inventory sync:', err)),
       transactionStore.syncWithBackend
@@ -1517,7 +1456,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Initial check
   handleConnectivityChange();
 
-  // 5. Subscribe to staffStore so sidebar updates when permissions change live
   staffStore.subscribe(() => {
     if (isAuthenticated()) updateSidebarPermissions();
   });
@@ -1528,7 +1466,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   });
 
-  // 5b. Auto-reconnect ESC/POS printer if a previously authorized port exists
   if (isAuthenticated() && isWebSerialSupported()) {
     const hw = settingsStore.getHardware();
     if (hw.posPrinter && hw.posPrinter !== 'none') {
@@ -1544,7 +1481,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
   // Initial brand render
   updateBrandUI();
-});/* ── Brand UI (Dynamic Store Name & Logo — Header Only) ──────────────────── */
+});
 
 function updateBrandUI() {
   const general = settingsStore.getGeneral();
@@ -1632,7 +1569,6 @@ export const updateNotificationUI = function () {
   if (typeof window.notificationStore === 'undefined') return;
 
   const rawNotifications = window.notificationStore.notifications || [];
-  // Task 3: Bell notifications should ONLY be for orders in the active workspace
   const notifications = rawNotifications.filter(n => {
     if (!n) return false;
     const type = String(n.type || '').toLowerCase();
@@ -2118,8 +2054,6 @@ function bindGlobalEvents() {
     const startFresh = () => {
       const orderNum = posStore.resetOrderState();
       navigate('pos');
-      // Auto-focus the scanner / search input once POS mounts
-      // Use a short delay so the POS screen has time to render
       setTimeout(() => {
         const scanInput = document.getElementById('pos-scanner-manual-input');
         const searchInput = document.getElementById('top-search-input');
@@ -2247,14 +2181,12 @@ function bindGlobalEvents() {
       }
     });
 
-    // Close dropdown on outside click — but keep the input text and grid filter state!
     document.addEventListener('click', (e) => {
       if (!searchInput.contains(e.target) && !searchDropdown.contains(e.target)) {
         searchDropdown.style.display = 'none';
       }
     });
 
-    // Enter key hides the dropdown (locks in the grid search); Escape clears everything
     searchInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
@@ -2425,8 +2357,7 @@ function bindGlobalEvents() {
 
 /* ── Sidebar Permission Map ──────────────────────────────────────────────── */
 
-/** Maps sidebar data-route values to the permission key required to see them.
- *  Any route not granted is completely hidden. */
+// Maps sidebar data-route values to the permission key required to see them.
 export const SIDEBAR_ROUTE_PERMS = {
   pos: 'Enter Orders',
   tables: 'View Own Tables',
@@ -2519,8 +2450,6 @@ function updateGlobalUI() {
     if (bottomNav) bottomNav.style.display = 'none';
     if (appContainer) {
       appContainer.classList.remove('canvas-with-sidebar');
-      // Force the main-content container itself to be zero-margin so the
-      // CFD position:fixed overlay truly starts at (0,0) of the viewport.
       if (hash === 'cfd' || isCfdMode) {
         appContainer.style.marginLeft = '0';
         appContainer.style.width = '100%';
@@ -3062,8 +2991,6 @@ function initRealtime() {
 
   const wsType = typeMap[user.role] || 'TABLET';
 
-  // Include workspace context so backend can scope realtime streams
-  // where it is meaningful (for example KDS by originating workspace).
   const wsWorkspace = typeof getWorkspaceId === 'function' ? getWorkspaceId() : '';
   if (!ws.isConnected) {
     ws.connect({
@@ -3200,7 +3127,6 @@ function initRealtime() {
       }
     } else if (status === 'CANCELLED') {
       showToast(`❌ Order #${orderId} was cancelled`, 'error', 2400, toastOpts);
-      // Bell notification comes from backend SYSTEM_NOTIFICATION for cancelled orders
     }
   });
 
@@ -3217,7 +3143,6 @@ function initRealtime() {
     // Bell notification comes from backend SYSTEM_NOTIFICATION
   });
 
-  // Handle table status changes (broadcast locally from tableStore mutations)
   ws.on('TABLE_STATUS_CHANGED', (payload) => {
     if (!payload) return;
     const label = payload.tableLabel || payload.table_label || `Table ${payload.table_id || ''}`;
@@ -3364,11 +3289,8 @@ function initRealtime() {
         window.notificationStore.addRealtimeNotification(payload);
       }
       
-      // Suppress 'New order' toasts to prevent redundant popups for the cashier making the order
       if (!payload.message || !payload.message.includes('New order')) {
         showToast(`Alert: ${payload.message}`, payload.severity === 'CRITICAL' ? 'error' : 'info', 2400, {
-          // The Go struct serialises the workspace as `workspaceId`; without it
-          // the toast fell back to guessing the workspace from the message text.
           workspace: payload.workspace_id || payload.workspaceId || payload.workspace || '',
           staffId: payload.target_user_id || payload.recipient_id || payload.user_id || '',
           role: payload.target_role || payload.role || '',
@@ -3381,7 +3303,6 @@ function initRealtime() {
     }
   });
 
-  // Real-time incoming / updated WhatsApp message channel (bypasses order-only filter)
   const seenInboundToastIds = new Set();
   const playWhatsAppIncomingAlert = (isCall = false) => {
     const soundOn = localStorage.getItem('rms_wa_sound_enabled') !== 'false';
@@ -3639,7 +3560,6 @@ export function showToast(message, type = 'info', duration = 2400, options = {})
   const currentRole = currentUser?.role || currentUser?.Role || '';
   const isSuperadmin = currentRole === 'SUPERADMIN' || currentRole === 'ADMIN';
 
-  // 1. Workspace filter: Toasts from Bar & Grill must not show on Restaurant (and vice versa)
   let targetWs = normalizeWorkspace(options.workspace || options.workspace_id || options.workspaceId || options.scope);
   if (!targetWs) {
     targetWs = extractWorkspaceFromMessage(message);
@@ -3648,7 +3568,6 @@ export function showToast(message, type = 'info', duration = 2400, options = {})
     return; // Suppressed: workspace mismatch
   }
 
-  // 2. Staff filter: personal toasts are delivered only to the targeted staff member
   const targetStaffId = options.staffId || options.staff_id || options.userId || options.user_id || options.recipientId || options.recipient_id || options.target_user_id || '';
   if (targetStaffId && currentUserId) {
     if (currentUserId !== targetStaffId) {
@@ -3672,13 +3591,10 @@ export function showToast(message, type = 'info', duration = 2400, options = {})
   const container = document.getElementById('toast-container');
   if (!container) return;
 
-  // Guarantee toasts render above every overlay (login screen, modals) even if
-  // an ancestor creates a stacking context or a stylesheet is stale.
   if (container.parentElement !== document.body) document.body.appendChild(container);
   container.style.zIndex = '2147483647';
   container.style.position = 'fixed';
 
-  // Deduplicate: Check if a toast with this exact message is already displayed
   const existingToasts = container.querySelectorAll('.toast span:last-child');
   for (const span of existingToasts) {
     if (span.textContent === message) return;
@@ -3725,8 +3641,6 @@ export function checkAndShowLateModal() {
     
     const data = JSON.parse(rawData);
     
-    // Check if current user matches the late employee 
-    // (if they switched users on same device without closing browser)
     const activeStaffId = staffStore.getClockedInStaff()?.[0]?.employeeId;
     if (activeStaffId !== data.employeeId) return;
     
@@ -3802,7 +3716,6 @@ let lastInactivityReset = 0;
 function resetInactivityTimer(force = false) {
   const now = Date.now();
   const forceFlag = force === true;
-  // Throttle idle timer reset to at most once per 3s to prevent event-loop stutter on mousemove
   if (!forceFlag && (now - lastInactivityReset < 3000)) return;
   lastInactivityReset = now;
 
@@ -3826,7 +3739,6 @@ function resetInactivityTimer(force = false) {
         window.showToast('Session locked due to inactivity', 'warning');
       }
       clearSession();
-      // Keep the realtime link up: the next login replaces it with a fresh socket.
       navigate('login');
     }, limitMs);
   }

@@ -9,8 +9,6 @@ import (
 )
 
 // sampleInventory is a small slice that exercises the shapes that matter: a
-// normal priced item, a raw ingredient that must be filtered out, an
-// out-of-stock item, and a nameless row.
 func sampleInventory() []models.InventoryRecord {
 	return []models.InventoryRecord{
 		{ItemID: "bargrill_suya", Name: "Suya", SellingPriceCents: 1200, Quantity: 40,
@@ -31,12 +29,6 @@ func naira(t *testing.T) CurrencyInfo {
 }
 
 // The prebuilt WhatsApp agent deserialises GET /api/v1/inventory into a fixed
-// struct whose `price` is a JSON number.
-//
-// That contract is invisible from this side of the wire: sending a string still
-// returns HTTP 200 with a body that looks perfect, and the only symptom is the
-// assistant telling the customer "I can't load the menu". So the type is pinned
-// here instead of being left to be discovered in production.
 func TestAIMenuPriceIsNumeric(t *testing.T) {
 	raw, err := json.Marshal(aiMenuFor(sampleInventory(), naira(t)))
 	if err != nil {
@@ -68,7 +60,6 @@ func TestAIMenuPriceIsNumeric(t *testing.T) {
 }
 
 // Prices must be major units, matching what the order catalog bills, or the AI
-// quotes 2,200 for a 22.00 dish.
 func TestAIMenuPriceIsMajorUnits(t *testing.T) {
 	items := aiMenuFor(sampleInventory(), naira(t))
 
@@ -85,8 +76,6 @@ func TestAIMenuPriceIsMajorUnits(t *testing.T) {
 }
 
 // The agent drops every key except id/name/price/category/in_stock, so
-// `category` is the only channel for telling the model what currency to quote
-// and which side of the house the guest is on.
 func TestAIMenuCategoryCarriesCurrencyAndVenue(t *testing.T) {
 	items := aiMenuFor(sampleInventory(), naira(t))
 
@@ -97,15 +86,10 @@ func TestAIMenuCategoryCarriesCurrencyAndVenue(t *testing.T) {
 			continue
 		}
 		if !strings.Contains(category, "₦") {
-			// The guest is shown the naira sign, never the letters NGN. "price"
-			// is a bare JSON number by contract and says nothing about the unit,
-			// so this field is the only place the unit can be stated.
 			t.Errorf("item %q category does not carry the naira sign", item["name"])
 		}
 	}
 
-	// Suya is a GRILL item; it must be attributed to Bar & Grill so the model
-	// asks the right side-of-house question.
 	var suyaCategory string
 	for _, item := range items {
 		if item["name"] == "Suya" {
@@ -139,7 +123,6 @@ func TestAIMenuFiltersStockAndBlanks(t *testing.T) {
 }
 
 // in_stock must reflect the actual quantity, so the assistant can say when
-// something is sold out instead of taking an order for it.
 func TestAIMenuInStockMatchesQuantity(t *testing.T) {
 	items := aiMenuFor(sampleInventory(), naira(t))
 

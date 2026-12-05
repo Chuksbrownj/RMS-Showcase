@@ -36,8 +36,6 @@ func TestOfflineLongClosureSyncUnansweredCatchup(t *testing.T) {
 	defer db.Close()
 	now := time.Now().Unix()
 
-	// 1. Offline customer sent two messages 3 hours ago while app was closed;
-	// synced on reopen with syncOnly=true.
 	in1 := fmt.Sprintf(`{"from":"2348011112222@s.whatsapp.net","name":"Chidi","text":"Good afternoon","messageId":"off_1","timestamp":%d,"syncOnly":true}`, now-10800)
 	resp1 := doJSONPost(t, app, "/api/v1/ai/incoming", in1)
 	if resp1.StatusCode != http.StatusOK {
@@ -55,19 +53,16 @@ func TestOfflineLongClosureSyncUnansweredCatchup(t *testing.T) {
 		t.Fatalf("incoming off_2 status = %d", resp2.StatusCode)
 	}
 
-	// 2. Unread count must reflect the newly synced unanswered messages so the UI surfaces them immediately.
 	convos := fetchUnreadConvos(t, app)
 	if len(convos) != 1 || convos[0].UnreadCount != 2 {
 		t.Fatalf("expected UnreadCount=2 for Chidi's unanswered offline messages, got %+v", convos)
 	}
 
-	// 3. Another customer already got a reply AFTER their message — must NOT appear in catch-up.
 	inAnswered := fmt.Sprintf(`{"from":"2348099998888@s.whatsapp.net","name":"Ngozi","text":"Are you open?","messageId":"ans_in_1","timestamp":%d,"syncOnly":true}`, now-7200)
 	doJSONPost(t, app, "/api/v1/ai/incoming", inAnswered)
 	outAnswered := fmt.Sprintf(`{"to":"2348099998888@s.whatsapp.net","source":"ai","messageId":"ans_out_1","timestamp":%d,"text":"Yes, we are open!"}`, now-7100)
 	doJSONPost(t, app, "/api/v1/ai/outgoing", outAnswered)
 
-	// 4. Another customer is in STAFF_HANDLING — must NOT appear in AI catch-up.
 	if _, err := db.RawDB().Exec(`
 		INSERT INTO ai_conversations (phone, customer_name, handling_state, last_message_text, last_message_at, unread_count)
 		VALUES ('2348055556666', 'Staff Guest', 'STAFF_HANDLING', 'Call me', ?, 1)`, now-3600); err != nil {

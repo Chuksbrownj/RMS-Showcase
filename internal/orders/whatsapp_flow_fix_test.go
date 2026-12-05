@@ -68,11 +68,6 @@ func newWhatsAppFlowTestApp(t *testing.T, role models.Role, ws string) (*fiber.A
 }
 
 // Reproduces the exact CB1VRS bug:
-// Customer in WhatsApp chat states "New order I'm in the restaurant" / "Table number 1"
-// and orders a shared item ("yy") + a BAR drink ("Craft IPA (Pint)").
-// Even when the prebuilt Rust agent sends `"table": 1` (a bare JSON integer with no venue word),
-// CreateOrder must coerce the numeric table AND read the active conversation's Restaurant
-// context so the order lands in RESTAURANT (not BAR_GRILL!).
 func TestConversationVenueRoutesMixedOrderToRestaurantAndAcceptsNumericTable(t *testing.T) {
 	app, h := newWhatsAppFlowTestApp(t, models.RoleAIAssistant, "")
 	seedItem(t, h.db, "item_yy", "yy", "KITCHEN", "STANDARD")
@@ -130,10 +125,6 @@ func TestConversationVenueRoutesMixedOrderToRestaurantAndAcceptsNumericTable(t *
 }
 
 // Reproduces the Bar & Grill Table 4 bug:
-// Even if Restaurant happens to have Table 4 while Bar & Grill only has Table 1 and Table 2,
-// a guest at Bar & Grill asking for Table 4 must NOT be moved to Restaurant Table 4 —
-// it must fail table lookup for BAR_GRILL, list Bar & Grill's valid tables, and suggest
-// checking around their table for the right table number.
 func TestBarGrillMissingTableDoesNotHijackToRestaurantAndSuggestsCheckingAround(t *testing.T) {
 	app, h := newWhatsAppFlowTestApp(t, models.RoleAIAssistant, "")
 	seedItem(t, h.db, "item_shawarma", "Shawarma", "GRILL", "GRILL")
@@ -163,7 +154,6 @@ func TestBarGrillMissingTableDoesNotHijackToRestaurantAndSuggestsCheckingAround(
 }
 
 // Verifies GetActiveOrders populates IsPaid for prepaid WhatsApp orders and
-// POST /api/v1/orders/:orderID/fulfill marks the order FULFILLED without creating a duplicate transaction.
 func TestFulfillPrepaidOrderClosesPendingBillWithoutDoubleCharging(t *testing.T) {
 	app, h := newWhatsAppFlowTestApp(t, models.RoleAdmin, string(models.WorkspaceRestaurant))
 
@@ -256,7 +246,6 @@ func TestDeliveryDetailsPromptAndCustomerNamePhonePreservation(t *testing.T) {
 	app, h := newWhatsAppFlowTestApp(t, models.RoleAIAssistant, "")
 	seedItem(t, h.db, "item_jollof", "Jollof Rice", "RESTAURANT", "FOOD")
 
-	// 1. Name + phone ONLY without street address must be rejected and prompt for full details
 	incompleteBody := `{"items":[{"itemID":"item_jollof","item_id":"item_jollof","quantity":1}],"table":"Delivery: Chinedu Okafor (08031234567)"}`
 	req1 := httptest.NewRequest("POST", "/api/v1/orders", bytes.NewBufferString(incompleteBody))
 	req1.Header.Set("Content-Type", "application/json")
@@ -276,7 +265,6 @@ func TestDeliveryDetailsPromptAndCustomerNamePhonePreservation(t *testing.T) {
 		}
 	}
 
-	// 2. Full delivery details (Name + Phone + Address + Landmark) preserve parentheses and sync customer_name
 	now := time.Now().Unix()
 	phone := "2348099990001"
 	_, _ = h.db.RawDB().Exec(`
@@ -320,7 +308,6 @@ func TestPostConfirmationDuplicateAIOrderIsBlockedUntilExplicitReorder(t *testin
 	nowUnix := now.Unix()
 	phone := "2348071637848"
 
-	// Confirmed, paid & dispatched order #5838BD where staff also edited the landmark
 	if err := h.db.PersistOrder(&models.MasterOrder{
 		OrderID:     "5838BD",
 		OrderType:   "DELIVERY",
@@ -367,7 +354,6 @@ func TestPostConfirmationDuplicateAIOrderIsBlockedUntilExplicitReorder(t *testin
 		VALUES ('m_ok_dup', ?, 0, 'Ok', ?)`,
 		phone, nowUnix)
 
-	// 1. Confused AI tries to re-submit the exact same items with the older landmark -> MUST be blocked (200 OK, no new order, staged_order_id untouched)
 	dupBody := `{"items":[{"item_id":"item_combo","quantity":3},{"item_id":"item_suya","quantity":1}],"table":"Delivery: Success (080716378484) - 2, Iya Road, off Oshin Bus Stop, Ipaja, Lagos, Landmark: Gate irons"}`
 	req1 := httptest.NewRequest("POST", "/api/v1/orders", bytes.NewBufferString(dupBody))
 	req1.Header.Set("Content-Type", "application/json")
@@ -401,7 +387,6 @@ func TestPostConfirmationDuplicateAIOrderIsBlockedUntilExplicitReorder(t *testin
 		t.Errorf("conversation state = (%q, %q), want (\"5838BD\", \"CONFIRMED\")", stagedID, orderStage)
 	}
 
-	// 2. Customer explicitly asks to place the same order again -> allowed to create a new staged order!
 	_, _ = h.db.RawDB().Exec(`
 		INSERT INTO ai_messages (id, phone, is_from_me, text, timestamp)
 		VALUES ('m_reorder', ?, 0, 'Please send me the exact same order again for my brother', ?)`,
@@ -422,11 +407,6 @@ func TestPostConfirmationDuplicateAIOrderIsBlockedUntilExplicitReorder(t *testin
 }
 
 // Reproduces the exact LRQPBB bug:
-// An older unpaid PENDING order (#LRQPBB, yy × 3) exists on Table 1 in the database.
-// When a WhatsApp customer (21685591875726) places a new order for Pepsi × 2 at Restaurant Table 1,
-// CreateOrder must NOT merge into the unlinked #LRQPBB order; it must create a fresh AI_STAGED order
-// and link staged_order_id + order_stage='AWAITING_CHARGES' to the customer's conversation so the
-// staff payment confirmation modal is displayed in the AI Assistant UI.
 func TestWhatsAppNewOrderDoesNotMergeIntoUnlinkedTableOrderAndLinksStagingModal(t *testing.T) {
 	app, h := newWhatsAppFlowTestApp(t, models.RoleAIAssistant, "")
 	seedItem(t, h.db, "item_yy", "yy", "RESTAURANT", "FOOD")
@@ -516,7 +496,6 @@ func TestConcurrentChuksAndRoyOrdersDoNotCrossContaminate(t *testing.T) {
 		VALUES ('m_roy_1', ?, 0, 'I want 1 suya rice bowl delivered to Garki', ?)`,
 		royPhone, nowUnix-1)
 
-	// 1. Place Chuks's order (catfish) even though Roy sent the latest timestamp message.
 	req1 := httptest.NewRequest("POST", "/api/v1/orders", bytes.NewBufferString(`{"items":[{"item_id":"item_catfish","quantity":2}],"table":"Delivery: Chuks (08011111111) - 14 Wuse II Street, Abuja, Landmark: Beside Banex"}`))
 	req1.Header.Set("Content-Type", "application/json")
 	resp1, err := app.Test(req1, 10000)
@@ -542,7 +521,6 @@ func TestConcurrentChuksAndRoyOrdersDoNotCrossContaminate(t *testing.T) {
 		t.Errorf("Roy staged_order_id = %q, must NOT receive Chuks's order", royStaged)
 	}
 
-	// 2. Place Roy's order (suya rice bowl). Must link to Roy without overwriting Chuks's staged_order_id.
 	req2 := httptest.NewRequest("POST", "/api/v1/orders", bytes.NewBufferString(`{"items":[{"item_id":"item_suya","quantity":1}],"table":"Delivery: Roy (08022222222) - 22 Garki Area 11, Abuja, Landmark: Opposite UTC"}`))
 	req2.Header.Set("Content-Type", "application/json")
 	resp2, err := app.Test(req2, 10000)
@@ -567,7 +545,6 @@ func TestConcurrentChuksAndRoyOrdersDoNotCrossContaminate(t *testing.T) {
 		t.Errorf("Roy staged_order_id = %q (order %q), must have his own distinct order", royStaged, royOrderID)
 	}
 
-	// 3. Ambiguous item with two concurrent chats having no clue must NOT guess and overwrite either chat.
 	seedItem(t, h.db, "item_water", "Bottled Water", "RESTAURANT", "BAR")
 	req3 := httptest.NewRequest("POST", "/api/v1/orders", bytes.NewBufferString(`{"items":[{"item_id":"item_water","quantity":1}],"table":"Takeaway"}`))
 	req3.Header.Set("Content-Type", "application/json")
@@ -614,7 +591,6 @@ func TestDeliveryWhatsAppPhoneAndOptionalLandmarkAllowed(t *testing.T) {
 		t.Fatalf("status = %d, want 201; body = %s", resp.StatusCode, raw.String())
 	}
 
-	// Verify AI cannot order an item toggled OFF on today's AI menu availability list
 	seedItem(t, h.db, "item_off", "Pounded Yam", "RESTAURANT", "FOOD")
 	if err := database.SetAIMenuItemAvailability(h.db, "item_off", false, "Superadmin"); err != nil {
 		t.Fatalf("SetAIMenuItemAvailability: %v", err)

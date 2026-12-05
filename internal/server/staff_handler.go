@@ -22,10 +22,6 @@ func NewStaffHandler(db database.DB, hub *wshub.Hub) *StaffHandler {
 }
 
 // validateStaffWorkspace ensures the workspace assignment is valid for the given role.
-// - Global roles (ADMIN, MANAGER) can have empty workspace_id (global access)
-// - KITCHEN_STAFF cannot have a workspace_id (they access both workspaces for fulfillment)
-// - RESTAURANT_STAFF must have RESTAURANT workspace_id
-// - BAR_GRILL_STAFF must have BAR_GRILL workspace_id
 func validateStaffWorkspace(role string, workspaceID string) error {
 	if role == "" {
 		return nil // No role specified, skip validation
@@ -34,7 +30,6 @@ func validateStaffWorkspace(role string, workspaceID string) error {
 	// Normalize role string
 	roleNorm := strings.ToUpper(strings.TrimSpace(role))
 
-	// Kitchen staff must NOT have a workspace assignment (they access both workspaces)
 	if roleNorm == string(models.RoleKitchenStaff) {
 		if workspaceID != "" {
 			return errors.New("KITCHEN_STAFF cannot be assigned to a specific workspace — they have fulfillment access to both")
@@ -44,8 +39,6 @@ func validateStaffWorkspace(role string, workspaceID string) error {
 
 	// Global roles can have empty workspace_id (global access)
 	if roleNorm == string(models.RoleAdmin) || roleNorm == string(models.RoleManager) {
-		// Empty workspace_id = global access, which is valid
-		// Non-empty workspace_id is also acceptable for scoped views
 		if workspaceID != "" && !models.IsValidWorkspace(models.WorkspaceID(workspaceID)) {
 			return errors.New("invalid workspace ID")
 		}
@@ -88,8 +81,6 @@ func (h *StaffHandler) List(c *fiber.Ctx) error {
 		staff = []models.StaffEmployee{}
 	}
 
-	// Non-admin/manager staff may only see their own record — prevents the
-	// frontend from loading the full roster into memory for line-level users.
 	callerID, _ := c.Locals("user_id").(string)
 	
 	// DEBUG
@@ -99,8 +90,6 @@ func (h *StaffHandler) List(c *fiber.Ctx) error {
 	case models.RoleAdmin, models.RoleSuperadmin:
 		// full roster with all profiles
 	case models.RoleManager:
-		// Managers see all regular staff members, but the superadmin profile must be
-		// filtered out and completely invisible to anyone with a manager role.
 		filtered := make([]models.StaffEmployee, 0, len(staff))
 		for _, s := range staff {
 			r := strings.ToUpper(strings.TrimSpace(s.Role))
@@ -120,17 +109,12 @@ func (h *StaffHandler) List(c *fiber.Ctx) error {
 		}
 	}
 
-	// Redact plaintext PINs before the list leaves the API.
-	// Superadmin / Admin see every PIN; for managers and other staff,
-	// staff login PINs are completely hidden/omitted.
 	redactStaffPins(staff, callerID, scope.Role)
 
 	return c.JSON(fiber.Map{"staff": staff})
 }
 
 // redactStaffPins zeroes out plaintext PINs for staff the caller is not allowed
-// to see. Superadmin / Admin may view PINs.
-// When a manager views the staff list, staff login PINs must be completely hidden/omitted.
 func redactStaffPins(staff []models.StaffEmployee, callerID string, callerRole models.Role) {
 	if callerRole == models.RoleAdmin || callerRole == models.RoleSuperadmin {
 		return
@@ -144,13 +128,6 @@ func redactStaffPins(staff []models.StaffEmployee, callerID string, callerRole m
 }
 
 // pinOwner returns the staff member who already uses this PIN, ignoring
-// excludeID (the record being edited), deleted records and the AI service
-// account (which shares the superadmin PIN by design and is never clocked in
-// by a person).
-//
-// Uniqueness is enforced across the whole staff book on purpose: PINs are typed
-// on a shared keypad to clock in, so the same PIN in Restaurant and Bar & Grill
-// is just as much a collision as two waiters sharing one.
 func pinOwner(staff []models.StaffEmployee, pin string, excludeID string) (models.StaffEmployee, bool) {
 	pin = strings.TrimSpace(pin)
 	if pin == "" {
@@ -191,9 +168,6 @@ func (h *StaffHandler) Create(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusBadRequest, "name, pin, and role are required")
 	}
 
-	// A PIN that belongs to another staff member is refused: with a shared PIN
-	// anyone can clock in as a colleague, and the login screen cannot say who
-	// actually checked in.
 	staffList, err := h.db.ListStaff()
 	if err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, "failed to verify the password")
@@ -202,18 +176,10 @@ func (h *StaffHandler) Create(c *fiber.Ctx) error {
 		return passwordUnavailableError(owner)
 	}
 
-	// GAP-B3: Enforce workspace isolation on staff creation.
-	// If the caller is scoped to a workspace (not global), their workspace scope
-	// must match the target staff record's workspace assignment.
-	// This prevents a scoped Manager from creating staff in the other workspace.
 	scope := middleware.GetScope(c)
 	if scope != nil && !scope.IsGlobal && !scope.IsKitchen && scope.WorkspaceScope != "" {
-		// Scoped caller: workspace-specific roles must be assigned to the caller's workspace
-		// unless the payload specifies KITCHEN_STAFF (which has no workspace).
 		roleNorm := strings.ToUpper(strings.TrimSpace(payload.Role))
 		if roleNorm != string(models.RoleKitchenStaff) {
-			// Override workspace to the caller's scope — a scoped Manager can only
-			// create staff within their own workspace.
 			payload.WorkspaceID = scope.WorkspaceScope
 		}
 	}
@@ -256,10 +222,6 @@ func (h *StaffHandler) Update(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusBadRequest, "invalid staff payload")
 	}
 
-	// GAP-B3: Enforce workspace isolation on staff update.
-	// Fetch the target staff member's workspace and reject the update if the
-	// caller's scope does not cover that workspace.
-	// SUPERADMIN/ADMIN and self-edits are always allowed regardless of scope.
 	scope := middleware.GetScope(c)
 	if scope != nil && !scope.IsGlobal {
 		isPrivilegedRole := scope.Role == models.RoleSuperadmin || scope.Role == models.RoleAdmin
@@ -269,8 +231,6 @@ func (h *StaffHandler) Update(c *fiber.Ctx) error {
 			if err != nil {
 				return fiber.NewError(fiber.StatusNotFound, "staff member not found")
 			}
-			// Kitchen staff have no workspace — only global users or Kitchen Staff
-			// themselves can manage them. Scoped workspace managers cannot.
 			if targetWS == "" && !scope.IsKitchen {
 				// Target is a global/kitchen staff member — only global admins can edit
 				return fiber.NewError(fiber.StatusForbidden, "access denied: cannot modify global or kitchen staff from a workspace scope")
@@ -292,8 +252,6 @@ func (h *StaffHandler) Update(c *fiber.Ctx) error {
 		}
 	}
 
-	// Changing a PIN to one that already belongs to a colleague is refused.
-	// excludeID is the staff being edited, so keeping their own PIN is allowed.
 	if payload.Pin != "" {
 		staffList, err := h.db.ListStaff()
 		if err != nil {
@@ -331,10 +289,6 @@ func (h *StaffHandler) Delete(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusBadRequest, "user ID is required")
 	}
 
-	// GAP-B3: Enforce workspace isolation on staff deletion.
-	// Fetch the target staff member's workspace and reject if the caller's
-	// scope does not cover that workspace.
-	// SUPERADMIN/ADMIN are always allowed regardless of scope.
 	scope := middleware.GetScope(c)
 	if scope != nil && !scope.IsGlobal {
 		isPrivilegedRole := scope.Role == models.RoleSuperadmin || scope.Role == models.RoleAdmin

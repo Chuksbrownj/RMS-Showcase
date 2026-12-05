@@ -1,17 +1,12 @@
 import { safeGetStorage, safeSetStorage } from './utils/storage.js';
 
-/**
- * themeStore.js — Theme Management & Persistence
- * Manages global Light/Dark Mode state with localStorage persistence.
- */
+// themeStore.js — Theme Management & Persistence
 
 const THEME_KEY = 'rms_theme';
 let currentTheme = 'dark';
 const listeners = new Set();
 
-/**
- * Initialize theme immediately to prevent flash-of-unstyled-theme (FOUC).
- */
+// Initialize theme immediately to prevent flash-of-unstyled-theme (FOUC).
 export function initTheme() {
   try {
     const saved = safeGetStorage(THEME_KEY);
@@ -26,24 +21,17 @@ export function initTheme() {
   applyThemeToDOM(currentTheme);
 }
 
-/**
- * Get current active theme ('light' | 'dark').
- */
+// Get current active theme ('light' | 'dark').
 export function getTheme() {
   return currentTheme;
 }
 
-/**
- * Check if dark mode is active.
- */
+// Check if dark mode is active.
 export function isDarkMode() {
   return currentTheme === 'dark';
 }
 
-/**
- * Set and persist theme mode.
- * @param {'light'|'dark'} theme 
- */
+// Set and persist theme mode.
 export function setTheme(theme) {
   if (theme !== 'light' && theme !== 'dark') return;
   currentTheme = theme;
@@ -58,20 +46,14 @@ export function setTheme(theme) {
   notify();
 }
 
-/**
- * Toggle between light and dark theme.
- */
+// Toggle between light and dark theme.
 export function toggleTheme() {
   const next = currentTheme === 'dark' ? 'light' : 'dark';
   setTheme(next);
   return next;
 }
 
-/**
- * Subscribe to theme changes.
- * @param {Function} listener 
- * @returns {Function} unsubscribe
- */
+// Subscribe to theme changes.
 export function subscribeTheme(listener) {
   listeners.add(listener);
   return () => listeners.delete(listener);

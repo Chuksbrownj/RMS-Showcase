@@ -1,14 +1,4 @@
-/**
- * frontend/js/utils/cartMath.js
- * Centralized cart calculations using integer (cents) math to prevent floating-point precision errors.
- *
- * Extra charges (delivery fees, packaging, custom surcharges) are ALWAYS post-tax and VAT-exempt.
- * They are added to the grand total AFTER VAT is computed on food/drink items only.
- *
- * extraCharges shape: [{ id, name, type: 'fixed'|'percent', amount }]
- *   - fixed:   amount is a flat currency value (e.g. 1500 = ₦1,500)
- *   - percent: amount is a percentage of the food subtotal (e.g. 10 = 10%)
- */
+// frontend/js/utils/cartMath.js
 
 export function calculateCartTotals(cartItems, globalDiscount, taxRate, taxInclusive, extraCharges = []) {
   let subtotalCents = 0;
@@ -44,7 +34,6 @@ export function calculateCartTotals(cartItems, globalDiscount, taxRate, taxInclu
     taxCents = Math.round(taxableCents * (taxRate / 100));
   }
 
-  // Extra charges are post-tax and VAT-exempt — computed separately from food totals
   let extraChargesCents = 0;
   const extraChargesBreakdown = [];
   const charges = Array.isArray(extraCharges) ? extraCharges : [];
@@ -64,7 +53,6 @@ export function calculateCartTotals(cartItems, globalDiscount, taxRate, taxInclu
     }
   }
 
-  // Grand total = food taxable subtotal + VAT + extra charges (no VAT on charges)
   const totalCents = taxableCents + taxCents + extraChargesCents;
 
   return {

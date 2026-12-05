@@ -3,14 +3,8 @@ package orders
 import "testing"
 
 // The guest said "table Q". There is no Q. The old parser took the last run of
-// digits anywhere in the label and ignored the rest, so "table Q2" silently
-// became table 2 — a guess about where someone is sitting, made for them, with
-// no sign on either side that it had happened.
-//
-// A table the system cannot read has to be asked about, not interpreted.
 
 func TestTableNumberFromNeverGuessesPastAnUnknown(t *testing.T) {
-	// Every one of these has a digit in it that could be mistaken for the table.
 	cases := []string{
 		"table Q2",
 		"table q 2",
@@ -29,7 +23,6 @@ func TestTableNumberFromNeverGuessesPastAnUnknown(t *testing.T) {
 }
 
 // The ordinary spellings must all still work, including the messy ones. A
-// refusal here means a guest who said the right thing gets asked again.
 func TestTableNumberFromStillReadsTheRealSpellings(t *testing.T) {
 	cases := map[string]int{
 		"table 2":             2,
@@ -66,7 +59,6 @@ func TestTableNumberFromRejectsAVenueWithNoTable(t *testing.T) {
 }
 
 // A table UUID is not a table number. Pulling a digit group out of one invents a
-// seat nobody asked for.
 func TestTableNumberFromRejectsIdentifiers(t *testing.T) {
 	for _, label := range []string{
 		"91d3d812-05a6-4047-8b7d-503d57840f9f",

@@ -11,9 +11,6 @@ import (
 )
 
 // The bank transfer details are entered in Settings > General > Bank Transfer
-// Details and they change: a new account, a new bank, a closed account. The
-// guest must be quoted whatever is configured NOW, so the read happens when the
-// confirmation is built and nothing is cached or compiled in.
 
 func newPaymentTestDB(t *testing.T) database.DB {
 	t.Helper()
@@ -29,7 +26,6 @@ func newPaymentTestDB(t *testing.T) database.DB {
 var payDBCounter int
 
 // writeBankDetails stores details the way the Settings screen does: inside the
-// workspace's settings blob, under bankDetails.
 func writeBankDetails(t *testing.T, db database.DB, ws, bank, name, number string) {
 	t.Helper()
 
@@ -59,7 +55,6 @@ func TestBankDetailsAreReadFromSettings(t *testing.T) {
 }
 
 // The point of the whole exercise: change the account, and the next order must
-// quote the new one. A cached read would keep sending money to the old account.
 func TestChangingTheAccountIsPickedUpImmediately(t *testing.T) {
 	db := newPaymentTestDB(t)
 	h := &Handler{db: db}
@@ -83,7 +78,6 @@ func TestChangingTheAccountIsPickedUpImmediately(t *testing.T) {
 }
 
 // The two sides of the house can pay into different accounts, and the order
-// decides which one the guest is told about.
 func TestWorkspacesUseTheirOwnAccount(t *testing.T) {
 	db := newPaymentTestDB(t)
 
@@ -110,7 +104,6 @@ func TestWorkspacesUseTheirOwnAccount(t *testing.T) {
 }
 
 // Nothing configured must mean nothing said. Telling a guest to transfer to an
-// account that does not exist is worse than saying nothing.
 func TestNoDetailsMeansNoPaymentBlock(t *testing.T) {
 	db := newPaymentTestDB(t)
 
@@ -139,7 +132,6 @@ func TestAccountNumberIsRequired(t *testing.T) {
 }
 
 // The payment block goes before the closing, and carries the order number as the
-// reference — a transfer that cannot be matched to a bill is lost money.
 func TestConfirmationQuotesTheAccountWithTheOrderNumber(t *testing.T) {
 	order := &models.MasterOrder{
 		OrderID: "YOEZJM", WorkspaceID: models.WorkspaceBarGrill,
@@ -183,7 +175,6 @@ func TestConfirmationOmitsBlockWhenUnconfigured(t *testing.T) {
 }
 
 // Account details travel to the guest's phone, so they face the same mangling
-// as the rest of the message.
 func TestPaymentDetailsArePlainASCII(t *testing.T) {
 	order := &models.MasterOrder{OrderID: "YOEZJM", WorkspaceID: models.WorkspaceBarGrill, Total: 26.40}
 	payment := PaymentDetails{

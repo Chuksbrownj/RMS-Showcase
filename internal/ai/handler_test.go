@@ -85,7 +85,6 @@ func TestPostConfirmationCasualAckDoesNotTriggerAIToolLoopAndPreservesAIHandling
 		       ('m_rider', ?, 1, 'Your order #5838BD is on its way.\n\nRider: atiku\nPhone: 08121266163\n\nThe rider will call you when they arrive. Thank you for ordering with UJ Kitchen and Bar.', ?)`,
 		phone, now-60, phone, now-30)
 
-	// 1. Customer replies "Ok" after rider dispatch -> must NOT forward to AI agent, while keeping conversation in AI_HANDLING.
 	ackBody := `{"from":"2348071637848@s.whatsapp.net","pushName":"Success","text":"Ok","messageId":"m_ok_1","timestamp":` + jsonNumber(now) + `}`
 	req1 := httptest.NewRequest("POST", "/api/v1/ai/incoming", bytes.NewBufferString(ackBody))
 	req1.Header.Set("Content-Type", "application/json")
@@ -105,7 +104,6 @@ func TestPostConfirmationCasualAckDoesNotTriggerAIToolLoopAndPreservesAIHandling
 		t.Errorf("persisted handling_state = %q, want AI_HANDLING preserved for future questions", savedHandling)
 	}
 
-	// 2. Customer asks a real follow-up question -> forwarded with rich live AI context so AI knows payment is confirmed & rider is dispatched.
 	followBody := `{"from":"2348071637848@s.whatsapp.net","pushName":"Success","text":"Please tell the rider to call when at the gate","messageId":"m_q_2","timestamp":` + jsonNumber(now+10) + `}`
 	req2 := httptest.NewRequest("POST", "/api/v1/ai/incoming", bytes.NewBufferString(followBody))
 	req2.Header.Set("Content-Type", "application/json")
@@ -133,7 +131,6 @@ func TestGetConversationsSelfHealsUnpaidLinkedOrderModalAndAllowsConfirmPayment(
 	app.Get("/api/v1/ai/conversations", h.GetConversations)
 	app.Post("/api/v1/ai/conversations/:phone/confirm-payment", h.ConfirmStagedOrderPayment)
 
-	// Seed an unpaid PENDING order (#LRQPBB) that got linked to linked_order_id without staged_order_id
 	if err := db.PersistOrder(&models.MasterOrder{
 		OrderID:     "LRQPBB",
 		OrderType:   "DINE_IN",
@@ -198,7 +195,6 @@ func TestSearchMessagesMatchesCanonicalConversations(t *testing.T) {
 	app.Get("/api/v1/ai/search", h.SearchMessages)
 
 	now := time.Now().Unix()
-	// Conversation keyed by LID with real_phone alias + regular JID conversation
 	_, _ = db.RawDB().Exec(`
 		INSERT INTO ai_conversations (phone, customer_name, handling_state, real_phone, jid, last_message_text, last_message_at)
 		VALUES ('21685591875726', 'Roy', 'AI_HANDLING', '2348076179660', '21685591875726@lid', 'Thank you', ?),

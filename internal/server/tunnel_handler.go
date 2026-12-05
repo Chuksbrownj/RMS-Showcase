@@ -15,7 +15,6 @@ func NewTunnelHandler(sup *tunnel.Supervisor) *TunnelHandler {
 }
 
 // Status reports the live tunnel supervisor state, including the access URL
-// staff can use to reach the app from any LAN device.
 func (h *TunnelHandler) Status(c *fiber.Ctx) error {
 	return c.JSON(h.sup.Status())
 }

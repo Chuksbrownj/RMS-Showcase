@@ -15,28 +15,12 @@ import (
 )
 
 // The WhatsApp bridge is the last hop for staff attachments. Older packaged
-// bridges were built with Express's default JSON body limit (100 KB), so a
-// perfectly ordinary 100.3 KB receipt screenshot was rejected with HTTP 413
-// before it ever reached WhatsApp. Newer bridge builds raise the limit, but the
-// POS cannot assume every installation has restarted onto one: an APK or an
-// older sidecar may still be running the old limit, and a customer waiting for
-// a receipt should not be told to try again with a smaller file.
-//
-// Compressing here, on the server, means the guarantee does not depend on which
-// frontend (web, desktop wrapper, Android) is connected. 68 KB raw expands to
-// roughly 91 KB in base64, leaving room for the JSON envelope under a 100 KB
-// limit.
 const (
 	bridgeMediaTargetBytes  = 68 * 1024
 	bridgeMediaMaxDimension = 1400
 )
 
 // compressMediaForBridge re-encodes an oversized image as a smaller JPEG.
-//
-// Only raster images are touched. PDFs, voice notes and documents are left
-// alone: re-encoding them would corrupt the file, and the bridge has a larger
-// limit for those on every build that supports media at all. GIF is skipped so
-// an animated receipt is not flattened to a still frame.
 func compressMediaForBridge(media *models.AIMedia) (*models.AIMedia, bool) {
 	if media == nil || media.Base64 == "" {
 		return media, false
@@ -115,11 +99,6 @@ func jpegFilename(name string) string {
 }
 
 // resizeBilinear scales an image and composites any transparency onto white.
-//
-// WhatsApp shows an image on a light background and a transparent PNG receipt
-// would otherwise come out with black or noisy lettering after JPEG encoding.
-// A simple bilinear filter is enough for screenshots and keeps the text edges
-// readable without pulling in an external imaging dependency.
 func resizeBilinear(src image.Image, dstW, dstH int) *image.RGBA {
 	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
 	b := src.Bounds()
@@ -157,8 +136,6 @@ func resizeBilinear(src image.Image, dstW, dstH int) *image.RGBA {
 			w01 := (1 - fx) * fy
 			w11 := fx * fy
 
-			// Premultiply each sample by its alpha, blend over white, then
-			// un-premultiply the result so JPEG sees the intended colour.
 			var rr, gg, bb, aa float64
 			for _, s := range []struct {
 				r, g, b, a, w float64

@@ -13,12 +13,6 @@ import (
 )
 
 // extraChargeAmount resolves an extra charge against a bill subtotal.
-//
-// The settings screen lets a workspace define either a fixed amount or a
-// percentage. The percentage was previously summed as if "10" meant ten naira,
-// so a 10% delivery fee on a ₦25,000 order was billed as ₦10. Storing the
-// charge definition (type + percentage) and resolving it here keeps the bill
-// editable and makes the total correct.
 func extraChargeAmount(ch models.ExtraCharge, subtotal float64) float64 {
 	if strings.EqualFold(strings.TrimSpace(ch.Type), "percent") ||
 		strings.EqualFold(strings.TrimSpace(ch.Type), "percentage") {
@@ -75,15 +69,6 @@ func deliveryAddressComplete(raw string) bool {
 }
 
 // recordStagedPayment writes the payment transaction for a confirmed WhatsApp
-// order.
-//
-// The transaction is written when staff confirm the money arrived, not when the
-// order is eventually marked Delivered. That keeps the accounting honest: the
-// guest has paid, so the transaction exists, while the order can stay PENDING
-// until the rider actually hands it over.
-//
-// It is idempotent by order id. A double-click on "Payment Confirmed" must not
-// record the same money twice.
 func (h *AIHandler) recordStagedPayment(order *models.MasterOrder, method string) error {
 	if order == nil {
 		return fmt.Errorf("no order")
@@ -139,9 +124,6 @@ func (h *AIHandler) recordStagedPayment(order *models.MasterOrder, method string
 	}
 
 	if err := h.db.RecordTransaction(tx); err != nil {
-		// A retry can race the first request between the count above and the
-		// insert. The deterministic id then trips the primary key; that means
-		// the payment is already recorded, which is the outcome we wanted.
 		if strings.Contains(strings.ToLower(err.Error()), "unique") {
 			log.Printf("[AI] payment for staged order %s raced an existing transaction; treating as recorded", order.OrderID)
 			return nil
@@ -191,11 +173,6 @@ func stagedConfirmationMessage(order *models.MasterOrder) string {
 }
 
 // MarkStagedOrderDelivered closes a paid delivery order.
-//
-// "Delivered" is a fulfillment action only. The money was recorded when staff
-// confirmed payment, so this endpoint deliberately does not create or alter a
-// transaction; it sets FULFILLED, which removes the order from active bills and
-// tells every POS terminal to refresh.
 func (h *AIHandler) MarkStagedOrderDelivered(c *fiber.Ctx) error {
 	phone := normalizeAIPhone(c.Params("phone"))
 
@@ -272,9 +249,6 @@ func (h *AIHandler) MarkStagedOrderDelivered(c *fiber.Ctx) error {
 		WHERE phone = ? AND order_id = ?`,
 		string(models.OrderStatusFulfilled), phone, order.OrderID)
 
-	// Keep the conversation stage CONFIRMED but drop the pointer to the staged
-	// order. The frontend hides the delivery panel once it is no longer set,
-	// and a second Delivered action is therefore impossible.
 	_, _ = h.db.RawDB().Exec(`
 		UPDATE ai_conversations
 		SET staged_order_id = '', receipt_url = '', updated_at = unixepoch()
@@ -299,12 +273,6 @@ func (h *AIHandler) MarkStagedOrderDelivered(c *fiber.Ctx) error {
 }
 
 // UpdateStagedDeliveryAddress lets staff correct a delivery address from the
-// staging panel before the bill is paid.
-//
-// The assistant is told to collect house number, street, area and landmark, but
-// a customer can still send an incomplete address and a model can still accept
-// it. Without this endpoint the only way to fix it was to cancel the order and
-// start again, which loses the items the guest already chose.
 func extractDeliveryRecipientName(rawLabel string) string {
 	s := strings.TrimSpace(rawLabel)
 	if strings.HasPrefix(strings.ToLower(s), "delivery:") {
@@ -455,15 +423,6 @@ func (h *AIHandler) UpdateStagedDeliveryAddress(c *fiber.Ctx) error {
 }
 
 // SendRiderDetails records who is carrying the order and tells the customer.
-//
-// Stage 11 of the delivery flow. Between "payment confirmed" and the knock on
-// the door the customer otherwise hears nothing, so a guest who is waiting has
-// no idea whether anyone is coming and phones the restaurant to ask. The rider's
-// name and number go onto the order as well, so the next staff member to open
-// the bill can see who has it instead of guessing.
-//
-// This is a dispatch action only: it never records money and never changes the
-// order's payment status. Delivered is still the only thing that closes it.
 func (h *AIHandler) SendRiderDetails(c *fiber.Ctx) error {
 	phone := normalizeAIPhone(c.Params("phone"))
 
@@ -524,8 +483,6 @@ func (h *AIHandler) SendRiderDetails(c *fiber.Ctx) error {
 		return c.Status(409).JSON(fiber.Map{"error": "payment has not been recorded for this order yet"})
 	}
 
-	// Replacing the rider must not stack two names in the notes, so any previous
-	// rider line is dropped before the new one is appended.
 	riderLine := fmt.Sprintf("Rider: %s (%s)", riderName, riderPhone)
 	notes := make([]string, 0, 4)
 	for _, part := range strings.Split(order.ServerNotes, "|") {

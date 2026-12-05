@@ -36,7 +36,6 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	app.Get("/health", healthCheck)
 	app.Get("/api/v1/public/settings", settingsHandler.GetSettings)
 
-	// Explicitly serve PWA assets to bypass any filesystem or middleware quirks
 	servePWAAsset := func(filename, contentType string) fiber.Handler {
 		return func(c *fiber.Ctx) error {
 			file, err := frontend.FS.ReadFile(filename)
@@ -125,9 +124,6 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	app.Get("/", serveIndex)
 	app.Get("/index.html", serveIndex)
 
-	// Never let the browser/WebView2 HTTP cache keep a stale JS/CSS module: the
-	// embedded filesystem handler below sends no Cache-Control of its own, so a
-	// rebuilt binary could otherwise keep serving old ES modules from disk cache.
 	app.Use("/", func(c *fiber.Ctx) error {
 		p := c.Path()
 		if !strings.HasPrefix(p, "/api/") && !strings.HasPrefix(p, "/ws") {
@@ -138,8 +134,6 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 		return c.Next()
 	})
 
-	// Locally uploaded CFD pictures and clips.
-	// Mounted before embedded frontend FS so CFD requests bypass index.html routing.
 	mediaMount := "/media/cfd"
 	mediaFiles := mediaStatic(cfdmedia.Root(), mediaMount)
 	app.Get(mediaMount+"/*", mediaFiles)
@@ -155,10 +149,9 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	app.Get(menuMount+"/*", menuFiles)
 	app.Head(menuMount+"/*", menuFiles)
 
-	// Serve the frontend UI from the embedded filesystem — skip for /api/*, /ws, and /media/*
 	app.Use("/", filesystem.New(filesystem.Config{
 		Root:   http.FS(frontend.FS),
-		MaxAge: 0, // Let the Service Worker handle caching; prevent HTTP cache from serving stale assets
+		MaxAge: 0,
 		Next: func(c *fiber.Ctx) bool {
 			p := c.Path()
 			return strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/ws") || strings.HasPrefix(p, "/media/")
@@ -177,7 +170,6 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 		return c.JSON(fiber.Map{"status": "ok", "time": time.Now().Unix()})
 	})
 
-	// Hardware Pole Rear Display endpoint (accessible same-origin by POS & smart client)
 	handleDisplayPrice := func(c *fiber.Ctx) error {
 		price := strings.TrimSpace(c.Query("price"))
 		if price == "" {
@@ -191,8 +183,6 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 			}
 		}
 		if price != "" {
-			// Coalesced, non-blocking: rapid cart taps must never spawn a
-			// concurrent driver process per request.
 			poledisplay.QueueHardwarePrice(price)
 		}
 		return c.JSON(fiber.Map{"status": "ok", "price": price})
@@ -202,7 +192,6 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	app.Get("/api/v1/display", handleDisplayPrice)
 	app.Post("/api/v1/display", handleDisplayPrice)
 
-	// Hardware & Printers status (accessible by all roles, loopback, and header polling)
 	app.Get("/api/v1/printers/status", middleware.OptionalAuth(sec), printerHandler.GetPrintersStatus)
 
 	authGroup := app.Group("/api/v1/auth")
@@ -222,7 +211,7 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	timeGroup := app.Group("/api/v1/time")
 	timeGroup.Post("/clock-in", middleware.Auth(sec), attendanceHandler.ClockIn)
 	timeGroup.Post("/clock-out", middleware.Auth(sec), attendanceHandler.ClockOut)
-	timeGroup.Post("/clock-in-biometric", attendanceHandler.ClockInBiometric) // This one handles hardware so it might not need standard JWT auth until after
+	timeGroup.Post("/clock-in-biometric", attendanceHandler.ClockInBiometric)
 	timeGroup.Post("/override-reentry", middleware.Auth(sec), middleware.RequireRole(models.RoleSuperadmin), attendanceHandler.ResumeShiftOverride)
 	timeGroup.Post("/clock-in-override", middleware.OptionalAuth(sec), attendanceHandler.ClockInOverride)
 	timeGroup.Post("/clock-out-override", middleware.OptionalAuth(sec), attendanceHandler.ClockOutOverride)
@@ -238,10 +227,6 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 
 	api := app.Group("/api/v1", middleware.LicenseGuard(licenseSvc), middleware.Auth(sec), aiGuard, middleware.WorkspaceContext(), middleware.ScopeGuard(), middleware.RequireActiveShift(authHandler.GetDB()))
 
-	// POST /auth/override validates a manager/superadmin PIN and records an audit.
-	// Brute-force protection lives inside AuthHandler (failure-only), so that a
-	// VALID PIN is never rejected merely because the user made several
-	// authorized requests within the window.
 	api.Post("/auth/override", authHandler.VerifyPin)
 
 	// Notifications
@@ -320,11 +305,6 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	aiGroup.Post("/conversations/:phone/state", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin, models.RoleAIAssistant), aiHandler.SetHandlingState)
 	aiGroup.Post("/conversations/:phone/handover", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin, models.RoleAIAssistant), aiHandler.RaiseHandover)
 	aiGroup.Post("/conversations/:phone/handover/acknowledge", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin, models.RoleAIAssistant), aiHandler.ClearHandover)
-	// Consulted by the bridge before anything leaves the device. Deliberately
-	// not role-gated: the bridge authenticates with the agent placeholder
-	// credential, and the answer is only ever "may we send", which reveals
-	// nothing a holder of the phone number could not read from the transcript
-	// they are already being sent.
 	aiGroup.Get("/conversations/:phone/guard", aiHandler.NudgeGuard)
 	aiGroup.Post("/conversations/:phone/read", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin, models.RoleAIAssistant), aiHandler.MarkConversationRead)
 	aiGroup.Post("/conversations/:phone/send", middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleSuperadmin, models.RoleAIAssistant), aiHandler.SendMessage)
@@ -374,10 +354,6 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender),
 		orderHandler.RetryPrint,
 	)
-	// Kitchen notes. The POS notepad uses PATCH; the WhatsApp AI agent's
-	// add_kitchen_notes tool uses POST on the same path, so both verbs are
-	// registered — with only PATCH the agent's call 405s and the instruction
-	// (an allergy, "no onions") is silently dropped.
 	api.Patch("/orders/:orderID/notes",
 		middleware.RequireRole(models.RoleAdmin, models.RoleManager, models.RoleWaiter, models.RoleRestaurantStaff, models.RoleBarGrillStaff, models.RoleChefBartender, models.RoleAIAssistant),
 		orderHandler.UpdateOrderNotes,
@@ -427,9 +403,6 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 		txHandler.RefundTransaction,
 	)
 
-	// Recorded lateness for the Salary & Lateness tab. Registered on `api` so it
-	// inherits the same Auth + WorkspaceContext + ScopeGuard chain as /staff,
-	// which is what scopes the rows to Restaurant or Bar & Grill.
 	api.Get("/time/lateness", attendanceHandler.Lateness)
 	api.Delete("/time/lateness/:shiftID",
 		middleware.RequireRole(models.RoleAdmin, models.RoleSuperadmin),
@@ -466,8 +439,6 @@ func RegisterRoutes(app *fiber.App, sec *security.SecurityService, orderHandler 
 	api.Post("/settings/cloud-sync", settingsHandler.SetCloudSyncStatus)
 	api.Post("/settings/sync-now", settingsHandler.TriggerSyncNow)
 
-	// CFD media library — upload / list / delete the pictures and clips the
-	// customer-facing display plays.
 	mediaHandler := NewCFDMediaHandler()
 	api.Get("/cfd/media", mediaHandler.List)
 	api.Post("/cfd/media", mediaHandler.Upload)

@@ -26,7 +26,6 @@ func (e2eBridge) SanitizeInput(s string) (string, error)   { return s, nil }
 func (e2eBridge) SignTransaction([]byte) (string, error)   { return "", nil }
 
 // rosterToday writes a shift that is open right now for each named staff member,
-// mirroring what the roster editor stores in settings["rms_roster_data"].
 func rosterToday(t *testing.T, db database.DB, staff map[string]struct {
 	role string
 	ws   string
@@ -88,8 +87,6 @@ func e2eErrorHandler() fiber.ErrorHandler {
 }
 
 // buildOverrideStack opens a real seeded SQLite DB, creates the staff fixtures used
-// by the override matrix, and wires the real routing chain:
-//   login (real handler) + [/api/v1] Auth -> WorkspaceContext -> ScopeGuard -> VerifyPin.
 func buildOverrideStack(t *testing.T) (database.DB, *fiber.App) {
 	t.Helper()
 	db, err := database.Open(t.TempDir()+"/rms_override_e2e.db", "")
@@ -111,15 +108,11 @@ func buildOverrideStack(t *testing.T) (database.DB, *fiber.App) {
 		}
 	}
 
-	// Seeded by database.Open: "Superadmin Root" / "0000" (SUPERADMIN, global).
 	create("Rest Mgr E2E", "MANAGER", "1111", "RESTAURANT")
 	create("BG Mgr E2E", "MANAGER", "2222", "BAR_GRILL")
 	create("Ghost Super E2E", "SUPERADMIN", "4321", "")
 	create("Test Waiter E2E", "WAITER", "1234", "RESTAURANT")
 
-	// Every non-admin login is gated on the roster (must be 30 min before the
-	// shift start through to the end of the shift), so the managers and the
-	// waiter need shifts covering right now.
 	rosterToday(t, db, map[string]struct {
 		role string
 		ws   string
@@ -129,7 +122,6 @@ func buildOverrideStack(t *testing.T) (database.DB, *fiber.App) {
 		"Test Waiter E2E": {"WAITER", "RESTAURANT"},
 	})
 
-	// Deactivate the ghost SUPERADMIN so test "inactive superadmin rejected" holds.
 	staff, err := db.ListStaff()
 	if err != nil {
 		t.Fatalf("list staff: %v", err)
@@ -194,7 +186,6 @@ func e2eOverride(app *fiber.App, token, pin string) (*http.Response, map[string]
 }
 
 // TestAuthOverride_EndToEnd exercises real login -> real middleware chain -> real
-// VerifyPin against a real seeded DB for the full role/workspace/PIN matrix.
 func TestAuthOverride_EndToEnd(t *testing.T) {
 	_, app := buildOverrideStack(t)
 
@@ -246,9 +237,6 @@ func TestAuthOverride_EndToEnd(t *testing.T) {
 }
 
 // TestAuthOverride_ValidPINNeverRateLimited guards the original regression: the
-// old blanket router limiter 429'd a VALID superadmin PIN on the 6th request
-// within a minute ([200 200 200 200 200 429]). With the failure-only guard, any
-// number of successful overrides must never be throttled.
 func TestAuthOverride_ValidPINNeverRateLimited(t *testing.T) {
 	_, app := buildOverrideStack(t)
 	token := e2eLogin(t, app, "Superadmin Root", "0000", "")
@@ -261,8 +249,6 @@ func TestAuthOverride_ValidPINNeverRateLimited(t *testing.T) {
 }
 
 // TestAuthOverride_BruteForceLockout verifies the failure-only guard still blocks
-// brute force: after repeated wrong PINs the user is throttled, and a correct PIN
-// immediately after clears the counter.
 func TestAuthOverride_BruteForceLockout(t *testing.T) {
 	_, app := buildOverrideStack(t)
 	token := e2eLogin(t, app, "Superadmin Root", "0000", "")

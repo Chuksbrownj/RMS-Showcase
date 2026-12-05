@@ -296,7 +296,6 @@ func TestDetectAndProcessNameChange(t *testing.T) {
 		t.Errorf("expected ai_conversations customer_name 'Roy', got %q", dbName)
 	}
 
-	// Verify customer_profile and saved delivery address recipient were updated to Roy!
 	updatedProf := GetCustomerProfile(db, phone)
 	if updatedProf.CustomerName != "Roy" {
 		t.Errorf("expected profile name 'Roy', got %q", updatedProf.CustomerName)
@@ -343,7 +342,6 @@ func TestResolveCustomerSavedAddress_GenericQueries(t *testing.T) {
 	}
 	_ = SaveCustomerProfile(db, prof)
 
-	// "delivery" or "default" or "saved address" should all resolve to HomeAddress
 	for _, query := range []string{"delivery", "deliver", "saved address", "my address", "default"} {
 		addr, ok := ResolveCustomerSavedAddress(db, phone, query)
 		if !ok || addr != prof.HomeAddress {
@@ -353,7 +351,6 @@ func TestResolveCustomerSavedAddress_GenericQueries(t *testing.T) {
 }
 
 func TestDetectComplementaryPairingSuggestion(t *testing.T) {
-	// Scenario 1: Customer orders "1 portion of Grilled Catfish" with favorite drinks "Chapman" and "Craft IPA"
 	prof := &CustomerProfile{
 		Phone:          "2348076179660",
 		CustomerName:   "Success",
@@ -484,7 +481,6 @@ func TestCustomerMemory_SavedDeliveryAddress_NeverConcealed(t *testing.T) {
 
 	phone := "21685591875726"
 
-	// 1. Past order #X10IX6 with full delivery address and SQLite standard datetime string
 	orderX := &models.MasterOrder{
 		OrderID:    "X10IX6",
 		OrderType:  "DELIVERY",
@@ -543,7 +539,6 @@ func TestCustomerMemory_SavedDeliveryAddress_NeverConcealed(t *testing.T) {
 		t.Errorf("expected ResolveCustomerSavedAddress to return full address, got: %q (ok=%v)", resolved, ok)
 	}
 
-	// 5. Staged order #Q2T945 with placeholder address is auto-healed in GetConversations
 	orderQ := &models.MasterOrder{
 		OrderID:    "Q2T945",
 		OrderType:  "DELIVERY",
@@ -574,7 +569,6 @@ func TestCustomerMemory_SavedDeliveryAddress_NeverConcealed(t *testing.T) {
 		t.Fatalf("expected 200 OK, got %d", resp.StatusCode)
 	}
 
-	// Verify orderQ's table_label in database was healed to the real physical address
 	var healedLabel string
 	_ = db.RawDB().QueryRow(`SELECT table_label FROM orders WHERE order_id = 'Q2T945'`).Scan(&healedLabel)
 	if !strings.Contains(healedLabel, "5 Halogen Street") {
@@ -601,7 +595,6 @@ func TestFormatPersonalizationContext_FirstTimeGuestAndNoSavedAddress(t *testing
 		t.Errorf("did not expect 'The usual?' prompt for first-time guest, got:\n%s", ctxUnknown)
 	}
 
-	// Case 2: Contact whose WhatsApp PushName populated CustomerName, but OrderCount == 0 and no saved address
 	phone := "2348000009992"
 	_, err := db.RawDB().Exec(`
 		INSERT INTO ai_conversations (phone, customer_name, handling_state, updated_at)
@@ -630,7 +623,6 @@ func TestFormatPersonalizationContext_FirstTimeGuestAndNoSavedAddress(t *testing
 }
 
 func TestFoodPairingRemindersIncludeProteinAddonsAndDrinks(t *testing.T) {
-	// 1. Staple food order without protein OR drink should remind protein adds (Spag, Moi Moi, Plantain) and a drink briefly
 	s1 := DetectComplementaryPairingSuggestion(nil, "I want 1 Jollof Rice")
 	for _, want := range []string{"Spag", "Moi Moi", "Plantain", "drink"} {
 		if !strings.Contains(s1, want) {
@@ -638,7 +630,6 @@ func TestFoodPairingRemindersIncludeProteinAddonsAndDrinks(t *testing.T) {
 		}
 	}
 
-	// 2. Food + drink but without protein/add-on should remind protein adds briefly
 	s2 := DetectComplementaryPairingSuggestion(nil, "I want 1 Jollof Rice and 1 Coke")
 	for _, want := range []string{"Spag", "Moi Moi", "Plantain", "protein"} {
 		if !strings.Contains(s2, want) {

@@ -11,7 +11,6 @@ import (
 )
 
 // setupOrderCentricTables runs once at startup to migrate legacy JSON to SQLite,
-// or seeds a clean canonical layout when starting fresh.
 func setupOrderCentricTables(db *sql.DB) {
 	log.Println("[DB] Starting Order-Centric migration / seeding check...")
 
@@ -75,9 +74,6 @@ func setupOrderCentricTables(db *sql.DB) {
 		log.Printf("[DB] No legacy rms_tables_data found — seeding clean baseline")
 	}
 
-	// ── Clean Baseline Seed ───────────────────────────────────────────────
-	// Restaurant: Main Dining zone — T1, T2, T3 (round, 4 seats)
-	// Bar & Grill: bar zone         — T1, T2 (round, 4 seats)
 	tx, _ := db.Begin()
 	now := time.Now().UnixNano()
 

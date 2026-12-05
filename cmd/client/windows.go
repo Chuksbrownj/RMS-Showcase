@@ -10,7 +10,6 @@ import (
 )
 
 // Use the same mutex as the native app so that Native and Client block each
-// other: only one RMS POS window can run on this machine at a time.
 const singleInstanceMutexName = `Local\RMS-POS-SingleInstance-v1`
 
 const (
@@ -31,8 +30,6 @@ var (
 )
 
 // acquireSingleInstance returns a release function and whether this process
-// owns the per-session mutex. If another instance (native or client) is
-// already running, the caller should show a clear message and exit.
 func acquireSingleInstance() (func(), bool, error) {
 	name, err := windows.UTF16PtrFromString(singleInstanceMutexName)
 	if err != nil {

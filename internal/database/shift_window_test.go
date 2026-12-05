@@ -7,7 +7,6 @@ import (
 )
 
 // seedRoster writes a schedule into settings["rms_roster_data"] — the same place
-// the roster editor persists it, and the source of truth on a fresh install.
 func seedRoster(t *testing.T, db DB, entries []map[string]any) {
 	t.Helper()
 	blob, err := json.Marshal(map[string]any{"schedule": entries})
@@ -43,8 +42,6 @@ func shiftEntry(staffID, date, start, end string) map[string]any {
 }
 
 // TestGetStaffShiftWindow_OvernightShift is the regression test for a shift that
-// started yesterday and runs past midnight: the login gate must still see it as
-// "during the shift", which requires looking back one day rather than only today.
 func TestGetStaffShiftWindow_OvernightShift(t *testing.T) {
 	db := openShiftWindowDB(t)
 
@@ -99,7 +96,6 @@ func TestGetStaffShiftWindow_OvernightShift(t *testing.T) {
 }
 
 // TestGetStaffShiftWindow_NoRoster makes sure an unrostered staff member is
-// refused rather than waved through.
 func TestGetStaffShiftWindow_NoRoster(t *testing.T) {
 	db := openShiftWindowDB(t)
 
@@ -125,12 +121,6 @@ func TestGetStaffShiftWindow_NoRoster(t *testing.T) {
 }
 
 // TestGetStaffShiftWindow_RosterEditsTakeEffect is the regression test for a
-// login gate that must never serve a STALE schedule.
-//
-// The roster editor writes settings["rms_roster_data"]. If the lookup kept
-// answering from the derived `roster` SQL table after its first read, a manager
-// re-assigning a shift would have no effect and staff would be refused on the
-// strength of a schedule that no longer exists.
 func TestGetStaffShiftWindow_RosterEditsTakeEffect(t *testing.T) {
 	db := openShiftWindowDB(t)
 
@@ -174,7 +164,6 @@ func TestGetStaffShiftWindow_RosterEditsTakeEffect(t *testing.T) {
 }
 
 // TestGetStaffShiftWindow_PrefersLatestStartedShift covers overlapping shifts
-// (a late shift followed by an early one): the later start is the one you are on.
 func TestGetStaffShiftWindow_PrefersLatestStartedShift(t *testing.T) {
 	db := openShiftWindowDB(t)
 

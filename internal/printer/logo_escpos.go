@@ -10,17 +10,12 @@ import (
 )
 
 // logoESCPOS holds the pre-computed ESC/POS raster bytes for the logo.
-// It is initialised once on first use via sync.Once.
 var (
 	logoOnce     sync.Once
 	logoESCBytes []byte
 )
 
 // getLogoESCPOS returns the ESC/POS GS-v-0 raster bytes for the embedded logo.
-// Width is clamped to 384 dots (48 bytes wide), which is the printable width of a
-// 80 mm thermal roll. The image is converted to strict 1-bit monochrome using a
-// 50 % luminance threshold (dark pixel → printed dot).
-// Returns nil if the logo cannot be decoded.
 func getLogoESCPOS() []byte {
 	logoOnce.Do(func() {
 		img, _, err := image.Decode(bytes.NewReader(logoBytes))
@@ -48,9 +43,6 @@ func getLogoESCPOS() []byte {
 
 		xBytes := (width + 7) / 8 // bytes per row (rounded up to 8 bits)
 
-		// ESC/POS "GS v 0" command header
-		// GS v 0 m xL xH yL yH <data>
-		// m = 0 (normal size)
 		buf := []byte{
 			0x1D, 0x76, 0x30, 0x00,
 			byte(xBytes % 256), byte(xBytes / 256),
@@ -89,7 +81,6 @@ func getLogoESCPOS() []byte {
 }
 
 // PrependLogo inserts the logo ESC/POS bitmap (centered) before the given data.
-// If isNaira is true, it also injects the custom Naira ESC/POS matrix at slot 0x24.
 func PrependLogo(data []byte, isNaira bool) []byte {
 	logo := getLogoESCPOS()
 	if len(logo) == 0 && !isNaira {
@@ -99,18 +90,6 @@ func PrependLogo(data []byte, isNaira bool) []byte {
 	var buf []byte
 
 	if isNaira {
-		// --- Custom Naira Symbol Initialization ---
-		// ESC & 3 0x24 0x24 12 [36 bytes]
-		// Defines character '$' (0x24) in Font A (12 cols × 24 dots).
-		// 3 bytes per column, MSB = topmost dot of that column.
-		//
-		// Grid (9 active cols + 3 blank cols for micro-gap):
-		//   Cols 1-2:  full left vertical bar  (N left stroke)
-		//   Cols 3-7:  diagonal top-left→bottom-right + 2 strikethroughs
-		//              Strikethrough 1 = rows 9-10  (all cols 1-9)
-		//              Strikethrough 2 = rows 14-15 (all cols 1-9)
-		//   Cols 8-9:  full right vertical bar (N right stroke)
-		//   Cols 10-12: 0x00 — blank, bakes in the right-side micro-gap
 		buf = append(buf, 0x1B, 0x26, 0x03, 0x24, 0x24, 12)
 		buf = append(buf,
 			// Col 1 — left stroke (all 24 rows on)
@@ -138,7 +117,6 @@ func PrependLogo(data []byte, isNaira bool) []byte {
 		)
 		// Enable user-defined character set (ESC % 1)
 		buf = append(buf, 0x1B, 0x25, 0x01)
-		// ------------------------------------------
 	}
 
 	if len(logo) > 0 {

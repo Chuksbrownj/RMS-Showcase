@@ -149,7 +149,6 @@ func TestAIPersonalization_BillSplitAndReorderContext(t *testing.T) {
 		INSERT INTO orders (order_id, order_type, table_id, table_label, total, status, created_at)
 		VALUES ('ORD_TBL1', 'DINE_IN', 'tbl_01', 'Restaurant table 1', 24000, 'PENDING', unixepoch())`)
 
-	// 2. Incoming message asking to split bill: "We are 4 people at Table 1, split the bill for us."
 	inReq := map[string]interface{}{
 		"from":      phone + "@s.whatsapp.net",
 		"text":      "We are 4 people at Table 1, split the bill for us.",

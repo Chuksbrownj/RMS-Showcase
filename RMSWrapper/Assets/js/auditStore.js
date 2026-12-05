@@ -1,12 +1,4 @@
-/**
- * auditStore.js — Financial Auditing, Shift Register Lifecycle & Manager Override Ledger
- * 
- * Manages:
- * 1. Register Shift Lifecycle: Opening Float, Cash Drops/Payouts, Expected Cash Calculation.
- * 2. Financial Reports: Live X-Reports (mid-shift read) and End-of-Day Z-Reports (shift closing & register reset).
- * 3. Cash Drawer Reconciliation: Denomination counting and Over/Short variance calculation.
- * 4. Manager Override Security Logs: Tamper-evident record of supervisor approvals for voids, high discounts, price overrides, and no-sale drawer openings.
- */
+// auditStore.js — Financial Auditing, Shift Register Lifecycle & Manager Override Ledger
 
 import { transactionStore } from './transactionStore.js';
 import { settingsStore } from './settingsStore.js';
@@ -18,12 +10,7 @@ import { safeGetStorage, safeSetStorage } from './utils/storage.js';
 
 const _STORAGE_KEY_BASE = 'rms_audit_state';
 
-/**
- * Returns a workspace-scoped localStorage key so each workspace's shift/float
- * state is completely isolated from every other workspace.
- * SUPERADMIN users are scoped by the currently active workspace so their float
- * entry in the Restaurant register does not appear in Bar & Grill.
- */
+// Returns a workspace-scoped localStorage key so each workspace's shift/float
 function getStorageKey() {
   try {
     const ws = (typeof getWorkspaceId === 'function' ? getWorkspaceId() : '') || '';
@@ -113,7 +100,6 @@ class AuditStore {
     this.state = this._load();
     this._lastZSync = null;
 
-    // Listen for WebSocket shift float updates across all devices (Native, Client, Tablets)
     ws.on('SHIFT_FLOAT_UPDATED', (payload) => {
       if (!payload || !payload.workspace_id) return;
       const currentWs = (typeof getWorkspaceId === 'function' ? getWorkspaceId() : '') || 'RESTAURANT';
@@ -156,17 +142,12 @@ class AuditStore {
       if (payload?.action === 'WIPE') this.clearWorkspace(payload.workspace_id);
     });
 
-    // Let the staff store's Z-Report reminder know whether a Z-Report is actually
-    // still owed (sales since the last Z), so it stops nagging once submitted.
     try {
       if (typeof staffStore.setZReportPendingProbe === 'function') {
         staffStore.setZReportPendingProbe(() => this.hasUnreportedSales());
       }
     } catch (_) {}
 
-    // Make sure the server has every Z-Report we closed locally (including ones
-    // closed before sync tracking existed). The backend blocks the cash handler's
-    // fingerprint clock-out until it has the report.
     if (typeof setTimeout === 'function') {
       setTimeout(() => {
         if (getToken()) {
@@ -188,7 +169,7 @@ class AuditStore {
         openingFloat: 0,
         floatSetManually: false,
         status: 'OPEN',
-        cashMovements: [] // { type: 'PAYOUT'|'DROP'|'FLOAT_ADD', amount, reason, timestamp, staffId }
+        cashMovements: []
       },
       shiftAudits: [],
       overrideLogs: [],
@@ -208,7 +189,6 @@ class AuditStore {
         return {
           activeShift: shiftClosed ? null : (parsed.activeShift !== undefined ? parsed.activeShift : defaultState.activeShift),
           shiftClosed,
-          // Accept empty arrays (from a fresh install or after wipe) — never seed with fake demo data
           shiftAudits: Array.isArray(parsed.shiftAudits) ? parsed.shiftAudits : [],
           overrideLogs: Array.isArray(parsed.overrideLogs) ? parsed.overrideLogs : [],
           nextReportNumber: parsed.nextReportNumber || defaultState.nextReportNumber,
@@ -242,17 +222,11 @@ class AuditStore {
     });
   }
 
-  /**
-   * Reload shift state from the new workspace's key after a workspace switch.
-   * Called by the workspace selector so each workspace starts from its own
-   * float/shift, not from the previous workspace's register state.
-   */
   reloadForWorkspace() {
     this.state = this._load();
     this._notify();
   }
 
-  /* ── Active Shift & Float Management ───────────────────────────────────── */
 
   getActiveShift() {
     return this.state.activeShift;
@@ -276,7 +250,6 @@ class AuditStore {
     }
   }
 
-  /** True if there is an active open shift with a confirmed opening float. */
   isShiftOpen() {
     // The "ALL" workspace does not take orders and has no shift/opening float.
     if (this.isAllWorkspace()) {
@@ -285,20 +258,13 @@ class AuditStore {
     return !!(this.state.activeShift && this.state.activeShift.status === 'OPEN' && this.state.activeShift.floatSetManually);
   }
 
-  /** True while the current shift's opening float has not been entered by a cash handler. */
   isFloatPending() {
-    // The "ALL" workspace does not take orders and does NOT need an opening float.
     if (this.isAllWorkspace()) {
       return false;
     }
     return !this.isShiftOpen();
   }
 
-  /**
-   * True when there are sales since the last Z-Report (i.e. a Z-Report is still
-   * owed). Right after a Z-Report closes the shift this is false, which is what
-   * frees the cash handler to log out / clock out with their fingerprint.
-   */
   hasUnreportedSales() {
     try {
       const shift = this.state.activeShift;
@@ -306,7 +272,7 @@ class AuditStore {
       const start = new Date(shift.openedAt).getTime();
       return transactionStore.getAll().some(tx => !isWhatsAppChannelTx(tx) && new Date(tx.timestamp).getTime() >= start);
     } catch (_) {
-      return true; // fail safe: never let a Z-Report be skipped on a read error
+      return true;
     }
   }
 
@@ -321,7 +287,6 @@ class AuditStore {
     this._save();
     this._notify();
 
-    // Sync to backend and broadcast to all devices (Native, Smart Client, Tablets)
     const wsScope = (typeof getWorkspaceId === 'function' ? getWorkspaceId() : '') || 'RESTAURANT';
     const user = typeof getCurrentUser === 'function' ? getCurrentUser() : null;
     const staffId = cashierId || user?.sub || user?.id || '';
@@ -345,7 +310,6 @@ class AuditStore {
       cashierId: cashierId || 'emp_001',
       cashierName: cashierName || (cashier ? cashier.name : 'Active Staff'),
       openingFloat: Math.max(0, Number(openingFloat) || 0),
-      // Always false on a fresh shift: the cash handler is prompted for the float.
       floatSetManually: false,
       status: 'OPEN',
       cashMovements: []
@@ -370,17 +334,7 @@ class AuditStore {
     return movement;
   }
 
-  /* ── X-Report & Z-Report Generators ────────────────────────────────────── */
 
-  /**
-   * Generates a live mid-shift reading (X-Report) without closing or resetting the register.
-   *
-   * @param {Object} [options]
-   * @param {string} [options.staffId] When given, produces that staff member's PERSONAL
-   *   summary instead of the global drawer read: only transactions they processed since
-   *   they clocked in, only their own tips, and no drawer / expected-cash figures. Waiters
-   *   get this; the global X-Report and the Z-Report are for cash handlers and managers.
-   */
   generateXReport({ staffId = null } = {}) {
     const currentUser = getCurrentUser();
     const personalEmp = staffId ? staffStore.getEmployeeById(staffId) : null;
@@ -394,8 +348,6 @@ class AuditStore {
       cashMovements: []
     };
 
-    // Global: everything since the register shift opened.
-    // Personal: this person's own session, i.e. since they clocked in.
     let startIso = shift.openedAt;
     if (staffId) {
       const rec = (staffStore.getState().clockedInStaff || {})[staffId];
@@ -469,9 +421,6 @@ class AuditStore {
     });
 
     const nonCashTipTotal = tipTotal - cashTipTotal;
-    // Expected cash assumes Cash Handler pays out ALL tips (including card/transfer tips) from the physical drawer
-    // Cash Tips received aren't company revenue, so we don't add them. 
-    // Non-Cash Tips weren't received in cash, but are paid out in cash, so we subtract them.
     const expectedCash = Number((shift.openingFloat + cashSales + netMovements - nonCashTipTotal).toFixed(2));
     const grandTotal = Number((netSales + taxTotal).toFixed(2));
 
@@ -480,8 +429,6 @@ class AuditStore {
       reportType: personal ? 'MY_SHIFT_SUMMARY' : 'X_REPORT',
       title: personal ? 'MY SHIFT SUMMARY' : 'MID-SHIFT AUDIT READ (X-REPORT)',
       personal,
-      // What this person collected in cash and must hand to the cash handler.
-      // (Cash tips stay with the waiter and are not part of the bill.)
       cashToHandOver: personal ? Number(cashSales.toFixed(2)) : null,
       generatedAt: new Date().toISOString(),
       shiftOpenedAt: startIso,
@@ -507,9 +454,6 @@ class AuditStore {
     };
   }
 
-  /**
-   * Closes the active shift, calculates cash over/short variance, and archives the official Z-Report.
-   */
   closeShiftAndGenerateZReport({ actualCashCount, note, managerId, managerName, denominationBreakdown = {}, closedByEmployeeId = null }) {
     const xData = this.generateXReport();
     const actualCash = Math.max(0, Number(actualCashCount) || 0);
@@ -519,7 +463,6 @@ class AuditStore {
     if (variance > 0.05) varianceStatus = 'OVER';
     else if (variance < -0.05) varianceStatus = 'SHORT';
 
-    // Ensure unique, monotonically increasing reportNumber across all shift audits
     let highestReportNumber = 100;
     const history = this.state.shiftAudits || [];
     for (const r of history) {
@@ -572,14 +515,9 @@ class AuditStore {
     // Prepend to shift audit history locally
     this.state.shiftAudits.unshift(zReport);
 
-    // Keep it queued locally until the server confirms it, then send it. The
-    // backend refuses the cash handler's fingerprint clock-out (Z_REPORT_REQUIRED)
-    // until it has this report, so a silent failure here must never go unnoticed.
     if (!Array.isArray(this.state.unsyncedZReports)) this.state.unsyncedZReports = [];
     this.state.unsyncedZReports.push(zReport);
 
-    // Close the current shift session. A fresh shift will only be opened when
-    // staff explicitly sets an opening float.
     if (this.state.activeShift) {
       this.state.activeShift.status = 'CLOSED';
       this.state.activeShift.closedAt = zReport.closedAt;
@@ -590,8 +528,6 @@ class AuditStore {
     this._save();
     this._lastZSync = this._syncZReport(zReport);
 
-    // Zero the cash handler's shift-sales pill: the Z-Report has taken those
-    // sales off the books, so all that is left is the fingerprint clock-out.
     try {
       if (typeof staffStore.resetShiftSalesForZReport === 'function') {
         const ids = [closedByEmployeeId, getCurrentUser()?.id].filter(Boolean);
@@ -628,7 +564,6 @@ class AuditStore {
     return this._lastZSync || Promise.resolve({ ok: true });
   }
 
-  /** Retry every locally-saved Z-Report the server has not confirmed. Resolves the number still unsynced. */
   async retryUnsyncedZReports() {
     const queue = [...(this.state.unsyncedZReports || [])];
     for (const z of queue) {
@@ -637,11 +572,6 @@ class AuditStore {
     return (this.state.unsyncedZReports || []).length;
   }
 
-  /**
-   * Make the server's Z-Report table match what was closed locally. Re-sends the
-   * queued ones and any real (non-demo) local report the server doesn't list.
-   * Resolves the number of reports still missing from the server.
-   */
   async reconcileZReports() {
     try {
       const ws = getWorkspaceId() || 'ALL';
@@ -663,8 +593,6 @@ class AuditStore {
         this.state.nextReportNumber = maxNum + 1;
       }
 
-      // Only upload genuinely unsynced Z-Reports — never re-upload wiped shiftAudits
-      // (doing so would defeat the wipe and repopulate the server with deleted reports).
       const queued = (this.state.unsyncedZReports || []).filter(z => !remoteIds.has(z.id));
       for (const z of queued) {
         await this._syncZReport(z);
@@ -681,10 +609,6 @@ class AuditStore {
     }
   }
 
-  /**
-   * Clear shift/audit state for a workspace after a wipe.
-   * Pass 'ALL' or empty string to clear all workspaces.
-   */
   clearWorkspace(workspaceId) {
     const wsUpper = (workspaceId || '').toString().toUpperCase().trim();
     const isGlobal = !wsUpper || wsUpper === 'ALL' || wsUpper === 'GLOBAL';
@@ -713,16 +637,12 @@ class AuditStore {
     return this.state.shiftAudits || [];
   }
 
-  /* ── Manager Override Security Ledger ─────────────────────────────────── */
 
-  /**
-   * Log an approved supervisor override with tamper-evident metadata.
-   */
   logManagerOverride({ action, reason, details, managerId, managerName, requesterId, requesterName, authorizedVia = 'PIN_AUTH' }) {
     const record = {
       id: `ovr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       timestamp: new Date().toISOString(),
-      action, // 'DISCOUNT_APPROVAL' | 'VOID_ORDER' | 'PRICE_OVERRIDE' | 'NO_SALE_DRAWER'
+      action,
       reason: reason || 'Supervisor Authorization',
       details: details || '',
       managerId: managerId || 'emp_004',
@@ -745,9 +665,6 @@ class AuditStore {
     return this.state.overrideLogs || [];
   }
 
-  /**
-   * Reload audit and shift state when switching workspace context.
-   */
   reloadForWorkspace() {
     this.state = this._load();
     const wsScope = (typeof getWorkspaceId === 'function' ? getWorkspaceId() : '') || 'RESTAURANT';
@@ -755,9 +672,6 @@ class AuditStore {
     this._notify();
   }
 
-  /**
-   * Synchronize the current financial shift and opening float from the backend.
-   */
   async syncCurrentShiftFromBackend(workspaceId) {
     const wsScope = workspaceId || (typeof getWorkspaceId === 'function' ? getWorkspaceId() : '') || 'RESTAURANT';
     if (this.isAllWorkspace(wsScope)) {

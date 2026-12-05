@@ -1,16 +1,4 @@
 // Package approval carries short-lived signed authorisations for privileged
-// actions (voiding a bill, opening the cash drawer, applying a discount).
-//
-// It exists as its own package because both the auth handler, which verifies the
-// manager, and the order handler, which performs the action, need the same
-// signing code — and internal/orders cannot import internal/server.
-//
-// A manager used to send their PIN twice: once to prove who they were, and again
-// with the action itself. That is fragile in a specific, observable way — any
-// approval route that does not hold a PIN (the fingerprint flow) authorises
-// nothing, and the operator is told the override failed after it visibly
-// succeeded. Verifying once and carrying a signed token removes the second
-// secret entirely.
 package approval
 
 import (
@@ -25,14 +13,9 @@ import (
 )
 
 // TTL is deliberately short. An approval authorises one action within a couple
-// of minutes of the manager authorising it — the window between tapping
-// "approve" and the request landing.
 const TTL = 2 * time.Minute
 
 // Mint signs an approval for one manager and one action.
-//
-// The action is inside the signed payload, so an approval granted to void a bill
-// cannot be replayed to open the cash drawer.
 func Mint(managerID, action string) string {
 	expires := time.Now().Add(TTL).Unix()
 	payload := managerID + "|" + action + "|" + strconv.FormatInt(expires, 10)
@@ -46,10 +29,6 @@ func sign(payload string) string {
 }
 
 // Verify checks the signature and expiry, and returns the authorising manager
-// provided the approval was granted for this exact action.
-//
-// A malformed, tampered, expired or mismatched approval all return false with no
-// error, because the correct response to all four is the same: ask for the PIN.
 func Verify(token, action string) (string, bool) {
 	parts := strings.Split(strings.TrimSpace(token), ".")
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
@@ -61,8 +40,6 @@ func Verify(token, action string) (string, bool) {
 		return "", false
 	}
 
-	// Constant-time compare, over the same bytes Mint signed — the raw payload,
-	// not its base64 form.
 	if !hmac.Equal([]byte(parts[1]), []byte(sign(string(decoded)))) {
 		return "", false
 	}

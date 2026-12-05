@@ -9,8 +9,6 @@ import (
 )
 
 // DBCatalog implements PriceCatalog and ItemNameCatalog backed by the
-// encrypted SQLite database through the Rust FFI bridge. It caches the
-// inventory list in memory and refreshes on demand.
 type DBCatalog struct {
 	db    database.DB
 	mu    sync.RWMutex

@@ -14,7 +14,6 @@ func TestFetchRemoteStaffTemplatesIncludesRestaurantStaffOnBarClient(t *testing.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/biometrics/templates":
-			// Simulate an older Main Station returning 404 for /templates so fallback runs.
 			http.NotFound(w, r)
 		case "/api/v1/auth/staff-roster":
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -24,7 +23,6 @@ func TestFetchRemoteStaffTemplatesIncludesRestaurantStaffOnBarClient(t *testing.
 				},
 			})
 		case "/api/v1/staff":
-			// Simulate workspace-scoped /staff response filtering out RESTAURANT staff.
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"staff": []map[string]any{
 					{"id": "emp_bar", "name": "Tunde Bar", "workspace_id": "BAR_GRILL", "fingerprintId": 2, "fingerprint_template": "QkJCQg=="},

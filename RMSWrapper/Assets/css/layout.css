@@ -1,6 +1,4 @@
-/* ==========================================================================
-   Layout — App Shell, Sidebar, Header, Main Panels
-   ========================================================================== */
+/* Layout — App Shell, Sidebar, Header, Main Panels */
 
 /* ---- Global Desktop Zoom (80%) — Crisp Vector Layout Zoom ---- */
 @media (min-width: 1025px) {
@@ -548,8 +546,7 @@
   overflow: hidden;
 }
 
-/* ---- CFD Full-Viewport Override ---- */
-/* The CFD must ignore the sidebar offset and fill all four edges */
+/* CFD Full-Viewport Override */
 #screen-cfd.screen--active {
   position: fixed;
   inset: 0;
@@ -1938,13 +1935,7 @@ body.pos-resizing * {
   }
 }
 
-/* ---- No screen transition on tablets / touch devices ---------------------
-   Tablets sit in landscape, so the viewport-width rules further down never
-   matched them and every screen change (launching the customer display,
-   coming back to the app) played the slide-in. Flagged from the device in
-   boot.js via <html data-device="touch">; screens then mount instantly.
-   Deliberately narrow: spinners, pulsing status dots and the CFD celebration
-   keep their animations, which are feedback rather than decoration.        */
+/* No screen transition on tablets / touch devices */
 html[data-device="touch"] .screen {
   animation: none;
 }
@@ -1953,12 +1944,7 @@ html[data-device="touch"] .cfd-fade-in {
   animation: none;
 }
 
-/* ---- WhatsApp transcript: freshly arrived messages ------------------------
-   A message that lands while staff are reading older history is highlighted so
-   it cannot be scrolled past unnoticed. The highlight persists across the
-   transcript's periodic re-render and is cleared the moment the message is
-   clicked. A soft outline (not a colour swap) keeps the WhatsApp bubble
-   styling intact and stays legible in both themes. */
+/* WhatsApp transcript: freshly arrived messages */
 .ai-msg-wrap--unseen>.ai-bubble {
   box-shadow: 0 0 0 2px rgba(0, 168, 132, 0.75), var(--wa-bubble-shadow, 0 1px 1px rgba(0, 0, 0, 0.25)) !important;
   animation: ai-msg-unseen 1.8s ease-in-out infinite;
@@ -2047,9 +2033,7 @@ html[data-device="touch"] .cfd-fade-in {
   overflow-y: auto;
 }
 
-/* ==========================================================================
-   Responsive Overrides & Mobile Cart Drawer
-   ========================================================================== */
+/* Responsive Overrides & Mobile Cart Drawer */
 
 /* Tablet Layout (768px - 1024px) */
 @media (min-width: 768px) and (max-width: 1024px) {
@@ -2083,7 +2067,6 @@ html[data-device="touch"] .cfd-fade-in {
 @media (max-width: 1024px) and (orientation: portrait),
 (max-width: 767px) {
 
-  /* Sidebar is now always in DOM, hidden via translateX(-100%) in the slide-over block below */
   .header-with-sidebar {
     margin-left: 0 !important;
     width: 100% !important;
@@ -2350,7 +2333,6 @@ html[data-device="touch"] .cfd-fade-in {
     white-space: nowrap;
   }
 
-  /* Top search: collapsed by default on mobile, expands cleanly when opened from menu */
   .top-header:not(.top-header--mobile-search) .top-header__search {
     display: none !important;
   }
@@ -2429,9 +2411,7 @@ body.cart-drawer-open .mobile-backdrop {
   }
 }
 
-/* ==========================================================================
-   Mobile Responsive — KDS, POS Header, Touch Targets, Safe Area
-   ========================================================================== */
+/* Mobile Responsive — KDS, POS Header, Touch Targets, Safe Area */
 
 /* ---- Safe Area Insets (Notch phones: iPhone 14+, Android 12+) ---------- */
 @supports (padding-top: env(safe-area-inset-top)) {
@@ -2644,10 +2624,7 @@ body.cart-drawer-open .mobile-backdrop {
   }
 }
 
-/* ==========================================================================
-   GLOBAL MOBILE RESPONSIVENESS — All Modules
-   Desktop (>=768px) completely untouched. Only max-width:767px rules below.
-   ========================================================================== */
+/* GLOBAL MOBILE RESPONSIVENESS — All Modules */
 
 /* ---- Scrollbar-hide utility --------------------------------------------- */
 .scrollbar-hide::-webkit-scrollbar {
@@ -2710,7 +2687,6 @@ body.cart-drawer-open .mobile-backdrop {
     gap: 8px;
   }
 
-  /* Sub-Tab Bar: sticky horizontal pill rail matching WhatsApp Hub smoothness */
   #screen-dashboard .dash-subtab-bar {
     position: sticky;
     top: 0;
@@ -2734,7 +2710,6 @@ body.cart-drawer-open .mobile-backdrop {
     font-size: 12px !important;
   }
 
-  /* Filter bar: stack Date group and Category group cleanly with smooth scroll pills */
   #screen-dashboard .dash-filter-bar {
     flex-direction: column !important;
     align-items: stretch !important;
@@ -2980,7 +2955,6 @@ body.cart-drawer-open .mobile-backdrop {
     width: 100% !important;
   }
 
-  /* Sticky horizontal scrollable tab bar (targeted specifically to .settings-tab-rail, not nested cards) */
   #screen-settings .settings-tab-rail {
     position: sticky;
     top: 0;
@@ -3604,14 +3578,10 @@ body.cart-drawer-open .mobile-backdrop {
 }
 
 .ptr-icon--spinning {
-  /* Finite safety cap: JS removes the class as soon as refresh completes, but
-     if a script error ever prevents that, the icon must not spin forever. */
   animation: ptr-spin 0.75s linear 6 !important;
 }
 
-/* ==========================================================================
-   AI Assistant — WhatsApp Dark & Light Theme Layout & Styling
-   ========================================================================== */
+/* AI Assistant — WhatsApp Dark & Light Theme Layout & Styling */
 .ai-assistant-root {
   display: flex !important;
   flex-direction: column !important;
@@ -3681,10 +3651,7 @@ body.cart-drawer-open .mobile-backdrop {
   background: var(--wa-row-active, #2a3942) !important;
 }
 
-/* A chat the assistant has handed to a person — for payment, or to bring the
-   order. It has to outrank the ordinary selected/unselected styling above, so
-   the amber is not flattened the moment the row is clicked, and it has to
-   announce itself without anyone having to read the text. */
+/* A chat the assistant has handed to a person — for payment, or to bring the */
 .ai-convo-item.needs-handover:hover {
   background: rgba(245, 158, 11, 0.18) !important;
 }
@@ -3712,8 +3679,7 @@ body.cart-drawer-open .mobile-backdrop {
   animation: handover-pulse 1.6s ease-in-out infinite;
 }
 
-/* A pulsing dot is an alarm, and an alarm that flashes at someone who has asked
-   their system not to animate is a problem, not a feature. */
+/* A pulsing dot is an alarm, and an alarm that flashes at someone who has asked */
 @media (prefers-reduced-motion: reduce) {
   .handover-dot {
     animation: none;
@@ -3766,9 +3732,7 @@ body.cart-drawer-open .mobile-backdrop {
   transform: translateY(-1px);
 }
 
-/* ==========================================================================
-   Tables Editor — Side Panel Layout & Scrollbar
-   ========================================================================== */
+/* Tables Editor — Side Panel Layout & Scrollbar */
 #editor-panel {
   scrollbar-width: thin;
   scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
@@ -3803,9 +3767,7 @@ body[data-route="cfd"] #rms-smart-client-modal,
 }
 
 
-/* ==========================================================================
-   AI Assistant — Draggable Splitter / Resizer
-   ========================================================================== */
+/* AI Assistant — Draggable Splitter / Resizer */
 .ai-pane-resizer {
   width: 14px;
   cursor: col-resize;
@@ -3946,11 +3908,7 @@ body.ai-resizing * {
   max-width: 100% !important;
 }
 
-/* ==========================================================================
-   AI Assistant & WhatsApp Hub — Mobile / Portrait Phone Layout (<= 768px)
-   Separates Conversations/Pending Bills list and Active Chat into master-detail
-   views so narrow screens never squish side-by-side panes or clip headers.
-   ========================================================================== */
+/* AI Assistant & WhatsApp Hub — Mobile / Portrait Phone Layout (<= 768px) */
 @media (max-width: 768px) {
   .ai-hub-topbar {
     padding: 8px 12px !important;

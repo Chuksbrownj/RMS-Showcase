@@ -372,7 +372,6 @@ func TestHandler_CreateTransaction_KeepsClientID(t *testing.T) {
 	app := newTestAppWithScope()
 	app.Post("/transactions", h.CreateTransaction)
 
-	// A client-supplied id must be preserved, not overwritten with the order id.
 	tx := payerTx("client_pay_id", "ord_legacy", "Payer 1", 25.00)
 	body, _ := json.Marshal(tx)
 	req := httptest.NewRequest("POST", "/transactions", bytes.NewReader(body))
@@ -408,7 +407,6 @@ func (m *mockDB) RecordManagerOverride(managerID, operatorID, workspaceID, actio
 }
 
 // refundApp builds a scope-guarded app that routes the refund endpoint with a
-// given operator role/user/workspace so authorization can be exercised in isolation.
 func refundApp(db database.DB, role models.Role, userID, wsID string) *fiber.App {
 	app := fiber.New(fiber.Config{ErrorHandler: func(c *fiber.Ctx, err error) error {
 		code := fiber.StatusInternalServerError

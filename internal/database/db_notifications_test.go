@@ -16,7 +16,6 @@ func notifIDs(list []models.Notification) map[string]bool {
 }
 
 // The notification bell is a workspace inbox: Restaurant and Bar & Grill
-// managers must not read each other's alerts.
 func TestGetUnreadNotificationsIsWorkspaceScoped(t *testing.T) {
 	db, err := Open("file::memory:?cache=shared", "")
 	if err != nil {

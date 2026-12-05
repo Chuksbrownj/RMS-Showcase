@@ -1,28 +1,4 @@
 // main.rs -- stateless CLI. No local database at all: the ePOS app owns
-// staff data and attendance history in whatever system it already uses.
-// This tool's only job is fingerprint work -- enroll a finger into a
-// template, or identify a scan against templates the caller supplies --
-// and hand back JSON either way.
-//
-// Usage:
-//   zk9500-attendance enroll ["Staff Name"]
-//     -> scans 3 times, merges into one template, prints JSON with the
-//        base64-encoded template. The caller decides where to store it.
-//
-//   zk9500-attendance identify <templates.json | ->
-//     -> reads a JSON array of already-enrolled people (see format
-//        below) from a file or stdin, loads them into the sensor's
-//        matching engine, captures one new scan, and prints JSON saying
-//        who matched (or that nobody did).
-//
-// Input format for `identify` (an array, e.g. templates.json):
-//   [
-//     { "id": 1, "name": "Chidi", "template_base64": "..." },
-//     { "id": 2, "name": "Amaka", "template_base64": "..." }
-//   ]
-// "id" can be any u32 you like -- it's only used internally for this one
-// run to tell matches apart, and is echoed back in the result so you can
-// map it back to your own records.
 
 mod fp;
 
@@ -89,10 +65,6 @@ fn cmd_enroll(name: Option<&str>) -> ExitCode {
         Err(e) => return fail(&format!("Could not open fingerprint device: {e}")),
     };
 
-    // ZKTeco's enrollment pattern: 3 separate scans merged into one
-    // registration template. This is their documented, required
-    // pattern (ZKFPM_DBMerge takes exactly 3 templates), not a choice
-    // we made up.
     let mut templates: Vec<Vec<u8>> = Vec::new();
     for i in 1..=3 {
         eprintln!(">>> Scan {i}/3: place finger on the sensor...");
@@ -149,10 +121,6 @@ fn cmd_identify(source: &str) -> ExitCode {
         Err(e) => return fail(&format!("Could not open fingerprint device: {e}")),
     };
 
-    // Decode each supplied template and load it into the sensor's
-    // matching engine. This has to happen every run -- the SDK doesn't
-    // remember anything between process starts, which is exactly why
-    // the caller has to supply the full list each time.
     for p in &people {
         let template = match STANDARD.decode(&p.template_base64) {
             Ok(t) => t,
@@ -228,9 +196,6 @@ mod tests {
 
     #[test]
     fn base64_roundtrip_matches_real_template_size() {
-        // Simulate a real-sized template (matches MAX_TEMPLATE_SIZE)
-        // to make sure encode/decode survives realistic data, not just
-        // a short string.
         let fake_template: Vec<u8> = (0..fp::MAX_TEMPLATE_SIZE as u8).cycle().take(2048).collect();
         let encoded = STANDARD.encode(&fake_template);
         let decoded = STANDARD.decode(&encoded).unwrap();

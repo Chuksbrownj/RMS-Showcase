@@ -17,7 +17,6 @@ import (
 )
 
 // MasterSigningKey is the default placeholder signing key for local/demo builds.
-// Set RMS_LICENSE_SIGNING_KEY in production to override it.
 const MasterSigningKey = "RMS-SHOWCASE-DEMO-SIGNING-KEY"
 
 func signingKeyBytes() []byte {
@@ -46,7 +45,7 @@ type LicensePayload struct {
 
 type LicenseStatus struct {
 	Active        bool        `json:"active"`
-	Status        string      `json:"status"` // "ACTIVE", "EXPIRED", "UNLICENSED", "CLOCK_TAMPERED", "INVALID"
+	Status        string      `json:"status"`
 	Client        string      `json:"client"`
 	Type          LicenseType `json:"type"`
 	DaysRemaining int         `json:"days_remaining"`
@@ -267,9 +266,6 @@ func (s *Service) checkStatusLocked() *LicenseStatus {
 
 	now := time.Now().Unix()
 
-	// 2. Anti-Clock-Tampering Check:
-	// If the current system time is more than 2 hours in the past compared to lastSeenAt,
-	// the operator has likely rolled back their computer's clock.
 	if now < (lastSeenAt - 7200) {
 		s.cur = &LicenseStatus{
 			Active:    false,

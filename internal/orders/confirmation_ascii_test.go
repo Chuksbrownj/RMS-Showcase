@@ -9,13 +9,6 @@ import (
 )
 
 // This message is read by guests on a phone. A character that arrives mangled —
-// an em dash as "â€", a smiley as "ðŸ¥î" — does not read as a broken font, it
-// reads as a broken restaurant, and customers ask what it means.
-//
-// It happened: the confirmation was written with em dashes and emoji, an editing
-// step re-encoded the source, and guests received them as mojibake. So the rule
-// is now mechanical rather than a matter of care: anything outside printable
-// ASCII, plus the naira sign, fails the build.
 func TestConfirmationIsPlainASCII(t *testing.T) {
 	shapes := map[string]*models.MasterOrder{
 		"dine-in at the bar": {
@@ -34,8 +27,6 @@ func TestConfirmationIsPlainASCII(t *testing.T) {
 		},
 	}
 
-	// The naira sign is the one non-ASCII character allowed through: it is the
-	// currency, not decoration, and guests read it correctly.
 	const allowed = "₦"
 
 	for name, order := range shapes {
@@ -58,14 +49,11 @@ func TestConfirmationIsPlainASCII(t *testing.T) {
 }
 
 // mojibakeOf reproduces what the guest actually receives, so the failure message
-// shows the damage rather than just the code point.
 func mojibakeOf(r rune) string {
 	return strings.ToValidUTF8(string(r), "")
 }
 
 // Item names come from inventory, which a staff member typed. One stray curly
-// quote in a dish name would smuggle non-ASCII straight back into the guest's
-// message, so the lines are sanitised at the point they are rendered.
 func TestConfirmationSanitisesItemNames(t *testing.T) {
 	order := &models.MasterOrder{
 		OrderID: "YOEZJM", WorkspaceID: models.WorkspaceBarGrill,

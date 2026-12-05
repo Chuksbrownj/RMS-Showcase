@@ -19,7 +19,6 @@ func withTempRoot(t *testing.T) string {
 }
 
 // A picture dropped from the operator's machine must land on disk and come back
-// with a URL the display can actually fetch.
 func TestSaveImageRoundTrip(t *testing.T) {
 	withTempRoot(t)
 
@@ -52,7 +51,6 @@ func TestSaveImageRoundTrip(t *testing.T) {
 }
 
 // Videos are the other half of the requirement — they must be stored and
-// reported as "video" so the player renders a <video> element.
 func TestSaveVideoClassified(t *testing.T) {
 	withTempRoot(t)
 
@@ -66,7 +64,6 @@ func TestSaveVideoClassified(t *testing.T) {
 }
 
 // A file the customer display could never decode must be refused, not stored.
-// A blank slide in front of guests is worse than no entry at all.
 func TestSaveRejectsUnsupportedType(t *testing.T) {
 	withTempRoot(t)
 
@@ -93,7 +90,6 @@ func TestSaveRejectsOversizeVideo(t *testing.T) {
 }
 
 // A client that under-reports its size must still be cut off. This is the case
-// a size header check alone would wave through.
 func TestSaveEnforcesLimitOnStream(t *testing.T) {
 	withTempRoot(t)
 
@@ -120,7 +116,6 @@ func (zeroReader) Read(p []byte) (int, error) {
 }
 
 // Two uploads with the same original name must not collide — the second would
-// otherwise silently replace the first and break an existing carousel entry.
 func TestSaveDoesNotOverwrite(t *testing.T) {
 	withTempRoot(t)
 
@@ -143,7 +138,6 @@ func TestSaveDoesNotOverwrite(t *testing.T) {
 }
 
 // Workspace folders must stay separate, or the Restaurant's promo could appear
-// on the Bar & Grill display.
 func TestListIsWorkspaceScoped(t *testing.T) {
 	withTempRoot(t)
 
@@ -167,7 +161,6 @@ func TestListIsWorkspaceScoped(t *testing.T) {
 }
 
 // Deleting must remove the bytes, and a traversal attempt must not escape the
-// media root.
 func TestDelete(t *testing.T) {
 	root := withTempRoot(t)
 
@@ -201,7 +194,6 @@ func TestDelete(t *testing.T) {
 }
 
 // List must ignore junk that is not displayable media rather than failing or
-// offering it to the operator.
 func TestListSkipsNonMedia(t *testing.T) {
 	withTempRoot(t)
 
@@ -242,7 +234,6 @@ func TestClassify(t *testing.T) {
 }
 
 // An empty or hostile workspace must not escape the media root or produce an
-// empty path segment.
 func TestWorkspaceDirIsSafe(t *testing.T) {
 	root := withTempRoot(t)
 
@@ -261,7 +252,6 @@ func TestWorkspaceDirIsSafe(t *testing.T) {
 }
 
 // URLFor and the URL Save returns must agree, or "delete" would not line up
-// with "list" for any name containing odd characters.
 func TestURLForMatchesSave(t *testing.T) {
 	withTempRoot(t)
 
@@ -278,7 +268,6 @@ func TestURLForMatchesSave(t *testing.T) {
 }
 
 // Exists is what lets the display drop entries whose file the operator deleted
-// outside the app.
 func TestExists(t *testing.T) {
 	withTempRoot(t)
 

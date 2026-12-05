@@ -60,8 +60,6 @@ func (f *Formatter) FormatSubTicket(ticket models.SubTicket) []byte {
 	buf.Write(escBold)
 	buf.WriteString(fmt.Sprintf("[ %s ]\n", workspaceName))
 	buf.Write(escUnbold)
-	// Canonical order number: same 6-char alphanumeric ID shown on POS, KDS,
-	// Pending Bills, Transactions and the customer receipt.
 	displayOrderID := strings.ToUpper(ticket.ParentOrderID)
 	if len(displayOrderID) > 6 {
 		displayOrderID = displayOrderID[:6]
@@ -86,7 +84,6 @@ func (f *Formatter) FormatSubTicket(ticket models.SubTicket) []byte {
 	buf.Write(lf)
 	buf.Write(escCut)
 
-	// Append logo to the kitchen ticket (no Naira currency formatting required)
 	return PrependLogo(buf.Bytes(), false)
 }
 

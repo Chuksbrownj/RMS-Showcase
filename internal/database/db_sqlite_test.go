@@ -93,7 +93,6 @@ func TestInventoryWorkspaceIsolationAndOneTimeSeeding(t *testing.T) {
 		assert.NotEqual(t, "RESTAURANT", it.WorkspaceID, "Restaurant workspace items must not appear in Bar & Grill workspace")
 	}
 
-	// Delete all inventory items and verify reopening DB does not resurrect deleted demo items
 	allItems, err := db.ListInventory()
 	assert.NoError(t, err)
 	for _, it := range allItems {

@@ -1,24 +1,4 @@
-/**
- * ws.js — WebSocket singleton with exponential backoff reconnect,
- *          offline queuing, and a typed event bus.
- *
- * Backend WS endpoint is derived from the serving origin by default.
- * If the page is served from the same origin as the WS endpoint,
- * use that origin. Otherwise point WebSocket at the backend port
- * explicitly via window.__RMS_WS_PORT (injected by index.html).
- *
- * Client types (sent as query params on connect):
- *   ?type=KDS&entity_id=BAR_GRILL|RESTAURANT
- *   ?type=CFD&table_id=<id>
- *   ?type=TABLET
- *   ?type=DASHBOARD
- *   ?workspace_id=<workspace_id>
- *
- * Server events:
- *   CFD_CART_UPDATE        → filtered by table_id
- *   KDS_NEW_SUBTICKET      → filtered by entity_id
- *   ORDER_STATUS_CHANGED   → to TABLET + DASHBOARD clients
- */
+// ws.js — WebSocket singleton with exponential backoff reconnect,
 
 import { getToken, getCurrentUser, getWorkspaceId as authGetWorkspaceId } from './auth.js';
 import { tagCfdPayload } from './utils/cfdSession.js';
@@ -51,23 +31,18 @@ export const getWsBaseUrl = () => {
   // Prefer the port explicitly configured for the RMS backend.
   const configuredPort = window.__RMS_WS_PORT || WS_DEFAULT_BACKEND_PORT;
 
-  // If using HTTPS (e.g. Cloudflare tunnel), the proxy handles port forwarding. Use origin host.
   if (protocol === 'wss:') {
     return `${protocol}//${window.location.host}/ws`;
   }
 
-  // If the page is served from the same port as the WS backend, connect to the same origin.
   if (window.location.port === configuredPort || window.location.port === '') {
     return `${protocol}//${window.location.host}/ws`;
   }
 
-  // Otherwise connect to the configured backend port on the same host (e.g. local dev).
   return `${protocol}//${window.location.hostname}:${configuredPort}/ws`;
 };
 
-/* Reconnect backoff: 500ms → 1s → 2s … max 15s.
-   60s was too slow after a Wi-Fi blip or server restart: the POS appeared
-   offline long after the client had already reconnected to the LAN. */
+// Reconnect backoff: 500ms → 1s → 2s … max 15s.
 const BACKOFF_BASE  = 500;
 const BACKOFF_MAX   = 15000;
 
@@ -87,24 +62,14 @@ class WSClient {
     this._lastPingTime = 0;
     this._latencyInterval = null;
 
-    // Optional hook that returns the grand total (subtotal - discounts + VAT) for a
-    // list of cart items; registered by posStore. Applied to CFD_CART_UPDATE sends.
     this._cfdTotalProvider = null;
   }
 
-  /** Register the grand-total calculator applied to outgoing CFD_CART_UPDATE messages. */
   setCfdTotalProvider(fn) {
     this._cfdTotalProvider = typeof fn === 'function' ? fn : null;
   }
 
-  /**
-   * Open the WebSocket connection.
-   * @param {{ type: string, entity_id?: string, table_id?: string }} params
-   */
   connect(params = {}) {
-    // Replace any existing socket quietly (e.g. the previous staff member's
-    // connection left open across logout). The old socket is detached first so
-    // its late 'close' event is ignored: no offline banner, no duplicate reconnect.
     clearTimeout(this._retryTimer);
     if (this._socket) {
       const old = this._socket;
@@ -131,10 +96,6 @@ class WSClient {
     }
   }
 
-  /**
-   * Force an immediate reconnect, bypassing the exponential backoff timer.
-   * Closes the current socket (if open) and re-opens instantly.
-   */
   forceReconnect() {
     clearTimeout(this._retryTimer);
     clearInterval(this._latencyInterval);
@@ -148,15 +109,6 @@ class WSClient {
     this._open();
   }
 
-  /**
-   * Reconnect or update workspace context after a workspace switch.
-   *
-   * If the socket is already open and connected, we update workspace context
-   * dynamically via CLIENT_WORKSPACE_SWITCH without dropping TCP/WebSocket
-   * connection, ensuring the connection stays live seamlessly.
-   *
-   * @param {string} workspaceId — empty string for global/consolidated view
-   */
   reconnectForWorkspace(workspaceId) {
     this._params = {
       ...this._params,
@@ -180,9 +132,6 @@ class WSClient {
     this.forceReconnect();
   }
 
-  /**
-   * Return current diagnostics snapshot for the Settings panel.
-   */
   getDiagnostics() {
     return {
       connected: this.isConnected,
@@ -195,11 +144,6 @@ class WSClient {
     };
   }
 
-  /**
-   * Register an event handler.
-   * @param {string} eventType
-   * @param {Function} handler
-   */
   on(eventType, handler) {
     if (!this._listeners[eventType]) this._listeners[eventType] = [];
     this._listeners[eventType].push(handler);
@@ -213,12 +157,6 @@ class WSClient {
 
   /** Send a message. Queues it if offline. */
   send(data) {
-    // GUARD: only a genuine POS register may broadcast cart updates, so a kiosk
-    // or viewer page cannot inject fake carts. Previously this compared the
-    // hostname against localhost, which rejected every remote POS terminal
-    // (peer-tunnelled register, tablet) and silently made multi-user CFD
-    // impossible. The register itself proves identity with its JWT, so key the
-    // guard off an authenticated session instead of the host.
     if (data && (data.type === 'CFD_CART_UPDATE' || data.type === 'CLEAR_CART' || data.type === 'CART_UPDATED')) {
       const isEpos = new URLSearchParams(window.location.search).get('is_epos') === '1';
       const host = window.location.hostname;
@@ -229,16 +167,6 @@ class WSClient {
       }
     }
 
-    // Tag cart/display payloads with the active workspace so hardware clients
-    // (rms-client rear LED pole display) and the graphical CFD can filter them.
-    // Never overwrite a workspace already set by the caller (posStore does so).
-    // Tag every payload that can move or clear a customer display with the owning POS
-    // terminalId (+ sessionId and workspace). A CFD ignores anything whose
-    // terminalId is not the one it was launched with, which is what keeps two
-    // registers in the same workspace from overwriting each other's display.
-    //
-    // Payment events are included: they retire a cart, so they must obey the same
-    // pairing — otherwise one terminal's payment could blank another's screen.
     const CFD_PAIRED_TYPES = [
       'CFD_CART_UPDATE', 'CLEAR_CART', 'CART_UPDATED',
       'CFD_PAYMENT_SUCCESS', 'PAYMENT_COMPLETED', 'CHECKOUT_COMPLETE',
@@ -254,7 +182,6 @@ class WSClient {
       if (!p.workspace) {
         p = { ...p, workspace: this.getWorkspaceId() || '' };
       }
-      // Always send the amount due (subtotal - discounts + VAT), never the bare subtotal.
       if (this._cfdTotalProvider && Array.isArray(p.items)) {
         try {
           const grand = this._cfdTotalProvider(p.items);
@@ -271,14 +198,6 @@ class WSClient {
     }
   }
 
-  /** @returns {string|undefined} current workspace_id used for scoped streams */
-  /**
-   * Return the workspace_id that will be sent to the WS backend.
-   * It is derived from the authenticated user's JWT workspace_id via
-   * the auth module, never from client-supplied connect params.
-   * - Global users or missing workspace get "" (empty query param value).
-   * - We never send the literal string "undefined".
-   */
   getWorkspaceId() {
     let authWorkspaceId = '';
     try {
@@ -312,7 +231,6 @@ class WSClient {
   _buildUrl() {
     const params = { ...this._params };
     const token = getToken();
-    // Use auth_token instead of token to avoid conflict with the peer tunneling proxy
     if (token) params.auth_token = token;
     
     // Avoid sending literal "undefined" strings
@@ -340,8 +258,6 @@ class WSClient {
       }
     }
 
-    // GUARD: Prevent WebSocket connection attempt if auth token is missing/expired or user_id is unknown/undefined
-    // (CFD display windows are unauthenticated by design — the server allows type=CFD without a JWT.)
     if (this._params.type !== 'CFD' && (!token || isExpired || !userId || userId === 'unknown' || userId === 'undefined')) {
       console.warn('[WS] Connection guarded: missing/expired auth token or unknown user_id.');
       this._connectedAt = null;
@@ -462,8 +378,6 @@ class WSClient {
 export const ws = new WSClient();
 
 // Recover instantly when the tablet/PC regains Wi-Fi or the app is brought
-// back to the foreground. The old code waited for up to 60 s of backoff even
-// though connectivity had already returned.
 if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   const hasConnectionContext = () => !!ws._socket || Object.keys(ws._params || {}).length > 0;
   window.addEventListener('online', () => {
@@ -485,9 +399,6 @@ function showBanner() {
   const el = document.getElementById('offline-banner');
   if (el && el.classList.contains('visible')) return;
 
-  // Wait 3.5 seconds before displaying offline banner.
-  // If the tunnel / socket re-handshakes within this window, hideBanner cancels the timer
-  // and the banner never flickers on the screen.
   bannerDebounceTimer = setTimeout(() => {
     const banner = document.getElementById('offline-banner');
     if (banner) banner.classList.add('visible');

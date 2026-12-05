@@ -7,14 +7,6 @@ import (
 )
 
 // A guest at a table adds one more portion to a bill of six items. Only that
-// portion is new work. Sending the whole bill instead re-prints all six lines on
-// the kitchen printer, so the kitchen cooks the first five courses a second time
-// — and once staff learn to ignore the printer, a genuinely new ticket stops
-// being made at all.
-//
-// Both halves of this were live bugs, and they pulled in opposite directions:
-// the addition printed nothing at all, and an unchanged re-send printed the whole
-// bill. These tests pin both.
 
 func item(name string, qty int) models.OrderItem {
 	return models.OrderItem{Name: name, Quantity: qty}
@@ -52,8 +44,6 @@ func TestLinesToCookPrintsOnlyTheAddition(t *testing.T) {
 }
 
 // An unchanged re-send is the assistant looping. Nothing new is happening, so
-// nothing may go to the printer. This is the case that used to print the whole
-// bill, because the diff came back nil and nil was being read as "everything".
 func TestLinesToCookOnAnUnchangedUpdatePrintsNothing(t *testing.T) {
 	for _, changed := range [][]models.OrderItem{
 		nil,                   // UpdateOrderItems leaves diffItems nil when nothing moved
@@ -85,11 +75,6 @@ func TestLinesToCookPrintsTheAdditionInAMixedChange(t *testing.T) {
 }
 
 // The assistant's request is {items, table} — it sends neither an entity nor a
-// product group — so the diff lines arrive blank. A blank line cannot be routed
-// to a station, which is why "add 2 more" used to produce no ticket whatsoever.
-//
-// This is the unit-level statement of the fix: by the time aiStationFor sees a
-// delta line it must already carry its classification.
 func TestDiffLinesAreClassifiedBeforeRouting(t *testing.T) {
 	// What the assistant actually sends.
 	blank := models.OrderItem{ItemID: "bargrill_bbq_chicken", Name: "BBQ Chicken", Quantity: 2}
@@ -112,7 +97,6 @@ func TestDiffLinesAreClassifiedBeforeRouting(t *testing.T) {
 }
 
 // A blank delta must not silently become "nothing to print" while still being
-// positive — that is the "addition never reached the kitchen" bug.
 func TestPositiveBlankDiffIsStillAnAddition(t *testing.T) {
 	got := aiLinesToCook([]models.OrderItem{
 		{ItemID: "bargrill_bbq_chicken", Name: "BBQ Chicken", Quantity: 2},

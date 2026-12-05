@@ -1,10 +1,7 @@
 import { safeGetStorage, safeSetStorage, safeRemoveStorage } from './utils/storage.js';
 import { ws } from './ws.js';
 
-/**
- * dashboardStore.js — Superadmin Dashboard Analytics & Sales Store
- * Tracks revenue, total order volume, AOV, and top sellers in real-time.
- */
+// dashboardStore.js — Superadmin Dashboard Analytics & Sales Store
 
 const STORAGE_KEY = 'rms_dashboard_analytics';
 

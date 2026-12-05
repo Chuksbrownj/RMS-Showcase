@@ -9,13 +9,6 @@ import (
 )
 
 // A guest said "I am in restaurant table Q". There is no table Q, so the order
-// was refused — three times in a row — and the guest got nothing but silence.
-//
-// Two defects made that unrecoverable. The refusal quoted an empty search term,
-// because it printed the label a *successful* lookup would have set, so the
-// assistant could not tell what had been looked up. And the venue prefix the
-// agent is required to write in front of the table number was never taken back
-// off, so no lettered or named table could ever resolve in the first place.
 
 // The guest's own words must survive into the refusal.
 func TestTableRefusalQuotesWhatWasActuallyAskedFor(t *testing.T) {
@@ -30,8 +23,6 @@ func TestTableRefusalQuotesWhatWasActuallyAskedFor(t *testing.T) {
 }
 
 // The assistant needs to be told, in so many words, to talk to the guest rather
-// than try the same call again. It retried three identical calls and then went
-// silent, which reads as "the restaurant has stopped taking orders".
 func TestTableRefusalTellsTheAssistantToAskTheGuest(t *testing.T) {
 	h := newAppendHandler(newAppendTestDB(t))
 	msg := tableNotFoundMessage(h, "Q", models.WorkspaceRestaurant)
@@ -48,12 +39,9 @@ func TestTableRefusalTellsTheAssistantToAskTheGuest(t *testing.T) {
 }
 
 // A number that exists on exactly one side, so a leak is visible by name rather
-// than inferred. 77 is well outside whatever the migration seeded.
 const barOnlyTable = 77
 
 // Asking a guest to "enter a valid table number" when they cannot see the room
-// helps nobody. The refusal lists the tables that actually exist — and only
-// that side's tables.
 func TestTableRefusalListsTheRealTables(t *testing.T) {
 	db := newAppendTestDB(t)
 	seedTable(t, db, models.WorkspaceBarGrill, barOnlyTable)
@@ -79,9 +67,6 @@ func TestTableRefusalListsTheRealTables(t *testing.T) {
 	if !offered["Table 77"] {
 		t.Errorf("Bar & Grill's own table is missing: %s", firstN160(barGrill))
 	}
-	// Whole-entry comparison: "Table 7" is a substring of "Table 77", so a
-	// substring test would report a Restaurant table leaking into a list that
-	// merely happens to contain a longer number.
 	for _, n := range restaurantOnly {
 		if offered[n] {
 			t.Errorf("%s is a Restaurant table but was offered to a Bar & Grill guest", n)
@@ -90,7 +75,6 @@ func TestTableRefusalListsTheRealTables(t *testing.T) {
 }
 
 // offeredTables extracts the table names out of a refusal message, so the
-// assertions compare whole entries rather than substrings.
 func offeredTables(msg string) map[string]bool {
 	out := map[string]bool{}
 	const marker = "valid table numbers at "
@@ -118,7 +102,6 @@ func offeredTables(msg string) map[string]bool {
 }
 
 // The list has to be readable: ascending, no repeats. "Table 1, Table 1, Table
-// 2" is worse than useless to a guest trying to tell someone where to sit.
 func TestTableRefusalListsTablesOnceAndInOrder(t *testing.T) {
 	db := newAppendTestDB(t)
 	// Two rows carrying the same number, as a duplicated layout would.
@@ -147,7 +130,6 @@ func TestTableRefusalListsTablesOnceAndInOrder(t *testing.T) {
 }
 
 // restaurantTableNumbers reads the Restaurant's real numbers from the database,
-// so the cross-check does not depend on what the migration happened to seed.
 func restaurantTableNumbers(t *testing.T, db database.DB) []string {
 	t.Helper()
 	rows, err := db.RawDB().Query(
@@ -189,8 +171,6 @@ func seedTable(t *testing.T, db database.DB, ws models.WorkspaceID, n int) {
 }
 
 // The agent is told to write "Bar & Grill table 2" because its request struct
-// has no venue field. That prefix has to come back off, or no lettered table can
-// ever be matched.
 func TestStripVenuePrefix(t *testing.T) {
 	cases := map[string]string{
 		"Bar & Grill table 2":   "2",
@@ -220,7 +200,6 @@ func TestStripVenuePrefixLeavesNoTableWhenNoneWasGiven(t *testing.T) {
 }
 
 // The message is assembled separately here so the wording can be pinned without
-// standing up the whole CreateOrder route.
 func tableNotFoundMessage(h *Handler, requested string, ws models.WorkspaceID) string {
 	where := string(ws)
 	if where == "" {

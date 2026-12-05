@@ -106,7 +106,6 @@ func Skip_TestSplitIntoSubTickets_MixedItems(t *testing.T) {
 
 	tickets := svc.splitIntoSubTickets("ord_test", models.WorkspaceBarGrill, "", "", 1, items, timeNow())
 
-	// Should create 2 sub-tickets: one for Restaurant entity, one for Bar entity
 	if len(tickets) != 2 {
 		t.Fatalf("expected 2 sub-tickets, got %d", len(tickets))
 	}
@@ -180,7 +179,6 @@ func Skip_TestSplitIntoSubTickets_MixedWithExclusive(t *testing.T) {
 
 	tickets := svc.splitIntoSubTickets("ord_test", models.WorkspaceRestaurant, "", "", 1, items, timeNow())
 
-	// Should create 2 sub-tickets: one for Restaurant, one for Kitchen (Exclusive)
 	if len(tickets) != 2 {
 		t.Fatalf("expected 2 sub-tickets, got %d", len(tickets))
 	}

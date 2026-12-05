@@ -56,18 +56,6 @@ func (h *InventoryHandler) List(c *fiber.Ctx) error {
 
 	// Format for AI Assistant
 	if scope.Role == models.RoleAIAssistant {
-		// The agent never reads settings, so the menu payload is its only
-		// source of truth about the currency. Without it the model invents
-		// one — it was quoting "$28" for a menu priced in naira.
-		//
-		// IMPORTANT: the prebuilt Rust agent deserialises this response into a
-		// fixed struct `MenuItem { id, name, price, category, in_stock }` and
-		// drops every other key. Verified empirically — extra fields such as
-		// price_display/currency_symbol never reach the model. `category` is
-		// therefore the only free-text field that survives, so the currency is
-		// carried there on every item. (The agent does not echo category
-		// strings verbatim — it invents its own section headings — so this is
-		// safe to display to customers too.)
 		money := ResolveCurrency(h.db, workspace)
 		aiAvail := database.GetAIMenuAvailabilityMap(h.db)
 		aiItems := aiMenuForWithAvailability(items, money, formatAvailableTablesNote(h.db), aiAvail)
@@ -114,17 +102,6 @@ func formatAvailableTablesNote(db database.DB) string {
 }
 
 // aiMenuFor shapes the inventory rows into the payload the WhatsApp agent reads.
-//
-// This is separated from the handler because it encodes a contract with a
-// compiled binary that cannot be seen from here: get one field's JSON type
-// wrong and the HTTP call still returns 200 while the assistant reports an empty
-// menu. Keeping it a pure function makes that contract testable.
-//
-// Contract, verified against the shipped agent:
-//   - `price` is a JSON NUMBER in major units (naira), not a formatted string.
-//   - `category` is free text and is the only field that survives the agent's
-//     deserialisation, so it carries the currency and the side-of-house prompt.
-//   - `in_stock` is a bool; raw ingredients are excluded entirely.
 func aiMenuFor(items []models.InventoryRecord, money CurrencyInfo) []map[string]interface{} {
 	return aiMenuForWithTables(items, money, "")
 }
@@ -158,17 +135,12 @@ func aiMenuForWithTables(items []models.InventoryRecord, money CurrencyInfo, tab
 func aiMenuForWithAvailability(items []models.InventoryRecord, money CurrencyInfo, tablesNote string, aiAvail map[string]bool) []map[string]interface{} {
 	filtered := make([]models.InventoryRecord, 0, len(items))
 	for _, item := range items {
-		// Raw ingredients are stock, not menu. Quoting "Prime Beef Patty (180g)"
-		// or "Artisan Brioche Buns" to a guest is nonsense, and was the most
-		// visible sign that the AI was reading the whole stock ledger.
 		if item.IsRawIngredient || strings.TrimSpace(item.Name) == "" {
 			continue
 		}
 		filtered = append(filtered, item)
 	}
 
-	// Present Restaurant items strictly first, then Bar & Grill, then Exclusive,
-	// ordered cleanly by shelf and culinary segment so the AI outputs Restaurant first.
 	sort.SliceStable(filtered, func(i, j int) bool {
 		hi := menuHeadingFor(filtered[i].EntityID, string(filtered[i].ProductGroup))
 		hj := menuHeadingFor(filtered[j].EntityID, string(filtered[j].ProductGroup))
@@ -188,9 +160,6 @@ func aiMenuForWithAvailability(items []models.InventoryRecord, money CurrencyInf
 
 	out := make([]map[string]interface{}, 0, len(filtered))
 	for _, item := range filtered {
-		// Stored in cents, quoted in major units (naira). The order catalog
-		// bills the same way (cents/100), so the menu the agent reads matches —
-		// 2200 cents is 22.00, not 2,200.
 		major := float64(item.SellingPriceCents) / 100.0
 		availableToday := true
 		if aiAvail != nil {
@@ -203,26 +172,15 @@ func aiMenuForWithAvailability(items []models.InventoryRecord, money CurrencyInf
 			effectiveStock = 0
 		}
 
-		// Preserve an item's effective availability for the AI tool: when SuperAdmin toggles
-		// an item OFF for today, treat it as unavailable (in_stock: false, no TO ORDER line)
-		// without changing physical inventory quantities.
 		itemForCat := item
 		itemForCat.Quantity = effectiveStock
 
 		out = append(out, map[string]interface{}{
 			"id":   item.ItemID,
 			"name": item.Name,
-			// MUST stay a JSON number.
-			//
-			// The agent's MenuItem.price is numeric. Sending a pre-formatted
-			// string ("NGN 700.00") makes the whole array fail to parse, the tool
-			// return zero items, and the assistant tell the customer it cannot
-			// load the menu — while the HTTP call itself returns 200.
 			"price": major,
 			"category": aiMenuCategoryForRecord(itemForCat, money, tablesNote, len(out) == 0),
 			"in_stock": effectiveStock > 0,
-			// Extra keys are dropped by the agent's struct; kept because a future
-			// build may use them, and because they cost nothing.
 			"in_stock_note": stockNote(effectiveStock),
 		})
 	}
@@ -230,7 +188,6 @@ func aiMenuForWithAvailability(items []models.InventoryRecord, money CurrencyInf
 }
 
 // GetAIMenuSegments exposes lightweight item -> area/segment metadata for the
-// local WhatsApp bridge so staff-configured sections are preserved reliably.
 func (h *InventoryHandler) GetAIMenuSegments(c *fiber.Ctx) error {
 	if h == nil || h.db == nil {
 		return c.JSON(fiber.Map{"items": []interface{}{}})
@@ -304,7 +261,6 @@ func notifyAIMenuChanged(hub *wshub.Hub) {
 }
 
 // GetAIMenuAvailability returns the daily AI menu toggle list for SuperAdmin management
-// across Restaurant and Bar & Grill workspaces.
 func (h *InventoryHandler) GetAIMenuAvailability(c *fiber.Ctx) error {
 	if h == nil || h.db == nil {
 		return c.JSON(fiber.Map{"items": []interface{}{}})
@@ -445,10 +401,6 @@ func (h *InventoryHandler) Upsert(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusBadRequest, "item ID mismatch")
 	}
 
-	// GAP-B4: Enforce workspace isolation on inventory upsert.
-	// A scoped user may only manage items whose product_group corresponds to
-	// their workspace, or EXCLUSIVE items (which are shared across workspaces).
-	// Global users (IsGlobal=true) are unrestricted.
 	scope := middleware.GetScope(c)
 	if scope != nil && !scope.IsGlobal && !scope.IsKitchen && scope.WorkspaceScope != "" {
 		pg := string(item.ProductGroup)
@@ -509,8 +461,6 @@ func (h *InventoryHandler) Delete(c *fiber.Ctx) error {
 		if existing.WorkspaceID != "" && existing.WorkspaceID != scope.WorkspaceScope {
 			return fiber.NewError(fiber.StatusForbidden, "access denied: cannot delete inventory items belonging to another workspace")
 		}
-		// If deleting a shared (STANDARD / EXCLUSIVE / KITCHEN) item from one workspace,
-		// re-scope it to the other workspace so the other workspace's inventory is unaffected.
 		isShared := existing.WorkspaceID == "" && (existing.ProductGroup == models.ProductGroupStandard || string(existing.ProductGroup) == "EXCLUSIVE" || existing.EntityID == "KITCHEN")
 		if isShared {
 			updated := *existing
@@ -619,8 +569,6 @@ func (h *InventoryHandler) RecordSpoilage(c *fiber.Ctx) error {
 	details := fmt.Sprintf(`{"module":"Inventory [Inventory]","target_entity":"Item: %s","itemId":"%s","quantity":%.2f,"reason":"%s","context":"Logged spoilage"}`, req.ItemID, req.ItemID, req.Quantity, req.Reason)
 	go h.db.RecordAuditLog(staffID, actor, workspaceScope, "INVENTORY_SPOILAGE", details, "HIGH")
 
-	// Broadcast update so the UI refreshes
-	// We just fetch the updated item to broadcast it
 	items, _ := h.db.ListInventory()
 	for _, item := range items {
 		if item.ItemID == req.ItemID {

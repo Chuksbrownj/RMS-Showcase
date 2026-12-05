@@ -15,9 +15,6 @@ var aiTestDBCounter int
 
 func newDeleteTestApp(t *testing.T) (*fiber.App, database.DB) {
 	t.Helper()
-	// A named in-memory database per test: `cache=shared` with the same empty
-	// name hands every test the SAME database, so rows seeded by one test leak
-	// into the next.
 	aiTestDBCounter++
 	dsn := fmt.Sprintf("file:ai_test_%d_%s?mode=memory&cache=shared", aiTestDBCounter, t.Name())
 	opened, err := database.Open(dsn, "")
@@ -68,7 +65,6 @@ func TestDeleteMessageRemovesOneAndRefreshesPreview(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	// Staff must never be led to think the message was retracted for the customer.
 	if body["deleted_for_everyone"] != false {
 		t.Errorf("response must state the message was NOT deleted on WhatsApp, got %v", body["deleted_for_everyone"])
 	}
@@ -92,8 +88,6 @@ func TestDeleteMessageRejectsAnotherConversationsRow(t *testing.T) {
 	seedConversation(t, db, "2348000000001")
 	seedConversation(t, db, "2348000000002")
 
-	// The message id exists, but under a different phone — deleting it through
-	// this conversation must not touch it.
 	req := httptest.NewRequest("DELETE", "/ai/conversations/2348000000001/messages/msg_2348000000002_a", nil)
 	resp, _ := app.Test(req, -1)
 	if resp.StatusCode != 404 {

@@ -9,9 +9,6 @@ import (
 )
 
 // Inventory is one shared pool with no workspace column, so an item's side of
-// the house is carried entirely by its entity. Getting this wrong is how a Bar
-// drink ends up billed to the Restaurant: the order looks valid, and the Bar &
-// Grill never sees the sale.
 func TestEntityServesWorkspace(t *testing.T) {
 	cases := []struct {
 		entity models.EntityID
@@ -33,8 +30,6 @@ func TestEntityServesWorkspace(t *testing.T) {
 		{"BAR", models.WorkspaceBarGrill, true},
 		{"  grill  ", models.WorkspaceBarGrill, true},
 
-		// An unclassified row is sold wherever the guest is sitting; refusing it
-		// would break orders for items nobody has filed yet.
 		{"", models.WorkspaceRestaurant, true},
 		{"", models.WorkspaceBarGrill, true},
 	}
@@ -47,7 +42,6 @@ func TestEntityServesWorkspace(t *testing.T) {
 }
 
 // A guest at Bar & Grill cannot be sold a Restaurant-only dish, and vice versa.
-// This is the rule the assistant used to break silently.
 func TestWrongWorkspaceIsRefused(t *testing.T) {
 	// Beer is entity BAR. Bar & Grill serves it; Restaurant does not.
 	if !entityServesWorkspace(models.EntityBar, models.WorkspaceBarGrill) {
@@ -108,7 +102,6 @@ func TestAIStationFor(t *testing.T) {
 }
 
 // Only Bar & Grill has a grill printer; a grill line on a Restaurant order must
-// fall through to the kitchen rather than raise a ticket nobody will print.
 func TestGrillStationIsBarGrillOnly(t *testing.T) {
 	station, ok := aiStationFor(models.OrderItem{ProductGroup: "GRILL", EntityID: models.EntityGrill})
 	if !ok || station != models.EntityGrill {
@@ -126,7 +119,6 @@ func TestGrillStationIsBarGrillOnly(t *testing.T) {
 }
 
 // The station must not be inferred from the item name — that would send a drink
-// called "Grill Juice" to a grill printer.
 func TestStationDoesNotGuessFromName(t *testing.T) {
 	item := models.OrderItem{Name: "Grill Juice", ProductGroup: "BAR", EntityID: models.EntityBar}
 	if _, ok := aiStationFor(item); ok {
@@ -169,10 +161,6 @@ func TestDispatchedItemsAreActionable(t *testing.T) {
 }
 
 // The dedupe key is the table plus the item lines, so it is the same key for a
-// guest ordering the same thing tomorrow as for a tool retry two seconds after
-// they ordered it. Without the window the guard would refuse every repeat order
-// from then on — quiet data loss, harder to notice than the double-billing it
-// was meant to fix.
 func TestAIDedupeWindow(t *testing.T) {
 	now := time.Date(2026, 10, 15, 12, 0, 0, 0, time.UTC)
 
@@ -187,8 +175,6 @@ func TestAIDedupeWindow(t *testing.T) {
 		{"61 seconds ago", now.Add(-61 * time.Second).Format(time.RFC3339), false},
 		{"tomorrow (the same order again)", now.Add(-24 * time.Hour).Format(time.RFC3339), false},
 		{"last week", now.Add(-7 * 24 * time.Hour).Format(time.RFC3339), false},
-		// A malformed or missing timestamp must never let a stale row swallow a
-		// real order.
 		{"garbage timestamp", "not-a-time", false},
 		{"empty timestamp", "", false},
 	}
@@ -210,7 +196,6 @@ func TestAIDedupeWindowIsSane(t *testing.T) {
 }
 
 // Two different guests ordering the same drink at the same table are two
-// orders; the signature must not merge them.
 func TestAIOrderSignature(t *testing.T) {
 	same := aiOrderSignature(&models.CreateOrderRequest{
 		Items: []models.OrderItemRequest{

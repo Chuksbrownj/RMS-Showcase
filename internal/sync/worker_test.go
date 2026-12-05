@@ -86,8 +86,6 @@ func TestWorker_EnqueueAndProcess(t *testing.T) {
 	order := &models.MasterOrder{OrderID: "w_001", Status: models.OrderStatusPending}
 	worker.Enqueue(order)
 
-	// Give the queue a moment
-	// Manually process by running worker briefly
 	go worker.Run()
 
 	// Enqueue another and let it be processed

@@ -53,8 +53,6 @@
 })();
 
 // Native APK & Embedded Environment fetch router:
-// Redirects relative /api/, /health, and /media/ requests to the remote RMS server
-// when running under the virtual embedded origin (appassets.androidplatform.net)
 (function() {
   var origFetch = window.fetch;
   if (!origFetch) return;
@@ -77,9 +75,6 @@
         }
       }
     } catch (_) {}
-    // Pass the rewritten input, not the original `arguments` object: using
-    // arguments silently discarded the URL rewrite and sent every relative
-    // /api write to the WebView asset host instead of the RMS server.
     return origFetch.call(this, input, init);
   };
 })();
@@ -116,18 +111,6 @@
 })();
 
 // Theme Pre-Hydration (Prevents FOUC)
-//
-// This file is a CLASSIC script in <head>, so it runs before any ES module —
-// before utils/storage.js has executed and defined window.safeGetStorage. It
-// used to call safeGetStorage here, which threw ReferenceError, was swallowed by
-// the empty catch below, and left the theme un-hydrated. The visible symptom was
-// a flash of the wrong theme on every launch: the page painted with `data-theme`
-// unset and only corrected itself once themeStore ran, after first paint.
-//
-// An import is not an option — module scripts are deferred by definition, so
-// anything they define arrives too late to prevent a flash. The read has to
-// happen here, inline. It mirrors safeGetStorage for this key: themeStore writes
-// the bare string 'light' or 'dark', not JSON.
 (function() {
   try {
     var theme = null;
@@ -152,11 +135,6 @@
     if (isNativeApkBridge || (isAndroid && isWebview)) {
       document.documentElement.classList.add('apk-build');
 
-      // -- Viewport patch: allow pinch-to-zoom on APK --
-      // The static <meta name="viewport"> has user-scalable=no (needed for web/PWA).
-      // On the APK we override it so the WebView zoom engine can accept pinch gestures.
-      // max-scale=5 gives plenty of room to zoom in on small text; min-scale=0.5
-      // lets the user zoom back out slightly if needed.
       var vpMeta = document.querySelector('meta[name="viewport"]');
       if (vpMeta) {
         vpMeta.setAttribute('content',
@@ -171,12 +149,6 @@
 })();
 
 // Touch-device flag, used to switch OFF screen transition animations.
-//
-// Tablets are almost always in landscape (1280x800, 1024x768, ...), so the
-// existing max-width:767px / portrait media queries never matched and every
-// screen change — including launching the customer display and coming back to
-// the app — played the slide-in animation. Staff asked for those to load
-// directly, so the flag is set from the device itself rather than the viewport.
 (function() {
   try {
     var ua = navigator.userAgent || '';
@@ -285,7 +257,6 @@ window.addEventListener('unhandledrejection', function(e) {
     console.warn('[RMS Non-fatal Promise Rejection]:', e.reason);
     return;
   }
-  // Once the app has booted, do not take down the entire POS UI for background promise failures
   if (window.__RMS_APP_BOOTED) {
     console.warn('[RMS Background Promise Rejection]:', e.reason);
     return;
@@ -297,9 +268,7 @@ window.addEventListener('unhandledrejection', function(e) {
 window.__RMS_WS_PORT = window.__RMS_WS_PORT || window.location.port || '8080';
 
 
-// ==========================================
 // PWA INSTALLATION UI & FALLBACK HANDLER
-// ==========================================
 window.deferredInstallPrompt = null;
 
 window.addEventListener('beforeinstallprompt', (e) => {
@@ -325,14 +294,7 @@ if ('fonts' in document) {
   });
 }
 
-// ============================================================================
 // Native application experience.
-//
-// Copy, cut, paste and text selection are deliberately NOT restricted anywhere
-// in the app: staff paste tip amounts, order notes, bank details and customer
-// messages all day, and copy order numbers and bill text out again. Only the
-// browser inspector shortcuts are suppressed.
-// ============================================================================
 (function() {
   function isEditable(el) {
     if (!el) return false;
@@ -347,16 +309,11 @@ if ('fonts' in document) {
     } catch (_) { return false; }
   }
 
-  // Right-click: keep the native menu wherever it offers Copy / Paste (editable
-  // fields, or any selected text); suppress it elsewhere so "Inspect" is not
-  // offered on bare UI chrome.
   document.addEventListener('contextmenu', function(e) {
     if (isEditable(e.target) || hasSelection()) return;
     e.preventDefault();
   }, true);
 
-  // Inspector / view-source shortcuts only. Ctrl+C / Ctrl+V / Ctrl+X / Ctrl+A
-  // are never touched.
   document.addEventListener('keydown', function(e) {
     var k = e.key;
     var ctrl = e.ctrlKey || e.metaKey;

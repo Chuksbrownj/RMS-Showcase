@@ -51,9 +51,6 @@ public class MainActivity : Activity
     private const int FileChooserRequestCode = 4201;
     private IValueCallback? _filePathCallback;
 
-    // Incremented whenever the user connects manually or a new discovery run
-    // starts. A stale background discovery result must never replace the URL
-    // the user just typed.
     private int _navigationGeneration;
 
     private const string PREFS_FILE = "secure_rms_prefs";
@@ -135,8 +132,6 @@ public class MainActivity : Activity
 
         _sharedPreferences = GetSharedPreferences(PREFS_FILE, FileCreationMode.Private);
 
-        // Drop UI bundles downloaded by an older APK. Otherwise the old
-        // boot.js/API wrapper keeps overriding the fixes embedded in this build.
         InvalidateStaleOta();
 
         SetupWebView();
@@ -172,8 +167,6 @@ public class MainActivity : Activity
                 return;
             }
 
-            // Invalidate any background discovery already in flight before
-            // the (possibly slow) manual health check starts.
             int connectGeneration = ++_navigationGeneration;
             _connectBtn.Enabled = false;
             _progressBar!.Visibility = ViewStates.Visible;
@@ -213,9 +206,6 @@ public class MainActivity : Activity
         settings.CacheMode = CacheModes.Default;
         settings.MixedContentMode = MixedContentHandling.AlwaysAllow;
 
-        // Disable native WebView viewport zoom so single-finger tap-and-drag zoom
-        // cannot hijack scrolling/navigation. Two-finger pinch in/out is handled
-        // in JavaScript (initPinchUIResize) via --ui-font-scale to resize UI text/icons.
         settings.SetSupportZoom(false);
         settings.BuiltInZoomControls = false;
         settings.DisplayZoomControls = false;
@@ -624,8 +614,6 @@ public class MainActivity : Activity
 
             RunOnUiThread(() =>
             {
-                // The user may have tapped Connect while discovery was running.
-                // Never let a late discovery result replace their chosen server.
                 if (generation != _navigationGeneration) return;
 
                 if (foundServer != null)
@@ -633,8 +621,6 @@ public class MainActivity : Activity
                     _progressBar!.Visibility = ViewStates.Gone;
                     if (foundServer.Priority == 2)
                     {
-                        // Cloudflare is internet-slower. Never auto-connect:
-                        // require an explicit choice every app launch.
                         PromptForCloudflare(foundServer, generation);
                         return;
                     }
@@ -701,9 +687,6 @@ public class MainActivity : Activity
 
     private async Task<ServerEndpoint?> DiscoverServerAsync(bool forceIgnoreSaved)
     {
-        // Cached links are useful when UDP is blocked (guest Wi-Fi/AP
-        // isolation), but they are only fallbacks. Beacon links are added
-        // after the short UDP wait and lower priority numbers always win.
         _ = forceIgnoreSaved;
 
         var probes = new List<EndpointProbe>();
@@ -737,9 +720,6 @@ public class MainActivity : Activity
         AddCandidate(peerCache, "", 1, "peer-cache");
         AddCandidate(tunnelCache, "", 2, "cloudflare-cache");
 
-        // Start cached probes immediately, then listen briefly for a beacon.
-        // The beacon normally answers in milliseconds; the timeout is only a
-        // fallback when the phone has left the restaurant Wi-Fi.
         DiscoveryBeacon? beacon = await QueryUdpBroadcastAsync();
         if (beacon != null)
         {
@@ -748,9 +728,6 @@ public class MainActivity : Activity
             AddCandidate(beacon.CloudflareUrl, "", 2, "cloudflare");
         }
 
-        // Pick the first healthy endpoint in strict priority order. Probes run
-        // concurrently, so waiting for LAN does not add the peer/Cloudflare
-        // timeouts on top of each other.
         foreach (int priority in new[] { 0, 1, 2 })
         {
             var group = probes.Where(p => p.Endpoint.Priority == priority).ToList();
@@ -803,9 +780,6 @@ public class MainActivity : Activity
             var broadcastEp = new IPEndPoint(IPAddress.Broadcast, DISCOVERY_PORT);
             await udp.SendAsync(pingData, pingData.Length, broadcastEp);
 
-            // A second, delayed request makes the very short UDP wait much
-            // more reliable on busy Wi-Fi without adding latency when the
-            // first response is already waiting.
             await Task.Delay(80);
             try { await udp.SendAsync(pingData, pingData.Length, broadcastEp); } catch { }
 
@@ -839,8 +813,6 @@ public class MainActivity : Activity
                 string cloudflareUrl = JsonString(root, "cloudflare_url");
                 if (string.IsNullOrEmpty(cloudflareUrl))
                 {
-                    // Compatibility with beacons from older servers where
-                    // tunnel_url was the only remote link.
                     cloudflareUrl = JsonString(root, "tunnel_url");
                 }
 
@@ -860,8 +832,6 @@ public class MainActivity : Activity
             }
             else
             {
-                // The UdpClient is disposed in finally; observe the abandoned
-                // receive task so its ObjectDisposedException is not unhandled.
                 _ = receiveTask.ContinueWith(t => { _ = t.Exception; }, TaskScheduler.Default);
             }
         }
@@ -890,9 +860,6 @@ public class MainActivity : Activity
             : 0;
     }
 
-    // TrimMode=full can remove reflection-based JsonSerializer metadata. The
-    // native bridge writes only a handful of short strings, so quote them
-    // directly instead of risking a fatal bridge exception on Android.
     private static string JsonQuote(string? value)
     {
         if (string.IsNullOrEmpty(value)) return "\"\"";
@@ -1067,10 +1034,6 @@ public class MainActivity : Activity
         return saved;
     }
 
-    // Normalise both LAN and tunnel addresses. A bare host gets http:// and the
-    // RMS default port; URLs with an explicit https port/tunnel are left alone.
-    // The query string is dropped because API calls append /api/v1/... to this
-    // base (a legacy ?token=... would otherwise corrupt every request URL).
     private static string NormalizeServerUrl(string raw)
     {
         raw = (raw ?? "").Trim();
@@ -1094,8 +1057,6 @@ public class MainActivity : Activity
         return builder.Uri.GetLeftPart(UriPartial.Path).TrimEnd('/');
     }
 
-    // An OTA bundle downloaded by a previous APK can shadow the boot.js fixes
-    // shipped in Assets. Drop it once whenever the APK version code changes.
     private void InvalidateStaleOta()
     {
         try
@@ -1200,26 +1161,17 @@ public class MainActivity : Activity
             string loadUrl;
             if (endpoint.IsPeer)
             {
-                // The uj-peer proxy authenticates the first HTML request with
-                // ?token=... and then sets an HttpOnly session cookie. Loading
-                // the peer URL as the top-level page gives API, WebSocket and
-                // media requests that same-origin cookie, so the full app works
-                // without putting the tunnel token on every fetch.
                 loadUrl = endpoint.FullUrl;
             }
             else
             {
                 string encodedServer = System.Net.WebUtility.UrlEncode(endpoint.Url);
-                // Load embedded UI instantly from local appassets origin.
-                // boot.js rewrites every relative /api call to the server URL.
                 loadUrl = $"http://{ASSET_HOST}/index.html?server={encodedServer}&v={DateTimeOffset.UtcNow.ToUnixTimeSeconds()}";
             }
             _lastLoadedUrl = loadUrl;
             _webView.LoadUrl(loadUrl);
         });
 
-        // The peer page is served by the live server, so it is already current.
-        // For embedded UI builds check for OTA updates quietly in background.
         if (!endpoint.IsPeer)
         {
             Task.Run(() => CheckForOTAUpdates(endpoint.Url));
@@ -1301,10 +1253,6 @@ public class MainActivity : Activity
                     {
                         if (httpRequest.Content == null && method != HttpMethod.Get && method != HttpMethod.Head)
                         {
-                            // WebView does not expose request bodies to
-                            // ShouldInterceptRequest. Keep the content object so
-                            // content headers remain valid; boot.js routes real
-                            // writes directly to the server.
                             httpRequest.Content = new ByteArrayContent(Array.Empty<byte>());
                         }
                         httpRequest.Content?.Headers.TryAddWithoutValidation(header.Key, header.Value);
@@ -1392,9 +1340,6 @@ public class MainActivity : Activity
                 return;
             }
 
-            // Never let an older Main Station UI replace this APK's server-setup
-            // controls. The check is additive: a newer bundle that keeps these
-            // features still installs normally.
             string settingsModule = Path.Combine(stagingDir, "js", "screens", "settings.js");
             if (!File.Exists(settingsModule))
             {
@@ -1549,8 +1494,6 @@ public class MainActivity : Activity
         string lan = _sharedPreferences?.GetString(KEY_LAN_URL, "") ?? "";
         string peer = _sharedPreferences?.GetString(KEY_PEER_URL, "") ?? "";
         string cloudflare = _sharedPreferences?.GetString(KEY_TUNNEL_URL, "") ?? "";
-        // Quote each string directly so full trimming never needs reflection
-        // over an anonymous DTO.
         return "{" +
                "\"active_url\":" + JsonQuote(GetDisplayedSavedUrl()) + "," +
                "\"mode\":" + JsonQuote(ResolveActiveMode()) + "," +
@@ -1614,9 +1557,6 @@ public class MainActivity : Activity
                 return Fail("Enter at least one LAN, uj-peer, or Cloudflare link.");
             }
 
-            // Save the three choices immediately so the fields survive a page
-            // reload and the next app launch. The active route is only changed
-            // after a health check (and Cloudflare approval, if needed).
             var editor = _sharedPreferences?.Edit();
             if (editor != null)
             {
@@ -1772,8 +1712,6 @@ public class MainActivity : Activity
             {
                 try
                 {
-                    // Discovery updates the saved LAN/peer/Cloudflare links but
-                    // must not switch a healthy active session.
                     await DiscoverServerAsync(forceIgnoreSaved: true);
                 }
                 catch (Exception ex)
@@ -2052,7 +1990,6 @@ public class MainActivity : Activity
 }
 
 // Small JS bridge so the login screen can offer a native "Change Server"
-// action without hardcoding any network address in the web bundle.
 [Android.Runtime.Preserve(AllMembers = true)]
 public class RMSNativeBridge : Java.Lang.Object
 {
@@ -2220,9 +2157,6 @@ public class RMSWebViewClient : WebViewClient
 
     public override bool OnRenderProcessGone(WebView? view, RenderProcessGoneDetail? detail)
     {
-        // A crashed renderer is not recoverable for the old WebView. Returning
-        // true tells Android the app handled it; without this, the OS can kill
-        // the whole POS while the user is opening Diagnostics.
         Android.Util.Log.Error("RMS", "WebView renderer process gone; recreating the app view");
         try { _activity.HandleWebViewRendererGone(); }
         catch (Exception ex)
@@ -2239,8 +2173,6 @@ public class RMSWebViewClient : WebViewClient
             var uri = request.Url;
             string host = uri.Host ?? "";
 
-            // Intercept all requests aimed at our local virtual asset origin:
-            // http://appassets.androidplatform.net/...
             if (string.Equals(host, "appassets.androidplatform.net", StringComparison.OrdinalIgnoreCase))
             {
                 string path = uri.Path?.TrimStart('/') ?? "";

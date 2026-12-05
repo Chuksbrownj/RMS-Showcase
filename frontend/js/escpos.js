@@ -1,18 +1,7 @@
 import { safeGetStorage, safeSetStorage, safeRemoveStorage } from './utils/storage.js';
 import { resolveReceiptExtraCharges } from './receiptPrinter.js';
 
-/**
- * escpos.js — ESC/POS Thermal Printer via WebSerial API
- *
- * Provides direct communication with ESC/POS-compatible thermal printers
- * (Epson, Star, Bixolon, etc.) without going through the browser print dialog.
- *
- * Usage:
- *   import { escpos } from './escpos.js';
- *   await escpos.connect();       // Opens serial port picker
- *   await escpos.printReceipt(data); // Sends formatted receipt
- *   escpos.disconnect();
- */
+// escpos.js — ESC/POS Thermal Printer via WebSerial API
 
 /* ── ESC/POS Command Constants ──────────────────────────────────────────── */
 
@@ -54,9 +43,7 @@ const CMD = {
 
 /* ── WebSerial Helpers ──────────────────────────────────────────────────── */
 
-/**
- * Check if WebSerial is available in this browser.
- */
+// Check if WebSerial is available in this browser.
 export function isWebSerialSupported() {
   return 'serial' in navigator;
 }
@@ -110,11 +97,7 @@ class ESCPOSClient {
     return !!this._isPrinting;
   }
 
-  /* ── Port Persistence (Auto-Reconnect) ─────────────────────────────────── */
 
-  /**
-   * Save the connected port's USB identifiers to localStorage.
-   */
   _savePortInfo(port) {
     try {
       const info = port.getInfo();
@@ -130,10 +113,6 @@ class ESCPOSClient {
     }
   }
 
-  /**
-   * Retrieve the last-connected port's USB identifiers from localStorage.
-   * @returns {Object|null} { vendorId, productId, baudRate } or null
-   */
   _getLastPortInfo() {
     try {
       const raw = safeGetStorage(PRINTER_PORT_KEY);
@@ -143,25 +122,16 @@ class ESCPOSClient {
     }
   }
 
-  /**
-   * Clear saved port info from localStorage.
-   */
   _clearPortInfo() {
     try {
       safeRemoveStorage(PRINTER_PORT_KEY);
     } catch (e) {}
   }
 
-  /**
-   * Whether a printer port is currently open.
-   */
   get isConnected() {
     return this._connected && this._port && this._port.readable;
   }
 
-  /**
-   * Get connection info for diagnostics.
-   */
   getConnectionInfo() {
     if (!this._port) return null;
     const info = this._port.getInfo();
@@ -172,11 +142,6 @@ class ESCPOSClient {
     };
   }
 
-  /**
-   * Open the browser's serial port picker and connect to a thermal printer.
-   * @param {number} [baudRate=9600] — Serial baud rate (most ESC/POS printers use 9600 or 115200)
-   * @returns {Promise<boolean>} true if connected successfully
-   */
   async connect(baudRate = 9600) {
     if (!isWebSerialSupported()) {
       console.warn('WebSerial API not supported in this browser');
@@ -222,17 +187,6 @@ class ESCPOSClient {
     }
   }
 
-  /**
-   * Attempt to auto-reconnect to a previously authorized serial port.
-   * Uses navigator.serial.getPorts() to find ports the user has already
-   * granted permission to, matching against the last-connected printer's
-   * USB vendor/product IDs saved in localStorage.
-   *
-   * This avoids the browser's serial port picker dialog.
-   *
-   * @param {number} [baudRate] — Override baud rate (defaults to saved or 9600)
-   * @returns {Promise<boolean>} true if reconnected successfully
-   */
   async autoConnect(baudRate) {
     if (!isWebSerialSupported()) {
       console.warn('[ESC/POS] WebSerial not supported — skipping auto-connect');
@@ -309,9 +263,6 @@ class ESCPOSClient {
     }
   }
 
-  /**
-   * Disconnect from the printer.
-   */
   async disconnect() {
     try {
       if (this._writer) {
@@ -335,10 +286,6 @@ class ESCPOSClient {
     this._notify();
   }
 
-  /**
-   * Send raw ESC/POS bytes to the printer.
-   * @param {Uint8Array} data
-   */
   async _write(data) {
     if (!this.isConnected) throw new Error('Printer not connected');
     if (!this._writer) {
@@ -347,11 +294,6 @@ class ESCPOSClient {
     await this._writer.write(data);
   }
 
-  /**
-   * Send a text string to the printer.
-   * Handles newline conversion to ESC/POS line feed.
-   * @param {string} text
-   */
   async writeText(text) {
     const encoder = new TextEncoder();
     text = String(text).replace(/₦/g, 'NGN '); 
@@ -371,17 +313,7 @@ class ESCPOSClient {
     }
   }
 
-  /* ── High-Level Print Methods ────────────────────────────────────────── */
 
-  /**
-   * Print a formatted receipt using ESC/POS commands.
-   * @param {Object} orderData - Order details (same format as printReceipt in receiptPrinter.js)
-   * @param {Object} [options] - Print options
-   * @param {boolean} [options.cutPaper=true] - Auto-cut after printing
-   * @param {boolean} [options.openDrawer=false] - Open cash drawer after printing
-   * @param {number}  [options.feedLines=3] - Lines to feed before cutting
-   * @returns {Promise<boolean>} true if printed successfully
-   */
   async printReceipt(orderData, options = {}) {
     if (!this.isConnected) return false;
 
@@ -686,10 +618,6 @@ class ESCPOSClient {
     }
   }
 
-  /**
-   * Print a KDS (Kitchen Display System) ticket.
-   * @param {Object} ticket - { orderId, table, orderType, items: [{name, qty, notes}] }
-   */
   async printKDSTicket(ticket) {
     if (!this.isConnected) return false;
 
@@ -738,9 +666,6 @@ class ESCPOSClient {
     }
   }
 
-  /**
-   * Open the cash drawer (pulse trigger).
-   */
   async openCashDrawer() {
     if (!this.isConnected) return false;
     try {
@@ -752,9 +677,6 @@ class ESCPOSClient {
     }
   }
 
-  /**
-   * Feed paper and cut (for testing or manual operations).
-   */
   async feedAndCut(lines = 3) {
     if (!this.isConnected) return false;
     try {
@@ -769,9 +691,6 @@ class ESCPOSClient {
     }
   }
 
-  /**
-   * Print a test page to verify printer connection.
-   */
   async printTestPage() {
     if (!this.isConnected) return false;
 
@@ -829,18 +748,7 @@ export const escpos = new ESCPOSClient();
 
 /* ── Workspace-Aware Printer Pool ────────────────────────────────────────── */
 
-/**
- * ESCPOSClientPool
- *
- * Manages a separate ESCPOSClient per workspace-routed printer.
- * USB printers are addressed via WebSerial.
- * Network printers are addressed via a small HTTP relay at /api/v1/print/raw
- * (the Go backend forwards raw ESC/POS bytes to the target IP:port over TCP).
- *
- * Usage:
- *   import { printerPool } from './escpos.js';
- *   const ok = await printerPool.printReceipt(orderData, workspaceId);
- */
+// ESCPOSClientPool
 class ESCPOSClientPool {
   constructor() {
     /** @type {Map<string, ESCPOSClient>} */
@@ -848,11 +756,6 @@ class ESCPOSClientPool {
     this._networkPending = new Map(); // debounce map for network jobs
   }
 
-  /**
-   * Get or create the ESCPOSClient for a given printer config.
-   * @param {{ id, name, type, address, workspace_id }} printerCfg
-   * @returns {ESCPOSClient}
-   */
   _getClient(printerCfg) {
     if (!this._clients.has(printerCfg.id)) {
       this._clients.set(printerCfg.id, new ESCPOSClient());
@@ -860,11 +763,6 @@ class ESCPOSClientPool {
     return this._clients.get(printerCfg.id);
   }
 
-  /**
-   * Attempt to connect (USB only; network printers don't need a persistent connection).
-   * @param {{ id, name, type, address, workspace_id }} printerCfg
-   * @returns {Promise<boolean>}
-   */
   async connect(printerCfg) {
     if (printerCfg.type === 'Network') return true; // network printers use HTTP relay
     const client = this._getClient(printerCfg);
@@ -872,14 +770,6 @@ class ESCPOSClientPool {
     return client.autoConnect() || client.connect();
   }
 
-  /**
-   * Print a receipt routed to the correct workspace printer.
-   *
-   * @param {Object} orderData     — The full receipt payload
-   * @param {string} workspaceId   — e.g. 'RESTAURANT' | 'BAR_GRILL'
-   * @param {Object} [options]     — { cutPaper, openDrawer, feedLines }
-   * @returns {Promise<{ ok: boolean, error?: string }>}
-   */
   async printReceipt(orderData, workspaceId, options = {}) {
     let settingsStore;
     try {
@@ -899,9 +789,6 @@ class ESCPOSClientPool {
       return { ok: false, error: msg };
     }
 
-    // ── Network / Bluetooth Printer (backend relay via printer_id) ────────────
-    // WIFI and BLUETOOTH both route through the Go backend using the printer's DB id.
-    // Only 'USB' (legacy WebSerial) runs client-side.
     if (printerCfg.transport === 'WIFI' || printerCfg.transport === 'BLUETOOTH' ||
         printerCfg.type === 'Network') {
       return this._printNetwork(orderData, printerCfg, options);
@@ -974,16 +861,6 @@ class ESCPOSClientPool {
     }
   }
 
-  /**
-   * Send a print job to a network or Bluetooth printer via the Go HTTP relay endpoint.
-   * The backend (POST /api/v1/print/raw) accepts { printer_id, data_base64 } and
-   * looks up the printer config from the DB, then opens a raw TCP/COM connection.
-   *
-   * @param {Object} orderData
-   * @param {{ id, name, transport, address, port, workspace_id }} printerCfg
-   * @param {Object} options
-   * @returns {Promise<{ ok: boolean, error?: string }>}
-   */
   async _printNetwork(orderData, printerCfg, options = {}) {
     // Build a minimal ESC/POS byte stream via a temporary in-memory client
     const tempClient = new ESCPOSClient();
@@ -1051,9 +928,6 @@ class ESCPOSClientPool {
     }
   }
 
-  /**
-   * Disconnect all managed clients (call on logout or app teardown).
-   */
   async disconnectAll() {
     for (const [, client] of this._clients) {
       try { await client.disconnect(); } catch (_) {}

@@ -17,9 +17,6 @@ import (
 const stagedTestPhone = "2348012345678"
 
 // seedStagedDelivery writes the smallest order and conversation that exercise
-// the payment and dispatch endpoints. The order is written through the normal
-// repository so the test cannot accidentally pass against a shape the real
-// CreateOrder path would never produce.
 func seedStagedDelivery(t *testing.T, db database.DB, orderID string, status models.OrderStatus) {
 	t.Helper()
 
@@ -124,8 +121,6 @@ func TestStagedDeliveryPercentageChargeIsCalculated(t *testing.T) {
 func TestConfirmStagedDeliveryRecordsPaymentAndKeepsDeliveredAction(t *testing.T) {
 	app, db, stub := newStagedDeliveryApp(t, "STG200", models.OrderStatusStaged)
 
-	// Give the order a 10% delivery fee first, so the confirmation also proves
-	// the amount recorded is the amount on the bill.
 	resp := postStagedJSON(t, app, "/ai/conversations/"+stagedTestPhone+"/add-charges",
 		`{"extra_charges":[{"name":"Delivery Fee","type":"percent","amount":10}]}`)
 	if resp.StatusCode != 200 {
@@ -198,8 +193,6 @@ func TestConfirmStagedDeliveryRecordsPaymentAndKeepsDeliveredAction(t *testing.T
 		t.Errorf("transactions after retry = %d, want 1", txCount)
 	}
 
-	// Delivered is a fulfillment action only. The payment record must still be
-	// exactly one, and the order must leave the active bill list.
 	resp = postStagedJSON(t, app, "/ai/conversations/"+stagedTestPhone+"/delivered", `{}`)
 	if resp.StatusCode != 200 {
 		t.Fatalf("delivered status = %d, want 200", resp.StatusCode)
@@ -226,9 +219,6 @@ func TestConfirmStagedDeliveryRecordsPaymentAndKeepsDeliveredAction(t *testing.T
 }
 
 // Stage 11: once the money is in, staff hand the order to a rider and the
-// customer is told who is coming. Without this the guest hears nothing between
-// "payment confirmed" and the knock on the door and phones the restaurant to
-// ask where their food is.
 func TestRiderDetailsReachTheCustomerAndTheOrder(t *testing.T) {
 	app, db, stub := newStagedDeliveryApp(t, "STG500", models.OrderStatusStaged)
 
@@ -279,8 +269,6 @@ func TestRiderDetailsReachTheCustomerAndTheOrder(t *testing.T) {
 		t.Errorf("customer message should name the rider and their number, got:\n%s", sent)
 	}
 
-	// A corrected rider replaces the old one instead of stacking two names on
-	// the bill.
 	resp = postStagedJSON(t, app, "/ai/conversations/"+stagedTestPhone+"/rider",
 		`{"name":"Ada","phone":"08039999999"}`)
 	if resp.StatusCode != 200 {
@@ -313,8 +301,6 @@ func TestRiderDetailsRequireAPaidOrderAndAName(t *testing.T) {
 		t.Fatalf("rider without a name = %d, want 400", resp.StatusCode)
 	}
 
-	// PENDING but no transaction: the money was never recorded, so the rider
-	// must not be dispatched on the strength of a status alone.
 	pendingApp, _, _ := newStagedDeliveryApp(t, "STG601", models.OrderStatusPending)
 	resp = postStagedJSON(t, pendingApp, "/ai/conversations/"+stagedTestPhone+"/rider",
 		`{"name":"Musa","phone":"08031234567"}`)
@@ -449,7 +435,6 @@ func TestDeliveryAddressUpdateResolvesLIDAndUpdatesRiderPhoneInAwaitingPayment(t
 		t.Fatalf("response table_label = %q, want edited phone and no @lid", gotLabel)
 	}
 
-	// Updating via real_phone alias also resolves the @lid conversation and updates rider phone.
 	resp2 := postStagedJSON(t, app, "/ai/conversations/2348169999870/delivery-address",
 		`{"customer_name":"Chuksbrownj","customer_phone":"2348169999870","address":"1 Oyebola Tiamiyu Street, Ayobo-Ishefun, Lagos","landmark":"Oshin Welder Bus-Stop","notify":false}`)
 	if resp2.StatusCode != 200 {
@@ -530,7 +515,6 @@ func TestFormatShortOrderBillWithDottedLinesAndScreenshotReminder(t *testing.T) 
 	if strings.Contains(delivBill, "--------------------------------") || strings.Contains(delivBill, "*BANK PAYMENT DETAILS:*") {
 		t.Errorf("short bill must not contain legacy dashed dividers or multi-line bank header:\n%s", delivBill)
 	}
-	// Screenshotting our own short bill must NEVER pass payment receipt classification.
 	ocrCheck := ClassifyPaymentScreenshot(delivBill, 4353.60)
 	if ocrCheck.IsBankReceipt {
 		t.Errorf("short order bill screenshot must not verify as a bank receipt! reason=%q", ocrCheck.Reason)

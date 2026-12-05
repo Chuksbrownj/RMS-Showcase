@@ -22,10 +22,8 @@ func (db *sqliteDB) SaveZReport(z *models.ZReport) error {
 	var existingNum int
 	err := db.db.QueryRow("SELECT report_number FROM zreports WHERE id = ?", z.ID).Scan(&existingNum)
 	if err == nil && existingNum > 0 {
-		// Existing report being updated or re-synced — preserve its assigned number
 		z.ReportNumber = existingNum
 	} else {
-		// New report: ensure strictly unique, monotonically increasing report number
 		var maxNum sql.NullInt64
 		_ = db.db.QueryRow("SELECT MAX(report_number) FROM zreports").Scan(&maxNum)
 		highest := 100
@@ -68,7 +66,6 @@ func (db *sqliteDB) SaveZReport(z *models.ZReport) error {
 		return err
 	}
 
-	// When Z-Report is successfully saved, mark register shift as CLOSED and clear opening float
 	if z.WorkspaceID != "" {
 		wsKey := strings.ToUpper(strings.TrimSpace(z.WorkspaceID))
 		closedState := &models.RegisterShiftState{
@@ -171,8 +168,6 @@ func (db *sqliteDB) ListZReports(workspaceID string) ([]models.ZReport, error) {
 }
 
 // CanCashManagerClockOut checks if a cash manager is allowed to clock out.
-// They are blocked if they are the *last* cash manager clocked in for their workspace
-// AND there have been transactions since the last Z-Report.
 func (db *sqliteDB) CanCashManagerClockOut(staffID string) error {
 	var isCashManager int
 	var workspaceID string

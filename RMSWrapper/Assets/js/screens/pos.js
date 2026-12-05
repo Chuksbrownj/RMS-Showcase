@@ -1,8 +1,4 @@
-/**
- * screens/pos.js — Waitstaff POS Screen
- * Dynamic inventory integration, live stock indicators, Out-of-Stock protection,
- * Barcode Scanner listener, Table Draft Auto-Saving, and Hold / Resume Order system.
- */
+// screens/pos.js — Waitstaff POS Screen
 
 import { api, createOrder, sendKitchenPrint, sendGrillPrint, appendToOrder, updateOrderItems, commitInventory, fulfillOrder } from '../api.js';
 import { showConfirm } from '../utils/confirm.js';
@@ -128,10 +124,6 @@ let selectedPaymentMethod = null;
 let amountPaid = null;
 let calculatedTip = 0;
 // Fingerprint of the bill list as last drawn in the Active Dine-in Bills drawer.
-// The drawer now refreshes itself when a bill appears from elsewhere (the
-// WhatsApp assistant taking an order at the table), and posStore notifies on
-// every cart keystroke — so without this the list would be rebuilt constantly
-// while someone was in the middle of settling a bill.
 let lastRenderedBillsSignature = '';
 
 /** Generate a 6-character uppercase alphanumeric ID (e.g. "9F2A7B") */
@@ -233,12 +225,7 @@ function playScanBeep() {
 
 /* ── Public Search → Grid Bridge ────────────────────────────────────────── */
 
-/**
- * Called by main.js whenever the top search input changes.
- * Updates the module-level searchQuery and re-renders the grid immediately.
- * @param {string} q - raw query string (will be trimmed + lowercased internally)
- * @param {Element} [rootEl] - optional root element override
- */
+// Called by main.js whenever the top search input changes.
 export function setGridSearch(q, rootEl) {
   searchQuery = (q || '').trim().toLowerCase();
   const el = rootEl || _posRootEl;
@@ -353,14 +340,6 @@ export function mountPos(el) {
     updateTableInfo(el);
     updateOrderTypeBadge(el);
 
-    // An order placed from another source — the WhatsApp assistant taking it
-    // from a guest at the table — lands in the store without anyone clicking
-    // anything, so the drawer has to pick it up on its own.
-    //
-    // Gated on the drawer being open AND the set of bills having actually
-    // changed. posStore notifies on every cart keystroke, and rebuilding this
-    // list each time would be both wasteful and visibly disruptive to someone
-    // halfway through settling the bill they are looking at.
     const pendingOverlay = el.querySelector('#pos-pending-bills-modal-overlay');
     if (pendingOverlay && pendingOverlay.style.display !== 'none') {
       const tabs = posStore.state?.openTabs || {};
@@ -393,7 +372,6 @@ export function mountPos(el) {
     currentWorkspace = getWorkspaceId() || '';
     // Re-fetch inventory with new scoped JWT (overwrites existing state)
     if (typeof inventoryStore.syncWithBackend === 'function') inventoryStore.syncWithBackend();
-    // Update active category based on workspace scope (preserve Exclusive across workspaces)
     if (currentWorkspace === 'RESTAURANT' && (activeCategory === 'Bar' || activeCategory === 'Grill')) {
       activeCategory = 'Food';
     } else if (currentWorkspace === 'BAR_GRILL' && (activeCategory === 'Food' || activeCategory === 'Drinks')) {
@@ -442,7 +420,6 @@ export function mountPos(el) {
   // Send cart updates to CFD
   ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: posStore.getCurrentTable(), items: posStore.getCurrentCart() } });
 
-  // Ensure inventory and shift state are freshly synced from backend on mount
   if (typeof inventoryStore.syncWithBackend === 'function') {
     inventoryStore.syncWithBackend().catch(() => { });
   }
@@ -487,7 +464,6 @@ function getFilteredItems() {
         rest.push(item);
       }
     }
-    // Sort matched items by score (exact first, then starts-with, then contains)
     matches.sort((a, b) => a.score - b.score);
     // Return matched items first, then unmatched below
     return [...matches.map(m => m.item), ...rest];
@@ -504,11 +480,7 @@ function getFilteredItems() {
   return allItems;
 }
 
-/**
- * True when this cash handler is the only cash handler currently clocked in, i.e.
- * they are the one responsible for submitting the Z-Report. If another cash
- * handler is still on shift this is false (it is a handoff: they just log out).
- */
+// True when this cash handler is the only cash handler currently clocked in, i.e.
 function isLastCashHandler(serverId) {
   if (!staffStore.isCashHandler(serverId)) return false;
   const clockedIn = staffStore.getState().clockedInStaff || {};
@@ -997,8 +969,6 @@ function renderPos() {
         </div>
         ${(() => {
       const isCash = staffStore.isCashHandler(activeServer?.id);
-      // Last cash handler: one button only. Closing the shift IS the way out —
-      // afterwards the only step left is the fingerprint scanner.
       if (isCash && isLastCashHandler(activeServer.id)) {
         return `
           <button id="btn-server-end-shift-audit" class="btn btn-primary btn-sm btn-full" style="border-radius:8px; font-size:13px; height:42px; background:#FFB703; color:#141210; font-weight:700; display:flex; align-items:center; justify-content:center; gap:6px;">
@@ -1166,8 +1136,6 @@ function updateGridHighlights(el) {
   const cart = posStore.getCurrentCart();
   const cartIds = new Set(cart.map(c => String(c.item?.id)));
 
-  // Include item quantities in the signature so switching tables or order types
-  // refreshes both card highlight state and the on-card quantity controls.
   const idSignature = cart.map(c => `${c.item?.id}:${c.qty}`).sort().join('|');
   if (grid.dataset.cartIdSig === idSignature) return;
   grid.dataset.cartIdSig = idSignature;
@@ -1183,10 +1151,7 @@ function updateGridHighlights(el) {
   });
 }
 
-/**
- * Surgical DOM Update: Refreshes a single item card without re-rendering the full grid.
- * Fixes massive performance jank on low-end Android tablets.
- */
+// Surgical DOM Update: Refreshes a single item card without re-rendering the full grid.
 function updateCardDOM(el, id) {
   const card = el.querySelector(`[data-item-id="${id}"]`);
   if (!card) return;
@@ -1477,23 +1442,16 @@ function renderCart(targetEl) {
   const footer = container.querySelector('#pos-cart-footer');
   if (!list || !footer) return;
 
-  // Keep the "Order #" header in sync with the store (fresh number after settle/send)
   updateOrderNumberDisplay(container);
 
   const cart = posStore.getCurrentCart();
   const curTable = posStore.getCurrentTable();
   const hasOpenTab = posStore.getState().openTabs?.[curTable]?.length > 0;
 
-  // posStore notifies on every cart click, and several callers also render
-  // directly. A signature on the list node (which is replaced when the whole
-  // screen re-renders) makes duplicate renders a no-op without hiding genuine
-  // state changes.
   const renderSignature = buildCartRenderSignature(curTable, cart, hasOpenTab);
   if (list.dataset.posRenderSig === renderSignature) return;
 
   if (cart.length === 0) {
-    // Reset tip and amount but do NOT auto-select a payment method.
-    // Staff must always choose manually before checkout.
     selectedPaymentMethod = null;
     amountPaid = null;
     calculatedTip = 0;
@@ -1507,8 +1465,6 @@ function renderCart(targetEl) {
     `;
     bindFooterEvents(footer, container);
     triggerDirectPoleDisplay("0.00");
-    // Recompute after clearing the payment/tip selection so the next duplicate
-    // render for the same empty cart is a no-op.
     list.dataset.posRenderSig = buildCartRenderSignature(curTable, cart, hasOpenTab);
     return;
   }
@@ -1967,8 +1923,6 @@ function bindFooterEvents(footer, el) {
         posStore.state._tableName = 'Walk-in';
       }
 
-      // Delivery: own cart key + the workspace's default delivery fee applied up
-      // front, so the rider charge cannot be forgotten before checkout.
       if (newType === 'DELIVERY') {
         const curTable = posStore.getCurrentTable();
         if (!String(curTable).startsWith('Delivery')) {
@@ -2011,7 +1965,6 @@ function bindFooterEvents(footer, el) {
         return;
       }
 
-      // Auto-assign a table when switching to Dine-in from a Walk-in or Delivery placeholder.
       if (newType === 'DINE_IN') {
         const curTable = posStore.getCurrentTable();
         const isOnPlaceholder = String(curTable).startsWith('Walk-in')
@@ -2146,17 +2099,10 @@ function bindFooterEvents(footer, el) {
 
 /* ── Pending Bills Modal Renderer ─────────────────────────────────────────── */
 
-/**
- * Resolve any table identifier to a human-readable display name.
- * Works with UUIDs, padded numbers ("03"), raw numbers ("3"), or "tbl_XX" format.
- */
+// Resolve any table identifier to a human-readable display name.
 function getDisplayTableName(tableId, fallbackName) {
   if (fallbackName && /pick[\s-]?up/i.test(fallbackName)) return 'Pickup';
   if (fallbackName && !fallbackName.match(/^Table [a-z0-9]{6,}$/i)) return fallbackName; // already clean
-  // An order with no table is a takeaway, not an unknown. Labelling it
-  // "Unknown" told staff the bill had lost its table when in fact the guest
-  // never gave one, and it buried the takeaway bills inside a panel titled
-  // "Active Dine-in Bills" where they do not belong.
   if (!tableId) return fallbackName || 'Takeout / Walk-In';
   const s = String(tableId);
   if (s.toLowerCase().startsWith('walk-in') || s === 'Takeout') return s;
@@ -2174,7 +2120,6 @@ function getDisplayTableName(tableId, fallbackName) {
   // Numeric fallback: "03" → "Table 03", "3" → "Table 03"
   const n = parseInt(s.replace(/^tbl_0*/, ''), 10);
   if (!isNaN(n)) return `Table ${String(n).padStart(2, '0')}`;
-  // Last resort — if it's a raw UUID or anything unknown, just label it as Unknown Table
   return fallbackName || 'Table';
 }
 
@@ -2225,8 +2170,6 @@ function renderPendingBillsModal(el) {
       displayName = displayName.replace(/^table\s+/i, 'Table ');
     }
 
-    // Critical: Sanitize the table name during the grouping phase by using .trim().toUpperCase()
-    // so that "Table 01", "table 01", and "Table 01 " all resolve to the exact same grouping key
     const groupKey = displayName.trim().toUpperCase();
 
     if (!groupedTabs[groupKey]) {
@@ -2427,7 +2370,6 @@ function triggerScannerBadgeFlash() {
 }
 
 function bindEvents(el) {
-  // Prevent handler stacking: remove previous click handler before adding new one
   if (posClickHandler) el.removeEventListener('click', posClickHandler);
   if (posFocusInHandler) el.removeEventListener('focusin', posFocusInHandler);
   if (posChangeHandler) el.removeEventListener('change', posChangeHandler);
@@ -2586,8 +2528,6 @@ function bindEvents(el) {
         return;
       }
 
-      // Pass the LIVE inventory record — the cart copy can go stale after another
-      // terminal sells units, and addToCart enforces the current stock limit itself.
       posStore.addToCart(liveItem);
       updateCardDOM(el, id);
     }
@@ -2611,7 +2551,7 @@ function bindEvents(el) {
     const payMethodBtn = e.target.closest('.pos-pay-method');
     if (payMethodBtn) {
       selectedPaymentMethod = payMethodBtn.textContent.trim().split(' ').pop();
-      renderCart(el); // Re-render to update selected state and button disabled logic
+      renderCart(el);
     }
 
     // Place Order & Pay
@@ -2643,7 +2583,6 @@ function bindEvents(el) {
 
     posStore.setItemQty(itemId, newQty);
 
-    // Sync input value with store's actual resulting quantity (e.g. if capped by available stock)
     const cart = posStore.getCurrentCart();
     const existing = cart.find(x => String(x.item.id) === String(itemId));
     if (existing) {
@@ -2654,7 +2593,6 @@ function bindEvents(el) {
     renderCart(el);
   };
 
-  // Auto-select text on focus so user can type e.g. "22" without having to backspace "1"
   posFocusInHandler = (e) => {
     const input = e.target.closest('.pos-qty-input, .pos-cart-qty-input');
     if (input) {
@@ -2872,7 +2810,6 @@ function bindEvents(el) {
     }
   });
 
-  // ── Ellipsis Options Dropdown ────────────────────────────────────────────
   const optionsBtn = el.querySelector('#btn-pos-options');
   const optionsDropdown = el.querySelector('#pos-options-dropdown');
 
@@ -3076,8 +3013,6 @@ function bindEvents(el) {
   const openPendingBtn = el.querySelector('#btn-open-pending-bills');
   if (openPendingBtn && pendingModal) {
     openPendingBtn.addEventListener('click', () => {
-      // Force a fresh draw: the signature may be unchanged since the drawer was
-      // last closed, but the bill may have been settled while it was shut.
       lastRenderedBillsSignature = '';
       renderPendingBillsModal(el);
       pendingModal.style.display = 'flex';
@@ -3135,15 +3070,6 @@ function bindEvents(el) {
           requesterId: posStore.getServer()?.id || '',
           onApproved: async ({ manager, reason }) => {
             try {
-              // Cancel on the server FIRST, then update the screen.
-              //
-              // Doing it the other way round made a failed cancel look exactly
-              // like a successful one: the bill vanished from the list, the
-              // stock was handed back locally, and the operator carried on —
-              // while the server still held the order and the kitchen still had
-              // it. A manager PIN that is wrong, or belongs to someone without
-              // the authority to void, is a common enough case that this had to
-              // stop lying about it.
               await posStore.cancelOrder(orderId, {
                 overridePin: manager.pin || '',
                 overrideApproval: manager.approval || '',
@@ -3159,8 +3085,6 @@ function bindEvents(el) {
               }
               showToast(`Order #${orderNum} cancelled by ${manager.name}`, 'success');
             } catch (err) {
-              // Put the screen back in step with the server rather than leaving
-              // a bill that is still open hidden from view.
               console.error('[POS] Cancel order failed:', err);
               updatePendingBillsCount(el);
               renderPendingBillsModal(el);
@@ -3517,15 +3441,10 @@ function bindEvents(el) {
           .map(([id]) => id);
 
         if (activeCashHandlers.length <= 1 && activeCashHandlers.includes(activeServer.id)) {
-          // Only force the Z-Report while one is actually owed. Once Audit & Close
-          // has been submitted there are no unreported sales, so they may log out
-          // and finish with the fingerprint scanner.
           if (auditStore.hasUnreportedSales()) {
             showToast("You are the last Z-Report Manager on duty. You must use 'Audit & Close (Z-Report)' to submit the Z-Report and end your shift.", "error");
             return;
           }
-          // Z-Report is done: make sure the server actually has it, because it
-          // refuses the fingerprint clock-out until it does.
           const stillUnsynced = await auditStore.retryUnsyncedZReports();
           if (stillUnsynced > 0) {
             showToast("Your Z-Report has not reached the server yet. Check the connection and try again.", "error");
@@ -3545,9 +3464,6 @@ function bindEvents(el) {
         }
       }
 
-      // The "Log Out" button on POS just locks the session, but we do NOT clock them out 
-      // of attendance because attendance uses fingerprint. We just clear the active server.
-      // However, we still need to clear their local session summary.
       const summary = staffStore.clockOut(activeServer.id);
       const earnedSales = summary ? summary.shiftSales : 0;
       showToast(`${activeServer.name} logged out of terminal (${formatCurrency(earnedSales)} session sales). Scan fingerprint to clock out of attendance.`, 'info', 6000);
@@ -3568,8 +3484,6 @@ function bindEvents(el) {
       openCashDrawerAuditModal({
         mode: isCashManager ? 'Z_REPORT' : 'X_REPORT',
         onComplete: async (zReport) => {
-          // The audit modal shows the single "Shift closed — place your finger on
-          // the scanner" screen. Underneath it, we clear the active server and stay on POS.
           posStore.clearServer();
           updateServerPill(el);
           updateTableInfo(el);
@@ -3584,8 +3498,6 @@ function bindEvents(el) {
   const waitModal = el.querySelector('#pos-float-wait-modal');
 
   if (setFloatBtn && floatModal && floatInput) {
-    // When true the float modal cannot be dismissed: the cash handler must enter
-    // the opening float (0 is allowed) before using the register.
     let floatMandatory = false;
     const floatCancelBtn = el.querySelector('#pos-float-cancel');
     const floatTitle = floatModal.querySelector('h3');
@@ -3621,7 +3533,6 @@ function bindEvents(el) {
         if (waitModal) waitModal.style.display = 'none';
         showFloatModal(true);
       } else {
-        // Do not stop other users who are not cash handlers from taking/processing orders
         if (floatModal) floatModal.style.display = 'none';
         if (waitModal) waitModal.style.display = 'none';
       }
@@ -3698,8 +3609,6 @@ function bindEvents(el) {
       });
     }
 
-    // Only Cash Handlers and Super Admins see the float input modal;
-    // other users see an informational notice telling them to meet the Cash Handler or Super Admin.
     updateFloatModalsVisibility();
   }
 
@@ -3759,7 +3668,6 @@ function initCartResizer(el) {
     document.documentElement.style.setProperty('--pos-cart-width', `${clamped}px`);
   };
 
-  // Immediately apply clamped width on mount & re-clamp on viewport/orientation resize
   syncCartLayoutWidth();
   const onViewportResize = () => {
     if (!document.body.contains(cartPanel)) {
@@ -3774,7 +3682,7 @@ function initCartResizer(el) {
   let startX = 0;
   let startWidth = 0;
   let lastDragWidth = 0; // tracks the last width computed during drag move
-  let hasMoved = false;  // guards against pointercancel saving startWidth as 'dragged' width
+  let hasMoved = false;
   let activePointerId = null;
 
   const persistWidth = (widthToSave) => {
@@ -3839,8 +3747,6 @@ function initCartResizer(el) {
     activePointerId = null;
     cleanupListeners();
 
-    // Prefer lastDragWidth (set during move), then panel's actual rendered width.
-    // NEVER fall back to startWidth – that would silently undo the drag.
     const zoom = getZoomFactor();
     const saveWidth = hasMoved ? lastDragWidth
       : (cartPanel.offsetWidth || (cartPanel.getBoundingClientRect().width / zoom) || getSavedCartWidth());
@@ -3854,8 +3760,6 @@ function initCartResizer(el) {
     commitDrag();
   };
 
-  // pointercancel: only commit the drag if actual movement happened;
-  // otherwise restore the saved width (the finger never reached the handle).
   const onPointerCancel = () => {
     if (!isDragging) return;
     isDragging = false;
@@ -3878,7 +3782,6 @@ function initCartResizer(el) {
   };
 
   const onDragStart = (clientX, pointerId, e) => {
-    // Guard: prevent double-firing from simultaneous pointerdown + touchstart on Android
     if (isDragging) return;
     if (e && e.cancelable) e.preventDefault();
     isDragging = true;
@@ -3896,7 +3799,6 @@ function initCartResizer(el) {
       try { resizer.setPointerCapture(pointerId); } catch (_) { }
     }
 
-    // Attach to window so drag movements and releases anywhere on screen are captured
     window.addEventListener('pointermove', onGlobalPointerMove, { passive: false });
     window.addEventListener('pointerup', onDragEnd);
     window.addEventListener('pointercancel', onPointerCancel);
@@ -3907,18 +3809,10 @@ function initCartResizer(el) {
     window.addEventListener('mouseup', onDragEnd);
   };
 
-  // On Android WebView, a finger touch fires BOTH pointerdown AND touchstart.
-  // We only need one – pointer events subsume touch events on modern browsers.
-  // Using pointerdown alone prevents the double-start guard from being needed
-  // for the typical Android case; touchstart is kept as fallback for older WebViews.
   resizer.addEventListener('pointerdown', (e) => {
-    // For pointer events generated by touch, e.pointerType === 'touch'.
-    // We handle it here; suppress the subsequent touchstart.
     onDragStart(e.clientX, e.pointerId, e);
   });
 
-  // Fallback: handle touchstart only if pointerdown did NOT already start a drag
-  // (i.e., on very old WebViews that don't support pointer events for touch).
   resizer.addEventListener('touchstart', (e) => {
     if (isDragging) return; // pointerdown already handled it
     if (e.touches && e.touches[0]) {
@@ -4040,13 +3934,7 @@ function stopCameraScanner(el) {
 
 /* ── Submit Order & End-to-End State Sync ─────────────────────────────────── */
 
-/* ── Quick repeat-order guard ─────────────────────────────────────────────
- * Ringing the exact same items seconds after placing an order is nearly always
- * a double-tap or a guest repeating themselves, not a second sale. We ask
- * before billing twice; declining reopens the original bill so the guest pays
- * the order that already exists. Payment is never inferred from the guest —
- * only staff confirming in the payment modal settles an order.
- */
+// Quick repeat-order guard
 const RECENT_ORDER_STORAGE_KEY = 'rms.pos.recentOrders';
 const REPEAT_ORDER_WINDOW_MS = 2 * 60 * 1000;
 
@@ -4074,7 +3962,7 @@ function readRecentOrders() {
 function writeRecentOrders(list) {
   try {
     window.localStorage.setItem(RECENT_ORDER_STORAGE_KEY, JSON.stringify(list.slice(-20)));
-  } catch { /* storage full / unavailable — the guard simply stays quiet */ }
+  } catch { }
 }
 
 function rememberRecentOrder(entry) {
@@ -4146,9 +4034,6 @@ async function submitOrder(el) {
     }
   }
 
-  // ── Repeat-order guard ───────────────────────────────────────────────────
-  // Only when this click would CREATE a new bill. Re-sending an existing tab
-  // (dirty / dispatched) is an update, not a duplicate.
   const guardSettle = posStore.getSettleData(currentTable);
   const guardIsNewBill = !posStore.state.editingOrderId && !(cartStatus === 'dirty' && guardSettle?.orderId);
   if (guardIsNewBill) {
@@ -4197,7 +4082,6 @@ async function submitOrder(el) {
     orderBtn.textContent = 'Processing...';
   }
 
-  // Get existing orderId for dirty tabs to avoid duplicating orders on update
   const settleData = posStore.getSettleData(currentTable);
   const existingOrderId = settleData?.orderId;
   const targetOrderId = posStore.state.editingOrderId || ((cartStatus === 'dirty' && existingOrderId) ? existingOrderId : generateShortId());
@@ -4287,28 +4171,10 @@ async function submitOrder(el) {
     }))
   };
 
-  // ─── Kitchen Print Dispatch ───────────────────────────────────────────────
-  //
-  // Walk-in only: dispatches EXCLUSIVE items immediately on "Checkout" so the
-  // kitchen gets its ticket before the payment modal opens. Normal items never
-  // need a KOT for walk-ins (they have no KDS entity). Dine-in orders have their
-  // sub-tickets generated by the backend inside CreateOrder — this function is
-  // intentionally NOT called for dine-in (see guard at the call site).
-  //
-  // Printer-failure logic:
-  //  1. If the exclusive printer is already flagged offline (from a previous
-  //     failure), always show the reroute modal so the manager can confirm before
-  //     every KOT (option a: "always prompt until manager resets").
-  //  2. On a fresh dispatch, if no exclusive printer is mapped → show modal.
-  //  3. If the API call returns PRINTER_UNREACHABLE (500) → show modal AND set
-  //     the offline flag so future orders are also prompted.
-  //
   const triggerKitchenPrint = async (cart, orderId, orderNumber) => {
     // Only care about items not yet dispatched to kitchen
     const unprintedItems = cart.filter(i => i.kitchen_status === 'PENDING_PRINT' || !i.kitchen_status);
 
-    // Only EXCLUSIVE items need a KOT for walk-in orders
-    // Use toUpperCase() comparison so casing differences never silently break this
     const exclusiveItems = unprintedItems.filter(
       i => ((i.item?.productGroup || i.item?.product_group || i.product_group) || '').toUpperCase() === 'EXCLUSIVE' || ((i.item?.productGroup || i.item?.product_group || i.product_group) || '').toUpperCase() === 'STANDARD'
     );
@@ -4327,16 +4193,10 @@ async function submitOrder(el) {
     // Check offline session flag (from a previous failure this session)
     const offlineState = settingsStore.getExclusivePrinterOffline();
 
-    // Determine if we need the reroute modal before even trying the API:
-    //  - Printer was already flagged offline this session
-    //  - No exclusive printer is mapped for this workspace
     const hw = settingsStore.getHardware();
     const mappings = hw.exclusivePrinters || {};
     const hasExclusiveMapping = (mappings[activeWs] || []).length > 0;
 
-    // Auto-reset the offline flag if an exclusive printer is now properly assigned.
-    // This prevents a stale offline flag from permanently blocking auto-dispatch
-    // after the printer is reconnected or reconfigured.
     if (hasExclusiveMapping && offlineState.offline) {
       const mappedIds = mappings[activeWs] || [];
       const dbPrinters = settingsStore._dbPrinters || [];
@@ -4370,7 +4230,6 @@ async function submitOrder(el) {
       }
     };
 
-    // Helper: show the unified reroute modal, resolve with chosen printer ID or null
     const showRerouteModal = (cause) => new Promise((resolve) => {
       console.log("showRerouteModal V3 loaded");
 
@@ -4460,7 +4319,6 @@ async function submitOrder(el) {
       } catch (err) {
         console.error('[POS] Kitchen print API error:', err);
         const msg = (err && err.message) || '';
-        // Backend returns 500 with message containing 'PRINTER_UNREACHABLE' or 'exclusive printer failed'
         if (/printer_unreachable|exclusive printer failed|printer.*fail|unreachable/i.test(msg)) {
           printerUnreachable = true;
         } else {
@@ -4492,7 +4350,6 @@ async function submitOrder(el) {
         }
       }
 
-      // Mark items as printed in local cart state without triggering dirty delta tracking
       exclusiveItems.forEach(c => { c.kitchen_status = 'PRINTED'; });
       if (typeof posStore !== 'undefined') {
         posStore._save(posStore.state, true);
@@ -4510,7 +4367,6 @@ async function submitOrder(el) {
       }
       return await doDispatch(null);
     } else {
-      // Exclusive printer is configured and believed online — try direct dispatch
       return await doDispatch(null);
     }
   };
@@ -4530,8 +4386,6 @@ async function submitOrder(el) {
     const dbPrinters = settingsStore._dbPrinters || [];
     const hasGrillMapping = dbPrinters.some(p => p.workspace_id === activeWs && p.role === 'GRILL' && p.enabled !== false);
 
-    // Auto-reset the offline flag if a grill printer is now properly assigned in DB.
-    // This prevents a stale offline flag from permanently blocking auto-dispatch.
     if (hasGrillMapping && offlineState.offline) {
       settingsStore.setGrillPrinterOffline(false, null);
       offlineState.offline = false;
@@ -4663,7 +4517,6 @@ async function submitOrder(el) {
     }
   };
 
-  // Wire the retry-connection button for any pre-rendered banner (if page was not re-rendered)
   (() => {
     const retryBtn = el.querySelector('#btn-retry-exclusive-printer');
     if (retryBtn) {
@@ -4713,8 +4566,6 @@ async function submitOrder(el) {
       } catch (err) {
         console.error("Order creation failed", err);
         const message = (err && err.message) ? err.message : '';
-        // A stock conflict (409) means another terminal just took the last unit — refresh
-        // inventory so the sold-out item greys out, then explain why the order was blocked.
         if (/insufficient|sold out|out of stock|stock/i.test(message)) {
           showToast(message, 'error');
           inventoryStore.syncWithBackend().catch(() => { });
@@ -4765,13 +4616,10 @@ async function submitOrder(el) {
         }
       }
 
-      // Lock the POS session to this specific order ID to prevent duplicates on subsequent updates
       if (typeof posStore !== 'undefined') {
         posStore.state.editingOrderId = finalOrderId;
       }
 
-      // Remember this bill so an identical cart rung up moments later is
-      // questioned instead of silently charged twice.
       if (isBrandNewOrder) {
         rememberRecentOrder({
           orderId: finalOrderId,
@@ -4782,8 +4630,6 @@ async function submitOrder(el) {
         });
       }
 
-      // Offline fallback: Only deplete unprinted items if the tab was dirty to avoid double-deducting inventory.
-      // In online mode, the backend atomically deducts SQLite stock and broadcasts INVENTORY_UPDATED to all clients.
       if (String(finalOrderId).startsWith('offline_')) {
         const itemsToDeplete = cartStatus === 'dirty'
           ? cart.filter(i => i.kitchen_status === 'PENDING_PRINT' || !i.kitchen_status)
@@ -4794,8 +4640,6 @@ async function submitOrder(el) {
         }
       }
 
-      // ── Walk-In / Delivery Stage 1: Checkout (cartStatus === 'new') ──────────────────
-      // Fire exclusive KOT asynchronously in background so checkout modal opens INSTANTLY
       if (isDirectCheckout && (cartStatus === 'new' || cartStatus === 'dirty')) {
         console.log('[POS] Walk-in / Delivery Stage 1 — firing KOT in background. isDirectCheckout:', isDirectCheckout, 'orderId:', finalOrderId);
 
@@ -4873,9 +4717,6 @@ async function submitOrder(el) {
         pStaffRole = walkInSettle?.serverRole || currentServer.role;
       }
 
-      // Delivery fees are chosen at the counter, so the payment modal is also the
-      // place to enter them. Recalculation needs the live cart, discount and tax
-      // settings, so it is done here and handed to the modal.
       const checkoutExtraChargePresets = (() => {
         try {
           if (typeof settingsStore.getQuickAddChargePresets === 'function') {
@@ -4924,7 +4765,6 @@ async function submitOrder(el) {
         extraChargesTotal,
         extraChargesBreakdown: totals.extraChargesBreakdown || [],
         total,
-        // Allow quick-adding or adjusting extra/delivery charges directly inside the payment modal
         extraChargesEditable: isDelivery || checkoutExtraChargePresets.length > 0 || extraCharges.length > 0,
         extraChargePresets: checkoutExtraChargePresets,
         onExtraChargesChange: applyCheckoutCharges,
@@ -4932,8 +4772,6 @@ async function submitOrder(el) {
           const next = applyCheckoutCharges(newCharges);
           // Offline orders settle locally and are queued separately.
           if (!pOrderId || String(pOrderId).startsWith('offline_')) return;
-          // A fresh idempotency key: reusing the create call's key would make the
-          // server replay the cached create response and silently drop the charges.
           const { idempotency_key: _ignoredKey, ...baseReq } = req;
           await updateOrderItems(pOrderId, {
             ...baseReq,
@@ -5033,8 +4871,6 @@ async function submitOrder(el) {
         orderBtn.textContent = 'Place Order & Pay';
       }
     } else {
-      // Dine-in: Save as open tab (new or dirty)
-      // 1) Backend automatically prints kitchen tickets for new items synchronously
 
       // 2) Save tab state and update floor plan
       const ctx = posStore.getTableContext();
@@ -5064,7 +4900,6 @@ async function submitOrder(el) {
 
       ws.send({ type: 'CFD_CART_UPDATE', payload: { tableId: currentTable, orderNumber: toDisplayOrderNo(finalOrderId), items: cart } });
 
-      // 3) Immediately trigger KOT in background for any unprinted exclusive items
       const unprintedKOTs = cart.filter(
         i => (i.kitchen_status === 'PENDING_PRINT' || !i.kitchen_status) &&
           (((i.item?.productGroup || i.item?.product_group || i.product_group) || '').toUpperCase() === 'EXCLUSIVE' ||

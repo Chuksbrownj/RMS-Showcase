@@ -52,7 +52,6 @@ func TestGetConversations_CountsOnlyConfirmedOrDeliveredSuccessfulOrders(t *test
 		}
 	}
 
-	// 1. Cancelled order (even if a stale non-cancelled status was in ai_conversation_orders)
 	seedOrder("FZXUFV", "DELIVERY", "CANCELLED", 2100, 600)
 	if _, e := db.RawDB().Exec(`UPDATE ai_conversation_orders SET status = 'PENDING' WHERE order_id = 'FZXUFV'`); e != nil {
 		t.Fatalf("update FZXUFV: %v", e)
@@ -61,7 +60,6 @@ func TestGetConversations_CountsOnlyConfirmedOrDeliveredSuccessfulOrders(t *test
 	// 2. Customer stalled before paying (AI_STAGED)
 	seedOrder("VSY5LH", "DELIVERY", "AI_STAGED", 10000, 500)
 
-	// 3. Unpaid PENDING WhatsApp order with 0 transactions (didn't go through / never confirmed)
 	seedOrder("STALL1", "WALK_IN", "PENDING", 3500, 400)
 
 	// 4. Paid then fully refunded order -> must NOT count
@@ -83,7 +81,6 @@ func TestGetConversations_CountsOnlyConfirmedOrDeliveredSuccessfulOrders(t *test
 		t.Fatalf("record ref_tx_rfnd: %v", e)
 	}
 
-	// 5. Successful Delivery order with confirmed payment (awaiting dispatch/delivery)
 	seedOrder("PAIDD1", "DELIVERY", "PENDING", 6500, 200)
 	if e := db.RecordTransaction(&models.Transaction{
 		ID: "tx_paidd1", OrderID: "PAIDD1", WorkspaceID: "WHATSAPP", Timestamp: now - 200,

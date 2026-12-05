@@ -16,14 +16,9 @@ import (
 )
 
 // maxServedMediaBytes is a sanity ceiling on what the static route will stream.
-// Real uploads are capped much lower by internal/cfdmedia; this only exists so a
-// stray oversized file in the media folder cannot be pulled through in one go.
 const maxServedMediaBytes = 512 << 20
 
 // contentTypes maps the media extensions this package accepts to their MIME
-// type. It is written out rather than taken from mime.TypeByExtension because
-// the OS mime database varies by machine, and a CFD that renders a blank slide
-// because this PC has no registry entry for .ogv is not acceptable.
 var contentTypes = map[string]string{
 	".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
 	".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp",
@@ -37,26 +32,6 @@ var contentTypes = map[string]string{
 }
 
 // mediaStatic serves the CFD's uploaded pictures and clips from disk.
-//
-// It is mounted outside the /api group and before the embedded-FS handler so
-// the customer-facing display — which runs without a login — can play them. The
-// whole reason these live on disk is that the display must keep working with no
-// internet connection; gating them behind auth would mean a blank screen the
-// moment the kiosk browser cannot reach the POS login.
-//
-// This is hand-rolled rather than using Fiber's filesystem middleware because
-// that one ignores Range: it answers every request with 200 and the whole body.
-// Browsers rely on 206 + Content-Range to seek within a <video>, and without it
-// playback of a promo clip starts only once the entire file has been read off
-// disk — which on a busy Friday looks like a frozen screen to a customer.
-//
-// Only known media extensions are served, so nothing else that happens to land
-// in this directory (a stray config, a half-written file) can be fetched.
-//
-// mountPrefix is the URL prefix this handler is mounted at. The path is taken
-// from c.Path() rather than c.Params("*"): Fiber does not populate the "*"
-// param for prefix-matched Use routes, and a handler that silently resolves to
-// an empty filename 404s every upload.
 func mediaStatic(root, mountPrefix string) fiber.Handler {
 	mountPrefix = strings.TrimSuffix(mountPrefix, "/")
 
@@ -64,9 +39,6 @@ func mediaStatic(root, mountPrefix string) fiber.Handler {
 		rel := strings.TrimPrefix(c.Path(), mountPrefix)
 		rel = strings.Trim(rel, "/")
 
-		// Clean before joining so "../" cannot climb out of root. The workspace
-		// segment is kept — dropping it would serve every workspace's media from
-		// a flat directory.
 		clean := filepath.Clean(filepath.FromSlash(rel))
 		if clean == "." || clean == string(filepath.Separator) || filepath.IsAbs(clean) ||
 			clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
@@ -82,7 +54,6 @@ func mediaStatic(root, mountPrefix string) fiber.Handler {
 		full := filepath.Join(root, clean)
 		info, err := os.Stat(full)
 		if err != nil || info.IsDir() {
-			// Check fallback candidate paths so media works whether binary runs from root, bin, or packaged install
 			found := false
 			var candidates []string
 			if wd, err := os.Getwd(); err == nil {
@@ -112,17 +83,11 @@ func mediaStatic(root, mountPrefix string) fiber.Handler {
 		}
 
 		size := info.Size()
-		// Nothing legitimately in this directory is anywhere near this big —
-		// uploads are capped far lower. A larger file means something else put
-		// it here, and streaming it would be a way to pull the whole disk
-		// through one request.
 		if size > maxServedMediaBytes {
 			return c.SendStatus(fiber.StatusRequestEntityTooLarge)
 		}
 
 		c.Set(fiber.HeaderContentType, contentType)
-		// Stored names carry a timestamp and random suffix and are never reused,
-		// so the bytes behind a given name cannot change.
 		c.Set(fiber.HeaderCacheControl, "public, max-age=3600")
 		c.Set("Accept-Ranges", "bytes")
 
@@ -136,9 +101,6 @@ func mediaStatic(root, mountPrefix string) fiber.Handler {
 				c.Status(fiber.StatusOK)
 			}
 			c.Set(fiber.HeaderContentLength, strconv.FormatInt(size, 10))
-			// Deliberately not SendStatus: that writes the status text as the
-			// body and overwrites Content-Length with len("OK"), which would
-			// tell the browser the clip is two bytes long.
 			return nil
 		}
 
@@ -147,9 +109,6 @@ func mediaStatic(root, mountPrefix string) fiber.Handler {
 			c.Set(fiber.HeaderContentRange, fmt.Sprintf("bytes %d-%d/%d", start, end, size))
 			length := end - start + 1
 			c.Set(fiber.HeaderContentLength, strconv.FormatInt(length, 10))
-			// SectionReader bounds the read without copying the file into memory,
-			// which matters: a 56 MB clip must not become 56 MB of RSS per
-			// playback.
 			f := mustOpen(full)
 			c.Context().SetBodyStream(sectionReadCloser{
 				Reader: io.NewSectionReader(f, start, length),
@@ -158,24 +117,14 @@ func mediaStatic(root, mountPrefix string) fiber.Handler {
 			return nil
 		}
 
-		// The status has to be written explicitly. Nothing else on this path
-		// sets one, and a body stream does not imply 200.
 		c.Status(fiber.StatusOK)
 		c.Set(fiber.HeaderContentLength, strconv.FormatInt(size, 10))
-		// *os.File satisfies io.Closer, so fasthttp releases the handle when the
-		// response body is done with it.
 		c.Context().SetBodyStream(mustOpen(full), int(size))
 		return nil
 	}
 }
 
 // sectionReadCloser exposes a byte range of a file and still closes the handle
-// when the response is finished with it.
-//
-// Wrapping in io.SectionReader alone is not enough: SectionReader does not
-// implement io.Closer, so fasthttp cannot close the underlying file, and on
-// Windows the clip stays locked — the operator cannot replace or delete it, and
-// every carousel pass leaks another handle.
 type sectionReadCloser struct {
 	io.Reader
 	f *os.File
@@ -184,8 +133,6 @@ type sectionReadCloser struct {
 func (s sectionReadCloser) Close() error { return s.f.Close() }
 
 // mustOpen opens a file for streaming. The caller has already stat'd it, so a
-// failure here is vanishingly unlikely; returning nil would panic, so a closed
-// reader is substituted to degrade into an empty response instead.
 func mustOpen(path string) *os.File {
 	f, err := os.Open(path)
 	if err != nil {
@@ -195,9 +142,6 @@ func mustOpen(path string) *os.File {
 }
 
 // parseRange understands the single-range form browsers send for media
-// ("bytes=100-199", "bytes=100-", "bytes=-200"). Multi-range requests and
-// anything malformed are reported as not-ranged, which makes the caller serve
-// the whole file — a correct, if heavier, response.
 func parseRange(header string, size int64) (start, end int64, ok bool) {
 	if header == "" || size == 0 {
 		return 0, 0, false
@@ -245,19 +189,11 @@ func parseRange(header string, size int64) (start, end int64, ok bool) {
 }
 
 // CFDMediaHandler serves the Customer Facing Display's picture and video
-// library.
-//
-// Everything it accepts is stored on the machine that owns the display, so the
-// carousel never depends on an external image host being reachable. That is the
-// whole point: a promo link that resolves to nothing leaves a blank screen in
-// front of guests.
 type CFDMediaHandler struct{}
 
 func NewCFDMediaHandler() *CFDMediaHandler { return &CFDMediaHandler{} }
 
 // mediaWorkspace picks the workspace folder for a request, preferring the
-// authenticated caller's workspace and falling back to whatever the body or
-// query carries so the CFD (which runs unauthenticated) can still upload.
 func mediaWorkspace(c *fiber.Ctx) string {
 	if ws, ok := c.Locals("workspace_id").(string); ok && ws != "" {
 		return ws
@@ -272,9 +208,6 @@ func mediaWorkspace(c *fiber.Ctx) string {
 }
 
 // Upload stores one or more files picked from the operator's machine.
-//
-// Accepts multipart/form-data under "files" (several at once, which is what a
-// drag-and-drop of a folder-ish selection produces) and a single "file".
 func (h *CFDMediaHandler) Upload(c *fiber.Ctx) error {
 	workspace := mediaWorkspace(c)
 
@@ -337,7 +270,6 @@ func (h *CFDMediaHandler) Upload(c *fiber.Ctx) error {
 }
 
 // List returns the assets already uploaded for this workspace so the settings
-// screen can offer "pick an existing file" instead of forcing a re-upload.
 func (h *CFDMediaHandler) List(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{
 		"files":      cfdmedia.List(mediaWorkspace(c)),
@@ -346,9 +278,6 @@ func (h *CFDMediaHandler) List(c *fiber.Ctx) error {
 }
 
 // Delete removes an uploaded file.
-//
-// The CFD settings entry that points at it is the frontend's job to drop —
-// this endpoint only owns the bytes on disk.
 func (h *CFDMediaHandler) Delete(c *fiber.Ctx) error {
 	name := c.Params("name")
 	if strings.TrimSpace(name) == "" {

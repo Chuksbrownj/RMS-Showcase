@@ -1,17 +1,6 @@
-/**
- * notificationRouter.js
- * Centralized routing logic for deep-linking actionable notifications.
- *
- * Uses window.navigate (exposed by main.js from router.js) instead of the
- * non-existent window.showView. Falls back gracefully if navigate is not yet
- * available (shouldn't happen after boot, but safe).
- */
+// notificationRouter.js
 
 window.NotificationRouter = {
-  /**
-   * Navigate to the correct screen based on the notification's actionContext / type.
-   * @param {Object} notif - The notification object from the store.
-   */
   route: function (notif) {
     if (!notif) return;
     console.log('[NotificationRouter] Routing:', notif.actionContext, notif);
@@ -71,11 +60,6 @@ window.NotificationRouter = {
     }
   },
 
-  /**
-   * Navigate to a named route using the router's navigate() function.
-   * window.navigate is set by main.js after import.
-   * @param {string} route - A route name like 'kds', 'inventory', 'transactions', etc.
-   */
   _go: function (route) {
     if (typeof window.navigate === 'function') {
       window.navigate(route);

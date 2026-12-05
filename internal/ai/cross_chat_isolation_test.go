@@ -42,7 +42,6 @@ func TestConcurrentChuksAndRoyOrderResolutionByCluesAndAmbiguity(t *testing.T) {
 		t.Errorf("suya order resolved to %q, want Roy (%s)", got, royPhone)
 	}
 
-	// Ambiguous concurrent chats with no distinctive clues must refuse to guess.
 	_, dbAmbig := newHandoverTestApp(t)
 	seedIncoming(t, dbAmbig, chuksPhone, now-2, "yes go ahead")
 	seedIncoming(t, dbAmbig, royPhone, now-1, "yes please")
@@ -68,7 +67,6 @@ func TestCrossChatOrderGuardsRejectStrayOperations(t *testing.T) {
 	app.Post("/ai/conversations/:phone/resend-bill", h.ResendStagedBill)
 	app.Post("/ai/conversations/:phone/reject-payment", h.RejectStagedOrderPayment)
 
-	// Wire Chuks as canonical owner via ai_conversations and ai_conversation_orders, and remove seeded stagedTestPhone.
 	_, _ = db.RawDB().Exec(`DELETE FROM ai_conversations WHERE phone = ?`, stagedTestPhone)
 	_, _ = db.RawDB().Exec(`
 		INSERT INTO ai_conversations
@@ -96,7 +94,6 @@ func TestCrossChatOrderGuardsRejectStrayOperations(t *testing.T) {
 		t.Fatalf("IsOrderOwnedByAnotherPhone(ORDCHK, Roy) = (%v, %q), want (true, %s)", ownedByOther, owner, chuksPhone)
 	}
 
-	// Outgoing message to Roy that accidentally mentions #ORDCHK must NOT reassign link to Roy.
 	resp := postStagedJSON(t, app, "/ai/outgoing",
 		`{"to":"`+royPhone+`","text":"Checking update for #ORDCHK","source":"ai"}`)
 	if resp.StatusCode != 200 {
@@ -108,7 +105,6 @@ func TestCrossChatOrderGuardsRejectStrayOperations(t *testing.T) {
 		t.Errorf("Roy linked to ORDCHK via outgoing text (%d rows), want 0", linkCountRoy)
 	}
 
-	// Even if Roy's staged_order_id row were accidentally poisoned to ORDCHK, endpoints + GetConversations must block cross-chat leak.
 	_, _ = db.RawDB().Exec(`UPDATE ai_conversations SET staged_order_id = 'ORDCHK', order_stage = 'AWAITING_PAYMENT' WHERE phone = ?`, royPhone)
 
 	convs := listConversations(t, app)
@@ -121,7 +117,6 @@ func TestCrossChatOrderGuardsRejectStrayOperations(t *testing.T) {
 		}
 	}
 
-	// Re-poison Roy's row and test explicit order_id targeting across every action endpoint.
 	_, _ = db.RawDB().Exec(`UPDATE ai_conversations SET staged_order_id = 'ORDCHK', order_stage = 'AWAITING_PAYMENT' WHERE phone = ?`, royPhone)
 	actions := []struct {
 		path string
@@ -150,13 +145,11 @@ func TestCrossChatOrderGuardsRejectStrayOperations(t *testing.T) {
 	if strings.Contains(ctx, "Current Order Status") || strings.Contains(ctx, "5,000") {
 		t.Errorf("Roy's AI context leaked Chuks's order ORDCHK:\n%s", ctx)
 	}
-	// Even if Roy's message literally mentions #ORDCHK, lookup must refuse because it belongs to Chuks.
 	ctxMention := h.buildLiveAIContextWithScreenshot(royPhone, "m_roy2", "Status of #ORDCHK?", nil, "", 0)
 	if strings.Contains(ctxMention, "Current Order Status") || strings.Contains(ctxMention, "5,000") {
 		t.Errorf("Roy's AI context leaked Chuks's ORDCHK details when mentioned:\n%s", ctxMention)
 	}
 
-	// Confirming payment on Chuks's chat succeeds, messages Chuks only, and clears any stray staged_order_id on Roy.
 	confirmResp := postStagedJSON(t, app, "/ai/conversations/"+chuksPhone+"/confirm-payment",
 		`{"order_id":"ORDCHK","payment_method":"Transfer"}`)
 	if confirmResp.StatusCode != 200 {

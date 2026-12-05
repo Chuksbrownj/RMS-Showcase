@@ -1,14 +1,4 @@
-/**
- * staffStore.js — Global Staff Management & Auto-Roster Store
- * Manages employees, roles, schedule assignments, and clock-in validation.
- *
- * Exposes:
- *   - employees CRUD
- *   - roles CRUD
- *   - schedule (roster) with add/remove shift blocks
- *   - validateClockIn(pin, currentTime) → boolean
- *   - generateRoster(startDate, endDate, staffList) → schedule[]
- */
+// staffStore.js — Global Staff Management & Auto-Roster Store
 
 import { auditLogStore } from './utils/auditLogStore.js';
 import { listStaff, createStaff, updateStaff, deleteStaff, getSettings, updateSettings, getPublicStaffRoster } from './api.js';
@@ -34,21 +24,7 @@ const SEED_ROLES = [
   { id: 'role_superadmin',    name: 'SUPERADMIN',      label: 'Superadmin',  color: '#B7C4FF', hourlyWage: 25.00 },
 ];
 
-/* ── Staff Roster: no local seed ─────────────────────────────────────────── */
-/*
- * There is deliberately no SEED_EMPLOYEES list.
- *
- * The previous build shipped 12 hard-coded placeholder employees (Jenny Wilson,
- * Marco Esposito, Sam Okafor, ...) and used them as the initial value of
- * state.employees. Any client that started with an empty localStorage therefore
- * rendered those invented people in Staff Management > Directory even though
- * they do not exist in the database — most visibly on the Android APK, whose
- * WebView profile is wiped on every reinstall.
- *
- * The backend database is the single source of truth for staff. The frontend
- * starts empty and is populated by syncWithBackend() / syncPublicRoster().
- * `generateRoster()` therefore also defaults to an empty staff list.
- */
+// Staff Roster: no local seed
 
 /* ── Helpers ─────────────────────────────────────────────────────────────── */
 
@@ -83,10 +59,7 @@ function addDays(d, n) {
 
 /* ── Auto-Roster Generator ──────────────────────────────────────────────── */
 
-/**
- * Required shifts per day-of-week for each role.
- * Values = minimum staff needed during the shift.
- */
+// Required shifts per day-of-week for each role.
 const SHIFTS_REQUIRED = {
   Mon: { WAITER: 3, CHEF_BARTENDER: 2, MANAGER: 1 },
   Tue: { WAITER: 3, CHEF_BARTENDER: 2, MANAGER: 1 },
@@ -112,10 +85,7 @@ export function calculateShiftHours(start, end) {
   return Number((durationMinutes / 60).toFixed(1)) || 8;
 }
 
-/**
- * Checks whether two shift time intervals overlap.
- * Correctly accounts for shifts that cross midnight.
- */
+// Checks whether two shift time intervals overlap.
 export function timesOverlap(startA, endA, startB, endB) {
   if (!startA || !endA || !startB || !endB) return true;
   const parseMin = (t) => {
@@ -132,29 +102,15 @@ export function timesOverlap(startA, endA, startB, endB) {
   return Math.max(sA, sB) < Math.min(eA, eB);
 }
 
-/**
- * Standard shift time blocks fallback.
- */
+// Standard shift time blocks fallback.
 const SHIFT_BLOCKS = [
   { id: 'morning', label: 'Morning', start: '08:00', end: '16:00', hours: 8 },
   { id: 'afternoon', label: 'Afternoon', start: '14:00', end: '22:00', hours: 8 },
   { id: 'night', label: 'Night', start: '22:00', end: '06:00', hours: 8 },
 ];
 
-/**
- * Generates a roster for the given date range with customizable shift times and role targets.
- * Guarantees that no staff member ever receives double/overlapping shifts on the same day.
- * @param {string} startDate ISO date string (YYYY-MM-DD)
- * @param {string} endDate   ISO date string (YYYY-MM-DD)
- * @param {Array}  [staffList] Array of employee objects (or uses seed data)
- * @param {Array}  [targetRoles] Array of role names to include
- * @param {Array}  [customShiftConfigs] Configurable shift blocks [{id, label, enabled, startTime, endTime}]
- * @param {number} [targetOffDays=2] Target off-days per week (0-6)
- * @returns {Array} Array of shift objects
- */
+// Generates a roster for the given date range with customizable shift times and role targets.
 export function generateRoster(startDate, endDate, staffList = null, targetRoles = null, customShiftConfigs = null, targetOffDays = 2, targetWorkspaceId = '', maxWeeklyHours = 40) {
-  // Default to an empty list (not a hard-coded seed): the roster generator must
-  // only ever schedule real staff loaded from the backend.
   const employees = (staffList || []).filter(e => {
     if (e.status !== 'active') return false;
     if (e.workspace_id === 'GLOBAL') return false;
@@ -205,7 +161,6 @@ export function generateRoster(startDate, endDate, staffList = null, targetRoles
 
     const unassignedSlots = [];
 
-    // PASS 1: Ideal Scenario (1 shift per employee per day within normal weekly limits)
     for (const d of daysInWeek) {
       const dayName = getWeekday(d);
       const dateStr = toISODate(d);
@@ -265,14 +220,12 @@ export function generateRoster(startDate, endDate, staffList = null, targetRoles
       }
     }
 
-    // PASS 2: Coverage Override (Assign off-duty staff on overtime/off-day, but NEVER double-book or overlap)
     for (const slot of unassignedSlots) {
       const { dateStr, dayName, roleName, block } = slot;
       
       const roleEmployees = employees.filter(e => e.role === roleName);
       if (roleEmployees.length === 0) continue; // No staff of this role exists
 
-      // Prioritize staff of this role who do NOT already have a shift scheduled on this date
       const candidates = roleEmployees.filter(e => {
         // Must not already be assigned on this date
         if (dailyAssignments[dateStr].has(e.id)) return false;
@@ -282,8 +235,6 @@ export function generateRoster(startDate, endDate, staffList = null, targetRoles
       });
 
       if (candidates.length === 0) {
-        // No staff available without double-booking or working two shifts at once.
-        // Skip slot instead of creating duplicate impossible shifts.
         continue;
       }
 
@@ -377,9 +328,6 @@ const SEED_PERMISSIONS = {
 const MAX_MOVE_HISTORY = 50;
 
 // Late-arrival grace period in whole minutes. Arriving up to this many minutes
-// after a scheduled shift start is NOT recorded as lateness, so it never appears
-// in the Salary & Lateness tab and never produces a pay deduction.
-// Must stay in step with the backend's models.LatenessGraceMinutes.
 const LATENESS_GRACE_MINUTES = 10;
 
 class StaffStore {
@@ -420,11 +368,6 @@ class StaffStore {
     this._startAutoClockoutPolling();
   }
 
-  /**
-   * Clear operational runtime data for a workspace (schedule, timecards, etc.)
-   * after a wipe. Keeps employee master list, roles and permissions intact.
-   * @param {string} workspaceId - 'ALL' / '' to clear everything, or specific workspace
-   */
   clearOperationalData(workspaceId) {
     const wsUpper = workspaceId ? workspaceId.toUpperCase().trim() : 'ALL';
     const isGlobal = !wsUpper || wsUpper === 'ALL' || wsUpper === 'GLOBAL';
@@ -490,9 +433,6 @@ class StaffStore {
     console.info(`[StaffStore] Cleared operational data for workspace: ${wsUpper}`);
   }
 
-  /**
-   * Immediately resets shift sales to 0 for all clocked-in staff.
-   */
   resetAllShiftSales() {
     if (this.state.clockedInStaff && typeof this.state.clockedInStaff === 'object') {
       Object.values(this.state.clockedInStaff).forEach(entry => {
@@ -551,15 +491,10 @@ class StaffStore {
           }
         }
         
-        // Auto-clockout MUST only occur when the staff member's scheduled shift has genuinely ended
-        // AND the 20-minute grace period has passed (matching the backend attendance service).
-        // Inactivity at a terminal during an active shift must NEVER clock staff out or close their shift.
         const shouldAutoClockout = scheduledEnd ? (minsPastShiftEnd >= 20) : false;
         
         if (shouldAutoClockout) {
           if (this.isCashHandler(id)) {
-            // Only nag while a Z-Report is genuinely still owed. Once it is
-            // submitted, the only thing left is the fingerprint clock-out.
             if (this._zReportPendingProbe && !this._zReportPendingProbe()) return;
             // Toast every 3 mins for cash handlers
             if (!data._lastToastTime || (now - new Date(data._lastToastTime)) / 60000 >= 3) {
@@ -593,7 +528,6 @@ class StaffStore {
               }).catch(() => {});
             }
 
-            // 2. Broadcast across WebSocket so remote terminals log out this staff member
             try {
               ws.send({
                 type: 'FORCE_LOGOUT',
@@ -621,7 +555,6 @@ class StaffStore {
               }
             }
 
-            // 4. If current device is logged in as this staff member, kick out immediately to login screen!
             const currentUser = getCurrentUser();
             const currentId = currentUser?.id || currentUser?.sub || currentUser?.user_id;
             if (currentId === id) {
@@ -661,16 +594,6 @@ class StaffStore {
           if (e.pin) currentPins[e.id] = e.pin;
         });
 
-        // The public roster endpoint is intentionally narrow (id, name, role,
-        // status, avatar) so it can be served without authentication. It does
-        // NOT carry workspace_id. Replacing the employee list with it wholesale
-        // therefore wiped every workspace assignment and made the Directory fall
-        // back to "GLOBAL" on the next refresh.
-        //
-        // Merge instead: start from the record we already know about, then overlay
-        // only the fields the server actually sent. Local fields the narrow
-        // endpoint omits (workspace_id, payType, hourlyWage, contact details,
-        // fingerprint_template, ...) survive the round trip.
         this.state.employees = data.staff.map(remote => {
           const known = existingById.get(remote.id) || {};
           const merged = { ...known, ...remote };
@@ -725,9 +648,6 @@ class StaffStore {
       let updated = false;
 
       if (staffList && Array.isArray(staffList.staff) && staffList.staff.length > 0) {
-        // The backend is the source of truth for the staff roster. Merge over the
-        // local records so that a server row that omits workspace_id (or carries
-        // it as NULL) does not silently blank a workspace that is already stored.
         const existingById = new Map(
           (this.state.employees || []).filter(e => e && e.id).map(e => [e.id, e])
         );
@@ -954,9 +874,6 @@ class StaffStore {
 
   _load() {
     const initial = {
-      // Start empty — the backend roster replaces this on the first sync. Any
-      // cached copy that survived a reload wins below and is refreshed from the
-      // server by syncWithBackend().
       employees: [],
       roles: JSON.parse(JSON.stringify(SEED_ROLES)),
       schedule: [],
@@ -1071,7 +988,6 @@ class StaffStore {
     return this.state;
   }
 
-  /* ── Employees ────────────────────────────────────────────────────────── */
 
   getEmployees() {
     return [...this.state.employees];
@@ -1085,12 +1001,6 @@ class StaffStore {
     return this.state.employees.find(e => e.id === id) || null;
   }
 
-  /**
-   * True when the staff member was marked Cash Handler / Z-Report Manager in the
-   * Staff Directory AND that designation applies to the given workspace
-   * (defaults to the active one). A Restaurant cash handler is not a cash handler
-   * in Bar & Grill; staff with no workspace or 'GLOBAL' apply everywhere.
-   */
   isCashHandler(id, workspaceId = getWorkspaceId()) {
     const emp = this.getEmployeeById(id);
     if (!emp?.is_cash_manager) return false;
@@ -1123,11 +1033,6 @@ class StaffStore {
       avatar: null,
     };
     
-    // Attempt backend sync.
-    // The server is the authority on staff rules (a PIN already owned by
-    // another staff member is refused), so a rejection must undo the local
-    // record and tell the manager why — otherwise the roster would show a
-    // staff member the database never accepted.
     createStaff(emp).then(res => {
       emp.id = res.id;
       this._notify();
@@ -1153,14 +1058,6 @@ class StaffStore {
     return emp;
   }
 
-  /**
-   * Optimistically applies an edit, then persists it to the backend.
-   *
-   * workspace_id is always included in the request — including when it is being
-   * cleared to "Global" (empty string). Go models it as *string precisely so an
-   * explicit empty value is distinguishable from "field omitted"; omitting it
-   * would make the assignment impossible to clear.
-   */
   updateEmployee(id, updates) {
     const idx = this.state.employees.findIndex(e => e.id === id);
     if (idx === -1) return null;
@@ -1170,17 +1067,11 @@ class StaffStore {
 
     const payload = { ...updates };
     if (payload.workspace_id === undefined || payload.workspace_id === null) {
-      // Preserve whatever the record currently holds so the column is never
-      // dropped from the payload.
       payload.workspace_id = this.state.employees[idx].workspace_id || '';
     }
 
     updateStaff(id, payload).catch(e => {
       console.warn('Failed to update staff to backend:', e);
-      // Surface the server's reason (e.g. "Password unavailable: ... already
-      // uses this password") instead of a generic failure, then roll the
-      // optimistic local change back so the UI cannot claim a value the DB
-      // does not hold.
       showToast(e?.message || `Could not save changes for ${oldEmp.name}. Reverting.`, 'error');
       const back = this.state.employees.findIndex(e => e.id === id);
       if (back !== -1) {
@@ -1235,7 +1126,6 @@ class StaffStore {
     return this.updateEmployee(id, { status: nextStatus });
   }
 
-  /* ── Roles ────────────────────────────────────────────────────────────── */
 
   getRoles() {
     return [...this.state.roles];
@@ -1277,7 +1167,6 @@ class StaffStore {
     this._notify();
   }
 
-  /* ── Schedule / Roster ────────────────────────────────────────────────── */
 
   _getScheduleArray(workspaceId = null) {
     const ws = workspaceId !== null ? workspaceId : (getWorkspaceId() || '');
@@ -1299,9 +1188,6 @@ class StaffStore {
     return flat;
   }
 
-  /**
-   * Cleans any duplicate shifts with identical employeeId, date, and start/end time.
-   */
   deduplicateSchedule() {
     const seen = new Set();
     const clean = [];
@@ -1435,7 +1321,6 @@ class StaffStore {
         this._save();
       }
 
-      // 2. Broadcast FORCE_LOGOUT and USER_CLOCKED_OUT across WebSocket to kick remote sessions
       try {
         ws.send({
           type: 'FORCE_LOGOUT',
@@ -1463,7 +1348,6 @@ class StaffStore {
         }).catch(() => {});
       }
 
-      // 4. If current device is logged in as this staff member, kick out immediately
       const currentUser = getCurrentUser();
       const currentId = currentUser?.id || currentUser?.sub || currentUser?.user_id;
       if (currentId === empId) {
@@ -1479,9 +1363,6 @@ class StaffStore {
     }
   }
 
-  /**
-   * Update shift properties (e.g. times, staff, role, shiftBlock).
-   */
   updateShift(shiftId, updates) {
     let shift = null;
     let wsArray = null;
@@ -1543,9 +1424,6 @@ class StaffStore {
     return shift;
   }
 
-  /**
-   * Cycle a shift between standard shift blocks (Morning -> Afternoon -> Night).
-   */
   cycleShift(shiftId, availableBlocks = DEFAULT_SHIFT_CONFIGS) {
     let shift = null;
     if (this.state.rostersByWorkspace) {
@@ -1572,7 +1450,6 @@ class StaffStore {
     return shift;
   }
 
-  /* ── Roster Publishing Workflow ────────────────────────────────────────── */
 
   publishRoster({ managerId, managerName, workspaceId } = {}) {
     if (!this.state.publishMetaByWorkspace) this.state.publishMetaByWorkspace = {};
@@ -1676,11 +1553,6 @@ class StaffStore {
     };
   }
 
-  /**
-   * Move a shift to a new date.
-   * Checks for double-booking: same employee, same shift block on target date.
-   * @returns {{ success: boolean, reason?: string }}
-   */
   moveShift(shiftId, newDate) {
     let shift = null;
     let wsArray = null;
@@ -1755,10 +1627,6 @@ class StaffStore {
     return { success: true };
   }
 
-  /**
-   * Undo the last moveShift() call.
-   * @returns {{ success: boolean, reason?: string, move?: object }}
-   */
   undoMove() {
     if (this._moveHistory.length === 0) {
       return { success: false, reason: 'No moves to undo.' };
@@ -1827,9 +1695,6 @@ class StaffStore {
     return { success: true, move };
   }
 
-  /**
-   * Check if there are any moves to undo.
-   */
   hasUndoHistory() {
     return this._moveHistory.length > 0;
   }
@@ -1849,9 +1714,6 @@ class StaffStore {
     return shift;
   }
 
-  /**
-   * Replace the entire schedule with a newly generated one.
-   */
   setSchedule(newSchedule, workspaceId = null) {
     const ws = workspaceId !== null ? workspaceId : (getWorkspaceId() || '');
     if (!this.state.rostersByWorkspace) this.state.rostersByWorkspace = {};
@@ -1882,33 +1744,15 @@ class StaffStore {
     this._notify();
   }
 
-  /* ── Clock-In & Shift Lifecycle ────────────────────────────────────────── */
 
-  /**
-   * Validates whether an employee can clock in right now using their 4-digit PIN.
-   *
-   * @param {string} pin
-   * @param {string|Date} currentTime
-   * @returns {{ allowed: boolean, reason: string, employee?: object, shift?: object }}
-   */
   validateClockIn(pin, currentTime = getVenueDate()) {
     const employee = this.getEmployeeByPin(pin);
     if (!employee) {
-      // PIN not found in local store — never resolve a name locally.
-      // Let the backend authenticate (local store may be stale after a
-      // PIN change on another device). The backend is the source of truth.
       return { allowed: true, employee: null, requiresBackendAuth: true, shift: null };
     }
     return this.validateClockInByEmployeeId(employee.id, currentTime);
   }
 
-  /**
-   * Validates whether an employee can clock in right now (by employee ID, e.g. from fingerprint scan).
-   *
-   * @param {string} employeeId  The employee ID
-   * @param {string|Date} currentTime Current time
-   * @returns {{ allowed: boolean, reason: string, employee?: object, shift?: object }}
-   */
   validateClockInByEmployeeId(employeeId, currentTime = new Date()) {
     const employee = this.getEmployeeById(employeeId) || (employeeId === 'emp_004' ? {
       id: 'emp_004',
@@ -1926,7 +1770,6 @@ class StaffStore {
       return { allowed: false, reason: `${employee.name}'s account is inactive.`, employee };
     }
 
-    // Superadmin and Administrator bypass — always allowed to log in and clock in whether they have a shift scheduled or not
     const roleUpper = String(employee.role || '').toUpperCase();
     const isSuperAdmin = roleUpper === 'SUPERADMIN' ||
       roleUpper === 'ADMIN' ||
@@ -1989,9 +1832,6 @@ class StaffStore {
       }
 
       if (now >= graceStart && now <= shiftEnd) {
-        // Lateness is whole minutes (floored) and only counts once it is BEYOND
-        // the grace period — mirroring the backend's LatenessGraceMinutes so the
-        // number recorded here and the number the server returns always agree.
         const rawLateMins = now > shiftStart ? Math.floor((now - shiftStart) / 60000) : 0;
         const isLate = rawLateMins > staffStore.LATENESS_GRACE_MINUTES;
         const latenessMins = isLate ? rawLateMins : 0;
@@ -2021,27 +1861,6 @@ class StaffStore {
     };
   }
 
-  /**
- * Clock in an employee for their active shift.
- *
- * IMPORTANT — this is only ever a *first* clock-in for the day.
- *
- * A staff member logging in again (inactivity lock, screen wake, switching screens,
- * switching workspaces) is a SESSION RESUME, not a new shift. If an active,
- * not-yet-clocked-out shift already exists we return it untouched:
- *   - clockInTime      — preserved (never reset to the re-login time)
- *   - isLate/latenessMins — preserved (permanent for the day; never recomputed)
- *   - scheduled* context    — preserved
- * and report `isResume: true` so the caller can skip lateness UI/notifications.
- *
- * The record only becomes non-active on an explicit clockOut(), which is what makes
- * the employee eligible for a genuine new clock-in on their next shift.
- *
- * @param {string} employeeId
- * @param {string} method - 'FINGERPRINT' | 'PIN'
- * @param {object} shift - optional shift info
- * @returns {object} the active record, with { isResume, isLate, latenessMins }
- */
   clockIn(employeeId, method = 'FINGERPRINT', shift = null) {
     if (!this.state.clockedInStaff) {
       this.state.clockedInStaff = {};
@@ -2049,9 +1868,6 @@ class StaffStore {
 
     const existing = this.state.clockedInStaff[employeeId];
 
-    // ── Session resume ──────────────────────────────────────────────────
-    // An open shift for this employee already exists. Keep every field as-is; only
-    // bump lastActiveTime so inactivity timers still work.
     if (existing && !existing.clockOutTime && existing.status !== 'CLOSED') {
       existing.lastActiveTime = new Date().toISOString();
       existing.resumeCount = (existing.resumeCount || 0) + 1;
@@ -2062,12 +1878,6 @@ class StaffStore {
     // ── First clock-in of the shift ─────────────────────────────────────
     const clockInTime = new Date().toISOString();
 
-    // Lateness is normalised HERE, on the way into the record, so everything
-    // downstream (the late modal, the superadmin notification, the Salary &
-    // Lateness tab and its deductions) sees the same integer:
-    //   - whole minutes only (no floating-point drift)
-    //   - 0 while inside the grace period, so no deduction is ever applied
-    // The resume branch above is untouched, so lateness never moves mid-shift.
     const rawLateMins = shift && shift.isLate
       ? Math.floor(Number(shift.latenessMins) || 0)
       : 0;
@@ -2096,13 +1906,6 @@ class StaffStore {
     return { ...this.state.clockedInStaff[employeeId], isResume: false };
   }
 
-  /**
-   * Superadmin manual clock-in override.
-   * Clocks in an employee when biometric hardware is down or unreadable.
-   * @param {string} employeeId
-   * @param {string} reason
-   * @param {string} pin - optional 4-digit PIN when called from locked terminal
-   */
   async overrideClockIn(employeeId, reason = 'Superadmin Manual Override', pin = '') {
     if (!employeeId) throw new Error('Employee ID is required');
     const { getToken } = await import('./auth.js');
@@ -2151,13 +1954,6 @@ class StaffStore {
     return data;
   }
 
-  /**
-   * Superadmin manual clock-out override.
-   * Administratively ends a staff member's shift without requiring their presence.
-   * @param {string} employeeId
-   * @param {string} reason
-   * @param {string} pin - optional 4-digit PIN when called without active session
-   */
   async overrideClockOut(employeeId, reason = 'Superadmin Manual Override', pin = '') {
     if (!employeeId) throw new Error('Employee ID is required');
     const { getToken } = await import('./auth.js');
@@ -2196,14 +1992,6 @@ class StaffStore {
     return data;
   }
 
-  /**
-   * Clock out an active employee, ending the shift.
-   *
-   * This is the ONLY thing that makes a shift non-active. Until it runs, subsequent
-   * logins are treated as session resumes (see clockIn) and the original
-   * clock-in time / lateness stay intact.
-   * @param {string} employeeId
-   */
   clockOut(employeeId) {
     if (!this.state.clockedInStaff || !this.state.clockedInStaff[employeeId]) {
       return null;
@@ -2223,13 +2011,6 @@ class StaffStore {
     return shiftSummary;
   }
 
-  /**
-   * Check if employee is currently clocked in (i.e. has an OPEN shift).
-   *
-   * A record only stops counting as clocked in after an explicit clockOut(), which
-   * is what makes the employee eligible for a genuine new clock-in.
-   * @param {string} employeeId
-   */
   isClockedIn(employeeId) {
     const rec = this.state.clockedInStaff && this.state.clockedInStaff[employeeId];
     if (!rec) return false;
@@ -2237,37 +2018,20 @@ class StaffStore {
     return rec.status !== 'CLOSED';
   }
 
-  /**
-   * True when this employee already has an open shift — i.e. a PIN entry now is a
-   * session resume, not a first clock-in, and must not recompute lateness.
-   * @param {string} employeeId
-   */
   hasActiveShift(employeeId) {
     return this.isClockedIn(employeeId);
   }
 
-  /**
-   * Returns the late clock-in record for an employee if they are currently
-   * clocked in AND their clock-in was marked as late. Used by the late modal.
-   * @param {string} employeeId
-   * @returns {object|null} The clocked-in record with isLate=true, or null
-   */
   getLateClockInDetails(employeeId) {
     const record = this.state.clockedInStaff && this.state.clockedInStaff[employeeId];
     if (record && record.isLate) return record;
     return null;
   }
 
-  /**
-   * Get all currently clocked-in staff records.
-   */
   getClockedInStaff() {
     return Object.values(this.state.clockedInStaff || {});
   }
 
-  /**
-   * Get completed shifts.
-   */
   getCompletedShifts() {
     return this.state.completedShifts || [];
   }
@@ -2357,17 +2121,11 @@ class StaffStore {
     this._notify();
   }
 
-  /**
-   * Get salary adjustments for a period.
-   */
   getSalaryAdjustments(periodId) {
     if (!this.state.salaryAdjustments) this.state.salaryAdjustments = {};
     return this.state.salaryAdjustments[periodId] || {};
   }
 
-  /**
-   * Set manual override for salary deduction.
-   */
   setSalaryAdjustment(periodId, employeeId, amount) {
     if (!this.state.salaryAdjustments) this.state.salaryAdjustments = {};
     if (!this.state.salaryAdjustments[periodId]) this.state.salaryAdjustments[periodId] = {};
@@ -2382,10 +2140,6 @@ class StaffStore {
     this._notify();
   }
 
-  /**
-   * Get active shift sales for an employee.
-   * @param {string} employeeId
-   */
   getStaffShiftSales(employeeId) {
     if (!this.state.clockedInStaff || !this.state.clockedInStaff[employeeId]) {
       return 0;
@@ -2393,24 +2147,10 @@ class StaffStore {
     return this.state.clockedInStaff[employeeId].shiftSales || 0;
   }
 
-  /**
-   * Registers a probe the store can ask "is a Z-Report still owed?". Supplied by
-   * auditStore (which imports this store, so the dependency must point this way).
-   * @param {() => boolean} fn
-   */
   setZReportPendingProbe(fn) {
     this._zReportPendingProbe = typeof fn === 'function' ? fn : null;
   }
 
-  /**
-   * Zero the shift-sales pill after a Z-Report closes the shift.
-   *
-   * The Z-Report covers the shared drawer, so the closing cash handler AND any
-   * other clocked-in cash handlers are reset. Regular waiters keep their personal
-   * tallies. The employee's clock-in record is kept: ending attendance is done
-   * with the fingerprint scanner, never here.
-   * @param {string[]} employeeIds Extra employee ids to reset (e.g. the closer)
-   */
   resetShiftSalesForZReport(employeeIds = []) {
     const clockedIn = this.state.clockedInStaff || {};
     const targets = new Set((employeeIds || []).filter(Boolean));
@@ -2434,11 +2174,6 @@ class StaffStore {
     return changed;
   }
 
-  /**
-   * Record a sale amount under the active employee.
-   * @param {string} employeeId
-   * @param {number} amount
-   */
   recordStaffSale(employeeId, amount) {
     if (!employeeId || amount <= 0) return;
 
@@ -2446,9 +2181,6 @@ class StaffStore {
       this.state.clockedInStaff = {};
     }
 
-    // Auto-clock in only when there is genuinely no open shift. hasActiveShift()
-    // (not a bare key check) means a closed/clocked-out shift still allows a fresh
-    // clock-in, while an open one is preserved.
     if (!this.hasActiveShift(employeeId)) {
       const existingRec = this.state.clockedInStaff[employeeId];
       if (existingRec && (existingRec.clockOutTime || existingRec.status === 'CLOSED')) {
@@ -2466,11 +2198,7 @@ class StaffStore {
     this._save();
   }
 
-  /* ── Permissions ──────────────────────────────────────────────────────── */
 
-  /**
-   * Get the full rolePermissions map.
-   */
   getRolePermissions(workspaceId = null) {
     const ws = workspaceId !== null ? workspaceId : (getWorkspaceId() || '');
     let savedPerms = (this.state.permissionsByWorkspace && this.state.permissionsByWorkspace[ws]) 
@@ -2489,20 +2217,11 @@ class StaffStore {
     return merged;
   }
 
-  /**
-   * Get permissions for a specific role.
-   */
   getPermissionsForRole(roleName, workspaceId = null) {
     const perms = this.getRolePermissions(workspaceId);
     return perms[roleName] || {};
   }
 
-  /**
-   * Check if a role has a specific permission.
-   * @param {string} roleName
-   * @param {string} permissionKey
-   * @returns {boolean}
-   */
   hasPermission(roleName, permissionKey, workspaceId = null) {
     if (!roleName) return false;
     const normalizedRole = String(roleName).toUpperCase().trim();
@@ -2511,19 +2230,6 @@ class StaffStore {
     return !!(perms[normalizedRole] && perms[normalizedRole][permissionKey]);
   }
 
-  /**
-   * Per-person permission check: true when the person's ROLE has the permission
-   * (Roles & Permissions matrix) OR the superadmin granted it to this individual
-   * in the Staff Directory for the active workspace. Used e.g. to let one waiter
-   * (James) use the UJ Assistant without opening it to every waiter.
-   */
-  /**
-   * Per-person permission check:
-   * 1. Superadmin role always has all permissions (failsafe).
-   * 2. If the employee has an explicit override (true or false), that override
-   *    takes precedence over the role's default permission.
-   * 3. Otherwise, falls back to role-level permission matrix.
-   */
   hasStaffPermission(employeeId, roleName, permissionKey, workspaceId = null) {
     let resolvedId = employeeId ? String(employeeId) : '';
     if (employeeId && !roleName) {
@@ -2606,14 +2312,6 @@ class StaffStore {
     this._notify();
   }
 
-  /**
-   * Update a single permission for a role.
-   * Failsafe: refuses to modify SUPERADMIN permissions.
-   * @param {string} roleName
-   * @param {string} permissionKey
-   * @param {boolean} isGranted
-   * @returns {{ success: boolean, reason?: string }}
-   */
   updateRolePermission(roleName, permissionKey, isGranted, workspaceId = null) {
     if (roleName === 'SUPERADMIN') {
       return { success: false, reason: 'Cannot modify SUPERADMIN permissions — this is a failsafe to prevent system lockout.' };
@@ -2666,14 +2364,10 @@ class StaffStore {
     }
   }
 
-  /**
-   * Get the list of all permission keys.
-   */
   getPermissionKeys() {
     return [...PERMISSION_KEYS];
   }
 
-  /* ── Stats ────────────────────────────────────────────────────────────── */
 
   getStats() {
     const active = this.state.employees.filter(e => e.status === 'active').length;
@@ -2698,17 +2392,6 @@ class StaffStore {
     return { active, inactive, scheduledToday, totalHoursThisWeek };
   }
 
-  // NOTE: syncWithBackend() and syncPublicRoster() are defined once, earlier in
-  // this class. Previously a second copy of each was declared at the end of the
-  // class body. In JS the LAST definition wins, so those broken copies silently
-  // shadowed the working ones. They expected `listStaff()` / `getPublicStaffRoster()`
-  // to return a bare array, but both endpoints return an object envelope
-  // ({ staff: [...] }), so `Array.isArray(...)` was always false and the backend
-  // roster was NEVER applied. That left the Directory rendering stale local
-  // state (workspace reverting to GLOBAL) and, on a fresh profile, the SEED_EMPLOYEES
-  // placeholders that do not exist in the database.
-  //
-  // Never redeclare these methods here — extend the single canonical definition.
 }
 
 export const staffStore = new StaffStore();

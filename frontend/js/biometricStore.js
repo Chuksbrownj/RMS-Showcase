@@ -1,8 +1,4 @@
-/**
- * biometricStore.js — Biometric (Fingerprint) Engine & Credential Store
- * Supports WebAuthn (Touch ID, Windows Hello, Android Biometrics, FIDO2 USB)
- * and interactive touchscreen biometric sensor verification.
- */
+// biometricStore.js — Biometric (Fingerprint) Engine & Credential Store
 
 import { getSettings, updateSettings } from './api.js';
 import { isAuthenticated, getToken } from './auth.js';
@@ -149,38 +145,20 @@ class BiometricStore {
     return () => this.listeners.delete(listener);
   }
 
-  /**
-   * Check if standard WebAuthn is supported by the client browser.
-   */
   isWebAuthnSupported() {
     return typeof window !== 'undefined' && 
            window.PublicKeyCredential !== undefined &&
            typeof window.PublicKeyCredential === 'function';
   }
 
-  /**
-   * Check if an employee has enrolled biometrics.
-   * @param {string} employeeId
-   */
   isEnrolled(employeeId) {
     return !!this.credentials[employeeId];
   }
 
-  /**
-   * Get biometric enrollment metadata for an employee.
-   * @param {string} employeeId 
-   */
   getEnrollment(employeeId) {
     return this.credentials[employeeId] || null;
   }
 
-  /**
-   * Enroll a fingerprint for an employee.
-   * Calls the local backend which bridges to the ZKTeco USB scanner.
-   * @param {string} employeeId
-   * @param {string} employeeName
-   * @returns {Promise<{ success: boolean, credentialId?: string, error?: string }>}
-   */
   async enrollEmployee(employeeId, employeeName) {
     try {
       const response = await fetch(`/api/v1/biometrics/enroll/${employeeId}`, {
@@ -216,18 +194,10 @@ class BiometricStore {
     }
   }
 
-  /**
-   * Return all enrolled credentials as an array.
-   * @returns {Array} Array of credential objects
-   */
   getAllCredentials() {
     return Object.values(this.credentials);
   }
 
-  /**
-   * Remove biometric registration for an employee.
-   * @param {string} employeeId 
-   */
   removeEnrollment(employeeId) {
     if (typeof fetch === 'function' && getToken()) {
       fetch(`/api/v1/biometrics/enroll/${employeeId}`, {
@@ -245,12 +215,6 @@ class BiometricStore {
     return false;
   }
 
-  /**
-   * Authenticate / verify a fingerprint scan.
-   * Calls the local backend which bridges to the ZKTeco USB scanner.
-   * @param {string|null} expectedEmployeeId
-   * @returns {Promise<{ success: boolean, employeeId?: string, error?: string }>}
-   */
   async verifyBiometric(expectedEmployeeId = null) {
     if (expectedEmployeeId && !this.isEnrolled(expectedEmployeeId)) {
       this.playBiometricBeep(false);
@@ -290,10 +254,6 @@ class BiometricStore {
     }
   }
 
-  /**
-   * Synthesize acoustic sound feedback using Web Audio API.
-   * @param {boolean} success - true for pleasant rising chime, false for low reject buzz
-   */
   playBiometricBeep(success = true) {
     try {
       if (typeof window === 'undefined') return;

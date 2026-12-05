@@ -17,12 +17,9 @@ import (
 )
 
 // newMediaTestApp wires the CFD media routes exactly as RegisterRoutes does,
-// including the unauthenticated /media static mount the CFD display relies on.
 func newMediaTestApp(t *testing.T) *fiber.App {
 	t.Helper()
 
-	// Pin the media root so the upload handlers and the static mount share one
-	// directory, and so a test run cannot write into the real media folder.
 	root := t.TempDir()
 	cfdmedia.SetRoot(root)
 	t.Cleanup(func() { cfdmedia.SetRoot("") })
@@ -43,9 +40,6 @@ func newMediaTestApp(t *testing.T) *fiber.App {
 	api.Post("/cfd/media", h.Upload)
 	api.Delete("/cfd/media/:name", h.Delete)
 
-	// The mount prefix must match cfdmedia.Root(), which already ends in
-	// "media/cfd" — same wiring as RegisterRoutes, including explicit GET/HEAD
-	// routes rather than app.Use.
 	const mount = "/media/cfd"
 	h2 := mediaStatic(cfdmedia.Root(), mount)
 	app.Get(mount+"/*", h2)
@@ -117,9 +111,6 @@ func TestCFDMediaUploadThenServe(t *testing.T) {
 		t.Fatalf("expected one image and one video, got %v", byType)
 	}
 
-	// The stored bytes must be fetchable from the URL the handler handed back —
-	// this is exactly what the CFD does at launch, and it is served with no
-	// auth token, because the kiosk display has no login.
 	for url, want := range map[string]string{
 		byType["image"]: "PNGBYTES",
 		byType["video"]: "MP4BYTES",
@@ -144,13 +135,6 @@ func TestCFDMediaUploadThenServe(t *testing.T) {
 }
 
 // Regression: with app.Use the router keeps looking for another matching route
-// after a "use" handler returns, finds none, and raises Cannot GET — whose
-// error handler stamped 404 onto a response that already had the right headers,
-// the right bytes and no auth. The display would show nothing and the operator
-// would see a healthy upload.
-//
-// This asserts the status explicitly because the body and headers were correct
-// while the status was not: a body-bytes-only assertion passes this bug.
 func TestCFDMediaServesHTTP200(t *testing.T) {
 	app := newMediaTestApp(t)
 
@@ -180,7 +164,6 @@ func TestCFDMediaServesHTTP200(t *testing.T) {
 }
 
 // HEAD must report the size without sending the body — browsers use it to probe
-// a clip before committing to it.
 func TestCFDMediaHeadRequest(t *testing.T) {
 	app := newMediaTestApp(t)
 
@@ -250,7 +233,6 @@ func TestCFDMediaServesVideoRange(t *testing.T) {
 }
 
 // A file the display could not decode must be refused with a 422 the settings
-// screen can show verbatim.
 func TestCFDMediaRejectsUnsupportedType(t *testing.T) {
 	app := newMediaTestApp(t)
 
@@ -366,7 +348,6 @@ func TestCFDMediaListAndDelete(t *testing.T) {
 }
 
 // A traversal attempt through the delete route must not reach outside the
-// media root.
 func TestCFDMediaDeleteRejectsTraversal(t *testing.T) {
 	app := newMediaTestApp(t)
 
@@ -388,8 +369,6 @@ func TestCFDMediaDeleteRejectsTraversal(t *testing.T) {
 }
 
 // Restaurant and Bar & Grill are separate businesses on separate screens. A
-// promo uploaded in one must never surface in the other's library, and one
-// workspace must not be able to delete the other's files.
 func TestCFDMediaWorkspaceIsolation(t *testing.T) {
 	app := newMediaTestApp(t)
 

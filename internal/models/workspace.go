@@ -1,10 +1,6 @@
 package models
 
 // WorkspaceID identifies an independent business unit within the system.
-// Every order, transaction, and workspace-scoped entity belongs to exactly one workspace.
-//
-// Invariant: Originating workspace == Settlement workspace.
-// The Kitchen (fulfillment station) never owns a transaction.
 type WorkspaceID string
 
 const (
@@ -26,8 +22,6 @@ func IsValidWorkspace(wid WorkspaceID) bool {
 }
 
 // ProductGroup classifies an inventory item for POS visibility.
-// Items with ProductGroupStandard appear in BOTH workspaces' POS views
-// but are fulfilled by the Kitchen.
 type ProductGroup string
 
 const (

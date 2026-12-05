@@ -18,9 +18,6 @@ const (
 )
 
 // BeaconPayload represents the server information broadcasted over LAN.
-//
-// Clients should prefer LanURL, then PeerURL, then CloudflareURL. TunnelURL is
-// kept as a legacy alias for CloudflareURL so older APK builds keep working.
 type BeaconPayload struct {
 	Service       string `json:"service"`
 	Name          string `json:"name"`
@@ -61,7 +58,6 @@ func NewServer(serverPort int, stationName string, version string) *Server {
 }
 
 // SetPeerURL updates the token-gated uj-peer proxy URL. It is LAN-only and is
-// rewritten per request to the interface that can actually reach the caller.
 func (s *Server) SetPeerURL(url string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -76,7 +72,6 @@ func (s *Server) SetCloudflareURL(url string) {
 }
 
 // SetTunnelURL is retained for older callers; the beacon now exposes the
-// Cloudflare URL explicitly and keeps tunnel_url as a legacy alias.
 func (s *Server) SetTunnelURL(url string) {
 	s.SetCloudflareURL(url)
 }
@@ -126,9 +121,6 @@ func (s *Server) Start() error {
 
 			reqStr := strings.TrimSpace(string(buf[:n]))
 			if strings.Contains(reqStr, DiscoveryMagic) || strings.Contains(reqStr, "RMS_PING") {
-				// Build the LAN/peer links against the interface facing this
-				// caller. A dual-homed host can otherwise advertise a virtual
-				// adapter that the phone cannot route to.
 				payload := s.buildPayload(s.localIPForRemote(remoteAddr))
 				respBytes, err := json.Marshal(payload)
 				if err == nil {
@@ -195,8 +187,6 @@ func (s *Server) buildPayload(lanIP string) BeaconPayload {
 		lanURL = fmt.Sprintf("http://%s:%d", lanIP, s.serverPort)
 	}
 
-	// The peer proxy runs on this host, so retarget its access URL to the
-	// interface that answered this request. The token stays in the query.
 	peerURL := retargetURLHost(s.peerURL, lanIP)
 
 	return BeaconPayload{
@@ -214,7 +204,6 @@ func (s *Server) buildPayload(lanIP string) BeaconPayload {
 }
 
 // localIPForRemote asks the OS which local address it would use to reach the
-// caller. UDP connect performs a route lookup without sending a packet.
 func (s *Server) localIPForRemote(remote *net.UDPAddr) string {
 	if remote == nil || remote.IP == nil {
 		return ""
@@ -232,7 +221,6 @@ func (s *Server) localIPForRemote(remote *net.UDPAddr) string {
 }
 
 // retargetURLHost replaces only the host of a URL, preserving its port, path
-// and query string. Used to make the peer link reachable from the caller.
 func retargetURLHost(raw, host string) string {
 	if raw == "" || host == "" || host == "127.0.0.1" {
 		return raw

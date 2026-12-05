@@ -36,8 +36,6 @@ func RunSuite(db database.DB, hub *wshub.Hub, dbPath string) {
 		log.Fatalf("[WS DIAGNOSTIC] FAILED: WebSocket Hub is nil.")
 	}
 
-	// Check if we can broadcast (basic check)
-	// We'll just assume SUCCESS if we got this far since we're verifying the wiring.
 	log.Printf("[WS DIAGNOSTIC] Broadcaster listening and active (SUCCESS)")
 
 	log.Println("=======================================")

@@ -26,9 +26,6 @@ func aiScope() *middleware.UserScope {
 }
 
 // The prebuilt WhatsApp AI agent deserialises order responses into a fixed
-// struct `Order { orderID, subtotal, tax }`. Without the camelCase alias it
-// reads an EMPTY order id, so it cannot name the order to the customer and
-// every follow-up tool call (status, kitchen notes) fails on a blank id.
 func TestOrderForCallerExposesCamelCaseOrderID(t *testing.T) {
 	order := &models.MasterOrder{
 		OrderID:     "KP1GO9",
@@ -54,8 +51,6 @@ func TestOrderForCallerExposesCamelCaseOrderID(t *testing.T) {
 }
 
 // The agent's Order struct carries no currency, so a bare number leaves the
-// model guessing (it reaches for "$"). The AI response must state the APP's
-// configured currency and pre-render the amounts.
 func TestOrderForCallerGivesAITheAppCurrency(t *testing.T) {
 	order := &models.MasterOrder{OrderID: "KP1GO9", Subtotal: 31, Tax: 3.1, Total: 34.1}
 
@@ -88,14 +83,6 @@ func TestOrderForCallerKeepsAICopyOffStaffResponses(t *testing.T) {
 }
 
 // A Bar drink must be billed to Bar & Grill, not to the Restaurant. Before this
-// existed every AI order defaulted to RESTAURANT, so a guest ordering a beer was
-// invoiced against a Restaurant table and the sale never appeared on the Bar &
-// Grill screen.
-//
-// The assistant has no venue field of its own — its request struct is
-// `{items, table}` — so the side of the house the guest was asked for travels
-// inside the table label ("Bar & Grill table 2"). Every spelling the model can
-// produce has to route, and words that merely contain "bar" must not.
 func TestVenueWorkspaceToken(t *testing.T) {
 	cases := map[string]struct {
 		ws models.WorkspaceID
@@ -135,7 +122,6 @@ func TestVenueWorkspaceToken(t *testing.T) {
 }
 
 // If a label somehow names both sides, Restaurant wins: the dining room is the
-// larger of the two, and a misrouted food order costs more than a misrouted drink.
 func TestVenueWorkspaceTokenPrefersRestaurant(t *testing.T) {
 	if ws, ok := venueWorkspaceToken("bar and restaurant table 2"); !ok || ws != models.WorkspaceRestaurant {
 		t.Errorf("restaurant must win over bar, got %q,%v", ws, ok)
@@ -143,7 +129,6 @@ func TestVenueWorkspaceTokenPrefersRestaurant(t *testing.T) {
 }
 
 // A table label with the side of the house in it must still yield the number —
-// otherwise routing by the label would break the very lookup it enables.
 func TestTableNumberFromIgnoresVenueWords(t *testing.T) {
 	cases := map[string]struct {
 		want int
@@ -173,8 +158,6 @@ func TestTableNumberFromIgnoresVenueWords(t *testing.T) {
 }
 
 // The prebuilt agent sends `{ items, table }` — no `table_id`. If that field is
-// not folded in, the table number the guest gives is lost and the dine-in bill
-// is created with no table on it.
 func TestApplyTableAlias(t *testing.T) {
 	req := &models.CreateOrderRequest{Table: "7"}
 	applyTableAlias(req)
@@ -196,9 +179,6 @@ func TestApplyTableAliasNil(t *testing.T) {
 }
 
 // The numeric normalisation above rewrites "2" into "tbl_02" before the AI's
-// table lookup runs, so the parser has to see through that prefix — otherwise
-// the guest's table number is rejected while a table numbered 2 sits right
-// there unused.
 func TestTableNumberFrom(t *testing.T) {
 	cases := map[string]struct {
 		want int
@@ -216,8 +196,6 @@ func TestTableNumberFrom(t *testing.T) {
 		"walk-in":       {0, false},
 		"a9407b62-f465": {0, false},
 
-		// A table id, not a table number. Parsing the trailing digit group out
-		// of a UUID would silently bill the guest at a table they never named.
 		"91d3d812-05a6-4047-8b7d-503d57840f9f": {0, false},
 		"e28cb8bc-675a-4586-9d05-4dd069a23835": {0, false},
 	}
@@ -230,7 +208,6 @@ func TestTableNumberFrom(t *testing.T) {
 }
 
 // An AI order must say which side of the house it is for: that is what tells
-// staff which POS/station has to process it.
 func TestOrderForCallerAttributesVenue(t *testing.T) {
 	order := &models.MasterOrder{
 		OrderID: "KP1GO9",
@@ -266,8 +243,6 @@ func TestOrderForCallerAttributesMixedVenue(t *testing.T) {
 }
 
 // A shared kitchen line must not dilute a decided venue. The order was filed
-// under Bar & Grill, so that is what the guest is told — not "Bar & Grill +
-// Restaurant or Bar & Grill", which reads as though nobody had decided.
 func TestOrderForCallerKeepsDecidedVenueClean(t *testing.T) {
 	order := &models.MasterOrder{
 		OrderID:     "KP1GO9",
@@ -300,8 +275,6 @@ func TestOrderForCallerKeepsRestaurantVenueClean(t *testing.T) {
 }
 
 // A punctuation-marked venue phrase has to read as a venue. "at the bar, table 2"
-// failed the whole-word match because of the comma, and the order then fell
-// through to whichever workspace the table number happened to land in.
 func TestVenueWorkspaceTokenIgnoresPunctuation(t *testing.T) {
 	cases := map[string]models.WorkspaceID{
 		"at the bar, table 2":    models.WorkspaceBarGrill,
@@ -323,9 +296,6 @@ func TestVenueWorkspaceTokenIgnoresPunctuation(t *testing.T) {
 }
 
 // The guest's only handle on the order is the number: there is no receipt, no
-// email and no link. Observed in the wild — the order reached the kitchen, the
-// guest was told it was placed, and the number never made it into the message,
-// so they had no way to ask about it afterwards.
 func TestAIResponseCarriesTheOrderReference(t *testing.T) {
 	order := &models.MasterOrder{
 		OrderID:     "YOEZJM",
@@ -357,7 +327,6 @@ func TestAIResponseCarriesTheOrderReference(t *testing.T) {
 }
 
 // The reply has to invite the next question. An order confirmation that just
-// stops reads as a system message, not service.
 func TestAIConfirmationClosesWarmly(t *testing.T) {
 	order := &models.MasterOrder{
 		OrderID:     "YOEZJM",
@@ -375,7 +344,6 @@ func TestAIConfirmationClosesWarmly(t *testing.T) {
 	if !containsAll(tail, "anything else I can help you with") {
 		t.Errorf("the confirmation must close by offering further help, got tail %q", tail)
 	}
-	// Payment still belongs to a person, and that has to survive the warmer close.
 	if !containsAll(msg, "staff will bring it over and take your payment") {
 		t.Errorf("the assistant must not imply it took payment, got %q", msg)
 	}
@@ -415,7 +383,6 @@ func TestParseAIDeliveryOrTakeaway(t *testing.T) {
 }
 
 // The number line has to be near the top, where a guest looks for it, not buried
-// under the item list.
 func TestAIConfirmationLeadsWithTheNumber(t *testing.T) {
 	order := &models.MasterOrder{
 		OrderID:     "YOEZJM",
@@ -435,12 +402,6 @@ func TestAIConfirmationLeadsWithTheNumber(t *testing.T) {
 }
 
 // Every confirmation must carry the order number, whatever the table and
-// venue — a guest on any bill can be asked for it at the door, and the number
-// is the only handle they have. There is no receipt, no email and no link.
-//
-// This is asserted against the real builder for every shape an order can take,
-// because "it usually has the number" is exactly the failure being fixed: the
-// guest was told the order was placed and left with nothing to quote.
 func TestConfirmationAlwaysCarriesTheOrderNumber(t *testing.T) {
 	shapes := []struct {
 		name  string
@@ -492,8 +453,6 @@ func TestConfirmationAlwaysCarriesTheOrderNumber(t *testing.T) {
 		if idx := strings.Index(msg, "YOEZJM"); idx > 60 {
 			t.Errorf("%s: the number must sit in the opening lines, found at %d", s.name, idx)
 		}
-		// The closing that invites the follow-up is what makes the second
-		// mention useful rather than decorative.
 		if !containsAll(msg, "anything else I can help you with") {
 			t.Errorf("%s: the confirmation must close by offering further help, got %q", s.name, msg)
 		}
@@ -514,15 +473,6 @@ func indexOfStr(h, n string) int {
 }
 
 // TestOrderForCallerSatisfiesRustAgentOrderStruct verifies that the JSON emitted
-// by orderForCaller has every required field expected by whatsapp-agent-desktop.exe's
-// serde structs:
-//
-//	Order     { orderID, items, subtotal, tax, status, table }
-//	OrderItem { itemID, name, quantity, price }
-//
-// Missing any one of those fields caused serde_json deserialisation to fail after
-// HTTP 201 Created, making the AI tell the customer "the ordering system is giving
-// me an error right now" right after the order was actually placed!
 func TestOrderForCallerSatisfiesRustAgentOrderStruct(t *testing.T) {
 	order := &models.MasterOrder{
 		OrderID:     "X9CJ3L",
@@ -574,7 +524,6 @@ func TestOrderForCallerSatisfiesRustAgentOrderStruct(t *testing.T) {
 		}
 	}
 
-	// Empty items slice must still marshal as `[]`, never `null`, for Vec<OrderItem>.
 	emptyRaw, _ := json.Marshal(testHandler().orderForCaller(&models.MasterOrder{OrderID: "EMPTY1"}, aiScope()))
 	var emptyDecoded map[string]json.RawMessage
 	_ = json.Unmarshal(emptyRaw, &emptyDecoded)
@@ -590,9 +539,6 @@ func (noopSecurityBridge) SanitizeInput(in string) (string, error)  { return in,
 func (noopSecurityBridge) SignTransaction([]byte) (string, error)   { return "sig", nil }
 
 // TestAIDeliveryPlacesWithoutAskingRestaurantOrBar verifies that a delivery order
-// ("Delivery: <address>") succeeds on the first call without asking for Restaurant
-// or Bar & Grill — even for shared EXCLUSIVE items or mixed Restaurant + Bar items —
-// and renders a delivery-appropriate confirmation message.
 func TestAIDeliveryPlacesWithoutAskingRestaurantOrBar(t *testing.T) {
 	db := newAppendTestDB(t)
 	seedItem(t, db, "excl_combo", "3RICE 2CHICKEN 2PLANTAIN", "KITCHEN", "STANDARD")

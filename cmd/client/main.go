@@ -93,7 +93,6 @@ func extractEmbeddedBinaries() {
 		}
 	}
 
-	// Extract zk9500 biometrics toolkit for local client fingerprint enrollment & timeclock
 	exeZKDir := filepath.Join(exeDir, "binaries", "zk9500")
 	_ = fs.WalkDir(bundledBinaries, "binaries/zk9500", func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -244,11 +243,7 @@ type ClientConfig struct {
 	ClientID   string `json:"client_id"`
 	ClientName string `json:"client_name"`
 	UIVersion  string `json:"ui_version"`
-	// EmbeddedUI tracks the bundled UI so a client update clears an older
-	// server/UI cache before the first page load.
 	EmbeddedUI string `json:"embedded_ui_version,omitempty"`
-	// RejectedUI remembers an old Main Station bundle that lacked the route
-	// controls, so the client does not re-download it on every launch.
 	RejectedUI string `json:"rejected_ui_version,omitempty"`
 }
 
@@ -284,9 +279,7 @@ func purgeWebViewCaches() {
 	}
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // Connection Manager (Dual Backend: LAN First, Tunnel as Fallback)
-// ─────────────────────────────────────────────────────────────────────────────
 
 type BackendConnection struct {
 	mu           sync.RWMutex
@@ -301,18 +294,10 @@ type BackendConnection struct {
 	configPath   string
 	uiCacheDir   string
 	uiStagingDir string
-	// discoverFunc is replaceable in tests so route selection can be verified
-	// without real UDP broadcasts or subnet scans.
 	discoverFunc func(peerURL, tunnelURL string, force, deepScan bool) discoveredEndpoints
 	versionCheck atomic.Bool
 	isCartActive atomic.Bool
-	// lanHealthySince debounces local recovery while running on a remote route.
-	// It prevents a brief Wi-Fi blip from moving an in-flight payment between
-	// endpoints more than once.
 	lanHealthySince time.Time
-	// cloudflareConsent is deliberately in-memory: after every app launch the
-	// client must ask before using the slower internet tunnel. Saving a URL for
-	// later use does not grant consent; only an explicit approval does.
 	cloudflareConsent   bool
 	cloudflareAvailable bool
 }
@@ -341,8 +326,6 @@ var (
 )
 
 // embeddedUIVersion hashes the UI bundled into this client binary. It matches
-// the Main Station's hash algorithm, so a newer client never trusts an older
-// server UI that lacks the native route controls.
 func embeddedUIVersion() string {
 	embeddedUIVersionOnce.Do(func() {
 		h := sha256.New()
@@ -375,7 +358,6 @@ func shouldDownloadUIVersion(current, rejected, server string) bool {
 }
 
 // clientUIModuleCompatible rejects a stale OTA settings or inventory module
-// that would hide route controls or lack the autocomplete keydown guard.
 func clientUIModuleCompatible(path string, data []byte) bool {
 	switch path {
 	case "js/screens/settings.js":
@@ -394,8 +376,6 @@ func clientUIModuleCompatible(path string, data []byte) bool {
 }
 
 // prepareUICache clears disk-cached UI from an older client build. Without this
-// a new client can keep serving an old settings/navigation bundle even though
-// its own embedded UI is current.
 func (b *BackendConnection) prepareUICache() {
 	version := embeddedUIVersion()
 	b.mu.Lock()
@@ -443,9 +423,6 @@ func normalizeEndpointURL(raw string, defaultScheme string, defaultPort int) str
 	if err != nil {
 		return strings.TrimRight(raw, "/")
 	}
-	// A bare private/local address such as "192.168.10.10" should mean the
-	// RMS port, not HTTP port 80. The connection modal deliberately remains,
-	// but users should not have to remember :8080 or :8083.
 	if defaultPort > 0 && u.Port() == "" && strings.EqualFold(u.Scheme, "http") && isLocalEndpointHost(u.Hostname()) {
 		u.Host = net.JoinHostPort(u.Hostname(), fmt.Sprintf("%d", defaultPort))
 	}
@@ -467,7 +444,6 @@ func isLocalEndpointHost(host string) bool {
 }
 
 // isPeerEndpointURL recognises the token-gated uj-peer proxy. It listens on
-// 8083 over plain HTTP inside the LAN, unlike the HTTPS Cloudflare fallback.
 func isPeerEndpointURL(raw string) bool {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Host == "" {
@@ -480,8 +456,6 @@ func isPeerEndpointURL(raw string) bool {
 }
 
 // isEndpointLikeName returns true when a register/terminal name actually
-// contains a server URL, IP:port, or ?token=... query string (for example when
-// a user accidentally pastes a connection link into the Terminal Name field).
 func isEndpointLikeName(raw string) bool {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -508,7 +482,6 @@ func isEndpointLikeName(raw string) bool {
 }
 
 // sanitizeClientName ensures a URL or token address is never stored as a
-// register name or displayed in the window title bar.
 func sanitizeClientName(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" || isEndpointLikeName(s) {
@@ -518,9 +491,6 @@ func sanitizeClientName(raw string) string {
 }
 
 // migrateClientConfig upgrades client_config.json files written before the
-// peer route existed. Older builds stored the peer URL in tunnel_url; treating
-// it as Cloudflare made the client skip it or label it incorrectly. It also
-// migrates and clears any URL/token accidentally saved in client_name.
 func migrateClientConfig(cfg *ClientConfig) bool {
 	if cfg == nil {
 		return false
@@ -588,7 +558,6 @@ func pingEndpoint(rawURL string, timeout time.Duration) (bool, int64, string) {
 		}
 	}
 
-	// Fallback check on /api/v1/tunnel/status or root in case /health was filtered
 	targetTunnel := buildEndpointURL(rawURL, "/api/v1/tunnel/status")
 	resp2, err2 := c.Get(targetTunnel)
 	elapsed2 := time.Since(start).Milliseconds()
@@ -615,8 +584,6 @@ func pingEndpoint(rawURL string, timeout time.Duration) (bool, int64, string) {
 }
 
 // checkEndpointFast is the LAN health probe. It uses a single short request so
-// a wrong saved IP cannot delay discovery or tunnel fallback by several
-// seconds. The detailed pingEndpoint result is still used by the settings UI.
 func checkEndpointFast(targetURL string, timeout time.Duration) bool {
 	targetHealth := buildEndpointURL(targetURL, "/api/v1/health")
 	if targetHealth == "" {
@@ -711,8 +678,6 @@ func discoveryBroadcastTargets() []string {
 }
 
 // discoverLANByUDP asks the Main Station's discovery responder for its current
-// LAN, uj-peer and Cloudflare links. The server answers unicast to this
-// ephemeral UDP socket, so no inbound client port or firewall rule is required.
 func discoverLANByUDP(timeout time.Duration) discoveredEndpoints {
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 0})
 	if err != nil {
@@ -743,9 +708,6 @@ func discoverLANByUDP(timeout time.Duration) discoveredEndpoints {
 		if beacon.Service != "" && beacon.Service != "rms_station" {
 			continue
 		}
-		// Prefer the packet source address: the server may have several NICs,
-		// and the source chosen by the OS is guaranteed to be routable back to
-		// this client. The beacon's advertised IP is only a fallback.
 		ip := ""
 		if source != nil {
 			ip = source.IP.String()
@@ -782,8 +744,6 @@ func discoverLANByUDP(timeout time.Duration) discoveredEndpoints {
 }
 
 // retargetPeerURL fixes a peer link that a server saved as 127.0.0.1. The
-// token and port must be preserved because the peer proxy authenticates the
-// first request with ?token=.
 func retargetPeerURL(raw, host string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || host == "" {
@@ -813,9 +773,6 @@ var (
 const autoDiscoverCooldown = 5 * time.Second
 
 // autoDiscoverEndpoints scans UDP discovery, loopback, the known peer/tunnel
-// host, and finally the local /24. A five-second cooldown prevents the health
-// loop from flooding Wi-Fi while still allowing a server that was just started
-// to be found quickly. UI actions pass force=true.
 func autoDiscoverEndpoints(peerURL, tunnelURL string, force bool, deepScan bool) discoveredEndpoints {
 	lastAutoDiscoverMu.Lock()
 	if !force && !lastAutoDiscover.IsZero() && time.Since(lastAutoDiscover) < autoDiscoverCooldown {
@@ -829,22 +786,16 @@ func autoDiscoverEndpoints(peerURL, tunnelURL string, force bool, deepScan bool)
 		return discovered
 	}
 
-	// Older servers do not have the UDP responder. Try the local machine first.
 	for _, cand := range []string{"http://127.0.0.1:8080", "http://localhost:8080"} {
 		if checkEndpointFast(cand, 300*time.Millisecond) {
 			return discoveredEndpoints{LanURL: cand}
 		}
 	}
 
-	// These extra probes are for explicit Auto-Detect. The health loop already
-	// probes the saved peer/Cloudflare links directly after discovery, and
-	// repeating them here would make failover slower.
 	if !deepScan {
 		return discoveredEndpoints{}
 	}
 
-	// A saved peer/tunnel URL that points at a private address is also a useful
-	// hint when the LAN address changed but the old host is still reachable.
 	if peerURL != "" && checkEndpointFast(peerURL, 500*time.Millisecond) {
 		return discoveredEndpoints{PeerURL: peerURL}
 	}
@@ -866,9 +817,6 @@ func autoDiscoverEndpoints(peerURL, tunnelURL string, force bool, deepScan bool)
 		}
 	}
 
-	// Last resort: bounded probe of the HTTP RMS port on every private /24.
-	// The peer proxy is token-gated, so it is discovered through UDP rather than
-	// guessed without a token.
 	ifaces, err := net.Interfaces()
 	if err != nil {
 		return discoveredEndpoints{}
@@ -931,15 +879,11 @@ func (b *BackendConnection) UpdateConfig(lanURL, peerURL, tunnelURL, name string
 	tunnelURL = strings.TrimSpace(tunnelURL)
 	name = strings.TrimSpace(name)
 
-	// Backwards compatibility: the old UI had a single "tunnel" field. If the
-	// user pasted a token-gated 8083 peer link there, route it to PeerURL.
 	if peerURL == "" && isPeerEndpointURL(tunnelURL) {
 		peerURL = tunnelURL
 		tunnelURL = ""
 	}
 
-	// If a connection URL or token link was pasted into the Terminal Name field,
-	// route it to the appropriate endpoint field if empty and never store it as ClientName.
 	if isEndpointLikeName(name) {
 		if peerURL == "" && isPeerEndpointURL(name) {
 			peerURL = name
@@ -965,8 +909,6 @@ func (b *BackendConnection) UpdateConfig(lanURL, peerURL, tunnelURL, name string
 
 	if tunnelURL != "" {
 		b.config.TunnelURL = normalizeEndpointURL(tunnelURL, "https", 8083)
-		// Storing a Cloudflare URL is not consent to use it. The UI passes
-		// true only after the user confirms, or when consent already exists.
 		b.cloudflareConsent = cloudflareApproved
 	} else {
 		b.config.TunnelURL = ""
@@ -979,8 +921,6 @@ func (b *BackendConnection) UpdateConfig(lanURL, peerURL, tunnelURL, name string
 
 	data, _ := json.MarshalIndent(cfgCopy, "", "  ")
 	_ = os.WriteFile(b.configPath, data, 0644)
-	// A fresh user-supplied endpoint must be tested immediately; do not let an
-	// old failed scan suppress discovery for the next 60 seconds.
 	lastAutoDiscoverMu.Lock()
 	lastAutoDiscover = time.Time{}
 	lastAutoDiscoverMu.Unlock()
@@ -988,7 +928,6 @@ func (b *BackendConnection) UpdateConfig(lanURL, peerURL, tunnelURL, name string
 }
 
 // ApproveCloudflare records the user's explicit consent to use the slower
-// internet tunnel for this app session, then re-runs the route selection.
 func (b *BackendConnection) ApproveCloudflare() {
 	b.mu.Lock()
 	b.cloudflareConsent = true
@@ -997,7 +936,6 @@ func (b *BackendConnection) ApproveCloudflare() {
 }
 
 // shouldAdoptTunnelURL replaces an empty tunnel or a rotating quick-tunnel
-// address. A stable custom tunnel typed by the user is never overwritten.
 func shouldAdoptTunnelURL(current, discovered string) bool {
 	current = strings.TrimSpace(current)
 	discovered = strings.TrimSpace(discovered)
@@ -1011,8 +949,6 @@ func shouldAdoptTunnelURL(current, discovered string) bool {
 }
 
 // adoptDiscoveredEndpoints persists auto-discovered endpoints without
-// clobbering a stable custom Cloudflare tunnel. It returns the effective
-// LAN/peer/Cloudflare set.
 func (b *BackendConnection) adoptDiscoveredEndpoints(found discoveredEndpoints) discoveredEndpoints {
 	b.mu.Lock()
 	changed := false
@@ -1045,9 +981,6 @@ func (b *BackendConnection) adoptDiscoveredEndpoints(found discoveredEndpoints) 
 }
 
 func (b *BackendConnection) checkConnectionOnce() {
-	// A full offline sweep can take several seconds. Do not pile up overlapping
-	// health checks on the same client; TryLock also keeps the UI path from
-	// waiting behind a slow probe.
 	if !b.checkMu.TryLock() {
 		return
 	}
@@ -1055,9 +988,6 @@ func (b *BackendConnection) checkConnectionOnce() {
 	defer func() {
 		b.checkMu.Unlock()
 		if refreshRoutes {
-			// Learn the current peer/Cloudflare links even while LAN is healthy.
-			// This runs after the route is published and never changes it, so
-			// the first paint and LAN latency are unaffected.
 			b.refreshOnce.Do(func() { go b.refreshDiscoveredRoutes() })
 		}
 	}()
@@ -1078,20 +1008,13 @@ func (b *BackendConnection) checkConnectionOnce() {
 	cloudflareAvailable := false
 	lastError := ""
 
-	// LAN is local Wi-Fi/LAN: 900 ms is generous even for a busy tablet. If it
-	// answers, the common case finishes without touching peer or Cloudflare.
 	lanOK := lan != "" && checkEndpointFast(lan, 900*time.Millisecond)
 
-	// UDP discovery is the fastest path when the saved LAN IP is stale. It also
-	// carries the live peer and quick-tunnel links, so a relocated server heals
-	// automatically. The expensive /24 sweep is reserved for Auto-Detect.
 	if !lanOK {
 		found := b.discover(peer, cloudflare, false, false)
 		if found.found() {
 			adopted := b.adoptDiscoveredEndpoints(found)
 			lan, peer, cloudflare = adopted.LanURL, adopted.PeerURL, adopted.CloudflareURL
-			// A beacon response comes from the live server, so its advertised
-			// LAN URL is authoritative and does not need a second health probe.
 			lanOK = found.LanURL != ""
 			if lanOK {
 				log.Printf("[SmartClient] UDP discovery found Main Station: %s", lan)
@@ -1104,8 +1027,6 @@ func (b *BackendConnection) checkConnectionOnce() {
 		newRaw = lan
 		lanHealthySince = time.Now()
 	} else if lanOK {
-		// Do not flap a working remote route the instant Wi-Fi reappears. The
-		// short debounce lets in-flight payments finish before moving back.
 		remoteOK := false
 		switch prevMode {
 		case "PEER":
@@ -1138,9 +1059,6 @@ func (b *BackendConnection) checkConnectionOnce() {
 			lanHealthySince = time.Now()
 		}
 	} else {
-		// LAN is genuinely down: reset the recovery timer and probe the two
-		// remote routes concurrently so peer failover is not delayed by the
-		// Cloudflare timeout (or vice versa).
 		lanHealthySince = time.Time{}
 		peerOK, cloudflareOK := false, false
 		var probeWG sync.WaitGroup
@@ -1215,8 +1133,6 @@ func (b *BackendConnection) checkConnectionOnce() {
 }
 
 // refreshDiscoveredRoutes updates cached peer/Cloudflare links after a LAN
-// connection is already live. It deliberately does not change the active route:
-// route changes only happen through the normal health/failover path.
 func (b *BackendConnection) refreshDiscoveredRoutes() {
 	if !b.checkMu.TryLock() {
 		return
@@ -1228,8 +1144,6 @@ func (b *BackendConnection) refreshDiscoveredRoutes() {
 	b.mu.RUnlock()
 
 	found := b.discover(peer, cloudflare, false, false)
-	// Keep the currently working LAN endpoint active. Only cache the remote
-	// fallbacks here; a LAN address change is handled by the failover path.
 	found.LanURL = ""
 	if found.found() {
 		b.adoptDiscoveredEndpoints(found)
@@ -1237,9 +1151,6 @@ func (b *BackendConnection) refreshDiscoveredRoutes() {
 }
 
 func (b *BackendConnection) StartHealthMonitor(stopCh <-chan struct{}) {
-	// The first health check can include LAN discovery and tunnel timeouts.
-	// Never block the local UI server startup on it: the UI can render its
-	// offline state immediately and recover as soon as discovery completes.
 	go b.checkConnectionOnce()
 	ticker := time.NewTicker(2 * time.Second)
 	go func() {
@@ -1255,9 +1166,7 @@ func (b *BackendConnection) StartHealthMonitor(stopCh <-chan struct{}) {
 	}()
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // Version Check & Background UI Hot-Update
-// ─────────────────────────────────────────────────────────────────────────────
 
 func (b *BackendConnection) syncUIVersionInBackground(serverRaw string) {
 	if b.versionCheck.Swap(true) {
@@ -1340,9 +1249,6 @@ func (b *BackendConnection) syncUIVersionInBackground(serverRaw string) {
 		rc.Close()
 	}
 
-	// Reject a bundle from an older Main Station. It must not replace the
-	// route controls in this client with a UI that predates them, or replace
-	// inventory.js with a version lacking the autocomplete keydown guard.
 	settingsData, settingsErr := os.ReadFile(filepath.Join(b.uiStagingDir, "js", "screens", "settings.js"))
 	invData, invErr := os.ReadFile(filepath.Join(b.uiStagingDir, "js", "screens", "inventory.js"))
 	if settingsErr != nil || !uiBundleCompatible(settingsData) || invErr != nil || !clientUIModuleCompatible("js/screens/inventory.js", invData) {
@@ -1398,9 +1304,7 @@ func (b *BackendConnection) syncUIVersionInBackground(serverRaw string) {
 	log.Printf("[SmartClient] UI seamlessly upgraded to version %s on local disk", verResp.Version)
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // Embedded Smart Client Web Server
-// ─────────────────────────────────────────────────────────────────────────────
 
 func startSmartClientServer(backend *BackendConnection, terminalID, localToken string) (int, error) {
 	mux := http.NewServeMux()
@@ -1521,8 +1425,6 @@ func startSmartClientServer(backend *BackendConnection, terminalID, localToken s
 
 		u.Path = "/ws"
 
-		// Merge query parameters:
-		// Start with target query params (e.g. ?token=demo-token for peer tunnel or cloudflare)
 		q := u.Query()
 		// Overlay client's query parameters (auth_token, type, workspace_id, etc.)
 		for k, vs := range r.URL.Query() {
@@ -1539,7 +1441,6 @@ func startSmartClientServer(backend *BackendConnection, terminalID, localToken s
 				dialHeaders.Set(h, val)
 			}
 		}
-		// Always set Origin to match target server to satisfy strict server origin checks
 		targetOrigin := fmt.Sprintf("%s://%s", targetURL.Scheme, targetURL.Host)
 		dialHeaders.Set("Origin", targetOrigin)
 		stripLocalAuthHeaders(dialHeaders)
@@ -1835,8 +1736,6 @@ func startSmartClientServer(backend *BackendConnection, terminalID, localToken s
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		reqPath := strings.TrimPrefix(r.URL.Path, "/")
 		if reqPath == "" || reqPath == "index.html" {
-			// The loopback APIs and WebSocket require this per-launch token.
-			// It is HttpOnly so application JavaScript cannot read it.
 			access.setCookie(w)
 
 			// Serve modified index.html with injected client overlay bridge
@@ -2246,9 +2145,6 @@ func startSmartClientServer(backend *BackendConnection, terminalID, localToken s
 			return
 		}
 
-		// Try disk cache first, but refuse a cached settings module that predates
-		// the LAN/peer/Cloudflare controls. This keeps a new client usable when
-		// it connects to a Main Station that has not been updated yet.
 		cachePath := filepath.Join(backend.uiCacheDir, filepath.FromSlash(reqPath))
 		if data, err := os.ReadFile(cachePath); err == nil && clientUIModuleCompatible(reqPath, data) {
 			ctype := mime.TypeByExtension(filepath.Ext(reqPath))
@@ -2305,9 +2201,7 @@ func startSmartClientServer(backend *BackendConnection, terminalID, localToken s
 	return p, nil
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // Hardware Proxy & Pole Display Listeners
-// ─────────────────────────────────────────────────────────────────────────────
 
 func startProxyWebSocketListener(backend *BackendConnection, config ClientConfig, spool *printSpool) {
 	for {
@@ -2425,8 +2319,6 @@ func handlePrintJob(c *safeWSConn, payload json.RawMessage, spool *printSpool) {
 		return
 	}
 
-	// Persist before touching the printer. If the App crashes or the printer
-	// hangs, the job is still on disk and will be retried.
 	if spool != nil {
 		if err := spool.Enqueue(job); err != nil {
 			log.Printf("[PrinterProxy] Could not spool job %s: %v", job.JobID, err)
@@ -2698,13 +2590,9 @@ func formatPrice(amount float64) string {
 	return fmt.Sprintf("%s.%02d", formatted, frac)
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // Main Application Entrypoint
-// ─────────────────────────────────────────────────────────────────────────────
 
 // enableHighDPIAwareness activates Per-Monitor V2 DPI awareness so Windows
-// never bitmap-stretches the WebView2 surface at 125%/150%/175%/200% display
-// scaling and fonts/vectors render at 1:1 physical pixels at any zoom level.
 func enableHighDPIAwareness() {
 	user32 := syscall.NewLazyDLL("user32.dll")
 	// DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4 (^uintptr(3))
@@ -2807,8 +2695,6 @@ func main() {
 	}
 	terminalID := config.ClientID
 
-	// A support bundle must also work when another client is running, so it is
-	// handled before the single-instance mutex is acquired.
 	if supportBundleMode {
 		ctx := &supportContext{
 			config:     config,
@@ -2846,7 +2732,6 @@ func main() {
 	}
 	defer release()
 
-	// Fail early with an actionable message when WebView2 is definitely absent.
 	webView2WarningShown := false
 	if webView2RuntimeCheckReliable && webView2RuntimeVersion == "" {
 		log.Printf("[RMS] WebView2 runtime is not installed")
@@ -2869,8 +2754,6 @@ func main() {
 	displayAccess := newLocalAccess(localToken)
 	startLocalDisplayServer(priceChan, displayAccess)
 
-	// Initialize route manager: LAN first, LAN-only uj-peer second, and
-	// Cloudflare only after explicit user approval.
 	backend := newBackendConnection(config, appConfigPath, uiCacheDir, uiStagingDir)
 	backend.prepareUICache()
 	stopHealth := make(chan struct{})
@@ -2884,19 +2767,14 @@ func main() {
 		return
 	}
 
-	// Durable local print spool. The server remains the business source of
-	// truth; this only prevents a hardware failure or restart from losing a
-	// receipt that has already been accepted by the server.
 	printSpool := newPrintSpool(filepath.Join(filepath.Dir(appConfigPath), "print-spool"))
 	go printSpool.Run(make(chan struct{}), func(job spooledPrintJob) error {
 		return executePrintJob(job)
 	})
 
-	// Start background hardware proxy listeners (dynamically follow active backend)
 	go startCFDWebSocketListener(backend, terminalID, priceChan)
 	go startProxyWebSocketListener(backend, config, printSpool)
 
-	// Launch URL points to local high-speed embedded server: ZERO NETWORK LATENCY
 	launchQuery := url.Values{}
 	launchQuery.Set("is_epos", "1")
 	launchQuery.Set("terminal_id", terminalID)

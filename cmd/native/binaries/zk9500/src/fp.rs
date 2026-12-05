@@ -1,12 +1,4 @@
 // fp.rs -- everything related to talking to the ZK9500 via libzkfp.dll.
-//
-// This is a thin, safe-ish wrapper around the same dynamic-loading
-// approach proven in zk9500-win-test: no static linking, no .lib file,
-// just `libloading` resolving symbols out of libzkfp.dll at runtime.
-//
-// Function signatures below are copied directly from ZKTeco's own
-// libzkfp.h header (SDK 5.3.0.33), not guessed -- see MAX_TEMPLATE_SIZE
-// in particular, which comes straight from libzkfptype.h.
 
 use libloading::{Library, Symbol};
 use std::ffi::c_void;
@@ -25,8 +17,6 @@ pub struct FpDevice {
     width: i32,
     height: i32,
 
-    // Resolved function pointers, stored so we don't re-look-up symbols
-    // on every call. Signatures match libzkfp.h exactly.
     fn_close_device: unsafe extern "C" fn(HDevice) -> c_int,
     fn_terminate: unsafe extern "C" fn() -> c_int,
     fn_acquire_fingerprint: unsafe extern "C" fn(
@@ -56,8 +46,6 @@ pub struct FpDevice {
 }
 
 impl FpDevice {
-    /// Opens the sensor, sets up the algorithm cache. Everything needed
-    /// before enrolling or identifying.
     pub fn open() -> Result<Self, String> {
         unsafe {
             let lib = Library::new("libzkfp.dll")
@@ -165,9 +153,6 @@ impl FpDevice {
         }
     }
 
-    /// Polls the sensor until a fingerprint is captured or the timeout
-    /// elapses. Returns the raw template bytes (already trimmed to the
-    /// actual length the SDK reports -- not the full 2048-byte buffer).
     pub fn capture_template(&self, timeout_secs: u64) -> Result<Vec<u8>, String> {
         let img_buf_size = (self.width * self.height) as usize;
         let mut img_buf = vec![0u8; img_buf_size];
@@ -194,10 +179,6 @@ impl FpDevice {
         Err("Timed out waiting for a fingerprint".to_string())
     }
 
-    /// Merges three separate captures into one registration template,
-    /// exactly as ZKTeco's own enrollment flow does (ZKFPM_DBMerge takes
-    /// 3 templates -- this is their documented, required pattern, not
-    /// an arbitrary choice on our part).
     pub fn merge_templates(&self, t1: &[u8], t2: &[u8], t3: &[u8]) -> Result<Vec<u8>, String> {
         let mut t1_padded = t1.to_vec();
         t1_padded.resize(MAX_TEMPLATE_SIZE, 0);
@@ -226,10 +207,6 @@ impl FpDevice {
         Ok(reg_template)
     }
 
-    /// Adds a template to the in-memory identify cache under the given
-    /// numeric ID. Must be called for every enrolled staff member after
-    /// each process start -- the SDK's cache is NOT persisted between
-    /// runs, only what we save to SQLite ourselves is durable.
     pub fn db_add(&self, fid: u32, template: &[u8]) -> Result<(), String> {
         let ret = unsafe {
             (self.fn_db_add)(
@@ -245,10 +222,6 @@ impl FpDevice {
         Ok(())
     }
 
-    /// 1:N identify against everything currently loaded via db_add().
-    /// Returns Some((fid, score)) on a match, None if the SDK reports no
-    /// match (SDK docs don't distinguish "no match" from other failure
-    /// reasons beyond "return code != 0").
     pub fn identify(&self, template: &[u8]) -> Option<(u32, u32)> {
         let mut fid: c_uint = 0;
         let mut score: c_uint = 0;

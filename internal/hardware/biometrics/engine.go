@@ -93,8 +93,6 @@ func (e *Engine) handleHardwarePacket(packet []byte) {
 
 		switch confirmationCode {
 		case 0x00:
-			// Match found!
-			// Page ID is typically in byte 10 (high) and 11 (low)
 			fingerprintID := int(packet[10])<<8 | int(packet[11])
 			log.Printf("[BIOMETRICS] Match found! Fingerprint ID: %d", fingerprintID)
 			e.updateState(StateAccessGranted)

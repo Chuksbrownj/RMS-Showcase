@@ -37,12 +37,7 @@ export function notifWorkspace(n) {
   return normalizeWorkspace(ws);
 }
 
-/**
- * Whether a notification belongs in the bell right now.
- *
- * Task 3: Bell notifications should ONLY be for orders in a workspace.
- * Bar & Grill shouldn't see notification from Restaurant.
- */
+// Whether a notification belongs in the bell right now.
 export function isForActiveWorkspace(n) {
   if (!n) return false;
 
@@ -104,7 +99,6 @@ class NotificationStore {
       const fromServer = Array.isArray(data)
         ? data
         : (data && Array.isArray(data.notifications) ? data.notifications : []);
-      // Filter out any non-order notifications and notifications from other workspaces
       this.notifications = fromServer.filter(isForActiveWorkspace);
       this._mergeLocalIntoLive();
       this._notify();
@@ -122,7 +116,6 @@ class NotificationStore {
 
     if (!token) return;
     try {
-      // Best-effort: mark as read on server (may 404 if it was local-only, that's fine)
       await fetch(`/api/v1/notifications/${id}/read`, {
         method: 'PUT',
         headers: { 'Authorization': `Bearer ${token}` }
@@ -132,13 +125,6 @@ class NotificationStore {
     }
   }
 
-  /**
-   * Add a realtime notification AND persist it to localStorage so it survives
-   * workspace switches. Deduplicates by id AND message.
-   *
-   * Task 3: Bell notifications are ONLY for orders in a workspace.
-   * Other staff activity alerts are diverted to the audit logs.
-   */
   addRealtimeNotification(notif) {
     if (!notif) return;
     const notifType = String(notif.type || '').toLowerCase();
@@ -178,7 +164,6 @@ class NotificationStore {
     }
   }
 
-  /* ── Local (cross-session) Notifications ────────────────────────────────── */
 
   addLocalNotification(notif) {
     try {
@@ -191,7 +176,6 @@ class NotificationStore {
   getLocalNotifications() {
     try {
       const items = JSON.parse(safeGetStorage(LOCAL_NOTIF_KEY) || '[]');
-      // Strip any non-order notifications from localStorage so old staff alerts are permanently cleaned up
       const orderItems = items.filter(n => String(n.type || '').toLowerCase() === 'order');
       if (orderItems.length !== items.length) {
         safeSetStorage(LOCAL_NOTIF_KEY, JSON.stringify(orderItems));
@@ -238,12 +222,7 @@ class NotificationStore {
     this._notify();
   }
 
-  /**
-   * Merge persisted local notifications into the live list.
-   * Call on login and after every fetchUnread.
-   */
   hydrateLocalNotifications() {
-    // Drop any non-order notifications and any notification from another workspace
     this.notifications = this.notifications.filter(isForActiveWorkspace);
     this._mergeLocalIntoLive();
     this._notify();
@@ -253,7 +232,6 @@ class NotificationStore {
     return this.notifications.length;
   }
 
-  /* ── Private helpers ─────────────────────────────────────────────────────── */
 
   _saveToLocalStorage(notif) {
     try {
