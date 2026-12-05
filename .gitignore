@@ -38,6 +38,15 @@ Thumbs.db
 # Rust build artifacts
 epos_core/target/
 cmd/native/binaries/zk9500/target/
+zk900-win-test-full/**/target/
+
+# Android / compiled packages & backups
+*.apk
+*.bak
+*.bak2
+*.deepseek-broken
+cmd/native/binaries/cloudflared.exe
+cmd/native/binaries/whatsapp_agent.zip
 
 # Embedded binaries required for Go compilation
 !cmd/server/binaries/*.exe
@@ -73,8 +82,9 @@ bin/*.exe
 # Local scratch
 *.exe~
 
-# WhatsApp Auth
+# WhatsApp Auth & runtime outbox
 whatsapp_agent/auth_info_*/
+whatsapp_agent/pending_backend_posts.json
 
 # Scratch folder
 scratch/

@@ -1,5 +1,8 @@
 # UJ Kitchen & Bar — Restaurant Management System (RMS Suite)
 
+> [!NOTE]
+> **Public Showcase Repository:** This repository is a sanitized public showcase of the project. The complete production repository is **private** (maintained alongside contributors [@xmendevs](https://github.com/xmendevs) and [@ahyammona](https://github.com/ahyammona)), and the system is **already deployed and in active production use**.
+
 A high-performance, offline-first Restaurant & Bar Management System, Point of Sale (POS), Kitchen Display System (KDS), and Multi-Entity Operations Suite built with **Go**, **Vanilla Web Technologies (HTML5/CSS3/JavaScript)**, and native Windows/Android desktop bridges.
 
 > **Hardening roadmap and external dependencies:** see [`docs/improvement.md`](docs/improvement.md) for the canonical Batch A/B/C plan, code-signing and TLS/CA requirements, signed-UI key needs, live deployment prerequisites, and the remaining risk register. Do not lose this file: it is the project’s context anchor.
@@ -180,7 +183,7 @@ HMAC_SECRET=your-secure-hmac-secret
 
 # Peer Tunneling & Remote Access
 UJ_TUNNEL_SECRET=your-tunnel-secret
-UJ_TUNNEL_TOKEN=demo-token
+UJ_TUNNEL_TOKEN=your-tunnel-token
 UJ_TUNNEL_CONTROL_PORT=7000
 UJ_TUNNEL_HTTP_PORT=8083
 

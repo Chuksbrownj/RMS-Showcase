@@ -872,7 +872,7 @@ function renderCloudTab() {
           </div>
           <div>
             <label class="settings-label" for="settings-cravey-key">UJ Restaurant API Key</label>
-            <input type="text" id="settings-cravey-key" class="settings-input" placeholder="replace-with-cravey-api-key" />
+            <input type="text" id="settings-cravey-key" class="settings-input" placeholder="cravey_uj_demo_key" />
           </div>
         </div>
 

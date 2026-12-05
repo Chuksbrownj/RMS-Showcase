@@ -10,14 +10,22 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
 )
 
-// MasterSigningKey is the embedded cryptographic salt used to sign and verify licenses.
-// Do not modify this key once keys have been issued.
+// MasterSigningKey is the default placeholder signing key for local/demo builds.
+// Set RMS_LICENSE_SIGNING_KEY in production to override it.
 const MasterSigningKey = "RMS-SHOWCASE-DEMO-SIGNING-KEY"
+
+func signingKeyBytes() []byte {
+	if k := strings.TrimSpace(os.Getenv("RMS_LICENSE_SIGNING_KEY")); k != "" {
+		return []byte(k)
+	}
+	return []byte(MasterSigningKey)
+}
 
 type LicenseType string
 
@@ -109,7 +117,7 @@ func GenerateKey(client string, licType LicenseType, durationDays int) (string, 
 		return "", err
 	}
 
-	mac := hmac.New(sha256.New, []byte(MasterSigningKey))
+	mac := hmac.New(sha256.New, signingKeyBytes())
 	mac.Write(payloadBytes)
 	sig := mac.Sum(nil)
 
@@ -149,7 +157,7 @@ func ParseAndVerifyKey(rawKey string) (*LicensePayload, error) {
 
 	expectedSigHex := subParts[1]
 
-	mac := hmac.New(sha256.New, []byte(MasterSigningKey))
+	mac := hmac.New(sha256.New, signingKeyBytes())
 	mac.Write(payloadBytes)
 	calcSig := mac.Sum(nil)
 	calcSigHex := hex.EncodeToString(calcSig[:16])
